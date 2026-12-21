@@ -75,6 +75,32 @@ foreach (var (client, contents, expected) in new[] { ("nethermind", "Nethermind 
         var log = tests.Write("private.log", contents);
         RpcScriptTests.Assert(SweepRunner.ScanNodeLog(log, client, "arm", true) == expected && !File.Exists(log), "health gate or private cleanup changed");
     });
+tests.Case("private node log warning aggregates without leaking content", () =>
+{
+    const string secret = "secret calldata";
+    var log = tests.Write("private-diagnostics.log", $"Exception: {secret}\nERROR io_uring_queue_init_params: {secret}\nERROR other: {secret}\nFatal ERROR io_uring_queue_init_params: {secret}\nUnhandled {secret}\nio_uring_queue_init_params mention only: {secret}\nNethermind is shut down\n");
+    using var output = new StringWriter();
+    var original = Console.Out;
+    bool unhealthy;
+    try
+    {
+        Console.SetOut(output);
+        unhealthy = SweepRunner.ScanNodeLog(log, "nethermind", "arm", true);
+    }
+    finally { Console.SetOut(original); }
+    var warning = output.ToString();
+    RpcScriptTests.Assert(unhealthy, "exception health gate changed");
+    RpcScriptTests.Assert(warning.Contains("::warning::arm: 4 severe log line(s) io_uring_queue_init_params=1 other_errors=1 fatal=1 unhandled=1", StringComparison.Ordinal), "diagnostic breakdown missing");
+    RpcScriptTests.Assert(!warning.Contains(secret, StringComparison.Ordinal) && !File.Exists(log), "private log content leaked or cleanup changed");
+});
+tests.Case("severe log categories remain warning-only", () =>
+{
+    foreach (var line in new[] { "ERROR io_uring_queue_init_params", "ERROR other", "Fatal error", "Unhandled operation" })
+    {
+        var log = tests.Write("warning-only.log", line + "\nNethermind is shut down\n");
+        RpcScriptTests.Assert(!SweepRunner.ScanNodeLog(log, "nethermind", "arm", true), "severe warning changed health gate");
+    }
+});
 if (!OperatingSystem.IsLinux()) { Console.WriteLine("SKIP Linux sweep process harness"); tests.Complete(); return; }
 
 var scriptRoot = Path.Combine(tests.DirectoryPath, "scripts"); Directory.CreateDirectory(scriptRoot);

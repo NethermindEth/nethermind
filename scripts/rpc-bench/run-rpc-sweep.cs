@@ -464,7 +464,8 @@ internal sealed partial class SweepRunner(SweepConfiguration configuration)
     internal static bool ScanNodeLog(string path, string client, string label, bool privateCorpus)
     {
         if (!File.Exists(path)) return false;
-        var exceptions = 0; var invalid = false; var shutdown = false; var severe = 0;
+        var exceptions = 0; var invalid = false; var shutdown = false;
+        var ioUringStartupErrors = 0; var otherErrors = 0; var fatal = 0; var unhandled = 0;
         foreach (var raw in File.ReadLines(path))
         {
             var line = AnsiRegex().Replace(raw, "");
@@ -472,10 +473,14 @@ internal sealed partial class SweepRunner(SweepConfiguration configuration)
             { exceptions++; if (!privateCorpus && exceptions <= 20) Console.WriteLine(line); }
             invalid |= InvalidBlockRegex().IsMatch(line);
             shutdown |= line.Contains("Nethermind is shut down", StringComparison.Ordinal);
-            if (SevereRegex().IsMatch(line)) severe++;
+            if (line.Contains("Fatal", StringComparison.OrdinalIgnoreCase)) fatal++;
+            else if (line.Contains("Unhandled", StringComparison.OrdinalIgnoreCase)) unhandled++;
+            else if (line.Contains("io_uring_queue_init_params", StringComparison.OrdinalIgnoreCase) && line.Contains("ERROR", StringComparison.OrdinalIgnoreCase)) ioUringStartupErrors++;
+            else if (line.Contains("ERROR", StringComparison.OrdinalIgnoreCase)) otherErrors++;
         }
         if (exceptions > 0) Console.WriteLine($"::warning::{label}: {exceptions} Exception line(s) in node log");
-        if (severe > 0) Console.WriteLine($"::warning::{label}: {severe} severe log line(s)");
+        var severe = ioUringStartupErrors + otherErrors + fatal + unhandled;
+        if (severe > 0) Console.WriteLine($"::warning::{label}: {severe} severe log line(s) io_uring_queue_init_params={ioUringStartupErrors} other_errors={otherErrors} fatal={fatal} unhandled={unhandled}");
         if (privateCorpus) File.Delete(path);
         return client == "nethermind" && (exceptions > 0 || invalid || !shutdown);
     }
@@ -567,6 +572,4 @@ internal sealed partial class SweepRunner(SweepConfiguration configuration)
     private static partial Regex AnsiRegex();
     [GeneratedRegex(@"invalid[\s_-]*block", RegexOptions.IgnoreCase)]
     private static partial Regex InvalidBlockRegex();
-    [GeneratedRegex("Unhandled|Fatal|ERROR", RegexOptions.IgnoreCase)]
-    private static partial Regex SevereRegex();
 }
