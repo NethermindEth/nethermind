@@ -2,8 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Nethermind.Core;
-using Nethermind.Core.Crypto;
-using Nethermind.Core.Extensions;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Evm.Precompiles;
 using Nethermind.Evm.TransactionProcessing;
@@ -19,15 +17,11 @@ public partial class FrameTxProcessorTests
 {
     private static readonly byte[] RecipientSignature = Eip8151Tests.CreateInput(TestItem.PrivateKeyC);
 
-    /// <remarks>The EIP-8151 transient-storage vouch, which applies without EIP-8565, is discarded between frames.</remarks>
     [Test]
-    public void Execute_VouchInAFrame_ServesEcRecoverInALaterFrame([Values] bool eip8565)
+    public void Execute_VouchInAFrame_ServesEcRecoverInALaterFrame()
     {
-        UseEip8565(eip8565);
-        byte[] vouch = eip8565
-            ? VouchCode(Eip8151Tests.VouchKey(RecipientSignature)).Op(Instruction.STOP).Done
-            : Prepare.EvmCode.PushData(UInt256.One).PushData(TransientVouchSlot(RecipientSignature)).Op(Instruction.TSTORE).Op(Instruction.STOP).Done;
-        DeployContract(Recipient, vouch);
+        UseEip8565();
+        DeployContract(Recipient, VouchCode(Eip8151Tests.VouchKey(RecipientSignature)).Op(Instruction.STOP).Done);
         DeployContract(Observer, RecordEcRecoverCode(RecipientSignature));
         Transaction tx = FrameTx(nonce: 0,
             SelfVerifyFrame(),
@@ -37,13 +31,13 @@ public partial class FrameTxProcessorTests
         TransactionResult result = Process(tx);
 
         Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
-        AssertStorage(Observer, 0, eip8565 ? AddressAsWord(Recipient) : UInt256.Zero);
+        AssertStorage(Observer, 0, AddressAsWord(Recipient));
     }
 
     [Test]
     public void Execute_VouchInAnAtomicBatch_GoesWithTheUnroll([Values] bool batchFails)
     {
-        UseEip8565(true);
+        UseEip8565();
         Address terminator = TestItem.AddressD;
         DeployContract(Recipient, VouchCode(Eip8151Tests.VouchKey(RecipientSignature)).Op(Instruction.STOP).Done);
         DeployContract(terminator, batchFails ? RevertWithWord(0) : Prepare.EvmCode.Op(Instruction.STOP).Done);
@@ -63,7 +57,7 @@ public partial class FrameTxProcessorTests
     [Test]
     public void Execute_VouchInAFrame_GoesWithTheFrameRevert([Values] bool frameReverts)
     {
-        UseEip8565(true);
+        UseEip8565();
         Prepare vouch = VouchCode(Eip8151Tests.VouchKey(RecipientSignature));
         DeployContract(Recipient, (frameReverts ? vouch.PushData(0).PushData(0).Op(Instruction.REVERT) : vouch.Op(Instruction.STOP)).Done);
         DeployContract(Observer, RecordEcRecoverCode(RecipientSignature));
@@ -78,18 +72,14 @@ public partial class FrameTxProcessorTests
         AssertStorage(Observer, 0, frameReverts ? UInt256.Zero : AddressAsWord(Recipient));
     }
 
-    private void UseEip8565(bool enabled)
+    private void UseEip8565()
     {
         _spec.IsEip8151Enabled = true;
-        _spec.IsEip8565Enabled = enabled;
+        _spec.IsEip8565Enabled = true;
         DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
     }
 
     private static Prepare VouchCode(byte[] key) => Prepare.EvmCode.PushData(UInt256.One).PushData(key).Op(Instruction.VOUCH);
-
-    /// <summary>The EIP-8151 transient-storage slot under which an account vouches for <paramref name="input"/>.</summary>
-    private static byte[] TransientVouchSlot(byte[] input) =>
-        Keccak.Compute(Bytes.Concat(Eip8151Constants.VouchPrefix.ToArray(), input)).BytesToArray();
 
     /// <summary>Stores to slot 0 the word ecRecover leaves at the output for <paramref name="input"/>, zero for empty output.</summary>
     private static byte[] RecordEcRecoverCode(byte[] input) => Prepare.EvmCode

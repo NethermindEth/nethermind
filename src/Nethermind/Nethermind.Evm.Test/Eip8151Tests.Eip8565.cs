@@ -15,7 +15,7 @@ namespace Nethermind.Evm.Test;
 
 /// <summary>
 /// EIP-8565: the <c>VOUCH</c> instruction writes the executing account's vouch storage, which lasts the whole
-/// transaction and reverts with its frame, and ecRecover then reads it in place of the EIP-8151 transient-storage vouch.
+/// transaction and reverts with its frame, and ecRecover then reads it when the EIP-8151 code check rejects the account.
 /// </summary>
 public partial class Eip8151Tests
 {
@@ -149,21 +149,26 @@ public partial class Eip8151Tests
         Assert.That(Read(0).Output, Is.EqualTo(vouched ? AsWord(Recipient) : SentinelWord));
     }
 
-    /// <remarks>EIP-8565 replaces the EIP-8151 transient-storage vouch; before it, <c>VOUCH</c> is undefined.</remarks>
+    /// <remarks>EIPs#12983 removed the transient-storage vouch from EIP-8151, so a <c>TSTORE</c> under its slot,
+    /// <c>keccak256(keccak256("EIP-8151 vouch") ++ input)</c>, vouches for nothing, with or without EIP-8565. Before
+    /// EIP-8565, <c>VOUCH</c> is undefined.</remarks>
     [Test]
-    public void Vouch_source_follows_eip8565([Values] bool eip8565Enabled, [Values] bool vouchThroughOpcode)
+    public void Only_the_vouch_opcode_vouches([Values] bool eip8565Enabled, [Values] bool vouchThroughOpcode)
     {
         _spec.IsEip8565Enabled = eip8565Enabled;
         Prepare signerCode = vouchThroughOpcode
             ? Vouch(Prepare.EvmCode, VouchKey(ValidInput), UInt256.One)
-            : Prepare.EvmCode.PushData(UInt256.One).PushData(VouchSlot(ValidInput)).Op(Instruction.TSTORE);
+            : Prepare.EvmCode.PushData(UInt256.One).PushData(RemovedTransientVouchSlot(ValidInput)).Op(Instruction.TSTORE);
         DeploySigner(signerCode.Op(Instruction.STOP).Done);
         Prepare code = Prepare.EvmCode.Call(Signer, 100_000).Op(Instruction.POP);
 
         Run(MeasureEcRecover(code, 0, Instruction.STATICCALL, PrecompileGasLimit, ValidInput).Done);
 
-        Assert.That(Read(0).Output, Is.EqualTo(vouchThroughOpcode == eip8565Enabled ? AsWord(Signer) : SentinelWord));
+        Assert.That(Read(0).Output, Is.EqualTo(vouchThroughOpcode && eip8565Enabled ? AsWord(Signer) : SentinelWord));
     }
+
+    private static byte[] RemovedTransientVouchSlot(byte[] input) =>
+        Keccak.Compute(Bytes.Concat(Keccak.Compute("EIP-8151 vouch"u8).BytesToArray(), input)).BytesToArray();
 
     /// <summary>The EIP-8565 key of an ecRecover input: the hash of its first 128 bytes, zero-padded.</summary>
     internal static byte[] VouchKey(byte[] input) => Keccak.Compute(CreatePaddedInput(input)).BytesToArray();
