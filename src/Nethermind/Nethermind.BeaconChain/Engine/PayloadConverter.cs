@@ -97,7 +97,7 @@ public static class PayloadConverter
         ExecutionPayloadV4 payload = ToExecutionPayloadV4(envelope.Payload!);
         payload.ParentBeaconBlockRoot = envelope.ParentBeaconBlockRoot;
         payload.ExecutionRequests = ToExecutionRequestsList(envelope.ExecutionRequests);
-        return payload.CalculateHashWithoutDecoding();
+        return payload.CalculateHashFromEncodedPayload();
     }
 
     private static Core.Withdrawal[] ToCoreWithdrawals(SszWithdrawal[]? withdrawals)

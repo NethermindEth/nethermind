@@ -17,6 +17,7 @@ namespace Nethermind.State.Proofs;
 public sealed partial class TxTrie : PatriciaTrie<Transaction>
 {
     private static readonly TxDecoder _txDecoder = TxDecoder.Instance;
+    private const int FrameLeafLength = 1 + FrameTxSsz.RootLength;
 
     /// <inheritdoc/>
     /// <param name="transactions">The transactions to build the trie of.</param>
@@ -25,26 +26,28 @@ public sealed partial class TxTrie : PatriciaTrie<Transaction>
 
     protected override void Initialize(ReadOnlySpan<Transaction> list)
     {
-        int key = 0;
-
-        foreach (Transaction transaction in list)
+        TransactionEncoder encoder = default;
+        for (int key = 0; key < list.Length; key++)
         {
-            ref readonly Memory<byte> rlp = ref transaction.PreHash;
-            CappedArray<byte> buffer = (rlp.Length > 0) ?
-                CopyExistingRlp(rlp.Span, _bufferPool) :
-                _txDecoder.EncodeToCappedArray(transaction, rlpBehaviors: RlpBehaviors.SkipTypedWrapping, bufferPool: _bufferPool);
-            CappedArray<byte> keyBuffer = Rlp.EncodeToCappedArray(key, _bufferPool);
-            key++;
-
-            Set(keyBuffer.AsSpan(), buffer);
+            CappedArray<byte> buffer = EncodeValue(list[key], encoder, _bufferPool);
+            Set(Rlp.EncodeToCappedArray(key, _bufferPool).AsSpan(), buffer);
         }
+    }
 
-        static CappedArray<byte> CopyExistingRlp(ReadOnlySpan<byte> rlp, ICappedArrayPool? bufferPool)
+    private static CappedArray<byte> EncodeValue<T, TEncoder>(T item, TEncoder encoder, ICappedArrayPool? pool)
+        where TEncoder : struct, IndexedTrieRoot.IValueEncoder<T>
+    {
+        ReadOnlySpan<byte> encoded = encoder.GetEncodedValue(item);
+        int length = encoded.IsEmpty ? encoder.GetLength(item) : encoded.Length;
+        CappedArray<byte> buffer = pool.SafeRent(length);
+        if (encoded.IsEmpty)
         {
-            CappedArray<byte> buffer = bufferPool.SafeRent(rlp.Length);
-            rlp.CopyTo(buffer.AsSpan());
-            return buffer;
+            RlpWriter writer = RlpWriter.ContentWriter(buffer.AsSpan());
+            encoder.Encode(ref writer, item);
+            Rlp.CheckLength(in writer, length);
         }
+        else encoded.CopyTo(buffer.AsSpan());
+        return buffer;
     }
 
     public static Hash256 CalculateRoot(ReadOnlySpan<Transaction> transactions) =>
@@ -57,43 +60,59 @@ public sealed partial class TxTrie : PatriciaTrie<Transaction>
         foreach (byte[] value in encodedTransactions)
         {
             // Empty values delete keys in PatriciaTree.Set, so they cannot use the dense indexed trie.
-            if (value is null || value.Length == 0) return CalculateSparseRoot<byte[], EncodedTransactionEncoder>(encodedTransactions, default);
+            if (value is null || value.Length == 0) return CalculateSparseRoot(encodedTransactions);
         }
         return new IndexedTrieRoot.Calculator<byte[], EncodedTransactionEncoder>(encodedTransactions, default).Calculate();
     }
 
-    private static Hash256 CalculateSparseRoot<T, TEncoder>(ReadOnlySpan<T> values, TEncoder encoder)
-        where TEncoder : struct, IndexedTrieRoot.IValueEncoder<T>
+    private static Hash256 CalculateSparseRoot(ReadOnlySpan<byte[]> values)
     {
         bool canBeParallel = values.Length > MinItemsForParallelRootHash;
         using TrackingCappedArrayPool pool = new(values.Length * 4, canBeParallel: canBeParallel);
         TxTrie trie = new(ReadOnlySpan<Transaction>.Empty, bufferPool: pool, canBeParallel: canBeParallel);
+        EncodedTransactionEncoder encoder = default;
         for (int key = 0; key < values.Length; key++)
         {
-            ReadOnlySpan<byte> value = encoder.GetEncodedValue(values[key]);
-            CappedArray<byte> buffer = pool.Rent(value.Length);
-            value.CopyTo(buffer.AsSpan());
+            if (values[key] is not { Length: > 0 } value) continue;
+            CappedArray<byte> buffer = EncodeValue(value, encoder, pool);
             trie.Set(Rlp.EncodeToCappedArray(key, pool).AsSpan(), buffer);
         }
         trie.UpdateRootHash(canBeParallel);
         return trie.RootHash;
     }
 
+    // EIP-8141 commits the type byte and the full SSZ transaction root, including proofs.
+    private static void EncodeFrame(ref RlpWriter writer, Memory<byte> encoded, Transaction? transaction = null)
+    {
+        Span<byte> leaf = stackalloc byte[FrameLeafLength];
+        leaf[0] = (byte)TxType.FrameTx;
+        // A block body read for sync may hold only the typed encoding and the transaction hash.
+        if (encoded.IsEmpty && transaction is not null)
+            FrameTxSsz.WriteTransactionRoot(transaction, leaf[1..]);
+        else
+            FrameTxHash.WriteTransactionRoot(encoded, leaf[1..]);
+        writer.WriteEncoded(leaf);
+    }
+
     private readonly struct TransactionEncoder : IndexedTrieRoot.IValueEncoder<Transaction>
     {
         public IndexedTrieRoot.LeafBatching Batching => IndexedTrieRoot.LeafBatching.None;
         public void PreparePositions(ReadOnlySpan<Transaction> items, int start, int end) { }
-        public ReadOnlySpan<byte> GetEncodedValue(Transaction item) => item.PreHash.Span;
-        public int GetLength(Transaction item) => _txDecoder.GetLength(item, RlpBehaviors.SkipTypedWrapping);
-        public void Encode(ref RlpWriter writer, Transaction item) => _txDecoder.Encode(ref writer, item, RlpBehaviors.SkipTypedWrapping);
+        public ReadOnlySpan<byte> GetEncodedValue(Transaction item) => item.Type == TxType.FrameTx ? default : item.PreHash.Span;
+        public int GetLength(Transaction item) => item.Type == TxType.FrameTx ? FrameLeafLength : _txDecoder.GetLength(item, RlpBehaviors.SkipTypedWrapping);
+        public void Encode(ref RlpWriter writer, Transaction item)
+        {
+            if (item.Type == TxType.FrameTx) EncodeFrame(ref writer, item.PreHash, item);
+            else _txDecoder.Encode(ref writer, item, RlpBehaviors.SkipTypedWrapping);
+        }
     }
 
     private readonly struct EncodedTransactionEncoder : IndexedTrieRoot.IValueEncoder<byte[]>
     {
         public IndexedTrieRoot.LeafBatching Batching => IndexedTrieRoot.LeafBatching.Encoded;
         public void PreparePositions(ReadOnlySpan<byte[]> items, int start, int end) { }
-        public ReadOnlySpan<byte> GetEncodedValue(byte[] item) => item;
-        public int GetLength(byte[] item) => item.Length;
-        public void Encode(ref RlpWriter writer, byte[] item) => writer.WriteEncoded(item);
+        public ReadOnlySpan<byte> GetEncodedValue(byte[] item) => item[0] == (byte)TxType.FrameTx ? default : item;
+        public int GetLength(byte[] item) => item[0] == (byte)TxType.FrameTx ? FrameLeafLength : item.Length;
+        public void Encode(ref RlpWriter writer, byte[] item) => EncodeFrame(ref writer, item);
     }
 }

@@ -48,6 +48,7 @@ public partial class MempoolTxDecoderTests
             if (mempoolTx.Transaction.Type == TxType.FrameTx && (rlpBehaviors & RlpBehaviors.ExcludeHashes) == 0)
             {
                 Assert.That(decoded.Transaction.FrameSigHash, Is.EqualTo(FrameTxSigHash.Compute(decoded.Transaction)));
+                Assert.That(decoded.Transaction.FullHash, Is.EqualTo(FrameTxHash.ComputeFullHash(mempoolTx.Transaction)));
             }
             if (mempoolTx.NetworkWrapper is null)
             {

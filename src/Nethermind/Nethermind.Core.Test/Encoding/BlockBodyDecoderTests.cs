@@ -147,16 +147,16 @@ public class BlockBodyDecoderTests
             Is.EqualTo(transactions.Select(static tx => tx.GasLimit)));
     }
 
-    [Test]
-    public void Reads_the_full_gas_budget_of_a_frame_transaction()
+    [TestCase(263UL, 9_000UL + 70 * 64)]
+    [TestCase(4_263UL, 9_000UL + 475 + 4_263)]
+    public void Reads_the_full_gas_budget_of_a_frame_transaction(ulong execution, ulong expected)
     {
         Transaction frameTx = FrameTxTestFrames.FrameTx(
-            new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, null, 263, UInt256.Zero, ReadOnlyMemory<byte>.Empty));
+            new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, null, execution, UInt256.Zero, ReadOnlyMemory<byte>.Empty));
         Block block = Build.A.Block.WithTransactions(frameTx).TestObject;
 
-        // Intrinsic 9,000 + one frame 475 + frame gas limit 263; the decoded GasLimit is only the 263.
         Assert.That(BlockBodyDecoder.ReadTransactionGasLimits(new BlockDecoder().Encode(block), Eip8141Prototype.Instance),
-            Is.EqualTo(new[] { 9_738UL }));
+            Is.EqualTo(new[] { expected }));
     }
 
     [Test]

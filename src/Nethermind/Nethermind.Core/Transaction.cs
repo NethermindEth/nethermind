@@ -331,7 +331,7 @@ namespace Nethermind.Core
             }
         }
 
-        /// <summary>The EIP-8141 full hash, <c>keccak(FRAME_TX_TYPE || rlp(payload))</c>, memoized once computed.</summary>
+        /// <summary>The EIP-8141 payload hash, the first 32 bytes of the SSZ transaction root including proofs.</summary>
         /// <remarks>Dropped with <see cref="FrameSigHash"/>. Read it through <c>FrameTxHash.GetFullHash</c>, which computes it when absent.</remarks>
         public Hash256? FullHash
         {

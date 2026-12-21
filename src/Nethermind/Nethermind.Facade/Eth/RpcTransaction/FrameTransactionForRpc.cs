@@ -98,6 +98,13 @@ public class FrameTransactionForRpc : EIP1559TransactionForRpc, IFromTransaction
         if (!FrameForRpc.TryToFrames(Frames, out TxFrame[]? frames))
             return RpcTransactionErrors.NullEntryIn("frames");
 
+        if (BlobVersionedHashes is not null)
+        {
+            foreach (byte[]? hash in BlobVersionedHashes)
+                if (hash is not { Length: Eip4844Constants.BytesPerBlobVersionedHash })
+                    return RpcTransactionErrors.InvalidBlobVersionedHashSize;
+        }
+
         // The caller's gas field is not what this type spends, so the cap the base applied to
         // Transaction.GasLimit leaves the work a frame transaction asks for unbounded.
         ulong effectiveCap = gasCap.EffectiveGasCap();

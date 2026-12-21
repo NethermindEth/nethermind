@@ -435,12 +435,11 @@ public class BlockDecoderTests
     public void Frame_transaction_hash_is_the_signature_hash_on_every_encoded_block_path()
     {
         // The "mixed" vector of the EIP's test cases.
-        byte[] frameTxEncoding = Bytes.FromHexString(
-            "0x06f9014701c007941111111111111111111111111111111111111111f8fcf8630380942222222222222222222222222222222222222222c4821f408080b8442020000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000000001f8630380942222222222222222222222222222222222222222c4821f408080b8442020000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000030002cf010380c58301388080808412345678e10280943333333333333333333333333333333333333333c48275308080830080ffce880de0b6b3a7640000843b9aca00e1a0010657f37554c781402a22917dee2f75def7ab966d7b770905398eba3c444014");
+        byte[] frameTxEncoding = Bytes.FromHexString(FrameTxSszTests.MixedTransaction);
         Transaction frameTx = TxDecoder.Instance.Decode(frameTxEncoding, RlpBehaviors.SkipTypedWrapping)!;
         // Without a hash, so receipt recovery from a block in memory has to compute it.
         Transaction unhashed = TxDecoder.Instance.Decode(frameTxEncoding, RlpBehaviors.SkipTypedWrapping | RlpBehaviors.ExcludeHashes)!;
-        Hash256 expected = new("0x7838dee39c2d283c38d2c4dd2cc884ed8901f2e5d1d6b21aa98ffa4b8fb4ea10");
+        Hash256 expected = new(Bytes.FromHexString(FrameTxSszTests.MixedWideSigHash).AsSpan(0, Hash256.Size));
         Transaction legacy = Build.A.Transaction.WithNonce(1).WithType(TxType.Legacy).Signed().TestObject;
         Block block = Build.A.Block.WithNumber(1).WithBaseFeePerGas(1).WithTransactions(legacy, frameTx).TestObject;
         BlockDecoder decoder = new();
