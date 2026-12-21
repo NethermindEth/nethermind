@@ -26,6 +26,7 @@ using Nethermind.Core.Test.Blockchain;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Modules;
 using Nethermind.Evm.Tracing;
+using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.State;
 using Nethermind.TxPool;
@@ -1972,6 +1973,41 @@ public class BlockchainProcessorTests
             .Sleep(10)
             .CountIs(0)
             .QueueIsEmpty(3);
+
+    [Test]
+    public async Task Total_difficulty_is_looked_up_unless_a_zero_difficulty_tip_extends_the_last_one()
+    {
+        Block powBlock = Build.A.Block.WithNumber(1).WithDifficulty(2).TestObject;
+        Block terminalBlock = Build.A.Block.WithParent(powBlock).WithDifficulty(2).TestObject;
+        Block firstPosBlock = Build.A.Block.WithParent(terminalBlock).WithDifficulty(0).TestObject;
+        Block secondPosBlock = Build.A.Block.WithParent(firstPosBlock).WithDifficulty(0).TestObject;
+        Block otherTerminalBlock = Build.A.Block.WithParent(powBlock).WithDifficulty(3).TestObject;
+        Block otherPosBlock = Build.A.Block.WithParent(otherTerminalBlock).WithDifficulty(0).TestObject;
+        Block unknownPosBlock = Build.A.Block.WithParentHash(TestItem.KeccakA).WithNumber(5).WithDifficulty(0).TestObject;
+        Block unknownPosChild = Build.A.Block.WithParent(unknownPosBlock).WithDifficulty(0).TestObject;
+
+        List<Hash256> lookedUp = [];
+        IBlockTree blockTree = Substitute.For<IBlockTree>();
+        blockTree.GetTotalDifficulty(Arg.Any<BlockHeader>()).Returns(call =>
+        {
+            Hash256 hash = call.Arg<BlockHeader>().Hash!;
+            lookedUp.Add(hash);
+            return hash == unknownPosBlock.Hash ? null : (UInt256?)4;
+        });
+        blockTree.IsKnownBlock(default, default!).ReturnsForAnyArgs(true);
+        IBranchProcessor branchProcessor = Substitute.For<IBranchProcessor>();
+        await using BlockchainProcessor processor = new(blockTree, branchProcessor, [], Substitute.For<IStateReader>(), LimboLogs.Instance,
+            new BlockchainProcessor.Options(), Substitute.For<IProcessingStats>(), new BlockTreeMutationLock(), new BlockProcessingTracker());
+
+        Block[][] batches = [[powBlock], [terminalBlock, firstPosBlock], [secondPosBlock], [otherPosBlock], [unknownPosBlock], [unknownPosChild]];
+        foreach (Block[] batch in batches)
+        {
+            branchProcessor.Process(default, default!, default, default!, default).ReturnsForAnyArgs(batch);
+            processor.Process(batch[^1], ProcessingOptions.ProducingBlock, NullBlockTracer.Instance);
+        }
+
+        Assert.That(lookedUp, Is.EqualTo(new[] { powBlock.Hash, firstPosBlock.Hash, otherPosBlock.Hash, unknownPosBlock.Hash, unknownPosChild.Hash }));
+    }
 
     [Test]
     public void ProcessingLongRangeFastSync_ProcessOnlyLastBlock() => When.ProcessingBlocks

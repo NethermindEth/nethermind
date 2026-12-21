@@ -99,6 +99,8 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
     private Task? _recoveryTask;
     private Task? _processorTask;
     private DateTime _lastProcessedBlock;
+    // The block that Metrics.TotalDifficulty was last set for, or null when its total difficulty was unknown.
+    private Hash256? _totalDifficultyMetricBlockHash;
 
     private int _currentRecoveryQueueSize;
     private bool _isProcessingBlock;
@@ -888,9 +890,7 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
         if (processedBlocks.Length > 0)
         {
             lastProcessed = processedBlocks[^1];
-            // A zero-difficulty block leaves the total difficulty unchanged, so it is only looked up when not yet known.
-            if (!lastProcessed.Difficulty.IsZero || Metrics.TotalDifficulty.IsZero)
-                Metrics.TotalDifficulty = _blockTree.GetTotalDifficulty(lastProcessed.Header) ?? UInt256.Zero;
+            UpdateTotalDifficultyMetric(lastProcessed);
         }
         else
         {
@@ -930,6 +930,20 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
     public bool IsProcessingBlocks(ulong? maxProcessingInterval) =>
         _processorTask?.IsCompleted == false && _recoveryTask?.IsCompleted == false &&
         (_pauseGate.IsPaused || maxProcessingInterval is null || _lastProcessedBlock.AddSeconds(maxProcessingInterval.Value) > DateTime.UtcNow);
+
+    private void UpdateTotalDifficultyMetric(Block lastProcessed)
+    {
+        // A zero-difficulty block has the total difficulty of its parent, so the metric already holds it.
+        if (lastProcessed.Difficulty.IsZero && lastProcessed.ParentHash == _totalDifficultyMetricBlockHash)
+        {
+            _totalDifficultyMetricBlockHash = lastProcessed.Hash;
+            return;
+        }
+
+        UInt256? totalDifficulty = _blockTree.GetTotalDifficulty(lastProcessed.Header);
+        Metrics.TotalDifficulty = totalDifficulty ?? UInt256.Zero;
+        _totalDifficultyMetricBlockHash = totalDifficulty is null ? null : lastProcessed.Hash;
+    }
 
     private Block[]? ProcessBranch(in ProcessingBranch processingBranch, ProcessingOptions options, IBlockTracer tracer, CancellationToken token, out string? error)
     {
