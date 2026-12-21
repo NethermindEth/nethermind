@@ -3,6 +3,7 @@
 
 using System;
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -113,17 +114,26 @@ public class ParityTraceResultConverter : JsonConverter<ParityTraceResult>
 
     private static long ReadSignedQuantity(ref Utf8JsonReader reader)
     {
-        string text = reader.GetString() ?? throw new JsonException("Expected a signed hex quantity.");
-        bool negative = text.StartsWith('-');
-        ReadOnlySpan<char> digits = text.AsSpan(negative ? 1 : 0);
-        if (!digits.StartsWith("0x") || !ulong.TryParse(digits[2..], NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out ulong magnitude))
+        // Longer than any quantity a long holds, "-0x" and 16 digits, even escaped.
+        const int MaxLength = 128;
+        if (reader.TokenType != JsonTokenType.String
+            || (reader.HasValueSequence ? reader.ValueSequence.Length : reader.ValueSpan.Length) > MaxLength)
         {
-            throw new JsonException($"Invalid signed hex quantity {text}.");
+            throw new JsonException("Expected a signed hex quantity.");
+        }
+
+        Span<byte> buffer = stackalloc byte[MaxLength];
+        ReadOnlySpan<byte> text = buffer[..reader.CopyString(buffer)];
+        bool negative = text is [(byte)'-', ..];
+        ReadOnlySpan<byte> digits = text[(negative ? 1 : 0)..];
+        if (!digits.StartsWith("0x"u8) || !ulong.TryParse(digits[2..], NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out ulong magnitude))
+        {
+            throw new JsonException($"Invalid signed hex quantity {Encoding.UTF8.GetString(text)}.");
         }
 
         if (negative ? magnitude > (ulong)long.MaxValue + 1 : magnitude > long.MaxValue)
         {
-            throw new JsonException($"Signed hex quantity {text} is out of range.");
+            throw new JsonException($"Signed hex quantity {Encoding.UTF8.GetString(text)} is out of range.");
         }
 
         return negative ? unchecked(-(long)magnitude) : (long)magnitude;

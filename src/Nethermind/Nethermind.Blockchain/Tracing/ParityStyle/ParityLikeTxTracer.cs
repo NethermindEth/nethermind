@@ -537,6 +537,9 @@ public partial class ParityLikeTxTracer : TxTracer, ITraceOperationStart
             _currentOperation.Cost += gas;
         }
 
+        // A call its depth or balance check rejects refunds the NEW_ACCOUNT state gas it charged, so it charges none.
+        if (!callType.IsAnyCreate()) SetOperationStateGasCost(0);
+
         // Like one that entered its frame, a nested zero-value precompile call is left out of the trace.
         if (isPrecompileCall && value.IsZero)
         {

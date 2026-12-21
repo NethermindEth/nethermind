@@ -766,7 +766,7 @@ public partial class ParityLikeTxTracerTests : VirtualMachineTestsBase
     }
 
     [Test]
-    public void Create2_address_collision_has_a_failed_create_frame()
+    public void Create2_address_collision_has_a_failed_create_frame([Values] bool amsterdam)
     {
         byte[] initCode = Prepare.EvmCode.ForInitOf(new byte[3]).Done;
         byte[] salt = [1];
@@ -780,7 +780,8 @@ public partial class ParityLikeTxTracerTests : VirtualMachineTestsBase
             .Op(Instruction.STOP)
             .Done;
 
-        (ParityLikeTxTrace trace, _, _) = ExecuteAndTraceParityCall(MainnetSpecProvider.PragueActivation, 1_000_000, code);
+        (ParityLikeTxTrace trace, _, _) = ExecuteAndTraceParityCall(amsterdam ? MainnetSpecProvider.AmsterdamActivation : MainnetSpecProvider.PragueActivation,
+            1_000_000, code);
 
         List<ParityTraceAction> subtraces = trace.Action!.Subtraces;
         ParityTraceAction collided = subtraces[1];
@@ -795,6 +796,8 @@ public partial class ParityLikeTxTracerTests : VirtualMachineTestsBase
             Assert.That(collided.Subtraces, Is.Empty, "[1] subtraces");
             Assert.That(collided.Gas, Is.GreaterThan(0UL), "[1] gas");
             Assert.That(collided.TraceAddress, Is.SequenceEqualTo(new[] { 1 }), "[1] address");
+            // The transaction carries no gas above the EIP-7825 cap, so the reservoir is empty but still reported.
+            Assert.That(collided.StateGasReservoir, Is.EqualTo(amsterdam ? 0UL : null), "[1] state gas reservoir");
             Assert.That(subtraces[2].Type, Is.EqualTo("call"), "[2] type");
             Assert.That(subtraces[2].TraceAddress, Is.SequenceEqualTo(new[] { 2 }), "[2] address");
         }

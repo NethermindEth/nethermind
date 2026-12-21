@@ -177,6 +177,7 @@ public partial class ParityLikeTxTracer : IFrameTxReceiptTracer
             _frameReceipts = frameReceipts;
 
             EnsureRoot();
+            bool isEip8037Enabled = tracer._spec?.IsEip8037Enabled == true;
             int frameCount = Math.Min(frameReceipts.Length, _frames.Length);
             // The processor reports every frame's end before the receipts, so each dispatched frame is claimed here.
             List<ParityTraceAction> ordered = [with(frameCount)];
@@ -185,6 +186,13 @@ public partial class ParityLikeTxTracer : IFrameTxReceiptTracer
                 ParityTraceAction action = _frameActions?[i] ?? BuildUndispatchedFrameAction(_frames[i], frameReceipts[i], _frameErrors?[i]);
                 action.Gas = _frames[i].ExecutionGasLimit;
                 action.Result?.GasUsed = frameReceipts[i].ExecutionGasUsed;
+                if (isEip8037Enabled)
+                {
+                    // A default-code VERIFY frame runs outside the VM, from its whole state gas limit.
+                    action.StateGasReservoir ??= frameReceipts[i].Status == TxFrameReceipt.StatusSuccess ? _frames[i].StateGasLimit : 0;
+                    // A later frame can still lower this frame's state gas, so only its receipt has the final amount.
+                    action.Result?.StateGasUsed = (long)frameReceipts[i].StateGasUsed;
+                }
                 if (_frameOperations?[i] is { } operation)
                 {
                     operation.Used = operation.Cost > frameReceipts[i].ExecutionGasUsed ? operation.Cost - frameReceipts[i].ExecutionGasUsed : 0;

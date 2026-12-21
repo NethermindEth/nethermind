@@ -12,6 +12,7 @@ using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Evm.State;
 using Nethermind.Evm.TransactionProcessing;
+using Nethermind.Int256;
 using Nethermind.Serialization.Json;
 using Nethermind.Specs;
 using NUnit.Framework;
@@ -45,25 +46,28 @@ public partial class ParityLikeTxTracerTests
         }
     }
 
+    /// <remarks>With a reservoir short of the child's charge, the charge spills into the child's execution gas, which its
+    /// parent's gas used then counts only through the child's.</remarks>
     [Test]
-    public void Amsterdam_parent_counts_the_state_gas_of_its_children([Values] bool childReverts)
+    public void Amsterdam_parent_counts_the_state_gas_of_its_children([Values] bool childReverts, [Values(0UL, 50_000UL, AmsterdamReservoir)] ulong reservoir)
     {
         TestState.CreateAccount(TestItem.AddressC, 1.Ether);
         byte[] childCode = childReverts ? [.. StoreToFreshSlotCode, .. Prepare.EvmCode.Revert(0, 0).Done] : StoreToFreshSlotCode;
         TestState.InsertCode(TestItem.AddressC, childCode, SpecProvider.GenesisSpec);
-        byte[] code = Prepare.EvmCode.Call(TestItem.AddressC, 100_000).Op(Instruction.STOP).Done;
+        byte[] code = Prepare.EvmCode.Call(TestItem.AddressC, 200_000).Op(Instruction.STOP).Done;
 
-        ParityLikeTxTrace trace = TraceAmsterdam(code, AmsterdamReservoir);
+        ParityLikeTxTrace trace = TraceAmsterdam(code, reservoir);
 
         ParityTraceAction child = trace.Action!.Subtraces.Single();
         ParityVmTrace childVmTrace = trace.VmTrace!.Operations.Single(static op => op.Sub is not null).Sub;
         long expected = childReverts ? 0 : GasCostOf.SSetState;
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(child.StateGasReservoir, Is.EqualTo(AmsterdamReservoir));
+            Assert.That(child.StateGasReservoir, Is.EqualTo(reservoir));
             Assert.That(child.Result!.StateGasUsed, Is.EqualTo(expected));
             Assert.That(child.Result.GasUsed, Is.EqualTo(childVmTrace.Operations.Aggregate(0UL, static (sum, op) => sum + op.Cost)));
             Assert.That(trace.Action.Result!.StateGasUsed, Is.EqualTo(expected));
+            Assert.That(trace.Action.Result.GasUsed, Is.EqualTo(SumOfCosts(trace.VmTrace) - child.Gas + child.Result.GasUsed));
         }
     }
 
@@ -157,6 +161,35 @@ public partial class ParityLikeTxTracerTests
             Assert.That(child.Result.GasUsed, Is.EqualTo(SumOfCosts(childVmTrace)));
             Assert.That(trace.Action.Result!.StateGasUsed, Is.Zero);
             Assert.That(new EthereumJsonSerializer().Serialize(child.Result), Does.Contain($"\"stateGasUsed\":\"-0x{GasCostOf.SSetState:x}\""));
+        }
+    }
+
+    /// <remarks>
+    /// A value call its balance check rejects refunds the NEW_ACCOUNT charge it made, so it charges no state gas. The
+    /// stream writes the state gas of an operation that enters a frame only once the frame returns.
+    /// </remarks>
+    [TestCase(Instruction.CALL, false, GasCostOf.NewAccountState)]
+    [TestCase(Instruction.CALL, true, 0L)]
+    [TestCase(Instruction.CREATE, false, GasCostOf.CreateState)]
+    public void Amsterdam_operation_entering_a_frame_reports_its_net_state_gas(Instruction opcode, bool rejected, long stateGasCost)
+    {
+        byte[] code = (opcode == Instruction.CREATE
+                ? Prepare.EvmCode.Create(Prepare.EvmCode.Op(Instruction.STOP).Done, 0)
+                : Prepare.EvmCode.CallWithValue(TestItem.AddressF, 100_000, rejected ? UInt256.MaxValue : 1))
+            .Op(Instruction.STOP)
+            .Done;
+
+        ParityVmOperationTrace buffered = TraceAmsterdam(code, AmsterdamReservoir).VmTrace!.Operations[^2];
+        // The call created its target, which the second run must find empty again.
+        TearDown();
+        Setup();
+        using JsonDocument streamed = JsonDocument.Parse(StreamAmsterdamVmTrace(code, AmsterdamReservoir));
+        JsonElement ops = streamed.RootElement.GetProperty("ops");
+        JsonElement streamedOperation = ops[ops.GetArrayLength() - 2];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(buffered.StateGasCost, Is.EqualTo(stateGasCost), "buffered");
+            Assert.That(streamedOperation.TryGetProperty("stateGasCost", out JsonElement streamedCost) ? streamedCost.GetInt64() : 0, Is.EqualTo(stateGasCost), "streamed");
         }
     }
 
