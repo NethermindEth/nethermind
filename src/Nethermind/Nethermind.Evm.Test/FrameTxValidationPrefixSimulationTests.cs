@@ -913,17 +913,16 @@ public class FrameTxValidationPrefixSimulationTests
         DeployContract(keyVerifier, Prepare.EvmCode.Op(Instruction.STOP).Done);
         DeployContract(Sender, ApproveCode(FrameFlags.ApproveExecution), 1.Ether);
         DeployContract(Sponsor, Eip7851Constants.CreateEcdsaDisabledDelegation(Eip8141Constants.DefaultAccountAddress.Bytes), 1.Ether);
-        byte[] record = new byte[3 * 32];
-        keyVerifier.Bytes.CopyTo(record.AsSpan());
-        record[Address.Size] = (byte)key.Length;
-        key.CopyTo(record, Address.Size + 1);
-        for (int i = 0; i < 3; i++) _stateProvider.Set(new StorageCell(Sponsor, Eip8141Constants.KeySlot + (UInt256)(ulong)i), new UInt256(record.AsSpan(i * 32, 32), isBigEndian: true));
+        byte[] row = new byte[32];
+        keyVerifier.Bytes.CopyTo(row.AsSpan(Eip8141Constants.KeystoreRowConfigLength));
+        DeployContract(Eip8141Constants.KeystoreAddress, Prepare.EvmCode.Op(Instruction.STOP).Done);
+        _stateProvider.Set(new StorageCell(Eip8141Constants.KeystoreAddress, Eip8141DefaultCode.KeystoreRowSlot(Sponsor, key)), new UInt256(row, isBigEndian: true));
         _stateProvider.Commit(Spec);
         _stateProvider.CommitTree(0);
         Transaction tx = FrameTx(nonce: 0,
             FrameTxTestFrames.Proof(keyVerifier, key, new byte[40], [1], 50_000),
             new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecution, target: null, gasLimit: 200_000, UInt256.Zero, default),
-            new TxFrame(FrameMode.Verify, FrameFlags.ApprovePayment, Sponsor, gasLimit: 200_000, UInt256.Zero, default));
+            new TxFrame(FrameMode.Verify, FrameFlags.ApprovePayment, Sponsor, gasLimit: 200_000, UInt256.Zero, key));
 
         (TransactionResult result, FrameTxValidationTracer tracer) = Simulate(tx);
 

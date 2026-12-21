@@ -317,6 +317,12 @@ public static partial class EvmInstructions
             return pushResult;
         }
 
+        if (delegated is not null && CallsDefaultCode<TGasPolicy, TOpCall>(vm, codeSource, delegated))
+        {
+            return CallDefaultCode<TGasPolicy, TOpCall, TTracingInst, TEip7708>(vm, ref stack, ref gas, in dataOffset, in dataLength,
+                in outputOffset, outputLength, caller, target, in callValue, gasLimitUl);
+        }
+
         // Fast-path for calls to externally owned accounts (non-contracts); EIP-8360 transfers need a frame to charge in.
         if (codeInfo.IsEmpty && !TTracingInst.IsActive && !vm.IsTracingActions
             && (!TOpCall.HasOpcodeHooks || !vm.ShouldSkipEoaCallFastPath(TOpCall.ExecutionType, caller, target, codeSource, in callValue))
