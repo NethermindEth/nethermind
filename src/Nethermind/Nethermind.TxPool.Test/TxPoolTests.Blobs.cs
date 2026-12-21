@@ -7705,6 +7705,43 @@ namespace Nethermind.TxPool.Test
             }
         }
 
+        [Test]
+        public async Task Reorg_readds_the_stored_frame_tx_variant_resubmitted_after_its_block()
+        {
+            _txPool = CreatePool(new TxPoolConfig { BlobsSupport = BlobsSupportMode.StorageWithReorgs, HashCacheSize = 0 }, GetBogotaSpecProvider());
+            EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
+            MempoolTransaction pooled = BlobFrameTxWithProof(0x11);
+            MempoolTransaction included = BlobFrameTxWithProof(0x22);
+            Hash256 pooledFullHash = FrameTxHash.GetFullHash(pooled.Transaction);
+
+            AcceptTxResult added = _txPool.SubmitTx(pooled, TxHandlingOptions.None);
+            Block blockA = Build.A.Block.WithNumber(1).WithTransactions(included.Transaction).TestObject;
+            await RaiseBlockAddedToMainAndWaitForNewHead(blockA);
+            _stateProvider.IncrementNonce(TestItem.AddressA);
+
+            AcceptTxResult afterInclusion = _txPool.SubmitTx(BlobFrameTxWithProof(0x11), TxHandlingOptions.None);
+            EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
+            await RaiseBlockAddedToMainAndWaitForNewHead(Build.A.Block.WithNumber(1).TestObject, blockA);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(included.Hash, Is.EqualTo(pooled.Hash));
+                Assert.That(FrameTxHash.GetFullHash(included.Transaction), Is.Not.EqualTo(pooledFullHash));
+                Assert.That(added, Is.EqualTo(AcceptTxResult.Accepted));
+                Assert.That(afterInclusion, Is.EqualTo(AcceptTxResult.OldNonce));
+                Assert.That(_txPool.TryGetPendingTransactionByFullHash(pooledFullHash.ValueHash256, out _), Is.True);
+            }
+        }
+
+        private MempoolTransaction BlobFrameTxWithProof(byte proofFill)
+        {
+            MempoolTransaction built = BuildBlobFrameTx(nonce: 0, blobCount: 1, withSidecar: true);
+            Transaction tx = built.Transaction;
+            tx.Frames = [FrameTxTestFrames.Proof(TestItem.AddressB, [0x01], [0xab], new byte[65].Select(_ => proofFill).ToArray(), gasLimit: 40_000), .. tx.Frames!];
+            tx.Hash = tx.CalculateHash();
+            return new MempoolTransaction(tx, built.NetworkWrapper);
+        }
+
         // Without the sidecar surviving the reload the transaction is neither producible nor servable.
         [Test]
         public void Blob_carrying_frame_tx_sidecar_survives_restart_and_is_servable()

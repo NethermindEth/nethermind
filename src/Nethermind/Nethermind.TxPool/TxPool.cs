@@ -1188,6 +1188,7 @@ namespace Nethermind.TxPool
 
                             blobTx.SenderAddress = senderAddress;
                         }
+                        if (blobTx.Transaction.Type == TxType.FrameTx) _hashCache.DeleteFromCurrentBlock(FrameTxHash.GetFullHash(blobTx.Transaction));
                         SubmitTx(blobTx, TxHandlingOptions.None, ownsTransaction: false, peer: null, out _, reAddedFromReorg: true);
                     }
                     if (_logger.IsTrace) _logger.Trace($"Readded txs from reorged block {previousBlock.Number} (hash {previousBlock.Hash}) to blob pool");
