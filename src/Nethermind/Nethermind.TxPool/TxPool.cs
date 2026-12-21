@@ -631,6 +631,7 @@ namespace Nethermind.TxPool
         internal MempoolTransaction[] GetSenderSnapshot(Address address) => _transactions.GetReadOnlyBucketSnapshot(address);
         internal IChainHeadInfoProvider ChainHeadInfo => _headInfo;
         internal long AccountCacheVersion => _accountCache.Version;
+        internal int PooledFullHashMappingCount => _poolHashByFullHash.Count;
 
         internal ulong GetCachedNonce(Address address)
         {
@@ -1166,6 +1167,7 @@ namespace Nethermind.TxPool
                     // Un-mark the hash first: a blob-carrying tx (type-3 or type-6 frame) is re-added below only
                     // from blob storage, and a dropped one must not stay AlreadyKnown or the sender cannot resend.
                     _hashCache.Delete(tx.Hash!);
+                    if (tx.Type == TxType.FrameTx) _hashCache.DeleteFromCurrentBlock(FrameTxHash.GetFullHash(tx));
                     if (tx.CarriesBlobs)
                     {
                         continue;

@@ -4171,6 +4171,7 @@ namespace Nethermind.TxPool.Test
                 Assert.That(added, Is.EqualTo(AcceptTxResult.Accepted));
                 Assert.That(servedWhilePooled, Is.True);
                 Assert.That(servedAfterRemoval, Is.False);
+                Assert.That(_txPool.PooledFullHashMappingCount, Is.Zero);
             }
         }
 
@@ -7680,6 +7681,27 @@ namespace Nethermind.TxPool.Test
                 Assert.That(_txPool.GetPendingBlobTransactionsCount(), Is.EqualTo(0));
                 Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted),
                     "a blob-carrying frame tx dropped on reorg must not stay AlreadyKnown");
+            }
+        }
+
+        [Test]
+        public async Task Frame_tx_first_seen_after_its_block_is_readded_when_that_block_is_reorged_out()
+        {
+            _txPool = CreatePool(new TxPoolConfig { BlobsSupport = BlobsSupportMode.InMemory }, GetBogotaSpecProvider());
+            EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
+            MempoolTransaction tx = FrameTxWithProof(0x11);
+            Block blockA = Build.A.Block.WithNumber(1).WithTransactions(tx.Transaction).TestObject;
+            await RaiseBlockAddedToMainAndWaitForNewHead(blockA);
+            _stateProvider.IncrementNonce(TestItem.AddressA);
+
+            AcceptTxResult afterInclusion = _txPool.SubmitTx(tx, TxHandlingOptions.None);
+            EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
+            await RaiseBlockAddedToMainAndWaitForNewHead(Build.A.Block.WithNumber(1).TestObject, blockA);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(afterInclusion, Is.EqualTo(AcceptTxResult.OldNonce));
+                Assert.That(_txPool.TryGetPendingTransaction(tx.Hash!, out _), Is.True);
             }
         }
 
