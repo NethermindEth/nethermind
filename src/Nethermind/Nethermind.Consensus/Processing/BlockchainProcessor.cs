@@ -888,7 +888,9 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
         if (processedBlocks.Length > 0)
         {
             lastProcessed = processedBlocks[^1];
-            Metrics.TotalDifficulty = _blockTree.GetTotalDifficulty(lastProcessed.Header) ?? UInt256.Zero;
+            // A zero-difficulty block leaves the total difficulty unchanged, so it is only looked up when not yet known.
+            if (!lastProcessed.Difficulty.IsZero || Metrics.TotalDifficulty.IsZero)
+                Metrics.TotalDifficulty = _blockTree.GetTotalDifficulty(lastProcessed.Header) ?? UInt256.Zero;
         }
         else
         {
