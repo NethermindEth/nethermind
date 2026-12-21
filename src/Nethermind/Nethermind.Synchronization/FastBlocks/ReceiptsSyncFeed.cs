@@ -3,6 +3,7 @@
 
 using System;
 using System.Buffers;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Threading;
@@ -48,7 +49,7 @@ namespace Nethermind.Synchronization.FastBlocks
         }
 
         protected override Func<bool> HasPivot =>
-            () => _receiptStorage.HasBlock(_blockTree.SyncPivot.BlockNumber, _blockTree.SyncPivot.BlockHash);
+            () => _blockTree.SyncPivot is (ulong pivotNumber, { } pivotHash) && _receiptStorage.HasBlock(pivotNumber, pivotHash);
 
         private readonly FastBlocksAllocationStrategy _approximateAllocationStrategy = new(TransferSpeedType.Receipts, 0, true);
 
@@ -104,6 +105,7 @@ namespace Nethermind.Synchronization.FastBlocks
             }
 
             _pivotNumber = 0; // First reset in `InitializeFeed`.
+            ResetSyncStatusList();
         }
 
         public override void InitializeFeed()
@@ -122,6 +124,7 @@ namespace Nethermind.Synchronization.FastBlocks
             _syncReport.FastBlocksReceipts.Reset(0, _pivotNumber - _barrier);
         }
 
+        [MemberNotNull(nameof(_syncStatusList))]
         private void ResetSyncStatusList() => _syncStatusList = new SyncStatusList(
                 _blockTree,
                 _pivotNumber,
@@ -185,7 +188,7 @@ namespace Nethermind.Synchronization.FastBlocks
             return batch;
         }
 
-        public override SyncResponseHandlingResult HandleResponse(ReceiptsSyncBatch? batch, PeerInfo peer = null)
+        public override SyncResponseHandlingResult HandleResponse(ReceiptsSyncBatch? batch, PeerInfo? peer = null)
         {
             batch?.MarkHandlingStart();
             try
@@ -199,7 +202,7 @@ namespace Nethermind.Synchronization.FastBlocks
                 int added = InsertReceipts(batch);
                 return added == 0 ? SyncResponseHandlingResult.NoProgress : SyncResponseHandlingResult.OK;
             }
-            catch (Exception)
+            catch (Exception) when (batch is not null)
             {
                 foreach (BlockInfo? batchInfo in batch.Infos)
                 {
@@ -606,7 +609,7 @@ namespace Nethermind.Synchronization.FastBlocks
             {
                 if (prepared.Outcome == ReceiptPreparationOutcome.Encoded && Volatile.Read(ref _receiptStorageTakesEncoded))
                 {
-                    NetworkBlockReceipts network = (NetworkBlockReceipts)response;
+                    NetworkBlockReceipts network = (NetworkBlockReceipts)response!;
                     using MemoryManager<byte>? blockRlp = _blockStore.GetOwnedRlp(blockInfo.BlockNumber, blockInfo.BlockHash);
                     if (blockRlp is not null)
                     {
@@ -629,7 +632,7 @@ namespace Nethermind.Synchronization.FastBlocks
                 }
 
                 TxReceipt[] receipts = prepared.Outcome == ReceiptPreparationOutcome.Encoded
-                    ? DecodeKeptEncoded(prepared.Spec!, (NetworkBlockReceipts)response, index)
+                    ? DecodeKeptEncoded(prepared.Spec!, (NetworkBlockReceipts)response!, index)
                     : prepared.Receipts!;
                 if (preparedBatch.TryPrepare(block, receipts, prepared.Spec!, out result.StorageWrite))
                 {

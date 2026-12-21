@@ -53,7 +53,7 @@ namespace Nethermind.Synchronization.SnapSync
 
         private readonly TimeSpan _stallWarningThreshold = stallWarningThreshold ?? DefaultStallWarningThreshold;
 
-        private const SnapSyncBatch EmptyBatch = null;
+        private const SnapSyncBatch? EmptyBatch = null;
 
         private readonly ISnapProvider _snapProvider = snapProvider;
 
@@ -67,7 +67,7 @@ namespace Nethermind.Synchronization.SnapSync
                 {
                     WarnIfStalled();
 
-                    bool finished = _snapProvider.IsFinished(out SnapSyncBatch request);
+                    bool finished = _snapProvider.IsFinished(out SnapSyncBatch? request);
 
                     if (request is not null)
                     {
@@ -145,22 +145,22 @@ namespace Nethermind.Synchronization.SnapSync
             using IDisposable? responseScope = _snapProvider.BeginResponse();
             try
             {
-                if (batch.AccountRangeResponse is not null)
+                if (batch is { AccountRangeRequest: { } accountRangeRequest, AccountRangeResponse: { } accountRangeResponse })
                 {
-                    result = _snapProvider.AddAccountRange(batch.AccountRangeRequest, batch.AccountRangeResponse);
+                    result = _snapProvider.AddAccountRange(accountRangeRequest, accountRangeResponse);
                 }
-                else if (batch.StorageRangeResponse is not null)
+                else if (batch is { StorageRangeRequest: { } storageRangeRequest, StorageRangeResponse: { } storageRangeResponse })
                 {
-                    result = _snapProvider.AddStorageRange(batch.StorageRangeRequest, batch.StorageRangeResponse);
+                    result = _snapProvider.AddStorageRange(storageRangeRequest, storageRangeResponse);
                 }
-                else if (batch.CodesResponse is not null)
+                else if (batch is { CodesRequest: { } codesRequest, CodesResponse: { } codesResponse })
                 {
                     isRangeResult = false;
-                    _snapProvider.AddCodes(batch.CodesRequest, batch.CodesResponse);
+                    _snapProvider.AddCodes(codesRequest, codesResponse);
                 }
-                else if (batch.AccountsToRefreshResponse is not null)
+                else if (batch is { AccountsToRefreshRequest: { } refreshRequest, AccountsToRefreshResponse: { } refreshResponse })
                 {
-                    result = _snapProvider.RefreshAccounts(batch.AccountsToRefreshRequest, batch.AccountsToRefreshResponse);
+                    result = _snapProvider.RefreshAccounts(refreshRequest, refreshResponse);
                 }
                 else
                 {
