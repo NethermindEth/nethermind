@@ -113,8 +113,8 @@ public class BackgroundTaskScheduler : IBackgroundTaskScheduler, IAsyncDisposabl
 
     private void BranchProcessorOnBranchProcessingCompleted(object? sender, BranchProcessingCompletedEventArgs e)
     {
-        CancellationTokenSource? oldTokenSource = null;
-        TaskCompletionSource? signal = null;
+        CancellationTokenSource? oldTokenSource;
+        TaskCompletionSource? signal;
 
         lock (_blockProcessingLock)
         {

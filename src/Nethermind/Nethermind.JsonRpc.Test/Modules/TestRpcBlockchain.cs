@@ -202,7 +202,6 @@ namespace Nethermind.JsonRpc.Test.Modules
             @this.Container.Resolve<FilterStore>(),
             @this.Container.Resolve<FilterManager>(),
             @this.BlockFinder,
-            @this.BlockTree,
             @this.Container.ResolveKeyed<IReceiptFinder>(IReceiptFinder.RegenerableKey),
             @this.StateReader,
             @this.TxPool,
