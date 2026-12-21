@@ -619,7 +619,7 @@ public class E2ESyncTests(bool isPostMerge)
 
         syncConfig.PivotHash = pivot.Hash!.ToString();
         syncConfig.PivotNumber = pivot.Number;
-        syncConfig.PivotTotalDifficulty = pivot.TotalDifficulty!.Value.ToString();
+        syncConfig.PivotTotalDifficulty = serverBlockTree.GetTotalDifficulty(pivot)!.Value.ToString();
     }
 
     [Test]

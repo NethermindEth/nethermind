@@ -51,7 +51,7 @@ public class AuRaMergeBlockProducerWiringTests
             .AddSingleton<IAuRaBlockFinalizationManager>(Substitute.For<IAuRaBlockFinalizationManager>())
             .Build();
 
-        IBlockProducer blockProducer = container.Resolve<IBlockProducerFactory>().InitBlockProducer();
+        IBlockProducer blockProducer = container.Resolve<IBlockProducerFactory>().InitBlockProducer()!;
         IBlockProducerRunner runner = container.Resolve<IBlockProducerRunnerFactory>().InitBlockProducerRunner(blockProducer);
 
 #pragma warning disable NUnit2045 // The type assertion must pass before casting the result.

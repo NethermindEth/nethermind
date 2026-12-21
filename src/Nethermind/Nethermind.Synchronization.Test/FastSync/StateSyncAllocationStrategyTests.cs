@@ -75,7 +75,7 @@ public class StateSyncAllocationStrategyTests
             syncPeer.Node.Returns(node);
             syncPeer.ProtocolVersion.Returns(EthVersions.Eth68);
             syncPeer.IsInitialized.Returns(true);
-            syncPeer.TryGetSatelliteProtocol(Protocol.Snap, out Arg.Any<ISnapSyncPeer>()).Returns(x =>
+            syncPeer.TryGetSatelliteProtocol(Protocol.Snap, out Arg.Any<ISnapSyncPeer?>()).Returns(x =>
             {
                 x[1] = snap;
                 return true;
@@ -129,7 +129,7 @@ public class StateSyncAllocationStrategyTests
         ISyncPeer syncPeer = Substitute.For<ISyncPeer>();
         syncPeer.Node.Returns(node);
         syncPeer.CanGetNodeData.Returns(canGetNodeData);
-        syncPeer.TryGetSatelliteProtocol(Protocol.Snap, out Arg.Any<ISnapSyncPeer>()).Returns(
+        syncPeer.TryGetSatelliteProtocol(Protocol.Snap, out Arg.Any<ISnapSyncPeer?>()).Returns(
             x =>
             {
                 if (snapVersion is null)

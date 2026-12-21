@@ -147,7 +147,6 @@ public partial class EngineModuleTests
         }
         AssertBeaconPivotValues(chain.BeaconPivot, block.Header);
 
-        block.Header.TotalDifficulty = 0;
         pointers.LowestInsertedBeaconHeader = block.Header;
         pointers.BestKnownBeaconBlock = block.Number;
         AssertBlockTreePointers(chain.BlockTree, pointers);
@@ -365,7 +364,6 @@ public partial class EngineModuleTests
         }
         AssertBeaconPivotValues(chain.BeaconPivot, block.Header);
 
-        block.Header.TotalDifficulty = 0;
         pointers.LowestInsertedBeaconHeader = block.Header;
         pointers.BestKnownBeaconBlock = block.Number;
 
@@ -384,7 +382,6 @@ public partial class EngineModuleTests
         }
         AssertBeaconPivotValues(chain.BeaconPivot, nextUnconnectedBlock.Header);
 
-        nextUnconnectedBlock.Header.TotalDifficulty = 0;
         pointers.LowestInsertedBeaconHeader = nextUnconnectedBlock.Header;
         pointers.BestKnownBeaconBlock = nextUnconnectedBlock.Number;
 
@@ -537,9 +534,9 @@ public partial class EngineModuleTests
     }
 
     [Test]
-    public async Task first_new_payload_set_beacon_main_chain()
+    public async Task first_new_payload_set_beacon_main_chain([Values(null, 1000UL)] ulong? finalTotalDifficulty)
     {
-        using MergeTestBlockchain chain = await CreateBlockchain();
+        using MergeTestBlockchain chain = await CreateBlockchain(mergeConfig: new MergeConfig { TerminalTotalDifficulty = finalTotalDifficulty?.ToString(), FinalTotalDifficulty = finalTotalDifficulty?.ToString() });
         IEngineRpcModule rpc = chain.EngineRpcModule;
         Hash256 startingHead = chain.BlockTree.HeadHash!;
         BlockHeader parent = Build.A.BlockHeader
@@ -568,6 +565,7 @@ public partial class EngineModuleTests
             ResultWrapper<PayloadStatusV1> payloadStatus = await rpc.engine_newPayloadV1(r);
             AssertSyncingLevel(payloadStatus, chain.BlockTree.FindLevel(r.BlockNumber),
                 BlockMetadata.BeaconBody | BlockMetadata.BeaconHeader | BlockMetadata.BeaconMainChain);
+            Assert.That(chain.BlockTree.GetInfo(r.BlockNumber, r.BlockHash).Info!.TotalDifficulty, Is.EqualTo((UInt256)(finalTotalDifficulty ?? 0)));
         }
 
         AssertBeaconPivotValues(chain.BeaconPivot!, block.Header);
@@ -723,8 +721,6 @@ public partial class EngineModuleTests
         await chain.BlockTree.SuggestBlockAsync(newBlock2!, BlockTreeSuggestOptions.FillBeaconBlock);
 
         await rpc.engine_newPayloadV1(ExecutionPayload.Create(newBlock2));
-        Block? block = chain.BlockTree.FindBlock(newBlock2.GetOrCalculateHash(), BlockTreeLookupOptions.None);
-        Assert.That(block?.TotalDifficulty, Is.Not.EqualTo((UInt256)0));
         BlockInfo? blockInfo = chain.BlockTree.FindLevel(newBlock2.Number!)?.BlockInfos[0];
         using (Assert.EnterMultipleScope())
         {
@@ -1021,7 +1017,7 @@ public partial class EngineModuleTests
                 SnapSync = true,
                 PivotNumber = syncedBlockTree.Head?.Number ?? 0,
                 PivotHash = syncedBlockTree.HeadHash?.ToString() ?? "",
-                PivotTotalDifficulty = syncedBlockTree.Head?.TotalDifficulty?.ToString() ?? ""
+                PivotTotalDifficulty = syncedBlockTree.GetTotalDifficulty(syncedBlockTree.Head!.Header)?.ToString() ?? ""
             };
         }
 
@@ -1053,7 +1049,7 @@ public partial class EngineModuleTests
                 SnapSync = true,
                 PivotNumber = syncedBlockTree.Head?.Number ?? 0,
                 PivotHash = syncedBlockTree.HeadHash?.ToString() ?? "",
-                PivotTotalDifficulty = syncedBlockTree.Head?.TotalDifficulty?.ToString() ?? ""
+                PivotTotalDifficulty = syncedBlockTree.GetTotalDifficulty(syncedBlockTree.Head!.Header)?.ToString() ?? ""
             };
         }
 
@@ -1087,7 +1083,7 @@ public partial class EngineModuleTests
                 SnapSync = true,
                 PivotNumber = syncedBlockTree.Head?.Number ?? 0,
                 PivotHash = syncedBlockTree.HeadHash?.ToString() ?? "",
-                PivotTotalDifficulty = syncedBlockTree.Head?.TotalDifficulty?.ToString() ?? ""
+                PivotTotalDifficulty = syncedBlockTree.GetTotalDifficulty(syncedBlockTree.Head!.Header)?.ToString() ?? ""
             };
         }
 
@@ -1238,7 +1234,7 @@ public partial class EngineModuleTests
         ISyncPeer syncPeer = Substitute.For<ISyncPeer>();
         syncPeer.HeadHash.Returns(peerHeader.Hash);
         syncPeer.HeadNumber.Returns(peerHeader.Number);
-        syncPeer.TotalDifficulty.Returns(peerHeader.TotalDifficulty ?? 0);
+        syncPeer.TotalDifficulty.Returns(chain.BlockTree.GetTotalDifficulty(peerHeader) ?? 0);
         syncPeer.IsInitialized.Returns(true);
         ISyncPeerPool? syncPeerPool = Substitute.For<ISyncPeerPool>();
         List<PeerInfo> peerInfos = [new(syncPeer)];

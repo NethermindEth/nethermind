@@ -188,7 +188,7 @@ public class MergePluginTests
             Assert.That(syncConfig.NetworkingEnabled, Is.True);
             Assert.That(container.Resolve<IGossipPolicy>().CanGossipBlocks, Is.True);
         }
-        IBlockProducer blockProducer = container.Resolve<IBlockProducerFactory>().InitBlockProducer();
+        IBlockProducer? blockProducer = container.Resolve<IBlockProducerFactory>().InitBlockProducer();
         using (Assert.EnterMultipleScope())
         {
             Assert.That(blockProducer, Is.InstanceOf<MergeBlockProducer>());

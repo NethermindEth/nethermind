@@ -179,7 +179,6 @@ internal sealed class ProcessingBranchBuilder(IBlockTree blockTree, IStateReader
                 $" Current branching point: " +
                 $"{branchingPoint.Number}," +
                 $" {branchingPoint.Hash} " +
-                $"TD: {branchingPoint.TotalDifficulty} " +
                 $"Processing conditions " +
                 $"notFoundTheBranchingPointYet {notFoundTheBranchingPointYet}, " +
                 $"hasState: {hasState}, " +
@@ -240,11 +239,6 @@ internal sealed class ProcessingBranchBuilder(IBlockTree blockTree, IStateReader
             return false;
         }
 
-        if (suggestedBlock.Header.TotalDifficulty is null)
-        {
-            ThrowUnknownTotalDifficulty(suggestedBlock);
-        }
-
         if (!options.ContainsFlag(ProcessingOptions.NoValidation) && suggestedBlock.Hash is null)
         {
             ThrowUnknownBlockHash(suggestedBlock);
@@ -266,13 +260,6 @@ internal sealed class ProcessingBranchBuilder(IBlockTree blockTree, IStateReader
         [MethodImpl(MethodImplOptions.NoInlining)]
         void LogUnknownParentBlock(Block suggestedBlock)
             => _logger.Debug($"Skipping processing block {suggestedBlock.ToString(Block.Format.FullHashAndNumber)} with unknown parent");
-
-        [DoesNotReturn, StackTraceHidden]
-        void ThrowUnknownTotalDifficulty(Block suggestedBlock)
-        {
-            if (_logger.IsDebug) _logger.Debug($"Skipping processing block {suggestedBlock.ToString(Block.Format.FullHashAndNumber)} without total difficulty");
-            throw new InvalidOperationException("Block without total difficulty calculated was suggested for processing");
-        }
 
         [DoesNotReturn, StackTraceHidden]
         void ThrowUnknownBlockHash(Block suggestedBlock)

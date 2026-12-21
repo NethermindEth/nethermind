@@ -247,16 +247,11 @@ public class TaikoHeaderValidator(
         return false;
     }
 
-    protected override bool ValidateTotalDifficulty(BlockHeader header, BlockHeader parent, ref string? error)
+    protected override bool ValidateDifficulty(BlockHeader header, BlockHeader parent, ref string? error)
     {
         ITaikoReleaseSpec taikoSpec = (ITaikoReleaseSpec)_specProvider.GetSpec(header);
 
-        // On Taiko, TotalDifficulty is consensus-irrelevant — Difficulty is repurposed (zk gas
-        // in Unzen, must be 0 pre-Unzen). The block tree may have populated TotalDifficulty via
-        // the cumulative path (parent.TD + Difficulty) before this validation runs; normalize it
-        // to zero rather than rejecting the block, since the announced TD is never authoritative.
-        header.TotalDifficulty = UInt256.Zero;
-
+        // On Taiko, Difficulty is repurposed: zk gas in Unzen, must be 0 pre-Unzen.
         if (taikoSpec.IsUnzenEnabled)
         {
             // Unzen allows non-zero difficulty (stores ZK gas used).

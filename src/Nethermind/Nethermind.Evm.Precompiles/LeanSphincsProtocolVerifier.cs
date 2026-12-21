@@ -11,18 +11,16 @@ using Nethermind.Crypto;
 
 namespace Nethermind.Evm.Precompiles;
 
-/// <summary>EIP-8141 <c>LEANSPHINCS_VERIFIER</c> protocol verifier: succeeds when <c>proof</c> is a leanSPHINCS public
-/// key whose Keccak-256 hash is <c>key</c>, followed by its signature of <c>msg || 0x00000000</c>.</summary>
-/// <remarks>Input <c>key (32) || msg (32) || public key (36) || signature</c>; any other input fails. A verifier without a verdict throws
+/// <summary>EIP-8141 <c>LEANSPHINCS_VERIFIER</c> protocol verifier: succeeds when <c>proof</c> is a leanSPHINCS signature
+/// of <c>msg || 0x00000000</c> by the public key <c>key</c>.</summary>
+/// <remarks>Input <c>0x24 || 0x20 || public key (36) || msg (32) || signature (5646)</c>; any other input fails. A verifier without a verdict throws
 /// <see cref="LeanBackendException"/>, a fault of the node rather than of the claim.
 /// <inheritdoc cref="FrameTxProofVerifier" path="/remarks"/></remarks>
 /// <param name="verifier">Checks the signature; the native Lean backend in a node.</param>
 public sealed partial class LeanSphincsProtocolVerifier(ILeanSphincsVerifier verifier) : IPrecompile<LeanSphincsProtocolVerifier>, IProtocolVerifier
 {
-    // EIP8141-ISSUE: the spec's 32-byte key and msg predate leanSPHINCS's 36-byte ones: key = keccak256(pk), msg gets four
-    // zero bytes, and the gas is that hash plus one verify, 830 permutations x 25.5, rounded up to a multiple of 100.
-    private const int ProofLength = Eip8141Constants.LeanSphincsPublicKeySize + Eip8141Constants.LeanSphincsSignatureSize;
-    private const int InputLength = TxFrame.ClaimLength + ProofLength;
+    private const int InputLength = TxFrame.ClaimHeaderLength + Eip8141Constants.LeanSphincsPublicKeySize + Hash256.Size
+        + Eip8141Constants.LeanSphincsSignatureSize;
 
     private const int VerifiedInputCapacity = 1 << 12;
 
@@ -56,7 +54,8 @@ public sealed partial class LeanSphincsProtocolVerifier(ILeanSphincsVerifier ver
     [SkipLocalsInit]
     public bool Verify(ReadOnlySpan<byte> key, ReadOnlySpan<byte> msg, ReadOnlySpan<byte> proof, in ValueHash256 proofDigest, IReleaseSpec spec)
     {
-        if (key.Length != Hash256.Size || msg.Length != Hash256.Size || proof.Length != ProofLength) return false;
+        if (key.Length != Eip8141Constants.LeanSphincsPublicKeySize || msg.Length != Hash256.Size
+            || proof.Length != Eip8141Constants.LeanSphincsSignatureSize) return false;
 
         ValueHash256 claimKey = default;
         // Tested on the flag, not the null field, so the guest links none of the cache.
@@ -66,13 +65,10 @@ public sealed partial class LeanSphincsProtocolVerifier(ILeanSphincsVerifier ver
             if (_verified!.Get(in claimKey)) return true;
         }
 
-        ReadOnlySpan<byte> publicKey = proof[..Eip8141Constants.LeanSphincsPublicKeySize];
-        if (!ValueKeccak.Compute(publicKey).Bytes.SequenceEqual(key)) return false;
-
         Span<byte> message = stackalloc byte[Eip8141Constants.LeanSphincsMessageSize];
         msg.CopyTo(message);
         message[Hash256.Size..].Clear();
-        if (!verifier.Verify(publicKey, message, proof[Eip8141Constants.LeanSphincsPublicKeySize..])) return false;
+        if (!verifier.Verify(key, message, proof)) return false;
 
         if (!ZkEvmFlag.IsActive) _verified!.Set(in claimKey);
         return true;

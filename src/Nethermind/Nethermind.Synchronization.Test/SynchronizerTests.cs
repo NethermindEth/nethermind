@@ -59,8 +59,7 @@ public class SynchronizerTests(SynchronizerType synchronizerType)
 
     private static readonly Block _genesisBlock = Build.A.Block
         .Genesis
-        .WithDifficulty(100000)
-        .WithTotalDifficulty((UInt256)100000).TestObject;
+        .WithDifficulty(100000).TestObject;
 
     private class SyncPeerMock : BaseSyncPeerMock
     {
@@ -94,7 +93,7 @@ public class SynchronizerTests(SynchronizerType synchronizerType)
         {
             HeadHash = HeadBlock.Hash!;
             HeadNumber = HeadBlock.Number;
-            TotalDifficulty = HeadBlock.TotalDifficulty ?? 0;
+            TotalDifficulty = Blocks.Aggregate(UInt256.Zero, static (totalDifficulty, block) => totalDifficulty + block.Difficulty);
         }
 
         public override Node Node { get; set; } = new Node(Build.A.PrivateKey.TestObject.PublicKey, "127.0.0.1", 1234);
@@ -179,7 +178,7 @@ public class SynchronizerTests(SynchronizerType synchronizerType)
             return header;
         }
 
-        public override void NotifyOfNewBlock(Block block, SendBlockMode mode)
+        public override void NotifyOfNewBlock(Block block, UInt256 totalDifficulty, SendBlockMode mode)
         {
             if (mode == SendBlockMode.FullBlock)
                 ReceivedBlocks.Push(block);
@@ -199,7 +198,6 @@ public class SynchronizerTests(SynchronizerType synchronizerType)
             for (ulong j = block.Number; j < i; j++)
             {
                 block = Build.A.Block.WithDifficulty(1000000).WithParent(block)
-                    .WithTotalDifficulty(block.TotalDifficulty + 1000000)
                     .WithExtraData(j < branchStart ? [] : new[] { branchIndex }).TestObject;
                 Blocks.Add(block);
             }
@@ -213,7 +211,6 @@ public class SynchronizerTests(SynchronizerType synchronizerType)
             for (ulong j = block.Number; j < i; j++)
             {
                 block = Build.A.Block.WithParent(block).WithDifficulty(2000000)
-                    .WithTotalDifficulty(block.TotalDifficulty + 2000000)
                     .WithExtraData(j < branchStart ? [] : [branchIndex]).TestObject;
                 Blocks.Add(block);
             }
@@ -485,8 +482,7 @@ public class SynchronizerTests(SynchronizerType synchronizerType)
         public SyncingContext AfterNewBlockMessage(Block block, ISyncPeer peer)
         {
             _logger.Info($"NEW BLOCK MESSAGE {block.Number}");
-            block.Header.TotalDifficulty = block.Difficulty * (block.Number + 1);
-            SyncServer.AddNewBlock(block, peer);
+            SyncServer.AddNewBlock(block, block.Difficulty * (block.Number + 1), peer);
             return this;
         }
 

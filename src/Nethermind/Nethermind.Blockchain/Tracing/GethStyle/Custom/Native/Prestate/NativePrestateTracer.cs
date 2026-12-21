@@ -264,7 +264,7 @@ public class NativePrestateTracer : GethLikeNativeTxTracer, IInstructionTracingF
         _slotAddedByOperation = null;
 
         IsTracingMemory = _op is Instruction.CREATE2 or Instruction.TCREATE;
-        IsTracingStack = RequiresStack(_op)
+        IsTracingStack = (RequiresStack(_op) && !(_isFrameTx && _op == Instruction.SELFDESTRUCT))
             || (_op == Instruction.PAY && _isEip5920Enabled);
         // EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE
         // || (_op == Instruction.SETCODEFROM && _isEip8298Enabled);

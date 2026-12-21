@@ -5,6 +5,7 @@ using System;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Diagnostics;
 using System.Linq;
 using System.Threading;
@@ -249,11 +250,11 @@ namespace Nethermind.Synchronization.SnapSync
             {
                 nextBatch = DequeAccountToRefresh(rootHash);
             }
-            else if (ShouldRequestAccountRequests() && AccountRangeReadyForRequest.TryDequeue(out AccountRangePartition partition))
+            else if (ShouldRequestAccountRequests() && AccountRangeReadyForRequest.TryDequeue(out AccountRangePartition? partition))
             {
                 nextBatch = CreateAccountRangeRequest(rootHash, partition, blockNumber);
             }
-            else if (TryDequeNextSlotRange(out StorageRange slotRange))
+            else if (TryDequeNextSlotRange(out StorageRange? slotRange))
             {
                 nextBatch = CreateNextSlowRangeRequest(slotRange, rootHash, blockNumber);
             }
@@ -369,7 +370,7 @@ namespace Nethermind.Synchronization.SnapSync
             Interlocked.Increment(ref _activeStorageRequests); // for race condition so that snap does not exit prematurely
 
             ArrayPoolList<PathWithAccount> storagesToQuery = [with(STORAGE_BATCH_SIZE)];
-            for (int i = 0; i < STORAGE_BATCH_SIZE && StoragesToRetrieve.TryDequeue(out PathWithAccount storage); i++)
+            for (int i = 0; i < STORAGE_BATCH_SIZE && StoragesToRetrieve.TryDequeue(out PathWithAccount? storage); i++)
             {
                 storagesToQuery.Add(storage);
             }
@@ -417,7 +418,7 @@ namespace Nethermind.Synchronization.SnapSync
         private SnapSyncBatch? DequeAccountToRefresh(Hash256 rootHash)
         {
             // One account per request: each refresh is served by a single GetAccountRange.
-            if (!AccountsToRefresh.TryDequeue(out AccountWithStorageStartingHash acc))
+            if (!AccountsToRefresh.TryDequeue(out AccountWithStorageStartingHash? acc))
                 return null;
 
             Interlocked.Increment(ref _activeAccRefreshRequests);
@@ -853,7 +854,7 @@ namespace Nethermind.Synchronization.SnapSync
             }
         }
 
-        private bool TryDequeNextSlotRange(out StorageRange item)
+        private bool TryDequeNextSlotRange([NotNullWhen(true)] out StorageRange? item)
         {
             Interlocked.Increment(ref _activeStorageRequests);
             if (!NextSlotRange.TryDequeue(out item))
@@ -878,11 +879,11 @@ namespace Nethermind.Synchronization.SnapSync
 
         public void OnCompletedLargeStorage(PathWithAccount pathWithAccount)
         {
-            if (_largeStorageProgress.TryGetValue(pathWithAccount.Path, out LargeProgressStatus progressStatus))
+            if (_largeStorageProgress.TryGetValue(pathWithAccount.Path, out LargeProgressStatus? progressStatus))
             {
                 if (progressStatus.OnCompletedPartition())
                 {
-                    _largeStorageProgress.Remove(pathWithAccount.Path, out LargeProgressStatus value);
+                    _largeStorageProgress.Remove(pathWithAccount.Path, out _);
                 }
             }
         }
