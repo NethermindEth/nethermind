@@ -365,14 +365,27 @@ public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager,
             }
 
             held.HandOff();
-            if (handler.Handle(value, held))
+            // No pending verdict covers the held one, so a consumer that refuses or throws must end it here to free its charge and seen id.
+            bool queued = false;
+            try
+            {
+                queued = handler.Handle(value, held);
+            }
+            finally
+            {
+                if (!queued)
+                {
+                    held.Complete(MessageValidity.Throttled);
+                    releaseClaim?.Invoke(value);
+                }
+            }
+
+            if (queued)
             {
                 Interlocked.Increment(ref Metrics.GossipAcceptedCount);
                 return MessageValidity.Ignored;
             }
 
-            held.Complete(MessageValidity.Throttled);
-            releaseClaim?.Invoke(value);
             Interlocked.Increment(ref Metrics.GossipThrottledCount);
             return MessageValidity.Throttled;
         }

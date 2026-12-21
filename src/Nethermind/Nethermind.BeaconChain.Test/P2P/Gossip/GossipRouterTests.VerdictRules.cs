@@ -198,6 +198,25 @@ public partial class GossipRouterTests
     }
 
     [Test]
+    public void Early_aggregate_is_checked_again_after_the_consumer_throws_on_it()
+    {
+        (GossipRouter router, BeaconChainStore store) = CreateRouterWithStore();
+        int received = 0;
+        router.Consumer().AggregateAndProofReceived += (_, _) =>
+        {
+            if (++received == 1) throw new InvalidOperationException("consumer fault");
+        };
+        SignedAggregateAndProof aggregate = CreateAggregate(CurrentSlot + 1);
+        store.PutBlock(aggregate.Message!.Aggregate!.Data!.BeaconBlockRoot!, TestChain.CreateBlock(CurrentSlot, Hash256.Zero));
+        byte[] payload = Snappy.CompressToArray(SignedAggregateAndProof.Encode(aggregate));
+
+        using IDisposable assertionScope = Assert.EnterMultipleScope();
+        Assert.That(() => router.Handle(GossipTopics.BeaconAggregateAndProof, gloasTopic: false, payload), Throws.InvalidOperationException);
+        Assert.That(router.Handle(GossipTopics.BeaconAggregateAndProof, gloasTopic: false, payload), Is.EqualTo(MessageValidity.Ignored));
+        Assert.That(received, Is.EqualTo(2));
+    }
+
+    [Test]
     public async Task Aggregate_unknown_block_precedes_target_and_participant_rejections([Values] bool gloas, [Values] bool wrongTarget)
     {
         (GossipRouter router, _) = gloas ? CreateSepoliaRouterWithStore() : CreateRouterWithStore();
