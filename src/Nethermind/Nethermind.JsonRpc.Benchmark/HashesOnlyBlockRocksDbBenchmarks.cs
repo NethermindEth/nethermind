@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using BenchmarkDotNet.Attributes;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Headers;
+using Nethermind.Blockchain.Historical;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test;
@@ -51,7 +52,7 @@ public class HashesOnlyBlockRocksDbBenchmarks
         RocksDbConfigFactory configFactory = new(dbConfig, new PruningConfig(), new TestHardwareInfo(8L * 1024 * 1024 * 1024), NullLogManager.Instance, validateConfig: false);
         _blockDb = new RocksDbFactory(configFactory, dbConfig, new HyperClockCacheWrapper(), new RealFileSystem(), NullLogManager.Instance, _directory.Path)
             .CreateDb(new DbSettings(DbNames.Blocks, DbNames.Blocks));
-        BlockStore blockStore = new(_blockDb);
+        BlockStore blockStore = new(_blockDb, NullHistoricalBlobStore.Instance);
         _reader = new HashesOnlyBlockReader(blockStore, new HeaderDecoder(), new ChainLevelInfoRepository(new MemDb()),
             new HeaderStore(new MemDb(), new MemDb()), Build.A.BlockTree().TestObject);
 

@@ -8,6 +8,7 @@ using System.Linq;
 using System.Threading;
 using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Headers;
+using Nethermind.Blockchain.Historical;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Collections;
@@ -36,7 +37,7 @@ public class SnapServerTests
         _codeDb = new TestMemDb();
         _balDb = new ReadCountingDb();
         _headerStore = new HeaderStore(new TestMemDb(), new TestMemDb());
-        _balStore = new BlockAccessListStore(_balDb);
+        _balStore = new BlockAccessListStore(_balDb, NullHistoricalBlobStore.Instance);
         _server = new SnapServer(NoopSnapServer.Instance, _codeDb, _headerStore, _balStore);
     }
 

@@ -3,6 +3,7 @@
 
 using System;
 using Nethermind.Blockchain.Blocks;
+using Nethermind.Blockchain.Historical;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Test.Builders;
@@ -20,7 +21,7 @@ public class SimulateDictionaryBlockStoreTests
     public void HasBlock_finds_block_present_only_in_base_store()
     {
         Block block = Build.A.Block.WithNumber(1).TestObject;
-        BlockStore baseStore = new(new MemDb());
+        BlockStore baseStore = new(new MemDb(), NullHistoricalBlobStore.Instance);
         baseStore.Insert(block);
 
         SimulateDictionaryBlockStore store = new(baseStore);
@@ -32,7 +33,7 @@ public class SimulateDictionaryBlockStoreTests
     public void HasBlock_finds_block_cached_in_overlay()
     {
         Block block = Build.A.Block.WithNumber(1).TestObject;
-        SimulateDictionaryBlockStore store = new(new BlockStore(new MemDb()));
+        SimulateDictionaryBlockStore store = new(new BlockStore(new MemDb(), NullHistoricalBlobStore.Instance));
         store.Cache(block);
 
         Assert.That(store.HasBlock(block.Number, block.Hash!), Is.True);
@@ -42,7 +43,7 @@ public class SimulateDictionaryBlockStoreTests
     public void HasBlock_returns_false_when_block_is_in_neither_store()
     {
         Block block = Build.A.Block.WithNumber(1).TestObject;
-        SimulateDictionaryBlockStore store = new(new BlockStore(new MemDb()));
+        SimulateDictionaryBlockStore store = new(new BlockStore(new MemDb(), NullHistoricalBlobStore.Instance));
 
         Assert.That(store.HasBlock(block.Number, block.Hash!), Is.False);
     }
@@ -53,7 +54,7 @@ public class SimulateDictionaryBlockStoreTests
         Block inBase = Build.A.Block.WithNumber(1).TestObject;
         Block cached = Build.A.Block.WithNumber(2).TestObject;
         Block missing = Build.A.Block.WithNumber(3).TestObject;
-        BlockStore baseStore = new(new MemDb());
+        BlockStore baseStore = new(new MemDb(), NullHistoricalBlobStore.Instance);
         baseStore.Insert(inBase);
         SimulateDictionaryBlockStore store = new(baseStore);
         store.Cache(cached);

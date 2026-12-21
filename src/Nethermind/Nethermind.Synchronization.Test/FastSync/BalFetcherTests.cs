@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using Nethermind.Blockchain.Historical;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Synchronization;
@@ -62,7 +63,7 @@ public class BalFetcherTests
         _cts = new CancellationTokenSource();
         _blockTree = Substitute.For<IBlockTree>();
         _balDb = new MemDb();
-        _balStore = new BlockAccessListStore(_balDb);
+        _balStore = new BlockAccessListStore(_balDb, NullHistoricalBlobStore.Instance);
         _pool = Substitute.For<ISyncPeerPool>();
         _fetcher = new BalFetcher(_pool, _blockTree, _balStore, new TestSyncConfig { SyncDispatcherAllocateTimeoutMs = AllocateTimeoutMs }, LimboLogs.Instance);
     }

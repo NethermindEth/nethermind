@@ -7,6 +7,7 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Nethermind.Blockchain.Historical;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Receipts;
@@ -862,6 +863,7 @@ public class ReceiptsSyncFeedTests
         EthereumEcdsa ecdsa = new(_specProvider.ChainId);
         PersistentReceiptStorage persistentStorage = new(
             receiptsDb,
+            NullHistoricalBlobStore.Instance,
             _specProvider,
             new ReceiptsRecovery(ecdsa, _specProvider),
             _blockTree,

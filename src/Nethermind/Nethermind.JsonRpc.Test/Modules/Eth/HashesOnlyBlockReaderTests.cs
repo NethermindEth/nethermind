@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using Autofac;
+using Nethermind.Blockchain.Historical;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Find;
@@ -64,7 +65,7 @@ public class HashesOnlyBlockReaderTests
     public void Read_StoredBlock_ServesTheResponseOfTheDecodedBlock(Block block, IHeaderDecoder headerDecoder, IBlockForRpcFactory factory)
     {
         MemDb blockDb = new();
-        BlockStore blockStore = new(blockDb, headerDecoder);
+        BlockStore blockStore = new(blockDb, NullHistoricalBlobStore.Instance, headerDecoder);
         blockStore.Insert(block);
         Block decoded = blockStore.Get(block.Number, block.Hash!)!;
         HashesOnlyBlockReader reader = StandaloneReader(blockDb, headerDecoder);
@@ -83,7 +84,7 @@ public class HashesOnlyBlockReaderTests
     {
         Block block = BlockShapes().First(static shape => shape.Name == "prague").Block;
         using TestMemDb blockDb = native ? new PinnedTestDb() : new TestMemDb();
-        new BlockStore(blockDb).Insert(block);
+        new BlockStore(blockDb, NullHistoricalBlobStore.Instance).Insert(block);
         HashesOnlyBlockReader reader = StandaloneReader(blockDb, new HeaderDecoder());
 
         HashesOnlyBlock hashesOnly = reader.Read(block.Number, block.Hash!)!;
@@ -130,7 +131,7 @@ public class HashesOnlyBlockReaderTests
             Build.A.BlockHeader.WithExtraData([0xBB]).TestObject,
             Build.A.BlockHeader.WithExtraData([0xCC]).TestObject).TestObject;
         MemDb blockDb = new();
-        BlockStore blockStore = new(blockDb);
+        BlockStore blockStore = new(blockDb, NullHistoricalBlobStore.Instance);
         blockStore.Insert(block);
         Assert.Throws<RlpLimitException>(() => blockStore.Get(block.Number, block.Hash!), "precondition: the block decoder rejects three uncles");
 
@@ -578,7 +579,7 @@ public class HashesOnlyBlockReaderTests
             headWindow, CacheBudget);
 
     private static HashesOnlyBlockReader StandaloneReader(IDb blockDb, IHeaderDecoder headerDecoder) =>
-        new(new BlockStore(blockDb, headerDecoder), headerDecoder, Substitute.For<IChainLevelInfoRepository>(), Substitute.For<IHeaderStore>(),
+        new(new BlockStore(blockDb, NullHistoricalBlobStore.Instance, headerDecoder), headerDecoder, Substitute.For<IChainLevelInfoRepository>(), Substitute.For<IHeaderStore>(),
             Substitute.For<IBlockTree>(), HeadWindow, CacheBudget);
 
     // A later fork's body field: one more item after the withdrawals.

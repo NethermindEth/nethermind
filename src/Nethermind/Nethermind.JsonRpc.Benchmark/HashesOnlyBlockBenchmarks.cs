@@ -7,6 +7,7 @@ using System.Text.Json;
 using BenchmarkDotNet.Attributes;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Headers;
+using Nethermind.Blockchain.Historical;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
@@ -43,7 +44,7 @@ public class HashesOnlyBlockBenchmarks
     public void Setup()
     {
         MemDb blockDb = new();
-        _blockStore = new BlockStore(blockDb);
+        _blockStore = new BlockStore(blockDb, NullHistoricalBlobStore.Instance);
         _reader = new HashesOnlyBlockReader(_blockStore, new HeaderDecoder(), new ChainLevelInfoRepository(new MemDb()),
             new HeaderStore(new MemDb(), new MemDb()), Build.A.BlockTree().TestObject);
         _block = BuildBlock(Transactions);

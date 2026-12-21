@@ -25,6 +25,7 @@ public interface IHistoricalBlobStore
     bool TryBeginWrite(ulong blockNumber, in ValueHash256 blockHash, [NotNullWhen(true)] out IHistoricalBlobWriter? writer);
 
     /// <summary>The payload stored for the block, in memory that the caller disposes.</summary>
+    /// <remarks>An empty payload reads as missing.</remarks>
     MemoryManager<byte>? Get(ulong blockNumber, in ValueHash256 blockHash);
 
     bool Contains(ulong blockNumber, in ValueHash256 blockHash);

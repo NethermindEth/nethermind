@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Nethermind.Blockchain.Historical;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Find;
@@ -108,7 +109,7 @@ namespace Nethermind.Core.Test.Builders
         {
             get
             {
-                return _blockStore ??= new BlockStore(BlocksDb);
+                return _blockStore ??= new BlockStore(BlocksDb, NullHistoricalBlobStore.Instance);
             }
             set
             {
@@ -138,7 +139,7 @@ namespace Nethermind.Core.Test.Builders
         {
             get
             {
-                return _balStore ??= new BlockAccessListStore(BlockAccessListsDb);
+                return _balStore ??= new BlockAccessListStore(BlockAccessListsDb, NullHistoricalBlobStore.Instance);
             }
             set
             {

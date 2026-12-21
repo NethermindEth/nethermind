@@ -6,6 +6,7 @@ using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using Autofac.Features.AttributeFilters;
+using Nethermind.Blockchain.Historical;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Buffers;
@@ -31,6 +32,7 @@ public class BlockAccessListStore : IBlockAccessListStore
 
     public BlockAccessListStore(
         [KeyFilter(DbNames.BlockAccessLists)] IDb balDb,
+        [KeyFilter(DbNames.BlockAccessLists)] IHistoricalBlobStore historicalBals,
         BlockAccessListDecoder? decoder = null,
         IDeferredBlockDataWriter? deferredWriter = null,
         IStatePersistenceBarrier? persistenceBarrier = null)

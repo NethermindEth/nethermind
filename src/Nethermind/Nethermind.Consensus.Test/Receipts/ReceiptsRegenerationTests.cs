@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using Autofac;
+using Nethermind.Blockchain.Historical;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Find;
@@ -448,6 +449,7 @@ public class ReceiptsRegenerationTests
         IReceiptsRecovery recovery = chain.Container.Resolve<IReceiptsRecovery>();
         PersistentReceiptStorage storage = new(
             chain.Container.Resolve<IColumnsDb<ReceiptsColumns>>(),
+            NullHistoricalBlobStore.Instance,
             chain.SpecProvider,
             recovery,
             chain.BlockTree,

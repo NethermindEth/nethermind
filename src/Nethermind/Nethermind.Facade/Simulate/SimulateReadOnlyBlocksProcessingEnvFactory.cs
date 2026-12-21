@@ -4,10 +4,12 @@
 using System;
 using System.Collections.Generic;
 using Autofac;
+using Autofac.Features.AttributeFilters;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Headers;
+using Nethermind.Blockchain.Historical;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Consensus.Processing;
@@ -34,6 +36,7 @@ public class SimulateReadOnlyBlocksProcessingEnvFactory(
     IBlockStore baseBlockStore,
     IHeaderStore baseHeaderStore,
     IDbProvider dbProvider,
+    [KeyFilter(DbNames.BlockAccessLists)] IHistoricalBlobStore historicalBals,
     ISpecProvider specProvider,
     IReadOnlyList<IBlockValidationModule> validationModules,
     ILogManager? logManager = null) : ISimulateReadOnlyBlocksProcessingEnvFactory
@@ -52,7 +55,7 @@ public class SimulateReadOnlyBlocksProcessingEnvFactory(
         SimulateDictionaryBlockStore tmpBlockStore = new(baseBlockStore);
         ChainLevelInfoRepository tmpChainLevelInfoRepository = new(editableDbProvider.BlockInfosDb);
 
-        IBlockAccessListStore mainBalStore = new BlockAccessListStore(editableDbProvider.BlockAccessListDb);
+        IBlockAccessListStore mainBalStore = new BlockAccessListStore(editableDbProvider.BlockAccessListDb, new ReadOnlyHistoricalBlobStore(historicalBals));
 
         BlockTree tempBlockTree = CreateTempBlockTree(specProvider, logManager, editableDbProvider,
             tmpHeaderStore, tmpBlockStore, tmpChainLevelInfoRepository, mainBalStore);

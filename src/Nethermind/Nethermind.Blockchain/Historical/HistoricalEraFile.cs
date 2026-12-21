@@ -65,7 +65,7 @@ internal sealed class HistoricalEraFile(string path) : IDisposable
     /// <summary>The payload of the slot when it holds the block. Needs no lock.</summary>
     public MemoryManager<byte>? Read(int slot, in ValueHash256 blockHash)
     {
-        if (!TryReadBlobHeader(slot, out long offset, out BlobHeader header) || header.BlockHash != blockHash) return null;
+        if (!TryReadBlobHeader(slot, out long offset, out BlobHeader header) || header.BlockHash != blockHash || header.PayloadLength == 0) return null;
 
         SafeFileHandle? handle = OpenForRead();
         if (handle is null) return null;

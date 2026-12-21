@@ -12,6 +12,7 @@ using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Api;
 using Nethermind.Blockchain.Blocks;
+using Nethermind.Blockchain.Historical;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core;
@@ -380,6 +381,7 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
         _captureStatus = captureStatus;
         _storage = new PersistentReceiptStorage(
             _receiptsDb,
+            NullHistoricalBlobStore.Instance,
             _specProvider,
             _receiptsRecovery,
             _blockTree,
@@ -400,7 +402,7 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
         TestMemColumnsDb<ReceiptsColumns> receiptsDb = new();
         receiptsDb.SetColumnDb(ReceiptsColumns.Blocks, receiptsBlocksDb);
         using PrefetchingTestDb blocksDb = new();
-        PersistentReceiptStorage storage = new(receiptsDb, _specProvider, _receiptsRecovery, _blockTree, new BlockStore(blocksDb), _receiptConfig, _decoder, logManager: _logManager);
+        PersistentReceiptStorage storage = new(receiptsDb, NullHistoricalBlobStore.Instance, _specProvider, _receiptsRecovery, _blockTree, new BlockStore(blocksDb, NullHistoricalBlobStore.Instance), _receiptConfig, _decoder, logManager: _logManager);
         Block block = Build.A.Block.WithNumber(3).TestObject;
         byte[] key = Bytes.Concat(block.Number.ToBigEndianByteArray(), block.Hash!.BytesToArray());
         (ulong Number, ValueHash256 Hash)[] blocks = [(block.Number, block.Hash!.ValueHash256)];
@@ -478,7 +480,7 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
         byte[] message = RlpTestHelper.EncodeSequence([.. receipts.Select(receipt => decoder.Encode(receipt, behaviors))]);
         TestMemColumnsDb<ReceiptsColumns> otherDb = new();
         otherDb.GetColumnDb(ReceiptsColumns.Blocks).Set(Keccak.Zero, Array.Empty<byte>());
-        PersistentReceiptStorage other = new(otherDb, _specProvider, _receiptsRecovery, _blockTree, _blockStore, _receiptConfig, _decoder)
+        PersistentReceiptStorage other = new(otherDb, NullHistoricalBlobStore.Instance, _specProvider, _receiptsRecovery, _blockTree, _blockStore, _receiptConfig, _decoder)
         { MigratedBlockNumber = 0 };
 
         // Sync stores receipts against blocks from the database, whose transactions have no senders.
@@ -822,7 +824,7 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
         columns.GetColumnDb(Arg.Any<ReceiptsColumns>()).Returns(call =>
             call.Arg<ReceiptsColumns>() == ReceiptsColumns.Transactions ? index : _receiptsDb.GetColumnDb(call.Arg<ReceiptsColumns>()));
         columns.StartWriteBatch().Returns(_ => _receiptsDb.StartWriteBatch());
-        return new PersistentReceiptStorage(columns, _specProvider, _receiptsRecovery, _blockTree, _blockStore,
+        return new PersistentReceiptStorage(columns, NullHistoricalBlobStore.Instance, _specProvider, _receiptsRecovery, _blockTree, _blockStore,
             _receiptConfig, _decoder, writer, barrier, _logManager);
     }
 
@@ -841,7 +843,7 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
             _ => _receiptsDb.GetColumnDb(call.Arg<ReceiptsColumns>())
         });
         columns.StartWriteBatch().Returns(_ => _receiptsDb.StartWriteBatch());
-        PersistentReceiptStorage storage = new(columns, _specProvider, _receiptsRecovery, _blockTree, _blockStore,
+        PersistentReceiptStorage storage = new(columns, NullHistoricalBlobStore.Instance, _specProvider, _receiptsRecovery, _blockTree, _blockStore,
             _receiptConfig, _decoder, logManager: _logManager)
         { MigratedBlockNumber = 0 };
         (Block block, TxReceipt[] receipts) = PrepareBlock();
@@ -883,7 +885,7 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
             ? blocks
             : _receiptsDb.GetColumnDb(call.Arg<ReceiptsColumns>()));
         columns.StartWriteBatch().Returns(_ => _receiptsDb.StartWriteBatch());
-        PersistentReceiptStorage storage = new(columns, _specProvider, _receiptsRecovery, _blockTree, _blockStore,
+        PersistentReceiptStorage storage = new(columns, NullHistoricalBlobStore.Instance, _specProvider, _receiptsRecovery, _blockTree, _blockStore,
             _receiptConfig, _decoder, logManager: _logManager);
         Block block = Build.A.Block.WithNumber(1).WithTransactions(
             Build.A.Transaction.WithNonce(0).SignedAndResolved().TestObject,
@@ -1034,7 +1036,7 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
             ? blocks
             : _receiptsDb.GetColumnDb(call.Arg<ReceiptsColumns>()));
         columns.StartWriteBatch().Returns(_ => _receiptsDb.StartWriteBatch());
-        PersistentReceiptStorage storage = new(columns, _specProvider, _receiptsRecovery, _blockTree, _blockStore,
+        PersistentReceiptStorage storage = new(columns, NullHistoricalBlobStore.Instance, _specProvider, _receiptsRecovery, _blockTree, _blockStore,
             _receiptConfig, _decoder, logManager: _logManager)
         { MigratedBlockNumber = 0 };
         return (storage, blocks);
@@ -2151,7 +2153,8 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
         {
             _decoder = new ReceiptArrayStorageDecoder(useCompactReceipts);
             _storage = new PersistentReceiptStorage(
-                _receiptsDb, _specProvider, _receiptsRecovery, _blockTree, _blockStore, _receiptConfig, _decoder)
+                _receiptsDb,
+                NullHistoricalBlobStore.Instance, _specProvider, _receiptsRecovery, _blockTree, _blockStore, _receiptConfig, _decoder)
             { MigratedBlockNumber = 0 };
         }
 
@@ -2647,7 +2650,7 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
 
         using TestMemColumnsDb<ReceiptsColumns> db = new();
         ReceiptConfig config = new() { StoreTxHashes = false };
-        PersistentReceiptStorage storage = new(db, _specProvider, _receiptsRecovery, _blockTree, _blockStore, config, ReceiptArrayStorageDecoder.WithoutTxHashes);
+        PersistentReceiptStorage storage = new(db, NullHistoricalBlobStore.Instance, _specProvider, _receiptsRecovery, _blockTree, _blockStore, config, ReceiptArrayStorageDecoder.WithoutTxHashes);
 
         Block block = Build.A.Block.WithNumber(1).WithTransactions(
             Build.A.Transaction.WithNonce(0).SignedAndResolved().TestObject,

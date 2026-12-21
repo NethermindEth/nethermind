@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Nethermind.Blockchain.Historical;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Find;
@@ -44,6 +45,7 @@ namespace Nethermind.TxPool.Test
             ReceiptsRecovery receiptsRecovery = new(_ethereumEcdsa, _specProvider);
             _persistentStorage = new PersistentReceiptStorage(
                 new MemColumnsDb<ReceiptsColumns>(),
+                NullHistoricalBlobStore.Instance,
                 _specProvider,
                 receiptsRecovery,
                 _blockTree,

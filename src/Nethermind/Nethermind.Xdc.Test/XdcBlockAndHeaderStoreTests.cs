@@ -3,6 +3,7 @@
 
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Headers;
+using Nethermind.Blockchain.Historical;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
@@ -30,7 +31,7 @@ internal class XdcBlockAndHeaderStoreTests
         blockDb = new MemDb();
 
         _headerStore = new XdcHeaderStore(headerDb, blockNumDb, new XdcHeaderDecoder());
-        _blockStore = new XdcBlockStore(blockDb, new XdcHeaderDecoder());
+        _blockStore = new XdcBlockStore(blockDb, NullHistoricalBlobStore.Instance, new XdcHeaderDecoder());
     }
 
     [Test]
