@@ -104,8 +104,27 @@ tests.Case("private node log warning aggregates without leaking content", () =>
     finally { Console.SetOut(original); }
     var warning = output.ToString();
     RpcScriptTests.Assert(unhealthy, "exception health gate changed");
-    RpcScriptTests.Assert(warning.Contains("::warning::arm: 4 severe log line(s) io_uring_queue_init_params=1 other_errors=1 fatal=1 unhandled=1", StringComparison.Ordinal), "diagnostic breakdown missing");
+    RpcScriptTests.Assert(warning.Contains("::warning::arm: 4 severe log line(s) io_uring_queue_init_params=1 other_errors=1 fatal=1 unhandled=1 unknown_error_minus_one=0 error_word=1 error_embedded=0", StringComparison.Ordinal), "diagnostic breakdown missing");
     RpcScriptTests.Assert(!warning.Contains(secret, StringComparison.Ordinal) && !File.Exists(log), "private log content leaked or cleanup changed");
+});
+tests.Case("private node log classifies fixed error fragments without exposing text", () =>
+{
+    var log = tests.Write("fixed-diagnostics.log", "E ERROR io_uring_queue_init_params(512,512) failed\nE ERROR Unknown error -1\nE ERROR Unknown error -10\nE SOMEERROR embedded\nNethermind is shut down\n");
+    using var output = new StringWriter();
+    var original = Console.Out;
+    try { Console.SetOut(output); RpcScriptTests.Assert(!SweepRunner.ScanNodeLog(log, "geth", "arm", true), "warning-only log became unhealthy"); }
+    finally { Console.SetOut(original); }
+    var warning = output.ToString();
+    RpcScriptTests.Assert(warning.Contains("io_uring_queue_init_params=1 other_errors=3 fatal=0 unhandled=0 unknown_error_minus_one=1 error_word=2 error_embedded=1", StringComparison.Ordinal), "fixed categories missing");
+    RpcScriptTests.Assert(!warning.Contains("Unknown error -1", StringComparison.Ordinal) && !warning.Contains("SOMEERROR", StringComparison.Ordinal), "log text leaked");
+});
+tests.Case("docker pull digest accepts only one canonical lowercase digest", () =>
+{
+    const string digest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    RpcScriptTests.Assert(SweepRunner.DockerManifestDigest("Status: Downloaded\nDigest: " + digest + "\n") == digest, "canonical digest was rejected");
+    RpcScriptTests.Assert(SweepRunner.DockerManifestDigest("Status: Downloaded\r\nDigest: " + digest + "\r\n") == digest, "CRLF canonical digest was rejected");
+    foreach (var output in new[] { "Digest:  " + digest, "Digest: sha256:ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "Digest: sha256:0123", "Digest: " + digest + "\nDigest: " + digest })
+        RpcScriptTests.Assert(SweepRunner.DockerManifestDigest(output) is null, "invalid digest output was accepted");
 });
 tests.Case("severe log categories remain warning-only", () =>
 {

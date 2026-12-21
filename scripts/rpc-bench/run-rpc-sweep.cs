@@ -235,6 +235,13 @@ internal sealed partial class SweepRunner(SweepConfiguration configuration)
         }
         var pull = await BenchmarkProcess.RunAsync("docker", ["pull", arm.Image], cancellationToken);
         if (pull.Code != 0) Console.WriteLine($"pull failed — assuming {arm.Image} is local");
+        else if (Get("CPU_COUNTERS") == "true")
+        {
+            var digest = DockerManifestDigest(pull.Output + "\n" + pull.Error);
+            Console.WriteLine(digest is null
+                ? $"::warning::{label}: image manifest digest unavailable or malformed"
+                : $"{label}: image manifest digest {digest}");
+        }
         var state = Path.Combine(Get("STATE_ROOT"), label);
         Directory.CreateDirectory(state);
         var container = $"rpcbench-sweep-{label}-{BenchmarkProcess.EnvironmentValue("GITHUB_RUN_ID", "local")}";
@@ -465,7 +472,7 @@ internal sealed partial class SweepRunner(SweepConfiguration configuration)
     {
         if (!File.Exists(path)) return false;
         var exceptions = 0; var invalid = false; var shutdown = false;
-        var ioUringStartupErrors = 0; var otherErrors = 0; var fatal = 0; var unhandled = 0;
+        var ioUringStartupErrors = 0; var unknownErrorMinusOne = 0; var otherErrors = 0; var errorWords = 0; var errorEmbedded = 0; var fatal = 0; var unhandled = 0;
         foreach (var raw in File.ReadLines(path))
         {
             var line = AnsiRegex().Replace(raw, "");
@@ -476,13 +483,24 @@ internal sealed partial class SweepRunner(SweepConfiguration configuration)
             if (line.Contains("Fatal", StringComparison.OrdinalIgnoreCase)) fatal++;
             else if (line.Contains("Unhandled", StringComparison.OrdinalIgnoreCase)) unhandled++;
             else if (line.Contains("io_uring_queue_init_params", StringComparison.OrdinalIgnoreCase) && line.Contains("ERROR", StringComparison.OrdinalIgnoreCase)) ioUringStartupErrors++;
-            else if (line.Contains("ERROR", StringComparison.OrdinalIgnoreCase)) otherErrors++;
+            else if (line.Contains("ERROR", StringComparison.OrdinalIgnoreCase))
+            {
+                otherErrors++;
+                if (UnknownErrorMinusOneRegex().IsMatch(line)) unknownErrorMinusOne++;
+                if (ErrorWordRegex().IsMatch(line)) errorWords++; else errorEmbedded++;
+            }
         }
         if (exceptions > 0) Console.WriteLine($"::warning::{label}: {exceptions} Exception line(s) in node log");
         var severe = ioUringStartupErrors + otherErrors + fatal + unhandled;
-        if (severe > 0) Console.WriteLine($"::warning::{label}: {severe} severe log line(s) io_uring_queue_init_params={ioUringStartupErrors} other_errors={otherErrors} fatal={fatal} unhandled={unhandled}");
+        if (severe > 0) Console.WriteLine($"::warning::{label}: {severe} severe log line(s) io_uring_queue_init_params={ioUringStartupErrors} other_errors={otherErrors} fatal={fatal} unhandled={unhandled} unknown_error_minus_one={unknownErrorMinusOne} error_word={errorWords} error_embedded={errorEmbedded}");
         if (privateCorpus) File.Delete(path);
         return client == "nethermind" && (exceptions > 0 || invalid || !shutdown);
+    }
+
+    internal static string? DockerManifestDigest(string output)
+    {
+        var matches = DockerDigestRegex().Matches(output);
+        return matches.Count == 1 ? matches[0].Groups[1].Value : null;
     }
 
     private static double Number(string path, string[] keys, double fallback)
@@ -572,4 +590,10 @@ internal sealed partial class SweepRunner(SweepConfiguration configuration)
     private static partial Regex AnsiRegex();
     [GeneratedRegex(@"invalid[\s_-]*block", RegexOptions.IgnoreCase)]
     private static partial Regex InvalidBlockRegex();
+    [GeneratedRegex(@"\bERROR\b", RegexOptions.IgnoreCase)]
+    private static partial Regex ErrorWordRegex();
+    [GeneratedRegex(@"Unknown error -1(?![0-9])", RegexOptions.IgnoreCase)]
+    private static partial Regex UnknownErrorMinusOneRegex();
+    [GeneratedRegex(@"(?m)^Digest: (sha256:[0-9a-f]{64})\r?$", RegexOptions.CultureInvariant)]
+    private static partial Regex DockerDigestRegex();
 }
