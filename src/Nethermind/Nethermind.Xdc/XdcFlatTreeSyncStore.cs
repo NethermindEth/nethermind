@@ -40,7 +40,6 @@ public sealed class XdcFlatTreeSyncStore(
     INodeStorage nodeStorage,
     IPersistence persistence,
     IPersistenceManager persistenceManager,
-    Importer importer,
     FlatSyncState syncState,
     IProcessExitSource processExitSource,
     ILogManager logManager,
@@ -48,6 +47,7 @@ public sealed class XdcFlatTreeSyncStore(
 {
     private readonly ILogger _logger = logManager.GetClassLogger<XdcFlatTreeSyncStore>();
     private readonly ITreeSyncStore _trie = trie;
+    private readonly Importer _importer = new(nodeStorage, new SyncBatchPersistence(persistence), logManager);
     private readonly Lock _stagingLock = new();
     private bool _staging;
 
@@ -99,16 +99,20 @@ public sealed class XdcFlatTreeSyncStore(
     public ITreeSyncVerificationContext CreateVerificationContext(byte[] rootNodeData) => _trie.CreateVerificationContext(rootNodeData);
 
     /// <inheritdoc/>
+    public void FinalizeSync(BlockHeader pivotHeader) => FinalizeSync(pivotHeader, CancellationToken.None);
+
+    /// <inheritdoc/>
     /// <remarks>
     /// Finalizes the trie store, then wipes whatever an interrupted import left in flat, starts the flat history at the
-    /// pivot and copies the pivot's state into flat, which advances the flat state pointer to it.
+    /// pivot and copies the pivot's state into flat, which advances the flat state pointer to it. The import stops when the
+    /// state sync or the process does, leaving the flat DB marked as wiped for a state sync.
     /// </remarks>
-    public void FinalizeSync(BlockHeader pivotHeader)
+    public void FinalizeSync(BlockHeader pivotHeader, CancellationToken cancellationToken)
     {
         Hash256 pivotStateRoot = pivotHeader.StateRoot ?? throw new InvalidOperationException(
             $"Sync pivot header {pivotHeader.Number} has no state root; cannot import its state into flat.");
 
-        _trie.FinalizeSync(pivotHeader);
+        _trie.FinalizeSync(pivotHeader, cancellationToken);
         syncState.Clear();
 
         persistence.Clear();
@@ -116,7 +120,8 @@ public sealed class XdcFlatTreeSyncStore(
 
         if (_logger.IsInfo) _logger.Info($"Importing the state synced at {pivotHeader.ToString(BlockHeader.Format.Short)} from the patricia trie into flat.");
         // The sync runner calls this synchronously, and nothing may process a block on the pivot before the import ends.
-        importer.Copy(new StateId(pivotHeader), processExitSource.Token).GetAwaiter().GetResult();
+        using CancellationTokenSource importCancellation = CancellationTokenSource.CreateLinkedTokenSource(processExitSource.Token, cancellationToken);
+        _importer.Copy(new StateId(pivotHeader), importCancellation.Token).GetAwaiter().GetResult();
 
         persistenceManager.ResetPersistedStateId();
         if (_logger.IsInfo) _logger.Info($"Flat now holds the state of {pivotHeader.ToString(BlockHeader.Format.Short)}. Set FlatDb.DropPruningTrieState=true to delete the patricia trie state it was imported from.");
@@ -143,4 +148,22 @@ public sealed class XdcFlatTreeSyncStore(
     private bool IsRootPersisted(BlockHeader pivotHeader) =>
         pivotHeader.StateRoot is { } stateRoot
         && (stateRoot == Keccak.EmptyTreeHash || nodeStorage.KeyExists(null, TreePath.Empty, stateRoot));
+
+    /// <summary>Writes the import's data batches as sync batches, which leave the state pointer and the wipe mark alone.</summary>
+    /// <remarks>
+    /// <see cref="Importer"/> writes its data from the current state to itself, which persists that state as the pointer
+    /// and drops the mark. A crash after its first flush would then restart the node on the patricia trie store's staged
+    /// nodes. Only the final batch, from the current state to the pivot, advances the pointer, after the data is flushed.
+    /// </remarks>
+    private sealed class SyncBatchPersistence(IPersistence inner) : IPersistence
+    {
+        public IPersistence.IPersistenceReader CreateReader(ReaderFlags flags = ReaderFlags.None) => inner.CreateReader(flags);
+
+        public IPersistence.IWriteBatch CreateWriteBatch(in StateId from, in StateId to, WriteFlags flags = WriteFlags.None) =>
+            from == to ? inner.CreateWriteBatch(StateId.Sync, StateId.Sync, flags) : inner.CreateWriteBatch(from, to, flags);
+
+        public void Flush() => inner.Flush();
+
+        public void Clear() => inner.Clear();
+    }
 }

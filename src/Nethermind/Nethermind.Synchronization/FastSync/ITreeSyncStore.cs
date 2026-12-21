@@ -88,6 +88,11 @@ public interface ITreeSyncStore
     /// <param name="pivotHeader">The block header containing the synced state root.</param>
     void FinalizeSync(BlockHeader pivotHeader);
 
+    /// <inheritdoc cref="FinalizeSync(BlockHeader)"/>
+    /// <param name="pivotHeader">The block header containing the synced state root.</param>
+    /// <param name="cancellationToken">Cancelled when the state sync stops, for a store whose finalization runs long.</param>
+    void FinalizeSync(BlockHeader pivotHeader, CancellationToken cancellationToken) => FinalizeSync(pivotHeader);
+
     /// <summary>Checks whether sync staged the exact state root for a pivot without publishing it.</summary>
     /// <param name="pivotHeader">The pivot whose state root is being checked.</param>
     /// <returns><see langword="true"/> when the exact root is staged and available for verification.</returns>

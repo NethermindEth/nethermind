@@ -378,7 +378,7 @@ namespace Nethermind.Synchronization.FastSync
             return false;
         }
 
-        public void FinalizeSync(BlockHeader pivotHeader) => _store.FinalizeSync(pivotHeader);
+        public void FinalizeSync(BlockHeader pivotHeader, CancellationToken cancellationToken) => _store.FinalizeSync(pivotHeader, cancellationToken);
 
         public bool HasStagedRoot(BlockHeader pivotHeader) => _store.HasStagedRoot(pivotHeader);
 

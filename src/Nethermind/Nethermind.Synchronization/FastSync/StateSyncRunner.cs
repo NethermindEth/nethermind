@@ -468,7 +468,7 @@ public class StateSyncRunner(
                 continue;
             }
 
-            treeSync.FinalizeSync(roundPivot);
+            treeSync.FinalizeSync(roundPivot, token);
             fullStateFinder.OnStateSynced(roundPivot.Number);
             return;
         }
