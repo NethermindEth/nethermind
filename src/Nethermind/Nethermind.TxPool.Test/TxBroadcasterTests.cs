@@ -971,6 +971,31 @@ public class TxBroadcasterTests
         }
     }
 
+    // A blob record is announced as a frameless light transaction, so the policy has to read the paymaster it persisted.
+    [Test]
+    public void Withholds_frame_tx_paid_by_a_paymaster([Values] bool lightRecord)
+    {
+        FrameTxSponsoredGossipPolicy gossipPolicy = new();
+        Transaction FrameTx(params TxFrame[] frames)
+        {
+            Transaction tx = new() { Type = TxType.FrameTx, SenderAddress = TestItem.AddressA, Frames = frames };
+            return lightRecord ? new LightTransaction(new MempoolTransaction(tx, null)) : tx;
+        }
+
+        Transaction sponsored = FrameTx(
+            new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecution, target: null, gasLimit: 100_000, UInt256.Zero, Array.Empty<byte>()),
+            new TxFrame(FrameMode.Verify, FrameFlags.ApprovePayment, TestItem.AddressD, gasLimit: 0, UInt256.Zero, Array.Empty<byte>()));
+        Transaction selfPaying = FrameTx(
+            new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: 100_000, UInt256.Zero, Array.Empty<byte>()));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(gossipPolicy.ShouldGossipTransaction(sponsored), Is.False);
+            Assert.That(gossipPolicy.ShouldGossipTransaction(selfPaying), Is.True);
+            Assert.That(gossipPolicy.ShouldGossipTransaction(Build.A.Transaction.TestObject), Is.True);
+        }
+    }
+
     [Test]
     public void Timer_announces_each_gossipable_tx_once_to_every_peer()
     {

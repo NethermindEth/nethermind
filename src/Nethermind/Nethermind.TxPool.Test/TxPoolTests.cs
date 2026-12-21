@@ -5735,6 +5735,28 @@ namespace Nethermind.TxPool.Test
             }
         }
 
+        // With the flag on a sponsored tx is accepted, but EIP-8141 lets it stay only local or private, so it is never
+        // sent to a peer; a self-paying one still is.
+        [TestCase(true, TestName = "SubmitTx_SponsoredFrameTx_IsAdmittedButNotGossipedWhilePaymastersAreOn")]
+        [TestCase(false, TestName = "SubmitTx_SelfPayingFrameTx_IsAdmittedAndGossipedWhilePaymastersAreOn")]
+        public void SubmitTx_WhilePaymastersAreOn_GossipsOnlySelfPayingFrameTxs(bool sponsored)
+        {
+            Address payer = sponsored ? TestItem.AddressD : TestItem.PrivateKeyA.Address;
+            CreatePoolWithSimulator(FrameTxSimulationResult.Accept(payer), gossipPolicy: new FrameTxSponsoredGossipPolicy());
+            ITxPoolPeer peer = GetPeer(TestItem.PublicKeyB);
+            _txPool.AddPeer(peer);
+            Transaction tx = sponsored
+                ? SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD)
+                : SelfPayingFrameTx(nonce: 0, feePerGas: 1_000_000_000);
+            EnsureSenderBalance(payer, MaxCostOf(tx));
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.PersistentBroadcast), Is.EqualTo(AcceptTxResult.Accepted));
+                peer.Received(sponsored ? 0 : 1).SendNewTransaction(tx);
+            }
+        }
+
         // A prefix that approves and then fails a later filter cost the full validation, so the sending peer pays for it;
         // a duplicate is turned away before any validation work and costs it nothing.
         [TestCase(true, TestName = "SubmitOwnedTx_ChargesThePeer_ForARejectionAfterProofsAndSimulation")]
@@ -9032,12 +9054,12 @@ namespace Nethermind.TxPool.Test
         /// <summary>Recreates the pool over a stubbed prefix simulator answering with <paramref name="result"/>.</summary>
         /// <remarks>The verify-gas bound is out of scope for these tests, so it is disabled and whatever
         /// filter the test is about is what binds.</remarks>
-        private IFrameTxPrefixSimulator CreatePoolWithSimulator(FrameTxSimulationResult result, ISpecProvider specProvider = null, TxPoolConfig config = null)
+        private IFrameTxPrefixSimulator CreatePoolWithSimulator(FrameTxSimulationResult result, ISpecProvider specProvider = null, TxPoolConfig config = null, ITxGossipPolicy gossipPolicy = null)
         {
             IFrameTxPrefixSimulator simulator = Substitute.For<IFrameTxPrefixSimulator>();
             SimulatesAs(simulator, result);
             _txPool = CreatePool(config ?? new TxPoolConfig { FrameTxMaxVerifyGas = 0 },
-                specProvider ?? new TestSpecProvider(Eip8141Prototype.Instance), frameTxPrefixSimulator: simulator);
+                specProvider ?? new TestSpecProvider(Eip8141Prototype.Instance), frameTxPrefixSimulator: simulator, gossipPolicy: gossipPolicy);
             return simulator;
         }
 
@@ -9072,7 +9094,8 @@ namespace Nethermind.TxPool.Test
             ITxValidator specChangeTxValidator = null,
             IFrameTxPrefixSimulator frameTxPrefixSimulator = null,
             IStateHeaderProvider stateHeaderProvider = null,
-            ITxValidator txValidator = null)
+            ITxValidator txValidator = null,
+            ITxGossipPolicy gossipPolicy = null)
         {
             specProvider ??= MainnetSpecProvider.Instance;
             ITransactionComparerProvider transactionComparerProvider =
@@ -9099,7 +9122,7 @@ namespace Nethermind.TxPool.Test
                 _logManager,
                 transactionComparerProvider.GetDefaultComparer(),
                 _frameTxWidthLedger,
-                ShouldGossip.Instance,
+                gossipPolicy ?? ShouldGossip.Instance,
                 incomingTxFilter is null ? null : [incomingTxFilter],
                 thereIsPriorityContract,
                 frameTxPrefixSimulator,
