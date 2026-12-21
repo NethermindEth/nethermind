@@ -2869,7 +2869,7 @@ public class TransportTests
         for (int i = 0; i < peers.Ordered.Length; i++)
         {
             bool supported = i < snapPeers;
-            peers.Ordered[i].SyncPeer.TryGetSatelliteProtocol<ISnapSyncPeer>(Protocol.Snap, out Arg.Any<ISnapSyncPeer>()).Returns(call =>
+            peers.Ordered[i].SyncPeer.TryGetSatelliteProtocol<ISnapSyncPeer>(Protocol.Snap, out Arg.Any<ISnapSyncPeer?>()).Returns(call =>
             {
                 call[1] = supported ? snap : null;
                 if (Volatile.Read(ref observing)) entered.TrySetResult();
@@ -3568,7 +3568,7 @@ public class TransportTests
         Assert.That(async () => await peers.Transport.GetCodeAsync(peers.SnapAccount, token), Throws.TypeOf<ExecutionDataUnavailableException>());
         Assert.That(HistoryCooldowns(peers).Count, Is.Zero);
         peers.Ordered[0].SyncPeer.DidNotReceive().Disconnect(Arg.Any<DisconnectReason>(), Arg.Any<string>());
-        snap.Configure().GetByteCodes(Arg.Any<IReadOnlyList<ValueHash256>>(), Arg.Any<CancellationToken>())
+        snap!.Configure().GetByteCodes(Arg.Any<IReadOnlyList<ValueHash256>>(), Arg.Any<CancellationToken>())
             .Returns(_ => Task.FromResult<IByteArrayList>(new ByteArrayListAdapter(new ArrayPoolList<byte[]>([peers.SnapCode]))));
         Assert.That(await peers.Transport.GetCodeAsync(peers.SnapAccount, token), Is.EqualTo(peers.SnapCode));
     }
@@ -6779,7 +6779,7 @@ public class TransportTests
             {
                 ISnapSyncPeer snap = Substitute.For<ISnapSyncPeer>();
                 snap.SnapProtocolVersion.Returns(snap2 ? (byte)2 : (byte)1);
-                SyncPeer.TryGetSatelliteProtocol<ISnapSyncPeer>(Protocol.Snap, out Arg.Any<ISnapSyncPeer>()).Returns(call =>
+                SyncPeer.TryGetSatelliteProtocol<ISnapSyncPeer>(Protocol.Snap, out Arg.Any<ISnapSyncPeer?>()).Returns(call =>
                 {
                     call[1] = snap;
                     return true;
