@@ -273,6 +273,42 @@ public class XdcMasternodeEthModuleTests
     }
 
     [Test]
+    public void eth_getCandidates_fails_for_a_roundless_head_at_a_switch_block_after_genesis()
+    {
+        _spec.SwitchBlock = CheckpointNumber;
+        XdcBlockHeader switchBlock = Build.A.XdcBlockHeader()
+            .WithNumber(CheckpointNumber)
+            .WithHash(Keccak.Compute($"block-{CheckpointNumber}"))
+            .TestObject;
+        _blockTree.Head.Returns(new Block(switchBlock));
+
+        ResultWrapper<XdcCandidatesResult> result = _module.eth_getCandidates();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Result.ResultType, Is.EqualTo(ResultType.Failure));
+            Assert.That(result.Result.Error, Does.Contain("consensus data"));
+        }
+    }
+
+    /// <remarks>
+    /// XDPoSChain also counts the penalties of the preceding checkpoints, while XDC-Subnet reads only the resolved one.
+    /// </remarks>
+    [TestCase(false, "SLASHED", TestName = "Mainnet counts a penalty from the previous checkpoint")]
+    [TestCase(true, "PROPOSED", TestName = "Subnet ignores a penalty from the previous checkpoint")]
+    public void eth_getCandidates_counts_earlier_checkpoint_penalties_only_off_subnets(bool isSubnet, string expectedStatus)
+    {
+        XdcBlockHeader head = SetUpCheckpoint(masternodes: [TestItem.AddressA], penalties: []);
+        AddCheckpoint(CurrentEpoch - 1, 0, 0, penalties: [TestItem.AddressC]);
+        SetCandidates(head, (TestItem.AddressA, 300), (TestItem.AddressB, 200), (TestItem.AddressC, 100));
+
+        XdcMasternodeEthModule module = isSubnet ? CreateModule(new SubnetMasternodeRpcEpochs()) : _module;
+        ResultWrapper<XdcCandidatesResult> result = module.eth_getCandidates();
+
+        Assert.That(result.Data.Candidates![TestItem.AddressC.ToString()].Status, Is.EqualTo(expectedStatus));
+    }
+
+    [Test]
     public void eth_getCandidates_fails_for_an_epoch_before_the_v2_switch()
     {
         SetUpCheckpoint(masternodes: [TestItem.AddressA], penalties: []);

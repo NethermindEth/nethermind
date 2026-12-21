@@ -503,7 +503,7 @@ internal sealed class XdcMasternodeEthModule(
         }
 
         HashSet<Address> pending = [.. masternodes];
-        HashSet<Address> signers = [];
+        bool anySigned = false;
         ulong headNumber = tree.Head?.Number ?? 0;
         ulong limit = Math.Min(signedHeader.Number + XdcConstants.LimitTimeFinality, headNumber);
 
@@ -527,12 +527,12 @@ internal sealed class XdcMasternodeEthModule(
                 signingTx.SenderAddress ??= _ethereumEcdsa.RecoverAddress(signingTx);
                 if (signingTx.SenderAddress is not null && pending.Remove(signingTx.SenderAddress))
                 {
-                    signers.Add(signingTx.SenderAddress);
+                    anySigned = true;
                 }
             }
         }
 
-        return signers.Count == 0 ? [] : Array.FindAll(masternodes, signers.Contains);
+        return anySigned ? Array.FindAll(masternodes, masternode => !pending.Contains(masternode)) : [];
     }
 
     /// <param name="EpochNumber">The head's checkpoint epoch, as <see cref="IMasternodeRpcEpochs"/> numbers it.</param>
@@ -566,8 +566,8 @@ internal sealed class XdcMasternodeEthModule(
 
         IXdcReleaseSpec spec = specProvider.GetXdcSpec(headHeader);
 
-        // The switch block opens round 0 without consensus data, as a subnet genesis does.
-        if (headHeader.ExtraConsensusData is null && headHeader.Number != spec.SwitchBlock)
+        // A chain that runs XDPoS 2.0 from genesis, as a subnet does, opens round 0 on a genesis without consensus data.
+        if (headHeader.ExtraConsensusData is null && (headHeader.Number != 0 || spec.SwitchBlock != 0))
         {
             error = $"Block {headHeader.Number} does not contain consensus data (round information)";
             return false;
@@ -577,7 +577,7 @@ internal sealed class XdcMasternodeEthModule(
             headHeader,
             spec,
             rpcEpochs.GetEpochNumber(headHeader, spec),
-            spec.SwitchEpoch + (headHeader.ExtraConsensusData?.BlockRound ?? 0) / spec.EpochLength);
+            MasternodeRpcEpochs.GetRoundEpochNumber(headHeader, spec));
         error = null;
         return true;
     }
@@ -705,7 +705,7 @@ internal sealed class XdcMasternodeEthModule(
 
     /// <summary>
     /// Collects the penalized addresses recorded on the epoch's checkpoint and the preceding
-    /// <see cref="XdcConstants.PenaltyEpochLookback"/> checkpoints.
+    /// <see cref="IMasternodeRpcEpochs.PenaltyEpochLookback"/> checkpoints.
     /// </summary>
     /// <remarks>
     /// Addresses penalized in more than one epoch are reported once per epoch, matching the reference client:
@@ -719,7 +719,7 @@ internal sealed class XdcMasternodeEthModule(
             penalties.AddRange(checkpointPenalties);
         }
 
-        for (ulong lookback = 1; lookback <= XdcConstants.PenaltyEpochLookback && lookback <= epochNumber; lookback++)
+        for (ulong lookback = 1; lookback <= rpcEpochs.PenaltyEpochLookback && lookback <= epochNumber; lookback++)
         {
             if (TryFindCheckpointHeader(epochNumber - lookback, out XdcBlockHeader? previous)
                 && previous.PenaltiesAddress is { } previousPenalties)
