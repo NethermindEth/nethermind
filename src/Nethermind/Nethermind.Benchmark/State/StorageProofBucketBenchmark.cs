@@ -52,7 +52,7 @@ namespace Nethermind.Benchmarks.State;
 public class StorageProofBucketBenchmark
 {
     private const int WarmupIterations = 1;
-    private const int MeasuredIterations = 3;
+    private const int MeasuredIterations = 15;
     private const int ContractsPerIteration = 32;
     private const string BuildVersion = "complete-v1";
 
