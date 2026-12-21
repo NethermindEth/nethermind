@@ -11,6 +11,7 @@ using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Headers;
 using Nethermind.Blockchain.Receipts;
+using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Crypto;
@@ -54,6 +55,7 @@ public class BlockTreeModule(IReceiptConfig receiptConfig, ILogIndexConfig logIn
             .AddSingleton<IHistoryPruner, HistoryPruner>()
             .AddSingleton<BlockAccessListServingWindow>()
             .AddSingleton<BlockTreeMutationLock>()
+            .AddSingleton<ISyncPivotStore, SyncPivotStore>()
             .AddSingleton<IBlockTree, BlockTree>()
             .AddSingleton<IStateHeaderProvider, ReorgDepthStateHeaderProvider>()
             .Bind<IBlockFinder, IBlockTree>()

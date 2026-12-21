@@ -652,7 +652,7 @@ public class BlockTreeTests
         BlockTreeBuilder overlayBuilder = BuildTree(overlayBlocksDb);
         BlockTree overlayTree = new(overlayBuilder.BlockStore, overlayBuilder.HeaderStore, blocksInfosDb, overlayBuilder.MetadataDb,
             overlayBuilder.BadBlockStore, overlayBuilder.BlockAccessListStore, overlayBuilder.ChainLevelInfoRepository, MainnetSpecProvider.Instance,
-            overlayBuilder.SyncConfig, overlayBuilder.StateBoundary, LimboLogs.Instance, new BlockTreeMutationLock())
+            overlayBuilder.SyncConfig, overlayBuilder.SyncPivotStore, overlayBuilder.StateBoundary, LimboLogs.Instance, new BlockTreeMutationLock())
         {
             ClearStaleMarkersOnForcedHeadUpdate = clearStaleMarkers
         };
@@ -6334,6 +6334,7 @@ public class BlockTreeTests
         builder.ChainLevelInfoRepository,
         MainnetSpecProvider.Instance,
         builder.SyncConfig,
+        builder.SyncPivotStore,
         builder.StateBoundary,
         LimboLogs.Instance,
         new BlockTreeMutationLock())

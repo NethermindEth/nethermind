@@ -76,6 +76,7 @@ namespace Nethermind.Core.Test.Builders
                         ChainLevelInfoRepository,
                         _specProvider,
                         SyncConfig,
+                        SyncPivotStore,
                         StateBoundary,
                         _logManager,
                         new BlockTreeMutationLock());
@@ -93,6 +94,9 @@ namespace Nethermind.Core.Test.Builders
         }
 
         public ISyncConfig SyncConfig { get; set; } = new SyncConfig();
+
+        private ISyncPivotStore? _syncPivotStore;
+        public ISyncPivotStore SyncPivotStore => _syncPivotStore ??= new SyncPivotStore(MetadataDb, SyncConfig, _logManager);
 
         public TestStateBoundary StateBoundary { get; set; } = new();
 

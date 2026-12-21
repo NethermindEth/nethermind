@@ -67,7 +67,7 @@ namespace Nethermind.Blockchain
 
         protected readonly ILogger Logger;
         protected readonly ISpecProvider SpecProvider;
-        private readonly ISyncConfig _syncConfig;
+        private readonly ISyncPivotStore _syncPivotStore;
         private readonly IChainLevelInfoRepository _chainLevelInfoRepository;
         private readonly IStateBoundary _stateBoundary;
         private readonly BlockTreeMutationLock _mutationLock;
@@ -146,6 +146,7 @@ namespace Nethermind.Blockchain
             IChainLevelInfoRepository chainLevelInfoRepository,
             ISpecProvider specProvider,
             ISyncConfig syncConfig,
+            ISyncPivotStore syncPivotStore,
             IStateBoundary stateBoundary,
             ILogManager logManager,
             BlockTreeMutationLock mutationLock,
@@ -159,15 +160,13 @@ namespace Nethermind.Blockchain
             _badBlockStore = badBlockStore;
             _balStore = balStore;
             SpecProvider = specProvider;
-            _syncConfig = syncConfig;
+            _syncPivotStore = syncPivotStore;
             _chainLevelInfoRepository = chainLevelInfoRepository;
             _stateBoundary = stateBoundary;
             _mutationLock = mutationLock;
             _oldestBlock = syncConfig.AncientBodiesBarrierCalc;
 
             _genesisBlockNumber = genesisBlockNumber;
-
-            LoadSyncPivot();
 
             byte[]? deletePointer = _blockInfoDb.Get(DeletePointerAddressInDb);
             if (deletePointer is not null)
@@ -1622,23 +1621,11 @@ namespace Nethermind.Blockchain
             return _chainLevelInfoRepository.MultiLoadLevel(levelNumbers);
         }
 
-        private (ulong BlockNumber, Hash256? BlockHash) _syncPivot;
         public (ulong BlockNumber, Hash256? BlockHash) SyncPivot
         {
-            get => _syncPivot;
-            set
-            {
-                if (Logger.IsTrace) Logger.Trace($"Sync pivot updated from {SyncPivot} to {value}");
-
-                Span<byte> pivotData = stackalloc byte[38]; //1 byte (prefix) + 4 bytes (long) + 1 byte (prefix) + 32 bytes (Keccak)
-                RlpWriter writer = RlpWriter.ContentWriter(pivotData);
-                writer.Encode(value.BlockNumber);
-                writer.Encode(value.BlockHash);
-                _metadataDb.PutSpan(((long)MetadataDbKeys.UpdatedPivotData).ToBigEndianSpanWithoutLeadingZeros(out _), pivotData);
-                _syncPivot = value;
-            }
+            get => _syncPivotStore.SyncPivot;
+            set => _syncPivotStore.SyncPivot = value;
         }
-
 
         public virtual bool IsBetterThanHead(BlockHeader? header)
         {

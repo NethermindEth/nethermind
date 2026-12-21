@@ -119,6 +119,8 @@ public class SimulateReadOnlyBlocksProcessingEnvFactory(
         const int badBlocksStored = 1;
 
         IBadBlockStore badBlockStore = new BadBlockStore(editableDbProvider.BadBlocksDb, badBlocksStored, headerDecoder);
+        SyncConfig syncConfig = new();
+        BlockTreeLogHider blockTreeLogManager = new(logManager);
 
         return new(tmpBlockStore,
             tmpHeaderStore,
@@ -128,9 +130,10 @@ public class SimulateReadOnlyBlocksProcessingEnvFactory(
             tmpBalStore,
             tmpChainLevelInfoRepository,
             specProvider,
-            new SyncConfig(),
+            syncConfig,
+            new SyncPivotStore(editableDbProvider.MetadataDb, syncConfig, blockTreeLogManager),
             NullStateBoundary.Instance,
-            new BlockTreeLogHider(logManager),
+            blockTreeLogManager,
             new BlockTreeMutationLock())
         {
             // Resetting the overlay head must not rewrite the base tree's levels above it into the in-memory write store.
@@ -142,7 +145,7 @@ public class SimulateReadOnlyBlocksProcessingEnvFactory(
     {
         public ILogger GetClassLogger<T>()
         {
-            if (typeof(T) != typeof(BlockTree))
+            if (typeof(T) != typeof(BlockTree) && typeof(T) != typeof(SyncPivotStore))
             {
                 return baseLogManager.GetClassLogger<T>();
             }
