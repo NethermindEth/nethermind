@@ -327,13 +327,18 @@ public sealed class FrameTxHeadFieldsTxValidator : ITxValidator
         }
 
         // Not saturated at 2^64 - 1, so the error reports the real intrinsic plus execution gas.
-        if (!FrameTxValidation.TryCalculateExecutionReservation(transaction, releaseSpec, out UInt128 executionReservation))
+        if (!FrameTxValidation.TryCalculateExecutionReservation(transaction, releaseSpec, out UInt128 executionReservation, out ulong maxGas))
         {
             return FrameTxValidation.FrameGasOverflow;
         }
 
-        return executionReservation > Eip7825Constants.DefaultTxGasLimitCap
-            ? FrameTxValidation.FrameExecutionGasExceedsCap(executionReservation, Eip7825Constants.DefaultTxGasLimitCap)
+        if (executionReservation > Eip7825Constants.DefaultTxGasLimitCap)
+        {
+            return FrameTxValidation.FrameExecutionGasExceedsCap(executionReservation, Eip7825Constants.DefaultTxGasLimitCap);
+        }
+
+        return maxGas > Eip8037Constants.TxMaxTotalGasLimit
+            ? TxErrorMessages.TxGasLimitCapExceeded(maxGas, Eip8037Constants.TxMaxTotalGasLimit)
             : ValidationResult.Success;
     }
 }
