@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics.X86;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -62,12 +61,6 @@ internal static class SlhDsaTests
 
     // ------------------------------------------------------------------------------------------------ ACVP
 
-    private static string DataPath(string name, [CallerFilePath] string source = "")
-    {
-        string beside = Path.Combine(AppContext.BaseDirectory, "Data", name);
-        return File.Exists(beside) ? beside : Path.Combine(Path.GetDirectoryName(source)!, "Data", name);
-    }
-
     private static byte[] Hex(JsonElement e, string name) => Convert.FromHexString(e.GetProperty(name).GetString()!);
 
     /// <summary>Slow with the current SHA-2 engine: the SHA2 sets with small signatures.</summary>
@@ -82,7 +75,7 @@ internal static class SlhDsaTests
     /// </summary>
     private static void AcvpSample()
     {
-        using JsonDocument doc = JsonDocument.Parse(File.ReadAllText(DataPath("SlhDsaAcvpSample.json")));
+        using JsonDocument doc = JsonDocument.Parse(File.ReadAllText(Check.DataFile("SlhDsaAcvpSample.json")));
         JsonElement root = doc.RootElement;
 
         foreach (JsonElement t in root.GetProperty("keyGen").EnumerateArray())

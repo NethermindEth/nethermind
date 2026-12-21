@@ -114,11 +114,16 @@ internal static class LeanSphincsN18Core
     /// <summary><c>position</c>: the tree and the leaf of the index at a layer.</summary>
     internal static void Position(uint index, int layer, out ulong tree, out uint leaf)
     {
-        int height = Height(layer);
-        uint e = index >> (LowHeight * layer);
-        tree = e >> height;
-        leaf = e & ((1u << height) - 1);
+        tree = PositionTree(index, layer);
+        leaf = PositionLeaf(index, layer);
     }
+
+    /// <summary>The tree of <c>position</c>.</summary>
+    internal static ulong PositionTree(uint index, int layer) => (index >> (LowHeight * layer)) >> Height(layer);
+
+    /// <summary>The leaf of <c>position</c>.</summary>
+    internal static uint PositionLeaf(uint index, int layer) =>
+        (index >> (LowHeight * layer)) & ((1u << Height(layer)) - 1);
 
     /// <summary>
     /// <c>climb</c>: folds <paramref name="node"/> up a path of <paramref name="height"/> siblings. The node at height
@@ -217,12 +222,14 @@ internal static class LeanSphincsN18Core
         Span<byte> buffer = stackalloc byte[HashInputSize];
         Span<byte> node = stackalloc byte[N];
         p.CopyTo(buffer);
-        Position(index, 0, out ulong tree, out uint leaf);
+        ulong tree = PositionTree(index, 0);
+        uint leaf = PositionLeaf(index, 0);
         ForsPublicKey(buffer, tree, leaf, indices, signature.Slice(N, ForsBytes), node);
 
         for (int layer = 0; layer < Layers; layer++)
         {
-            Position(index, layer, out tree, out leaf);
+            tree = PositionTree(index, layer);
+            leaf = PositionLeaf(index, layer);
             int height = Height(layer);
             ReadOnlySpan<byte> part = signature.Slice(LayerOffset(layer), WotsBytes + height * N);
             if (!WotsPublicKey(buffer, layer, tree, leaf, node, part[..WotsBytes], node)) return false;
