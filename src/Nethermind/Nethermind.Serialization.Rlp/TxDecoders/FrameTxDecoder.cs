@@ -79,7 +79,7 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
         where TCanonicalChecks : struct, IFlag
     {
         RlpReader items = reader.EnterSequence<TCanonicalChecks>(out int itemLength);
-        TxFrame[] frames = new TxFrame[items.CountItems<TCanonicalChecks>(FramesCountLimit)];
+        TxFrame[] frames = new TxFrame[CountFrames<TCanonicalChecks>(in items)];
         for (int i = 0; i < frames.Length; i++)
         {
             if (items.IsNextItemEmptyList()) ThrowNullArrayElement(i);
@@ -88,6 +88,19 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
 
         reader.ExitSequence(in items, itemLength);
         return frames;
+    }
+
+    private static int CountFrames<TCanonicalChecks>(scoped in RlpReader items) where TCanonicalChecks : struct, IFlag
+    {
+        try
+        {
+            return items.CountItems<TCanonicalChecks>(FramesCountLimit);
+        }
+        catch (RlpLimitException)
+        {
+            Rlp.ThrowCountOverLimit((uint)FramesCountLimit.Limit + 1, items.Remaining, FramesCountLimit, fixedWidth: true);
+            throw;
+        }
     }
 
     [DoesNotReturn, StackTraceHidden]

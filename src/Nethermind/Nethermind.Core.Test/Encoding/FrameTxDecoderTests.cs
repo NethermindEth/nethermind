@@ -514,6 +514,7 @@ public class FrameTxDecoderTests
 
     [TestCase(Eip8141Constants.MaxFrames, false)]
     [TestCase(Eip8141Constants.MaxFrames + 1, true)]
+    [TestCase(Eip8141Constants.MaxFrames + 2, true)]
     public void Decode_BoundsTheFrameCount(int frameCount, bool rejected)
     {
         TxFrame[] frames = new TxFrame[frameCount];
@@ -526,7 +527,7 @@ public class FrameTxDecoderTests
 
         if (rejected)
         {
-            Assert.That(() => EncodeDecode(tx), Throws.InstanceOf<RlpLimitException>());
+            Assert.That(() => EncodeDecode(tx), Throws.InstanceOf<RlpFixedWidthException>());
         }
         else
         {
