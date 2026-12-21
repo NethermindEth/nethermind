@@ -87,7 +87,8 @@ public readonly struct TraceMemory(ulong size, ReadOnlyMemory<byte> memory)
         return span.Slice(start, length);
     }
 
-    internal byte[] CopyPaddedSlice(int start, int length)
+    /// <summary>Returns an owned copy, zero-padded past the visible memory.</summary>
+    public byte[] CopyPaddedSlice(int start, int length)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(start);
         ArgumentOutOfRangeException.ThrowIfNegative(length);

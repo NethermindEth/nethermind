@@ -508,7 +508,7 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
         // The root's error stays for ctx.error, which MarkAsFailed sets.
         if (_depth > 0)
             _codeDepositError = null;
-        InvokeExit(0, _creationOutput ?? Array.Empty<byte>(), error);
+        InvokeExit(0, ReadOnlyMemory<byte>.Empty, error, ownedOutput: _creationOutput);
     }
 
     /// <inheritdoc/>
@@ -543,7 +543,7 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
         Invoke(TracerFunctions.exit);
     }
 
-    private void InvokeExit(ulong gas, ReadOnlyMemory<byte> output, string? error = null)
+    private void InvokeExit(ulong gas, ReadOnlyMemory<byte> output, string? error = null, byte[]? ownedOutput = null)
     {
         if (_pendingSelfDestruct)
         {
@@ -561,7 +561,7 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
         if (_functions.HasFlag(TracerFunctions.exit) && _frameGas?.Count > 0)
         {
             _result.GasUsed = _frameGas.Pop() - gas;
-            _result.Output = output.ToArray();
+            _result.Output = ownedOutput ?? output.ToArray();
             _result.Error = error;
             Invoke(TracerFunctions.exit);
         }
