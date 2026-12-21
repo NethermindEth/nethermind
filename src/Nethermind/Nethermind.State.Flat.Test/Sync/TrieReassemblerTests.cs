@@ -33,7 +33,7 @@ public class TrieReassemblerTests
     public void SetUp()
     {
         _columnsDb = new SnapshotableMemColumnsDb<FlatDbColumns>();
-        _persistence = new RocksDbPersistence(_columnsDb, LimboLogs.Instance, NullTrieNodeLog.Instance);
+        _persistence = new RocksDbPersistence(_columnsDb, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled);
         _reassembler = new TrieReassembler(_persistence, LimboLogs.Instance);
     }
 

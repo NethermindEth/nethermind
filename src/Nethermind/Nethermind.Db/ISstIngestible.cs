@@ -9,18 +9,22 @@ namespace Nethermind.Db;
 /// <summary>Column store that can write sorted SST files and ingest them, bypassing the memtable and the write queue.</summary>
 public interface ISstIngestible
 {
+    /// <param name="stagingDir">
+    /// The directory the batch stages its files in, under <see cref="IngestStagingDir"/>. Each consumer uses a directory of
+    /// its own, so deleting the files it left staged never deletes files another consumer staged.
+    /// </param>
     /// <param name="indexed">Whether the batch keeps a key index, so <see cref="ISstIngestWriteBatch.TryGetBuffered"/> can find what it holds.</param>
     /// <param name="splitPrefixBits">
     /// The number, at most 64, of leading key bits that name a key range; the batch writes one file per range it holds.
     /// 0 writes one file.
     /// </param>
     /// <remarks>
-    /// RocksDB places an ingested file in the lowest level whose files its key range does not overlap, so narrow files
-    /// keep later batches from overlapping keys they do not write.
+    /// RocksDB places an ingested file in the deepest level it can reach from level 0 without passing a level that
+    /// holds a file its key range overlaps, so narrow files keep later batches from overlapping keys they do not write.
     /// </remarks>
-    ISstIngestWriteBatch StartSstIngestBatch(bool indexed = false, int splitPrefixBits = 0);
+    ISstIngestWriteBatch StartSstIngestBatch(string stagingDir, bool indexed = false, int splitPrefixBits = 0);
 
-    /// <summary>The directory staged files are written to, on the same file system as the store so ingestion can move them.</summary>
+    /// <summary>The root of the staging directories, on the same file system as the store so ingestion can move the staged files.</summary>
     string IngestStagingDir { get; }
 }
 

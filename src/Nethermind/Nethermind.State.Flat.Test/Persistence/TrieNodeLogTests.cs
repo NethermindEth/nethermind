@@ -21,6 +21,7 @@ using Nethermind.Db;
 using Nethermind.Logging;
 using Nethermind.State.Flat.Persistence;
 using Nethermind.State.Flat.Persistence.TrieNodeLog;
+using Nethermind.State.Flat.Sync.Snap;
 using Nethermind.Trie;
 using NSubstitute;
 using NUnit.Framework;
@@ -65,7 +66,7 @@ public class TrieNodeLogTests
     private void Open()
     {
         _log = new TrieNodeLog(_directory.Path, FileSystem, _db, _config, LimboLogs.Instance);
-        _persistence = new RocksDbPersistence(_db, LimboLogs.Instance, _log);
+        _persistence = new RocksDbPersistence(_db, LimboLogs.Instance, _log, SnapSstIngestion.Disabled);
     }
 
     private async Task Reopen()
@@ -512,7 +513,7 @@ public class TrieNodeLogTests
         _config.TrieNodeLogMergeLag = 0;
         _config.TrieNodeLogSecondLevelMergeLag = 0;
         _log = new TrieNodeLog(_directory.Path, FileSystem, WithUnflushable(static column => column != FlatDbColumns.Metadata), _config, LimboLogs.Instance);
-        _persistence = new RocksDbPersistence(_db, LimboLogs.Instance, _log);
+        _persistence = new RocksDbPersistence(_db, LimboLogs.Instance, _log, SnapSstIngestion.Disabled);
         WriteFullGenerations(3);
         Assert.That(() => ShardFiles("state-0-l2"), Has.Length.EqualTo(2).After(5000, 20));
         Assert.That(() => ShardFiles("state-0"), Has.Length.EqualTo(1).After(5000, 20), "the third copy is waiting");
@@ -1164,7 +1165,7 @@ public class TrieNodeLogTests
     {
         _config.TrieNodeLogMergeLag = mergeLag;
         _log = new TrieNodeLog(_directory.Path, ProbedFileSystem(probe), logDb ?? _db, _config, LimboLogs.Instance);
-        _persistence = new RocksDbPersistence(_db, LimboLogs.Instance, _log);
+        _persistence = new RocksDbPersistence(_db, LimboLogs.Instance, _log, SnapSstIngestion.Disabled);
     }
 
     /// <summary>Models a power loss: a log file whose header no flush made durable keeps its directory entry and loses its content.</summary>
@@ -1364,7 +1365,7 @@ public class TrieNodeLogTests
         db.GetColumnDb(Arg.Any<FlatDbColumns>()).Returns(call => _db.GetColumnDb(call.Arg<FlatDbColumns>()));
         db.CreateSnapshot().Returns(_ => _db.CreateSnapshot());
         db.StartWriteBatch().Returns(_ => batch = new FailingMetadataBatch(_db.StartWriteBatch()));
-        RocksDbPersistence persistence = new(db, LimboLogs.Instance, _log);
+        RocksDbPersistence persistence = new(db, LimboLogs.Instance, _log, SnapSstIngestion.Disabled);
 
         IPersistence.IWriteBatch writeBatch = persistence.CreateWriteBatch(State(0), State(1), WriteFlags.None);
         writeBatch.SetStateTrieNode(TopPath, Rlp1);
@@ -1477,7 +1478,7 @@ public class TrieNodeLogTests
     [Test]
     public void A_WAL_sync_failure_does_not_confirm_the_log()
     {
-        RocksDbPersistence persistence = new(WithFailingWalSync(), LimboLogs.Instance, _log);
+        RocksDbPersistence persistence = new(WithFailingWalSync(), LimboLogs.Instance, _log, SnapSstIngestion.Disabled);
 
         IPersistence.IWriteBatch writeBatch = persistence.CreateWriteBatch(State(0), State(1), WriteFlags.None);
         writeBatch.SetStateTrieNode(TopPath, Rlp1);
@@ -1489,7 +1490,7 @@ public class TrieNodeLogTests
     public void Without_the_log_the_WAL_flush_keeps_its_error_handling()
     {
         IColumnsDb<FlatDbColumns> db = WithFailingWalSync();
-        RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance);
+        RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled);
 
         persistence.CreateWriteBatch(State(0), State(1), WriteFlags.None).Dispose();
         db.Received(1).Flush(onlyWal: true);
@@ -1523,7 +1524,7 @@ public class TrieNodeLogTests
     public void Clear_marks_the_wipe_before_dropping_the_log()
     {
         WriteTop(0, 1, Rlp1);
-        RocksDbPersistence persistence = new(WithUnflushable(static column => column == FlatDbColumns.Metadata), LimboLogs.Instance, _log);
+        RocksDbPersistence persistence = new(WithUnflushable(static column => column == FlatDbColumns.Metadata), LimboLogs.Instance, _log, SnapSstIngestion.Disabled);
 
         Assert.That(persistence.Clear, Throws.TypeOf<IOException>(), "the wipe marker could not be made durable");
         using (Assert.EnterMultipleScope())

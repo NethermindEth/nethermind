@@ -48,7 +48,7 @@ public class FlatBalHealingTests
     public void SetUp()
     {
         _columnsDb = new SnapshotableMemColumnsDb<FlatDbColumns>();
-        _persistence = new RocksDbPersistence(_columnsDb, LimboLogs.Instance, NullTrieNodeLog.Instance);
+        _persistence = new RocksDbPersistence(_columnsDb, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled);
         _reassembler = new TrieReassembler(_persistence, LimboLogs.Instance);
         _codeDb = new TestMemDb();
         _balDb = new MemDb();
@@ -773,7 +773,7 @@ public class FlatBalHealingTests
 
         SeedInitialState(initialSpecs);
         using SnapshotableMemColumnsDb<FlatDbColumns> expectedDb = new();
-        RocksDbPersistence expectedPersistence = new(expectedDb, LimboLogs.Instance, NullTrieNodeLog.Instance);
+        RocksDbPersistence expectedPersistence = new(expectedDb, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled);
         Hash256 initialRoot = CommitState(expectedPersistence, initialSpecs);
         Hash256 expectedRoot = ApplySpecsSerially(expectedPersistence, initialRoot, finalSpecs, slotsPerContract);
 
@@ -824,7 +824,7 @@ public class FlatBalHealingTests
 
         Assert.That(result, Is.True);
         using SnapshotableMemColumnsDb<FlatDbColumns> expectedDb = new();
-        RocksDbPersistence expectedPersistence = new(expectedDb, LimboLogs.Instance, NullTrieNodeLog.Instance);
+        RocksDbPersistence expectedPersistence = new(expectedDb, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled);
         CommitState(expectedPersistence, [finalAccount]);
         AssertColumnsEqual(expectedDb, Enum.GetValues<FlatDbColumns>());
     }
@@ -832,7 +832,7 @@ public class FlatBalHealingTests
     private static Hash256 BuildRootWithoutKeyCache(params AccountSpec[] accounts)
     {
         using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
-        RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance);
+        RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled);
         using IPersistence.IPersistenceReader reader = persistence.CreateReader(ReaderFlags.Sync);
         using IPersistence.IWriteBatch batch = persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL);
         StateTree stateTree = new(new PersistenceTrieStoreAdapter(reader, batch, enableDoubleWriteCheck: false), LimboLogs.Instance);
@@ -1018,7 +1018,7 @@ public class FlatBalHealingTests
     private (SnapshotableMemColumnsDb<FlatDbColumns> Db, Hash256? Root) HealUninterrupted(BlockHeader from, BlockHeader to, IReadOnlyCollection<Hash256> updatedStorages)
     {
         SnapshotableMemColumnsDb<FlatDbColumns> db = new();
-        RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance);
+        RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled);
         CommitState(persistence, ThreeChunkSeed);
         FlatBalHealing healing = CreateHealing(persistence, new MemDb());
         return (db, healing.ApplyRange(healing.Reassemble(updatedStorages, default)!, from, to, default).Root);
@@ -1126,7 +1126,7 @@ public class FlatBalHealingTests
     private static Hash256 BuildRoot(params AccountSpec[] accounts)
     {
         using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
-        RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance);
+        RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled);
         return CommitState(persistence, accounts);
     }
 

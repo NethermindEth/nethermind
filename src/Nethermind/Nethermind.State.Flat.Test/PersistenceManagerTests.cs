@@ -24,6 +24,7 @@ using Nethermind.State.Flat.Persistence;
 using Nethermind.State.Flat.Persistence.TrieNodeLog;
 using Nethermind.State.Flat.PersistedSnapshots;
 using Nethermind.State.Flat.PersistedSnapshots.Storage;
+using Nethermind.State.Flat.Sync.Snap;
 using Nethermind.Trie;
 using NSubstitute;
 using NUnit.Framework;
@@ -175,7 +176,7 @@ public class PersistenceManagerTests
     {
         using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
         IDb metadata = db.GetColumnDb(FlatDbColumns.Metadata);
-        RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance);
+        RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled);
         Account seeded = new(3, 300);
         using (IPersistence.IWriteBatch batch = persistence.CreateWriteBatch(StateId.PreGenesis, Block0, WriteFlags.None))
             batch.SetAccount(TestItem.AddressC, seeded);
@@ -2027,7 +2028,7 @@ public class PersistenceManagerTests
     [Test]
     public void PersistPersistedSnapshot_WritesAccountsAndStorageNodes_ReadableFromPersistence()
     {
-        RocksDbPersistence persistence = new(new SnapshotableMemColumnsDb<FlatDbColumns>(), LimboLogs.Instance, NullTrieNodeLog.Instance);
+        RocksDbPersistence persistence = new(new SnapshotableMemColumnsDb<FlatDbColumns>(), LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled);
         using (IPersistence.IWriteBatch batch = persistence.CreateWriteBatch(StateId.PreGenesis, Block0, WriteFlags.None))
             batch.SetAccount(TestItem.AddressC, new Account(3, 300));
 
@@ -2104,7 +2105,7 @@ public class PersistenceManagerTests
         await using TrieNodeLog? log = trieNodeLog
             ? new TrieNodeLog(directory.Path, new RealFileSystem(), db, new FlatDbConfig { TrieNodeLogEnabled = true, TrieNodeLogStateBytes = 8192, TrieNodeLogStorageBytes = 8192 }, LimboLogs.Instance)
             : null;
-        RocksDbPersistence store = new(db, LimboLogs.Instance, (ITrieNodeLog?)log ?? NullTrieNodeLog.Instance);
+        RocksDbPersistence store = new(db, LimboLogs.Instance, (ITrieNodeLog?)log ?? NullTrieNodeLog.Instance, SnapSstIngestion.Disabled);
         Account seeded = new(3, 300);
         using (IPersistence.IWriteBatch seed = store.CreateWriteBatch(StateId.PreGenesis, Block0, WriteFlags.None))
         {

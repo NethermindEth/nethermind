@@ -45,7 +45,7 @@ public class SnapFlatStateServerTests
     public void SetUp()
     {
         _columnsDb = new SnapshotableMemColumnsDb<FlatDbColumns>();
-        _persistence = new RocksDbPersistence(_columnsDb, LimboLogs.Instance, NullTrieNodeLog.Instance);
+        _persistence = new RocksDbPersistence(_columnsDb, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled);
 
         byte[] rootRlp = BuildRootRlp(out _rootHash);
         _stateId = new StateId(0, _rootHash.ValueHash256);

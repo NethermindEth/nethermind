@@ -23,6 +23,7 @@ using Nethermind.State.Flat;
 using Nethermind.State.Flat.Migration;
 using Nethermind.State.Flat.Persistence;
 using Nethermind.State.Flat.Persistence.TrieNodeLog;
+using Nethermind.State.Flat.Sync.Snap;
 using NSubstitute;
 using NUnit.Framework;
 using Nethermind.Trie.PruningTrieStore.Modules;
@@ -309,7 +310,7 @@ public class PruningTrieStoreModuleTests
     {
         SpyFlatColumnsDb flatDb = new() { WasRepairedOnOpen = flags.HasFlag(Flags.Repaired) };
         if (flags.HasFlag(Flags.FlatHasData))
-            new RocksDbPersistence(flatDb, LimboLogs.Instance, NullTrieNodeLog.Instance).CreateWriteBatch(StateId.PreGenesis, new StateId(1, Keccak.Zero), WriteFlags.None).Dispose();
+            new RocksDbPersistence(flatDb, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled).CreateWriteBatch(StateId.PreGenesis, new StateId(1, Keccak.Zero), WriteFlags.None).Dispose();
         if (flags.HasFlag(Flags.Migrating))
             BasePersistence.WriteMigrationCursor(flatDb.GetColumnDb(FlatDbColumns.Metadata), MigrationCursor.Start);
         if (flags.HasFlag(Flags.WipedForSync))

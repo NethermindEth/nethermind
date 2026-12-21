@@ -62,7 +62,7 @@ public class FlatTrieVerifierTests(FlatLayout layout)
         BasePersistence.SetSlotEncoding(columnsDb.GetColumnDb(FlatDbColumns.Metadata), BasePersistence.SlotEncodingRaw);
         return IsPreimage
             ? new PreimageRocksdbPersistence(columnsDb, _logManager, layout, NullTrieNodeLog.Instance)
-            : new RocksDbPersistence(columnsDb, _logManager, NullTrieNodeLog.Instance);
+            : new RocksDbPersistence(columnsDb, _logManager, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled);
     }
 
     /// <summary>

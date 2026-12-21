@@ -42,7 +42,8 @@ namespace Nethermind.State.Flat.Sync.Snap;
 /// <para>
 /// Durability matches the write batches it replaces: snap writes skip the WAL and are durable only once a checkpoint
 /// flushes them, and a resumed sync discards whatever was written after the checkpoint. <see cref="Drain"/> runs
-/// ahead of each checkpoint flush; files staged but not ingested at a crash are deleted on the next <see cref="Begin"/>.
+/// ahead of each checkpoint flush. Files are staged in a directory of their own, and those staged but not ingested at a
+/// crash are deleted on the next <see cref="Begin"/>, also when ingestion is off by then.
 /// A failed ingest loses the entries of its file, so it stops the node before a checkpoint can claim them; the next
 /// run syncs them again.
 /// </para>
@@ -60,6 +61,7 @@ public sealed class SnapSstIngestion
 
     private readonly IngestedColumn?[] _byColumn = new IngestedColumn?[Enum.GetValues<FlatDbColumns>().Length];
     private readonly IngestedColumn[] _columns;
+    private readonly string[] _stagingDirs;
     private readonly long _bucketBytes;
     private readonly int _accountRangeBits;
     private readonly ILogger _logger;
@@ -67,11 +69,19 @@ public sealed class SnapSstIngestion
     private volatile bool _isActive;
     private volatile Exception? _failure;
 
+    /// <summary>An instance that never ingests, for a persistence that snap sync does not write.</summary>
+    public static SnapSstIngestion Disabled { get; } = new(new MemColumnsDb<FlatDbColumns>(), ingestLeaves: false, ingestTrieNodes: false, BucketBytes, new ProcessExitSource(CancellationToken.None), LimboLogs.Instance);
+
+    /// <remarks>Only the <see cref="FlatLayout.Flat"/> layout writes through here, so on any other layout nothing is ingested.</remarks>
     public SnapSstIngestion(IColumnsDb<FlatDbColumns> db, IFlatDbConfig config, IProcessExitSource processExitSource, ILogManager logManager)
-        : this(db, config.SnapIngestLeaves, config.SnapIngestTrieNodes, BucketBytes, processExitSource, logManager,
+        : this(db, IsFlat(config) && config.SnapIngestLeaves, IsFlat(config) && config.SnapIngestTrieNodes, BucketBytes, processExitSource, logManager,
             config.SnapIngestSplitFiles ? AccountRangeBits : 0)
     {
+        if (!IsFlat(config) && (config.SnapIngestLeaves || config.SnapIngestTrieNodes) && _logger.IsInfo)
+            _logger.Info($"Snap sync ingests no SST files on the {config.Layout} layout, only on {FlatLayout.Flat}.");
     }
+
+    private static bool IsFlat(IFlatDbConfig config) => config.Layout == FlatLayout.Flat;
 
     /// <param name="accountRangeBits">
     /// When above 0, files are split: <see cref="FlatDbColumns.Storage"/> and <see cref="FlatDbColumns.StorageNodes"/>
@@ -90,6 +100,7 @@ public sealed class SnapSstIngestion
         _processExitSource = processExitSource;
         _bucketBytes = bucketBytes;
         _accountRangeBits = accountRangeBits;
+        _stagingDirs = [.. Enum.GetValues<FlatDbColumns>().Select(c => db.GetColumnDb(c)).OfType<ISstIngestible>().Select(StagingDirOf).Distinct()];
         List<IngestedColumn> columns = [];
         if (ingestLeaves) AddColumns(db, columns, indexed: false, FlatDbColumns.Account, FlatDbColumns.Storage);
         if (ingestTrieNodes) AddColumns(db, columns, indexed: true, FlatDbColumns.StateNodes, FlatDbColumns.StorageNodes);
@@ -111,11 +122,17 @@ public sealed class SnapSstIngestion
         }
     }
 
+    /// <summary>The directory snap sync stages its files in, which no other consumer of <paramref name="target"/> uses.</summary>
+    internal static string StagingDirOf(ISstIngestible target) => Path.Combine(target.IngestStagingDir, "snap");
+
     /// <summary>Whether snap writes to the ingested columns go through here.</summary>
     public bool IsActive => _isActive;
 
     /// <summary>The number of SST files ingested so far.</summary>
     internal long IngestedFiles => _columns.Sum(static c => Interlocked.Read(ref c.Stats.Files));
+
+    /// <summary>The number of SST files of <paramref name="column"/> ingested so far.</summary>
+    internal long IngestedFilesOf(FlatDbColumns column) => _byColumn[(int)column] is { } ingested ? Interlocked.Read(ref ingested.Stats.Files) : 0;
 
     /// <summary>The writer of <paramref name="column"/>, or <c>null</c> when the column is not ingested.</summary>
     internal IWriteBatch? WriterOf(FlatDbColumns column) => _byColumn[(int)column]?.Writer;
@@ -132,12 +149,25 @@ public sealed class SnapSstIngestion
     internal ISortedKeyValueStore? ReadsOf(FlatDbColumns column, bool forWriteBatch = false) =>
         _byColumn[(int)column] is { } ingested ? forWriteBatch ? ingested.WriteBatchReads : ingested.Reads : null;
 
-    /// <summary>Starts routing snap writes here, when enabled and the store supports ingestion.</summary>
+    /// <summary>
+    /// Deletes the files an earlier run staged but never ingested, and starts routing snap writes here, when enabled and
+    /// the store supports ingestion.
+    /// </summary>
     public void Begin()
     {
-        if (_columns.Length == 0 || _isActive) return;
+        if (_isActive) return;
 
-        foreach (string dir in _columns.Select(static c => c.Target.IngestStagingDir).Distinct()) SweepStagingDir(dir);
+        foreach (string dir in _stagingDirs) SweepStagingDir(dir);
+        if (_columns.Length == 0) return;
+
+        foreach (IngestedColumn column in _columns)
+        {
+            column.Stats = new IngestStats();
+            if (!column.SplitsFiles) continue;
+
+            foreach (Bucket bucket in column.Buckets) bucket.ResetHighWaterMark();
+        }
+
         _failure = null;
         _isActive = true;
     }
@@ -223,13 +253,15 @@ public sealed class SnapSstIngestion
         public readonly IWriteBatch Writer;
         public readonly ISortedKeyValueStore Reads;
         public readonly ISortedKeyValueStore WriteBatchReads;
-        public readonly IngestStats Stats = new();
+        public readonly string StagingDir;
+        public IngestStats Stats = new();
 
         public IngestedColumn(SnapSstIngestion owner, FlatDbColumns column, ISstIngestible target, ISortedKeyValueStore live, bool indexed)
         {
             Owner = owner;
             Column = column;
             Target = target;
+            StagingDir = StagingDirOf(target);
             Live = live;
             IsIndexed = indexed;
             // Storage and storage trie node keys start with the account prefix.
@@ -239,7 +271,7 @@ public sealed class SnapSstIngestion
             EntryOverhead = indexed ? IndexedEntryOverhead : SnapSstIngestion.EntryOverhead;
             // Trie node buckets are half the size, which keeps the buffers of all four columns within about 3 GiB.
             BucketBytes = indexed ? owner._bucketBytes / 2 : owner._bucketBytes;
-            for (int i = 0; i < Buckets.Length; i++) Buckets[i] = new Bucket(this);
+            for (int i = 0; i < Buckets.Length; i++) Buckets[i] = new Bucket(this, i);
             Writer = new ColumnWriter(this);
             Reads = indexed ? new NodeReads(this) : new LeafReads(this, throwOnBuffered: false);
             WriteBatchReads = indexed ? Reads : new LeafReads(this, throwOnBuffered: true);
@@ -318,7 +350,7 @@ public sealed class SnapSstIngestion
     /// A batch stays in <see cref="_pending"/> until its ingest completes, so a read finds a key written before it in
     /// the bucket's batches or else in the live column, without a gap between the two.
     /// </remarks>
-    private sealed class Bucket(IngestedColumn column)
+    private sealed class Bucket(IngestedColumn column, int index)
     {
         // Guards the batches; held only to append, swap out and look up, never while a file is written.
         private readonly Lock _lock = new();
@@ -332,12 +364,29 @@ public sealed class SnapSstIngestion
         // The highest key of the batches ingested so far, kept under _ingestLock when files are split.
         private byte[] _highWaterMark = [];
 
+        /// <summary>
+        /// Sets the mark to the highest key of this bucket in the live column, so the first batches of a resumed sync are
+        /// cut over what an earlier run ingested, and a rerun after a wipe starts as a fresh one.
+        /// </summary>
+        public void ResetHighWaterMark()
+        {
+            if (index == BucketCount - 1)
+            {
+                _highWaterMark = column.Live.LastKey is { Length: > 0 } last && last[0] >> 4 == index ? last : [];
+                return;
+            }
+
+            byte[] end = [(byte)((index + 1) << 4)];
+            using ISortedView view = column.Live.GetViewBetween([(byte)(index << 4)], end);
+            _highWaterMark = view is IBackwardSeekableSortedView seekable && seekable.SeekBefore(end) ? view.CurrentKey.ToArray() : [];
+        }
+
         public void Put(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, bool isDelete)
         {
             long swapped;
             lock (_lock)
             {
-                BufferedBatch batch = _live ??= new BufferedBatch(column.Target.StartSstIngestBatch(column.IsIndexed, column.SplitPrefixBits));
+                BufferedBatch batch = _live ??= new BufferedBatch(column.Target.StartSstIngestBatch(column.StagingDir, column.IsIndexed, column.SplitPrefixBits));
                 if (isDelete) batch.Writes.Remove(key);
                 else batch.Writes.PutSpan(key, value);
                 if (column.TracksRange) batch.AddToRange(key);

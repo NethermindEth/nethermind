@@ -15,21 +15,23 @@ using Nethermind.RocksDbBindings.Native;
 namespace Nethermind.Db.Rocks;
 
 /// <summary>Buffers writes in memory and writes them sorted, the latest write of each key only, to staged SST files of disjoint key ranges.</summary>
+/// <param name="stagingDir">The directory to stage the files in.</param>
 /// <param name="indexed">Whether to keep a hash index of the keys, for <see cref="TryGetBuffered"/>.</param>
 /// <param name="splitPrefixBits">The number of leading key bits naming a key range that gets files of its own; 0 for none.</param>
-/// <remarks>An indexed batch sorts a copy of its entries, so the index stays valid for lookups while the file is written.</remarks>
-internal sealed class SstIngestWriteBatch(ColumnDb columnDb, bool indexed = false, int splitPrefixBits = 0) : ISstIngestWriteBatch
+/// <remarks>
+/// An indexed batch sorts a copy of its entries, so the index stays valid for lookups while the file is written. The
+/// buffers come from the shared pools, which release what stays unused after the ingestion ends.
+/// </remarks>
+internal sealed class SstIngestWriteBatch(ColumnDb columnDb, string stagingDir, bool indexed = false, int splitPrefixBits = 0) : ISstIngestWriteBatch
 {
     private const int SlabSize = 1 << 20;
     private const int InitialIndexSize = 1 << 16;
 
     private static long _fileSeq;
-    private static readonly ArrayPool<byte> _slabPool = ArrayPool<byte>.Create(SlabSize, 1024);
-    private static readonly ArrayPool<Entry> _entryPool = ArrayPool<Entry>.Create(1 << 22, 8);
     private static readonly EnvOptions _envOptions = new();
 
     private readonly List<byte[]> _slabs = [];
-    private Entry[] _index = _entryPool.Rent(InitialIndexSize);
+    private Entry[] _index = ArrayPool<Entry>.Shared.Rent(InitialIndexSize);
     // Position + 1 of the latest entry of each key, by key hash, with linear probing; 0 is an empty slot.
     private int[]? _hashIndex = indexed ? RentHashIndex(2 * InitialIndexSize) : null;
     private int _hashIndexCount;
@@ -38,7 +40,6 @@ internal sealed class SstIngestWriteBatch(ColumnDb columnDb, bool indexed = fals
     private int _slabOffset;
     private bool _isSealed;
     private readonly List<string> _stagedFiles = [];
-    private readonly List<long> _stagedFileBytes = [];
 
     private struct Entry
     {
@@ -201,7 +202,7 @@ internal sealed class SstIngestWriteBatch(ColumnDb columnDb, bool indexed = fals
             }
             while (_slabIndex < _slabs.Count && _slabs[_slabIndex].Length != SlabSize);
 
-            if (_slabIndex == _slabs.Count) _slabs.Add(_slabPool.Rent(SlabSize));
+            if (_slabIndex == _slabs.Count) _slabs.Add(ArrayPool<byte>.Shared.Rent(SlabSize));
             _slabOffset = 0;
         }
 
@@ -213,9 +214,9 @@ internal sealed class SstIngestWriteBatch(ColumnDb columnDb, bool indexed = fals
 
     private void GrowIndex()
     {
-        Entry[] grown = _entryPool.Rent(_index.Length * 2);
+        Entry[] grown = ArrayPool<Entry>.Shared.Rent(_index.Length * 2);
         Array.Copy(_index, grown, _count);
-        _entryPool.Return(_index);
+        ArrayPool<Entry>.Shared.Return(_index);
         _index = grown;
     }
 
@@ -246,18 +247,17 @@ internal sealed class SstIngestWriteBatch(ColumnDb columnDb, bool indexed = fals
         Entry[] sorted = _index;
         if (_hashIndex is not null)
         {
-            sorted = _entryPool.Rent(_count);
+            sorted = ArrayPool<Entry>.Shared.Rent(_count);
             Array.Copy(_index, sorted, _count);
         }
 
         sorted.AsSpan(0, _count).Sort(comparer);
 
-        Directory.CreateDirectory(columnDb.IngestStagingDir);
-        long written = 0;
-        long deletes = 0;
+        Directory.CreateDirectory(stagingDir);
+        SstSealStats stats;
         try
         {
-            WriteFiles(comparer, sorted, FirstAbove(comparer, sorted, splitAfter), ref written, ref deletes);
+            stats = WriteFiles(comparer, sorted, FirstAbove(comparer, sorted, splitAfter));
         }
         catch
         {
@@ -266,12 +266,10 @@ internal sealed class SstIngestWriteBatch(ColumnDb columnDb, bool indexed = fals
         }
         finally
         {
-            if (sorted != _index) _entryPool.Return(sorted);
+            if (sorted != _index) ArrayPool<Entry>.Shared.Return(sorted);
         }
 
-        long fileBytes = 0;
-        foreach (long bytes in _stagedFileBytes) fileBytes += bytes;
-        return new SstSealStats(written, deletes, fileBytes, _stagedFiles.Count);
+        return stats;
     }
 
     /// <returns>The position of the first sorted entry above <paramref name="splitAfter"/>; 0 when it is empty.</returns>
@@ -295,27 +293,38 @@ internal sealed class SstIngestWriteBatch(ColumnDb columnDb, bool indexed = fals
 
     /// <summary>Writes the sorted entries to one file per key range, each cut again at <paramref name="firstAbove"/>.</summary>
     /// <remarks>Writes of one key share a range and a side of the cut, so they never land in different files.</remarks>
-    private void WriteFiles(EntryComparer comparer, Entry[] sorted, int firstAbove, ref long written, ref long deletes)
+    private SstSealStats WriteFiles(EntryComparer comparer, Entry[] sorted, int firstAbove)
     {
+        if (splitPrefixBits == 0)
+        {
+            return firstAbove > 0 && firstAbove < _count
+                ? Sum(WriteFile(comparer, sorted, 0, firstAbove), WriteFile(comparer, sorted, firstAbove, _count))
+                : WriteFile(comparer, sorted, 0, _count);
+        }
+
+        SstSealStats stats = default;
         int fileStart = 0;
         for (int i = 1; i <= _count; i++)
         {
             if (i < _count && i != firstAbove && RangeOf(in sorted[i]) == RangeOf(in sorted[fileStart])) continue;
 
-            WriteFile(comparer, sorted, fileStart, i, ref written, ref deletes);
+            stats = Sum(stats, WriteFile(comparer, sorted, fileStart, i));
             fileStart = i;
         }
+
+        return stats;
     }
 
-    private void WriteFile(EntryComparer comparer, Entry[] sorted, int from, int to, ref long written, ref long deletes)
+    private static SstSealStats Sum(in SstSealStats x, in SstSealStats y) =>
+        new(x.Entries + y.Entries, x.Deletes + y.Deletes, x.FileBytes + y.FileBytes, x.Files + y.Files);
+
+    private SstSealStats WriteFile(EntryComparer comparer, Entry[] sorted, int from, int to)
     {
-        string file = Path.Combine(columnDb.IngestStagingDir, $"{columnDb.Name}_{Interlocked.Increment(ref _fileSeq)}.sst");
+        string file = Path.Combine(stagingDir, $"{columnDb.Name}_{Interlocked.Increment(ref _fileSeq)}.sst");
         // Staged before writing, so a failure deletes it with the rest.
         _stagedFiles.Add(file);
-        (long Entries, long Deletes) fileWritten = WriteSorted(file, comparer, sorted, from, to);
-        written += fileWritten.Entries;
-        deletes += fileWritten.Deletes;
-        _stagedFileBytes.Add(new FileInfo(file).Length);
+        (long entries, long deletes) = WriteSorted(file, comparer, sorted, from, to);
+        return new SstSealStats(entries, deletes, new FileInfo(file).Length, 1);
     }
 
     /// <summary>Writes the sorted entries <paramref name="from"/> to <paramref name="to"/> to <paramref name="file"/>, the latest write of each key only.</summary>
@@ -362,14 +371,12 @@ internal sealed class SstIngestWriteBatch(ColumnDb columnDb, bool indexed = fals
 
         columnDb.IngestFiles(_stagedFiles);
         _stagedFiles.Clear();
-        _stagedFileBytes.Clear();
     }
 
     public void DeleteStagedFiles()
     {
         foreach (string file in _stagedFiles) TryDelete(file);
         _stagedFiles.Clear();
-        _stagedFileBytes.Clear();
     }
 
     private void TryDelete(string file)
@@ -388,10 +395,10 @@ internal sealed class SstIngestWriteBatch(ColumnDb columnDb, bool indexed = fals
     {
         foreach (byte[] slab in _slabs)
         {
-            if (slab.Length == SlabSize) _slabPool.Return(slab);
+            if (slab.Length == SlabSize) ArrayPool<byte>.Shared.Return(slab);
         }
         _slabs.Clear();
-        _entryPool.Return(_index);
+        ArrayPool<Entry>.Shared.Return(_index);
         _index = [];
         if (_hashIndex is not null) ArrayPool<int>.Shared.Return(_hashIndex);
         _hashIndex = null;

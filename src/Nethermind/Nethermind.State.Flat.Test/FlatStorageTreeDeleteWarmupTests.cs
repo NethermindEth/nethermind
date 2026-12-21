@@ -22,6 +22,7 @@ using Nethermind.State.Flat.Persistence;
 using Nethermind.State.Flat.Persistence.TrieNodeLog;
 using Nethermind.State.Flat.PersistedSnapshots;
 using Nethermind.State.Flat.ScopeProvider;
+using Nethermind.State.Flat.Sync.Snap;
 using Nethermind.Trie;
 using Nethermind.Trie.NodeBuffer;
 using Nethermind.Trie.Pruning;
@@ -83,7 +84,7 @@ public class FlatStorageTreeDeleteWarmupTests
     {
         private readonly FlatDbConfig _config = new() { ApplyStorageWritesOnIdleThread = false };
         private readonly ResourcePool _resourcePool;
-        private readonly RocksDbPersistence _persistence = new(new SnapshotableMemColumnsDb<FlatDbColumns>(), LimboLogs.Instance, NullTrieNodeLog.Instance);
+        private readonly RocksDbPersistence _persistence = new(new SnapshotableMemColumnsDb<FlatDbColumns>(), LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled);
         private readonly StateId _baseState;
         private readonly List<INodeRecordBuffer> _buffers = [];
         private readonly List<Snapshot> _snapshots = [];

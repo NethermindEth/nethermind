@@ -540,9 +540,9 @@ public class SnapRangeProofBoundaryTests
         using SnapshotableMemColumnsDb<FlatDbColumns> recordDb = new();
         using SnapshotableMemColumnsDb<FlatDbColumns> trieNodeDb = new();
         FlatSnapTrieFactory recordFactory = new(
-            new RocksDbPersistence(recordDb, LimboLogs.Instance, NullTrieNodeLog.Instance),
-            Substitute.For<IPersistenceManager>(), recordDb, new MemDb(), new TestSyncConfig(), LimboLogs.Instance);
-        TrieNodeFactory trieNodeFactory = new(new RocksDbPersistence(trieNodeDb, LimboLogs.Instance, NullTrieNodeLog.Instance));
+            new RocksDbPersistence(recordDb, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled),
+            Substitute.For<IPersistenceManager>(), recordDb, new MemDb(), new TestSyncConfig(), SnapSstIngestion.Disabled, LimboLogs.Instance);
+        TrieNodeFactory trieNodeFactory = new(new RocksDbPersistence(trieNodeDb, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled));
 
         foreach (Func<ISnapTrieFactory, (AddRangeResult Result, bool IsRootPersisted)> addRange in ranges)
         {
@@ -753,8 +753,8 @@ public class SnapRangeProofBoundaryTests
 
             _flatDb = new SnapshotableMemColumnsDb<FlatDbColumns>();
             Factory = new FlatSnapTrieFactory(
-                new RocksDbPersistence(_flatDb, LimboLogs.Instance, NullTrieNodeLog.Instance),
-                Substitute.For<IPersistenceManager>(), _flatDb, new MemDb(), new TestSyncConfig(), LimboLogs.Instance);
+                new RocksDbPersistence(_flatDb, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled),
+                Substitute.For<IPersistenceManager>(), _flatDb, new MemDb(), new TestSyncConfig(), SnapSstIngestion.Disabled, LimboLogs.Instance);
         }
 
         public ISnapTrieFactory Factory { get; }

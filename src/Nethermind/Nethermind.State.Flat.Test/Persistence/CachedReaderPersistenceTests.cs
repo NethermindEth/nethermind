@@ -10,6 +10,7 @@ using Nethermind.Db;
 using Nethermind.Logging;
 using Nethermind.State.Flat.Persistence;
 using Nethermind.State.Flat.Persistence.TrieNodeLog;
+using Nethermind.State.Flat.Sync.Snap;
 using NSubstitute;
 using NUnit.Framework;
 
@@ -24,7 +25,7 @@ public class CachedReaderPersistenceTests
     public async Task Clear_ReaderLeasedDuringWipe_IsNotServedAfterIt()
     {
         StateId genesis = new(0, Keccak.Compute("genesis"));
-        RocksDbPersistence db = new(new SnapshotableMemColumnsDb<FlatDbColumns>(), LimboLogs.Instance, NullTrieNodeLog.Instance);
+        RocksDbPersistence db = new(new SnapshotableMemColumnsDb<FlatDbColumns>(), LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled);
         using (db.CreateWriteBatch(StateId.PreGenesis, genesis, WriteFlags.None)) { }
 
         IPersistence inner = Substitute.For<IPersistence>();
