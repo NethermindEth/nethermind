@@ -895,13 +895,16 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         if (spec.IsEip7851Enabled && spec.IsEip8141Enabled
             && frame.Mode == FrameMode.Sender
             && resolvedTarget == frameContext.Sender
-            && GetDefaultSenderOperation(frame.Data.Span) is uint selector
+            && GetDefaultSenderOperation(frame.Data.Span, spec) is uint selector
             && _codeInfoRepository.GetPrecompile(resolvedTarget, spec) is null
             && RunsDefaultCode(resolvedTarget, spec, out bool senderIsDelegated, out bool senderIsKeyed))
         {
-            return selector == Eip8141Constants.SetDelegateSelector
-                ? ExecuteDefaultSetDelegate(frame, resolvedTarget, frameContext, spec, frameGas, in accessTracker, senderIsDelegated, senderIsKeyed, isTracingInstructions, out gasUsed, out stateGasUsed)
-                : ExecuteDefaultSetKey<TTracing>(frame, resolvedTarget, caller, frameContext, spec, frameGas, in accessTracker, senderIsDelegated, senderIsKeyed, tracer, isTracingInstructions, out gasUsed, out stateGasUsed);
+            return selector switch
+            {
+                Eip8141Constants.SetDelegateSelector => ExecuteDefaultSetDelegate(frame, resolvedTarget, frameContext, spec, frameGas, in accessTracker, senderIsDelegated, senderIsKeyed, isTracingInstructions, out gasUsed, out stateGasUsed),
+                Eip8141Constants.VouchSelector => ExecuteDefaultVouch(frame, resolvedTarget, frameContext, spec, frameGas, in accessTracker, senderIsKeyed, isTracingInstructions, out gasUsed, out stateGasUsed),
+                _ => ExecuteDefaultSetKey<TTracing>(frame, resolvedTarget, caller, frameContext, spec, frameGas, in accessTracker, senderIsDelegated, senderIsKeyed, tracer, isTracingInstructions, out gasUsed, out stateGasUsed),
+            };
         }
 
         CodeInfo codeInfo = ProtocolVerifiers.IsActive(resolvedTarget, spec)
@@ -1297,12 +1300,53 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         return isDelegated;
     }
 
-    /// <summary>The selector of the set-delegate or set-key operation that <paramref name="data"/> opens with, if any.</summary>
-    private static uint? GetDefaultSenderOperation(ReadOnlySpan<byte> data)
+    /// <summary>The selector of the set-delegate, set-key or vouch operation that <paramref name="data"/> opens with, if any.</summary>
+    /// <remarks>The vouch operation is answered only where EIP-8565 vouch storage exists.</remarks>
+    private static uint? GetDefaultSenderOperation(ReadOnlySpan<byte> data, IReleaseSpec spec)
     {
         if (data.Length < sizeof(uint)) return null;
         uint selector = BinaryPrimitives.ReadUInt32BigEndian(data);
-        return selector is Eip8141Constants.SetDelegateSelector or Eip8141Constants.SetKeySelector ? selector : null;
+        return selector is Eip8141Constants.SetDelegateSelector or Eip8141Constants.SetKeySelector
+            || (selector == Eip8141Constants.VouchSelector && spec.IsEip8565Enabled)
+            ? selector
+            : null;
+    }
+
+    /// <summary>
+    /// EIP-8141 vouch operation of the default code: sets the EIP-8565 vouch storage of the sender at <c>key</c> to <c>value</c>,
+    /// as the <c>VOUCH</c> instruction executed by the sender would.
+    /// </summary>
+    /// <remarks>
+    /// Reverts when the data is not <c>VOUCH_SELECTOR || key || value</c> or the transaction does not prove the sender's key. A charge
+    /// <c>gas_left</c> cannot cover halts exceptionally, including one for reading the key of a keyed account. A zero value clears
+    /// the vouch. The write goes through the frame's access tracker, so it lasts to the end of the transaction and is undone with
+    /// the frame's atomic batch.
+    /// </remarks>
+    /// <param name="frameGas">The frame's gas, its entry charges already taken.</param>
+    /// <param name="isKeyed">Whether the sender is a keyed account.</param>
+    private TransactionSubstate ExecuteDefaultVouch(TxFrame frame, Address sender, FrameTxContext frameContext, IReleaseSpec spec, TGasPolicy frameGas, in StackAccessTracker accessTracker, bool isKeyed, bool isTracingInstructions, out ulong gasUsed, out long stateGasUsed)
+    {
+        ReadOnlySpan<byte> data = frame.Data.Span;
+        const int keyOffset = sizeof(uint);
+        const int valueOffset = keyOffset + ValueHash256.MemorySize;
+        StackAccessTracker frameTracker = accessTracker;
+        frameTracker.TakeSnapshot();
+
+        EvmExceptionType outcome = data.Length != Eip8141Constants.VouchDataLength
+            ? EvmExceptionType.Revert
+            : ProvesAccountKey(sender, isKeyed, frameContext, ref frameGas, in frameTracker, spec);
+        if (outcome == EvmExceptionType.None && !TGasPolicy.TryConsume(ref frameGas, Eip8565Constants.VouchGasCost))
+        {
+            outcome = EvmExceptionType.OutOfGas;
+        }
+
+        if (outcome == EvmExceptionType.None)
+        {
+            UInt256 key = new(data[keyOffset..valueOffset], isBigEndian: true);
+            frameTracker.Vouch(sender, in key, data[valueOffset..].ContainsAnyExcept((byte)0));
+        }
+
+        return CompleteDefaultOperation(frame, frameGas, outcome, in frameTracker, isTracingInstructions, out gasUsed, out stateGasUsed);
     }
 
     /// <summary>

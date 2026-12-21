@@ -43,6 +43,13 @@ public static class Eip8141Constants
     /// <summary>The longest set-key <c>frame.data</c>: the selector, the 20-byte verifier and a 64-byte key.</summary>
     public const int SetKeyMaxDataLength = 4 + 20 + MaxAccountKeyLength;
 
+    /// <summary><c>VOUCH_SELECTOR</c>: the first four bytes of <c>keccak256("vouch(bytes32,bytes32)")</c>, which the default code
+    /// of a <c>SENDER</c> frame to the sender itself answers with the vouch operation.</summary>
+    public const uint VouchSelector = 0x0b35b183;
+
+    /// <summary><c>VOUCH_DATA_LENGTH</c>: the selector followed by the 32-byte key and the 32-byte value.</summary>
+    public const int VouchDataLength = 4 + 32 + 32;
+
     public const int MinAccountKeyLength = 32;
     public const int MaxAccountKeyLength = 64;
 
