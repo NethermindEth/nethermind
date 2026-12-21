@@ -155,26 +155,15 @@ internal class XdcStateSyncSnapshotManagerTests
     }
 
     [Test]
-    public void GetGapBlocks_OnSubnet_StoresTheSnapshotsCarriedByTheGapPlusOneHeadersAndReturnsNoGapBlocks()
+    public void GetGapBlocks_OnSubnet_ReturnsEveryGapBlockAsAStateTarget()
     {
         IBlockTree blockTree = Substitute.For<IBlockTree>();
-        XdcSubnetBlockHeader firstGapHeader = AddGapBlock(blockTree, 5, [TestItem.AddressA, TestItem.AddressB], [TestItem.AddressC]);
-        XdcSubnetBlockHeader secondGapHeader = AddGapBlock(blockTree, 15, [TestItem.AddressD], []);
+        XdcSubnetBlockHeader firstGapHeader = AddGapBlock(blockTree, 5, [TestItem.AddressA], []);
+        XdcSubnetBlockHeader secondGapHeader = AddGapBlock(blockTree, 15, [TestItem.AddressB], []);
         XdcSubnetBlockHeader pivotHeader = Build.A.XdcSubnetBlockHeader().WithNumber(20).TestObject;
-        (IXdcStateSyncSnapshotManager manager, ISnapshotManager snapshotManager) = CreateSubnetStateSyncSnapshotManager(blockTree, pivotHeader, firstGapHeader, secondGapHeader);
+        (IXdcStateSyncSnapshotManager manager, _) = CreateSubnetStateSyncSnapshotManager(blockTree, pivotHeader, firstGapHeader, secondGapHeader);
 
-        XdcBlockHeader[]? gapBlockHeaders = manager.GetGapBlocks(pivotHeader);
-
-        SubnetSnapshot? firstSnapshot = snapshotManager.GetSnapshotByGapNumber(firstGapHeader.Number) as SubnetSnapshot;
-        SubnetSnapshot? secondSnapshot = snapshotManager.GetSnapshotByGapNumber(secondGapHeader.Number) as SubnetSnapshot;
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(gapBlockHeaders, Is.Empty);
-            Assert.That(firstSnapshot?.NextEpochCandidates, Is.EqualTo(new[] { TestItem.AddressA, TestItem.AddressB }));
-            Assert.That(firstSnapshot?.NextEpochPenalties, Is.EqualTo(new[] { TestItem.AddressC }));
-            Assert.That(secondSnapshot?.NextEpochCandidates, Is.EqualTo(new[] { TestItem.AddressD }));
-            Assert.That(secondSnapshot?.NextEpochPenalties, Is.Empty);
-        }
+        Assert.That(manager.GetGapBlocks(pivotHeader), Is.EqualTo(new[] { firstGapHeader, secondGapHeader }));
     }
 
     [Test]
@@ -187,7 +176,7 @@ internal class XdcStateSyncSnapshotManagerTests
     }
 
     [Test]
-    public void GetPivotHeader_OnSubnet_WaitsForTheGapPlusOneHeaderThenStoresTheSnapshot()
+    public void GetPivotHeader_OnSubnet_WaitsForTheGapPlusOneHeaderBeforeTargetingTheGapBlock()
     {
         IBlockTree blockTree = Substitute.For<IBlockTree>();
         XdcSubnetBlockHeader gapHeader = AddGapBlock(blockTree, 15, [TestItem.AddressA], []);
@@ -195,7 +184,7 @@ internal class XdcStateSyncSnapshotManagerTests
         blockTree.FindHeader(gapHeader.Number + 1).Returns((BlockHeader?)null);
         XdcSubnetBlockHeader pivotHeader = Build.A.XdcSubnetBlockHeader().WithNumber(20).TestObject;
         blockTree.FindHeader(pivotHeader.Number).Returns(pivotHeader);
-        (IXdcStateSyncSnapshotManager manager, ISnapshotManager snapshotManager) = CreateSubnetStateSyncSnapshotManager(blockTree, pivotHeader, gapHeader);
+        (IXdcStateSyncSnapshotManager manager, _) = CreateSubnetStateSyncSnapshotManager(blockTree, pivotHeader, gapHeader);
         XdcStateSyncPivot pivot = new(blockTree, new SyncConfig { FastSync = true, PivotNumber = pivotHeader.Number }, manager, LimboLogs.Instance);
 
         BlockHeader? pivotBeforeArrival = pivot.GetPivotHeader();
@@ -205,8 +194,7 @@ internal class XdcStateSyncSnapshotManagerTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(pivotBeforeArrival, Is.Null);
-            Assert.That(pivotAfterArrival, Is.SameAs(pivotHeader));
-            Assert.That(snapshotManager.GetSnapshotByGapNumber(gapHeader.Number)?.NextEpochCandidates, Is.EqualTo(new[] { TestItem.AddressA }));
+            Assert.That(pivotAfterArrival, Is.SameAs(gapHeader));
         }
     }
 
@@ -226,46 +214,36 @@ internal class XdcStateSyncSnapshotManagerTests
         }
     }
 
+    /// <remarks>
+    /// The seal validator accepts the header's candidates in any order, but their order picks the masternodes and so
+    /// the epoch switch proposer, which <c>ValidateParams</c> takes by index. A full sync reads them in stake order from
+    /// state, so state sync must select the same masternodes in the same order, whether or not the limit binds.
+    /// </remarks>
     [Test]
-    public void GetGapBlocks_OnSubnet_ReturnsAGapBlockAsAStateTargetOnlyWhenItsCandidatesAfterPenaltiesExceedTheLimit([Values] bool penalised)
+    public void GetPivotHeader_OnSubnet_SelectsTheMasternodesInStakeOrderNotTheHeaderOrder([Values(2, 5)] int maxMasternodes)
     {
         IBlockTree blockTree = Substitute.For<IBlockTree>();
-        XdcSubnetBlockHeader gapHeader = AddGapBlock(blockTree, 15, [TestItem.AddressA, TestItem.AddressB, TestItem.AddressC], penalised ? [TestItem.AddressC] : []);
-        XdcSubnetBlockHeader pivotHeader = Build.A.XdcSubnetBlockHeader().WithNumber(20).TestObject;
-        (IXdcStateSyncSnapshotManager manager, ISnapshotManager snapshotManager) = CreateSubnetStateSyncSnapshotManager(blockTree, pivotHeader, gapHeader);
-
-        XdcBlockHeader[]? gapBlockHeaders = manager.GetGapBlocks(pivotHeader);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(gapBlockHeaders, penalised ? Is.Empty : Is.EqualTo(new[] { gapHeader }));
-            Assert.That(snapshotManager.GetSnapshotByGapNumber(gapHeader.Number), penalised ? Is.Not.Null : Is.Null);
-        }
-    }
-
-    [Test]
-    public void GetPivotHeader_OnSubnet_WhenTheMasternodeLimitBinds_SelectsTheMasternodesInStakeOrderNotTheHeaderOrder()
-    {
-        IBlockTree blockTree = Substitute.For<IBlockTree>();
-        XdcSubnetBlockHeader gapHeader = AddGapBlock(blockTree, 15, [TestItem.AddressC, TestItem.AddressB, TestItem.AddressA], []);
+        XdcSubnetBlockHeader gapHeader = AddGapBlock(blockTree, 15, [TestItem.AddressC, TestItem.AddressB, TestItem.AddressA], [TestItem.AddressD]);
         XdcSubnetBlockHeader pivotHeader = Build.A.XdcSubnetBlockHeader().WithNumber(20).TestObject;
         blockTree.FindHeader(pivotHeader.Number).Returns(pivotHeader);
+        Address[] candidatesByStake = [TestItem.AddressA, TestItem.AddressB, TestItem.AddressC];
         IMasternodeVotingContract votingContract = Substitute.For<IMasternodeVotingContract>();
-        votingContract.GetCandidatesByStake(gapHeader).Returns([TestItem.AddressA, TestItem.AddressB, TestItem.AddressC]);
+        votingContract.GetCandidatesByStake(gapHeader).Returns(candidatesByStake);
         (IXdcStateSyncSnapshotManager manager, ISnapshotManager snapshotManager) = CreateSubnetStateSyncSnapshotManager(blockTree, votingContract, pivotHeader, gapHeader);
         XdcStateSyncPivot pivot = new(blockTree, new SyncConfig { FastSync = true, PivotNumber = pivotHeader.Number }, manager, LimboLogs.Instance);
 
         BlockHeader? stateTarget = pivot.GetPivotHeader();
         pivot.OnStateSynced(gapHeader);
         BlockHeader? pivotAfterGapState = pivot.GetPivotHeader();
-        (Address[] masternodes, _) = new SubnetMasternodesCalculator((ISubnetSnapshotManager)snapshotManager)
-            .CalculateNextEpochMasternodes(gapHeader.Number + 5, TestItem.KeccakA, CreateSubnetSpec());
+        (Address[] masternodes, Address[] penalties) = new SubnetMasternodesCalculator((ISubnetSnapshotManager)snapshotManager)
+            .CalculateNextEpochMasternodes(gapHeader.Number + 5, TestItem.KeccakA, CreateSubnetSpec(maxMasternodes));
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(stateTarget, Is.SameAs(gapHeader));
             Assert.That(pivotAfterGapState, Is.SameAs(pivotHeader));
-            Assert.That(masternodes, Is.EqualTo(new[] { TestItem.AddressA, TestItem.AddressB }));
+            Assert.That(masternodes, Is.EqualTo(candidatesByStake.Take(maxMasternodes)));
+            Assert.That(penalties, Is.EqualTo(new[] { TestItem.AddressD }));
         }
     }
 
@@ -333,29 +311,22 @@ internal class XdcStateSyncSnapshotManagerTests
         IBlockTree blockTree, IMasternodeVotingContract votingContract, XdcBlockHeader pivotHeader, params XdcBlockHeader[]? innerGapBlocks)
     {
         ISpecProvider specProvider = Substitute.For<ISpecProvider>();
-        specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(CreateSubnetSpec());
+        specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(CreateSubnetSpec(maxMasternodes: 18));
 
         ISnapshotManager snapshotManager = new SubnetSnapshotManager(
             new MemDb(), blockTree, Substitute.For<IMasternodeVotingContract>(), specProvider, Substitute.For<IStateReader>(), LimboLogs.Instance, Substitute.For<IPenaltyHandler>());
         IXdcStateSyncSnapshotManager inner = Substitute.For<IXdcStateSyncSnapshotManager>();
         inner.GetGapBlocks(pivotHeader).Returns(innerGapBlocks);
 
-        return (new SubnetStateSyncSnapshotManager(inner, blockTree, snapshotManager, specProvider, votingContract), snapshotManager);
+        return (new SubnetStateSyncSnapshotManager(inner, blockTree, snapshotManager, votingContract), snapshotManager);
     }
 
-    private static XdcReleaseSpec CreateSubnetSpec() => new()
+    private static XdcReleaseSpec CreateSubnetSpec(int maxMasternodes) => new()
     {
         EpochLength = 10,
         Gap = 5,
         SwitchBlock = 0,
-        MaxMasternodes = MasternodeLimit,
-        // Only a later round has the lowest limit, which is the one a gap block is checked against.
-        V2Configs =
-        [
-            new V2ConfigParams { SwitchRound = 0, MaxMasternodes = MasternodeLimit + 3 },
-            new V2ConfigParams { SwitchRound = 100, MaxMasternodes = MasternodeLimit }
-        ]
+        MaxMasternodes = maxMasternodes,
+        V2Configs = [new V2ConfigParams { MaxMasternodes = maxMasternodes }]
     };
-
-    private const int MasternodeLimit = 2;
 }
