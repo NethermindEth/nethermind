@@ -83,6 +83,7 @@ public partial class GossipValidationTests
             ],
             [("fulu", GossipTopics.BeaconBlock)] =
             [
+                ("block is from a future slot", RouterVerdict.Deferred),
                 ("block is not from a higher slot than its parent", RouterVerdict.Rejected(GossipDropReason.NotAboveParentSlot)),
                 ("block is not from a slot greater than the latest finalized slot", RouterVerdict.Ignored(GossipDropReason.BeforeFinalized)),
                 ("block is not the first valid block for this slot and proposer", RouterVerdict.Ignored(GossipDropReason.Duplicate)),
@@ -114,6 +115,7 @@ public partial class GossipValidationTests
             [("gloas", GossipTopics.BeaconBlock)] =
             [
                 ("bid's parent does not equal block's parent", RouterVerdict.Rejected(GossipDropReason.InvalidField)),
+                ("block is from a future slot", RouterVerdict.Deferred),
                 ("block is not from a higher slot than its parent", RouterVerdict.Rejected(GossipDropReason.NotAboveParentSlot)),
                 ("block is not from a slot greater than the latest finalized slot", RouterVerdict.Ignored(GossipDropReason.BeforeFinalized)),
                 ("block is not the first valid block for this slot and proposer", RouterVerdict.Ignored(GossipDropReason.Duplicate)),
@@ -389,6 +391,7 @@ public partial class GossipValidationTests
             consumer.MarkVerified = null;
 
             timestamper.UtcNow = DateTimeOffset.FromUnixTimeMilliseconds(message.TimeMs).UtcDateTime;
+            ulong nextSlot = clock.CurrentSlot + 1;
             MessageValidity validity = router.Handle(meta.Topic, gloas, File.ReadAllBytes(Path.Combine(testCase.CasePath, message.Name + ".ssz_snappy")));
             GossipDropReason[] drops = [.. DropReasons.Where((reason, index) => router.GetDropCount(reason) != dropsBefore[index])];
 
@@ -397,13 +400,18 @@ public partial class GossipValidationTests
                 ([GossipDropReason.Oversized or GossipDropReason.InvalidSnappy or GossipDropReason.InvalidSsz], _, _) => null,
                 ([GossipDropReason drop], 0, MessageValidity.Rejected) => RouterVerdict.Rejected(drop),
                 ([GossipDropReason drop], 0, MessageValidity.Ignored) => RouterVerdict.Ignored(drop),
-                ([], 1, MessageValidity.Ignored) => RouterVerdict.Raised,
+                ([], 1, MessageValidity.Ignored) => consumer.HeldUntil switch
+                {
+                    0 => RouterVerdict.Raised,
+                    ulong slot when slot == nextSlot => RouterVerdict.Deferred,
+                    _ => null,
+                },
                 _ => null,
             };
 
             if (verdict is not { } actual)
             {
-                failures.Add($"{label} but the router returned {validity} with drops [{string.Join(", ", drops)}] and {consumer.Raised - raisedBefore} events: undecoded, or never raised");
+                failures.Add($"{label} but the router returned {validity} with drops [{string.Join(", ", drops)}] and {consumer.Raised - raisedBefore} events: undecoded, never raised, or held until slot {consumer.HeldUntil} instead of {nextSlot}");
                 continue;
             }
 
@@ -443,34 +451,43 @@ public partial class GossipValidationTests
     }
 
     /// <summary>Counts the messages the router hands it, taking each, and keeps how the import pipeline would mark the last aggregate seen once it verifies.</summary>
+    /// <remarks>A held message's verdict is given at once, as the import pipeline would once its slot starts, so it frees the router's early-message budget.</remarks>
     private sealed class CountingConsumer : IGossipConsumer
     {
         public int Raised { get; private set; }
+        /// <summary>The slot the router held the last message until, or 0 when it held none.</summary>
+        public ulong HeldUntil { get; private set; }
         public Action<GossipSeen>? MarkVerified { get; set; }
 
-        public bool TryQueueBeaconBlock(ForkedSignedBeaconBlock block, GossipVerdict verdict) => Count();
+        public bool TryQueueBeaconBlock(ForkedSignedBeaconBlock block, GossipVerdict verdict) => Count(verdict);
 
         public bool TryQueueAggregateAndProof(SignedAggregateAndProof aggregate, GossipVerdict verdict)
         {
             MarkVerified = seen => seen.MarkAggregateSeen(aggregate.Message!.Aggregate!.Data!, aggregate.Message.Aggregate.CommitteeBits!, aggregate.Message.Aggregate.AggregationBits!, aggregate.Message.AggregatorIndex);
-            return Count();
+            return Count(verdict);
         }
 
         public bool TryQueueGloasAggregateAndProof(SignedAggregateAndProofGloas aggregate, GossipVerdict verdict)
         {
             MarkVerified = seen => seen.MarkAggregateSeen(aggregate.Message!.Aggregate!.Data!, aggregate.Message.Aggregate.CommitteeBits!, aggregate.Message.Aggregate.AggregationBits!, aggregate.Message.AggregatorIndex);
-            return Count();
+            return Count(verdict);
         }
 
-        public bool TryQueueAttesterSlashing(AttesterSlashing slashing, GossipVerdict verdict) => Count();
-        public bool TryQueueGloasAttesterSlashing(AttesterSlashingGloas slashing, GossipVerdict verdict) => Count();
-        public bool TryQueueExecutionPayloadEnvelope(SignedExecutionPayloadEnvelope envelope, GossipVerdict verdict) => Count();
-        public bool TryQueuePayloadAttestationMessage(PayloadAttestationMessage vote, GossipVerdict verdict) => Count();
+        public bool TryQueueAttesterSlashing(AttesterSlashing slashing, GossipVerdict verdict) => Count(verdict);
+        public bool TryQueueGloasAttesterSlashing(AttesterSlashingGloas slashing, GossipVerdict verdict) => Count(verdict);
+        public bool TryQueueExecutionPayloadEnvelope(SignedExecutionPayloadEnvelope envelope, GossipVerdict verdict) => Count(verdict);
+        public bool TryQueuePayloadAttestationMessage(PayloadAttestationMessage vote, GossipVerdict verdict) => Count(verdict);
         public void OnAcceptedAttestation(Attestation attestation) { }
 
-        private bool Count()
+        private bool Count(GossipVerdict verdict)
         {
             Raised++;
+            HeldUntil = verdict.NotBeforeSlot;
+            if (verdict.NotBeforeSlot != 0)
+            {
+                verdict.Complete(MessageValidity.Ignored);
+            }
+
             return true;
         }
     }
@@ -642,6 +659,8 @@ internal enum RouterAction
 {
     Raised,
 
+    Deferred,
+
     Ignored,
     Rejected,
 }
@@ -649,6 +668,7 @@ internal enum RouterAction
 internal readonly record struct RouterVerdict(RouterAction Action, GossipDropReason? Drop = null)
 {
     public static readonly RouterVerdict Raised = new(RouterAction.Raised);
+    public static readonly RouterVerdict Deferred = new(RouterAction.Deferred);
 
     public static RouterVerdict Ignored(GossipDropReason drop) => new(RouterAction.Ignored, drop);
     public static RouterVerdict Rejected(GossipDropReason drop) => new(RouterAction.Rejected, drop);
