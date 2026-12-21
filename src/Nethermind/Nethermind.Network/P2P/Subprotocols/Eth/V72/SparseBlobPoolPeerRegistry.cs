@@ -384,8 +384,8 @@ public sealed class SparseBlobPoolPeerRegistry : ISparseBlobPoolPeerRegistry, ID
             BlobCellMask retryMask = BlobCellMask.Empty;
             ISparseBlobPoolPeer? transactionRetryPeer = null;
             bool transactionRemoved = false;
-            bool submit = false;
-            bool remove = false;
+            bool submit;
+            bool remove;
             try
             {
                 lock (state.Lock)

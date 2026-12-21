@@ -787,7 +787,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
             return result;
         }
 
-        (ValidationResult? result, string? validationMessage) = (null, null);
+        ValidationResult? result = null;
         ValidationResult terminalResult = ValidationResult.Syncing;
         BlockVerdict? answer = null;
 
@@ -804,7 +804,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
             return (cachedResult.Result, cachedResult.Message);
         }
 
-        if (!ValidateWhileRecoveringInclusionList(block, parent, workers, out validationMessage))
+        if (!ValidateWhileRecoveringInclusionList(block, parent, workers, out string? validationMessage))
         {
             return (TryCacheResult(ValidationResult.Invalid, validationMessage), validationMessage);
         }
