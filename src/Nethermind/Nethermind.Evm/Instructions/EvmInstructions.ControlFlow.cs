@@ -415,13 +415,6 @@ public static partial class EvmInstructions
         where TSpec : struct, ISelfDestructSpec
         where TOpcodeHooks : struct, IFlag
     {
-        // EIP-8141: SELFDESTRUCT reverts in a frame transaction
-        if (vm.TxExecutionContext.FrameTxContext is not null)
-        {
-            vm.StageReturnData(default, isRevert: true);
-            return EvmExceptionType.Revert;
-        }
-
         vm.MetricsCounters.IncrementSelfDestructs();
 
         VmState<TGasPolicy> vmState = vm.VmState;
