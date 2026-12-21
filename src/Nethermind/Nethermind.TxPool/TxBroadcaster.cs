@@ -16,7 +16,6 @@ using Nethermind.Core.Specs;
 using Nethermind.Core.Timers;
 using Nethermind.Int256;
 using Nethermind.Logging;
-using Nethermind.Serialization.Rlp;
 using Nethermind.TxPool.Collections;
 using Nethermind.TxPool.Comparison;
 using ITimer = Nethermind.Core.Timers.ITimer;
