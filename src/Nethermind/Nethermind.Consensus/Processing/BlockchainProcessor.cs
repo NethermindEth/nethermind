@@ -99,8 +99,9 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
     private Task? _recoveryTask;
     private Task? _processorTask;
     private DateTime _lastProcessedBlock;
-    // The block that Metrics.TotalDifficulty was last set for, or null when its total difficulty was unknown.
-    private Hash256? _totalDifficultyMetricBlockHash;
+    // The last total difficulty looked up for the metric, and the last block that has it; both null when it was unknown.
+    private UInt256? _lastTotalDifficulty;
+    private Hash256? _lastTotalDifficultyBlockHash;
 
     private int _currentRecoveryQueueSize;
     private bool _isProcessingBlock;
@@ -933,16 +934,15 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
 
     private void UpdateTotalDifficultyMetric(Block lastProcessed)
     {
-        // A zero-difficulty block has the total difficulty of its parent, so the metric already holds it.
-        if (lastProcessed.Difficulty.IsZero && lastProcessed.ParentHash == _totalDifficultyMetricBlockHash)
+        // A zero-difficulty block has the total difficulty of its parent.
+        if (!lastProcessed.Difficulty.IsZero || lastProcessed.ParentHash != _lastTotalDifficultyBlockHash)
         {
-            _totalDifficultyMetricBlockHash = lastProcessed.Hash;
-            return;
+            _lastTotalDifficulty = _blockTree.GetTotalDifficulty(lastProcessed.Header);
         }
 
-        UInt256? totalDifficulty = _blockTree.GetTotalDifficulty(lastProcessed.Header);
-        Metrics.TotalDifficulty = totalDifficulty ?? UInt256.Zero;
-        _totalDifficultyMetricBlockHash = totalDifficulty is null ? null : lastProcessed.Hash;
+        // Set even without a lookup, as another processor, such as the startup warm-up's, may have overwritten it.
+        Metrics.TotalDifficulty = _lastTotalDifficulty ?? UInt256.Zero;
+        _lastTotalDifficultyBlockHash = _lastTotalDifficulty is null ? null : lastProcessed.Hash;
     }
 
     private Block[]? ProcessBranch(in ProcessingBranch processingBranch, ProcessingOptions options, IBlockTracer tracer, CancellationToken token, out string? error)
