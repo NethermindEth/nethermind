@@ -192,6 +192,56 @@ public class StorageTrieBucketsTests
         }
     }
 
+    /// <summary>
+    /// A thread that misses a bucket another thread of the reader is reading waits for that read instead of seeking the same
+    /// range again, as a block commit does when it reaches a bucket its warm-up is still reading.
+    /// </summary>
+    [Test]
+    public void Bucket_another_thread_is_reading_is_waited_for_without_a_second_range_read()
+    {
+        const int slots = 60;
+        using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
+        IPersistence persistence = CreatePersistence(db);
+        SnapWholeStorage(persistence, slots);
+        (TreePath root, byte[] rootRlp) = BuildStorageTrie(slots).First(n => SlotsUnder(n.Path, slots) is > 1 and <= BucketSize
+            && SlotsUnder(n.Path.Truncate(n.Path.Length - 1), slots) > BucketSize);
+
+        StorageTrieBuckets.SharedBuckets shared = new();
+        using IPersistence.IPersistenceReader reader = persistence.CreateReader();
+        using System.Threading.ManualResetEventSlim reading = new();
+        using System.Threading.ManualResetEventSlim release = new();
+        IPersistence.IPersistenceReader slowReader = Substitute.For<IPersistence.IPersistenceReader>();
+        slowReader.CreateStorageIterator(default, default, default).ReturnsForAnyArgs(call =>
+        {
+            reading.Set();
+            release.Wait();
+            return reader.CreateStorageIterator(call.ArgAt<ValueHash256>(0), call.ArgAt<ValueHash256>(1), call.ArgAt<ValueHash256>(2));
+        });
+        IPersistence.IPersistenceReader noRangeReads = Substitute.For<IPersistence.IPersistenceReader>();
+        noRangeReads.CreateStorageIterator(default, default, default).ReturnsForAnyArgs(_ => throw new InvalidOperationException("range read"));
+
+        System.Threading.Tasks.Task<byte[]?> first = System.Threading.Tasks.Task.Run(() => Rebuild(slowReader));
+        Assert.That(reading.Wait(TimeSpan.FromSeconds(10)), Is.True, "the first read started");
+        System.Threading.Tasks.Task<byte[]?> second = System.Threading.Tasks.Task.Run(() => Rebuild(noRangeReads));
+        bool secondEndedEarly = second.Wait(TimeSpan.FromMilliseconds(200));
+        release.Set();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(secondEndedEarly, Is.False, "the second waits for the first read");
+            Assert.That(first.Result, Is.EqualTo(rootRlp));
+            Assert.That(second.Result, Is.EqualTo(rootRlp));
+        }
+
+        byte[]? Rebuild(IPersistence.IPersistenceReader source)
+        {
+            byte[]? rebuilt = null;
+            StorageTrieBuckets.TryRebuild(source, StorageTrieBuckets.NextReaderId(), Contract, root, BucketSize, ValueKeccak.Compute(rootRlp),
+                static (node, result) => result[0] = node.ToArray(), new Span<byte[]?>(ref rebuilt), shared);
+            return rebuilt;
+        }
+    }
+
     private static void WriteSlotChanges(IPersistence.IWriteBatch batch, int before, int after)
     {
         for (int slot = Math.Min(before, after); slot < Math.Max(before, after); slot++)

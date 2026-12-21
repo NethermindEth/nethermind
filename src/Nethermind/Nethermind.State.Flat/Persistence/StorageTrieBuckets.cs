@@ -102,12 +102,40 @@ internal static class StorageTrieBuckets
     public static bool TryRebuild<TArg>(IPersistence.IPersistenceReader reader, long readerId, in ValueHash256 address, in TreePath path, int maxSlots,
         ValueHash256? hash, ReadOnlySpanAction<byte, TArg> action, TArg arg, SharedBuckets? shared = null) where TArg : allows ref struct
     {
-        if (hash is { } known && shared is not null && shared.TryRebuild(address, path, known, action, arg))
+        ManualResetEventSlim? claim = null;
+        if (hash is { } known && shared is not null)
         {
-            Interlocked.Increment(ref Probe.Current.Shared);
-            return true;
+            if (shared.TryRebuild(address, path, known, action, arg))
+            {
+                Interlocked.Increment(ref Probe.Current.Shared);
+                return true;
+            }
+
+            long waitStart = System.Diagnostics.Stopwatch.GetTimestamp();
+            claim = shared.BeginRebuild(address, path);
+            if (claim is null)
+            {
+                Probe.Counters waiter = Probe.Current;
+                Interlocked.Increment(ref waiter.Waited);
+                Interlocked.Add(ref waiter.WaitTicks, System.Diagnostics.Stopwatch.GetTimestamp() - waitStart);
+                if (shared.TryRebuild(address, path, known, action, arg)) return true;
+            }
         }
 
+        try
+        {
+            return RebuildFromRange(reader, readerId, address, path, maxSlots, hash, action, arg, shared);
+        }
+        finally
+        {
+            if (claim is not null) shared!.EndRebuild(address, path, claim);
+        }
+    }
+
+    [SkipLocalsInit]
+    private static bool RebuildFromRange<TArg>(IPersistence.IPersistenceReader reader, long readerId, in ValueHash256 address, in TreePath path, int maxSlots,
+        ValueHash256? hash, ReadOnlySpanAction<byte, TArg> action, TArg arg, SharedBuckets? shared) where TArg : allows ref struct
+    {
         Bucket bucket = _lastBucket ??= new Bucket();
         bucket.ReaderId = 0;
 
@@ -149,7 +177,7 @@ internal static class StorageTrieBuckets
 
         internal sealed class Counters
         {
-            public long RangeReads, Ticks, Shared, Cached, Failed;
+            public long RangeReads, Ticks, Shared, Cached, Failed, Waited, WaitTicks;
         }
 
         [ThreadStatic] internal static Source CurrentSource;
@@ -189,7 +217,8 @@ internal static class StorageTrieBuckets
             {
                 Counters c = entry.Value;
                 double ms = Interlocked.Read(ref c.Ticks) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-                line.Append($" | {entry.Key.Item1}@{entry.Key.Item2}: range {Interlocked.Read(ref c.RangeReads):N0} ({ms:N0} ms), failed {Interlocked.Read(ref c.Failed):N0}, shared {Interlocked.Read(ref c.Shared):N0}, cached {Interlocked.Read(ref c.Cached):N0}");
+                double waitMs = Interlocked.Read(ref c.WaitTicks) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                line.Append($" | {entry.Key.Item1}@{entry.Key.Item2}: range {Interlocked.Read(ref c.RangeReads):N0} ({ms:N0} ms), failed {Interlocked.Read(ref c.Failed):N0}, shared {Interlocked.Read(ref c.Shared):N0}, cached {Interlocked.Read(ref c.Cached):N0}, waited {Interlocked.Read(ref c.Waited):N0} ({waitMs:N0} ms)");
             }
 
             return line.ToString();
@@ -203,6 +232,26 @@ internal static class StorageTrieBuckets
         private const int MaxBuckets = 1 << 17;
 
         private readonly ConcurrentDictionary<(ValueHash256 Address, TreePath Root), Slot[]> _buckets = new();
+        private readonly ConcurrentDictionary<(ValueHash256 Address, TreePath Root), ManualResetEventSlim> _rebuilding = new();
+
+        /// <summary>Claims the range read of the bucket at <paramref name="root"/>, or waits for the thread that claimed it to finish.</summary>
+        /// <remarks>A commit that misses a bucket a warm-up is still reading would otherwise seek the same range again.</remarks>
+        /// <returns>The claim to pass to <see cref="EndRebuild"/>, or null once another thread's read ended, which <see cref="Add"/> shares when it rebuilt a bucket.</returns>
+        public ManualResetEventSlim? BeginRebuild(in ValueHash256 address, in TreePath root)
+        {
+            ManualResetEventSlim claim = new();
+            ManualResetEventSlim current = _rebuilding.GetOrAdd((address, root), claim);
+            if (ReferenceEquals(current, claim)) return claim;
+
+            current.Wait();
+            return null;
+        }
+
+        public void EndRebuild(in ValueHash256 address, in TreePath root, ManualResetEventSlim claim)
+        {
+            _rebuilding.TryRemove((address, root), out _);
+            claim.Set();
+        }
 
         public void Add(in ValueHash256 address, in TreePath root, ReadOnlySpan<Slot> slots)
         {
