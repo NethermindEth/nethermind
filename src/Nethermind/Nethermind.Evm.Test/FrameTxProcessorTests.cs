@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Buffers.Binary;
 using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Globalization;
@@ -985,12 +984,8 @@ public partial class FrameTxProcessorTests
     private static readonly Address SetDelegateTarget = TestItem.AddressF;
 
     /// <summary>EIP-8141 set-delegate data: <c>SET_DELEGATE_SELECTOR || <paramref name="delegateAddress"/></c>.</summary>
-    private static byte[] SetDelegateData(Address delegateAddress)
-    {
-        byte[] selector = new byte[sizeof(uint)];
-        BinaryPrimitives.WriteUInt32BigEndian(selector, Eip8141Constants.SetDelegateSelector);
-        return [.. selector, .. delegateAddress.Bytes];
-    }
+    private static byte[] SetDelegateData(Address delegateAddress) =>
+        [Eip8141Constants.SetDelegateSelector, .. delegateAddress.Bytes];
 
     /// <summary>A codeless sender's self-signed transaction: self-verify, then <paramref name="frames"/>.</summary>
     private static Transaction SelfSignedFrameTx(params TxFrame[] frames) => SelfSignedFrameTx(null, frames);
@@ -1068,7 +1063,7 @@ public partial class FrameTxProcessorTests
         DeployContract(reverter, Prepare.EvmCode.REVERT(0, 0).Done);
         byte[] data = SetDelegateData(refusal == SetDelegateRefusal.ZeroDelegate ? Address.Zero : SetDelegateTarget);
         if (refusal == SetDelegateRefusal.LongData) data = [.. data, 0];
-        if (refusal == SetDelegateRefusal.AbiEncodedData) data = [.. data[..sizeof(uint)], .. new byte[12], .. data[sizeof(uint)..]];
+        if (refusal == SetDelegateRefusal.AbiEncodedData) data = [data[0], .. new byte[12], .. data[1..]];
         // Exactly the entry access plus SETSELFDELEGATE_WRITE_GAS, so a short state budget cannot spill into execution gas.
         TxFrame setDelegate = refusal == SetDelegateRefusal.StateGasShort
             ? new(FrameMode.Sender, FrameFlags.None, target: null, Eip8038Constants.WarmAccess + Eip7851Constants.SetSelfDelegateWriteGas,
@@ -1287,7 +1282,7 @@ public partial class FrameTxProcessorTests
         byte[] data = setDelegateCase switch
         {
             DefaultCodeSetDelegateCase.TrailingByte => [.. SetDelegateData(SetDelegateTarget), 0],
-            DefaultCodeSetDelegateCase.SelectorOnly => SetDelegateData(SetDelegateTarget)[..sizeof(uint)],
+            DefaultCodeSetDelegateCase.SelectorOnly => [Eip8141Constants.SetDelegateSelector],
             DefaultCodeSetDelegateCase.ZeroDelegate => SetDelegateData(Address.Zero),
             _ => SetDelegateData(SetDelegateTarget),
         };
@@ -1334,12 +1329,8 @@ public partial class FrameTxProcessorTests
         return key;
     }
 
-    private static byte[] SetKeyData(Address verifier, ReadOnlySpan<byte> key)
-    {
-        byte[] selector = new byte[sizeof(uint)];
-        BinaryPrimitives.WriteUInt32BigEndian(selector, Eip8141Constants.SetKeySelector);
-        return [.. selector, .. verifier.Bytes, .. key];
-    }
+    private static byte[] SetKeyData(Address verifier, ReadOnlySpan<byte> key) =>
+        [Eip8141Constants.SetKeySelector, .. verifier.Bytes, .. key];
 
     private static TxFrame KeyProof(byte[] key, int msgLength = 32) =>
         FrameTxTestFrames.Proof(KeyVerifier, key, new byte[msgLength], [1], 50_000);

@@ -26,29 +26,23 @@ public static class Eip8141Constants
     public const int LeanSphincsSignatureSize = 6_772;
     public const int ExpiryDataLength = 8;
 
-    /// <summary><c>SET_DELEGATE_SELECTOR</c>: the selector of <c>setDelegate(address)</c>, which the default code of a
-    /// <c>SENDER</c> frame to the sender itself answers with the EIP-7851 set-delegate operation.</summary>
-    public const uint SetDelegateSelector = 0xca5eb5e1;
+    public const byte SetDelegateSelector = 0x00;
 
     /// <summary><c>SET_DELEGATE_DATA_LENGTH</c>: the selector followed by the raw 20-byte delegate, not ABI-encoded.</summary>
-    public const int SetDelegateDataLength = 4 + 20;
+    public const int SetDelegateDataLength = 1 + 20;
 
-    /// <summary><c>SET_KEY_SELECTOR</c>: the first four bytes of <c>keccak256("setKey(address,bytes)")</c>, which the default code
-    /// of a <c>SENDER</c> frame to the sender itself answers with the set-key operation.</summary>
-    public const uint SetKeySelector = 0x327ef592;
+    public const byte SetKeySelector = 0x01;
 
     /// <summary>The shortest set-key <c>frame.data</c>: the selector, the 20-byte verifier and a 32-byte key.</summary>
-    public const int SetKeyMinDataLength = 4 + 20 + MinAccountKeyLength;
+    public const int SetKeyMinDataLength = 1 + 20 + MinAccountKeyLength;
 
     /// <summary>The longest set-key <c>frame.data</c>: the selector, the 20-byte verifier and a 64-byte key.</summary>
-    public const int SetKeyMaxDataLength = 4 + 20 + MaxAccountKeyLength;
+    public const int SetKeyMaxDataLength = 1 + 20 + MaxAccountKeyLength;
 
-    /// <summary><c>VOUCH_SELECTOR</c>: the first four bytes of <c>keccak256("vouch(bytes32,bytes32)")</c>, which the default code
-    /// of a <c>SENDER</c> frame to the sender itself answers with the vouch operation.</summary>
-    public const uint VouchSelector = 0x0b35b183;
+    public const byte VouchSelector = 0x02;
 
     /// <summary><c>VOUCH_DATA_LENGTH</c>: the selector followed by the 32-byte key and the 32-byte value.</summary>
-    public const int VouchDataLength = 4 + 32 + 32;
+    public const int VouchDataLength = 1 + 32 + 32;
 
     public const int MinAccountKeyLength = 32;
     public const int MaxAccountKeyLength = 64;

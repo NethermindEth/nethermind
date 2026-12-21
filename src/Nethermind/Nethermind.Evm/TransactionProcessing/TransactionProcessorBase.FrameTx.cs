@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
@@ -895,7 +894,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         if (spec.IsEip7851Enabled && spec.IsEip8141Enabled
             && frame.Mode == FrameMode.Sender
             && resolvedTarget == frameContext.Sender
-            && GetDefaultSenderOperation(frame.Data.Span, spec) is uint selector
+            && GetDefaultSenderOperation(frame.Data.Span, spec) is byte selector
             && _codeInfoRepository.GetPrecompile(resolvedTarget, spec) is null
             && RunsDefaultCode(resolvedTarget, spec, out bool senderIsDelegated, out bool senderIsKeyed))
         {
@@ -1302,10 +1301,10 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
 
     /// <summary>The selector of the set-delegate, set-key or vouch operation that <paramref name="data"/> opens with, if any.</summary>
     /// <remarks>The vouch operation is answered only where EIP-8565 vouch storage exists.</remarks>
-    private static uint? GetDefaultSenderOperation(ReadOnlySpan<byte> data, IReleaseSpec spec)
+    private static byte? GetDefaultSenderOperation(ReadOnlySpan<byte> data, IReleaseSpec spec)
     {
-        if (data.Length < sizeof(uint)) return null;
-        uint selector = BinaryPrimitives.ReadUInt32BigEndian(data);
+        if (data.IsEmpty) return null;
+        byte selector = data[0];
         return selector is Eip8141Constants.SetDelegateSelector or Eip8141Constants.SetKeySelector
             || (selector == Eip8141Constants.VouchSelector && spec.IsEip8565Enabled)
             ? selector
@@ -1327,7 +1326,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
     private TransactionSubstate ExecuteDefaultVouch(TxFrame frame, Address sender, FrameTxContext frameContext, IReleaseSpec spec, TGasPolicy frameGas, in StackAccessTracker accessTracker, bool isKeyed, bool isTracingInstructions, out ulong gasUsed, out long stateGasUsed)
     {
         ReadOnlySpan<byte> data = frame.Data.Span;
-        const int keyOffset = sizeof(uint);
+        const int keyOffset = 1;
         const int valueOffset = keyOffset + ValueHash256.MemorySize;
         StackAccessTracker frameTracker = accessTracker;
         frameTracker.TakeSnapshot();
@@ -1386,7 +1385,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
     /// sender a keyed account if it is not one yet.
     /// </summary>
     /// <remarks>
-    /// Reverts when the data is not 56 to 88 bytes, or the transaction does not prove both the sender's key and the new one. A charge
+    /// Reverts when the data is not 53 to 85 bytes, or the transaction does not prove both the sender's key and the new one. A charge
     /// its pool cannot cover halts exceptionally. The first time, it writes <c>0xef0101 || DEFAULT_ACCOUNT</c> with the charges of the
     /// set-delegate operation. The words are then written by <c>SSTORE</c>s the sender executes in increasing slot order, so they take
     /// that instruction's checks, charges, refunds and journaling; the gas of the pushes feeding them is given back up front.
@@ -1398,7 +1397,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         where TTracing : struct, IFlag
     {
         ReadOnlySpan<byte> data = frame.Data.Span;
-        const int verifierOffset = sizeof(uint);
+        const int verifierOffset = 1;
         const int keyOffset = verifierOffset + Address.Size;
         StackAccessTracker frameTracker = accessTracker;
         frameTracker.TakeSnapshot();
