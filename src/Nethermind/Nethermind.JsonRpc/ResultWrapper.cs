@@ -17,8 +17,10 @@ namespace Nethermind.JsonRpc
     {
         private int _responseContextClaimed;
 
+        private protected T _data;
+
         object? IResultWrapper.Data => Data;
-        public T Data { get; init; }
+        public T Data { get => GetData(); init => _data = value; }
         public Result Result { get; init; } = Result.Success;
         public int ErrorCode { get; init; }
         public bool IsTemporary { get; init; }
@@ -31,6 +33,9 @@ namespace Nethermind.JsonRpc
         protected ResultWrapper()
         {
         }
+
+        /// <summary>Gets <see cref="Data"/>; a result that builds its data only when it is read overrides it.</summary>
+        private protected virtual T GetData() => _data;
 
         public static ResultWrapper<T> Fail<TSearch>(SearchResult<TSearch> searchResult, bool isTemporary = false) where TSearch : class =>
             new() { Result = Result.Fail(searchResult.Error!), ErrorCode = searchResult.ErrorCode, IsTemporary = isTemporary };
