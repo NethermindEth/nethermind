@@ -4,6 +4,7 @@
 using Autofac;
 using Autofac.Builder;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Xdc.Spec;
 using Nethermind.Xdc.Contracts;
@@ -216,11 +217,11 @@ internal class XdcStateSyncSnapshotManagerTests
 
     /// <remarks>
     /// The seal validator accepts the header's candidates in any order, but their order picks the masternodes and so
-    /// the epoch switch proposer, which <c>ValidateParams</c> takes by index. A full sync reads them in stake order from
-    /// state, so state sync must select the same masternodes in the same order, whether or not the limit binds.
+    /// the epoch switch proposer, which <c>ValidateParams</c> takes by index. State sync must therefore select the same
+    /// masternodes, in the same order, as a full sync that processed the gap block, whether or not the limit binds.
     /// </remarks>
     [Test]
-    public void GetPivotHeader_OnSubnet_SelectsTheMasternodesInStakeOrderNotTheHeaderOrder([Values(2, 5)] int maxMasternodes)
+    public void GetPivotHeader_OnSubnet_SelectsTheSameMasternodesAsAFullSyncNotTheHeaderOrder([Values(2, 5)] int maxMasternodes)
     {
         IBlockTree blockTree = Substitute.For<IBlockTree>();
         XdcSubnetBlockHeader gapHeader = AddGapBlock(blockTree, 15, [TestItem.AddressC, TestItem.AddressB, TestItem.AddressA], [TestItem.AddressD]);
@@ -229,21 +230,29 @@ internal class XdcStateSyncSnapshotManagerTests
         Address[] candidatesByStake = [TestItem.AddressA, TestItem.AddressB, TestItem.AddressC];
         IMasternodeVotingContract votingContract = Substitute.For<IMasternodeVotingContract>();
         votingContract.GetCandidatesByStake(gapHeader).Returns(candidatesByStake);
-        (IXdcStateSyncSnapshotManager manager, ISnapshotManager snapshotManager) = CreateSubnetStateSyncSnapshotManager(blockTree, votingContract, pivotHeader, gapHeader);
+        (IXdcStateSyncSnapshotManager manager, ISnapshotManager stateSyncSnapshots) = CreateSubnetStateSyncSnapshotManager(blockTree, votingContract, pivotHeader, gapHeader);
         XdcStateSyncPivot pivot = new(blockTree, new SyncConfig { FastSync = true, PivotNumber = pivotHeader.Number }, manager, LimboLogs.Instance);
+        IPenaltyHandler penaltyHandler = Substitute.For<IPenaltyHandler>();
+        penaltyHandler.HandlePenalties(gapHeader.Number, Arg.Any<Hash256>(), Arg.Any<Address[]>()).Returns([TestItem.AddressD]);
+        ISnapshotManager fullSyncSnapshots = CreateSubnetSnapshotManager(blockTree, votingContract, penaltyHandler);
 
         BlockHeader? stateTarget = pivot.GetPivotHeader();
         pivot.OnStateSynced(gapHeader);
         BlockHeader? pivotAfterGapState = pivot.GetPivotHeader();
-        (Address[] masternodes, Address[] penalties) = new SubnetMasternodesCalculator((ISubnetSnapshotManager)snapshotManager)
-            .CalculateNextEpochMasternodes(gapHeader.Number + 5, TestItem.KeccakA, CreateSubnetSpec(maxMasternodes));
+        blockTree.OnUpdateMainChain += Raise.EventWith(new OnUpdateMainChainArgs([gapHeader], true));
+        IXdcReleaseSpec spec = CreateSubnetSpec(maxMasternodes);
+        (Address[] Masternodes, Address[] Penalties) stateSync = new SubnetMasternodesCalculator((ISubnetSnapshotManager)stateSyncSnapshots)
+            .CalculateNextEpochMasternodes(gapHeader.Number + 5, TestItem.KeccakA, spec);
+        (Address[] Masternodes, Address[] Penalties) fullSync = new SubnetMasternodesCalculator((ISubnetSnapshotManager)fullSyncSnapshots)
+            .CalculateNextEpochMasternodes(gapHeader.Number + 5, TestItem.KeccakA, spec);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(stateTarget, Is.SameAs(gapHeader));
             Assert.That(pivotAfterGapState, Is.SameAs(pivotHeader));
-            Assert.That(masternodes, Is.EqualTo(candidatesByStake.Take(maxMasternodes)));
-            Assert.That(penalties, Is.EqualTo(new[] { TestItem.AddressD }));
+            Assert.That(fullSync.Masternodes, Is.EqualTo(candidatesByStake.Take(maxMasternodes)));
+            Assert.That(stateSync.Masternodes, Is.EqualTo(fullSync.Masternodes));
+            Assert.That(stateSync.Penalties, Is.EqualTo(fullSync.Penalties));
         }
     }
 
@@ -310,15 +319,20 @@ internal class XdcStateSyncSnapshotManagerTests
     private static (IXdcStateSyncSnapshotManager Manager, ISnapshotManager SnapshotManager) CreateSubnetStateSyncSnapshotManager(
         IBlockTree blockTree, IMasternodeVotingContract votingContract, XdcBlockHeader pivotHeader, params XdcBlockHeader[]? innerGapBlocks)
     {
-        ISpecProvider specProvider = Substitute.For<ISpecProvider>();
-        specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(CreateSubnetSpec(maxMasternodes: 18));
-
-        ISnapshotManager snapshotManager = new SubnetSnapshotManager(
-            new MemDb(), blockTree, Substitute.For<IMasternodeVotingContract>(), specProvider, Substitute.For<IStateReader>(), LimboLogs.Instance, Substitute.For<IPenaltyHandler>());
+        ISnapshotManager snapshotManager = CreateSubnetSnapshotManager(blockTree, Substitute.For<IMasternodeVotingContract>(), Substitute.For<IPenaltyHandler>());
         IXdcStateSyncSnapshotManager inner = Substitute.For<IXdcStateSyncSnapshotManager>();
         inner.GetGapBlocks(pivotHeader).Returns(innerGapBlocks);
 
         return (new SubnetStateSyncSnapshotManager(inner, blockTree, snapshotManager, votingContract), snapshotManager);
+    }
+
+    private static ISnapshotManager CreateSubnetSnapshotManager(IBlockTree blockTree, IMasternodeVotingContract votingContract, IPenaltyHandler penaltyHandler)
+    {
+        ISpecProvider specProvider = Substitute.For<ISpecProvider>();
+        specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(CreateSubnetSpec(maxMasternodes: 18));
+
+        return new SubnetSnapshotManager(
+            new MemDb(), blockTree, votingContract, specProvider, Substitute.For<IStateReader>(), LimboLogs.Instance, penaltyHandler);
     }
 
     private static XdcReleaseSpec CreateSubnetSpec(int maxMasternodes) => new()

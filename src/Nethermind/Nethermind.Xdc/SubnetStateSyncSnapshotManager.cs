@@ -29,7 +29,8 @@ internal sealed class SubnetStateSyncSnapshotManager(
 {
     /// <inheritdoc/>
     /// <remarks>
-    /// Returns <c>null</c> while a gap+1 header is missing, so the caller retries until it arrives.
+    /// Returns <c>null</c> while a gap+1 header is missing, so the caller retries until it arrives instead of
+    /// <see cref="StoreSnapshot"/> failing after the gap block's state is downloaded.
     /// </remarks>
     /// <exception cref="InvalidOperationException">
     /// The sync pivot is itself a gap block, so the header its snapshot needs is above the pivot.
