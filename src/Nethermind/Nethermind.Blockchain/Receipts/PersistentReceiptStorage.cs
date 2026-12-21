@@ -2043,14 +2043,11 @@ namespace Nethermind.Blockchain.Receipts
             Span<byte> buffer = stackalloc byte[Rlp.MaxLengthOfUInt64Rlp];
             if (!TryGetCanonicalIndexValue(blockNumber, blockHash, lastBlockNumber, buffer, out ReadOnlySpan<byte> value)) return;
 
+            txLocationsToDelete?.AddRange(txHashes);
             for (int i = 0; i < txHashes.Length; i++)
             {
                 writeBatch.PutSpan(txHashes[i].Bytes, value);
-                if (txLocationsToDelete is not null)
-                {
-                    txLocationsToDelete.Add(txHashes[i]);
-                }
-                else if (_txLocationCacheEnabled)
+                if (txLocationsToDelete is null && _txLocationCacheEnabled)
                 {
                     _txLocations.Delete(in txHashes[i]);
                 }
