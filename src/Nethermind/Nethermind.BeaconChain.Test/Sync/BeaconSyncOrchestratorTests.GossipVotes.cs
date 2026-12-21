@@ -497,21 +497,26 @@ public partial class BeaconSyncOrchestratorTests
         Assert.That(harness.Importer.TicksAtGossipOperations, Is.EqualTo(new[] { ticksBefore, ticksBefore + 1 }), "the current vote precedes the tick and the early vote follows it");
     }
 
-    // phase0 p2p-interface.md beacon_aggregate_and_proof: a future-slot aggregate is IGNOREd and MAY be queued, so it waits for its slot.
+    // phase0 p2p-interface.md beacon_aggregate_and_proof: a future-slot aggregate is IGNOREd and MAY be queued, so one the router holds waits for its slot.
+    // One the router did not hold, such as a nonzero-committee aggregate left to fork choice, is validated at once and holds back no vote due at the next tick.
     [Test]
-    public async Task Early_gossip_aggregate_waits_for_its_slot_tick()
+    public async Task Early_gossip_aggregate_waits_for_its_slot_tick_only_when_the_router_holds_it()
     {
         (ulong slot, _, Harness harness) = CreatePayloadVoteHarness();
         await harness.Orchestrator.EnqueueSlotTickAsync(slot, CancellationToken.None);
         await harness.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
 
-        bool queued = harness.Orchestrator.TryQueueAggregateAndProof(GossipRouterTests.CreateAggregate(slot + 1), GossipVerdict.Local());
+        SignedAggregateAndProof notHeld = GossipRouterTests.CreateAggregate(slot + 5);
+        notHeld.Message!.AggregatorIndex = 8;
+        bool queued = harness.Orchestrator.TryQueueAggregateAndProof(notHeld, new GossipVerdict(static _ => true, null))
+            & harness.Orchestrator.TryQueueAggregateAndProof(GossipRouterTests.CreateAggregate(slot + 1), GossipVerdict.HeldUntil(slot + 1))
+            & harness.Orchestrator.QueueGossipAttestation(new Attestation { Data = new AttestationData { Slot = slot + 1 } });
         await harness.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
         int beforeTick = harness.Importer.GossipOperations.Count;
         await harness.Orchestrator.EnqueueSlotTickAsync(slot + 1, CancellationToken.None);
         await harness.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
 
-        Assert.That((queued, beforeTick, harness.Importer.GossipOperations.Count), Is.EqualTo((true, 0, 1)));
+        Assert.That((queued, beforeTick, harness.Importer.GossipOperations.Count), Is.EqualTo((true, 1, 3)));
     }
 
     [Test]

@@ -33,19 +33,24 @@ public sealed class GossipVerdict
     /// <param name="complete">Gives the router a verdict for the deferred message and returns whether the router applied it.</param>
     /// <param name="onEnd">Runs once, when the verdict is given or abandoned.</param>
     internal GossipVerdict(Func<MessageValidity, bool>? complete, Action? onEnd)
-        : this(complete, onEnd, local: false)
+        : this(complete, onEnd, local: false, notBeforeSlot: 0)
     {
     }
 
-    private GossipVerdict(Func<MessageValidity, bool>? complete, Action? onEnd, bool local)
+    private GossipVerdict(Func<MessageValidity, bool>? complete, Action? onEnd, bool local, ulong notBeforeSlot)
     {
         _complete = complete;
         _onEnd = onEnd;
         _local = local;
+        NotBeforeSlot = notBeforeSlot;
     }
 
     /// <summary>A verdict no router waits on that still runs <see cref="ReleaseOnThrottle"/>, for a message whose router verdict was given already.</summary>
-    internal static GossipVerdict Local() => new(static _ => true, null, local: true);
+    internal static GossipVerdict Local() => new(static _ => true, null, local: true, notBeforeSlot: 0);
+    /// <summary>A <see cref="Local"/> verdict for a message the router passes on before its slot, which the consumer holds until <paramref name="slot"/> starts.</summary>
+    public static GossipVerdict HeldUntil(ulong slot) => new(static _ => true, null, local: true, slot);
+    /// <summary>The slot whose start the consumer waits for before handling the message, or 0 when it waits for none.</summary>
+    public ulong NotBeforeSlot { get; }
     /// <summary>Whether the router's verdict for the message was given already, so a consumer runs no gossip rule for it.</summary>
     internal bool IsLocal => _local;
     /// <summary>Ends once the verdict is given or abandoned.</summary>
