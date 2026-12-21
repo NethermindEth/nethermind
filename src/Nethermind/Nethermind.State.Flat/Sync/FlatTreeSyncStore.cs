@@ -6,7 +6,6 @@ using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
-using Nethermind.Db;
 using Nethermind.Logging;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
@@ -24,8 +23,7 @@ public class FlatTreeSyncStore(
     ILogManager logManager,
     IHistoryPivotSeeder? historyPivotSeeder,
     FlatTrieVerifier? trieVerifier,
-    FlatSyncState syncState,
-    IColumnsDb<FlatDbColumns>? flatDb = null) : ITreeSyncStore
+    FlatSyncState syncState) : ITreeSyncStore
 {
     // For flat, one cannot continue syncing after finalization as it will corrupt existing state.
     private bool _wasFinalized = false;
@@ -456,7 +454,6 @@ public class FlatTreeSyncStore(
         persistenceManager.ResetPersistedStateId();
         persistence.Flush();
         syncState.Clear();
-        if (flatDb is not null) FlatDbColumnSizes.Log(flatDb, logManager.GetClassLogger<FlatTreeSyncStore>(), "after state sync");
     }
 
     public bool VerifyState(BlockHeader pivotHeader, CancellationToken cancellationToken) =>

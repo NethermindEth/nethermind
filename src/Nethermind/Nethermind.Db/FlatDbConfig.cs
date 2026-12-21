@@ -63,8 +63,7 @@ public class FlatDbConfig : IFlatDbConfig
     public bool DeferStorageTrieCommit { get; set; } = true;
     public bool ApplyStorageWritesOnIdleThread { get; set; } = true;
     public FlatLayout Layout { get; set; } = FlatLayout.Auto;
-    public bool? ElideStorageLeaves { get; set; }
-    public bool? ElideStateLeaves { get; set; }
+    public bool? ElideTrieLeaves { get; set; }
     public bool ConvertTrieLayout { get; set; }
     public bool SnapIngestLeaves { get; set; } = true;
     public bool SnapIngestTrieNodes { get; set; } = true;
