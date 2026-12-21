@@ -1,5 +1,4 @@
 using System.Buffers.Binary;
-using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Nethermind.PQ.Xmss;
 
@@ -20,8 +19,6 @@ internal static class XmssTests
         State();
         Parallelism();
     }
-
-    private static string DataFile(string name, [CallerFilePath] string source = "") => Path.Combine(Path.GetDirectoryName(source)!, "Data", name);
 
     private static byte[] Hex(JsonElement element, string name) => Check.FromHex(element.GetProperty(name).GetString()!);
 
@@ -67,7 +64,7 @@ internal static class XmssTests
     /// </summary>
     private static void KnownAnswers()
     {
-        using JsonDocument document = JsonDocument.Parse(File.ReadAllBytes(DataFile("XmssKat.json")));
+        using JsonDocument document = JsonDocument.Parse(File.ReadAllBytes(Check.DataFile("XmssKat.json")));
         JsonElement root = document.RootElement;
         int keys = 0, signatures = 0, passed = 0, failed = 0;
         foreach (JsonElement group in root.GetProperty("keyGen").EnumerateArray())

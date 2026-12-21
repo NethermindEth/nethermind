@@ -1,5 +1,4 @@
 using System.Buffers.Binary;
-using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Nethermind.PQ.Lms;
 
@@ -30,15 +29,13 @@ internal static class LmsTests
         LmotsParameters.Sha256N24W1, LmotsParameters.Sha256N24W2, LmotsParameters.Sha256N24W4, LmotsParameters.Sha256N24W8,
     ];
 
-    private static string DataFile(string name, [CallerFilePath] string source = "") => Path.Combine(Path.GetDirectoryName(source)!, "Data", name);
-
     /// <summary>
-    /// NIST ACVP vectors (data file next to this source): key generation from seed and I (all of them), signature
-    /// generation and verification samples, including the ones that must fail.
+    /// Checks every NIST ACVP key generated from a seed and I, plus samples of signing and verification
+    /// including the expected failures.
     /// </summary>
     private static void Acvp()
     {
-        using JsonDocument document = JsonDocument.Parse(File.ReadAllBytes(DataFile("LmsAcvp.json")));
+        using JsonDocument document = JsonDocument.Parse(File.ReadAllBytes(Check.DataFile("LmsAcvp.json")));
         JsonElement root = document.RootElement;
         int keys = 0, good = 0, bad = 0;
         foreach (JsonElement group in root.GetProperty("keyGen").EnumerateArray())
