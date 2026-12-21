@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Text.Json;
+using System.Threading;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -28,18 +29,40 @@ internal sealed class DirectBlockResult(
     private readonly ulong? _timestampMs = factory.GetModelTimestampMs(block.Header);
     // Resolve once while constructing the result; block-finder lookups may touch the database.
     private readonly UInt256? _totalDifficulty = factory.GetTotalDifficulty(block, specProvider);
+    private int _transactionHashesMaterialized;
 
     protected override BlockForRpc? CreateData()
     {
-        if (transactionHashes is null) return new(block, _totalDifficulty, fullTransactions, specProvider, timestampMs: _timestampMs);
+        if (transactionHashes is null)
+        {
+            BlockForRpc model = new(block, _totalDifficulty, fullTransactions, specProvider, timestampMs: _timestampMs);
+            if (!fullTransactions) Volatile.Write(ref _transactionHashesMaterialized, 1);
+            return model;
+        }
 
-        BlockForRpc model = new(block, _totalDifficulty, includeFullTransactionData: false, specProvider, skipTxs: true, timestampMs: _timestampMs);
-        model.Transactions = BlockTransactions.FromHashes(transactionHashes);
-        return model;
+        BlockForRpc hashesModel = new(block, _totalDifficulty, includeFullTransactionData: false, specProvider, skipTxs: true, timestampMs: _timestampMs);
+        hashesModel.Transactions = BlockTransactions.FromHashes(transactionHashes);
+        return hashesModel;
     }
 
-    protected override void WriteResult(Utf8JsonWriter writer) =>
+    protected override void WriteResult(Utf8JsonWriter writer)
+    {
         BlockJsonWriter.WriteBlock(writer, block, _totalDifficulty, specProvider, _timestampMs, fullTransactions, transactionHashes);
+        if (!fullTransactions && transactionHashes is null) Volatile.Write(ref _transactionHashesMaterialized, 1);
+    }
+
+    protected override void DisposePayloads()
+    {
+        if (!fullTransactions && transactionHashes is null && Volatile.Read(ref _transactionHashesMaterialized) == 0)
+        {
+            foreach (Transaction transaction in block.Transactions)
+            {
+                _ = transaction.Hash;
+            }
+        }
+
+        base.DisposePayloads();
+    }
 
     /// <summary>Creates the result, failing as building the model would for a transaction type with no RPC type.</summary>
     public static DirectBlockResult Create(

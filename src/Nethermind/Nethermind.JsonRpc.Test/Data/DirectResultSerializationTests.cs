@@ -462,6 +462,62 @@ public class DirectResultSerializationTests
         }
     }
 
+    [Test]
+    public void Direct_block_result_dispose_releases_delayed_transaction_hashes_before_writing()
+    {
+        byte[] encodedTransaction = [1, 2, 3];
+        TrackingMemoryOwner owner = new(encodedTransaction);
+        Transaction transaction = Build.A.Transaction.TestObject;
+        Hash256 expectedHash = Keccak.Compute(encodedTransaction);
+        Block block = Build.A.Block.WithTransactions(transaction).TestObject;
+        transaction.SetPreHashMemoryNoLock(owner.Memory, owner);
+        TestSpecProvider specProvider = new(Amsterdam.Instance) { ChainId = ChainId };
+        BlockForRpcFactory factory = new(Substitute.For<IBlockFinder>(), NullBlockTimestampMsProvider.Instance);
+        using DirectBlockResult result = DirectBlockResult.Create(block, fullTransactions: false, specProvider, factory);
+
+        Assert.That(transaction.IsHashCalculated, Is.False);
+        result.Dispose();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(owner.DisposeCount, Is.EqualTo(1));
+            Assert.That(transaction.IsHashCalculated, Is.True);
+            Assert.That(transaction.Hash, Is.EqualTo(expectedHash));
+        }
+    }
+
+    [Test]
+    public void Direct_block_result_dispose_does_not_touch_transactions_when_hashes_are_precomputed()
+    {
+        byte[] encodedTransaction = [1, 2, 3];
+        TrackingMemoryOwner owner = new(encodedTransaction);
+        Transaction transaction = Build.A.Transaction.TestObject;
+        Hash256 expectedHash = Keccak.Compute(encodedTransaction);
+        Block block = Build.A.Block.WithTransactions(transaction).TestObject;
+        transaction.SetPreHashMemoryNoLock(owner.Memory, owner);
+        ValueHash256[] hashes = [expectedHash.ValueHash256];
+        TestSpecProvider specProvider = new(Amsterdam.Instance) { ChainId = ChainId };
+        BlockForRpcFactory factory = new(Substitute.For<IBlockFinder>(), NullBlockTimestampMsProvider.Instance);
+        using DirectBlockResult result = DirectBlockResult.Create(block, fullTransactions: false, specProvider, factory, hashes);
+
+        Assert.That(transaction.IsHashCalculated, Is.False);
+        result.Dispose();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(owner.DisposeCount, Is.Zero);
+            Assert.That(transaction.IsHashCalculated, Is.False);
+        }
+
+        Hash256 actualHash = transaction.Hash!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(owner.DisposeCount, Is.EqualTo(1));
+            Assert.That(transaction.IsHashCalculated, Is.True);
+            Assert.That(actualHash, Is.EqualTo(expectedHash));
+        }
+    }
+
     [TestCaseSource(nameof(Transactions))]
     public void Receipt_matches_its_model(Transaction transaction)
     {
