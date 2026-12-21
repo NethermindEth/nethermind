@@ -27,7 +27,7 @@ public class ForkChoiceUpdatedHandlerTests
         PayloadTracker payloadTracker = new(LimboLogs.Instance);
         MessageQueue messageQueue = new(LimboLogs.Instance);
         RequestOrchestrator orchestrator = new(httpClient, new BlockDataFetcher(httpClient, LimboLogs.Instance),
-            new PayloadAttributesGenerator(config, LimboLogs.Instance), messageQueue, payloadTracker, config, LimboLogs.Instance);
+            new PayloadAttributesGenerator(config, LimboLogs.Instance), payloadTracker, config, LimboLogs.Instance);
         using ForkChoiceUpdatedHandler handler = new(config, new FixedResponseForwarder(httpClient, config, status, payloadId), messageQueue,
             payloadTracker, orchestrator, LimboLogs.Instance);
         Hash256 headBlockHash = Keccak.Compute("head");
@@ -56,7 +56,7 @@ public class ForkChoiceUpdatedHandlerTests
         PayloadTracker payloadTracker = new(LimboLogs.Instance);
         MessageQueue messageQueue = new(LimboLogs.Instance);
         RequestOrchestrator orchestrator = new(httpClient, new BlockDataFetcher(httpClient, LimboLogs.Instance),
-            new PayloadAttributesGenerator(config, LimboLogs.Instance), messageQueue, payloadTracker, config, LimboLogs.Instance);
+            new PayloadAttributesGenerator(config, LimboLogs.Instance), payloadTracker, config, LimboLogs.Instance);
         NewPayloadHandler handler = new(config, new FixedResponseForwarder(httpClient, config, status, null),
             messageQueue, payloadTracker, orchestrator, LimboLogs.Instance);
         string previous = Keccak.Compute("previous").ToString();

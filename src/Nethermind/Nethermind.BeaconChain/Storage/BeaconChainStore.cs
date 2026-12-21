@@ -710,7 +710,7 @@ public partial class BeaconChainStore(IColumnsDb<BeaconChainDbColumns> db, Beaco
     {
         try
         {
-            return TryReadParentRoot(root.Bytes.ToArray(), out parentRoot);
+            return TryReadParentRoot(root.Bytes, out parentRoot);
         }
         catch (Exception e) when (e is InvalidDataException or InvalidOperationException)
         {
@@ -2073,7 +2073,7 @@ public partial class BeaconChainStore(IColumnsDb<BeaconChainDbColumns> db, Beaco
 
     /// <returns><c>false</c> when the record is gone.</returns>
     /// <exception cref="InvalidOperationException">The record is too short to be a signed beacon block.</exception>
-    private bool TryReadParentRoot(byte[] blockKey, [NotNullWhen(true)] out Hash256? parentRoot)
+    private bool TryReadParentRoot(ReadOnlySpan<byte> blockKey, [NotNullWhen(true)] out Hash256? parentRoot)
     {
         Span<byte> compressed = _blocks.GetSpan(blockKey);
         try

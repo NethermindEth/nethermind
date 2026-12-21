@@ -64,7 +64,6 @@ public class WalletTests
                                 LimboLogs.Instance, new PrivateKeyStoreIOSettingsProvider(config)),
                             new ProtectedPrivateKeyFactory(new CryptoRandom(),
                                 Timestamper.Default, config.KeyStoreDirectory),
-                            Timestamper.Default,
                             LimboLogs.Instance);
                         wallet.SetupTestAccounts(3);
 
@@ -315,5 +314,5 @@ public class WalletTests
 
     private static ProtectedKeyStoreWallet CreateProtectedKeyStoreWallet(IKeyStore keyStore, string directory) =>
         new(keyStore, new ProtectedPrivateKeyFactory(new CryptoRandom(), Timestamper.Default, directory),
-            Timestamper.Default, LimboLogs.Instance);
+            LimboLogs.Instance);
 }

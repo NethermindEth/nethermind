@@ -314,7 +314,6 @@ public partial class EthRpcModuleTests
                 @this.Container.Resolve<FilterStore>(),
                 @this.Container.Resolve<FilterManager>(),
                 @this.BlockFinder,
-                @this.BlockTree,
                 @this.ReceiptFinder,
                 @this.StateReader,
                 txPool,

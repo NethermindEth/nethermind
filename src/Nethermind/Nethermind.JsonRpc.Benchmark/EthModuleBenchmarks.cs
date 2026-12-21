@@ -77,7 +77,6 @@ namespace Nethermind.JsonRpc.Benchmark
                 _container.Resolve<FilterStore>(),
                 _container.Resolve<FilterManager>(),
                 blockTree,
-                blockTree,
                 _container.Resolve<IReceiptFinder>(),
                 _container.Resolve<IStateReader>(),
                 NullTxPool.Instance,

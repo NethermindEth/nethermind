@@ -455,6 +455,7 @@ internal sealed class ResourceSamplerSession : IAsyncDisposable
     }
 }
 
+#if !SCRIPT_TEST
 partial class Program
 {
     [GeneratedRegex("^[0-9]+$")]
@@ -462,3 +463,4 @@ partial class Program
     [GeneratedRegex("[^a-zA-Z0-9_.-]")]
     private static partial Regex UnsafeTagRegex();
 }
+#endif
