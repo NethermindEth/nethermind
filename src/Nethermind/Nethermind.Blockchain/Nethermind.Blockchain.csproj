@@ -28,6 +28,7 @@
   <ItemGroup>
     <PackageReference Include="Collections.Pooled" />
     <PackageReference Include="Polly" />
+    <PackageReference Include="Snappier" />
   </ItemGroup>
   <ItemGroup>
     <None Update="Data\JSTracers\*.js">
