@@ -336,6 +336,35 @@ public sealed partial class KeccakHash
         }
     }
 
+    /// <summary>Computes SHAKE256 (FIPS 202) of <paramref name="input"/> in one shot.</summary>
+    /// <param name="output">Receives the first <c>output.Length</c> bytes of the output stream, from 1 to 136.</param>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="output"/> is empty or wider than one rate block.</exception>
+    [SkipLocalsInit]
+    public static void ComputeShake256(ReadOnlySpan<byte> input, Span<byte> output)
+    {
+        ArgumentOutOfRangeException.ThrowIfZero(output.Length);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(output.Length, HASH_DATA_AREA);
+
+        InitializeState(out KeccakState stateBuffer, input.Length, HASH_DATA_AREA);
+        Span<ulong> state = stateBuffer;
+        Span<byte> stateBytes = MemoryMarshal.AsBytes(state);
+
+        if (input.Length >= HASH_DATA_AREA)
+        {
+            input = AbsorbMessageIntoZeroState(state, stateBytes, input, HASH_DATA_AREA);
+        }
+        else
+        {
+            input.CopyTo(stateBytes);
+        }
+
+        stateBytes[input.Length] ^= 0x1F;
+        stateBytes[HASH_DATA_AREA - 1] ^= 0x80;
+
+        KeccakF(state);
+        stateBytes[..output.Length].CopyTo(output);
+    }
+
     public static byte[] ComputeHashBytes(ReadOnlySpan<byte> input, int size = HASH_SIZE)
     {
         byte[] output = new byte[size];

@@ -14,6 +14,7 @@ internal sealed partial record BeaconNetwork
     {
         ChainId = BlockchainIds.Gnosis,
         CheckpointSyncUrl = "https://checkpoint.gnosischain.com",
+        DepositContractAddress = "0x0B98057eA310F4d31F2a452B414647007d1645d9",
         SecondsPerSlot = 5,
         SlotsPerEpoch = 16,
         GenesisValidatorsRoot = new Hash256(Bytes.FromHexString("0xf5dcb5564e829aab27264b9becd5dfaa017085611224cb3036f573368dbb9d47")),
@@ -37,6 +38,7 @@ internal sealed partial record BeaconNetwork
     {
         ChainId = BlockchainIds.Chiado,
         CheckpointSyncUrl = "https://checkpoint.chiadochain.net",
+        DepositContractAddress = "0xb97036A26259B7147018913bD58a774cf91acf25",
         SecondsPerSlot = 5,
         SlotsPerEpoch = 16,
         GenesisValidatorsRoot = new Hash256(Bytes.FromHexString("0x9d642dac73058fbf39c0ae41ab1e34e4d889043cb199851ded7095bc99eb4c1e")),

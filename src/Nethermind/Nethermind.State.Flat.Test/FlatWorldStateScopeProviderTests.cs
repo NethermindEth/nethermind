@@ -238,6 +238,29 @@ public class FlatWorldStateScopeProviderTests
         overridable.Dispose();
     }
 
+    [Test]
+    [NonParallelizable]
+    public void ActiveSnapshotBundle_ReturnsToItsLevelAfterConcurrentBundlesAreDisposed()
+    {
+        using TestContext context = new();
+        ResourcePool resourcePool = context.ResourcePool;
+        INodeRecordBuffer nodeRecordBuffer = context.NodeRecordBuffer;
+        long before = Metrics.ActiveSnapshotBundle;
+        SnapshotBundle held = CreateSnapshotBundle(resourcePool, nodeRecordBuffer);
+
+        Parallel.For(0, 20_000, new ParallelOptions { MaxDegreeOfParallelism = Math.Max(8, Environment.ProcessorCount) },
+            _ =>
+            {
+                SnapshotBundle bundle = CreateSnapshotBundle(resourcePool, nodeRecordBuffer);
+                bundle.Dispose();
+                bundle.Dispose();
+            });
+
+        Assert.That(Metrics.ActiveSnapshotBundle, Is.EqualTo(before + 1));
+        held.Dispose();
+        Assert.That(Metrics.ActiveSnapshotBundle, Is.EqualTo(before));
+    }
+
     private static Exception CreateStateUnavailableException() => new StateUnavailableException("state removed during acquisition");
 
     private static SnapshotBundle CreateSnapshotBundle(ResourcePool resourcePool, INodeRecordBuffer nodeRecordBuffer, IPersistence.IPersistenceReader? persistenceReader = null)
@@ -3215,9 +3238,10 @@ public class FlatWorldStateScopeProviderTests
     }
 
     [Test]
-    public void Late_hints_count_the_first_hint_of_a_key_on_the_block_processing_thread([Values] bool activeWarmer, [Values] bool enabled)
+    public void Late_hints_count_the_hints_that_pass_the_dedupe_filter_on_the_block_processing_thread([Values] bool activeWarmer, [Values] bool enabled, [Values] bool sharedQueueAccepts)
     {
-        RecordingTrieWarmer recording = new(acceptSlotJob: false, acceptMpmcSlotJob: false);
+        // A slot hint the shared queue rejects is not marked in the dedupe filter, so its repeat passes it and counts again.
+        RecordingTrieWarmer recording = new(acceptSlotJob: false, acceptMpmcSlotJob: sharedQueueAccepts);
         using TestContext ctx = new(trieWarmer: activeWarmer ? recording : new NoopTrieWarmer());
         ctx.PersistenceReader.GetAccount(TestItem.AddressC).Returns(Build.An.Account.WithStorageRoot(TestItem.KeccakA).TestObject);
         ctx.PersistenceReader.GetAccount(TestItem.AddressD).Returns(Build.An.Account.WithStorageRoot(Keccak.EmptyTreeHash).TestObject);
@@ -3243,12 +3267,17 @@ public class FlatWorldStateScopeProviderTests
         }
 
         TrieCommitMetrics.Counters delta = counting.Delta;
+        int acceptedSlotJobs = activeWarmer && sharedQueueAccepts ? 2 : 0;
         using (Assert.EnterMultipleScope())
         {
-            Assert.That((delta.LateAccountHints, delta.LateSlotHints), Is.EqualTo(activeWarmer && enabled ? (1L, 1L) : (0L, 0L)));
+            Assert.That((delta.LateAccountHints, delta.LateSlotHints), Is.EqualTo(activeWarmer && enabled ? (1L, sharedQueueAccepts ? 1L : 2L) : (0L, 0L)));
             Assert.That(recording.AddressJobPushes, Is.EqualTo(activeWarmer ? new[] { TestItem.AddressB, TestItem.AddressA } : Array.Empty<Address>()), "counting leaves the hints as they were");
-            Assert.That(recording.MpmcSlotJobPushes, Is.EqualTo(activeWarmer ? 2 : 0));
+            Assert.That(recording.MpmcSlotJobPushes, Is.EqualTo(activeWarmer ? (sharedQueueAccepts ? 2 : 3) : 0));
+            Assert.That(scope.OutstandingWarmups, Is.EqualTo(acceptedSlotJobs));
         }
+
+        // The recording warmer runs no job, so complete the accepted ones before the scope is disposed.
+        for (int i = 0; i < acceptedSlotJobs; i++) scope.DecrementOutstandingWarmups();
     }
 
     [Test]
@@ -3273,6 +3302,29 @@ public class FlatWorldStateScopeProviderTests
         TrieCommitMetrics.Counters delta = counting.Delta;
         Assert.That((delta.WriteBatches, delta.OutstandingWarmups, delta.StateBulkSetTicks > 0),
             Is.EqualTo(mainBlockProcessing && enabled ? (1L, 2L, true) : (0L, 0L, false)));
+    }
+
+    [Test]
+    public void HintWarmSlot_MarksTheSlotOnlyWhenTheSharedQueueAcceptsIt([Values] bool sharedQueueAccepts)
+    {
+        RecordingTrieWarmer warmer = new(acceptSlotJob: false, acceptMpmcSlotJob: sharedQueueAccepts);
+        using TestContext ctx = new(trieWarmer: warmer);
+        // The slot hints warm only an account whose storage trie is not empty.
+        ctx.PersistenceReader.GetAccount(TestItem.AddressA).Returns(new Account(1, 1, TestItem.KeccakA, Keccak.OfAnEmptyString));
+        FlatWorldStateScope scope = ctx.Scope;
+
+        scope.HintWarmSlot(TestItem.AddressA, (UInt256)1);
+        scope.CreateStorageTree(TestItem.AddressA).HintSet((UInt256)1);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(warmer.MpmcSlotJobPushes, Is.EqualTo(sharedQueueAccepts ? 1 : 2), "the write tries the shared queue only when the hint was rejected");
+            Assert.That(warmer.SlotJobPushes, Is.EqualTo(sharedQueueAccepts ? 0 : 1), "the write tries its own queue only when the hint was rejected");
+            Assert.That(scope.OutstandingWarmups, Is.EqualTo(sharedQueueAccepts ? 1 : 0));
+        }
+
+        // The recording warmer runs no job, so complete the accepted one before the scope is disposed.
+        if (sharedQueueAccepts) scope.DecrementOutstandingWarmups();
     }
 
     [Test]

@@ -4,7 +4,6 @@
 using System;
 using System.Threading;
 using Nethermind.Core;
-using Nethermind.Evm.State;
 using Nethermind.Logging;
 using Nethermind.TxPool.Collections;
 
@@ -33,7 +32,6 @@ internal sealed class FrameTxSimulationFilter(
     TxDistinctSortedPool? blobPool = null) : IIncomingTxFilter
 {
     private readonly Func<bool>? _blockWorkInProgress = headInfo is null ? null : () => headInfo.IsProcessingBlock || headInfo.IsBuildingBlock;
-    private readonly IReadOnlyStateProvider? _headState = headInfo?.ReadOnlyStateProvider;
 
     public AcceptTxResult Accept(MempoolTransaction tx, ref TxFilteringState state, TxHandlingOptions txHandlingOptions)
     {
@@ -84,12 +82,11 @@ internal sealed class FrameTxSimulationFilter(
                 state.FrameValidationRan = true;
                 if (result.CodeDependencies.Count > 0 && codeDependencies is not null)
                 {
-                    Address? paymaster = _headState is null ? null : PendingCodeDependencyCache.SlotPaymaster(tx.Transaction, _headState);
                     MempoolTransaction? replaced = standardPool is null || blobPool is null ? null : PendingReplacement.Find(tx.Transaction, standardPool, blobPool);
-                    if (!codeDependencies.TryReserve(tx.Hash!.ValueHash256, result.CodeDependencies, paymaster, replaced?.Hash?.ValueHash256, maxPendingPerCode, out bool recorded))
+                    if (!codeDependencies.TryReserve(tx.Hash!.ValueHash256, result.CodeDependencies, replaced?.Hash?.ValueHash256, maxPendingPerCode, out bool recorded))
                     {
                         Interlocked.Increment(ref Metrics.PendingTransactionsFrameTxCodeDependencyLimitReached);
-                        if (logger.IsTrace) logger.Trace($"Skipped adding frame transaction {tx.Hash}, an account its prefix relies on, whose code can change or that ecRecover returned, already has all its slots taken by other pending transactions or paymasters.");
+                        if (logger.IsTrace) logger.Trace($"Skipped adding frame transaction {tx.Hash}, an account its prefix relies on, whose code can change, that ecRecover returned or that a paymaster delegates to, already has all its slots taken by other pending transactions.");
                         return AcceptTxResult.FrameTxCodeDependencyLimitReached;
                     }
 
