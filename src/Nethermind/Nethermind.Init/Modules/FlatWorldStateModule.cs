@@ -107,8 +107,7 @@ public class FlatWorldStateModule(IFlatDbConfig flatDbConfig) : Module
                 ctx.Resolve<ISyncConfig>().SnapServingMaxDepth))
             .AddSingleton<FlatTreeSyncStore, IPersistence, IPersistenceManager, ILogManager, FlatTrieVerifier, FlatSyncState, IComponentContext>(
                 (persistence, persistenceManager, logManager, trieVerifier, syncState, ctx) =>
-                    new FlatTreeSyncStore(persistence, persistenceManager, logManager, ctx.ResolveOptional<IHistoryPivotSeeder>(), trieVerifier, syncState,
-                        ctx.Resolve<IColumnsDb<FlatDbColumns>>()))
+                    new FlatTreeSyncStore(persistence, persistenceManager, logManager, ctx.ResolveOptional<IHistoryPivotSeeder>(), trieVerifier, syncState))
             .AddSingleton<FlatFullStateFinder>()
 
             // Persistences

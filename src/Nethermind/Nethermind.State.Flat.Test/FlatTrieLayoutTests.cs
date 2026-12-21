@@ -33,18 +33,18 @@ public class FlatTrieLayoutTests
     private const int StateAccounts = 200;
 
     [Test]
-    public void New_db_keeps_the_layout_it_was_created_with([Values] bool storageLeaves, [Values] bool stateLeaves)
+    public void New_db_keeps_the_layout_it_was_created_with([Values] bool elide)
     {
         using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
-        FlatTrieLayout created = Resolve(db, Config(storageLeaves, stateLeaves));
+        FlatTrieLayout created = Resolve(db, Config(elide));
         WriteState(db, created);
 
-        FlatDbConfig other = Config(!storageLeaves, !stateLeaves);
+        FlatDbConfig other = Config(!elide);
         other.ConvertTrieLayout = true;
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(created, Is.EqualTo(new FlatTrieLayout(storageLeaves, stateLeaves)));
-            Assert.That(Resolve(db, Config(false, false)), Is.EqualTo(created));
+            Assert.That(created, Is.EqualTo(new FlatTrieLayout(elide, elide)));
+            Assert.That(Resolve(db, Config(false)), Is.EqualTo(created));
             FlatTrieLayout converted = FlatTrieLayout.FromConfig(other);
             Assert.That(Resolve(db, other), Is.EqualTo(FlatTrieLayoutConverter.CanConvert(created, converted) ? converted : created),
                 "only a conversion to a layout eliding more changes it");
@@ -55,7 +55,7 @@ public class FlatTrieLayoutTests
     public void Elision_marks_the_disk_layout_as_incompatible_with_older_clients([Values] bool convert)
     {
         using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
-        FlatDbConfig config = Config(true, true);
+        FlatDbConfig config = Config(true);
         config.ConvertTrieLayout = convert;
         if (convert) WriteState(db, FlatTrieLayout.Full);
         FlatTrieLayout layout = Resolve(db, config);
@@ -121,7 +121,7 @@ public class FlatTrieLayoutTests
         BasePersistence.WriteTrieLayout(metadata, AllElided);
         BasePersistence.WriteTrieLayoutConversion(metadata, FlatTrieLayout.Full);
 
-        FlatDbConfig config = Config(true, true);
+        FlatDbConfig config = Config(true);
         config.ConvertTrieLayout = convert;
         (FlatTrieLayout layout, TestLogger logger) = ResolveLogged(db, config);
 
@@ -144,7 +144,7 @@ public class FlatTrieLayoutTests
         int storedLeaves = CountStoredLeaves(db);
         BasePersistence.SetSlotEncoding(db.GetColumnDb(FlatDbColumns.Metadata), 0x7f);
 
-        FlatDbConfig config = Config(true, true);
+        FlatDbConfig config = Config(true);
         config.ConvertTrieLayout = true;
         using (Assert.EnterMultipleScope())
         {
@@ -169,7 +169,7 @@ public class FlatTrieLayoutTests
             batch.SetStateTrieNode(path, rlp);
         }
 
-        FlatTrieLayout reopened = Resolve(db, Config(false, false));
+        FlatTrieLayout reopened = Resolve(db, Config(false));
         using (Assert.EnterMultipleScope())
         {
             Assert.That(reopened, Is.EqualTo(AllElided));
@@ -197,7 +197,7 @@ public class FlatTrieLayoutTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(layout, Is.EqualTo(convert ? AllElided : FlatTrieLayout.Full));
-            Assert.That(Resolve(db, Config(false, false)), Is.EqualTo(layout), "the layout is recorded");
+            Assert.That(Resolve(db, Config(false)), Is.EqualTo(layout), "the layout is recorded");
             Assert.That(CountStoredLeaves(db), convert ? Is.Zero : Is.Positive);
             Assert.That(logger.GetSnapshot().Count(line => line.Contains(nameof(IFlatDbConfig.ConvertTrieLayout))), Is.EqualTo(convert ? 0 : 1),
                 "an unconverted DB tells how to convert it");
@@ -223,7 +223,7 @@ public class FlatTrieLayoutTests
     public void Other_layouts_store_every_node(bool? elide, bool warns)
     {
         using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
-        FlatDbConfig config = new() { Layout = FlatLayout.FlatInTrie, ElideStorageLeaves = elide, ElideStateLeaves = elide };
+        FlatDbConfig config = new() { Layout = FlatLayout.FlatInTrie, ElideTrieLeaves = elide };
         (FlatTrieLayout layout, TestLogger logger) = ResolveLogged(db, config);
 
         using (Assert.EnterMultipleScope())
@@ -245,7 +245,7 @@ public class FlatTrieLayoutTests
         WriteState(db, FlatTrieLayout.Full);
         db.GetColumnDb(FlatDbColumns.Metadata).Set(Keccak.Compute("TrieLayout").Bytes, record);
 
-        Assert.That(() => Resolve(db, Config(true, true)), Throws.InstanceOf<Core.Exceptions.InvalidConfigurationException>());
+        Assert.That(() => Resolve(db, Config(true)), Throws.InstanceOf<Core.Exceptions.InvalidConfigurationException>());
     }
 
     [Test]
@@ -390,26 +390,38 @@ public class FlatTrieLayoutTests
 
     /// <summary>The flat account key with the highest bytes under a path is the last key of the range the rebuild scans.</summary>
     [Test]
-    public void State_leaf_rebuild_finds_the_last_account_under_its_path([Values(2, 40)] int depth)
+    public void State_leaf_rebuild_finds_the_last_account_under_its_path([Values(2, 40)] int depth, [Values(0xab, 0xff)] byte firstByte)
+    {
+        byte[] flatKey = [firstByte, .. Enumerable.Repeat((byte)0xff, 19)];
+        Assert.That(TryRebuildStateLeaf(depth, flatKey), Is.True);
+    }
+
+    [Test]
+    public void State_leaf_rebuild_counts_the_all_ff_account_beside_another()
+    {
+        byte[] lastKey = [.. Enumerable.Repeat((byte)0xff, 20)];
+        byte[] otherKey = [.. Enumerable.Repeat((byte)0xff, 19), 0xfe];
+        Assert.That(TryRebuildStateLeaf(2, lastKey, otherKey), Is.False);
+    }
+
+    private static bool TryRebuildStateLeaf(int depth, params byte[][] flatKeys)
     {
         using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
         RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled, trieLayout: AllElided);
-        byte[] flatKey = [0xab, .. Enumerable.Repeat((byte)0xff, 19)];
-        db.GetColumnDb(FlatDbColumns.Account).PutSpan(flatKey, AccountDecoder.Slim.Encode(new Account(1, 1)));
+        foreach (byte[] flatKey in flatKeys)
+        {
+            db.GetColumnDb(FlatDbColumns.Account).PutSpan(flatKey, AccountDecoder.Slim.Encode(new Account(1, 1)));
+        }
+
         ValueHash256 key = default;
-        flatKey.CopyTo(key.BytesAsSpan);
+        flatKeys[0].CopyTo(key.BytesAsSpan);
 
         using IPersistence.IPersistenceReader reader = persistence.CreateReader();
-        Assert.That(StateLeafElision.TryRebuild(reader, new TreePath(key, depth), new byte[StateLeafElision.KeySuffixLength], null,
-            static (_, _) => { }, 0), Is.True);
+        return StateLeafElision.TryRebuild(reader, new TreePath(key, 64).Truncate(depth), new byte[StateLeafElision.KeySuffixLength], null,
+            static (_, _) => { }, 0);
     }
 
-    private static FlatDbConfig Config(bool storageLeaves, bool stateLeaves) => new()
-    {
-        Layout = FlatLayout.Flat,
-        ElideStorageLeaves = storageLeaves,
-        ElideStateLeaves = stateLeaves,
-    };
+    private static FlatDbConfig Config(bool elide) => new() { Layout = FlatLayout.Flat, ElideTrieLeaves = elide };
 
     private static FlatTrieLayout Resolve(SnapshotableMemColumnsDb<FlatDbColumns> db, IFlatDbConfig config) =>
         FlatTrieLayout.Resolve(db, config, LimboLogs.Instance);

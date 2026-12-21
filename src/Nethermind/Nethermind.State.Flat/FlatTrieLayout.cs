@@ -26,7 +26,11 @@ public sealed record FlatTrieLayout(bool ElideStorageLeaves, bool ElideStateLeav
     public static readonly FlatTrieLayout Full = new(false, false);
 
     /// <summary>The layout <paramref name="config"/> asks a new DB to use; an unset flag elides.</summary>
-    public static FlatTrieLayout FromConfig(IFlatDbConfig config) => new(config.ElideStorageLeaves ?? true, config.ElideStateLeaves ?? true);
+    public static FlatTrieLayout FromConfig(IFlatDbConfig config)
+    {
+        bool elide = config.ElideTrieLeaves ?? true;
+        return new(elide, elide);
+    }
 
     /// <summary>Decides the layout of the flat DB: the recorded one, else the configured one for a new DB, which is then recorded.</summary>
     /// <remarks>
@@ -42,7 +46,7 @@ public sealed record FlatTrieLayout(bool ElideStorageLeaves, bool ElideStateLeav
         ILogger logger = logManager.GetClassLogger<FlatTrieLayout>();
         if (config.Layout != FlatLayout.Flat)
         {
-            if (config.ElideStorageLeaves is true || config.ElideStateLeaves is true)
+            if (config.ElideTrieLeaves is true)
             {
                 if (logger.IsWarn) logger.Warn($"Flat DB trie leaf elision needs the {FlatLayout.Flat} layout, but the layout is {config.Layout}; storing every trie node.");
             }

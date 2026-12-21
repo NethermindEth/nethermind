@@ -43,7 +43,7 @@ internal static class StateLeafElision
         int count = 0;
         ValueHash256 key = default;
         AccountStruct account = default;
-        using (IPersistence.IFlatIterator iterator = reader.CreateAccountIterator(path.ToLowerBoundPath(), AccountRangeEnd(path)))
+        using (IPersistence.IFlatIterator iterator = reader.CreateAccountIterator(path.ToLowerBoundPath(), path.ToUpperBoundPath()))
         {
             while (iterator.MoveNext())
             {
@@ -67,18 +67,5 @@ internal static class StateLeafElision
 
         action(rlp[..length], arg);
         return true;
-    }
-
-    /// <summary>The first flat account key above every key under <paramref name="path"/>, as the account iterator's end is exclusive.</summary>
-    private static ValueHash256 AccountRangeEnd(in TreePath path)
-    {
-        ValueHash256 end = path.ToUpperBoundPath();
-        Span<byte> key = end.BytesAsSpan[..FlatKeyLength];
-        for (int i = FlatKeyLength - 1; i >= 0; i--)
-        {
-            if (++key[i] != 0) return end;
-        }
-
-        return ValueKeccak.MaxValue;
     }
 }
