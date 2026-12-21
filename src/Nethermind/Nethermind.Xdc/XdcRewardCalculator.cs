@@ -150,8 +150,8 @@ public class XdcRewardCalculator(IEpochSwitchManager epochSwitchManager,
 
         ulong signEpochCount = 1, rewardEpochCount = 2, epochCount = 0, endBlockNumber = 0, startBlockNumber = 0;
 
-        Dictionary<ulong, Hash256> blockNumberToHash = [];
-        Dictionary<Hash256, HashSet<Address>> hashToSigningAddress = [];
+        Dictionary<ulong, ValueHash256> blockNumberToHash = [];
+        Dictionary<ValueHash256, HashSet<Address>> hashToSigningAddress = [];
         HashSet<Address> masternodes = [];
         HashSet<Address> protectors = [];
         HashSet<Address> observers = [];
@@ -193,12 +193,12 @@ public class XdcRewardCalculator(IEpochSwitchManager epochSwitchManager,
                 }
             }
 
-            blockNumberToHash[blockIdx] = h.Hash;
+            blockNumberToHash[blockIdx] = h.Hash!.ValueHash256;
             Transaction[] signingTxs = _signingTxCache.GetSigningTransactions(h.Hash, blockIdx, spec);
 
             foreach (Transaction tx in signingTxs)
             {
-                Hash256 blockHash = tx.GetSignedBlockHash();
+                ValueHash256 blockHash = tx.GetSignedBlockHash();
                 tx.SenderAddress ??= _ethereumEcdsa.RecoverAddress(tx);
                 ref HashSet<Address>? signingAddresses = ref CollectionsMarshal.GetValueRefOrAddDefault(hashToSigningAddress, blockHash, out _);
                 (signingAddresses ??= []).Add(tx.SenderAddress);
@@ -215,7 +215,7 @@ public class XdcRewardCalculator(IEpochSwitchManager epochSwitchManager,
         for (ulong i = start; i < endBlockNumber; i += mergeSignRange)
         {
             signSlots++;
-            if (!blockNumberToHash.TryGetValue(i, out Hash256 blockHash)) continue;
+            if (!blockNumberToHash.TryGetValue(i, out ValueHash256 blockHash)) continue;
             if (!hashToSigningAddress.TryGetValue(blockHash, out HashSet<Address> addresses)) continue;
             foreach (Address addr in addresses)
             {

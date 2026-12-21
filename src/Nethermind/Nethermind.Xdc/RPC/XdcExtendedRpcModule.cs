@@ -75,8 +75,8 @@ internal sealed class XdcExtendedRpcModule(
             return ResultWrapper<Dictionary<Address, ulong>>.Success(signingTxCount);
         }
 
-        List<Hash256> signSlotHashes = [];
-        Dictionary<Hash256, HashSet<Address>> signersBySignedHash = [];
+        List<ValueHash256> signSlotHashes = [];
+        Dictionary<ValueHash256, HashSet<Address>> signersBySignedHash = [];
         XdcBlockHeader current = header;
         do
         {
@@ -90,7 +90,7 @@ internal sealed class XdcExtendedRpcModule(
             current = parent;
             if (number % spec.MergeSignRange == 0)
             {
-                signSlotHashes.Add(current.Hash!);
+                signSlotHashes.Add(current.Hash!.ValueHash256);
             }
 
             // Bodies below the body barrier or pruned history are absent.
@@ -108,7 +108,7 @@ internal sealed class XdcExtendedRpcModule(
             }
         } while (current.Number != 0 && !epochSwitchManager.IsEpochSwitchAtBlock(current));
 
-        foreach (Hash256 signSlotHash in signSlotHashes)
+        foreach (ValueHash256 signSlotHash in signSlotHashes)
         {
             if (!signersBySignedHash.TryGetValue(signSlotHash, out HashSet<Address>? signers)) continue;
             foreach (Address signer in signers)
