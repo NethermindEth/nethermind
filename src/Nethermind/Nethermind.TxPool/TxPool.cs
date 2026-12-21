@@ -412,9 +412,10 @@ namespace Nethermind.TxPool
             postHashFilters.Add(new DeployedCodeFilter(chainHeadInfoProvider.ReadOnlyStateProvider));
             postHashFilters.Add(new BlobProofsTxFilter());
 
-            // EIP-8141: cap the pending frame txs one non-canonical paymaster may sponsor. After the filters
-            // that prove a transaction garbage, so taking a sponsor's slot needs a valid one; before the
-            // simulation, which is the per-sponsor work the cap exists to bound.
+            // EIP-8141: cap the pending frame txs one non-canonical paymaster may sponsor; it acts only on
+            // sponsored txs, which get this far only with FrameTxPaymastersEnabled. After the filters that
+            // prove a transaction garbage, so taking a sponsor's slot needs a valid one; before the simulation,
+            // which is the per-sponsor work the cap exists to bound.
             postHashFilters.Add(new FrameTxPaymasterFilter(chainHeadInfoProvider.ReadOnlyStateProvider, _transactions, _blobTransactions, _pendingPaymasters, txPoolConfig, _paymasterWidth, _paymasterBaselines, _logger));
 
             // EIP-8141: resolve last, so only otherwise-admissible frame txs are resolved.
