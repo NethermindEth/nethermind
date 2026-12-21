@@ -30,7 +30,7 @@ Console.WriteLine($"{RuntimeInformation.FrameworkDescription}; {RuntimeInformati
     ("LeanSphincsCross", LeanSphincsCrossTests.Run),
     ("LeanSphincsEthLib", LeanSphincsEthLibTests.Run),
     ("LeanSphincsBindings", LeanSphincsBindingsTests.Run),
-    ("LeanSphincsN18", LeanSphincsN18Tests.Run),
+    ("LeanSphincsN20", LeanSphincsN20Tests.Run),
     ("LeanSig", LeanSigTests.Run),
     ("Readme", ReadmeTests.Run),
 ];

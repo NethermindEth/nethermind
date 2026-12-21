@@ -1,12 +1,12 @@
 using System.Security.Cryptography;
 using Nethermind.PQ.Hashing;
-using static Nethermind.PQ.Ethereum.LeanSphincs.LeanSphincsN18Core;
-using static Nethermind.PQ.Ethereum.LeanSphincs.LeanSphincsN18Signer;
+using static Nethermind.PQ.Ethereum.LeanSphincs.LeanSphincsN20Core;
+using static Nethermind.PQ.Ethereum.LeanSphincs.LeanSphincsN20Signer;
 
 namespace Nethermind.PQ.Ethereum.LeanSphincs;
 
 /// <summary>
-/// A <see cref="LeanSphincsN18"/> private key (<c>SecretKey</c> of the specification): the 32-byte seed S, P and SK.prf
+/// A <see cref="LeanSphincsN20"/> private key (<c>SecretKey</c> of the specification): the 32-byte seed S, P and SK.prf
 /// derived from it under the profile, the kept part of the top tree (2^b leaves and the nodes above them) and the
 /// surrogates above that. Dispose the key to clear S and SK.prf.
 /// </summary>
@@ -15,18 +15,18 @@ namespace Nethermind.PQ.Ethereum.LeanSphincs;
 /// time. With <c>maxDegreeOfParallelism</c> above one, key generation and signing spread their independent trees over
 /// that many threads; the result is the same.
 /// </remarks>
-public sealed class LeanSphincsN18PrivateKey : IDisposable
+public sealed class LeanSphincsN20PrivateKey : IDisposable
 {
-    private readonly byte[] _seed = new byte[LeanSphincsN18.SeedSize];
+    private readonly byte[] _seed = new byte[LeanSphincsN20.SeedSize];
     private readonly byte[] _prf = new byte[32];
-    private readonly byte[] _publicKey = new byte[LeanSphincsN18.PublicKeySize];
+    private readonly byte[] _publicKey = new byte[LeanSphincsN20.PublicKeySize];
     private readonly int _b;
     private byte[] _kept;
     private readonly byte[] _surrogates;
     private readonly Lock _sync = new();
     private bool _disposed;
 
-    private LeanSphincsN18PrivateKey(LeanSphincsN18Profile profile)
+    private LeanSphincsN20PrivateKey(LeanSphincsN20Profile profile)
     {
         _b = (int)profile;
         _kept = new byte[((2 << _b) - 1) * N];
@@ -34,18 +34,18 @@ public sealed class LeanSphincsN18PrivateKey : IDisposable
         Profile = profile;
     }
 
-    /// <summary>The 36-byte public key: P then the root. It stays readable after the key is disposed.</summary>
+    /// <summary>The 40-byte public key: P then the root. It stays readable after the key is disposed.</summary>
     public ReadOnlySpan<byte> PublicKey => _publicKey;
 
     /// <summary>The pruning profile of the key.</summary>
-    public LeanSphincsN18Profile Profile { get; }
+    public LeanSphincsN20Profile Profile { get; }
 
     /// <summary>Creates a key from a fresh random seed.</summary>
     /// <param name="profile">The pruning profile.</param>
     /// <param name="maxDegreeOfParallelism">The number of threads that build the top tree; zero or less means all processors.</param>
-    public static LeanSphincsN18PrivateKey Generate(LeanSphincsN18Profile profile = LeanSphincsN18Profile.Standard, int maxDegreeOfParallelism = 1)
+    public static LeanSphincsN20PrivateKey Generate(LeanSphincsN20Profile profile = LeanSphincsN20Profile.Standard, int maxDegreeOfParallelism = 1)
     {
-        Span<byte> seed = stackalloc byte[LeanSphincsN18.SeedSize];
+        Span<byte> seed = stackalloc byte[LeanSphincsN20.SeedSize];
         RandomNumberGenerator.Fill(seed);
         try { return FromSeed(seed, profile, maxDegreeOfParallelism); }
         finally { CryptographicOperations.ZeroMemory(seed); }
@@ -60,13 +60,13 @@ public sealed class LeanSphincsN18PrivateKey : IDisposable
     /// <param name="maxDegreeOfParallelism">The number of threads that build the top tree; zero or less means all processors.</param>
     /// <exception cref="ArgumentException">The seed is not 32 bytes.</exception>
     /// <exception cref="ArgumentOutOfRangeException">The profile is not defined.</exception>
-    public static LeanSphincsN18PrivateKey FromSeed(ReadOnlySpan<byte> seed, LeanSphincsN18Profile profile = LeanSphincsN18Profile.Standard, int maxDegreeOfParallelism = 1)
+    public static LeanSphincsN20PrivateKey FromSeed(ReadOnlySpan<byte> seed, LeanSphincsN20Profile profile = LeanSphincsN20Profile.Standard, int maxDegreeOfParallelism = 1)
     {
-        if (seed.Length != LeanSphincsN18.SeedSize) throw new ArgumentException($"The seed must be {LeanSphincsN18.SeedSize} bytes.", nameof(seed));
-        if (profile is not (LeanSphincsN18Profile.Standard or LeanSphincsN18Profile.Automated)) throw new ArgumentOutOfRangeException(nameof(profile));
+        if (seed.Length != LeanSphincsN20.SeedSize) throw new ArgumentException($"The seed must be {LeanSphincsN20.SeedSize} bytes.", nameof(seed));
+        if (profile is not (LeanSphincsN20Profile.Standard or LeanSphincsN20Profile.Automated)) throw new ArgumentOutOfRangeException(nameof(profile));
         if (maxDegreeOfParallelism <= 0) maxDegreeOfParallelism = Environment.ProcessorCount;
 
-        LeanSphincsN18PrivateKey key = new(profile);
+        LeanSphincsN20PrivateKey key = new(profile);
         seed.CopyTo(key._seed);
         try
         {
@@ -117,21 +117,21 @@ public sealed class LeanSphincsN18PrivateKey : IDisposable
     private void TopLeaves(byte[] p, int group) =>
         WotsLeavesX8(p, _seed, 2, 0, (uint)(8 * group), _kept.AsSpan(8 * group * N, 8 * N));
 
-    /// <summary>Signs a 36-byte message (<c>sign</c>); the signature is deterministic.</summary>
+    /// <summary>Signs a 40-byte message (<c>sign</c>); the signature is deterministic.</summary>
     /// <remarks>
     /// Standard signing time varies with the randomizer search. Its first candidate depends on SK.prf.
     /// The signature exposes the selected candidate, but not the number of trials.
     /// </remarks>
-    /// <param name="message">The message, 36 bytes. It may overlap the signature buffer.</param>
-    /// <param name="signature">Room for the signature: at least <see cref="LeanSphincsN18.SignatureSize"/> bytes.</param>
+    /// <param name="message">The message, 40 bytes. It may overlap the signature buffer.</param>
+    /// <param name="signature">Room for the signature: at least <see cref="LeanSphincsN20.SignatureSize"/> bytes.</param>
     /// <param name="maxDegreeOfParallelism">The number of threads to use; zero or less means all processors. The signature does not depend on it.</param>
-    /// <exception cref="ArgumentException">The message is not 36 bytes, or the signature has too little room.</exception>
+    /// <exception cref="ArgumentException">The message is not 40 bytes, or the signature has too little room.</exception>
     /// <exception cref="ObjectDisposedException">The key is disposed.</exception>
     /// <exception cref="CryptographicException">A search of the signer found nothing in 2^32 attempts, which the specification
     /// also treats as a failure; the probability is negligible.</exception>
     public void Sign(ReadOnlySpan<byte> message, Span<byte> signature, int maxDegreeOfParallelism = 1)
     {
-        if (message.Length != LeanSphincsN18.MessageSize) throw new ArgumentException($"The message must be {LeanSphincsN18.MessageSize} bytes.", nameof(message));
+        if (message.Length != LeanSphincsN20.MessageSize) throw new ArgumentException($"The message must be {LeanSphincsN20.MessageSize} bytes.", nameof(message));
         if (signature.Length < SignatureSize) throw new ArgumentException($"The signature needs {SignatureSize} bytes.", nameof(signature));
         if (maxDegreeOfParallelism <= 0) maxDegreeOfParallelism = Environment.ProcessorCount;
         lock (_sync)
@@ -141,14 +141,14 @@ public sealed class LeanSphincsN18PrivateKey : IDisposable
             ReadOnlySpan<byte> p = _publicKey.AsSpan(0, N), root = _publicKey.AsSpan(N, N);
 
             // The randomizer, from the first N bytes of Keccak-256(SK.prf ‖ P ‖ FRAME ‖ m).
-            Span<byte> input = stackalloc byte[32 + N + 2 + 40 + LeanSphincsN18.MessageSize];
+            Span<byte> input = stackalloc byte[32 + N + 2 + ContextSize + LeanSphincsN20.MessageSize];
             Span<byte> hash = stackalloc byte[32];
             _prf.CopyTo(input);
             p.CopyTo(input[32..]);
             input[32 + N] = 0x00;
             input[32 + N + 1] = (byte)Context.Length;
             Context.CopyTo(input[(32 + N + 2)..]);
-            message.CopyTo(input[(32 + N + 2 + 40)..]);
+            message.CopyTo(input[(32 + N + 2 + ContextSize)..]);
             Keccak.Keccak256(input, hash);
             CryptographicOperations.ZeroMemory(input);
             Span<byte> r = hash[..N];

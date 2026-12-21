@@ -43,13 +43,13 @@ internal static class ReadmeTests
             Check.True(valid, "leanSPHINCS example");
         }
         {
-            // leanSPHINCS of ethereum/lean-sphincs: 36-byte messages; the profile is part of the key.
-            using LeanSphincsN18PrivateKey key18 = LeanSphincsN18PrivateKey.Generate(LeanSphincsN18Profile.Standard, maxDegreeOfParallelism: 0);
-            byte[] message18 = new byte[LeanSphincsN18.MessageSize];
-            byte[] signature18 = new byte[LeanSphincsN18.SignatureSize];    // 5,646 bytes
-            key18.Sign(message18, signature18);
-            bool valid18 = LeanSphincsN18.Verify(key18.PublicKey, message18, signature18);
-            Check.True(valid18, "leanSPHINCS n18 example");
+            // leanSPHINCS of ethereum/lean-sphincs: 40-byte messages; the profile is part of the key.
+            using LeanSphincsN20PrivateKey key20 = LeanSphincsN20PrivateKey.Generate(LeanSphincsN20Profile.Standard, maxDegreeOfParallelism: 0);
+            byte[] message20 = new byte[LeanSphincsN20.MessageSize];
+            byte[] signature20 = new byte[LeanSphincsN20.SignatureSize];    // 6,772 bytes
+            key20.Sign(message20, signature20);
+            bool valid20 = LeanSphincsN20.Verify(key20.PublicKey, message20, signature20);
+            Check.True(valid20, "leanSPHINCS n20 example");
         }
         {
             // SLH-DSA of FIPS 205: any of the twelve sets, any message length, an optional context.

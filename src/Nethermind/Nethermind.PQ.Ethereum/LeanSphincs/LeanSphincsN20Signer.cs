@@ -1,35 +1,36 @@
 using System.Buffers;
 using System.Security.Cryptography;
 using Nethermind.PQ.Hashing;
-using static Nethermind.PQ.Ethereum.LeanSphincs.LeanSphincsN18Core;
+using static Nethermind.PQ.Ethereum.LeanSphincs.LeanSphincsN20Core;
 
 namespace Nethermind.PQ.Ethereum.LeanSphincs;
 
 /// <summary>
-/// The hashing of key generation and signing of <see cref="LeanSphincsN18"/>: the definitions of formal/Scheme/Spec.lean,
+/// The hashing of key generation and signing of <see cref="LeanSphincsN20"/>: the definitions of formal/Scheme/Spec.lean,
 /// with independent hashes done eight at a time (<see cref="Keccak.Keccak256X8"/>, <see cref="Keccak.Shake256X8"/>).
 /// </summary>
-internal static class LeanSphincsN18Signer
+internal static class LeanSphincsN20Signer
 {
-    private const int SecretInput = Prefix + LeanSphincsN18.SeedSize;   // P ‖ ADRS ‖ S: 72 bytes
-    private const int StepInput = Prefix + N;                            // a chain step or a leaf: 58 bytes
-    private const int NodeInput = Prefix + 2 * N;                        // a node: 76 bytes
-    private const int EncodingInput = Prefix + N + CounterSize;          // P ‖ ADRS ‖ M ‖ counter: 62 bytes
+    private const int SecretInput = Prefix + LeanSphincsN20.SeedSize;   // P ‖ ADRS ‖ S: 74 bytes
+    private const int StepInput = Prefix + N;                            // a chain step or a leaf: 62 bytes
+    private const int NodeInput = Prefix + 2 * N;                        // a node: 82 bytes
+    private const int EncodingInput = Prefix + N + CounterSize;          // P ‖ ADRS ‖ M ‖ counter: 66 bytes
     private const ulong Attempts = 1UL << 32;
+    private const int TagPadding = 8;                                    // TAG ‖ 0^8 ‖ b fills N bytes
 
     /// <summary>The first node of level z of a tree stored level by level from the leaves, 2^(h+1) - 1 nodes in all.</summary>
     internal static int NodeOffset(int height, int z) => (1 << (height + 1)) - (1 << (height - z + 1));
 
-    /// <summary>P and SK.prf of a seed under a profile: SHAKE256(TAG ‖ 0^6 ‖ b ‖ adrs(0, 0, KEYS) ‖ S), 50 bytes.</summary>
+    /// <summary>P and SK.prf of a seed under a profile: SHAKE256(TAG ‖ 0^8 ‖ b ‖ adrs(0, 0, KEYS) ‖ S), 52 bytes.</summary>
     internal static void DeriveKeys(ReadOnlySpan<byte> seed, int b, Span<byte> p, Span<byte> prf)
     {
-        Span<byte> input = stackalloc byte[Tag.Length + 6 + 1 + AddressSize + LeanSphincsN18.SeedSize];
+        Span<byte> input = stackalloc byte[Tag.Length + TagPadding + 1 + AddressSize + LeanSphincsN20.SeedSize];
         Span<byte> output = stackalloc byte[N + 32];
         input.Clear();
         Tag.CopyTo(input);
-        input[Tag.Length + 6] = (byte)b;
-        WriteAddress(input[(Tag.Length + 7)..], 0, 0, Keys, 0, 0, 0);
-        seed.CopyTo(input[(Tag.Length + 7 + AddressSize)..]);
+        input[Tag.Length + TagPadding] = (byte)b;
+        WriteAddress(input[(Tag.Length + TagPadding + 1)..], 0, 0, Keys, 0, 0, 0);
+        seed.CopyTo(input[(Tag.Length + TagPadding + 1 + AddressSize)..]);
         Keccak.Shake256(input, output);
         output[..N].CopyTo(p);
         output[N..].CopyTo(prf);

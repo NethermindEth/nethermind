@@ -3,42 +3,43 @@ using Nethermind.PQ.Hashing;
 namespace Nethermind.PQ.Ethereum.LeanSphincs;
 
 /// <summary>
-/// The parameters, addresses, digests and verification of <see cref="LeanSphincsN18"/>, one Keccak-256 call at a time.
+/// The parameters, addresses, digests and verification of <see cref="LeanSphincsN20"/>, one Keccak-256 call at a time.
 /// </summary>
 /// <remarks>
 /// Every method follows the definition of the same name in formal/Scheme/Spec.lean of ethereum/lean-sphincs (commit
-/// e03316d). Verification is written over spans only, with one hash input buffer that holds P ‖ ADRS ‖ payload, so
+/// d06a1ad). Verification is written over spans only, with one hash input buffer that holds P ‖ ADRS ‖ payload, so
 /// that it can be extracted and proved; key generation and signing hash eight inputs at a time
-/// (<see cref="LeanSphincsN18Signer"/>).
+/// (<see cref="LeanSphincsN20Signer"/>).
 /// </remarks>
-internal static class LeanSphincsN18Core
+internal static class LeanSphincsN20Core
 {
-    internal const int N = 18;                 // bytes of a hash value
-    internal const int K = 16;                 // FORS trees
+    internal const int N = 20;                 // bytes of a hash value
+    internal const int K = 17;                 // FORS trees
     internal const int A = 10;                 // FORS tree height
-    internal const int V = 36;                 // WOTS+C chains
+    internal const int V = 40;                 // WOTS+C chains
     internal const int ChainEnd = 15;          // the last position of a chain, W - 1
-    internal const int Target = 340;           // the sum of the digits a one-time key signs
+    internal const int Target = 375;           // the sum of the digits a one-time key signs
     internal const int LowHeight = 5;          // the heights of layers 0 and 1
-    internal const int TopHeight = 18;         // the height of layer 2
+    internal const int TopHeight = 20;         // the height of layer 2
     internal const int Layers = 3;
-    internal const int MessageSize = 36;
+    internal const int MessageSize = 40;
 
     internal const int AddressSize = 22;       // FIPS 205's compressed address, ADRSc
-    internal const int Prefix = N + AddressSize; // P ‖ ADRS: 40 bytes
+    internal const int Prefix = N + AddressSize; // P ‖ ADRS: 42 bytes
     internal const int CounterSize = 4;
-    internal const int WotsBytes = CounterSize + V * N;     // 652: the counter, then the 36 chain values
-    internal const int ForsBytes = K * (A + 1) * N;         // 3,168: per tree, the secret then a path of A values
+    internal const int WotsBytes = CounterSize + V * N;     // 804: the counter, then the 40 chain values
+    internal const int ForsBytes = K * (A + 1) * N;         // 3,740: per tree, the secret then a path of A values
     internal const int SignatureSize = N + ForsBytes + Layers * WotsBytes + (2 * LowHeight + TopHeight) * N;
-    internal const int HashInputSize = Prefix + V * N;      // the longest P ‖ ADRS ‖ payload: 688 bytes
-    internal const int DigestInputSize = 3 * N + 2 + 40 + MessageSize;  // R ‖ P ‖ root ‖ FRAME ‖ m: 132 bytes
+    internal const int HashInputSize = Prefix + V * N;      // the longest P ‖ ADRS ‖ payload: 842 bytes
+    internal const int ContextSize = 18;
+    internal const int DigestInputSize = 3 * N + 2 + ContextSize + MessageSize;  // R ‖ P ‖ root ‖ FRAME ‖ m: 120 bytes
 
     // Address types: 0 to 6 are FIPS 205's.
     internal const int Chain = 0, WotsPk = 1, Tree = 2, ForsTree = 3, ForsRoots = 4, WotsPrf = 5, ForsPrf = 6;
     internal const int Encoding = 7, Surrogate = 8, Keys = 9;
 
-    /// <summary>The 40-byte context, the parameter set; a message is framed as <c>0x00 ‖ 40 ‖ CONTEXT ‖ m</c>.</summary>
-    internal static ReadOnlySpan<byte> Context => "leanSPHINCS:n18:h5.5.18:k16a10w16v36T340"u8;
+    /// <summary>The 18-byte context, the parameter set; a message is framed as <c>0x00 ‖ 18 ‖ CONTEXT ‖ m</c>.</summary>
+    internal static ReadOnlySpan<byte> Context => "leanSPHINCS:160-v1"u8;
 
     /// <summary>The tag of the key derivation.</summary>
     internal static ReadOnlySpan<byte> Tag => "leanSPHINCS"u8;
@@ -73,7 +74,7 @@ internal static class LeanSphincsN18Core
         hash[..N].CopyTo(output);
     }
 
-    /// <summary>The 36 digits of an encoding hash, four bits each, most significant first; returns their sum.</summary>
+    /// <summary>The 40 digits of an encoding hash, four bits each, most significant first; returns their sum.</summary>
     internal static int Digits(ReadOnlySpan<byte> hash, Span<int> digits)
     {
         int sum = 0;
@@ -95,35 +96,30 @@ internal static class LeanSphincsN18Core
         input[3 * N] = 0x00;
         input[3 * N + 1] = (byte)Context.Length;
         Context.CopyTo(input[(3 * N + 2)..]);
-        message.CopyTo(input[(3 * N + 2 + 40)..]);
+        message.CopyTo(input[(3 * N + 2 + ContextSize)..]);
     }
 
     /// <summary>
-    /// Splits the hash of <c>digest</c>: the K FORS indices from its first 160 bits, A bits each, most significant first;
-    /// returns the 28-bit index of the hypertree leaf, from bytes 20 to 23.
+    /// Splits the hash of <c>digest</c>: the K FORS indices from its first 176 bits, A bits each, most significant first;
+    /// returns the 30-bit index of the hypertree leaf, from bytes 22 to 26.
     /// </summary>
     internal static uint SplitDigest(ReadOnlySpan<byte> hash, Span<int> indices)
     {
         // Index t starts at bit 10t, at most 6 bits into its first byte, so two bytes hold it.
         for (int t = 0; t < K; t++)
             indices[t] = ((hash[A * t >> 3] << 8 | hash[(A * t >> 3) + 1]) >> (6 - (A * t & 7))) & ((1 << A) - 1);
-        uint high = ((uint)hash[20] << 16 | (uint)hash[21] << 8 | hash[22]) & ((1u << 23) - 1);
-        return high << 5 | (uint)(hash[23] & 31);
+        uint high = ((uint)hash[22] << 24 | (uint)hash[23] << 16 | (uint)hash[24] << 8 | hash[25]) & ((1u << 25) - 1);
+        return high << 5 | (uint)(hash[26] & 31);
     }
 
     /// <summary><c>position</c>: the tree and the leaf of the index at a layer.</summary>
     internal static void Position(uint index, int layer, out ulong tree, out uint leaf)
     {
-        tree = PositionTree(index, layer);
-        leaf = PositionLeaf(index, layer);
+        int height = Height(layer);
+        uint e = index >> (LowHeight * layer);
+        tree = e >> height;
+        leaf = e & ((1u << height) - 1);
     }
-
-    /// <summary>The tree of <c>position</c>.</summary>
-    internal static ulong PositionTree(uint index, int layer) => (index >> (LowHeight * layer)) >> Height(layer);
-
-    /// <summary>The leaf of <c>position</c>.</summary>
-    internal static uint PositionLeaf(uint index, int layer) =>
-        (index >> (LowHeight * layer)) & ((1u << Height(layer)) - 1);
 
     /// <summary>
     /// <c>climb</c>: folds <paramref name="node"/> up a path of <paramref name="height"/> siblings. The node at height
@@ -174,7 +170,7 @@ internal static class LeanSphincsN18Core
     }
 
     /// <summary>
-    /// <c>wotsPkFromSig</c>: the one-time public key that a WOTS+C signature (the counter, then 36 chain values) reaches
+    /// <c>wotsPkFromSig</c>: the one-time public key that a WOTS+C signature (the counter, then 40 chain values) reaches
     /// for the message <paramref name="m"/>, or false when the digits of the counter do not sum to the target.
     /// <paramref name="key"/> may be <paramref name="m"/>.
     /// </summary>
@@ -222,14 +218,12 @@ internal static class LeanSphincsN18Core
         Span<byte> buffer = stackalloc byte[HashInputSize];
         Span<byte> node = stackalloc byte[N];
         p.CopyTo(buffer);
-        ulong tree = PositionTree(index, 0);
-        uint leaf = PositionLeaf(index, 0);
+        Position(index, 0, out ulong tree, out uint leaf);
         ForsPublicKey(buffer, tree, leaf, indices, signature.Slice(N, ForsBytes), node);
 
         for (int layer = 0; layer < Layers; layer++)
         {
-            tree = PositionTree(index, layer);
-            leaf = PositionLeaf(index, layer);
+            Position(index, layer, out tree, out leaf);
             int height = Height(layer);
             ReadOnlySpan<byte> part = signature.Slice(LayerOffset(layer), WotsBytes + height * N);
             if (!WotsPublicKey(buffer, layer, tree, leaf, node, part[..WotsBytes], node)) return false;
