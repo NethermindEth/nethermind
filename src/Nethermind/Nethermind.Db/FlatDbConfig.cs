@@ -29,6 +29,7 @@ public class FlatDbConfig : IFlatDbConfig
     public FlatDbOnRepair OnRepair { get; set; } = FlatDbOnRepair.Resync;
     public bool HistoryEnabled { get; set; } = false;
     public HistoryRetentionMode HistoryRetention { get; set; } = HistoryRetentionMode.None;
+    public bool HistoryMultiScanPrefetch { get; set; } = false;
     public ulong HistoryRetentionBlocks { get; set; } = 0;
     public ulong HistoryRetentionSinceBlock { get; set; } = 0;
     public ulong HistoryPruneIntervalBlocks { get; set; } = 1024;

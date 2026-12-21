@@ -962,6 +962,37 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
         }
     }
 
+    /// <inheritdoc/>
+    /// <remarks>One RocksDB multi-range scan: preparing it reads the data blocks of every range together.</remarks>
+    public IMultiRangeView GetMultiRangeView(ReadOnlyMemory<KeyRange> ranges, bool useAsyncIo = false)
+    {
+        ThrowIfDisposing();
+        ReadOptions readOptions = CreateReadOptions();
+        readOptions.SetTotalOrderSeek(true);
+        ScanRange[] scanRanges = ArrayPool<ScanRange>.Shared.Rent(ranges.Length);
+        try
+        {
+            ReadOnlySpan<KeyRange> source = ranges.Span;
+            for (int i = 0; i < source.Length; i++) scanRanges[i] = new ScanRange(source[i].First, source[i].Last);
+            return new MultiScanRangeView(_db.NewMultiScanIterator(scanRanges.AsSpan(0, source.Length), _columnFamily, readOptions, useAsyncIo), readOptions, ranges);
+        }
+        catch (RocksDbException e)
+        {
+            readOptions.Dispose();
+            HandleFatalDbError(e);
+            throw;
+        }
+        catch
+        {
+            readOptions.Dispose();
+            throw;
+        }
+        finally
+        {
+            ArrayPool<ScanRange>.Shared.Return(scanRanges, clearArray: true);
+        }
+    }
+
     public IEnumerable<byte[]> GetAllKeys(bool ordered = false)
     {
         ThrowIfDisposing();

@@ -54,7 +54,8 @@ public class FlatHistoryModule : Module
                 ctx.Resolve<IResourcePool>(),
                 ctx.Resolve<IMetricsConfig>().EnableDetailedMetric,
                 ctx.Resolve<HistoryScopeGate>(),
-                ctx.Resolve<ILogManager>()))
+                ctx.Resolve<ILogManager>(),
+                ctx.Resolve<IFlatDbConfig>().HistoryMultiScanPrefetch))
             .AddStep(typeof(SeedFlatHistoryGenesis))
             .AddStep(typeof(StartHistoryWindowPruner))
             // Only a node configuring slices tells the history pruner to keep any receipts; everyone else keeps

@@ -20,7 +20,8 @@ public sealed class HistoricalFlatDbManager(
     IResourcePool resourcePool,
     bool enableDetailedMetrics,
     HistoryScopeGate scopeGate,
-    ILogManager logManager) : IFlatDbManager
+    ILogManager logManager,
+    bool multiScanPrefetch = false) : IFlatDbManager
 {
     private readonly ILogger _logger = logManager.GetClassLogger<HistoricalFlatDbManager>();
 
@@ -124,7 +125,7 @@ public sealed class HistoricalFlatDbManager(
     // only and throws on trie traversal / iteration, so post-block state-root recomputation must not walk it.
     private ReadOnlySnapshotBundle BuildHistoricalBundle(in StateId baseBlock, HistoricalReadMode mode)
     {
-        HistoryBackedPersistenceReader reader = new(historyReader, baseBlock, scopeGate, restrictToSlices: mode == HistoricalReadMode.Restricted);
+        HistoryBackedPersistenceReader reader = new(historyReader, baseBlock, scopeGate, restrictToSlices: mode == HistoricalReadMode.Restricted, multiScanPrefetch);
         try
         {
             return new(new SnapshotPooledList(0),

@@ -98,6 +98,17 @@ internal sealed class HistoryStore
         return valueLength;
     }
 
+    private static readonly byte[] BatchUpperSuffix = [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00];
+
+    /// <summary><see cref="TryGetAt(ulong, ReadOnlySpan{byte}, Span{byte}, out ulong)"/> for many keys, ascending and
+    /// distinct, in one multi-range scan. Each length is -1, 0 or the value bytes written at <c>index * valueStride</c>.</summary>
+    public void TryGetAtBatch(ulong block, ReadOnlySpan<byte> keys, int keyLength, Span<byte> values, int valueStride,
+        Span<int> lengths, Span<ulong> foundAtBlocks, bool useAsyncIo)
+    {
+        HistoryBatchRead.Read(_history, keys, keyLength, ~block, BatchUpperSuffix, values, valueStride, lengths, foundAtBlocks, useAsyncIo);
+        for (int i = 0; i < foundAtBlocks.Length; i++) foundAtBlocks[i] = lengths[i] < 0 ? 0 : ~foundAtBlocks[i];
+    }
+
     // On-disk row-key layout: [flatKey | ~block BE].
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void WriteHistoryKey(Span<byte> destination, scoped ReadOnlySpan<byte> flatKey, ulong block)

@@ -112,6 +112,22 @@ internal sealed class HistoryStoreV3
         return value.Length;
     }
 
+    private static readonly byte[] BatchUpperSuffix = [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF];
+
+    /// <summary><see cref="TryGetValueBeforeNextChange"/> without a scope for many keys, ascending and distinct, in one
+    /// multi-range scan. Each length is -1, 0 or the value bytes written at <c>index * valueStride</c>.</summary>
+    public void TryGetValueBeforeNextChangeBatch(ulong block, ReadOnlySpan<byte> keys, int keyLength, Span<byte> values, int valueStride,
+        Span<int> lengths, Span<ulong> nextChangeBlocks, bool useAsyncIo)
+    {
+        if (block == ulong.MaxValue)
+        {
+            lengths.Fill(-1);
+            return;
+        }
+
+        HistoryBatchRead.Read(_history, keys, keyLength, block + 1, BatchUpperSuffix, values, valueStride, lengths, nextChangeBlocks, useAsyncIo);
+    }
+
     private static void ValidateValueLength(int valueLength, int bufferLength, ulong nextChangeBlock)
     {
         if (valueLength > bufferLength)

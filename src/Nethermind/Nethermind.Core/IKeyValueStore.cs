@@ -163,6 +163,12 @@ namespace Nethermind.Core
 
         ISortedView GetViewBetween(ReadOnlySpan<byte> firstKeyInclusive, ReadOnlySpan<byte> lastKeyExclusive, ReadFlags flags = ReadFlags.None);
 
+        /// <summary>Reads several ranges, in ascending order and not overlapping, through one view.</summary>
+        /// <remarks>A store may read the data of all the ranges together up front; by default each range gets its own view.</remarks>
+        /// <param name="ranges">The ranges; the view reads them while it is open, so they must not change until it is disposed.</param>
+        /// <param name="useAsyncIo">Reads the data with async IO where the store supports it.</param>
+        IMultiRangeView GetMultiRangeView(ReadOnlyMemory<KeyRange> ranges, bool useAsyncIo = false) => new SequentialMultiRangeView(this, ranges);
+
         /// <summary>
         /// Finds the first <c>key</c> with <c>lowerBoundIncl &lt;= key &lt; upperBoundExcl</c>,
         /// or returns <c>false</c> when there is none.
@@ -256,6 +262,44 @@ namespace Nethermind.Core
         public bool MoveNext();
         public ReadOnlySpan<byte> CurrentKey { get; }
         public ReadOnlySpan<byte> CurrentValue { get; }
+    }
+
+    /// <summary>A key range from <see cref="First"/> (inclusive) to <see cref="Last"/> (exclusive).</summary>
+    public readonly record struct KeyRange(ReadOnlyMemory<byte> First, ReadOnlyMemory<byte> Last);
+
+    /// <summary>Iterates the ranges of <see cref="ISortedKeyValueStore.GetMultiRangeView"/> one after another.</summary>
+    public interface IMultiRangeView : IDisposable
+    {
+        /// <summary>Moves to the next range, before its first key; false after the last range.</summary>
+        bool MoveNextRange();
+
+        /// <summary>Moves to the next key of the current range; false at its end.</summary>
+        bool MoveNext();
+
+        ReadOnlySpan<byte> CurrentKey { get; }
+        ReadOnlySpan<byte> CurrentValue { get; }
+    }
+
+    /// <summary>Reads each range with its own view of the store.</summary>
+    public sealed class SequentialMultiRangeView(ISortedKeyValueStore store, ReadOnlyMemory<KeyRange> ranges) : IMultiRangeView
+    {
+        private int _range = -1;
+        private ISortedView? _view;
+
+        public bool MoveNextRange()
+        {
+            _view?.Dispose();
+            _view = null;
+            if (++_range >= ranges.Length) return false;
+            KeyRange range = ranges.Span[_range];
+            _view = store.GetViewBetween(range.First.Span, range.Last.Span);
+            return true;
+        }
+
+        public bool MoveNext() => _view!.MoveNext();
+        public ReadOnlySpan<byte> CurrentKey => _view!.CurrentKey;
+        public ReadOnlySpan<byte> CurrentValue => _view!.CurrentValue;
+        public void Dispose() => _view?.Dispose();
     }
 
     /// <summary>A sorted view that can traverse preceding keys within the same view.</summary>

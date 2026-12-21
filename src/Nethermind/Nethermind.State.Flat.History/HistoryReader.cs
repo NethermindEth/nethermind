@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Buffers;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using Nethermind.Core;
@@ -25,6 +26,9 @@ public sealed class HistoryReader
 {
     // Slim-format account RLP is at most nonce + balance + two 32-byte hashes; 256 bytes is ample headroom.
     private const int AccountValueBufferSize = 256;
+
+    // Ranges per multi-range scan, which bounds the scratch of one batch.
+    private const int PrefetchBatchSize = 128;
 
     // 262,144 entries per domain; a whole-block trace reads about 2,800 distinct keys.
     private const int ReadCacheSetsBits = 17;
@@ -136,6 +140,11 @@ public sealed class HistoryReader
         int written = _isV3
             ? TryGetAccountV3(block, flatKey, valueBuffer, scope)
             : _accountHistory!.TryGetAt(block, flatKey, valueBuffer);
+        return TryDecodeAccount(valueBuffer, written, out account);
+    }
+
+    private static bool TryDecodeAccount(ReadOnlySpan<byte> valueBuffer, int written, out AccountStruct account)
+    {
         if (written <= 0) // -1 = no such row; 0 = deletion tombstone, or a live-column miss under v3
         {
             account = default;
@@ -231,21 +240,35 @@ public sealed class HistoryReader
                 }
             }
 
-            // An over-cap destruct left no per-slot rows, so fail closed rather than omit slots.
-            bool poisoned = clearsCache is not null
-                ? clearsCache.TryGetPoisonedClearAbove(addrHash, _storageClears, _availability, block, out ulong poisonBlock)
-                : _storageClears.TryGetPoisonedClearAbove(addrHash.Bytes, block, out poisonBlock);
-            if (poisoned && rowBlock > poisonBlock)
-                throw new StateUnavailableException(
-                    $"Storage history for account {addrHash} above block {block} was not fully captured (a self-destruct " +
-                    "exceeded the per-slot enumeration cap) - the exact value cannot be determined.");
-
-            if (written <= 0) { value = default; return false; }
-            value = DecodeSlotValue(valueBuffer[..written]);
-            return true;
+            return ResolveStorageV3(block, addrHash, valueBuffer, written, rowBlock, clearsCache, out value);
         }
 
         int v2Written = _storageHistory!.TryGetAt(block, flatKey, valueBuffer, out ulong changedAtBlock);
+        return ResolveStorageV2(block, addrHash, valueBuffer, v2Written, changedAtBlock, clearsCache, out value);
+    }
+
+    /// <param name="rowBlock">The block of the history row read, <see cref="ulong.MaxValue"/> for the live value.</param>
+    /// <exception cref="StateUnavailableException">An over-cap destruct above <paramref name="block"/> left no per-slot rows.</exception>
+    private bool ResolveStorageV3(ulong block, in ValueHash256 addrHash, ReadOnlySpan<byte> valueBuffer, int written, ulong rowBlock,
+        StorageClearsScopeCache? clearsCache, out UInt256 value)
+    {
+        // An over-cap destruct left no per-slot rows, so fail closed rather than omit slots.
+        bool poisoned = clearsCache is not null
+            ? clearsCache.TryGetPoisonedClearAbove(addrHash, _storageClears, _availability, block, out ulong poisonBlock)
+            : _storageClears.TryGetPoisonedClearAbove(addrHash.Bytes, block, out poisonBlock);
+        if (poisoned && rowBlock > poisonBlock)
+            throw new StateUnavailableException(
+                $"Storage history for account {addrHash} above block {block} was not fully captured (a self-destruct " +
+                "exceeded the per-slot enumeration cap) - the exact value cannot be determined.");
+
+        if (written <= 0) { value = default; return false; }
+        value = DecodeSlotValue(valueBuffer[..written]);
+        return true;
+    }
+
+    private bool ResolveStorageV2(ulong block, in ValueHash256 addrHash, ReadOnlySpan<byte> valueBuffer, int v2Written, ulong changedAtBlock,
+        StorageClearsScopeCache? clearsCache, out UInt256 value)
+    {
         if (v2Written <= 0) // -1 = never changed at/before block, 0 = cleared tombstone
         {
             value = default;
@@ -263,6 +286,205 @@ public sealed class HistoryReader
 
         value = DecodeSlotValue(valueBuffer[..v2Written]);
         return true;
+    }
+
+    /// <summary>Reads the <paramref name="accounts"/> and <paramref name="slots"/> as of <paramref name="block"/> into the
+    /// read cache, each column's history rows through multi-range scans, so later reads at <paramref name="block"/> find them there.</summary>
+    /// <remarks>Best effort: a key whose answer is not final, such as one a capture raced or a poisoned slot, is left to its own read.</remarks>
+    internal void Prefetch(ulong block, ReadOnlySpan<Address> accounts, ReadOnlySpan<StorageCell> slots, StorageClearsScopeCache? clearsCache,
+        bool useAsyncIo, CancellationToken cancellationToken)
+    {
+        long records = SyncRecordsGeneration();
+        // Only an answer for a covered block is cached, so for any other block the reads would be wasted.
+        if (!_availability.IsCovered(block)) return;
+
+        ReadCache reads = Volatile.Read(ref _reads) ?? CreateReads();
+        for (int start = 0; start < accounts.Length && !cancellationToken.IsCancellationRequested; start += PrefetchBatchSize)
+            PrefetchAccounts(block, accounts.Slice(start, Math.Min(PrefetchBatchSize, accounts.Length - start)), reads, records, useAsyncIo);
+
+        for (int start = 0; start < slots.Length && !cancellationToken.IsCancellationRequested; start += PrefetchBatchSize)
+            PrefetchSlots(block, slots.Slice(start, Math.Min(PrefetchBatchSize, slots.Length - start)), reads, records, clearsCache, useAsyncIo);
+
+        DropIfRestartedDuring(records);
+    }
+
+    [SkipLocalsInit]
+    private void PrefetchAccounts(ulong block, ReadOnlySpan<Address> accounts, ReadCache reads, long records, bool useAsyncIo)
+    {
+        const int keyLength = HistoryKeyLayout.AccountKeyLength;
+        byte[] keys = ArrayPool<byte>.Shared.Rent(accounts.Length * keyLength * 2);
+        byte[] values = ArrayPool<byte>.Shared.Rent(accounts.Length * AccountValueBufferSize);
+        try
+        {
+            Span<int> order = stackalloc int[accounts.Length];
+            int count = 0;
+            for (int i = 0; i < accounts.Length; i++)
+            {
+                if (reads.Accounts.TryGetValue(new AccountAtBlock(block, accounts[i]), out _)) continue;
+                accounts[i].ToAccountPath.Bytes.CopyTo(keys.AsSpan(count * keyLength, keyLength));
+                order[count++] = i;
+            }
+
+            Span<byte> sorted = keys.AsSpan(accounts.Length * keyLength);
+            count = SortUnique(keys, keyLength, order[..count], sorted);
+            if (count == 0) return;
+
+            Span<int> lengths = stackalloc int[count];
+            Span<ulong> blocks = stackalloc ulong[count];
+            long generation = _availability.CaptureGeneration;
+            ReadOnlySpan<byte> sortedKeys = sorted[..(count * keyLength)];
+            if (_isV3)
+                _accountHistoryV3!.TryGetValueBeforeNextChangeBatch(block, sortedKeys, keyLength, values, AccountValueBufferSize, lengths, blocks, useAsyncIo);
+            else
+                _accountHistory!.TryGetAtBatch(block, sortedKeys, keyLength, values, AccountValueBufferSize, lengths, blocks, useAsyncIo);
+
+            for (int i = 0; i < count; i++)
+            {
+                Span<byte> value = values.AsSpan(i * AccountValueBufferSize, AccountValueBufferSize);
+                int written = lengths[i];
+                if (_isV3 && written < 0)
+                {
+                    // As TryGetAccountV3: a miss is the live value unless a capture landed since the scan began.
+                    written = _persistedAccounts!.Get(HistoryKeyLayout.ToFlatStateKey(sortedKeys.Slice(i * keyLength, keyLength)), value);
+                    if (_availability.HasCapturedSince(generation)) continue;
+                }
+
+                Account? account = TryDecodeAccount(value, written, out AccountStruct found) ? found.ToAccount() : null;
+                if (!IsSettled(coveredBeforeRead: true, records)) return;
+                reads.Accounts.Set(new AccountAtBlock(block, accounts[order[i]]), account);
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(values);
+            ArrayPool<byte>.Shared.Return(keys);
+        }
+    }
+
+    [SkipLocalsInit]
+    private void PrefetchSlots(ulong block, ReadOnlySpan<StorageCell> slots, ReadCache reads, long records, StorageClearsScopeCache? clearsCache, bool useAsyncIo)
+    {
+        const int keyLength = BaseFlatPersistence.StorageKeyLength;
+        const int stride = BaseFlatPersistence.RlpSlotValueBufferSize;
+        byte[] keys = ArrayPool<byte>.Shared.Rent(slots.Length * keyLength * 2);
+        byte[] values = ArrayPool<byte>.Shared.Rent(slots.Length * stride);
+        ValueHash256[] addrHashes = ArrayPool<ValueHash256>.Shared.Rent(slots.Length);
+        try
+        {
+            Span<int> order = stackalloc int[slots.Length];
+            int count = 0;
+            Address? lastAddress = null;
+            ValueHash256 addrHash = default;
+            for (int i = 0; i < slots.Length; i++)
+            {
+                ref readonly StorageCell cell = ref slots[i];
+                if (reads.Slots.TryGetValue(new SlotAtBlock(block, cell.Address, cell.Index), out _)) continue;
+
+                // Callers pass an account's slots together, so its hash is computed once.
+                if (!ReferenceEquals(cell.Address, lastAddress))
+                {
+                    lastAddress = cell.Address;
+                    addrHash = cell.Address.ToAccountPath;
+                }
+
+                ValueHash256 slotHash = ValueKeccak.Zero;
+                StorageTree.ComputeKeyWithLookup(cell.Index, ref slotHash);
+                BaseFlatPersistence.EncodeStorageKeyHashedWithShortPrefix(keys.AsSpan(count * keyLength, keyLength), addrHash, slotHash);
+                addrHashes[i] = addrHash;
+                order[count++] = i;
+            }
+
+            Span<byte> sorted = keys.AsSpan(slots.Length * keyLength);
+            count = SortUnique(keys, keyLength, order[..count], sorted);
+            if (count == 0) return;
+
+            Span<int> lengths = stackalloc int[count];
+            Span<ulong> blocks = stackalloc ulong[count];
+            long generation = _availability.CaptureGeneration;
+            ReadOnlySpan<byte> sortedKeys = sorted[..(count * keyLength)];
+            if (_isV3)
+                _storageHistoryV3!.TryGetValueBeforeNextChangeBatch(block, sortedKeys, keyLength, values, stride, lengths, blocks, useAsyncIo);
+            else
+                _storageHistory!.TryGetAtBatch(block, sortedKeys, keyLength, values, stride, lengths, blocks, useAsyncIo);
+
+            for (int i = 0; i < count; i++)
+            {
+                Span<byte> value = values.AsSpan(i * stride, stride);
+                int index = order[i];
+                int written = lengths[i];
+                bool exists;
+                UInt256 slotValue;
+                try
+                {
+                    if (_isV3)
+                    {
+                        ulong rowBlock = blocks[i];
+                        if (written < 0)
+                        {
+                            // As ReadStorage: a miss is the live value unless a capture landed since the scan began.
+                            written = _persistedStorage!.Get(sortedKeys.Slice(i * keyLength, keyLength), value);
+                            if (_availability.HasCapturedSince(generation)) continue;
+                            rowBlock = ulong.MaxValue;
+                        }
+
+                        exists = ResolveStorageV3(block, addrHashes[index], value, written, rowBlock, clearsCache, out slotValue);
+                    }
+                    else
+                    {
+                        exists = ResolveStorageV2(block, addrHashes[index], value, written, blocks[i], clearsCache, out slotValue);
+                    }
+                }
+                catch (StateUnavailableException)
+                {
+                    continue;
+                }
+
+                if (!IsSettled(coveredBeforeRead: true, records)) return;
+                ref readonly StorageCell cell = ref slots[index];
+                reads.Slots.Set(new SlotAtBlock(block, cell.Address, cell.Index), new CachedSlot(exists, slotValue));
+            }
+        }
+        finally
+        {
+            ArrayPool<ValueHash256>.Shared.Return(addrHashes);
+            ArrayPool<byte>.Shared.Return(values);
+            ArrayPool<byte>.Shared.Return(keys);
+        }
+    }
+
+    /// <summary>Copies the first <paramref name="order"/>.Length keys of <paramref name="keys"/> into <paramref name="sorted"/> in
+    /// ascending order without duplicates, permuting <paramref name="order"/> to match.</summary>
+    /// <returns>The number of keys written.</returns>
+    private static int SortUnique(byte[] keys, int keyLength, Span<int> order, Span<byte> sorted)
+    {
+        int count = order.Length;
+        if (count == 0) return 0;
+
+        int[] positions = ArrayPool<int>.Shared.Rent(count);
+        int[] indexes = ArrayPool<int>.Shared.Rent(count);
+        try
+        {
+            for (int i = 0; i < count; i++) positions[i] = i;
+            order.CopyTo(indexes);
+            positions.AsSpan(0, count).Sort((x, y) =>
+                keys.AsSpan(x * keyLength, keyLength).SequenceCompareTo(keys.AsSpan(y * keyLength, keyLength)));
+
+            int unique = 0;
+            for (int i = 0; i < count; i++)
+            {
+                ReadOnlySpan<byte> key = keys.AsSpan(positions[i] * keyLength, keyLength);
+                if (unique > 0 && key.SequenceEqual(sorted.Slice((unique - 1) * keyLength, keyLength))) continue;
+                key.CopyTo(sorted.Slice(unique * keyLength, keyLength));
+                order[unique++] = indexes[positions[i]];
+            }
+
+            return unique;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(indexes);
+            ArrayPool<int>.Shared.Return(positions);
+        }
     }
 
     internal ReadScopeState CreateReadScopeState() => new(_isV3);

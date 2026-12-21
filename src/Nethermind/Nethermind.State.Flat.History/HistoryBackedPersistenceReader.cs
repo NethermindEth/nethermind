@@ -17,7 +17,7 @@ namespace Nethermind.State.Flat.History;
 /// </summary>
 /// <remarks>Routing is not atomic with scope registration, so the constructor re-validates availability after
 /// <see cref="HistoryScopeGate.EnterScope"/>.</remarks>
-internal sealed class HistoryBackedPersistenceReader : IPersistence.IPersistenceReader
+internal sealed class HistoryBackedPersistenceReader : IPersistence.IPersistenceReader, IPersistence.IPrefetchingReader
 {
     private readonly HistoryReader _historyReader;
     private readonly StateId _block;
@@ -29,8 +29,9 @@ internal sealed class HistoryBackedPersistenceReader : IPersistence.IPersistence
 
     // Non-null only below the general floor, where per-address slices are all that remains.
     private readonly ScopeFloor[]? _sliceScopes;
+    private readonly bool _multiScanPrefetch;
 
-    public HistoryBackedPersistenceReader(HistoryReader historyReader, StateId block, HistoryScopeGate scopeGate, bool restrictToSlices = false)
+    public HistoryBackedPersistenceReader(HistoryReader historyReader, StateId block, HistoryScopeGate scopeGate, bool restrictToSlices = false, bool multiScanPrefetch = false)
     {
         _historyReader = historyReader;
         _block = block;
@@ -39,6 +40,8 @@ internal sealed class HistoryBackedPersistenceReader : IPersistence.IPersistence
         try
         {
             if (restrictToSlices) _sliceScopes = historyReader.GetSliceScopesArray();
+            // The read cache is shared by every reader at a block, so a restricted reader does not fill it for addresses it cannot serve.
+            _multiScanPrefetch = multiScanPrefetch && !restrictToSlices;
 
             bool available = restrictToSlices ? historyReader.IsCoveredAndRootMatches(block) : historyReader.IsAvailable(block);
             if (!available)
@@ -86,6 +89,24 @@ internal sealed class HistoryBackedPersistenceReader : IPersistence.IPersistence
         {
             throw StateUnavailable(e);
         }
+    }
+
+    /// <inheritdoc/>
+    public bool SupportsPrefetch => _multiScanPrefetch;
+
+    /// <inheritdoc/>
+    public IPersistence.PrefetchColumns PlanPrefetch(Span<Address> accountSamples, Span<StorageCell> slotSamples) =>
+        _multiScanPrefetch ? IPersistence.PrefetchColumns.All : IPersistence.PrefetchColumns.None;
+
+    /// <inheritdoc/>
+    /// <remarks>Reads each column's history rows of the keys through multi-range scans into the history read cache.</remarks>
+    public void Prefetch(IPersistence.PrefetchColumns columns, Span<Address> accounts, Span<StorageCell> slots, CancellationToken cancellationToken)
+    {
+        if (!_multiScanPrefetch) return;
+        _historyReader.Prefetch(_block.BlockNumber,
+            (columns & IPersistence.PrefetchColumns.Accounts) != 0 ? accounts : default,
+            (columns & IPersistence.PrefetchColumns.Slots) != 0 ? slots : default,
+            _clearsCache, useAsyncIo: true, cancellationToken);
     }
 
     /// <summary>Fails closed for an address outside every retained slice. In-memory only.</summary>
