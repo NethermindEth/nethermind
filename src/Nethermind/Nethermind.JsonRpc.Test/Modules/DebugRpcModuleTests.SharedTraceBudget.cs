@@ -321,11 +321,11 @@ public partial class DebugRpcModuleTests
     private sealed class ExecutionTimer(TimerCallback callback, object? state, bool failChange = false) : ITimer
     {
         internal bool Disposed { get; private set; }
-        internal TimeSpan DueTime { get; private set; }
+        internal TimeSpan? InitialDueTime { get; private set; }
         public bool Change(TimeSpan dueTime, TimeSpan period)
         {
             if (failChange) throw new InvalidOperationException("timer change failure");
-            DueTime = dueTime;
+            InitialDueTime ??= dueTime;
             return !Disposed;
         }
         internal void Fire() { if (!Disposed) callback(state); }
@@ -519,8 +519,8 @@ public partial class DebugRpcModuleTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(clock.Calls, Is.EqualTo(3), "a slow replay prefix must not time out the target");
-            Assert.That(clock.Timers.Select(timer => timer.DueTime), Is.EqualTo(noop
-                ? Array.Empty<TimeSpan>() : new[] { TimeSpan.FromSeconds(explicitTimeout ? 1 : 5) }));
+            Assert.That(clock.Timers.Select(timer => timer.InitialDueTime), Is.EqualTo(noop
+                ? Array.Empty<TimeSpan?>() : new TimeSpan?[] { TimeSpan.FromSeconds(explicitTimeout ? 1 : 5) }));
             Assert.That(clock.Timers.TrueForAll(timer => timer.Disposed), Is.True);
             if (explicitTimeout && !noop)
             {
