@@ -320,6 +320,32 @@ namespace Nethermind.Synchronization.Blocks
             }
         }
 
+        /// <summary>Decodes each body of a reply that does not decode as a whole, up to the first body that does not decode on its own.</summary>
+        /// <remarks>The bodies before it are kept, so their blocks are processed and the next request starts at the block that failed.</remarks>
+        private static BlockBody?[] DecodeBodiesBeforeFirstUndecodable(OwnedBlockBodies ownedBodies)
+        {
+            BlockBody?[] bodies = new BlockBody?[ownedBodies.Count];
+            for (int i = 0; i < bodies.Length; i++)
+            {
+                BlockBody? body = null;
+                try
+                {
+                    RlpReader reader = new(ownedBodies.GetEncoded(i).Span);
+                    body = BlockBodyDecoder.Instance.Decode(ref reader);
+                    reader.CheckEnd();
+                }
+                catch (Exception)
+                {
+                    BlockBodyDecoder.ReturnTransactions(body);
+                    return bodies[..i];
+                }
+
+                bodies[i] = body;
+            }
+
+            return bodies;
+        }
+
         private static (Hash256 TxRoot, Hash256 UnclesHash, Hash256? WithdrawalsRoot)? ReadBodyCommitments(ReadOnlySpan<byte> encodedBody)
         {
             try
@@ -672,7 +698,7 @@ namespace Nethermind.Synchronization.Blocks
                     if (_logger.IsDebug) _logger.Debug($"Invalid block bodies from {peer:hide}: {e.Message}");
                     ReportUndecodableBlocks(response);
                     if (peer is not null) _syncPeerPool.ReportBreachOfProtocol(peer, DisconnectReason.ForwardSyncFailed, "invalid block bodies received");
-                    bodies = null;
+                    bodies = DecodeBodiesBeforeFirstUndecodable(response.OwnedBodies!);
                     result = SyncResponseHandlingResult.LesserQuality;
                 }
             }

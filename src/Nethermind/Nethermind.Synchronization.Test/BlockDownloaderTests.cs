@@ -34,6 +34,7 @@ using Nethermind.Network.P2P.Subprotocols.Eth.V63.Messages;
 using Nethermind.Network.P2P.Subprotocols.Eth.V69.Messages;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
+using Nethermind.Serialization.Rlp.TxDecoders;
 using Nethermind.Synchronization.Blocks;
 using Nethermind.Synchronization.Peers;
 using NSubstitute;
@@ -942,6 +943,7 @@ public partial class BlockDownloaderTests
     [TestCase(new byte[] { 0xd2, 0x89, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0x01, 0x01, 0x80, 0x80, 0x80, 0x1b, 0x01, 0x01 }, TestName = "Legacy nonce above 64 bits")]
     [TestCase(new byte[] { 0x83, 0x06, 0xc1, 0x80 }, TestName = "Malformed frame transaction")]
     [TestCase(new byte[] { 0xea, 0x80, 0x01, 0x01, 0x80, 0xa1, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x80, 0x1b, 0x01, 0x01 }, TestName = "Legacy value above 256 bits")]
+    [TestCase(new byte[] { 0xea, 0x80, 0x01, 0x01, 0x80, 0x80, 0x80, 0x1b, 0xa1, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01 }, TestName = "Legacy signature r above 256 bits")]
     public async Task Reports_block_whose_body_matches_its_header_but_does_not_decode(byte[] encodedTx)
     {
         (SyncResponseHandlingResult result, BlockHeader requestedHeader, List<BlockHeader> invalidBlocks, Context ctx, PeerInfo peerInfo) =
@@ -1003,9 +1005,55 @@ public partial class BlockDownloaderTests
         }
     }
 
+    [Test]
+    public async Task Reports_block_whose_undecodable_body_carries_a_withdrawal()
+    {
+        byte[] encodedTx = [0xd2, 0x89, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0x01, 0x01, 0x80, 0x80, 0x80, 0x1b, 0x01, 0x01];
+        byte[] withdrawal = [0xd8, 0x80, 0x80, 0x94, .. new byte[Address.Size], 0x80];
+
+        (SyncResponseHandlingResult result, BlockHeader requestedHeader, List<BlockHeader> invalidBlocks, _, _) =
+            await HandleUndecodableBody(encodedTx, EncodeList(withdrawal), TxTrie.CalculateRoot([withdrawal]));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(SyncResponseHandlingResult.LesserQuality));
+            Assert.That(invalidBlocks, Is.EqualTo(new[] { requestedHeader }));
+        }
+    }
+
+    [Test]
+    public async Task Does_not_report_block_whose_body_only_exceeds_the_local_blob_versioned_hashes_count_limit()
+    {
+        byte[] versionedHash = [0xa0, 0x01, .. new byte[Hash256.Size - 1]];
+        byte[] versionedHashes = EncodeList([.. Enumerable.Repeat(versionedHash, BlobTxDecoder.BlobVersionedHashesCountLimit.Limit + 1).SelectMany(static h => h)]);
+        byte[] blobTx = [(byte)TxType.Blob, .. EncodeList([0x01, 0x80, 0x01, 0x01, 0x01, 0x94, .. new byte[Address.Size], 0x80, 0x80, Rlp.EmptyListByte, 0x01, .. versionedHashes, 0x80, 0x01, 0x01])];
+
+        (SyncResponseHandlingResult result, _, List<BlockHeader> invalidBlocks, _, _) =
+            await HandleUndecodableBody(Rlp.Encode(blobTx), [], txRoot: TxTrie.CalculateRoot([blobTx]));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(SyncResponseHandlingResult.LesserQuality));
+            Assert.That(invalidBlocks, Is.Empty);
+        }
+    }
+
+    [Test]
+    public async Task Does_not_report_block_whose_body_adds_an_empty_transaction_its_root_drops()
+    {
+        (SyncResponseHandlingResult result, _, List<BlockHeader> invalidBlocks, _, _) =
+            await HandleUndecodableBody([.. ValidLegacyTx, Rlp.EmptyByteArrayByte], [], txRoot: TxTrie.CalculateRoot([ValidLegacyTx]));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(SyncResponseHandlingResult.LesserQuality));
+            Assert.That(invalidBlocks, Is.Empty);
+        }
+    }
+
     private static readonly byte[] ValidLegacyTx = [0xc9, 0x80, 0x01, 0x01, 0x80, 0x80, 0x80, 0x1b, 0x01, 0x01];
 
-    private async Task<(SyncResponseHandlingResult, BlockHeader, List<BlockHeader>, Context, PeerInfo)> HandleUndecodableBody(byte[] encodedTx, byte[] extraItems, Hash256? withdrawalsRoot = null)
+    private async Task<(SyncResponseHandlingResult, BlockHeader, List<BlockHeader>, Context, PeerInfo)> HandleUndecodableBody(byte[] encodedTx, byte[] extraItems, Hash256? withdrawalsRoot = null, Hash256? txRoot = null)
     {
         IContainer node = CreateNode(builder => builder.AddSingleton<BlockDownloader, InvalidBlockRecordingDownloader>());
         Context ctx = node.Resolve<Context>();
@@ -1021,14 +1069,14 @@ public partial class BlockDownloaderTests
         ctx.ConfigureBestPeer(peerInfo);
 
         BlocksRequest blockRequest = await ctx.Feed.PrepareRequest(default);
-        byte[] txs = [(byte)(0xc0 + encodedTx.Length), .. encodedTx];
+        byte[] txs = EncodeList(encodedTx);
         byte[] undecodableBody = EncodeList([.. txs, 0xc0, .. extraItems]);
         IMemoryOwner<byte> memory = MemoryPool<byte>.Shared.Rent(undecodableBody.Length);
         undecodableBody.CopyTo(memory.Memory);
         blockRequest.OwnedBodies = new OwnedBlockBodies(memory, [new Range(0, undecodableBody.Length)], BlockBodyDecoder.Instance);
         BlockHeader requestedHeader = blockRequest.BodiesRequests[0];
         byte[] leaf = encodedTx[0] >= 0xc0 ? encodedTx : encodedTx[1..];
-        requestedHeader.TxRoot = TxTrie.CalculateRoot([leaf]);
+        requestedHeader.TxRoot = txRoot ?? TxTrie.CalculateRoot([leaf]);
         requestedHeader.UnclesHash = Keccak.OfAnEmptySequenceRlp;
         requestedHeader.WithdrawalsRoot = withdrawalsRoot;
 

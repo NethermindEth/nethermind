@@ -570,6 +570,42 @@ public partial class BlockDownloaderTests
         invalidChainTracker.ReceivedWithAnyArgs(parentProcessed ? 1 : 0).OnInvalidBlock(default!, default);
     }
 
+    [Test]
+    public async Task Undecodable_body_keeps_the_bodies_before_it_in_the_reply()
+    {
+        await using CatchUp catchUp = CreateCatchUp(2, reconstruct: false);
+        byte[] validBody = new OwnedBlockBodies([catchUp.Blocks[0].Body]).GetEncoded(0).ToArray();
+        byte[] encodedTx = [0xd2, 0x89, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0x01, 0x01, 0x80, 0x80, 0x80, 0x1b, 0x01, 0x01];
+        byte[] undecodableBody = EncodeList([(byte)(0xc0 + encodedTx.Length), .. encodedTx, 0xc0]);
+        byte[] reply = [.. validBody, .. undecodableBody];
+        IMemoryOwner<byte> memory = MemoryPool<byte>.Shared.Rent(reply.Length);
+        reply.CopyTo(memory.Memory);
+
+        BlocksRequest request = (await catchUp.Downloader.PrepareRequest(DownloaderOptions.Process, 0, CancellationToken.None))!;
+        request.OwnedBodies = new OwnedBlockBodies(memory, [new Range(0, validBody.Length), new Range(validBody.Length, reply.Length)], BlockBodyDecoder.Instance);
+        BlockHeader header = request.BodiesRequests[1];
+        header.TxRoot = TxTrie.CalculateRoot([encodedTx]);
+        header.UnclesHash = Keccak.OfAnEmptySequenceRlp;
+        header.WithdrawalsRoot = null;
+
+        bool suggested = false;
+        catchUp.Ctx.BlockTree.NewBestSuggestedBlock += (_, args) => suggested |= args.Block.Hash == catchUp.Blocks[0].Hash;
+
+        catchUp.Downloader.HandleResponse(request, catchUp.Peer);
+        BlocksRequest next = (await catchUp.Downloader.PrepareRequest(DownloaderOptions.Process, 0, CancellationToken.None))!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(next.BodiesRequests, Is.Empty);
+            Assert.That(next.BlockAccessListsRequests.Select(static h => h.Number), Has.Member(catchUp.Blocks[0].Number));
+        }
+
+        next.BlockAccessLists = BuildBlockAccessLists([.. next.BlockAccessListsRequests.Select(_ => catchUp.Bal)]);
+        catchUp.Downloader.HandleResponse(next, catchUp.Peer);
+        await catchUp.Downloader.PrepareRequest(DownloaderOptions.Process, 0, CancellationToken.None);
+
+        Assert.That(suggested, Is.True);
+    }
+
     private IContainer CreateMergeNode(Action<ContainerBuilder>? configurer = null, params IConfig[] configs)
     {
         IConfigProvider configProvider = new ConfigProvider(configs);
