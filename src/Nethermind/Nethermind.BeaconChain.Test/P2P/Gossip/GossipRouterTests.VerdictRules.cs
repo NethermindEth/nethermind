@@ -180,6 +180,23 @@ public partial class GossipRouterTests
         AssertVerdict(router, validity, received, GossipDropReason.InvalidField, rejected: !earlyNextSlot);
     }
 
+    // phase0 p2p beacon_aggregate_and_proof: an early next-slot aggregate is IGNOREd now and MAY be queued, so the consumer holds it until its slot.
+    [Test]
+    public void Early_next_slot_aggregate_reaches_the_consumer_held_until_its_slot()
+    {
+        (GossipRouter router, BeaconChainStore store) = CreateRouterWithStore();
+        List<ulong> heldUntil = [];
+        router.Consumer().AggregateAndProofReceived += (_, verdict) => heldUntil.Add(verdict.NotBeforeSlot);
+        SignedAggregateAndProof aggregate = CreateAggregate(CurrentSlot + 1);
+        store.PutBlock(aggregate.Message!.Aggregate!.Data!.BeaconBlockRoot!, TestChain.CreateBlock(CurrentSlot, Hash256.Zero));
+
+        MessageValidity validity = router.Handle(GossipTopics.BeaconAggregateAndProof, gloasTopic: false, Snappy.CompressToArray(SignedAggregateAndProof.Encode(aggregate)));
+
+        using IDisposable assertionScope = Assert.EnterMultipleScope();
+        Assert.That(validity, Is.EqualTo(MessageValidity.Ignored));
+        Assert.That(heldUntil, Is.EqualTo(new[] { CurrentSlot + 1 }));
+    }
+
     [Test]
     public async Task Aggregate_unknown_block_precedes_target_and_participant_rejections([Values] bool gloas, [Values] bool wrongTarget)
     {
