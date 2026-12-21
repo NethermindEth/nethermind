@@ -97,7 +97,7 @@ public class BodiesSyncFeedTests
             _syncConfig,
             syncReport ?? new NullSyncReport(),
             _historyPruner,
-            _blocksDb,
+            _syncingToBlockStore,
             _metadataDb,
             LimboLogs.Instance,
             flushDbInterval: 10
@@ -181,7 +181,8 @@ public class BodiesSyncFeedTests
         BlockTree syncingFrom = Build.A.BlockTree().OfChainLength(chainLength).TestObject;
         Block pivot = syncingFrom.FindBlock(chainLength - 1, BlockTreeLookupOptions.None)!;
 
-        IBlockTree syncingTo = Build.A.BlockTree().WithBlocksDb(blocksDb).TestObject;
+        BlockTreeBuilder syncingToBuilder = Build.A.BlockTree().WithBlocksDb(blocksDb);
+        IBlockTree syncingTo = syncingToBuilder.TestObject;
         for (ulong i = 1; i < chainLength; i++)
         {
             Block block = syncingFrom.FindBlock(i, BlockTreeLookupOptions.None)!;
@@ -213,7 +214,7 @@ public class BodiesSyncFeedTests
             syncConfig,
             new NullSyncReport(),
             _historyPruner,
-            blocksDb,
+            syncingToBuilder.BlockStore,
             _metadataDb,
             LimboLogs.Instance);
         feed.InitializeFeed();

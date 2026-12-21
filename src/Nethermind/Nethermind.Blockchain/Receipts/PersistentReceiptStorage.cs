@@ -1541,6 +1541,12 @@ namespace Nethermind.Blockchain.Receipts
             }
         }
 
+        public void Flush()
+        {
+            _receiptsDb.FlushOrThrow();
+            _transactionDb.FlushOrThrow();
+        }
+
         public void EnsureCanonical(Block block) => EnsureCanonical(block, null);
 
         public void RemoveReceipts(Block block)

@@ -45,6 +45,10 @@ namespace Nethermind.Blockchain.Receipts
         bool HasBlock(ulong blockNumber, Hash256 hash);
         void RemoveReceipts(Block block);
 
+        /// <summary>Makes the receipts inserted so far and their transaction index durable, throwing on failure.</summary>
+        /// <remarks>Receipts queued by <see cref="InsertDeferred"/> are not waited for.</remarks>
+        void Flush();
+
         /// <summary>
         /// Receipts for canonical chain changed.
         /// </summary>

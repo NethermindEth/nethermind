@@ -52,7 +52,7 @@ public class HashesOnlyBlockRocksDbBenchmarks
         _blockDb = new RocksDbFactory(configFactory, dbConfig, new HyperClockCacheWrapper(), new RealFileSystem(), NullLogManager.Instance, _directory.Path)
             .CreateDb(new DbSettings(DbNames.Blocks, DbNames.Blocks));
         BlockStore blockStore = new(_blockDb);
-        _reader = new HashesOnlyBlockReader(_blockDb, new HeaderDecoder(), new ChainLevelInfoRepository(new MemDb()),
+        _reader = new HashesOnlyBlockReader(blockStore, new HeaderDecoder(), new ChainLevelInfoRepository(new MemDb()),
             new HeaderStore(new MemDb(), new MemDb()), Build.A.BlockTree().TestObject);
 
         Transaction[] pool = BuildTransactionPool();

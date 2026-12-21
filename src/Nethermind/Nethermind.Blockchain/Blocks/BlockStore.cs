@@ -315,7 +315,7 @@ public class BlockStore : IBlockStore, IClearableCache
         }
     }
 
-    internal static MemoryManager<byte>? ReadBlockMemory(IDb blockDb, ReadOnlySpan<byte> key)
+    private static MemoryManager<byte>? ReadBlockMemory(IDb blockDb, ReadOnlySpan<byte> key)
     {
         if (blockDb is not IReadOnlyNativeKeyValueStore native) return blockDb.GetOwnedMemory(key);
 
@@ -376,6 +376,8 @@ public class BlockStore : IBlockStore, IClearableCache
 
         _blockCache.Set(in cacheKey, cachedBlock);
     }
+
+    public void Flush() => _blockDb.FlushOrThrow();
 
     void IClearableCache.ClearCache() => _blockCache.Clear();
 }

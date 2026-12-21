@@ -440,6 +440,7 @@ public partial class BlockDownloaderTests
         public ReadOnlyBlockAccessList? Get(ulong blockNumber, Hash256 blockHash) => inner.Get(blockNumber, blockHash);
         public void Delete(ulong blockNumber, Hash256 blockHash) => inner.Delete(blockNumber, blockHash);
         public void DeleteRange(ulong fromInclusive, ulong toExclusive) => inner.DeleteRange(fromInclusive, toExclusive);
+        public void Flush() => inner.Flush();
 
         public bool Exists(ulong blockNumber, Hash256 blockHash)
         {

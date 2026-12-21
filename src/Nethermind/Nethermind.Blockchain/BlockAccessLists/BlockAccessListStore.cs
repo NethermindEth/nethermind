@@ -230,6 +230,8 @@ public class BlockAccessListStore : IBlockAccessListStore
         _balDb.ReclaimBlockNumberRange(fromInclusive, toExclusive);
     }
 
+    public void Flush() => _balDb.FlushOrThrow();
+
     [SkipLocalsInit]
     private void Remove(ulong blockNumber, Hash256 blockHash)
     {

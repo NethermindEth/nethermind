@@ -44,7 +44,7 @@ public class HashesOnlyBlockBenchmarks
     {
         MemDb blockDb = new();
         _blockStore = new BlockStore(blockDb);
-        _reader = new HashesOnlyBlockReader(blockDb, new HeaderDecoder(), new ChainLevelInfoRepository(new MemDb()),
+        _reader = new HashesOnlyBlockReader(_blockStore, new HeaderDecoder(), new ChainLevelInfoRepository(new MemDb()),
             new HeaderStore(new MemDb(), new MemDb()), Build.A.BlockTree().TestObject);
         _block = BuildBlock(Transactions);
         _blockStore.Insert(_block);

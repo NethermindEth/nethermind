@@ -526,9 +526,9 @@ public class HashesOnlyBlockReaderTests
     {
         TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).Build(builder => builder
             .AddSingleton(blockTimestampMsProvider ?? NullBlockTimestampMsProvider.Instance)
-            .AddSingleton<HashesOnlyBlockReader, IDbProvider, IHeaderDecoder, IChainLevelInfoRepository, IHeaderStore, IBlockTree>(
-                static (dbProvider, headerDecoder, chainLevels, headerStore, blockTree) => new HashesOnlyBlockReader(
-                    dbProvider.BlocksDb, headerDecoder, chainLevels, headerStore, blockTree, headWindow: 0, CacheBudget)));
+            .AddSingleton<HashesOnlyBlockReader, IBlockStore, IHeaderDecoder, IChainLevelInfoRepository, IHeaderStore, IBlockTree>(
+                static (blockStore, headerDecoder, chainLevels, headerStore, blockTree) => new HashesOnlyBlockReader(
+                    blockStore, headerDecoder, chainLevels, headerStore, blockTree, headWindow: 0, CacheBudget)));
         await chain.AddBlock(
             Build.A.Transaction.WithNonce(0).WithType(TxType.Legacy).SignedAndResolved(TestItem.PrivateKeyB).TestObject,
             Build.A.Transaction.WithNonce(0).WithType(TxType.EIP1559).WithMaxFeePerGas(20.GWei).SignedAndResolved(TestItem.PrivateKeyC).TestObject);
@@ -574,11 +574,11 @@ public class HashesOnlyBlockReaderTests
     }
 
     private static HashesOnlyBlockReader CreateReader(BlockTreeBuilder builder, ulong headWindow = HeadWindow) =>
-        new(builder.BlocksDb, new HeaderDecoder(), builder.ChainLevelInfoRepository, builder.HeaderStore, builder.TestObject,
+        new(builder.BlockStore, new HeaderDecoder(), builder.ChainLevelInfoRepository, builder.HeaderStore, builder.TestObject,
             headWindow, CacheBudget);
 
     private static HashesOnlyBlockReader StandaloneReader(IDb blockDb, IHeaderDecoder headerDecoder) =>
-        new(blockDb, headerDecoder, Substitute.For<IChainLevelInfoRepository>(), Substitute.For<IHeaderStore>(),
+        new(new BlockStore(blockDb, headerDecoder), headerDecoder, Substitute.For<IChainLevelInfoRepository>(), Substitute.For<IHeaderStore>(),
             Substitute.For<IBlockTree>(), HeadWindow, CacheBudget);
 
     // A later fork's body field: one more item after the withdrawals.

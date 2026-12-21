@@ -73,4 +73,8 @@ public interface IBlockStore
     /// still has to be downloaded, and the fast-blocks bodies descent never revisits a block it was told exists,
     /// so a block reported present and later evicted is lost for good.</remarks>
     bool HasBlock(ulong blockNumber, Hash256 blockHash);
+
+    /// <summary>Makes the blocks inserted so far durable, throwing on failure.</summary>
+    /// <remarks>Covers writes that skip the write-ahead log. Blocks queued by <see cref="InsertDeferred"/> are not waited for.</remarks>
+    void Flush();
 }
