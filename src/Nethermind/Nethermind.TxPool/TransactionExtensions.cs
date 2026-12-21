@@ -163,19 +163,32 @@ namespace Nethermind.TxPool
 
         public static bool CanBeBroadcast(this Transaction tx) => !tx.CarriesBlobs && tx.GetLength() <= MaxSizeOfTxForBroadcast;
 
-        internal static UInt256 CalculateGasPrice(this Transaction tx, bool eip1559Enabled, in UInt256 baseFee)
+        internal static UInt256 CalculateGasPrice(this Transaction tx, bool eip1559Enabled, in UInt256 baseFee, IReleaseSpec spec)
         {
             if (eip1559Enabled && tx.Supports1559)
             {
                 if (tx.GasLimit > 0)
                 {
-                    return tx.CalculateEffectiveGasPrice(eip1559Enabled, baseFee);
+                    return tx.CalculateEffectiveGasPrice(eip1559Enabled, baseFee, spec);
                 }
 
                 return 0;
             }
 
             return tx.GasPrice;
+        }
+
+        /// <summary>The effective gas price the pool ranks <paramref name="tx"/> by at <paramref name="baseFee"/>.</summary>
+        /// <remarks>An EIP-8141 <see cref="Transaction.MaxFeePerGas"/> spreads <c>max_fee</c> over the frame gas alone, so it is
+        /// also capped by <c>max_fee</c> over the intrinsic-inclusive <c>max_gas</c>: a <c>max_fee</c> short of
+        /// <c>required_max_fee</c> then ranks below the base fee, as an under-priced EIP-1559 transaction does.
+        /// A pooled blob record carries no frames, so it keeps the frame gas view.</remarks>
+        internal static UInt256 CalculateEffectiveGasPrice(this Transaction tx, bool eip1559Enabled, in UInt256 baseFee, IReleaseSpec spec)
+        {
+            UInt256 effectiveGasPrice = tx.CalculateEffectiveGasPrice(eip1559Enabled, baseFee);
+            return tx.SupportsFrames && tx.Frames is not null && FrameTxValidation.TryCalculateGasBudget(tx, spec, out _, out _, out ulong maxGas)
+                ? UInt256.Min(effectiveGasPrice, FrameTxValidation.ImpliedMaxFeePerGas(tx.MaxFee, maxGas))
+                : effectiveGasPrice;
         }
 
         internal static UInt256 CalculateAffordableGasPrice(this Transaction tx, bool eip1559Enabled, in UInt256 baseFee, in UInt256 balance)
