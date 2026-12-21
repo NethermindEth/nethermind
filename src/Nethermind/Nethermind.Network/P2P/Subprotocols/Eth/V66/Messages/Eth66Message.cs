@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using Nethermind.Network.P2P.Messages;
 
 namespace Nethermind.Network.P2P.Subprotocols.Eth.V66.Messages
@@ -10,7 +11,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V66.Messages
         public override int PacketType => EthMessage.PacketType;
         public override string Protocol => EthMessage.Protocol;
         public long RequestId { get; set; } = MessageConstants.Random.NextLong();
-        public T EthMessage { get; set; }
+        public T EthMessage { get => field ?? throw new InvalidOperationException($"{GetType().Name} has no {nameof(EthMessage)}."); set; }
 
         protected Eth66Message()
         {

@@ -8,13 +8,13 @@ namespace Nethermind.Facade.Proxy.Models.Simulate;
 
 public class Log
 {
-    public Address Address { get; set; }
-    public Hash256[] Topics { get; set; }
-    public byte[] Data { get; set; }
+    public required Address Address { get; set; }
+    public required Hash256[] Topics { get; set; }
+    public required byte[] Data { get; set; }
     public ulong BlockNumber { get; set; }
-    public Hash256 TransactionHash { get; set; }
+    public required Hash256 TransactionHash { get; set; }
     public ulong TransactionIndex { get; set; }
-    public Hash256 BlockHash { get; set; }
+    public required Hash256 BlockHash { get; set; }
     public ulong BlockTimestamp { get; set; }
 
     public ulong LogIndex { get; set; }

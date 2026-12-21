@@ -36,7 +36,6 @@ namespace Nethermind.Network.P2P.Subprotocols.Snap.V1.Messages
 
             message.RequestId = ctx.DecodeLong();
 
-            message.StorageRange = new();
             message.StorageRange.RootHash = ctx.DecodeKeccak();
             message.StorageRange.Accounts = ctx.DecodeNonNullArrayPoolList(static (ref RlpReader c) => new PathWithAccount() { Path = c.DecodeValueKeccakNonNull() }, limit: SnapMessageLimits.GetStorageRangeAccountsRlpLimit);
             message.StorageRange.StartingHash = ctx.DecodeValueKeccak();

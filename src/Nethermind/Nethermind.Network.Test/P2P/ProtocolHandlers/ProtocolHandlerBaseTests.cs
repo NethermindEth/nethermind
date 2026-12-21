@@ -10,6 +10,7 @@ using Nethermind.Consensus.Scheduler;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test;
+using Nethermind.Core.Test.Builders;
 using Nethermind.Logging;
 using Nethermind.Network.P2P;
 using Nethermind.Network.P2P.Messages;
@@ -50,7 +51,7 @@ public class ProtocolHandlerBaseTests
         public override string ProtocolCode => "test";
         public override int MessageIdSpaceSize => 0;
         public Task StartTimeoutCheck() => CheckProtocolInitTimeout();
-        public void SimulateLateInitMessage() => ReceivedProtocolInitMsg(new AckMessage());
+        public void SimulateLateInitMessage() => ReceivedProtocolInitMsg(new AckMessage { EphemeralPublicKey = TestItem.PublicKeyA, Nonce = [] });
         public void ScheduleBackgroundTask(Func<int, CancellationToken, ValueTask> backgroundTask) =>
             BackgroundTaskScheduler.TryScheduleBackgroundTask(1, backgroundTask);
         public void ScheduleBackgroundTaskFor(TestRequestMessage request) =>

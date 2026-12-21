@@ -163,7 +163,8 @@ namespace Nethermind.Network.Rlpx.Handshake
             byte[] staticSharedSecret = SecP256k1.EcdhSerialized(handshake.RemoteNodeId.Bytes, _privateKey.KeyBytes);
             byte[] forSigning = staticSharedSecret.Xor(handshake.InitiatorNonce);
 
-            handshake.RemoteEphemeralPublicKey = _ecdsa.RecoverPublicKey(authMessage.Signature, new ValueHash256(forSigning));
+            handshake.RemoteEphemeralPublicKey = _ecdsa.RecoverPublicKey(authMessage.Signature, new ValueHash256(forSigning))
+                ?? throw new NetworkingException("Failed to recover the ephemeral public key from the AUTH signature.", NetworkExceptionType.Validation);
 
             byte[] data;
             if (preEip8Format)
@@ -287,11 +288,6 @@ namespace Nethermind.Network.Rlpx.Handshake
             byte[] macSecret = Keccak.Compute(tempConcat).BytesToArray();
 
             ephemeralSharedSecret.Clear();
-            handshake.Secrets = new EncryptionSecrets();
-            //            handshake.Secrets.Token = token;
-            handshake.Secrets.AesSecret = aesSecret;
-            handshake.Secrets.MacSecret = macSecret;
-
             KeccakHash mac1 = KeccakHash.Create(MacBytesSize);
             mac1.Update(macSecret.Xor(handshake.RecipientNonce));
             mac1.Update(handshake.AuthPacket.Data);
@@ -300,16 +296,14 @@ namespace Nethermind.Network.Rlpx.Handshake
             mac2.Update(macSecret.Xor(handshake.InitiatorNonce));
             mac2.Update(handshake.AckPacket.Data);
 
-            if (handshakeRole == HandshakeRole.Initiator)
+            bool isInitiator = handshakeRole == HandshakeRole.Initiator;
+            handshake.Secrets = new EncryptionSecrets
             {
-                handshake.Secrets.EgressMac = mac1;
-                handshake.Secrets.IngressMac = mac2;
-            }
-            else
-            {
-                handshake.Secrets.EgressMac = mac2;
-                handshake.Secrets.IngressMac = mac1;
-            }
+                AesSecret = aesSecret,
+                MacSecret = macSecret,
+                EgressMac = isInitiator ? mac1 : mac2,
+                IngressMac = isInitiator ? mac2 : mac1
+            };
         }
     }
 }

@@ -10,7 +10,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Snap.V1.Messages
     {
         public override int PacketType => Snap1MessageCode.GetStorageRanges;
 
-        public StorageRange StorageRange { get; set; }
+        public StorageRange StorageRange { get; set; } = new();
 
         /// <summary>
         /// Soft limit at which to stop returning data
@@ -20,7 +20,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Snap.V1.Messages
         public override void Dispose()
         {
             base.Dispose();
-            StorageRange?.Dispose();
+            StorageRange.Dispose();
         }
     }
 }

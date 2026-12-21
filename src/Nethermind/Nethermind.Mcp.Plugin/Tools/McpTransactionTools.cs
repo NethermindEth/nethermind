@@ -585,7 +585,7 @@ internal sealed class McpTransactionTools(
                     entries.Add(new JsonObject
                     {
                         ["chainId"] = tuple.ChainId.ToString(),
-                        ["delegateTo"] = McpEthHelpers.Checksum(tuple.Address),
+                        ["delegateTo"] = McpEthHelpers.Checksum(tuple.Address!),
                         ["revokes"] = tuple.Address == Address.Zero,
                         ["nonce"] = tuple.Nonce
                     });

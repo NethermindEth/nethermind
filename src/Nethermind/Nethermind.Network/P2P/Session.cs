@@ -94,8 +94,8 @@ namespace Nethermind.Network.P2P
         public bool IsNetworkIdMatched { get; set; }
         public int LocalPort { get; set; }
         public PublicKey? RemoteNodeId { get; set; }
-        public PublicKey ObsoleteRemoteNodeId { get; set; }
-        public string RemoteHost { get; set; }
+        public PublicKey? ObsoleteRemoteNodeId { get; set; }
+        public string? RemoteHost { get; set; }
         public int RemotePort { get; set; }
         public DateTime LastPingUtc { get; set; } = DateTime.UtcNow;
         public DateTime LastPongUtc { get; set; } = DateTime.UtcNow;
@@ -150,9 +150,9 @@ namespace Nethermind.Network.P2P
         }
 
 
-        public IPingSender PingSender { get; set; }
+        public IPingSender? PingSender { get; set; }
 
-        private (DisconnectReason, string?)? _disconnectAfterInitialized = null;
+        private (DisconnectReason, string)? _disconnectAfterInitialized = null;
 
         private long _bytesReceived;
         public long BytesReceived => Interlocked.Read(ref _bytesReceived);
@@ -175,7 +175,7 @@ namespace Nethermind.Network.P2P
             }
 
             int dynamicMessageCode = zeroPacket.PacketType;
-            MessageRoute? route = GetIncomingRoute(_routes, dynamicMessageCode);
+            MessageRoute? route = GetIncomingRoute(_routes!, dynamicMessageCode);
             string? protocol = route?.Protocol;
             int messageId = route?.MessageId ?? 0;
             zeroPacket.Protocol = protocol;
@@ -194,7 +194,7 @@ namespace Nethermind.Network.P2P
             }
 
             zeroPacket.PacketType = (byte)messageId;
-            route!.Handler.HandleMessage(zeroPacket);
+            route!.Handler!.HandleMessage(zeroPacket);
 
             [MethodImpl(MethodImplOptions.NoInlining)]
             void TraceMessageReceived(int dynamicCode, string? proto, int msgId, int readableBytes)
@@ -216,7 +216,7 @@ namespace Nethermind.Network.P2P
                 return true;
             }
 
-            MessageRoute? route = GetIncomingRoute(_routes, packetType);
+            MessageRoute? route = GetIncomingRoute(_routes!, packetType);
             if (route is null)
             {
                 CountReceivedBytes(size);
@@ -265,10 +265,10 @@ namespace Nethermind.Network.P2P
 
                 if (_logger.IsTrace) TraceDeliverMessage(message);
 
-                MessageRoutes routes = _routes;
+                MessageRoutes routes = _routes!;
                 int adaptivePacketType = routes.Resolver.ResolveAdaptiveId(message.Protocol, message.PacketType);
                 message.AdaptivePacketType = adaptivePacketType;
-                int size = _packetSender.Enqueue(message);
+                int size = _packetSender!.Enqueue(message);
 
                 _activityObserver?.OnSessionActivity(this);
                 MsgDelivered?.Invoke(this, new PeerEventArgs(_node, message.Protocol, message.PacketType, size));
@@ -288,7 +288,7 @@ namespace Nethermind.Network.P2P
             void TraceDeliverMessage(T msg) => _logger.Trace($"P2P to deliver {msg.Protocol}.{msg.PacketType} on {this:hide}");
         }
 
-        public bool TryGetProtocolHandler(string protocolCode, out IProtocolHandler handler) => _protocols.TryGetValue(protocolCode, out handler);
+        public bool TryGetProtocolHandler(string protocolCode, [NotNullWhen(true)] out IProtocolHandler? handler) => _protocols.TryGetValue(protocolCode, out handler);
 
         public void Init(byte p2PVersion, IPacketSender packetSender)
         {
@@ -365,7 +365,7 @@ namespace Nethermind.Network.P2P
                     if (_logger.IsTrace) TraceDifferentNodeId(handshakeRemoteNodeId);
                     ObsoleteRemoteNodeId = RemoteNodeId;
                     RemoteNodeId = handshakeRemoteNodeId;
-                    Node = new Node(RemoteNodeId, RemoteHost, RemotePort);
+                    Node = new Node(RemoteNodeId, RemoteHost!, RemotePort);
                 }
             }
 
@@ -383,7 +383,7 @@ namespace Nethermind.Network.P2P
             void TraceDifferentNodeId(PublicKey remoteNodeId) => _logger.Trace($"Different NodeId received in handshake: old: {RemoteNodeId:hide}, new: {remoteNodeId:hide}");
         }
 
-        public void InitiateDisconnect(DisconnectReason disconnectReason, string? details = null)
+        public void InitiateDisconnect(DisconnectReason disconnectReason, string details = "")
         {
             EthDisconnectReason ethDisconnectReason = disconnectReason.ToEthDisconnectReason();
 
@@ -497,7 +497,7 @@ namespace Nethermind.Network.P2P
                 // TooManyPeers is a benign disconnect that we should not be worried about - many peers are running at their limit
                 // also any disconnects before the handshake and init do not have to be logged as they are most likely just rejecting any connections
                 if (_logger.IsTrace
-                    && _protocols.TryGetValue(Protocol.P2P, out IProtocolHandler protocol)
+                    && _protocols.TryGetValue(Protocol.P2P, out IProtocolHandler? protocol)
                     && protocol is IP2PProtocolHandler p2PProtocol
                     && p2PProtocol.AgreedCapabilities.Contains(new Capability(Protocol.Eth, 66))
                     && IsNetworkIdMatched)
@@ -577,16 +577,16 @@ namespace Nethermind.Network.P2P
             void TraceDisconnectError(Exception e) => _logger.Trace($"Error while disconnecting on {this:hide} : {e:hide}");
         }
 
-        public event EventHandler<DisconnectEventArgs> Disconnecting;
+        public event EventHandler<DisconnectEventArgs>? Disconnecting;
         public event EventHandler<DisconnectEventArgs> Disconnected
         {
             add => _disconnectedHandlers.Add(value);
             remove => _disconnectedHandlers.Remove(value);
         }
-        public event EventHandler<EventArgs> HandshakeComplete;
-        public event EventHandler<EventArgs> Initialized;
-        public event EventHandler<PeerEventArgs> MsgReceived;
-        public event EventHandler<PeerEventArgs> MsgDelivered;
+        public event EventHandler<EventArgs>? HandshakeComplete;
+        public event EventHandler<EventArgs>? Initialized;
+        public event EventHandler<PeerEventArgs>? MsgReceived;
+        public event EventHandler<PeerEventArgs>? MsgDelivered;
 
         internal void SetActivityObserver(ISessionActivityObserver? activityObserver) => _activityObserver = activityObserver;
 
@@ -609,7 +609,7 @@ namespace Nethermind.Network.P2P
             void ThrowDisposingInvalidState() => throw new InvalidOperationException($"Disposing {this}");
         }
 
-        private IPacketSender _packetSender;
+        private IPacketSender? _packetSender;
 
         public void AddProtocolHandler(IProtocolHandler handler)
         {
@@ -665,13 +665,13 @@ namespace Nethermind.Network.P2P
 
         public override string ToString()
         {
-            string formattedRemoteHost = RemoteHost?.Replace("::ffff:", string.Empty);
+            string? formattedRemoteHost = RemoteHost?.Replace("::ffff:", string.Empty);
             return Direction == ConnectionDirection.In
                 ? $"[Session|{Direction}|{State}|{formattedRemoteHost}:{RemotePort}->{LocalPort}]"
                 : $"[Session|{Direction}|{State}|{LocalPort}->{formattedRemoteHost}:{RemotePort}]";
         }
 
-        private MessageRoutes _routes;
+        private MessageRoutes? _routes;
 
         private class AdaptiveCodeResolver
         {
@@ -701,7 +701,7 @@ namespace Nethermind.Network.P2P
 
             public int Size { get; }
 
-            public (string, int) ResolveProtocol(int adaptiveId)
+            public (string?, int) ResolveProtocol(int adaptiveId)
             {
                 (string ProtocolCode, int SpaceSize)[] alphabetically = _alphabetically;
                 int offset = 0;
@@ -831,7 +831,7 @@ namespace Nethermind.Network.P2P
             public string Protocol { get; }
             public int MessageId { get; }
             public IProtocolHandler? Handler { get; }
-            public bool IsCurrent => Handler.ProtocolVersion == _version;
+            public bool IsCurrent => Handler?.ProtocolVersion == _version;
 
             public void Record(int size)
             {

@@ -48,7 +48,7 @@ public class MessageDecodingCompatibilityTests
     public static IEnumerable<Sample> Samples()
     {
         // The handlers read the base p2p messages from a byte array, which never checked for unread bytes.
-        yield return Sample.Of(static () => new HelloMessage { Capabilities = new ArrayPoolList<Capability>(1) { new(Protocol.Eth, 68) }, NodeId = TestItem.PublicKeyA }, acceptsTrailingByte: true);
+        yield return Sample.Of(static () => new HelloMessage { ClientId = string.Empty, Capabilities = new ArrayPoolList<Capability>(1) { new(Protocol.Eth, 68) }, NodeId = TestItem.PublicKeyA }, acceptsTrailingByte: true);
         yield return Sample.Of(static () => new AddCapabilityMessage(new Capability(Protocol.Eth, 68)), acceptsTrailingByte: true);
         yield return Sample.Of(static () => new DisconnectMessage(EthDisconnectReason.TooManyPeers), acceptsTrailingByte: true);
         yield return Sample.Of(static () => PingMessage.Instance, acceptsTrailingByte: true);

@@ -42,7 +42,7 @@ internal static class RlpxErrorHandler
             return true;
         }
 
-        if (session?.Node?.IsStatic != true && session?.Node?.IsTrusted != true)
+        if (session.Node?.IsStatic != true && session.Node?.IsTrusted != true)
         {
             DisconnectReason reason = exception switch
             {

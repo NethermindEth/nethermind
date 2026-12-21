@@ -15,20 +15,20 @@ namespace Nethermind.Network.P2P.Subprotocols.Snap.V1.Messages
         /// <summary>
         /// List of list of consecutive slots from the trie (one list per account)
         /// </summary>
-        public IOwnedReadOnlyList<IOwnedReadOnlyList<PathWithStorageSlot>> Slots { get; set; }
+        public IOwnedReadOnlyList<IOwnedReadOnlyList<PathWithStorageSlot>> Slots { get; set; } = IOwnedReadOnlyList<IOwnedReadOnlyList<PathWithStorageSlot>>.Empty;
 
         /// <summary>
         /// List of trie nodes proving the slot range
         /// </summary>
-        public IByteArrayList Proofs { get; set; }
+        public IByteArrayList Proofs { get; set; } = EmptyByteArrayList.Instance;
 
         public override void Dispose()
         {
             base.Dispose();
             // Disposing the ranges releases all slot lists without making a list object for each account.
             if (Slots is EncodedStorageRanges ranges) ranges.Dispose();
-            else Slots?.DisposeRecursive();
-            Proofs?.Dispose();
+            else Slots.DisposeRecursive();
+            Proofs.Dispose();
         }
     }
 }

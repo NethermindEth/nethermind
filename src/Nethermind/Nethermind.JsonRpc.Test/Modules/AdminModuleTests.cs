@@ -1173,7 +1173,7 @@ public class AdminModuleTests
         {
             IProtocolHandler ethHandler = Substitute.For<IProtocolHandler>();
             ethHandler.ProtocolVersion.Returns(ethProtocolVersion.Value);
-            session.TryGetProtocolHandler("eth", out Arg.Any<IProtocolHandler>())
+            session.TryGetProtocolHandler("eth", out Arg.Any<IProtocolHandler?>())
                 .Returns(x => { x[1] = ethHandler; return true; });
         }
 

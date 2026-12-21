@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading;
@@ -24,7 +25,7 @@ namespace Nethermind.Network
 {
     public class PeerPool : IPeerPool
     {
-        private PeriodicTimer _peerPersistenceTimer;
+        private PeriodicTimer? _peerPersistenceTimer;
         private Task? _storageCommitTask;
 
         private readonly INodeSource _nodeSource;
@@ -190,9 +191,9 @@ namespace Nethermind.Network
             return GetOrAdd(node);
         }
 
-        public bool TryGet(PublicKey id, out Peer peer) => Peers.TryGetValue(id, out peer);
+        public bool TryGet(PublicKey id, [NotNullWhen(true)] out Peer? peer) => Peers.TryGetValue(id, out peer);
 
-        public bool TryRemove(PublicKey id, out Peer peer)
+        public bool TryRemove(PublicKey id, [NotNullWhen(true)] out Peer? peer)
         {
             if (!Peers.TryRemove(id, out peer))
                 return false;
@@ -227,7 +228,7 @@ namespace Nethermind.Network
 
         public Peer Replace(ISession session)
         {
-            if (Peers.TryRemove(session.ObsoleteRemoteNodeId, out Peer previousPeer))
+            if (Peers.TryRemove(session.ObsoleteRemoteNodeId!, out Peer? previousPeer))
             {
                 // this should happen
                 if (previousPeer.InSession == session || previousPeer.OutSession == session)
@@ -257,14 +258,14 @@ namespace Nethermind.Network
 
             _peerPersistenceTimer = new PeriodicTimer(TimeSpan.FromMilliseconds(_networkConfig.PeersPersistenceInterval));
 
-            _storageCommitTask = RunPeerCommit();
+            _storageCommitTask = RunPeerCommit(_peerPersistenceTimer);
         }
 
-        private async Task RunPeerCommit()
+        private async Task RunPeerCommit(PeriodicTimer peerPersistenceTimer)
         {
             CancellationToken token = _cancellationTokenSource.Token;
             while (!token.IsCancellationRequested
-                && await _peerPersistenceTimer.WaitForNextTickAsync(token))
+                && await peerPersistenceTimer.WaitForNextTickAsync(token))
             {
                 try
                 {

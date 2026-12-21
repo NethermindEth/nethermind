@@ -199,7 +199,7 @@ public class Eth72ProtocolHandler(
                     }
 
                     using PooledTransactionRequests.Request snapshot = requestedHashes;
-                    if (!TryDeserializeTransactions(message, out PooledTransactionsMessage66 pooledTransactions, static txMessage => txMessage.EthMessage, pooledResponse: true))
+                    if (!TryDeserializeTransactions(message, out PooledTransactionsMessage66? pooledTransactions, static txMessage => txMessage.EthMessage, pooledResponse: true))
                         return true;
                     ReportIn(pooledTransactions, size);
                     if (!MatchesPooledTransactionRequest(pooledTransactions.EthMessage.Transactions.AsSpan(), snapshot.Hashes))
@@ -1854,7 +1854,7 @@ public class Eth72ProtocolHandler(
     /// <summary>Checks a sidecar's proof material against the transaction's versioned hashes.</summary>
     /// <remarks>Dispatched on the wrapper's own version, so the per-version length rules (one proof per blob
     /// under V0, one per cell under V1) stay with the proofs manager rather than the caller's guard.</remarks>
-    private static bool ValidateLengthsAndHashes(ShardBlobNetworkWrapper wrapper, byte[][] blobVersionedHashes)
+    private static bool ValidateLengthsAndHashes(ShardBlobNetworkWrapper wrapper, byte[]?[] blobVersionedHashes)
     {
         IBlobProofsManager proofsVerifier = IBlobProofsManager.For(wrapper.Version);
         return proofsVerifier.ValidateLengths(wrapper)

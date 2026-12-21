@@ -7,10 +7,10 @@ namespace Nethermind.Network.Rlpx
 {
     public class EncryptionSecrets
     {
-        public KeccakHash EgressMac { get; set; }
-        public KeccakHash IngressMac { get; set; }
-        public byte[] AesSecret { get; set; }
-        public byte[] MacSecret { get; set; }
+        public required KeccakHash EgressMac { get; set; }
+        public required KeccakHash IngressMac { get; set; }
+        public required byte[] AesSecret { get; set; }
+        public required byte[] MacSecret { get; set; }
         //        public byte[] Token { get; set; }
     }
 }

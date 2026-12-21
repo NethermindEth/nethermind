@@ -668,7 +668,8 @@ public class McpTransactionToolsTests
                     GasUsed = 50_000,
                     Logs = movements.Select(MovementLog).Select(static log => new Log
                     {
-                        Address = log.Address!, Data = log.Data!, Topics = log.Topics!
+                        Address = log.Address!, Data = log.Data!, Topics = log.Topics!,
+                        TransactionHash = Keccak.Zero, BlockHash = Keccak.Zero
                     }).ToArray()
                 }]
             };

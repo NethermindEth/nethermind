@@ -21,6 +21,6 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V63.Messages
         /// <summary>
         /// The number of blocks requested, kept because the message, with its pooled hashes, is disposed once it is sent.
         /// </summary>
-        public int RequestedBlocks { get; } = blockHashes?.Count ?? 0;
+        public int RequestedBlocks { get; } = (blockHashes ?? throw new ArgumentNullException(nameof(blockHashes))).Count;
     }
 }

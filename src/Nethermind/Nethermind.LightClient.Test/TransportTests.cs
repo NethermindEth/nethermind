@@ -5107,7 +5107,7 @@ public class TransportTests
 
         private void SendReply(ReceiptRequest request, TxReceipt[][] receipts, bool partial)
         {
-            ArrayPoolList<TxReceipt[]> blocks = new(receipts.Length);
+            ArrayPoolList<TxReceipt[]?> blocks = new(receipts.Length);
             blocks.AddRange(receipts);
             if (_version >= 70)
             {

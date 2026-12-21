@@ -103,7 +103,7 @@ internal static class AccessListExecutor
         int idx;
         if (!optimize)
         {
-            buffer[0] = header.GasBeneficiary;
+            buffer[0] = header.GasBeneficiary!;
             idx = 1;
         }
         else
@@ -113,10 +113,10 @@ internal static class AccessListExecutor
             // The nonce comes from the executing world state: the header's state root does not
             // reflect an unmerkleized override, so a nonce override would resolve to the wrong
             // CREATE address here.
-            UInt256 senderNonce = tx.IsContractCreation ? nonceSource.GetNonce(tx.SenderAddress) : UInt256.Zero;
-            buffer[0] = tx.SenderAddress;
+            UInt256 senderNonce = tx.IsContractCreation ? nonceSource.GetNonce(tx.SenderAddress!) : UInt256.Zero;
+            buffer[0] = tx.SenderAddress!;
             buffer[1] = tx.GetRecipient(senderNonce);
-            buffer[2] = header.GasBeneficiary;
+            buffer[2] = header.GasBeneficiary!;
             idx = 3;
 
             // Geth also excludes the authority of every EIP-7702 authorization it does not skip outright.

@@ -84,7 +84,7 @@ namespace Nethermind.Network
             rlpxHost.SessionDisconnected += _onSessionDisconnected;
         }
 
-        private void SessionCreated(object sender, SessionEventArgs e)
+        private void SessionCreated(object? sender, SessionEventArgs e)
         {
             _sessions.TryAdd(e.Session.SessionId, e.Session);
             e.Session.Initialized += _onSessionInitialized;
@@ -123,9 +123,9 @@ namespace Nethermind.Network
         private void TraceSessionDisconnected(ISession session, DisconnectEventArgs e) =>
             _logger.Trace($"{session.Direction} {session.Node.ToString("s"):hide} disconnected {e.DisconnectType} {e.DisconnectReason} {e.Details:hide}");
 
-        private void SessionInitialized(object sender, EventArgs e)
+        private void SessionInitialized(object? sender, EventArgs e)
         {
-            ISession session = (ISession)sender;
+            ISession session = (ISession)sender!;
             InitProtocol(session, Protocol.P2P, session.P2PVersion);
         }
 
@@ -279,7 +279,7 @@ namespace Nethermind.Network
             {
                 if (_syncPeers.TryAdd(session.SessionId, handler))
                 {
-                    if (_hangingSatelliteProtocols.TryGetValue(handler.Node, out ConcurrentDictionary<(Guid SessionId, string Protocol), ProtocolHandlerBase> handlerDictionary))
+                    if (_hangingSatelliteProtocols.TryGetValue(handler.Node, out ConcurrentDictionary<(Guid SessionId, string Protocol), ProtocolHandlerBase>? handlerDictionary))
                     {
                         foreach (KeyValuePair<(Guid SessionId, string Protocol), ProtocolHandlerBase> registration in handlerDictionary)
                         {

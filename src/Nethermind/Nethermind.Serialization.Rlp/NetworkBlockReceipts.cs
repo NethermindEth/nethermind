@@ -22,7 +22,7 @@ namespace Nethermind.Serialization.Rlp;
 /// <param name="withBloom">Whether the receipts have blooms: the eth/63 to eth/68 form.</param>
 /// <param name="decodeBlock">Decodes the receipt sequence of one block.</param>
 public sealed class NetworkBlockReceipts(IMemoryOwner<byte> memory, Range[] blocks, bool withBloom, RefRlpReaderFunc<TxReceipt[]> decodeBlock)
-    : IOwnedReadOnlyList<TxReceipt[]>
+    : IOwnedReadOnlyList<TxReceipt[]?>
 {
     private IMemoryOwner<byte>? _memory = memory;
     private readonly Range[] _blocks = blocks;
@@ -107,7 +107,7 @@ public sealed class NetworkBlockReceipts(IMemoryOwner<byte> memory, Range[] bloc
     }
 
     /// <summary>The receipts of every block, each decoded on its first read.</summary>
-    public ReadOnlySpan<TxReceipt[]> AsSpan()
+    public ReadOnlySpan<TxReceipt[]?> AsSpan()
     {
         for (int i = 0; i < _blocks.Length; i++) _ = this[i];
         return _decoded ?? [];

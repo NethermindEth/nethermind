@@ -1885,7 +1885,7 @@ public partial class BlockDownloaderTests
         public byte ProtocolVersion { get; } = default;
         public bool CanGetNodeData => true;
         public string ProtocolCode { get; } = null!;
-        public Hash256 HeadHash { get; set; } = null!;
+        public Hash256? HeadHash { get; set; }
         public PublicKey Id => Node.Id;
         public ulong HeadNumber { get; set; }
         public UInt256? TotalDifficulty { get; set; }
@@ -1944,7 +1944,7 @@ public partial class BlockDownloaderTests
                 receipts[i++] = blockReceipts;
             }
 
-            using ReceiptsMessage message = new(receipts.ToPooledList());
+            using ReceiptsMessage message = new(receipts.ToPooledList<TxReceipt[]?>());
             byte[] messageSerialized = new byte[_receiptsSerializer.GetLength(message)];
             _receiptsSerializer.Serialize(messageSerialized, message);
             return await Task.FromResult(_receiptsSerializer.Deserialize(messageSerialized).TxReceipts);
@@ -2145,7 +2145,7 @@ public partial class BlockDownloaderTests
             }
 
             ReceiptsMessageSerializer serializer = eth69 ? _receiptsSerializer69 : _receiptsSerializer;
-            using ReceiptsMessage message = new(receipts.ToPooledList());
+            using ReceiptsMessage message = new(receipts.ToPooledList<TxReceipt[]?>());
             byte[] messageSerialized = new byte[serializer.GetLength(message)];
             serializer.Serialize(messageSerialized, message);
             return await Task.FromResult(serializer.Deserialize(messageSerialized).TxReceipts);

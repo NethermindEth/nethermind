@@ -16,20 +16,21 @@ namespace Nethermind.Network.Test
     {
         public static EncryptionSecrets BuildSecretsWithSameIngressAndEgress()
         {
-            EncryptionSecrets secrets = new();
-            secrets.AesSecret = AesSecret;
-            secrets.MacSecret = MacSecret;
-
             byte[] bytes = AesSecret.Xor(MacSecret);
 
             KeccakHash egressMac = KeccakHash.Create(32);
             egressMac.Update(bytes.AsSpan(0, 32));
-            secrets.EgressMac = egressMac;
 
             KeccakHash ingressMac = KeccakHash.Create(32);
             ingressMac.Update(bytes.AsSpan(0, 32));
-            secrets.IngressMac = ingressMac;
-            return secrets;
+
+            return new EncryptionSecrets
+            {
+                AesSecret = AesSecret,
+                MacSecret = MacSecret,
+                EgressMac = egressMac,
+                IngressMac = ingressMac
+            };
         }
 
         public static (EncryptionSecrets A, EncryptionSecrets B) GetSecretsPair()

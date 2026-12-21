@@ -80,7 +80,7 @@ public class SimulatePrevRandaoTests : BaseEngineModuleTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(output.Error, Is.Null);
-            Assert.That(new Hash256(output.OutputData), Is.EqualTo(overridden ? PrevRandaoOverride : HeadRandom));
+            Assert.That(new Hash256(output.OutputData!), Is.EqualTo(overridden ? PrevRandaoOverride : HeadRandom));
         }
     }
 

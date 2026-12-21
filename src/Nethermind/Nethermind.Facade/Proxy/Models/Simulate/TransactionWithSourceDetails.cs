@@ -18,7 +18,7 @@ public class TransactionWithSourceDetails
 
     /// <summary>The requested fees of a call whose priority fee is above its fee cap, which fails it when it runs, or <c>null</c>.</summary>
     public RequestedFees? TipAboveFeeCap;
-    public Transaction Transaction { get; set; }
+    public required Transaction Transaction { get; set; }
 }
 
 /// <summary>A call's fee cap and priority fee as requested.</summary>

@@ -27,20 +27,12 @@ public class AccessListForRpc
 
     private AccessListForRpc(AccessList accessList) : this() => _accessList = accessList;
 
-    internal class Item
+    internal class Item(Address address, IEnumerable<UInt256>? storageKeys)
     {
-        public Address Address { get; set; }
+        public Address Address { get; set; } = address;
 
         [JsonConverter(typeof(StorageCellIndexConverter))]
-        public IEnumerable<UInt256>? StorageKeys { get; set; }
-
-        public Item() { }
-
-        public Item(Address address, IEnumerable<UInt256>? storageKeys)
-        {
-            Address = address;
-            StorageKeys = storageKeys;
-        }
+        public IEnumerable<UInt256>? StorageKeys { get; set; } = storageKeys;
     }
 
     public static AccessListForRpc FromAccessList(AccessList? accessList) =>

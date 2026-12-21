@@ -37,7 +37,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V63.Messages
             // The message does not say which blocks the receipts belong to, so a zero-length bloom (EIP-7668) is
             // accepted whenever the chain ever schedules the EIP; the receipts root rejects one before the fork.
             RlpBehaviors decodeBehaviors = specProvider.GetFinalSpec().IsEip7668Enabled ? RlpBehaviors.Eip7668Receipts : RlpBehaviors.None;
-            _decodeArrayFunc = (ref RlpReader ctx) => ctx.DecodeNonNullArray((ref RlpReader nestedContext) => _decoder.Decode(ref nestedContext, decodeBehaviors), limit: BlockReceiptsRlpLimit);
+            _decodeArrayFunc = (ref RlpReader ctx) => ctx.DecodeNonNullArray((ref RlpReader nestedContext) => _decoder.DecodeGuardNotNull(ref nestedContext, decodeBehaviors), limit: BlockReceiptsRlpLimit);
             _allowZeroLengthBloom = decodeBehaviors == RlpBehaviors.Eip7668Receipts;
         }
 
@@ -120,7 +120,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V63.Messages
                 return new ReceiptsMessage(receipts);
             }
 
-            ArrayPoolList<TxReceipt[]> data = ctx.DecodeNonNullArrayPoolList(_decodeArrayFunc, defaultElement: [], limit: ReceiptsRlpLimit);
+            ArrayPoolList<TxReceipt[]?> data = ctx.DecodeNonNullArrayPoolList<TxReceipt[]?>(_decodeArrayFunc, defaultElement: [], limit: ReceiptsRlpLimit);
             return new ReceiptsMessage(data);
         }
 

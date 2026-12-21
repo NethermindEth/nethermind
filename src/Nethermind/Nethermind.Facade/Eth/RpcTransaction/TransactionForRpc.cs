@@ -468,10 +468,10 @@ public abstract class TransactionForRpc
         class TxTypeInfo
         {
             public TxType TxType { get; set; }
-            public Type Type { get; set; }
+            public required Type Type { get; set; }
             public int RepopulatableSlot { get; set; } = -1;
-            public FromTransactionFunc FromTransactionFunc { get; set; }
-            public ReadFunc Read { get; set; }
+            public required FromTransactionFunc FromTransactionFunc { get; set; }
+            public required ReadFunc Read { get; set; }
             public string[] DiscriminatorProperties { get; set; } = [];
             public string[] PropertyNames { get; set; } = [];
         }
