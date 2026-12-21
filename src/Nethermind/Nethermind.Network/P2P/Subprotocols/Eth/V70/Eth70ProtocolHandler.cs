@@ -229,14 +229,14 @@ public class Eth70ProtocolHandler : Eth69ProtocolHandler, IStaticProtocolInfo
         blocks.Add(new Range(blockStart, buffer.Count));
     }
 
-    public override async Task<IOwnedReadOnlyList<TxReceipt[]>> GetReceipts(IReadOnlyList<Hash256> blockHashes, ReadOnlyMemory<int> expectedReceiptCounts, CancellationToken token)
+    public override async Task<IOwnedReadOnlyList<TxReceipt[]?>> GetReceipts(IReadOnlyList<Hash256> blockHashes, ReadOnlyMemory<int> expectedReceiptCounts, CancellationToken token)
     {
         if (blockHashes.Count == 0)
         {
-            return ArrayPoolList<TxReceipt[]>.Empty();
+            return ArrayPoolList<TxReceipt[]?>.Empty();
         }
 
-        return await _nodeStats.RunSizeAndLatencyRequestSizer<IOwnedReadOnlyList<TxReceipt[]>, Hash256, TxReceipt[]>(
+        return await _nodeStats.RunSizeAndLatencyRequestSizer<IOwnedReadOnlyList<TxReceipt[]?>, Hash256, TxReceipt[]?>(
             RequestType.Receipts,
             blockHashes,
             async clampedHashes =>
@@ -252,7 +252,7 @@ public class Eth70ProtocolHandler : Eth69ProtocolHandler, IStaticProtocolInfo
     /// are bounded by the transactions of the local block body when there is one.
     /// </param>
     /// <param name="token">Cancels the requests.</param>
-    private async Task<(IOwnedReadOnlyList<TxReceipt[]>, long)> SendGetReceiptsWithPaging(IOwnedReadOnlyList<Hash256> blockHashes, ReadOnlyMemory<int> expectedReceiptCounts, CancellationToken token)
+    private async Task<(IOwnedReadOnlyList<TxReceipt[]?>, long)> SendGetReceiptsWithPaging(IOwnedReadOnlyList<Hash256> blockHashes, ReadOnlyMemory<int> expectedReceiptCounts, CancellationToken token)
     {
         using ReceiptAggregationBuilder aggregated = new(blockHashes.Count);
         ArrayPoolList<TxReceipt>? partialReceipts = null;
@@ -510,7 +510,7 @@ public class Eth70ProtocolHandler : Eth69ProtocolHandler, IStaticProtocolInfo
             _allEncoded = false;
         }
 
-        public IOwnedReadOnlyList<TxReceipt[]> Build()
+        public IOwnedReadOnlyList<TxReceipt[]?> Build()
         {
             if (_allEncoded && _blocks.Count > 0)
             {
@@ -521,7 +521,7 @@ public class Eth70ProtocolHandler : Eth69ProtocolHandler, IStaticProtocolInfo
                 return result;
             }
 
-            ArrayPoolList<TxReceipt[]> receipts = [with(_blocks.Count)];
+            ArrayPoolList<TxReceipt[]?> receipts = [with(_blocks.Count)];
             try
             {
                 foreach (AggregatedReceipts block in _blocks.AsSpan())
@@ -615,9 +615,9 @@ public class Eth70ProtocolHandler : Eth69ProtocolHandler, IStaticProtocolInfo
     private static readonly RefRlpReaderFunc<TxReceipt[]> DecodeReceiptsBlock = static (ref RlpReader reader) =>
         reader.DecodeNonNullArray(static (ref RlpReader receipt) => ReceiptMessageDecoder.Decode(ref receipt)!);
 
-    private readonly struct ReceiptsResponse(IOwnedReadOnlyList<TxReceipt[]> txReceipts, bool lastBlockIncomplete)
+    private readonly struct ReceiptsResponse(IOwnedReadOnlyList<TxReceipt[]?> txReceipts, bool lastBlockIncomplete)
     {
-        public IOwnedReadOnlyList<TxReceipt[]> TxReceipts { get; } = txReceipts;
+        public IOwnedReadOnlyList<TxReceipt[]?> TxReceipts { get; } = txReceipts;
 
         public bool LastBlockIncomplete { get; } = lastBlockIncomplete;
     }

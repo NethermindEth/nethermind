@@ -41,13 +41,13 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V66
         private readonly MessageDictionary<GetBlockHeadersMessage, IOwnedReadOnlyList<BlockHeader>> _headersRequests66;
         private readonly MessageDictionary<GetBlockBodiesMessage, (OwnedBlockBodies, long)> _bodiesRequests66;
         private readonly MessageDictionary<GetNodeDataMessage, IByteArrayList> _nodeDataRequests66;
-        private protected readonly MessageDictionary<GetReceiptsMessage, (IOwnedReadOnlyList<TxReceipt[]>, long)> _receiptsRequests66;
+        private protected readonly MessageDictionary<GetReceiptsMessage, (IOwnedReadOnlyList<TxReceipt[]?>, long)> _receiptsRequests66;
 
         private static readonly Func<BlockHeadersMessage, int, IOwnedReadOnlyList<BlockHeader>> SelectBlockHeaders =
-            static (message, _) => message.EthMessage.BlockHeaders;
+            static (message, _) => message.EthMessage.BlockHeaders!;
         private static readonly Func<BlockBodiesMessage, int, (OwnedBlockBodies, long)> SelectBlockBodies =
-            static (message, size) => (message.EthMessage.Bodies, size);
-        private static readonly Func<ReceiptsMessage, int, (IOwnedReadOnlyList<TxReceipt[]>, long)> SelectReceipts =
+            static (message, size) => (message.EthMessage.Bodies!, size);
+        private static readonly Func<ReceiptsMessage, int, (IOwnedReadOnlyList<TxReceipt[]?>, long)> SelectReceipts =
             static (message, size) => (message.EthMessage.TxReceipts, size);
         private static readonly Action<ReadOnlySpan<byte>, GetReceiptsMessage> ValidateReceipts =
             static (content, request) => ThrowIfReceiptsExceedRequest(content, 1, request.EthMessage);
@@ -69,7 +69,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V66
             _headersRequests66 = new MessageDictionary<GetBlockHeadersMessage, IOwnedReadOnlyList<BlockHeader>>(this);
             _bodiesRequests66 = new MessageDictionary<GetBlockBodiesMessage, (OwnedBlockBodies, long)>(this);
             _nodeDataRequests66 = new MessageDictionary<GetNodeDataMessage, IByteArrayList>(this);
-            _receiptsRequests66 = new MessageDictionary<GetReceiptsMessage, (IOwnedReadOnlyList<TxReceipt[]>, long)>(this);
+            _receiptsRequests66 = new MessageDictionary<GetReceiptsMessage, (IOwnedReadOnlyList<TxReceipt[]?>, long)>(this);
         }
 
         public override string Name => "eth66";
@@ -112,7 +112,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V66
                         bool snapshotHandedOff = false;
                         try
                         {
-                            if (!TryDeserializeTransactions(message, out PooledTransactionsMessage pooledTxMsg, static txMessage => txMessage.EthMessage, pooledResponse: true))
+                            if (!TryDeserializeTransactions(message, out PooledTransactionsMessage? pooledTxMsg, static txMessage => txMessage.EthMessage, pooledResponse: true))
                                 return true;
                             ReportIn(pooledTxMsg, size);
                             HandlePooledTransactions(pooledTxMsg.EthMessage, snapshotLease);
@@ -265,7 +265,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V66
                 token);
         }
 
-        protected override async Task<(IOwnedReadOnlyList<TxReceipt[]>, long)> SendRequest(V63.Messages.GetReceiptsMessage message, CancellationToken token)
+        protected override async Task<(IOwnedReadOnlyList<TxReceipt[]?>, long)> SendRequest(V63.Messages.GetReceiptsMessage message, CancellationToken token)
         {
             if (Logger.IsTrace)
             {

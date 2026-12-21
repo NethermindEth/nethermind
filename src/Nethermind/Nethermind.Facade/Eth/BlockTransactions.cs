@@ -42,7 +42,7 @@ public sealed class BlockTransactions
     private readonly ulong _blockTimestamp;
     private readonly ulong? _blockTimestampMs;
     private readonly UInt256 _baseFee;
-    private readonly IReleaseSpec _spec;
+    private readonly IReleaseSpec? _spec;
     private readonly ulong? _excessBlobGas;
 
     private BlockTransactions(Hash256[]? hashes, TransactionForRpc[]? full)
@@ -117,7 +117,7 @@ public sealed class BlockTransactions
     /// <param name="reuse">An instance of the right type to refill instead of creating one, or <see langword="null"/>.</param>
     internal TransactionForRpc GetViewTransaction(int index, TransactionForRpc? reuse)
     {
-        TransactionForRpcContext context = new(_chainId, _blockHash!, _blockNumber, index, _blockTimestamp, _baseFee, _spec, excessBlobGas: _excessBlobGas, blockTimestampMs: _blockTimestampMs);
+        TransactionForRpcContext context = new(_chainId, _blockHash!, _blockNumber, index, _blockTimestamp, _baseFee, _spec!, excessBlobGas: _excessBlobGas, blockTimestampMs: _blockTimestampMs);
         Transaction transaction = _source![index];
         if (reuse is null) return TransactionForRpc.FromTransaction(transaction, context);
 

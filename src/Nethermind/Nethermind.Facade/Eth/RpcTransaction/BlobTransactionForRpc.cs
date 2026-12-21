@@ -27,7 +27,7 @@ public class BlobTransactionForRpc : EIP1559TransactionForRpc, IFromTransaction<
 
     [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
     [JsonDiscriminator]
-    public byte[][]? BlobVersionedHashes { get; set; }
+    public byte[]?[]? BlobVersionedHashes { get; set; }
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     [JsonDiscriminator]
@@ -91,7 +91,7 @@ public class BlobTransactionForRpc : EIP1559TransactionForRpc, IFromTransaction<
         }
 
         Result<Transaction> baseResult = base.ToTransaction(validateUserInput, gasCap, spec);
-        if (!baseResult) return baseResult;
+        if (baseResult.IsError) return baseResult;
 
         Transaction tx = baseResult.Data;
 
@@ -125,7 +125,7 @@ public class BlobTransactionForRpc : EIP1559TransactionForRpc, IFromTransaction<
 
         // Geth permits a zero blob fee cap for simulated calls, and defaults an omitted one to zero; retain all other RPC validation.
         Result<Transaction> result = WithZeroBlobFeeCapOmitted(this).ToCallTransaction(spec, gasCap);
-        if (result) result.Data.MaxFeePerBlobGas = UInt256.Zero;
+        if (result.IsSuccess) result.Data.MaxFeePerBlobGas = UInt256.Zero;
         return result;
     }
 

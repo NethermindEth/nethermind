@@ -128,14 +128,14 @@ namespace Nethermind.Facade.Filters
             }
         }
 
-        private void OnFilterRemoved(object sender, FilterEventArgs e)
+        private void OnFilterRemoved(object? sender, FilterEventArgs e)
         {
             _blocks.Untrack(e.FilterId);
             _blockHashes.Untrack(e.FilterId);
             _pendingTransactions.Untrack(e.FilterId);
         }
 
-        private void OnBlockProcessed(object sender, BlockProcessedEventArgs e)
+        private void OnBlockProcessed(object? sender, BlockProcessedEventArgs e)
         {
             if (e.TxReceipts.Length != 0)
             {
@@ -237,7 +237,7 @@ namespace Nethermind.Facade.Filters
             }
         }
 
-        private void OnNewPendingTransaction(object sender, TxPool.TxEventArgs e)
+        private void OnNewPendingTransaction(object? sender, TxPool.TxEventArgs e)
         {
             if (e.Transaction.Hash is { } hash && _pendingTransactions.IsTracking)
             {

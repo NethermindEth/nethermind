@@ -264,7 +264,7 @@ namespace Nethermind.Synchronization.Peers
             UpdatePeerCountMetric(peerInfo.PeerClientType, 1);
             if (_logger.IsTrace) TracePeerCount();
 
-            BlockHeader? header = _blockTree.FindHeader(syncPeer.HeadHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded);
+            BlockHeader? header = syncPeer.HeadHash is { } headHash ? _blockTree.FindHeader(headHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded) : null;
             if (header is not null)
             {
                 syncPeer.HeadNumber = header.Number;
