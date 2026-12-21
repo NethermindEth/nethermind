@@ -117,7 +117,7 @@ public partial class FlatTrieVerifier
         long accounts = 0;
         long slots = 0;
         Span<byte> accountRlp = stackalloc byte[StreamingTrieBuilder.MaxValueLength];
-        using (IPersistence.IFlatIterator flatIter = CreateAccountIterator(context.Reader, startKey, endKey, toLastKey: partition == StreamPartitionCount - 1))
+        using (IPersistence.IFlatIterator flatIter = context.Reader.CreateAccountIterator(startKey, endKey))
         {
             while (flatIter.MoveNext())
             {
@@ -286,8 +286,15 @@ public partial class FlatTrieVerifier
                 end.BytesAsSpan[0] = (byte)((part + 1) << 4);
             }
 
-            StorageStream stream = new(context);
-            parts[part] = stream.Build(address, start, end, endExclusive: part < StorageSplitCount - 1, finishRoot: false, StorageNodeSink.RootNotRead, out tops[part]);
+            StorageStream stream = context.SplitStreams.TryDequeue(out StorageStream? pooled) ? pooled : new(context);
+            try
+            {
+                parts[part] = stream.Build(address, start, end, endExclusive: part < StorageSplitCount - 1, finishRoot: false, StorageNodeSink.RootNotRead, out tops[part]);
+            }
+            finally
+            {
+                context.SplitStreams.Enqueue(stream);
+            }
         }, context.CancellationToken);
 
         StorageBuild joined = new() { Completed = true };
@@ -376,6 +383,9 @@ public partial class FlatTrieVerifier
         public int StorageWalks;
         public volatile bool FallbackRequired;
         public readonly ConcurrentQueue<string> CodeWarnings = new();
+
+        /// <summary>The streams that build the parts of split storage, reused so a run keeps no more of them than run at once.</summary>
+        public readonly ConcurrentQueue<StorageStream> SplitStreams = new();
     }
 
     private struct StreamPartition
