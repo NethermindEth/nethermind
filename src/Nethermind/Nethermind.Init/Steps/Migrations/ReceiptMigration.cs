@@ -8,7 +8,9 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Autofac.Features.AttributeFilters;
 using Nethermind.Blockchain;
+using Nethermind.Blockchain.Historical;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -43,6 +45,7 @@ namespace Nethermind.Init.Steps.Migrations
         private readonly IColumnsDb<ReceiptsColumns> _receiptsDb;
         private readonly IDb _txIndexDb;
         private readonly IDb _receiptsBlockDb;
+        private readonly IHistoricalBlobStore _historicalReceipts;
         private readonly IReceiptsRecovery _recovery;
 
         public ReceiptMigration(
@@ -52,6 +55,7 @@ namespace Nethermind.Init.Steps.Migrations
             IChainLevelInfoRepository chainLevelInfoRepository,
             IReceiptConfig receiptConfig,
             IColumnsDb<ReceiptsColumns> receiptsDb,
+            [KeyFilter(DbNames.Receipts)] IHistoricalBlobStore historicalReceipts,
             IReceiptsRecovery recovery,
             ILogManager logManager
         )
@@ -63,6 +67,7 @@ namespace Nethermind.Init.Steps.Migrations
             _receiptConfig = receiptConfig ?? throw new StepDependencyException("receiptConfig");
             _receiptsDb = receiptsDb;
             _receiptsBlockDb = _receiptsDb.GetColumnDb(ReceiptsColumns.Blocks);
+            _historicalReceipts = historicalReceipts;
             _txIndexDb = _receiptsDb.GetColumnDb(ReceiptsColumns.Transactions);
             _recovery = recovery;
             _logger = logManager.GetClassLogger<ReceiptMigration>();
@@ -309,6 +314,8 @@ namespace Nethermind.Init.Steps.Migrations
         {
             Hash256 blockHash = block.Hash
                 ?? throw new InvalidDataException($"Cannot migrate receipts for block {block.Number} without a block hash.");
+            if (_historicalReceipts.Contains(block.Number, blockHash)) return true;
+
             TxReceipt?[] receipts = _migrationStore.GetForMigration(block.Number, blockHash);
             if (receipts.Length == 0) return true;
 
@@ -438,6 +445,8 @@ namespace Nethermind.Init.Steps.Migrations
 
         private bool IsMigrationNeeded(ulong blockNumber, Hash256 blockHash, TxReceipt[] receipts)
         {
+            if (_historicalReceipts.Contains(blockNumber, blockHash)) return false;
+
             if (!_receiptConfig.CompactReceiptStore && _recovery.NeedRecover(receipts))
             {
                 return true;
