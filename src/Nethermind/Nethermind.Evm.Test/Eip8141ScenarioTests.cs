@@ -177,7 +177,7 @@ public class Eip8141ScenarioTests
         }
 
         ulong frameGasUsed = FrameGasUsed(receipt);
-        ulong tokens = CalldataTokens(frameData) + CalldataTokens(proof.Data[..TxFrame.ClaimLength].ToArray()) + (ulong)proof.Proof.Length * 4;
+        ulong tokens = CalldataTokens(frameData) + CalldataTokens(proof.Data[..proof.ClaimLength].ToArray()) + (ulong)proof.Proof.Length * 4;
         ulong expected = Math.Max((ulong)Eip8141Constants.IntrinsicGasCost + 3 * 475UL + tokens * 4 + frameGasUsed, FloorGas(tx));
         using (Assert.EnterMultipleScope())
         {

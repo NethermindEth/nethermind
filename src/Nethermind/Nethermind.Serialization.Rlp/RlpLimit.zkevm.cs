@@ -15,7 +15,11 @@ public partial record struct RlpLimit(int Limit)
 
     public string CollectionExpression => "";
 
+    public bool Local => false;
+
     public static RlpLimit For<T>(int limit, string propertyName = "") => new(limit);
+
+    public static RlpLimit ForLocal<T>(int limit, string propertyName = "") => new(limit);
 
     public override string ToString() => CollectionExpression;
 }

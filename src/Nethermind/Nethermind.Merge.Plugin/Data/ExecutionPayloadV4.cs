@@ -10,7 +10,6 @@ using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Messages;
 using Nethermind.Core.Specs;
-using Nethermind.Int256;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Serialization.Rlp.Eip7928;
@@ -40,9 +39,9 @@ public class ExecutionPayloadV4 : ExecutionPayloadV3, IExecutionPayloadFactory<E
     /// <inheritdoc/>
     private protected override PayloadFields RequiredFields => PayloadFields.V4;
 
-    public override Result<Block> TryGetBlock(UInt256? totalDifficulty = null)
+    public override Result<Block> TryGetBlock()
     {
-        Result<Block> baseResult = base.TryGetBlock(totalDifficulty);
+        Result<Block> baseResult = base.TryGetBlock();
         if (baseResult.IsError)
         {
             return baseResult;
@@ -75,9 +74,9 @@ public class ExecutionPayloadV4 : ExecutionPayloadV3, IExecutionPayloadFactory<E
         return baseResult;
     }
 
-    private protected override BlockHeader BuildHeader(UInt256? totalDifficulty)
+    private protected override BlockHeader BuildHeader()
     {
-        BlockHeader header = base.BuildHeader(totalDifficulty);
+        BlockHeader header = base.BuildHeader();
         header.SlotNumber = SlotNumber;
         return header;
     }

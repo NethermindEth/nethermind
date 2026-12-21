@@ -53,7 +53,7 @@ public class HashesOnlyBlockRocksDbBenchmarks
             .CreateDb(new DbSettings(DbNames.Blocks, DbNames.Blocks));
         BlockStore blockStore = new(_blockDb);
         _reader = new HashesOnlyBlockReader(_blockDb, new HeaderDecoder(), new ChainLevelInfoRepository(new MemDb()),
-            new HeaderStore(new MemDb(), new MemDb()), Build.A.BlockTree().TestObject, MainnetSpecProvider.Instance);
+            new HeaderStore(new MemDb(), new MemDb()), Build.A.BlockTree().TestObject);
 
         Transaction[] pool = BuildTransactionPool();
         _blocks = new (ulong, Hash256)[Blocks];
