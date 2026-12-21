@@ -4,7 +4,7 @@ Efficient, pure C# hash-based signatures for .NET 10 and .NET 11, without native
 
 A hash-based signature spends nearly all of its time on very many short hashes that do not depend on one another. The code is built around that: Keccak-f[1600] on eight states at once, SHA-256 on sixteen, SHA-512 on eight and Poseidon1 on sixteen, in AVX-512 registers (AVX2 and plain code as fallbacks; on Arm64, Keccak-f[1600] in Neon registers, with the SHA3 extension on .NET 11), and every scheme written so that its hashes arrive in full batches. On one thread it generates SLH-DSA keys and signs two to four times faster than the SPHINCS+ reference implementation in C with AVX2 and about ten times faster than OpenSSL 3.5, with the same keys and signatures. For every scheme here it is faster than the fastest C or Rust implementation that could be built on the test machine; see [benchmarks](#benchmarks).
 
-Development status: implemented and checked against published test vectors, other implementations and second implementations written from the specifications; see [what is checked against what](docs/design.md#checking). For the November 32-byte-key drafts, leanXMSS and leanSPHINCS reproduce the published EthLib and Rust keys and signatures byte for byte. See [signature formats covered by the tests](docs/design.md#signature-formats). Not audited. Timing depends only on public values, by construction and not by measurement; see [limits](#limits). leanXMSS, leanSPHINCS and leanSig follow drafts that are still changing.
+Development status: implemented and checked against published test vectors, other implementations and second implementations written from the specifications; see [what is checked against what](docs/design.md#checking). For the November 32-byte-key drafts, leanXMSS and leanSPHINCS reproduce the published EthLib and Rust keys and signatures byte for byte. See [signature formats covered by the tests](docs/design.md#signature-formats). Not audited. Signing can take variable time. See [limits](#limits). leanXMSS, leanSPHINCS and leanSig follow drafts that are still changing.
 
 ## Packages and schemes
 
@@ -21,6 +21,7 @@ The repository builds two packages:
 | Lamport, WOTS, WOTS+, target-sum WOTS, HORS, FORS, Merkle tree | the textbook constructions, on one tweakable hash (Keccak-256) | | | `Nethermind.PQ.Primitives` |
 | leanXMSS | draft of November 2026: Keccak-256, 2^32 one-time keys in two layers, WOTS+C | 32 B | 2,404 B | `Nethermind.PQ.Ethereum.LeanXmss` |
 | leanSPHINCS | draft of November 2026: Keccak-256, stateless, 2^30 signatures | 32 B | 7,740 B | `Nethermind.PQ.Ethereum.LeanSphincs` |
+| leanSPHINCS (n = 18) | [ethereum/lean-sphincs](https://github.com/ethereum/lean-sphincs) at e03316d: Keccak-256 and SHAKE256, stateless, 340,000 or 32,610,000 signatures (two profiles) | 36 B | 5,646 B | `Nethermind.PQ.Ethereum.LeanSphincs` (`LeanSphincsN18`) |
 | leanSig | lean consensus specification: Poseidon1 over KoalaBear, generalised XMSS, lifetime 2^32 | 52 B | 2,536 B | `Nethermind.PQ.Ethereum.LeanSig` |
 
 The hash engines are public as well (`Nethermind.PQ.Hashing`): `Keccak`, `KeccakF1600`, `Sha256`, `Sha512`.
@@ -53,6 +54,13 @@ using LeanSphincsPrivateKey key = LeanSphincsPrivateKey.Generate();
 byte[] signature = new byte[LeanSphincs.SignatureSize];         // 7,740 bytes
 key.Sign(message, signature);
 bool valid = LeanSphincs.Verify(key.PublicKey, message, signature);
+
+// leanSPHINCS of ethereum/lean-sphincs: 36-byte messages; the profile is part of the key.
+using LeanSphincsN18PrivateKey key18 = LeanSphincsN18PrivateKey.Generate(LeanSphincsN18Profile.Standard, maxDegreeOfParallelism: 0);
+byte[] message18 = new byte[LeanSphincsN18.MessageSize];
+byte[] signature18 = new byte[LeanSphincsN18.SignatureSize];    // 5,646 bytes
+key18.Sign(message18, signature18);
+bool valid18 = LeanSphincsN18.Verify(key18.PublicKey, message18, signature18);
 
 // SLH-DSA of FIPS 205: any of the twelve sets, any message length, an optional context.
 SlhDsaParameters set = SlhDsaParameters.Sha2_128f;
@@ -167,7 +175,7 @@ The folder `work` is ignored by git: it is a place for side projects that build 
 ## Limits
 
 - **Not audited**, and the three lean schemes follow drafts. Do not protect anything of value with this code yet.
-- **Timing.** No branch or memory index depends on a secret: secrets enter only as hash inputs. What does vary is public: chain lengths (digits of a digest that the signature reveals) and the number of trials of a randomizer search (the randomizer is in the signature). This is a property of how the code is written; it has not been measured.
+- **Timing.** Chain lengths follow the public digest. Standard-profile `LeanSphincsN18` signing searches for a randomizer starting from a candidate derived from `SK.prf`. The signature contains the final candidate and does not reveal the number of trials directly. The library makes no constant-time guarantee.
 - **State.** The stateful schemes (leanXMSS, leanSig, XMSS, LMS) are only as safe as the storage of their counter. The key objects refuse to go backwards within a process and nothing more.
 - **Other processors.** The fast paths need AVX-512 (F, BW, DQ, VL). With AVX2 only, the schemes on Keccak and SHA-256 generate keys and sign 2.6 to 3.6 times slower and leanSig 1.5 to 1.7 times slower. They stay ahead of the same references built without AVX-512 (SLH-DSA 1.2 to 1.4 times faster than the SPHINCS+ code, leanXMSS about 1.1 times faster than leanVM), and SLH-DSA is then still about three times faster than OpenSSL (see [performance](docs/performance.md#without-avx-512)). On Arm64 the Keccak schemes run Keccak-f[1600] two states per Neon register, with the SHA3 extension on .NET 11 (on .NET 10 without it, about twice as slow); SHA-2 and Poseidon1 run the plain code there. Nothing has been run on a big-endian machine.
 - **All threads.** The numbers for twelve threads were measured on a virtual machine where they change by 15% and more from hour to hour, and where twelve busy threads cost 20 to 29% more processor time than one (see [performance](docs/performance.md#all-threads)).
