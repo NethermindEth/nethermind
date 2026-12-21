@@ -909,7 +909,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         CodeInfo codeInfo = ProtocolVerifiers.IsActive(resolvedTarget, spec)
             ? ProtocolVerifiers.GetHaltingCode(resolvedTarget, WorldState, out Address? delegation)
             : _codeInfoRepository.GetCachedCodeInfo(resolvedTarget, followDelegation: false, spec, out delegation);
-        if (delegation == Eip8141Constants.DefaultAccountAddress)
+        if (delegation == Eip8141Constants.DefaultAccountAddress && Eip8141Constants.IsDelegatedToDefaultAccount(codeInfo.CodeSpan))
         {
             codeInfo = CodeInfo.Empty;
             delegation = null;
@@ -1279,10 +1279,12 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         return true;
     }
 
-    /// <summary>Whether a frame targeting <paramref name="account"/> runs the default code: the account has no code, or holds a
-    /// delegation of either form to <see cref="Eip8141Constants.DefaultAccountAddress"/>.</summary>
-    /// <param name="isDelegated">Whether the account holds such a delegation rather than no code.</param>
-    /// <param name="isKeyed">Whether the delegation is the EIP-7851 ECDSA-disabled one, which makes the account a keyed account.</param>
+    /// <summary>Whether a frame targeting <paramref name="account"/> runs the default code: the account has no code, or is a keyed
+    /// account, holding the EIP-7851 ECDSA-disabled delegation to <see cref="Eip8141Constants.DefaultAccountAddress"/>.</summary>
+    /// <remarks>An EIP-7702 delegation <c>0xef0100 || DEFAULT_ACCOUNT</c> does not run the default code: the frame follows it as
+    /// an ordinary delegation to an address without code.</remarks>
+    /// <param name="isDelegated">Whether the account holds the keyed delegation rather than no code.</param>
+    /// <param name="isKeyed">Whether the account is a keyed account.</param>
     private bool RunsDefaultCode(Address account, IReleaseSpec spec, out bool isDelegated, out bool isKeyed)
     {
         if (!WorldState.IsContract(account))
@@ -1293,10 +1295,9 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         }
 
         ReadOnlySpan<byte> code = _codeInfoRepository.GetCachedCodeInfoNoDelegation(account, spec).CodeSpan;
-        isDelegated = ICodeInfoRepository.TryGetDelegatedAddress(code, spec, out Address? delegation)
-            && delegation == Eip8141Constants.DefaultAccountAddress;
-        isKeyed = isDelegated && Eip7851Constants.IsEcdsaDisabledDelegatedCode(code);
-        return isDelegated;
+        isKeyed = spec.IsEip7851Enabled && Eip8141Constants.IsDelegatedToDefaultAccount(code);
+        isDelegated = isKeyed;
+        return isKeyed;
     }
 
     /// <summary>The selector of the set-delegate, set-key or vouch operation that <paramref name="data"/> opens with, if any.</summary>
@@ -1436,31 +1437,37 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
     }
 
     /// <summary>Code that stores <c>verifier || len(key) || key</c>, right-padded to whole words, at <c>KEY_SLOT</c> onwards,
-    /// one <c>PUSH32 word, PUSH32 slot, SSTORE</c> per word in increasing slot order.</summary>
+    /// in increasing slot order.</summary>
+    /// <remarks>All <c>PUSH32 word, PUSH32 slot</c> pairs come first, last word deepest, followed by one <c>SSTORE</c> per word.
+    /// The up-front push credit is then spent before any store, so the EIP-2200 stipend check of each <c>SSTORE</c> sees no
+    /// leftover credit.</remarks>
     /// <param name="verifierAndKey">The set-key data after its selector.</param>
     /// <param name="pushGas">The gas of the pushes, which the operation does not charge.</param>
     private static byte[] CreateKeyStoreCode(ReadOnlySpan<byte> verifierAndKey, out ulong pushGas)
     {
         const int wordSize = ValueHash256.MemorySize;
-        const int storeLength = 2 * (1 + wordSize) + 1;
+        const int pushPairLength = 2 * (1 + wordSize);
         int keyLength = verifierAndKey.Length - Address.Size;
         int words = keyLength > Eip8141Constants.MaxTwoWordAccountKeyLength ? Eip8141Constants.AccountKeyMaxWords : Eip8141Constants.AccountKeyMaxWords - 1;
 
-        byte[] record = new byte[words * wordSize];
+        Span<byte> record = stackalloc byte[words * wordSize];
+        record.Clear();
         verifierAndKey[..Address.Size].CopyTo(record);
         record[Address.Size] = (byte)keyLength;
-        verifierAndKey[Address.Size..].CopyTo(record.AsSpan(Address.Size + 1));
+        verifierAndKey[Address.Size..].CopyTo(record[(Address.Size + 1)..]);
 
-        byte[] code = new byte[words * storeLength + 1];
+        byte[] code = new byte[words * (pushPairLength + 1) + 1];
         for (int i = 0; i < words; i++)
         {
-            Span<byte> store = code.AsSpan(i * storeLength, storeLength);
-            store[0] = (byte)Instruction.PUSH32;
-            record.AsSpan(i * wordSize, wordSize).CopyTo(store[1..]);
-            store[1 + wordSize] = (byte)Instruction.PUSH32;
-            (Eip8141Constants.KeySlot + (UInt256)(ulong)i).ToBigEndian(store.Slice(2 + wordSize, wordSize));
-            store[^1] = (byte)Instruction.SSTORE;
+            int word = words - 1 - i;
+            Span<byte> pushes = code.AsSpan(i * pushPairLength, pushPairLength);
+            pushes[0] = (byte)Instruction.PUSH32;
+            record.Slice(word * wordSize, wordSize).CopyTo(pushes[1..]);
+            pushes[1 + wordSize] = (byte)Instruction.PUSH32;
+            (Eip8141Constants.KeySlot + (UInt256)(ulong)word).ToBigEndian(pushes.Slice(2 + wordSize, wordSize));
         }
+
+        code.AsSpan(words * pushPairLength, words).Fill((byte)Instruction.SSTORE);
 
         pushGas = (ulong)(2 * words) * GasCostOf.VeryLow;
         return code;
