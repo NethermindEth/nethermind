@@ -69,6 +69,12 @@ internal sealed class XdcExtendedRpcModule(
         }
 
         IXdcReleaseSpec spec = specProvider.GetXdcSpec(header);
+        // A spec without sign slots has nothing to count, as in the masternode RPC.
+        if (spec.MergeSignRange == 0)
+        {
+            return ResultWrapper<Dictionary<Address, ulong>>.Success(signingTxCount);
+        }
+
         List<Hash256> signSlotHashes = [];
         Dictionary<Hash256, HashSet<Address>> signersBySignedHash = [];
         XdcBlockHeader current = header;
@@ -87,13 +93,13 @@ internal sealed class XdcExtendedRpcModule(
                 signSlotHashes.Add(current.Hash!);
             }
 
-            // Bodies below the body barrier or pruned history are absent, and the signing cache throws for them.
-            if (blockTree.FindBlock(current.Hash!, number) is null)
+            // Bodies below the body barrier or pruned history are absent.
+            if (!signingTxCache.TryGetSigningTransactions(current.Hash!, number, spec, out Transaction[]? signingTxs))
             {
                 return ResultWrapper<Dictionary<Address, ulong>>.Fail(ErrorMessages.PrunedHistoryUnavailable, ErrorCodes.PrunedHistoryUnavailable);
             }
 
-            foreach (Transaction tx in signingTxCache.GetSigningTransactions(current.Hash!, number, spec))
+            foreach (Transaction tx in signingTxs)
             {
                 tx.SenderAddress ??= ecdsa.RecoverAddress(tx);
                 if (tx.SenderAddress is null) continue;

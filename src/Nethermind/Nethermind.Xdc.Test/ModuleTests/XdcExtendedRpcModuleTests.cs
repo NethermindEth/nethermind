@@ -120,12 +120,14 @@ public class XdcExtendedRpcModuleTests
         }), json);
     }
 
-    [Test]
-    public void XDPoS_getSigningTxCountByEpoch_is_empty_for_genesis()
+    [TestCase(0UL, MergeSignRange, TestName = "XDPoS_getSigningTxCountByEpoch_is_empty_for_genesis")]
+    [TestCase(10UL, 0UL, TestName = "XDPoS_getSigningTxCountByEpoch_is_empty_without_sign_slots")]
+    public void XDPoS_getSigningTxCountByEpoch_is_empty(ulong epochBlock, ulong mergeSignRange)
     {
-        SigningChain chain = new(lastBlock: 0, epochSwitches: [0]);
+        SigningChain chain = new(lastBlock: epochBlock, epochSwitches: [0, epochBlock], mergeSignRange);
+        if (epochBlock > 0) chain.Sign(inBlock: epochBlock - 1, signedBlock: epochBlock - 2, TestItem.AddressA);
 
-        ResultWrapper<Dictionary<Address, ulong>> result = chain.CreateModule().XDPoS_getSigningTxCountByEpoch(new BlockParameter(0UL));
+        ResultWrapper<Dictionary<Address, ulong>> result = chain.CreateModule().XDPoS_getSigningTxCountByEpoch(new BlockParameter(epochBlock));
 
         using (Assert.EnterMultipleScope())
         {
@@ -191,10 +193,10 @@ public class XdcExtendedRpcModuleTests
         private readonly Dictionary<ulong, List<Transaction>> _signingTxs = [];
         private readonly IBlockTree _blockTree = Substitute.For<IBlockTree>();
         private readonly IEpochSwitchManager _epochSwitchManager = Substitute.For<IEpochSwitchManager>();
-        private readonly ISigningTxCache _signingTxCache = Substitute.For<ISigningTxCache>();
         private readonly ISpecProvider _specProvider = Substitute.For<ISpecProvider>();
+        private readonly IXdcReleaseSpec _spec = XdcTestHelper.CreateXdcReleaseSpec();
 
-        public SigningChain(ulong lastBlock, ulong[] epochSwitches)
+        public SigningChain(ulong lastBlock, ulong[] epochSwitches, ulong mergeSignRange = MergeSignRange)
         {
             _headers = new XdcBlockHeader[lastBlock + 1];
             for (ulong number = 0; number <= lastBlock; number++)
@@ -206,20 +208,18 @@ public class XdcExtendedRpcModuleTests
                 _headers[number] = header;
 
                 _blockTree.FindHeader(header.Hash, number).Returns(header);
-                _blockTree.FindBlock(header.Hash, number).Returns(new Block(header));
-                _epochSwitchManager.IsEpochSwitchAtBlock(header).Returns(epochSwitches.Contains(number));
                 ulong blockNumber = number;
-                _signingTxCache.GetSigningTransactions(header.Hash, number, Arg.Any<IXdcReleaseSpec>())
-                    .Returns(_ => _signingTxs.TryGetValue(blockNumber, out List<Transaction>? txs) ? txs.ToArray() : []);
+                _blockTree.FindBlock(header.Hash, number).Returns(_ => new Block(header,
+                    new BlockBody(_signingTxs.TryGetValue(blockNumber, out List<Transaction>? txs) ? txs.ToArray() : [], [])));
+                _epochSwitchManager.IsEpochSwitchAtBlock(header).Returns(epochSwitches.Contains(number));
             }
 
             _blockTree.Head.Returns(Build.A.Block.WithHeader(_headers[^1]).TestObject);
             _blockTree.FindHeader(Arg.Any<BlockParameter>(), Arg.Any<bool>())
                 .Returns(call => _headers[(ulong)call.Arg<BlockParameter>().BlockNumber!.Value]);
 
-            IXdcReleaseSpec spec = XdcTestHelper.CreateXdcReleaseSpec();
-            spec.MergeSignRange = MergeSignRange;
-            _specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(spec);
+            _spec.MergeSignRange = mergeSignRange;
+            _specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(_spec);
         }
 
         public void DropBody(ulong number) => _blockTree.FindBlock(_headers[number].Hash!, number).Returns((Block?)null);
@@ -229,6 +229,7 @@ public class XdcExtendedRpcModuleTests
             foreach (Address signer in signers)
             {
                 Transaction tx = Build.A.Transaction
+                    .To(_spec.BlockSignerContract)
                     .WithData(Bytes.Concat(XdcConstants.SignMethod, new byte[32], _headers[signedBlock].Hash!.BytesToArray()))
                     .TestObject;
                 tx.SenderAddress = signer;
@@ -242,7 +243,7 @@ public class XdcExtendedRpcModuleTests
             Substitute.For<IForkInfo>(),
             new XdcChainSpecEngineParameters(),
             _epochSwitchManager,
-            _signingTxCache,
+            new SigningTxCache(_blockTree, _specProvider),
             Substitute.For<IEthereumEcdsa>());
     }
 }
