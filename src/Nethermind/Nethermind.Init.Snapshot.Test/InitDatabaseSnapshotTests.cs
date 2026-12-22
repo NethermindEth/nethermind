@@ -775,7 +775,7 @@ public class InitDatabaseSnapshotTests
         _snapshotConfig.Enabled = false;
         DbConfig dbConfig = new();
         RocksDbFactory factory = new(
-            new RocksDbConfigFactory(dbConfig, new PruningConfig(), new TestHardwareInfo(), LimboLogs.Instance, validateConfig: false),
+            new RocksDbConfigFactory(dbConfig, new TestHardwareInfo(), LimboLogs.Instance, validateConfig: false),
             dbConfig, new InitConfig { BaseDbPath = _dbPath }, new HyperClockCacheWrapper(), new RealFileSystem(), LimboLogs.Instance);
         IOException exception = Assert.Throws<IOException>(() => factory.CreateDb(new DbSettings(DbNames.State, DbNames.State)))!;
 
