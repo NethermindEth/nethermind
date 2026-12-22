@@ -11,7 +11,7 @@ namespace Nethermind.Merge.AuRa.Withdrawals;
 
 public class WithdrawalContractFactory : IWithdrawalContractFactory
 {
-    private readonly Address _contractAddress;
+    private readonly Address? _contractAddress;
 
     public WithdrawalContractFactory(AuRaChainSpecEngineParameters parameters)
     {
@@ -24,6 +24,6 @@ public class WithdrawalContractFactory : IWithdrawalContractFactory
     {
         ArgumentNullException.ThrowIfNull(processor);
 
-        return new WithdrawalContract(processor, _contractAddress);
+        return new WithdrawalContract(processor, _contractAddress ?? throw new InvalidOperationException("AuRa chainspec has no withdrawal contract address."));
     }
 }

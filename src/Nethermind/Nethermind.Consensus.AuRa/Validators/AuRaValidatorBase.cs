@@ -21,17 +21,17 @@ namespace Nethermind.Consensus.AuRa.Validators
         private readonly IValidSealerStrategy _validSealerStrategy = validSealerStrategy ?? throw new ArgumentNullException(nameof(validSealerStrategy));
         private readonly ILogger _logger = logManager?.GetClassLogger<AuRaValidatorBase>() ?? throw new ArgumentNullException(nameof(logManager));
 
-        public Address[] Validators { get; protected internal set; }
+        public Address[]? Validators { get; protected internal set; }
 
         protected ulong InitBlockNumber { get; } = startBlockNumber;
         protected internal bool ForSealing { get; } = forSealing;
         protected IValidatorStore ValidatorStore { get; } = validatorStore ?? throw new ArgumentNullException(nameof(validatorStore));
 
-        protected void InitValidatorStore()
+        protected void InitValidatorStore(Address[] validators)
         {
             if (!ForSealing && InitBlockNumber == DefaultStartBlockNumber)
             {
-                ValidatorStore.SetValidators(InitBlockNumber, Validators);
+                ValidatorStore.SetValidators(InitBlockNumber, validators);
             }
         }
 
@@ -40,11 +40,11 @@ namespace Nethermind.Consensus.AuRa.Validators
             if (!options.ContainsFlag(ProcessingOptions.ProducingBlock) && !block.IsGenesis)
             {
                 ulong auRaStep = block.Header.RequireAuRa().AuRaStep;
-                if (!_validSealerStrategy.IsValidSealer(Validators, block.Beneficiary, auRaStep, out Address expectedAddress))
+                if (!_validSealerStrategy.IsValidSealer(Validators ?? throw new InvalidOperationException("Validators are not loaded."), block.Beneficiary, auRaStep, out Address? expectedAddress))
                 {
                     string reason = $"Incorrect proposer at step {auRaStep}, expected {expectedAddress}, but found {block.Beneficiary}";
                     if (_logger.IsError) _logger.Error($"Proposed block is not valid {block.ToString(Block.Format.FullHashAndNumber)}. {reason}.");
-                    this.GetReportingValidator().ReportBenign(block.Beneficiary, block.Number, IReportingValidator.BenignCause.IncorrectProposer);
+                    this.GetReportingValidator().ReportBenign(block.Beneficiary!, block.Number, IReportingValidator.BenignCause.IncorrectProposer);
                     throw new InvalidBlockException(block, reason);
                 }
             }
