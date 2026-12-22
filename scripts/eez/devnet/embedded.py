@@ -199,6 +199,7 @@ def adapt(suite, source):
         "native_system": "use serde_json::{Value, json};",
         "contract_post": "use std::time::{Duration, Instant};",
         "partial_consumption": "const TIMEOUT: Duration = Duration::from_mins(6);",
+        "resumption": "use std::time::{Duration, SystemTime, UNIX_EPOCH};",
     }.get(suite, "use std::time::Duration;")
     after(module_marker, '\n\n#[path = "nethermind/mod.rs"]\nmod nethermind;')
     if suite == "native_system":

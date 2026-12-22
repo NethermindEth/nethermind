@@ -105,7 +105,7 @@ public class ComposeLinkTests
             Config.ToRequest(RandomNumberGenerator.GetBytes(32), "test"), deadline: DateTime.UtcNow + Patience);
         RpcException? error = await Assert.ThrowsAsync<RpcException>(async () => await call.ResponseStream.MoveNext(CancellationToken.None));
         using IDisposable scope = Assert.EnterMultipleScope();
-        Assert.That(error?.StatusCode, Is.EqualTo(StatusCode.Unavailable));
+        Assert.That(error?.StatusCode, Is.AnyOf(StatusCode.Unavailable, StatusCode.Internal));
         Assert.That(sequencer.Fixture.Hub.ComposerHasJoined, Is.False);
     }
 

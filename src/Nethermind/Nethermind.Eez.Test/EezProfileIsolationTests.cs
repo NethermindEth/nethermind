@@ -194,7 +194,11 @@ public class EezProfileIsolationTests
     }
 
     private static ChainSpec Eezl2Genesis() =>
-        new() { Allocations = new Dictionary<Address, ChainSpecAllocation> { [EezConstants.Eezl2Address] = new() { Code = [0x00] } } };
+        new()
+        {
+            Genesis = Build.A.Block.WithGasLimit(29_000_000).TestObject,
+            Allocations = new Dictionary<Address, ChainSpecAllocation> { [EezConstants.Eezl2Address] = new() { Code = [0x00] } },
+        };
 
     private static string Genesis(string content)
     {
