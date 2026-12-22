@@ -369,6 +369,10 @@ public class HistoryPruner : IHistoryPruner, IAsyncDisposable
 
     private void SchedulePruneHistory(CancellationToken cancellationToken, Action? onScheduleRejected)
     {
+        // Access lists exist only from the first post-fork block, so until the head carries one there is nothing to prune
+        // and a pass would only sweep empty ranges up to the cutoff.
+        if (_balPruningOnly && _blockTree.Head?.Header.BlockAccessListHash is null) return;
+
         if (!_disposed && Volatile.Read(ref _currentlyPruning) == 0)
         {
             Task.Run(() =>

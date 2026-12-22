@@ -383,6 +383,39 @@ public class HistoryPrunerTests
         balStore.Received(1).DeleteRange(1, 42_400);
     }
 
+    [Test]
+    public async Task Scheduled_bal_only_pass_waits_for_a_head_with_an_access_list()
+    {
+        const ulong postForkHead = BalOnlyHead + 100_000;
+        const ulong postForkCutoff = 142_400;
+        TaskCompletionSource deleted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource anyDelete = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        IBlockTree blockTree = Substitute.For<IBlockTree>();
+        IBlockAccessListStore balStore = Substitute.For<IBlockAccessListStore>();
+        balStore.When(static s => s.DeleteRange(Arg.Any<ulong>(), Arg.Any<ulong>())).Do(_ => anyDelete.TrySetResult());
+        balStore.When(static s => s.DeleteRange(Arg.Any<ulong>(), postForkCutoff)).Do(_ => deleted.TrySetResult());
+        await using BackgroundTaskScheduler scheduler = new(Substitute.For<IBranchProcessor>(), Substitute.For<IChainHeadInfoProvider>(), 1, 16, LimboLogs.Instance);
+        using IContainer container = CreateBalOnlyContainer(blockTree, Substitute.For<IReceiptPruner>(), balStore, scheduler: scheduler);
+        HistoryPruner pruner = (HistoryPruner)container.Resolve<IHistoryPruner>();
+        blockTree.SyncPivot.Returns((postForkHead, Keccak.Zero));
+
+        // Before the fork the head has no access list, so nothing is scheduled.
+        blockTree.Head.Returns(Build.A.Block.WithNumber(BalOnlyHead).TestObject);
+        pruner.SchedulePruneHistory();
+        // Gives a wrongly scheduled pass time to land before the head moves; the guarded path never schedules one.
+        Assert.That(await Task.WhenAny(anyDelete.Task, Task.Delay(TimeSpan.FromMilliseconds(500))), Is.Not.SameAs(anyDelete.Task));
+
+        blockTree.Head.Returns(Build.A.Block.WithNumber(postForkHead).WithBlockAccessListHash(Keccak.OfAnEmptySequenceRlp).TestObject);
+        pruner.SchedulePruneHistory();
+
+        await deleted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        using (Assert.EnterMultipleScope())
+        {
+            balStore.Received(1).DeleteRange(1, postForkCutoff);
+            balStore.DidNotReceive().DeleteRange(Arg.Any<ulong>(), 42_400);
+        }
+    }
+
     [TestCase(HistoryRetentionConstants.HistoryPruneEpochs, 42_400UL)]
     [TestCase(15_000UL, 19_968UL)]
     public void Default_bal_retention_is_the_chain_floor(ulong minBalRetentionEpochs, ulong expectedCutoff)
@@ -406,7 +439,7 @@ public class HistoryPrunerTests
         bool fullSync = false)
     {
         blockTree.SyncPivot.Returns((BalOnlyHead, Keccak.Zero));
-        blockTree.Head.Returns(Build.A.Block.WithNumber(BalOnlyHead).TestObject);
+        blockTree.Head.Returns(Build.A.Block.WithNumber(BalOnlyHead).WithBlockAccessListHash(Keccak.OfAnEmptySequenceRlp).TestObject);
         // Lowered to an explicit retention so short windows pass the floor check.
         minBalRetentionEpochs = ulong.Min(minBalRetentionEpochs, balRetentionEpochs ?? ulong.MaxValue);
         ContainerBuilder builder = new ContainerBuilder()
