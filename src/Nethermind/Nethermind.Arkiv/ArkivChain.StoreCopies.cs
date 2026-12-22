@@ -21,7 +21,7 @@ namespace Nethermind.Arkiv;
 
 public sealed partial class ArkivChain
 {
-    private string CheckpointRoot => StoreDirectoryPath + ".checkpoints";
+    private string CheckpointRoot => _storeDirectory + ".checkpoints";
 
     private Task _checkpointing = Task.CompletedTask;
     // Copies a restore found unusable: the next copy replaces them, whatever their block. Under the execution lock.
@@ -203,12 +203,12 @@ public sealed partial class ArkivChain
                 "makes copies for later reorgs.");
         }
 
-        string staging = Path.GetFullPath(RestoreStagingPath(_storeDirectory));
+        string staging = RestoreStaging;
         string stagingParent = Path.GetDirectoryName(staging)!;
         // Refused once the copies on the new branch's ancestry are found, before any of them is sized, staged, opened or
         // swapped in: a backup is an earlier restore's, which only the operator removes, and is never this restore's
         // predecessor (RestoreCheckpoint checks again just before the journal).
-        string backup = Path.GetFullPath(RestoreBackupPath(_storeDirectory));
+        string backup = RestoreBackup;
         if (Directory.Exists(backup)) throw new IOException($"Arkiv: restore backup already exists at {backup}");
         // A staging directory left by a stopped restore takes the space the copies below are checked against.
         if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
@@ -291,8 +291,8 @@ public sealed partial class ArkivChain
             throw new InvalidDataException("Arkiv: checkpoint ancestry header has no hash or state root");
         }
 
-        string backup = Path.GetFullPath(RestoreBackupPath(_storeDirectory));
-        string staging = Path.GetFullPath(RestoreStagingPath(_storeDirectory));
+        string backup = RestoreBackup;
+        string staging = RestoreStaging;
         Hash256 previousManagedHash = Head.Hash;
 
         BlockHeader actualHead = PrepareCheckpointCandidate(copy, header, tree, staging);
@@ -328,8 +328,8 @@ public sealed partial class ArkivChain
         CloseNative();
         try
         {
-            Directory.Move(StoreDirectoryPath, Path.GetFullPath(RestoreBackupPath(_storeDirectory)));
-            Directory.Move(Path.GetFullPath(RestoreStagingPath(_storeDirectory)), StoreDirectoryPath);
+            Directory.Move(_storeDirectory, RestoreBackup);
+            Directory.Move(RestoreStaging, _storeDirectory);
             // Without startup recovery, so that nothing is written to the arkiv database before the batch.
             OpenNative(recoverStartup: false);
             byte[] head = ArkivNative.Head(_handle);
@@ -347,13 +347,6 @@ public sealed partial class ArkivChain
             ReopenAfterRestoreFailure();
             throw;
         }
-    }
-
-    /// <summary>Closes the native store. For the integrator: package L's version, which also waits for reads in progress, replaces this one.</summary>
-    private void CloseNative()
-    {
-        if (_handle != 0) ArkivNative.arkiv_close(_handle);
-        _handle = 0;
     }
 
     /// <summary>
@@ -390,9 +383,7 @@ public sealed partial class ArkivChain
         try
         {
             // The candidate is copied beside the live directory, so each subsequent Directory.Move is a rename within
-            // one filesystem: the live directory is neither a mount point nor a link, as the start refuses both
-            // (RefuseUnswappableStoreDirectory). The old live directory remains open and untouched while this copy is
-            // completed and checked.
+            // one filesystem. The old live directory remains open and untouched while this copy is completed and checked.
             CopyCandidate(copy, staging);
             try
             {

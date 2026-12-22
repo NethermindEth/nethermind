@@ -33,7 +33,6 @@ namespace Nethermind.Arkiv.Test;
 public sealed class ArkivChainCopyTests
 {
     private static readonly byte[] RestoreJournalKey = [0x05, (byte)'R'];
-    private static readonly byte[] HistoryTrackingKey = [0x05, (byte)'T'];
     private static readonly byte[] HeadKey = [0x05, (byte)'H'];
 
     private string _directory = null!;
@@ -158,7 +157,7 @@ public sealed class ArkivChainCopyTests
         }
     }
 
-    private const string ARead = "a read", AnRpc = "an RPC", ACall = "a call", TheServingWorker = "the serving worker",
+    private const string ARead = "a read", ACall = "a call", TheServingWorker = "the serving worker",
         AnAcceptance = "a block's acceptance", ABuildsPreparation = "a build's preparation", APurgeKeyQuery = "a purge-key query",
         ABuild = "a build", ABuildSession = "a build session", AnInstall = "an install", ARegisteredRead = "a registered read";
 
@@ -168,7 +167,6 @@ public sealed class ArkivChainCopyTests
     /// on over it. A call and an install then refuse (an incomplete call, a store past genesis), past the reopen.
     /// </summary>
     [TestCase(ARead)]
-    [TestCase(AnRpc)]
     [TestCase(ACall)]
     [TestCase(TheServingWorker)]
     [TestCase(AnAcceptance)]
@@ -196,7 +194,6 @@ public sealed class ArkivChainCopyTests
             switch (first)
             {
                 case ARead: _ = chain.Account(Address.Zero); break;
-                case AnRpc: _ = chain.Rpc("arkiv_getEntityCount", "[]"); break;
                 case ACall:
                     Assert.That(() => chain.Call(B(120).Header, new { }), Throws.Exception.With.Message.Contains("missing field"));
                     break;
@@ -227,7 +224,7 @@ public sealed class ArkivChainCopyTests
     private const string Paused = "reads for requests and the serving worker can try it again on their next use once 5 s have passed since that try";
 
     /// <summary>The reads for requests that need the native store (<see cref="ClosedBySwap.Read"/>).</summary>
-    private static readonly string[] ReadsForRequests = [ARead, AnRpc, ARegisteredRead];
+    private static readonly string[] ReadsForRequests = [ARead, ARegisteredRead];
 
     /// <summary>
     /// A rollback that failed after a failed swap, and keeps failing, tried again by reads for requests: the first read
@@ -343,15 +340,14 @@ public sealed class ArkivChainCopyTests
         public int Opens { get; set; }
 
         /// <summary>
-        /// A read for a request that needs the native store: an account read (<see cref="ARead"/>), a direct RPC
-        /// (<see cref="AnRpc"/>), or a registered module's read (<see cref="ARegisteredRead"/>), which must answer.
+        /// A read for a request that needs the native store: an account read (<see cref="ARead"/>), or a registered
+        /// module's read (<see cref="ARegisteredRead"/>), which must answer.
         /// </summary>
         public void Read(string read)
         {
             switch (read)
             {
                 case ARead: _ = chain.Account(Address.Zero); break;
-                case AnRpc: _ = chain.Rpc("arkiv_getEntityCount", "[]"); break;
                 case ARegisteredRead:
                     Assert.That(module.arkiv_getEntityCount().Result.ResultType, Is.EqualTo(ResultType.Success));
                     break;
@@ -396,15 +392,14 @@ public sealed class ArkivChainCopyTests
     }
 
     /// <summary>
-    /// A rollback that failed after a failed swap, tried again by a read or an RPC once the store's files are missing (a
+    /// A rollback that failed after a failed swap, tried again by a read once the store's files are missing (a
     /// detached volume, say) while the arkiv database records the node's progress, is refused as a start is: no genesis
     /// store is made over the progress. The store stays closed, the arkiv database (its head, its entity history) is left
     /// as it was, and the error names the refusal. Once the files are back, the next use after the pause between tries
     /// (<see cref="ArkivChain.RollbackRetryInterval"/>) reopens the store at the head the node had.
     /// </summary>
-    [TestCase(ARead)]
-    [TestCase(AnRpc)]
-    public void A_rollback_tried_again_over_a_missing_store_is_refused_as_a_start_is(string first)
+    [Test]
+    public void A_rollback_tried_again_over_a_missing_store_is_refused_as_a_start_is()
     {
         HookLogger logger = new();
         MemDb db = new();
@@ -423,13 +418,8 @@ public sealed class ArkivChainCopyTests
             Assert.That(chain.Handle, Is.Zero, "the store is closed");
             Directory.Move(chain.StoreDirectory, detached);
             string[] before = Contents(db);
-            void Use()
-            {
-                if (first == ARead) _ = chain.Account(Address.Zero);
-                else _ = chain.Rpc("arkiv_getEntityCount", "[]");
-            }
 
-            Assert.That(() => Use(), Throws.TypeOf<IOException>()
+            Assert.That(() => chain.Account(Address.Zero), Throws.TypeOf<IOException>()
                 .With.Message.StartsWith("Arkiv: the store has been closed since a failed swap could not be rolled back")
                 .And.Message.Contains("refusing to create a new genesis store"));
             using (Assert.EnterMultipleScope())
@@ -443,81 +433,7 @@ public sealed class ArkivChainCopyTests
             // Once the files are back, the next use after the pause between tries reopens the store at the head the node had.
             Directory.Move(detached, chain.StoreDirectory);
             clock.Advance(ArkivChain.RollbackRetryInterval);
-            Use();
-            Assert.That((chain.Head, NativeTag(chain)), Is.EqualTo(((120UL, B(120).Hash!), B(120).Hash!)));
-        }
-    }
-
-    /// <summary>
-    /// A registered read over a database kept before the history-tracking stamp existed, while a rollback that failed
-    /// after a failed swap leaves the store closed and its files are missing (a detached volume, say), with no restore's
-    /// journal left. A read that needs the native store (a count, an existence read at the recorded head itself) tries
-    /// the store's reopen again, or within the pause after a failed try throws its failure, before the one-time rebuild
-    /// of the entity history, so its refusal runs no rebuild and leaves every row of the arkiv database as it was, with
-    /// no stamp. A past entity, read from the arkiv database alone, is still answered while the store is closed, after
-    /// the rebuild. Once the files are back, the next read that needs the store after the pause between tries
-    /// (<see cref="ArkivChain.RollbackRetryInterval"/>) reopens it at the head the node had.
-    /// </summary>
-    [Test]
-    public void A_registered_read_refused_by_the_reopen_after_a_failed_swap_writes_nothing_over_an_older_database()
-    {
-        HookLogger logger = new();
-        MemDb db = new();
-        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
-        tree.Head.Returns(B(120));
-        using (ArkivChain seed = OpenNode(db, tree: tree))
-        {
-            for (int n = 1; n <= 120; n++) seed.ExecuteAndCopy(B(n));
-        }
-        // As an earlier version left the database: no history-tracking stamp, so the next start arms the rebuild.
-        db[HistoryTrackingKey] = null;
-
-        ManualClock clock = new();
-        using ArkivChain chain = OpenNode(db, logs: logger.Manager, tree: tree, clock: clock);
-        ArkivRpcModule rpc = new(chain, tree);
-        Block fork = RabdiFixture.Sibling(B(101));
-        _tree[fork.Hash!] = fork;
-        // The restored store fails to open as the swap reopens it, and the rollback's reopen fails too.
-        logger.OnInfo = text =>
-        {
-            if (text.StartsWith("Arkiv store at", StringComparison.Ordinal)) throw new IOException("injected open failure");
-        };
-        Assert.That(() => chain.Execute(fork, commit: true), Throws.TypeOf<IOException>().With.Message.EqualTo("injected open failure"));
-        logger.OnInfo = null;
-        string detached = chain.StoreDirectory + ".detached";
-        Directory.Move(chain.StoreDirectory, detached);
-        string[] before = Contents(db);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(() => rpc.arkiv_getEntityCount(), Throws.TypeOf<IOException>()
-                .With.Message.StartsWith("Arkiv: the store has been closed since a failed swap could not be rolled back")
-                .And.Message.Contains("refusing to create a new genesis store"));
-            // An existence read at the recorded head itself needs the store too, as one that names no block does.
-            Assert.That(() => rpc.arkiv_debugEntityExists(Keccak.Zero, "120"), Throws.TypeOf<IOException>()
-                .With.Message.Contains("refusing to create a new genesis store"));
-            Assert.That(Contents(db), Is.EqualTo(before), "the arkiv database left as it was");
-            Assert.That(db[HistoryTrackingKey], Is.Null, "no stamp");
-            Assert.That(chain.Handle, Is.Zero, "still closed");
-            Assert.That(chain.Head, Is.EqualTo((120UL, B(120).Hash!)), "the head kept");
-        }
-
-        // The fixture's first entity comes after block 120, so the past read finds none, from the arkiv database alone.
-        ResultWrapper<JsonElement?> past = rpc.arkiv_debugEntityExists(Keccak.Zero, "60");
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(past.Result.ResultType, Is.EqualTo(ResultType.Success));
-            Assert.That(past.Data?.GetBoolean(), Is.False);
-            Assert.That(db[HistoryTrackingKey], Is.EqualTo(new byte[] { 1 }), "the rebuild certified the archive");
-            Assert.That(chain.Handle, Is.Zero, "still closed");
-        }
-
-        Directory.Move(detached, chain.StoreDirectory);
-        clock.Advance(ArkivChain.RollbackRetryInterval);
-        ResultWrapper<JsonElement?> count = rpc.arkiv_getEntityCount();
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(count.Result.ResultType, Is.EqualTo(ResultType.Success));
+            _ = chain.Account(Address.Zero);
             Assert.That((chain.Head, NativeTag(chain)), Is.EqualTo(((120UL, B(120).Hash!), B(120).Hash!)));
         }
     }
@@ -583,16 +499,14 @@ public sealed class ArkivChainCopyTests
 
     /// <summary>
     /// A reopen after a failed swap that finds a genesis store in the store directory (a new volume, say) and fails
-    /// during its rewind to genesis: in the scan of the entity history, in the read of the history-tracking stamp, or
-    /// in a write to a batch that, as the production database's does, applies its writes only when it is disposed. The
-    /// rewind reads everything first and writes the head, the history's removal and the stamp in one batch, so the head,
-    /// the entity history and every other row are left as they were, and a past entity is answered as before, from the
-    /// arkiv database alone. Once the fault clears, the next read that needs the store after the pause between tries
-    /// (<see cref="ArkivChain.RollbackRetryInterval"/>) reopens it and completes the rewind, and is refused as one whose
-    /// head is not the canonical tip.
+    /// during its rewind to genesis: in the scan of the entity history, or in a write to a batch that, as the production
+    /// database's does, applies its writes only when it is disposed. The rewind reads everything first and writes the
+    /// head and the history's removal in one batch, so the head, the entity history and every other row are left as they
+    /// were, and a past entity is answered as before, from the arkiv database alone. Once the fault clears, the next read
+    /// that needs the store after the pause between tries (<see cref="ArkivChain.RollbackRetryInterval"/>) reopens it and
+    /// completes the rewind, and is refused as one whose head is not the canonical tip.
     /// </summary>
     [TestCase("its history scan")]
-    [TestCase("its stamp's read")]
     [TestCase("its batch")]
     public void A_reopen_whose_rewind_to_genesis_fails_writes_none_of_it(string fault)
     {
@@ -627,17 +541,13 @@ public sealed class ArkivChainCopyTests
         Assert.That(rpc.arkiv_debugEntityExists(entity, past).Data?.GetBoolean(), Is.True);
         string[] before = Contents(db);
 
-        string failure;
-        switch (fault)
-        {
-            case "its history scan": (db.FailScanAfter, failure) = (index.Key, "injected scan failure"); break;
-            case "its stamp's read": (db.FailsStampRead, failure) = (true, "injected stamp read failure"); break;
-            default: (db.FailsHeadWrite, failure) = (true, "injected head write failure"); break;
-        }
+        string failure = "injected head write failure";
+        if (fault == "its history scan") (db.FailScanAfter, failure) = (index.Key, "injected scan failure");
+        else db.FailsHeadWrite = true;
         Assert.That(() => rpc.arkiv_getEntityCount(), Throws.TypeOf<IOException>()
             .With.Message.StartsWith("Arkiv: the store has been closed since a failed swap could not be rolled back")
             .And.Message.Contains(failure));
-        (db.FailScanAfter, db.FailsStampRead, db.FailsHeadWrite) = (null, false, false);
+        (db.FailScanAfter, db.FailsHeadWrite) = (null, false);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(before.Count(row => row.StartsWith("04", StringComparison.Ordinal)), Is.GreaterThan(0), "entity snapshots to keep");
@@ -645,6 +555,7 @@ public sealed class ArkivChainCopyTests
             Assert.That(chain.Head, Is.EqualTo((560UL, B(560).Hash!)), "the head kept");
             Assert.That(chain.Handle, Is.Zero, "still closed");
             Assert.That(rpc.arkiv_debugEntityExists(entity, past).Data?.GetBoolean(), Is.True, "the past entity answered as before");
+            Assert.That(() => rpc.arkiv_debugEntityExists(entity, "560"), Throws.TypeOf<IOException>(), "at the recorded head the store answers");
         }
 
         clock.Advance(ArkivChain.RollbackRetryInterval);
@@ -654,61 +565,7 @@ public sealed class ArkivChainCopyTests
             Assert.That(chain.Handle, Is.Not.Zero, "reopened by the read");
             Assert.That(chain.Head.Number, Is.Zero, "the rewind completed");
             Assert.That(Contents(db).Count(row => row.StartsWith("04", StringComparison.Ordinal)), Is.Zero, "the history above genesis removed");
-            Assert.That(db[HistoryTrackingKey], Is.EqualTo(new byte[] { 1 }));
             Assert.That(count.ErrorCode, Is.EqualTo(-32006), "refused, not answered at genesis");
-            Assert.That(count.Data?.GetProperty("latest").GetUInt64(), Is.Zero);
-        }
-    }
-
-    /// <summary>
-    /// A reopen after a failed swap that finds a genesis store in the store directory, over an arkiv database whose
-    /// history-tracking stamp is missing (as an earlier version leaves it), and fails after its rewind, at the open's
-    /// next read of the stamp. The rewind writes the stamp in its own batch, so the head at genesis, the entity history
-    /// removed above it and the stamp are all written, as a completed open leaves them, and the next read is refused as
-    /// one whose head is not the canonical tip.
-    /// </summary>
-    [Test]
-    public void A_reopen_that_fails_after_its_rewind_to_genesis_keeps_the_rewind_with_its_stamp()
-    {
-        HookLogger logger = new();
-        RewindFaultingDb db = new();
-        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
-        tree.Head.Returns(B(560));
-        using ArkivChain chain = OpenNode(db, logs: logger.Manager, tree: tree);
-        for (int n = 1; n <= 560; n++) chain.ExecuteAndCopy(B(n));
-        ArkivRpcModule rpc = new(chain, tree);
-        Block fork = RabdiFixture.Sibling(B(551));
-        _tree[fork.Hash!] = fork;
-        // The restored store fails to open as the swap reopens it, and the rollback's reopen fails too.
-        logger.OnInfo = text =>
-        {
-            if (text.StartsWith("Arkiv store at", StringComparison.Ordinal)) throw new IOException("injected open failure");
-        };
-        Assert.That(() => chain.Execute(fork, commit: true), Throws.TypeOf<IOException>().With.Message.EqualTo("injected open failure"));
-        logger.OnInfo = null;
-        // A genesis store takes the store's place, and the stamp is missing.
-        string other = Path.Combine(_directory, "other");
-        using (RabdiFixture.OpenChain(other, new MemDb(), RabdiFixture.BlockTreeOver(_tree))) { }
-        Directory.Move(chain.StoreDirectory, chain.StoreDirectory + ".kept");
-        Directory.Move(Path.Combine(other, "store"), chain.StoreDirectory);
-        db[HistoryTrackingKey] = null;
-        int snapshots = Contents(db).Count(row => row.StartsWith("04", StringComparison.Ordinal));
-
-        // The rewind reads the stamp once; the open's next read of it fails.
-        db.StampReadsBeforeFailure = 1;
-        Assert.That(() => rpc.arkiv_getEntityCount(), Throws.TypeOf<IOException>()
-            .With.Message.StartsWith("Arkiv: the store has been closed since a failed swap could not be rolled back")
-            .And.Message.Contains("injected stamp read failure"));
-        db.StampReadsBeforeFailure = null;
-        ResultWrapper<JsonElement?> count = rpc.arkiv_getEntityCount();
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(snapshots, Is.GreaterThan(0), "entity snapshots to remove");
-            Assert.That(chain.Head.Number, Is.Zero, "the rewind written");
-            Assert.That(Contents(db).Count(row => row.StartsWith("04", StringComparison.Ordinal)), Is.Zero, "the history above genesis removed");
-            Assert.That(db[HistoryTrackingKey], Is.EqualTo(new byte[] { 1 }), "the stamp written with the rewind");
-            Assert.That(chain.Handle, Is.Zero, "still closed");
-            Assert.That(count.ErrorCode, Is.EqualTo(-32006), "refused at its admission");
             Assert.That(count.Data?.GetProperty("latest").GetUInt64(), Is.Zero);
         }
     }
@@ -1001,27 +858,14 @@ public sealed class ArkivChainCopyTests
         db.GetAll().Select(e => $"{Convert.ToHexString(e.Key)}={Convert.ToHexString(e.Value)}").Order(StringComparer.Ordinal).ToArray();
 
     /// <summary>
-    /// An arkiv database whose scans can fail just after they return the row <see cref="FailScanAfter"/>, whose reads of
-    /// the history-tracking stamp can fail (each, or the one after <see cref="StampReadsBeforeFailure"/> reads), and
-    /// whose batches write each change at once, as MemDb's do, or, while <see cref="FailsHeadWrite"/> is set, hold their
-    /// writes until they are disposed, as the production database's do, and fail the write of the recorded head.
+    /// An arkiv database whose scans can fail just after they return the row <see cref="FailScanAfter"/>, and whose
+    /// batches write each change at once, as MemDb's do, or, while <see cref="FailsHeadWrite"/> is set, hold their writes
+    /// until they are disposed, as the production database's do, and fail the write of the recorded head.
     /// </summary>
     private sealed class RewindFaultingDb : MemDb, IDb
     {
         public byte[]? FailScanAfter { get; set; }
-        public bool FailsStampRead { get; set; }
-        public int? StampReadsBeforeFailure { get; set; }
         public bool FailsHeadWrite { get; set; }
-
-        public override byte[]? Get(ReadOnlySpan<byte> key, ReadFlags flags = ReadFlags.None)
-        {
-            if (key.SequenceEqual(HistoryTrackingKey))
-            {
-                if (FailsStampRead || StampReadsBeforeFailure == 0) throw new IOException("injected stamp read failure");
-                if (StampReadsBeforeFailure is { } left) StampReadsBeforeFailure = left - 1;
-            }
-            return base.Get(key, flags);
-        }
 
         public override IWriteBatch StartWriteBatch() => FailsHeadWrite ? new HeadFailingBatch(new InMemoryWriteBatch(this)) : base.StartWriteBatch();
 

@@ -23,7 +23,7 @@ public sealed partial class ArkivChain
     internal static readonly TimeSpan ServedStateInterval = TimeSpan.FromMinutes(10);
     private const int ServedStatesKept = 2;
 
-    private string ServedRoot => StoreDirectoryPath + ".served";
+    private string ServedRoot => _storeDirectory + ".served";
     private readonly Lock _servedLock = new();
     // Newest first. Under _servedLock, as are the two below.
     private readonly List<ArkivServedState> _served = [];
@@ -217,7 +217,7 @@ public sealed partial class ArkivChain
     private const byte InstallReported = 2;
 
     /// <summary>What a state sync works in: the downloaded file and the store built from it. A start removes it.</summary>
-    private string IncomingDirectory => StoreDirectoryPath + ".incoming";
+    private string IncomingDirectory => _storeDirectory + ".incoming";
     private string IncomingStoreDirectory => Path.Combine(IncomingDirectory, "store");
     internal string IncomingStateFile => Path.Combine(IncomingDirectory, "state");
 
@@ -264,9 +264,9 @@ public sealed partial class ArkivChain
             ReopenAfterFailedRollback();
             RecoverPending();
             if (!CanInstall(header)) return false;
-            string backup = Path.GetFullPath(RestoreBackupPath(_storeDirectory));
+            string backup = RestoreBackup;
             if (Directory.Exists(backup)) throw new IOException($"Arkiv: restore backup already exists at {backup}");
-            string staging = Path.GetFullPath(RestoreStagingPath(_storeDirectory));
+            string staging = RestoreStaging;
             if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
 
             try

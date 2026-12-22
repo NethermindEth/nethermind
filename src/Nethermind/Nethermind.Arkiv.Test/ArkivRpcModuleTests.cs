@@ -46,7 +46,6 @@ public class ArkivRpcModuleTests
 [NonParallelizable]
 public class ArkivCanonicalRpcTests
 {
-    private static readonly byte[] HistoryTrackingKey = [0x05, (byte)'T'];
     private string _directory = null!;
     private MemDb _db = null!;
     private Dictionary<Hash256, Block> _tree = null!;
@@ -198,45 +197,6 @@ public class ArkivCanonicalRpcTests
         }
     }
 
-    [Test]
-    public void A_complete_legacy_archive_without_history_tracking_answers_past_reads_once_checked()
-    {
-        int knownHeight = RabdiFixture.EntityBlockIndexes.First() + 1;
-        Block canonical = RabdiFixture.Blocks[knownHeight + 9];
-        IBlockTree blockTree = RabdiFixture.BlockTreeOver(_tree);
-        blockTree.Head.Returns(canonical);
-        Hash256 key = null!;
-        string? original;
-
-        using (ArkivChain chain = RabdiFixture.OpenChain(_directory, _db, blockTree))
-        {
-            for (int number = 1; number <= (int)canonical.Number; number++)
-            {
-                ArkivBlockResult result = chain.Execute(RabdiFixture.Blocks[number - 1], commit: true);
-                if (number == knownHeight) key = result.Entities[0].Key;
-            }
-            original = new ArkivRpcModule(chain, blockTree).arkiv_getEntity(key, knownHeight.ToString()).Data?.GetRawText();
-        }
-
-        // As an earlier version left the database: no history-tracking stamp. Every block's cached result reaches its
-        // header's root, so the first read's check finds the archive complete.
-        _db[HistoryTrackingKey] = null;
-
-        using ArkivChain reopened = RabdiFixture.OpenChain(_directory, _db, blockTree);
-        ArkivRpcModule rpc = new(reopened, blockTree);
-        ResultWrapper<JsonElement?> atCreation = rpc.arkiv_getEntity(key, knownHeight.ToString());
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(original, Is.Not.Null, "the entity exists at its creation block");
-            AssertSuccess(atCreation);
-            Assert.That(atCreation.Data?.GetRawText(), Is.EqualTo(original));
-            AssertSuccess(rpc.arkiv_getEntity(key, "1"));
-            AssertSuccess(rpc.arkiv_getEntity(key));
-            Assert.That(_db[HistoryTrackingKey], Is.EqualTo(new byte[] { 1 }), "the check stamped the database");
-        }
-    }
-
     [TestCase(true, TestName = "A_refusal_reports_the_requested_block_and_the_committed_height(held parent view)")]
     [TestCase(false, TestName = "A_refusal_reports_the_requested_block_and_the_committed_height(off the canonical chain)")]
     public void A_refusal_reports_the_requested_block_and_the_committed_height(bool heldParentView)
@@ -264,6 +224,29 @@ public class ArkivCanonicalRpcTests
         {
             AssertUnavailable(rpc.arkiv_getEntityCount(), committed, committed);
             AssertUnavailable(rpc.arkiv_query("*"), committed, committed);
+        }
+    }
+
+    /// <summary>
+    /// A cursor the node will not resume from is answered with the reference's code and data, and not as a node short of
+    /// resources, which the HTTP server would answer with status 503.
+    /// </summary>
+    [Test]
+    public void A_refused_cursor_is_not_reported_as_the_nodes_own_limit()
+    {
+        IBlockTree blockTree = RabdiFixture.BlockTreeOver(_tree);
+        blockTree.Head.Returns(RabdiFixture.Blocks[0]);
+        using ArkivChain chain = RabdiFixture.OpenChain(_directory, _db, blockTree);
+        chain.Execute(RabdiFixture.Blocks[0], commit: true);
+
+        ResultWrapper<JsonElement?> refused = new ArkivRpcModule(chain, blockTree).arkiv_query("*", JsonSerializer.SerializeToElement(new { cursor = "not a cursor" }));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(refused.ErrorCode, Is.EqualTo(ErrorCodes.LimitExceeded), refused.Result.Error);
+            Assert.That(refused.HasErrorData, Is.True);
+            Assert.That(refused.Data?.GetProperty("message").GetString(), Is.EqualTo(refused.Result.Error));
+            Assert.That(JsonRpcResponseWriter.IsResourceUnavailableError(refused), Is.False);
         }
     }
 

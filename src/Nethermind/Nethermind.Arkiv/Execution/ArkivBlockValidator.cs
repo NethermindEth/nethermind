@@ -7,6 +7,7 @@ using Nethermind.Core;
 using Nethermind.Core.Messages;
 using Nethermind.Core.Specs;
 using Nethermind.Crypto;
+using Nethermind.Evm;
 using Nethermind.Logging;
 using Nethermind.TxPool;
 
@@ -62,6 +63,30 @@ public sealed class ArkivBlockValidator : BlockValidator
                 errorMessage = isWellFormed.Error;
                 return false;
             }
+        }
+
+        return true;
+    }
+
+    // Arkiv's executor neither reads a blob fee cap nor charges for blob gas, so a cap below the blob base fee is valid.
+    protected override bool ValidateEip4844Fields(Block block, IReleaseSpec spec, ref string? error)
+    {
+        if (!spec.IsEip4844Enabled) return true;
+
+        int blobs = 0;
+        foreach (Transaction transaction in block.Transactions) blobs += transaction.BlobVersionedHashes?.Length ?? 0;
+
+        ulong blobGasUsed = BlobGasCalculator.CalculateBlobGas(blobs);
+        if (blobGasUsed > spec.GasCosts.MaxBlobGasPerBlock)
+        {
+            error = BlockErrorMessages.BlobGasUsedAboveBlockLimit(spec.GasCosts.MaxBlobGasPerBlock, blobs, blobGasUsed);
+            return false;
+        }
+
+        if (blobGasUsed != block.Header.BlobGasUsed)
+        {
+            error = BlockErrorMessages.HeaderBlobGasMismatch(blobGasUsed, block.Header.BlobGasUsed);
+            return false;
         }
 
         return true;
@@ -244,9 +269,9 @@ internal sealed class ArkivIntrinsicGasTxValidator : ITxValidator
 }
 
 /// <summary>
-/// The blob transaction checks, except that a present, empty list of blob versioned hashes is allowed: Arkiv's executor
-/// imports such a transaction (with its destination and blob fee cap) as it imports any other, so a block carrying one
-/// is valid. Every other field, count and version check is the stock one.
+/// The blob transaction checks, except that the list of blob versioned hashes may be empty and its hashes may have any
+/// version: Arkiv's executor reads neither, so a block carrying such a transaction is valid. The decoder fixes each
+/// hash's size.
 /// </summary>
 internal sealed class ArkivBlobFieldsTxValidator : ITxValidator
 {
@@ -264,7 +289,7 @@ internal sealed class ArkivBlobFieldsTxValidator : ITxValidator
             { MaxFeePerBlobGas: null } => TxErrorMessages.BlobTxMissingMaxFeePerBlobGas,
             { BlobVersionedHashes: null } => TxErrorMessages.BlobTxMissingBlobVersionedHashes,
             { BlobVersionedHashes.Length: 0 } => ValidationResult.Success,
-            _ => BlobFieldsTxValidator.Instance.IsWellFormed(transaction, releaseSpec)
+            _ => BlobFieldsTxValidator.ValidateBlobGasLimits(transaction.BlobVersionedHashes.Length, releaseSpec)
         };
 }
 

@@ -26,6 +26,8 @@ using Nethermind.Core.Timers;
 using Nethermind.Db;
 using Nethermind.Db.FullPruning;
 using Nethermind.JsonRpc;
+using Nethermind.JsonRpc.Exceptions;
+using Nethermind.JsonRpc.Modules;
 using Nethermind.Logging;
 using Nethermind.Merge.Plugin;
 using Nethermind.Merge.Plugin.BlockProduction;
@@ -262,6 +264,25 @@ public class ArkivStartupTests
         Assert.That(capabilities.Contains(new Capability(ArkivSyncProtocol.Code, ArkivSyncProtocol.Version)), Is.EqualTo(advertised));
     }
 
+    /// <summary>The state reads share a bounded number of places; the read after the last one waits for up to <c>JsonRpc.Timeout</c>.</summary>
+    [Test]
+    public async Task State_reads_beyond_the_bound_wait_for_a_place()
+    {
+        RequireNativeLibrary();
+        IConfigProvider config = Preset("rabdi", ("JsonRpc.Timeout", "100"));
+        using IContainer node = Compose(config, await ArkivPluginOf(config));
+        IRpcModuleProvider modules = node.Resolve<IRpcModuleProvider>();
+        RpcModuleProvider.ResolvedMethodInfo[] reads = [.. ((string[])["arkiv_query", "arkiv_getEntity", "arkiv_debugEntityExists", "arkiv_getEntityCount"]).Select(m => modules.Resolve(m)!)];
+
+        List<IRpcModule> places = [];
+        for (int i = 0; i < ArkivModule.MaxConcurrentReads; i++) places.Add(await modules.Rent(reads[i % reads.Length]));
+
+        foreach (RpcModuleProvider.ResolvedMethodInfo read in reads)
+            Assert.That(async () => await modules.Rent(read).AsTask().WaitAsync(TimeSpan.FromSeconds(10)), Throws.TypeOf<ModuleRentalTimeoutException>());
+        modules.Return(reads[0], places[0]);
+        Assert.That(await modules.Rent(reads[0]), Is.SameAs(places[0]));
+    }
+
     /// <summary>
     /// The node the plugin composes puts <see cref="ArkivForkchoiceUpdatedHandler"/> over the Merge plugin's forkchoice
     /// handler: over the engine API, a forkchoice update whose payload attributes carry a withdrawal moves the head and
@@ -311,7 +332,7 @@ public class ArkivStartupTests
         {
             ["Init.BaseDbPath"] = Path.Combine(_directory, "db"),
             ["Arkiv.GenesisFile"] = RabdiFixture.GenesisFile,
-            ["Arkiv.StoreDirectory"] = Path.Combine(_directory, "store"),
+            ["Arkiv.StoreDirectory"] = _directory,
         };
         foreach ((string key, string value) in args) settings[key] = value;
         ConfigProvider provider = new();

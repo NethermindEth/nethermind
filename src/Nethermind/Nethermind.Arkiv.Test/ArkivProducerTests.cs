@@ -85,14 +85,14 @@ public sealed class ArkivProducerTests
     // Candidates-------------------------------------------------------------------------------------------------------
 
     /// <summary>
-    /// A candidate the block's import would refuse (a blob hash of another version) is skipped while building from
-    /// candidates; the rest go in, and the block imports.
+    /// A candidate the block's import would refuse (one signed for another chain, which Arkiv's executor would run) is
+    /// skipped while building from candidates; the rest go in, and the block imports.
     /// </summary>
     [Test]
     public async Task Skips_a_candidate_the_import_would_refuse()
     {
         await using ArkivHost host = await ArkivHost.Start();
-        Transaction refused = BlobTransfer(Other, version: 2);
+        Transaction refused = TransferOnAnotherChain(Other);
         Transaction transfer = Transfer(Sender, 0, Recipient, 1);
 
         Block block = await host.Produce(refused, transfer);
@@ -365,24 +365,13 @@ public sealed class ArkivProducerTests
         .SignedAndResolved(ArkivHost.Ecdsa, from)
         .TestObject;
 
-    /// <summary>A type-3 transfer from <paramref name="from"/>'s first nonce, carrying one blob hash of <paramref name="version"/>.</summary>
-    private static Transaction BlobTransfer(PrivateKey from, byte version)
+    /// <summary>A transfer from <paramref name="from"/>'s first nonce, signed for another chain.</summary>
+    private static Transaction TransferOnAnotherChain(PrivateKey from)
     {
-        byte[] hash = new byte[32];
-        hash[0] = version;
-        return Build.A.Transaction
-            .WithType(TxType.Blob)
-            .WithChainId(ArkivHost.ChainId)
-            .WithNonce(0)
-            .WithTo(Recipient)
-            .WithValue(1)
-            .WithGasLimit(21_000)
-            .WithMaxFeePerGas(10 * Unit.GWei)
-            .WithMaxPriorityFeePerGas(Unit.GWei)
-            .WithMaxFeePerBlobGas(Unit.GWei)
-            .WithBlobVersionedHashes([hash])
-            .SignedAndResolved(ArkivHost.Ecdsa, from)
-            .TestObject;
+        Transaction tx = Transfer(from, 0, Recipient, 1);
+        new EthereumEcdsa(ArkivHost.ChainId + 1).Sign(from, tx);
+        tx.Hash = tx.CalculateHash();
+        return tx;
     }
 
     /// <summary>A transfer from <paramref name="from"/>'s first nonce, padded with zero bytes to <paramref name="length"/> bytes.</summary>
