@@ -67,7 +67,8 @@ A new node can take the state of a recent block from a peer instead of executing
   root in the block's header.
 - It needs free space of seven times the state file.
 - A node stopped before the state is in place starts over; the setting can stay on afterwards.
-- Only a node at genesis can join this way.
+- Only a node at genesis can join this way. On one that executed blocks the setting has no effect, and the log says so: to
+  take a peer's state, stop the node, remove its databases and start it again.
 
 ### Serving state
 

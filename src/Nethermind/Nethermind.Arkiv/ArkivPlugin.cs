@@ -166,11 +166,8 @@ public sealed class ArkivModule(ChainSpec chainSpec, int rpcTimeout) : Module
                     ctx.Resolve<ILogManager>());
                 if (arkiv.StateSync && chain.Head.Number > 0 && chain.InstalledState is null)
                 {
-                    string store = $"block {chain.Head.Number}";
-                    chain.Dispose();
-                    throw new InvalidConfigurationException(
-                        $"Arkiv.StateSync=true is for a node that starts from nothing, and this one executed its own way to {store}: remove Arkiv.StateSync to go on from there, or remove the node's databases ({chain.StoreDirectory} included) to take a peer's state.",
-                        ExitCodes.ConflictingConfigurations);
+                    ILogger logger = ctx.Resolve<ILogManager>().GetClassLogger<ArkivModule>();
+                    if (logger.IsWarn) logger.Warn($"Arkiv.StateSync=true has no effect: this node executed its own way to block {chain.Head.Number} and goes on from there. To take a peer's state instead, stop it, remove its databases ({chain.StoreDirectory} included) and start it again.");
                 }
                 return chain;
             })

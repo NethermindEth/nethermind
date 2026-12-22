@@ -90,11 +90,11 @@ public class ArkivStartupTests : RabdiTestBase
         }
     }
 
-    /// <summary>Over blocks executed from genesis nothing could give the node a state, so the start is refused.</summary>
-    [TestCase(0, false, true)]
-    [TestCase(1, false, false)]
-    [TestCase(1, true, true)]
-    public async Task State_sync_starts_only_over_a_store_at_genesis_or_one_it_installed(int executed, bool installed, bool starts)
+    /// <summary>A new node whose first blocks came from its consensus client starts again with the same settings.</summary>
+    [TestCase(0, false, false)]
+    [TestCase(1, false, true)]
+    [TestCase(1, true, false)]
+    public async Task State_sync_over_blocks_the_node_executed_has_no_effect_and_is_warned_of(int executed, bool installed, bool warned)
     {
         MemDb db = new();
         using (ArkivChain earlier = OpenNode(db, entityHistory: false)) earlier.ExecuteBlocks(1, executed);
@@ -103,10 +103,13 @@ public class ArkivStartupTests : RabdiTestBase
         IConfigProvider config = Preset("rabdi", ("Arkiv.StateSync", "true"));
         INethermindPlugin plugin = await ArkivPluginOf(config);
 
-        using IContainer node = Compose(config, plugin, db);
-        if (starts) Assert.That(node.Resolve<ArkivChain>().Head.Number, Is.EqualTo((ulong)executed));
-        else Assert.That(() => node.Resolve<ArkivChain>(), Throws.InnerException.TypeOf<InvalidConfigurationException>()
-            .And.InnerException.Message.Contains("this one executed its own way to block 1: remove Arkiv.StateSync to go on from there"));
+        LevelLogger logger = new();
+        using IContainer node = Compose(config, plugin, db, logger.Manager);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(node.Resolve<ArkivChain>().Head.Number, Is.EqualTo((ulong)executed));
+            Assert.That(logger.LevelsOf("Arkiv.StateSync=true has no effect: this node executed its own way to block 1 and goes on from there"), Is.EqualTo(warned ? new[] { "Warn" } : []));
+        }
     }
 
     /// <summary>No full pruner even with an automatic trigger configured, no block simulation, and no download of bodies.</summary>
@@ -262,7 +265,7 @@ public class ArkivStartupTests : RabdiTestBase
     }
 
     /// <summary>Nethermind's modules and the plugin's, as the runner composes a node.</summary>
-    private IContainer Compose(IConfigProvider config, INethermindPlugin plugin, IDb? arkivDb = null)
+    private IContainer Compose(IConfigProvider config, INethermindPlugin plugin, IDb? arkivDb = null, ILogManager? logs = null)
     {
         Autofac.Core.IModule arkiv = plugin.Module!;
         ContainerBuilder builder = new ContainerBuilder()
@@ -270,6 +273,7 @@ public class ArkivStartupTests : RabdiTestBase
             .AddModule(new TestEnvironmentModule(TestItem.PrivateKeyA, _directory))
             .AddModule(arkiv);
         if (arkivDb is not null) builder.AddKeyedSingleton<IDb>(ArkivModule.DbName, arkivDb);
+        if (logs is not null) builder.AddSingleton<ILogManager>(logs);
         return builder.Build();
     }
 
