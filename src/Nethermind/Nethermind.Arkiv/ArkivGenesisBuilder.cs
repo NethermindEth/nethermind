@@ -23,7 +23,7 @@ public sealed class ArkivGenesisBuilder(IGenesisBuilder inner, ArkivChain chain,
         if (genesis.Hash != chain.GenesisHash)
         {
             throw new InvalidOperationException(
-                $"Arkiv: the chain spec's genesis hashes to {genesis.Hash} with GolemDB's root, but the Arkiv genesis file to {chain.GenesisHash}. They describe different chains.");
+                $"Arkiv: the chain spec's genesis hashes to {genesis.Hash} as Nethermind reads it, with GolemDB's root, but to {chain.GenesisHash} as Arkiv does.");
         }
         chain.MapRoot(genesis.Hash!, trieRoot);
         ILogger logger = logManager.GetClassLogger<ArkivGenesisBuilder>();

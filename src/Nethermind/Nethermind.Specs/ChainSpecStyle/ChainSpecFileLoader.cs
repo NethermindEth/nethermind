@@ -29,21 +29,27 @@ public class ChainSpecFileLoader
 
     public ChainSpec LoadEmbeddedOrFromFile(string fileName)
     {
+        using Stream stream = OpenEmbeddedOrFile(fileName);
+        return _chainSpecLoaders[Path.GetExtension(NormalizeFileName(fileName))].Load(stream);
+    }
+
+    /// <summary>Opens what <see cref="LoadEmbeddedOrFromFile"/> reads for <paramref name="fileName"/>, for a reader of its own: the embedded resource or, without one, the file.</summary>
+    public Stream OpenEmbeddedOrFile(string fileName)
+    {
         fileName = NormalizeFileName(fileName);
-        string extension = Path.GetExtension(fileName);
 
         string resourceName = FileNameToResource(fileName);
         Assembly assembly = typeof(ChainSpecFileLoader).Assembly;
-        using Stream? stream = assembly.GetManifestResourceStream(resourceName);
+        Stream? stream = assembly.GetManifestResourceStream(resourceName);
         if (stream is not null)
         {
             if (_logger.IsInfo) _logger.Info("Loading ChainSpec from embedded resources");
-            return _chainSpecLoaders[extension].Load(stream);
+            return stream;
         }
         else
         {
             if (_logger.IsInfo) _logger.Info($"Did not find ChainSpec in embedded resources: {fileName:hide}");
-            return LoadFromFile(fileName);
+            return OpenFile(fileName);
         }
     }
 
@@ -67,13 +73,11 @@ public class ChainSpecFileLoader
         return extension == "" ? $"{fileName}.json" : fileName;
     }
 
-    private ChainSpec LoadFromFile(string filePath)
+    private FileStream OpenFile(string filePath)
     {
         filePath = CheckEmbeddedChainSpec(filePath);
-        string extension = Path.GetExtension(filePath);
         if (_logger.IsInfo) _logger.Info($"Loading ChainSpec from file: {filePath:hide}");
-        using FileStream fileStream = new(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
-        return _chainSpecLoaders[extension].Load(fileStream);
+        return new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
     }
 
     private static string CheckEmbeddedChainSpec(string filePath)

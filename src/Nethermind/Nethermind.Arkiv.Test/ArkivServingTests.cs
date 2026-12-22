@@ -7,7 +7,6 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using Nethermind.Api;
 using Nethermind.Blockchain;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -37,7 +36,7 @@ public sealed class ArkivServingTests : RabdiTestBase
         config.ServeState = serve;
         ArkivChain? chain = null;
         IBlockTree tree = RabdiFixture.BlockTreeOver(_tree).WithCanonicalTip(_tree, () => _tip ?? chain?.Head.Hash);
-        chain = RabdiFixture.OpenChain(config, new InitConfig { BaseDbPath = _directory }, db ?? new MemDb(), tree, availableSpace: _ =>
+        chain = RabdiFixture.OpenChain(config, RabdiFixture.Init(_directory), db ?? new MemDb(), tree, availableSpace: _ =>
         {
             _onSpaceCheck?.Invoke();
             return _space;

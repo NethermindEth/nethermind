@@ -19,7 +19,9 @@ using Nethermind.Core.Exceptions;
 using Nethermind.Crypto;
 using Nethermind.Db;
 using Nethermind.Logging;
+using Nethermind.Serialization.Json;
 using Nethermind.Serialization.Rlp;
+using Nethermind.Specs.ChainSpecStyle;
 
 namespace Nethermind.Arkiv;
 
@@ -102,9 +104,9 @@ public sealed partial class ArkivChain : IDisposable
         _blockTree = blockTree;
         _ecdsa = ecdsa;
         _logger = logManager.GetClassLogger<ArkivChain>();
-        // The network's published genesis file is the chain spec too, so it is the default.
-        string genesisFile = config.GenesisFile ?? initConfig.ChainSpecPath;
-        _genesisJson = File.ReadAllText(ResolveGenesisFile(genesisFile));
+        // The chain spec is the network's genesis file: from the same source, both states start with the same accounts.
+        using (StreamReader genesis = new(new ChainSpecFileLoader(new EthereumJsonSerializer(), logManager).OpenEmbeddedOrFile(initConfig.ChainSpecPath)))
+            _genesisJson = genesis.ReadToEnd();
         // One level down, so a swap renames nothing but the node's own folders: the configured one can be a mount point or a link.
         _storeDirectory = Path.Combine(Path.GetFullPath(config.StoreDirectory ?? DefaultStoreDirectory(initConfig.BaseDbPath)), "store");
         RecoverAndOpen();
@@ -117,10 +119,6 @@ public sealed partial class ArkivChain : IDisposable
 
     /// <summary>The clock <see cref="RollbackRetryInterval"/> is measured on.</summary>
     internal TimeProvider RollbackRetryClock { get; init; } = TimeProvider.System;
-
-    /// <summary>A relative path is looked up as <c>Init.ChainSpecPath</c> is: in the working directory, then beside the Runner.</summary>
-    private static string ResolveGenesisFile(string path) =>
-        Path.IsPathRooted(path) || File.Exists(path) ? path : Path.Combine(AppContext.BaseDirectory, path);
 
     /// <summary>GolemDB's root over the genesis accounts: block 0's state root.</summary>
     public Hash256 GenesisRoot { get; private set; } = Keccak.Zero;

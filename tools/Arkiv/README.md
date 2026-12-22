@@ -90,9 +90,9 @@ Making one needs free space of twice the store's `mdbx.dat`.
 | `MaxStateSyncBytes` | 64 GiB | The largest state file to download. |
 | `ServeState` | `false` | [Serves state](#serving-state) to joining nodes. |
 | `StoreDirectory` | `arkiv_golemdb` in `Init.BaseDbPath` | The store is in `store` inside it, with its copies beside it. The directory may be a mount point or a link. |
-| `GenesisFile` | `Init.ChainSpecPath` | The network's genesis file, with `config.arkiv.golemdb`. |
 
-A configuration of your own also needs `Pruning.Mode` set to `Memory` or `None`, and `FlatDb.Enabled=false`. The node
+A configuration of your own also needs `Init.ChainSpecPath` set to the network's genesis file, the one with
+`config.arkiv.golemdb`, `Pruning.Mode` set to `Memory` or `None`, and `FlatDb.Enabled=false`. The node
 refuses to start with a setting it cannot run with, and says which one to change.
 
 ## What an operator must know

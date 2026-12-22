@@ -8,7 +8,6 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using Nethermind.Api;
 using Nethermind.Arkiv.Sync;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Synchronization;
@@ -67,7 +66,7 @@ public sealed class ArkivStateSyncTests : RabdiTestBase
     private ArkivChain Joiner(ILogManager? logs = null)
     {
         string directory = Path.Combine(_directory, "node");
-        ArkivChain chain = RabdiFixture.OpenChain(RabdiFixture.Config(directory, entityHistory: false), new InitConfig { BaseDbPath = directory }, _db, Tree(), logs, _ => _space);
+        ArkivChain chain = RabdiFixture.OpenChain(RabdiFixture.Config(directory, entityHistory: false), RabdiFixture.Init(directory), _db, Tree(), logs, _ => _space);
         if (chain.TrieRootOf(RabdiFixture.GenesisHash) is null) chain.MapRoot(RabdiFixture.GenesisHash, Keccak.EmptyTreeHash);
         return chain;
     }

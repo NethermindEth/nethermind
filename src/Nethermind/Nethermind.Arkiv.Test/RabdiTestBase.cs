@@ -7,7 +7,6 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
-using Nethermind.Api;
 using Nethermind.Arkiv.Native;
 using Nethermind.Blockchain;
 using Nethermind.Core;
@@ -53,7 +52,7 @@ public abstract class RabdiTestBase
     /// <summary>Opens the chain over the test's store and <paramref name="db"/>, with <see cref="_tree"/> as its block tree unless one is given.</summary>
     protected ArkivChain OpenNode(IDb db, ulong checkpointInterval = 0, bool holdHeadBlock = false, bool entityHistory = true, IBlockTree? blockTree = null,
         ILogManager? logs = null, Func<string, long?>? availableSpace = null, TimeProvider? clock = null) =>
-        RabdiFixture.OpenChain(RabdiFixture.Config(_directory, checkpointInterval, holdHeadBlock, entityHistory), new InitConfig { BaseDbPath = _directory }, db,
+        RabdiFixture.OpenChain(RabdiFixture.Config(_directory, checkpointInterval, holdHeadBlock, entityHistory), RabdiFixture.Init(_directory), db,
             blockTree ?? RabdiFixture.BlockTreeOver(_tree), logs, availableSpace, clock);
 
     /// <summary>A chain at block 120 with store copies at 50 and 100, and a sibling of block 101, whose import restores the copy at 100.</summary>

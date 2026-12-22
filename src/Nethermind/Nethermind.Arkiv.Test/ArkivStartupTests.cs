@@ -235,11 +235,10 @@ public class ArkivStartupTests : RabdiTestBase
 
     private IConfigProvider Configure(Stream file, (string Key, string Value)[] args)
     {
-        // The node's files in the test's directory, and Arkiv's genesis from the test binary's.
+        // The node's files in the test's directory.
         Dictionary<string, string> settings = new()
         {
             ["Init.BaseDbPath"] = Path.Combine(_directory, "db"),
-            ["Arkiv.GenesisFile"] = RabdiFixture.GenesisFile,
             ["Arkiv.StoreDirectory"] = _directory,
         };
         foreach ((string key, string value) in args) settings[key] = value;

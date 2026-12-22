@@ -51,6 +51,26 @@ public class ArkivChainTests : RabdiTestBase
         }
     }
 
+    /// <summary>As Nethermind finds it: the embedded one, not a file of its name in the working directory.</summary>
+    [TestCase("chainspec/rabdi.json")]
+    [TestCase("rabdi")]
+    public void The_genesis_is_read_from_the_chain_spec_Nethermind_loads(string chainSpecPath)
+    {
+        Directory.CreateDirectory(Path.Combine(_directory, "chainspec"));
+        File.Copy(Path.Combine(AppContext.BaseDirectory, "TestData", "arkiv-dev-genesis.json"), Path.Combine(_directory, "chainspec", "rabdi.json"));
+        string workingDirectory = Directory.GetCurrentDirectory();
+        try
+        {
+            Directory.SetCurrentDirectory(_directory);
+            using ArkivChain chain = RabdiFixture.OpenChain(RabdiFixture.Config(_directory), new InitConfig { ChainSpecPath = chainSpecPath }, _db, RabdiFixture.BlockTreeOver(_tree));
+            Assert.That(chain.GenesisHash, Is.EqualTo(RabdiFixture.GenesisHash));
+        }
+        finally
+        {
+            Directory.SetCurrentDirectory(workingDirectory);
+        }
+    }
+
     [Test]
     public void Every_block_reaches_its_headers_state_root_receipts_root_and_gas()
     {
@@ -227,8 +247,8 @@ public class ArkivChainTests : RabdiTestBase
                     break;
                 case OfAnotherNetwork:
                     ArkivConfig other = RabdiFixture.Config(Path.Combine(_directory, "dev"));
-                    other.GenesisFile = Path.Combine(AppContext.BaseDirectory, "TestData", "arkiv-dev-genesis.json");
-                    RabdiFixture.OpenChain(other, new InitConfig { BaseDbPath = _directory }, new MemDb(), RabdiFixture.BlockTreeOver(_tree)).Dispose();
+                    string devGenesis = Path.Combine(AppContext.BaseDirectory, "TestData", "arkiv-dev-genesis.json");
+                    RabdiFixture.OpenChain(other, new InitConfig { BaseDbPath = _directory, ChainSpecPath = devGenesis }, new MemDb(), RabdiFixture.BlockTreeOver(_tree)).Dispose();
                     Directory.Delete(newest, recursive: true);
                     RabdiFixture.CopyDirectory(Path.Combine(other.StoreDirectory!, "store"), newest);
                     break;
@@ -390,7 +410,7 @@ public class ArkivChainTests : RabdiTestBase
         ArkivConfig config = RabdiFixture.Config(_directory, checkpointInterval: 5);
         config.StoreDirectory = Path.Combine(_directory, "link");
         Directory.CreateSymbolicLink(config.StoreDirectory, volume);
-        using ArkivChain chain = RabdiFixture.OpenChain(config, new InitConfig { BaseDbPath = _directory }, _db, RabdiFixture.BlockTreeOver(_tree));
+        using ArkivChain chain = RabdiFixture.OpenChain(config, RabdiFixture.Init(_directory), _db, RabdiFixture.BlockTreeOver(_tree));
         chain.ExecuteBlocks(1, 8);
         Block fork = AddToTree(RabdiFixture.Sibling(B(7)));
 
@@ -921,7 +941,7 @@ public class ArkivChainTests : RabdiTestBase
     {
         ArkivConfig config = RabdiFixture.Config(baseDbPath);
         config.StoreDirectory = null;
-        return RabdiFixture.OpenChain(config, new InitConfig { BaseDbPath = baseDbPath }, _db, RabdiFixture.BlockTreeOver(_tree));
+        return RabdiFixture.OpenChain(config, RabdiFixture.Init(baseDbPath), _db, RabdiFixture.BlockTreeOver(_tree));
     }
 
     private static byte[] EntityValueKey(Hash256 entity, ulong snapshotBlock)

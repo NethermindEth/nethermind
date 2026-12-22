@@ -10,9 +10,6 @@ public interface IArkivConfig : IConfig
     [ConfigItem(Description = "Whether to run an Arkiv database chain, such as Rabdi.", DefaultValue = "false")]
     bool Enabled { get; set; }
 
-    [ConfigItem(Description = "The path to the network's execution genesis file, the one with `config.arkiv.golemdb`. If not set, `Init.ChainSpecPath` is used.", DefaultValue = "null")]
-    string? GenesisFile { get; set; }
-
     [ConfigItem(Description = "The directory of the GolemDB store, which holds Arkiv's state, and of its copies. If not set, `arkiv_golemdb` in `Init.BaseDbPath` is used.", DefaultValue = "null")]
     string? StoreDirectory { get; set; }
 
@@ -38,7 +35,6 @@ public interface IArkivConfig : IConfig
 public class ArkivConfig : IArkivConfig
 {
     public bool Enabled { get; set; }
-    public string? GenesisFile { get; set; }
     public string? StoreDirectory { get; set; }
     public bool EntityHistory { get; set; } = true;
     public ulong CheckpointInterval { get; set; }

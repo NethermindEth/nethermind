@@ -73,12 +73,13 @@ public static class RabdiFixture
     /// </summary>
     public static ArkivChain OpenChain(string baseDbPath, IDb db, IBlockTree blockTree, ulong checkpointInterval = 0, bool holdHeadBlock = false, bool entityHistory = true,
         TimeProvider? rollbackRetryClock = null) =>
-        OpenChain(Config(baseDbPath, checkpointInterval, holdHeadBlock, entityHistory), new InitConfig { BaseDbPath = baseDbPath }, db, blockTree, rollbackRetryClock: rollbackRetryClock);
+        OpenChain(Config(baseDbPath, checkpointInterval, holdHeadBlock, entityHistory), Init(baseDbPath), db, blockTree, rollbackRetryClock: rollbackRetryClock);
+
+    public static InitConfig Init(string baseDbPath) => new() { BaseDbPath = baseDbPath, ChainSpecPath = GenesisFile };
 
     public static ArkivConfig Config(string baseDbPath, ulong checkpointInterval = 0, bool holdHeadBlock = false, bool entityHistory = true) => new()
     {
         Enabled = true,
-        GenesisFile = GenesisFile,
         StoreDirectory = baseDbPath,
         CheckpointInterval = checkpointInterval,
         HoldHeadBlock = holdHeadBlock,
