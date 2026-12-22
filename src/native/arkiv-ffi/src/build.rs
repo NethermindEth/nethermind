@@ -5,7 +5,6 @@
 //! The session lives on its own thread: reth's block executor borrows its state for the whole block, and the host
 //! applies transactions across separate calls.
 
-use std::collections::BinaryHeap;
 use std::sync::{Arc, mpsc};
 use std::thread;
 
@@ -13,9 +12,10 @@ use alloy_primitives::{Address, B256};
 use arkiv_bindings::{MAX_PURGE_KEYS, PURGE_GAS_LIMIT};
 use arkiv_interfaces::gas::{OpCost, purge_cost};
 use arkiv_interfaces::entity::AttributeType;
-use arkiv_interfaces::query::{AnnotKey, AnnotVal, BuiltIn, Direction, OrderBy, Query};
+use arkiv_interfaces::query::{AnnotKey, AnnotVal, BuiltIn, Direction, OrderBy, Query, ValueRange};
 use arkiv_interfaces::store::Sort;
 use arkiv_reth_executor::ArkivEvmFactory;
+use arkiv_reth_rpc::store_reads;
 use arkiv_reth_statemanager::{BlockSeals, ExecutionKey};
 use reth_ethereum::evm::EthEvmConfig;
 use reth_ethereum::evm::revm::State;
@@ -26,43 +26,51 @@ use reth_evm::execute::{BlockExecutionError, BlockExecutor, BlockValidationError
 
 use crate::{Node, Status, wire};
 
-/// Entities read per page while collecting expired candidates.
-const PAGE: u64 = 100;
-
 impl Node {
     /// The keys the purge of block `block` names: entities expired by then (`expiresAt ≤ block`), oldest expiry
     /// first and by key within one expiry, at most `MAX_PURGE_KEYS`, stopping before their purge cost would pass
     /// `PURGE_GAS_LIMIT` — the order and bounds of `arkiv-reth`'s chain pruning map. Read from GolemDB's own index at
     /// the head, which must be the block's parent.
+    ///
+    /// A sorted query reads the sort cell of every entity it matches, so the backlog is never sorted as a whole. The
+    /// expiry at which the keys run out (or `block`) is found by counting, which reads no entity, only the index's bitmap
+    /// of each expiry counted. That bounds the rest: the fewer than `MAX_PURGE_KEYS` entities that expire before it are
+    /// read, and of those that expire at it one key each.
     pub fn purge_keys(&self, block: u64) -> Result<Vec<B256>, (Status, String)> {
+        const CAP: u64 = MAX_PURGE_KEYS as u64;
         let at = self.store_head();
-        let expired = Query::Lte { key: AnnotKey::BuiltIn(BuiltIn::ExpiresAt), value: AnnotVal::U64(block) };
-        // Read in ascending expiry, as arkiv-reth's index (`ORDER BY expires_at, entity_id`) is. The store breaks
-        // expiry ties in creation order, not by key, so once `MAX_PURGE_KEYS` are in hand the rest of the last
-        // expiry is read too, only the first keys are kept in (expiry, key) order. Memory is bounded by MAX_PURGE_KEYS;
-        // work still includes every entity tied at the final expiry, which can be large.
-        let order = Sort::from(&OrderBy { key: AnnotKey::BuiltIn(BuiltIn::ExpiresAt), attr_type: AttributeType::U64, direction: Direction::Ascending });
-        let mut candidates: BinaryHeap<(u64, B256, usize)> = BinaryHeap::new();
-        let mut offset = 0;
-        'pages: loop {
-            let page = arkiv_reth_rpc::store_reads::query(&*self.store, at, &expired, Some(&order), offset, PAGE, false)
-                .map_err(|e| (Status::Internal, format!("expired entities: {e}")))?;
-            let read = page.entities.len() as u64;
-            for entity in page.entities {
-                if candidates.len() >= MAX_PURGE_KEYS && entity.expires_at > candidates.peek().expect("nonempty candidates").0 {
-                    break 'pages;
-                }
-                retain_purge_candidate(&mut candidates, (entity.expires_at, B256::from(entity.key), entity.indexed_attribute_count()));
-            }
-            offset += read;
-            if read < PAGE {
-                break;
+        let failed = |e| (Status::Internal, format!("expired entities: {e}"));
+        let expiring = |first, last| Query::Between {
+            key: AnnotKey::BuiltIn(BuiltIn::ExpiresAt),
+            bounds: ValueRange::new(AnnotVal::U64(first), AnnotVal::U64(last)).expect("two bounds of one type"),
+        };
+        let count = |first, last| store_reads::count(&*self.store, at, &expiring(first, last)).map_err(failed);
+        let read = |first, last, order: Option<&Sort>| {
+            store_reads::query(&*self.store, at, &expiring(first, last), order, 0, CAP, false).map(|page| page.entities).map_err(failed)
+        };
+
+        let (mut first, mut last, mut earlier) = (0, block, 0);
+        while first < last {
+            let middle = first + (last - first) / 2;
+            let expiring = count(first, middle)?;
+            if earlier + expiring >= CAP {
+                last = middle;
+            } else {
+                earlier += expiring;
+                first = middle + 1;
             }
         }
-        let candidates = candidates.into_sorted_vec();
+        let by_key = Sort::from(&OrderBy { key: AnnotKey::BuiltIn(BuiltIn::Key), attr_type: AttributeType::EntityKey, direction: Direction::Ascending });
+        let mut candidates = read(last, last, Some(&by_key))?;
+        if earlier > 0 {
+            candidates.extend(read(0, last - 1, None)?);
+        }
+        candidates.sort_by_key(|entity| (entity.expires_at, B256::from(entity.key)));
+        candidates.truncate(MAX_PURGE_KEYS);
+
         let mut keys = Vec::new();
         let mut gas = 0u64;
-        for (_, key, indexed) in candidates {
+        for (key, indexed) in candidates.iter().map(|entity| (B256::from(entity.key), entity.indexed_attribute_count())) {
             let next = gas.saturating_add(purge_cost(indexed));
             if next > PURGE_GAS_LIMIT {
                 break;
@@ -223,32 +231,4 @@ impl Drop for BuildSession {
 
 fn ended(what: &str) -> (Status, String) {
     (Status::Internal, format!("the build {what}"))
-}
-
-fn retain_purge_candidate(candidates: &mut BinaryHeap<(u64, B256, usize)>, candidate: (u64, B256, usize)) {
-    candidates.push(candidate);
-    if candidates.len() > MAX_PURGE_KEYS {
-        candidates.pop();
-    }
-}
-
-#[cfg(test)]
-mod purge_candidate_tests {
-    use super::*;
-
-    #[test]
-    fn a_large_expiry_tie_retains_only_the_first_keys_and_their_costs() {
-        let mut candidates = BinaryHeap::new();
-        for key in (0..10_000u64).rev() {
-            let mut bytes = [0u8; 32];
-            bytes[24..].copy_from_slice(&key.to_be_bytes());
-            retain_purge_candidate(&mut candidates, (1, B256::from(bytes), key as usize));
-            assert!(candidates.len() <= MAX_PURGE_KEYS);
-        }
-        let kept = candidates.into_sorted_vec();
-        assert_eq!(kept.len(), MAX_PURGE_KEYS);
-        for (key, (_, _, cost)) in kept.iter().enumerate() {
-            assert_eq!(*cost, key);
-        }
-    }
 }

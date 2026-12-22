@@ -51,11 +51,14 @@ use reth_evm::execute::{BlockExecutionError, BlockExecutor};
 
 pub mod build;
 mod sealed;
+pub mod snapshot;
 mod rpc;
 pub mod wire;
 
 #[cfg(test)]
 mod manifest_tests;
+#[cfg(test)]
+mod snapshot_tests;
 #[cfg(test)]
 mod status_tests;
 #[cfg(test)]
@@ -918,7 +921,8 @@ pub extern "C" fn arkiv_build_abort(session: u64) {
 }
 
 /// Write the state of the GolemDB store in `dir` to the new file `file`, and sync it. `dir` holds a copy of
-/// `mdbx.dat` that nothing else has open. Output: `commit (8 LE) ‖ state root (32) ‖ rows (8 LE) ‖ bytes (8 LE)`.
+/// `mdbx.dat` that nothing else has open. A failure may leave an unfinished file. Output: `commit (8 LE) ‖ state root
+/// (32) ‖ rows (8 LE) ‖ bytes (8 LE)`.
 ///
 /// `control` is null, or two values both sides access atomically: the host sets the first to non-zero to stop the
 /// work ([`Status::Cancelled`]), and reads the rows done so far from the second.
@@ -935,14 +939,21 @@ pub unsafe extern "C" fn arkiv_export_state(
     out_ptr: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
-    let _ = (dir, dir_len, file, file_len, control);
-    guarded(out_ptr, out_len, || Err((Status::Internal, "not implemented".into())))
+    let (dir, file) = unsafe { (slice(dir, dir_len), slice(file, file_len)) };
+    let control = unsafe { snapshot::Control::from_ptr(control) };
+    guarded(out_ptr, out_len, || snapshot::export(Path::new(text(dir)?), Path::new(text(file)?), control))
+}
+
+fn text(bytes: &[u8]) -> Result<&str, (Status, String)> {
+    std::str::from_utf8(bytes).map_err(|e| (Status::Internal, format!("an argument is not UTF-8: {e}")))
 }
 
 /// Create in `dir`, which must be missing or empty, the store of `genesis` with the state in `file`, as the block
-/// `hash` (32 bytes) left it. The state is accepted only when the root computed from it is `state_root` (32 bytes);
-/// after any failure `dir` does not open as a store. `control` is as for [`arkiv_export_state`]. Output: `commit
-/// (8 LE)`, then every account as `address (20) ‖ balance (32 BE) ‖ nonce (8 LE)`.
+/// `hash` (32 bytes) left it. The state is accepted only when the root computed from it is `state_root` (32 bytes):
+/// [`Status::BadInput`] means that the file is not that state. After any failure `dir` does not open as a store.
+/// `control` is as for [`arkiv_export_state`], but a row counts each time it is read and each time it is written, which
+/// is several times for most.
+/// Output: `commit (8 LE)`, then every account as `address (20) ‖ balance (32 BE) ‖ nonce (8 LE)`.
 ///
 /// # Safety
 /// Pointers must be valid for their lengths, and `control` for the whole call.
@@ -960,6 +971,8 @@ pub unsafe extern "C" fn arkiv_import_state(
     out_ptr: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
-    let _ = (genesis, genesis_len, file, file_len, dir, dir_len, hash, state_root, control);
-    guarded(out_ptr, out_len, || Err((Status::Internal, "not implemented".into())))
+    let (genesis, file, dir) = unsafe { (slice(genesis, genesis_len), slice(file, file_len), slice(dir, dir_len)) };
+    let (hash, state_root) = unsafe { (B256::from_slice(slice(hash, 32)), B256::from_slice(slice(state_root, 32))) };
+    let control = unsafe { snapshot::Control::from_ptr(control) };
+    guarded(out_ptr, out_len, || snapshot::import(text(genesis)?, Path::new(text(file)?), Path::new(text(dir)?), hash, state_root, control))
 }
