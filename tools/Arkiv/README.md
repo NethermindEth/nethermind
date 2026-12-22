@@ -8,7 +8,8 @@ Lighthouse, archive mode, and the `arkiv_*` RPC namespace.
 The plugin hooks into Nethermind through existing services (it decorates the Engine API's forkchoice-update handler,
 its advertised capabilities, its witness methods and its SSZ-REST endpoints, the testing namespace and the full-state
 finder, from its own project). Outside its own projects it adds only its registration, the Rabdi chain spec and presets,
-cases for those presets in the Runner's tests, and CI jobs for the plugin's tests.
+cases for those presets in the Runner's tests, CI jobs for the plugin's tests, and one condition in `ResultWrapper`: a
+JSON-RPC error marked as the request's fault is not answered with HTTP 503.
 
 In the testing namespace, `testing_buildBlockV1` builds from the pool (a null transaction list). An explicit list is
 refused (error `-32000`), since every Arkiv block starts with the protocol's own transaction, and so is

@@ -757,6 +757,19 @@ public class StartupTests
         Assert.That(response, Is.EqualTo("{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32000,\"message\":\"out of gas\"},\"id\":1}"));
     }
 
+    [TestCase(false, StatusCodes.Status503ServiceUnavailable)]
+    [TestCase(true, StatusCodes.Status200OK)]
+    public async Task HttpJsonRpcResponseSink_AnswersServiceUnavailableOnlyForTheNodesOwnLimit(bool isRequestError, int expectedStatus)
+    {
+        HttpJsonRpcResponseSinkFixture fixture = CreateHttpJsonRpcResponseSink();
+
+        await fixture.Sink.WriteSingleAsync(
+            ResultWrapper<string>.Fail("limit", ErrorCodes.LimitExceeded, isRequestError: isRequestError), new RpcReport("test", 0, false), CancellationToken.None);
+        await fixture.Sink.CompleteAsync(CancellationToken.None);
+
+        Assert.That(fixture.Context.Response.StatusCode, Is.EqualTo(expectedStatus));
+    }
+
     [TestCase(true, "HTTP/1.1", true)]
     [TestCase(true, "HTTP/2", false)]
     [TestCase(false, "HTTP/1.1", true)]

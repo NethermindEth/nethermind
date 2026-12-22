@@ -267,6 +267,29 @@ public class ArkivCanonicalRpcTests
         }
     }
 
+    /// <summary>
+    /// A cursor the node will not resume from is answered with the reference's code and data, and not as a node short of
+    /// resources, which the HTTP server would answer with status 503.
+    /// </summary>
+    [Test]
+    public void A_refused_cursor_is_not_reported_as_the_nodes_own_limit()
+    {
+        IBlockTree blockTree = RabdiFixture.BlockTreeOver(_tree);
+        blockTree.Head.Returns(RabdiFixture.Blocks[0]);
+        using ArkivChain chain = RabdiFixture.OpenChain(_directory, _db, blockTree);
+        chain.Execute(RabdiFixture.Blocks[0], commit: true);
+
+        ResultWrapper<JsonElement?> refused = new ArkivRpcModule(chain, blockTree).arkiv_query("*", JsonSerializer.SerializeToElement(new { cursor = "not a cursor" }));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(refused.ErrorCode, Is.EqualTo(ErrorCodes.LimitExceeded), refused.Result.Error);
+            Assert.That(refused.HasErrorData, Is.True);
+            Assert.That(refused.Data?.GetProperty("message").GetString(), Is.EqualTo(refused.Result.Error));
+            Assert.That(JsonRpcResponseWriter.IsResourceUnavailableError(refused), Is.False);
+        }
+    }
+
     private static void AssertSuccess(ResultWrapper<JsonElement?> response) =>
         Assert.That(response.Result.ResultType, Is.EqualTo(ResultType.Success));
 

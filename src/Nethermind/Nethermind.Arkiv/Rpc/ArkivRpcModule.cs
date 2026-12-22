@@ -204,8 +204,22 @@ public sealed class ArkivRpcModule(ArkivChain chain, IBlockTree blockTree) : IAr
         JsonElement error = response.GetProperty("error");
         string message = error.GetProperty("message").GetString() ?? "error";
         int code = error.GetProperty("code").GetInt32();
-        return error.TryGetProperty("data", out JsonElement data)
-            ? ResultWrapper<JsonElement?>.Fail(message, code, data)
-            : ResultWrapper<JsonElement?>.Fail(message, code);
+        return new NativeError(message, code, error.TryGetProperty("data", out JsonElement data) ? data : null);
+    }
+
+    /// <summary>
+    /// An error of Arkiv's own reads. Their <c>-32005</c> is a cursor the node will not resume from, so it is marked as
+    /// the request's fault: the server otherwise takes that code for a limit of the node's own and answers HTTP 503.
+    /// </summary>
+    private sealed class NativeError : ResultWrapper<JsonElement?>
+    {
+        public NativeError(string message, int code, JsonElement? data)
+        {
+            Result = Result.Fail(message);
+            ErrorCode = code;
+            Data = data;
+            HasErrorData = data is not null;
+            IsRequestError = code == ErrorCodes.LimitExceeded;
+        }
     }
 }
