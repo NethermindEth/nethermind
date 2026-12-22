@@ -32,31 +32,12 @@ defaults:
     shell: bash
 
 jobs:
-  limit:
+  classify:
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.event == 'push' &&
        github.event.workflow_run.head_repository.full_name == github.repository &&
        (github.event.workflow_run.run_attempt == 1 || github.event.workflow_run.triggering_actor.login != 'github-actions[bot]'))
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      actions: read
-    outputs:
-      ok: ${{ steps.count.outputs.ok }}
-    steps:
-      - name: Allow 3 runs per day
-        id: count
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          runs=$(gh run list -R "$GITHUB_REPOSITORY" --workflow master-red-fix.yml -L 1000 --created ">=$(date -u +%F)" \
-            --json databaseId,conclusion --jq "[.[] | select(.databaseId != $GITHUB_RUN_ID and .conclusion != \"skipped\" and .conclusion != \"cancelled\")] | length")
-          [ "$runs" -lt 3 ] && echo "ok=true" >> "$GITHUB_OUTPUT" || echo "Daily limit reached"
-
-  classify:
-    needs: limit
-    if: needs.limit.outputs.ok == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 340
     permissions:
@@ -91,9 +72,28 @@ jobs:
           name: failure-evidence
           path: ${{ runner.temp }}/evidence
 
-  fix:
+  limit:
     needs: classify
     if: needs.classify.outputs.sha != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      ok: ${{ steps.count.outputs.ok }}
+    steps:
+      - name: Allow 3 runs per day
+        id: count
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          runs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?name=failure-evidence&per_page=100" \
+            --jq "[.artifacts[] | select(.workflow_run.id != $GITHUB_RUN_ID and (.created_at | startswith(\"$(date -u +%F)\")))] | length" | awk '{ n += $1 } END { print n + 0 }')
+          [ "$runs" -lt 3 ] && echo "ok=true" >> "$GITHUB_OUTPUT" || echo "Daily limit reached"
+
+  fix:
+    needs: [classify, limit]
+    if: needs.classify.outputs.sha != '' && needs.limit.outputs.ok == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     outputs:
