@@ -3,7 +3,9 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Net;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
@@ -286,6 +288,202 @@ public class DiscoveryAppTests
         kademlia.Received(1).Remove(Arg.Is<Node>(node =>
             node.DiscoveryAddress.Address.Equals(IPAddress.Parse("2001:4860:4860::8888"))));
         kademlia.DidNotReceive().AddOrRefresh(Arg.Any<Node>());
+    }
+
+    [Test]
+    public async Task AddNodeToDiscovery_admits_static_and_trusted_nodes_past_a_saturated_subnet()
+    {
+        NetworkConfig networkConfig = new()
+        {
+            LocalIp = "127.0.0.1",
+            ExternalIp = "127.0.0.1",
+            DiscoveryPort = 30303,
+            P2PPort = 30303
+        };
+        DiscoveryConfig discoveryConfig = new() { DiscoveryVersion = DiscoveryVersion.V4 };
+        await using IContainer root = CreateDiscoveryRoot(networkConfig, discoveryConfig);
+        await using TestDiscoveryApp app = CreateDiscoveryApp(root, networkConfig, discoveryConfig);
+
+        app.AddNodeToDiscovery(new Node(TestItem.PublicKeyB, "192.0.2.1", 30303));
+        app.AddNodeToDiscovery(new Node(TestItem.PublicKeyC, "192.0.2.2", 30303));
+        app.AddNodeToDiscovery(new Node(TestItem.PublicKeyD, "192.0.2.3", 30303));
+
+        Node staticNode = new(TestItem.PublicKeyE, "192.0.2.4", 30303) { IsStatic = true };
+        Node trustedNode = new(TestItem.PublicKeyF, "192.0.2.5", 30303) { IsTrusted = true };
+        app.AddNodeToDiscovery(staticNode);
+        app.AddNodeToDiscovery(trustedNode);
+
+        PublicKey[] admitted = [.. app.Table.IterateNodes()
+            .Where(node => node.Id != root.Resolve<IEnode>().PublicKey)
+            .Select(static node => node.Id)];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(admitted, Has.Length.EqualTo(4));
+            Assert.That(admitted, Is.SupersetOf(new[] { staticNode.Id, trustedNode.Id }));
+            Assert.That(admitted, Does.Not.Contain(TestItem.PublicKeyD));
+        }
+    }
+
+    [Test]
+    public async Task AddNodeToDiscovery_reports_only_active_table_admission()
+    {
+        NetworkConfig networkConfig = new()
+        {
+            LocalIp = "127.0.0.1",
+            ExternalIp = "127.0.0.1",
+            DiscoveryPort = 30303,
+            P2PPort = 30303
+        };
+        DiscoveryConfig discoveryConfig = new()
+        {
+            DiscoveryVersion = DiscoveryVersion.V4,
+            BucketSize = 2,
+            BitsPerHop = -1000
+        };
+        await using IContainer root = CreateDiscoveryRoot(networkConfig, discoveryConfig);
+        await using TestDiscoveryApp app = CreateDiscoveryApp(root, networkConfig, discoveryConfig);
+        Node activeSeed = new(TestItem.PublicKeyB, "192.0.2.1", 30303);
+        Node parkedSeedA = new(TestItem.PublicKeyC, "198.51.100.1", 30303);
+        Node parkedSeedB = new(TestItem.PublicKeyD, "203.0.113.1", 30303);
+        Node discardedSeed = new(TestItem.PublicKeyE, "192.0.2.2", 30303);
+
+        bool addedActive = app.AddNodeToDiscovery(activeSeed);
+        bool parkedA = app.AddNodeToDiscovery(parkedSeedA);
+        bool parkedB = app.AddNodeToDiscovery(parkedSeedB);
+        bool discarded = app.AddNodeToDiscovery(discardedSeed);
+        bool refreshedActive = app.AddNodeToDiscovery(activeSeed);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(addedActive, Is.True);
+            Assert.That(parkedA, Is.False);
+            Assert.That(parkedB, Is.False);
+            Assert.That(discarded, Is.False);
+            Assert.That(refreshedActive, Is.True);
+        }
+    }
+
+    [Test]
+    [CancelAfter(5000)]
+    public async Task Feeder_should_not_spend_budget_on_full_table_seeds(CancellationToken token)
+    {
+        NetworkConfig networkConfig = new()
+        {
+            LocalIp = "127.0.0.1",
+            ExternalIp = "127.0.0.1",
+            DiscoveryPort = 30303,
+            P2PPort = 30303
+        };
+        DiscoveryConfig discoveryConfig = new()
+        {
+            DiscoveryVersion = DiscoveryVersion.V4,
+            BucketSize = 2,
+            BitsPerHop = -1000
+        };
+        await using IContainer root = CreateDiscoveryRoot(networkConfig, discoveryConfig);
+        await using TestDiscoveryApp app = CreateDiscoveryApp(root, networkConfig, discoveryConfig);
+        NetworkListenerState listenerState = root.Resolve<NetworkListenerState>();
+        Node activeSeed = new(TestItem.PublicKeyB, "192.0.2.1", 30303);
+        Node parkedSeedA = new(TestItem.PublicKeyC, "198.51.100.1", 30303);
+        Node parkedSeedB = new(TestItem.PublicKeyD, "203.0.113.1", 30303);
+        Node discardedSeed = new(TestItem.PublicKeyE, "192.0.2.2", 30303);
+        Node insertableSeed = new(TestItem.PublicKeyF, "203.0.113.2", 30303);
+        PublicKey selfId = root.Resolve<IEnode>().PublicKey;
+        void ClearTable()
+        {
+            while (true)
+            {
+                Node[] others = [.. app.Table.IterateNodes().Where(node => node.Id != selfId)];
+                if (others.Length == 0) return;
+                foreach (Node node in others)
+                {
+                    app.Table.Remove(node);
+                }
+            }
+        }
+
+        ScriptedNodeSource source = new(
+            (activeSeed, null),
+            (parkedSeedA, null),
+            (parkedSeedB, null),
+            (discardedSeed, null),
+            (insertableSeed, ClearTable));
+        NodeSourceToDiscV4Feeder feeder = new(
+            source,
+            app,
+            new ProcessExitSource(token),
+            listenerState,
+            LimboLogs.Instance,
+            maxNodes: 2);
+
+        await feeder.Run().WaitAsync(token);
+
+        PublicKey[] activeIds = [.. app.Table.IterateNodes().Select(static node => node.Id)];
+        Assert.That(activeIds, Does.Contain(insertableSeed.Id));
+    }
+
+    private static IContainer CreateDiscoveryRoot(NetworkConfig networkConfig, DiscoveryConfig discoveryConfig)
+    {
+        IForkInfo forkInfo = Substitute.For<IForkInfo>();
+        forkInfo.IsForkIdCompatible(Arg.Any<ForkId>()).Returns(true);
+
+        ContainerBuilder builder = new();
+        builder.AddModule(new TestNethermindModule(networkConfig, discoveryConfig));
+        builder.RegisterInstance(forkInfo).As<IForkInfo>();
+        IContainer root = builder.Build();
+
+        NetworkListenerState listenerState = root.Resolve<NetworkListenerState>();
+        listenerState.SetDiscoveryAddress(IPAddress.Loopback);
+        listenerState.SetRlpxAddress(IPAddress.Loopback);
+        return root;
+    }
+
+    private static TestDiscoveryApp CreateDiscoveryApp(
+        IContainer root,
+        NetworkConfig networkConfig,
+        DiscoveryConfig discoveryConfig)
+        => new(
+            root,
+            root.Resolve<IEnode>(),
+            networkConfig,
+            discoveryConfig,
+            root.Resolve<IIPResolver>(),
+            root.Resolve<IProcessExitSource>(),
+            LimboLogs.Instance,
+            root.Resolve<NetworkListenerState>());
+
+    private sealed class ScriptedNodeSource(params (Node Node, Action? Before)[] steps) : INodeSource
+    {
+        public async IAsyncEnumerable<Node> DiscoverNodes([EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            foreach ((Node node, Action? before) in steps)
+            {
+                before?.Invoke();
+                await Task.Yield();
+                cancellationToken.ThrowIfCancellationRequested();
+                yield return node;
+            }
+        }
+
+        public event EventHandler<NodeEventArgs>? NodeRemoved
+        {
+            add { }
+            remove { }
+        }
+    }
+
+    private sealed class TestDiscoveryApp(
+        ILifetimeScope rootScope,
+        IEnode enode,
+        INetworkConfig networkConfig,
+        IDiscoveryConfig discoveryConfig,
+        IIPResolver ipResolver,
+        IProcessExitSource processExitSource,
+        ILogManager logManager,
+        NetworkListenerState listenerState)
+        : DiscoveryApp(rootScope, enode, networkConfig, discoveryConfig, ipResolver, processExitSource, logManager, listenerState)
+    {
+        public IKademlia<PublicKey, Node> Table => Kademlia;
     }
 
     private static NodeRecord CreateAsymmetricDualStackRecord() =>

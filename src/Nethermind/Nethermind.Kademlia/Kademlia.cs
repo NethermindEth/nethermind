@@ -68,7 +68,7 @@ public class Kademlia<TKey, TNode, TKadKey> : IKademlia<TKey, TNode>
 
     public TNode CurrentNode => _currentNodeId;
 
-    public void AddOrRefresh(TNode node) => _nodeHealthTracker.OnIncomingMessageFrom(node);
+    public BucketAddResult AddOrRefresh(TNode node) => _nodeHealthTracker.OnIncomingMessageFrom(node);
 
     public void Remove(TNode node) => _routingTable.Remove(_keyOperator.GetNodeHash(node));
 

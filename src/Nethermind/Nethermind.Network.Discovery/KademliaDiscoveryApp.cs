@@ -106,7 +106,8 @@ public abstract class KademliaDiscoveryApp(
     /// </summary>
     internal abstract void Receive(PooledUdpReceiveResult datagram);
 
-    public virtual void AddNodeToDiscovery(Node node) => Kademlia.AddOrRefresh(node);
+    public virtual bool AddNodeToDiscovery(Node node) =>
+        Kademlia.AddOrRefresh(node) is BucketAddResult.Added or BucketAddResult.Refreshed;
 
     public IAsyncEnumerable<Node> DiscoverNodes(CancellationToken token)
         => (_kademliaNodeSource ?? throw new InvalidOperationException("Kademlia services were not initialized.")).DiscoverNodes(token);

@@ -2,9 +2,15 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Nethermind.Config;
+using Nethermind.Core.Crypto;
+using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Modules;
+using Nethermind.Kademlia;
 using Nethermind.Logging;
 using Nethermind.Network.Config;
+using Nethermind.Network.Discovery.Kademlia;
+using Nethermind.Stats.Model;
+using NSubstitute;
 using NUnit.Framework;
 using System;
 using System.Threading;
@@ -95,6 +101,21 @@ public class KademliaDiscoveryAppTests
         Assert.That(app.Started.Task.IsCompleted, Is.False);
     }
 
+    [TestCase(BucketAddResult.Added, true)]
+    [TestCase(BucketAddResult.Refreshed, true)]
+    [TestCase(BucketAddResult.Full, false)]
+    [TestCase(BucketAddResult.Rejected, false)]
+    public async Task AddNodeToDiscovery_reports_only_active_admissions(BucketAddResult result, bool expected)
+    {
+        await using TestKademliaDiscoveryApp app = new();
+        IKademlia<PublicKey, Node> kademlia = Substitute.For<IKademlia<PublicKey, Node>>();
+        Node node = new(TestItem.PublicKeyA, "192.0.2.1", 30303);
+        kademlia.AddOrRefresh(node).Returns(result);
+        app.AttachKademlia(kademlia);
+
+        Assert.That(app.AddNodeToDiscovery(node), Is.EqualTo(expected));
+    }
+
     private sealed class TestKademliaDiscoveryApp(
         bool throwOnStop = false,
         bool pauseInitialization = false) : KademliaDiscoveryApp(
@@ -119,6 +140,9 @@ public class KademliaDiscoveryAppTests
         public void ActivateChannel() => OnChannelActivated();
 
         public void AllowInitialization() => ContinueInitialization.TrySetResult();
+
+        public void AttachKademlia(IKademlia<PublicKey, Node> kademlia) =>
+            UseKademliaServices(Substitute.For<IKademliaNodeSource>(), kademlia);
 
         internal override void InitializeChannel(IDatagramSocket socket, Action<PooledUdpReceiveResult> forward)
         {

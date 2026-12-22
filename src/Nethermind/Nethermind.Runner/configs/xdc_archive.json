@@ -7,6 +7,7 @@
     "StateDbKeyScheme": "Hash"
   },
   "Network": {
+    "FilterDiscoveryNodesByRecentIp": false,
     "EnableEnrDiscovery": false,
     "DisableDiscV4DnsFeeder": true
   },

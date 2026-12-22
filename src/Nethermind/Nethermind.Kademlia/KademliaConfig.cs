@@ -67,6 +67,28 @@ public class KademliaConfig<TNode>
     /// <remarks>
     /// The merge must return promptly, must not perform I/O or mutate the routing table that invoked it, and must not
     /// acquire a lock that callers can hold while entering that routing table (which would invert the lock order).
+    /// The merge runs only after the node limiter admits the incoming value, so a rejected endpoint change
+    /// cannot mutate the stored entry's shared state.
     /// </remarks>
     public Func<TNode, TNode, TNode>? MergeOnRefresh { get; set; }
+
+    /// <summary>
+    /// Whether two nodes with the same routing key share the endpoint that request failures are charged to.
+    /// </summary>
+    /// <remarks>
+    /// Defaults to treating every pair of nodes as sharing an endpoint, which charges failures by routing key alone.
+    /// The health tracker calls this while serializing routing-table updates, so it must return promptly and must not
+    /// call back into the health tracker or mutate the routing table.
+    /// </remarks>
+    public Func<TNode, TNode, bool> IsSameEndpoint { get; set; } = static (_, _) => true;
+
+    /// <summary>
+    /// Admission policy consulted before a node takes a slot in the routing table. Defaults to
+    /// <see cref="NullRoutingTableNodeLimiter{TNode}"/>, which admits every node.
+    /// </summary>
+    /// <remarks>
+    /// The routing table calls <see cref="IRoutingTableNodeLimiter{TNode}.TryAdmit"/> while holding its own lock, so an
+    /// implementation must not call back into the table; the lock order is routing-table lock, then limiter lock.
+    /// </remarks>
+    public IRoutingTableNodeLimiter<TNode> NodeLimiter { get; set; } = NullRoutingTableNodeLimiter<TNode>.Instance;
 }

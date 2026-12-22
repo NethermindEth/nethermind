@@ -261,6 +261,33 @@ public class DiscoveryV5AppTests
         }
     }
 
+    [TestCase(BucketAddResult.Added, true)]
+    [TestCase(BucketAddResult.Refreshed, true)]
+    [TestCase(BucketAddResult.Full, false)]
+    [TestCase(BucketAddResult.Rejected, false)]
+    public async Task AddNodeToDiscovery_ShouldReportOnlyActiveAdmission(BucketAddResult result, bool expected)
+    {
+        IKademlia<PublicKey, Node> kademlia = Substitute.For<IKademlia<PublicKey, Node>>();
+        DiscoveryV5App discoveryV5App = CreateDiscoveryV5App(
+            IPAddress.Parse("8.8.8.8"),
+            builder => builder.RegisterInstance(kademlia).As<IKademlia<PublicKey, Node>>());
+        NodeRecord enr = CreateTestEnr(TestItem.PrivateKeyA, IPAddress.Parse("8.8.8.8"), udpPort: 30304);
+        Node node = new(TestItem.PrivateKeyA.PublicKey, "1.1.1.1", 30303)
+        {
+            Enr = enr
+        };
+        kademlia.AddOrRefresh(Arg.Any<Node>()).Returns(result);
+
+        try
+        {
+            Assert.That(discoveryV5App.AddNodeToDiscovery(node), Is.EqualTo(expected));
+        }
+        finally
+        {
+            await discoveryV5App.DisposeAsync();
+        }
+    }
+
     [Test]
     public async Task AddNodeToDiscovery_ShouldSkipNodeWithoutEnr()
     {

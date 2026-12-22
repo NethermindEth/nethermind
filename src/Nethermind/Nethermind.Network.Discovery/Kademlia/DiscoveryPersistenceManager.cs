@@ -5,6 +5,7 @@ using Nethermind.Config;
 using Nethermind.Core.Crypto;
 using Nethermind.Kademlia;
 using Nethermind.Logging;
+using Nethermind.Network.Enr;
 using Nethermind.Stats;
 using Nethermind.Stats.Model;
 
@@ -22,6 +23,7 @@ namespace Nethermind.Network.Discovery.Kademlia;
 /// <param name="messageSender">Protocol-specific Kademlia message sender.</param>
 /// <param name="kademlia">Kademlia table whose live nodes should be persisted.</param>
 /// <param name="discoveryConfig">Configuration for the discovery process.</param>
+/// <param name="endpointSelector">Protocol-specific predicate deciding whether a signed record advertises the seated endpoint in a persistable form.</param>
 /// <param name="logManager">Log manager for logging events.</param>
 /// <exception cref="ArgumentNullException">Thrown if any required parameter is null.</exception>
 public sealed class DiscoveryPersistenceManager(
@@ -30,12 +32,14 @@ public sealed class DiscoveryPersistenceManager(
     IKademliaMessageSender<PublicKey, Node> messageSender,
     IKademlia<PublicKey, Node> kademlia,
     IDiscoveryConfig discoveryConfig,
+    IDiscoveryEndpointSelector endpointSelector,
     ILogManager logManager)
 {
     private readonly INetworkStorage _discoveryStorage = discoveryStorage;
     private readonly INodeStatsManager _nodeStatsManager = nodeStatsManager;
     private readonly IKademliaMessageSender<PublicKey, Node> _messageSender = messageSender;
     private readonly IKademlia<PublicKey, Node> _kademlia = kademlia;
+    private readonly IDiscoveryEndpointSelector _endpointSelector = endpointSelector;
     private readonly ILogger _logger = logManager.GetClassLogger<DiscoveryPersistenceManager>();
     private readonly int _persistenceInterval = discoveryConfig.DiscoveryPersistenceInterval;
 
@@ -115,8 +119,15 @@ public sealed class DiscoveryPersistenceManager(
                 List<NetworkNode> nodes = [];
                 foreach (Node node in _kademlia.IterateNodes())
                 {
-                    long reputation = _nodeStatsManager.GetNewPersistedReputation(node);
-                    nodes.Add(CreatePersistedNode(node, reputation));
+                    try
+                    {
+                        long reputation = _nodeStatsManager.GetNewPersistedReputation(node);
+                        nodes.Add(CreatePersistedNode(node, reputation));
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.Error($"Skipping persistence of discovery node {node:hide} after a row failure. {ex:hide}");
+                    }
                 }
 
                 _discoveryStorage.StartBatch();
@@ -130,13 +141,33 @@ public sealed class DiscoveryPersistenceManager(
         }
     }
 
-    private static NetworkNode CreatePersistedNode(Node node, long reputation)
+    private NetworkNode CreatePersistedNode(Node node, long reputation)
     {
-        if (node.Enr is not null)
+        NodeRecord? enr = node.Enr;
+        if (enr is not null && AdvertisesAdmittedEndpoint(node, enr))
         {
-            return new NetworkNode(node.Enr.ToString()) { Reputation = reputation };
+            return new NetworkNode(enr.ToString()) { Reputation = reputation };
         }
 
         return new NetworkNode(new Enode(node.Id, node.Address.Address, node.Port, node.DiscoveryPort)) { Reputation = reputation };
     }
+
+    /// <summary>
+    /// Returns whether <paramref name="enr"/> should be persisted in record form for the seated endpoint of <paramref name="node"/>.
+    /// </summary>
+    /// <remarks>
+    /// Persistence must restore to the endpoint the table admitted, not to whatever a cross-version ENR merge
+    /// last wrote into the node's shared ENR state. The protocol's selector — injected per protocol, sharing the
+    /// protocol's endpoint acceptance and routability filter — decides whether the record can be kept: the discv4
+    /// selector requires its restore's first extractable choice to be the seated endpoint, while the discv5 selector
+    /// keeps the record whenever it advertises the seated endpoint in an acceptable family, because discv5 restore can
+    /// use any acceptable advertised family and the light-client ENR-only store drops enode rows. A record without a matching endpoint, or without a usable discovery endpoint at all,
+    /// falls back to the enode form. Selection runs without decompressing the identity key: every production
+    /// writer of node state validates the key before storing, so an invalid key is unreachable and previously
+    /// threw out of the whole commit batch; such a row is now skipped by the downstream gate instead. A record
+    /// with a usable endpoint but no identity key — equally unreachable, every writer stores signed records — is
+    /// skipped the same way where it previously fell back to the enode form.
+    /// </remarks>
+    private bool AdvertisesAdmittedEndpoint(Node node, NodeRecord enr) =>
+        node.HasDiscoveryEndpoint && _endpointSelector.AdvertisesSeatedEndpoint(enr, node.DiscoveryAddress);
 }
