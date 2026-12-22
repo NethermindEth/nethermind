@@ -93,7 +93,7 @@ public class FlatSnapTrieFactoryTests
         Directory.CreateDirectory(path);
         DbConfig dbConfig = new();
         using HyperClockCacheWrapper blockCache = new();
-        RocksDbConfigFactory options = new(dbConfig, new PruningConfig(), new TestHardwareInfo(), LimboLogs.Instance, validateConfig: false);
+        RocksDbConfigFactory options = new(dbConfig, new TestHardwareInfo(), LimboLogs.Instance, validateConfig: false);
         RocksDbFactory dbFactory = new(options, dbConfig, blockCache, new RealFileSystem(), LimboLogs.Instance, path);
         using IColumnsDb<FlatDbColumns> database = dbFactory.CreateColumnsDb<FlatDbColumns>(new DbSettings(DbNames.Flat, path) { DeleteOnStart = true });
         IPersistence persistence = layout == FlatLayout.Flat
@@ -106,7 +106,7 @@ public class FlatSnapTrieFactoryTests
         Hash256 expectedRoot;
         using (SnapshotableMemDb source = new())
         {
-            StorageTree storage = new(new RawScopedTrieStore(source), LimboLogs.Instance);
+            StorageTree storage = new(new RawScopedTrieStore(new TestNodeStorage(source)), LimboLogs.Instance);
             foreach (PathWithStorageSlot slot in entries) storage.Set(slot.Path, slot.SlotRlpValue, false);
             storage.UpdateRootHash();
             expectedRoot = storage.RootHash;
@@ -599,7 +599,7 @@ public class FlatSnapTrieFactoryTests
     public void Incomplete_range_proof_cannot_read_persisted_nodes([Values] bool doubleWriteCheck)
     {
         using MemDb db = new();
-        StateTree source = new(new RawScopedTrieStore(db), LimboLogs.Instance);
+        StateTree source = new(new RawScopedTrieStore(new TestNodeStorage(db)), LimboLogs.Instance);
         PathWithAccount first = new(ValueKeccak.Zero, new Account(1, 100).ToStruct());
         source.Set(first.Path, first.Account.ToAccount());
         source.Set(first.Path.IncrementPath(), first.Account.ToAccount());

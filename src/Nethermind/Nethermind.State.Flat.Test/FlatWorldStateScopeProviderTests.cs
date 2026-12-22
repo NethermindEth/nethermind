@@ -1884,7 +1884,7 @@ public class FlatWorldStateScopeProviderTests
 
         static StorageTree StorageOf(params (UInt256 Slot, UInt256 Value)[] slots)
         {
-            StorageTree tree = new(new RawScopedTrieStore(new TestMemDb()), LimboLogs.Instance);
+            StorageTree tree = new(new RawScopedTrieStore(new TestNodeStorage(new TestMemDb())), LimboLogs.Instance);
             foreach ((UInt256 slot, UInt256 value) in slots) tree.Set(slot, value.ToMinimalBigEndian());
             tree.Commit();
             return tree;
@@ -1917,7 +1917,7 @@ public class FlatWorldStateScopeProviderTests
             SnapshotBundle bundle = new(
                 new ReadOnlySnapshotBundle(inMemory, reader, false, PersistedSnapshotStack.Empty(), bufferPin: null),
                 buffer, pool, ResourcePool.Usage.MainBlockProcessing);
-            return new FlatWorldStateScope(state, bundle, new TrieStoreScopeProvider.KeyValueWithBatchingBackedCodeDb(new TestMemDb()),
+            return new FlatWorldStateScope(state, bundle, new KeyValueWithBatchingBackedCodeDb(new TestMemDb()),
                 commitTarget, config, new NoopTrieWarmer(), LimboLogs.Instance);
         }
 
@@ -2018,7 +2018,7 @@ public class FlatWorldStateScopeProviderTests
 
         StateTree StateOf(ulong balance)
         {
-            StateTree tree = new(new RawScopedTrieStore(new TestMemDb()), LimboLogs.Instance);
+            StateTree tree = new(new RawScopedTrieStore(new TestNodeStorage(new TestMemDb())), LimboLogs.Instance);
             tree.Set(first, new Account(balance));
             tree.Set(second, new Account(1));
             tree.Commit();
@@ -2053,7 +2053,7 @@ public class FlatWorldStateScopeProviderTests
             SnapshotBundle bundle = new(
                 new ReadOnlySnapshotBundle(inMemory, reader, false, PersistedSnapshotStack.Empty(), bufferPin: null),
                 buffer, pool, ResourcePool.Usage.MainBlockProcessing);
-            return new FlatWorldStateScope(state, bundle, new TrieStoreScopeProvider.KeyValueWithBatchingBackedCodeDb(new TestMemDb()),
+            return new FlatWorldStateScope(state, bundle, new KeyValueWithBatchingBackedCodeDb(new TestMemDb()),
                 commitTarget, config, new NoopTrieWarmer(), LimboLogs.Instance);
         }
 

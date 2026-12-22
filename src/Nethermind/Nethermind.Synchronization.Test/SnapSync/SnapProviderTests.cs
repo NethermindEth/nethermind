@@ -69,18 +69,15 @@ public partial class SnapProviderTests
         StateTree state = new(store, LimboLogs.Instance);
         PathWithStorageSlot[] slots = new PathWithStorageSlot[512];
         StorageTree storage = new(store.GetTrieStore(TestItem.KeccakA), LimboLogs.Instance);
-        using (store.BeginBlockCommit(1))
+        for (int i = 0; i < slots.Length; i++)
         {
-            for (int i = 0; i < slots.Length; i++)
-            {
-                ValueHash256 path = Keccak.Compute(BitConverter.GetBytes(i));
-                storage.Set(path, [1], false);
-                slots[i] = new(path, [1]);
-            }
-            storage.Commit();
-            state.Set(TestItem.KeccakA, new Account(0, 1, storage.RootHash, Keccak.OfAnEmptyString));
-            state.Commit();
+            ValueHash256 path = Keccak.Compute(BitConverter.GetBytes(i));
+            storage.Set(path, [1], false);
+            slots[i] = new(path, [1]);
         }
+        storage.Commit();
+        state.Set(TestItem.KeccakA, new Account(0, 1, storage.RootHash, Keccak.OfAnEmptyString));
+        state.Commit();
         Array.Sort(slots, static (left, right) => left.Path.CompareTo(right.Path));
         TestTrieSnapStateServer server = new(store, LimboLogs.Instance);
         using StorageRange request = new()
@@ -107,7 +104,7 @@ public partial class SnapProviderTests
         else if (shape == 2)
         {
             using MemDb detachedDb = new();
-            RawScopedTrieStore detachedStore = new(detachedDb);
+            RawScopedTrieStore detachedStore = new(new TestNodeStorage(detachedDb));
             StorageTree detached = new(detachedStore, LimboLogs.Instance);
             detached.Set(TestItem.KeccakD, [7], false);
             detached.Commit();
@@ -124,11 +121,12 @@ public partial class SnapProviderTests
             checkedSlots = changed;
         }
         using IContainer isolated = ProgressTrackerTests.CreateContainer();
-        int persistedBefore = isolated.Resolve<IDbProvider>().StateDb.GetAll().Count();
+        IColumnsDb<FlatDbColumns> flatDb = isolated.Resolve<IColumnsDb<FlatDbColumns>>();
+        int persistedBefore = new FlatSnapTestHelper(flatDb).CountTrieNodes();
         AddRangeResult result = SnapProviderHelper.VerifyAlternateStorageRange(isolated.Resolve<ISnapTrieFactory>(),
             request.Accounts[0].Path, checkedSlots, request.StartingHash, request.LimitHash, checkedProofs);
         Assert.That(result, Is.EqualTo(shape == 0 ? AddRangeResult.OK : shape is 1 or 3 ? AddRangeResult.DifferentRootHash : AddRangeResult.InvalidProof));
-        if (shape != 0) Assert.That(isolated.Resolve<IDbProvider>().StateDb.GetAll().Count(), Is.EqualTo(persistedBefore));
+        if (shape != 0) Assert.That(new FlatSnapTestHelper(flatDb).CountTrieNodes(), Is.EqualTo(persistedBefore));
     }
 
     // The root is an extension holding its branch inline, and the branch holds both leaves inline, so the proof is a
@@ -138,7 +136,7 @@ public partial class SnapProviderTests
     public AddRangeResult Empty_range_proof_of_another_root_reaches_nested_inline_nodes_and_rejects_a_detached_node(bool detachedNode)
     {
         using MemDb db = new();
-        RawScopedTrieStore store = new(db);
+        RawScopedTrieStore store = new(new TestNodeStorage(db));
         StorageTree storage = new(store, LimboLogs.Instance);
         storage.Set(ValueKeccak.Zero, [1], false);
         storage.Set(ValueKeccak.Zero.IncrementPath(), [2], false);
@@ -172,7 +170,7 @@ public partial class SnapProviderTests
         }
         Array.Sort(accounts, static (first, second) => first.Path.CompareTo(second.Path));
         using MemDb db = new();
-        StateTree state = new(new RawScopedTrieStore(db), LimboLogs.Instance);
+        StateTree state = new(new RawScopedTrieStore(new TestNodeStorage(db)), LimboLogs.Instance);
         foreach (PathWithAccount account in accounts) state.Set(account.Path, account.Account.ToAccount());
         state.UpdateRootHash();
         using IContainer measured = ProgressTrackerTests.CreateContainer(root: state.RootHash);
@@ -3060,11 +3058,12 @@ public partial class SnapProviderTests
             Assert.Throws<ObjectDisposedException>(() => { _ = validSlots.AsSpan(); });
         }
         stats.Received(1).ReportTransferSpeedEvent(syncPeer.Node, TransferSpeedType.SnapRanges, 33);
-        StorageTree persisted = new(new RawScopedTrieStore(nodes, source.Accounts[0].Path.ToCommitment()),
-            source.Accounts[0].Account.StorageRoot.ToHash256(), LimboLogs.Instance);
+        using IPersistence.IPersistenceReader reader = new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance).CreateReader();
+        UInt256 value = default;
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(persisted.Get(ValueKeccak.Zero.Bytes).ToArray(), Is.EqualTo(new byte[] { 1 }));
+            Assert.That(reader.TryGetStorageRaw(source.Accounts[0].Path, ValueKeccak.Zero, ref value), Is.True);
+            Assert.That(value, Is.EqualTo(UInt256.One));
             Assert.That(tracker.IsSnapGetRangesFinished(), Is.True);
         }
     }

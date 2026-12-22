@@ -144,7 +144,8 @@ public class SnapFlatStateServerTests
         stateTree.Set(new Hash256("0x0100000000000000000000000000000000000000000000000000000000000000"), Build.An.Account.WithBalance(2).TestObject);
         stateTree.Set(new Hash256("0x1000000000000000000000000000000000000000000000000000000000000000"), Build.An.Account.WithBalance(3).TestObject);
         stateTree.Commit();
-        ISnapStateServer trieServer = ServeTrieState(trieStore, stateTree, addressHash, storageTree);
+        ServeFlatTrieState(stateTree, addressHash, storageTree);
+        ISnapStateServer trieServer = new TestTrieSnapStateServer(trieStore, LimboLogs.Instance);
 
         // geth's makeSnapPath: the first 1 to 65 nibbles of the key and its terminator, the last one zeroed. The key's
         // leaf sits two levels down, so only the first two name nodes.
@@ -204,7 +205,8 @@ public class SnapFlatStateServerTests
         storageTree.Commit();
         stateTree.Set(addressHash, Build.An.Account.WithBalance(1).WithStorageRoot(storageTree.RootHash).TestObject);
         stateTree.Commit();
-        ISnapStateServer trieServer = ServeTrieState(trieStore, stateTree, addressHash, storageTree);
+        ServeFlatTrieState(stateTree, addressHash, storageTree);
+        ISnapStateServer trieServer = new TestTrieSnapStateServer(trieStore, LimboLogs.Instance);
 
         using RlpPathGroupList pathSet = PathGroup.EncodeToRlpPathGroupList([
             new PathGroup { Group = [path] },
