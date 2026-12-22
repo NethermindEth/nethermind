@@ -765,7 +765,8 @@ public static class FrameTxValidation
 
     /// <summary>The execution reservation of <see cref="TryCalculateBlockGasReservations(Transaction, IReleaseSpec, out ulong, out ulong)"/>
     /// without its saturation at <see cref="ulong.MaxValue"/>: the intrinsic gas plus the frames' execution gas can pass it.</summary>
-    /// <remarks>For the EIP-7825 cap check, whose error reports the amount.</remarks>
+    /// <remarks>For the EIP-7825 cap check, whose error reports the amount, and the EIP-8037 total-gas cap check.</remarks>
+    /// <param name="maxGas">The saturating <c>max_gas</c> of <c>TryCalculateGasBudget</c>, which the EIP-8037 total-gas cap bounds.</param>
     /// <returns><c>false</c>, with 0, where <see cref="TryCalculateBlockGasReservations(Transaction, IReleaseSpec, out ulong, out ulong)"/>
     /// returns <c>false</c>.</returns>
     public static bool TryCalculateExecutionReservation(Transaction transaction, IReleaseSpec spec, out UInt128 executionReservation, out ulong maxGas) =>

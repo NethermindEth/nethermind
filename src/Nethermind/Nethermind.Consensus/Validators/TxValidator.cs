@@ -285,11 +285,13 @@ public sealed class FrameTxFieldsTxValidator : ITxValidator
 }
 
 /// <summary>The frame-transaction rules of <see cref="FrameTxFieldsTxValidator"/> whose verdict a change of
-/// head specification can flip: the EIP-7906 ASSERT gate and the spec-priced execution-gas reservation.</summary>
+/// head specification can flip: the EIP-7906 ASSERT gate, the spec-priced execution-gas reservation and the
+/// EIP-8037 cap on the total gas.</summary>
 /// <remarks>
 /// An ASSERT frame admitted after EIP-7906 is invalid on a head below it, and a repricing of the intrinsic or
 /// floored gas moves the reservation across the EIP-7825 cap while <see cref="GasLimitCapTxValidator"/> skips
 /// frame transactions. This therefore also runs in <see cref="HeadTxValidator"/>.
+/// The total-gas leg applies the EIP-8037 cap unconditionally, because frame transactions are specified on top of EIP-8037.
 /// What that validator checks and this one does not is either fork-independent frame shape, or the EIP-7594 blob
 /// leg, which is fork-priced but re-checked at the head by <see cref="MaxBlobCountBlobTxValidator"/> — a
 /// blob-carrying frame transaction falls through its type arm into the same bound. Out of scope here is
