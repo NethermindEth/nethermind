@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Diagnostics.CodeAnalysis;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Test.Threading;
@@ -25,7 +26,7 @@ public class RetryCacheTests
         public readonly int Value = value;
         public bool Equals(ResourceId other) => Value == other.Value;
         public bool Equals(in ResourceId other) => Value == other.Value;
-        public override bool Equals(object obj) => obj is ResourceId other && Equals(other);
+        public override bool Equals([NotNullWhen(true)] object? obj) => obj is ResourceId other && Equals(other);
         public override int GetHashCode() => Value;
         public long GetHashCode64() => Value * unchecked((long)0x9E3779B97F4A7C15UL);
         public static implicit operator ResourceId(int value) => new(value);
@@ -42,7 +43,7 @@ public class RetryCacheTests
         public readonly int Value = value;
         public bool Equals(CollisionResourceId other) => Value == other.Value;
         public bool Equals(in CollisionResourceId other) => Value == other.Value;
-        public override bool Equals(object obj) => obj is CollisionResourceId other && Equals(other);
+        public override bool Equals([NotNullWhen(true)] object? obj) => obj is CollisionResourceId other && Equals(other);
         public override int GetHashCode() => 0;
         public long GetHashCode64() => 0;
     }
@@ -88,7 +89,7 @@ public class RetryCacheTests
         public readonly int Value = value;
         public bool Equals(BlockingResourceId other) => Value == other.Value;
         public bool Equals(in BlockingResourceId other) => Value == other.Value;
-        public override bool Equals(object obj) => obj is BlockingResourceId other && Equals(other);
+        public override bool Equals([NotNullWhen(true)] object? obj) => obj is BlockingResourceId other && Equals(other);
         public override int GetHashCode() => Value;
         public long GetHashCode64() => state.GetHashCode64(Value);
     }
@@ -113,7 +114,7 @@ public class RetryCacheTests
         private int _handleMessageCallCount;
         public int HandleMessageCallCount => Volatile.Read(ref _handleMessageCallCount);
         public bool WasCalled => HandleMessageCallCount > 0;
-        public Action<ResourceRequestMessage> OnHandleMessage { get; set; }
+        public Action<ResourceRequestMessage>? OnHandleMessage { get; set; }
 
         public virtual void HandleMessage(ResourceRequestMessage message)
         {
@@ -130,7 +131,7 @@ public class RetryCacheTests
         private readonly List<int> _batchResourceValues = [];
         private readonly List<long> _batchRequestGenerations = [];
         private int _handleMessagesCallCount;
-        public BatchCallback OnBatch { get; set; }
+        public BatchCallback? OnBatch { get; set; }
 
         public int HandleMessagesCallCount => Volatile.Read(ref _handleMessagesCallCount);
 
@@ -182,13 +183,13 @@ public class RetryCacheTests
 
     private sealed class ValueEqualBatchTestHandler : BatchTestHandler
     {
-        public override bool Equals(object obj) => obj is ValueEqualBatchTestHandler;
+        public override bool Equals(object? obj) => obj is ValueEqualBatchTestHandler;
         public override int GetHashCode() => 0;
     }
 
-    private CancellationTokenSource _cancellationTokenSource;
-    private RetryCache<ResourceRequestMessage, ResourceId> _cache;
-    private ManualTimeProvider _timeProvider;
+    private CancellationTokenSource _cancellationTokenSource = null!;
+    private RetryCache<ResourceRequestMessage, ResourceId> _cache = null!;
+    private ManualTimeProvider _timeProvider = null!;
 
     // Short cache timeout so retries fire quickly (~600ms); generous assertion timeout for slow CI
     private const int CacheTimeoutMs = 500;
@@ -2558,12 +2559,12 @@ public class RetryCacheTests
             }
 
 #pragma warning disable NUnit2045 // A handler must be taken before the same instance is added again.
-            Assert.That(bag.TryTake(generation, out IMessageHandler<ResourceRequestMessage> taken, out _), Is.True);
+            Assert.That(bag.TryTake(generation, out IMessageHandler<ResourceRequestMessage>? taken, out _), Is.True);
 #pragma warning restore NUnit2045
-            Assert.That(bag.Add(taken, handlers.Length, generation), Is.EqualTo(HandlerBagAddResult.Duplicate));
+            Assert.That(bag.Add(taken!, handlers.Length, generation), Is.EqualTo(HandlerBagAddResult.Duplicate));
             Assert.That(bag.Add(handlers[count], handlers.Length, generation), Is.EqualTo(HandlerBagAddResult.Added));
             List<IMessageHandler<ResourceRequestMessage>> remaining = TakeAll(bag, generation);
-            remaining.Add(taken);
+            remaining.Add(taken!);
             Assert.That(remaining, Is.EquivalentTo(handlers));
             bag.Reset();
         }
@@ -2585,7 +2586,7 @@ public class RetryCacheTests
     private static List<IMessageHandler<ResourceRequestMessage>> TakeAll(HandlerBag<ResourceRequestMessage> bag, long generation)
     {
         List<IMessageHandler<ResourceRequestMessage>> handlers = [];
-        while (bag.TryTake(generation, out IMessageHandler<ResourceRequestMessage> handler, out _))
+        while (bag.TryTake(generation, out IMessageHandler<ResourceRequestMessage>? handler, out _))
         {
             handlers.Add(handler);
         }

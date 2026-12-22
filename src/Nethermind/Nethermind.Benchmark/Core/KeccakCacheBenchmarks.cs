@@ -31,7 +31,7 @@ public class KeccakCacheBenchmarks
             random.NextBytes(input);
             BinaryPrimitives.WriteInt32LittleEndian(input, i);
             uint bucket = KeccakCache.GetBucket(input);
-            if (inputs.TryGetValue(bucket, out byte[] first))
+            if (inputs.TryGetValue(bucket, out byte[]? first))
             {
                 _first = first;
                 _second = input;

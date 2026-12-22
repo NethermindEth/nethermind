@@ -37,7 +37,7 @@ public class OpcodeChainBenchmarks
     private IVirtualMachine _vm = null!;
     private ITxTracer _tracer = null!;
     private CodeInfo _code = null!;
-    private CodeInfo[] _codePool;
+    private CodeInfo[]? _codePool;
     private int _codeIndex;
     private byte[] _input = new byte[96];
 
@@ -109,7 +109,7 @@ public class OpcodeChainBenchmarks
 
         for (int i = 0; i < 100_000; i++) ExecuteContract();
         CodeInfo chain = _code;
-        CodeInfo[] codePool = _codePool;
+        CodeInfo[] codePool = _codePool!;
         _codePool = null;
         _code = new CodeInfo(new byte[] { (byte)Instruction.STOP });
         // Advance the periodic table refresh after warming the selected workload's instruction bodies.

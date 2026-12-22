@@ -28,8 +28,8 @@ public class PooledTransactionRequestsBenchmarks
     {
         long id = ++_id;
         _baseline.Set(id, _hashes.AsSpan().ToArray());
-        _baseline.Delete(id, out ValueHash256[] hashes);
-        return hashes[^1];
+        _baseline.Delete(id, out ValueHash256[]? hashes);
+        return hashes![^1];
     }
 
     [Benchmark]

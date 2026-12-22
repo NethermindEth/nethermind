@@ -179,7 +179,7 @@ public class FrameExceptionFragmentsTests
     }
 
     /// <summary>One frame, <c>[mode, flags, target, limits, value, data]</c>, with the encoded items the caller supplies.</summary>
-    private static byte[] OneFrame(byte[] mode = null, byte[] limits = null, byte[] data = null) =>
+    private static byte[] OneFrame(byte[]? mode = null, byte[]? limits = null, byte[]? data = null) =>
         RlpTestHelper.EncodeSequence(new byte[][]
         {
             RlpTestHelper.EncodeSequence(

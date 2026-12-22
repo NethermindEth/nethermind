@@ -310,7 +310,7 @@ public class FlatStateActivationPolicyTests
     private static FlatStateActivationPolicy CreatePolicy(
         bool enabled, bool importFromPruning, bool flatHasData, bool patriciaHasData,
         FlatLayout layout, long availableMemoryBytes, ILogManager logManager, bool wipedForSync = false,
-        bool fastSync = false, bool snapSync = false, string[] sstFiles = null, string baseDbPath = "/data", bool historyEnabled = false)
+        bool fastSync = false, bool snapSync = false, string[]? sstFiles = null, string baseDbPath = "/data", bool historyEnabled = false)
     {
         Flags flags = (enabled ? Flags.Enabled : Flags.None)
             | (importFromPruning ? Flags.ImportFromPruningTrieState : Flags.None)
@@ -326,7 +326,7 @@ public class FlatStateActivationPolicyTests
 
     private static PolicySetup CreateSetup(Flags flags, FlatLayout layout, long availableMemoryBytes, ILogManager logManager,
         FlatDbOnRepair onRepair = FlatDbOnRepair.Resync, bool historyEnabled = false, HistoryRetentionMode historyRetention = HistoryRetentionMode.None,
-        string[] sstFiles = null, string baseDbPath = "/data", SpyFlatColumnsDb flatDb = null, bool trieNodeLogEnabled = false)
+        string[]? sstFiles = null, string baseDbPath = "/data", SpyFlatColumnsDb? flatDb = null, bool trieNodeLogEnabled = false)
     {
         IFlatDbConfig flatDbConfig = Substitute.For<IFlatDbConfig>();
         flatDbConfig.MigrateFromPruningTrieState.Returns(flags.HasFlag(Flags.MigrateFromPruningTrieState));

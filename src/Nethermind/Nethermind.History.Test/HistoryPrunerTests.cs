@@ -291,7 +291,7 @@ public class HistoryPrunerTests
         feed.InitializeFeed();
         using BlockAccessListsSyncBatch batch = new([new BlockInfo(header.Hash!, 0) { BlockNumber = 2 }])
         {
-            Response = new ArrayPoolList<byte[]>([encodedBal])
+            Response = new ArrayPoolList<byte[]?>([encodedBal])
         };
 
         blockTree.Head.Returns(Build.A.Block.WithNumber(35).TestObject);
@@ -400,7 +400,7 @@ public class HistoryPrunerTests
         uint? balRetentionEpochs = null,
         PruningMode stateMode = PruningMode.Hybrid,
         bool chainHasAccessLists = true,
-        IBackgroundTaskScheduler scheduler = null,
+        IBackgroundTaskScheduler? scheduler = null,
         ulong minBalRetentionEpochs = HistoryRetentionConstants.HistoryPruneEpochs,
         ulong pruningInterval = 0,
         bool fullSync = false)
@@ -481,8 +481,8 @@ public class HistoryPrunerTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(chain.ReceiptStorage.HasBlock(sideBlock.Number, sideBlock.Hash!), Is.False);
-            Assert.That(tree.FindBlock(sideBlock.Hash, BlockTreeLookupOptions.None), Is.Null);
-            Assert.That(tree.FindHeader(sideBlock.Hash, BlockTreeLookupOptions.None), Is.Not.Null);
+            Assert.That(tree.FindBlock(sideBlock.Hash!, BlockTreeLookupOptions.None), Is.Null);
+            Assert.That(tree.FindHeader(sideBlock.Hash!, BlockTreeLookupOptions.None), Is.Not.Null);
             Assert.That(tree.GetInfo(sideBlock.Number, sideBlock.Hash!).Info?.WasProcessed, Is.True);
         }
 
@@ -939,7 +939,7 @@ public class HistoryPrunerTests
         Assert.That(chain.BlockTree.FindBlock(10UL, BlockTreeLookupOptions.None), disposed ? Is.Not.Null : Is.Null);
     }
 
-    private static HistoryPruner CreatePrunerWithSpyBlocksDb(BasicTestBlockchain testBlockchain, IHistoryConfig historyConfig, out IDb blocksDb, IPrunedReceiptRetention retention = null, IProcessExitSource processExitSource = null, ISyncConfig syncConfig = null)
+    private static HistoryPruner CreatePrunerWithSpyBlocksDb(BasicTestBlockchain testBlockchain, IHistoryConfig historyConfig, out IDb blocksDb, IPrunedReceiptRetention? retention = null, IProcessExitSource? processExitSource = null, ISyncConfig? syncConfig = null)
     {
         // Reuses the blockchain's real stores so a pass actually reclaims, but swaps the pruner's blocks DB for a
         // substitute. The pruner deletes blocks through the block tree, not this handle, so the reclaim is unaffected
@@ -1856,7 +1856,7 @@ public class HistoryPrunerTests
             Assert.DoesNotThrow(action);
     }
 
-    private static HistoryPruner CreatePruner(IBlockTree blockTree, ISpecProvider specProvider, IHistoryConfig historyConfig, ILogManager logManager = null, ISyncConfig syncConfig = null, IChainLevelInfoRepository chainLevels = null)
+    private static HistoryPruner CreatePruner(IBlockTree blockTree, ISpecProvider specProvider, IHistoryConfig historyConfig, ILogManager? logManager = null, ISyncConfig? syncConfig = null, IChainLevelInfoRepository? chainLevels = null)
     {
         IDbProvider dbProvider = Substitute.For<IDbProvider>();
         dbProvider.MetadataDb.Returns(new TestMemDb());
@@ -2188,7 +2188,7 @@ public class HistoryPrunerTests
         return (pruner, metadataDb, retention);
     }
 
-    private static HistoryPruner CreateDetachedPruner(IDbProvider dbProvider, IChainLevelInfoRepository chainLevels, bool synchronizationEnabled = true, Block oldestBlock = null, uint balRetentionEpochs = 3533, IPrunedReceiptRetention retention = null, ulong lowestBlock = 0, ulong pruningInterval = 0)
+    private static HistoryPruner CreateDetachedPruner(IDbProvider dbProvider, IChainLevelInfoRepository chainLevels, bool synchronizationEnabled = true, Block? oldestBlock = null, uint balRetentionEpochs = 3533, IPrunedReceiptRetention? retention = null, ulong lowestBlock = 0, ulong pruningInterval = 0)
     {
         IBlockTree blockTree = Substitute.For<IBlockTree>();
         blockTree.SyncPivot.Returns((10_000UL, Keccak.Zero));
@@ -2400,7 +2400,7 @@ public class HistoryPrunerTests
         ((HistoryPruner)testBlockchain.Container.Resolve<IHistoryPruner>()).TryPruneHistory(CancellationToken.None);
 
         IDb metadataDb = testBlockchain.Container.Resolve<IDbProvider>().MetadataDb;
-        byte[] cursor = metadataDb.Get(MetadataDbKeys.HistoryPruningReclaimCursor);
+        byte[]? cursor = metadataDb.Get(MetadataDbKeys.HistoryPruningReclaimCursor);
 
 #pragma warning disable NUnit2045 // The cursor must exist before it is decoded.
         Assert.That(cursor, Is.Not.Null, "without this write the boundary is durable and the reclaim behind it is not");
@@ -2589,7 +2589,7 @@ public class HistoryPrunerTests
         public ulong ExpiredRetentionUpperBound() => ExpiredUpperBound;
     }
 
-    private static HistoryPruner NewPrunerOver(BasicTestBlockchain testBlockchain, IPrunedReceiptRetention retention = null)
+    private static HistoryPruner NewPrunerOver(BasicTestBlockchain testBlockchain, IPrunedReceiptRetention? retention = null)
     {
         HistoryPruner pruner = new(
             testBlockchain.Container.Resolve<IBlockTree>(),
@@ -2694,15 +2694,15 @@ public class HistoryPrunerTests
         IHistoryConfig historyConfig,
         int blocks,
         ulong? syncPivot = null,
-        List<Hash256> blockHashes = null,
-        IBackgroundTaskScheduler scheduler = null,
+        List<Hash256>? blockHashes = null,
+        IBackgroundTaskScheduler? scheduler = null,
         bool fullSync = false,
-        IStateBoundary stateBoundary = null,
-        ILogManager logManager = null,
-        IBlockAccessListStore blockAccessListStore = null,
+        IStateBoundary? stateBoundary = null,
+        ILogManager? logManager = null,
+        IBlockAccessListStore? blockAccessListStore = null,
         bool enableBlockAccessLists = false)
     {
-        IStateBoundary effectiveStateBoundary = stateBoundary;
+        IStateBoundary? effectiveStateBoundary = stateBoundary;
         if (effectiveStateBoundary is null && fullSync)
             effectiveStateBoundary = new TestStateBoundary();
 
@@ -2833,11 +2833,11 @@ public class HistoryPrunerTests
 
     private static Action<ContainerBuilder> BuildContainer(
         IHistoryConfig historyConfig,
-        IBackgroundTaskScheduler scheduler = null,
+        IBackgroundTaskScheduler? scheduler = null,
         bool fullSync = false,
-        IStateBoundary stateBoundary = null,
-        ILogManager logManager = null,
-        IBlockAccessListStore blockAccessListStore = null,
+        IStateBoundary? stateBoundary = null,
+        ILogManager? logManager = null,
+        IBlockAccessListStore? blockAccessListStore = null,
         bool enableBlockAccessLists = false)
     {
         // n.b. in prod MinHistoryRetentionEpochs should be 33024, however not feasible to test this

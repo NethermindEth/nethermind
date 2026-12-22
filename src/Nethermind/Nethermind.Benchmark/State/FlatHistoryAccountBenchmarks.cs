@@ -48,7 +48,7 @@ public class FlatHistoryAccountBenchmarks
 
     private TempPath _dbPath = null!;
     private IContainer _container = null!;
-    private ILifetimeScope _historyScope;
+    private ILifetimeScope? _historyScope;
     private ISnapshotRepository _repository = null!;
     private StateId _head;
     private HistoryWriter _writer = null!;
@@ -154,7 +154,7 @@ public class FlatHistoryAccountBenchmarks
         {
             public static readonly DiscardingWriteBatch Instance = new();
 
-            public void Set(ReadOnlySpan<byte> key, byte[] value, WriteFlags flags = WriteFlags.None) { }
+            public void Set(ReadOnlySpan<byte> key, byte[]? value, WriteFlags flags = WriteFlags.None) { }
             public void PutSpan(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, WriteFlags flags = WriteFlags.None) { }
             public void Merge(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, WriteFlags flags = WriteFlags.None) { }
             public void Clear() { }

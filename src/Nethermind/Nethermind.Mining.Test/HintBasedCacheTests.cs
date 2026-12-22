@@ -61,7 +61,7 @@ public class HintBasedCacheTests
     {
         HintBasedCache hintBasedCache = new(static e => new NullDataSet());
         hintBasedCache.Hint(_guidA, 200000, 200000);
-        IEthashDataSet firstGet = hintBasedCache.Get(Ethash.GetEpoch(200000UL));
+        IEthashDataSet firstGet = hintBasedCache.Get(Ethash.GetEpoch(200000UL))!;
         Assert.That(hintBasedCache.Get(Ethash.GetEpoch(200000UL)), Is.Not.Null.And.SameAs(firstGet));
     }
 

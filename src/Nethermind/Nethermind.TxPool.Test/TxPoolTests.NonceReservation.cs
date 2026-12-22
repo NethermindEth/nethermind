@@ -159,7 +159,7 @@ public partial class TxPoolTests
         Assert.That(Reserve(nonces, TestItem.AddressA), Is.EqualTo(0UL));
     }
 
-    private NonceManager CreateReservingPool(ITxPoolConfig config = null, ISpecProvider specProvider = null)
+    private NonceManager CreateReservingPool(ITxPoolConfig? config = null, ISpecProvider? specProvider = null)
     {
         _txPool = CreatePool(config, specProvider);
         return new NonceManager(_headInfo, Substitute.For<IStateHeaderProvider>(), Substitute.For<IStateReader>());

@@ -146,7 +146,7 @@ public class GethStyleTracerTests
         DeadlineClock clock = new();
         using CancellationTokenSource external = new();
         Transaction selected = Build.A.Transaction.WithHash(TestItem.KeccakA).TestObject;
-        Transaction following = next == "null" ? null : Build.A.Transaction.WithHash(TestItem.KeccakB).TestObject;
+        Transaction? following = next == "null" ? null : Build.A.Transaction.WithHash(TestItem.KeccakB).TestObject;
         DisposalCountingTracer firstInner = new();
         DisposalCountingTracer secondInner = new();
         IBlockTracer<GethLikeTxTrace> inner = Substitute.For<IBlockTracer<GethLikeTxTrace>>();
@@ -203,7 +203,7 @@ public class GethStyleTracerTests
         DeadlineClock clock = new();
         using CancellationTokenSource external = new();
         Transaction selected = Build.A.Transaction.WithHash(TestItem.KeccakA).TestObject;
-        Transaction following = next == "null" ? null : Build.A.Transaction
+        Transaction? following = next == "null" ? null : Build.A.Transaction
             .WithHash(next == "selected" ? TestItem.KeccakA : TestItem.KeccakB).TestObject;
         IBlockTracer<GethLikeTxTrace> inner = Substitute.For<IBlockTracer<GethLikeTxTrace>>();
         inner.StartNewTxTrace(Arg.Any<Transaction>()).Returns(_ => new DisposalCountingTracer());
@@ -331,7 +331,7 @@ public class GethStyleTracerTests
             if (failure == "success") ProcessTransaction();
             else
             {
-                Exception exception = Assert.Catch(ProcessTransaction);
+                Exception exception = Assert.Catch(ProcessTransaction)!;
                 Assert.That(exception, failure == "start" ? Is.TypeOf<GethTraceDeadlineException>() : Is.TypeOf<InvalidOperationException>());
                 tracer.HandleFailure(exception!);
             }
@@ -395,7 +395,7 @@ public class GethStyleTracerTests
                 tracer.HandleFailure(exception);
                 throw;
             }
-        });
+        })!;
         using (Assert.EnterMultipleScope())
         {
             Assert.That(failure, expire && !cancelExternal ? Is.TypeOf<GethTraceDeadlineException>() : Is.SameAs(original));
@@ -482,9 +482,9 @@ public class GethStyleTracerTests
         internal List<DeadlineTimer> Timers { get; } = [];
         public override long TimestampFrequency => TimeSpan.TicksPerSecond;
         public override long GetTimestamp() => _timestamp;
-        public override ITimer CreateTimer(TimerCallback callback, object state, TimeSpan dueTime, TimeSpan period)
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {
-            DeadlineTimer timer = new(callback, state, DeliverWhenArmed) { Due = dueTime };
+            DeadlineTimer timer = new(callback, state!, DeliverWhenArmed) { Due = dueTime };
             Timers.Add(timer);
             return timer;
         }
@@ -528,7 +528,7 @@ public class GethStyleTracerTests
 
 #pragma warning disable CS0618
         InvalidOperationException exception = Assert.Throws<InvalidOperationException>(() =>
-            tracer.Trace(block.Number, -1, GethTraceOptions.Default, CancellationToken.None));
+            tracer.Trace(block.Number, -1, GethTraceOptions.Default, CancellationToken.None))!;
 #pragma warning restore CS0618
 
         Assert.That(exception.Message, Does.Contain("the requested tx index was -1"));
@@ -546,7 +546,7 @@ public class GethStyleTracerTests
         GethStyleTracer tracer = CreateTracer(blockTree, adapter, callDecorator);
 
         InvalidOperationException exception = Assert.Throws<InvalidOperationException>(() =>
-            tracer.Trace(BlockParameter.Latest, Build.A.Transaction.TestObject, GethTraceOptions.Default, CancellationToken.None));
+            tracer.Trace(BlockParameter.Latest, Build.A.Transaction.TestObject, GethTraceOptions.Default, CancellationToken.None))!;
 
         using (Assert.EnterMultipleScope())
         {
@@ -581,7 +581,7 @@ public class GethStyleTracerTests
         BlockchainProcessorFacade facade = new(processor, specs, []);
         GethStyleTracer.BlockProcessingComponents components = new(Substitute.For<IWorldState>(), facade, Substitute.For<IStateReader>());
         IOverridableEnv<GethStyleTracer.BlockProcessingComponents> env = Substitute.For<IOverridableEnv<GethStyleTracer.BlockProcessingComponents>>();
-        env.TryBuildAndOverride(Arg.Is<BlockHeader>(h => h.Number == height), null, null, null, out Arg.Any<Scope<GethStyleTracer.BlockProcessingComponents>>())
+        env.TryBuildAndOverride(Arg.Is<BlockHeader>(h => h.Number == height), null, null, null, out Arg.Any<Scope<GethStyleTracer.BlockProcessingComponents>?>())
             .Returns(call =>
             {
                 call[4] = new Scope<GethStyleTracer.BlockProcessingComponents>(components, Substitute.For<IDisposable>());
@@ -591,9 +591,9 @@ public class GethStyleTracerTests
             Substitute.For<ICallTransactionProcessorDecorator>(), env, specs);
         Transaction tx = Build.A.Transaction.SignedAndResolved().TestObject;
 
-        using GethLikeTxTrace result = useNumber
+        using GethLikeTxTrace result = (useNumber
             ? tracer.Trace(height, tx, GethTraceOptions.Default, CancellationToken.None)
-            : tracer.Trace(new BlockParameter(height), tx, GethTraceOptions.Default, CancellationToken.None);
+            : tracer.Trace(new BlockParameter(height), tx, GethTraceOptions.Default, CancellationToken.None))!;
 
         processor.Received(1).ProcessOne(Arg.Is<Block>(b => b.Number == height),
             Arg.Is<ProcessingOptions>(o => o.ContainsFlag(ProcessingOptions.UseBlockAsBase)),
@@ -602,7 +602,7 @@ public class GethStyleTracerTests
 
     private static GethStyleTracer CreateTracer(IBlockTree blockTree, ChangeableTransactionProcessorAdapter adapter,
         ICallTransactionProcessorDecorator callDecorator,
-        IOverridableEnv<GethStyleTracer.BlockProcessingComponents> env = null, ISpecProvider specs = null) => new(
+        IOverridableEnv<GethStyleTracer.BlockProcessingComponents>? env = null, ISpecProvider? specs = null) => new(
         Substitute.For<IReceiptStorage>(),
         blockTree,
         Substitute.For<IBadBlockStore>(),

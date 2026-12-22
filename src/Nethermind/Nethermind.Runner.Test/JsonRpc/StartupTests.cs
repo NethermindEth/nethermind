@@ -2735,7 +2735,7 @@ public class StartupTests
             }
 
             Assert.That(headers, Is.Not.Null, $"Incomplete HTTP response: {raw}");
-            int statusCode = int.Parse(headers.Split(' ', 3)[1]);
+            int statusCode = int.Parse(headers!.Split(' ', 3)[1]);
             if (IsChunked(headers)) body = Dechunk(body);
             return (statusCode, body);
         }
