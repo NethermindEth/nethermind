@@ -76,8 +76,10 @@ namespace Nethermind.JsonRpc
 
         public static implicit operator Task<ResultWrapper<T>>(ResultWrapper<T> resultWrapper) => Task.FromResult(resultWrapper);
 
+        // An error marked as the request's fault is no shortage at the node, whatever its code.
         internal override bool IsResourceUnavailableError =>
             Result.ResultType != ResultType.Success &&
+            !IsRequestError &&
             ErrorCode is ErrorCodes.ModuleTimeout or ErrorCodes.LimitExceeded;
 
         internal override JsonRpcResponse WithResponseContext(in JsonRpcId id, Action? disposableAction)
