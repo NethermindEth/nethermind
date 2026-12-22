@@ -3,7 +3,7 @@
 use super::*;
 use reth_evm::execute::{BlockExecutionError, BlockValidationError};
 
-const RABDI_GENESIS: &str = include_str!("../../../Nethermind/Chains/rabdi.json");
+pub(super) const RABDI_GENESIS: &str = include_str!("../../../Nethermind/Chains/rabdi.json");
 
 /// `eth_getBlockByNumber(0)` on https://rpc.rabdi.db-chain.testnet.arkiv.network.
 const RABDI_GENESIS_HASH: &str = "0xa65a2b9e25129f0e8ccdf494dfd66ec744bdf400c806b832b1da86b0b939cbce";
@@ -96,11 +96,11 @@ fn genesis_accounts_are_readable() {
     let (address, account) = genesis["alloc"].as_object().unwrap().iter().find(|(_, a)| a["balance"] != "0x0").unwrap();
     let address: Address = address.parse().unwrap();
     let expected: U256 = account["balance"].as_str().unwrap().parse().unwrap();
-    assert_eq!(node.account(address).unwrap().map(|a| a.0), Some(expected));
+    assert_eq!(node.account(node.head().unwrap().0, address).unwrap().map(|a| a.0), Some(expected));
 }
 
 /// Rabdi blocks 1-700 with their senders, from the plugin tests' fixture (raw RLP, gzipped).
-fn rabdi_blocks() -> Vec<(Block, Vec<Address>)> {
+pub(super) fn rabdi_blocks() -> Vec<(Block, Vec<Address>)> {
     use alloy_consensus::transaction::SignerRecoverable;
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../Nethermind/Nethermind.Arkiv.Test/TestData/rabdi-blocks-1-700.rlp.hex.gz");
     let out = std::process::Command::new("gzip").args(["-dc", path]).output().expect("gzip");
@@ -129,7 +129,7 @@ fn a_block_reports_the_accounts_it_wrote() {
             assert!(!result.accounts.is_empty(), "a block with a user transaction reported no account");
             for sender in &senders[1..] {
                 let reported = result.accounts.iter().find(|a| a.address == *sender).expect("each user sender is reported");
-                assert_eq!(Some((reported.balance, reported.nonce)), node.account(*sender).unwrap());
+                assert_eq!(Some((reported.balance, reported.nonce)), node.account(node.head().unwrap().0, *sender).unwrap());
             }
             transfers += 1;
         }
@@ -167,41 +167,6 @@ fn building_rabdi_blocks_reproduces_their_purge_and_root() {
     assert!(checked >= 3, "{checked} blocks with a non-empty purge");
 }
 
-/// A build asked for its accounts reports, for each of the first Rabdi blocks with a user transaction, exactly the
-/// accounts and values executing that block reports; a build not asked reports none. A block kept without being
-/// imported (testing_commitBlockV1) gets its account trie from these.
-#[test]
-fn a_build_asked_for_its_accounts_reports_what_its_execution_reports() {
-    let node = Node::open(RABDI_GENESIS, None).unwrap();
-    let mut checked = 0;
-    for (block, senders) in rabdi_blocks() {
-        if block.body.transactions.len() > 1 {
-            let [reported, unreported] = [true, false].map(|report| {
-                let session = node.build_begin(block.header.clone()).unwrap();
-                if report {
-                    session.report_accounts();
-                }
-                for (tx, sender) in block.body.transactions.iter().zip(&senders) {
-                    session.apply(tx.clone(), *sender).unwrap();
-                }
-                session.finish().unwrap()
-            });
-            let number = block.header.number;
-            let executed = node.execute_block(block, senders, Apply::Commit).unwrap();
-            assert!(!executed.accounts.is_empty(), "block {number} wrote accounts");
-            assert_eq!(reported.accounts, executed.accounts, "accounts of block {number}");
-            assert!(unreported.accounts.is_empty(), "block {number}: a build not asked reports no account");
-            checked += 1;
-            if checked == 5 {
-                return;
-            }
-            continue;
-        }
-        node.execute_block(block, senders, Apply::Commit).unwrap();
-    }
-    panic!("{checked} blocks with user transactions");
-}
-
 /// A transaction Arkiv's executor refuses is skipped and leaves the build as it was.
 #[test]
 fn a_refused_transaction_leaves_the_build_untouched() {
@@ -215,39 +180,6 @@ fn a_refused_transaction_leaves_the_build_untouched() {
     assert!(refused.contains("protocol-only"));
     session.apply(block.body.transactions[0].clone(), senders[0]).unwrap();
     assert_eq!(session.finish().unwrap().state_root, block.header.state_root);
-}
-
-/// A store's accounts are listed from its committed state: after Rabdi's blocks 1-700 on disk, every genesis account
-/// and every transaction sender that holds an account is listed, and nothing that is not an account.
-#[test]
-fn a_stores_accounts_are_all_listed() {
-    let dir = std::env::temp_dir().join(format!("arkiv-accounts-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    let mut senders = std::collections::BTreeSet::new();
-    {
-        let node = Node::open(RABDI_GENESIS, Some(&dir)).unwrap();
-        for (block, block_senders) in rabdi_blocks() {
-            senders.extend(block_senders.iter().copied());
-            node.execute_block(block, block_senders, Apply::Commit).unwrap();
-        }
-    }
-    let listed: std::collections::BTreeSet<Address> = store::account_addresses(&dir).unwrap().into_iter().collect();
-    let node = Node::open(RABDI_GENESIS, Some(&dir)).unwrap();
-    let spec = ArkivChainSpecParser::parse(RABDI_GENESIS).unwrap();
-    for address in spec.genesis().alloc.keys() {
-        assert!(listed.contains(address), "genesis account {address} is listed");
-    }
-    // The protocol purge's sender holds no account: Arkiv skips its nonce and fees and writes nothing for it.
-    let purge_sender: Address = "0x5ff20d1c9fea02c505a2c18f6d42feaeaf44c0af".parse().unwrap();
-    assert_eq!(node.account(purge_sender).unwrap(), None);
-    for sender in senders.iter().filter(|s| **s != purge_sender) {
-        assert!(listed.contains(sender), "sender {sender} is listed");
-    }
-    // Every listed address is an account the store holds.
-    for address in &listed {
-        assert!(node.account(*address).unwrap().is_some(), "{address} is listed but holds no account");
-    }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Builds of one block run side by side (as overlapping payload builds do): finishing one leaves the others' sealed
@@ -457,11 +389,13 @@ fn a_call_accepts_only_the_live_held_block() {
         held_block_hash: Some(target.header.hash_slow()),
     };
 
-    assert!(node.call(&request).is_ok(), "a live held child is a valid call target");
+    assert!(node.call(parent.0, &request).is_ok(), "a live held child is a valid call target");
     assert_eq!(node.head().unwrap(), parent, "the call does not move the native head");
 
     node.adopt(target.header.hash_slow()).unwrap();
-    assert_eq!(node.call(&request).unwrap_err().0, Status::NotOnHead, "an adopted result is no longer a held proof");
+    for commit in [parent.0, parent.0 + 1] {
+        assert_eq!(node.call(commit, &request).unwrap_err().0, Status::NotOnHead, "an adopted result is no longer a held proof");
+    }
 }
 
 /// A call at a live held block runs under the block fields it carries: a simulated number (a block override) reads
@@ -483,7 +417,7 @@ fn a_held_call_runs_under_its_own_block_number() {
         })
         .unwrap();
     let call_under = |number: u64| {
-        node.call(&wire::CallRequest {
+        node.call(node.head().unwrap().0, &wire::CallRequest {
             from: Address::repeat_byte(0x11),
             to: Some(ARKIV_ADDRESS),
             data: create.input().to_vec(),
@@ -506,4 +440,110 @@ fn a_held_call_runs_under_its_own_block_number() {
     assert_eq!(at_highest.status, "revert");
     let reason = String::from_utf8_lossy(&at_highest.output);
     assert!(reason.contains(&format!("expiry overflow ({} + ", u64::MAX)), "the call ran under the number it carried: {reason}");
+}
+
+/// Reads on other threads while blocks commit, as the host runs them outside its execution lock: each answers exactly
+/// what its commit holds, or says that the head is another one.
+#[test]
+fn reads_beside_an_import_answer_from_their_commit_or_not_on_head() {
+    use alloy_consensus::Transaction as _;
+    use arkiv_bindings::IEntityRegistry::{entityNonceCall, executeCall};
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+
+    type Read<'a> = Box<dyn Fn(&Node, u64) -> Result<String, (Status, String)> + Sync + 'a>;
+    let blocks = &rabdi_blocks();
+    let (owner, create) = blocks
+        .iter()
+        .find_map(|(block, senders)| {
+            let at = block.body.transactions.iter().position(|tx| tx.to() == Some(ARKIV_ADDRESS) && tx.input().starts_with(&executeCall::SELECTOR))?;
+            Some((senders[at], block.body.transactions[at].input().to_vec()))
+        })
+        .expect("a block that creates an entity");
+    // On Rabdi every block commits, so commit 1 is genesis and each commit's block is the one before its number.
+    let rpc = |method: &'static str, params: serde_json::Value| -> Read<'_> {
+        Box::new(move |node, commit| node.rpc(commit, method, &params, commit - 1).map(|answer| answer.to_string()))
+    };
+    let call = |data: Vec<u8>| -> Read<'_> {
+        Box::new(move |node, commit| {
+            let header = &blocks[0].0.header;
+            let request = wire::CallRequest {
+                from: owner,
+                to: Some(ARKIV_ADDRESS),
+                data: data.clone(),
+                value: U256::ZERO,
+                gas: header.gas_limit,
+                gas_price: 0,
+                nonce: 0,
+                block_number: commit,
+                timestamp: header.timestamp,
+                base_fee: header.base_fee_per_gas.unwrap_or_default(),
+                block_gas_limit: header.gas_limit,
+                beneficiary: header.beneficiary,
+                held_block_hash: None,
+            };
+            node.call(commit, &request).map(|result| serde_json::to_string(&result).unwrap())
+        })
+    };
+    let reads: [Read<'_>; 5] = [
+        Box::new(|node, commit| node.account(commit, owner).map(|account| format!("{account:?}"))),
+        rpc("arkiv_query", serde_json::json!(["*", { "select": "*" }])),
+        rpc("arkiv_getEntityCount", serde_json::json!([])),
+        call(entityNonceCall { owner }.abi_encode()),
+        call(create),
+    ];
+
+    let alone = Node::open(RABDI_GENESIS, None).unwrap();
+    let answers_at = |commit| reads.iter().map(|read| read(&alone, commit).unwrap()).collect::<Vec<_>>();
+    let mut expected = vec![Vec::new(), answers_at(1)];
+    for (block, senders) in blocks {
+        alone.execute_block(block.clone(), senders.clone(), Apply::Commit).unwrap();
+        expected.push(answers_at(block.header.number + 1));
+    }
+
+    let dir = std::env::temp_dir().join(format!("arkiv-ffi-reads-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let node = Node::open(RABDI_GENESIS, Some(&dir)).unwrap();
+    let (done, answered, moved) = (AtomicBool::new(false), AtomicUsize::new(0), AtomicUsize::new(0));
+    std::thread::scope(|scope| {
+        for thread in 0..4 {
+            let (node, reads, expected, done, answered, moved) = (&node, &reads, &expected, &done, &answered, &moved);
+            scope.spawn(move || {
+                for at in (0..reads.len()).cycle().skip(thread).take_while(|_| !done.load(Ordering::Relaxed)) {
+                    let commit = node.store_head().0;
+                    match reads[at](node, commit) {
+                        Ok(answer) => {
+                            assert_eq!(answer, expected[commit as usize][at], "read {at} at commit {commit}");
+                            answered.fetch_add(1, Ordering::Relaxed);
+                        }
+                        Err((status, message)) => {
+                            assert_eq!(status, Status::NotOnHead, "read {at} at commit {commit}: {message}");
+                            moved.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                }
+            });
+        }
+        for (block, senders) in blocks {
+            if block.header.number % 2 == 0 {
+                node.execute_block(block.clone(), senders.clone(), Apply::Commit).unwrap();
+            } else {
+                node.execute_block(block.clone(), senders.clone(), Apply::Hold).unwrap();
+                node.adopt(block.header.hash_slow()).unwrap();
+            }
+        }
+        done.store(true, Ordering::Relaxed);
+    });
+    let (answered, moved) = (answered.into_inner(), moved.into_inner());
+    println!("{answered} reads answered, {moved} not on head");
+    assert!(answered > 0 && moved > 0, "{answered} reads answered, {moved} not on head");
+
+    let head = node.store_head().0;
+    for (at, read) in reads.iter().enumerate() {
+        assert_eq!(read(&node, head).unwrap(), expected[head as usize][at], "read {at} at the head");
+        for other in [head - 1, head + 1] {
+            assert_eq!(read(&node, other).unwrap_err().0, Status::NotOnHead, "read {at} at commit {other}");
+        }
+    }
+    drop(node);
+    std::fs::remove_dir_all(&dir).unwrap();
 }

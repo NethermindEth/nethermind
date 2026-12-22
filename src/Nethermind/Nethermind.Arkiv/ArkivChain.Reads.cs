@@ -132,7 +132,7 @@ public sealed partial class ArkivChain
                 string message = $"block {requested} is unavailable: state for this block is not retained";
                 return JsonSerializer.SerializeToElement(new { error = new { code = -32006, message, data = new { requested, latest = committed, message } } });
             }
-            response = ArkivNative.Rpc(_handle, method, parametersJson, committed);
+            response = ArkivNative.Rpc(_handle, NativeCommit(_handle), method, parametersJson, committed);
         }
         return JsonDocument.Parse(response).RootElement.Clone();
     }
@@ -160,7 +160,7 @@ public sealed partial class ArkivChain
                 throw NativeHeadError(expectedNativeHead);
             }
             if (heldBlockHash is not null) HoldAgain(heldBlockHash);
-            response = ArkivNative.Call(_handle, payload);
+            response = ArkivNative.Call(_handle, NativeCommit(_handle), payload);
         }
         return JsonDocument.Parse(response).RootElement.Clone();
     }
@@ -244,6 +244,8 @@ public sealed partial class ArkivChain
     private static ArkivNativeException NativeHeadError(Hash256 expected) =>
         new(ArkivStatus.Internal, $"{CallHeadOnly}. The native store head does not match the expected state head {expected}.");
 
+    private static ulong NativeCommit(ulong handle) => BinaryPrimitives.ReadUInt64LittleEndian(ArkivNative.Head(handle));
+
     /// <summary>An account at the store's head, as GolemDB holds it.</summary>
     /// <remarks>
     /// It names no block, so it is not refused while an adoption is unrecorded: it then answers from the block the store
@@ -255,7 +257,7 @@ public sealed partial class ArkivChain
         lock (_lock)
         {
             ReopenAfterFailedRollback(paced: true);
-            bytes = ArkivNative.Account(_handle, address.Bytes);
+            bytes = ArkivNative.Account(_handle, NativeCommit(_handle), address.Bytes);
         }
         return (bytes[0] != 0, new UInt256(bytes.AsSpan(1, 32), isBigEndian: true), BinaryPrimitives.ReadUInt64LittleEndian(bytes.AsSpan(33)));
     }
