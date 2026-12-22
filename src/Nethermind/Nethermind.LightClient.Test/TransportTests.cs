@@ -2394,9 +2394,9 @@ public class TransportTests
         yield return new TestCaseData(Frontier.Instance, 42_000UL, 4);
         yield return new TestCaseData(London.Instance, 42_000UL, 2);
         yield return new TestCaseData(Amsterdam.Instance, 48_000UL, 4);
-        yield return new TestCaseData(Eip8141Prototype.Instance, 48_000UL, 5);
+        yield return new TestCaseData(Eip8141Prototype.Instance, 48_000UL, 4);
         yield return new TestCaseData(new ReleaseSpec { IsEip2780Enabled = true, IsEip3529Enabled = true }, 48_000UL, 5);
-        yield return new TestCaseData(new ReleaseSpec { IsEip8141Enabled = true, IsEip3529Enabled = true }, 48_000UL, 6);
+        yield return new TestCaseData(new ReleaseSpec { IsEip8141Enabled = true, IsEip3529Enabled = true }, 48_000UL, 5);
         yield return new TestCaseData(new ReleaseSpec { IsEip3298Enabled = true }, 42_000UL, null);
         yield return new TestCaseData(new ReleaseSpec { IsEip3298Enabled = true, IsEip7778Enabled = true }, 42_000UL, 2);
         yield return new TestCaseData(Frontier.Instance, 10_499UL, 0);

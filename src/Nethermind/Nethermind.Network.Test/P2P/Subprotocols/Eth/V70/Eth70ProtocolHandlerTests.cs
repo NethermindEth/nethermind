@@ -729,7 +729,7 @@ public class Eth70ProtocolHandlerTests
     {
         TxReceipt[] receipts =
         [
-            new() { GasUsedTotal = (ulong)Eip8141Constants.IntrinsicGasCost - 1, Logs = [] }
+            new() { GasUsedTotal = Math.Min(GasCostOf.Transaction / 2, (ulong)Eip8141Constants.IntrinsicGasCost) - 1, Logs = [] }
         ];
 
         _session.When(s => s.DeliverMessage(Arg.Any<GetReceiptsMessage70>())).Do(call =>
@@ -908,7 +908,7 @@ public class Eth70ProtocolHandlerTests
             {
                 TxType = TxType.FrameTx,
                 StatusCode = 1,
-                GasUsedTotal = 9_738,
+                GasUsedTotal = 12_738,
                 Payer = TestItem.AddressA,
                 Logs = [],
                 FrameReceipts = [new TxFrameReceipt(TxFrameReceipt.StatusSuccess, frameGasLimit, 0, [])],

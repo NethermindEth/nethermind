@@ -147,8 +147,8 @@ public class BlockBodyDecoderTests
             Is.EqualTo(transactions.Select(static tx => tx.GasLimit)));
     }
 
-    [TestCase(263UL, 9_000UL + 70 * 64)]
-    [TestCase(4_263UL, 9_000UL + 475 + 4_263)]
+    [TestCase(263UL, 12_000UL + 70 * 64)]
+    [TestCase(4_263UL, 12_000UL + 475 + 4_263)]
     public void Reads_the_full_gas_budget_of_a_frame_transaction(ulong execution, ulong expected)
     {
         Transaction frameTx = FrameTxTestFrames.FrameTx(
@@ -224,15 +224,15 @@ public class BlockBodyDecoderTests
 
     // check for RlpLimitException specifically, which should fire before decoding, so 0xC0 placeholders are fine here.
     // Tx bound at the default 1 GGas MaxBlockGas:
-    // 1,000,000,000 / Eip8141Constants.IntrinsicGasCost (9,000) + 1 == 111,112 entries.
-    [TestCase(111_113, 0, null, TestName = "transactions")]
+    // 1,000,000,000 / Eip8141Constants.IntrinsicGasCost (12,000) + 1 == 83,334 entries.
+    [TestCase(83_335, 0, null, TestName = "transactions")]
     [TestCase(0, 3, null, TestName = "uncles")]
     [TestCase(0, 0, 64_001, TestName = "withdrawals")]
     public void Decode_count_over_limit_throws(int txCount, int uncleCount, int? withdrawalCount) =>
         Assert.Throws<RlpLimitException>(() => DecodeBody(BuildBodyStream(txCount, uncleCount, withdrawalCount)));
 
     // array of 0xC0's (interpreted as null) within the count limit
-    [TestCase(111_112, 0, null, TestName = "transaction at count limit")]
+    [TestCase(83_334, 0, null, TestName = "transaction at count limit")]
     [TestCase(10, 0, null, TestName = "transaction")]
     [TestCase(0, 1, null, TestName = "uncle")]
     [TestCase(0, 0, 6, TestName = "withdrawal")]
@@ -306,8 +306,8 @@ public class BlockTransactionCountLimitTests
     [TearDown]
     public void RestoreBlockGas() => RlpLimit.InitMaxBlockGas(_maxBlockGas);
 
-    [TestCase(1_000_000_000ul, 111_112)]
-    [TestCase(20_000_000_000_000ul, int.MaxValue - 3)]
+    [TestCase(1_000_000_000ul, 83_334)]
+    [TestCase(30_000_000_000_000ul, int.MaxValue - 3)]
     [TestCase(ulong.MaxValue, int.MaxValue - 3)]
     public void Transaction_count_limit_derives_from_the_block_gas_ceiling(ulong maxBlockGas, int expectedLimit)
     {

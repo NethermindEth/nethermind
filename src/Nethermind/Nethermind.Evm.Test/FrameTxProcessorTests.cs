@@ -71,7 +71,7 @@ public partial class FrameTxProcessorTests
     // The gas leg of max_cost for a SelfVerify + one DEFAULT frame at a tip of 1 per gas, blob-free, including the
     // eight zero bytes of EIP-8250 nonce calldata.
     private const ulong DefaultFrameStateGasLimit = 200_000;
-    private const ulong BlobFreeMaxCost = 609_982;
+    private const ulong BlobFreeMaxCost = 612_982;
 
     [SetUp]
     public void Setup()

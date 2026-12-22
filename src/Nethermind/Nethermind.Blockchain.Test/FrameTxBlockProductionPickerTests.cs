@@ -123,9 +123,9 @@ public class FrameTxBlockProductionPickerTests
 
     [TestCase(20_000UL, BlockProcessor.TxAction.Add, null,
         TestName = "A frame transaction reserving below the legacy floor is still selected")]
-    [TestCase(13_480UL, BlockProcessor.TxAction.Add, null,
+    [TestCase(16_480UL, BlockProcessor.TxAction.Add, null,
         TestName = "A frame transaction fits at the one-frame floor")]
-    [TestCase(13_479UL, BlockProcessor.TxAction.Skip, "Not enough execution gas in block, gas limit 13480 > 13479",
+    [TestCase(16_479UL, BlockProcessor.TxAction.Skip, "Not enough execution gas in block, gas limit 16480 > 16479",
         TestName = "Below the one-frame floor the picker skips the transaction and keeps looking")]
     [TestCase((ulong)Eip8141Constants.IntrinsicGasCost - 1, BlockProcessor.TxAction.Stop, "Block full",
         TestName = "Below the frame intrinsic cost the enumeration stops")]

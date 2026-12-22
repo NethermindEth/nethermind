@@ -109,7 +109,7 @@ public class BlobTxStorageTests
 
     [Test]
     public void Invalid_processed_index_is_a_cache_miss_and_can_be_replaced_or_deleted(
-        [Values("", "00", "000000", "000000000001", "0000000000", "00ffffffff", "007fffffff", "000001b209")] string encodedIndex,
+        [Values("", "00", "000000", "000000000001", "0000000000", "00ffffffff", "007fffffff", "0000014587")] string encodedIndex,
         [Values] bool replace, [Values] bool orphanedPayload)
     {
         using MemColumnsDb<BlobTxsColumns> db = new();
