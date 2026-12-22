@@ -17,7 +17,7 @@ namespace Nethermind.Consensus.AuRa.Validators
                 ? validator.Addresses
                 : throw new ArgumentException("Empty validator Addresses.", nameof(validator.Addresses));
 
-            InitValidatorStore(Validators);
+            InitValidatorStore();
         }
     }
 }

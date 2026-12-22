@@ -64,7 +64,7 @@ namespace Nethermind.Consensus.AuRa.Validators
                 if (parentHeader is not null)
                 {
                     Validators = LoadValidatorsFromContract(parentHeader);
-                    InitValidatorStore(Validators);
+                    InitValidatorStore();
                 }
             }
         }

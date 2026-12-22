@@ -27,11 +27,11 @@ namespace Nethermind.Consensus.AuRa.Validators
         protected internal bool ForSealing { get; } = forSealing;
         protected IValidatorStore ValidatorStore { get; } = validatorStore ?? throw new ArgumentNullException(nameof(validatorStore));
 
-        protected void InitValidatorStore(Address[] validators)
+        protected void InitValidatorStore()
         {
             if (!ForSealing && InitBlockNumber == DefaultStartBlockNumber)
             {
-                ValidatorStore.SetValidators(InitBlockNumber, validators);
+                ValidatorStore.SetValidators(InitBlockNumber, Validators ?? throw new InvalidOperationException("Validators are not loaded."));
             }
         }
 
