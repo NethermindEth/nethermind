@@ -300,6 +300,7 @@ public class CodeInfoRepositoryTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.CodeSpan, Is.SequenceEqualTo(expectedCode));
+            Assert.That(result.IsPrecompile, Is.False);
             Assert.That(delegated, Is.EqualTo(followed ? delegationAddress : null));
         }
     }
