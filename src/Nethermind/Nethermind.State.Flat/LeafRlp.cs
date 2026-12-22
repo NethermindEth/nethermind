@@ -82,15 +82,8 @@ internal static class LeafRlp
     public static int Write(in ValueHash256 key, int depth, ReadOnlySpan<byte> value, Span<byte> destination)
     {
         Span<byte> nibbles = stackalloc byte[64];
-        int count = 64 - depth;
-        ReadOnlySpan<byte> bytes = key.Bytes;
-        for (int i = 0; i < count; i++)
-        {
-            int nibble = depth + i;
-            nibbles[i] = (byte)((nibble & 1) == 0 ? bytes[nibble >> 1] >> 4 : bytes[nibble >> 1] & 0x0F);
-        }
-
-        return NodeRlp.WriteLeaf(nibbles[..count], value, destination);
+        Nibbles.BytesToNibbleBytes(key.Bytes, nibbles);
+        return NodeRlp.WriteLeaf(nibbles[depth..], value, destination);
     }
 
     private static int LongStringEnd(ReadOnlySpan<byte> rlp, int start, int lengthOfLength)

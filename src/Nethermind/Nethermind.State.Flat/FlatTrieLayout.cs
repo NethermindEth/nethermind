@@ -15,7 +15,7 @@ namespace Nethermind.State.Flat;
 /// its metadata column, and kept for the life of the DB, whatever the config says later; see <see cref="Resolve"/>.
 /// </remarks>
 /// <param name="ElideStorageLeaves">Storage trie leaves are not stored; each is rebuilt from the flat slot under its path.</param>
-/// <param name="ElideStateLeaves">State trie leaves are stored as a stub of the account hash bytes the flat account key lacks.</param>
+/// <param name="ElideStateLeaves">State trie leaves are stored as a stub holding the account hash.</param>
 /// <param name="StorageTrieBucketSize">Storage trie nodes whose subtree holds at most this many slots are left out by snap sync and
 /// the conversion and rebuilt from flat; 0 for none. Implies <paramref name="ElideStorageLeaves"/>.</param>
 public sealed record FlatTrieLayout(bool ElideStorageLeaves, bool ElideStateLeaves, int StorageTrieBucketSize = 0)

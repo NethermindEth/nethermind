@@ -68,8 +68,9 @@ public class DebugBridgeTests
                 call[1] = new MempoolTransaction(pending, null);
                 return true;
             });
+        // The stale locator is written to the index directly, behind the storage, so its cache of locations is left off.
         await using IContainer container = new ContainerBuilder()
-            .AddModule(new TestNethermindModule(new ReceiptConfig { TxLookupLimit = 0, CompactTxIndex = compactIndex, DeferredPersistence = false }))
+            .AddModule(new TestNethermindModule(new ReceiptConfig { TxLookupLimit = 0, CompactTxIndex = compactIndex, DeferredPersistence = false, TxLookupCacheSize = 0 }))
             .AddKeyedSingleton<IReceiptFinder>(IReceiptFinder.RegenerableKey, receiptFinder)
             .AddSingleton<IGethStyleTracer>(Substitute.For<IGethStyleTracer>())
             .AddSingleton<ITxPool>(txPool)

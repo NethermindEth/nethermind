@@ -4,6 +4,7 @@
 using System.Buffers;
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
@@ -312,6 +313,7 @@ public sealed class SnapshotBundle : IDisposable
     /// <param name="slotAddress">The account of the storage slot <paramref name="key"/> hashes, when known, so the leaf of an existing
     /// slot can be rebuilt from its pre-block value instead of read.</param>
     /// <param name="account">The account <paramref name="key"/> hashes, when known, so its leaf can be rebuilt from its pre-block value instead of read.</param>
+    [SkipLocalsInit]
     internal void WarmUp(Hash256? address, (ValueHash256 Hash, ulong Pointer) root, in ValueHash256 key, bool forDelete,
         Address? slotAddress = null, in UInt256 slotIndex = default, Address? account = null)
     {

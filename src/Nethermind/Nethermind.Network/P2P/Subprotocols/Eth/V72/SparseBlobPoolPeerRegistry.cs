@@ -5,6 +5,7 @@ using System;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
@@ -383,8 +384,8 @@ public sealed class SparseBlobPoolPeerRegistry : ISparseBlobPoolPeerRegistry, ID
             BlobCellMask retryMask = BlobCellMask.Empty;
             ISparseBlobPoolPeer? transactionRetryPeer = null;
             bool transactionRemoved = false;
-            bool submit = false;
-            bool remove = false;
+            bool submit;
+            bool remove;
             try
             {
                 lock (state.Lock)
@@ -1697,7 +1698,7 @@ public sealed class SparseBlobPoolPeerRegistry : ISparseBlobPoolPeerRegistry, ID
             return null;
         }
 
-        if (!TryAttachCells(hash, transaction, cells.Value, out MempoolTransaction attached, out string? error, out SparseBlobAttachFailureSource failureSource))
+        if (!TryAttachCells(hash, transaction, cells.Value, out MempoolTransaction? attached, out string? error, out SparseBlobAttachFailureSource failureSource))
         {
             return HandleAttachFailure(hash, state, transactionPeer, cells.Value, error, failureSource);
         }
@@ -2249,7 +2250,7 @@ public sealed class SparseBlobPoolPeerRegistry : ISparseBlobPoolPeerRegistry, ID
     /// </remarks>
     private void AttributeUnattributedCells(
         Hash256 hash,
-        byte[][]? blobVersionedHashes,
+        byte[]?[]? blobVersionedHashes,
         ShardBlobNetworkWrapper verifiedWrapper,
         in PendingCellsBuffer unattributedCells,
         ISparseBlobPoolPeer?[] sources)
@@ -2330,7 +2331,7 @@ public sealed class SparseBlobPoolPeerRegistry : ISparseBlobPoolPeerRegistry, ID
     /// </remarks>
     /// <returns><c>true</c> when at least one source was marked.</returns>
     private static bool FindMismatchedSources(
-        byte[][]? blobVersionedHashes,
+        byte[]?[]? blobVersionedHashes,
         ShardBlobNetworkWrapper verifiedWrapper,
         in PendingCellsBuffer cells,
         Span<bool> mismatched)
@@ -2664,7 +2665,7 @@ public sealed class SparseBlobPoolPeerRegistry : ISparseBlobPoolPeerRegistry, ID
         Hash256 hash,
         MempoolTransaction tx,
         PendingCellsBuffer pending,
-        out MempoolTransaction attached,
+        [NotNullWhen(true)] out MempoolTransaction? attached,
         out string? error,
         out SparseBlobAttachFailureSource failureSource)
     {

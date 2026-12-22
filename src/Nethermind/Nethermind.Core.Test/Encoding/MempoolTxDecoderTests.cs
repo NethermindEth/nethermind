@@ -53,6 +53,10 @@ public partial class MempoolTxDecoderTests
             {
                 Assert.That(encoded, Is.EqualTo(canonical));
             }
+            if (mempoolTx.Transaction.Type == TxType.FrameTx && mempoolTx.NetworkWrapper is null && (rlpBehaviors & RlpBehaviors.ExcludeHashes) == 0)
+            {
+                Assert.That(decoded.Transaction.FullHash, Is.EqualTo(FrameTxHash.ComputeFullHash(decoded.Transaction)));
+            }
         }
     }
 

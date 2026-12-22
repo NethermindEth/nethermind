@@ -195,10 +195,10 @@ public class FlatSnapTrieFactory(
         {
             TreePath path = boundary.Truncate(length);
             TreePath keys = path;
-            // A rebuilt storage leaf has no key to delete. An incomplete sync may leave a stub that cannot yet be rebuilt.
+            // A rebuilt storage leaf has no key to delete.
             bool found = address is null
                 ? reader.TryLoadStateRlp(path, ReadFlags.None, AppendNodeKey, new Span<TreePath>(ref keys))
-                    || (stored?.CopyStoredStateNode(path, stub) == stub.Length && StateLeafElision.IsStub(stub))
+                    || TryReadStubKey(stored, path, stub, ref keys)
                 : wholePath && stored is not null
                     ? stored.CopyStoredStorageNode(address.ValueHash256, path, stub) != IStoredTrieNodeReader.NotStored
                     : reader.TryLoadStorageRlp(address, path, ReadFlags.None, AppendNodeKey, new Span<TreePath>(ref keys));
@@ -210,6 +210,16 @@ public class FlatSnapTrieFactory(
             if (address is null) batch.SetStateTrieNode(path, default);
             else batch.SetStorageTrieNode(address, path, default);
         }
+    }
+
+    /// <summary>Sets <paramref name="keys"/> to the account hash of the stub stored at <paramref name="path"/>.</summary>
+    /// <remarks>An incomplete sync may leave a stub whose flat account is gone, so the stub cannot be rebuilt.</remarks>
+    private static bool TryReadStubKey(IStoredTrieNodeReader? stored, in TreePath path, Span<byte> stub, ref TreePath keys)
+    {
+        if (stored?.CopyStoredStateNode(path, stub) != stub.Length || !StateLeafElision.IsStub(stub)) return false;
+
+        keys = new TreePath(StateLeafElision.Key(stub), MaxNodePathLength);
+        return true;
     }
 
     /// <summary>Appends the key nibbles of the leaf or extension node <paramref name="rlp"/> to the path in <paramref name="keys"/>; a branch has no key.</summary>
