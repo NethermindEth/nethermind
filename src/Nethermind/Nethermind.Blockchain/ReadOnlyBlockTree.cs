@@ -175,6 +175,8 @@ namespace Nethermind.Blockchain
             remove { }
         }
 
+        public bool IsLighterPreMergeThanHead(BlockHeader header) => _wrapped.IsLighterPreMergeThanHead(header);
+
         public int DeleteChainSlice(in ulong startNumber, ulong? endNumber = null, bool force = false)
         {
             ulong bestKnownNumber = BestKnownNumber;

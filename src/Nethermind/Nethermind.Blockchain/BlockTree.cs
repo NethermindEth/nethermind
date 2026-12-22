@@ -611,6 +611,13 @@ namespace Nethermind.Blockchain
         protected virtual bool IsLighterPreMergeThanBestSuggestedHeader(UInt256? totalDifficulty) =>
             !BlockExtensions.IsPostTTD(totalDifficulty, SpecProvider) && totalDifficulty < FindTotalDifficulty(BestSuggestedHeader);
 
+        /// <inheritdoc/>
+        public bool IsLighterPreMergeThanHead(BlockHeader header)
+        {
+            UInt256? totalDifficulty = FindTotalDifficulty(header);
+            return !BlockExtensions.IsPostTTD(totalDifficulty, SpecProvider) && totalDifficulty < FindTotalDifficulty(Head?.Header);
+        }
+
         /// <summary>Tells whether <paramref name="header"/> is one <see cref="Suggest"/> answers with
         /// <see cref="AddBlockResult.AlreadyKnown"/> rather than adding.</summary>
         /// <remarks>Derived trees may return <see langword="false"/> for a known header when an external policy

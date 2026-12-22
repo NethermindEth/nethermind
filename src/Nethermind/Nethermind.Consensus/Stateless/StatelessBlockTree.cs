@@ -216,6 +216,9 @@ public class StatelessBlockTree : IBlockTree, IBlockhashCache, IHeaderFinder, IS
     public int DeleteChainSlice(in ulong startNumber, ulong? endNumber = null, bool force = false)
         => throw new NotSupportedException();
 
+    public bool IsLighterPreMergeThanHead(BlockHeader header)
+        => throw new NotSupportedException();
+
     public void UpdateBeaconMainChain(IReadOnlyList<BlockInfo>? blockInfos, ulong clearBeaconMainChainStartPoint)
         => throw new NotSupportedException();
 

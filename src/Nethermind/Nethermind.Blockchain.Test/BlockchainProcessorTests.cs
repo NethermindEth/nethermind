@@ -1837,6 +1837,26 @@ public class BlockchainProcessorTests
             .FullyProcessedFail(_block2D4).IsDeletedAsInvalid()
             .FullyProcessed(_blockB2D4).BecomesNewHead();
 
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public async Task Lighter_sibling_does_not_replace_the_head_after_an_earlier_queued_sibling_fails()
+    {
+        ProcessingTestContext context = When.ProcessingBlocks
+            .FullyProcessed(_block0).BecomesGenesis()
+            .FullyProcessed(_block1D2).BecomesNewHead()
+            .Suggested(_block2D4)
+            .Suggested(_blockD2D200)
+            .Recovered(_block2D4)
+            .Recovered(_blockD2D200)
+            .ProcessedFail(_block2D4).IsDeletedAsInvalid()
+            .Processed(_blockD2D200).BecomesNewHead()
+            .Suggested(_blockC2D100);
+
+        Task removed = context.WaitUntilRemoved(_blockC2D100);
+        ProcessingTestContext.AfterBlock lighterSibling = context.Recovered(_blockC2D100).ProcessedSkipped(_blockC2D100);
+        await removed.WaitAsync(TimeSpan.FromSeconds(10));
+        lighterSibling.IsKeptOnBranch();
+    }
+
     [Test(Description = "Covering scenario when we have an invalid block followed by its descendants." +
                         "All the descendant blocks should get discarded and an alternative branch should get selected." +
                         "BRANCH A | BLOCK 2 | INVALID |  DISCARD" +

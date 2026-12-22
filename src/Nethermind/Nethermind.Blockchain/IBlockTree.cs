@@ -273,6 +273,10 @@ namespace Nethermind.Blockchain
         /// <exception cref="InvalidOperationException">Chain maintenance overlaps the deletion or the replacement head block is unavailable.</exception>
         int DeleteChainSlice(in ulong startNumber, ulong? endNumber = null, bool force = false);
 
+        /// <summary>Tells whether <paramref name="header"/> is a pre-merge block with less total difficulty than <see cref="Head"/>.</summary>
+        /// <remarks>Such a block loses the pre-merge fork choice to the head, so processing must not make it the head.</remarks>
+        bool IsLighterPreMergeThanHead(BlockHeader header);
+
         void UpdateBeaconMainChain(IReadOnlyList<BlockInfo>? blockInfos, ulong clearBeaconMainChainStartPoint);
 
         void RecalculateTreeLevels();
