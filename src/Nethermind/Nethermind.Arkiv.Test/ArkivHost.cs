@@ -137,7 +137,7 @@ internal sealed class ArkivHost : IAsyncDisposable
             new SyncConfig { FastSync = false, SnapSync = false });
 
         ArkivPlugin plugin = new(arkiv, chainSpec, configProvider.GetConfig<IInitConfig>(), configProvider.GetConfig<ISyncConfig>(),
-            configProvider.GetConfig<IPruningConfig>(), configProvider.GetConfig<IFlatDbConfig>(), configProvider.GetConfig<IMergeConfig>(), configProvider.GetConfig<IJsonRpcConfig>());
+            configProvider.GetConfig<IPruningConfig>(), configProvider.GetConfig<IFlatDbConfig>(), configProvider.GetConfig<IMergeConfig>(), configProvider.GetConfig<IJsonRpcConfig>(), configProvider.GetConfig<IReceiptConfig>());
 
         CandidateSource candidates = new();
         IContainer container = new ContainerBuilder()

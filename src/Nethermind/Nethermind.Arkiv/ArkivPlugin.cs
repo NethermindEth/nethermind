@@ -12,6 +12,7 @@ using Nethermind.Arkiv.Rpc;
 using Nethermind.Arkiv.State;
 using Nethermind.Arkiv.Sync;
 using Nethermind.Blockchain;
+using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Config;
 using Nethermind.Consensus.Processing;
@@ -56,7 +57,8 @@ public sealed class ArkivPlugin(
     IPruningConfig pruningConfig,
     IFlatDbConfig flatDbConfig,
     IMergeConfig mergeConfig,
-    IJsonRpcConfig jsonRpcConfig) : INethermindPlugin
+    IJsonRpcConfig jsonRpcConfig,
+    IReceiptConfig receiptConfig) : INethermindPlugin
 {
     public string Name => "Arkiv";
     public string Description => "Arkiv database-chain (GolemDB) execution";
@@ -67,8 +69,13 @@ public sealed class ArkivPlugin(
     {
         get
         {
-            // During composition, before the synchronizer's modules choose their feeds from these settings.
-            if (config.StateSync) syncConfig.FastSync = syncConfig.SnapSync = true;
+            if (config.StateSync)
+            {
+                // During composition, before the synchronizer's modules choose their feeds from these settings.
+                syncConfig.FastSync = syncConfig.SnapSync = true;
+                // A killed node loses the block bodies still queued. Nothing fetches them again, and the one state it takes can lie below them.
+                receiptConfig.DeferredPersistence = false;
+            }
             ArkivModule.RefuseUnsupportedConfiguration(config, initConfig, syncConfig, pruningConfig, flatDbConfig, mergeConfig);
             return new ArkivModule(chainSpec, jsonRpcConfig.Timeout);
         }

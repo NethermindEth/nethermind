@@ -15,6 +15,7 @@ using Autofac;
 using Nethermind.Api.Extensions;
 using Nethermind.Arkiv.Native;
 using Nethermind.Arkiv.Sync;
+using Nethermind.Blockchain;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Config;
 using Nethermind.Core;
@@ -135,6 +136,7 @@ public class ArkivStartupTests : RabdiTestBase
         using (Assert.EnterMultipleScope())
         {
             Assert.That((sync.FastSync, sync.SnapSync), Is.EqualTo((true, true)));
+            Assert.That(node.Resolve<IDeferredBlockDataWriter>().Enabled, Is.False, "no block body is queued, which a kill would lose");
             Assert.That(node.Resolve<ISyncFeed<BodiesSyncBatch>>(), Is.InstanceOf<BodiesSyncFeed>());
             Assert.That(node.Resolve<IStateSyncRunner>(), Is.InstanceOf<ArkivStateSyncRunner>());
         }

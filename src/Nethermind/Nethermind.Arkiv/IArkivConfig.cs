@@ -25,7 +25,7 @@ public interface IArkivConfig : IConfig
     [ConfigItem(Description = "Whether to serve the state of a recent block to any peer that joins with `Arkiv.StateSync`. The node makes a state file at most every ten minutes and keeps the two newest; each needs free space of twice the store's `mdbx.dat` while it is made.", DefaultValue = "false")]
     bool ServeState { get; set; }
 
-    [ConfigItem(Description = "Whether a new node takes the state of a recent block from a peer with `Arkiv.ServeState`, checked against that block's state root, instead of executing every block from genesis. Needs `Arkiv.EntityHistory=false`; sets `Sync.FastSync` and `Sync.SnapSync`.", DefaultValue = "false")]
+    [ConfigItem(Description = "Whether a new node takes the state of a recent block from a peer with `Arkiv.ServeState`, checked against that block's state root, instead of executing every block from genesis. Needs `Arkiv.EntityHistory=false`; sets `Sync.FastSync` and `Sync.SnapSync`, and turns `Receipt.DeferredPersistence` off.", DefaultValue = "false")]
     bool StateSync { get; set; }
 
     [ConfigItem(Description = "The size, in bytes, of the largest state file to download with `Arkiv.StateSync`. Peers that offer a larger one are passed over.", DefaultValue = "68719476736")]
