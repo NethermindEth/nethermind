@@ -205,11 +205,19 @@ public class NodeHealthTrackerTests
             Assert.That(StaleAddCount(), Is.EqualTo(staleAdds), "The first refresh must not refresh the entry that the second refresh owns.");
         }
 
-        // The second refresh still owns the node, so it pings again after a missed answer.
+        // The second refresh still owns the node, so its missed answer reaches the failure threshold and evicts it.
         lock (pings) pings[1].SetResult(false);
-        await AssertEventuallyAsync(() => PingCount() == 3, token);
+        await AssertEventuallyAsync(() => routing.RemoveCalls.Contains(Stale), token);
+        // Wait past all refresh attempts, so a retry after the missed answer would be seen.
+        await Task.Delay(TimeSpan.FromMilliseconds(600), token);
 
         await tracker.DisposeAsync();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(PingCount(), Is.EqualTo(2));
+            Assert.That(routing.RemoveCalls, Has.Exactly(1).EqualTo(Stale));
+        }
 
         int PingCount()
         {
@@ -713,10 +721,12 @@ public class NodeHealthTrackerTests
     public async Task RefreshAsync_ShouldEvict_WhenOwnedPingTimesOutAtThreshold(CancellationToken token)
     {
         TaskCompletionSource pingRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int refreshPings = 0;
         AdapterFaithfulSender sender = new(
             ping: (_, _) => Task.FromResult(false),
             pingForRefresh: async (_, _) =>
             {
+                Interlocked.Increment(ref refreshPings);
                 await pingRelease.Task;
                 return false;
             });
@@ -732,9 +742,15 @@ public class NodeHealthTrackerTests
 
         pingRelease.SetResult();
         await AssertEventuallyAsync(() => routing.RemoveCalls.Contains(Stale), token);
+        // Wait past all refresh attempts, so a ping to the evicted node would be seen.
+        await Task.Delay(TimeSpan.FromMilliseconds(600), token);
         tracker.Dispose();
 
-        Assert.That(routing.RemoveCalls, Has.Exactly(1).EqualTo(Stale));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(routing.RemoveCalls, Has.Exactly(1).EqualTo(Stale));
+            Assert.That(refreshPings, Is.EqualTo(1), "Refresh sent another probe after the missed ping reached the failure threshold.");
+        }
     }
 
     [Test]

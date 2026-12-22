@@ -103,6 +103,8 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
                         OnRefreshPingSucceeded(toRefresh, registrationToken);
                         return;
                     }
+
+                    OnRefreshPingFailed(toRefresh, registrationToken);
                 }
                 catch (Exception e) when (e is TimeoutException or OperationCanceledException)
                 {

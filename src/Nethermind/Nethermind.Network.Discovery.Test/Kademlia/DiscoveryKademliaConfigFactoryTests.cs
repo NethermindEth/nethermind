@@ -145,7 +145,7 @@ public class DiscoveryKademliaConfigFactoryTests
     }
 
     [Test]
-    public void Create_ShouldNotPreserveKnownTcpEndpoint_WhenNewerVerifiedEnrOmitsTcp()
+    public void Create_ShouldNotPreserveKnownTcpEndpoint_WhenNewerVerifiedEnrOmitsTcp([Values] bool sharedEnrState)
     {
         IPAddress address = IPAddress.Parse("192.0.2.11");
         NodeRecord newerRecord = TestEnrBuilder.BuildSigned(
@@ -163,12 +163,46 @@ public class DiscoveryKademliaConfigFactoryTests
             udpPort: 30304,
             enrSequence: 1));
         Node incoming = Node.FromDiscoveryEndpoint(TestItem.PublicKeyB, new IPEndPoint(address, 30304));
+        if (sharedEnrState)
+        {
+            // The adapters share the routing entry's ENR state before admission, then store the refreshed record on it.
+            incoming.MergeEnrStateFrom(existing);
+        }
         incoming.SetVerifiedEnr(newerRecord);
+        if (sharedEnrState)
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(incoming.Enr, Is.SameAs(newerRecord));
+                Assert.That(existing.Enr, Is.SameAs(newerRecord));
+            }
+        }
         KademliaConfig<Node> config = DiscoveryKademliaConfigFactory.Create(currentNode, [], new DiscoveryConfig());
 
         Node merged = config.MergeOnRefresh!(incoming, existing);
 
         Assert.That(merged.Port, Is.Zero);
+    }
+
+    [Test]
+    public void Create_ShouldPreserveKnownTcpEndpoint_WhenDiscoveryOnlyNodeSharesVerifiedEnrWithTcp()
+    {
+        IPAddress address = IPAddress.Parse("192.0.2.11");
+        Node currentNode = new(TestItem.PublicKeyA, "192.0.2.10", 30304, true);
+        Node existing = new(TestItem.PublicKeyB, new IPEndPoint(address, 30303), 30304);
+        existing.SetVerifiedEnr(TestEnrBuilder.BuildSigned(
+            TestItem.PrivateKeyB,
+            address,
+            tcpPort: 30303,
+            udpPort: 30304,
+            enrSequence: 1));
+        Node incoming = Node.FromDiscoveryEndpoint(TestItem.PublicKeyB, new IPEndPoint(address, 30304));
+        incoming.MergeEnrStateFrom(existing);
+        KademliaConfig<Node> config = DiscoveryKademliaConfigFactory.Create(currentNode, [], new DiscoveryConfig());
+
+        Node merged = config.MergeOnRefresh!(incoming, existing);
+
+        Assert.That(merged.Port, Is.EqualTo(30303));
     }
 
     [Test]
