@@ -34,15 +34,13 @@ internal static class StateLeafElision
         LeafRlp.FullKey(path, leafRlp).Bytes.CopyTo(stub[1..]);
     }
 
-    /// <summary>Rebuilds the leaf at <paramref name="path"/> of the account <paramref name="key"/> from its flat account.</summary>
+    /// <summary>Rebuilds the leaf at <paramref name="path"/> of the account <paramref name="key"/> from its flat <paramref name="account"/>.</summary>
     /// <param name="hash">The expected hash, or null when the caller does not know it.</param>
-    /// <returns>Whether the flat account is there and, when <paramref name="hash"/> is given, the rebuilt leaf hashes to it.</returns>
+    /// <returns>Whether <paramref name="hash"/> is null or the rebuilt leaf hashes to it.</returns>
     [SkipLocalsInit]
-    public static bool TryRebuild<TArg>(IPersistence.IPersistenceReader reader, in TreePath path, in ValueHash256 key, ValueHash256? hash,
+    public static bool TryRebuild<TArg>(in AccountStruct account, in TreePath path, in ValueHash256 key, ValueHash256? hash,
         ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct
     {
-        if (reader.GetAccountRaw(key) is not { } slim || !AccountDecoder.Slim.TryDecodeStruct(slim, out AccountStruct account)) return false;
-
         Span<byte> accountRlp = stackalloc byte[MaxLeafLength];
         int contentLength = AccountDecoder.Instance.GetContentLength(account);
         int accountLength = Rlp.LengthOfSequence(contentLength);

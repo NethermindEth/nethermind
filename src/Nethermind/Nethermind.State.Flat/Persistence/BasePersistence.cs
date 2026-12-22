@@ -596,6 +596,7 @@ public static class BasePersistence
         public Account? GetAccount(Address address);
         public bool TryGetSlot(Address address, in UInt256 slot, ref UInt256 outValue);
         public byte[]? GetAccountRaw(in ValueHash256 addrHash);
+        public bool TryGetAccountStruct(in ValueHash256 addrHash, out AccountStruct account);
         public bool TryGetSlotRaw(in ValueHash256 address, in ValueHash256 slotHash, ref UInt256 outValue);
         public IPersistence.IFlatIterator CreateAccountIterator(in ValueHash256 startKey, in ValueHash256 endKey);
         public IPersistence.IFlatIterator CreateStorageIterator(in ValueHash256 accountKey, in ValueHash256 startSlotKey, in ValueHash256 endSlotKey);
@@ -759,6 +760,17 @@ public static class BasePersistence
             Span<byte> valueBuffer = stackalloc byte[AccountSpanBufferSize];
             int responseSize = _flatReader.GetAccount(addrHash, valueBuffer);
             return responseSize == 0 ? null : valueBuffer[..responseSize].ToArray();
+        }
+
+        [SkipLocalsInit]
+        public bool TryGetAccountStruct(in ValueHash256 addrHash, out AccountStruct account)
+        {
+            Span<byte> valueBuffer = stackalloc byte[AccountSpanBufferSize];
+            int responseSize = _flatReader.GetAccount(addrHash, valueBuffer);
+            if (responseSize != 0) return AccountDecoder.Slim.TryDecodeStruct(valueBuffer[..responseSize], out account);
+
+            account = default;
+            return false;
         }
 
         public bool TryGetSlotRaw(in ValueHash256 address, in ValueHash256 slotHash, ref UInt256 outValue) =>
@@ -1043,7 +1055,7 @@ public static class BasePersistence
             bool isStub = false;
             ValueHash256 key = default;
             return _trieReader.TryLoadStateRlp(path, flags, ForwardNonStub<TArg>.Action, new ForwardNonStub<TArg>(action, arg, ref isStub, ref key))
-                && (!isStub || StateLeafElision.TryRebuild(this, path, key, hash, action, arg));
+                && (!isStub || (_flatReader.TryGetAccountStruct(key, out AccountStruct account) && StateLeafElision.TryRebuild(account, path, key, hash, action, arg)));
         }
 
         /// <summary>Loads a storage node, rebuilding a leaf the layout does not store from the flat slot under its path.</summary>

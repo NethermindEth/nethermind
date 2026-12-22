@@ -399,20 +399,17 @@ public class FlatTrieLayoutTests
         TreePath path = new TreePath(key, 64).Truncate(1);
         using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
         RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, trieLayout: AllElided);
+        byte[] leaf = new byte[128];
+        leaf = leaf[..LeafRlp.Write(key, path.Length, AccountDecoder.Instance.Encode(new Account(1, 1)), leaf)];
         using (IPersistence.IWriteBatch batch = persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.None))
         {
             if (accountInFlat) batch.SetAccountRaw(key, new AccountStruct(1, 1));
             if (otherAccountUnderPath) batch.SetAccountRaw(new ValueHash256("0x1e" + new string('a', 62)), new AccountStruct(2, 2));
+            batch.SetStateTrieNode(path, leaf);
         }
 
         using IPersistence.IPersistenceReader reader = persistence.CreateReader();
-        byte[]? leaf = null;
-        bool rebuilt = StateLeafElision.TryRebuild(reader, path, key, null, static (rlp, result) => result[0] = rlp.ToArray(), new Span<byte[]?>(ref leaf));
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(rebuilt, Is.EqualTo(accountInFlat));
-            if (accountInFlat) Assert.That(LeafRlp.FullKey(path, leaf), Is.EqualTo(key));
-        }
+        Assert.That(reader.LoadStateRlp(path, ReadFlags.None), accountInFlat ? Is.EqualTo(leaf) : Is.Null);
     }
 
     private static FlatDbConfig Config(bool elide) => new() { Layout = FlatLayout.Flat, ElideTrieLeaves = elide };
