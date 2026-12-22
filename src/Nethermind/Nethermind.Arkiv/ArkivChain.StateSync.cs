@@ -264,8 +264,7 @@ public sealed partial class ArkivChain
             ReopenAfterFailedRollback();
             RecoverPending();
             if (!CanInstall(header)) return false;
-            string backup = RestoreBackup;
-            if (Directory.Exists(backup)) throw new IOException($"Arkiv: restore backup already exists at {backup}");
+            RefuseLeftoverBackup();
             string staging = RestoreStaging;
             if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
 
@@ -276,7 +275,7 @@ public sealed partial class ArkivChain
             }
             catch
             {
-                DiscardUnpublishedRestore(staging, backup);
+                DiscardUnpublishedRestore(staging, RestoreBackup);
                 throw;
             }
             SwapInStaged(header, () => PublishInstalledHead(header, trieRoot));

@@ -8,7 +8,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Abstractions;
 using System.Linq;
-using System.Runtime.ExceptionServices;
+using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Arkiv.Native;
 using Nethermind.Blockchain;
@@ -24,7 +24,7 @@ public sealed partial class ArkivChain
     private string CheckpointRoot => _storeDirectory + ".checkpoints";
 
     private Task _checkpointing = Task.CompletedTask;
-    // Copies a restore found unusable: the next copy replaces them, whatever their block. Under the execution lock.
+    // Copies a restore tried and could not use: the next copy made replaces them, whatever their block. Under the execution lock.
     private readonly HashSet<string> _unusableCheckpoints = [];
 
     /// <summary>The checkpoint being made, or the last one made.</summary>
@@ -57,7 +57,7 @@ public sealed partial class ArkivChain
             if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
             Directory.CreateDirectory(CheckpointRoot);
             EnsureSpace(CheckpointRoot, StoreBytes(_storeDirectory), "a store copy");
-            TwoPassCopy copy = new(_storeDirectory, staging, static file => !IsLockFile(Path.GetFileName(file)));
+            TwoPassCopy copy = CopyOf(_storeDirectory, staging);
             copy.CopyAll(_stopping.Token);
 
             ulong number;
@@ -179,18 +179,12 @@ public sealed partial class ArkivChain
     private const string CheckpointStaging = "next" + PartialSuffix;
     private static readonly SearchValues<char> LowerHexDigits = SearchValues.Create("0123456789abcdef");
 
-    /// <summary>
-    /// Restores the newest usable store copy on the new branch's ancestry. A copy that is too large for the free space
-    /// beside the store is skipped without copying (the check reserves nothing), and one that cannot be read or fails
-    /// validation is skipped too: an older copy may serve. A failure to write the staging copy is the node's own and ends
-    /// the restore. So does a failed open of the staged copy (other than invalid data) after which a test file cannot be
-    /// created, written and flushed in a staged directory, or the staging cannot be listed; any other failed open,
-    /// whatever its cause, counts as the copy's. A staging copy that could not be removed after a failure (the removal is
-    /// attempted and its failure logged) ends the restore too.
-    /// When no copy is restored, the error is that of the last copy that could not be read, prepared or validated, even
-    /// when older ones were then skipped for space; only when every copy was skipped for space is it the space the
-    /// smallest needs.
-    /// </summary>
+    /// <summary>Puts the newest usable store copy on the new branch's ancestry in the live store's place.</summary>
+    /// <remarks>
+    /// A copy is usable when it fits beside the store, can be read, opens and holds its block. One that fails any of these is
+    /// logged and the next older one is tried; when none is left, the last failure is thrown.
+    /// </remarks>
+    /// <returns>The block the restored store holds.</returns>
     private BlockHeader RestoreCheckpointOnAncestry(BlockHeader forkCursor, List<BlockHeader> ancestry)
     {
         IBlockTree tree = _blockTree.Value;
@@ -203,61 +197,49 @@ public sealed partial class ArkivChain
                 "makes copies for later reorgs.");
         }
 
-        string staging = RestoreStaging;
-        string stagingParent = Path.GetDirectoryName(staging)!;
-        // Refused once the copies on the new branch's ancestry are found, before any of them is sized, staged, opened or
-        // swapped in: a backup is an earlier restore's, which only the operator removes, and is never this restore's
-        // predecessor (RestoreCheckpoint checks again just before the journal).
-        string backup = RestoreBackup;
-        if (Directory.Exists(backup)) throw new IOException($"Arkiv: restore backup already exists at {backup}");
-        // A staging directory left by a stopped restore takes the space the copies below are checked against.
-        if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
+        RefuseLeftoverBackup();
 
-        CheckpointCandidateException? lastFailure = null;
-        (long Required, long Available)? smallestShortfall = null;
-        for (int i = 0; i < candidates.Count; i++)
+        BlockHeader restored;
+        for (int i = 0; ; i++)
         {
             (string copy, BlockHeader header) = candidates[i];
-            string next = i + 1 < candidates.Count ? "; trying an older store copy" : string.Empty;
-            long required;
             try
             {
-                required = StoreBytes(copy);
+                restored = StageCheckpoint(copy, header, tree);
+                break;
             }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            catch (Exception e)
             {
-                lastFailure = new CheckpointCandidateException(copy, e);
-                if (_logger.IsWarn) _logger.Warn($"{lastFailure.Message}{next}: {e}");
-                continue;
-            }
-
-            if (_availableSpace(stagingParent) is { } available && available < required)
-            {
-                if (smallestShortfall is not { } shortfall || required < shortfall.Required) smallestShortfall = (required, available);
-                if (_logger.IsWarn) _logger.Warn($"Arkiv: checkpoint store at {copy} needs {required} bytes, but {stagingParent} has {available} bytes free; skipped without copying{next}");
-                continue;
-            }
-
-            try
-            {
-                return RestoreCheckpoint(copy, header, tree);
-            }
-            catch (CheckpointCandidateException e)
-            {
-                lastFailure = e;
-                _unusableCheckpoints.Add(copy);
-                // Staging that could not be removed leaves no room to stage another copy.
-                bool stagingLeft = Directory.Exists(staging);
-                if (_logger.IsWarn) _logger.Warn($"{e.Message}{(stagingLeft ? string.Empty : next)}: {e.InnerException}");
-                if (stagingLeft) break;
+                DeleteStaging(RestoreStaging);
+                bool last = i == candidates.Count - 1;
+                if (_logger.IsWarn) _logger.Warn($"Arkiv: could not restore the store copy at {copy}{(last ? string.Empty : "; trying an older one")}: {e}");
+                if (last) throw;
             }
         }
 
-        // Rethrown with its own stack trace and cause, not one reset here.
-        if (lastFailure is not null) ExceptionDispatchInfo.Throw(lastFailure);
-        (long smallest, long free) = smallestShortfall!.Value;
-        throw new IOException(
-            $"Arkiv: no store copy on the new branch's ancestry fits beside the store: the smallest needs {smallest} bytes, but {stagingParent} has {free} bytes free");
+        try
+        {
+            EntityHistoryRepair historyRepair = BuildEntityHistoryRepair(Head.Hash, restored, tree);
+            RefuseLeftoverBackup();
+            PersistRestoreJournal();
+
+            SwapInStaged(restored, () => PublishReplacementHead(restored.Number, restored.Hash!, historyRepair,
+                $"restoring the store copy at block {restored.Number} could not rebuild every restored block's entity history from cached results"));
+            return restored;
+        }
+        catch
+        {
+            // With the live store still open nothing was renamed, or the swap was undone. A journal whose write failed may
+            // still have been written.
+            if (_handle != 0) DiscardUnpublishedRestore(RestoreStaging, RestoreBackup);
+            throw;
+        }
+    }
+
+    /// <summary>Refuses a swap while the store an earlier one replaced is still there: only the operator removes it.</summary>
+    private void RefuseLeftoverBackup()
+    {
+        if (Directory.Exists(RestoreBackup)) throw new IOException($"Arkiv: restore backup already exists at {RestoreBackup}");
     }
 
     /// <summary>The store copies whose block is on the new branch's ancestry, newest first.</summary>
@@ -284,39 +266,22 @@ public sealed partial class ArkivChain
         return candidates;
     }
 
-    private BlockHeader RestoreCheckpoint(string copy, BlockHeader header, IBlockTree tree)
+    /// <summary>Copies <paramref name="copy"/> beside the live store, which stays open, and checks that it holds block <paramref name="expected"/>.</summary>
+    /// <returns>The block it holds: <paramref name="expected"/> or, after blocks that changed nothing, an earlier one with its state root.</returns>
+    private BlockHeader StageCheckpoint(string copy, BlockHeader expected, IBlockTree tree)
     {
-        if (header.Hash is null || header.StateRoot is null)
-        {
-            throw new InvalidDataException("Arkiv: checkpoint ancestry header has no hash or state root");
-        }
-
-        string backup = RestoreBackup;
         string staging = RestoreStaging;
-        Hash256 previousManagedHash = Head.Hash;
+        if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
+        EnsureSpace(Path.GetDirectoryName(staging)!, StoreBytes(copy), $"the store copy at {copy}");
 
-        BlockHeader actualHead = PrepareCheckpointCandidate(copy, header, tree, staging);
-        try
-        {
-            EntityHistoryRepair historyRepair = BuildEntityHistoryRepair(previousManagedHash, actualHead, tree);
-            // A leftover backup from a previously published restore is never safe to reinterpret as this restore's
-            // predecessor. Reject it before the journal or the live handle changes.
-            if (Directory.Exists(backup)) throw new IOException($"Arkiv: restore backup already exists at {backup}");
-            PersistRestoreJournal();
-
-            SwapInStaged(actualHead, () => PublishReplacementHead(actualHead.Number, actualHead.Hash!, historyRepair,
-                $"restoring the store copy at block {actualHead.Number} could not rebuild every restored block's entity history from cached results"));
-            return actualHead;
-        }
-        catch
-        {
-            // Failures before publication leave the live handle usable. Swap failures are recovered above; a process
-            // stop after a rename leaves the journal for the next process start. A journal written by a write that
-            // then failed is undone by its own phase, as the next start would, together with the staging.
-            if (_handle != 0) DiscardUnpublishedRestore(staging, backup);
-            throw;
-        }
+        _unusableCheckpoints.Add(copy);
+        CopyOf(copy, staging).CopyAll(CancellationToken.None);
+        BlockHeader actual = ValidateCheckpointStore(staging, expected, tree);
+        _unusableCheckpoints.Remove(copy);
+        return actual;
     }
+
+    private static TwoPassCopy CopyOf(string store, string target) => new(store, target, static file => !IsLockFile(Path.GetFileName(file)));
 
     /// <summary>
     /// Puts the staged store, checked to hold block <paramref name="expected"/>, in the live one's place, and has
@@ -368,223 +333,6 @@ public sealed partial class ArkivChain
             if (_logger.IsWarn) _logger.Warn($"Arkiv: could not undo the unpublished restore; the node finishes it when it next starts: {e.Message}");
         }
     }
-
-    /// <summary>
-    /// Copies <paramref name="copy"/> to <paramref name="staging"/> and validates it. A copy that cannot be read or
-    /// fails validation throws <see cref="CheckpointCandidateException"/>; a staging directory that cannot be written
-    /// while copying, or a failed open of the staged store after which the staging check fails
-    /// (<see cref="StagingRefusesFiles"/>), throws the node's own <see cref="IOException"/>.
-    /// Either way the staging is removed; a failure to remove it is logged and never replaces the error that ended the
-    /// attempt.
-    /// </summary>
-    private BlockHeader PrepareCheckpointCandidate(string copy, BlockHeader expected, IBlockTree tree, string staging)
-    {
-        bool prepared = false;
-        try
-        {
-            // The candidate is copied beside the live directory, so each subsequent Directory.Move is a rename within
-            // one filesystem. The old live directory remains open and untouched while this copy is completed and checked.
-            CopyCandidate(copy, staging);
-            try
-            {
-                BlockHeader actualHead = ValidateCheckpointStore(staging, expected, tree);
-                prepared = true;
-                return actualHead;
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or ArkivNativeException or ArgumentException or FormatException)
-            {
-                // Opening the staged store creates its lock files beside its data. When the staging check then fails,
-                // listing the staged directories or creating, writing or flushing a test file in one (out of space or
-                // inodes, not writable or not listable), the failure is taken as the node's own, as a failed staging
-                // write is: the restore ends with a message naming that step and its error, and the open's error as
-                // the cause. Invalid data is the copy's without a check. A check that passes does not show why the
-                // open failed: a local cause it does not reproduce (descriptor pressure, say) still counts as the
-                // copy's, and an older copy is tried.
-                if (e is not InvalidDataException && StagingRefusesFiles(staging) is { } refused)
-                {
-                    throw new IOException(
-                        $"Arkiv: the staged copy of the checkpoint store at {copy} could not be opened, and {refused.Failure} ({refused.Error.Message}): {e.Message}", e);
-                }
-                throw new CheckpointCandidateException(copy, e);
-            }
-        }
-        finally
-        {
-            if (!prepared) DeleteStaging(staging);
-        }
-    }
-
-    /// <summary>
-    /// The step of the staging check that failed, described, with its error, or null when none did. The check creates a
-    /// test file in the staged root (where the store's lock files go), writes 64 KiB to it and flushes it, then lists
-    /// the directories under the root and does the same in each. Each test file has a name of its own and is removed as
-    /// it is closed; a file already under that name is left alone, and as it says nothing about the directory, the
-    /// check then reports none, so the validation error decides. A failure is evidence about its own step only, not
-    /// about what made the validation open fail.
-    /// </summary>
-    private static (string Failure, Exception Error)? StagingRefusesFiles(string staging)
-    {
-        // Only after a failed validation: the buffer is not worth pooling, and it must not carry stale bytes.
-        byte[] contents = new byte[StagingCheckBytes];
-        string name = $".arkiv-write-check-{Guid.NewGuid():N}";
-        string directory = staging;
-        string step = Created;
-        IEnumerator<string>? below = null;
-        try
-        {
-            while (true)
-            {
-                string path = Path.Combine(directory, name);
-                step = Created;
-                FileStream file;
-                try
-                {
-                    file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, bufferSize: 0, FileOptions.DeleteOnClose);
-                }
-                catch (IOException) when (File.Exists(path))
-                {
-                    return null;
-                }
-                using (file)
-                {
-                    step = Written;
-                    file.Write(contents);
-                    step = Flushed;
-                    file.Flush(flushToDisk: true);
-                }
-                step = Listed;
-                below ??= Directory.EnumerateDirectories(staging, "*", SearchOption.AllDirectories).GetEnumerator();
-                if (!below.MoveNext()) return null;
-                directory = below.Current;
-            }
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            return (step == Listed ? $"the directories under {staging} could not be listed" : $"a test file could not be {step} in {directory}", e);
-        }
-        finally
-        {
-            below?.Dispose();
-        }
-    }
-
-    private const int StagingCheckBytes = 64 * 1024;
-    private const string Created = "created", Written = "written", Flushed = "flushed", Listed = "listed";
-
-    /// <summary>
-    /// Copies the store copy <paramref name="copy"/> to <paramref name="staging"/>, telling the two sides apart: a copy
-    /// that cannot be read is the candidate's failure (<see cref="CheckpointCandidateException"/>), while a destination
-    /// that cannot be created or written, out of space or otherwise, is the node's own and no other copy avoids it.
-    /// </summary>
-    private static void CopyCandidate(string copy, string staging)
-    {
-        byte[] buffer = ArrayPool<byte>.Shared.Rent(1 << 20);
-        try
-        {
-            CopyCandidateTree(copy, copy, staging, buffer);
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(buffer);
-        }
-    }
-
-    /// <remarks>
-    /// On Unix each staged file is created asking for its source's read, write and execute bits (special bits are not
-    /// copied), so a copy readable by its owner alone stays so; each staged directory asks for its source's plus its
-    /// owner's, so its owner can fill it (the copy, then the store's lock files). The process umask can narrow either.
-    /// </remarks>
-    private static void CopyCandidateTree(string copy, string from, string to, byte[] buffer)
-    {
-        string[] files, directories;
-        UnixFileMode directoryMode = default;
-        try
-        {
-            files = Directory.GetFiles(from);
-            directories = Directory.GetDirectories(from);
-            if (!OperatingSystem.IsWindows()) directoryMode = (File.GetUnixFileMode(from) & PermissionBits) | UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            throw new CheckpointCandidateException(copy, e);
-        }
-
-        try
-        {
-            if (OperatingSystem.IsWindows()) Directory.CreateDirectory(to);
-            else Directory.CreateDirectory(to, directoryMode);
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            throw StagingWriteFailure(copy, to, e);
-        }
-
-        foreach (string file in files)
-        {
-            string name = Path.GetFileName(file);
-            if (IsLockFile(name)) continue;
-            FileStreamOptions staged = new() { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None, BufferSize = 0 };
-            FileStream source;
-            try
-            {
-                if (!OperatingSystem.IsWindows()) staged.UnixCreateMode = File.GetUnixFileMode(file) & PermissionBits;
-                source = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, bufferSize: 0, FileOptions.SequentialScan);
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-            {
-                throw new CheckpointCandidateException(copy, e);
-            }
-
-            using (source)
-            {
-                string target = Path.Combine(to, name);
-                FileStream destination;
-                try
-                {
-                    destination = new FileStream(target, staged);
-                }
-                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-                {
-                    throw StagingWriteFailure(copy, target, e);
-                }
-
-                using (destination)
-                {
-                    while (true)
-                    {
-                        int read;
-                        try
-                        {
-                            read = source.Read(buffer);
-                        }
-                        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-                        {
-                            throw new CheckpointCandidateException(copy, e);
-                        }
-                        if (read == 0) break;
-                        try
-                        {
-                            destination.Write(buffer, 0, read);
-                        }
-                        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-                        {
-                            throw StagingWriteFailure(copy, target, e);
-                        }
-                    }
-                }
-            }
-        }
-
-        foreach (string directory in directories) CopyCandidateTree(copy, directory, Path.Combine(to, Path.GetFileName(directory)), buffer);
-    }
-
-    private const UnixFileMode PermissionBits =
-        UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
-        UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute |
-        UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;
-
-    private static IOException StagingWriteFailure(string copy, string target, Exception e) =>
-        new($"Arkiv: could not write {target} while staging the checkpoint store at {copy}: {e.Message}", e);
 
     private BlockHeader ValidateCheckpointStore(string directory, BlockHeader expected, IBlockTree tree)
     {

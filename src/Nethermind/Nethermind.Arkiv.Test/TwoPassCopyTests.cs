@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.Versioning;
 using System.Threading;
 using NUnit.Framework;
 
@@ -84,6 +85,19 @@ public class TwoPassCopyTests
     {
         File.WriteAllBytes(Path.Combine(Source, "data"), Bytes(Block));
         Assert.That(() => new TwoPassCopy(Source, Target, static _ => true).CopyAll(new CancellationToken(canceled: true)), Throws.InstanceOf<OperationCanceledException>());
+    }
+
+    [Test]
+    [Platform(Include = "Linux")] // Unix file modes
+    [SupportedOSPlatform("linux")]
+    public void The_copy_keeps_the_mode_of_each_file()
+    {
+        const UnixFileMode OwnerOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        string data = Path.Combine(Source, "data");
+        File.WriteAllBytes(data, Bytes(10));
+        File.SetUnixFileMode(data, OwnerOnly);
+        new TwoPassCopy(Source, Target, static _ => true).CopyAll(CancellationToken.None);
+        Assert.That(File.GetUnixFileMode(Path.Combine(Target, "data")), Is.EqualTo(OwnerOnly));
     }
 
     private static byte[] Bytes(int length)

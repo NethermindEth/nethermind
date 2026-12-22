@@ -76,25 +76,6 @@ public sealed class ArkivChainCopyTests
     }
 
     [Test]
-    public void A_restore_that_fails_while_staging_leaves_no_staging_and_can_be_retried()
-    {
-        SpaceProbe probe = new();
-        (ArkivChain chain, Block fork) = ImportWithCopies(new MemDb(), probe);
-        using (chain)
-        {
-            // Just before the copy starts, a directory takes the place of the store's data file: staging it fails.
-            string staging = chain.StoreDirectory + ".restore-staging";
-            probe.OnProbe = () => Directory.CreateDirectory(Path.Combine(staging, "mdbx.dat"));
-            Assert.That(() => chain.Execute(fork, commit: true), Throws.TypeOf<IOException>().With.Message.Contains("while staging the checkpoint store"));
-            probe.OnProbe = null;
-            Assert.That(Directory.Exists(staging), Is.False);
-
-            chain.Execute(fork, commit: true);
-            Assert.That((chain.Head, NativeTag(chain)), Is.EqualTo(((101UL, fork.Hash!), fork.Hash!)));
-        }
-    }
-
-    [Test]
     public void A_restore_whose_journal_write_fails_is_undone_by_its_journal_and_can_be_retried()
     {
         WalFaultingDb db = new();
@@ -617,60 +598,6 @@ public sealed class ArkivChainCopyTests
             {
                 Assert.That(imported, Is.EqualTo(B(101).StateRoot!));
                 Assert.That((chain.Head, NativeTag(chain)), Is.EqualTo(((101UL, fork.Hash!), fork.Hash!)));
-            }
-        }
-    }
-
-    [Test]
-    public void A_store_copy_holding_another_block_is_refused_before_the_live_store_changes()
-    {
-        MemDb db = new();
-        (ArkivChain chain, Block fork) = ImportWithCopies(db);
-        // The only copy on the fork's ancestry holds block 50's store under block 100's label: no older copy can serve.
-        string copy = CheckpointAt(100);
-        Directory.Delete(copy, recursive: true);
-        Directory.Move(CheckpointAt(50), copy);
-        Hash256 nativeTag = NativeTag(chain);
-        string[] managed = Contents(db);
-        using (chain)
-        {
-            Assert.That(() => chain.Execute(fork, commit: true), Throws.Exception.With.Message.EqualTo($"Arkiv: checkpoint store at {copy} could not be prepared or validated")
-                .And.InnerException.TypeOf<InvalidDataException>());
-        }
-
-        using ArkivChain reopened = OpenNode(db);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That((reopened.Head, NativeTag(reopened)), Is.EqualTo(((120UL, B(120).Hash!), nativeTag)));
-            Assert.That(Contents(db), Is.EqualTo(managed), "the managed head, entity history and journal as they were");
-            Assert.That(Directory.Exists(reopened.StoreDirectory + ".restore-staging") || Directory.Exists(reopened.StoreDirectory + ".restore-backup"), Is.False);
-        }
-        Assert.That(reopened.Execute(B(121), commit: true).StateRoot, Is.EqualTo(B(121).StateRoot!));
-    }
-
-    [Test]
-    public void A_store_copy_holding_a_sibling_of_its_block_is_refused_and_an_older_copy_restored()
-    {
-        LevelLogger logger = new();
-        (ArkivChain chain, Block fork) = ImportWithCopies(new MemDb(), logs: logger.Manager);
-        using (chain)
-        {
-            // A sibling of block 100 (the same contents under another hash, so the same state root), followed from the
-            // copy at 50, leaves the copy at 100 holding it. That copy is then put under block 100's name.
-            Block sibling = RabdiFixture.Sibling(B(100));
-            _tree[sibling.Hash!] = sibling;
-            chain.ExecuteAndCopy(sibling);
-            string copy = Path.Combine(_directory, "store.checkpoints", $"{100:D12}-{B(100).Hash}");
-            Directory.Move(CheckpointAt(100), copy);
-
-            // A fork off block 100 finds the copy by its name, and its root is block 100's; but the block its store holds
-            // is not block 100, so it is refused, and the copy at 50 is restored and replayed instead.
-            Assert.That(chain.Execute(fork, commit: true).StateRoot, Is.EqualTo(B(101).StateRoot!));
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That((chain.Head, NativeTag(chain)), Is.EqualTo(((101UL, fork.Hash!), fork.Hash!)));
-                Assert.That(logger.LevelsOf($"checkpoint store at {copy} could not be prepared or validated; trying an older store copy"), Is.EqualTo(new[] { "Warn" }));
-                Assert.That(logger.LevelsOf($"checkpoint store head {sibling.Hash} is not the persisted head of checkpoint {B(100).Hash}"), Is.EqualTo(new[] { "Warn" }));
             }
         }
     }

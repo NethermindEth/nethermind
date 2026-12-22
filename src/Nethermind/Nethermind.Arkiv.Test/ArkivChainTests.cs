@@ -7,7 +7,6 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
-using System.Runtime.Versioning;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -198,6 +197,8 @@ public class ArkivChainTests
         using ArkivChain chain = Open(checkpointInterval: 50);
         for (int n = 1; n <= 120; n++) chain.ExecuteAndCopy(B(n));
 
+        // What an attempt stopped halfway left where the copy is staged is not part of the restored store.
+        File.WriteAllText(Path.Combine(Directory.CreateDirectory(chain.StoreDirectory + ".restore-staging").FullName, "leftover"), "x");
         // 101' forks off 100: same contents, another hash.
         Block fork101 = RabdiFixture.Sibling(B(101));
         _tree[fork101.Hash!] = fork101;
@@ -205,6 +206,7 @@ public class ArkivChainTests
         {
             Assert.That(chain.Execute(fork101, commit: true).StateRoot, Is.EqualTo(B(101).StateRoot!));
             Assert.That(chain.Head, Is.EqualTo((101UL, fork101.Hash!)));
+            Assert.That(File.Exists(Path.Combine(chain.StoreDirectory, "leftover")), Is.False);
         }
 
         // And back: the original chain's 121 builds on 120, through the original 101.
@@ -215,386 +217,109 @@ public class ArkivChainTests
         }
     }
 
-    [Test]
-    public void A_mismatching_newest_checkpoint_falls_back_to_an_older_copy_and_replays()
-    {
-        using ArkivChain chain = Open(checkpointInterval: 50);
-        for (int n = 1; n <= 120; n++) chain.ExecuteAndCopy(B(n));
+    private const string TooLarge = "too large for the free space", Unreadable = "unreadable", OfAnotherNetwork = "of another network",
+        OfAnotherBlock = "of another block", OfASibling = "of a sibling with the same state root";
 
-        string newest = CheckpointAt(100), older = CheckpointAt(50);
-        Directory.Delete(newest, recursive: true);
-        RabdiFixture.CopyDirectory(older, newest);
-        Assert.That(_tree[CheckpointNativeTag(newest)].StateRoot, Is.Not.EqualTo(B(100).StateRoot!));
-
-        Block fork101 = RabdiFixture.Sibling(B(101));
-        _tree[fork101.Hash!] = fork101;
-        ArkivBlockResult restored = chain.Execute(fork101, commit: true);
-
-        Block fork102 = RabdiFixture.OnParent(B(102), fork101);
-        _tree[fork102.Hash!] = fork102;
-        ArkivBlockResult replayed = chain.Execute(fork102, commit: true);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(Directory.Exists(older), Is.True);
-            Assert.That(restored.StateRoot, Is.EqualTo(B(101).StateRoot!));
-            Assert.That(replayed.StateRoot, Is.EqualTo(B(102).StateRoot!));
-            Assert.That(chain.Head, Is.EqualTo((102UL, fork102.Hash!)));
-        }
-    }
-
-    [Test]
-    public void When_every_store_copy_fails_the_last_failure_is_thrown_and_the_chain_carries_on()
+    [TestCase(TooLarge, "bytes free")]
+    [TestCase(Unreadable, "being used by another process")]
+    [TestCase(OfAnotherNetwork, nameof(ArkivNativeException))]
+    [TestCase(OfAnotherBlock, "not block 100")]
+    [TestCase(OfASibling, "is not the persisted head of checkpoint")]
+    public void A_store_copy_that_cannot_be_restored_is_skipped_for_an_older_one(string newestIs, string failure)
     {
         LevelLogger logger = new();
-        (ArkivChain chain, Block fork101) = ImportWithTwoCopies(logger, new SpaceProbe());
+        long available = long.MaxValue;
+        (ArkivChain chain, Block fork101) = ImportWithTwoCopies(logger, _ => available);
         using (chain)
         {
             string newest = CheckpointAt(100), older = CheckpointAt(50);
-            SwapCopies(newest, older);
-
-            Exception failure = Assert.Catch(() => chain.Execute(fork101, commit: true))!;
-
-            (string Level, string Text)[] skipped = logger.Containing("could not be prepared or validated");
-            using (Assert.EnterMultipleScope())
+            FileStream? held = null;
+            switch (newestIs)
             {
-                Assert.That(failure.Message, Is.EqualTo($"Arkiv: checkpoint store at {older} could not be prepared or validated"));
-                Assert.That(failure.InnerException, Is.TypeOf<InvalidDataException>());
-                Assert.That(failure.StackTrace, Does.Contain("End of stack trace from previous location"), "rethrown with the trace of its own throw");
-                Assert.That(skipped.Select(s => s.Level), Is.EqualTo(new[] { "Warn", "Warn" }));
-                Assert.That(skipped[0].Text, Does.StartWith($"Arkiv: checkpoint store at {newest} could not be prepared or validated; trying an older store copy: "));
-                Assert.That(skipped[1].Text, Does.StartWith($"Arkiv: checkpoint store at {older} could not be prepared or validated: "), "no older copy is left to try");
-                Assert.That(Directory.Exists(chain.StoreDirectory + ".restore-staging"), Is.False);
-                Assert.That(chain.Head, Is.EqualTo((120UL, B(120).Hash!)));
-                Assert.That(NativeTag(chain), Is.EqualTo(B(120).Hash));
-                Assert.That(_db[RestoreJournalKey], Is.Null);
+                case TooLarge:
+                    available = CopyBytes(older);
+                    File.WriteAllBytes(Path.Combine(newest, "padding"), new byte[Math.Max(0, available - CopyBytes(newest)) + 1]);
+                    break;
+                case Unreadable:
+                    held = new FileStream(Path.Combine(newest, "mdbx.dat"), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+                    break;
+                case OfAnotherNetwork:
+                    ArkivConfig other = RabdiFixture.Config(Path.Combine(_directory, "dev"));
+                    other.GenesisFile = Path.Combine(AppContext.BaseDirectory, "TestData", "arkiv-dev-genesis.json");
+                    RabdiFixture.OpenChain(other, new InitConfig { BaseDbPath = _directory }, new MemDb(), RabdiFixture.BlockTreeOver(_tree)).Dispose();
+                    Directory.Delete(newest, recursive: true);
+                    RabdiFixture.CopyDirectory(Path.Combine(other.StoreDirectory!, "store"), newest);
+                    break;
+                case OfAnotherBlock:
+                    Directory.Delete(newest, recursive: true);
+                    RabdiFixture.CopyDirectory(older, newest);
+                    break;
+                case OfASibling:
+                    Block sibling = RabdiFixture.Sibling(B(100));
+                    _tree[sibling.Hash!] = sibling;
+                    chain.ExecuteAndCopy(sibling);
+                    Directory.Move(CheckpointAt(100), newest);
+                    break;
             }
-            ArkivBlockResult next = chain.Execute(B(121), commit: true);
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(next.StateRoot, Is.EqualTo(B(121).StateRoot!));
-                Assert.That(chain.Head, Is.EqualTo((121UL, B(121).Hash!)));
-            }
-        }
-    }
 
-    [Test]
-    public void A_store_copy_too_large_for_the_free_space_is_skipped_for_an_older_one()
-    {
-        LevelLogger logger = new();
-        SpaceProbe probe = new();
-        (ArkivChain chain, Block fork101) = ImportWithTwoCopies(logger, probe);
-        using (chain)
-        {
-            string newest = CheckpointAt(100), older = CheckpointAt(50);
-            long olderBytes = CopyBytes(older);
-            // Larger than the older copy, whatever the sizes of the two stores.
-            File.WriteAllBytes(Path.Combine(newest, "padding"), new byte[Math.Max(0, olderBytes - CopyBytes(newest)) + 4096]);
-            long newestBytes = CopyBytes(newest);
-            probe.Available = olderBytes;
-
-            ArkivBlockResult restored = chain.Execute(fork101, commit: true);
-
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(restored.StateRoot, Is.EqualTo(B(101).StateRoot!));
-                Assert.That(chain.Head, Is.EqualTo((101UL, fork101.Hash!)));
-                Assert.That(logger.Containing("skipped without copying"), Is.EqualTo(new[]
-                {
-                    ("Warn", $"Arkiv: checkpoint store at {newest} needs {newestBytes} bytes, but {_directory} has {olderBytes} bytes free; skipped without copying; trying an older store copy"),
-                }));
-                Assert.That(logger.Containing("could not be prepared"), Is.Empty);
-            }
-        }
-    }
-
-    [Test]
-    public void When_no_store_copy_fits_the_restore_is_refused_and_nothing_is_copied()
-    {
-        LevelLogger logger = new();
-        SpaceProbe probe = new();
-        (ArkivChain chain, Block fork101) = ImportWithTwoCopies(logger, probe);
-        using (chain)
-        {
-            long smallest = Math.Min(CopyBytes(CheckpointAt(100)), CopyBytes(CheckpointAt(50)));
-            probe.Available = 1;
-
-            IOException refused = Assert.Throws<IOException>(() => chain.Execute(fork101, commit: true))!;
-
-            (string Level, string Text)[] skipped = logger.Containing("skipped without copying");
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(refused.Message, Is.EqualTo($"Arkiv: no store copy on the new branch's ancestry fits beside the store: the smallest needs {smallest} bytes, but {_directory} has 1 bytes free"));
-                Assert.That(skipped.Select(s => s.Level), Is.EqualTo(new[] { "Warn", "Warn" }));
-                Assert.That(skipped[0].Text, Does.EndWith("skipped without copying; trying an older store copy"));
-                Assert.That(skipped[1].Text, Does.EndWith("skipped without copying"), "no older copy is left to try");
-                Assert.That(Directory.Exists(chain.StoreDirectory + ".restore-staging"), Is.False, "nothing was copied");
-                Assert.That(chain.Head, Is.EqualTo((120UL, B(120).Hash!)));
-                Assert.That(_db[RestoreJournalKey], Is.Null);
-            }
-            Assert.That(chain.Execute(B(121), commit: true).StateRoot, Is.EqualTo(B(121).StateRoot!));
-        }
-    }
-
-    [Test]
-    [Platform(Include = "Linux")] // Unix permissions and capabilities
-    [SupportedOSPlatform("linux")]
-    public void An_unreadable_store_copy_is_skipped_for_an_older_one()
-    {
-        LevelLogger logger = new();
-        (ArkivChain chain, Block fork101) = ImportWithTwoCopies(logger, new SpaceProbe());
-        using (chain)
-        {
-            string newest = CheckpointAt(100);
-            string data = Path.Combine(newest, "mdbx.dat");
-            UnixFileMode mode = File.GetUnixFileMode(data);
-            File.SetUnixFileMode(data, UnixFileMode.None);
             ArkivBlockResult restored;
-            try
-            {
-                using (new WithoutFileOverride()) restored = chain.Execute(fork101, commit: true);
-            }
-            finally
-            {
-                File.SetUnixFileMode(data, mode);
-            }
+            using (held) restored = chain.ExecuteAndCopy(fork101);
 
-            (string Level, string Text) skipped = logger.Containing("could not be prepared or validated").Single();
+            (string Level, string Text) skipped = logger.Containing("could not restore the store copy at").Single();
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(restored.StateRoot, Is.EqualTo(B(101).StateRoot!));
-                Assert.That(chain.Head, Is.EqualTo((101UL, fork101.Hash!)));
+                Assert.That((chain.Head, NativeTag(chain)), Is.EqualTo(((101UL, fork101.Hash!), fork101.Hash!)));
                 Assert.That(skipped.Level, Is.EqualTo("Warn"));
-                Assert.That(skipped.Text, Does.StartWith($"Arkiv: checkpoint store at {newest} could not be prepared or validated; trying an older store copy: System.UnauthorizedAccessException"));
+                Assert.That(skipped.Text, Does.StartWith($"Arkiv: could not restore the store copy at {newest}; trying an older one: ").And.Contain(failure));
+                Assert.That(Directory.Exists(newest), Is.EqualTo(newestIs == TooLarge), "the next copy replaces only one that was tried and failed");
+                Assert.That(Directory.Exists(older) || newestIs == TooLarge, Is.True, "the usable older copy stays");
             }
+
+            Block fork102 = RabdiFixture.OnParent(B(102), fork101);
+            _tree[fork102.Hash!] = fork102;
+            Assert.That(chain.Execute(fork102, commit: true).StateRoot, Is.EqualTo(B(102).StateRoot!));
         }
     }
 
     [Test]
-    [Platform(Include = "Linux")] // Unix permissions and capabilities
-    [SupportedOSPlatform("linux")]
-    public void A_staging_copy_that_cannot_be_written_ends_the_restore_without_trying_older_copies()
+    public void When_no_store_copy_can_be_restored_the_last_failure_is_thrown_and_nothing_changes()
     {
         LevelLogger logger = new();
-        SpaceProbe probe = new();
-        (ArkivChain chain, Block fork101) = ImportWithTwoCopies(logger, probe);
+        (ArkivChain chain, Block fork101) = ImportWithTwoCopies(logger);
+        string newest = CheckpointAt(100), older = CheckpointAt(50);
+        // Neither copy then reaches the state root its block's header records.
+        SwapCopies(newest, older);
+        string[] rows = Rows();
         using (chain)
         {
-            string newest = CheckpointAt(100);
-            string staging = chain.StoreDirectory + ".restore-staging";
-            int callsBefore = probe.Calls;
-            UnixFileMode mode = File.GetUnixFileMode(_directory);
-            // The directory the staging copy is made in takes no new entries: no store copy can avoid that.
-            File.SetUnixFileMode(_directory, UnixFileMode.UserRead | UnixFileMode.UserExecute);
-            IOException failure;
-            try
-            {
-                using (new WithoutFileOverride()) failure = Assert.Throws<IOException>(() => chain.Execute(fork101, commit: true))!;
-            }
-            finally
-            {
-                File.SetUnixFileMode(_directory, mode);
-            }
+            InvalidDataException failure = Assert.Throws<InvalidDataException>(() => chain.Execute(fork101, commit: true))!;
 
+            (string Level, string Text)[] skipped = logger.Containing("could not restore the store copy at");
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(failure.Message, Does.StartWith($"Arkiv: could not write {staging} while staging the checkpoint store at {newest}: "));
-                Assert.That(probe.Calls, Is.EqualTo(callsBefore + 1), "the older copy is not tried");
-                Assert.That(logger.Containing("could not be prepared"), Is.Empty);
-                Assert.That(chain.Head, Is.EqualTo((120UL, B(120).Hash!)));
-                Assert.That(_db[RestoreJournalKey], Is.Null);
+                Assert.That(failure.Message, Does.Contain($"not block {B(50).Header.ToString(BlockHeader.Format.Short)}"), "the older copy's failure");
+                Assert.That(failure.StackTrace, Does.Contain("ValidateCheckpointStore"), "with the trace of its own throw");
+                Assert.That(skipped.Select(s => s.Level), Is.EqualTo(new[] { "Warn", "Warn" }));
+                Assert.That(skipped[0].Text, Does.StartWith($"Arkiv: could not restore the store copy at {newest}; trying an older one: "));
+                Assert.That(skipped[1].Text, Does.StartWith($"Arkiv: could not restore the store copy at {older}: "), "none is left to try");
+                Assert.That(Directory.Exists(chain.StoreDirectory + ".restore-staging") || Directory.Exists(chain.StoreDirectory + ".restore-backup"), Is.False);
+                Assert.That((chain.Head, NativeTag(chain)), Is.EqualTo(((120UL, B(120).Hash!), B(120).Hash!)));
+                Assert.That(Rows(), Is.EqualTo(rows), "the head, the entity history and the journal");
             }
             Assert.That(chain.Execute(B(121), commit: true).StateRoot, Is.EqualTo(B(121).StateRoot!));
         }
+
+        SwapCopies(newest, older);
+        using ArkivChain reopened = Open(checkpointInterval: 50);
+        Assert.That(reopened.Execute(fork101, commit: true).StateRoot, Is.EqualTo(B(101).StateRoot!), "tried again once the copies are good");
     }
 
-    /// <summary>
-    /// The staged store cannot be opened, and its root takes no new file or, when <paramref name="unlistable"/>, takes one
-    /// but cannot be listed: the failure names that step of the staging check.
-    /// </summary>
-    [Test]
-    [Platform(Include = "Linux")] // a named pipe, Unix permissions and capabilities
-    [SupportedOSPlatform("linux")]
-    public void A_failed_staging_check_ends_the_restore_without_trying_older_copies([Values] bool unlistable)
-    {
-        LevelLogger logger = new();
-        SpaceProbe probe = new();
-        (ArkivChain chain, Block fork101) = ImportWithTwoCopies(logger, probe);
-        using (chain)
-        {
-            string newest = CheckpointAt(100);
-            string staging = chain.StoreDirectory + ".restore-staging";
-            // The copy reads this pipe while it fills the staged immutable-data directory, the only one inside the
-            // store: every other file and directory of the staged root is in place by then.
-            string pipe = Path.Combine(newest, "immutable-data", "pipe");
-            Libc.MakeFifo(pipe);
-            int callsBefore = probe.Calls;
-            // Then the staged root takes no new file: the copy completes, and opening the staged store, which creates
-            // its lock file there, fails, as on a drive out of space or inodes. Or the store's data file cannot be read,
-            // which fails the open, and the root takes files but cannot be listed.
-            using ManualResetEventSlim over = new();
-            Task release = Task.Run(() =>
-            {
-                string filling = Path.Combine(staging, "immutable-data");
-                if (!SpinWait.SpinUntil(() => over.IsSet || Directory.Exists(filling), TimeSpan.FromMinutes(1)) || !Directory.Exists(filling)) return;
-                if (unlistable) File.SetUnixFileMode(Path.Combine(staging, "mdbx.dat"), UnixFileMode.None);
-                File.SetUnixFileMode(staging, unlistable ? UnixFileMode.UserWrite | UnixFileMode.UserExecute : UnixFileMode.UserRead | UnixFileMode.UserExecute);
-                using FileStream writer = new(pipe, FileMode.Open, FileAccess.Write);
-            });
-            IOException failure;
-            try
-            {
-                using (new WithoutFileOverride()) failure = Assert.Throws<IOException>(() => chain.Execute(fork101, commit: true))!;
-            }
-            finally
-            {
-                // A writer still waiting for a copy that no longer reads the pipe is let go.
-                over.Set();
-                if (!release.Wait(TimeSpan.FromSeconds(1))) new FileStream(pipe, FileMode.Open, FileAccess.Read).Dispose();
-                release.Wait(TimeSpan.FromMinutes(1));
-                if (Directory.Exists(staging)) File.SetUnixFileMode(staging, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-                File.Delete(pipe);
-            }
-
-            string step = unlistable ? $"the directories under {staging} could not be listed (" : $"a test file could not be created in {staging} (";
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(failure.Message, Does.StartWith($"Arkiv: the staged copy of the checkpoint store at {newest} could not be opened, and {step}"));
-                Assert.That(failure.InnerException, Is.TypeOf<ArkivNativeException>(), "the native open's own error is the cause");
-                Assert.That(probe.Calls, Is.EqualTo(callsBefore + 1), "the older copy is not tried");
-                Assert.That(logger.Containing("could not be prepared"), Is.Empty, "not taken as the copy's failure");
-                Assert.That(chain.Head, Is.EqualTo((120UL, B(120).Hash!)));
-                Assert.That(_db[RestoreJournalKey], Is.Null);
-            }
-            Assert.That(chain.Execute(B(121), commit: true).StateRoot, Is.EqualTo(B(121).StateRoot!));
-        }
-    }
-
-    [Test]
-    [Platform(Include = "Linux")] // Unix file modes
-    [SupportedOSPlatform("linux")]
-    public void A_restored_store_keeps_modes_no_broader_than_the_checkpoint()
-    {
-        (ArkivChain chain, Block fork101) = ImportWithTwoCopies(new LevelLogger(), new SpaceProbe());
-        using (chain)
-        {
-            string newest = CheckpointAt(100);
-            const UnixFileMode OwnerOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-            // Lock files are not copied; a segment's .conf is written anew, with the store's own mode, once the restored
-            // store opens and commits, so neither shows what the staging made.
-            string[] copied = Directory.GetFiles(newest, "*", SearchOption.AllDirectories)
-                .Select(file => Path.GetRelativePath(newest, file))
-                .Where(file => Path.GetFileName(file) is not (".lock" or "mdbx.lck") && Path.GetExtension(file) != ".conf")
-                .ToArray();
-            foreach (string file in copied) File.SetUnixFileMode(Path.Combine(newest, file), OwnerOnly);
-            const UnixFileMode OwnerOnlyDirectory = OwnerOnly | UnixFileMode.UserExecute;
-            string[] directories = Directory.GetDirectories(newest, "*", SearchOption.AllDirectories)
-                .Select(directory => Path.GetRelativePath(newest, directory))
-                .Prepend(".")
-                .ToArray();
-            foreach (string directory in directories) File.SetUnixFileMode(Path.Combine(newest, directory), OwnerOnlyDirectory);
-            uint umask = Libc.SetUmask(0x12); // 022, the usual default, which leaves group and others read access
-            try
-            {
-                chain.Execute(fork101, commit: true);
-            }
-            finally
-            {
-                Libc.SetUmask(umask);
-            }
-
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(chain.Head, Is.EqualTo((101UL, fork101.Hash!)), "restored from that copy");
-                Assert.That(copied, Is.Not.Empty);
-                Assert.That(copied.Select(file => $"{file}: {File.GetUnixFileMode(Path.Combine(chain.StoreDirectory, file))}"), Is.EqualTo(copied.Select(file => $"{file}: {OwnerOnly}")), "readable by the owner alone, as the copy was");
-                Assert.That(directories, Has.Length.GreaterThan(1));
-                Assert.That(directories.Select(directory => $"{directory}: {File.GetUnixFileMode(Path.Combine(chain.StoreDirectory, directory))}"), Is.EqualTo(directories.Select(directory => $"{directory}: {OwnerOnlyDirectory}")), "and its directories too");
-            }
-        }
-    }
-
-    [Test]
-    [Platform(Include = "Linux")] // Unix permissions and capabilities
-    [SupportedOSPlatform("linux")]
-    public void A_staging_copy_that_cannot_be_removed_keeps_the_candidates_failure()
-    {
-        LevelLogger logger = new();
-        SpaceProbe probe = new();
-        (ArkivChain chain, Block fork101) = ImportWithTwoCopies(logger, probe);
-        using (chain)
-        {
-            string newest = CheckpointAt(100), older = CheckpointAt(50);
-            SwapCopies(newest, older);
-            string staging = chain.StoreDirectory + ".restore-staging";
-            string locked = Path.Combine(staging, "locked");
-            int callsBefore = probe.Calls;
-            // Just before the first copy is staged: a directory in the staging that its removal cannot empty.
-            probe.OnProbe = _ =>
-            {
-                if (Directory.Exists(locked)) return;
-                Directory.CreateDirectory(locked);
-                File.WriteAllText(Path.Combine(locked, "file"), "x");
-                File.SetUnixFileMode(locked, UnixFileMode.UserRead | UnixFileMode.UserExecute);
-            };
-            Exception failure;
-            try
-            {
-                using (new WithoutFileOverride()) failure = Assert.Catch(() => chain.Execute(fork101, commit: true))!;
-            }
-            finally
-            {
-                if (Directory.Exists(locked)) File.SetUnixFileMode(locked, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-            }
-
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(failure.Message, Is.EqualTo($"Arkiv: checkpoint store at {newest} could not be prepared or validated"), "the candidate's failure, not the cleanup's");
-                Assert.That(failure.InnerException, Is.TypeOf<InvalidDataException>());
-                Assert.That(logger.LevelsOf($"could not remove {staging}"), Is.EqualTo(new[] { "Warn" }));
-                Assert.That(logger.Containing("could not be prepared or validated").Single().Text, Does.Not.Contain("trying an older store copy"), "the staging left behind leaves no room for another copy");
-                Assert.That(probe.Calls, Is.EqualTo(callsBefore + 1), "the older copy is not tried");
-                Assert.That(chain.Head, Is.EqualTo((120UL, B(120).Hash!)));
-                Assert.That(_db[RestoreJournalKey], Is.Null);
-            }
-        }
-    }
-
-    /// <summary>The native open refuses another network's store, and the staging check finds nothing wrong with the node's own disk.</summary>
-    [Test]
-    public void A_store_copy_of_another_network_is_skipped_for_an_older_one()
-    {
-        LevelLogger logger = new();
-        (ArkivChain chain, Block fork101) = ImportWithTwoCopies(logger, new SpaceProbe());
-        using (chain)
-        {
-            string newest = CheckpointAt(100);
-            ArkivConfig other = RabdiFixture.Config(Path.Combine(_directory, "dev"));
-            other.GenesisFile = Path.Combine(AppContext.BaseDirectory, "TestData", "arkiv-dev-genesis.json");
-            RabdiFixture.OpenChain(other, new InitConfig { BaseDbPath = _directory }, new MemDb(), RabdiFixture.BlockTreeOver(_tree)).Dispose();
-            Directory.Delete(newest, recursive: true);
-            RabdiFixture.CopyDirectory(Path.Combine(other.StoreDirectory!, "store"), newest);
-
-            ArkivBlockResult restored = chain.ExecuteAndCopy(fork101);
-
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(restored.StateRoot, Is.EqualTo(B(101).StateRoot!));
-                Assert.That(chain.Head, Is.EqualTo((101UL, fork101.Hash!)));
-                Assert.That(logger.Containing($"Arkiv: checkpoint store at {newest} could not be prepared or validated; trying an older store copy"), Has.Length.EqualTo(1));
-                Assert.That(Directory.GetDirectories(chain.StoreDirectory + ".checkpoints").Select(Path.GetFileName), Is.EquivalentTo(new[] { $"{50:D12}-{B(50).Hash}", $"{101:D12}-{fork101.Hash}" }), "the usable older copy stays, not the unusable one");
-            }
-        }
-    }
-
-    /// <summary>
-    /// Opens over <paramref name="logger"/> and <paramref name="probe"/>, imports blocks 1-120 with store copies at 50
-    /// and 100, and adds a sibling of 101 to the block tree, whose import restores a copy.
-    /// </summary>
-    private (ArkivChain Chain, Block Fork) ImportWithTwoCopies(LevelLogger logger, SpaceProbe probe)
+    /// <summary>Imports blocks 1-120 with store copies at 50 and 100, and adds a sibling of 101, whose import restores a copy.</summary>
+    private (ArkivChain Chain, Block Fork) ImportWithTwoCopies(LevelLogger logger, Func<string, long?>? availableSpace = null)
     {
         ArkivChain chain = RabdiFixture.OpenChain(RabdiFixture.Config(_directory, checkpointInterval: 50), new InitConfig { BaseDbPath = _directory }, _db,
-            RabdiFixture.BlockTreeOver(_tree), logger.Manager, probe.Probe);
+            RabdiFixture.BlockTreeOver(_tree), logger.Manager, availableSpace);
         for (int n = 1; n <= 120; n++) chain.ExecuteAndCopy(B(n));
         Block fork101 = RabdiFixture.Sibling(B(101));
         _tree[fork101.Hash!] = fork101;
@@ -604,7 +329,6 @@ public class ArkivChainTests
     private string CheckpointAt(int number) => Directory.GetDirectories(Path.Combine(_directory, "store.checkpoints"))
         .Single(directory => Path.GetFileName(directory).StartsWith($"{number:D12}-", StringComparison.Ordinal));
 
-    /// <summary>Gives each copy the other's store, so that neither reaches the state root its block's header records.</summary>
     private static void SwapCopies(string first, string second)
     {
         Directory.Move(first, first + "-swap");
@@ -1375,27 +1099,6 @@ public class ArkivChainTests
         byte[] bytes = new byte[sizeof(ulong)];
         BinaryPrimitives.WriteUInt64BigEndian(bytes, height);
         return bytes;
-    }
-
-    /// <summary>
-    /// The free-space probe a copy consults: counts its calls, can hold a copy at its space check, and can run a step
-    /// there, just before the copy starts.
-    /// </summary>
-    private sealed class SpaceProbe
-    {
-        private int _calls;
-        public long Available { get; set; } = long.MaxValue;
-        public ManualResetEventSlim? Gate { get; init; }
-        public Action<string>? OnProbe { get; set; }
-        public int Calls => Volatile.Read(ref _calls);
-
-        public long? Probe(string directory)
-        {
-            Interlocked.Increment(ref _calls);
-            Gate?.Wait(TimeSpan.FromMinutes(1));
-            OnProbe?.Invoke(directory);
-            return Available;
-        }
     }
 
     [Test]

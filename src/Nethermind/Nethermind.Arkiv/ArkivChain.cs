@@ -89,9 +89,6 @@ public sealed partial class ArkivChain : IDisposable
         List<(ulong Number, ArkivEntitySnapshot[] Entities)> Suffix,
         ulong? UnknownFrom);
 
-    private sealed class CheckpointCandidateException(string path, Exception innerException)
-        : Exception($"Arkiv: checkpoint store at {path} could not be prepared or validated", innerException);
-
     /// <summary>A block the native store holds over its head, with the result its execution reported.</summary>
     private sealed record HeldBlock(ulong Number, byte[] Encoded, ArkivBlockResult Result)
     {
