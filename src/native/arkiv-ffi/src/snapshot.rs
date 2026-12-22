@@ -21,17 +21,20 @@ use golemdb_immutable_data::{
 use golemdb_index::{INDEX_TRIE_PATH_BYTES, Index, IndexTerm, PostingChange, tables as index_tables};
 use golemdb_merkle::{Hash, HashProvider, Keccak256Hasher, RootRef};
 use golemdb_storage::{ReadCursor, ReadTransaction, Store, Table, WriteTransaction};
-use golemdb_storage_mdbx::MdbxStore;
+use golemdb_storage_mdbx::{MdbxStore, MdbxWriteTransaction};
 
 use crate::{Node, Status};
 
 const MAGIC: [u8; 5] = *b"ARKS\x01";
 const BUFFER: usize = 1 << 20;
 
-/// Changes per write transaction. The host's stop is seen between two of them, so one must take well under a second.
+/// Changes applied at once. The host's stop is seen between two batches, so one must take well under a second.
 const BATCH: usize = 16_384;
-/// Bytes of cells per write transaction, for the same reason.
+/// Bytes of cells applied at once, for the same reason.
 const BATCH_BYTES: usize = 16 << 20;
+/// Batches per write transaction. `Cell` and `Index` are not in the order of the tries, so each transaction writes much
+/// of them to the disk again. Tests are to take several transactions.
+const BATCHES: usize = if cfg!(test) { 2 } else { 16 };
 /// Rows held in memory to be sorted, a few hundred bytes each. A state with more of them is read once for each part;
 /// tests are to take several parts too.
 const SORTED_ROWS: u64 = if cfg!(test) { 10_000 } else { 3_000_000 };
@@ -294,26 +297,40 @@ impl Import<'_> {
     }
 
     fn put_in_order(&self, commit: u64, mut root: StateRoot, cells: impl Iterator<Item = Result<(CellKey, CellValue), Failure>>) -> Result<StateRoot, Failure> {
-        let (mut batch, mut bytes) = (Vec::new(), 0);
-        for cell in cells {
-            let (key, value) = cell?;
-            bytes += value.encoded_bytes().len();
-            batch.push(CellChange::Put { key, value });
-            if batch.len() == BATCH || bytes >= BATCH_BYTES {
-                root = self.apply_cells(commit, root, std::mem::take(&mut batch))?;
-                bytes = 0;
-            }
-        }
-        self.apply_cells(commit, root, batch)
+        let size = |(_, value): &(CellKey, CellValue)| value.encoded_bytes().len();
+        self.in_batches(cells, size, |tx, batch| {
+            let batch = batch.into_iter().map(|(key, value)| CellChange::Put { key, value });
+            root = Cells::new(&Keccak256Hasher).apply(tx, commit, root, batch).map_err(internal)?.root;
+            Ok(())
+        })?;
+        Ok(root)
     }
 
-    fn apply_cells(&self, commit: u64, root: StateRoot, batch: Vec<CellChange>) -> Result<StateRoot, Failure> {
-        let rows = batch.len();
-        let mut tx = self.store.begin_write().map_err(internal)?;
-        let update = Cells::new(&Keccak256Hasher).apply(&mut tx, commit, root, batch).map_err(internal)?;
-        tx.commit().map_err(internal)?;
-        self.control.done(rows)?;
-        Ok(update.root)
+    fn in_batches<T>(
+        &self,
+        changes: impl Iterator<Item = Result<T, Failure>>,
+        size: impl Fn(&T) -> usize,
+        mut apply: impl FnMut(&mut MdbxWriteTransaction<'_>, Vec<T>) -> Result<(), Failure>,
+    ) -> Result<(), Failure> {
+        let mut changes = changes.peekable();
+        while changes.peek().is_some() {
+            let mut tx = self.store.begin_write().map_err(internal)?;
+            for _ in 0..BATCHES {
+                let (mut batch, mut bytes) = (Vec::new(), 0);
+                while batch.len() < BATCH
+                    && bytes < BATCH_BYTES
+                    && let Some(change) = changes.next().transpose()?
+                {
+                    bytes += size(&change);
+                    batch.push(change);
+                }
+                let rows = batch.len();
+                apply(&mut tx, batch)?;
+                self.control.done(rows)?;
+            }
+            tx.commit().map_err(internal)?;
+        }
+        Ok(())
     }
 
     /// Index every attribute under its name and value, as a seal does, in the order of the index trie's leaves.
@@ -333,27 +350,13 @@ impl Import<'_> {
                     terms.entry((path, term)).or_default().push(key.record_id());
                 }
             }
-            let mut batch = Vec::new();
-            for ((_, term), records) in terms {
-                for record_id in records {
-                    batch.push(PostingChange::Add { term: term.clone(), record_id });
-                    if batch.len() == BATCH {
-                        root = self.apply_postings(survey.commit, root, std::mem::take(&mut batch))?;
-                    }
-                }
-            }
-            root = self.apply_postings(survey.commit, root, batch)?;
+            let postings = terms.into_iter().flat_map(|((_, term), records)| records.into_iter().map(move |record_id| Ok(PostingChange::Add { term: term.clone(), record_id })));
+            self.in_batches(postings, |_| 0, |tx, batch| {
+                root = Index::new(&Keccak256Hasher).apply(tx, survey.commit, root, batch).map_err(internal)?.root;
+                Ok(())
+            })?;
         }
         Ok(root)
-    }
-
-    fn apply_postings(&self, commit: u64, root: IndexRoot, batch: Vec<PostingChange>) -> Result<IndexRoot, Failure> {
-        let rows = batch.len();
-        let mut tx = self.store.begin_write().map_err(internal)?;
-        let update = Index::new(&Keccak256Hasher).apply(&mut tx, commit, root, batch).map_err(internal)?;
-        tx.commit().map_err(internal)?;
-        self.control.done(rows)?;
-        Ok(update.root)
     }
 
     /// Make `commit` the head, tagged with `block` as `arkiv-golemdb` tags the commit of a block.
