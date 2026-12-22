@@ -248,7 +248,10 @@ public sealed partial class ArkivChain
         EnsureSpace(Path.GetDirectoryName(staging)!, StoreBytes(copy), $"the store copy at {copy}");
 
         _unusableCheckpoints.Add(copy);
-        CopyOf(copy, staging).CopyAll(CancellationToken.None);
+        TwoPassCopy staged = CopyOf(copy, staging);
+        staged.CopyAll(CancellationToken.None);
+        // The swap removes the old store, so a power loss after it must find this one on the disk.
+        staged.Flush();
         BlockHeader actual = ValidateCheckpointStore(staging, expected, tree);
         _unusableCheckpoints.Remove(copy);
         return actual;
