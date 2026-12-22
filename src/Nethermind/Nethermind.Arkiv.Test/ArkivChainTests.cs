@@ -150,6 +150,30 @@ public class ArkivChainTests : RabdiTestBase
     }
 
     [Test]
+    public void A_store_copy_that_cannot_be_made_is_removed_and_the_imports_go_on()
+    {
+        LevelLogger logger = new();
+        bool full = true;
+        // The check of the free space stands for any step that fails after a part of the copy was written.
+        using ArkivChain chain = OpenNode(_db, checkpointInterval: 5, logs: logger.Manager, availableSpace: directory =>
+        {
+            if (full) File.WriteAllText(Path.Combine(Directory.CreateDirectory(Path.Combine(directory, "next.partial")).FullName, "mdbx.dat"), "x");
+            return full ? 0 : long.MaxValue;
+        });
+
+        chain.ExecuteBlocks(1, 7);
+        using (Assert.EnterMultipleScope())
+        {
+            AssertHead(chain, B(7));
+            Assert.That(logger.LevelsOf("making a store copy failed"), Is.EqualTo(new[] { "Error" }));
+            Assert.That(Directory.GetDirectories(chain.StoreDirectory + ".checkpoints"), Is.Empty);
+        }
+
+        full = false;
+        chain.ExecuteBlocks(8, 10);
+        Assert.That(Directory.Exists(CheckpointAt(10)), Is.True, "the next one that is due");
+    }
+    [Test]
     public void A_reorg_below_the_head_restores_a_store_copy_and_replays()
     {
         using ArkivChain chain = Open(checkpointInterval: 50);
