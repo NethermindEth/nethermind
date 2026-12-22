@@ -255,6 +255,7 @@ public sealed partial class ArkivChain
     }
 
     /// <summary>The block whose state this node took from a peer, and whether Nethermind was told; null for a node that executed every block.</summary>
+    /// <remarks>Null also while the head is below that block, as after a genesis store was put in the store's place.</remarks>
     internal (ulong Number, Hash256 Hash, bool Reported)? InstalledState =>
         _db.Get(InstallKey) is { Length: sizeof(ulong) + Hash256.Size + 1 } record && BinaryPrimitives.ReadUInt64BigEndian(record) is var number && Head.Number >= number
             ? (number, new Hash256(record.AsSpan(sizeof(ulong), Hash256.Size)), record[^1] == InstallReported)

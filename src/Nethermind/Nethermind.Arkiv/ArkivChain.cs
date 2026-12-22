@@ -34,6 +34,7 @@ namespace Nethermind.Arkiv;
 public sealed partial class ArkivChain : IDisposable
 {
     private const string CallHeadOnly = "Arkiv serves state at the chain head only";
+    // The arkiv database's rows; the first two kinds, a block's result and its local trie root, are never deleted.
     private const byte ResultPrefix = 0x01;
     private const byte RootPrefix = 0x02;
     private const byte EntityIndexPrefix = 0x03;
@@ -174,6 +175,7 @@ public sealed partial class ArkivChain : IDisposable
             if (recoverStartup && tag != GenesisHash) RefuseStoreBesideEmptyDatabase(tag);
             if (recoverStartup && _publishedRestorePending) CompletePublishedRestore(tag);
             if (recoverStartup) RecoverPending(tag);
+            // Rewinds the recorded head and entity history when a genesis store was put in the store's place.
             if (recoverStartup && tag == GenesisHash) WriteHead(0, GenesisHash, clearUnknownHistory: false);
             if (recoverStartup) MarkUnrecordedHistory(tag);
         }
