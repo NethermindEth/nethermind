@@ -9,7 +9,6 @@ using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Api;
-using Nethermind.Arkiv.Native;
 using Nethermind.Blockchain;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -159,9 +158,15 @@ public sealed class ArkivServingTests
     {
         using ArkivChain chain = NodeAt(1);
         using ArkivChain joiner = RabdiFixture.OpenChain(Path.Combine(_directory, "joiner"), new MemDb(), RabdiFixture.BlockTreeOver(_tree));
+        // A file for each hundred blocks at least, the next one started as they go on.
+        using SemaphoreSlim next = new(1);
         Task import = Task.Run(() =>
         {
-            for (int n = 2; n <= 700; n++) chain.Execute(B(n), commit: true);
+            for (int n = 2; n <= 700; n++)
+            {
+                if (n % 100 == 0) next.Wait(TimeSpan.FromMinutes(1));
+                chain.Execute(B(n), commit: true);
+            }
         });
         List<ulong> made = [];
         while (!import.IsCompleted)
@@ -172,9 +177,10 @@ public sealed class ArkivServingTests
             File.Copy(served.File, joiner.IncomingStateFile);
             Assert.That(() => joiner.ImportState(B((int)served.Number).Header, new ArkivNativeControl()), Throws.Nothing, $"block {served.Number}");
             made.Add(served.Number);
+            next.Release();
         }
         import.GetAwaiter().GetResult();
-        Assert.That(made, Has.Count.GreaterThan(2).And.Ordered);
+        Assert.That(made, Has.Count.GreaterThan(5).And.Ordered.And.Unique);
     }
 
     [Test]
@@ -207,8 +213,9 @@ public sealed class ArkivServingTests
             Assert.That(chain.Head, Is.EqualTo((6UL, empty.Hash!)));
             Assert.That(Asked(chain, 6), Is.Null, "nothing at block 6");
         }
+        chain.Serving.Wait();
         ArkivServedState? atFive = Asked(chain, 5);
-        Assert.That((atFive?.Number, atFive?.Hash), Is.EqualTo((5UL, B(5).Hash)), "and that request did not count");
+        Assert.That((atFive?.Number, atFive?.Hash), Is.EqualTo((5UL, B(5).Hash)), "and those requests did not count");
     }
 
     [Test]

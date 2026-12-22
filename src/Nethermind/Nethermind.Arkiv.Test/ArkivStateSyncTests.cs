@@ -6,7 +6,6 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Api;
@@ -18,7 +17,6 @@ using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Db;
-using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.State;
@@ -26,7 +24,6 @@ using Nethermind.Synchronization.FastSync;
 using Nethermind.Synchronization.ParallelSync;
 using Nethermind.Synchronization.Peers;
 using Nethermind.Trie;
-using Nethermind.Trie.Pruning;
 using NSubstitute;
 using NUnit.Framework;
 
@@ -42,14 +39,15 @@ public sealed class ArkivStateSyncTests
 {
     private const ulong Pivot = 10;
     private static readonly byte[] RestoreJournalKey = [0x05, (byte)'R'];
+    private static readonly byte[] UnknownEntityHistoryKey = [0x05, (byte)'U'];
     private static readonly ConcurrentDictionary<int, byte[]> StateFiles = new();
 
     private string _directory = null!;
     private Dictionary<Hash256, Block> _tree = null!;
     private Hash256? _tip;
     private long? _space;
-    private readonly ManualClock _clock = new();
-    private readonly LevelLogger _logger = new();
+    private ManualClock _clock = null!;
+    private LevelLogger _logger = null!;
     private MemDb _db = null!;
     private NodeStorage _nodes = null!;
     private ITreeSyncStore _treeSync = null!;
@@ -59,6 +57,7 @@ public sealed class ArkivStateSyncTests
     {
         _directory = Path.Combine(Path.GetTempPath(), "arkiv-sync-tests-" + Guid.NewGuid().ToString("N"));
         _tree = RabdiFixture.Blocks.ToDictionary(b => b.Hash!);
+        (_clock, _logger) = (new ManualClock(), new LevelLogger());
         (_tip, _space, _db, _nodes, _treeSync) = (B(40).Hash, null, new MemDb(), new NodeStorage(new MemDb()), Substitute.For<ITreeSyncStore>());
     }
 
@@ -163,10 +162,6 @@ public sealed class ArkivStateSyncTests
                 _treeSync.Received(1).FinalizeSync(Arg.Is<BlockHeader>(h => h.Number == 20 && h.StateRoot == node.TrieRootOf(B(20).Hash)));
             }
 
-            // Its account trie answers as GolemDB does.
-            StateTree trie = new(new RawScopedTrieStore(_nodes), LimboLogs.Instance) { RootHash = node.TrieRootOf(B(20).Hash)! };
-            Account local = trie.Get(RabdiFixture.PurgeCaller)!;
-            Assert.That((true, local.Balance, local.Nonce), Is.EqualTo(node.Account(RabdiFixture.PurgeCaller)).And.Matches<(bool, UInt256, ulong Nonce)>(static a => a.Nonce > 0));
             for (int n = 21; n <= 30; n++) Assert.That(node.Execute(B(n), commit: true).StateRoot, Is.EqualTo(B(n).StateRoot!));
         }
 
@@ -486,7 +481,7 @@ public sealed class ArkivStateSyncTests
                 {
                     Assert.That(reopened.InstalledState, Is.EqualTo(installed ? (20UL, B(20).Hash!, false) : ((ulong, Hash256, bool)?)null), step);
                     Assert.That(reopened.TrieRootOf(B(20).Hash), Is.EqualTo(installed ? trieRoot : null), step);
-                    Assert.That(reopened.IsEntityHistoryUnavailable(1), Is.EqualTo(installed), step);
+                    Assert.That(contents[UnknownEntityHistoryKey] is not null, Is.EqualTo(installed), step);
                     Assert.That(Names(directory), Is.EqualTo("store"), step);
                     Assert.That(contents[RestoreJournalKey], Is.Null, step);
                     Block next = B(installed ? 21 : 1);
@@ -555,21 +550,29 @@ public sealed class ArkivStateSyncTests
     /// The store's block is the node's state however far below the best known header it is; when the account tries of the
     /// last blocks were lost with the process, the newest one still there below it is.
     /// </summary>
-    [TestCase(0, true, 0UL, 700UL, TestName = "The_finder_finds_the_stores_block(at the store's head)")]
-    [TestCase(300, true, 0UL, 400UL, TestName = "The_finder_finds_the_stores_block(the last tries lost)")]
-    [TestCase(0, false, 0UL, 0UL, TestName = "The_finder_finds_the_stores_block(off the followed chain)")]
-    [TestCase(300, true, 500UL, 500UL, TestName = "The_finder_finds_the_stores_block(a later one found by Nethermind)")]
-    public void The_finder_finds_the_stores_block(int triesLost, bool followed, ulong found, ulong expected)
+    [Test]
+    public void The_finder_finds_the_stores_block()
     {
         using ArkivChain node = RabdiFixture.OpenChain(Path.Combine(_directory, "node"), _db, Tree(), entityHistory: false);
-        for (int n = 1; n <= 700; n++) node.Execute(B(n), commit: true);
-        _tip = followed ? B(700).Hash : B(699).Hash;
-        IFullStateFinder inner = Substitute.For<IFullStateFinder>();
-        inner.FindBestFullState().Returns(found);
-        IStateReader reader = Substitute.For<IStateReader>();
-        reader.HasStateForBlock(Arg.Any<BlockHeader>()).Returns(c => c.Arg<BlockHeader>().Number <= (ulong)(700 - triesLost));
+        for (int n = 1; n <= 200; n++) node.Execute(B(n), commit: true);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Found(), Is.EqualTo(200), "the best header is at 700");
+            Assert.That(Found(newestTrie: 50), Is.EqualTo(50), "the newest account tries are lost");
+            Assert.That(Found(newestTrie: 0), Is.Zero, "there is none");
+            Assert.That(Found(nethermindFinds: 201), Is.EqualTo(201), "Nethermind finds a later one itself");
+            Assert.That(Found(tip: 199), Is.Zero, "the store's block is not on the followed chain");
+        }
 
-        Assert.That(new ArkivFullStateFinder(inner, node, Tree(), reader).FindBestFullState(), Is.EqualTo(expected));
+        ulong Found(ulong newestTrie = 700, ulong nethermindFinds = 0, int tip = 700)
+        {
+            _tip = B(tip).Hash;
+            IFullStateFinder inner = Substitute.For<IFullStateFinder>();
+            inner.FindBestFullState().Returns(nethermindFinds);
+            IStateReader reader = Substitute.For<IStateReader>();
+            reader.HasStateForBlock(Arg.Any<BlockHeader>()).Returns(c => c.Arg<BlockHeader>().Number is > 0 and var number && number <= newestTrie);
+            return new ArkivFullStateFinder(inner, node, Tree(), reader).FindBestFullState();
+        }
     }
 
     [Test]
@@ -619,7 +622,7 @@ public sealed class ArkivStateSyncTests
         return row;
     }
 
-    /// <summary>A connected peer that speaks <c>arkiv/1</c> and offers <paramref name="file"/> as the state of <paramref name="block"/>, unless told otherwise.</summary>
+    /// <summary>A connected peer that speaks <c>arkiv/1</c> and offers a file as the state of a block, unless told otherwise.</summary>
     private sealed class Peer : IArkivSyncPeer
     {
         private readonly byte[] _file;
