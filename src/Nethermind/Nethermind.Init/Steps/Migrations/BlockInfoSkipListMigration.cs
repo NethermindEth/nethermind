@@ -109,6 +109,8 @@ public sealed class BlockInfoSkipListMigration(
                 }
             }
 
+            // The entries are written without the WAL, so they are flushed first: a crash must not keep the marker and lose them.
+            db.Flush();
             db.Set(GeneratedKey.Bytes, [1]);
             if (_logger.IsInfo) _logger.Info("Generated the block info skip list.");
         }
