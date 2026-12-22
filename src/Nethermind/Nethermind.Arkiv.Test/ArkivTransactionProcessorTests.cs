@@ -119,6 +119,7 @@ public class ArkivTransactionProcessorTests : RabdiTestBase
 
         Assert.That(CallAt(B(1).Header, options, new CallOutputTracer()).ErrorDescription, Does.Contain(HeadOnly).And.Contain($"head 2 ({B(2).Hash})"));
     }
+
     /// <summary>
     /// An entity create buys storage from the block number on, to max(expiresAt, number + minLifetime). The fixture's first
     /// create runs under the number it was mined at and overflows its expiry under the highest, both far above the head.

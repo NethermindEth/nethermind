@@ -173,6 +173,7 @@ public class ArkivChainTests : RabdiTestBase
         chain.ExecuteBlocks(8, 10);
         Assert.That(Directory.Exists(CheckpointAt(10)), Is.True, "the next one that is due");
     }
+
     [Test]
     public void A_reorg_below_the_head_restores_a_store_copy_and_replays()
     {
