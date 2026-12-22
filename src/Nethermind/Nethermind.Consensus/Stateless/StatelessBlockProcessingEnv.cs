@@ -137,7 +137,7 @@ public partial class StatelessBlockProcessingEnv(
     private IBlockValidator CreateBlockValidator()
     {
         HeaderValidator headerValidator = new(BlockTree, sealValidator, specProvider, logManager);
-        return CreateBlockValidator(headerValidator, new UnclesValidator(BlockTree, headerValidator, logManager));
+        return CreateBlockValidator(headerValidator, new UnclesValidator(BlockTree, headerValidator, sealValidator, logManager));
     }
 
     protected virtual IBlockValidator CreateBlockValidator(IHeaderValidator headerValidator, IUnclesValidator unclesValidator) =>

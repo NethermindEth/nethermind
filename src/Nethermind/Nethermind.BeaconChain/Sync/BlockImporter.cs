@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Diagnostics;
 using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.DataAvailability;
 using Nethermind.BeaconChain.Engine;
@@ -576,6 +577,7 @@ public sealed class BlockImporter : IBlockImporter
             ImportVerdict verdict = new(_engine);
             cache.RequestRegistry = _requestRegistry;
             _engine.CurrentBlock = signedBlock;
+            long transitionStarted = Stopwatch.GetTimestamp();
             try
             {
                 if (prepared is not null) StateTransition.StateTransition.ApplyPrepared(state, signedBlock, cache, _pubkeys, verdict, _spec, validateResult: true, verifySignatures, proposerSignatureVerified: proposerSignatureValid == true, trackBlockChanges: true);
@@ -613,6 +615,7 @@ public sealed class BlockImporter : IBlockImporter
             }
             finally
             {
+                Metrics.ObserveMicros(Metrics.BeaconChainStateTransitionMicros, transitionStarted);
                 cache.EndImportedRequests();
                 _engine.CurrentBlock = null;
             }
@@ -633,7 +636,9 @@ public sealed class BlockImporter : IBlockImporter
         // Spec Fulu on_block asserts is_data_available before state_transition; reuse that verdict only for this root.
         try
         {
+            long onBlockStarted = Stopwatch.GetTimestamp();
             _runner.OnBlock(signedBlock, state, executionStatus, new ConfirmedBlockAvailability(blockRoot));
+            Metrics.ObserveMicros(Metrics.BeaconChainForkChoiceOnBlockMicros, onBlockStarted);
         }
         catch (ForkChoiceException e)
         {
@@ -760,6 +765,7 @@ public sealed class BlockImporter : IBlockImporter
         EpochCache cache = extendsLineage ? _gloasLineageCache : new EpochCache(_committees) { Hasher = _gloasLineageCache.Hasher };
         cache.RequestRegistry = _requestRegistry;
         BeaconStateGloas postState;
+        long transitionStarted = Stopwatch.GetTimestamp();
         try
         {
             // On a copy: the transition mutates before its last check, and UpgradeToGloas aliases the Fulu parent's arrays.
@@ -778,6 +784,7 @@ public sealed class BlockImporter : IBlockImporter
         }
         finally
         {
+            Metrics.ObserveMicros(Metrics.BeaconChainStateTransitionMicros, transitionStarted);
             cache.EndImportedRequests();
         }
 
@@ -795,7 +802,9 @@ public sealed class BlockImporter : IBlockImporter
         TickToClock(block.Slot, receivedMs);
         try
         {
+            long onBlockStarted = Stopwatch.GetTimestamp();
             _runner.OnBlock(signedBlock, postState);
+            Metrics.ObserveMicros(Metrics.BeaconChainForkChoiceOnBlockMicros, onBlockStarted);
         }
         catch (Exception e) when (e is ForkChoiceException or BeaconStateException)
         {

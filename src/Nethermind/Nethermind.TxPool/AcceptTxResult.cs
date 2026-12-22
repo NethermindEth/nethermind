@@ -121,6 +121,8 @@ namespace Nethermind.TxPool
         /// </summary>
         public static readonly AcceptTxResult InvalidBlobProofs = new(TxErrorMessages.InvalidBlobProofs);
 
+        public static readonly AcceptTxResult BlobVerificationUnavailable = new("BlobVerificationUnavailable");
+
         /// <summary>
         /// The blob transaction sidecar does not contain full blobs or any sparse cells.
         /// </summary>
@@ -145,7 +147,7 @@ namespace Nethermind.TxPool
         public static readonly AcceptTxResult FrameTxExpired = new(TxPoolErrorMessages.FrameTxExpired);
 
         /// <summary>
-        /// An EIP-8141 frame transaction whose validation prefix plus signature verification would cost a node more
+        /// An EIP-8141 frame transaction whose validation prefix, its proof frames included, would cost a node more
         /// than the node verification budget to check. It stays consensus-valid; only public mempool propagation is refused.
         /// </summary>
         public static readonly AcceptTxResult FrameTxVerifyGasTooHigh = new(TxPoolErrorMessages.FrameTxVerifyGasTooHigh);
@@ -189,12 +191,12 @@ namespace Nethermind.TxPool
         /// <summary>An EIP-8141 frame transaction paying through an already fully-committed non-canonical paymaster.</summary>
         public static readonly AcceptTxResult NonCanonicalPaymasterLimitReached = new(TxPoolErrorMessages.NonCanonicalPaymasterLimitReached);
 
-        /// <summary>An EIP-8141 frame transaction whose prefix relies on an account whose code can change (EIP-8298), or that EIP-8151 ecRecover returned, already relied on by the maximum number of pending transactions, or by the pay frames of the maximum number of paymasters.</summary>
+        /// <summary>An EIP-8141 frame transaction whose prefix relies on an account whose code can change (EIP-8298), that EIP-8151 ecRecover returned, or that a paymaster delegates to under EIP-7702, already relied on by the maximum number of pending transactions.</summary>
         public static readonly AcceptTxResult FrameTxCodeDependencyLimitReached = new(TxPoolErrorMessages.FrameTxCodeDependencyLimitReached);
 
         /// <summary>
         /// The node declined to simulate an EIP-8141 validation prefix because its own admission bounds were spent,
-        /// or stopped simulating it or verifying its signatures to yield to its own block work, so the transaction was
+        /// or stopped simulating it or verifying its proofs to yield to its own block work, so the transaction was
         /// never judged.
         /// </summary>
         /// <remarks>

@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System.Buffers;
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.IO;
@@ -21,6 +20,7 @@ using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Core.Dto;
 using Nethermind.Network.Libp2p;
 using NSubstitute;
+using PooledBuffer = Nethermind.Libp2p.Channels.PooledBuffer;
 using NUnit.Framework.Constraints;
 
 namespace Nethermind.BeaconChain.Test.P2P;
@@ -225,11 +225,11 @@ public class ReqRespLimitsTests
         Channel channel = new();
         TestReqRespProtocol protocol = new() { WatchLingerAfterServed = closeRequester ? TimeSpan.FromSeconds(10) : TimeSpan.FromMilliseconds(50) };
         ISessionContext context = attributed ? NewPeerContext() : ReqRespTestChannel.Context();
-        Task<IOResult> writing = channel.WriteAsync(new ReadOnlySequence<byte>(emptyRequest ? new byte[] { 1, 9 } : new byte[] { 2, 9 }), token).AsTask();
+        Task<IOResult> writing = channel.WriteAsync(emptyRequest ? new byte[] { 1, 9 } : new byte[] { 2, 9 }, token).AsTask();
         Task serving = protocol.ServeRejectedAsync(new ChannelStreamAdapter(channel.Reverse), context, emptyRequest, token);
 
-        ReadResult response = await channel.ReadAsync(1, ReadBlockingMode.WaitAll, token);
-        ReadResult eof = await channel.ReadAsync(1, ReadBlockingMode.WaitAny, token);
+        using ReadResult response = await channel.ReadAsync(1, ReadBlockingMode.WaitAll, token);
+        using ReadResult eof = await channel.ReadAsync(1, ReadBlockingMode.WaitAny, token);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(response.Result, Is.EqualTo(IOResult.Ok));
@@ -277,13 +277,15 @@ public class ReqRespLimitsTests
             {
                 Channel channel = new();
                 channels.Add(channel);
-                writing.Add(channel.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 2, 9 }), token).AsTask());
+                writing.Add(channel.WriteAsync(new byte[] { 2, 9 }, token).AsTask());
                 Task listener = protocol.ServeRejectedAsync(new ChannelStreamAdapter(channel.Reverse), context, false, token);
                 serving.Add(listener);
+                using ReadResult response = await channel.ReadAsync(1, ReadBlockingMode.WaitAll, token);
+                using ReadResult eof = await channel.ReadAsync(1, ReadBlockingMode.WaitAny, token);
                 using (Assert.EnterMultipleScope())
                 {
-                    Assert.That((await channel.ReadAsync(1, ReadBlockingMode.WaitAll, token)).Result, Is.EqualTo(IOResult.Ok));
-                    Assert.That((await channel.ReadAsync(1, ReadBlockingMode.WaitAny, token)).Result, Is.EqualTo(IOResult.Ended));
+                    Assert.That(response.Result, Is.EqualTo(IOResult.Ok));
+                    Assert.That(eof.Result, Is.EqualTo(IOResult.Ended));
                 }
                 if (i == 6)
                 {
@@ -362,15 +364,16 @@ public class ReqRespLimitsTests
 
         input.Position = 0;
         IChannel channel = Substitute.For<IChannel>();
-        channel.WriteAsync(Arg.Any<ReadOnlySequence<byte>>(), Arg.Any<CancellationToken>()).Returns(new ValueTask<IOResult>(IOResult.Ok));
+        channel.WriteAsync(Arg.Any<PooledBuffer>(), Arg.Any<int>(), Arg.Is(0), Arg.Any<CancellationToken>()).Returns(new ValueTask<IOResult>(IOResult.Ok));
         channel.WriteEofAsync(Arg.Any<CancellationToken>()).Returns(new ValueTask<IOResult>(failure == 6 ? IOResult.InternalError : IOResult.Ok));
         channel.ReadAsync(Arg.Any<int>(), Arg.Any<ReadBlockingMode>(), Arg.Any<CancellationToken>())
             .Returns(call => ReadAsync(call.ArgAt<int>(0)));
+        ISessionContext context = ReqRespTestChannel.Context();
         Task Dial() => protocolKind switch
         {
-            0 => ping.DialAsync(channel, null!, new(0)),
-            1 => meta.DialAsync(channel, null!, new(0)),
-            _ => invalidDecoder.DialAsync(channel, null!, request),
+            0 => ping.DialAsync(channel, context, new(0)),
+            1 => meta.DialAsync(channel, context, new(0)),
+            _ => invalidDecoder.DialAsync(channel, context, request),
         };
         if (failure == 0)
         {
@@ -407,7 +410,7 @@ public class ReqRespLimitsTests
             if (failure == 5) return new ValueTask<ReadResult>(new ReadResult { Result = IOResult.InternalError });
             byte[] bytes = new byte[length];
             int count = input.Read(bytes);
-            return new ValueTask<ReadResult>(new ReadResult { Result = count == 0 ? IOResult.Ended : IOResult.Ok, Data = new ReadOnlySequence<byte>(bytes.AsMemory(0, count)) });
+            return ValueTask.FromResult(count == 0 ? ReadResult.Ended : ReadResult.Ok(bytes.AsMemory(0, count)));
         }
     }
 
@@ -418,7 +421,7 @@ public class ReqRespLimitsTests
         const int Maximum = 256 * 1024;
         byte[] payload = new byte[exceeds ? Maximum + 1 : Maximum];
         using MemoryStream framed = new();
-        await ReqRespFraming.WriteResponseChunkAsync(framed, ReqRespFraming.ResponseCode.Success, ForkDigest.Compute(Spec, 0), payload, token);
+        await ReqRespFraming.WriteResponseChunkAsync(framed, ReqRespFraming.ResponseCode.Success, ForkDigest.Compute(Spec, 0).ToArray(), payload, token);
         ReadOnlyMemory<byte> response = framed.GetBuffer().AsMemory(0, (int)framed.Length);
         IChannel channel = Substitute.For<IChannel>();
         channel.WriteEofAsync(Arg.Any<CancellationToken>()).Returns(new ValueTask<IOResult>(IOResult.Ok));
@@ -429,7 +432,7 @@ public class ReqRespLimitsTests
                 ReadResult read = new()
                 {
                     Result = length == 0 ? IOResult.Ended : IOResult.Ok,
-                    Data = new ReadOnlySequence<byte>(response[..length]),
+                    Data = response[..length],
                 };
                 response = response[length..];
                 return new ValueTask<ReadResult>(read);
@@ -441,6 +444,39 @@ public class ReqRespLimitsTests
                 Throws.TypeOf<Eth2ReqRespException>().With.Message.StartsWith("Invalid payload length"));
         else
             Assert.That(await protocol.DialAsync(channel, ReqRespTestChannel.Context(), new(0)), Is.EqualTo(Maximum));
+    }
+
+    [Test]
+    [CancelAfter(10_000)]
+    public async Task Light_client_classifies_an_aborted_read_at_its_response_deadline_as_a_timeout([Values] bool deadlineExpired, CancellationToken token)
+    {
+        IChannel channel = AbortingChannel(deadlineExpired);
+        LightClientSizeProbe protocol = new() { TtfbTimeout = ShortTtfbTimeout, RespTimeout = ShortRespTimeout };
+        ISessionContext context = ReqRespTestChannel.Context();
+        context.Token.Returns(token);
+
+        Assert.That(async () => await protocol.DialAsync(channel, context, new(0)), deadlineExpired
+            ? Throws.TypeOf<ReqRespTimeoutException>().With.InnerException.TypeOf<IOException>()
+            : Throws.TypeOf<IOException>());
+    }
+
+    private static IChannel AbortingChannel(bool deadlineExpired)
+    {
+        IChannel channel = Substitute.For<IChannel>();
+        channel.WriteEofAsync(Arg.Any<CancellationToken>()).Returns(new ValueTask<IOResult>(IOResult.Ok));
+        channel.ReadAsync(Arg.Any<int>(), Arg.Any<ReadBlockingMode>(), Arg.Any<CancellationToken>())
+            .Returns(call => AbortAsync(call.Arg<CancellationToken>()));
+        return channel;
+
+        async ValueTask<ReadResult> AbortAsync(CancellationToken deadline)
+        {
+            if (deadlineExpired)
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, deadline).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            }
+
+            return ReadResult.Aborted;
+        }
     }
 
     private sealed class LightClientSizeProbe() : LightClientProtocol<Uint64Request, int>(ReqRespLimitsTests.Spec)
@@ -557,7 +593,7 @@ public class ReqRespLimitsTests
         {
             BeaconBlocksByRangeRequest request = new() { StartSlot = fault == RangeReplyFault.OutOfRange ? 3_001UL : 3_000UL, Count = 2, Step = 1 };
             BeaconBlocksByRangeDial dial = fault == RangeReplyFault.TooManyChunks ? new(request) : new(request, block => handed.Add(block.Slot));
-            Eth2ReqRespException rejected = (await Assert.ThrowsAsync<Eth2ReqRespException>(() => protocol.DialAsync(channel, null!, dial).WaitAsync(token)))!;
+            Eth2ReqRespException rejected = (await Assert.ThrowsAsync<Eth2ReqRespException>(() => protocol.DialAsync(channel, ReqRespTestChannel.Context(), dial).WaitAsync(token)))!;
             using (Assert.EnterMultipleScope())
             {
                 if (fault == RangeReplyFault.TooManyChunks)
@@ -578,7 +614,7 @@ public class ReqRespLimitsTests
         {
             try
             {
-                await channel.ReadAsync(0, ReadBlockingMode.DoNotWait, token);
+                using ReadResult buffered = await channel.ReadAsync(0, ReadBlockingMode.DoNotWait, token);
                 await reply.WaitAsync(token);
             }
             finally
@@ -623,7 +659,7 @@ public class ReqRespLimitsTests
             }
 
             await WaitForClosureAsync(requester.Channel!).WaitAsync(token);
-            ReadResult afterRejection = await requester.Channel!.ReadAsync(1, ReadBlockingMode.DoNotWait, token);
+            using ReadResult afterRejection = await requester.Channel!.ReadAsync(1, ReadBlockingMode.DoNotWait, token);
             Assert.That(afterRejection.Result, Is.EqualTo(IOResult.Aborted), "the requester closed its read side while the responder remained open");
         }
         finally
@@ -705,7 +741,7 @@ public class ReqRespLimitsTests
         Channel channel = new();
         Task drain = Task.Run(async () =>
         {
-            while ((await channel.Reverse.ReadAsync(1, ReadBlockingMode.WaitAny)).Result == IOResult.Ok)
+            await foreach (ReadResult _ in channel.Reverse.ReadAllAsync())
             {
             }
         });
@@ -723,6 +759,53 @@ public class ReqRespLimitsTests
         }
         await channel.CloseAsync();
         await drain.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    public enum InvocationProtocol { Ping, Blocks, LightClient }
+
+    [Test]
+    [CancelAfter(10_000)]
+    public async Task Invocation_cancellation_stops_an_active_request_without_counting_a_protocol_timeout(
+        [Values] InvocationProtocol kind, [Values] bool sessionTokenFallback, CancellationToken token)
+    {
+        using CancellationTokenSource stopped = new();
+        ISessionContext context = ReqRespTestChannel.Context();
+        if (sessionTokenFallback) context.Token.Returns(stopped.Token);
+        else context.UpgradeOptions.Returns(new UpgradeOptions { CancellationToken = stopped.Token });
+        Channel channel = new();
+        Eth2PingProtocol ping = new(new LocalMetadataSource());
+        BeaconBlocksByRootProtocolV2 blocks = new(Spec, BeaconTestServices.CreateBeaconChainStore());
+        LightClientSizeProbe lightClient = new();
+        string id = kind switch
+        {
+            InvocationProtocol.Ping => ping.Id,
+            InvocationProtocol.Blocks => blocks.Id,
+            _ => lightClient.Id,
+        };
+        long beforeTimeouts = FailureCount(id, ReqRespFailureReason.Timeout);
+        Task dial = kind switch
+        {
+            InvocationProtocol.Ping => ping.DialAsync(channel, context, new(7)),
+            InvocationProtocol.Blocks => blocks.DialAsync(channel, context, [Hash256.Zero]),
+            _ => lightClient.DialAsync(channel, context, new(0)),
+        };
+
+        try
+        {
+            await foreach (ReadResult _ in channel.Reverse.ReadAllAsync(token)) { }
+            Assert.That(dial.IsCompleted, Is.False);
+            stopped.Cancel();
+            await Assert.CatchAsync<OperationCanceledException>(() => dial.WaitAsync(TimeSpan.FromSeconds(3), token));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(dial.IsCanceled, Is.True);
+                Assert.That(FailureCount(id, ReqRespFailureReason.Timeout), Is.EqualTo(beforeTimeouts));
+            }
+        }
+        finally
+        {
+            await channel.CloseAsync();
+        }
     }
 
     [Test]
@@ -752,7 +835,7 @@ public class ReqRespLimitsTests
 
         async Task ReplyAsync()
         {
-            ReadResult request = await channel.Reverse.ReadAsync(1, ReadBlockingMode.WaitAny, token);
+            using ReadResult request = await channel.Reverse.ReadAsync(1, ReadBlockingMode.WaitAny, token);
             Assert.That(request.Result, Is.EqualTo(IOResult.Ended), "metadata carries no framing or request bytes");
             using ChannelStreamAdapter stream = new(channel.Reverse);
             await ReqRespFraming.WriteResponseChunkAsync(stream, ReqRespFraming.ResponseCode.Success, default, MetaDataV3.Encode(source.Current), token);
@@ -786,7 +869,7 @@ public class ReqRespLimitsTests
         {
             using ChannelStreamAdapter stream = new(channel.Reverse);
             ulong request = Eth2PingProtocol.DecodeUint64(await ReqRespFraming.ReadRequestAsync(stream, sizeof(ulong), token));
-            ReadResult eof = await channel.Reverse.ReadAsync(1, ReadBlockingMode.WaitAny, token);
+            using ReadResult eof = await channel.Reverse.ReadAsync(1, ReadBlockingMode.WaitAny, token);
             Assert.That(eof.Result, Is.EqualTo(IOResult.Ended), "the request is half-closed before disconnecting");
             return request;
         }
@@ -812,17 +895,32 @@ public class ReqRespLimitsTests
     public async Task Every_response_reader_names_its_overall_bound([Values] ResponseKind kind)
     {
         using DrippingStream response = new([[]], Timeout.InfiniteTimeSpan);
-        TimeSpan bound = TimeSpan.FromMilliseconds(80);
-        ReqRespTimeoutException? cut = await Assert.ThrowsAsync<ReqRespTimeoutException>(() => kind switch
+        ReqRespTimeoutException? cut = await Assert.ThrowsAsync<ReqRespTimeoutException>(() =>
+            ReadStreamedResponseAsync(kind, response, TimeSpan.FromMilliseconds(80)));
+
+        Assert.That(cut!.Message, Is.EqualTo("timed out after 0.1 s, the bound for the whole response, with 0 chunks read"));
+    }
+
+    [Test]
+    [CancelAfter(10_000)]
+    public async Task Streamed_response_classifies_an_aborted_read_as_a_timeout_only_at_its_deadline(
+        [Values] ResponseKind kind, [Values] bool deadlineExpired, CancellationToken token)
+    {
+        using ChannelStreamAdapter response = new(AbortingChannel(deadlineExpired));
+        TimeSpan bound = deadlineExpired ? ShortRespTimeout : Timeout.InfiniteTimeSpan;
+        Assert.That(async () => await ReadStreamedResponseAsync(kind, response, bound).WaitAsync(token), deadlineExpired
+            ? Throws.TypeOf<ReqRespTimeoutException>().With.InnerException.TypeOf<IOException>()
+            : Throws.TypeOf<IOException>());
+    }
+
+    private static Task ReadStreamedResponseAsync(ResponseKind kind, Stream response, TimeSpan bound) =>
+        kind switch
         {
             ResponseKind.Blocks => new TestBlocksProtocol(Spec).ReadBlocksAsync(response, 1, bound),
             ResponseKind.FuluColumns => new TestColumnsProtocol(Spec).ReadAsync(response, bound, gloas: false),
             ResponseKind.GloasColumns => new TestColumnsProtocol(Spec).ReadAsync(response, bound, gloas: true),
             _ => new TestEnvelopesProtocol(Spec).ReadAsync(response, bound),
-        });
-
-        Assert.That(cut!.Message, Is.EqualTo("timed out after 0.1 s, the bound for the whole response, with 0 chunks read"));
-    }
+        };
 
     private sealed class TestColumnsProtocol(BeaconChainSpec spec) : DataColumnSidecarsProtocolBase(spec)
     {
@@ -841,7 +939,7 @@ public class ReqRespLimitsTests
 
     private static Task WriteBlockChunkAsync(Stream stream, SignedBeaconBlock block)
     {
-        byte[] contextBytes = ForkDigest.Compute(Spec, Spec.GetEpoch(block.Message!.Slot));
+        byte[] contextBytes = ForkDigest.Compute(Spec, Spec.GetEpoch(block.Message!.Slot)).ToArray();
         return ReqRespFraming.WriteResponseChunkAsync(stream, ReqRespFraming.ResponseCode.Success, contextBytes, SignedBeaconBlock.Encode(block), default);
     }
 
@@ -878,13 +976,13 @@ public class ReqRespLimitsTests
             if (byRoot)
             {
                 BeaconBlocksByRootProtocolV2 protocol = new(Spec, null!);
-                await Assert.ThrowsAsync<Eth2ReqRespException>(() => protocol.DialAsync(channel, null!,
+                await Assert.ThrowsAsync<Eth2ReqRespException>(() => protocol.DialAsync(channel, ReqRespTestChannel.Context(),
                     [SszRoots.HashTreeRoot(chain[0].Message!), SszRoots.HashTreeRoot(chain[1].Message!)]).WaitAsync(token));
             }
             else
             {
                 BeaconBlocksByRangeProtocolV2 protocol = new(Spec, null!);
-                await Assert.ThrowsAsync<Eth2ReqRespException>(() => protocol.DialAsync(channel, null!,
+                await Assert.ThrowsAsync<Eth2ReqRespException>(() => protocol.DialAsync(channel, ReqRespTestChannel.Context(),
                     new BeaconBlocksByRangeDial(new() { StartSlot = 3_000, Count = 2, Step = 1 })).WaitAsync(token));
             }
             await reply.WaitAsync(token);

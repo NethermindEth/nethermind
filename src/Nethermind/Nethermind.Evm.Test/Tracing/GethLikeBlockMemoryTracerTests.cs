@@ -2,13 +2,18 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.IO;
 using System.Linq;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Evm.Tracing;
 using Nethermind.Blockchain.Tracing.GethStyle;
+using Nethermind.Blockchain.Tracing.ParityStyle;
 using Nethermind.Int256;
 using Nethermind.Specs.Forks;
 using Nethermind.Specs.Test;
@@ -18,6 +23,48 @@ namespace Nethermind.Evm.Test.Tracing;
 
 public class GethLikeBlockMemoryTracerTests
 {
+    [Test]
+    public void Charges_each_retained_return_data_snapshot_once()
+    {
+        GethLikeBlockMemoryTracer tracer = new(new GethTraceOptions { EnableReturnData = true }) { MaxRetainedBytes = 1136 };
+        IBlockTracer blockTracer = tracer;
+        blockTracer.StartNewBlockTrace(Build.A.Block.TestObject);
+        using ExecutionEnvironment environment = ExecutionEnvironment.Rent(
+            null!, Address.Zero, Address.Zero, null, callDepth: 0, value: UInt256.Zero, inputData: ReadOnlyMemory<byte>.Empty);
+        ITxTracer transactionTracer = blockTracer.StartNewTxTrace(Build.A.Transaction.TestObject);
+        byte[] original = new byte[32];
+        for (int pc = 0; pc < 3; pc++)
+        {
+            transactionTracer.StartOperation(pc, Instruction.STOP, 100, in environment);
+            transactionTracer.SetOperationReturnData(original);
+        }
+
+        byte[] changed = new byte[32];
+        changed[0] = 1;
+        Assert.Throws<TraceDataLimitExceededException>(() => transactionTracer.SetOperationReturnData(changed));
+    }
+
+    [Test]
+    public void Shares_memory_budget_across_transactions()
+    {
+        GethLikeBlockMemoryTracer tracer = new(new GethTraceOptions { EnableMemory = true }) { MaxRetainedBytes = 2048 };
+        IBlockTracer blockTracer = tracer;
+        Block block = Build.A.Block.TestObject;
+        blockTracer.StartNewBlockTrace(block);
+        using ExecutionEnvironment environment = ExecutionEnvironment.Rent(
+            null!, Address.Zero, Address.Zero, null, callDepth: 0, value: UInt256.Zero, inputData: ReadOnlyMemory<byte>.Empty);
+
+        ITxTracer first = blockTracer.StartNewTxTrace(Build.A.Transaction.TestObject);
+        first.StartOperation(0, Instruction.STOP, 100, in environment);
+        first.SetOperationMemory(new TraceMemory(768, ReadOnlyMemory<byte>.Empty));
+        blockTracer.EndTxTrace();
+
+        ITxTracer second = blockTracer.StartNewTxTrace(Build.A.Transaction.TestObject);
+        second.StartOperation(0, Instruction.STOP, 100, in environment);
+        Assert.Throws<TraceDataLimitExceededException>(
+            () => second.SetOperationMemory(new TraceMemory(768, ReadOnlyMemory<byte>.Empty)));
+    }
+
     [Test]
     public void Starts_with_trace_set_to_null()
     {
@@ -107,5 +154,41 @@ public class GethLikeBlockMemoryTracerTests
         ((IBlockTracer)blockTracer2).StartNewTxTrace(block.Transactions[0]);
         Assert.DoesNotThrow(() => ((IBlockTracer)blockTracer2).EndTxTrace());
         Assert.Throws<InvalidOperationException>(() => ((IBlockTracer)blockTracer2).EndTxTrace());
+    }
+
+    /// <remarks>EIP-4399: from the merge, opcode 0x44 is PREVRANDAO.</remarks>
+    [Test]
+    public void Names_opcode_0x44_by_the_traced_block([Values] bool postMerge, [Values("memory", "streaming", "envelope")] string tracer)
+    {
+        Block block = Build.A.Block.WithNumber(1).TestObject;
+        block.Header.IsPostMerge = postMerge;
+        using MemoryStream stream = new();
+        using Utf8JsonWriter writer = new(stream);
+        using ExecutionEnvironment environment = ExecutionEnvironment.Rent(
+            null!, Address.Zero, Address.Zero, null, callDepth: 0, value: UInt256.Zero, inputData: ReadOnlyMemory<byte>.Empty);
+        GethLikeBlockMemoryTracer? memoryTracer = tracer == "memory" ? new(GethTraceOptions.Default) : null;
+        IBlockTracer blockTracer = tracer switch
+        {
+            "memory" => memoryTracer!,
+            "streaming" => new GethLikeBlockStreamingMemoryTracer(GethTraceOptions.Default, writer, null, CancellationToken.None),
+            _ => new GethLikeBlockEnvelopeStreamingTracer(GethTraceOptions.Default, writer, null, CancellationToken.None)
+        };
+        using IDisposable? tracerLifetime = blockTracer as IDisposable;
+
+        writer.WriteStartArray();
+        blockTracer.StartNewBlockTrace(block);
+        ITxTracer txTracer = blockTracer.StartNewTxTrace(Build.A.Transaction.TestObject);
+        txTracer.StartOperation(0, Instruction.PREVRANDAO, 100, in environment);
+        txTracer.ReportOperationRemainingGas(98);
+        blockTracer.EndTxTrace();
+        blockTracer.EndBlockTrace();
+        writer.WriteEndArray();
+        writer.Flush();
+
+        string expected = postMerge ? "PREVRANDAO" : "DIFFICULTY";
+        if (memoryTracer is not null)
+            Assert.That(memoryTracer.BuildResult().Single().Entries.Single().Opcode, Is.EqualTo(expected));
+        else
+            Assert.That(Encoding.UTF8.GetString(stream.ToArray()), Does.Contain($"\"op\":\"{expected}\""));
     }
 }

@@ -94,7 +94,9 @@ public sealed class GasValidationResultSlot
         Volatile.Read(ref _waiter)?.Set();
     }
 
-    private void WaitForCompletion()
+    /// <summary>Blocks until the slot completes, without consuming or throwing its result.</summary>
+    /// <exception cref="OperationCanceledException"><paramref name="token"/> was cancelled first.</exception>
+    internal void WaitForCompletion(CancellationToken token = default)
     {
         SpinWait spinner = default;
         while (!spinner.NextSpinWillYield)
@@ -108,7 +110,7 @@ public sealed class GasValidationResultSlot
             ?? _waiter!;
         while (Volatile.Read(ref _state) != Completed)
         {
-            waiter.Wait();
+            waiter.Wait(token);
         }
     }
 }

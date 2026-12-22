@@ -14,6 +14,7 @@ using Nethermind.Evm.Tracing;
 using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Crypto;
 using Nethermind.Evm;
+using Nethermind.Facade.Eth.RpcTransaction;
 using Nethermind.Facade.Find;
 using Nethermind.Facade.Simulate;
 using Nethermind.Int256;
@@ -24,7 +25,7 @@ namespace Nethermind.Facade
 {
     public interface IBlockchainBridge : ILogFinder, ISimulateBridge
     {
-        Block HeadBlock { get; }
+        Block? HeadBlock { get; }
         void RecoverTxSenders(Block block);
         Address? RecoverTxSender(Transaction tx);
 
@@ -32,15 +33,15 @@ namespace Nethermind.Facade
         /// <param name="useSignatureChainId">Whether a legacy EIP-155 signature is recovered over the chain id it carries, as
         /// block processing does where the spec does not validate chain ids.</param>
         Address? RecoverTxSender(Transaction tx, bool useSignatureChainId);
-        TxReceipt GetReceipt(Hash256 txHash);
-        (TxReceipt? Receipt, ulong BlockTimestamp, TxGasInfo? GasInfo, int LogIndexStart) GetTxReceiptInfo(Hash256 txHash);
+        TxReceipt? GetReceipt(Hash256 txHash);
+        (TxReceipt? Receipt, ulong BlockTimestamp, TxGasInfo? GasInfo, int LogIndexStart, ulong? BlockTimestampMs) GetTxReceiptInfo(Hash256 txHash);
         bool TryGetTransaction(Hash256 txHash, [NotNullWhen(true)] out TransactionLookupResult? result, bool checkTxnPool = true);
 
         /// <summary>Gets the transaction at <paramref name="index"/> of a stored block, decoding no other transaction.</summary>
         /// <returns>False when the block body is not stored; true otherwise, with a null transaction for an index past the end.</returns>
         bool TryGetStoredTransaction(BlockHeader header, int index, out Transaction? transaction, out int transactionCount);
 
-        CallOutput Call(BlockHeader header, Transaction tx, Dictionary<Address, AccountOverride>? stateOverride = null, UInt256? blobBaseFeeOverride = null, BlockOverride? blockOverride = null, bool noBaseFee = false, CancellationToken cancellationToken = default);
+        CallOutput Call(BlockHeader header, Transaction tx, Dictionary<Address, AccountOverride>? stateOverride = null, UInt256? blobBaseFeeOverride = null, BlockOverride? blockOverride = null, bool noBaseFee = false, CancellationToken cancellationToken = default, FrameTransactionForRpc? frameRequest = null);
         CallOutput EstimateGas(BlockHeader header, Transaction tx, int errorMarginBasisPoints, Dictionary<Address, AccountOverride>? stateOverride = null, UInt256? blobBaseFeeOverride = null, BlockOverride? blockOverride = null, ulong gasCap = 0, bool noBaseFee = false, CancellationToken cancellationToken = default);
 
         /// <summary>Fills the omitted execution and state limits of a frame transaction's frames by replaying it.</summary>
@@ -68,7 +69,7 @@ namespace Nethermind.Facade
         Result<TxFrame[]> EstimateFrameGas(BlockHeader header, Transaction tx, bool[] fillExecution, bool[] fillState, ulong gasCap, int errorMargin,
             Func<ulong, UInt256>? maxFeeAt, Dictionary<Address, AccountOverride>? stateOverride, BlockOverride? blockOverride, CancellationToken cancellationToken, out bool executionReverted);
 
-        CallOutput CreateAccessList(BlockHeader header, Transaction tx, Dictionary<Address, AccountOverride>? stateOverride, bool optimize, UInt256? blobBaseFeeOverride = null, bool noBaseFee = false, CancellationToken cancellationToken = default);
+        CallOutput CreateAccessList(BlockHeader header, Transaction tx, Dictionary<Address, AccountOverride>? stateOverride, bool optimize, UInt256? blobBaseFeeOverride = null, bool noBaseFee = false, CancellationToken cancellationToken = default, FrameTransactionForRpc? frameRequest = null);
 
         LogFilter GetFilter(BlockParameter fromBlock, BlockParameter toBlock, HashSet<AddressAsKey>? addresses = null, IEnumerable<Hash256[]?>? topics = null);
         IEnumerable<FilterLog> GetLogs(LogFilter filter, BlockHeader fromBlock, BlockHeader toBlock, CancellationToken cancellationToken = default);
@@ -79,7 +80,7 @@ namespace Nethermind.Facade
 
         Witness GenerateExecutionWitness(BlockHeader parent, Block block);
         Witness GenerateExecutionWitness(BlockHeader parent, Block block, IBlockTracer tracer);
-        SingleCallWitnessResult GenerateExecutionWitness(BlockHeader header, Transaction tx, CancellationToken cancellationToken = default);
+        SingleCallWitnessResult GenerateExecutionWitness(BlockHeader header, Func<IAccountStateProvider, Transaction> prepareCall, CancellationToken cancellationToken = default);
 
         ReadOnlyBlockAccessList? GetBlockAccessList(ulong blockNumber, Hash256 blockHash);
         MemoryManager<byte>? GetBlockAccessListRlp(ulong blockNumber, Hash256 blockHash);

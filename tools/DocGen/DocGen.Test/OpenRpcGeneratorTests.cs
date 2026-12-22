@@ -377,11 +377,11 @@ public class OpenRpcGeneratorTests
             AccessList = AccessList.Empty,
         };
         Block block = new(header, new BlockBody([transaction], []));
-        yield return new TestCaseData("eth_getBlockByNumber", new BlockForRpc(block, false, MainnetSpecProvider.Instance))
+        yield return new TestCaseData("eth_getBlockByNumber", new BlockForRpc(block, totalDifficulty: null, false, MainnetSpecProvider.Instance))
             .SetArgDisplayNames("block with transaction hashes");
-        yield return new TestCaseData("eth_getBlockByNumber", new BlockForRpc(block, true, MainnetSpecProvider.Instance))
+        yield return new TestCaseData("eth_getBlockByNumber", new BlockForRpc(block, totalDifficulty: null, true, MainnetSpecProvider.Instance))
             .SetArgDisplayNames("block with transactions");
-        yield return new TestCaseData("eth_getBlockByNumber", new BlockForRpc(block, false, MainnetSpecProvider.Instance) { Step = 1 })
+        yield return new TestCaseData("eth_getBlockByNumber", new BlockForRpc(block, totalDifficulty: null, false, MainnetSpecProvider.Instance) { Step = 1 })
             .SetArgDisplayNames("block with step");
         yield return new TestCaseData("eth_getLogs", new[] { new FilterLog(0, 1, 1, Keccak.Zero, 0, Keccak.Zero, Address.Zero, [1], [Keccak.Zero]) })
             .SetArgDisplayNames("log");
@@ -408,12 +408,10 @@ public class OpenRpcGeneratorTests
         Assert.That(Validate(ResultSchema("eth_getBlockByNumber"), json.ToJsonString()), Is.Not.Empty);
     }
 
-    // ByteConverter writes the frame mode, flags and signature scheme as quantities
+    // ByteConverter writes the frame mode and flags as quantities
     private static IEnumerable<TestCaseData> SerializedComponents()
     {
         yield return new TestCaseData("FrameForRpc", new FrameForRpc { Mode = 2, Flags = 1, Data = new byte[] { 1 } }).SetArgDisplayNames("frame");
-        yield return new TestCaseData("FrameSignatureForRpc", new FrameSignatureForRpc { Scheme = 1, Msg = new byte[32], Signature = new byte[65] })
-            .SetArgDisplayNames("frame signature");
     }
 
     [TestCaseSource(nameof(SerializedComponents))]

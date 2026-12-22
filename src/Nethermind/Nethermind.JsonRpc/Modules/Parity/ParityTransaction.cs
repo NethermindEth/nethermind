@@ -15,7 +15,7 @@ namespace Nethermind.JsonRpc.Modules.Parity
 {
     public class ParityTransaction
     {
-        public Hash256 Hash { get; set; }
+        public Hash256? Hash { get; set; }
         public UInt256? Nonce { get; set; }
         [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
         public Hash256? BlockHash { get; set; }
@@ -23,14 +23,14 @@ namespace Nethermind.JsonRpc.Modules.Parity
         public UInt256? BlockNumber { get; set; }
         [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
         public UInt256? TransactionIndex { get; set; }
-        public Address From { get; set; }
+        public Address? From { get; set; }
         [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
         public Address? To { get; set; }
         public UInt256? Value { get; set; }
         public UInt256? GasPrice { get; set; }
         public ulong? Gas { get; set; }
-        public byte[] Input { get; set; }
-        public byte[] Raw { get; set; }
+        public byte[] Input { get; set; } = [];
+        public byte[] Raw { get; set; } = [];
         [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
         public Address? Creates { get; set; }
         [JsonConverter(typeof(PublicKeyConverter))]
@@ -54,7 +54,7 @@ namespace Nethermind.JsonRpc.Modules.Parity
         /// <see cref="ChainId"/> comes from the explicit field the signed payload carries.
         /// </remarks>
         public ParityTransaction(Transaction transaction, byte[] raw, PublicKey? publicKey,
-            Hash256 blockHash = null, UInt256? blockNumber = null, UInt256? txIndex = null, IReleaseSpec? pendingSpec = null)
+            Hash256? blockHash = null, UInt256? blockNumber = null, UInt256? txIndex = null, IReleaseSpec? pendingSpec = null)
         {
             Hash = transaction.Hash;
             Nonce = transaction.Nonce;
@@ -73,7 +73,8 @@ namespace Nethermind.JsonRpc.Modules.Parity
             PublicKey = publicKey;
             if (transaction.Signature is { } signature)
             {
-                ChainId = signature.ChainId;
+                // A typed transaction's v is 27 + yParity, so only a legacy one carries its chain id in v (EIP-155).
+                ChainId = transaction.Type == TxType.Legacy ? signature.ChainId : transaction.ChainId;
                 R = signature.R;
                 S = signature.S;
                 V = (UInt256)signature.V;

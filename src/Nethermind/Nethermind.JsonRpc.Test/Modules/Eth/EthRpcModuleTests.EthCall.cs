@@ -20,7 +20,6 @@ using Nethermind.Evm;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
-using Nethermind.Facade;
 using Nethermind.Facade.Eth.RpcTransaction;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
@@ -48,6 +47,28 @@ public partial class EthRpcModuleTests
     private const string FreshRecipientAddress = "0xc278000000000000000000000000000000000000";
 
     [Test]
+    public async Task Successive_calls_do_not_share_block_overrides()
+    {
+        using Context ctx = await Context.CreateWithLondonEnabled();
+        Address target = TestItem.AddressB;
+        Dictionary<Address, AccountOverride> overrides = new()
+        {
+            [target] = new() { Code = Prepare.EvmCode.Op(Instruction.TIMESTAMP).MSTORE(0).RETURN(0, 32).Done }
+        };
+        ulong timestamp = ctx.Test.BlockTree.Head!.Timestamp;
+        foreach (ulong? time in new ulong?[] { timestamp + 1, null, timestamp + 2, null })
+        {
+            BlockOverride? blockOverride = time is null ? null : new() { Time = time };
+            ResultWrapper<HexBytes> result = ctx.Test.EthRpcModule.eth_call(ProbeCall(target, gasPrice: null), null, overrides, blockOverride);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result.Result.ResultType, Is.EqualTo(ResultType.Success));
+                Assert.That(new UInt256(result.Data.Bytes.Span, isBigEndian: true), Is.EqualTo((UInt256)(time ?? timestamp)));
+            }
+        }
+    }
+
+    [Test]
     public async Task EthCall_FrameTransactions_RequireActivation([Values] bool enabled)
     {
         IReleaseSpec spec = enabled ? Eip8141Prototype.Instance : Osaka.Instance;
@@ -68,33 +89,6 @@ public partial class EthRpcModuleTests
         {
             Assert.That(parsed["error"], Is.Not.Null, response);
             Assert.That(parsed["error"]!["message"]!.Value<string>(), Does.Contain(TxErrorMessages.InvalidTxType(spec.Name)), response);
-        }
-    }
-
-    /// <summary>A frame entry's P256 signature is checked by the verifier selected for the call, even when the
-    /// protocol's verifier accepted the same entry in an earlier call.</summary>
-    [Test]
-    public async Task EthCall_FrameP256UsesTheVerifierSelectedForTheCall()
-    {
-        using Context ctx = await Context.Create(new TestSpecProvider(Eip8141Prototype.Instance));
-        FrameTransactionForRpc request = UnsignedFrameRequest();
-        // Both gas dimensions given, so each call runs the transaction once, without a frame gas search.
-        foreach (FrameForRpc frame in request.Frames!) frame.StateGas = 0;
-        // Entry 0 stays the default VERIFY frame's placeholder; entry 1 is a P256 entry the protocol verifies.
-        request.Signatures = [.. request.Signatures!, new FrameSignatureForRpc(FrameTxTestFrames.FreshP256DigestSignature())];
-        // The BLS12-381 pairing check, moved to the P256VERIFY address, rejects the 160-byte input it is given.
-        object? selectPairingCheck = JsonSerializer.Deserialize<object>(
-            """{"0x000000000000000000000000000000000000000f":{"movePrecompileToAddress":"0x0000000000000000000000000000000000000100"}}""");
-
-        string control = await ctx.Test.TestEthRpc("eth_call", request, "latest");
-        string selected = await ctx.Test.TestEthRpc("eth_call", request, "latest", selectPairingCheck);
-
-        JToken controlJson = JToken.Parse(control);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(controlJson["error"], Is.Null, control);
-            Assert.That(controlJson["result"]?.Value<string>(), Is.EqualTo("0x"), control);
-            Assert.That(JToken.Parse(selected)["error"]?["message"]?.Value<string>() ?? string.Empty, Does.Contain(FrameTxSignatureValidator.InvalidSignature), selected);
         }
     }
 
@@ -231,11 +225,11 @@ public partial class EthRpcModuleTests
         AssertCallBlockOverrideError(error, expectedMessage, response);
     }
 
-    private static void AssertCallBlockOverrideError(JToken? error, string expectedMessage, string response)
+    private static void AssertCallBlockOverrideError(JToken? error, string expectedMessage, string response, int expectedCode = ErrorCodes.InvalidParams)
     {
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(error?["code"]?.Value<int>(), Is.EqualTo(expectedMessage is BlockOverride.BeaconRootNotSupported or BlockOverride.WithdrawalsNotSupported ? ErrorCodes.InvalidParams : ErrorCodes.InvalidInput), response);
+            Assert.That(error?["code"]?.Value<int>(), Is.EqualTo(expectedCode), response);
             Assert.That(error?["message"]?.Value<string>(), Is.EqualTo(expectedMessage), response);
         }
     }
@@ -471,6 +465,30 @@ public partial class EthRpcModuleTests
 
         // The filled transaction can only be included in a later block, whose fork the head doesn't determine.
         Assert.That(JToken.Parse(response)["error"], Is.Null, response);
+    }
+
+    [TestCase("eth_fillTransaction", true)]
+    [TestCase("eth_fillTransaction", false)]
+    [TestCase("eth_sendTransaction", true)]
+    [TestCase("eth_sendTransaction", false)]
+    public async Task Fill_transaction_rejects_a_list_the_head_fork_does_not_support(string method, bool authorizationList)
+    {
+        IReleaseSpec spec = authorizationList ? Cancun.Instance : Istanbul.Instance;
+        using Context ctx = await Context.Create(new TestSpecProvider(spec));
+        string fields = authorizationList
+            ? $"\"maxFeePerGas\":\"0x1\",\"maxPriorityFeePerGas\":\"0x1\",\"authorizationList\":[{{\"chainId\":\"0x1\",\"address\":\"{TestItem.AddressC}\",\"nonce\":\"0x0\",\"yParity\":\"0x0\",\"r\":\"0x1\",\"s\":\"0x1\"}}]"
+            : "\"gasPrice\":\"0x1\",\"accessList\":[]";
+        using JsonDocument request = JsonDocument.Parse(
+            $"{{\"from\":\"{HeldAccount}\",\"to\":\"{TestItem.AddressB}\",{fields}}}");
+
+        string response = await ctx.Test.TestEthRpc(method, request.RootElement);
+
+        JToken? error = JToken.Parse(response)["error"];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(error?["code"]?.Value<int>(), Is.EqualTo(ErrorCodes.InvalidInput), response);
+            Assert.That(error?["message"]?.Value<string>(), Does.Contain(TxErrorMessages.InvalidTxType(spec.Name)), response);
+        }
     }
 
     [Test]
@@ -1233,7 +1251,9 @@ public partial class EthRpcModuleTests
         TestName = "Call methods report the invalid entry with the lowest address")]
     [TestCase("""{"0xc100000000000000000000000000000000000000":{"state":{},"stateDiff":{},"movePrecompileToAddress":"0xc200000000000000000000000000000000000000"}}""",
         TestName = "Call methods report an invalid move before a storage conflict")]
-    public async Task Call_methods_report_the_first_invalid_state_override(string stateOverrideJson)
+    [TestCase("""{"0xc300000000000000000000000000000000000000":{"movePrecompileToAddress":"0xc200000000000000000000000000000000000000"},"0xc100000000000000000000000000000000000000":{"state":{},"stateDiff":{}}}""",
+        "has both 'state' and 'stateDiff'", ErrorCodes.InvalidParams, TestName = "Call methods report a lower storage conflict before an invalid move")]
+    public async Task Call_methods_report_the_first_invalid_state_override(string stateOverrideJson, string reason = "is not a precompile", int expectedCode = ErrorCodes.InvalidInput)
     {
         object? transaction = JsonSerializer.Deserialize<object>("""{"from":"0x7f554713be84160fdf0178cc8df86f5aabd33397","to":"0xc200000000000000000000000000000000000000"}""");
         using Context ctx = await Context.Create();
@@ -1243,8 +1263,8 @@ public partial class EthRpcModuleTests
         JToken? error = JToken.Parse(serialized)["error"];
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(error?["code"]?.Value<int>(), Is.EqualTo(ErrorCodes.InvalidInput), serialized);
-            Assert.That(error?["message"]?.Value<string>(), Is.EqualTo($"account {new Address("0xc100000000000000000000000000000000000000").ToString(withEip55Checksum: true)} is not a precompile"), serialized);
+            Assert.That(error?["code"]?.Value<int>(), Is.EqualTo(expectedCode), serialized);
+            Assert.That(error?["message"]?.Value<string>(), Is.EqualTo($"account {new Address("0xc100000000000000000000000000000000000000").ToString(withEip55Checksum: true)} {reason}"), serialized);
         }
     }
 

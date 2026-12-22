@@ -1,14 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System.Collections.Generic;
+using System.Collections.Concurrent;
+using System.Threading;
 using ConcurrentCollections;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Logging;
-using Nethermind.State;
 using Nethermind.Synchronization.FastSync;
 using Nethermind.Core.Extensions;
 
@@ -17,17 +17,16 @@ namespace Nethermind.Xdc;
 public class XdcStateSyncPivot(
     IBlockTree blockTree,
     ISyncConfig syncConfig,
-    IStateReader stateReader,
     IXdcStateSyncSnapshotManager syncSnapshotManager,
     ILogManager logManager) : IStateSyncPivot
 {
     private readonly IBlockTree _blockTree = blockTree;
     private readonly ISyncConfig _syncConfig = syncConfig;
-    private readonly IStateReader _stateReader = stateReader;
     private readonly ILogger _logger = logManager.GetClassLogger<XdcStateSyncPivot>();
-    private readonly Queue<XdcBlockHeader> _targets = new();
+    private readonly ConcurrentQueue<XdcBlockHeader> _targets = new();
     private XdcBlockHeader? _pivotHeader;
     private bool _initialized;
+    private BlockHeader? _invalidTarget;
     private string? _pendingReason;
 
     private readonly IXdcStateSyncSnapshotManager _syncSnapshotManager = syncSnapshotManager;
@@ -36,27 +35,39 @@ public class XdcStateSyncPivot(
     {
         EnsureInitialized();
 
-        while (_targets.Count > 0 && _stateReader.HasStateForBlock(_targets.Peek()))
-        {
-            XdcBlockHeader completed = _targets.Dequeue();
-            _syncSnapshotManager.StoreSnapshot(completed);
-        }
+        return _targets.TryPeek(out XdcBlockHeader? target) ? target : _pivotHeader;
+    }
 
-        if (_targets.Count > 0)
+    public void OnStateSynced(BlockHeader pivot)
+    {
+        if (_targets.TryPeek(out XdcBlockHeader? target) && target.Hash == pivot.Hash)
         {
-            return _targets.Peek();
+            _syncSnapshotManager.StoreSnapshot(target);
+            _targets.TryDequeue(out _);
         }
-
-        return _pivotHeader;
     }
 
     public void UpdateHeaderForcefully() { }
+
+    public BlockHeader? CheckForInvalidTarget()
+    {
+        BlockHeader? invalidTarget = Volatile.Read(ref _invalidTarget);
+        if (invalidTarget is not null || _pivotHeader is null) return invalidTarget;
+
+        if (!_blockTree.IsMainChain(_pivotHeader)) invalidTarget = _pivotHeader;
+        else if (_targets.TryPeek(out XdcBlockHeader? target) && !_blockTree.IsMainChain(target)) invalidTarget = target;
+
+        return invalidTarget is null
+            ? Volatile.Read(ref _invalidTarget)
+            : Interlocked.CompareExchange(ref _invalidTarget, invalidTarget, null) ?? invalidTarget;
+    }
+
     public ConcurrentHashSet<Hash256> UpdatedStorages { get; } = [];
     public ulong Diff => (_blockTree.BestSuggestedHeader?.Number ?? 0UL).SaturatingSub(_pivotHeader?.Number ?? 0UL);
     public bool CanFinalize(BlockHeader pivot)
     {
         EnsureInitialized();
-        return _pivotHeader is not null && pivot.Hash == _pivotHeader.Hash;
+        return _targets.IsEmpty && _pivotHeader is not null && pivot.Hash == _pivotHeader.Hash;
     }
 
     /// <remarks>

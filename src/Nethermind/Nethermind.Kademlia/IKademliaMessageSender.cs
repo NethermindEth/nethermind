@@ -13,6 +13,11 @@ public interface IKademliaMessageSender<TKey, TNode>
     /// <summary>
     /// Sends a liveness probe to <paramref name="receiver"/>.
     /// </summary>
+    /// <returns><see langword="true"/> when the receiver answered; <see langword="false"/> when it did not.</returns>
+    /// <remarks>
+    /// Throw <see cref="KademliaRequestNotSentException"/> when the probe is not sent; callers treat it as no result.
+    /// Cancellation of <paramref name="token"/> ends the probe without a result, and any other exception counts as a missed answer.
+    /// </remarks>
     Task<bool> Ping(TNode receiver, CancellationToken token);
 
     /// <summary>

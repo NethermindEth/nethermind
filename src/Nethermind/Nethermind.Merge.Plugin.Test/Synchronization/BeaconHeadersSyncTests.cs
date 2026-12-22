@@ -2,23 +2,29 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
+using Autofac;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Headers;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Consensus;
+using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Core.Test.Modules;
 using Nethermind.Crypto;
 using Nethermind.Db;
+using Nethermind.Int256;
+using Nethermind.State;
 using Nethermind.State.Repositories;
 using Nethermind.Logging;
 using Nethermind.Merge.Plugin.Handlers;
@@ -31,6 +37,7 @@ using Nethermind.Stats.Model;
 using Nethermind.Stats.SyncLimits;
 using Nethermind.Synchronization;
 using Nethermind.Synchronization.FastBlocks;
+using Nethermind.Synchronization.FastSync;
 using Nethermind.Synchronization.ParallelSync;
 using Nethermind.Synchronization.Peers;
 using Nethermind.Synchronization.Peers.AllocationStrategies;
@@ -39,15 +46,17 @@ using NSubstitute;
 using NUnit.Framework;
 using PeerRequestType = Nethermind.Stats.RequestType;
 
+using System.IO;
+
 namespace Nethermind.Merge.Plugin.Test.Synchronization;
 
 [TestFixture]
 public class BeaconHeadersSyncTests
 {
-    private class Context
+    internal class Context
     {
         private BlockTreeBuilder? _blockTreeBuilder;
-        private BlockTreeBuilder BlockTreeBuilder => _blockTreeBuilder ??= Build.A.BlockTree()
+        internal BlockTreeBuilder BlockTreeBuilder => _blockTreeBuilder ??= Build.A.BlockTree()
             .WithSyncConfig(SyncConfig)
             .WithoutSettingHead;
 
@@ -179,23 +188,21 @@ public class BeaconHeadersSyncTests
         feed.InitializeFeed();
         for (int i = 0; i < 6; i++)
         {
-            await feed.PrepareRequest();
+            await feed.TryPrepareRequest();
         }
 
-        using HeadersSyncBatch? result = await feed.PrepareRequest();
+        using HeadersSyncBatch? result = await feed.TryPrepareRequest();
         Assert.That(result, Is.Null);
     }
 
-    [Test]
-    public async Task Finishes_when_all_downloaded()
+    [TestCase(true, 999UL)]
+    [TestCase(false, 0UL)]
+    public async Task Runner_drops_leftover_batches_and_reports_completion_only_when_finished(bool finishes, ulong expectedProgress)
     {
         IBlockTree blockTree = Substitute.For<IBlockTree>();
         blockTree.CanAcceptNewBlocks.Returns(true);
-        blockTree.LowestInsertedBeaconHeader.Returns(Build.A.BlockHeader.WithNumber(2000).TestObject);
+        blockTree.LowestInsertedBeaconHeader.Returns((BlockHeader?)null);
         blockTree.SyncPivot.Returns((1000UL, Keccak.Zero));
-        ISyncReport report = Substitute.For<ISyncReport>();
-        ProgressLogger progressLogger = new("", LimboLogs.Instance);
-        report.BeaconHeaders.Returns(progressLogger);
         ISyncConfig syncConfig = new SyncConfig
         {
             FastSync = true,
@@ -203,29 +210,218 @@ public class BeaconHeadersSyncTests
             PivotHash = Keccak.Zero.ToString(),
             PivotTotalDifficulty = "1000"
         };
-
-        Context ctx = new()
-        {
-            BlockTree = blockTree,
-            Report = report,
-            SyncConfig = syncConfig,
-            MergeConfig = { }
-        };
+        Context ctx = new() { BlockTree = blockTree, SyncConfig = syncConfig };
         ctx.BeaconPivot = PreparePivot(2000, syncConfig, blockTree);
+        SyncMode currentMode = SyncMode.BeaconHeaders;
+        ctx.PeerPool.EstimateRequestLimit(PeerRequestType.Headers, Arg.Any<IPeerAllocationStrategy>(), AllocationContexts.Headers, Arg.Any<CancellationToken>())
+            .Returns(async call =>
+            {
+                if (finishes)
+                {
+                    blockTree.LowestInsertedBeaconHeader.Returns(Build.A.BlockHeader.WithNumber(1001).TestObject);
+                }
+                else
+                {
+                    currentMode = SyncMode.Full;
+                    await Task.Delay(Timeout.Infinite, call.Arg<CancellationToken>());
+                }
+                return (int?)null;
+            });
         BeaconHeadersSyncFeed feed = ctx.Feed;
-        feed.InitializeFeed();
-        for (int i = 0; i < 6; i++)
+        Dependencies(feed)[1500] = new HeadersSyncBatch { StartNumber = 1500, RequestSize = 1 };
+        BeaconHeadersSyncRunner runner = CreateRunner(ctx, () => currentMode, Substitute.For<ISyncDownloader<HeadersSyncBatch>>(), onPassStarting: static () => { });
+
+        using CancellationTokenSource cancellation = new();
+        Task run = runner.Run(cancellation.Token);
+
+        Assert.That(() => Dependencies(feed).Count, Is.Zero.After(10_000, 10));
+        Assert.That(ctx.Report.BeaconHeaders.CurrentValue, Is.EqualTo(expectedProgress));
+
+        await cancellation.CancelAsync();
+        Assert.That(async () => await run.WaitAsync(TimeSpan.FromSeconds(10)), Throws.InstanceOf<OperationCanceledException>());
+    }
+
+    [Test]
+    public async Task Runner_restarts_only_when_the_pivot_changes([Values] bool changesMidPass)
+    {
+        const ulong firstPivot = 50;
+        const ulong secondPivot = 100;
+        Context ctx = new() { SyncConfig = new SyncConfig { FastSync = true } };
+        ctx.SetupRemoteBlockTreeOfLength(111);
+        ctx.BeaconPivot.EnsurePivot(ctx.RemoteBlockTree.FindHeader(firstPivot));
+        AllocatePeers(ctx);
+        ConcurrentQueue<ulong> requestedEnds = new();
+        ISyncDownloader<HeadersSyncBatch> downloader = Substitute.For<ISyncDownloader<HeadersSyncBatch>>();
+        downloader.Dispatch(Arg.Any<PeerInfo>(), Arg.Any<HeadersSyncBatch>(), Arg.Any<CancellationToken>())
+            .Returns(async call =>
+            {
+                HeadersSyncBatch batch = call.Arg<HeadersSyncBatch>();
+                requestedEnds.Enqueue(batch.EndNumber);
+                if (changesMidPass && batch.EndNumber < firstPivot) await Task.Delay(Timeout.Infinite, call.Arg<CancellationToken>());
+                BuildHeadersSyncBatchResponse(batch, ctx.RemoteBlockTree);
+            });
+        int passes = 0;
+        BeaconHeadersSyncRunner runner = CreateRunner(ctx, static () => SyncMode.BeaconHeaders, downloader, onPassStarting: () => Interlocked.Increment(ref passes));
+
+        using CancellationTokenSource cancellation = new();
+        Task run = runner.Run(cancellation.Token);
+
+        Assert.That(() => requestedEnds, Does.Contain(firstPivot - 1).After(10_000, 10));
+        if (!changesMidPass) Assert.That(() => ctx.Feed.IsFinished, Is.True.After(10_000, 10));
+        // Longer than the interval at which the mocked selector rechecks the restart condition.
+        await Task.Delay(300);
+        Assert.That(Volatile.Read(ref passes), Is.EqualTo(1), "the runner stays idle while the pivot is the same");
+
+        ctx.BeaconPivot.EnsurePivot(ctx.RemoteBlockTree.FindHeader(secondPivot));
+        Assert.That(() => requestedEnds, Does.Contain(secondPivot - 1).After(10_000, 10));
+        Assert.That(Volatile.Read(ref passes), Is.EqualTo(2));
+
+        await cancellation.CancelAsync();
+        Assert.That(async () => await run.WaitAsync(TimeSpan.FromSeconds(10)), Throws.InstanceOf<OperationCanceledException>());
+    }
+
+    [Test]
+    public async Task Runner_restarts_when_the_mode_returns_before_the_stopped_pass_drained()
+    {
+        const ulong pivot = 50;
+        Context ctx = new() { SyncConfig = new SyncConfig { FastSync = true } };
+        ctx.SetupRemoteBlockTreeOfLength(111);
+        ctx.BeaconPivot.EnsurePivot(ctx.RemoteBlockTree.FindHeader(pivot));
+        AllocatePeers(ctx);
+        ctx.PeerPool.EstimateRequestLimit(RequestType.Headers, Arg.Any<IPeerAllocationStrategy>(), AllocationContexts.Headers, Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult<int?>(10));
+        TaskCompletionSource<CancellationToken> firstDispatch = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource releaseFirstDispatch = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        ISyncDownloader<HeadersSyncBatch> downloader = Substitute.For<ISyncDownloader<HeadersSyncBatch>>();
+        downloader.Dispatch(Arg.Any<PeerInfo>(), Arg.Any<HeadersSyncBatch>(), Arg.Any<CancellationToken>())
+            .Returns(async call =>
+            {
+                HeadersSyncBatch batch = call.Arg<HeadersSyncBatch>();
+                if (batch.EndNumber == pivot - 1 && firstDispatch.TrySetResult(call.Arg<CancellationToken>())) await releaseFirstDispatch.Task;
+                BuildHeadersSyncBatchResponse(batch, ctx.RemoteBlockTree);
+            });
+        SyncMode currentMode = SyncMode.BeaconHeaders;
+        BeaconHeadersSyncRunner runner = CreateRunner(ctx, () => currentMode, downloader, onPassStarting: static () => { });
+
+        using CancellationTokenSource cancellation = new();
+        Task run = runner.Run(cancellation.Token);
+        CancellationToken firstPassToken = await firstDispatch.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.That(() => Dependencies(ctx.Feed), Is.Not.Empty.After(10_000, 10), "responses wait for the first one when the pass stops");
+
+        currentMode = SyncMode.Full;
+        Assert.That(() => firstPassToken.IsCancellationRequested, Is.True.After(10_000, 10));
+        currentMode = SyncMode.BeaconHeaders;
+        releaseFirstDispatch.SetResult();
+
+        Assert.That(() => ctx.Feed.IsFinished, Is.True.After(10_000, 10), "the next pass downloads the headers");
+
+        await cancellation.CancelAsync();
+        Assert.That(async () => await run.WaitAsync(TimeSpan.FromSeconds(10)), Throws.InstanceOf<OperationCanceledException>());
+    }
+
+    [Test]
+    public async Task Runner_stops_when_cancelled_while_the_mode_stays_active()
+    {
+        Context ctx = new() { SyncConfig = new SyncConfig { FastSync = true } };
+        ctx.SetupRemoteBlockTreeOfLength(111);
+        ctx.BeaconPivot.EnsurePivot(ctx.RemoteBlockTree.FindHeader(50));
+        using CancellationTokenSource cancellation = new();
+        // Cancels while a request is prepared, so the dispatcher returns without throwing and leaves headers to download.
+        ctx.PeerPool.EstimateRequestLimit(RequestType.Headers, Arg.Any<IPeerAllocationStrategy>(), AllocationContexts.Headers, Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                cancellation.Cancel();
+                return Task.FromResult<int?>(10);
+            });
+        SyncMode currentMode = SyncMode.BeaconHeaders;
+        BeaconHeadersSyncRunner runner = CreateRunner(ctx, () => currentMode, Substitute.For<ISyncDownloader<HeadersSyncBatch>>(), onPassStarting: static () => { });
+
+        Task run = Task.Run(() => runner.Run(cancellation.Token));
+        try
         {
-            await feed.PrepareRequest();
+            Assert.That(async () => await run.WaitAsync(TimeSpan.FromSeconds(10)), Throws.InstanceOf<OperationCanceledException>());
+            Assert.That(ctx.Feed.IsFinished, Is.False);
         }
-        blockTree.LowestInsertedBeaconHeader.Returns(Build.A.BlockHeader.WithNumber(1001).TestObject);
-        using HeadersSyncBatch? result = await feed.PrepareRequest();
-        using (Assert.EnterMultipleScope())
+        finally
         {
-            Assert.That(result, Is.Null);
-            Assert.That(feed.CurrentState, Is.EqualTo(SyncFeedState.Dormant));
-            Assert.That(progressLogger.CurrentValue, Is.EqualTo(999));
+            currentMode = SyncMode.None;
         }
+    }
+
+    [Test, CancelAfter(30_000)]
+    public async Task Synchronizer_dispose_waits_for_the_beacon_headers_runner(CancellationToken cancellationToken)
+    {
+        TaskCompletionSource runnerGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        CancellationToken runnerToken = default;
+        IHeadersSyncRunner runner = Substitute.For<IHeadersSyncRunner>();
+        runner.Run(Arg.Any<CancellationToken>()).Returns(call =>
+        {
+            runnerToken = call.Arg<CancellationToken>();
+            return runnerGate.Task;
+        });
+        SyncConfig syncConfig = new() { FastSync = true, SnapSync = true };
+        ContainerBuilder builder = new ContainerBuilder()
+            .AddModule(new TestNethermindModule(new ConfigProvider(syncConfig)))
+            .AddModule(new SynchronizerModule(syncConfig))
+            .AddModule(new TestMergeModule())
+            .AddSingleton(Substitute.For<IStateSyncRunner>())
+            .AddSingleton(Substitute.For<IWorldStateManager>());
+        builder.RegisterInstance(runner).Named<IHeadersSyncRunner>(nameof(BeaconHeadersSyncRunner));
+        await using IContainer container = builder.Build();
+        ISynchronizer synchronizer = container.Resolve<ISynchronizer>();
+        synchronizer.Start();
+
+        Task dispose = synchronizer.DisposeAsync().AsTask();
+        try
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(runnerToken.IsCancellationRequested, Is.True);
+                Assert.That(dispose.IsCompleted, Is.False);
+            }
+        }
+        finally
+        {
+            runnerGate.SetResult();
+        }
+        await dispose.WaitAsync(cancellationToken);
+    }
+
+    private static void AllocatePeers(Context ctx) =>
+        ctx.PeerPool.Allocate(Arg.Any<IPeerAllocationStrategy>(), Arg.Any<AllocationContexts>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                SyncPeerAllocation allocation = new(AllocationContexts.Headers);
+                allocation.AllocatePeer(new PeerInfo(Substitute.For<ISyncPeer>()));
+                return Task.FromResult(allocation);
+            });
+
+    /// <param name="onPassStarting">Called each time the runner waits to enter the mode, which it does once per pass.</param>
+    private static BeaconHeadersSyncRunner CreateRunner(
+        Context ctx,
+        Func<SyncMode> currentMode,
+        ISyncDownloader<HeadersSyncBatch> downloader,
+        Action onPassStarting)
+    {
+        ISyncModeSelector syncModeSelector = Substitute.For<ISyncModeSelector>();
+        syncModeSelector.WaitUntilMode(Arg.Any<Func<SyncMode, bool>>(), Arg.Any<CancellationToken>())
+            .Returns(async call =>
+            {
+                Func<SyncMode, bool> predicate = call.Arg<Func<SyncMode, bool>>();
+                CancellationToken cancellationToken = call.Arg<CancellationToken>();
+                bool waitsToEnterMode = !predicate(SyncMode.None);
+                if (waitsToEnterMode) onPassStarting();
+                while (!predicate(currentMode())) await Task.Delay(10, cancellationToken);
+            });
+        SimpleDispatcher<HeadersSyncBatch> dispatcher = new(
+            ctx.Feed,
+            downloader,
+            Substitute.For<IPeerAllocationStrategyFactory<HeadersSyncBatch>>(),
+            AllocationContexts.Headers,
+            ctx.PeerPool,
+            ctx.SyncConfig,
+            LimboLogs.Instance);
+        return new BeaconHeadersSyncRunner(ctx.Feed, dispatcher, syncModeSelector, LimboLogs.Instance);
     }
 
     [Test]
@@ -251,13 +447,15 @@ public class BeaconHeadersSyncTests
 
         // move best pointers forward as proxy for chain merge
         Block highestBlock = syncedBlockTree.FindBlock(700, BlockTreeLookupOptions.None)!;
-        blockTree.Insert(highestBlock, BlockTreeInsertBlockOptions.SaveHeader);
+        blockTree.Insert(highestBlock);
+        blockTree.Insert(highestBlock.Header, syncedBlockTree.GetTotalDifficulty(highestBlock.Header));
 
         pivot.EnsurePivot(syncedBlockTree.FindHeader(900, BlockTreeLookupOptions.None));
         await BuildAndProcessHeaderSyncBatches(ctx, blockTree, syncedBlockTree, pivot, 700UL, 701UL);
 
         highestBlock = syncedBlockTree.FindBlock(900, BlockTreeLookupOptions.None)!;
-        blockTree.Insert(highestBlock, BlockTreeInsertBlockOptions.SaveHeader);
+        blockTree.Insert(highestBlock);
+        blockTree.Insert(highestBlock.Header, syncedBlockTree.GetTotalDifficulty(highestBlock.Header));
         pivot.EnsurePivot(syncedBlockTree.FindHeader(999, BlockTreeLookupOptions.None));
         await BuildAndProcessHeaderSyncBatches(ctx, blockTree, syncedBlockTree, pivot, 900UL, 901UL);
     }
@@ -290,12 +488,11 @@ public class BeaconHeadersSyncTests
             Assert.That(blockTree.BestKnownNumber, Is.EqualTo(6));
         }
         await BuildHeadersSyncBatches(ctx, blockTree, syncedBlockTree, pivot, 2);
-        using HeadersSyncBatch? result = await ctx.Feed.PrepareRequest();
+        using HeadersSyncBatch? result = await ctx.Feed.PrepareRequestUntilFinished();
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result, Is.Null);
             Assert.That(blockTree.BestKnownNumber, Is.EqualTo(6));
-            Assert.That(ctx.Feed.CurrentState, Is.EqualTo(SyncFeedState.Dormant));
             Assert.That(ctx.BeaconSync.ShouldBeInBeaconHeaders(), Is.False);
         }
     }
@@ -328,12 +525,56 @@ public class BeaconHeadersSyncTests
         Context ctx = new() { BlockTree = blockTree, BeaconPivot = pivot };
 
         await BuildHeadersSyncBatches(ctx, blockTree, syncedBlockTree, pivot, 6);
-        using HeadersSyncBatch? result = await ctx.Feed.PrepareRequest();
+        using HeadersSyncBatch? result = await ctx.Feed.PrepareRequestUntilFinished();
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result, Is.Null);
             Assert.That(blockTree.FindHeader(lostHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded, 6), Is.Not.Null);
         }
+    }
+
+    [Test]
+    public async Task Tracker_only_connects_accepted_headers([Values(0, 3, 8)] int acceptedCount)
+    {
+        IInvalidChainTracker tracker = Substitute.For<IInvalidChainTracker>();
+        Context ctx = new() { InvalidChainTracker = tracker };
+        BlockTree expectedChain = Build.A.BlockTree().OfChainLength(10).TestObject;
+        BlockTree otherChain = Build.A.BlockTree().OfChainLength(10, splitVariant: 123).TestObject;
+        ctx.BeaconPivot = PreparePivot(9, new SyncConfig(), ctx.BlockTree, expectedChain.FindHeader(9, BlockTreeLookupOptions.None));
+        ctx.Feed.InitializeFeed();
+        using HeadersSyncBatch batch = (await ctx.Feed.PrepareRequest())!;
+        Assert.That(batch.RequestSize, Is.EqualTo(8));
+        BlockHeader[] response = TestRange.ULongRange(batch.StartNumber, batch.RequestSize)
+            .Select((number, index) => (index < batch.RequestSize - acceptedCount ? otherChain : expectedChain).FindHeader(number, BlockTreeLookupOptions.None)!)
+            .ToArray();
+        batch.Response = new ArrayPoolList<BlockHeader?>(response.Length, response);
+
+        ctx.Feed.HandleResponse(batch);
+
+        for (int i = 0; i < response.Length; i++)
+        {
+            BlockHeader header = response[i];
+            tracker.Received(i >= response.Length - acceptedCount ? 1 : 0).SetChildParent(header.Hash!, header.ParentHash!);
+        }
+        Assert.That(tracker.ReceivedCalls().Count(), Is.EqualTo(acceptedCount));
+    }
+
+    [Test]
+    public async Task Failed_header_insertion_does_not_publish_tracker_relationships()
+    {
+        IInvalidChainTracker tracker = Substitute.For<IInvalidChainTracker>();
+        // A substitute cannot intercept the span parameter of BulkInsertHeader.
+        IBlockTree blockTree = new FailingBulkInsertBlockTree { SyncPivot = (0UL, Keccak.Zero) };
+        Context ctx = new() { BlockTree = blockTree, InvalidChainTracker = tracker };
+        BlockTree expectedChain = Build.A.BlockTree().OfChainLength(10).TestObject;
+        ctx.BeaconPivot = PreparePivot(9, new SyncConfig(), blockTree, expectedChain.FindHeader(9, BlockTreeLookupOptions.None));
+        ctx.Feed.InitializeFeed();
+        using HeadersSyncBatch batch = (await ctx.Feed.PrepareRequest())!;
+        BuildHeadersSyncBatchResponse(batch, expectedChain);
+
+        Assert.That(() => ctx.Feed.HandleResponse(batch), Throws.InvalidOperationException.With.Message.EqualTo("insertion failed"));
+
+        tracker.DidNotReceiveWithAnyArgs().SetChildParent(default!, default!);
     }
 
     [Test]
@@ -348,7 +589,7 @@ public class BeaconHeadersSyncTests
         ctx.BeaconPivot = PreparePivot(99, new SyncConfig(), ctx.BlockTree,
             syncedBlockTree.FindHeader(99, BlockTreeLookupOptions.None));
         ctx.Feed.InitializeFeed();
-        using HeadersSyncBatch batch = ctx.Feed.PrepareRequest().Result!;
+        using HeadersSyncBatch batch = ctx.Feed.TryPrepareRequest().Result!;
         batch.Response = syncedBlockTree.FindHeaders(syncedBlockTree.FindHeader(batch.StartNumber, BlockTreeLookupOptions.None)!.Hash, batch.RequestSize, 0, false)!;
         ctx.Feed.HandleResponse(batch);
 
@@ -394,14 +635,14 @@ public class BeaconHeadersSyncTests
         BeaconHeadersSyncFeed feed = ctx.Feed;
         feed.InitializeFeed();
 
-        using HeadersSyncBatch? first = await feed.PrepareRequest();
+        using HeadersSyncBatch? first = await feed.TryPrepareRequest();
         Assert.That(first, Is.Not.Null);
         Assert.That(first!.RequestSize, Is.GreaterThan(0));
 
         // Simulate Head advancing so that PivotDestinationNumber moves above _lowestRequestedHeaderNumber.
         beaconPivot.PivotDestinationNumber.Returns(first.StartNumber + 10);
 
-        using HeadersSyncBatch? second = await feed.PrepareRequest();
+        using HeadersSyncBatch? second = await feed.TryPrepareRequest();
         Assert.That(second, Is.Null);
     }
 
@@ -419,12 +660,11 @@ public class BeaconHeadersSyncTests
         TestLogger logger = new() { IsTrace = trace };
         Context ctx = PrepareJoin(remote, JoinNumber + 1, logger, localChainKnown: true);
 
-        using HeadersSyncBatch? request = await ctx.Feed.PrepareRequest();
+        using HeadersSyncBatch? request = await ctx.Feed.PrepareRequestUntilFinished();
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(request, Is.Null, "the stored batch needs no download");
-            Assert.That(ctx.Feed.CurrentState, Is.EqualTo(SyncFeedState.Dormant), "merged, so the feed went to sleep");
+            Assert.That(request, Is.Null, "the stored batch needs no download, and the merge finishes the sync");
             Assert.That(ctx.BlockTree.LowestInsertedBeaconHeader?.Number, Is.EqualTo(JoinNumber + 1), "nothing inserted below the pivot");
             Assert.That(logger.LogList, trace ? Has.One.EqualTo(NoNewHeaderLine) : Has.None.EqualTo(NoNewHeaderLine));
             Assert.That(logger.LogList, Has.None.StartsWith("New header starting from"));
@@ -439,19 +679,18 @@ public class BeaconHeadersSyncTests
         TestLogger logger = new() { IsTrace = trace };
         Context ctx = PrepareJoin(remote, JoinNumber + 1, logger, localChainKnown: false);
 
-        using HeadersSyncBatch? request = await ctx.Feed.PrepareRequest();
+        using HeadersSyncBatch? request = await ctx.Feed.TryPrepareRequest();
         ulong? requestEnd = request?.EndNumber;
         SuggestLocalChain(ctx.BlockTree, remote);
         BuildHeadersSyncBatchResponse(request, remote);
-        SyncResponseHandlingResult result = ctx.Feed.HandleResponse(request);
-        using HeadersSyncBatch? next = await ctx.Feed.PrepareRequest();
+        SyncResponseHandlingResult result = ctx.Feed.HandleResponse(request!);
+        using HeadersSyncBatch? next = await ctx.Feed.PrepareRequestUntilFinished();
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(requestEnd, Is.EqualTo(JoinNumber));
             Assert.That(result, Is.EqualTo(SyncResponseHandlingResult.OK));
-            Assert.That(next, Is.Null, "the range must not be requested again");
-            Assert.That(ctx.Feed.CurrentState, Is.EqualTo(SyncFeedState.Dormant), "merged, so the feed went to sleep");
+            Assert.That(next, Is.Null, "the range must not be requested again, and the merge finishes the sync");
             Assert.That(ctx.BlockTree.LowestInsertedBeaconHeader?.Number, Is.EqualTo(JoinNumber + 1), "nothing inserted below the pivot");
         }
     }
@@ -468,26 +707,25 @@ public class BeaconHeadersSyncTests
         TestLogger logger = new() { IsTrace = trace };
         Context ctx = PrepareJoin(remote, pivotNumber, logger, localChainKnown: true);
 
-        using HeadersSyncBatch? upper = await ctx.Feed.PrepareRequest();
-        using HeadersSyncBatch? parked = await ctx.Feed.PrepareRequest();
+        using HeadersSyncBatch? upper = await ctx.Feed.TryPrepareRequest();
+        using HeadersSyncBatch? parked = await ctx.Feed.TryPrepareRequest();
         ulong? upperStart = upper?.StartNumber;
         BuildHeadersSyncBatchResponse(upper, remote);
-        SyncResponseHandlingResult result = ctx.Feed.HandleResponse(upper);
-        using HeadersSyncBatch? next = await ctx.Feed.PrepareRequest();
+        SyncResponseHandlingResult result = ctx.Feed.HandleResponse(upper!);
+        using HeadersSyncBatch? next = await ctx.Feed.PrepareRequestUntilFinished();
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(upperStart, Is.EqualTo(JoinNumber + 1));
             Assert.That(parked, Is.Null, "the stored range waits for the download above it");
             Assert.That(result, Is.EqualTo(SyncResponseHandlingResult.OK));
-            Assert.That(next, Is.Null, "the parked range must not be requested again");
-            Assert.That(ctx.Feed.CurrentState, Is.EqualTo(SyncFeedState.Dormant), "merged, so the feed went to sleep");
+            Assert.That(next, Is.Null, "the parked range must not be requested again, and the merge finishes the sync");
             Assert.That(ctx.BlockTree.LowestInsertedBeaconHeader?.Number, Is.EqualTo(JoinNumber + 1));
         }
     }
 
     [Test]
-    public async Task Prepare_request_uses_replacement_pivot_after_peer_sizing()
+    public async Task Prepares_nothing_for_a_pivot_replaced_during_peer_sizing()
     {
         Context ctx = new() { SyncConfig = new SyncConfig { FastSync = true } };
         ctx.SetupRemoteBlockTreeOfLength(111);
@@ -504,10 +742,10 @@ public class BeaconHeadersSyncTests
 
         ctx.BeaconSync.InitBeaconHeaderSync(ctx.RemoteBlockTree.FindHeader(height)!);
         ctx.Feed.InitializeFeed();
-        using HeadersSyncBatch? first = await ctx.Feed.PrepareRequest();
+        using HeadersSyncBatch? first = await ctx.Feed.TryPrepareRequest();
         Assert.That(first?.EndNumber, Is.EqualTo(height - 1));
 
-        Task<HeadersSyncBatch?> pending = Task.Run(() => ctx.Feed.PrepareRequest());
+        Task<HeadersSyncBatch?> pending = Task.Run(ctx.Feed.TryPrepareRequest);
         TimeSpan timeout = TimeSpan.FromSeconds(5);
         bool pivotLockAvailable = false;
         ulong? replacementEnd;
@@ -538,8 +776,13 @@ public class BeaconHeadersSyncTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(pivotLockAvailable, Is.True);
-            Assert.That(replacementEnd, Is.EqualTo(height - 1));
+            Assert.That(replacementEnd, Is.Null, "the sync restarts for the replaced pivot");
+            Assert.That(ctx.Feed.PivotChanged, Is.True);
         }
+
+        ctx.Feed.InitializeFeed();
+        using HeadersSyncBatch? afterRestart = await ctx.Feed.TryPrepareRequest();
+        Assert.That(afterRestart?.EndNumber, Is.EqualTo(height - 1));
     }
 
     [TestCase(90UL)]
@@ -561,7 +804,7 @@ public class BeaconHeadersSyncTests
         ctx.BeaconSync.InitBeaconHeaderSync(ctx.RemoteBlockTree.FindHeader(high)!);
         ctx.Feed.InitializeFeed();
 
-        using HeadersSyncBatch? oldRequest = await ctx.Feed.PrepareRequest();
+        using HeadersSyncBatch? oldRequest = await ctx.Feed.TryPrepareRequest();
         Assert.That(oldRequest?.EndNumber, Is.EqualTo(high - 1));
 
         BlockHeader selected = Build.A.BlockHeader.WithNumber(selectedHeight).WithParentHash(TestItem.KeccakB).TestObject;
@@ -576,7 +819,8 @@ public class BeaconHeadersSyncTests
             Assert.That(ctx.BlockTree.LowestInsertedBeaconHeader?.Hash, Is.EqualTo(selected.Hash));
         }
 
-        using HeadersSyncBatch? second = await ctx.Feed.PrepareRequest();
+        ctx.Feed.InitializeFeed();
+        using HeadersSyncBatch? second = await ctx.Feed.TryPrepareRequest();
         Assert.That(second?.EndNumber, Is.EqualTo(selectedHeight - 1));
     }
 
@@ -605,7 +849,7 @@ public class BeaconHeadersSyncTests
         ctx.Feed.InitializeFeed();
 
         // First batch, should be enough to merge chain
-        HeadersSyncBatch? request = await ctx.Feed.PrepareRequest();
+        HeadersSyncBatch? request = await ctx.Feed.TryPrepareRequest();
         Assert.That(request!, Is.Not.Null);
         request!.Response = TestRange.ULongRange(request.StartNumber, request.RequestSize)
             .Select(blockNumber => ctx.RemoteBlockTree.FindHeader(blockNumber))
@@ -618,8 +862,9 @@ public class BeaconHeadersSyncTests
         Assert.That(ctx.BeaconSync.IsBeaconSyncHeadersFinished(), Is.False);
         request.Dispose();
 
-        // The sync feed must adapt to this
-        request = await ctx.Feed.PrepareRequest();
+        // The sync starts again for the new pivot
+        ctx.Feed.InitializeFeed();
+        request = await ctx.Feed.TryPrepareRequest();
         Assert.That(request, Is.Not.Null);
 
         // We respond it again
@@ -631,7 +876,7 @@ public class BeaconHeadersSyncTests
 
         // It should complete successfully
         Assert.That(ctx.BeaconSync.IsBeaconSyncHeadersFinished(), Is.True);
-        request = await ctx.Feed.PrepareRequest();
+        request = await ctx.Feed.PrepareRequestUntilFinished();
         Assert.That(request, Is.Null);
     }
 
@@ -644,7 +889,7 @@ public class BeaconHeadersSyncTests
             .Returns(Task.FromResult<int?>(1), Task.FromResult<int?>(null));
         PeerInfo peer = new(Substitute.For<ISyncPeer>());
         ctx.Feed.InitializeFeed();
-        using (HeadersSyncBatch first = (await ctx.Feed.PrepareRequest())!)
+        using (HeadersSyncBatch first = (await ctx.Feed.TryPrepareRequest())!)
         {
             BuildHeadersSyncBatchResponse(first, ctx.RemoteBlockTree);
             first.ResponseSourcePeer = peer;
@@ -653,17 +898,97 @@ public class BeaconHeadersSyncTests
         Assert.That(ctx.BlockTree.LowestInsertedBeaconHeader?.Number, Is.EqualTo(ctx.BeaconPivot.PivotNumber - 1));
 
         ctx.Feed.InitializeFeed();
-        for (int i = 0; i < 16 && !ctx.Feed.IsFinished; i++)
+        bool finished = false;
+        for (int i = 0; i < 16 && !finished; i++)
         {
-            using CancellationTokenSource cts = new(TimeSpan.FromSeconds(10));
-            using HeadersSyncBatch? batch = await Task.Run(() => ctx.Feed.PrepareRequest(cts.Token)).WaitAsync(cts.Token);
-            if (batch is null) continue;
+            using HeadersSyncBatch? batch = await ctx.Feed.PrepareRequestUntilFinished();
+            finished = batch is null;
+            if (finished) continue;
+            BuildHeadersSyncBatchResponse(batch, ctx.RemoteBlockTree);
+            batch!.ResponseSourcePeer = peer;
+            ctx.Feed.HandleResponse(batch);
+        }
+
+        Assert.That(finished, Is.True, "beacon header sync completes");
+        ctx.PeerPool.DidNotReceive().ReportBreachOfProtocol(Arg.Any<PeerInfo>(), Arg.Any<DisconnectReason>(), Arg.Any<string>());
+    }
+
+    [Test]
+    public async Task Restarts_from_the_pivot_when_a_new_sync_is_forced_for_the_same_pivot([Values] bool interveningPayload)
+    {
+        Context ctx = CreateContextWithStoredSyncPivot(syncPivotNumber: 500, beaconPivotNumber: 700);
+        PeerInfo peer = new(Substitute.For<ISyncPeer>());
+        void Answer(HeadersSyncBatch batch)
+        {
             BuildHeadersSyncBatchResponse(batch, ctx.RemoteBlockTree);
             batch.ResponseSourcePeer = peer;
             ctx.Feed.HandleResponse(batch);
         }
 
+        ctx.Feed.InitializeFeed();
+        using (HeadersSyncBatch upper = (await ctx.Feed.PrepareRequest())!)
+        using (HeadersSyncBatch parked = (await ctx.Feed.PrepareRequest())!)
+        {
+            Answer(parked);
+            Assert.That(Dependencies(ctx.Feed), Has.Count.EqualTo(1));
+            Answer(upper);
+        }
+
+        BlockHeader pivot = ctx.RemoteBlockTree.FindHeader(ctx.BeaconPivot.PivotNumber, BlockTreeLookupOptions.None)!;
+        ctx.BeaconPivot.ShouldForceStartNewSync = true;
+        ctx.BeaconPivot.EnsurePivot(pivot);
+        Assert.That(ctx.BlockTree.LowestInsertedBeaconHeader?.Hash, Is.EqualTo(pivot.Hash));
+
+        if (interveningPayload)
+        {
+            // A newPayload for a known header with a missing body moves the lowest inserted header below the pivot again.
+            Block knownHeaderBlock = ctx.RemoteBlockTree.FindBlock(pivot.Number - 1, BlockTreeLookupOptions.None)!;
+            ctx.BlockTree.Insert(knownHeaderBlock, BlockTreeInsertBlockOptions.SaveHeader | BlockTreeInsertBlockOptions.SkipCanAcceptNewBlocks, BlockTreeInsertHeaderOptions.BeaconBlockInsert);
+            Assert.That(ctx.BlockTree.LowestInsertedBeaconHeader?.Hash, Is.EqualTo(knownHeaderBlock.Hash));
+        }
+
+        Assert.That(ctx.Feed.PivotChanged, Is.True, "the forced sync restarts the pass");
+        ctx.Feed.ClearQueues();
+        ctx.Feed.InitializeFeed();
+        for (int i = 0; i < 16 && !ctx.Feed.IsFinished; i++)
+        {
+            using HeadersSyncBatch? batch = await ctx.Feed.PrepareRequest();
+            if (batch is not null) Answer(batch);
+        }
+
         Assert.That(ctx.Feed.IsFinished, Is.True, "beacon header sync completes");
+    }
+
+    // The lowest inserted beacon header has no total difficulty after a restart. Beacon headers do not need it, so a response
+    // that covers that header still connects the headers below it.
+    [Test]
+    public async Task Inserts_the_headers_below_a_lowest_beacon_header_without_total_difficulty()
+    {
+        Context ctx = CreateContextWithStoredSyncPivot(syncPivotNumber: 500, beaconPivotNumber: 700);
+        PeerInfo peer = new(Substitute.For<ISyncPeer>());
+        ctx.Feed.InitializeFeed();
+        using (HeadersSyncBatch first = (await ctx.Feed.PrepareRequest())!)
+        {
+            BuildHeadersSyncBatchResponse(first, ctx.RemoteBlockTree);
+            first.ResponseSourcePeer = peer;
+            ctx.Feed.HandleResponse(first);
+        }
+        BlockHeader lowest = ctx.BlockTree.LowestInsertedBeaconHeader!;
+
+        ctx.Feed.InitializeFeed();
+        using HeadersSyncBatch overlap = (await ctx.Feed.PrepareRequest())!;
+        Assert.That(overlap.EndNumber, Is.EqualTo(lowest.Number - 1));
+        // Shift the range up by one, so the response ends at the stored lowest header.
+        overlap.StartNumber++;
+        BuildHeadersSyncBatchResponse(overlap, ctx.RemoteBlockTree);
+        overlap.ResponseSourcePeer = peer;
+        SyncResponseHandlingResult result = ctx.Feed.HandleResponse(overlap);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(SyncResponseHandlingResult.OK));
+            Assert.That(ctx.BlockTree.LowestInsertedBeaconHeader?.Number, Is.EqualTo(overlap.StartNumber), "the headers below the stored one are inserted");
+        }
         ctx.PeerPool.DidNotReceive().ReportBreachOfProtocol(Arg.Any<PeerInfo>(), Arg.Any<DisconnectReason>(), Arg.Any<string>());
     }
 
@@ -672,8 +997,8 @@ public class BeaconHeadersSyncTests
     {
         Context ctx = CreateContextWithStoredSyncPivot(syncPivotNumber: 500, beaconPivotNumber: 700);
         ctx.Feed.InitializeFeed();
-        using HeadersSyncBatch upper = (await ctx.Feed.PrepareRequest())!;
-        using HeadersSyncBatch last = (await ctx.Feed.PrepareRequest())!;
+        using HeadersSyncBatch upper = (await ctx.Feed.TryPrepareRequest())!;
+        using HeadersSyncBatch last = (await ctx.Feed.TryPrepareRequest())!;
         Assert.That(last.StartNumber, Is.EqualTo(ctx.BlockTree.SyncPivot.BlockNumber + 1));
         BuildHeadersSyncBatchResponse(upper, ctx.RemoteBlockTree);
         ctx.Feed.HandleResponse(upper);
@@ -713,7 +1038,7 @@ public class BeaconHeadersSyncTests
             FastSync = true,
             PivotNumber = pivot.Number,
             PivotHash = pivot.Hash!.ToString(),
-            PivotTotalDifficulty = pivot.TotalDifficulty.ToString()!,
+            PivotTotalDifficulty = remote.GetTotalDifficulty(pivot).ToString()!,
             FastHeadersMemoryBudget = 1
         };
         BlockTreeBuilder builder = Build.A.BlockTree().WithoutSettingHead.WithSyncConfig(syncConfig);
@@ -735,9 +1060,9 @@ public class BeaconHeadersSyncTests
             feed.HandleResponse(batch);
         }
 
-        using HeadersSyncBatch top = (await feed.PrepareRequest())!;
+        using HeadersSyncBatch top = (await feed.TryPrepareRequest())!;
         List<HeadersSyncBatch> lower = [];
-        for (int i = 0; i < 10; i++) lower.Add((await feed.PrepareRequest())!);
+        for (int i = 0; i < 10; i++) lower.Add((await feed.TryPrepareRequest())!);
         foreach (HeadersSyncBatch batch in lower) Answer(batch);
         Assert.That(Dependencies(feed).Count, Is.EqualTo(lower.Count));
         Answer(top);
@@ -771,10 +1096,10 @@ public class BeaconHeadersSyncTests
             FastSync = true,
             PivotNumber = syncPivot.Number,
             PivotHash = syncPivot.Hash!.ToString(),
-            PivotTotalDifficulty = syncPivot.TotalDifficulty.ToString()!
+            PivotTotalDifficulty = ctx.RemoteBlockTree.GetTotalDifficulty(syncPivot).ToString()!
         };
         ctx.BlockTree.SyncPivot = (syncPivot.Number, syncPivot.Hash!);
-        Assert.That(ctx.BlockTree.Insert(syncPivot), Is.EqualTo(AddBlockResult.Added));
+        Assert.That(ctx.BlockTree.Insert(syncPivot, ctx.RemoteBlockTree.GetTotalDifficulty(syncPivot)), Is.EqualTo(AddBlockResult.Added));
         ctx.BeaconPivot = PreparePivot(beaconPivotNumber, ctx.SyncConfig, ctx.BlockTree,
             ctx.RemoteBlockTree.FindHeader(beaconPivotNumber, BlockTreeLookupOptions.None));
         return ctx;
@@ -802,7 +1127,7 @@ public class BeaconHeadersSyncTests
 
         await BuildHeadersSyncBatches(ctx, blockTree, syncedBlockTree, pivot, endLowestBeaconHeader);
 
-        HeadersSyncBatch? result = await ctx.Feed.PrepareRequest();
+        HeadersSyncBatch? result = await ctx.Feed.PrepareRequestUntilFinished();
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result, Is.Null);
@@ -812,7 +1137,6 @@ public class BeaconHeadersSyncTests
             Assert.That(blockTree.BestKnownNumber, Is.EqualTo(bestPointer));
             Assert.That(blockTree.BestSuggestedHeader?.Hash, Is.EqualTo(startBestHeader?.Hash));
             Assert.That(blockTree.BestSuggestedHeader?.Number, Is.EqualTo(startBestHeader?.Number));
-            Assert.That(ctx.Feed.CurrentState, Is.EqualTo(SyncFeedState.Dormant));
             Assert.That(ctx.BeaconSync.ShouldBeInBeaconHeaders(), Is.False);
         }
     }
@@ -828,7 +1152,7 @@ public class BeaconHeadersSyncTests
         ulong lowestHeaderNumber = pivot.PivotNumber;
         while (lowestHeaderNumber > endLowestBeaconHeader)
         {
-            using HeadersSyncBatch? batch = await ctx.Feed.PrepareRequest();
+            using HeadersSyncBatch? batch = await ctx.Feed.TryPrepareRequest();
             Assert.That(batch, Is.Not.Null);
             BuildHeadersSyncBatchResponse(batch, syncedBlockTree);
             ctx.Feed.HandleResponse(batch);
@@ -857,16 +1181,82 @@ public class BeaconHeadersSyncTests
         batch.Response = new ArrayPoolList<BlockHeader?>(headers.Count, headers);
     }
 
-    private static IBeaconPivot PreparePivot(ulong blockNumber, ISyncConfig syncConfig, IBlockTree blockTree, BlockHeader? pivotHeader = null)
+    internal static IBeaconPivot PreparePivot(ulong blockNumber, ISyncConfig syncConfig, IBlockTree blockTree, BlockHeader? pivotHeader = null)
     {
         IBeaconPivot pivot = new BeaconPivot(syncConfig, new MemDb(), blockTree, AlwaysPoS.Instance, LimboLogs.Instance);
         pivot.EnsurePivot(pivotHeader ?? Build.A.BlockHeader.WithNumber(blockNumber).TestObject);
         return pivot;
     }
 
+    [TestCase(0, true)]
+    [TestCase(3, true)]
+    [TestCase(8, true)]
+    [TestCase(8, false)]
+    public async Task Tracker_reaches_only_persisted_headers_after_bulk_insert(int persistedCount, bool fail)
+    {
+        using MemDb headersDb = new();
+        using MemDb numbersDb = new();
+        InterruptibleHeaderStore store = new(headersDb, numbersDb);
+        Context context = new();
+        context.BlockTreeBuilder.WithHeaderStore(store);
+        using InvalidChainTracker.InvalidChainTracker tracker = new(context.PoSSwitcher,
+            context.BlockTree, context.BlockCacheService, LimboLogs.Instance);
+        context.InvalidChainTracker = tracker;
+        BlockTree remote = Build.A.BlockTree().OfChainLength(10).TestObject;
+        context.BeaconPivot = PreparePivot(9, new SyncConfig(), context.BlockTree,
+            remote.FindHeader(9, BlockTreeLookupOptions.None));
+        context.Feed.InitializeFeed();
+        using HeadersSyncBatch batch = (await context.Feed.PrepareRequest())!;
+        Assert.That(batch.RequestSize, Is.EqualTo(8));
+        BlockHeader[] response = Enumerable.Range(0, batch.RequestSize)
+            .Select(index => remote.FindHeader(batch.StartNumber + (ulong)index, BlockTreeLookupOptions.None)!)
+            .ToArray();
+        batch.Response = new ArrayPoolList<BlockHeader?>(response.Length, response);
+        batch.MarkSent();
+        store.PersistedCount = persistedCount;
+        store.Fail = fail;
+
+        if (fail)
+            Assert.That(Assert.Throws<IOException>(() => context.Feed.HandleResponse(batch)), Is.SameAs(store.Failure));
+        else
+            context.Feed.HandleResponse(batch);
+
+        tracker.OnInvalidBlock(response[0].ParentHash!, TestItem.KeccakA);
+        for (int i = 0; i < response.Length; i++)
+        {
+            BlockHeader header = response[i];
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(store.Get(header.Hash!, blockNumber: header.Number) is not null, Is.EqualTo(i < persistedCount));
+                Assert.That(tracker.IsOnKnownInvalidChain(header.Hash!, out _), Is.EqualTo(i < persistedCount));
+            }
+        }
+    }
+
+    private sealed class FailingBulkInsertBlockTree : BlockTreeTestDouble
+    {
+        public override void BulkInsertHeader(IReadOnlyList<BlockHeader> headers, ReadOnlySpan<UInt256?> totalDifficulties,
+            BlockTreeInsertHeaderOptions headerOptions = BlockTreeInsertHeaderOptions.None) =>
+            throw new InvalidOperationException("insertion failed");
+    }
+
+    private sealed class InterruptibleHeaderStore(IDb headersDb, IDb numbersDb)
+        : HeaderStore(headersDb, numbersDb), IHeaderStore
+    {
+        public int PersistedCount { get; set; } = int.MaxValue;
+        public bool Fail { get; set; }
+        public IOException Failure { get; } = new("Interrupted header batch");
+
+        void IHeaderStore.BulkInsert(IReadOnlyList<BlockHeader> headers)
+        {
+            for (int i = 0; i < headers.Count && i < PersistedCount; i++) Insert(headers[i]);
+            if (Fail) throw Failure;
+        }
+    }
+
     /// <summary>
     /// A context whose beacon pivot is at <paramref name="pivotNumber"/> of <paramref name="remote"/>, with the feed
-    /// initialized and active, so that a later <see cref="SyncFeedState.Dormant"/> state shows the feed finished.
+    /// initialized.
     /// </summary>
     private static Context PrepareJoin(BlockTree remote, ulong pivotNumber, TestLogger logger, bool localChainKnown)
     {
@@ -874,7 +1264,6 @@ public class BeaconHeadersSyncTests
         if (localChainKnown) SuggestLocalChain(ctx.BlockTree, remote);
         ctx.BeaconPivot = PreparePivot(pivotNumber, ctx.SyncConfig, ctx.BlockTree, remote.FindHeader(pivotNumber, BlockTreeLookupOptions.None));
         ctx.Feed.InitializeFeed();
-        ctx.Feed.Activate();
         return ctx;
     }
 
@@ -886,5 +1275,31 @@ public class BeaconHeadersSyncTests
             Assert.That(blockTree.SuggestBlock(remote.FindBlock(number, BlockTreeLookupOptions.None)!), Is.EqualTo(AddBlockResult.Added));
         }
     }
+}
 
+file static class HeadersSyncFeedTestExtensions
+{
+    /// <returns>The next request, or <see langword="null"/> when the feed has none to send without waiting.</returns>
+    public static async Task<HeadersSyncBatch?> TryPrepareRequest(this HeadersSyncFeed feed)
+    {
+        using CancellationTokenSource timeout = new(TimeSpan.FromMilliseconds(200));
+        try
+        {
+            return await feed.PrepareRequest(timeout.Token);
+        }
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+        {
+            return null;
+        }
+    }
+
+    /// <returns>
+    /// The next request, or <see langword="null"/> once every header is inserted. Throws when the feed still waits for a
+    /// response after a while.
+    /// </returns>
+    public static async Task<HeadersSyncBatch?> PrepareRequestUntilFinished(this HeadersSyncFeed feed)
+    {
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(10));
+        return await feed.PrepareRequest(timeout.Token);
+    }
 }

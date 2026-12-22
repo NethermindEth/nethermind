@@ -79,6 +79,7 @@ public class SnapStateServer : ISnapStateServer
         bool abort = false;
         long responseSize = 0;
         int lookups = 0;
+        Span<byte> hexPathBuffer = stackalloc byte[2 * (Hash256.Size + 1) + 1];
 
         for (int i = 0; i < pathLength && !abort && responseSize < byteLimit && lookups < ISnapStateServer.MaxTrieNodeLookups && !cancellationToken.IsCancellationRequested; i++)
         {
@@ -90,7 +91,10 @@ public class SnapStateServer : ISnapStateServer
                 case 1:
                     try
                     {
-                        byte[]? rlp = tree.GetNodeByPath(Nibbles.CompactToHexEncode(requestedPath[0]), rootHash);
+                        // A path no node can sit at is answered like a missing node: with an empty slot.
+                        byte[]? rlp = requestedPath[0].Length > Hash256.Size + 1
+                            ? null
+                            : tree.GetNodeByPath(Nibbles.CompactToHexEncode(requestedPath[0], hexPathBuffer), rootHash);
                         lookups++;
                         writer.WriteValue(rlp);
                         responseSize += rlp?.Length ?? 0;
@@ -104,19 +108,24 @@ public class SnapStateServer : ISnapStateServer
                     try
                     {
                         byte[] accountPathBytes = requestedPath[0];
-                        Hash256 storagePath = new(
-                            accountPathBytes.Length == Hash256.Size
-                                ? accountPathBytes
-                                : accountPathBytes.PadRight(Hash256.Size));
-                        Hash256? storageRoot = GetStorageRootByPath(tree, rootHash, accountPathBytes);
+                        // A key longer than a hash names no account, so its group is answered like a missing account's.
+                        Hash256? storageRoot = accountPathBytes.Length <= Hash256.Size
+                            ? GetStorageRootByPath(tree, rootHash, accountPathBytes)
+                            : null;
                         lookups++;
                         if (storageRoot is not null)
                         {
+                            Hash256 storagePath = new(
+                                accountPathBytes.Length == Hash256.Size
+                                    ? accountPathBytes
+                                    : accountPathBytes.PadRight(Hash256.Size));
                             StorageTree sTree = new(_store.GetTrieStore(storagePath), storageRoot, _logManager);
 
                             for (int reqStorage = 1; reqStorage < requestedPath.Length && responseSize < byteLimit && lookups < ISnapStateServer.MaxTrieNodeLookups && !cancellationToken.IsCancellationRequested; reqStorage++)
                             {
-                                byte[]? sRlp = sTree.GetNodeByPath(Nibbles.CompactToHexEncode(requestedPath[reqStorage]));
+                                byte[]? sRlp = requestedPath[reqStorage].Length > Hash256.Size + 1
+                                    ? null
+                                    : sTree.GetNodeByPath(Nibbles.CompactToHexEncode(requestedPath[reqStorage], hexPathBuffer));
                                 lookups++;
                                 writer.WriteValue(sRlp);
                                 responseSize += sRlp?.Length ?? 0;

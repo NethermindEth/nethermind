@@ -84,6 +84,9 @@ public class ReleaseSpecDecorator(IReleaseSpec spec) : IReleaseSpec
     public virtual bool IsEip6780Enabled => spec.IsEip6780Enabled;
     public virtual bool IsEip8038Enabled => spec.IsEip8038Enabled;
     public virtual bool IsEip8282Enabled => spec.IsEip8282Enabled;
+    public virtual bool IsEip8483Enabled => spec.IsEip8483Enabled;
+    public virtual Address? Eip8483ValidatorContractAddress => spec.Eip8483ValidatorContractAddress;
+    public virtual Address? Eip8483BuilderContractAddress => spec.Eip8483BuilderContractAddress;
     public virtual bool IsEip8141Enabled => spec.IsEip8141Enabled;
     public virtual bool IsEip8250Enabled => spec.IsEip8250Enabled;
     public virtual bool IsEip8272Enabled => spec.IsEip8272Enabled;
@@ -140,5 +143,6 @@ public class ReleaseSpecDecorator(IReleaseSpec spec) : IReleaseSpec
     public virtual bool IsEip8024Enabled => spec.IsEip8024Enabled;
     public virtual bool IsEip8298Enabled => spec.IsEip8298Enabled;
     public virtual bool IsEip4758Enabled => spec.IsEip4758Enabled;
+    public virtual bool IsEip7851Enabled => spec.IsEip7851Enabled;
     public SpecGasCosts GasCosts => spec.GasCosts;
 }

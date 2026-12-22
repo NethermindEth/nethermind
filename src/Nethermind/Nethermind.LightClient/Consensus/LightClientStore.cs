@@ -83,7 +83,7 @@ internal sealed class LightClientStore
         RequireLocal(header.Beacon!.Slot <= currentSlot, "Checkpoint is in the future.");
         ValidateCommittee(bootstrap.CurrentSyncCommittee);
         Require(VerifyBranch(SszRoots.HashTreeRoot(bootstrap.CurrentSyncCommittee!), bootstrap.CurrentSyncCommitteeBranch,
-            header.IsGloas ? 2945 : 86, header.Beacon.StateRoot!), "Invalid current sync committee proof.");
+            HeaderFork(header).CurrentSyncCommitteeGindex, header.Beacon.StateRoot!), "Invalid current sync committee proof.");
         LightClientHeader copy = CloneHeader(header);
         _snapshot = new(copy, copy, copy, Clone(bootstrap.CurrentSyncCommittee!), null, null, 0, 0);
         RequireRecent(currentSlot);
@@ -308,8 +308,8 @@ internal sealed class LightClientStore
             !(hasNextCommittee && snapshot.NextCommittee is null && attestedPeriod == storePeriod))
             throw new IrrelevantLightClientUpdateException();
 
-        int finalityIndex = attested!.IsGloas ? 735 : 169;
-        int nextIndex = attested.IsGloas ? 2946 : 87;
+        int finalityIndex = HeaderFork(attested!).FinalizedRootGindex;
+        int nextIndex = HeaderFork(attested).NextSyncCommitteeGindex;
         Require(finalityBranch is null || finalityBranch.Length == System.Numerics.BitOperations.Log2((uint)finalityIndex),
             "Invalid finality branch length.");
         if (hasFinality)
@@ -423,6 +423,9 @@ internal sealed class LightClientStore
         _spec.GetEpoch(slot) >= _spec.ElectraForkEpoch,
         "Only Electra and later light client data is supported.");
 
+    /// <summary>The fork whose state layout a header's format implies.</summary>
+    private static BeaconFork HeaderFork(LightClientHeader header) => header.IsGloas ? BeaconFork.Gloas : BeaconFork.Electra;
+
     private void ValidateHeader(LightClientHeader? header)
     {
         Require(header?.Beacon is { ParentRoot: not null, StateRoot: not null, BodyRoot: not null }, "Missing beacon header fields.");
@@ -433,7 +436,7 @@ internal sealed class LightClientStore
         {
             Require(header.Execution is null && header.ExecutionBlockHash is not null,
                 "Missing or malformed Gloas execution block hash.");
-            int index = gloasSlot ? 2856 : 812;
+            int index = _spec.GetFork(header.Beacon.Slot).ExecutionBlockHashGindex;
             Require(VerifyNormalizedBranch(header.ExecutionBlockHash!, header.ExecutionBranch, index, header.Beacon.BodyRoot!),
                 "Invalid Gloas execution block hash proof.");
             return;

@@ -66,14 +66,14 @@ public class ParityAccountStateChangeJsonConverter : JsonConverter<ParityAccount
         return value;
     }
 
-    private Dictionary<UInt256, ParityStateChange<byte[]>> ReadStorage(ref Utf8JsonReader reader, JsonSerializerOptions options)
+    private Dictionary<UInt256, ParityStateChange<byte[]>?> ReadStorage(ref Utf8JsonReader reader, JsonSerializerOptions options)
     {
         if (reader.TokenType != JsonTokenType.StartObject)
         {
             throw new JsonException($"Cannot deserialize {nameof(ParityAccountStateChange)}.");
         }
 
-        Dictionary<UInt256, ParityStateChange<byte[]>> storage = [];
+        Dictionary<UInt256, ParityStateChange<byte[]>?> storage = [];
 
         reader.Read();
         while (reader.TokenType != JsonTokenType.EndObject)
@@ -241,7 +241,7 @@ public class ParityAccountStateChangeJsonConverter : JsonConverter<ParityAccount
         }
     }
 
-    private void WriteStorageChange(Utf8JsonWriter writer, ParityStateChange<byte[]> change, bool isNew, JsonSerializerOptions options)
+    private void WriteStorageChange(Utf8JsonWriter writer, ParityStateChange<byte[]>? change, bool isNew, JsonSerializerOptions options)
     {
         if (change is null)
         {
@@ -253,7 +253,7 @@ public class ParityAccountStateChangeJsonConverter : JsonConverter<ParityAccount
             {
                 writer.WriteStartObject();
                 writer.WritePropertyName("+"u8);
-                _32BytesConverter.Write(writer, change.After, options);
+                _32BytesConverter.Write(writer, change.After ?? [], options);
                 writer.WriteEndObject();
             }
             else
@@ -262,9 +262,9 @@ public class ParityAccountStateChangeJsonConverter : JsonConverter<ParityAccount
                 writer.WritePropertyName("*"u8);
                 writer.WriteStartObject();
                 writer.WritePropertyName("from"u8);
-                _32BytesConverter.Write(writer, change.Before, options);
+                _32BytesConverter.Write(writer, change.Before ?? [], options);
                 writer.WritePropertyName("to"u8);
-                _32BytesConverter.Write(writer, change.After, options);
+                _32BytesConverter.Write(writer, change.After ?? [], options);
                 writer.WriteEndObject();
                 writer.WriteEndObject();
             }
@@ -332,7 +332,7 @@ public class ParityAccountStateChangeJsonConverter : JsonConverter<ParityAccount
 
     /// <summary>Writes the slots in ascending key order, sorting them in a pooled buffer.</summary>
     [SkipLocalsInit]
-    private void WriteStorage(Utf8JsonWriter writer, Dictionary<UInt256, ParityStateChange<byte[]>> storage, bool isNew, JsonSerializerOptions options)
+    private void WriteStorage(Utf8JsonWriter writer, Dictionary<UInt256, ParityStateChange<byte[]>?> storage, bool isNew, JsonSerializerOptions options)
     {
         Span<byte> keyBytes = stackalloc byte[32];
         Span<byte> keyName = stackalloc byte[2 + 64];
@@ -340,9 +340,9 @@ public class ParityAccountStateChangeJsonConverter : JsonConverter<ParityAccount
         keyName[1] = (byte)'x';
         Span<byte> keyHex = keyName[2..];
 
-        using ArrayPoolListRef<KeyValuePair<UInt256, ParityStateChange<byte[]>>> sorted = new(storage.Count, storage);
+        using ArrayPoolListRef<KeyValuePair<UInt256, ParityStateChange<byte[]>?>> sorted = new(storage.Count, storage);
         sorted.Sort(static (x, y) => x.Key.CompareTo(y.Key));
-        foreach ((UInt256 key, ParityStateChange<byte[]> change) in sorted.AsSpan())
+        foreach ((UInt256 key, ParityStateChange<byte[]>? change) in sorted.AsSpan())
         {
             key.ToBigEndian(keyBytes);
             keyBytes.OutputBytesToByteHex(keyHex, false);

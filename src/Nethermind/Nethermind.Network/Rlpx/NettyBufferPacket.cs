@@ -21,7 +21,7 @@ public sealed class NettyBufferPacket(IByteBuffer buffer) : ZeroPacket, IReferen
 
     // Read on each access: the frame merger and the Snappy decoder write into the buffer after creating the packet,
     // which can move it to a larger array.
-    public override Memory<byte> Content => Buffer.Array.AsMemory(Buffer.ArrayOffset + Buffer.ReaderIndex, Buffer.ReadableBytes);
+    public override ReadOnlySpan<byte> Content => Buffer.Array.AsSpan(Buffer.ArrayOffset + Buffer.ReaderIndex, Buffer.ReadableBytes);
 
     public override IMemoryOwner<byte> LeaseContent() => new NettyBufferMemoryOwner(Buffer);
 

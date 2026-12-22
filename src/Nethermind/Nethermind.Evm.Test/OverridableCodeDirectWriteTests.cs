@@ -61,9 +61,9 @@ public class OverridableCodeDirectWriteTests : VirtualMachineTestsBase
     }
 
     /// <remarks>Without overrides the plain repository runs the same scenario, so both must agree.</remarks>
-    [TestCase(Writer.SetCodeFrom, true)]
+    [TestCase(Writer.SetCodeFrom, true, Ignore = "EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE")]
     [TestCase(Writer.Delegation, true)]
-    [TestCase(Writer.SetCodeFrom, false)]
+    [TestCase(Writer.SetCodeFrom, false, Ignore = "EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE")]
     [TestCase(Writer.Delegation, false)]
     public void DirectWrite_ReadsSeeTheWrittenCode(Writer writer, bool overridden)
     {
@@ -144,6 +144,7 @@ public class OverridableCodeDirectWriteTests : VirtualMachineTestsBase
     }
 
     [Test]
+    [Ignore("EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE")]
     public void SetCodeFrom_InRevertedFrame_RestoresTheOverride()
     {
         byte[] codeBefore = CodeBefore(Writer.SetCodeFrom);
@@ -160,6 +161,7 @@ public class OverridableCodeDirectWriteTests : VirtualMachineTestsBase
 
     /// <remarks>The adopted code must not resurrect the precompile the override shadowed.</remarks>
     [Test]
+    [Ignore("EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE")]
     public void SetCodeFrom_OnOverriddenPrecompileAddress_LaterCallRunsTheAdoptedCode()
     {
         Override(Sha256Precompile.Address, CodeBefore(Writer.SetCodeFrom));
@@ -180,6 +182,7 @@ public class OverridableCodeDirectWriteTests : VirtualMachineTestsBase
     /// </remarks>
     [TestCase(false, TestName = "SetCodeFrom_FromMovedPrecompileTarget_UsesTheCodeInState(deployed code)")]
     [TestCase(true, TestName = "SetCodeFrom_FromMovedPrecompileTarget_UsesTheCodeInState(delegation designator)")]
+    [Ignore("EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE")]
     public void SetCodeFrom_FromMovedPrecompileTarget_UsesTheCodeInState(bool delegated)
     {
         byte[] targetCode = delegated ? [.. Eip7702Constants.DelegationHeader, .. Source.Bytes] : SourceCode;

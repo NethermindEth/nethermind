@@ -36,7 +36,7 @@ public partial class RangeSyncTests
                 columnWindows.Add((startSlot, count));
                 return [.. columns.Select(c => chain.Columns[(int)c])];
             });
-        DataColumnSidecarPool sidecarPool = new();
+        DataColumnSidecarPool sidecarPool = BeaconTestServices.CreateDataColumnSidecarPool();
         RangeSync sync = new(new StubPool(peer), LimboLogs.Instance, sidecarPool, chain.Spec, chain.ClockAtEpoch(0), discovery);
 
         List<ForkedSignedBeaconBlock> yielded = await CollectAsync(sync.Run(chain.AnchorRoot, chain.AnchorBlock.Message!.Slot, () => gloasChild.Slot, token));

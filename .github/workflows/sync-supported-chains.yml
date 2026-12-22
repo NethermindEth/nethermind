@@ -134,8 +134,6 @@ jobs:
                  max_run_duration: ((($config.timeout + 60) | tostring) + "m")
                }]
             | sort_by(if .mode == "Flat" then 0 else 1 end)
-            | to_entries
-            | map(.value + { batch_index: ((.key / 5) | floor) })
           ')
 
           if [ "$(echo "$matrix" | jq 'length')" -eq 0 ]; then
@@ -170,7 +168,6 @@ jobs:
       provisioning_model: ${{ matrix.config.provisioning_model }}
       max_run_duration: ${{ matrix.config.max_run_duration }}
       timeout: ${{ matrix.config.timeout }}
-      batch_index: ${{ matrix.config.batch_index }}
       docker_image: ${{ needs.setup-matrix.outputs.docker_image }}
       node_name_prefix: SyncSupportedChains
       checkout_ref: ${{ github.ref_name || 'master' }}

@@ -30,12 +30,13 @@ public interface ICodeInfoRepository
     CodeInfo GetCachedCodeInfo(Address codeSource, bool followDelegation, IReleaseSpec vmSpec, out Address? delegationAddress);
 
     /// <summary>Resolves the precompile at <paramref name="codeSource"/>, or null when <paramref name="vmSpec"/> enables none there.</summary>
-    /// <remarks>Records no account access, so unlike <see cref="GetCachedCodeInfo"/> it creates no EIP-7928 entry.</remarks>
+    /// <remarks>Records no account access, so unlike <see cref="GetCachedCodeInfo"/> it creates no EIP-7928 entry. It also resolves an
+    /// EIP-8141 protocol verifier, which is no precompile but which only a proof frame evaluates, natively, through this.</remarks>
     IPrecompile? GetPrecompile(Address codeSource, IReleaseSpec vmSpec);
 
     /// <summary>Resolves the code an EIP-7702 delegation to <paramref name="target"/> executes.</summary>
     /// <remarks>
-    /// Empty for a precompile, which must not execute via delegation. Callers ask this rather than
+    /// Empty for a precompile or an EIP-8141 protocol verifier, which must not execute via delegation. Callers ask this rather than
     /// <see cref="GetCachedCodeInfo"/>, which cannot tell the lookup from a direct call, so a repository that
     /// places precompiles at other addresses (a state override moving one) can keep them from running here.
     /// </remarks>
@@ -66,6 +67,23 @@ public interface ICodeInfoRepository
         }
 
         address = null;
+        return false;
+    }
+
+    /// <summary>Parses the address a delegation indicator executes under <paramref name="spec"/>.</summary>
+    /// <remarks>
+    /// Accepts the EIP-7702 <c>0xef0100</c> form, and the EIP-7851 ECDSA-disabled <c>0xef0101</c> form while EIP-7851
+    /// is enabled: before then <c>0xef0101</c> code is ordinary code (a genesis allocation or state override can hold it).
+    /// </remarks>
+    static bool TryGetDelegatedAddress(ReadOnlySpan<byte> code, IReleaseSpec spec, [NotNullWhen(true)] out Address? address)
+    {
+        if (TryGetDelegatedAddress(code, out address)) return true;
+        if (Eip7851Constants.IsEcdsaDisabledDelegatedCode(code) && spec.IsEip7851Enabled)
+        {
+            address = new Address(code[Eip7702Constants.DelegationHeaderLength..]);
+            return true;
+        }
+
         return false;
     }
 

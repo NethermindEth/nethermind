@@ -80,6 +80,11 @@ public abstract class DiscoveryMsgSerializerBase(IEcdsa ecdsa,
             throw new NetworkingException("Invalid packet hash", NetworkExceptionType.Validation);
         }
 
+        if (sigAndData[64] > 1)
+        {
+            throw new NetworkingException("Invalid signature recovery id", NetworkExceptionType.Validation);
+        }
+
         PublicKey nodeId = _nodeIdResolver.GetNodeId(sigAndData[..64], sigAndData[64], sigAndData[65..]);
         return (nodeId, mdc);
     }

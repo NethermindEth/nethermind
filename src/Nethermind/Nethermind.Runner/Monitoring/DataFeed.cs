@@ -9,6 +9,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
+using System.Net;
 using Microsoft.AspNetCore.Http;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Receipts;
@@ -33,23 +34,28 @@ namespace Nethermind.Runner.Monitoring;
 
 using Nethermind.Core.Extensions;
 
-public class DataFeed
+public class DataFeed : IDisposable
 {
     public static long StartTime { get; set; }
 
     private readonly ITxPool _txPool;
     private readonly ISpecProvider _specProvider;
     private readonly IReceiptFinder _receiptFinder;
+    private readonly IBlockTree _blockTree;
+    private readonly IMainProcessingContext _mainProcessingContext;
     private readonly ISyncPeerPool _syncPeerPool;
     private readonly BlockDecoder _blockDecoder = new();
     private readonly ILogger _logger;
     private readonly CancellationToken _lifetime;
+    private readonly bool _localLogFeedEnabled;
+    private int _disposed;
 
     // Per event type, so a subscriber that only wants processing statistics does not make the node
     // build the forkChoice payload - the whole head block with every transaction, receipt and log.
     private readonly long[] _subscribersByType = new long[Enum.GetValues<EntryType>().Length];
     private static readonly EntryType[] StreamedEntryTypes =
         [EntryType.processed, EntryType.log, EntryType.forkChoice, EntryType.txLinks, EntryType.system, EntryType.peers];
+    private static readonly EntryType[] DashboardEntryTypes = Array.FindAll(StreamedEntryTypes, static type => type != EntryType.log);
 
     public DataFeed(
         ITxPool txPool,
@@ -59,7 +65,8 @@ public class DataFeed
         ISyncPeerPool syncPeerPool,
         IMainProcessingContext mainProcessingContext,
         ILogManager logManager,
-        CancellationToken lifetime)
+        CancellationToken lifetime,
+        bool localLogFeedEnabled = false)
     {
         ArgumentNullException.ThrowIfNull(txPool);
         ArgumentNullException.ThrowIfNull(specProvider);
@@ -69,28 +76,53 @@ public class DataFeed
         ArgumentNullException.ThrowIfNull(mainProcessingContext?.BlockProcessingQueue);
 
         _lifetime = lifetime;
+        _localLogFeedEnabled = localLogFeedEnabled;
         _txPool = txPool;
         _specProvider = specProvider;
         _receiptFinder = receiptFinder;
+        _blockTree = blockTree;
+        _mainProcessingContext = mainProcessingContext;
         _syncPeerPool = syncPeerPool;
 
         _logger = logManager.GetClassLogger<DataFeed>();
 
         mainProcessingContext.BlockProcessingQueue.NewProcessingStatistics += OnNewProcessingStatistics;
         blockTree.OnForkChoiceUpdated += OnForkChoiceUpdated;
-        ConsoleHelpers.LineWritten += OnConsoleLineWritten;
+        if (localLogFeedEnabled) ConsoleHelpers.LineWritten += OnConsoleLineWritten;
         _ = StartTxFlowRefresh();
         _ = SystemStatsRefresh();
         _ = StartPeersRefresh();
     }
 
+    /// <inheritdoc/>
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
+
+        _mainProcessingContext.BlockProcessingQueue.NewProcessingStatistics -= OnNewProcessingStatistics;
+        _blockTree.OnForkChoiceUpdated -= OnForkChoiceUpdated;
+        ConsoleHelpers.LineWritten -= OnConsoleLineWritten;
+    }
+
     public async Task ProcessingFeedAsync(HttpContext ctx, CancellationToken ct)
     {
-        EntryType[] requested = ParseRequestedEvents(ctx.Request.Query["events"]);
+        using CancellationTokenSource feedCancellation = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetime);
+        // ProcessingFeeds writes the SSE headers before its first cancellable await.
+        if (feedCancellation.IsCancellationRequested) return;
+
+        bool includeLogs = _localLogFeedEnabled && ctx.Connection.RemoteIpAddress is { } remote && IPAddress.IsLoopback(remote);
+        EntryType[] requested = ParseRequestedEvents(ctx.Request.Query["events"], includeLogs);
+        if (requested.Length == 0)
+        {
+            ctx.Response.StatusCode = StatusCodes.Status204NoContent;
+            return;
+        }
+
+        CancellationToken feedToken = feedCancellation.Token;
         foreach (EntryType type in requested) Interlocked.Increment(ref _subscribersByType[(int)type]);
         try
         {
-            await ProcessingFeeds(ctx, requested, ct);
+            await ProcessingFeeds(ctx, requested, feedToken);
         }
         catch (OperationCanceledException)
         {
@@ -107,23 +139,26 @@ public class DataFeed
     }
 
     /// <summary>Resolves the <c>events</c> query parameter (comma-separated <see cref="EntryType"/> names) to the streamed event types; absent, empty, or containing no recognized streamed event names means all of them.</summary>
-    internal static EntryType[] ParseRequestedEvents(string? events)
+    internal static EntryType[] ParseRequestedEvents(string? events, bool includeLogs = true)
     {
-        if (string.IsNullOrWhiteSpace(events)) return StreamedEntryTypes;
+        EntryType[] availableTypes = includeLogs ? StreamedEntryTypes : DashboardEntryTypes;
+        if (string.IsNullOrWhiteSpace(events)) return availableTypes;
 
         ReadOnlySpan<char> names = events;
         using ArrayPoolList<EntryType> requested = new(StreamedEntryTypes.Length);
+        bool hasRecognizedEvent = false;
         foreach (Range range in names.Split(','))
         {
             if (Enum.TryParse(names[range].Trim(), ignoreCase: true, out EntryType type)
-                && Array.IndexOf(StreamedEntryTypes, type) >= 0
-                && !requested.Contains(type))
+                && Array.IndexOf(StreamedEntryTypes, type) >= 0)
             {
-                requested.Add(type);
+                hasRecognizedEvent = true;
+                if ((includeLogs || type != EntryType.log) && !requested.Contains(type))
+                    requested.Add(type);
             }
         }
 
-        return requested.Count == 0 ? StreamedEntryTypes : requested.AsSpan().ToArray();
+        return hasRecognizedEvent ? requested.AsSpan().ToArray() : availableTypes;
     }
 
     private async Task ProcessingFeeds(HttpContext ctx, EntryType[] requested, CancellationToken ct)
@@ -139,9 +174,12 @@ public class DataFeed
         await ctx.Response.Body.WriteAsync(TxPoolFlow.NodeJson, ct);
         await ctx.Response.WriteAsync("\n\n", ct);
 
-        await ctx.Response.WriteAsync("event: log\ndata: ", ct);
-        await ctx.Response.Body.WriteAsync(JsonSerializer.SerializeToUtf8Bytes(ConsoleHelpers.GetRecentMessages(), JsonSerializerOptions.Web), ct);
-        await ctx.Response.WriteAsync("\n\n", ct);
+        if (Array.IndexOf(requested, EntryType.log) >= 0)
+        {
+            await ctx.Response.WriteAsync("event: log\ndata: ", ct);
+            await ctx.Response.Body.WriteAsync(JsonSerializer.SerializeToUtf8Bytes(ConsoleHelpers.GetRecentMessages(), JsonSerializerOptions.Web), ct);
+            await ctx.Response.WriteAsync("\n\n", ct);
+        }
 
         Channel<ChannelEntry> channel = Channel.CreateUnbounded<ChannelEntry>();
 

@@ -13,6 +13,9 @@ namespace Nethermind.JsonRpc.Hosting;
 /// <summary>Configures the shared Kestrel transport and request hosting services.</summary>
 public static class JsonRpcHosting
 {
+    /// <summary>Identifies hosted services explicitly owned by the custom JSON-RPC host.</summary>
+    public const string HostedServiceKey = "Nethermind.JsonRpc.Hosting";
+
     /// <summary>Creates a lean JSON-RPC application builder with the shared transport memory pool.</summary>
     /// <param name="options">The application identity and host options.</param>
     /// <returns>A builder whose request middleware and application services remain to be configured.</returns>

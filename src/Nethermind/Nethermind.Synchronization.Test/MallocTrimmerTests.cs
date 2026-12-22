@@ -26,7 +26,7 @@ public class MallocTrimmerTests
         MallocTrimmer trimmer = new(syncModeSelector, TimeSpan.FromMilliseconds(1), NullLogManager.Instance, helper);
 
         syncModeSelector.Changed += Raise.EventWith(null,
-            new SyncModeChangedEventArgs(SyncMode.FastSync, mode));
+            new SyncModeChangedEventArgs(SyncMode.Full, mode));
 
         // The timer ticks on the thread pool and may be late on a loaded runner, so wait for the first trim.
         await Task.WhenAny(trimmed.Task, Task.Delay(TimeSpan.FromMilliseconds(doReceive ? 10_000 : 100)));

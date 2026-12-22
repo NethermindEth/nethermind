@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Text.Json;
 using Nethermind.JsonRpc.Modules.Subscribe;
+using Nethermind.Serialization.Json;
 using NUnit.Framework;
 
 namespace Nethermind.JsonRpc.Test;
@@ -49,5 +51,25 @@ public class JsonRpcSubscriptionResponseTests
         };
 
         Assert.That(RpcTest.SerializeResponse(response), Does.Contain("\"result\":{\"declared\":\"declared\"}"));
+    }
+
+    [Test]
+    public void Null_payload_omits_result_and_round_trips()
+    {
+        JsonRpcSubscriptionResponse<Payload> response = new()
+        {
+            MethodName = SubscriptionMethodName.EthSubscription,
+            Params = new JsonRpcSubscriptionResult<Payload> { Result = null, Subscription = "0x1" }
+        };
+
+        using JsonDocument document = JsonDocument.Parse(RpcTest.SerializeResponse(response));
+        JsonElement subscriptionParams = document.RootElement.GetProperty("params");
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(subscriptionParams.TryGetProperty("result", out _), Is.False);
+            Assert.That(subscriptionParams.Deserialize<JsonRpcSubscriptionResult<Payload>>(EthereumJsonSerializer.JsonOptions)!.Result, Is.Null);
+            Assert.That(subscriptionParams.Deserialize<JsonRpcSubscriptionResult>(EthereumJsonSerializer.JsonOptions)!.Result, Is.Null);
+        }
     }
 }

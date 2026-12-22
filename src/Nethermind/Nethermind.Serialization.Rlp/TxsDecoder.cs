@@ -38,6 +38,29 @@ public static partial class TxsDecoder
             : DecodeParallel(txData, rlpDecoder, skipErrors, borrowMemory);
     }
 
+    /// <summary>Checks that every entry decodes as a transaction.</summary>
+    /// <remarks>Decodes one entry at a time and keeps no decoded transaction, so a rejected payload does not
+    /// allocate an array sized by its entry count. Stops at the first entry that does not decode.</remarks>
+    internal static bool AreDecodable(byte[][] txData)
+    {
+        IRlpDecoder<Transaction>? rlpDecoder = Rlp.GetDecoder<Transaction>();
+        if (rlpDecoder is null) return false;
+
+        foreach (byte[] rlp in txData)
+        {
+            try
+            {
+                DecodeTransaction(rlpDecoder, rlp, borrowMemory: true);
+            }
+            catch (Exception e) when (e is RlpReaderException or ArgumentException)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     private static Transaction DecodeTransaction(IRlpDecoder<Transaction> rlpDecoder, byte[] rlp, bool borrowMemory)
     {
         RlpReader ctx = new(rlp);

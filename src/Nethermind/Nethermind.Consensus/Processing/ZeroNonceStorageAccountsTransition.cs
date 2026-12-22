@@ -42,7 +42,11 @@ public sealed class ZeroNonceStorageAccountsTransition(ISpecProvider specProvide
             return;
         }
 
-        if ((header.ParentHash is null || header.ParentHash != _lastEnabledHeader?.Hash) && IsForkBlock(header))
+        // Number overrides clear ParentHash to skip EIP-2935. There is then no parent to resolve for the
+        // fork-block check either (HeaderStore.Get would NRE on a null hash).
+        if (header.ParentHash is not null &&
+            header.ParentHash != _lastEnabledHeader?.Hash &&
+            IsForkBlock(header))
         {
             Apply(state, accounts);
         }

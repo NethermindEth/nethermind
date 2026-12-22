@@ -31,7 +31,7 @@ public class DataColumnSidecarsByRangeLoopbackTests
         (DataColumnSidecarPool serverPool, BeaconChainStore serverStore) = CreateCanonicalSidecarStore(slot, column);
 
         await using BeaconP2P server = CreateHost(serverStore, serverPool);
-        await using BeaconP2P client = CreateHost(BeaconTestServices.CreateBeaconChainStore(), new DataColumnSidecarPool());
+        await using BeaconP2P client = CreateHost(BeaconTestServices.CreateBeaconChainStore(), BeaconTestServices.CreateDataColumnSidecarPool());
         await server.StartAsync(token);
         await client.StartAsync(token);
 
@@ -51,7 +51,7 @@ public class DataColumnSidecarsByRangeLoopbackTests
         SlotClock clock = new(Spec, new ManualTimestamper(DateTimeOffset.FromUnixTimeSeconds((long)(Spec.GenesisTime + (slot + 1) * Spec.SecondsPerSlot)).UtcDateTime));
 
         await using BeaconP2P server = CreateHost(serverStore, serverPool, clock);
-        await using BeaconP2P client = CreateHost(BeaconTestServices.CreateBeaconChainStore(), new DataColumnSidecarPool());
+        await using BeaconP2P client = CreateHost(BeaconTestServices.CreateBeaconChainStore(), BeaconTestServices.CreateDataColumnSidecarPool());
         await server.StartAsync(token);
         await client.StartAsync(token);
 
@@ -80,7 +80,7 @@ public class DataColumnSidecarsByRangeLoopbackTests
     {
         const ulong firstSlot = 13_410_304;
         ulong[] columns = [0, 1, 2, 3, 4, 5, 6, 7];
-        DataColumnSidecarPool serverPool = new();
+        DataColumnSidecarPool serverPool = BeaconTestServices.CreateDataColumnSidecarPool();
         BeaconChainStore serverStore = BeaconTestServices.CreateBeaconChainStore();
         for (ulong slot = firstSlot; slot < firstSlot + 16; slot++)
         {
@@ -93,7 +93,7 @@ public class DataColumnSidecarsByRangeLoopbackTests
         }
 
         await using BeaconP2P server = CreateHost(serverStore, serverPool);
-        await using BeaconP2P client = CreateHost(BeaconTestServices.CreateBeaconChainStore(), new DataColumnSidecarPool());
+        await using BeaconP2P client = CreateHost(BeaconTestServices.CreateBeaconChainStore(), BeaconTestServices.CreateDataColumnSidecarPool());
         await server.StartAsync(token);
         await client.StartAsync(token);
 
@@ -113,7 +113,7 @@ public class DataColumnSidecarsByRangeLoopbackTests
             call.Arg<DataColumnSidecarsDial<DataColumnSidecarsByRangeRequest>>().OnSidecar!(delivered);
             return Task.FromException<ForkedDataColumnSidecars>(new AggregateException(new Eth2ReqRespException("Truncated response chunk: Unable to read beyond the end of the stream.")));
         });
-        await using BeaconP2P client = CreateHost(BeaconTestServices.CreateBeaconChainStore(), new DataColumnSidecarPool());
+        await using BeaconP2P client = CreateHost(BeaconTestServices.CreateBeaconChainStore(), BeaconTestServices.CreateDataColumnSidecarPool());
 
         PartialSidecarsException? partial = await Assert.CatchAsync<PartialSidecarsException>(async () => await client.RequestDataColumnSidecarsByRangeAsync(session, 5, 1, [3, 4], default));
 
@@ -179,7 +179,7 @@ public class DataColumnSidecarsByRangeLoopbackTests
             await Task.Delay(System.Threading.Timeout.Infinite, ct);
             return new ForkedDataColumnSidecars([], []);
         });
-        await using BeaconP2P client = CreateHost(BeaconTestServices.CreateBeaconChainStore(), new DataColumnSidecarPool());
+        await using BeaconP2P client = CreateHost(BeaconTestServices.CreateBeaconChainStore(), BeaconTestServices.CreateDataColumnSidecarPool());
 
         Exception? thrown = await Assert.CatchAsync<Exception>(async () => await client.RequestDataColumnSidecarsByRangeAsync(session, 5, 1, [3], shutdown.Token));
 
@@ -199,7 +199,7 @@ public class DataColumnSidecarsByRangeLoopbackTests
         (DataColumnSidecarPool serverPool, BeaconChainStore serverStore) = CreateCanonicalSidecarStore(slot, column);
 
         await using BeaconP2P server = CreateHost(serverStore, serverPool);
-        await using BeaconP2P client = CreateHost(BeaconTestServices.CreateBeaconChainStore(), new DataColumnSidecarPool());
+        await using BeaconP2P client = CreateHost(BeaconTestServices.CreateBeaconChainStore(), BeaconTestServices.CreateDataColumnSidecarPool());
         await server.StartAsync(token);
         await client.StartAsync(token);
         ISession toServer = await PeerSessionNodes.DialAsync(client, server, token);
@@ -258,17 +258,17 @@ public class DataColumnSidecarsByRangeLoopbackTests
     }
 
     private static BeaconP2P CreateHost(BeaconChainStore store, DataColumnSidecarPool pool, SlotClock? clock = null) =>
-        new(new BeaconChainConfig { P2PPort = 0 }, Spec, store, new BeaconChainStatusHolder(Spec, Timestamper.Default), new LocalMetadataSource(), pool, new ExecutionPayloadEnvelopePool(), LimboLogs.Instance, clock: clock);
+        new(new BeaconChainConfig { P2PPort = 0 }, Spec, store, new BeaconChainStatusHolder(Spec, Timestamper.Default), new LocalMetadataSource(), pool, BeaconTestServices.CreateMemoryExecutionPayloadEnvelopePool(), LimboLogs.Instance, clock: clock);
 
     private static BeaconP2P CreateShortTimeoutClient() =>
         new(new BeaconChainConfig { P2PPort = 0 }, Spec, BeaconTestServices.CreateBeaconChainStore(), new BeaconChainStatusHolder(Spec, Timestamper.Default),
-            new LocalMetadataSource(), new DataColumnSidecarPool(), new ExecutionPayloadEnvelopePool(), LimboLogs.Instance)
+            new LocalMetadataSource(), BeaconTestServices.CreateDataColumnSidecarPool(), BeaconTestServices.CreateMemoryExecutionPayloadEnvelopePool(), LimboLogs.Instance)
         { RequestTimeout = ShortRequestTimeout };
 
     private static (DataColumnSidecarPool serverPool, BeaconChainStore serverStore) CreateCanonicalSidecarStore(ulong slot, ulong column)
     {
         Hash256 root = Keccak.Compute("canonical");
-        DataColumnSidecarPool serverPool = new();
+        DataColumnSidecarPool serverPool = BeaconTestServices.CreateDataColumnSidecarPool();
         serverPool.Add(root, slot, DataColumnSidecarTestFixture.BuildValidSidecar(column, slot, blobCount: 1));
         BeaconChainStore serverStore = BeaconTestServices.CreateBeaconChainStore();
         serverStore.SetCanonicalRoot(slot, root);

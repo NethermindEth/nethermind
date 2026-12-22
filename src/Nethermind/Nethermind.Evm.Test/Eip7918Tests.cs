@@ -17,7 +17,7 @@ public class Eip7918Tests : VirtualMachineTestsBase
     [Test]
     [TestCaseSource(nameof(GenerateTestCases))]
     public void Excess_blob_gas_is_calculated_properly(
-        (ulong parentExcessBlobGas, int parentBlobsCount, ulong parentBaseFee, ulong expectedExcessBlobGas) testCase,
+        (ulong parentExcessBlobGas, int parentBlobsCount, UInt256 parentBaseFee, ulong expectedExcessBlobGas) testCase,
         IReleaseSpec spec)
     {
         BlockHeader parentHeader = Build.A.BlockHeader
@@ -35,7 +35,7 @@ public class Eip7918Tests : VirtualMachineTestsBase
 
         foreach (IReleaseSpec spec in specs)
         {
-            foreach ((ulong parentExcessBlobGas, int parentBlobsCount, ulong parentBaseFee, ulong expectedExcessBlobGas) testCase in ExcessBlobGasTestCaseSource(spec))
+            foreach ((ulong parentExcessBlobGas, int parentBlobsCount, UInt256 parentBaseFee, ulong expectedExcessBlobGas) testCase in ExcessBlobGasTestCaseSource(spec))
             {
                 yield return new TestCaseData(testCase, spec)
                     .SetName($"ExcessBlobGasTest_{spec.GetType().Name}_{testCase}");
@@ -43,7 +43,7 @@ public class Eip7918Tests : VirtualMachineTestsBase
         }
     }
 
-    private static IEnumerable<(ulong parentExcessBlobGas, int parentBlobsCount, ulong parentBaseFee, ulong expectedExcessBlobGas)>
+    private static IEnumerable<(ulong parentExcessBlobGas, int parentBlobsCount, UInt256 parentBaseFee, ulong expectedExcessBlobGas)>
         ExcessBlobGasTestCaseSource(IReleaseSpec spec)
     {
         ulong targetBlobGasPerBlock = spec.GasCosts.TargetBlobGasPerBlock;
@@ -66,6 +66,21 @@ public class Eip7918Tests : VirtualMachineTestsBase
             (int)spec.TargetBlobCount,
             1_000_000_000,
             4 * targetBlobGasPerBlock / 3);
+
+        // The blob fee fits in 256 bits, but multiplying it by GasPerBlob overflows.
+        yield return (888_597_561, 0, (UInt256)63 << 237, 888_597_561 - targetBlobGasPerBlock);
+        yield return (888_597_561, 0, UInt256.MaxValue, 888_597_561 - targetBlobGasPerBlock);
+
+        // The reserve floor exceeds 256 bits even though the blob fee is small.
+        yield return (targetBlobGasPerBlock + 1, 0, UInt256.One << 243, targetBlobGasPerBlock + 1);
+
+        // Both products overflow; compare correctly on either side of their equality boundary.
+        const ulong largeExcessBlobGas = 850_000_000;
+        BlobGasCalculator.TryCalculateFeePerBlobGas(largeExcessBlobGas, spec.BlobBaseFeeUpdateFraction, out UInt256 largeBlobFee);
+        UInt256 largeBaseFee = largeBlobFee << 4;
+        yield return (largeExcessBlobGas, 0, largeBaseFee - UInt256.One, largeExcessBlobGas - targetBlobGasPerBlock);
+        yield return (largeExcessBlobGas, 0, largeBaseFee, largeExcessBlobGas - targetBlobGasPerBlock);
+        yield return (largeExcessBlobGas, 0, largeBaseFee + UInt256.One, largeExcessBlobGas);
 
         // target above floor
         yield return (spec.GasCosts.TargetBlobGasPerBlock + 1, 0, 1, 1);

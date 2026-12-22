@@ -50,7 +50,7 @@ public class PosForwardHeaderProviderCacheTests
         _chainLevelHelper = Substitute.For<IChainLevelHelper>();
         // `ChainLevelHelper.GetStartingPoint` in the walk-back path returns the anchor at
         // `BestKnownNumber`, so `headers[0].Number == BestKnownNumber` (here `0`).
-        _chainLevelHelper.GetNextHeaders(default, default, default).ReturnsForAnyArgs(_ => BuildSequentialHeaders(start: 0, count: CachedBatchSize));
+        _chainLevelHelper.GetNextHeaders(default, default).ReturnsForAnyArgs(_ => BuildSequentialHeaders(start: 0, count: CachedBatchSize));
 
         // GetBlockConsensusInfo returns (false, false) unless a test configures it, so every header is pre-merge.
         _poSSwitcher = Substitute.For<IPoSSwitcher>();
@@ -119,7 +119,7 @@ public class PosForwardHeaderProviderCacheTests
     }
 
     private void AssertChainLevelCalls(int expected) =>
-        _chainLevelHelper.ReceivedWithAnyArgs(expected).GetNextHeaders(default, default, default);
+        _chainLevelHelper.ReceivedWithAnyArgs(expected).GetNextHeaders(default, default);
 
     private async Task ExpectCalls(int expected, Action<IOwnedReadOnlyList<BlockHeader?>> between, ulong firstSkip = 0, ulong firstMax = Requested, ulong secondSkip = 0, ulong secondMax = Requested)
     {
@@ -194,7 +194,7 @@ public class PosForwardHeaderProviderCacheTests
         {
             header.Difficulty = header.Number <= 9 ? 1_000UL : 0UL;
             totalDifficulty += header.Difficulty;
-            header.TotalDifficulty = totalDifficulty;
+            _blockTree.GetTotalDifficulty(Arg.Is<BlockHeader>(h => h.Hash == header.Hash)).Returns((UInt256?)totalDifficulty);
         }
 
         await AssertFreshBatchHint(batch, "0-9");
@@ -202,7 +202,7 @@ public class PosForwardHeaderProviderCacheTests
 
     private async Task AssertFreshBatchHint(BlockHeader[] batch, string expectedHint)
     {
-        _chainLevelHelper.GetNextHeaders(default, default, default).ReturnsForAnyArgs(batch);
+        _chainLevelHelper.GetNextHeaders(default, default).ReturnsForAnyArgs(batch);
         List<string> hints = [];
         ConcurrentBag<ulong> preMergeSeals = [];
         _sealValidator.When(v => v.HintValidationRange(Arg.Any<Guid>(), Arg.Any<ulong>(), Arg.Any<ulong>()))
@@ -219,6 +219,23 @@ public class PosForwardHeaderProviderCacheTests
             Assert.That(string.Join(", ", hints), Is.EqualTo(preMergeRange), "the hint must match the seals the pre-merge validator checks");
             Assert.That(_mergeSealValidator.Seals, Is.EquivalentTo(batch.Where(h => h is not null).Select(h => h.Number)), "every header must still have its seal validated, once");
         }
+    }
+
+    [Test]
+    public async Task Forces_only_the_last_and_a_random_seal_of_headers_from_the_block_tree()
+    {
+        using IOwnedReadOnlyList<BlockHeader?>? fresh = await Get();
+
+        _sealValidator.Received(2).ValidateSeal(Arg.Any<BlockHeader>(), true);
+        _sealValidator.Received(CachedBatchSize - 2).ValidateSeal(Arg.Any<BlockHeader>(), false);
+
+        _sealValidator.ClearReceivedCalls();
+        using IOwnedReadOnlyList<BlockHeader?>? cached = await Get();
+
+        AssertChainLevelCalls(1);
+        _sealValidator.Received(2).ValidateSeal(Arg.Any<BlockHeader>(), true);
+        _sealValidator.Received(1).ValidateSeal(cached![Requested - 1]!, true);
+        _sealValidator.Received(Requested - 2).ValidateSeal(Arg.Any<BlockHeader>(), false);
     }
 
     [Test]
@@ -253,7 +270,7 @@ public class PosForwardHeaderProviderCacheTests
     public async Task Cache_is_invalidated_on_ascending_reorg_starting_below_cached_range()
     {
         const ulong cacheStart = 100;
-        _chainLevelHelper.GetNextHeaders(default, default, default).ReturnsForAnyArgs(_ => BuildSequentialHeaders(start: cacheStart, count: CachedBatchSize));
+        _chainLevelHelper.GetNextHeaders(default, default).ReturnsForAnyArgs(_ => BuildSequentialHeaders(start: cacheStart, count: CachedBatchSize));
         _blockTree.BestKnownNumber.Returns(cacheStart);
 
         using IOwnedReadOnlyList<BlockHeader?>? first = await Get();

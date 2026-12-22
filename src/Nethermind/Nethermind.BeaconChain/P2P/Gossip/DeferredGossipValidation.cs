@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using Nethermind.Core.Caching;
+using Nethermind.Core.Metric;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Protocols.Pubsub;
 using Nethermind.Libp2p.Protocols.Pubsub.Dto;
@@ -200,6 +202,7 @@ internal sealed class DeferredGossipValidation(
     /// <remarks>The router drops the pending message once the returned task ends, so it ends only after the verdict reached the router.</remarks>
     public async Task ValidateAsync(PeerId source, Message message)
     {
+        long started = Stopwatch.GetTimestamp();
         // A message whose reservation expired before dispatch was released already; it is validated unreserved.
         Action? release = _reservations.TryRemove(message, out Reservation? reservation) ? reservation.Release : null;
         bool vote = reservation?.Vote ?? IsVote(message, message.CalculateSize());
@@ -243,6 +246,10 @@ internal sealed class DeferredGossipValidation(
             }
 
             await verdict.Completion.WaitAsync(timeout, stopping);
+            if (Metrics.BeaconChainGossipVerdictMicros is not NoopMetricObserver)
+            {
+                Metrics.ObserveMicros(Metrics.BeaconChainGossipVerdictMicros, started, GossipMessageValidator.TopicKindLabel(message.Topic));
+            }
         }
         catch (Exception e) when (e is TimeoutException or OperationCanceledException)
         {

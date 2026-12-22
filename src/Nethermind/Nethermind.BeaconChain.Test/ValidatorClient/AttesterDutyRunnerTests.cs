@@ -1,11 +1,18 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Collections;
 using Nethermind.BeaconChain.Spec;
+using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.Sync;
+using Nethermind.BeaconChain.Test.ValidatorApi;
 using Nethermind.BeaconChain.Types;
 using Nethermind.BeaconChain.ValidatorApi;
+using Nethermind.BeaconChain.ValidatorApi.AggregatorDuties;
+using Nethermind.BeaconChain.ValidatorApi.AttesterDuties;
 using Nethermind.BeaconChain.ValidatorClient;
+using Nethermind.BeaconChain.ValidatorClient.AggregatorDuties;
+using Nethermind.BeaconChain.ValidatorClient.AttesterDuties;
 using Nethermind.Core;
 using Nethermind.Core.Attributes;
 using Nethermind.Core.Crypto;
@@ -27,6 +34,10 @@ public class AttesterDutyRunnerTests
     private static readonly ulong LastSlot = (Epoch + 1) * Spec.SlotsPerEpoch - 1;
     private static readonly ulong FailingSlot = LastSlot - 5;
     private static readonly long AttestationDueMs = (long)(Spec.SecondsPerSlot * 1000 * GloasTiming.AttestationDueBps / Presets.BasisPoints);
+    private static readonly long AggregateDueMs = (long)(Spec.SecondsPerSlot * 1000 * GloasTiming.AggregateDueBps / Presets.BasisPoints);
+
+    /// <summary>The length of every committee the harness serves, of which <c>is_aggregator</c> selects one member in eight.</summary>
+    private const int CommitteeLength = 128;
     private static readonly TimeSpan RunBound = TimeSpan.FromSeconds(30);
 
     [Test]
@@ -85,7 +96,7 @@ public class AttesterDutyRunnerTests
         Assert.That(harness.Submitted, Is.EqualTo(firstSigningFails
             ? new[] { new[] { Attestation(FailingSlot + 1, 2) } }
             : [[Attestation(FailingSlot, 1)], [Attestation(FailingSlot + 1, 2)]]));
-        Assert.That(harness.Signer.ReceivedCalls().Count(), Is.EqualTo(2));
+        Assert.That(harness.Signer.ReceivedCalls().Count(static call => call.GetMethodInfo().Name == nameof(IValidatorSigner.SignAttestation)), Is.EqualTo(2));
         Assert.That(Skipped("AlreadySigned") - alreadySignedBefore, Is.EqualTo(1));
     }
 
@@ -147,7 +158,7 @@ public class AttesterDutyRunnerTests
         Assert.That(harness.Submitted, Is.EqualTo(new[] { new[] { Attestation(FailingSlot, 1) } }));
         Assert.That(lookedUp, Is.EqualTo(new[] { new[] { Key(1), Key(2), Key(3) }, [Key(2)] }));
         Assert.That(Skipped("IndexReassigned") - reassignedBefore, Is.EqualTo(1));
-        Assert.That(harness.Signer.ReceivedCalls().Count(), Is.EqualTo(1));
+        Assert.That(harness.Signer.ReceivedCalls().Count(static call => call.GetMethodInfo().Name == nameof(IValidatorSigner.SignAttestation)), Is.EqualTo(1));
     }
 
     [Test]
@@ -181,6 +192,8 @@ public class AttesterDutyRunnerTests
         yield return Failure("Failed", static harness => harness.Node.Configure().ProduceAttestationData(FailingSlot, Arg.Any<ulong>(), Arg.Any<CancellationToken>()).Throws(new InvalidOperationException("a bug")));
         yield return Failure("SignerRefused", static harness => harness.Signer.Configure().SignAttestation(Key(1), Arg.Any<AttestationData>(), Arg.Any<CancellationToken>()).Throws(new ValidatorSignerException("slashable", refused: true, innerException: null)));
         yield return Failure("SignerUnreachable", static harness => harness.Signer.Configure().SignAttestation(Key(1), Arg.Any<AttestationData>(), Arg.Any<CancellationToken>()).Throws(new ValidatorSignerException("timed out", refused: false, innerException: null)));
+        // An exception the signer client does not wrap, such as for a response charset it cannot decode.
+        yield return Failure("SignerFailed", static harness => harness.Signer.Configure().SignAttestation(Key(1), Arg.Any<AttestationData>(), Arg.Any<CancellationToken>()).Throws(new InvalidOperationException("The character set provided in ContentType is invalid.")));
         yield return Failure("RefusedOnSubmit", static harness => harness.Node.Configure().SubmitAttestations(Arg.Is<IReadOnlyList<SingleAttestation>>(batch => batch[0].Data!.Slot == FailingSlot), Arg.Any<CancellationToken>())
             .Returns(new ValueTask<IReadOnlyList<SubmissionFailure>>([new SubmissionFailure(0, "The signature is invalid.")])));
 
@@ -201,6 +214,101 @@ public class AttesterDutyRunnerTests
         Assert.That(Skipped(reason) - skippedBefore, Is.EqualTo(1));
         Assert.That(Metrics.BeaconChainValidatorSignerFailures - signerFailuresBefore, Is.EqualTo(reason.StartsWith("Signer", StringComparison.Ordinal) ? 1UL : 0UL));
         Assert.That(Metrics.BeaconChainValidatorAttestationsSubmitted - submittedBefore, Is.EqualTo(1UL));
+    }
+
+    [Test]
+    public async Task Aggregates_two_thirds_into_the_slot_for_the_validators_their_selection_proof_selects_after_telling_the_node_ahead()
+    {
+        // Validators 1 and 2 attest in the epoch's last slot in committees 1 and 2; only validator 1's selection proof selects it.
+        Harness harness = new(Spec, [(1, LastSlot), (2, LastSlot)]);
+        harness.Signer.Configure().SignAggregationSlot(Key(1), LastSlot, Arg.Any<CancellationToken>()).Returns(new ValueTask<BlsSignature>(SelectionProof(aggregates: true)));
+        ulong submittedBefore = Metrics.BeaconChainValidatorAggregatesSubmitted;
+
+        await harness.RunFrom(LastSlot - 1, until: LastSlot + 1);
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(harness.Subscriptions, Is.EqualTo(new[]
+        {
+            new[] { new BeaconCommitteeSubscription(1, 1, 64, LastSlot, IsAggregator: true), new BeaconCommitteeSubscription(2, 2, 64, LastSlot, IsAggregator: false) },
+        }), "every duty is subscribed once, a slot ahead, with whether it aggregates");
+        Assert.That(harness.AggregatesAsked, Is.EqualTo(new[] { (LastSlot, SszRoots.HashTreeRoot(Harness.DataOf(Spec, LastSlot)), 1UL, SlotStartMs(LastSlot) + AggregateDueMs) }));
+        Assert.That(harness.SubmittedAggregates, Is.EqualTo(new[] { new[] { Aggregate(LastSlot, 1) } }));
+        Assert.That(Metrics.BeaconChainValidatorAggregatesSubmitted - submittedBefore, Is.EqualTo(1UL));
+    }
+
+    [Test]
+    public async Task A_refused_subscription_is_sent_again_next_slot_without_signing_the_selection_proofs_again()
+    {
+        Harness harness = new(Spec, [(1, LastSlot), (2, LastSlot)]);
+        harness.Signer.Configure().SignAggregationSlot(Key(1), LastSlot, Arg.Any<CancellationToken>()).Returns(new ValueTask<BlsSignature>(SelectionProof(aggregates: true)));
+        harness.Node.Configure().SubscribeToBeaconCommittees(default!, default).ReturnsForAnyArgs(call =>
+        {
+            harness.Subscriptions.Add([.. call.ArgAt<IReadOnlyList<BeaconCommitteeSubscription>>(0)]);
+            return harness.Subscriptions.Count == 1 ? throw new BeaconNodeApiException(BeaconNodeApiError.NotReady, "busy") : ValueTask.CompletedTask;
+        });
+
+        await harness.RunFrom(LastSlot - 2, until: LastSlot + 1);
+
+        BeaconCommitteeSubscription[] subscriptions = [new(1, 1, 64, LastSlot, IsAggregator: true), new(2, 2, 64, LastSlot, IsAggregator: false)];
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(harness.Subscriptions, Is.EqualTo(new[] { subscriptions, subscriptions }));
+        Assert.That(harness.Signer.ReceivedCalls().Count(static call => call.GetMethodInfo().Name == nameof(IValidatorSigner.SignAggregationSlot)), Is.EqualTo(2), "a selection proof never changes");
+        Assert.That(harness.SubmittedAggregates, Is.EqualTo(new[] { new[] { Aggregate(LastSlot, 1) } }));
+    }
+
+    [Test]
+    public async Task A_selection_proof_the_signer_fails_to_give_is_asked_again_next_slot_and_the_other_duties_go_on()
+    {
+        Harness harness = new(Spec, [(1, LastSlot), (2, LastSlot)]);
+        int selectionProofsAsked = 0;
+        harness.Signer.Configure().SignAggregationSlot(Key(1), LastSlot, Arg.Any<CancellationToken>()).Returns(_ => ++selectionProofsAsked == 1
+            ? throw new InvalidOperationException("The character set provided in ContentType is invalid.")
+            : new ValueTask<BlsSignature>(SelectionProof(aggregates: true)));
+
+        await harness.RunFrom(LastSlot - 2, until: LastSlot + 1);
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(harness.Subscriptions, Is.EqualTo(new[]
+        {
+            new[] { new BeaconCommitteeSubscription(2, 2, 64, LastSlot, IsAggregator: false) },
+            new[] { new BeaconCommitteeSubscription(1, 1, 64, LastSlot, IsAggregator: true) },
+        }), "the duty whose selection proof failed is subscribed a slot later");
+        Assert.That(harness.Submitted[^1], Is.EqualTo(new[] { Attestation(LastSlot, 1), Attestation(LastSlot, 2) }));
+        Assert.That(harness.SubmittedAggregates, Is.EqualTo(new[] { new[] { Aggregate(LastSlot, 1) } }));
+    }
+
+    private static IEnumerable<TestCaseData> FailedAggregations()
+    {
+        yield return Failure("NotFound", static harness => harness.Node.Configure().GetAggregateAttestation(FailingSlot, Arg.Any<Hash256>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>())
+            .Throws(new BeaconNodeApiException(BeaconNodeApiError.NotFound, "no attestation held")));
+        yield return Failure("Failed", static harness => harness.Node.Configure().GetAggregateAttestation(FailingSlot, Arg.Any<Hash256>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>())
+            .Throws(new InvalidOperationException("a bug")));
+        yield return Failure("NoAttestationData", static harness => harness.Node.Configure().ProduceAttestationData(FailingSlot, Arg.Any<ulong>(), Arg.Any<CancellationToken>())
+            .Throws(new BeaconNodeApiException(BeaconNodeApiError.NotReady, "syncing")));
+        yield return Failure("SignerUnreachable", static harness => harness.Signer.Configure().SignAggregateAndProof(Key(1), Arg.Any<AggregateAndProof>(), Arg.Any<CancellationToken>())
+            .Throws(new ValidatorSignerException("timed out", refused: false, innerException: null)));
+        yield return Failure("NotSubscribed", static harness => harness.Node.Configure().SubscribeToBeaconCommittees(Arg.Is<IReadOnlyList<BeaconCommitteeSubscription>>(batch => batch.Any(static subscription => subscription.Slot == FailingSlot)), Arg.Any<CancellationToken>())
+            .Throws(new BeaconNodeApiException(BeaconNodeApiError.NotReady, "busy")));
+        yield return Failure("RefusedOnSubmit", static harness => harness.Node.Configure().SubmitAggregateAndProofs(Arg.Is<IReadOnlyList<SignedAggregateAndProof>>(batch => batch[0].Message!.AggregatorIndex == 1), Arg.Any<CancellationToken>())
+            .Returns(new ValueTask<IReadOnlyList<SubmissionFailure>>([new SubmissionFailure(0, "The aggregate fails a beacon_aggregate_and_proof gossip rule.")])));
+
+        static TestCaseData Failure(string reason, Action<Harness> arrange) => new TestCaseData(reason, arrange).SetName($"Aggregation skipped as {reason}");
+    }
+
+    [TestCaseSource(nameof(FailedAggregations))]
+    public async Task A_failed_aggregation_is_skipped_with_its_reason_and_the_next_slot_still_aggregates(string reason, Action<Harness> arrange)
+    {
+        Harness harness = new(Spec, [(1, FailingSlot), (2, FailingSlot + 1)]);
+        harness.Signer.Configure().SignAggregationSlot(default, default, default).ReturnsForAnyArgs(new ValueTask<BlsSignature>(SelectionProof(aggregates: true)));
+        arrange(harness);
+        (long skippedBefore, ulong submittedBefore) = (SkippedAggregations(reason), Metrics.BeaconChainValidatorAggregatesSubmitted);
+
+        await harness.RunFrom(FailingSlot, until: FailingSlot + 2);
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(harness.SubmittedAggregates[^1], Is.EqualTo(new[] { Aggregate(FailingSlot + 1, 2) }));
+        Assert.That(SkippedAggregations(reason) - skippedBefore, Is.EqualTo(1));
+        Assert.That(Metrics.BeaconChainValidatorAggregatesSubmitted - submittedBefore, Is.EqualTo(1UL));
     }
 
     [Test]
@@ -243,6 +351,18 @@ public class AttesterDutyRunnerTests
 
     private static long Skipped(string reason) => Metrics.BeaconChainValidatorAttestationsSkipped.GetValueOrDefault(new StringLabel(reason));
 
+    private static long SkippedAggregations(string reason) => Metrics.BeaconChainValidatorAggregationsSkipped.GetValueOrDefault(new StringLabel(reason));
+
+    /// <summary>A selection proof that <c>is_aggregator</c> does or does not select in a committee of <see cref="CommitteeLength"/>.</summary>
+    private static BlsSignature SelectionProof(bool aggregates) =>
+        Enumerable.Range(0, 256).Select(static fill => FilledSignature((byte)fill)).First(proof => BeaconStateAccessors.IsAggregator(CommitteeLength, proof) == aggregates);
+
+    private static BlsSignature AggregateSignatureOf(ulong index) => FilledSignature((byte)(0xc0 + index));
+
+    /// <summary>What aggregator <paramref name="index"/> submits for <paramref name="slot"/>: the node's aggregate of its committee, signed.</summary>
+    private static (ulong Aggregator, ulong Slot, ulong Committee, BlsSignature SelectionProof, BlsSignature Signature) Aggregate(ulong slot, ulong index) =>
+        (index, slot, index, SelectionProof(aggregates: true), AggregateSignatureOf(index));
+
     private static ValueTask<SyncingStatus> Status(bool syncing, bool optimistic) => new(new SyncingStatus(0, syncing ? 64UL : 0UL, syncing, optimistic, ExecutionLayerOffline: false));
 
     /// <returns>The entries of <paramref name="keys"/> among validators 1 to <paramref name="registeredCount"/>.</returns>
@@ -279,13 +399,7 @@ public class AttesterDutyRunnerTests
             {
                 ulong slot = call.ArgAt<ulong>(0);
                 Produced.Add((slot, call.ArgAt<ulong>(1), Time.UtcNowOffset.ToUnixTimeMilliseconds()));
-                return new ValueTask<AttestationData>(new AttestationData
-                {
-                    Slot = slot,
-                    BeaconBlockRoot = FilledHash(0x10),
-                    Source = new Checkpoint { Epoch = spec.GetEpoch(slot) - 1, Root = FilledHash(0x11) },
-                    Target = new Checkpoint { Epoch = spec.GetEpoch(slot), Root = FilledHash(0x12) },
-                });
+                return new ValueTask<AttestationData>(DataOf(spec, slot));
             });
             Node.SubmitAttestations(default!, default).ReturnsForAnyArgs(call =>
             {
@@ -293,27 +407,59 @@ public class AttesterDutyRunnerTests
                 return new ValueTask<IReadOnlyList<SubmissionFailure>>([]);
             });
             Signer.SignAttestation(default, default!, default).ReturnsForAnyArgs(call => new ValueTask<BlsSignature>(SignatureOf(call.ArgAt<BlsPublicKey>(0).Bytes[0] - 0xa0UL)));
+            Signer.SignAggregationSlot(default, default, default).ReturnsForAnyArgs(new ValueTask<BlsSignature>(SelectionProof(aggregates: false)));
+            Signer.SignAggregateAndProof(default, default!, default).ReturnsForAnyArgs(call => new ValueTask<BlsSignature>(AggregateSignatureOf(call.ArgAt<AggregateAndProof>(1).AggregatorIndex)));
+            Node.SubscribeToBeaconCommittees(default!, default).ReturnsForAnyArgs(call =>
+            {
+                Subscriptions.Add([.. call.ArgAt<IReadOnlyList<BeaconCommitteeSubscription>>(0)]);
+                return ValueTask.CompletedTask;
+            });
+            Node.GetAggregateAttestation(default, default!, default, default).ReturnsForAnyArgs(call =>
+            {
+                (ulong slot, Hash256 dataRoot, ulong committeeIndex) = (call.ArgAt<ulong>(0), call.ArgAt<Hash256>(1), call.ArgAt<ulong>(2));
+                AggregatesAsked.Add((slot, dataRoot, committeeIndex, Time.UtcNowOffset.ToUnixTimeMilliseconds()));
+                return new ValueTask<Attestation>(new Attestation { Data = DataOf(spec, slot), CommitteeBits = new BitArray(Presets.MaxCommitteesPerSlot) { [(int)committeeIndex] = true } });
+            });
+            Node.SubmitAggregateAndProofs(default!, default).ReturnsForAnyArgs(call =>
+            {
+                SubmittedAggregates.Add([.. call.ArgAt<IReadOnlyList<SignedAggregateAndProof>>(0).Select(static signed => (signed.Message!.AggregatorIndex, signed.Message.Aggregate!.Data!.Slot,
+                    (ulong)signed.Message.Aggregate.CommitteeBits!.Cast<bool>().ToList().IndexOf(true), signed.Message.SelectionProof, signed.Signature))]);
+                return new ValueTask<IReadOnlyList<SubmissionFailure>>([]);
+            });
         }
 
         public ManualTimestamper Time { get; } = new();
         public SlotClock Clock { get; }
-        public IBeaconNodeValidatorApi Node { get; } = Substitute.For<IBeaconNodeValidatorApi>();
+        public IValidatorApis Node { get; } = Substitute.For<IValidatorApis>();
         public IValidatorSigner Signer { get; } = Substitute.For<IValidatorSigner>();
         public (ulong Validator, ulong Slot)[] Duties { get; set; }
         public Hash256 DependentRoot { get; set; } = FilledHash(0x01);
         public Action? AfterDelay { get; set; }
         /// <summary>The key the duties name for a validator index, which the registry lookup does not see.</summary>
         public Func<ulong, BlsPublicKey> KeyAt { get; set; } = Key;
-        public int MaxAttestationsPerSubmission { get; init; } = BeaconNodeValidatorApi.MaxAttestationsPerRequest;
+        public int MaxAttestationsPerSubmission { get; init; } = AttesterApi.MaxAttestationsPerRequest;
         public bool AskedBeyondNextEpoch { get; private set; }
         public List<(ulong Slot, ulong CommitteeIndex, long AtMs)> Produced { get; } = [];
         public List<(ulong Slot, ulong Validator, ulong Committee, BlsSignature Signature)[]> Submitted { get; } = [];
+        public List<BeaconCommitteeSubscription[]> Subscriptions { get; } = [];
+        public List<(ulong Slot, Hash256 DataRoot, ulong CommitteeIndex, long AtMs)> AggregatesAsked { get; } = [];
+        public List<(ulong Aggregator, ulong Slot, ulong Committee, BlsSignature SelectionProof, BlsSignature Signature)[]> SubmittedAggregates { get; } = [];
+
+        /// <summary>The attestation data the node produces for <paramref name="slot"/>.</summary>
+        public static AttestationData DataOf(BeaconChainSpec spec, ulong slot) => new()
+        {
+            Slot = slot,
+            BeaconBlockRoot = FilledHash(0x10),
+            Source = new Checkpoint { Epoch = spec.GetEpoch(slot) - 1, Root = FilledHash(0x11) },
+            Target = new Checkpoint { Epoch = spec.GetEpoch(slot), Root = FilledHash(0x12) },
+        };
 
         public AttesterDutyRunner Runner(Func<TimeSpan, CancellationToken, Task> delay) =>
-            new(new ValidatorClientConfig { Enabled = true, PublicKeys = [Key(1).ToString(), Key(2).ToString(), Key(3).ToString()] }, Node, Signer, _spec, Clock, LimboLogs.Instance)
+            new(new ValidatorClientConfig { Enabled = true, PublicKeys = [Key(1).ToString(), Key(2).ToString(), Key(3).ToString()] }, Node, Node,
+                new Attester(Node, Node, Signer, _spec, Clock, LimboLogs.Instance) { Delay = delay, MaxAttestationsPerSubmission = MaxAttestationsPerSubmission },
+                new Aggregator(Node, Node, Signer, Clock, LimboLogs.Instance), _spec, Clock, LimboLogs.Instance)
             {
                 Delay = delay,
-                MaxAttestationsPerSubmission = MaxAttestationsPerSubmission,
             };
 
         /// <summary>Runs from the start of <paramref name="from"/> until the clock reaches the start of <paramref name="until"/>.</summary>
@@ -338,7 +484,7 @@ public class AttesterDutyRunnerTests
             foreach ((ulong validator, ulong slot) in Duties)
             {
                 if (_spec.GetEpoch(slot) == epoch && validatorIndices.Contains(validator))
-                    duties.Add(new AttesterDuty(KeyAt(validator), validator, validator, 128, 64, 0, slot));
+                    duties.Add(new AttesterDuty(KeyAt(validator), validator, validator, CommitteeLength, 64, 0, slot));
             }
 
             return new DutiesResult<AttesterDuty>(DependentRoot, ExecutionOptimistic: false, duties);

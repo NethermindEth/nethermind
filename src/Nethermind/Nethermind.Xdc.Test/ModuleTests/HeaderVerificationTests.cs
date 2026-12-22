@@ -5,8 +5,8 @@ using Autofac;
 using Nethermind.Consensus;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
+using Nethermind.Core.Messages;
 using Nethermind.Core.Crypto;
-using Nethermind.Core.Extensions;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
 using Nethermind.Serialization.Rlp;
@@ -33,6 +33,7 @@ internal class HeaderVerificationTests
     public async Task Setup()
     {
         xdcTestBlockchain = await XdcTestBlockchain.Create();
+        xdcTestBlockchain.Timestamper.Set(DateTimeOffset.FromUnixTimeSeconds((long)xdcTestBlockchain.BlockTree.Head!.Timestamp).UtcDateTime);
         xdcHeaderValidator = xdcTestBlockchain.Container.Resolve<IHeaderValidator>();
         xdcSigner = xdcTestBlockchain.Container.Resolve<ISigner>();
         extraConsensusDataDecoder = new();
@@ -93,14 +94,35 @@ internal class HeaderVerificationTests
         Assert.That(result, Is.False);
     }
 
-    [Test]
-    public void EpochSwitchBlock_With_NotLegit_PenaltiesSet_Fails()
+    [TestCase(1, null)]
+    [TestCase(19, null)]
+    [TestCase(Address.Size, "Penalties does not match.")]
+    public void EpochSwitchBlock_With_Appended_Penalty_Bytes(int appendedBytes, string? expectedError)
     {
-        XdcBlockHeader penaltiesNotLegit = GetLastHeader(true);
-        BlockHeader? penaltiesNotLegitParent = xdcTestBlockchain.BlockTree.FindHeader(penaltiesNotLegit.ParentHash!);
-        penaltiesNotLegit.Penalties = [.. penaltiesNotLegit.Penalties!, .. TestItem.AddressA.Bytes];
-        bool result = xdcHeaderValidator.Validate(penaltiesNotLegit, penaltiesNotLegitParent!);
-        Assert.That(result, Is.False);
+        XdcBlockHeader header = GetLastHeader(true);
+        BlockHeader parent = xdcTestBlockchain.BlockTree.FindHeader(header.ParentHash!)!;
+        PrivateKey leaderKey = xdcTestBlockchain.MasterNodeCandidates.First(k => k.Address == header.Beneficiary);
+        header.Penalties = [.. header.Penalties ?? [], .. new byte[appendedBytes]];
+        header.PenaltiesAddress = null;
+        header.Validator = new EthereumEcdsa(0).Sign(leaderKey, new XdcHeaderDecoder().ComputeValueHash(header, RlpBehaviors.ForSealing)).BytesWithRecovery;
+        header.Hash = header.CalculateHash().ToHash256();
+
+        bool result = xdcHeaderValidator.Validate(header, parent, false, out string? error);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(expectedError is null), error);
+            Assert.That(error, Is.EqualTo(expectedError));
+        }
+    }
+
+    [Test]
+    public void PenaltiesAddress_Keeps_Whole_Addresses_Before_Trailing_Partial([Values(1, 19)] int trailingBytes)
+    {
+        XdcBlockHeader header = Build.A.XdcBlockHeader().TestObject;
+        header.Penalties = [.. TestItem.AddressA.Bytes, .. TestItem.AddressB.Bytes, .. new byte[trailingBytes]];
+
+        Assert.That(header.PenaltiesAddress, Is.EqualTo(new[] { TestItem.AddressA, TestItem.AddressB }));
     }
 
     [Test]
@@ -203,13 +225,21 @@ internal class HeaderVerificationTests
     }
 
     [Test]
-    public void Block_From_Future_Fails()
+    public async Task Block_From_Future_Fails()
     {
-        XdcBlockHeader blockFromFutureBlock = GetLastHeader(false);
-        BlockHeader? blockFromFutureBlockParent = xdcTestBlockchain.BlockTree.FindHeader(blockFromFutureBlock.ParentHash!);
-        blockFromFutureBlock.Timestamp = (ulong)DateTime.UtcNow.ToUnixTimeSeconds() + 10000;
-        bool result = xdcHeaderValidator.Validate(blockFromFutureBlock, blockFromFutureBlockParent!);
-        Assert.That(result, Is.False);
+        Block block = GetLastBlock(false);
+        BlockHeader parent = xdcTestBlockchain.BlockTree.FindHeader(block.ParentHash!)
+            ?? throw new AssertionException("Missing parent.");
+        block.Header.Timestamp += 16;
+        await xdcTestBlockchain.SealEngine.SealBlock(block, default);
+
+        bool result = xdcHeaderValidator.Validate(block.Header, parent, false, out string? error);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.False);
+            Assert.That(error, Is.EqualTo(BlockErrorMessages.FutureSealParameters));
+        }
     }
 
     [Test]
@@ -228,7 +258,7 @@ internal class HeaderVerificationTests
         XdcBlockHeader nonEpochSwitchWithValidators = GetLastHeader(false);
         nonEpochSwitchWithValidators.Validators = xdcTestBlockchain.MasterNodeCandidates.SelectMany(addr => addr.Address.Bytes.ToArray()).ToArray(); // implement helper to return acc1 addr bytes
         BlockHeader? nonEpochSwitchWithValidatorsParent = xdcTestBlockchain.BlockTree.FindHeader(nonEpochSwitchWithValidators.ParentHash!);
-        bool result = xdcHeaderValidator.Validate(nonEpochSwitchWithValidators, nonEpochSwitchWithValidatorsParent);
+        bool result = xdcHeaderValidator.Validate(nonEpochSwitchWithValidators, nonEpochSwitchWithValidatorsParent!);
         Assert.That(result, Is.False);
     }
 
@@ -237,7 +267,7 @@ internal class HeaderVerificationTests
     {
         XdcBlockHeader happyPathHeader = GetLastHeader(true);
         BlockHeader? happyPathParent = xdcTestBlockchain.BlockTree.FindHeader(happyPathHeader.ParentHash!);
-        bool result = xdcHeaderValidator.Validate(happyPathHeader, happyPathParent);
+        bool result = xdcHeaderValidator.Validate(happyPathHeader, happyPathParent!);
         Assert.That(result, Is.True);
     }
 
@@ -247,7 +277,7 @@ internal class HeaderVerificationTests
         XdcBlockHeader happyPathHeader = GetLastHeader(false);
         BlockHeader? happyPathParent = xdcTestBlockchain.BlockTree.FindHeader(happyPathHeader.ParentHash!);
 
-        bool result = xdcHeaderValidator.Validate(happyPathHeader, happyPathParent);
+        bool result = xdcHeaderValidator.Validate(happyPathHeader, happyPathParent!);
         Assert.That(result, Is.True);
     }
 

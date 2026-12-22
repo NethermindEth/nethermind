@@ -97,7 +97,7 @@ public class FrameTxBlobRevalidationReloadMeasurement
     /// sidecar-free form has lost the prefix the sweep reads.</summary>
     private void AssertEveryFormIsReadable()
     {
-        Transaction sample = _samples[0].Transaction;
+        MempoolTransaction sample = _samples[0];
 #pragma warning disable NUnit2045 // Storage reads must succeed before their returned transactions are dereferenced.
         Assert.That(_storage.TryGet(sample.Hash!.ValueHash256, sample.SenderAddress!, sample.Timestamp, out MempoolTransaction? full), Is.True);
 #pragma warning restore NUnit2045
@@ -113,7 +113,7 @@ public class FrameTxBlobRevalidationReloadMeasurement
     {
         long before = GC.GetAllocatedBytesForCurrentThread();
         long start = Stopwatch.GetTimestamp();
-        foreach ((Transaction tx, _) in _samples)
+        foreach (MempoolTransaction tx in _samples)
         {
             _storage.TryGet(tx.Hash!.ValueHash256, tx.SenderAddress!, tx.Timestamp, out _);
         }

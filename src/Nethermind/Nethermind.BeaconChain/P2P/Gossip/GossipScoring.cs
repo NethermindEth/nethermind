@@ -17,8 +17,8 @@ namespace Nethermind.BeaconChain.P2P.Gossip;
 /// </para>
 /// <para>
 /// Every other component weighs nothing. Time in mesh and first deliveries (P1, P2) would let earlier deliveries mask an invalid one,
-/// and mesh delivery deficits (P3, P3b) would charge an honest peer of a sparse topic. Shared addresses (P6) are not recorded by the
-/// library, and broken IWANT promises (P7) cost a peer that this node merely could not answer in time.
+/// and mesh delivery deficits (P3, P3b) would charge an honest peer of a sparse topic. Shared addresses (P6) can be legitimate behind
+/// NAT, and broken IWANT promises (P7) cost a peer that this node merely could not answer in time.
 /// </para>
 /// </remarks>
 internal static class GossipScoring

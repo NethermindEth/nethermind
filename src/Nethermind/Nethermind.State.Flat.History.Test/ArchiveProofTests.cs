@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
@@ -571,16 +572,36 @@ public class ArchiveProofTests
     }
 
     [Test]
-    public void A_small_storage_trie_gets_no_storage_rows_under_the_default_policy_and_still_proves()
+    public void A_small_storage_trie_uses_its_own_rows_when_another_contract_shares_the_prefix()
     {
         _policy = new CommitmentDepthPolicy(intervalLog2: CommitmentDepthPolicy.MinIntervalLog2);
         BuildCommitments();
 
+        IDb column = _historyColumns.GetColumnDb(FlatHistoryColumns.StorageHistory);
+        byte[] account = Keccak.Compute(Contract.Bytes).BytesToArray();
+        IDb commitments = _historyColumns.GetColumnDb(FlatHistoryColumns.StorageCommitments);
+        Span<byte> prefix = stackalloc byte[CommitmentKeyLayout.MaxKeyLength];
+        int length = CommitmentKeyLayout.WriteScopedPathPrefix(prefix, account.AsSpan(0, CommitmentKeyLayout.IdentityLength), TreePath.Empty, exact: true);
+        Span<byte> row = stackalloc byte[CommitmentKeyLayout.MaxKeyLength];
+        int rowLength = CommitmentKeyLayout.WriteRowKey(row, 0, CommitmentKeyLayout.FineTier, prefix[..length], 0);
+        byte[] root = row[..(rowLength - CommitmentKeyLayout.SuffixLength)].ToArray();
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(_historyColumns.GetColumnDb(FlatHistoryColumns.StorageCommitments).GetAllKeys(), Is.Empty,
-                "a trie of a handful of slots never reaches the rows signal depth; its whole rebuild is one range scan, so rows for it would only duplicate the slot history");
-            foreach (ulong block in (ulong[])[3, 64, 100, Blocks]) AssertProofMatchesTheTrie(Contract, block, ContractSlots);
+            Assert.That(commitments.GetAllKeys().Any(k => k.AsSpan().StartsWith(root)), Is.True);
+            Assert.That(_policy.StorageTier(1, 1), Is.EqualTo(CommitmentTier.Checkpoint));
+        }
+        byte[] key = AllKeys(column).First(k => k.AsSpan(0, 4).SequenceEqual(account.AsSpan(0, 4)));
+        key[4 + Hash256.Size] ^= 1;
+        for (int i = 0; i < 2048; i++)
+        {
+            BinaryPrimitives.WriteInt32BigEndian(key.AsSpan(4), i);
+            column.PutSpan(key, [1]);
+        }
+
+        foreach (ulong block in (ulong[])[3, 64, 100, Blocks])
+        {
+            AccountProof proof = ProveFromArchive(Contract, block, maxScannedRows: 1024, ContractSlots);
+            AssertProofsMatch(proof, _chain.ExpectedProof(Contract, block, ContractSlots), Contract, block);
         }
     }
 
