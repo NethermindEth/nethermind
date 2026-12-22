@@ -81,18 +81,3 @@ neither has, reported apart.
 | Consistency across restarts | crash (sync 1), two clean restarts (sync 1), stop + move + resume and a restart at the tip (sync 2) |
 | Recovery from interrupted sync | `kill -9` mid-sync replayed 364 committed blocks from their recorded results and resumed |
 | Reorganisations | none occurred on Rabdi during either sync. Covered by tests on real blocks: a sibling of block 101 restores the GolemDB copy at 100 and replays, then the original branch is restored the same way; without a copy the node refuses rather than diverges |
-
-## State sync on Rabdi (`arkiv/1`)
-
-A fresh node (Nethermind + plugin, `Sync.SnapSync=true`, empty datadir) joined from the archive node above, its only
-peer, at block 780 017. The public watchers' beacon nodes were down for maintenance at the time, so a script played the
-consensus client: forkchoice at 780 016 (the sync pivot), then block 780 017's payload.
-
-| | |
-| --- | --- |
-| Headers 0 – 780 016 from the archive node | under 2 s |
-| Store copy served by the archive node at its head, 780 017 | made in about 2 s, 7 files, 4 215 MiB |
-| Fetched over `arkiv/1` (loopback, 1 MiB chunks, 2 in flight) | 18.2 s, up to 356 MiB/s |
-| Checked | head commit tagged with block 780 017's hash, root equal to its header's `stateRoot` |
-| Local account trie | 1 846 accounts, from the store's `#recordKeys` |
-| Against the archive node at 780 017 | 168 checks (balances, nonces, entity count, query page, 100 entities), 0 mismatches |
