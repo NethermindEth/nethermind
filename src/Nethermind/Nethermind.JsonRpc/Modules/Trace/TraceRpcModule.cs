@@ -387,7 +387,7 @@ namespace Nethermind.JsonRpc.Modules.Trace
                 return ResultWrapper<ParityTxTraceFromReplay?>.Success(null);
             }
 
-            SearchResult<BlockHeader> parentSearch = blockFinder.SearchForHeader(new BlockParameter(block.Header.ParentHash));
+            SearchResult<BlockHeader> parentSearch = blockFinder.SearchForHeader(new BlockParameter(block.Header.ParentHash!));
             if (parentSearch.IsError)
             {
                 return ResultWrapper<ParityTxTraceFromReplay?>.Fail(parentSearch);
@@ -395,7 +395,7 @@ namespace Nethermind.JsonRpc.Modules.Trace
 
             if (!blockchainBridge.HasStateForBlock(parentSearch.Object))
             {
-                return GetStateFailureResult<ParityTxTraceFromReplay?>(parentSearch.Object);
+                return GetStateFailureResult<ParityTxTraceFromReplay?>(parentSearch.Object!);
             }
 
             BlockHeader parentHeader = parentSearch.Object!;
@@ -412,7 +412,7 @@ namespace Nethermind.JsonRpc.Modules.Trace
                 {
                     IReadOnlyCollection<ParityLikeTxTrace> txTrace = ExecuteBlock(parentHeader, block, new ParityLikeBlockTracer(txHash, parityTypes, specProvider), transactionIndex: txIndex);
                     return new ParityTxTraceFromReplay(txTrace, includeTransactionHash: true);
-                });
+                })!;
         }
 
         /// <summary>
@@ -443,7 +443,7 @@ namespace Nethermind.JsonRpc.Modules.Trace
                 return ResultWrapper<IEnumerable<ParityTxTraceFromReplay>>.Success([]);
             }
 
-            SearchResult<BlockHeader> parentSearch = blockFinder.SearchForHeader(new BlockParameter(block.Header.ParentHash));
+            SearchResult<BlockHeader> parentSearch = blockFinder.SearchForHeader(new BlockParameter(block.Header.ParentHash!));
             if (parentSearch.IsError)
             {
                 return ResultWrapper<IEnumerable<ParityTxTraceFromReplay>>.Fail(parentSearch);
@@ -451,7 +451,7 @@ namespace Nethermind.JsonRpc.Modules.Trace
 
             if (!blockchainBridge.HasStateForBlock(parentSearch.Object))
             {
-                return GetStateFailureResult<IEnumerable<ParityTxTraceFromReplay>>(parentSearch.Object);
+                return GetStateFailureResult<IEnumerable<ParityTxTraceFromReplay>>(parentSearch.Object!);
             }
 
             BlockHeader parentHeader = parentSearch.Object!;
@@ -559,7 +559,7 @@ namespace Nethermind.JsonRpc.Modules.Trace
                 return null;
             }
 
-            SearchResult<BlockHeader> parentSearch = blockFinder.SearchForHeader(new BlockParameter(header.ParentHash));
+            SearchResult<BlockHeader> parentSearch = blockFinder.SearchForHeader(new BlockParameter(header.ParentHash!));
             if (parentSearch.IsError)
             {
                 return ResultWrapper<IEnumerable<ParityTxTraceFromStore>>.Fail(parentSearch);
@@ -650,7 +650,7 @@ namespace Nethermind.JsonRpc.Modules.Trace
             {
                 return GetStateFailureResult<IEnumerable<ParityTxTraceFromStore>>(block.Header);
             }
-            SearchResult<BlockHeader> parentSearch = blockFinder.SearchForHeader(new BlockParameter(block.Header.ParentHash));
+            SearchResult<BlockHeader> parentSearch = blockFinder.SearchForHeader(new BlockParameter(block.Header.ParentHash!));
             if (parentSearch.IsError)
             {
                 return ResultWrapper<IEnumerable<ParityTxTraceFromStore>>.Fail(parentSearch);
@@ -658,7 +658,7 @@ namespace Nethermind.JsonRpc.Modules.Trace
 
             if (!blockchainBridge.HasStateForBlock(parentSearch.Object))
             {
-                return GetStateFailureResult<IEnumerable<ParityTxTraceFromStore>>(parentSearch.Object);
+                return GetStateFailureResult<IEnumerable<ParityTxTraceFromStore>>(parentSearch.Object!);
             }
 
             BlockHeader parentHeader = parentSearch.Object!;
@@ -751,7 +751,7 @@ namespace Nethermind.JsonRpc.Modules.Trace
                 return ResultWrapper<IEnumerable<ParityTxTraceFromStore>?>.Success(null);
             }
 
-            SearchResult<BlockHeader> parentSearch = blockFinder.SearchForHeader(new BlockParameter(block.Header.ParentHash));
+            SearchResult<BlockHeader> parentSearch = blockFinder.SearchForHeader(new BlockParameter(block.Header.ParentHash!));
             if (parentSearch.IsError)
             {
                 return ResultWrapper<IEnumerable<ParityTxTraceFromStore>?>.Fail(parentSearch);
@@ -759,7 +759,7 @@ namespace Nethermind.JsonRpc.Modules.Trace
 
             if (!blockchainBridge.HasStateForBlock(parentSearch.Object))
             {
-                return GetStateFailureResult<IEnumerable<ParityTxTraceFromStore>?>(parentSearch.Object);
+                return GetStateFailureResult<IEnumerable<ParityTxTraceFromStore>?>(parentSearch.Object!);
             }
 
             BlockHeader parentHeader = parentSearch.Object!;
@@ -776,7 +776,7 @@ namespace Nethermind.JsonRpc.Modules.Trace
                 {
                     IReadOnlyCollection<ParityLikeTxTrace> txTrace = ExecuteBlock(parentHeader, block, new(txHash, ParityTraceTypes.Trace, specProvider), transactionIndex: txIndex);
                     return ParityTxTraceFromStore.FromTxTrace(txTrace);
-                });
+                })!;
         }
 
         private IReadOnlyCollection<ParityLikeTxTrace> TraceBlock(Block block, ParityLikeBlockTracer tracer)

@@ -613,7 +613,7 @@ public class ContractBasedValidatorTests
         if (parentHeader is null)
         {
             parentHeader = _parentHeader = Build.A.BlockHeader.WithNumber(header.Number - 1UL).TestObject;
-            _blockTree.FindHeader(header.ParentHash, BlockTreeLookupOptions.None).Returns(_parentHeader);
+            _blockTree.FindHeader(header.ParentHash, BlockTreeLookupOptions.None, Arg.Any<ulong?>()).Returns(_parentHeader);
         }
 
         _transactionProcessor.When(x => x.CallAndRestore(
