@@ -63,6 +63,7 @@ public sealed class ArkivPlugin(IArkivConfig config, ChainSpec chainSpec) : INet
     private readonly ISyncConfig? _syncConfig;
     private readonly IPruningConfig? _pruningConfig;
     private readonly IMergeConfig? _mergeConfig;
+    private readonly IJsonRpcConfig _jsonRpcConfig = new JsonRpcConfig();
 
     /// <summary>
     /// The plugin with the sync and pruning settings: <see cref="Module"/> refuses those an Arkiv node cannot run with
@@ -80,8 +81,12 @@ public sealed class ArkivPlugin(IArkivConfig config, ChainSpec chainSpec) : INet
     /// <see cref="Module"/> refuses the sync, pruning and block-building settings an Arkiv node cannot run with
     /// (<see cref="ArkivModule.RefuseUnsupportedConfiguration"/>).
     /// </summary>
-    public ArkivPlugin(IArkivConfig config, ChainSpec chainSpec, ISyncConfig syncConfig, IPruningConfig pruningConfig, IMergeConfig mergeConfig)
-        : this(config, chainSpec, syncConfig, pruningConfig) => _mergeConfig = mergeConfig;
+    public ArkivPlugin(IArkivConfig config, ChainSpec chainSpec, ISyncConfig syncConfig, IPruningConfig pruningConfig, IMergeConfig mergeConfig, IJsonRpcConfig jsonRpcConfig)
+        : this(config, chainSpec, syncConfig, pruningConfig)
+    {
+        _mergeConfig = mergeConfig;
+        _jsonRpcConfig = jsonRpcConfig;
+    }
 
     public string Name => "Arkiv";
     public string Description => "Arkiv database-chain (GolemDB) execution";
@@ -97,14 +102,19 @@ public sealed class ArkivPlugin(IArkivConfig config, ChainSpec chainSpec) : INet
             // none of these settings, and nothing is checked.
             if (_syncConfig is not null && _pruningConfig is not null)
                 ArkivModule.RefuseUnsupportedConfiguration(config, _syncConfig, _pruningConfig, _mergeConfig);
-            return new ArkivModule(chainSpec);
+            return new ArkivModule(chainSpec, _jsonRpcConfig.Timeout);
         }
     }
 }
 
-public sealed class ArkivModule(ChainSpec chainSpec) : Module
+/// <param name="chainSpec">The network's chain spec, or its genesis file.</param>
+/// <param name="rpcTimeout">How long an <c>arkiv_*</c> read waits for its turn, in milliseconds (<see cref="IJsonRpcConfig.Timeout"/>).</param>
+public sealed class ArkivModule(ChainSpec chainSpec, int rpcTimeout = 20000) : Module
 {
     public const string DbName = "arkiv";
+
+    /// <summary>How many <c>arkiv_*</c> state reads run at the same time, as in arkiv-reth; the others wait for their turn.</summary>
+    internal const int MaxConcurrentReads = 32;
 
     /// <summary>Refuses the settings an Arkiv node cannot run with, naming them and what to set instead.</summary>
     /// <remarks>
@@ -227,7 +237,8 @@ public sealed class ArkivModule(ChainSpec chainSpec) : Module
             // state however far the node's headers moved on while it was fetched.
             .AddDecorator<IFullStateFinder, ArkivFullStateFinder>()
 
-            .RegisterSingletonJsonRpcModule<IArkivRpcModule, ArkivRpcModule>();
+            .AddScoped<IArkivRpcModule, ArkivRpcModule>()
+            .RegisterBoundedJsonRpcModule<IArkivRpcModule, AutoRpcModuleFactory<IArkivRpcModule>>(MaxConcurrentReads, rpcTimeout);
     }
 
     /// <summary>

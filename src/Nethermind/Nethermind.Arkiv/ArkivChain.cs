@@ -6,6 +6,7 @@ using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using Nethermind.Api;
 using Nethermind.Arkiv.Execution;
 using Nethermind.Arkiv.Native;
@@ -71,6 +72,13 @@ public sealed partial class ArkivChain : IDisposable
     // The native build sessions open over the store's current head. Under the execution lock.
     private readonly HashSet<ArkivBuildSession> _builds = [];
     private ulong _handle;
+    // Held for reading by each native read outside the execution lock, and for writing to close the store. Entered only
+    // under the execution lock, so a read never waits to enter; a read inside never takes that lock, so a close never
+    // waits forever.
+    private readonly ReaderWriterLockSlim _storeGate = new();
+    // The store's head commit and the block it holds, for the reads (StoreHead); null once it may have moved. Under the
+    // execution lock.
+    private (ulong Commit, Hash256 Block)? _storeHead;
     // The installed peer store the open store was checked to be (InstalledPeerStore); withdrawn before a block is adopted on it.
     private volatile InstalledStoreState? _installedStore;
     // Why the store is closed: a swap failed, and so did its recovery. Operations that need the store try to reopen it
@@ -218,9 +226,28 @@ public sealed partial class ArkivChain : IDisposable
         }
         catch
         {
-            if (_handle != 0) ArkivNative.arkiv_close(_handle);
-            _handle = 0;
+            CloseNative();
             throw;
+        }
+    }
+
+    /// <summary>
+    /// Closes the live store, if it is open, once the reads running on it have ended. The one place that closes it; the
+    /// caller holds the execution lock, so no other read starts meanwhile.
+    /// </summary>
+    private void CloseNative()
+    {
+        if (_handle == 0) return;
+        _storeGate.EnterWriteLock();
+        try
+        {
+            ArkivNative.arkiv_close(_handle);
+            _handle = 0;
+            _storeHead = null;
+        }
+        finally
+        {
+            _storeGate.ExitWriteLock();
         }
     }
 
@@ -640,6 +667,7 @@ public sealed partial class ArkivChain : IDisposable
     {
         // Withdrawn before the native head moves, whether or not the adoption is then recorded.
         _installedStore = null;
+        _storeHead = null;
         try
         {
             ArkivNative.Adopt(_handle, header.Hash!.Bytes);
@@ -1159,8 +1187,7 @@ public sealed partial class ArkivChain : IDisposable
         lock (_lock)
         {
             EndBuilds("the store was closed");
-            if (_handle != 0) ArkivNative.arkiv_close(_handle);
-            _handle = 0;
+            CloseNative();
             _failedRollback = null;
             _failedRetry = null;
         }

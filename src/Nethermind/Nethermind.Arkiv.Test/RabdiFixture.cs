@@ -6,7 +6,9 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Text.Json;
 using Nethermind.Api;
+using Nethermind.Arkiv.Native;
 using Nethermind.Blockchain;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -58,6 +60,17 @@ public static class RabdiFixture
     {
         tree.Head.Returns(_ => blocks.GetValueOrDefault(chain.Head.Hash));
         return chain;
+    }
+
+    /// <summary>The native answer to an <c>arkiv_*</c> method at the store's head, without the RPC module's canonical-head check.</summary>
+    internal static JsonElement StoreRpc(this ArkivChain chain, string method, string parametersJson)
+    {
+        byte[] response = chain.ReadStore(() =>
+        {
+            ulong head = chain.Head.Number;
+            return (handle, commit) => ArkivNative.Rpc(handle, commit, method, parametersJson, head);
+        })!;
+        return JsonDocument.Parse(response).RootElement.Clone();
     }
 
     /// <summary>
