@@ -192,7 +192,8 @@ public sealed class ExecutionPayloadEnvelopeGossipHandler(BeaconChainSpec spec, 
     /// </summary>
     /// <remarks>
     /// A block builds on its parent's payload when its bid's parent block hash is the parent bid's block hash (<c>is_parent_node_full</c>), and a
-    /// payload's gas limit is its bid's. A pre-Gloas parent ends the search, as does <see cref="MaxFullAncestorReads"/>; both fall back to the bid.
+    /// payload's gas limit is its bid's. A pre-Gloas or unreadable ancestor ends the search, as does <see cref="MaxFullAncestorReads"/>; all fall back
+    /// to the bid, so an ancestor's corrupt record does not make the block itself unreadable.
     /// </remarks>
     private ulong MaxPayloadGasLimit(in StoredBlock block)
     {
@@ -200,22 +201,29 @@ public sealed class ExecutionPayloadEnvelopeGossipHandler(BeaconChainSpec spec, 
         ulong bidGasLimit = bid.GasLimit;
         Hash256 parentBlockHash = bid.ParentBlockHash.ToHash256();
         Hash256 parentRoot = block.ParentRoot;
-        for (int read = 0; read < MaxFullAncestorReads && store.HasBlock(parentRoot); read++)
+        try
         {
-            if (!store.TryGetStoredBlock(parentRoot, out StoredBlock parent) || !parent.IsGloas)
+            for (int read = 0; read < MaxFullAncestorReads && store.HasBlock(parentRoot); read++)
             {
-                break;
-            }
+                if (!store.TryGetStoredBlock(parentRoot, out StoredBlock parent) || !parent.IsGloas)
+                {
+                    break;
+                }
 
-            ExecutionPayloadBid.RefReader parentBid = parent.Bid;
-            if (parentBid.BlockHash == parentBlockHash)
-            {
-                ulong parentGasLimit = parentBid.GasLimit;
-                return parentGasLimit + Math.Max(parentGasLimit / 1024, 1) - 1;
-            }
+                ExecutionPayloadBid.RefReader parentBid = parent.Bid;
+                if (parentBid.BlockHash == parentBlockHash)
+                {
+                    ulong parentGasLimit = parentBid.GasLimit;
+                    return parentGasLimit + Math.Max(parentGasLimit / 1024, 1) - 1;
+                }
 
-            parentBlockHash = parentBid.ParentBlockHash.ToHash256();
-            parentRoot = parent.ParentRoot;
+                parentBlockHash = parentBid.ParentBlockHash.ToHash256();
+                parentRoot = parent.ParentRoot;
+            }
+        }
+        catch (Exception e) when (e is BeaconStateException or InvalidDataException)
+        {
+            if (_logger.IsWarn) _logger.Warn($"Unreadable stored ancestor {parentRoot} of a block named by an execution payload envelope, bounding its payload by the bid's gas limit: {e.Message}");
         }
 
         return bidGasLimit;

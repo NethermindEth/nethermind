@@ -636,6 +636,47 @@ public partial class GossipRouterTests
         Assert.That((validity, fixture.Raised, fixture.Router.GetDropCount(GossipDropReason.LimitExceeded)), Is.EqualTo((expected, passes ? 1 : 0, passes ? 0L : 1L)));
     }
 
+    // get_max_payload_gas_limit walks past an empty parent: its 45M bid is not the parent payload, the full 30M grandparent payload both build on is,
+    // so the 60M bid's payload is still bounded at 7_331 transactions.
+    [TestCase(7_331, MessageValidity.Ignored)]
+    [TestCase(7_332, MessageValidity.Rejected)]
+    public void Envelope_transaction_count_is_bounded_by_the_full_ancestor_behind_an_empty_parent(int transactions, MessageValidity expected)
+    {
+        EnvelopeFixture fixture = new();
+        Hash256 grandparentPayloadHash = Keccak.Compute("grandparent payload");
+        Hash256 grandparentRoot = fixture.PutGloasBlock(EnvelopeFixture.WallSlot - 2, Hash256.Zero, gasLimit: 30_000_000, blockHash: grandparentPayloadHash);
+        Hash256 parentRoot = fixture.PutGloasBlock(EnvelopeFixture.WallSlot - 1, grandparentRoot, gasLimit: 45_000_000, blockHash: Keccak.Compute("parent payload"),
+            parentBlockHash: grandparentPayloadHash);
+        Hash256 root = fixture.PutGloasBlock(EnvelopeFixture.WallSlot, parentRoot, parentBlockHash: grandparentPayloadHash);
+        SignedExecutionPayloadEnvelope envelope = fixture.Envelope(root);
+        envelope.Message!.ParentBeaconBlockRoot = parentRoot;
+        envelope.Message.Payload!.Transactions = [.. Enumerable.Range(0, transactions).Select(static _ => new TransactionGloas { Bytes = [0x02] })];
+
+        MessageValidity validity = fixture.Handle(envelope);
+
+        bool passes = expected == MessageValidity.Ignored;
+        Assert.That((validity, fixture.Raised, fixture.Router.GetDropCount(GossipDropReason.LimitExceeded)), Is.EqualTo((expected, passes ? 1 : 0, passes ? 0L : 1L)));
+    }
+
+    // An unreadable ancestor ends the full-ancestor search at the bid's gas limit; it must not make the healthy block read as unreadable.
+    [Test]
+    public void Envelope_of_a_block_whose_parent_record_is_unreadable_is_bounded_by_the_bid_gas_limit()
+    {
+        EnvelopeFixture fixture = new();
+        Hash256 parentPayloadHash = Keccak.Compute("parent payload");
+        Hash256 parentRoot = fixture.PutGloasBlock(EnvelopeFixture.WallSlot - 1, Hash256.Zero, gasLimit: 30_000_000, blockHash: parentPayloadHash);
+        Hash256 root = fixture.PutGloasBlock(EnvelopeFixture.WallSlot, parentRoot, parentBlockHash: parentPayloadHash);
+        fixture.CorruptBlock(parentRoot);
+        SignedExecutionPayloadEnvelope envelope = fixture.Envelope(root);
+        envelope.Message!.ParentBeaconBlockRoot = parentRoot;
+        envelope.Message.Payload!.Transactions = [.. Enumerable.Range(0, 14_648).Select(static _ => new TransactionGloas { Bytes = [0x02] })];
+
+        MessageValidity validity = fixture.Handle(envelope);
+
+        Assert.That((validity, fixture.Raised, Enum.GetValues<GossipDropReason>().Sum(fixture.Router.GetDropCount)), Is.EqualTo((MessageValidity.Ignored, 1, 0L)),
+            "the envelope reaches the consumer, its 14_648 transactions within the 60M bid's bound");
+    }
+
     [Test]
     public void Envelope_for_a_block_not_held_is_checked_against_its_bid_once_the_block_is_stored()
     {
