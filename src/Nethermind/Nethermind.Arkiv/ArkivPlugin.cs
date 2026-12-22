@@ -22,6 +22,7 @@ using Nethermind.Core.Container;
 using Nethermind.Core.Exceptions;
 using Nethermind.Crypto;
 using Nethermind.Db;
+using Nethermind.Db.Rocks.Config;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Init.Modules;
 using Nethermind.JsonRpc;
@@ -154,6 +155,7 @@ public sealed class ArkivModule(ChainSpec chainSpec) : Module
 
         builder
             .AddDatabase(DbName)
+            .AddDecorator<IRocksDbConfigFactory, ArkivRocksDbConfigFactory>()
             .AddDecorator<ISyncConfig>((ctx, sync) =>
             {
                 if (!ctx.Resolve<IArkivConfig>().AllowUnverifiedStateSync)
