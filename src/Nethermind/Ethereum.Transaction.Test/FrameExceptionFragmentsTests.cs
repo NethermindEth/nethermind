@@ -104,6 +104,12 @@ public class FrameExceptionFragmentsTests
     public void FeeOverflow_CoversBothWordingsOfTheLengthGuard(string message) =>
         Assert.That(Covers(FrameExceptionFragments.FeeOverflow, message), Is.True);
 
+    [TestCase("TransactionException.GASPRICE_OVERFLOW")]
+    [TestCase("TransactionException.PRIORITY_OVERFLOW")]
+    [TestCase("TransactionException.TYPE_6_INVALID_FRAME_FORMAT")]
+    public void EngineMapping_LabelsTheFeeCapRejection(string label) =>
+        Assert.That(BlockchainTestBase.MapValidationErrorsToEestExceptions(FrameTxValidation.FeeTooHigh), Does.Contain(label));
+
     [Test]
     public void Format_CoversTheFeeCapRejection()
     {
