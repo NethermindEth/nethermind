@@ -37,7 +37,11 @@ public sealed partial class ArkivChain
     {
         ulong interval = _config.CheckpointInterval;
         if (interval == 0 || _stopping.IsCancellationRequested) return;
-        _lastCheckpoint ??= !Directory.Exists(CheckpointRoot) ? 0 : Directory.GetDirectories(CheckpointRoot).Where(IsCheckpoint).Max(static d => (ulong?)ulong.Parse(Path.GetFileName(d.AsSpan())[..12])) ?? 0;
+        if (_lastCheckpoint is null)
+        {
+            string[] directories = Directory.Exists(CheckpointRoot) ? Directory.GetDirectories(CheckpointRoot) : [];
+            _lastCheckpoint = directories.Where(IsCheckpoint).Select(CheckpointNumber).DefaultIfEmpty().Max();
+        }
         if (number / interval == _lastCheckpoint / interval) return;
         _lastCheckpoint = number;
         if (!_checkpointing.IsCompleted)
@@ -246,10 +250,9 @@ public sealed partial class ArkivChain
         if (!Directory.Exists(CheckpointRoot)) return candidates;
         foreach (string copy in Directory.GetDirectories(CheckpointRoot).Where(IsCheckpoint).OrderDescending(StringComparer.Ordinal))
         {
-            string name = Path.GetFileName(copy);
-            ulong number = ulong.Parse(name.AsSpan(0, 12));
+            ulong number = CheckpointNumber(copy);
             BlockHeader? onAncestry = number <= forkCursor.Number ? FindAncestor(tree, forkCursor, number) : ancestry.Find(h => h.Number == number);
-            if (onAncestry is not null && onAncestry.Hash == new Hash256(name[13..])) candidates.Add((copy, onAncestry));
+            if (onAncestry is not null && onAncestry.Hash == new Hash256(Path.GetFileName(copy)[13..])) candidates.Add((copy, onAncestry));
         }
         return candidates;
     }
