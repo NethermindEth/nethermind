@@ -1,0 +1,209 @@
+#!/usr/bin/env dotnet
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+#:property PublishAot=false
+#:include master-red.helpers.cs
+
+using System.Text.Json;
+using static MasterRed;
+using Failures = System.Collections.Generic.Dictionary<string, string[]>;
+
+var passed = 0;
+void Test(string name, bool success)
+{
+    if (!success) throw new InvalidOperationException($"FAIL {name}");
+    Console.WriteLine($"PASS {name}");
+    passed++;
+}
+
+const string Core = "Run Nethermind.Core.Test";
+const string Parses = "failed Parses(1)";
+const string ErrorLine = "Builder.cs(12,5): error CS1002: ; expected";
+const string Timestamp = "2026-12-19T23:27:16.5267871Z ";
+const string BuildLog = Timestamp + "\e[0K\e[1;31m" + ErrorLine + "\e[0m\n" + Timestamp + "\e]0;title\a\e[36mBuild FAILED.\e[0m\n";
+var failure = new Failures { [Core] = [Parses] };
+foreach (var (step, log) in new[] { ("Download test binaries", "timeout"), ("Test", "##[error]runner lost communication"),
+    ("Test", "##[error]network timeout"), ("Test", "##[error]The job was cancelled"), ("Test", "") })
+{
+    var lines = Diagnostics(log == "" ? "" : log + "\n" + Parses, step);
+    Test($"infrastructure_skips {step} {log}", Decide(new() { [Core] = lines }, failure).Contains("infrastructure"));
+}
+var repeated = Diagnostics(Timestamp + "\e[31mfailed Parses(1) (15ms)\e[m", Core);
+Test("repeated_test_proceeds", Decide(new() { [Core] = repeated }, failure) == "proceed");
+Test("different_test_skips", Decide(new() { [Core] = ["failed Other"] }, failure) != "proceed");
+var jobs = new Failures(failure) { ["Build"] = Diagnostics("Foo.cs(4,5): error CS0103: unknown", "Build") };
+JsonElement Pull(string branch) => JsonSerializer.SerializeToElement(new { head = new { @ref = branch },
+    body = $"<!-- master-red-fix: {Signature(jobs)} -->", title = "fix(master): build" });
+Test("duplicate_open_pr_skips_regardless_of_job_order", CompetingFix(jobs.Reverse().ToDictionary(), [Pull("master-red-fix/42")], []).Contains("signature"));
+Test("unrelated_branch_proceeds", CompetingFix(jobs, [Pull("another-branch")], []) == "proceed");
+Test("flaky_bot_branch_skips", CompetingFix(failure, [], ["fix: stabilize Parses"]).Contains("branch"));
+var mention = Diagnostics("Connection refused (127.0.0.1:30303)\nThe operation was cancelled.\n" + Parses, "Test");
+Test("test_output_mentioning_infrastructure_proceeds", Decide(new() { [Core] = mention }, failure) == "proceed");
+const string FormatError = "Foo.cs(2,1): error WHITESPACE: Fix whitespace.";
+var format = Diagnostics(FormatError, "Format");
+Test("format_only_failure_skips", format is [FormatError] && Decide(new() { ["Format"] = format }, null).Contains("recheck"));
+var other = new Failures { ["Run Nethermind.Evm.Test (windows-11-arm)"] = [Parses] };
+Test("failure_only_on_another_runner_skips", Decide(other, other).Contains("recheck"));
+other["Run Nethermind.Evm.Test (ubuntu-latest)"] = [Parses];
+Test("both_runners_proceed", Decide(other, other) == "proceed");
+var chunk = Signature(new() { ["Run Nethermind.Evm.Test (1of2) (ubuntu-latest)"] = [Parses] });
+Test("signature_ignores_runner_and_chunk", chunk == Signature(new() { ["Run Nethermind.Evm.Test (ubuntu-24.04-arm)"] = [Parses] }) && chunk != Signature(failure));
+var parallel = new Failures { [Core] = [Parses, "failed B", Parses] };
+var reordered = new Failures { [Core] = ["failed B", Parses] };
+Test("signature_uses_diagnostic_sets", Decide(parallel, reordered) == "proceed" && Signature(parallel) == Signature(reordered) &&
+    Signature(parallel) != Signature(failure));
+Test("signature_unions_shards", Signature(parallel) == Signature(new() { [Core + " (1of2)"] = [Parses], [Core + " (2of2)"] = ["failed B"] }));
+Test("signature_includes_every_job", Signature(jobs) != Signature(new(jobs) { [Core] = ["failed B"] }));
+
+Test("log_with_escape_sequences", Diagnostics(BuildLog, "Build") is [ErrorLine]);
+using (var client = new HttpClient(new LogHandler(BuildLog)))
+{
+    var log = JobLog(client, "https://api.github.com", "repo", "17", "secret", default);
+    Test("log_redirect_drops_token", Diagnostics(log, "Build") is [ErrorLine]);
+    Test("failed_log_fetch_not_fatal", JobLog(client, "https://api.github.com", "repo", "18", "secret", default) == "");
+}
+const string Pack = "Run Nethermind tests 6 (ubuntu-latest)";
+Test("packed_projects", TestProjects(Pack, "##[error]Failed: Nethermind.Core.Test Nethermind.Evm.Test") is ["Nethermind.Core.Test", "Nethermind.Evm.Test"]);
+Test("chunked_project", TestProjects("Run Nethermind.Runner.Test (1of2) (windows-latest)", "") is ["Nethermind.Runner.Test"]);
+Test("unsafe_project_rejected", TestProjects(Pack, "##[error]Failed: Nethermind.X/../../Y.Test") is []);
+const string Entry = ":100644 100644 abc def M\t";
+const string Source = "src/Nethermind/Nethermind.Core.Test/ParserTests.cs";
+Test("regular_source_and_tests", Projects(Entry + Source).SetEquals(["Nethermind.Core.Test"]));
+foreach (var entry in new[] { Entry + ".github/workflows/build.yml", Entry + "src/Nethermind/Nethermind.Core/Directory.Build.props",
+    Entry + "src/Nethermind/Nethermind.Analyzers/Foo.cs", Entry + "scripts/ci/test.cs", ":000000 120000 abc def A\t" + Source })
+{
+    try { Projects(Entry + Source + "\n" + entry); }
+    catch (InvalidDataException) { Test("reject_unsafe_patch " + entry, true); continue; }
+    throw new InvalidOperationException("Accepted " + entry);
+}
+Test("reuse_only_verified_branch", CanReuse("base", "tree", "base", "tree") && !CanReuse("base", "tree", "wrong", "tree") &&
+    !CanReuse("base", "tree", "base", "other") && !CanReuse("base", "tree", "base merge", "tree"));
+
+const string Completed = "2026-12-18T01:00:00Z";
+const string BotUrl = "https://github.com/repo/actions/runs/50";
+var red = new { id = 42, path = ".github/workflows/nethermind-tests.yml", name = "Nethermind/Ethereum tests", @event = "push",
+    head_branch = "master", head_repository = new { full_name = "repo" }, head_sha = "bad", workflow_id = 7, status = "completed",
+    conclusion = "failure", run_number = 12, run_attempt = 1, created_at = "2026-12-18T00:00:00Z", updated_at = Completed };
+var rerun = red with { run_attempt = 2 };
+var green = new { run_number = 11, head_sha = "good-old" };
+var newer = green with { run_number = 13, head_sha = "too-new" };
+var busy = new { id = 50, status = "in_progress", head_sha = "bad", created_at = Completed, html_url = BotUrl };
+var queued = busy with { status = "queued" };
+var done = busy with { status = "completed" };
+object Job(string name, params string[] labels) => new { name, id = 17, conclusion = "failure", labels, steps = new[] { new { name = "Test", conclusion = "failure" } } };
+
+(string Decision, string Projects, string Output, string Summary, int Sleeps, int Reruns, int Logs) Inspect(
+    string log = ErrorLine, object[]? failed = null, bool dry = false, bool recheck = false, bool existing = false,
+    object[]? runs = null, object[]? greens = null, object[]? bots = null, object[]? polls = null,
+    bool open = false, bool flaky = false, int maxSleeps = 5)
+{
+    var temp = Directory.CreateTempSubdirectory();
+    var data = temp.FullName + "/evidence";
+    var attempts = new Queue<object>(runs ?? [existing || recheck ? rerun : red]);
+    var history = new Queue<object>(greens ?? []);
+    var updates = new Queue<object>(polls ?? []);
+    var sleeps = 0;
+    var reruns = 0;
+    var logs = 0;
+    var output = "";
+    var summary = "";
+    string Gh(string[] command)
+    {
+        if (command is ["run", "rerun", "42", "--failed", "-R", "repo"]) { reruns++; return ""; }
+        if (command is not ["api", var path, ..]) throw new InvalidOperationException(string.Join(' ', command));
+        var response = path["repos/repo/".Length..] switch
+        {
+            "actions/runs/42" => attempts.Dequeue(),
+            "actions/runs/50" => updates.Dequeue(),
+            "actions/runs/51/attempts/1/jobs?per_page=100" => new[] { new { jobs = new[] { new { name = Core, conclusion = "success" } } } },
+            var p when p.StartsWith("actions/runs/42/attempts/") => new[] { new { jobs = failed ?? [Job(Core)] } },
+            var p when p.StartsWith("actions/workflows/flaky-test-fix.yml/") => new[] { new { workflow_runs = bots ?? [] } },
+            var p when p.EndsWith("&head_sha=bad") => new { workflow_runs = flaky ? new[] { red with { id = 51 } } : [] },
+            var p when p.EndsWith("&created=%3C" + red.created_at) => new { workflow_runs = new[] { green } },
+            var p when p.EndsWith("&status=success&per_page=1") => new { workflow_runs = new[] { history.TryDequeue(out var next) ? next : green } },
+            "git/matching-refs/heads/test/flaky-" => Array.Empty<object>(),
+            "pulls?state=open&per_page=100" => new[] { open ? new[] { new { head = new { @ref = "test/flaky-1" }, title = "fix: stabilize Parses" } } : [] },
+            "compare/good-old...bad" => new { commits = Array.Empty<object>() },
+            _ => throw new InvalidOperationException(path)
+        };
+        return JsonSerializer.Serialize(response);
+    }
+    try
+    {
+        if (recheck)
+        {
+            Directory.CreateDirectory(data);
+            File.WriteAllText(data + "/failures.json", JsonSerializer.Serialize(new { attempt = 2, failures = failure }));
+        }
+        bool Pause(long deadline)
+        {
+            if (sleeps >= maxSleeps) return false;
+            sleeps++;
+            return true;
+        }
+        string Log(string id)
+        {
+            logs++;
+            return id == "17" ? log : throw new InvalidOperationException(id);
+        }
+        var bot = new MasterRed("repo", temp.FullName, Gh, Log, Pause);
+        var decision = bot.Check("42", dry, recheck, text => output += text, text => summary += text);
+        var file = data + "/failed-projects.txt";
+        return (decision, File.Exists(file) ? File.ReadAllText(file) : "", output, summary, sleeps, reruns, logs);
+    }
+    finally { temp.Delete(true); }
+}
+
+var first = Inspect(failed: [Job("Run Nethermind.Evm.Test (ubuntu-latest)", "ubuntu-latest")], dry: true);
+Test("dry_run_uses_first_attempt", first is { Decision: "proceed", Reruns: 0, Logs: 1, Projects: "Nethermind.Evm.Test\n" } && first.Summary.Contains("dry run: rerun skipped"));
+var dryRun = Inspect(dry: true, greens: [newer]);
+Test("dry_run_uses_base_before_failure", dryRun.Decision == "proceed" && dryRun.Summary.Contains("master has since passed, continuing") &&
+    dryRun.Output.Contains("base=good-old") && !dryRun.Output.Contains("too-new"));
+var build = Inspect(ErrorLine + " [/path/src/Nethermind/Nethermind.Abi.Test/Nethermind.Abi.Test.csproj]\n" + ErrorLine + " [Other.Abi.Test.csproj]", [Job("Build")], dry: true);
+Test("solution_build_includes_test_project", build is { Decision: "proceed", Projects: "Nethermind.Abi.Test\n" });
+const string Compiler = "Nethermind.Core.Test/FrameTxValidationTests.cs(758,56): error CS0117: unknown [/src/Nethermind/Nethermind.Core.Test/Nethermind.Core.Test.csproj]";
+var shard = Inspect(Compiler, [Job("Run Ethereum.Legacy.Blockchain.Test (1of8) (macos-latest)"), Job("build / Build release (linux-x64)")], existing: true);
+Test("ethereum_shard_and_x64_build_50308703343", shard.Decision == "proceed" &&
+    shard.Projects == "Ethereum.Legacy.Blockchain.Test\nNethermind.Core.Test\n");
+var pack = Inspect("failed TestEmpty (2ms)\n##[error]Failed: Ethereum.Rlp.Test", [Job("Run Ethereum tests (ubuntu-latest)")], dry: true);
+Test("ethereum_packed_tests", pack is { Decision: "proceed", Projects: "Ethereum.Rlp.Test\n" });
+foreach (var label in new[] { "ubuntu-24.04-arm", "macos-latest", "windows-latest" })
+    Test("runner_label_skips " + label, Inspect(failed: [Job("Build", label)], dry: true).Decision.Contains("recheck"));
+foreach (var rid in new[] { "linux-arm64", "osx-x64", "win-x64" })
+    Test("rid_suffix_skips " + rid, Inspect(failed: [Job($"build / Build release ({rid})")], dry: true).Decision.Contains("recheck"));
+
+Test("flaky_classifier_skips", Inspect(Parses, flaky: true).Decision.Contains("flaky"));
+Test("rerun_waits_for_flaky_bot", Inspect(Parses, runs: [red, red, rerun], bots: [queued], polls: [busy, done]) is { Decision: "proceed", Sleeps: 3, Reruns: 1 });
+Test("publication_after_flaky_bot_finishes", Inspect(recheck: true, runs: [rerun, rerun], bots: [busy], polls: [done]) is { Decision: "proceed", Sleeps: 1, Reruns: 0 });
+var afterWait = Inspect(Parses, runs: [red, red], greens: [green, newer], bots: [busy], polls: [done]);
+Test("green_during_wait_stops_rerun", afterWait.Decision.Contains("since passed") && afterWait.Reruns == 0);
+var unrelated = Inspect(recheck: true, bots: [busy with { id = 53, created_at = "2026-12-18T02:00:00Z" }, busy with { id = 52, head_sha = "other" },
+    done, busy with { id = 49, created_at = red.created_at }], maxSleeps: 0);
+Test("wait_only_for_first_matching_flaky_run", unrelated is { Decision: "proceed", Sleeps: 0 });
+foreach (var recheck in new[] { false, true })
+{
+    var timeout = Inspect(Parses, recheck: recheck, bots: [queued], polls: [busy], maxSleeps: 1);
+    Test($"flaky_wait_timeout_links_run recheck={recheck}", timeout is { Sleeps: 1, Reruns: 0 } && timeout.Summary.Contains("gave up waiting for the flaky bot run " + BotUrl));
+    var run = recheck ? rerun : red;
+    var pr = Inspect(Parses, recheck: recheck, runs: [run, run], bots: [busy], polls: [done], open: true);
+    Test($"flaky_pr_during_wait_skips recheck={recheck}", pr is { Sleeps: 1, Reruns: 0 } && pr.Decision.Contains("PR or branch"));
+}
+Test("unfinished_rerun_stops", Inspect(maxSleeps: 0) is { Decision: "rerun did not finish in time", Reruns: 1 });
+Test("waits_for_new_attempt_and_skips_success", Inspect(runs: [red, red, rerun with { conclusion = "success" }]) is { Decision: "flaky: failed jobs passed on rerun", Reruns: 1 });
+Test("green_during_rerun_skips", Inspect(runs: [red, rerun], greens: [green, newer]) is { Decision: "master has since passed this workflow", Reruns: 1 });
+Test("existing_attempt_not_rerun", Inspect(existing: true) is { Decision: "proceed", Reruns: 0 });
+Test("newer_green_skips", Inspect(greens: [newer]) is { Decision: "master has since passed this workflow", Reruns: 0 });
+Console.WriteLine($"Passed {passed} tests.");
+
+sealed class LogHandler(string log) : HttpMessageHandler
+{
+    protected override HttpResponseMessage Send(HttpRequestMessage request, CancellationToken cancellationToken) =>
+        (request.RequestUri?.AbsoluteUri, request.Headers.Authorization?.ToString()) switch
+        {
+            ("https://api.github.com/repos/repo/actions/jobs/17/logs", "Bearer secret") => new(System.Net.HttpStatusCode.Found) { Headers = { Location = new("https://blob.example/log?sig=1") } },
+            ("https://blob.example/log?sig=1", null) => new() { Content = new StringContent(log) },
+            ("https://api.github.com/repos/repo/actions/jobs/18/logs", _) => throw new HttpRequestException("no route"),
+            _ => throw new InvalidOperationException("Unexpected request or authorization")
+        };
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) => throw new NotSupportedException();
+}

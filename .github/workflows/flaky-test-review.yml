@@ -299,9 +299,12 @@ jobs:
           name: flaky-review
           path: ${{ runner.temp }}/review
 
+      - uses: ./.github/actions/setup-dotnet
+        if: env.MASTER_RED == 'true' && env.CHANGED == 'true'
+
       - name: Check the master fix patch again
         if: env.MASTER_RED == 'true' && env.CHANGED == 'true'
-        run: python3 .github/scripts/apply_master_fix.py "$SHA"
+        run: dotnet run --file scripts/master-red/master-red.cs -- apply "$SHA"
 
       - name: Authenticate App
         id: gh-app

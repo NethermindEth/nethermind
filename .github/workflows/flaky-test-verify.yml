@@ -58,17 +58,17 @@ jobs:
           name: flaky-fix
           path: ${{ runner.temp }}/fix
 
+      - uses: ./.github/actions/setup-dotnet
+
       - name: Check the patch and identify touched projects
         if: inputs.master_red
         env:
           SHA: ${{ inputs.ref }}
-        run: python3 .github/scripts/apply_master_fix.py "$SHA"
+        run: dotnet run --file scripts/master-red/master-red.cs -- apply "$SHA"
 
       - uses: ./.github/actions/fetch-submodules
         with:
           submodules: recursive
-
-      - uses: ./.github/actions/setup-dotnet
 
       - name: Build and test touched projects and rerun the failing tests
         id: projects
@@ -78,7 +78,7 @@ jobs:
           declare -A tests
           fail() { echo "Failed to $1. No fix will be published." >> "$GITHUB_STEP_SUMMARY"; exit 1; }
           while IFS= read -r project; do
-            [[ "$project" =~ ^Nethermind\.[[:alnum:]_.]+\.Test$ && -f "$project/$project.csproj" ]] || fail "validate original test project"
+            [[ "$project" =~ ^(Nethermind|Ethereum)\.[[:alnum:]_.]+\.Test$ && -f "$project/$project.csproj" ]] || fail "validate original test project"
             tests["$project"]=1
           done < "$RUNNER_TEMP/fix/failed-projects.txt"
           while read -r project; do

@@ -1,0 +1,329 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using Failures = System.Collections.Generic.Dictionary<string, string[]>;
+
+sealed partial class MasterRed(string repo, string temp, Func<string[], string> gh, Func<string, string> jobLog, Func<long, bool> pause)
+{
+    const string Workflow = "Nethermind/Ethereum tests";
+    const string Green = "&status=success&per_page=1";
+    const string Project = @"(?:Nethermind|Ethereum)\.[\w.]+\.Test";
+
+    [GeneratedRegex(@"(?i)runner (?:has )?(?:lost|disconnected)|lost communication|\bcancell?ed\b|no space left|" +
+        @"connection (?:reset|refused|timed out)|could not resolve host|(?:network |download|http request|nuget).*(?:timed? out|timeout)|error NU1301")]
+    private static partial Regex Infrastructure();
+    [GeneratedRegex(@"(?i)download|checkout|check out|set up|upload|restore|submodule")]
+    private static partial Regex Setup();
+    [GeneratedRegex(@"(?i)^failed (?!to |with )([\w.]+(?:\(.*\))?)$")]
+    private static partial Regex Test();
+    [GeneratedRegex(@"(?i)\berror (?:[A-Z]+\d+|WHITESPACE|END_OF_LINE):|\.cs\(\d+,\d+\): error ")]
+    private static partial Regex Error();
+    [GeneratedRegex(@"(?i)\berror (?:WHITESPACE|END_OF_LINE)\b")]
+    private static partial Regex Format();
+    [GeneratedRegex(@"(?i)format|lint")]
+    private static partial Regex Lint();
+    [GeneratedRegex(@"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]")]
+    private static partial Regex Escape();
+    [GeneratedRegex(@"(?m)^\S+T[\d:.]+Z +")]
+    private static partial Regex Timestamp();
+    [GeneratedRegex(@" [(\[]<?\d[\d. msµ:]+[)\]]$")]
+    private static partial Regex Duration();
+    [GeneratedRegex(@"(?i)(?:^|\()(?:ubuntu(?!-latest\)?$)|windows|macos|linux-arm64|osx-|win-|arm64)[\w.-]*\)?$")]
+    private static partial Regex OtherRunner();
+    [GeneratedRegex(@"(?:\s*\([^()]*\))+$")]
+    private static partial Regex Chunk();
+    [GeneratedRegex(@"^" + Project + @"\z")]
+    private static partial Regex TestProject();
+    [GeneratedRegex(@"##\[error\]Failed: (.+)")]
+    private static partial Regex FailedProjects();
+    [GeneratedRegex(@"\[(?:[^\[\]]*[/\\])?(" + Project + @")\.csproj\]$")]
+    private static partial Regex BuildProject();
+    [GeneratedRegex(@"^src/Nethermind/([A-Za-z][\w.-]*)/(?:[\w-][\w.-]*/)*[\w-][\w.-]*\.cs$")]
+    private static partial Regex Source();
+    [GeneratedRegex(@"(?i)Generator|\.Analyzers|\.Fody|\.Build$")]
+    private static partial Regex Protected();
+    [GeneratedRegex(@"\w+")]
+    private static partial Regex Word();
+
+    internal static bool CanReuse(string sha, string tree, string parents, string remoteTree) => parents == sha && remoteTree == tree;
+    internal static SortedSet<string> Projects(string diff)
+    {
+        var projects = new SortedSet<string>(StringComparer.Ordinal);
+        foreach (var entry in diff.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var fields = entry.Split('\t');
+            if (fields.Length != 2 || fields[0].Split(' ') is not [":100644" or ":000000", "100644", ..] ||
+                Source().Match(fields[1]) is not { Success: true } match || Protected().IsMatch(match.Groups[1].Value))
+                throw new InvalidDataException($"Not a regular source or test file: {entry}");
+            projects.Add(match.Groups[1].Value);
+        }
+        return projects.Count > 0 ? projects : throw new InvalidDataException("Empty patch");
+    }
+
+    internal static string[] Diagnostics(string log, string step)
+    {
+        if (Setup().IsMatch(step)) return [];
+        var lines = new List<string>();
+        var lint = Lint().IsMatch(step);
+        foreach (var raw in Timestamp().Replace(Escape().Replace(log, ""), "").Split('\n'))
+        {
+            if (raw.StartsWith("##[", StringComparison.Ordinal) && Infrastructure().IsMatch(raw)) return [];
+            var line = Duration().Replace(raw.Trim(), "");
+            if (Test().Match(line) is { Success: true } test) lines.Add("failed " + test.Groups[1].Value);
+            else if (Error().IsMatch(line) || lint && line.Contains(".cs") && line.Contains("error", StringComparison.OrdinalIgnoreCase))
+                lines.Add(line);
+        }
+        return lines.ToArray();
+    }
+
+    internal static string[] TestProjects(string name, string log)
+    {
+        if (name.Split(' ') is ["Run", var project, ..] && TestProject().IsMatch(project)) return [project];
+        var last = FailedProjects().Matches(log).LastOrDefault();
+        var names = last?.Groups[1].Value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries) ?? [];
+        return names.All(TestProject().IsMatch) ? names : [];
+    }
+
+    internal static string Signature(Failures failures)
+    {
+        var jobs = failures.GroupBy(job => Chunk().Replace(job.Key, "")).OrderBy(group => group.Key, StringComparer.Ordinal)
+            .Select(group => new { group.Key, Lines = group.SelectMany(job => job.Value).Distinct().Order(StringComparer.Ordinal) });
+        return Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { Workflow, jobs })));
+    }
+
+    static IEnumerable<string> FailedTests(Failures failures) => failures.Values.SelectMany(lines => lines)
+        .Select(line => Test().Match(line)).Where(match => match.Success).Select(match => match.Groups[1].Value.Split('(')[0].Split('.')[^1]);
+
+    internal static string Decide(Failures failures, Failures? previous, HashSet<string>? excluded = null)
+    {
+        if (failures.Count == 0 || failures.Values.Any(lines => lines.Length == 0))
+            return "infrastructure failure or no recognized code diagnostic";
+        if (!failures.Any(job => excluded?.Contains(job.Key) != true && !OtherRunner().IsMatch(job.Key.TrimEnd()) &&
+            job.Value.Any(line => !Format().IsMatch(line))))
+            return "no failing job that the verification job can recheck on ubuntu-latest";
+        if (previous is not null && (previous.Count != failures.Count || failures.Any(job =>
+            !previous.TryGetValue(job.Key, out var lines) || !lines.ToHashSet().SetEquals(job.Value))))
+            return "the same failure did not repeat";
+        return "proceed";
+    }
+
+    internal static string CompetingFix(Failures failures, IEnumerable<JsonElement> pulls, List<string> titles)
+    {
+        var marker = $"<!-- master-red-fix: {Signature(failures)} -->";
+        foreach (var pr in pulls)
+        {
+            if (pr.GetProperty("head").Text("ref").StartsWith("master-red-fix/", StringComparison.Ordinal) && pr.Text("body").Contains(marker))
+                return "open PR with the same failure signature";
+            titles.Add(pr.Text("title"));
+        }
+        var tests = FailedTests(failures).ToHashSet();
+        return titles.Any(title => title.StartsWith("fix: stabilize ", StringComparison.Ordinal) && Word().Matches(title).Any(word => tests.Contains(word.Value)))
+            ? "the flaky test bot already has a PR or branch for this test" : "proceed";
+    }
+
+    internal static string JobLog(HttpClient client, string api, string repo, string id, string? token, CancellationToken cancellation)
+    {
+        try
+        {
+            var url = new Uri($"{api}/repos/{repo}/actions/jobs/{id}/logs");
+            for (var depth = 0; ; depth++)
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Get, url);
+                request.Headers.Add("User-Agent", "nethermind-master-red-fix");
+                if (depth == 0 && !string.IsNullOrEmpty(token))
+                {
+                    request.Headers.Add("Authorization", "Bearer " + token);
+                    request.Headers.Add("Accept", "application/vnd.github+json");
+                    request.Headers.Add("X-GitHub-Api-Version", "2022-11-28");
+                }
+                using var response = client.Send(request, cancellation);
+                if (depth < 3 && (int)response.StatusCode is 301 or 302 or 303 or 307 or 308 && response.Headers.Location is { } location)
+                    url = new Uri(url, location);
+                else
+                {
+                    using var reader = new StreamReader(response.EnsureSuccessStatusCode().Content.ReadAsStream(cancellation));
+                    return reader.ReadToEnd();
+                }
+            }
+        }
+        catch (Exception e) when (!cancellation.IsCancellationRequested && e is HttpRequestException or IOException or OperationCanceledException or UriFormatException)
+        {
+            Console.Error.WriteLine($"Could not fetch job {id} log: {e.GetType().Name}");
+            return "";
+        }
+    }
+
+    JsonElement Api(string path, params string[] options) => JsonElement.Parse(gh(["api", $"repos/{repo}/{path}", .. options]));
+    IEnumerable<JsonElement> Pages(string path, string? key = null) => Api(path, "--paginate", "--slurp").EnumerateArray()
+        .SelectMany(page => (key is null ? page : page.GetProperty(key)).EnumerateArray());
+    IEnumerable<JsonElement> Jobs(string id, int attempt) => Pages($"actions/runs/{id}/attempts/{attempt}/jobs?per_page=100", "jobs");
+    static string Title(JsonElement commit) => commit.GetProperty("commit").Text("message").Split('\n')[0].TrimEnd('\r');
+
+    readonly List<string> evidence = [];
+    readonly HashSet<string> projects = [];
+    readonly HashSet<string> excluded = [];
+
+    Failures FailedJobs(string id, int attempt)
+    {
+        var failures = new Failures();
+        excluded.Clear();
+        foreach (var job in Jobs(id, attempt))
+        {
+            var name = job.Text("name");
+            if (job.Text("conclusion") is "cancelled" or "timed_out") failures[name] = [];
+            if (job.Text("conclusion") != "failure" || name == "Tests summary") continue;
+            var steps = job.Rows("steps").Where(s => s.Text("conclusion") == "failure").Select(s => s.Text("name")).ToArray();
+            failures[name] = [];
+            if (steps.Length == 0) continue;
+            if (job.TryGetProperty("labels", out var labels) && labels.ValueKind == JsonValueKind.Array &&
+                labels.EnumerateArray().Any(label => OtherRunner().IsMatch(label.ToString())))
+                excluded.Add(name);
+            var log = jobLog(job.Text("id"));
+            var lines = Diagnostics(log, string.Join(' ', steps));
+            if (name.StartsWith("Run ", StringComparison.Ordinal) || lines.Any(Test().IsMatch))
+            {
+                var names = TestProjects(name, log);
+                if (names.Length == 0) lines = [];
+                projects.UnionWith(names);
+            }
+            foreach (var line in lines)
+                if (BuildProject().Match(line) is { Success: true } match) projects.Add(match.Groups[1].Value);
+            failures[name] = lines;
+            evidence.Add($"Attempt {attempt}, {name}, ['{string.Join("', '", steps)}']\n{log[Math.Max(0, log.Length - 50000)..]}");
+        }
+        return failures;
+    }
+
+    bool PassedElsewhere(string workflow, JsonElement run, Failures failures)
+    {
+        foreach (var other in Api(workflow + "&head_sha=" + run.Text("head_sha")).Rows("workflow_runs"))
+        {
+            var last = other.Number("run_attempt") - (run.Text("id") == other.Text("id") ? 2 : 0);
+            for (var attempt = 1; attempt <= last; attempt++)
+                if (Jobs(other.Text("id"), attempt).Any(job => failures.ContainsKey(job.Text("name")) && job.Text("conclusion") == "success"))
+                    return true;
+        }
+        return false;
+    }
+
+    internal string Check(string id, bool dry, bool recheck, Action<string> output, Action<string> summary)
+    {
+        var decision = Classify(id, dry, recheck, output, summary);
+        summary(decision);
+        if (decision == "proceed") output("proceed=true");
+        return decision;
+    }
+
+    string Classify(string id, bool dry, bool recheck, Action<string> output, Action<string> summary)
+    {
+        if (id.Length == 0 || !id.All(char.IsAsciiDigit)) return "invalid run ID";
+        var path = $"actions/runs/{id}";
+        var run = Api(path);
+        if (run.Text("path") != ".github/workflows/nethermind-tests.yml" || run.Text("name") != Workflow || run.Text("event") != "push" ||
+            run.Text("head_branch") != "master" || run.GetProperty("head_repository").Text("full_name") != repo)
+            return "not a master push of the test workflow in this repository";
+        if (run.Text("conclusion") != "failure") return "latest attempt is not a failure";
+        var attempt = run.Number("run_attempt");
+        var dryFirst = dry && attempt == 1;
+        if (dryFirst) summary("dry run: rerun skipped");
+        var workflow = $"actions/workflows/{run.Text("workflow_id")}/runs?branch=master&event=push";
+        var data = $"{temp}/evidence";
+        if (CheckMaster() is { } stop) return stop;
+        if (recheck)
+        {
+            var proof = JsonElement.Parse(File.ReadAllText($"{data}/failures.json"));
+            if (proof.Number("attempt") != attempt) return "another attempt has run";
+            return Review(proof.GetProperty("failures").Deserialize<Failures>() ?? throw new JsonException(), null, true);
+        }
+        Failures? previous = null;
+        if (!dryFirst && attempt == 1)
+        {
+            previous = FailedJobs(id, 1);
+            var reason = Review(previous, null, true);
+            if (reason != "proceed") return reason;
+            gh(["run", "rerun", id, "--failed", "-R", repo]);
+            var deadline = Environment.TickCount64 + 80 * 60000;
+            while (attempt == 1 || run.Text("status") != "completed")
+            {
+                if (!pause(deadline)) return "rerun did not finish in time";
+                run = Api(path);
+                attempt = run.Number("run_attempt");
+            }
+            if (run.Text("conclusion") == "success") return "flaky: failed jobs passed on rerun";
+            if (run.Text("conclusion") != "failure") return "rerun cancelled or inconclusive";
+            if (CheckMaster() is { } newer) return newer;
+        }
+        else if (!dryFirst) previous = FailedJobs(id, attempt - 1);
+        var failures = FailedJobs(id, attempt);
+        var decision = Review(failures, previous, false);
+        if (decision != "proceed") return decision;
+        var green = Api(workflow + Green + "&created=%3C" + run.Text("created_at")).Rows("workflow_runs").FirstOrDefault();
+        if (green.ValueKind == JsonValueKind.Undefined) return "no last green master run found before the failure";
+        var start = green.Text("head_sha");
+        var head = run.Text("head_sha");
+        var commits = Api($"compare/{start}...{head}").Rows("commits");
+        evidence.Add(string.Join('\n', commits.Select(c => c.Text("sha") + " " + Title(c))));
+        Directory.CreateDirectory(data);
+        File.Copy(".github/scripts/flaky-test.txt", $"{data}/flaky-test.txt");
+        File.WriteAllLines($"{data}/failed-projects.txt", projects.Order(StringComparer.Ordinal));
+        File.WriteAllText($"{data}/logs.txt", string.Join("\n\n", evidence));
+        File.WriteAllText($"{data}/failures.json", JsonSerializer.Serialize(new { attempt, failures }));
+        output($"sha={head}\nbase={start}\nsignature={Signature(failures)}");
+        return decision;
+
+        string? CheckMaster()
+        {
+            var latest = Api(workflow + Green).Rows("workflow_runs").FirstOrDefault();
+            if (latest.ValueKind == JsonValueKind.Undefined) return "no last green master run found";
+            if (latest.Number("run_number") <= run.Number("run_number")) return null;
+            if (!dry) return "master has since passed this workflow";
+            summary("dry run: master has since passed, continuing");
+            return null;
+        }
+
+        string Review(Failures jobs, Failures? prior, bool wait)
+        {
+            var reason = Decide(jobs, prior, excluded);
+            if (reason != "proceed") return reason;
+            var titles = new List<string>();
+            if (FailedTests(jobs).Any())
+            {
+                if (wait && WaitForFlakyBot() is { } skip) return skip;
+                if (PassedElsewhere(workflow, run, jobs)) return "flaky: passed on the same commit";
+                foreach (var branch in Api("git/matching-refs/heads/test/flaky-").EnumerateArray())
+                    titles.AddRange(Api("compare/master..." + branch.GetProperty("object").Text("sha")).Rows("commits").Select(Title));
+            }
+            return CompetingFix(jobs, Pages("pulls?state=open&per_page=100"), titles);
+        }
+
+        string? WaitForFlakyBot()
+        {
+            var deadline = Environment.TickCount64 + 240 * 60000;
+            var since = run.Text("updated_at");
+            var sha = run.Text("head_sha");
+            var query = $"actions/workflows/flaky-test-fix.yml/runs?event=workflow_run&head_sha={sha}&created=%3E%3D{since}&per_page=100";
+            var bot = Pages(query, "workflow_runs").Where(r => r.Text("head_sha") == sha && string.CompareOrdinal(r.Text("created_at"), since) >= 0)
+                .OrderBy(r => r.Text("created_at"), StringComparer.Ordinal).ThenBy(r => r.GetProperty("id").GetInt64()).FirstOrDefault();
+            if (bot.ValueKind == JsonValueKind.Undefined || bot.Text("status") == "completed") return null;
+            var botPath = "actions/runs/" + bot.Text("id");
+            var url = bot.Text("html_url");
+            do
+            {
+                if (!pause(deadline)) return $"gave up waiting for the flaky bot run {url} (still processing)";
+                bot = Api(botPath);
+            } while (bot.Text("status") != "completed");
+            var latest = Api(path);
+            return latest.Number("run_attempt") != attempt || latest.Text("conclusion") != "failure" ? "another attempt has run" : CheckMaster();
+        }
+    }
+}
+
+static class GitHubJson
+{
+    internal static string Text(this JsonElement item, string key) => item.GetProperty(key).ToString();
+    internal static int Number(this JsonElement item, string key) => item.GetProperty(key).GetInt32();
+    internal static JsonElement.ArrayEnumerator Rows(this JsonElement item, string key) => item.GetProperty(key).EnumerateArray();
+}

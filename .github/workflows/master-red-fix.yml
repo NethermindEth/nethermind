@@ -70,15 +70,20 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          sparse-checkout: .github
+          sparse-checkout: |
+            .github
+            scripts/ci
+            scripts/master-red
           persist-credentials: false
+
+      - uses: ./.github/actions/setup-dotnet
 
       - name: Check failures and rerun failed jobs once
         id: check
         env:
           GH_TOKEN: ${{ github.token }}
           DRY_RUN: ${{ inputs.dry_run }}
-        run: python3 .github/scripts/master_red.py
+        run: dotnet run --file scripts/master-red/master-red.cs
 
       - if: steps.check.outputs.proceed == 'true'
         uses: ./.github/actions/upload-artifact
@@ -201,6 +206,7 @@ jobs:
       SHA: ${{ needs.classify.outputs.sha }}
       BASE: ${{ needs.classify.outputs.base }}
       SIGNATURE: ${{ needs.classify.outputs.signature }}
+      BRANCH: master-red-fix/${{ github.run_id }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -216,15 +222,22 @@ jobs:
           name: flaky-fix
           path: ${{ runner.temp }}/fix
 
+      - uses: ./.github/actions/setup-dotnet
+
       - name: Check for a newer green run or competing fix
         id: check
         env:
           GH_TOKEN: ${{ github.token }}
           RECHECK: true
-        run: python3 .github/scripts/master_red.py
+        run: dotnet run --file scripts/master-red/master-red.cs
 
-      - if: steps.check.outputs.proceed == 'true'
-        run: python3 .github/scripts/apply_master_fix.py "$SHA"
+      - name: Prepare the verified commit
+        id: prepare
+        if: steps.check.outputs.proceed == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          dotnet run --file scripts/master-red/master-red.cs -- apply "$SHA" "$BRANCH"
 
       - name: Authenticate App
         if: steps.check.outputs.proceed == 'true'
@@ -240,11 +253,9 @@ jobs:
         if: steps.check.outputs.proceed == 'true'
         env:
           GH_TOKEN: ${{ steps.gh-app.outputs.token }}
+          REUSE: ${{ steps.prepare.outputs.reuse }}
         run: |
-          branch="master-red-fix/$GITHUB_RUN_ID"
-          summary=$(python3 -c 'import sys; print(sys.stdin.readline().lstrip("# ").strip()[:90])' < "$RUNNER_TEMP/fix/pr.md")
-          [ -n "$summary" ] || { echo "::error::pr.md has an empty title line"; exit 1; }
-          title="fix(master): $summary"
+          title=$(git log -1 --format=%s)
           url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
           touched=$(paste -sd' ' "$RUNNER_TEMP/projects")
           failing=$(paste -sd' ' "$RUNNER_TEMP/fix/failed-projects.txt")
@@ -261,9 +272,7 @@ jobs:
             echo 'No other platform, test project or CI check was rerun.'
             echo "<!-- master-red-fix: $SIGNATURE -->"
           } > "$RUNNER_TEMP/body.md"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git checkout -b "$branch"
-          git -c core.hooksPath=/dev/null commit -m "$title"
-          git push "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY.git" "HEAD:refs/heads/$branch"
-          gh pr create --base master --head "$branch" --title "$title" --body-file "$RUNNER_TEMP/body.md"
+          if [ "$REUSE" != true ]; then
+            git push "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY.git" "HEAD:refs/heads/$BRANCH"
+          fi
+          gh pr create --base master --head "$BRANCH" --title "$title" --body-file "$RUNNER_TEMP/body.md"

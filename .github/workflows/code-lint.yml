@@ -96,10 +96,9 @@ jobs:
       # across three checkout-less workflow jobs. The suite runs the shipped step bodies against
       # synthetic mount tables and fails if the copies drift apart.
       - name: Run script test suites
-        run: dotnet run --file scripts/ci/run-script-tests.cs -- scripts/ci
-
-      - name: Run the workflow script test suite
-        run: python3 -m unittest discover -s .github/scripts -p 'test_*.py'
+        run: |
+          dotnet run --file scripts/ci/run-script-tests.cs -- scripts/ci
+          dotnet run --file scripts/ci/run-script-tests.cs -- scripts/master-red
 
       - name: Check light-client deployment
         run: dotnet run --file src/Nethermind/Nethermind.LightClient/Deployment/tests/test-deployment.cs
