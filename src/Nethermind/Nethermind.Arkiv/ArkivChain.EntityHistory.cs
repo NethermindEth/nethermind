@@ -66,7 +66,7 @@ public sealed partial class ArkivChain
     /// recorded head past genesis and history on, only arms the rebuild (<see cref="EnsureHistoryTracking"/>); the next
     /// eligible read or change runs it: right before a block's intent (<see cref="AdoptHeld"/>, after the block was
     /// executed), which certifies it only once the block is adopted and recorded; right after a restored copy (in
-    /// <see cref="BringHeadTo"/>); or at a registered read admitted by <see cref="TryReadAtCanonical{T}"/>; and again
+    /// <see cref="BringHeadTo"/>); or at a registered read admitted by <see cref="TryReadAtCanonical"/>; and again
     /// at each of them until one certifies it. A call that attempts no change, or is refused before it does (no known
     /// ancestry, no usable copy, no restored copy and no body for the first block to replay, a refused block), runs
     /// none; an adoption that fails or stops before it is recorded leaves its rebuild uncertified. The unknown height is

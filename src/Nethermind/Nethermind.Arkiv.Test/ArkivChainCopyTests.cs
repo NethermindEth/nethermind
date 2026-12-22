@@ -634,7 +634,7 @@ public sealed class ArkivChainCopyTests
         }
     }
 
-    private const string ARead = "a read", AnRpc = "an RPC", ACall = "a call", TheServingWorker = "the serving worker",
+    private const string ARead = "a read", ACall = "a call", TheServingWorker = "the serving worker",
         AnAcceptance = "a block's acceptance", ABuildsPreparation = "a build's preparation", APurgeKeyQuery = "a purge-key query",
         ABuild = "a build", ABuildSession = "a build session", AnInstall = "an install", ARegisteredRead = "a registered read";
 
@@ -645,7 +645,6 @@ public sealed class ArkivChainCopyTests
     /// block), past the reopen.
     /// </summary>
     [TestCase(ARead)]
-    [TestCase(AnRpc)]
     [TestCase(ACall)]
     [TestCase(TheServingWorker)]
     [TestCase(AnAcceptance)]
@@ -673,7 +672,6 @@ public sealed class ArkivChainCopyTests
             switch (first)
             {
                 case ARead: _ = chain.Account(Address.Zero); break;
-                case AnRpc: _ = chain.Rpc("arkiv_getEntityCount", "[]"); break;
                 case ACall:
                     Assert.That(() => chain.Call(B(120).Header, new { }), Throws.Exception.With.Message.Contains("missing field"));
                     break;
@@ -704,7 +702,7 @@ public sealed class ArkivChainCopyTests
     private const string Paused = "reads for requests and the serving worker can try it again on their next use once 5 s have passed since that try";
 
     /// <summary>The reads for requests that need the native store (<see cref="ClosedBySwap.Read"/>).</summary>
-    private static readonly string[] ReadsForRequests = [ARead, AnRpc, ARegisteredRead];
+    private static readonly string[] ReadsForRequests = [ARead, ARegisteredRead];
 
     /// <summary>
     /// A rollback that failed after a failed swap, and keeps failing, tried again by reads for requests: the first read
@@ -820,15 +818,14 @@ public sealed class ArkivChainCopyTests
         public int Opens { get; set; }
 
         /// <summary>
-        /// A read for a request that needs the native store: an account read (<see cref="ARead"/>), a direct RPC
-        /// (<see cref="AnRpc"/>), or a registered module's read (<see cref="ARegisteredRead"/>), which must answer.
+        /// A read for a request that needs the native store: an account read (<see cref="ARead"/>), or a registered
+        /// module's read (<see cref="ARegisteredRead"/>), which must answer.
         /// </summary>
         public void Read(string read)
         {
             switch (read)
             {
                 case ARead: _ = chain.Account(Address.Zero); break;
-                case AnRpc: _ = chain.Rpc("arkiv_getEntityCount", "[]"); break;
                 case ARegisteredRead:
                     Assert.That(module.arkiv_getEntityCount().Result.ResultType, Is.EqualTo(ResultType.Success));
                     break;
@@ -873,15 +870,14 @@ public sealed class ArkivChainCopyTests
     }
 
     /// <summary>
-    /// A rollback that failed after a failed swap, tried again by a read or an RPC once the store's files are missing (a
+    /// A rollback that failed after a failed swap, tried again by a read once the store's files are missing (a
     /// detached volume, say) while the arkiv database records the node's progress, is refused as a start is: no genesis
     /// store is made over the progress. The store stays closed, the arkiv database (its head, its entity history) is left
     /// as it was, and the error names the refusal. Once the files are back, the next use after the pause between tries
     /// (<see cref="ArkivChain.RollbackRetryInterval"/>) reopens the store at the head the node had.
     /// </summary>
-    [TestCase(ARead)]
-    [TestCase(AnRpc)]
-    public void A_rollback_tried_again_over_a_missing_store_is_refused_as_a_start_is(string first)
+    [Test]
+    public void A_rollback_tried_again_over_a_missing_store_is_refused_as_a_start_is()
     {
         HookLogger logger = new();
         MemDb db = new();
@@ -900,13 +896,8 @@ public sealed class ArkivChainCopyTests
             Assert.That(chain.Handle, Is.Zero, "the store is closed");
             Directory.Move(chain.StoreDirectory, detached);
             string[] before = Contents(db);
-            void Use()
-            {
-                if (first == ARead) _ = chain.Account(Address.Zero);
-                else _ = chain.Rpc("arkiv_getEntityCount", "[]");
-            }
 
-            Assert.That(() => Use(), Throws.TypeOf<IOException>()
+            Assert.That(() => chain.Account(Address.Zero), Throws.TypeOf<IOException>()
                 .With.Message.StartsWith("Arkiv: the store has been closed since a failed swap could not be rolled back")
                 .And.Message.Contains("refusing to create a new genesis store"));
             using (Assert.EnterMultipleScope())
@@ -920,7 +911,7 @@ public sealed class ArkivChainCopyTests
             // Once the files are back, the next use after the pause between tries reopens the store at the head the node had.
             Directory.Move(detached, chain.StoreDirectory);
             clock.Advance(ArkivChain.RollbackRetryInterval);
-            Use();
+            _ = chain.Account(Address.Zero);
             Assert.That((chain.Head, NativeTag(chain)), Is.EqualTo(((120UL, B(120).Hash!), B(120).Hash!)));
         }
     }

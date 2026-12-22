@@ -562,8 +562,7 @@ public sealed partial class ArkivChain
                 // restore staging name makes the subsequent swap recoverable by the same startup path as local restores.
                 PersistRestoreJournal();
                 Directory.Move(incoming, staging);
-                if (_handle != 0) ArkivNative.arkiv_close(_handle);
-                _handle = 0;
+                CloseNative();
                 nativeClosed = true;
 
                 Directory.Move(live, backup);

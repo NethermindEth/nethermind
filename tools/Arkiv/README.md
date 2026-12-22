@@ -222,7 +222,7 @@ past reads return `-32006` (see [Prototype limits](#prototype-limits)).
 
 ### Prototype limits
 
-Native RPC reads share the execution lock because a commit invalidates their native views. An expensive query can delay block import; use a separate RPC node for public queries. A safe timeout needs native query cancellation or independent snapshots and is still outstanding.
+A native read (an `arkiv_*` state read at the head, `eth_call`, `eth_estimateGas`) takes the execution lock only while it is admitted and then runs beside block import. A read whose block the store has moved past is admitted again over the new head, and runs under the lock if that happens twice. At most 32 `arkiv_*` state reads run at once; the others wait for up to `JsonRpc.Timeout`. A running read cannot be cancelled, and whatever closes the store (a restore for a reorg, a state-sync install, a shutdown) waits for it to end, so serve public queries from a separate RPC node.
 
 Execution witnesses are not supported. A witness proves state against the header's state root, which on Arkiv is
 GolemDB's commitment, not a trie the node keeps (the local account trie's root is not in any header). An Arkiv node

@@ -1240,7 +1240,7 @@ public class ArkivChainTests
             (bool available, _, _) = chain.TryReadAtCanonical(_ =>
             {
                 readCalls++;
-                return true;
+                return null;
             });
             using (Assert.EnterMultipleScope())
             {
@@ -1290,7 +1290,7 @@ public class ArkivChainTests
         (bool reopenedAvailable, _, _) = reopened.TryReadAtCanonical(_ =>
         {
             reopenedReadCalls++;
-            return true;
+            return null;
         });
         (bool entityFound, JsonElement? entity) = reopened.EntityAt(snapshot.Key, block.Number);
         using (Assert.EnterMultipleScope())
@@ -1332,8 +1332,6 @@ public class ArkivChainTests
             Assert.That(rpc.arkiv_debugEntityExists(key, atParent).ErrorCode, Is.EqualTo(-32006));
             Assert.That(rpc.arkiv_query("*", queryAtParent).ErrorCode, Is.EqualTo(-32006), "the store holds the child, not the parent");
             Assert.That(() => chain.Call(view.Header, new { }), Throws.TypeOf<ArkivNativeException>().With.Message.Contains("native store head does not match"));
-            Assert.That(chain.Rpc("arkiv_debugEntityExists", $"[\"{key}\"]").GetProperty("error").GetProperty("code").GetInt32(), Is.EqualTo(-32006),
-                "a raw read refuses as the module does: the store holds the child, which created the entity");
             Assert.That(db[PendingKey], Is.Not.Null, "reads leave the staged adoption to recovery");
         }
 
@@ -1345,36 +1343,7 @@ public class ArkivChainTests
             Assert.That(chain.Head, Is.EqualTo((child.Number, child.Hash!)));
             Assert.That(db[PendingKey], Is.Null);
             Assert.That(rpc.arkiv_debugEntityExists(key, atParent).Data?.GetBoolean(), Is.False);
-            Assert.That(chain.Rpc("arkiv_debugEntityExists", $"[\"{key}\"]").GetProperty("result").GetBoolean(), Is.True, "the recorded child is read at the head");
-        }
-    }
-
-    private const string ZeroKey = "0x0000000000000000000000000000000000000000000000000000000000000000";
-
-    [TestCase("arkiv_getEntity", "[\"" + ZeroKey + "\",0]", 0UL)]
-    [TestCase("arkiv_debugEntityExists", "[\"" + ZeroKey + "\",\"0x0\"]", 0UL)]
-    [TestCase("arkiv_debugEntityExists", "[\"" + ZeroKey + "\"]", 1UL)]
-    [TestCase("arkiv_query", "[\"*\",{\"atBlock\":\"0x0\"}]", 0UL)]
-    [TestCase("arkiv_getEntityCount", "[{\"block\":0}]", 0UL)]
-    [TestCase("arkiv_getEntityCount", "[]", 1UL)]
-    public void A_raw_read_refused_while_an_adoption_is_unrecorded_names_the_block_it_asked_for(string method, string parameters, ulong requested)
-    {
-        FaultingMemDb db = new();
-        _db = db;
-        using ArkivChain chain = Open();
-        chain.Execute(B(1), commit: true);
-        // Block 2's adoption is staged, and the sync after it fails before the store applies the block.
-        db.FailNextWal = true;
-        Assert.Throws<IOException>(() => chain.Execute(B(2), commit: true));
-
-        JsonElement error = chain.Rpc(method, parameters).GetProperty("error");
-        string message = $"block {requested} is unavailable: state for this block is not retained";
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(chain.Head.Number, Is.EqualTo(1UL));
-            Assert.That(error.GetProperty("code").GetInt32(), Is.EqualTo(-32006));
-            Assert.That(error.GetProperty("message").GetString(), Is.EqualTo(message));
-            Assert.That(error.GetProperty("data").GetRawText(), Is.EqualTo(JsonSerializer.Serialize(new { requested, latest = 1UL, message })), "the registered methods' error data");
+            Assert.That(rpc.arkiv_debugEntityExists(key).Data?.GetBoolean(), Is.True, "the recorded child is read at the head");
         }
     }
 
@@ -1529,7 +1498,7 @@ public class ArkivChainTests
             {
                 (bool expectedFound, string? expected) = StateAt(touches[key], head);
                 (bool found, JsonElement? archived) = chain.EntityAt(key, head);
-                JsonElement live = chain.Rpc("arkiv_debugEntityExists", $"[\"{key}\"]");
+                JsonElement live = chain.StoreRpc("arkiv_debugEntityExists", $"[\"{key}\"]");
                 Assert.That((found, archived?.GetRawText()), Is.EqualTo((expectedFound, expected)), $"the archive's entity {key} at the head");
                 Assert.That(live.GetProperty("result").GetBoolean(), Is.EqualTo(archived is not null), $"GolemDB's entity {key} at the head");
             }
@@ -1552,9 +1521,9 @@ public class ArkivChainTests
     {
         using ArkivChain chain = Open();
         for (int n = 1; n <= 10; n++) chain.Execute(B(n), commit: true);
-        JsonElement past = chain.Rpc("arkiv_getEntityCount", "[{\"block\":5}]");
+        JsonElement past = chain.StoreRpc("arkiv_getEntityCount", "[{\"block\":5}]");
         Assert.That(past.GetProperty("error").GetProperty("code").GetInt32(), Is.EqualTo(-32006));
-        JsonElement head = chain.Rpc("arkiv_getEntityCount", "[]");
+        JsonElement head = chain.StoreRpc("arkiv_getEntityCount", "[]");
         Assert.That(head.GetProperty("result").ValueKind, Is.EqualTo(JsonValueKind.Number));
     }
 
@@ -1742,7 +1711,7 @@ public class ArkivChainTests
             Assert.That(CutoffMessages(logger), Is.Empty, "an aborted publication logs nothing");
 
             for (int n = 2; n <= 5; n++) chain.Execute(B(n), commit: true);
-            _ = chain.Rpc("arkiv_getEntityCount", "[]");
+            _ = chain.StoreRpc("arkiv_getEntityCount", "[]");
         }
         using (ArkivChain reopened = RabdiFixture.OpenChain(config, new InitConfig { BaseDbPath = _directory }, db, RabdiFixture.BlockTreeOver(_tree), logger.Manager))
         {

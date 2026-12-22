@@ -288,8 +288,7 @@ public sealed partial class ArkivChain
             if (Directory.Exists(backup)) throw new IOException($"Arkiv: restore backup already exists at {backup}");
             PersistRestoreJournal();
 
-            if (_handle != 0) ArkivNative.arkiv_close(_handle);
-            _handle = 0;
+            CloseNative();
 
             try
             {
@@ -612,11 +611,7 @@ public sealed partial class ArkivChain
     /// </summary>
     private void ReopenAfterRestoreFailure()
     {
-        if (_handle != 0)
-        {
-            ArkivNative.arkiv_close(_handle);
-            _handle = 0;
-        }
+        CloseNative();
 
         try
         {
