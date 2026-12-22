@@ -245,7 +245,7 @@ public class ArkivChainReadsTests
     public void Closing_the_store_waits_for_a_running_read([Values] bool restore)
     {
         using ArkivChain chain = Open(checkpointInterval: 10);
-        for (int n = 1; n <= 15; n++) chain.Execute(B(n), commit: true);
+        for (int n = 1; n <= 15; n++) chain.ExecuteAndCopy(B(n));
         Block fork = RabdiFixture.Sibling(B(12));
         _tree[fork.Hash!] = fork;
         using ManualResetEventSlim started = new(), release = new();
