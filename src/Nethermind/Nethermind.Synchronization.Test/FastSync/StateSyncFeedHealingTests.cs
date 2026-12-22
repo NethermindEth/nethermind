@@ -350,8 +350,9 @@ public class StateSyncFeedHealingTests : StateSyncFeedTestsBase
         }
 
         public void RemoveMismatchedNode(Hash256? address, in TreePath path, in ValueHash256 hash) => inner.RemoveMismatchedNode(address, path, hash);
-        public void InvalidateNode(Hash256? address, in TreePath path, in ValueHash256 hash, TrieNode node) => inner.InvalidateNode(address, path, hash, node);
-        public bool InvalidatesNodes => inner.InvalidatesNodes;
+        // This fixture models the non-invalidating store used by the concurrency assertion.
+        public void InvalidateNode(Hash256? address, in TreePath path, in ValueHash256 hash, TrieNode node) { }
+        public bool InvalidatesNodes => false;
         public void EnsureStorageEmpty(in ValueHash256 address) => inner.EnsureStorageEmpty(address);
         public void FinalizeSync(BlockHeader pivotHeader) => inner.FinalizeSync(pivotHeader);
         public ITreeSyncVerificationContext CreateVerificationContext(byte[] rootNodeData) => inner.CreateVerificationContext(rootNodeData);

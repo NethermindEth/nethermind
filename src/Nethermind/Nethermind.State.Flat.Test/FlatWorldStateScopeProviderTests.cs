@@ -1976,7 +1976,15 @@ public class FlatWorldStateScopeProviderTests
                 block3 = committed[^1];
             }
 
-            reader.GetMigrationCursor().Returns(MigrationCursor.Start);
+            UInt256 slot14Index = 14;
+            persisted.Get(in slot14Index, out UInt256 persistedSlot14);
+            reader.TryGetSlot(contract, slot14Index, ref Arg.Any<UInt256>())
+                .Returns(call =>
+                {
+                    call[2] = persistedSlot14;
+                    return true;
+                });
+
             SnapshotPooledList chain = new(2);
             foreach (Snapshot snapshot in (Snapshot[])[block2, block3])
             {
@@ -1998,6 +2006,7 @@ public class FlatWorldStateScopeProviderTests
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(slot14, Is.EqualTo((UInt256)1));
+                reader.Received().TryGetSlot(contract, 14, ref Arg.Any<UInt256>());
                 reader.DidNotReceive().TryLoadStorageRlp(Arg.Any<Hash256>(), Arg.Is<TreePath>(static path => path.Length == 1), Arg.Any<ReadFlags>());
             }
         }
