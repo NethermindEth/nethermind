@@ -8084,6 +8084,7 @@ public class Eth72ProtocolHandlerTests
         .WithMaxPriorityFeePerGas(1.GWei)
         .WithGasLimit(100_000)
         .WithTo(TestItem.AddressB)
+        .WithSenderAddress(signer.Address)
         .SignedAndResolved(signer).TestObject;
 
     private static Transaction FrameTx(PrivateKey signer, ulong validationGas)

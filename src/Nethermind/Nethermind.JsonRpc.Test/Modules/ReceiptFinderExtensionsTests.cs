@@ -49,7 +49,7 @@ public class ReceiptFinderExtensionsTests
     [TestCaseSource(nameof(SerializationCases))]
     public void GetBlockReceipts_SerializesAsEagerlyBuiltReceipts(TxReceipt[] receipts, bool eip8116)
     {
-        Transaction[] transactions = receipts.Select(static r => Build.A.Transaction.WithType(r.TxType).WithShardBlobTxTypeAndFieldsIfBlobTx(isMempoolTx: false).SignedAndResolved().TestObject).ToArray();
+        Transaction[] transactions = receipts.Select(static r => Build.A.Transaction.WithType(r.TxType).WithShardBlobTxTypeAndFieldsIfBlobTx(isMempoolTx: false).WithSenderAddress(TestItem.AddressA).SignedAndResolved().TestObject).ToArray();
         Block block = Build.A.Block.WithTransactions(transactions).WithTimestamp(12).WithExcessBlobGas(0).TestObject;
         ReleaseSpec spec = Cancun.Instance.Clone();
         spec.IsEip8116Enabled = eip8116;
