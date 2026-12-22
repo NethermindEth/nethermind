@@ -23,7 +23,6 @@ public static class DerivedHeader
     public static BlockHeader Build(BlockHeader parent, IReleaseSpec spec, EezSettlementContext context, Address beneficiary, byte[] extraData) =>
         new(parent.Hash!, Keccak.OfAnEmptySequenceRlp, beneficiary, UInt256.Zero, parent.Number + 1, context.GasLimit, Timestamp(parent, context), extraData)
         {
-            TotalDifficulty = parent.TotalDifficulty,
             MixHash = Keccak.Zero,
             Nonce = 0,
             ParentBeaconBlockRoot = spec.IsBeaconBlockRootAvailable ? Keccak.Zero : null,
