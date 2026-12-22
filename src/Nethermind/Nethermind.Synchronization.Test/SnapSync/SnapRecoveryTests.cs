@@ -326,7 +326,7 @@ public class SnapRecoveryTests
         ((IDispatchTerminal)batch).CompleteDispatch();
     }
 
-    // Hang guard only: the clock is simulated.
+    // Hang guard only: the clock is simulated, but proving and committing 1200 storage tries takes tens of seconds on slow runners.
     [Test, CancelAfter(180_000)]
     // Admission alone takes five minute windows; responses and processing add to that delay.
     public async Task All_changed_accounts_use_nineteen_cohorts_and_five_admission_windows_accepted_residual(
@@ -1674,6 +1674,8 @@ public class SnapRecoveryTests
         /// <remarks>
         /// A polling waiter can judge readiness before the advance and arm its next timer after it.
         /// A single advance never fires that timer, because the manual clock then stands still.
+        /// <paramref name="elapsed"/> must be enough for the waiter to become ready: each later timer is fired without moving
+        /// the clock, so a waiter that is still not ready arms another one and the loop spins until <paramref name="token"/> fires.
         /// </remarks>
         internal async Task AdvanceUntilCompleted(TimeSpan elapsed, Task waiter, CancellationToken token)
         {
