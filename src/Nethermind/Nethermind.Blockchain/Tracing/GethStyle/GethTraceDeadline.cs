@@ -29,6 +29,7 @@ internal sealed class GethTraceDeadline : IDisposable
     }
     internal CancellationToken Token => _linked.Token;
     internal bool Expired => _request.IsCancellationRequested && !_external.IsCancellationRequested;
+    internal bool HasStarted => _timer is not null;
 
     internal void Start(TimeSpan duration)
     {
@@ -38,7 +39,7 @@ internal sealed class GethTraceDeadline : IDisposable
             _duration = duration;
             _started = _clock.GetTimestamp();
             // Geth's traceTx watcher delivers even an already-expired deadline asynchronously.
-            _timer = _clock.CreateTimer(static state => ((GethTraceDeadline)state!).Tick(), this,
+            _timer ??= _clock.CreateTimer(static state => ((GethTraceDeadline)state!).Tick(), this,
                 Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
             _timer.Change(Delay(duration), Timeout.InfiniteTimeSpan);
         }

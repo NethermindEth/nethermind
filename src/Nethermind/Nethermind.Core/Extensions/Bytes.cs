@@ -111,8 +111,6 @@ namespace Nethermind.Core.Extensions
             return a1.SequenceEqual(a2);
         }
 
-        public static bool IsZero([NotNullWhen(false)] this byte[]? bytes) => bytes.AsSpan().IndexOfAnyExcept((byte)0) < 0;
-
         public static bool IsZero(this Span<byte> bytes) => bytes.IndexOfAnyExcept((byte)0) < 0;
 
         public static bool IsZero(this ReadOnlySpan<byte> bytes) => bytes.IndexOfAnyExcept((byte)0) < 0;
@@ -128,8 +126,6 @@ namespace Nethermind.Core.Extensions
             int lastIndex = bytes.AsSpan().LastIndexOfAnyExcept((byte)0);
             return lastIndex < 0 ? bytes.Length : bytes.Length - lastIndex - 1;
         }
-
-        public static ReadOnlySpan<byte> WithoutLeadingZeros(this byte[] bytes) => bytes.AsSpan().WithoutLeadingZeros();
 
         public static ReadOnlySpan<byte> WithoutLeadingZerosOrEmpty(this byte[] bytes)
         {
@@ -213,13 +209,7 @@ namespace Nethermind.Core.Extensions
             return result;
         }
 
-        public static byte[] Concat(byte[] part1, byte[] part2)
-        {
-            byte[] result = new byte[part1.Length + part2.Length];
-            part1.CopyTo(result, 0);
-            part2.CopyTo(result.AsSpan(part1.Length));
-            return result;
-        }
+        public static byte[] Concat(byte[] part1, byte[] part2) => Concat(part1.AsSpan(), part2.AsSpan());
 
         public static byte[] Concat(byte[][] parts) => Concat(parts.AsSpan());
 
@@ -305,8 +295,6 @@ namespace Nethermind.Core.Extensions
             }
         }
 
-
-        public static BigInteger ToUnsignedBigInteger(this byte[] bytes) => ToUnsignedBigInteger(bytes.AsSpan());
 
         public static BigInteger ToUnsignedBigInteger(this Span<byte> bytes) => ToUnsignedBigInteger((ReadOnlySpan<byte>)bytes);
 
@@ -492,8 +480,6 @@ namespace Nethermind.Core.Extensions
         }
 
         public static string ToHexString(this byte[] bytes) => Convert.ToHexStringLower(bytes);
-
-        public static void StreamHex(this byte[] bytes, TextWriter streamWriter) => bytes.AsSpan().StreamHex(streamWriter);
 
         public static void StreamHex(this Span<byte> bytes, TextWriter streamWriter)
         {

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Diagnostics.CodeAnalysis;
 using Nethermind.Abi;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Contracts;
@@ -44,7 +45,7 @@ namespace Nethermind.Consensus.AuRa.Contracts
         /// signal will not be recognized.
         /// event InitiateChange(bytes32 indexed _parent_hash, address[] _new_set);
         /// </summary>
-        bool CheckInitiateChangeEvent(BlockHeader blockHeader, TxReceipt[] receipts, out Address[] addresses);
+        bool CheckInitiateChangeEvent(BlockHeader blockHeader, TxReceipt[] receipts, [NotNullWhen(true)] out Address[]? addresses);
 
         void EnsureSystemAccount();
     }
@@ -107,10 +108,10 @@ namespace Nethermind.Consensus.AuRa.Contracts
         /// signal will not be recognized.
         /// event InitiateChange(bytes32 indexed _parent_hash, address[] _new_set);
         /// </summary>
-        public bool CheckInitiateChangeEvent(BlockHeader blockHeader, TxReceipt[] receipts, out Address[] addresses)
+        public bool CheckInitiateChangeEvent(BlockHeader blockHeader, TxReceipt[] receipts, [NotNullWhen(true)] out Address[]? addresses)
         {
-            LogEntry logEntry = GetSearchLogEntry(InitiateChangeEvent.Hash, blockHeader.ParentHash);
-            if (blockHeader.TryFindLog(receipts, logEntry, out LogEntry foundEntry,
+            LogEntry logEntry = GetSearchLogEntry(InitiateChangeEvent.Hash, blockHeader.ParentHash!);
+            if (blockHeader.TryFindLog(receipts, logEntry, out LogEntry? foundEntry,
                 logsFindOrder: FindOrder.Ascending /* tracing forwards, parity inconsistency issue */))
             {
                 addresses = DecodeData(InitiateChangeData, foundEntry.Data);
