@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Diagnostics;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Threading;
@@ -30,6 +29,7 @@ namespace Nethermind.Eez.Test;
 public class ComposeHubTests
 {
     private static readonly TimeSpan Timeout = TimeSpan.FromMilliseconds(400);
+    private static readonly TimeSpan Patience = TimeSpan.FromSeconds(5);
 
     [Test]
     public async Task Answer_validation_that_finishes_at_the_cutoff_is_late()
@@ -89,10 +89,10 @@ public class ComposeHubTests
     [Test]
     public async Task Takes_the_block_with_the_most_gas_and_closes_once_every_composer_answered()
     {
-        using Fixture fixture = new();
+        using Fixture fixture = new(static () => 0);
         Composer a = fixture.Join("a"), b = fixture.Join("b");
-        Stopwatch elapsed = Stopwatch.StartNew();
-        Task<(Block? Block, string Reason)> build = fixture.Build();
+        using CancellationTokenSource failAfter = new(Patience);
+        Task<(Block? Block, string Reason)> build = fixture.Build(failAfter.Token);
         ComposeTicket ticket = await a.NextTicket();
         Assert.That((await b.NextTicket()).Id, Is.EqualTo(ticket.Id));
 
@@ -104,7 +104,6 @@ public class ComposeHubTests
         Assert.That(lightReply.OutcomeCase, Is.EqualTo(SubmitReply.OutcomeOneofCase.Accepted));
         Assert.That(heavyReply.OutcomeCase, Is.EqualTo(SubmitReply.OutcomeOneofCase.Accepted));
         Assert.That(taken?.Hash, Is.EqualTo(heavy.Hash), "the most gas ranks first");
-        Assert.That(elapsed.Elapsed, Is.LessThan(Timeout), "the ticket closes once every composer it waits for answered");
     }
 
     [Test]
@@ -156,18 +155,25 @@ public class ComposeHubTests
     [Test]
     public async Task A_silent_composer_falls_behind_and_is_no_longer_waited_for_once_a_block_arrived()
     {
-        using Fixture fixture = new();
+        long now = 0;
+        using Fixture fixture = new(() => Volatile.Read(ref now));
         Composer silent = fixture.Join("silent"), b = fixture.Join("b");
-        for (int round = 0; round < 2; round++)
-        {
-            Stopwatch elapsed = Stopwatch.StartNew();
-            Task<(Block? Block, string Reason)> build = fixture.Build();
-            await silent.NextTicket();
-            await b.Answer(await b.NextTicket(), fixture.Child(1));
-            Assert.That((await build).Block, Is.Not.Null);
-            if (round == 0) Assert.That(elapsed.Elapsed, Is.GreaterThanOrEqualTo(Timeout - TimeSpan.FromMilliseconds(20)), "it waits for a composer that kept up");
-            else Assert.That(elapsed.Elapsed, Is.LessThan(Timeout), "a composer behind is waited for only while no block has arrived");
-        }
+        using CancellationTokenSource failAfter = new(Patience);
+        Task<(Block? Block, string Reason)> first = fixture.Build(failAfter.Token);
+        ComposeTicket ticket = await silent.NextTicket();
+        await b.Answer(await b.NextTicket(), fixture.Child(1));
+        bool waitedForSilent = fixture.Hub.IsOpen(ticket.Id);
+        Interlocked.Add(ref now, (long)Timeout.TotalMilliseconds);
+        (Block? before, _) = await first;
+
+        Task<(Block? Block, string Reason)> second = fixture.Build(failAfter.Token);
+        await silent.NextTicket();
+        await b.Answer(await b.NextTicket(), fixture.Child(1));
+        (Block? after, _) = await second;
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(waitedForSilent, Is.True, "it waits for a composer that kept up");
+        Assert.That(before, Is.Not.Null);
+        Assert.That(after, Is.Not.Null, "a composer behind does not hold a ticket open once a block arrived");
     }
 
     [Test]
@@ -311,7 +317,7 @@ public class ComposeHubTests
 
         public Composer Join(string name, string? certificateOwner = null) => new(Hub, name, certificateOwner);
 
-        public Task<(Block? Block, string Reason)> Build() => Hub.Build(Parent, BlockAsk.Live, CancellationToken.None);
+        public Task<(Block? Block, string Reason)> Build(CancellationToken token = default) => Hub.Build(Parent, BlockAsk.Live, token);
 
         /// <summary>A child of the parent at the next L2 timestamp, told apart by the gas it claims.</summary>
         public Block Child(ulong gasUsed) =>

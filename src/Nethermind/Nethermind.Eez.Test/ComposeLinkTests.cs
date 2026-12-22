@@ -8,6 +8,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Threading;
 using System.Threading.Tasks;
+using Autofac;
 using Google.Protobuf;
 using Grpc.Core;
 using Grpc.Net.Client;
@@ -18,6 +19,8 @@ using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Eez.Compose;
+using Nethermind.Eez.Config;
+using Nethermind.Eez.Execution;
 using Nethermind.Eez.Network;
 using Nethermind.Logging;
 using Nethermind.Serialization.Rlp;
@@ -112,7 +115,7 @@ public class ComposeLinkTests
         while (!condition()) await Task.Delay(20, timeout.Token);
     }
 
-    private sealed class Sequencer(ComposeHubTests.Fixture fixture, ComposeServer server) : IAsyncDisposable
+    private sealed class Sequencer(ComposeHubTests.Fixture fixture, IContainer container, ComposeServer server) : IAsyncDisposable
     {
         public ComposeHubTests.Fixture Fixture { get; } = fixture;
         public Uri Address => server.Address!;
@@ -121,19 +124,45 @@ public class ComposeLinkTests
         public static async Task<Sequencer> Start(ComposeConfig config, TestTls? certificates)
         {
             ComposeHubTests.Fixture fixture = new(timeout: Patience);
-            ComposeTls? tls = certificates is null
-                ? null
-                : ComposeTls.Load(Path.Combine(certificates.DirectoryPath, "ca.pem"), Path.Combine(certificates.DirectoryPath, "cert.pem"),
-                    Path.Combine(certificates.DirectoryPath, "key.pem"));
-            ComposeService service = new(fixture.Hub, config, TestItem.AddressA, fixture.Tree, LimboLogs.Instance);
-            ComposeServer server = new(new IPEndPoint(IPAddress.Loopback, 0), tls, service, LimboLogs.Instance);
-            await server.Start(CancellationToken.None);
-            return new Sequencer(fixture, server);
+            EezConfig settings = new()
+            {
+                FollowerEnabled = true,
+                SequencerEnabled = true,
+                RollupId = config.RollupId,
+                SequencerAddress = TestItem.AddressA.ToString(),
+                ComposeListen = new IPEndPoint(IPAddress.Loopback, 0).ToString(),
+            };
+            if (certificates is not null)
+            {
+                settings.ComposeTlsClientCaFile = Path.Combine(certificates.DirectoryPath, "ca.pem");
+                settings.ComposeTlsCertFile = Path.Combine(certificates.DirectoryPath, "cert.pem");
+                settings.ComposeTlsKeyFile = Path.Combine(certificates.DirectoryPath, "key.pem");
+            }
+
+            ContainerBuilder builder = new();
+            builder.RegisterModule(new Rollup0Module(settings, EezChainRules.Rollup0));
+            builder.RegisterInstance(fixture.Hub);
+            builder.RegisterInstance(fixture.Tree);
+            builder.RegisterInstance(config);
+            builder.RegisterInstance<ILogManager>(LimboLogs.Instance);
+            IContainer container = builder.Build();
+            try
+            {
+                ComposeServer server = container.Resolve<ComposeServer>();
+                await server.Start(CancellationToken.None);
+                return new Sequencer(fixture, container, server);
+            }
+            catch
+            {
+                await container.DisposeAsync();
+                fixture.Dispose();
+                throw;
+            }
         }
 
         public async ValueTask DisposeAsync()
         {
-            await server.DisposeAsync();
+            await container.DisposeAsync();
             Fixture.Dispose();
         }
     }
