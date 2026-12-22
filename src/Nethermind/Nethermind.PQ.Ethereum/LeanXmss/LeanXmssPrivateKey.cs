@@ -77,10 +77,9 @@ public sealed class LeanXmssPrivateKey : IDisposable
     /// <summary>Derives a key for indices 0 through 2^b − 1 from a 32-byte seed.</summary>
     /// <param name="b">Number of index bits, from 0 to 32. Restore with the original value.</param>
     /// <param name="seed">A fresh uniformly random seed, or the original seed when restoring this key.</param>
-    /// <param name="firstUnusedIndex">Lowest index still available, or 2^b for an exhausted key. Omit only for a new key.</param>
+    /// <param name="firstUnusedIndex">Lowest index still available, zero for a new key, or 2^b for an exhausted one.</param>
     /// <param name="maxDegreeOfParallelism">Threads for key generation. Zero or less uses all processors.</param>
-    public static LeanXmssPrivateKey FromSeed(int b, ReadOnlySpan<byte> seed, long firstUnusedIndex = 0,
-        int maxDegreeOfParallelism = 1) =>
+    public static LeanXmssPrivateKey FromSeed(int b, ReadOnlySpan<byte> seed, long firstUnusedIndex, int maxDegreeOfParallelism = 1) =>
         new(b, seed, firstUnusedIndex, maxDegreeOfParallelism);
 
     /// <summary>Copies the 32-byte seed. Also persist the original b and the next unused index.</summary>

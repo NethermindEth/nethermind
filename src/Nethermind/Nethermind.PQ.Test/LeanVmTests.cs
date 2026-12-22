@@ -39,7 +39,7 @@ public class LeanVmTests
         ];
         for (int b = 0; b < seeds.Length; b++)
         {
-            using LeanXmssPrivateKey key = LeanXmssPrivateKey.FromSeed(b, Convert.FromHexString(seeds[b]));
+            using LeanXmssPrivateKey key = LeanXmssPrivateKey.FromSeed(b, Convert.FromHexString(seeds[b]), firstUnusedIndex: 0);
             Check.Equal(key.PublicKey, xmss.AsSpan(b * LeanVmAggregate.ClaimSize, LeanXmss.PublicKeySize),
                 $"the standalone key at b = {b} is the aggregate claim prefix");
         }

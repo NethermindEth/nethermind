@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 
 namespace Nethermind.PQ.Ethereum.LeanSig;
@@ -51,6 +52,10 @@ public static class LeanSig
     }
 
     /// <summary>Signs a 32-byte message for an epoch inside the prepared interval of the key.</summary>
+    /// <remarks>
+    /// The key does not remember the epochs that it signed. The caller has to record an epoch before releasing its
+    /// signature, also across restarts and copies of the key. Signing the same message again gives the same signature.
+    /// </remarks>
     /// <exception cref="ArgumentOutOfRangeException">The epoch is outside the activation interval.</exception>
     /// <exception cref="InvalidOperationException">The epoch is outside the prepared interval.</exception>
     public static LeanSigSignature Sign(LeanSigSecretKey secretKey, ulong epoch, ReadOnlySpan<byte> message)
@@ -88,11 +93,15 @@ public static class LeanSig
     /// <param name="signatures">The encoded signatures one after another (<see cref="LeanSigParameters.SignatureLength"/> bytes each).</param>
     /// <param name="results">One entry per signature: whether it is valid. Its length is the number of signatures.</param>
     /// <param name="maxDegreeOfParallelism">The number of threads to use; zero or less means all processors.</param>
-    /// <exception cref="ArgumentException">The lengths do not fit the number of signatures.</exception>
+    /// <exception cref="ArgumentException">The lengths do not fit the number of signatures, or the result buffer overlaps an input.</exception>
     public static unsafe void VerifyBatch(LeanSigParameters parameters, ReadOnlySpan<byte> publicKeys, ReadOnlySpan<ulong> epochs,
         ReadOnlySpan<byte> messages, ReadOnlySpan<byte> signatures, Span<bool> results, int maxDegreeOfParallelism = 1)
     {
         ArgumentNullException.ThrowIfNull(parameters);
+        Span<byte> output = MemoryMarshal.AsBytes(results);
+        if (publicKeys.Overlaps(output) || MemoryMarshal.AsBytes(epochs).Overlaps(output) || messages.Overlaps(output) || signatures.Overlaps(output))
+            throw new ArgumentException("The result buffer must be separate from the inputs.", nameof(results));
+
         int count = results.Length, pkLength = parameters.PublicKeyLength, sigLength = parameters.SignatureLength;
         if (signatures.Length != (long)count * sigLength) throw new ArgumentException("One signature per result.", nameof(signatures));
         int keyStride = publicKeys.Length == pkLength && count != 1 ? 0 : pkLength;

@@ -23,6 +23,21 @@ public class KeccakTests
     }
 
     [Test]
+    public void Failures()
+    {
+        byte[] inputs = new byte[8 * 40], outputs = new byte[8 * 32];
+        Check.Throws<ArgumentOutOfRangeException>(() => Hash(8 * 40 - 1, 40, 8 * 32, 32), "inputs too short");
+        Check.Throws<ArgumentOutOfRangeException>(() => Hash(8 * 40, 40, 8 * 32 - 1, 32), "outputs too short");
+        Check.Throws<ArgumentOutOfRangeException>(() => Hash(8 * 40, -1, 8 * 32, 32), "negative input length");
+        Check.Throws<ArgumentOutOfRangeException>(() => Hash(8 * 40, 40, 8 * 32, -1), "negative output length");
+        Check.Throws<ArgumentOutOfRangeException>(() => Hash(8 * 40, 1 << 29, 8 * 32, 32), "input length that overflows");
+        Check.Throws<ArgumentOutOfRangeException>(() => Hash(8 * 40, 40, 8 * 32, 1 << 29), "output length that overflows");
+
+        void Hash(int inputsSize, int inputLength, int outputsSize, int outputLength) =>
+            Keccak.HashX8(Keccak.Rate256, Keccak.KeccakSuffix, inputs.AsSpan(0, inputsSize), inputLength, outputs.AsSpan(0, outputsSize), outputLength);
+    }
+
+    [Test]
     public void OtherImplementations()
     {
         Random random = new(0x4b45);

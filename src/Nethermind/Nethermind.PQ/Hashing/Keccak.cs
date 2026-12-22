@@ -118,8 +118,8 @@ public static class Keccak
     {
         ArgumentOutOfRangeException.ThrowIfNegative(inputLength);
         ArgumentOutOfRangeException.ThrowIfNegative(outputLength);
-        ArgumentOutOfRangeException.ThrowIfLessThan(inputs.Length, 8 * inputLength, nameof(inputs));
-        ArgumentOutOfRangeException.ThrowIfLessThan(outputs.Length, 8 * outputLength, nameof(outputs));
+        ArgumentOutOfRangeException.ThrowIfLessThan(inputs.Length, 8L * inputLength, nameof(inputs));
+        ArgumentOutOfRangeException.ThrowIfLessThan(outputs.Length, 8L * outputLength, nameof(outputs));
         CheckRate(rate);
         Span<ulong> state = stackalloc ulong[8 * KeccakF1600.Lanes];
         state.Clear();

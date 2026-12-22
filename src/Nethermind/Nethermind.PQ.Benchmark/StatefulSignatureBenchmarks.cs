@@ -114,5 +114,5 @@ internal static class StatefulKeys
 
     internal static XmssPrivateKey Xmss() => XmssPrivateKey.FromSeed(XmssParameters.Sha2_10_256, Seed, Seed, Seed);
 
-    internal static LeanXmssPrivateKey LeanXmss() => LeanXmssPrivateKey.FromSeed(b: 10, Seed);
+    internal static LeanXmssPrivateKey LeanXmss() => LeanXmssPrivateKey.FromSeed(b: 10, Seed, firstUnusedIndex: 0);
 }

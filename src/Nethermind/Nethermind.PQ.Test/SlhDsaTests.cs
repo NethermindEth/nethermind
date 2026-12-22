@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics.X86;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -303,7 +304,9 @@ public class SlhDsaTests
         Params otherSet = p.HashFamily == SlhDsaHashFamily.Shake ? Params.Sha2_128f : Params.Shake128f;
         Check.True(!Slh.Verify(otherSet, pk, message, context, signature), "other parameter set");
 
-        Check.Throws<ArgumentException>(() => Slh.Verify(p, pk.AsSpan(1), message, context, signature), "short public key");
+        Check.True(!Slh.Verify(p, pk.AsSpan(1), message, context, signature), "short public key");
+        Check.True(!Slh.Verify(p, [.. pk, 0], message, context, signature), "long public key");
+        Check.True(!Slh.VerifyInternal(p, [], message, signature), "empty public key");
         Check.Throws<ArgumentException>(() => key.Sign(message, new byte[256], new byte[p.SignatureSize]), "context too long");
         Check.Throws<ArgumentException>(() => key.Sign(message, context, new byte[p.SignatureSize - 1]), "signature buffer too short");
         Check.Throws<ArgumentException>(() => key.SignWithRandomness(message, context, new byte[n - 1], new byte[p.SignatureSize]), "short randomness");
@@ -612,6 +615,8 @@ public class SlhDsaTests
             Check.Throws<ArgumentException>(() => Slh.VerifyBatch(p, k, m.AsSpan(1), messageLength, context, s, new bool[3]), "batch: short messages");
             Check.Throws<ArgumentException>(() => Slh.VerifyBatch(p, k, m, messageLength, context, s, new bool[2]), "batch: count");
             Check.Throws<ArgumentOutOfRangeException>(() => Slh.VerifyBatch(p, k, m, -1, context, s, new bool[3]), "batch: negative length");
+            foreach (byte[] input in new[] { k, m, s })
+                Check.Throws<ArgumentException>(() => Slh.VerifyBatch(p, k, m, messageLength, context, s, MemoryMarshal.Cast<byte, bool>(input.AsSpan(0, 3))), "batch: results overlap an input");
             Slh.VerifyBatch(p, [], [], messageLength, context, [], []);
             Check.True(true, "batch: empty");
         }

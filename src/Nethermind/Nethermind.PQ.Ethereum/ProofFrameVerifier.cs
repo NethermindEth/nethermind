@@ -51,7 +51,11 @@ public static class ProofFrameVerifier
     }
 
     /// <summary>Verifies the draft ML-DSA-44 WebAuthn assertion with the message as its challenge.</summary>
-    /// <remarks>The draft checks presence, type and challenge. It does not enforce an application's origin or RP ID policy.</remarks>
+    /// <remarks>
+    /// The draft checks presence, type and challenge. It does not enforce an application's origin or RP ID policy.
+    /// The proof can end in zero padding: EIP-8141 signs the length of a proof, which a wallet has to fix before it
+    /// knows the length of the client data.
+    /// </remarks>
     public static bool VerifyMlDsa44WebAuthn(ReadOnlySpan<byte> key, ReadOnlySpan<byte> message, ReadOnlySpan<byte> proof)
     {
         if (message.Length != 32 || proof.Length is < WebAuthnHeaderSize or > WebAuthnHeaderSize + MaxEnvelopeSize)

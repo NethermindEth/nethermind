@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using Nethermind.PQ.Ethereum.LeanSig;
 using NUnit.Framework;
 
@@ -263,7 +264,7 @@ public class LeanSigTests
     {
         LeanSigParameters c = sk.Parameters;
         LeanSigHasher hasher = new(c, sk.Parameter);
-        foreach ((LeanSigSubTree stored, ulong index) in new[] { (sk.LeftBottomTree, sk.LeftBottomTreeIndex), (sk.RightBottomTree, sk.LeftBottomTreeIndex + 1) })
+        foreach ((LeanSigSubTree stored, ulong index) in new[] { (sk.Prepared.Left, sk.LeftBottomTreeIndex), (sk.Prepared.Right, sk.LeftBottomTreeIndex + 1) })
         {
             LeanSigSubTree rebuilt = LeanSigScheme.BuildBottomTree(hasher, sk.PrfKey, index, threads);
             Check.True(rebuilt.Layers.Length == stored.Layers.Length, "bottom tree layer count");
@@ -274,8 +275,8 @@ public class LeanSigTests
         LeanSigLayer[] top = sk.TopTree.Layers;
         ulong w = (ulong)c.LeavesPerBottomTree;
         LeanSigLayer roots = top[0];
-        Check.True(roots.Node((int)(sk.LeftBottomTreeIndex - roots.StartIndex)).SequenceEqual(sk.LeftBottomTree.Root), "left root in top tree");
-        Check.True(roots.Node((int)(sk.LeftBottomTreeIndex + 1 - roots.StartIndex)).SequenceEqual(sk.RightBottomTree.Root), "right root in top tree");
+        Check.True(roots.Node((int)(sk.LeftBottomTreeIndex - roots.StartIndex)).SequenceEqual(sk.Prepared.Left.Root), "left root in top tree");
+        Check.True(roots.Node((int)(sk.LeftBottomTreeIndex + 1 - roots.StartIndex)).SequenceEqual(sk.Prepared.Right.Root), "right root in top tree");
         _ = w;
     }
 
@@ -316,8 +317,8 @@ public class LeanSigTests
             NumActiveSlots = sk.ActiveEpochs,
             TopTree = Convert(sk.TopTree),
             LeftBottomTreeIndex = sk.LeftBottomTreeIndex,
-            LeftBottomTree = Convert(sk.LeftBottomTree),
-            RightBottomTree = Convert(sk.RightBottomTree),
+            LeftBottomTree = Convert(sk.Prepared.Left),
+            RightBottomTree = Convert(sk.Prepared.Right),
         };
     }
 
@@ -405,12 +406,12 @@ public class LeanSigTests
         foreach (ulong offset in new ulong[] { 0, 1, 15, 16, 4097, 65535, 65536, 65537, 131071 })
         {
             ulong epoch = first + offset;
-            LeanSigSubTree tree = offset < 65536 ? sk.LeftBottomTree : sk.RightBottomTree;
+            LeanSigSubTree tree = offset < 65536 ? sk.Prepared.Left : sk.Prepared.Right;
             List<ulong> leaf = LeanSigReference.Leaf(rc, prfKey, parameter, epoch);
             Check.True(tree.Layers[0].Node((int)(offset % 65536)).ToArray().SequenceEqual(leaf.Select(v => (uint)v)), $"PROD leaf {epoch}");
         }
         LeanSigReferenceRandom unused = new("unused");
-        foreach ((LeanSigSubTree tree, ulong index) in new[] { (sk.LeftBottomTree, sk.LeftBottomTreeIndex), (sk.RightBottomTree, sk.LeftBottomTreeIndex + 1) })
+        foreach ((LeanSigSubTree tree, ulong index) in new[] { (sk.Prepared.Left, sk.LeftBottomTreeIndex), (sk.Prepared.Right, sk.LeftBottomTreeIndex + 1) })
         {
             List<List<ulong>> leaves = Enumerable.Range(0, 65536).Select(i => tree.Layers[0].Node(i).ToArray().Select(v => (ulong)v).ToList()).ToList();
             LeanSigReference.SubTree rebuilt = LeanSigReference.NewBottomTree(rc, 32, index, parameter, leaves, unused);
@@ -598,6 +599,10 @@ public class LeanSigTests
         Check.Throws<ArgumentException>(() => LeanSig.VerifyBatch(c, key.AsSpan(1), [sharedEpoch], sharedMessage, copies, new bool[count]), "batch key length");
         Check.Throws<ArgumentException>(() => LeanSig.VerifyBatch(c, key, [sharedEpoch, sharedEpoch], sharedMessage, copies, new bool[count]), "batch epoch count");
         Check.Throws<ArgumentException>(() => LeanSig.VerifyBatch(c, key, [sharedEpoch], sharedMessage.AsSpan(1), copies, new bool[count]), "batch message length");
+        ulong[] sharedEpochs = [sharedEpoch];
+        foreach (byte[] input in new[] { key, sharedMessage, copies })
+            Check.Throws<ArgumentException>(() => LeanSig.VerifyBatch(c, key, sharedEpochs, sharedMessage, copies, MemoryMarshal.Cast<byte, bool>(input.AsSpan(0, count))), "results overlap an input");
+        Check.Throws<ArgumentException>(() => LeanSig.VerifyBatch(c, key, sharedEpochs, sharedMessage, one, MemoryMarshal.Cast<ulong, bool>(sharedEpochs.AsSpan())[..1]), "results overlap the epochs");
         LeanSig.VerifyBatch(c, [], [], [], [], []);
         foreach ((LeanSigPublicKey _, LeanSigSecretKey sk) in pairs) sk.Dispose();
     }

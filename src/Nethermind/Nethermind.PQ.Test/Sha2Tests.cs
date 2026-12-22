@@ -324,6 +324,7 @@ public class Sha2Tests
         Check.Throws<ArgumentOutOfRangeException>(() => Sha256.HashX16(state256, 0, inputs, 40, outputs.AsSpan(0, 16 * 32 - 1), 32), "SHA-256 outputs too short");
         Check.Throws<ArgumentOutOfRangeException>(() => Sha256.HashX16(state256, 0, inputs, 40, outputs, 33), "SHA-256 output longer than the digest");
         Check.Throws<ArgumentOutOfRangeException>(() => Sha256.HashX16(state256, 0, inputs, -1, outputs, 32), "SHA-256 negative length");
+        Check.Throws<ArgumentOutOfRangeException>(() => Sha256.HashX16(state256, 0, inputs, 1 << 28, outputs, 32), "SHA-256 length that overflows");
         Check.Throws<ArgumentOutOfRangeException>(() => Sha256.HashX16(state256.AsSpan(0, 7), 0, inputs, 40, outputs, 32), "SHA-256 short state");
         Check.Throws<ArgumentOutOfRangeException>(() => Sha256.HashFrom(state256, 0, inputs, outputs.AsSpan(0, 33)), "SHA-256 output longer than the digest");
         Check.Throws<ArgumentOutOfRangeException>(() => Sha256.HashFrom(state256.AsSpan(0, 7), 0, inputs, outputs.AsSpan(0, 32)), "SHA-256 short state");
@@ -331,6 +332,7 @@ public class Sha2Tests
         Check.Throws<ArgumentOutOfRangeException>(() => Sha512.HashX8(state512, 0, inputs.AsSpan(0, 8 * 40 - 1), 40, outputs, 64), "SHA-512 inputs too short");
         Check.Throws<ArgumentOutOfRangeException>(() => Sha512.HashX8(state512, 0, inputs, 40, outputs.AsSpan(0, 8 * 64 - 1), 64), "SHA-512 outputs too short");
         Check.Throws<ArgumentOutOfRangeException>(() => Sha512.HashX8(state512, 0, inputs, 40, outputs, 65), "SHA-512 output longer than the digest");
+        Check.Throws<ArgumentOutOfRangeException>(() => Sha512.HashX8(state512, 0, inputs, 1 << 29, outputs, 64), "SHA-512 length that overflows");
         Check.Throws<ArgumentOutOfRangeException>(() => Sha512.HashX8(state512.AsSpan(0, 7), 0, inputs, 40, outputs, 64), "SHA-512 short state");
         Check.Throws<ArgumentOutOfRangeException>(() => Sha512.HashFrom(state512, 0, inputs, outputs.AsSpan(0, 65)), "SHA-512 output longer than the digest");
         Check.Throws<ArgumentOutOfRangeException>(() => Sha512.Hash(inputs, outputs.AsSpan(0, 63)), "SHA-512 output too short");

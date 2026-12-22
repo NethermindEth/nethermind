@@ -125,8 +125,8 @@ public sealed class LeanSigSecretKey : IDisposable
     internal readonly byte[] PrfKey;
     internal readonly uint[] Parameter;
     internal readonly LeanSigSubTree TopTree;
-    internal LeanSigSubTree LeftBottomTree;
-    internal LeanSigSubTree RightBottomTree;
+    private readonly Lock _advancing = new();
+    private volatile PreparedTrees _prepared;
     private bool _disposed;
 
     /// <summary>The first epoch the key can sign for.</summary>
@@ -136,7 +136,10 @@ public sealed class LeanSigSecretKey : IDisposable
     public ulong ActiveEpochs { get; }
 
     /// <summary>The bottom tree of the left half of the prepared interval.</summary>
-    public ulong LeftBottomTreeIndex { get; internal set; }
+    public ulong LeftBottomTreeIndex => _prepared.LeftIndex;
+
+    /// <summary>The two prepared bottom trees. Read it once per operation: <see cref="AdvancePreparation"/> replaces it.</summary>
+    internal PreparedTrees Prepared => _prepared;
 
     internal LeanSigSecretKey(LeanSigParameters parameters, byte[] prfKey, uint[] parameter, ulong activationEpoch, ulong activeEpochs,
         LeanSigSubTree topTree, ulong leftBottomTreeIndex, LeanSigSubTree left, LeanSigSubTree right)
@@ -147,23 +150,14 @@ public sealed class LeanSigSecretKey : IDisposable
         ActivationEpoch = activationEpoch;
         ActiveEpochs = activeEpochs;
         TopTree = topTree;
-        LeftBottomTreeIndex = leftBottomTreeIndex;
-        LeftBottomTree = left;
-        RightBottomTree = right;
+        _prepared = new PreparedTrees(leftBottomTreeIndex, left, right);
     }
 
     /// <summary>The epochs the key can sign for: [start, end).</summary>
     public (ulong Start, ulong End) ActivationInterval => (ActivationEpoch, ActivationEpoch + ActiveEpochs);
 
     /// <summary>The epochs of the two prepared bottom trees, which can be signed without rebuilding: [start, end).</summary>
-    public (ulong Start, ulong End) PreparedInterval
-    {
-        get
-        {
-            ulong w = (ulong)Parameters.LeavesPerBottomTree, start = LeftBottomTreeIndex * w;
-            return (start, start + 2 * w);
-        }
-    }
+    public (ulong Start, ulong End) PreparedInterval => _prepared.Interval(Parameters);
 
     /// <summary>The public key that belongs to this secret key.</summary>
     public LeanSigPublicKey PublicKey => new(Parameters, TopTree.Root, Parameter);
@@ -174,16 +168,18 @@ public sealed class LeanSigSecretKey : IDisposable
     /// Slides the prepared interval one bottom tree forward (advance_preparation): builds the next bottom tree from
     /// the PRF key. Does nothing when the next interval would leave the activation interval.
     /// </summary>
+    /// <remarks>Other threads can sign meanwhile. They use the previous interval until the new tree is complete.</remarks>
     /// <param name="maxDegreeOfParallelism">The number of threads to use; zero or less means all processors. The result does not depend on it.</param>
     public void AdvancePreparation(int maxDegreeOfParallelism = 1)
     {
-        ThrowIfDisposed();
-        ulong w = (ulong)Parameters.LeavesPerBottomTree;
-        if ((LeftBottomTreeIndex + 3) * w > ActivationEpoch + ActiveEpochs) return;
-        LeanSigSubTree next = LeanSigScheme.BuildBottomTree(new LeanSigHasher(Parameters, Parameter), PrfKey, LeftBottomTreeIndex + 2, LeanSigScheme.Threads(maxDegreeOfParallelism));
-        LeftBottomTree = RightBottomTree;
-        RightBottomTree = next;
-        LeftBottomTreeIndex++;
+        lock (_advancing)
+        {
+            ThrowIfDisposed();
+            PreparedTrees current = _prepared;
+            if ((current.LeftIndex + 3) * (ulong)Parameters.LeavesPerBottomTree > ActivationEpoch + ActiveEpochs) return;
+            LeanSigSubTree next = LeanSigScheme.BuildBottomTree(new LeanSigHasher(Parameters, Parameter), PrfKey, current.LeftIndex + 2, LeanSigScheme.Threads(maxDegreeOfParallelism));
+            _prepared = new PreparedTrees(current.LeftIndex + 1, current.Right, next);
+        }
     }
 
     /// <summary>
@@ -194,7 +190,8 @@ public sealed class LeanSigSecretKey : IDisposable
     {
         ThrowIfDisposed();
         const int fixedPart = 32 + 20 + 8 + 8 + 4 + 8 + 4 + 4;
-        int top = TopTree.SerializedLength, left = LeftBottomTree.SerializedLength, right = RightBottomTree.SerializedLength;
+        PreparedTrees prepared = _prepared;
+        int top = TopTree.SerializedLength, left = prepared.Left.SerializedLength, right = prepared.Right.SerializedLength;
         byte[] bytes = new byte[fixedPart + top + left + right];
         Span<byte> s = bytes;
         PrfKey.CopyTo(s);
@@ -202,12 +199,12 @@ public sealed class LeanSigSecretKey : IDisposable
         BinaryPrimitives.WriteUInt64LittleEndian(s[52..], ActivationEpoch);
         BinaryPrimitives.WriteUInt64LittleEndian(s[60..], ActiveEpochs);
         BinaryPrimitives.WriteUInt32LittleEndian(s[68..], fixedPart);
-        BinaryPrimitives.WriteUInt64LittleEndian(s[72..], LeftBottomTreeIndex);
+        BinaryPrimitives.WriteUInt64LittleEndian(s[72..], prepared.LeftIndex);
         BinaryPrimitives.WriteUInt32LittleEndian(s[80..], (uint)(fixedPart + top));
         BinaryPrimitives.WriteUInt32LittleEndian(s[84..], (uint)(fixedPart + top + left));
         TopTree.Write(s[fixedPart..]);
-        LeftBottomTree.Write(s[(fixedPart + top)..]);
-        RightBottomTree.Write(s[(fixedPart + top + left)..]);
+        prepared.Left.Write(s[(fixedPart + top)..]);
+        prepared.Right.Write(s[(fixedPart + top + left)..]);
         return bytes;
     }
 
@@ -255,6 +252,16 @@ public sealed class LeanSigSecretKey : IDisposable
             if (layer.StartIndex != (index << half) >> level || layer.Count != c.LeavesPerBottomTree >> level) return false;
         }
         return tree.Layers[half].StartIndex == index && tree.Layers[half].Count == 1;
+    }
+
+    /// <summary>Two neighbouring bottom trees, the left one with index <paramref name="LeftIndex"/>.</summary>
+    internal sealed record PreparedTrees(ulong LeftIndex, LeanSigSubTree Left, LeanSigSubTree Right)
+    {
+        internal (ulong Start, ulong End) Interval(LeanSigParameters parameters)
+        {
+            ulong w = (ulong)parameters.LeavesPerBottomTree, start = LeftIndex * w;
+            return (start, start + 2 * w);
+        }
     }
 
     /// <summary>Clears the PRF key.</summary>

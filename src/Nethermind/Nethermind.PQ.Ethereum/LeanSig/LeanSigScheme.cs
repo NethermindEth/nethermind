@@ -298,7 +298,8 @@ internal static class LeanSigScheme
         if (message.Length != 32) throw new ArgumentException("The message must be 32 bytes.", nameof(message));
         (ulong activeStart, ulong activeEnd) = sk.ActivationInterval;
         if (epoch < activeStart || epoch >= activeEnd) throw new ArgumentOutOfRangeException(nameof(epoch), "The key is not active for this epoch.");
-        (ulong preparedStart, ulong preparedEnd) = sk.PreparedInterval;
+        LeanSigSecretKey.PreparedTrees prepared = sk.Prepared;
+        (ulong preparedStart, ulong preparedEnd) = prepared.Interval(c);
         if (epoch < preparedStart || epoch >= preparedEnd)
             throw new InvalidOperationException($"Epoch {epoch} is outside the prepared interval [{preparedStart}, {preparedEnd}); call AdvancePreparation.");
 
@@ -346,7 +347,7 @@ internal static class LeanSigScheme
         // The authentication path: the bottom tree that holds the epoch, then the top tree.
         int half = c.LogLifetime / 2;
         uint[] path = new uint[8 * c.LogLifetime];
-        LeanSigSubTree bottom = epoch < preparedStart + (ulong)c.LeavesPerBottomTree ? sk.LeftBottomTree : sk.RightBottomTree;
+        LeanSigSubTree bottom = epoch < preparedStart + (ulong)c.LeavesPerBottomTree ? prepared.Left : prepared.Right;
         if (!bottom.Path(epoch, path.AsSpan(0, 8 * half)) || !sk.TopTree.Path(epoch >> half, path.AsSpan(8 * half)))
             throw new InvalidOperationException("The secret key does not hold the path of this epoch.");
         return new LeanSigSignature(c, path, rho, chains);

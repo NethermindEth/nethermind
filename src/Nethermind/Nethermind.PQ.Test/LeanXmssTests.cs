@@ -152,7 +152,7 @@ public class LeanXmssTests
         ReadOnlySpan<int> workers = b == 20 ? [0] : [1, 0];
         foreach (int threads in workers)
         {
-            using LeanXmssPrivateKey key = LeanXmssPrivateKey.FromSeed(b, seed, maxDegreeOfParallelism: threads);
+            using LeanXmssPrivateKey key = LeanXmssPrivateKey.FromSeed(b, seed, firstUnusedIndex: 0, threads);
             Check.Equal(b, key.IndexBits);
             Check.Equal((uint)((1L << b) - 1), key.FinalIndex);
             Check.Equal(Check.FromHex(expected), key.PublicKey, "public key");
@@ -173,7 +173,7 @@ public class LeanXmssTests
     [Test]
     public void InvalidInputs()
     {
-        using LeanXmssPrivateKey key = LeanXmssPrivateKey.FromSeed(0, Seed);
+        using LeanXmssPrivateKey key = LeanXmssPrivateKey.FromSeed(0, Seed, firstUnusedIndex: 0);
         byte[] pk = key.PublicKey.ToArray(), signature = new byte[LeanXmss.SignatureSize];
         key.Sign(0, Message, signature);
         foreach (int length in new[] { 0, 32, 36, 39, 41 })
@@ -213,7 +213,7 @@ public class LeanXmssTests
     [Test]
     public void State()
     {
-        Check.Throws<ArgumentException>(() => LeanXmssPrivateKey.FromSeed(0, new byte[31]));
+        Check.Throws<ArgumentException>(() => LeanXmssPrivateKey.FromSeed(0, new byte[31], firstUnusedIndex: 0));
         // The invalid restore index stops construction even if the height check regresses.
         foreach (int b in new[] { -1, 33 })
         {

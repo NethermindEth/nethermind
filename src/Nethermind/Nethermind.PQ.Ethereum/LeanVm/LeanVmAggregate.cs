@@ -151,9 +151,11 @@ internal static class AggregationGuest
     /// <summary>The program's Fiat-Shamir IV at the pinned commit.</summary>
     public static readonly Digest ExpectedIv = Digest.FromBytes(Convert.FromHexString("80ac70ec3ba10d1e2d316ed259ab9ad4493fb94745826e9177b8c9764330f251"));
 
-    private static readonly Lazy<LeanVmBytecode> Loaded = new(Load, LazyThreadSafetyMode.ExecutionAndPublication);
+    private static LeanVmBytecode? _bytecode;
+    private static object? _loading;
 
-    public static LeanVmBytecode Bytecode => Loaded.Value;
+    /// <remarks>Not a <see cref="Lazy{T}"/>, which would keep the exception of a failed load, such as a lack of memory.</remarks>
+    public static LeanVmBytecode Bytecode => LazyInitializer.EnsureInitialized(ref _bytecode, ref _loading, Load);
 
     internal static ulong[] ReadWords()
     {

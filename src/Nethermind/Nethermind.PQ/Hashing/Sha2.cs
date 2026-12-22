@@ -175,8 +175,8 @@ public static partial class Sha256
         ArgumentOutOfRangeException.ThrowIfLessThan(state.Length, StateWords, nameof(state));
         ArgumentOutOfRangeException.ThrowIfNegative(inputLength);
         ArgumentOutOfRangeException.ThrowIfNegative(outputLength);
-        ArgumentOutOfRangeException.ThrowIfLessThan(inputs.Length, Width * inputLength, nameof(inputs));
-        ArgumentOutOfRangeException.ThrowIfLessThan(outputs.Length, Width * outputLength, nameof(outputs));
+        ArgumentOutOfRangeException.ThrowIfLessThan(inputs.Length, (long)Width * inputLength, nameof(inputs));
+        ArgumentOutOfRangeException.ThrowIfLessThan(outputs.Length, (long)Width * outputLength, nameof(outputs));
         ArgumentOutOfRangeException.ThrowIfGreaterThan(outputLength, 32, nameof(outputLength));
         if (UseAvx512) HashX16Avx512(state, prefixBytes, inputs, inputLength, outputs, outputLength);
         else HashX16Portable(state, prefixBytes, inputs, inputLength, outputs, outputLength);
@@ -445,8 +445,8 @@ public static partial class Sha512
         ArgumentOutOfRangeException.ThrowIfLessThan(state.Length, StateWords, nameof(state));
         ArgumentOutOfRangeException.ThrowIfNegative(inputLength);
         ArgumentOutOfRangeException.ThrowIfNegative(outputLength);
-        ArgumentOutOfRangeException.ThrowIfLessThan(inputs.Length, Width * inputLength, nameof(inputs));
-        ArgumentOutOfRangeException.ThrowIfLessThan(outputs.Length, Width * outputLength, nameof(outputs));
+        ArgumentOutOfRangeException.ThrowIfLessThan(inputs.Length, (long)Width * inputLength, nameof(inputs));
+        ArgumentOutOfRangeException.ThrowIfLessThan(outputs.Length, (long)Width * outputLength, nameof(outputs));
         ArgumentOutOfRangeException.ThrowIfGreaterThan(outputLength, 64, nameof(outputLength));
         if (UseAvx512) HashX8Avx512(state, prefixBytes, inputs, inputLength, outputs, outputLength);
         else HashX8Portable(state, prefixBytes, inputs, inputLength, outputs, outputLength);

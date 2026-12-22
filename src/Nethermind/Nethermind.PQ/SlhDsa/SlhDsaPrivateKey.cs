@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Buffers;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 
 namespace Nethermind.PQ.SlhDsa;
@@ -242,7 +243,7 @@ public static class SlhDsa
 {
     /// <summary>
     /// Verifies a signature of the pure interface (slh_verify, FIPS 205 Algorithm 24): M' = 0 ‖ |ctx| ‖ ctx ‖ M.
-    /// Returns false for a signature of the wrong length or a context string longer than 255 bytes.
+    /// Returns false for a public key or signature of the wrong length and for a context string longer than 255 bytes.
     /// </summary>
     /// <param name="parameters">The parameter set.</param>
     /// <param name="publicKey">PK.seed ‖ PK.root (2n bytes).</param>
@@ -292,11 +293,11 @@ public static class SlhDsa
     /// <param name="signatures">The signatures, one after another.</param>
     /// <param name="results">One entry per signature: whether it is valid. Its length is the number of signatures.</param>
     /// <param name="maxDegreeOfParallelism">The number of threads to use; zero or less means all processors.</param>
-    /// <exception cref="ArgumentException">The lengths do not fit the number of signatures.</exception>
+    /// <exception cref="ArgumentException">The lengths do not fit the number of signatures, or the result buffer overlaps an input.</exception>
     public static void VerifyBatch(SlhDsaParameters parameters, ReadOnlySpan<byte> publicKeys, ReadOnlySpan<byte> messages, int messageLength,
         ReadOnlySpan<byte> context, ReadOnlySpan<byte> signatures, Span<bool> results, int maxDegreeOfParallelism = 1)
     {
-        int stride = CheckBatch(parameters, publicKeys, messages, messageLength, signatures, results.Length);
+        int stride = CheckBatch(parameters, publicKeys, messages, messageLength, context, signatures, results);
         if (context.Length > 255)
         {
             results.Clear();
@@ -317,19 +318,25 @@ public static class SlhDsa
     /// <param name="signatures">The signatures, one after another.</param>
     /// <param name="results">One entry per signature: whether it is valid.</param>
     /// <param name="maxDegreeOfParallelism">The number of threads to use; zero or less means all processors.</param>
-    /// <exception cref="ArgumentException">The lengths do not fit the number of signatures.</exception>
+    /// <exception cref="ArgumentException">The lengths do not fit the number of signatures, or the result buffer overlaps an input.</exception>
     public static void VerifyInternalBatch(SlhDsaParameters parameters, ReadOnlySpan<byte> publicKeys, ReadOnlySpan<byte> messages, int messageLength,
         ReadOnlySpan<byte> signatures, Span<bool> results, int maxDegreeOfParallelism = 1)
     {
-        int stride = CheckBatch(parameters, publicKeys, messages, messageLength, signatures, results.Length);
+        int stride = CheckBatch(parameters, publicKeys, messages, messageLength, default, signatures, results);
         RunBatch(parameters, publicKeys, messages, stride, messageLength, default, default, signatures, results, maxDegreeOfParallelism);
     }
 
-    /// <summary>Checks the lengths of a batch; returns the distance between messages (zero for one shared message).</summary>
-    private static int CheckBatch(SlhDsaParameters p, ReadOnlySpan<byte> publicKeys, ReadOnlySpan<byte> messages, int messageLength, ReadOnlySpan<byte> signatures, int count)
+    /// <summary>Checks the arguments of a batch; returns the distance between messages (zero for one shared message).</summary>
+    private static int CheckBatch(SlhDsaParameters p, ReadOnlySpan<byte> publicKeys, ReadOnlySpan<byte> messages, int messageLength,
+        ReadOnlySpan<byte> context, ReadOnlySpan<byte> signatures, Span<bool> results)
     {
         ArgumentNullException.ThrowIfNull(p);
         ArgumentOutOfRangeException.ThrowIfNegative(messageLength);
+        Span<byte> output = MemoryMarshal.AsBytes(results);
+        if (publicKeys.Overlaps(output) || messages.Overlaps(output) || context.Overlaps(output) || signatures.Overlaps(output))
+            throw new ArgumentException("The result buffer must be separate from the inputs.", nameof(results));
+
+        int count = results.Length;
         if (publicKeys.Length != (long)count * p.PublicKeySize)
             throw new ArgumentException($"One {p.PublicKeySize}-byte public key per signature.", nameof(publicKeys));
         if (signatures.Length != (long)count * p.SignatureSize)
@@ -356,9 +363,7 @@ public static class SlhDsa
     private static bool VerifyCore(SlhDsaParameters p, ReadOnlySpan<byte> publicKey, scoped in SlhDsaMessage message, ReadOnlySpan<byte> signature)
     {
         ArgumentNullException.ThrowIfNull(p);
-        if (publicKey.Length != p.PublicKeySize)
-            throw new ArgumentException($"An {p.Name} public key is {p.PublicKeySize} bytes.", nameof(publicKey));
-        if (signature.Length != p.SignatureSize) return false;
+        if (publicKey.Length != p.PublicKeySize || signature.Length != p.SignatureSize) return false;
         SlhDsaContext c = default;
         c.Init(p, publicKey, 2 * p.N);
         if (p.HashFamily == SlhDsaHashFamily.Shake) return SlhDsaCore.Verify<SlhDsaShakeBatch, SlhDsaShakeBatch>(in c, message, signature);
