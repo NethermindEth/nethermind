@@ -198,6 +198,7 @@ public sealed class ArkivHostTests
         {
             yield return Case($"type3-blob-hash-version-{version}", () => BlobTx([BlobHash(version)]));
         }
+        yield return Case("type3-blob-fee-cap-below-the-blob-base-fee", () => BlobTx([BlobHash(1)], UInt256.Zero));
         foreach ((string label, byte[] data) in Calldata())
         {
             foreach (TxType type in (TxType[])[TxType.Legacy, TxType.EIP1559, TxType.SetCode])
@@ -245,7 +246,6 @@ public sealed class ArkivHostTests
     {
         yield return Case("type0-another-chain-id", () => Changed(Tx(TxType.Legacy, 21_000), chainId: 1), TxErrorMessages.InvalidTxSignature);
         yield return Case("type2-another-chain-id", () => Changed(Tx(TxType.EIP1559, 21_000), chainId: 1), TxErrorMessages.InvalidTxChainId(ArkivHost.ChainId, 1));
-        yield return Case("type3-blob-fee-cap-below-the-blob-base-fee", () => BlobTx([BlobHash(1)], UInt256.Zero), "max fee per blob gas less than block blob gas fee");
     }
 
     /// <summary>The start of the reason for a block Arkiv's own code refuses, as it decodes or executes it.</summary>

@@ -116,7 +116,7 @@ compared. The tests are in `src/Nethermind/Nethermind.Arkiv.Test/ArkivHostTests.
 | Type-3 transfer with an empty blob hash list | `VALID`, no blob gas used; the pool still refuses it | `VALID` | `Imports_a_blob_transaction_without_blobs` |
 | Type-3 transfer with one blob hash of version 1, 2 or 0 | `VALID`; the pool takes version 1 only | `VALID` | `Imports_what_arkiv_reth_accepts`; `ArkivBlockValidatorTests.Accepts_blob_hash_lists_the_stock_rule_refuses` |
 | Type-3 transfer with ten blob hashes, above Rabdi's nine a block | `INVALID`, too much blob gas | `INVALID` | `Refuses_what_arkiv_reth_refuses`; `ArkivBlockValidatorTests.Rabdi_blocks_carry_up_to_nine_blobs` |
-| Type-3 transfer with one blob hash whose blob fee cap is below the blob base fee | `INVALID`, the blob fee cap | `VALID` | `Refuses_what_arkiv_reth_accepts` |
+| Type-3 transfer with one blob hash whose blob fee cap is below the blob base fee | `VALID` | `VALID` | `Imports_what_arkiv_reth_accepts` |
 | Type-3 transfer whose blob fee cap is 2^128, which does not decode | `INVALID`, the block does not decode | `INVALID` | `Refuses_what_arkiv_reth_refuses` |
 | Type-2 transfer whose fee cap is 2^128, which does not decode | `INVALID`, the block does not decode | `INVALID` | `A_fee_cap_wider_than_128_bits_is_an_invalid_block`; `ArkivChainExecuteStatusTests.A_block_Arkiv_cannot_decode_is_an_invalid_block_and_the_parent_stays_usable` |
 | The same with a fee cap of 2^128 − 1, which decodes | `INVALID`, the sender cannot pay | `INVALID` | `A_fee_cap_wider_than_128_bits_is_an_invalid_block` |
