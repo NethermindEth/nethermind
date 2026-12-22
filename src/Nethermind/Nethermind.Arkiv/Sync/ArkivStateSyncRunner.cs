@@ -610,7 +610,7 @@ public sealed class ArkivStateSyncRunner(
         foreach (PeerInfo peer in syncPeerPool.InitializedPeers)
         {
             if (!IsTrustedPeer(trustedNodesManager, peer.SyncPeer)) continue;
-            if (peer.SyncPeer.TryGetSatelliteProtocol(ArkivSyncProtocol.Code, out IArkivSyncPeer arkiv)) peers.Add((peer.SyncPeer.Node.Id, arkiv));
+            if (peer.SyncPeer.TryGetSatelliteProtocol(ArkivSyncProtocol.Code, out IArkivSyncPeer? arkiv)) peers.Add((peer.SyncPeer.Node.Id, arkiv));
         }
         return peers;
     }
