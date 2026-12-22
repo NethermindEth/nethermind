@@ -4,6 +4,7 @@
 using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Config;
+using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Specs;
@@ -19,9 +20,8 @@ namespace Nethermind.Consensus.Processing;
 /// The access list travels beside a block (engine API) rather than in its RLP, so a block reloaded from the
 /// block store has none: the replay from the persisted state after a restart, or a reorg back onto a stored
 /// branch. Without it such a block falls back to sequential execution without access-list read warming.
-/// A stored list is attached only when its wire hash matches the header's commitment and it is within the EIP-7928
-/// item limit, which a list stored by sync was never checked against; otherwise the block keeps the sequential path,
-/// where the limit is checked on the list execution builds.
+/// A stored list is attached only when its wire hash matches the header's commitment and it satisfies the EIP-7928
+/// item and index limits. Otherwise the block uses the sequential path and validates the list built during execution.
 /// A stored list is looked up only when parallel execution, read warming, or finalized catch-up needs it.
 /// </remarks>
 public sealed class BlockAccessListRecoveryStep(IBlockAccessListStore balStore, IBlocksConfig blocksConfig, ISpecProvider specProvider, ILogManager logManager, ISyncConfig? syncConfig = null) : IBlockPreprocessorStep
@@ -64,6 +64,13 @@ public sealed class BlockAccessListRecoveryStep(IBlockAccessListStore balStore, 
         if (Eip7928Constants.ExceedsMaxItems(stored.ItemCount, maxItems))
         {
             if (_logger.IsDebug) _logger.Debug($"Ignoring stored block access list of {block.ToString(Block.Format.Short)}: {stored.ItemCount} items exceed the limit of {maxItems}");
+            return;
+        }
+
+        uint maxAllowed = (uint)block.Transactions.Length + 1;
+        if (BlockValidator.FindOutOfRangeIndex(stored, maxAllowed) is { } index)
+        {
+            if (_logger.IsDebug) _logger.Debug($"Ignoring stored block access list of {block.ToString(Block.Format.Short)}: index {index} exceeds {maxAllowed}.");
             return;
         }
 

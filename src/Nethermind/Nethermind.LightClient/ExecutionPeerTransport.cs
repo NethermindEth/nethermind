@@ -666,7 +666,8 @@ internal sealed class ExecutionPeerTransport : IExecutionStateSource, IAsyncDisp
     {
         ValueHash256 slotPath = ValueKeccak.Compute(key.ToBigEndian());
         ValidateStorageRange(response);
-        using MemDb db = new();
+        // Storage ranges commit through an atomic batch, which MemDb does not provide.
+        using SnapshotableMemDb db = new();
         NodeStorage nodes = new(db, INodeStorage.KeyScheme.Hash);
         bool hasSlots = response.PathsAndSlots.Count != 0 && response.PathsAndSlots[0].Count != 0;
         if (!hasSlots && response.Proofs.Count == 0 && account.StorageRoot != Keccak.EmptyTreeHash)
@@ -685,7 +686,7 @@ internal sealed class ExecutionPeerTransport : IExecutionStateSource, IAsyncDisp
         return new ExecutionStorageProof(key, value, witness);
     }
 
-    private static byte[][] CollectProof(MemDb db, NodeStorage nodes, Hash256 root, ValueHash256 path, IByteArrayList rangeProof)
+    private static byte[][] CollectProof(IDb db, NodeStorage nodes, Hash256 root, ValueHash256 path, IByteArrayList rangeProof)
     {
         for (int i = 0; i < rangeProof.Count; i++) db[Keccak.Compute(rangeProof[i]).Bytes] = rangeProof[i].ToArray();
         if (root == Keccak.EmptyTreeHash) return [];

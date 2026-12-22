@@ -5162,6 +5162,8 @@ public class TransportTests
 
     private static IProtocolHandler CreateProtocolHandler(IContainer services, ISession session, string protocol, int version)
     {
+        // A substitute does not run the interface's default member, and the tracker's constructor is not visible here.
+        session.InboundReceipts.Returns((PacketReceiptTracker)Activator.CreateInstance(typeof(PacketReceiptTracker), nonPublic: true)!);
         IProtocolHandler? created = null;
         foreach (IProtocolHandlerFactory factory in services.Resolve<IProtocolHandlerFactory[]>())
             if (factory.ProtocolCode == protocol && factory.TryCreate(session, version, out created)) break;

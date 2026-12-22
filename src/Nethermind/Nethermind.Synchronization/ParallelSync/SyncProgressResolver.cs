@@ -37,6 +37,7 @@ namespace Nethermind.Synchronization.ParallelSync
         public bool IsLoadingBlocksFromDb() => !_blockTree.CanAcceptNewBlocks;
         public ulong FindBestProcessedBlock() => _blockTree.Head?.Number ?? ulong.MaxValue;
         public UInt256 ChainDifficulty => GetTotalDifficulty(_blockTree.BestSuggestedBody) ?? GetTotalDifficulty(_blockTree.Head) ?? UInt256.Zero;
+        public UInt256? BestHeaderDifficulty => _blockTree.BestSuggestedHeader is { } bestSuggestedHeader ? _blockTree.GetTotalDifficulty(bestSuggestedHeader) : null;
 
         private UInt256? GetTotalDifficulty(Block? block) => block is null ? null : _blockTree.GetTotalDifficulty(block.Header);
 

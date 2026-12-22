@@ -21,6 +21,8 @@ namespace Nethermind.Facade.Filters
     public sealed class FilterStore : IDisposable
     {
         private readonly TimeSpan _timeout;
+        private readonly int _maxFilters;
+        private int _filterCount;
         private readonly ConcurrentDictionary<UInt256, FilterBase> _filters = new();
         private readonly ITimer _timer;
         private readonly int _maxFiltersPerOwner;
@@ -57,11 +59,29 @@ namespace Nethermind.Facade.Filters
         // https://github.com/dotnet/runtime/pull/38296
         private IEnumerator<KeyValuePair<UInt256, FilterBase>>? _enumerator;
 
+        /// <summary>How long an unused filter is kept by default, in milliseconds.</summary>
+        public const int DefaultTimeout = 15 * 60 * 1000;
+
+        /// <summary>How often unused filters are removed by default, in milliseconds.</summary>
+        public const int DefaultCleanupInterval = 5 * 60 * 1000;
+
+        /// <param name="timeout">How long an unused filter is kept, in milliseconds.</param>
+        /// <param name="cleanupInterval">How often unused filters are removed, in milliseconds.</param>
         /// <param name="maxFiltersPerOwner">The max number of filters one owner can have saved at once, <c>0</c> for no limit.</param>
-        public FilterStore(ITimerFactory timerFactory, int timeout = 15 * 60 * 1000, int cleanupInterval = 5 * 60 * 1000, int maxFiltersPerOwner = 0)
+        public FilterStore(ITimerFactory timerFactory, int timeout = DefaultTimeout, int cleanupInterval = DefaultCleanupInterval, int maxFiltersPerOwner = 0)
+            : this(timerFactory, timeout, cleanupInterval, maxFiltersPerOwner, maxFilters: 0)
+        {
+        }
+
+        /// <param name="timeout">How long an unused filter is kept, in milliseconds.</param>
+        /// <param name="cleanupInterval">How often unused filters are removed, in milliseconds.</param>
+        /// <param name="maxFiltersPerOwner">The max number of filters one owner can have saved at once, <c>0</c> or less for no limit.</param>
+        /// <param name="maxFilters">The max number of filters held at a time, <c>0</c> or less for no limit.</param>
+        public FilterStore(ITimerFactory timerFactory, int timeout, int cleanupInterval, int maxFiltersPerOwner, int maxFilters)
         {
             _maxFiltersPerOwner = maxFiltersPerOwner;
             _timeout = TimeSpan.FromMilliseconds(timeout);
+            _maxFilters = maxFilters;
             _timer = timerFactory.CreateTimer(TimeSpan.FromMilliseconds(cleanupInterval));
             _timer.AutoReset = false;
             _timer.Enabled = true;
@@ -146,6 +166,7 @@ namespace Nethermind.Facade.Filters
                 return false;
             }
 
+            Interlocked.Decrement(ref _filterCount);
             if (filter.Owner is { } owner)
             {
                 ReleaseOwnerSlot(owner);
@@ -162,12 +183,21 @@ namespace Nethermind.Facade.Filters
         /// <summary>Saves the filter unless a filter with its ID is already saved or its owner already has the max number of filters saved.</summary>
         /// <param name="owner">The client that installs the filter, or <see langword="null"/> when it has none and is not limited.</param>
         /// <returns><see langword="false"/> when the filter is not saved.</returns>
+        /// <exception cref="FilterLimitExceededException">The store already holds the max number of filters.</exception>
         public bool TrySaveFilter(FilterBase filter, UInt128? owner = null)
         {
             // Checked first so saving a stored filter again does not overwrite its owner.
             if (_filters.ContainsKey(filter.Id))
             {
                 return false;
+            }
+
+            // Filters are installed by unauthenticated RPC callers and live until uninstalled or unused for the
+            // timeout, so their total count is bounded across all owners. The slot is reserved before the owner's.
+            if (Interlocked.Increment(ref _filterCount) > _maxFilters && _maxFilters > 0)
+            {
+                Interlocked.Decrement(ref _filterCount);
+                throw new FilterLimitExceededException(_maxFilters);
             }
 
             if (_maxFiltersPerOwner <= 0)
@@ -177,6 +207,7 @@ namespace Nethermind.Facade.Filters
             else if (owner is { } key && _ownerFilterCounts.AddOrUpdate(key, 1, static (_, count) => count + 1) > _maxFiltersPerOwner)
             {
                 ReleaseOwnerSlot(key);
+                Interlocked.Decrement(ref _filterCount);
                 return false;
             }
 
@@ -185,6 +216,7 @@ namespace Nethermind.Facade.Filters
             if (!_filters.TryAdd(filter.Id, filter))
             {
                 if (owner is { } added) ReleaseOwnerSlot(added);
+                Interlocked.Decrement(ref _filterCount);
                 return false;
             }
 
@@ -205,11 +237,18 @@ namespace Nethermind.Facade.Filters
         /// The id is all a caller needs to read or remove a filter, so it is 128 random bits, like a subscription id,
         /// and cannot be derived from the ids of other filters.
         /// </remarks>
-        private static UInt256 GetFilterId(bool generateId)
+        /// <exception cref="FilterLimitExceededException">An id is requested while the store holds the max number of filters.</exception>
+        private UInt256 GetFilterId(bool generateId)
         {
             if (!generateId)
             {
                 return UInt256.Zero;
+            }
+
+            // Refuse before creating the filter, so a refused install fails early, as saving it would.
+            if (_maxFilters > 0 && Volatile.Read(ref _filterCount) >= _maxFilters)
+            {
+                throw new FilterLimitExceededException(_maxFilters);
             }
 
             Span<byte> id = stackalloc byte[16];

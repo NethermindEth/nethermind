@@ -7,11 +7,15 @@ using Autofac.Core;
 using Nethermind.Api;
 using Nethermind.Api.Extensions;
 using Nethermind.Api.Steps;
+using Nethermind.Blockchain;
+using Nethermind.Consensus;
+using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.Container;
 using Nethermind.Crypto;
 using Nethermind.Db;
 using Nethermind.KeyStore.Config;
+using Nethermind.Logging;
 using Nethermind.Network.Config;
 using Nethermind.TxPool;
 
@@ -38,6 +42,11 @@ public class HiveModule : Module
     protected override void Load(ContainerBuilder builder) => builder
         .AddSingleton<HiveRunner>()
         .AddStep(typeof(HiveStep))
+        .AddSingleton<IUnclesValidator>(ctx => new UnclesValidator(
+            ctx.Resolve<IBlockTree>(),
+            ctx.Resolve<IHeaderValidator>(),
+            new HiveUncleSealValidator(ctx.Resolve<ISealValidator>()),
+            ctx.Resolve<ILogManager>()))
         .AddDecorator<INetworkConfig>((_, networkConfig) =>
         {
             networkConfig.FilterPeersByRecentIp = false;
