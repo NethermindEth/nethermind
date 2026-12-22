@@ -5,9 +5,14 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain;
+using Nethermind.Blockchain.Headers;
+using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain.Synchronization;
+using Nethermind.Blockchain.TotalDifficulty;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Db;
+using Nethermind.Specs;
 using Nethermind.Init.Steps.Migrations;
 using Nethermind.Int256;
 using Nethermind.Logging;
@@ -65,7 +70,7 @@ public class TotalDifficultyFixMigrationTest
             FixTotalDifficultyStartingBlock = firstBlock,
             FixTotalDifficultyLastBlock = lastBlock
         };
-        TotalDifficultyFixMigration migration = new(chainLevelInfoRepository, blockTree, syncConfig, new TestLogManager());
+        TotalDifficultyFixMigration migration = new(chainLevelInfoRepository, blockTree, Substitute.For<IBlockInfoSkipList>(), syncConfig, new TestLogManager());
 
         if (brokenLevel < numberOfBlocks)
         {
@@ -149,7 +154,7 @@ public class TotalDifficultyFixMigrationTest
             FixTotalDifficultyStartingBlock = 1,
             FixTotalDifficultyLastBlock = 4
         };
-        TotalDifficultyFixMigration migration = new(chainLevelInfoRepository, blockTree, syncConfig, new TestLogManager());
+        TotalDifficultyFixMigration migration = new(chainLevelInfoRepository, blockTree, Substitute.For<IBlockInfoSkipList>(), syncConfig, new TestLogManager());
 
         // Run
         await migration.Run(CancellationToken.None);
@@ -170,5 +175,46 @@ public class TotalDifficultyFixMigrationTest
             Assert.That(persistedLevels[4].BlockInfos.Length, Is.EqualTo(1));
         }
         Assert.That(persistedLevels[4].BlockInfos[0].TotalDifficulty, Is.EqualTo((UInt256)15));
+    }
+
+    [Test]
+    public async Task Resolves_a_parent_total_difficulty_that_is_not_stored()
+    {
+        // g - b1 - b2 - b3, where only g and b2 have a stored total difficulty and b2's is broken.
+        BlockHeader g = Core.Test.Builders.Build.A.BlockHeader.WithDifficulty(1).TestObject;
+        BlockHeader b1 = Core.Test.Builders.Build.A.BlockHeader.WithParent(g).WithDifficulty(2).TestObject;
+        BlockHeader b2 = Core.Test.Builders.Build.A.BlockHeader.WithParent(b1).WithDifficulty(3).TestObject;
+        BlockHeader b3 = Core.Test.Builders.Build.A.BlockHeader.WithParent(b2).WithDifficulty(4).TestObject;
+        BlockHeader[] headers = [g, b1, b2, b3];
+
+        HeaderStore headerStore = new(new MemDb(), new MemDb());
+        headerStore.BulkInsert(headers);
+        ChainLevelInfoRepository chainLevelInfoRepository = new(new MemDb());
+        UInt256[] storedTotalDifficulties = [1, UInt256.Zero, 999, UInt256.Zero];
+        for (int i = 0; i < headers.Length; i++)
+        {
+            chainLevelInfoRepository.PersistLevel((ulong)i, new ChainLevelInfo(true, new BlockInfo(headers[i].Hash!, storedTotalDifficulties[i])));
+        }
+
+        SyncConfig syncConfig = new()
+        {
+            FixTotalDifficulty = true,
+            FixTotalDifficultyStartingBlock = 2,
+        };
+        MemDb skipListDb = new();
+        BlockInfoSkipList NewSkipList() => new(skipListDb, headerStore, chainLevelInfoRepository, new CumulativeTotalDifficultyStrategy(syncConfig), MainnetSpecProvider.Instance);
+
+        IBlockTree blockTree = Substitute.For<IBlockTree>();
+        blockTree.FindHeader(Arg.Any<Hash256>()).Returns(info => headerStore.Get((Hash256)info[0]));
+        blockTree.BestKnownNumber.Returns(3UL);
+
+        await new TotalDifficultyFixMigration(chainLevelInfoRepository, blockTree, NewSkipList(), syncConfig, new TestLogManager()).Run(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(chainLevelInfoRepository.LoadLevel(2)!.BlockInfos[0].TotalDifficulty, Is.EqualTo((UInt256)6));
+            Assert.That(chainLevelInfoRepository.LoadLevel(3)!.BlockInfos[0].TotalDifficulty, Is.EqualTo(UInt256.Zero));
+            Assert.That(NewSkipList().GetTotalDifficulty(b3.Number, b3.Hash!.ValueHash256), Is.EqualTo((UInt256?)10));
+        }
     }
 }
