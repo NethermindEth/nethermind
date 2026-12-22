@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Reflection;
 using System.Text.Json;
 using Nethermind.Api;
 using Nethermind.Arkiv.Native;
@@ -138,6 +139,10 @@ public static class RabdiFixture
         chain.Checkpointing.Wait();
         return result;
     }
+
+    /// <summary>The lock a block is executed under.</summary>
+    internal static object ExecutionLock(this ArkivChain chain) =>
+        typeof(ArkivChain).GetField("_lock", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(chain)!;
 
     /// <summary>Copies a store no block is committed to meanwhile, or a copy of one, without its lock files.</summary>
     internal static void CopyDirectory(string source, string destination)

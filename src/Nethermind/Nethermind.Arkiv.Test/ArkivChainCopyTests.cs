@@ -675,6 +675,26 @@ public sealed class ArkivChainCopyTests
         }
     }
 
+    /// <summary>Blocks are imported while the store is copied: the copy is then of the last of them, and named after it.</summary>
+    [Test]
+    public void A_store_copy_holds_the_block_imported_while_it_was_made()
+    {
+        using ManualResetEventSlim importing = new();
+        SpaceProbe probe = new() { OnProbe = () => importing.Wait(TimeSpan.FromMinutes(1)) };
+        using ArkivChain chain = OpenNode(new MemDb(), probe);
+        for (int n = 1; n <= 50; n++) chain.Execute(B(n), commit: true);
+        string source = Path.Combine(chain.StoreDirectory, "mdbx.dat"), copy = Path.Combine(_directory, "store.checkpoints", "next.partial", "mdbx.dat");
+        lock (chain.ExecutionLock())
+        {
+            importing.Set();
+            Assert.That(() => File.Exists(copy) ? new FileInfo(copy).Length : 0, Is.EqualTo(new FileInfo(source).Length).After(30_000, 10), "copied without the lock");
+            chain.Execute(B(51), commit: true);
+        }
+        Assert.That(chain.Checkpointing.Wait(TimeSpan.FromMinutes(1)), Is.True);
+        Assert.That(CheckpointNames(), Is.EqualTo(new[] { $"{51:D12}-{B(51).Hash}" }));
+        Assert.That(StoreTag(CheckpointAt(51)), Is.EqualTo(B(51).Hash!));
+    }
+
     [Test]
     public void A_copy_at_a_height_copied_on_another_branch_keeps_the_common_older_copy()
     {
