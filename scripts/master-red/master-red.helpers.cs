@@ -19,12 +19,8 @@ sealed partial class MasterRed(string repo, string temp, Func<string[], string> 
     private static partial Regex Setup();
     [GeneratedRegex(@"(?i)^failed (?!to |with )([\w.]+(?:\(.*\))?)$")]
     private static partial Regex Test();
-    [GeneratedRegex(@"(?i)\berror (?:[A-Z]+\d+|WHITESPACE|END_OF_LINE):|\.cs\(\d+,\d+\): error ")]
+    [GeneratedRegex(@"(?i)\berror [A-Z]+\d+:|\.cs\(\d+,\d+\): error ")]
     private static partial Regex Error();
-    [GeneratedRegex(@"(?i)\berror (?:WHITESPACE|END_OF_LINE)\b")]
-    private static partial Regex Format();
-    [GeneratedRegex(@"(?i)format|lint")]
-    private static partial Regex Lint();
     [GeneratedRegex(@"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]")]
     private static partial Regex Escape();
     [GeneratedRegex(@"(?m)^\S+T[\d:.]+Z +")]
@@ -67,13 +63,12 @@ sealed partial class MasterRed(string repo, string temp, Func<string[], string> 
     {
         if (Setup().IsMatch(step)) return [];
         var lines = new List<string>();
-        var lint = Lint().IsMatch(step);
         foreach (var raw in Timestamp().Replace(Escape().Replace(log, ""), "").Split('\n'))
         {
             if (raw.StartsWith("##[", StringComparison.Ordinal) && Infrastructure().IsMatch(raw)) return [];
             var line = Duration().Replace(raw.Trim(), "");
             if (Test().Match(line) is { Success: true } test) lines.Add("failed " + test.Groups[1].Value);
-            else if (Error().IsMatch(line) || lint && line.Contains(".cs") && line.Contains("error", StringComparison.OrdinalIgnoreCase))
+            else if (Error().IsMatch(line))
                 lines.Add(line);
         }
         return lines.ToArray();
@@ -104,7 +99,7 @@ sealed partial class MasterRed(string repo, string temp, Func<string[], string> 
     {
         if (failures.Count == 0 || failures.Values.Any(lines => lines.Length == 0))
             return "infrastructure failure or no recognized code diagnostic";
-        if (!failures.Any(job => Verifiable(job.Key, excluded) && job.Value.Any(line => !Format().IsMatch(line))))
+        if (!failures.Any(job => Verifiable(job.Key, excluded)))
             return "no failing job that the verification job can recheck on ubuntu-latest";
         if (previous is not null && (previous.Count != failures.Count || failures.Any(job =>
             !previous.TryGetValue(job.Key, out var lines) || !lines.ToHashSet().SetEquals(job.Value))))

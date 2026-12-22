@@ -39,9 +39,6 @@ Test("unrelated_branch_proceeds", CompetingFix(jobs, [Pull("another-branch")], [
 Test("flaky_bot_branch_skips", CompetingFix(failure, [], ["fix: stabilize Parses"]).Contains("branch"));
 var mention = Diagnostics("Connection refused (127.0.0.1:30303)\nThe operation was cancelled.\n" + Parses, "Test");
 Test("test_output_mentioning_infrastructure_proceeds", Decide(new() { [Core] = mention }, failure) == "proceed");
-const string FormatError = "Foo.cs(2,1): error WHITESPACE: Fix whitespace.";
-var format = Diagnostics(FormatError, "Format");
-Test("format_only_failure_skips", format is [FormatError] && Decide(new() { ["Format"] = format }, null).Contains("recheck"));
 var other = new Failures { ["Run Nethermind.Evm.Test (windows-11-arm)"] = [Parses] };
 Test("failure_only_on_another_runner_skips", Decide(other, other).Contains("recheck"));
 other["Run Nethermind.Evm.Test (ubuntu-latest)"] = [Parses];
