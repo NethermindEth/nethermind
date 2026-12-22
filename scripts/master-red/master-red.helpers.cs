@@ -37,6 +37,8 @@ sealed partial class MasterRed(string repo, string temp, Func<string[], string> 
     private static partial Regex FailedProjects();
     [GeneratedRegex(@"\[(?:[^\[\]]*[/\\])?(" + Project + @")\.csproj\]$")]
     private static partial Regex BuildProject();
+    [GeneratedRegex(@"\[(?:[^\[\]]*[/\\])?([\w.]+)\.csproj\]$")]
+    private static partial Regex BuiltProject();
     [GeneratedRegex(@"^src/Nethermind/([A-Za-z][\w.-]*)/(?:[\w-][\w.-]*/)*[\w-][\w.-]*\.cs$")]
     private static partial Regex Source();
     [GeneratedRegex(@"(?i)Generator|\.Analyzers|\.Fody|\.Build$")]
@@ -210,6 +212,7 @@ sealed partial class MasterRed(string repo, string temp, Func<string[], string> 
 
     readonly List<string> evidence = [];
     readonly HashSet<string> projects = [];
+    readonly HashSet<string> builds = [];
     readonly HashSet<string> excluded = [];
 
     Failures FailedJobs(string id, int attempt)
@@ -237,7 +240,10 @@ sealed partial class MasterRed(string repo, string temp, Func<string[], string> 
             }
             if (Verifiable(name, excluded))
                 foreach (var line in lines)
+                {
                     if (BuildProject().Match(line) is { Success: true } match) projects.Add(match.Groups[1].Value);
+                    if (BuiltProject().Match(line) is { Success: true } built) builds.Add(built.Groups[1].Value);
+                }
             failures[name] = lines;
             evidence.Add($"Attempt {attempt}, {name}, ['{string.Join("', '", steps)}']\n{Excerpt(log)}");
         }
@@ -318,6 +324,7 @@ sealed partial class MasterRed(string repo, string temp, Func<string[], string> 
         Directory.CreateDirectory(data);
         File.Copy(".github/scripts/flaky-test.txt", $"{data}/flaky-test.txt");
         File.WriteAllLines($"{data}/failed-projects.txt", projects.Order(StringComparer.Ordinal));
+        File.WriteAllLines($"{data}/failed-builds.txt", builds.Order(StringComparer.Ordinal));
         File.WriteAllText($"{data}/logs.txt", string.Join("\n\n", evidence));
         File.WriteAllText($"{data}/failures.json", JsonSerializer.Serialize(new { attempt, failures }));
         output($"sha={head}\nbase={start}\nsignature={Signature(failures)}");

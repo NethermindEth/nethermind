@@ -82,6 +82,10 @@ jobs:
             [[ "$project" =~ ^(Nethermind|Ethereum)\.[[:alnum:]_.]+\.Test$ && -f "$project/$project.csproj" ]] || fail "validate original test project"
             tests["$project"]=1
           done < "$RUNNER_TEMP/fix/failed-projects.txt"
+          while IFS= read -r project; do
+            [[ "$project" =~ ^[[:alnum:]_.]+$ && -f "$project/$project.csproj" ]] || fail "validate original build project"
+            dotnet build "$project/$project.csproj" -c release || fail "build $project"
+          done < "$RUNNER_TEMP/fix/failed-builds.txt"
           while read -r project; do
             dotnet build "$project/$project.csproj" -c release || fail "build $project"
             if [[ "$project" == *.Test ]]; then

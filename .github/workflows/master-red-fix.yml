@@ -112,7 +112,7 @@ jobs:
       - name: Keep the original test list outside the editor's directory
         run: |
           mkdir -p "$RUNNER_TEMP/fix"
-          mv "$RUNNER_TEMP/claude/failed-projects.txt" "$RUNNER_TEMP/fix/"
+          mv "$RUNNER_TEMP/claude/failed-projects.txt" "$RUNNER_TEMP/claude/failed-builds.txt" "$RUNNER_TEMP/fix/"
 
       - name: Fix the failure
         id: claude
@@ -259,6 +259,7 @@ jobs:
           url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
           touched=$(paste -sd' ' "$RUNNER_TEMP/projects")
           failing=$(paste -sd' ' "$RUNNER_TEMP/fix/failed-projects.txt")
+          rebuilt=$(paste -sd' ' "$RUNNER_TEMP/fix/failed-builds.txt")
           {
             echo '## Changes'
             tail -n +2 "$RUNNER_TEMP/fix/pr.md"
@@ -268,7 +269,7 @@ jobs:
             echo
             echo "On \`ubuntu-latest\` only, a job without publishing credentials applied this patch to \`$SHA\`, ran" \
               "\`dotnet build\` for the projects it touches (${touched:-none}) and \`dotnet test\` for their test" \
-              "projects and for the originally failing test projects (${failing:-none})."
+              "projects and for the originally failing test projects (${failing:-none}), and built the originally failing projects (${rebuilt:-none})."
             echo 'No other platform, test project or CI check was rerun.'
             echo "<!-- master-red-fix: $SIGNATURE -->"
           } > "$RUNNER_TEMP/body.md"

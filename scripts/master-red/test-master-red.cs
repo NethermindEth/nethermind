@@ -90,7 +90,7 @@ var queued = busy with { status = "queued" };
 var done = busy with { status = "completed" };
 object Job(string name, params string[] labels) => new { name, id = 17, conclusion = "failure", labels, steps = new[] { new { name = "Test", conclusion = "failure" } } };
 
-(string Decision, string Projects, string Output, string Summary, int Sleeps, int Reruns, int Logs, string Evidence) Inspect(
+(string Decision, string Projects, string Output, string Summary, int Sleeps, int Reruns, int Logs, string Evidence, string Builds) Inspect(
     string log = ErrorLine, object[]? failed = null, bool dry = false, bool recheck = false, bool existing = false,
     object[]? runs = null, object[]? greens = null, object[]? bots = null, object[]? polls = null,
     bool open = false, bool flaky = false, int maxSleeps = 5, object[]? initial = null, bool merged = false)
@@ -149,8 +149,9 @@ object Job(string name, params string[] labels) => new { name, id = 17, conclusi
         var bot = new MasterRed("repo", temp.FullName, Gh, Log, Pause);
         var decision = bot.Check("42", dry, recheck, text => output += text, text => summary += text);
         var file = data + "/failed-projects.txt";
+        var builds = data + "/failed-builds.txt";
         var evidence = data + "/logs.txt";
-        return (decision, File.Exists(file) ? File.ReadAllText(file) : "", output, summary, sleeps, reruns, logs, File.Exists(evidence) ? File.ReadAllText(evidence) : "");
+        return (decision, File.Exists(file) ? File.ReadAllText(file) : "", output, summary, sleeps, reruns, logs, File.Exists(evidence) ? File.ReadAllText(evidence) : "", File.Exists(builds) ? File.ReadAllText(builds) : "");
     }
     finally { temp.Delete(true); }
 }
@@ -215,6 +216,8 @@ Test("fixture_name_does_not_match_flaky_pr", !CompetingFix(new() { [Core] = [nam
 var longLog = "failed Parses (3ms)\nAssertion message: expected 4\n   at Parses.Test()\n" + string.Concat(Enumerable.Repeat(new string('x', 99) + "\n", 2000)) + "last line";
 var excerpt = Inspect(longLog, existing: true).Evidence;
 Test("evidence_keeps_details_of_early_failure", excerpt.Contains("Assertion message: expected 4") && excerpt.Contains("at Parses.Test()") && excerpt.Contains("last line") && excerpt.Length < 100000);
+var plugin = Inspect(ErrorLine + " [/src/Nethermind/Nethermind.Merge.Plugin/Nethermind.Merge.Plugin.csproj]", [Job("EEST nethtest / Prepare nethtest matrix")], dry: true);
+Test("non_test_project_build_error_is_rebuilt", plugin is { Decision: "proceed", Projects: "", Builds: "Nethermind.Merge.Plugin\n" });
 Console.WriteLine($"Passed {passed} tests.");
 
 sealed class LogHandler(string log) : HttpMessageHandler
