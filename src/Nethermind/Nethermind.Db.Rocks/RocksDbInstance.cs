@@ -39,6 +39,20 @@ public sealed class RocksDbInstance(
 
     internal bool UsesSharedBlockCache => usesSharedBlockCache;
 
+    internal string FullPath => fullPath;
+
+    /// <summary>The options column family <paramref name="columnFamilyName"/> was opened with, or <see langword="null"/> when it was not opened as a named column.</summary>
+    internal ColumnFamilyOptions? GetColumnFamilyOptions(string columnFamilyName)
+    {
+        if (columnFamilies is null) return null;
+        foreach (ColumnFamilies.Descriptor descriptor in columnFamilies)
+        {
+            if (descriptor.Name == columnFamilyName) return descriptor.Options;
+        }
+
+        return null;
+    }
+
     public bool WasRepairedOnOpen { get; private set; } = wasRepairedOnOpen;
 
     public void AcknowledgeRepair()
@@ -51,11 +65,17 @@ public sealed class RocksDbInstance(
 
     internal static string RepairedMarkerPath(string fullPath) => Path.Join(fullPath, "repaired.marker");
 
-    internal void HandleFatalDbError(RocksDbException rocksDbException) =>
-        HandleFatalDbError(rocksDbException, Name, fullPath, fileSystem, fatalShutdown, logger);
+    /// <param name="rocksDbException">The error RocksDB reported.</param>
+    /// <param name="scheduleRepairMarker">
+    /// When <c>false</c>, a reported <c>Corruption:</c> is treated as originating from an external artifact
+    /// (an SST staged for ingestion) rather than the live DB files, so the fast-shutdown still happens but no
+    /// repair marker is written and no lossy repair of a healthy DB is scheduled.
+    /// </param>
+    internal void HandleFatalDbError(RocksDbException rocksDbException, bool scheduleRepairMarker = true) =>
+        HandleFatalDbError(rocksDbException, Name, fullPath, fileSystem, fatalShutdown, logger, scheduleRepairMarker);
 
     internal static void HandleFatalDbError(RocksDbException rocksDbException, string name, string fullPath,
-        IFileSystem fileSystem, Action fatalShutdown, ILogger logger)
+        IFileSystem fileSystem, Action fatalShutdown, ILogger logger, bool scheduleRepairMarker = true)
     {
         bool corruption = rocksDbException.Message.Contains("Corruption:", StringComparison.Ordinal);
         bool ioError = rocksDbException.Message.Contains("IO error", StringComparison.Ordinal);
@@ -71,10 +91,14 @@ public sealed class RocksDbInstance(
         // never write the marker for it. Either way we fast-shutdown, because continuing past a
         // failed write would apply later writes as if it had succeeded and corrupt state at the
         // application layer even when the DB files themselves are intact.
-        if (corruption)
+        if (corruption && scheduleRepairMarker)
         {
             if (logger.IsWarn) logger.Warn($"Corrupted DB detected on path {fullPath}: {rocksDbException.Message}. Please restart Nethermind to attempt repair.");
             fileSystem.File.WriteAllText(CorruptMarkerPath(fullPath), "marker");
+        }
+        else if (corruption)
+        {
+            if (logger.IsWarn) logger.Warn($"Corruption reported by an SST ingest on path {fullPath}: {rocksDbException.Message}. Shutting down without scheduling a repair of the live DB.");
         }
         else if (logger.IsWarn)
         {

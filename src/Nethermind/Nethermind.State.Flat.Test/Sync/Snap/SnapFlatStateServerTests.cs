@@ -67,7 +67,11 @@ public class SnapFlatStateServerTests
     }
 
     [TearDown]
-    public void TearDown() => _columnsDb.Dispose();
+    public void TearDown()
+    {
+        (_persistence as IDisposable)?.Dispose();
+        _columnsDb.Dispose();
+    }
 
     [Test]
     public void GetTrieNodes_RespectsHardResponseByteLimit()
