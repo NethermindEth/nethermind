@@ -52,7 +52,7 @@ public class SyncPeerPoolTests
     {
         public string Name => "SimpleMock";
 
-        public Hash256 HeadHash { get; set; } = null!;
+        public Hash256? HeadHash { get; set; }
         public byte ProtocolVersion { get; set; }
         public bool CanGetNodeData => ProtocolVersion < EthVersions.Eth67;
         public string ProtocolCode { get; } = null!;

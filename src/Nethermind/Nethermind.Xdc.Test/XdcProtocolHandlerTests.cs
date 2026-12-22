@@ -2,8 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using DotNetty.Buffers;
-using Nethermind.Consensus;
-using Nethermind.Consensus.Scheduler;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Logging;
@@ -14,12 +12,10 @@ using Nethermind.Network.P2P.Subprotocols.Eth.V62;
 using Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages;
 using Nethermind.Network.P2P.Subprotocols.Eth.V65;
 using Nethermind.Network.Rlpx;
-using Nethermind.Stats;
 using Nethermind.Stats.Model;
-using Nethermind.Synchronization;
 using Nethermind.Synchronization.Peers;
-using Nethermind.TxPool;
 using Nethermind.Xdc.P2P;
+using Nethermind.Xdc.Test.Helpers;
 using Nethermind.Xdc.Types;
 using NSubstitute;
 using NUnit.Framework;
@@ -40,12 +36,6 @@ public class XdcProtocolHandlerTests
         ITimeoutCertificateManager timeoutManager = Substitute.For<ITimeoutCertificateManager>();
         ISyncInfoManager syncInfoManager = Substitute.For<ISyncInfoManager>();
         IMessageSerializationService serializer = Substitute.For<IMessageSerializationService>();
-        ISession session = Substitute.For<ISession>();
-        session.RemoteNodeId.Returns(TestItem.PublicKeyA);
-        session.Node.Returns(new Node(TestItem.PublicKeyA, "127.0.0.1", 30303));
-
-        INodeStatsManager nodeStatsManager = Substitute.For<INodeStatsManager>();
-        nodeStatsManager.GetOrAdd(Arg.Any<Node>()).Returns(Substitute.For<INodeStats>());
 
         IBlockTree blockTree = Substitute.For<IBlockTree>();
         BlockHeader headHeader = Build.A.BlockHeader.WithNumber(headNumber).TestObject;
@@ -60,17 +50,7 @@ public class XdcProtocolHandlerTests
             new(timeoutManager, votesManager, syncInfoManager, blockTree,
                 syncPeerPool ?? Substitute.For<ISyncPeerPool>(), LimboLogs.Instance);
 
-        XdcProtocolHandler handler = new(
-            consensusMessages,
-            session,
-            serializer,
-            nodeStatsManager,
-            Substitute.For<ISyncServer>(),
-            Substitute.For<IBackgroundTaskScheduler>(),
-            Substitute.For<ITxPool>(),
-            Substitute.For<IGossipPolicy>(),
-            LimboLogs.Instance,
-            Substitute.For<ITxGossipPolicy>());
+        (XdcProtocolHandler handler, ISession session) = XdcTestPeer.Create(consensusMessages, serializer);
 
         return (handler, serializer, session, votesManager, timeoutManager, syncInfoManager);
     }
@@ -144,8 +124,9 @@ public class XdcProtocolHandlerTests
         }
     }
 
+    // XDPoSChain processes the QC first: the TC's round change may start a proposal, which has to see the newest QC.
     [Test]
-    public void HandleMessage_SyncInfoMsg_ProcessesBothCertificates()
+    public void HandleMessage_SyncInfoMsg_ProcessesQuorumCertificateBeforeTimeoutCertificate()
     {
         (XdcProtocolHandler handler, IMessageSerializationService serializer, _,
             _, _, ISyncInfoManager syncInfoManager) = CreateAll();
@@ -158,8 +139,11 @@ public class XdcProtocolHandlerTests
             HandleIncomingStatus(handler, serializer);
             handler.HandleMessage(packet);
 
-            syncInfoManager.Received(1).ProcessQuorumCertificate(syncInfo.HighestQuorumCert);
-            syncInfoManager.Received(1).ProcessTimeoutCertificate(syncInfo.HighestTimeoutCert);
+            Received.InOrder(() =>
+            {
+                syncInfoManager.ProcessQuorumCertificate(syncInfo.HighestQuorumCert);
+                syncInfoManager.ProcessTimeoutCertificate(syncInfo.HighestTimeoutCert);
+            });
         }
     }
 

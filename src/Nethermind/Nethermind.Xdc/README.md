@@ -473,6 +473,8 @@ value, and forces blob base fee to zero, since XDC enables the `BLOBBASEFEE` opc
 
 ### Transaction pool
 
+- [`FreeSpecialTransactionFilter`](TxPool/FreeSpecialTransactionFilter.cs) marks the fee-exempt transactions
+  free before hashing, so a full pool admits them instead of rejecting them as underpriced.
 - [`SignTransactionFilter`](TxPool/SignTransactionFilter.cs) accepts fee-exempt transactions only from current
   epoch candidates, and only when the signed block is recent.
 - [`BlackListedAddressFilter`](TxPool/BlackListedAddressFilter.cs) rejects transactions with a blacklisted
@@ -485,6 +487,8 @@ value, and forces blob base fee to zero, since XDC enables the `BLOBBASEFEE` opc
   through them.
 - [`XdcTransactionComparerProvider`](TxPool/XdcTransactionComparerProvider.cs) orders the pool with XDC's
   fee semantics.
+- [`XdcTxSender`](XdcTxSender.cs) refuses the fee-exempt transactions sent over JSON-RPC, with the reference
+  client's message. The node's own [`SignTransactionManager`](SignTransactionManager.cs) submits straight to the pool.
 
 ---
 

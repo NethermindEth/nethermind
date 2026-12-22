@@ -31,7 +31,7 @@ public class BlockForRpcFactory(IBlockFinder blockFinder, IBlockTimestampMsProvi
     /// merges omits it for every block, pre-merge ones included, as the execution-apis test vectors expect. Such a
     /// chain may not know its merge block (mainnet's chainspec has only a TTD), so the TTD also counts.
     /// </remarks>
-    protected UInt256? GetTotalDifficulty(Block block, ISpecProvider specProvider) =>
+    protected internal UInt256? GetTotalDifficulty(Block block, ISpecProvider specProvider) =>
         specProvider.MergeBlockNumber is null && specProvider.TerminalTotalDifficulty is null
             ? blockFinder.GetTotalDifficulty(block.Header)
             : null;
@@ -40,4 +40,10 @@ public class BlockForRpcFactory(IBlockFinder blockFinder, IBlockTimestampMsProvi
         new(header, specProvider) { TimestampMs = GetTimestampMs(header) };
 
     protected ulong? GetTimestampMs(BlockHeader header) => blockTimestampMsProvider.GetTimestampMs(header);
+
+    /// <summary>Whether the factory builds exactly the default models, so they can be written without being built.</summary>
+    internal bool BuildsDefaultModels => GetType() == typeof(BlockForRpcFactory);
+
+    /// <summary>The <see cref="BlockForRpc.TimestampMs"/> the factory sets for <paramref name="header"/>.</summary>
+    internal ulong? GetModelTimestampMs(BlockHeader header) => GetTimestampMs(header);
 }

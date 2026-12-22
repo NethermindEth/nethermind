@@ -56,10 +56,7 @@ public sealed class TaikoSyncProgressResolver(
     public bool IsLoadingBlocksFromDb() => inner.IsLoadingBlocksFromDb();
     public ulong FindBestProcessedBlock() => inner.FindBestProcessedBlock();
     public UInt256 ChainDifficulty => inner.ChainDifficulty;
-    // On Taiko TotalDifficulty is always 0; the default resolver does
-    // best.TotalDifficulty - best.Difficulty which underflows UInt256
-    // when Difficulty carries the per-block zk-gas value.
-    public UInt256? GetTotalDifficulty(Hash256 blockHash) => UInt256.Zero;
+    public UInt256? GetTotalDifficulty(Hash256 blockHash) => inner.GetTotalDifficulty(blockHash);
     public void RecalculateProgressPointers() => inner.RecalculateProgressPointers();
     public (ulong BlockNumber, Hash256? BlockHash) SyncPivot => inner.SyncPivot;
 }
