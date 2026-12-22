@@ -709,9 +709,9 @@ internal sealed class ExecutionPeerTransport : IExecutionStateSource, IAsyncDisp
 
     public async Task BroadcastTransactionAsync(MempoolTransaction transaction, CancellationToken cancellationToken)
     {
-        _transactionRelay.AddVerified(transaction);
+        _transactionRelay.AddVerified(transaction, out MempoolTransaction retained);
         // Announcements carry the size and cell mask of the sidecar, which only the light form remembers.
-        Transaction announced = transaction.CarriesBlobs ? new LightTransaction(transaction) : transaction.Transaction;
+        Transaction announced = retained.CarriesBlobs ? new LightTransaction(retained) : retained.Transaction;
         using CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stop.Token);
         deadline.CancelAfter(TimeSpan.FromSeconds(10));
         ISyncPeerPool pool = _services.Resolve<ISyncPeerPool>();
@@ -728,7 +728,7 @@ internal sealed class ExecutionPeerTransport : IExecutionStateSource, IAsyncDisp
             }
             if (sent != 0)
             {
-                if (_transactionRelay.TryMarkAnnounced(transaction.Hash!)) TransactionAnnounced?.Invoke(transaction);
+                if (_transactionRelay.TryMarkAnnounced(retained.Hash!)) TransactionAnnounced?.Invoke(retained);
                 return;
             }
             await Task.Delay(TimeSpan.FromMilliseconds(250), deadline.Token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);

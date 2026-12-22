@@ -580,14 +580,13 @@ public class Eth72ProtocolHandler(
         int requestedIndex = 0;
         for (int i = 0; i < transactions.Length; i++)
         {
-            Hash256? hash = transactions[i].Hash;
-            if (hash is null)
+            if (transactions[i].Hash is null)
             {
                 return false;
             }
 
-            while (requestedIndex < requestedHashes.Length
-                && requestedHashes[requestedIndex] != hash.ValueHash256)
+            ValueHash256 fullHash = FrameTxHash.GetFullHash(transactions[i].Transaction).ValueHash256;
+            while (requestedIndex < requestedHashes.Length && requestedHashes[requestedIndex] != fullHash)
             {
                 requestedIndex++;
             }
@@ -622,7 +621,7 @@ public class Eth72ProtocolHandler(
     // the sidecar-free record; a blob-carrying type-6 is served whole, as below.
     protected override bool TryGetPooledTransactionToServe(in ValueHash256 hash, [NotNullWhen(true)] out MempoolTransaction? tx)
     {
-        if (!_txPool.TryGetPendingTransactionWithoutBlobs(hash, out tx))
+        if (!_txPool.TryGetPendingTransactionByFullHash(hash, out tx) && !_txPool.TryGetPendingTransactionWithoutBlobs(hash, out tx))
         {
             return false;
         }
@@ -634,9 +633,14 @@ public class Eth72ProtocolHandler(
             return true;
         }
 
+        if (tx.NetworkWrapper is ShardBlobNetworkWrapper full && full.HasFullBlobs())
+        {
+            return true;
+        }
+
         // Deliberately re-reads the row the call above already resolved: a serve answers this node's own
         // announcement, so both reads hit the blob pool's caches unless BlobCacheSize has churned past the hash.
-        if (_txPool.TryGetPendingTransaction(hash, out tx)
+        if ((_txPool.TryGetPendingTransactionByFullHash(hash, out tx) || _txPool.TryGetPendingTransaction(hash, out tx))
             && tx.NetworkWrapper is ShardBlobNetworkWrapper wrapper
             && wrapper.HasFullBlobs())
         {
@@ -1813,7 +1817,7 @@ public class Eth72ProtocolHandler(
             return false;
         }
 
-        if (TryTakeTxShape(tx.Hash!, out (int Size, TxType Type) txShape)
+        if (TryTakeTxShape(FrameTxHash.GetFullHash(tx.Transaction), out (int Size, TxType Type) txShape)
             && (!MatchesAnnouncedTransactionSize(tx, txShape.Size) || tx.Type != txShape.Type))
         {
             return false;
@@ -1989,7 +1993,7 @@ public class Eth72ProtocolHandler(
 
             types.Add((byte)tx.Type);
             sizes.Add(announcementSize);
-            hashes.Add(tx.Hash!.ValueHash256);
+            hashes.Add(FrameTxHash.GetFullHash(tx).ValueHash256);
             TxPool.Metrics.PendingTransactionsHashesSent++;
         }
 

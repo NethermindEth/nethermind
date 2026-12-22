@@ -226,7 +226,7 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
             => sendFullTx || (tx.Hash is not null && ShouldNotifyTransactionCore(tx));
 
         protected virtual bool ShouldNotifyTransactionCore(Transaction tx)
-            => NotifiedTransactions.Set(tx.Hash!.ValueHash256);
+            => NotifiedTransactions.Set(FrameTxHash.GetFullHash(tx).ValueHash256);
 
         public void SendNewTransaction(Transaction tx)
         {
