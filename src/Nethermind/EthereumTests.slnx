@@ -53,7 +53,6 @@
     <Project Path="Nethermind.Test.Analyzers.CodeFixes/Nethermind.Test.Analyzers.CodeFixes.csproj" />
     <Project Path="Nethermind.Test.Analyzers/Nethermind.Test.Analyzers.csproj" />
     <Project Path="Nethermind.Trie/Nethermind.Trie.csproj" />
-    <Project Path="Nethermind.Trie.PruningTrieStore/Nethermind.Trie.PruningTrieStore.csproj" />
     <Project Path="Nethermind.TxPool/Nethermind.TxPool.csproj" />
     <Project Path="Nethermind.Wallet/Nethermind.Wallet.csproj" />
   </Folder>

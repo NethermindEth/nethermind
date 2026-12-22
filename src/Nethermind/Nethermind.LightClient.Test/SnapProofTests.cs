@@ -5,7 +5,6 @@ using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
-using Nethermind.Db;
 using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Serialization.Rlp;
@@ -288,13 +287,13 @@ public class SnapProofTests
         };
         VerifiedHead head = new(0, 0, Hash256.Zero, root);
 
-        using (MemDb db = new())
+        MemorySnapTrieFactory factory = new(new MemoryNodeStorage(), NullLogManager.Instance);
+        using (Assert.EnterMultipleScope())
         {
-            PatriciaSnapTrieFactory factory = new(new NodeStorage(db), NullDb.Instance, NullLogManager.Instance);
             Assert.That(SnapProviderHelper.VerifyAccountRange(factory, root, requested, requested.IncrementPath(),
                 response.PathAndAccounts, response.Proofs), Is.EqualTo(existing ? AddRangeResult.DifferentRootHash : AddRangeResult.OK));
+            Assert.That(ExecutionProofVerifier.VerifyAccount(root, Address, proof), Is.EqualTo(existing ? account : Account.TotallyEmpty));
         }
-        Assert.That(ExecutionProofVerifier.VerifyAccount(root, Address, proof), Is.EqualTo(existing ? account : Account.TotallyEmpty));
 
         if (existing)
         {
@@ -331,14 +330,14 @@ public class SnapProofTests
             Proofs = new ByteArrayListAdapter(new ArrayPoolList<byte[]>(proof)),
         };
 
-        using (SnapshotableMemDb db = new())
+        MemorySnapTrieFactory factory = new(new MemoryNodeStorage(), NullLogManager.Instance);
+        using (Assert.EnterMultipleScope())
         {
-            PatriciaSnapTrieFactory factory = new(new NodeStorage(db), NullDb.Instance, NullLogManager.Instance);
             Assert.That(SnapProviderHelper.ReconstructStorageProofNodes(factory, new(ValueKeccak.Compute(Address.Bytes), account.ToStruct()),
                 response.PathsAndSlots[0], requested, requested.IncrementPath(), response.Proofs),
                 Is.EqualTo(AddRangeResult.OK), "The single-key range check alone accepts this response.");
+            Assert.That(ExecutionProofVerifier.VerifyStorage(root, key, proof), Is.EqualTo(existing ? (UInt256)42 : UInt256.Zero));
         }
-        Assert.That(ExecutionProofVerifier.VerifyStorage(root, key, proof), Is.EqualTo(existing ? (UInt256)42 : UInt256.Zero));
 
         if (existing)
         {

@@ -33,7 +33,6 @@ using Nethermind.Synchronization.ParallelSync;
 using Nethermind.Synchronization.Peers;
 using Nethermind.Synchronization.SnapSync;
 using Nethermind.Synchronization.Test.ParallelSync;
-using Nethermind.Trie.PruningTrieStore;
 using Nethermind.Trie;
 using Nethermind.Trie.Pruning;
 using NSubstitute;
@@ -56,7 +55,7 @@ public abstract class StateSyncFeedTestsBase(
 
     public static (string Name, Action<StateTree, ITrieStore, IDb> Action)[] Scenarios => TrieScenarios.Scenarios;
 
-    protected virtual bool UseFlatDb => false;
+    protected virtual bool UseFlatDb => true;
 
     [SetUp]
     public void Setup()
@@ -79,7 +78,7 @@ public abstract class StateSyncFeedTestsBase(
         return remoteStorageTree;
     }
 
-    protected IContainer PrepareDownloader(RemoteDbContext remote, Action<SyncPeerMock>? mockMutator = null, int syncDispatcherAllocateTimeoutMs = 10, Action<ContainerBuilder>? configureBuilder = null, bool useFlatDb = false)
+    protected IContainer PrepareDownloader(RemoteDbContext remote, Action<SyncPeerMock>? mockMutator = null, int syncDispatcherAllocateTimeoutMs = 10, Action<ContainerBuilder>? configureBuilder = null)
     {
         SyncPeerMock[] syncPeers = new SyncPeerMock[defaultPeerCount];
         for (int i = 0; i < defaultPeerCount; i++)
@@ -88,12 +87,12 @@ public abstract class StateSyncFeedTestsBase(
             {
                 EthDetails = "eth68",
             };
-            SyncPeerMock mock = new(remote.StateDb, remote.CodeDb, node: node, maxRandomizedLatencyMs: defaultPeerMaxRandomLatency);
+            SyncPeerMock mock = new(remote.StateDb, remote.TrieStore, remote.CodeDb, node: node, maxRandomizedLatencyMs: defaultPeerMaxRandomLatency);
             mockMutator?.Invoke(mock);
             syncPeers[i] = mock;
         }
 
-        ContainerBuilder builder = BuildTestContainerBuilder(remote, syncDispatcherAllocateTimeoutMs, useFlatDb)
+        ContainerBuilder builder = BuildTestContainerBuilder(remote, syncDispatcherAllocateTimeoutMs)
             .AddSingleton<SyncPeerMock[]>(syncPeers);
 
         configureBuilder?.Invoke(builder);
@@ -113,17 +112,15 @@ public abstract class StateSyncFeedTestsBase(
         return builder.Build();
     }
 
-    protected ContainerBuilder BuildTestContainerBuilder(RemoteDbContext remote, int syncDispatcherAllocateTimeoutMs = 10, bool useFlatDb = false)
+    protected ContainerBuilder BuildTestContainerBuilder(RemoteDbContext remote, int syncDispatcherAllocateTimeoutMs = 10)
     {
-        useFlatDb |= UseFlatDb;
         ContainerBuilder containerBuilder = new ContainerBuilder()
-            // These tests exercise the patricia state-sync feed (trie-node download) directly and verify via
-            // PatriciaSnapTrieFactory/LocalDbContext, so they pin the patricia backend unless flat is requested.
+            // State sync writes through the production FlatDB tree-sync store. The remote side remains a
+            // content-addressed test trie so the feed still receives real trie node responses.
             .AddModule(new TestNethermindModule(new ConfigProvider(new SyncConfig()
             {
-                FastSync = true,
-                SnapSync = useFlatDb
-            }, new FlatDbConfig { Enabled = useFlatDb })))
+                FastSync = true
+            })))
             .AddDecorator<ISyncConfig>((_, syncConfig) => // Need to be a decorator because `TestEnvironmentModule` override `SyncDispatcherAllocateTimeoutMs` for other tests, but we need specific value.
             {
                 syncConfig.SyncDispatcherAllocateTimeoutMs = syncDispatcherAllocateTimeoutMs; // there is a test for requested nodes which get affected if allocate timeout
@@ -140,9 +137,7 @@ public abstract class StateSyncFeedTestsBase(
 
             .Add<SafeContext>()
 
-            // State DB and INodeStorage are needed by SynchronizerModule components (e.g. PathNodeRecovery)
-            .AddKeyedSingleton<IDb>(DbNames.State, (_) => new AtomicTestMemDb())
-            .AddSingleton<INodeStorage>((ctx) => new NodeStorage(ctx.ResolveNamed<IDb>(DbNames.State)))
+            .AddSingleton<IStateSyncTestOperation, FlatLocalDbContext>()
 
             // Substitute the sync mode selector so StateSyncRunner.RunStateSyncRounds'
             // WaitUntilMode(StateNodes) returns immediately in tests rather than
@@ -169,17 +164,6 @@ public abstract class StateSyncFeedTestsBase(
                 strategy.GetTargetBlockHeight().Returns((ulong?)0UL);
                 return strategy;
             });
-
-        if (useFlatDb)
-        {
-            containerBuilder.AddSingleton<IStateSyncTestOperation, FlatLocalDbContext>();
-        }
-        else
-        {
-            containerBuilder
-                .AddSingleton<ISnapTrieFactory, PatriciaSnapTrieFactory>()
-                .AddSingleton<IStateSyncTestOperation, LocalDbContext>();
-        }
 
         containerBuilder.RegisterBuildCallback((ctx) =>
         {
@@ -213,12 +197,10 @@ public abstract class StateSyncFeedTestsBase(
         Assert.That(completed, Is.SameAs(reached), "the round reached the expected point before it ended");
     }
 
-    protected async Task ActivateAndWait(SafeContext safeContext, int timeout = TimeoutLength, bool failOnTimeout = true, bool includeSnap = false)
+    protected async Task ActivateAndWait(SafeContext safeContext, int timeout = TimeoutLength, bool failOnTimeout = true, Func<CancellationToken, Task>? runFeed = null)
     {
         using CancellationTokenSource roundCancellation = CancellationTokenSource.CreateLinkedTokenSource(safeContext.CancellationToken);
-        Task feedTask = includeSnap
-            ? safeContext.RunSync(roundCancellation.Token)
-            : safeContext.RunFeed(roundCancellation.Token);
+        Task feedTask = (runFeed ?? safeContext.RunFeed)(roundCancellation.Token);
 
         Task completed = await Task.WhenAny(
             feedTask,
@@ -252,12 +234,18 @@ public abstract class StateSyncFeedTestsBase(
         {
             Assert.Fail($"State sync did not complete within {timeout}ms.");
         }
+
+        if (completed == feedTask)
+        {
+            await feedTask;
+        }
     }
 
     protected class SafeContext(
         Lazy<SyncPeerMock[]> syncPeerMocks,
         Lazy<ISyncPeerPool> syncPeerPool,
         Lazy<TreeSync> treeSync,
+        Lazy<SimpleDispatcher<StateSyncBatch>> stateSyncDispatcher,
         Lazy<IStateSyncRunner> stateSyncRunner,
         Lazy<IBlockProcessingQueue> blockProcessingQueue,
         IBlockTree blockTree,
@@ -292,7 +280,17 @@ public abstract class StateSyncFeedTestsBase(
             treeSync.Value.ResetStateRootToBestSuggested();
         }
 
-        public Task RunFeed(CancellationToken cancellationToken) => stateSyncRunner.Value.RunStateSyncRounds(cancellationToken);
+        public async Task RunFeed(CancellationToken cancellationToken)
+        {
+            // Feed tests exercise multiple state rounds against one database. FlatDB finalization is deliberately
+            // one-shot, so leave finalization to StateSyncRunner tests and drive each round through the real
+            // dispatcher directly here.
+            treeSync.Value.ResetStateRootToBestSuggested();
+            await stateSyncDispatcher.Value.Run(cancellationToken);
+            treeSync.Value.VerifyPostSyncCleanUp();
+        }
+
+        public Task RunFinalizingFeed(CancellationToken cancellationToken) => stateSyncRunner.Value.RunStateSyncRounds(cancellationToken);
 
         public Task RunSync(CancellationToken cancellationToken) => stateSyncRunner.Value.Run(cancellationToken);
 
@@ -301,42 +299,6 @@ public abstract class StateSyncFeedTestsBase(
             if (_isDisposed) return;
             _isDisposed = true;
             _autoCancelTokenSource.Dispose();
-        }
-    }
-
-    /// <summary>
-    /// A <see cref="TestMemDb"/> with the atomic batches the patricia snap writer uses: staged writes are applied on
-    /// commit and dropped otherwise.
-    /// </summary>
-    private sealed class AtomicTestMemDb : TestMemDb, IKeyValueStoreWithBatching
-    {
-        public IAtomicWriteBatch StartAtomicWriteBatch() => new AtomicBatch(this);
-
-        private sealed class AtomicBatch(AtomicTestMemDb db) : IAtomicWriteBatch
-        {
-            private readonly List<(byte[] Key, byte[]? Value, WriteFlags Flags)> _writes = [];
-
-            public void Set(ReadOnlySpan<byte> key, byte[]? value, WriteFlags flags = WriteFlags.None) =>
-                _writes.Add((key.ToArray(), value, flags));
-
-            public void Merge(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, WriteFlags flags = WriteFlags.None) =>
-                throw new NotSupportedException();
-
-            public void Clear() => _writes.Clear();
-
-            public void Commit()
-            {
-                try
-                {
-                    foreach ((byte[] key, byte[]? value, WriteFlags flags) in _writes) db.Set(key, value, flags);
-                }
-                finally
-                {
-                    _writes.Clear();
-                }
-            }
-
-            public void Dispose() => _writes.Clear();
         }
     }
 
@@ -366,7 +328,6 @@ public abstract class StateSyncFeedTestsBase(
         private readonly IDb _codeDb;
         private readonly IReadOnlyKeyValueStore _stateDb;
         private readonly ISnapServer _snapServer;
-
         private Hash256[]? _filter;
         private Hash256[]? _withheldTrieNodes;
         private readonly Func<IReadOnlyList<Hash256>, Task<IByteArrayList>>? _executorResultFunction;
@@ -377,6 +338,7 @@ public abstract class StateSyncFeedTestsBase(
 
         public SyncPeerMock(
             IDb stateDb,
+            ITrieStore stateTrieStore,
             IDb codeDb,
             Func<IReadOnlyList<Hash256>, Task<IByteArrayList>>? executorResultFunction = null,
             long? maxRandomizedLatencyMs = null,
@@ -389,13 +351,9 @@ public abstract class StateSyncFeedTestsBase(
             Node = node ?? new Node(TestItem.PublicKeyA, "127.0.0.1", 30302, true) { EthDetails = "eth68" };
             _maxRandomizedLatencyMs = maxRandomizedLatencyMs ?? 0;
 
-            PruningConfig pruningConfig = new();
-            TestFinalizedStateProvider testFinalizedStateProvider = new(pruningConfig.PruningBoundary);
-            TrieStore trieStore = new(new NodeStorage(stateDb), Nethermind.Trie.PruningTrieStore.No.Pruning,
-                Persist.EveryBlock, testFinalizedStateProvider, pruningConfig, LimboLogs.Instance);
-            _stateDb = trieStore.TrieNodeRlpStore;
+            _stateDb = stateDb;
             _snapServer = new SnapServer(
-                new SnapStateServer(trieStore.AsReadOnly(), LimboLogs.Instance),
+                new TestTrieSnapStateServer(stateTrieStore, LimboLogs.Instance),
                 codeDb,
                 Substitute.For<IHeaderStore>(),
                 Substitute.For<IBlockAccessListStore>());
@@ -518,6 +476,7 @@ public abstract class StateSyncFeedTestsBase(
             }
         }
     }
+
 }
 
 public class RemoteDbContext
@@ -526,7 +485,7 @@ public class RemoteDbContext
     {
         CodeDb = new MemDb();
         Db = new MemDb();
-        TrieStore = TestTrieStoreFactory.Build(Db, logManager);
+        TrieStore = new TestRawTrieStore(Db);
         StateTree = new StateTree(TrieStore, logManager);
     }
 

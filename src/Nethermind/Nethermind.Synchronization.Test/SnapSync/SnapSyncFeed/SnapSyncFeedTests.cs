@@ -9,8 +9,8 @@ using System.IO;
 using Autofac;
 using Nethermind.Blockchain;
 using Nethermind.Core;
-using Nethermind.Db;
 using Nethermind.State;
+using Nethermind.Trie;
 using Nethermind.Trie.Pruning;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Test;
@@ -120,8 +120,8 @@ public class SnapSyncFeedTests
     [Test]
     public void Expired_storage_root_is_neutral_only_when_proven_stale([Values(0, 1, 2)] int scenario)
     {
-        using MemDb db = new();
-        StateTree state = new(new RawScopedTrieStore(db), LimboLogs.Instance);
+        MemoryNodeStorage nodes = new();
+        StateTree state = new(new RawScopedTrieStore(nodes), LimboLogs.Instance);
         using StorageRange source = ProgressTrackerTests.CreateRequest(1);
         state.Set(source.Accounts[0].Path, source.Accounts[0].Account.ToAccount());
         state.UpdateRootHash();

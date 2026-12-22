@@ -43,7 +43,6 @@ using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
 using Nethermind.State;
-using Nethermind.Trie;
 using NSubstitute;
 using NUnit.Framework;
 
@@ -334,7 +333,6 @@ public class PrewarmerHandoffMechanicsTests() : PrewarmerHandoffTestBase(Osaka.I
             minPoolSize: 4,
             concurrency: 3,
             parallelExecutionBatchRead: true,
-            ProcessingScope.Resolve<NodeStorageCache>(),
             caches,
             LimboLogs.Instance,
             handoff: true);
@@ -589,7 +587,6 @@ public class PrewarmerHandoffMechanicsTests() : PrewarmerHandoffTestBase(Osaka.I
             minPoolSize: 4,
             concurrency: 3,
             parallelExecutionBatchRead: true,
-            ProcessingScope.Resolve<NodeStorageCache>(),
             caches,
             LimboLogs.Instance,
             handoff: true);
@@ -1625,7 +1622,7 @@ public class PrewarmerHandoffMechanicsTests() : PrewarmerHandoffTestBase(Osaka.I
                 return reader;
             }),
             minPoolSize: 4, concurrency: 3, parallelExecutionBatchRead: true,
-            ProcessingScope.Resolve<NodeStorageCache>(), caches, LimboLogs.Instance);
+            preBlockCaches: caches, logManager: LimboLogs.Instance);
 
         RunPreWarmCaches(preWarmer, block);
 
@@ -2404,7 +2401,7 @@ public class PrewarmerMempoolHandoffTests() : PrewarmerHandoffTestBase(Osaka.Ins
             new BlockCachePreWarmer.ReadOnlyTxProcessingEnvPooledObjectPolicy(ProcessingScope.Resolve<PrewarmerEnvFactory>(), caches),
             // The address warmer holds one helper until transaction workers start, leaving one for seeding.
             minPoolSize: 4, concurrency: 3, parallelExecutionBatchRead: true,
-            ProcessingScope.Resolve<NodeStorageCache>(), caches, LimboLogs.Instance, handoff: true);
+            caches, LimboLogs.Instance, handoff: true);
         Block predicted = invalidated ? block : BuildBlock(Transfer(TestItem.PrivateKeyD, 0, TestItem.AddressC, 1.Wei));
         preWarmer.RunSpeculativePreWarm(Parent, Spec, Predicted(predicted, null), () => preWarmer.SpeculativeMarkerPublished);
         using ManualResetEventSlim seeded = new();
@@ -2482,7 +2479,7 @@ public class PrewarmerMempoolHandoffTests() : PrewarmerHandoffTestBase(Osaka.Ins
         using BlockCachePreWarmer preWarmer = new(
             new BlockCachePreWarmer.ReadOnlyTxProcessingEnvPooledObjectPolicy(ProcessingScope.Resolve<PrewarmerEnvFactory>(), caches),
             minPoolSize: 4, concurrency: 4, parallelExecutionBatchRead: true,
-            ProcessingScope.Resolve<NodeStorageCache>(), caches, LimboLogs.Instance, senderRecovery: recovery, handoff: true);
+            caches, LimboLogs.Instance, senderRecovery: recovery, handoff: true);
         preWarmer.RunSpeculativePreWarm(Parent, Spec, Predicted(block, null), () => preWarmer.SpeculativeMarkerPublished);
         late.SenderAddress = null;
         preWarmer.RefreshIdle = waitForWork =>
@@ -2522,7 +2519,6 @@ public class PrewarmerMempoolHandoffTests() : PrewarmerHandoffTestBase(Osaka.Ins
             minPoolSize: 4,
             concurrency: concurrency,
             parallelExecutionBatchRead: true,
-            ProcessingScope.Resolve<NodeStorageCache>(),
             caches,
             LimboLogs.Instance,
             senderRecovery: new LateSender(late, TestItem.AddressB),

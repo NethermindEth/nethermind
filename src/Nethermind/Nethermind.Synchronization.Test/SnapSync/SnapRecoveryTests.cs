@@ -19,19 +19,21 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Threading;
 using Nethermind.Db;
 using Nethermind.Crypto;
+using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Network.Config;
 using Nethermind.Network.Contract.P2P;
 using Nethermind.State;
+using Nethermind.State.Flat;
+using Nethermind.State.Flat.Persistence;
+using Nethermind.State.Flat.Persistence.TrieNodeLog;
 using Nethermind.State.Snap;
-using Nethermind.State.SnapServer;
 using Nethermind.Stats;
 using Nethermind.Stats.Model;
 using Nethermind.Synchronization.ParallelSync;
 using Nethermind.Synchronization.Peers;
 using Nethermind.Synchronization.Peers.AllocationStrategies;
 using Nethermind.Synchronization.SnapSync;
-using Nethermind.Trie.Pruning;
 using NSubstitute;
 using NUnit.Framework;
 
@@ -383,10 +385,16 @@ public class SnapRecoveryTests
             Assert.That(peer.HasNoProgress(AllocationContexts.Snap), Is.False);
             Assert.That(peer.HasWeakness(AllocationContexts.Snap), Is.False);
         }
+        using IPersistence.IPersistenceReader reader = new RocksDbPersistence(
+            context.Container.Resolve<IColumnsDb<FlatDbColumns>>(), LimboLogs.Instance, NullTrieNodeLog.Instance).CreateReader();
         foreach (PathWithAccount account in server.Accounts)
         {
-            StorageTree stored = new(new RawScopedTrieStore(context.Container.Resolve<INodeStorage>(), account.Path.ToCommitment()), server.StorageRoot, LimboLogs.Instance);
-            Assert.That(stored.Get(ValueKeccak.Zero.Bytes).ToArray(), Is.EqualTo(new byte[] { 2 }));
+            UInt256 value = default;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(reader.TryGetStorageRaw(account.Path, ValueKeccak.Zero, ref value), Is.True);
+                Assert.That(value, Is.EqualTo(new UInt256(2)));
+            }
         }
         TestContext.Out.WriteLine($"Unknown storage sends: {unknownSends}; account proof sends: {refreshSends}; authenticated storage sends: {anchoredSends}; admission windows: 5, plus actual response and verification time.");
     }
@@ -616,7 +624,7 @@ public class SnapRecoveryTests
         [Values(0, 1, 2)] int shape, CancellationToken token)
     {
         using ServerState server = new(1200);
-        using Context context = new(server.Root);
+        using Context context = new(server.Root, enableSnapDoubleWriteCheck: false);
         context.CompleteDiscovery();
         Assert.That(context.Provider.AddAccountRange(1, server.Root, ValueKeccak.Zero, server.Accounts), Is.EqualTo(AddRangeResult.OK));
         Hash256 originalRoot = server.Root;
@@ -818,11 +826,21 @@ public class SnapRecoveryTests
         Task run = context.CreateDispatcher(feed).Run(runCancellation.Token);
         try
         {
+            async Task WaitForMilestone(Task milestone)
+            {
+                for (int tick = 0; tick < 4 && !milestone.IsCompleted; tick++)
+                {
+                    Task nextTimer = context.Clock.AdvanceAndObserveNextTimer(TimeSpan.FromMilliseconds(50));
+                    context.Clock.AdvanceAndFireDueTimers(TimeSpan.Zero);
+                    await Task.WhenAny(milestone, nextTimer).WaitAsync(token);
+                    if (!milestone.IsCompleted) context.Clock.AdvanceAndFireDueTimers(TimeSpan.FromMilliseconds(50));
+                }
+                await milestone.WaitAsync(token);
+            }
+
             await feed.Entered.Task.WaitAsync(token);
-            context.Clock.AdvanceAndFireDueTimers(TimeSpan.FromMilliseconds(50));
-            await twoDownloaded.Task.WaitAsync(token);
-            context.Clock.AdvanceAndFireDueTimers(TimeSpan.FromMilliseconds(50));
-            await feed.ThirdPrepared.Task.WaitAsync(token);
+            await WaitForMilestone(twoDownloaded.Task);
+            await WaitForMilestone(feed.ThirdPrepared.Task);
             Assert.That(context.Tracker.Recovery.PinnedIdentities, Is.EqualTo(1));
             if (outcome == 1) await runCancellation.CancelAsync();
             feed.Release.Set();
@@ -1028,12 +1046,13 @@ public class SnapRecoveryTests
             }
             return Task.FromResult(response);
         });
-        int persistedBefore = context.Container.Resolve<IDbProvider>().StateDb.GetAll().Count();
+        IColumnsDb<FlatDbColumns> flatDb = context.Container.Resolve<IColumnsDb<FlatDbColumns>>();
+        int persistedBefore = new FlatSnapTestHelper(flatDb).CountTrieNodes();
         Assert.That(await context.DispatchNext(token), Is.EqualTo(missingBoundary ? SyncResponseHandlingResult.NoProgress : SyncResponseHandlingResult.Emptish));
         PeerInfo peer = context.Pool.AllPeers.Single();
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(context.Container.Resolve<IDbProvider>().StateDb.GetAll().Count(), Is.EqualTo(persistedBefore));
+            Assert.That(new FlatSnapTestHelper(flatDb).CountTrieNodes(), Is.EqualTo(persistedBefore));
             Assert.That(context.Tracker.AccountsToRefreshCount, Is.EqualTo(1));
             Assert.That(context.Tracker.Recovery.PinnedIdentities, Is.Zero);
         }
@@ -1433,11 +1452,12 @@ public class SnapRecoveryTests
             },
             Proofs = new ByteArrayListAdapter(new ArrayPoolList<byte[]>(1) { proof })
         }));
-        int persisted = context.Container.Resolve<IDbProvider>().StateDb.GetAll().Count();
+        IColumnsDb<FlatDbColumns> flatDb = context.Container.Resolve<IColumnsDb<FlatDbColumns>>();
+        int persisted = new FlatSnapTestHelper(flatDb).CountTrieNodes();
         Assert.That(await context.DispatchNext(token), Is.EqualTo(contradictory ? SyncResponseHandlingResult.NoProgress : SyncResponseHandlingResult.Emptish));
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(context.Container.Resolve<IDbProvider>().StateDb.GetAll().Count(), Is.EqualTo(persisted));
+            Assert.That(new FlatSnapTestHelper(flatDb).CountTrieNodes(), Is.EqualTo(persisted));
             Assert.That(context.Tracker.AccountsToRefreshCount, Is.EqualTo(1));
             Assert.That(context.Tracker.Recovery.PinnedIdentities, Is.Zero);
             Assert.That(context.Pool.AllPeers.Single().HasNoProgress(AllocationContexts.Snap), Is.EqualTo(contradictory));
@@ -1691,10 +1711,18 @@ public class SnapRecoveryTests
         private readonly ISyncDownloader<SnapSyncBatch> _downloader;
         private ulong _number = 1;
 
-        internal Context(Hash256? root = null, bool publicComposition = false, int allocationSlots = 1)
+        internal Context(Hash256? root = null, bool publicComposition = false, int allocationSlots = 1,
+            bool enableSnapDoubleWriteCheck = true)
         {
             Container = new ContainerBuilder()
-                .AddModule(new TestSynchronizerModule(new TestSyncConfig { SnapSyncAccountRangePartitionCount = 1, MaxProcessingThreads = 1, AllocationSlots = allocationSlots, EnableSnapDoubleWriteCheck = true }))
+                .AddModule(new TestSynchronizerModule(new TestSyncConfig { SnapSyncAccountRangePartitionCount = 1, AllocationSlots = allocationSlots, EnableSnapDoubleWriteCheck = enableSnapDoubleWriteCheck }))
+                // Override TestEnvironmentModule's worker count: cancellation coverage requires the second
+                // response to wait behind the blocked first.
+                .AddDecorator<ISyncConfig>(static (_, config) =>
+                {
+                    config.MaxProcessingThreads = 1;
+                    return config;
+                })
                 .WithSuggestedHeaderOfStateRoot(root ?? Keccak.EmptyTreeHash)
                 .AddSingleton<TimeProvider>(Clock)
                 .AddSingleton<INetworkConfig>(new NetworkConfig())
@@ -1782,7 +1810,7 @@ public class SnapRecoveryTests
         private readonly MemDb _db = new();
         private readonly TestRawTrieStore _store;
         private readonly StateTree _state;
-        private readonly SnapStateServer _server;
+        private readonly TestTrieSnapStateServer _server;
         internal PathWithAccount[] Accounts { get; }
         internal Hash256 Root => _state.RootHash;
         internal Hash256 StorageRoot { get; private set; } = null!;
@@ -1792,60 +1820,52 @@ public class SnapRecoveryTests
             _store = new(_db);
             _state = new(_store, LimboLogs.Instance);
             Accounts = new PathWithAccount[count];
-            using (_store.BeginBlockCommit(1))
+
+            for (int i = 0; i < count; i++)
             {
-                for (int i = 0; i < count; i++)
-                {
-                    Hash256 path = Keccak.Compute(BitConverter.GetBytes(i));
-                    StorageTree storage = new(_store.GetTrieStore(path), LimboLogs.Instance);
-                    storage.Set(ValueKeccak.Zero, [1], false);
-                    storage.Commit();
-                    StorageRoot = storage.RootHash;
-                    Account account = new(0, 1, StorageRoot, Keccak.OfAnEmptyString);
-                    Accounts[i] = new(path, account.ToStruct());
-                    _state.Set(path, account);
-                }
-                _state.Commit();
+                Hash256 path = Keccak.Compute(BitConverter.GetBytes(i));
+                StorageTree storage = new(_store.GetTrieStore(path), LimboLogs.Instance);
+                storage.Set(ValueKeccak.Zero, [1], false);
+                storage.Commit();
+                StorageRoot = storage.RootHash;
+                Account account = new(0, 1, StorageRoot, Keccak.OfAnEmptyString);
+                Accounts[i] = new(path, account.ToStruct());
+                _state.Set(path, account);
             }
+            _state.Commit();
             Array.Sort(Accounts, static (left, right) => left.Path.CompareTo(right.Path));
-            _server = new(_store.AsReadOnly(), LimboLogs.Instance);
+            _server = new(_store, LimboLogs.Instance);
         }
 
         internal ValueHash256[] ReplaceWithDenseStorage()
         {
             ValueHash256[] paths = new ValueHash256[512];
-            using (_store.BeginBlockCommit(129))
+            StorageTree storage = new(_store.GetTrieStore(Accounts[0].Path.ToCommitment()), LimboLogs.Instance);
+            for (int i = 0; i < paths.Length; i++)
             {
-                StorageTree storage = new(_store.GetTrieStore(Accounts[0].Path.ToCommitment()), LimboLogs.Instance);
-                for (int i = 0; i < paths.Length; i++)
-                {
-                    paths[i] = Keccak.Compute(BitConverter.GetBytes(i));
-                    storage.Set(paths[i], [2], false);
-                }
-                storage.Commit();
-                StorageRoot = storage.RootHash;
-                _state.Set(Accounts[0].Path, new Account(0, 1, StorageRoot, Keccak.OfAnEmptyString));
-                _state.Commit();
+                paths[i] = Keccak.Compute(BitConverter.GetBytes(i));
+                storage.Set(paths[i], [2], false);
             }
+            storage.Commit();
+            StorageRoot = storage.RootHash;
+            _state.Set(Accounts[0].Path, new Account(0, 1, StorageRoot, Keccak.OfAnEmptyString));
+            _state.Commit();
             Array.Sort(paths);
             return paths;
         }
 
         internal void ChangeStorage(bool removeAccount = false)
         {
-            using (_store.BeginBlockCommit(129))
+            foreach (PathWithAccount account in Accounts)
             {
-                foreach (PathWithAccount account in Accounts)
-                {
-                    StorageTree storage = new(_store.GetTrieStore(account.Path.ToCommitment()), LimboLogs.Instance);
-                    storage.Set(ValueKeccak.Zero, [2], false);
-                    storage.Commit();
-                    StorageRoot = storage.RootHash;
-                    _state.Set(account.Path, removeAccount ? null : new Account(0, 1, StorageRoot, Keccak.OfAnEmptyString));
-                    if (removeAccount) _state.Set(account.Path.IncrementPath(), new Account(0, 1));
-                }
-                _state.Commit();
+                StorageTree storage = new(_store.GetTrieStore(account.Path.ToCommitment()), LimboLogs.Instance);
+                storage.Set(ValueKeccak.Zero, [2], false);
+                storage.Commit();
+                StorageRoot = storage.RootHash;
+                _state.Set(account.Path, removeAccount ? null : new Account(0, 1, StorageRoot, Keccak.OfAnEmptyString));
+                if (removeAccount) _state.Set(account.Path.IncrementPath(), new Account(0, 1));
             }
+            _state.Commit();
         }
 
         internal SlotsAndProofs Storage(StorageRange range)
@@ -1857,12 +1877,9 @@ public class SnapRecoveryTests
 
         internal void RemoveAccount(ValueHash256 path)
         {
-            using (_store.BeginBlockCommit(257))
-            {
-                _state.Set(path, null);
-                _state.Set(path.IncrementPath(), new Account(0, 1));
-                _state.Commit();
-            }
+            _state.Set(path, null);
+            _state.Set(path.IncrementPath(), new Account(0, 1));
+            _state.Commit();
         }
 
         internal AccountsAndProofs AccountsAt(AccountRange range)

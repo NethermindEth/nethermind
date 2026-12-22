@@ -29,15 +29,10 @@ using NUnit.Framework;
 
 namespace Nethermind.Merge.Plugin.Test;
 
-[TestFixture(true)]
-[TestFixture(false)]
-public class ProducedPayloadImportBenchmarks(bool flat) : BaseEngineModuleTests
+public class ProducedPayloadImportBenchmarks : BaseEngineModuleTests
 {
     private const int TransactionCount = 128;
     private static readonly Address Contract = Address.FromNumber(0xc0de);
-
-    protected override MergeTestBlockchain CreateBaseBlockchain(IMergeConfig? mergeConfig = null) =>
-        new(mergeConfig) { UseFlatDb = flat };
 
     [TestCase(false, false)]
     [TestCase(true, false)]
@@ -175,7 +170,7 @@ public class ProducedPayloadImportBenchmarks(bool flat) : BaseEngineModuleTests
         void Write(string phase, double[] values)
         {
             double[] sorted = [.. values.Order()];
-            TestContext.Out.WriteLine($"{(flat ? "FlatDB" : "Patricia")}, {(readBalances ? "balances" : logs ? "logs" : "log-free")}, {phase} median {(sorted[(sorted.Length - 1) / 2] + sorted[sorted.Length / 2]) / 2:F4} ms");
+            TestContext.Out.WriteLine($"FlatDB, {(readBalances ? "balances" : logs ? "logs" : "log-free")}, {phase} median {(sorted[(sorted.Length - 1) / 2] + sorted[sorted.Length / 2]) / 2:F4} ms");
         }
 
         static double[] BalancedGaps(double[] hits, double[] misses)

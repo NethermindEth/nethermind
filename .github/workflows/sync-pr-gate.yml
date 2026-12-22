@@ -63,7 +63,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [HalfPath, Flat]
+        mode: [Flat]
         consensus: ${{ fromJSON(needs.select-consensus.outputs.clients) }}
     uses: ./.github/workflows/sync-pr-gate-hoodi.yml
     with:

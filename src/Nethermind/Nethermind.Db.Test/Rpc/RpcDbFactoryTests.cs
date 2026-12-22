@@ -10,8 +10,6 @@ using Nethermind.Logging;
 using Nethermind.Serialization.Json;
 using NSubstitute;
 using NUnit.Framework;
-using Nethermind.Trie.PruningTrieStore;
-
 namespace Nethermind.Db.Test.Rpc
 {
     [Parallelizable(ParallelScope.All)]
@@ -50,8 +48,6 @@ namespace Nethermind.Db.Test.Rpc
             ValidateDb<ReadOnlyDb>(
                 memDbProvider.CodeDb);
 
-            ValidateDb<FullPruningDb>(
-                memDbProvider.StateDb);
         }
     }
 }
