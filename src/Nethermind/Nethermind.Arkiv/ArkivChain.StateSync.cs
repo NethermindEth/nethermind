@@ -277,7 +277,7 @@ public sealed partial class ArkivChain
             }
             catch
             {
-                RecoverRestore();
+                DiscardUnpublishedRestore(staging, backup);
                 throw;
             }
             SwapInStaged(header, () => PublishInstalledHead(header, trieRoot));

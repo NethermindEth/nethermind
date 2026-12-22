@@ -50,8 +50,6 @@ public sealed class ArkivStateSyncRunner(
     private const int ChunksInFlight = 2;
     // A serving node answers with nothing while it processes a block, so an empty chunk is asked for again.
     private const int EmptyChunkAttempts = 5;
-    // Slower than this the chain moves on faster than the node could follow, and a peer could hold a join up for days.
-    private const long MinBytesPerSecond = 128 * 1024;
     // The store built from a state file, with its index, takes up to this many times the file's size.
     private const int StoreBytesPerFileByte = 3;
     private const int AccountBytes = Address.Size + 32 + sizeof(ulong);
@@ -65,7 +63,7 @@ public sealed class ArkivStateSyncRunner(
     private readonly Dictionary<PublicKey, long> _falsePeers = [];
     private long? _lastWaitingLog;
 
-    /// <summary>The clock waits and rates are measured on.</summary>
+    /// <summary>The clock waits are measured on.</summary>
     internal TimeProvider Clock { get; init; } = TimeProvider.System;
 
     /// <remarks>
@@ -140,7 +138,7 @@ public sealed class ArkivStateSyncRunner(
             catch (FalseStateException e)
             {
                 _falsePeers[connected.Id] = Clock.GetTimestamp();
-                if (_logger.IsWarn) _logger.Warn($"Arkiv state sync: {connected} did not serve the state of block {header.ToString(BlockHeader.Format.Short)}, and is not asked again for {FalsePeerPause.TotalMinutes:N0} minutes: {e.Message}");
+                if (_logger.IsWarn) _logger.Warn($"Arkiv state sync: what {connected} served is not used as the state of block {header.ToString(BlockHeader.Format.Short)}, and the peer is not asked again for {FalsePeerPause.TotalMinutes:N0} minutes: {e.Message}");
             }
             finally
             {
@@ -178,8 +176,8 @@ public sealed class ArkivStateSyncRunner(
     }
 
     /// <summary>
-    /// Writes the offered file to <see cref="ArkivChain.IncomingStateFile"/>; false when the peer stopped serving it, or
-    /// serves it too slowly, or the state is no longer of use.
+    /// Writes the offered file to <see cref="ArkivChain.IncomingStateFile"/>; false when the peer stopped serving it or the
+    /// state is no longer of use.
     /// </summary>
     /// <exception cref="FalseStateException">A chunk had another length than asked for.</exception>
     private async Task<bool> Download(ISyncPeer connected, IArkivSyncPeer peer, BlockHeader header, long bytes, CancellationToken token)
@@ -211,9 +209,7 @@ public sealed class ArkivStateSyncRunner(
 
                 TimeSpan elapsed = Clock.GetElapsedTime(measured);
                 if (elapsed < ProgressInterval) continue;
-                long perSecond = (long)((fetched - fetchedBefore) / elapsed.TotalSeconds);
-                if (perSecond < MinBytesPerSecond) return GiveUp($"{perSecond / 1024} KiB/s is too slow");
-                if (_logger.IsInfo) _logger.Info($"Arkiv state sync: fetched {Mib(fetched)} of {Mib(bytes)} MiB, {perSecond / 1024:N0} KiB/s");
+                if (_logger.IsInfo) _logger.Info($"Arkiv state sync: fetched {Mib(fetched)} of {Mib(bytes)} MiB, {(fetched - fetchedBefore) / 1024 / elapsed.TotalSeconds:N0} KiB/s");
                 (measured, fetchedBefore) = (Clock.GetTimestamp(), fetched);
             }
             return true;
