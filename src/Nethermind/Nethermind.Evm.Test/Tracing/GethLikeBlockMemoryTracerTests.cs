@@ -13,6 +13,7 @@ using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Evm.Tracing;
 using Nethermind.Blockchain.Tracing.GethStyle;
+using Nethermind.Blockchain.Tracing.ParityStyle;
 using Nethermind.Int256;
 using Nethermind.Specs.Forks;
 using Nethermind.Specs.Test;
@@ -22,6 +23,48 @@ namespace Nethermind.Evm.Test.Tracing;
 
 public class GethLikeBlockMemoryTracerTests
 {
+    [Test]
+    public void Charges_each_retained_return_data_snapshot_once()
+    {
+        GethLikeBlockMemoryTracer tracer = new(new GethTraceOptions { EnableReturnData = true }) { MaxRetainedBytes = 1136 };
+        IBlockTracer blockTracer = tracer;
+        blockTracer.StartNewBlockTrace(Build.A.Block.TestObject);
+        using ExecutionEnvironment environment = ExecutionEnvironment.Rent(
+            null!, Address.Zero, Address.Zero, null, callDepth: 0, value: UInt256.Zero, inputData: ReadOnlyMemory<byte>.Empty);
+        ITxTracer transactionTracer = blockTracer.StartNewTxTrace(Build.A.Transaction.TestObject);
+        byte[] original = new byte[32];
+        for (int pc = 0; pc < 3; pc++)
+        {
+            transactionTracer.StartOperation(pc, Instruction.STOP, 100, in environment);
+            transactionTracer.SetOperationReturnData(original);
+        }
+
+        byte[] changed = new byte[32];
+        changed[0] = 1;
+        Assert.Throws<TraceDataLimitExceededException>(() => transactionTracer.SetOperationReturnData(changed));
+    }
+
+    [Test]
+    public void Shares_memory_budget_across_transactions()
+    {
+        GethLikeBlockMemoryTracer tracer = new(new GethTraceOptions { EnableMemory = true }) { MaxRetainedBytes = 2048 };
+        IBlockTracer blockTracer = tracer;
+        Block block = Build.A.Block.TestObject;
+        blockTracer.StartNewBlockTrace(block);
+        using ExecutionEnvironment environment = ExecutionEnvironment.Rent(
+            null!, Address.Zero, Address.Zero, null, callDepth: 0, value: UInt256.Zero, inputData: ReadOnlyMemory<byte>.Empty);
+
+        ITxTracer first = blockTracer.StartNewTxTrace(Build.A.Transaction.TestObject);
+        first.StartOperation(0, Instruction.STOP, 100, in environment);
+        first.SetOperationMemory(new TraceMemory(768, ReadOnlyMemory<byte>.Empty));
+        blockTracer.EndTxTrace();
+
+        ITxTracer second = blockTracer.StartNewTxTrace(Build.A.Transaction.TestObject);
+        second.StartOperation(0, Instruction.STOP, 100, in environment);
+        Assert.Throws<TraceDataLimitExceededException>(
+            () => second.SetOperationMemory(new TraceMemory(768, ReadOnlyMemory<byte>.Empty)));
+    }
+
     [Test]
     public void Starts_with_trace_set_to_null()
     {

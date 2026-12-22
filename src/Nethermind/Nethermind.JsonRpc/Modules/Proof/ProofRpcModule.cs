@@ -51,7 +51,7 @@ namespace Nethermind.JsonRpc.Modules.Proof
         {
             if (!TryResolveTransaction(txHash, out ResolvedTransaction resolved, out SearchResult<Block> failure))
             {
-                return failure.IsError ? ResultWrapper<TransactionForRpcWithProof>.Fail(failure) : ResultWrapper<TransactionForRpcWithProof>.Success(null);
+                return failure.IsError ? ResultWrapper<TransactionForRpcWithProof?>.Fail(failure) : ResultWrapper<TransactionForRpcWithProof?>.Success(null);
             }
 
             (Block block, int txIndex) = resolved;
@@ -64,7 +64,7 @@ namespace Nethermind.JsonRpc.Modules.Proof
             TransactionForRpcWithProof txWithProof = new();
             TransactionForRpcContext extraData = new(
                 chainId: specProvider.ChainId,
-                blockHash: block.Hash,
+                blockHash: block.Hash!,
                 blockNumber: block.Number,
                 txIndex: txIndex,
                 blockTimestamp: block.Timestamp,
@@ -78,14 +78,14 @@ namespace Nethermind.JsonRpc.Modules.Proof
                 txWithProof.BlockHeader = _headerDecoder.Encode(block.Header);
             }
 
-            return ResultWrapper<TransactionForRpcWithProof>.Success(txWithProof);
+            return ResultWrapper<TransactionForRpcWithProof?>.Success(txWithProof);
         }
 
         public ResultWrapper<ReceiptWithProof?> proof_getTransactionReceipt(Hash256 txHash, bool includeHeader)
         {
             if (!TryResolveTransaction(txHash, out ResolvedTransaction resolved, out SearchResult<Block> failure))
             {
-                return failure.IsError ? ResultWrapper<ReceiptWithProof>.Fail(failure) : ResultWrapper<ReceiptWithProof>.Success(null);
+                return failure.IsError ? ResultWrapper<ReceiptWithProof?>.Fail(failure) : ResultWrapper<ReceiptWithProof?>.Success(null);
             }
 
             (Block block, int txIndex) = resolved;
@@ -98,8 +98,8 @@ namespace Nethermind.JsonRpc.Modules.Proof
                 // Only a stored receipt set gets here: with receipt regeneration on, the read above has already served the
                 // receipt, or failed with 4444, for a block whose receipts are not stored.
                 return blockFinder.IsTransactionPruned(block, storedReceipts)
-                    ? ResultWrapper<ReceiptWithProof>.Fail(ErrorMessages.PrunedHistoryUnavailable, ErrorCodes.PrunedHistoryUnavailable)
-                    : ResultWrapper<ReceiptWithProof>.Success(null);
+                    ? ResultWrapper<ReceiptWithProof?>.Fail(ErrorMessages.PrunedHistoryUnavailable, ErrorCodes.PrunedHistoryUnavailable)
+                    : ResultWrapper<ReceiptWithProof?>.Success(null);
             }
 
             Transaction[] txs = block.Transactions;
@@ -115,7 +115,7 @@ namespace Nethermind.JsonRpc.Modules.Proof
                 // Without the parent's state the retrace fails on its first transaction with a misleading execution error.
                 if (!tracerEnv.TryBuildAndOverrideAtTarget(block.Header, null, null, out Scope<ITracer>? scope))
                 {
-                    return ResultWrapper<ReceiptWithProof>.Fail(
+                    return ResultWrapper<ReceiptWithProof?>.Fail(
                         $"No state available to re-execute block {block.Header.ToString(BlockHeader.Format.Short)} for a receipt proof",
                         ErrorCodes.ResourceUnavailable);
                 }
@@ -129,7 +129,7 @@ namespace Nethermind.JsonRpc.Modules.Proof
                 // Backstop: a retrace that does not reproduce the block's receipts root would yield a proof of the wrong trie.
                 if (!TryBuildReceiptProofs(spec, block.Header, txs, tracedReceipts, txIndex, out receiptProof))
                 {
-                    return ResultWrapper<ReceiptWithProof>.Fail(
+                    return ResultWrapper<ReceiptWithProof?>.Fail(
                         $"Unable to re-execute block {block.Header.ToString(BlockHeader.Format.Short)} for a receipt proof",
                         ErrorCodes.ResourceUnavailable);
                 }
@@ -155,7 +155,7 @@ namespace Nethermind.JsonRpc.Modules.Proof
                 receiptWithProof.BlockHeader = _headerDecoder.Encode(block.Header);
             }
 
-            return ResultWrapper<ReceiptWithProof>.Success(receiptWithProof);
+            return ResultWrapper<ReceiptWithProof?>.Success(receiptWithProof);
         }
 
         public ResultWrapper<AccountProofWithMeta> proof_getProofWithMeta(Address accountAddress, StorageKeys storageKeys, BlockParameter? blockParameter, CancellationToken cancellationToken = default)
@@ -173,7 +173,7 @@ namespace Nethermind.JsonRpc.Modules.Proof
                 return ResultWrapper<AccountProofWithMeta>.Fail(searchResult);
             }
 
-            BlockHeader header = searchResult.Object;
+            BlockHeader header = searchResult.Object!;
 
             if (!blockchainBridge.HasStateForBlock(header!))
             {
@@ -210,7 +210,7 @@ namespace Nethermind.JsonRpc.Modules.Proof
             failure = default;
 
             // A tx hash with no stored block never made it into the chain — mirrors the eth_ equivalents' null-on-miss result.
-            Hash256 blockHash = receiptFinder.FindBlockHash(txHash);
+            Hash256? blockHash = receiptFinder.FindBlockHash(txHash);
             if (blockHash is null) return false;
 
             SearchResult<Block> searchResult = blockFinder.SearchForBlock(new BlockParameter(blockHash));
@@ -222,7 +222,7 @@ namespace Nethermind.JsonRpc.Modules.Proof
                 return false;
             }
 
-            Block block = searchResult.Object;
+            Block block = searchResult.Object!;
             int txIndex = block.GetTransactionIndex(txHash.ValueHash256);
             if (txIndex < 0)
             {

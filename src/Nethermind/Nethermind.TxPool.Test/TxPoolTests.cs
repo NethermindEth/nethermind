@@ -33,6 +33,7 @@ using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Blockchain;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Core.Test.Threading;
 using Nethermind.Crypto;
 using Nethermind.Evm;
 using Nethermind.Evm.State;
@@ -368,6 +369,7 @@ namespace Nethermind.TxPool.Test
             byte[] blob = new byte[CkzgLib.Ckzg.BytesPerBlob];
             Array.Fill(blob, fill);
             Transaction source = Build.A.Transaction.WithType(TxType.Blob)
+                .WithMaxFeePerGas(1.GWei).WithMaxPriorityFeePerGas(1.GWei)
                 .WithMaxFeePerBlobGas(1).WithBlobVersionedHashes(1).TestObject;
             source.Signature = new Signature(1, 2, 27);
             RlpReader reader = new(MempoolTxDecoder.Instance.Encode(new MempoolTransaction(source, new ShardBlobNetworkWrapper([blob], [], [], ProofVersion.V0))));
@@ -2328,6 +2330,47 @@ namespace Nethermind.TxPool.Test
             Assert.That(_txPool.GetPendingTransactions().Select(static tx => tx.Transaction), Is.EqualTo(transactions.SkipLast(2)));
         }
 
+        [TestCase(0, true, TestName = "a replacement that leaves the later nonces funded is accepted")]
+        [TestCase(1, false, TestName = "a replacement one wei short of the later nonces is refused")]
+        [TestCase(9 * TxGasLimit * 10, false, TestName = "a replacement that spends the later nonces' balance is refused")]
+        public void should_add_replacement_only_if_txs_with_higher_nonces_stay_funded(int replacementValue, bool accepted)
+        {
+            const int count = 10;
+            const int gasPrice = 10;
+            _txPool = CreatePool();
+            // Pays for the ten transactions and the fee the replacement adds to the first of them.
+            EnsureSenderBalance(TestItem.AddressA, (UInt256)(TxGasLimit * gasPrice * (count + 1)));
+
+            for (int i = 0; i < count; i++)
+            {
+                Transaction tx = Build.A.Transaction
+                    .WithSenderAddress(TestItem.AddressA)
+                    .WithNonce((ulong)i)
+                    .WithGasPrice(gasPrice)
+                    .WithGasLimit(TxGasLimit)
+                    .WithValue(0)
+                    .SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA).TestObject;
+                Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+            }
+
+            Transaction replacement = Build.A.Transaction
+                .WithSenderAddress(TestItem.AddressA)
+                .WithNonce(0)
+                .WithGasPrice(gasPrice * 2)
+                .WithGasLimit(TxGasLimit)
+                .WithValue((UInt256)replacementValue)
+                .SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA).TestObject;
+
+            AcceptTxResult result = _txPool.SubmitTx(replacement, TxHandlingOptions.None);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result, Is.EqualTo(accepted ? AcceptTxResult.Accepted : AcceptTxResult.InsufficientFunds));
+                Assert.That(_txPool.GetPendingTransactionsCount(), Is.EqualTo(count), "no later nonce may be dropped");
+                Assert.That(_txPool.GetPendingTransactions().Any(tx => tx.Hash == replacement.Hash), Is.EqualTo(accepted));
+            }
+        }
+
         [Test]
         public void should_discard_tx_because_of_overflow_of_cumulative_cost_of_this_tx_and_all_txs_with_lower_nonces()
         {
@@ -3179,6 +3222,89 @@ namespace Nethermind.TxPool.Test
             }
         }
 
+        /// <summary>
+        /// Local transactions submitted over RPC are held by the pending pool and by the persistent broadcast pool, which
+        /// share the instances. Replacements make the pending pool rewrite the gas bottleneck of a sender's later
+        /// transactions, which the persistent pool sorts by.
+        /// </summary>
+        [Test]
+        public void Local_tx_spam_with_replacements_does_not_livelock_persistent_broadcast_eviction()
+        {
+            // The Hoodi preset's TxPool.Size, which also caps the persistent broadcast pool.
+            const int capacity = 1024;
+            const int senders = 64;
+            const int operations = 8_000;
+            _txPool = CreatePool(new TxPoolConfig { Size = capacity, GasLimit = TxGasLimit });
+
+            PrivateKey[] keys = TestItem.PrivateKeys[..senders];
+            foreach (PrivateKey key in keys)
+            {
+                EnsureSenderBalance(key.Address, UInt256.MaxValue);
+            }
+
+            Random random = new(1);
+            ulong[] nextNonce = new ulong[senders];
+            Dictionary<(int Sender, ulong Nonce), UInt256> prices = [];
+            int submitted = 0;
+            int accepted = 0;
+            int acceptedReplacements = 0;
+            int acceptedOnceFull = 0;
+            bool persistentPoolFull = false;
+
+            bool completed = TestThread.CompletesWithin(() =>
+            {
+                for (int i = 0; i < operations; i++)
+                {
+                    int sender = random.Next(senders);
+                    ulong nonce;
+                    UInt256 price;
+                    bool replacement = nextNonce[sender] > 0 && random.Next(4) == 0;
+                    if (replacement)
+                    {
+                        // Replace a pending nonce with a fee bump above the 10% the pool requires.
+                        nonce = (ulong)random.Next((int)nextNonce[sender]);
+                        price = prices[(sender, nonce)] * 12 / 10 + 1;
+                    }
+                    else
+                    {
+                        nonce = nextNonce[sender]++;
+                        price = random.Next(1, 100).GWei;
+                    }
+
+                    prices[(sender, nonce)] = price;
+                    Transaction tx = Build.A.Transaction
+                        .WithNonce(nonce)
+                        .WithGasPrice(price)
+                        .SignedAndResolved(_ethereumEcdsa, keys[sender])
+                        .TestObject;
+                    if (_txPool.SubmitTx(tx, TxHandlingOptions.PersistentBroadcast) == AcceptTxResult.Accepted)
+                    {
+                        accepted++;
+                        if (replacement) acceptedReplacements++;
+                        if (persistentPoolFull) acceptedOnceFull++;
+                        else persistentPoolFull = _txPool.GetOwnPendingTransactions().Length == capacity;
+                    }
+
+                    submitted++;
+                }
+            }, TimeSpan.FromSeconds(30));
+
+            if (!completed)
+            {
+                // The livelocked submission holds the pool's locks, so disposing it would hang the teardown too.
+                _txPool = null;
+            }
+
+            Assert.That(completed, Is.True, $"local tx submission livelocked on submission {submitted + 1} of {operations} ({accepted} accepted before it)");
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(persistentPoolFull, Is.True, "the workload never filled the persistent broadcast pool");
+                Assert.That(acceptedOnceFull, Is.GreaterThan(0), "no local tx was accepted into the full persistent broadcast pool");
+                Assert.That(acceptedReplacements, Is.GreaterThan(0), "no same-sender, same-nonce replacement was accepted");
+                Assert.That(_txPool.GetOwnPendingTransactions(), Has.Length.LessThanOrEqualTo(capacity));
+            }
+        }
+
         [Test]
         public void should_notify_added_peer_of_own_tx_when_we_are_synced([Values(0u, 1u)] uint headNumber) =>
             AssertAnnouncementsToAddedPeer(peerHeadNumber: headNumber, expectedAnnouncements: (int)headNumber);
@@ -3199,6 +3325,30 @@ namespace Nethermind.TxPool.Test
             // Setup leaves the processed head at 9_999_999; the tip carries both the best downloaded block and the peer
             _blockTree.BestKnownNumberOverride = tipNumber;
             AssertAnnouncementsToAddedPeer(peerHeadNumber: tipNumber, expectedAnnouncements);
+        }
+
+        [Test]
+        public void Retry_cache_counts_the_connected_peers()
+        {
+            _txPool = CreatePool();
+
+            RecordingTxPoolPeer peerB = new(TestItem.PublicKeyB);
+            _txPool.AddPeer(new RecordingTxPoolPeer(TestItem.PublicKeyA));
+            _txPool.AddPeer(peerB);
+            _txPool.AddPeer(new RecordingTxPoolPeer(TestItem.PublicKeyB));
+            int connected = _txPool.RetryCache.ConnectedPeers;
+            _txPool.RemovePeer(TestItem.PublicKeyA);
+            _txPool.RemovePeer(TestItem.PublicKeyA);
+            int afterKeyRemoval = _txPool.RetryCache.ConnectedPeers;
+            _txPool.RemovePeer(peerB);
+            _txPool.RemovePeer(peerB);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(connected, Is.EqualTo(2), "a peer added twice counts once");
+                Assert.That(afterKeyRemoval, Is.EqualTo(1), "a peer removed twice counts once");
+                Assert.That(_txPool.RetryCache.ConnectedPeers, Is.EqualTo(0), "a session removed by its peer instance stops counting");
+            }
         }
 
         [Test]
@@ -7115,6 +7265,31 @@ namespace Nethermind.TxPool.Test
             }
         }
 
+        [Test]
+        public async Task Locally_unsent_transaction_retries_through_the_original_announcer()
+        {
+            _txPool = CreatePool();
+            FieldInfo retryField = typeof(TxPool).GetField("_retryCache", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            await ((RetryCache<PooledTransactionRequestMessage, ValueHash256>)retryField.GetValue(_txPool)!).DisposeAsync();
+            ManualTimeProvider clock = new();
+            RetryCache<PooledTransactionRequestMessage, ValueHash256> cache = new(LimboLogs.Instance, clock, timeoutMs: 500);
+            retryField.SetValue(_txPool, cache);
+            IMessageHandler<PooledTransactionRequestMessage> source = Substitute.For<IMessageHandler<PooledTransactionRequestMessage>>();
+            ValueHash256 hash = TestItem.KeccakA.ValueHash256;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(_txPool.NotifyAboutTx(in hash, source), Is.EqualTo(AnnounceResult.RequestRequired));
+                Assert.That(_txPool.TryDeferTransactionRequest(in hash, source), Is.True);
+                Assert.That(_txPool.NotifyAboutTx(in hash, source), Is.EqualTo(AnnounceResult.Delayed));
+            }
+
+            clock.Advance(TimeSpan.FromMilliseconds(500));
+            cache.ProcessRetryTick();
+            source.Received(1).HandleMessage(Arg.Is<PooledTransactionRequestMessage>(request => request.TxHash == hash));
+            cache.Received(in hash);
+            Assert.That(_txPool.TryDeferTransactionRequest(in hash, source), Is.False);
+        }
+
         // Asserts against the shared preemption counter, so it runs from TxPoolProcessWideStateTests.
         internal async Task AssertFrameTxReaddedFromAReorgDuringBlockWorkIsNotDeferred()
         {
@@ -7711,8 +7886,8 @@ namespace Nethermind.TxPool.Test
         [Test]
         public void Frame_transaction_payer_reservation_is_taken_through_the_pool_and_released_on_removal()
         {
-            // BalanceTooLowFilter sums only nonces below tx.Nonce, so a same-nonce replacement is the one
-            // shape reaching the exposure gate here.
+            // With a single pending nonce, a same-nonce replacement is the one shape reaching the exposure
+            // gate here.
             _txPool = CreatePool(null, new TestSpecProvider(Eip8141Prototype.Instance));
 
             Transaction first = SelfPayingFrameTx(nonce: 0, feePerGas: 6);
@@ -9130,7 +9305,8 @@ namespace Nethermind.TxPool.Test
             ITxValidator specChangeTxValidator = null,
             IFrameTxPrefixSimulator frameTxPrefixSimulator = null,
             IStateHeaderProvider stateHeaderProvider = null,
-            ITxValidator txValidator = null)
+            ITxValidator txValidator = null,
+            Func<ProofVersion, IBlobProofsManager> proofsManager = null)
         {
             specProvider ??= MainnetSpecProvider.Instance;
             ITransactionComparerProvider transactionComparerProvider =
@@ -9160,7 +9336,10 @@ namespace Nethermind.TxPool.Test
                 incomingTxFilter is null ? null : [incomingTxFilter],
                 thereIsPriorityContract,
                 frameTxPrefixSimulator,
-                stateHeaderProvider);
+                stateHeaderProvider)
+            {
+                ProofsManager = proofsManager ?? IBlobProofsManager.For
+            };
         }
 
         private ITxPoolPeer GetPeer(PublicKey publicKey)

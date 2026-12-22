@@ -369,10 +369,15 @@ public abstract class GethLikeTxTracer<TEntry>(GethTraceOptions options, long? d
     private byte[] GetReturnData(ReadOnlySpan<byte> returnData)
     {
         if (_lastReturnData is null || !returnData.SequenceEqual(_lastReturnData))
+        {
+            ChargeReturnDataSnapshot(returnData.Length);
             _lastReturnData = returnData.ToArray();
+        }
 
         return _lastReturnData;
     }
+
+    protected virtual void ChargeReturnDataSnapshot(int length) { }
 
     public override GethLikeTxTrace BuildResult()
     {

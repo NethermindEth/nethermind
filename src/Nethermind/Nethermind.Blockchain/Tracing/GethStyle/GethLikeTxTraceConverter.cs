@@ -112,6 +112,14 @@ public class GethLikeTxTraceConverter : JsonConverter<GethLikeTxTrace>
             return;
         }
 
+        if (value.TraceError is { } error)
+        {
+            writer.WriteStartObject();
+            writer.WriteString("error"u8, error);
+            writer.WriteEndObject();
+            return;
+        }
+
         if (value.CustomTracerResult is not null)
         {
             TypeInfoJsonSerializer.Serialize(writer, value.CustomTracerResult, options);
