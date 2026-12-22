@@ -20,7 +20,7 @@ public readonly record struct ArkivEntitySnapshot(Hash256 Key, byte[]? Json);
 
 /// <summary>
 /// Everything Nethermind takes from one block executed natively: the GolemDB state root, the receipts, the accounts
-/// it wrote and the entities it touched. Decodes <c>arkiv_ffi::wire::BlockResult::encode</c>; the encoding is also
+/// it wrote and the entities it touched. Decodes what <see cref="ArkivNative.ExecuteBlock"/> returns; the encoding is also
 /// what is cached per block, so a block re-processed along the committed chain replays it exactly.
 /// </summary>
 public sealed class ArkivBlockResult
@@ -70,7 +70,7 @@ public sealed class ArkivBlockResult
         };
     }
 
-    /// <summary>One receipt as <c>arkiv_build_apply</c> returns it.</summary>
+    /// <summary>One receipt as <see cref="ArkivNative.BuildApply"/> returns it.</summary>
     public static ArkivReceipt DecodeReceipt(ReadOnlySpan<byte> bytes)
     {
         Reader reader = new(bytes);

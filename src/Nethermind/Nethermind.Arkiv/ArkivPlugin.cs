@@ -7,6 +7,7 @@ using Autofac.Core;
 using Nethermind.Api;
 using Nethermind.Api.Extensions;
 using Nethermind.Arkiv.Execution;
+using Nethermind.Arkiv.Native;
 using Nethermind.Arkiv.Rpc;
 using Nethermind.Arkiv.State;
 using Nethermind.Arkiv.Sync;
@@ -168,9 +169,29 @@ public sealed class ArkivModule(ChainSpec chainSpec, int rpcTimeout = 20000) : M
         static string Lower(bool value) => value ? "true" : "false";
     }
 
+    /// <summary>Loads the native library as the node is composed, before any of its databases is made.</summary>
+    /// <exception cref="InvalidConfigurationException">There is none for this platform, or not one the plugin can use.</exception>
+    internal static void RequireNativeLibrary()
+    {
+        try
+        {
+            ArkivNative.Open(string.Empty, null);
+        }
+        catch (ArkivNativeException)
+        {
+            // The library itself refused the empty genesis, so it is there and of the right version.
+            return;
+        }
+        catch (Exception e) when (e is DllNotFoundException or BadImageFormatException or EntryPointNotFoundException)
+        {
+            throw new InvalidConfigurationException($"Arkiv has no usable native library on this platform: {e.Message}", ExitCodes.ConflictingConfigurations);
+        }
+    }
+
     protected override void Load(ContainerBuilder builder)
     {
         base.Load(builder);
+        RequireNativeLibrary();
         ApplyBaseFeeFloor(chainSpec);
 
         builder

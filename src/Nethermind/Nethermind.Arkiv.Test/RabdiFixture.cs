@@ -74,11 +74,9 @@ public static class RabdiFixture
     }
 
     /// <summary>
-    /// Opens an <see cref="ArkivChain"/> on Rabdi's genesis over a store in <paramref name="baseDbPath"/>; the test is
-    /// skipped when the native library was not built (<c>-p:BuildArkivNative=true</c>), as Nethermind builds without Rust,
-    /// and fails instead when <c>ARKIV_REQUIRE_NATIVE</c> is set (the Arkiv CI workflow). Blocks commit as they execute
-    /// unless <paramref name="holdHeadBlock"/> is set, as it is by default on a node. Entity history is enabled unless
-    /// <paramref name="entityHistory"/> is false.
+    /// Opens an <see cref="ArkivChain"/> on Rabdi's genesis over a store in <paramref name="baseDbPath"/>. Blocks commit as
+    /// they execute unless <paramref name="holdHeadBlock"/> is set, as it is by default on a node. Entity history is enabled
+    /// unless <paramref name="entityHistory"/> is false.
     /// </summary>
     /// <param name="entityHistory">Whether to retain entity snapshots for historical RPC reads.</param>
     /// <param name="rollbackRetryClock">The clock between tries to reopen a store a failed swap left closed; the system's when null.</param>
@@ -106,7 +104,7 @@ public static class RabdiFixture
     internal static ArkivChain OpenChain(IArkivConfig config, IInitConfig initConfig, IDb db, IBlockTree blockTree, ILogManager? logManager = null, Func<string, long?>? availableSpace = null,
         TimeProvider? rollbackRetryClock = null, TimeProvider? servingClock = null)
     {
-        RequireNativeLibrary();
+        IgnoreOnWindows();
         Lazy<IBlockTree> tree = new(blockTree);
         ILogManager logs = logManager ?? LimboLogs.Instance;
         TimeProvider clock = rollbackRetryClock ?? TimeProvider.System, serving = servingClock ?? TimeProvider.System;
@@ -115,17 +113,14 @@ public static class RabdiFixture
             : new ArkivChain(config, initConfig, db, tree, new EthereumEcdsa(ChainId), logs, availableSpace) { RollbackRetryClock = clock, ServingClock = serving };
     }
 
-    /// <summary>
-    /// Skips the test when the native library was not built, or fails it when <c>ARKIV_REQUIRE_NATIVE</c> is set. Every
-    /// opening here calls it; a test whose first opening is expected to throw calls it first, since
-    /// <c>Assert.Throws</c> would take the skip for an exception of the wrong type and fail the test.
-    /// </summary>
-    internal static void RequireNativeLibrary()
+    /// <summary>Ignores a test that needs the native library on the one platform without it.</summary>
+    /// <remarks>
+    /// Opening a chain here or starting an <see cref="ArkivHost"/> calls it. A test that expects its first opening to throw
+    /// calls it before, since <c>Assert.Throws</c> would take the ignoring for that exception.
+    /// </remarks>
+    internal static void IgnoreOnWindows()
     {
-        if (File.Exists(Path.Combine(AppContext.BaseDirectory, "libarkiv_ffi.so"))) return;
-        const string Missing = "libarkiv_ffi.so was not built: build with -p:BuildArkivNative=true to run the Arkiv tests";
-        if (Environment.GetEnvironmentVariable("ARKIV_REQUIRE_NATIVE") is not null) Assert.Fail(Missing);
-        Assert.Ignore(Missing);
+        if (OperatingSystem.IsWindows()) Assert.Ignore("Arkiv has no native library for Windows");
     }
 
     /// <summary>

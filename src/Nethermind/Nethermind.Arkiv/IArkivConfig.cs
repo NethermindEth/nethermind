@@ -16,9 +16,6 @@ public interface IArkivConfig : IConfig
     [ConfigItem(Description = "The folder of the GolemDB store holding Arkiv's state: the store itself in `store`, its copies and a swap's directories beside it. Defaults to `arkiv_golemdb` under `Init.BaseDbPath`.", DefaultValue = "null")]
     string? StoreDirectory { get; set; }
 
-    [ConfigItem(Description = "Path of the native Arkiv library (libarkiv_ffi.so). When set, that file is the only one loaded: a relative path, a bare file name included, names the file under the working directory at startup and is not searched for by name; a set path with no file there is refused at startup, and a file that does not load fails the start with the loader's reason. When unset, the first `libarkiv_ffi.so` found beside the plugin, in the application's base directory or beside the executable is loaded (one that does not load fails the start, and the next is not tried); with none there, the loader searches by name (`LD_LIBRARY_PATH`, the ld cache). The first configuration that succeeds selects the library for the plugin assembly as loaded. Startup refuses a library of another ABI version, or one without a version, and checks nothing else: use one built from the same source as the plugin.", DefaultValue = "null")]
-    string? NativeLibrary { get; set; }
-
     [ConfigItem(Description = "Keep every entity's state after every block, so `arkiv_getEntity` and `arkiv_debugEntityExists` answer at past blocks. Past lookups return -32006 while this is off and, once it is on again, from the first block whose entities were not recorded (imported while it was off, or skipped by a state sync).", DefaultValue = "true")]
     bool EntityHistory { get; set; }
 
@@ -43,7 +40,6 @@ public class ArkivConfig : IArkivConfig
     public bool Enabled { get; set; }
     public string? GenesisFile { get; set; }
     public string? StoreDirectory { get; set; }
-    public string? NativeLibrary { get; set; }
     public bool EntityHistory { get; set; } = true;
     public ulong CheckpointInterval { get; set; }
     public bool HoldHeadBlock { get; set; } = true;

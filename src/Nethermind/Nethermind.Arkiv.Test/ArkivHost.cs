@@ -110,17 +110,11 @@ internal sealed class ArkivHost : IAsyncDisposable
 
     /// <summary>
     /// Starts a node on the dev genesis. <paramref name="configure"/> may change the block settings and
-    /// <paramref name="configureArkiv"/> the Arkiv ones; the native library must be built (see <see cref="RabdiFixture.OpenChain"/>).
+    /// <paramref name="configureArkiv"/> the Arkiv ones.
     /// </summary>
     public static async Task<ArkivHost> Start(Action<BlocksConfig>? configure = null, Action<ArkivConfig>? configureArkiv = null)
     {
-        if (!File.Exists(Path.Combine(AppContext.BaseDirectory, "libarkiv_ffi.so")))
-        {
-            const string Missing = "libarkiv_ffi.so was not built: build with -p:BuildArkivNative=true to run the Arkiv tests";
-            if (Environment.GetEnvironmentVariable("ARKIV_REQUIRE_NATIVE") is not null) Assert.Fail(Missing);
-            Assert.Ignore(Missing);
-        }
-
+        RabdiFixture.IgnoreOnWindows();
         string directory = Path.Combine(Path.GetTempPath(), $"arkiv-host-{Guid.NewGuid():N}");
         ChainSpec chainSpec = new ChainSpecFileLoader(new EthereumJsonSerializer(), LimboLogs.Instance).LoadEmbeddedOrFromFile(GenesisFile);
         ArkivConfig arkiv = new() { Enabled = true, GenesisFile = GenesisFile, StoreDirectory = directory };

@@ -668,7 +668,7 @@ public class ArkivChainTests
     [TestCase(".restore-staging", false)]
     public void A_missing_store_is_not_made_again_beside_progress_or_a_restore(string? leftover, bool folderLeft)
     {
-        RabdiFixture.RequireNativeLibrary();
+        RabdiFixture.IgnoreOnWindows();
         string store = Path.Combine(_directory, "store");
         if (leftover is not null)
         {
@@ -1462,7 +1462,7 @@ public class ArkivChainTests
         }
         finally
         {
-            if (handle != 0) ArkivNative.arkiv_close(handle);
+            if (handle != 0) ArkivNative.Close(handle);
         }
     }
 
