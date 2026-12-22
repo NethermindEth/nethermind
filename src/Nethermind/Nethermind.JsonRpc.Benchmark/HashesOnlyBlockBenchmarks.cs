@@ -18,6 +18,7 @@ using Nethermind.Serialization.Json;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
 using Nethermind.State.Repositories;
+using Nethermind.Core.Test;
 
 namespace Nethermind.JsonRpc.Benchmark;
 
@@ -44,7 +45,7 @@ public class HashesOnlyBlockBenchmarks
     public void Setup()
     {
         MemDb blockDb = new();
-        _blockStore = new BlockStore(blockDb, NullHistoricalBlobStore.Instance);
+        _blockStore = new BlockStore(blockDb, TestTieredBlockDataStore.DatabaseOnly(blockDb));
         _reader = new HashesOnlyBlockReader(_blockStore, new HeaderDecoder(), new ChainLevelInfoRepository(new MemDb()),
             new HeaderStore(new MemDb(), new MemDb()), Build.A.BlockTree().TestObject);
         _block = BuildBlock(Transactions);

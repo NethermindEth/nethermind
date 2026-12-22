@@ -383,7 +383,7 @@ public class LogFinderTests
             receiptsDb.GetColumnDb(ReceiptsColumns.Blocks).Set(Keccak.Zero, []);
             _receiptStorage = persistentStorage = new PersistentReceiptStorage(
                 receiptsDb,
-                NullHistoricalBlobStore.Instance, specProvider, _receiptsRecovery, _rawBlockTree, _blockStore, new ReceiptConfig { StoreTxHashes = false })
+                TestTieredBlockDataStore.DatabaseOnly(receiptsDb.GetColumnDb(ReceiptsColumns.Blocks)), specProvider, _receiptsRecovery, _rawBlockTree, _blockStore, new ReceiptConfig { StoreTxHashes = false })
             { MigratedBlockNumber = 0 };
             _logFinder = CreateLogFinder();
         }
@@ -1452,7 +1452,7 @@ public class LogFinderTests
 
         return new PersistentReceiptStorage(
             receiptsDb,
-            NullHistoricalBlobStore.Instance, _specProvider!, _receiptsRecovery, _rawBlockTree, new BlockStore(new MemDb(), NullHistoricalBlobStore.Instance),
+            TestTieredBlockDataStore.DatabaseOnly(receiptsDb.GetColumnDb(ReceiptsColumns.Blocks)), _specProvider!, _receiptsRecovery, _rawBlockTree, TestTieredBlockDataStore.BlockStoreOver(new MemDb()),
             new ReceiptConfig(), new ReceiptArrayStorageDecoder(true)
         )
         { MigratedBlockNumber = 0 };

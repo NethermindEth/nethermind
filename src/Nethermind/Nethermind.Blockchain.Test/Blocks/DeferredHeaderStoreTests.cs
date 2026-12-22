@@ -126,7 +126,7 @@ public class DeferredHeaderStoreTests
     public void Suggested_block_header_is_findable_at_once_and_written_ahead_of_its_body()
     {
         TestMemDb blocksDb = new();
-        BlockStore blockStore = new(blocksDb, NullHistoricalBlobStore.Instance, null, _writer, persistenceBarrier: _barrier);
+        BlockStore blockStore = new(blocksDb, TestTieredBlockDataStore.DatabaseOnly(blocksDb), null, _writer, persistenceBarrier: _barrier);
         BlockTree tree = Build.A.BlockTree().WithBlockStore(blockStore).WithHeaderStore(_store).OfChainLength(1).BlockTree;
         _writer.Pump();
 
@@ -143,7 +143,7 @@ public class DeferredHeaderStoreTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(Reopen().Get(block.Hash!, shouldCache: false)?.Hash, Is.EqualTo(block.Hash), "the header is the first write");
-            Assert.That(new BlockStore(blocksDb, NullHistoricalBlobStore.Instance).Get(block.Number, block.Hash!), Is.Null, "the body is written after it");
+            Assert.That(new BlockStore(blocksDb, TestTieredBlockDataStore.DatabaseOnly(blocksDb)).Get(block.Number, block.Hash!), Is.Null, "the body is written after it");
         }
     }
 
@@ -158,7 +158,7 @@ public class DeferredHeaderStoreTests
         TestMemDb blocksDb = new(), headersDb = new(), blockNumbersDb = new(), blockInfosDb = new(), metadataDb = new();
         BlockTreeBuilder Builder(DeferredBlockDataWriter writer, StatePersistenceBarrier barrier) => Build.A.BlockTree()
             .WithBlocksDb(blocksDb).WithHeadersDb(headersDb).WithBlocksNumberDb(blockNumbersDb).WithBlockInfoDb(blockInfosDb).WithMetadataDb(metadataDb)
-            .WithBlockStore(new BlockStore(blocksDb, NullHistoricalBlobStore.Instance, null, writer, persistenceBarrier: barrier))
+            .WithBlockStore(new BlockStore(blocksDb, TestTieredBlockDataStore.DatabaseOnly(blocksDb), null, writer, persistenceBarrier: barrier))
             .WithHeaderStore(new HeaderStore(headersDb, blockNumbersDb, null, writer, barrier));
 
         StatePersistenceBarrier firstBarrier = new();

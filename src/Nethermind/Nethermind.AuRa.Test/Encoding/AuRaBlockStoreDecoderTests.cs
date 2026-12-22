@@ -25,7 +25,7 @@ public class AuRaBlockStoreDecoderTests
         Block block = AuRaGenesisShapedBlock();
 
         TestMemDb db = new();
-        BlockStore store = new(db, NullHistoricalBlobStore.Instance, new AuRaHeaderDecoder());
+        BlockStore store = new(db, TestTieredBlockDataStore.DatabaseOnly(db), new AuRaHeaderDecoder());
         store.Insert(block);
 
         Block? retrieved = store.Get(block.Number, block.Hash!);
@@ -44,10 +44,10 @@ public class AuRaBlockStoreDecoderTests
 
         TestMemDb db = new();
         // Persist with the AuRa-aware decoder, as the node does.
-        new BlockStore(db, NullHistoricalBlobStore.Instance, new AuRaHeaderDecoder()).Insert(block);
+        new BlockStore(db, TestTieredBlockDataStore.DatabaseOnly(db), new AuRaHeaderDecoder()).Insert(block);
 
         // The pre-fix wiring left BlockStore without a decoder, so it fell back to the base HeaderDecoder.
-        BlockStore baseStore = new(db, NullHistoricalBlobStore.Instance);
+        BlockStore baseStore = new(db, TestTieredBlockDataStore.DatabaseOnly(db));
 
         Assert.That(() => baseStore.Get(block.Number, block.Hash!), Throws.InstanceOf<RlpReaderException>());
     }

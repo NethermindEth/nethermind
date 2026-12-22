@@ -30,7 +30,7 @@ public class BlockStoreTests
     public void Test_can_insert_get_and_remove_blocks([Values] bool cached)
     {
         TestMemDb db = new();
-        BlockStore store = new(db, NullHistoricalBlobStore.Instance);
+        BlockStore store = new(db, TestTieredBlockDataStore.DatabaseOnly(db));
 
         Block block = Build.A.Block.WithNumber(1).TestObject;
         store.Insert(block);
@@ -47,7 +47,7 @@ public class BlockStoreTests
     public void Test_insert_would_pass_in_write_flag()
     {
         TestMemDb db = new();
-        BlockStore store = new(db, NullHistoricalBlobStore.Instance);
+        BlockStore store = new(db, TestTieredBlockDataStore.DatabaseOnly(db));
 
         Block block = Build.A.Block.WithNumber(1).TestObject;
         store.Insert(block, WriteFlags.DisableWAL);
@@ -60,7 +60,7 @@ public class BlockStoreTests
     public void Test_insert_of_encoded_body_stores_the_encoded_block([Values] bool withWithdrawals)
     {
         TestMemDb db = new();
-        BlockStore store = new(db, NullHistoricalBlobStore.Instance);
+        BlockStore store = new(db, TestTieredBlockDataStore.DatabaseOnly(db));
         Block block = Build.A.Block.WithNumber(1)
             .WithTransactions(Build.A.Transaction.Signed().TestObjectNTimes(2))
             .WithUncles(Build.A.BlockHeader.TestObject)
@@ -83,7 +83,7 @@ public class BlockStoreTests
     public void Test_can_get_block_that_was_stored_with_hash([Values] bool cached)
     {
         TestMemDb db = new();
-        BlockStore store = new(db, NullHistoricalBlobStore.Instance);
+        BlockStore store = new(db, TestTieredBlockDataStore.DatabaseOnly(db));
 
         Block block = Build.A.Block.WithNumber(1).TestObject;
         db[block.Hash!.Bytes] = new BlockDecoder().Encode(block);
@@ -100,7 +100,7 @@ public class BlockStoreTests
     {
         await using DeferredBlockDataWriter writer = DeferredWriteTestHelpers.ManualWriter();
         MemDb db = batching ? new BatchReadMemDb() : new MemDb();
-        BlockStore store = new(db, NullHistoricalBlobStore.Instance, deferredWriter: writer);
+        BlockStore store = new(db, TestTieredBlockDataStore.DatabaseOnly(db), deferredWriter: writer);
         BlockDecoder decoder = new();
         Block stored = Build.A.Block.WithNumber(1).TestObject;
         Block hashKeyed = Build.A.Block.WithNumber(2).TestObject;
@@ -129,7 +129,7 @@ public class BlockStoreTests
     public void GetRlps_reads_an_empty_value_as_missing_as_GetOwnedRlp_does([Values] bool batching, [Values] bool hashKeyed)
     {
         MemDb db = batching ? new BatchReadMemDb() : new MemDb();
-        BlockStore store = new(db, NullHistoricalBlobStore.Instance);
+        BlockStore store = new(db, TestTieredBlockDataStore.DatabaseOnly(db));
         Block block = Build.A.Block.WithNumber(1).TestObject;
         byte[] encoded = new BlockDecoder().Encode(block);
         db[Bytes.Concat(block.Number.ToBigEndianByteArray(), block.Hash!.BytesToArray())] = [];
@@ -151,7 +151,7 @@ public class BlockStoreTests
     public void Test_cached_block_that_was_never_written_is_not_reported_as_stored()
     {
         TestMemDb db = new();
-        BlockStore store = new(db, NullHistoricalBlobStore.Instance);
+        BlockStore store = new(db, TestTieredBlockDataStore.DatabaseOnly(db));
 
         Block block = Build.A.Block.WithNumber(1).TestObject;
         store.Cache(block);
@@ -201,7 +201,7 @@ public class BlockStoreTests
     public void Test_can_set_and_get_metadata()
     {
         TestMemDb db = new();
-        BlockStore store = new(db, NullHistoricalBlobStore.Instance);
+        BlockStore store = new(db, TestTieredBlockDataStore.DatabaseOnly(db));
 
         byte[] key = [1, 2, 3];
         byte[] value = [4, 5, 6];
@@ -214,7 +214,7 @@ public class BlockStoreTests
     public void Test_when_cached_does_not_touch_db_on_next_get()
     {
         TestMemDb db = new();
-        BlockStore store = new(db, NullHistoricalBlobStore.Instance);
+        BlockStore store = new(db, TestTieredBlockDataStore.DatabaseOnly(db));
 
         Block block = Build.A.Block.WithNumber(1).TestObject;
         store.Insert(block);
@@ -233,7 +233,7 @@ public class BlockStoreTests
     public void Test_getReceiptRecoveryBlock_produce_same_transaction_as_normal_get([Values] bool native, [Values] bool legacy)
     {
         using TestMemDb db = native ? new PinnedTestDb() : new TestMemDb();
-        BlockStore store = new(db, NullHistoricalBlobStore.Instance);
+        BlockStore store = new(db, TestTieredBlockDataStore.DatabaseOnly(db));
 
         Block block = Build.A.Block.WithNumber(1)
             .WithTransactions(3, MainnetSpecProvider.Instance)
@@ -277,7 +277,7 @@ public class BlockStoreTests
     public void Test_getOwnedRlp_returns_the_stored_block_and_releases_it([Values] bool native, [Values] bool legacy)
     {
         using TestMemDb db = native ? new PinnedTestDb() : new TestMemDb();
-        BlockStore store = new(db, NullHistoricalBlobStore.Instance);
+        BlockStore store = new(db, TestTieredBlockDataStore.DatabaseOnly(db));
         Block block = Build.A.Block.WithNumber(1)
             .WithTransactions(3, MainnetSpecProvider.Instance)
             .TestObject;
@@ -305,7 +305,7 @@ public class BlockStoreTests
     public void Test_getReceiptRecoveryBlock_returns_null_when_block_not_in_db([Values] bool native, [Values] bool empty)
     {
         using TestMemDb db = native ? new PinnedTestDb() : new TestMemDb();
-        BlockStore store = new(db, NullHistoricalBlobStore.Instance);
+        BlockStore store = new(db, TestTieredBlockDataStore.DatabaseOnly(db));
 
         Block block = Build.A.Block.WithNumber(1).TestObject;
 
@@ -332,7 +332,7 @@ public class BlockStoreTests
     public void Recovery_empty_numbered_value_releases_its_handle_before_legacy_fallback()
     {
         using PinnedTestDb db = new();
-        BlockStore store = new(db, NullHistoricalBlobStore.Instance);
+        BlockStore store = new(db, TestTieredBlockDataStore.DatabaseOnly(db));
         Block block = Build.A.Block.WithNumber(1).TestObject;
         db[NumberedKey(block)] = [];
         db[block.Hash!.Bytes] = new BlockDecoder().Encode(block);
@@ -357,7 +357,7 @@ public class BlockStoreTests
     public void Recovery_transaction_is_owned_after_the_block_lease_ends([Values] bool zeroHandle)
     {
         using TestMemDb db = zeroHandle ? new NativeTestMemDb() : new PinnedTestDb();
-        BlockStore store = new(db, NullHistoricalBlobStore.Instance);
+        BlockStore store = new(db, TestTieredBlockDataStore.DatabaseOnly(db));
         Transaction tx = Build.A.Transaction.WithData([1, 2, 3]).SignedAndResolved(TestItem.PrivateKeyB).TestObject;
         Block block = Build.A.Block.WithNumber(1).WithTransactions(tx).TestObject;
         byte[] expected = TxDecoder.Instance.Encode(tx);
@@ -391,7 +391,7 @@ public class BlockStoreTests
     public void Recovery_decode_failure_releases_the_native_handle([Values] bool nullBlock)
     {
         using PinnedTestDb db = new();
-        BlockStore store = new(db, NullHistoricalBlobStore.Instance);
+        BlockStore store = new(db, TestTieredBlockDataStore.DatabaseOnly(db));
         Block block = Build.A.Block.WithNumber(1).TestObject;
         db[NumberedKey(block)] = nullBlock ? [0xc0] : [0x01];
 
@@ -410,7 +410,7 @@ public class BlockStoreTests
         using PinnedTestDb db = new();
         StatePersistenceBarrier barrier = new();
         await using DeferredBlockDataWriter writer = DeferredWriteTestHelpers.ManualWriter(barrier);
-        BlockStore store = new(db, NullHistoricalBlobStore.Instance, deferredWriter: writer, persistenceBarrier: barrier);
+        BlockStore store = new(db, TestTieredBlockDataStore.DatabaseOnly(db), deferredWriter: writer, persistenceBarrier: barrier);
         Block block = Build.A.Block.WithNumber(1).WithTransactions(Build.A.Transaction.SignedAndResolved().TestObject).TestObject;
         if (pending) store.InsertDeferred(block);
         else store.Cache(block);
@@ -437,7 +437,7 @@ public class BlockStoreTests
     public void Prefetch_reads_the_numbered_keys_unless_the_last_block_is_cached([Values] bool lastCached)
     {
         using PrefetchingTestDb db = new();
-        BlockStore store = new(db, NullHistoricalBlobStore.Instance);
+        BlockStore store = new(db, TestTieredBlockDataStore.DatabaseOnly(db));
         Block first = Build.A.Block.WithNumber(3).TestObject;
         Block last = Build.A.Block.WithNumber(7).TestObject;
         if (lastCached) db.CachedKeys.Add(NumberedKey(last));
@@ -451,7 +451,7 @@ public class BlockStoreTests
     public void Test_DeleteRanges_takes_every_range_and_keeps_the_heights_between()
     {
         TestMemDb db = new();
-        BlockStore store = new(db, NullHistoricalBlobStore.Instance);
+        BlockStore store = new(db, TestTieredBlockDataStore.DatabaseOnly(db));
 
         Block[] blocks = new Block[6];
         for (ulong number = 1; number <= 5; number++)
@@ -477,7 +477,7 @@ public class BlockStoreTests
     [Test]
     public void Test_DeleteRanges_with_an_empty_range_still_probes_range_delete_support()
     {
-        BlockStore store = new(Substitute.For<IDb>(), NullHistoricalBlobStore.Instance);
+        BlockStore store = TestTieredBlockDataStore.BlockStoreOver(Substitute.For<IDb>());
 
         Assert.That(() => store.DeleteRanges([(0, 0)]), Throws.InstanceOf<NotSupportedException>(),
             "an empty range is the pruner's capability probe, so it must reach the store instead of being skipped");
@@ -487,7 +487,7 @@ public class BlockStoreTests
     public void Test_ClearCache_removes_cached_blocks()
     {
         TestMemDb db = new();
-        BlockStore store = new(db, NullHistoricalBlobStore.Instance);
+        BlockStore store = new(db, TestTieredBlockDataStore.DatabaseOnly(db));
 
         Block block = Build.A.Block.WithNumber(1).TestObject;
         store.Insert(block);

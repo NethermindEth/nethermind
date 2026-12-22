@@ -405,14 +405,13 @@ public class HistoryPrunerTests
         Assert.That(pruner.BalCutoffBlockNumber, Is.EqualTo(expectedCutoff));
     }
 
-    // With pruning off, so that the files also hold what the test prunes.
-    private static async Task MoveEverythingToFiles(BasicTestBlockchain testBlockchain, List<Hash256> blockHashes)
+    // With no cutoff, so that the files also hold what the test prunes.
+    private static void MoveEverythingToFiles(BasicTestBlockchain testBlockchain, List<Hash256> blockHashes)
     {
-        IHistoryPruner disabledPruner = Substitute.For<IHistoryPruner>();
-        disabledPruner.CutoffBlockNumber.Returns((ulong?)null);
-        disabledPruner.BalCutoffBlockNumber.Returns((ulong?)null);
-        await using HistoricalBlobMover mover = testBlockchain.Container.Resolve<Func<IHistoryPruner, HistoricalBlobMover>>()(disabledPruner);
-        mover.MoveToPivot(CancellationToken.None);
+        foreach (string name in new[] { DbNames.Blocks, DbNames.Receipts, DbNames.BlockAccessLists })
+        {
+            testBlockchain.Container.ResolveKeyed<TieredBlockDataStore>(name).MoveToPivot(CancellationToken.None);
+        }
 
         ulong syncPivot = testBlockchain.BlockTree.SyncPivot.BlockNumber;
         using (Assert.EnterMultipleScope())
@@ -540,7 +539,7 @@ public class HistoryPrunerTests
         using TempPath filesDirectory = TempPath.GetTempDirectory();
         using BasicTestBlockchain testBlockchain = await CreateBlockchainWithBlocks(historyConfig, blocks, syncPivot: syncPivot, blockHashes: blockHashes,
             flatFilesDirectory: flatFiles ? filesDirectory.Path : null);
-        if (flatFiles) await MoveEverythingToFiles(testBlockchain, blockHashes);
+        if (flatFiles) MoveEverythingToFiles(testBlockchain, blockHashes);
 
         HistoryPruner historyPruner = (HistoryPruner)testBlockchain.Container.Resolve<IHistoryPruner>();
 
@@ -2913,11 +2912,13 @@ public class HistoryPrunerTests
 
             if (flatFilesDirectory is not null)
             {
-                containerBuilder.RegisterType<HistoricalBlobMover>().WithAttributeFiltering().ExternallyOwned();
+                IHistoryCutoff noCutoff = Substitute.For<IHistoryCutoff>();
+                noCutoff.CutoffBlockNumber.Returns((ulong?)null);
                 foreach (string name in new[] { DbNames.Blocks, DbNames.Receipts, DbNames.BlockAccessLists })
                 {
-                    containerBuilder.AddKeyedSingleton<IHistoricalBlobStore>(name, ctx =>
-                        new HistoricalBlobStore(Path.Combine(flatFilesDirectory, name), HistoricalBlobCodec.None, ctx.Resolve<ISyncPivotStore>()));
+                    containerBuilder.AddKeyedSingleton<IHistoricalBlobStore>(name, _ =>
+                        new HistoricalBlobStore(Path.Combine(flatFilesDirectory, name), HistoricalBlobCodec.None));
+                    containerBuilder.AddKeyedSingleton(name, noCutoff);
                 }
 
                 // The mover needs databases with sorted views.

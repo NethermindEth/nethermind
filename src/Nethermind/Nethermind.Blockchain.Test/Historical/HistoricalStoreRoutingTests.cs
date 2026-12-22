@@ -48,7 +48,7 @@ public class HistoricalStoreRoutingTests
     public void SetUp()
     {
         _syncPivotStore.SyncPivot.Returns((Pivot, TestItem.KeccakA));
-        _historical = new HistoricalBlobStore(_directory.Path, HistoricalBlobCodec.None, _syncPivotStore);
+        _historical = new HistoricalBlobStore(_directory.Path, HistoricalBlobCodec.None);
     }
 
     [TearDown]
@@ -144,7 +144,8 @@ public class HistoricalStoreRoutingTests
     {
         Block block = Build.A.Block.WithNumber(3).WithTransactions(transactionCount, MainnetSpecProvider.Instance).TestObject;
         byte[] encodedBody = new BlockBodyDecoder().Encode(block.Body);
-        new BlockStore(new TestMemDb(), _historical).Insert(block.Header, encodedBody);
+        TestMemDb blocksDb = new();
+        new BlockStore(blocksDb, Tiered(blocksDb, _historical)).Insert(block.Header, encodedBody);
 
         using IMemoryOwner<byte> stored = _historical.Get(block.Number, block.Hash!)!;
         Assert.That(stored.Memory.ToArray(), Is.EqualTo(new BlockDecoder().Encode(block)));
@@ -153,7 +154,8 @@ public class HistoricalStoreRoutingTests
     [Test]
     public void GetRlps_mixes_historical_and_database_blocks([Values] bool allHistorical)
     {
-        BlockStore store = new(new TestMemDb(), _historical);
+        TestMemDb blocksDb = new();
+        BlockStore store = new(blocksDb, Tiered(blocksDb, _historical));
         Block[] blocks = [BlockAt(Pivot), BlockAt(allHistorical ? Pivot - 1 : Pivot + 1), BlockAt(3)];
         foreach (Block block in blocks) store.Insert(block);
         (ulong, ValueHash256)[] keys = [.. blocks.Select(static block => (block.Number, block.Hash!.ValueHash256)), .. allHistorical ? Array.Empty<(ulong, ValueHash256)>() : [(4ul, TestItem.KeccakB.ValueHash256)]];
@@ -179,7 +181,7 @@ public class HistoricalStoreRoutingTests
     public void AppendRlps_keeps_the_order_and_the_byte_limit(long byteLimit, bool movesDuringRead, int expectedAppended)
     {
         MovingBlobStore moving = new(_historical);
-        BlockAccessListStore store = new(new TestMemDb(), movesDuringRead ? moving : _historical);
+        BlockAccessListStore store = new(Tiered(new TestMemDb(), movesDuringRead ? moving : _historical));
         ulong[] numbers = [Pivot + 1, Pivot, 3, Pivot + 2];
         ValueHash256[] hashes = numbers.Select(static number => Keccak.Compute(number.ToBigEndianByteArray()).ValueHash256).ToArray();
         byte[][] lists = numbers.Select(static number => Enumerable.Repeat((byte)number, 100).ToArray()).ToArray();
@@ -264,14 +266,14 @@ public class HistoricalStoreRoutingTests
     private static TxReceipt[] ReceiptsOf(Block block) =>
         [Build.A.Receipt.WithLogs(Build.A.LogEntry.WithData(PayloadOf(block)).TestObject).WithCalculatedBloom().TestObject];
 
-    private static StoreUnderTest CreateStore(StoreKind kind, IHistoricalBlobStore historical, IDeferredBlockDataWriter? writer = null)
+    private StoreUnderTest CreateStore(StoreKind kind, IHistoricalBlobStore historical, IDeferredBlockDataWriter? writer = null)
     {
         switch (kind)
         {
             case StoreKind.Blocks:
                 {
                     TestMemDb database = new();
-                    BlockStore store = new(database, historical, deferredWriter: writer);
+                    BlockStore store = new(database, Tiered(database, historical), deferredWriter: writer);
                     return new StoreUnderTest(database, block => store.Insert(block), store.InsertDeferred,
                         block => store.HasBlock(block.Number, block.Hash!),
                         block => store.Delete(block.Number, block.Hash!), store.DeleteRange,
@@ -298,7 +300,7 @@ public class HistoricalStoreRoutingTests
             case StoreKind.BlockAccessLists:
                 {
                     TestMemDb database = new();
-                    BlockAccessListStore store = new(database, historical, deferredWriter: writer);
+                    BlockAccessListStore store = new(Tiered(database, historical), deferredWriter: writer);
                     return new StoreUnderTest(database, block => store.Insert(block.Number, block.Hash!, PayloadOf(block)),
                         block =>
                         {
@@ -345,12 +347,14 @@ public class HistoricalStoreRoutingTests
         }
     }
 
-    private static PersistentReceiptStorage CreateReceiptStorage(TestMemColumnsDb<ReceiptsColumns> database, IHistoricalBlobStore historical, bool compact)
+    private TieredBlockDataStore Tiered(IDb database, IHistoricalBlobStore historical) => TestTieredBlockDataStore.Over(database, historical, _syncPivotStore);
+
+    private PersistentReceiptStorage CreateReceiptStorage(TestMemColumnsDb<ReceiptsColumns> database, IHistoricalBlobStore historical, bool compact)
     {
         TestSpecProvider specProvider = new(Byzantium.Instance);
         IBlockStore blockStore = Substitute.For<IBlockStore>();
         blockStore.GetReceiptRecoveryBlock(Arg.Any<ulong>(), Arg.Any<Hash256>()).Returns(static call => new ReceiptRecoveryBlock(BlockAt(call.Arg<ulong>())));
-        return new PersistentReceiptStorage(database, historical, specProvider, new ReceiptsRecovery(new EthereumEcdsa(specProvider.ChainId), specProvider),
+        return new PersistentReceiptStorage(database, Tiered(database.GetColumnDb(ReceiptsColumns.Blocks), historical), specProvider, new ReceiptsRecovery(new EthereumEcdsa(specProvider.ChainId), specProvider),
             Substitute.For<IBlockTree>(), blockStore, new ReceiptConfig(), new ReceiptArrayStorageDecoder(compact))
         { MigratedBlockNumber = 0 };
     }

@@ -863,7 +863,7 @@ public class ReceiptsSyncFeedTests
         EthereumEcdsa ecdsa = new(_specProvider.ChainId);
         PersistentReceiptStorage persistentStorage = new(
             receiptsDb,
-            NullHistoricalBlobStore.Instance,
+            TestTieredBlockDataStore.DatabaseOnly(receiptsDb.GetColumnDb(ReceiptsColumns.Blocks)),
             _specProvider,
             new ReceiptsRecovery(ecdsa, _specProvider),
             _blockTree,

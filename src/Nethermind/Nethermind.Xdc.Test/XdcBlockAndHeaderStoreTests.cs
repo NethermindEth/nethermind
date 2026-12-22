@@ -10,6 +10,7 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.Db;
 using Nethermind.Xdc.RLP;
 using NUnit.Framework;
+using Nethermind.Core.Test;
 
 namespace Nethermind.Xdc.Test;
 
@@ -31,7 +32,7 @@ internal class XdcBlockAndHeaderStoreTests
         blockDb = new MemDb();
 
         _headerStore = new XdcHeaderStore(headerDb, blockNumDb, new XdcHeaderDecoder());
-        _blockStore = new XdcBlockStore(blockDb, NullHistoricalBlobStore.Instance, new XdcHeaderDecoder());
+        _blockStore = new XdcBlockStore(blockDb, TestTieredBlockDataStore.DatabaseOnly(blockDb), new XdcHeaderDecoder());
     }
 
     [Test]

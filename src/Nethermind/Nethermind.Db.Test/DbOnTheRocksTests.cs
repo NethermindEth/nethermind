@@ -2129,7 +2129,7 @@ namespace Nethermind.Db.Test
 
             TestSpecProvider specProvider = new(Byzantium.Instance);
             ReceiptsRecovery recovery = new(new EthereumEcdsa(specProvider.ChainId), specProvider);
-            PersistentReceiptStorage Open(IColumnsDb<ReceiptsColumns> db) => new(db, NullHistoricalBlobStore.Instance, specProvider, recovery, Substitute.For<IBlockTree>(), Substitute.For<IBlockStore>(), new ReceiptConfig(), logManager: LimboLogs.Instance);
+            PersistentReceiptStorage Open(IColumnsDb<ReceiptsColumns> db) => new(db, TestTieredBlockDataStore.DatabaseOnly(db.GetColumnDb(ReceiptsColumns.Blocks)), specProvider, recovery, Substitute.For<IBlockTree>(), Substitute.For<IBlockStore>(), new ReceiptConfig(), logManager: LimboLogs.Instance);
 
             Block retained = Build.A.Block.WithNumber(200).WithTransactions(Build.A.Transaction.SignedAndResolved().TestObject).WithReceiptsRoot(TestItem.KeccakA).TestObject;
             Open(receiptsDb).Insert(retained, [Build.A.Receipt.WithCalculatedBloom().TestObject], ensureCanonical: false);

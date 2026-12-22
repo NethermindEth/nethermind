@@ -25,6 +25,7 @@ using Nethermind.Synchronization.Peers;
 using Nethermind.Synchronization.Peers.AllocationStrategies;
 using NSubstitute;
 using NUnit.Framework;
+using Nethermind.Core.Test;
 
 namespace Nethermind.Synchronization.Test.FastSync;
 
@@ -63,7 +64,7 @@ public class BalFetcherTests
         _cts = new CancellationTokenSource();
         _blockTree = Substitute.For<IBlockTree>();
         _balDb = new MemDb();
-        _balStore = new BlockAccessListStore(_balDb, NullHistoricalBlobStore.Instance);
+        _balStore = new BlockAccessListStore(TestTieredBlockDataStore.DatabaseOnly(_balDb));
         _pool = Substitute.For<ISyncPeerPool>();
         _fetcher = new BalFetcher(_pool, _blockTree, _balStore, new TestSyncConfig { SyncDispatcherAllocateTimeoutMs = AllocateTimeoutMs }, LimboLogs.Instance);
     }

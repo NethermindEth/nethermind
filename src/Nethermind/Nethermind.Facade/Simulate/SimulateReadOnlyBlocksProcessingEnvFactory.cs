@@ -36,7 +36,7 @@ public class SimulateReadOnlyBlocksProcessingEnvFactory(
     IBlockStore baseBlockStore,
     IHeaderStore baseHeaderStore,
     IDbProvider dbProvider,
-    [KeyFilter(DbNames.BlockAccessLists)] IHistoricalBlobStore historicalBals,
+    [KeyFilter(DbNames.BlockAccessLists)] TieredBlockDataStore bals,
     ISpecProvider specProvider,
     IReadOnlyList<IBlockValidationModule> validationModules,
     ILogManager logManager) : ISimulateReadOnlyBlocksProcessingEnvFactory
@@ -55,7 +55,7 @@ public class SimulateReadOnlyBlocksProcessingEnvFactory(
         SimulateDictionaryBlockStore tmpBlockStore = new(baseBlockStore);
         ChainLevelInfoRepository tmpChainLevelInfoRepository = new(editableDbProvider.BlockInfosDb);
 
-        IBlockAccessListStore mainBalStore = new BlockAccessListStore(editableDbProvider.BlockAccessListDb, new ReadOnlyHistoricalBlobStore(historicalBals));
+        IBlockAccessListStore mainBalStore = new BlockAccessListStore(bals.WithReadOnlyHistoryOver(editableDbProvider.BlockAccessListDb));
 
         BlockTree tempBlockTree = CreateTempBlockTree(specProvider, logManager, editableDbProvider,
             tmpHeaderStore, tmpBlockStore, tmpChainLevelInfoRepository, mainBalStore);

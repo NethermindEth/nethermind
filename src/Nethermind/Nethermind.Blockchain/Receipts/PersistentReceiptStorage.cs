@@ -43,7 +43,7 @@ namespace Nethermind.Blockchain.Receipts
         private readonly IReceiptsRecovery _receiptsRecovery;
         private readonly ReceiptsRecovery? _defaultReceiptsRecovery;
         private readonly IDb _receiptsDb;
-        private readonly BlockKeyedDb _receipts;
+        private readonly TieredBlockDataStore _receipts;
         // Read-locked by each insert batch. A batch commits its transaction index after it wrote bodies to the historical
         // store, and sync skips a block that has a body, so a flush must not make a body durable before the index.
         private readonly ReaderWriterLockSlim _historicalFlushLock = new();
@@ -147,7 +147,7 @@ namespace Nethermind.Blockchain.Receipts
 
         public PersistentReceiptStorage(
             IColumnsDb<ReceiptsColumns> receiptsDb,
-            [KeyFilter(DbNames.Receipts)] IHistoricalBlobStore historicalReceipts,
+            [KeyFilter(DbNames.Receipts)] TieredBlockDataStore receipts,
             ISpecProvider specProvider,
             IReceiptsRecovery receiptsRecovery,
             IBlockTree blockTree,
@@ -170,7 +170,7 @@ namespace Nethermind.Blockchain.Receipts
             _receiptsRecovery = receiptsRecovery ?? throw new ArgumentNullException(nameof(receiptsRecovery));
             _defaultReceiptsRecovery = receiptsRecovery.GetType() == typeof(ReceiptsRecovery) ? (ReceiptsRecovery)receiptsRecovery : null;
             _receiptsDb = _database.GetColumnDb(ReceiptsColumns.Blocks);
-            _receipts = new BlockKeyedDb(_receiptsDb, historicalReceipts);
+            _receipts = receipts;
             _transactionDb = _database.GetColumnDb(ReceiptsColumns.Transactions);
             _blockTree = blockTree ?? throw new ArgumentNullException(nameof(blockTree));
             _blockStore = blockStore ?? throw new ArgumentNullException(nameof(blockStore));

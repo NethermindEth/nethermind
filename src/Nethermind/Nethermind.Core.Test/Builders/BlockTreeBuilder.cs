@@ -109,7 +109,7 @@ namespace Nethermind.Core.Test.Builders
         {
             get
             {
-                return _blockStore ??= new BlockStore(BlocksDb, NullHistoricalBlobStore.Instance);
+                return _blockStore ??= new BlockStore(BlocksDb, TestTieredBlockDataStore.DatabaseOnly(BlocksDb));
             }
             set
             {
@@ -139,7 +139,7 @@ namespace Nethermind.Core.Test.Builders
         {
             get
             {
-                return _balStore ??= new BlockAccessListStore(BlockAccessListsDb, NullHistoricalBlobStore.Instance);
+                return _balStore ??= new BlockAccessListStore(TestTieredBlockDataStore.DatabaseOnly(BlockAccessListsDb));
             }
             set
             {

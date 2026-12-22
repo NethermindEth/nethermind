@@ -103,8 +103,7 @@ public class TraceTransactionIndexBenchmarks
     }
 
     private static PersistentReceiptStorage CreateStorage(TestMemColumnsDb<ReceiptsColumns> receiptsDb) =>
-        new(receiptsDb,
-            NullHistoricalBlobStore.Instance,
+        new(receiptsDb, TestTieredBlockDataStore.DatabaseOnly(receiptsDb.GetColumnDb(ReceiptsColumns.Blocks)),
             MainnetSpecProvider.Instance,
             new ReceiptsRecovery(new EthereumEcdsa(BlockchainIds.Mainnet), MainnetSpecProvider.Instance),
             Substitute.For<IBlockTree>(),

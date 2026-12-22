@@ -332,7 +332,7 @@ public class BalApplierDifferentialTests(bool flatScope)
         Hash256 preRoot = CommitState(persistence, pre);
 
         IBlockTree blockTree = Substitute.For<IBlockTree>();
-        BlockAccessListStore balStore = new(new MemDb(), NullHistoricalBlobStore.Instance);
+        BlockAccessListStore balStore = new(TestTieredBlockDataStore.DatabaseOnly(new MemDb()));
         BlockHeader[] headers = new BlockHeader[bals.Length + 1];
         headers[0] = Build.A.BlockHeader.WithNumber(0).WithStateRoot(preRoot).TestObject;
         for (int i = 0; i < bals.Length; i++)

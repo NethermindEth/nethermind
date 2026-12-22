@@ -52,7 +52,7 @@ public class BlockAccessListRecoveryStepTests
             Stored.Undecodable => [0xc5, 0x01],
             _ => null
         };
-        if (payload is not null) new BlockAccessListStore(db, NullHistoricalBlobStore.Instance).Insert(BlockNumber, block.Hash!, payload);
+        if (payload is not null) new BlockAccessListStore(TestTieredBlockDataStore.DatabaseOnly(db)).Insert(BlockNumber, block.Hash!, payload);
 
         CreateStep(db).RecoverDataForQueuedProcessing(block);
 
@@ -67,7 +67,7 @@ public class BlockAccessListRecoveryStepTests
         TestMemDb db = new();
         ulong gasLimit = (ulong)(StoredBal.ItemCount - itemsOverLimit) * Eip7928Constants.ItemCost;
         Block block = Build.A.Block.WithNumber(BlockNumber).WithGasLimit(gasLimit).WithBlockAccessListHash(StoredHash).TestObject;
-        new BlockAccessListStore(db, NullHistoricalBlobStore.Instance).Insert(BlockNumber, block.Hash!, StoredRlp);
+        new BlockAccessListStore(TestTieredBlockDataStore.DatabaseOnly(db)).Insert(BlockNumber, block.Hash!, StoredRlp);
 
         CreateStep(db, spec: eip8483 ? Eip8483Prototype.Instance : Amsterdam.Instance).RecoverDataForQueuedProcessing(block);
 
@@ -82,7 +82,7 @@ public class BlockAccessListRecoveryStepTests
     {
         TestMemDb db = new();
         Block block = BlockCommittingTo(StoredHash);
-        new BlockAccessListStore(db, NullHistoricalBlobStore.Instance).Insert(BlockNumber, block.Hash!, StoredRlp);
+        new BlockAccessListStore(TestTieredBlockDataStore.DatabaseOnly(db)).Insert(BlockNumber, block.Hash!, StoredRlp);
         BlocksConfig config = new() { ParallelExecution = parallelExecution, ParallelExecutionBatchRead = batchRead };
 
         CreateStep(db, config).RecoverDataForQueuedProcessing(block);
@@ -95,7 +95,7 @@ public class BlockAccessListRecoveryStepTests
     {
         TestMemDb db = new();
         Block block = BlockCommittingTo(StoredHash);
-        new BlockAccessListStore(db, NullHistoricalBlobStore.Instance).Insert(BlockNumber, block.Hash!, StoredRlp);
+        new BlockAccessListStore(TestTieredBlockDataStore.DatabaseOnly(db)).Insert(BlockNumber, block.Hash!, StoredRlp);
 
         CreateStep(db).RecoverData(block);
 
@@ -108,7 +108,7 @@ public class BlockAccessListRecoveryStepTests
         TestMemDb db = new();
         ReadOnlyBlockAccessList carried = new();
         Block block = Build.A.Block.WithNumber(BlockNumber).WithBlockAccessListHash(StoredHash).WithBlockAccessList(carried).TestObject;
-        new BlockAccessListStore(db, NullHistoricalBlobStore.Instance).Insert(BlockNumber, block.Hash!, StoredRlp);
+        new BlockAccessListStore(TestTieredBlockDataStore.DatabaseOnly(db)).Insert(BlockNumber, block.Hash!, StoredRlp);
 
         CreateStep(db).RecoverDataForQueuedProcessing(block);
 
@@ -130,8 +130,8 @@ public class BlockAccessListRecoveryStepTests
     {
         TestMemDb db = new();
         Block block = BlockCommittingTo(StoredHash);
-        new BlockAccessListStore(db, NullHistoricalBlobStore.Instance).Insert(BlockNumber, block.Hash!, StoredRlp);
-        BlockAccessListRecoveryStep step = new(new BlockAccessListStore(db, NullHistoricalBlobStore.Instance),
+        new BlockAccessListStore(TestTieredBlockDataStore.DatabaseOnly(db)).Insert(BlockNumber, block.Hash!, StoredRlp);
+        BlockAccessListRecoveryStep step = new(new BlockAccessListStore(TestTieredBlockDataStore.DatabaseOnly(db)),
             new BlocksConfig { ParallelExecution = false, ParallelExecutionBatchRead = false }, new TestSpecProvider(Amsterdam.Instance),
             LimboLogs.Instance, new SyncConfig { ReconstructFinalizedStateFromBlockAccessLists = true });
         step.RecoverDataForQueuedProcessing(block);
@@ -142,5 +142,5 @@ public class BlockAccessListRecoveryStepTests
         Build.A.Block.WithNumber(BlockNumber).WithBlockAccessListHash(balHash).TestObject;
 
     private static BlockAccessListRecoveryStep CreateStep(TestMemDb db, IBlocksConfig config = null, IReleaseSpec spec = null) =>
-        new(new BlockAccessListStore(db, NullHistoricalBlobStore.Instance), config ?? new BlocksConfig(), new TestSpecProvider(spec ?? Amsterdam.Instance), LimboLogs.Instance);
+        new(new BlockAccessListStore(TestTieredBlockDataStore.DatabaseOnly(db)), config ?? new BlocksConfig(), new TestSpecProvider(spec ?? Amsterdam.Instance), LimboLogs.Instance);
 }

@@ -37,7 +37,7 @@ public class SnapServerTests
         _codeDb = new TestMemDb();
         _balDb = new ReadCountingDb();
         _headerStore = new HeaderStore(new TestMemDb(), new TestMemDb());
-        _balStore = new BlockAccessListStore(_balDb, NullHistoricalBlobStore.Instance);
+        _balStore = new BlockAccessListStore(TestTieredBlockDataStore.DatabaseOnly(_balDb));
         _server = new SnapServer(NoopSnapServer.Instance, _codeDb, _headerStore, _balStore);
     }
 

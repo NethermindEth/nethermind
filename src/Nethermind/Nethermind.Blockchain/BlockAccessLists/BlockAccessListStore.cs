@@ -23,19 +23,18 @@ public class BlockAccessListStore : IBlockAccessListStore
     /// <inheritdoc/>
     public Lock WriteLock { get; } = new();
 
-    private readonly BlockKeyedDb _bals;
+    private readonly TieredBlockDataStore _bals;
     private readonly BlockAccessListDecoder _balDecoder;
     // Like a block body, a lost BAL cannot be regenerated, so the barrier must make it durable before state. Null when off.
     private readonly DeferredWriteOverlay<byte[]>? _pending;
 
     public BlockAccessListStore(
-        [KeyFilter(DbNames.BlockAccessLists)] IDb balDb,
-        [KeyFilter(DbNames.BlockAccessLists)] IHistoricalBlobStore historicalBals,
+        [KeyFilter(DbNames.BlockAccessLists)] TieredBlockDataStore bals,
         BlockAccessListDecoder? decoder = null,
         IDeferredBlockDataWriter? deferredWriter = null,
         IStatePersistenceBarrier? persistenceBarrier = null)
     {
-        _bals = new BlockKeyedDb(balDb, historicalBals);
+        _bals = bals;
         _balDecoder = decoder ?? new();
 
         if (deferredWriter is { Enabled: true })

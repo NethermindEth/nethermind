@@ -75,7 +75,7 @@ public class SyncServerReceiptsBenchmarks
         _serializer69 = new ReceiptsMessageInnerSerializer69(specProvider);
         LogEntry[] logs = [.. Enumerable.Range(0, LogsPerReceipt).Select(static i => new LogEntry(
             TestItem.Addresses[i], new UInt256((ulong)i + 1).ToBigEndian(), [TestItem.KeccakA, TestItem.Keccaks[i], TestItem.Keccaks[i + 1]]))];
-        BlockStore blockStore = new(new TestMemDb(), NullHistoricalBlobStore.Instance);
+        BlockStore blockStore = TestTieredBlockDataStore.BlockStoreOver(new TestMemDb());
         BlockTreeBuilder builder = Build.A.BlockTree().WithSpecProvider(specProvider).WithBlockStore(blockStore).OfChainLength(1);
         BlockTree blockTree = builder.TestObject;
 
@@ -83,7 +83,7 @@ public class SyncServerReceiptsBenchmarks
         receiptsDb.GetColumnDb(ReceiptsColumns.Blocks).Set(Keccak.Zero, []);
         PersistentReceiptStorage receiptStorage = new(
             receiptsDb,
-            NullHistoricalBlobStore.Instance, specProvider, new ReceiptsRecovery(ecdsa, specProvider), blockTree, blockStore, new ReceiptConfig())
+            TestTieredBlockDataStore.DatabaseOnly(receiptsDb.GetColumnDb(ReceiptsColumns.Blocks)), specProvider, new ReceiptsRecovery(ecdsa, specProvider), blockTree, blockStore, new ReceiptConfig())
         { MigratedBlockNumber = 0 };
 
         _servedHashes = new Hash256[ServedBlocks];
@@ -158,7 +158,7 @@ public class SyncServerReceiptsBenchmarks
     {
         PersistentReceiptStorage storage = new(
             receiptsDb,
-            NullHistoricalBlobStore.Instance, specProvider, new ReceiptsRecovery(ecdsa, specProvider), blockTree, blockStore, new ReceiptConfig())
+            TestTieredBlockDataStore.DatabaseOnly(receiptsDb.GetColumnDb(ReceiptsColumns.Blocks)), specProvider, new ReceiptsRecovery(ecdsa, specProvider), blockTree, blockStore, new ReceiptConfig())
         { MigratedBlockNumber = 0 };
 
         return new SyncServer(

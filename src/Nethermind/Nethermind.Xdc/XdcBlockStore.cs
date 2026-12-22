@@ -11,7 +11,7 @@ namespace Nethermind.Xdc;
 
 internal class XdcBlockStore(
     [KeyFilter(DbNames.Blocks)] IDb blockDb,
-    [KeyFilter(DbNames.Blocks)] IHistoricalBlobStore historicalBlocks,
-    IHeaderDecoder headerDecoder) : BlockStore(blockDb, historicalBlocks, headerDecoder)
+    [KeyFilter(DbNames.Blocks)] TieredBlockDataStore blocks,
+    IHeaderDecoder headerDecoder) : BlockStore(blockDb, blocks, headerDecoder)
 {
 }

@@ -9,11 +9,9 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain.Historical;
-using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.IO;
-using NSubstitute;
 using NUnit.Framework;
 
 namespace Nethermind.Blockchain.Test.Historical;
@@ -23,7 +21,7 @@ namespace Nethermind.Blockchain.Test.Historical;
 public class HistoricalBlobStoreTests
 {
     private const ulong EraSize = 8192;
-    private const ulong Pivot = 3 * EraSize;
+    private const ulong LastBlock = 3 * EraSize;
 
     private readonly TempPath _directory = TempPath.GetTempDirectory();
 
@@ -33,7 +31,7 @@ public class HistoricalBlobStoreTests
     [Test]
     public void Stores_blobs_across_eras_in_any_order([Values] HistoricalBlobCodec codec, [Values] bool descending, [Values] bool reopen)
     {
-        ulong[] blockNumbers = [0, 1, EraSize - 1, EraSize, EraSize + 1, 2 * EraSize, Pivot];
+        ulong[] blockNumbers = [0, 1, EraSize - 1, EraSize, EraSize + 1, 2 * EraSize, LastBlock];
         HistoricalBlobStore store = CreateStore(codec);
         foreach (ulong blockNumber in descending ? blockNumbers.Reverse() : blockNumbers) Write(store, blockNumber, HashOf(blockNumber), PayloadOf(blockNumber));
 
@@ -62,15 +60,14 @@ public class HistoricalBlobStoreTests
     }
 
     [Test]
-    public void Takes_a_block_only_up_to_the_pivot_and_into_its_own_slot()
+    public void Takes_a_block_only_into_its_own_slot()
     {
         using HistoricalBlobStore store = CreateStore();
         Write(store, 5, TestItem.KeccakA, [1]);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(TryWrite(store, Pivot, TestItem.KeccakA, [1]), Is.True);
-            Assert.That(TryWrite(store, Pivot + 1, TestItem.KeccakA, [1]), Is.False);
+            Assert.That(TryWrite(store, LastBlock, TestItem.KeccakA, [1]), Is.True);
             Assert.That(TryWrite(store, 5, TestItem.KeccakB, [2]), Is.False);
             Assert.That(TryWrite(store, 5, TestItem.KeccakA, [3]), Is.True);
             Assert.That(Read(store, 5, TestItem.KeccakA), Is.EqualTo(new byte[] { 3 }));
@@ -249,12 +246,7 @@ public class HistoricalBlobStoreTests
         Assert.That(() => Task.WaitAll(readers), Throws.Nothing);
     }
 
-    private HistoricalBlobStore CreateStore(HistoricalBlobCodec codec = HistoricalBlobCodec.None)
-    {
-        ISyncPivotStore syncPivotStore = Substitute.For<ISyncPivotStore>();
-        syncPivotStore.SyncPivot.Returns((Pivot, TestItem.KeccakA));
-        return new HistoricalBlobStore(_directory.Path, codec, syncPivotStore);
-    }
+    private HistoricalBlobStore CreateStore(HistoricalBlobCodec codec = HistoricalBlobCodec.None) => new(_directory.Path, codec);
 
     private static ValueHash256 HashOf(ulong blockNumber)
     {

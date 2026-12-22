@@ -253,7 +253,7 @@ public class SyncServerTests
         Block outside = Build.A.Block.WithNumber(9).TestObject;
         headerStore.InsertBlockNumber(known.Hash!, known.Number);
         headerStore.InsertBlockNumber(outside.Hash!, outside.Number);
-        SyncServer server = ctx.CreateSyncServer(ctx.BlockTree, headerStore: headerStore, blockStore: new BlockStore(blockDb, NullHistoricalBlobStore.Instance));
+        SyncServer server = ctx.CreateSyncServer(ctx.BlockTree, headerStore: headerStore, blockStore: new BlockStore(blockDb, TestTieredBlockDataStore.DatabaseOnly(blockDb)));
 
         Action<IReadOnlyList<Hash256>, int, int> prefetch = receipts ? server.PrefetchReceipts : server.PrefetchBlocks;
 

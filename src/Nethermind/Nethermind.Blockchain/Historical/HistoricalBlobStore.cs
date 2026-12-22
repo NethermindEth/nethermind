@@ -8,7 +8,6 @@ using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.IO;
-using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 
@@ -25,14 +24,12 @@ public sealed class HistoricalBlobStore : IHistoricalBlobStore, IDisposable
 
     private readonly string _directory;
     private readonly HistoricalBlobCodec _codec;
-    private readonly ISyncPivotStore _syncPivotStore;
     private readonly ConcurrentDictionary<ulong, HistoricalEraFile> _files = new();
 
-    public HistoricalBlobStore(string directory, HistoricalBlobCodec codec, ISyncPivotStore syncPivotStore)
+    public HistoricalBlobStore(string directory, HistoricalBlobCodec codec)
     {
         _directory = directory;
         _codec = codec;
-        _syncPivotStore = syncPivotStore;
 
         Directory.CreateDirectory(directory);
         foreach (string path in Directory.EnumerateFiles(directory, "*" + FileExtension))
@@ -48,7 +45,7 @@ public sealed class HistoricalBlobStore : IHistoricalBlobStore, IDisposable
 
     public bool TryBeginWrite(ulong blockNumber, in ValueHash256 blockHash, [NotNullWhen(true)] out IHistoricalBlobWriter? writer)
     {
-        writer = blockNumber > _syncPivotStore.SyncPivot.BlockNumber ? null : StartWriter(blockNumber, blockHash);
+        writer = StartWriter(blockNumber, blockHash);
         return writer is not null;
     }
 

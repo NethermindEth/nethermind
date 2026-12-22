@@ -15,6 +15,7 @@ using Nethermind.Db;
 using Nethermind.Specs;
 using NSubstitute;
 using NUnit.Framework;
+using Nethermind.Core.Test;
 
 namespace Nethermind.TxPool.Test
 {
@@ -43,9 +44,10 @@ namespace Nethermind.TxPool.Test
                 .TestObject;
             _blockStore = Substitute.For<IBlockStore>();
             ReceiptsRecovery receiptsRecovery = new(_ethereumEcdsa, _specProvider);
+            MemColumnsDb<ReceiptsColumns> receiptsDb = new();
             _persistentStorage = new PersistentReceiptStorage(
-                new MemColumnsDb<ReceiptsColumns>(),
-                NullHistoricalBlobStore.Instance,
+                receiptsDb,
+                TestTieredBlockDataStore.DatabaseOnly(receiptsDb.GetColumnDb(ReceiptsColumns.Blocks)),
                 _specProvider,
                 receiptsRecovery,
                 _blockTree,

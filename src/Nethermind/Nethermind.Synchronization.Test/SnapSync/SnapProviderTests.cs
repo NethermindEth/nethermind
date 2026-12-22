@@ -2027,7 +2027,7 @@ public partial class SnapProviderTests
         roots[40] = CommitSource(40);
 
         Dictionary<ulong, BlockHeader> headers = [];
-        BlockAccessListStore balStore = new(new MemDb(), NullHistoricalBlobStore.Instance);
+        BlockAccessListStore balStore = new(TestTieredBlockDataStore.DatabaseOnly(new MemDb()));
         for (ulong number = 1; number <= 40; number++)
         {
             headers[number] = Build.A.BlockHeader.WithNumber(number).WithParentHash(headers.GetValueOrDefault(number - 1)?.Hash ?? Keccak.Zero)

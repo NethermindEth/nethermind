@@ -73,7 +73,7 @@ public class DeferredReceiptStorageTests(bool useCompactReceipts)
     }
 
     private PersistentReceiptStorage CreateStorage(DeferredBlockDataWriter? writer, IStatePersistenceBarrier? barrier = null) =>
-        new(_receiptsDb, NullHistoricalBlobStore.Instance, _specProvider, _receiptsRecovery, _blockTree, _blockStore, _receiptConfig, _decoder, writer, barrier, _logManager)
+        new(_receiptsDb, TestTieredBlockDataStore.DatabaseOnly(_receiptsDb.GetColumnDb(ReceiptsColumns.Blocks)), _specProvider, _receiptsRecovery, _blockTree, _blockStore, _receiptConfig, _decoder, writer, barrier, _logManager)
         { MigratedBlockNumber = 0 };
 
     // Receipts as read by a fresh store over the same database - durable state independent of any overlay.

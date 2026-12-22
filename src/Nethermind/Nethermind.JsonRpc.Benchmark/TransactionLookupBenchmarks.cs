@@ -107,5 +107,5 @@ public class TransactionLookupBenchmarks
     }
 
     private static PersistentReceiptStorage CreateReceiptStorage(TestMemColumnsDb<ReceiptsColumns> receiptsDb, ISpecProvider specProvider, IBlockTree blockTree, IBlockStore blockStore) =>
-        new(receiptsDb, NullHistoricalBlobStore.Instance, specProvider, new ReceiptsRecovery(new EthereumEcdsa(specProvider.ChainId), specProvider), blockTree, blockStore, new ReceiptConfig());
+        new(receiptsDb, TestTieredBlockDataStore.DatabaseOnly(receiptsDb.GetColumnDb(ReceiptsColumns.Blocks)), specProvider, new ReceiptsRecovery(new EthereumEcdsa(specProvider.ChainId), specProvider), blockTree, blockStore, new ReceiptConfig());
 }

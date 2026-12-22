@@ -26,6 +26,7 @@ using Nethermind.Synchronization.Peers.AllocationStrategies;
 using Nethermind.Synchronization.Reporting;
 using NSubstitute;
 using NUnit.Framework;
+using Nethermind.Core.Test;
 
 namespace Nethermind.Synchronization.Test;
 
@@ -52,7 +53,7 @@ public class ReceiptSyncFeedTests
             .TestObject;
 
         _receiptStorage = Substitute.For<IReceiptStorage>();
-        _syncingToBlockStore = new BlockStore(new MemDb(), NullHistoricalBlobStore.Instance);
+        _syncingToBlockStore = TestTieredBlockDataStore.BlockStoreOver(new MemDb());
         _syncingToBlockTree = Build.A.BlockTree()
             .WithBlockStore(_syncingToBlockStore)
             .TestObject;

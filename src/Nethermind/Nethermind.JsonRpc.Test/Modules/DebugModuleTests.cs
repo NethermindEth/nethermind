@@ -95,7 +95,7 @@ public class DebugModuleTests
 
     private BlockTree BuildBlockTree(Func<BlockTreeBuilder, BlockTreeBuilder>? builderOptions = null)
     {
-        BlockTreeBuilder builder = Build.A.BlockTree().WithBlocksDb(_blocksDb).WithBlockStore(new BlockStore(_blocksDb, NullHistoricalBlobStore.Instance));
+        BlockTreeBuilder builder = Build.A.BlockTree().WithBlocksDb(_blocksDb).WithBlockStore(new BlockStore(_blocksDb, TestTieredBlockDataStore.DatabaseOnly(_blocksDb)));
         builder = builderOptions?.Invoke(builder) ?? builder;
         return builder.TestObject;
     }

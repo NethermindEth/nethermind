@@ -12,6 +12,7 @@ using Nethermind.Core.Test.IO;
 using Nethermind.Core.Test.Modules;
 using Nethermind.Db;
 using Nethermind.History;
+using Nethermind.Init.Steps;
 using NUnit.Framework;
 
 namespace Nethermind.Runner.Test.Module;
@@ -39,10 +40,11 @@ public class HistoricalFlatFilesModuleTests
         using IContainer container = Build(enabled, databasePath);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(container.IsRegistered<HistoricalBlobMover>(), Is.EqualTo(enabled));
+            Assert.That(container.IsRegistered<StartMovingHistory>(), Is.EqualTo(enabled));
             foreach (string name in new[] { DbNames.Blocks, DbNames.Receipts, DbNames.BlockAccessLists })
             {
                 Assert.That(container.ResolveKeyed<IHistoricalBlobStore>(name), enabled ? Is.TypeOf<HistoricalBlobStore>() : Is.TypeOf<NullHistoricalBlobStore>());
+                Assert.That(container.ResolveKeyed<TieredBlockDataStore>(name), Is.Not.Null);
             }
         }
     }

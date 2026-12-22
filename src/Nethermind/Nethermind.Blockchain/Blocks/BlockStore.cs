@@ -23,7 +23,7 @@ public class BlockStore : IBlockStore, IClearableCache
     public const int CacheSize = 128 + 32;
 
     private readonly IDb _blockDb;
-    private readonly BlockKeyedDb _blocks;
+    private readonly TieredBlockDataStore _blocks;
     private readonly IHeaderDecoder _headerDecoder;
     private readonly BlockDecoder _blockDecoder;
     // A block body is a re-execution input, so the persistence barrier must make it durable before state. Null when off.
@@ -36,13 +36,13 @@ public class BlockStore : IBlockStore, IClearableCache
 
     public BlockStore(
         [KeyFilter(DbNames.Blocks)] IDb blockDb,
-        [KeyFilter(DbNames.Blocks)] IHistoricalBlobStore historicalBlocks,
+        [KeyFilter(DbNames.Blocks)] TieredBlockDataStore blocks,
         IHeaderDecoder? headerDecoder = null,
         IDeferredBlockDataWriter? deferredWriter = null,
         IStatePersistenceBarrier? persistenceBarrier = null)
     {
         _blockDb = blockDb;
-        _blocks = new BlockKeyedDb(blockDb, historicalBlocks);
+        _blocks = blocks;
         _headerDecoder = headerDecoder ?? new HeaderDecoder();
         _blockDecoder = new(_headerDecoder);
 

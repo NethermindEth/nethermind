@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2024 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.IO;
 using System.Linq;
 using Autofac;
@@ -40,12 +41,12 @@ public class BlockTreeModule(IReceiptConfig receiptConfig, ILogIndexConfig logIn
         builder
             .AddSingleton<IHeaderStore, HeaderStore>()
             .AddSingleton<IHeaderFinder>(c => c.Resolve<IHeaderStore>())
-            .AddSingleton<IBlockStore, IDb, IHistoricalBlobStore, IHeaderDecoder, IDeferredBlockDataWriter, IStatePersistenceBarrier>(CreateBlockStore)
+            .AddSingleton<IBlockStore, IDb, TieredBlockDataStore, IHeaderDecoder, IDeferredBlockDataWriter, IStatePersistenceBarrier>(CreateBlockStore)
             .AddSingleton<IDeferredBlockDataWriter>(CreateDeferredWriter)
             .AddSingleton<IReceiptMigrationStore, PersistentReceiptStorage>()
             .Bind<IReceiptStorage, IReceiptMigrationStore>()
             .AddSingleton<IBadBlockStore, IDb, IInitConfig, IHeaderDecoder, ILogManager>(CreateBadBlockStore)
-            .AddSingleton<IBlockAccessListStore, IDb, IHistoricalBlobStore, IDeferredBlockDataWriter, IStatePersistenceBarrier>(CreateBalStore)
+            .AddSingleton<IBlockAccessListStore, TieredBlockDataStore, IDeferredBlockDataWriter, IStatePersistenceBarrier>(CreateBalStore)
             .AddSingleton<IChainLevelInfoRepository, ChainLevelInfoRepository>()
             .AddSingleton<IBlobTxStorage, BlobTxStorage>()
             .AddSingleton<IBlobCustodyTracker, BlobCustodyTracker>()
@@ -66,6 +67,12 @@ public class BlockTreeModule(IReceiptConfig receiptConfig, ILogIndexConfig logIn
             .AddKeyedSingleton<IHistoricalBlobStore>(DbNames.Blocks, ctx => CreateHistoricalStore(ctx, "blocks"))
             .AddKeyedSingleton<IHistoricalBlobStore>(DbNames.Receipts, ctx => CreateHistoricalStore(ctx, "receipts"))
             .AddKeyedSingleton<IHistoricalBlobStore>(DbNames.BlockAccessLists, ctx => CreateHistoricalStore(ctx, "blockAccessLists"))
+            .AddKeyedSingleton<IHistoryCutoff>(DbNames.Blocks, ctx => new BlockHistoryCutoff(ctx.Resolve<Lazy<IHistoryPruner>>()))
+            .AddKeyedSingleton<IHistoryCutoff>(DbNames.Receipts, ctx => new BlockHistoryCutoff(ctx.Resolve<Lazy<IHistoryPruner>>()))
+            .AddKeyedSingleton<IHistoryCutoff>(DbNames.BlockAccessLists, ctx => new BlockAccessListHistoryCutoff(ctx.Resolve<Lazy<IHistoryPruner>>()))
+            .AddKeyedSingleton<TieredBlockDataStore>(DbNames.Blocks, ctx => CreateTieredStore(ctx, DbNames.Blocks, ctx.ResolveKeyed<IDb>(DbNames.Blocks)))
+            .AddKeyedSingleton<TieredBlockDataStore>(DbNames.Receipts, ctx => CreateTieredStore(ctx, DbNames.Receipts, ctx.Resolve<IColumnsDb<ReceiptsColumns>>().GetColumnDb(ReceiptsColumns.Blocks)))
+            .AddKeyedSingleton<TieredBlockDataStore>(DbNames.BlockAccessLists, ctx => CreateTieredStore(ctx, DbNames.BlockAccessLists, ctx.ResolveKeyed<IDb>(DbNames.BlockAccessLists)))
             .AddSingleton<IBlockTree, BlockTree>()
             .AddSingleton<IStateHeaderProvider, ReorgDepthStateHeaderProvider>()
             .Bind<IBlockFinder, IBlockTree>()
@@ -111,9 +118,7 @@ public class BlockTreeModule(IReceiptConfig receiptConfig, ILogIndexConfig logIn
 
         if (historyConfig.FlatFiles)
         {
-            builder
-                .AddSingleton<HistoricalBlobMover>()
-                .AddStep(typeof(StartHistoricalBlobMover));
+            builder.AddStep(typeof(StartMovingHistory));
         }
         else
         {
@@ -132,8 +137,11 @@ public class BlockTreeModule(IReceiptConfig receiptConfig, ILogIndexConfig logIn
     {
         if (!historyConfig.FlatFiles) return NullHistoricalBlobStore.Instance;
 
-        return new HistoricalBlobStore(Path.Combine(HistoryDirectory, directoryName), historyConfig.FlatFilesCompression, ctx.Resolve<ISyncPivotStore>());
+        return new HistoricalBlobStore(Path.Combine(HistoryDirectory, directoryName), historyConfig.FlatFilesCompression);
     }
+
+    private static TieredBlockDataStore CreateTieredStore(IComponentContext ctx, string name, IDb db) =>
+        new(db, ctx.ResolveKeyed<IHistoricalBlobStore>(name), ctx.Resolve<ISyncPivotStore>(), ctx.Resolve<IChainLevelInfoRepository>(), ctx.ResolveKeyed<IHistoryCutoff>(name), ctx.Resolve<ILogManager>());
 
     private void ThrowIfFlatFilesWereDisabled()
     {
@@ -160,12 +168,12 @@ public class BlockTreeModule(IReceiptConfig receiptConfig, ILogIndexConfig logIn
         return new DeferredBlockDataWriter(receiptConfig.DeferredPersistence, receiptConfig.MaxDeferredWrites, ctx.Resolve<ILogManager>(), ctx.Resolve<IStatePersistenceBarrier>());
     }
 
-    private IBlockStore CreateBlockStore([KeyFilter(DbNames.Blocks)] IDb blocksDb, [KeyFilter(DbNames.Blocks)] IHistoricalBlobStore historicalBlocks, IHeaderDecoder headerDecoder, IDeferredBlockDataWriter deferredWriter, IStatePersistenceBarrier persistenceBarrier) =>
-        new BlockStore(blocksDb, historicalBlocks, headerDecoder, deferredWriter: deferredWriter, persistenceBarrier: persistenceBarrier);
+    private IBlockStore CreateBlockStore([KeyFilter(DbNames.Blocks)] IDb blocksDb, [KeyFilter(DbNames.Blocks)] TieredBlockDataStore blocks, IHeaderDecoder headerDecoder, IDeferredBlockDataWriter deferredWriter, IStatePersistenceBarrier persistenceBarrier) =>
+        new BlockStore(blocksDb, blocks, headerDecoder, deferredWriter: deferredWriter, persistenceBarrier: persistenceBarrier);
 
     private IBadBlockStore CreateBadBlockStore([KeyFilter(DbNames.BadBlocks)] IDb badBlockDb, IInitConfig initConfig, IHeaderDecoder headerDecoder, ILogManager logManager) =>
         new BadBlockStore(badBlockDb, initConfig.BadBlocksStored ?? 100, headerDecoder, logManager: logManager);
 
-    private IBlockAccessListStore CreateBalStore([KeyFilter(DbNames.BlockAccessLists)] IDb balDb, [KeyFilter(DbNames.BlockAccessLists)] IHistoricalBlobStore historicalBals, IDeferredBlockDataWriter deferredWriter, IStatePersistenceBarrier persistenceBarrier) =>
-        new BlockAccessListStore(balDb, historicalBals, deferredWriter: deferredWriter, persistenceBarrier: persistenceBarrier);
+    private IBlockAccessListStore CreateBalStore([KeyFilter(DbNames.BlockAccessLists)] TieredBlockDataStore bals, IDeferredBlockDataWriter deferredWriter, IStatePersistenceBarrier persistenceBarrier) =>
+        new BlockAccessListStore(bals, deferredWriter: deferredWriter, persistenceBarrier: persistenceBarrier);
 }
