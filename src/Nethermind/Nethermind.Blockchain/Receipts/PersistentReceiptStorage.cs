@@ -43,6 +43,7 @@ namespace Nethermind.Blockchain.Receipts
         private readonly IReceiptsRecovery _receiptsRecovery;
         private readonly ReceiptsRecovery? _defaultReceiptsRecovery;
         private readonly IDb _receiptsDb;
+        private readonly BlockKeyedDb _receipts;
         private readonly IHistoricalBlobStore _historicalReceipts;
         // Read-locked by each insert batch. A batch commits its transaction index after it wrote bodies to the historical
         // store, and sync skips a block that has a body, so a flush must not make a body durable before the index.
@@ -170,6 +171,7 @@ namespace Nethermind.Blockchain.Receipts
             _receiptsRecovery = receiptsRecovery ?? throw new ArgumentNullException(nameof(receiptsRecovery));
             _defaultReceiptsRecovery = receiptsRecovery.GetType() == typeof(ReceiptsRecovery) ? (ReceiptsRecovery)receiptsRecovery : null;
             _receiptsDb = _database.GetColumnDb(ReceiptsColumns.Blocks);
+            _receipts = new BlockKeyedDb(_receiptsDb);
             _historicalReceipts = historicalReceipts;
             _transactionDb = _database.GetColumnDb(ReceiptsColumns.Transactions);
             _blockTree = blockTree ?? throw new ArgumentNullException(nameof(blockTree));
@@ -1347,7 +1349,7 @@ namespace Nethermind.Blockchain.Receipts
         /// <summary>Writes the encoded receipts to the historical store if they belong there, else to <paramref name="database"/>.</summary>
         private void StoreReceipts(IWriteOnlyKeyValueStore database, ulong blockNumber, Hash256 blockHash, ReadOnlySpan<byte> rlp, WriteFlags writeFlags)
         {
-            if (!_historicalReceipts.TryWrite(blockNumber, blockHash, rlp)) PutReceipts(database, blockNumber, blockHash, rlp, writeFlags);
+            if (!_historicalReceipts.TryWrite(blockNumber, blockHash, rlp, writeFlags)) PutReceipts(database, blockNumber, blockHash, rlp, writeFlags);
         }
 
         [SkipLocalsInit]
@@ -1775,27 +1777,13 @@ namespace Nethermind.Blockchain.Receipts
                 || _historicalReceipts.Contains(blockNumber, blockHash);
         }
 
-        [SkipLocalsInit]
-        private bool HasBlockInDatabase(ulong blockNumber, Hash256 blockHash)
-        {
-            Span<byte> blockNumPrefixed = stackalloc byte[40];
-            if (_legacyHashKey)
-            {
-                if (_receiptsDb.KeyExists(blockHash)) return true;
-
-                GetBlockNumPrefixedKey(blockNumber, blockHash, blockNumPrefixed);
-                return _receiptsDb.KeyExists(blockNumPrefixed);
-            }
-            else
-            {
-                GetBlockNumPrefixedKey(blockNumber, blockHash, blockNumPrefixed);
-                return _receiptsDb.KeyExists(blockNumPrefixed) || _receiptsDb.KeyExists(blockHash);
-            }
-        }
+        private bool HasBlockInDatabase(ulong blockNumber, Hash256 blockHash) => _legacyHashKey
+            ? _receiptsDb.KeyExists(blockHash) || _receipts.Contains(blockNumber, blockHash)
+            : _receipts.Contains(blockNumber, blockHash) || _receiptsDb.KeyExists(blockHash);
 
         public void Flush()
         {
-            _receiptsDb.FlushOrThrow();
+            _receipts.Flush();
             _transactionDb.FlushOrThrow();
 
             _historicalFlushLock.EnterWriteLock();
@@ -1823,7 +1811,6 @@ namespace Nethermind.Blockchain.Receipts
             }
         }
 
-        [SkipLocalsInit]
         private void RemoveReceiptsCore(Block block)
         {
             // Cancel any queued canonical write for this block so it cannot resurrect the tx-index below. The
@@ -1833,9 +1820,7 @@ namespace Nethermind.Blockchain.Receipts
 
             _receiptsCache.Delete(block.Hash);
 
-            Span<byte> blockNumPrefixed = stackalloc byte[40];
-            GetBlockNumPrefixedKey(block.Number, block.Hash, blockNumPrefixed);
-            _receiptsDb.Remove(blockNumPrefixed);
+            _receipts.Delete(block.Number, block.Hash);
             // After the database, so receipts that are being moved there are not left behind.
             _historicalReceipts.Delete(block.Number, block.Hash);
 
@@ -1854,7 +1839,6 @@ namespace Nethermind.Blockchain.Receipts
             }
         }
 
-        [SkipLocalsInit]
         private void RemoveReceiptsCore(ulong blockNumber, Hash256 blockHash)
         {
             _pendingCanonical.TryRemove(blockHash.ValueHash256, out _);
@@ -1862,9 +1846,7 @@ namespace Nethermind.Blockchain.Receipts
 
             _receiptsCache.Delete(blockHash);
 
-            Span<byte> blockNumPrefixed = stackalloc byte[40];
-            GetBlockNumPrefixedKey(blockNumber, blockHash, blockNumPrefixed);
-            _receiptsDb.Remove(blockNumPrefixed);
+            _receipts.Delete(blockNumber, blockHash);
             _historicalReceipts.Delete(blockNumber, blockHash);
         }
 
@@ -1897,13 +1879,13 @@ namespace Nethermind.Blockchain.Receipts
             _receiptsCache.Clear();
             foreach ((ulong fromInclusive, ulong toExclusive) in ranges)
             {
-                if (fromInclusive < toExclusive) _receiptsDb.ReclaimBlockNumberRange(fromInclusive, toExclusive);
+                if (fromInclusive < toExclusive) _receipts.ReclaimRange(fromInclusive, toExclusive);
             }
         }
 
         private void DeleteRangeFromStorage(ulong fromInclusive, ulong toExclusive)
         {
-            _receiptsDb.DeleteBlockNumberRange(fromInclusive, toExclusive);
+            _receipts.DeleteRange(fromInclusive, toExclusive);
             _historicalReceipts.DeleteRange(fromInclusive, toExclusive);
         }
 

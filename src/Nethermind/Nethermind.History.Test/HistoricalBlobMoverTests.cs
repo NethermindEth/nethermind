@@ -291,7 +291,7 @@ public class HistoricalBlobMoverTests
 
         public IHistoricalBlobWriter BeginWrite(ulong blockNumber) => store.BeginWrite(blockNumber);
         public bool TryBeginWrite(ulong blockNumber, in ValueHash256 blockHash, [NotNullWhen(true)] out IHistoricalBlobWriter? writer) => store.TryBeginWrite(blockNumber, blockHash, out writer);
-        public bool TryWrite(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> payload) => store.TryWrite(blockNumber, blockHash, payload);
+        public bool TryWrite(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> value, WriteFlags writeFlags) => store.TryWrite(blockNumber, blockHash, value, writeFlags);
         public MemoryManager<byte>? Get(ulong blockNumber, in ValueHash256 blockHash) => store.Get(blockNumber, blockHash);
         public bool Contains(ulong blockNumber, in ValueHash256 blockHash) => store.Contains(blockNumber, blockHash);
         public void Delete(ulong blockNumber, in ValueHash256 blockHash) => store.Delete(blockNumber, blockHash);

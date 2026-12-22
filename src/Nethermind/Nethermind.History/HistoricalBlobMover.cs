@@ -48,7 +48,6 @@ public sealed class HistoricalBlobMover(
     [KeyFilter(DbNames.BlockAccessLists)] IHistoricalBlobStore historicalBals,
     ILogManager logManager) : IAsyncDisposable
 {
-    private const int KeyLength = sizeof(ulong) + Hash256.Size;
     private const int MaxChunkEntries = 256;
     private const long MaxChunkBytes = 32 * 1024 * 1024;
     private const ulong ReclaimInterval = 8192;
@@ -58,9 +57,9 @@ public sealed class HistoricalBlobMover(
     // What the pruner is about to delete is not moved.
     private readonly MovedData[] _movedData =
     [
-        new("blocks", blocksDb, historicalBlocks, () => historyPruner.CutoffBlockNumber),
-        new("receipts", receiptsDb.GetColumnDb(ReceiptsColumns.Blocks), historicalReceipts, () => historyPruner.CutoffBlockNumber),
-        new("block access lists", balDb, historicalBals, () => historyPruner.BalCutoffBlockNumber),
+        new("blocks", new BlockKeyedDb(blocksDb), historicalBlocks, () => historyPruner.CutoffBlockNumber),
+        new("receipts", new BlockKeyedDb(receiptsDb.GetColumnDb(ReceiptsColumns.Blocks)), historicalReceipts, () => historyPruner.CutoffBlockNumber),
+        new("block access lists", new BlockKeyedDb(balDb), historicalBals, () => historyPruner.BalCutoffBlockNumber),
     ];
     private readonly Channel<bool> _wakeUps = Channel.CreateBounded<bool>(new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropWrite });
     private readonly CancellationTokenSource _stop = new();
@@ -132,11 +131,11 @@ public sealed class HistoricalBlobMover(
 
                 (ulong from, ulong to) = (heights[rangeStart], heights[i - 1] + 1);
                 rangeStart = i;
-                data.Database.DeleteBlockNumberRange(from, to);
+                data.Database.DeleteRange(from, to);
                 unreclaimed = (from == unreclaimed.To ? unreclaimed.From : from, to);
                 if (to - unreclaimed.From < ReclaimInterval) continue;
 
-                data.Database.ReclaimBlockNumberRange(unreclaimed.From, to);
+                data.Database.ReclaimRange(unreclaimed.From, to);
                 unreclaimed = (to, to);
             }
 
@@ -156,18 +155,14 @@ public sealed class HistoricalBlobMover(
     /// <remarks>Each chunk has its own view, since a view keeps the deleted entries of the chunks before it on disk.</remarks>
     private ulong MoveChunk(MovedData data, ulong start, ulong end, ArrayPoolList<ulong> heights, CancellationToken cancellationToken)
     {
-        Span<byte> from = stackalloc byte[KeyLength];
-        Span<byte> to = stackalloc byte[KeyLength];
-        KeyValueStoreExtensions.GetBlockNumPrefixedKey(start, default, from);
-        KeyValueStoreExtensions.GetBlockNumPrefixedKey(end, default, to);
-        using ISortedView view = ((ISortedKeyValueStore)data.Database).GetViewBetween(from, to);
+        using ISortedView view = data.Database.GetViewBetween(start, end);
 
         long bytes = 0;
         ulong? previous = null;
         while (view.MoveNext())
         {
             // The databases also hold entries under other keys, such as the bare hashes of old versions.
-            if (view.CurrentKey.Length != KeyLength) continue;
+            if (view.CurrentKey.Length != BlockKeyedDb.KeyLength) continue;
 
             ulong height = BinaryPrimitives.ReadUInt64BigEndian(view.CurrentKey);
             if (height == previous) continue;
@@ -192,13 +187,11 @@ public sealed class HistoricalBlobMover(
         // Moved by a pass that stopped before it deleted the entry.
         if (data.Files.Contains(height, blockHash)) return true;
 
-        Span<byte> key = stackalloc byte[KeyLength];
-        KeyValueStoreExtensions.GetBlockNumPrefixedKey(height, blockHash, key);
-        if (!data.Database.KeyExists(key)) return false;
+        if (!data.Database.Contains(height, blockHash)) return false;
 
         using IHistoricalBlobWriter writer = data.Files.BeginWrite(height);
         // Under the lock, not from the view, which still shows an entry that was pruned since.
-        using MemoryManager<byte>? payload = data.Database.GetOwnedMemory(key);
+        using MemoryManager<byte>? payload = data.Database.Get(height, blockHash);
         if (payload is null) return false;
 
         length = payload.Memory.Length;
@@ -217,5 +210,5 @@ public sealed class HistoricalBlobMover(
         _stop.Dispose();
     }
 
-    private sealed record MovedData(string Name, IDb Database, IHistoricalBlobStore Files, Func<ulong?> GetCutoff);
+    private sealed record MovedData(string Name, BlockKeyedDb Database, IHistoricalBlobStore Files, Func<ulong?> GetCutoff);
 }

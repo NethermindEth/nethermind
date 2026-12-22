@@ -372,7 +372,7 @@ public class HistoricalStoreRoutingTests
 
         public IHistoricalBlobWriter BeginWrite(ulong blockNumber) => inner.BeginWrite(blockNumber);
         public bool TryBeginWrite(ulong blockNumber, in ValueHash256 blockHash, [NotNullWhen(true)] out IHistoricalBlobWriter? writer) => inner.TryBeginWrite(blockNumber, blockHash, out writer);
-        public bool TryWrite(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> payload) => inner.TryWrite(blockNumber, blockHash, payload);
+        public bool TryWrite(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> value, WriteFlags writeFlags) => inner.TryWrite(blockNumber, blockHash, value, writeFlags);
         public MemoryManager<byte>? Get(ulong blockNumber, in ValueHash256 blockHash) => _lookedUp.Add(blockNumber) ? null : inner.Get(blockNumber, blockHash);
         public bool Contains(ulong blockNumber, in ValueHash256 blockHash) => !_lookedUp.Add(blockNumber) && inner.Contains(blockNumber, blockHash);
         public void Delete(ulong blockNumber, in ValueHash256 blockHash) => inner.Delete(blockNumber, blockHash);

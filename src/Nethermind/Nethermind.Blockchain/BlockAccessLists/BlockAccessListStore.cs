@@ -20,12 +20,11 @@ namespace Nethermind.Blockchain.BlockAccessLists;
 
 public class BlockAccessListStore : IBlockAccessListStore
 {
-    private const int KeyLength = 40;
-
     /// <inheritdoc/>
     public Lock WriteLock { get; } = new();
 
     private readonly IDb _balDb;
+    private readonly BlockKeyedDb _bals;
     private readonly IHistoricalBlobStore _historicalBals;
     private readonly BlockAccessListDecoder _balDecoder;
     // Like a block body, a lost BAL cannot be regenerated, so the barrier must make it durable before state. Null when off.
@@ -39,6 +38,7 @@ public class BlockAccessListStore : IBlockAccessListStore
         IStatePersistenceBarrier? persistenceBarrier = null)
     {
         _balDb = balDb;
+        _bals = new BlockKeyedDb(balDb);
         _historicalBals = historicalBals;
         _balDecoder = decoder ?? new();
 
@@ -59,17 +59,12 @@ public class BlockAccessListStore : IBlockAccessListStore
 
     public void Insert(ulong blockNumber, Hash256 blockHash, scoped ReadOnlySpan<byte> encodedBal)
     {
-        if (!_historicalBals.TryWrite(blockNumber, blockHash, encodedBal)) InsertToDb(blockNumber, blockHash, encodedBal);
+        if (!_historicalBals.TryWrite(blockNumber, blockHash, encodedBal, WriteFlags.None)) InsertToDb(blockNumber, blockHash, encodedBal);
     }
 
     /// <remarks>Also takes the deferred writes, as the persistence barrier syncs only the log of the database.</remarks>
-    [SkipLocalsInit]
-    private void InsertToDb(ulong blockNumber, Hash256 blockHash, scoped ReadOnlySpan<byte> encodedBal)
-    {
-        Span<byte> key = stackalloc byte[KeyLength];
-        KeyValueStoreExtensions.GetBlockNumPrefixedKey(blockNumber, blockHash, key);
-        _balDb.PutSpan(key, encodedBal);
-    }
+    private void InsertToDb(ulong blockNumber, Hash256 blockHash, scoped ReadOnlySpan<byte> encodedBal) =>
+        _bals.TryWrite(blockNumber, blockHash, encodedBal, WriteFlags.None);
 
     public void InsertFromBlockDeferred(Block block)
     {
@@ -95,15 +90,12 @@ public class BlockAccessListStore : IBlockAccessListStore
         _pending.Publish(block.Number, blockHash, rlp);
     }
 
-    [SkipLocalsInit]
     public MemoryManager<byte>? GetRlp(ulong blockNumber, Hash256 blockHash)
     {
         MemoryManager<byte>? rlp = GetPendingOrHistorical(blockNumber, blockHash);
         if (rlp is not null) return rlp;
 
-        Span<byte> key = stackalloc byte[KeyLength];
-        KeyValueStoreExtensions.GetBlockNumPrefixedKey(blockNumber, blockHash, key);
-        rlp = _balDb.GetOwnedMemory(key);
+        rlp = _bals.Get(blockNumber, blockHash);
         if (rlp is not null) return rlp;
 
         // Moved there since the first look.
@@ -130,19 +122,14 @@ public class BlockAccessListStore : IBlockAccessListStore
     public int AppendRlps(ReadOnlySpan<ulong> blockNumbers, ReadOnlySpan<ValueHash256> blockHashes, ArrayPoolList<byte> destination, Span<Range?> ranges, long byteLimit)
     {
         AppendingDecoder decoder = new(destination, destination.Count, Math.Max(byteLimit, 0));
-        using ArrayPoolSpan<byte> keys = new(blockHashes.Length * KeyLength);
         int runStart = 0;
         // The run at the end is appended at the index after the last list.
         for (int i = 0; i <= blockHashes.Length; i++)
         {
             using MemoryManager<byte>? rlp = i < blockHashes.Length ? GetPendingOrHistorical(blockNumbers[i], blockHashes[i]) : null;
-            if (i < blockHashes.Length && rlp is null)
-            {
-                KeyValueStoreExtensions.GetBlockNumPrefixedKey(blockNumbers[i], blockHashes[i], keys.Slice((i - runStart) * KeyLength, KeyLength));
-                continue;
-            }
+            if (i < blockHashes.Length && rlp is null) continue;
 
-            int appended = AppendStored(keys, blockNumbers[runStart..i], blockHashes[runStart..i], destination, ranges[runStart..i], decoder) + runStart;
+            int appended = AppendStored(blockNumbers[runStart..i], blockHashes[runStart..i], destination, ranges[runStart..i], decoder) + runStart;
             if (appended < i)
             {
                 if (decoder.LimitExceeded) return appended;
@@ -166,12 +153,12 @@ public class BlockAccessListStore : IBlockAccessListStore
     }
 
     /// <returns>How many lists of the run have their range set. The next one is over the limit or in the historical store.</returns>
-    private int AppendStored(ReadOnlySpan<byte> keys, ReadOnlySpan<ulong> blockNumbers, ReadOnlySpan<ValueHash256> blockHashes, ArrayPoolList<byte> destination, Span<Range?> ranges, AppendingDecoder decoder)
+    private int AppendStored(ReadOnlySpan<ulong> blockNumbers, ReadOnlySpan<ValueHash256> blockHashes, ArrayPoolList<byte> destination, Span<Range?> ranges, AppendingDecoder decoder)
     {
         if (ranges.IsEmpty) return 0;
 
         int end = destination.Count;
-        _balDb.GetMany<Range?, AppendingDecoder>(keys[..(ranges.Length * KeyLength)], KeyLength, ranges, decoder);
+        _bals.GetMany<Range?, AppendingDecoder>(blockNumbers, blockHashes, ranges, decoder);
         for (int i = 0; i < ranges.Length; i++)
         {
             if (ranges[i] is { } range)
@@ -213,15 +200,12 @@ public class BlockAccessListStore : IBlockAccessListStore
         }
     }
 
-    [SkipLocalsInit]
     public bool Exists(ulong blockNumber, Hash256 blockHash)
     {
         if (_pending?.Contains(blockHash) == true) return true;
 
-        Span<byte> key = stackalloc byte[KeyLength];
-        KeyValueStoreExtensions.GetBlockNumPrefixedKey(blockNumber, blockHash, key);
         return _historicalBals.Contains(blockNumber, blockHash)
-            || _balDb.KeyExists(key)
+            || _bals.Contains(blockNumber, blockHash)
             // Moved there since the first look.
             || _historicalBals.Contains(blockNumber, blockHash);
     }
@@ -261,28 +245,25 @@ public class BlockAccessListStore : IBlockAccessListStore
             }
         }
 
-        _balDb.ReclaimBlockNumberRange(fromInclusive, toExclusive);
+        _bals.ReclaimRange(fromInclusive, toExclusive);
     }
 
     public void Flush()
     {
-        _balDb.FlushOrThrow();
+        _bals.Flush();
         _historicalBals.Flush();
     }
 
-    [SkipLocalsInit]
     private void Remove(ulong blockNumber, Hash256 blockHash)
     {
-        Span<byte> key = stackalloc byte[KeyLength];
-        KeyValueStoreExtensions.GetBlockNumPrefixedKey(blockNumber, blockHash, key);
-        _balDb.Remove(key);
+        _bals.Delete(blockNumber, blockHash);
         // After the database, so a list that is being moved there is not left behind.
         _historicalBals.Delete(blockNumber, blockHash);
     }
 
     private void RemoveRange(ulong fromInclusive, ulong toExclusive)
     {
-        _balDb.DeleteBlockNumberRange(fromInclusive, toExclusive);
+        _bals.DeleteRange(fromInclusive, toExclusive);
         _historicalBals.DeleteRange(fromInclusive, toExclusive);
     }
 }

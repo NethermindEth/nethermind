@@ -9,6 +9,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.IO;
 using Nethermind.Blockchain.Synchronization;
+using Nethermind.Core;
 using Nethermind.Core.Crypto;
 
 namespace Nethermind.Blockchain.Historical;
@@ -51,13 +52,13 @@ public sealed class HistoricalBlobStore : IHistoricalBlobStore, IDisposable
         return writer is not null;
     }
 
-    public bool TryWrite(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> payload)
+    public bool TryWrite(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> value, WriteFlags writeFlags)
     {
         if (!TryBeginWrite(blockNumber, blockHash, out IHistoricalBlobWriter? writer)) return false;
 
         using (writer)
         {
-            writer.Write(payload);
+            writer.Write(value);
             writer.Commit(blockHash);
         }
 
