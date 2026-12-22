@@ -222,6 +222,12 @@ public class BeaconPeerPersistenceTests
 
     private sealed class FixedIpResolver : IIPResolver
     {
+        public event EventHandler<IIPResolver.NethermindIp>? Resolved
+        {
+            add { }
+            remove { }
+        }
+
         public ValueTask<IIPResolver.NethermindIp> Resolve(CancellationToken token) => ValueTask.FromResult(new IIPResolver.NethermindIp(IPAddress.Loopback, IPAddress.Loopback));
     }
 }

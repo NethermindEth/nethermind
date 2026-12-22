@@ -105,7 +105,7 @@ internal static partial class XdcExtensions
     public static bool ValidateBlockInfo(this BlockRoundInfo blockInfo, XdcBlockHeader blockHeader) =>
         (blockInfo.BlockNumber == blockHeader.Number)
         && (blockInfo.Hash == blockHeader.Hash)
-        && (blockInfo.Round == blockHeader.ExtraConsensusData.BlockRound);
+        && (blockInfo.Round == blockHeader.ExtraConsensusData?.BlockRound);
 
     public static Signature DecodeSignature(this ref RlpReader decoderContext)
     {

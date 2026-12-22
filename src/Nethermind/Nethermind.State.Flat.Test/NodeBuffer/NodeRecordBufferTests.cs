@@ -541,6 +541,33 @@ public class NodeRecordBufferTests
     }
 
     [Test]
+    public void Root_index_spreads_roots_whose_leading_bytes_collide([Values] bool storage)
+    {
+        using NodeRecordBuffer buffer = new(0, GenerationBytes);
+        using NodeRecordBufferPin retain = buffer.PinHead();
+        ValueHash256 root = Root(0);
+        Hash256[] keys = new Hash256[storage ? 4096 : 1024];
+        ulong[] pointers = new ulong[keys.Length];
+        for (int i = 0; i < keys.Length; i++)
+        {
+            // Equal leading bytes, so a slot taken from the first word would put every one in the same chain.
+            byte[] bytes = new byte[32];
+            BinaryPrimitives.WriteInt32BigEndian(bytes.AsSpan(28), i);
+            keys[i] = new Hash256(bytes);
+            pointers[i] = Append(buffer, Leaf(i, 8));
+            buffer.SetRoot(storage ? keys[i] : null, storage ? root : keys[i].ValueHash256, pointers[i]);
+        }
+
+        ulong[] slots = (ulong[])typeof(NodeRecordBuffer).GetField(storage ? "_storageRootIndex" : "_stateRootIndex", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(buffer)!;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(keys.Select(key => buffer.FindRoot(storage ? key : null, storage ? root : key.ValueHash256, ulong.MaxValue)), Is.EqualTo(pointers));
+            Assert.That(slots.Count(static slot => slot != 0), Is.GreaterThan(keys.Length / 2));
+        }
+    }
+
+    [Test]
     public void Root_index_returns_the_newest_matching_root([Values] bool storage)
     {
         using NodeRecordBuffer buffer = new(0, GenerationBytes);
@@ -557,7 +584,7 @@ public class NodeRecordBufferTests
             buffer.SetRoot(address, roots[i], pointers[i]);
         }
 
-        Hash256 otherAddress = storage ? SameSlotAddress(address!) : Hash256.Zero;
+        Hash256 otherAddress = storage ? NeighbourAddress(address!) : Hash256.Zero;
         ulong otherAddressPointer = Append(buffer, Leaf(-2, 8));
         buffer.SetRoot(otherAddress, roots[0], otherAddressPointer);
         pointers[1] = Append(buffer, Leaf(-3, 8));
@@ -675,7 +702,7 @@ public class NodeRecordBufferTests
         Assert.That(failures, Is.Empty);
     }
 
-    private static Hash256 SameSlotAddress(Hash256 address)
+    private static Hash256 NeighbourAddress(Hash256 address)
     {
         byte[] bytes = address.BytesToArray();
         bytes[^1] ^= 1;

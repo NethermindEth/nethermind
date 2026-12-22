@@ -24,6 +24,8 @@ using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Modules;
 using Nethermind.Int256;
 using Nethermind.Logging;
+using Nethermind.Merge.Plugin.Synchronization;
+using Nethermind.Merge.Plugin;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
 using Nethermind.Specs.Test;
@@ -32,6 +34,8 @@ using Nethermind.Stats;
 using Nethermind.Stats.Model;
 using Nethermind.Synchronization.FastBlocks;
 using Nethermind.Synchronization.ParallelSync;
+using Nethermind.Synchronization.Test.ParallelSync;
+using Nethermind.Synchronization.Test.Mocks;
 using Nethermind.Synchronization.Peers;
 using Nethermind.Synchronization.Peers.AllocationStrategies;
 using Nethermind.Synchronization.Reporting;
@@ -39,6 +43,9 @@ using Nethermind.Stats.SyncLimits;
 using NSubstitute;
 using NUnit.Framework;
 using BlockTree = Nethermind.Blockchain.BlockTree;
+
+using Nethermind.Core.Test.Threading;
+using Nethermind.Core.Exceptions;
 
 namespace Nethermind.Synchronization.Test.FastBlocks;
 
@@ -505,7 +512,7 @@ public class FastHeadersSyncTests
     /// <c>FirstBatch</c>, so its headers cannot link to the chain until <c>FirstBatch</c> is
     /// answered. A response to it goes to `_dependencies` instead of being inserted.
     /// </summary>
-    private sealed class DependentBatchScenario : IDisposable
+    internal sealed class DependentBatchScenario : IDisposable
     {
         public IBlockTree PeerChain { get; } = CachedBlockTreeBuilder.OfLength(1000);
         public ISyncPeerPool SyncPeerPool { get; } = Substitute.For<ISyncPeerPool>();
@@ -513,6 +520,9 @@ public class FastHeadersSyncTests
         public HeadersSyncBatch FirstBatch { get; }
         public HeadersSyncBatch DependentBatch { get; }
         public ulong? LowestInserted => _localBlockTree.LowestInsertedHeader?.Number;
+
+        /// <summary>The total difficulty the local tree stores for <paramref name="header"/>.</summary>
+        public UInt256? StoredTotalDifficulty(BlockHeader header) => _localBlockTree.GetTotalDifficulty(header);
 
         private readonly IBlockTree _localBlockTree;
 
@@ -758,28 +768,52 @@ public class FastHeadersSyncTests
     // re-requesting the whole batch would reject and re-queue it forever.
     [TestCase(100, 100, TestName = "Part of the batch is still needed")]
     [TestCase(0, 0, TestName = "All of the batch is already stored")]
-    public async Task Does_not_add_dependency_above_lowest_inserted(int storedFromOffset, int expectedFillerSize)
+    [TestCase(-1, 0, TestName = "Only the stored boundary is returned")]
+    [CancelAfter(30000)]
+    public async Task Does_not_add_dependency_above_lowest_inserted(int storedFromOffset, int expectedFillerSize, CancellationToken token)
     {
         using DependentBatchScenario scenario = new();
         HeadersSyncBatch dependentBatch = scenario.DependentBatch;
 
+        bool storedBoundaryOnly = storedFromOffset < 0;
+        if (storedBoundaryOnly)
+        {
+            dependentBatch.StartNumber = dependentBatch.EndNumber;
+            dependentBatch.RequestSize = 1;
+            storedFromOffset = 0;
+        }
         ArrayPoolList<BlockHeader?> response = [with(dependentBatch.RequestSize)];
         for (int i = 0; i < dependentBatch.RequestSize; i++)
         {
-            response.Add(Build.A.BlockHeader.WithNumber(dependentBatch.StartNumber + (ulong)i).TestObject);
+            response.Add(storedBoundaryOnly
+                ? scenario.PeerChain.FindHeader(dependentBatch.StartNumber + (ulong)i)
+                : Build.A.BlockHeader.WithNumber(dependentBatch.StartNumber + (ulong)i).TestObject);
         }
         dependentBatch.Response = response;
 
-        scenario.Feed.PinnedLowestInserted = Build.A.BlockHeader
-            .WithNumber(dependentBatch.StartNumber + (ulong)storedFromOffset).TestObject;
+        scenario.Feed.PinnedLowestInserted = storedBoundaryOnly
+            ? scenario.PeerChain.FindHeader(dependentBatch.StartNumber)
+            : Build.A.BlockHeader.WithNumber(dependentBatch.StartNumber + (ulong)storedFromOffset).TestObject;
+        scenario.Feed.PinnedLowestInsertedTotalDifficulty = storedBoundaryOnly
+            ? scenario.PeerChain.GetTotalDifficulty(scenario.Feed.PinnedLowestInserted!)
+            : 1_000_000_000;
 
         // Accounted for, so the batch is not re-queued whole.
-#pragma warning disable NUnit2045 // Keep the state-changing response or range admission separate from dependent state checks.
-        Assert.That(scenario.Feed.HandleResponse(dependentBatch), Is.EqualTo(SyncResponseHandlingResult.OK));
-#pragma warning restore NUnit2045
-        Assert.That(Dependencies(scenario.Feed).Count, Is.Zero, "batch must not reach _dependencies");
+        PeerInfo peer = dependentBatch.ResponseSourcePeer!;
+        peer.RecordNoProgress(AllocationContexts.Headers);
+        SyncResponseHandlingResult result = default;
+        await SyncDispatcherTests.DispatchOnce(dependentBatch, Substitute.For<ISyncDownloader<HeadersSyncBatch>>(),
+            SyncPeerPoolTests.CreateIssuedRequestPool(peer), AllocationContexts.Headers, token,
+            handleResponse: (batch, source) => result = scenario.Feed.HandleResponse(batch, source!));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(SyncResponseHandlingResult.Emptish));
+            Assert.That(dependentBatch.InsertedHeadersCount, Is.Zero);
+            Assert.That(peer.HasNoProgress(AllocationContexts.Headers), Is.True);
+            Assert.That(Dependencies(scenario.Feed).Count, Is.Zero, "batch must not reach _dependencies");
+        }
 
-        using HeadersSyncBatch? next = await scenario.Feed.TryPrepareRequest();
+        using HeadersSyncBatch? next = await scenario.Feed.PrepareRequest(token);
         Assert.That(next, Is.Not.Null);
         if (expectedFillerSize > 0)
         {
@@ -794,6 +828,68 @@ public class FastHeadersSyncTests
             // Nothing of this range is outstanding, so sync must have moved below it.
             Assert.That(next!.EndNumber, Is.LessThan(dependentBatch.StartNumber));
         }
+    }
+
+    [Test]
+    public async Task Response_overlapping_lowest_inserted_preserves_anchor([Values] bool conflictingHash)
+    {
+        using DependentBatchScenario scenario = new(requestSize: 3);
+        BlockHeader anchor = scenario.PeerChain.FindHeader(scenario.FirstBatch.EndNumber)!;
+        scenario.FirstBatch.Response = new ArrayPoolList<BlockHeader?>(3) { null, null, anchor };
+        scenario.Feed.ThrowAfterInsert = new InvalidOperationException("failure after partial insertion");
+        Assert.Throws<InvalidOperationException>(() => scenario.Feed.HandleResponse(scenario.FirstBatch));
+        scenario.Feed.ThrowAfterInsert = null;
+        using HeadersSyncBatch? outstandingFiller = await scenario.Feed.TryPrepareRequest();
+        using HeadersSyncBatch? overlap = await scenario.Feed.TryPrepareRequest();
+        Assert.That(overlap, Is.Not.Null);
+        ulong lowest = scenario.LowestInserted!.Value;
+        UInt256? totalDifficulty = scenario.StoredTotalDifficulty(anchor);
+        Assert.That(overlap!.EndNumber, Is.EqualTo(lowest), "whole-range retry overlaps the partially inserted header");
+        overlap.ResponseSourcePeer = scenario.DependentBatch.ResponseSourcePeer;
+        overlap.Response = new ArrayPoolList<BlockHeader?>(3)
+        {
+            scenario.PeerChain.FindHeader(lowest - 2),
+            scenario.PeerChain.FindHeader(lowest - 1),
+            conflictingHash
+                ? Build.A.BlockHeader.WithParent(scenario.PeerChain.FindHeader(lowest - 1)!).WithDifficulty(123).TestObject
+                : anchor
+        };
+
+        scenario.Feed.HandleResponse(overlap);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(scenario.LowestInserted, Is.EqualTo(conflictingHash ? lowest : lowest - 2));
+            Assert.That(scenario.StoredTotalDifficulty(anchor), Is.EqualTo(totalDifficulty));
+            Assert.That(Dependencies(scenario.Feed), Is.Empty);
+        }
+        if (conflictingHash)
+        {
+            scenario.SyncPeerPool.Received(1).ReportBreachOfProtocol(
+                overlap.ResponseSourcePeer!, DisconnectReason.UnexpectedHeaderHash, Arg.Any<string>());
+        }
+        else
+        {
+            scenario.SyncPeerPool.DidNotReceive().ReportBreachOfProtocol(
+                Arg.Any<PeerInfo>(), Arg.Any<DisconnectReason>(), Arg.Any<string>());
+            return;
+        }
+
+        using HeadersSyncBatch? retry = await scenario.Feed.TryPrepareRequest();
+        Assert.That(retry, Is.Not.Null);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(retry!.StartNumber, Is.EqualTo(overlap.StartNumber));
+            Assert.That(retry.EndNumber, Is.EqualTo(conflictingHash ? lowest : lowest - 1));
+        }
+        RespondWithChainHeaders(scenario, retry);
+        if (conflictingHash)
+        {
+            using HeadersSyncBatch? filler = await scenario.Feed.TryPrepareRequest();
+            Assert.That(filler, Is.Not.Null);
+            RespondWithChainHeaders(scenario, filler!);
+        }
+        Assert.That(scenario.LowestInserted, Is.EqualTo(lowest - 2));
     }
 
     // A range can overlap a dependency once `RequeueAsNewBatch` re-queues it whole, so a response's
@@ -1370,45 +1466,14 @@ public class FastHeadersSyncTests
             using HeadersSyncBatch? next = await feed.TryPrepareRequest();
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(result, Is.EqualTo(SyncResponseHandlingResult.OK));
+                // The stored header is counted, but nothing new is inserted.
+                Assert.That(result, Is.EqualTo(SyncResponseHandlingResult.Emptish));
                 Assert.That(next?.EndNumber, Is.EqualTo(pivot.Number - 1), "only the range below the stored header is requested again");
                 Assert.That(localBlockTree.LowestInsertedHeader?.Number, Is.EqualTo(pivot.Number));
             }
             syncPeerPool.Received(1).ReportBreachOfProtocol(otherChainPeer, DisconnectReason.HeaderBatchOnDifferentBranch, Arg.Any<string>());
             syncPeerPool.DidNotReceive().ReportNoSyncProgress(Arg.Any<PeerInfo>(), Arg.Any<AllocationContexts>());
         }
-    }
-
-    [Test]
-    public async Task Validates_the_header_below_a_stored_lowest_inserted_header_against_the_expected_header()
-    {
-        IBlockTree remoteBlockTree = Build.A.BlockTree().OfHeadersOnly.OfChainLength(1001).TestObject;
-        BlockHeader pivot = remoteBlockTree.FindHeader(1000, BlockTreeLookupOptions.None)!;
-        TestSyncConfig syncConfig = CreatePivotSyncConfig(remoteBlockTree, pivot);
-        IBlockTree localBlockTree = Build.A.BlockTree().WithoutSettingHead.WithSyncConfig(syncConfig).TestObject;
-        ISyncPeerPool syncPeerPool = Substitute.For<ISyncPeerPool>();
-        using TestableHeadersSyncFeed feed = new(localBlockTree, syncPeerPool, syncConfig, new NullSyncReport(), LimboLogs.Instance);
-        feed.InitializeFeed();
-        // The lowest inserted header is below the pivot while the header expected next is still the pivot.
-        ulong lowestInsertedNumber = pivot.Number - 1;
-        feed.PinnedLowestInserted = remoteBlockTree.FindHeader(lowestInsertedNumber, BlockTreeLookupOptions.None);
-
-        using HeadersSyncBatch batch = (await feed.TryPrepareRequest())!;
-        List<BlockHeader?> headers = [];
-        for (ulong number = batch.StartNumber; number <= batch.EndNumber; number++)
-        {
-            headers.Add(number <= lowestInsertedNumber ? remoteBlockTree.FindHeader(number, BlockTreeLookupOptions.None) : null);
-        }
-        batch.Response = headers.ToPooledList();
-        batch.ResponseSourcePeer = new PeerInfo(Substitute.For<ISyncPeer>());
-        feed.HandleResponse(batch);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(localBlockTree.LowestInsertedHeader, Is.Null, "nothing is inserted before the expected header");
-            Assert.That(Dependencies(feed), Does.ContainKey(lowestInsertedNumber - 1), "the headers below the stored one wait for the expected header");
-        }
-        syncPeerPool.DidNotReceive().ReportBreachOfProtocol(Arg.Any<PeerInfo>(), Arg.Any<DisconnectReason>(), Arg.Any<string>());
     }
 
     /// <summary>
@@ -1694,6 +1759,249 @@ public class FastHeadersSyncTests
         }
     }
 
+    // A restart with LowestInsertedHeader == sync pivot must resume below the pivot. Otherwise the batch below the pivot is
+    // parked forever as a dependency at pivot - 1 and, once the memory budget is full, PrepareRequest keeps looping in
+    // HandleDependentBatches while holding the reset read lock.
+    [Test]
+    public async Task Restart_with_only_the_pivot_inserted_connects_headers_below_the_pivot()
+    {
+        (BlockTree tree, HeadersSyncFeed feed, IBlockTree remote, BlockHeader pivot, TotalDifficultyHidingBlockTree feedTree) = CreateFeedRestartedAtPivot();
+        using HeadersSyncFeed _ = feed;
+        using CancellationTokenSource spinStop = new();
+        feed.InitializeFeed();
+
+        using HeadersSyncBatch batch = (await feed.PrepareRequest(spinStop.Token))!;
+        Assert.That(batch.EndNumber, Is.EqualTo(pivot.Number - 1), "the stored pivot is consumed from the persisted portion");
+        batch.Response = remote.FindHeaders(remote.FindHeader(batch.StartNumber, BlockTreeLookupOptions.None)!.Hash!, batch.RequestSize, 0, false)!;
+        feed.HandleResponse(batch);
+
+        Task<HeadersSyncBatch?> next = Task.Factory.StartNew(() => feed.PrepareRequest(spinStop.Token), CancellationToken.None,
+            TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap();
+        bool returned = await Task.WhenAny(next, Task.Delay(TimeSpan.FromSeconds(5))) == next;
+        spinStop.Cancel(); // Lets a spinning PrepareRequest throw out of HandleDependentBatches and release the read lock.
+        try { using HeadersSyncBatch? __ = await next.WaitAsync(TimeSpan.FromSeconds(10)); } catch (OperationCanceledException) { }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(returned, Is.True, "PrepareRequest did not return within 5s: it spins on the dependency at pivot - 1");
+            Assert.That(tree.LowestInsertedHeader?.Number, Is.EqualTo(batch.StartNumber), "headers below the pivot never connect");
+        }
+    }
+
+    // A chain whose headers carry non-zero difficulty (e.g. AuRa): when the total difficulty of the lowest inserted
+    // header cannot be read, the total difficulty of the headers below it must not be derived from that header alone.
+    [Test]
+    public async Task Restart_with_only_the_pivot_inserted_on_a_chain_with_difficulty_connects_headers_below_the_pivot()
+    {
+        (BlockTree tree, HeadersSyncFeed feed, IBlockTree remote, BlockHeader pivot, TotalDifficultyHidingBlockTree feedTree) =
+            CreateFeedRestartedAtPivot(postMerge: false);
+        using HeadersSyncFeed _ = feed;
+        Assert.That(pivot.Difficulty, Is.Not.Zero);
+        feed.InitializeFeed();
+        feedTree.HideTotalDifficultyOf(tree.LowestInsertedHeader!);
+
+        using HeadersSyncBatch batch = (await feed.TryPrepareRequest())!;
+        batch.Response = remote.FindHeaders(remote.FindHeader(batch.StartNumber, BlockTreeLookupOptions.None)!.Hash!, batch.RequestSize, 0, false)!;
+        feed.HandleResponse(batch);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tree.LowestInsertedHeader?.Number, Is.EqualTo(batch.StartNumber));
+            Assert.That(tree.FindCanonicalBlockInfo(pivot.Number - 1)?.TotalDifficulty,
+                Is.EqualTo(remote.GetTotalDifficulty(remote.FindHeader(pivot.Number - 1, BlockTreeLookupOptions.None)!)));
+        }
+    }
+
+    // A response that still covers the lowest inserted header while that header has no readable total difficulty: the
+    // total difficulty below it must come from the expected next header, not be derived from it.
+    [Test]
+    public async Task Response_covering_the_lowest_inserted_header_without_total_difficulty_connects_headers_below_it()
+    {
+        (BlockTree tree, HeadersSyncFeed feed, IBlockTree remote, BlockHeader pivot, TotalDifficultyHidingBlockTree feedTree) =
+            CreateFeedRestartedAtPivot(postMerge: false);
+        using HeadersSyncFeed _ = feed;
+        feed.InitializeFeed();
+        feedTree.HideTotalDifficultyOf(tree.LowestInsertedHeader!);
+        Assert.That(feedTree.GetTotalDifficulty(tree.LowestInsertedHeader!), Is.Null);
+        UInt256? expectedTd = remote.GetTotalDifficulty(remote.FindHeader(pivot.Number - 1, BlockTreeLookupOptions.None)!);
+
+        using (HeadersSyncBatch batch = (await feed.TryPrepareRequest())!)
+        {
+            Assert.That(batch.EndNumber, Is.EqualTo(pivot.Number - 1));
+            batch.StartNumber++; // The response ends at the stored pivot.
+            batch.Response = remote.FindHeaders(remote.FindHeader(batch.StartNumber, BlockTreeLookupOptions.None)!.Hash!, batch.RequestSize, 0, false)!;
+            Assert.DoesNotThrow(() => feed.HandleResponse(batch));
+        }
+
+        for (int i = 0; i < 4 && tree.LowestInsertedHeader!.Number == pivot.Number; i++)
+        {
+            using HeadersSyncBatch? filler = await feed.TryPrepareRequest();
+            if (filler is null) continue;
+            filler.Response = remote.FindHeaders(remote.FindHeader(filler.StartNumber, BlockTreeLookupOptions.None)!.Hash!, filler.RequestSize, 0, false)!;
+            feed.HandleResponse(filler);
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tree.LowestInsertedHeader?.Number, Is.LessThan(pivot.Number));
+            Assert.That(tree.FindCanonicalBlockInfo(pivot.Number - 1)?.TotalDifficulty, Is.EqualTo(expectedTd));
+        }
+    }
+
+    // Post-merge variant of the test above: the stored lowest header has no total difficulty and zero difficulty, so
+    // deriving from it would give the parent a total difficulty of zero instead of the remote one.
+    [Test]
+    public async Task Post_merge_response_covering_the_lowest_inserted_header_without_total_difficulty_keeps_the_remote_total_difficulty()
+    {
+        (BlockTree tree, HeadersSyncFeed feed, IBlockTree remote, BlockHeader pivot, TotalDifficultyHidingBlockTree feedTree) =
+            CreateFeedRestartedAtPivot(postMerge: true);
+        using HeadersSyncFeed _ = feed;
+        feed.InitializeFeed();
+        feedTree.HideTotalDifficultyOf(tree.LowestInsertedHeader!);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tree.LowestInsertedHeader!.Difficulty.IsZero, Is.True);
+            Assert.That(feedTree.GetTotalDifficulty(tree.LowestInsertedHeader), Is.Null);
+        }
+        UInt256 expectedTd = remote.GetTotalDifficulty(remote.FindHeader(pivot.Number - 1, BlockTreeLookupOptions.None)!)!.Value;
+        Assert.That(expectedTd.IsZero, Is.False);
+
+        using (HeadersSyncBatch batch = (await feed.TryPrepareRequest())!)
+        {
+            batch.StartNumber++;
+            batch.Response = remote.FindHeaders(remote.FindHeader(batch.StartNumber, BlockTreeLookupOptions.None)!.Hash!, batch.RequestSize, 0, false)!;
+            feed.HandleResponse(batch);
+        }
+
+        for (int i = 0; i < 4 && tree.LowestInsertedHeader!.Number == pivot.Number; i++)
+        {
+            using HeadersSyncBatch? filler = await feed.TryPrepareRequest();
+            if (filler is null) continue;
+            filler.Response = remote.FindHeaders(remote.FindHeader(filler.StartNumber, BlockTreeLookupOptions.None)!.Hash!, filler.RequestSize, 0, false)!;
+            feed.HandleResponse(filler);
+        }
+
+        Assert.That(tree.FindCanonicalBlockInfo(pivot.Number - 1)?.TotalDifficulty, Is.EqualTo(expectedTd));
+    }
+
+    // A stored lowest header with zero difficulty and no total difficulty above headers with difficulty (a pivot after
+    // the merge, history before it): the total difficulty of the headers below it must not be derived from it.
+    // Simulated by zeroing the difficulty of the stored pivot object (its cached hash is unchanged).
+    [Test]
+    public async Task Lowest_inserted_header_without_total_difficulty_and_zero_difficulty_still_connects_headers_below_it()
+    {
+        (BlockTree tree, HeadersSyncFeed feed, IBlockTree remote, BlockHeader _, TotalDifficultyHidingBlockTree feedTree) =
+            CreateFeedRestartedAtPivot(postMerge: false);
+        using HeadersSyncFeed __ = feed;
+        feed.InitializeFeed();
+        feedTree.HideTotalDifficultyOf(tree.LowestInsertedHeader!);
+        tree.LowestInsertedHeader!.Difficulty = UInt256.Zero;
+
+        using HeadersSyncBatch batch = (await feed.TryPrepareRequest())!;
+        batch.StartNumber++;
+        batch.Response = remote.FindHeaders(remote.FindHeader(batch.StartNumber, BlockTreeLookupOptions.None)!.Hash!, batch.RequestSize, 0, false)!;
+        Assert.DoesNotThrow(() => feed.HandleResponse(batch));
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task Restart_with_only_the_pivot_inserted_syncs_every_header_with_its_total_difficulty(bool postMerge)
+    {
+        (BlockTree tree, HeadersSyncFeed feed, IBlockTree remote, BlockHeader pivot, TotalDifficultyHidingBlockTree feedTree) = CreateFeedRestartedAtPivot(postMerge);
+        using HeadersSyncFeed _ = feed;
+        feed.InitializeFeed();
+        await AssertSyncCompletes(remote, tree, feed, 1);
+        AssertSameCanonicalChain(remote, tree, pivot.Number);
+    }
+
+    // A restart after a partial sync below the pivot reloads the lowest inserted header without total difficulty.
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task Restart_below_the_pivot_syncs_every_header_with_its_total_difficulty(bool postMerge)
+    {
+        BlockTreeBuilder remoteBuilder = Build.A.BlockTree();
+        if (postMerge) remoteBuilder = remoteBuilder.WithPostMergeRules();
+        IBlockTree remote = remoteBuilder.OfHeadersOnly.OfChainLength(1001).TestObject;
+        BlockHeader pivot = remote.FindHeader(1000, BlockTreeLookupOptions.None)!;
+        TestSyncConfig syncConfig = CreatePivotSyncConfig(remote, pivot);
+        Func<BlockTreeBuilder> createBuilderOverSharedDbs = SharedDbsBlockTreeBuilderFactory(syncConfig);
+        BlockTreeBuilder builderBeforeRestart = createBuilderOverSharedDbs();
+        using (HeadersSyncFeed feedBeforeRestart = CreateFeed(builderBeforeRestart, syncConfig, Substitute.For<IPoSSwitcher>()))
+        {
+            feedBeforeRestart.InitializeFeed();
+            using HeadersSyncBatch batch = (await feedBeforeRestart.TryPrepareRequest())!;
+            AnswerFrom(remote, batch, new PeerInfo(Substitute.For<ISyncPeer>()));
+            feedBeforeRestart.HandleResponse(batch);
+        }
+        ulong lowestBeforeRestart = builderBeforeRestart.TestObject.LowestInsertedHeader!.Number;
+        Assert.That(lowestBeforeRestart, Is.LessThan(pivot.Number));
+
+        BlockTreeBuilder builderAfterRestart = createBuilderOverSharedDbs();
+        Assert.That(builderAfterRestart.TestObject.LowestInsertedHeader?.Number, Is.EqualTo(lowestBeforeRestart));
+        using HeadersSyncFeed feed = CreateFeed(builderAfterRestart, syncConfig, Substitute.For<IPoSSwitcher>());
+        feed.InitializeFeed();
+        await AssertSyncCompletes(remote, builderAfterRestart.TestObject, feed, 1);
+        AssertSameCanonicalChain(remote, builderAfterRestart.TestObject, pivot.Number);
+    }
+
+    private static void AssertSameCanonicalChain(IBlockTree remote, IBlockTree local, ulong top)
+    {
+        List<string> mismatches = [];
+        for (ulong number = 1; number <= top; number++)
+        {
+            BlockHeader expected = remote.FindHeader(number, BlockTreeLookupOptions.None)!;
+            UInt256? expectedTotalDifficulty = remote.GetTotalDifficulty(expected);
+            BlockInfo? info = local.FindCanonicalBlockInfo(number);
+            if (info?.BlockHash != expected.Hash || info?.TotalDifficulty != expectedTotalDifficulty)
+            {
+                mismatches.Add($"{number}: hash matches {info?.BlockHash == expected.Hash}, total difficulty {info?.TotalDifficulty} instead of {expectedTotalDifficulty}");
+            }
+        }
+        Assert.That(mismatches, Is.Empty);
+    }
+
+    /// <summary>
+    /// Reads the total difficulty of a header as missing once hidden. The stored total difficulty of the lowest inserted
+    /// header is always read back after a restart, so this is how a feed sees a lowest inserted header without one.
+    /// It is hidden only after <see cref="HeadersSyncFeed.InitializeFeed"/>, which otherwise resets the sync.
+    /// </summary>
+    private sealed class TotalDifficultyHidingBlockTree(IBlockTree tree) : BlockTreeTestDouble(tree)
+    {
+        private Hash256? _hidden;
+
+        public void HideTotalDifficultyOf(BlockHeader header) => _hidden = header.Hash;
+
+        public override UInt256? GetTotalDifficulty(BlockHeader header) =>
+            _hidden is not null && header.Hash == _hidden ? null : base.GetTotalDifficulty(header);
+    }
+
+    /// <returns>The feed reads the local tree through <c>FeedTree</c>.</returns>
+    private static (BlockTree Tree, HeadersSyncFeed Feed, IBlockTree Remote, BlockHeader Pivot, TotalDifficultyHidingBlockTree FeedTree) CreateFeedRestartedAtPivot(
+        bool postMerge = true)
+    {
+        // Post-merge headers have difficulty 0, as on Gnosis at the pivot.
+        BlockTreeBuilder remoteBuilder = Build.A.BlockTree();
+        if (postMerge) remoteBuilder = remoteBuilder.WithPostMergeRules();
+        IBlockTree remoteBlockTree = remoteBuilder.OfHeadersOnly.OfChainLength(1001).TestObject;
+        BlockHeader pivot = remoteBlockTree.FindHeader(1000, BlockTreeLookupOptions.None)!;
+        TestSyncConfig syncConfig = CreatePivotSyncConfig(remoteBlockTree, pivot);
+        syncConfig.FastHeadersMemoryBudget = 1; // any queued dependency fills the budget
+
+        Func<BlockTreeBuilder> createBuilderOverSharedDbs = SharedDbsBlockTreeBuilderFactory(syncConfig);
+        BlockTreeBuilder builderBeforeRestart = createBuilderOverSharedDbs();
+        BlockTree treeBeforeRestart = builderBeforeRestart.TestObject;
+        Assert.That(treeBeforeRestart.Insert(pivot, remoteBlockTree.GetTotalDifficulty(pivot)), Is.EqualTo(AddBlockResult.Added));
+        treeBeforeRestart.SyncPivot = (pivot.Number, pivot.Hash!);
+        treeBeforeRestart.LowestInsertedHeader = pivot; // The process was killed after the pivot header, before anything below it
+
+        BlockTreeBuilder builderAfterRestart = createBuilderOverSharedDbs();
+        BlockTree treeAfterRestart = builderAfterRestart.TestObject;
+        Assert.That(treeAfterRestart.LowestInsertedHeader?.Number, Is.EqualTo(pivot.Number));
+        TotalDifficultyHidingBlockTree feedTree = new(treeAfterRestart);
+        return (treeAfterRestart, CreateFeed(builderAfterRestart, syncConfig, Substitute.For<IPoSSwitcher>(), blockTree: feedTree),
+            remoteBlockTree, pivot, feedTree);
+    }
+
     private static Func<BlockTreeBuilder> SharedDbsBlockTreeBuilderFactory(TestSyncConfig syncConfig) =>
         SharedDbsBlockTreeBuilderFactory(syncConfig, MainnetSpecProvider.Instance);
 
@@ -1715,8 +2023,8 @@ public class FastHeadersSyncTests
     }
 
     private static HeadersSyncFeed CreateFeed(BlockTreeBuilder builder, TestSyncConfig syncConfig, IPoSSwitcher poSSwitcher,
-        ISyncPeerPool? syncPeerPool = null, IChainLevelInfoRepository? chainLevelInfoRepository = null) => new(
-        blockTree: builder.TestObject,
+        ISyncPeerPool? syncPeerPool = null, IChainLevelInfoRepository? chainLevelInfoRepository = null, IBlockTree? blockTree = null) => new(
+        blockTree: blockTree ?? builder.TestObject,
         syncPeerPool: syncPeerPool ?? Substitute.For<ISyncPeerPool>(),
         syncConfig: syncConfig,
         syncReport: new NullSyncReport(),
@@ -2183,7 +2491,7 @@ public class FastHeadersSyncTests
         Assert.That(req!.RequestSize, Is.EqualTo(5));
     }
 
-    private class TestableHeadersSyncFeed(
+    internal class TestableHeadersSyncFeed(
         IBlockTree blockTree,
         ISyncPeerPool syncPeerPool,
         ISyncConfig syncConfig,
@@ -2193,7 +2501,9 @@ public class FastHeadersSyncTests
             Substitute.For<IChainLevelInfoRepository>(), Substitute.For<IHeaderStore>())
     {
         public Exception? ThrowOnInsert { get; set; }
+        public Exception? ThrowAfterInsert { get; set; }
         public BlockHeader? PinnedLowestInserted { get; set; }
+        public UInt256? PinnedLowestInsertedTotalDifficulty { get; set; }
         public IReadOnlyCollection<HeadersSyncBatch> Pending => _pending;
 
         protected override BlockHeader? LowestInsertedBlockHeader
@@ -2202,8 +2512,21 @@ public class FastHeadersSyncTests
             set => base.LowestInsertedBlockHeader = value;
         }
 
-        protected override int InsertHeaders(HeadersSyncBatch batch) =>
-            ThrowOnInsert is null ? base.InsertHeaders(batch) : throw ThrowOnInsert;
+        // The pinned header is not stored, so its total difficulty is supplied with it.
+        protected override bool CanDetermineParentTotalDifficulty(UInt256? totalDifficulty) =>
+            base.CanDetermineParentTotalDifficulty(totalDifficulty ?? PinnedLowestInsertedTotalDifficulty);
+
+        protected override UInt256? DetermineParentTotalDifficulty(BlockHeader header, UInt256? totalDifficulty) =>
+            base.DetermineParentTotalDifficulty(header,
+                totalDifficulty ?? (header.Hash == PinnedLowestInserted?.Hash ? PinnedLowestInsertedTotalDifficulty : null));
+
+        protected override int InsertHeaders(HeadersSyncBatch batch)
+        {
+            if (ThrowOnInsert is not null) throw ThrowOnInsert;
+            int added = base.InsertHeaders(batch);
+            if (ThrowAfterInsert is not null) throw ThrowAfterInsert;
+            return added;
+        }
     }
 
     private class DestinationHeaderSyncFeed(
@@ -2221,6 +2544,308 @@ public class FastHeadersSyncTests
         protected override ulong HeadersDestinationNumber => DestinationNumber;
     }
 
+    [Test, CancelAfter(30000)]
+    public async Task Parked_headers_do_not_credit_progress_until_the_missing_predecessor_is_inserted(CancellationToken token)
+    {
+        using DependentBatchScenario scenario = new(requestSize: 3);
+        Fill(scenario.DependentBatch);
+        Fill(scenario.FirstBatch);
+        ulong? before = scenario.LowestInserted;
+
+        PeerInfo peer = scenario.DependentBatch.ResponseSourcePeer!;
+        peer.RecordNoProgress(AllocationContexts.Headers);
+        SyncResponseHandlingResult parked = default;
+        await SyncDispatcherTests.DispatchOnce(scenario.DependentBatch, Substitute.For<ISyncDownloader<HeadersSyncBatch>>(),
+            SyncPeerPoolTests.CreateIssuedRequestPool(peer), AllocationContexts.Headers, token,
+            handleResponse: (batch, source) => parked = scenario.Feed.HandleResponse(batch, source!));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(parked, Is.EqualTo(SyncResponseHandlingResult.Emptish));
+            Assert.That(scenario.DependentBatch.InsertedHeadersCount, Is.Zero);
+            Assert.That(scenario.LowestInserted, Is.EqualTo(before));
+            Assert.That(peer.HasNoProgress(AllocationContexts.Headers), Is.True);
+        }
+
+        SyncResponseHandlingResult inserted = default;
+        await SyncDispatcherTests.DispatchOnce(scenario.FirstBatch, Substitute.For<ISyncDownloader<HeadersSyncBatch>>(),
+            SyncPeerPoolTests.CreateIssuedRequestPool(peer), AllocationContexts.Headers, token,
+            handleResponse: (batch, source) => inserted = scenario.Feed.HandleResponse(batch, source!));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(inserted, Is.EqualTo(SyncResponseHandlingResult.OK));
+            Assert.That(scenario.FirstBatch.InsertedHeadersCount, Is.EqualTo(3));
+            Assert.That(peer.HasNoProgress(AllocationContexts.Headers), Is.False);
+            Assert.That(scenario.LowestInserted, Is.EqualTo(scenario.FirstBatch.StartNumber));
+        }
+
+        void Fill(HeadersSyncBatch batch)
+        {
+            ArrayPoolList<BlockHeader?> response = [with(batch.RequestSize)];
+            for (ulong number = batch.StartNumber; number <= batch.EndNumber; number++)
+                response.Add(scenario.PeerChain.FindHeader(number));
+            batch.Response = response;
+        }
+    }
+
+    [TestCase(1, false)]
+    [TestCase(1, true)]
+    [TestCase(2, false)]
+    public async Task Matching_stored_overlap_inserts_lower_headers_without_another_request(int persistedCount, bool conflict)
+    {
+        using DependentBatchScenario scenario = new(requestSize: 3);
+        BlockHeader anchor = scenario.PeerChain.FindHeader(scenario.FirstBatch.EndNumber - (ulong)persistedCount + 1)!;
+        scenario.FirstBatch.Response = new ArrayPoolList<BlockHeader?>(3)
+        {
+            null,
+            persistedCount == 2 ? anchor : null,
+            scenario.PeerChain.FindHeader(scenario.FirstBatch.EndNumber)
+        };
+        scenario.Feed.ThrowAfterInsert = new InvalidOperationException("Interrupted insertion");
+        Assert.Throws<InvalidOperationException>(() => scenario.Feed.HandleResponse(scenario.FirstBatch));
+        scenario.Feed.ThrowAfterInsert = null;
+        using HeadersSyncBatch? outstanding = await scenario.Feed.TryPrepareRequest();
+        using HeadersSyncBatch overlap = (await scenario.Feed.TryPrepareRequest())!;
+        ulong lowest = anchor.Number;
+        overlap.ResponseSourcePeer = scenario.DependentBatch.ResponseSourcePeer;
+        overlap.Response = new ArrayPoolList<BlockHeader?>(3)
+        {
+            scenario.PeerChain.FindHeader(overlap.StartNumber),
+            scenario.PeerChain.FindHeader(overlap.StartNumber + 1),
+            conflict ? Build.A.BlockHeader.WithParent(scenario.PeerChain.FindHeader(lowest - 1)!).WithDifficulty(123).TestObject
+                : scenario.PeerChain.FindHeader(overlap.EndNumber)
+        };
+        UInt256? anchorDifficulty = scenario.StoredTotalDifficulty(anchor);
+
+        scenario.Feed.HandleResponse(overlap);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(scenario.LowestInserted, Is.EqualTo(conflict ? lowest : overlap.StartNumber));
+            Assert.That(scenario.StoredTotalDifficulty(anchor), Is.EqualTo(anchorDifficulty));
+        }
+        using HeadersSyncBatch? next = await scenario.Feed.TryPrepareRequest();
+        Assert.That(next, Is.Not.Null);
+        Assert.That(next!.EndNumber, conflict ? Is.EqualTo(lowest) : Is.LessThan(overlap.StartNumber));
+        scenario.SyncPeerPool.Received(conflict ? 1 : 0).ReportBreachOfProtocol(
+            overlap.ResponseSourcePeer!, DisconnectReason.UnexpectedHeaderHash, Arg.Any<string>());
+    }
+
+    [Test, CancelAfter(30000)]
+    public async Task Local_request_limit_refusal_retries_without_peer_fault([Values] bool timeout, CancellationToken token)
+    {
+        using DependentBatchScenario scenario = new(requestSize: 3);
+        using IContainer node = SyncPeerPoolTests.CreateNode();
+        IBlockTree tree = node.Resolve<IBlockTree>();
+        BlockHeader pivot = scenario.PeerChain.FindHeader(scenario.FirstBatch.EndNumber + 1)!;
+        tree.Insert(pivot, BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
+        SyncPeerPool pool = node.Resolve<SyncPeerPool>();
+        ISyncPeer remote = Substitute.For<ISyncPeer>();
+        remote.Node.Returns(new Node(TestItem.PublicKeyA, "127.0.0.1", 30303));
+        remote.HeadHash = pivot.Hash!;
+        remote.HeadNumber = pivot.Number;
+        remote.IsInitialized.Returns(true);
+        remote.GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<IOwnedReadOnlyList<BlockHeader>?>(timeout ? new TimeoutException()
+                : new ConcurrencyLimitReachedException("Outstanding local request limit")));
+        pool.Start();
+        pool.AddPeer(remote);
+        PeerInfo peer = pool.GetPeer(remote.Node)!;
+        await SyncDispatcherTests.DispatchOnce(scenario.FirstBatch, new HeadersSyncDownloader(LimboLogs.Instance), pool,
+            AllocationContexts.Headers, token, handleResponse: (batch, source) => scenario.Feed.HandleResponse(batch, source));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(peer.HasWeakness(AllocationContexts.Headers), Is.EqualTo(timeout));
+            Assert.That(peer.HasNoProgress(AllocationContexts.Headers), Is.False);
+            Assert.That(peer.HasTimeoutEvidence, Is.EqualTo(timeout));
+        }
+        using HeadersSyncBatch retry = (await scenario.Feed.PrepareRequest(token))!;
+        remote.GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(call => Task.FromResult<IOwnedReadOnlyList<BlockHeader>?>(new ArrayPoolList<BlockHeader>(
+                call.ArgAt<int>(1), Enumerable.Range(0, call.ArgAt<int>(1))
+                    .Select(index => scenario.PeerChain.FindHeader(call.ArgAt<ulong>(0) + (ulong)index)!))));
+        await SyncDispatcherTests.DispatchOnce(retry, new HeadersSyncDownloader(LimboLogs.Instance), pool,
+            AllocationContexts.Headers, token, handleResponse: (batch, source) => scenario.Feed.HandleResponse(batch, source));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(peer.HasWeakness(AllocationContexts.Headers), Is.False);
+            Assert.That(peer.HasNoProgress(AllocationContexts.Headers), Is.False);
+            Assert.That(retry.InsertedHeadersCount, Is.EqualTo(3));
+            Assert.That(scenario.LowestInserted, Is.EqualTo(retry.StartNumber));
+        }
+        await remote.Received(2).GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>());
+    }
+
+    [Test, CancelAfter(30000)]
+    public async Task Consensus_timeout_keeps_the_tip_peer_over_an_empty_header_responder(
+        [Values] bool recoverWithAnswer, CancellationToken cancellationToken)
+    {
+        ManualTimeProvider clock = new();
+        IBlockTree source = CachedBlockTreeBuilder.OfLength(101);
+        BlockHeader parent = source.FindHeader(99)!;
+        BlockHeader tip = source.FindHeader(100)!;
+        await using IContainer node = SyncPeerPoolTests.CreateNode(clock,
+            syncConfig: new SyncConfig
+            {
+                FastSync = true,
+                SnapSync = true,
+                PivotNumber = tip.Number,
+                PivotHash = tip.Hash!.ToString(),
+                PivotTotalDifficulty = source.GetTotalDifficulty(tip)!.Value.ToString()
+            },
+            extraModule: new BaseMergePluginModule());
+        IBlockTree tree = node.Resolve<IBlockTree>();
+        SyncPeerPool pool = node.Resolve<SyncPeerPool>();
+        tree.Insert(parent, BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
+        tree.Insert(tip, BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
+        ISyncPeer delayed = CreateRemote(TestItem.PublicKeyA);
+        ISyncPeer empty = CreateRemote(TestItem.PublicKeyB);
+        pool.Start();
+        pool.AddPeer(delayed);
+        pool.DropUselessPeers(true);
+        pool.AddPeer(empty);
+        pool.UpdateSyncPeerHeadIfHeaderIsBetter(delayed, tip, tip.Hash!);
+        pool.UpdateSyncPeerHeadIfHeaderIsBetter(empty, tip, tip.Hash!);
+        PeerInfo delayedInfo = pool.GetPeer(delayed.Node)!;
+        PeerInfo emptyInfo = pool.GetPeer(empty.Node)!;
+        clock.Advance(TimeSpan.FromSeconds(10));
+        TaskCompletionSource sent = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        delayed.GetBlockHeaders(parent.Hash!, 2, 0, Arg.Any<CancellationToken>())
+            .Returns(call => WaitForDeadline(call.Arg<CancellationToken>()));
+        PeerRefresher refresher = (PeerRefresher)node.Resolve<IPeerRefresher>();
+        using (CancellationTokenSource deadline = new(Timeouts.Eth, clock))
+        {
+            Task refresh = refresher.RefreshPeerForFcu(delayed, tip.Hash!, parent.Hash!, Keccak.Zero, deadline.Token);
+            await sent.Task.WaitAsync(cancellationToken);
+            clock.AdvanceAndFireTimer(Timeouts.Eth);
+            await refresh.WaitAsync(cancellationToken);
+        }
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(delayedInfo.HasTimeoutEvidence, Is.True);
+            Assert.That(delayedInfo.HasNoProgress(AllocationContexts.Headers), Is.False);
+            Assert.That(delayedInfo.ServedHeadNumber, Is.EqualTo(100UL));
+            delayed.DidNotReceive().Disconnect(Arg.Any<DisconnectReason>(), Arg.Any<string>());
+        }
+        tree.SyncPivot = (100, tip.Hash!);
+        using HeadersSyncFeed feed = new(tree, pool, node.Resolve<ISyncConfig>(), new NullSyncReport(),
+            node.Resolve<IPoSSwitcher>(), LimboLogs.Instance, node.Resolve<IChainLevelInfoRepository>(), node.Resolve<IHeaderStore>());
+        feed.InitializeFeed();
+        HeadersSyncBatch? request = await feed.PrepareRequest(cancellationToken);
+        Assert.That(request, Is.Not.Null);
+        empty.GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromResult<IOwnedReadOnlyList<BlockHeader>?>(new ArrayPoolList<BlockHeader>([])));
+        Assert.That(delayedInfo.TryAllocate(AllocationContexts.Headers), Is.True);
+        try
+        {
+            await SyncDispatcherTests.DispatchOnce(request!, new HeadersSyncDownloader(LimboLogs.Instance), pool,
+                AllocationContexts.Headers, cancellationToken, handleResponse: (batch, source) => feed.HandleResponse(batch, source));
+        }
+        finally
+        {
+            delayedInfo.Free(AllocationContexts.Headers);
+        }
+        Assert.That(emptyInfo.HasNoProgress(AllocationContexts.Headers), Is.True);
+        pool.DropUselessPeers(true);
+        using (Assert.EnterMultipleScope())
+        {
+            empty.Received(1).Disconnect(DisconnectReason.DropWorstPeer, Arg.Any<string>());
+            delayed.DidNotReceive().Disconnect(Arg.Any<DisconnectReason>(), Arg.Any<string>());
+        }
+        if (recoverWithAnswer)
+        {
+            delayed.GetBlockHeaders(parent.Hash!, 2, 0, Arg.Any<CancellationToken>())
+                .Returns(_ => Task.FromResult<IOwnedReadOnlyList<BlockHeader>?>(new ArrayPoolList<BlockHeader>([parent, tip])));
+            await refresher.RefreshPeerForFcu(delayed, tip.Hash!, parent.Hash!, Keccak.Zero, cancellationToken);
+        }
+        else clock.Advance(TimeSpan.FromMinutes(5));
+        Assert.That(delayedInfo.HasTimeoutEvidence, Is.False);
+        pool.RemovePeer(empty);
+        using SyncPeerAllocation allocation = await pool.Allocate(FirstFree.Instance, AllocationContexts.Headers, 1000, cancellationToken);
+        Assert.That(allocation.Current, Is.SameAs(delayedInfo));
+
+        ISyncPeer CreateRemote(PublicKey id)
+        {
+            ISyncPeer remote = Substitute.For<ISyncPeer>();
+            remote.Node.Returns(new Node(id, "127.0.0.1", 30303));
+            remote.HeadHash = tip.Hash!;
+            remote.HeadNumber = 100;
+            remote.ProtocolVersion.Returns((byte)69);
+            return remote;
+        }
+
+        async Task<IOwnedReadOnlyList<BlockHeader>?> WaitForDeadline(CancellationToken token)
+        {
+            sent.TrySetResult();
+            await Task.Delay(Timeout.Infinite, token);
+            return null;
+        }
+    }
+
+    [Test, CancelAfter(25_000)]
+    public async Task Timed_out_refresh_cancels_remote_work_before_honest_recovery(CancellationToken cancellationToken)
+    {
+        ManualTimeProvider clock = new();
+        TaskCompletionSource refreshed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        ILogManager logs = SyncPeerPoolTests.ObserveRefreshCompletion(() => refreshed);
+        await using IContainer node = SyncPeerPoolTests.CreateNode(clock, logs, extraModule: new BaseMergePluginModule());
+        IBlockTree tree = node.Resolve<IBlockTree>();
+        SyncPeerPool pool = node.Resolve<SyncPeerPool>();
+        BlockHeader header = Build.A.BlockHeader.WithNumber(100).TestObject;
+        BlockHeader recoveredParent = Build.A.BlockHeader.WithNumber(199).TestObject;
+        BlockHeader recovered = Build.A.BlockHeader.WithParent(recoveredParent).TestObject;
+        tree.Insert(header, BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
+        tree.Insert(recoveredParent, BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
+        tree.Insert(recovered, BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
+        ISyncPeer peer = Substitute.For<ISyncPeer>();
+        peer.Node.Returns(new Node(TestItem.PublicKeyA, "127.0.0.1", 30303));
+        peer.HeadHash = header.Hash!;
+        peer.HeadNumber = 100;
+        TaskCompletionSource started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource cancelled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<BlockHeader?> pending = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        CancellationTokenRegistration registration = default;
+        int calls = 0;
+        peer.GetHeadBlockHeader(Arg.Any<Hash256?>(), Arg.Any<CancellationToken>()).Returns(call =>
+        {
+            int number = Interlocked.Increment(ref calls);
+            if (number != 2) return Task.FromResult<BlockHeader?>(number == 1 ? header : recovered);
+            CancellationToken requestToken = call.Arg<CancellationToken>();
+            registration = requestToken.Register(() =>
+            {
+                pending.TrySetCanceled(requestToken);
+                cancelled.TrySetResult();
+            });
+            started.TrySetResult();
+            return pending.Task;
+        });
+        try
+        {
+            pool.Start();
+            pool.AddPeer(peer);
+            pool.UpdateSyncPeerHeadIfHeaderIsBetter(peer, (await peer.GetHeadBlockHeader(header.Hash!, cancellationToken))!, Keccak.Zero);
+            Assert.That(pool.GetPeer(peer.Node)!.ServedHeadNumber, Is.EqualTo(100UL));
+            pool.RefreshTotalDifficulty(peer, TestItem.KeccakB);
+            await started.Task.WaitAsync(cancellationToken);
+            clock.AdvanceAndFireTimer(Timeouts.Eth);
+            await cancelled.Task.WaitAsync(cancellationToken);
+            await refreshed.Task.WaitAsync(cancellationToken);
+            Assert.That(pending.Task.IsCanceled, Is.True);
+            peer.GetBlockHeaders(recoveredParent.Hash!, 2, 0, Arg.Any<CancellationToken>())
+                .Returns(_ => Task.FromResult<IOwnedReadOnlyList<BlockHeader>?>(new ArrayPoolList<BlockHeader>([recoveredParent, recovered])));
+            PeerRefresher refresher = (PeerRefresher)node.Resolve<IPeerRefresher>();
+            await refresher.RefreshPeerForFcu(peer, recovered.Hash!, recoveredParent.Hash!, Keccak.Zero, cancellationToken);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(pool.GetPeer(peer.Node)!.ServedHeadNumber, Is.EqualTo(200UL));
+                peer.DidNotReceive().Disconnect(Arg.Any<DisconnectReason>(), Arg.Any<string>());
+            }
+        }
+        finally
+        {
+            pending.TrySetCanceled(CancellationToken.None);
+            registration.Dispose();
+        }
+    }
 }
 
 file static class HeadersSyncFeedTestExtensions

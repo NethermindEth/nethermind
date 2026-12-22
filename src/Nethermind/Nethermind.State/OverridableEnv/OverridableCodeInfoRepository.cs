@@ -43,7 +43,10 @@ public class OverridableCodeInfoRepository(
                 : result;
         }
 
-        return codeInfoRepository.GetCachedCodeInfo(codeSource, followDelegation, vmSpec, out delegationAddress);
+        CodeInfo innerCodeInfo = codeInfoRepository.GetCachedCodeInfo(codeSource, followDelegation: false, vmSpec, out delegationAddress);
+        return followDelegation && delegationAddress is not null
+            ? GetDelegatedCodeInfo(delegationAddress, vmSpec)
+            : innerCodeInfo;
     }
 
     /// <inheritdoc/>

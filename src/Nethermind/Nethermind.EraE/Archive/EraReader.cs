@@ -98,9 +98,19 @@ public sealed class EraReader(E2StoreReader e2) : IAsyncEnumerable<(Block, TxRec
 
         ulong startBlock = e2.First;
         int blockCount = (int)e2.BlockCount;
+        ulong? mergeBlock = specProvider.MergeBlockNumber?.BlockNumber;
+        bool hasTotalDifficulty = e2.HasTotalDifficulty;
+        if (!hasTotalDifficulty)
+        {
+            if (validator?.HasTrustedAccumulator(startBlock) == true)
+                throw new EraVerificationException($"Missing AccumulatorRoot for epoch starting at block {startBlock}.");
+            if (mergeBlock is { } firstPostMerge && startBlock < firstPostMerge)
+                throw new EraVerificationException($"Missing AccumulatorRoot for pre-merge block {startBlock}.");
+        }
 
-        (Hash256 Hash, UInt256 Td, bool IsPreMerge)[] blockMeta =
-            new (Hash256 Hash, UInt256 Td, bool IsPreMerge)[blockCount];
+        (Hash256 Hash, UInt256 Td, bool IsPreMerge)[]? blockMeta = hasTotalDifficulty
+            ? new (Hash256 Hash, UInt256 Td, bool IsPreMerge)[blockCount]
+            : null;
 
         ConcurrentQueue<ulong> blockNumbers = new();
         for (ulong n = startBlock; n <= e2.LastBlock; n++)
@@ -123,6 +133,9 @@ public sealed class EraReader(E2StoreReader e2) : IAsyncEnumerable<(Block, TxRec
                         if (block.Header.Number != blockNumber)
                             throw new EraVerificationException($"Mismatched header number {block.Header.Number}. Block {blockNumber}.");
 
+                        if (!hasTotalDifficulty && mergeBlock is null && !block.Header.IsPostMerge)
+                            throw new EraVerificationException($"Missing AccumulatorRoot for pre-merge block {blockNumber}.");
+
                         if (!blockValidator.ValidateBodyAgainstHeader(block.Header, block.Body, out string? error))
                             throw new EraVerificationException($"Mismatched block body against header: {error}. Block {blockNumber}.");
 
@@ -131,12 +144,15 @@ public sealed class EraReader(E2StoreReader e2) : IAsyncEnumerable<(Block, TxRec
                         if (block.Header.ReceiptsRoot != receiptRoot)
                             throw new EraVerificationException($"Mismatched receipt root at block {blockNumber}.");
 
-                        // Safe: each dequeued blockNumber is unique, so each idx is written by exactly one worker.
-                        int idx = (int)(block.Header.Number - startBlock);
-                        blockMeta[idx] = (
-                            block.Header.Hash!,
-                            totalDifficulty ?? UInt256.Zero,
-                            !block.Header.IsPostMerge);
+                        if (blockMeta is not null)
+                        {
+                            // Each block number is dequeued once, so each index has one writer.
+                            int idx = (int)(block.Header.Number - startBlock);
+                            blockMeta[idx] = (
+                                block.Header.Hash!,
+                                totalDifficulty ?? UInt256.Zero,
+                                !block.Header.IsPostMerge);
+                        }
                     }
                     finally
                     {
@@ -151,16 +167,35 @@ public sealed class EraReader(E2StoreReader e2) : IAsyncEnumerable<(Block, TxRec
         // Accumulator verification applies to pre-merge and transition epochs only.
         // Post-merge-only epochs have no AccumulatorRoot entry.
         // TODO: verify HistoricalRoots / HistoricalSummaries beacon proofs for post-merge epochs.
-        if (!e2.HasTotalDifficulty)
+        if (blockMeta is null)
             return default;
 
         ValueHash256 storedRoot = ReadAccumulatorRoot();
 
+        // Post-merge blocks are left out of the accumulator. Only the tail after the terminal block is post-merge,
+        // so the file cannot leave out blocks of its choice by giving them zero difficulty.
+        UInt256? terminalTotalDifficulty = specProvider.TerminalTotalDifficulty;
+        bool afterTerminalBlock = false;
+        UInt256 previousTotalDifficulty = UInt256.Zero;
         using AccumulatorCalculator calculator = new();
-        foreach ((Hash256 hash, UInt256 td, bool isPreMerge) in blockMeta)
+        for (int i = 0; i < blockMeta.Length; i++)
         {
-            if (!isPreMerge) continue; // post-merge blocks excluded from accumulator even in transition epochs
-            calculator.Add(hash, td);
+            (Hash256 hash, UInt256 td, bool isPreMerge) = blockMeta[i];
+            if (isPreMerge)
+            {
+                if (afterTerminalBlock)
+                    throw new EraVerificationException($"Pre-merge block {startBlock + (ulong)i} follows a post-merge block.");
+
+                calculator.Add(hash, td);
+                previousTotalDifficulty = td;
+            }
+            else if (!afterTerminalBlock)
+            {
+                if (i == 0 || terminalTotalDifficulty is not { } ttd || previousTotalDifficulty < ttd)
+                    throw new EraVerificationException($"Post-merge block {startBlock + (ulong)i} does not follow the terminal block.");
+
+                afterTerminalBlock = true;
+            }
         }
 
         ValueHash256 computedRoot = calculator.ComputeRoot();

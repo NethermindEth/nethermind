@@ -151,14 +151,26 @@ public partial class BlockReceiptsTracer(bool parallel = false) : IBlockTracer, 
         }
     }
 
+    /// <summary>The most characters of an error a receipt keeps.</summary>
+    /// <remarks>A revert reason is as long as the sender pays memory for, and receipts stay in the receipts cache and in storage.</remarks>
+    internal const int MaxReceiptErrorLength = 256;
+
     protected TxReceipt BuildFailedReceipt(Address recipient, in GasConsumed gasSpent, string? error, Hash256? stateRoot)
     {
         // EIP-7906: a failed assertion discards the body but keeps the validation prefix, whose logs
         // stay in the surviving frame receipts and so in the transaction's log set and bloom.
         LogEntry[] logs = _frameTxReceipts is { } frameReceipts ? TxFrameReceipt.ConcatLogs(frameReceipts) : [];
         TxReceipt receipt = BuildReceipt(recipient, gasSpent, StatusCode.Failure, logs, stateRoot);
-        receipt.Error = error;
+        receipt.Error = TruncateError(error);
         return receipt;
+    }
+
+    private static string? TruncateError(string? error)
+    {
+        if (error is not { Length: > MaxReceiptErrorLength }) return error;
+
+        int length = char.IsHighSurrogate(error[MaxReceiptErrorLength - 1]) ? MaxReceiptErrorLength - 1 : MaxReceiptErrorLength;
+        return error[..length];
     }
 
     /// <summary>
@@ -193,7 +205,7 @@ public partial class BlockReceiptsTracer(bool parallel = false) : IBlockTracer, 
 
     /// <summary>Creates the empty receipt that <see cref="BuildReceipt"/> then fills in.</summary>
     /// <remarks>
-    /// The single extension point for chain-specific tracers: supply the receipt type and only the fields
+    /// The extension point for chain-specific receipts: supply the receipt type and only the fields
     /// <see cref="BuildReceipt"/> does not assign, since anything it assigns is overwritten here.
     /// </remarks>
     protected virtual TxReceipt CreateReceipt() => new();
@@ -393,6 +405,7 @@ public partial class BlockReceiptsTracer(bool parallel = false) : IBlockTracer, 
     private bool _bloomsRemoved;
     protected Transaction? CurrentTx;
     public ReadOnlySpan<TxReceipt> TxReceipts => CollectionsMarshal.AsSpan(_txReceipts);
+    internal IReadOnlyList<TxReceipt> DiagnosticReceipts => _txReceipts;
     public TxReceipt LastReceipt => _txReceipts[^1];
     public IBlockTracer OtherTracer => _otherTracer;
 
@@ -528,7 +541,7 @@ public partial class BlockReceiptsTracer(bool parallel = false) : IBlockTracer, 
         _cumulativeReceiptGas = 0;
     }
 
-    public ITxTracer StartNewTxTrace(Transaction? tx)
+    public virtual ITxTracer StartNewTxTrace(Transaction? tx)
     {
         CurrentTx = tx;
         // Cleared per tx: BuildFailedReceipt rebuilds a failing tx's log set from _frameTxReceipts

@@ -380,6 +380,32 @@ public class PrecompileOverrideCodeInfoRepositoryTests
         }
     }
 
+    [Test]
+    public void GetCachedCodeInfo_follows_existing_delegation_to_precompile_with_or_without_override(
+        [Values] bool movedRepository, [Values] bool overrideTarget)
+    {
+        IReleaseSpec spec = Prague.Instance;
+        IWorldState worldState = TestWorldStateFactory.CreateForTest();
+        using IDisposable scope = worldState.BeginScope(IWorldState.PreGenesis);
+        EthereumCodeInfoRepository inner = new(worldState);
+        worldState.CreateAccount(TestItem.AddressA, 0);
+        inner.SetDelegation(worldState, Precompile, TestItem.AddressA, spec);
+        worldState.CreateAccount(Precompile, 0);
+        worldState.InsertCode(Precompile, CodeA, spec);
+        CodeOverrideStore overrides = new();
+        OverridableCodeInfoRepository overridable = new(inner, worldState, overrides);
+        if (overrideTarget) overridable.SetCodeOverride(spec, Precompile, new CodeInfo(CodeB));
+        ICodeInfoRepository repository = movedRepository ? new MovedPrecompileCodeInfoRepository(inner, worldState, overrides) : overridable;
+
+        CodeInfo codeInfo = repository.GetCachedCodeInfo(TestItem.AddressA, followDelegation: true, spec, out Address? delegationAddress);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(codeInfo.CodeSpan, Is.SequenceEqualTo(overrideTarget ? CodeB : CodeA));
+            Assert.That(delegationAddress, Is.EqualTo(Precompile));
+        }
+    }
+
     private static readonly IReleaseSpec SetCodeFromSpec = new Amsterdam { IsEip8298Enabled = true };
     private static readonly Address Precompile = IdentityPrecompile.Address;
     private static readonly Address Destination = Address.FromNumber(0x123456);

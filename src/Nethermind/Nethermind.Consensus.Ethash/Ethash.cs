@@ -213,6 +213,8 @@ namespace Nethermind.Consensus.Ethash
 
         public void HintRange(Guid guid, ulong start, ulong end) => _hintBasedCache.Hint(guid, start, end);
 
+        public void ReleaseRange(Guid guid) => _hintBasedCache.Release(guid);
+
         public bool Validate(BlockHeader header)
         {
             // Mirror the ceiling HintBasedCache enforces, so a number whose epoch only fits uint once truncated
