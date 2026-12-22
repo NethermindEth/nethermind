@@ -77,9 +77,10 @@ public sealed partial class ArkivChain
             }
             copy.Flush();
 
+            string? older = OlderCheckpoint(number, hash);
             List<string> retired;
             // A restore holds this lock, so it never finds a copy that is only partly there.
-            lock (_lock) retired = PublishCheckpoint(staging, number, hash);
+            lock (_lock) retired = PublishCheckpoint(staging, number, hash, older);
             foreach (string directory in retired) DeleteStaging(directory);
             if (_logger.IsInfo) _logger.Info($"Arkiv: store copy at block {number} ({hash.ToShortString()})");
         }
@@ -102,10 +103,26 @@ public sealed partial class ArkivChain
             throw new IOException($"Arkiv: {what} needs {required} bytes, but {directory} has {available} bytes free");
     }
 
-    /// <summary>Gives the complete copy in <paramref name="staging"/> its name and retires the others, except one for a reorg that reaches behind it.</summary>
-    /// <remarks>That one is the newest below it on its own branch or, with none there, the newest below it.</remarks>
+    /// <summary>The copy to keep beside a new one, for a reorg that reaches behind it: the newest below it on its own branch or, with none there, the newest below it.</summary>
+    /// <remarks>Not under the execution lock, as the walk down the branch can be several intervals long. Only the caller's task publishes and retires copies.</remarks>
+    private string? OlderCheckpoint(ulong number, Hash256 hash)
+    {
+        string[] below;
+        lock (_lock) below = [.. Directory.GetDirectories(CheckpointRoot).Where(c => IsCheckpoint(c) && CheckpointNumber(c) < number && !_unusableCheckpoints.Contains(c)).OrderDescending(StringComparer.Ordinal)];
+        if (below.Length < 2) return below.FirstOrDefault();
+        IBlockTree tree = _blockTree.Value;
+        BlockHeader? ancestor = tree.FindHeader(hash, BlockTreeLookupOptions.None, number);
+        foreach (string directory in below)
+        {
+            ancestor = FindAncestor(tree, ancestor, CheckpointNumber(directory));
+            if (Path.GetFileName(directory) == $"{ancestor?.Number:D12}-{ancestor?.Hash}") return directory;
+        }
+        return below[0];
+    }
+
+    /// <summary>Gives the complete copy in <paramref name="staging"/> its name and retires the others, except <paramref name="older"/> if it is still usable.</summary>
     /// <returns>The retired copies, under names no restore reads, for the caller to delete.</returns>
-    private List<string> PublishCheckpoint(string staging, ulong number, Hash256 hash)
+    private List<string> PublishCheckpoint(string staging, ulong number, Hash256 hash, string? older)
     {
         List<string> retired = [];
         string target = Path.Combine(CheckpointRoot, $"{number:D12}-{hash}");
@@ -113,35 +130,12 @@ public sealed partial class ArkivChain
         if (Directory.Exists(target)) Retire(target);
         Directory.Move(staging, target);
 
-        List<string> others = [];
         foreach (string directory in Directory.GetDirectories(CheckpointRoot))
         {
             if (directory == target || !IsCheckpoint(directory)) continue;
-            if (_unusableCheckpoints.Contains(directory)) Retire(directory);
-            else others.Add(directory);
+            if (directory != older || _unusableCheckpoints.Contains(directory)) Retire(directory);
         }
         _unusableCheckpoints.Clear();
-        List<string> below = [.. others.Where(c => CheckpointNumber(c) < number).OrderDescending(StringComparer.Ordinal)];
-        string? older = below.FirstOrDefault();
-        if (below.Count > 1)
-        {
-            // One walk down the new copy's branch, not one for each copy: it can be several intervals long.
-            IBlockTree tree = _blockTree.Value;
-            BlockHeader? ancestor = tree.FindHeader(hash, BlockTreeLookupOptions.None);
-            foreach (string directory in below)
-            {
-                ancestor = FindAncestor(tree, ancestor, CheckpointNumber(directory));
-                if (Path.GetFileName(directory) == $"{ancestor?.Number:D12}-{ancestor?.Hash}")
-                {
-                    older = directory;
-                    break;
-                }
-            }
-        }
-        foreach (string directory in others)
-        {
-            if (directory != older) Retire(directory);
-        }
         return retired;
 
         void Retire(string directory)
@@ -397,7 +391,7 @@ public sealed partial class ArkivChain
 
     private static BlockHeader? FindAncestor(IBlockTree tree, BlockHeader? from, ulong number)
     {
-        while (from is not null && from.Number > number) from = tree.FindHeader(from.ParentHash!, BlockTreeLookupOptions.None);
+        while (from is not null && from.Number > number) from = tree.FindHeader(from.ParentHash!, BlockTreeLookupOptions.None, from.Number - 1);
         return from;
     }
 

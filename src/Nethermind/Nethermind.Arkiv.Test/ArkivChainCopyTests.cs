@@ -531,6 +531,27 @@ public sealed class ArkivChainCopyTests : RabdiTestBase
         Assert.That(CheckpointNames(), Is.EqualTo(new[] { $"{100:D12}-{B(100).Hash}", $"{150:D12}-{B(150).Hash}" }));
     }
 
+    /// <summary>The walk down the new copy's branch reads an interval of headers, by hash and number, and block import does not wait for it.</summary>
+    [Test]
+    public void The_older_copy_is_chosen_without_the_execution_lock()
+    {
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        using ArkivChain chain = OpenNode(new MemDb(), checkpointInterval: 50, blockTree: tree);
+        chain.ExecuteBlocks(1, 149);
+        object executionLock = chain.ExecutionLock();
+        int importing = Environment.CurrentManagedThreadId;
+        List<(ulong? Number, bool Locked)> walk = [];
+        tree.When(static t => t.FindHeader(Arg.Any<Hash256>(), Arg.Any<BlockTreeLookupOptions>(), Arg.Any<ulong?>())).Do(c =>
+        {
+            if (Environment.CurrentManagedThreadId != importing) walk.Add((c.ArgAt<ulong?>(2), Monitor.IsEntered(executionLock)));
+        });
+
+        chain.Execute(B(150), commit: true);
+        // Not Task.Wait, which can run the copy on this thread.
+        SpinWait.SpinUntil(() => chain.Checkpointing.IsCompleted, TimeSpan.FromMinutes(1));
+        Assert.That(walk, Is.EqualTo(Enumerable.Range(0, 51).Select(static n => ((ulong?)(150 - n), false))));
+    }
+
     /// <summary>The abandoned branch's copy is the newer of the two, as the copy at its height on the new branch was not made.</summary>
     [Test]
     public void An_older_copy_on_the_new_copy_branch_is_kept_over_a_newer_one_on_an_abandoned_branch()
