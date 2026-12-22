@@ -585,8 +585,8 @@ namespace Nethermind.Synchronization.ParallelSync
             public bool IsInBeaconHeaders { get; set; }
             public bool IsInBeaconControl { get; }
             public readonly bool IsInAnyBeaconMode => IsInBeaconHeaders || IsInBeaconControl;
-            // A node without a pivot syncs from genesis and never downloads state.
-            public readonly bool StateDownloaded => State != 0 || PivotNumber == 0;
+            // State below the pivot does not count: XDC syncs the state of the gap blocks below its pivot before the pivot itself.
+            public readonly bool StateDownloaded => State >= PivotNumber;
             public readonly bool AnyPostPivotPeerKnown => Peer.Block > PivotNumber;
 
             /// <summary>
