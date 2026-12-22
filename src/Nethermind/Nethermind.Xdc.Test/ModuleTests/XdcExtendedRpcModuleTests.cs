@@ -87,13 +87,13 @@ public class XdcExtendedRpcModuleTests
         JsonNode current = config["current"]!;
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(current["activationBlock"]!.GetValue<string>(), Is.EqualTo($"0x{expectedActivation:x}"));
+            Assert.That(current["activationBlock"]!.GetValue<ulong>(), Is.EqualTo(expectedActivation));
             Assert.That(current["forkId"]!.GetValue<string>(), Is.EqualTo(expectedForkId));
             Assert.That(current["activeForks"]!.AsArray().Select(static fork => fork!.GetValue<string>()), Is.EqualTo(expectedForks));
             Assert.That(current["precompiles"]!.AsObject().Select(static p => p.Key), Is.EqualTo(expectedPrecompiles));
             Assert.That(current["systemContracts"]!.AsObject().Select(static c => c.Key), Is.EqualTo(expectedSystemContracts));
-            Assert.That(config["next"]?["activationBlock"]?.GetValue<string>(), Is.EqualTo(expectedNext is { } next ? $"0x{next:x}" : null));
-            Assert.That(config["last"]?["activationBlock"]?.GetValue<string>(), Is.EqualTo(expectedLast is { } last ? $"0x{last:x}" : null));
+            Assert.That(config["next"]?["activationBlock"]?.GetValue<ulong>(), Is.EqualTo(expectedNext));
+            Assert.That(config["last"]?["activationBlock"]?.GetValue<ulong>(), Is.EqualTo(expectedLast));
             Assert.That(config.AsObject().ContainsKey("next") && config.AsObject().ContainsKey("last"), Is.True, "next and last are always present");
         }
     }
