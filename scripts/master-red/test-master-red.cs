@@ -78,6 +78,7 @@ Test("reuse_only_verified_branch", CanReuse("base", "tree", "base", "tree") && !
 
 const string Broken = "broken";
 const string Completed = "2026-12-18T01:00:00Z";
+const string BotTitle = "Flaky test auto-fix for run 42";
 const string BotUrl = "https://github.com/repo/actions/runs/50";
 var red = new { id = 42, path = ".github/workflows/nethermind-tests.yml", name = "Nethermind/Ethereum tests", @event = "push",
     head_branch = "master", head_repository = new { full_name = "repo" }, head_sha = "bad", workflow_id = 7, status = "completed",
@@ -85,7 +86,7 @@ var red = new { id = 42, path = ".github/workflows/nethermind-tests.yml", name =
 var rerun = red with { run_attempt = 2 };
 var green = new { run_number = 11, head_sha = "good-old" };
 var newer = green with { run_number = 13, head_sha = "too-new" };
-var busy = new { id = 50, status = "in_progress", head_sha = "bad", created_at = Completed, html_url = BotUrl };
+var busy = new { id = 50, status = "in_progress", head_sha = "bad", display_title = BotTitle, created_at = Completed, html_url = BotUrl };
 var queued = busy with { status = "queued" };
 var done = busy with { status = "completed" };
 object Job(string name, params string[] labels) => new { name, id = 17, conclusion = "failure", labels, steps = new[] { new { name = "Test", conclusion = "failure" } } };
@@ -180,9 +181,10 @@ Test("rerun_waits_for_flaky_bot", Inspect(Parses, runs: [red, red, rerun], bots:
 Test("publication_after_flaky_bot_finishes", Inspect(recheck: true, runs: [rerun, rerun], bots: [busy], polls: [done]) is { Decision: "proceed", Sleeps: 1, Reruns: 0 });
 var afterWait = Inspect(Parses, runs: [red, red], greens: [green, newer], bots: [busy], polls: [done]);
 Test("green_during_wait_stops_rerun", afterWait.Decision.Contains("since passed") && afterWait.Reruns == 0);
-var unrelated = Inspect(recheck: true, bots: [busy with { id = 53, created_at = "2026-12-18T02:00:00Z" }, busy with { id = 52, head_sha = "other" },
-    done, busy with { id = 49, created_at = red.created_at }], maxSleeps: 0);
-Test("wait_only_for_first_matching_flaky_run", unrelated is { Decision: "proceed", Sleeps: 0 });
+var unrelated = Inspect(recheck: true, bots: [busy with { id = 52, display_title = "Flaky test auto-fix for run 43" }, done], maxSleeps: 0);
+Test("wait_ignores_other_failing_runs", unrelated is { Decision: "proceed", Sleeps: 0 });
+var moved = Inspect(Parses, bots: [done with { id = 49 }, busy with { head_sha = "moved" }], polls: [busy], maxSleeps: 1);
+Test("wait_finds_flaky_run_after_master_moved", moved is { Reruns: 0 } && moved.Decision.Contains("gave up waiting for the flaky bot run " + BotUrl));
 foreach (var recheck in new[] { false, true })
 {
     var timeout = Inspect(Parses, recheck: recheck, bots: [queued], polls: [busy], maxSleeps: 1);

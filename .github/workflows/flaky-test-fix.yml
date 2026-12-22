@@ -1,4 +1,5 @@
 name: Flaky test auto-fix
+run-name: Flaky test auto-fix for run ${{ github.event.workflow_run.id }}
 
 on:
   workflow_run:

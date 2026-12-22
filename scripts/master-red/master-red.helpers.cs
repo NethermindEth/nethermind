@@ -356,19 +356,17 @@ sealed partial class MasterRed(string repo, string temp, Func<string[], string> 
         string? WaitForFlakyBot()
         {
             var deadline = Environment.TickCount64 + 240 * 60000;
-            var since = run.Text("updated_at");
-            var sha = run.Text("head_sha");
-            var query = $"actions/workflows/flaky-test-fix.yml/runs?event=workflow_run&head_sha={sha}&created=%3E%3D{since}&per_page=100";
-            var bot = Pages(query, "workflow_runs").Where(r => r.Text("head_sha") == sha && string.CompareOrdinal(r.Text("created_at"), since) >= 0)
-                .OrderBy(r => r.Text("created_at"), StringComparer.Ordinal).ThenBy(r => r.GetProperty("id").GetInt64()).FirstOrDefault();
-            if (bot.ValueKind == JsonValueKind.Undefined || bot.Text("status") == "completed") return null;
-            var botPath = "actions/runs/" + bot.Text("id");
-            var url = bot.Text("html_url");
+            var query = $"actions/workflows/flaky-test-fix.yml/runs?event=workflow_run&created=%3E%3D{run.Text("created_at")}&per_page=100";
+            var pending = Pages(query, "workflow_runs").Where(r => r.Text("display_title") == $"Flaky test auto-fix for run {id}" && r.Text("status") != "completed")
+                .ToDictionary(r => "actions/runs/" + r.Text("id"), r => r);
+            if (pending.Count == 0) return null;
+            var url = pending.Values.First().Text("html_url");
             do
             {
                 if (!pause(deadline)) return $"gave up waiting for the flaky bot run {url} (still processing)";
-                if (TryApi(botPath) is { } polled) bot = polled;
-            } while (bot.Text("status") != "completed");
+                foreach (var botPath in pending.Keys.ToArray())
+                    if (TryApi(botPath) is { } bot && bot.Text("status") == "completed") pending.Remove(botPath);
+            } while (pending.Count > 0);
             var latest = Api(path);
             return latest.Number("run_attempt") != attempt || latest.Text("conclusion") != "failure" ? "another attempt has run" : CheckMaster();
         }
