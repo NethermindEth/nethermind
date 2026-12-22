@@ -247,74 +247,15 @@ With `HoldHeadBlock=true`, local payload construction commits the held parent be
 
 Historical entity gaps are deliberate. With each committed head the node records the first block from which its entity
 history is unknown: the first block imported with `EntityHistory=false`, the first block a state-sync install skipped
-(block 1 on a new node), the first block a checkpoint replay found no cached result for, or the lowest block an older
-database's rebuild could not prove (see below). Past `arkiv_getEntity` and `arkiv_debugEntityExists` calls at that
-block or later return `-32006`; the gap alone leaves reads at the recorded head available. Turning
+(block 1 on a new node), the first block a checkpoint replay found no cached result for, or block 1 when the store is
+past genesis but the `arkiv` database records no head past it. Past `arkiv_getEntity` and `arkiv_debugEntityExists`
+calls at that block or later return `-32006`; the gap alone leaves reads at the recorded head available. Turning
 `EntityHistory` back on and importing later blocks do not reconstruct that unknown past. A canonical checkpoint restore
 followed by replay from a fully known prefix can clear the gap when all replay results are available. For complete
 history, use a fresh genesis archive or a matching backup of both the native store and managed archive. A raw native
 store copy cannot seed managed entity history. The node logs the block once, when it first becomes unknown or moves
 earlier, with these ways to regain complete history: at Info for a block imported, or a restore or install made, with
 `EntityHistory=false`, and at Warn otherwise.
-
-An `arkiv` database written by an earlier version, before the node tracked entity history, is rebuilt once when it
-records a head past genesis, the store's head commit is past genesis too, and `EntityHistory=true`. Opening such a
-database only arms the rebuild; a start itself rebuilds nothing. The rebuild runs synchronously under the execution
-lock at the first of three points: just before the node first attempts to commit an executed block to the store,
-before that block's intent is written (an imported block with `HoldHeadBlock=false`, a held block that a child or a
-build adopts, or a replayed block), even if that commit then fails; right after a store copy is restored; or at the
-first registered `arkiv_*` state read that the canonical-head check above admits. That call, and every other call that
-needs the execution lock meanwhile (block processing included), waits for the whole one-time walk; the read can still
-answer with an error. While a failed swap has left the store closed, a read that needs the native store first tries the
-store's reopen, unless a read for a request or a copy made in the background for a peer failed its try less than 5 s
-before, when it returns that try's failure: a reopen that fails again is returned as the read's error, and the
-rebuild does not run; before a later step of it fails, the reopen may still have written the recovery of a restore's
-journal (moving that restore's directories or clearing its journal, as at a start) or of an unrecorded adoption, or
-the rewind to a genesis store, whole with its history-tracking stamp when a later step fails (on RocksDB a failure
-within the rewind writes none of it). Reads of a past entity, which the `arkiv` database answers alone, do not
-reopen the store. A read the check refuses, `arkiv_getBlockTiming`, a cached import result, a read-only run, a build
-preparation over the current head, and a call refused before any of the three points (no known ancestry, no
-usable copy, no body for the first block to replay, or a block Arkiv's executor refuses before any block was
-committed) rebuild nothing. A replay that commits some blocks and then finds a later body missing keeps those blocks
-and the rebuild it ran before the first of them, certified once that block was recorded. A rebuild run for a commit is
-certified, with the stamp described below, only once that block is committed and recorded: if the commit or its record
-fails, or the process stops before the stamp, nothing is certified, the rebuild stays armed, and the next eligible
-operation, in the same run or after a restart, rebuilds again. One run after a restore or for a read is certified at
-once. Past entity reads are refused
-until a rebuild is certified. It deletes every entity-history row, walks the headers reached by parent hash from the
-recorded head down to block 1, and records again the entities of the blocks below the lowest one whose cached result
-is missing or does not reach its header's state root (none when a header is missing). Without such a block the
-archive is complete and answers past reads as before; otherwise entity history stays unknown from that block (from
-block 1 when a header is missing).
-
-The rebuild checks the database in three separate steps. Its deletion scan finds the old rows, and it reads back the
-first one it removed (with none, no deletion is shown). Its later snapshot scan, for which it requests key order, has
-each key compared with the one before (fewer than two keys show no order). It writes the unknown height alone and
-reads it back, and only then writes the stamp, in a batch of its own. A failed check logs one warning, writes no stamp,
-and leaves past entity reads unavailable while that instance runs. A reopen of the still unstamped database arms
-another attempt, which the next eligible read or change runs; past reads resume, to the extent certified, only if that
-attempt passes the rebuild's checks. Reads at the committed head are unaffected by this refusal, and rows written
-before the check can still be visible. The read-only overlay
-`Init.DiagnosticMode=ReadOnlyDb` gives, which keeps every write in memory over the rows on disk, is refused that way
-before any work. Its cost: a scan that deletes the old history rows; the header walk, decoding each cached result
-there; one write per recorded snapshot; and a second scan,
-of the snapshot keys, that prunes the rows at or above the unknown height and builds each entity's index in one pass.
-Writes go in batches of at most 4,096 rows, which bounds the rows per batch, not their bytes; the index pass holds the
-recorded heights of one entity at a time, so memory grows with the most often changed entity, plus what each ordered
-scan of the database needs (RocksDB iterates in order; an in-memory database sorts all its keys for each scan). The
-rebuild logs at Info when it starts and every 100,000 blocks; once certified, at Info when the archive is complete, and
-at Warn, naming the block, when a gap remains. A rebuild that stops at any point before the stamp leaves none (a stop
-between the height and the stamp, which for a commit comes after the block is recorded, leaves the new height
-unstamped): the next eligible operation, in the same run or after a restart, deletes the rows again, recomputes the
-height and starts over. With `EntityHistory=false` such a database is not rebuilt: its entity history is unknown from
-block 1, with a warning when the start newly sets that height, or moves it down, to block 1 (one already there is kept
-without a message). When the store is past genesis but the `arkiv` database records no head past genesis (one that
-holds nothing at all is refused at the start instead, see [Configuration](#configuration-arkiv)), entity history is
-unknown from block 1 too, whatever the setting, with a warning that names the missing head under the same condition:
-only when the start newly sets that height or moves it down to block 1. To recover complete history, rebuild from
-genesis or restore a verified matching native store and managed archive.
-
-Local account-trie roots are now indexed by block hash rather than by GolemDB root. Existing experimental plugin databases need replay or resync to rebuild historical local-root mappings.
 
 ### Joining by state sync
 

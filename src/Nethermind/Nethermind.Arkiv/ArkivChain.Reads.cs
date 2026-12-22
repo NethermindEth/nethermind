@@ -70,7 +70,6 @@ public sealed partial class ArkivChain
                 (committedNumber, committedHash) = Head;
                 if (!IsCanonicalView(committedNumber, committedHash)) return (false, committedNumber, default!);
             }
-            CheckUnstampedEntityHistory();
             return (true, committedNumber, read(committedNumber));
         }
     }

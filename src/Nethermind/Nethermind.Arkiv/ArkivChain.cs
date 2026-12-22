@@ -52,17 +52,13 @@ public sealed partial class ArkivChain : IDisposable
     private const byte RootPrefix = 0x02;
     private const byte EntityIndexPrefix = 0x03;
     private const byte EntityPrefix = 0x04;
-    private const int EntityIndexKeyLength = 1 + Hash256.Size;
-    private const int EntityKeyLength = 1 + Hash256.Size + sizeof(ulong);
     private const string RestoreBackupSuffix = ".restore-backup";
     private const string RestoreStagingSuffix = ".restore-staging";
     private const byte RestoreJournalPending = 1;
     private const byte RestoreJournalPublished = 2;
-    private const byte HistoryTrackingVersion = 1;
     private static readonly byte[] HeadKey = [0x05, (byte)'H'];
     private static readonly byte[] PendingKey = [0x05, (byte)'P'];
     private static readonly byte[] RestoreKey = [0x05, (byte)'R'];
-    private static readonly byte[] HistoryTrackingKey = [0x05, (byte)'T'];
     private static readonly byte[] UnknownEntityHistoryKey = [0x05, (byte)'U'];
     // The block a peer's store copy was installed at, with the local trie root prepared for it: number, hash, root.
     private static readonly byte[] InstallKey = [0x05, (byte)'S'];
@@ -114,13 +110,6 @@ public sealed partial class ArkivChain : IDisposable
     // RollbackRetryClock timestamp of its end; null until one fails after the swap's failure. Under the execution lock.
     private (Exception Error, long At)? _failedRetry;
     private bool _publishedRestorePending;
-    // The arkiv database predates the history-tracking stamp and EntityHistory is on: its archive is checked once,
-    // under the execution lock, and past entity reads are refused until then.
-    private volatile bool _unstampedHistoryCheck;
-    // The rebuild found that this database does not keep its writes or scan keys in order (the read-only overlay, a
-    // removed row or the unknown height that still reads back, an unordered scan): it wrote no stamp, and past entity
-    // reads stay refused for this process.
-    private volatile bool _historyRebuildRefused;
 
     private sealed record EntityHistoryRepair(
         ulong PreserveThrough,
@@ -481,18 +470,11 @@ public sealed partial class ArkivChain : IDisposable
             if (recoverStartup && tag != GenesisHash) RefuseStoreBesideEmptyDatabase(tag);
             if (recoverStartup && _publishedRestorePending) CompletePublishedRestore(tag);
             if (recoverStartup) RecoverPending(tag);
-            // A swap's own reopen is checked once the swap publishes; until then the handle is not the checked one. The
-            // check reads, and can fail, so it comes before the rewind to genesis below, which removes the entity
-            // history: an open that fails there does not rewind. The rewind would change its answer only for an install
-            // of the genesis block itself, which a genesis store found later need not be. The rewind writes the head, the
-            // history's removal and the history-tracking stamp (which the next step would write for a genesis store) in
-            // one batch, after every read it needs: a read that fails writes none of them, and so does a write that fails
-            // while the production database's batch is filled; a batch that writes each change at once keeps the writes
-            // before it (WriteGathered). A later step that fails, such as this open's next read of the stamp, leaves
-            // the whole rewind and its stamp written.
+            // A swap's own reopen is checked once the swap publishes. The check can fail, so it comes before the rewind
+            // to genesis, which removes the entity history.
             if (recoverStartup) CheckInstalledStore();
-            if (recoverStartup && tag == GenesisHash) WriteHead(0, GenesisHash, clearUnknownHistory: false, stampHistory: true);
-            if (recoverStartup) EnsureHistoryTracking(tag);
+            if (recoverStartup && tag == GenesisHash) WriteHead(0, GenesisHash, clearUnknownHistory: false);
+            if (recoverStartup) MarkUnrecordedHistory(tag);
         }
         catch
         {
@@ -503,12 +485,14 @@ public sealed partial class ArkivChain : IDisposable
     }
 
     /// <summary>
-    /// Refuses a store past genesis (at block <paramref name="tag"/>) beside an arkiv database that holds nothing at all: a
-    /// new or emptied one, as when the node's databases were removed to sync again and a store kept elsewhere was not.
-    /// Nothing there says which blocks the store holds, so no import could bring it to the chain's block 1, and every
-    /// one would fail. A database that holds anything else (an earlier version's, or one without its head) is left to
-    /// <see cref="EnsureHistoryTracking"/> and the first import, which reads the head from the store.
+    /// Refuses a store past genesis (at block <paramref name="tag"/>) beside an arkiv database that holds nothing at all, as
+    /// when the node's databases were removed to sync again and the store was kept.
     /// </summary>
+    /// <remarks>
+    /// Nothing there says which blocks the store holds, so no import could bring it to the chain's block 1. A database that
+    /// holds anything else is left to <see cref="MarkUnrecordedHistory"/> and the first import, which reads the head from the
+    /// store.
+    /// </remarks>
     private void RefuseStoreBesideEmptyDatabase(Hash256 tag)
     {
         if (_db.Get(HeadKey) is not null || _db.GetAllKeys().Any()) return;
@@ -748,11 +732,6 @@ public sealed partial class ArkivChain : IDisposable
         lock (_lock)
         {
             ReopenAfterFailedRollback();
-            // An older database's entity history is rebuilt only right before a block's intent (AdoptHeld, which
-            // certifies it once the block is adopted and recorded) or right after a restored copy (BringHeadTo). Once
-            // the recovery below has settled an earlier adoption (recorded, with any checkpoint due, or its intent
-            // withdrawn), a cached result or a read-only run skips the rebuild and adopts nothing of this block: it
-            // must not fix a cutoff while a header is missing.
             RecoverPending();
             if (TryGetReplayed(block, commit, out ArkivBlockResult replayed)) return new ArkivImport(this, block, replayed, held: false);
             if (!commit) return new ArkivImport(this, block, DryRun(block), held: false);
@@ -902,19 +881,12 @@ public sealed partial class ArkivChain : IDisposable
 
     /// <summary>
     /// Commits the held block <paramref name="header"/> names: one durable intent (its result and the pending marker,
-    /// synced), then the native adoption, then the managed record of it. Every import, replay and adoption of a held
-    /// block commits here, so an older database's entity history is rebuilt first, before the intent, from the head the
-    /// block commits over, once the block is executed and ready to commit; a call refused before that rebuilds nothing.
-    /// The rebuild is certified (its stamp, and the log of what it found) only after the native adoption and its
-    /// managed record. An adoption that fails or stops before then certifies nothing: the database stays unstamped and
-    /// the rebuild armed (a restart only arms it again), and the next eligible read or change runs it.
+    /// synced), then the native adoption, then the managed record of it.
     /// </summary>
     private void AdoptHeld(BlockHeader header, HeldBlock held)
     {
-        RebuiltEntityHistory? rebuilt = RebuildUnstampedEntityHistory();
         StagePending(header, held.Encoded);
         Adopt(header, held.Result);
-        if (rebuilt is { } history) CertifyEntityHistory(history);
     }
 
     /// <summary>Records what the store's head moving to <paramref name="header"/>'s block entails beside it.</summary>
@@ -1053,18 +1025,12 @@ public sealed partial class ArkivChain : IDisposable
                 ?? throw new InvalidOperationException($"Arkiv: missing ancestor {cursor.ParentHash}");
         }
 
-        // An older database's entity history is rebuilt only right after a restored copy here, or right before a
-        // block's intent (AdoptHeld), which certifies it only once the block is adopted and recorded. A target with an
-        // unknown ancestor (above), no usable copy, or no restored copy and no body for the first block to replay
-        // (below) is refused with nothing rebuilt. A body missing further up refuses it after the blocks below were
-        // adopted, so those adoptions and their rebuild stay.
         bool restored = cursor.Hash != headHash;
         if (restored)
         {
             // A fork below the store's head: GolemDB cannot rewind, so restart from a copy taken on this ancestry.
             if (_logger.IsWarn) _logger.Warn($"Arkiv: block {target.ToString(BlockHeader.Format.Short)} forks below the store's head {headNumber} ({headHash}); restoring a store copy");
             BlockHeader from = RestoreCheckpointOnAncestry(cursor, ancestry);
-            CheckUnstampedEntityHistory();
             headNumber = from.Number;
             ancestry.Clear();
             cursor = tree.FindHeader(target.ParentHash!, BlockTreeLookupOptions.None)!;
@@ -1372,20 +1338,16 @@ public sealed partial class ArkivChain : IDisposable
     // ---- keys -----------------------------------------------------------------------------------------------------
 
     /// <summary>
-    /// Writes the recorded head in one batch, with, on a rewind, the removal of the entity history above it. Every read
-    /// it needs (the scan of the entity archive) comes before the batch opens, so a read that fails writes nothing; a
-    /// write that fails is handled as <see cref="WriteGathered"/> says.
+    /// Writes the recorded head in one batch, with, on a rewind, the removal of the entity history above it.
     /// </summary>
-    /// <param name="stampHistory">
-    /// Also writes the history-tracking stamp, read first, when it is missing: the open's rewind to a genesis store, whose
-    /// history the stamp then covers from its start, in the rewind's batch, so that a failure there leaves the rewind and
-    /// the stamp both unwritten, as <see cref="WriteGathered"/> qualifies it for a write that fails.
-    /// </param>
-    private void WriteHead(ulong number, Hash256 hash, bool clearUnknownHistory = true, bool stampHistory = false)
+    /// <remarks>
+    /// The scan of the entity archive comes before the batch opens, so a read that fails writes nothing; a write that fails
+    /// is handled as <see cref="WriteGathered"/> says.
+    /// </remarks>
+    private void WriteHead(ulong number, Hash256 hash, bool clearUnknownHistory = true)
     {
         GatheredWrites writes = new();
         WriteHead(writes, number, hash, clearUnknownHistory: clearUnknownHistory);
-        if (stampHistory && !HasHistoryStamp()) writes.Set(HistoryTrackingKey, [HistoryTrackingVersion]);
         WriteGathered(writes);
     }
 

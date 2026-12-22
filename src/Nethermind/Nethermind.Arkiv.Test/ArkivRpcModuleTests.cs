@@ -46,7 +46,6 @@ public class ArkivRpcModuleTests
 [NonParallelizable]
 public class ArkivCanonicalRpcTests
 {
-    private static readonly byte[] HistoryTrackingKey = [0x05, (byte)'T'];
     private string _directory = null!;
     private MemDb _db = null!;
     private Dictionary<Hash256, Block> _tree = null!;
@@ -195,45 +194,6 @@ public class ArkivCanonicalRpcTests
             AssertSuccess(rpc.arkiv_getEntity(key));
             AssertSuccess(rpc.arkiv_debugEntityExists(key));
             AssertSuccess(rpc.arkiv_getEntityCount());
-        }
-    }
-
-    [Test]
-    public void A_complete_legacy_archive_without_history_tracking_answers_past_reads_once_checked()
-    {
-        int knownHeight = RabdiFixture.EntityBlockIndexes.First() + 1;
-        Block canonical = RabdiFixture.Blocks[knownHeight + 9];
-        IBlockTree blockTree = RabdiFixture.BlockTreeOver(_tree);
-        blockTree.Head.Returns(canonical);
-        Hash256 key = null!;
-        string? original;
-
-        using (ArkivChain chain = RabdiFixture.OpenChain(_directory, _db, blockTree))
-        {
-            for (int number = 1; number <= (int)canonical.Number; number++)
-            {
-                ArkivBlockResult result = chain.Execute(RabdiFixture.Blocks[number - 1], commit: true);
-                if (number == knownHeight) key = result.Entities[0].Key;
-            }
-            original = new ArkivRpcModule(chain, blockTree).arkiv_getEntity(key, knownHeight.ToString()).Data?.GetRawText();
-        }
-
-        // As an earlier version left the database: no history-tracking stamp. Every block's cached result reaches its
-        // header's root, so the first read's check finds the archive complete.
-        _db[HistoryTrackingKey] = null;
-
-        using ArkivChain reopened = RabdiFixture.OpenChain(_directory, _db, blockTree);
-        ArkivRpcModule rpc = new(reopened, blockTree);
-        ResultWrapper<JsonElement?> atCreation = rpc.arkiv_getEntity(key, knownHeight.ToString());
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(original, Is.Not.Null, "the entity exists at its creation block");
-            AssertSuccess(atCreation);
-            Assert.That(atCreation.Data?.GetRawText(), Is.EqualTo(original));
-            AssertSuccess(rpc.arkiv_getEntity(key, "1"));
-            AssertSuccess(rpc.arkiv_getEntity(key));
-            Assert.That(_db[HistoryTrackingKey], Is.EqualTo(new byte[] { 1 }), "the check stamped the database");
         }
     }
 
