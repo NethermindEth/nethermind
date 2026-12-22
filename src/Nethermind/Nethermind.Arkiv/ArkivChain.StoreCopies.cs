@@ -314,13 +314,10 @@ public sealed partial class ArkivChain
 
     private BlockHeader ValidateCheckpointStore(string directory, BlockHeader expected, IBlockTree tree)
     {
-        ulong candidate = 0;
+        // The native open refuses the store of another chain.
+        ulong candidate = BinaryPrimitives.ReadUInt64LittleEndian(ArkivNative.Open(_genesisJson, directory));
         try
         {
-            byte[] opened = ArkivNative.Open(_genesisJson, directory);
-            candidate = BinaryPrimitives.ReadUInt64LittleEndian(opened);
-            Hash256 genesisRoot = new(opened.AsSpan(8, Hash256.Size));
-            Hash256 genesisHash = new(opened.AsSpan(8 + Hash256.Size, Hash256.Size));
             byte[] head = ArkivNative.Head(candidate);
             Hash256 tag = NativeHeadHash(head);
             Hash256 root = NativeHeadRoot(head);
@@ -329,10 +326,6 @@ public sealed partial class ArkivChain
                 throw new InvalidDataException(
                     $"Arkiv: checkpoint store at {directory} has head ({tag}) with root {root}, not " +
                     $"block {expected.ToString(BlockHeader.Format.Short)} with root {expected.StateRoot}");
-            }
-            if (genesisHash != GenesisHash && GenesisHash != Keccak.Zero || genesisRoot != GenesisRoot && GenesisRoot != Keccak.Zero)
-            {
-                throw new InvalidDataException($"Arkiv: checkpoint store at {directory} belongs to another genesis");
             }
             BlockHeader actual = tree.FindHeader(tag, BlockTreeLookupOptions.None)
                 ?? throw new InvalidDataException($"Arkiv: checkpoint store head {tag} is not in the block tree");
@@ -345,7 +338,7 @@ public sealed partial class ArkivChain
         }
         finally
         {
-            if (candidate != 0) ArkivNative.arkiv_close(candidate);
+            ArkivNative.arkiv_close(candidate);
         }
     }
 
