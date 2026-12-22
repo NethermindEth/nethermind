@@ -123,15 +123,15 @@ public static class ForkedStateTransition
 
         state = CrossBoundaryIfNeeded(state, targetFork, spec, cache);
 
-        return (state, targetFork) switch
+        return (state, targetFork.Ident) switch
         {
-            (ForkedBeaconState.OfFulu fulu, BeaconFork.Fulu) => ApplyFulu(fulu, RequireFulu(signedBlock), cache, pubkeys, notifier, spec, validateResult, verifySignatures, proposerSignatureVerified),
-            (ForkedBeaconState.OfGloas gloas, BeaconFork.Gloas) => ApplyGloas(gloas, RequireGloas(signedBlock), cache, pubkeys, notifier, spec, validateResult, verifySignatures, proposerSignatureVerified),
-            (ForkedBeaconState.OfFulu, BeaconFork.Gloas) => throw new BeaconStateException(
+            (ForkedBeaconState.OfFulu fulu, BeaconForkIdent.Fulu) => ApplyFulu(fulu, RequireFulu(signedBlock), cache, pubkeys, notifier, spec, validateResult, verifySignatures, proposerSignatureVerified),
+            (ForkedBeaconState.OfGloas gloas, BeaconForkIdent.Gloas) => ApplyGloas(gloas, RequireGloas(signedBlock), cache, pubkeys, notifier, spec, validateResult, verifySignatures, proposerSignatureVerified),
+            (ForkedBeaconState.OfFulu, BeaconForkIdent.Gloas) => throw new BeaconStateException(
                 "State is still Fulu after attempting the boundary crossing; the block's slot is not yet at GloasForkEpoch's boundary but claims fork Gloas"),
-            (ForkedBeaconState.OfGloas, BeaconFork.Fulu) => throw new BeaconStateException(
+            (ForkedBeaconState.OfGloas, BeaconForkIdent.Fulu) => throw new BeaconStateException(
                 "State has already crossed into Gloas; cannot apply an earlier-fork (Fulu) block against it"),
-            (ForkedBeaconState.OfFulu, BeaconFork.Electra) => throw new BeaconStateException(
+            (ForkedBeaconState.OfFulu, BeaconForkIdent.Electra) => throw new BeaconStateException(
                 "This driver's live pipeline starts at Fulu; an Electra-targeted block cannot be applied to a Fulu state"),
             _ => throw new NotSupportedException($"Unhandled (state, fork) combination: ({state.GetType().Name}, {targetFork})"),
         };
@@ -152,12 +152,8 @@ public static class ForkedStateTransition
     /// (via the existing, unmodified <see cref="SlotProcessing.ProcessSlots"/>) to exactly the fork
     /// boundary slot and upgrades it. A no-op for any other fork this driver handles.
     /// </summary>
-    /// <exception cref="NotSupportedException"><paramref name="targetFork"/> is a fork this driver has no crossing for.</exception>
     internal static ForkedBeaconState CrossBoundaryIfNeeded(ForkedBeaconState state, BeaconFork targetFork, BeaconChainSpec spec, EpochCache cache)
     {
-        if (targetFork is not (BeaconFork.Electra or BeaconFork.Fulu or BeaconFork.Gloas))
-            throw new NotSupportedException($"Crossing into the {targetFork} fork is not implemented");
-
         cache.SigningSpec = spec;
         if (state is not ForkedBeaconState.OfFulu { State: var fulu } || targetFork != BeaconFork.Gloas)
             return state;

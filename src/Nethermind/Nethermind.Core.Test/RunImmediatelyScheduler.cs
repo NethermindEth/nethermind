@@ -10,7 +10,13 @@ namespace Nethermind.Core.Test;
 
 public class RunImmediatelyScheduler : IBackgroundTaskScheduler
 {
-    public static RunImmediatelyScheduler Instance = new();
+    /// <summary>Returns a new scheduler on every access.</summary>
+    /// <remarks>
+    /// Network handlers take their per-identity work quotas from a table keyed by scheduler instance. A shared instance
+    /// would pool those quotas across every test in the process, so requests held by one fixture could use up the quota
+    /// of a handler in another fixture running in parallel under the same test identity.
+    /// </remarks>
+    public static RunImmediatelyScheduler Instance => new();
 
     private RunImmediatelyScheduler()
     {

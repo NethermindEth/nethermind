@@ -22,6 +22,8 @@ namespace Nethermind.JsonRpc.Modules.DebugModule;
 [RpcModule(ModuleType.Debug)]
 public interface IDebugRpcModule : IRpcModule
 {
+    private const string OpcodeStepLimitDescription = " For the opcode logger, `limit` is the max number of opcode steps (`0` for no limit), and a negative `limit` is rejected as invalid params. Named tracers ignore `limit`.";
+
     [JsonRpcMethod(Description = "Retrieves a representation of tree branches on a given chain level (Nethermind specific).", IsImplemented = true, IsSharable = true)]
     ResultWrapper<ChainLevelForRpc> debug_getChainLevel(in long number);
 
@@ -35,33 +37,34 @@ public interface IDebugRpcModule : IRpcModule
         IsSharable = true)]
     ResultWrapper<bool> debug_resetHead(Hash256 blockHash);
 
-    [JsonRpcMethod(Description = "This method will attempt to run the transaction in the exact same manner as it was executed on the network. It will replay any transaction that may have been executed prior to this one before it will finally attempt to execute the transaction that corresponds to the given hash.", IsImplemented = true, IsSharable = false)]
-    ResultWrapper<GethLikeTxTrace> debug_traceTransaction(Hash256 transactionHash, [JsonRpcParameter(ConverterType = typeof(GethTraceOptionsConverter))] GethTraceOptions options = null, CancellationToken cancellationToken = default);
+    [JsonRpcMethod(Description = "This method will attempt to run the transaction in the exact same manner as it was executed on the network. It will replay any transaction that may have been executed prior to this one before it will finally attempt to execute the transaction that corresponds to the given hash." + OpcodeStepLimitDescription, IsImplemented = true, IsSharable = false)]
+    ResultWrapper<GethLikeTxTrace> debug_traceTransaction(Hash256 transactionHash, [JsonRpcParameter(ConverterType = typeof(GethTraceOptionsConverter))] GethTraceOptions? options = null, CancellationToken cancellationToken = default);
 
     [JsonRpcMethod(Description = "This method lets you run an eth_call within the context of the given block execution using the final state of parent block as the base. The block can be specified either by hash or by number. It takes the same input object as a eth_call. It returns the same output as debug_traceTransaction."
         + " A non-null `input` takes precedence over `data`."
-        + " Blob versioned hashes are decoded as byte arrays; invalid lengths are rejected during Blob transaction conversion, not JSON decoding. For duplicate fields, the last value is used.", IsImplemented = true, IsSharable = false)]
+        + " Blob versioned hashes are decoded as byte arrays; invalid lengths are rejected during Blob transaction conversion, not JSON decoding. For duplicate fields, the last value is used."
+        + OpcodeStepLimitDescription + " A trace held in memory is also capped by `JsonRpc.MaxBufferedTraceLogSize` bytes.", IsImplemented = true, IsSharable = false)]
     ResultWrapper<GethLikeTxTrace> debug_traceCall(TransactionForRpc call, BlockParameter? blockParameter = null, [JsonRpcParameter(ConverterType = typeof(GethTraceOptionsConverter))] GethTraceOptions? options = null, CancellationToken cancellationToken = default);
 
     [JsonRpcMethod(Description = "Returns the full stack trace of the transaction at the given index of the block specified by number, tag or hash. The block that the parameter resolves to is the one traced, so a hash that is not on the canonical chain traces that block rather than the canonical one at the same height.", IsImplemented = true, IsSharable = false)]
-    ResultWrapper<GethLikeTxTrace> debug_traceTransactionByBlockAndIndex(BlockParameter blockParameter, int txIndex, [JsonRpcParameter(ConverterType = typeof(GethTraceOptionsConverter))] GethTraceOptions options = null, CancellationToken cancellationToken = default);
+    ResultWrapper<GethLikeTxTrace> debug_traceTransactionByBlockAndIndex(BlockParameter blockParameter, int txIndex, [JsonRpcParameter(ConverterType = typeof(GethTraceOptionsConverter))] GethTraceOptions? options = null, CancellationToken cancellationToken = default);
 
     [JsonRpcMethod(Description = "Returns the full stack trace of the transaction at the given index of the block with the specified hash. The block need not be on the canonical chain.", IsImplemented = true, IsSharable = false)]
-    ResultWrapper<GethLikeTxTrace> debug_traceTransactionByBlockhashAndIndex(Hash256 blockHash, int txIndex, [JsonRpcParameter(ConverterType = typeof(GethTraceOptionsConverter))] GethTraceOptions options = null, CancellationToken cancellationToken = default);
+    ResultWrapper<GethLikeTxTrace> debug_traceTransactionByBlockhashAndIndex(Hash256 blockHash, int txIndex, [JsonRpcParameter(ConverterType = typeof(GethTraceOptionsConverter))] GethTraceOptions? options = null, CancellationToken cancellationToken = default);
 
-    [JsonRpcMethod(Description = "Returns the full stack trace of all invoked opcodes of all transactions that were included in the block specified. The parent of the block must be present or it will fail.", IsImplemented = true, IsSharable = false)]
-    ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>> debug_traceBlock(byte[] blockRlp, [JsonRpcParameter(ConverterType = typeof(GethTraceOptionsConverter))] GethTraceOptions options = null, CancellationToken cancellationToken = default);
+    [JsonRpcMethod(Description = "Returns the full stack trace of all invoked opcodes of all transactions that were included in the block specified. The parent of the block must be present or it will fail." + OpcodeStepLimitDescription, IsImplemented = true, IsSharable = false)]
+    ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>> debug_traceBlock(byte[] blockRlp, [JsonRpcParameter(ConverterType = typeof(GethTraceOptionsConverter))] GethTraceOptions? options = null, CancellationToken cancellationToken = default);
 
-    [JsonRpcMethod(Description = "Similar to debug_traceBlock, but reads the RLP-encoded block from a file on the node's filesystem.", IsImplemented = true, IsSharable = false)]
-    Task<ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>>> debug_traceBlockFromFile(string fileName, [JsonRpcParameter(ConverterType = typeof(GethTraceOptionsConverter))] GethTraceOptions options = null, CancellationToken cancellationToken = default);
+    [JsonRpcMethod(Description = "Similar to debug_traceBlock, but reads the RLP-encoded block from a file on the node's filesystem." + OpcodeStepLimitDescription, IsImplemented = true, IsSharable = false)]
+    Task<ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>>> debug_traceBlockFromFile(string fileName, [JsonRpcParameter(ConverterType = typeof(GethTraceOptionsConverter))] GethTraceOptions? options = null, CancellationToken cancellationToken = default);
 
-    [JsonRpcMethod(Description = "Similar to debug_traceBlock, this method accepts a block number as well as \"latest\" or \"finalized\" and replays the block that is already present in the database.", IsImplemented = true, IsSharable = false)]
+    [JsonRpcMethod(Description = "Similar to debug_traceBlock, this method accepts a block number as well as \"latest\" or \"finalized\" and replays the block that is already present in the database." + OpcodeStepLimitDescription, IsImplemented = true, IsSharable = false)]
     ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>> debug_traceBlockByNumber(BlockParameter blockParameter,
-        [JsonRpcParameter(ConverterType = typeof(GethTraceOptionsConverter))] GethTraceOptions options = null, CancellationToken cancellationToken = default);
+        [JsonRpcParameter(ConverterType = typeof(GethTraceOptionsConverter))] GethTraceOptions? options = null, CancellationToken cancellationToken = default);
 
-    [JsonRpcMethod(Description = "Similar to debug_traceBlock, this method accepts a block hash and replays the block that is already present in the database.", IsImplemented = true, IsSharable = false)]
+    [JsonRpcMethod(Description = "Similar to debug_traceBlock, this method accepts a block hash and replays the block that is already present in the database." + OpcodeStepLimitDescription, IsImplemented = true, IsSharable = false)]
     ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>> debug_traceBlockByHash(Hash256 blockHash,
-        [JsonRpcParameter(ConverterType = typeof(GethTraceOptionsConverter))] GethTraceOptions options = null, CancellationToken cancellationToken = default);
+        [JsonRpcParameter(ConverterType = typeof(GethTraceOptionsConverter))] GethTraceOptions? options = null, CancellationToken cancellationToken = default);
 
     [JsonRpcMethod(Description = "Similar to debug_traceBlockByHash, but replays a block that has been rejected as invalid and is held in the bad-block store.", IsImplemented = true, IsSharable = false)]
     ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>> debug_traceBadBlock(Hash256 blockHash, [JsonRpcParameter(ConverterType = typeof(GethTraceOptionsConverter))] GethTraceOptions? options = null, CancellationToken cancellationToken = default);
@@ -77,19 +80,19 @@ public interface IDebugRpcModule : IRpcModule
     ResultWrapper<bool> debug_setHead(BlockParameter blockParameter);
 
     [JsonRpcMethod(Description = "", IsImplemented = false, IsSharable = true)]
-    ResultWrapper<byte[]> debug_getFromDb(string dbName, byte[] key);
+    ResultWrapper<byte[]?> debug_getFromDb(string dbName, byte[] key);
 
     [JsonRpcMethod(Description = "Retrieves the Nethermind configuration value, e.g. JsonRpc.Enabled", IsImplemented = true, IsSharable = true, ResultCanBeNull = true)]
-    ResultWrapper<object> debug_getConfigValue(string category, string name);
+    ResultWrapper<object?> debug_getConfigValue(string category, string name);
 
     [JsonRpcMethod(Description = "Returns the complete fork configuration (Nethermind specific).", IsImplemented = true, IsSharable = true)]
     ResultWrapper<JsonNode> debug_config();
 
     [JsonRpcMethod(Description = "", IsImplemented = true, IsSharable = false)]
-    ResultWrapper<GethLikeTxTrace> debug_traceTransactionInBlockByHash(byte[] blockRlp, Hash256 transactionHash, [JsonRpcParameter(ConverterType = typeof(GethTraceOptionsConverter))] GethTraceOptions options = null, CancellationToken cancellationToken = default);
+    ResultWrapper<GethLikeTxTrace> debug_traceTransactionInBlockByHash(byte[] blockRlp, Hash256 transactionHash, [JsonRpcParameter(ConverterType = typeof(GethTraceOptionsConverter))] GethTraceOptions? options = null, CancellationToken cancellationToken = default);
 
     [JsonRpcMethod(Description = "", IsImplemented = true, IsSharable = false)]
-    ResultWrapper<GethLikeTxTrace> debug_traceTransactionInBlockByIndex(byte[] blockRlp, int txIndex, [JsonRpcParameter(ConverterType = typeof(GethTraceOptionsConverter))] GethTraceOptions options = null, CancellationToken cancellationToken = default);
+    ResultWrapper<GethLikeTxTrace> debug_traceTransactionInBlockByIndex(byte[] blockRlp, int txIndex, [JsonRpcParameter(ConverterType = typeof(GethTraceOptionsConverter))] GethTraceOptions? options = null, CancellationToken cancellationToken = default);
 
     [JsonRpcMethod(Description = "Sets the block number up to which receipts will be migrated to (Nethermind specific).")]
     Task<ResultWrapper<bool>> debug_migrateReceipts(ulong from, ulong to);
@@ -104,7 +107,7 @@ public interface IDebugRpcModule : IRpcModule
     ResultWrapper<OwnedByteMemory> debug_getRawBlockAccessList(BlockParameter blockParameter);
 
     [JsonRpcMethod(Description = "Get Raw Receipt format.", ResultCanBeNull = true)]
-    ResultWrapper<RawReceiptsResult> debug_getRawReceipts(BlockParameter blockParameter);
+    ResultWrapper<RawReceiptsResult?> debug_getRawReceipts(BlockParameter blockParameter);
 
     [JsonRpcMethod(Description = "Get Raw Header format.")]
     ResultWrapper<ArrayPoolList<byte>> debug_getRawHeader(BlockParameter blockParameter);
@@ -117,11 +120,11 @@ public interface IDebugRpcModule : IRpcModule
 
     [JsonRpcMethod(Description = "Writes to a file the full stack trace of all invoked opcodes of the transaction specified (or all transactions if not specified) that was included in the block specified. The parent of the block must be present or it will fail.",
         IsImplemented = true, IsSharable = false)]
-    ResultWrapper<IEnumerable<string>> debug_standardTraceBlockToFile(Hash256 blockHash, [JsonRpcParameter(ConverterType = typeof(GethTraceOptionsConverter))] GethTraceOptions options = null, CancellationToken cancellationToken = default);
+    ResultWrapper<IEnumerable<string>> debug_standardTraceBlockToFile(Hash256 blockHash, [JsonRpcParameter(ConverterType = typeof(GethTraceOptionsConverter))] GethTraceOptions? options = null, CancellationToken cancellationToken = default);
 
     [JsonRpcMethod(Description = "This method is similar to the `debug_standardTraceBlockToFile` method, but can be used to obtain information about a block that has been rejected as invalid.",
         IsImplemented = true, IsSharable = false)]
-    ResultWrapper<IEnumerable<string>> debug_standardTraceBadBlockToFile(Hash256 blockHash, [JsonRpcParameter(ConverterType = typeof(GethTraceOptionsConverter))] GethTraceOptions options = null, CancellationToken cancellationToken = default);
+    ResultWrapper<IEnumerable<string>> debug_standardTraceBadBlockToFile(Hash256 blockHash, [JsonRpcParameter(ConverterType = typeof(GethTraceOptionsConverter))] GethTraceOptions? options = null, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Returns the stored invalid blocks, or writes them as JSON to <paramref name="file"/> when it is given.
@@ -134,7 +137,7 @@ public interface IDebugRpcModule : IRpcModule
     /// <returns>The list of invalid blocks, or <c>null</c> when it was written to <paramref name="file"/>.</returns>
     [JsonRpcMethod(Description = "Return list of invalid blocks. If an absolute local file path is given, writes the list to that new file and returns null. Unlike Geth, a relative path is rejected instead of being resolved against the node's working directory.",
         ResponseDescription = "Each `block` carries full transaction objects.")]
-    ResultWrapper<IEnumerable<BadBlock>> debug_getBadBlocks(string? file = null);
+    ResultWrapper<IEnumerable<BadBlock>?> debug_getBadBlocks(string? file = null);
 
     [JsonRpcMethod(Description = "Retrieves geth like traces of the simulated blocks",
         IsSharable = true)]

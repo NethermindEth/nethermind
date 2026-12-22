@@ -206,14 +206,15 @@ public class RpcAllocationMeasurement
     }
 
     private static IEthRpcModule CreateEthModule(TestRpcBlockchain chain) => new EthRpcModule(
-        chain.RpcConfig, chain.Bridge, chain.Container.Resolve<FilterStore>(), chain.Container.Resolve<FilterManager>(), chain.BlockFinder, chain.BlockTree, chain.ReceiptFinder, chain.StateReader, chain.TxPool, chain.TxSender, chain.TestWallet,
+        chain.RpcConfig, chain.Bridge, chain.Container.Resolve<FilterStore>(), chain.Container.Resolve<FilterManager>(), chain.BlockFinder, chain.ReceiptFinder, chain.StateReader, chain.TxPool, chain.TxSender, chain.TestWallet,
         NullLogManager.Instance, chain.SpecProvider, chain.GasPriceOracle,
         new EthSyncingInfo(chain.BlockTree, Substitute.For<ISyncPointers>(), chain.Container.Resolve<ISyncConfig>(),
             new StaticSelector(SyncMode.All), Substitute.For<ISyncProgressResolver>(), Synchronization.No.BeaconSync, chain.LogManager),
         chain.FeeHistoryOracle!, chain.ProtocolsManager, chain.ForkInfo, new BlocksConfig().SecondsPerSlot, chain.HeadBlockSignal,
         new EthCapabilitiesProvider(chain.BlockTree.AsReadOnly(), chain.Container.Resolve<IStateBoundary>(), chain.Container.Resolve<ISyncConfig>(),
             Substitute.For<ISyncPointers>(), Substitute.For<IHistoryConfig>(), Substitute.For<IHistoryPruner>()),
-        chain.Container.ResolveOptional<IBlockForRpcFactory>() ?? new BlockForRpcFactory(),
+        chain.Container.ResolveOptional<IBlockForRpcFactory>() ?? new BlockForRpcFactory(chain.BlockTree, NullBlockTimestampMsProvider.Instance),
+        chain.Container.Resolve<IBlockTimestampMsProvider>(),
         chain.Container.ResolveOptional<HashesOnlyBlockReader>());
 
     /// <summary>Deploys a contract that writes storage, logs and calls a second contract, then fills <see cref="Blocks"/> blocks with calls to it.</summary>

@@ -51,6 +51,7 @@ namespace Nethermind.State
         private readonly ILogger _logger;
         private readonly EventHandler<IWorldStateScopeProvider.AccountUpdated> _onAccountUpdated;
         private readonly Func<IWorldStateScopeProvider.IBlockChangeSnapshot> _takeBlockChangeSnapshot;
+        private readonly Action<Address> _clearStorageOfRemovedAccount;
 
         public Hash256 StateRoot
         {
@@ -75,6 +76,7 @@ namespace Nethermind.State
             _takeBlockChangeSnapshot = () => new BlockChangeSnapshot(
                 _stateProvider.CopyAccountChanges(),
                 _persistentStorageProvider.DetachBlockChanges());
+            _clearStorageOfRemovedAccount = _persistentStorageProvider.ClearStorage;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -272,7 +274,7 @@ namespace Nethermind.State
             _stateProvider.AddToBalance(address, balanceChange, spec, out oldBalance);
         }
         public void AddToBalance(Address address, in UInt256 balanceChange, IReleaseSpec spec)
-            => AddToBalance(address, balanceChange, spec, out UInt256 oldBalance);
+            => AddToBalance(address, balanceChange, spec, out _);
         public bool AddToBalanceAndCreateIfNotExists(Address address, in UInt256 balanceChange, IReleaseSpec spec, out UInt256 oldBalance)
         {
             DebugGuardInScope();
@@ -504,6 +506,7 @@ namespace Nethermind.State
             _transientStorageProvider.Commit(tracer);
             _persistentStorageProvider.Commit(tracer);
             _stateProvider.Commit(releaseSpec, tracer, commitRoots, isGenesis);
+            _persistentStorageProvider.ClearStorageOfRemovedAccounts();
 
             if (commitRoots && (_persistentStorageProvider.HasRootsToUpdate || _stateProvider.ChangedAccountCount > 0))
             {
@@ -571,6 +574,13 @@ namespace Nethermind.State
         {
             DebugGuardInScope();
             _transientStorageProvider.Reset();
+        }
+
+        public void RemoveEmptyAccounts(in Snapshot snapshot)
+        {
+            DebugGuardInScope();
+            // Journaled, unlike the clear in Commit, so a restore to the snapshot brings the storage back.
+            _stateProvider.RemoveEmptyAccounts(snapshot.StateSnapshot, _clearStorageOfRemovedAccount);
         }
 
         /// <inheritdoc cref="IWorldStateScopeProvider.IBlockChangeSnapshot"/>

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Buffers.Binary;
+using Nethermind.BeaconChain.P2P.ReqResp;
 using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Types;
@@ -13,6 +14,7 @@ using Nethermind.Db;
 using Nethermind.Db.Rocks;
 using Nethermind.Db.Rocks.Config;
 using Nethermind.Logging;
+using Snappier;
 using Testably.Abstractions;
 using static Nethermind.BeaconChain.Test.Types.SignedBeaconBlockBuilders;
 
@@ -159,8 +161,7 @@ public class BeaconChainStoreTests
     {
         using MemColumnsDb<BeaconChainDbColumns> db = new();
         BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(db);
-        // Raw snappy header declaring 100 MiB of output, with no body.
-        db.GetColumnDb(BeaconChainDbColumns.Blocks).Set(BlockRoot.Bytes, [0x80, 0x80, 0x80, 0x32]);
+        db.GetColumnDb(BeaconChainDbColumns.Blocks).Set(BlockRoot.Bytes, Snappy.CompressToArray(new byte[ReqRespFraming.MaxPayloadSize + 1]));
 
         Assert.That(store.TryGetForkedBlock(BlockRoot, out _), Is.False);
     }

@@ -384,6 +384,97 @@ namespace Nethermind.TxPool.Collections
             return sortedValues;
         }
 
+        /// <summary>Writes the best eligible bucket first values to <paramref name="destination"/>.</summary>
+        /// <remarks>Must be called while holding the pool lock. The populated prefix of the destination is sorted in comparer order before returning.</remarks>
+        /// <returns>The number of populated entries in the destination.</returns>
+        private protected int GetFirstsNonLocked(Predicate<TValue> isEligible, scoped Span<TValue> destination)
+        {
+            ArgumentNullException.ThrowIfNull(isEligible);
+
+            int capacity = destination.Length;
+            if (capacity <= 0)
+            {
+                return 0;
+            }
+
+            // When every bucket fits, no head is replaced, so the heap is skipped and the sort below orders them.
+            bool allFit = capacity >= _buckets.Count;
+            int count = 0;
+            foreach (KeyValuePair<TGroupKey, EnhancedSortedSet<TValue>> bucket in _buckets)
+            {
+                if (bucket.Value.Count == 0)
+                {
+                    continue;
+                }
+
+                TValue first = bucket.Value.Min!;
+                if (!isEligible(first))
+                {
+                    continue;
+                }
+
+                if (allFit)
+                {
+                    destination[count++] = first;
+                }
+                else if (count < capacity)
+                {
+                    destination[count] = first;
+                    SiftUpMaxHeap(destination, count++);
+                }
+                else if (_sortedComparer.Compare(first, destination[0]) < 0)
+                {
+                    destination[0] = first;
+                    SiftDownMaxHeap(destination, count);
+                }
+            }
+
+            destination[..count].Sort(_sortedComparer);
+            return count;
+        }
+
+        private void SiftUpMaxHeap(Span<TValue> heap, int index)
+        {
+            TValue value = heap[index];
+            while (index > 0)
+            {
+                int parent = (index - 1) >> 1;
+                if (_sortedComparer.Compare(value, heap[parent]) <= 0)
+                {
+                    break;
+                }
+
+                heap[index] = heap[parent];
+                index = parent;
+            }
+
+            heap[index] = value;
+        }
+
+        private void SiftDownMaxHeap(Span<TValue> heap, int count)
+        {
+            TValue value = heap[0];
+            int index = 0;
+            while (index < count / 2)
+            {
+                int child = (index << 1) + 1;
+                if (child + 1 < count && _sortedComparer.Compare(heap[child + 1], heap[child]) > 0)
+                {
+                    child++;
+                }
+
+                if (_sortedComparer.Compare(value, heap[child]) >= 0)
+                {
+                    break;
+                }
+
+                heap[index] = heap[child];
+                index = child;
+            }
+
+            heap[index] = value;
+        }
+
         /// <summary>
         /// Returns best overall element as per supplied comparer order.
         /// </summary>

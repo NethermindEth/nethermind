@@ -75,6 +75,11 @@
     "hash": "sha256-Xc8BOCI9M8gSM5raVnPezA4yeO1eoyxXPPn9jh5/RaY="
   },
   {
+    "pname": "Ethereum.LeanPq",
+    "version": "0.23.0-beta.3",
+    "hash": "sha256-bSCdMEvfq5UHeumxxCbfmyX+qGux83FZ9kkeORuM2UM="
+  },
+  {
     "pname": "FastEnum",
     "version": "2.1.0",
     "hash": "sha256-9A+vRbjw2ThjT7wxAFUD0XtWmZLhuEWp6RDwnQuT9ss="
@@ -106,8 +111,8 @@
   },
   {
     "pname": "Google.Protobuf",
-    "version": "3.36.2",
-    "hash": "sha256-EYJZDbF1+QV3B4V6HfSLIXIm0HMnFs01P6SqRoPTjcs="
+    "version": "3.37.0",
+    "hash": "sha256-PdmYiOu1MTX38ZfHbG2fpInXAE/vRQ9rSo1NNRhk08U="
   },
   {
     "pname": "Grpc.Core.Api",
@@ -166,8 +171,8 @@
   },
   {
     "pname": "libsodium",
-    "version": "1.0.20.1",
-    "hash": "sha256-wd/z31FRbcaVGrogSNVjefEYWjNxTGzQd04DOlY1PFE="
+    "version": "1.0.22",
+    "hash": "sha256-9m6sMepBPB1dBotGreEdMpXIbsnWzSn/FYuljvUdtRo="
   },
   {
     "pname": "Microsoft.AspNetCore.Cryptography.Internal",
@@ -530,54 +535,59 @@
     "hash": "sha256-wEab9bNjvVl89ii+jLi47XzpWL8uSmwv0cTblrgZmEM="
   },
   {
+    "pname": "Nethermind.Libp2p.Channels",
+    "version": "1.2.3",
+    "hash": "sha256-iKlcXM4ThsgRgkUepUITpEra8rgQhAYdmzelNoKo3T4="
+  },
+  {
     "pname": "Nethermind.Libp2p.Core",
-    "version": "1.2.1",
-    "hash": "sha256-EOLNLMV3gVXANxLhD81rps5tuz2mpZUWXv7QXm2PLdk="
+    "version": "1.2.3",
+    "hash": "sha256-PlEyBPoP17ghRm8pwf1mVYys4vMbbjN7ZkRwxKrYYvA="
   },
   {
     "pname": "Nethermind.Libp2p.Protocols.Identify",
-    "version": "1.2.1",
-    "hash": "sha256-sfFb8IxFZnZKYM5PSXiL0Kn8yg73/0Kw5qXxcwOVsDY="
+    "version": "1.2.3",
+    "hash": "sha256-gW+H2xnY1JOfzlAFMO8dz5s19iLJji4Wn3iCL71KBs0="
   },
   {
     "pname": "Nethermind.Libp2p.Protocols.IpTcp",
-    "version": "1.2.1",
-    "hash": "sha256-4wCM3WN1ojrB9yQlH5U4HOCFMVlef8rOhpwravr4+ig="
+    "version": "1.2.3",
+    "hash": "sha256-Ewxj5ttFPaIFCSzfGi3ZZ7ozJG7wGnv4kg69XUrAdUE="
   },
   {
     "pname": "Nethermind.Libp2p.Protocols.Mplex",
-    "version": "1.2.1",
-    "hash": "sha256-2vlE8SH0VfAdwmwBJD/KFj89WifhgM5i59aiWMEEwsw="
+    "version": "1.2.3",
+    "hash": "sha256-KPo5S1jkTMtNrjtI5tL86bBfbmNpVM8EegU0sZlkl98="
   },
   {
     "pname": "Nethermind.Libp2p.Protocols.Multistream",
-    "version": "1.2.1",
-    "hash": "sha256-r53K4pwaWy63vHRYwDmKOMJRCPL5UMCTY212fdM2HV4="
+    "version": "1.2.3",
+    "hash": "sha256-jgBwDMK/PTRiqNQ6ybYcGQOzptZd03nEbLihdRT21pU="
   },
   {
     "pname": "Nethermind.Libp2p.Protocols.Noise",
-    "version": "1.2.1",
-    "hash": "sha256-LdClaGG+Qi1ZsF7qD1iigkyKE+z3XLYJ4dSrfu1+DjA="
+    "version": "1.2.3",
+    "hash": "sha256-Drl7neRtRqP9ea2q7xlVaj9C7Fv5mPFojaT4Zis2kXM="
   },
   {
     "pname": "Nethermind.Libp2p.Protocols.Ping",
-    "version": "1.2.1",
-    "hash": "sha256-EzUfRxVZ8q3Lg39S89L/mW9wGBNWswFXDE9dH8rxOcI="
+    "version": "1.2.3",
+    "hash": "sha256-upK5+1ShqD201mP3xr58vhGZ2U+9PDoxt7UDuqQFDzI="
   },
   {
     "pname": "Nethermind.Libp2p.Protocols.Pubsub",
-    "version": "1.2.1",
-    "hash": "sha256-eTrmK9wkG0iwz8UNPpBhkvEwQICGDHa5xmDGGTReZpE="
+    "version": "1.2.3",
+    "hash": "sha256-qV15KPuUxSd5QmmsvgCdhHFzJUSrN1n/q0hYRhvhHMs="
   },
   {
     "pname": "Nethermind.Libp2p.Protocols.Quic",
-    "version": "1.2.1",
-    "hash": "sha256-UUvjZZ88LUeNJsYuXK3UGsMfl5hLdrzuEtXca/iztGY="
+    "version": "1.2.3",
+    "hash": "sha256-XLc/3NKAYPezCIhIKIVsgHMKePG81404JZX5qVsXecI="
   },
   {
     "pname": "Nethermind.Libp2p.Protocols.Yamux",
-    "version": "1.2.1",
-    "hash": "sha256-M27rXT++ZdV593zzR7z33t7gMguDE2UTCObLtmwnyno="
+    "version": "1.2.3",
+    "hash": "sha256-qDj8VH91Q/VE/SomRpQpbBKGw26w+cn2mjPCXBwMMJw="
   },
   {
     "pname": "Nethermind.MclBindings",
@@ -631,8 +641,13 @@
   },
   {
     "pname": "NLog",
-    "version": "5.5.1",
-    "hash": "sha256-cLAAj2QWWhbfh4vgnE/fLq5Rpr3uTe4ufnVWTig0nEo="
+    "version": "6.2.2",
+    "hash": "sha256-vYdy+wLPnBZFHUWphM0ysBYhwCNLAhkZI9+Ag9Y0Mm8="
+  },
+  {
+    "pname": "NLog.RegEx",
+    "version": "6.2.2",
+    "hash": "sha256-aaKxOm5cPbTqXQ+2vujylir24eG6Elg9qMwmzwk+JJM="
   },
   {
     "pname": "NLog.Targets.Seq",
@@ -691,8 +706,8 @@
   },
   {
     "pname": "Snappier",
-    "version": "1.3.2",
-    "hash": "sha256-83wS8pZBYx9jKUtcPtxUT5tgC/rVAC57ZdprJDyRahg="
+    "version": "1.3.3",
+    "hash": "sha256-UK4jOevxAJ7j8S6edq5UbBZ0vyAA/2NzlVmfgn7Y5lc="
   },
   {
     "pname": "System.Buffers",
@@ -871,8 +886,8 @@
   },
   {
     "pname": "YamlDotNet",
-    "version": "18.1.1",
-    "hash": "sha256-3FK+akojVJd2BmFX3X7ZJqmFp5MlcUtt/QVHRSZcROo="
+    "version": "18.1.2",
+    "hash": "sha256-lurr95Z1uKE+bErdheH6HjJ62ulQrO7cwAj9RtcNM88="
   },
   {
     "pname": "ZstdSharp.Port",

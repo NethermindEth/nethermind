@@ -10,7 +10,7 @@ SRC_DIR := /nethermind/src
 GUEST_LIBC := openvm
 # The order of the moduli and curves in the package is part of the ABI: a guest
 # and a VM that disagree compute in the wrong field and do not fail to load.
-# Package 2.1.0.88 agrees with SdkVmConfig::standard() of the runner and of the
+# Package 2.1.0.92 agrees with SdkVmConfig::standard() of the runner and of the
 # OpenVM that ere-server proves with (ERE_VERSION in release-zkvm-guests.yml);
 # check both again whenever the pin of Nethermind.OpenVM.Runtime or ERE_VERSION
 # moves.

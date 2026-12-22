@@ -13,6 +13,7 @@ using Nethermind.Core.Caching;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core;
+using Nethermind.Crypto;
 using Nethermind.Db;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
@@ -48,7 +49,7 @@ public class BlockStore : IBlockStore, IClearableCache
         if (deferredWriter is { Enabled: true })
         {
             _pending = new DeferredWriteOverlay<Block>(deferredWriter, WriteBlock);
-            (persistenceBarrier ?? NullStatePersistenceBarrier.Instance).RegisterFlush(() => _blockDb.Flush(onlyWal: true));
+            (persistenceBarrier ?? NullStatePersistenceBarrier.Instance).RegisterBlockBodyFlush(() => _blockDb.Flush(onlyWal: true));
         }
     }
 
@@ -219,7 +220,7 @@ public class BlockStore : IBlockStore, IClearableCache
 
         Span<byte> dbKey = stackalloc byte[40];
         KeyValueStoreExtensions.GetBlockNumPrefixedKey(blockNumber, blockHash, dbKey);
-        byte[] b = _blockDb.Get(dbKey);
+        byte[]? b = _blockDb.Get(dbKey);
         if (b is not null) return b;
         return _blockDb.Get(blockHash);
     }
@@ -284,7 +285,7 @@ public class BlockStore : IBlockStore, IClearableCache
     public ReceiptRecoveryBlock? GetReceiptRecoveryBlock(ulong blockNumber, Hash256 blockHash)
     {
         ValueHash256 cacheKey = blockHash.ValueHash256;
-        if (_blockCache.TryGet(in cacheKey, out Block? cachedBlock))
+        if (_blockCache.TryGet(in cacheKey, out Block? cachedBlock) && cachedBlock is not null)
         {
             return new ReceiptRecoveryBlock(cachedBlock);
         }
@@ -365,8 +366,9 @@ public class BlockStore : IBlockStore, IClearableCache
 
     public void Cache(Block block)
     {
-        ValueHash256 cacheKey = block.Hash.ValueHash256;
-        Block cachedBlock = _pending is not null && _pending.TryGet(block.Hash!, out Block? pendingBlock)
+        Hash256 blockHash = block.GetOrCalculateHash();
+        ValueHash256 cacheKey = blockHash.ValueHash256;
+        Block cachedBlock = _pending is not null && _pending.TryGet(blockHash, out Block? pendingBlock)
             ? pendingBlock
             // Cache a sanitized copy to avoid retaining large BAL/account-change structures without mutating
             // the original block, which downstream consumers may still use and dispose.

@@ -9,7 +9,6 @@ using Nethermind.BeaconChain.Engine;
 using Nethermind.BeaconChain.ForkChoice;
 using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.Discovery;
-using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.Storage;
@@ -1513,7 +1512,7 @@ public class DeferredBlockColumnFetchTests
         public BeaconChainStore Store => _store;
         public BeaconDiscovery Discovery => _discovery;
         public ImportableBlobBlock Chain { get; } = ImportableBlobBlock.Create();
-        public DataColumnSidecarPool SidecarPool { get; } = new();
+        public DataColumnSidecarPool SidecarPool { get; } = BeaconTestServices.CreateDataColumnSidecarPool();
         /// <summary>Starts at epoch 1, which keeps the epoch-0 block inside the data availability window.</summary>
         public SlotClock Clock { get; private set; } = null!;
         public IBlockImporter Importer { get; private set; } = null!;
@@ -1603,7 +1602,7 @@ public class DeferredBlockColumnFetchTests
         {
             MutablePool pool = _pool = new(Peers);
             RangeSync = new RangeSync(pool, LimboLogs.Instance, SidecarPool, Chain.Spec, Clock, _discovery);
-            BeaconSyncOrchestrator orchestrator = new(
+            BeaconSyncOrchestrator orchestrator = BeaconTestServices.CreateBeaconSyncOrchestrator(
                 new BeaconChainConfig(),
                 Chain.Spec,
                 _store,
@@ -1612,15 +1611,13 @@ public class DeferredBlockColumnFetchTests
                 pool,
                 RangeSync,
                 Clock,
-                new GossipRouter(Chain.Spec, Clock, LimboLogs.Instance),
+                BeaconTestServices.CreateGossipRouter(Chain.Spec, Clock),
                 new BeaconChainStatusHolder(Chain.Spec, Timestamper.Default),
                 logs ?? LimboLogs.Instance,
                 discovery: _discovery,
                 columnPool: SidecarPool,
-                headSnapshots: headSnapshots)
-            {
-                GossipStarted = true,
-            };
+                headSnapshots: headSnapshots);
+            orchestrator.GossipStarted = true;
             orchestrator.Initialize(Importer, new ForkedSignedBeaconBlock.OfFulu(Chain.AnchorBlock), Chain.AnchorRoot);
             if (routeAdmissions)
             {
@@ -1633,11 +1630,11 @@ public class DeferredBlockColumnFetchTests
         public ValueTask DisposeAsync() => _discovery.DisposeAsync();
     }
 
-    private sealed class MutablePool(List<IBeaconSyncPeer> peers) : IBeaconSyncPeerPool
+    private sealed class MutablePool(List<IBeaconSyncPeer> peers) : StubPeerManager
     {
-        public IReadOnlyList<IBeaconSyncPeer> GetBestPeers(ulong minHeadSlot) => [.. peers.Where(p => p.HeadSlot >= minHeadSlot)];
+        public override IReadOnlyList<IBeaconSyncPeer> GetBestPeers(ulong minHeadSlot) => [.. peers.Where(p => p.HeadSlot >= minHeadSlot)];
 
-        public event Action<IBeaconSyncPeer>? PeerAdmitted;
+        public override event Action<IBeaconSyncPeer>? PeerAdmitted;
 
         public int Subscribers => PeerAdmitted?.GetInvocationList().Length ?? 0;
         public void Admit(IBeaconSyncPeer peer) => PeerAdmitted?.Invoke(peer);

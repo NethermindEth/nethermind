@@ -23,6 +23,7 @@ public interface IJsonRpcConfig : IConfig
             The max number of concurrent requests waiting in the exclusive (non-sharable) queue for:
 
             - `eth_getLogs`
+            - `eth_getFilterLogs`
             - `eth_newFilter`
             - `eth_newBlockFilter`
             - `eth_newPendingTransactionFilter`
@@ -60,7 +61,7 @@ public interface IJsonRpcConfig : IConfig
     int WebSocketsPort { get; set; }
 
     [ConfigItem(Description = "The path to connect a UNIX domain socket over.", IsSensitiveWhenMasked = true)]
-    string IpcUnixDomainSocketPath { get; set; }
+    string? IpcUnixDomainSocketPath { get; set; }
 
     [ConfigItem(Description = "Whether to set the IPC socket UNIX file permissions to owner-only (600).", DefaultValue = "true")]
     bool RestrictIpcSocketPermissions { get; set; }
@@ -105,7 +106,7 @@ public interface IJsonRpcConfig : IConfig
         DefaultValue = "[]", IsSensitiveWhenMasked = true)]
     string[] AdditionalRpcUrls { get; set; }
 
-    [ConfigItem(Description = "The maximum gas limit for `eth_call` and `eth_estimateGas`.", DefaultValue = "100000000")]
+    [ConfigItem(Description = "The maximum gas limit for `eth_call` and `eth_estimateGas`.", DefaultValue = "200000000")]
     ulong? GasCap { get; set; }
 
     [ConfigItem(
@@ -162,12 +163,27 @@ public interface IJsonRpcConfig : IConfig
     public long? MaxLogsResponseBodySize { get; set; }
 
     [ConfigItem(
-        Description = "The max opcode log size, in bytes, per transaction of a `debug_trace*` or `debug_simulateV1` trace held in memory rather than streamed. Larger or unlimited `limit` trace options are lowered to it. `0` or negative to lift the limit.",
+        Description = "The max opcode log size, in bytes, per transaction of a `debug_trace*` or `debug_simulateV1` trace held in memory rather than streamed. Larger or unlimited `limit` trace options are lowered to it. For `debug_traceCall`, `debug_traceTransaction` and `debug_traceBlock*`, `limit` counts opcode steps, and this byte cap applies independently of it. For `callTracer` and `keccak256PreimageTracer` this is a request-wide limit on collected call data, logs, or preimages. It is also the max size, in bytes, of the trace data (call inputs, return data, code, memory, stack and storage changes) that a buffered `trace_*` request keeps over all the blocks it traces, and that a streamed `trace_*` request keeps per transaction; a larger trace fails. The transactions of a block streamed in parallel by `trace_block` or `trace_replayBlockTransactions` wait for room within it rather than fail, but for the earliest one not released yet, so together they keep at most twice as much; those of `trace_filter` fail when they do not fit together. `trace_simulateV1` keeps at most a third of it, as its response is serialized whole after the traces. `0` or negative to lift the limit.",
         DefaultValue = "268435456")]
     public long MaxBufferedTraceLogSize { get; set; }
 
     [ConfigItem(
-        Description = "The number of concurrent instances of the Debug RPC module (`debug_trace*`, `debug_getRawBlock`, etc.). Calls beyond this cap wait up to `Timeout`, then fail with `ModuleTimeout`. Defaults to the number of logical processors capped at 16.")]
+        Description = "Allow inline JavaScript in debug traces and simulations. Enable only for trusted callers. Shipped tracers remain available by name.",
+        DefaultValue = "false")]
+    public bool EnableInlineJsTracers { get; set; }
+
+    [ConfigItem(
+        Description = "The max number of elements a JavaScript tracer can pass to one call of a collection built-in, such as `Array.prototype.fill`, `Array.from` or `Object.keys`. Larger calls fail the trace. `Array.prototype.sort` and `Array.prototype.toSorted` use the lower of this limit and 65536 elements. The default keeps calls below the V8 heap limit. Raise it for tracers that build larger collections.",
+        DefaultValue = "1048576")]
+    public int JsTracerMaxCollectionLength { get; set; }
+
+    [ConfigItem(
+        Description = "The max length, in characters, of the text a JavaScript tracer can pass to `JSON.parse`. Longer text fails the trace.",
+        DefaultValue = "33554432")]
+    public int JsTracerMaxJsonParseLength { get; set; }
+
+    [ConfigItem(
+        Description = "The number of concurrent instances of the Debug RPC module (`debug_trace*`, `debug_getRawBlock`, etc.). Calls beyond this cap wait up to `Timeout`, then fail with `ModuleTimeout`. Defaults to the number of logical processors capped at 16. JavaScript tracers, shipped or inline, run in separate worker processes, at most 4 at a time and one per JavaScript tracer of a `muxTracer`: a call that needs a worker while all 4 are busy fails at once with `Too many requests` (-32005) rather than waiting.")]
     public int? DebugModuleConcurrentInstances { get; set; }
 
     [ConfigItem(
@@ -184,6 +200,7 @@ public interface IJsonRpcConfig : IConfig
             The number of concurrent instances for non-sharable calls:
 
             - `eth_getLogs`
+            - `eth_getFilterLogs`
             - `eth_newBlockFilter`
             - `eth_newFilter`
             - `eth_newPendingTransactionFilter`
@@ -202,7 +219,7 @@ public interface IJsonRpcConfig : IConfig
     int? EthCallMaxConcurrentRequests { get; set; }
 
     [ConfigItem(Description = "The path to the JWT secret file required for the Engine API authentication.", DefaultValue = "null", IsSensitiveWhenMasked = true)]
-    public string JwtSecretFile { get; set; }
+    public string? JwtSecretFile { get; set; }
 
     [ConfigItem(Description = "Whether to disable authentication of the Engine API. Should not be used in production environments.", DefaultValue = "false", HiddenFromDocs = true)]
     public bool UnsecureDevNoRpcAuthentication { get; set; }
@@ -292,6 +309,11 @@ public interface IJsonRpcConfig : IConfig
     int FiltersTimeout { get; set; }
 
     [ConfigItem(
+        Description = "The max number of filters installed at a time by all clients together with the `eth_newFilter`, `eth_newBlockFilter`, and `eth_newPendingTransactionFilter` JSON-RPC methods. Calls beyond the limit return error `-32005`. `0` or less to lift the limit.",
+        DefaultValue = "10000")]
+    int MaxFilters { get; set; }
+
+    [ConfigItem(
         Description = """
             The max number of filters a single client can have installed at once with `eth_newFilter`,
             `eth_newBlockFilter` and `eth_newPendingTransactionFilter`. A client is the remote IP address (an IPv6 /64)
@@ -362,4 +384,12 @@ public interface IJsonRpcConfig : IConfig
             """,
         DefaultValue = "false")]
     bool CompressTrustedResponses { get; set; }
+
+    [ConfigItem(
+        Description = """
+            Whether to process JSON-RPC requests to URLs without authentication on the thread that completed the socket read, rather than dispatching them to the thread pool.
+            In a benchmark with one in-flight request, cheap nonblocking calls ran faster by skipping extra scheduling hops. Cancellable HTTP calls yield once before module rental so a disconnect that has already signalled cancellation is observed before the request enters the module pool. A long synchronous call holds that thread until it returns, which can delay other requests under load. Responses, including WebSocket messages, are sent on the thread that writes them. WebSocket calls do not use the cancellation yield, so backlogged continuations can still run inline.
+            """,
+        DefaultValue = "false")]
+    bool PreferInlineScheduling { get; set; }
 }

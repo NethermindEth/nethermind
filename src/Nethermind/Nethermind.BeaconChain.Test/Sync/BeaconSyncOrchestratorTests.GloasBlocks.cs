@@ -34,7 +34,7 @@ public partial class BeaconSyncOrchestratorTests
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(harness.Importer.Imports.Select(static i => i.Root), Is.EqualTo((Hash256[])[block.ComputeMessageRoot()]));
-        Assert.That(harness.Router.IsProposalSeen(150, block.ProposerIndex), Is.True, "an imported Gloas block marks its (slot, proposer) seen");
+        Assert.That(harness.Router.Seen().IsProposalSeen(150, block.ProposerIndex), Is.True, "an imported Gloas block marks its (slot, proposer) seen");
     }
 
     [Test]
@@ -85,7 +85,7 @@ public partial class BeaconSyncOrchestratorTests
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(attemptsBeforeEnvelope, Is.EqualTo(2), "the slot tick retries the parked block");
-        Assert.That(harness.Router.IsProposalSeen(151, child.ProposerIndex), Is.True, "a parked block passed its proposer signature check, so a second block for its (slot, proposer) is a repeat");
+        Assert.That(harness.Router.Seen().IsProposalSeen(151, child.ProposerIndex), Is.True, "a parked block passed its proposer signature check, so a second block for its (slot, proposer) is a repeat");
         Assert.That(harness.Importer.Imports, Has.Count.EqualTo(reDriven ? 3 : 2), "the envelope re-drives the parked block only when it records the payload");
         Assert.That(harness.Importer.Known.Contains(child.ComputeMessageRoot()), Is.EqualTo(reDriven));
     }
@@ -479,7 +479,7 @@ public partial class BeaconSyncOrchestratorTests
         store.SetCanonicalRoot(first.Forked.Slot, first.Root);
         store.PutExecutionPayloadEnvelope(first.Root, first.Envelope);
         ManualTimestamper clock = new(DateTime.UnixEpoch.AddSeconds(chain.Spec.GenesisTime + 34 * chain.Spec.SecondsPerSlot).AddSeconds(6));
-        GossipRouter router = new(chain.Spec, new SlotClock(chain.Spec, clock), LimboLogs.Instance);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(chain.Spec, new SlotClock(chain.Spec, clock));
         (BeaconSyncOrchestrator orchestrator, BlockImporter importer, SignedGloasChain.EnvelopeEngine engine) = CreateGloasOrchestrator(chain, store, clock, router);
 
         await orchestrator.ReplayStoredBlocksAsync(CancellationToken.None);
@@ -489,7 +489,7 @@ public partial class BeaconSyncOrchestratorTests
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(engine.EnvelopeCalls, Is.EqualTo(1), "the stored envelope is verified again by the engine");
         Assert.That(replayHeadStep.Select(call => call.Head), Does.Contain(first.Envelope.Message!.Payload!.BlockHash), "the replayed tip is head with its payload, before any child arrives");
-        Assert.That(router.IsEnvelopeSeen(first.Root, first.Envelope.Message!.BuilderIndex), Is.True, "replay records the envelope like any imported one");
+        Assert.That(router.Seen().IsEnvelopeSeen(first.Root, first.Envelope.Message!.BuilderIndex), Is.True, "replay records the envelope like any imported one");
         Assert.That(importer.IsKnown(child.Root), Is.True, "the full child imports on the replayed payload");
     }
 
@@ -586,16 +586,16 @@ public partial class BeaconSyncOrchestratorTests
         SignedGloasChain.EnvelopeEngine engine = new();
         StubPool pool = new(peers ?? []);
         BlockImporter importer = chain.CreateImporter(engine, store: store, gloasAnchor: gloasAnchor, clock: importOnClock ? slotClock : null);
-        BeaconSyncOrchestrator orchestrator = new(
+        BeaconSyncOrchestrator orchestrator = BeaconTestServices.CreateBeaconSyncOrchestrator(
             new BeaconChainConfig(),
             spec,
             store,
             new ScriptedFactory(importer),
             engine,
             pool,
-            new RangeSync(pool, LimboLogs.Instance, new DataColumnSidecarPool(), spec, RangeSyncTests.ClockAtGenesis(spec)),
+            new RangeSync(pool, LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), spec, RangeSyncTests.ClockAtGenesis(spec)),
             slotClock,
-            router ?? new GossipRouter(spec, slotClock, LimboLogs.Instance),
+            router ?? BeaconTestServices.CreateGossipRouter(spec, slotClock),
             new BeaconChainStatusHolder(spec, timestamper),
             LimboLogs.Instance,
             envelopePool: envelopePool);

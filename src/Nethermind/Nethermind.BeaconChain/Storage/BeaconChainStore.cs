@@ -710,7 +710,7 @@ public partial class BeaconChainStore(IColumnsDb<BeaconChainDbColumns> db, Beaco
     {
         try
         {
-            return TryReadParentRoot(root.Bytes.ToArray(), out parentRoot);
+            return TryReadParentRoot(root.Bytes, out parentRoot);
         }
         catch (Exception e) when (e is InvalidDataException or InvalidOperationException)
         {
@@ -1279,9 +1279,7 @@ public partial class BeaconChainStore(IColumnsDb<BeaconChainDbColumns> db, Beaco
     internal void PruneCanonicalBlocks(ulong currentEpoch, ulong replaySlot)
     {
         using Lock.Scope retentionScope = _canonicalRetentionLock.EnterScope();
-        ulong retention = currentEpoch >= spec.GloasForkEpoch ? MinEpochsForBlockRequests
-            : Presets.MinValidatorWithdrawabilityDelay + Presets.ChurnLimitQuotient / 2;
-        retention = Math.Max(retention, Eip7594DasConstants.MinEpochsForDataColumnSidecarsRequests);
+        ulong retention = Math.Max(spec.GetForkAtEpoch(currentEpoch).MinEpochsForBlockRequests, Eip7594DasConstants.MinEpochsForDataColumnSidecarsRequests);
         ulong epoch = currentEpoch > retention ? currentEpoch - retention : 0;
         ulong windowStart = epoch > ulong.MaxValue / spec.SlotsPerEpoch ? ulong.MaxValue : epoch * spec.SlotsPerEpoch;
         ulong keepFrom = Math.Min(windowStart, replaySlot);
@@ -2075,7 +2073,7 @@ public partial class BeaconChainStore(IColumnsDb<BeaconChainDbColumns> db, Beaco
 
     /// <returns><c>false</c> when the record is gone.</returns>
     /// <exception cref="InvalidOperationException">The record is too short to be a signed beacon block.</exception>
-    private bool TryReadParentRoot(byte[] blockKey, [NotNullWhen(true)] out Hash256? parentRoot)
+    private bool TryReadParentRoot(ReadOnlySpan<byte> blockKey, [NotNullWhen(true)] out Hash256? parentRoot)
     {
         Span<byte> compressed = _blocks.GetSpan(blockKey);
         try

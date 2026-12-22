@@ -26,13 +26,15 @@ internal class XdcStateSyncSnapshotManagerTests
         TestCase(26UL, 10UL, 5UL, new int[] { 0, 9, 18, 28 }, new int[] { 5, 15, 25 }),
         TestCase(11UL, 10UL, 5UL, new int[] { 0, 9 }, new int[] { 5 }),
         TestCase(4UL, 10UL, 5UL, new int[] { 0 }, new int[] { }),
+        TestCase(26UL, 10UL, 5UL, new int[] { 0, 9, 18, 23 }, new int[] { 5, 25 }, true),
     ]
     public async Task GetGapBlocks_ReturnsExpectedGapBlockNumbers(
         ulong pivotNumber,
         ulong epochLength,
         ulong gap,
         int[] epochSwitchNumbers,
-        int[] expectedGapBlockNumbers
+        int[] expectedGapBlockNumbers,
+        bool hasStoredSnapshot = false
     )
     {
         XdcTestBlockchain xdcTestBlockchain = await XdcTestBlockchain.Create(pivotNumber);
@@ -47,6 +49,8 @@ internal class XdcStateSyncSnapshotManagerTests
         Assert.That(pivotHeader.Number, Is.EqualTo(pivotNumber));
 
         ISnapshotManager snapshotManager = Substitute.For<ISnapshotManager>();
+        if (hasStoredSnapshot)
+            snapshotManager.HasSnapshot(xdcTestBlockchain.BlockTree.FindHeader(15)!.Hash!).Returns(true);
         IMasternodeVotingContract masternodeVotingContract = Substitute.For<IMasternodeVotingContract>();
         IEpochSwitchManager epochSwitchManager = Substitute.For<IEpochSwitchManager>();
         epochSwitchManager.IsEpochSwitchAtBlock(Arg.Any<XdcBlockHeader>()).Returns(number => epochSwitchNumbers.Contains((int)number.Arg<XdcBlockHeader>().Number));

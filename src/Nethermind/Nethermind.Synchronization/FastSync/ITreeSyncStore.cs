@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Threading;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Trie;
@@ -72,6 +73,22 @@ public interface ITreeSyncStore
     void SaveNode(Hash256? address, in TreePath path, in ValueHash256 hash, ReadOnlySpan<byte> data);
 
     /// <summary>
+    /// Called when a node is received that is saved only after its children. A store that keys nodes by path drops the
+    /// older node it holds at <paramref name="path"/>, so that the node cannot vouch for a subtree that an interrupted
+    /// round rewrote in part.
+    /// </summary>
+    /// <param name="address">Storage address for storage tries, null for state trie.</param>
+    /// <param name="path">The path to the received node in the trie.</param>
+    /// <param name="hash">The hash of the received node.</param>
+    /// <param name="node">The resolved trie node received for this path.</param>
+    void InvalidateNode(Hash256? address, in TreePath path, in ValueHash256 hash, TrieNode node) { }
+
+    /// <summary>
+    /// Whether <see cref="InvalidateNode"/> can change the store. When false, callers skip it and the write lock it needs.
+    /// </summary>
+    bool InvalidatesNodes => true;
+
+    /// <summary>
     /// Ensure all storage entries for the given address are deleted.
     /// Called when an account's storage root is EmptyTreeHash (e.g. after self-destruct).
     /// </summary>
@@ -86,6 +103,25 @@ public interface ITreeSyncStore
     /// </summary>
     /// <param name="pivotHeader">The block header containing the synced state root.</param>
     void FinalizeSync(BlockHeader pivotHeader);
+
+    /// <summary>Checks whether sync staged the exact state root for a pivot without publishing it.</summary>
+    /// <param name="pivotHeader">The pivot whose state root is being checked.</param>
+    /// <returns><see langword="true"/> when the exact root is staged and available for verification.</returns>
+    bool HasStagedRoot(BlockHeader pivotHeader) => false;
+
+    /// <summary>Publishes a state root that was verified after sync without finalizing the state boundary.</summary>
+    /// <param name="pivotHeader">The pivot whose verified state root is being published.</param>
+    /// <exception cref="InvalidOperationException">The store does not support this operation.</exception>
+    void PublishVerifiedRoot(BlockHeader pivotHeader) =>
+        throw new InvalidOperationException("This tree sync store does not support publishing a verified root.");
+
+    /// <summary>Releases transient resources retained for a published intermediate state.</summary>
+    void ReleaseVerifiedRoot() { }
+
+    /// <summary>Verifies the state staged by sync against the pivot before it is finalized.</summary>
+    /// <remarks>The default is a fail-closed unsupported operation for backends without a verifier.</remarks>
+    /// <returns>Whether the staged state is complete and consistent.</returns>
+    bool VerifyState(BlockHeader pivotHeader, CancellationToken cancellationToken) => false;
 
     /// <summary>
     /// Create a verification context for checking storage roots during sync.

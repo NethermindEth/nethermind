@@ -24,7 +24,7 @@ public partial class EthRpcModule
         BlockOverride? blockOverride = null, SearchResult<BlockHeader>? searchResult = null)
     {
         // Requests the executor rejects before execution get its errors, as they would with explicit limits.
-        if (request is not FrameTransactionForRpc frameTx || !NeedsFrameGas(frameTx) || blockOverride?.GasLimit > _rpcConfig.GasCap.EffectiveGasCap())
+        if (request is not FrameTransactionForRpc frameTx || !frameTx.NeedsFrameGas() || blockOverride?.GasLimit > _rpcConfig.GasCap.EffectiveGasCap())
             return executor.ExecuteTx(request, blockParameter, stateOverride, blockOverride, cancellationToken, searchResult);
 
         SearchResult<BlockHeader> search = searchResult ?? _blockFinder.SearchForHeader(blockParameter);
@@ -46,13 +46,6 @@ public partial class EthRpcModule
         }
     }
 
-    private static bool NeedsFrameGas(FrameTransactionForRpc transaction)
-    {
-        foreach (FrameForRpc? frame in transaction.Frames ?? [])
-            if (frame is not null && (frame.ExecutionGas is null || frame.StateGas is null)) return true;
-        return false;
-    }
-
     /// <returns>The filled frames, or the failure with <see cref="ErrorCodes.ExecutionReverted"/> when a frame reverted.</returns>
     private Result<FrameForRpc[]> FillFrameGas(FrameTransactionForRpc request, BlockHeader header, CancellationToken token, out int errorCode,
         Dictionary<Address, AccountOverride>? stateOverride = null, BlockOverride? blockOverride = null, bool checksFork = true)
@@ -64,9 +57,12 @@ public partial class EthRpcModule
             errorCode = ErrorCodes.InvalidParams;
             return Result<FrameForRpc[]>.Fail(blockOverrideError);
         }
-        IReleaseSpec spec = _specProvider.GetSpec(blockOverride?.ApplyTo(header) ?? header);
+        IReleaseSpec spec = GetCallSpec(_specProvider, header, blockOverride);
         if (StateOverrideValidation.GetError(stateOverride, spec) is { } stateOverrideError)
-            return Result<FrameForRpc[]>.Fail(stateOverrideError);
+        {
+            errorCode = stateOverrideError.Code;
+            return Result<FrameForRpc[]>.Fail(stateOverrideError.Message);
+        }
         Result<Transaction> converted = request.ToCallTransaction(spec, _rpcConfig.GasCap, validateFeeCapOrder: false, checksFork: checksFork);
         if (!converted.Success(out Transaction? tx, out string? error)) return Result<FrameForRpc[]>.Fail(error);
         tx.ChainId = _blockchainBridge.GetChainId();
@@ -74,14 +70,7 @@ public partial class EthRpcModule
         ulong gasCap = _rpcConfig.GasCap.EffectiveGasCap();
         Func<ulong, UInt256>? maxFeeAt = request.PerGasBudget(tx, gasCap) is null ? null : maxGas => request.PerGasBudget(tx, maxGas)!.Value;
 
-        FrameForRpc[] input = request.Frames!;
-        bool[] fillExecution = new bool[input.Length];
-        bool[] fillState = new bool[input.Length];
-        for (int i = 0; i < input.Length; i++)
-        {
-            fillExecution[i] = input[i].ExecutionGas is null;
-            fillState[i] = input[i].StateGas is null;
-        }
+        (bool[] fillExecution, bool[] fillState) = request.PrepareFrameGasEstimation(tx, spec);
         BlockHeader executionHeader = header.Clone();
         if (!request.ShouldSetBaseFee())
         {
@@ -92,6 +81,6 @@ public partial class EthRpcModule
             gasCap, _rpcConfig.EstimateErrorMargin, maxFeeAt, stateOverride, blockOverride, token, out bool executionReverted);
         if (executionReverted) errorCode = ErrorCodes.ExecutionReverted;
         if (!result.Success(out TxFrame[]? frames, out error)) return Result<FrameForRpc[]>.Fail(error!);
-        return FrameForRpc.FromFrames(frames);
+        return FrameForRpc.FromFrames(frames)!;
     }
 }

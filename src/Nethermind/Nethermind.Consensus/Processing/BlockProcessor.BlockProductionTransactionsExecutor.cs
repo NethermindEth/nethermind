@@ -8,6 +8,7 @@ using System.Runtime.CompilerServices;
 using System.Threading;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Consensus.Producers;
+using Nethermind.Consensus.Transactions;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Collections;
@@ -84,6 +85,9 @@ namespace Nethermind.Consensus.Processing
                 // Don't use blockToProduce.Transactions.Count() as that would fully enumerate which is expensive
                 int txCount = blockToProduce is not null ? defaultTxCount : block.Transactions.Length;
                 IEnumerable<MempoolTransaction> transactions = block.GetMempoolTransactions();
+                CompositeTxSource.InclusionListSelection? selection = null;
+                if (transactions is CompositeTxSource.InclusionListCandidates candidates)
+                    transactions = candidates.Enumerate(selection = new());
 
                 using ArrayPoolListRef<Transaction> includedTx = new(txCount);
                 using ArrayPoolListRef<MempoolTransaction> includedMempoolTx = new(blockToProduce is not null ? txCount : 0);
@@ -119,6 +123,7 @@ namespace Nethermind.Consensus.Processing
                     consideredTx.Add(currentTx);
                     if (action == TxAction.Add)
                     {
+                        selection?.Record(currentTx);
                         includedTx.Add(currentTx);
                         if (blockToProduce is not null)
                         {
@@ -298,7 +303,7 @@ namespace Nethermind.Consensus.Processing
 
             /// <summary>
             /// EIP-7928: the items transactions may add to the block access list, so that the end-of-block steps still fit
-            /// under <c>block_gas_limit / ITEM_COST</c>. Disabled when no block access list is built.
+            /// under <see cref="Eip7928Constants.MaxItems(ulong, IReleaseSpec)"/>. Disabled when no block access list is built.
             /// </summary>
             private BlockAccessListItemBudget CreateItemBudget(Block block)
             {
@@ -311,7 +316,7 @@ namespace Nethermind.Consensus.Processing
                 }
 
                 GeneratedBlockAccessList blockAccessList = balManager.GeneratedBlockAccessList;
-                long limit = (long)(block.Header.GasLimit / Eip7928Constants.ItemCost);
+                long limit = (long)Eip7928Constants.MaxItems(block.Header.GasLimit, _spec);
                 long reserve = BlockAccessListItemReserve.Calculate(block, _spec, stateProvider, blockAccessList)
                     + _learnedItemReserve;
                 // Only the pre-execution system calls are merged at this point, so the count is cheap.
@@ -343,6 +348,8 @@ namespace Nethermind.Consensus.Processing
                     currentTx.SpentGas = entry.Receipt.GasUsed;
                     if (entry.Bal is { } slice) ((BlockAccessListManager)balManager).ApplyProductionSlice(slice);
                     ((BlockToProduce)block).ReusedReceiptCount++;
+                    // The captured changes precede the commit of the build they come from, so commit them the same way.
+                    CommitAcceptedTransaction();
                     return TxAction.Add;
                 }
 
@@ -365,7 +372,7 @@ namespace Nethermind.Consensus.Processing
                 {
                     executed = true;
                     ITransactionProcessorAdapter processor = balManager.Enabled ? balManager.GetTxProcessor() : transactionProcessor;
-                    Snapshot snapshot = capacity > 0 ? beforeAdmission : itemBudget.Enabled ? stateProvider.TakeSnapshot() : Snapshot.Empty;
+                    Snapshot snapshot = capacity > 0 ? beforeAdmission : stateProvider.TakeSnapshot();
                     int receiptsSnapshot = receiptsTracer.TakeSnapshot();
                     TransactionResult result = processor.ProcessTransaction(currentTx, receiptsTracer, processingOptions, stateProvider);
 
@@ -387,6 +394,10 @@ namespace Nethermind.Consensus.Processing
                     }
                     else if (result)
                     {
+                        // The transaction passed the block limits, so its snapshot is no longer needed. A transaction
+                        // that may be kept for reuse is committed once its changes are captured below.
+                        if (capacity == 0) CommitAcceptedTransaction();
+
                         _transactionProcessed?.Invoke(this,
                             new TxProcessedEventArgs(index, currentTx, block.Header, receiptsTracer.TxReceipts[index]));
                         WorldState.TransactionChanges? changes = null;
@@ -413,11 +424,14 @@ namespace Nethermind.Consensus.Processing
                             session!.Add(currentTx, changes, slice, balItems, retainedItems, receiptsTracer.LastReceipt, receiptsTracer.CumulativeExecutionGasUsed,
                                 receiptsTracer.BlockStateGasUsed, feesTracer.Fees, feesTracer.BurntFees);
                         }
+
+                        if (capacity > 0) CommitAcceptedTransaction();
                     }
                     else
                     {
                         // Drop any receipt/header gas the failed tx left behind. The processor's own running block
                         // gas is not reset here, but the next receipt rewrites the header's gas used from receipts kept.
+                        stateProvider.Restore(snapshot);
                         receiptsTracer.Restore(receiptsSnapshot);
                         balManager.Rollback();
                         args?.Set(TxAction.Skip, result.ErrorDescription!);
@@ -427,6 +441,13 @@ namespace Nethermind.Consensus.Processing
                 }
 
                 return args?.Action ?? TxAction.Add;
+
+                // Applies EIP-161 account clearing between accepted transactions; trie writes wait for the block commit.
+                void CommitAcceptedTransaction()
+                {
+                    if (_spec is { IsEip158Enabled: true } spec)
+                        stateProvider.Commit(spec, commitRoots: false);
+                }
 
                 [MethodImpl(MethodImplOptions.NoInlining)]
                 void DebugSkipReason(Transaction currentTx, string reason)

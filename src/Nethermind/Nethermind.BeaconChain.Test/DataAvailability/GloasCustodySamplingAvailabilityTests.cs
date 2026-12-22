@@ -25,7 +25,7 @@ public class GloasCustodySamplingAvailabilityTests
     [Test]
     public void A_bid_without_blob_commitments_is_available_without_identity_or_columns()
     {
-        Func<Hash256, ExecutionPayloadBid, bool> isDataAvailable = CreateRule(null, new DataColumnSidecarPool(), ClockAtEpoch(0));
+        Func<Hash256, ExecutionPayloadBid, bool> isDataAvailable = CreateRule(null, BeaconTestServices.CreateDataColumnSidecarPool(), ClockAtEpoch(0));
 
         Assert.That(isDataAvailable(DataColumnSidecarGloasTestFixture.BlockRoot, Bid([])), Is.True);
     }
@@ -104,7 +104,7 @@ public class GloasCustodySamplingAvailabilityTests
     [Test]
     public void Pending_columns_that_verify_against_the_bid_count_and_become_served()
     {
-        DataColumnSidecarPool pool = new();
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool();
         foreach (ulong column in Custody.SampledColumns)
         {
             pool.AddPendingGloas(DataColumnSidecarGloasTestFixture.BuildSidecar(column, BlockSlot), BlockSlot);
@@ -166,7 +166,7 @@ public class GloasCustodySamplingAvailabilityTests
     public void The_window_follows_the_wall_clock_at_every_check()
     {
         ManualTimestamper timestamper = new(DateTimeOffset.FromUnixTimeSeconds((long)Spec.GenesisTime).UtcDateTime);
-        Func<Hash256, ExecutionPayloadBid, bool> isDataAvailable = CreateRule(null, new DataColumnSidecarPool(), new SlotClock(Spec, timestamper));
+        Func<Hash256, ExecutionPayloadBid, bool> isDataAvailable = CreateRule(null, BeaconTestServices.CreateDataColumnSidecarPool(), new SlotClock(Spec, timestamper));
         TimeSpan epoch = TimeSpan.FromSeconds(Spec.SlotsPerEpoch * Spec.SecondsPerSlot);
 
         bool atGenesis = isDataAvailable(DataColumnSidecarGloasTestFixture.BlockRoot, Bid());
@@ -192,7 +192,7 @@ public class GloasCustodySamplingAvailabilityTests
 
     private static DataColumnSidecarPool PoolHolding(IEnumerable<ulong> columns, Hash256? blockRoot = null)
     {
-        DataColumnSidecarPool pool = new();
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool();
         foreach (ulong column in columns)
         {
             pool.AddGloas(DataColumnSidecarGloasTestFixture.BuildSidecar(column, BlockSlot, blockRoot));

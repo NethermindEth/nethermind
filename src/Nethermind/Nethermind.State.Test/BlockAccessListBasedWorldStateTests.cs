@@ -458,6 +458,42 @@ public class BlockAccessListBasedWorldStateTests
     }
 
     [Test]
+    public void UncoveredRead_LeavesDeclaredReadUnmarkedAndKeepsCoverage([Values] bool undeclaredReadThrowsFirst)
+    {
+        StorageCell declared = new(TestItem.AddressA, 1);
+        StorageCell undeclared = new(TestItem.AddressA, 2);
+        ReadOnlyBlockAccessList bal = Build.A.BlockAccessList.WithAccountChanges(
+            Build.An.AccountChanges.WithAddress(declared.Address).WithStorageReads(declared.Index).TestObject).TestObject;
+        using BalReadStoragePlan plan = new(bal);
+        BalReadCoverage coverage = plan.CreateCoverage();
+        (BlockAccessListBasedWorldState bws, IDisposable scope) = CreateBlockAccessListState(1, bal, ws =>
+        {
+            ws.CreateAccount(declared.Address, 100);
+            ws.Set(in declared, (UInt256)17);
+        }, readCoverage: coverage);
+        using (scope)
+        {
+            IUncoveredStorageReader uncovered = bws;
+            coverage.StartSlice();
+            if (undeclaredReadThrowsFirst)
+            {
+                Assert.That(() => uncovered.GetUncovered(in undeclared, out _), Throws.InstanceOf<BlockAccessListBasedWorldState.InvalidBlockLevelAccessListException>());
+            }
+
+            uncovered.GetUncovered(in declared, out UInt256 value);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(value, Is.EqualTo((UInt256)17));
+                Assert.That(coverage.ChargeableReadCount, Is.Zero);
+                Assert.That(plan.TryFindUncovered(out _), Is.True, "a read only the check made would hide an unused declared read");
+            }
+
+            bws.Get(in declared, out _);
+            Assert.That(plan.TryFindUncovered(out _), Is.False, "execution reads still mark coverage");
+        }
+    }
+
+    [Test]
     public void CachedDeclaredRead_DoesNotSurviveSetupThatRemovesDeclaration([Values] bool failSetup)
     {
         InterfaceLogger logger = Substitute.For<InterfaceLogger>();
@@ -894,6 +930,29 @@ public class BlockAccessListBasedWorldStateTests
         using (scope)
         {
             Assert.That(bws.AccountExists(TestItem.AddressA), Is.False);
+        }
+    }
+
+    [Test]
+    public void AccountExists_UnchangedEmptyParentAccount_ReturnsWhetherItHoldsStorage([Values] bool holdsStorage)
+    {
+        ReadOnlyBlockAccessList bal = Build.A.BlockAccessList
+            .WithAccountChanges(Build.An.AccountChanges
+                .WithAddress(TestItem.AddressA)
+                .TestObject)
+            .TestObject;
+
+        (BlockAccessListBasedWorldState bws, IDisposable scope) = CreateBlockAccessListState(
+            blockAccessIndex: 1,
+            suggestedBal: bal,
+            genesisSetup: ws =>
+            {
+                ws.CreateAccount(TestItem.AddressA, 0);
+                if (holdsStorage) ws.Set(new StorageCell(TestItem.AddressA, 1), (UInt256)0x0B);
+            });
+        using (scope)
+        {
+            Assert.That(bws.AccountExists(TestItem.AddressA), Is.EqualTo(holdsStorage));
         }
     }
 

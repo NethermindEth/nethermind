@@ -23,14 +23,18 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
     public readonly JournalSet<Address> DestroyList => _trackingState.DestroyList;
     public readonly HashSet<AddressAsKey> CreateList => _trackingState.CreateList;
 
+    /// <summary>EIP-7851 <c>SETSELFDELEGATE</c> recordings not yet written, or <see langword="null"/> if none was ever made.</summary>
+    internal readonly PendingDelegationJournal? PendingDelegations => _trackingState.PendingDelegations;
+
     private bool _isTracingAccess = isTracingAccess;
     private TrackingState _trackingState = TrackingState.RentState();
 
-    // Word-sized: every call frame stores all four, and zkVMs charge a 32-bit store several times a 64-bit one.
+    // Word-sized: every call frame stores all five, and zkVMs charge a 32-bit store several times a 64-bit one.
     private nint _addressesSnapshots;
     private nint _storageKeysSnapshots;
     private nint _destroyListSnapshots;
     private nint _logsSnapshots;
+    private nint _pendingDelegationsSnapshots;
 
     public readonly bool IsCold(Address? address) => address is null || !_trackingState.AccessedAddresses.Contains(address);
 
@@ -98,6 +102,9 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
 
     public readonly void WasCreated(Address address) => _trackingState.CreateList.Add(address);
 
+    internal readonly void RecordPendingDelegation(Address address, byte[] delegation)
+        => (_trackingState.PendingDelegations ??= new()).Record(address, delegation);
+
     /// <summary>
     /// EIP-8360 <c>TCREATE</c> accounts of the current transaction, with the balance each had at the start of the transaction,
     /// or <see langword="null"/> while no <c>TCREATE</c> has run.
@@ -147,6 +154,8 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
         _storageKeysSnapshots = _trackingState.AccessedStorageCells.TakeSnapshot();
         _destroyListSnapshots = _trackingState.DestroyList.TakeSnapshot();
         _logsSnapshots = _trackingState.Logs.TakeSnapshot();
+        // Allocated on the first recording, so a frame entered before it has nothing to restore beyond.
+        _pendingDelegationsSnapshots = _trackingState.PendingDelegations?.TakeSnapshot() ?? 0;
     }
 
     public readonly void Restore()
@@ -160,6 +169,7 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
         }
         _trackingState.DestroyList.Restore((int)_destroyListSnapshots);
         _trackingState.Logs.Restore((int)_logsSnapshots);
+        _trackingState.PendingDelegations?.Restore((int)_pendingDelegationsSnapshots);
     }
 
     public void Dispose()
@@ -189,6 +199,7 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
         public JournalCollection<LogEntry> Logs { get; } = [];
         public JournalSet<Address> DestroyList { get; } = new(Address.EqualityComparer);
         public HashSet<AddressAsKey> CreateList { get; } = [with(AddressAsKey.EqualityComparer)];
+        public PendingDelegationJournal? PendingDelegations;
         public Dictionary<AddressAsKey, UInt256>? TransientCreates;
         public bool PrecompilesCleared;
 
@@ -208,6 +219,7 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
             Logs.Clear();
             DestroyList.Clear();
             CreateList.Clear();
+            PendingDelegations?.Clear();
             TransientCreates = null;
             ClearWarmthHints();
             PrecompilesCleared = false;

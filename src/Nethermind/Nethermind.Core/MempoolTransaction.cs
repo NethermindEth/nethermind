@@ -34,7 +34,7 @@ public sealed record MempoolTransaction(Transaction Transaction, ShardBlobNetwor
 
     public ulong Nonce { get => Transaction.Nonce; set => Transaction.Nonce = value; }
 
-    public UInt256 Timestamp { get => Transaction.Timestamp; set => Transaction.Timestamp = value; }
+    public UInt256 Timestamp { get; set; }
 
     public ulong GasLimit { get => Transaction.GasLimit; set => Transaction.GasLimit = value; }
 

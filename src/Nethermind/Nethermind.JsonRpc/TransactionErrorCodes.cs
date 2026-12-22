@@ -16,6 +16,7 @@ internal static class TransactionErrorCodes
     {
         TransactionResult.ErrorType.BlockGasLimitExceeded => ErrorCodes.BlockGasLimitReached,
         TransactionResult.ErrorType.GasLimitBelowIntrinsicGas => ErrorCodes.IntrinsicGas,
+        TransactionResult.ErrorType.GasLimitExceedsCap => ErrorCodes.InvalidParams,
         TransactionResult.ErrorType.GasLimitExceedsMaxTotalCap => ErrorCodes.InvalidInput,
         TransactionResult.ErrorType.InsufficientMaxFeePerGasForSenderBalance
             or TransactionResult.ErrorType.InsufficientSenderBalance => ErrorCodes.InsufficientFunds,

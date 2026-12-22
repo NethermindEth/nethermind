@@ -211,7 +211,8 @@ public class BeaconPeerPersistenceTests
         BeaconChainStore store = new(db, BeaconChainSpec.Mainnet);
         await using BeaconP2P host = new(config, BeaconChainSpec.Mainnet, store,
             new BeaconChainStatusHolder(BeaconChainSpec.Mainnet, Timestamper.Default), new LocalMetadataSource(),
-            new DataColumnSidecarPool(), new ExecutionPayloadEnvelopePool(), LimboLogs.Instance);
+            new DataColumnSidecarPool(new MemoryOnlyDataColumnSidecars(new BeaconChainConfig()), new BeaconChainConfig()),
+            new MemoryExecutionPayloadEnvelopePool(new BeaconChainConfig()), LimboLogs.Instance);
         await host.StartAsync(token);
         await using BeaconDiscovery discovery = new(config, BeaconChainSpec.Mainnet, store, new FixedIpResolver(), Timestamper.Default, LimboLogs.Instance);
         await discovery.Start(token);
@@ -221,6 +222,12 @@ public class BeaconPeerPersistenceTests
 
     private sealed class FixedIpResolver : IIPResolver
     {
+        public event EventHandler<IIPResolver.NethermindIp>? Resolved
+        {
+            add { }
+            remove { }
+        }
+
         public ValueTask<IIPResolver.NethermindIp> Resolve(CancellationToken token) => ValueTask.FromResult(new IIPResolver.NethermindIp(IPAddress.Loopback, IPAddress.Loopback));
     }
 }

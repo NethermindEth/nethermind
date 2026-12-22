@@ -8,6 +8,7 @@ using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Core;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Facade.Eth;
 using Nethermind.Facade.Filters;
 using Nethermind.Facade.Filters.Topics;
 using Nethermind.Facade.Find;
@@ -48,7 +49,7 @@ public class LogFinderBenchmarks
 
         _logFinder = new LogFinder(_blockTree, receiptStorage, receiptStorage, NullLogManager.Instance,
             new ReceiptsRecovery(new Crypto.EthereumEcdsa(_blockTree.ChainId), MainnetSpecProvider.Instance),
-            MainnetSpecProvider.Instance);
+            MainnetSpecProvider.Instance, NullBlockTimestampMsProvider.Instance);
 
         Address address = ManyLogs ? TestItem.AddressA : TestItem.AddressB;
         _filter = new LogFilter(0, BlockParameter.Earliest, BlockParameter.Latest, new AddressFilter(address), SequenceTopicsFilter.AnyTopic);

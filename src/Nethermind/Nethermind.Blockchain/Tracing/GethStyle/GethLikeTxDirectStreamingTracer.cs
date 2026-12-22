@@ -4,6 +4,7 @@
 using System;
 using System.Buffers;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.IO.Pipelines;
 using System.Text.Json;
 using System.Threading;
@@ -333,7 +334,7 @@ public sealed class GethLikeTxDirectStreamingTracer : GethLikeTxTracer, ITraceOp
         _disposed = true;
     }
 
-    private static void EnsureBuffer<T>(ref T[]? buffer, int requiredLength)
+    private static void EnsureBuffer<T>([NotNull] ref T[]? buffer, int requiredLength)
     {
         if (buffer is not null && buffer.Length >= requiredLength) return;
         if (buffer is not null) ArrayPool<T>.Shared.Return(buffer);
@@ -370,7 +371,7 @@ public sealed class GethLikeTxDirectStreamingTracer : GethLikeTxTracer, ITraceOp
         if (_pendingUndefined)
             _writer.WriteString("op"u8, OpcodeJsonNames.GetUndefinedName(_pendingOpcode));
         else
-            _writer.WriteString("op"u8, OpcodeJsonNames.Get(_pendingOpcode));
+            _writer.WriteString("op"u8, GetOpcodeJsonName(_pendingOpcode));
         _writer.WriteNumber("gas"u8, _pendingGas);
         _writer.WriteNumber("gasCost"u8, _pendingGasCost);
         _writer.WriteNumber("depth"u8, _pendingDepth);

@@ -16,7 +16,7 @@ public sealed class CommitmentDepthPolicy
     public const int DefaultStorageExactDepth = 2;
     public const int DefaultStorageCheckpointDepth = 4;
     public const int DefaultLargeTrieSignalDepth = 6;
-    public const int DefaultStorageRowsSignalDepth = 4;
+    public const int DefaultStorageRowsSignalDepth = 0;
     public const int DefaultAccountComposedDepths = 1 << 1;
     public const int DefaultEpochLog2 = 19;
     public const int MaxEpochLog2 = 30;
@@ -78,9 +78,9 @@ public sealed class CommitmentDepthPolicy
             throw new InvalidConfigurationException($"Storage commitment depths exact<={storageExactDepth}, checkpoint<={storageCheckpointDepth}, large-trie signal {largeTrieSignalDepth} are not ordered or exceed the stamped maximum {MaxStampedDepth}.", -1);
         }
 
-        if (storageRowsSignalDepth < 1 || storageRowsSignalDepth > largeTrieSignalDepth)
+        if (storageRowsSignalDepth < 0 || storageRowsSignalDepth > largeTrieSignalDepth)
         {
-            throw new InvalidConfigurationException($"The storage rows signal depth {storageRowsSignalDepth} must lie in 1..{largeTrieSignalDepth} (the large-trie signal).", -1);
+            throw new InvalidConfigurationException($"The storage rows signal depth {storageRowsSignalDepth} must lie in 0..{largeTrieSignalDepth} (the large-trie signal).", -1);
         }
 
         if (accountComposedDepths < 0 || accountComposedDepths > byte.MaxValue || (accountComposedDepths & 1) != 0 || accountComposedDepths >> accountExactDepth != 0)
@@ -155,6 +155,7 @@ public sealed class CommitmentDepthPolicy
     internal CommitmentTier StorageTier(int depth, int trieDepthReached) =>
         depth switch
         {
+            0 when StorageTrieHasRows(trieDepthReached) => CommitmentTier.PerChange,
             _ when trieDepthReached >= LargeTrieSignalDepth && depth <= StorageExactDepth => CommitmentTier.PerChange,
             _ when trieDepthReached >= StorageRowsSignalDepth && depth <= StorageCheckpointDepth => CommitmentTier.Checkpoint,
             _ => CommitmentTier.Recomputed,
@@ -162,7 +163,7 @@ public sealed class CommitmentDepthPolicy
 
     public bool StorageTrieHasRows(int trieDepthReached) => trieDepthReached >= StorageRowsSignalDepth;
 
-    public bool StorageTrieHasExactRows(int trieDepthReached) => trieDepthReached >= LargeTrieSignalDepth;
+    internal int FirstTrackedStorageDepth => StorageRowsSignalDepth == 0 ? LargeTrieSignalDepth : StorageRowsSignalDepth;
 
     public ulong WindowAtOrBelow(ulong block) => block >> IntervalLog2;
 
@@ -195,5 +196,5 @@ public sealed class CommitmentDepthPolicy
     }
 
     public override string ToString() =>
-        $"K=2^{IntervalLog2}, epoch 2^{EpochLog2}, accounts exact<={AccountExactDepth} (composed at {AccountComposedDepths:b}) checkpoint<={AccountCheckpointDepth}, storage rows once a trie has reached depth {StorageRowsSignalDepth}: exact<={StorageExactDepth} (once depth {LargeTrieSignalDepth}) checkpoint<={StorageCheckpointDepth}";
+        $"K=2^{IntervalLog2}, epoch 2^{EpochLog2}, accounts exact<={AccountExactDepth} (composed at {AccountComposedDepths:b}) checkpoint<={AccountCheckpointDepth}, storage rows once a trie has reached depth {StorageRowsSignalDepth}: exact root, exact<={StorageExactDepth} (once depth {LargeTrieSignalDepth}) checkpoint<={StorageCheckpointDepth}";
 }

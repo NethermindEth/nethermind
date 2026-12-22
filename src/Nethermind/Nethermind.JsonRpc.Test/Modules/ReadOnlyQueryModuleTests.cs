@@ -11,6 +11,7 @@ using Autofac;
 using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Tracing.GethStyle;
+using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Stateless;
 using Nethermind.Consensus.Tracing;
 using Nethermind.Core;
@@ -138,12 +139,60 @@ public class ReadOnlyQueryModuleTests
         new(Build.A.Transaction.WithTo(to).WithGasLimit(100_000).WithGasPrice(0).SignedAndResolved(TestItem.PrivateKeyB).TestObject,
             new(chain.SpecProvider.ChainId));
 
+    [TestCase("trace_call", true)]
+    [TestCase("trace_callMany", true)]
+    [TestCase("trace_rawTransaction", true)]
+    [TestCase("trace_block", false)]
+    [TestCase("debug_traceCall", true)]
+    [TestCase("debug_traceBlockByNumber", false)]
+    public async Task Trace_uses_block_state_only_for_calls(string method, bool useBlockAsBase)
+    {
+        ConcurrentQueue<ProcessingOptions> calls = new();
+        using TestRpcBlockchain chain = await Chain([new TraceOptionsModule(calls)]);
+        Block block = await AddBlockCallingEachContract(chain);
+
+        string tracer = method.StartsWith("debug_", StringComparison.Ordinal) ? "callTracer" : "trace";
+        AssertSucceeded(await Trace(chain, method, block, tracer));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(calls, Is.Not.Empty);
+            Assert.That(calls.Select(o => o.ContainsFlag(ProcessingOptions.UseBlockAsBase)), Is.All.EqualTo(useBlockAsBase));
+        }
+    }
+
+    private sealed class TraceOptionsModule(ConcurrentQueue<ProcessingOptions> calls) : Module, IReadOnlyQueryModule
+    {
+        public ReadOnlyQueryKind AppliesTo => ReadOnlyQueryKind.Trace;
+
+        protected override void Load(ContainerBuilder builder) =>
+            builder.AddDecorator<IBlockProcessor>((_, inner) => new RecordingProcessor(inner, calls));
+    }
+
+    private sealed class RecordingProcessor(IBlockProcessor inner, ConcurrentQueue<ProcessingOptions> calls) : IBlockProcessor
+    {
+        public event Action<Block>? TransactionsExecuted
+        {
+            add => inner.TransactionsExecuted += value;
+            remove => inner.TransactionsExecuted -= value;
+        }
+
+        public (Block Block, TxReceipt[] Receipts) ProcessOne(Block suggestedBlock, ProcessingOptions options,
+            IBlockTracer blockTracer, IReleaseSpec spec, CancellationToken token = default)
+        {
+            calls.Enqueue(options);
+            return inner.ProcessOne(suggestedBlock, options, blockTracer, spec, token);
+        }
+    }
+
     private static object CallTo(Address to) => new { from = TestItem.AddressB.ToString(), to = to.ToString(), gas = "0x186a0" };
 
     private static object? GethOptions(string? tracer) => tracer switch
     {
         null => null,
         StructLogger => new { },
+        // A cold JavaScript engine can overrun the default 5 s trace timeout on CI.
+        JavaScriptTracer => new { tracer, timeout = "30s" },
         _ => new { tracer },
     };
 
@@ -785,7 +834,6 @@ public class ReadOnlyQueryModuleTests
                 new TxFrame(FrameMode.Default, FrameFlags.None, factory, executionGasLimit: 200_000, stateGasLimit: 200_000, UInt256.Zero, default),
                 new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: 200_000, UInt256.Zero, default),
             ],
-            FrameSignatures = [],
             GasPrice = 1.GWei,
             DecodedMaxFeePerGas = 1.GWei,
         }, local: true);

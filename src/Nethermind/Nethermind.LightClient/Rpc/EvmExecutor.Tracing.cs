@@ -38,7 +38,7 @@ internal sealed partial class EvmExecutor
         try
         {
             (CallOutput output, _) = AccessListExecutor.Create(state, context.Header, tx, context.Spec, _accessListEcdsa,
-                specs.ChainId, optimize, Run, token, maxIterations: 32);
+                specs.ChainId, optimize, Run, token);
             if (output.InputError) throw new RpcException(-32000, output.Error ?? "Access list execution failed.");
             return new(AccessListForRpc.FromAccessList(output.AccessList ?? original), output.GasSpent, output.Error);
         }
@@ -48,6 +48,8 @@ internal sealed partial class EvmExecutor
         {
             if (tx.GetTipAboveFeeCapError(context.Spec) is { } error)
                 return TransactionResult.ErrorType.MalformedTransaction.WithDetail(error);
+            // The search replaces the access list before each run, which the intrinsic gas memo does not track.
+            tx.IntrinsicGasMemo = null;
             try { return processor.CallAndRestore(tx, in context, tracer); }
             catch (InsufficientBalanceException) { return TransactionResult.InsufficientSenderBalance; }
         }

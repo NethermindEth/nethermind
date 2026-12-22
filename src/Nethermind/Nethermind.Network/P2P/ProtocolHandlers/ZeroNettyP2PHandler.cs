@@ -20,6 +20,7 @@ public class ZeroNettyP2PHandler(ISession session, ILogManager logManager) : Sim
     private const int MaxRetainedOutputCapacity = 64 * 1024;
     private NettyBufferPacket? _outputPacket;
     private bool _stopped;
+    private int _privilegedRlpViolations;
     private readonly ISession _session = session ?? throw new ArgumentNullException(nameof(session));
     private readonly ILogger _logger = logManager?.GetClassLogger<ZeroNettyP2PHandler>() ?? throw new ArgumentNullException(nameof(logManager));
     private readonly SnappyOutputWriter _snappyOutputWriter = new();
@@ -34,6 +35,19 @@ public class ZeroNettyP2PHandler(ISession session, ILogManager logManager) : Sim
 
     protected override void ChannelRead0(IChannelHandlerContext ctx, NettyBufferPacket input)
     {
+        PacketReceiptTracker receipts = _session.InboundReceipts;
+        try
+        {
+            ReceivePacket(ctx, input);
+        }
+        finally
+        {
+            receipts.Complete(input.ReceiptSequence);
+        }
+    }
+
+    private void ReceivePacket(IChannelHandlerContext ctx, NettyBufferPacket input)
+    {
         IByteBuffer content = input.Buffer;
         int readableBytes = content.ReadableBytes;
         if (!SnappyDecoder.IsWithinSizeLimit(readableBytes))
@@ -44,6 +58,12 @@ public class ZeroNettyP2PHandler(ISession session, ILogManager logManager) : Sim
         if (SnappyEnabled)
         {
             ReadOnlyMemory<byte> snappyInput = content.Array.AsMemory(content.ArrayOffset + content.ReaderIndex, readableBytes);
+            if (SnappyDecoder.IsUncompressedDisconnect(input.PacketType, snappyInput.Span))
+            {
+                ReceiveMessage(ctx, input);
+                return;
+            }
+
             int uncompressedLength;
             try
             {
@@ -101,6 +121,8 @@ public class ZeroNettyP2PHandler(ISession session, ILogManager logManager) : Sim
             {
                 outputPacket.Protocol = null;
                 outputPacket.PacketType = input.PacketType;
+                outputPacket.ReceiptSequence = input.ReceiptSequence;
+                outputPacket.ReceivedAt = input.ReceivedAt;
                 ReceiveMessage(ctx, outputPacket);
             }
             finally
@@ -166,6 +188,7 @@ public class ZeroNettyP2PHandler(ISession session, ILogManager logManager) : Sim
 
     private void ReleaseOutputPacket()
     {
+        _session.InboundReceipts.Close();
         _stopped = true;
         NettyBufferPacket? packet = _outputPacket;
         _outputPacket = null;
@@ -174,7 +197,7 @@ public class ZeroNettyP2PHandler(ISession session, ILogManager logManager) : Sim
 
     public override void ExceptionCaught(IChannelHandlerContext context, Exception exception)
     {
-        if (!RlpxErrorHandler.TryHandle(_session, exception, _logger))
+        if (!RlpxErrorHandler.TryHandle(_session, exception, _logger, ref _privilegedRlpViolations))
         {
             base.ExceptionCaught(context, exception);
         }

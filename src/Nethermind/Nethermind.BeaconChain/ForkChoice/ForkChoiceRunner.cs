@@ -3,6 +3,7 @@
 
 using System.Buffers.Binary;
 using System.Collections;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.DataAvailability;
@@ -341,8 +342,7 @@ public sealed class ForkChoiceRunner
         if (_fastConfirmationSlot == CurrentSlot)
             return;
 
-        ulong deadline = slotMilliseconds * (CurrentSlot / _spec.SlotsPerEpoch >= _spec.GloasForkEpoch
-            ? GloasTiming.AttestationDueBpsGloas : GloasTiming.AttestationDueBps) / 10_000;
+        ulong deadline = slotMilliseconds * _spec.GetFork(CurrentSlot).AttestationDueBps / 10_000;
         if ((actualTimeMilliseconds - genesisMilliseconds) % slotMilliseconds >= deadline)
         {
             FastConfirmation.Reset();
@@ -872,7 +872,7 @@ public sealed class ForkChoiceRunner
         // (specs/phase0/fork-choice.md and specs/gloas/fork-choice.md record_block_timeliness).
         ulong slotDurationMs = _spec.SecondsPerSlot * 1000;
         ulong timeIntoSlotMs = (TimeMilliseconds - GenesisTime * 1000) % slotDurationMs;
-        ulong attestationDueMs = (_spec.IsGloasSlot(slot) ? GloasTiming.AttestationDueBpsGloas : GloasTiming.AttestationDueBps) * slotDurationMs / Presets.BasisPoints;
+        ulong attestationDueMs = _spec.GetFork(slot).AttestationDueBps * slotDurationMs / Presets.BasisPoints;
         ulong ptcDueMs = GloasTiming.PayloadAttestationDueBps * slotDurationMs / Presets.BasisPoints;
         bool isCurrentSlot = slot == _store.CurrentSlot;
         BlockTimeliness timeliness = new(isCurrentSlot && timeIntoSlotMs < attestationDueMs, isCurrentSlot && timeIntoSlotMs < ptcDueMs);
@@ -1376,6 +1376,14 @@ public sealed class ForkChoiceRunner
     /// </remarks>
     /// <exception cref="ForkChoiceException">The justified block has an invalid execution payload.</exception>
     public ForkChoiceNode GetHeadNode()
+    {
+        long started = Stopwatch.GetTimestamp();
+        ForkChoiceNode node = FindHeadNode();
+        Metrics.ObserveMicros(Metrics.BeaconChainForkChoiceGetHeadMicros, started);
+        return node;
+    }
+
+    private ForkChoiceNode FindHeadNode()
     {
         // specs/bellatrix/optimistic-sync.md: an INVALIDATED justified checkpoint leaves no valid head; a node MAY exit.
         if (_protoArray.GetBlockExecutionStatus(_store.JustifiedCheckpoint.Root) == ExecutionStatus.Invalid)

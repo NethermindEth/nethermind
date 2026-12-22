@@ -14,6 +14,7 @@ using Nethermind.Consensus.Transactions;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
+using Nethermind.Crypto;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
 using Nethermind.Int256;
@@ -123,7 +124,7 @@ namespace Nethermind.Consensus.Producers
             else
             {
                 bool dontSeal = (flags & IBlockProducer.Flags.DontSeal) != 0;
-                if (dontSeal || Sealer.CanSeal(parentHeader.Number + 1, parentHeader.Hash))
+                if (dontSeal || Sealer.CanSeal(parentHeader.Number + 1, parentHeader.GetOrCalculateHash()))
                 {
                     Interlocked.Exchange(ref Metrics.CanProduceBlocks, 1);
                     return ProduceNewBlock(parentHeader, token, blockTracer, payloadAttributes, flags);
@@ -169,7 +170,7 @@ namespace Nethermind.Consensus.Producers
                     }
                     else
                     {
-                        if ((flags & IBlockProducer.Flags.DontSeal) != 0) return Task.FromResult(processedBlock);
+                        if ((flags & IBlockProducer.Flags.DontSeal) != 0) return Task.FromResult<Block?>(processedBlock);
 
                         return SealBlock(processedBlock, parent, token).ContinueWith((Func<Task<Block?>, Block?>)(t =>
                         {
@@ -210,7 +211,7 @@ namespace Nethermind.Consensus.Producers
             return Task.FromResult((Block?)null);
         }
 
-        protected virtual Task<Block> SealBlock(Block block, BlockHeader parent, CancellationToken token) =>
+        protected virtual Task<Block?> SealBlock(Block block, BlockHeader parent, CancellationToken token) =>
             Sealer.SealBlock(block, token);
 
         protected virtual Block? ProcessPreparedBlock(Block block, IBlockTracer? blockTracer,
@@ -250,9 +251,6 @@ namespace Nethermind.Consensus.Producers
 
             UInt256 difficulty = _difficultyCalculator.Calculate(header, parent);
             header.Difficulty = difficulty;
-            header.TotalDifficulty = parent.TotalDifficulty + difficulty;
-
-            if (Logger.IsDebug) Logger.Debug($"Setting total difficulty to {parent.TotalDifficulty} + {difficulty}.");
 
             header.BaseFeePerGas = BaseFeeCalculator.Calculate(parent, _specProvider.GetSpec(header));
 

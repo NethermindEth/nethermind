@@ -3,6 +3,7 @@
 
 #nullable enable
 
+using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
 using Nethermind.Core;
@@ -62,6 +63,23 @@ public class FrameTxRecentRootAdmissionTests
         Assert.That(Submit([.. prefix], deploy ? Deployed : Sender), Is.EqualTo(AcceptTxResult.Accepted));
     }
 
+    // The grammar skips every proof frame before it looks for the recent_root_verify frame, but proof frames lead the
+    // frame list, so one ahead of a proof frame is malformed rather than misplaced.
+    [TestCase(false, TestName = "SubmitTx_CommittedTupleBehindTwoProofFrames_IsAccepted")]
+    [TestCase(true, TestName = "SubmitTx_CommittedTupleAheadOfTheProofFrame_IsRejected")]
+    public async Task SubmitTx_RecentRootFrameAroundProofFrames(bool ahead)
+    {
+        await BuildHarness(Eip8272Constants.RecentRootCode.ToArray(), committedSlot: HeadSlot);
+        TxFrame[] frames = ahead
+            ? [RecentRootFrame(HeadSlot), FrameTxTestFrames.Secp256k1Proof(Sender), SelfVerifyFrame()]
+            : [FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, 1), FrameTxTestFrames.Secp256k1Proof(Sender), RecentRootFrame(HeadSlot), SelfVerifyFrame()];
+
+        AcceptTxResult result = Submit(frames);
+
+        Assert.That(result, ahead ? Is.EqualTo(AcceptTxResult.Invalid) : Is.EqualTo(AcceptTxResult.Accepted), result.ToString());
+        if (ahead) Assert.That(result.ToString(), Does.Contain(FrameTxValidation.ProofFrameNotLeading));
+    }
+
     [TestCase(0UL, true, TestName = "SubmitTx_TupleWrittenAtTheHeadSlot_IsAccepted")]
     [TestCase(Eip8272Constants.RecentRootUsableWindow - 1, true, TestName = "SubmitTx_TupleAged8190AtTheHead_IsAccepted")]
     [TestCase(Eip8272Constants.RecentRootUsableWindow, false, TestName = "SubmitTx_TupleAged8191AtTheHead_IsRejected")]
@@ -99,18 +117,25 @@ public class FrameTxRecentRootAdmissionTests
 
     private static TxFrame RecentRootFrame(ulong slot) => FrameTxTestFrames.RecentRootVerify(60_000, (SourceId, slot, Root));
 
-    private static TxFrame SelfVerifyFrame() =>
-        new(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: 60_000, UInt256.Zero, default);
+    private static TxFrame SelfVerifyFrame() => FrameTxTestFrames.SelfVerify(gasLimit: 60_000);
 
     private static TxFrame ExpiryFrame() => FrameTxTestFrames.ExpiryAt(ulong.MaxValue, gasLimit: 50_000);
 
     private static TxFrame DeployFrame() =>
         new(FrameMode.Default, FrameFlags.None, Factory, executionGasLimit: 100_000, stateGasLimit: 200_000, UInt256.Zero, default);
 
-    /// <remarks>A <see cref="Deployed"/> sender runs the code its deploy frame installs, which approves without a signature.</remarks>
+    /// <remarks>A <see cref="Deployed"/> sender runs the code its deploy frame installs, which approves without a signature.
+    /// Any other sender's secp256k1 proof frame over the signature hash leads <paramref name="frames"/> unless they already place one.</remarks>
     private AcceptTxResult Submit(TxFrame[] frames, Address? sender = null)
     {
         sender ??= Sender;
+        int proofIndex = Array.FindIndex(frames, static frame => frame is { IsProof: true, ProvesSigHash: true });
+        if (sender == Sender && proofIndex < 0)
+        {
+            frames = [FrameTxTestFrames.Secp256k1Proof(Sender), .. frames];
+            proofIndex = 0;
+        }
+
         Transaction tx = new()
         {
             Type = TxType.FrameTx,
@@ -118,12 +143,11 @@ public class FrameTxRecentRootAdmissionTests
             Nonce = 0,
             SenderAddress = sender,
             Frames = frames,
-            FrameSignatures = [],
             GasLimit = 1_000_000,
             GasPrice = 1.GWei,
             DecodedMaxFeePerGas = 1.GWei,
         };
-        if (sender == Sender) FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyA, signer: null);
+        if (sender == Sender) FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyA, proofIndex);
         tx.Hash = tx.CalculateHash();
         return _chain!.TxPool.SubmitTx(tx, TxHandlingOptions.PersistentBroadcast);
     }
@@ -135,7 +159,7 @@ public class FrameTxRecentRootAdmissionTests
         {
             builder.AddSingleton(_specProvider);
             // The first simulation runs cold and can overrun the default timeout on CI.
-            builder.AddSingleton<ITxPoolConfig>(new TxPoolConfig { FrameTxSimulationTimeoutMs = 0 });
+            builder.AddSingleton<ITxPoolConfig>(new TxPoolConfig { FrameTxSimulationTimeoutMs = 0, FrameTxMaxVerifyGas = 300_000 });
             builder.WithGenesisPostProcessor((genesis, worldState, specProvider) =>
             {
                 genesis.Header.SlotNumber = HeadSlot;

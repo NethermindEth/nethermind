@@ -10,7 +10,6 @@ using Nethermind.Consensus;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
-using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Synchronization.Blocks;
 using Nethermind.Synchronization.Peers;
@@ -93,7 +92,7 @@ public class PosForwardHeaderProvider : PowForwardHeaderProvider, IDisposable
         int fetchSize = Math.Max(maxHeader * CacheBatchMultiplier, MinCachedHeaderBatchSize);
         // Forward `skipLastN` so `ChainLevelHelper` enforces the same chain-tip exclusion as the
         // pre-cache implementation; trim the slice tail again at serve time to honour per-call values.
-        BlockHeader[]? fresh = _chainLevelHelper.GetNextHeaders(fetchSize, long.MaxValue, skipLastBlockCount: skipLastN);
+        BlockHeader[]? fresh = _chainLevelHelper.GetNextHeaders(fetchSize, skipLastBlockCount: skipLastN);
         if (fresh is null || fresh.Length <= 1)
         {
             if (_logger.IsTrace) _logger.Trace("Chain level helper got no headers suggestion");
@@ -195,7 +194,7 @@ public class PosForwardHeaderProvider : PowForwardHeaderProvider, IDisposable
         _poSSwitcher.TryUpdateTerminalBlock(currentHeader);
 
     // Used only in get block header in pre merge forward header provider, this hook stops pre merge forward header provider.
-    protected override bool ImprovementRequirementSatisfied(PeerInfo? bestPeer) => (bestPeer!.TotalDifficulty is null || bestPeer.TotalDifficulty > (_blockTree.BestSuggestedHeader?.TotalDifficulty ?? UInt256.Zero)) &&
+    protected override bool ImprovementRequirementSatisfied(PeerInfo? bestPeer) => (bestPeer!.TotalDifficulty is null || base.ImprovementRequirementSatisfied(bestPeer)) &&
             !_poSSwitcher.HasEverReachedTerminalBlock();
 
     /// <inheritdoc/>

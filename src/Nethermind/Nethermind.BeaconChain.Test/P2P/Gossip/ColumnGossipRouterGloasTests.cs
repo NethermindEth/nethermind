@@ -574,7 +574,7 @@ public class ColumnGossipRouterGloasTests
             readsForFirst = blocks.ReadsCount - readsBefore;
         }
 
-        DataColumnSidecarPool pool = new();
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool();
         ColumnGossipRouter restarted = new(Sepolia, new SlotClock(Sepolia, WallClock(Sepolia, BlockSlot)), LimboLogs.Instance, pool, new BeaconChainStore(database!, Sepolia));
         restarted.Start(_ => CreateTopic(), ForkDigest.Compute(Sepolia, Sepolia.GetEpoch(BlockSlot)), [Column]);
 
@@ -616,7 +616,7 @@ public class ColumnGossipRouterGloasTests
             StripBlockSummaries(db);
         }
 
-        DataColumnSidecarPool pool = new();
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool();
         SlotClock clock = new(spec, timestamper ?? WallClock(spec, slot));
         ColumnGossipRouter router = new(spec, clock, LimboLogs.Instance, pool, store, failedBlocks: failedBlocks);
         ITopic topic = CreateTopic();

@@ -3,6 +3,7 @@
 
 using System;
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Nethermind.Core.Extensions;
@@ -26,6 +27,7 @@ public static partial class KeccakCache
     // Underflows and fails the build off either end of MemoSlot's precondition: at 0 the shift is by 64,
     // which C# wraps to 0, so the index is unbounded; at 32 the count folds to one slot while the index
     // reaches 2^32 and the store runs off the array.
+    [SuppressMessage("CodeQuality", "IDE0051:Remove unused private members", Justification = "Compile-time check: the constant expression underflows and fails the build if the invariant breaks.")]
     private const nuint MemoSlotBitsInRange = ((nuint)MemoSlotBits - 1) + (31 - (nuint)MemoSlotBits);
 
     /// <summary>Knuth's multiplicative hash constant, 2^32 / phi rounded to an odd integer.</summary>
@@ -42,12 +44,14 @@ public static partial class KeccakCache
 
     // Constant arithmetic is checked, so this underflows and fails the build if the padded key, the
     // digest and the length word ever stop fitting in one slot - which would silently alias the next.
+    [SuppressMessage("CodeQuality", "IDE0051:Remove unused private members", Justification = "Compile-time check: the constant expression underflows and fails the build if the invariant breaks.")]
     private const nuint MemoSlotHeadroom = MemoSlotWords - (MemoLengthWord + 1);
 
     // "Fits" is not the whole invariant: a MaxMemoLength that is not a whole number of words would put
     // a partial input's tail word at MemoValueWord, where the store lays the digest over it and the
     // probe then compares against that digest. This underflows if either constant moves off its
     // precondition - MinMemoLength below one word is what MemoLastKeyWord's offset needs.
+    [SuppressMessage("CodeQuality", "IDE0051:Remove unused private members", Justification = "Compile-time check: the constant expression underflows and fails the build if the invariant breaks.")]
     private const nuint MemoKeyAligned = (MinMemoLength - sizeof(ulong)) - MaxMemoLength % sizeof(ulong);
 
     // Allocated on first use rather than by an initializer, which would give the class a static
@@ -60,7 +64,7 @@ public static partial class KeccakCache
     /// <remarks>
     /// The three lengths most callers hash - an address, a word and a pair of words - probe through
     /// <see cref="ProbeFixed"/>, where the length is a constant and the key words stay in registers from
-    /// the slot index to the compare. A miss leaves through a call in tail position, so the hit path
+    /// the slot index to the compare (on ZisK, a bulk compare reads the input again). A miss leaves through a call in tail position, so the hit path
     /// saves no callee-saved registers.
     /// </remarks>
     [SkipLocalsInit]
@@ -154,9 +158,20 @@ public static partial class KeccakCache
 
     /// <summary>Stores a constant-length input's key in <paramref name="slot"/>, writing the key words as
     /// <see cref="ProbeFixed"/> reads them.</summary>
+    /// <remarks>ZisK copies the key with a bulk copy, as its DMA memcpy costs fewer steps than the unrolled word
+    /// stores.</remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void WriteSlotKeyFixed(ref ulong slot, ref byte inputRef, nuint length)
     {
+        if (ZiskFlag.IsActive)
+        {
+            if ((length & 7) != 0)
+                Unsafe.Add(ref slot, length >> 3) = 0;
+            Unsafe.CopyBlockUnaligned(ref Unsafe.As<ulong, byte>(ref slot), ref inputRef, (uint)length);
+            Unsafe.Add(ref slot, MemoLengthWord) = length;
+            return;
+        }
+
         nuint keyWords = (length + 7) >> 3;
         if (keyWords > 0) Unsafe.Add(ref slot, 0) = KeyWord(ref inputRef, length, 0);
         if (keyWords > 1) Unsafe.Add(ref slot, 1) = KeyWord(ref inputRef, length, 1);
@@ -333,7 +348,8 @@ public static partial class KeccakCache
     /// key word is a fixed-offset read and the words past the key fold away.</param>
     /// <param name="hit">Whether the slot holds the input.</param>
     /// <remarks>Derives the same slot and compares the same key as <see cref="MemoSlot"/> and
-    /// <see cref="TryReadSlot"/>, reading each key word once.</remarks>
+    /// <see cref="TryReadSlot"/>, reading each key word once. ZisK reads the input again with a bulk compare,
+    /// as its DMA memcmp costs fewer steps than the eight unrolled word compares.</remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static ref ulong ProbeFixed(ref ulong memo, ref byte inputRef, nuint length, out bool hit)
     {
@@ -346,6 +362,14 @@ public static partial class KeccakCache
         ulong k6 = KeyWord(ref inputRef, length, 6);
         ulong k7 = KeyWord(ref inputRef, length, 7);
         ref ulong slot = ref SlotOf(ref memo, length ^ k0 ^ k1 ^ k2 ^ k3 ^ k4 ^ k5 ^ k6 ^ k7);
+
+        if (ZiskFlag.IsActive)
+        {
+            hit = Unsafe.Add(ref slot, MemoLengthWord) == length &&
+                MemoryMarshal.CreateReadOnlySpan(ref inputRef, (int)length).SequenceEqual(
+                    MemoryMarshal.CreateReadOnlySpan(ref Unsafe.As<ulong, byte>(ref slot), (int)length));
+            return ref slot;
+        }
 
         nuint keyWords = (length + 7) >> 3;
         ulong difference = Unsafe.Add(ref slot, MemoLengthWord) ^ length;

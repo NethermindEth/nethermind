@@ -79,13 +79,13 @@ public class LightClientGossipTests
             optimisticReceived.Writer.TryWrite(update.AttestedHeader!.Beacon!.Slot);
             return Task.FromResult(store.OptimisticHeader.Beacon!.Slot > before);
         }, token);
-        byte[] digest = ForkDigest.Compute(ConsensusTests.Spec, 0);
+        ForkDigest digest = ForkDigest.Compute(ConsensusTests.Spec, 0);
         string finalityTopic = GossipTopics.Topic(digest, GossipTopics.LightClientFinalityUpdate);
         string optimisticTopic = GossipTopics.Topic(digest, GossipTopics.LightClientOptimisticUpdate);
         ITopic finalityPublisher = sender.GetTopic(finalityTopic);
         ITopic optimisticPublisher = sender.GetTopic(optimisticTopic);
         int senderQuicPort = quic ? ListenPort(sender, quic) : 0;
-        PeerManager manager = new(sender, new BeaconChainConfig { P2PPort = 0, QuicPort = senderQuicPort },
+        BeaconPeerManager manager = new(sender, new BeaconChainConfig { P2PPort = 0, QuicPort = senderQuicPort },
             new BeaconChainStatusHolder(ConsensusTests.Spec, Timestamper.Default), LimboLogs.Instance);
         int port = ListenPort(receiver, quic);
         string transport = quic ? $"udp/{port}/quic-v1" : $"tcp/{port}";
@@ -142,7 +142,8 @@ public class LightClientGossipTests
         Action<PubsubRouter, PubsubSettings>? configure = null) => new(new BeaconChainConfig { P2PPort = 0 },
         ConsensusTests.Spec, new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>(), ConsensusTests.Spec),
         new BeaconChainStatusHolder(ConsensusTests.Spec, Timestamper.Default), new LocalMetadataSource(),
-        new DataColumnSidecarPool(), new ExecutionPayloadEnvelopePool(), LimboLogs.Instance,
+        new DataColumnSidecarPool(new MemoryOnlyDataColumnSidecars(new BeaconChainConfig()), new BeaconChainConfig()),
+        new MemoryExecutionPayloadEnvelopePool(new BeaconChainConfig()), LimboLogs.Instance,
         quicListenPort,
         configureGossip: (router, settings) =>
         {

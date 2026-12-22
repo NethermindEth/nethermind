@@ -7,7 +7,6 @@ using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Core;
-using Nethermind.Logging;
 using Snappier;
 using static Nethermind.BeaconChain.Test.Types.SignedBeaconBlockBuilders;
 
@@ -17,27 +16,16 @@ namespace Nethermind.BeaconChain.Test.P2P.Gossip;
 // fork digest fixes the message type (phase0 p2p: MUST reject messages containing an incorrect type).
 public partial class GossipRouterTests
 {
-    private static readonly byte[] SepoliaFuluDigest = ForkDigest.Compute(Sepolia, Sepolia.GloasForkEpoch - 1);
-    private static readonly byte[] SepoliaGloasDigest = ForkDigest.Compute(Sepolia, Sepolia.GloasForkEpoch);
+    private static readonly ForkDigest SepoliaGloasDigest = ForkDigest.Compute(Sepolia, Sepolia.GloasForkEpoch);
 
     [Test]
-    public void Block_is_raised_only_in_the_shape_of_its_topic_fork([Values] bool gloasTopic, [Values] bool gloasBlock, [Values] bool viaStartDigestOverload)
+    public void Block_is_raised_only_in_the_shape_of_its_topic_fork([Values] bool gloasTopic, [Values] bool gloasBlock)
     {
         GossipRouter router = CreateSepoliaRouter();
         List<ForkedSignedBeaconBlock> received = [];
-        router.BeaconBlockReceived += (message, _) => received.Add(message);
-        Dictionary<string, FakeTopic> topics = [];
-        byte[] digest = gloasTopic ? SepoliaGloasDigest : SepoliaFuluDigest;
-        router.Start(id => topics[id] = new FakeTopic(), digest);
+        router.Consumer().BeaconBlockReceived += (message, _) => received.Add(message);
 
-        if (viaStartDigestOverload)
-        {
-            router.HandleBeaconBlock(SepoliaBlockMessage(gloasBlock));
-        }
-        else
-        {
-            router.Handle(GossipTopics.BeaconBlock, gloasTopic, SepoliaBlockMessage(gloasBlock));
-        }
+        router.Handle(GossipTopics.BeaconBlock, gloasTopic, SepoliaBlockMessage(gloasBlock));
 
         if (gloasTopic == gloasBlock)
         {
@@ -53,30 +41,11 @@ public partial class GossipRouterTests
         }
     }
 
-    [Test]
-    public void Handler_keeps_the_fork_of_the_digest_it_was_subscribed_under_after_rotation()
-    {
-        GossipRouter router = CreateSepoliaRouter();
-        List<ForkedSignedBeaconBlock> received = [];
-        router.BeaconBlockReceived += (message, _) => received.Add(message);
-        Dictionary<string, FakeTopic> topics = [];
-        router.Start(id => topics[id] = new FakeTopic(), SepoliaFuluDigest);
-        Action<byte[]> fuluTopicHandler = router.HandlerFor(GossipTopics.BeaconBlock);
-
-        router.SubscribeDigest(SepoliaGloasDigest);
-        router.UnsubscribeDigest(SepoliaFuluDigest);
-        fuluTopicHandler(SepoliaBlockMessage(gloas: false));
-        router.Handle(GossipTopics.BeaconBlock, gloasTopic: true, SepoliaBlockMessage(gloas: true));
-
-        Assert.That(received.Select(static b => b.GetType()), Is.EqualTo(new[] { typeof(ForkedSignedBeaconBlock.OfFulu), typeof(ForkedSignedBeaconBlock.OfGloas) }),
-            "a Fulu-topic message delivered after rotation stays Fulu, and the current topic is Gloas");
-    }
-
     // One slot into the Gloas fork, so both the last Fulu slot and the first Gloas slot pass slot sanity.
     private static GossipRouter CreateSepoliaRouter()
     {
         DateTime now = DateTime.UnixEpoch.AddSeconds(Sepolia.GenesisTime + (FirstGloasSlot + 1) * Sepolia.SecondsPerSlot).AddSeconds(6);
-        return new GossipRouter(Sepolia, new SlotClock(Sepolia, new ManualTimestamper(now)), LimboLogs.Instance);
+        return BeaconTestServices.CreateGossipRouter(Sepolia, new SlotClock(Sepolia, new ManualTimestamper(now)));
     }
 
     private static byte[] SepoliaBlockMessage(bool gloas) => Snappy.CompressToArray(gloas

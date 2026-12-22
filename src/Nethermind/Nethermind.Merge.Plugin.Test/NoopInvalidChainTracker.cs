@@ -16,7 +16,7 @@ public class NoopInvalidChainTracker : IInvalidChainTracker
     {
     }
 
-    public void OnInvalidBlock(Hash256 failedBlock, Hash256? parent)
+    public void OnInvalidBlock(Hash256 failedBlock, Hash256? parent, bool parentExecuted = true)
     {
     }
 

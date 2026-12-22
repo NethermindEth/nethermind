@@ -7,7 +7,6 @@ using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.Test.Crypto;
 using Nethermind.BeaconChain.Engine;
 using Nethermind.BeaconChain.P2P;
-using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.Storage;
@@ -414,16 +413,16 @@ public class CheckpointSyncTests
         EngineDriver engine = Engine.TestEngineDriver.Create(CreateDetector(logManager), logManager: logManager);
         SlotClock slotClock = new(BeaconChainSpec.Mainnet, Timestamper.Default);
         RangeSyncTests.StubPool pool = new();
-        return new BeaconSyncOrchestrator(
+        return BeaconTestServices.CreateBeaconSyncOrchestrator(
             config,
             BeaconChainSpec.Mainnet,
             store,
-            new BlockImporterFactory(BeaconChainSpec.Mainnet, store, new PubkeyCache(), engine, config, logManager, new DataColumnSidecarPool(), new SlotClock(BeaconChainSpec.Mainnet, Timestamper.Default), new()),
+            new BlockImporterFactory(BeaconChainSpec.Mainnet, store, new PubkeyCache(), engine, config, logManager, BeaconTestServices.CreateDataColumnSidecarPool(), new SlotClock(BeaconChainSpec.Mainnet, Timestamper.Default), new()),
             engine,
             pool,
-            new RangeSync(pool, logManager, new DataColumnSidecarPool(), BeaconChainSpec.Mainnet, RangeSyncTests.ClockAtGenesis(BeaconChainSpec.Mainnet)),
+            new RangeSync(pool, logManager, BeaconTestServices.CreateDataColumnSidecarPool(), BeaconChainSpec.Mainnet, RangeSyncTests.ClockAtGenesis(BeaconChainSpec.Mainnet)),
             slotClock,
-            new GossipRouter(BeaconChainSpec.Mainnet, slotClock, logManager),
+            BeaconTestServices.CreateGossipRouter(BeaconChainSpec.Mainnet, slotClock, logManager: logManager),
             new BeaconChainStatusHolder(BeaconChainSpec.Mainnet, Timestamper.Default),
             logManager);
     }

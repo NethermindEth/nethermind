@@ -12,6 +12,9 @@ using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Libp2p.Core;
+using Nethermind.Libp2p.Protocols.Pubsub;
+using NSubstitute;
 
 namespace Nethermind.BeaconChain.Test.Attestations;
 
@@ -52,11 +55,64 @@ public class AttestationSubnetsTests
 
         Attnets expected = gloas ? Attnets.None : AttestationSubnets.ComputeSubscribedSubnets(discovery.LocalCustody.NodeId, epoch);
         using IDisposable scope = Assert.EnterMultipleScope();
-        Assert.That(Enumerable.Range(0, (int)GossipTopics.AttestationSubnetCount).Where(subnet => gossip.IsAttestationSubnetJoined((ulong)subnet)),
-            Is.EqualTo(Enumerable.Range(0, (int)GossipTopics.AttestationSubnetCount).Where(subnet => expected.Contains((ulong)subnet))));
+        Assert.That(GossipTopics.BeaconAttestationTopicNames.Where(gossip.IsTopicJoined),
+            Is.EqualTo(GossipTopics.BeaconAttestationTopicNames.Where((_, subnet) => expected.Contains((ulong)subnet))));
         Assert.That(metadata.Current.Attnets, Is.EqualTo(expected.ToBitArray()));
         Assert.That(metadata.Current.SeqNumber, Is.EqualTo(gloas ? startSequence : startSequence + 1), "an unchanged set is not advertised again");
         Assert.That(discovery.LocalNodeRecord.GetObj<Attnets>("attnets"), Is.EqualTo(gloas ? null : expected));
         Assert.That(container.Resolve<HeadSnapshotHolder>().CaptureState, Is.EqualTo(!gloas), "attestations on a joined subnet are checked against the head state");
+    }
+
+    // A failure leaves the topic joined on one digest and not on the other, whichever of the two was asked for.
+    [Test]
+    public async Task A_subnet_change_that_throws_is_completed_by_the_next_call([Values] bool failsToLeave, [Values] bool stillWanted)
+    {
+        const ulong slot = 13_410_304;
+        const ulong subnet = 3;
+        string name = GossipTopics.BeaconAttestationTopicNames[subnet];
+        List<FailingTopic> topics = [];
+        bool fails = false;
+        await using IContainer container = BeaconChainTestContainer.Builder().AddSingleton(BeaconChainSpec.Mainnet).AddSingleton<IBeaconP2P>(new StubBeaconP2P(Create)).Build();
+        AttestationSubnets subnets = container.Resolve<AttestationSubnets>();
+        GossipRouter gossip = container.Resolve<GossipRouter>();
+        gossip.SubscribeDigest(ForkDigest.Compute(BeaconChainSpec.Mainnet, 412_672));
+        gossip.SubscribeDigest(ForkDigest.Compute(BeaconChainSpec.Mainnet, 419_072));
+
+        subnets.Add(subnet, slot);
+        if (failsToLeave) subnets.JoinAggregations(slot);
+        fails = true;
+        Assert.That(() => subnets.JoinAggregations(failsToLeave ? slot + 1 : slot), Throws.InvalidOperationException);
+        fails = false;
+        if (stillWanted) subnets.Add(subnet, slot + 1);
+        subnets.JoinAggregations(slot + 1);
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(topics.Count(static topic => topic.IsSubscribed), Is.EqualTo(stillWanted ? 2 : 0));
+        Assert.That(gossip.IsTopicJoined(name), Is.EqualTo(stillWanted));
+
+        ITopic Create(string id)
+        {
+            if (!id.Contains(name)) return Substitute.For<ITopic>();
+            // Only the second digest's topic fails.
+            bool isSecond = topics.Count == 1;
+            FailingTopic topic = new(() => fails && isSecond);
+            topics.Add(topic);
+            return topic;
+        }
+    }
+
+    private sealed class FailingTopic(Func<bool> fails) : ITopic
+    {
+        public bool IsSubscribed { get; private set; }
+        public event Action<PeerId, byte[]>? OnMessage { add { } remove { } }
+        public void Publish(byte[] value) { }
+        public void Subscribe() => Set(true);
+        public void Unsubscribe() => Set(false);
+
+        private void Set(bool subscribed)
+        {
+            if (fails()) throw new InvalidOperationException();
+            IsSubscribed = subscribed;
+        }
     }
 }
