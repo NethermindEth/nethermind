@@ -144,18 +144,8 @@ executor decides on nonce, balance and fees, and a transaction it refuses is ski
 
 ## What the plugin replaces
 
-`ArkivModule` registers everything, only when the plugin is enabled.
-
-| Service | Purpose |
-| --- | --- |
-| `IBlockProcessor`, `ITransactionProcessor` | Native execution |
-| `IBlockValidator` | Arkiv's admission rules |
-| `IGenesisBuilder` | Block 0 with GolemDB's state root |
-| `IWorldStateManager`, `IStateHeaderProvider` | State opened by the local trie root |
-| `IBlockProductionTransactionPicker` | Leaves nonce, balance and fees to the executor |
-| `IStateSyncRunner`, `IFullStateFinder`, `IP2PCapabilityResolver` | State sync |
-| `IForkchoiceUpdatedHandler`, `ITestingRpcModule` | Refuse withdrawals and explicit transaction lists |
-| `IRpcCapabilitiesProvider`, `IJsonRpcServiceConfigurer`, the witness handlers | Refuse execution witnesses, and do not advertise them |
-| The `BlockProcessor` of the tracing modules | Refuses traces |
+`ArkivModule` in [ArkivPlugin.cs](../../../src/Nethermind/Nethermind.Arkiv/ArkivPlugin.cs) registers everything, only when
+the plugin is enabled. It replaces what executes, validates and builds blocks, opens state and syncs it. It also refuses
+what an Arkiv chain cannot answer: traces, execution witnesses, withdrawals and explicit transaction lists.
 
 The base-fee floor is Nethermind's `Eip1559BaseFeeMinValue`, set to the genesis base fee.
