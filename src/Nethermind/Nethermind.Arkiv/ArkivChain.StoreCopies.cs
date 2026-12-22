@@ -349,13 +349,6 @@ public sealed partial class ArkivChain
         }
     }
 
-    /// <summary>Closes the native store. For the integrator: package L's version, which also waits for reads in progress, replaces this one.</summary>
-    private void CloseNative()
-    {
-        if (_handle != 0) ArkivNative.arkiv_close(_handle);
-        _handle = 0;
-    }
-
     /// <summary>
     /// Removes what a restore that failed before any rename left, the live handle still open: its staging and, when
     /// its journal was written although writing it failed, that journal, by the journal's own pending phase
