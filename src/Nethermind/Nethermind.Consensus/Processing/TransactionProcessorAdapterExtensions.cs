@@ -23,6 +23,7 @@ internal static class TransactionProcessorAdapterExtensions
         {
             currentTx.Nonce = stateProvider.GetNonce(currentTx.SenderAddress!);
             currentTx.FrameSigHash = null;
+            currentTx.FullHash = null;
         }
 
         using ITxTracer tracer = receiptsTracer.StartNewTxTrace(currentTx);

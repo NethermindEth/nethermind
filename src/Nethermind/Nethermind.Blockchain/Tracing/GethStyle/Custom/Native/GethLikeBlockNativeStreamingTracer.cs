@@ -26,14 +26,18 @@ internal sealed class GethLikeBlockNativeStreamingTracer(
     protected override void AddTrace(GethLikeTxTrace trace) => Write(writer, pipeWriter, trace, cancellationToken, includeErrorResult, deadlineScope?.BeforeEmission);
 
     /// <summary>Writes <paramref name="trace"/> as one block-trace entry, flushes it to the response, and disposes it.</summary>
+    /// <remarks>The response no longer keeps the trace's data once it is written, so its charges are given back.</remarks>
     public static void Write(Utf8JsonWriter writer, PipeWriter? pipeWriter, GethLikeTxTrace trace, CancellationToken cancellationToken, bool includeErrorResult = false, Action? beforeEmission = null)
     {
         using (trace)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             beforeEmission?.Invoke();
             GethLikeTxTraceCollectionConverter.WriteEntry(writer, trace, EthereumJsonSerializer.JsonOptions, includeErrorResult);
+            trace.ReleaseRetainedData();
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         writer.Flush();
         pipeWriter?.FlushAsync(cancellationToken).SafeWait();
     }

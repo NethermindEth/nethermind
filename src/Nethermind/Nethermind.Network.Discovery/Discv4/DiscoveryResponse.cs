@@ -28,8 +28,11 @@ public readonly struct DiscoveryResponse<T>
     /// </summary>
     public T Value { get; }
 
-    /// <summary>Whether the request was not sent, for example because the outbound queue did not free a slot before the timeout.</summary>
-    /// <remarks>A request that was not sent says nothing about the peer, so it does not count as a failed request.</remarks>
+    /// <summary>Whether the result represents a request that was not sent.</summary>
+    /// <remarks>
+    /// A request that was not sent says nothing about the peer. The discv4 adapter reports it by throwing
+    /// <see cref="Nethermind.Kademlia.KademliaRequestNotSentException"/>, so its results never set this flag.
+    /// </remarks>
     public bool NotSent { get; private init; }
 
     /// <summary>A no-response result, representing a timed-out request.</summary>

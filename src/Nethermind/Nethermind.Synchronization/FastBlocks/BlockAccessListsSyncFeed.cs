@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -37,9 +38,9 @@ public class BlockAccessListsSyncFeed : BarrierSyncFeed<BlockAccessListsSyncBatc
     protected override Func<bool> HasPivot =>
         () =>
         {
-            BlockHeader? pivotHeader = FindPivotHeader(out ulong pivotNumber, out Hash256 pivotHash);
+            BlockHeader? pivotHeader = FindPivotHeader(out ulong pivotNumber);
             return pivotHeader is not null &&
-                   (pivotHeader.BlockAccessListHash is null || _blockAccessListStore.Exists(pivotNumber, pivotHash));
+                   (pivotHeader.BlockAccessListHash is null || _blockAccessListStore.Exists(pivotNumber, pivotHeader.Hash!));
         };
 
     /// <summary>How many different nodes must report an access list unavailable before the height is left as a gap.</summary>
@@ -66,12 +67,13 @@ public class BlockAccessListsSyncFeed : BarrierSyncFeed<BlockAccessListsSyncBatc
     private readonly bool _blockAccessListsEverEnabled;
 
     private SyncStatusList _syncStatusList;
+    private bool _feedInitialized;
     private bool _barrierFallbackLogged;
     private ulong _unavailableCutoff;
 
     private bool ShouldFinish => !_syncConfig.DownloadBlockAccessListsInFastSync || !_blockAccessListsEverEnabled || AllDownloaded;
     private bool AllDownloaded => (_syncPointers.LowestInsertedBlockAccessListBlockNumber ?? ulong.MaxValue) <= _barrier;
-    private bool PivotHasNoBlockAccessLists => FindPivotHeader(out _, out _) is { BlockAccessListHash: null };
+    private bool PivotHasNoBlockAccessLists => FindPivotHeader(out _) is { BlockAccessListHash: null };
     private ulong SkippedBelow => GetPruningCutoff(_historyPruner, _blockTree.SyncPivot.BlockNumber);
 
     private static ulong GetPruningCutoff(IHistoryPruner historyPruner, ulong pivot) =>
@@ -115,13 +117,15 @@ public class BlockAccessListsSyncFeed : BarrierSyncFeed<BlockAccessListsSyncBatc
         _pivotNumber = 0; // First reset in `InitializeFeed`.
         // Resolved before `InitializeFeed` so that `IsFinished` holds after a restart without reactivating the feed.
         _barrier = ResolveBarrier(logFallback: false);
+        ResetSyncStatusList();
     }
 
     public override void InitializeFeed()
     {
         ulong barrier = ResolveBarrier(logFallback: true);
-        if (_syncStatusList is null || _pivotNumber != _blockTree.SyncPivot.BlockNumber || _barrier != barrier)
+        if (!_feedInitialized || _pivotNumber != _blockTree.SyncPivot.BlockNumber || _barrier != barrier)
         {
+            _feedInitialized = true;
             _pivotNumber = _blockTree.SyncPivot.BlockNumber;
             _barrier = barrier;
             if (_logger.IsInfo) _logger.Info($"Changed pivot in block access lists sync. Now using pivot {_pivotNumber} and barrier {_barrier}");
@@ -144,7 +148,7 @@ public class BlockAccessListsSyncFeed : BarrierSyncFeed<BlockAccessListsSyncBatc
     private ulong ResolveBarrier(bool logFallback)
     {
         ulong barrier = SyncConfigBarrierCalc;
-        BlockHeader? pivotHeader = FindPivotHeader(out ulong pivotNumber, out _);
+        BlockHeader? pivotHeader = FindPivotHeader(out ulong pivotNumber);
         if (pivotHeader is null || barrier >= pivotNumber || !_specProvider.GetSpec(pivotHeader).BlockLevelAccessListsEnabled)
         {
             return barrier;
@@ -188,6 +192,7 @@ public class BlockAccessListsSyncFeed : BarrierSyncFeed<BlockAccessListsSyncBatc
         return true;
     }
 
+    [MemberNotNull(nameof(_syncStatusList))]
     private void ResetSyncStatusList() =>
         _syncStatusList = new SyncStatusList(
             _blockTree,
@@ -227,10 +232,10 @@ public class BlockAccessListsSyncFeed : BarrierSyncFeed<BlockAccessListsSyncBatc
         _syncReport.FastBlockAccessLists.MarkEnd();
     }
 
-    private BlockHeader? FindPivotHeader(out ulong pivotNumber, out Hash256 pivotHash)
+    private BlockHeader? FindPivotHeader(out ulong pivotNumber)
     {
-        (pivotNumber, pivotHash) = _blockTree.SyncPivot;
-        return _blockTree.FindHeader(pivotHash, blockNumber: pivotNumber);
+        (pivotNumber, Hash256? pivotHash) = _blockTree.SyncPivot;
+        return pivotHash is null ? null : _blockTree.FindHeader(pivotHash, blockNumber: pivotNumber);
     }
 
     public override async Task<BlockAccessListsSyncBatch?> PrepareRequest(CancellationToken token = default)
@@ -266,7 +271,7 @@ public class BlockAccessListsSyncFeed : BarrierSyncFeed<BlockAccessListsSyncBatc
         return batch;
     }
 
-    public override SyncResponseHandlingResult HandleResponse(BlockAccessListsSyncBatch? batch, PeerInfo peer = null)
+    public override SyncResponseHandlingResult HandleResponse(BlockAccessListsSyncBatch? batch, PeerInfo? peer = null)
     {
         batch?.MarkHandlingStart();
         try
@@ -280,7 +285,7 @@ public class BlockAccessListsSyncFeed : BarrierSyncFeed<BlockAccessListsSyncBatc
             int added = InsertBlockAccessLists(batch);
             return added == 0 ? SyncResponseHandlingResult.NoProgress : SyncResponseHandlingResult.OK;
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (batch is not null && ex is not OperationCanceledException)
         {
             foreach (BlockInfo? batchInfo in batch.Infos)
             {

@@ -26,6 +26,7 @@ using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Blockchain;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Container;
+using Nethermind.Core.Test.Threading;
 using Nethermind.Crypto;
 using Nethermind.Evm;
 using Nethermind.Evm.State;
@@ -39,6 +40,7 @@ using Nethermind.Specs;
 using Nethermind.Specs.Forks;
 using Nethermind.Specs.Test;
 using Nethermind.State.OverridableEnv;
+using NSubstitute;
 using NUnit.Framework;
 using NUnit.Framework.Constraints;
 
@@ -371,6 +373,83 @@ public partial class BlockProcessorTests
         }
     }
 
+    [Test]
+    public async Task AccessListSeed_ParallelStream_WorkerDeadlineCancelsBlockedFlushAndPreservesTimeout()
+    {
+        using BasicTestBlockchain chain = await CreateAccessListSeedChain();
+        BlockHeader parent = chain.BlockTree.Head!.Header;
+        Block block = Historical(await AddSharedStateBlock(chain));
+        IPrefixStateSeedSource seeds = chain.Container.Resolve<IPrefixStateSeedSource>();
+        using ParallelTraceBudget budget = new(2);
+        using ParallelBlockTracer parallel = new(() => BuildParallelEnvironment(chain), seeds, Budgets(chain, budget), LimboLogs.Instance) { StreamedPerWorker = 1 };
+        using CancellationTokenSource request = new();
+        using CancellationTokenSource readTimeout = new(TimeSpan.FromSeconds(10));
+        using ManualResetEventSlim flushStarted = new(false);
+        ManualTimeProvider clock = new();
+        Pipe pipe = new(new PipeOptions(pauseWriterThreshold: 1, resumeWriterThreshold: 1));
+        using Utf8JsonWriter writer = new(pipe.Writer, ResponseWriterOptions);
+        writer.WriteStartArray();
+        Task<bool> run = Task.Run(() =>
+        {
+            GethLikeTraceStream stream = GethLikeTraceStream.Rent(writer, pipe.Writer, request.Token);
+            try
+            {
+                return parallel.TryStream(block, parent, (_, txHash) =>
+                {
+                    IBlockTracer<GethLikeTxTrace> inner = Substitute.For<IBlockTracer<GethLikeTxTrace>>();
+                    inner.StartNewTxTrace(Arg.Any<Transaction>()).Returns(NullTxTracer.Instance);
+                    if (txHash == block.Transactions[2].Hash)
+                    {
+                        inner.BuildResult().Returns(Array.Empty<GethLikeTxTrace>());
+                        inner.When(t => t.EndTxTrace()).Do(_ =>
+                        {
+                            if (!flushStarted.Wait(TimeSpan.FromSeconds(10), request.Token)) throw new TimeoutException("No output flush started.");
+                            clock.AdvanceAndFireTimer(TimeSpan.FromSeconds(1));
+                        });
+                        return new GethLikeBlockDeadlineTracer(inner, new GethTraceOptions { DeadlineClock = clock, Timeout = TimeSpan.FromSeconds(1) }, request.Token);
+                    }
+                    inner.BuildResult().Returns(new[] { new GethLikeTxTrace { TxHash = txHash, ReturnValue = txHash == block.Transactions[1].Hash ? new byte[32 * 1024] : [] } });
+                    return inner;
+                }, afterTransactions: null, stream, request.Token);
+            }
+            finally { stream.Return(); }
+        });
+
+        try
+        {
+            ReadResult read = await pipe.Reader.ReadAsync(readTimeout.Token);
+            try
+            {
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(read.Buffer.Length, Is.GreaterThan(16 * 1024), "only the second result can fill the pipe");
+                    Assert.That(run.IsCompleted, Is.False);
+                }
+                flushStarted.Set();
+                GethTraceDeadlineException? failure = await Assert.ThrowsAsync<GethTraceDeadlineException>(async () => await run.WaitAsync(TimeSpan.FromSeconds(10)));
+                Assert.That(failure!.Message, Is.EqualTo("execution timeout"), "worker expiry must wake the writer without draining the pipe");
+            }
+            finally { pipe.Reader.AdvanceTo(read.Buffer.Start); }
+        }
+        finally
+        {
+            request.Cancel();
+            flushStarted.Set();
+            pipe.Writer.CancelPendingFlush();
+            try
+            {
+                // Observe a failed run after the assertions, or join it before disposing the writer.
+                await ((Task)run).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            }
+            finally
+            {
+                writer.Dispose();
+                await pipe.Writer.CompleteAsync();
+                await pipe.Reader.CompleteAsync();
+            }
+        }
+    }
+
     /// <summary>A trace_filter that skips the first trace and keeps the next ones: a filter serialized out of order
     /// would skip and keep other traces.</summary>
     private const int FilteredCount = 3;
@@ -436,6 +515,43 @@ public partial class BlockProcessorTests
                 if (seen == current) return;
                 current = seen;
             }
+        }
+    }
+
+    /// <summary>Before any transaction is traced, the stream learns whether the workers release their own traces, and
+    /// gets the token that stops them, which a failed worker cancels: a trace waiting for room inside a permit stops.</summary>
+    [Test]
+    public async Task AccessListSeed_ParallelStream_StartsTheStreamWithTheTokenAFailedWorkerCancels([Values] bool inTurn)
+    {
+        using BasicTestBlockchain chain = await CreateAccessListSeedChain();
+        BlockHeader parent = chain.BlockTree.Head!.Header;
+        Block block = Historical(await AddSharedStateBlock(chain));
+        IPrefixStateSeedSource seeds = chain.Container.Resolve<IPrefixStateSeedSource>();
+        using ParallelTraceBudget budget = new(2);
+        using ParallelBlockTracer parallel = new(() => BuildParallelEnvironment(chain), seeds, Budgets(chain, budget), LimboLogs.Instance);
+        GethTraceOptions options = new() { Tracer = "callTracer" };
+        Pipe pipe = new(new PipeOptions(pauseWriterThreshold: 0, resumeWriterThreshold: 0));
+        using Utf8JsonWriter writer = new(pipe.Writer, ResponseWriterOptions);
+        writer.WriteStartArray();
+        IParallelTraceStream<GethLikeTxTrace> geth = GethLikeTraceStream.Rent(writer, pipe.Writer, CancellationToken.None);
+        BlockStartRecordingStream<GethLikeTxTrace> stream = new(inTurn ? new InTurnStream<GethLikeTxTrace>(geth) : geth);
+        int startsBeforeTracing = -1;
+
+        Assert.That(() => parallel.TryStream(block, parent, (state, txHash) =>
+        {
+            int index = Array.FindIndex(block.Transactions, tx => tx.Hash == txHash);
+            if (index == 0) startsBeforeTracing = stream.Starts;
+            if (index == block.Transactions.Length - 1) throw new InvalidOperationException("worker failed");
+            return GethStyleTracer.CreateOptionsTracer(block.Header, options with { TxHash = txHash }, state, chain.SpecProvider);
+        }, afterTransactions: null, stream, CancellationToken.None), Throws.InvalidOperationException.With.Message.EqualTo("worker failed"));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(block.Transactions, Has.Length.GreaterThan(2), "precondition: the failing transaction is traced by a worker");
+            Assert.That(startsBeforeTracing, Is.EqualTo(1), "the stream is started once, before the first transaction is traced");
+            Assert.That(stream.Starts, Is.EqualTo(1));
+            Assert.That(stream.SerializedAhead, Is.EqualTo(!inTurn));
+            Assert.That(stream.Stop.IsCancellationRequested, Is.True, "the failed worker stops the others through the token");
         }
     }
 
@@ -639,6 +755,34 @@ public partial class BlockProcessorTests
         public void WriteSerialized(in ReadOnlySequence<byte> elements) => throw new NotSupportedException();
 
         public void Write(IReadOnlyCollection<TTrace> traces) => inner.Write(traces);
+
+        public void OnBlockStart(CancellationToken stop, bool serializedAhead) => inner.OnBlockStart(stop, serializedAhead);
+    }
+
+    /// <summary>Records how the block was started.</summary>
+    private sealed class BlockStartRecordingStream<TTrace>(IParallelTraceStream<TTrace> inner) : IParallelTraceStream<TTrace>
+    {
+        public int Starts { get; private set; }
+
+        public bool SerializedAhead { get; private set; }
+
+        public CancellationToken Stop { get; private set; }
+
+        public JsonWriterOptions? SerializeAheadOptions => inner.SerializeAheadOptions;
+
+        public void Serialize(IReadOnlyCollection<TTrace> traces, Utf8JsonWriter writer) => inner.Serialize(traces, writer);
+
+        public void WriteSerialized(in ReadOnlySequence<byte> elements) => inner.WriteSerialized(elements);
+
+        public void Write(IReadOnlyCollection<TTrace> traces) => inner.Write(traces);
+
+        public void OnBlockStart(CancellationToken stop, bool serializedAhead)
+        {
+            Starts++;
+            SerializedAhead = serializedAhead;
+            Stop = stop;
+            inner.OnBlockStart(stop, serializedAhead);
+        }
     }
 
     private sealed class WriteCounts
@@ -666,6 +810,8 @@ public partial class BlockProcessorTests
             counts.InTurn++;
             inner.Write(traces);
         }
+
+        public void OnBlockStart(CancellationToken stop, bool serializedAhead) => inner.OnBlockStart(stop, serializedAhead);
     }
 
     /// <summary>Fails the given write of serialized traces, and counts any write after it.</summary>

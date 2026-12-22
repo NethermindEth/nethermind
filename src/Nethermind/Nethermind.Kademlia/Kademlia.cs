@@ -68,7 +68,7 @@ public class Kademlia<TKey, TNode, TKadKey> : IKademlia<TKey, TNode>
 
     public TNode CurrentNode => _currentNodeId;
 
-    public void AddOrRefresh(TNode node) => _nodeHealthTracker.OnIncomingMessageFrom(node);
+    public void AddOrRefresh(TNode node) => _nodeHealthTracker.OnEndpointConfirmed(node);
 
     public void Remove(TNode node) => _routingTable.Remove(_keyOperator.GetNodeHash(node));
 
@@ -145,14 +145,24 @@ public class Kademlia<TKey, TNode, TKadKey> : IKademlia<TKey, TNode>
                 {
                     Interlocked.Increment(ref onlineBootNodes);
                 }
+                else if (!token.IsCancellationRequested)
+                {
+                    _nodeHealthTracker.OnRequestFailed(node);
+                }
             }
             catch (OperationCanceledException)
             {
                 throw;
             }
+            catch (KademliaRequestNotSentException e)
+            {
+                // Not sent locally, so it says nothing about the bootnode's health.
+                if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Bootnode ping to {node} not sent: {e.Message}");
+            }
             catch (Exception e)
             {
                 if (_logger.IsEnabled(LogLevel.Debug)) _logger.LogDebug($"Bootnode ping failed for {node}: {e}");
+                if (!token.IsCancellationRequested) _nodeHealthTracker.OnRequestFailed(node);
             }
         });
 

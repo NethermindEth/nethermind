@@ -27,10 +27,28 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V64
         IGossipPolicy gossipPolicy,
         IForkInfo forkInfo,
         ILogManager logManager,
-        ITxGossipPolicy? transactionsGossipPolicy = null)
+        ITxGossipPolicy? transactionsGossipPolicy = null,
+        TimeProvider? timeProvider = null)
         : Eth63ProtocolHandler(session, serializer, nodeStatsManager, syncServer, backgroundTaskScheduler, txPool,
-            gossipPolicy, logManager, transactionsGossipPolicy)
+            gossipPolicy, logManager, transactionsGossipPolicy, timeProvider)
     {
+        /// <summary>Signature kept for handlers built against the earlier contract; uses the system clock.</summary>
+        public Eth64ProtocolHandler(
+            ISession session,
+            IMessageSerializationService serializer,
+            INodeStatsManager nodeStatsManager,
+            ISyncServer syncServer,
+            IBackgroundTaskScheduler backgroundTaskScheduler,
+            ITxPool txPool,
+            IGossipPolicy gossipPolicy,
+            IForkInfo forkInfo,
+            ILogManager logManager,
+            ITxGossipPolicy? transactionsGossipPolicy)
+            : this(session, serializer, nodeStatsManager, syncServer, backgroundTaskScheduler, txPool, gossipPolicy, forkInfo, logManager,
+                transactionsGossipPolicy, TimeProvider.System)
+        {
+        }
+
         protected readonly IForkInfo _forkInfo = forkInfo ?? throw new ArgumentNullException(nameof(forkInfo));
 
         public override string Name => "eth64";

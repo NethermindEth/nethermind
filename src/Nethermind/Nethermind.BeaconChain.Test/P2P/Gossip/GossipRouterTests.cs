@@ -261,9 +261,9 @@ public partial class GossipRouterTests
     {
         GossipRouter router = CreateRouter();
         List<byte[]> received = [];
-        router.BeaconBlockReceived += (b, _) => received.Add(SignedBeaconBlockCodec.Encode(b, Spec));
-        router.AggregateAndProofReceived += (a, _) => received.Add(SignedAggregateAndProof.Encode(a));
-        router.AttesterSlashingReceived += (s, _) => received.Add(AttesterSlashing.Encode(s));
+        router.Consumer().BeaconBlockReceived += (b, _) => received.Add(SignedBeaconBlockCodec.Encode(b, Spec));
+        router.Consumer().AggregateAndProofReceived += (a, _) => received.Add(SignedAggregateAndProof.Encode(a));
+        router.Consumer().AttesterSlashingReceived += (s, _) => received.Add(AttesterSlashing.Encode(s));
 
         byte[][] payloads =
         [
@@ -298,7 +298,7 @@ public partial class GossipRouterTests
     {
         GossipRouter router = CreateRouter();
         int received = 0;
-        router.BeaconBlockReceived += (_, _) => received++;
+        router.Consumer().BeaconBlockReceived += (_, _) => received++;
 
         router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, message);
 
@@ -317,7 +317,7 @@ public partial class GossipRouterTests
         };
         GossipRouter router = BeaconTestServices.CreateGossipRouter(Spec, new SlotClock(Spec, time), status: status);
         int received = 0;
-        router.BeaconBlockReceived += (_, _) => received++;
+        router.Consumer().BeaconBlockReceived += (_, _) => received++;
 
         router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, BlockMessage(CurrentSlot - Spec.SlotsPerEpoch - 1));
 
@@ -330,7 +330,7 @@ public partial class GossipRouterTests
         // 11.7 s into the slot leaves 300 ms to the next slot, within MAXIMUM_GOSSIP_CLOCK_DISPARITY.
         GossipRouter router = CreateRouter(secondsIntoSlot: 11.7);
         int received = 0;
-        router.BeaconBlockReceived += (_, _) => received++;
+        router.Consumer().BeaconBlockReceived += (_, _) => received++;
 
         router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, BlockMessage(CurrentSlot + 1));
         router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, BlockMessage(CurrentSlot - Spec.SlotsPerEpoch));
@@ -343,7 +343,7 @@ public partial class GossipRouterTests
     {
         GossipRouter router = CreateRouter();
         int received = 0;
-        router.BeaconBlockReceived += (_, _) => received++;
+        router.Consumer().BeaconBlockReceived += (_, _) => received++;
         byte[] message = BlockMessage(CurrentSlot);
 
         router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, message);
@@ -362,7 +362,7 @@ public partial class GossipRouterTests
         Dictionary<string, FakeTopic> topics = [];
         GossipRouter router = CreateRouter(getTopic: id => topics[id] = new FakeTopic());
         int blocks = 0;
-        router.BeaconBlockReceived += (_, _) => blocks++;
+        router.Consumer().BeaconBlockReceived += (_, _) => blocks++;
 
         router.SubscribeDigest(bpo1Digest);
 
@@ -393,7 +393,7 @@ public partial class GossipRouterTests
         Dictionary<string, FakeTopic> topics = [];
         GossipRouter router = BeaconTestServices.CreateGossipRouter(spec, new SlotClock(spec, new ManualTimestamper(SepoliaSlotStart(FirstGloasSlot + 1).AddSeconds(6))), getTopic: id => topics[id] = new FakeTopic());
         int envelopes = 0;
-        router.ExecutionPayloadEnvelopeReceived += (_, _) => envelopes++;
+        router.Consumer().ExecutionPayloadEnvelopeReceived += (_, _) => envelopes++;
 
         router.SubscribeDigest(fuluDigest);
         using (Assert.EnterMultipleScope())
@@ -529,10 +529,10 @@ public partial class GossipRouterTests
                 };
                 break;
             case EnvelopeCase.SeenForBlockAndBuilder:
-                fixture.Router.MarkEnvelopeSeen(fixture.BlockRoot, EnvelopeFixture.BuilderIndex);
+                fixture.Router.Seen().MarkEnvelopeSeen(fixture.BlockRoot, EnvelopeFixture.BuilderIndex);
                 break;
             case EnvelopeCase.SeenForBlockFromAnotherBuilder:
-                fixture.Router.MarkEnvelopeSeen(fixture.BlockRoot, EnvelopeFixture.BuilderIndex + 1);
+                fixture.Router.Seen().MarkEnvelopeSeen(fixture.BlockRoot, EnvelopeFixture.BuilderIndex + 1);
                 break;
             case EnvelopeCase.PreGloasSlotNotHeld:
                 message.BeaconBlockRoot = Keccak.OfAnEmptyString;
@@ -644,10 +644,10 @@ public partial class GossipRouterTests
         int fits = (int)(GossipRouter.UnseenBlockEnvelopeBytes / SignedExecutionPayloadEnvelope.GetLength(Unseen(0)));
         int refusals = 1;
         List<GossipVerdict> queued = [];
-        fixture.Router.ExecutionPayloadEnvelopeReceived += (_, verdict) =>
+        fixture.Router.Consumer().ExecutionPayloadEnvelopeReceived += (_, verdict) =>
         {
-            if (refusals-- > 0) verdict.Complete(MessageValidity.Throttled);
-            else queued.Add(verdict);
+            fixture.Router.Consumer().Refuses = refusals-- > 0;
+            if (!fixture.Router.Consumer().Refuses) queued.Add(verdict);
         };
         MessageValidity refused = fixture.Handle(Unseen(fits + 1));
         MessageValidity[] filling = [.. Enumerable.Range(0, fits).Select(index => fixture.Handle(Unseen(index)))];
@@ -668,29 +668,6 @@ public partial class GossipRouterTests
         Assert.That(raisedWhileFull, Is.EqualTo(fits + 2), "an envelope for a held block is not held to the budget");
         Assert.That(whileQueued, Is.EqualTo(MessageValidity.Throttled), "a charge whose envelope still waits in the import queue never expires");
         Assert.That((afterDrain, fixture.Raised), Is.EqualTo((MessageValidity.Ignored, fits + 3)), "the budget frees once the import pipeline ends the verdicts");
-    }
-
-    [Test]
-    public void Unseen_envelopes_without_a_consumer_do_not_hold_the_budget_or_seen_claims()
-    {
-        EnvelopeFixture fixture = new(subscribe: false);
-        SignedExecutionPayloadEnvelope envelope = fixture.Envelope(Keccak.Compute("unseen block"));
-        MessageValidity Send() => fixture.Router.Handle(GossipTopics.ExecutionPayload, gloasTopic: true,
-            Snappy.CompressToArray(SignedExecutionPayloadEnvelope.Encode(envelope)), new GossipVerdict(static _ => true, null));
-        for (int i = 0; i <= GossipRouter.UnseenBlockEnvelopeCount; i++)
-        {
-            envelope.Message!.BeaconBlockRoot = Keccak.Compute($"unseen block {i}");
-            Assert.That(Send(), Is.EqualTo(MessageValidity.Ignored));
-        }
-
-        int received = 0;
-        fixture.Router.ExecutionPayloadEnvelopeReceived += (_, verdict) =>
-        {
-            received++;
-            verdict.Complete(MessageValidity.Ignored);
-        };
-        Send();
-        Assert.That(received, Is.EqualTo(1), "the same envelope can be consumed once gossip starts");
     }
 
     [Test]
@@ -739,7 +716,7 @@ public partial class GossipRouterTests
         EnvelopeFixture fixture = new();
         ulong now = EnvelopeFixture.WallSlot + slotsSinceWallSlot;
         fixture.Timestamper.Set(SepoliaSlotStart(now));
-        Hash256[] roots = [.. Enumerable.Range(0, GossipRouter.StoreDecodesPerSlot + 1).Select(i => fixture.PutGloasBlock(EnvelopeFixture.WallSlot, parentRoot: Keccak.Compute([(byte)i])))];
+        Hash256[] roots = [.. Enumerable.Range(0, ExecutionPayloadEnvelopeGossipHandler.StoreDecodesPerSlot + 1).Select(i => fixture.PutGloasBlock(EnvelopeFixture.WallSlot, parentRoot: Keccak.Compute([(byte)i])))];
         fixture.Store.SetCanonicalRoot(EnvelopeFixture.WallSlot, fixture.BlockRoot);
 
         MessageValidity canonical = fixture.Handle(fixture.Envelope(builderIndex: EnvelopeFixture.BuilderIndex + 1));
@@ -768,7 +745,7 @@ public partial class GossipRouterTests
 
         private readonly MemColumnsDb<BeaconChainDbColumns> _db = new();
 
-        public EnvelopeFixture(ulong? finalizedEpoch = null, bool subscribe = true)
+        public EnvelopeFixture(ulong? finalizedEpoch = null)
         {
             Store = new BeaconChainStore(_db, Sepolia);
             Timestamper = new ManualTimestamper(SepoliaSlotStart(WallSlot).AddSeconds(6));
@@ -783,7 +760,7 @@ public partial class GossipRouterTests
             FuluRoot = SszRoots.HashTreeRoot(fulu.Message!);
             Store.PutBlock(FuluRoot, fulu);
             Router = BeaconTestServices.CreateGossipRouter(Sepolia, new SlotClock(Sepolia, Timestamper), Store, status, FailedBlocks);
-            if (subscribe) Router.ExecutionPayloadEnvelopeReceived += (_, _) => Raised++;
+            Router.Consumer().ExecutionPayloadEnvelopeReceived += (_, _) => Raised++;
         }
 
         public GossipRouter Router { get; }

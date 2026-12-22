@@ -99,10 +99,12 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
     private Task? _recoveryTask;
     private Task? _processorTask;
     private DateTime _lastProcessedBlock;
+    // The last total difficulty looked up for the metric, and the last block that has it; both null when it was unknown.
+    private UInt256? _lastTotalDifficulty;
+    private Hash256? _lastTotalDifficultyBlockHash;
 
     private int _currentRecoveryQueueSize;
     private bool _isProcessingBlock;
-    private const int MaxBranchSize = 8192;
     private readonly CompositeBlockTracer _compositeBlockTracer = new();
     private readonly Stopwatch _stopwatch = new();
     private readonly BlockProcessingPauseGate _pauseGate = new();
@@ -888,7 +890,7 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
         if (processedBlocks.Length > 0)
         {
             lastProcessed = processedBlocks[^1];
-            Metrics.TotalDifficulty = _blockTree.GetTotalDifficulty(lastProcessed.Header) ?? UInt256.Zero;
+            UpdateTotalDifficultyMetric(lastProcessed);
         }
         else
         {
@@ -929,6 +931,19 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
         _processorTask?.IsCompleted == false && _recoveryTask?.IsCompleted == false &&
         (_pauseGate.IsPaused || maxProcessingInterval is null || _lastProcessedBlock.AddSeconds(maxProcessingInterval.Value) > DateTime.UtcNow);
 
+    private void UpdateTotalDifficultyMetric(Block lastProcessed)
+    {
+        // A zero-difficulty block has the total difficulty of its parent.
+        if (!lastProcessed.Difficulty.IsZero || lastProcessed.ParentHash != _lastTotalDifficultyBlockHash)
+        {
+            _lastTotalDifficulty = _blockTree.GetTotalDifficulty(lastProcessed.Header);
+        }
+
+        // Set even without a lookup, as another processor, such as the startup warm-up's, may have overwritten it.
+        Metrics.TotalDifficulty = _lastTotalDifficulty ?? UInt256.Zero;
+        _lastTotalDifficultyBlockHash = _lastTotalDifficulty is null ? null : lastProcessed.Hash;
+    }
+
     private Block[]? ProcessBranch(in ProcessingBranch processingBranch, ProcessingOptions options, IBlockTracer tracer, CancellationToken token, out string? error)
     {
         void DeleteInvalidBlocks(in ProcessingBranch processingBranch, Hash256 invalidBlockHash)
@@ -943,7 +958,6 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
             }
         }
 
-        Hash256? invalidBlockHash = null;
         Block[]? processedBlocks;
         try
         {
@@ -958,29 +972,40 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
         catch (InvalidBlockException ex)
         {
             if (_logger.IsWarn) _logger.Warn($"Issue processing block {ex.InvalidBlock} {ex}");
-            invalidBlockHash = ex.InvalidBlock.Hash;
+            Hash256? invalidBlockHash = ex.InvalidBlock.Hash;
             error = ex.Message;
             Block? invalidBlock = processingBranch.BlocksToProcess.FirstOrDefault(b => b.Hash == invalidBlockHash);
-            if (invalidBlock is not null)
+            bool cleanupCompleted = false;
+            try
             {
-                Metrics.BadBlocks++;
-                if (ex.InvalidBlock.IsByNethermindNode())
+                if (invalidBlockHash is not null)
                 {
-                    Metrics.BadBlocksByNethermindNodes++;
+                    DeleteInvalidBlocks(in processingBranch, invalidBlockHash);
                 }
-                InvalidBlock?.Invoke(this, new IBlockProcessingQueue.InvalidBlockEventArgs { InvalidBlock = invalidBlock, });
+                cleanupCompleted = true;
+            }
+            finally
+            {
+                if (invalidBlock is not null)
+                {
+                    Metrics.BadBlocks++;
+                    if (ex.InvalidBlock.IsByNethermindNode())
+                    {
+                        Metrics.BadBlocksByNethermindNodes++;
+                    }
+                    try
+                    {
+                        InvalidBlock?.Invoke(this, new IBlockProcessingQueue.InvalidBlockEventArgs { InvalidBlock = invalidBlock, });
+                    }
+                    catch (Exception exception) when (!cleanupCompleted)
+                    {
+                        if (_logger.IsError) _logger.Error("Invalid block notification failed during cleanup.", exception);
+                    }
+                }
             }
 
             processedBlocks = null;
         }
-        finally
-        {
-            if (invalidBlockHash is not null)
-            {
-                DeleteInvalidBlocks(in processingBranch, invalidBlockHash);
-            }
-        }
-
         return processedBlocks;
     }
 

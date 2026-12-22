@@ -485,8 +485,8 @@ public partial class VirtualMachine<TGasPolicy>(
                 ReturnDataBuffer = default;
             }
 
-            Exception? failure = null;
-            string? substateError = null;
+            Exception? failure;
+            string? substateError;
             try
             {
                 bool frameInitialized = TryExecuteFrameInitialization(_currentState, out CallResult callResult);
@@ -1744,7 +1744,7 @@ public partial class VirtualMachine<TGasPolicy>(
         }
 
         // The policy reads the precompile's own base/data cost (with the overflow guard inside).
-        if (!TGasPolicy.TryConsumePrecompileGas(ref gas, precompile, callData, spec))
+        if (!IGasPolicy<TGasPolicy>.TryChargePrecompile(ref gas, ref precompile, callData, spec))
         {
             return new(default, precompileSuccess: false, shouldRevert: true, EvmExceptionType.OutOfGas);
         }
@@ -2194,6 +2194,11 @@ public partial class VirtualMachine<TGasPolicy>(
     {
         VmState<TGasPolicy> vmState = VmState;
         _isInstructionTraceActive = true;
+        if (instruction == Instruction.SELFDESTRUCT && _txExecutionContext.FrameTxContext is not null)
+        {
+            gasCost = 0;
+            stackInputs = 0;
+        }
         tracer.StartOperation(programCounter, instruction, gasAvailable, vmState.Env);
         if (gasCost is ulong cost && IsTracingOperationStart)
             tracer.ForEach<ITraceOperationStart, (ulong Cost, int Head, int Inputs, int Growth)>(

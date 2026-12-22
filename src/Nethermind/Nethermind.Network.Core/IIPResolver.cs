@@ -18,6 +18,17 @@ namespace Nethermind.Network
             remove { }
         }
 
+        /// <summary>Raised after initial resolution and every successful cached refresh.</summary>
+        /// <remarks>
+        /// Optional. An already-completed immutable snapshot need not raise an initial notification. Resolvers that do
+        /// not raise it are observed through <see cref="Resolve"/> at startup and again after each <see cref="Changed"/>.
+        /// </remarks>
+        event EventHandler<NethermindIp>? Resolved
+        {
+            add { }
+            remove { }
+        }
+
         /// <summary>
         /// Resolves the node's local and external IP addresses.
         /// </summary>
