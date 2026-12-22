@@ -48,28 +48,15 @@ namespace Nethermind.Arkiv;
 /// Blocks, receipts, the Engine API and devp2p are Nethermind's own. The plugin replaces execution, the state root, state
 /// sync and the <c>arkiv_*</c> namespace, and refuses what an Arkiv chain cannot have (withdrawals, witnesses, traces).
 /// </remarks>
-public sealed class ArkivPlugin(IArkivConfig config, ChainSpec chainSpec) : INethermindPlugin
+public sealed class ArkivPlugin(
+    IArkivConfig config,
+    ChainSpec chainSpec,
+    ISyncConfig syncConfig,
+    IPruningConfig pruningConfig,
+    IFlatDbConfig flatDbConfig,
+    IMergeConfig mergeConfig,
+    IJsonRpcConfig jsonRpcConfig) : INethermindPlugin
 {
-    private readonly ISyncConfig? _syncConfig;
-    private readonly IPruningConfig? _pruningConfig;
-    private readonly IMergeConfig? _mergeConfig;
-    private readonly IJsonRpcConfig _jsonRpcConfig = new JsonRpcConfig();
-
-    public ArkivPlugin(IArkivConfig config, ChainSpec chainSpec, ISyncConfig syncConfig, IPruningConfig pruningConfig)
-        : this(config, chainSpec)
-    {
-        _syncConfig = syncConfig;
-        _pruningConfig = pruningConfig;
-    }
-
-    // The plugin loader takes the constructor with the most parameters it can supply.
-    public ArkivPlugin(IArkivConfig config, ChainSpec chainSpec, ISyncConfig syncConfig, IPruningConfig pruningConfig, IMergeConfig mergeConfig, IJsonRpcConfig jsonRpcConfig)
-        : this(config, chainSpec, syncConfig, pruningConfig)
-    {
-        _mergeConfig = mergeConfig;
-        _jsonRpcConfig = jsonRpcConfig;
-    }
-
     public string Name => "Arkiv";
     public string Description => "Arkiv database-chain (GolemDB) execution";
     public string Author => "Nethermind";
@@ -80,19 +67,16 @@ public sealed class ArkivPlugin(IArkivConfig config, ChainSpec chainSpec) : INet
         get
         {
             // During composition, before the synchronizer's modules choose their feeds from these settings.
-            if (_syncConfig is not null && _pruningConfig is not null)
-            {
-                if (config.StateSync) _syncConfig.FastSync = _syncConfig.SnapSync = true;
-                ArkivModule.RefuseUnsupportedConfiguration(config, _syncConfig, _pruningConfig, _mergeConfig);
-            }
-            return new ArkivModule(chainSpec, _jsonRpcConfig.Timeout);
+            if (config.StateSync) syncConfig.FastSync = syncConfig.SnapSync = true;
+            ArkivModule.RefuseUnsupportedConfiguration(config, syncConfig, pruningConfig, flatDbConfig, mergeConfig);
+            return new ArkivModule(chainSpec, jsonRpcConfig.Timeout);
         }
     }
 }
 
 /// <param name="chainSpec">The network's chain spec, or its genesis file.</param>
 /// <param name="rpcTimeout">How long an <c>arkiv_*</c> read waits for its turn, in milliseconds (<see cref="IJsonRpcConfig.Timeout"/>).</param>
-public sealed class ArkivModule(ChainSpec chainSpec, int rpcTimeout = 20000) : Module
+public sealed class ArkivModule(ChainSpec chainSpec, int rpcTimeout) : Module
 {
     public const string DbName = "arkiv";
 
@@ -105,13 +89,18 @@ public sealed class ArkivModule(ChainSpec chainSpec, int rpcTimeout = 20000) : M
     /// <see cref="IArkivConfig.StateSync"/> waits for a state nothing fetches; simulated block production builds payloads
     /// that bypass the refusal of withdrawals.
     /// </remarks>
-    internal static void RefuseUnsupportedConfiguration(IArkivConfig arkiv, ISyncConfig sync, IPruningConfig pruning, IMergeConfig? merge = null)
+    internal static void RefuseUnsupportedConfiguration(IArkivConfig arkiv, ISyncConfig sync, IPruningConfig pruning, IFlatDbConfig flat, IMergeConfig merge)
     {
         if (pruning.Mode.IsFull())
         {
             throw new InvalidConfigurationException(
                 $"Arkiv cannot run full pruning, which Pruning.Mode={pruning.Mode} enables (Hybrid is the default when it is not set): full pruning reads the account trie at the header's state root, which on an Arkiv chain is GolemDB's. Set Pruning.Mode=Memory, as --config rabdi does, or Pruning.Mode=None for an archive node, as --config rabdi_archive does.",
                 ExitCodes.ConflictingConfigurations);
+        }
+
+        if (flat.Enabled)
+        {
+            throw new InvalidConfigurationException("Arkiv needs the patricia state backend: set FlatDb.Enabled=false.", ExitCodes.ConflictingConfigurations);
         }
 
         if (!arkiv.StateSync && (sync.FastSync || sync.SnapSync))
@@ -135,7 +124,7 @@ public sealed class ArkivModule(ChainSpec chainSpec, int rpcTimeout = 20000) : M
                 ExitCodes.ForbiddenOptionValue);
         }
 
-        if (merge?.SimulateBlockProduction == true)
+        if (merge.SimulateBlockProduction)
         {
             throw new InvalidConfigurationException(
                 "Arkiv cannot simulate block production, which Merge.SimulateBlockProduction=true (a stress-testing setting) asks for: it can build a payload at a forkchoice update without payload attributes, including the one Arkiv applies before it refuses attributes that carry withdrawals. Remove the setting; it is off by default.",
@@ -170,11 +159,6 @@ public sealed class ArkivModule(ChainSpec chainSpec, int rpcTimeout = 20000) : M
             .AddDecorator<IRocksDbConfigFactory, ArkivRocksDbConfigFactory>()
             .AddSingleton<ArkivChain>(static ctx =>
             {
-                IFlatDbConfig flat = ctx.Resolve<IFlatDbConfig>();
-                if (flat.Enabled)
-                {
-                    throw new InvalidConfigurationException("Arkiv needs the patricia state backend: set FlatDb.Enabled=false.", ExitCodes.ConflictingConfigurations);
-                }
                 IArkivConfig arkiv = ctx.Resolve<IArkivConfig>();
                 IInitConfig init = ctx.Resolve<IInitConfig>();
                 ArkivChain chain = new(

@@ -136,12 +136,15 @@ internal sealed class ArkivHost : IAsyncDisposable
             new MergeConfig { Enabled = true, TerminalTotalDifficulty = "0", NewPayloadBlockProcessingTimeout = 60_000 },
             new SyncConfig { FastSync = false, SnapSync = false });
 
+        ArkivPlugin plugin = new(arkiv, chainSpec, configProvider.GetConfig<ISyncConfig>(), configProvider.GetConfig<IPruningConfig>(),
+            configProvider.GetConfig<IFlatDbConfig>(), configProvider.GetConfig<IMergeConfig>(), configProvider.GetConfig<IJsonRpcConfig>());
+
         CandidateSource candidates = new();
         IContainer container = new ContainerBuilder()
             .AddModule(new PseudoNethermindModule(chainSpec, configProvider, LimboLogs.Instance))
             .AddModule(new TestEnvironmentModule(TestItem.PrivateKeyA, directory))
             .AddModule(new TestMergeModule())
-            .AddModule(new ArkivPlugin(arkiv, chainSpec).Module)
+            .AddModule(plugin.Module)
             // The test environment turns pre-warming on; the Rabdi preset has it off.
             .AddDecorator<IBlocksConfig>((_, config) =>
             {

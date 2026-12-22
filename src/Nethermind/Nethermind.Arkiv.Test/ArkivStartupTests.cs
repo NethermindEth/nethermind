@@ -60,6 +60,7 @@ public class ArkivStartupTests : RabdiTestBase
 
     [TestCase("Pruning.Mode=Hybrid", ExitCodes.ConflictingConfigurations, "Pruning.Mode=Hybrid", "Set Pruning.Mode=Memory, as --config rabdi does, or Pruning.Mode=None")]
     [TestCase("Pruning.Mode=Full", ExitCodes.ConflictingConfigurations, "Pruning.Mode=Full", "Set Pruning.Mode=Memory, as --config rabdi does, or Pruning.Mode=None")]
+    [TestCase("FlatDb.Enabled=true", ExitCodes.ConflictingConfigurations, "set FlatDb.Enabled=false")]
     // Snap sync turns fast sync on (SyncConfig.FastSync).
     [TestCase("Sync.FastSync=true", ExitCodes.ConflictingConfigurations, "Sync.FastSync=true and Sync.SnapSync=false need Arkiv.StateSync=true, which sets both")]
     [TestCase("Sync.SnapSync=true", ExitCodes.ConflictingConfigurations, "Sync.FastSync=true and Sync.SnapSync=true need Arkiv.StateSync=true, which sets both")]
