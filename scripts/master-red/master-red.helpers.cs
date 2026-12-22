@@ -298,8 +298,6 @@ sealed partial class MasterRed(string repo, string temp, Func<string[], string> 
             {
                 if (wait && WaitForFlakyBot() is { } skip) return skip;
                 if (PassedElsewhere(workflow, run, jobs)) return "flaky: passed on the same commit";
-                foreach (var branch in Api("git/matching-refs/heads/test/flaky-").EnumerateArray())
-                    titles.AddRange(Api("compare/master..." + branch.GetProperty("object").Text("sha")).Rows("commits").Select(Title));
             }
             return CompetingFix(jobs, Pages("pulls?state=open&per_page=100"), titles);
         }

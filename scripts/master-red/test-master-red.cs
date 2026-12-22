@@ -93,7 +93,7 @@ object Job(string name, params string[] labels) => new { name, id = 17, conclusi
 (string Decision, string Projects, string Output, string Summary, int Sleeps, int Reruns, int Logs) Inspect(
     string log = ErrorLine, object[]? failed = null, bool dry = false, bool recheck = false, bool existing = false,
     object[]? runs = null, object[]? greens = null, object[]? bots = null, object[]? polls = null,
-    bool open = false, bool flaky = false, int maxSleeps = 5, object[]? initial = null)
+    bool open = false, bool flaky = false, int maxSleeps = 5, object[]? initial = null, bool merged = false)
 {
     var temp = Directory.CreateTempSubdirectory();
     var data = temp.FullName + "/evidence";
@@ -120,7 +120,8 @@ object Job(string name, params string[] labels) => new { name, id = 17, conclusi
             var p when p.EndsWith("&head_sha=bad") => new { workflow_runs = flaky ? new[] { red with { id = 51 } } : [] },
             var p when p.EndsWith("&created=%3C" + red.created_at) => new { workflow_runs = new[] { green } },
             var p when p.EndsWith("&status=success&per_page=1") => new { workflow_runs = new[] { history.TryDequeue(out var next) ? next : green } },
-            "git/matching-refs/heads/test/flaky-" => Array.Empty<object>(),
+            "git/matching-refs/heads/test/flaky-" => merged ? new[] { new { @object = new { sha = "merged" } } } : Array.Empty<object>(),
+            "compare/master...merged" => new { commits = new[] { new { commit = new { message = "fix: stabilize Parses" } } } },
             "pulls?state=open&per_page=100" => new[] { open ? new[] { new { head = new { @ref = "test/flaky-1" }, title = "fix: stabilize Parses" } } : [] },
             "compare/good-old...bad" => new { commits = Array.Empty<object>() },
             _ => throw new InvalidOperationException(path)
@@ -198,6 +199,7 @@ Test("new_attempt_stops_publication", Inspect(recheck: true, runs: [rerun with {
 Test("attempt_three_during_rerun_skips", Inspect(Parses, runs: [red, rerun with { run_attempt = 3 }]) is { Decision: "another attempt has run", Reruns: 1 });
 Test("failed_poll_during_rerun_retries", Inspect(Parses, runs: [red, Broken, rerun]) is { Decision: "proceed", Sleeps: 2, Reruns: 1 });
 Test("failed_poll_during_flaky_wait_retries", Inspect(Parses, runs: [red, red, rerun], bots: [queued], polls: [Broken, busy, done]) is { Decision: "proceed", Sleeps: 4, Reruns: 1 });
+Test("merged_flaky_branch_does_not_block", Inspect(Parses, existing: true, merged: true) is { Decision: "proceed" });
 Console.WriteLine($"Passed {passed} tests.");
 
 sealed class LogHandler(string log) : HttpMessageHandler
