@@ -82,7 +82,7 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
             writer.WriteStartObject();
             writer.WriteString("subscription"u8, subscriptionParams.Subscription);
 
-            T result = subscriptionParams.Result;
+            T? result = subscriptionParams.Result;
             if (result is null)
             {
                 writer.WriteEndObject();

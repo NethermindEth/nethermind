@@ -7,13 +7,13 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
     {
         public required string Subscription { get; set; }
 
-        public required object Result { get; set; }
+        public object? Result { get; set; }
     }
 
     public class JsonRpcSubscriptionResult<T>
     {
         public required string Subscription { get; set; }
 
-        public required T Result { get; set; }
+        public T? Result { get; set; }
     }
 }
