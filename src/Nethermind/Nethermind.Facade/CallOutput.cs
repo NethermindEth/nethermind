@@ -9,7 +9,7 @@ public class CallOutput
 {
     public string? Error { get; set; }
 
-    public byte[] OutputData { get; set; } = [];
+    public byte[]? OutputData { get; set; } = [];
 
     public ulong GasSpent { get; set; }
     public ulong OperationGas { get; set; }

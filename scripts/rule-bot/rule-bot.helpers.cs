@@ -41,7 +41,7 @@ sealed record Label(string? LabelName, string? File, long? Line, string? Reason,
 }
 sealed record PrecisionResult(long TruePositive, long Labelled, long Needed, bool Ok);
 sealed record Attempt(string Cluster, string Result);
-sealed record GraphQlAuthor(string? Login);
+sealed record GraphQlAuthor(string? Login, string? Bot);
 sealed record GraphQlPageInfo(bool HasNextPage, string? EndCursor);
 sealed record GraphQlId(long DatabaseId);
 sealed record GraphQlComments(List<GraphQlId> Nodes);
@@ -93,7 +93,7 @@ static partial class RuleBot
     private const int Page = 100;
     private const string ThreadNodes = "pageInfo { hasNextPage endCursor } nodes { isResolved isOutdated comments(first:1) { nodes { databaseId } } }";
     private const string BotPrQuery = "query($owner: String!, $name: String!, $endCursor: String) { repository(owner: $owner, name: $name) { pullRequests(labels: [\"" + BotLabel + "\"], first: 100, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes { number state headRefName createdAt closedAt } } } }";
-    private const string ThreadFields = "author { login } reviewThreads(first:100) { " + ThreadNodes + " }";
+    private const string ThreadFields = "author { login ... on Bot { bot: login } } reviewThreads(first:100) { " + ThreadNodes + " }";
 
     private const string NotSpace = @"[^\s\x1c-\x1f]";
     private const string NotSpaceNoParen = @"[^\s\x1c-\x1f(]";
@@ -348,12 +348,14 @@ static partial class RuleBot
         var started = System.Diagnostics.Stopwatch.StartNew();
         var since = TodayOf(today).AddDays(-days).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         var comments = new Dictionary<long, Comment>();
+        var apps = new HashSet<string>(StringComparer.Ordinal);
         var page = 0;
         while (true)
         {
             page++;
             var batch = Parse<List<ApiComment>>(await Api(["-X", "GET", $"repos/{Repo}/pulls/comments", "-f", $"since={since}T00:00:00Z", "-f", "sort=created", "-f", "direction=asc", "-f", $"per_page={Page}", "-f", $"page={page}"], token));
             foreach (var (key, comment) in InWindow(batch, since)) comments.TryAdd(key, comment);
+            apps.UnionWith(batch.Where(c => c.User?.Type == "Bot" && !string.IsNullOrEmpty(c.User.Login)).Select(c => c.User!.Login!));
             if (batch.Count < Page) break;
         }
         var numbers = MatchedPrs(comments.Values, Clusters().Select(cluster => cluster.Pattern).ToList());
@@ -381,11 +383,30 @@ static partial class RuleBot
                     queries++;
                     connection = more.Data.Repository.GetValueOrDefault("pullRequest")?.ReviewThreads ?? throw new BotExit(1, $"collect: review threads of PR {key[1..]} missing in the follow-up page");
                 }
-                prs[key[1..]] = new(string.IsNullOrEmpty(pr.Author?.Login) ? "ghost" : pr.Author.Login, threads);
+                prs[key[1..]] = new(!string.IsNullOrEmpty(pr.Author?.Bot) ? pr.Author.Bot + "[bot]" : string.IsNullOrEmpty(pr.Author?.Login) ? "ghost" : pr.Author.Login, threads);
             }
         }
+        var trusted = new SortedSet<string>(apps, StringComparer.Ordinal);
+        var failed = 0;
+        foreach (var login in comments.Values.Select(c => c.Author).Concat(prs.Values.Select(pr => pr.Author)).Where(login => login != "ghost" && !IsBot(login) && !apps.Contains(login)).Distinct().Order(StringComparer.Ordinal))
+        {
+            try
+            {
+                if ((await Api([$"repos/{Repo}/collaborators/{login}/permission", "--jq", ".permission"], token)).Trim() is "admin" or "write") trusted.Add(login);
+                failed = 0;
+            }
+            catch (BotExit)
+            {
+                Console.Error.WriteLine($"collect: no permission for {login}, not trusted");
+                if (++failed >= 3 && trusted.Count == apps.Count) break;
+            }
+        }
+        if (trusted.Count == apps.Count && comments.Count > 0) throw new BotExit(1, "collect: no repo writer found among the authors, check the token can read collaborator permissions");
+        var trustedPath = Path.Combine(data, "trusted.json");
+        if (File.Exists(trustedPath)) File.Delete(trustedPath);
         Save(Path.Combine(data, "comments.json"), new CommentFile(since, comments.OrderBy(item => item.Key).Select(item => item.Value).ToList()));
         Save(Path.Combine(data, "prs.json"), prs);
+        Save(trustedPath, trusted);
         Console.WriteLine($"collect: {comments.Count} inline review comments since {since}, {page} REST pages, {numbers.Count} PRs with a matching comment in {queries} GraphQL queries, {Math.Round(started.Elapsed.TotalSeconds, MidpointRounding.ToEven):0}s");
     }
 
@@ -398,12 +419,13 @@ static partial class RuleBot
         return thread.IsResolved ? "likely" : "unknown";
     }
 
-    internal static IEnumerable<Finding> FindingsFrom(IReadOnlyList<Comment> comments, IReadOnlyDictionary<string, PrThreads> prs)
+    internal static IEnumerable<Finding> FindingsFrom(IReadOnlyList<Comment> comments, IReadOnlyDictionary<string, PrThreads> prs, IReadOnlySet<string> trusted)
     {
         var replies = comments.Where(c => c.ReplyTo is not (null or 0)).OrderBy(c => c.Created, StringComparer.Ordinal).ToLookup(c => c.ReplyTo);
         foreach (var root in comments)
         {
-            if (root.ReplyTo is not (null or 0) || !prs.TryGetValue(root.Pr.ToString(CultureInfo.InvariantCulture), out var pr) || root.Author == pr.Author) continue;
+            if (root.ReplyTo is not (null or 0) || !prs.TryGetValue(root.Pr.ToString(CultureInfo.InvariantCulture), out var pr) || root.Author == pr.Author
+                || IsBot(pr.Author) || !trusted.Contains(root.Author) || !trusted.Contains(pr.Author)) continue;
             var state = pr.Threads.TryGetValue(root.Id.ToString(CultureInfo.InvariantCulture), out var known) ? known : [false, false];
             var chain = replies[root.Id].Prepend(root).Select(c => (c.Author, c.Body)).ToList();
             yield return new(root.Pr, root.Author, root.Bot || IsBot(root.Author), root.Path, root.Line, root.Created, root.Body, root.Url, root.Association, Classify(new(state[0], state[1], chain), pr.Author));
@@ -413,9 +435,9 @@ static partial class RuleBot
     private static void Findings(string data)
     {
         var comments = Load<CommentFile>(Path.Combine(data, "comments.json"));
-        var rows = FindingsFrom(comments.Comments, Load<Dictionary<string, PrThreads>>(Path.Combine(data, "prs.json"))).ToList();
+        var rows = FindingsFrom(comments.Comments, Load<Dictionary<string, PrThreads>>(Path.Combine(data, "prs.json")), Load<HashSet<string>>(Path.Combine(data, "trusted.json"))).ToList();
         WriteText(Path.Combine(data, "findings.jsonl"), string.Concat(rows.Select(row => Dumps(row) + "\n")));
-        Console.WriteLine($"findings: {rows.Count} review threads opened since {comments.Since} on PRs with a matching comment");
+        Console.WriteLine($"findings: {rows.Count} review threads opened by maintainers since {comments.Since} on maintainer PRs with a matching comment");
     }
 
     private static bool CountedValid(Finding row) => row.Bot ? row.Valid == "valid" : row.Valid is "valid" or "likely";

@@ -46,6 +46,7 @@ public class DebugBridge : IDebugBridge
     private readonly IReceiptFinder _receiptFinder;
     private readonly IReceiptsMigration _receiptsMigration;
     private readonly ISpecProvider _specProvider;
+    private readonly IReceiptsRootCalculator _receiptsRootCalculator;
     private readonly ISyncModeSelector _syncModeSelector;
     private readonly ISyncProgressResolver _syncProgressResolver;
     private readonly ISyncPointers _syncPointers;
@@ -64,6 +65,7 @@ public class DebugBridge : IDebugBridge
         [KeyFilter(IReceiptFinder.RegenerableKey)] IReceiptFinder receiptFinder,
         IReceiptsMigration receiptsMigration,
         ISpecProvider specProvider,
+        IReceiptsRootCalculator receiptsRootCalculator,
         ISyncModeSelector syncModeSelector,
         IBadBlockStore badBlockStore,
         IBlockStore blockStore,
@@ -92,6 +94,7 @@ public class DebugBridge : IDebugBridge
         _receiptFinder = receiptFinder ?? throw new ArgumentNullException(nameof(receiptFinder));
         _receiptsMigration = receiptsMigration ?? throw new ArgumentNullException(nameof(receiptsMigration));
         _specProvider = specProvider ?? throw new ArgumentNullException(nameof(specProvider));
+        _receiptsRootCalculator = receiptsRootCalculator;
         _syncModeSelector = syncModeSelector ?? throw new ArgumentNullException(nameof(syncModeSelector));
         _badBlockStore = badBlockStore;
         // Use the shared singleton store, not a private one over the raw DB, so debug reads observe the
@@ -123,12 +126,12 @@ public class DebugBridge : IDebugBridge
 
     public IEnumerable<Block> GetBadBlocks() => _badBlockStore.GetAll();
 
-    public byte[] GetDbValue(string dbName, byte[] key) =>
+    public byte[]? GetDbValue(string dbName, byte[] key) =>
         _dbMappings.TryGetValue(dbName, out IDb? db)
             ? db[key]
             : throw new ArgumentException($"Unknown database, expected one of: {string.Join(", ", _dbMappings.Keys)}");
 
-    public ChainLevelInfo GetLevelInfo(ulong number) => _blockTree.FindLevel(number);
+    public ChainLevelInfo? GetLevelInfo(ulong number) => _blockTree.FindLevel(number);
 
     public ResultWrapper<int> DeleteChainSlice(ulong startNumber, bool force = false)
     {
@@ -318,8 +321,8 @@ public class DebugBridge : IDebugBridge
             throw new InvalidDataException(searchResult.Error);
         }
 
-        Block block = searchResult.Object;
-        Hash256 root = ReceiptsRootCalculator.Instance.GetReceiptsRoot(txReceipts, _specProvider.GetSpec(block.Header), block.ReceiptsRoot);
+        Block block = searchResult.Object!;
+        Hash256 root = _receiptsRootCalculator.GetReceiptsRoot(txReceipts, _specProvider.GetSpec(block.Header), block.ReceiptsRoot);
         if (block.ReceiptsRoot != root)
         {
             throw new InvalidDataException("Receipts root mismatch");
@@ -341,7 +344,7 @@ public class DebugBridge : IDebugBridge
 
     private Transaction? GetMinedTransaction(Hash256 txHash)
     {
-        Hash256 blockHash = _receiptStorage.FindBlockHash(txHash);
+        Hash256? blockHash = _receiptStorage.FindBlockHash(txHash);
         if (blockHash is null)
             return null;
         SearchResult<Block> searchResult = _blockTree.SearchForBlock(new BlockParameter(blockHash));
@@ -349,7 +352,7 @@ public class DebugBridge : IDebugBridge
         {
             throw new InvalidDataException(searchResult.Error);
         }
-        Block block = searchResult.Object;
+        Block block = searchResult.Object!;
         int index = block.GetTransactionIndex(txHash.ValueHash256);
         return index < 0 ? null : block.Transactions[index];
     }
@@ -404,7 +407,7 @@ public class DebugBridge : IDebugBridge
     public Block? GetBlock(BlockParameter param)
         => _blockTree.FindBlock(param);
 
-    public object GetConfigValue(string category, string name) => _configProvider.GetRawValue(category, name);
+    public object? GetConfigValue(string category, string name) => _configProvider.GetRawValue(category, name);
 
     public SyncReportSummary GetCurrentSyncStage() => new()
     {

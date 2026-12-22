@@ -15,6 +15,7 @@ using Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages;
 using Nethermind.Network.P2P.Subprotocols.Eth.V64;
 using Nethermind.Network.P2P.Subprotocols.Eth.V65.Messages;
 using Nethermind.Network.Rlpx;
+using Nethermind.Serialization.Rlp;
 using Nethermind.Stats;
 using Nethermind.Synchronization;
 using Nethermind.TxPool;
@@ -98,7 +99,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V65
                 case Eth65MessageCode.PooledTransactions:
                     if (CanReceiveTransactions)
                     {
-                        if (!TryDeserializeTransactions(message, out PooledTransactionsMessage pooledTxMsg, static txMessage => txMessage, pooledResponse: true))
+                        if (!TryDeserializeTransactions(message, out PooledTransactionsMessage? pooledTxMsg, static txMessage => txMessage, pooledResponse: true))
                             return true;
                         ReportIn(pooledTxMsg, size);
                         HandlePooledTransactions(pooledTxMsg);
@@ -228,7 +229,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V65
         /// Gets the representation of a pooled transaction that this protocol version can serve.
         /// </summary>
         protected virtual bool TryGetPooledTransactionToServe(in ValueHash256 hash, [NotNullWhen(true)] out MempoolTransaction? tx)
-            => _txPool.TryGetPendingTransaction(hash, out tx);
+            => _txPool.TryGetPendingTransactionByFullHash(hash, out tx) || _txPool.TryGetPendingTransaction(hash, out tx);
 
         /// <summary>Gets the network encoding of a pooled transaction that is served without decoding it.</summary>
         /// <remarks>
@@ -276,7 +277,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V65
 
                 if (tx.Hash is not null)
                 {
-                    hashes.Add(tx.Hash);
+                    hashes.Add(FrameTxHash.GetFullHash(tx));
                     TxPool.Metrics.PendingTransactionsHashesSent++;
                 }
             }

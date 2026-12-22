@@ -42,7 +42,7 @@ public static class FrameTxValidation
     public const string MultipleExpiryFrames = "at most one expiry verifier frame is allowed";
     public const string ProofFrameNotLeading = "PROOF frames must precede every other frame";
     public const string ProofFrameWithStateGas = "PROOF frames must have a zero state gas limit";
-    public const string ProofFrameWithoutClaim = "PROOF frame data must start with a 64-byte claim";
+    public const string ProofFrameWithoutClaim = "PROOF frame data must start with a claim whose key and msg lengths are 32 to 64";
     public const string ProofFrameZeroKey = "PROOF frame key must not be zero";
 
     /// <summary>The claim of a proof frame does not hold, which invalidates the transaction.</summary>
@@ -231,7 +231,7 @@ public static class FrameTxValidation
         error = index > 0 && !frames[index - 1].IsProof ? ProofFrameNotLeading
             : frame.Flags != 0 ? InvalidFlags
             : frame.StateGasLimit != 0 ? ProofFrameWithStateGas
-            : frame.Data.Length < TxFrame.ClaimLength ? ProofFrameWithoutClaim
+            : !frame.HasClaim ? ProofFrameWithoutClaim
             : frame.GetProofKey().IndexOfAnyExcept((byte)0) < 0 ? ProofFrameZeroKey
             : null;
         return error is null;
@@ -688,7 +688,7 @@ public static class FrameTxValidation
             // A proof is elided from the canonical signature hash, which commits to its length alone, so it is priced
             // as if every byte were non-zero.
             tokens += frame.IsProof
-                ? CountCalldataTokens(frame.Data.Span[..Math.Min(frame.Data.Length, TxFrame.ClaimLength)], spec)
+                ? CountCalldataTokens(frame.GetClaim(), spec)
                   + (ulong)frame.Proof.Length * spec.GasCosts.TxDataNonZeroMultiplier
                 : CountCalldataTokens(frame.Data.Span, spec);
             contentBytes += (ulong)frame.EncodedLength;

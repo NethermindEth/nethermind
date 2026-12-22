@@ -61,7 +61,7 @@ public interface IJsonRpcConfig : IConfig
     int WebSocketsPort { get; set; }
 
     [ConfigItem(Description = "The path to connect a UNIX domain socket over.", IsSensitiveWhenMasked = true)]
-    string IpcUnixDomainSocketPath { get; set; }
+    string? IpcUnixDomainSocketPath { get; set; }
 
     [ConfigItem(Description = "Whether to set the IPC socket UNIX file permissions to owner-only (600).", DefaultValue = "true")]
     bool RestrictIpcSocketPermissions { get; set; }
@@ -219,7 +219,7 @@ public interface IJsonRpcConfig : IConfig
     int? EthCallMaxConcurrentRequests { get; set; }
 
     [ConfigItem(Description = "The path to the JWT secret file required for the Engine API authentication.", DefaultValue = "null", IsSensitiveWhenMasked = true)]
-    public string JwtSecretFile { get; set; }
+    public string? JwtSecretFile { get; set; }
 
     [ConfigItem(Description = "Whether to disable authentication of the Engine API. Should not be used in production environments.", DefaultValue = "false", HiddenFromDocs = true)]
     public bool UnsecureDevNoRpcAuthentication { get; set; }
@@ -379,4 +379,12 @@ public interface IJsonRpcConfig : IConfig
             """,
         DefaultValue = "false")]
     bool CompressTrustedResponses { get; set; }
+
+    [ConfigItem(
+        Description = """
+            Whether to process JSON-RPC requests to URLs without authentication on the thread that completed the socket read, rather than dispatching them to the thread pool.
+            In a benchmark with one in-flight request, cheap nonblocking calls ran faster by skipping extra scheduling hops. Cancellable HTTP calls yield once before module rental so a disconnect that has already signalled cancellation is observed before the request enters the module pool. A long synchronous call holds that thread until it returns, which can delay other requests under load. Responses, including WebSocket messages, are sent on the thread that writes them. WebSocket calls do not use the cancellation yield, so backlogged continuations can still run inline.
+            """,
+        DefaultValue = "false")]
+    bool PreferInlineScheduling { get; set; }
 }

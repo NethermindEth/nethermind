@@ -13,7 +13,7 @@ public sealed class SyncCommitteeContributionHandler(SyncCommitteeValidator vali
     // Fixed-size SSZ: aggregator_index (8), the contribution's slot, beacon_block_root, subcommittee_index and aggregation_bits, and three BLS signatures.
     public int MaxSize => 8 + 8 + 32 + 8 + SyncCommitteeContribution.SubcommitteeSize / 8 + 3 * BlsSignature.Length;
 
-    public SignedContributionAndProof Decode(byte[] payload, string topic) => GossipRules.Decode<SignedContributionAndProof>(payload);
+    public SignedContributionAndProof Decode(ReadOnlySpan<byte> payload, string topic) => GossipRules.Decode<SignedContributionAndProof>(payload);
 
     public GossipCheck? Check(SignedContributionAndProof contribution, PeerId? source) => validator.CheckContribution(contribution).ToGossipCheck();
 

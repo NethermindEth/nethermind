@@ -161,7 +161,11 @@
         "XDCXAddressBinary": "0x0000000000000000000000000000000000000091",
         "tradingStateAddressBinary": "0x0000000000000000000000000000000000000092",
         "XDCXLendingAddressBinary": "0x0000000000000000000000000000000000000093",
-        "XDCXLendingFinalizedTradeAddressBinary": "0x0000000000000000000000000000000000000094"
+        "XDCXLendingFinalizedTradeAddressBinary": "0x0000000000000000000000000000000000000094",
+        "trc21IssuerSMC": "0x0E2C88753131CE01c7551B726b28BFD04e44003F",
+        "xdcxListingSMC": "0x14B2Bf043b9c31827A472CE4F94294fE9a6277e0",
+        "relayerRegistrationSMC": "0xA1996F69f47ba14Cb7f661010A7C31974277958c",
+        "lendingRegistrationSMC": "0x28d7fC2Cf5c18203aaCD7459EFC6Af0643C97bE8"
       }
     }
   },
@@ -193,20 +197,19 @@
     "eip1884Transition": 23779191,
     "eip2200Transition": 23779191,
 
-    "eip2565Transition": 61290000,
-    "eip2718Transition": 61290000,
-    "eip2930Transition": 61290000,
+    "eip2565Transition": 71550000,
+    "eip2930Transition": 71550000,
 
     "eip1559Transition": 71550000,
     "eip2929Transition": 71550000,
     "eip3198Transition": 61290000,
     "eip3529Transition": 71550000,
-    "eip3541Transition": 61290000,
+    "eip3541Transition": 71550000,
     "eip3554Transition": 61290000,
 
     "eip4399Transition": 61290000,
 
-    "eip3651Transition": 61290000,
+    "eip3651Transition": 71550000,
     "eip3855Transition": 61290000,
     "eip3860Transition": 71550000,
     "eip6049Transition": 61290000,

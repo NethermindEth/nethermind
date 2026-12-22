@@ -84,9 +84,7 @@ public sealed class OneTimeChainProcessor(
             return null;
         }
 
-        Block lastProcessed = processedBlocks[^1];
-        lastProcessed.Header.TotalDifficulty = suggestedBlock.TotalDifficulty;
-        return lastProcessed;
+        return processedBlocks[^1];
     }
 
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;

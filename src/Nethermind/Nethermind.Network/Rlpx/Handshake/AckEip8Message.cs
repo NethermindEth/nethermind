@@ -7,8 +7,8 @@ namespace Nethermind.Network.Rlpx.Handshake
 {
     public class AckEip8Message : MessageBase
     {
-        public PublicKey EphemeralPublicKey { get; set; }
-        public byte[] Nonce { get; set; }
+        public required PublicKey EphemeralPublicKey { get; set; }
+        public required byte[] Nonce { get; set; }
         public byte Version { get; set; } = 0x04;
     }
 }

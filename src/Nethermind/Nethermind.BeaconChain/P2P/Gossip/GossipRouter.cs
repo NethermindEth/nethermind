@@ -393,13 +393,28 @@ public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager,
                 held.ReleaseOnEnd(charge.Release);
             }
 
-            if (Raise(handler, value, held))
+            held.HandOff();
+            // No pending verdict covers the held one, so a consumer that refuses or throws must end it here to free its charge and seen id.
+            bool queued = false;
+            try
+            {
+                queued = handler.Handle(value, held);
+            }
+            finally
+            {
+                if (!queued)
+                {
+                    held.Complete(MessageValidity.Throttled);
+                    releaseClaim?.Invoke(value);
+                }
+            }
+
+            if (queued)
             {
                 Interlocked.Increment(ref Metrics.GossipAcceptedCount);
                 return MessageValidity.Ignored;
             }
 
-            releaseClaim?.Invoke(value);
             Interlocked.Increment(ref Metrics.GossipThrottledCount);
             return MessageValidity.Throttled;
         }
@@ -418,9 +433,11 @@ public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager,
                 consumed.ReleaseOnEnd(charge.Release);
             }
 
-            bool queued = Raise(handler, value, consumed);
+            consumed.HandOff();
+            bool queued = handler.Handle(value, consumed);
             if (!queued)
             {
+                consumed.Complete(MessageValidity.Throttled);
                 settled.Release?.Invoke();
             }
 
@@ -428,21 +445,14 @@ public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager,
             return MessageValidity.Ignored;
         }
 
-        Raise(handler, value, pendingVerdict);
-        return MessageValidity.Ignored;
-    }
-
-    // A message the consumer refuses for local load is throttled: no penalty, and a later copy is checked again.
-    private static bool Raise<T>(IGossipMessageHandler<T> handler, T value, GossipVerdict verdict) where T : class
-    {
-        verdict.HandOff();
-        if (handler.Handle(value, verdict))
+        // A message the consumer refuses for local load is throttled: no penalty, and a later copy is checked again.
+        pendingVerdict.HandOff();
+        if (!handler.Handle(value, pendingVerdict))
         {
-            return true;
+            pendingVerdict.Complete(MessageValidity.Throttled);
         }
 
-        verdict.Complete(MessageValidity.Throttled);
-        return false;
+        return MessageValidity.Ignored;
     }
 
     /// <summary>Gloas when <paramref name="digest"/> is one of the digests in effect from the Gloas fork onward, otherwise Fulu.</summary>

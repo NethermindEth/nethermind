@@ -17,6 +17,7 @@ using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Network.Contract.Messages;
+using Nethermind.Serialization.Rlp;
 using Nethermind.Trie;
 using Nethermind.TxPool.Collections;
 using Nethermind.TxPool.Comparison;
@@ -61,6 +62,7 @@ namespace Nethermind.TxPool
         private readonly IIncomingTxFilter[] _samplingPostHashFilters;
 
         private readonly HashCache _hashCache;
+        private readonly Lazy<ClockCache<ValueHash256, ValueHash256>> _frameHashByFullHash;
         private readonly TxBroadcaster _broadcaster;
 
         private readonly TxDistinctSortedPool _transactions;
@@ -231,6 +233,7 @@ namespace Nethermind.TxPool
             // A pool larger than the sender cache would evict senders recovered on ingress before their block arrives.
             EthereumEcdsaExtensions.EnsureSenderCacheCapacity(txPoolConfig.Size);
             _hashCache = new(txPoolConfig.HashCacheSize);
+            _frameHashByFullHash = new(() => new(txPoolConfig.HashCacheSize));
             _peerValidationShares = txPoolConfig.FrameTxPeerSimulationFairShare && txPoolConfig.FrameTxSimulationBudgetPerHeadMs > 0
                 ? new PeerValidationShares(txPoolConfig.FrameTxSimulationBudgetPerHeadMs * Stopwatch.Frequency / 1000)
                 : null;
@@ -626,6 +629,7 @@ namespace Nethermind.TxPool
         internal MempoolTransaction[] GetSenderSnapshot(Address address) => _transactions.GetReadOnlyBucketSnapshot(address);
         internal IChainHeadInfoProvider ChainHeadInfo => _headInfo;
         internal long AccountCacheVersion => _accountCache.Version;
+        internal int PooledFullHashMappingCount => _transactions.FullHashIndexCount + _blobTransactions.FullHashIndexCount;
 
         internal ulong GetCachedNonce(Address address)
         {
@@ -1154,6 +1158,7 @@ namespace Nethermind.TxPool
                     // Un-mark the hash first: a blob-carrying tx (type-3 or type-6 frame) is re-added below only
                     // from blob storage, and a dropped one must not stay AlreadyKnown or the sender cannot resend.
                     _hashCache.Delete(tx.Hash!);
+                    if (tx.Type == TxType.FrameTx) _hashCache.DeleteFromCurrentBlock(FrameTxHash.GetFullHash(tx));
                     if (tx.CarriesBlobs)
                     {
                         continue;
@@ -1183,6 +1188,7 @@ namespace Nethermind.TxPool
 
                             blobTx.SenderAddress = senderAddress;
                         }
+                        if (blobTx.Transaction.Type == TxType.FrameTx) _hashCache.DeleteFromCurrentBlock(FrameTxHash.GetFullHash(blobTx.Transaction));
                         SubmitTx(blobTx, TxHandlingOptions.None, ownsTransaction: false, peer: null, out _, reAddedFromReorg: true);
                     }
                     if (_logger.IsTrace) _logger.Trace($"Readded txs from reorged block {previousBlock.Number} (hash {previousBlock.Hash}) to blob pool");
@@ -1756,7 +1762,7 @@ namespace Nethermind.TxPool
                     }
                     payer = simulated.Payer;
                     // The prefix may now rely on different accounts whose code can change, re-judged against the cap.
-                    if (!_codeDependencies.TryUpdate(tx.Hash!.ValueHash256, simulated.CodeDependencies, PendingCodeDependencyCache.SlotPaymaster(tx, state), _txPoolConfig.FrameTxMaxPendingPerDelegatingCode, out bool added)) return false;
+                    if (!_codeDependencies.TryUpdate(tx.Hash!.ValueHash256, simulated.CodeDependencies, _txPoolConfig.FrameTxMaxPendingPerDelegatingCode, out bool added)) return false;
                     // An eviction that landed before the entry was added has already released, so release again.
                     if (added && !_transactions.ContainsKey(tx.Hash!.ValueHash256) && !_blobTransactions.ContainsKey(tx.Hash!.ValueHash256))
                     {
@@ -1949,6 +1955,7 @@ namespace Nethermind.TxPool
             }
 
             AcceptTxResult accepted = AcceptTxResult.Invalid;
+            bool forgetFrameFullHash = false;
 
             // The head spec is only readable under the lock below, so the state is declared here for the
             // paymaster release in the finally and built once the spec is in hand.
@@ -1984,10 +1991,10 @@ namespace Nethermind.TxPool
                 {
                     if (accepted == AcceptTxResult.IncompleteBlobData && tx.Hash is not null)
                     {
-                        _hashCache.DeleteFromCurrentBlock(tx.Hash);
+                        _hashCache.DeleteFromCurrentBlock(FrameTxHash.GetFullHash(tx));
                     }
-                    else if (accepted == AcceptTxResult.NonceGap && tx.CarriesBlobs && tx.Hash is { } hash
-                        && tx.SenderAddress is { } sender)
+                    else if (accepted == AcceptTxResult.NonceGap && tx.CarriesBlobs && tx.Hash is not null
+                        && FrameTxHash.GetFullHash(tx) is { } hash && tx.SenderAddress is { } sender)
                     {
                         ulong predecessorNonce = tx.Nonce - 1;
                         _hashCache.SetNonceGap(sender, predecessorNonce, hash);
@@ -2000,7 +2007,14 @@ namespace Nethermind.TxPool
                     else if ((accepted == AcceptTxResult.InvalidBlobProofs || state.SidecarRejected) && tx.Hash is not null)
                     {
                         // The hash does not cover the sidecar, so another copy of the transaction may still be valid.
-                        _hashCache.DeleteFromCurrentBlock(tx.Hash);
+                        _hashCache.DeleteFromCurrentBlock(FrameTxHash.GetFullHash(tx));
+                    }
+                    else if (tx.Type == TxType.FrameTx && tx.Hash is not null
+                        && (accepted == AcceptTxResult.Invalid && state.FrameProofsRejected
+                            || accepted == AcceptTxResult.FrameSimulationFailed && tx.Frames is [{ IsProof: true }, ..]
+                            || accepted == AcceptTxResult.FrameSimulationDeferred && (!state.FrameValidationYielded || !state.FrameProofsVerified) && tx.Frames is [{ IsProof: true }, ..]))
+                    {
+                        forgetFrameFullHash = true;
                     }
 
                     Metrics.PendingTransactionsDiscarded++;
@@ -2040,17 +2054,24 @@ namespace Nethermind.TxPool
                 _newHeadLock.ExitReadLock();
             }
 
-            if (state.FrameValidationYielded && _retryCache.TryDefer(tx.Hash!))
+            ValueHash256 announcedHash = tx.Hash is null ? default : FrameTxHash.GetFullHash(tx).ValueHash256;
+            if (tx.Type == TxType.FrameTx && tx.Hash is not null)
             {
-                _hashCache.DeleteFromCurrentBlock(tx.Hash!);
+                if (!forgetFrameFullHash) _frameHashByFullHash.Value.Set(announcedHash, tx.Hash.ValueHash256);
+                else if (_frameHashByFullHash.IsValueCreated) _frameHashByFullHash.Value.Delete(announcedHash);
+            }
+
+            if (state.FrameValidationYielded && _retryCache.TryDefer(in announcedHash))
+            {
+                _hashCache.DeleteFromCurrentBlock(in announcedHash);
             }
             // A yielded push stays known, so resends buy no validation, and waits for an announcement to refetch it.
-            else if (!(state.FrameValidationYielded && _retryCache.TryAwaitAnnouncement(tx.Hash!))
+            else if (!(state.FrameValidationYielded && _retryCache.TryAwaitAnnouncement(in announcedHash))
                 && accepted != AcceptTxResult.Invalid
                 && accepted != AcceptTxResult.InvalidBlobProofs
-                && !(accepted == AcceptTxResult.AlreadyKnown && _retryCache.IsAwaitingAnnouncement(tx.Hash!)))
+                && !(accepted == AcceptTxResult.AlreadyKnown && _retryCache.IsAwaitingAnnouncement(in announcedHash)))
             {
-                _retryCache.Received(tx.Hash!);
+                _retryCache.Received(in announcedHash);
             }
 
             return accepted;
@@ -2095,7 +2116,7 @@ namespace Nethermind.TxPool
                 return AnnounceResult.Delayed;
             }
 
-            if (!_hashCache.Get(in hash))
+            if (!IsKnownByAnnouncedHash(in hash))
             {
                 return _retryCache.Announced(in hash, retryHandler, out requestGeneration);
             }
@@ -3301,7 +3322,32 @@ namespace Nethermind.TxPool
             + _blobTransactions.GetRemovalGeneration(sender)
             + _broadcaster.GetRemovalGeneration(sender);
 
+        /// <summary>Whether the pool knows the transaction a p2p announcement hash names, either by that hash or, for a frame
+        /// transaction, by the signature hash its full hash maps to (EIPs#12974).</summary>
+        private bool IsKnownByAnnouncedHash(in ValueHash256 hash)
+        {
+            if (_hashCache.Get(in hash)) return true;
+            if (!TryGetPoolHashByFullHash(in hash, out ValueHash256 mapped) && !(_frameHashByFullHash.IsValueCreated && _frameHashByFullHash.Value.TryGet(hash, out mapped))) return false;
+            return _hashCache.Get(in mapped);
+        }
+
+        private bool TryGetPoolHashByFullHash(in ValueHash256 fullHash, out ValueHash256 poolHash) =>
+            _transactions.TryGetKeyByFullHash(in fullHash, out poolHash) || _blobTransactions.TryGetKeyByFullHash(in fullHash, out poolHash);
+
+        public bool TryGetPendingTransactionByFullHash(in ValueHash256 fullHash, [NotNullWhen(true)] out MempoolTransaction? transaction)
+        {
+            transaction = null;
+            return _transactions.TryGetValueByFullHash(in fullHash, out transaction)
+                || (_blobTransactions.TryGetKeyByFullHash(in fullHash, out ValueHash256 poolHash)
+                    && _blobTransactions.TryGetMempoolTransaction(poolHash, out transaction)
+                    && FrameTxHash.GetFullHash(transaction.Transaction).ValueHash256 == fullHash)
+                || _broadcaster.TryGetPersistentTxByFullHash(in fullHash, out transaction);
+        }
+
         public bool TryGetPendingTransaction(in ValueHash256 hash, [NotNullWhen(true)] out MempoolTransaction? transaction) =>
+            TryGetPendingTransactionByHash(in hash, out transaction);
+
+        private bool TryGetPendingTransactionByHash(in ValueHash256 hash, [NotNullWhen(true)] out MempoolTransaction? transaction) =>
             _blobTransactions.TryGetMempoolTransaction(hash, out transaction)
             || _transactions.TryGetValue(hash, out transaction)
             || _broadcaster.TryGetPersistentTx(hash, out transaction);
@@ -3443,7 +3489,7 @@ namespace Nethermind.TxPool
 
         public bool IsKnown(Hash256? hash) => hash is not null && IsKnown(in hash.ValueHash256);
 
-        public bool IsKnown(in ValueHash256 hash) => _hashCache.Get(in hash);
+        public bool IsKnown(in ValueHash256 hash) => IsKnownByAnnouncedHash(in hash);
 
         public event EventHandler<TxEventArgs>? NewPending;
         public event EventHandler<TxEventArgs>? BlobDataReady;

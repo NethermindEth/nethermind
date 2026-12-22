@@ -24,7 +24,6 @@ using Nethermind.Libp2p.Protocols.Pubsub;
 using Nethermind.Libp2p.Protocols.Pubsub.Dto;
 using Nethermind.Logging;
 using Nethermind.Network.Libp2p;
-using NSubstitute;
 using Snappier;
 using static Nethermind.BeaconChain.Test.Types.SignedBeaconBlockBuilders;
 
@@ -473,11 +472,7 @@ public partial class GossipRouterTests
     public void Topic_handler_gets_the_messages_of_its_topic_while_it_is_joined_and_not_those_of_a_Gloas_digest([Values] bool gloasTopic)
     {
         const string name = "handled_topic";
-        IGossipMessageHandler<string> handler = Substitute.For<IGossipMessageHandler<string>>();
-        handler.MaxSize.Returns(1);
-        handler.Decode(Arg.Any<byte[]>(), name).Returns(static call => $"message {call.Arg<byte[]>()[0]}");
-        handler.Check(Arg.Any<string>(), Arg.Any<PeerId?>()).Returns(GossipCheck.Settle(MessageValidity.Accepted));
-        handler.Handle(Arg.Any<string>(), Arg.Any<GossipVerdict>()).Returns(true);
+        RecordingTopicHandler handler = new();
         GossipRouter router = BeaconTestServices.CreateGossipRouter(BeaconChainSpec.Sepolia, new SlotClock(BeaconChainSpec.Sepolia, new ManualTimestamper(SepoliaSlotStart(FirstGloasSlot - 1))));
 
         router.Handle(name, gloasTopic, Snappy.CompressToArray([0]));
@@ -487,9 +482,25 @@ public partial class GossipRouterTests
         router.Handle(name, gloasTopic, Snappy.CompressToArray([2]));
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That(handler.ReceivedCalls().Where(static call => call.GetMethodInfo().Name == nameof(handler.Check)).Select(static call => call.GetArguments()[0]),
-            Is.EqualTo(gloasTopic ? Array.Empty<string>() : ["message 1"]));
+        Assert.That(handler.Checked, Is.EqualTo(gloasTopic ? Array.Empty<string>() : ["message 1"]));
         Assert.That(router.GetDropCount(GossipDropReason.UnjoinedSubnet), Is.EqualTo(gloasTopic ? 3 : 2));
+    }
+
+    private sealed class RecordingTopicHandler : IGossipMessageHandler<string>
+    {
+        public List<string> Checked { get; } = [];
+
+        public int MaxSize => 1;
+
+        public string Decode(ReadOnlySpan<byte> payload, string topic) => $"message {payload[0]}";
+
+        public GossipCheck? Check(string message, PeerId? source)
+        {
+            Checked.Add(message);
+            return GossipCheck.Settle(MessageValidity.Accepted);
+        }
+
+        public bool Handle(string message, GossipVerdict verdict) => true;
     }
 
     public enum EnvelopeCase

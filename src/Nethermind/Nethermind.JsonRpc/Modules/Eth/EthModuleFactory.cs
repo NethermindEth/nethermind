@@ -55,7 +55,6 @@ namespace Nethermind.JsonRpc.Modules.Eth
                 filterStore,
                 filterManager,
                 _blockTree,
-                blockTree,
                 receiptFinder,
                 stateReader,
                 txPool,
