@@ -47,7 +47,7 @@ public sealed class ArkivImport : IDisposable
     /// <summary>Adopts the block (<see cref="IArkivConfig.HoldHeadBlock"/> says when it is committed) and persists the root mappings staged here.</summary>
     /// <remarks>
     /// When a mapping cannot be written the block stays adopted, and another call writes what is left. When the adoption
-    /// fails the block needs recovery, not a retry: its hold may be marked accepted, and a child can still adopt it.
+    /// fails the block needs recovery, not a retry: if only its record could not be written, a child can still adopt it.
     /// </remarks>
     public void Accept()
     {

@@ -592,10 +592,11 @@ public sealed partial class ArkivChain : IDisposable
         {
             ArkivNative.Adopt(_handle, header.Hash!.Bytes);
         }
-        catch (ArkivNativeException e) when (e.Status == ArkivStatus.NotOnHead)
+        catch (ArkivNativeException e)
         {
-            ClearPending();
+            // Whatever stopped it, the store no longer holds the block.
             _held.Remove(header.Hash!);
+            if (e.Status == ArkivStatus.NotOnHead) ClearPending();
             throw;
         }
         EndBuilds("its parent is no longer the store head");
