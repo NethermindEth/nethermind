@@ -67,8 +67,10 @@ A new node can take the state of a recent block from a peer instead of executing
   script above, hands the node block 1 first, and the node then executes every block.
 - No peer is trusted. The node computes the state root from what it downloaded and uses the state only if that is the
   root in the block's header.
-- It needs free space of seven times the state file.
-- A node stopped before the state is in place starts over; the setting can stay on afterwards.
+- It needs free space of seven times the state file, which had about 650 MiB on Rabdi in December 2026.
+- A node stopped before the state is in place starts over; the setting can stay on afterwards. The peer it was connected
+  to can refuse it when it is back within five minutes, because Nethermind limits how often one address connects. The node
+  then waits and joins by itself.
 - Only a node at genesis can join this way. On one that executed blocks the setting has no effect, and the log says so: to
   take a peer's state, stop the node, remove its databases and start it again.
 
