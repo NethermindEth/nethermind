@@ -75,7 +75,7 @@ public sealed class ArkivChainExecuteStatusTests : RabdiTestBase
         Transaction impostor = ArkivPurge.Create(RabdiFixture.ChainId, first.Number, []);
         impostor.SenderAddress = TestItem.AddressA;
 
-        using ArkivBuild build = _chain.BeginBuild(first.Header);
+        using ArkivBuild build = new(_chain.OpenBuildSession(first.Header));
         (ArkivReceipt? receipt, _, string? refused) = build.Apply(impostor);
         using (Assert.EnterMultipleScope())
         {
@@ -93,7 +93,7 @@ public sealed class ArkivChainExecuteStatusTests : RabdiTestBase
         }
 
         build.Dispose();
-        using ArkivBuild next = _chain.BeginBuild(B(2).Header);
+        using ArkivBuild next = new(_chain.OpenBuildSession(B(2).Header));
         foreach (Transaction tx in B(2).Transactions) Assert.That(next.Apply(tx).Refused, Is.Null);
         Assert.That(next.Finish().StateRoot, Is.EqualTo(B(2).StateRoot), "the next build runs");
     }

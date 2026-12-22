@@ -109,7 +109,7 @@ public sealed class ArkivChainCopyTests : RabdiTestBase
 
     private const string ARead = "a read", ACall = "a call", TheServingWorker = "the serving worker",
         AnAcceptance = "a block's acceptance", ABuildsPreparation = "a build's preparation", APurgeKeyQuery = "a purge-key query",
-        ABuild = "a build", ABuildSession = "a build session", AnInstall = "an install", ARegisteredRead = "a registered read";
+        ABuildSession = "a build session", AnInstall = "an install", ARegisteredRead = "a registered read";
 
     /// <summary>A call and an install refuse past the reopen: the call is incomplete, the store past genesis.</summary>
     [TestCase(ARead)]
@@ -118,7 +118,6 @@ public sealed class ArkivChainCopyTests : RabdiTestBase
     [TestCase(AnAcceptance)]
     [TestCase(ABuildsPreparation)]
     [TestCase(APurgeKeyQuery)]
-    [TestCase(ABuild)]
     [TestCase(ABuildSession)]
     [TestCase(AnInstall)]
     public void A_rollback_that_fails_after_a_failed_swap_is_tried_again_by_the_first_operation_that_needs_the_store(string first)
@@ -141,7 +140,6 @@ public sealed class ArkivChainCopyTests : RabdiTestBase
             case AnAcceptance: chain.AcceptImport(B(121)); break;
             case ABuildsPreparation: chain.PrepareBuild(B(121).Header); break;
             case APurgeKeyQuery: _ = chain.PurgeKeys(121); break;
-            case ABuild: chain.BeginBuild(B(121).Header).Dispose(); break;
             case ABuildSession: chain.OpenBuildSession(B(121).Header).Dispose(); break;
             case AnInstall:
                 Assert.That(chain.InstallState(B(120).Header, Keccak.Zero), Is.False);

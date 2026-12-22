@@ -55,7 +55,7 @@ public class ArkivTransactionProcessorTests : RabdiTestBase
         processor.Process(system, NullTxTracer.Instance, ExecutionOptions.Commit);
         processor.Process(plain, NullTxTracer.Instance, ExecutionOptions.Commit);
         context.End();
-        context.BeginBuild(_chain.BeginBuild(RabdiFixture.Blocks[0].Header));
+        context.BeginBuild(new ArkivBuild(_chain.OpenBuildSession(RabdiFixture.Blocks[0].Header)));
         processor.Process(system, NullTxTracer.Instance, ExecutionOptions.Commit);
         context.End();
 

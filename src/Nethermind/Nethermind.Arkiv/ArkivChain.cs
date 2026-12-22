@@ -754,16 +754,6 @@ public sealed partial class ArkivChain : IDisposable
         return keys;
     }
 
-    /// <summary>Opens a native build of the block <paramref name="header"/> describes; its parent must be the store's head.</summary>
-    public ArkivBuild BeginBuild(BlockHeader header)
-    {
-        lock (_lock)
-        {
-            ReopenAfterFailedRollback();
-            return new ArkivBuild(ArkivNative.BuildBegin(_handle, Rlp.Encode(header)));
-        }
-    }
-
     /// <summary>Opens a native build of the block <paramref name="header"/> describes, over the store's head (its parent).</summary>
     /// <remarks>Every call on the session takes the execution lock; an adoption, a reopen or a close of the store ends it.</remarks>
     public ArkivBuildSession OpenBuildSession(BlockHeader header)
