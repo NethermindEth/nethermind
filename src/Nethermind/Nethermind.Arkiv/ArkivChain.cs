@@ -6,6 +6,7 @@ using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using Nethermind.Api;
 using Nethermind.Arkiv.Execution;
 using Nethermind.Arkiv.Native;
@@ -64,11 +65,8 @@ public sealed partial class ArkivChain : IDisposable
     private static readonly byte[] RestoreKey = [0x05, (byte)'R'];
     private static readonly byte[] HistoryTrackingKey = [0x05, (byte)'T'];
     private static readonly byte[] UnknownEntityHistoryKey = [0x05, (byte)'U'];
-    // The block a peer's store copy was installed at, with the local trie root prepared for it: number, hash, root.
+    // The block whose state came from a peer, with whether that was reported to Nethermind (InstalledState).
     private static readonly byte[] InstallKey = [0x05, (byte)'S'];
-    // The block the last peer's store copy was installed at: number, hash. Kept once the node has finished syncing from
-    // it, until a later install replaces it (InstalledPeerStore).
-    private static readonly byte[] InstalledStoreKey = [0x05, (byte)'C'];
     private static readonly byte[] Tombstone = [0x00];
 
     private readonly IArkivConfig _config;
@@ -102,9 +100,6 @@ public sealed partial class ArkivChain : IDisposable
     // (aborted natively), so a session never runs over a head or a store other than its own. Under the execution lock.
     private readonly HashSet<ArkivBuildSession> _builds = [];
     private ulong _handle;
-    // The installed peer store the open native store was checked to be (InstalledPeerStore), with that store's handle;
-    // withdrawn before a block is adopted on it.
-    private volatile InstalledStoreState? _installedStore;
     // Why the store is closed: a swap failed, and its recovery or the reopen after it failed too
     // (ReopenAfterRestoreFailure). Null while the store is open. Operations that need the native store try again
     // (ReopenAfterFailedRollback), a read for a request and the serving worker at most once per RollbackRetryInterval.
@@ -126,8 +121,6 @@ public sealed partial class ArkivChain : IDisposable
         ulong PreserveThrough,
         List<(ulong Number, ArkivEntitySnapshot[] Entities)> Suffix,
         ulong? UnknownFrom);
-
-    private sealed record InstalledStoreState(ulong Number, Hash256 Hash, Hash256 TrieRoot, ulong Handle);
 
     private sealed class CheckpointCandidateException(string path, Exception innerException)
         : Exception($"Arkiv: checkpoint store at {path} could not be prepared or validated", innerException);
@@ -173,21 +166,18 @@ public sealed partial class ArkivChain : IDisposable
         _formerStoreEvidence = config.StoreDirectory is null ? FormerStoreEvidence(initConfig.BaseDbPath, _storeDirectory) : [];
         ArkivNative.Configure(config.NativeLibrary);
         Open(mountTable);
-        SweepCopies();
+        SweepLeftovers();
     }
 
     /// <summary>
     /// How long after its failed try to reopen a store a failed swap left closed (<see cref="ReopenAfterFailedRollback"/>)
-    /// a read for a request, or the serving worker, throws that try's failure again instead of trying once more; a
-    /// failed try by either holds both back. A fault that lasts (a full disk, permissions, a damaged store) needs an
-    /// operator, so a few seconds more before the store reopens cost little, while without the pause each admitted
-    /// request that needs the closed native store would recover the journal, check the store directory and open the
-    /// store again, under the execution lock. Other operations that need the store try each time, and their failed
-    /// tries do not hold the reads back: a block's import, acceptance or build, as the consensus client sends blocks;
-    /// and the state sync runner each time it checks the open store against a published install (as it decides on the
-    /// install, at its start, while it waits for the install's header and in each round, and again before it asks each
-    /// peer for a manifest) and when it installs a copy. The store any of them reopens serves the reads too.
+    /// a read for a request, or the serving worker, throws that try's failure again instead of trying once more.
     /// </summary>
+    /// <remarks>
+    /// The fault (a full disk, permissions, a damaged store) needs an operator, while each try recovers the journal and
+    /// opens the store under the execution lock. A block's import, acceptance or build and a state sync's install try each
+    /// time.
+    /// </remarks>
     internal static readonly TimeSpan RollbackRetryInterval = TimeSpan.FromSeconds(5);
 
     /// <summary>
@@ -481,16 +471,6 @@ public sealed partial class ArkivChain : IDisposable
             if (recoverStartup && tag != GenesisHash) RefuseStoreBesideEmptyDatabase(tag);
             if (recoverStartup && _publishedRestorePending) CompletePublishedRestore(tag);
             if (recoverStartup) RecoverPending(tag);
-            // A swap's own reopen is checked once the swap publishes; until then the handle is not the checked one. The
-            // check reads, and can fail, so it comes before the rewind to genesis below, which removes the entity
-            // history: an open that fails there does not rewind. The rewind would change its answer only for an install
-            // of the genesis block itself, which a genesis store found later need not be. The rewind writes the head, the
-            // history's removal and the history-tracking stamp (which the next step would write for a genesis store) in
-            // one batch, after every read it needs: a read that fails writes none of them, and so does a write that fails
-            // while the production database's batch is filled; a batch that writes each change at once keeps the writes
-            // before it (WriteGathered). A later step that fails, such as this open's next read of the stamp, leaves
-            // the whole rewind and its stamp written.
-            if (recoverStartup) CheckInstalledStore();
             if (recoverStartup && tag == GenesisHash) WriteHead(0, GenesisHash, clearUnknownHistory: false, stampHistory: true);
             if (recoverStartup) EnsureHistoryTracking(tag);
         }
@@ -699,8 +679,6 @@ public sealed partial class ArkivChain : IDisposable
     }
 
     private string StoreDirectoryPath => NormalizeStoreDirectory(_storeDirectory);
-
-    internal string IncomingStoreDirectory => StoreDirectoryPath + ".incoming";
 
     private static string NormalizeStoreDirectory(string storeDirectory) =>
         NormalizeStoreDirectoryIfSafe(storeDirectory)
@@ -921,7 +899,7 @@ public sealed partial class ArkivChain : IDisposable
     private void Committed(BlockHeader header, ArkivBlockResult result)
     {
         CommitMetadata(header.Number, header.Hash!, result);
-        MaybeCheckpoint(header.Number, header.Hash!);
+        MaybeCheckpoint(header.Number);
     }
 
     private void CommitMetadata(ulong number, Hash256 hash, ArkivBlockResult result)
@@ -995,9 +973,6 @@ public sealed partial class ArkivChain : IDisposable
 
     private void Adopt(BlockHeader header, ArkivBlockResult result)
     {
-        // The native head moves before the recorded one: the installed store's block is not reported as the store's
-        // from here (InstalledPeerStore), whether or not the adoption is recorded, until a store is checked again.
-        _installedStore = null;
         try
         {
             ArkivNative.Adopt(_handle, header.Hash!.Bytes);
@@ -1156,7 +1131,7 @@ public sealed partial class ArkivChain : IDisposable
         ArkivBlockResult result = ArkivBlockResult.Decode(encoded);
         DropHolds(number);
         CommitMetadata(number, hash, result);
-        MaybeCheckpoint(number, hash);
+        MaybeCheckpoint(number);
     }
 
     private void ClearPending()
@@ -1334,17 +1309,11 @@ public sealed partial class ArkivChain : IDisposable
         lock (_stagedLock) return _stagedRoots.Remove(blockHash);
     }
 
-    // Under _stagedLock: written, then cached. The installed store's identity (InstalledPeerStore) then names the root
-    // written last for its block, as a start reads it (CheckInstalledStore); it is replaced only while it is still the
-    // one read here, so a withdrawal in between (Adopt) stands.
+    // Under _stagedLock: written, then cached.
     private void WriteRoot(Hash256 blockHash, Hash256 trieRoot)
     {
         _db.PutSpan(Key(RootPrefix, blockHash.Bytes), trieRoot.Bytes);
         _roots.Set(blockHash, trieRoot);
-        if (_installedStore is { } installed && installed.Hash == blockHash && installed.TrieRoot != trieRoot)
-        {
-            System.Threading.Interlocked.CompareExchange(ref _installedStore, installed with { TrieRoot = trieRoot }, installed);
-        }
     }
 
     /// <summary>
@@ -1408,85 +1377,46 @@ public sealed partial class ArkivChain : IDisposable
         }
     }
 
-    /// <param name="followed">
-    /// A block that must still be on the chain this node follows once every write is prepared, just before the batch
-    /// opens (<see cref="InstallStore"/>'s last check); otherwise nothing is written and this throws
-    /// <see cref="InvalidOperationException"/>.
-    /// </param>
-    /// <param name="ensureWanted">
-    /// Called after <paramref name="followed"/>'s check, before the batch opens: by throwing, it refuses the publication,
-    /// and nothing is written.
-    /// </param>
-    private void PublishReplacementHead(ulong number, Hash256 hash, Hash256? trieRoot, EntityHistoryRepair historyRepair, string cutoffReason,
-        BlockHeader? followed = null, Action? ensureWanted = null)
+    /// <summary>Publishes a restored store copy: its head and the entity history repaired to it.</summary>
+    private void PublishReplacementHead(ulong number, Hash256 hash, EntityHistoryRepair historyRepair, string cutoffReason)
     {
         ulong? unknownBefore = UnknownEntityHistoryFrom();
-        // Every read the publication needs (the scan of the entity archive) runs before its batch opens: a batch some
-        // databases give (MemDb's, the read-only overlay's) writes each change at once and cannot drop it, so a read
-        // failing inside the batch would leave part of the publication written. A write failing inside the batch on
-        // such a database still leaves the ones before it.
         GatheredWrites writes = new();
         ApplyEntityHistoryRepair(writes, historyRepair);
         WriteHead(writes, number, hash, truncateEntityHistory: false);
-        // The scan above reads the whole database, so a forkchoice change can land during it: checked after it.
-        if (followed is not null) EnsureCanonical(followed);
-        ensureWanted?.Invoke();
-        // The block's mapping is written, cached and made durable under the lock that every other writer of the map and
-        // every lookup filling the cache from the database take (WriteRoot, TrieRootOf), so no other write of a mapping
-        // or fill of the cache lands in between. The cache and the store a failure's recovery keeps are settled apart.
-        // The cache: once the whole batch is written, its root enters the cache, before the WAL sync; a batch that
-        // fails leaves the cache as it was. The store: recovery keeps the one the journal names as the database reads
-        // it then (below). The production database's batch (RocksDB's) applies its writes when it is disposed: a
-        // failure while it is filled clears it before disposal, so none of it is written, and the WAL sync can still
-        // fail after it is applied. A batch that writes each change at once (MemDb's, the read-only overlay's) keeps
-        // the writes made before a failure, which can include this root and the journal's published phase, while the
-        // cache still holds the old mapping. The lock is taken after the checks above and inside the execution lock;
-        // no holder of it takes the execution lock.
-        // That value is the one written last, not always the install's. An acceptance of the block, by an import that
-        // ran on the store this swap replaces, writes its own mapping over the install's when it comes after this step,
-        // and PublishedInstall then reads no install, unless the two roots are equal; one that came before is written
-        // over here. The two roots hold the
-        // same balances and nonces, read from the same GolemDB state at the block; the imported one also holds the
-        // storage the block's system calls wrote, which the install's trie, built from the accounts alone, does not.
+        PublishSwap(writes);
+        ReportEntityHistoryCutoff(unknownBefore, historyRepair.UnknownFrom, cutoffReason, warn: _config.EntityHistory);
+    }
+
+    /// <summary>
+    /// Publishes a peer's state installed at <paramref name="header"/>'s block over the genesis store: the head, the
+    /// block's local trie root, entity history unknown from block 1 and the record of the install (<see cref="InstalledState"/>).
+    /// </summary>
+    private void PublishInstalledHead(BlockHeader header, Hash256 trieRoot)
+    {
+        Hash256 hash = header.Hash!;
+        GatheredWrites writes = new();
+        WriteHead(writes, header.Number, hash, truncateEntityHistory: false);
+        writes.Set(UnknownEntityHistoryKey, HeightValue(1));
+        writes.Set(InstallKey, InstallValue(header.Number, hash, InstallUnreported));
+        writes.Set(Key(RootPrefix, hash.Bytes), trieRoot.Bytes.ToArray());
         lock (_stagedLock)
         {
-            using (IWriteBatch batch = _db.StartWriteBatch())
-            {
-                try
-                {
-                    writes.WriteTo(batch);
-                    if (trieRoot is not null) batch.PutSpan(Key(RootPrefix, hash.Bytes), trieRoot.Bytes);
-                    // A peer install records its block (PublishedInstall, InstalledPeerStore); a restored copy replaces
-                    // any earlier install that waits to be finished.
-                    batch.Set(InstallKey, trieRoot is null ? null : InstallValue(number, hash, trieRoot));
-                    if (trieRoot is not null) batch.Set(InstalledStoreKey, InstalledStoreValue(number, hash));
-                    batch.Set(RestoreKey, [RestoreJournalPublished]);
-                }
-                catch
-                {
-                    batch.Clear();
-                    throw;
-                }
-            }
-            // The cache follows the step's outcome, not a comparison of root values: it is set once the batch is
-            // written, before the sync. A sync that fails after it leaves the batch written and the journal reading as
-            // published, so the failure's recovery keeps the new store and this mapping, which a lookup then reads in
-            // place of an older one and of one staged for the block (an import of it not accepted yet), as after a
-            // publication that succeeded. A step that fails before this point leaves the cache as it was. The store its
-            // recovery keeps is the one the journal names: the old store while the journal reads pending, and the new
-            // store once it reads published, as it already can after a failure that comes after the journal's write on
-            // a database whose batch writes each change at once. A failure before the root is written leaves the block
-            // looked up as before, whatever mapping of it the database already holds, the install's root or another. A
-            // failure after it, on a database whose batch writes each change at once, leaves this root written but not
-            // cached, whichever store is kept: a cached mapping of the block is still read until it is evicted, and a
-            // lookup without one reads a mapping staged for the block first, then this root. The entry is read while
-            // the bounded cache keeps it: once it is evicted, a
-            // mapping staged for the block is read before the written one again, as after any write of a mapping.
-            if (trieRoot is not null) _roots.Set(hash, trieRoot);
-            _db.SyncWal();
+            PublishSwap(writes);
+            _roots.Set(hash, trieRoot);
         }
+    }
+
+    /// <summary>
+    /// Writes in one durable batch what a swapped store changes in the arkiv database, with the journal's published phase:
+    /// a stop before it brings the old store back, one after it keeps the new store.
+    /// </summary>
+    private void PublishSwap(GatheredWrites writes)
+    {
+        writes.Set(RestoreKey, [RestoreJournalPublished]);
+        WriteGathered(writes);
+        _db.SyncWal();
         _publishedRestorePending = true;
-        ReportEntityHistoryCutoff(unknownBefore, historyRepair.UnknownFrom, cutoffReason, warn: _config.EntityHistory);
     }
 
     /// <summary>
@@ -1579,6 +1509,12 @@ public sealed partial class ArkivChain : IDisposable
 
     public void Dispose()
     {
+        _stopping.Cancel();
+        _exportControl.Stop();
+        Task checkpointing;
+        lock (_lock) checkpointing = _checkpointing;
+        // Outside the lock, which both take. Neither faults, and each stops at its next block or row.
+        Task.WaitAll(checkpointing, Serving);
         lock (_lock)
         {
             EndBuilds("the store was closed");
@@ -1594,6 +1530,3 @@ public sealed partial class ArkivChain : IDisposable
 
     public override string ToString() => $"Arkiv store {_storeDirectory} at block {Head.Number}";
 }
-
-/// <summary>A copy of the GolemDB store at block <see cref="Number"/> (<see cref="Hash"/>), served to peers that state-sync.</summary>
-public sealed record ArkivStoreCopy(ulong Number, Hash256 Hash, string Directory, IReadOnlyList<(string Path, long Size)> Files);

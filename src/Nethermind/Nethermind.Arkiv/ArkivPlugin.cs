@@ -50,8 +50,8 @@ namespace Nethermind.Arkiv;
 /// <item>user transaction execution, by Arkiv's executor (<see cref="ArkivBlockProcessor"/>, <see cref="ArkivTransactionProcessor"/>);</item>
 /// <item>the header state root, by GolemDB's (<see cref="ArkivGenesisBuilder"/>, <see cref="ArkivWorldStateManager"/>);</item>
 /// <item>the <c>arkiv_*</c> RPC namespace (<see cref="ArkivRpcModule"/>);</item>
-/// <item>state sync: a peer's GolemDB store over <c>arkiv/1</c> instead of snap (<see cref="ArkivStateSyncRunner"/>), the
-/// installed store, while open at its block with its trie, reported as full state wherever it is (<see cref="ArkivFullStateFinder"/>);</item>
+/// <item>state sync: the rows of a peer's GolemDB state over <c>arkiv/1</c> instead of snap (<see cref="ArkivStateSyncRunner"/>), and
+/// the store's block as the node's full state (<see cref="ArkivFullStateFinder"/>);</item>
 /// <item>execution witnesses, which an Arkiv node does not build: their Engine API methods and SSZ-REST endpoints are not
 /// advertised (<see cref="ArkivEngineCapabilities"/>, <see cref="ArkivSszEndpoints"/>), and every way to a witness is refused
 /// (<see cref="ArkivWitnessRefusal"/>).</item>
@@ -91,11 +91,13 @@ public sealed class ArkivPlugin(IArkivConfig config, ChainSpec chainSpec) : INet
     {
         get
         {
-            // During composition, before the synchronizer chooses its feeds from the raw sync settings (which ArkivModule's
-            // ISyncConfig decorator would otherwise contradict once they are resolved). The two-parameter constructor has
-            // none of these settings, and nothing is checked.
+            // During composition, before the synchronizer's modules choose their feeds from these settings. The
+            // two-parameter constructor has none of them, and nothing is checked.
             if (_syncConfig is not null && _pruningConfig is not null)
+            {
+                if (config.StateSync) _syncConfig.FastSync = _syncConfig.SnapSync = true;
                 ArkivModule.RefuseUnsupportedConfiguration(config, _syncConfig, _pruningConfig, _mergeConfig);
+            }
             return new ArkivModule(chainSpec);
         }
     }
@@ -109,16 +111,12 @@ public sealed class ArkivModule(ChainSpec chainSpec) : Module
     /// <remarks>
     /// Full pruning visits the account trie from the header's state root, which on an Arkiv chain is GolemDB's, so no run
     /// of it could succeed; with it off, neither <c>admin_prune</c> nor an automatic trigger has a pruner to start. Fast or
-    /// snap sync is how an Arkiv node takes a trusted peer's store (<see cref="ArkivStateSyncRunner"/>), so without
-    /// <see cref="IArkivConfig.AllowUnverifiedStateSync"/> it is refused rather than turned off behind the feeds chosen
-    /// for it. Simulated block production builds a payload at a forkchoice update without payload attributes that the
-    /// stock handler takes as far as payload building (it answers some earlier, such as one whose head is behind the
-    /// finalized block), the one <see cref="ArkivForkchoiceUpdatedHandler"/> applies before it refuses attributes with
-    /// withdrawals included; that setting is checked only when given.
+    /// snap sync without <see cref="IArkivConfig.StateSync"/> would leave the node waiting for a state nothing fetches.
+    /// Simulated block production builds a payload at a forkchoice update without payload attributes that the stock
+    /// handler takes as far as payload building, the one <see cref="ArkivForkchoiceUpdatedHandler"/> applies before it
+    /// refuses attributes with withdrawals included; that setting is checked only when given.
     /// </remarks>
-    /// <exception cref="InvalidConfigurationException">Pruning includes full pruning, fast or snap sync is on while
-    /// state sync from peers is not allowed, block production is simulated, or state sync from peers is allowed with no
-    /// room for a store copy (<see cref="ArkivStateSyncRunner.StateSyncLimit"/>).</exception>
+    /// <exception cref="InvalidConfigurationException">One of these settings, or combinations, is on.</exception>
     internal static void RefuseUnsupportedConfiguration(IArkivConfig arkiv, ISyncConfig sync, IPruningConfig pruning, IMergeConfig? merge = null)
     {
         if (pruning.Mode.IsFull())
@@ -128,11 +126,25 @@ public sealed class ArkivModule(ChainSpec chainSpec) : Module
                 ExitCodes.ConflictingConfigurations);
         }
 
-        if (!arkiv.AllowUnverifiedStateSync && (sync.FastSync || sync.SnapSync))
+        if (!arkiv.StateSync && (sync.FastSync || sync.SnapSync))
         {
             throw new InvalidConfigurationException(
-                $"Arkiv: Sync.FastSync={Lower(sync.FastSync)} and Sync.SnapSync={Lower(sync.SnapSync)} conflict with Arkiv.AllowUnverifiedStateSync=false. An Arkiv node either executes every block from genesis (Sync.FastSync=false and Sync.SnapSync=false, as --config rabdi and --config rabdi_archive set) or takes a trusted peer's state (Arkiv.AllowUnverifiedStateSync=true with Sync.FastSync=true and Sync.SnapSync=true, and the peer's enode in Init.TrustedNodesPath).",
+                $"Arkiv: Sync.FastSync={Lower(sync.FastSync)} and Sync.SnapSync={Lower(sync.SnapSync)} need Arkiv.StateSync=true, which sets both: remove them, or set Arkiv.StateSync=true to take a recent block's state from a peer instead of executing every block from genesis.",
                 ExitCodes.ConflictingConfigurations);
+        }
+
+        if (arkiv.StateSync && arkiv.EntityHistory)
+        {
+            throw new InvalidConfigurationException(
+                "Arkiv.StateSync=true cannot keep Arkiv.EntityHistory=true: a state from a peer has no history. Set Arkiv.EntityHistory=false, as --config rabdi does, or Arkiv.StateSync=false to execute every block from genesis.",
+                ExitCodes.ConflictingConfigurations);
+        }
+
+        if (arkiv.StateSync && arkiv.MaxStateSyncBytes <= 0)
+        {
+            throw new InvalidConfigurationException(
+                $"Arkiv.MaxStateSyncBytes={arkiv.MaxStateSyncBytes} admits no state: with Arkiv.StateSync=true set a positive number of bytes, or leave it out.",
+                ExitCodes.ForbiddenOptionValue);
         }
 
         if (merge?.SimulateBlockProduction == true)
@@ -141,8 +153,6 @@ public sealed class ArkivModule(ChainSpec chainSpec) : Module
                 "Arkiv cannot simulate block production, which Merge.SimulateBlockProduction=true (a stress-testing setting) asks for: it can build a payload at a forkchoice update without payload attributes, including the one Arkiv applies before it refuses attributes that carry withdrawals. Remove the setting; it is off by default.",
                 ExitCodes.ConflictingConfigurations);
         }
-
-        _ = ArkivStateSyncRunner.StateSyncLimit(arkiv);
 
         static string Lower(bool value) => value ? "true" : "false";
     }
@@ -154,15 +164,6 @@ public sealed class ArkivModule(ChainSpec chainSpec) : Module
 
         builder
             .AddDatabase(DbName)
-            .AddDecorator<ISyncConfig>((ctx, sync) =>
-            {
-                if (!ctx.Resolve<IArkivConfig>().AllowUnverifiedStateSync)
-                {
-                    sync.FastSync = false;
-                    sync.SnapSync = false;
-                }
-                return sync;
-            })
             .AddSingleton<ArkivChain>(static ctx =>
             {
                 IFlatDbConfig flat = ctx.Resolve<IFlatDbConfig>();
@@ -174,15 +175,21 @@ public sealed class ArkivModule(ChainSpec chainSpec) : Module
                 IInitConfig init = ctx.Resolve<IInitConfig>();
                 // From the files alone, before the arkiv database is resolved: resolving it creates it on disk.
                 ArkivChain.RefuseFormerStoreLocations(arkiv, init);
-                ILogManager logManager = ctx.Resolve<ILogManager>();
                 ArkivChain chain = new(
                     arkiv,
                     init,
                     ctx.ResolveKeyed<IDb>(DbName),
                     new Lazy<IBlockTree>(ctx.Resolve<IComponentContext>().Resolve<IBlockTree>),
                     ctx.Resolve<IEthereumEcdsa>(),
-                    logManager);
-                ArkivStateSyncRunner.RemoveLeftoverDownload(chain, logManager.GetClassLogger<ArkivStateSyncRunner>());
+                    ctx.Resolve<ILogManager>());
+                if (arkiv.StateSync && chain.Head.Number > 0 && chain.InstalledState is null)
+                {
+                    string store = $"block {chain.Head.Number}";
+                    chain.Dispose();
+                    throw new InvalidConfigurationException(
+                        $"Arkiv.StateSync=true is for a node that starts from nothing, and this one executed its own way to {store}: remove Arkiv.StateSync to go on from there, or remove the node's databases ({chain.StoreDirectory} included) to take a peer's state.",
+                        ExitCodes.ConflictingConfigurations);
+                }
                 return chain;
             })
             .AddSingleton<ArkivRoots>()
@@ -215,16 +222,14 @@ public sealed class ArkivModule(ChainSpec chainSpec) : Module
             .AddDecorator<IAsyncHandler<ExecutionPayloadParams<ExecutionPayloadV4>, NewPayloadWithWitnessV1Result>>(static (_, _) => ArkivWitnessRefusal.Instance)
             .AddDecorator<IAsyncHandler<InclusionListExecutionPayloadParams, NewPayloadWithWitnessV1Result>>(static (_, _) => ArkivWitnessRefusal.Instance)
 
-            // State sync: the state is GolemDB, so a peer's store is fetched (arkiv/1) instead of the account trie (snap).
-            .AddMessageSerializer<GetStoreManifestMessage, GetStoreManifestMessageSerializer>()
-            .AddMessageSerializer<StoreManifestMessage, StoreManifestMessageSerializer>()
-            .AddMessageSerializer<GetStoreChunkMessage, GetStoreChunkMessageSerializer>()
-            .AddMessageSerializer<StoreChunkMessage, StoreChunkMessageSerializer>()
+            // State sync: the state is GolemDB's, so its rows are fetched (arkiv/1) instead of the account trie (snap).
+            .AddMessageSerializer<GetStateOfferMessage, GetStateOfferMessageSerializer>()
+            .AddMessageSerializer<StateOfferMessage, StateOfferMessageSerializer>()
+            .AddMessageSerializer<GetStateChunkMessage, GetStateChunkMessageSerializer>()
+            .AddMessageSerializer<StateChunkMessage, StateChunkMessageSerializer>()
             .AddProtocolHandler<ArkivProtocolHandler>()
             .AddLast<IP2PCapabilityResolver, ArkivCapabilityResolver>()
             .AddSingleton<IStateSyncRunner, ArkivStateSyncRunner>()
-            // An installed store, while it is the open store at its block and the trie written for it is held, is full
-            // state however far the node's headers moved on while it was fetched.
             .AddDecorator<IFullStateFinder, ArkivFullStateFinder>()
 
             .RegisterSingletonJsonRpcModule<IArkivRpcModule, ArkivRpcModule>();

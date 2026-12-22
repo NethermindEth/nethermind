@@ -19,15 +19,15 @@ using Nethermind.Stats.Model;
 
 namespace Nethermind.Arkiv.Sync;
 
-/// <summary>What a syncing node asks of a peer over <c>arkiv/1</c>.</summary>
+/// <summary>What a joining node asks of a peer over <c>arkiv/1</c>.</summary>
 public interface IArkivSyncPeer
 {
-    Task<StoreManifestMessage> GetStoreManifest(ulong minNumber, CancellationToken token);
-    Task<byte[]> GetStoreChunk(Hash256 hash, int file, long offset, int length, CancellationToken token);
+    Task<StateOfferMessage> GetStateOffer(ulong minNumber, CancellationToken token);
+    Task<byte[]> GetStateChunk(Hash256 hash, long offset, int length, CancellationToken token);
 }
 
 /// <summary>
-/// The <c>arkiv/1</c> satellite protocol (see <see cref="ArkivSyncProtocol"/>): serves this node's store copy to peers
+/// The <c>arkiv/1</c> satellite protocol (see <see cref="ArkivSyncProtocol"/>): serves this node's state files to peers
 /// that state-sync, and asks peers for theirs. Registered on the peer's sync peer, as <c>snap</c> is.
 /// </summary>
 public sealed class ArkivProtocolHandler(
@@ -42,8 +42,6 @@ public sealed class ArkivProtocolHandler(
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(30);
 
     private readonly ConcurrentDictionary<long, TaskCompletionSource<ArkivSyncMessage>> _pending = new();
-    // Made once per handler, not per chunk served.
-    private readonly Func<Hash256, int, long, int, byte[]?> _readServedChunk = chain.ReadServedChunk;
 
     public static byte Version => ArkivSyncProtocol.Version;
     public static string Code => ArkivSyncProtocol.Code;
@@ -59,59 +57,39 @@ public sealed class ArkivProtocolHandler(
     {
         switch (message.PacketType)
         {
-            case ArkivSyncProtocol.GetStoreManifest:
-                HandleInBackground<GetStoreManifestMessage, StoreManifestMessage>(message, ServeManifest);
+            case ArkivSyncProtocol.GetStateOffer:
+                HandleInBackground<GetStateOfferMessage, StateOfferMessage>(message, ServeOffer);
                 return true;
-            case ArkivSyncProtocol.GetStoreChunk:
-                HandleInBackground<GetStoreChunkMessage, StoreChunkMessage>(message, ServeChunk);
+            case ArkivSyncProtocol.GetStateChunk:
+                HandleInBackground<GetStateChunkMessage, StateChunkMessage>(message, ServeChunk);
                 return true;
-            case ArkivSyncProtocol.StoreManifest:
-                Complete(Deserialize<StoreManifestMessage>(message));
+            case ArkivSyncProtocol.StateOffer:
+                Complete(Deserialize<StateOfferMessage>(message));
                 return true;
-            case ArkivSyncProtocol.StoreChunk:
-                Complete(Deserialize<StoreChunkMessage>(message));
+            case ArkivSyncProtocol.StateChunk:
+                Complete(Deserialize<StateChunkMessage>(message));
                 return true;
             default:
                 return false;
         }
     }
 
-    // A request runs with an already cancelled token when it waited in the background queue past its deadline, or when
-    // block processing started meanwhile; the requester has then often given up on it (RequestTimeout). The wrapper
-    // always sends what is returned, and throwing would disconnect the peer, so such a request is answered empty: a
-    // manifest that names no copy, or a chunk with no data, which the requester asks again for. A copy this starts is
-    // shared by every peer and is not tied to the token: it finishes for the others.
-    private ValueTask<StoreManifestMessage> ServeManifest(GetStoreManifestMessage request, CancellationToken token)
+    // A request runs with a cancelled token when it waited in the queue past its deadline or block processing started
+    // meanwhile. Throwing would disconnect the peer, so it is answered empty, and the peer asks again.
+    private ValueTask<StateOfferMessage> ServeOffer(GetStateOfferMessage request, CancellationToken token)
     {
-        using GetStoreManifestMessage _ = request;
-        ArkivStoreCopy? copy = token.IsCancellationRequested ? null : chain.ServedCopy(request.MinNumber);
-        StoreManifestMessage response = copy is null
-            ? new StoreManifestMessage()
-            : new StoreManifestMessage { Number = copy.Number, Hash = copy.Hash, Files = copy.Files };
-        response.RequestId = request.RequestId;
-        return ValueTask.FromResult(response);
+        using GetStateOfferMessage _ = request;
+        ArkivServedState? state = token.IsCancellationRequested ? null : chain.ServedState(request.MinNumber);
+        StateOfferMessage offer = state is null ? new StateOfferMessage() : new StateOfferMessage { Number = state.Number, Hash = state.Hash, Bytes = state.Bytes };
+        offer.RequestId = request.RequestId;
+        return ValueTask.FromResult(offer);
     }
 
-    private ValueTask<StoreChunkMessage> ServeChunk(GetStoreChunkMessage request, CancellationToken token)
+    private ValueTask<StateChunkMessage> ServeChunk(GetStateChunkMessage request, CancellationToken token)
     {
-        using GetStoreChunkMessage _ = request;
-        return ValueTask.FromResult(AnswerChunk(request, token, _readServedChunk));
-    }
-
-    /// <summary>
-    /// The answer to <paramref name="request"/>: the chunk <paramref name="read"/> returns, or no data when the request was
-    /// cancelled before the read, or during it (a read of up to <see cref="ArkivSyncProtocol.MaxChunk"/> bytes from disk can
-    /// outlast the request's deadline): the data read for a request given up on is dropped.
-    /// </summary>
-    internal static StoreChunkMessage AnswerChunk(GetStoreChunkMessage request, CancellationToken token, Func<Hash256, int, long, int, byte[]?> read)
-    {
-        byte[]? data = null;
-        if (!token.IsCancellationRequested)
-        {
-            data = read(request.Hash, request.File, request.Offset, Math.Clamp(request.Length, 0, ArkivSyncProtocol.MaxChunk));
-            if (token.IsCancellationRequested) data = null;
-        }
-        return new StoreChunkMessage { Data = data ?? [], RequestId = request.RequestId };
+        using GetStateChunkMessage _ = request;
+        byte[] data = token.IsCancellationRequested ? [] : chain.ReadServedState(request.Hash, request.Offset, Math.Min(request.Length, ArkivSyncProtocol.MaxChunk));
+        return ValueTask.FromResult(new StateChunkMessage { Data = data, RequestId = request.RequestId });
     }
 
     private void Complete(ArkivSyncMessage response)
@@ -141,11 +119,11 @@ public sealed class ArkivProtocolHandler(
         }
     }
 
-    public Task<StoreManifestMessage> GetStoreManifest(ulong minNumber, CancellationToken token) =>
-        Request<GetStoreManifestMessage, StoreManifestMessage>(new GetStoreManifestMessage { MinNumber = minNumber }, token);
+    public Task<StateOfferMessage> GetStateOffer(ulong minNumber, CancellationToken token) =>
+        Request<GetStateOfferMessage, StateOfferMessage>(new GetStateOfferMessage { MinNumber = minNumber }, token);
 
-    public async Task<byte[]> GetStoreChunk(Hash256 hash, int file, long offset, int length, CancellationToken token) =>
-        (await Request<GetStoreChunkMessage, StoreChunkMessage>(new GetStoreChunkMessage { Hash = hash, File = file, Offset = offset, Length = length }, token)).Data;
+    public async Task<byte[]> GetStateChunk(Hash256 hash, long offset, int length, CancellationToken token) =>
+        (await Request<GetStateChunkMessage, StateChunkMessage>(new GetStateChunkMessage { Hash = hash, Offset = offset, Length = length }, token)).Data;
 
     public override void DisconnectProtocol(DisconnectReason disconnectReason, string details) => Dispose();
 
@@ -160,23 +138,15 @@ public sealed class ArkivProtocolHandler(
 }
 
 /// <summary>
-/// Advertises <c>arkiv/1</c> when this node serves its store (<see cref="IArkivConfig.ServeState"/>) or may fetch a
-/// trusted peer's (<see cref="IArkivConfig.AllowUnverifiedStateSync"/>): the protocol is negotiated only when both sides
-/// advertise it, so a download-only node advertises it too.
+/// Advertises <c>arkiv/1</c> when this node serves its state (<see cref="IArkivConfig.ServeState"/>) or may fetch a peer's
+/// (<see cref="IArkivConfig.StateSync"/>): the protocol is negotiated only when both sides advertise it.
 /// </summary>
-public sealed class ArkivCapabilityResolver : IP2PCapabilityResolver
+public sealed class ArkivCapabilityResolver(IArkivConfig config) : IP2PCapabilityResolver
 {
-    private readonly bool _advertise;
-
-    /// <summary>Advertises <c>arkiv/1</c> whatever the configuration.</summary>
-    public ArkivCapabilityResolver() => _advertise = true;
-
-    public ArkivCapabilityResolver(IArkivConfig config) => _advertise = config.ServeState || config.AllowUnverifiedStateSync;
-
     public event Action? Changed { add { } remove { } }
 
     public void Resolve(ISet<Capability> capabilities)
     {
-        if (_advertise) capabilities.Add(new Capability(ArkivSyncProtocol.Code, ArkivSyncProtocol.Version));
+        if (config.ServeState || config.StateSync) capabilities.Add(new Capability(ArkivSyncProtocol.Code, ArkivSyncProtocol.Version));
     }
 }
