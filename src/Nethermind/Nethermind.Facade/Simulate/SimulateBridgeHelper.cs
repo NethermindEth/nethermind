@@ -137,10 +137,7 @@ public class SimulateBridgeHelper(IBlocksConfig blocksConfig, ISpecProvider spec
             Block callBlock = new(callHeader, AssembleBody(calls, blockCall.BlockOverrides?.Withdrawals, spec));
 
             request.Validate = payload.Validation;
-            // Without validation the blob base fee is zero unless the block overrides it, as the base fee is.
-            request.BlobBaseFeeOverride = spec.IsEip4844Enabled
-                ? blockCall.BlockOverrides?.BlobBaseFee ?? (payload.Validation ? null : UInt256.Zero)
-                : null;
+            request.BlobBaseFeeOverride = spec.IsEip4844Enabled ? blockCall.BlockOverrides?.BlobBaseFee : null;
 
             (Block processedBlock, _) = env.BlockProcessor.ProcessOne(callBlock, processingFlags, cancellationBlockTracer, spec, cancellationToken);
             Hash256 blockHash = FinalizeBlock(processedBlock, spec, env.WorldState, tracer);
@@ -217,6 +214,7 @@ public class SimulateBridgeHelper(IBlocksConfig blocksConfig, ISpecProvider spec
         transaction.SenderAddress ??= Address.Zero;
 
         if (transaction.SupportsBlobs && transaction.BlobVersionedHashes is null) transaction.BlobVersionedHashes = [];
+        if (transaction.SupportsBlobs) transaction.MaxFeePerBlobGas ??= UInt256.Zero;
         if (transaction.AccessList is not null && transaction.AccessList.IsEmpty) transaction.AccessList = null;
         transaction.Hash ??= transaction.CalculateHash();
 
