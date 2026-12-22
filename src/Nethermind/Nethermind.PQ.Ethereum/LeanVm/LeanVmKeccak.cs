@@ -13,7 +13,7 @@ internal readonly record struct KeccakShape(int LogSteps, int Depth)
 
 /// <summary>
 /// Keccak, by GKR over its rounds: a claim on the permutation's output, <c>depth</c> layers down to openings of the
-/// committed states (<c>keccak.rs</c>; <c>formal/Statement/Verifier/Keccak.lean</c>).
+/// committed states (<c>keccak.rs</c>; <c>formal/Spec/Verifier/Keccak.lean</c>).
 /// </summary>
 /// <remarks>
 /// A claim is a weighted sum of the bits of one state per segment: the weight of bit <c>j</c> of instance <c>i</c> of
@@ -28,7 +28,27 @@ internal static class KeccakGkr
     /// <summary>The state's bit positions: <c>j = z + 64 (x + 5 y)</c> is bit <c>z</c> of lane <c>x + 5 y</c>.</summary>
     private const int Bits = 64 * LeanVmHash.StateLanes;
     private const int LocalBits = 11;
-    private const int LaneBits = 5;
+    public const int OutputWords = LeanVmHash.StateLanes + 1 + 10;
+    public const int PartLow = Layout.KeccakFlags + 8;
+    public const int InputWords = PartLow + 6;
+
+    private static readonly int[] WindowOffsets = [-6, -4, -2, 2, 4, 6, 10, 12, 14, 18];
+    private static readonly (int From, int To, int At)[] ValueWords =
+    [
+        (42, 48, 2), (80, 82, 0), (42, 50, 0), (50, 58, 0),
+        (58, 62, 0), (62, 70, 0), (70, 78, 0), (78, 82, 0)
+    ];
+
+    public static int ValueWord(int from, int to, int at) =>
+        Layout.KeccakFlags + Array.IndexOf(ValueWords, (from, to, at));
+
+    public static int WindowWord(int offset) => offset switch
+    {
+        0 => 0,
+        8 => 1,
+        16 => LeanVmHash.StateLanes,
+        _ => LeanVmHash.StateLanes + 1 + Array.IndexOf(WindowOffsets, offset),
+    };
 
     /// <summary>Sixteen bits embed in a binary polynomial of degree at most 23, and a product of two embeddings
     /// projects to the AND of what they embed: each unit vector's embedding, and per bit of the projection the product
@@ -101,7 +121,7 @@ internal static class KeccakGkr
 
     /// <summary>A claim on the states <paramref name="step"/> layers below the committed outputs becomes one on the
     /// states a layer further down, its weights written to <paramref name="weights"/>, which the claim then holds.</summary>
-    private static Claim VerifyLayer(Transcript transcript, KeccakShape shape, int step, Claim claim, E[] weights)
+    private static Claim VerifyLayer(ref Transcript transcript, KeccakShape shape, int step, Claim claim, E[] weights)
     {
         // 1] The product polynomial: the claim's weighted sum of the packs' unprojected chi.
         E[] product = transcript.NextScalars(ProductBits);
@@ -127,8 +147,8 @@ internal static class KeccakGkr
         LeanVmRejection.Require(projected + iota * E.Sum(claim.Mu) == claim.Value, LeanVmVerifierError.KeccakProduct);
 
         // 2] At a random point a pack is one field element, and the polynomial's value a sumcheck claim.
-        transcript.GrindCheck(Transcript.GrindingBits(ProductBits - 1));
-        E s = transcript.Sample();
+        E challenge = transcript.Sample();
+        E s = (challenge.Square() + challenge + new E(1UL << 61, 0)) * new E(1, 0, 1);
         E[] mu = InstanceWeights(s);
         E kappa = E.Sum(mu);
         E value = Multilinear.PolyEval(product, s);
@@ -151,7 +171,6 @@ internal static class KeccakGkr
 
         // 5] t[k] = sum_j eq[j] T[j + k]: one claim on the state before chi, then on the round's input through the
         // linear map. The next claim is quadratic in beta.
-        transcript.GrindCheck(Transcript.GrindingBits(2));
         E beta = transcript.Sample();
         E[] laneWeights = new E[LeanVmHash.StateLanes];
         for (int lane = 0; lane < laneWeights.Length; lane++)
@@ -163,15 +182,9 @@ internal static class KeccakGkr
         return new Claim(t[0] + beta * (t[1] + beta * t[2]), mu, point, weights);
     }
 
-    /// <summary>A sumcheck over the slot: the point it ends on, the weight the claim puts on each slice there, and
-    /// what is left to match.</summary>
-    private static (E[] Slot, E[] Row, E Value) Open(Transcript transcript, KeccakShape shape, Claim claim, int first, int count, E value)
+    private static E[] SlotRow(KeccakShape shape, Claim claim, int first, int count, E[] slots)
     {
-        (E[] slot, value) = transcript.Sumcheck(value, 3, shape.SlotBits);
-        // The weight on (slot, z) is the segment's eq times the claim's position weight, on the slots of the states the
-        // claim speaks of: segment m holds lane l at slot 25 (first + m) + l.
         E[] segments = Multilinear.EqKernel(claim.Point.AsSpan(shape.PackBits));
-        E[] slots = Multilinear.EqKernel(slot);
         E[] row = new E[64];
         for (int segment = 0; segment < count; segment++)
         {
@@ -181,54 +194,91 @@ internal static class KeccakGkr
                 for (int z = 0; z < 64; z++) row[z] += scale * claim.Weights[64 * lane + z];
             }
         }
-        return (slot, row, value);
+        return row;
     }
 
-    /// <summary>
-    /// The reduction: a random claim on every segment's output at <paramref name="instance"/>, <c>depth</c> layers down
-    /// to the committed inputs. The last segment's output is the permutation's, claimed by <paramref name="output"/>,
-    /// its lanes as words at <paramref name="instance"/>; the others are committed. Returns the committed segment
-    /// outputs as words at one point of q_keccak, if any segment's output is committed, and the column's 64 slices at
-    /// another.
-    /// </summary>
-    public static ((E[] Point, E Value)? Outputs, (E[] Point, E[] Slices) Inputs) Verify(
-        Transcript transcript, KeccakShape shape, E[] instance, ReadOnlySpan<E> output)
+    private static void AddWindow(E[] weights, E word, int from, int length, int to)
     {
-        LeanVmRejection.Require(instance.Length == shape.LogSteps && output.Length == LeanVmHash.StateLanes && shape.LogSteps >= PackBits,
-            LeanVmVerifierError.AnnouncedTableSizes);
-        // One message, the segment then the lane: the first claim is multilinear in them.
-        int segmentBits = Multilinear.Log2Ceil((ulong)shape.Segments);
-        transcript.GrindCheck(Transcript.GrindingBits((UInt128)(segmentBits + LaneBits)));
-        E[] segment = transcript.Samples(segmentBits);
-        E[] point = Multilinear.Concat(instance.AsSpan(PackBits), segment);
-        // The first claim combines the output lanes as words: bit z of a word weighs x^z.
-        E[] lanes = Multilinear.EqKernel(transcript.Samples(LaneBits));
-        E[] weights = new E[Bits];
-        for (int j = 0; j < Bits; j++) weights[j] = lanes[j / 64] * new K(1UL << (j % 64));
-        E last = Multilinear.EqKernel(segment)[shape.Segments - 1] * Multilinear.Dot(lanes.AsSpan(0, LeanVmHash.StateLanes), output);
-        E committed = shape.Segments > 1 ? transcript.NextScalar() : E.Zero;
-        Claim first = new(committed + last, Multilinear.EqKernel(instance.AsSpan(0, PackBits)), point, weights);
-        // A layer reads its claim's weights and writes the next one's, so two arrays take turns; the first claim keeps
-        // its own until its output opening.
-        E[][] layerWeights = [new E[Bits], new E[Bits]];
-        Claim claim = first;
-        for (int step = 0; step < shape.Depth; step++) claim = VerifyLayer(transcript, shape, step, claim, layerWeights[step % 2]);
+        for (int z = 0; z < length; z++) weights[from + z] += word * new K(1UL << (to + z));
+    }
 
-        // The committed outputs, whose instance weights are an eq already: slice 0 holds the slot's weight.
-        (E[] Point, E Value)? outputs = null;
-        if (shape.Segments > 1)
+    public static void WriteOutputWords(ReadOnlySpan<ulong> lanes, Span<E> output)
+    {
+        for (int lane = 0; lane < lanes.Length; lane++) output[lane] = new E(lanes[lane], 0);
+        output[LeanVmHash.StateLanes] = new E((uint)lanes[2], 0);
+        foreach (int offset in WindowOffsets)
         {
-            (E[] slot, E[] row, E value) = Open(transcript, shape, first, 1, shape.Segments - 1, committed);
-            E word = transcript.NextScalar();
-            LeanVmRejection.Require(row[0] * word == value, LeanVmVerifierError.KeccakOutputOpening);
-            outputs = (Multilinear.Concat(instance, slot), word);
+            ulong word = 0;
+            for (int b = Math.Max(0, offset); b < Math.Min(offset + 8, 20); b++)
+                word |= ((lanes[b / 8] >> (8 * (b % 8))) & 255) << (8 * (b - offset));
+            output[WindowWord(offset)] = new E(word, 0);
         }
-        // The inputs: the instances of a pack first, then the slot.
-        (E[] low, E lowValue) = transcript.Sumcheck(claim.Value, 3, PackBits);
-        (E[] inputSlot, E[] inputRow, E inputValue) = Open(transcript, shape, claim, 0, shape.Segments, lowValue);
-        E[] slices = transcript.NextScalars(Layout.KBits);
-        LeanVmRejection.Require(Multilinear.Evaluate(claim.Mu, low) * Multilinear.Dot(inputRow, slices) == inputValue, LeanVmVerifierError.KeccakInputOpening);
-        E[] inputPoint = [.. low, .. claim.Point.AsSpan(0, shape.PackBits), .. inputSlot];
-        return (outputs, (inputPoint, slices));
+    }
+
+    public static E[] OutputWeights(E[] words)
+    {
+        E[] result = new E[Bits];
+        for (int lane = 0; lane < LeanVmHash.StateLanes; lane++) AddWindow(result, words[lane], 64 * lane, 64, 0);
+        AddWindow(result, words[LeanVmHash.StateLanes], 64 * 2, 32, 0);
+        foreach (int offset in WindowOffsets)
+        {
+            int from = Math.Max(offset, 0);
+            int to = Math.Min(offset + 8, 20);
+            AddWindow(result, words[WindowWord(offset)], 8 * from, 8 * (to - from), 8 * (from - offset));
+        }
+        return result;
+    }
+
+    private static E[] InputSliceWeights(E[] words, E[] slots)
+    {
+        E[] result = new E[64];
+        for (int flag = 0; flag < Layout.KeccakFlags; flag++)
+            result[flag] += words[flag] * slots[Layout.QKeccakSlots + Layout.KeccakFlagCol];
+
+        for (int i = 0; i < ValueWords.Length; i++)
+        {
+            (int from, int to, int at) = ValueWords[i];
+            for (int b = from; b < to; b++)
+                AddWindow(result, words[Layout.KeccakFlags + i] * slots[b / 8], 8 * (b % 8), 8, 8 * (at + b - from));
+        }
+
+        for (int i = 0; i < 6; i++)
+        {
+            int slot = Layout.QKeccakSlots + (i < 3 ? Layout.KeccakPartBCol : Layout.KeccakPartACol);
+            AddWindow(result, words[PartLow + i] * slots[slot], 0, 16 * (1 + i % 3), 0);
+        }
+        return result;
+    }
+
+    public static (E[] Point, E[] Slices) Verify(ref Transcript transcript, KeccakShape shape, E[] instance,
+        E[] output, E outputValue, E[] inputs, E inputValue)
+    {
+        E[] segment = transcript.Samples(Multilinear.Log2Ceil((ulong)shape.Segments));
+        E[] point = [.. instance.AsSpan(PackBits), .. segment];
+        E committed = transcript.NextScalar();
+        Claim first = new(committed + Multilinear.EqKernel(segment)[shape.Segments - 1] * outputValue,
+            Multilinear.EqKernel(instance.AsSpan(0, PackBits)), point, output);
+        Claim claim = first;
+        E[] scratch = new E[Bits];
+        for (int step = 0; step < shape.Depth; step++)
+            claim = VerifyLayer(ref transcript, shape, step, claim, scratch);
+
+        E gamma = transcript.Sample();
+        E target = claim.Value + gamma * (committed + gamma * inputValue);
+        (E[] at, E value) = transcript.Sumcheck(target, 3, shape.LogSteps + shape.SlotBits);
+        E[] slices = transcript.NextScalars(64);
+        ReadOnlySpan<E> stepPoint = at.AsSpan(0, shape.LogSteps);
+        E[] slots = Multilinear.EqKernel(at.AsSpan(shape.LogSteps));
+        E onInputs = Multilinear.Evaluate(claim.Mu, stepPoint[..PackBits])
+            * Multilinear.EqEval(claim.Point.AsSpan(0, shape.PackBits), stepPoint[PackBits..]);
+        E onInstance = Multilinear.EqEval(instance, stepPoint);
+        E[] inputsRow = SlotRow(shape, claim, 0, shape.Segments, slots);
+        E[] committedRow = SlotRow(shape, first, 1, shape.Segments - 1, slots);
+        E[] wordsRow = InputSliceWeights(inputs, slots);
+        E total = E.Zero;
+        for (int z = 0; z < 64; z++)
+            total += slices[z] * (onInputs * inputsRow[z] + onInstance * gamma * (committedRow[z] + gamma * wordsRow[z]));
+        LeanVmRejection.Require(total == value, LeanVmVerifierError.KeccakOpening);
+        return (at, slices);
     }
 }

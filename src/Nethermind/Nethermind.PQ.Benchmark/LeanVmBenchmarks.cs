@@ -1,8 +1,7 @@
-using Ethereum.PostQuantum;
 using Nethermind.PQ.Ethereum.LeanVm;
 
 /// <summary>
-/// leanVM aggregate verification against leanVM's own verifier (Rust, through its .NET bindings Ethereum.LeanPq), on
+/// leanVM aggregate verification against leanVM's own verifier (Rust, through its C bindings), on
 /// the fixed aggregates of the tests that benchmarks/native/leanvm_bench.rs writes and also times.
 /// </summary>
 internal static class LeanVmBenchmarks
@@ -12,10 +11,7 @@ internal static class LeanVmBenchmarks
         long before = GC.GetAllocatedBytesForCurrentThread();
         LeanVmAggregate.Prepare();
         long prepared = GC.GetAllocatedBytesForCurrentThread() - before;
-        string reason = "";
-        bool native = !BenchmarkOptions.NoNative && LeanVmReference.IsAvailable(out reason);
-        if (!native && BenchmarkOptions.RequireNative)
-            throw new InvalidOperationException($"The Ethereum.LeanPq native verifier is unavailable. {reason}");
+        bool native = !BenchmarkOptions.NoNative && LeanVmReference.Available(BenchmarkOptions.RequireNative);
 
         Bench.Header("leanVM aggregates: microseconds per verification, and bytes allocated by one",
             "this", "leanVM (Rust)", "bytes this allocates");
@@ -26,16 +22,17 @@ internal static class LeanVmBenchmarks
             (byte[] xmss, byte[] sphincs) = LeanVmReference.ReadClaims(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Data", file + ".claims")));
             void VerifyManaged()
             {
-                if (!LeanVmAggregate.Verify(proof, xmss, sphincs)) throw new InvalidOperationException($"{file} does not verify.");
+                if (!LeanVmAggregate.Verify(proof, xmss, sphincs))
+                    throw new InvalidOperationException($"{file} does not verify.");
             }
-            Action? rust = null;
-            if (native)
+            void VerifyNative()
             {
-                SignatureClaim[] xmssClaims = LeanVmReference.Claims(xmss), sphincsClaims = LeanVmReference.Claims(sphincs);
-                rust = () => Aggregate.FromBytes(proof, xmssClaims, sphincsClaims).Dispose();
+                if (!LeanVmReference.Verify(proof, xmss, sphincs))
+                    throw new InvalidOperationException($"The native leanVM verifier rejected {file}.");
             }
+
             double managed = Bench.Time(VerifyManaged);
-            double other = Bench.Time(rust);
+            double other = Bench.Time(native ? VerifyNative : null);
             long start = GC.GetAllocatedBytesForCurrentThread();
             VerifyManaged();
             long allocated = GC.GetAllocatedBytesForCurrentThread() - start;

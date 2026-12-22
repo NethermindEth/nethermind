@@ -7,7 +7,7 @@ namespace Nethermind.PQ.Ethereum.LeanVm;
 
 /// <summary>
 /// An element of leanVM's base field K = GF(2)[x]/(x^64 + x^4 + x^3 + x + 1), as its 64 coefficients
-/// (<c>field.rs</c>; <c>formal/Statement/Field.lean</c>, <c>Verifier/Multilinear.lean</c>).
+/// (<c>field.rs</c>; <c>formal/Spec/Field.lean</c>, <c>formal/Spec/Verifier/Multilinear.lean</c>).
 /// </summary>
 internal readonly struct K(ulong value) : IEquatable<K>
 {
@@ -54,13 +54,14 @@ internal readonly struct K(ulong value) : IEquatable<K>
 }
 
 /// <summary>
-/// An element of the challenge field E = K[y]/(y^2 + x y + 1), <c>c0 + c1 y</c> (<c>field.rs</c>;
-/// <c>formal/Statement/Field.lean</c>).
+/// An element of the challenge field E = K[y]/(y^3 + y + 1), <c>c0 + c1 y + c2 y^2</c> (<c>field.rs</c>;
+/// <c>formal/Spec/Field.lean</c>).
 /// </summary>
-internal readonly struct E(ulong c0, ulong c1) : IEquatable<E>
+internal readonly struct E(ulong c0, ulong c1, ulong c2 = 0) : IEquatable<E>
 {
     public readonly ulong C0 = c0;
     public readonly ulong C1 = c1;
+    public readonly ulong C2 = c2;
 
     public static readonly E Zero = new(0, 0);
     public static readonly E One = new(1, 0);
@@ -68,35 +69,37 @@ internal readonly struct E(ulong c0, ulong c1) : IEquatable<E>
 
     public static implicit operator E(K value) => new(value.Value, 0);
 
-    public bool IsZero => (C0 | C1) == 0;
+    public bool IsZero => (C0 | C1 | C2) == 0;
 
-    public static E operator +(E a, E b) => new(a.C0 ^ b.C0, a.C1 ^ b.C1);
+    public static E operator +(E a, E b) => new(a.C0 ^ b.C0, a.C1 ^ b.C1, a.C2 ^ b.C2);
 
-    /// <summary>Karatsuba: three base products, then y^2 = x y + 1 folds <c>a1 b1 y^2</c> back, the x a one-bit shift.</summary>
+    /// <summary>Reduce the degree-four product using y^3 = y + 1.</summary>
     public static E operator *(E a, E b)
     {
         UInt128 p0 = Gf2.Clmul(a.C0, b.C0);
         UInt128 p1 = Gf2.Clmul(a.C1, b.C1);
-        UInt128 middle = Gf2.Clmul(a.C0 ^ a.C1, b.C0 ^ b.C1) ^ p0 ^ p1;
-        return new E(Gf2.Reduce(p0 ^ p1), Gf2.Reduce(middle ^ (p1 << 1)));
+        UInt128 p2 = Gf2.Clmul(a.C2, b.C2);
+        UInt128 q1 = Gf2.Clmul(a.C0 ^ a.C1, b.C0 ^ b.C1) ^ p0 ^ p1;
+        UInt128 q2 = Gf2.Clmul(a.C0 ^ a.C2, b.C0 ^ b.C2) ^ p0 ^ p1 ^ p2;
+        UInt128 q3 = Gf2.Clmul(a.C1 ^ a.C2, b.C1 ^ b.C2) ^ p1 ^ p2;
+        return new E(Gf2.Reduce(p0 ^ q3), Gf2.Reduce(q1 ^ q3 ^ p2), Gf2.Reduce(q2 ^ p2));
     }
 
-    public static E operator *(E a, K b) => new(Gf2.Reduce(Gf2.Clmul(a.C0, b.Value)), Gf2.Reduce(Gf2.Clmul(a.C1, b.Value)));
+    public static E operator *(E a, K b) => new(Gf2.Reduce(Gf2.Clmul(a.C0, b.Value)),
+        Gf2.Reduce(Gf2.Clmul(a.C1, b.Value)), Gf2.Reduce(Gf2.Clmul(a.C2, b.Value)));
 
-    public static bool operator ==(E a, E b) => a.C0 == b.C0 && a.C1 == b.C1;
+    public static bool operator ==(E a, E b) => a.C0 == b.C0 && a.C1 == b.C1 && a.C2 == b.C2;
 
     public static bool operator !=(E a, E b) => !(a == b);
 
     public E Square()
     {
-        UInt128 s0 = Gf2.Spread(C0);
-        UInt128 s1 = Gf2.Spread(C1);
-        // y^2 = x y + 1.
-        return new E(Gf2.Reduce(s0 ^ s1), Gf2.Reduce(s1 << 1));
+        UInt128 s2 = Gf2.Spread(C2);
+        return new E(Gf2.Reduce(Gf2.Spread(C0)), Gf2.Reduce(s2), Gf2.Reduce(Gf2.Spread(C1) ^ s2));
     }
 
-    /// <summary><c>self^(2^64)</c>: K is fixed, and y maps to its conjugate y + x.</summary>
-    public E Frobenius() => new(C0 ^ Gf2.TimesX(C1), C1);
+    /// <summary>Raise to 2^64. This fixes K and maps y to y^2.</summary>
+    public E Frobenius() => new(C0, C2, C1 ^ C2);
 
     public E Pow(ulong exponent)
     {
@@ -111,10 +114,11 @@ internal readonly struct E(ulong c0, ulong c1) : IEquatable<E>
         return result;
     }
 
-    /// <summary><c>self^(2^128 - 2)</c> through the norm to K; zero maps to zero.</summary>
+    /// <summary><c>self^(2^192 - 2)</c> through the norm to K; zero maps to zero.</summary>
     public E Inverse()
     {
         E conjugate = Frobenius();
+        conjugate *= conjugate.Frobenius();
         E norm = this * conjugate;
         return conjugate * new K(norm.C0).Inverse();
     }
@@ -123,9 +127,9 @@ internal readonly struct E(ulong c0, ulong c1) : IEquatable<E>
 
     public override bool Equals(object? obj) => obj is E other && Equals(other);
 
-    public override int GetHashCode() => HashCode.Combine(C0, C1);
+    public override int GetHashCode() => HashCode.Combine(C0, C1, C2);
 
-    public override string ToString() => $"E({C0:x16}, {C1:x16})";
+    public override string ToString() => $"E({C0:x16}, {C1:x16}, {C2:x16})";
 
     /// <summary><c>[1, base, base^2, ...]</c>, <paramref name="count"/> terms.</summary>
     public static E[] Powers(E value, int count)

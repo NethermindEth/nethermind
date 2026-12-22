@@ -45,8 +45,8 @@ internal sealed class Subspace
     }
 }
 
-/// <summary>The WHIR opening (<c>whir.rs</c>; <c>formal/Statement/Verifier/Whir.lean</c>, its constants in
-/// <c>formal/Statement/LeanVmVerifier.lean</c>).</summary>
+/// <summary>The WHIR opening (<c>whir.rs</c>; <c>formal/Spec/Verifier/Whir.lean</c>, its constants in
+/// <c>formal/Spec/Verifier/Parameters.lean</c>).</summary>
 internal static class Whir
 {
     public const int MinLogInvRate = 1;
@@ -59,23 +59,20 @@ internal static class Whir
     /// <summary>Folding stops once at most this many variables remain: the final level is sent in clear.</summary>
     public const int ResidualMaxLog = 5;
     public const int QueryGrindingBits = 17;
-    public const int FoldGrindingBits = 7;
-    public const int BatchGrindingBits = 13;
-    public const int OodGrindingBits = 15;
 
     /// <summary>The query counts by log inverse rate (1 to 4), then stacked size (2^16 to 2^30), then level.</summary>
     private static readonly int[][][] Queries =
     [
-        [[230, 60, 42], [225, 58, 38], [222, 57, 35], [220, 56, 34], [219, 55, 33, 27], [218, 55, 32, 25], [218, 55, 32, 24], [218, 55, 32, 23], [218, 55, 32, 23, 20], [218, 55, 32, 23, 19], [218, 55, 32, 23, 18], [218, 55, 32, 23, 18], [218, 55, 32, 23, 18, 16], [218, 55, 32, 23, 18, 15], [218, 55, 32, 23, 18, 15]],
-        [[112, 47, 35], [111, 46, 32], [110, 45, 31], [110, 45, 29], [109, 44, 29, 24], [109, 44, 28, 23], [109, 44, 28, 22], [109, 44, 28, 21], [109, 44, 28, 21, 18], [109, 44, 28, 21, 17], [109, 44, 28, 21, 17], [109, 44, 28, 21, 17], [109, 44, 28, 21, 17, 15], [109, 44, 28, 21, 17, 15], [109, 44, 28, 21, 17, 15]],
-        [[74, 39, 30], [74, 38, 28], [73, 37, 27], [73, 37, 26], [73, 37, 25, 22], [73, 37, 25, 20], [73, 37, 25, 20], [73, 37, 25, 19], [73, 37, 25, 19, 17], [73, 37, 25, 19, 16], [73, 37, 25, 19, 16], [73, 37, 25, 19, 16], [73, 37, 25, 19, 16, 15], [73, 37, 25, 19, 16, 14], [73, 37, 25, 19, 16, 15]],
-        [[56, 33, 27], [55, 32, 25], [55, 32, 24], [55, 32, 23], [55, 32, 23, 20], [55, 32, 23, 19], [55, 32, 23, 18], [55, 32, 23, 18], [55, 32, 23, 18, 16], [55, 32, 23, 18, 15], [55, 32, 23, 18, 15], [55, 32, 23, 18, 15], [55, 32, 23, 18, 15, 14], [55, 32, 23, 18, 16, 14], [55, 32, 23, 18, 16, 14]],
+        [[223,56,30], [223,56,31], [223,56,32], [223,56,32], [223,56,32,22], [223,56,32,22], [224,56,32,23], [224,56,32,23], [224,56,32,23,17], [224,56,32,23,17], [224,56,32,23,18], [225,56,32,23,18], [225,56,32,23,18,14], [225,56,32,23,18,14], [226,56,32,23,18,14]],
+        [[112,45,27], [112,45,28], [112,45,28], [112,45,28], [112,45,28,20], [112,45,28,20], [112,45,28,21], [112,45,28,21], [112,45,28,21,16], [112,45,28,21,16], [112,45,28,21,16], [112,45,28,21,16], [112,45,28,21,16,13], [113,45,28,21,16,14], [113,45,28,21,17,14]],
+        [[75,37,24], [75,37,25], [75,38,25], [75,38,25], [75,38,25,18], [75,38,25,19], [75,38,25,19], [75,38,25,19], [75,38,25,19,15], [75,38,25,19,15], [75,38,25,19,15], [75,38,25,19,15], [75,38,25,19,15,13], [75,38,25,19,15,13], [75,38,25,19,16,13]],
+        [[56,32,22], [56,32,22], [56,32,23], [56,32,23], [56,32,23,17], [56,32,23,17], [56,32,23,18], [56,32,23,18], [56,32,23,18,14], [56,32,23,18,14], [56,32,23,18,14], [56,32,23,18,15], [56,32,23,18,15,12], [57,32,23,18,15,12], [57,33,23,18,15,12]],
     ];
 
-    private sealed record Config(int[] LogInvRates, int[] Folds, int[] QueryCounts);
+    internal sealed record Config(int[] LogInvRates, int[] Folds, int[] QueryCounts);
 
     /// <summary>The opening shape at this size and rate: the ladder geometry, then the tabulated query counts.</summary>
-    private static Config DeriveConfig(int logN, int logInvRate)
+    internal static Config DeriveConfig(int logN, int logInvRate)
     {
         bool tabulated = logInvRate >= MinLogInvRate && logInvRate <= MaxLogInvRate && logN >= Layout.MinStackedLog && logN <= Layout.MaxStackedLog;
         LeanVmRejection.Require(tabulated, LeanVmVerifierError.WhirShape);
@@ -95,18 +92,28 @@ internal static class Whir
         return new Config([.. rates], [.. folds], queries);
     }
 
-    private static ulong[] SampleQueries(Transcript transcript, ulong blockLength, int count)
+    private static ulong[] SampleQueries(ref Transcript transcript, ulong blockLength, int count)
     {
         int depth = Multilinear.Log2Strict(blockLength);
-        int perWord = 128 / depth;
+        int perWord = 192 / depth;
+        Span<ulong> limbs = stackalloc ulong[4];
+        limbs[3] = 0;
         ulong[] result = new ulong[count];
         int filled = 0;
         while (filled < count)
         {
             E sample = transcript.Sample();
-            UInt128 word = new(sample.C1, sample.C0);
+            limbs[0] = sample.C0;
+            limbs[1] = sample.C1;
+            limbs[2] = sample.C2;
             int take = Math.Min(perWord, count - filled);
-            for (int chunk = 0; chunk < take; chunk++) result[filled++] = (ulong)(word >> (chunk * depth)) & (blockLength - 1);
+            for (int chunk = 0; chunk < take; chunk++)
+            {
+                int bit = chunk * depth;
+                int index = bit / 64;
+                UInt128 word = new(limbs[index + 1], limbs[index]);
+                result[filled++] = (ulong)(word >> (bit % 64)) & (blockLength - 1);
+            }
         }
         return result;
     }
@@ -131,18 +138,19 @@ internal static class Whir
         return sum;
     }
 
-    private readonly record struct FoldRound(E Alpha, E Beta);
+    internal static void VerifyFinalQuery(E[] row, E[] rounds, ReadOnlySpan<E> folded, K[] what)
+    {
+        E value = FoldRow(row, rounds);
+        LeanVmRejection.Require(value == NovelEval(folded, what), LeanVmVerifierError.WhirFinalQuery);
+    }
 
-    /// <summary>One opened row, its lanes in eq_kernel order, folded at its domain point <paramref name="x"/> round by
-    /// round as the prover folds the lanes, F and G the lanes 2m and 2m + 1.</summary>
-    private static E FoldRow(E[] values, K x, List<FoldRound> rounds)
+    private static E FoldRow(E[] values, E[] rounds)
     {
         int length = values.Length;
-        foreach (FoldRound round in rounds)
+        foreach (E alpha in rounds)
         {
-            E affine = round.Alpha + round.Beta * x;
             length /= 2;
-            for (int i = 0; i < length; i++) values[i] = values[2 * i + 1] + affine * values[2 * i];
+            for (int i = 0; i < length; i++) values[i] = values[2 * i] + alpha * (values[2 * i] + values[2 * i + 1]);
         }
         if (length != 1) throw new InvalidOperationException("one round per lane variable");
         return values[0];
@@ -175,14 +183,7 @@ internal static class Whir
     /// <summary>
     /// Verifies the base-field multilevel opening with a one-point terminal check.
     /// </summary>
-    /// <remarks>
-    /// A level's rounds fold its lanes by the affine combiner <c>G + (alpha + beta X) F</c>, the claim carried by four
-    /// scalars a round and the weight folded at alpha, so the alphas are the weight's point. A non-final level then
-    /// commits the folded lane's low part, sends its high part, and glues its OOD claim and its queries, each opened row
-    /// folded as the lanes were and corrected by the high part. The final level sends the whole folded lane, checks the
-    /// queries against it, and closes with a sumcheck over the low part.
-    /// </remarks>
-    public static void Verify(Transcript transcript, int logN, int logInvRate, E target, Digest root, Func<E[], E> evaluateBasis)
+    public static void Verify(ref Transcript transcript, int logN, int stackLanes, int logInvRate, E target, Digest root, Func<E[], E> evaluateBasis)
     {
         Config config = DeriveConfig(logN, logInvRate);
         int levels = config.Folds.Length;
@@ -194,26 +195,18 @@ internal static class Whir
         for (int level = 0; level < levels; level++)
         {
             int foldCount = config.Folds[level];
-            List<FoldRound> rounds = new(foldCount);
-            for (int round = 0; round < foldCount; round++)
-            {
-                E[] table = transcript.NextScalars(4);
-                E u0 = table[0], w = table[1], c0 = table[2], c1 = table[3];
-                transcript.GrindCheck(FoldGrindingBits);
-                E alpha = transcript.Sample();
-                E beta = transcript.Sample();
-                claim = u0 + beta * c0 + alpha * (u0 + claim + alpha * w + beta * (c0 + c1));
-                alphas.Add(alpha);
-                rounds.Add(new FoldRound(alpha, beta));
-            }
+            (E[] rounds, E foldedClaim) = transcript.Sumcheck(claim, 3, foldCount);
+            claim = foldedClaim;
+            alphas.AddRange(rounds);
 
             int mu = logN - alphas.Count;
             bool finalLevel = level == levels - 1;
             Subspace subspace = new(mu);
-            ulong blockLength = 1UL << (mu + config.LogInvRates[level]);
-            // Level 0 committed the K witness, one leaf word per lane; every deeper level a folded E one, two words a lane.
+            int depth = mu + config.LogInvRates[level];
+            ulong blockLength = 1UL << depth;
             int lanes = 1 << foldCount;
-            int leafWords = level == 0 ? lanes : 2 * lanes;
+            int leafWords = level == 0 ? lanes : 3 * lanes;
+            int rowWords = level == 0 ? stackLanes : leafWords;
             E[] LanesOf(K[] row)
             {
                 // Level 0's leaf image is reversed into eq_kernel order.
@@ -223,22 +216,21 @@ internal static class Whir
                     for (int i = 0; i < row.Length; i++) reversed[i] = row[row.Length - 1 - i];
                     return reversed;
                 }
-                E[] values = new E[row.Length / 2];
-                for (int i = 0; i < values.Length; i++) values[i] = new E(row[2 * i].Value, row[2 * i + 1].Value);
+                E[] values = new E[row.Length / 3];
+                for (int i = 0; i < values.Length; i++) values[i] = new E(row[3 * i].Value, row[3 * i + 1].Value, row[3 * i + 2].Value);
                 return values;
             }
 
             if (finalLevel)
             {
-                E[] folded = transcript.NextScalars((1 << mu) + foldCount);
+                E[] folded = transcript.NextScalars(1 << mu);
                 transcript.GrindCheck(QueryGrindingBits);
-                ulong[] finalQueries = SampleQueries(transcript, blockLength, config.QueryCounts[level]);
-                K[][] finalWords = transcript.Merkle(currentRoot, blockLength, finalQueries, leafWords);
+                ulong[] finalQueries = SampleQueries(ref transcript, blockLength, config.QueryCounts[level]);
+                K[][] finalWords = transcript.Merkle(currentRoot, depth, finalQueries, rowWords, leafWords);
                 for (int q = 0; q < finalQueries.Length; q++)
                 {
                     K x = new(finalQueries[q]);
-                    E value = FoldRow(LanesOf(finalWords[q]), x, rounds);
-                    LeanVmRejection.Require(value == NovelEval(folded, subspace.At(x)), LeanVmVerifierError.WhirFinalQuery);
+                    VerifyFinalQuery(LanesOf(finalWords[q]), rounds, folded, subspace.At(x));
                 }
                 (E[] tail, E finalClaim) = transcript.Sumcheck(claim, 3, mu);
                 // Each glued claim is rebound at the terminal point: the alphas its level drew after it was made, then the tail.
@@ -251,25 +243,21 @@ internal static class Whir
                 return;
             }
 
-            E[] halves = transcript.NextScalars(2);
-            Digest nextRoot = Digest.FromHalves(halves[0], halves[1]);
-            E[] high = transcript.NextScalars(foldCount);
-            StackClaim ood = LeanVmVerifier.ReadOod(transcript, mu, OodGrindingBits);
+            Digest nextRoot = transcript.NextDigest();
+            StackClaim ood = LeanVmVerifier.ReadOod(ref transcript, mu);
             // The queries and lambda, one message.
             transcript.GrindCheck(QueryGrindingBits);
-            ulong[] queries = SampleQueries(transcript, blockLength, config.QueryCounts[level]);
+            ulong[] queries = SampleQueries(ref transcript, blockLength, config.QueryCounts[level]);
             E lambda = transcript.Sample();
             E[] queryWeights = E.Powers(lambda, queries.Length);
-            K[][] words = transcript.Merkle(currentRoot, blockLength, queries, leafWords);
-            // Each row folds to the folded lane at its point; less the high part it is the low part's value there.
+            K[][] words = transcript.Merkle(currentRoot, depth, queries, rowWords, leafWords);
             E batched = E.Zero;
             K[][] queryWhats = new K[queries.Length][];
             for (int q = 0; q < queries.Length; q++)
             {
                 K x = new(queries[q]);
-                K[] what = queryWhats[q] = subspace.At(x);
-                E correction = NovelEval(high, what) * what[mu];
-                batched += queryWeights[q] * (FoldRow(LanesOf(words[q]), x, rounds) + correction);
+                queryWhats[q] = subspace.At(x);
+                batched += queryWeights[q] * FoldRow(LanesOf(words[q]), rounds);
             }
             // The OOD claim takes lambda, the query batch lambda^2 times its own powers of lambda.
             claim += lambda * ood.Value;

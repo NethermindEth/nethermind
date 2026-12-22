@@ -23,7 +23,7 @@ internal readonly record struct Placement(int Variables, ulong Index)
     }
 }
 
-/// <summary>Multilinear and stacking helpers (<c>multilinear.rs</c>; <c>formal/Statement/Verifier/Multilinear.lean</c>).</summary>
+/// <summary>Multilinear and stacking helpers (<c>multilinear.rs</c>; <c>formal/Spec/Verifier/Multilinear.lean</c>).</summary>
 internal static class Multilinear
 {
     /// <summary><c>eq(i, point)</c> for every index <c>i</c>, LSB-first, at one product per entry.</summary>

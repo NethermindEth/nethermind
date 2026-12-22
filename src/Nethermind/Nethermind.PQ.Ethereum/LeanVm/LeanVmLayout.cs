@@ -90,15 +90,19 @@ internal sealed class Flushes
 
     /// <summary><see cref="Memory"/> when the column <paramref name="flag"/> is 1: the push's counter is
     /// <c>count (1 + flag (g + 1))</c>, so at 0 the pair cancels and touches no cell.</summary>
-    public void MemoryIf(int flag, Form address, int count, Form[] values)
+    public void MemoryIf(ReadOnlySpan<int> flags, Form address, int count, Form[] values)
     {
-        Form counter = Form.Column(count, 0) + Form.Product(flag, count, 1) + Form.Product(flag, count, 0);
+        Form counter = Form.Column(count, 0);
+        foreach (int flag in flags) counter += Form.Product(flag, count, 1) + Form.Product(flag, count, 0);
         Counted([Form.Constant(Layout.SepMem), address], counter, count, values);
     }
 
     /// <summary>The cell's limbs are the named columns, a missing high one zero.</summary>
-    public void MemoryColumns(Form address, int count, params int[] columns) =>
-        Memory(address, count, [columns.Length > 0 ? Form.Column(columns[0], 0) : Form.Constant(E.Zero), columns.Length > 1 ? Form.Column(columns[1], 0) : Form.Constant(E.Zero)]);
+    public void MemoryColumns(Form address, int count, params int[] columns)
+    {
+        Form Limb(int i) => i < columns.Length ? Form.Column(columns[i], 0) : Form.Constant(E.Zero);
+        Memory(address, count, [Limb(0), Limb(1), Limb(2)]);
+    }
 }
 
 /// <summary>One instruction's table: its columns, its bus flushes, its constraints.</summary>
@@ -117,7 +121,7 @@ internal sealed class Table(int opcode, string[] columns, Flushes flushes, Func<
 
 /// <summary>
 /// The instruction tables, their bus flushes, and where every committed column sits in the stack (<c>layout.rs</c>;
-/// <c>formal/Statement/Verifier/Layout.lean</c>).
+/// <c>formal/Spec/Verifier/Layout.lean</c>).
 /// </summary>
 internal sealed class Layout
 {
@@ -127,12 +131,13 @@ internal sealed class Layout
     /// <summary>The proof system's version, leading the Fiat-Shamir IV's preimage.</summary>
     public static ReadOnlySpan<byte> Tag => "leanvm-v1"u8;
 
-    public const int NumGlobalColumns = 5;
+    public const int NumGlobalColumns = 6;
     public const int Memory0 = 0;
     public const int Memory1 = 1;
-    public const int MemoryFinalCounters = 2;
-    public const int BytecodeFinalCounters = 3;
-    public const int QKeccak = 4;
+    public const int Memory2 = 2;
+    public const int MemoryFinalCounters = 3;
+    public const int BytecodeFinalCounters = 4;
+    public const int QKeccak = 5;
 
     public const int KBits = 64;
     public const int KeccakDepth = 12;
@@ -157,21 +162,30 @@ internal sealed class Layout
     public static readonly E SepMem = E.Gen;
     public static readonly E SepBytecode = new(4, 0);
 
-    private static readonly string[] ArithColumns = ["pc", "fp", "o_a", "o_b", "o_c", "va_0", "va_1", "vb_0", "vb_1", "cnt_a", "cnt_b", "cnt_c", "cnt_bc"];
-    private static readonly string[] SetColumns = ["pc", "fp", "o", "k_0", "k_1", "cnt", "cnt_bc"];
-    private static readonly string[] DerefColumns = ["pc", "fp", "o1", "o2", "o3", "f_pc", "f_fp", "ptr", "v3_0", "v3_1", "cnt_ptr", "cnt_target", "cnt_local", "cnt_bc"];
+    private static readonly string[] ArithColumns = ["pc", "fp", "o_a", "o_b", "o_c", "va_0", "va_1", "va_2", "vb_0", "vb_1", "vb_2", "cnt_a", "cnt_b", "cnt_c", "cnt_bc"];
+    private static readonly string[] SetColumns = ["pc", "fp", "o", "k_0", "k_1", "k_2", "cnt", "cnt_bc"];
+    private static readonly string[] DerefColumns = ["pc", "fp", "o1", "o2", "o3", "f_pc", "f_fp", "ptr", "v3_0", "v3_1", "v3_2", "cnt_ptr", "cnt_target", "cnt_local", "cnt_bc"];
     private static readonly string[] JumpColumns = ["pc", "fp", "o_c", "o_d", "o_f", "v_cond", "v_pc", "v_fp", "cnt_c", "cnt_d", "cnt_f", "cnt_bc", "w", "b"];
     // KECCAK's columns: these, then the input lanes, the output lanes, a read count for each cell read then each
     // written, and cnt_bc. The value lanes are not committed in the table: an input lane is one of q_keccak's slots,
     // and the output lanes' claims are the Keccak reduction's claim on the output.
-    private static readonly string[] KeccakHead = ["pc", "fp", "o_m0", "o_m1", "o_m2", "o_m3", "o_tail", "o_b8", "o_cap", "o_out", "odd_in", "odd_out", "out_two", "out_all", "free"];
+    private static readonly string[] KeccakHead =
+    [
+        "pc", "fp", "F", "part_b", "part_a", "o_m0", "o_m1", "o_m2", "o_m3", "o_tail", "o_b8", "o_cap", "o_out",
+        "o_x0", "o_x1", "fill", "fill_b", "fill_a"
+    ];
     private const int KeccakCells = 13;
+    private const int KeccakSlotCells = 4;
+    private const int KeccakReadCells = KeccakCells + KeccakSlotCells;
+    public const int KeccakFlags = 13;
+    public static readonly int KeccakFlagCol = Col(KeccakHead, "F");
+    public static readonly int KeccakPartBCol = Col(KeccakHead, "part_b");
+    public static readonly int KeccakPartACol = Col(KeccakHead, "part_a");
     public static readonly int KeccakIn = KeccakHead.Length;
     public static readonly int KeccakOut = KeccakIn + LeanVmHash.StateLanes;
-    public static readonly int KeccakCnt = KeccakOut + LeanVmHash.StateLanes;
-    private static readonly int KeccakCntBc = KeccakCnt + 2 * KeccakCells;
-
-    /// <summary>Slots of the run the committed states occupy, and the ones they leave over.</summary>
+    public static readonly int KeccakInw = KeccakOut + KeccakGkr.OutputWords;
+    public static readonly int KeccakCnt = KeccakInw + KeccakGkr.InputWords;
+    private static readonly int KeccakCntBc = KeccakCnt + KeccakReadCells + KeccakCells;
     public static readonly int QKeccakSlots = LeanVmHash.StateLanes * (LeanVmHash.Rounds / KeccakDepth);
     public static readonly int QKeccakSpare = (1 << Multilinear.Log2Ceil((ulong)QKeccakSlots)) - QKeccakSlots;
 
@@ -192,6 +206,7 @@ internal sealed class Layout
     public required BusBlock[] Count { get; init; }
     /// <summary>Where each column sits, null for a column nothing commits: the KECCAK output lanes.</summary>
     public required Placement?[] Placements { get; init; }
+    public required int StackLanes { get; init; }
     public required int StackLog { get; init; }
     public required int[] TableLogHeights { get; init; }
     public required KeccakShape Keccak { get; init; }
@@ -225,18 +240,22 @@ internal sealed class Layout
         string[] c = ArithColumns;
         int pc = Col(c, "pc"), fp = Col(c, "fp"), oA = Col(c, "o_a"), oB = Col(c, "o_b"), oC = Col(c, "o_c");
         int cntA = Col(c, "cnt_a"), cntB = Col(c, "cnt_b"), cntC = Col(c, "cnt_c"), cntBc = Col(c, "cnt_bc");
-        int[] va = [Col(c, "va_0"), Col(c, "va_1")];
-        int[] vb = [Col(c, "vb_0"), Col(c, "vb_1")];
+        int[] va = [Col(c, "va_0"), Col(c, "va_1"), Col(c, "va_2")];
+        int[] vb = [Col(c, "vb_0"), Col(c, "vb_1"), Col(c, "vb_2")];
         Flushes flushes = new();
         flushes.StateStep(pc, fp);
         flushes.Bytecode(pc, cntBc, opcode, [Form.Column(oA, 0), Form.Column(oB, 0), Form.Column(oC, 0), Form.Constant(E.Zero), Form.Constant(E.Zero)]);
         flushes.MemoryColumns(Form.Product(fp, oA, 0), cntA, va);
         flushes.MemoryColumns(Form.Product(fp, oB, 0), cntB, vb);
+        Form Product(int a, int b) => Form.Product(va[a], vb[b], 0);
+        Form Xor(int i) => Form.Column(va[i], 0) + Form.Column(vb[i], 0);
         Form[] result = multiply
-            // Each product lane's terms g^e va_j vb_k: y^2 = x y + 1, and x = g.
-            ? [Form.Product(va[0], vb[0], 0) + Form.Product(va[1], vb[1], 0),
-               Form.Sum([Form.Product(va[0], vb[1], 0), Form.Product(va[1], vb[0], 0), Form.Product(va[1], vb[1], 1)])]
-            : [Form.Column(va[0], 0) + Form.Column(vb[0], 0), Form.Column(va[1], 0) + Form.Column(vb[1], 0)];
+            ? [
+                Product(0, 0) + Product(1, 2) + Product(2, 1),
+                Product(0, 1) + Product(1, 0) + Product(1, 2) + Product(2, 1) + Product(2, 2),
+                Product(0, 2) + Product(1, 1) + Product(2, 0) + Product(2, 2),
+            ]
+            : [Xor(0), Xor(1), Xor(2)];
         flushes.Memory(Form.Product(fp, oC, 0), cntC, result);
         return flushes;
     }
@@ -245,10 +264,10 @@ internal sealed class Layout
     {
         string[] c = SetColumns;
         int pc = Col(c, "pc"), fp = Col(c, "fp"), o = Col(c, "o"), cnt = Col(c, "cnt"), cntBc = Col(c, "cnt_bc");
-        int[] k = [Col(c, "k_0"), Col(c, "k_1")];
+        int[] k = [Col(c, "k_0"), Col(c, "k_1"), Col(c, "k_2")];
         Flushes flushes = new();
         flushes.StateStep(pc, fp);
-        flushes.Bytecode(pc, cntBc, OpSet, [Form.Column(o, 0), Form.Column(k[0], 0), Form.Column(k[1], 0), Form.Constant(E.Zero), Form.Constant(E.Zero)]);
+        flushes.Bytecode(pc, cntBc, OpSet, [Form.Column(o, 0), Form.Column(k[0], 0), Form.Column(k[1], 0), Form.Column(k[2], 0), Form.Constant(E.Zero)]);
         flushes.MemoryColumns(Form.Product(fp, o, 0), cnt, k);
         return flushes;
     }
@@ -259,10 +278,10 @@ internal sealed class Layout
         int pc = Col(c, "pc"), fp = Col(c, "fp"), o1 = Col(c, "o1"), o2 = Col(c, "o2"), o3 = Col(c, "o3");
         int fPc = Col(c, "f_pc"), fFp = Col(c, "f_fp"), ptr = Col(c, "ptr");
         int cntPtr = Col(c, "cnt_ptr"), cntTarget = Col(c, "cnt_target"), cntLocal = Col(c, "cnt_local"), cntBc = Col(c, "cnt_bc");
-        int[] v3 = [Col(c, "v3_0"), Col(c, "v3_1")];
+        int[] v3 = [Col(c, "v3_0"), Col(c, "v3_1"), Col(c, "v3_2")];
         Form[] Gated(int lane) => [Form.Column(lane, 0), Form.Product(fPc, lane, 0), Form.Product(fFp, lane, 0)];
         // v2 = (1 + f_pc + f_fp) v3 + f_pc (g^2 pc) + f_fp fp, lane-wise: only the low lane takes the K-valued sources.
-        Form[] store = [Form.Sum([.. Gated(v3[0]), Form.Product(fPc, pc, 2), Form.Product(fFp, fp, 0)]), Form.Sum(Gated(v3[1]))];
+        Form[] store = [Form.Sum([.. Gated(v3[0]), Form.Product(fPc, pc, 2), Form.Product(fFp, fp, 0)]), Form.Sum(Gated(v3[1])), Form.Sum(Gated(v3[2]))];
         Flushes flushes = new();
         flushes.StateStep(pc, fp);
         flushes.Bytecode(pc, cntBc, OpDeref, [Form.Column(o1, 0), Form.Column(o2, 0), Form.Column(o3, 0), Form.Column(fPc, 0), Form.Column(fFp, 0)]);
@@ -339,19 +358,21 @@ internal sealed class Layout
     private static Flushes FlushesKeccak()
     {
         string[] c = KeccakHead;
-        int pc = Col(c, "pc"), fp = Col(c, "fp"), free = Col(c, "free");
+        int pc = Col(c, "pc"), fp = Col(c, "fp"), fill = Col(c, "fill");
+        int fillB = Col(c, "fill_b"), fillA = Col(c, "fill_a");
         int[] oM = [Col(c, "o_m0"), Col(c, "o_m1"), Col(c, "o_m2"), Col(c, "o_m3")];
         int oTail = Col(c, "o_tail"), oB8 = Col(c, "o_b8"), oCap = Col(c, "o_cap"), oOut = Col(c, "o_out");
-        int inOdd = Col(c, "odd_in"), outOdd = Col(c, "odd_out"), outTwo = Col(c, "out_two"), outAll = Col(c, "out_all");
+        int[] x = [Col(c, "o_x0"), Col(c, "o_x1")];
+        int inOdd = KeccakInw, outOdd = KeccakInw + 1, val = KeccakInw + 2, state = KeccakInw + 3;
+        int Place(int index) => KeccakInw + 5 + index;
         Flushes flushes = new();
         flushes.StateStep(pc, fp);
-        int[] operands = [.. oM, oTail, oB8, oCap, oOut, inOdd, outOdd, outTwo, outAll];
+        int[] operands = [.. oM, oTail, oB8, oCap, oOut, .. x, KeccakFlagCol];
         Form[] operandForms = new Form[operands.Length];
         for (int i = 0; i < operands.Length; i++) operandForms[i] = Form.Column(operands[i], 0);
         flushes.Bytecode(pc, KeccakCntBc, OpKeccak, operandForms);
-        // The thirteen cells read (four addressed ones, the tail run, b8, the cap run), then the thirteen written, each
-        // holding its lanes in the layout its flag names: a read cell's free lane is the column free, a written one's
-        // zero. Output cell 0 is always written, cell 1 when out_two is 1, and cells 2..13 when out_all is 1.
+        // A state write covers every output cell. Placing 20 bytes normally writes two cells,
+        // with a third cell needed only at byte offset 14.
         Form Address(int cell) => cell switch
         {
             < 4 => Form.Product(fp, oM[cell], 0),
@@ -360,17 +381,78 @@ internal sealed class Layout
             _ => Form.Product(fp, oCap, (ulong)cell - 9),
         };
         (int Lo, int Hi)[] even = KeccakCellLanes(false), odd = KeccakCellLanes(true);
-        foreach ((int side, int lanes, int flag, int missing) in new[] { (0, KeccakIn, inOdd, free), (1, KeccakOut, outOdd, -1) })
+        Form Value(int from, int to, int at)
         {
-            int Lane(int lane) => lane >= 0 ? lanes + lane : -1;
-            for (int cell = 0; cell < KeccakCells; cell++)
+            if (from >= to) return Form.Constant(E.Zero);
+            int column = from % 8 == 0 && to == from + 8 && at == 0
+                ? KeccakIn + from / 8
+                : KeccakInw + KeccakGkr.ValueWord(from, to, at);
+            return Form.Product(val, column, 0);
+        }
+
+        static int Lane(int start, int lane) => lane < 0 ? -1 : start + lane;
+        Form Input(int e, int o)
+        {
+            int from = Math.Max(42, 8 * e);
+            int to = Math.Min(82, 8 * e + 8);
+            return LayoutLimb(Lane(KeccakIn, e), Lane(KeccakIn, o), inOdd, fill) + Value(from, to, from % 8);
+        }
+
+        for (int cell = 0; cell < KeccakCells; cell++)
+        {
+            Form lo = Input(even[cell].Lo, odd[cell].Lo);
+            Form hi = Input(even[cell].Hi, odd[cell].Hi);
+            flushes.Memory(Address(cell), KeccakCnt + cell, [lo, hi, Form.Constant(E.Zero)]);
+        }
+
+        for (int k = 0; k < KeccakSlotCells; k++)
+        {
+            int start = 42 + (k / 2) * 20;
+            int at = start + 16 * (k % 2);
+            Form Limb(int from) => Value(from, Math.Min(from + 8, start + 20), 0);
+            Form address = Form.Product(fp, x[k / 2], (ulong)(k % 2));
+            flushes.Memory(address, KeccakCnt + KeccakCells + k, [Limb(at), Limb(at + 8), Form.Constant(E.Zero)]);
+        }
+
+        // A placed 20-byte value starts at an even byte offset and may span three cells.
+        static int PlacedCells(int offset) => (offset + 20 + 15) / 16;
+        Form Output(int e, int o, int k)
+        {
+            Form form = LayoutLimb(Lane(KeccakOut, e), Lane(KeccakOut, o), outOdd, -1);
+            for (int i = 0; i < 8; i++)
             {
-                Form[] values = [LayoutLimb(Lane(even[cell].Lo), Lane(odd[cell].Lo), flag, missing), LayoutLimb(Lane(even[cell].Hi), Lane(odd[cell].Hi), flag, missing)];
-                int count = KeccakCnt + KeccakCells * side + cell;
-                if (side == 0) flushes.Memory(Address(cell), count, values);
-                else if (cell == 0) flushes.Memory(Form.Product(fp, oOut, 0), count, values);
-                else flushes.MemoryIf(cell == 1 ? outTwo : outAll, Form.Product(fp, oOut, (ulong)cell), count, values);
+                int offset = 2 * i;
+                if (k >= 2 * PlacedCells(offset)) continue;
+                Form Term(int column) => Form.Product(Place(i), column, 0);
+                form += Term(KeccakOut + k);
+                int from = 8 * k, to = from + 8;
+                if (to <= offset) form += Term(fillB);
+                else if (from >= offset + 20) form += Term(fillA);
+                else
+                {
+                    form += Term(KeccakOut + KeccakGkr.WindowWord(from - offset));
+                    int below = offset - from;
+                    int past = to - (offset + 20);
+                    if (below > 0) form += Term(KeccakInw + KeccakGkr.PartLow + below / 2 - 1);
+                    if (past > 0)
+                    {
+                        form += Term(KeccakPartACol);
+                        form += Term(KeccakInw + KeccakGkr.PartLow + 3 + (8 - past) / 2 - 1);
+                    }
+                }
             }
+            return form;
+        }
+
+        for (int cell = 0; cell < KeccakCells; cell++)
+        {
+            Form lo = Output(even[cell].Lo, odd[cell].Lo, 2 * cell);
+            Form hi = Output(even[cell].Hi, odd[cell].Hi, 2 * cell + 1);
+            Form address = Form.Product(fp, oOut, (ulong)cell);
+            int count = KeccakCnt + KeccakReadCells + cell;
+            Form[] values = [lo, hi, Form.Constant(E.Zero)];
+            if (cell < 2) flushes.Memory(address, count, values);
+            else flushes.MemoryIf(cell == 2 ? [state, Place(7)] : [state], address, count, values);
         }
         return flushes;
     }
@@ -394,8 +476,9 @@ internal sealed class Layout
     {
         List<string> columns = [.. KeccakHead];
         for (int lane = 0; lane < LeanVmHash.StateLanes; lane++) columns.Add($"in_{lane}");
-        for (int lane = 0; lane < LeanVmHash.StateLanes; lane++) columns.Add($"out_{lane}");
-        for (int cell = 0; cell < 2 * KeccakCells; cell++) columns.Add($"cnt_{cell}");
+        for (int lane = 0; lane < KeccakGkr.OutputWords; lane++) columns.Add($"out_{lane}");
+        for (int i = 0; i < KeccakGkr.InputWords; i++) columns.Add($"inw_{i}");
+        for (int cell = 0; cell < KeccakReadCells + KeccakCells; cell++) columns.Add($"cnt_{cell}");
         columns.Add("cnt_bc");
         return [.. columns];
     }
@@ -412,7 +495,7 @@ internal sealed class Layout
         // A padding row is zero, but for KECCAK's output lanes: a padding row permutes zeros.
         ulong[] output = new ulong[LeanVmHash.StateLanes];
         LeanVmHash.Permute(output);
-        for (int lane = 0; lane < output.Length; lane++) keccak.Padding[KeccakOut + lane] = new E(output[lane], 0);
+        KeccakGkr.WriteOutputWords(output, keccak.Padding.AsSpan(KeccakOut, KeccakGkr.OutputWords));
         return
         [
             new Table(OpXor, ArithColumns, FlushesArith(OpXor, false), NoConstraints),
@@ -451,7 +534,7 @@ internal sealed class Layout
     private static int[] ColumnKappas(Table[] tables, int logMemory, int logBytecode, int[] logHeights)
     {
         KeccakShape keccak = new(logHeights[OpKeccak], KeccakDepth);
-        List<int> kappas = [logMemory, logMemory, logMemory, logBytecode, keccak.LogSteps + keccak.SlotBits];
+        List<int> kappas = [logMemory, logMemory, logMemory, logMemory, logBytecode, keccak.LogSteps + keccak.SlotBits];
         foreach (Table table in tables)
             for (int i = 0; i < table.Width; i++) kappas.Add(logHeights[table.Opcode]);
         return [.. kappas];
@@ -459,18 +542,22 @@ internal sealed class Layout
 
     /// <summary>The stack of columns of these log sizes: each stacked column's offset, and its log size, floored at
     /// the PCS minimum. A column q_keccak carries, and a KECCAK output lane, gets no block of its own.</summary>
-    private static (Dictionary<int, ulong> Offsets, int StackLog) Stack(int[] kappas)
+    private static (Dictionary<int, ulong> Offsets, int StackLog, int StackLanes) Stack(int[] kappas)
     {
         int outputsStart = GlobalColumnBases[OpKeccak] + KeccakOut;
         List<int> blocks = [];
         for (int column = 0; column < kappas.Length; column++)
-            if (QKeccakSlot(column) < 0 && !(column >= outputsStart && column < outputsStart + LeanVmHash.StateLanes)) blocks.Add(column);
+            if (QKeccakSlot(column) < 0 && !(column >= outputsStart && column < GlobalColumnBases[OpKeccak] + KeccakCnt)) blocks.Add(column);
         int[] blockKappas = new int[blocks.Count];
         for (int i = 0; i < blockKappas.Length; i++) blockKappas[i] = kappas[blocks[i]];
         (ulong[] offsets, int totalLog) = Multilinear.StackOffsets(blockKappas);
         Dictionary<int, ulong> byColumn = [];
         for (int i = 0; i < blocks.Count; i++) byColumn[blocks[i]] = offsets[i];
-        return (byColumn, Math.Max(MinStackedLog, totalLog));
+        int stackLog = Math.Max(MinStackedLog, totalLog);
+        ulong placed = 0;
+        foreach (int kappa in blockKappas) placed += 1UL << kappa;
+        ulong laneLength = 1UL << (stackLog - Whir.InitialFoldingFactor);
+        return (byColumn, stackLog, (int)((placed + laneLength - 1) / laneLength));
     }
 
     public static Layout Build(LeanVmBytecode bytecode, ulong logMemory, ReadOnlySpan<ulong> tableRows)
@@ -487,7 +574,7 @@ internal sealed class Layout
         (BusBlock[] push, BusBlock[] pull, BusBlock[] count) = TableBusBlocks(tables, logHeights, tableRows);
         KeccakShape keccak = new(logHeights[OpKeccak], KeccakDepth);
         int[] kappas = ColumnKappas(tables, (int)logMemory, logBytecode, logHeights);
-        (Dictionary<int, ulong> offsets, int stackLog) = Stack(kappas);
+        (Dictionary<int, ulong> offsets, int stackLog, int stackLanes) = Stack(kappas);
         Placement?[] placements = new Placement?[kappas.Length];
         for (int column = 0; column < kappas.Length; column++)
         {
@@ -506,6 +593,7 @@ internal sealed class Layout
             Count = count,
             Placements = placements,
             StackLog = stackLog,
+            StackLanes = stackLanes,
             TableLogHeights = logHeights,
             Keccak = keccak,
         };

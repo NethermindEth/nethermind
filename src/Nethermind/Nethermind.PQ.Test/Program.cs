@@ -2,7 +2,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Nethermind.PQ.Hashing;
 
-// Run with: dotnet run -c Release --project tests/Nethermind.PQ.Tests [-- --filter <name[|name]>] [--quick]
+// Run with: dotnet run -c Release --project tests/Nethermind.PQ.Tests [-- --filter <name[|name]>] [--quick] [--require-native]
 string[]? filters = null;
 for (int i = 0; i < args.Length; i++)
 {
@@ -10,7 +10,8 @@ for (int i = 0; i < args.Length; i++)
     {
         case "--filter" when i + 1 < args.Length: filters = args[++i].Split('|'); break;
         case "--quick": TestOptions.Quick = true; break;
-        default: Console.WriteLine("Options: --filter <name[|name]> --quick"); return 2;
+        case "--require-native": TestOptions.RequireNative = true; break;
+        default: Console.WriteLine("Options: --filter <name[|name]> --quick --require-native"); return 2;
     }
 }
 Console.WriteLine($"{RuntimeInformation.FrameworkDescription}; {RuntimeInformation.OSDescription}; process {RuntimeInformation.ProcessArchitecture}; Keccak states per instruction: {KeccakF1600.VectorWidth}");
@@ -33,10 +34,18 @@ Console.WriteLine($"{RuntimeInformation.FrameworkDescription}; {RuntimeInformati
     ("Readme", ReadmeTests.Run),
 ];
 
+bool Selected(string name) => filters is null || Array.Exists(filters, f => name.Contains(f, StringComparison.OrdinalIgnoreCase));
+
+if (TestOptions.RequireNative && !Selected("LeanVm"))
+{
+    Console.WriteLine("--require-native needs the LeanVm group.");
+    return 2;
+}
+
 Stopwatch total = Stopwatch.StartNew();
 foreach ((string name, Action run) in groups)
 {
-    if (filters is not null && !Array.Exists(filters, f => name.Contains(f, StringComparison.OrdinalIgnoreCase))) continue;
+    if (!Selected(name)) continue;
     long before = Check.Count;
     Stopwatch watch = Stopwatch.StartNew();
     run();

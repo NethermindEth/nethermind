@@ -46,15 +46,6 @@ internal static class ReadmeTests
             Check.True(valid20, "leanSPHINCS n20 example");
         }
         {
-            // leanSPHINCS of ethereum/lean-sphincs: 40-byte messages; the profile is part of the key.
-            using LeanSphincsN20PrivateKey key20 = LeanSphincsN20PrivateKey.Generate(LeanSphincsN20Profile.Standard, maxDegreeOfParallelism: 0);
-            byte[] message20 = new byte[LeanSphincsN20.MessageSize];
-            byte[] signature20 = new byte[LeanSphincsN20.SignatureSize];    // 6,772 bytes
-            key20.Sign(message20, signature20);
-            bool valid20 = LeanSphincsN20.Verify(key20.PublicKey, message20, signature20);
-            Check.True(valid20, "leanSPHINCS n20 example");
-        }
-        {
             // SLH-DSA of FIPS 205: any of the twelve sets, any message length, an optional context.
             SlhDsaParameters set = SlhDsaParameters.Sha2_128f;
             using SlhDsaPrivateKey key = SlhDsaPrivateKey.Generate(set);
@@ -90,7 +81,7 @@ internal static class ReadmeTests
             byte[] proof = File.ReadAllBytes(Check.DataFile("LeanVmRoot.proof"));
             (byte[] leanXmssClaims, byte[] leanSphincsClaims) = LeanVmReference.ReadClaims(File.ReadAllBytes(Check.DataFile("LeanVmRoot.claims")));
 
-            // A leanVM aggregate: one proof for many claims, each a 32-byte public key then the 32-byte message it signed.
+            // A leanVM aggregate: one proof for many claims, each a 40-byte public key then the 40-byte message it signed.
             LeanVmAggregate.Prepare();                                      // optional: loads the aggregation program now
             bool valid = LeanVmAggregate.Verify(proof, leanXmssClaims, leanSphincsClaims);
             Check.True(valid, "leanVM example");

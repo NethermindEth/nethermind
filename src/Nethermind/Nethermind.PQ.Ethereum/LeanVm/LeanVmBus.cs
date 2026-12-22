@@ -15,21 +15,17 @@ internal sealed record ColumnClaim(int Column, E[] Point, E Value)
 /// <summary>A claim on the committed stack: the weight it puts on the stack, and the value it claims for it.</summary>
 internal sealed record StackClaim(Func<E[], E> Weight, E Value);
 
-/// <summary>Bus balance and decomposition, then the table sumcheck (<c>bus.rs</c>; <c>formal/Statement/Verifier/Bus.lean</c>).</summary>
+/// <summary>Bus balance and decomposition, then the table sumcheck (<c>bus.rs</c>; <c>formal/Spec/Verifier/Bus.lean</c>).</summary>
 internal static class Bus
 {
     /// <summary>The trees the bus GKR batches, in its order: push, pull, then the count tree.</summary>
     public const int Trees = 3;
 
-    /// <summary>The grind before the fingerprint: unequal push and pull multisets pass the product check with
-    /// probability at most <c>2^mu / |E|</c>.</summary>
-    public static int GrindingBits(int mu) => Transcript.GrindingBits(UInt128.One << mu);
-
     /// <summary>
     /// The batched GKR over the <see cref="Trees"/> trees: the push and pull trees' one root, then the count root; then
     /// each layer from the root down. Returns the count root, the point zeta and the trees' leaf values there.
     /// </summary>
-    private static (E CountRoot, E[] Point, E[] Values) VerifyGkrGrandProducts(int depth, Transcript transcript)
+    private static (E CountRoot, E[] Point, E[] Values) VerifyGkrGrandProducts(int depth, ref Transcript transcript)
     {
         E shared = transcript.NextScalar();
         E count = transcript.NextScalar();
@@ -41,7 +37,6 @@ internal static class Bus
         {
             // Two levels a step. An odd depth starts with one.
             int step = layer % 2 == 1 ? 1 : 2;
-            transcript.GrindCheck(Transcript.GrindingBits(Trees - 1));
             E combiner = transcript.Sample();
             E claim = Multilinear.PolyEval(values, combiner);
             E?[] equalities = new E?[point.Length];
@@ -59,10 +54,6 @@ internal static class Bus
             }
             LeanVmRejection.Require(sumcheckClaim == Multilinear.PolyEval(products, combiner), LeanVmVerifierError.GkrLayer);
 
-            // Each child's multilinear is degree `step` in y. The last layer's are zeta's first coordinates, which the
-            // table sumcheck's zerocheck also reads, `step` more.
-            bool last = layer == step;
-            transcript.GrindCheck(Transcript.GrindingBits((UInt128)(step << (last ? 1 : 0))));
             E[] y = transcript.Samples(step);
             values = new E[Trees];
             for (int tree = 0; tree < Trees; tree++) values[tree] = Multilinear.Evaluate(children[tree], y);
@@ -95,11 +86,11 @@ internal static class Bus
 
     /// <summary>What the bus leaves: the column claims, where the bytecode sumcheck leaves the stacked bytecode, the
     /// GKR point zeta, each table's forms per tree, and what the tables owe each tree.</summary>
-    public sealed record BusResult(List<ColumnClaim> Claims, E[] BytecodePoint, E[] Point, Form[][] Forms, E[] Totals);
+    public sealed record BusResult(List<ColumnClaim> Claims, E[] BytecodePoint, E BytecodeValue, E[] Point, Form[][] Forms, E[] Totals);
 
-    /// <summary>The bus, in stream order: the grind and the fingerprint, a weight per tuple slot; the batched GKR; the
+    /// <summary>The bus, in stream order: the fingerprint, a weight per tuple slot; the batched GKR; the
     /// framework blocks' committed columns at zeta; the bytecode's share and its sumcheck.</summary>
-    public static BusResult VerifyBalance(Layout layout, Transcript transcript)
+    public static BusResult VerifyBalance(Layout layout, ref Transcript transcript)
     {
         int[] frameworkLogRows = [0, layout.LogMemory, layout.LogBytecode]; // state, memory, bytecode
         BusLayout pushLayout = MakeBusLayout(frameworkLogRows, layout.Push);
@@ -107,23 +98,23 @@ internal static class Bus
         BusLayout countLayout = MakeBusLayout([], layout.Count);
         LeanVmRejection.Require(pushLayout.Depth < 64, LeanVmVerifierError.AnnouncedTableSizes);
 
-        transcript.GrindCheck(GrindingBits(pushLayout.Depth));
         E[] weights = transcript.Samples(1 << Layout.BusBits);
         E beta = transcript.Sample();
-        (E countRoot, E[] point, E[] treeValues) = VerifyGkrGrandProducts(pushLayout.Depth, transcript);
+        (E countRoot, E[] point, E[] treeValues) = VerifyGkrGrandProducts(pushLayout.Depth, ref transcript);
         LeanVmRejection.Require(!countRoot.IsZero, LeanVmVerifierError.BusCountZero);
 
         // The framework blocks' committed columns, in the order the trees first name them: the memory image on push,
         // then each array's final count on pull.
         E[] memoryLow = point[..layout.LogMemory];
         E[] bytecodeLow = point[..layout.LogBytecode];
-        E[] memory = transcript.NextScalars(2);
+        E[] memory = transcript.NextScalars(3);
         E memoryFinal = transcript.NextScalar();
         E bytecodeFinal = transcript.NextScalar();
         List<ColumnClaim> claims =
         [
             new(Layout.Memory0, memoryLow, memory[Layout.Memory0]),
             new(Layout.Memory1, memoryLow, memory[Layout.Memory1]),
+            new(Layout.Memory2, memoryLow, memory[Layout.Memory2]),
             new(Layout.MemoryFinalCounters, memoryLow, memoryFinal),
             new(Layout.BytecodeFinalCounters, bytecodeLow, bytecodeFinal),
         ];
@@ -137,14 +128,13 @@ internal static class Bus
         E bytecodeValue = transcript.NextScalar();
         E[] bytecodePoint = Multilinear.Concat(bytecodeLow, slotPoint);
         LeanVmRejection.Require(slotClaim == Multilinear.Dot(Multilinear.EqKernel(slotPoint), weights) * bytecodeValue, LeanVmVerifierError.BytecodeShare);
-        LeanVmRejection.Require(layout.Bytecode.Evaluate(bytecodePoint) == bytecodeValue, LeanVmVerifierError.BytecodeValue);
 
         // The three framework tuples, each its coordinates weighted by the slots' weights. Push seeds each array at
         // count one, pull finalizes it with the committed final count and ends at the last pc.
         E[] Framework(E pc, E memoryCount, E bytecodeCount) =>
         [
             Multilinear.Dot(weights.AsSpan(0, 3), [Layout.SepState, pc, Layout.GPow(0)]),
-            Multilinear.Dot(weights.AsSpan(0, 5), [Layout.SepMem, memoryIndex, memoryCount, memory[0], memory[1]]),
+            Multilinear.Dot(weights.AsSpan(0, 6), [Layout.SepMem, memoryIndex, memoryCount, memory[0], memory[1], memory[2]]),
             Multilinear.Dot(weights.AsSpan(0, 3), [Layout.SepBytecode, bytecodeIndex, bytecodeCount]) + bytecodeShare,
         ];
 
@@ -194,7 +184,7 @@ internal static class Bus
             totals[side] = treeValues[side] + known + selectorSum + E.One + paddingRows;
         }
 
-        return new BusResult(claims, bytecodePoint, point, forms, totals);
+        return new BusResult(claims, bytecodePoint, bytecodeValue, point, forms, totals);
     }
 
     /// <summary>
@@ -203,7 +193,7 @@ internal static class Bus
     /// </summary>
     public static (E[] Point, E[] Values)[] TableSumcheck(
         Table[] tables, int[] tableLogHeights, Form[][] busForms, ReadOnlySpan<E> constraintPowers, ReadOnlySpan<E> formPowers,
-        E[] equalityPoint, E target, Transcript transcript)
+        E[] equalityPoint, E target, ref Transcript transcript)
     {
         int rounds = 0;
         foreach (int height in tableLogHeights) rounds = Math.Max(rounds, height);

@@ -3,7 +3,7 @@ using Nethermind.PQ.Hashing;
 
 namespace Nethermind.PQ.Ethereum.LeanVm;
 
-/// <summary>A 256-bit digest as four little-endian 64-bit words (<c>hash.rs</c>; <c>formal/Statement/Keccak.lean</c>).</summary>
+/// <summary>A 256-bit digest as four little-endian 64-bit words (<c>hash.rs</c>; <c>formal/Spec/Keccak.lean</c>).</summary>
 internal readonly struct Digest(ulong w0, ulong w1, ulong w2, ulong w3) : IEquatable<Digest>
 {
     public readonly ulong W0 = w0;
@@ -17,12 +17,10 @@ internal readonly struct Digest(ulong w0, ulong w1, ulong w2, ulong w3) : IEquat
         BinaryPrimitives.ReadUInt64LittleEndian(bytes[16..]),
         BinaryPrimitives.ReadUInt64LittleEndian(bytes[24..]));
 
-    /// <summary>Its two 128-bit halves, the one form a digest travels in.</summary>
+    /// <summary>Two 128-bit halves zero-extended into the challenge field.</summary>
     public E Low => new(W0, W1);
 
     public E High => new(W2, W3);
-
-    public static Digest FromHalves(E low, E high) => new(low.C0, low.C1, high.C0, high.C1);
 
     public void WriteTo(Span<byte> destination)
     {
@@ -30,13 +28,6 @@ internal readonly struct Digest(ulong w0, ulong w1, ulong w2, ulong w3) : IEquat
         BinaryPrimitives.WriteUInt64LittleEndian(destination[8..], W1);
         BinaryPrimitives.WriteUInt64LittleEndian(destination[16..], W2);
         BinaryPrimitives.WriteUInt64LittleEndian(destination[24..], W3);
-    }
-
-    public byte[] ToBytes()
-    {
-        byte[] bytes = new byte[32];
-        WriteTo(bytes);
-        return bytes;
     }
 
     public static bool operator ==(Digest a, Digest b) => a.Equals(b);
@@ -50,7 +41,7 @@ internal readonly struct Digest(ulong w0, ulong w1, ulong w2, ulong w3) : IEquat
     public override int GetHashCode() => HashCode.Combine(W0, W1, W2, W3);
 }
 
-/// <summary>Keccak-256 and Keccak-f[1600] as the verifier uses them (<c>hash.rs</c>, <c>merkle.rs</c>; <c>formal/Statement/Keccak.lean</c>).</summary>
+/// <summary>Keccak-256 and Keccak-f[1600] as the verifier uses them (<c>hash.rs</c>, <c>merkle.rs</c>; <c>formal/Spec/Keccak.lean</c>).</summary>
 internal static partial class LeanVmHash
 {
     public const int StateLanes = KeccakF1600.Lanes;
@@ -66,23 +57,13 @@ internal static partial class LeanVmHash
         return Digest.FromBytes(output);
     }
 
-    /// <summary>Keccak-256 of each <paramref name="inputLength"/>-byte input in turn, into <paramref name="outputs"/>.</summary>
-    /// <param name="inputs">The inputs, one after another.</param>
-    /// <param name="inputLength">The length of each input.</param>
-    /// <param name="outputs">One digest per input.</param>
-    /// <param name="batched">Whether to hash full groups of eight inputs together, the rest one at a time.</param>
-    public static void HashEach(ReadOnlySpan<byte> inputs, int inputLength, Span<Digest> outputs, bool batched)
+    public static void HashEach(ReadOnlySpan<byte> inputs, int inputLength, Span<Digest> outputs)
     {
-        Span<byte> digests = stackalloc byte[8 * 32];
+        int batched = KeccakF1600.VectorWidth > 1 ? outputs.Length : 0;
         int i = 0;
-        if (batched)
-        {
-            for (; i + 8 <= outputs.Length; i += 8)
-            {
-                Keccak.Keccak256X8(inputs.Slice(i * inputLength, 8 * inputLength), inputLength, digests);
-                for (int k = 0; k < 8; k++) outputs[i + k] = Digest.FromBytes(digests[(32 * k)..]);
-            }
-        }
+        for (; i + 8 <= batched; i += 8)
+            Keccak.Keccak256X8(inputs.Slice(i * inputLength, 8 * inputLength), inputLength,
+                System.Runtime.InteropServices.MemoryMarshal.AsBytes(outputs.Slice(i, 8)));
         for (; i < outputs.Length; i++) outputs[i] = Hash(inputs.Slice(i * inputLength, inputLength));
     }
 }

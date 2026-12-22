@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+
 namespace Nethermind.PQ.Ethereum.LeanVm;
 
 /// <summary>Why a proof was rejected (<c>VerifierError</c> of <c>lib.rs</c>).</summary>
@@ -15,18 +17,10 @@ public enum LeanVmVerifierError
     StreamExhausted,
     /// <summary>Invalid grinding nonce.</summary>
     GrindingNonce,
-    /// <summary>Merkle opening missing.</summary>
-    MerkleOpeningMissing,
-    /// <summary>Merkle opening has the wrong shape.</summary>
-    MerkleOpeningShape,
-    /// <summary>Merkle opening at the wrong position.</summary>
-    MerkleOpeningPosition,
     /// <summary>Merkle root mismatch.</summary>
     MerkleRootMismatch,
     /// <summary>Proof stream not fully consumed.</summary>
     StreamNotConsumed,
-    /// <summary>Merkle openings not fully consumed.</summary>
-    MerkleNotConsumed,
     /// <summary>A GKR layer: its children do not match the sumcheck.</summary>
     GkrLayer,
     /// <summary>A bus count is zero.</summary>
@@ -55,10 +49,8 @@ public enum LeanVmVerifierError
     KeccakProduct,
     /// <summary>Keccak layer evaluations do not match the sumcheck.</summary>
     KeccakLayer,
-    /// <summary>Keccak output opening ends on the wrong value.</summary>
-    KeccakOutputOpening,
-    /// <summary>Keccak input opening ends on the wrong value.</summary>
-    KeccakInputOpening,
+    /// <summary>Keccak opening ends on the wrong value.</summary>
+    KeccakOpening,
     /// <summary>Announced size has a nonzero high limb.</summary>
     AnnouncedHighLimb,
     /// <summary>Invalid PCS inverse rate.</summary>
@@ -81,11 +73,11 @@ internal sealed class LeanVmRejection(LeanVmVerifierError error) : Exception(err
 }
 
 /// <summary>
-/// A duplex sponge over Keccak-f[1600], in overwrite mode (<c>transcript.rs</c>; <c>formal/Statement/Verifier/Transcript.lean</c>).
+/// A duplex sponge over Keccak-f[1600], in overwrite mode (<c>transcript.rs</c>; <c>formal/Spec/Verifier/Transcript.lean</c>).
 /// </summary>
 /// <remarks>
 /// The rate is lanes 0..16 and the capacity lanes 16..25. A permutation writes waiting scalar <c>i</c> over lanes
-/// <c>4i..4i+4</c> (its two limbs, a zero lane and its tag), zeroes the rest of the rate and keeps the capacity. A fifth
+/// <c>4i..4i+4</c> (its three limbs and its tag), zeroes the rest of the rate and keeps the capacity. A fifth
 /// scalar, or a challenge, permutes what waits, and every challenge takes a permutation of its own.
 /// </remarks>
 internal sealed class Sponge
@@ -121,6 +113,7 @@ internal sealed class Sponge
         {
             _state[4 * i] = _pendingValues[i].C0;
             _state[4 * i + 1] = _pendingValues[i].C1;
+            _state[4 * i + 2] = _pendingValues[i].C2;
             _state[4 * i + 3] = _pendingTags[i];
         }
         LeanVmHash.Permute(_state);
@@ -146,44 +139,28 @@ internal sealed class Sponge
             return ground;
         }
         Duplex();
-        return new E(_state[0], _state[1]);
+        return Challenge();
     }
 
-    /// <summary>Absorbs a grinding nonce and permutes: the output's first two lanes are the next challenge, kept for
-    /// <see cref="Sample"/>, and its third lane is returned, the proof of work.</summary>
+    private E Challenge() => new(_state[0] ^ _state[3], _state[1] ^ _state[3], _state[2]);
+
     public ulong AbsorbNonce(E nonce)
     {
         Absorb(nonce, DsPowNonce);
         Duplex();
-        _ground = new E(_state[0], _state[1]);
-        return _state[2];
+        _ground = Challenge();
+        return _state[3];
     }
 }
 
 /// <summary>The verifier's view of a proof: the stream and openings it reads, and the sponge they feed
-/// (<c>transcript.rs</c>; <c>formal/Statement/Verifier/Transcript.lean</c>).</summary>
-/// <remarks>Its reads, challenges, grinds and openings are virtual so that a test can stand in for the prover and reach
-/// a check no single change of a real proof reaches first.</remarks>
-internal class Transcript(LeanVmProof proof, Digest fiatShamirIv, Digest publicInput)
+/// (<c>transcript.rs</c>; <c>formal/Spec/Verifier/Transcript.lean</c>).</summary>
+internal ref struct Transcript(ReadOnlySpan<byte> proof, Digest fiatShamirIv, Digest publicInput)
 {
-    /// <summary>Round-by-round target in bits: every verifier message's error, after its grind, is at most 2^-125.</summary>
-    public const int SecurityBits = 125;
-
     private readonly Sponge _sponge = new(fiatShamirIv, publicInput);
-    private int _streamOffset;
-    private int _openingOffset;
+    private ReadOnlySpan<byte> _remaining = proof;
 
-    /// <summary>The grind before a verifier message whose round-by-round error is <c>numerator / |E|</c>: the fewest
-    /// bits that bring it to 2^-<see cref="SecurityBits"/>.</summary>
-    public static int GrindingBits(UInt128 numerator)
-    {
-        int log = numerator <= 1 ? 0 : 128 - (int)UInt128.LeadingZeroCount(numerator - 1);
-        return Math.Max(0, log - (128 - SecurityBits));
-    }
-
-    public int StreamOffset => _streamOffset;
-
-    public virtual E Sample() => _sponge.Sample();
+    public E Sample() => _sponge.Sample();
 
     public E[] Samples(int count)
     {
@@ -192,10 +169,22 @@ internal class Transcript(LeanVmProof proof, Digest fiatShamirIv, Digest publicI
         return result;
     }
 
-    protected virtual E Next()
+    private ReadOnlySpan<byte> Take(int size, bool fromEnd = false)
     {
-        LeanVmRejection.Require(_streamOffset < proof.Stream.Length, LeanVmVerifierError.StreamExhausted);
-        return proof.Stream[_streamOffset++];
+        LeanVmRejection.Require(size <= _remaining.Length, LeanVmVerifierError.StreamExhausted);
+        ReadOnlySpan<byte> result = fromEnd ? _remaining[^size..] : _remaining[..size];
+        _remaining = fromEnd ? _remaining[..^size] : _remaining[size..];
+        return result;
+    }
+
+    private E Next() => MemoryMarshal.Read<E>(Take(24));
+
+    public Digest NextDigest()
+    {
+        Digest digest = Digest.FromBytes(Take(32));
+        _sponge.Observe(digest.Low);
+        _sponge.Observe(digest.High);
+        return digest;
     }
 
     public E NextScalar()
@@ -213,8 +202,8 @@ internal class Transcript(LeanVmProof proof, Digest fiatShamirIv, Digest publicI
     }
 
     /// <summary>The nonce is absorbed with its own tag, and the permutation that draws the next challenge must leave
-    /// its third lane with the low <paramref name="bits"/> bits zero. A grind of zero bits is nothing.</summary>
-    public virtual void GrindCheck(int bits)
+    /// its fourth lane with the low <paramref name="bits"/> bits zero. A grind of zero bits is nothing.</summary>
+    public void GrindCheck(int bits)
     {
         if (bits == 0) return;
         E nonce = Next();
@@ -224,27 +213,60 @@ internal class Transcript(LeanVmProof proof, Digest fiatShamirIv, Digest publicI
     }
 
     /// <summary>The leaf images at <paramref name="queries"/>, authenticated against <paramref name="root"/>.</summary>
-    /// <remarks>The Rust verifier recomputes each path's root; the decoder has hashed the phase's tree once, every path's
-    /// nodes among it, so its one root is every path's (<see cref="MerklePhase"/>).</remarks>
-    public virtual K[][] Merkle(Digest root, ulong blockLength, ulong[] queries, int leafWords)
+    /// <remarks>Rows and missing siblings are read from the back in ascending position order. All dimensions
+    /// derive from the verifier's query schedule. Only one frontier of the pruned tree is live at a time.</remarks>
+    public K[][] Merkle(Digest root, int height, ulong[] queries, int rowWords, int leafWords)
     {
-        int height = Multilinear.Log2Strict(blockLength);
-        LeanVmRejection.Require(_openingOffset < proof.Phases.Length, LeanVmVerifierError.MerkleOpeningMissing);
-        MerklePhase phase = proof.Phases[_openingOffset++];
-        MerklePath[] paths = phase.Paths;
-        foreach (MerklePath path in paths)
-            LeanVmRejection.Require(path.Leaf.Length == leafWords && phase.Height == height, LeanVmVerifierError.MerkleOpeningShape);
-        bool positions = paths.Length == queries.Length;
-        for (int i = 0; positions && i < paths.Length; i++) positions = paths[i].LeafIndex == queries[i];
-        LeanVmRejection.Require(positions, LeanVmVerifierError.MerkleOpeningPosition);
-        LeanVmRejection.Require(phase.Root == root, LeanVmVerifierError.MerkleRootMismatch);
-        K[][] leaves = new K[paths.Length][];
-        for (int i = 0; i < paths.Length; i++) leaves[i] = paths[i].Leaf;
-        return leaves;
+        ulong[] positions = (ulong[])queries.Clone();
+        Array.Sort(positions);
+        int count = 0;
+        foreach (ulong q in positions)
+            if (count == 0 || q != positions[count - 1]) positions[count++] = q;
+
+        // Level zero is the widest row (64 K words). Deeper levels have at most 16 E values each.
+        Span<byte> batch = stackalloc byte[8 * 8 * (1 << Whir.InitialFoldingFactor)];
+        int width = leafWords * 8;
+        K[][] leaves = new K[count][];
+        Digest[] nodes = new Digest[count];
+        for (int i = 0; i < count; i++)
+        {
+            K[] row = new K[leafWords];
+            Take(rowWords * 8, true).CopyTo(MemoryMarshal.AsBytes(row.AsSpan(leafWords - rowWords)));
+            leaves[i] = row;
+            MemoryMarshal.AsBytes(row.AsSpan()).CopyTo(batch[((i % 8) * width)..]);
+            if (i % 8 == 7 || i + 1 == count)
+                LeanVmHash.HashEach(batch, width, nodes.AsSpan(i - i % 8, i % 8 + 1));
+        }
+        K[][] results = new K[queries.Length][];
+        for (int i = 0; i < results.Length; i++)
+            results[i] = leaves[Array.BinarySearch(positions, 0, count, queries[i])];
+
+        for (int level = 0; level < height; level++)
+        {
+            int parents = 0;
+            for (int i = 0; i < count; i++)
+            {
+                ulong position = positions[i];
+                Digest node = nodes[i];
+                Digest sibling = i + 1 < count && positions[i + 1] == (position ^ 1)
+                    ? nodes[++i] : Digest.FromBytes(Take(32, true));
+                int offset = (int)(position & 1) * 32;
+                Span<byte> pair = batch.Slice((parents % 8) * 64, 64);
+                node.WriteTo(pair[offset..]);
+                sibling.WriteTo(pair[(32 - offset)..]);
+                positions[parents] = position >> 1;
+                if (parents % 8 == 7 || i + 1 == count)
+                    LeanVmHash.HashEach(batch, 64, nodes.AsSpan(parents - parents % 8, parents % 8 + 1));
+                parents++;
+            }
+            count = parents;
+        }
+        LeanVmRejection.Require(count == 1 && nodes[0] == root, LeanVmVerifierError.MerkleRootMismatch);
+        return results;
     }
 
     /// <summary>
-    /// A sumcheck round's polynomial <c>c0 + c1 X + c2 X^2 + ...</c>, after the round's grind. Without an equality
+    /// A sumcheck round's polynomial <c>c0 + c1 X + c2 X^2 + ...</c>, without a grind. Without an equality
     /// factor <c>q(0) + q(1) == claim</c> and the stream holds <c>c0, c2, c3, ...</c>; with one, <c>r</c>,
     /// <c>(1 + r) q(0) + r q(1) == claim</c> and the stream holds <c>c1, c2, ...</c>.
     /// </summary>
@@ -264,15 +286,13 @@ internal class Transcript(LeanVmProof proof, Digest fiatShamirIv, Digest publicI
             poly[0] = claim + r * E.Sum(tail);
             tail.CopyTo(poly, 1);
         }
-        GrindCheck(GrindingBits((UInt128)(count - 1 + (eqFactor is null ? 0 : 1))));
         return poly;
     }
 
     /// <summary>Nothing of the proof is left unread.</summary>
     public void Finish()
     {
-        LeanVmRejection.Require(_streamOffset == proof.Stream.Length, LeanVmVerifierError.StreamNotConsumed);
-        LeanVmRejection.Require(_openingOffset == proof.Phases.Length, LeanVmVerifierError.MerkleNotConsumed);
+        LeanVmRejection.Require(_remaining.IsEmpty, LeanVmVerifierError.StreamNotConsumed);
     }
 
     /// <summary>Rounds of sumcheck, one per entry of <paramref name="equalities"/>: the point and the final claim.</summary>

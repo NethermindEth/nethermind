@@ -1,18 +1,22 @@
 using System.Buffers.Binary;
+using System.IO.Compression;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace Nethermind.PQ.Ethereum.LeanVm;
 
 /// <summary>
-/// Verifies leanVM aggregate proofs (leanSTARK): one proof that every listed leanXMSS and leanSPHINCS claim, a
-/// public key and the 32-byte message it signed, had a valid signature. EIP-8288 admits leanSPHINCS claims only: its
-/// callers pass an empty leanXMSS list. Verification only; there is no prover here.
+/// Verifies leanVM aggregate proofs (leanSTARK) of leanXMSS and leanSPHINCS signatures.
+/// For leanSPHINCS-only aggregates pass an empty leanXMSS list.
 /// </summary>
 /// <remarks>
 /// <para>
 /// A port of the verifier of leanVM (github.com/leanEthereum/leanVM, <c>crates/verifier</c> and the verification of
-/// <c>crates/aggregation</c>) at commit 17cb5cc6, protocol version 1, the commit of the <c>Ethereum.LeanPq</c> 0.19.2
-/// bindings. A proof of another protocol version does not verify. The aggregation program the proofs are about ships
-/// with this library and is checked against its pinned Fiat-Shamir IV when first used.
+/// <c>crates/aggregation</c>) at commit 5693a0f8, protocol version 13. The bundled aggregation program is checked
+/// against its pinned Fiat-Shamir IV on first use.
+/// </para>
+/// <para>
+/// Both schemes encode the public parameter before the root. A claim appends the 40-byte message to this key.
 /// </para>
 /// <para>
 /// The proof is untrusted input: every count is bounded before it is used, and any malformed proof gives
@@ -23,13 +27,13 @@ namespace Nethermind.PQ.Ethereum.LeanVm;
 public static class LeanVmAggregate
 {
     /// <summary>The leanVM protocol version whose proofs this verifies (<c>PROTOCOL_VERSION</c>).</summary>
-    public const uint ProtocolVersion = 1;
+    public const uint ProtocolVersion = 13;
 
-    /// <summary>The size of one claim: a 32-byte public key, then the 32-byte message it signed.</summary>
-    public const int ClaimSize = 64;
+    /// <summary>The size of one claim: a 40-byte public key, then the 40-byte message it signed.</summary>
+    public const int ClaimSize = 80;
 
     /// <summary>The variables of the deferred bytecode claim's point: the log size of the aggregation program's stacked bytecode.</summary>
-    private const int BytecodeVariables = 23;
+    internal const int BytecodeVariables = 23;
 
     /// <summary>
     /// Verifies that <paramref name="proof"/> proves exactly these claims, with no LeanDA blob commitment.
@@ -49,8 +53,8 @@ public static class LeanVmAggregate
     /// <param name="error">Why the proof was rejected, or <see cref="LeanVmVerifierError.None"/>.</param>
     public static bool Verify(ReadOnlySpan<byte> proof, ReadOnlySpan<byte> leanXmssClaims, ReadOnlySpan<byte> leanSphincsClaims, out LeanVmVerifierError error)
     {
-        byte[] xmss = SortedClaims(leanXmssClaims, nameof(leanXmssClaims));
-        byte[] sphincs = SortedClaims(leanSphincsClaims, nameof(leanSphincsClaims));
+        ReadOnlySpan<byte> xmss = EncodeClaims(leanXmssClaims, nameof(leanXmssClaims));
+        ReadOnlySpan<byte> sphincs = EncodeClaims(leanSphincsClaims, nameof(leanSphincsClaims));
         error = VerifySorted(AggregationGuest.Bytecode, proof, xmss, sphincs);
         return error == LeanVmVerifierError.None;
     }
@@ -59,30 +63,26 @@ public static class LeanVmAggregate
     /// takes a fraction of a second longer.</summary>
     public static void Prepare() => _ = AggregationGuest.Bytecode;
 
-    /// <summary>Verifies against the claims as sorted, deduplicated lists and a given program.</summary>
+    /// <summary>Verifies the encoded claims against the pinned aggregation IV and the supplied program values.</summary>
     internal static LeanVmVerifierError VerifySorted(LeanVmBytecode bytecode, ReadOnlySpan<byte> proof, ReadOnlySpan<byte> xmss, ReadOnlySpan<byte> sphincs)
     {
-        // The deferred point: a u64 count, then each element as two little-endian u64 limbs; the VM proof after it.
-        if (proof.Length < 8 || BinaryPrimitives.ReadUInt64LittleEndian(proof) != BytecodeVariables || proof.Length < 8 + 16 * BytecodeVariables)
-            return LeanVmVerifierError.Malformed;
-        E[] point = new E[BytecodeVariables];
-        bool zero = true;
-        for (int i = 0; i < point.Length; i++)
-        {
-            ReadOnlySpan<byte> limbs = proof.Slice(8 + 16 * i, 16);
-            point[i] = new E(BinaryPrimitives.ReadUInt64LittleEndian(limbs), BinaryPrimitives.ReadUInt64LittleEndian(limbs[8..]));
-            zero &= point[i].IsZero;
-        }
-        LeanVmProof? vmProof = LeanVmProof.FromBytes(proof[(8 + 16 * BytecodeVariables)..]);
-        if (vmProof is null) return LeanVmVerifierError.Malformed;
+        const int deferredSize = (BytecodeVariables + 1) * 24;
+        if (proof.Length < deferredSize) return LeanVmVerifierError.Malformed;
+        ReadOnlySpan<E> deferred = MemoryMarshal.Cast<byte, E>(proof[..deferredSize]);
+        Span<byte> preimage = stackalloc byte[128 + deferredSize];
+        AggregationGuest.ExpectedIv.WriteTo(preimage);
+        LeanVmHash.Hash(xmss).WriteTo(preimage[32..]);
+        LeanVmHash.Hash(sphincs).WriteTo(preimage[64..]);
+        preimage[96..128].Clear(); // No LeanDA commitment.
+        proof[..deferredSize].CopyTo(preimage[128..]);
 
         try
         {
-            // A leaf defers the all-zeros point, where the bytecode polynomial is its first value.
-            E value = zero ? new E(bytecode.FirstWord, 0) : bytecode.Evaluate(point);
-            Digest publicInput = StatementDigest(bytecode.FiatShamirIv, xmss, sphincs, point, value);
-            LeanVmVerifier.VerifyExecution(bytecode, publicInput, vmProof);
-            return LeanVmVerifierError.None;
+            Digest publicInput = LeanVmHash.Hash(preimage);
+            Transcript transcript = new(proof[deferredSize..], AggregationGuest.ExpectedIv, publicInput);
+            LeanVmVerifier.VerifyExecution(bytecode, publicInput, ref transcript);
+            // Only a valid VM proof can request a second pass over the bytecode.
+            return VerifyDeferred(bytecode, deferred);
         }
         catch (LeanVmRejection rejection)
         {
@@ -90,71 +90,84 @@ public static class LeanVmAggregate
         }
     }
 
-    /// <summary>
-    /// A node's public statement, hashed to the VM's public input (<c>statement.rs</c>; <c>statementDigest</c> of
-    /// <c>formal/Statement/LeanVmGuest.lean</c>): Keccak-256 of the program's IV, the digests of the leanXMSS and the
-    /// leanSPHINCS claim lists, the DA digest (zero: no blobs), then the deferred point's cells and its value.
-    /// </summary>
-    internal static Digest StatementDigest(Digest iv, ReadOnlySpan<byte> xmss, ReadOnlySpan<byte> sphincs, E[] point, E value)
+    internal static LeanVmVerifierError VerifyDeferred(LeanVmBytecode bytecode, ReadOnlySpan<E> deferred)
     {
-        byte[] preimage = new byte[4 * 32 + 16 * (point.Length + 1)];
-        iv.WriteTo(preimage);
-        LeanVmHash.Hash(xmss).WriteTo(preimage.AsSpan(32));
-        LeanVmHash.Hash(sphincs).WriteTo(preimage.AsSpan(64));
-        for (int i = 0; i <= point.Length; i++)
-        {
-            E cell = i < point.Length ? point[i] : value;
-            BinaryPrimitives.WriteUInt64LittleEndian(preimage.AsSpan(128 + 16 * i), cell.C0);
-            BinaryPrimitives.WriteUInt64LittleEndian(preimage.AsSpan(136 + 16 * i), cell.C1);
-        }
-        return LeanVmHash.Hash(preimage);
+        ReadOnlySpan<E> point = deferred[..BytecodeVariables];
+        E value = point.ContainsAnyExcept(E.Zero) ? bytecode.Evaluate(point) : new E(bytecode.FirstWord, 0);
+        return value == deferred[^1] ? LeanVmVerifierError.None : LeanVmVerifierError.BytecodeValue;
     }
 
-    /// <summary>The claims strictly sorted by public key then message, as a proof lists them.</summary>
-    internal static byte[] SortedClaims(ReadOnlySpan<byte> claims, string parameter)
+    [InlineArray(ClaimSize)]
+    private struct Claim : IComparable<Claim>
+    {
+        private byte _value;
+
+        public readonly int CompareTo(Claim other)
+        {
+            ReadOnlySpan<byte> a = this;
+            ReadOnlySpan<byte> b = other;
+            int order = BinaryPrimitives.ReadUInt64BigEndian(a).CompareTo(BinaryPrimitives.ReadUInt64BigEndian(b));
+            return order != 0 ? order : a[8..].SequenceCompareTo(b[8..]);
+        }
+    }
+
+    /// <summary>Both schemes sort and deduplicate by P || root || message before the guest hashes root || P || message.</summary>
+    internal static ReadOnlySpan<byte> EncodeClaims(ReadOnlySpan<byte> claims, string parameter)
     {
         if (claims.Length % ClaimSize != 0) throw new ArgumentException($"Claims are {ClaimSize} bytes each.", parameter);
-        byte[][] list = new byte[claims.Length / ClaimSize][];
-        for (int i = 0; i < list.Length; i++) list[i] = claims.Slice(ClaimSize * i, ClaimSize).ToArray();
-        Array.Sort(list, static (a, b) => a.AsSpan().SequenceCompareTo(b));
-        byte[] sorted = new byte[claims.Length];
-        int count = 0;
-        for (int i = 0; i < list.Length; i++)
+        Claim[] sorted = MemoryMarshal.Cast<byte, Claim>(claims).ToArray();
+        for (int i = 1; i < sorted.Length; i++)
         {
-            if (i > 0 && list[i].AsSpan().SequenceEqual(list[i - 1])) continue;
-            list[i].CopyTo(sorted, ClaimSize * count++);
+            if (sorted[i - 1].CompareTo(sorted[i]) <= 0) continue;
+            sorted.AsSpan().Sort();
+            break;
         }
-        return sorted[..(ClaimSize * count)];
+        int count = 0;
+        for (int i = 0; i < sorted.Length; i++)
+        {
+            Claim current = sorted[i];
+            ReadOnlySpan<byte> claim = current;
+            if (i + 1 < sorted.Length && claim.SequenceEqual(sorted[i + 1])) continue;
+            Span<byte> target = sorted[count++];
+            claim[20..40].CopyTo(target);
+            claim[..20].CopyTo(target[20..]);
+            claim[40..].CopyTo(target[40..]);
+        }
+        return MemoryMarshal.AsBytes(sorted.AsSpan(0, count));
     }
 }
 
 /// <summary>
 /// The aggregation program every node of an aggregation tree proves (leanVM's <c>guests/lean_ethereum.py</c>, compiled
-/// by <c>unified_guest</c>), embedded in its compact form and prepared on first use.
+/// by <c>unified_guest</c>), embedded as stacked bytecode and prepared on first use.
 /// </summary>
 internal static class AggregationGuest
 {
     internal const string ResourceName = "Nethermind.PQ.Ethereum.LeanVm.AggregationGuest.bin.br";
 
     /// <summary>The program's Fiat-Shamir IV at the pinned commit.</summary>
-    public static readonly Digest ExpectedIv = Digest.FromBytes(Convert.FromHexString("48e6b44638b23e99dd4a5cfc7004980010ca8c642e5f0d2a8901107bbc2dac1b"));
+    public static readonly Digest ExpectedIv = Digest.FromBytes(Convert.FromHexString("80ac70ec3ba10d1e2d316ed259ab9ad4493fb94745826e9177b8c9764330f251"));
 
     private static readonly Lazy<LeanVmBytecode> Loaded = new(Load, LazyThreadSafetyMode.ExecutionAndPublication);
 
     public static LeanVmBytecode Bytecode => Loaded.Value;
 
-    /// <summary>The program's compact form, decompressed.</summary>
-    internal static byte[] ReadCompact()
+    internal static ulong[] ReadWords()
     {
         using Stream stream = typeof(AggregationGuest).Assembly.GetManifestResourceStream(ResourceName)
             ?? throw new InvalidOperationException($"The resource {ResourceName} is missing.");
-        return LeanVmProgram.Decompress(stream);
+        using BrotliStream decoder = new(stream, CompressionMode.Decompress);
+        ulong[] words = new ulong[1 << LeanVmAggregate.BytecodeVariables];
+        decoder.ReadExactly(MemoryMarshal.AsBytes(words.AsSpan()));
+        if (decoder.ReadByte() != -1) throw new InvalidDataException("Oversized aggregation program.");
+        return words;
     }
 
     private static LeanVmBytecode Load()
     {
-        LeanVmBytecode? bytecode = LeanVmProgram.Decode(ReadCompact())?.ToBytecode();
-        if (bytecode is null || bytecode.FiatShamirIv != ExpectedIv || bytecode.Length != 1 << 23)
+        ulong[] words = ReadWords();
+        LeanVmBytecode? bytecode = LeanVmBytecode.Create(words.Length, i => words[i]);
+        if (bytecode is null || bytecode.FiatShamirIv != ExpectedIv)
             throw new InvalidOperationException("The embedded leanVM aggregation program does not match its pinned Fiat-Shamir IV.");
         return bytecode;
     }
