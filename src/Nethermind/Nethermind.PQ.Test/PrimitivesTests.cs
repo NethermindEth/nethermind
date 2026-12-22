@@ -1,4 +1,10 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
 using Nethermind.PQ.Primitives;
+using NUnit.Framework;
+
+namespace Nethermind.PQ.Test;
 
 /// <summary>
 /// The schemes of the Primitives module against PrimitivesReference (a second implementation with BouncyCastle's Keccak-256, one hash at a
@@ -8,7 +14,7 @@ using Nethermind.PQ.Primitives;
 /// The Python programs of the book (experiments/hash-sigs) were not used for vectors: they use SHA-256 with a different layout
 /// (no public parameter, no fixed tweak, one construction per scheme), and this module is built on Keccak-256 with one tweakable hash.
 /// </remarks>
-internal static class PrimitivesTests
+public class PrimitivesTests
 {
     private static readonly byte[] Seed = Check.Bytes("primitives seed", 32);
 
@@ -33,18 +39,8 @@ internal static class PrimitivesTests
         return copy;
     }
 
-    internal static void Run()
-    {
-        Context();
-        Lamports();
-        Winternitz();
-        TargetSums();
-        Forests();
-        Merkle();
-        Retries();
-    }
-
-    private static void Context()
+    [Test]
+    public void Context()
     {
         Check.Throws<ArgumentException>(() => new PrimitivesContext(new byte[24]));
         Check.Throws<ArgumentOutOfRangeException>(() => new PrimitivesContext(new byte[32], 24));
@@ -96,7 +92,8 @@ internal static class PrimitivesTests
         }
     }
 
-    private static void Lamports()
+    [Test]
+    public void Lamports()
     {
         foreach ((PrimitivesContext context, PrimitivesReference.Setting setting) in Settings)
         {
@@ -110,7 +107,8 @@ internal static class PrimitivesTests
         }
     }
 
-    private static void Winternitz()
+    [Test]
+    public void Winternitz()
     {
         foreach (bool plus in new[] { false, true })
             foreach (int w in new[] { 4, 16, 256 })
@@ -200,7 +198,8 @@ internal static class PrimitivesTests
         return digest;
     }
 
-    private static void TargetSums()
+    [Test]
+    public void TargetSums()
     {
         TargetSumParameters[] all = [TargetSumParameters.V58, TargetSumParameters.V64, new(12, 4, 20), new(20, 16, 160), new(9, 8, 30), new(40, 2, 24)];
         foreach (TargetSumParameters p in all)
@@ -251,7 +250,8 @@ internal static class PrimitivesTests
         return PrimitivesReference.Digest(s, 0, 0, randomizer, message, length);
     }
 
-    private static void Forests()
+    [Test]
+    public void Forests()
     {
         (bool Fors, ForestParameters Parameters, bool Slow)[] cases =
         [
@@ -315,7 +315,8 @@ internal static class PrimitivesTests
         Check.True(Fors.Verify(c32, big, pk, Message(1), bigSignature), "FORS with several groups: verify");
     }
 
-    private static void Merkle()
+    [Test]
+    public void Merkle()
     {
         (string Name, OneTimeScheme Scheme, Func<PrimitivesReference.Setting, PrimitivesReference.OneTime> Reference)[] kinds =
         [
@@ -326,7 +327,7 @@ internal static class PrimitivesTests
             ("target sum 58", OneTimeScheme.ForTargetSum(TargetSumParameters.V58), s => PrimitivesReference.TargetSum(s, Seed, 58, 4, 106)),
             ("target sum 12", OneTimeScheme.ForTargetSum(new TargetSumParameters(12, 4, 20)), s => PrimitivesReference.TargetSum(s, Seed, 12, 4, 20)),
         ];
-        foreach ((string name, OneTimeScheme scheme, var makeReference) in kinds)
+        foreach ((string name, OneTimeScheme scheme, Func<PrimitivesReference.Setting, PrimitivesReference.OneTime>? makeReference) in kinds)
             foreach ((PrimitivesContext context, PrimitivesReference.Setting setting) in new[] { Settings[0], Settings[3] })
             {
                 const int height = 3;
@@ -367,7 +368,7 @@ internal static class PrimitivesTests
                 Check.Equal(0L, key.Remaining, $"{name}: used up");
                 Check.Throws<InvalidOperationException>(() => key.Sign(Message(0), new byte[length]), $"{name}: no reuse after the last index");
                 Check.Equal(8L, key.NextIndex, $"{name}: index stays");
-                Check.True(signatures[0].AsSpan().SequenceEqual(signatures[1]) is false, $"{name}: different keys give different signatures");
+                Check.True(!signatures[0].AsSpan().SequenceEqual(signatures[1]), $"{name}: different keys give different signatures");
 
                 // A key restored at index 5 continues with 5, and a parallel build gives the same tree.
                 using MerkleSignatureKey restored = MerkleSignatureKey.Create(context, scheme, height, Seed, tree, nextIndex: 5, maxDegreeOfParallelism: 4);
@@ -395,7 +396,8 @@ internal static class PrimitivesTests
     }
 
     /// <summary>The number of attempts of the target-sum signer against the probability computed from the parameters.</summary>
-    private static void Retries()
+    [Test]
+    public void Retries()
     {
         foreach ((TargetSumParameters p, int count, double tolerance) in new[]
         {
@@ -411,7 +413,7 @@ internal static class PrimitivesTests
                 total += attempts;
             }
             double mean = total / count;
-            Console.WriteLine($"  target sum v={p.Dimension} b={p.Base} T={p.TargetSum}: P = {probability:G4}, expected attempts {expected:F1}, measured {mean:F1} over {count} signatures");
+            TestContext.Out.WriteLine($"target sum v={p.Dimension} b={p.Base} T={p.TargetSum}: P = {probability:G4}, expected attempts {expected:F1}, measured {mean:F1} over {count} signatures");
             Check.True(Math.Abs(mean / expected - 1) < tolerance, $"mean attempts {mean} against {expected}");
         }
 

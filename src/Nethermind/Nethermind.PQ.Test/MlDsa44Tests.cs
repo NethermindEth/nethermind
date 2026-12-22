@@ -1,12 +1,19 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
 using System.Text;
 using System.Text.Json;
 using Nethermind.PQ.MlDsa;
+using NUnit.Framework;
 using Org.BouncyCastle.Crypto.Parameters;
 using Org.BouncyCastle.Crypto.Signers;
 
-internal static class MlDsa44Tests
+namespace Nethermind.PQ.Test;
+
+public class MlDsa44Tests
 {
-    internal static void Run()
+    [Test]
+    public void Acvp()
     {
         // NIST ACVP-Server c719d09, gen-val/json-files/ML-DSA-sigVer-FIPS204, external pure, tgId 1.
         byte[] vectors = Check.ReadVerifiedData("MlDsa44.txt",
@@ -22,9 +29,11 @@ internal static class MlDsa44Tests
                 Check.FromHex(fields[4]), Check.FromHex(fields[5]));
             Check.Equal(fields[1] == "1", valid, $"ACVP tcId {fields[0]}");
         }
+    }
 
-        Wycheproof();
-
+    [Test]
+    public void BouncyCastle()
+    {
         MLDsaParameters parameters = MLDsaParameters.ml_dsa_44;
         foreach (int length in new[] { 0, 1, 32, 40, 135, 136, 137, 1024 })
         {
@@ -37,12 +46,13 @@ internal static class MlDsa44Tests
             byte[] signature = signer.GenerateSignature();
             Check.True(MlDsa44.Verify(pk, message, [], signature));
             Check.True(!MlDsa44.Verify(pk, message, [0], signature));
-            Check.True(!MlDsa44.Verify(pk, [..message, 0], [], signature));
+            Check.True(!MlDsa44.Verify(pk, [.. message, 0], [], signature));
             if (length == 32) Failures(pk, message, signature);
         }
     }
 
-    private static void Wycheproof()
+    [Test]
+    public void Wycheproof()
     {
         using JsonDocument data = JsonDocument.Parse(Check.ReadVerifiedData("Wycheproof/mldsa_44_verify_test.json",
             "f70759c95146ff3057ae9708438f6e8d25ba822e3af11d2e87bb20d9a9c39d0e"));
@@ -71,9 +81,9 @@ internal static class MlDsa44Tests
     private static void Failures(byte[] pk, byte[] message, byte[] signature)
     {
         Check.True(!MlDsa44.Verify(pk.AsSpan(1), message, [], signature));
-        Check.True(!MlDsa44.Verify([..pk, 0], message, [], signature));
+        Check.True(!MlDsa44.Verify([.. pk, 0], message, [], signature));
         Check.True(!MlDsa44.Verify(pk, message, [], signature.AsSpan(1)));
-        Check.True(!MlDsa44.Verify(pk, message, [], [..signature, 0]));
+        Check.True(!MlDsa44.Verify(pk, message, [], [.. signature, 0]));
         Check.True(!MlDsa44.Verify(pk, message, new byte[256], signature));
 
         foreach (int offset in new[] { 0, 31, 32, 607, 2335, 2336, 2419 })

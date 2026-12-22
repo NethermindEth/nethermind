@@ -1,30 +1,33 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
 using System.Buffers.Binary;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Nethermind.PQ.Ethereum.LeanXmss;
 using Nethermind.PQ.Hashing;
+using NUnit.Framework;
 
-internal static class LeanXmssTests
+namespace Nethermind.PQ.Test;
+
+public class LeanXmssTests
 {
     private static readonly byte[] Seed = Enumerable.Range(0, 32).Select(i => (byte)i).ToArray();
     private static readonly byte[] Message = Enumerable.Range(0, 40).Select(i => (byte)i).ToArray();
 
-    internal static void Run()
+    [Test]
+    public void Sizes()
     {
         Check.Equal(40, LeanXmss.PublicKeySize);
         Check.Equal(40, LeanXmss.MessageSize);
         Check.Equal(2264, LeanXmss.SignatureSize);
-        RegistrationProofs();
-        SolidityVectors();
-        KnownAnswers();
-        InvalidInputs();
-        State();
     }
 
     // EIP-8483 proof of possession, execution-specs #4183 at 69d2b689. These include index zero,
     // a non-palindromic index and the last leaf. The signed digest has eight trailing zero bytes.
-    private static void RegistrationProofs()
+    [Test]
+    public void RegistrationProofs()
     {
         using JsonDocument document = JsonDocument.Parse(Check.ReadVerifiedData("leanxmss_pop_chain_1.json",
             "abce2b35a01781ab6ffb84ade9b2ab88908a2f4860abaaf23021c247e2ae179a"));
@@ -34,7 +37,7 @@ internal static class LeanXmssTests
         byte[] domain = new byte[32], chainId = new byte[32];
         Keccak.Keccak256("leanXMSS registration proof of possession v1"u8, domain);
         chainId[^1] = 1;
-        var cases = new List<(byte[] Key, byte[] Message, byte[] Signature)>();
+        List<(byte[] Key, byte[] Message, byte[] Signature)> cases = [];
         foreach (JsonElement proof in proofs.EnumerateArray())
         {
             byte[] Field(string name) => Convert.FromHexString(proof.GetProperty(name).GetString().AsSpan(2));
@@ -69,18 +72,19 @@ internal static class LeanXmssTests
                 expected[i] = i % 3 == 0;
             }
             foreach (int threads in new[] { 1, 3, 0 })
-            for (int count = 0; count <= max; count++)
-            {
-                bool[] results = expected.Take(count).Select(v => !v).ToArray();
-                LeanXmss.VerifyBatch(keys.AsSpan(0, count * LeanXmss.PublicKeySize),
-                    messages.AsSpan(0, (shared ? 1 : count) * LeanXmss.MessageSize),
-                    signatures.AsSpan(0, count * LeanXmss.SignatureSize), results, threads);
-                Check.True(results.AsSpan().SequenceEqual(expected.AsSpan(0, count)), $"batch {count}, shared {shared}, threads {threads}");
-            }
+                for (int count = 0; count <= max; count++)
+                {
+                    bool[] results = expected.Take(count).Select(v => !v).ToArray();
+                    LeanXmss.VerifyBatch(keys.AsSpan(0, count * LeanXmss.PublicKeySize),
+                        messages.AsSpan(0, (shared ? 1 : count) * LeanXmss.MessageSize),
+                        signatures.AsSpan(0, count * LeanXmss.SignatureSize), results, threads);
+                    Check.True(results.AsSpan().SequenceEqual(expected.AsSpan(0, count)), $"batch {count}, shared {shared}, threads {threads}");
+                }
         }
     }
 
-    private static void SolidityVectors()
+    [Test]
+    public void SolidityVectors()
     {
         string[] cases = System.Text.Encoding.ASCII.GetString(Check.ReadVerifiedData("LeanXmssSolidity.txt",
             "0978a41e577bec04da71679a50756055e28bbfae930b9ef53c1bef9ae94b40cd")).Split('\n', StringSplitOptions.RemoveEmptyEntries);
@@ -110,7 +114,8 @@ internal static class LeanXmssTests
             Check.Equal(expected[i], results[i], $"Solidity batch case {i}");
     }
 
-    private static void KnownAnswers()
+    [Test]
+    public void KnownAnswers()
     {
         // ethereum/lean-xmss 3b90ffe0, evm/xmss.py. Cross the 1,024-leaf cache boundary in both key generation modes.
         CheckKey(Seed, Message, 0, "821bbca4ed0efd18550461bc185a7b25b16d941d62f80c42a05a07d2486d5a4dee5161cb68981f8b",
@@ -165,7 +170,8 @@ internal static class LeanXmssTests
         }
     }
 
-    private static void InvalidInputs()
+    [Test]
+    public void InvalidInputs()
     {
         using LeanXmssPrivateKey key = LeanXmssPrivateKey.FromSeed(0, Seed);
         byte[] pk = key.PublicKey.ToArray(), signature = new byte[LeanXmss.SignatureSize];
@@ -204,18 +210,19 @@ internal static class LeanXmssTests
         }
     }
 
-    private static void State()
+    [Test]
+    public void State()
     {
         Check.Throws<ArgumentException>(() => LeanXmssPrivateKey.FromSeed(0, new byte[31]));
         // The invalid restore index stops construction even if the height check regresses.
         foreach (int b in new[] { -1, 33 })
         {
-            var heightError = Check.Throws<ArgumentOutOfRangeException>(() => LeanXmssPrivateKey.FromSeed(b, Seed, -1));
+            ArgumentOutOfRangeException heightError = Check.Throws<ArgumentOutOfRangeException>(() => LeanXmssPrivateKey.FromSeed(b, Seed, -1));
             Check.True(heightError.ParamName == "b");
         }
         Check.Throws<ArgumentOutOfRangeException>(() => LeanXmssPrivateKey.FromSeed(3, Seed, -1));
         Check.Throws<ArgumentOutOfRangeException>(() => LeanXmssPrivateKey.FromSeed(3, Seed, 9));
-        var error = Check.Throws<ArgumentOutOfRangeException>(() => LeanXmssPrivateKey.FromSeed(32, Seed, (1L << 32) + 1));
+        ArgumentOutOfRangeException error = Check.Throws<ArgumentOutOfRangeException>(() => LeanXmssPrivateKey.FromSeed(32, Seed, (1L << 32) + 1));
         Check.True(error.ParamName == "firstUnusedIndex", "b = 32 must accept the full tree height");
         using LeanXmssPrivateKey key = LeanXmssPrivateKey.GeneratePruned(3);
         byte[] seed = new byte[32], signature = new byte[LeanXmss.SignatureSize], again = new byte[LeanXmss.SignatureSize];

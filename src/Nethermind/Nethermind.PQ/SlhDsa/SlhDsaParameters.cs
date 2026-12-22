@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
 namespace Nethermind.PQ.SlhDsa;
 
 /// <summary>The hash functions that instantiate an SLH-DSA parameter set (FIPS 205, Section 11).</summary>

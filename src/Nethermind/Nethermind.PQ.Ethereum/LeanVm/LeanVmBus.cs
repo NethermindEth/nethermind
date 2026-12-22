@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
 namespace Nethermind.PQ.Ethereum.LeanVm;
 
 /// <summary>A claim on a committed column: its value at a point of the column's own variables.</summary>

@@ -1,22 +1,16 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
 using System.Buffers.Binary;
 using System.Text.Json;
 using Nethermind.PQ.Lms;
+using NUnit.Framework;
+
+namespace Nethermind.PQ.Test;
 
 /// <summary>Tests of LMS and HSS: the vectors of RFC 8554 appendix F, NIST ACVP vectors, BouncyCastle in both directions, failures.</summary>
-internal static class LmsTests
+public class LmsTests
 {
-    internal static void Run()
-    {
-        Parameters();
-        RfcVectors();
-        Acvp();
-        LmsTestsBouncyCastle.Run();
-        Failures();
-        Exhaustion();
-        State();
-        Parallelism();
-    }
-
     private static readonly LmsParameters[] Trees =
     [
         LmsParameters.Sha256M32H5, LmsParameters.Sha256M32H10, LmsParameters.Sha256M32H15, LmsParameters.Sha256M32H20, LmsParameters.Sha256M32H25,
@@ -33,7 +27,8 @@ internal static class LmsTests
     /// Checks every NIST ACVP key generated from a seed and I, plus samples of signing and verification
     /// including the expected failures.
     /// </summary>
-    private static void Acvp()
+    [Test]
+    public void Acvp()
     {
         using JsonDocument document = JsonDocument.Parse(File.ReadAllBytes(Check.DataFile("LmsAcvp.json")));
         JsonElement root = document.RootElement;
@@ -76,7 +71,8 @@ internal static class LmsTests
     }
 
     /// <summary>p and ls of the one-time parameter sets against the table of RFC 8554 section 4.1 and SP 800-208.</summary>
-    private static void Parameters()
+    [Test]
+    public void Parameters()
     {
         (LmotsParameters Set, uint Type, int N, int W, int P, int Ls)[] expected =
         [
@@ -85,7 +81,7 @@ internal static class LmsTests
             (LmotsParameters.Sha256N24W1, 5, 24, 1, 200, 8), (LmotsParameters.Sha256N24W2, 6, 24, 2, 101, 6),
             (LmotsParameters.Sha256N24W4, 7, 24, 4, 51, 4), (LmotsParameters.Sha256N24W8, 8, 24, 8, 26, 0),
         ];
-        foreach (var e in expected)
+        foreach ((LmotsParameters Set, uint Type, int N, int W, int P, int Ls) e in expected)
         {
             Check.Equal(e.Type, e.Set.TypeCode);
             Check.Equal(e.N, e.Set.N);
@@ -110,7 +106,8 @@ internal static class LmsTests
         Check.True(!LmsParameters.TryGet(4, out _) && !LmsParameters.TryGet(15, out _));
     }
 
-    private static void RfcVectors()
+    [Test]
+    public void RfcVectors()
     {
         // Test case 1 and 2 verify; the second also has the seeds, so keys and signatures are reproduced byte for byte.
         foreach ((string key, string message, string sig) in new[]
@@ -151,7 +148,8 @@ internal static class LmsTests
         LmsPrivateKey.FromSeed(lms, ots, Check.Bytes("seed " + label, ots.N), Check.Bytes("identifier " + label, 16), dop);
 
     /// <summary>A changed message, signature, public key or length is rejected; malformed input never throws.</summary>
-    private static void Failures()
+    [Test]
+    public void Failures()
     {
         byte[] message = Check.Bytes("failure message", 100);
         foreach ((LmsParameters lms, LmotsParameters ots) in new[]
@@ -252,11 +250,11 @@ internal static class LmsTests
         Check.Throws<ArgumentException>(() => LmsPrivateKey.FromSeed(LmsParameters.Sha256M32H5, LmotsParameters.Sha256N32W4, new byte[32], new byte[15]), "short identifier");
         // Zero or fewer threads mean all processors, and give the same key.
         using (LmsPrivateKey oneThread = LmsPrivateKey.FromSeed(LmsParameters.Sha256M32H5, LmotsParameters.Sha256N32W4, new byte[32], new byte[16], 1))
-        foreach (int threads in new[] { 0, -1, -7 })
-        {
-            using LmsPrivateKey all = LmsPrivateKey.FromSeed(LmsParameters.Sha256M32H5, LmotsParameters.Sha256N32W4, new byte[32], new byte[16], threads);
-            Check.Equal(oneThread.PublicKey, all.PublicKey, $"{threads} threads");
-        }
+            foreach (int threads in new[] { 0, -1, -7 })
+            {
+                using LmsPrivateKey all = LmsPrivateKey.FromSeed(LmsParameters.Sha256M32H5, LmotsParameters.Sha256N32W4, new byte[32], new byte[16], threads);
+                Check.Equal(oneThread.PublicKey, all.PublicKey, $"{threads} threads");
+            }
         Check.Throws<ArgumentException>(() => plain.Sign(message, new byte[plain.SignatureLength - 1]), "short signature buffer");
         Check.Throws<ArgumentException>(() => HssPrivateKey.FromSeed([], new byte[32], new byte[16]), "no levels");
         Check.Throws<ArgumentException>(() => HssPrivateKey.FromSeed(new LmsLevel[9].Select(_ => levels[0]).ToArray(), new byte[32], new byte[16]), "nine levels");
@@ -269,7 +267,8 @@ internal static class LmsTests
     }
 
     /// <summary>All one-time keys are used exactly once; signing after the last one throws and changes nothing.</summary>
-    private static void Exhaustion()
+    [Test]
+    public void Exhaustion()
     {
         byte[] message = Check.Bytes("exhaustion", 33);
         using (LmsPrivateKey key = Key(LmsParameters.Sha256M32H5, LmotsParameters.Sha256N32W1, "exhaustion"))
@@ -337,7 +336,8 @@ internal static class LmsTests
     }
 
     /// <summary>Exported and re-imported state continues at the right index, with and without the tree.</summary>
-    private static void State()
+    [Test]
+    public void State()
     {
         byte[] message = Check.Bytes("state", 10);
         using (LmsPrivateKey key = Key(LmsParameters.Sha256M24H10, LmotsParameters.Sha256N24W4, "state"))
@@ -412,7 +412,8 @@ internal static class LmsTests
     }
 
     /// <summary>The number of threads changes nothing; the partly stored tree of height 25 gives the same paths.</summary>
-    private static void Parallelism()
+    [Test]
+    public void Parallelism()
     {
         byte[] message = Check.Bytes("parallel", 5);
         foreach ((LmsParameters lms, LmotsParameters ots) in new[] { (LmsParameters.Sha256M32H10, LmotsParameters.Sha256N32W2), (LmsParameters.Sha256M24H15, LmotsParameters.Sha256N24W1) })

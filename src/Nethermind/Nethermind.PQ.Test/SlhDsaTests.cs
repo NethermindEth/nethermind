@@ -1,7 +1,11 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
 using System.Runtime.Intrinsics.X86;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Nethermind.PQ.SlhDsa;
+using NUnit.Framework;
 using Org.BouncyCastle.Crypto;
 using Org.BouncyCastle.Crypto.Generators;
 using Org.BouncyCastle.Crypto.Parameters;
@@ -10,29 +14,19 @@ using Org.BouncyCastle.Crypto.Signers;
 using Org.BouncyCastle.Security;
 using BcParameters = Org.BouncyCastle.Crypto.Parameters.SlhDsaParameters;
 using Params = Nethermind.PQ.SlhDsa.SlhDsaParameters;
-using SlhDsa = Nethermind.PQ.SlhDsa.SlhDsa;
+using Slh = Nethermind.PQ.SlhDsa.SlhDsa;
+
+namespace Nethermind.PQ.Test;
 
 /// <summary>
 /// SLH-DSA (FIPS 205): NIST ACVP vectors (a sample in Data/SlhDsaAcvpSample.json), byte-for-byte agreement with
 /// BouncyCastle 2.7.0, failures, independence from threads and engine paths, the draft SP 800-230 sets, and batch
 /// verification against single verification.
 /// </summary>
-internal static class SlhDsaTests
+public class SlhDsaTests
 {
-    internal static void Run()
-    {
-        ParameterTable();
-        AcvpSample();
-        BouncyCastle();
-        Failures(Params.Shake128f);
-        Failures(Params.Sha2_128f);
-        Parallelism();
-        EnginePaths();
-        DraftMachinery();
-        BatchVerification();
-    }
-
-    private static void ParameterTable()
+    [Test]
+    public void ParameterTable()
     {
         // FIPS 205 Table 2: m, public key and signature bytes.
         (Params P, int M, int Pk, int Sig)[] table =
@@ -73,7 +67,8 @@ internal static class SlhDsaTests
     /// message, cut or padded to signatureLength and edited at the given offsets; it must then hash to the SHA-256
     /// of the NIST signature (so the bytes verified are exactly NIST's), and must not verify.
     /// </summary>
-    private static void AcvpSample()
+    [Test]
+    public void AcvpSample()
     {
         using JsonDocument doc = JsonDocument.Parse(File.ReadAllText(Check.DataFile("SlhDsaAcvpSample.json")));
         JsonElement root = doc.RootElement;
@@ -108,14 +103,14 @@ internal static class SlhDsaTests
             else if (deterministic) key.Sign(message, context, signature, deterministic: true);
             else key.SignWithRandomness(message, context, random, signature);
             Check.Equal(Hex(t, "signatureSha256"), SHA256.HashData(signature), $"sigGen tc {t.GetProperty("tcId")} {p.Name} {kind}");
-            bool valid = preHashed ? SlhDsa.VerifyPreHash(p, key.PublicKey, message, context, hash, signature)
-                : external ? SlhDsa.Verify(p, key.PublicKey, message, context, signature) : SlhDsa.VerifyInternal(p, key.PublicKey, message, signature);
-            if (preHashed) Check.True(!SlhDsa.Verify(p, key.PublicKey, message, context, signature), $"sigGen tc {t.GetProperty("tcId")} pre-hash signature is not a pure one");
+            bool valid = preHashed ? Slh.VerifyPreHash(p, key.PublicKey, message, context, hash, signature)
+                : external ? Slh.Verify(p, key.PublicKey, message, context, signature) : Slh.VerifyInternal(p, key.PublicKey, message, signature);
+            if (preHashed) Check.True(!Slh.Verify(p, key.PublicKey, message, context, signature), $"sigGen tc {t.GetProperty("tcId")} pre-hash signature is not a pure one");
             if (!preHashed)
             {
                 bool[] results = new bool[1];
-                if (external) SlhDsa.VerifyBatch(p, key.PublicKey, message, message.Length, context, signature, results);
-                else SlhDsa.VerifyInternalBatch(p, key.PublicKey, message, message.Length, signature, results);
+                if (external) Slh.VerifyBatch(p, key.PublicKey, message, message.Length, context, signature, results);
+                else Slh.VerifyInternalBatch(p, key.PublicKey, message, message.Length, signature, results);
                 Check.True(results[0], $"sigGen tc {t.GetProperty("tcId")} batch verify");
             }
             Check.True(valid, $"sigGen tc {t.GetProperty("tcId")} verify");
@@ -141,7 +136,7 @@ internal static class SlhDsaTests
                     Convert.FromHexString(edit[1].GetString()!).CopyTo(signature, edit[0].GetInt32());
             }
             Check.Equal(Hex(t, "signatureSha256"), SHA256.HashData(signature), $"sigVer tc {t.GetProperty("tcId")} rebuild");
-            bool valid = external ? SlhDsa.Verify(p, pk, message, context, signature) : SlhDsa.VerifyInternal(p, pk, message, signature);
+            bool valid = external ? Slh.Verify(p, pk, message, context, signature) : Slh.VerifyInternal(p, pk, message, signature);
             Check.True(!valid, $"sigVer tc {t.GetProperty("tcId")} ({t.GetProperty("reason").GetString()}) must fail");
             if (signature.Length == p.SignatureSize)
             {
@@ -150,8 +145,8 @@ internal static class SlhDsaTests
                 {
                     byte[] keys = [.. Enumerable.Repeat(pk, copies).SelectMany(x => x)], sigs = [.. Enumerable.Repeat(signature, copies).SelectMany(x => x)];
                     bool[] results = new bool[copies];
-                    if (external) SlhDsa.VerifyBatch(p, keys, message, message.Length, context, sigs, results);
-                    else SlhDsa.VerifyInternalBatch(p, keys, message, message.Length, sigs, results);
+                    if (external) Slh.VerifyBatch(p, keys, message, message.Length, context, sigs, results);
+                    else Slh.VerifyInternalBatch(p, keys, message, message.Length, sigs, results);
                     Check.True(results.All(r => !r), $"sigVer tc {t.GetProperty("tcId")} batch of {copies} must fail");
                 }
             }
@@ -235,7 +230,8 @@ internal static class SlhDsaTests
         return verifier.VerifySignature(signature);
     }
 
-    private static void BouncyCastle()
+    [Test]
+    public void BouncyCastle()
     {
         foreach (Params p in Params.Approved)
         {
@@ -246,8 +242,8 @@ internal static class SlhDsaTests
             byte[] message = Check.Bytes($"slh-dsa bc message {p.Name}", 100), context = Check.Bytes($"slh-dsa bc context {p.Name}", 17);
             using SlhDsaPrivateKey key = SlhDsaPrivateKey.FromSeeds(p, seeds[..n], seeds[n..(2 * n)], seeds[(2 * n)..]);
             AsymmetricCipherKeyPair pair = BcKeyPair(p, seeds);
-            var bcPublic = (SlhDsaPublicKeyParameters)pair.Public;
-            var bcPrivate = (SlhDsaPrivateKeyParameters)pair.Private;
+            SlhDsaPublicKeyParameters bcPublic = (SlhDsaPublicKeyParameters)pair.Public;
+            SlhDsaPrivateKeyParameters bcPrivate = (SlhDsaPrivateKeyParameters)pair.Private;
             Check.Equal(bcPublic.GetEncoded(), key.PublicKey, $"BouncyCastle public key {p.Name}");
             byte[] exported = new byte[p.PrivateKeySize];
             key.Export(exported);
@@ -260,13 +256,16 @@ internal static class SlhDsaTests
             key.Sign(message, context, mine);
             Check.True(BcVerify(p, bcPublic, message, context, mine), $"BouncyCastle verifies ours {p.Name}");
             byte[] theirs = BcSign(p, bcPrivate, message, context, false);
-            Check.True(SlhDsa.Verify(p, key.PublicKey, message, context, theirs), $"we verify BouncyCastle's {p.Name}");
+            Check.True(Slh.Verify(p, key.PublicKey, message, context, theirs), $"we verify BouncyCastle's {p.Name}");
             theirs[^1] ^= 1;
-            Check.True(!SlhDsa.Verify(p, key.PublicKey, message, context, theirs));
+            Check.True(!Slh.Verify(p, key.PublicKey, message, context, theirs));
         }
     }
 
     // ------------------------------------------------------------------------------------------------ failures
+
+    [Test]
+    public void Failures([Values] bool sha2) => Failures(sha2 ? Params.Sha2_128f : Params.Shake128f);
 
     private static void Failures(Params p)
     {
@@ -277,34 +276,34 @@ internal static class SlhDsaTests
         byte[] pk = key.PublicKey.ToArray();
         byte[] signature = new byte[p.SignatureSize];
         key.Sign(message, context, signature, deterministic: true);
-        Check.True(SlhDsa.Verify(p, pk, message, context, signature));
+        Check.True(Slh.Verify(p, pk, message, context, signature));
 
         byte[] changed = (byte[])message.Clone();
         changed[7] ^= 0x10;
-        Check.True(!SlhDsa.Verify(p, pk, changed, context, signature), "changed message");
-        Check.True(!SlhDsa.Verify(p, pk, message, context.AsSpan(1), signature), "changed context");
-        Check.True(!SlhDsa.Verify(p, pk, message, [], signature), "missing context");
-        Check.True(!SlhDsa.Verify(p, pk, message, new byte[256], signature), "context too long");
+        Check.True(!Slh.Verify(p, pk, changed, context, signature), "changed message");
+        Check.True(!Slh.Verify(p, pk, message, context.AsSpan(1), signature), "changed context");
+        Check.True(!Slh.Verify(p, pk, message, [], signature), "missing context");
+        Check.True(!Slh.Verify(p, pk, message, new byte[256], signature), "context too long");
         int ht = n * (1 + p.K * (1 + p.A));
         foreach (int offset in new[] { 0, n - 1, n, n + n, n + (1 + p.A) * n * (p.K - 1) + n * p.A, ht, ht + p.Len * n, ht + (p.Len + p.HPrime) * n, p.SignatureSize / 2, p.SignatureSize - 1 })
         {
             byte[] bad = (byte[])signature.Clone();
             bad[offset] ^= 0x01;
-            Check.True(!SlhDsa.Verify(p, pk, message, context, bad), $"changed signature byte {offset}");
+            Check.True(!Slh.Verify(p, pk, message, context, bad), $"changed signature byte {offset}");
         }
-        Check.True(!SlhDsa.Verify(p, pk, message, context, signature.AsSpan(0, p.SignatureSize - 1)), "short signature");
-        Check.True(!SlhDsa.Verify(p, pk, message, context, [.. signature, 0]), "long signature");
-        Check.True(!SlhDsa.Verify(p, pk, message, context, []), "empty signature");
+        Check.True(!Slh.Verify(p, pk, message, context, signature.AsSpan(0, p.SignatureSize - 1)), "short signature");
+        Check.True(!Slh.Verify(p, pk, message, context, [.. signature, 0]), "long signature");
+        Check.True(!Slh.Verify(p, pk, message, context, []), "empty signature");
         byte[] otherSeeds = Check.Bytes($"slh-dsa failures other {p.Name}", 3 * n);
         using (SlhDsaPrivateKey other = SlhDsaPrivateKey.FromSeeds(p, otherSeeds[..n], otherSeeds[n..(2 * n)], otherSeeds[(2 * n)..]))
-            Check.True(!SlhDsa.Verify(p, other.PublicKey, message, context, signature), "wrong key");
+            Check.True(!Slh.Verify(p, other.PublicKey, message, context, signature), "wrong key");
         byte[] wrongRoot = (byte[])pk.Clone();
         wrongRoot[^1] ^= 0x80;
-        Check.True(!SlhDsa.Verify(p, wrongRoot, message, context, signature), "wrong PK.root");
+        Check.True(!Slh.Verify(p, wrongRoot, message, context, signature), "wrong PK.root");
         Params otherSet = p.HashFamily == SlhDsaHashFamily.Shake ? Params.Sha2_128f : Params.Shake128f;
-        Check.True(!SlhDsa.Verify(otherSet, pk, message, context, signature), "other parameter set");
+        Check.True(!Slh.Verify(otherSet, pk, message, context, signature), "other parameter set");
 
-        Check.Throws<ArgumentException>(() => SlhDsa.Verify(p, pk.AsSpan(1), message, context, signature), "short public key");
+        Check.Throws<ArgumentException>(() => Slh.Verify(p, pk.AsSpan(1), message, context, signature), "short public key");
         Check.Throws<ArgumentException>(() => key.Sign(message, new byte[256], new byte[p.SignatureSize]), "context too long");
         Check.Throws<ArgumentException>(() => key.Sign(message, context, new byte[p.SignatureSize - 1]), "signature buffer too short");
         Check.Throws<ArgumentException>(() => key.SignWithRandomness(message, context, new byte[n - 1], new byte[p.SignatureSize]), "short randomness");
@@ -316,16 +315,16 @@ internal static class SlhDsaTests
         key.Sign(message, context, hedged1);
         key.Sign(message, context, hedged2);
         Check.True(!hedged1.AsSpan().SequenceEqual(hedged2));
-        Check.True(SlhDsa.Verify(p, pk, message, context, hedged1) && SlhDsa.Verify(p, pk, message, context, hedged2));
+        Check.True(Slh.Verify(p, pk, message, context, hedged1) && Slh.Verify(p, pk, message, context, hedged2));
         byte[] encoded = [0, (byte)context.Length, .. context, .. message];
         byte[] viaInternal = new byte[p.SignatureSize];
         key.SignInternal(encoded, [], viaInternal);
         Check.Equal(signature, viaInternal, "internal interface over M'");
-        Check.True(SlhDsa.VerifyInternal(p, pk, encoded, signature));
-        Check.True(!SlhDsa.VerifyInternal(p, pk, message, signature), "domain separation");
+        Check.True(Slh.VerifyInternal(p, pk, encoded, signature));
+        Check.True(!Slh.VerifyInternal(p, pk, message, signature), "domain separation");
         key.SignInternal(message, [], viaInternal);
-        Check.True(SlhDsa.VerifyInternal(p, pk, message, viaInternal));
-        Check.True(!SlhDsa.Verify(p, pk, message.AsSpan(2), message.AsSpan(0, 0), viaInternal));
+        Check.True(Slh.VerifyInternal(p, pk, message, viaInternal));
+        Check.True(!Slh.Verify(p, pk, message.AsSpan(2), message.AsSpan(0, 0), viaInternal));
 
         // Export and import give the same key.
         byte[] exported = new byte[p.PrivateKeySize];
@@ -347,7 +346,8 @@ internal static class SlhDsaTests
 
     // ------------------------------------------------------------------------------------------------ threads and engines
 
-    private static void Parallelism()
+    [Test]
+    public void Parallelism()
     {
         Params[] sets = TestOptions.Quick
             ? [Params.Shake128f, Params.Sha2_128f, Params.Shake192s]
@@ -371,7 +371,8 @@ internal static class SlhDsaTests
         }
     }
 
-    private static void EnginePaths()
+    [Test]
+    public void EnginePaths()
     {
         foreach (Params p in new[] { Params.Shake128f, Params.Shake192f, Params.Sha2_128f, Params.Sha2_192f })
         {
@@ -414,11 +415,11 @@ internal static class SlhDsaTests
                     Check.Equal(pk, key.PublicKey, $"{p.Name} key, {name}");
                     key.Sign(message, [], signature, deterministic: true);
                     Check.Equal(reference, signature, $"{p.Name} signature, {name}");
-                    Check.True(SlhDsa.Verify(p, pk, message, [], signature), $"{p.Name} verify, {name}");
+                    Check.True(Slh.Verify(p, pk, message, [], signature), $"{p.Name} verify, {name}");
                     signature[100] ^= 1;
-                    Check.True(!SlhDsa.Verify(p, pk, message, [], signature), $"{p.Name} reject, {name}");
+                    Check.True(!Slh.Verify(p, pk, message, [], signature), $"{p.Name} reject, {name}");
                     bool[] results = new bool[3];
-                    SlhDsa.VerifyBatch(p, [.. pk, .. pk, .. pk], message, message.Length, [], [.. reference, .. signature, .. reference], results);
+                    Slh.VerifyBatch(p, [.. pk, .. pk, .. pk], message, message.Length, [], [.. reference, .. signature, .. reference], results);
                     Check.True(results[0] && !results[1] && results[2], $"{p.Name} batch, {name}");
                 }
             }
@@ -441,7 +442,8 @@ internal static class SlhDsaTests
     /// wrong messages and wrong keys; batch sizes around the group width; the wrong context, the shared-message
     /// form, the internal interface, thread counts and the argument checks.
     /// </summary>
-    private static void BatchVerification()
+    [Test]
+    public void BatchVerification()
     {
         Params[] sets = TestOptions.Quick
             ? [Params.Sha2_128f, Params.Shake128f, Params.Sha2_192f, Params.Sha2_128s]
@@ -460,9 +462,9 @@ internal static class SlhDsaTests
         int n = p.N, sigSize = p.SignatureSize, pkSize = p.PublicKeySize, messageLength = 33;
         const int keyCount = 5, baseCount = 8;
         byte[] context = Check.Bytes($"slh-dsa batch context {p.Name}", 6);
-        var keys = new byte[keyCount][];
-        var bases = new (int Key, byte[] Message, byte[] Signature)[baseCount];
-        var shared = new byte[keyCount][];
+        byte[][] keys = new byte[keyCount][];
+        (int Key, byte[] Message, byte[] Signature)[] bases = new (int Key, byte[] Message, byte[] Signature)[baseCount];
+        byte[][] shared = new byte[keyCount][];
         byte[] sharedMessage = Check.Bytes($"slh-dsa batch shared {p.Name}", messageLength);
         for (int i = 0; i < keyCount; i++)
         {
@@ -490,12 +492,12 @@ internal static class SlhDsaTests
         }
         edits.Add(("message", -2));
         edits.Add(("key", -3));
-        var entries = new List<(string Name, byte[] Pk, byte[] Message, byte[] Signature)>();
+        List<(string Name, byte[] Pk, byte[] Message, byte[] Signature)> entries = [];
         for (int e = 0; e < edits.Count; e++)
         {
             for (int copy = 0; copy < 2; copy++)
             {
-                var (keyIndex, message, signature) = bases[(e + 3 * copy) % baseCount];
+                (int keyIndex, byte[]? message, byte[]? signature) = bases[(e + 3 * copy) % baseCount];
                 byte[] pk = keys[keyIndex], m = message, sig = signature;
                 (string name, int offset) = edits[e];
                 if (offset >= 0)
@@ -518,7 +520,7 @@ internal static class SlhDsaTests
         (string Name, byte[] Pk, byte[] Message, byte[] Signature)[] all = [.. entries];
         new Random(p.Name.Length * 1009 + p.N * 31 + p.D).Shuffle(all);
 
-        bool[] expected = all.Select(x => SlhDsa.Verify(p, x.Pk, x.Message, context, x.Signature)).ToArray();
+        bool[] expected = all.Select(x => Slh.Verify(p, x.Pk, x.Message, context, x.Signature)).ToArray();
         for (int i = 0; i < all.Length; i++)
             Check.True(expected[i] == (all[i].Name == "valid"), $"{p.Name} single verify of {all[i].Name}");
 
@@ -527,7 +529,7 @@ internal static class SlhDsaTests
             byte[] k = new byte[count * pkSize], m = new byte[count * messageLength], s = new byte[count * sigSize];
             for (int i = 0; i < count; i++)
             {
-                var x = all[(first + i) % all.Length];
+                (string Name, byte[] Pk, byte[] Message, byte[] Signature) x = all[(first + i) % all.Length];
                 x.Pk.CopyTo(k, i * pkSize);
                 x.Message.CopyTo(m, i * messageLength);
                 x.Signature.CopyTo(s, i * sigSize);
@@ -538,25 +540,25 @@ internal static class SlhDsaTests
         foreach (int size in new[] { 1, 2, 7, 15, 16, 17, 33, all.Length })
         {
             int first = size == all.Length ? 0 : size * 5 % all.Length;
-            var (k, m, s) = Pack(first, size);
+            (byte[]? k, byte[]? m, byte[]? s) = Pack(first, size);
             bool[] want = Enumerable.Range(0, size).Select(i => expected[(first + i) % all.Length]).ToArray();
             foreach (int threads in size == all.Length ? new[] { 1, 2, 3, 0 } : new[] { 1, 0 })
             {
                 bool[] results = new bool[size];
-                SlhDsa.VerifyBatch(p, k, m, messageLength, context, s, results, threads);
+                Slh.VerifyBatch(p, k, m, messageLength, context, s, results, threads);
                 SameResults(want, results, $"{p.Name} batch of {size}, {threads} threads");
             }
         }
 
         // The wrong context: what Verify says for each entry with that context (false throughout).
         {
-            var (k, m, s) = Pack(0, all.Length);
+            (byte[]? k, byte[]? m, byte[]? s) = Pack(0, all.Length);
             byte[] other = context[..5];
             bool[] results = new bool[all.Length];
-            SlhDsa.VerifyBatch(p, k, m, messageLength, other, s, results);
-            SameResults(all.Select(x => SlhDsa.Verify(p, x.Pk, x.Message, other, x.Signature)).ToArray(), results, $"{p.Name} batch, wrong context");
+            Slh.VerifyBatch(p, k, m, messageLength, other, s, results);
+            SameResults(all.Select(x => Slh.Verify(p, x.Pk, x.Message, other, x.Signature)).ToArray(), results, $"{p.Name} batch, wrong context");
             Check.True(results.All(r => !r), $"{p.Name} batch, wrong context rejects all");
-            SlhDsa.VerifyBatch(p, k, m, messageLength, new byte[256], s, results);
+            Slh.VerifyBatch(p, k, m, messageLength, new byte[256], s, results);
             Check.True(results.All(r => !r), $"{p.Name} batch, context too long");
         }
 
@@ -573,13 +575,13 @@ internal static class SlhDsaTests
                 if (i % 4 == 1) sig[(i * 977) % sigSize] ^= 0x08;
                 pk.CopyTo(k, i * pkSize);
                 sig.CopyTo(s, i * sigSize);
-                want[i] = SlhDsa.Verify(p, pk, sharedMessage, context, sig);
+                want[i] = Slh.Verify(p, pk, sharedMessage, context, sig);
             }
             Check.True(want.Count(x => x) > 0 && want.Count(x => !x) > 0, $"{p.Name} shared message mix");
             foreach (int threads in new[] { 1, 0 })
             {
                 bool[] results = new bool[count];
-                SlhDsa.VerifyBatch(p, k, sharedMessage, messageLength, context, s, results, threads);
+                Slh.VerifyBatch(p, k, sharedMessage, messageLength, context, s, results, threads);
                 SameResults(want, results, $"{p.Name} shared message batch, {threads} threads");
             }
         }
@@ -587,7 +589,7 @@ internal static class SlhDsaTests
         // The internal interface over M' = 0 || |ctx| || ctx || M is the pure one over M.
         {
             int count = 9;
-            var (k, _, s) = Pack(4, count);
+            (byte[]? k, byte[] _, byte[]? s) = Pack(4, count);
             byte[] encoded = new byte[count * (2 + context.Length + messageLength)];
             int stride = 2 + context.Length + messageLength;
             for (int i = 0; i < count; i++)
@@ -597,20 +599,20 @@ internal static class SlhDsaTests
                 e.CopyTo(encoded, i * stride);
             }
             bool[] results = new bool[count];
-            SlhDsa.VerifyInternalBatch(p, k, encoded, stride, s, results);
+            Slh.VerifyInternalBatch(p, k, encoded, stride, s, results);
             SameResults(Enumerable.Range(0, count).Select(i => expected[(4 + i) % all.Length]).ToArray(), results, $"{p.Name} internal batch");
         }
 
         if (p == Params.Sha2_128f || p == Params.Shake128f)
         {
-            var (k, m, s) = Pack(0, 3);
+            (byte[]? k, byte[]? m, byte[]? s) = Pack(0, 3);
             bool[] results = new bool[3];
-            Check.Throws<ArgumentException>(() => SlhDsa.VerifyBatch(p, k.AsSpan(1), m, messageLength, context, s, new bool[3]), "batch: short keys");
-            Check.Throws<ArgumentException>(() => SlhDsa.VerifyBatch(p, k, m, messageLength, context, s.AsSpan(1), new bool[3]), "batch: short signatures");
-            Check.Throws<ArgumentException>(() => SlhDsa.VerifyBatch(p, k, m.AsSpan(1), messageLength, context, s, new bool[3]), "batch: short messages");
-            Check.Throws<ArgumentException>(() => SlhDsa.VerifyBatch(p, k, m, messageLength, context, s, new bool[2]), "batch: count");
-            Check.Throws<ArgumentOutOfRangeException>(() => SlhDsa.VerifyBatch(p, k, m, -1, context, s, new bool[3]), "batch: negative length");
-            SlhDsa.VerifyBatch(p, [], [], messageLength, context, [], []);
+            Check.Throws<ArgumentException>(() => Slh.VerifyBatch(p, k.AsSpan(1), m, messageLength, context, s, new bool[3]), "batch: short keys");
+            Check.Throws<ArgumentException>(() => Slh.VerifyBatch(p, k, m, messageLength, context, s.AsSpan(1), new bool[3]), "batch: short signatures");
+            Check.Throws<ArgumentException>(() => Slh.VerifyBatch(p, k, m.AsSpan(1), messageLength, context, s, new bool[3]), "batch: short messages");
+            Check.Throws<ArgumentException>(() => Slh.VerifyBatch(p, k, m, messageLength, context, s, new bool[2]), "batch: count");
+            Check.Throws<ArgumentOutOfRangeException>(() => Slh.VerifyBatch(p, k, m, -1, context, s, new bool[3]), "batch: negative length");
+            Slh.VerifyBatch(p, [], [], messageLength, context, [], []);
             Check.True(true, "batch: empty");
         }
     }
@@ -622,7 +624,8 @@ internal static class SlhDsaTests
     /// layer, no tree index bits), on small sets of the same shape; then, in the full run, one real draft set.
     /// These check self-consistency only: no other implementation of the draft sets was available.
     /// </summary>
-    private static void DraftMachinery()
+    [Test]
+    public void DraftMachinery()
     {
         Params[] small =
         [
@@ -655,13 +658,13 @@ internal static class SlhDsaTests
             Check.Equal(pk, key.PublicKey, $"{p.Name} key, {t} threads");
             Check.Equal(reference!, signature, $"{p.Name} signature, {t} threads");
         }
-        Check.True(SlhDsa.Verify(p, pk!, message, context, reference!), $"{p.Name} verify");
+        Check.True(Slh.Verify(p, pk!, message, context, reference!), $"{p.Name} verify");
         foreach (int offset in new[] { 0, n, p.SignatureSize / 2, p.SignatureSize - 1 })
         {
             byte[] bad = (byte[])reference!.Clone();
             bad[offset] ^= 4;
-            Check.True(!SlhDsa.Verify(p, pk!, message, context, bad), $"{p.Name} changed byte {offset}");
+            Check.True(!Slh.Verify(p, pk!, message, context, bad), $"{p.Name} changed byte {offset}");
         }
-        Check.True(!SlhDsa.Verify(p, pk!, message, [], reference!), $"{p.Name} changed context");
+        Check.True(!Slh.Verify(p, pk!, message, [], reference!), $"{p.Name} changed context");
     }
 }

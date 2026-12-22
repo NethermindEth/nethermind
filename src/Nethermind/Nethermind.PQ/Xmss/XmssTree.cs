@@ -1,5 +1,7 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
 using System.Buffers;
-using System.Buffers.Binary;
 
 namespace Nethermind.PQ.Xmss;
 

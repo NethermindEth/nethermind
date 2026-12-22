@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
 namespace Nethermind.PQ.Ethereum.LeanVm;
 
 /// <summary>Ring switching: the 64 slice claims a Keccak reduction leaves become one claim on the committed column

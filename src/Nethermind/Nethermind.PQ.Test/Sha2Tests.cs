@@ -1,30 +1,26 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
 using System.Buffers.Binary;
 using System.Runtime.Intrinsics.X86;
 using Nethermind.PQ.Hashing;
+using NUnit.Framework;
+
+namespace Nethermind.PQ.Test;
 
 /// <summary>
 /// The SHA-2 engine against the example vectors of FIPS 180-4, against a plain implementation written here from the
 /// standard, and against the implementation that .NET calls; every instruction-set path of the engine is run.
 /// </summary>
-internal static class Sha2Tests
+public class Sha2Tests
 {
-    internal static void Run()
-    {
-        KnownAnswers();
-        Reference();
-        Compressions256();
-        Compressions512();
-        Hashes256();
-        Hashes512();
-        Failures();
-    }
-
     // FIPS 180-4 examples (NIST CSRC "Examples with intermediate values", SHA256.pdf, SHA512.pdf): "abc", the two-block
     // message of 448 (SHA-256) or 896 (SHA-512) bits, and one million times "a".
     private const string Two256 = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
     private const string Two512 = "abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu";
 
-    private static void KnownAnswers()
+    [Test]
+    public void KnownAnswers()
     {
         (string Message, string? Sha256, string? Sha512)[] vectors =
         [
@@ -83,7 +79,8 @@ internal static class Sha2Tests
     }
 
     /// <summary>The plain implementation of this file against .NET, so that it can stand in for the standard.</summary>
-    private static void Reference()
+    [Test]
+    public void Reference()
     {
         Random random = new(0x5348);
         for (int length = 0; length < 400; length += 7)
@@ -133,7 +130,8 @@ internal static class Sha2Tests
     }
 
     /// <summary>Sixteen compressions on every path against the reference, with odd strides and unaligned blocks.</summary>
-    private static void Compressions256()
+    [Test]
+    public void Compressions256()
     {
         Random random = new(256);
         foreach (int stride in (int[])[64, 65, 67, 100, 127, 128, 200, 1000])
@@ -184,7 +182,8 @@ internal static class Sha2Tests
         }
     }
 
-    private static void Compressions512()
+    [Test]
+    public void Compressions512()
     {
         Random random = new(512);
         foreach (int stride in (int[])[128, 129, 131, 200, 255, 256, 1000])
@@ -234,7 +233,8 @@ internal static class Sha2Tests
     }
 
     /// <summary>Every message length from 0 to 300, after a prefix of zero, one or two blocks, on every path.</summary>
-    private static void Hashes256()
+    [Test]
+    public void Hashes256()
     {
         Random random = new(0x256);
         byte[] prefix = new byte[128];
@@ -274,7 +274,8 @@ internal static class Sha2Tests
         }
     }
 
-    private static void Hashes512()
+    [Test]
+    public void Hashes512()
     {
         Random random = new(0x512);
         byte[] prefix = new byte[256];
@@ -313,7 +314,8 @@ internal static class Sha2Tests
         }
     }
 
-    private static void Failures()
+    [Test]
+    public void Failures()
     {
         byte[] inputs = new byte[16 * 40], outputs = new byte[16 * 64];
         uint[] state256 = Sha256.InitialState.ToArray();

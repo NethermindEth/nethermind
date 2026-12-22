@@ -1,5 +1,10 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
 using System.Numerics;
 using Org.BouncyCastle.Crypto.Digests;
+
+namespace Nethermind.PQ.Test;
 
 /// <summary>A configuration of the reference implementation (XmssConfig).</summary>
 internal sealed record LeanSigReferenceConfig(int LogLifetime, int Dimension, int Base, int Z, int Q, int TargetSum, int MaxTries,
@@ -350,8 +355,14 @@ internal static partial class LeanSigReference
         ulong w = (ulong)config.LeavesPerBottomTree;
         return (new PublicKey(top.Root(), parameter), new SecretKey
         {
-            PrfKey = prfKey, Parameter = parameter, ActivationSlot = start * w, NumActiveSlots = (end - start) * w,
-            TopTree = top, LeftBottomTreeIndex = start, LeftBottomTree = left, RightBottomTree = right,
+            PrfKey = prfKey,
+            Parameter = parameter,
+            ActivationSlot = start * w,
+            NumActiveSlots = (end - start) * w,
+            TopTree = top,
+            LeftBottomTreeIndex = start,
+            LeftBottomTree = left,
+            RightBottomTree = right,
         });
     }
 

@@ -1,4 +1,9 @@
-// The test cases of RFC 8554 appendix F, extracted from the RFC text by work/rfc/extract-vectors.js.
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
+namespace Nethermind.PQ.Test;
+
+// The test cases of RFC 8554 appendix F.
 internal static class LmsRfcVectors
 {
     internal const string Case1PublicKey =

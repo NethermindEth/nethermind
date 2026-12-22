@@ -1,38 +1,38 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
+using NUnit.Framework;
 
-/// <summary>The checks that every test file uses. A failed check stops the run with the place of the failure.</summary>
+namespace Nethermind.PQ.Test;
+
+/// <summary>The checks that every test file uses. A failed check stops the test with the place of the failure.</summary>
 internal static class Check
 {
-    /// <summary>The number of checks that have passed.</summary>
-    internal static long Count;
-
     internal static void True(bool condition, string? what = null, [CallerFilePath] string file = "", [CallerLineNumber] int line = 0)
     {
-        if (!condition) throw new InvalidOperationException($"FAIL {Path.GetFileName(file)}:{line} {what}");
-        Count++;
+        if (!condition) throw new AssertionException($"{Path.GetFileName(file)}:{line} {what}");
     }
 
     internal static void Equal(ReadOnlySpan<byte> expected, ReadOnlySpan<byte> actual, string? what = null, [CallerFilePath] string file = "", [CallerLineNumber] int line = 0)
     {
         if (!expected.SequenceEqual(actual))
-            throw new InvalidOperationException($"FAIL {Path.GetFileName(file)}:{line} {what}\n  expected {Hex(expected)}\n  actual   {Hex(actual)}");
-        Count++;
+            throw new AssertionException($"{Path.GetFileName(file)}:{line} {what}\n  expected {Hex(expected)}\n  actual   {Hex(actual)}");
     }
 
     internal static void Equal<T>(T expected, T actual, string? what = null, [CallerFilePath] string file = "", [CallerLineNumber] int line = 0)
         where T : IEquatable<T>
     {
-        if (!expected.Equals(actual)) throw new InvalidOperationException($"FAIL {Path.GetFileName(file)}:{line} {what}: expected {expected}, actual {actual}");
-        Count++;
+        if (!expected.Equals(actual)) throw new AssertionException($"{Path.GetFileName(file)}:{line} {what}: expected {expected}, actual {actual}");
     }
 
     internal static T Throws<T>(Action action, string? what = null, [CallerFilePath] string file = "", [CallerLineNumber] int line = 0)
         where T : Exception
     {
         try { action(); }
-        catch (T error) { Count++; return error; }
-        throw new InvalidOperationException($"FAIL {Path.GetFileName(file)}:{line} {what}: expected {typeof(T).Name}");
+        catch (T error) { return error; }
+        throw new AssertionException($"{Path.GetFileName(file)}:{line} {what}: expected {typeof(T).Name}");
     }
 
     internal static string Hex(ReadOnlySpan<byte> bytes) =>
@@ -48,7 +48,7 @@ internal static class Check
         byte[] content = File.ReadAllBytes(DataFile(name));
         string actual = Convert.ToHexStringLower(SHA256.HashData(content));
         if (actual != sha256 && content.AsSpan().IndexOf("\r\n"u8) >= 0)
-            throw new InvalidDataException($"SHA-256 mismatch for {name}. The file contains CRLF. Restore tests/Nethermind.PQ.Tests/Data/{name} with LF endings and rebuild.");
+            throw new InvalidDataException($"SHA-256 mismatch for {name}. The file contains CRLF. Restore Nethermind.PQ.Test/Data/{name} with LF endings and rebuild.");
         Equal(sha256, actual, $"SHA-256 of {name}");
         return content;
     }

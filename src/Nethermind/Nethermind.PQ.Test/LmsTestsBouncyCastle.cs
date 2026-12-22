@@ -1,12 +1,18 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
 using Nethermind.PQ.Lms;
+using NUnit.Framework;
 using Org.BouncyCastle.Crypto.Prng;
 using Org.BouncyCastle.Pqc.Crypto.Lms;
 using Org.BouncyCastle.Security;
 using BcLmsParameters = Org.BouncyCastle.Pqc.Crypto.Lms.LmsParameters;
 using LmsParameters = Nethermind.PQ.Lms.LmsParameters;
 
+namespace Nethermind.PQ.Test;
+
 /// <summary>LMS and HSS against BouncyCastle 2.7.0: same seed and identifier give the same keys and signatures, and signatures verify in both directions.</summary>
-internal static class LmsTestsBouncyCastle
+public class LmsTestsBouncyCastle
 {
     /// <summary>Returns fixed bytes to BouncyCastle's key generation, which draws its identifier and seed from the generator.</summary>
     private sealed class FixedBytes(byte[] bytes) : IRandomGenerator
@@ -24,7 +30,8 @@ internal static class LmsTestsBouncyCastle
     private static LMOtsParameters Bc(LmotsParameters p) => LMOtsParameters.GetParametersByID((int)p.TypeCode);
     private static BcLmsParameters Bc(LmsLevel l) => new(Bc(l.Lms), Bc(l.Ots));
 
-    internal static void Run()
+    [Test]
+    public void SameKeysAndSignatures()
     {
         byte[] message = Check.Bytes("lms bouncycastle message", 77);
         foreach (LmotsParameters ots in new[]

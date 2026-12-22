@@ -1,16 +1,22 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
 using System.Buffers.Binary;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 using Nethermind.PQ.Hashing;
+using NUnit.Framework;
 using Org.BouncyCastle.Crypto.Digests;
+
+namespace Nethermind.PQ.Test;
 
 /// <summary>
 /// The one-state Keccak-f[1600] of <see cref="KeccakF1600Single"/>: every design against
 /// <see cref="KeccakF1600.PermutePlain"/>, against the published permutation of the zero state, and inside SHA3-256
 /// against BouncyCastle; then the first-four-lanes permutation and the rate-17 sponge, both paths of each.
 /// </summary>
-internal static class KeccakSingleTests
+public class KeccakSingleTests
 {
     private delegate void Permutation(ref ulong state);
 
@@ -27,7 +33,8 @@ internal static class KeccakSingleTests
         0x940C7922AE3A2614, 0x1841F924A2C509E4, 0x16F53526E70465C2, 0x75F644E97F30A13B, 0xEAF1FF7B5CECA249,
     ];
 
-    internal static void Run()
+    [Test]
+    public void EveryDesign()
     {
         List<(string Name, Permutation Permute)> designs =
         [
@@ -45,19 +52,11 @@ internal static class KeccakSingleTests
         }
         else
         {
-            Console.WriteLine("KeccakSingleTests: no AVX-512 here; its designs are not tested.");
+            TestContext.Out.WriteLine("No AVX-512 here; its designs are not tested.");
         }
-#if NET11_0_OR_GREATER
         if (Sha3.IsSupported) designs.Add(("LanesSha3", KeccakF1600Single.PermuteLanesSha3));
-        else Console.WriteLine("KeccakSingleTests: no Arm64 SHA3 here; its designs are not tested.");
-#else
-        Console.WriteLine("KeccakSingleTests: .NET 10; the Arm64 SHA3 designs are not built and not tested.");
-#endif
-        bool accelerated = Avx512F.IsSupported;
-#if NET11_0_OR_GREATER
-        accelerated |= Sha3.IsSupported;
-#endif
-        Check.Equal(accelerated, KeccakF1600Single.IsAccelerated, "IsAccelerated");
+        else TestContext.Out.WriteLine("No Arm64 SHA3 here; its designs are not tested.");
+        Check.Equal(Avx512F.IsSupported || Sha3.IsSupported, KeccakF1600Single.IsAccelerated, "IsAccelerated");
 
         int count = TestOptions.Quick ? 200 : 2000;
         Random random = new(0x4b53);
@@ -66,7 +65,12 @@ internal static class KeccakSingleTests
             CheckPermutation(name, permute, random, count);
             CheckSha3(name, permute, random);
         }
+    }
 
+    [Test]
+    public void FirstLanesAndAbsorption()
+    {
+        Random random = new(0x4b54);
         CheckFirst4("PermuteFirst4", KeccakF1600Single.PermuteFirst4, random);
         CheckFirst4("PermuteFirst4, fallback", KeccakF1600Single.PermuteFirst4Fallback, random);
         CheckAbsorb("Absorb17", KeccakF1600Single.Absorb17, random);
@@ -76,13 +80,11 @@ internal static class KeccakSingleTests
             CheckFirst4("PermuteFirst4, AVX-512", KeccakF1600Single.PermuteFirst4Avx512, random);
             CheckAbsorb("Absorb17, AVX-512", KeccakF1600Single.Absorb17Avx512, random);
         }
-#if NET11_0_OR_GREATER
         if (Sha3.IsSupported)
         {
             CheckFirst4("PermuteFirst4, Arm64 SHA3", KeccakF1600Single.PermuteFirst4LanesSha3, random);
             CheckAbsorb("Absorb17, Arm64 SHA3", KeccakF1600Single.Absorb17LanesSha3, random);
         }
-#endif
     }
 
     private static void RandomState(Random random, ulong[] state, int trial)

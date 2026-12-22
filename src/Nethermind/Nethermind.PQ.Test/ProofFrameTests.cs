@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
 using System.Buffers.Binary;
 using System.Buffers.Text;
 using System.Security.Cryptography;
@@ -7,23 +10,20 @@ using Nethermind.PQ.Ethereum;
 using Nethermind.PQ.Hashing;
 using Nethermind.PQ.MlDsa;
 using Nethermind.PQ.SlhDsa;
+using NUnit.Framework;
 using Org.BouncyCastle.Crypto.Parameters;
 using Org.BouncyCastle.Crypto.Signers;
 using Params = Nethermind.PQ.SlhDsa.SlhDsaParameters;
 using Slh = Nethermind.PQ.SlhDsa.SlhDsa;
 
-internal static class ProofFrameTests
+namespace Nethermind.PQ.Test;
+
+public class ProofFrameTests
 {
     private delegate bool Verify(ReadOnlySpan<byte> key, ReadOnlySpan<byte> message, ReadOnlySpan<byte> proof);
 
-    internal static void Run()
-    {
-        LeanSphincs();
-        SlhDsa();
-        MlDsa();
-    }
-
-    private static void LeanSphincs()
+    [Test]
+    public void LeanSphincs()
     {
         using JsonDocument data = JsonDocument.Parse(Check.ReadVerifiedData("mixed-signatures.json",
             "53fb15a8025ff9d513bf3f8008b9277e703a70e23294aa2685b72d317fb6b32e"));
@@ -45,7 +45,7 @@ internal static class ProofFrameTests
         Check.True(ProofFrameVerifier.VerifyLeanSphincs(input));
         Check.True(!ProofFrameVerifier.VerifyLeanSphincs(input[2..]));
         Check.True(!ProofFrameVerifier.VerifyLeanSphincs(input[..^1]));
-        Check.True(!ProofFrameVerifier.VerifyLeanSphincs([..input, 0]));
+        Check.True(!ProofFrameVerifier.VerifyLeanSphincs([.. input, 0]));
         foreach (int i in new[] { 0, 1, 2, 42, 82, input.Length - 1 })
         {
             input[i] ^= 1;
@@ -54,7 +54,8 @@ internal static class ProofFrameTests
         }
     }
 
-    private static void SlhDsa()
+    [Test]
+    public void SlhDsa()
     {
         using JsonDocument data = JsonDocument.Parse(Check.ReadVerifiedData("SlhProofs.json",
             "61f0b996ac99f0e9855e3e5437e21e1db793554f8abad0a2a00a4595942c7263"));
@@ -79,7 +80,7 @@ internal static class ProofFrameTests
             Check.True(Slh.Verify(test.Set, key.PublicKey, message, [], signature));
             byte[] commitment = new byte[32];
             Keccak.Keccak256(key.PublicKey, commitment);
-            Check.True(!test.Verify(commitment, message, [..key.PublicKey, ..signature]));
+            Check.True(!test.Verify(commitment, message, [.. key.PublicKey, .. signature]));
         }
     }
 
@@ -87,11 +88,11 @@ internal static class ProofFrameTests
     {
         Check.True(verify(key, msg, proof));
         Check.True(!verify(key.AsSpan(1), msg, proof));
-        Check.True(!verify([..key, 0], msg, proof));
+        Check.True(!verify([.. key, 0], msg, proof));
         Check.True(!verify(key, msg.AsSpan(1), proof));
-        Check.True(!verify(key, [..msg, 0], proof));
+        Check.True(!verify(key, [.. msg, 0], proof));
         Check.True(!verify(key, msg, proof.AsSpan(0, proof.Length - 1)));
-        Check.True(!verify(key, msg, [..proof, 1]));
+        Check.True(!verify(key, msg, [.. proof, 1]));
         msg[0] ^= 1;
         Check.True(!verify(key, msg, proof));
         msg[0] ^= 1;
@@ -106,7 +107,8 @@ internal static class ProofFrameTests
         }
     }
 
-    private static void MlDsa()
+    [Test]
+    public void MlDsa()
     {
         MLDsaParameters parameters = MLDsaParameters.ml_dsa_44;
         MLDsaPrivateKeyParameters sk = MLDsaPrivateKeyParameters.FromSeed(parameters, Check.Bytes("proof frame", 32));
@@ -122,11 +124,11 @@ internal static class ProofFrameTests
             return signer.GenerateSignature();
         }
 
-        byte[] direct = [..pk, ..Sign(msg)];
+        byte[] direct = [.. pk, .. Sign(msg)];
         CheckProof(ProofFrameVerifier.VerifyMlDsa44, key, msg, direct, pk.Length);
         byte[] wide = Check.Bytes("challenge", 40), signature = Sign(wide);
         Check.True(MlDsa44.Verify(pk, wide, [], signature));
-        Check.True(!ProofFrameVerifier.VerifyMlDsa44(key, wide, [..pk, ..signature]));
+        Check.True(!ProofFrameVerifier.VerifyMlDsa44(key, wide, [.. pk, .. signature]));
 
         Verify web = ProofFrameVerifier.VerifyMlDsa44WebAuthn;
         Check.True(!web(key, msg, direct));
@@ -137,11 +139,11 @@ internal static class ProofFrameTests
             byte[] auth = Check.Bytes("auth", authSize);
             auth[32] = flags;
             byte[] client = Encoding.UTF8.GetBytes($"{{\"type\":\"{type}\",\"challenge\":\"{value}\",\"origin\":\"https://example.org\"}}");
-            byte[] signed = [..auth, ..SHA256.HashData(client)];
+            byte[] signed = [.. auth, .. SHA256.HashData(client)];
             byte[] lengths = new byte[4];
             BinaryPrimitives.WriteUInt16BigEndian(lengths, (ushort)auth.Length);
             BinaryPrimitives.WriteUInt16BigEndian(lengths.AsSpan(2), (ushort)client.Length);
-            return [..pk, ..Sign(signed), ..lengths, ..auth, ..client];
+            return [.. pk, .. Sign(signed), .. lengths, .. auth, .. client];
         }
 
         byte[] proof = Assertion("webauthn.get", challenge);
@@ -157,7 +159,7 @@ internal static class ProofFrameTests
         byte[] padded = new byte[header + 1024];
         proof.CopyTo(padded, 0);
         Check.True(web(key, msg, padded));
-        Check.True(!web(key, msg, [..padded, 0]));
+        Check.True(!web(key, msg, [.. padded, 0]));
         padded[^1] = 1;
         Check.True(!web(key, msg, padded));
         foreach (int index in new[] { header - 4, header - 2 })

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
 namespace Nethermind.PQ.Ethereum.LeanVm;
 
 /// <summary>A batch of <c>2^LogSteps</c> permutations, a state committed every <see cref="Depth"/> rounds.</summary>

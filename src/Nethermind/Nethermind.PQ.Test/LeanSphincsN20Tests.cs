@@ -1,14 +1,20 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using Nethermind.PQ.Ethereum.LeanSphincs;
+using NUnit.Framework;
 using static Nethermind.PQ.Ethereum.LeanSphincs.LeanSphincsN20Core;
+
+namespace Nethermind.PQ.Test;
 
 /// <summary>
 /// leanSPHINCS of ethereum/lean-sphincs (<see cref="LeanSphincsN20"/>): the known answers of its Lean specification
 /// (formal/Tests/Spec.lean), its Python and Solidity vectors, parts of key generation and signing, rejections and both
-/// profiles. The vectors are in Data/LeanSphincsN20Vectors.txt, written by scripts/extract-lean-sphincs-vectors.py.
+/// profiles. The vectors are in Data/LeanSphincsN20Vectors.txt.
 /// </summary>
-internal static class LeanSphincsN20Tests
+public class LeanSphincsN20Tests
 {
     private static readonly Dictionary<string, string> Vectors = Check.DataFields("LeanSphincsN20Vectors.txt");
 
@@ -23,20 +29,6 @@ internal static class LeanSphincsN20Tests
     // First 20 bytes of the SHAKE256 output in evm/sphincs.py keygen for seed 80 … 9f and b = 20.
     private static readonly byte[] AutomatedP = Check.FromHex("b20d6e71ba51b0689e34ba5f912d0d3400bc0fb6");
 
-    internal static void Run()
-    {
-        Sizes();
-        Digest();
-        KeyGenerationParts();
-        SpecVectors();
-        PythonVector();
-        SolidityCases();
-        Rejections();
-        Failures();
-        Parallelism();
-        if (!TestOptions.Quick) AutomatedProfile();
-    }
-
     private static byte[] Sign(LeanSphincsN20PrivateKey key, byte[] message, int threads = 1)
     {
         byte[] signature = new byte[LeanSphincsN20.SignatureSize];
@@ -44,7 +36,8 @@ internal static class LeanSphincsN20Tests
         return signature;
     }
 
-    private static void Sizes()
+    [Test]
+    public void Sizes()
     {
         Check.Equal(40, LeanSphincsN20.PublicKeySize, "public key size");
         Check.Equal(40, LeanSphincsN20.MessageSize, "message size");
@@ -61,7 +54,8 @@ internal static class LeanSphincsN20Tests
     }
 
     /// <summary>The address layout, the split of a digest and the positions of an index, against direct definitions.</summary>
-    private static void Digest()
+    [Test]
+    public void Digest()
     {
         byte[] address = new byte[AddressSize];
         WriteAddress(address, 2, 0x0102030405060708, 9, 0x0a0b0c0d, 0x0e0f1011, 0x12131415);
@@ -92,7 +86,8 @@ internal static class LeanSphincsN20Tests
     }
 
     /// <summary>The parts of key generation that the specification's tests state for the seed 80 … 9f.</summary>
-    private static void KeyGenerationParts()
+    [Test]
+    public void KeyGenerationParts()
     {
         byte[] p = new byte[N], prf = new byte[32];
         LeanSphincsN20Signer.DeriveKeys(Seed, 10, p, prf);
@@ -114,7 +109,8 @@ internal static class LeanSphincsN20Tests
     }
 
     /// <summary>The key and signature of the specification's tests, the randomizer, and the high-leaf signature.</summary>
-    private static void SpecVectors()
+    [Test]
+    public void SpecVectors()
     {
         using LeanSphincsN20PrivateKey key = LeanSphincsN20PrivateKey.FromSeed(Seed, LeanSphincsN20Profile.Standard, maxDegreeOfParallelism: 0);
         Check.Equal(Vector("publicKey"), key.PublicKey, "public key of the seed 80 … 9f");
@@ -135,7 +131,8 @@ internal static class LeanSphincsN20Tests
         Check.True(LeanSphincsN20.Verify(Vector("counterPublicKey"), Vector("counterMessage"), Vector("counterSignature")), "WOTS counter fedcc9c1 verifies");
     }
 
-    private static void SolidityCases()
+    [Test]
+    public void SolidityCases()
     {
         const int size = 2 * N + MessageSize + SignatureSize;
         byte[] data = Check.ReadVerifiedData("LeanSphincsN20Solidity.bin",
@@ -226,7 +223,8 @@ internal static class LeanSphincsN20Tests
     }
 
     /// <summary>A key and a signature of evm/sphincs.py: the seed 0^32, the standard profile, the message 00 … 27.</summary>
-    private static void PythonVector()
+    [Test]
+    public void PythonVector()
     {
         using LeanSphincsN20PrivateKey key = LeanSphincsN20PrivateKey.FromSeed(new byte[32], LeanSphincsN20Profile.Standard, maxDegreeOfParallelism: 0);
         Check.Equal(Vector("zeroPublicKey"), key.PublicKey, "public key of the zero seed");
@@ -236,7 +234,8 @@ internal static class LeanSphincsN20Tests
     }
 
     /// <summary>The rejections of the specification's tests, and a changed bit in every part of a signature.</summary>
-    private static void Rejections()
+    [Test]
+    public void Rejections()
     {
         byte[] publicKey = Vector("publicKey"), signature = Vector("signature");
         Check.True(!LeanSphincsN20.Verify(publicKey, Message.Reverse().ToArray(), signature), "reversed message");
@@ -283,7 +282,8 @@ internal static class LeanSphincsN20Tests
         }
     }
 
-    private static void Failures()
+    [Test]
+    public void Failures()
     {
         byte[] publicKey = Vector("publicKey"), signature = Vector("signature");
         Check.True(!LeanSphincsN20.Verify(publicKey[..^1], Message, signature), "short public key");
@@ -299,7 +299,8 @@ internal static class LeanSphincsN20Tests
         Check.Equal(Vector("publicKey"), key.PublicKey, "the public key outlives the key");
     }
 
-    private static void Parallelism()
+    [Test]
+    public void Parallelism()
     {
         using LeanSphincsN20PrivateKey one = LeanSphincsN20PrivateKey.FromSeed(Seed, LeanSphincsN20Profile.Standard, 1);
         Check.Equal(Vector("publicKey"), one.PublicKey, "single-threaded key generation");
@@ -316,8 +317,10 @@ internal static class LeanSphincsN20Tests
     /// The automated profile keeps the whole top tree: no surrogates, a different public key for the same seed, and a
     /// signature path read entirely from the kept tree.
     /// </summary>
-    private static void AutomatedProfile()
+    [Test]
+    public void AutomatedProfile()
     {
+        TestOptions.RequireFullRun();
         using LeanSphincsN20PrivateKey key = LeanSphincsN20PrivateKey.FromSeed(Seed, LeanSphincsN20Profile.Automated, maxDegreeOfParallelism: 0);
         Check.Equal(AutomatedP, key.PublicKey[..N], "P of the automated profile");
         Check.True(!key.PublicKey.SequenceEqual(Vector("publicKey")), "the profile changes the public key");

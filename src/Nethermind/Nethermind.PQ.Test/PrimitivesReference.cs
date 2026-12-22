@@ -1,5 +1,10 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
 using System.Buffers.Binary;
 using Org.BouncyCastle.Crypto.Digests;
+
+namespace Nethermind.PQ.Test;
 
 /// <summary>
 /// A second implementation of the schemes in Nethermind.PQ.Primitives, written from the definitions in the

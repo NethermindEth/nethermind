@@ -1,34 +1,30 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
 using System.Buffers.Binary;
 using System.Text.Json;
 using Nethermind.PQ.Xmss;
+using NUnit.Framework;
+
+namespace Nethermind.PQ.Test;
 
 /// <summary>
 /// Tests of XMSS and XMSS^MT: published known-answer vectors for XMSS-SHA2_*_256 (key generation, signature
 /// generation at a given index, verification), a second simple implementation written from the RFC for XMSS and every
 /// XMSS^MT set, and the failures (changed inputs, exhaustion, state).
 /// </summary>
-internal static class XmssTests
+public class XmssTests
 {
-    internal static void Run()
-    {
-        Parameters();
-        KnownAnswers();
-        Reference();
-        Failures();
-        Exhaustion();
-        State();
-        Parallelism();
-    }
-
     private static byte[] Hex(JsonElement element, string name) => Check.FromHex(element.GetProperty(name).GetString()!);
 
-    private static void Parameters()
+    [Test]
+    public void Parameters()
     {
         (XmssParameters Set, uint Oid, int Height, int Signature)[] sets =
         [
             (XmssParameters.Sha2_10_256, 1, 10, 2500), (XmssParameters.Sha2_16_256, 2, 16, 2692), (XmssParameters.Sha2_20_256, 3, 20, 2820),
         ];
-        foreach (var s in sets)
+        foreach ((XmssParameters Set, uint Oid, int Height, int Signature) s in sets)
         {
             Check.Equal(s.Oid, s.Set.Oid);
             Check.Equal(s.Height, s.Set.Height);
@@ -44,7 +40,7 @@ internal static class XmssTests
             (XmssMtParameters.Sha2_40_8_256, 5, 40, 8, 18469), (XmssMtParameters.Sha2_60_3_256, 6, 60, 3, 8392),
             (XmssMtParameters.Sha2_60_6_256, 7, 60, 6, 14824), (XmssMtParameters.Sha2_60_12_256, 8, 60, 12, 27688),
         ];
-        foreach (var s in mt)
+        foreach ((XmssMtParameters Set, uint Oid, int H, int D, int Signature) s in mt)
         {
             Check.Equal(s.Oid, s.Set.Oid);
             Check.Equal(s.H, s.Set.Height);
@@ -62,7 +58,8 @@ internal static class XmssTests
     /// private key in the layout of the reference implementation, signatures at given indices byte for byte, and
     /// verification of good and damaged signatures.
     /// </summary>
-    private static void KnownAnswers()
+    [Test]
+    public void KnownAnswers()
     {
         using JsonDocument document = JsonDocument.Parse(File.ReadAllBytes(Check.DataFile("XmssKat.json")));
         JsonElement root = document.RootElement;
@@ -122,7 +119,8 @@ internal static class XmssTests
     private static byte[] Seed(string label) => Check.Bytes("xmss seed " + label, 32);
 
     /// <summary>Key and signatures of the library against the simple second implementation, for the real XMSS and every XMSS^MT parameter set and for small shapes.</summary>
-    private static void Reference()
+    [Test]
+    public void Reference()
     {
         byte[] message = Check.Bytes("xmss reference message", 150);
         // Small shapes: every layering, signatures at every index of a tree and across the tree boundaries.
@@ -166,7 +164,8 @@ internal static class XmssTests
         }
     }
 
-    private static void Failures()
+    [Test]
+    public void Failures()
     {
         byte[] message = Check.Bytes("xmss failure message", 90);
         using XmssPrivateKey key = XmssPrivateKey.FromSeed(XmssParameters.Sha2_10_256, Seed("f1"), Seed("f2"), Seed("f3"));
@@ -204,15 +203,15 @@ internal static class XmssTests
         // Arguments.
         Check.Throws<ArgumentException>(() => XmssPrivateKey.FromSeed(XmssParameters.Sha2_10_256, new byte[31], new byte[32], new byte[32]), "short SK_SEED");
         Check.Throws<ArgumentException>(() => XmssPrivateKey.FromSeed(XmssParameters.Sha2_10_256, new byte[32], new byte[33], new byte[32]), "long SK_PRF");
-        Check.Throws<ArgumentException>(() => XmssPrivateKey.FromSeed(XmssParameters.Sha2_10_256, new byte[32], new byte[32], new byte[0]), "no PUB_SEED");
+        Check.Throws<ArgumentException>(() => XmssPrivateKey.FromSeed(XmssParameters.Sha2_10_256, new byte[32], new byte[32], []), "no PUB_SEED");
         Check.Throws<ArgumentOutOfRangeException>(() => XmssPrivateKey.FromSeed(XmssParameters.Sha2_10_256, new byte[32], new byte[32], new byte[32], 1, 1025), "index beyond the tree");
         // Zero or fewer threads mean all processors, and give the same key.
         using (XmssPrivateKey oneThread = XmssPrivateKey.FromSeed(XmssParameters.Sha2_10_256, new byte[32], new byte[32], new byte[32], 1))
-        foreach (int threads in new[] { 0, -1, -7 })
-        {
-            using XmssPrivateKey all = XmssPrivateKey.FromSeed(XmssParameters.Sha2_10_256, new byte[32], new byte[32], new byte[32], threads);
-            Check.Equal(oneThread.PublicKey, all.PublicKey, $"{threads} threads");
-        }
+            foreach (int threads in new[] { 0, -1, -7 })
+            {
+                using XmssPrivateKey all = XmssPrivateKey.FromSeed(XmssParameters.Sha2_10_256, new byte[32], new byte[32], new byte[32], threads);
+                Check.Equal(oneThread.PublicKey, all.PublicKey, $"{threads} threads");
+            }
         Check.Throws<ArgumentException>(() => key.Sign(message, new byte[signature.Length - 1]), "short signature buffer");
         XmssPrivateKey disposed = XmssPrivateKey.FromSeed(XmssParameters.Sha2_10_256, Seed("d1"), Seed("d2"), Seed("d3"));
         disposed.Dispose();
@@ -256,7 +255,8 @@ internal static class XmssTests
     }
 
     /// <summary>The index of a signature never repeats; after the last one signing throws and changes nothing.</summary>
-    private static void Exhaustion()
+    [Test]
+    public void Exhaustion()
     {
         byte[] message = Check.Bytes("xmss exhaustion", 20);
         using (XmssPrivateKey key = XmssPrivateKey.FromSeed(XmssParameters.Sha2_10_256, Seed("e1"), Seed("e2"), Seed("e3"), 1, 1020))
@@ -322,7 +322,8 @@ internal static class XmssTests
     }
 
     /// <summary>State exported and imported continues with the right index, also across the boundaries of trees.</summary>
-    private static void State()
+    [Test]
+    public void State()
     {
         byte[] message = Check.Bytes("xmss state", 33);
         using (XmssPrivateKey key = XmssPrivateKey.FromSeed(XmssParameters.Sha2_10_256, Seed("t1"), Seed("t2"), Seed("t3")))
@@ -392,12 +393,12 @@ internal static class XmssTests
             else running.Sign(message, sig);
         }
         // A state with the largest index of a 40-bit key fits its field; an exhausted one too.
-        XmssShape wide = new(3, 40, 8);
         Check.Equal(4 + 6 + 128, new XmssShape(3, 40, 8).StateIndexLength + 4 + 128);
     }
 
     /// <summary>The number of threads changes nothing.</summary>
-    private static void Parallelism()
+    [Test]
+    public void Parallelism()
     {
         byte[] message = Check.Bytes("xmss parallel", 7);
         using XmssPrivateKey one = XmssPrivateKey.FromSeed(XmssParameters.Sha2_10_256, Seed("p1"), Seed("p2"), Seed("p3"), 1, 77);

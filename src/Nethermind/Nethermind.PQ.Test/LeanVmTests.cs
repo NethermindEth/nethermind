@@ -1,34 +1,37 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
 using System.Buffers.Binary;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using Nethermind.PQ.Ethereum.LeanVm;
 using Nethermind.PQ.Ethereum.LeanXmss;
+using NUnit.Framework;
 
-internal static class LeanVmTests
+namespace Nethermind.PQ.Test;
+
+public class LeanVmTests
 {
     private const int DeferredBytes = (23 + 1) * 24;
     private const int RateOffset = DeferredBytes + (1 + Layout.TableCount) * 24;
 
-    internal static void Run()
+    [Test]
+    public void Aggregates()
     {
-        Field();
-        Bytecode();
-        MerkleHashes();
-        WhirParameters();
         LeanVmAggregate.Prepare();
 
         byte[] proof = File.ReadAllBytes(Check.DataFile("LeanVmRoot.proof"));
         byte[] encoded = File.ReadAllBytes(Check.DataFile("LeanVmRoot.claims"));
-        (byte[] xmss, byte[] sphincs) = LeanVmReference.ReadClaims(encoded);
+        (byte[] xmss, byte[] sphincs) = ReadClaims(encoded);
         foreach (int offset in new[] { 0, sizeof(ulong) + xmss.Length })
         {
             encoded[offset + 4] ^= 1;
-            Check.Throws<OverflowException>(() => LeanVmReference.ReadClaims(encoded), "claim counts must fit without truncation");
+            Check.Throws<OverflowException>(() => ReadClaims(encoded), "claim counts must fit without truncation");
             encoded[offset + 4] ^= 1;
         }
         Check.True(LeanVmAggregate.Verify(proof, xmss, sphincs, out LeanVmVerifierError error), $"the native root aggregate verifies ({error})");
         Check.True(xmss.Length == 2 * LeanVmAggregate.ClaimSize && sphincs.Length == 3 * LeanVmAggregate.ClaimSize, "the fixture's claims");
-        // The two pruned leanXMSS keys from benchmarks/native/leanvm_bench.rs.
+        // The seeds of the two pruned leanXMSS keys in the fixture.
         string[] seeds =
         [
             "b600f04ef4d01a09c1aefa7184195c929b556824858dcff2325dcc225974a8da",
@@ -36,60 +39,55 @@ internal static class LeanVmTests
         ];
         for (int b = 0; b < seeds.Length; b++)
         {
-            using var key = LeanXmssPrivateKey.FromSeed(b, Convert.FromHexString(seeds[b]));
+            using LeanXmssPrivateKey key = LeanXmssPrivateKey.FromSeed(b, Convert.FromHexString(seeds[b]));
             Check.Equal(key.PublicKey, xmss.AsSpan(b * LeanVmAggregate.ClaimSize, LeanXmss.PublicKeySize),
                 $"the standalone key at b = {b} is the aggregate claim prefix");
         }
 
-        Check.True(LeanVmReference.Accepted(0, ""), "LPQ_OK accepts the proof");
-        Check.True(!LeanVmReference.Accepted(1, "the aggregate does not prove the given claims"), "rejected claims");
-        Check.True(!LeanVmReference.Accepted(1, "malformed aggregate: the bytes are not a leanVM aggregate proof"), "malformed proof");
-        Check.Throws<InvalidOperationException>(() => LeanVmReference.Accepted(1, "cannot start a thread: unavailable"), "native resource failure");
-        Check.Throws<InvalidOperationException>(() => LeanVmReference.Accepted(2, ""), "LPQ_PANIC fails the comparison");
-        Check.Throws<InvalidOperationException>(() => LeanVmReference.Accepted(-1, ""), "unknown native status");
-
-        Check.True(!LeanVmReference.SupportsCpu(Architecture.X64, false, false, true, false), "native x64 requires AVX2");
-        Check.True(!LeanVmReference.SupportsCpu(Architecture.X64, true, true, false, false), "native x64 requires PCLMULQDQ");
-        Check.True(LeanVmReference.SupportsCpu(Architecture.X64, true, true, true, false), "native x64 with both features");
-        Check.True(LeanVmReference.SupportsCpu(Architecture.Arm64, false, false, false, false), "generic Linux Arm64");
-        Check.True(!LeanVmReference.SupportsCpu(Architecture.Arm64, true, false, false, false), "Windows Arm64 requires PMULL");
-        Check.True(LeanVmReference.SupportsCpu(Architecture.Arm64, true, false, false, true), "Windows Arm64 with PMULL");
-
-        bool native = LeanVmReference.Available(TestOptions.RequireNative);
-        if (native) Check.True(LeanVmReference.Verify(proof, xmss, sphincs), "native accepts the root");
-        else Console.WriteLine("  skipped native comparisons (lean_pq_native unavailable)");
         LeanVmBytecode changed = ChangedProgram();
         ProgramBinding(changed, proof, xmss, sphincs, isLeaf: false);
-        Rejections(proof, xmss, sphincs, native);
+        Rejections(proof, xmss, sphincs);
         // A leaf at each log inverse rate, each its own query schedule; the bindings prove at rate 2 only.
         for (int rate = 1; rate <= 4; rate++)
         {
             string name = rate == 2 ? "LeanVmLeaf" : $"LeanVmLeafRate{rate}";
-            (byte[] leafXmss, byte[] leafSphincs) = LeanVmReference.ReadClaims(File.ReadAllBytes(Check.DataFile(name + ".claims")));
+            (byte[] leafXmss, byte[] leafSphincs) = ReadClaims(File.ReadAllBytes(Check.DataFile(name + ".claims")));
             byte[] leaf = File.ReadAllBytes(Check.DataFile(name + ".proof"));
             Check.Equal((ulong)rate, BinaryPrimitives.ReadUInt64LittleEndian(leaf.AsSpan(RateOffset)), $"{name} log inverse rate");
             Check.Equal(0, leafXmss.Length, $"{name} has no leanXMSS claims");
             Check.Equal(sphincs.AsSpan(), leafSphincs, $"{name} leanSPHINCS claims");
             Check.True(LeanVmAggregate.Verify(leaf, leafXmss, leafSphincs, out error), $"{name} verifies ({error})");
-            if (native) Check.True(LeanVmReference.Verify(leaf, leafXmss, leafSphincs), $"native accepts {name}");
             ProgramBinding(changed, leaf, leafXmss, leafSphincs, isLeaf: true);
             Check.True(!LeanVmAggregate.Verify(leaf, leafXmss, leafSphincs[..^LeanVmAggregate.ClaimSize]), $"{name} is no proof of fewer claims");
         }
     }
 
-    private static void MerkleHashes()
+    [Test]
+    public void MerkleHashes()
     {
         Random random = new(0);
         foreach (int width in new[] { 64, 384, 512 })
-        foreach (int count in new[] { 7, 8, 9, 16, 17 })
-        {
-            byte[] inputs = new byte[count * width];
-            random.NextBytes(inputs);
-            Digest[] outputs = new Digest[count];
-            LeanVmHash.HashEach(inputs, width, outputs);
-            for (int i = 0; i < count; i++)
-                Check.True(outputs[i] == LeanVmHash.Hash(inputs.AsSpan(i * width, width)), $"Merkle row {i} of {count}, width {width}");
-        }
+            foreach (int count in new[] { 7, 8, 9, 16, 17 })
+            {
+                byte[] inputs = new byte[count * width];
+                random.NextBytes(inputs);
+                Digest[] outputs = new Digest[count];
+                LeanVmHash.HashEach(inputs, width, outputs);
+                for (int i = 0; i < count; i++)
+                    Check.True(outputs[i] == LeanVmHash.Hash(inputs.AsSpan(i * width, width)), $"Merkle row {i} of {count}, width {width}");
+            }
+    }
+
+    /// <summary>Reads the claim lists of a fixture: a count, then the claims, for each scheme, and a flag for a LeanDA commitment.</summary>
+    internal static (byte[] Xmss, byte[] Sphincs) ReadClaims(ReadOnlySpan<byte> bytes)
+    {
+        const int size = LeanVmAggregate.ClaimSize;
+        int xmssBytes = checked((int)BinaryPrimitives.ReadUInt64LittleEndian(bytes) * size);
+        byte[] xmss = bytes.Slice(8, xmssBytes).ToArray();
+        bytes = bytes[(8 + xmssBytes)..];
+        int sphincsBytes = checked((int)BinaryPrimitives.ReadUInt64LittleEndian(bytes) * size);
+        if (bytes.Length - 9 != sphincsBytes || bytes[^1] != 0) throw new InvalidDataException("Expected claims without a LeanDA commitment.");
+        return (xmss, bytes.Slice(8, sphincsBytes).ToArray());
     }
 
     private static LeanVmBytecode ChangedProgram()
@@ -122,15 +120,16 @@ internal static class LeanVmTests
         Check.True(LeanVmAggregate.VerifyDeferred(guest, deferred) == LeanVmVerifierError.BytecodeValue, $"wrong deferred value, leaf {isLeaf}");
     }
 
-    private static void WhirParameters()
+    [Test]
+    public void WhirParameters()
     {
         Check.Equal(17, Whir.QueryGrindingBits, "query grinding bits");
         // WHIR_QUERIES in crates/verifier/src/whir.rs at 5693a0f8, one byte per count in declaration order.
         List<byte> counts = [];
         for (int rate = 1; rate <= 4; rate++)
-        for (int log = 16; log <= 30; log++)
-            foreach (int count in Whir.DeriveConfig(log, rate).QueryCounts)
-                counts.Add(checked((byte)count));
+            for (int log = 16; log <= 30; log++)
+                foreach (int count in Whir.DeriveConfig(log, rate).QueryCounts)
+                    counts.Add(checked((byte)count));
         Check.Equal("7c0cd23a9dc6916ff5ecce1f8945862c0359e911a927576689ee92e827495c06",
             Convert.ToHexStringLower(SHA256.HashData(CollectionsMarshal.AsSpan(counts))), "all 60 WHIR query schedules");
 
@@ -141,14 +140,11 @@ internal static class LeanVmTests
         Check.True(error.Error == LeanVmVerifierError.WhirFinalQuery, "the folded query must match the final polynomial");
     }
 
-    private static void Rejections(byte[] proof, byte[] xmss, byte[] sphincs, bool native)
+    private static void Rejections(byte[] proof, byte[] xmss, byte[] sphincs)
     {
         const int size = LeanVmAggregate.ClaimSize;
-        void Reject(ReadOnlySpan<byte> data, ReadOnlySpan<byte> x, ReadOnlySpan<byte> s)
-        {
+        void Reject(ReadOnlySpan<byte> data, ReadOnlySpan<byte> x, ReadOnlySpan<byte> s) =>
             Check.True(!LeanVmAggregate.Verify(data, x, s, out LeanVmVerifierError error) && error != LeanVmVerifierError.None, "reject a changed aggregate");
-            if (native) Check.True(!LeanVmReference.Verify(data, x, s), "the Rust verifier also rejects it");
-        }
 
         Check.Throws<ArgumentException>(() => LeanVmAggregate.Verify(proof, xmss[..^1], sphincs));
         Check.Throws<ArgumentException>(() => LeanVmAggregate.Verify(proof, xmss, sphincs[..64]));
@@ -172,7 +168,6 @@ internal static class LeanVmTests
         byte[] xs = [.. xmss[size..], .. xmss];
         byte[] ss = [.. sphincs[size..], .. sphincs];
         Check.True(LeanVmAggregate.Verify(proof, xs, ss), "claims may be reordered and repeated");
-        if (native) Check.True(LeanVmReference.Verify(proof, xs, ss), "native accepts repeated claims");
 
         foreach (int length in new[] { 0, 8, DeferredBytes - 1, DeferredBytes, DeferredBytes + 23, proof.Length / 2, proof.Length - 1 })
             Reject(proof.AsSpan(0, length), xmss, sphincs);
@@ -208,7 +203,6 @@ internal static class LeanVmTests
             proof[offset] ^= 1;
             Check.True(!LeanVmAggregate.Verify(proof, xmss, sphincs, out LeanVmVerifierError error) && error == expected,
                 $"byte {offset} should fail with {expected}, got {error}");
-            if (native) Check.True(!LeanVmReference.Verify(proof, xmss, sphincs), $"native rejects the change at byte {offset}");
             proof[offset] ^= 1;
         }
         byte[] extended = [.. proof.AsSpan(0, streamEnd), 0, .. proof.AsSpan(streamEnd)];
@@ -220,7 +214,6 @@ internal static class LeanVmTests
         zeroBus.AsSpan(824).Clear();
         Check.True(!LeanVmAggregate.Verify(zeroBus, xmss, sphincs, out LeanVmVerifierError busError)
             && busError == LeanVmVerifierError.BusCountZero, $"zero count root, got {busError}");
-        if (native) Check.True(!LeanVmReference.Verify(zeroBus, xmss, sphincs), "native rejects the zero count root");
 
         byte[] malformed = new byte[DeferredBytes + 8 * 24];
         BinaryPrimitives.WriteUInt64LittleEndian(malformed.AsSpan(DeferredBytes), 1);
@@ -232,7 +225,6 @@ internal static class LeanVmTests
             BinaryPrimitives.WriteUInt64LittleEndian(word, value);
             Check.True(!LeanVmAggregate.Verify(malformed, xmss, sphincs, out LeanVmVerifierError error) && error == expected,
                 $"announcement {value} at {offset} should fail with {expected}, got {error}");
-            if (native) Check.True(!LeanVmReference.Verify(malformed, xmss, sphincs), "native rejects this announcement");
             BinaryPrimitives.WriteUInt64LittleEndian(word, previous);
         }
         // In-range announcements reach the stack bound or the end of this truncated proof.
@@ -257,7 +249,8 @@ internal static class LeanVmTests
         }
     }
 
-    private static void Field()
+    [Test]
+    public void Field()
     {
         (ulong A, ulong B, ulong Product)[] kVectors =
         [
@@ -304,7 +297,8 @@ internal static class LeanVmTests
 
     /// <summary>The embedded program against its pinned IV, the prepared evaluation against a plain fold, and the
     /// encoding check against bytecodes that encode no program.</summary>
-    private static void Bytecode()
+    [Test]
+    public void Bytecode()
     {
         // Only MSBuild on Windows infers a culture from the ".bin" in the name, so only a Windows build can fail this.
         Check.True(Array.IndexOf(typeof(LeanVmAggregate).Assembly.GetManifestResourceNames(), AggregationGuest.ResourceName) >= 0,

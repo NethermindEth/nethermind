@@ -1,25 +1,30 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
 using System.Runtime.Intrinsics.Arm;
 using System.Security.Cryptography;
 using Nethermind.PQ.Hashing;
+using NUnit.Framework;
 using Org.BouncyCastle.Crypto.Digests;
+
+namespace Nethermind.PQ.Test;
 
 /// <summary>
 /// The Keccak engine against two other implementations: the one of the operating system that .NET calls, and the
 /// managed one of BouncyCastle. Every path of the permutation that the machine can run is checked against the plain one.
 /// </summary>
-internal static class KeccakTests
+public class KeccakTests
 {
-    internal static void Run()
+    [Test]
+    public void KnownAnswers()
     {
-        if (!AdvSimd.Arm64.IsSupported) Console.WriteLine("  Arm64 not supported: the Neon paths are not tested");
-#if NET11_0_OR_GREATER
-        else if (!Sha3.IsSupported) Console.WriteLine("  Arm64 SHA3 not supported: its paths are not tested");
-#else
-        else Console.WriteLine("  .NET 10: the Arm64 SHA3 paths are not built and not tested");
-#endif
         Check.Equal(Check.FromHex("c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470"), Keccak256(""), "Keccak-256 of nothing");
         Check.Equal(Check.FromHex("4e03657aea45a94fc7d47ba826c8d667c0d1e6e33a64a036ec44f58fa12d6c45"), Keccak256("abc"), "Keccak-256 of abc");
+    }
 
+    [Test]
+    public void OtherImplementations()
+    {
         Random random = new(0x4b45);
         byte[] data = new byte[8 * 700];
         byte[] expected = new byte[300], actual = new byte[8 * 300];
@@ -70,8 +75,16 @@ internal static class KeccakTests
                 }
             }
         }
+    }
 
-        // Every path of the permutation gives the same eight states.
+    /// <summary>Every path of the permutation gives the same eight states.</summary>
+    [Test]
+    public void PermutationPaths()
+    {
+        if (!AdvSimd.Arm64.IsSupported) TestContext.Out.WriteLine("Arm64 not supported: the Neon paths are not tested");
+        else if (!Sha3.IsSupported) TestContext.Out.WriteLine("Arm64 SHA3 not supported: its paths are not tested");
+
+        Random random = new(0x4b46);
         ulong[] start = new ulong[200], scalar = new ulong[200], other = new ulong[200];
         for (int round = 0; round < 50; round++)
         {

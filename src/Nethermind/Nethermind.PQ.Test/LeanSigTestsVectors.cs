@@ -1,3 +1,8 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
+namespace Nethermind.PQ.Test;
+
 /// <summary>
 /// Key vectors of leanSig. TestSchemeKeys: the TEST_CONFIG key pairs committed to leanSpec in
 /// packages/testing/src/consensus_testing/test_keys/test_scheme/0.json and 1.json (SSZ, hex), produced by the

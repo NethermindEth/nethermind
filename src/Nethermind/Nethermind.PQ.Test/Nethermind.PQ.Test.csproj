@@ -1,20 +1,26 @@
 <Project Sdk="Microsoft.NET.Sdk">
+
+  <Import Project="../tests.props" />
+
   <PropertyGroup>
-    <OutputType>Exe</OutputType>
-    <IsPackable>false</IsPackable>
-    <NethermindPQTestTargetFramework Condition="'$(NethermindPQTestTargetFramework)' == ''">net11.0</NethermindPQTestTargetFramework>
-    <TargetFramework>$(NethermindPQTestTargetFramework)</TargetFramework>
-    <Nullable>enable</Nullable>
-    <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <Optimize>true</Optimize>
+    <ImplicitUsings>enable</ImplicitUsings>
     <NoWarn>$(NoWarn);SYSLIB5006</NoWarn>
+    <Nullable>enable</Nullable>
+    <Optimize>true</Optimize>
   </PropertyGroup>
+
   <ItemGroup>
-    <ProjectReference Include="../../src/Nethermind.PQ/Nethermind.PQ.csproj" />
-    <ProjectReference Include="../../src/Nethermind.PQ.Ethereum/Nethermind.PQ.Ethereum.csproj" />
-    <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
-    <PackageReference Include="Ethereum.LeanPq" Version="0.26.0" />
+    <PackageReference Include="BouncyCastle.Cryptography" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../Nethermind.PQ.Ethereum/Nethermind.PQ.Ethereum.csproj" />
+    <ProjectReference Include="../Nethermind.PQ/Nethermind.PQ.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Content Include="Data/**" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
+
 </Project>
