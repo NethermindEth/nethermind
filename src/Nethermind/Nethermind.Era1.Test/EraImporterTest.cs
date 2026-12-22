@@ -123,6 +123,41 @@ public class EraImporterTest
         }
     }
 
+    [Test]
+    public async Task Import_RangeWithoutStoredAncestorsBelowHead_KeepsArchiveTotalDifficultyForExport()
+    {
+        const int ChainLength = 48;
+        const ulong From = 16;
+        const ulong To = 31;
+        await using IContainer sourceCtx = await EraTestModule.CreateExportedEraEnv(ChainLength);
+        IBlockTree sourceTree = sourceCtx.Resolve<IBlockTree>();
+
+        await using IContainer targetCtx = EraTestModule.BuildContainerBuilder()
+            .AddSingleton<ISyncConfig>(new SyncConfig { FastSync = true, SnapSync = true })
+            .Build();
+        IBlockTree targetTree = targetCtx.Resolve<IBlockTree>();
+        targetTree.SuggestBlock(sourceTree.FindBlock(0, BlockTreeLookupOptions.None)!);
+        // As after a sync from a pivot: the headers above the range are stored, those below it are not.
+        for (ulong i = To + 1; i < ChainLength - 1; i++)
+            targetTree.Insert(sourceTree.FindHeader(i, BlockTreeLookupOptions.None)!);
+        Block head = sourceTree.FindBlock(ChainLength - 1, BlockTreeLookupOptions.None)!;
+        targetTree.Insert(head, BlockTreeInsertBlockOptions.SaveHeader);
+        targetTree.TryUpdateMainChain(head.Header, true, forceUpdateHeadBlock: true, preloadedBlocks: [head]);
+
+        await targetCtx.Resolve<IEraImporter>().Import(sourceCtx.ResolveTempDirPath(), From, To, null, CancellationToken.None);
+        string reexportPath = Path.Join(targetCtx.ResolveTempDirPath(), "reexport");
+        await targetCtx.Resolve<IEraExporter>().Export(reexportPath, From, To);
+
+        using (Assert.EnterMultipleScope())
+        {
+            for (ulong i = From; i <= To; i++)
+            {
+                BlockHeader header = sourceTree.FindHeader(i, BlockTreeLookupOptions.None)!;
+                Assert.That(targetTree.GetTotalDifficulty(header), Is.EqualTo(sourceTree.GetTotalDifficulty(header)), $"total difficulty of block {i}");
+            }
+        }
+    }
+
     [TestCase(1UL << 62, "starts at block")]
     [TestCase(ulong.MaxValue, "Invalid starting block number")]
     public async Task Import_EraFileStartingAtWrongBlock_IsRefused(ulong startBlock, string expectedMessage)

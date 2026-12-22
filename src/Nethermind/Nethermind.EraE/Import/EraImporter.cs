@@ -15,10 +15,13 @@ using Nethermind.Db;
 using Nethermind.EraE.Config;
 using EraImportException = Nethermind.Era1.EraImportException;
 using KnownHeaders = Nethermind.Era1.KnownHeaders;
+using TotalDifficultyCheckpoint = Nethermind.Era1.TotalDifficultyCheckpoint;
 using EraVerificationException = Nethermind.Era1.Exceptions.EraVerificationException;
 using Nethermind.EraE.Export;
 using Nethermind.EraE.Store;
+using Nethermind.Int256;
 using Nethermind.Logging;
+using Nethermind.State.Repositories;
 
 namespace Nethermind.EraE.Import;
 
@@ -30,6 +33,7 @@ public sealed class EraImporter(
     ILogManager logManager,
     IEraEConfig eraConfig,
     ISyncConfig syncConfig,
+    IChainLevelInfoRepository chainLevelInfoRepository,
     IEraStoreFactory eraStoreFactory,
     [KeyFilter(DbNames.Blocks)] ITunableDb blocksDb,
     [KeyFilter(DbNames.Receipts)] ITunableDb receiptsDb)
@@ -157,7 +161,7 @@ public sealed class EraImporter(
             if (_logger.IsTrace) _logger.Trace($"Importing EraE block {number}");
             cancellation.ThrowIfCancellationRequested();
 
-            (Block? block, ArrayPoolList<byte>? body, TxReceipt[]? receipts) = await eraStore.FindEncodedBlockAndReceipts(number, cancellation: cancellation);
+            (Block? block, ArrayPoolList<byte>? body, TxReceipt[]? receipts, UInt256? totalDifficulty) = await eraStore.FindEncodedBlockAndReceipts(number, cancellation: cancellation);
             using ArrayPoolList<byte>? _ = body;
 
             if (block is null)
@@ -182,6 +186,8 @@ public sealed class EraImporter(
             else
             {
                 InsertBlockAndReceipts(block, body!.AsSpan(), receipts, to);
+                // The ancestors of the range may not be stored, and the blocks above its first one sum from it.
+                if (number == from) TotalDifficultyCheckpoint.StoreIfUnknown(blockTree, chainLevelInfoRepository, block.Header, totalDifficulty);
             }
 
             progress.Update(Interlocked.Increment(ref blocksProcessed));

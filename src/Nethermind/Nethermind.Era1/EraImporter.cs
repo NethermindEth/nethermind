@@ -13,7 +13,9 @@ using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Db;
 using Nethermind.Era1.Exceptions;
+using Nethermind.Int256;
 using Nethermind.Logging;
+using Nethermind.State.Repositories;
 
 
 namespace Nethermind.Era1;
@@ -26,6 +28,7 @@ public class EraImporter(
     ILogManager logManager,
     IEraConfig eraConfig,
     ISyncConfig syncConfig,
+    IChainLevelInfoRepository chainLevelInfoRepository,
     IEraStoreFactory eraStoreFactory,
     [KeyFilter(DbNames.Blocks)] ITunableDb blocksDb,
     [KeyFilter(DbNames.Receipts)] ITunableDb receiptsDb)
@@ -184,7 +187,7 @@ public class EraImporter(
             if (_logger.IsTrace) _logger.Trace($"Importing block {blockNumber}");
             cancellation.ThrowIfCancellationRequested();
 
-            (Block? block, ArrayPoolList<byte>? body, TxReceipt[]? receipt) = await eraStore.FindEncodedBlockAndReceipts(blockNumber, cancellation: cancellation);
+            (Block? block, ArrayPoolList<byte>? body, TxReceipt[]? receipt, UInt256? totalDifficulty) = await eraStore.FindEncodedBlockAndReceipts(blockNumber, cancellation: cancellation);
             using ArrayPoolList<byte>? _ = body;
 
             if (block is null)
@@ -219,7 +222,11 @@ public class EraImporter(
                 blockTree.ForkChoiceUpdated(block.Hash, blockTree.SafeHash);
             }
             else
+            {
                 InsertBlockAndReceipts(block, body!.AsSpan(), receipt, to);
+                // The ancestors of the range may not be stored, and the blocks above its first one sum from it.
+                if (blockNumber == from) TotalDifficultyCheckpoint.StoreIfUnknown(blockTree, chainLevelInfoRepository, block.Header, totalDifficulty);
+            }
 
             progress.Update(Interlocked.Increment(ref blocksProcessed));
         }

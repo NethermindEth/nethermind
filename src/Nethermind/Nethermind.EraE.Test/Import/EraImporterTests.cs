@@ -21,6 +21,7 @@ using Nethermind.Core.Messages;
 using Nethermind.Core.Caching;
 using Nethermind.Crypto;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Int256;
 using EraException = Nethermind.Era1.Exceptions.EraException;
 using EraVerificationException = Nethermind.Era1.Exceptions.EraVerificationException;
 using Nethermind.EraE.Export;
@@ -176,6 +177,39 @@ public class EraImporterTests
             Assert.That(env.TargetTree.FindBlock(env.SourceCtx.Resolve<IBlockTree>().FindHash(i)!, BlockTreeLookupOptions.None), Is.Not.Null, $"block {i} should have been imported");
 
         Assert.That(env.TargetTree.FindBlock(16, BlockTreeLookupOptions.None), Is.Null, "block 16 is outside the requested range");
+    }
+
+    [Test]
+    public async Task Import_RangeWithoutStoredAncestorsBelowHead_KeepsArchiveTotalDifficultyForExport()
+    {
+        const int chainLength = 48;
+        const ulong from = 16;
+        const ulong to = 31;
+        await using IContainer sourceCtx = await EraETestModule.CreateExportedEraEnv(chainLength);
+        IBlockTree sourceTree = sourceCtx.Resolve<IBlockTree>();
+        await using IContainer targetCtx = EraETestModule.BuildContainerBuilder()
+            .AddSingleton<ISyncConfig>(new SyncConfig { FastSync = true, SnapSync = true })
+            .Build();
+        IBlockTree targetTree = targetCtx.Resolve<IBlockTree>();
+        targetTree.SuggestBlock(sourceTree.FindBlock(0, BlockTreeLookupOptions.None)!);
+        // As after a sync from a pivot: the headers above the range are stored, those below it are not.
+        for (ulong i = to + 1; i < chainLength - 1; i++)
+            targetTree.Insert(sourceTree.FindHeader(i, BlockTreeLookupOptions.None)!);
+        Block head = sourceTree.FindBlock(chainLength - 1, BlockTreeLookupOptions.None)!;
+        targetTree.Insert(head, BlockTreeInsertBlockOptions.SaveHeader);
+        targetTree.TryUpdateMainChain(head.Header, true, forceUpdateHeadBlock: true, preloadedBlocks: [head]);
+
+        await targetCtx.Resolve<IEraImporter>().Import(sourceCtx.ResolveTempDirPath(), from, to, null);
+        await targetCtx.Resolve<IEraExporter>().Export(targetCtx.ResolveTempDirPath(), from, to);
+
+        using (Assert.EnterMultipleScope())
+        {
+            for (ulong i = from; i <= to; i++)
+            {
+                BlockHeader header = sourceTree.FindHeader(i, BlockTreeLookupOptions.None)!;
+                Assert.That(targetTree.GetTotalDifficulty(header), Is.EqualTo(sourceTree.GetTotalDifficulty(header)), $"total difficulty of block {i}");
+            }
+        }
     }
 
     [Test]
@@ -745,10 +779,10 @@ public class EraImporterTests
             return (block is null ? null : rewrite(number, block), receipts);
         }
 
-        public async Task<(Block?, ArrayPoolList<byte>?, TxReceipt[]?)> FindEncodedBlockAndReceipts(ulong number, bool ensureValidated = true, CancellationToken cancellation = default)
+        public async Task<(Block?, ArrayPoolList<byte>?, TxReceipt[]?, UInt256?)> FindEncodedBlockAndReceipts(ulong number, bool ensureValidated = true, CancellationToken cancellation = default)
         {
-            (Block? block, ArrayPoolList<byte>? body, TxReceipt[]? receipts) = await inner.FindEncodedBlockAndReceipts(number, ensureValidated, cancellation);
-            return (block is null ? null : rewrite(number, block), body, receipts);
+            (Block? block, ArrayPoolList<byte>? body, TxReceipt[]? receipts, UInt256? totalDifficulty) = await inner.FindEncodedBlockAndReceipts(number, ensureValidated, cancellation);
+            return (block is null ? null : rewrite(number, block), body, receipts, totalDifficulty);
         }
     }
 
