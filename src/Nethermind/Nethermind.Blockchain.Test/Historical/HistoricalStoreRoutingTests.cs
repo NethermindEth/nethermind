@@ -220,17 +220,22 @@ public class HistoricalStoreRoutingTests
     }
 
     [Test]
-    public void Receipt_migration_writes_to_the_database()
+    public void Receipt_migration_reads_and_writes_the_database_only()
     {
         TestMemColumnsDb<ReceiptsColumns> database = new();
         IReceiptMigrationStore storage = CreateReceiptStorage(database, _historical, compact: true);
+        Block historicalBlock = BlockAt(2);
+        storage.Insert(historicalBlock, ReceiptsOf(historicalBlock));
         Block block = BlockAt(3);
         storage.InsertForMigration(block, ReceiptsOf(block));
 
         using (Assert.EnterMultipleScope())
         {
+            Assert.That(_historical.Contains(historicalBlock.Number, historicalBlock.Hash!), Is.True);
+            Assert.That(storage.GetForMigration(historicalBlock.Number, historicalBlock.Hash!), Is.Empty);
             Assert.That(_historical.Contains(block.Number, block.Hash!), Is.False);
             Assert.That(database.GetColumnDb(ReceiptsColumns.Blocks).KeyExists(KeyOf(block)), Is.True);
+            Assert.That(storage.GetForMigration(block.Number, block.Hash!), Has.Length.EqualTo(ReceiptsOf(block).Length));
         }
     }
 

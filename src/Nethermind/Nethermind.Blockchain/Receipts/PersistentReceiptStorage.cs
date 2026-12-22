@@ -827,19 +827,21 @@ namespace Nethermind.Blockchain.Receipts
             return true;
         }
 
+        /// <remarks>Reads the database only: receipts in the historical store are not migrated.</remarks>
         TxReceipt?[] IReceiptMigrationStore.GetForMigration(ulong blockNumber, Hash256 blockHash)
         {
-            ReadOnlySpan<byte> receiptsData = GetReceiptData(blockNumber, blockHash, out nint handle);
-            try
-            {
-                return receiptsData.IsNullOrEmpty()
-                    ? []
-                    : _storageDecoder.DecodeAllowingMissing(in receiptsData, RlpBehaviors.TrustedInput);
-            }
-            finally
-            {
-                ReleasePinned(_receiptsDb, handle);
-            }
+            using MemoryManager<byte>? receiptsMemory = GetDatabaseReceiptData(blockNumber, blockHash);
+            if (receiptsMemory is null) return [];
+
+            ReadOnlySpan<byte> receiptsData = receiptsMemory.GetSpan();
+            return _storageDecoder.DecodeAllowingMissing(in receiptsData, RlpBehaviors.TrustedInput);
+        }
+
+        private MemoryManager<byte>? GetDatabaseReceiptData(ulong blockNumber, Hash256 blockHash)
+        {
+            if (_legacyHashKey) return _receipts.GetUnderBareHash(blockHash) ?? _receipts.GetFromDatabase(blockNumber, blockHash);
+
+            return _receipts.GetFromDatabase(blockNumber, blockHash) ?? _receipts.GetUnderBareHash(blockHash);
         }
 
         private ReadOnlySpan<byte> GetReceiptData(ulong blockNumber, Hash256 blockHash, out nint handle)

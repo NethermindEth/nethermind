@@ -4,6 +4,7 @@
 using System;
 using System.Buffers;
 using System.Buffers.Binary;
+using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -37,8 +38,9 @@ public sealed class BlockKeyedDb(IDb db, IHistoricalBlobStore historical) : IBlo
         return historical.Get(blockNumber, blockHash);
     }
 
+    /// <summary>The value the database holds, in memory that the caller disposes; a value in the historical store reads as missing.</summary>
     [SkipLocalsInit]
-    private MemoryManager<byte>? GetFromDatabase(ulong blockNumber, in ValueHash256 blockHash)
+    public MemoryManager<byte>? GetFromDatabase(ulong blockNumber, in ValueHash256 blockHash)
     {
         Span<byte> key = stackalloc byte[KeyLength];
         KeyValueStoreExtensions.GetBlockNumPrefixedKey(blockNumber, blockHash, key);
@@ -124,8 +126,11 @@ public sealed class BlockKeyedDb(IDb db, IHistoricalBlobStore historical) : IBlo
     }
 
     /// <summary>Decodes the values of a batch of blocks, in their order. A missing value leaves the default.</summary>
-    /// <remarks>May miss a value that is written or moved to the historical store during the read.</remarks>
-    public void GetMany<T, TDecoder>(ReadOnlySpan<(ulong Number, ValueHash256 Hash)> blocks, Span<T> values, TDecoder decoder)
+    /// <returns>
+    /// The index of the first value that the read missed because it moved to the historical store meanwhile, or the
+    /// number of values when it missed none. The caller reads again from that index if it needs those values.
+    /// </returns>
+    public int GetMany<T, TDecoder>(ReadOnlySpan<(ulong Number, ValueHash256 Hash)> blocks, Span<T> values, TDecoder decoder)
         where TDecoder : IValueDecoder<T>
     {
         using ArrayPoolSpan<byte> keys = new(blocks.Length * KeyLength);
@@ -134,11 +139,11 @@ public sealed class BlockKeyedDb(IDb db, IHistoricalBlobStore historical) : IBlo
             KeyValueStoreExtensions.GetBlockNumPrefixedKey(blocks[i].Number, blocks[i].Hash, keys.Slice(i * KeyLength, KeyLength));
         }
 
-        GetMany<T, TDecoder>(keys, values, decoder);
+        return GetMany<T, TDecoder>(keys, values, decoder);
     }
 
     /// <inheritdoc cref="GetMany{T, TDecoder}(ReadOnlySpan{ValueTuple{ulong, ValueHash256}}, Span{T}, TDecoder)"/>
-    public void GetMany<T, TDecoder>(ReadOnlySpan<ulong> blockNumbers, ReadOnlySpan<ValueHash256> blockHashes, Span<T> values, TDecoder decoder)
+    public int GetMany<T, TDecoder>(ReadOnlySpan<ulong> blockNumbers, ReadOnlySpan<ValueHash256> blockHashes, Span<T> values, TDecoder decoder)
         where TDecoder : IValueDecoder<T>
     {
         using ArrayPoolSpan<byte> keys = new(blockHashes.Length * KeyLength);
@@ -147,13 +152,14 @@ public sealed class BlockKeyedDb(IDb db, IHistoricalBlobStore historical) : IBlo
             KeyValueStoreExtensions.GetBlockNumPrefixedKey(blockNumbers[i], blockHashes[i], keys.Slice(i * KeyLength, KeyLength));
         }
 
-        GetMany<T, TDecoder>(keys, values, decoder);
+        return GetMany<T, TDecoder>(keys, values, decoder);
     }
 
     /// <remarks>Each run of values between two in the historical store is read from the database in one batch.</remarks>
-    private void GetMany<T, TDecoder>(ReadOnlySpan<byte> keys, Span<T> values, TDecoder decoder)
+    private int GetMany<T, TDecoder>(ReadOnlySpan<byte> keys, Span<T> values, TDecoder decoder)
         where TDecoder : IValueDecoder<T>
     {
+        int firstMoved = values.Length;
         int runStart = 0;
         // The run at the end is read at the index after the last value.
         for (int i = 0; i <= values.Length; i++)
@@ -161,13 +167,26 @@ public sealed class BlockKeyedDb(IDb db, IHistoricalBlobStore historical) : IBlo
             using MemoryManager<byte>? historicalValue = i < values.Length ? GetHistorical(keys.Slice(i * KeyLength, KeyLength)) : null;
             if (i < values.Length && historicalValue is null) continue;
 
-            if (runStart < i) db.GetMany(keys[(runStart * KeyLength)..(i * KeyLength)], KeyLength, values[runStart..i], decoder);
+            if (runStart < i)
+            {
+                db.GetMany(keys[(runStart * KeyLength)..(i * KeyLength)], KeyLength, values[runStart..i], decoder);
+                for (int missed = runStart; missed < i && firstMoved == values.Length; missed++)
+                {
+                    if (EqualityComparer<T>.Default.Equals(values[missed], default) && ContainsHistorical(keys.Slice(missed * KeyLength, KeyLength))) firstMoved = missed;
+                }
+            }
+
             if (historicalValue is null) break;
 
             values[i] = decoder.Decode(historicalValue.GetSpan());
             runStart = i + 1;
         }
+
+        return firstMoved;
     }
+
+    private bool ContainsHistorical(ReadOnlySpan<byte> key) =>
+        historical.Contains(BinaryPrimitives.ReadUInt64BigEndian(key), new ValueHash256(key[sizeof(ulong)..]));
 
     private MemoryManager<byte>? GetHistorical(ReadOnlySpan<byte> key) =>
         historical.Get(BinaryPrimitives.ReadUInt64BigEndian(key), new ValueHash256(key[sizeof(ulong)..]));

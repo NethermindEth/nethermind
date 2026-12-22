@@ -139,7 +139,7 @@ public class BlockAccessListStore : IBlockAccessListStore
         if (ranges.IsEmpty) return 0;
 
         int end = destination.Count;
-        _bals.GetMany<Range?, AppendingDecoder>(blockNumbers, blockHashes, ranges, decoder);
+        int firstMoved = _bals.GetMany<Range?, AppendingDecoder>(blockNumbers, blockHashes, ranges, decoder);
         for (int i = 0; i < ranges.Length; i++)
         {
             if (ranges[i] is { } range)
@@ -147,7 +147,7 @@ public class BlockAccessListStore : IBlockAccessListStore
                 if (range.Equals(AppendingDecoder.Skipped)) return i;
                 end = range.End.Value;
             }
-            else if (IsStored(blockNumbers[i], blockHashes[i]))
+            else if (i == firstMoved)
             {
                 destination.Truncate(end);
                 return i;
@@ -155,12 +155,6 @@ public class BlockAccessListStore : IBlockAccessListStore
         }
 
         return ranges.Length;
-    }
-
-    private bool IsStored(ulong blockNumber, in ValueHash256 blockHash)
-    {
-        using MemoryManager<byte>? rlp = _bals.Get(blockNumber, blockHash);
-        return rlp is not null && rlp.Memory.Length > 0;
     }
 
     /// <remarks>

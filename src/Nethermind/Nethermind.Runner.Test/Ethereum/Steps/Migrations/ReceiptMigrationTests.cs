@@ -6,7 +6,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using Nethermind.Blockchain.Historical;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Core;
@@ -57,7 +56,6 @@ namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations
                 blockTreeBuilder.ChainLevelInfoRepository,
                 new ReceiptConfig { StoreReceipts = true, ReceiptsMigration = true },
                 receiptColumnDb,
-                NullHistoricalBlobStore.Instance,
                 Substitute.For<IReceiptsRecovery>(),
                 LimboLogs.Instance);
 
@@ -68,39 +66,6 @@ namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations
                 Assert.That(destination.Count, Is.Zero);
                 Assert.That(destination.MigratedBlockNumber, Is.EqualTo(expectedMigratedBlockNumber));
                 Assert.That(source.Get(block), Has.Length.EqualTo(receiptCount));
-            }
-        }
-
-        [Test]
-        public async Task Receipts_in_the_historical_store_are_not_migrated([Values] bool forced)
-        {
-            InMemoryReceiptStorage source = new();
-            BlockTreeBuilder blockTreeBuilder = Core.Test.Builders.Build.A.BlockTree()
-                .WithTransactions(source)
-                .OfChainLength(3);
-            InMemoryReceiptStorage destination = new() { MigratedBlockNumber = 0 };
-            ISyncModeSelector syncModeSelector = Substitute.For<ISyncModeSelector>();
-            syncModeSelector.Current.Returns(SyncMode.WaitingForBlock);
-            IHistoricalBlobStore historicalReceipts = Substitute.For<IHistoricalBlobStore>();
-            historicalReceipts.Contains(default, default).ReturnsForAnyArgs(true);
-
-            ReceiptMigration migration = new(
-                new TestReceiptStorage(source, destination),
-                blockTreeBuilder.TestObject,
-                syncModeSelector,
-                blockTreeBuilder.ChainLevelInfoRepository,
-                new ReceiptConfig { StoreReceipts = true, ReceiptsMigration = true, ForceReceiptsMigration = forced },
-                new TestMemColumnsDb<ReceiptsColumns>(),
-                historicalReceipts,
-                Substitute.For<IReceiptsRecovery>(),
-                LimboLogs.Instance);
-
-            await migration.Run(CancellationToken.None);
-
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(destination.Count, Is.Zero);
-                Assert.That(destination.MigratedBlockNumber, Is.Zero);
             }
         }
 
@@ -131,7 +96,6 @@ namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations
                 blockTreeBuilder.ChainLevelInfoRepository,
                 new ReceiptConfig { StoreReceipts = true, ReceiptsMigration = true },
                 receiptColumnDb,
-                NullHistoricalBlobStore.Instance,
                 Substitute.For<IReceiptsRecovery>(),
                 LimboLogs.Instance);
 
@@ -196,7 +160,6 @@ namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations
                 blockTreeBuilder.ChainLevelInfoRepository,
                 new ReceiptConfig { StoreReceipts = true, ReceiptsMigration = true },
                 new TestMemColumnsDb<ReceiptsColumns>(),
-                NullHistoricalBlobStore.Instance,
                 recovery,
                 new OneLoggerLogManager(new ILogger(logger)));
 
@@ -274,7 +237,6 @@ namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations
                 chainLevelInfoRepository,
                 receiptConfig,
                 receiptColumnDb,
-                NullHistoricalBlobStore.Instance,
                 Substitute.For<IReceiptsRecovery>(),
                 LimboLogs.Instance
             );
@@ -383,7 +345,6 @@ namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations
                 chainLevelInfoRepository,
                 receiptConfig,
                 receiptColumnDb,
-                NullHistoricalBlobStore.Instance,
                 Substitute.For<IReceiptsRecovery>(),
                 LimboLogs.Instance);
 
@@ -547,7 +508,6 @@ namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations
                 levels,
                 new ReceiptConfig { StoreReceipts = true, ReceiptsMigration = true },
                 new TestMemColumnsDb<ReceiptsColumns>(),
-                NullHistoricalBlobStore.Instance,
                 Substitute.For<IReceiptsRecovery>(),
                 logManager);
 
