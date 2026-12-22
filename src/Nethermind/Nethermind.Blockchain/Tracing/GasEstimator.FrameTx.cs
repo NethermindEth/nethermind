@@ -575,9 +575,10 @@ public partial class GasEstimator
             probe.GasLimit = FrameTxValidation.TotalGasLimit(_frames);
             if (_maxFeeAt is not null)
             {
-                probe.MaxFee = !FrameTxValidation.TryCalculateGasBudget(probe, _spec, out _, out _, out ulong maxGas)
+                UInt256 maxFee = !FrameTxValidation.TryCalculateGasBudget(probe, _spec, out _, out _, out ulong maxGas)
                     ? UInt256.MaxValue
                     : verifying ? _maxFeeAt(maxGas) : SearchMaxFee(maxGas);
+                probe.MaxFee = verifying ? maxFee : UInt256.Min(maxFee, FrameTxValidation.MaxAllowedFee);
                 if (!verifying) probe.GasPrice = _searchTip;
             }
             _probeHeader.GasUsed = 0;
