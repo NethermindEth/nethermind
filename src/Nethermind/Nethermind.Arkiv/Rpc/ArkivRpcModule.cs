@@ -109,7 +109,10 @@ public sealed class ArkivRpcModule(ArkivChain chain, IBlockTree blockTree) : IAr
     }
 
     /// <summary>Runs a state read; every refusal names the recorded height as the latest, and an omitted block is that height too.</summary>
-    /// <param name="readPast">Answers from the entity archive when <paramref name="requested"/> is below the recorded height; null for a method that has no past.</param>
+    /// <remarks>
+    /// <paramref name="readPast"/> answers from the entity archive when <paramref name="requested"/> is below the recorded
+    /// height; null for a method that has no past.
+    /// </remarks>
     private ResultWrapper<JsonElement?> Read(string method, string parameters, ulong? requested, Func<ulong, JsonElement?>? readPast = null)
     {
         ResultWrapper<JsonElement?>? past = null;
