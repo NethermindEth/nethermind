@@ -19,7 +19,6 @@ using Nethermind.State;
 using Nethermind.Synchronization.FastSync;
 using Nethermind.Synchronization.ParallelSync;
 using Nethermind.Synchronization.Peers;
-using Nethermind.Trie;
 using Nethermind.Trie.Pruning;
 
 namespace Nethermind.Arkiv.Sync;
@@ -50,8 +49,8 @@ public sealed class ArkivStateSyncRunner(
     private const int ChunksInFlight = 2;
     // A serving node answers with nothing while it processes a block, so an empty chunk is asked for again.
     private const int EmptyChunkAttempts = 5;
-    // The store built from a state file, with its index, takes up to this many times the file's size.
-    private const int StoreBytesPerFileByte = 3;
+    // The store built from a state file, with its tries and its index, takes four to five times the size of the file.
+    private const int StoreBytesPerFileByte = 6;
     private const int AccountBytes = Address.Size + 32 + sizeof(ulong);
     private static readonly TimeSpan Pause = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan MaxPause = TimeSpan.FromMinutes(1);
