@@ -211,9 +211,9 @@ public class ArkivChainHoldTests : RabdiTestBase
                 Assert.That(chain.TrieRootOf(accepted), Is.EqualTo(rootA));
                 Assert.That(chain.TrieRootOf(discarded), Is.EqualTo(rootB));
                 Assert.That(chain.TrieRootOf(forgotten), Is.EqualTo(rootC));
-                Assert.That(chain.AcceptRoot(accepted), Is.True);
+                chain.MapRoot(accepted, rootA);
+                Assert.That(chain.DiscardRoot(accepted), Is.False, "written, so staged no more");
                 Assert.That(chain.DiscardRoot(discarded), Is.True);
-                Assert.That(chain.AcceptRoot(discarded), Is.False, "nothing staged any more");
                 Assert.That(chain.TrieRootOf(accepted), Is.EqualTo(rootA));
                 Assert.That(chain.TrieRootOf(discarded), Is.Null);
             }

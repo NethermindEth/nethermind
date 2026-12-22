@@ -54,6 +54,20 @@ public sealed class ArkivRootMapTests : RabdiTestBase
     }
 
     [Test]
+    public void A_refused_run_of_a_block_does_not_take_the_root_another_run_accepts()
+    {
+        Hash256 root = Keccak.Compute("trie root");
+        using ArkivChain chain = Open();
+        using ArkivImport accepted = chain.BeginImport(B(1), commit: true);
+        accepted.MapRoot(B(1).Hash!, root);
+        using (ArkivImport refused = chain.BeginImport(B(1), commit: true)) refused.MapRoot(B(1).Hash!, root);
+
+        accepted.Accept();
+
+        Assert.That(chain.TrieRootOf(B(1).Hash), Is.EqualTo(root));
+    }
+
+    [Test]
     public void A_mapping_whose_write_failed_is_not_read()
     {
         using ArkivChain chain = Open();
@@ -77,7 +91,6 @@ public sealed class ArkivRootMapTests : RabdiTestBase
         }
 
         Hash256? live, written;
-        bool firstDone, secondDone;
         using (ArkivChain chain = Open())
         {
             using ManualResetEventSlim paused = new(), resume = new();
@@ -87,30 +100,25 @@ public sealed class ArkivRootMapTests : RabdiTestBase
                 resume.Wait(TimeSpan.FromSeconds(30));
             }
 
-            Task<bool> firstCall;
+            Task firstCall;
             if (first == "acceptance")
             {
-                chain.StageRoot(hash, earlier);
                 _db.InsideNextRootWrite(Pause);
-                firstCall = Task.Run(() => chain.AcceptRoot(hash));
+                firstCall = Task.Run(() => chain.MapRoot(hash, earlier));
             }
             else
             {
                 _db.InsideNextRootRead(Pause);
-                firstCall = Task.Run(() => chain.TrieRootOf(hash) == earlier);
+                firstCall = Task.Run(() => Assert.That(chain.TrieRootOf(hash), Is.EqualTo(earlier)));
             }
             Assert.That(paused.Wait(TimeSpan.FromSeconds(30)), Is.True, "the first call reached the database");
 
-            Task<bool> second = Task.Run(() =>
-            {
-                chain.StageRoot(hash, later);
-                return chain.AcceptRoot(hash);
-            });
+            Task second = Task.Run(() => chain.MapRoot(hash, later));
             // Time for the second acceptance to finish, unless it waits for the first call.
             second.Wait(TimeSpan.FromSeconds(1));
             resume.Set();
-            firstDone = await firstCall;
-            secondDone = await second;
+            await firstCall;
+            await second;
             live = chain.TrieRootOf(hash);
             written = _db.Get(RootKey(hash)) is { } stored ? new Hash256(stored) : null;
         }
@@ -118,8 +126,6 @@ public sealed class ArkivRootMapTests : RabdiTestBase
         using ArkivChain reopened = Open();
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(firstDone, Is.True, "the first call");
-            Assert.That(secondDone, Is.True, "the second acceptance");
             Assert.That(written, Is.EqualTo(later), "the acceptance that came second wrote last");
             Assert.That(live, Is.EqualTo(written), "read live as written");
             Assert.That(reopened.TrieRootOf(hash), Is.EqualTo(written));

@@ -820,40 +820,28 @@ public sealed partial class ArkivChain : IDisposable
         _builds.Clear();
     }
 
-    /// <summary>Records the local account trie root of block <paramref name="blockHash"/>, persisted at once.</summary>
+    /// <summary>Persists the local account trie root of block <paramref name="blockHash"/>; one staged for it stays staged if that fails.</summary>
     public void MapRoot(Hash256 blockHash, Hash256 trieRoot)
-    {
-        lock (_stagedLock) WriteRoot(blockHash, trieRoot);
-    }
-
-    /// <summary>Keeps the trie root of a block not accepted yet, until <see cref="AcceptRoot"/> persists it or <see cref="DiscardRoot"/> drops it.</summary>
-    public void StageRoot(Hash256 blockHash, Hash256 trieRoot)
-    {
-        lock (_stagedLock) _stagedRoots[blockHash] = trieRoot;
-    }
-
-    /// <summary>Persists the mapping staged for <paramref name="blockHash"/>, which stays staged if that fails; false when none is staged.</summary>
-    public bool AcceptRoot(Hash256 blockHash)
     {
         lock (_stagedLock)
         {
-            if (!_stagedRoots.TryGetValue(blockHash, out Hash256? trieRoot)) return false;
-            WriteRoot(blockHash, trieRoot);
-            return _stagedRoots.Remove(blockHash);
+            // Cached only once written: the cache ends with the value written last.
+            _db.PutSpan(Key(RootPrefix, blockHash.Bytes), trieRoot.Bytes);
+            _roots.Set(blockHash, trieRoot);
+            _stagedRoots.Remove(blockHash);
         }
+    }
+
+    /// <summary>Keeps the trie root of a block not accepted yet, until <see cref="MapRoot"/> persists it or <see cref="DiscardRoot"/> drops it.</summary>
+    public void StageRoot(Hash256 blockHash, Hash256 trieRoot)
+    {
+        lock (_stagedLock) _stagedRoots[blockHash] = trieRoot;
     }
 
     /// <summary>Drops the mapping staged for <paramref name="blockHash"/>, not a persisted one; false when none is staged.</summary>
     public bool DiscardRoot(Hash256 blockHash)
     {
         lock (_stagedLock) return _stagedRoots.Remove(blockHash);
-    }
-
-    // Under _stagedLock, and cached only once written: the cache ends with the value written last.
-    private void WriteRoot(Hash256 blockHash, Hash256 trieRoot)
-    {
-        _db.PutSpan(Key(RootPrefix, blockHash.Bytes), trieRoot.Bytes);
-        _roots.Set(blockHash, trieRoot);
     }
 
     /// <summary>The local account trie root of block <paramref name="blockHash"/>, staged or persisted, if this node processed it.</summary>
