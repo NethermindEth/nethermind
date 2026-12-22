@@ -1,23 +1,32 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Diagnostics.CodeAnalysis;
 using System;
 using System.Buffers;
 using System.IO;
+using Nethermind.Core.Test.Threading;
 using System.Linq;
+using System.Collections.Generic;
 using System.Threading.Tasks;
+using System.Threading;
+using Autofac;
+using Nethermind.BalRecorder;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
+using Nethermind.Core.Exceptions;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Db;
 using Nethermind.History;
 using Nethermind.Logging;
+using Nethermind.Merge.Plugin.InvalidChainTracker;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
 using Nethermind.Stats;
@@ -27,6 +36,7 @@ using Nethermind.Synchronization.ParallelSync;
 using Nethermind.Synchronization.Peers;
 using Nethermind.Synchronization.Peers.AllocationStrategies;
 using Nethermind.Synchronization.Reporting;
+using Nethermind.Synchronization.Test.ParallelSync;
 using NSubstitute;
 using NUnit.Framework;
 
@@ -64,7 +74,7 @@ public class BodiesSyncFeedTests
         for (ulong i = 1; i < 100; i++)
         {
             Block block = _syncingFromBlockTree.FindBlock(i, BlockTreeLookupOptions.None)!;
-            _syncingToBlockTree.Insert(block.Header);
+            _syncingToBlockTree.Insert(block.Header, _syncingFromBlockTree.GetTotalDifficulty(block.Header));
         }
 
         _pivotBlock = _syncingFromBlockTree.FindBlock(99, BlockTreeLookupOptions.None)!;
@@ -185,7 +195,7 @@ public class BodiesSyncFeedTests
         for (ulong i = 1; i < chainLength; i++)
         {
             Block block = syncingFrom.FindBlock(i, BlockTreeLookupOptions.None)!;
-            syncingTo.Insert(block.Header);
+            syncingTo.Insert(block.Header, syncingFrom.GetTotalDifficulty(block.Header));
             if (i > pivot.Number - presentBodies)
             {
                 syncingTo.Insert(block);
@@ -289,9 +299,47 @@ public class BodiesSyncFeedTests
     [Test]
     public async Task ShouldHandleSparseBodyResponseWithoutReportingBreach([Values] bool encodedBodies)
     {
-        _feed.InitializeFeed();
+        BlockValidator validator = CreateBlockValidator();
+        IBlockValidator inner = Substitute.For<IBlockValidator>();
+        inner.ValidateBodyAgainstHeader(Arg.Any<BlockHeader>(), Arg.Any<BlockBody>(), out Arg.Any<string?>())
+            .Returns(call =>
+            {
+                bool valid = validator.ValidateBodyAgainstHeader(call.ArgAt<BlockHeader>(0), call.ArgAt<BlockBody>(1), out string? error);
+                call[2] = error;
+                return valid;
+            });
+        bool reusedRoot = false;
+        BlockBody? probeBody = null;
+        Hash256? matchHash = null;
+        inner.ValidateBodyAgainstHeader(Arg.Any<BlockHeader>(), Arg.Any<BlockBody>(), ref Arg.Any<BlockBodyValidationCache>(), out Arg.Any<string?>())
+            .Returns(call =>
+            {
+                BlockHeader header = call.ArgAt<BlockHeader>(0);
+                BlockBody body = call.ArgAt<BlockBody>(1);
+                BlockBodyValidationCache cache = call.ArgAt<BlockBodyValidationCache>(2);
+                if (probeBody is { } otherBody && header.Hash == matchHash)
+                {
+                    BlockBodyValidationCache probe = cache;
+                    reusedRoot = probe.GetTxRoot(otherBody) == header.TxRoot;
+                }
+                bool valid = validator.ValidateBodyAgainstHeader(header, body, ref cache, out string? error);
+                call[2] = cache;
+                call[3] = error;
+                return valid;
+            });
 
-        BodiesSyncBatch req = (await _feed.PrepareRequest())!;
+        ContainerBuilder builder = new();
+        builder.RegisterInstance(inner).As<IBlockValidator>();
+        builder.RegisterInstance(Substitute.For<IInvalidChainTracker>());
+        builder.RegisterInstance<ILogManager>(LimboLogs.Instance);
+        builder.RegisterType<BalRecorderSpecSwitch>();
+        builder.RegisterDecorator<InvalidBlockInterceptor, IBlockValidator>();
+        builder.RegisterDecorator<BalRecordingBlockValidator, IBlockValidator>();
+        using IContainer container = builder.Build();
+        using BodiesSyncFeed feed = CreateFeed(container.Resolve<IBlockValidator>());
+        feed.InitializeFeed();
+
+        BodiesSyncBatch req = (await feed.PrepareRequest())!;
         Block firstBlock = _syncingFromBlockTree.FindBlock(req.Infos[0]!.BlockNumber, BlockTreeLookupOptions.None)!;
         Block skippedBlock = _syncingFromBlockTree.FindBlock(req.Infos[1]!.BlockNumber, BlockTreeLookupOptions.None)!;
         Block thirdBlock = _syncingFromBlockTree.FindBlock(req.Infos[2]!.BlockNumber, BlockTreeLookupOptions.None)!;
@@ -300,14 +348,17 @@ public class BodiesSyncFeedTests
         // cache being cleared.
         Block fourthBlock = _syncingFromBlockTree.FindBlock(req.Infos[3]!.BlockNumber, BlockTreeLookupOptions.None)!;
         Assert.That(fourthBlock.Header.TxRoot, Is.Not.EqualTo(thirdBlock.Header.TxRoot), "the two bodies must differ for this to assert anything");
+        probeBody = fourthBlock.Body;
+        matchHash = thirdBlock.Hash;
         req.Response = CreateResponse(encodedBodies, firstBlock, thirdBlock, fourthBlock);
         req.ResponseSourcePeer = new PeerInfo(Substitute.For<ISyncPeer>());
 
-        SyncResponseHandlingResult result = _feed.HandleResponse(req);
+        SyncResponseHandlingResult result = feed.HandleResponse(req);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result, Is.EqualTo(SyncResponseHandlingResult.OK));
+            Assert.That(reusedRoot, Is.True, "the registered decorators must forward the cached transaction root");
             Assert.That(_syncingToBlockTree.FindBlock(firstBlock.Hash!, BlockTreeLookupOptions.None, firstBlock.Number), Is.Not.Null);
             Assert.That(_syncingToBlockTree.FindBlock(skippedBlock.Hash!, BlockTreeLookupOptions.None, skippedBlock.Number), Is.Null);
             Assert.That(_syncingToBlockTree.FindBlock(thirdBlock.Hash!, BlockTreeLookupOptions.None, thirdBlock.Number), Is.Not.Null);
@@ -372,11 +423,37 @@ public class BodiesSyncFeedTests
     }
 
     [Test]
+    public async Task ShouldRespectAnExistingBodyValidatorOverride()
+    {
+        using BodiesSyncFeed feed = CreateFeed(new RejectingBodyValidator());
+        feed.InitializeFeed();
+
+        using BodiesSyncBatch request = (await feed.PrepareRequest())!;
+        Block block = _syncingFromBlockTree.FindBlock(request.Infos[0]!.BlockNumber, BlockTreeLookupOptions.None)!;
+        request.Response = CreateResponse(false, block);
+        request.ResponseSourcePeer = new PeerInfo(Substitute.For<ISyncPeer>());
+
+        feed.HandleResponse(request);
+
+        Assert.That(_syncingToBlockTree.FindBlock(block.Hash!, BlockTreeLookupOptions.None, block.Number), Is.Null);
+    }
+
+    private sealed class RejectingBodyValidator() : BlockValidator(Always.Valid, Always.Valid, Always.Valid,
+        MainnetSpecProvider.Instance, LimboLogs.Instance)
+    {
+        public override bool ValidateBodyAgainstHeader(BlockHeader header, BlockBody body, [NotNullWhen(false)] out string? error)
+        {
+            error = "Rejected by plugin";
+            return false;
+        }
+    }
+
+    [Test]
     public async Task ShouldValidateAnUnmatchedBodyOnceRegardlessOfRequestedHeaderCount()
     {
         IBlockValidator blockValidator = Substitute.For<IBlockValidator>();
         blockValidator
-            .ValidateBodyAgainstHeader(Arg.Any<BlockHeader>(), Arg.Any<BlockBody>(), out Arg.Any<string?>())
+            .ValidateBodyAgainstHeader(Arg.Any<BlockHeader>(), Arg.Any<BlockBody>(), ref Arg.Any<BlockBodyValidationCache>(), out Arg.Any<string?>())
             .Returns(false);
         using BodiesSyncFeed feed = CreateFeed(blockValidator);
         feed.InitializeFeed();
@@ -583,5 +660,197 @@ public class BodiesSyncFeedTests
             .Returns(Task.FromResult<int?>(5));
         BodiesSyncBatch req = (await _feed.PrepareRequest())!;
         Assert.That(req.Infos.Length, Is.EqualTo(5));
+    }
+    [Test, CancelAfter(30000)]
+    public async Task Local_request_limit_refusal_retries_without_peer_fault([Values] bool timeout, CancellationToken token)
+    {
+        _feed.InitializeFeed();
+        using IContainer node = SyncPeerPoolTests.CreateNode();
+        SyncPeerPool pool = node.Resolve<SyncPeerPool>();
+        using BodiesSyncBatch request = (await _feed.PrepareRequest(token))!;
+        BlockHeader header = _syncingFromBlockTree.FindHeader(request.Infos[0]!.BlockNumber)!;
+        node.Resolve<IBlockTree>().Insert(header, BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
+        ISyncPeer remote = Substitute.For<ISyncPeer>();
+        remote.Node.Returns(new Node(TestItem.PublicKeyA, "127.0.0.1", 30303));
+        remote.HeadHash = header.Hash!;
+        remote.HeadNumber = header.Number;
+        remote.IsInitialized.Returns(true);
+        remote.GetBlockBodies(Arg.Any<IReadOnlyList<Hash256>>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<OwnedBlockBodies>(timeout ? new TimeoutException()
+                : new ConcurrencyLimitReachedException("Outstanding local request limit")));
+        pool.Start();
+        pool.AddPeer(remote);
+        PeerInfo peer = pool.GetPeer(remote.Node)!;
+        await SyncDispatcherTests.DispatchOnce(request, new BodiesSyncDownloader(LimboLogs.Instance), pool,
+            AllocationContexts.Bodies, token, _feed);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(peer.HasWeakness(AllocationContexts.Bodies), Is.EqualTo(timeout));
+            Assert.That(peer.HasNoProgress(AllocationContexts.Bodies), Is.False);
+            Assert.That(peer.HasTimeoutEvidence, Is.EqualTo(timeout));
+            Assert.That(peer.HistoryFloor(AllocationContexts.Bodies), Is.Zero);
+        }
+        using BodiesSyncBatch retry = (await _feed.PrepareRequest(token))!;
+        Hash256 firstHash = retry.Infos[0]!.BlockHash;
+        remote.GetBlockBodies(Arg.Any<IReadOnlyList<Hash256>>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult<OwnedBlockBodies>(new OwnedBlockBodies([_syncingFromBlockTree.FindBlock(retry.Infos[0]!.BlockNumber, BlockTreeLookupOptions.None)!.Body])));
+        await SyncDispatcherTests.DispatchOnce(retry, new BodiesSyncDownloader(LimboLogs.Instance), pool,
+            AllocationContexts.Bodies, token, _feed);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(peer.HasWeakness(AllocationContexts.Bodies), Is.False);
+            Assert.That(peer.HasNoProgress(AllocationContexts.Bodies), Is.False);
+            Assert.That(_syncingToBlockTree.FindBlock(firstHash, BlockTreeLookupOptions.None)!.Hash, Is.EqualTo(firstHash));
+        }
+        await remote.Received(2).GetBlockBodies(Arg.Any<IReadOnlyList<Hash256>>(), Arg.Any<CancellationToken>());
+    }
+
+    [Test, CancelAfter(30000)]
+    public async Task Outstanding_bodies_timeouts_form_one_cohort_through_the_real_feed(CancellationToken token)
+    {
+        _feed.InitializeFeed();
+        ISyncPeer remote = Substitute.For<ISyncPeer>();
+        PeerInfo peer = new(remote);
+        using BodiesSyncBatch first = (await _feed.PrepareRequest(token))!;
+        await SyncPeerPoolTests.AssertTimeoutCohort<OwnedBlockBodies, BodiesSyncBatch>(peer,
+            replies => remote.GetBlockBodies(Arg.Any<IReadOnlyList<Hash256>>(), Arg.Any<CancellationToken>())
+                .Returns(_ => replies()),
+            () => new BodiesSyncBatch(first.Infos.Select(info => info!).ToArray()),
+            new BodiesSyncDownloader(LimboLogs.Instance), AllocationContexts.Bodies, token, _feed);
+        Assert.That(peer.HistoryFloor(AllocationContexts.Bodies), Is.Zero, "transport silence is not a history availability claim");
+    }
+
+    [Test]
+    public async Task Unknown_history_empties_are_bounded_and_useful_bodies_restore_availability([Values] bool usefulBetweenEmpties)
+    {
+        ISyncPeer remote = Substitute.For<ISyncPeer>();
+        remote.ProtocolVersion.Returns((byte)68);
+        ManualTimeProvider clock = new();
+        PeerInfo peer = new(remote, null, clock);
+        ulong lastUsefulNumber = 0;
+        _feed.InitializeFeed();
+
+        await SyncPeerPoolTests.AssertBoundedEmptyHistory(async useful =>
+        {
+            BodiesSyncBatch request = (await _feed.PrepareRequest())!;
+            Assert.That(request, Is.Not.Null);
+            if (useful) lastUsefulNumber = request.Infos[0]!.BlockNumber;
+            request.MarkSent(peer);
+            request.ResponseSourcePeer = peer;
+            request.Response = new OwnedBlockBodies(useful
+                ? [_syncingFromBlockTree.FindBlock(request.Infos[0]!.BlockNumber, BlockTreeLookupOptions.None)!.Body]
+                : []);
+            return _feed.HandleResponse(request, peer);
+        }, usefulBetweenEmpties);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(peer.HistoryFloor(AllocationContexts.Bodies), Is.EqualTo(usefulBetweenEmpties ? lastUsefulNumber : 0UL));
+            Assert.That(peer.HistoryFloor(AllocationContexts.Receipts), Is.Zero);
+        }
+        if (usefulBetweenEmpties)
+        {
+            SyncPeerPoolTests.AssertInferredHistoryAllocation(peer, AllocationContexts.Bodies, _syncingToBlockTree, lastUsefulNumber);
+            using BodiesSyncBatch lower = (await _feed.PrepareRequest())!;
+            ulong lowerNumber = lower.Infos[0]!.BlockNumber;
+            Assert.That(lowerNumber, Is.LessThan(lastUsefulNumber));
+            lower.MarkSent(peer);
+            lower.ResponseSourcePeer = peer;
+            lower.Response = new OwnedBlockBodies([_syncingFromBlockTree.FindBlock(lowerNumber, BlockTreeLookupOptions.None)!.Body]);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(_feed.HandleResponse(lower, peer), Is.EqualTo(SyncResponseHandlingResult.OK));
+                Assert.That(peer.HistoryFloor(AllocationContexts.Bodies), Is.EqualTo(lowerNumber), "validated lower backfill must reopen availability");
+            }
+        }
+        clock.Advance(TimeSpan.FromMinutes(5));
+        Assert.That(peer.HistoryFloor(AllocationContexts.Bodies), Is.Zero, "inferred availability must permit a bounded reprobe");
+        _syncPeerPool.DidNotReceiveWithAnyArgs().ReportBreachOfProtocol(default!, default, default!);
+    }
+
+    [Test]
+    public async Task Request_size_estimate_admits_a_peer_without_genesis_history()
+    {
+        IPeerAllocationStrategy? estimate = null;
+        _syncPeerPool.EstimateRequestLimit(Arg.Any<RequestType>(), Arg.Do<IPeerAllocationStrategy>(strategy => estimate = strategy),
+            Arg.Any<AllocationContexts>(), Arg.Any<CancellationToken>()).Returns(Task.FromResult<int?>(null));
+        _feed.InitializeFeed();
+        using BodiesSyncBatch request = (await _feed.PrepareRequest())!;
+        PeerInfo servesBatch = CreateHistoryPeer(1);
+        PeerInfo prunedAboveBatch = CreateHistoryPeer(request.MinNumber!.Value + 1);
+        INodeStatsManager stats = Substitute.For<INodeStatsManager>();
+        IPeerAllocationStrategy batchStrategy = new FastBlocksPeerAllocationStrategyFactory().Create(request);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(estimate?.Allocate(null, [servesBatch], stats, _syncingToBlockTree), Is.SameAs(servesBatch),
+                "an eth/69 earliest block above genesis must not exclude the peer from sizing the next request");
+            Assert.That(batchStrategy.Allocate(null, [servesBatch], stats, _syncingToBlockTree), Is.SameAs(servesBatch));
+            Assert.That(batchStrategy.Allocate(null, [prunedAboveBatch], stats, _syncingToBlockTree), Is.Null,
+                "the request itself still goes only to a peer whose advertised history covers it");
+        }
+
+        PeerInfo CreateHistoryPeer(ulong earliest) => BodiesSyncFeedTests.CreateHistoryPeer(earliest, _pivotBlock.Number);
+    }
+
+    [Test]
+    public async Task Request_size_estimate_skips_a_peer_pruned_above_the_backfill_frontier()
+    {
+        IPeerAllocationStrategy? estimate = null;
+        _syncPeerPool.EstimateRequestLimit(Arg.Any<RequestType>(), Arg.Do<IPeerAllocationStrategy>(strategy => estimate = strategy),
+            Arg.Any<AllocationContexts>(), Arg.Any<CancellationToken>()).Returns(Task.FromResult<int?>(null));
+        _feed.InitializeFeed();
+        // Still out, so the next request starts below it while the frontier stays at or above it.
+        using BodiesSyncBatch outstanding = (await _feed.PrepareRequest())!;
+        ulong pivot = _pivotBlock.Number;
+        PeerInfo archive = CreateHistoryPeer(0, pivot + 64);
+        PeerInfo prunedAboveFrontier = CreateHistoryPeer(pivot + 1, pivot + 64);
+        PeerInfo servesFrontier = CreateHistoryPeer(outstanding.MinNumber!.Value, pivot + 64);
+        PeerInfo headBelowFrontier = CreateHistoryPeer(0, outstanding.MinNumber!.Value - 1);
+        // No peer has a speed sample, so the first admitted candidate is taken to measure it.
+        INodeStatsManager stats = Substitute.For<INodeStatsManager>();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(estimate?.Allocate(null, [prunedAboveFrontier, archive], stats, _syncingToBlockTree), Is.SameAs(archive),
+                "a peer that cannot serve any pending block must not size the request with its own limit");
+            Assert.That(estimate?.Allocate(null, [prunedAboveFrontier], stats, _syncingToBlockTree), Is.Null);
+            Assert.That(estimate?.Allocate(prunedAboveFrontier, [], stats, _syncingToBlockTree), Is.Null);
+            Assert.That(estimate?.Allocate(null, [servesFrontier], stats, _syncingToBlockTree), Is.SameAs(servesFrontier));
+            Assert.That(estimate?.Allocate(null, [headBelowFrontier], stats, _syncingToBlockTree), Is.SameAs(headBelowFrontier),
+                "the next request starts below the frontier, so a head below the frontier must not cost the estimate");
+        }
+    }
+
+    [Test]
+    public async Task Request_size_estimate_follows_the_backfill_frontier()
+    {
+        IPeerAllocationStrategy? estimate = null;
+        _syncPeerPool.EstimateRequestLimit(Arg.Any<RequestType>(), Arg.Do<IPeerAllocationStrategy>(strategy => estimate = strategy),
+            Arg.Any<AllocationContexts>(), Arg.Any<CancellationToken>()).Returns(Task.FromResult<int?>(null));
+        _feed.InitializeFeed();
+        using BodiesSyncBatch first = (await _feed.PrepareRequest())!;
+        PeerInfo servesPivotOnly = CreateHistoryPeer(_pivotBlock.Number, _pivotBlock.Number + 64);
+        INodeStatsManager stats = Substitute.For<INodeStatsManager>();
+        Assert.That(estimate?.Allocate(null, [servesPivotOnly], stats, _syncingToBlockTree), Is.SameAs(servesPivotOnly));
+
+        first.Response = new OwnedBlockBodies(first.Infos.Take(8).Select(info =>
+            _syncingFromBlockTree.FindBlock(info!.BlockNumber, BlockTreeLookupOptions.None)!.Body).ToArray());
+        _feed.HandleResponse(first);
+        using BodiesSyncBatch second = (await _feed.PrepareRequest())!;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(second.MinNumber, Is.EqualTo(_pivotBlock.Number - 8));
+            Assert.That(estimate?.Allocate(null, [servesPivotOnly], stats, _syncingToBlockTree), Is.Null,
+                "blocks already inserted no longer make a peer eligible to size the next request");
+        }
+    }
+
+    private static PeerInfo CreateHistoryPeer(ulong earliest, ulong head)
+    {
+        ISyncPeer remote = Substitute.For<ISyncPeer>();
+        remote.IsInitialized.Returns(true);
+        remote.HeadNumber = head;
+        remote.EarliestBlockNumber.Returns(earliest);
+        return new PeerInfo(remote);
     }
 }

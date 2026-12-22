@@ -192,7 +192,7 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
 
         private static class TypedSend<TState> where TState : class?
         {
-            public static readonly Func<Delegate, object?, Task> Invoke = static (send, state) => ((Func<TState, Task>)send)((TState)state);
+            public static readonly Func<Delegate, object?, Task> Invoke = static (send, state) => ((Func<TState, Task>)send)((TState)state!);
         }
     }
 }

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using Autofac;
@@ -111,6 +112,28 @@ public class FrameTxBlockProductionTests
             Assert.That(replayedHeader.GasUsed, Is.EqualTo(produced.Block.Header.GasUsed));
             // The header must commit to what survived selection, not to what was offered.
             Assert.That(produced.Block.Header.TxRoot, Is.EqualTo(TxTrie.CalculateRoot(produced.Block.Transactions)));
+        }
+    }
+
+    [Test]
+    public void Produced_state_and_receipts_match_validation_after_skipping_a_candidate()
+    {
+        Transaction first = FrameTx(SelfApprove(),
+            new TxFrame(FrameMode.Sender, 0, Observer, executionGasLimit: 200_000, stateGasLimit: 200_000, UInt256.Zero, default));
+        Transaction skipped = FrameTx(NeverApproves, SelfApprove());
+        Transaction last = WithNonce(FrameTx(SelfApprove()), 1);
+
+        Produced produced = Produce([first, skipped, last], (Observer, WriteFreshSlot));
+        (TxReceipt[] receipts, BlockHeader header) = Validate(produced);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(produced.Block.Transactions.Select(static tx => tx.Hash), Is.EqualTo(new[] { first.Hash, last.Hash }));
+            Assert.That(produced.AcceptedStateSnapshots, Is.EqualTo(new[] { Snapshot.EmptyPosition, Snapshot.EmptyPosition }));
+            Assert.That(produced.Block.Header.StateRoot, Is.Not.Null);
+            Assert.That(header.StateRoot, Is.EqualTo(produced.Block.Header.StateRoot));
+            Assert.That(receipts, Has.Length.EqualTo(2));
+            Assert.That(ReceiptsRoot(receipts), Is.EqualTo(ReceiptsRoot(produced.Receipts)));
         }
     }
 
@@ -267,7 +290,7 @@ public class FrameTxBlockProductionTests
         if (tampered) signature[^1] ^= 1;
 
         Result<byte[]> result = LeanSphincsProtocolVerifier.Instance.Run(
-            FrameTxTestFrames.ProofData(Keccak.Compute(publicKey).Bytes, message, [.. publicKey, .. signature]), Eip8141Prototype.Instance);
+            FrameTxTestFrames.ProofData(publicKey, message, signature), Eip8141Prototype.Instance);
 
         Assert.That(result.IsError, Is.EqualTo(tampered), result.Error);
     }
@@ -304,7 +327,19 @@ public class FrameTxBlockProductionTests
         TxReceipt[] Receipts,
         ulong ExecutionGas,
         ulong StateGas,
+        IReadOnlyList<int> AcceptedStateSnapshots,
         (Address Address, byte[] Code)[] Contracts);
+
+    private sealed class RecordingProductionExecutor(Chain chain)
+        : BlockProcessor.BlockProductionTransactionsExecutor(new BuildUpTransactionProcessorAdapter(chain.Processor),
+            chain.State, new BlockProcessor.BlockProductionTransactionPicker(chain.SpecProvider), LimboLogs.Instance,
+            NullBlockAccessListManager.Instance, NullTxPool.Instance)
+    {
+        public List<int> AcceptedStateSnapshots { get; } = [];
+
+        public void RecordAcceptedStateSnapshots() =>
+            _transactionProcessed += (_, _) => AcceptedStateSnapshots.Add(chain.State.TakeSnapshot().StateSnapshot);
+    }
 
     /// <summary>The header both runs build on, so a replay cannot silently diverge from production.</summary>
     private static BlockHeader ProductionHeader() =>
@@ -318,13 +353,8 @@ public class FrameTxBlockProductionTests
 
         BlockToProduce blockToProduce = new(ProductionHeader(), Array.ConvertAll(candidates, static tx => (MempoolTransaction)tx), []);
 
-        BlockProcessor.BlockProductionTransactionsExecutor executor = new(
-            new BuildUpTransactionProcessorAdapter(chain.Processor),
-            chain.State,
-            new BlockProcessor.BlockProductionTransactionPicker(chain.SpecProvider),
-            LimboLogs.Instance,
-            NullBlockAccessListManager.Instance,
-            NullTxPool.Instance);
+        RecordingProductionExecutor executor = new(chain);
+        executor.RecordAcceptedStateSnapshots();
 
         BlockReceiptsTracer receiptsTracer = new();
         receiptsTracer.StartNewBlockTrace(blockToProduce);
@@ -335,7 +365,10 @@ public class FrameTxBlockProductionTests
         receiptsTracer.EndBlockTrace();
 
         Block producedBlock = new(blockToProduce.Header, blockToProduce.Transactions.Select(static tx => tx.Transaction).ToArray(), []);
-        return new Produced(producedBlock, receipts, executionGas, stateGas, contracts);
+        chain.State.Commit(chain.Spec);
+        chain.State.RecalculateStateRoot();
+        producedBlock.Header.StateRoot = chain.State.StateRoot;
+        return new Produced(producedBlock, receipts, executionGas, stateGas, executor.AcceptedStateSnapshots, contracts);
     }
 
     /// <summary>Replays <paramref name="produced"/> through the real validation executor over a
@@ -356,6 +389,9 @@ public class FrameTxBlockProductionTests
         executor.SetBlockExecutionContext(new BlockExecutionContext(replayed.Header, chain.Spec));
         TxReceipt[] receipts = executor.ProcessTransactions(replayed, ProcessingOptions.None, receiptsTracer, CancellationToken.None);
         receiptsTracer.EndBlockTrace();
+        chain.State.Commit(chain.Spec);
+        chain.State.RecalculateStateRoot();
+        replayed.Header.StateRoot = chain.State.StateRoot;
         return (receipts, replayed.Header);
     }
 

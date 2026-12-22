@@ -37,8 +37,8 @@ public class GasEstimatorTests
     }
 
     [TestCase(0ul, false)]
-    [TestCase(50_000ul, true)]
-    [TestCase(100_000ul, false)]
+    [TestCase(49_949ul, true)]
+    [TestCase(49_950ul, false)]
     public void Estimate_frame_transaction_caps_the_complete_budget(ulong gasCap, bool expectFailure)
     {
         Transaction tx = FrameTxTestFrames.FrameTx(FrameTxTestFrames.SelfVerify(25_000), FrameTxTestFrames.Execution(15_000));
@@ -48,7 +48,7 @@ public class GasEstimatorTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(budget, Is.GreaterThan(50_000ul));
+            Assert.That(budget, Is.EqualTo(49_950ul));
             Assert.That(estimation.Error, expectFailure ? Is.EqualTo($"{GasEstimator.GasExceedsAllowanceMsgPrefix} ({gasCap})") : Is.Null);
             Assert.That(estimation.Gas, Is.EqualTo(expectFailure ? 0ul : budget));
         }
@@ -134,7 +134,7 @@ public class GasEstimatorTests
     {
         ScriptedTransactionProcessor processor = new(gasUsed: 30_000, peakGas: 30_000, requiredGasLimit: 31_000);
 
-        GasEstimation estimation = Estimate(processor, CreateCall(), CreateStateProvider(UInt256.Zero, isContract: true));
+        GasEstimation estimation = Estimate(processor, CreateCall(), CreateStateProvider(UInt256.Zero, isContract: true), settlesSearchAhead: false);
 
         using (Assert.EnterMultipleScope())
         {
@@ -149,7 +149,7 @@ public class GasEstimatorTests
     {
         ScriptedTransactionProcessor processor = new(gasUsed: 30_000, peakGas: 30_000, requiredGasLimit: 200_000);
 
-        GasEstimation estimation = Estimate(processor, CreateCall(), CreateStateProvider(UInt256.Zero, isContract: true));
+        GasEstimation estimation = Estimate(processor, CreateCall(), CreateStateProvider(UInt256.Zero, isContract: true), settlesSearchAhead: false);
 
         using (Assert.EnterMultipleScope())
         {
@@ -186,7 +186,7 @@ public class GasEstimatorTests
     {
         ScriptedTransactionProcessor processor = new(gasUsed: 40_000, peakGas: 60_000, requiredGasLimit: 60_000);
 
-        GasEstimation estimation = Estimate(processor, CreateCall(), CreateStateProvider(UInt256.Zero, isContract: true));
+        GasEstimation estimation = Estimate(processor, CreateCall(), CreateStateProvider(UInt256.Zero, isContract: true), settlesSearchAhead: false);
 
         using (Assert.EnterMultipleScope())
         {
@@ -431,6 +431,151 @@ public class GasEstimatorTests
         }
     }
 
+    [Test]
+    public void Estimate_settles_the_search_with_the_run_at_its_peak_gas()
+    {
+        ScriptedTransactionProcessor processor = new(gasUsed: 30_000, peakGas: 30_000, requiredGasLimit: 30_000);
+
+        GasEstimation estimation = Estimate(processor, CreateCall(), CreateStateProvider(UInt256.Zero, isContract: true));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(estimation.Gas, Is.EqualTo(30_350ul), "where the search that runs every step ends");
+            Assert.That(processor.GasLimits, Is.EqualTo(new[] { RequestedGas, 30_350ul }),
+                "the probe, then the first step the search takes to succeed; the step below is the gas used, taken to fail");
+        }
+    }
+
+    [Test]
+    public void Estimate_settles_a_refunded_search_with_the_runs_around_its_peak_gas()
+    {
+        ScriptedTransactionProcessor processor = new(gasUsed: 40_000, peakGas: 60_000, requiredGasLimit: 60_000);
+
+        GasEstimation estimation = Estimate(processor, CreateCall(), CreateStateProvider(UInt256.Zero, isContract: true));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(estimation.Gas, Is.EqualTo(60_376ul));
+            Assert.That(processor.GasLimits, Is.EqualTo(new[] { RequestedGas, 60_376ul, 59_648ul }),
+                "the last step the search takes to fail and the first it takes to succeed");
+        }
+    }
+
+    [Test]
+    public void Estimate_moves_the_guess_above_the_peak_gas_when_it_fails()
+    {
+        ScriptedTransactionProcessor processor = new(gasUsed: 30_000, peakGas: 30_000, requiredGasLimit: 31_000);
+
+        GasEstimation estimation = Estimate(processor, CreateCall(), CreateStateProvider(UInt256.Zero, isContract: true));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(estimation.Gas, Is.EqualTo(31_053ul));
+            Assert.That(processor.GasLimits, Is.EqualTo(new[] { RequestedGas, 30_350ul, 30_702ul, 31_053ul }),
+                "each failed guess moves to the next step up, and the search then runs nothing");
+        }
+    }
+
+    [Test]
+    public void Estimate_rejection_met_by_the_search_is_reported_where_the_full_search_meets_it()
+    {
+        TransactionResult rejection = TransactionResult.ErrorType.MalformedTransaction.WithDetail("rejected below 40000");
+        ScriptedTransactionProcessor full = new(gasUsed: 30_000, peakGas: 30_000, requiredGasLimit: 30_000, rejection: rejection, rejectedBelow: 40_000);
+        ScriptedTransactionProcessor settled = new(gasUsed: 30_000, peakGas: 30_000, requiredGasLimit: 30_000, rejection: rejection, rejectedBelow: 40_000);
+
+        GasEstimation expected = Estimate(full, CreateCall(), CreateStateProvider(UInt256.Zero, isContract: true), settlesSearchAhead: false);
+        GasEstimation estimation = Estimate(settled, CreateCall(), CreateStateProvider(UInt256.Zero, isContract: true));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(expected.RejectedGasLimit, Is.EqualTo(32_812ul), "the optimistic guess is rejected");
+            Assert.That(estimation, Is.EqualTo(expected));
+        }
+    }
+
+    private static IEnumerable<TestCaseData> SearchSettlingCases()
+    {
+        Random random = new(17);
+        ulong[] margins = [GasEstimator.DefaultErrorMargin, 0, 1, 50, 500, 2_000];
+        for (int i = 0; i < 400; i++)
+        {
+            ulong peak = (ulong)random.NextInt64(21_000, 3_000_000);
+            ulong used = Math.Max(21_000, peak - (ulong)random.NextInt64(0, (long)(peak / 5) + 1));
+            ulong required = (i % 4) switch
+            {
+                0 => peak,
+                1 => peak + (ulong)random.NextInt64(0, (long)(peak / 200) + 1),
+                2 => peak + (ulong)random.NextInt64(0, (long)(peak / 25) + 1),
+                _ => (ulong)random.NextInt64((long)used, (long)peak * 4),
+            };
+            ulong margin = margins[i % margins.Length];
+            ulong requested = i % 3 == 0 ? Math.Max(required, peak) + (ulong)random.NextInt64(0, 200_000) : 16_777_216;
+            yield return new TestCaseData(used, peak, required, margin, requested).SetName($"Search {i}: used {used}, peak {peak}, needs {required}, margin {margin}, requested {requested}");
+        }
+    }
+
+    [TestCaseSource(nameof(SearchSettlingCases))]
+    public void Estimate_settled_search_returns_what_the_full_search_does(ulong gasUsed, ulong peakGas, ulong requiredGasLimit, ulong errorMargin, ulong requestedGas)
+    {
+        Transaction CreateRequest() => Build.A.Transaction.WithTo(TestItem.AddressB).WithData(CallData).WithGasLimit(requestedGas).WithGasPrice(0).TestObject;
+        ScriptedTransactionProcessor full = new(gasUsed, peakGas, requiredGasLimit);
+        ScriptedTransactionProcessor settled = new(gasUsed, peakGas, requiredGasLimit);
+
+        GasEstimation expected = Estimate(full, CreateRequest(), CreateStateProvider(UInt256.Zero, isContract: true), errorMargin, blockGasLimit: requestedGas, settlesSearchAhead: false);
+        GasEstimation estimation = Estimate(settled, CreateRequest(), CreateStateProvider(UInt256.Zero, isContract: true), errorMargin, blockGasLimit: requestedGas);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(estimation, Is.EqualTo(expected));
+            Assert.That(ReferenceSearch(gasUsed - 1, requestedGas, (peakGas + GasCostOf.CallStipend) * 64 / 63, errorMargin / 10000d, requiredGasLimit),
+                Is.EqualTo(expected.Gas), "the full search is the search as it always ran");
+            if (requiredGasLimit == peakGas)
+                Assert.That(settled.GasLimits, Has.Count.LessThanOrEqualTo(3), "a transaction that needs its peak gas settles in at most two runs after the probe");
+        }
+    }
+
+    [Test]
+    public void Estimate_returns_an_executed_successful_bound_for_a_gas_sensitive_execution()
+    {
+        ScriptedTransactionProcessor processor = new(
+            gasUsed: 30_000,
+            peakGas: 60_000,
+            requiredGasLimit: 60_000,
+            successPredicate: static gas => gas is >= 60_000 and <= 61_000 || gas >= RequestedGas);
+
+        GasEstimation estimation = Estimate(processor, CreateCall(), CreateStateProvider(UInt256.Zero, isContract: true));
+
+        int resultIndex = processor.GasLimits.LastIndexOf(estimation.Gas);
+        Assert.That(resultIndex, Is.GreaterThanOrEqualTo(0), "the returned upper bound was executed");
+        if ((uint)resultIndex < (uint)processor.RunSucceeded.Count)
+        {
+            Assert.That(processor.RunSucceeded[resultIndex], Is.True, "the returned upper bound succeeded");
+        }
+    }
+
+    /// <summary>The search as it always ran: the optimistic guess, then bisection, running every step.</summary>
+    private static ulong ReferenceSearch(ulong lo, ulong hi, ulong optimistic, double errorRatio, ulong required)
+    {
+        if (optimistic < hi)
+        {
+            if (optimistic >= required) hi = optimistic;
+            else lo = optimistic;
+        }
+
+        while (lo + 1 < hi)
+        {
+            if (errorRatio > 0 && (double)(hi - lo) / hi < errorRatio)
+                break;
+
+            ulong mid = lo + (hi - lo) / 2;
+            if (mid > lo * 2) mid = lo * 2;
+            if (mid >= required) hi = mid;
+            else lo = mid;
+        }
+
+        return hi;
+    }
+
     private static Transaction CreateCall() =>
         Build.A.Transaction.WithTo(TestItem.AddressB).WithData(CallData).WithGasLimit(RequestedGas).WithGasPrice(0).TestObject;
 
@@ -449,10 +594,12 @@ public class GasEstimatorTests
         ulong errorMargin = GasEstimator.DefaultErrorMargin,
         IReleaseSpec? spec = null,
         ulong blockGasLimit = 30_000_000,
-        ulong gasCap = 0)
+        ulong gasCap = 0,
+        bool settlesSearchAhead = true)
     {
         BlockHeader header = Build.A.BlockHeader.WithGasLimit(blockGasLimit).TestObject;
-        return new GasEstimator(processor, stateProvider).Estimate(tx, new BlockExecutionContext(header, spec ?? London.Instance), errorMargin, gasCap);
+        return new GasEstimator(processor, stateProvider) { SettlesSearchAhead = settlesSearchAhead }
+            .Estimate(tx, new BlockExecutionContext(header, spec ?? London.Instance), errorMargin, gasCap);
     }
 
     /// <summary>Succeeds at or above <paramref name="requiredGasLimit"/> and runs out of gas below it.</summary>
@@ -464,12 +611,15 @@ public class GasEstimatorTests
         byte[]? output = null,
         TransactionResult? rejection = null,
         bool reportsFrameFailure = true,
-        string? failureDescription = null) : ITransactionProcessor
+        string? failureDescription = null,
+        ulong rejectedBelow = ulong.MaxValue,
+        Func<ulong, bool>? successPredicate = null) : ITransactionProcessor
     {
         public List<ulong> GasLimits { get; } = [];
         public List<UInt256?> MaxFeesPerBlobGas { get; } = [];
         public List<Transaction> Transactions { get; } = [];
         public List<bool> OutputReads { get; } = [];
+        public List<bool> RunSucceeded { get; } = [];
 
         public TransactionResult Process(Transaction transaction, ITxTracer txTracer, ExecutionOptions options)
         {
@@ -478,16 +628,24 @@ public class GasEstimatorTests
             Transactions.Add(transaction);
             OutputReads.Add(txTracer is not ITxOutputTracingFilter { IsTracingOutput: false });
 
-            if (rejection is { } rejected)
+            if (rejection is { } rejected && transaction.GasLimit < rejectedBelow)
+            {
+                RunSucceeded.Add(false);
                 return rejected;
+            }
 
             if (transaction.GasLimit < GasCostOf.Transaction)
+            {
+                RunSucceeded.Add(false);
                 return TransactionResult.GasLimitBelowIntrinsicGas;
+            }
 
             if (txTracer.IsTracingActions)
                 txTracer.ReportAction(transaction.GasLimit, transaction.Value, transaction.SenderAddress!, transaction.To ?? Address.Zero, transaction.Data, ExecutionType.CREATE);
 
-            if (transaction.GasLimit < requiredGasLimit)
+            bool succeeds = successPredicate?.Invoke(transaction.GasLimit) ?? transaction.GasLimit >= requiredGasLimit;
+            RunSucceeded.Add(succeeds);
+            if (!succeeds)
             {
                 if (txTracer.IsTracingActions && reportsFrameFailure)
                     txTracer.ReportActionError(failure);

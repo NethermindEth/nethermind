@@ -18,7 +18,7 @@ namespace Nethermind.Merge.AuRa.Contracts;
 /// </summary>
 public class WithdrawalContract(
     ITransactionProcessor transactionProcessor,
-    Address contractAddress) : CallableContract(transactionProcessor, contractAddress), IWithdrawalContract
+    Address? contractAddress) : CallableContract(transactionProcessor, contractAddress), IWithdrawalContract
 {
     private const ulong GasLimit = SystemTransactionGasLimit;
 

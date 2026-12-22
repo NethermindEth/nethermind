@@ -74,7 +74,7 @@ public class InvalidChainTrackerTest
                 call[3] = temporary ? BlockErrorMessages.FutureSealParameters : BlockErrorMessages.InvalidSealParameters;
                 return false;
             });
-        MergeUnclesValidator uncles = new(NoPoS.Instance, new UnclesValidator(tree, headers, LimboLogs.Instance));
+        MergeUnclesValidator uncles = new(NoPoS.Instance, new UnclesValidator(tree, headers, Always.Valid, LimboLogs.Instance));
         BlockValidator validator = new(Always.Valid, Always.Valid, uncles, new TestSingleReleaseSpecProvider(Byzantium.Instance), LimboLogs.Instance);
         InvalidChainTracker.InvalidBlockInterceptor interceptor = new(validator, _tracker, LimboLogs.Instance);
 

@@ -59,7 +59,10 @@ public partial class EthRpcModule
         }
         IReleaseSpec spec = GetCallSpec(_specProvider, header, blockOverride);
         if (StateOverrideValidation.GetError(stateOverride, spec) is { } stateOverrideError)
-            return Result<FrameForRpc[]>.Fail(stateOverrideError);
+        {
+            errorCode = stateOverrideError.Code;
+            return Result<FrameForRpc[]>.Fail(stateOverrideError.Message);
+        }
         Result<Transaction> converted = request.ToCallTransaction(spec, _rpcConfig.GasCap, validateFeeCapOrder: false, checksFork: checksFork);
         if (!converted.Success(out Transaction? tx, out string? error)) return Result<FrameForRpc[]>.Fail(error);
         tx.ChainId = _blockchainBridge.GetChainId();
@@ -78,6 +81,6 @@ public partial class EthRpcModule
             gasCap, _rpcConfig.EstimateErrorMargin, maxFeeAt, stateOverride, blockOverride, token, out bool executionReverted);
         if (executionReverted) errorCode = ErrorCodes.ExecutionReverted;
         if (!result.Success(out TxFrame[]? frames, out error)) return Result<FrameForRpc[]>.Fail(error!);
-        return FrameForRpc.FromFrames(frames);
+        return FrameForRpc.FromFrames(frames)!;
     }
 }

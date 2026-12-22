@@ -98,6 +98,10 @@ public record TransientResource(TransientResource.Size size) : IDisposable, IRes
         return true;
     }
 
+    public bool IsPrewarmed(Address address, UInt256? slot) => PrewarmedAddresses.MightContain(PrewarmKey(address.Bytes, slot));
+
+    public void MarkPrewarmed(Address address, UInt256? slot) => PrewarmedAddresses.Add(PrewarmKey(address.Bytes, slot));
+
     /// <summary>The deduplication key for an account, or for one of its storage slots.</summary>
     /// <remarks>
     /// Equal by construction to <see cref="AddressAsKey.GetHashCode64"/> and

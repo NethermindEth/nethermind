@@ -5,6 +5,7 @@ using System;
 using Nethermind.Core;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Int256;
+using Nethermind.Serialization.Rlp;
 using NSubstitute;
 using NUnit.Framework;
 
@@ -28,5 +29,25 @@ public class TxSealerTests
         bool result = sealer.TrySeal(frameTx, TxHandlingOptions.None);
 
         Assert.That(result, Is.True, "frame transactions must seal without signing");
+    }
+
+    [Test]
+    public void TrySeal_FrameTransaction_KeepsSignatureHash()
+    {
+        TxSealer sealer = new(Substitute.For<ITxSigner>());
+        Transaction frameTx = new()
+        {
+            Type = TxType.FrameTx,
+            SenderAddress = TestItem.AddressA,
+            Frames = [new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: 100_000, UInt256.Zero, Array.Empty<byte>())],
+        };
+
+        sealer.TrySeal(frameTx, TxHandlingOptions.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(frameTx.FrameSigHash, Is.EqualTo(FrameTxSigHash.Compute(frameTx)));
+            Assert.That(frameTx.Hash, Is.EqualTo(FrameTxHash.Compute(frameTx)));
+        }
     }
 }

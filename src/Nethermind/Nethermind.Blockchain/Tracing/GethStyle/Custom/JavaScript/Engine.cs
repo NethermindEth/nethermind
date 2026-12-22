@@ -2,14 +2,18 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Numerics;
+using System.Runtime.ExceptionServices;
+using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using Microsoft.ClearScript;
 using Microsoft.ClearScript.JavaScript;
 using Microsoft.ClearScript.V8;
+using Nethermind.Core;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Evm;
@@ -18,6 +22,8 @@ using Nethermind.Serialization.Json;
 
 namespace Nethermind.Blockchain.Tracing.GethStyle.Custom.JavaScript;
 
+// ClearScript can return this instance as the target of a host helper delegate.
+[NoDefaultScriptAccess]
 public partial class Engine : IDisposable
 {
     private const bool IsDebugging = false;
@@ -32,7 +38,7 @@ public partial class Engine : IDisposable
     private static readonly TimeSpan InterruptRedeliveryPeriod = TimeSpan.FromMilliseconds(10);
     private V8ScriptEngine V8Engine { get; }
 
-    private readonly IReleaseSpec _spec;
+    private readonly Func<Address, bool> _isPrecompile;
     private readonly TracerRuntime _runtime;
     private readonly bool _ownsRuntime;
 
@@ -59,7 +65,7 @@ public partial class Engine : IDisposable
     /// <summary>
     /// Creates an engine in a runtime of its own, released together with the engine.
     /// </summary>
-    public Engine(IReleaseSpec spec) : this(spec, new TracerRuntime(), ownsRuntime: true, DefaultMaxCollectionLength, DefaultMaxJsonParseLength)
+    public Engine(IReleaseSpec spec) : this(spec.IsPrecompile, new TracerRuntime(), ownsRuntime: true, DefaultMaxCollectionLength, DefaultMaxJsonParseLength)
     {
     }
 
@@ -72,13 +78,19 @@ public partial class Engine : IDisposable
     /// <param name="maxJsonParseLength">The most characters <c>JSON.parse</c> accepts.</param>
     internal Engine(IReleaseSpec spec, TracerRuntime runtime,
         int maxCollectionLength = DefaultMaxCollectionLength, int maxJsonParseLength = DefaultMaxJsonParseLength)
-        : this(spec, runtime, ownsRuntime: false, maxCollectionLength, maxJsonParseLength)
+        : this(spec.IsPrecompile, runtime, ownsRuntime: false, maxCollectionLength, maxJsonParseLength)
     {
     }
 
-    private Engine(IReleaseSpec spec, TracerRuntime runtime, bool ownsRuntime, int maxCollectionLength, int maxJsonParseLength)
+    internal Engine(Func<Address, bool> isPrecompile, TracerRuntime runtime,
+        int maxCollectionLength = DefaultMaxCollectionLength, int maxJsonParseLength = DefaultMaxJsonParseLength)
+        : this(isPrecompile, runtime, ownsRuntime: false, maxCollectionLength, maxJsonParseLength)
     {
-        _spec = spec;
+    }
+
+    private Engine(Func<Address, bool> isPrecompile, TracerRuntime runtime, bool ownsRuntime, int maxCollectionLength, int maxJsonParseLength)
+    {
+        _isPrecompile = isPrecompile;
         _runtime = runtime;
         _ownsRuntime = ownsRuntime;
 
@@ -155,7 +167,7 @@ public partial class Engine : IDisposable
     /// <summary>
     /// Checks if contract at given address is a precompile
     /// </summary>
-    private bool IsPrecompiled(object address) => _spec.IsPrecompile(address.ToAddress());
+    private bool IsPrecompiled(object address) => _isPrecompile(address.ToAddress());
 
     /// <summary>
     /// Returns a slice of input
@@ -342,15 +354,42 @@ public partial class Engine : IDisposable
     [GeneratedRegex(@"\A[A-Za-z_$][A-Za-z0-9_$]*\z")]
     private static partial Regex IdentifierRegex();
 
-    internal string StringifyResult(object value, int maxDepth, out bool observedNullThrow)
+    /// <summary>Writes <paramref name="value"/> as JavaScript JSON to <paramref name="output"/> in bounded chunks.</summary>
+    /// <remarks>
+    /// The text is streamed while it is built, so a writer that caps its size stops rendering at the cap instead of
+    /// after the whole text exists. A failure of the writer is rethrown as is.
+    /// </remarks>
+    internal void StringifyResult(object value, int maxDepth, IBufferWriter<byte> output, out bool observedNullThrow)
     {
         observedNullThrow = false;
         ThrowIfInterrupted();
         bool exceededDepth = false;
+        Exception? sinkFailure = null;
+        // The helper passes each chunk of text, or null when the depth limit is exceeded.
+        Action<string?> sink = chunk =>
+        {
+            if (chunk is null)
+            {
+                exceededDepth = true;
+                return;
+            }
+            try
+            {
+                Encoding.UTF8.GetBytes(chunk.AsSpan(), output);
+            }
+            catch (Exception exception)
+            {
+                sinkFailure = exception;
+                throw;
+            }
+        };
         try
         {
-            return (string)InvokeCapturingNull(Undefined.Value, _resultStringifier!, value, maxDepth, true,
-                out observedNullThrow, (Action)(() => exceededDepth = true), true)!;
+            InvokeCapturingNull(Undefined.Value, _resultStringifier!, value, maxDepth, true, out observedNullThrow, sink, true);
+        }
+        catch (Exception) when (sinkFailure is { } failure)
+        {
+            ExceptionDispatchInfo.Throw(failure);
         }
         catch (ScriptEngineException exception) when (exceededDepth && JavaScriptTraceFailure.IsRecoverable(exception, observedNullThrow))
         {

@@ -231,6 +231,7 @@ namespace Nethermind.TxPool
             public readonly bool KeyedNoncesEnabled = keyedNoncesEnabled;
             public UInt256 CumulativeCost = UInt256.Zero;
             public bool Overflow = false;
+            public bool IsReplacement = false;
         }
 
         /// <summary>Sums what the sender of <paramref name="tx"/> already owes across the pending transactions
@@ -242,7 +243,9 @@ namespace Nethermind.TxPool
         /// however its sequence compares: with <paramref name="keyedNoncesEnabled"/> the whole bucket is walked
         /// rather than stopped at a numeric match. Buckets are unbounded by default, so before activation — where
         /// admission rejects a keyed transaction outright — the walk keeps the early exit ascending nonce order
-        /// allows.</remarks>
+        /// allows. A transaction taking a new nonce owes only what executes ahead of it. A replacement also owes
+        /// what stays pending behind the transaction it displaces, or it could spend the balance those were
+        /// admitted on, and inserting it would then drop them.</remarks>
         /// <returns><c>true</c> when the sum overflows, leaving <paramref name="cumulativeCost"/> unusable.</returns>
         internal static bool IsOverflowWhenSummingSenderBucket(this Transaction tx, TxDistinctSortedPool pool, ulong accountNonce, bool unreservedOnly, bool keyedNoncesEnabled, out UInt256 cumulativeCost)
         {
@@ -258,11 +261,21 @@ namespace Nethermind.TxPool
                 }
 
                 // Within one domain, at or past the incoming sequence is the transaction it displaces, or one
-                // that only executes after it. Another domain runs independently, so its cost is owed either way —
-                // and where none can exist, ascending nonce order means nothing past this entry is owed.
+                // that only executes after it. Ascending nonce order visits the displaced one first.
                 if (otherTx.Transaction.Nonce >= bucketState.TxNonce && CompetingTransactionEqualityComparer.SameNonceDomain(bucketState.Tx, otherTx.Transaction))
                 {
-                    return bucketState.KeyedNoncesEnabled;
+                    if (otherTx.Nonce == bucketState.TxNonce)
+                    {
+                        bucketState.IsReplacement = true;
+                        return true;
+                    }
+
+                    // Another domain runs independently, so its cost is owed either way — and where none can
+                    // exist, ascending nonce order means nothing past this entry is owed by a new nonce.
+                    if (!bucketState.IsReplacement)
+                    {
+                        return bucketState.KeyedNoncesEnabled;
+                    }
                 }
 
                 bool chargedElsewhere = bucketState.UnreservedOnly
@@ -273,8 +286,8 @@ namespace Nethermind.TxPool
                     return true;
                 }
 
-                bucketState.Overflow |= otherTx.IsOverflowWhenAddingPricedCostToCumulative(bucketState.CumulativeCost, out bucketState.CumulativeCost);
-                return true;
+                bucketState.Overflow = otherTx.IsOverflowWhenAddingPricedCostToCumulative(bucketState.CumulativeCost, out bucketState.CumulativeCost);
+                return !bucketState.Overflow;
             });
 
             cumulativeCost = bucket.CumulativeCost;

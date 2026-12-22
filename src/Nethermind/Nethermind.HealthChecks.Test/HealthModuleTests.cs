@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
@@ -12,6 +13,8 @@ using HealthChecks.UI.Core.HostedService;
 using HealthChecks.UI.Core.Notifications;
 using HealthChecks.UI.Data;
 using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -19,6 +22,7 @@ using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Nethermind.Api.Monitoring;
+using Nethermind.Core.Test;
 using Nethermind.JsonRpc;
 using Nethermind.JsonRpc.Hosting;
 using Nethermind.JsonRpc.Modules;
@@ -263,6 +267,32 @@ namespace Nethermind.HealthChecks.Test
                 ReferenceEquals(report.Entries["node-health"].Data[nameof(CheckHealthResult.Errors)], errors)));
         }
 
+        [TestCase(null, false)]
+        [TestCase(" ", false)]
+        [TestCase("http://localhost:3/hook", true)]
+        public async Task Ui_sends_webhooks_only_to_a_configured_uri(string webhooksUri, bool sent)
+        {
+            INodeHealthService nodeHealthService = Substitute.For<INodeHealthService>();
+            nodeHealthService.CheckHealth().Returns(CreateResult(false, "Failed"));
+            TestLogger logger = new();
+            RecordingHttpHandler webhookHandler = new();
+            using ServiceProvider provider = CreateUiServices(
+                nodeHealthService,
+                healthChecksConfig: new HealthChecksConfig { Enabled = true, UIEnabled = true, WebhooksEnabled = true, WebhooksUri = webhooksUri },
+                webhookHandler: webhookHandler,
+                logManager: new OneLoggerLogManager(new(logger)));
+            using IServiceScope scope = provider.CreateScope();
+            await InitializeUi(scope);
+
+            await scope.ServiceProvider.GetRequiredService<IHealthCheckReportCollector>().Collect(CancellationToken.None);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(webhookHandler.RequestUris, Is.EqualTo(sent ? new[] { webhooksUri } : []));
+                Assert.That(logger.LogList.Any(message => message.Contains("HealthChecks.WebhooksUri")), Is.Not.EqualTo(sent));
+            }
+        }
+
         [Test]
         public async Task Ui_stores_health_check_exceptions()
         {
@@ -307,23 +337,34 @@ namespace Nethermind.HealthChecks.Test
         };
 
         private static ServiceProvider CreateUiServices(INodeHealthService nodeHealthService, IHealthCheckFailureNotifier notifier = null,
-            IHealthCheckReportCollector httpCollector = null, JsonRpcConfig jsonRpcConfig = null, IJsonRpcUrlCollection urlCollection = null)
+            IHealthCheckReportCollector httpCollector = null, JsonRpcConfig jsonRpcConfig = null, IJsonRpcUrlCollection urlCollection = null,
+            HealthChecksConfig healthChecksConfig = null, HttpMessageHandler webhookHandler = null, ILogManager logManager = null)
         {
             ServiceCollection services = new();
             services.AddLogging();
             services.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
-            services.AddSingleton(Substitute.For<IServer>());
+            IServer server = Substitute.For<IServer>();
+            FeatureCollection serverFeatures = new();
+            ServerAddressesFeature serverAddresses = new();
+            serverAddresses.Addresses.Add("http://localhost:1");
+            serverFeatures.Set<IServerAddressesFeature>(serverAddresses);
+            server.Features.Returns(serverFeatures);
+            services.AddSingleton(server);
             services.AddSingleton(Substitute.For<IHostApplicationLifetime>());
+            IIPResolver ipResolver = Substitute.For<IIPResolver>();
+            ipResolver.Resolve(Arg.Any<CancellationToken>())
+                .Returns(new ValueTask<IIPResolver.NethermindIp>(new IIPResolver.NethermindIp(IPAddress.Loopback, IPAddress.Loopback)));
             HealthCheckJsonRpcConfigurer configurer = new(
                 nodeHealthService,
-                new HealthChecksConfig { Enabled = true, UIEnabled = true },
-                Substitute.For<IIPResolver>(),
+                healthChecksConfig ?? new HealthChecksConfig { Enabled = true, UIEnabled = true },
+                ipResolver,
                 new MetricsConfig(),
                 jsonRpcConfig ?? new JsonRpcConfig { Host = "localhost", Port = 1 },
-                LimboLogs.Instance);
+                logManager ?? LimboLogs.Instance);
             if (urlCollection is null) configurer.Configure(services);
             else configurer.Configure(services, urlCollection);
-            services.AddSingleton(notifier ?? Substitute.For<IHealthCheckFailureNotifier>());
+            if (webhookHandler is null) services.AddSingleton(notifier ?? Substitute.For<IHealthCheckFailureNotifier>());
+            else services.AddHttpClient("health-checks-webhooks").ConfigurePrimaryHttpMessageHandler(() => webhookHandler);
             services.AddSingleton(new DbContextOptionsBuilder<HealthChecksDb>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
             if (httpCollector is not null)
             {
@@ -347,6 +388,17 @@ namespace Nethermind.HealthChecks.Test
         {
             protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
                 throw new InvalidOperationException("Unexpected HTTP health poll");
+        }
+
+        private sealed class RecordingHttpHandler : HttpMessageHandler
+        {
+            public List<string> RequestUris { get; } = [];
+
+            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            {
+                RequestUris.Add(request.RequestUri!.ToString());
+                return Task.FromResult(new HttpResponseMessage());
+            }
         }
 
         private sealed class GatedReportCollector(

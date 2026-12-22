@@ -21,8 +21,6 @@ namespace Nethermind.Consensus
 
         public bool CanSign => _key is not null;
 
-        public bool CanSignHeader => false;
-
         public Signer(ulong chainId, PrivateKey? key, ILogManager logManager)
         {
             _chainId = chainId;
@@ -44,7 +42,8 @@ namespace Nethermind.Consensus
                 signature = null!;
                 return false;
             }
-            byte[] rs = SecP256k1.SignCompact(message.Bytes, _key.KeyBytes, out int v);
+            byte[] rs = SecP256k1.SignCompact(message.Bytes, _key.KeyBytes, out int v)
+                ?? throw new InvalidOperationException("Could not sign message.");
             signature = new Signature(rs, v);
             return true;
         }

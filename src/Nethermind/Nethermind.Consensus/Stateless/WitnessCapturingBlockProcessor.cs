@@ -68,13 +68,10 @@ public sealed class WitnessCapturingBlockProcessor : IBlockProcessor
         Hash256? blockHash = suggestedBlock.Hash;
         Hash256? parentHash = suggestedBlock.ParentHash;
 
-        bool shouldCapture =
-            blockHash is not null
-            && parentHash is not null
-            && !options.ContainsFlag(ProcessingOptions.ReadOnlyChain)
-            && _rendezvous.HasPendingRequest(blockHash);
-
-        if (!shouldCapture)
+        if (blockHash is null
+            || parentHash is null
+            || options.ContainsFlag(ProcessingOptions.ReadOnlyChain)
+            || !_rendezvous.HasPendingRequest(blockHash))
             return _inner.ProcessOne(suggestedBlock, options, blockTracer, spec, token);
 
         ulong parentBlockNumber = suggestedBlock.Number - 1;
@@ -86,7 +83,7 @@ public sealed class WitnessCapturingBlockProcessor : IBlockProcessor
         // If ProcessOne throws, the handler's using-registration cancels the pending slot — nothing to do here.
         (Block Block, TxReceipt[] Receipts) result = ProcessWithWitness(suggestedBlock, options, blockTracer, spec, token);
 
-        if (!_rendezvous.TryClaim(blockHash!, out TaskCompletionSource<Witness?>? tcs))
+        if (!_rendezvous.TryClaim(blockHash, out TaskCompletionSource<Witness?>? tcs))
             return result; // request was declined or cancelled — nothing to publish.
 
         // Witness building is best-effort: the block is already processed and validated, so swallow any failure
