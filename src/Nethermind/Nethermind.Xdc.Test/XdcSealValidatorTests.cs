@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2025 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Nethermind.Blockchain;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
@@ -251,6 +252,34 @@ internal class XdcSealValidatorTests
         XdcSealValidator validator = new(masternodesCalculator, epochSwitchManager, specProvider);
 
         Assert.That(validator.ValidateParams(parent, header), Is.EqualTo(expected));
+    }
+
+    // Snapshots exist only once their gap block is processed, so forward sync must defer such a header, not reject it.
+    [Test]
+    public void ValidateParams_SnapshotOrEpochInfoMissing_ThrowsNotReady([Values] bool isEpochSwitch)
+    {
+        XdcBlockHeader parent = Build.A.XdcBlockHeader().TestObject;
+        XdcBlockHeaderBuilder headerBuilder = Build.A.XdcBlockHeader()
+            .WithExtraFieldsV2(new ExtraFieldsV2(901, new QuorumCertificate(new BlockRoundInfo(Hash256.Zero, 900, 1), [], 1)))
+            .WithValidators(Array.Empty<byte>());
+        headerBuilder.WithParent(parent);
+        XdcBlockHeader header = headerBuilder.TestObject;
+
+        ISpecProvider specProvider = Substitute.For<ISpecProvider>();
+        IXdcReleaseSpec releaseSpec = Substitute.For<IXdcReleaseSpec>();
+        releaseSpec.EpochLength.Returns(900UL);
+        specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(releaseSpec);
+
+        IMasternodesCalculator masternodesCalculator = Substitute.For<IMasternodesCalculator>();
+        masternodesCalculator.CalculateNextEpochMasternodes(Arg.Any<ulong>(), Arg.Any<Hash256>(), Arg.Any<IXdcReleaseSpec>())
+            .Returns(((Address[], Address[])?)null);
+        IEpochSwitchManager epochSwitchManager = Substitute.For<IEpochSwitchManager>();
+        epochSwitchManager.IsEpochSwitchAtBlock(Arg.Any<XdcBlockHeader>()).Returns(isEpochSwitch);
+        epochSwitchManager.GetEpochSwitchInfo(Arg.Any<XdcBlockHeader>()).Returns((EpochSwitchInfo?)null);
+
+        XdcSealValidator validator = new(masternodesCalculator, epochSwitchManager, specProvider);
+
+        Assert.That(() => validator.ValidateParams(parent, header, out _), Throws.TypeOf<BlockTreeNotReadyException>());
     }
 
     private static QuorumCertificate CreateQc(BlockRoundInfo roundInfo, PrivateKey[] keys, ulong gapNumber)

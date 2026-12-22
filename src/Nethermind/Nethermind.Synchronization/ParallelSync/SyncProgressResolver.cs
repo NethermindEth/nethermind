@@ -40,25 +40,8 @@ namespace Nethermind.Synchronization.ParallelSync
 
         private UInt256? GetTotalDifficulty(Block? block) => block is null ? null : _blockTree.GetTotalDifficulty(block.Header);
 
-        public UInt256? GetTotalDifficulty(Hash256 blockHash)
-        {
-            BlockHeader? best = _blockTree.BestSuggestedHeader;
-
-            if (best is not null)
-            {
-                if (best.Hash == blockHash)
-                {
-                    return _blockTree.GetTotalDifficulty(best);
-                }
-
-                if (best.ParentHash == blockHash)
-                {
-                    return _blockTree.GetTotalDifficulty(best) - best.Difficulty;
-                }
-            }
-
-            return _blockTree.FindHeader(blockHash) is { } header ? _blockTree.GetTotalDifficulty(header) : null;
-        }
+        public UInt256? GetTotalDifficulty(Hash256 blockHash) =>
+            _blockTree.FindHeader(blockHash) is { } header ? _blockTree.GetTotalDifficulty(header) : null;
 
         public bool IsFastBlocksHeadersFinished() => !IsFastBlocks() || !_syncConfig.DownloadHeadersInFastSync || (_blockTree.LowestInsertedHeader?.Number ?? ulong.MaxValue) <= 1;
         public bool IsFastBlocksBodiesFinished() => !IsFastBlocks() || !_syncConfig.DownloadBodiesInFastSync || bodiesSyncFeed.IsFinished;
