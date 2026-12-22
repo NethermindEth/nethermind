@@ -394,6 +394,16 @@ public class LightTxDecoderTests
         }
     }
 
+    // The record has no frames, so the max_gas its pool rank is capped by must be persisted with it.
+    [Test]
+    public void Round_trip_carries_the_frame_max_gas([Values(null, 21_000UL)] ulong? maxGas)
+    {
+        MempoolTransaction tx = BlobCarryingTx(TxType.FrameTx);
+        tx.FrameMaxGas = maxGas;
+
+        Assert.That(LightTxDecoder.Decode(LightTxDecoder.Encode(tx)).FrameMaxGas, Is.EqualTo(maxGas));
+    }
+
     // A frame record written before max_fee was the fee field carries none. Read as a zero max_fee it would restore a
     // transaction the pool prices at nothing, so it is skipped with the other unreadable records instead.
     [Test]

@@ -61,7 +61,8 @@ public class LightTxDecoder : TxDecoder<Transaction>
               + Rlp.LengthOf(tx.PayerExposure ?? default)
               + Rlp.LengthOf(paymaster)
               + Rlp.LengthOf(tx.MaxFee)
-              + Rlp.LengthOf(tx.NonceKeys is not null);
+              + Rlp.LengthOf(tx.NonceKeys is not null)
+              + Rlp.LengthOf(tx.FrameMaxGas.GetValueOrDefault());
 
     public static byte[] Encode(MempoolTransaction tx)
     {
@@ -112,6 +113,8 @@ public class LightTxDecoder : TxDecoder<Transaction>
             writer.Encode(tx.MaxFee);
             // The keys list writes an empty set as it writes none, yet EIP-8250 accepts the one and refuses the other.
             writer.Encode(tx.NonceKeys is not null);
+            // Zero when admission did not price max_gas, read back as absent.
+            writer.Encode(tx.FrameMaxGas.GetValueOrDefault());
             writer.EndSequence(trailing);
         }
 
@@ -165,6 +168,7 @@ public class LightTxDecoder : TxDecoder<Transaction>
         UInt256? payerExposure = null;
         Address? paymaster = null;
         UInt256? maxFee = null;
+        ulong? frameMaxGas = null;
         if (ctx.HasNext)
         {
             RlpReader trailing = ctx.EnterSequence<OffFlag>(out int trailingLength);
@@ -186,6 +190,7 @@ public class LightTxDecoder : TxDecoder<Transaction>
                 if (trailing.HasNext) maxFee = trailing.DecodeUInt256<OffFlag>();
                 // A record from before the flag reads an empty keys list as no set.
                 if (trailing.HasNext && trailing.DecodeBool()) nonceKeys ??= [];
+                if (trailing.HasNext && trailing.DecodeULong<OffFlag>() is not 0 and ulong maxGas) frameMaxGas = maxGas;
             }
 
             // Anything a later build appended is skipped, so a new slot costs this one that field rather than
@@ -228,7 +233,8 @@ public class LightTxDecoder : TxDecoder<Transaction>
             Timestamp = timestamp,
             PoolIndex = poolIndex,
             PayerAddress = payerAddress,
-            PayerExposure = payerExposure
+            PayerExposure = payerExposure,
+            FrameMaxGas = frameMaxGas
         };
     }
 

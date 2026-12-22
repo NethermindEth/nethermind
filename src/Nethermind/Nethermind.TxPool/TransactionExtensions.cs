@@ -182,11 +182,22 @@ namespace Nethermind.TxPool
         /// <remarks>An EIP-8141 <see cref="Transaction.MaxFeePerGas"/> spreads <c>max_fee</c> over the frame gas alone, so it is
         /// also capped by <c>max_fee</c> over the intrinsic-inclusive <c>max_gas</c>: a <c>max_fee</c> short of
         /// <c>required_max_fee</c> then ranks below the base fee, as an under-priced EIP-1559 transaction does.
-        /// A pooled blob record carries no frames; the pool caps its <see cref="Transaction.MaxFeePerGas"/> the same way when it creates it.</remarks>
+        /// A pooled blob record carries no frames; see the <see cref="MempoolTransaction"/> overload.</remarks>
         internal static UInt256 CalculateEffectiveGasPrice(this Transaction tx, bool eip1559Enabled, in UInt256 baseFee, IReleaseSpec spec)
         {
             UInt256 effectiveGasPrice = tx.CalculateEffectiveGasPrice(eip1559Enabled, baseFee);
             return tx.SupportsFrames && tx.Frames is not null && FrameTxValidation.TryCalculateGasBudget(tx, spec, out _, out _, out ulong maxGas)
+                ? UInt256.Min(effectiveGasPrice, FrameTxValidation.ImpliedMaxFeePerGas(tx.MaxFee, maxGas))
+                : effectiveGasPrice;
+        }
+
+        /// <inheritdoc cref="CalculateEffectiveGasPrice(Transaction, bool, in UInt256, IReleaseSpec)" path="/summary"/>
+        /// <remarks>A pooled blob record carries no frames, so it is capped by the <see cref="MempoolTransaction.FrameMaxGas"/>
+        /// admission recorded. The cap is kept out of <see cref="Transaction.MaxFeePerGas"/>, which the replacement rule compares.</remarks>
+        internal static UInt256 CalculateEffectiveGasPrice(this MempoolTransaction tx, bool eip1559Enabled, in UInt256 baseFee, IReleaseSpec spec)
+        {
+            UInt256 effectiveGasPrice = tx.Transaction.CalculateEffectiveGasPrice(eip1559Enabled, baseFee, spec);
+            return tx is { Frames: null, FrameMaxGas: { } maxGas }
                 ? UInt256.Min(effectiveGasPrice, FrameTxValidation.ImpliedMaxFeePerGas(tx.MaxFee, maxGas))
                 : effectiveGasPrice;
         }

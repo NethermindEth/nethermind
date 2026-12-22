@@ -4065,11 +4065,13 @@ namespace Nethermind.TxPool.Test
         }
 
         [Test]
-        public async Task Blob_frame_tx_keeps_its_max_gas_rank_after_a_new_head()
+        public async Task Blob_frame_tx_keeps_its_max_gas_rank_after_a_new_head([Values] bool restart)
         {
             const ulong baseFee = 7;
             _blockTree.Head = Build.A.Block.WithNumber(_blockTree.Head!.Number).WithBaseFeePerGas(baseFee).WithExcessBlobGas(0).TestObject;
-            _txPool = CreatePool(new TxPoolConfig { BlobsSupport = BlobsSupportMode.Storage }, GetBogotaSpecProvider());
+            TxPoolConfig txPoolConfig = new() { BlobsSupport = BlobsSupportMode.Storage };
+            BlobTxStorage blobTxStorage = new();
+            _txPool = CreatePool(txPoolConfig, GetBogotaSpecProvider(), txStorage: blobTxStorage);
             EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
 
             // The pooled record has no frames, so the head update can only rank it by what admission left on it.
@@ -4080,6 +4082,13 @@ namespace Nethermind.TxPool.Test
             budgetShort.Transaction.Hash = budgetShort.Transaction.CalculateHash();
 
             Assert.That(_txPool.SubmitTx(budgetShort, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+            if (restart)
+            {
+                // The reloaded record is decoded from storage, so only what the record persisted can cap its rank.
+                await _txPool.DisposeAsync();
+                _txPool = CreatePool(txPoolConfig, GetBogotaSpecProvider(), txStorage: blobTxStorage);
+            }
+
             Block head = Build.A.Block.WithNumber(_blockTree.Head!.Number + 1).WithBaseFeePerGas(baseFee).WithExcessBlobGas(0).TestObject;
             await RaiseBlockAddedToMainAndWaitForNewHead(head);
             Assert.That(() => _txPool.IsRevalidatedFor(head.Header), Is.True.After(Timeout, 10));
@@ -4090,6 +4099,43 @@ namespace Nethermind.TxPool.Test
                 Assert.That(_headInfo.CurrentBaseFee, Is.EqualTo((UInt256)baseFee), "the budget is priced at this base fee, or this pins nothing");
                 Assert.That(pooled.Transaction.Frames, Is.Null, "the record must lack the frames, or this pins nothing");
                 Assert.That(pooled.GasBottleneck, Is.LessThan((UInt256)baseFee), "a max_fee short of required_max_fee ranks below the base fee");
+            }
+        }
+
+        // The rank cap of a blob frame tx is not its max_fee_per_gas: the replacement rule compares the decoded fee, in the
+        // up-front check and on insert alike, so the two cannot disagree.
+        [Test]
+        public void Blob_frame_tx_and_type_3_blob_tx_replace_each_other_by_the_decoded_max_fee_per_gas([Values] bool frameReplacesBlob)
+        {
+            _blockTree.Head = Build.A.Block.WithNumber(_blockTree.Head!.Number).WithBaseFeePerGas(7).WithExcessBlobGas(0).TestObject;
+            _txPool = CreatePool(new TxPoolConfig { BlobsSupport = BlobsSupportMode.InMemory }, GetBogotaSpecProvider());
+            EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
+
+            MempoolTransaction frameTx = BuildBlobFrameTx(nonce: 0, blobCount: 1, withSidecar: true);
+            frameTx.Transaction.FrameCalldataStats = FrameTxNonceCalldata.Measure(frameTx.Transaction);
+            FrameTxValidation.TryCalculateGasBudget(frameTx.Transaction, Eip8141Prototype.Instance, out _, out _, out ulong maxGas);
+            frameTx.Transaction.DecodedMaxFeePerGas = 2.GWei;
+            frameTx.Transaction.GasPrice = frameReplacesBlob ? 2.GWei : 1.GWei;
+            frameTx.Transaction.MaxFee = (UInt256)maxGas * 1.GWei;
+            frameTx.Transaction.Hash = frameTx.Transaction.CalculateHash();
+
+            MempoolTransaction blobTx = Build.A.Transaction
+                .WithShardBlobTxTypeAndFields(spec: Osaka.Instance)
+                .WithNonce(0)
+                .WithMaxFeePerGas(frameReplacesBlob ? 1.GWei : 3.GWei)
+                .WithMaxPriorityFeePerGas(frameReplacesBlob ? 1.GWei : 2.GWei)
+                .WithMaxFeePerBlobGas(1.GWei)
+                .SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA).MempoolTestObject;
+
+            (MempoolTransaction pending, MempoolTransaction replacement) = frameReplacesBlob ? (blobTx, frameTx) : (frameTx, blobTx);
+            Assert.That(_txPool.SubmitTx(pending, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+            AcceptTxResult result = _txPool.SubmitTx(replacement, TxHandlingOptions.None);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(FrameTxValidation.ImpliedMaxFeePerGas(frameTx.MaxFee, maxGas), Is.EqualTo(1.GWei), "the cap must sit below the decoded fee, or this pins nothing");
+                Assert.That(result, Is.EqualTo(frameReplacesBlob ? AcceptTxResult.Accepted : AcceptTxResult.ReplacementNotAllowed));
+                Assert.That(_txPool.TryGetPendingTransaction(replacement.Hash!, out _), Is.EqualTo(frameReplacesBlob));
             }
         }
 
