@@ -10,6 +10,7 @@ using static Nethermind.PQ.Ethereum.TweakableHashX8;
 namespace Nethermind.PQ.Test;
 
 /// <summary>The hashing that keeps eight inputs in Keccak lanes, against Keccak-256 of the same inputs written as bytes.</summary>
+[Parallelizable(ParallelScope.All)]
 public class TweakableHashX8Tests
 {
     private static void One(ReadOnlySpan<byte> prefix, uint word2, uint word3, ReadOnlySpan<byte> payload, Span<byte> hash)
@@ -59,7 +60,7 @@ public class TweakableHashX8Tests
                 for (int j = from[c]; j < to[c]; j++) One(prefixes.AsSpan(c / chains * Prefix, Prefix), (uint)(c % chains), (uint)j, value, value);
             }
             Walk(prefixes, chains, values, stride, from, to);
-            Check.Equal(expected, values, $"walk {round}");
+            Assert.That(values, Is.EqualTo(expected), $"walk {round}");
         }
     }
 
@@ -75,7 +76,7 @@ public class TweakableHashX8Tests
             uint word2 = (uint)random.NextInt64(1L << 32), word3 = (uint)random.NextInt64((1L << 32) - count);
             for (int j = 0; j < count; j++) One(prefix, word2, word3 + (uint)j, payloads.AsSpan(j * size, size), expected.AsSpan(j * N, N));
             TweakableHashX8.Hash(prefix, word2, word3, payloads, size, actual);
-            Check.Equal(expected, actual, $"{count} payloads");
+            Assert.That(actual, Is.EqualTo(expected), $"{count} payloads");
         }
     }
 }

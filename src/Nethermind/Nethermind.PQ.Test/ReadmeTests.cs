@@ -15,9 +15,10 @@ using Slh = Nethermind.PQ.SlhDsa.SlhDsa;
 namespace Nethermind.PQ.Test;
 
 /// <summary>The examples of the two READMEs, so that they keep compiling and keep being true.</summary>
+[Parallelizable(ParallelScope.All)]
 public class ReadmeTests
 {
-    private static readonly byte[] Message = Check.Bytes("readme message", 32);
+    private static readonly byte[] Message = TestData.Bytes("readme message", 32);
 
     [Test]
     public void LeanXmssExample()
@@ -29,7 +30,7 @@ public class ReadmeTests
         byte[] signature = new byte[LeanXmss.SignatureSize];
         key.Sign(index: 7, xmssMessage, signature);
         bool valid = LeanXmss.Verify(key.PublicKey, xmssMessage, signature);
-        Check.True(valid, "leanXMSS example");
+        Assert.That(valid, Is.True, "leanXMSS example");
 
         // Many signatures of one message (an attestation): eight are verified together.
         byte[] publicKeys = new byte[3 * LeanXmss.PublicKeySize], signatures = new byte[3 * LeanXmss.SignatureSize];
@@ -41,7 +42,7 @@ public class ReadmeTests
         signatures[LeanXmss.SignatureSize + 100] ^= 1;
         bool[] results = new bool[3];
         LeanXmss.VerifyBatch(publicKeys, xmssMessage, signatures, results);
-        Check.True(results[0] && !results[1] && results[2], "leanXMSS batch example");
+        Assert.That(results[0] && !results[1] && results[2], Is.True, "leanXMSS batch example");
     }
 
     [Test]
@@ -53,7 +54,7 @@ public class ReadmeTests
         byte[] signature20 = new byte[LeanSphincsN20.SignatureSize];    // 6,772 bytes
         key20.Sign(message20, signature20);
         bool valid20 = LeanSphincsN20.Verify(key20.PublicKey, message20, signature20);
-        Check.True(valid20, "leanSPHINCS n20 example");
+        Assert.That(valid20, Is.True, "leanSPHINCS n20 example");
     }
 
     [Test]
@@ -66,7 +67,7 @@ public class ReadmeTests
         byte[] signature = new byte[set.SignatureSize];
         key.Sign(message, context: [], signature);
         bool valid = Slh.Verify(set, key.PublicKey, message, context: [], signature);
-        Check.True(valid, "SLH-DSA example");
+        Assert.That(valid, Is.True, "SLH-DSA example");
     }
 
     [Test]
@@ -77,14 +78,14 @@ public class ReadmeTests
         using LmsPrivateKey lms = LmsPrivateKey.Generate(LmsParameters.Sha256M32H5, LmotsParameters.Sha256N32W4);
         byte[] signature = new byte[lms.SignatureLength];
         lms.Sign(message, signature);
-        Check.True(LmsVerifier.Verify(lms.PublicKey, message, signature), "LMS example");
+        Assert.That(LmsVerifier.Verify(lms.PublicKey, message, signature), Is.True, "LMS example");
         byte[] state = lms.ExportState();                               // store this before the signature leaves
-        Check.True(state.Length > 0, "LMS state");
+        Assert.That(state.Length > 0, Is.True, "LMS state");
 
         using XmssPrivateKey xmss = XmssPrivateKey.Generate(XmssParameters.Sha2_10_256, maxDegreeOfParallelism: 0);
         signature = new byte[xmss.SignatureLength];
         xmss.Sign(message, signature);
-        Check.True(XmssVerifier.Verify(xmss.PublicKey, message, signature), "XMSS example");
+        Assert.That(XmssVerifier.Verify(xmss.PublicKey, message, signature), Is.True, "XMSS example");
     }
 
     [Test]
@@ -97,26 +98,25 @@ public class ReadmeTests
         byte[] signature = new byte[WotsPlus.SignatureLength(context, w: 16)];
         WotsPlus.GenerateKey(context, 16, seed, publicKey);
         WotsPlus.Sign(context, 16, seed, message, signature);
-        Check.True(WotsPlus.Verify(context, 16, publicKey, message, signature), "WOTS+ example");
+        Assert.That(WotsPlus.Verify(context, 16, publicKey, message, signature), Is.True, "WOTS+ example");
     }
 
     [Test]
     public void LeanVmExample()
     {
         byte[] message = Message;
-        byte[] proof = File.ReadAllBytes(Check.DataFile("LeanVmRoot.proof"));
-        (byte[] leanXmssClaims, byte[] leanSphincsClaims) = LeanVmTests.ReadClaims(File.ReadAllBytes(Check.DataFile("LeanVmRoot.claims")));
+        byte[] proof = File.ReadAllBytes(TestData.DataFile("LeanVmRoot.proof"));
+        (byte[] leanXmssClaims, byte[] leanSphincsClaims) = LeanVmTests.ReadClaims(File.ReadAllBytes(TestData.DataFile("LeanVmRoot.claims")));
 
         // A leanVM aggregate: one proof for many claims, each a 40-byte public key then the 40-byte message it signed.
         LeanVmAggregate.Prepare();                                      // optional: loads the aggregation program now
         bool valid = LeanVmAggregate.Verify(proof, leanXmssClaims, leanSphincsClaims);
-        Check.True(valid, "leanVM example");
+        Assert.That(valid, Is.True, "leanVM example");
     }
 
     [Test]
     public void LeanSigExample()
     {
-        TestOptions.RequireFullRun();
         byte[] message = Message;
         // leanSig: the signature of the lean consensus specification, on Poseidon1 over KoalaBear.
         LeanSigParameters parameters = LeanSigParameters.Prod;
@@ -127,8 +127,11 @@ public class ReadmeTests
             LeanSigSignature signature = LeanSig.Sign(secretKey, epoch: 5, message);
             bool valid = LeanSig.Verify(publicKey, epoch: 5, message, signature);
             byte[] wire = signature.ToBytes();                          // 2,536 bytes
-            Check.True(valid && wire.Length == 2536, "leanSig example");
-            Check.True(LeanSig.Verify(parameters, publicKey.ToBytes(), 5, message, wire), "leanSig example from bytes");
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(valid && wire.Length == 2536, Is.True, "leanSig example");
+                Assert.That(LeanSig.Verify(parameters, publicKey.ToBytes(), 5, message, wire), Is.True, "leanSig example from bytes");
+            }
         }
     }
 }

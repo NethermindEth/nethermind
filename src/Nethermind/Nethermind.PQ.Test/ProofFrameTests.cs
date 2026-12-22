@@ -18,6 +18,7 @@ using Slh = Nethermind.PQ.SlhDsa.SlhDsa;
 
 namespace Nethermind.PQ.Test;
 
+[Parallelizable(ParallelScope.All)]
 public class ProofFrameTests
 {
     private delegate bool Verify(ReadOnlySpan<byte> key, ReadOnlySpan<byte> message, ReadOnlySpan<byte> proof);
@@ -25,7 +26,7 @@ public class ProofFrameTests
     [Test]
     public void LeanSphincs()
     {
-        using JsonDocument data = JsonDocument.Parse(Check.ReadVerifiedData("mixed-signatures.json",
+        using JsonDocument data = JsonDocument.Parse(TestData.ReadVerifiedData("mixed-signatures.json",
             "53fb15a8025ff9d513bf3f8008b9277e703a70e23294aa2685b72d317fb6b32e"));
         JsonElement vector = data.RootElement;
         static byte[] Bytes(JsonElement field) => Convert.FromHexString(field.GetString().AsSpan(2));
@@ -34,22 +35,28 @@ public class ProofFrameTests
 
         // The second proof frame in this pinned transaction has a 6,854-byte payload at offset 230.
         Span<byte> input = raw.AsSpan(230, 6854);
-        Check.Equal(claim.AsSpan(0, 42), input[..42]);
+        Assert.That(input[..42].ToArray(), Is.EqualTo(claim.AsSpan(0, 42).ToArray()));
         Span<byte> message = input[42..82];
-        Check.Equal(new byte[40], message);
-        Check.True(!ProofFrameVerifier.VerifyLeanSphincs(input), "unresolved claim");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(message.ToArray(), Is.EqualTo(new byte[40]));
+            Assert.That(ProofFrameVerifier.VerifyLeanSphincs(input), Is.False, "unresolved claim");
+        }
         Bytes(vector.GetProperty("sigHash")).CopyTo(message);
-        Check.True(!ProofFrameVerifier.VerifyLeanSphincs(input), "zero-padded short hash");
+        Assert.That(ProofFrameVerifier.VerifyLeanSphincs(input), Is.False, "zero-padded short hash");
         Bytes(vector.GetProperty("wideSigHash")).CopyTo(message);
-        Check.Equal(claim, input[..82]);
-        Check.True(ProofFrameVerifier.VerifyLeanSphincs(input));
-        Check.True(!ProofFrameVerifier.VerifyLeanSphincs(input[2..]));
-        Check.True(!ProofFrameVerifier.VerifyLeanSphincs(input[..^1]));
-        Check.True(!ProofFrameVerifier.VerifyLeanSphincs([.. input, 0]));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(input[..82].ToArray(), Is.EqualTo(claim));
+            Assert.That(ProofFrameVerifier.VerifyLeanSphincs(input), Is.True);
+            Assert.That(ProofFrameVerifier.VerifyLeanSphincs(input[2..]), Is.False);
+            Assert.That(ProofFrameVerifier.VerifyLeanSphincs(input[..^1]), Is.False);
+            Assert.That(ProofFrameVerifier.VerifyLeanSphincs([.. input, 0]), Is.False);
+        }
         foreach (int i in new[] { 0, 1, 2, 42, 82, input.Length - 1 })
         {
             input[i] ^= 1;
-            Check.True(!ProofFrameVerifier.VerifyLeanSphincs(input), $"changed byte {i}");
+            Assert.That(ProofFrameVerifier.VerifyLeanSphincs(input), Is.False, $"changed byte {i}");
             input[i] ^= 1;
         }
     }
@@ -57,9 +64,9 @@ public class ProofFrameTests
     [Test]
     public void SlhDsa()
     {
-        using JsonDocument data = JsonDocument.Parse(Check.ReadVerifiedData("SlhProofs.json",
+        using JsonDocument data = JsonDocument.Parse(TestData.ReadVerifiedData("SlhProofs.json",
             "61f0b996ac99f0e9855e3e5437e21e1db793554f8abad0a2a00a4595942c7263"));
-        Check.Equal(2, data.RootElement.GetArrayLength());
+        Assert.That(data.RootElement.GetArrayLength(), Is.EqualTo(2));
         foreach (JsonElement entry in data.RootElement.EnumerateArray())
         {
             byte[] Bytes(string field) => Convert.FromHexString(entry.GetProperty(field).GetString()![2..]);
@@ -73,36 +80,39 @@ public class ProofFrameTests
 
             // A valid signature over a wider claim must fail the frame's length check.
             int n = test.Set.N;
-            byte[] seeds = Check.Bytes($"proof frame {test.Set.Name}", 3 * n);
+            byte[] seeds = TestData.Bytes($"proof frame {test.Set.Name}", 3 * n);
             using SlhDsaPrivateKey key = SlhDsaPrivateKey.FromSeeds(test.Set, seeds[..n], seeds[n..(2 * n)], seeds[(2 * n)..]);
-            byte[] message = Check.Bytes("challenge", 40), signature = new byte[test.Set.SignatureSize];
+            byte[] message = TestData.Bytes("challenge", 40), signature = new byte[test.Set.SignatureSize];
             key.Sign(message, [], signature, deterministic: true);
-            Check.True(Slh.Verify(test.Set, key.PublicKey, message, [], signature));
+            Assert.That(Slh.Verify(test.Set, key.PublicKey, message, [], signature), Is.True);
             byte[] commitment = new byte[32];
             Keccak.Keccak256(key.PublicKey, commitment);
-            Check.True(!test.Verify(commitment, message, [.. key.PublicKey, .. signature]));
+            Assert.That(test.Verify(commitment, message, [.. key.PublicKey, .. signature]), Is.False);
         }
     }
 
     private static void CheckProof(Verify verify, byte[] key, byte[] msg, byte[] proof, int keyLength)
     {
-        Check.True(verify(key, msg, proof));
-        Check.True(!verify(key.AsSpan(1), msg, proof));
-        Check.True(!verify([.. key, 0], msg, proof));
-        Check.True(!verify(key, msg.AsSpan(1), proof));
-        Check.True(!verify(key, [.. msg, 0], proof));
-        Check.True(!verify(key, msg, proof.AsSpan(0, proof.Length - 1)));
-        Check.True(!verify(key, msg, [.. proof, 1]));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(verify(key, msg, proof), Is.True);
+            Assert.That(verify(key.AsSpan(1), msg, proof), Is.False);
+            Assert.That(verify([.. key, 0], msg, proof), Is.False);
+            Assert.That(verify(key, msg.AsSpan(1), proof), Is.False);
+            Assert.That(verify(key, [.. msg, 0], proof), Is.False);
+            Assert.That(verify(key, msg, proof.AsSpan(0, proof.Length - 1)), Is.False);
+            Assert.That(verify(key, msg, [.. proof, 1]), Is.False);
+        }
         msg[0] ^= 1;
-        Check.True(!verify(key, msg, proof));
+        Assert.That(verify(key, msg, proof), Is.False);
         msg[0] ^= 1;
         key[0] ^= 1;
-        Check.True(!verify(key, msg, proof));
+        Assert.That(verify(key, msg, proof), Is.False);
         key[0] ^= 1;
         foreach (int i in new[] { 0, keyLength - 1, keyLength, proof.Length - 1 })
         {
             proof[i] ^= 1;
-            Check.True(!verify(key, msg, proof));
+            Assert.That(verify(key, msg, proof), Is.False);
             proof[i] ^= 1;
         }
     }
@@ -111,11 +121,11 @@ public class ProofFrameTests
     public void MlDsa()
     {
         MLDsaParameters parameters = MLDsaParameters.ml_dsa_44;
-        MLDsaPrivateKeyParameters sk = MLDsaPrivateKeyParameters.FromSeed(parameters, Check.Bytes("proof frame", 32));
+        MLDsaPrivateKeyParameters sk = MLDsaPrivateKeyParameters.FromSeed(parameters, TestData.Bytes("proof frame", 32));
         byte[] pk = sk.GetPublicKeyEncoded();
         byte[] key = new byte[32];
         Keccak.Keccak256(pk, key);
-        byte[] msg = Check.Bytes("challenge", 32);
+        byte[] msg = TestData.Bytes("challenge", 32);
         byte[] Sign(byte[] data)
         {
             MLDsaSigner signer = new(parameters, true);
@@ -126,17 +136,20 @@ public class ProofFrameTests
 
         byte[] direct = [.. pk, .. Sign(msg)];
         CheckProof(ProofFrameVerifier.VerifyMlDsa44, key, msg, direct, pk.Length);
-        byte[] wide = Check.Bytes("challenge", 40), signature = Sign(wide);
-        Check.True(MlDsa44.Verify(pk, wide, [], signature));
-        Check.True(!ProofFrameVerifier.VerifyMlDsa44(key, wide, [.. pk, .. signature]));
+        byte[] wide = TestData.Bytes("challenge", 40), signature = Sign(wide);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(MlDsa44.Verify(pk, wide, [], signature), Is.True);
+            Assert.That(ProofFrameVerifier.VerifyMlDsa44(key, wide, [.. pk, .. signature]), Is.False);
+        }
 
         Verify web = ProofFrameVerifier.VerifyMlDsa44WebAuthn;
-        Check.True(!web(key, msg, direct));
+        Assert.That(web(key, msg, direct), Is.False);
 
         string challenge = Base64Url.EncodeToString(msg);
         byte[] Assertion(string type, string value, byte flags = 1, int authSize = 37)
         {
-            byte[] auth = Check.Bytes("auth", authSize);
+            byte[] auth = TestData.Bytes("auth", authSize);
             auth[32] = flags;
             byte[] client = Encoding.UTF8.GetBytes($"{{\"type\":\"{type}\",\"challenge\":\"{value}\",\"origin\":\"https://example.org\"}}");
             byte[] signed = [.. auth, .. SHA256.HashData(client)];
@@ -148,25 +161,31 @@ public class ProofFrameTests
 
         byte[] proof = Assertion("webauthn.get", challenge);
         CheckProof(web, key, msg, proof, pk.Length);
-        Check.True(!web(key, wide, Assertion("webauthn.get", Base64Url.EncodeToString(wide))));
-        Check.True(!ProofFrameVerifier.VerifyMlDsa44(key, msg, proof));
-        Check.True(!web(key, msg, Assertion("webauthn.create", challenge)));
-        Check.True(!web(key, msg, Assertion("webauthn.get", challenge + "=")));
-        Check.True(!web(key, msg, Assertion("webauthn.get", challenge, 4)));
-        Check.True(!web(key, msg, Assertion("webauthn.get", challenge, 1, 36)));
-        Check.True(web(key, msg, Assertion("webauthn.get", challenge, 5, 65)));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(web(key, wide, Assertion("webauthn.get", Base64Url.EncodeToString(wide))), Is.False);
+            Assert.That(ProofFrameVerifier.VerifyMlDsa44(key, msg, proof), Is.False);
+            Assert.That(web(key, msg, Assertion("webauthn.create", challenge)), Is.False);
+            Assert.That(web(key, msg, Assertion("webauthn.get", challenge + "=")), Is.False);
+            Assert.That(web(key, msg, Assertion("webauthn.get", challenge, 4)), Is.False);
+            Assert.That(web(key, msg, Assertion("webauthn.get", challenge, 1, 36)), Is.False);
+            Assert.That(web(key, msg, Assertion("webauthn.get", challenge, 5, 65)), Is.True);
+        }
         const int header = MlDsa44.PublicKeySize + MlDsa44.SignatureSize + 4;
         byte[] padded = new byte[header + 1024];
         proof.CopyTo(padded, 0);
-        Check.True(web(key, msg, padded));
-        Check.True(!web(key, msg, [.. padded, 0]));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(web(key, msg, padded), Is.True);
+            Assert.That(web(key, msg, [.. padded, 0]), Is.False);
+        }
         padded[^1] = 1;
-        Check.True(!web(key, msg, padded));
+        Assert.That(web(key, msg, padded), Is.False);
         foreach (int index in new[] { header - 4, header - 2 })
         {
             byte[] wrongLength = (byte[])proof.Clone();
             BinaryPrimitives.WriteUInt16BigEndian(wrongLength.AsSpan(index), ushort.MaxValue);
-            Check.True(!web(key, msg, wrongLength));
+            Assert.That(web(key, msg, wrongLength), Is.False);
         }
     }
 }

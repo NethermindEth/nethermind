@@ -13,25 +13,32 @@ namespace Nethermind.PQ.Test;
 /// The Keccak engine against two other implementations: the one of the operating system that .NET calls, and the
 /// managed one of BouncyCastle. Every path of the permutation that the machine can run is checked against the plain one.
 /// </summary>
+[Parallelizable(ParallelScope.All)]
 public class KeccakTests
 {
     [Test]
     public void KnownAnswers()
     {
-        Check.Equal(Check.FromHex("c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470"), Keccak256(""), "Keccak-256 of nothing");
-        Check.Equal(Check.FromHex("4e03657aea45a94fc7d47ba826c8d667c0d1e6e33a64a036ec44f58fa12d6c45"), Keccak256("abc"), "Keccak-256 of abc");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Keccak256(""), Is.EqualTo(TestData.FromHex("c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470")), "Keccak-256 of nothing");
+            Assert.That(Keccak256("abc"), Is.EqualTo(TestData.FromHex("4e03657aea45a94fc7d47ba826c8d667c0d1e6e33a64a036ec44f58fa12d6c45")), "Keccak-256 of abc");
+        }
     }
 
     [Test]
     public void Failures()
     {
         byte[] inputs = new byte[8 * 40], outputs = new byte[8 * 32];
-        Check.Throws<ArgumentOutOfRangeException>(() => Hash(8 * 40 - 1, 40, 8 * 32, 32), "inputs too short");
-        Check.Throws<ArgumentOutOfRangeException>(() => Hash(8 * 40, 40, 8 * 32 - 1, 32), "outputs too short");
-        Check.Throws<ArgumentOutOfRangeException>(() => Hash(8 * 40, -1, 8 * 32, 32), "negative input length");
-        Check.Throws<ArgumentOutOfRangeException>(() => Hash(8 * 40, 40, 8 * 32, -1), "negative output length");
-        Check.Throws<ArgumentOutOfRangeException>(() => Hash(8 * 40, 1 << 29, 8 * 32, 32), "input length that overflows");
-        Check.Throws<ArgumentOutOfRangeException>(() => Hash(8 * 40, 40, 8 * 32, 1 << 29), "output length that overflows");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(() => Hash(8 * 40 - 1, 40, 8 * 32, 32), Throws.InstanceOf<ArgumentOutOfRangeException>(), "inputs too short");
+            Assert.That(() => Hash(8 * 40, 40, 8 * 32 - 1, 32), Throws.InstanceOf<ArgumentOutOfRangeException>(), "outputs too short");
+            Assert.That(() => Hash(8 * 40, -1, 8 * 32, 32), Throws.InstanceOf<ArgumentOutOfRangeException>(), "negative input length");
+            Assert.That(() => Hash(8 * 40, 40, 8 * 32, -1), Throws.InstanceOf<ArgumentOutOfRangeException>(), "negative output length");
+            Assert.That(() => Hash(8 * 40, 1 << 29, 8 * 32, 32), Throws.InstanceOf<ArgumentOutOfRangeException>(), "input length that overflows");
+            Assert.That(() => Hash(8 * 40, 40, 8 * 32, 1 << 29), Throws.InstanceOf<ArgumentOutOfRangeException>(), "output length that overflows");
+        }
 
         void Hash(int inputsSize, int inputLength, int outputsSize, int outputLength) =>
             Keccak.HashX8(Keccak.Rate256, Keccak.KeccakSuffix, inputs.AsSpan(0, inputsSize), inputLength, outputs.AsSpan(0, outputsSize), outputLength);
@@ -52,20 +59,20 @@ public class KeccakTests
             KeccakDigest keccak = new(256);
             keccak.BlockUpdate(one);
             keccak.DoFinal(expected.AsSpan(0, 32));
-            Check.Equal(expected.AsSpan(0, 32), actual.AsSpan(0, 32), $"Keccak-256, {length} bytes");
+            Assert.That(actual.AsSpan(0, 32).ToArray(), Is.EqualTo(expected.AsSpan(0, 32).ToArray()), $"Keccak-256, {length} bytes");
 
             if (SHA3_256.IsSupported)
             {
                 Keccak.Sha3_256(one, actual);
-                Check.Equal(SHA3_256.HashData(one), actual.AsSpan(0, 32), $"SHA3-256, {length} bytes");
+                Assert.That(actual.AsSpan(0, 32).ToArray(), Is.EqualTo(SHA3_256.HashData(one)), $"SHA3-256, {length} bytes");
             }
             if (Shake256.IsSupported)
             {
                 int outputLength = 1 + random.Next(300);
                 Keccak.Shake256(one, actual.AsSpan(0, outputLength));
-                Check.Equal(Shake256.HashData(one, outputLength), actual.AsSpan(0, outputLength), $"SHAKE256, {length} bytes");
+                Assert.That(actual.AsSpan(0, outputLength).ToArray(), Is.EqualTo(Shake256.HashData(one, outputLength)), $"SHAKE256, {length} bytes");
                 Keccak.Shake128(one, actual.AsSpan(0, outputLength));
-                Check.Equal(Shake128.HashData(one, outputLength), actual.AsSpan(0, outputLength), $"SHAKE128, {length} bytes");
+                Assert.That(actual.AsSpan(0, outputLength).ToArray(), Is.EqualTo(Shake128.HashData(one, outputLength)), $"SHAKE128, {length} bytes");
 
                 // The same message in pieces, and the output in pieces.
                 KeccakSponge sponge = new(Keccak.Rate256, Keccak.ShakeSuffix);
@@ -75,7 +82,7 @@ public class KeccakTests
                 int first = random.Next(outputLength + 1);
                 sponge.Squeeze(actual.AsSpan(0, first));
                 sponge.Squeeze(actual.AsSpan(first, outputLength - first));
-                Check.Equal(Shake256.HashData(one, outputLength), actual.AsSpan(0, outputLength), $"SHAKE256 in pieces, {length} bytes");
+                Assert.That(actual.AsSpan(0, outputLength).ToArray(), Is.EqualTo(Shake256.HashData(one, outputLength)), $"SHAKE256 in pieces, {length} bytes");
             }
 
             // Eight messages at once against eight messages one by one.
@@ -86,7 +93,7 @@ public class KeccakTests
                 for (int k = 0; k < 8; k++)
                 {
                     Keccak.Hash(rate, suffix, data.AsSpan(k * length, length), expected.AsSpan(0, size));
-                    Check.Equal(expected.AsSpan(0, size), actual.AsSpan(k * size, size), $"eight at once, message {k}, {length} bytes");
+                    Assert.That(actual.AsSpan(k * size, size).ToArray(), Is.EqualTo(expected.AsSpan(0, size).ToArray()), $"eight at once, message {k}, {length} bytes");
                 }
             }
         }
@@ -111,28 +118,28 @@ public class KeccakTests
             {
                 for (int i = 0; i < 25; i++) single[i] = start[8 * i + k];
                 KeccakF1600.Permute(ref single[0]);
-                for (int i = 0; i < 25; i++) Check.True(single[i] == scalar[8 * i + k], "one state against eight states one by one");
+                for (int i = 0; i < 25; i++) Assert.That(single[i], Is.EqualTo(scalar[8 * i + k]), "one state against eight states one by one");
             }
             if (System.Runtime.Intrinsics.X86.Avx2.IsSupported)
             {
                 start.CopyTo(other, 0);
                 KeccakF1600.PermuteX8Avx2(ref other[0]);
-                Check.True(scalar.AsSpan().SequenceEqual(other), "AVX2 permutation");
+                Assert.That(scalar.AsSpan().SequenceEqual(other), Is.True, "AVX2 permutation");
             }
             if (System.Runtime.Intrinsics.X86.Avx512F.IsSupported)
             {
                 start.CopyTo(other, 0);
                 KeccakF1600.PermuteX8Avx512(ref other[0]);
-                Check.True(scalar.AsSpan().SequenceEqual(other), "AVX-512 permutation");
+                Assert.That(scalar.AsSpan().SequenceEqual(other), Is.True, "AVX-512 permutation");
             }
             if (AdvSimd.Arm64.IsSupported)
             {
                 start.CopyTo(other, 0);
                 KeccakF1600.PermuteX8Neon(ref other[0]);
-                Check.True(scalar.AsSpan().SequenceEqual(other), "Neon permutation");
+                Assert.That(scalar.AsSpan().SequenceEqual(other), Is.True, "Neon permutation");
                 start.CopyTo(other, 0);
                 KeccakF1600.PermuteX8NeonBase(ref other[0]);
-                Check.True(scalar.AsSpan().SequenceEqual(other), "Neon permutation without SHA3");
+                Assert.That(scalar.AsSpan().SequenceEqual(other), Is.True, "Neon permutation without SHA3");
             }
             // The variants that produce only the first four lanes: those lanes agree, the others are untouched.
             foreach (int path in new[] { 0, 1, 2, 3, 4, 5 })
@@ -150,15 +157,19 @@ public class KeccakTests
                     case 4: KeccakF1600.PermuteX8First4Neon(ref other[0]); break;
                     default: KeccakF1600.PermuteX8First4NeonBase(ref other[0]); break;
                 }
-                Check.True(scalar.AsSpan(0, 32).SequenceEqual(other.AsSpan(0, 32)), $"first four lanes, path {path}");
-                Check.True(start.AsSpan(32).SequenceEqual(other.AsSpan(32)), $"other lanes untouched, path {path}");
+
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(scalar.AsSpan(0, 32).SequenceEqual(other.AsSpan(0, 32)), Is.True, $"first four lanes, path {path}");
+                    Assert.That(start.AsSpan(32).SequenceEqual(other.AsSpan(32)), Is.True, $"other lanes untouched, path {path}");
+                }
             }
             for (int i = 0; i < 25; i++) single[i] = start[8 * i];
             KeccakF1600.PermuteFirst4(ref single[0]);
-            for (int i = 0; i < 25; i++) Check.True(single[i] == (i < 4 ? scalar[8 * i] : start[8 * i]), "first four lanes of one state");
+            for (int i = 0; i < 25; i++) Assert.That(single[i], Is.EqualTo(i < 4 ? scalar[8 * i] : start[8 * i]), "first four lanes of one state");
             start.CopyTo(other, 0);
             KeccakF1600.PermuteX8(ref other[0]);
-            Check.True(scalar.AsSpan().SequenceEqual(other), "chosen permutation");
+            Assert.That(scalar.AsSpan().SequenceEqual(other), Is.True, "chosen permutation");
         }
     }
 

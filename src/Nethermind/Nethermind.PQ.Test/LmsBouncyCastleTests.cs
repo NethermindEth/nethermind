@@ -12,7 +12,8 @@ using LmsParameters = Nethermind.PQ.Lms.LmsParameters;
 namespace Nethermind.PQ.Test;
 
 /// <summary>LMS and HSS against BouncyCastle 2.7.0: same seed and identifier give the same keys and signatures, and signatures verify in both directions.</summary>
-public class LmsTestsBouncyCastle
+[Parallelizable(ParallelScope.All)]
+public class LmsBouncyCastleTests
 {
     /// <summary>Returns fixed bytes to BouncyCastle's key generation, which draws its identifier and seed from the generator.</summary>
     private sealed class FixedBytes(byte[] bytes) : IRandomGenerator
@@ -30,36 +31,36 @@ public class LmsTestsBouncyCastle
     private static LMOtsParameters Bc(LmotsParameters p) => LMOtsParameters.GetParametersByID((int)p.TypeCode);
     private static BcLmsParameters Bc(LmsLevel l) => new(Bc(l.Lms), Bc(l.Ots));
 
-    [Test]
-    public void SameKeysAndSignatures()
-    {
-        byte[] message = Check.Bytes("lms bouncycastle message", 77);
-        foreach (LmotsParameters ots in new[]
-        {
-            LmotsParameters.Sha256N32W1, LmotsParameters.Sha256N32W2, LmotsParameters.Sha256N32W4, LmotsParameters.Sha256N32W8,
-            LmotsParameters.Sha256N24W1, LmotsParameters.Sha256N24W2, LmotsParameters.Sha256N24W4, LmotsParameters.Sha256N24W8,
-        })
-        {
-            LmsParameters lms = ots.N == 32 ? LmsParameters.Sha256M32H5 : LmsParameters.Sha256M24H5;
-            OneLms(lms, ots, message);
-        }
-        OneLms(LmsParameters.Sha256M32H10, LmotsParameters.Sha256N32W2, message);
-        OneLms(LmsParameters.Sha256M24H10, LmotsParameters.Sha256N24W4, message);
-        if (!TestOptions.Quick) OneLms(LmsParameters.Sha256M32H15, LmotsParameters.Sha256N32W1, message);
+    private static readonly byte[] Message = TestData.Bytes("lms bouncycastle message", 77);
 
-        OneHss([new(LmsParameters.Sha256M32H5, LmotsParameters.Sha256N32W2), new(LmsParameters.Sha256M32H5, LmotsParameters.Sha256N32W4)], message);
-        OneHss([new(LmsParameters.Sha256M24H5, LmotsParameters.Sha256N24W1), new(LmsParameters.Sha256M24H5, LmotsParameters.Sha256N24W2), new(LmsParameters.Sha256M24H5, LmotsParameters.Sha256N24W4)], message);
-        OneHss([new(LmsParameters.Sha256M32H5, LmotsParameters.Sha256N32W8)], message);
+    private static readonly TestCaseData[] LmsSets =
+    [
+        new(LmsParameters.Sha256M32H5, LmotsParameters.Sha256N32W1), new(LmsParameters.Sha256M32H5, LmotsParameters.Sha256N32W2),
+        new(LmsParameters.Sha256M32H5, LmotsParameters.Sha256N32W4), new(LmsParameters.Sha256M32H5, LmotsParameters.Sha256N32W8),
+        new(LmsParameters.Sha256M24H5, LmotsParameters.Sha256N24W1), new(LmsParameters.Sha256M24H5, LmotsParameters.Sha256N24W2),
+        new(LmsParameters.Sha256M24H5, LmotsParameters.Sha256N24W4), new(LmsParameters.Sha256M24H5, LmotsParameters.Sha256N24W8),
+        new(LmsParameters.Sha256M32H10, LmotsParameters.Sha256N32W2), new(LmsParameters.Sha256M24H10, LmotsParameters.Sha256N24W4),
+        new TestCaseData(LmsParameters.Sha256M32H15, LmotsParameters.Sha256N32W1).Explicit("Takes long").SetCategory("LongRunning"),
+    ];
+
+    [Test]
+    public void Hss()
+    {
+        OneHss([new(LmsParameters.Sha256M32H5, LmotsParameters.Sha256N32W2), new(LmsParameters.Sha256M32H5, LmotsParameters.Sha256N32W4)], Message);
+        OneHss([new(LmsParameters.Sha256M24H5, LmotsParameters.Sha256N24W1), new(LmsParameters.Sha256M24H5, LmotsParameters.Sha256N24W2), new(LmsParameters.Sha256M24H5, LmotsParameters.Sha256N24W4)], Message);
+        OneHss([new(LmsParameters.Sha256M32H5, LmotsParameters.Sha256N32W8)], Message);
     }
 
-    private static void OneLms(LmsParameters lms, LmotsParameters ots, byte[] message)
+    [TestCaseSource(nameof(LmsSets))]
+    public void Lms(LmsParameters lms, LmotsParameters ots)
     {
+        byte[] message = Message;
         string name = $"{lms.Name}/{ots.Name}";
-        byte[] seed = Check.Bytes("lms seed " + name, ots.N), identifier = Check.Bytes("lms identifier " + name, 16);
+        byte[] seed = TestData.Bytes("lms seed " + name, ots.N), identifier = TestData.Bytes("lms identifier " + name, 16);
         using LmsPrivateKey mine = LmsPrivateKey.FromSeed(lms, ots, seed, identifier);
         LmsPrivateKeyParameters theirs = Org.BouncyCastle.Pqc.Crypto.Lms.Lms.GenerateKeys(Bc(lms), Bc(ots), 0, identifier, seed);
         byte[] theirPublic = theirs.GetPublicKey().GetEncoded();
-        Check.Equal(theirPublic, mine.PublicKey, $"public key from the same seed and identifier, {name}");
+        Assert.That(mine.PublicKey.ToArray(), Is.EqualTo(theirPublic), $"public key from the same seed and identifier, {name}");
 
         LmsPublicKeyParameters bcPublic = LmsPublicKeyParameters.GetInstance(mine.PublicKey.ToArray());
         LmsSigner bcSigner = new(), bcVerifier = new();
@@ -71,13 +72,16 @@ public class LmsTestsBouncyCastle
             byte[] m = message.AsSpan(0, 20 * i + 1).ToArray();
             mine.Sign(m, signature);
             byte[] bcSignature = bcSigner.GenerateSignature(m);
-            Check.True(bcVerifier.VerifySignature(m, signature), $"BouncyCastle verifies our signature, {name}, index {i}");
-            Check.True(LmsVerifier.Verify(mine.PublicKey, m, bcSignature), $"we verify the BouncyCastle signature, {name}, index {i}");
-            Check.Equal(bcSignature, signature, $"same signature as BouncyCastle, {name}, index {i}");
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(bcVerifier.VerifySignature(m, signature), Is.True, $"BouncyCastle verifies our signature, {name}, index {i}");
+                Assert.That(LmsVerifier.Verify(mine.PublicKey, m, bcSignature), Is.True, $"we verify the BouncyCastle signature, {name}, index {i}");
+                Assert.That(signature, Is.EqualTo(bcSignature), $"same signature as BouncyCastle, {name}, index {i}");
+            }
             // A changed signature: both libraries agree that it does not verify.
             byte[] bad = (byte[])signature.Clone();
             bad[bad.Length / 2] ^= 1;
-            Check.True(!LmsVerifier.Verify(mine.PublicKey, m, bad) && !bcVerifier.VerifySignature(m, bad), $"changed signature, {name}");
+            Assert.That(!LmsVerifier.Verify(mine.PublicKey, m, bad) && !bcVerifier.VerifySignature(m, bad), Is.True, $"changed signature, {name}");
         }
     }
 
@@ -85,13 +89,13 @@ public class LmsTestsBouncyCastle
     {
         string name = string.Join("+", levels.Select(l => l.Lms.Name + "/" + l.Ots.Name));
         int n = levels[0].Ots.N;
-        byte[] seed = Check.Bytes("hss seed " + name, n), identifier = Check.Bytes("hss identifier " + name, 16);
+        byte[] seed = TestData.Bytes("hss seed " + name, n), identifier = TestData.Bytes("hss identifier " + name, 16);
         // BouncyCastle draws the root seed and then the identifier of the top tree from the generator, and derives the lower trees.
         HssKeyPairGenerator generator = new();
         generator.Init(new HssKeyGenerationParameters(levels.Select(Bc).ToArray(), new SecureRandom(new FixedBytes([.. seed, .. identifier]))));
         HssPrivateKeyParameters theirs = (HssPrivateKeyParameters)generator.GenerateKeyPair().Private;
         using HssPrivateKey mine = HssPrivateKey.FromSeed(levels, seed, identifier);
-        Check.Equal(theirs.GetPublicKey().GetEncoded(), mine.PublicKey, $"HSS public key from the same seed, {name}");
+        Assert.That(mine.PublicKey.ToArray(), Is.EqualTo(theirs.GetPublicKey().GetEncoded()), $"HSS public key from the same seed, {name}");
 
         HssPublicKeyParameters bcPublic = HssPublicKeyParameters.GetInstance(mine.PublicKey.ToArray());
         HssSigner bcSigner = new(), bcVerifier = new();
@@ -103,9 +107,12 @@ public class LmsTestsBouncyCastle
             byte[] m = message.AsSpan(0, 20 * i + 1).ToArray();
             mine.Sign(m, signature);
             byte[] bcSignature = bcSigner.GenerateSignature(m);
-            Check.True(bcVerifier.VerifySignature(m, signature), $"BouncyCastle verifies our HSS signature, {name}, index {i}");
-            Check.True(HssVerifier.Verify(mine.PublicKey, m, bcSignature), $"we verify the BouncyCastle HSS signature, {name}, index {i}");
-            Check.Equal(bcSignature, signature, $"same HSS signature as BouncyCastle, {name}, index {i}");
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(bcVerifier.VerifySignature(m, signature), Is.True, $"BouncyCastle verifies our HSS signature, {name}, index {i}");
+                Assert.That(HssVerifier.Verify(mine.PublicKey, m, bcSignature), Is.True, $"we verify the BouncyCastle HSS signature, {name}, index {i}");
+                Assert.That(signature, Is.EqualTo(bcSignature), $"same HSS signature as BouncyCastle, {name}, index {i}");
+            }
         }
     }
 }

@@ -16,6 +16,7 @@ namespace Nethermind.PQ.Test;
 /// <see cref="KeccakF1600.PermutePlain"/>, against the published permutation of the zero state, and inside SHA3-256
 /// against BouncyCastle; then the first-four-lanes permutation and the rate-17 sponge, both paths of each.
 /// </summary>
+[Parallelizable(ParallelScope.All)]
 public class KeccakSingleTests
 {
     private delegate void Permutation(ref ulong state);
@@ -56,9 +57,9 @@ public class KeccakSingleTests
         }
         if (Sha3.IsSupported) designs.Add(("LanesSha3", KeccakF1600Single.PermuteLanesSha3));
         else TestContext.Out.WriteLine("No Arm64 SHA3 here; its designs are not tested.");
-        Check.Equal(Avx512F.IsSupported || Sha3.IsSupported, KeccakF1600Single.IsAccelerated, "IsAccelerated");
+        Assert.That(KeccakF1600Single.IsAccelerated, Is.EqualTo(Avx512F.IsSupported || Sha3.IsSupported), "IsAccelerated");
 
-        int count = TestOptions.Quick ? 200 : 2000;
+        const int count = 2000;
         Random random = new(0x4b53);
         foreach ((string name, Permutation permute) in designs)
         {
@@ -100,11 +101,11 @@ public class KeccakSingleTests
 
         // The zero state against the published result, then once more from that (all lanes busy).
         permute(ref actual[0]);
-        Check.True(actual.AsSpan(0, 25).SequenceEqual(ZeroStateResult), $"{name}: zero state");
+        Assert.That(actual.AsSpan(0, 25).SequenceEqual(ZeroStateResult), Is.True, $"{name}: zero state");
         Array.Copy(ZeroStateResult, expected, 25);
         KeccakF1600.PermutePlain(ref expected[0]);
         permute(ref actual[0]);
-        Check.True(actual.AsSpan(0, 25).SequenceEqual(expected), $"{name}: zero state, twice");
+        Assert.That(actual.AsSpan(0, 25).SequenceEqual(expected), Is.True, $"{name}: zero state, twice");
 
         for (int trial = 0; trial < count; trial++)
         {
@@ -115,8 +116,8 @@ public class KeccakSingleTests
             input.CopyTo(actual, 0);
             for (int i = 25; i < actual.Length; i++) actual[i] = 0xA5A5A5A5A5A5A5A5UL + (ulong)i;
             permute(ref actual[0]);
-            Check.True(actual.AsSpan(0, 25).SequenceEqual(expected), $"{name}: random state {trial}");
-            for (int i = 25; i < actual.Length; i++) Check.Equal(0xA5A5A5A5A5A5A5A5UL + (ulong)i, actual[i], $"{name}: lane {i} outside");
+            Assert.That(actual.AsSpan(0, 25).SequenceEqual(expected), Is.True, $"{name}: random state {trial}");
+            for (int i = 25; i < actual.Length; i++) Assert.That(actual[i], Is.EqualTo(0xA5A5A5A5A5A5A5A5UL + (ulong)i), $"{name}: lane {i} outside");
         }
     }
 
@@ -131,7 +132,7 @@ public class KeccakSingleTests
             Sha3Digest sha3 = new(256);
             sha3.BlockUpdate(message, 0, length);
             sha3.DoFinal(theirs, 0);
-            Check.Equal(theirs, ours, $"{name}: SHA3-256 of {length} bytes");
+            Assert.That(ours, Is.EqualTo(theirs), $"{name}: SHA3-256 of {length} bytes");
         }
     }
 
@@ -148,9 +149,12 @@ public class KeccakSingleTests
             input.CopyTo(actual, 0);
             for (int i = 25; i < actual.Length; i++) actual[i] = 0x5A5A5A5A5A5A5A5AUL + (ulong)i;
             permute(ref actual[0]);
-            Check.True(actual.AsSpan(0, 4).SequenceEqual(expected.AsSpan(0, 4)), $"{name}: lanes 0 to 3, {trial}");
-            Check.True(actual.AsSpan(4, 21).SequenceEqual(input.AsSpan(4)), $"{name}: lanes 4 to 24 untouched, {trial}");
-            for (int i = 25; i < actual.Length; i++) Check.Equal(0x5A5A5A5A5A5A5A5AUL + (ulong)i, actual[i], $"{name}: lane {i} outside");
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(actual.AsSpan(0, 4).SequenceEqual(expected.AsSpan(0, 4)), Is.True, $"{name}: lanes 0 to 3, {trial}");
+                Assert.That(actual.AsSpan(4, 21).SequenceEqual(input.AsSpan(4)), Is.True, $"{name}: lanes 4 to 24 untouched, {trial}");
+            }
+            for (int i = 25; i < actual.Length; i++) Assert.That(actual[i], Is.EqualTo(0x5A5A5A5A5A5A5A5AUL + (ulong)i), $"{name}: lane {i} outside");
         }
     }
 
@@ -173,11 +177,11 @@ public class KeccakSingleTests
             }
             input.CopyTo(actual, 0);
             absorb(ref actual[0], ref System.Runtime.CompilerServices.Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(lanes), 1), count);
-            Check.True(actual.SequenceEqual(expected), $"{name}: {count} blocks");
+            Assert.That(actual.SequenceEqual(expected), Is.True, $"{name}: {count} blocks");
         }
         input.CopyTo(actual, 0);
         absorb(ref actual[0], ref MemoryMarshal.GetArrayDataReference(input), 0);
-        Check.True(actual.SequenceEqual(input), $"{name}: no block");
+        Assert.That(actual.SequenceEqual(input), Is.True, $"{name}: no block");
     }
 
     /// <summary>SHA3-256 over a given permutation: rate 136 bytes, little-endian lanes, padding 0x06 ... 0x80.</summary>

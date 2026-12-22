@@ -12,6 +12,7 @@ namespace Nethermind.PQ.Test;
 /// The SHA-2 engine against the example vectors of FIPS 180-4, against a plain implementation written here from the
 /// standard, and against the implementation that .NET calls; every instruction-set path of the engine is run.
 /// </summary>
+[Parallelizable(ParallelScope.All)]
 public class Sha2Tests
 {
     // FIPS 180-4 examples (NIST CSRC "Examples with intermediate values", SHA256.pdf, SHA512.pdf): "abc", the two-block
@@ -41,10 +42,13 @@ public class Sha2Tests
             string what = message.Length > 20 ? $"{message.Length} bytes" : message;
             if (sha256 is not null)
             {
-                byte[] expected = Check.FromHex(sha256);
+                byte[] expected = TestData.FromHex(sha256);
                 Sha256.Hash(input, output);
-                Check.Equal(expected, output.AsSpan(0, 32), $"SHA-256 of {what}");
-                Check.Equal(expected, System.Security.Cryptography.SHA256.HashData(input), "the vector itself");
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(output.AsSpan(0, 32).ToArray(), Is.EqualTo(expected), $"SHA-256 of {what}");
+                    Assert.That(System.Security.Cryptography.SHA256.HashData(input), Is.EqualTo(expected), "the vector itself");
+                }
                 if (input.Length < 1000)
                 {
                     byte[] sixteen = [.. Enumerable.Range(0, 16).SelectMany(_ => input)];
@@ -52,16 +56,19 @@ public class Sha2Tests
                     {
                         Array.Clear(output);
                         hash(Sha256.InitialState, 0, sixteen, input.Length, output, 32);
-                        for (int k = 0; k < 16; k++) Check.Equal(expected, output.AsSpan(32 * k, 32), $"SHA-256 of {what}, sixteen at once");
+                        for (int k = 0; k < 16; k++) Assert.That(output.AsSpan(32 * k, 32).ToArray(), Is.EqualTo(expected), $"SHA-256 of {what}, sixteen at once");
                     }
                 }
             }
             if (sha512 is not null)
             {
-                byte[] expected = Check.FromHex(sha512);
+                byte[] expected = TestData.FromHex(sha512);
                 Sha512.Hash(input, output);
-                Check.Equal(expected, output.AsSpan(0, 64), $"SHA-512 of {what}");
-                Check.Equal(expected, System.Security.Cryptography.SHA512.HashData(input), "the vector itself");
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(output.AsSpan(0, 64).ToArray(), Is.EqualTo(expected), $"SHA-512 of {what}");
+                    Assert.That(System.Security.Cryptography.SHA512.HashData(input), Is.EqualTo(expected), "the vector itself");
+                }
                 if (input.Length < 1000)
                 {
                     byte[] eight = [.. Enumerable.Range(0, 8).SelectMany(_ => input)];
@@ -69,13 +76,17 @@ public class Sha2Tests
                     {
                         Array.Clear(output);
                         hash(Sha512.InitialState, 0, eight, input.Length, output, 64);
-                        for (int k = 0; k < 8; k++) Check.Equal(expected, output.AsSpan(64 * k, 64), $"SHA-512 of {what}, eight at once");
+                        for (int k = 0; k < 8; k++) Assert.That(output.AsSpan(64 * k, 64).ToArray(), Is.EqualTo(expected), $"SHA-512 of {what}, eight at once");
                     }
                 }
             }
         }
-        Check.Equal(Sha256.UseAvx512 ? 16 : Avx2.IsSupported ? 8 : 1, Sha256.VectorWidth, "SHA-256 states per instruction");
-        Check.Equal(Sha512.UseAvx512 ? 8 : Avx2.IsSupported ? 4 : 1, Sha512.VectorWidth, "SHA-512 states per instruction");
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Sha256.VectorWidth, Is.EqualTo(Sha256.UseAvx512 ? 16 : Avx2.IsSupported ? 8 : 1), "SHA-256 states per instruction");
+            Assert.That(Sha512.VectorWidth, Is.EqualTo(Sha512.UseAvx512 ? 8 : Avx2.IsSupported ? 4 : 1), "SHA-512 states per instruction");
+        }
     }
 
     /// <summary>The plain implementation of this file against .NET, so that it can stand in for the standard.</summary>
@@ -87,8 +98,11 @@ public class Sha2Tests
         {
             byte[] message = new byte[length];
             random.NextBytes(message);
-            Check.Equal(System.Security.Cryptography.SHA256.HashData(message), ReferenceHash256(message), $"reference SHA-256, {length} bytes");
-            Check.Equal(System.Security.Cryptography.SHA512.HashData(message), ReferenceHash512(message), $"reference SHA-512, {length} bytes");
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(ReferenceHash256(message), Is.EqualTo(System.Security.Cryptography.SHA256.HashData(message)), $"reference SHA-256, {length} bytes");
+                Assert.That(ReferenceHash512(message), Is.EqualTo(System.Security.Cryptography.SHA512.HashData(message)), $"reference SHA-512, {length} bytes");
+            }
         }
     }
 
@@ -160,11 +174,14 @@ public class Sha2Tests
                 {
                     uint[] states = (uint[])start.Clone();
                     compress(ref states[0], ref data[offset], stride);
-                    Check.True(states.AsSpan().SequenceEqual(expected), $"SHA-256 sixteen states, {name}, stride {stride}, offset {offset}");
+                    Assert.That(states.AsSpan().SequenceEqual(expected), Is.True, $"SHA-256 sixteen states, {name}, stride {stride}, offset {offset}");
                     states = (uint[])start.Clone();
                     compressWords(ref states[0], ref words[3]);
-                    Check.True(states.AsSpan().SequenceEqual(expected), $"SHA-256 sixteen states from words, {name}, stride {stride}");
-                    Check.True(words.AsSpan().SequenceEqual(wordsBefore), "the words are not changed");
+                    using (Assert.EnterMultipleScope())
+                    {
+                        Assert.That(states.AsSpan().SequenceEqual(expected), Is.True, $"SHA-256 sixteen states from words, {name}, stride {stride}");
+                        Assert.That(words.AsSpan().SequenceEqual(wordsBefore), Is.True, "the words are not changed");
+                    }
                 }
             }
         }
@@ -178,7 +195,7 @@ public class Sha2Tests
             for (int i = 0; i < 8; i++) reference[i] = state[i] = (uint)random.NextInt64();
             Sha256.Compress(ref state[0], ref blocks[1], count);
             for (int b = 0; b < count; b++) ReferenceCompress256(reference, blocks.AsSpan(1 + 64 * b, 64));
-            Check.True(state.AsSpan().SequenceEqual(reference), $"SHA-256 compression of {count} blocks");
+            Assert.That(state.AsSpan().SequenceEqual(reference), Is.True, $"SHA-256 compression of {count} blocks");
         }
     }
 
@@ -211,11 +228,14 @@ public class Sha2Tests
                 {
                     ulong[] states = (ulong[])start.Clone();
                     compress(ref states[0], ref data[offset], stride);
-                    Check.True(states.AsSpan().SequenceEqual(expected), $"SHA-512 eight states, {name}, stride {stride}, offset {offset}");
+                    Assert.That(states.AsSpan().SequenceEqual(expected), Is.True, $"SHA-512 eight states, {name}, stride {stride}, offset {offset}");
                     states = (ulong[])start.Clone();
                     compressWords(ref states[0], ref words[1]);
-                    Check.True(states.AsSpan().SequenceEqual(expected), $"SHA-512 eight states from words, {name}, stride {stride}");
-                    Check.True(words.AsSpan().SequenceEqual(wordsBefore), "the words are not changed");
+                    using (Assert.EnterMultipleScope())
+                    {
+                        Assert.That(states.AsSpan().SequenceEqual(expected), Is.True, $"SHA-512 eight states from words, {name}, stride {stride}");
+                        Assert.That(words.AsSpan().SequenceEqual(wordsBefore), Is.True, "the words are not changed");
+                    }
                 }
             }
         }
@@ -228,7 +248,7 @@ public class Sha2Tests
             for (int i = 0; i < 8; i++) reference[i] = state[i] = (ulong)random.NextInt64();
             Sha512.Compress(ref state[0], ref blocks[3], count);
             for (int b = 0; b < count; b++) ReferenceCompress512(reference, blocks.AsSpan(3 + 128 * b, 128));
-            Check.True(state.AsSpan().SequenceEqual(reference), $"SHA-512 compression of {count} blocks");
+            Assert.That(state.AsSpan().SequenceEqual(reference), Is.True, $"SHA-512 compression of {count} blocks");
         }
     }
 
@@ -258,18 +278,21 @@ public class Sha2Tests
                 expected[k] = System.Security.Cryptography.SHA256.HashData(whole);
             }
             Sha256.Hash(inputs[..length], output);
-            Check.Equal(System.Security.Cryptography.SHA256.HashData(inputs[..length]), output, $"SHA-256, {length} bytes");
+            Assert.That(output, Is.EqualTo(System.Security.Cryptography.SHA256.HashData(inputs[..length])), $"SHA-256, {length} bytes");
             Array.Clear(output);
             Sha256.HashFrom(seeded[blocks], prefixBytes, inputs[..length], output.AsSpan(0, outputLength));
-            Check.Equal(expected[0].AsSpan(0, outputLength), output.AsSpan(0, outputLength), $"SHA-256 from a state, {length} bytes");
-            Check.True(output.AsSpan(outputLength).IndexOfAnyExcept((byte)0) < 0, "nothing written after the output");
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(output.AsSpan(0, outputLength).ToArray(), Is.EqualTo(expected[0].AsSpan(0, outputLength).ToArray()), $"SHA-256 from a state, {length} bytes");
+                Assert.That(output.AsSpan(outputLength).IndexOfAnyExcept((byte)0) < 0, Is.True, "nothing written after the output");
+            }
             foreach (HashX16Method hash in HashX16Paths())
             {
                 outputs.AsSpan().Fill(0xA5);
                 hash(seeded[blocks], prefixBytes, inputs, length, outputs, outputLength);
                 for (int k = 0; k < 16; k++)
-                    Check.Equal(expected[k].AsSpan(0, outputLength), outputs.AsSpan(k * outputLength, outputLength), $"SHA-256 sixteen at once, message {k}, {length} bytes");
-                Check.True(outputs.AsSpan(16 * outputLength).IndexOfAnyExcept((byte)0xA5) < 0, "nothing written after the outputs");
+                    Assert.That(outputs.AsSpan(k * outputLength, outputLength).ToArray(), Is.EqualTo(expected[k].AsSpan(0, outputLength).ToArray()), $"SHA-256 sixteen at once, message {k}, {length} bytes");
+                Assert.That(outputs.AsSpan(16 * outputLength).IndexOfAnyExcept((byte)0xA5) < 0, Is.True, "nothing written after the outputs");
             }
         }
     }
@@ -298,18 +321,21 @@ public class Sha2Tests
                 expected[k] = System.Security.Cryptography.SHA512.HashData(whole);
             }
             Sha512.Hash(inputs[..length], output);
-            Check.Equal(System.Security.Cryptography.SHA512.HashData(inputs[..length]), output, $"SHA-512, {length} bytes");
+            Assert.That(output, Is.EqualTo(System.Security.Cryptography.SHA512.HashData(inputs[..length])), $"SHA-512, {length} bytes");
             Array.Clear(output);
             Sha512.HashFrom(seeded[blocks], prefixBytes, inputs[..length], output.AsSpan(0, outputLength));
-            Check.Equal(expected[0].AsSpan(0, outputLength), output.AsSpan(0, outputLength), $"SHA-512 from a state, {length} bytes");
-            Check.True(output.AsSpan(outputLength).IndexOfAnyExcept((byte)0) < 0, "nothing written after the output");
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(output.AsSpan(0, outputLength).ToArray(), Is.EqualTo(expected[0].AsSpan(0, outputLength).ToArray()), $"SHA-512 from a state, {length} bytes");
+                Assert.That(output.AsSpan(outputLength).IndexOfAnyExcept((byte)0) < 0, Is.True, "nothing written after the output");
+            }
             foreach (HashX8Method hash in HashX8Paths())
             {
                 outputs.AsSpan().Fill(0xA5);
                 hash(seeded[blocks], prefixBytes, inputs, length, outputs, outputLength);
                 for (int k = 0; k < 8; k++)
-                    Check.Equal(expected[k].AsSpan(0, outputLength), outputs.AsSpan(k * outputLength, outputLength), $"SHA-512 eight at once, message {k}, {length} bytes");
-                Check.True(outputs.AsSpan(8 * outputLength).IndexOfAnyExcept((byte)0xA5) < 0, "nothing written after the outputs");
+                    Assert.That(outputs.AsSpan(k * outputLength, outputLength).ToArray(), Is.EqualTo(expected[k].AsSpan(0, outputLength).ToArray()), $"SHA-512 eight at once, message {k}, {length} bytes");
+                Assert.That(outputs.AsSpan(8 * outputLength).IndexOfAnyExcept((byte)0xA5) < 0, Is.True, "nothing written after the outputs");
             }
         }
     }
@@ -320,34 +346,37 @@ public class Sha2Tests
         byte[] inputs = new byte[16 * 40], outputs = new byte[16 * 64];
         uint[] state256 = Sha256.InitialState.ToArray();
         ulong[] state512 = Sha512.InitialState.ToArray();
-        Check.Throws<ArgumentOutOfRangeException>(() => Sha256.HashX16(state256, 0, inputs.AsSpan(1), 40, outputs, 32), "SHA-256 inputs too short");
-        Check.Throws<ArgumentOutOfRangeException>(() => Sha256.HashX16(state256, 0, inputs, 40, outputs.AsSpan(0, 16 * 32 - 1), 32), "SHA-256 outputs too short");
-        Check.Throws<ArgumentOutOfRangeException>(() => Sha256.HashX16(state256, 0, inputs, 40, outputs, 33), "SHA-256 output longer than the digest");
-        Check.Throws<ArgumentOutOfRangeException>(() => Sha256.HashX16(state256, 0, inputs, -1, outputs, 32), "SHA-256 negative length");
-        Check.Throws<ArgumentOutOfRangeException>(() => Sha256.HashX16(state256, 0, inputs, 1 << 28, outputs, 32), "SHA-256 length that overflows");
-        Check.Throws<ArgumentOutOfRangeException>(() => Sha256.HashX16(state256.AsSpan(0, 7), 0, inputs, 40, outputs, 32), "SHA-256 short state");
-        Check.Throws<ArgumentOutOfRangeException>(() => Sha256.HashFrom(state256, 0, inputs, outputs.AsSpan(0, 33)), "SHA-256 output longer than the digest");
-        Check.Throws<ArgumentOutOfRangeException>(() => Sha256.HashFrom(state256.AsSpan(0, 7), 0, inputs, outputs.AsSpan(0, 32)), "SHA-256 short state");
-        Check.Throws<ArgumentOutOfRangeException>(() => Sha256.Hash(inputs, outputs.AsSpan(0, 31)), "SHA-256 output too short");
-        Check.Throws<ArgumentOutOfRangeException>(() => Sha512.HashX8(state512, 0, inputs.AsSpan(0, 8 * 40 - 1), 40, outputs, 64), "SHA-512 inputs too short");
-        Check.Throws<ArgumentOutOfRangeException>(() => Sha512.HashX8(state512, 0, inputs, 40, outputs.AsSpan(0, 8 * 64 - 1), 64), "SHA-512 outputs too short");
-        Check.Throws<ArgumentOutOfRangeException>(() => Sha512.HashX8(state512, 0, inputs, 40, outputs, 65), "SHA-512 output longer than the digest");
-        Check.Throws<ArgumentOutOfRangeException>(() => Sha512.HashX8(state512, 0, inputs, 1 << 29, outputs, 64), "SHA-512 length that overflows");
-        Check.Throws<ArgumentOutOfRangeException>(() => Sha512.HashX8(state512.AsSpan(0, 7), 0, inputs, 40, outputs, 64), "SHA-512 short state");
-        Check.Throws<ArgumentOutOfRangeException>(() => Sha512.HashFrom(state512, 0, inputs, outputs.AsSpan(0, 65)), "SHA-512 output longer than the digest");
-        Check.Throws<ArgumentOutOfRangeException>(() => Sha512.Hash(inputs, outputs.AsSpan(0, 63)), "SHA-512 output too short");
+        Assert.That(() => Sha256.HashX16(state256, 0, inputs.AsSpan(1), 40, outputs, 32), Throws.InstanceOf<ArgumentOutOfRangeException>(), "SHA-256 inputs too short");
+        Assert.That(() => Sha256.HashX16(state256, 0, inputs, 40, outputs.AsSpan(0, 16 * 32 - 1), 32), Throws.InstanceOf<ArgumentOutOfRangeException>(), "SHA-256 outputs too short");
+        Assert.That(() => Sha256.HashX16(state256, 0, inputs, 40, outputs, 33), Throws.InstanceOf<ArgumentOutOfRangeException>(), "SHA-256 output longer than the digest");
+        Assert.That(() => Sha256.HashX16(state256, 0, inputs, -1, outputs, 32), Throws.InstanceOf<ArgumentOutOfRangeException>(), "SHA-256 negative length");
+        Assert.That(() => Sha256.HashX16(state256, 0, inputs, 1 << 28, outputs, 32), Throws.InstanceOf<ArgumentOutOfRangeException>(), "SHA-256 length that overflows");
+        Assert.That(() => Sha256.HashX16(state256.AsSpan(0, 7), 0, inputs, 40, outputs, 32), Throws.InstanceOf<ArgumentOutOfRangeException>(), "SHA-256 short state");
+        Assert.That(() => Sha256.HashFrom(state256, 0, inputs, outputs.AsSpan(0, 33)), Throws.InstanceOf<ArgumentOutOfRangeException>(), "SHA-256 output longer than the digest");
+        Assert.That(() => Sha256.HashFrom(state256.AsSpan(0, 7), 0, inputs, outputs.AsSpan(0, 32)), Throws.InstanceOf<ArgumentOutOfRangeException>(), "SHA-256 short state");
+        Assert.That(() => Sha256.Hash(inputs, outputs.AsSpan(0, 31)), Throws.InstanceOf<ArgumentOutOfRangeException>(), "SHA-256 output too short");
+        Assert.That(() => Sha512.HashX8(state512, 0, inputs.AsSpan(0, 8 * 40 - 1), 40, outputs, 64), Throws.InstanceOf<ArgumentOutOfRangeException>(), "SHA-512 inputs too short");
+        Assert.That(() => Sha512.HashX8(state512, 0, inputs, 40, outputs.AsSpan(0, 8 * 64 - 1), 64), Throws.InstanceOf<ArgumentOutOfRangeException>(), "SHA-512 outputs too short");
+        Assert.That(() => Sha512.HashX8(state512, 0, inputs, 40, outputs, 65), Throws.InstanceOf<ArgumentOutOfRangeException>(), "SHA-512 output longer than the digest");
+        Assert.That(() => Sha512.HashX8(state512, 0, inputs, 1 << 29, outputs, 64), Throws.InstanceOf<ArgumentOutOfRangeException>(), "SHA-512 length that overflows");
+        Assert.That(() => Sha512.HashX8(state512.AsSpan(0, 7), 0, inputs, 40, outputs, 64), Throws.InstanceOf<ArgumentOutOfRangeException>(), "SHA-512 short state");
+        Assert.That(() => Sha512.HashFrom(state512, 0, inputs, outputs.AsSpan(0, 65)), Throws.InstanceOf<ArgumentOutOfRangeException>(), "SHA-512 output longer than the digest");
+        Assert.That(() => Sha512.Hash(inputs, outputs.AsSpan(0, 63)), Throws.InstanceOf<ArgumentOutOfRangeException>(), "SHA-512 output too short");
 
         // A changed byte changes the digest of its own message and of no other.
-        byte[] message = Check.Bytes("sha2 failure message", 16 * 100), digest = new byte[16 * 32], changed = new byte[16 * 32];
+        byte[] message = TestData.Bytes("sha2 failure message", 16 * 100), digest = new byte[16 * 32], changed = new byte[16 * 32];
         Sha256.HashX16(state256, 0, message, 100, digest, 32);
         foreach (int position in (int[])[0, 55, 63, 64, 99, 15 * 100 + 50])
         {
             message[position] ^= 0x01;
             Sha256.HashX16(state256, 0, message, 100, changed, 32);
             int k = position / 100;
-            Check.True(!digest.AsSpan(32 * k, 32).SequenceEqual(changed.AsSpan(32 * k, 32)), $"changed byte {position}");
-            Check.True(digest.AsSpan(0, 32 * k).SequenceEqual(changed.AsSpan(0, 32 * k)), "other messages unchanged");
-            Check.True(digest.AsSpan(32 * k + 32).SequenceEqual(changed.AsSpan(32 * k + 32)), "other messages unchanged");
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(digest.AsSpan(32 * k, 32).SequenceEqual(changed.AsSpan(32 * k, 32)), Is.False, $"changed byte {position}");
+                Assert.That(digest.AsSpan(0, 32 * k).SequenceEqual(changed.AsSpan(0, 32 * k)), Is.True, "other messages unchanged");
+                Assert.That(digest.AsSpan(32 * k + 32).SequenceEqual(changed.AsSpan(32 * k + 32)), Is.True, "other messages unchanged");
+            }
             message[position] ^= 0x01;
         }
     }

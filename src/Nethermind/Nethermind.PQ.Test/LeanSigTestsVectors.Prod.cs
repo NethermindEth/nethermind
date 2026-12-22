@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Nethermind.PQ.Ethereum.LeanSig;
+using NUnit.Framework;
 
 namespace Nethermind.PQ.Test;
 
@@ -55,8 +56,7 @@ internal static partial class LeanSigTestsVectors
     ];
 
     /// <summary>
-    /// The PROD excerpt: the top tree decodes and rehashes to the public root; the leaves follow from the PRF key;
-    /// unless quick, both bottom trees rebuilt from the PRF key give the roots stored in the top tree.
+    /// The PROD excerpt: the top tree decodes and rehashes to the public root; the leaves follow from the PRF key.
     /// </summary>
     internal static void CheckProdExcerpt()
     {
@@ -64,12 +64,20 @@ internal static partial class LeanSigTestsVectors
         byte[] pkBytes = Convert.FromHexString(ProdPublicKey), prfKey = Convert.FromHexString(ProdPrfKey);
         LeanSigPublicKey? pk = LeanSigPublicKey.FromBytes(prod, pkBytes);
         LeanSigSubTree? top = LeanSigSubTree.Read(Convert.FromHexString(ProdTopTree), prod);
-        Check.True(pk is not null && top is not null, "PROD excerpt decodes");
-        Check.Equal(pkBytes, pk!.ToBytes(), "PROD excerpt public key re-encodes");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(pk, Is.Not.Null, "PROD excerpt public key decodes");
+            Assert.That(top, Is.Not.Null, "PROD excerpt top tree decodes");
+        }
+
         byte[] topBytes = new byte[top!.SerializedLength];
         top.Write(topBytes);
-        Check.Equal(Convert.FromHexString(ProdTopTree), topBytes, "PROD excerpt top tree re-encodes");
-        Check.True(top.Root.SequenceEqual(pk.Root), "PROD excerpt top root is the public root");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(topBytes, Is.EqualTo(Convert.FromHexString(ProdTopTree)), "PROD excerpt top tree re-encodes");
+            Assert.That(pk!.ToBytes(), Is.EqualTo(pkBytes), "PROD excerpt public key re-encodes");
+            Assert.That(top.Root.SequenceEqual(pk.Root), Is.True, "PROD excerpt top root is the public root");
+        }
 
         LeanSigHasher hasher = new(prod, pk.Parameter);
         LeanSigTests.CheckTopTree(hasher, top);
@@ -79,14 +87,22 @@ internal static partial class LeanSigTestsVectors
         {
             ulong first = epoch / 16 * 16;
             LeanSigScheme.ComputeLeaves(hasher, prfKey, first, 16, leaves, 1);
-            Check.True(leaves.AsSpan(8 * (int)(epoch - first), 8).SequenceEqual(leaf), $"PROD excerpt leaf {epoch}");
+            Assert.That(leaves.AsSpan(8 * (int)(epoch - first), 8).SequenceEqual(leaf), Is.True, $"PROD excerpt leaf {epoch}");
         }
+    }
 
-        if (TestOptions.Quick) return;
+    /// <summary>Both bottom trees rebuilt from the PRF key give the roots stored in the top tree.</summary>
+    internal static void CheckProdBottomTrees()
+    {
+        LeanSigParameters prod = LeanSigParameters.Prod;
+        LeanSigPublicKey pk = LeanSigPublicKey.FromBytes(prod, Convert.FromHexString(ProdPublicKey))!;
+        LeanSigSubTree top = LeanSigSubTree.Read(Convert.FromHexString(ProdTopTree), prod)!;
+        LeanSigHasher hasher = new(prod, pk.Parameter);
+        byte[] prfKey = Convert.FromHexString(ProdPrfKey);
         for (ulong index = 0; index < 2; index++)
         {
             LeanSigSubTree bottom = LeanSigScheme.BuildBottomTree(hasher, prfKey, index, Environment.ProcessorCount);
-            Check.True(bottom.Root.SequenceEqual(top.Layers[0].Node((int)(index - top.Layers[0].StartIndex))), $"PROD excerpt bottom tree {index} root");
+            Assert.That(bottom.Root.SequenceEqual(top.Layers[0].Node((int)(index - top.Layers[0].StartIndex))), Is.True, $"PROD excerpt bottom tree {index} root");
         }
     }
 }

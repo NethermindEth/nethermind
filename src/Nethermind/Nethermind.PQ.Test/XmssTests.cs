@@ -13,9 +13,10 @@ namespace Nethermind.PQ.Test;
 /// generation at a given index, verification), a second simple implementation written from the RFC for XMSS and every
 /// XMSS^MT set, and the failures (changed inputs, exhaustion, state).
 /// </summary>
+[Parallelizable(ParallelScope.All)]
 public class XmssTests
 {
-    private static byte[] Hex(JsonElement element, string name) => Check.FromHex(element.GetProperty(name).GetString()!);
+    private static byte[] Hex(JsonElement element, string name) => TestData.FromHex(element.GetProperty(name).GetString()!);
 
     [Test]
     public void Parameters()
@@ -26,13 +27,16 @@ public class XmssTests
         ];
         foreach ((XmssParameters Set, uint Oid, int Height, int Signature) s in sets)
         {
-            Check.Equal(s.Oid, s.Set.Oid);
-            Check.Equal(s.Height, s.Set.Height);
-            Check.Equal(s.Signature, s.Set.SignatureLength);
-            Check.Equal(68, s.Set.PublicKeyLength);
-            Check.True(XmssParameters.TryGet(s.Oid, out XmssParameters? found) && found == s.Set);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(s.Set.Oid, Is.EqualTo(s.Oid));
+                Assert.That(s.Set.Height, Is.EqualTo(s.Height));
+                Assert.That(s.Set.SignatureLength, Is.EqualTo(s.Signature));
+                Assert.That(s.Set.PublicKeyLength, Is.EqualTo(68));
+                Assert.That(XmssParameters.TryGet(s.Oid, out XmssParameters? found) && found == s.Set, Is.True);
+            }
         }
-        Check.True(!XmssParameters.TryGet(0, out _) && !XmssParameters.TryGet(4, out _));
+        Assert.That(!XmssParameters.TryGet(0, out _) && !XmssParameters.TryGet(4, out _), Is.True);
         (XmssMtParameters Set, uint Oid, int H, int D, int Signature)[] mt =
         [
             (XmssMtParameters.Sha2_20_2_256, 1, 20, 2, 4963), (XmssMtParameters.Sha2_20_4_256, 2, 20, 4, 9251),
@@ -42,103 +46,100 @@ public class XmssTests
         ];
         foreach ((XmssMtParameters Set, uint Oid, int H, int D, int Signature) s in mt)
         {
-            Check.Equal(s.Oid, s.Set.Oid);
-            Check.Equal(s.H, s.Set.Height);
-            Check.Equal(s.D, s.Set.Layers);
-            Check.Equal(s.Signature, s.Set.SignatureLength);   // RFC 8391 table: signature sizes
-            Check.True(XmssMtParameters.TryGet(s.Oid, out XmssMtParameters? found) && found == s.Set);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(s.Set.Oid, Is.EqualTo(s.Oid));
+                Assert.That(s.Set.Height, Is.EqualTo(s.H));
+                Assert.That(s.Set.Layers, Is.EqualTo(s.D));
+                Assert.That(s.Set.SignatureLength, Is.EqualTo(s.Signature));   // RFC 8391 table: signature sizes
+                Assert.That(XmssMtParameters.TryGet(s.Oid, out XmssMtParameters? found) && found == s.Set, Is.True);
+            }
         }
-        Check.True(!XmssMtParameters.TryGet(0, out _) && !XmssMtParameters.TryGet(9, out _));
+        Assert.That(!XmssMtParameters.TryGet(0, out _) && !XmssMtParameters.TryGet(9, out _), Is.True);
     }
 
     private static XmssParameters ByOid(JsonElement group) => XmssParameters.TryGet(group.GetProperty("oid").GetUInt32(), out XmssParameters? p) ? p : throw new InvalidOperationException();
 
-    /// <summary>
-    /// Published vectors (data file next to this source): key generation from the three seeds with the public and the
-    /// private key in the layout of the reference implementation, signatures at given indices byte for byte, and
-    /// verification of good and damaged signatures.
-    /// </summary>
-    [Test]
-    public void KnownAnswers()
+    /// <summary>The published vectors.</summary>
+    private static IEnumerable<TestCaseData> Vectors(string kind) =>
+        from JsonElement testGroup in JsonDocument.Parse(File.ReadAllBytes(TestData.DataFile("XmssKat.json"))).RootElement.GetProperty(kind).EnumerateArray()
+        from (int Index, JsonElement Test) vector in testGroup.GetProperty("tests").EnumerateArray().Index()
+        let name = $"{ByOid(testGroup)}, {vector.Index}"
+        let data = new TestCaseData(testGroup, vector.Test).SetArgDisplayNames(name)
+        // Height 16 takes seconds and height 20 up to a minute. One key of height 16 always runs.
+        let isLong = kind == "keyGen" && (ByOid(testGroup).Height == 20 || (ByOid(testGroup).Height == 16 && vector.Index > 0))
+        select isLong ? data.Explicit("Takes long").SetCategory("LongRunning") : data;
+
+    /// <summary>The public key and the private key in the layout of the reference implementation, from the three seeds.</summary>
+    [TestCaseSource(nameof(Vectors), new object[] { "keyGen" })]
+    public void KeyGeneration(JsonElement group, JsonElement test)
     {
-        using JsonDocument document = JsonDocument.Parse(File.ReadAllBytes(Check.DataFile("XmssKat.json")));
-        JsonElement root = document.RootElement;
-        int keys = 0, signatures = 0, passed = 0, failed = 0;
-        foreach (JsonElement group in root.GetProperty("keyGen").EnumerateArray())
+        using XmssPrivateKey key = XmssPrivateKey.FromSeed(ByOid(group), Hex(test, "skSeed"), Hex(test, "skPrf"), Hex(test, "publicSeed"), -1);
+        using (Assert.EnterMultipleScope())
         {
-            XmssParameters parameters = ByOid(group);
-            // Height 20 takes a while: the first vector only when not quick.
-            int count = parameters.Height == 20 ? (TestOptions.Quick ? 0 : 1) : parameters.Height == 16 ? (TestOptions.Quick ? 1 : 5) : 10;
-            foreach (JsonElement test in group.GetProperty("tests").EnumerateArray().Take(count))
-            {
-                using XmssPrivateKey key = XmssPrivateKey.FromSeed(parameters, Hex(test, "skSeed"), Hex(test, "skPrf"), Hex(test, "publicSeed"), -1);
-                Check.Equal(Hex(test, "publicKey"), key.PublicKey, $"KAT key generation {parameters.Name}: public key");
-                Check.Equal(Hex(test, "secretKey"), key.ExportState(), $"KAT key generation {parameters.Name}: private key");
-                keys++;
-            }
+            Assert.That(key.PublicKey.ToArray(), Is.EqualTo(Hex(test, "publicKey")), "public key");
+            Assert.That(key.ExportState(), Is.EqualTo(Hex(test, "secretKey")), "private key");
         }
-        foreach (JsonElement group in root.GetProperty("sigGen").EnumerateArray())
-        {
-            XmssParameters parameters = ByOid(group);
-            byte[] publicKey = Hex(group, "publicKey");
-            foreach (JsonElement test in group.GetProperty("tests").EnumerateArray())
-            {
-                uint q = test.GetProperty("q").GetUInt32();
-                using XmssPrivateKey key = XmssPrivateKey.FromSeed(parameters, Hex(group, "skSeed"), Hex(group, "skPrf"), Hex(group, "publicSeed"), -1, q);
-                Check.Equal(publicKey, key.PublicKey, "KAT signature generation: public key");
-                byte[] signature = new byte[key.SignatureLength];
-                key.Sign(Hex(test, "message"), signature);
-                byte[] expected = Hex(test, "signature");
-                // The vectors give the signed message (signature followed by the message), as the reference implementation does.
-                Check.Equal(expected.AsSpan(0, signature.Length), signature, $"KAT signature generation at index {q}");
-                Check.Equal(Hex(test, "message"), expected.AsSpan(signature.Length), "the vector's signed message ends with the message");
-                Check.True(XmssVerifier.Verify(publicKey, Hex(test, "message"), signature));
-                signatures++;
-                if (TestOptions.Quick && signatures >= 3) goto verification;
-            }
-        }
-    verification:
-        foreach (JsonElement group in root.GetProperty("sigVer").EnumerateArray())
-        {
-            byte[] publicKey = Hex(group, "publicKey");
-            foreach (JsonElement test in group.GetProperty("tests").EnumerateArray())
-            {
-                bool expected = test.GetProperty("testPassed").GetBoolean();
-                byte[] message = Hex(test, "message"), signed = Hex(test, "signature");
-                int length = XmssParameters.TryGet(group.GetProperty("oid").GetUInt32(), out XmssParameters? p) ? p.SignatureLength : 0;
-                // A signed message is the signature followed by the message; a damaged one may also change the length.
-                bool actual = signed.Length >= length && XmssVerifier.Verify(publicKey, signed.AsSpan(length), signed.AsSpan(0, length));
-                Check.Equal(message.Length, signed.Length - length, "the vector's signed message ends with the message");
-                Check.True(expected == actual, $"KAT verification ({test.GetProperty("comment").GetString()}) expected {expected}");
-                if (expected) passed++; else failed++;
-            }
-        }
-        Check.True(keys >= 11 && passed >= 3 && failed >= 10, "the known-answer file was read");
     }
 
-    private static byte[] Seed(string label) => Check.Bytes("xmss seed " + label, 32);
-
-    /// <summary>Key and signatures of the library against the simple second implementation, for the real XMSS and every XMSS^MT parameter set and for small shapes.</summary>
-    [Test]
-    public void Reference()
+    /// <summary>Signatures at given indices, byte for byte.</summary>
+    [TestCaseSource(nameof(Vectors), new object[] { "sigGen" })]
+    public void SignatureGeneration(JsonElement group, JsonElement test)
     {
-        byte[] message = Check.Bytes("xmss reference message", 150);
+        byte[] publicKey = Hex(group, "publicKey"), message = Hex(test, "message"), expected = Hex(test, "signature");
+        using XmssPrivateKey key = XmssPrivateKey.FromSeed(ByOid(group), Hex(group, "skSeed"), Hex(group, "skPrf"), Hex(group, "publicSeed"), -1, test.GetProperty("q").GetUInt32());
+        Assert.That(key.PublicKey.ToArray(), Is.EqualTo(publicKey), "public key");
+        byte[] signature = new byte[key.SignatureLength];
+        key.Sign(message, signature);
+        using (Assert.EnterMultipleScope())
+        {
+            // The vectors give the signed message (signature followed by the message), as the reference implementation does.
+            Assert.That(expected, Is.EqualTo((byte[])[.. signature, .. message]), "signature");
+            Assert.That(XmssVerifier.Verify(publicKey, message, signature), Is.True);
+        }
+    }
+
+    /// <summary>Good and damaged signatures.</summary>
+    [TestCaseSource(nameof(Vectors), new object[] { "sigVer" })]
+    public void Verification(JsonElement group, JsonElement test)
+    {
+        byte[] message = Hex(test, "message"), signed = Hex(test, "signature");
+        int length = XmssParameters.TryGet(group.GetProperty("oid").GetUInt32(), out XmssParameters? p) ? p.SignatureLength : 0;
+        // A signed message is the signature followed by the message; a damaged one may also change the length.
+        bool actual = signed.Length >= length && XmssVerifier.Verify(Hex(group, "publicKey"), signed.AsSpan(length), signed.AsSpan(0, length));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(signed.Length - length, Is.EqualTo(message.Length), "the vector's signed message ends with the message");
+            Assert.That(actual, Is.EqualTo(test.GetProperty("testPassed").GetBoolean()), test.GetProperty("comment").GetString());
+        }
+    }
+
+    private static byte[] Seed(string label) => TestData.Bytes("xmss seed " + label, 32);
+
+    private static IEnumerable<TestCaseData> ReferenceCases()
+    {
         // Small shapes: every layering, signatures at every index of a tree and across the tree boundaries.
         foreach ((int h, int d) in new[] { (4, 1), (6, 3), (6, 2), (8, 4), (4, 2) })
-            Compare(new XmssShape(0, h, d), $"small {h}/{d}", message, Enumerable.Range(0, 1 << h).Select(i => (ulong)i).ToArray());
+            yield return Case(new XmssShape(0, h, d), $"small {h}/{d}", Enumerable.Range(0, 1 << h).Select(i => (ulong)i).ToArray());
 
         // The XMSS^MT sets with trees of height 5 (the reference takes a few seconds per tree of height 10).
         foreach (XmssMtParameters set in new[] { XmssMtParameters.Sha2_20_4_256, XmssMtParameters.Sha2_40_8_256, XmssMtParameters.Sha2_60_12_256 })
         {
             ulong last = (1UL << set.Height) - 1;
-            Compare(set.Shape, set.Name, message, [0, 1, 31, 32, 33, 1UL << 10, (1UL << 15) + 7, last >> 1, last - 1, last]);
+            yield return Case(set.Shape, set.Name, [0, 1, 31, 32, 33, 1UL << 10, (1UL << 15) + 7, last >> 1, last - 1, last]);
         }
-        if (TestOptions.Quick) return;
+
         // Trees of height 10: one signature each (key generation and a signature need all leaves of every layer).
         foreach (XmssMtParameters set in new[] { XmssMtParameters.Sha2_20_2_256, XmssMtParameters.Sha2_40_4_256 })
-            Compare(set.Shape, set.Name, message, [1025]);
-        Compare(XmssParameters.Sha2_10_256.Shape, XmssParameters.Sha2_10_256.Name, message, [0, 513]);
+            yield return Case(set.Shape, set.Name, [1025]);
+        yield return Case(XmssParameters.Sha2_10_256.Shape, XmssParameters.Sha2_10_256.Name, [0, 513]);
+
+        static TestCaseData Case(XmssShape shape, string name, ulong[] indices) => new TestCaseData(shape, name, indices).SetArgDisplayNames(name);
     }
+
+    /// <summary>Key and signatures of the library against the simple second implementation, for the real XMSS and every XMSS^MT parameter set and for small shapes.</summary>
+    [TestCaseSource(nameof(ReferenceCases))]
+    public void Reference(object shape, string name, ulong[] indices) => Compare((XmssShape)shape, name, TestData.Bytes("xmss reference message", 150), indices);
 
     private static void Compare(XmssShape shape, string name, byte[] message, ulong[] indices)
     {
@@ -146,7 +147,7 @@ public class XmssTests
         XmssReference reference = new(shape.Height, shape.Layers, skSeed, skPrf, pubSeed);
         byte[] root = reference.Root();
         using XmssCore first = XmssCore.Create(shape, skSeed, skPrf, pubSeed, indices[0], 1);
-        Check.Equal(root, first.Root, $"root of {name}");
+        Assert.That(first.Root.ToArray(), Is.EqualTo(root), $"root of {name}");
         byte[] publicKey = [.. BitConverter.GetBytes(shape.Oid).Reverse(), .. root, .. pubSeed];
         for (int i = 0; i < indices.Length; i++)
         {
@@ -156,9 +157,12 @@ public class XmssTests
                 byte[] mine = new byte[shape.SignatureLength];
                 core.Sign(message, mine);
                 byte[] theirs = reference.Sign(indices[i], message, root);
-                Check.Equal(theirs, mine, $"signature {indices[i]} of {name}");
-                Check.True(XmssVerification.Verify(shape, publicKey, message, theirs), $"library verifies the reference signature {indices[i]} of {name}");
-                Check.True(XmssReference.Verify(shape.Height, shape.Layers, root, pubSeed, message, mine), $"reference verifies the library signature {indices[i]} of {name}");
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(mine, Is.EqualTo(theirs), $"signature {indices[i]} of {name}");
+                    Assert.That(XmssVerification.Verify(shape, publicKey, message, theirs), Is.True, $"library verifies the reference signature {indices[i]} of {name}");
+                    Assert.That(XmssReference.Verify(shape.Height, shape.Layers, root, pubSeed, message, mine), Is.True, $"reference verifies the library signature {indices[i]} of {name}");
+                }
             }
             finally { if (i != 0) core.Dispose(); }
         }
@@ -167,68 +171,77 @@ public class XmssTests
     [Test]
     public void Failures()
     {
-        byte[] message = Check.Bytes("xmss failure message", 90);
+        byte[] message = TestData.Bytes("xmss failure message", 90);
         using XmssPrivateKey key = XmssPrivateKey.FromSeed(XmssParameters.Sha2_10_256, Seed("f1"), Seed("f2"), Seed("f3"));
         using XmssPrivateKey other = XmssPrivateKey.FromSeed(XmssParameters.Sha2_10_256, Seed("g1"), Seed("g2"), Seed("g3"));
         byte[] signature = new byte[key.SignatureLength];
-        Check.Equal(2500, key.Sign(message, signature));
+        Assert.That(key.Sign(message, signature), Is.EqualTo(2500));
         CheckRejections(key.PublicKey.ToArray(), other.PublicKey.ToArray(), message, signature, 4, 10, XmssVerifier.Verify, "XMSS");
         byte[] publicKey = key.PublicKey.ToArray();
         // Another OID of the same length, an unknown OID, the XMSS^MT verifier on an XMSS key.
         byte[] otherOid = (byte[])publicKey.Clone();
         otherOid[3] = 2;
-        Check.True(!XmssVerifier.Verify(otherOid, message, signature), "other OID");
+        Assert.That(XmssVerifier.Verify(otherOid, message, signature), Is.False, "other OID");
         otherOid[3] = 9;
-        Check.True(!XmssVerifier.Verify(otherOid, message, signature), "unknown OID");
-        Check.True(!XmssMtVerifier.Verify(publicKey, message, signature), "XMSS signature, XMSS^MT verifier");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(XmssVerifier.Verify(otherOid, message, signature), Is.False, "unknown OID");
+            Assert.That(XmssMtVerifier.Verify(publicKey, message, signature), Is.False, "XMSS signature, XMSS^MT verifier");
+        }
         // An index beyond the tree.
         byte[] beyond = (byte[])signature.Clone();
         BinaryPrimitives.WriteUInt32BigEndian(beyond, 1024);
-        Check.True(!XmssVerifier.Verify(publicKey, message, beyond), "index 1024");
+        Assert.That(XmssVerifier.Verify(publicKey, message, beyond), Is.False, "index 1024");
         BinaryPrimitives.WriteUInt32BigEndian(beyond, uint.MaxValue);
-        Check.True(!XmssVerifier.Verify(publicKey, message, beyond), "index 2^32 - 1");
+        Assert.That(XmssVerifier.Verify(publicKey, message, beyond), Is.False, "index 2^32 - 1");
         BinaryPrimitives.WriteUInt32BigEndian(beyond, BinaryPrimitives.ReadUInt32BigEndian(signature) ^ 1);
-        Check.True(!XmssVerifier.Verify(publicKey, message, beyond), "another index");
+        Assert.That(XmssVerifier.Verify(publicKey, message, beyond), Is.False, "another index");
 
         using XmssMtPrivateKey mt = XmssMtPrivateKey.FromSeed(XmssMtParameters.Sha2_20_4_256, Seed("m1"), Seed("m2"), Seed("m3"));
         using XmssMtPrivateKey mtOther = XmssMtPrivateKey.FromSeed(XmssMtParameters.Sha2_20_4_256, Seed("n1"), Seed("n2"), Seed("n3"));
         byte[] mtSignature = new byte[mt.SignatureLength];
         mt.Sign(message, mtSignature);
         CheckRejections(mt.PublicKey.ToArray(), mtOther.PublicKey.ToArray(), message, mtSignature, 3, 20, XmssMtVerifier.Verify, "XMSS^MT");
-        Check.True(!XmssVerifier.Verify(mt.PublicKey, message, mtSignature), "XMSS^MT signature, XMSS verifier");
+        Assert.That(XmssVerifier.Verify(mt.PublicKey, message, mtSignature), Is.False, "XMSS^MT signature, XMSS verifier");
         byte[] mtBeyond = (byte[])mtSignature.Clone();
         mtBeyond[0] = 0x10;
-        Check.True(!XmssMtVerifier.Verify(mt.PublicKey, message, mtBeyond), "index 2^20 or more");
+        Assert.That(XmssMtVerifier.Verify(mt.PublicKey, message, mtBeyond), Is.False, "index 2^20 or more");
 
         // Arguments.
-        Check.Throws<ArgumentException>(() => XmssPrivateKey.FromSeed(XmssParameters.Sha2_10_256, new byte[31], new byte[32], new byte[32]), "short SK_SEED");
-        Check.Throws<ArgumentException>(() => XmssPrivateKey.FromSeed(XmssParameters.Sha2_10_256, new byte[32], new byte[33], new byte[32]), "long SK_PRF");
-        Check.Throws<ArgumentException>(() => XmssPrivateKey.FromSeed(XmssParameters.Sha2_10_256, new byte[32], new byte[32], []), "no PUB_SEED");
-        Check.Throws<ArgumentOutOfRangeException>(() => XmssPrivateKey.FromSeed(XmssParameters.Sha2_10_256, new byte[32], new byte[32], new byte[32], 1, 1025), "index beyond the tree");
+        Assert.That(() => XmssPrivateKey.FromSeed(XmssParameters.Sha2_10_256, new byte[31], new byte[32], new byte[32]), Throws.InstanceOf<ArgumentException>(), "short SK_SEED");
+        Assert.That(() => XmssPrivateKey.FromSeed(XmssParameters.Sha2_10_256, new byte[32], new byte[33], new byte[32]), Throws.InstanceOf<ArgumentException>(), "long SK_PRF");
+        Assert.That(() => XmssPrivateKey.FromSeed(XmssParameters.Sha2_10_256, new byte[32], new byte[32], []), Throws.InstanceOf<ArgumentException>(), "no PUB_SEED");
+        Assert.That(() => XmssPrivateKey.FromSeed(XmssParameters.Sha2_10_256, new byte[32], new byte[32], new byte[32], 1, 1025), Throws.InstanceOf<ArgumentOutOfRangeException>(), "index beyond the tree");
         // Zero or fewer threads mean all processors, and give the same key.
         using (XmssPrivateKey oneThread = XmssPrivateKey.FromSeed(XmssParameters.Sha2_10_256, new byte[32], new byte[32], new byte[32], 1))
             foreach (int threads in new[] { 0, -1, -7 })
             {
                 using XmssPrivateKey all = XmssPrivateKey.FromSeed(XmssParameters.Sha2_10_256, new byte[32], new byte[32], new byte[32], threads);
-                Check.Equal(oneThread.PublicKey, all.PublicKey, $"{threads} threads");
+                Assert.That(all.PublicKey.ToArray(), Is.EqualTo(oneThread.PublicKey.ToArray()), $"{threads} threads");
             }
-        Check.Throws<ArgumentException>(() => key.Sign(message, new byte[signature.Length - 1]), "short signature buffer");
+        Assert.That(() => key.Sign(message, new byte[signature.Length - 1]), Throws.InstanceOf<ArgumentException>(), "short signature buffer");
         XmssPrivateKey disposed = XmssPrivateKey.FromSeed(XmssParameters.Sha2_10_256, Seed("d1"), Seed("d2"), Seed("d3"));
         disposed.Dispose();
-        Check.Throws<ObjectDisposedException>(() => disposed.Sign(message, new byte[disposed.SignatureLength]), "signing after Dispose");
+        Assert.That(() => disposed.Sign(message, new byte[disposed.SignatureLength]), Throws.InstanceOf<ObjectDisposedException>(), "signing after Dispose");
     }
 
     private delegate bool VerifyFunction(ReadOnlySpan<byte> publicKey, ReadOnlySpan<byte> message, ReadOnlySpan<byte> signature);
 
     private static void CheckRejections(byte[] publicKey, byte[] otherKey, byte[] message, byte[] signature, int indexLength, int height, VerifyFunction verify, string name)
     {
-        Check.True(verify(publicKey, message, signature), name + ": valid signature");
-        Check.True(!verify(publicKey, message.AsSpan(0, message.Length - 1), signature), name + ": shorter message");
-        Check.True(!verify(publicKey, [.. message, 0], signature), name + ": longer message");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(verify(publicKey, message, signature), Is.True, name + ": valid signature");
+            Assert.That(verify(publicKey, message.AsSpan(0, message.Length - 1), signature), Is.False, name + ": shorter message");
+            Assert.That(verify(publicKey, [.. message, 0], signature), Is.False, name + ": longer message");
+        }
         byte[] changed = (byte[])message.Clone(); changed[17] ^= 4;
-        Check.True(!verify(publicKey, changed, signature), name + ": changed message");
-        Check.True(!verify(publicKey, [], signature), name + ": empty message");
-        Check.True(!verify(otherKey, message, signature), name + ": other key");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(verify(publicKey, changed, signature), Is.False, name + ": changed message");
+            Assert.That(verify(publicKey, [], signature), Is.False, name + ": empty message");
+            Assert.That(verify(otherKey, message, signature), Is.False, name + ": other key");
+        }
         int r = indexLength, wots = r + 32, path = wots + 67 * 32;
         // Changed bytes in the index, randomness, first, middle and last chain value, the path and the end.
         List<int> positions = [0, indexLength - 1, r, r + 31, wots, wots + 31, wots + 67 * 16, path - 1, path, path + 31, signature.Length - 33, signature.Length - 1];
@@ -237,52 +250,66 @@ public class XmssTests
         {
             byte[] bad = (byte[])signature.Clone();
             bad[position] ^= 0x01;
-            Check.True(!verify(publicKey, message, bad), $"{name}: signature changed at {position}");
+            Assert.That(verify(publicKey, message, bad), Is.False, $"{name}: signature changed at {position}");
         }
-        Check.True(!verify(publicKey, message, signature.AsSpan(0, signature.Length - 1)), name + ": short signature");
-        Check.True(!verify(publicKey, message, [.. signature, 0]), name + ": long signature");
-        Check.True(!verify(publicKey, message, []), name + ": empty signature");
-        Check.True(!verify(publicKey, message, signature.AsSpan(0, 4)), name + ": tiny signature");
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(verify(publicKey, message, signature.AsSpan(0, signature.Length - 1)), Is.False, name + ": short signature");
+            Assert.That(verify(publicKey, message, [.. signature, 0]), Is.False, name + ": long signature");
+            Assert.That(verify(publicKey, message, []), Is.False, name + ": empty signature");
+            Assert.That(verify(publicKey, message, signature.AsSpan(0, 4)), Is.False, name + ": tiny signature");
+        }
         for (int i = 0; i < publicKey.Length; i += 3)
         {
             byte[] bad = (byte[])publicKey.Clone();
             bad[i] ^= 0x80;
-            Check.True(!verify(bad, message, signature), $"{name}: public key changed at {i}");
+            Assert.That(verify(bad, message, signature), Is.False, $"{name}: public key changed at {i}");
         }
-        Check.True(!verify(publicKey.AsSpan(0, publicKey.Length - 1), message, signature), name + ": short public key");
-        Check.True(!verify([.. publicKey, 0], message, signature), name + ": long public key");
-        Check.True(!verify([], message, signature), name + ": no public key");
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(verify(publicKey.AsSpan(0, publicKey.Length - 1), message, signature), Is.False, name + ": short public key");
+            Assert.That(verify([.. publicKey, 0], message, signature), Is.False, name + ": long public key");
+            Assert.That(verify([], message, signature), Is.False, name + ": no public key");
+        }
     }
 
     /// <summary>The index of a signature never repeats; after the last one signing throws and changes nothing.</summary>
     [Test]
     public void Exhaustion()
     {
-        byte[] message = Check.Bytes("xmss exhaustion", 20);
+        byte[] message = TestData.Bytes("xmss exhaustion", 20);
         using (XmssPrivateKey key = XmssPrivateKey.FromSeed(XmssParameters.Sha2_10_256, Seed("e1"), Seed("e2"), Seed("e3"), 1, 1020))
         {
-            Check.Equal(4UL, key.RemainingSignatures);
+            Assert.That(key.RemainingSignatures, Is.EqualTo(4UL));
             byte[] signature = new byte[key.SignatureLength];
             for (uint i = 1020; i < 1024; i++)
             {
-                Check.Equal(i, key.NextIndex);
+                Assert.That(key.NextIndex, Is.EqualTo(i));
                 key.Sign(message, signature);
-                Check.Equal(i, BinaryPrimitives.ReadUInt32BigEndian(signature));
-                Check.True(XmssVerifier.Verify(key.PublicKey, message, signature), $"signature {i}");
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(BinaryPrimitives.ReadUInt32BigEndian(signature), Is.EqualTo(i));
+                    Assert.That(XmssVerifier.Verify(key.PublicKey, message, signature), Is.True, $"signature {i}");
+                }
             }
             byte[] before = key.ExportState();
             byte[] untouched = new byte[key.SignatureLength];
-            Check.Throws<InvalidOperationException>(() => key.Sign(message, untouched), "signing after the last index");
-            Check.Throws<InvalidOperationException>(() => key.Sign(message, untouched), "signing after the last index, again");
-            Check.True(untouched.All(b => b == 0), "nothing is written when signing fails");
-            Check.Equal(before, key.ExportState(), "the state does not change");
-            Check.Equal(0UL, key.RemainingSignatures);
+            Assert.That(() => key.Sign(message, untouched), Throws.InstanceOf<InvalidOperationException>(), "signing after the last index");
+            Assert.That(() => key.Sign(message, untouched), Throws.InstanceOf<InvalidOperationException>(), "signing after the last index, again");
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(untouched.All(b => b == 0), Is.True, "nothing is written when signing fails");
+                Assert.That(key.ExportState(), Is.EqualTo(before), "the state does not change");
+                Assert.That(key.RemainingSignatures, Is.EqualTo(0UL));
+            }
             using XmssPrivateKey restored = XmssPrivateKey.ImportState(before);
-            Check.Equal(0UL, restored.RemainingSignatures);
-            Check.Throws<InvalidOperationException>(() => restored.Sign(message, untouched), "an imported exhausted key");
+            Assert.That(restored.RemainingSignatures, Is.EqualTo(0UL));
+            Assert.That(() => restored.Sign(message, untouched), Throws.InstanceOf<InvalidOperationException>(), "an imported exhausted key");
         }
         using (XmssPrivateKey key = XmssPrivateKey.FromSeed(XmssParameters.Sha2_10_256, Seed("e1"), Seed("e2"), Seed("e3"), 1, 1024))
-            Check.Throws<InvalidOperationException>(() => key.Sign(message, new byte[key.SignatureLength]), "a key made at the end");
+            Assert.That(() => key.Sign(message, new byte[key.SignatureLength]), Throws.InstanceOf<InvalidOperationException>(), "a key made at the end");
 
         // Concurrent signing: every index once.
         using (XmssPrivateKey key = XmssPrivateKey.FromSeed(XmssParameters.Sha2_10_256, Seed("c1"), Seed("c2"), Seed("c3"), 1, 1010))
@@ -295,8 +322,11 @@ public class XmssTests
                 try { key.Sign(message, signature); Interlocked.Increment(ref counts[BinaryPrimitives.ReadUInt32BigEndian(signature) - 1010]); }
                 catch (InvalidOperationException) { Interlocked.Increment(ref failures); }
             });
-            Check.True(counts.Take(14).All(c => c == 1), "fourteen keys, twenty threads: every index once");
-            Check.Equal(6, failures);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(counts.Take(14).All(c => c == 1), Is.True, "fourteen keys, twenty threads: every index once");
+                Assert.That(failures, Is.EqualTo(6));
+            }
         }
 
         // XMSS^MT with small trees: the whole key in order, every signature against the simple implementation.
@@ -311,13 +341,13 @@ public class XmssTests
             byte[] signature = new byte[shape.SignatureLength];
             for (ulong i = 0; i < 1UL << h; i++)
             {
-                Check.Equal(i, core.NextIndex);
+                Assert.That(core.NextIndex, Is.EqualTo(i));
                 core.Sign(message, signature);
-                if (i % (ulong)step == 0 || i == (1UL << h) - 1) Check.Equal(reference.Sign(i, message, root), signature, $"{h}/{d}: signature {i} in sequence");
-                else Check.True(XmssVerification.Verify(shape, publicKey, message, signature), $"{h}/{d}: signature {i} verifies");
+                if (i % (ulong)step == 0 || i == (1UL << h) - 1) Assert.That(signature, Is.EqualTo(reference.Sign(i, message, root)), $"{h}/{d}: signature {i} in sequence");
+                else Assert.That(XmssVerification.Verify(shape, publicKey, message, signature), Is.True, $"{h}/{d}: signature {i} verifies");
             }
-            Check.Equal(0UL, core.RemainingSignatures);
-            Check.Throws<InvalidOperationException>(() => core.Sign(message, signature), $"{h}/{d}: after the last index");
+            Assert.That(core.RemainingSignatures, Is.EqualTo(0UL));
+            Assert.That(() => core.Sign(message, signature), Throws.InstanceOf<InvalidOperationException>(), $"{h}/{d}: after the last index");
         }
     }
 
@@ -325,37 +355,43 @@ public class XmssTests
     [Test]
     public void State()
     {
-        byte[] message = Check.Bytes("xmss state", 33);
+        byte[] message = TestData.Bytes("xmss state", 33);
         using (XmssPrivateKey key = XmssPrivateKey.FromSeed(XmssParameters.Sha2_10_256, Seed("t1"), Seed("t2"), Seed("t3")))
         {
             byte[] signature = new byte[key.SignatureLength];
             for (int i = 0; i < 3; i++) key.Sign(message, signature);
             byte[] state = key.ExportState();
-            Check.Equal(key.StateLength, state.Length);
-            Check.Equal(4 + 4 + 128, state.Length);
+            Assert.That(state.Length, Is.EqualTo(key.StateLength));
+            Assert.That(state.Length, Is.EqualTo(4 + 4 + 128));
             using XmssPrivateKey restored = XmssPrivateKey.ImportState(state);
-            Check.Equal(3U, restored.NextIndex);
-            Check.Equal(key.PublicKey, restored.PublicKey);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(restored.NextIndex, Is.EqualTo(3U));
+                Assert.That(restored.PublicKey.ToArray(), Is.EqualTo(key.PublicKey.ToArray()));
+            }
             byte[] fromRestored = new byte[key.SignatureLength], fromOriginal = new byte[key.SignatureLength];
             restored.Sign(message, fromRestored);
             key.Sign(message, fromOriginal);
-            Check.Equal(3U, BinaryPrimitives.ReadUInt32BigEndian(fromRestored));
-            Check.Equal(fromOriginal, fromRestored, "the imported key signs like the original");
-            Check.Equal(key.ExportState(), restored.ExportState());
-            // Damaged states.
-            Check.Throws<ArgumentException>(() => XmssPrivateKey.ImportState(state.AsSpan(0, state.Length - 1)), "short state");
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(BinaryPrimitives.ReadUInt32BigEndian(fromRestored), Is.EqualTo(3U));
+                Assert.That(fromRestored, Is.EqualTo(fromOriginal), "the imported key signs like the original");
+                Assert.That(restored.ExportState(), Is.EqualTo(key.ExportState()));
+                // Damaged states.
+                Assert.That(() => XmssPrivateKey.ImportState(state.AsSpan(0, state.Length - 1)), Throws.InstanceOf<ArgumentException>(), "short state");
+            }
             byte[] bad = (byte[])state.Clone();
             bad[3] = 7;
-            Check.Throws<ArgumentException>(() => XmssPrivateKey.ImportState(bad), "unknown OID");
+            Assert.That(() => XmssPrivateKey.ImportState(bad), Throws.InstanceOf<ArgumentException>(), "unknown OID");
             bad = (byte[])state.Clone();
             bad[8 + 64 + 5] ^= 1;      // the root
-            Check.Throws<ArgumentException>(() => XmssPrivateKey.ImportState(bad), "root that does not match the seeds");
+            Assert.That(() => XmssPrivateKey.ImportState(bad), Throws.InstanceOf<ArgumentException>(), "root that does not match the seeds");
             bad = (byte[])state.Clone();
             bad[8 + 3] ^= 1;           // SK_SEED
-            Check.Throws<ArgumentException>(() => XmssPrivateKey.ImportState(bad), "seed that does not match the root");
+            Assert.That(() => XmssPrivateKey.ImportState(bad), Throws.InstanceOf<ArgumentException>(), "seed that does not match the root");
             bad = (byte[])state.Clone();
             BinaryPrimitives.WriteUInt32BigEndian(bad.AsSpan(4), 1025);
-            Check.Throws<ArgumentOutOfRangeException>(() => XmssPrivateKey.ImportState(bad), "index beyond the tree");
+            Assert.That(() => XmssPrivateKey.ImportState(bad), Throws.InstanceOf<ArgumentOutOfRangeException>(), "index beyond the tree");
         }
 
         using (XmssMtPrivateKey key = XmssMtPrivateKey.FromSeed(XmssMtParameters.Sha2_20_4_256, Seed("u1"), Seed("u2"), Seed("u3")))
@@ -365,14 +401,17 @@ public class XmssTests
             {
                 for (int i = 0; i < count; i++) key.Sign(message, signature);
                 byte[] state = key.ExportState();
-                Check.Equal(4 + 3 + 128, state.Length);
+                Assert.That(state.Length, Is.EqualTo(4 + 3 + 128));
                 using XmssMtPrivateKey restored = XmssMtPrivateKey.ImportState(state);
-                Check.Equal(key.NextIndex, restored.NextIndex);
+                Assert.That(restored.NextIndex, Is.EqualTo(key.NextIndex));
                 byte[] fromRestored = new byte[key.SignatureLength], fromOriginal = new byte[key.SignatureLength];
                 restored.Sign(message, fromRestored);
                 key.Sign(message, fromOriginal);
-                Check.Equal(fromOriginal, fromRestored, "the imported XMSS^MT key signs like the original");
-                Check.True(XmssMtVerifier.Verify(key.PublicKey, message, fromRestored));
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(fromRestored, Is.EqualTo(fromOriginal), "the imported XMSS^MT key signs like the original");
+                    Assert.That(XmssMtVerifier.Verify(key.PublicKey, message, fromRestored), Is.True);
+                }
             }
         }
 
@@ -388,32 +427,32 @@ public class XmssTests
                 using XmssCore restored = XmssCore.ImportState(shape, running.ExportStateBytes(), 1);
                 restored.Sign(message, sig);
                 running.Sign(message, sig2);
-                Check.Equal(sig2, sig, $"state at index {i}");
+                Assert.That(sig, Is.EqualTo(sig2), $"state at index {i}");
             }
             else running.Sign(message, sig);
         }
         // A state with the largest index of a 40-bit key fits its field; an exhausted one too.
-        Check.Equal(4 + 6 + 128, new XmssShape(3, 40, 8).StateIndexLength + 4 + 128);
+        Assert.That(new XmssShape(3, 40, 8).StateIndexLength + 4 + 128, Is.EqualTo(4 + 6 + 128));
     }
 
     /// <summary>The number of threads changes nothing.</summary>
     [Test]
     public void Parallelism()
     {
-        byte[] message = Check.Bytes("xmss parallel", 7);
+        byte[] message = TestData.Bytes("xmss parallel", 7);
         using XmssPrivateKey one = XmssPrivateKey.FromSeed(XmssParameters.Sha2_10_256, Seed("p1"), Seed("p2"), Seed("p3"), 1, 77);
         byte[] expected = new byte[one.SignatureLength];
         one.Sign(message, expected);
         foreach (int threads in new[] { 2, 3, 7, -1, 0 })
         {
             using XmssPrivateKey many = XmssPrivateKey.FromSeed(XmssParameters.Sha2_10_256, Seed("p1"), Seed("p2"), Seed("p3"), threads, 77);
-            Check.Equal(one.PublicKey, many.PublicKey, $"{threads} threads");
+            Assert.That(many.PublicKey.ToArray(), Is.EqualTo(one.PublicKey.ToArray()), $"{threads} threads");
             byte[] signature = new byte[expected.Length];
             many.Sign(message, signature);
-            Check.Equal(expected, signature, $"{threads} threads: signature");
+            Assert.That(signature, Is.EqualTo(expected), $"{threads} threads: signature");
         }
         using XmssMtPrivateKey mt1 = XmssMtPrivateKey.FromSeed(XmssMtParameters.Sha2_20_2_256, Seed("q1"), Seed("q2"), Seed("q3"), 1);
         using XmssMtPrivateKey mt4 = XmssMtPrivateKey.FromSeed(XmssMtParameters.Sha2_20_2_256, Seed("q1"), Seed("q2"), Seed("q3"), 4);
-        Check.Equal(mt1.PublicKey, mt4.PublicKey);
+        Assert.That(mt4.PublicKey.ToArray(), Is.EqualTo(mt1.PublicKey.ToArray()));
     }
 }

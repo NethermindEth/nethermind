@@ -1,6 +1,6 @@
 # Nethermind.PQ.Test
 
-The tests of `Nethermind.PQ` and `Nethermind.PQ.Ethereum`. Long tests are shortened or skipped unless `NETHERMIND_PQ_FULL_TESTS=1` is set.
+The tests of `Nethermind.PQ` and `Nethermind.PQ.Ethereum`. Tests that take long are explicit, in the category `LongRunning`; the filter `TestCategory=LongRunning` runs them.
 
 ## Test vectors
 
