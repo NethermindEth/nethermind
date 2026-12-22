@@ -49,7 +49,7 @@ public sealed class ArkivStateSyncRunner(
     private const int ChunksInFlight = 2;
     // A serving node answers with nothing while it processes a block, so an empty chunk is asked for again.
     private const int EmptyChunkAttempts = 5;
-    // The store built from a state file, with its tries and its index, takes four to five times the size of the file.
+    // The store built from a state file, with its tries and its index, takes three to five times the size of the file.
     private const int StoreBytesPerFileByte = 6;
     private const int AccountBytes = Address.Size + 32 + sizeof(ulong);
     private static readonly TimeSpan Pause = TimeSpan.FromSeconds(2);
@@ -257,7 +257,7 @@ public sealed class ArkivStateSyncRunner(
         Task<byte[]> import = Task.Factory.StartNew(() => chain.ImportState(header, control), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         while (await Task.WhenAny(import, Task.Delay(ProgressInterval, CancellationToken.None)) != import)
         {
-            if (_logger.IsInfo) _logger.Info($"Arkiv state sync: building the store and computing its state root, {control.Rows:N0} rows");
+            if (_logger.IsInfo) _logger.Info($"Arkiv state sync: building the store and computing its state root, {control.Rows:N0} rows read and written so far");
         }
         try
         {
