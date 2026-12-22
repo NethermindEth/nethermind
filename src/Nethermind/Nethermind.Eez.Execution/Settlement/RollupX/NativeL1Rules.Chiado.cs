@@ -73,7 +73,7 @@ internal sealed partial class NativeL1Rules
     private static GethGenesisJson ChiadoExecutionGenesis(ChainSpecJson preset, GethGenesisConfigJson config)
     {
         ChainSpecGenesisJson genesis = preset.Genesis ?? throw Invalid("missing Chiado genesis");
-        Dictionary<Address, GethGenesisAllocJson> allocations = [];
+        Dictionary<AddressAsKey, GethGenesisAllocJson?> allocations = [];
         foreach ((string address, AllocationJson account) in preset.Accounts ?? throw Invalid("missing Chiado allocations"))
         {
             if (account.BuiltIn is not null && account.Balance is null) continue;

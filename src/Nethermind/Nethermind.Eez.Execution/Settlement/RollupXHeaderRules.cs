@@ -27,7 +27,6 @@ public sealed class RollupXHeaderRules(ISpecProvider specProvider, EezChainRules
         IReleaseSpec spec = specProvider.GetSpec(number, timestamp);
         BlockHeader header = new(parent.Hash!, Keccak.OfAnEmptySequenceRlp, beneficiary, UInt256.Zero, number, EezChainRules.RollupXBlockGasLimit, timestamp, extraData)
         {
-            TotalDifficulty = parent.TotalDifficulty,
             MixHash = prevRandao,
             Nonce = 0,
             ParentBeaconBlockRoot = Keccak.Zero,
