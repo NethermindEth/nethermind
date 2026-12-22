@@ -47,9 +47,10 @@ public class EthStatsIntegrationTests
     }
 
     [Test]
-    public async Task HandleIncomingMessageAsync_sends_history_in_ascending_order()
+    public async Task HandleIncomingMessageAsync_sends_history_in_ascending_order_unless_sender_is_backed_up([Values] bool backedUp)
     {
         IMessageSender sender = Substitute.For<IMessageSender>();
+        sender.IsBackedUp.Returns(backedUp);
         IBlockTree blockTree = Substitute.For<IBlockTree>();
         EthStatsIntegration integration = CreateIntegration(sender, blockTree);
         CoreBlock firstBlock = Build.A.Block.WithNumber(1).TestObject;
@@ -62,10 +63,11 @@ public class EthStatsIntegrationTests
 
         await integration.HandleIncomingMessageAsync("""{"emit":["history",{"min":1,"max":2}]}""");
 
-        _ = sender.Received(1).SendAsync(
+        _ = sender.Received(backedUp ? 0 : 1).SendAsync(
             Arg.Any<IWebsocketClient>(),
             Arg.Is<HistoryMessage>(message => HasHistoryBlocks(message, 1, 2)),
             null);
+        blockTree.Received(backedUp ? 0 : 2).FindBlock(Arg.Any<ulong>(), Arg.Any<BlockTreeLookupOptions>());
     }
 
     [Test]

@@ -253,7 +253,7 @@ public class IPResolverTests
     public async Task Unavailable_family_source_is_tried_once_per_attempt()
     {
         IIPSource ipv6Source = Substitute.For<IIPSource>();
-        ipv6Source.TryGetIP(Arg.Any<CancellationToken>()).Returns(Task.FromResult((false, IPAddress.IPv6None)));
+        ipv6Source.TryGetIP(Arg.Any<CancellationToken>()).Returns(Task.FromResult<(bool, IPAddress?)>((false, IPAddress.IPv6None)));
         await using IPResolver ipResolver = CreateResolver(
             new NetworkConfig(),
             family => family == AddressFamily.InterNetwork ? [SuccessfulSource("8.8.8.8")] : [ipv6Source]);
@@ -890,7 +890,7 @@ public class IPResolverTests
 
     private sealed class StubIpSource(Func<Task<(bool Success, IPAddress Ip)>> resolve) : IIPSource
     {
-        public Task<(bool Success, IPAddress Ip)> TryGetIP(CancellationToken cancellationToken = default) => resolve().WaitAsync(cancellationToken);
+        public async Task<(bool Success, IPAddress? Ip)> TryGetIP(CancellationToken cancellationToken = default) => await resolve().WaitAsync(cancellationToken);
     }
 
     private sealed class BlockingIpSource(bool completeOnCancellation) : IIPSource
@@ -898,7 +898,7 @@ public class IPResolverTests
         public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public bool Cancelled { get; private set; }
 
-        public async Task<(bool Success, IPAddress Ip)> TryGetIP(CancellationToken cancellationToken = default)
+        public async Task<(bool Success, IPAddress? Ip)> TryGetIP(CancellationToken cancellationToken = default)
         {
             Started.SetResult();
             try

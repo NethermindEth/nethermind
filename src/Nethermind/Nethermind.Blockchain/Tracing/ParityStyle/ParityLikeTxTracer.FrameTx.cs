@@ -162,7 +162,7 @@ public partial class ParityLikeTxTracer : IFrameTxReceiptTracer
             {
                 _lastFrameOperation.Pc = frameIndex;
                 _lastFrameOperation.Cost = _frames[frameIndex].ExecutionGasLimit;
-                _lastFrameOperation.Op = _frames[frameIndex].Mode is FrameMode.Verify or FrameMode.Assert ? Instruction.STATICCALL : Instruction.CALL;
+                _lastFrameOperation.Op = _frames[frameIndex].IsStatic ? Instruction.STATICCALL : Instruction.CALL;
                 _frameOperations ??= new ParityVmOperationTrace?[_frames.Length];
                 _frameOperations[frameIndex] = _lastFrameOperation;
                 _lastFrameOperation = null;
@@ -217,7 +217,7 @@ public partial class ParityLikeTxTracer : IFrameTxReceiptTracer
             ParityTraceAction action = tracer.RentAction();
             action.TraceAddress = tracer.RentTraceAddress(1);
             action.Type = "call";
-            action.CallType = frame.Mode is FrameMode.Verify or FrameMode.Assert ? "staticcall" : "call";
+            action.CallType = frame.IsStatic ? "staticcall" : "call";
             action.From = frame.Mode == FrameMode.Sender ? tx.SenderAddress : Eip8141Constants.EntryPointAddress;
             action.To = frame.Target ?? tx.SenderAddress;
             action.Value = frame.Value;

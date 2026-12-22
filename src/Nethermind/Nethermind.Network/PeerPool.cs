@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading;
@@ -24,7 +25,7 @@ namespace Nethermind.Network
 {
     public class PeerPool : IPeerPool
     {
-        private PeriodicTimer _peerPersistenceTimer;
+        private PeriodicTimer? _peerPersistenceTimer;
         private Task? _storageCommitTask;
 
         private readonly INodeSource _nodeSource;
@@ -190,19 +191,36 @@ namespace Nethermind.Network
             return GetOrAdd(node);
         }
 
-        public bool TryGet(PublicKey id, out Peer peer) => Peers.TryGetValue(id, out peer);
+        public bool TryGet(PublicKey id, [NotNullWhen(true)] out Peer? peer) => Peers.TryGetValue(id, out peer);
 
-        public bool TryRemove(PublicKey id, out Peer peer)
+        public bool TryRemove(PublicKey id, [NotNullWhen(true)] out Peer? peer)
         {
             if (!Peers.TryRemove(id, out peer))
                 return false;
 
+            // Disconnected outside the lock: the disconnect handlers take the peer manager's session lock,
+            // which the IN path holds while it waits for this one.
+            ISession? inSession;
+            ISession? outSession;
             lock (peer.SessionLock)
             {
-                peer.InSession?.MarkDisconnected(DisconnectReason.PeerRemoved, DisconnectType.Local, "admin_removePeer");
-                peer.OutSession?.MarkDisconnected(DisconnectReason.PeerRemoved, DisconnectType.Local, "admin_removePeer");
-                peer.InSession = null;
-                peer.OutSession = null;
+                inSession = peer.InSession;
+                outSession = peer.OutSession;
+            }
+
+            while (inSession is not null || outSession is not null)
+            {
+                inSession?.MarkDisconnected(DisconnectReason.PeerRemoved, DisconnectType.Local, "admin_removePeer");
+                outSession?.MarkDisconnected(DisconnectReason.PeerRemoved, DisconnectType.Local, "admin_removePeer");
+                lock (peer.SessionLock)
+                {
+                    if (peer.InSession == inSession) peer.InSession = null;
+                    if (peer.OutSession == outSession) peer.OutSession = null;
+                    // A session attached during the disconnect is closed too: the peer is out of the pool and,
+                    // after the removal event below, out of the active peers, so nothing else tracks it.
+                    inSession = peer.InSession;
+                    outSession = peer.OutSession;
+                }
             }
             PeerRemoved?.Invoke(this, new PeerEventArgs(peer));
             return true;
@@ -210,7 +228,7 @@ namespace Nethermind.Network
 
         public Peer Replace(ISession session)
         {
-            if (Peers.TryRemove(session.ObsoleteRemoteNodeId, out Peer previousPeer))
+            if (Peers.TryRemove(session.ObsoleteRemoteNodeId!, out Peer? previousPeer))
             {
                 // this should happen
                 if (previousPeer.InSession == session || previousPeer.OutSession == session)
@@ -240,14 +258,14 @@ namespace Nethermind.Network
 
             _peerPersistenceTimer = new PeriodicTimer(TimeSpan.FromMilliseconds(_networkConfig.PeersPersistenceInterval));
 
-            _storageCommitTask = RunPeerCommit();
+            _storageCommitTask = RunPeerCommit(_peerPersistenceTimer);
         }
 
-        private async Task RunPeerCommit()
+        private async Task RunPeerCommit(PeriodicTimer peerPersistenceTimer)
         {
             CancellationToken token = _cancellationTokenSource.Token;
             while (!token.IsCancellationRequested
-                && await _peerPersistenceTimer.WaitForNextTickAsync(token))
+                && await peerPersistenceTimer.WaitForNextTickAsync(token))
             {
                 try
                 {

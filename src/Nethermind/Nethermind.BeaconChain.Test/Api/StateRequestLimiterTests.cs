@@ -11,6 +11,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.AspNetCore.Server.Kestrel.Core.Features;
 using Microsoft.Extensions.Logging;
@@ -292,9 +293,36 @@ public class StateRequestLimiterTests
     }
 
     [Test]
-    public async Task A_client_that_stops_reading_cannot_hold_its_permit_past_the_deadline(
+    public Task A_client_that_stops_reading_cannot_hold_its_permit_past_the_deadline(
         [Values(1, 40)] int totalSeconds,
-        [Values(Download, "/eth/v2/beacon/blocks/head", "/eth/v1/beacon/execution_payload_envelopes/head", "/eth/v1/beacon/blobs/head", "/eth/v1/debug/fork_choice", "/eth/v1/debug/beacon/fork_choice", "/eth/v1/debug/beacon/fork_choice/")] string path)
+        [Values(Download, "/eth/v2/beacon/blocks/head", "/eth/v1/beacon/execution_payload_envelopes/head", "/eth/v1/beacon/blobs/head", "/eth/v1/debug/fork_choice", "/eth/v1/debug/beacon/fork_choice", "/eth/v1/debug/beacon/fork_choice/")] string path) =>
+        AssertStalledResponseReleasesItsPermitAsync(totalSeconds, path, async c =>
+        {
+            byte[] chunk = new byte[64 * 1024];
+            while (true)
+            {
+                await c.Response.Body.WriteAsync(chunk, c.RequestAborted);
+                await c.Response.Body.FlushAsync(c.RequestAborted);
+            }
+        });
+
+    /// <summary>
+    /// A write that ignores <see cref="HttpContext.RequestAborted"/> stays blocked on a client that stopped reading until the
+    /// connection is aborted, so only the limiter's eager abort at the deadline lets the handler return and release its permits.
+    /// </summary>
+    [Test]
+    public Task A_write_that_ignores_the_deadline_token_is_unblocked_by_the_abort_at_the_deadline([Values(1, 40)] int totalSeconds) =>
+        AssertStalledResponseReleasesItsPermitAsync(totalSeconds, Download, async c =>
+        {
+            byte[] chunk = new byte[64 * 1024];
+            for (int written = 0; written < 32 * 1024 * 1024; written += chunk.Length)
+            {
+                await c.Response.Body.WriteAsync(chunk, CancellationToken.None);
+                await c.Response.Body.FlushAsync(CancellationToken.None);
+            }
+        });
+
+    private static async Task AssertStalledResponseReleasesItsPermitAsync(int totalSeconds, string path, Func<HttpContext, Task> writeResponse)
     {
         int idleSeconds = totalSeconds == 1 ? 120 : 1;
         using StateRequestLimiter limiter = new(new BeaconApiConfig { StateDownloadsPerMinutePerClient = 0, StateResponseTimeoutSeconds = totalSeconds, StateResponseIdleTimeoutSeconds = idleSeconds });
@@ -304,15 +332,10 @@ public class StateRequestLimiterTests
         await using WebApplication app = builder.Build();
         app.Use(limiter.InvokeAsync);
         using SemaphoreSlim started = new(0);
-        app.MapGet(path, async c =>
+        app.MapGet(path, c =>
         {
             started.Release();
-            byte[] chunk = new byte[64 * 1024];
-            while (true)
-            {
-                await c.Response.Body.WriteAsync(chunk, c.RequestAborted);
-                await c.Response.Body.FlushAsync(c.RequestAborted);
-            }
+            return writeResponse(c);
         });
         await app.StartAsync();
         int port = new Uri(app.Urls.First()).Port;
@@ -363,6 +386,44 @@ public class StateRequestLimiterTests
         using HttpClient client = new() { BaseAddress = new Uri(app.Urls.First()) };
         await Assert.ThrowsAsync<HttpRequestException>(async () => await client.GetByteArrayAsync(Download).WaitAsync(Wait),
             "a truncated state must not be served as a complete 200");
+    }
+
+    /// <summary>
+    /// The deadline's callbacks run on the timer thread while the handler resumes on another, so a handler that ends at the
+    /// deadline, by returning or by letting the cancellation unwind, can finish the request before the limiter's abort callback
+    /// runs; the server would then end the cut-off response as a complete one. The test holds the callbacks until the request
+    /// completes, so the handler always wins.
+    /// </summary>
+    [Test]
+    public async Task A_handler_that_ends_at_the_deadline_still_has_its_response_aborted([Values] bool handlerCatches)
+    {
+        using StateRequestLimiter limiter = new(new BeaconApiConfig { StateDownloadsPerMinutePerClient = 0, StateResponseTimeoutSeconds = 1 });
+        DefaultHttpContext request = StateRequest(Download, "192.0.2.7");
+        AbortRecorder lifetime = new();
+        request.Features.Set<IHttpRequestLifetimeFeature>(lifetime);
+        TaskCompletionSource<bool> abortedWhenDone = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        Task invocation = limiter.InvokeAsync(request, async c =>
+        {
+            // Newer than the limiter's abort callback, so it runs before it; never disposed, as disposing would wait for it.
+            _ = c.RequestAborted.Register(() => abortedWhenDone.Task.Wait(Wait));
+            if (!handlerCatches)
+            {
+                await Task.Delay(Timeout.Infinite, c.RequestAborted);
+                return;
+            }
+
+            try
+            {
+                await Task.Delay(Timeout.Infinite, c.RequestAborted);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        });
+        _ = invocation.ContinueWith(_ => abortedWhenDone.SetResult(lifetime.Aborted), TaskContinuationOptions.ExecuteSynchronously);
+
+        Assert.That(await abortedWhenDone.Task.WaitAsync(Wait), Is.True, "the response must be aborted before the request completes");
     }
 
     [Test]
@@ -564,6 +625,13 @@ public class StateRequestLimiterTests
         public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
         public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
         public override void SetLength(long value) => throw new NotSupportedException();
+    }
+
+    private sealed class AbortRecorder : IHttpRequestLifetimeFeature
+    {
+        public CancellationToken RequestAborted { get; set; }
+        public bool Aborted { get; private set; }
+        public void Abort() => Aborted = true;
     }
 
     private static DefaultHttpContext StateRequest(string path, string client)

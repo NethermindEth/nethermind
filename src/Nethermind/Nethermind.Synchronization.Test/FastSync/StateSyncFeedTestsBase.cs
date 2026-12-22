@@ -77,7 +77,7 @@ public abstract class StateSyncFeedTestsBase(
         return remoteStorageTree;
     }
 
-    protected IContainer PrepareDownloader(RemoteDbContext remote, Action<SyncPeerMock>? mockMutator = null, int syncDispatcherAllocateTimeoutMs = 10, Action<ContainerBuilder>? configureBuilder = null)
+    protected IContainer PrepareDownloader(RemoteDbContext remote, Action<SyncPeerMock>? mockMutator = null, int syncDispatcherAllocateTimeoutMs = 10, Action<ContainerBuilder>? configureBuilder = null, bool useFlatDb = false)
     {
         SyncPeerMock[] syncPeers = new SyncPeerMock[defaultPeerCount];
         for (int i = 0; i < defaultPeerCount; i++)
@@ -91,7 +91,7 @@ public abstract class StateSyncFeedTestsBase(
             syncPeers[i] = mock;
         }
 
-        ContainerBuilder builder = BuildTestContainerBuilder(remote, syncDispatcherAllocateTimeoutMs)
+        ContainerBuilder builder = BuildTestContainerBuilder(remote, syncDispatcherAllocateTimeoutMs, useFlatDb)
             .AddSingleton<SyncPeerMock[]>(syncPeers);
 
         configureBuilder?.Invoke(builder);
@@ -111,15 +111,14 @@ public abstract class StateSyncFeedTestsBase(
         return builder.Build();
     }
 
-    protected ContainerBuilder BuildTestContainerBuilder(RemoteDbContext remote, int syncDispatcherAllocateTimeoutMs = 10)
+    protected ContainerBuilder BuildTestContainerBuilder(RemoteDbContext remote, int syncDispatcherAllocateTimeoutMs = 10, bool useFlatDb = false)
     {
         ContainerBuilder containerBuilder = new ContainerBuilder()
-            // These tests exercise the patricia state-sync feed (trie-node download) directly and verify via
-            // PatriciaSnapTrieFactory/LocalDbContext, so they pin the patricia backend.
             .AddModule(new TestNethermindModule(new ConfigProvider(new SyncConfig()
             {
-                FastSync = true
-            }, new FlatDbConfig { Enabled = false })))
+                FastSync = true,
+                SnapSync = useFlatDb
+            }, new FlatDbConfig { Enabled = useFlatDb })))
             .AddDecorator<ISyncConfig>((_, syncConfig) => // Need to be a decorator because `TestEnvironmentModule` override `SyncDispatcherAllocateTimeoutMs` for other tests, but we need specific value.
             {
                 syncConfig.SyncDispatcherAllocateTimeoutMs = syncDispatcherAllocateTimeoutMs; // there is a test for requested nodes which get affected if allocate timeout
@@ -140,7 +139,6 @@ public abstract class StateSyncFeedTestsBase(
             .AddKeyedSingleton<IDb>(DbNames.State, (_) => new TestMemDb())
             .AddSingleton<INodeStorage>((ctx) => new NodeStorage(ctx.ResolveNamed<IDb>(DbNames.State)))
 
-            .AddSingleton<ISnapTrieFactory, PatriciaSnapTrieFactory>()
             .AddSingleton<IStateSyncTestOperation, LocalDbContext>()
 
             // Substitute the sync mode selector so StateSyncRunner.RunStateSyncRounds'
@@ -170,6 +168,8 @@ public abstract class StateSyncFeedTestsBase(
                 return strategy;
             });
 
+        if (!useFlatDb) containerBuilder.AddSingleton<ISnapTrieFactory, PatriciaSnapTrieFactory>();
+
         containerBuilder.RegisterBuildCallback((ctx) =>
         {
             ctx.Resolve<ISyncPeerPool>().Start();
@@ -178,10 +178,12 @@ public abstract class StateSyncFeedTestsBase(
         return containerBuilder;
     }
 
-    protected async Task ActivateAndWait(SafeContext safeContext, int timeout = TimeoutLength, bool failOnTimeout = true)
+    protected async Task ActivateAndWait(SafeContext safeContext, int timeout = TimeoutLength, bool failOnTimeout = true, bool includeSnap = false)
     {
         using CancellationTokenSource roundCancellation = CancellationTokenSource.CreateLinkedTokenSource(safeContext.CancellationToken);
-        Task feedTask = safeContext.RunFeed(roundCancellation.Token);
+        Task feedTask = includeSnap
+            ? safeContext.RunSync(roundCancellation.Token)
+            : safeContext.RunFeed(roundCancellation.Token);
 
         Task completed = await Task.WhenAny(
             feedTask,
@@ -257,6 +259,8 @@ public abstract class StateSyncFeedTestsBase(
 
         public Task RunFeed(CancellationToken cancellationToken) => stateSyncRunner.Value.RunStateSyncRounds(cancellationToken);
 
+        public Task RunSync(CancellationToken cancellationToken) => stateSyncRunner.Value.Run(cancellationToken);
+
         public void Dispose()
         {
             if (_isDisposed) return;
@@ -274,6 +278,9 @@ public abstract class StateSyncFeedTestsBase(
         public void SaveNode(Hash256? address, in TreePath path, in ValueHash256 hash, ReadOnlySpan<byte> data) => inner.SaveNode(address, path, hash, data);
         public void EnsureStorageEmpty(in ValueHash256 address) => inner.EnsureStorageEmpty(address);
         public void FinalizeSync(BlockHeader pivotHeader) => inner.FinalizeSync(pivotHeader);
+        public bool HasStagedRoot(BlockHeader pivotHeader) => inner.HasStagedRoot(pivotHeader);
+        public void PublishVerifiedRoot(BlockHeader pivotHeader) => inner.PublishVerifiedRoot(pivotHeader);
+        public void ReleaseVerifiedRoot() => inner.ReleaseVerifiedRoot();
         public bool VerifyState(BlockHeader pivotHeader, CancellationToken cancellationToken) =>
             verifyState(pivotHeader, cancellationToken) && inner.VerifyState(pivotHeader, cancellationToken);
         public ITreeSyncVerificationContext CreateVerificationContext(byte[] rootNodeData) => inner.CreateVerificationContext(rootNodeData);
@@ -321,6 +328,9 @@ public abstract class StateSyncFeedTestsBase(
         }
 
         public int MaxResponseLength { get; set; } = int.MaxValue;
+        public int AccountRangeRequests;
+        public int StorageRangeRequests;
+        public int CodeRequests;
         public override byte ProtocolVersion { get; } = 67;
         public override string ClientId => "executorMock";
         public override PublicKey Id => Node.Id;
@@ -372,8 +382,27 @@ public abstract class StateSyncFeedTestsBase(
         public override Task<BlockHeader?> GetHeadBlockHeader(Hash256? hash, CancellationToken token) =>
             Task.FromResult(_blockTree?.Head?.Header);
 
-        public override Task<IByteArrayList> GetByteCodes(IReadOnlyList<ValueHash256> codeHashes, CancellationToken token) =>
-            Task.FromResult(_snapServer.GetByteCodes(codeHashes, long.MaxValue, token));
+        public override Task<AccountsAndProofs> GetAccountRange(AccountRange range, CancellationToken token)
+        {
+            Interlocked.Increment(ref AccountRangeRequests);
+            (IOwnedReadOnlyList<PathWithAccount> accounts, IByteArrayList proofs) =
+                _snapServer.GetAccountRanges(range.RootHash, range.StartingHash, range.LimitHash, long.MaxValue, token);
+            return Task.FromResult(new AccountsAndProofs { PathAndAccounts = accounts, Proofs = proofs });
+        }
+
+        public override Task<SlotsAndProofs> GetStorageRange(StorageRange range, CancellationToken token)
+        {
+            Interlocked.Increment(ref StorageRangeRequests);
+            (IOwnedReadOnlyList<IOwnedReadOnlyList<PathWithStorageSlot>> slots, IByteArrayList? proofs) =
+                _snapServer.GetStorageRanges(range.RootHash!, range.Accounts, range.StartingHash, range.LimitHash, long.MaxValue, token);
+            return Task.FromResult(new SlotsAndProofs { PathsAndSlots = slots, Proofs = proofs });
+        }
+
+        public override Task<IByteArrayList> GetByteCodes(IReadOnlyList<ValueHash256> codeHashes, CancellationToken token)
+        {
+            Interlocked.Increment(ref CodeRequests);
+            return Task.FromResult(_snapServer.GetByteCodes(codeHashes, long.MaxValue, token));
+        }
 
         public override Task<IByteArrayList> GetTrieNodes(AccountsToRefreshRequest request, CancellationToken token) =>
             GetTrieNodes(new GetTrieNodesRequest()

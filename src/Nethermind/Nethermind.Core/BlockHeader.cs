@@ -87,7 +87,6 @@ public class BlockHeader
     public Hash256? Random => MixHash;
     public ulong Nonce { get; set; }
     public Hash256? Hash { get; set; }
-    public UInt256? TotalDifficulty { get; set; }
     public UInt256 BaseFeePerGas;
     public Hash256? WithdrawalsRoot { get; set; }
     public Hash256? ParentBeaconBlockRoot { get; set; }
@@ -138,7 +137,6 @@ public class BlockHeader
             builder.AppendLine($"{indent}ExcessBlobGas: {ExcessBlobGas}");
         }
         builder.AppendLine($"{indent}IsPostMerge: {IsPostMerge}");
-        builder.AppendLine($"{indent}TotalDifficulty: {TotalDifficulty}");
         if (RequestsHash is not null)
         {
             builder.AppendLine($"{indent}RequestsHash: {RequestsHash}");
@@ -227,7 +225,6 @@ public class BlockHeader
         dst.MixHash = MixHash;
         dst.Nonce = Nonce;
         dst.TxRoot = TxRoot;
-        dst.TotalDifficulty = TotalDifficulty;
         dst.ReceiptsRoot = ReceiptsRoot;
         dst.BaseFeePerGas = BaseFeePerGas;
         dst.WithdrawalsRoot = WithdrawalsRoot;

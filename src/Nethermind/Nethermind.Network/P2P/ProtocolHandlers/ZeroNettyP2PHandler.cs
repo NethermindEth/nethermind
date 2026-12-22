@@ -44,6 +44,12 @@ public class ZeroNettyP2PHandler(ISession session, ILogManager logManager) : Sim
         if (SnappyEnabled)
         {
             ReadOnlyMemory<byte> snappyInput = content.Array.AsMemory(content.ArrayOffset + content.ReaderIndex, readableBytes);
+            if (SnappyDecoder.IsUncompressedDisconnect(input.PacketType, snappyInput.Span))
+            {
+                ReceiveMessage(ctx, input);
+                return;
+            }
+
             int uncompressedLength;
             try
             {

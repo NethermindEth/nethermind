@@ -16,14 +16,14 @@ namespace Nethermind.Synchronization.SnapSync
     {
         private const int ExtensionRlpChildIndex = 1;
 
-        public static (AddRangeResult result, bool moreChildrenToRight, List<PathWithAccount> storageRoots, List<ValueHash256> codeHashes, Hash256 actualRootHash) AddAccountRange(
+        public static (AddRangeResult result, bool moreChildrenToRight, List<PathWithAccount>? storageRoots, List<ValueHash256>? codeHashes, Hash256 actualRootHash) AddAccountRange(
             ISnapTrieFactory factory,
             ulong blockNumber,
             in ValueHash256 expectedRootHash,
             in ValueHash256 startingHash,
             in ValueHash256 limitHash,
             IReadOnlyList<PathWithAccount> accounts,
-            IByteArrayList proofs = null
+            IByteArrayList? proofs = null
         )
         {
             using ISnapTree<PathWithAccount> tree = factory.CreateStateTree();
@@ -33,17 +33,17 @@ namespace Nethermind.Synchronization.SnapSync
             if (result != AddRangeResult.OK)
                 return (result, true, null, null, tree.RootHash);
 
-            List<PathWithAccount> accountsWithStorage = [];
-            List<ValueHash256> codeHashes = [];
+            List<PathWithAccount>? accountsWithStorage = null;
+            List<ValueHash256>? codeHashes = null;
             for (int index = 0; index < accounts.Count; index++)
             {
                 PathWithAccount account = accounts[index];
 
                 if (account.Account.HasStorage && account.Path <= limitHash)
-                    accountsWithStorage.Add(account);
+                    (accountsWithStorage ??= []).Add(account);
 
                 if (account.Account.HasCode)
-                    codeHashes.Add(account.Account.CodeHash);
+                    (codeHashes ??= []).Add(account.Account.CodeHash);
             }
 
             return (AddRangeResult.OK, moreChildrenToRight, accountsWithStorage, codeHashes, tree.RootHash);
@@ -63,6 +63,9 @@ namespace Nethermind.Synchronization.SnapSync
             IByteArrayList? proofs = null
         )
         {
+            if (ContainsEmptyValue(slots))
+                return (AddRangeResult.InvalidProof, true, Keccak.EmptyTreeHash, false);
+
             using ISnapTree<PathWithStorageSlot> tree = factory.CreateStorageTree(account.Path);
 
             ValueHash256 effectiveLimitHash = limitHash ?? Keccak.MaxValue;
@@ -108,11 +111,32 @@ namespace Nethermind.Synchronization.SnapSync
             in ValueHash256 limitHash,
             IByteArrayList proofs)
         {
+            if (ContainsEmptyValue(slots))
+                return AddRangeResult.InvalidProof;
+
             using ISnapTree<PathWithStorageSlot> tree = factory.CreateStorageTree(account.Path);
             AddRangeResult result = BuildAndVerifyRoot(
                 tree, slots, startingHash, limitHash, account.Account.StorageRoot, keepLeftLeaf: false, proofs).result;
             if (result == AddRangeResult.OK) tree.Commit(ValueKeccak.Zero, ValueKeccak.MaxValue);
             return result;
+        }
+
+        /// <summary>
+        /// Whether any slot carries an empty value, which a storage range must not contain.
+        /// </summary>
+        /// <remarks>
+        /// An empty value is a deletion, not a slot: the trie drops it, so the root still verifies, while the flat
+        /// layout would store it.
+        /// </remarks>
+        private static bool ContainsEmptyValue(IReadOnlyList<PathWithStorageSlot> slots)
+        {
+            for (int i = 0; i < slots.Count; i++)
+            {
+                if (slots[i].SlotRlpValue is not { Length: > 0 })
+                    return true;
+            }
+
+            return false;
         }
 
         /// <summary>Converts entries to <see cref="PatriciaTree.BulkSetEntry"/>, tracking metrics.</summary>

@@ -48,4 +48,32 @@ public class BlockOverrideTests
         Assert.That(blockOverride.PrevRandaoFor(london ? London.Instance : Berlin.Instance),
             Is.EqualTo(london && hasPrevRandao ? TestItem.KeccakA : null));
     }
+
+    [Test]
+    public void A_number_override_clears_the_stale_parent_hash([Values(1UL, 10UL)] ulong offset)
+    {
+        BlockHeader header = Build.A.BlockHeader.WithNumber(3).WithParentHash(TestItem.KeccakA).TestObject;
+
+        BlockHeader result = new BlockOverride { Number = header.Number + offset }.ApplyTo(header);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Number, Is.EqualTo(header.Number + offset));
+            Assert.That(result.ParentHash, Is.Null);
+        }
+    }
+
+    [Test]
+    public void A_number_override_equal_to_the_header_keeps_the_parent_hash()
+    {
+        BlockHeader header = Build.A.BlockHeader.WithNumber(3).WithParentHash(TestItem.KeccakA).TestObject;
+
+        BlockHeader result = new BlockOverride { Number = header.Number }.ApplyTo(header);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Number, Is.EqualTo(header.Number));
+            Assert.That(result.ParentHash, Is.EqualTo(TestItem.KeccakA));
+        }
+    }
 }

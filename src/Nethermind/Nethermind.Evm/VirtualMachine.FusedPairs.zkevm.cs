@@ -111,6 +111,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 paired.AsSpan(FollowerHandlersLength, filled).CopyTo(paired.AsSpan(FollowerHandlersLength + filled));
         }
 
+        if (ZiskFlag.IsActive) ZiskArithmetic.SetUpDivision();
         RawCalliHelper.ConfigurePairs(handlers, paired);
         return paired;
     }
@@ -222,9 +223,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 if (handlers[(int)Instruction.MSTORE] == Entry(&ExecuteMStoreInsideBacking))
                     SetEntry(paired, (int)Instruction.MSTORE, Entry(&ExecutePush1MStore));
                 if (handlers[(int)Instruction.JUMP] == Entry(&ExecuteJumpToAnalyzedDestination))
-                    SetEntry(paired, (int)Instruction.JUMP, Entry(&ExecutePush1Jump<OffFlag>));
+                    SetEntry(paired, (int)Instruction.JUMP, Entry(&ExecutePush1Jump<OffFlag, OffFlag>));
                 if (handlers[(int)Instruction.JUMPI] == Entry(&ExecuteJumpIfToAnalyzedDestination))
-                    SetEntry(paired, (int)Instruction.JUMPI, Entry(&ExecutePush1Jump<OnFlag>));
+                    SetEntry(paired, (int)Instruction.JUMPI, Entry(&ExecutePush1Jump<OnFlag, OffFlag>));
                 if (handlers[(int)Instruction.SHL] == ShiftLeftStep.Handler &&
                     handlers[(int)Instruction.SUB] == BinaryStep<SubtractOperation>.Handler &&
                     handlers[(int)Instruction.AND] == BinaryStep<AndOperation>.Handler)
@@ -265,6 +266,13 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             Fuse<SwapStep<EvmInstructions.Op2>, SwapStep<EvmInstructions.Op1>>(handlers, paired, Instruction.SWAP2, Instruction.SWAP1);
             Fuse<SwapStep<EvmInstructions.Op2>, PopStep>(handlers, paired, Instruction.SWAP2, Instruction.POP);
             Fuse<DupStep<EvmInstructions.Op2>, BinaryStep<AddOperation>>(handlers, paired, Instruction.DUP2, Instruction.ADD);
+            if (ZiskFlag.IsActive)
+            {
+                Fuse<DupStep<EvmInstructions.Op1>, MulStep>(handlers, paired, Instruction.DUP1, Instruction.MUL);
+                Fuse<DupStep<EvmInstructions.Op2>, MulStep>(handlers, paired, Instruction.DUP2, Instruction.MUL);
+                Fuse<DupStep<EvmInstructions.Op3>, MulStep>(handlers, paired, Instruction.DUP3, Instruction.MUL);
+                Fuse<DupStep<EvmInstructions.Op4>, MulStep>(handlers, paired, Instruction.DUP4, Instruction.MUL);
+            }
             Fuse<DupStep<EvmInstructions.Op2>, DupStep<EvmInstructions.Op2>>(handlers, paired, Instruction.DUP2, Instruction.DUP2);
             Fuse<DupStep<EvmInstructions.Op3>, DupStep<EvmInstructions.Op2>>(handlers, paired, Instruction.DUP3, Instruction.DUP2);
             Fuse<DupStep<EvmInstructions.Op2>, SwapStep<EvmInstructions.Op1>>(handlers, paired, Instruction.DUP2, Instruction.SWAP1);
@@ -875,10 +883,15 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         /// Code shorter than 256 bytes pushes its destinations with PUSH1. A taken jump into the code that the bitmap does
         /// not hold yet pushes and goes to <see cref="ExecuteJumpToUnanalyzedDestination{TConditional}"/>. Every case that
         /// could fault - short gas, a full stack or a JUMPI's condition missing - runs the PUSH1 alone, and the jump after it.
+        /// <para>
+        /// Where the chain carries the handler cache, the first jump that passes the bound and the bitmap tests caches the
+        /// <typeparamref name="TVerified"/> variant at its PUSH1, which skips both: the destination is a constant of the
+        /// code, and a destination the bitmap holds stays in it for as long as the cache lives.
+        /// </para>
         /// </remarks>
         [SkipLocalsInit]
         [MethodImpl(MethodImplOptions.NoInlining)]
-        internal static EvmExceptionType ExecutePush1Jump<TConditional>(
+        internal static EvmExceptionType ExecutePush1Jump<TConditional, TVerified>(
             ref EvmStack stack,
             nuint gas,
             ref DispatchState state,
@@ -888,6 +901,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ref byte code,
             ref byte sp)
             where TConditional : struct, IFlag
+            where TVerified : struct, IFlag
         {
             if (head < EvmStack.MaxStackSize - 1 && (!TConditional.IsActive || head > 0))
             {
@@ -911,9 +925,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
                 nuint destination = Unsafe.Add(ref ip, 1);
                 ulong jumpGas = JumpAndJumpDestGas<TConditional>();
-                if (destination < (nuint)stack.CodeLength && TryCharge(ref gas, VeryLowGasCost.GasCost + jumpGas))
+                if ((TVerified.IsActive || destination < (nuint)stack.CodeLength) && TryCharge(ref gas, VeryLowGasCost.GasCost + jumpGas))
                 {
-                    if (!stack.IsAnalyzedJumpDestination(destination))
+                    if (!TVerified.IsActive && !stack.IsAnalyzedJumpDestination(destination))
                     {
                         // The analysis charges the jump itself.
                         gas += (nuint)jumpGas;
@@ -924,6 +938,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                         nint analyze = Entry(&ExecuteJumpToUnanalyzedDestination<TConditional>);
                         return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, analyze);
                     }
+
+                    if (CachesHandlers && !TVerified.IsActive)
+                        CacheVerified(handlers, ref ip, ref state, Entry(&ExecutePush1Jump<TConditional, OnFlag>));
 
                     if (TConditional.IsActive)
                     {
@@ -961,7 +978,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, next);
         }
 
-        /// <summary><see cref="ExecuteUncached"/> for the shared cache past the caches' memory bound, which stays empty.</summary>
+        /// <summary><see cref="ExecuteUncached"/> for the shared cache that dispatch does not write: it serves checked frames and frames past the caches' memory bound.</summary>
         [SkipLocalsInit]
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static EvmExceptionType ExecuteUncachedReadOnly(
@@ -1476,7 +1493,10 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 SetWord(ref Unsafe.Add(ref end, source), pushed);
             }
 
-            /// <remarks>On Airbender the slot above the top, which every stack has, is the exchange's scratch word.</remarks>
+            /// <remarks>
+            /// On Airbender and ZisK the slot above the top, which every stack has, is the exchange's scratch word: there a
+            /// word copy is a single instruction, against the eight loads and stores of a swap one limb pair at a time.
+            /// </remarks>
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public static void Apply(ref ulong end, ref byte opcode)
             {
@@ -1486,6 +1506,14 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                         Unsafe.AsPointer(ref Unsafe.Add(ref end, -LimbsPerWord)),
                         Unsafe.AsPointer(ref Unsafe.Add(ref end, -(TOpCount.Count + 1) * LimbsPerWord)),
                         Unsafe.AsPointer(ref end));
+                    return;
+                }
+
+                if (ZiskFlag.IsActive)
+                {
+                    CopyWord(ref Unsafe.Add(ref end, -LimbsPerWord), ref end);
+                    CopyWord(ref Unsafe.Add(ref end, -(TOpCount.Count + 1) * LimbsPerWord), ref Unsafe.Add(ref end, -LimbsPerWord));
+                    CopyWord(ref end, ref Unsafe.Add(ref end, -(TOpCount.Count + 1) * LimbsPerWord));
                     return;
                 }
 
@@ -1646,6 +1674,35 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             }
         }
 
+        /// <summary>MUL as a step of a fused pair, in the ZisK guest only.</summary>
+        /// <remarks>Every width takes the <c>mul</c> zkvmcall, written over the second word.</remarks>
+        internal readonly struct MulStep : IStackStep
+        {
+            public static int Inputs => 2;
+            public static int Growth => -1;
+            public static ulong GasCost => LowGasCost.GasCost;
+            public static nint Handler => Entry(&ExecuteMul);
+            public static bool TakesDuplicate => true;
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static void Apply(ref ulong end, ref byte opcode) =>
+                Multiply(ref Unsafe.Subtract(ref end, LimbsPerWord), ref Unsafe.Subtract(ref end, 2 * LimbsPerWord));
+
+            /// <remarks>The copy is the top factor and the old top word the second, which the product replaces.</remarks>
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static void ApplyToDuplicate(ref ulong end, int depth) =>
+                Multiply(ref Unsafe.Subtract(ref end, depth * LimbsPerWord), ref Unsafe.Subtract(ref end, LimbsPerWord));
+
+            /// <summary>Replaces <paramref name="product"/> with the low 256 bits of <paramref name="factor"/> times it.</summary>
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            private static void Multiply(ref ulong factor, ref ulong product)
+            {
+                Debug.Assert(ZiskFlag.IsActive);
+                ulong* low = (ulong*)Unsafe.AsPointer(ref product);
+                ZiskArithmetic.MultiplyLow((ulong*)Unsafe.AsPointer(ref factor), low, low);
+            }
+        }
+
         /// <summary>An operation <see cref="ExecuteBinary{TOperation}"/> runs, as a step of a fused pair.</summary>
         internal readonly struct BinaryStep<TOperation> : IStackStep
             where TOperation : struct, IStackBinaryOperation
@@ -1684,19 +1741,35 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     return;
                 }
 
+                if (ZiskFlag.IsActive && typeof(TOperation) == typeof(SubtractOperation))
+                {
+                    ulong* result = (ulong*)Unsafe.AsPointer(ref word);
+                    ZiskArithmetic.Subtract((ulong*)Unsafe.AsPointer(ref copied), result, result);
+                    return;
+                }
+
                 if (typeof(TOperation) == typeof(AddOperation))
                 {
+                    if (ZiskFlag.IsActive)
+                    {
+                        ulong* result = (ulong*)Unsafe.AsPointer(ref word);
+                        ZiskArithmetic.Add(result, (ulong*)Unsafe.AsPointer(ref copied), result);
+                        return;
+                    }
+
                     ulong left = word;
                     ulong sum = left + copied;
-                    word = sum;
                     ulong carry = sum < left ? 1UL : 0UL;
                     // Most additions add an offset or a length below 2^64, so only a carry reaches the limbs above.
                     if ((Unsafe.Add(ref copied, 1) | Unsafe.Add(ref copied, 2) | Unsafe.Add(ref copied, 3)) == 0)
                     {
+                        word = sum;
                         if (carry != 0 && ++Unsafe.Add(ref word, 1) == 0 && ++Unsafe.Add(ref word, 2) == 0)
                             Unsafe.Add(ref word, 3)++;
                         return;
                     }
+
+                    word = sum;
 
                     carry = AddLimbs(ref Unsafe.Add(ref word, 1), Unsafe.Add(ref copied, 1), carry);
                     carry = AddLimbs(ref Unsafe.Add(ref word, 2), Unsafe.Add(ref copied, 2), carry);

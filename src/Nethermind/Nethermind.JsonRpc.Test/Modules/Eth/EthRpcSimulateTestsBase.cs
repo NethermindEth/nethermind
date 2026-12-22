@@ -105,10 +105,11 @@ public class EthRpcSimulateTestsBase
         };
 
         TxPoolSender txSender = new(chain.TxPool,
-            new TxSealer(new Signer(chain.SpecProvider.ChainId, privateKey, LimboLogs.Instance), chain.Timestamper),
+            new TxSealer(new Signer(chain.SpecProvider.ChainId, privateKey, LimboLogs.Instance)),
             chain.NonceManager,
             chain.EthereumEcdsa,
-            chain.ChainHeadInfoProvider.SpecProvider);
+            chain.ChainHeadInfoProvider.SpecProvider,
+            chain.Timestamper);
 
         (Hash256? hash, AcceptTxResult? code) = await txSender.SendTransaction(tx, TxHandlingOptions.ManagedNonce | TxHandlingOptions.PersistentBroadcast);
         Assert.That(code, Is.EqualTo(AcceptTxResult.Accepted));

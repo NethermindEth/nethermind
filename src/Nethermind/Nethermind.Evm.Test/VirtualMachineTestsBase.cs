@@ -7,14 +7,17 @@ using System.Collections.Generic;
 using System.Numerics;
 using System.Text.Json;
 using System.Threading;
+using Autofac;
 using Nethermind.Blockchain;
 using Nethermind.Core;
+using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
 using Nethermind.Specs;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Core.Test.Modules;
 using Nethermind.Crypto;
 using Nethermind.Db;
 using Nethermind.Int256;
@@ -478,6 +481,24 @@ public abstract class VirtualMachineTestsBase
             byte[] actualValue = storageValue3.ToMinimalBigEndian();
             Assert.That(actualValue, Is.EqualTo(expectedValue.ToBigEndian().WithoutLeadingZeros().ToArray()), $"storage {storageCell}, call {_callIndex}");
         }
+    }
+
+    /// <summary>Executes <paramref name="tx"/> with the production transaction processor, recording a block access list over <see cref="VirtualMachineTestsBase.TestState"/>.</summary>
+    protected BlockAccessListAtIndex ExecuteRecordingBlockAccessList(Block block, Transaction tx, bool parallel)
+    {
+        using IContainer container = new ContainerBuilder()
+            .AddModule(new TestNethermindModule())
+            .AddSingleton<ISpecProvider>(SpecProvider)
+            .Build();
+        using ILifetimeScope scope = container.BeginLifetimeScope(builder => builder
+            .AddSingleton<IWorldState>(TestState)
+            .AddDecorator<IWorldState>((_, inner) => new TracedAccessWorldState(inner, parallel)));
+        TracedAccessWorldState tracedState = (TracedAccessWorldState)scope.Resolve<IWorldState>();
+        tracedState.SetGeneratingBlockAccessList(new BlockAccessListAtIndex());
+
+        scope.Resolve<ITransactionProcessor>().Execute(tx, new BlockExecutionContext(block.Header, SpecProvider.GetSpec(block.Header)), NullTxTracer.Instance);
+
+        return tracedState.GetGeneratingBlockAccessList()!;
     }
 
     protected void AssertCodeHash(Address address, Hash256 codeHash) => Assert.That(TestState.GetCodeHash(address), Is.EqualTo(codeHash), "code hash");

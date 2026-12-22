@@ -6,6 +6,27 @@ using Nethermind.Core;
 
 namespace Nethermind.Consensus
 {
+    /// <summary>Reports a clock-dependent rejection from the same validation attempt.</summary>
+    public interface ITimeDependentSealValidator : ISealValidator
+    {
+        /// <summary>Sets retryable only when advancing the local clock can change the result.</summary>
+        bool ValidateParams(BlockHeader parent, BlockHeader header, bool isUncle, out bool retryable);
+    }
+
+    /// <summary>Preserves the validation result for seals that depend on the clock.</summary>
+    public static class SealValidatorExtensions
+    {
+        /// <inheritdoc cref="ITimeDependentSealValidator.ValidateParams(BlockHeader, BlockHeader, bool, out bool)"/>
+        public static bool ValidateParams(this ISealValidator validator, BlockHeader parent, BlockHeader header, bool isUncle, out bool retryable)
+        {
+            if (validator is ITimeDependentSealValidator timed)
+                return timed.ValidateParams(parent, header, isUncle, out retryable);
+
+            retryable = false;
+            return validator.ValidateParams(parent, header, isUncle);
+        }
+    }
+
     public interface ISealValidator
     {
         bool ValidateParams(BlockHeader parent, BlockHeader header, bool isUncle = false);

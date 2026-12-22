@@ -69,6 +69,7 @@ public class FlatWorldStateModule(IFlatDbConfig flatDbConfig) : Module
                 ctx.Resolve<IBlocksConfig>(),
                 ctx.Resolve<ILogManager>(),
                 ctx.Resolve<IMetricsConfig>().EnableDetailedMetric))
+            .AddSingleton<FlatSyncState>()
             .AddSingleton<IResourcePool, ResourcePool>()
             .AddSingleton<INodeRecordBuffer, IFlatDbConfig>(c => new NodeRecordBuffer(c.TrieNodeLogEnabled ? 0 : c.CompressedNodeRecordBufferMemoryBudget, NodeRecordBuffer.DefaultGenerationBytes))
             .AddSingleton<ICompactionSchedule, CompactionSchedule>()
@@ -102,9 +103,9 @@ public class FlatWorldStateModule(IFlatDbConfig flatDbConfig) : Module
             .AddSingleton<IFlatStateRootIndex>((ctx) => new FlatStateRootIndex(
                 ctx.Resolve<IBlockTree>(),
                 ctx.Resolve<ISyncConfig>().SnapServingMaxDepth))
-            .AddSingleton<FlatTreeSyncStore, IPersistence, IPersistenceManager, ILogManager, FlatTrieVerifier, IComponentContext>(
-                (persistence, persistenceManager, logManager, trieVerifier, ctx) =>
-                    new FlatTreeSyncStore(persistence, persistenceManager, logManager, ctx.ResolveOptional<IHistoryPivotSeeder>(), trieVerifier))
+            .AddSingleton<FlatTreeSyncStore, IPersistence, IPersistenceManager, ILogManager, FlatTrieVerifier, FlatSyncState, IComponentContext>(
+                (persistence, persistenceManager, logManager, trieVerifier, syncState, ctx) =>
+                    new FlatTreeSyncStore(persistence, persistenceManager, logManager, ctx.ResolveOptional<IHistoryPivotSeeder>(), trieVerifier, syncState))
             .AddSingleton<FlatFullStateFinder>()
 
             // Persistences

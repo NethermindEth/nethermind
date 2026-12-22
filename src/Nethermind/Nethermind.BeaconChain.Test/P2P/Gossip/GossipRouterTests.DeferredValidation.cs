@@ -48,7 +48,7 @@ public partial class GossipRouterTests
     {
         List<PeerId> rejected = [];
         await using DeferredFixture fixture = await DeferredFixture.Create(maxPending: 8, maxPendingBytes: 1 << 20, TimeSpan.FromSeconds(30), reportRejected: (peer, _) => rejected.Add(peer));
-        byte[] block = BlockMessage(CurrentSlot);
+        byte[] block = GloasBlockMessage(CurrentSlot);
 
         await fixture.Receive(fixture.Sender, block);
         bool forwardedWhilePending = fixture.SentToNeighbor(block);
@@ -69,8 +69,8 @@ public partial class GossipRouterTests
     [Test]
     public async Task Message_past_the_pending_bound_is_throttled_and_validated_once_the_bound_frees([Values] bool byBytes)
     {
-        byte[] first = BlockMessage(CurrentSlot);
-        byte[] second = BlockMessage(CurrentSlot - 1);
+        byte[] first = GloasBlockMessage(CurrentSlot);
+        byte[] second = GloasBlockMessage(CurrentSlot - 1);
         int firstSize = new Message { Topic = BlockTopic, Data = ByteString.CopyFrom(first) }.CalculateSize();
         await using DeferredFixture fixture = await DeferredFixture.Create(maxPending: byBytes ? 64 : 1, maxPendingBytes: byBytes ? firstSize + 1 : 1 << 20, TimeSpan.FromSeconds(30));
         ulong throttledBefore = Metrics.BeaconChainGossipThrottled;
@@ -97,14 +97,14 @@ public partial class GossipRouterTests
         Rpc rpc = new();
         for (int i = 0; i <= share; i++)
         {
-            rpc.Publish.Add(new Message { Topic = BlockTopic, Data = ByteString.CopyFrom(BlockMessage(CurrentSlot - (ulong)i)) });
+            rpc.Publish.Add(new Message { Topic = BlockTopic, Data = ByteString.CopyFrom(GloasBlockMessage(CurrentSlot - (ulong)i)) });
         }
 
         await fixture.ReceiveRpc(fixture.Sender, rpc);
 
         int raisedFromSender = fixture.Raised.Count;
-        await fixture.Receive(fixture.Neighbor, BlockMessage(CurrentSlot - (ulong)share - 1));
-        Message vote = new() { Topic = GossipTopics.Topic(ForkDigest.Compute(Spec, Spec.GetEpoch(CurrentSlot)), GossipTopics.BeaconAggregateAndProof), Data = ByteString.CopyFrom([1]) };
+        await fixture.Receive(fixture.Neighbor, GloasBlockMessage(CurrentSlot - (ulong)share - 1));
+        Message vote = new() { Topic = DeferredFixture.AggregateTopic, Data = ByteString.CopyFrom([1]) };
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That((share, raisedFromSender), Is.EqualTo((2, 2)), "the message past the peer's share is throttled");
@@ -116,12 +116,12 @@ public partial class GossipRouterTests
     public async Task One_rpc_of_votes_or_columns_from_one_peer_is_held_to_its_share([Values] bool votes)
     {
         await using DeferredFixture fixture = await DeferredFixture.Create(maxPending: 128, maxPendingBytes: 1 << 24, TimeSpan.FromSeconds(30), maxPendingVotes: 128);
-        byte[] digest = ForkDigest.Compute(Spec, Spec.GetEpoch(CurrentSlot));
+        ForkDigest digest = ForkDigest.Compute(GloasSpec, GloasSpec.GetEpoch(CurrentSlot));
         string Topic(int index) => GossipTopics.Topic(digest, votes ? GossipTopics.BeaconAggregateAndProof : GossipTopics.DataColumnSidecarTopicName((ulong)index));
         MessageValidity[] messages = [.. Enumerable.Range(0, 128).Select(subnet => fixture.Validation.Verify(fixture.Sender,
             new Message { Topic = Topic(subnet), Data = ByteString.CopyFrom([(byte)subnet]) }))];
 
-        MessageValidity block = fixture.Validation.Verify(fixture.Sender, new Message { Topic = BlockTopic, Data = ByteString.CopyFrom(BlockMessage(CurrentSlot)) });
+        MessageValidity block = fixture.Validation.Verify(fixture.Sender, new Message { Topic = BlockTopic, Data = ByteString.CopyFrom(GloasBlockMessage(CurrentSlot)) });
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         int share = votes ? fixture.Validation.MaxPendingVotesPerNewSource : fixture.Validation.MaxPendingPerSource;
@@ -386,7 +386,7 @@ public partial class GossipRouterTests
         Message malformed = new() { Topic = DeferredFixture.AggregateTopic, Data = ByteString.CopyFrom([1]) };
         Assert.That(fixture.Validation.Verify(fixture.Sender, malformed), Is.EqualTo(MessageValidity.Deferred), "fixture: the malformed vote is reserved");
         time.Advance(TimeSpan.FromSeconds(32));
-        fixture.Validation.Verify(fixture.Neighbor, new Message { Topic = BlockTopic, Data = ByteString.CopyFrom(BlockMessage(CurrentSlot)) });
+        fixture.Validation.Verify(fixture.Neighbor, new Message { Topic = BlockTopic, Data = ByteString.CopyFrom(GloasBlockMessage(CurrentSlot)) });
         int reservedVotes = fixture.Validation.PendingVotes;
 
         await fixture.Validation.ValidateAsync(fixture.Sender, malformed);
@@ -402,7 +402,7 @@ public partial class GossipRouterTests
         await using DeferredFixture fixture = await DeferredFixture.Create(maxPending: 16, maxPendingBytes: 1 << 20, TimeSpan.FromSeconds(30));
         await fixture.CompleteVoteFromAsync(fixture.Sender, aggregatorIndex: 1, MessageValidity.Rejected);
 
-        await fixture.Receive(fixture.Sender, BlockMessage(CurrentSlot));
+        await fixture.Receive(fixture.Sender, GloasBlockMessage(CurrentSlot));
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(fixture.Validation.Verify(fixture.Sender, DeferredFixture.Vote(2)), Is.EqualTo(MessageValidity.Throttled), "fixture: the peer's votes are refused");
@@ -414,7 +414,7 @@ public partial class GossipRouterTests
     public async Task Block_verdict_neither_promotes_nor_marks_its_peer_for_votes([Values(MessageValidity.Accepted, MessageValidity.Rejected)] MessageValidity validity)
     {
         await using DeferredFixture fixture = await DeferredFixture.Create(maxPending: 16, maxPendingBytes: 1 << 20, TimeSpan.FromSeconds(30));
-        await fixture.Receive(fixture.Sender, BlockMessage(CurrentSlot));
+        await fixture.Receive(fixture.Sender, GloasBlockMessage(CurrentSlot));
         fixture.Raised.Single().Complete(validity);
 
         MessageValidity[] votes = [.. Enumerable.Range(1, 3).Select(index => fixture.Validation.Verify(fixture.Sender, DeferredFixture.Vote((ulong)index)))];
@@ -449,7 +449,7 @@ public partial class GossipRouterTests
                 await fixture.CompleteVoteFromAsync(fixture.Sender, aggregatorIndex: 2, MessageValidity.Ignored);
                 break;
             case "block rejected":
-                await fixture.Receive(fixture.Sender, BlockMessage(CurrentSlot));
+                await fixture.Receive(fixture.Sender, GloasBlockMessage(CurrentSlot));
                 fixture.Raised[^1].Complete(MessageValidity.Rejected);
                 Assert.That(rejected, Is.EqualTo(new[] { fixture.Sender }), "fixture: the block is rejected");
                 break;
@@ -593,7 +593,7 @@ public partial class GossipRouterTests
     {
         const int share = ColumnGossipRouter.PendingGloasVerdictsPerSource;
         await using DeferredFixture fixture = await DeferredFixture.Create(maxPending: share, maxPendingBytes: 1 << 24, TimeSpan.FromSeconds(30), gloasColumns: true);
-        byte[] digest = ForkDigest.Compute(Sepolia, Sepolia.GetEpoch(GloasColumnSlot));
+        ForkDigest digest = ForkDigest.Compute(Sepolia, Sepolia.GetEpoch(GloasColumnSlot));
         Message Column(ulong index, Hash256 root) => new()
         {
             Topic = GossipTopics.Topic(digest, GossipTopics.DataColumnSidecarTopicName(index)),
@@ -627,11 +627,11 @@ public partial class GossipRouterTests
             await fixture.CompleteVoteFromAsync(sources[i], aggregatorIndex: (ulong)(i + 1), MessageValidity.Accepted);
         }
 
-        string aggregates = GossipTopics.Topic(ForkDigest.Compute(Spec, Spec.GetEpoch(CurrentSlot)), GossipTopics.BeaconAggregateAndProof);
+        string aggregates = DeferredFixture.AggregateTopic;
         // One vote from each of three peers with an accepted vote: the third peer's share is free, so only the vote bound refuses its vote.
         MessageValidity[] votes = [.. sources.Select((peer, i) => fixture.Validation.Verify(peer, new Message { Topic = aggregates, Data = ByteString.CopyFrom([(byte)i]) }))];
 
-        MessageValidity block = fixture.Validation.Verify(fixture.Neighbor, new Message { Topic = BlockTopic, Data = ByteString.CopyFrom(BlockMessage(CurrentSlot)) });
+        MessageValidity block = fixture.Validation.Verify(fixture.Neighbor, new Message { Topic = BlockTopic, Data = ByteString.CopyFrom(GloasBlockMessage(CurrentSlot)) });
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(votes, Is.EqualTo(new[] { MessageValidity.Deferred, MessageValidity.Deferred, MessageValidity.Throttled }), "the vote bound refuses the third vote");
@@ -643,7 +643,7 @@ public partial class GossipRouterTests
     public async Task Verdict_not_given_in_time_is_abandoned_and_a_later_copy_is_validated_again()
     {
         await using DeferredFixture fixture = await DeferredFixture.Create(maxPending: 8, maxPendingBytes: 1 << 20, TimeSpan.FromMilliseconds(200));
-        byte[] block = BlockMessage(CurrentSlot);
+        byte[] block = GloasBlockMessage(CurrentSlot);
         ulong abandonedBefore = Metrics.BeaconChainGossipVerdictsAbandoned;
         ulong lateBefore = Metrics.BeaconChainGossipVerdictsLate;
 
@@ -673,7 +673,7 @@ public partial class GossipRouterTests
     public void Early_blocks_are_bounded_and_can_be_retried_after_the_queue_drains([Values] bool byBytes)
     {
         ManualTimestamper time = new(DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + CurrentSlot * Spec.SecondsPerSlot + 10));
-        GossipRouter router = new(Spec, new SlotClock(Spec, time), LimboLogs.Instance);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Spec, new SlotClock(Spec, time));
         int raised = 0;
         router.BeaconBlockReceived += (_, _) => raised++;
         byte[] transaction = new byte[byBytes ? 9 * 1024 * 1024 : 0];
@@ -688,19 +688,19 @@ public partial class GossipRouterTests
 
         int capacity = byBytes ? 3 : 64;
         for (int i = 0; i < capacity; i++)
-            Assert.That(router.HandleBeaconBlock(Message(i)), Is.EqualTo(MessageValidity.Ignored));
+            Assert.That(router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, Message(i)), Is.EqualTo(MessageValidity.Ignored));
         byte[] refused = Message(capacity);
-        Assert.That(router.HandleBeaconBlock(refused), Is.EqualTo(MessageValidity.Throttled));
-        Assert.That(router.HandleBeaconBlock(refused), Is.EqualTo(MessageValidity.Throttled), "refusal releases the seen claim");
+        Assert.That(router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, refused), Is.EqualTo(MessageValidity.Throttled));
+        Assert.That(router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, refused), Is.EqualTo(MessageValidity.Throttled), "refusal releases the seen claim");
 
         time.UtcNow = time.UtcNow.AddSeconds(Spec.SecondsPerSlot);
         router.ReleaseDueMessages();
-        router.HandleBeaconBlock(refused);
+        router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, refused);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(raised, Is.EqualTo(capacity + 1));
             time.UtcNow = time.UtcNow.AddSeconds(-(double)Spec.SecondsPerSlot);
-            Assert.That(router.HandleBeaconBlock(Message(capacity + 1)), Is.EqualTo(MessageValidity.Ignored), "draining returns the byte charge");
+            Assert.That(router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, Message(capacity + 1)), Is.EqualTo(MessageValidity.Ignored), "draining returns the byte charge");
         }
     }
 
@@ -708,7 +708,7 @@ public partial class GossipRouterTests
     public void Early_next_slot_block_is_ignored_at_once_and_imported_once_its_slot_starts()
     {
         ManualTimestamper timestamper = new(DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + CurrentSlot * Spec.SecondsPerSlot + 10));
-        GossipRouter router = new(Spec, new SlotClock(Spec, timestamper), LimboLogs.Instance);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Spec, new SlotClock(Spec, timestamper));
         List<GossipVerdict> raised = [];
         router.BeaconBlockReceived += (_, verdict) => raised.Add(verdict);
         GossipVerdict verdict = new(static _ => true, null);
@@ -728,7 +728,7 @@ public partial class GossipRouterTests
     public void Message_refused_for_local_load_is_checked_again_when_a_copy_arrives([Values] bool heldForItsSlot)
     {
         ManualTimestamper timestamper = new(DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + CurrentSlot * Spec.SecondsPerSlot + 10));
-        GossipRouter router = new(Spec, new SlotClock(Spec, timestamper), LimboLogs.Instance);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Spec, new SlotClock(Spec, timestamper));
         int raised = 0;
         router.BeaconBlockReceived += (_, verdict) =>
         {
@@ -753,16 +753,16 @@ public partial class GossipRouterTests
         ManualTimeProvider time = new();
         time.JumpUtc(TimeSpan.FromDays(20_000));
         await using DeferredFixture fixture = await DeferredFixture.Create(maxPending: 16, maxPendingBytes: 1 << 20, TimeSpan.FromSeconds(30), time: time);
-        string aggregates = GossipTopics.Topic(ForkDigest.Compute(Spec, Spec.GetEpoch(CurrentSlot)), GossipTopics.BeaconAggregateAndProof);
-        fixture.Validation.Verify(fixture.Sender, new Message { Topic = BlockTopic, Data = ByteString.CopyFrom(BlockMessage(CurrentSlot)) });
+        string aggregates = DeferredFixture.AggregateTopic;
+        fixture.Validation.Verify(fixture.Sender, new Message { Topic = BlockTopic, Data = ByteString.CopyFrom(GloasBlockMessage(CurrentSlot)) });
         fixture.Validation.Verify(fixture.Sender, new Message { Topic = aggregates, Data = ByteString.CopyFrom([1]) });
         (int pending, int votes) = (fixture.Validation.Pending, fixture.Validation.PendingVotes);
 
         time.Advance(TimeSpan.FromSeconds(29));
-        fixture.Validation.Verify(fixture.Neighbor, new Message { Topic = BlockTopic, Data = ByteString.CopyFrom(BlockMessage(CurrentSlot - 1)) });
+        fixture.Validation.Verify(fixture.Neighbor, new Message { Topic = BlockTopic, Data = ByteString.CopyFrom(GloasBlockMessage(CurrentSlot - 1)) });
         (int pendingBeforeExpiry, int votesBeforeExpiry) = (fixture.Validation.Pending, fixture.Validation.PendingVotes);
         time.Advance(TimeSpan.FromSeconds(3));
-        fixture.Validation.Verify(fixture.Neighbor, new Message { Topic = BlockTopic, Data = ByteString.CopyFrom(BlockMessage(CurrentSlot - 2)) });
+        fixture.Validation.Verify(fixture.Neighbor, new Message { Topic = BlockTopic, Data = ByteString.CopyFrom(GloasBlockMessage(CurrentSlot - 2)) });
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That((pending, votes), Is.EqualTo((1, 1)), "fixture: both messages reserved and never dispatched");
@@ -991,7 +991,11 @@ public partial class GossipRouterTests
     private static PeerId NewPeerId() => new Identity(privateKey: null, Nethermind.Libp2p.Core.Dto.KeyType.Secp256K1).PeerId;
 
     private static readonly ulong GloasColumnSlot = FirstGloasSlot + 1;
-    private static readonly string BlockTopic = GossipTopics.Topic(ForkDigest.Compute(Spec, Spec.GetEpoch(CurrentSlot)), GossipTopics.BeaconBlock);
+    // Only a Gloas block waits for the import pipeline's verdict; a Fulu one is settled on its header.
+    private static readonly BeaconChainSpec GloasSpec = Spec with { GloasForkEpoch = Spec.GetEpoch(CurrentSlot) - 2 };
+    private static readonly string BlockTopic = GossipTopics.Topic(ForkDigest.Compute(GloasSpec, GloasSpec.GetEpoch(CurrentSlot)), GossipTopics.BeaconBlock);
+
+    private static byte[] GloasBlockMessage(ulong slot) => Snappy.CompressToArray(SignedBeaconBlockGloas.Encode(CreateMinimalGloasBlock(slot)));
 
     private sealed class DeferredFixture(IContainer container, PubsubRouter pubsub, GossipRouter router, DeferredGossipValidation validation, List<GossipVerdict> raised,
         (PeerId Peer, List<Rpc> Sent, Func<Rpc, Task> Receive) sender, (PeerId Peer, List<Rpc> Sent, Func<Rpc, Task> Receive) neighbor) : IAsyncDisposable
@@ -1016,12 +1020,12 @@ public partial class GossipRouterTests
 
             PubsubRouter pubsub = new(new PeerStore(), settings);
             ManualTimestamper timestamper = new(DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + CurrentSlot * Spec.SecondsPerSlot + 6));
-            SlotClock clock = new(Spec, timestamper);
-            GossipRouter router = new(Spec, clock, LimboLogs.Instance);
+            SlotClock clock = new(GloasSpec, timestamper);
+            GossipRouter router = BeaconTestServices.CreateGossipRouter(GloasSpec, clock, BeaconTestServices.CreateStoreHolding(GloasSpec, Hash256.Zero, CurrentSlot));
             List<GossipVerdict> raised = [];
             router.BeaconBlockReceived += (_, verdict) => raised.Add(verdict);
-            router.AggregateAndProofReceived += (_, verdict) => raised.Add(verdict);
-            GossipMessageValidator validator = new(router, new ColumnGossipRouter(Spec, clock, LimboLogs.Instance), Spec, clock);
+            router.GloasAggregateAndProofReceived += (_, verdict) => raised.Add(verdict);
+            GossipMessageValidator validator = new(router, new ColumnGossipRouter(GloasSpec, clock, LimboLogs.Instance), GloasSpec, clock);
             if (gloasColumns)
             {
                 // No store holds a block, so every Gloas sidecar for the current slot is parked.
@@ -1029,7 +1033,7 @@ public partial class GossipRouterTests
                 ColumnGossipRouter columns = new(Sepolia, gloasClock, LimboLogs.Instance);
                 columns.Start(_ => new GossipDigestWindowTests.SilentTopic(), ForkDigest.Compute(Sepolia, Sepolia.GetEpoch(GloasColumnSlot)),
                     [.. Enumerable.Range(0, (int)Eip7594DasConstants.DataColumnSidecarSubnetCount).Select(static subnet => (ulong)subnet)]);
-                validator = new(new GossipRouter(Sepolia, gloasClock, LimboLogs.Instance), columns, Sepolia, gloasClock);
+                validator = new(BeaconTestServices.CreateGossipRouter(Sepolia, gloasClock), columns, Sepolia, gloasClock);
             }
             else if (payloadAttestations)
             {
@@ -1037,7 +1041,7 @@ public partial class GossipRouterTests
                 SlotClock ptcClock = new(Sepolia, new ManualTimestamper(SepoliaSlotStart(PtcSlot).AddSeconds(9)));
                 BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>(), Sepolia);
                 store.PutForkedBlock(PtcBlockRoot, new ForkedSignedBeaconBlock.OfGloas(CreateMinimalGloasBlock(PtcSlot)));
-                GossipRouter ptcRouter = new(Sepolia, ptcClock, LimboLogs.Instance, store);
+                GossipRouter ptcRouter = BeaconTestServices.CreateGossipRouter(Sepolia, ptcClock, store);
                 ptcRouter.PayloadAttestationMessageReceived += (_, verdict) => raised.Add(verdict);
                 validator = new(ptcRouter, new ColumnGossipRouter(Sepolia, ptcClock, LimboLogs.Instance), Sepolia, ptcClock);
             }
@@ -1056,7 +1060,7 @@ public partial class GossipRouterTests
             return new DeferredFixture(container, pubsub, router, validation, raised, sender, neighbor) { Timestamper = timestamper };
         }
 
-        public static readonly string AggregateTopic = GossipTopics.Topic(ForkDigest.Compute(Spec, Spec.GetEpoch(CurrentSlot)), GossipTopics.BeaconAggregateAndProof);
+        public static readonly string AggregateTopic = GossipTopics.Topic(ForkDigest.Compute(GloasSpec, GloasSpec.GetEpoch(CurrentSlot)), GossipTopics.BeaconAggregateAndProof);
 
         /// <summary>Validates one aggregate from <paramref name="peer"/> and gives it <paramref name="validity"/>, as the import worker does once it checked the aggregate.</summary>
         public Task CompleteVoteFromAsync(PeerId peer, ulong aggregatorIndex, MessageValidity validity) => CompleteFromAsync(peer, Vote(aggregatorIndex), validity);
@@ -1081,9 +1085,9 @@ public partial class GossipRouterTests
         /// <summary>An aggregate that passes every check before the import worker.</summary>
         public static Message Vote(ulong aggregatorIndex)
         {
-            SignedAggregateAndProof aggregate = CreateAggregate(CurrentSlot);
+            SignedAggregateAndProofGloas aggregate = VoteFor(Hash256.Zero, CurrentSlot, index: 0);
             aggregate.Message!.AggregatorIndex = aggregatorIndex;
-            return new Message { Topic = AggregateTopic, Data = ByteString.CopyFrom(Snappy.CompressToArray(SignedAggregateAndProof.Encode(aggregate))) };
+            return new Message { Topic = AggregateTopic, Data = ByteString.CopyFrom(GossipMessageValidatorTests.Encode(aggregate)) };
         }
 
         /// <summary>Validates one payload attestation for the held block from <paramref name="peer"/> and gives it <paramref name="validity"/>.</summary>

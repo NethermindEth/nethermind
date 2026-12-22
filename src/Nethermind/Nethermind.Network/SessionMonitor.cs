@@ -19,8 +19,7 @@ namespace Nethermind.Network
 {
     public class SessionMonitor : ISessionMonitor
     {
-        private PeriodicTimer _pingTimer;
-        private Task _pingTimerTask;
+        private PeriodicTimer? _pingTimer;
         private readonly INetworkConfig _networkConfig;
         private readonly ILogger _logger;
 
@@ -65,11 +64,10 @@ namespace Nethermind.Network
         public void RemoveSession(ISession session) =>
             _sessions.TryRemove(session.SessionId, out _);
 
-        private async Task SendPingMessagesAsync()
+        private async Task SendPingMessagesAsync(PeriodicTimer pingTimer, CancellationToken token)
         {
-            CancellationToken token = _cancellationTokenSource.Token;
             while (!token.IsCancellationRequested
-                && await _pingTimer.WaitForNextTickAsync(token))
+                && await pingTimer.WaitForNextTickAsync(token))
             {
                 try
                 {
@@ -162,14 +160,14 @@ namespace Nethermind.Network
 
             _cancellationTokenSource = new CancellationTokenSource();
             _pingTimer = new PeriodicTimer(_pingInterval);
-            _pingTimerTask = SendPingMessagesAsync();
+            _ = SendPingMessagesAsync(_pingTimer, _cancellationTokenSource.Token);
         }
 
         private void StopPingTimer()
         {
             try
             {
-                _pingTimer.Dispose();
+                _pingTimer?.Dispose();
                 if (_logger.IsTrace) _logger.Trace("Stopping session monitor");
                 CancellationTokenExtensions.CancelDisposeAndClear(ref _cancellationTokenSource);
             }

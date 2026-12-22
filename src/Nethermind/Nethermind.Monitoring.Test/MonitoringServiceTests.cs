@@ -204,6 +204,49 @@ public class MonitoringServiceTests
                 : null;
     }
 
+    [Test, CancelAfter(10_000)]
+    public async Task Push_uses_the_group_in_the_gateway_path(CancellationToken cancellationToken)
+    {
+        using TcpListener gateway = new(IPAddress.Loopback, 0);
+        gateway.Start();
+        MetricsConfig config = new()
+        {
+            Enabled = true,
+            IntervalSeconds = 1,
+            PushGatewayUrl = $"http://127.0.0.1:{((IPEndPoint)gateway.LocalEndpoint).Port}/metrics/validators-key",
+            InitializeStaticLabels = false
+        };
+        await using IContainer container = BuildMonitoringContainer(config);
+        await container.Resolve<IMonitoringService>().StartAsync();
+        using TcpClient client = await gateway.AcceptTcpClientAsync(cancellationToken);
+        using StreamReader reader = new(client.GetStream());
+        string line = await reader.ReadLineAsync(cancellationToken);
+        await client.GetStream().WriteAsync("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"u8.ToArray(), cancellationToken);
+
+        Assert.That(line, Does.Contain("/nethermind_group/validators "));
+    }
+
+    [TestCase("https://gateway.example/metrics#abc-def", "fallback")]
+    [TestCase("https://gateway.example/metrics/validators-123e4567-e89b-12d3", "validators")]
+    [TestCase("https://gateway.example/blue-key/metrics", "fallback")]
+    [TestCase("https://gateway.example/metrics/my%2Dteam-key", "my%2Dteam")]
+    [TestCase("https://gateway.example/metrics/north%2Damerica", "fallback")]
+    [TestCase("https://gateway.example/metrics/a%23b-key", "a%23b")]
+    [TestCase("https://gateway.example/metrics/a%3Fb-key", "a%3Fb")]
+    [TestCase("https://gateway.example/metrics/validators-key", "validators")]
+    [TestCase("https://user:secret@gateway.example/metrics/validators-key", "validators")]
+    [TestCase("http://prometheus-pushgateway:9091/metrics", "fallback")]
+    [TestCase("http://user:password@prometheus-pushgateway:9091", "fallback")]
+    [TestCase("http://user:pass-word@gateway:9091", "fallback")]
+    [TestCase("http://gateway:9091/metrics?token=abc-def", "fallback")]
+    [TestCase("https://gateway.example/metrics/my%20group-key", "my%20group")]
+    [TestCase("https://gateway.example/metrics/-key", "fallback")]
+    [TestCase("user:pass-word@gateway:9091", "fallback")]
+    [TestCase("not a url", "fallback")]
+    [TestCase(null, "fallback")]
+    public void Group_is_taken_only_from_the_last_path_segment_of_the_pushgateway_url(string url, string expected) =>
+        Assert.That(MonitoringService.GetGroup(url, "fallback"), Is.EqualTo(expected));
+
     [TestCase("user", "pass")]
     [TestCase("user", "p@ss:word")]
     public void Basic_auth_header_encodes_credentials(string username, string password)

@@ -33,9 +33,9 @@ public class LastNStateRootTracker : ILastNStateRootTracker, IDisposable
 
     private void BlockTreeOnNewHeadBlock(object? sender, BlockEventArgs e) => ResetAvailableStateRoots(e.Block.Header, false);
 
-    private void ResetAvailableStateRoots(BlockHeader? newHead, bool resetQueue)
+    private void ResetAvailableStateRoots(BlockHeader newHead, bool resetQueue)
     {
-        if (_availableStateRoots.TryGetValue(newHead.StateRoot, out int num) && num > 0) return;
+        if (newHead.StateRoot is null || (_availableStateRoots.TryGetValue(newHead.StateRoot, out int num) && num > 0)) return;
 
         BlockHeader? parent = _blockTree.FindParentHeader(newHead, BlockTreeLookupOptions.All);
         if (parent is null) return; // What? I don't wanna know...
@@ -47,7 +47,7 @@ public class LastNStateRootTracker : ILastNStateRootTracker, IDisposable
                 newHead.StateRoot,
                 static (_) => 1,
                 static (_, oldValue) => oldValue + 1);
-            while ((ulong)_stateRootQueue.Count >= _lastN && _stateRootQueue.TryDequeue(out Hash256 oldStateRoot))
+            while ((ulong)_stateRootQueue.Count >= _lastN && _stateRootQueue.TryDequeue(out Hash256? oldStateRoot))
             {
                 int newNum = _availableStateRoots.AddOrUpdate(
                     oldStateRoot,
@@ -65,7 +65,7 @@ public class LastNStateRootTracker : ILastNStateRootTracker, IDisposable
         newStateRootSet.TryAdd(newHead.StateRoot, 1);
         stateRoots.Add(newHead.StateRoot);
 
-        while (parent is not null && (ulong)stateRoots.Count < _lastN)
+        while (parent?.StateRoot is not null && (ulong)stateRoots.Count < _lastN)
         {
             newStateRootSet.AddOrUpdate(
                 parent.StateRoot,

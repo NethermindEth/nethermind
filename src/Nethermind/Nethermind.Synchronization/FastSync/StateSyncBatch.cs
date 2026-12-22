@@ -16,13 +16,13 @@ namespace Nethermind.Synchronization.FastSync
 
         public Hash256 StateRoot = stateRoot;
 
-        public IList<StateSyncItem>? RequestedNodes { get; } = requestedNodes;
+        public IList<StateSyncItem> RequestedNodes { get; } = requestedNodes;
 
         public IByteArrayList? Responses { get; set; }
 
         public int ConsumerId { get; set; }
 
-        public override string ToString() => $"{RequestedNodes?.Count ?? 0} state sync requests with {Responses?.Count ?? 0} responses";
+        public override string ToString() => $"{RequestedNodes.Count} state sync requests with {Responses?.Count ?? 0} responses";
 
         public void Dispose()
         {

@@ -69,13 +69,13 @@ public class GloasForkScheduleTests
     public void Fork_digest_rotates_at_the_gloas_boundary_and_matches_an_independent_computation()
     {
         BeaconChainSpec spec = SyntheticGloasSpec();
-        byte[] fuluDigest = ForkDigest.Compute(spec, GloasEpoch - 1);
-        byte[] gloasDigest = ForkDigest.Compute(spec, GloasEpoch);
+        ForkDigest fuluDigest = ForkDigest.Compute(spec, GloasEpoch - 1);
+        ForkDigest gloasDigest = ForkDigest.Compute(spec, GloasEpoch);
 
         using System.IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(gloasDigest, Is.Not.EqualTo(fuluDigest),
             "a node computing the same digest across the boundary would silently keep talking Fulu's fork id");
-        Assert.That(gloasDigest, Is.EqualTo(Bytes.FromHexString("0xce2153ed")));
+        Assert.That(gloasDigest.ToArray(), Is.EqualTo(Bytes.FromHexString("0xce2153ed")));
     }
 
     // Expected digests reproduced independently in Python: sha256(fork_version ++ 28 zero bytes ++
@@ -88,14 +88,14 @@ public class GloasForkScheduleTests
     public void Fork_digest_rotates_at_the_gloas_boundary_and_matches_an_independent_computation(string network, ulong gloasEpoch, string expectedFuluDigest, string expectedGloasDigest)
     {
         BeaconChainSpec spec = network == "Hoodi" ? BeaconChainSpec.Hoodi : BeaconChainSpec.Sepolia;
-        byte[] fuluDigest = ForkDigest.Compute(spec, gloasEpoch - 1);
-        byte[] gloasDigest = ForkDigest.Compute(spec, gloasEpoch);
+        ForkDigest fuluDigest = ForkDigest.Compute(spec, gloasEpoch - 1);
+        ForkDigest gloasDigest = ForkDigest.Compute(spec, gloasEpoch);
 
         using System.IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That(fuluDigest, Is.EqualTo(Bytes.FromHexString(expectedFuluDigest)));
+        Assert.That(fuluDigest.ToArray(), Is.EqualTo(Bytes.FromHexString(expectedFuluDigest)));
         Assert.That(gloasDigest, Is.Not.EqualTo(fuluDigest),
             "a node computing the same digest across the boundary would silently keep talking Fulu's fork id");
-        Assert.That(gloasDigest, Is.EqualTo(Bytes.FromHexString(expectedGloasDigest)));
+        Assert.That(gloasDigest.ToArray(), Is.EqualTo(Bytes.FromHexString(expectedGloasDigest)));
     }
 
     // ForkAtEpoch reads scalar epochs; VersionForEpoch reads Forks. They must agree or signatures and advertised digests diverge.
@@ -135,8 +135,8 @@ public class GloasForkScheduleTests
         BeaconChainSpec spec = chiado ? BeaconChainSpec.Chiado : BeaconChainSpec.Gnosis;
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(ForkDigest.Compute(spec, spec.ElectraForkEpoch), Is.EqualTo(Bytes.FromHexString(electra)));
-            Assert.That(ForkDigest.Compute(spec, spec.FuluForkEpoch), Is.EqualTo(Bytes.FromHexString(fulu)));
+            Assert.That(ForkDigest.Compute(spec, spec.ElectraForkEpoch).ToArray(), Is.EqualTo(Bytes.FromHexString(electra)));
+            Assert.That(ForkDigest.Compute(spec, spec.FuluForkEpoch).ToArray(), Is.EqualTo(Bytes.FromHexString(fulu)));
         }
     }
 }

@@ -17,6 +17,7 @@ using Nethermind.Blockchain.Tracing.ParityStyle;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Logging;
 using Nethermind.Specs.Forks;
+using Nethermind.Specs.Test;
 using Nethermind.Evm.State;
 using NUnit.Framework;
 using System.Collections.Generic;
@@ -692,6 +693,29 @@ public partial class TransactionProcessorTests(bool eip155Enabled)
         Assert.That(_stateProvider.AccountExists(TestItem.PrivateKeyD.Address), Is.True);
         _stateProvider.Restore(state);
         Assert.That(_stateProvider.AccountExists(TestItem.PrivateKeyD.Address), Is.False);
+    }
+
+    [Test]
+    public void Empty_recipient_is_removed_on_buildup_only_with_eip158([Values] bool eip158Enabled)
+    {
+        ulong gasLimit = 100000ul;
+        Transaction tx = Build.A.Transaction
+            .WithTo(TestItem.AddressB)
+            .WithValue(0)
+            .WithGasPrice(1)
+            .WithGasLimit(gasLimit)
+            .SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA, eip155Enabled)
+            .TestObject;
+        Block block = Build.A.Block.WithNumber(MainnetSpecProvider.ByzantiumBlockNumber).WithTransactions(tx).WithGasLimit(gasLimit).TestObject;
+        IReleaseSpec spec = new OverridableReleaseSpec(Byzantium.Instance) { IsEip158Enabled = eip158Enabled };
+
+        TransactionResult result = _transactionProcessor.BuildUp(tx, new BlockExecutionContext(block.Header, spec), NullTxTracer.Instance);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True);
+            Assert.That(_stateProvider.AccountExists(TestItem.AddressB), Is.EqualTo(!eip158Enabled));
+        }
     }
 
     [TestCase]

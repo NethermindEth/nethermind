@@ -25,7 +25,8 @@ namespace Nethermind.Consensus.AuRa
         IValidSealerStrategy validSealerStrategy,
         IEthereumEcdsa ecdsa,
         Lazy<IReportingValidator> reportingValidator,
-        ILogManager logManager) : ISealValidator, IBlockAdmissionDelay
+        ITimestamper timestamper,
+        ILogManager logManager) : ITimeDependentSealValidator, IBlockAdmissionDelay
     {
         private const ulong MaxStepDrift = 4;
 
@@ -35,6 +36,8 @@ namespace Nethermind.Consensus.AuRa
         private readonly IValidatorStore _validatorStore = validatorStore;
         private readonly IValidSealerStrategy _validSealerStrategy = validSealerStrategy;
         private readonly IEthereumEcdsa _ecdsa = ecdsa;
+        private readonly ITimestamper _timestamper = timestamper;
+        private const ulong AllowedFutureBlockTimeSeconds = 15;
         private readonly ILogger _logger = logManager?.GetClassLogger<AuRaSealValidator>() ?? throw new ArgumentNullException(nameof(logManager));
         private readonly ReceivedSteps _receivedSteps = new();
         private readonly Lazy<IReportingValidator> _reportingValidator = reportingValidator;
@@ -50,8 +53,12 @@ namespace Nethermind.Consensus.AuRa
             return step > current && step - current <= MaxStepDrift;
         }
 
-        public bool ValidateParams(BlockHeader parent, BlockHeader header, bool isUncle = false)
+        public bool ValidateParams(BlockHeader parent, BlockHeader header, bool isUncle = false) =>
+            ValidateParams(parent, header, isUncle, out _);
+
+        public bool ValidateParams(BlockHeader parent, BlockHeader header, bool isUncle, out bool retryable)
         {
+            retryable = false;
             if (header is not AuRaBlockHeader auraHeader)
             {
                 if (_logger.IsError) _logger.Error($"Block {header.Number}, hash {header.Hash} is not an AuRa header.");
@@ -103,12 +110,24 @@ namespace Nethermind.Consensus.AuRa
             {
                 if (_logger.IsError) _logger.Error($"Block {header.Number}, hash {header.Hash} step {step} is from the future. Current step is {currentStep}.");
                 ReportingValidator.ReportBenign(header.Beneficiary, header.Number, IReportingValidator.BenignCause.FutureBlock);
+                retryable = true;
+                return false;
+            }
+
+            // A step accepted above may run ahead of the local clock, so the timestamp gets the same allowance.
+            ulong unixTimeSeconds = _timestamper.UnixTime.Seconds;
+            if (header.Timestamp > unixTimeSeconds && header.Timestamp - unixTimeSeconds > AllowedFutureBlockTimeSeconds + MaxStepDrift * _stepCalculator.CurrentStepDuration)
+            {
+                if (_logger.IsError) _logger.Error($"Block {header.Number}, hash {header.Hash} timestamp {header.Timestamp} is {header.Timestamp - unixTimeSeconds} seconds into the future.");
+                ReportingValidator.ReportBenign(header.Beneficiary, header.Number, IReportingValidator.BenignCause.FutureBlock);
+                retryable = true;
                 return false;
             }
 
             if (step > currentStep)
             {
                 if (_logger.IsDebug) _logger.Debug($"Block {header.Number} arrived before step {step}. Current step is {currentStep}.");
+                retryable = true;
                 return false;
             }
 

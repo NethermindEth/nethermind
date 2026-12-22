@@ -39,10 +39,31 @@ internal static partial class SpecFlags
     public const bool ConstEip4758 = false;
 
     /// <inheritdoc cref="ConstEip150"/>
+    public const bool ConstEip5920 = false;
+
+    /// <inheritdoc cref="ConstEip150"/>
     public const bool ConstEip6780 = true;
 
     /// <inheritdoc cref="ConstEip150"/>
+    public const bool ConstEip7805 = false;
+
+    /// <inheritdoc cref="ConstEip150"/>
+    public const bool ConstEip7851 = false;
+
+    /// <inheritdoc cref="ConstEip150"/>
+    public const bool ConstEip7906 = false;
+
+    /// <inheritdoc cref="ConstEip150"/>
+    public const bool ConstEip7979 = false;
+
+    /// <inheritdoc cref="ConstEip150"/>
+    public const bool ConstEip8141 = false;
+
+    /// <inheritdoc cref="ConstEip150"/>
     public const bool ConstEip8279 = false;
+
+    /// <inheritdoc cref="ConstEip150"/>
+    public const bool ConstEip8298 = false;
 
     /// <inheritdoc cref="ConstEip150"/>
     public const bool ConstEip8360 = false;
@@ -64,9 +85,24 @@ internal static partial class SpecFlags
 
     public static bool Eip4758(IReleaseSpec spec) => ConstEip4758;
 
+    public static bool Eip5920(IReleaseSpec spec) => ConstEip5920;
+
     public static bool Eip6780(IReleaseSpec spec) => ConstEip6780;
 
+    /// <remarks>No guest code reads EIP-7805; the rule exists so <see cref="Validate"/> rejects a spec that enables it.</remarks>
+    public static bool Eip7805(IReleaseSpec spec) => ConstEip7805;
+
+    public static bool Eip7851(IReleaseSpec spec) => ConstEip7851;
+
+    public static bool Eip7906(IReleaseSpec spec) => ConstEip7906;
+
+    public static bool Eip7979(IReleaseSpec spec) => ConstEip7979;
+
+    public static bool Eip8141(IReleaseSpec spec) => ConstEip8141;
+
     public static bool Eip8279(IReleaseSpec spec) => ConstEip8279;
+
+    public static bool Eip8298(IReleaseSpec spec) => ConstEip8298;
 
     public static bool Eip8360(IReleaseSpec spec) => ConstEip8360;
 
@@ -86,6 +122,13 @@ internal static partial class SpecFlags
     public static bool Eip8037<TEip8038>(IReleaseSpec spec) where TEip8038 : struct, IEip8038Flag => TEip8038.IsActive;
 
     public static bool Eip8246<TEip8038>(IReleaseSpec spec) where TEip8038 : struct, IEip8038Flag => TEip8038.IsActive;
+
+    /// <summary>Whether the build serves any fork with EIP-8141 frame transactions.</summary>
+    public static bool Eip8141Compiled => ConstEip8141;
+
+    /// <summary>Whether a frame validates jumps against the EIP-7979 bitmap, given the setting cached for the transaction.</summary>
+    /// <remarks>Folds with <see cref="ConstEip7979"/>, so the bitmap's analysis is not compiled when the range lacks EIP-7979.</remarks>
+    public static bool UsesCallDestinations(bool cached) => ConstEip7979 && cached;
 
     private static IReleaseSpec? _validated;
 
@@ -107,8 +150,15 @@ internal static partial class SpecFlags
         Check(spec.UseHotAndColdStorage, ConstEip2929, "EIP-2929");
         Check(spec.IsEip3860Enabled, ConstEip3860, "EIP-3860");
         Check(spec.IsEip4758Enabled, ConstEip4758, "EIP-4758");
+        Check(spec.IsEip5920Enabled, ConstEip5920, "EIP-5920");
         Check(spec.SelfdestructOnlyOnSameTransaction, ConstEip6780, "EIP-6780");
+        Check(spec.IsEip7805Enabled, ConstEip7805, "EIP-7805");
+        Check(spec.IsEip7851Enabled, ConstEip7851, "EIP-7851");
+        Check(spec.IsEip7906Enabled, ConstEip7906, "EIP-7906");
+        Check(spec.IsEip7979Enabled, ConstEip7979, "EIP-7979");
+        Check(spec.IsEip8141Enabled, ConstEip8141, "EIP-8141");
         Check(spec.IsEip8279Enabled, ConstEip8279, "EIP-8279");
+        Check(spec.IsEip8298Enabled, ConstEip8298, "EIP-8298");
         Check(spec.IsEip8360Enabled, ConstEip8360, "EIP-8360");
         Check(spec.UseNetGasMetering, ConstNetGasMetering, "NetGasMetering");
         Follows(spec.IsEip2780Enabled, spec.IsEip8038Enabled, "EIP-2780", "EIP-8038");

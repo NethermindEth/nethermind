@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Threading;
+using Nethermind.Crypto;
 using NonBlocking;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -41,21 +42,21 @@ namespace Nethermind.Blockchain.Receipts
             NewCanonicalReceipts?.Invoke(this, e);
         }
 
-        public Hash256 FindBlockHash(Hash256 txHash)
+        public Hash256? FindBlockHash(Hash256 txHash)
         {
-            _transactions.TryGetValue(txHash, out TxReceipt receipt);
+            _transactions.TryGetValue(txHash, out TxReceipt? receipt);
             return receipt?.BlockHash;
         }
 
-        public TxReceipt[] Get(Block block, bool recover = true, bool recoverSender = true) => Get(block.Hash);
+        public TxReceipt[] Get(Block block, bool recover = true, bool recoverSender = true) => Get(block.GetOrCalculateHash());
 
         public TxReceipt[] Get(Hash256 blockHash, bool recover = true) =>
-            _receipts.TryGetValue(blockHash, out TxReceipt[] receipts) ? receipts : [];
+            _receipts.TryGetValue(blockHash, out TxReceipt[]? receipts) ? receipts : [];
 
         public bool CanGetReceiptsByHash(ulong blockNumber) => true;
         public bool TryGetReceiptsIterator(ulong blockNumber, Hash256 blockHash, out ReceiptsIterator iterator)
         {
-            if (_allowReceiptIterator && _receipts.TryGetValue(blockHash, out TxReceipt[] receipts))
+            if (_allowReceiptIterator && _receipts.TryGetValue(blockHash, out TxReceipt[]? receipts))
             {
 #pragma warning disable 618
                 iterator = new ReceiptsIterator(receipts);
@@ -69,13 +70,15 @@ namespace Nethermind.Blockchain.Receipts
             }
         }
 
-        public void Insert(Block block, TxReceipt[] txReceipts, bool ensureCanonical = true, WriteFlags writeFlags = WriteFlags.None, ulong? lastBlockNumber = null)
-            => Insert(block, txReceipts, null, ensureCanonical, writeFlags, lastBlockNumber);
+        public void Insert(Block block, TxReceipt[]? txReceipts, IReleaseSpec spec, bool ensureCanonical = true, WriteFlags writeFlags = WriteFlags.None, ulong? lastBlockNumber = null)
+            => Insert(block, txReceipts, ensureCanonical, writeFlags, lastBlockNumber);
 
-        public void Insert(Block block, TxReceipt[] txReceipts, IReleaseSpec spec, bool ensureCanonical = true, WriteFlags writeFlags = WriteFlags.None, ulong? lastBlockNumber = null)
+        public void Insert(Block block, TxReceipt[]? txReceipts, bool ensureCanonical = true, WriteFlags writeFlags = WriteFlags.None, ulong? lastBlockNumber = null)
         {
-            _receipts[block.Hash] = txReceipts;
-            _blockNumbers[block.Hash] = block.Number;
+            txReceipts ??= [];
+            Hash256 blockHash = block.GetOrCalculateHash();
+            _receipts[blockHash] = txReceipts;
+            _blockNumbers[blockHash] = block.Number;
             if (ensureCanonical)
             {
                 EnsureCanonical(block);
@@ -93,38 +96,21 @@ namespace Nethermind.Blockchain.Receipts
 
         public void EnsureCanonical(Block block)
         {
-            TxReceipt[] txReceipts = Get(block);
+            Hash256 blockHash = block.GetOrCalculateHash();
+            TxReceipt[] txReceipts = Get(blockHash);
             for (int i = 0; i < txReceipts.Length; i++)
             {
                 TxReceipt txReceipt = txReceipts[i];
-                txReceipt.BlockHash = block.Hash;
-                _transactions[txReceipt.TxHash] = txReceipt;
+                txReceipt.BlockHash = blockHash;
+                if (txReceipt.TxHash is not null) _transactions[txReceipt.TxHash] = txReceipt;
             }
         }
 
-        public void RemoveReceipts(Block block)
-        {
-            _receipts.TryRemove(block.Hash, out _);
-            _blockNumbers.TryRemove(block.Hash, out _);
-            foreach (Transaction tx in block.Transactions)
-            {
-                _transactions.TryRemove(tx.Hash, out _);
-            }
-        }
+        public void RemoveReceipts(Block block) => RemoveReceipts(block.GetOrCalculateHash());
 
         /// <summary>Takes the transaction index with it, for the same reason as <see cref="RemoveReceiptsRange"/>. The
         /// number is not needed here: this store is keyed by hash alone.</summary>
-        public void RemoveReceipts(ulong blockNumber, Hash256 blockHash)
-        {
-            _blockNumbers.TryRemove(blockHash, out _);
-            if (_receipts.TryRemove(blockHash, out TxReceipt[]? removed))
-            {
-                foreach (TxReceipt receipt in removed)
-                {
-                    _transactions.TryRemove(receipt.TxHash, out _);
-                }
-            }
-        }
+        public void RemoveReceipts(ulong blockNumber, Hash256 blockHash) => RemoveReceipts(blockHash);
 
         /// <summary>Takes the transaction index with it: unlike the persistent store, nothing sweeps behind this one.
         /// </summary>
@@ -134,13 +120,21 @@ namespace Nethermind.Blockchain.Receipts
             {
                 if (entry.Value < fromInclusive || entry.Value >= toExclusive) continue;
 
-                _blockNumbers.TryRemove(entry.Key, out _);
-                if (_receipts.TryRemove(entry.Key, out TxReceipt[]? removed))
+                RemoveReceipts(entry.Key);
+            }
+        }
+
+        private void RemoveReceipts(Hash256 blockHash)
+        {
+            _blockNumbers.TryRemove(blockHash, out _);
+            if (!_receipts.TryRemove(blockHash, out TxReceipt[]? removed)) return;
+
+            foreach (TxReceipt receipt in removed)
+            {
+                // Another block may contain the same transaction and own its index entry.
+                if (receipt.TxHash is not null && _transactions.TryGetValue(receipt.TxHash, out TxReceipt? indexed) && indexed.BlockHash == blockHash)
                 {
-                    foreach (TxReceipt receipt in removed)
-                    {
-                        _transactions.TryRemove(receipt.TxHash, out _);
-                    }
+                    _transactions.TryRemove(new KeyValuePair<Hash256AsKey, TxReceipt>(receipt.TxHash, indexed));
                 }
             }
         }

@@ -194,7 +194,7 @@ public class PosForwardHeaderProviderCacheTests
         {
             header.Difficulty = header.Number <= 9 ? 1_000UL : 0UL;
             totalDifficulty += header.Difficulty;
-            header.TotalDifficulty = totalDifficulty;
+            _blockTree.GetTotalDifficulty(Arg.Is<BlockHeader>(h => h.Hash == header.Hash)).Returns((UInt256?)totalDifficulty);
         }
 
         await AssertFreshBatchHint(batch, "0-9");
@@ -219,6 +219,23 @@ public class PosForwardHeaderProviderCacheTests
             Assert.That(string.Join(", ", hints), Is.EqualTo(preMergeRange), "the hint must match the seals the pre-merge validator checks");
             Assert.That(_mergeSealValidator.Seals, Is.EquivalentTo(batch.Where(h => h is not null).Select(h => h.Number)), "every header must still have its seal validated, once");
         }
+    }
+
+    [Test]
+    public async Task Forces_only_the_last_and_a_random_seal_of_headers_from_the_block_tree()
+    {
+        using IOwnedReadOnlyList<BlockHeader?>? fresh = await Get();
+
+        _sealValidator.Received(2).ValidateSeal(Arg.Any<BlockHeader>(), true);
+        _sealValidator.Received(CachedBatchSize - 2).ValidateSeal(Arg.Any<BlockHeader>(), false);
+
+        _sealValidator.ClearReceivedCalls();
+        using IOwnedReadOnlyList<BlockHeader?>? cached = await Get();
+
+        AssertChainLevelCalls(1);
+        _sealValidator.Received(2).ValidateSeal(Arg.Any<BlockHeader>(), true);
+        _sealValidator.Received(1).ValidateSeal(cached![Requested - 1]!, true);
+        _sealValidator.Received(Requested - 2).ValidateSeal(Arg.Any<BlockHeader>(), false);
     }
 
     [Test]

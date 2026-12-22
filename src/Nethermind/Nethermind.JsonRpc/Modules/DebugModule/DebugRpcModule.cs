@@ -95,6 +95,8 @@ public class DebugRpcModule(
 
     public ResultWrapper<GethLikeTxTrace> debug_traceTransaction(Hash256 transactionHash, GethTraceOptions? options = null, CancellationToken cancellationToken = default)
     {
+        if (RejectInlineTracer(options)) return ResultWrapper<GethLikeTxTrace>.Fail(TracerRuntime.InlineTracerError(options?.Tracer), ErrorCodes.InvalidParams);
+
         if (RejectNegativeOpcodeStepLimit<GethLikeTxTrace>(options) is { } limitError)
             return limitError;
 
@@ -210,6 +212,9 @@ public class DebugRpcModule(
             return headerError;
         }
 
+        (bool hasJavaScript, bool hasInline) = ClassifyTracer(options?.Tracer, options?.TracerConfig);
+        if (hasInline && !jsonRpcConfig.EnableInlineJsTracers) return ResultWrapper<GethLikeTxTrace>.Fail(TracerRuntime.InlineTracerError(options?.Tracer), ErrorCodes.InvalidParams);
+
         blockParameter = new BlockParameter(header!.Hash!);
 
         if (BlockchainBridge.GetUnsupportedBlockOverrideError(options?.BlockOverrides) is { } overrideError)
@@ -229,12 +234,12 @@ public class DebugRpcModule(
                 if (accountOverride?.MovePrecompileToAddress is { } destination)
                 {
                     string? moveError = StateOverridesExtensions.GetPrecompileMoveError(address, destination,
-                        codeInfoRepository.GetPrecompile(address, spec) is not null, stateOverrides);
+                        !Eip8141Constants.IsProtocolVerifier(address) && codeInfoRepository.GetPrecompile(address, spec) is not null, stateOverrides);
                     if (moveError is not null)
                         return ResultWrapper<GethLikeTxTrace>.Fail(moveError, ErrorCodes.InvalidInput);
                 }
                 if (StateOverrideValidation.GetStorageConflictError(address, accountOverride) is { } storageError)
-                    return ResultWrapper<GethLikeTxTrace>.Fail(storageError, ErrorCodes.InvalidInput);
+                    return ResultWrapper<GethLikeTxTrace>.Fail(storageError, ErrorCodes.InvalidParams);
             }
         }
 
@@ -256,8 +261,7 @@ public class DebugRpcModule(
             OpcodeStepLimit = options?.Limit ?? 0,
             Limit = 0,
             NoBaseFee = !call.ShouldSetBaseFee(),
-            EnforceExecutionDeadline = options?.EnforceExecutionDeadline == true
-                || ContainsJavaScriptTracer(options?.Tracer, options?.TracerConfig)
+            EnforceExecutionDeadline = options?.EnforceExecutionDeadline == true || hasJavaScript
         };
 
         UInt256? rejectedBlobBaseFee = GetRejectedTraceCallBlobBaseFee(tx, header!, effective);
@@ -381,14 +385,38 @@ public class DebugRpcModule(
     private static bool IsJavaScriptOrMuxTracer(GethTraceOptions? options) =>
         options?.Tracer is { Length: > 0 } tracer && (tracer == "muxTracer" || !GethLikeNativeTracerFactory.IsNativeTracer(tracer));
 
-    private static bool ContainsJavaScriptTracer(string? tracer, JsonElement? config)
+    private bool RejectInlineTracer(GethTraceOptions? options) =>
+        !jsonRpcConfig.EnableInlineJsTracers && options is not null && ClassifyTracer(options.Tracer, options.TracerConfig).HasInline;
+
+    private static (bool HasJavaScript, bool HasInline) ClassifyTracer(string? tracer, JsonElement? config)
     {
         if (tracer != GethLikeBlockMuxTracer.TracerName)
-            return tracer is { Length: > 0 } && !GethLikeNativeTracerFactory.IsNativeTracer(tracer);
-        if (config is not { ValueKind: JsonValueKind.Object }) return false;
-        foreach ((string name, JsonElement child) in GethLikeBlockMuxTracer.ParseConfig(config))
-            if (ContainsJavaScriptTracer(name, child)) return true;
-        return false;
+        {
+            if (string.IsNullOrEmpty(tracer) || GethLikeNativeTracerFactory.IsNativeTracer(tracer)) return default;
+            return (true, !TracerRuntime.IsShippedTracer(tracer));
+        }
+
+        bool hasJavaScript = false;
+        while (config is { ValueKind: JsonValueKind.Object } mux)
+        {
+            // Only muxTracer has children. As in ParseConfig, the last occurrence of a key wins.
+            config = null;
+            foreach (JsonProperty property in mux.EnumerateObject())
+            {
+                if (property.NameEquals(GethLikeBlockMuxTracer.TracerName))
+                {
+                    config = property.Value;
+                    continue;
+                }
+
+                string name = property.Name;
+                if (name.Length == 0 || GethLikeNativeTracerFactory.IsNativeTracer(name)) continue;
+                if (!TracerRuntime.IsShippedTracer(name)) return (true, true);
+                hasJavaScript = true;
+            }
+        }
+
+        return (hasJavaScript, false);
     }
 
     private bool CanStreamStructLogs(GethTraceOptions? options)
@@ -427,15 +455,30 @@ public class DebugRpcModule(
     private static ResultWrapper<T>? RejectNegativeOpcodeStepLimit<T>(GethTraceOptions? options) =>
         options is { Limit: < 0, Tracer: null or "" } ? ResultWrapper<T>.Fail("limit must be non-negative", ErrorCodes.InvalidParams) : null;
 
-    /// <summary>
-    /// Lowers the opcode log byte budget of a trace held in memory to <see cref="IJsonRpcConfig.MaxBufferedTraceLogSize"/>.
-    /// </summary>
-    private GethTraceOptions WithBufferedLimit(GethTraceOptions? options)
+    private GethTraceOptions ApplyTracerPolicy(GethTraceOptions? options, long max = 0, bool enforceDeadline = false)
     {
-        GethTraceOptions effective = options ?? GethTraceOptions.Default;
-        long max = jsonRpcConfig.MaxBufferedTraceLogSize;
-        return max <= 0 || (effective.Limit != 0 && effective.Limit <= max) ? effective : effective with { Limit = max };
+        GethTraceOptions current = options ?? GethTraceOptions.Default;
+        bool refuseInlineTracer = current.RefuseInlineTracer || (current.Tracer is { Length: > 0 } && !jsonRpcConfig.EnableInlineJsTracers);
+        long limit = max > 0 && (current.Limit == 0 || current.Limit > max) ? max : current.Limit;
+        bool deadline = current.EnforceExecutionDeadline || enforceDeadline;
+        int maxCollectionLength = jsonRpcConfig.JsTracerMaxCollectionLength;
+        int maxJsonParseLength = jsonRpcConfig.JsTracerMaxJsonParseLength;
+        if (refuseInlineTracer == current.RefuseInlineTracer && limit == current.Limit && deadline == current.EnforceExecutionDeadline
+            && maxCollectionLength == current.JavaScriptMaxCollectionLength && maxJsonParseLength == current.JavaScriptMaxJsonParseLength)
+            return current;
+
+        return current with
+        {
+            RefuseInlineTracer = refuseInlineTracer,
+            Limit = limit,
+            EnforceExecutionDeadline = deadline,
+            JavaScriptMaxCollectionLength = maxCollectionLength,
+            JavaScriptMaxJsonParseLength = maxJsonParseLength
+        };
     }
+
+    private GethTraceOptions WithBufferedLimit(GethTraceOptions? options, bool enforceDeadline = false) =>
+        ApplyTracerPolicy(options, jsonRpcConfig.MaxBufferedTraceLogSize, enforceDeadline);
 
     /// <summary>
     /// Fails a buffered trace whose transaction is invalid with the same message the streaming envelope carries.
@@ -473,7 +516,7 @@ public class DebugRpcModule(
                 header.Number, missingBodyHash is not null && debugBridge.HaveNotSyncedHeadersYet());
         }
 
-        GethTraceOptions effective = options ?? GethTraceOptions.Default;
+        GethTraceOptions effective = ApplyTracerPolicy(options);
         if (validateStructLogTimeout && string.IsNullOrEmpty(effective.Tracer))
         {
             bool hasTransactionToTrace = effective.TxHash is { } txHash
@@ -511,6 +554,8 @@ public class DebugRpcModule(
 
     public ResultWrapper<GethLikeTxTrace> debug_traceTransactionByBlockhashAndIndex(Hash256 blockhash, int index, GethTraceOptions options = null, CancellationToken cancellationToken = default)
     {
+        if (RejectInlineTracer(options)) return ResultWrapper<GethLikeTxTrace>.Fail(TracerRuntime.InlineTracerError(options?.Tracer), ErrorCodes.InvalidParams);
+
         BlockHeader? header = TryGetHeader(blockhash, out ResultWrapper<GethLikeTxTrace>? error);
         if (error is not null)
         {
@@ -523,6 +568,8 @@ public class DebugRpcModule(
 
     public ResultWrapper<GethLikeTxTrace> debug_traceTransactionByBlockAndIndex(BlockParameter blockParameter, int index, GethTraceOptions options = null, CancellationToken cancellationToken = default)
     {
+        if (RejectInlineTracer(options)) return ResultWrapper<GethLikeTxTrace>.Fail(TracerRuntime.InlineTracerError(options?.Tracer), ErrorCodes.InvalidParams);
+
         BlockHeader? header = TryGetHeader(blockParameter, out ResultWrapper<GethLikeTxTrace>? error);
         if (error is not null)
         {
@@ -571,6 +618,8 @@ public class DebugRpcModule(
 
     public ResultWrapper<GethLikeTxTrace> debug_traceTransactionInBlockByHash(byte[] blockRlp, Hash256 transactionHash, GethTraceOptions options = null, CancellationToken cancellationToken = default)
     {
+        if (RejectInlineTracer(options)) return ResultWrapper<GethLikeTxTrace>.Fail(TracerRuntime.InlineTracerError(options?.Tracer), ErrorCodes.InvalidParams);
+
         Block? block = TryGetBlockAndCheckState(blockRlp, out ResultWrapper<GethLikeTxTrace>? blockError);
         if (blockError is not null)
         {
@@ -611,6 +660,8 @@ public class DebugRpcModule(
 
     public ResultWrapper<GethLikeTxTrace> debug_traceTransactionInBlockByIndex(byte[] blockRlp, int txIndex, GethTraceOptions options = null, CancellationToken cancellationToken = default)
     {
+        if (RejectInlineTracer(options)) return ResultWrapper<GethLikeTxTrace>.Fail(TracerRuntime.InlineTracerError(options?.Tracer), ErrorCodes.InvalidParams);
+
         Block? block = TryGetBlockAndCheckState(blockRlp, out ResultWrapper<GethLikeTxTrace>? blockError);
         if (blockError is not null)
         {
@@ -697,6 +748,8 @@ public class DebugRpcModule(
 
     private ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>> TraceBlockRlp(byte[] blockRlp, GethTraceOptions options, CancellationToken cancellationToken, bool redactDecodingDiagnostic)
     {
+        if (RejectInlineTracer(options)) return ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>>.Fail(TracerRuntime.InlineTracerError(options?.Tracer), ErrorCodes.InvalidParams);
+
         if (RejectNegativeOpcodeStepLimit<IReadOnlyCollection<GethLikeTxTrace>>(options) is { } limitError)
             return limitError;
 
@@ -716,13 +769,13 @@ public class DebugRpcModule(
         {
             return ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>>.Success(BuildStreamingBlockResult(
                 (writer, pipeWriter, token) =>
-                    debugBridge.GetBlockTrace(block!, token, options, writer, pipeWriter)));
+                    debugBridge.GetBlockTrace(block!, token, ApplyTracerPolicy(options), writer, pipeWriter)));
         }
 
         try
         {
             IReadOnlyCollection<GethLikeTxTrace> blockTrace = debugBridge.GetBlockTrace(block, cancellationToken,
-                WithBufferedLimit(options) with { EnforceExecutionDeadline = true });
+                WithBufferedLimit(options, enforceDeadline: true));
 
             if (_logger.IsTrace) _logger.Trace($"{nameof(debug_traceBlock)} request {blockRlp.ToHexString()}, result: {blockTrace}");
 
@@ -844,6 +897,8 @@ public class DebugRpcModule(
             return MissingTraceBlock($"block #{blockNumber.BlockNumber ?? header.Number} not found", header.Number);
         }
 
+        if (RejectInlineTracer(options)) return ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>>.Fail(TracerRuntime.InlineTracerError(options?.Tracer), ErrorCodes.InvalidParams);
+
         if (header.Number == 0)
         {
             return ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>>.Fail("genesis is not traceable", ErrorCodes.InvalidInput);
@@ -867,7 +922,7 @@ public class DebugRpcModule(
         try
         {
             IReadOnlyCollection<GethLikeTxTrace> blockTrace = debugBridge.GetBlockTrace(new BlockParameter(header.Hash!), cancellationToken,
-                WithBufferedLimit(options) with { EnforceExecutionDeadline = true });
+                WithBufferedLimit(options, enforceDeadline: true));
 
             if (_logger.IsTrace) _logger.Trace($"{nameof(debug_traceBlockByNumber)} request {blockNumber}, result: {blockTrace}");
 
@@ -899,6 +954,8 @@ public class DebugRpcModule(
 
     public ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>> debug_traceBlockByHash(Hash256 blockHash, GethTraceOptions options = null, CancellationToken cancellationToken = default)
     {
+        if (RejectInlineTracer(options)) return ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>>.Fail(TracerRuntime.InlineTracerError(options?.Tracer), ErrorCodes.InvalidParams);
+
         if (RejectNegativeOpcodeStepLimit<IReadOnlyCollection<GethLikeTxTrace>>(options) is { } limitError)
             return limitError;
 
@@ -931,7 +988,7 @@ public class DebugRpcModule(
         try
         {
             IReadOnlyCollection<GethLikeTxTrace> blockTrace = debugBridge.GetBlockTrace(new BlockParameter(blockHash), cancellationToken,
-                WithBufferedLimit(options) with { EnforceExecutionDeadline = true });
+                WithBufferedLimit(options, enforceDeadline: true));
 
             if (_logger.IsTrace) _logger.Trace($"{nameof(debug_traceBlockByHash)} request {blockHash}, result: {blockTrace}");
 
@@ -963,6 +1020,8 @@ public class DebugRpcModule(
 
     public ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>> debug_traceBadBlock(Hash256 blockHash, GethTraceOptions? options = null, CancellationToken cancellationToken = default)
     {
+        if (RejectInlineTracer(options)) return ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>>.Fail(TracerRuntime.InlineTracerError(options?.Tracer), ErrorCodes.InvalidParams);
+
         Block? block = debugBridge.GetBadBlocks().FirstOrDefault(b => b.Hash == blockHash);
         if (block is null)
         {
@@ -1412,11 +1471,16 @@ public class DebugRpcModule(
         jsonRpcConfig.BuildTimeoutCancellationToken();
 
     public ResultWrapper<IReadOnlyList<SimulateBlockResult<GethLikeTxTrace>>> debug_simulateV1(
-        SimulatePayload<TransactionForRpc> payload, BlockParameter? blockParameter = null, GethTraceOptions? options = null, CancellationToken cancellationToken = default) => new SimulateTxExecutor<GethLikeTxTrace>(blockchainBridge, blockFinder, jsonRpcConfig, specProvider, new GethStyleSimulateBlockTracerFactory(options: WithBufferedLimit(options)), _secondsPerSlot)
+        SimulatePayload<TransactionForRpc> payload, BlockParameter? blockParameter = null, GethTraceOptions? options = null, CancellationToken cancellationToken = default) =>
+        RejectInlineTracer(options)
+            ? ResultWrapper<IReadOnlyList<SimulateBlockResult<GethLikeTxTrace>>>.Fail(TracerRuntime.InlineTracerError(options?.Tracer), ErrorCodes.InvalidParams)
+            : new SimulateTxExecutor<GethLikeTxTrace>(blockchainBridge, blockFinder, jsonRpcConfig, specProvider, new GethStyleSimulateBlockTracerFactory(options: WithBufferedLimit(options)), _secondsPerSlot)
             .Execute(payload, blockParameter, cancellationToken: cancellationToken);
 
     public ResultWrapper<IEnumerable<IEnumerable<GethLikeTxTrace>>> debug_traceCallMany(TransactionBundle[] bundles, BlockParameter? blockParameter = null, GethTraceOptions? options = null, CancellationToken cancellationToken = default)
     {
+        if (RejectInlineTracer(options)) return ResultWrapper<IEnumerable<IEnumerable<GethLikeTxTrace>>>.Fail(TracerRuntime.InlineTracerError(options?.Tracer), ErrorCodes.InvalidParams);
+
         if (bundles is null)
             return ResultWrapper<IEnumerable<IEnumerable<GethLikeTxTrace>>>.Fail("Bundles array cannot be null", ErrorCodes.InvalidParams);
 
@@ -1425,8 +1489,11 @@ public class DebugRpcModule(
 
         for (int i = 0; i < bundles.Length; i++)
         {
-            if (bundles[i]?.Transactions is null)
+            if (bundles[i]?.Transactions is not { } transactions)
                 return ResultWrapper<IEnumerable<IEnumerable<GethLikeTxTrace>>>.Fail($"Bundle at index {i} has null transactions", ErrorCodes.InvalidParams);
+
+            if (Array.IndexOf(transactions, null) >= 0)
+                return ResultWrapper<IEnumerable<IEnumerable<GethLikeTxTrace>>>.Fail($"Bundle at index {i} has a null transaction", ErrorCodes.InvalidParams);
         }
 
         blockParameter ??= BlockParameter.Latest;
@@ -1490,7 +1557,7 @@ public class DebugRpcModule(
         CancellationTokenSource timeoutCts = BuildTimeoutCancellationTokenSource();
         try
         {
-            GethTraceOptions effective = options ?? GethTraceOptions.Default;
+            GethTraceOptions effective = ApplyTracerPolicy(options);
             return new GethLikeTxTraceStreamingBundleResult(
                 debugBridge,
                 bundles,
@@ -1807,11 +1874,6 @@ public class DebugRpcModule(
             {
                 error = GetRlpDecodingFailureResult<TResult>("rlp: too few elements for types.extblock", redactDecodingDiagnostic);
                 return null;
-            }
-
-            if (block.TotalDifficulty is null)
-            {
-                block.Header.TotalDifficulty = 1;
             }
         }
         catch (RlpReaderException exception)

@@ -903,7 +903,7 @@ public partial class DebugRpcModuleTests
 
     [Test]
     public async Task Debug_traceBlockByNumber_buffered_execution_deadline(
-        [Values("callTracer", "prestateTracer", "4byteTracer", "noopTracer", "", "{fault:function(){},result:function(){return {};}}")] string tracer,
+        [Values("callTracer", "flatCallTracer", "prestateTracer", "4byteTracer", "noopTracer", "", "{fault:function(){},result:function(){return {};}}")] string tracer,
         [Values("0s", "-1s", "1s")] string timeout, [Values] bool filtered)
     {
         DeadlineExecution clock = new();
@@ -957,6 +957,7 @@ public partial class DebugRpcModuleTests
             ("", "both", false),
             (script, "javascript", true),
             ("callTracer", "call", true),
+            ("flatCallTracer", "flatCall", true),
             ("prestateTracer", "prestate", true),
             ("4byteTracer", "4byte", true)
         ];
@@ -1025,6 +1026,7 @@ public partial class DebugRpcModuleTests
         }
     }
 
+    [TestCase("flatCallTracer", "includePrecompiles")]
     [TestCase("callTracer", "onlyTopCall")]
     [TestCase("prestateTracer", "diffMode")]
     public async Task Debug_traceBlockByNumber_native_config_error_precedes_expired_deadline(string tracer, string field)
@@ -1040,7 +1042,7 @@ public partial class DebugRpcModuleTests
 
     [Test]
     public async Task Debug_traceBlockByNumber_does_not_start_deadlines_without_a_selected_transaction(
-        [Values("callTracer", "prestateTracer", "4byteTracer", "")] string tracer, [Values] bool empty)
+        [Values("callTracer", "flatCallTracer", "prestateTracer", "4byteTracer", "")] string tracer, [Values] bool empty)
     {
         using Context context = await Context.Create();
         Block block = empty ? await context.Blockchain.AddBlock()
@@ -1178,8 +1180,8 @@ public partial class DebugRpcModuleTests
 
     [Test]
     public async Task Debug_traceBlockByNumber_native_config_errors_are_execution_input_errors(
-        [Values("callTracer", "prestateTracer", "noopTracer")] string tracer,
-        [Values("17", "[]", "\"bad\"", "{\"onlyTopCall\":17,\"diffMode\":17}")] string configuration,
+        [Values("callTracer", "flatCallTracer", "prestateTracer", "noopTracer")] string tracer,
+        [Values("17", "[]", "\"bad\"", "{\"onlyTopCall\":17,\"diffMode\":17,\"includePrecompiles\":17}")] string configuration,
         [Values] bool empty) =>
         await AssertNativeConfigError("debug_traceBlockByNumber", tracer, configuration, empty);
 
@@ -1312,13 +1314,73 @@ public partial class DebugRpcModuleTests
         [Values(null, "noopTracer", "callTracer", "muxTracer")] string? tracer,
         [Values(null, false, true)] bool? streamMode)
     {
-        // A JavaScript mux child reports the duration error through the JavaScript failure path
         Dictionary<string, object>? tracerConfig = tracer == "muxTracer"
             ? new() { ["{step:function(){},fault:function(){},result:function(){return {};}}"] = new { } }
             : null;
         string response = await SendRouteTraceRequest(method, new { tracer, tracerConfig, timeout = "bad", streamMode });
         const string expected = """{"jsonrpc":"2.0","error":{"code":-32000,"message":"time: invalid duration \"bad\""},"id":67}""";
         Assert.That(JToken.Parse(response), Is.EqualTo(JToken.Parse(expected)).Using(JToken.EqualityComparer), response);
+    }
+
+    [Test]
+    public async Task Debug_mux_unknown_child_selector_is_an_execution_error(
+        [Values("debug_traceCall", "debug_traceTransaction", "debug_traceBlockByNumber", "debug_traceBlockByHash",
+            "debug_traceBlock", "debug_traceBadBlock", "debug_traceTransactionInBlockByHash", "debug_traceTransactionInBlockByIndex",
+            "debug_traceTransactionByBlockhashAndIndex", "debug_traceTransactionByBlockAndIndex")] string method,
+        [Values] bool streamMode, [Values] bool nested, [Values(null, "bad")] string? timeout)
+    {
+        Dictionary<string, object> children = new() { ["callTracer"] = new { }, ["nope"] = new { } };
+        object tracerConfig = nested ? new Dictionary<string, object> { ["muxTracer"] = children } : children;
+        string response = await SendRouteTraceRequest(method, new { tracer = "muxTracer", tracerConfig, streamMode, timeout });
+        JToken json = JToken.Parse(response);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(json["result"], Is.Null, response);
+            Assert.That((int?)json["error"]?["code"], Is.EqualTo(ErrorCodes.InvalidInput), response);
+            Assert.That((string?)json["error"]?["message"], Is.EqualTo("ReferenceError: nope is not defined at <eval>:1:2(0)"), response);
+            Assert.That(json["error"]?["data"], Is.Null, response);
+        }
+    }
+
+    [Test]
+    public async Task Debug_mux_valid_children_report_malformed_timeout(
+        [Values("debug_traceCall", "debug_traceTransaction", "debug_traceBlockByNumber", "debug_traceBlockByHash",
+            "debug_traceBlock", "debug_traceBadBlock", "debug_traceTransactionInBlockByHash", "debug_traceTransactionInBlockByIndex",
+            "debug_traceTransactionByBlockhashAndIndex", "debug_traceTransactionByBlockAndIndex")] string method)
+    {
+        Dictionary<string, object> tracerConfig = new()
+        {
+            ["callTracer"] = new { },
+            ["{fault:function(){},result:function(){return {};}}"] = new { }
+        };
+        string response = await SendRouteTraceRequest(method, new { tracer = "muxTracer", tracerConfig, streamMode = true, timeout = "bad" });
+        const string expected = """{"jsonrpc":"2.0","error":{"code":-32000,"message":"time: invalid duration \"bad\""},"id":67}""";
+        Assert.That(JToken.Parse(response), Is.EqualTo(JToken.Parse(expected)).Using(JToken.EqualityComparer), response);
+    }
+
+    [Test]
+    public async Task Debug_mux_invalid_timeout_does_not_arm_child_timers_before_selector_validation([Values] bool nested)
+    {
+        using Context context = await Context.Create();
+        DeadlineExecution clock = new();
+        Block block = await context.Blockchain.AddBlock(CreateTraceBlockTransactions(context.Blockchain));
+        Dictionary<string, object> children = new()
+        {
+            ["callTracer"] = new { },
+            ["{fault:function(){},result:function(){return {};}}"] = new { },
+            ["nope"] = new { }
+        };
+        object tracerConfig = nested ? new Dictionary<string, object> { ["muxTracer"] = children } : children;
+        string response = await RpcTest.TestSerializedRequest(WithDeadlineClock(context.DebugRpcModule, clock),
+            "debug_traceBlockByNumber", block.Number, new { tracer = "muxTracer", tracerConfig, timeout = "bad" });
+        JToken json = JToken.Parse(response);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(json["result"], Is.Null, response);
+            Assert.That((int?)json["error"]?["code"], Is.EqualTo(ErrorCodes.InvalidInput), response);
+            Assert.That((string?)json["error"]?["message"], Is.EqualTo("ReferenceError: nope is not defined at <eval>:1:2(0)"), response);
+            Assert.That(clock.Timers, Is.Empty, "an incomplete mux graph must not arm execution timers");
+        }
     }
 
     private static async Task<string> SendRouteTraceRequest(string method, object options)
@@ -1329,7 +1391,7 @@ public partial class DebugRpcModuleTests
         object selector = method switch
         {
             "debug_traceBlockByHash" or "debug_traceBadBlock" or "debug_traceTransactionByBlockhashAndIndex" => block.Hash!,
-            "debug_traceTransactionByBlockAndIndex" => block.Number,
+            "debug_traceBlockByNumber" or "debug_traceTransactionByBlockAndIndex" => block.Number,
             "debug_traceBlock" or "debug_traceTransactionInBlockByHash" or "debug_traceTransactionInBlockByIndex" => new BlockDecoder().Encode(block),
             "debug_traceTransaction" => block.Transactions[0].Hash!,
             _ => new { to = TestItem.AddressC.ToString(), gas = "0x186a0" }
@@ -2061,7 +2123,7 @@ public partial class DebugRpcModuleTests
     {
         JsRecoveryObservations observations = new();
         using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
-            .WithConfig(new JsonRpcConfig { EnableTracingStreamMode = false })
+            .WithConfig(new JsonRpcConfig { EnableInlineJsTracers = true, EnableTracingStreamMode = false })
             .Build(builder => builder.AddSingleton(observations).AddDecorator<ITransactionProcessor, JsRecoveryProcessor>());
         ulong nonce = chain.WorldStateManager.GlobalStateReader.GetNonce(chain.BlockTree.Head!.Header, TestItem.AddressB);
         byte[] runtime = Prepare.EvmCode.PushData(0).Op(Instruction.SLOAD).PushData(1).Op(Instruction.ADD)
@@ -3076,7 +3138,7 @@ public partial class DebugRpcModuleTests
 
     [Test]
     public async Task Debug_traceBlockByHash_retained_body_without_total_difficulty_does_not_create_level(
-        [Values] bool streaming, [Values] bool bodyAvailable, [Values] bool headerTotalDifficultyAvailable)
+        [Values] bool streaming, [Values] bool bodyAvailable)
     {
         using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
             .WithConfig(new JsonRpcConfig { EnableTracingStreamMode = streaming }).Build();
@@ -3086,20 +3148,15 @@ public partial class DebugRpcModuleTests
             .WithTo(TestItem.AddressC).WithValue(1).WithGasLimit(100_000)
             .SignedAndResolved(TestItem.PrivateKeyA).TestObject;
         Block retained = Build.A.Block.WithParent(parent).WithTransactions(transaction).TestObject;
-        retained.Header.TotalDifficulty = null;
         IHeaderStore headerStore = chain.Container.Resolve<IHeaderStore>();
         IBlockStore blockStore = chain.Container.Resolve<IBlockStore>();
         headerStore.Insert(retained.Header);
         if (bodyAvailable) blockStore.Insert(retained);
-        BlockHeader cachedHeader = retained.Header.Clone();
-        cachedHeader.TotalDifficulty = headerTotalDifficultyAvailable ? UInt256.One : null;
-        headerStore.Cache(cachedHeader);
         Block? storedBody = blockStore.Get(retained.Number, retained.Hash!);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(chain.ChainLevelInfoRepository.LoadLevel(retained.Number), Is.Null);
             Assert.That(storedBody, bodyAvailable ? Is.Not.Null : Is.Null);
-            Assert.That(storedBody?.TotalDifficulty, Is.Null);
             Assert.That(chain.BlockTree.Head!.Hash, Is.EqualTo(parent.Hash), "the hash replay must not use the head fast path");
             Assert.That(chain.StateReader.HasStateForBlock(parent), Is.True);
         }
@@ -3423,7 +3480,7 @@ public partial class DebugRpcModuleTests
     [Test]
     public async Task Debug_traceBlock_native_tracer_streams_the_buffered_json(
         [Values("debug_traceBlock", "debug_traceBlockByNumber", "debug_traceBlockByHash")] string method,
-        [Values(NativeCallTracer.CallTracer, NativePrestateTracer.PrestateTracer)] string tracer,
+        [Values(NativeCallTracer.CallTracer, "flatCallTracer", NativePrestateTracer.PrestateTracer)] string tracer,
         [Values(0, 1)] int limit)
     {
         using Context context = await Context.Create();
@@ -3452,13 +3509,13 @@ public partial class DebugRpcModuleTests
     [Test]
     public async Task Debug_traceBlock_native_tracer_with_malformed_config_fails_before_streaming(
         [Values("debug_traceBlockByNumber", "debug_traceBlockByHash")] string method,
-        [Values(NativeCallTracer.CallTracer, NativePrestateTracer.PrestateTracer)] string tracer)
+        [Values(NativeCallTracer.CallTracer, "flatCallTracer", NativePrestateTracer.PrestateTracer)] string tracer)
     {
         using Context context = await Context.Create();
         Block block = await context.Blockchain.AddBlock(CreateTraceBlockTransactions(context.Blockchain));
         object blockParameter = method == "debug_traceBlockByNumber" ? block.Number : block.Hash!;
-        // Each tracer rejects the mistyped field of its own config and ignores the other one.
-        var tracerConfig = new { withLog = "yes", diffMode = "yes" };
+        // Each tracer rejects the mistyped field of its own config and ignores the others.
+        var tracerConfig = new { withLog = "yes", diffMode = "yes", includePrecompiles = "yes" };
 
         JToken response = JToken.Parse(await RpcTest.TestSerializedRequest(context.DebugRpcModule, method, blockParameter, new { tracer, tracerConfig, streamMode = true }));
 

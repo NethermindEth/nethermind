@@ -70,7 +70,7 @@ public class DiscoveryHandler(
 
     internal void CloseInbound() => _inboundMessages.Writer.TryComplete();
 
-    public async Task SendMsg(DiscoveryMsg discoveryMsg)
+    public async Task<bool> SendMsg(DiscoveryMsg discoveryMsg)
     {
         IDatagramSocket socket = Socket;
         ArrayPoolSpan<byte> packet;
@@ -82,7 +82,7 @@ public class DiscoveryHandler(
         catch (Exception e)
         {
             _logger.Error($"Error during serialization of the message: {discoveryMsg:hide}", SensitiveLogMasking.Enabled ? null : e);
-            return;
+            return false;
         }
 
         int size = packet.Length;
@@ -100,9 +100,11 @@ public class DiscoveryHandler(
             if (NetworkDiagTracer.IsEnabled) NetworkDiagTracer.ReportOutgoingMessage(discoveryMsg.FarAddress, "disc v4", discoveryMsg.MsgType.ToString(), size);
         }
 
+        bool sent = false;
         try
         {
             await socket.SendToAsync(packet.AsMemory(), discoveryMsg.FarAddress!);
+            sent = true;
         }
         catch (Exception e)
         {
@@ -116,6 +118,7 @@ public class DiscoveryHandler(
         Interlocked.Add(ref Metrics.DiscoveryBytesSent, size);
         Metrics.DiscoveryMessagesSent.Increment(discoveryMsg.MsgType);
         Metrics.DiscoveryMessagesSentByProtocol.Increment(new DiscoveryMessageKey("discv4", FastEnum.GetName(discoveryMsg.MsgType)!));
+        return sent;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

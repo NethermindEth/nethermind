@@ -21,7 +21,7 @@ namespace Nethermind.Blockchain.Synchronization
         string Name { get; }
         string? ClientId => Node.ClientId;
         NodeClientType ClientType => Node?.ClientType ?? NodeClientType.Unknown;
-        Hash256 HeadHash { get; set; }
+        Hash256? HeadHash { get; set; }
 
         /// <summary>
         /// Total difficulty of the peer.
@@ -46,7 +46,7 @@ namespace Nethermind.Blockchain.Synchronization
         /// any other block is disconnected, so callers never need to re-check the hash of the result.
         /// </returns>
         Task<BlockHeader?> GetHeadBlockHeader(Hash256? hash, CancellationToken token);
-        void NotifyOfNewBlock(Block block, SendBlockMode mode);
+        void NotifyOfNewBlock(Block block, UInt256 totalDifficulty, SendBlockMode mode);
         void NotifyOfNewRange(BlockHeader earliest, BlockHeader latest) { }
         Task<IOwnedReadOnlyList<TxReceipt[]?>> GetReceipts(IReadOnlyList<Hash256> blockHash, CancellationToken token);
 

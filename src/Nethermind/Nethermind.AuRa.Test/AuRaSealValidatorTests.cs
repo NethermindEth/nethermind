@@ -35,6 +35,9 @@ namespace Nethermind.AuRa.Test
         private IBlockTree _blockTree;
         private IValidSealerStrategy _validSealerStrategy;
 
+        private const ulong StepDuration = 5;
+        private const ulong NowSeconds = 1_000_000;
+
         [SetUp]
         public void SetUp()
         {
@@ -47,6 +50,7 @@ namespace Nethermind.AuRa.Test
             _ethereumEcdsa = Substitute.For<IEthereumEcdsa>();
             _currentStep = 11UL;
             _auRaStepCalculator.CurrentStep.Returns(_currentStep);
+            _auRaStepCalculator.CurrentStepDuration.Returns(StepDuration);
 
             _reportingValidator = Substitute.For<IReportingValidator>();
             _blockTree = Substitute.For<IBlockTree>();
@@ -58,6 +62,7 @@ namespace Nethermind.AuRa.Test
                 _validSealerStrategy,
                 _ethereumEcdsa,
                 new Lazy<IReportingValidator>(_reportingValidator),
+                new ManualTimestamper(DateTime.UnixEpoch.AddSeconds(NowSeconds)),
                 _logManager);
         }
 
@@ -68,6 +73,24 @@ namespace Nethermind.AuRa.Test
             Assert.That(_sealValidator.ShouldDefer(header), Is.EqualTo(step is 12 or 15));
             header.IsPostMerge = true;
             Assert.That(_sealValidator.ShouldDefer(header), Is.False);
+        }
+
+        [TestCase(11UL, NowSeconds + 36)]
+        [TestCase(12UL, NowSeconds)]
+        [TestCase(16UL, NowSeconds)]
+        public void Future_step_or_timestamp_is_retryable(ulong step, ulong timestamp)
+        {
+            BlockHeader parent = Build.A.BlockHeader.WithAura(10, []).TestObject;
+            BlockHeader header = Build.A.BlockHeader.WithAura(step, []).TestObject;
+            header.Timestamp = timestamp;
+            _validSealerStrategy.IsValidSealer(Arg.Any<IList<Address>>(), Arg.Any<Address>(), Arg.Any<ulong>(), out _).Returns(true);
+
+            bool valid = _sealValidator.ValidateParams(parent, header, false, out bool retryable);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(valid, Is.False);
+                Assert.That(retryable, Is.True);
+            }
         }
 
         [Test]
@@ -116,6 +139,15 @@ namespace Nethermind.AuRa.Test
                     bool isValidSealer = true) =>
                     new(parent.TestObject, block.TestObject, paramAction, repeat, parentIsHead, isValidSealer);
 
+
+                yield return GetTestCaseData(GetParentBlock(), GetBlock().WithTimestamp(NowSeconds + 15 + 4 * StepDuration))
+                    .Returns((true, (object)null)).SetName("Timestamp ahead within the step drift.").SetCategory("ValidParams");
+
+                yield return GetTestCaseData(GetParentBlock(), GetBlock().WithTimestamp(NowSeconds + 16 + 4 * StepDuration))
+                    .Returns((false, IReportingValidator.BenignCause.FutureBlock)).SetName("Future timestamp.").SetCategory("ValidParams");
+
+                yield return GetTestCaseData(GetParentBlock(), GetBlock().WithTimestamp(ulong.MaxValue))
+                    .Returns((false, IReportingValidator.BenignCause.FutureBlock)).SetName("Largest timestamp.").SetCategory("ValidParams");
 
                 yield return GetTestCaseData(GetParentBlock(), GetBlock())
                     .Returns((true, (object)null)).SetName("General valid.").SetCategory("ValidParams");

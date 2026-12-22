@@ -61,7 +61,7 @@ public partial class BlockProcessor(
     private readonly Lazy<BlockAccessListSystemContractHandler> _balSystemContractHandler = new(() => new(balManager));
     private readonly Lazy<SystemContractHandler> _standardSystemContractHandler = new(() =>
         new(beaconBlockRootHandler, blockHashStore, withdrawalProcessor, executionRequestsProcessor));
-    private ISystemContractHandler _systemContractHandler;
+    private ISystemContractHandler _systemContractHandler = null!;
 
     /// <summary>
     /// We use a single receipt tracer for all blocks. Internally receipt tracer forwards most of the calls
@@ -78,6 +78,9 @@ public partial class BlockProcessor(
     public virtual (Block Block, TxReceipt[] Receipts) ProcessOne(Block suggestedBlock, ProcessingOptions options, IBlockTracer blockTracer, IReleaseSpec spec, CancellationToken token)
     {
         if (_logger.IsTrace) _logger.Trace($"Processing block {suggestedBlock.ToString(Block.Format.Short)} ({options})");
+
+        // Per block as well as per transaction, so a block without transactions cannot slip a spec past a folded build.
+        CompiledForkRange.Validate(spec);
 
         _balManager.PrepareForProcessing(suggestedBlock, spec, options);
 
@@ -156,9 +159,9 @@ public partial class BlockProcessor(
 
     /// <summary>
     /// EIP-7928: a producer's transaction selection leaves room for the end-of-block steps, so a built block over
-    /// <c>block_gas_limit / ITEM_COST</c> means that reserve missed some end-of-block work. Such a block is invalid
-    /// everywhere, so it is rejected here instead of being returned as a payload; the payload keeps its previous best
-    /// build and the executor reserves the excess in later builds on the same parent.
+    /// <see cref="Eip7928Constants.MaxItems(ulong, IReleaseSpec)"/> means that reserve missed some end-of-block work.
+    /// Such a block is invalid everywhere, so it is rejected here instead of being returned as a payload; the payload
+    /// keeps its previous best build and the executor reserves the excess in later builds on the same parent.
     /// </summary>
     /// <remarks>
     /// A block without transactions is rejected too, but reserves nothing: transactions never remove items, so its
@@ -176,9 +179,9 @@ public partial class BlockProcessor(
         int itemCount = block is BlockToProduce { CommittedTransactions.AccessList: { } retained }
             ? retained.ItemCount
             : blockAccessList.ItemCount;
-        if (!Eip7928Constants.ExceedsItemLimit(itemCount, block.Header.GasLimit)) return;
+        ulong maxItems = Eip7928Constants.MaxItems(block.Header.GasLimit, _specProvider.GetSpec(block.Header));
+        if (!Eip7928Constants.ExceedsMaxItems(itemCount, maxItems)) return;
 
-        ulong maxItems = block.Header.GasLimit / Eip7928Constants.ItemCost;
         string error = BlockErrorMessages.BlockAccessListGasLimitExceeded((ulong)itemCount, maxItems);
         if (block.Transactions.Length == 0)
         {
@@ -398,17 +401,6 @@ public partial class BlockProcessor(
     }
 
     private static partial bool ShouldCalculateReceiptsInBackground(TxReceipt[] receipts);
-
-    private static int CountLogs(TxReceipt[] receipts)
-    {
-        int count = 0;
-        foreach (TxReceipt? t in receipts)
-        {
-            count += t.Logs?.Length ?? 0;
-        }
-
-        return count;
-    }
 
     private static Bloom AccumulateBlockBloom(TxReceipt[] receipts)
     {

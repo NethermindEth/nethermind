@@ -32,8 +32,10 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
 
     private readonly ILogger _logger = loggerFactory.CreateLogger<NodeHealthTracker<TKey, TNode, TKadKey>>();
 
-    private readonly ConcurrentDictionary<TKadKey, bool> _isRefreshing = new();
-    private readonly ConcurrentDictionary<TKadKey, Task> _refreshTasks = new();
+    // Each refresh owns an id, so a refresh that outlives its entry cannot end a later refresh of the same node.
+    private readonly ConcurrentDictionary<TKadKey, long> _isRefreshing = new();
+    private readonly ConcurrentDictionary<long, Task> _refreshTasks = new();
+    private long _lastRefreshId;
     private readonly PeerFailureCache _peerFailures = new(1024);
     private readonly TKadKey _currentNodeIdAsHash = nodeHashProvider.GetHash(config.CurrentNodeId);
     private readonly TimeSpan _refreshPingTimeout = config.RefreshPingTimeout;
@@ -42,66 +44,91 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
 
     private int _disposed;
 
+    /// <summary>One lost packet must not evict a live node, so a refresh removes the node only after this many unanswered pings.</summary>
+    private const int RefreshPingAttempts = 3;
+
     private bool SameAsSelf(TNode node) => EqualityComparer<TKadKey>.Default.Equals(nodeHashProvider.GetHash(node), _currentNodeIdAsHash);
 
     private void TryRefresh(TNode toRefresh)
     {
         TKadKey nodeHash = nodeHashProvider.GetHash(toRefresh);
-        if (_isRefreshing.TryAdd(nodeHash, true))
+        long refreshId = Interlocked.Increment(ref _lastRefreshId);
+        if (_isRefreshing.TryAdd(nodeHash, refreshId))
         {
+            KeyValuePair<TKadKey, long> refresh = new(nodeHash, refreshId);
             if (Volatile.Read(ref _disposed) != 0)
             {
-                _isRefreshing.TryRemove(nodeHash, out _);
+                _isRefreshing.TryRemove(refresh);
                 return;
             }
 
-            _refreshTasks[nodeHash] = RefreshAsync(toRefresh, nodeHash, _refreshCancellation.Token);
+            Task refreshTask = RefreshAsync(toRefresh, refresh, _refreshCancellation.Token);
+            _refreshTasks[refreshId] = refreshTask;
+            _ = ForgetWhenDone(refreshId, refreshTask);
         }
     }
 
-    private async Task RefreshAsync(TNode toRefresh, TKadKey nodeHash, CancellationToken token)
+    // Runs after the task is stored, so a refresh that completes before that cannot leave its task behind.
+    private async Task ForgetWhenDone(long refreshId, Task refreshTask)
     {
+        await refreshTask.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        _refreshTasks.TryRemove(refreshId, out _);
+    }
+
+    private async Task RefreshAsync(TNode toRefresh, KeyValuePair<TKadKey, long> refresh, CancellationToken token)
+    {
+        TKadKey nodeHash = refresh.Key;
         try
         {
-            // First, we delay in case any new message come and clear the refresh task, so we don't need to send any ping.
-            await Task.Delay(_refreshPingDelay, token);
-            if (!_isRefreshing.ContainsKey(nodeHash))
+            for (int attempt = 0; attempt < RefreshPingAttempts; attempt++)
             {
-                return;
-            }
-
-            try
-            {
-                if (await kademliaMessageSender.Ping(toRefresh, token))
+                // First, we delay in case any new message come and clear the refresh task, so we don't need to send any ping.
+                await Task.Delay(_refreshPingDelay, token);
+                if (!OwnsRefresh(refresh))
                 {
-                    OnIncomingMessageFrom(toRefresh);
+                    return;
+                }
+
+                try
+                {
+                    if (await kademliaMessageSender.Ping(toRefresh, token))
+                    {
+                        // When a newer message or refresh, maybe from a new endpoint, ended this refresh, this older answer must not overwrite its entry.
+                        if (_isRefreshing.TryRemove(refresh)) OnIncomingMessageFrom(toRefresh);
+                        return;
+                    }
+                }
+                catch (Exception e) when (e is TimeoutException or OperationCanceledException)
+                {
+                    // The ping did not complete, for example it was not sent, so it says nothing about the node.
+                    _isRefreshing.TryRemove(refresh);
+                    if (e is TimeoutException && _logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Refresh ping to {toRefresh} did not complete: {e.Message}");
+                    return;
+                }
+                catch (Exception e)
+                {
+                    // A later message or refresh of the node ended this refresh, so its late failure must not count against the new one.
+                    if (!OwnsRefresh(refresh)) return;
+
+                    // Any other failure counts as an unanswered ping, so a sender that always throws for a dead node cannot keep it.
+                    OnRequestFailed(toRefresh);
+                    if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Error while refreshing node {toRefresh}: {e}");
                 }
             }
-            catch (OperationCanceledException) when (token.IsCancellationRequested)
-            {
-                _isRefreshing.TryRemove(nodeHash, out _);
-                return;
-            }
-            catch (Exception e)
-            {
-                OnRequestFailed(toRefresh);
-                if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Error while refreshing node {toRefresh}: {e}");
-            }
 
-            if (_isRefreshing.TryRemove(nodeHash, out _))
+            if (_isRefreshing.TryRemove(refresh))
             {
                 routingTable.Remove(nodeHash);
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
-            _isRefreshing.TryRemove(nodeHash, out _);
-        }
-        finally
-        {
-            _refreshTasks.TryRemove(nodeHash, out _);
+            _isRefreshing.TryRemove(refresh);
         }
     }
+
+    private bool OwnsRefresh(KeyValuePair<TKadKey, long> refresh)
+        => _isRefreshing.TryGetValue(refresh.Key, out long currentRefreshId) && currentRefreshId == refresh.Value;
 
     /// <summary>
     /// Call when an incoming message from a node is received. This is used by other algorithm for health checks.
@@ -142,6 +169,8 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
 
         if (currentFailure >= config.NodeRequestFailureThreshold)
         {
+            // End a refresh of the removed entry, so that it does not ping again.
+            _isRefreshing.TryRemove(hash, out _);
             routingTable.Remove(hash);
             _peerFailures.Delete(hash);
             return;
@@ -155,7 +184,7 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
         Task[] refreshTasks = CancelAndGetRefreshTasks();
         if (refreshTasks.Length == 0) return;
 
-        bool completed = false;
+        bool completed;
         try
         {
             completed = Task.WaitAll(refreshTasks, _refreshPingTimeout + TimeSpan.FromMilliseconds(500));

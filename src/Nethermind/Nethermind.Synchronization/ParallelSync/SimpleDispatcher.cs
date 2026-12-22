@@ -24,14 +24,14 @@ namespace Nethermind.Synchronization.ParallelSync;
 /// <remarks>
 /// Concurrency model: <see cref="ISimpleSyncFeed{T}.PrepareRequest"/> is called only from the
 /// single <see cref="Run"/> loop and is never concurrent with itself. The number of in-flight
-/// dispatches is bounded by <see cref="InFlightRequestsPerProcessingThread"/> ×
-/// <see cref="ISyncConfig.MaxProcessingThreads"/> and by peer availability
+/// dispatches is bounded by <see cref="InFlightLimit"/> and by peer availability
 /// (<see cref="ISyncPeerPool.Allocate"/>); response processing
 /// (<see cref="ISimpleSyncFeed{T}.HandleResponse"/>) is bounded by
 /// <see cref="ISyncConfig.MaxProcessingThreads"/> plus one — a failed allocation is handled on
 /// the loop thread without taking a slot. A dispatch frees its peer once the download finishes
 /// but holds its in-flight slot until its response is handled, so transient response memory is
-/// capped at roughly the in-flight bound × max response size.
+/// capped at roughly the in-flight limit × max response size, and that limit stops growing once
+/// responses have to wait for a processing slot.
 /// <see cref="Run"/> returns only after every
 /// in-flight dispatch has completed — including when cancelled — because callers treat that
 /// return as the sole barrier before resetting or finalizing feed state.
@@ -45,7 +45,7 @@ public class SimpleDispatcher<T>(
     ISyncConfig syncConfig,
     ILogManager logManager) where T : class
 {
-    /// <summary>Bound on concurrent in-flight dispatches, as a multiple of <see cref="ISyncConfig.MaxProcessingThreads"/>.</summary>
+    /// <summary>Lowest <see cref="InFlightLimit"/>, as a multiple of <see cref="ISyncConfig.MaxProcessingThreads"/>.</summary>
     /// <remarks>
     /// The latency-targeting request sizer aims for seconds-long round trips, so saturating every
     /// available peer inflates observed latency and shrinks ranges, raising per-byte overhead. A
@@ -63,9 +63,7 @@ public class SimpleDispatcher<T>(
         int maxThreads = syncConfig.MaxProcessingThreads == 0
             ? Environment.ProcessorCount
             : syncConfig.MaxProcessingThreads;
-        int maxInFlight = InFlightRequestsPerProcessingThread * maxThreads;
-        using SemaphoreSlim processingSemaphore = new(maxThreads, maxThreads);
-        using SemaphoreSlim inFlightSemaphore = new(maxInFlight, maxInFlight);
+        using InFlightLimit inFlightLimit = new(maxThreads);
 
         // Counts the Run loop itself plus every in-flight DoDispatch; the loop releases its
         // slot once it stops producing so the drain cannot complete while dispatches remain.
@@ -91,7 +89,7 @@ public class SimpleDispatcher<T>(
 
                 try
                 {
-                    await inFlightSemaphore.WaitAsync(token);
+                    await inFlightLimit.WaitForInFlightSlot(token);
                 }
                 catch (OperationCanceledException)
                 {
@@ -122,11 +120,11 @@ public class SimpleDispatcher<T>(
                         {
                             try
                             {
-                                await DoDispatch(request, peer, allocation, processingSemaphore, token);
+                                await DoDispatch(request, peer, allocation, inFlightLimit, token);
                             }
                             finally
                             {
-                                inFlightSemaphore.Release();
+                                inFlightLimit.ReleaseInFlightSlot();
                                 SignalDispatchCompleted();
                             }
                         }, CancellationToken.None);
@@ -145,7 +143,7 @@ public class SimpleDispatcher<T>(
                 {
                     // The in-flight slot follows the in-flight counter: a started dispatch returns
                     // it in its own finally; every path that never starts one returns it here.
-                    if (!inFlightSlotTransferred) inFlightSemaphore.Release();
+                    if (!inFlightSlotTransferred) inFlightLimit.ReleaseInFlightSlot();
                 }
             }
         }
@@ -162,12 +160,13 @@ public class SimpleDispatcher<T>(
         T request,
         PeerInfo peer,
         SyncPeerAllocation allocation,
-        SemaphoreSlim processingSemaphore,
+        InFlightLimit inFlightLimit,
         CancellationToken token)
     {
         long dispatchTime = Stopwatch.GetTimestamp();
         using (allocation)
         {
+            Metrics.SyncDispatcherDownloadingRequests.AddOrUpdate(_feedName, 1, static (_, count) => count + 1);
             try
             {
                 await downloader.Dispatch(peer, request, token);
@@ -188,38 +187,53 @@ public class SimpleDispatcher<T>(
             {
                 if (_logger.IsWarn) _logger.Warn($"Failure when executing request ({e.GetType().Name}) {e:hide}");
             }
+            finally
+            {
+                Metrics.SyncDispatcherDownloadingRequests.AddOrUpdate(_feedName, 0, static (_, count) => count - 1);
+            }
             Metrics.SyncDispatcherDispatchTimeMicros.Observe(
                 Stopwatch.GetElapsedTime(dispatchTime).TotalMicroseconds, new StringLabel(_feedName));
         }
 
         if (token.IsCancellationRequested) return;
 
-        await processingSemaphore.WaitAsync(CancellationToken.None);
+        long waitTime = Stopwatch.GetTimestamp();
+        bool processingWasIdleAtLimit = await inFlightLimit.WaitForProcessingSlot();
+        Metrics.SyncDispatcherProcessingWaitTimeMicros.Observe(
+            Stopwatch.GetElapsedTime(waitTime).TotalMicroseconds, new StringLabel(_feedName));
         try
         {
-            if (!token.IsCancellationRequested) HandleResponse(request, peer);
+            if (!token.IsCancellationRequested
+                && HandleResponse(request, peer) == SyncResponseHandlingResult.OK
+                && processingWasIdleAtLimit)
+            {
+                inFlightLimit.Grow();
+            }
         }
         finally
         {
-            processingSemaphore.Release();
+            inFlightLimit.ReleaseProcessingSlot();
         }
     }
 
-    private void HandleResponse(T request, PeerInfo? peer)
+    private SyncResponseHandlingResult HandleResponse(T request, PeerInfo? peer)
     {
         long handleTime = Stopwatch.GetTimestamp();
         try
         {
             SyncResponseHandlingResult result = feed.HandleResponse(request, peer);
             ReactToHandlingResult(result, peer);
+            return result;
         }
         catch (ObjectDisposedException)
         {
             if (_logger.IsInfo) _logger.Info("Ignoring sync response as the DB has already closed.");
+            return SyncResponseHandlingResult.Ignored;
         }
         catch (Exception e)
         {
             if (_logger.IsError) _logger.Error("Error when handling response", e);
+            return SyncResponseHandlingResult.InternalError;
         }
         finally
         {
@@ -243,6 +257,60 @@ public class SimpleDispatcher<T>(
             case SyncResponseHandlingResult.InternalError:
                 if (_logger.IsError) _logger.Error($"Feed has reported an internal error when handling request");
                 break;
+        }
+    }
+
+    /// <summary>
+    /// Limits in-flight dispatches by how well processing keeps up with the downloads.
+    /// </summary>
+    /// <remarks>
+    /// Starts at <see cref="InFlightRequestsPerProcessingThread"/> per processing thread. It grows by one after a
+    /// useful response that found a processing slot idle while the limit held requests back; a timeout or bad
+    /// response must not add load. It shrinks by one, never below its start, when a dispatch ends with more
+    /// responses waiting than there are processing threads.
+    /// </remarks>
+    private sealed class InFlightLimit(int processingThreads) : IDisposable
+    {
+        private readonly SemaphoreSlim _inFlightSlots = new(InFlightRequestsPerProcessingThread * processingThreads);
+        private readonly SemaphoreSlim _processingSlots = new(processingThreads, processingThreads);
+        private int _waitingResponses;
+        private int _addedInFlightSlots;
+
+        public Task WaitForInFlightSlot(CancellationToken token) => _inFlightSlots.WaitAsync(token);
+
+        /// <returns>Whether a processing slot was idle while every in-flight slot was taken.</returns>
+        public async Task<bool> WaitForProcessingSlot()
+        {
+            if (_processingSlots.Wait(0)) return _inFlightSlots.CurrentCount == 0;
+
+            Interlocked.Increment(ref _waitingResponses);
+            await _processingSlots.WaitAsync();
+            Interlocked.Decrement(ref _waitingResponses);
+            return false;
+        }
+
+        public void Grow()
+        {
+            Interlocked.Increment(ref _addedInFlightSlots);
+            _inFlightSlots.Release();
+        }
+
+        public void ReleaseProcessingSlot() => _processingSlots.Release();
+
+        public void ReleaseInFlightSlot()
+        {
+            if (Volatile.Read(ref _waitingResponses) > processingThreads)
+            {
+                if (Interlocked.Decrement(ref _addedInFlightSlots) >= 0) return;
+                Interlocked.Increment(ref _addedInFlightSlots);
+            }
+            _inFlightSlots.Release();
+        }
+
+        public void Dispose()
+        {
+            _inFlightSlots.Dispose();
+            _processingSlots.Dispose();
         }
     }
 }
