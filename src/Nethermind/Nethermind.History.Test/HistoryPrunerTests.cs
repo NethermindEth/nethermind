@@ -383,6 +383,35 @@ public class HistoryPrunerTests
         balStore.Received(1).DeleteRange(1, 42_400);
     }
 
+    // The cutoff is 42_400; heights below the fork never held access lists, so they are skipped rather than swept with range deletes.
+    [TestCase(450_000UL, false)]
+    [TestCase(42_400UL, false)]
+    [TestCase(42_399UL, true)]
+    public void Bal_pruning_moves_past_heights_before_the_fork_without_deleting(ulong forkBlock, bool deletes)
+    {
+        IBlockTree blockTree = Substitute.For<IBlockTree>();
+        IBlockAccessListStore balStore = Substitute.For<IBlockAccessListStore>();
+        using IContainer container = CreateBalOnlyContainer(blockTree, Substitute.For<IReceiptPruner>(), balStore);
+        HistoryPruner pruner = (HistoryPruner)container.Resolve<IHistoryPruner>();
+        IDb metadataDb = container.Resolve<IDbProvider>().MetadataDb;
+        blockTree.FindHeader(Arg.Any<ulong>(), BlockTreeLookupOptions.RequireCanonical).Returns(call =>
+        {
+            ulong number = call.Arg<ulong>();
+            BlockHeaderBuilder header = Build.A.BlockHeader.WithNumber(number);
+            return (number >= forkBlock ? header.WithBlockAccessListHash(Keccak.OfAnEmptySequenceRlp) : header).TestObject;
+        });
+
+        pruner.TryPruneHistory(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            balStore.Received(deletes ? 1 : 0).DeleteRange(Arg.Any<ulong>(), Arg.Any<ulong>());
+            if (deletes) balStore.Received(1).DeleteRange(1, 42_400);
+            Assert.That(pruner.BalsDeletePointer, Is.EqualTo(42_400UL));
+            Assert.That(RlpCodec.Read(metadataDb.Get(MetadataDbKeys.BlockAccessListPruningDeletePointer)!, static (ref RlpReader r) => r.DecodeULong()), Is.EqualTo(42_400UL));
+        }
+    }
+
     [Test]
     public async Task Scheduled_bal_only_pass_waits_for_a_head_with_an_access_list()
     {
@@ -394,7 +423,7 @@ public class HistoryPrunerTests
         IBlockAccessListStore balStore = Substitute.For<IBlockAccessListStore>();
         balStore.When(static s => s.DeleteRange(Arg.Any<ulong>(), Arg.Any<ulong>())).Do(_ => anyDelete.TrySetResult());
         balStore.When(static s => s.DeleteRange(Arg.Any<ulong>(), postForkCutoff)).Do(_ => deleted.TrySetResult());
-        await using BackgroundTaskScheduler scheduler = new(Substitute.For<IBranchProcessor>(), Substitute.For<IChainHeadInfoProvider>(), 1, 16, LimboLogs.Instance);
+        await using BackgroundTaskScheduler scheduler = new(Substitute.For<IBranchProcessor>(), Substitute.For<IChainHeadInfoProvider>(), 1, 8192, LimboLogs.Instance);
         using IContainer container = CreateBalOnlyContainer(blockTree, Substitute.For<IReceiptPruner>(), balStore, scheduler: scheduler);
         HistoryPruner pruner = (HistoryPruner)container.Resolve<IHistoryPruner>();
         blockTree.SyncPivot.Returns((postForkHead, Keccak.Zero));
