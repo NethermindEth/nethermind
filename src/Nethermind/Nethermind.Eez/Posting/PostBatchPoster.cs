@@ -175,23 +175,30 @@ public sealed class PostBatchPoster(
 
     private async Task<ulong> NextTarget(CancellationToken token)
     {
-        for (int attempt = 1; ; attempt++)
+        for (int attempt = 1; attempt < TargetReadAttempts; attempt++)
         {
             try
             {
-                EezL1Block latest = await (targetL1 ?? l1).GetLatestBlock(token)
-                    ?? throw new L1SourceIncompleteException(0, "L1 does not report its latest block.");
-                long childTimestampMs = checked((long)latest.Timestamp * 1000 + timing.L1BlockTimeMs);
-                bool canReachChild = clock.UtcNowOffset.ToUnixTimeMilliseconds() + timing.SubmissionSlackMs <= childTimestampMs;
-                return latest.Number + (canReachChild ? 1UL : 2UL);
+                return await ReadTarget(token);
             }
-            catch (Exception e) when (attempt < TargetReadAttempts && !token.IsCancellationRequested
+            catch (Exception e) when (!token.IsCancellationRequested
                 && e is HttpRequestException or DataException or JsonException or OperationCanceledException or L1SourceIncompleteException)
             {
                 if (_logger.IsDebug) _logger.Debug($"Retrying the L1 head for an unpinned submission: {e.Message}");
                 await Task.Delay(PollInterval, token);
             }
         }
+
+        return await ReadTarget(token);
+    }
+
+    private async Task<ulong> ReadTarget(CancellationToken token)
+    {
+        EezL1Block latest = await (targetL1 ?? l1).GetLatestBlock(token)
+            ?? throw new L1SourceIncompleteException(0, "L1 does not report its latest block.");
+        long childTimestampMs = checked((long)latest.Timestamp * 1000 + timing.L1BlockTimeMs);
+        bool canReachChild = clock.UtcNowOffset.ToUnixTimeMilliseconds() + timing.SubmissionSlackMs <= childTimestampMs;
+        return latest.Number + (canReachChild ? 1UL : 2UL);
     }
 
     private async Task Send(SignedPostBatch batch, IReadOnlyList<byte[]> bundle, ulong block, BundleTarget target, CancellationToken token)
