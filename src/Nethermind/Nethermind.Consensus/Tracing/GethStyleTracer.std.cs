@@ -368,7 +368,7 @@ public partial class GethStyleTracer(
             // Mirror geth: a rejected transaction ends the replay, returning the roots of the transactions before it.
             if (_logger.IsDebug) _logger.Debug($"Intermediate roots replay of block {block.ToString(Block.Format.FullHashAndNumber)} stopped: {e.Message}");
         }
-        return tracer.BuildResult();
+        return tracer.BuildResult().OfType<Hash256>().ToArray();
     }
 
     public StorageRangeVisitor StorageRangeAt(Block block, int txIndex, Address address, in ValueHash256 startKey, int limit, CancellationToken cancellationToken)
@@ -608,7 +608,8 @@ public partial class GethStyleTracer(
         bool streamsNative = writer is not null && options.TxHash is null && GethLikeNativeTracerFactory.IsNativeTracer(options.Tracer);
         bool wantsLogIndex = block.Transactions.Length != 0 && WantsLogIndex(options);
         if (allowIndexed && (writer is null || streamsNative) && options.TxHash is null && options.StateOverrides is null && parallelTracer is not null && !IsJavaScriptTracer(options)
-            && TryGetParallelLogIndex(block, wantsLogIndex, out Func<Block, Transaction, BlockLogIndex>? parallelLogIndex))
+            && TryGetParallelLogIndex(block, wantsLogIndex, out Func<Block, Transaction, BlockLogIndex>? parallelLogIndex)
+            && FindParent(block) is { } parent)
         {
             Func<IWorldState, Hash256, IBlockTracer<GethLikeTxTrace>> forTransaction =
                 (state, txHash) => GethLikeBlockDeadlineTracer.Wrap(
@@ -616,7 +617,7 @@ public partial class GethStyleTracer(
                     options with { TxHash = txHash }, cancellationToken);
             if (writer is null)
             {
-                if (parallelTracer.TryTrace(block, FindParent(block), forTransaction, afterTransactions: null, cancellationToken, out IReadOnlyList<GethLikeTxTrace>? parallel))
+                if (parallelTracer.TryTrace(block, parent, forTransaction, afterTransactions: null, cancellationToken, out IReadOnlyList<GethLikeTxTrace>? parallel))
                     return new GethLikeTxTraceCollection(parallel);
             }
             else
@@ -625,7 +626,7 @@ public partial class GethStyleTracer(
                 bool streamed;
                 try
                 {
-                    streamed = parallelTracer.TryStream(block, FindParent(block), forTransaction, afterTransactions: null, stream, cancellationToken);
+                    streamed = parallelTracer.TryStream(block, parent, forTransaction, afterTransactions: null, stream, cancellationToken);
                 }
                 finally
                 {
@@ -819,17 +820,8 @@ public partial class GethStyleTracer(
         return parent;
     }
 
-    private static Block GetBlockToTrace(byte[] blockRlp)
-    {
-        Block block = Rlp.Decode<Block>(blockRlp)
-            ?? throw new RlpReaderException("Block decoded as null.");
-        if (block.TotalDifficulty is null)
-        {
-            block.Header.TotalDifficulty = 1;
-        }
-
-        return block;
-    }
+    private static Block GetBlockToTrace(byte[] blockRlp) =>
+        Rlp.Decode<Block>(blockRlp) ?? throw new RlpReaderException("Block decoded as null.");
 
     /// <summary>Holds fee overrides while executing a synthetic trace call.</summary>
     public sealed class TraceCallRequestState

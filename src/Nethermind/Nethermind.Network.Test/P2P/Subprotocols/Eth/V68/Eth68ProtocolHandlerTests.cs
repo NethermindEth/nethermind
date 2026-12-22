@@ -555,6 +555,52 @@ public class Eth68ProtocolHandlerTests
             (TxType)m.Types[0] == tx.Type));
     }
 
+    private static Transaction BuildHashedFrameTx()
+    {
+        Transaction tx = FrameTxTestFrames.FrameTx(FrameTxTestFrames.SelfVerify(), FrameTxTestFrames.Execution());
+        tx.Hash = tx.CalculateHash();
+        return tx;
+    }
+
+    [Test]
+    public void should_announce_a_frame_tx_by_its_full_hash()
+    {
+        _handler = BuildHandler(new TxPoolConfig(), frameTxsEnabled: true);
+        HandleIncomingStatusMessage();
+        Transaction tx = BuildHashedFrameTx();
+        Hash256 fullHash = FrameTxHash.GetFullHash(tx);
+
+        _handler.SendNewTransactions([tx], sendFullTx: false);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(fullHash, Is.Not.EqualTo(tx.Hash));
+            _session.Received(1).DeliverMessage(Arg.Is<NewPooledTransactionHashesMessage68>(m =>
+                m.Hashes.Count == 1 &&
+                m.Hashes[0] == fullHash &&
+                (TxType)m.Types[0] == TxType.FrameTx));
+        }
+    }
+
+    [Test]
+    public async Task should_serve_a_frame_tx_requested_by_its_full_hash()
+    {
+        MempoolTransaction tx = new(BuildHashedFrameTx(), null);
+        ValueHash256 fullHash = FrameTxHash.GetFullHash(tx.Transaction).ValueHash256;
+        _transactionPool.TryGetPendingTransaction(fullHash, out Arg.Any<MempoolTransaction>()).Returns(false);
+        _transactionPool.TryGetPendingTransactionByFullHash(fullHash, out Arg.Any<MempoolTransaction>())
+            .Returns(x =>
+            {
+                x[1] = tx;
+                return true;
+            });
+
+        using GetPooledTransactionsMessage65 request = new(new ArrayPoolList<ValueHash256>(1) { fullHash });
+        using Eth65PooledTransactionsMessage response = await _handler.FulfillPooledTransactionsRequest(request, CancellationToken.None);
+
+        Assert.That(response.Transactions.Select(static served => served.Hash), Is.EqualTo(new[] { tx.Hash }));
+    }
+
     [Test]
     public void should_not_announce_sparse_light_blob_tx_to_eth68_peer()
     {

@@ -111,7 +111,7 @@ public class BalFetcher(
     private async Task<int> FetchFromPeer(PeerInfo peer, IReadOnlyList<BlockHeader> missing, CancellationToken token)
     {
         ISyncPeer syncPeer = peer.SyncPeer;
-        bool snap2 = syncPeer.TryGetSatelliteProtocol<ISnapSyncPeer>(Protocol.Snap, out ISnapSyncPeer snap)
+        bool snap2 = syncPeer.TryGetSatelliteProtocol(Protocol.Snap, out ISnapSyncPeer? snap)
                      && snap.SnapProtocolVersion >= SnapVersions.Snap2;
         if (!snap2 && !syncPeer.SupportsBlockAccessLists()) return 0;
 
@@ -122,7 +122,7 @@ public class BalFetcher(
         try
         {
             IByteArrayList response;
-            if (snap2)
+            if (snap2 && snap is not null)
             {
                 using ArrayPoolList<ValueHash256> hashes = new(requested);
                 foreach (BlockHeader header in missing) hashes.Add(header.Hash!.ValueHash256);
@@ -134,7 +134,7 @@ public class BalFetcher(
                 using ArrayPoolList<Hash256> hashes = new(requested);
                 for (int i = 0; i < requested; i++) hashes.Add(missing[i].Hash!);
 
-                response = new ByteArrayListAdapter(await syncPeer.GetBlockAccessLists(hashes, token)!);
+                response = new ByteArrayListAdapter((await syncPeer.GetBlockAccessLists(hashes, token))!);
             }
 
             using (response)
@@ -182,7 +182,7 @@ public class BalFetcher(
         : FilterPeerAllocationStrategy(strategy)
     {
         protected override bool Filter(PeerInfo peer) =>
-            (peer.SyncPeer.TryGetSatelliteProtocol(Protocol.Snap, out ISnapSyncPeer snap)
+            (peer.SyncPeer.TryGetSatelliteProtocol(Protocol.Snap, out ISnapSyncPeer? snap)
                 && snap.SnapProtocolVersion >= SnapVersions.Snap2)
             || peer.SyncPeer.SupportsBlockAccessLists();
     }

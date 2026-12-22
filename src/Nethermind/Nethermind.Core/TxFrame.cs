@@ -41,7 +41,7 @@ public enum FrameMode : byte
 
     /// <summary>A leading frame, called by <c>ENTRY_POINT</c>, that proves a claim <c>(verifier, key, msg)</c> by
     /// calling its target, the verifier, in the pure context.</summary>
-    /// <remarks>Its data is <c>key || msg || proof</c>. A claim that does not hold invalidates the transaction.</remarks>
+    /// <remarks>Its data is <c>k || m || key || msg || proof</c>. A claim that does not hold invalidates the transaction.</remarks>
     Proof = 3,
 }
 
@@ -65,6 +65,10 @@ public enum FrameFlags : byte
 
     /// <summary>Ties the frame to the batch it opens or continues: any member failing unrolls them all.</summary>
     AtomicBatch = 0x4,
+
+    /// <summary>EIP-8141 <c>ELIDED_FLAG</c>: marks a proof frame whose proof is elided in the signature hash preimage.
+    /// Valid with no mode, so a transaction that sets it is invalid.</summary>
+    ElidedProof = 0x40,
 }
 
 /// <summary>
@@ -85,8 +89,20 @@ public class TxFrame(FrameMode mode, FrameFlags flags, Address? target, ulong ex
     /// <summary>The bits of <see cref="Flags"/> that carry the approval scope.</summary>
     public const FrameFlags ApproveScopeMask = FrameFlags.ApproveExecutionAndPayment;
 
-    /// <summary>The length of a proof frame's claim, <c>key || msg</c>, at the head of its data.</summary>
-    public const int ClaimLength = 64;
+    /// <summary>The fewest bytes a proof frame's <c>key</c> or <c>msg</c> may have.</summary>
+    public const int MinClaimFieldLength = 32;
+
+    /// <summary>The most bytes a proof frame's <c>key</c> or <c>msg</c> may have.</summary>
+    public const int MaxClaimFieldLength = 64;
+
+    /// <summary>The bytes ahead of a claim's <c>key</c>: its length <c>k</c>, then the length <c>m</c> of its <c>msg</c>.</summary>
+    public const int ClaimHeaderLength = 2;
+
+    /// <summary>The shortest encoded claim, <c>k || m || key || msg</c>.</summary>
+    public const int MinClaimLength = ClaimHeaderLength + 2 * MinClaimFieldLength;
+
+    /// <summary>The longest encoded claim, <c>k || m || key || msg</c>.</summary>
+    public const int MaxClaimLength = ClaimHeaderLength + 2 * MaxClaimFieldLength;
 
     /// <summary>Constructs a frame whose entire budget is execution gas, with <c>limits.state == 0</c>.</summary>
     public TxFrame(FrameMode mode, FrameFlags flags, Address? target, ulong gasLimit, UInt256 value, ReadOnlyMemory<byte> data)
@@ -152,25 +168,72 @@ public class TxFrame(FrameMode mode, FrameFlags flags, Address? target, ulong ex
     private static int RlpPrefixLength(int contentLength) =>
         contentLength < 56 ? 1 : 1 + sizeof(ulong) - Bytes.LeadingZeroBytes((ulong)contentLength);
 
-    /// <summary>A proof frame's <c>key</c>, the first 32 bytes of <see cref="Data"/>, or fewer in a malformed frame.</summary>
-    public ReadOnlySpan<byte> GetProofKey() => Data.Span[..Math.Min(Data.Length, 32)];
+    /// <summary>EIP-8141 <c>claim_length</c>: the length of the claim at the head of <paramref name="data"/>, if its <c>k</c>
+    /// and <c>m</c> lie in 32 to 64 and <paramref name="data"/> holds both fields.</summary>
+    /// <remarks>Leaves the zero-key rule to <see cref="FrameTxValidation.IsWellFormed"/>, which names it apart.</remarks>
+    public static bool TryGetClaimLength(ReadOnlySpan<byte> data, out int length)
+    {
+        length = 0;
+        if (data.Length < ClaimHeaderLength) return false;
 
-    /// <summary>A proof frame's encoded <c>msg</c>, bytes 32 to 64 of <see cref="Data"/> (fewer in a malformed frame); zero
-    /// stands for the canonical signature hash.</summary>
-    public ReadOnlySpan<byte> GetProofMsg() => Data.Span[Math.Min(Data.Length, 32)..Math.Min(Data.Length, ClaimLength)];
+        int keyLength = data[0];
+        int msgLength = data[1];
+        if (keyLength is < MinClaimFieldLength or > MaxClaimFieldLength || msgLength is < MinClaimFieldLength or > MaxClaimFieldLength)
+        {
+            return false;
+        }
+
+        length = ClaimHeaderLength + keyLength + msgLength;
+        return data.Length >= length;
+    }
+
+    /// <summary>Whether a proof frame's data starts with a claim whose lengths are in range.</summary>
+    public bool HasClaim => TryGetClaimLength(Data.Span, out _);
+
+    /// <summary>The length of a proof frame's claim, <c>k || m || key || msg</c>; all of <see cref="Data"/> in a malformed frame.</summary>
+    public int ClaimLength => TryGetClaimLength(Data.Span, out int length) ? length : Data.Length;
+
+    /// <summary>A proof frame's encoded claim, <c>k || m || key || msg</c>, as the canonical signature hash commits to it.</summary>
+    public ReadOnlySpan<byte> GetClaim() => Data.Span[..ClaimLength];
+
+    /// <summary>A proof frame's <c>key</c>; empty in a malformed frame.</summary>
+    public ReadOnlySpan<byte> GetProofKey() =>
+        TryGetClaimLength(Data.Span, out _) ? Data.Span.Slice(ClaimHeaderLength, Data.Span[0]) : default;
+
+    /// <summary>A proof frame's encoded <c>msg</c>; empty in a malformed frame. A <c>msg</c> of exactly 32 or 40 zero bytes
+    /// stands for the signature hash of that length.</summary>
+    public ReadOnlySpan<byte> GetProofMsg() =>
+        TryGetClaimLength(Data.Span, out int length) ? Data.Span[(ClaimHeaderLength + Data.Span[0])..length] : default;
 
     /// <summary>A proof frame's <c>proof</c>: <see cref="Data"/> past the claim.</summary>
-    public ReadOnlyMemory<byte> Proof => Data[Math.Min(Data.Length, ClaimLength)..];
+    public ReadOnlyMemory<byte> Proof => Data[ClaimLength..];
 
     private Hash256? _proofDigest;
 
-    /// <summary>The Keccak-256 hash of <see cref="Proof"/>, which the transaction hash commits to and verdict caches key on.</summary>
+    /// <summary>The Keccak-256 hash of <see cref="Proof"/>, which verdict caches key on.</summary>
     /// <remarks>Computed on first read and kept, which is sound as <see cref="Data"/> is immutable. Held by reference, so a
     /// racing first read only stores the same value again and no reader sees a torn one.</remarks>
     public Hash256 ProofDigest => _proofDigest ??= Keccak.Compute(Proof.Span);
 
-    /// <summary>Whether a proof frame's <c>msg</c> is zero, so its claim is over the canonical signature hash.</summary>
-    public bool ProvesSigHash => GetProofMsg().IndexOfAnyExcept((byte)0) < 0;
+    /// <summary>Whether a proof frame's <c>msg</c> is exactly 32 or 40 zero bytes, so its claim is over the signature hash of
+    /// that length.</summary>
+    public bool ProvesSigHash => IsSigHashMsg(GetProofMsg());
+
+    /// <summary>Whether <paramref name="msg"/> is exactly 32 or 40 zero bytes, which stand for the signature hash of that length.</summary>
+    public static bool IsSigHashMsg(ReadOnlySpan<byte> msg) => msg.Length is 32 or 40 && msg.IndexOfAnyExcept((byte)0) < 0;
+
+    /// <summary>EIP-8141 <c>resolve_claim</c>: writes the well-formed <paramref name="claim"/> to <paramref name="destination"/>,
+    /// the signature hash in place of a <c>msg</c> that stands for it.</summary>
+    /// <param name="claim">Exactly one well-formed claim, <c>k || m || key || msg</c>.</param>
+    /// <param name="sigHash">The signature hash of the <c>msg</c>'s length; read only when <see cref="IsSigHashMsg"/>.</param>
+    /// <param name="destination">At least <c>claim.Length</c> bytes.</param>
+    public static void ResolveClaim(ReadOnlySpan<byte> claim, ReadOnlySpan<byte> sigHash, Span<byte> destination)
+    {
+        int msgStart = claim.Length - claim[1];
+        ReadOnlySpan<byte> msg = claim[msgStart..];
+        claim[..msgStart].CopyTo(destination);
+        (IsSigHashMsg(msg) ? sigHash[..msg.Length] : msg).CopyTo(destination[msgStart..]);
+    }
 
     private Secp256k1Recovery? _secp256k1Recovery;
 

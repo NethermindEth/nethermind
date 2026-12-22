@@ -89,7 +89,4 @@ public static class Int64Extensions
 
     public static long ToLongFromBigEndianByteArrayWithoutLeadingZeros(this Span<byte> bytes) =>
         (long)UInt64Extensions.ToULongFromBigEndianByteArrayWithoutLeadingZeros(bytes);
-
-    public static long ToLongFromBigEndianByteArrayWithoutLeadingZeros(this byte[]? bytes) =>
-        (long)UInt64Extensions.ToULongFromBigEndianByteArrayWithoutLeadingZeros(bytes);
 }

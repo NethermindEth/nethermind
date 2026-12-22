@@ -268,7 +268,7 @@ public class AdminRpcModule(
         // One read of the head, so its hash and total difficulty belong to the same block.
         Block? head = blockTree.Head;
         EthProtocolInfo eth = nodeInfo.Protocols[Protocol.Eth];
-        eth.Difficulty = head?.TotalDifficulty ?? 0;
+        eth.Difficulty = head is null ? 0 : blockTree.GetTotalDifficulty(head.Header) ?? 0;
         eth.NetworkId = blockTree.NetworkId;
         eth.ChainId = blockTree.ChainId;
         eth.HeadHash = head?.Hash;
