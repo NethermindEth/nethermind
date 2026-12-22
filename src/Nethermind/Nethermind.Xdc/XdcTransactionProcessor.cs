@@ -70,7 +70,8 @@ internal class XdcTransactionProcessor(
 
         UInt256 fee = effectiveGasPrice * spentGas;
 
-        WorldState.AddToBalanceAndCreateIfNotExists(owner, fee, spec);
+        if (statusCode == StatusCode.Failure || !substate.DestroyListContains(owner) || spec.IsEip8037Enabled || spec.IsEip8246Enabled)
+            WorldState.AddToBalanceAndCreateIfNotExists(owner, fee, spec);
 
         if (tracer.IsTracingFees)
             tracer.ReportFees(fee, UInt256.Zero);
@@ -115,7 +116,11 @@ internal class XdcTransactionProcessor(
         if (tx.RequiresSpecialHandling(spec))
             return ExecuteSpecialTransaction(tx, tracer, opts);
 
-        ReadCoinbaseOwner(tx, header, spec);
+        // PayFees reads the owner, so skip the lookup when the base skips PayFees: a restore run no tracer observes.
+        if (!opts.HasFlag(ExecutionOptions.Restore) || tracer.IsObservingFeePayment)
+            ReadCoinbaseOwner(tx, header, spec);
+        else
+            _coinbaseOwner = null;
         return base.Execute(tx, tracer, opts);
     }
 

@@ -82,7 +82,7 @@
 			this.prestate = {};
 			// Balance will potentially be wrong here, since this will include the value
 			// sent along with the message. We fix that in 'result()'.
-			this.lookupAccount(log.contract.getAddress(), db);
+			this.lookupAccount(log.getContractAddress(), db);
 		}
 		// Whenever new state is accessed, add it to the prestate
 		switch (log.op.toString()) {
@@ -90,11 +90,11 @@
 				this.lookupAccount(toAddress(log.stack.peek(0).toString(16)), db);
 				break;
 			case "CREATE":
-				var from = log.contract.getAddress();
+				var from = log.getContractAddress();
 				this.lookupAccount(toContract(from, db.getNonce(from)), db);
 				break;
 			case "CREATE2":
-				var from = log.contract.getAddress();
+				var from = log.getContractAddress();
 				// stack: salt, size, offset, endowment
 				var offset = log.stack.peek(1).valueOf()
 				var size = log.stack.peek(2).valueOf()
@@ -105,7 +105,7 @@
 				this.lookupAccount(toAddress(log.stack.peek(1).toString(16)), db);
 				break;
 			case 'SSTORE':case 'SLOAD':
-				this.lookupStorage(log.contract.getAddress(), toWord(log.stack.peek(0).toString(16)), db);
+				this.lookupStorage(log.getContractAddress(), toWord(log.stack.peek(0).toString(16)), db);
 				break;
 		}
 	},

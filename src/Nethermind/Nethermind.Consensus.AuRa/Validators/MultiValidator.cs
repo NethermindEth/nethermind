@@ -25,7 +25,7 @@ namespace Nethermind.Consensus.AuRa.Validators
         private readonly ILogger _logger;
         private IAuRaValidator? _currentValidator;
         private AuRaParameters.Validator? _currentValidatorPrototype;
-        private ulong _lastProcessedBlock = 0;
+        private ulong? _lastProcessedBlock = 0;
 
         public bool SupportsBlobs => false;
 
@@ -110,6 +110,9 @@ namespace Nethermind.Consensus.AuRa.Validators
                 bool isProducingBlock = options.ContainsFlag(ProcessingOptions.ProducingBlock);
                 ulong previousBlockNumber = block.Number - 1;
                 bool isNotConsecutive = previousBlockNumber != _lastProcessedBlock;
+                // The validator selected below stays current if this block is refused, so the next block must
+                // not count as consecutive until OnBlockProcessingEnd confirms this one.
+                _lastProcessedBlock = null;
 
                 if (isProducingBlock || isNotConsecutive)
                 {

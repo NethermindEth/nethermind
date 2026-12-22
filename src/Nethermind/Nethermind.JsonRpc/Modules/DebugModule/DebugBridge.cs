@@ -20,6 +20,7 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Db;
 using Nethermind.Blockchain.Tracing.GethStyle;
+using Nethermind.Blockchain.Tracing.ParityStyle;
 using Nethermind.Crypto;
 using Nethermind.Logging;
 using Nethermind.State;
@@ -434,6 +435,9 @@ public class DebugBridge : IDebugBridge
 
     public IEnumerable<IEnumerable<GethLikeTxTrace>> GetBundleTraces(TransactionBundle[] bundles, BlockParameter blockParameter, ulong? gasCap, CancellationToken cancellationToken, GethTraceOptions? gethTraceOptions = null)
     {
+        if (gethTraceOptions?.JavaScriptResultBudget is { } budget)
+            gethTraceOptions = gethTraceOptions with { JavaScriptResultBudget = new TraceDataBudget(budget.Limit) };
+
         BlockHeader? header = _blockTree.FindHeader(blockParameter);
         // Bundles without their own block overrides run on the header with the trace options' overrides applied.
         IReleaseSpec? spec = header is null ? null : _specProvider.GetSpec(gethTraceOptions?.BlockOverrides?.ApplyTo(header) ?? header);
@@ -449,34 +453,75 @@ public class DebugBridge : IDebugBridge
     {
         foreach (TransactionForRpc txForRpc in bundle.Transactions)
         {
-            GethLikeTxTrace? trace;
             Result<Transaction> txResult = txForRpc.ToCallTransaction(spec, gasCap);
             if (txResult.IsError)
             {
-                trace = CreateFailTrace(txForRpc.Gas);
-            }
-            else
-            {
-                Transaction tx = txResult.Data;
-
-                try
-                {
-                    trace = batch is null
-                        ? _tracer.Trace(blockParameter, tx, gethTraceOptions ?? GethTraceOptions.Default, cancellationToken)
-                        : batch.Trace(tx, cancellationToken);
-                }
-                catch (Exception)
-                {
-                    trace = CreateFailTrace(tx.GasLimit);
-                }
+                yield return CreateFailTrace(txForRpc.Gas);
+                continue;
             }
 
-            if (trace is not null)
+            Transaction tx = txResult.Data;
+            GethTraceOptions options = gethTraceOptions ?? GethTraceOptions.Default;
+            // Each call charges budgets of its own within the shared limits, so that what it charged can be given back.
+            TraceDataBudget? nativeBudget = options.NativeTraceDataBudget?.CreateChild();
+            TraceDataBudget? resultBudget = options.JavaScriptResultBudget?.CreateChild();
+            GethLikeTxTrace? trace;
+            try
             {
-                yield return trace;
+                // A batch that takes the budgets needs no copy of the options. Any batch serves a call without budgets.
+                // A call with budgets that the batch cannot take is traced on its own.
+                trace = batch switch
+                {
+                    IBudgetedGethTraceCallBatch budgeted => budgeted.Trace(tx, nativeBudget, resultBudget, cancellationToken),
+                    not null when nativeBudget is null && resultBudget is null => batch.Trace(tx, cancellationToken),
+                    _ => _tracer.Trace(blockParameter, tx, WithBudgets(options, nativeBudget, resultBudget), cancellationToken)
+                };
+            }
+            catch (Exception exception)
+            {
+                TraceDataLimitExceededException? limit = FindTraceLimit(exception);
+                if (limit is not null && !IsCallLimit(limit, nativeBudget, resultBudget))
+                    System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(limit);
+                trace = limit is null
+                    ? CreateFailTrace(tx.GasLimit)
+                    : new GethLikeTxTrace { Failed = true, TraceError = limit.Message };
+            }
+
+            try
+            {
+                if (trace is not null) yield return trace;
+            }
+            finally
+            {
+                // The response has written the call's trace once the caller asks for the next one.
+                trace?.ReleaseRetainedData();
+                nativeBudget?.Release(nativeBudget.Used);
+                resultBudget?.Release(resultBudget.Used);
             }
         }
 
-        static GethLikeTxTrace? CreateFailTrace(ulong? gasLimit) => new() { Failed = true, Gas = gasLimit ?? 0UL, ReturnValue = [] };
+        static GethLikeTxTrace CreateFailTrace(ulong? gasLimit) => new() { Failed = true, Gas = gasLimit ?? 0UL, ReturnValue = [] };
+    }
+
+    private static GethTraceOptions WithBudgets(GethTraceOptions options, TraceDataBudget? nativeBudget, TraceDataBudget? resultBudget) =>
+        nativeBudget is null && resultBudget is null
+            ? options
+            : options with
+            {
+                NativeTraceDataBudget = nativeBudget ?? options.NativeTraceDataBudget,
+                JavaScriptResultBudget = resultBudget ?? options.JavaScriptResultBudget
+            };
+
+    /// <summary>Whether <paramref name="limit"/> was reached by the request's shared budgets, which fails only the call.</summary>
+    private static bool IsCallLimit(TraceDataLimitExceededException limit, TraceDataBudget? nativeBudget, TraceDataBudget? resultBudget) =>
+        limit.Budget?.Root is { } root && (ReferenceEquals(root, nativeBudget?.Root) || ReferenceEquals(root, resultBudget?.Root));
+
+    private static TraceDataLimitExceededException? FindTraceLimit(Exception? exception)
+    {
+        for (; exception is not null; exception = exception.InnerException)
+        {
+            if (exception is TraceDataLimitExceededException limit) return limit;
+        }
+        return null;
     }
 }
