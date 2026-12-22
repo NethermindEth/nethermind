@@ -330,7 +330,7 @@ public sealed class ArkivHostTests
         await host.Import(ArkivHost.Craft(await host.Produce(), [], stateRoot: Keccak.Compute("any root"), gasUsed: 0, receiptsRoot: Keccak.EmptyTreeHash, bloom: Bloom.Empty));
     }
 
-    private static readonly Hash256[] Keys800 =[.. Enumerable.Repeat(new Hash256(Enumerable.Repeat((byte)1, 32).ToArray()), 800)];
+    private static readonly Hash256[] Keys800 = [..Enumerable.Repeat(new Hash256(Enumerable.Repeat((byte)1, 32).ToArray()), 800)];
 
     /// <summary>The calldata floor of a purge naming 800 keys is above its fixed gas limit: it halts out of gas inside the block, as on arkiv-reth v1.0.0.</summary>
     [Test]
