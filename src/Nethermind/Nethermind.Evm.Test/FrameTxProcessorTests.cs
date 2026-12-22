@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Buffers.Binary;
 using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Globalization;
@@ -839,7 +838,7 @@ public partial class FrameTxProcessorTests
     }
 
     [Test]
-    public void Execute_InitcodeSelfDestructs_FailsTheCreationAndKeepsTheEndowment()
+    public void Execute_FrameCreatesAndSelfDestructsContractInSameTx_DeletesTheCreatedAccount()
     {
         UInt256 endowment = 3;
         byte[] childInitCode = Prepare.EvmCode.PushData(Recipient).Op(Instruction.SELFDESTRUCT).Done;
@@ -850,7 +849,24 @@ public partial class FrameTxProcessorTests
         _stateProvider.Commit(Spec);
         _stateProvider.CommitTree(0);
         DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
-        DeployContract(Observer, Prepare.EvmCode.Create2(childInitCode, salt, endowment).PushData(0).Op(Instruction.SSTORE).Op(Instruction.STOP).Done, endowment);
+        DeployContract(Observer, Prepare.EvmCode.Create2(childInitCode, salt, endowment).Op(Instruction.POP).Op(Instruction.STOP).Done, endowment);
+
+        TransactionResult result = Process(FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Sender, target: Observer)));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True, "frame tx creating and self-destructing a contract still executes");
+            Assert.That(_stateProvider.GetBalance(Recipient), Is.EqualTo((UInt256)1 + endowment), "the endowed child was created and its self-destruct transferred the balance, so a vacuous pass where the CREATE2 never ran is ruled out");
+            Assert.That(_stateProvider.AccountExists(child), Is.False, "a contract created and self-destructed in the same frame tx must be finalized and deleted per EIP-6780, not left in state");
+        }
+    }
+
+    [Test]
+    public void Execute_FrameTargetSelfDestructsUnderEip4758_SendsTheBalanceAndKeepsTheCode()
+    {
+        _spec.IsEip4758Enabled = true;
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        DeployContract(Observer, Prepare.EvmCode.PushData(Recipient).Op(Instruction.SELFDESTRUCT).Done, 5);
 
         FrameReceiptTracer tracer = new();
         TransactionResult result = Process(FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Sender, target: Observer)), tracer: tracer);
@@ -859,119 +875,34 @@ public partial class FrameTxProcessorTests
         {
             Assert.That(result.TransactionExecuted, Is.True);
             Assert.That(tracer.FrameReceipts![1].Status, Is.EqualTo(TxFrameReceipt.StatusSuccess));
-            Assert.That(_stateProvider.GetBalance(Recipient), Is.EqualTo((UInt256)1));
-            Assert.That(_stateProvider.GetBalance(Observer), Is.EqualTo(endowment));
-            Assert.That(_stateProvider.AccountExists(child), Is.False);
-        }
-
-        AssertStorage(Observer, 0, UInt256.Zero);
-    }
-
-    [Test]
-    public void Execute_NestedCallSelfDestructs_RevertsOnlyThatCall()
-    {
-        Address child = TestItem.AddressD;
-        DeployContract(child, Prepare.EvmCode.PushData(Recipient).Op(Instruction.SELFDESTRUCT).Done, 5);
-        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
-        DeployContract(Observer, Prepare.EvmCode
-            .Call(child, 100_000).PushData(0).Op(Instruction.SSTORE)
-            .Op(Instruction.RETURNDATASIZE).PushData(1).Op(Instruction.SSTORE)
-            .PushData(1).PushData(2).Op(Instruction.SSTORE)
-            .Op(Instruction.STOP).Done);
-
-        FrameReceiptTracer tracer = new();
-        TransactionResult result = Process(FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Sender, target: Observer)), tracer: tracer);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(result.TransactionExecuted, Is.True);
-            Assert.That(tracer.FrameReceipts![1].Status, Is.EqualTo(TxFrameReceipt.StatusSuccess));
-            Assert.That(_stateProvider.GetBalance(child), Is.EqualTo((UInt256)5));
-            Assert.That(_stateProvider.IsContract(child), Is.True);
-            Assert.That(_stateProvider.AccountExists(Recipient), Is.False);
-            Assert.That(tracer.FrameReceipts[1].ExecutionGasUsed, Is.LessThan(100_000UL));
-        }
-
-        AssertStorage(Observer, 0, UInt256.Zero);
-        AssertStorage(Observer, 1, UInt256.Zero);
-        AssertStorage(Observer, 2, UInt256.One);
-    }
-
-    [Test]
-    public void Execute_FrameTargetSelfDestructsWithEmptyStack_RevertsWithoutChargingGas()
-    {
-        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
-        DeployContract(Observer, [(byte)Instruction.SELFDESTRUCT], 5);
-
-        FrameReceiptTracer tracer = new();
-        TransactionResult result = Process(FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Sender, target: Observer)), tracer: tracer);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(result.TransactionExecuted, Is.True);
-            Assert.That(tracer.FrameReceipts![1].Status, Is.EqualTo(TxFrameReceipt.StatusFailure));
-            Assert.That(tracer.FrameReceipts[1].ExecutionGasUsed, Is.LessThan(GasCostOf.SelfDestructEip150));
-            Assert.That(_stateProvider.GetBalance(Observer), Is.EqualTo((UInt256)5));
+            Assert.That(_stateProvider.GetBalance(Recipient), Is.EqualTo((UInt256)5));
+            Assert.That(_stateProvider.GetBalance(Observer), Is.EqualTo(UInt256.Zero));
             Assert.That(_stateProvider.IsContract(Observer), Is.True);
         }
     }
 
     [Test]
-    public void Execute_TracedFrameSelfDestruct_ReportsNeitherGasCostNorStackFault([Values] bool populatedStack)
+    public void Execute_FrameCreatesAndSelfDestructsContractInSameTxUnderEip4758_KeepsTheCreatedAccount()
     {
-        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
-        DeployContract(Observer, populatedStack
-            ? Prepare.EvmCode.PushData(Recipient).Op(Instruction.SELFDESTRUCT).Done
-            : [(byte)Instruction.SELFDESTRUCT], 5);
-
-        Transaction tx = FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Sender, target: Observer));
-        GethLikeTxMemoryTracer tracer = new(tx, GethTraceOptions.Default);
-
-        Assert.That(Process(tx, tracer: tracer).TransactionExecuted, Is.True);
-
-        GethTxTraceEntry entry = tracer.BuildResult().Entries.Single(e => e.Opcode == nameof(Instruction.SELFDESTRUCT));
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(entry.GasCost, Is.Zero);
-            Assert.That(entry.Error, Is.Null);
-        }
-    }
-
-    [Test]
-    public void Execute_FrameSelfDestructTracedWithPrestateTracer_DoesNotRecordTheBeneficiary()
-    {
-        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
-        DeployContract(Observer, Prepare.EvmCode.PushData(Recipient).Op(Instruction.SELFDESTRUCT).Done, 5);
-
-        using JsonDocument document = TraceThroughReceiptsTracer(
-            FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Sender, target: Observer)), PrestateOptions(diffMode: false), UInt256.Zero, out _);
-
-        Assert.That(document.RootElement.TryGetProperty(Recipient.ToString(), out _), Is.False);
-    }
-
-    [Test]
-    public void Execute_CreatedChildSelfDestructsInFrameTracedWithPrestateDiffMode_KeepsTheChildAndSkipsTheBeneficiary()
-    {
-        _spec.IsEip8246Enabled = false;
-        byte[] childInit = Prepare.EvmCode.ForInitOf(Prepare.EvmCode.PushData(Recipient).Op(Instruction.SELFDESTRUCT).Done).Done;
+        _spec.IsEip4758Enabled = true;
+        byte[] runtime = Prepare.EvmCode.PushData(Recipient).Op(Instruction.SELFDESTRUCT).Done;
+        byte[] init = Prepare.EvmCode.ForInitOf(runtime).Done;
         byte[] salt = new byte[32];
-        Address child = ContractAddress.From(Observer, salt, childInit);
+        Address child = ContractAddress.From(Observer, salt, init);
 
         _stateProvider.CreateAccount(Recipient, 1);
         _stateProvider.Commit(Spec);
         _stateProvider.CommitTree(0);
         DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
-        DeployContract(Observer, Prepare.EvmCode.Create2(childInit, salt, UInt256.Zero).Op(Instruction.POP)
-            .Call(child, 100_000).Op(Instruction.POP).Op(Instruction.STOP).Done);
+        DeployContract(Observer, Prepare.EvmCode.Create2(init, salt, 3).Op(Instruction.POP).Call(child, 100_000).Op(Instruction.STOP).Done, 3);
 
-        using JsonDocument document = TraceThroughReceiptsTracer(
-            FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Sender, target: Observer)), PrestateOptions(diffMode: true), UInt256.Zero, out _);
-        JsonElement post = document.RootElement.GetProperty("post");
+        TransactionResult result = Process(FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Sender, target: Observer, stateGasLimit: SetKeyStateGasLimit)));
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(post.TryGetProperty(child.ToString(), out _), Is.True);
-            Assert.That(post.TryGetProperty(Recipient.ToString(), out _), Is.False);
+            Assert.That(result.TransactionExecuted, Is.True);
+            Assert.That(_stateProvider.GetBalance(Recipient), Is.EqualTo((UInt256)4));
+            Assert.That(_stateProvider.IsContract(child), Is.True);
         }
     }
 
@@ -1056,12 +987,8 @@ public partial class FrameTxProcessorTests
     private static readonly Address SetDelegateTarget = TestItem.AddressF;
 
     /// <summary>EIP-8141 set-delegate data: <c>SET_DELEGATE_SELECTOR || <paramref name="delegateAddress"/></c>.</summary>
-    private static byte[] SetDelegateData(Address delegateAddress)
-    {
-        byte[] selector = new byte[sizeof(uint)];
-        BinaryPrimitives.WriteUInt32BigEndian(selector, Eip8141Constants.SetDelegateSelector);
-        return [.. selector, .. delegateAddress.Bytes];
-    }
+    private static byte[] SetDelegateData(Address delegateAddress) =>
+        [Eip8141Constants.SetDelegateSelector, .. delegateAddress.Bytes];
 
     /// <summary>A codeless sender's self-signed transaction: self-verify, then <paramref name="frames"/>.</summary>
     private static Transaction SelfSignedFrameTx(params TxFrame[] frames) => SelfSignedFrameTx(null, frames);
@@ -1139,7 +1066,7 @@ public partial class FrameTxProcessorTests
         DeployContract(reverter, Prepare.EvmCode.REVERT(0, 0).Done);
         byte[] data = SetDelegateData(refusal == SetDelegateRefusal.ZeroDelegate ? Address.Zero : SetDelegateTarget);
         if (refusal == SetDelegateRefusal.LongData) data = [.. data, 0];
-        if (refusal == SetDelegateRefusal.AbiEncodedData) data = [.. data[..sizeof(uint)], .. new byte[12], .. data[sizeof(uint)..]];
+        if (refusal == SetDelegateRefusal.AbiEncodedData) data = [data[0], .. new byte[12], .. data[1..]];
         // Exactly the entry access plus SETSELFDELEGATE_WRITE_GAS, so a short state budget cannot spill into execution gas.
         TxFrame setDelegate = refusal == SetDelegateRefusal.StateGasShort
             ? new(FrameMode.Sender, FrameFlags.None, target: null, Eip8038Constants.WarmAccess + Eip7851Constants.SetSelfDelegateWriteGas,
@@ -1242,10 +1169,10 @@ public partial class FrameTxProcessorTests
     }
 
     [Test]
-    public void Execute_SenderOnTheDefaultCode_ApprovesWithItsEcdsaKey([Values] bool delegatedToDefaultAccount)
+    public void Execute_SenderOnTheDefaultCode_ApprovesWithItsEcdsaKey()
     {
         UseBogotaWithFrames(eip7851: true);
-        SetUpSender(delegatedToDefaultAccount);
+        SetUpSender(delegatedToDefaultAccount: false);
         FrameReceiptTracer tracer = new();
 
         TransactionResult result = Process(SelfSignedFrameTx(Frame(FrameMode.Sender, target: Recipient, value: 5)), tracer: tracer);
@@ -1257,7 +1184,26 @@ public partial class FrameTxProcessorTests
             Assert.That(_stateProvider.GetBalance(Recipient), Is.EqualTo((UInt256)5));
             Assert.That(_stateProvider.GetNonce(Sender), Is.EqualTo(1UL));
             Assert.That(tracer.FrameReceipts![1].GasUsed, Is.EqualTo(Eip8038Constants.WarmAccess), "verify frame gas");
-            Assert.That(_stateProvider.GetCode(Sender).ToArray(), Is.EqualTo(delegatedToDefaultAccount ? DefaultAccountDelegation(ecdsaDisabled: false) : []), "sender code");
+            Assert.That(_stateProvider.GetCode(Sender).ToArray(), Is.Empty, "sender code");
+        }
+    }
+
+    // EIP-8141: an EIP-7702 delegation 0xef0100 || DEFAULT_ACCOUNT does not execute the default code. The VERIFY frame
+    // follows it to DEFAULT_ACCOUNT, whose empty code approves nothing, so the account's secp256k1 proof alone is no approval.
+    [Test]
+    public void Execute_SenderWithEip7702DelegationToDefaultAccount_IsNotApproved()
+    {
+        UseBogotaWithFrames(eip7851: true);
+        SetUpSender(delegatedToDefaultAccount: true);
+
+        TransactionResult result = Process(SelfSignedFrameTx(Frame(FrameMode.Sender, target: Recipient, value: 5)));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.False);
+            Assert.That(result.ErrorDescription, Does.Contain("SENDER frame before execution approval"));
+            Assert.That(_stateProvider.GetBalance(Recipient), Is.EqualTo(UInt256.Zero));
+            Assert.That(_stateProvider.GetNonce(Sender), Is.Zero);
         }
     }
 
@@ -1307,27 +1253,11 @@ public partial class FrameTxProcessorTests
         }
     }
 
-    [TestCaseSource(nameof(DefaultCodeProofReferences))]
-    public void DelegatedDefaultAccountVerify_DecidesAsTheDefaultCode(TxFrame proof, byte[] verifyData, bool approves)
-    {
-        UseBogotaWithFrames(eip7851: true);
-        SetUpSender(delegatedToDefaultAccount: true);
-        Transaction tx = FrameTx(nonce: 0, proof,
-            new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: 50_000, UInt256.Zero, verifyData));
-        Block block = Build.A.Block.WithNumber(1).WithBeneficiary(Beneficiary).WithGasLimit(30_000_000).TestObject;
-        _transactionProcessor.SetBlockExecutionContext(new BlockExecutionContext(block.Header, Spec));
-
-        TransactionResult result = _transactionProcessor.Process(tx, NullTxTracer.Instance,
-            ExecutionOptions.FrameValidationPrefixOnly | ExecutionOptions.FrameProofsPreVerified);
-
-        Assert.That(result.TransactionExecuted, Is.EqualTo(approves), result.ErrorDescription);
-    }
-
     [Test]
-    public void Execute_DelegatedDefaultAccount_ApprovesTheScopeItsFrameAllows([Values] bool splitScopes, [Values] bool noScope)
+    public void Execute_SenderOnTheDefaultCode_ApprovesTheScopeItsFrameAllows([Values] bool splitScopes, [Values] bool noScope)
     {
         UseBogotaWithFrames(eip7851: true);
-        SetUpSender(delegatedToDefaultAccount: true);
+        SetUpSender(delegatedToDefaultAccount: false);
         TxFrame[] verifyFrames = splitScopes
             ? [DefaultCodeVerifyFrame(noScope ? FrameFlags.None : FrameFlags.ApproveExecution), DefaultCodeVerifyFrame(FrameFlags.ApprovePayment)]
             : [DefaultCodeVerifyFrame(noScope ? FrameFlags.None : FrameFlags.ApproveExecutionAndPayment)];
@@ -1350,15 +1280,15 @@ public partial class FrameTxProcessorTests
     }
 
     [Test]
-    public void Execute_DefaultAccountSetDelegate_DecidesAsTheNativeOperation([Values] bool delegatedToDefaultAccount, [Values] DefaultCodeSetDelegateCase setDelegateCase)
+    public void Execute_DefaultAccountSetDelegate_DecidesAsTheNativeOperation([Values] DefaultCodeSetDelegateCase setDelegateCase)
     {
         UseBogotaWithFrames(eip7851: true);
-        SetUpSender(delegatedToDefaultAccount);
+        SetUpSender(delegatedToDefaultAccount: false);
         byte[] codeBefore = _stateProvider.GetCode(Sender).ToArray();
         byte[] data = setDelegateCase switch
         {
             DefaultCodeSetDelegateCase.TrailingByte => [.. SetDelegateData(SetDelegateTarget), 0],
-            DefaultCodeSetDelegateCase.SelectorOnly => SetDelegateData(SetDelegateTarget)[..sizeof(uint)],
+            DefaultCodeSetDelegateCase.SelectorOnly => [Eip8141Constants.SetDelegateSelector],
             DefaultCodeSetDelegateCase.ZeroDelegate => SetDelegateData(Address.Zero),
             _ => SetDelegateData(SetDelegateTarget),
         };
@@ -1376,10 +1306,10 @@ public partial class FrameTxProcessorTests
     }
 
     [Test]
-    public void Execute_SetDelegateToDefaultAccount_Reverts([Values] bool delegatedToDefaultAccount)
+    public void Execute_SetDelegateToDefaultAccount_Reverts()
     {
         UseBogotaWithFrames(eip7851: true);
-        SetUpSender(delegatedToDefaultAccount);
+        SetUpSender(delegatedToDefaultAccount: false);
         byte[] codeBefore = _stateProvider.GetCode(Sender).ToArray();
         FrameReceiptTracer tracer = new();
 
@@ -1405,12 +1335,8 @@ public partial class FrameTxProcessorTests
         return key;
     }
 
-    private static byte[] SetKeyData(Address verifier, ReadOnlySpan<byte> key)
-    {
-        byte[] selector = new byte[sizeof(uint)];
-        BinaryPrimitives.WriteUInt32BigEndian(selector, Eip8141Constants.SetKeySelector);
-        return [.. selector, .. verifier.Bytes, .. key];
-    }
+    private static byte[] SetKeyData(Address verifier, ReadOnlySpan<byte> key) =>
+        [Eip8141Constants.SetKeySelector, .. verifier.Bytes, .. key];
 
     private static TxFrame KeyProof(byte[] key, int msgLength = 32) =>
         FrameTxTestFrames.Proof(KeyVerifier, key, new byte[msgLength], [1], 50_000);
@@ -1524,14 +1450,14 @@ public partial class FrameTxProcessorTests
         Assert.That(result.TransactionExecuted, Is.False);
     }
 
-    [TestCase(false, 32)]
-    [TestCase(false, 44)]
-    [TestCase(true, 40)]
-    [TestCase(true, 64)]
-    public void Execute_SetKeyFromAnAccountWithItsEcdsaKey_MakesItAKeyedAccount(bool delegatedToDefaultAccount, int keyLength)
+    [TestCase(32)]
+    [TestCase(40)]
+    [TestCase(44)]
+    [TestCase(64)]
+    public void Execute_SetKeyFromAnAccountWithItsEcdsaKey_MakesItAKeyedAccount(int keyLength)
     {
         UseBogotaWithFrames(eip7851: true);
-        SetUpSender(delegatedToDefaultAccount);
+        SetUpSender(delegatedToDefaultAccount: false);
         DeployContract(KeyVerifier, Prepare.EvmCode.Op(Instruction.STOP).Done);
         byte[] key = AccountKey(keyLength);
         FrameReceiptTracer tracer = new();
@@ -1547,7 +1473,7 @@ public partial class FrameTxProcessorTests
         {
             Assert.That(setKey.TransactionExecuted, Is.True, setKey.ErrorDescription);
             Assert.That(tracer.FrameReceipts![3].Status, Is.EqualTo(TxFrameReceipt.StatusSuccess));
-            Assert.That(tracer.FrameReceipts[3].StateGasUsed, delegatedToDefaultAccount ? Is.GreaterThan(0L) & Is.LessThan(tracer.FrameReceipts[3].StateGasUsed + 1) : Is.GreaterThan(0L));
+            Assert.That(tracer.FrameReceipts[3].StateGasUsed, Is.GreaterThan(0L));
             Assert.That(codeAfterSetKey, Is.EqualTo(DefaultAccountDelegation(ecdsaDisabled: true)), "sender code");
             for (int i = 0; i < expectedWords.Length; i++) Assert.That(KeyWordAt(Sender, i), Is.EqualTo(expectedWords[i]), $"key word {i}");
             if (expectedWords.Length == 2) Assert.That(KeyWordAt(Sender, 2), Is.EqualTo(UInt256.Zero), "unused third word");
@@ -1558,10 +1484,10 @@ public partial class FrameTxProcessorTests
     }
 
     [Test]
-    public void Execute_SetKeyOnAnAccountWithoutCode_ChargesTheSetDelegateWriteBeforeTheStores([Values] bool delegatedToDefaultAccount)
+    public void Execute_SetKeyOnAnAccountWithoutCode_ChargesTheSetDelegateWriteBeforeTheStores()
     {
         UseBogotaWithFrames(eip7851: true);
-        SetUpSender(delegatedToDefaultAccount);
+        SetUpSender(delegatedToDefaultAccount: false);
         DeployContract(KeyVerifier, Prepare.EvmCode.Op(Instruction.STOP).Done);
         byte[] key = AccountKey(32);
         FrameReceiptTracer tracer = new();
@@ -1576,7 +1502,36 @@ public partial class FrameTxProcessorTests
             Assert.That(tracer.FrameReceipts[3].ExecutionGasUsed, Is.GreaterThan(Eip7851Constants.SetSelfDelegateWriteGas + 2 * Eip8038Constants.ColdStorageAccess));
         }
 
-        if (!delegatedToDefaultAccount) Assert.That(tracer.FrameReceipts[3].StateGasUsed, Is.Positive);
+        Assert.That(tracer.FrameReceipts[3].StateGasUsed, Is.Positive);
+    }
+
+    [TestCase(32, 0, false)]
+    [TestCase(32, 0, true)]
+    [TestCase(64, 0, false)]
+    [TestCase(64, 0, true)]
+    [TestCase(64, 1, false)]
+    [TestCase(64, 1, true)]
+    public void Execute_SetKeyStoreAtTheCallStipend_HaltsWithoutReadingTheSlot(int keyLength, int word, bool aboveStipend)
+    {
+        UseBogotaWithFrames(eip7851: true);
+        SetUpSender(delegatedToDefaultAccount: false);
+        DeployContract(KeyVerifier, Prepare.EvmCode.Op(Instruction.STOP).Done);
+        byte[] key = AccountKey(keyLength);
+        ulong executionGasLimit = Eip8038Constants.WarmAccess + Eip7851Constants.SetSelfDelegateWriteGas
+            + (ulong)word * (Eip8038Constants.ColdStorageAccess + Eip8038Constants.StorageWrite)
+            + GasCostOf.CallStipend + (aboveStipend ? 1UL : 0UL);
+        TxFrame setKey = new(FrameMode.Sender, FrameFlags.None, target: null, executionGasLimit, SetKeyStateGasLimit, UInt256.Zero, SetKeyData(KeyVerifier, key));
+        FrameReceiptTracer tracer = new();
+
+        TransactionResult result = ProcessTraced(ProvedFrameTx(nonce: 0, TestItem.PrivateKeyA, KeyProof(key), SelfVerifyFrame(), setKey), tracer, out BlockAccessListAtIndex bal, parallel: false);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+            Assert.That(tracer.FrameReceipts![3].Status, Is.EqualTo(TxFrameReceipt.StatusFailure));
+            Assert.That(bal.GetAccountChanges(Sender)!.StorageReads.Contains(Eip8141Constants.KeySlot + (UInt256)(ulong)word), Is.EqualTo(aboveStipend),
+                "EIP-2200: a store with only the call stipend left halts before it reads the slot");
+        }
     }
 
     [Test]
@@ -1708,30 +1663,6 @@ public partial class FrameTxProcessorTests
     }
 
     [Test]
-    public void Execute_SenderOnDefaultAccountRedelegatesToAWallet_TheWalletApproves()
-    {
-        UseBogotaWithFrames(eip7851: true);
-        SetUpSender(delegatedToDefaultAccount: true);
-        Address wallet = TestItem.AddressD;
-        DeployContract(wallet, [.. ApproveCode(FrameFlags.ApproveExecutionAndPayment), (byte)Instruction.STOP]);
-        FrameReceiptTracer tracer = new();
-
-        TransactionResult toWallet = Process(SelfSignedFrameTx(Frame(FrameMode.Sender, data: SetDelegateData(wallet))), tracer: tracer);
-        byte[] codeOnWallet = _stateProvider.GetCode(Sender).ToArray();
-        TransactionResult walletApproves = Process(FrameTx(nonce: 1, SelfVerifyFrame()));
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(toWallet.TransactionExecuted, Is.True, toWallet.ErrorDescription);
-            Assert.That(codeOnWallet, Is.EqualTo(Eip7851Constants.CreateEcdsaDisabledDelegation(wallet)), "code after the default code redelegates");
-            Assert.That(tracer.FrameReceipts![2].ExecutionGasUsed, Is.EqualTo(Eip8038Constants.WarmAccess + Eip7851Constants.SetSelfDelegateWriteGas), "set-delegate execution gas");
-            Assert.That(tracer.FrameReceipts[2].StateGasUsed, Is.Zero, "replacing an indicator adds no state");
-            Assert.That(walletApproves.TransactionExecuted, Is.True, walletApproves.ErrorDescription);
-            Assert.That(_stateProvider.GetNonce(Sender), Is.EqualTo(2UL));
-        }
-    }
-
-    [Test]
     public void Execute_SenderFrameToTheDefaultAccountAddress_LeavesTheSenderCodeless()
     {
         UseBogotaWithFrames(eip7851: true);
@@ -1847,6 +1778,72 @@ public partial class FrameTxProcessorTests
             Assert.That(tracer.FrameReceipts![1].Status, Is.EqualTo(TxFrameReceipt.StatusSuccess));
             Assert.That(tracer.FrameReceipts[2].Status, Is.EqualTo(TxFrameReceipt.StatusFailure), "the later frame ran the reverting code");
             Assert.That(_stateProvider.IsContract(tcreated), Is.False);
+        }
+    }
+
+    [Test]
+    public void CallAndRestore_FrameSelfDestructsSameTxContract_DoesNotLeakTheDestroyMarkAcrossTheRestore()
+    {
+        byte[] childInitCode = Prepare.EvmCode.PushData(Recipient).Op(Instruction.SELFDESTRUCT).Done;
+        byte[] salt = new byte[32];
+        Address child = ContractAddress.From(Observer, salt, childInitCode);
+
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        DeployContract(Observer, Prepare.EvmCode.Create2(childInitCode, salt, UInt256.Zero).Op(Instruction.POP).Op(Instruction.STOP).Done);
+
+        TransactionResult result = CallAndRestore(FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Sender, target: Observer)));
+        Assert.That(result.TransactionExecuted, Is.True, "the CallAndRestore run executes the self-destructing frame");
+
+        _stateProvider.CreateAccount(child, 0);
+        _stateProvider.Set(new StorageCell(child, 0), (UInt256)7);
+        _stateProvider.Commit(Spec);
+
+        AssertStorage(child, 0, 7, "CallAndRestore runs with Commit|Restore, so the frame destroy must journal rather than take the un-committed O(1) mark; otherwise the destroyed-this-round set survives the restore and silently drops this later write to the same address");
+    }
+
+    [Test]
+    public void Execute_PrefixCreatedContractSelfDestructedInBody_AssertFrameReverts_RestoresTheContract()
+    {
+        Address factory = TestItem.AddressF;
+        Address reverter = TestItem.AddressD;
+
+        byte[] senderRuntime = ApproveCode(FrameFlags.ApproveExecutionAndPayment);
+        byte[] senderInit = Prepare.EvmCode.ForInitOf(senderRuntime).Done;
+        byte[] senderSalt = new byte[32];
+        Address smartSender = ContractAddress.From(factory, senderSalt, senderInit);
+
+        byte[] childRuntime = Prepare.EvmCode.PushData(Beneficiary).Op(Instruction.SELFDESTRUCT).Done;
+        byte[] childInit = Prepare.EvmCode.ForInitOf(childRuntime).Done;
+        byte[] childSalt = new byte[32];
+        childSalt[31] = 1;
+        Address child = ContractAddress.From(factory, childSalt, childInit);
+
+        DeployContract(factory, Prepare.EvmCode
+            .Create2(senderInit, senderSalt, UInt256.Zero).Op(Instruction.POP)
+            .Create2(childInit, childSalt, UInt256.Zero).Op(Instruction.POP)
+            .Op(Instruction.STOP).Done);
+        _stateProvider.CreateAccount(smartSender, 1.Ether);
+        _stateProvider.Commit(Spec);
+        _stateProvider.CommitTree(0);
+        DeployContract(reverter, Prepare.EvmCode.PushData(0).PushData(0).Op(Instruction.REVERT).Done);
+
+        Transaction tx = FrameTx(nonce: 0,
+            new TxFrame(FrameMode.Default, 0, factory, executionGasLimit: 1_000_000,
+                stateGasLimit: (ulong)(2 * GasCostOf.NewAccountState + GasCostOf.CodeDepositState * (senderRuntime.Length + childRuntime.Length)),
+                UInt256.Zero, default),
+            SelfVerifyFrame(),
+            Frame(FrameMode.Sender, target: child),
+            Frame(FrameMode.Assert, target: reverter, stateGasLimit: 0));
+        tx.SenderAddress = smartSender;
+
+        TransactionResult result = Process(tx);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True, "an ASSERT revert leaves the frame transaction included");
+            Assert.That(_stateProvider.AccountExists(child), Is.True,
+                "a contract created in the validation prefix and self-destructed in a rolled-back body frame must be restored, not finalized for deletion");
+            Assert.That(_stateProvider.GetCode(child), Is.SequenceEqualTo(childRuntime), "the restored contract keeps its runtime code");
         }
     }
 
@@ -3265,6 +3262,28 @@ public partial class FrameTxProcessorTests
         return Process(FrameTx(nonce: 0, SelfVerifyFrame())).TransactionExecuted;
     }
 
+    /// <summary>EIP-8141: APPROVE in a static context halts exceptionally unless the frame is a VERIFY frame.</summary>
+    /// <remarks>The paymaster's frame STATICCALLs the paymaster itself, whose inner call runs APPROVE(payment). In a VERIFY
+    /// frame that approves the payer; in a SENDER frame the inner call halts, no payer is set, and the transaction is invalid.</remarks>
+    [TestCase(FrameMode.Verify, ExpectedResult = true, TestName = "Execute_ApproveInAStaticCallOfAVerifyFrame_Approves")]
+    [TestCase(FrameMode.Sender, ExpectedResult = false, TestName = "Execute_ApproveInAStaticCallOutsideAVerifyFrame_Halts")]
+    public bool Execute_ApproveInAStaticCall_HaltsOutsideAVerifyFrame(FrameMode mode)
+    {
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecution));
+        Address paymaster = TestItem.AddressD;
+        byte[] staticCallSelf = Prepare.EvmCode
+            .PushData(0).PushData(0).PushData(1).PushData(0).Op(Instruction.ADDRESS).PushData(100_000)
+            .Op(Instruction.STATICCALL).Op(Instruction.POP).Op(Instruction.STOP).Done;
+        // The inner call carries one byte of input, the frame none.
+        DeployContract(paymaster, BranchOnStackTop(Prepare.EvmCode.Op(Instruction.CALLDATASIZE).Done, ApproveCode(FrameFlags.ApprovePayment), staticCallSelf), 1.Ether);
+
+        Transaction tx = FrameTx(nonce: 0,
+            new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecution, target: null, gasLimit: 200_000, UInt256.Zero, default),
+            Frame(mode, FrameFlags.ApprovePayment, paymaster));
+
+        return Process(tx).TransactionExecuted;
+    }
+
     /// <remarks>The transitions are independent, and static validation is not on the <c>eth_call</c> or
     /// block-building path, so the mode has to be refused here rather than run with assertion semantics.</remarks>
     [Test]
@@ -4223,6 +4242,20 @@ public partial class FrameTxProcessorTests
 
         Assert.That(EntryGasDelta(Observer, Recipient), Is.EqualTo((long)expected),
             "resolving the designation must charge the access of the designated address");
+    }
+
+    // EIP-8141: a frame follows an EIP-7702 delegation to DEFAULT_ACCOUNT like any other and pays its access; only a keyed
+    // account runs the default code, which loads nothing from DEFAULT_ACCOUNT.
+    [TestCase(false, Eip8038Constants.ColdAccountAccess)]
+    [TestCase(true, 0UL)]
+    public void Execute_FrameTargetingAccountDelegatedToDefaultAccount_PaysTheDelegateAccessUnlessKeyed(bool ecdsaDisabled, ulong expected)
+    {
+        UseBogotaWithFrames(eip7851: true);
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        DeployContract(Recipient, Prepare.EvmCode.Op(Instruction.STOP).Done);
+        DeployContract(Observer, DefaultAccountDelegation(ecdsaDisabled));
+
+        Assert.That(EntryGasDelta(Observer, Recipient), Is.EqualTo((long)expected));
     }
 
     [Test]

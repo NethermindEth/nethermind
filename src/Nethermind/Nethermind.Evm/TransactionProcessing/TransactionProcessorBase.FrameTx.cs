@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
@@ -235,10 +234,12 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         bool inBatch = false;
         StackAccessTracker batchTracker = default;
         FrameCheckpoint batchStart = new(
-            Snapshot.Empty, Index: 0, Refund: 0, StateGas: 0, Journal: 0);
+            Snapshot.Empty, Index: 0, Refund: 0, StateGas: 0, Journal: 0,
+            Destroys: accessTracker.DestroyList.TakeSnapshot());
 
         FrameCheckpoint prefixEnd = new(
-            txSnapshot, Index: -1, Refund: 0, StateGas: 0, Journal: 0);
+            txSnapshot, Index: -1, Refund: 0, StateGas: 0, Journal: 0,
+            Destroys: accessTracker.DestroyList.TakeSnapshot());
         bool assertReverted = false;
         // EIP-161: once any frame touches RIPEMD-160, the touch outlives every later rollback that
         // leaves the transaction valid, so it is tracked for the whole transaction rather than per frame.
@@ -256,7 +257,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
                 inBatch = true;
                 batchStart = new FrameCheckpoint(
                     WorldState.TakeSnapshot(), Index: i, Refund: refundCounter, StateGas: totalFrameStateGasUsed,
-                    Journal: frameContext.FrameJournalCheckpoint);
+                    Journal: frameContext.FrameJournalCheckpoint, Destroys: accessTracker.DestroyList.TakeSnapshot());
                 batchTracker = accessTracker;
                 batchTracker.TakeSnapshot();
             }
@@ -341,6 +342,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
                 // A failed assertion discards the body down to the validation prefix, overriding any
                 // batch unroll, but unlike a VERIFY revert it leaves the transaction valid.
                 WorldState.Restore(prefixEnd.Snapshot);
+                accessTracker.DestroyList.Restore(prefixEnd.Destroys);
                 VirtualMachineStatics.RestoreRipemdTouch(WorldState, spec, shouldRestoreRipemdTouch);
                 refundCounter = prefixEnd.Refund;
 
@@ -369,7 +371,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
                     // End of the validation prefix: EIP-7906 keeps everything up to here when ASSERT reverts.
                     prefixEnd = new FrameCheckpoint(
                         WorldState.TakeSnapshot(), Index: i, Refund: refundCounter, StateGas: totalFrameStateGasUsed,
-                        Journal: frameContext.FrameJournalCheckpoint);
+                        Journal: frameContext.FrameJournalCheckpoint, Destroys: accessTracker.DestroyList.TakeSnapshot());
                 }
             }
             else if (!inBatch)
@@ -480,8 +482,8 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
     }
 
     /// <summary>Settles a frame transaction once every frame has run: nets the EIP-3529 refund, computes the
-    /// payer and block gas, returns the unspent <c>max_cost</c> escrow, credits the fee recipients
-    /// and commits or restores the transaction-wide snapshot.</summary>
+    /// payer and block gas, returns the unspent <c>max_cost</c> escrow, credits the fee recipients, finalizes
+    /// EIP-6780 destructions and commits or restores the transaction-wide snapshot.</summary>
     /// <remarks>Straight-line tail of <see cref="ExecuteFrameTx{TTracing}"/>, taking the loop's accumulated totals as
     /// inputs. Invalid settlement restores <paramref name="txSnapshot"/>.</remarks>
     /// <param name="intrinsicGas">The transaction's intrinsic gas, gross of any frame execution.</param>
@@ -590,6 +592,20 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         if (accessTracker.TransientCreates is not null)
         {
             FinalizeTransientCreates(WorldState, in accessTracker, opts.HasFlag(ExecutionOptions.Commit) && !opts.HasFlag(ExecutionOptions.Restore));
+        }
+
+        // EIP-6780: finalize committed frames' self-destructs.
+        if (accessTracker.DestroyList.Count > 0)
+        {
+            bool commitDestroys = opts.HasFlag(ExecutionOptions.Commit) && !opts.HasFlag(ExecutionOptions.Restore);
+            bool removeSelfdestructBurn = spec.IsEip8246Enabled;
+            Debug.Assert(removeSelfdestructBurn && spec.GasCosts.DestroyRefund == 0,
+                "frame-tx self-destruct finalization assumes EIP-8246 (balance kept, no burn log) and a zero post-EIP-3529 destroy refund, so it emits no burn log, adds no refund and needs no canonical ordering");
+            foreach (Address toBeDestroyed in accessTracker.DestroyList)
+            {
+                UInt256 destroyedBalance = removeSelfdestructBurn ? WorldState.GetBalance(toBeDestroyed) : default;
+                DestroyAccount(WorldState, toBeDestroyed, in destroyedBalance, commitDestroys, removeSelfdestructBurn);
+            }
         }
 
         // CommitAndRestore asks for both, but a commit clears the journals the snapshot indexes into; the
@@ -878,19 +894,22 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         if (spec.IsEip7851Enabled && spec.IsEip8141Enabled
             && frame.Mode == FrameMode.Sender
             && resolvedTarget == frameContext.Sender
-            && GetDefaultSenderOperation(frame.Data.Span) is uint selector
+            && GetDefaultSenderOperation(frame.Data.Span, spec) is byte selector
             && _codeInfoRepository.GetPrecompile(resolvedTarget, spec) is null
             && RunsDefaultCode(resolvedTarget, spec, out bool senderIsDelegated, out bool senderIsKeyed))
         {
-            return selector == Eip8141Constants.SetDelegateSelector
-                ? ExecuteDefaultSetDelegate(frame, resolvedTarget, frameContext, spec, frameGas, in accessTracker, senderIsDelegated, senderIsKeyed, isTracingInstructions, out gasUsed, out stateGasUsed)
-                : ExecuteDefaultSetKey<TTracing>(frame, resolvedTarget, caller, frameContext, spec, frameGas, in accessTracker, senderIsDelegated, senderIsKeyed, tracer, isTracingInstructions, out gasUsed, out stateGasUsed);
+            return selector switch
+            {
+                Eip8141Constants.SetDelegateSelector => ExecuteDefaultSetDelegate(frame, resolvedTarget, frameContext, spec, frameGas, in accessTracker, senderIsDelegated, senderIsKeyed, isTracingInstructions, out gasUsed, out stateGasUsed),
+                Eip8141Constants.VouchSelector => ExecuteDefaultVouch(frame, resolvedTarget, frameContext, spec, frameGas, in accessTracker, senderIsKeyed, isTracingInstructions, out gasUsed, out stateGasUsed),
+                _ => ExecuteDefaultSetKey<TTracing>(frame, resolvedTarget, caller, frameContext, spec, frameGas, in accessTracker, senderIsDelegated, senderIsKeyed, tracer, isTracingInstructions, out gasUsed, out stateGasUsed),
+            };
         }
 
         CodeInfo codeInfo = ProtocolVerifiers.IsActive(resolvedTarget, spec)
             ? ProtocolVerifiers.GetHaltingCode(resolvedTarget, WorldState, out Address? delegation)
             : _codeInfoRepository.GetCachedCodeInfo(resolvedTarget, followDelegation: false, spec, out delegation);
-        if (delegation == Eip8141Constants.DefaultAccountAddress)
+        if (delegation == Eip8141Constants.DefaultAccountAddress && Eip8141Constants.IsDelegatedToDefaultAccount(codeInfo.CodeSpan))
         {
             codeInfo = CodeInfo.Empty;
             delegation = null;
@@ -1260,10 +1279,12 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         return true;
     }
 
-    /// <summary>Whether a frame targeting <paramref name="account"/> runs the default code: the account has no code, or holds a
-    /// delegation of either form to <see cref="Eip8141Constants.DefaultAccountAddress"/>.</summary>
-    /// <param name="isDelegated">Whether the account holds such a delegation rather than no code.</param>
-    /// <param name="isKeyed">Whether the delegation is the EIP-7851 ECDSA-disabled one, which makes the account a keyed account.</param>
+    /// <summary>Whether a frame targeting <paramref name="account"/> runs the default code: the account has no code, or is a keyed
+    /// account, holding the EIP-7851 ECDSA-disabled delegation to <see cref="Eip8141Constants.DefaultAccountAddress"/>.</summary>
+    /// <remarks>An EIP-7702 delegation <c>0xef0100 || DEFAULT_ACCOUNT</c> does not run the default code: the frame follows it as
+    /// an ordinary delegation to an address without code.</remarks>
+    /// <param name="isDelegated">Whether the account holds the keyed delegation rather than no code.</param>
+    /// <param name="isKeyed">Whether the account is a keyed account.</param>
     private bool RunsDefaultCode(Address account, IReleaseSpec spec, out bool isDelegated, out bool isKeyed)
     {
         if (!WorldState.IsContract(account))
@@ -1274,18 +1295,58 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         }
 
         ReadOnlySpan<byte> code = _codeInfoRepository.GetCachedCodeInfoNoDelegation(account, spec).CodeSpan;
-        isDelegated = ICodeInfoRepository.TryGetDelegatedAddress(code, spec, out Address? delegation)
-            && delegation == Eip8141Constants.DefaultAccountAddress;
-        isKeyed = isDelegated && Eip7851Constants.IsEcdsaDisabledDelegatedCode(code);
-        return isDelegated;
+        isKeyed = spec.IsEip7851Enabled && Eip8141Constants.IsDelegatedToDefaultAccount(code);
+        isDelegated = isKeyed;
+        return isKeyed;
     }
 
-    /// <summary>The selector of the set-delegate or set-key operation that <paramref name="data"/> opens with, if any.</summary>
-    private static uint? GetDefaultSenderOperation(ReadOnlySpan<byte> data)
+    /// <summary>The selector of the set-delegate, set-key or vouch operation that <paramref name="data"/> opens with, if any.</summary>
+    /// <remarks>The vouch operation is answered only where EIP-8565 vouch storage exists.</remarks>
+    private static byte? GetDefaultSenderOperation(ReadOnlySpan<byte> data, IReleaseSpec spec)
     {
-        if (data.Length < sizeof(uint)) return null;
-        uint selector = BinaryPrimitives.ReadUInt32BigEndian(data);
-        return selector is Eip8141Constants.SetDelegateSelector or Eip8141Constants.SetKeySelector ? selector : null;
+        if (data.IsEmpty) return null;
+        byte selector = data[0];
+        return selector is Eip8141Constants.SetDelegateSelector or Eip8141Constants.SetKeySelector
+            || (selector == Eip8141Constants.VouchSelector && spec.IsEip8565Enabled)
+            ? selector
+            : null;
+    }
+
+    /// <summary>
+    /// EIP-8141 vouch operation of the default code: sets the EIP-8565 vouch storage of the sender at <c>key</c> to <c>value</c>,
+    /// as the <c>VOUCH</c> instruction executed by the sender would.
+    /// </summary>
+    /// <remarks>
+    /// Reverts when the data is not <c>VOUCH_SELECTOR || key || value</c> or the transaction does not prove the sender's key. A charge
+    /// <c>gas_left</c> cannot cover halts exceptionally, including one for reading the key of a keyed account. A zero value clears
+    /// the vouch. The write goes through the frame's access tracker, so it lasts to the end of the transaction and is undone with
+    /// the frame's atomic batch.
+    /// </remarks>
+    /// <param name="frameGas">The frame's gas, its entry charges already taken.</param>
+    /// <param name="isKeyed">Whether the sender is a keyed account.</param>
+    private TransactionSubstate ExecuteDefaultVouch(TxFrame frame, Address sender, FrameTxContext frameContext, IReleaseSpec spec, TGasPolicy frameGas, in StackAccessTracker accessTracker, bool isKeyed, bool isTracingInstructions, out ulong gasUsed, out long stateGasUsed)
+    {
+        ReadOnlySpan<byte> data = frame.Data.Span;
+        const int keyOffset = 1;
+        const int valueOffset = keyOffset + ValueHash256.MemorySize;
+        StackAccessTracker frameTracker = accessTracker;
+        frameTracker.TakeSnapshot();
+
+        EvmExceptionType outcome = data.Length != Eip8141Constants.VouchDataLength
+            ? EvmExceptionType.Revert
+            : ProvesAccountKey(sender, isKeyed, frameContext, ref frameGas, in frameTracker, spec);
+        if (outcome == EvmExceptionType.None && !TGasPolicy.TryConsume(ref frameGas, Eip8565Constants.VouchGasCost))
+        {
+            outcome = EvmExceptionType.OutOfGas;
+        }
+
+        if (outcome == EvmExceptionType.None)
+        {
+            UInt256 key = new(data[keyOffset..valueOffset], isBigEndian: true);
+            frameTracker.Vouch(sender, in key, data[valueOffset..].ContainsAnyExcept((byte)0));
+        }
+
+        return CompleteDefaultOperation(frame, frameGas, outcome, in frameTracker, isTracingInstructions, out gasUsed, out stateGasUsed);
     }
 
     /// <summary>
@@ -1325,7 +1386,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
     /// sender a keyed account if it is not one yet.
     /// </summary>
     /// <remarks>
-    /// Reverts when the data is not 56 to 88 bytes, or the transaction does not prove both the sender's key and the new one. A charge
+    /// Reverts when the data is not 53 to 85 bytes, or the transaction does not prove both the sender's key and the new one. A charge
     /// its pool cannot cover halts exceptionally. The first time, it writes <c>0xef0101 || DEFAULT_ACCOUNT</c> with the charges of the
     /// set-delegate operation. The words are then written by <c>SSTORE</c>s the sender executes in increasing slot order, so they take
     /// that instruction's checks, charges, refunds and journaling; the gas of the pushes feeding them is given back up front.
@@ -1337,7 +1398,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         where TTracing : struct, IFlag
     {
         ReadOnlySpan<byte> data = frame.Data.Span;
-        const int verifierOffset = sizeof(uint);
+        const int verifierOffset = 1;
         const int keyOffset = verifierOffset + Address.Size;
         StackAccessTracker frameTracker = accessTracker;
         frameTracker.TakeSnapshot();
@@ -1376,31 +1437,37 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
     }
 
     /// <summary>Code that stores <c>verifier || len(key) || key</c>, right-padded to whole words, at <c>KEY_SLOT</c> onwards,
-    /// one <c>PUSH32 word, PUSH32 slot, SSTORE</c> per word in increasing slot order.</summary>
+    /// in increasing slot order.</summary>
+    /// <remarks>All <c>PUSH32 word, PUSH32 slot</c> pairs come first, last word deepest, followed by one <c>SSTORE</c> per word.
+    /// The up-front push credit is then spent before any store, so the EIP-2200 stipend check of each <c>SSTORE</c> sees no
+    /// leftover credit.</remarks>
     /// <param name="verifierAndKey">The set-key data after its selector.</param>
     /// <param name="pushGas">The gas of the pushes, which the operation does not charge.</param>
     private static byte[] CreateKeyStoreCode(ReadOnlySpan<byte> verifierAndKey, out ulong pushGas)
     {
         const int wordSize = ValueHash256.MemorySize;
-        const int storeLength = 2 * (1 + wordSize) + 1;
+        const int pushPairLength = 2 * (1 + wordSize);
         int keyLength = verifierAndKey.Length - Address.Size;
         int words = keyLength > Eip8141Constants.MaxTwoWordAccountKeyLength ? Eip8141Constants.AccountKeyMaxWords : Eip8141Constants.AccountKeyMaxWords - 1;
 
-        byte[] record = new byte[words * wordSize];
+        Span<byte> record = stackalloc byte[words * wordSize];
+        record.Clear();
         verifierAndKey[..Address.Size].CopyTo(record);
         record[Address.Size] = (byte)keyLength;
-        verifierAndKey[Address.Size..].CopyTo(record.AsSpan(Address.Size + 1));
+        verifierAndKey[Address.Size..].CopyTo(record[(Address.Size + 1)..]);
 
-        byte[] code = new byte[words * storeLength + 1];
+        byte[] code = new byte[words * (pushPairLength + 1) + 1];
         for (int i = 0; i < words; i++)
         {
-            Span<byte> store = code.AsSpan(i * storeLength, storeLength);
-            store[0] = (byte)Instruction.PUSH32;
-            record.AsSpan(i * wordSize, wordSize).CopyTo(store[1..]);
-            store[1 + wordSize] = (byte)Instruction.PUSH32;
-            (Eip8141Constants.KeySlot + (UInt256)(ulong)i).ToBigEndian(store.Slice(2 + wordSize, wordSize));
-            store[^1] = (byte)Instruction.SSTORE;
+            int word = words - 1 - i;
+            Span<byte> pushes = code.AsSpan(i * pushPairLength, pushPairLength);
+            pushes[0] = (byte)Instruction.PUSH32;
+            record.Slice(word * wordSize, wordSize).CopyTo(pushes[1..]);
+            pushes[1 + wordSize] = (byte)Instruction.PUSH32;
+            (Eip8141Constants.KeySlot + (UInt256)(ulong)word).ToBigEndian(pushes.Slice(2 + wordSize, wordSize));
         }
+
+        code.AsSpan(words * pushPairLength, words).Fill((byte)Instruction.SSTORE);
 
         pushGas = (ulong)(2 * words) * GasCostOf.VeryLow;
         return code;
@@ -1451,7 +1518,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
 }
 
 /// <summary>A point in the frame loop a later failure can unwind the transaction to.</summary>
-/// <remarks>The five members are only meaningful together: restoring <see cref="Snapshot"/> without
+/// <remarks>The six members are only meaningful together: restoring <see cref="Snapshot"/> without
 /// <see cref="Journal"/> would leave the frame journal indexing past its truncated end, and unwinding to it
 /// would throw. Holding them as one value is what stops the two checkpoints the loop keeps from drifting.
 /// The batch's <see cref="StackAccessTracker"/> copy stays outside: it carries its own snapshot/restore pair,
@@ -1461,12 +1528,14 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
 /// <param name="Refund">The EIP-3529 refund counter at the checkpoint.</param>
 /// <param name="StateGas">Accumulated frame state gas at the checkpoint.</param>
 /// <param name="Journal">The frame journal position at the checkpoint.</param>
+/// <param name="Destroys">The EIP-6780 destroy-list position at the checkpoint.</param>
 file readonly record struct FrameCheckpoint(
     Snapshot Snapshot,
     int Index,
     long Refund,
     long StateGas,
-    int Journal);
+    int Journal,
+    int Destroys);
 
 /// <summary>Frame-loop rollback bookkeeping that does not depend on the processor's gas policy.</summary>
 file static class FrameTxRollback

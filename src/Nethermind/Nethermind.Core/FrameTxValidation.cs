@@ -760,28 +760,30 @@ public static class FrameTxValidation
         out ulong executionReservation,
         out ulong stateReservation)
     {
-        bool priced = CalculateBlockGasReservations(transaction, spec, out UInt128 execution, out stateReservation);
+        bool priced = CalculateBlockGasReservations(transaction, spec, out UInt128 execution, out stateReservation, out _);
         executionReservation = (ulong)UInt128.Min(execution, ulong.MaxValue);
         return priced;
     }
 
     /// <summary>The execution reservation of <see cref="TryCalculateBlockGasReservations(Transaction, IReleaseSpec, out ulong, out ulong)"/>
     /// without its saturation at <see cref="ulong.MaxValue"/>: the intrinsic gas plus the frames' execution gas can pass it.</summary>
-    /// <remarks>For the EIP-7825 cap check, whose error reports the amount.</remarks>
+    /// <remarks>For the EIP-7825 cap check, whose error reports the amount, and the EIP-8037 total-gas cap check.</remarks>
+    /// <param name="maxGas">The saturating <c>max_gas</c> of <c>TryCalculateGasBudget</c>, which the EIP-8037 total-gas cap bounds.</param>
     /// <returns><c>false</c>, with 0, where <see cref="TryCalculateBlockGasReservations(Transaction, IReleaseSpec, out ulong, out ulong)"/>
     /// returns <c>false</c>.</returns>
-    public static bool TryCalculateExecutionReservation(Transaction transaction, IReleaseSpec spec, out UInt128 executionReservation) =>
-        CalculateBlockGasReservations(transaction, spec, out executionReservation, out _);
+    public static bool TryCalculateExecutionReservation(Transaction transaction, IReleaseSpec spec, out UInt128 executionReservation, out ulong maxGas) =>
+        CalculateBlockGasReservations(transaction, spec, out executionReservation, out _, out maxGas);
 
     private static bool CalculateBlockGasReservations(
         Transaction transaction,
         IReleaseSpec spec,
         out UInt128 executionReservation,
-        out ulong stateReservation)
+        out ulong stateReservation,
+        out ulong maxGas)
     {
         executionReservation = 0;
         stateReservation = 0;
-        if (!TryCalculateGasBudget(transaction, spec, out ulong intrinsicGas, out ulong floorGas, out _))
+        if (!TryCalculateGasBudget(transaction, spec, out ulong intrinsicGas, out ulong floorGas, out maxGas))
         {
             return false;
         }

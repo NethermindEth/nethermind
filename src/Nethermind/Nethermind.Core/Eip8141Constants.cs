@@ -26,22 +26,23 @@ public static class Eip8141Constants
     public const int LeanSphincsSignatureSize = 6_772;
     public const int ExpiryDataLength = 8;
 
-    /// <summary><c>SET_DELEGATE_SELECTOR</c>: the selector of <c>setDelegate(address)</c>, which the default code of a
-    /// <c>SENDER</c> frame to the sender itself answers with the EIP-7851 set-delegate operation.</summary>
-    public const uint SetDelegateSelector = 0xca5eb5e1;
+    public const byte SetDelegateSelector = 0x00;
 
     /// <summary><c>SET_DELEGATE_DATA_LENGTH</c>: the selector followed by the raw 20-byte delegate, not ABI-encoded.</summary>
-    public const int SetDelegateDataLength = 4 + 20;
+    public const int SetDelegateDataLength = 1 + 20;
 
-    /// <summary><c>SET_KEY_SELECTOR</c>: the first four bytes of <c>keccak256("setKey(address,bytes)")</c>, which the default code
-    /// of a <c>SENDER</c> frame to the sender itself answers with the set-key operation.</summary>
-    public const uint SetKeySelector = 0x327ef592;
+    public const byte SetKeySelector = 0x01;
 
     /// <summary>The shortest set-key <c>frame.data</c>: the selector, the 20-byte verifier and a 32-byte key.</summary>
-    public const int SetKeyMinDataLength = 4 + 20 + MinAccountKeyLength;
+    public const int SetKeyMinDataLength = 1 + 20 + MinAccountKeyLength;
 
     /// <summary>The longest set-key <c>frame.data</c>: the selector, the 20-byte verifier and a 64-byte key.</summary>
-    public const int SetKeyMaxDataLength = 4 + 20 + MaxAccountKeyLength;
+    public const int SetKeyMaxDataLength = 1 + 20 + MaxAccountKeyLength;
+
+    public const byte VouchSelector = 0x02;
+
+    /// <summary><c>VOUCH_DATA_LENGTH</c>: the selector followed by the 32-byte key and the 32-byte value.</summary>
+    public const int VouchDataLength = 1 + 32 + 32;
 
     public const int MinAccountKeyLength = 32;
     public const int MaxAccountKeyLength = 64;
@@ -102,14 +103,14 @@ public static class Eip8141Constants
 
     public static readonly Address ExpiryVerifierAddress = new("0x81413f0cF12e9b6a49B1D0439E081c577D57FfFf");
 
-    /// <summary><c>DEFAULT_ACCOUNT</c>: an account delegated here runs the default code, which has no code of its own.</summary>
+    /// <summary><c>DEFAULT_ACCOUNT</c>: a keyed account, ECDSA-disabled delegated here, runs the default code, which has no code of its own.</summary>
     public static readonly Address DefaultAccountAddress = new("0x0000000000000000000000000000000000008141");
 
-    /// <summary>Whether <paramref name="code"/> is a delegation indicator of either form to <see cref="DefaultAccountAddress"/>,
-    /// so that a non-proof frame to the account runs the default code.</summary>
+    /// <summary>Whether <paramref name="code"/> is the ECDSA-disabled delegation indicator <c>0xef0101 || DEFAULT_ACCOUNT</c>
+    /// of a keyed account, so that a non-proof frame to the account runs the default code.</summary>
+    /// <remarks>An EIP-7702 delegation <c>0xef0100 || DEFAULT_ACCOUNT</c> does not: frames follow it as an ordinary delegation.</remarks>
     public static bool IsDelegatedToDefaultAccount(ReadOnlySpan<byte> code) =>
-        Eip7851Constants.IsAnyDelegatedCode(code)
-        && code[Eip7702Constants.DelegationHeaderLength..].SequenceEqual(DefaultAccountAddress.Bytes);
+        Eip7851Constants.IsEcdsaDisabledDelegationTo(code, DefaultAccountAddress.Bytes);
 
     /// <summary>The expiry-verifier runtime code that the EIP-8141 deployment transaction creates at <see cref="ExpiryVerifierAddress"/>.</summary>
     public static readonly byte[] ExpiryVerifierCode = Bytes.FromHexString("0x60083614600a575f5ffd5b5f3560c01c4211601657005b5f5ffd");

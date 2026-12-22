@@ -29,7 +29,7 @@ namespace Nethermind.TxPool.Filters
             }
 
             bool isEip1559Enabled = state.HeadSpec.IsEip1559Enabled;
-            UInt256 affordableGasPrice = tx.Transaction.CalculateGasPrice(isEip1559Enabled, _headInfo.CurrentBaseFee);
+            UInt256 affordableGasPrice = tx.Transaction.CalculateGasPrice(isEip1559Enabled, _headInfo.CurrentBaseFee, state.HeadSpec);
             // Don't accept zero fee txns even if pool is empty as will never run
             if (isEip1559Enabled && !_thereIsPriorityContract && !tx.Transaction.IsFree() && affordableGasPrice.IsZero)
             {

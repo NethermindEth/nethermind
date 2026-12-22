@@ -92,9 +92,9 @@ internal class FrameTxVerifyGasFilterTest
 
     private static IEnumerable<TestCaseData> StatePrefixCases()
     {
-        yield return new TestCaseData(new[] { SelfVerifyWithState(1_000, 500_000) }, AcceptTxResult.Accepted)
+        yield return new TestCaseData(new[] { SelfVerifyWithState(1_000, 600_000) }, AcceptTxResult.Accepted)
             .SetName("prefix state exactly at MAX_VERIFY_STATE_GAS is accepted");
-        yield return new TestCaseData(new[] { SelfVerifyWithState(1_000, 500_001) }, AcceptTxResult.FrameTxVerifyStateGasTooHigh)
+        yield return new TestCaseData(new[] { SelfVerifyWithState(1_000, 600_001) }, AcceptTxResult.FrameTxVerifyStateGasTooHigh)
             .SetName("prefix state one gas over MAX_VERIFY_STATE_GAS is rejected");
         yield return new TestCaseData(new[] { SelfVerify(1_000), ExecutionWithState(1_000, 3_000_000) }, AcceptTxResult.Accepted)
             .SetName("state behind a recognized prefix is outside the ceiling");
@@ -104,7 +104,7 @@ internal class FrameTxVerifyGasFilterTest
     public void Accept_BoundsThePrefixStateGas(TxFrame[] frames, AcceptTxResult expected)
     {
         Transaction tx = FrameTx(frames);
-        FrameTxVerifyGasFilter filter = new(new TxPoolConfig { FrameTxMaxVerifyGas = 0, FrameTxMaxVerifyStateGas = 500_000 }, LimboLogs.Instance.GetClassLogger<FrameTxVerifyGasFilterTest>());
+        FrameTxVerifyGasFilter filter = new(new TxPoolConfig { FrameTxMaxVerifyGas = 0, FrameTxMaxVerifyStateGas = 600_000 }, LimboLogs.Instance.GetClassLogger<FrameTxVerifyGasFilterTest>());
         TxFilteringState state = new(tx, Substitute.For<IAccountStateProvider>(), Eip8141Prototype.Instance);
 
         Assert.That(filter.Accept(tx, ref state, TxHandlingOptions.None), Is.EqualTo(expected));

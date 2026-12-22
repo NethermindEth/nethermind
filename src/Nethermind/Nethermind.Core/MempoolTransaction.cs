@@ -106,4 +106,6 @@ public sealed record MempoolTransaction(Transaction Transaction, ShardBlobNetwor
     /// record with no frames, which cannot be priced, and the pricing spec moves with the head besides.
     /// </remarks>
     public UInt256? PayerExposure { get; set; }
+
+    public UInt256? RecordMaxFeePerGas { get; set; }
 }
