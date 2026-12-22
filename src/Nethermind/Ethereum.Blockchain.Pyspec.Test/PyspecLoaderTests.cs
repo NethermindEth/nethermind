@@ -66,16 +66,18 @@ public class PyspecLoaderTests
         PyspecTestRef testRef = (PyspecTestRef)PyspecBogotaEngineBlockchainTestFixture.LoadTests().First().Arguments[0];
         BlockchainTest test = PyspecLoader.LoadTest<BlockchainTest>(testRef);
 
+    #pragma warning disable NUnit2045
+        Assert.That(testRef.ForkAliases, Is.Not.Null);
+        Assert.That(test.Network, Is.Not.Null);
+    #pragma warning restore NUnit2045
+
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(testRef.ForkAliases, Is.Not.Null);
             Assert.That(testRef.ForkAliases!.TryGetValue("Bogota", out string alias), Is.True);
             Assert.That(alias, Is.EqualTo("Eip7805Prototype"));
-            Assert.That(test.Network, Is.Not.Null);
             Assert.That(SpecNameParser.Parse(test.Network!.Name), Is.SameAs(Eip7805Prototype.Instance));
             Assert.That(test.Network.IsEip7805Enabled, Is.True);
         }
-
     }
 
     [Test]

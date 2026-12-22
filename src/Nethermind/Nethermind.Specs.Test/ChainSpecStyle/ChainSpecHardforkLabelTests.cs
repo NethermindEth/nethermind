@@ -81,6 +81,10 @@ public class ChainSpecHardforkLabelTests
         string prerequisites = label.EipPropertyNames.Contains(nameof(ChainParameters.Eip8483TransitionTimestamp))
             ? $"\"shanghai\": \"0x{ActivationValue:x}\", \"cancun\": \"0x{ActivationValue:x}\", "
             : "";
+        if (label.LabelName == nameof(Eip7805Prototype))
+        {
+            prerequisites += $"\"amsterdam\": \"0x{ActivationValue:x}\", ";
+        }
         ChainSpec spec = Load($"{prerequisites}\"{ToCamelCase(label.LabelName)}\": \"0x{ActivationValue:x}\"");
 
         foreach (string propName in label.EipPropertyNames)

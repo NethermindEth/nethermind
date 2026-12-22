@@ -8,9 +8,10 @@ namespace Nethermind.DocGen;
 internal static partial class JsonRpcGenerator
 {
     private const string PayloadAttributesVersions =
-        "The version of `payloadAttributes` is that of the newest field present: `withdrawals` 2, `parentBeaconBlockRoot` 3, " +
-        "`slotNumber` or `targetGasLimit` 4, and (when EIP-7805 is enabled) `inclusionListTransactions` 5, else 1. " +
-        "It must be the version of the fork at its `timestamp` (1 Paris, 2 Shanghai, 3 Cancun to Osaka, 4 Amsterdam), " +
+        "The version of `payloadAttributes` is that of the newest non-null field present: `withdrawals` 2, `parentBeaconBlockRoot` 3, " +
+        "`slotNumber` or `targetGasLimit` 4, and non-null `inclusionListTransactions` 5, else 1. " +
+        "It must be the version of the fork at its `timestamp` (1 Paris, 2 Shanghai, 3 Cancun to Osaka, " +
+        "4 Amsterdam and Bogota while EIP-7805 is inactive, 5 when EIP-7805 is enabled), " +
         "and every field of that version is required: `timestamp`, `prevRandao` and `suggestedFeeRecipient` in all of them.";
 
     private const string UnsupportedFork = "Otherwise it fails with `-38005` (Unsupported fork).";
