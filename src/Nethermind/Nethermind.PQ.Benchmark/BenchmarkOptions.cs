@@ -5,7 +5,7 @@ internal static class BenchmarkOptions
         """
         Options: --group <name[|name]> --filter <substring[|substring]> --quick --no-native/--require-native
           --group    run only the groups whose name contains one of the names
-                     (Hash, Sha2, Primitives, Lms, Xmss, SlhDsa, LeanXmss, LeanSphincs, LeanSphincsN20, LeanSig, LeanVm)
+                     (Hash, Sha2, Primitives, Lms, Xmss, SlhDsa, MlDsa44, LeanXmss, LeanSphincs, LeanSphincsN20, LeanSig, LeanVm)
           --filter   print only the rows whose name contains one of the substrings
           --quick    short rounds
           --no-native / --require-native   skip the native baselines, or fail when one is missing

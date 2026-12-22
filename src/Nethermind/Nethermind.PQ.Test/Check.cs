@@ -46,7 +46,10 @@ internal static class Check
     internal static byte[] ReadVerifiedData(string name, string sha256)
     {
         byte[] content = File.ReadAllBytes(DataFile(name));
-        Equal(sha256, Convert.ToHexStringLower(SHA256.HashData(content)), $"SHA-256 of {name}");
+        string actual = Convert.ToHexStringLower(SHA256.HashData(content));
+        if (actual != sha256 && content.AsSpan().IndexOf("\r\n"u8) >= 0)
+            throw new InvalidDataException($"SHA-256 mismatch for {name}. The file contains CRLF. Restore tests/Nethermind.PQ.Tests/Data/{name} with LF endings and rebuild.");
+        Equal(sha256, actual, $"SHA-256 of {name}");
         return content;
     }
 

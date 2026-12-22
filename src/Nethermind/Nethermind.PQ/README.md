@@ -1,8 +1,8 @@
 # nethermind-pq
 
-Efficient, pure C# hash-based signatures for .NET 10 and .NET 11, without native runtime dependencies: the schemes of Ethereum's post-quantum proposals (leanXMSS, leanSPHINCS, leanSig), the standards (SLH-DSA of FIPS 205, XMSS of RFC 8391, LMS and HSS of RFC 8554) and the one-time and few-time schemes they are built from. It also verifies leanVM aggregate proofs (leanSTARK) of leanXMSS and leanSPHINCS signatures; EIP-8288 puts aggregates of leanSPHINCS signatures alone in blocks.
+Efficient, pure C# signature algorithms for .NET 10 and .NET 11, without native runtime dependencies: the schemes of Ethereum's post-quantum proposals (leanXMSS, leanSPHINCS, leanSig), the standards (ML-DSA-44 verification of FIPS 204, SLH-DSA of FIPS 205, XMSS of RFC 8391, LMS and HSS of RFC 8554) and the one-time and few-time schemes they are built from. It also verifies leanVM aggregate proofs (leanSTARK) of leanXMSS and leanSPHINCS signatures; EIP-8288 puts aggregates of leanSPHINCS signatures alone in blocks.
 
-A hash-based signature spends nearly all of its time on very many short hashes that do not depend on one another. The code is built around that: Keccak-f[1600] on eight states at once, SHA-256 on sixteen, SHA-512 on eight and Poseidon1 on sixteen, in AVX-512 registers (AVX2 and plain code as fallbacks; on Arm64, Keccak-f[1600] in Neon registers, with the SHA3 extension on .NET 11), and every scheme written so that its hashes arrive in full batches. On one thread it generates SLH-DSA keys and signs two to four times faster than the SPHINCS+ reference implementation in C with AVX2 and about ten times faster than OpenSSL 3.5, with the same keys and signatures. For every scheme here it is faster than the fastest C or Rust implementation that could be built on the test machine; see [benchmarks](#benchmarks).
+A hash-based signature spends nearly all of its time on very many short hashes that do not depend on one another. The code is built around that: Keccak-f[1600] on eight states at once, SHA-256 on sixteen, SHA-512 on eight and Poseidon1 on sixteen, in AVX-512 registers (AVX2 and plain code as fallbacks; on Arm64, Keccak-f[1600] in Neon registers, with the SHA3 extension on .NET 11), and every scheme written so that its hashes arrive in full batches. On one thread it generates SLH-DSA keys and signs two to four times faster than the SPHINCS+ reference implementation in C with AVX2 and about ten times faster than OpenSSL 3.5, with the same keys and signatures. For the hash-based schemes in the comparison it is faster than the fastest C or Rust implementation that could be built on the test machine; see [benchmarks](#benchmarks).
 
 Development status: implemented and checked against published test vectors, other implementations and second implementations written from the specifications; see [what is checked against what](docs/design.md#checking). For the November 32-byte-key drafts, leanXMSS and leanSPHINCS reproduce the published EthLib and Rust keys and signatures byte for byte. See [signature formats covered by the tests](docs/design.md#signature-formats). Not audited. Signing can take variable time. See [limits](#limits). leanXMSS, leanSPHINCS and leanSig follow drafts that are still changing.
 
@@ -10,11 +10,12 @@ Development status: implemented and checked against published test vectors, othe
 
 The repository builds two packages:
 
-- **`Nethermind.PQ`**: the standards (SLH-DSA, XMSS, LMS and HSS), the one-time and few-time schemes under them, and the hash engines. It has no dependency.
+- **`Nethermind.PQ`**: the standards (ML-DSA-44 verification, SLH-DSA, XMSS, LMS and HSS), the one-time and few-time schemes under them, and the hash engines. It has no dependency.
 - **`Nethermind.PQ.Ethereum`**: the schemes of Ethereum's post-quantum proposals (leanXMSS, leanSPHINCS, leanSig) and the verifier of leanVM aggregate proofs. It depends on `Nethermind.PQ` and uses only what is public there.
 
 | Scheme | Specification | Public key | Signature | Namespace |
 |---|---|---:|---:|---|
+| ML-DSA-44 (verification only) | [FIPS 204](https://doi.org/10.6028/NIST.FIPS.204), pure interface with an optional context | 1,312 B | 2,420 B | `Nethermind.PQ.MlDsa` |
 | SLH-DSA | FIPS 205: all twelve parameter sets, pure and pre-hash; the six sets of draft SP 800-230, marked as drafts | 32 to 64 B | 7,856 to 49,856 B | `Nethermind.PQ.SlhDsa` |
 | XMSS, XMSS^MT | RFC 8391, SP 800-208: the SHA-256 sets with n = 32 | 68 B | 2,500 B and up | `Nethermind.PQ.Xmss` |
 | LMS, HSS | RFC 8554, SP 800-208: the SHA-256 sets with n = 32 and n = 24 | 56 B (LMS) | 1,292 B and up | `Nethermind.PQ.Lms` |
@@ -28,6 +29,8 @@ The repository builds two packages:
 The hash engines are public as well (`Nethermind.PQ.Hashing`): `Keccak`, `KeccakF1600`, `Sha256`, `Sha512`.
 
 ## Usage
+
+Use `MlDsa44.Verify(publicKey, message, context, signature)` with the encoded public key, the original message and a context of up to 255 bytes. Pass `[]` for the empty context. Verification uses the managed SHAKE engines and requires no operating system ML-DSA provider.
 
 ```csharp
 using Nethermind.PQ.Ethereum.LeanXmss;

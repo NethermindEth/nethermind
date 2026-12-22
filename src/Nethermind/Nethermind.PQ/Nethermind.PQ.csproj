@@ -4,7 +4,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Optimize>true</Optimize>
     <PackageId>Nethermind.PQ</PackageId>
-    <Description>Efficient C# hash-based signatures of the standards: SLH-DSA (FIPS 205), XMSS (RFC 8391), LMS and HSS (RFC 8554) and the one-time and few-time schemes under them, on vectorised Keccak and SHA-2 engines.</Description>
+    <Description>Managed ML-DSA-44 verification (FIPS 204) and hash-based signatures in C# including SLH-DSA (FIPS 205), XMSS (RFC 8391), LMS and HSS (RFC 8554) and the one-time and few-time schemes under them, on vectorised Keccak and SHA-2 engines.</Description>
     <IsPackable>true</IsPackable>
   </PropertyGroup>
   <ItemGroup>
