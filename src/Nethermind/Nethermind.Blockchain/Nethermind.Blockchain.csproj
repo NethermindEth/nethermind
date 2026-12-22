@@ -29,7 +29,6 @@
     <PackageReference Include="Collections.Pooled" />
     <PackageReference Include="K4os.Compression.LZ4.Streams" />
     <PackageReference Include="Polly" />
-    <PackageReference Include="Snappier" />
   </ItemGroup>
   <ItemGroup>
     <None Update="Data\JSTracers\*.js">

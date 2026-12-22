@@ -46,8 +46,8 @@ public interface IHistoryConfig : IConfig
     bool FlatFiles { get; set; }
 
     [ConfigItem(
-        Description = "The compression of data written to the flat files (see `FlatFiles`). `None` reads fastest but takes more disk space than RocksDB, which compresses with Snappy. A change applies to new data only, so set it before enabling the flat files to compress the whole history.",
-        DefaultValue = "None")]
+        Description = "The compression of data written to the flat files (see `FlatFiles`). `Lz4` takes about as much disk space as RocksDB, and `None` more than twice as much. A change applies to new data only.",
+        DefaultValue = "Lz4")]
     HistoricalBlobCodec FlatFilesCompression { get; set; }
 
     // This member needs to be a method instead of a property

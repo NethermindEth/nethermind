@@ -8,6 +8,5 @@ namespace Nethermind.Blockchain.Historical;
 public enum HistoricalBlobCodec : byte
 {
     None = 0,
-    Snappy = 1,
-    Lz4 = 2,
+    Lz4 = 1,
 }

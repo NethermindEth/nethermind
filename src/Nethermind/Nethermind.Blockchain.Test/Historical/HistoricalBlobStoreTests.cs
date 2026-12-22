@@ -123,7 +123,7 @@ public class HistoricalBlobStoreTests
     [Test]
     public void Reads_a_file_written_with_both_codecs([Values] HistoricalBlobCodec first)
     {
-        HistoricalBlobCodec second = first == HistoricalBlobCodec.None ? HistoricalBlobCodec.Snappy : HistoricalBlobCodec.None;
+        HistoricalBlobCodec second = first == HistoricalBlobCodec.None ? HistoricalBlobCodec.Lz4 : HistoricalBlobCodec.None;
         using (HistoricalBlobStore store = CreateStore(first)) Write(store, 1, HashOf(1), PayloadOf(1));
 
         using HistoricalBlobStore reopened = CreateStore(second);

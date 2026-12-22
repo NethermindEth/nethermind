@@ -14,5 +14,5 @@ public class HistoryConfig : IHistoryConfig
     public uint PruningTimeoutSeconds { get; set; } = 2;
     public bool CompactBlocksOnPrune { get; set; }
     public bool FlatFiles { get; set; }
-    public HistoricalBlobCodec FlatFilesCompression { get; set; } = HistoricalBlobCodec.None;
+    public HistoricalBlobCodec FlatFilesCompression { get; set; } = HistoricalBlobCodec.Lz4;
 }

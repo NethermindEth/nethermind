@@ -465,8 +465,7 @@
           "Nethermind.Specs": "[2.4.0-preview, )",
           "Nethermind.State": "[2.4.0-preview, )",
           "Nethermind.TxPool": "[2.4.0-preview, )",
-          "Polly": "[8.9.1, )",
-          "Snappier": "[1.3.3, )"
+          "Polly": "[8.9.1, )"
         }
       },
       "nethermind.blockprofiler": {
