@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Linq;
 using System.Threading.Tasks;
 using Nethermind.Api.Monitoring;
 using Nethermind.Logging;
@@ -26,16 +25,16 @@ public class MonitoringService : IMonitoringService, IAsyncDisposable
     private readonly string _exposeHost;
     private readonly int? _exposePort;
     private readonly string _nodeName;
-    private readonly string _pushGatewayUrl;
-    private readonly string _pushGatewayUsername;
-    private readonly string _pushGatewayPassword;
+    private readonly string? _pushGatewayUrl;
+    private readonly string? _pushGatewayUsername;
+    private readonly string? _pushGatewayPassword;
     private readonly int _intervalSeconds;
     private readonly CancellationTokenSource _timerCancellationSource;
 
     private Task _monitoringTimerTask = Task.CompletedTask;
-    private MetricPusher _metricPusher;
-    private NethermindKestrelMetricServer _metricServer;
-    private HttpClient _pusherHttpClient;
+    private MetricPusher? _metricPusher;
+    private NethermindKestrelMetricServer? _metricServer;
+    private HttpClient? _pusherHttpClient;
     private int _isDisposed = 0;
 
     public MonitoringService(
@@ -50,7 +49,7 @@ public class MonitoringService : IMonitoringService, IAsyncDisposable
         string exposeHost = metricsConfig.ExposeHost;
         int? exposePort = metricsConfig.ExposePort;
         string nodeName = metricsConfig.NodeName;
-        string pushGatewayUrl = metricsConfig.PushGatewayUrl;
+        string? pushGatewayUrl = metricsConfig.PushGatewayUrl;
         int intervalSeconds = metricsConfig.IntervalSeconds;
 
         _prometheusEnabled = metricsConfig.Enabled;
@@ -94,20 +93,19 @@ public class MonitoringService : IMonitoringService, IAsyncDisposable
                 }
             };
 
-            bool hasUsername = !string.IsNullOrEmpty(_pushGatewayUsername);
-            bool hasPassword = !string.IsNullOrEmpty(_pushGatewayPassword);
-            if (hasUsername && hasPassword)
+            if (!string.IsNullOrEmpty(_pushGatewayUsername) && !string.IsNullOrEmpty(_pushGatewayPassword))
             {
                 if (!_pushGatewayUrl.StartsWith(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
                 {
                     if (_logger.IsWarn) _logger.Warn("Pushgateway basic authentication credentials are sent over an unencrypted connection: consider using an HTTPS endpoint.");
                 }
 
-                _pusherHttpClient = new HttpClient();
-                _pusherHttpClient.DefaultRequestHeaders.Authorization = CreateBasicAuthHeader(_pushGatewayUsername, _pushGatewayPassword);
-                pusherOptions.HttpClientProvider = () => _pusherHttpClient;
+                HttpClient pusherHttpClient = new();
+                _pusherHttpClient = pusherHttpClient;
+                pusherHttpClient.DefaultRequestHeaders.Authorization = CreateBasicAuthHeader(_pushGatewayUsername, _pushGatewayPassword);
+                pusherOptions.HttpClientProvider = () => pusherHttpClient;
             }
-            else if (hasUsername || hasPassword)
+            else if (!string.IsNullOrEmpty(_pushGatewayUsername) || !string.IsNullOrEmpty(_pushGatewayPassword))
             {
                 if (_logger.IsWarn) _logger.Warn("Pushgateway basic authentication is disabled: both the username and password must be set.");
             }
@@ -142,15 +140,34 @@ public class MonitoringService : IMonitoringService, IAsyncDisposable
     internal static AuthenticationHeaderValue CreateBasicAuthHeader(string username, string password) =>
         new("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes($"{username}:{password}")));
 
+    internal static string GetGroup(string? pushGatewayUrl, string defaultGroup)
+    {
+        if (!Uri.TryCreate(pushGatewayUrl, UriKind.Absolute, out Uri? uri)
+            || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+        {
+            return defaultGroup;
+        }
+
+        // Uri normalizes %2D to a hyphen. Only a literal hyphen separates the group from the key.
+        ReadOnlySpan<char> url = uri.OriginalString.AsSpan().Trim();
+        int end = url.IndexOfAny('?', '#');
+        if (end >= 0) url = url[..end];
+        int slash = url.LastIndexOf('/');
+        if (slash < uri.Scheme.Length + 3 || url.Contains('\\')) return defaultGroup;
+
+        ReadOnlySpan<char> segment = url[(slash + 1)..];
+        int separator = segment.IndexOf('-');
+        // MetricPusher appends this label directly to the request path. Keep reserved characters escaped.
+        return separator > 0 ? segment[..separator].ToString() : defaultGroup;
+    }
+
     public void AddMetricsUpdateAction(Action callback) => _metricsController.AddMetricsUpdateAction(callback);
 
     public string Description => "Monitoring service";
 
     private Options GetOptions(IMetricsConfig config)
     {
-        string endpoint = _pushGatewayUrl?.Split("/").Last();
-        string group = endpoint?.Contains('-', StringComparison.Ordinal) == true
-            ? endpoint.Split("-")[0] : config.MonitoringGroup;
+        string group = GetGroup(_pushGatewayUrl, config.MonitoringGroup);
         string instance = _nodeName.Replace("enode://", string.Empty).Split("@")[0];
 
         return new(config.MonitoringJob, group, instance);

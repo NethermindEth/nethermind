@@ -44,7 +44,7 @@ public class IdentifyTimeoutTests
         Exception failure = dial.Exception!.InnerException!;
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(PeerManager.DescribeFailure(failure), Is.Not.EqualTo(new AggregateException().Message), $"the dial failed with {failure.GetType().Name}: {failure.Message}");
+            Assert.That(BeaconPeerManager.DescribeFailure(failure), Is.Not.EqualTo(new AggregateException().Message), $"the dial failed with {failure.GetType().Name}: {failure.Message}");
             Assert.That(failure.Message, Does.Not.Contain("closed before it was established"), "an identify timeout is not reported as a closed session");
         }
         await WaitUntilAsync(() => node.SessionCountForTest == 0, "the unidentified session was left open", token);
@@ -109,7 +109,7 @@ public class IdentifyTimeoutTests
                     Assert.That(PeerFailureClassifier.Classify(failure), Is.EqualTo(PeerFailureReason.RequestFailed),
                         "identify rejection closes the channel, which the dial reports as a failed connection");
                     Assert.That(failure.GetBaseException(), Is.Not.InstanceOf<TimeoutException>());
-                    Assert.That(PeerManager.DescribeFailure(failure), Does.Not.Contain("timed out"));
+                    Assert.That(BeaconPeerManager.DescribeFailure(failure), Does.Not.Contain("timed out"));
                 }
             }
             await WaitUntilAsync(() => node.SessionCountForTest == 0, "the rejected unidentified session stayed listed", token);
@@ -144,12 +144,8 @@ public class IdentifyTimeoutTests
         if (localClose)
         {
             await unanswered!.Requested.Task.WaitAsync(token);
-            LocalPeer.Session session;
-            lock (node.LocalPeerForTest!.Sessions)
-            {
-                session = node.LocalPeerForTest.Sessions[0];
-            }
-
+            ISession session = node.LocalPeerForTest?.Sessions.Single()
+                ?? throw new AssertionException("Identify must have a registered session");
             await session.DisconnectAsync();
         }
 
@@ -160,7 +156,7 @@ public class IdentifyTimeoutTests
         string description = $"the dial failed with {failure.GetType().Name}: {failure.Message}";
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(PeerManager.DescribeFailure(failure), Is.Not.EqualTo("request timed out").And.Not.EqualTo(new AggregateException().Message), description);
+            Assert.That(BeaconPeerManager.DescribeFailure(failure), Is.Not.EqualTo("request timed out").And.Not.EqualTo(new AggregateException().Message), description);
             Assert.That(PeerFailureClassifier.Classify(failure), Is.EqualTo(PeerFailureReason.RequestFailed), description);
         }
         await WaitUntilAsync(() => node.SessionCountForTest == 0, "fixture: the closed session stayed listed", token);

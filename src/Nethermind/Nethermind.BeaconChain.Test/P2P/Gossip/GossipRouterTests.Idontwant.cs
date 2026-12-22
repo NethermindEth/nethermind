@@ -4,12 +4,13 @@
 using Google.Protobuf;
 using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.Types;
-using Nethermind.Core.Crypto;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Protocols.Pubsub;
 using Nethermind.Libp2p.Protocols.Pubsub.Dto;
+using Nethermind.Merge.Plugin.SszRest;
 using Nethermind.Network.Libp2p;
 using Snappier;
+using static Nethermind.BeaconChain.Test.Types.SignedBeaconBlockBuilders;
 
 namespace Nethermind.BeaconChain.Test.P2P.Gossip;
 
@@ -78,10 +79,11 @@ public partial class GossipRouterTests
 
     private static byte[] LargeBlockMessage(ulong slot)
     {
-        SignedBeaconBlock block = TestChain.CreateBlock(slot, Hash256.Zero);
-        byte[] transaction = new byte[4096];
-        new Random(1).NextBytes(transaction);
-        block.Message!.Body!.ExecutionPayload!.Transactions = [new Nethermind.Merge.Plugin.SszRest.SszTransaction { Bytes = transaction }];
-        return Snappy.CompressToArray(SignedBeaconBlock.Encode(block));
+        SignedBeaconBlockGloas block = CreateMinimalGloasBlock(slot);
+        byte[] commitments = new byte[86 * SszKzgCommitment.KzgCommitmentLength];
+        new Random(1).NextBytes(commitments);
+        block.Message!.Body!.SignedExecutionPayloadBid!.Message!.BlobKzgCommitments =
+            [.. commitments.Chunk(SszKzgCommitment.KzgCommitmentLength).Select(static commitment => SszKzgCommitment.FromSpan(commitment))];
+        return Snappy.CompressToArray(SignedBeaconBlockGloas.Encode(block));
     }
 }

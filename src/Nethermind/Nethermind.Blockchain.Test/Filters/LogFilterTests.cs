@@ -18,7 +18,7 @@ namespace Nethermind.Blockchain.Test.Filters;
 [FixtureLifeCycle(LifeCycle.InstancePerTestCase)]
 public class LogFilterTests
 {
-    private int _filterCounter;
+    private uint _filterCounter;
 
     [Test, MaxTime(Timeout.MaxTestTime)]
     public void any_address_filter_matches_bloom()

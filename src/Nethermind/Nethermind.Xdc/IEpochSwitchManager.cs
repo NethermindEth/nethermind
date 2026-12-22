@@ -39,6 +39,11 @@ public interface IEpochSwitchManager
     EpochSwitchInfo? GetTimeoutCertificateEpochInfo(TimeoutCertificate timeoutCertificate);
 
     /// <summary>
+    /// Returns the epoch switch header that opens the epoch of <paramref name="header"/>, without needing its snapshot.
+    /// </summary>
+    XdcBlockHeader? FindEpochSwitchHeader(XdcBlockHeader header);
+
+    /// <summary>
     /// Returns the epoch switch block info for the given epoch number, or null if not found.
     /// </summary>
     BlockRoundInfo? GetBlockByEpochNumber(ulong epochNumber);

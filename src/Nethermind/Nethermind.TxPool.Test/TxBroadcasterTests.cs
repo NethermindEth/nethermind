@@ -26,7 +26,9 @@ using Nethermind.Network.P2P.Subprotocols.Eth.V65.Messages;
 using Nethermind.Network.P2P.Subprotocols.Eth.V67;
 using Nethermind.Network.P2P.Subprotocols.Eth.V68;
 using Nethermind.Network.P2P.Subprotocols.Eth.V68.Messages;
+using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
+using Nethermind.Specs.Forks;
 using Nethermind.Stats;
 using Nethermind.Stats.Model;
 using Nethermind.Synchronization;
@@ -60,7 +62,9 @@ public class TxBroadcasterTests
         _blockTree = Substitute.For<IBlockTree>();
         _comparer = new TransactionComparerProvider(_specProvider, _blockTree).GetDefaultComparer();
         _txPoolConfig = new TxPoolConfig();
-        _headInfo = new TestChainHeadInfoProvider();
+        IChainHeadSpecProvider headSpecProvider = Substitute.For<IChainHeadSpecProvider>();
+        headSpecProvider.GetCurrentHeadSpec().Returns(Eip8141Prototype.Instance);
+        _headInfo = new TestChainHeadInfoProvider { SpecProvider = headSpecProvider };
     }
 
     [TearDown]
@@ -315,7 +319,6 @@ public class TxBroadcasterTests
             .TestObject;
         tx.Type = TxType.FrameTx;
         tx.Frames = [];
-        tx.FrameSignatures = [];
         tx.Hash = tx.CalculateHash();
 
         // Guards the discrimination this test exists for: the two predicates must disagree on this fixture,
@@ -1157,6 +1160,78 @@ public class TxBroadcasterTests
         }
     }
 
+    [Test]
+    public void should_serve_a_persistent_frame_tx_by_full_hash_only_while_it_is_broadcast()
+    {
+        _broadcaster = new TxBroadcaster(_comparer, TimerFactory.Default, _txPoolConfig, _headInfo, _logManager);
+        Transaction frameTx = FrameTxWithDeadline(ulong.MaxValue);
+        ValueHash256 fullHash = FrameTxHash.GetFullHash(frameTx).ValueHash256;
+
+        _broadcaster.Broadcast(frameTx, true);
+        bool servedWhileBroadcast = _broadcaster.TryGetPersistentTxByFullHash(fullHash, out MempoolTransaction served);
+        _broadcaster.StopBroadcast(frameTx.Hash!);
+        bool servedAfterStop = _broadcaster.TryGetPersistentTxByFullHash(fullHash, out _);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(servedWhileBroadcast, Is.True);
+            Assert.That(served.Hash, Is.EqualTo(frameTx.Hash));
+            Assert.That(servedAfterStop, Is.False);
+        }
+    }
+
+    // EIP-8141: the per-gas view of a max_fee leaves out intrinsic gas, so it can clear the base fee while the budget
+    // falls short of required_max_fee, which block building would skip the transaction for in every block.
+    [Test]
+    public void should_pick_frame_tx_only_when_max_fee_covers_the_required_max_fee(
+        [Values(0UL, 1UL, 131_073UL)] ulong shortfall, [Values] bool carriesBlobs, [Values] bool floorDominates)
+    {
+        UInt256 baseFee = 1.GWei;
+        _headInfo.CurrentBaseFee = baseFee;
+        _broadcaster = new TxBroadcaster(_comparer, TimerFactory.Default, _txPoolConfig, _headInfo, _logManager);
+        Transaction tx = FrameTxWithDeadline(deadline: ulong.MaxValue, carriesBlobs);
+        if (floorDominates)
+        {
+            tx.Frames = [new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, null, 100_000, UInt256.Zero, new byte[20_000])];
+        }
+        _headInfo.CurrentFeePerBlobGas = 1;
+        FrameTxValidation.TryCalculateGasBudget(tx, Eip8141Prototype.Instance, out ulong intrinsicGas, out ulong floorGas, out ulong maxGas);
+        tx.MaxFee = (UInt256)maxGas * baseFee + (UInt256)tx.GetBlobGas() * _headInfo.CurrentFeePerBlobGas
+            - shortfall;
+        tx.Hash = tx.CalculateHash();
+        _broadcaster.Broadcast(tx, true);
+
+        (IList<Transaction> pickedFullTxs, IList<Transaction> pickedHashes) = _broadcaster.GetPersistentTxsToSend();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tx.CanPayBaseFee(baseFee), Is.True, "the per-gas view must clear the base fee, or this pins nothing");
+            Assert.That(floorGas > intrinsicGas + tx.GasLimit, Is.EqualTo(floorDominates));
+            Assert.That((pickedFullTxs ?? []).Concat(pickedHashes ?? []).Select(picked => picked.Hash),
+                shortfall == 0 ? Does.Contain(tx.Hash) : Does.Not.Contain(tx.Hash));
+        }
+    }
+
+    [Test]
+    public void should_reprice_blob_frame_announcement_after_spec_change()
+    {
+        Eip8141Prototype beforeFloor = new() { IsEip7623Enabled = false };
+        _headInfo.SpecProvider.GetCurrentHeadSpec().Returns(beforeFloor);
+        _headInfo.CurrentBaseFee = 1.GWei;
+        _broadcaster = new TxBroadcaster(_comparer, TimerFactory.Default, _txPoolConfig, _headInfo, _logManager);
+        Transaction tx = FrameTxWithDeadline(ulong.MaxValue, carriesBlobs: true);
+        tx.Frames = [new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, null, 100_000, UInt256.Zero, new byte[20_000])];
+        FrameTxValidation.TryCalculateGasBudget(tx, beforeFloor, out _, out _, out ulong maxGas);
+        tx.MaxFee = (UInt256)maxGas * _headInfo.CurrentBaseFee;
+        tx.Hash = tx.CalculateHash();
+        _broadcaster.Broadcast(tx, true);
+        Assert.That(_broadcaster.GetPersistentTxsToSend().HashesToSend, Has.Count.EqualTo(1));
+
+        _headInfo.SpecProvider.GetCurrentHeadSpec().Returns(Eip8141Prototype.Instance);
+
+        Assert.That(_broadcaster.GetPersistentTxsToSend().HashesToSend, Is.Null);
+    }
+
     private Transaction FrameTxWithDeadline(ulong deadline, bool carriesBlobs = false)
     {
         Transaction tx = new()
@@ -1166,7 +1241,6 @@ public class TxBroadcasterTests
             SenderAddress = TestItem.AddressA,
             // An expiry verifier frame may appear only as the first frame (EIP-8141 "Expiry Verifier Frame").
             Frames = [FrameTxTestFrames.ExpiryAt(deadline, gasLimit: 50_000), FrameTxTestFrames.SelfVerify(gasLimit: 50_000)],
-            FrameSignatures = [],
             BlobVersionedHashes = carriesBlobs ? [new byte[32]] : null,
             GasLimit = 100_000,
             GasPrice = 1.GWei,

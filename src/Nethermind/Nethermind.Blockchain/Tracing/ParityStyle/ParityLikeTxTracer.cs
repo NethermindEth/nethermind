@@ -157,7 +157,7 @@ public partial class ParityLikeTxTracer : TxTracer, ITraceOperationStart
 
     protected virtual ParityAccountStateChange RentAccountStateChange() => new();
 
-    protected virtual Dictionary<UInt256, ParityStateChange<byte[]>> RentStorageDictionary() => [];
+    protected virtual Dictionary<UInt256, ParityStateChange<byte[]>?> RentStorageDictionary() => [];
 
     protected virtual ParityStateChange<byte[]> RentByteStateChange(byte[]? before, byte[]? after) => new(before, after);
 
@@ -278,7 +278,7 @@ public partial class ParityLikeTxTracer : TxTracer, ITraceOperationStart
 
         _currentVmTrace.VmTrace.Operations = _currentVmTrace.Ops;
         _vmTraceStack.Pop();
-        _currentVmTrace = _vmTraceStack.Count == 0 ? (null, null) : _vmTraceStack.Peek();
+        _currentVmTrace = _vmTraceStack.Count == 0 ? default : _vmTraceStack.Peek();
         _currentOperation = _currentVmTrace.Ops?.Last();
         _gasAlreadySetForCurrentOp = false;
 
@@ -431,16 +431,14 @@ public partial class ParityLikeTxTracer : TxTracer, ITraceOperationStart
     public override void ReportOperationStorageChange(in ReadOnlySpan<byte> key, in ReadOnlySpan<byte> value) =>
         _currentOperation!.Store = new ParityStorageChangeTrace { Key = key.ToArray(), Value = value.ToArray() };
 
+    private Dictionary<Address, ParityAccountStateChange> StateChanges =>
+        _trace.StateChanges ?? throw new InvalidOperationException($"{nameof(ParityLikeTxTracer)} did not expect state change report.");
+
     public override void ReportBalanceChange(Address address, UInt256? before, UInt256? after)
     {
-        if (_trace.StateChanges is null)
-        {
-            throw new InvalidOperationException($"{nameof(ParityLikeTxTracer)} did not expect state change report.");
-        }
-
         ref ParityAccountStateChange? value =
-            ref CollectionsMarshal.GetValueRefOrAddDefault(_trace.StateChanges, address, out bool exists);
-        if (!exists)
+            ref CollectionsMarshal.GetValueRefOrAddDefault(StateChanges, address, out _);
+        if (value is null)
         {
             value = RentAccountStateChange();
         }
@@ -454,15 +452,10 @@ public partial class ParityLikeTxTracer : TxTracer, ITraceOperationStart
 
     public override void ReportCodeChange(Address address, ReadOnlyMemory<byte> before, ReadOnlyMemory<byte> after)
     {
-        if (_trace.StateChanges is null)
-        {
-            throw new InvalidOperationException($"{nameof(ParityLikeTxTracer)} did not expect state change report.");
-        }
-
         ref ParityAccountStateChange? value =
-            ref CollectionsMarshal.GetValueRefOrAddDefault(_trace.StateChanges, address, out bool exists);
+            ref CollectionsMarshal.GetValueRefOrAddDefault(StateChanges, address, out _);
         byte[]? previous = null;
-        if (!exists)
+        if (value is null)
         {
             value = RentAccountStateChange();
         }
@@ -477,8 +470,8 @@ public partial class ParityLikeTxTracer : TxTracer, ITraceOperationStart
     public override void ReportNonceChange(Address address, UInt256? before, UInt256? after)
     {
         ref ParityAccountStateChange? value =
-            ref CollectionsMarshal.GetValueRefOrAddDefault(_trace.StateChanges, address, out bool exists);
-        if (!exists)
+            ref CollectionsMarshal.GetValueRefOrAddDefault(StateChanges, address, out _);
+        if (value is null)
         {
             value = RentAccountStateChange();
         }
@@ -493,21 +486,13 @@ public partial class ParityLikeTxTracer : TxTracer, ITraceOperationStart
     public override void ReportStorageChange(in StorageCell storageCell, byte[] before, byte[] after)
     {
         ref ParityAccountStateChange? value =
-            ref CollectionsMarshal.GetValueRefOrAddDefault(_trace.StateChanges, storageCell.Address, out bool exists);
-        if (!exists)
-        {
-            value = RentAccountStateChange();
-        }
+            ref CollectionsMarshal.GetValueRefOrAddDefault(StateChanges, storageCell.Address, out _);
+        value ??= RentAccountStateChange();
 
-        Dictionary<UInt256, ParityStateChange<byte[]>> storage = value.Storage ??= RentStorageDictionary();
+        Dictionary<UInt256, ParityStateChange<byte[]>?> storage = value.Storage ??= RentStorageDictionary();
         ref ParityStateChange<byte[]>? change =
-            ref CollectionsMarshal.GetValueRefOrAddDefault(storage, storageCell.Index, out exists);
-        if (exists)
-        {
-            before = change.Before ?? before;
-        }
-
-        change = RentByteStateChange(before, after);
+            ref CollectionsMarshal.GetValueRefOrAddDefault(storage, storageCell.Index, out _);
+        change = RentByteStateChange(change?.Before ?? before, after);
     }
 
     public override void ReportAction(ulong gas, UInt256 value, Address from, Address to, ReadOnlyMemory<byte> input,
@@ -603,6 +588,13 @@ public partial class ParityLikeTxTracer : TxTracer, ITraceOperationStart
         PopAction();
     }
 
+    void ITxTracer.ReportActionErrorDetails(string error, bool actionOnly)
+    {
+        // Only a precompile that ran and rejected its input reports a detail before the VM reports OutOfGas.
+        if (actionOnly && _currentAction is { IsPrecompiled: true })
+            _currentAction.Error = GetErrorDescription(EvmExceptionType.PrecompileFailure);
+    }
+
     public override void ReportActionError(EvmExceptionType evmExceptionType) => HandleActionError(evmExceptionType);
 
     /// <summary>
@@ -621,7 +613,7 @@ public partial class ParityLikeTxTracer : TxTracer, ITraceOperationStart
     private void HandleActionError(EvmExceptionType evmExceptionType)
     {
         _currentAction!.Result = null;
-        _currentAction.Error = GetErrorDescription(evmExceptionType);
+        _currentAction.Error ??= GetErrorDescription(evmExceptionType);
         PopAction();
     }
 

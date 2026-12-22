@@ -22,7 +22,6 @@ using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Threading;
 using Nethermind.Core.Timers;
-using Nethermind.Crypto;
 using Nethermind.Logging;
 using Nethermind.Network.P2P;
 using Nethermind.Network.P2P.Messages;
@@ -137,19 +136,19 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
         [Test]
         public void Can_broadcast_a_block([Values(SendBlockMode.HashOnly, SendBlockMode.FullBlock, (SendBlockMode)99)] SendBlockMode mode)
         {
-            Block block = Build.A.Block.WithTotalDifficulty(1L).TestObject;
+            Block block = Build.A.Block.TestObject;
             Type expectedMessageType = mode == SendBlockMode.FullBlock ? typeof(NewBlockMessage) : typeof(NewBlockHashesMessage);
-            _handler.NotifyOfNewBlock(block, mode);
+            _handler.NotifyOfNewBlock(block, block.Difficulty, mode);
             _session.Received().DeliverMessage(Arg.Is<P2PMessage>(m => m.GetType().IsAssignableFrom(expectedMessageType)));
         }
 
         [Test]
         public void Broadcasts_only_once([Values(SendBlockMode.HashOnly, SendBlockMode.FullBlock)] SendBlockMode mode)
         {
-            Block block = Build.A.Block.WithTotalDifficulty(1L).TestObject;
-            _handler.NotifyOfNewBlock(block, mode);
-            _handler.NotifyOfNewBlock(block, SendBlockMode.HashOnly);
-            _handler.NotifyOfNewBlock(block, SendBlockMode.FullBlock);
+            Block block = Build.A.Block.TestObject;
+            _handler.NotifyOfNewBlock(block, block.Difficulty, mode);
+            _handler.NotifyOfNewBlock(block, block.Difficulty, SendBlockMode.HashOnly);
+            _handler.NotifyOfNewBlock(block, block.Difficulty, SendBlockMode.FullBlock);
             _session.Received(1).DeliverMessage(Arg.Is<P2PMessage>(static m =>
                 m.GetType().IsAssignableFrom(typeof(NewBlockMessage))
                 || m.GetType().IsAssignableFrom(typeof(NewBlockHashesMessage))));
@@ -158,26 +157,16 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
         [Test]
         public void Should_not_broadcast_a_block_if_in_PoS()
         {
-            Block block = Build.A.Block.WithTotalDifficulty(1L).TestObject;
+            Block block = Build.A.Block.TestObject;
             _gossipPolicy.CanGossipBlocks.Returns(false);
-            _handler.NotifyOfNewBlock(block, SendBlockMode.FullBlock);
+            _handler.NotifyOfNewBlock(block, block.Difficulty, SendBlockMode.FullBlock);
             _session.Received(0).DeliverMessage(Arg.Any<NewBlockMessage>());
             _session.ClearReceivedCalls();
-            _handler.NotifyOfNewBlock(block, SendBlockMode.HashOnly);
+            _handler.NotifyOfNewBlock(block, block.Difficulty, SendBlockMode.HashOnly);
             _session.Received(0).DeliverMessage(Arg.Any<NewBlockHashesMessage>());
             _session.ClearReceivedCalls();
-            _handler.NotifyOfNewBlock(block, (SendBlockMode)99);
+            _handler.NotifyOfNewBlock(block, block.Difficulty, (SendBlockMode)99);
             _session.Received(0).DeliverMessage(Arg.Any<NewBlockHashesMessage>());
-        }
-
-        [Test]
-        public void Cannot_broadcast_a_block_without_total_difficulty_but_can_hint()
-        {
-            Block block = Build.A.Block.TestObject;
-            Assert.Throws<InvalidOperationException>(
-                () => _handler.NotifyOfNewBlock(block, SendBlockMode.FullBlock));
-            _handler.NotifyOfNewBlock(block, SendBlockMode.HashOnly);
-            _handler.NotifyOfNewBlock(block, (SendBlockMode)99);
         }
 
         [TestCase(513UL, 0UL, SendBlockMode.FullBlock, false)]
@@ -198,9 +187,9 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
         {
             _handler.HeadNumber = peerHeadNumber;
             _session.ClearReceivedCalls();
-            Block block = Build.A.Block.WithNumber(blockNumber).WithTotalDifficulty(1UL).TestObject;
+            Block block = Build.A.Block.WithNumber(blockNumber).TestObject;
 
-            _handler.NotifyOfNewBlock(block, mode);
+            _handler.NotifyOfNewBlock(block, block.Difficulty, mode);
 
             if (shouldDeliver)
             {
@@ -219,16 +208,16 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
         public void Notify_of_new_block_uses_the_latest_peer_head_number(
             [Values(SendBlockMode.FullBlock, SendBlockMode.HashOnly)] SendBlockMode mode)
         {
-            Block block = Build.A.Block.WithNumber(100UL).WithTotalDifficulty(1UL).TestObject;
+            Block block = Build.A.Block.WithNumber(100UL).TestObject;
             _handler.HeadNumber = 1000UL;
             _session.ClearReceivedCalls();
 
-            _handler.NotifyOfNewBlock(block, mode);
+            _handler.NotifyOfNewBlock(block, block.Difficulty, mode);
             _session.DidNotReceive().DeliverMessage(Arg.Any<P2PMessage>());
 
             _handler.HeadNumber = 100UL;
             _session.ClearReceivedCalls();
-            _handler.NotifyOfNewBlock(block, mode);
+            _handler.NotifyOfNewBlock(block, block.Difficulty, mode);
 
             Type expectedMessageType = mode == SendBlockMode.FullBlock
                 ? typeof(NewBlockMessage)
@@ -239,11 +228,10 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
             Block newlyObservedHistoricalBlock = Build.A.Block
                 .WithNumber(100UL)
                 .WithNonce(1UL)
-                .WithTotalDifficulty(1UL)
                 .TestObject;
             Assert.That(newlyObservedHistoricalBlock.Hash, Is.Not.EqualTo(block.Hash));
             _session.ClearReceivedCalls();
-            _handler.NotifyOfNewBlock(newlyObservedHistoricalBlock, mode);
+            _handler.NotifyOfNewBlock(newlyObservedHistoricalBlock, newlyObservedHistoricalBlock.Difficulty, mode);
 
             _session.DidNotReceive().DeliverMessage(Arg.Any<P2PMessage>());
         }
@@ -303,6 +291,17 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
 
             Assert.Throws<SubprotocolException>(
                 () => _handler.HandleMessage(new NettyBufferPacket(packet) { PacketType = Eth62MessageCode.GetBlockHeaders }));
+        }
+
+        [Test]
+        public void Disconnects_peer_sending_start_block_selector_above_32_bytes()
+        {
+            HandleIncomingStatusMessage();
+            byte[] bytes = Bytes.FromHexString("e5a10102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021010201");
+            using DisposableByteBuffer packet = Unpooled.WrappedBuffer(bytes).AsDisposable();
+
+            Assert.Throws<RlpLimitException>(() => HandleZeroMessage(packet, Eth62MessageCode.GetBlockHeaders));
+            _session.Received(1).InitiateDisconnect(DisconnectReason.MessageLimitsBreached, Arg.Any<string>());
         }
 
         [Test]
@@ -382,24 +381,31 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
         [Test]
         public void Can_handle_new_block_message()
         {
-            using NewBlockMessage newBlockMessage = new();
-            newBlockMessage.Block = Build.A.Block.WithParent(_genesisBlock).TestObject;
-            newBlockMessage.TotalDifficulty = _genesisBlock.Difficulty + newBlockMessage.Block.Difficulty;
+            Block newBlock = Build.A.Block.WithParent(_genesisBlock).TestObject;
+            using NewBlockMessage newBlockMessage = new()
+            {
+                Block = newBlock,
+                TotalDifficulty = _genesisBlock.Difficulty + newBlock.Difficulty
+            };
 
             HandleIncomingStatusMessage();
             HandleZeroMessage(newBlockMessage, Eth62MessageCode.NewBlock);
 
             _syncManager.Received().AddNewBlock(
                 Arg.Is<Block>(b => b.Hash == newBlockMessage.Block.Hash),
+                newBlockMessage.TotalDifficulty,
                 _handler);
         }
 
         [Test]
         public void Should_disconnect_peer_sending_new_block_message_in_PoS()
         {
-            using NewBlockMessage newBlockMessage = new();
-            newBlockMessage.Block = Build.A.Block.WithParent(_genesisBlock).TestObject;
-            newBlockMessage.TotalDifficulty = _genesisBlock.Difficulty + newBlockMessage.Block.Difficulty;
+            Block newBlock = Build.A.Block.WithParent(_genesisBlock).TestObject;
+            using NewBlockMessage newBlockMessage = new()
+            {
+                Block = newBlock,
+                TotalDifficulty = _genesisBlock.Difficulty + newBlock.Difficulty
+            };
 
             _gossipPolicy.ShouldDisconnectGossipingNodes.Returns(true);
 
@@ -412,16 +418,19 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
         [Test]
         public void Disconnects_peer_if_adding_new_block_fails()
         {
-            using NewBlockMessage newBlockMessage = new();
-            newBlockMessage.Block = Build.A.Block.WithParent(_genesisBlock).TestObject;
-            newBlockMessage.TotalDifficulty = _genesisBlock.Difficulty + newBlockMessage.Block.Difficulty;
+            Block newBlock = Build.A.Block.WithParent(_genesisBlock).TestObject;
+            using NewBlockMessage newBlockMessage = new()
+            {
+                Block = newBlock,
+                TotalDifficulty = _genesisBlock.Difficulty + newBlock.Difficulty
+            };
 
             HandleIncomingStatusMessage();
 
             using DisposableByteBuffer getBlockHeadersPacket = _svc.ZeroSerialize(newBlockMessage).AsDisposable();
             getBlockHeadersPacket.ReadByte();
 
-            _syncManager.WhenForAnyArgs(w => w.AddNewBlock(null!, _handler)).Do(_ => throw new Exception());
+            _syncManager.WhenForAnyArgs(w => w.AddNewBlock(null!, default, _handler)).Do(_ => throw new Exception());
             _handler.HandleMessage(new NettyBufferPacket(getBlockHeadersPacket) { PacketType = Eth62MessageCode.NewBlock });
 
             _session.Received().InitiateDisconnect(DisconnectReason.BackgroundTaskFailure, Arg.Any<string>());
@@ -948,36 +957,6 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
             }
         }
 
-        [Test]
-        public void Blob_transaction_forgets_an_invalid_blob_proofs_verdict_before_its_only_submission([Values] bool frameTx)
-        {
-            MempoolTransaction tx = Build.A.Transaction.WithShardBlobTxTypeAndFields().SignedAndResolved().MempoolTestObject;
-            if (frameTx)
-            {
-                tx.Type = TxType.FrameTx;
-                tx.Frames = [];
-                tx.Transaction.FrameSignatures = [];
-                tx.Hash = tx.Transaction.CalculateHash();
-            }
-
-            Hash256 hash = tx.Hash!;
-            _transactionPool.ForgetInvalidBlobProofs(hash).Returns(true);
-            _transactionPool.SubmitTx(Arg.Any<MempoolTransaction>(), TxHandlingOptions.None).Returns(AcceptTxResult.Accepted);
-            using TestEth62ProtocolHandler handler = new(
-                _session, _svc, new NodeStatsManager(Substitute.For<ITimerFactory>(), LimboLogs.Instance),
-                _syncManager, RunImmediatelyScheduler.Instance, _transactionPool, _gossipPolicy,
-                LimboLogs.Instance, _txGossipPolicy);
-
-            handler.HandleSlowPublic(new ArrayPoolList<MempoolTransaction>(1) { tx }, CancellationToken.None);
-
-            Received.InOrder(() =>
-            {
-                _transactionPool.ForgetInvalidBlobProofs(hash);
-                _transactionPool.SubmitTx(tx, TxHandlingOptions.None);
-            });
-            _transactionPool.Received(1).SubmitTx(Arg.Any<MempoolTransaction>(), TxHandlingOptions.None);
-        }
-
         private sealed class TestEth62ProtocolHandler(
             ISession session,
             IMessageSerializationService serializer,
@@ -1284,9 +1263,12 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
         [Test]
         public void Throws_if_new_block_message_received_before_status()
         {
-            using NewBlockMessage newBlockMessage = new();
-            newBlockMessage.Block = Build.A.Block.WithParent(_genesisBlock).TestObject;
-            newBlockMessage.TotalDifficulty = _genesisBlock.Difficulty + newBlockMessage.Block.Difficulty;
+            Block newBlock = Build.A.Block.WithParent(_genesisBlock).TestObject;
+            using NewBlockMessage newBlockMessage = new()
+            {
+                Block = newBlock,
+                TotalDifficulty = _genesisBlock.Difficulty + newBlock.Difficulty
+            };
 
             using DisposableByteBuffer getBlockHeadersPacket = _svc.ZeroSerialize(newBlockMessage).AsDisposable();
             getBlockHeadersPacket.ReadByte();

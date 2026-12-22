@@ -15,7 +15,8 @@ internal static class DiscoveryKademliaConfigFactory
             KSize = discoveryConfig.BucketSize,
             Alpha = discoveryConfig.Concurrency,
             Beta = discoveryConfig.BitsPerHop,
-            LookupFindNeighbourHardTimeout = TimeSpan.FromMilliseconds(discoveryConfig.PingTimeout + discoveryConfig.BondWaitTime + (2L * discoveryConfig.SendNodeTimeout)),
+            // The bond PING and the FINDNODE can each wait their timeout for an outbound slot and again for the answer; one more SendNodeTimeout is slack for scheduling.
+            LookupFindNeighbourHardTimeout = TimeSpan.FromMilliseconds((2L * discoveryConfig.PingTimeout) + discoveryConfig.BondWaitTime + (3L * discoveryConfig.SendNodeTimeout)),
             RefreshPingTimeout = TimeSpan.FromMilliseconds(discoveryConfig.PingTimeout),
             RefreshInterval = TimeSpan.FromMilliseconds(discoveryConfig.DiscoveryInterval),
             BootNodes = bootNodes,

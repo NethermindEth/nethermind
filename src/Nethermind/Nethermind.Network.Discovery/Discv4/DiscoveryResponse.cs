@@ -28,8 +28,15 @@ public readonly struct DiscoveryResponse<T>
     /// </summary>
     public T Value { get; }
 
+    /// <summary>Whether the request was not sent, for example because the outbound queue did not free a slot before the timeout.</summary>
+    /// <remarks>A request that was not sent says nothing about the peer, so it does not count as a failed request.</remarks>
+    public bool NotSent { get; private init; }
+
     /// <summary>A no-response result, representing a timed-out request.</summary>
     public static DiscoveryResponse<T> None => default;
+
+    /// <summary>A no-response result, representing a request that was not sent.</summary>
+    public static DiscoveryResponse<T> Unsent => new() { NotSent = true };
 
     /// <summary>Creates a result carrying a received response.</summary>
     public static DiscoveryResponse<T> From(T value) => new(value);

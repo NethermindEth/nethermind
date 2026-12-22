@@ -4,11 +4,14 @@
 using System.Buffers.Binary;
 using System.IO;
 using Ethereum.Ssz.Test;
+using Nethermind.BeaconChain.Attestations;
+using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.ForkChoice;
 using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
+using Nethermind.BeaconChain.StateTransition.Shuffling;
 using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Types;
@@ -234,13 +237,21 @@ public partial class GossipValidationTests
 
         List<GossipValidationCase> unrouted = [.. AllCases().Where(IsUnrouted)];
         IEnumerable<string> expected = UnroutedSuites.SelectMany(static s => s.Handlers.Select(handler => $"{s.Fork}/{handler}"));
-        GossipRouter probe = new(FuluDriverSupport.DefaultSpec, new SlotClock(FuluDriverSupport.DefaultSpec, new ManualTimestamper(DateTime.UnixEpoch)), LimboLogs.Instance);
+        ManualTimestamper timestamper = new(DateTime.UnixEpoch);
+        SlotClock clock = new(FuluDriverSupport.DefaultSpec, timestamper);
+        GossipRouter probe = CreateRouter(FuluDriverSupport.DefaultSpec, clock, new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>(), FuluDriverSupport.DefaultSpec),
+            new BeaconChainStatusHolder(FuluDriverSupport.DefaultSpec, timestamper), new FailedBlockRoots(), new ColumnGossipRouter(FuluDriverSupport.DefaultSpec, clock, LimboLogs.Instance));
         using System.IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(unrouted.Select(KeyOf).Distinct(), Is.EquivalentTo(expected));
         // The router's own dispatch is the probe: a subnet topic name carries a numeric suffix, so both forms are tried.
         Assert.That(UnroutedSuites.SelectMany(static s => s.Handlers).Select(TopicOf).Distinct().SelectMany(static topic => new[] { topic, $"{topic}_0" }).Where(name => Routes(probe, name)), Is.Empty);
         Assert.That(Suites.SelectMany(static s => s.Handlers).Select(TopicOf).Distinct().Where(name => !Routes(probe, name)), Is.Empty, "driven handlers must reach a router arm");
     }
+
+    private static GossipRouter CreateRouter(BeaconChainSpec spec, SlotClock clock, BeaconChainStore store, BeaconChainStatusHolder status, FailedBlockRoots failedBlocks, ColumnGossipRouter headers) =>
+        new(spec, clock, LimboLogs.Instance, store, status, failedBlocks, headers,
+            new SingleAttestationValidator(spec, clock, new HeadSnapshotHolder(), new PubkeyCache(), new CommitteeCacheLru(), failedBlocks, new AttestationPool(clock)),
+            new Lazy<IBeaconP2P>(static () => throw new InvalidOperationException("The vectors subscribe no topic.")));
 
     // gossip_validation.md: offset_ms counts from the vector's current_time_ms; a message's own current_time_ms, which the vectors also use, is absolute.
     [TestCase("current_time_ms: 12000\nmessages:\n- {offset_ms: 500, message: m, expected: valid}", 12500)]
@@ -300,9 +311,12 @@ public partial class GossipValidationTests
 
     private static bool Routes(GossipRouter router, string topicName)
     {
+        // Attestations are routed, but their vectors are not driven.
+        if (GossipTopics.TryParseBeaconAttestationTopicName(topicName, out _)) return false;
+
         try
         {
-            router.HandlerFor(topicName);
+            router.Handle(topicName, gloasTopic: false, []);
             return true;
         }
         catch (ArgumentOutOfRangeException)
@@ -351,8 +365,7 @@ public partial class GossipValidationTests
         SlotClock clock = new(spec, timestamper);
         ColumnGossipRouter headers = new(spec, clock, LimboLogs.Instance, store: seeded.Store, status: status,
             forkChoice: SeedForkChoice(testCase.CasePath, seeded, status.CurrentStatus.FinalizedEpoch));
-        GossipRouter router = new(spec, clock, LimboLogs.Instance, seeded.Store, status,
-            seeded.FailedBlocks, headers);
+        GossipRouter router = CreateRouter(spec, clock, seeded.Store, status, seeded.FailedBlocks, headers);
         int raised = 0;
         Action? markVerified = null;
         router.BeaconBlockReceived += (_, _) => raised++;

@@ -10,11 +10,7 @@ namespace Nethermind.Synchronization.ParallelSync
     {
         public static StaticSelector Full { get; } = new(SyncMode.Full);
 
-        public static StaticSelector FastSync { get; } = new(SyncMode.FastSync);
-
         public static StaticSelector FastBlocks { get; } = new(SyncMode.FastBlocks);
-
-        public static StaticSelector FastSyncWithFastBlocks { get; } = new(SyncMode.FastSync | SyncMode.FastBlocks);
 
         public static StaticSelector StateNodesWithFastBlocks { get; } = new(SyncMode.StateNodes | SyncMode.FastBlocks);
 

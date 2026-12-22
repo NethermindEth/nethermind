@@ -40,7 +40,7 @@ namespace Nethermind.Synchronization.Test
 
             Queue<SyncMode> syncModes = new();
             syncModes.Enqueue(SyncMode.WaitingForBlock);
-            syncModes.Enqueue(SyncMode.FastSync);
+            syncModes.Enqueue(SyncMode.Full | SyncMode.StateNodes);
             syncModes.Enqueue(SyncMode.Full);
             syncModes.Enqueue(SyncMode.FastBlocks);
             syncModes.Enqueue(SyncMode.StateNodes);
@@ -174,9 +174,9 @@ namespace Nethermind.Synchronization.Test
         {
             yield return new TestCaseData(SyncBehindThreshold(DefaultSecondsPerSlot) + 1, SyncMode.Full, DefaultSecondsPerSlot) { ExpectedResult = true, TestName = "Just past the threshold in full sync" };
             yield return new TestCaseData(10 * 60UL, SyncMode.Full, DefaultSecondsPerSlot) { ExpectedResult = true, TestName = "Behind in full sync" };
-            yield return new TestCaseData(10 * 60UL, SyncMode.FastSync, DefaultSecondsPerSlot) { ExpectedResult = true, TestName = "Behind in fast sync" };
+            yield return new TestCaseData(10 * 60UL, SyncMode.Full | SyncMode.StateNodes, DefaultSecondsPerSlot) { ExpectedResult = true, TestName = "Behind in fast sync" };
             // Blackout recovery: the CL feeds missed blocks via engine_newPayload, which leaves the
-            // node in beacon-controlled WaitingForBlock rather than Full or FastSync.
+            // node in beacon-controlled WaitingForBlock rather than Full.
             yield return new TestCaseData(2 * 60 * 60UL, SyncMode.WaitingForBlock, DefaultSecondsPerSlot) { ExpectedResult = true, TestName = "Behind in waiting for block" };
             yield return new TestCaseData(SyncBehindThreshold(DefaultSecondsPerSlot), SyncMode.Full, DefaultSecondsPerSlot) { ExpectedResult = false, TestName = "Exactly at the threshold" };
             yield return new TestCaseData(2 * 60UL, SyncMode.Full, DefaultSecondsPerSlot) { ExpectedResult = false, TestName = "Within the threshold" };
@@ -194,6 +194,17 @@ namespace Nethermind.Synchronization.Test
             harness.Tick();
 
             return harness.Reported(BehindMessage);
+        }
+
+        [TestCase(SyncMode.StateNodes, ExpectedResult = true)]
+        [TestCase(SyncMode.Full | SyncMode.StateNodes, ExpectedResult = false)]
+        public bool State_sync_is_reported_only_once_blocks_caught_up(SyncMode syncMode)
+        {
+            using SyncBehindHarness harness = new(syncMode);
+
+            harness.Tick();
+
+            return harness.Reported("Syncing state nodes");
         }
 
         [Test]
@@ -291,7 +302,7 @@ namespace Nethermind.Synchronization.Test
         [TestCase(SyncMode.WaitingForBlock, 60UL, 60UL, NotClosingMessage, TestName = "Head advancing as fast as the clock")]
         [TestCase(SyncMode.WaitingForBlock, 60UL, 30UL, NotClosingMessage, TestName = "Head advancing slower than the clock")]
         [TestCase(SyncMode.WaitingForBlock, 3 * 60UL, 6 * 60UL, null, TestName = "Previous sample too old")]
-        [TestCase(SyncMode.FastSync | SyncMode.StateNodes, 60UL, 0UL, null, TestName = "Head held back by state sync")]
+        [TestCase(SyncMode.Full | SyncMode.StateNodes, 60UL, 0UL, null, TestName = "Head held back by state sync")]
         public void Sync_behind_reports_catch_up_eta_from_head_progress_since_the_previous_report(SyncMode syncMode, ulong secondsBetweenReports, ulong headAdvanceSeconds, string? expected)
         {
             const ulong initialSecondsBehind = 20 * 60;

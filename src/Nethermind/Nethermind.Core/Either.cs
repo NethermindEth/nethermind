@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Diagnostics.CodeAnalysis;
 
 namespace Nethermind.Core;
 
@@ -28,16 +29,16 @@ public readonly struct Either<T1, T2>
     public static implicit operator Either<T1, T2>(T1 val) => new(val);
     public static implicit operator Either<T1, T2>(T2 val) => new(val);
 
-    public bool Is(out T1? val)
+    public bool Is([NotNullWhen(true)] out T1? val)
     {
         val = value1;
-        return value1 is not null;
+        return val is not null;
     }
 
-    public bool Is(out T2? val)
+    public bool Is([NotNullWhen(true)] out T2? val)
     {
         val = value2;
-        return value2 is not null;
+        return val is not null;
     }
 
     public void To(out T1 val) => val = value1 ?? throw new ArgumentException(nameof(T1));

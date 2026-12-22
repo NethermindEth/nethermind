@@ -341,7 +341,7 @@ public class IPResolver : IIPResolver, IAsyncDisposable
                 try
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    (bool success, IPAddress ip) = await source.TryGetIP(cancellationToken);
+                    (bool success, IPAddress? ip) = await source.TryGetIP(cancellationToken);
                     if (!success)
                     {
                         continue;
@@ -527,8 +527,8 @@ public class IPResolver : IIPResolver, IAsyncDisposable
         {
             foreach (IIPSource s in GetIPSources())
             {
-                (bool success, IPAddress ip) = await s.TryGetIP(cancellationToken);
-                if (success)
+                (bool success, IPAddress? ip) = await s.TryGetIP(cancellationToken);
+                if (success && ip is not null)
                 {
                     return ip;
                 }

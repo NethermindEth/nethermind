@@ -31,9 +31,10 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V68.Messages
             try
             {
                 message.TypeList.AddRange(ctx.DecodeByteArraySpan(TypesRlpLimit));
-                DecodeList(ref ctx, message.SizeList, static (ref RlpReader c) => c.DecodeInt(), SizesRlpLimit);
-                DecodeList(ref ctx, message.HashList, static (ref RlpReader c) => c.DecodeValueKeccakNonNull(), HashesRlpLimit);
+                DecodeList(ref ctx, message.SizeList, static (ref RlpReader c) => c.DecodePositiveInt(), SizesRlpLimit, message.TypeList.Count);
+                DecodeList(ref ctx, message.HashList, static (ref RlpReader c) => c.DecodeValueKeccakNonNull(), HashesRlpLimit, message.TypeList.Count);
                 reader.ExitSequenceIgnoringRest(ctx, itemLength);
+
                 return message;
             }
             catch
@@ -43,10 +44,14 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V68.Messages
             }
         }
 
-        private static void DecodeList<T>(ref RlpReader reader, ArrayPoolList<T> destination, RefRlpReaderFunc<T> decode, RlpLimit limit) where T : struct
+        private static void DecodeList<T>(ref RlpReader reader, ArrayPoolList<T> destination, RefRlpReaderFunc<T> decode, RlpLimit limit, int expectedCount) where T : struct
         {
             RlpReader items = reader.EnterSequence(out int itemLength);
             int count = items.CountItems(limit);
+            if (count != expectedCount)
+            {
+                throw new RlpReaderException($"Mismatched field counts in {nameof(NewPooledTransactionHashesMessage68)}: {expectedCount} types, {count} {typeof(T).Name} entries.");
+            }
             try
             {
                 for (int i = 0; i < count; i++)

@@ -26,6 +26,7 @@ using System.Threading;
 using Nethermind.Core.Specs;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Facade.Eth;
+using Nethermind.Facade.Eth.RpcTransaction;
 using Nethermind.State;
 using Nethermind.Config;
 using Nethermind.Facade.Find;
@@ -65,7 +66,8 @@ namespace Nethermind.Facade
         ISpecProvider specProvider,
         IBlocksConfig blocksConfig,
         IBlockTimestampMsProvider blockTimestampMsProvider,
-        ICallTransactionProcessorDecorator callProcessorDecorator)
+        ICallTransactionProcessorDecorator callProcessorDecorator,
+        IBlockExecutionContextFactory? blockExecutionContextFactory = null)
         : IBlockchainBridge
     {
         private readonly SimulateBridgeHelper _simulateBridgeHelper = new(blocksConfig, specProvider);
@@ -85,7 +87,7 @@ namespace Nethermind.Facade
             [NotNullWhen(true)] out BlockHeader? header,
             out int logIndexStart)
         {
-            Hash256 blockHash = receiptStorage.FindBlockHash(txHash);
+            Hash256? blockHash = receiptStorage.FindBlockHash(txHash);
             if (blockHash is not null)
             {
                 header = blockTree.FindHeader(blockHash, BlockTreeLookupOptions.RequireCanonical);
@@ -196,7 +198,7 @@ namespace Nethermind.Facade
             {
                 TransactionForRpcContext extraData = new(
                     chainId: specProvider.ChainId,
-                    blockHash: header.Hash,
+                    blockHash: header.Hash!,
                     blockNumber: header.Number,
                     txIndex: txReceipt!.Index,
                     blockTimestamp: header.Timestamp,
@@ -211,7 +213,7 @@ namespace Nethermind.Facade
                 return true;
             }
 
-            if (checkTxnPool && txPool.TryGetPendingTransaction(txHash, out MempoolTransaction transaction))
+            if (checkTxnPool && txPool.TryGetPendingTransaction(txHash, out MempoolTransaction? transaction))
             {
                 result = new TransactionLookupResult(transaction.Transaction, TransactionForRpcContext.ForPending(specProvider, blockTree.Head?.Header, blocksConfig.SecondsPerSlot), transaction.NetworkWrapper);
                 return true;
@@ -227,24 +229,24 @@ namespace Nethermind.Facade
             return blockHash is not null ? receiptStorage.Get(blockHash).ForTransaction(txHash) : null;
         }
 
-        public CallOutput Call(BlockHeader header, Transaction tx, Dictionary<Address, AccountOverride>? stateOverride, UInt256? blobBaseFeeOverride, BlockOverride? blockOverride, bool noBaseFee, CancellationToken cancellationToken)
+        public CallOutput Call(BlockHeader header, Transaction tx, Dictionary<Address, AccountOverride>? stateOverride, UInt256? blobBaseFeeOverride, BlockOverride? blockOverride, bool noBaseFee, CancellationToken cancellationToken, FrameTransactionForRpc? frameRequest)
         {
             if (GetUnsupportedBlockOverrideError(blockOverride) is { } error) return new() { Error = error };
             blobBaseFeeOverride = GetBlobBaseFeeOverride(tx, blobBaseFeeOverride);
             header = CloneForCall(header, noBaseFee);
             return HasOverrides(stateOverride, blobBaseFeeOverride, blockOverride)
-                ? CallExclusive(header, tx, stateOverride, blobBaseFeeOverride, blockOverride, cancellationToken)
-                : CallShareable(header, tx, cancellationToken);
+                ? CallExclusive(header, tx, stateOverride, blobBaseFeeOverride, blockOverride, cancellationToken, frameRequest)
+                : CallShareable(header, tx, cancellationToken, frameRequest);
         }
 
-        private CallOutput CallShareable(BlockHeader header, Transaction tx, CancellationToken cancellationToken)
+        private CallOutput CallShareable(BlockHeader header, Transaction tx, CancellationToken cancellationToken, FrameTransactionForRpc? frameRequest)
         {
             if (!shareableTxProcessorSource.TryBuild(header, out IReadOnlyTxProcessingScope? scope)) return StateUnavailable(header);
             using IDisposable _ = scope;
-            return RunCall(scope.WorldState, scope.TransactionProcessor, header, tx, blobBaseFeeOverride: null, cancellationToken);
+            return RunCall(scope.WorldState, scope.TransactionProcessor, header, tx, blobBaseFeeOverride: null, cancellationToken, frameRequest);
         }
 
-        private CallOutput CallExclusive(BlockHeader header, Transaction tx, Dictionary<Address, AccountOverride>? stateOverride, UInt256? blobBaseFeeOverride, BlockOverride? blockOverride, CancellationToken cancellationToken)
+        private CallOutput CallExclusive(BlockHeader header, Transaction tx, Dictionary<Address, AccountOverride>? stateOverride, UInt256? blobBaseFeeOverride, BlockOverride? blockOverride, CancellationToken cancellationToken, FrameTransactionForRpc? frameRequest)
         {
             // The env opens the scope on the base block, applies the block override, and commits the
             // (possibly empty) override at the overridden block number — so the overridden header used below resolves.
@@ -252,7 +254,7 @@ namespace Nethermind.Facade
             using IDisposable _ = scope;
             // Dual-write: RequestState feeds the VM-time decorator; RunCall applies it during pre-VM header prep.
             scope.Component.RequestState.BlobBaseFeeOverride = blobBaseFeeOverride;
-            return RunCall(scope.Component.WorldState, scope.Component.TransactionProcessor, header, tx, blobBaseFeeOverride, cancellationToken);
+            return RunCall(scope.Component.WorldState, scope.Component.TransactionProcessor, header, tx, blobBaseFeeOverride, cancellationToken, frameRequest);
         }
 
         /// <summary>
@@ -293,11 +295,11 @@ namespace Nethermind.Facade
         private static CallOutput StateUnavailable(BlockHeader header) =>
             new() { Error = $"No state available for block {header.ToString(BlockHeader.Format.FullHashAndNumber)}" };
 
-        private CallOutput RunCall(IWorldState nonceSource, ITransactionProcessor txProcessor, BlockHeader header, Transaction tx, UInt256? blobBaseFeeOverride, CancellationToken cancellationToken)
+        private CallOutput RunCall(IWorldState nonceSource, ITransactionProcessor txProcessor, BlockHeader header, Transaction tx, UInt256? blobBaseFeeOverride, CancellationToken cancellationToken, FrameTransactionForRpc? frameRequest)
         {
             txProcessor = callProcessorDecorator.DecorateFor(txProcessor, RpcCallKind.Call);
             CallOutputTracer tracer = new();
-            BlockExecutionContext blockContext = PrepareCall(nonceSource, header, tx, blobBaseFeeOverride);
+            BlockExecutionContext blockContext = PrepareCall(nonceSource, header, tx, blobBaseFeeOverride, frameRequest);
             TransactionResult result = TipAboveFeeCap(tx, blockContext.Spec) is { } tipAboveFeeCap
                 ? tipAboveFeeCap
                 : TryCall(txProcessor, tx, in blockContext, tracer.WithCancellation(cancellationToken));
@@ -348,7 +350,7 @@ namespace Nethermind.Facade
         /// An omitted cap of such a call is set to zero on <paramref name="tx"/>. A frame transaction is priced by its
         /// <c>max_fee</c>, which covers its blob gas.
         /// </summary>
-        private static UInt256? GetBlobBaseFeeOverride(Transaction tx, UInt256? blobBaseFeeOverride)
+        internal static UInt256? GetBlobBaseFeeOverride(Transaction tx, UInt256? blobBaseFeeOverride)
         {
             if (!tx.CarriesBlobs || !(tx.MaxFeePerBlobGas ?? UInt256.Zero).IsZero || (tx.Type == TxType.FrameTx && !tx.MaxFee.IsZero))
                 return blobBaseFeeOverride;
@@ -481,22 +483,22 @@ namespace Nethermind.Facade
             };
         }
 
-        public CallOutput CreateAccessList(BlockHeader header, Transaction tx, Dictionary<Address, AccountOverride>? stateOverride, bool optimize, UInt256? blobBaseFeeOverride, bool noBaseFee, CancellationToken cancellationToken)
+        public CallOutput CreateAccessList(BlockHeader header, Transaction tx, Dictionary<Address, AccountOverride>? stateOverride, bool optimize, UInt256? blobBaseFeeOverride, bool noBaseFee, CancellationToken cancellationToken, FrameTransactionForRpc? frameRequest)
         {
             header = CloneForCall(header, noBaseFee);
             return HasOverrides(stateOverride, blobBaseFeeOverride, blockOverride: null)
-                ? CreateAccessListExclusive(header, tx, stateOverride, optimize, blobBaseFeeOverride, cancellationToken)
-                : CreateAccessListShareable(header, tx, optimize, cancellationToken);
+                ? CreateAccessListExclusive(header, tx, stateOverride, optimize, blobBaseFeeOverride, cancellationToken, frameRequest)
+                : CreateAccessListShareable(header, tx, optimize, cancellationToken, frameRequest);
         }
 
-        private CallOutput CreateAccessListShareable(BlockHeader header, Transaction tx, bool optimize, CancellationToken cancellationToken)
+        private CallOutput CreateAccessListShareable(BlockHeader header, Transaction tx, bool optimize, CancellationToken cancellationToken, FrameTransactionForRpc? frameRequest)
         {
             if (!shareableTxProcessorSource.TryBuild(header, out IReadOnlyTxProcessingScope? scope)) return StateUnavailable(header);
             using IDisposable _ = scope;
             AccessList? originalAccessList = tx.AccessList;
             try
             {
-                return ConvergeAccessList(scope.WorldState, scope.TransactionProcessor, blobBaseFeeOverride: null, header, tx, optimize, cancellationToken);
+                return ConvergeAccessList(scope.WorldState, scope.TransactionProcessor, blobBaseFeeOverride: null, header, tx, optimize, cancellationToken, frameRequest);
             }
             finally
             {
@@ -504,7 +506,7 @@ namespace Nethermind.Facade
             }
         }
 
-        private CallOutput CreateAccessListExclusive(BlockHeader header, Transaction tx, Dictionary<Address, AccountOverride>? stateOverride, bool optimize, UInt256? blobBaseFeeOverride, CancellationToken cancellationToken)
+        private CallOutput CreateAccessListExclusive(BlockHeader header, Transaction tx, Dictionary<Address, AccountOverride>? stateOverride, bool optimize, UInt256? blobBaseFeeOverride, CancellationToken cancellationToken, FrameTransactionForRpc? frameRequest)
         {
             if (!processingEnv.TryBuildAndOverride(header, stateOverride, blockOverride: null, out Scope<BlockProcessingComponents>? scope)) return StateUnavailable(header);
             using IDisposable _ = scope;
@@ -514,7 +516,7 @@ namespace Nethermind.Facade
             AccessList? originalAccessList = tx.AccessList;
             try
             {
-                return ConvergeAccessList(components.WorldState, components.TransactionProcessor, blobBaseFeeOverride, header, tx, optimize, cancellationToken);
+                return ConvergeAccessList(components.WorldState, components.TransactionProcessor, blobBaseFeeOverride, header, tx, optimize, cancellationToken, frameRequest);
             }
             finally
             {
@@ -523,11 +525,11 @@ namespace Nethermind.Facade
         }
 
         private CallOutput ConvergeAccessList(IWorldState nonceSource, ITransactionProcessor txProcessor, UInt256? blobBaseFeeOverride,
-            BlockHeader header, Transaction tx, bool optimize, CancellationToken cancellationToken)
+            BlockHeader header, Transaction tx, bool optimize, CancellationToken cancellationToken, FrameTransactionForRpc? frameRequest)
         {
             txProcessor = callProcessorDecorator.DecorateFor(txProcessor, RpcCallKind.CreateAccessList);
             (CallOutput output, EvmExceptionType failure) = AccessListExecutor.Create(nonceSource, header, tx, specProvider.GetSpec(header), ecdsa, specProvider.ChainId, optimize,
-                tracer => TryCallAndRestore(nonceSource, txProcessor, header, tx, blobBaseFeeOverride, tracer), cancellationToken);
+                tracer => TryCallAndRestore(nonceSource, txProcessor, header, tx, blobBaseFeeOverride, frameRequest, tracer), cancellationToken);
             if (!output.InputError && output.Error is not null && !output.ExecutionReverted)
             {
                 // The transaction still carries the access list of the final run, so the rerun fails the same way.
@@ -564,11 +566,12 @@ namespace Nethermind.Facade
             BlockHeader blockHeader,
             Transaction transaction,
             UInt256? blobBaseFeeOverride,
+            FrameTransactionForRpc? frameRequest,
             ITxTracer tracer)
         {
             try
             {
-                return CallAndRestore(nonceSource, txProcessor, blockHeader, transaction, blobBaseFeeOverride, tracer);
+                return CallAndRestore(nonceSource, txProcessor, blockHeader, transaction, blobBaseFeeOverride, frameRequest, tracer);
             }
             catch (InsufficientBalanceException)
             {
@@ -582,25 +585,23 @@ namespace Nethermind.Facade
             BlockHeader blockHeader,
             Transaction transaction,
             UInt256? blobBaseFeeOverride,
+            FrameTransactionForRpc? frameRequest,
             ITxTracer tracer)
         {
-            BlockExecutionContext blockExecutionContext = PrepareCall(nonceSource, blockHeader, transaction, blobBaseFeeOverride);
+            BlockExecutionContext blockExecutionContext = PrepareCall(nonceSource, blockHeader, transaction, blobBaseFeeOverride, frameRequest);
             return TipAboveFeeCap(transaction, blockExecutionContext.Spec) is { } tipAboveFeeCap
                 ? tipAboveFeeCap
                 : txProcessor.CallAndRestore(transaction, in blockExecutionContext, tracer);
         }
 
         /// <summary>Readies <paramref name="transaction"/> to run on top of <paramref name="blockHeader"/>, the call's own copy, and returns that block's execution context.</summary>
-        private BlockExecutionContext PrepareCall(IWorldState nonceSource, BlockHeader blockHeader, Transaction transaction, UInt256? blobBaseFeeOverride)
+        private BlockExecutionContext PrepareCall(IWorldState nonceSource, BlockHeader blockHeader, Transaction transaction, UInt256? blobBaseFeeOverride, FrameTransactionForRpc? frameRequest = null)
         {
             transaction.SenderAddress ??= Address.Zero;
 
-            // Ignore nonce on all CallAndRestore calls. Read it from the executing world state rather
-            // than through a root-resolved reader: that reflects any state override and avoids building
-            // a second state snapshot per call.
-            transaction.Nonce = nonceSource.GetNonce(transaction.SenderAddress);
-
             IReleaseSpec releaseSpec = specProvider.GetSpec(blockHeader);
+            FrameTransactionForRpc.ResolveCallNonce(transaction, nonceSource, releaseSpec, frameRequest);
+
             UInt256 blobBaseFee = UInt256.Zero;
 
             if (releaseSpec.IsEip4844Enabled)
@@ -618,7 +619,7 @@ namespace Nethermind.Facade
                 }
             }
             transaction.Hash = transaction.Type <= TxType.FrameTx ? null : transaction.CalculateHash();
-            return new BlockExecutionContext(blockHeader, releaseSpec, blobBaseFee);
+            return blockExecutionContextFactory?.Create(blockHeader, releaseSpec) ?? new BlockExecutionContext(blockHeader, releaseSpec, blobBaseFee);
         }
 
         /// <summary>Wraps <see cref="TransactionExtensions.GetTipAboveFeeCapError"/> as a <see cref="TransactionResult"/>.</summary>
@@ -762,11 +763,11 @@ namespace Nethermind.Facade
             return witnessCollector.GetWitnessForExistingBlock(parent, block, tracer);
         }
 
-        public SingleCallWitnessResult GenerateExecutionWitness(BlockHeader header, Transaction tx, CancellationToken cancellationToken = default)
+        public SingleCallWitnessResult GenerateExecutionWitness(BlockHeader header, Func<IAccountStateProvider, Transaction> prepareCall, CancellationToken cancellationToken = default)
         {
             using IWitnessGeneratingBlockProcessingEnvScope scope = witnessGeneratingBlockProcessingEnvFactory.Value.CreateScope();
             ISingleCallWitnessCollector collector = scope.Env.CreateSingleCallWitnessCollector();
-            return collector.ExecuteCallAndCollectWitness(header, tx, cancellationToken);
+            return collector.ExecuteCallAndCollectWitness(header, prepareCall, cancellationToken);
         }
 
         public record BlockProcessingComponents(

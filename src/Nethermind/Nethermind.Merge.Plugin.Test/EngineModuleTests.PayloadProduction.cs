@@ -141,8 +141,7 @@ public partial class EngineModuleTests
         Transaction[] transactionsInBlock = getPayloadResult.TryGetTransactions().Data!;
         Assert.That(transactionsInBlock, Is.EqualTo(transactions).UsingTransactionComparer(
             nameof(Transaction.ChainId),
-            nameof(Transaction.SenderAddress),
-            nameof(Transaction.Timestamp)));
+            nameof(Transaction.SenderAddress)));
 
         ResultWrapper<PayloadStatusV1> executePayloadResult = await rpc.engine_newPayloadV1(getPayloadResult);
         Assert.That(executePayloadResult.Data.Status, Is.EqualTo(PayloadStatus.Valid));
@@ -471,7 +470,7 @@ public partial class EngineModuleTests
             TimeSpan.FromSeconds(60), delay: TimeSpan.FromMilliseconds(10));
 
         IEngineRpcModule rpc = chain.EngineRpcModule;
-        Hash256 startingHead = chain.BlockTree.HeadHash;
+        Hash256 startingHead = chain.BlockTree.HeadHash!;
 
         Task anyWait = chain.WaitForImprovedBlock(startingHead);
         Task minTxWait = chain.WaitForImprovedBlock(startingHead, minTransactions: 1);

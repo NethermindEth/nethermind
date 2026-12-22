@@ -44,6 +44,7 @@ public partial class BlockDownloaderTests
         await using CatchUp catchUp = CreateCatchUp(1);
         (Context ctx, Block block, TxReceipt[] receipts, byte[] bal, BlockDownloader downloader, PeerInfo peer) =
             (catchUp.Ctx, catchUp.Blocks[0], catchUp.Receipts, catchUp.Bal, catchUp.Downloader, catchUp.Peer);
+        ctx.StateMissing = missingBal;
         bool suggested = false;
         bool receiptsAtSuggestion = false;
         ctx.BlockTree.NewBestSuggestedBlock += (_, args) =>
@@ -53,10 +54,10 @@ public partial class BlockDownloaderTests
             receiptsAtSuggestion = ctx.ReceiptStorage.HasBlock(block.Number, block.Hash!);
         };
 
-        BlocksRequest bodyRequest = (await downloader.PrepareRequest(DownloaderOptions.Process, 0, CancellationToken.None))!;
+        BlocksRequest bodyRequest = (await downloader.PrepareRequest(CancellationToken.None))!;
         bodyRequest.OwnedBodies = new OwnedBlockBodies([block.Body]);
         downloader.HandleResponse(bodyRequest, peer);
-        BlocksRequest balRequest = (await downloader.PrepareRequest(DownloaderOptions.Process, 0, CancellationToken.None))!;
+        BlocksRequest balRequest = (await downloader.PrepareRequest(CancellationToken.None))!;
         using (Assert.EnterMultipleScope())
         {
             Assert.That(balRequest.BlockAccessListsRequests, Has.Count.EqualTo(1));
@@ -69,12 +70,14 @@ public partial class BlockDownloaderTests
         downloader.HandleResponse(balRequest, peer);
         if (missingBal)
         {
-            BlocksRequest fastRequest = (await downloader.PrepareRequest(DownloaderOptions.Insert, 0, CancellationToken.None))!;
-            Assert.That(fastRequest.BlockAccessListsRequests, Has.Count.EqualTo(1));
-            fastRequest.BlockAccessLists = BuildBlockAccessLists((byte[]?)null);
-            downloader.HandleResponse(fastRequest, peer);
+            // A list that was missing while blocks were inserted is requested again once the state has arrived.
+            ctx.StateMissing = false;
+            BlocksRequest processingRequest = (await downloader.PrepareRequest(CancellationToken.None))!;
+            Assert.That(processingRequest.BlockAccessListsRequests, Has.Count.EqualTo(1));
+            processingRequest.BlockAccessLists = BuildBlockAccessLists((byte[]?)null);
+            downloader.HandleResponse(processingRequest, peer);
         }
-        BlocksRequest? receiptRequest = await downloader.PrepareRequest(DownloaderOptions.Process, 0, CancellationToken.None);
+        BlocksRequest? receiptRequest = await downloader.PrepareRequest(CancellationToken.None);
         if (!missingBal)
         {
             using (Assert.EnterMultipleScope())
@@ -88,7 +91,7 @@ public partial class BlockDownloaderTests
                     ? new ArrayPoolList<TxReceipt[]?>(0)
                     : new ArrayPoolList<TxReceipt[]?>(1) { missingReceipts ? null : receipts };
                 downloader.HandleResponse(receiptRequest, peer);
-                receiptRequest = await downloader.PrepareRequest(DownloaderOptions.Process, 0, CancellationToken.None);
+                receiptRequest = await downloader.PrepareRequest(CancellationToken.None);
                 if (missingReceipts && attempt < 2)
                 {
                     using (Assert.EnterMultipleScope())
@@ -129,10 +132,10 @@ public partial class BlockDownloaderTests
             receiptsAtSuggestion = catchUp.Ctx.ReceiptStorage.HasBlock(block.Number, block.Hash!);
         };
 
-        BlocksRequest bodyRequest = (await catchUp.Downloader.PrepareRequest(DownloaderOptions.Process, 0, CancellationToken.None))!;
+        BlocksRequest bodyRequest = (await catchUp.Downloader.PrepareRequest(CancellationToken.None))!;
         bodyRequest.OwnedBodies = new OwnedBlockBodies([block.Body]);
         catchUp.Downloader.HandleResponse(bodyRequest, catchUp.Peer);
-        BlocksRequest? next = await catchUp.Downloader.PrepareRequest(DownloaderOptions.Process, 0, CancellationToken.None);
+        BlocksRequest? next = await catchUp.Downloader.PrepareRequest(CancellationToken.None);
         if (stored)
         {
             using (Assert.EnterMultipleScope())
@@ -142,7 +145,7 @@ public partial class BlockDownloaderTests
             }
             next!.Receipts = new ArrayPoolList<TxReceipt[]?>(1) { catchUp.Receipts };
             catchUp.Downloader.HandleResponse(next, catchUp.Peer);
-            next = await catchUp.Downloader.PrepareRequest(DownloaderOptions.Process, 0, CancellationToken.None);
+            next = await catchUp.Downloader.PrepareRequest(CancellationToken.None);
         }
 
         using (Assert.EnterMultipleScope())
@@ -164,19 +167,19 @@ public partial class BlockDownloaderTests
             if (args.Block.Hash == block.Hash) receiptsAtSuggestion = catchUp.Ctx.ReceiptStorage.HasBlock(block.Number, block.Hash!);
         };
 
-        BlocksRequest bodyRequest = (await catchUp.Downloader.PrepareRequest(DownloaderOptions.Process, 0, CancellationToken.None))!;
+        BlocksRequest bodyRequest = (await catchUp.Downloader.PrepareRequest(CancellationToken.None))!;
         bodyRequest.OwnedBodies = new OwnedBlockBodies([.. catchUp.Blocks.Select(static b => b.Body)]);
         catchUp.Downloader.HandleResponse(bodyRequest, catchUp.Peer);
         // The only list peer serves the first list and withholds the second, so it sleeps for lists.
-        BlocksRequest balRequest = (await catchUp.Downloader.PrepareRequest(DownloaderOptions.Process, 0, CancellationToken.None))!;
+        BlocksRequest balRequest = (await catchUp.Downloader.PrepareRequest(CancellationToken.None))!;
         balRequest.BlockAccessLists = BuildBlockAccessLists(catchUp.Bal, null);
         catchUp.Downloader.HandleResponse(balRequest, catchUp.Peer);
 
-        BlocksRequest? receiptRequest = await catchUp.Downloader.PrepareRequest(DownloaderOptions.Process, 0, CancellationToken.None);
+        BlocksRequest? receiptRequest = await catchUp.Downloader.PrepareRequest(CancellationToken.None);
         Assert.That(receiptRequest?.ReceiptsRequests.Select(static h => h.Number), Is.EqualTo(new[] { block.Number }));
         receiptRequest!.Receipts = new ArrayPoolList<TxReceipt[]?>(1) { catchUp.Receipts };
         catchUp.Downloader.HandleResponse(receiptRequest, catchUp.Peer);
-        await catchUp.Downloader.PrepareRequest(DownloaderOptions.Process, 0, CancellationToken.None);
+        await catchUp.Downloader.PrepareRequest(CancellationToken.None);
 
         Assert.That(receiptsAtSuggestion, Is.True);
     }
@@ -188,14 +191,14 @@ public partial class BlockDownloaderTests
         catchUp.Ctx.PeerPool
             .EstimateRequestLimit(RequestType.BlockAccessLists, Arg.Any<IPeerAllocationStrategy>(), Arg.Any<AllocationContexts>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult<int?>(1));
-        BlocksRequest bodyRequest = (await catchUp.Downloader.PrepareRequest(DownloaderOptions.Process, 0, CancellationToken.None))!;
+        BlocksRequest bodyRequest = (await catchUp.Downloader.PrepareRequest(CancellationToken.None))!;
         bodyRequest.OwnedBodies = new OwnedBlockBodies([.. catchUp.Blocks.Select(static b => b.Body)]);
         catchUp.Downloader.HandleResponse(bodyRequest, catchUp.Peer);
 
         // A peer can hold two requests at once. The receipts are asked between the two list requests.
-        BlocksRequest first = (await catchUp.Downloader.PrepareRequest(DownloaderOptions.Process, 0, CancellationToken.None))!;
-        await catchUp.Downloader.PrepareRequest(DownloaderOptions.Process, 0, CancellationToken.None);
-        BlocksRequest second = (await catchUp.Downloader.PrepareRequest(DownloaderOptions.Process, 0, CancellationToken.None))!;
+        BlocksRequest first = (await catchUp.Downloader.PrepareRequest(CancellationToken.None))!;
+        await catchUp.Downloader.PrepareRequest(CancellationToken.None);
+        BlocksRequest second = (await catchUp.Downloader.PrepareRequest(CancellationToken.None))!;
         using (Assert.EnterMultipleScope())
         {
             Assert.That(first.BlockAccessListsRequests.Select(static h => h.Number), Is.EqualTo(new[] { catchUp.Blocks[0].Number }));
@@ -204,7 +207,7 @@ public partial class BlockDownloaderTests
         first.BlockAccessLists = BuildBlockAccessLists((byte[]?)null);
         catchUp.Downloader.HandleResponse(first, catchUp.Peer);
         // The only list peer sleeps for lists, so both blocks leave the buffer without their lists.
-        await catchUp.Downloader.PrepareRequest(DownloaderOptions.Process, 0, CancellationToken.None);
+        await catchUp.Downloader.PrepareRequest(CancellationToken.None);
         second.BlockAccessLists = BuildBlockAccessLists(catchUp.Bal);
 
         Assert.That(catchUp.Downloader.HandleResponse(second, catchUp.Peer), Is.EqualTo(SyncResponseHandlingResult.OK));
@@ -215,7 +218,7 @@ public partial class BlockDownloaderTests
     {
         const int blockCount = 4;
         await using CatchUp catchUp = CreateCatchUp(blockCount);
-        BlocksRequest request = (await catchUp.Downloader.PrepareRequest(DownloaderOptions.Process, 0, CancellationToken.None))!;
+        BlocksRequest request = (await catchUp.Downloader.PrepareRequest(CancellationToken.None))!;
         request.OwnedBodies = new OwnedBlockBodies([.. catchUp.Blocks.Select(static b => b.Body)]);
         catchUp.Downloader.HandleResponse(request, catchUp.Peer);
 
@@ -224,7 +227,7 @@ public partial class BlockDownloaderTests
         List<ulong> servedReceipts = [];
         for (int round = 0; round < 4 * blockCount; round++)
         {
-            BlocksRequest? next = await catchUp.Downloader.PrepareRequest(DownloaderOptions.Process, 0, CancellationToken.None);
+            BlocksRequest? next = await catchUp.Downloader.PrepareRequest(CancellationToken.None);
             if (next is null) break;
             if (next.BlockAccessListsRequests.Count > 0)
             {
@@ -262,7 +265,7 @@ public partial class BlockDownloaderTests
                     .AddSingleton<ISpecProvider>(new TestSpecProvider(Amsterdam.Instance));
                 configurer?.Invoke(builder);
             },
-            new SyncConfig { ReconstructFinalizedStateFromBlockAccessLists = reconstruct }, blocksConfig ?? new BlocksConfig());
+            new SyncConfig { FastSync = true, SnapSync = true, ReconstructFinalizedStateFromBlockAccessLists = reconstruct }, blocksConfig ?? new BlocksConfig());
         Context ctx = node.Resolve<Context>();
         TxReceipt[] receipts = [new TxReceipt { StatusCode = 1, GasUsedTotal = 21000, Bloom = Bloom.Empty, Logs = [] }];
         Hash256 receiptsRoot = ReceiptsRootCalculator.Instance.GetReceiptsRoot(receipts, Amsterdam.Instance, null);
@@ -305,7 +308,7 @@ public partial class BlockDownloaderTests
             Blocks = blocks;
             Receipts = receipts;
             Bal = bal;
-            Downloader = (BlockDownloader)Ctx.FullSyncFeedComponent.BlockDownloader;
+            Downloader = (BlockDownloader)Ctx.ForwardSyncFeedComponent.BlockDownloader;
             Peer.SyncPeer.ProtocolVersion.Returns(EthVersions.Eth71);
             Peer.SyncPeer.HeadNumber.Returns(blocks[^1].Number);
             Ctx.PeerPool.InitializedPeers.Returns([Peer]);

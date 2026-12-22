@@ -31,7 +31,7 @@ public static class BlockTraceDumper
         if (toFile || toLog)
         {
             using ArrayPoolSpan<byte> rlp = Rlp.GetDecoderOrThrow<Block>().EncodeToArrayPoolSpan(block, RlpBehaviors.AllowExtraBytes);
-            Hash256 blockHash = block.Hash;
+            Hash256? blockHash = block.Hash;
             if (toFile)
             {
                 string fileName = $"block_{blockHash}.rlp";
@@ -98,14 +98,14 @@ public static class BlockTraceDumper
 
     private static bool GetConditionAndHashString(Either<Hash256, IList<Block>> blocksOrHash, out string condition, out string blockHash)
     {
-        if (blocksOrHash.Is(out Hash256 failedBlockHash))
+        if (blocksOrHash.Is(out Hash256? failedBlockHash))
         {
             condition = "invalid";
             blockHash = failedBlockHash.ToString();
             return false;
         }
 
-        if (blocksOrHash.Is(out IList<Block> blocks))
+        if (blocksOrHash.Is(out IList<Block>? blocks))
         {
             condition = "valid on rerun";
 

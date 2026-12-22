@@ -39,26 +39,23 @@ internal class EraReaderTests
                 block.Header.ReceiptsRoot = root;
                 block.Header.Hash = Keccak.Compute(headerDecoder.Encode(block.Header));
                 addedContents.Add((block, receipts));
-                await builder.Add(block, receipts);
+                await builder.Add(block, BlockHeaderBuilder.DefaultDifficulty, receipts);
             }
 
             await AddBlock(
                 Build.A.Block.WithNumber(0)
                     .WithTransactions(transaction is null ? [] : [transaction])
-                    .WithDifficulty(0)
-                    .WithTotalDifficulty(BlockHeaderBuilder.DefaultDifficulty).TestObject,
+                    .WithDifficulty(0).TestObject,
                 [Build.A.Receipt.WithTxType(TxType.EIP1559).TestObject]);
 
             await AddBlock(
                 Build.A.Block.WithNumber(secondBlockNumber)
-                    .WithDifficulty(0)
-                    .WithTotalDifficulty(BlockHeaderBuilder.DefaultDifficulty).TestObject,
+                    .WithDifficulty(0).TestObject,
                 [Build.A.Receipt.WithTxType(TxType.EIP1559).TestObject]);
 
             await AddBlock(
                 Build.A.Block.WithNumber(2)
-                    .WithDifficulty(0)
-                    .WithTotalDifficulty(BlockHeaderBuilder.DefaultDifficulty).TestObject,
+                    .WithDifficulty(0).TestObject,
                 [Build.A.Receipt.WithTxType(TxType.EIP1559).TestObject]);
 
             await builder.Finalize();
@@ -224,7 +221,7 @@ internal class EraReaderTests
     {
         using AccumulatorCalculator calculator = new();
         foreach ((Block block, _) in contents)
-            calculator.Add(block.Hash!, block.TotalDifficulty!.Value);
+            calculator.Add(block.Hash!, BlockHeaderBuilder.DefaultDifficulty);
         return calculator.ComputeRoot();
     }
 

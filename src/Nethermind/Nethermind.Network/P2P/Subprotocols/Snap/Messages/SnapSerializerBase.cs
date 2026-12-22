@@ -7,7 +7,7 @@ using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Network.P2P.Subprotocols.Snap.Messages
 {
-    public abstract class SnapSerializerBase<T> : IMessageSerializer<T> where T : SnapMessageBase
+    public abstract class SnapSerializerBase<T> : IMessageSerializer<T> where T : SnapMessageBase, new()
     {
         public int Serialize(Span<byte> destination, T message)
         {
@@ -21,7 +21,18 @@ namespace Nethermind.Network.P2P.Subprotocols.Snap.Messages
         public T Deserialize(ReadOnlySpan<byte> data)
         {
             RlpReader ctx = new(data);
-            return ctx.CheckEnd(Deserialize(ref ctx));
+            T message = new();
+            try
+            {
+                Deserialize(ref ctx, message);
+                ctx.CheckEnd();
+                return message;
+            }
+            catch
+            {
+                message.Dispose();
+                throw;
+            }
         }
 
         public int GetLength(T message) => Rlp.LengthOfSequence(GetContentLength(message));
@@ -29,7 +40,9 @@ namespace Nethermind.Network.P2P.Subprotocols.Snap.Messages
         /// <summary>Writes the fields of <paramref name="message"/>, after the list prefix.</summary>
         protected abstract void Serialize(ref RlpWriter writer, T message);
 
-        protected abstract T Deserialize(ref RlpReader ctx);
+        /// <summary>Reads the fields of <paramref name="message"/>, including the list prefix.</summary>
+        /// <remarks>On a throw, the caller disposes <paramref name="message"/>, so anything already assigned to it is released.</remarks>
+        protected abstract void Deserialize(ref RlpReader ctx, T message);
 
         /// <summary>Returns the length of the fields of <paramref name="message"/>, without the list prefix.</summary>
         protected abstract int GetContentLength(T message);

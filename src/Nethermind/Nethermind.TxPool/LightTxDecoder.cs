@@ -61,7 +61,8 @@ public class LightTxDecoder : TxDecoder<Transaction>
               + Rlp.LengthOf(tx.PayerExposure ?? default)
               + Rlp.LengthOf(paymaster)
               + Rlp.LengthOf(tx.MaxFee)
-              + Rlp.LengthOf(tx.NonceKeys is not null);
+              + Rlp.LengthOf(tx.NonceKeys is not null)
+              + Rlp.LengthOf(FrameTxHash.GetFullHash(tx.Transaction));
 
     public static byte[] Encode(MempoolTransaction tx)
     {
@@ -112,6 +113,7 @@ public class LightTxDecoder : TxDecoder<Transaction>
             writer.Encode(tx.MaxFee);
             // The keys list writes an empty set as it writes none, yet EIP-8250 accepts the one and refuses the other.
             writer.Encode(tx.NonceKeys is not null);
+            writer.Encode(FrameTxHash.GetFullHash(tx.Transaction));
             writer.EndSequence(trailing);
         }
 
@@ -165,6 +167,7 @@ public class LightTxDecoder : TxDecoder<Transaction>
         UInt256? payerExposure = null;
         Address? paymaster = null;
         UInt256? maxFee = null;
+        Hash256? fullHash = null;
         if (ctx.HasNext)
         {
             RlpReader trailing = ctx.EnterSequence<OffFlag>(out int trailingLength);
@@ -186,6 +189,7 @@ public class LightTxDecoder : TxDecoder<Transaction>
                 if (trailing.HasNext) maxFee = trailing.DecodeUInt256<OffFlag>();
                 // A record from before the flag reads an empty keys list as no set.
                 if (trailing.HasNext && trailing.DecodeBool()) nonceKeys ??= [];
+                if (trailing.HasNext) fullHash = trailing.DecodeKeccak();
             }
 
             // Anything a later build appended is skipped, so a new slot costs this one that field rather than
@@ -202,8 +206,12 @@ public class LightTxDecoder : TxDecoder<Transaction>
             throw new RlpReaderException($"{nameof(TxType.FrameTx)} record carries no max_fee");
         }
 
+        if (type.SupportsFrames() && fullHash is null)
+        {
+            throw new RlpReaderException($"{nameof(TxType.FrameTx)} record carries no full hash");
+        }
+
         LightTransaction transaction = new(
-            timestamp,
             sender,
             nonce,
             hash,
@@ -222,10 +230,12 @@ public class LightTxDecoder : TxDecoder<Transaction>
             expiryDeadline,
             nonceKeys,
             paymaster,
-            maxFee.GetValueOrDefault());
+            maxFee.GetValueOrDefault(),
+            fullHash);
 
         return new MempoolTransaction(transaction, null)
         {
+            Timestamp = timestamp,
             PoolIndex = poolIndex,
             PayerAddress = payerAddress,
             PayerExposure = payerExposure

@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System.IO;
 using Nethermind.BeaconChain.DataAvailability;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.Storage;
@@ -46,16 +45,17 @@ public sealed class DataColumnSidecarsByRangeProtocol(BeaconChainSpec spec, Data
         using RequestTiming.Exchange exchange = RequestTiming.Open(dial.Request);
         RequestTiming? timing = exchange.Timing;
         return dial.Gloas
-            ? new ForkedDataColumnSidecars([], await DialGloasAsync(downChannel, dial.Request, timing))
-            : new ForkedDataColumnSidecars(await DialFuluAsync(downChannel, dial.Request, dial.OnSidecar, timing), []);
+            ? new ForkedDataColumnSidecars([], await DialGloasAsync(downChannel, dial.Request, timing, context))
+            : new ForkedDataColumnSidecars(await DialFuluAsync(downChannel, dial.Request, dial.OnSidecar, timing, context), []);
     }
 
-    private async Task<IReadOnlyList<DataColumnSidecar>> DialFuluAsync(IChannel downChannel, DataColumnSidecarsByRangeRequest request, Action<DataColumnSidecar>? onSidecar, RequestTiming? timing)
+    private async Task<IReadOnlyList<DataColumnSidecar>> DialFuluAsync(IChannel downChannel, DataColumnSidecarsByRangeRequest request, Action<DataColumnSidecar>? onSidecar, RequestTiming? timing, ISessionContext context)
     {
         int requestedColumns = ValidateRequestedColumns(request.Columns, nameof(request));
 
-        Stream stream = new ChannelStreamAdapter(downChannel);
-        await WriteRequestAndEofAsync(downChannel, stream, DataColumnSidecarsByRangeRequest.Encode(request), RespTimeout);
+        using ChannelStreamAdapter stream = new(downChannel);
+        CancellationToken invocation = InvocationCancellation(context);
+        await WriteRequestAndEofAsync(downChannel, stream, DataColumnSidecarsByRangeRequest.Encode(request), RespTimeout, invocation);
 
         HashSet<ulong> requestedColumnSet = [.. request.Columns!];
         return await ReadSidecarChunksAsync(
@@ -68,7 +68,8 @@ public sealed class DataColumnSidecarsByRangeProtocol(BeaconChainSpec spec, Data
                 ThrowIfNotRequested(request.StartSlot, request.Count, requestedColumnSet, sidecar.SignedBlockHeader!.Message!.Slot, sidecar.Index);
                 onSidecar?.Invoke(sidecar);
             },
-            timing);
+            timing,
+            invocation);
     }
 
     /// <summary>
@@ -87,7 +88,7 @@ public sealed class DataColumnSidecarsByRangeProtocol(BeaconChainSpec spec, Data
         return budget < MaxResponseBudget ? budget : MaxResponseBudget;
     }
 
-    private async Task<IReadOnlyList<DataColumnSidecarGloas>> DialGloasAsync(IChannel downChannel, DataColumnSidecarsByRangeRequest request, RequestTiming? timing)
+    private async Task<IReadOnlyList<DataColumnSidecarGloas>> DialGloasAsync(IChannel downChannel, DataColumnSidecarsByRangeRequest request, RequestTiming? timing, ISessionContext context)
     {
         int requestedColumns = ValidateRequestedColumns(request.Columns, nameof(request));
         if (request.Count == 0 || request.Count - 1 > ulong.MaxValue - request.StartSlot || !Spec.IsGloasSlot(request.StartSlot))
@@ -95,10 +96,11 @@ public sealed class DataColumnSidecarsByRangeProtocol(BeaconChainSpec spec, Data
             throw new ArgumentOutOfRangeException(nameof(request), request.StartSlot, $"The window of {request.Count} slots from slot {request.StartSlot} must be non-empty and lie wholly in Gloas epochs");
         }
 
-        Stream stream = new ChannelStreamAdapter(downChannel);
-        await WriteRequestAndEofAsync(downChannel, stream, DataColumnSidecarsByRangeRequest.Encode(request), RespTimeout);
+        using ChannelStreamAdapter stream = new(downChannel);
+        CancellationToken invocation = InvocationCancellation(context);
+        await WriteRequestAndEofAsync(downChannel, stream, DataColumnSidecarsByRangeRequest.Encode(request), RespTimeout, invocation);
 
-        IReadOnlyList<DataColumnSidecarGloas> sidecars = await ReadGloasSidecarChunksAsync(stream, MaxSidecars(request.Count, requestedColumns), Id, timing: timing);
+        IReadOnlyList<DataColumnSidecarGloas> sidecars = await ReadGloasSidecarChunksAsync(stream, MaxSidecars(request.Count, requestedColumns), Id, timing: timing, invocation: invocation);
 
         HashSet<ulong> requestedColumnSet = [.. request.Columns!];
         foreach (DataColumnSidecarGloas sidecar in sidecars)
@@ -137,16 +139,17 @@ public sealed class DataColumnSidecarsByRangeProtocol(BeaconChainSpec spec, Data
 
     public async Task ListenAsync(IChannel downChannel, ISessionContext context)
     {
-        Stream reply = new ChannelStreamAdapter(downChannel);
+        using ChannelStreamAdapter reply = new(downChannel);
+        CancellationToken invocation = InvocationCancellation(context);
         await using InboundRequest? inboundSlot = TryEnterInbound(context, Id);
         if (inboundSlot is null)
         {
-            using CancellationTokenSource refusal = StartTimeout(TtfbTimeout);
+            using CancellationTokenSource refusal = StartTimeout(TtfbTimeout, invocation);
             await ReqRespFraming.WriteErrorChunkAsync(reply, ReqRespFraming.ResponseCode.RateLimited, "Too many concurrent requests", refusal.Token);
             return;
         }
 
-        using BoundedTimeout timeout = StartBoundedTimeout(RespTimeout, MaxSidecarsResponseDuration);
+        using BoundedTimeout timeout = StartBoundedTimeout(RespTimeout, MaxSidecarsResponseDuration, invocation);
         CancellationTokenSource cts = timeout.Cts;
         int emitted = 0;
         try
@@ -254,10 +257,11 @@ public sealed class DataColumnSidecarsByRangeProtocol(BeaconChainSpec spec, Data
         }
         catch (OperationCanceledException)
         {
+            if (invocation.IsCancellationRequested) return;
             RecordFailure(Id, ReqRespFailureReason.Timeout);
             if (emitted == 0)
             {
-                using CancellationTokenSource errorTimeout = StartTimeout(TtfbTimeout);
+                using CancellationTokenSource errorTimeout = StartTimeout(TtfbTimeout, invocation);
                 await ReqRespFraming.WriteErrorChunkAsync(reply, ReqRespFraming.ResponseCode.ResourceUnavailable,
                     "Requested column walk exceeded its deadline", errorTimeout.Token);
             }

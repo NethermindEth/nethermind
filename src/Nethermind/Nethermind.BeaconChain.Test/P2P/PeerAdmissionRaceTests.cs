@@ -10,7 +10,7 @@ using Multiformats.Address;
 using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.ReqResp;
 using Nethermind.Libp2p.Core;
-using Nethermind.Libp2p.Protocols.Pubsub;
+using Nethermind.Libp2p.Protocols;
 using Nethermind.Logging;
 using Nethermind.Network.Libp2p;
 using static Nethermind.BeaconChain.Test.P2P.PeerSessionNodes;
@@ -74,7 +74,7 @@ public class PeerAdmissionRaceTests
         blackhole.Start();
         await using PeerHostScope hosts = new(local.P2P, remote.P2P);
         await hosts.StartAsync(token, local.P2P, remote.P2P);
-        PeerManager peerManager = local.CreatePeerManager();
+        BeaconPeerManager peerManager = local.CreatePeerManager();
         // Subscribed after the manager, so it runs once the manager has seen the session.
         using ManualResetEventSlim eventSeen = new();
         local.P2P.SessionEstablished += (_, _) => eventSeen.Set();
@@ -130,11 +130,11 @@ public class PeerAdmissionRaceTests
         Node second = Create();
         await using PeerHostScope hosts = new(first.P2P, second.P2P);
         await hosts.StartAsync(token, first.P2P, second.P2P);
-        PeerManager firstManager = first.CreatePeerManager();
-        PeerManager secondManager = second.CreatePeerManager();
+        BeaconPeerManager firstManager = first.CreatePeerManager();
+        BeaconPeerManager secondManager = second.CreatePeerManager();
         using Barrier bothReady = new(2);
 
-        Task<bool> DialAtBarrier(PeerManager manager, BeaconP2P target) => Task.Run(() =>
+        Task<bool> DialAtBarrier(BeaconPeerManager manager, BeaconP2P target) => Task.Run(() =>
         {
             bothReady.SignalAndWait(Hold, token);
             return manager.TryAddPeerAsync(LoopbackAddressText(target), token);
@@ -177,7 +177,7 @@ public class PeerAdmissionRaceTests
         await WaitUntilAsync(() => remote.P2P.TryGetEstablishedSession(lower, out _), "fixture: the old session never reached the peer", token);
 
         await using Relay relay = Relay.Start(PortOf(remote.P2P));
-        PeerManager manager = local.CreatePeerManager();
+        BeaconPeerManager manager = local.CreatePeerManager();
         Task<bool> dial = manager.TryAddPeerAsync(relay.AddressOf(remote.P2P), token);
         await relay.WhenEndedAsync(connection: 2).WaitAsync(Hold, token);
         await oldSession.DisposeAsync();
@@ -190,7 +190,7 @@ public class PeerAdmissionRaceTests
         for (int redial = 1; redial < accepted.Length; redial++)
         {
             // Timer resolution can end a delay a tick early.
-            Assert.That(accepted[redial] - accepted[redial - 1], Is.GreaterThanOrEqualTo(PeerManager.RedialBackoff * redial - TimerTolerance),
+            Assert.That(accepted[redial] - accepted[redial - 1], Is.GreaterThanOrEqualTo(BeaconPeerManager.RedialBackoff * redial - TimerTolerance),
                 $"redial {redial} waited out its backoff");
         }
     }
@@ -203,13 +203,17 @@ public class PeerAdmissionRaceTests
         Node remote = Create();
         await using PeerHostScope hosts = new(local.P2P, remote.P2P);
         await hosts.StartAsync(token, local.P2P, remote.P2P);
-        // The router picks its gossipsub version from the peer store, which only admission fills.
-        remote.P2P.PeerInfoForTest(local.P2P.LocalPeerId!).SupportedProtocols = [PubsubRouter.GossipsubProtocolVersionV13];
-        remote.P2P.Discover([LoopbackAddress(local.P2P)]);
-        await WaitUntilAsync(() => remote.P2P.RoutingStateForTest!.ConnectedPeers.Contains(local.P2P.LocalPeerId!), "fixture: the router never connected to the peer", token);
-        Assert.That(remote.P2P.TryGetEstablishedSession(local.P2P.LocalPeerId!, out ISession? session), Is.True, "fixture: the router's session is established");
-
-        await session!.DisconnectAsync();
+        ISession session = await DialAsync(remote.P2P, local.P2P, token);
+        Task gossip = session.DialAsync<GossipsubProtocolV13>(token);
+        try
+        {
+            await WaitUntilAsync(() => remote.P2P.HasGossipChannel(session.RemotePeerId), "fixture: the peer did not answer the gossip stream", token);
+        }
+        finally
+        {
+            await session.DisconnectAsync();
+            await gossip.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
         await WaitUntilAsync(() => local.P2P.SessionCountForTest == 0 && remote.P2P.SessionCountForTest == 0, "fixture: the closed session was not torn down", token);
         // Past the library's default ReconnectionPeriod of 15 s.
         await Task.Delay(TimeSpan.FromSeconds(20), token);
@@ -343,7 +347,7 @@ public class PeerAdmissionRaceTests
         local.Config.MaxConcurrentOutboundDials = 1;
         await using PeerHostScope hosts = new(local.P2P, refusing.P2P, other.P2P);
         await hosts.StartAsync(token, refusing.P2P, other.P2P, local.P2P);
-        PeerManager peerManager = local.CreatePeerManager();
+        BeaconPeerManager peerManager = local.CreatePeerManager();
 
         Task<bool> failing = peerManager.TryAddPeerAsync(LoopbackAddressText(refusing.P2P), token);
         try

@@ -390,7 +390,6 @@ public class TxValidatorTests
 
         Transaction txWithoutTo = Build.A.Transaction
             .WithType(TxType.Blob)
-            .WithTimestamp(ulong.MaxValue)
             .WithTo(null)
             .WithMaxFeePerGas(1)
             .WithMaxFeePerBlobGas(1)
@@ -400,7 +399,6 @@ public class TxValidatorTests
 
         Transaction txWithTo = Build.A.Transaction
             .WithType(TxType.Blob)
-            .WithTimestamp(ulong.MaxValue)
             .WithTo(TestItem.AddressA)
             .WithMaxFeePerGas(1)
             .WithMaxFeePerBlobGas(1)
@@ -423,7 +421,6 @@ public class TxValidatorTests
     {
         TransactionBuilder<Transaction> txBuilder = Build.A.Transaction
             .WithType(txType)
-            .WithTimestamp(ulong.MaxValue)
             .WithMaxFeePerGas(1)
             .WithMaxFeePerBlobGas(isMaxFeePerBlobGasSet ? 1 : null)
             .WithBlobVersionedHashes(txType == TxType.Blob ? Eip4844Constants.MinBlobsPerTransaction : null)
@@ -442,7 +439,6 @@ public class TxValidatorTests
     {
         Transaction tx = Build.A.Transaction
             .WithType(TxType.Blob)
-            .WithTimestamp(ulong.MaxValue)
             .WithMaxFeePerGas(1)
             .WithMaxFeePerBlobGas(1)
             .WithBlobVersionedHashes(new[] { hash ?? MakeArray(Hash256.Size, KzgPolynomialCommitments.KzgBlobHashVersionV1) })
@@ -626,7 +622,6 @@ public class TxValidatorTests
             ChainId = TestBlockchainIds.ChainId,
             SenderAddress = TestItem.AddressA,
             Frames = [SelfVerify(1_000)],
-            FrameSignatures = [],
         };
 
         ValidationResult full = new TxValidator(TestBlockchainIds.ChainId).IsWellFormed(
@@ -657,7 +652,6 @@ public class TxValidatorTests
                 new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null,
                     executionGasLimit: PrefixFrameGas, stateGasLimit: Eip7825Constants.DefaultTxGasLimitCap, UInt256.Zero, Array.Empty<byte>())
             ],
-            FrameSignatures = [],
         };
         // The decoder, not the caller, derives GasLimit from the frames; mirror it or the cap is never reached.
         tx.GasLimit = FrameTxValidation.TotalGasLimit(tx.Frames);
@@ -714,7 +708,6 @@ public class TxValidatorTests
             ChainId = TestBlockchainIds.ChainId,
             SenderAddress = TestItem.AddressA,
             Frames = [SelfVerify(PrefixFrameGas)],
-            FrameSignatures = [],
         };
 
         using (Assert.EnterMultipleScope())
@@ -824,7 +817,6 @@ public class TxValidatorTests
             Nonce = 0,
             SenderAddress = TestItem.AddressA,
             Frames = [SelfVerify(PrefixFrameGas)],
-            FrameSignatures = [],
             GasPrice = 1, // max_priority_fee_per_gas
             MaxFee = 100,
             BlobVersionedHashes = carriesBlobs ? [[KzgPolynomialCommitments.KzgBlobHashVersionV1, .. new byte[31]]] : null,
@@ -848,7 +840,6 @@ public class TxValidatorTests
             Nonce = 0,
             SenderAddress = TestItem.AddressA,
             Frames = [new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: 100_000, UInt256.Zero, default)],
-            FrameSignatures = [],
             GasPrice = 1,
             DecodedMaxFeePerGas = 100,
         };
@@ -1059,7 +1050,6 @@ public class TxValidatorTests
         {
             static TransactionBuilder<Transaction> MakeTestObject(int blobCount = 1) => Build.A.Transaction
                 .WithChainId(TestBlockchainIds.ChainId)
-                .WithTimestamp(ulong.MaxValue)
                 .WithMaxFeePerGas(1)
                 .WithMaxFeePerBlobGas(1)
                 .WithShardBlobTxTypeAndFields(blobCount);
@@ -1235,7 +1225,6 @@ public class TxValidatorTests
             ChainId = TestBlockchainIds.ChainId,
             SenderAddress = TestItem.AddressA,
             Frames = [SelfVerify(PrefixFrameGas)],
-            FrameSignatures = [],
             GasPrice = maxPriorityFeePerGas,
             MaxFee = 1,
             DecodedMaxFeePerGas = 0,
@@ -1269,7 +1258,6 @@ public class TxValidatorTests
                 new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null,
                     Eip7825Constants.DefaultTxGasLimitCap - 100_000, Eip7825Constants.DefaultTxGasLimitCap, UInt256.Zero, default),
             ],
-            FrameSignatures = [],
             DecodedMaxFeePerGas = 1,
         };
 
@@ -1298,7 +1286,6 @@ public class TxValidatorTests
                 new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null,
                     Eip7825Constants.DefaultTxGasLimitCap, stateGasLimit: 0, UInt256.Zero, default),
             ],
-            FrameSignatures = [],
             DecodedMaxFeePerGas = 1,
         };
 
@@ -1308,7 +1295,8 @@ public class TxValidatorTests
     private static IEnumerable<TestCaseData> NonceKeysEnvelopeCases()
     {
         yield return new TestCaseData(null, false, true).SetName("IsWellFormed_FrameTxLegacyNonce_BeforeEip8250_ReturnTrue");
-        yield return new TestCaseData(null, true, false).SetName("IsWellFormed_FrameTxLegacyNonce_AfterEip8250_ReturnFalse");
+        yield return new TestCaseData(null, true, true).SetName("IsWellFormed_FrameTxLegacyNonce_AfterEip8250_ReturnTrue");
+        yield return new TestCaseData(Array.Empty<UInt256>(), false, true).SetName("IsWellFormed_FrameTxEmptyNonceKeys_BeforeEip8250_ReturnTrue");
         yield return new TestCaseData(new UInt256[] { 0 }, false, false).SetName("IsWellFormed_FrameTxKeyedNonce_BeforeEip8250_ReturnFalse");
         yield return new TestCaseData(new UInt256[] { 0 }, true, true).SetName("IsWellFormed_FrameTxKeyedNonce_AfterEip8250_ReturnTrue");
         yield return new TestCaseData(Array.Empty<UInt256>(), true, true).SetName("IsWellFormed_FrameTxEmptyNonceKeys_AfterEip8250_ReturnTrue");
@@ -1324,12 +1312,28 @@ public class TxValidatorTests
         Assert.That(FrameTxNonceKeysTxValidator.Instance.IsWellFormed(tx, releaseSpec).AsBool(), Is.EqualTo(expectedWellFormed));
     }
 
+    /// <summary>EIP-8141 reserves <c>nonce_keys</c> so a transaction keeps its encoding when EIP-8250 activates: the
+    /// decoded empty set stays valid on both sides of the fork.</summary>
+    [TestCase(false)]
+    [TestCase(true)]
+    public void IsWellFormed_DecodedFrameTxWithEmptyNonceKeys_ValidAcrossEip8250(bool eip8250Enabled)
+    {
+        // The EIP-8141 "no-proofs" transaction hash vector.
+        Transaction tx = TxDecoder.Instance.Decode(Bytes.FromHexString(
+            "0x06f85b01c007941111111111111111111111111111111111111111f2cf010380c58301388080808412345678e10280943333333333333333333333333333333333333333c48275308080830080ffce880de0b6b3a7640000843b9aca00c0"),
+            RlpBehaviors.SkipTypedWrapping)!;
+        IReleaseSpec releaseSpec = new ReleaseSpec { IsEip8250Enabled = eip8250Enabled };
+
+        Assert.That(FrameTxNonceKeysTxValidator.Instance.IsWellFormed(tx, releaseSpec).AsBool(), Is.True);
+    }
+
+    [TestCase(null, false)]
     [TestCase(new ulong[] { }, false)]
     [TestCase(new ulong[] { 0 }, true)]
     [TestCase(new ulong[] { 5, 9 }, true)]
-    public void IsWellFormed_FrameTxAtMaxSeq_AfterEip8250_OnlyKeyedSetsAreSingleUse(ulong[] nonceKeys, bool expectedWellFormed)
+    public void IsWellFormed_FrameTxAtMaxSeq_AfterEip8250_OnlyKeyedSetsAreSingleUse(ulong[]? nonceKeys, bool expectedWellFormed)
     {
-        Transaction tx = new() { Type = TxType.FrameTx, NonceKeys = Array.ConvertAll(nonceKeys, static key => (UInt256)key), Nonce = Eip8250Constants.MaxNonceSeq };
+        Transaction tx = new() { Type = TxType.FrameTx, NonceKeys = nonceKeys is null ? null : Array.ConvertAll(nonceKeys, static key => (UInt256)key), Nonce = Eip8250Constants.MaxNonceSeq };
         IReleaseSpec releaseSpec = new ReleaseSpec { IsEip8250Enabled = true };
 
         Assert.That(FrameTxNonceKeysTxValidator.Instance.IsWellFormed(tx, releaseSpec).AsBool(), Is.EqualTo(expectedWellFormed));
@@ -1345,7 +1349,6 @@ public class TxValidatorTests
             ChainId = TestBlockchainIds.ChainId,
             SenderAddress = TestItem.AddressA,
             Frames = [SelfVerify(PrefixFrameGas)],
-            FrameSignatures = [],
             NonceKeys = Array.ConvertAll(nonceKeys, static key => (UInt256)key),
             Nonce = Eip8250Constants.MaxNonceSeq,
         };
@@ -1356,7 +1359,9 @@ public class TxValidatorTests
     private static IEnumerable<TestCaseData> HeadRevalidationNonceEnvelopeCases()
     {
         yield return new TestCaseData(new Transaction { Type = TxType.FrameTx })
-        { TestName = "Pre-fork scalar-nonce frame tx is evicted after EIP-8250", ExpectedResult = false };
+        { TestName = "Pre-fork frame tx with empty nonce keys is retained after EIP-8250", ExpectedResult = true };
+        yield return new TestCaseData(new Transaction { Type = TxType.FrameTx, Nonce = Eip8250Constants.MaxNonceSeq })
+        { TestName = "Pre-fork frame tx at MAX_NONCE_SEQ is evicted after EIP-8250", ExpectedResult = false };
         yield return new TestCaseData(new Transaction { Type = TxType.FrameTx, NonceKeys = new UInt256[] { 0 } })
         { TestName = "Keyed-nonce frame tx is retained after EIP-8250", ExpectedResult = true };
         yield return new TestCaseData(new Transaction { Type = TxType.EIP1559 })
@@ -1364,7 +1369,7 @@ public class TxValidatorTests
     }
 
     [TestCaseSource(nameof(HeadRevalidationNonceEnvelopeCases))]
-    public bool IsWellFormed_HeadRevalidationEvictsPreForkScalarNonceFrameTx(Transaction tx) =>
+    public bool IsWellFormed_HeadRevalidationAfterEip8250_EvictsOnlyMalformedNonceEnvelopes(Transaction tx) =>
         new HeadTxValidator().IsWellFormed(
             tx, new ReleaseSpec { IsEip8250Enabled = true, IsEip1559Enabled = true, IsEip8141Enabled = true }).AsBool();
 
@@ -1384,7 +1389,6 @@ public class TxValidatorTests
             ChainId = TestBlockchainIds.ChainId,
             SenderAddress = TestItem.AddressA,
             Frames = [SelfVerify(PrefixFrameGas)],
-            FrameSignatures = [],
             MaxFee = 100_000,
             BlobVersionedHashes = versionedHashes,
         };
@@ -1456,7 +1460,6 @@ public class FrameTxStructuralAdmissionTests
             Type = TxType.FrameTx,
             ChainId = TestBlockchainIds.ChainId,
             SenderAddress = TestItem.AddressA,
-            FrameSignatures = [],
         };
 
         Assert.That(Validate(tx).Error, Is.EqualTo(FrameTxValidation.MissingFrames));
@@ -1534,9 +1537,9 @@ public class FrameTxStructuralAdmissionTests
     private static ulong FrameExecutionHeadroom(ulong cap)
     {
         Transaction probe = OnChain(SelfVerify(0));
-        Assert.That(FrameTxValidation.TryCalculateBlockGasReservations(probe, Eip8141Prototype.Instance, out ulong intrinsicOnly, out _),
+        Assert.That(FrameTxValidation.TryCalculateGasBudget(probe, Eip8141Prototype.Instance, out ulong intrinsicGas, out _, out _),
             Is.True, "an unpriced probe would silently hand back the whole cap as headroom");
-        return cap - intrinsicOnly;
+        return cap - intrinsicGas;
     }
 
     /// <summary>A frame transaction on the validator's own chain, so the chain-id gate cannot claim the case first.</summary>

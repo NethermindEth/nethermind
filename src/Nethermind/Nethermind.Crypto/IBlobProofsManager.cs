@@ -43,7 +43,7 @@ public interface IBlobProofsVerifier
     /// <remarks>
     /// Expected to be called only if <see cref="ValidateLengths(ShardBlobNetworkWrapper)"/> returns <c>true</c>.
     /// </remarks>
-    public bool ValidateHashes(ShardBlobNetworkWrapper blobs, ReadOnlySpan<byte[]> blobVersionedHashes)
+    public bool ValidateHashes(ShardBlobNetworkWrapper blobs, ReadOnlySpan<byte[]?> blobVersionedHashes)
     {
         if (blobs.Commitments.Length != blobVersionedHashes.Length)
         {

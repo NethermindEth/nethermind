@@ -32,6 +32,15 @@
         "resolved": "1.23.0",
         "contentHash": "2wDnb4umupJZ/1ikgWozFVpggH1mlHQFc0odXVv2ZagL3RYwXgW9zmC15fiqIBzmaC0vLZUnLGwDY+p8ZR7Syw=="
       },
+      "NLog.RegEx": {
+        "type": "Direct",
+        "requested": "[6.2.2, )",
+        "resolved": "6.2.2",
+        "contentHash": "DSXA/KSP9nwMbPXh83aTdzx2xNTu0TkejaNJnBnzUixn25Ud3funiZlU8wF02D2rjujw1aFZPxDyrxVZX3YGAw==",
+        "dependencies": {
+          "NLog": "6.2.2"
+        }
+      },
       "NLog.Targets.Seq": {
         "type": "Direct",
         "requested": "[4.1.0, )",
@@ -107,8 +116,8 @@
       },
       "libsodium": {
         "type": "Transitive",
-        "resolved": "1.0.20.1",
-        "contentHash": "pkiceEqJDQFHjbga3k/oPfTVX9g+GKJZ1VrkuiLhaymt9YNw1Dr7cX9hNuZuNaWcr9WD0moW55k4pMwzQ7JaZQ=="
+        "resolved": "1.0.22",
+        "contentHash": "KPD9SloJFclrsjnhABu7dzWrcyYkwPbvx5l1gRSPAX/0n+OBtSiVCKtGFv4n+ecWUHU0tCG9LSSwoZZx673zBQ=="
       },
       "Microsoft.ClearScript.Core": {
         "type": "Transitive",
@@ -253,6 +262,11 @@
         "type": "Transitive",
         "resolved": "0.8.0.11",
         "contentHash": "ODezeZIFS6gYsPRHV5V3dRxpgvTwcJ+C50X0dQjr8vf7UXydOQmDHbR5ZS1c7i/pP08v2sAITpk1wbgnom+Mmw=="
+      },
+      "Nethermind.Libp2p.Channels": {
+        "type": "Transitive",
+        "resolved": "1.2.3",
+        "contentHash": "vbyQpRqrEwNucblWu9Po2EeP4nbWVBbNpOvpwcBhgofNvh5YpXf/azdJSkyXqBRe8nNtnmDPans73yHyQMIDpw=="
       },
       "Nethermind.Multiformats.Address": {
         "type": "Transitive",
@@ -417,7 +431,7 @@
           "Nethermind.Network.Libp2p": "[2.4.0-preview, )",
           "Nethermind.Serialization.Ssz": "[2.4.0-preview, )",
           "Snappier": "[1.3.3, )",
-          "YamlDotNet": "[18.1.1, )"
+          "YamlDotNet": "[18.1.2, )"
         }
       },
       "nethermind.blockchain": {
@@ -500,15 +514,6 @@
           "Nito.Collections.Deque": "[1.2.1, )"
         }
       },
-      "nethermind.consensus.clique": {
-        "type": "Project",
-        "dependencies": {
-          "Nethermind.Api": "[2.4.0-preview, )",
-          "Nethermind.Blockchain": "[2.4.0-preview, )",
-          "Nethermind.Consensus": "[2.4.0-preview, )",
-          "Nethermind.JsonRpc": "[2.4.0-preview, )"
-        }
-      },
       "nethermind.consensus.ethash": {
         "type": "Project",
         "dependencies": {
@@ -542,6 +547,7 @@
         "dependencies": {
           "BouncyCastle.Cryptography": "[2.7.0, )",
           "Ckzg.Bindings": "[2.1.8.1680, )",
+          "Ethereum.LeanPq": "[0.23.0-beta.3, )",
           "Nethermind.Core": "[2.4.0-preview, )",
           "Nethermind.Crypto.Bls": "[0.3.17.15, )",
           "Nethermind.Serialization.Rlp": "[2.4.0-preview, )",
@@ -774,7 +780,7 @@
       "nethermind.logging.nlog": {
         "type": "Project",
         "dependencies": {
-          "NLog": "[5.5.1, )",
+          "NLog": "[6.2.2, )",
           "Nethermind.Logging": "[2.4.0-preview, )"
         }
       },
@@ -882,16 +888,16 @@
       "nethermind.network.libp2p": {
         "type": "Project",
         "dependencies": {
-          "Nethermind.Libp2p.Core": "[1.2.1, )",
-          "Nethermind.Libp2p.Protocols.Identify": "[1.2.1, )",
-          "Nethermind.Libp2p.Protocols.IpTcp": "[1.2.1, )",
-          "Nethermind.Libp2p.Protocols.Mplex": "[1.2.1, )",
-          "Nethermind.Libp2p.Protocols.Multistream": "[1.2.1, )",
-          "Nethermind.Libp2p.Protocols.Noise": "[1.2.1, )",
-          "Nethermind.Libp2p.Protocols.Ping": "[1.2.1, )",
-          "Nethermind.Libp2p.Protocols.Pubsub": "[1.2.1, )",
-          "Nethermind.Libp2p.Protocols.Quic": "[1.2.1, )",
-          "Nethermind.Libp2p.Protocols.Yamux": "[1.2.1, )",
+          "Nethermind.Libp2p.Core": "[1.2.3, )",
+          "Nethermind.Libp2p.Protocols.Identify": "[1.2.3, )",
+          "Nethermind.Libp2p.Protocols.IpTcp": "[1.2.3, )",
+          "Nethermind.Libp2p.Protocols.Mplex": "[1.2.3, )",
+          "Nethermind.Libp2p.Protocols.Multistream": "[1.2.3, )",
+          "Nethermind.Libp2p.Protocols.Noise": "[1.2.3, )",
+          "Nethermind.Libp2p.Protocols.Ping": "[1.2.3, )",
+          "Nethermind.Libp2p.Protocols.Pubsub": "[1.2.3, )",
+          "Nethermind.Libp2p.Protocols.Quic": "[1.2.3, )",
+          "Nethermind.Libp2p.Protocols.Yamux": "[1.2.3, )",
           "Nethermind.Logging": "[2.4.0-preview, )",
           "Snappier": "[1.3.3, )"
         }
@@ -1235,6 +1241,12 @@
         "resolved": "1.8.0",
         "contentHash": "RRwtaCXkXWsx0mmsReGDqCbRLtItfUbkRJlet1FpdciVhyMGKcPd57T1+8Jki9ojHlq9fntVhXQroOOgRak8DQ=="
       },
+      "Ethereum.LeanPq": {
+        "type": "CentralTransitive",
+        "requested": "[0.23.0-beta.3, )",
+        "resolved": "0.23.0-beta.3",
+        "contentHash": "r/acFc/qxUgUl2nRufGXPC6Wce9gkF22NzoGIpgjTGSlM1DOD1kJTJ7p73x3xcqmiSZgkc2S6jpNF06kQXrY2Q=="
+      },
       "FastEnum": {
         "type": "CentralTransitive",
         "requested": "[2.1.0, )",
@@ -1247,9 +1259,9 @@
       },
       "Google.Protobuf": {
         "type": "CentralTransitive",
-        "requested": "[3.36.2, )",
-        "resolved": "3.36.2",
-        "contentHash": "Ci1q1iJg74qAE5riTA2FbMS0wPbpruPQI/JQ9DrAsRo2VsSxgt1e/pmxGxgrci+pXJEgrSYg2vPl8rrStZkclQ=="
+        "requested": "[3.37.0, )",
+        "resolved": "3.37.0",
+        "contentHash": "qyfUWUvKx/W+0PKypLFdM664RTkI8fCQPh3+35UsNTCVMstyhBJMmARhH1SsDLiE0tkovexp10QX6wYIPHarSA=="
       },
       "JetBrains.Profiler.Api": {
         "type": "CentralTransitive",
@@ -1443,106 +1455,107 @@
       },
       "Nethermind.Libp2p.Core": {
         "type": "CentralTransitive",
-        "requested": "[1.2.1, )",
-        "resolved": "1.2.1",
-        "contentHash": "1Ne8rYE/do3w2IWBGTgf34qc1Zfq3bqj1a65j0Jwf+ALXCveChkzbqkVLlxKGkYiYYQfd4UhCZ4XHM7VtyW1sA==",
+        "requested": "[1.2.3, )",
+        "resolved": "1.2.3",
+        "contentHash": "VP/p0J9ME4LSxLNIFlhoSD3S7V2RHPCSVH8JEt4wpJpCy+KEOAeACSd2d9zvL7snFb0lGGXsdwgRx+s4ZItmoQ==",
         "dependencies": {
-          "BouncyCastle.Cryptography": "2.6.2",
+          "BouncyCastle.Cryptography": "2.7.0",
           "DnsClient": "1.8.0",
-          "Google.Protobuf": "3.33.1",
+          "Google.Protobuf": "3.37.0",
+          "Nethermind.Libp2p.Channels": "1.2.3",
           "Nethermind.Multiformats.Address": "1.1.11",
           "SimpleBase": "4.0.2"
         }
       },
       "Nethermind.Libp2p.Protocols.Identify": {
         "type": "CentralTransitive",
-        "requested": "[1.2.1, )",
-        "resolved": "1.2.1",
-        "contentHash": "/3mIbFWxq0ol3Q5dX5KjEkBU7uuXNOQTj4N7z3FhPGlVUpQOnpnlt3cJnlWyTeI7+ul2L0KqEyh5MYfsHRPSMw==",
+        "requested": "[1.2.3, )",
+        "resolved": "1.2.3",
+        "contentHash": "GR044ZScveOe5W0gpzZnDPaDTvbD80Nsb2UpyYaLscJ0YDA1O8WdQfxscdOJx40dAAoTjYnkeQmf179H9JUrsw==",
         "dependencies": {
-          "Google.Protobuf": "3.33.1",
-          "Nethermind.Libp2p.Core": "1.2.1",
-          "Nethermind.Libp2p.Protocols.IpTcp": "1.2.1"
+          "Google.Protobuf": "3.37.0",
+          "Nethermind.Libp2p.Core": "1.2.3",
+          "Nethermind.Libp2p.Protocols.IpTcp": "1.2.3"
         }
       },
       "Nethermind.Libp2p.Protocols.IpTcp": {
         "type": "CentralTransitive",
-        "requested": "[1.2.1, )",
-        "resolved": "1.2.1",
-        "contentHash": "C9sMTFK9fUgSddc1SMHXGeROC348Ki9htd3hYNjgLG55a5hxgD+IrIUfMydux3inl7oQxeWdOuKKS4sIx+3PPQ==",
+        "requested": "[1.2.3, )",
+        "resolved": "1.2.3",
+        "contentHash": "6vkMEPMahJiigmLgheI8J3I/nypHPUlh5eh3/h7Lj8v1qGus/U0lYbkoZ35pmAsf35kscxZVnXMdPCtrs7hytQ==",
         "dependencies": {
-          "Nethermind.Libp2p.Core": "1.2.1"
+          "Nethermind.Libp2p.Core": "1.2.3"
         }
       },
       "Nethermind.Libp2p.Protocols.Mplex": {
         "type": "CentralTransitive",
-        "requested": "[1.2.1, )",
-        "resolved": "1.2.1",
-        "contentHash": "Rma5m272Fyn2NYcburPIq2eBVQdLVu8sMGwbd5fPORz4Ou7Ak6yLJRAuFNBbhH7rm4DC6RgxC8hEp7vPnAdr1g==",
+        "requested": "[1.2.3, )",
+        "resolved": "1.2.3",
+        "contentHash": "z+vL+XHGx8PDuNaZbJ6di7DsiKhnqSOpQzDvoMihPk0xanHj5nnutrUl36O0brUAVvwu45B5ngQBsCTYNNWeKA==",
         "dependencies": {
-          "Nethermind.Libp2p.Core": "1.2.1"
+          "Nethermind.Libp2p.Core": "1.2.3"
         }
       },
       "Nethermind.Libp2p.Protocols.Multistream": {
         "type": "CentralTransitive",
-        "requested": "[1.2.1, )",
-        "resolved": "1.2.1",
-        "contentHash": "84kI6li+zXJEc3pJEEE3PzHQdryFqoaz/Y+sakDbHT84mXUB/xVxjiWjV0d6y35ag7n3HF3HcT4dakl9+Pqm+Q==",
+        "requested": "[1.2.3, )",
+        "resolved": "1.2.3",
+        "contentHash": "W9PGzGoLq2B2t0VIrmoh/hxFnixN6Z7KFa9JYiobsFUPouIlWcNH/fJqSMT6/Se0VE5kQRKka9MZw6ZGg18KHQ==",
         "dependencies": {
-          "Nethermind.Libp2p.Core": "1.2.1"
+          "Nethermind.Libp2p.Core": "1.2.3"
         }
       },
       "Nethermind.Libp2p.Protocols.Noise": {
         "type": "CentralTransitive",
-        "requested": "[1.2.1, )",
-        "resolved": "1.2.1",
-        "contentHash": "CvFUaNi1BG2IGsYHuSLIdXUrftIMw7EpraTw4siKwMeZHmeGNy4SjMlA7iJDgOPW/9sNoGdoSR4pJosZB7mSwg==",
+        "requested": "[1.2.3, )",
+        "resolved": "1.2.3",
+        "contentHash": "V/oscdnGKtxaC0tRhSA3jTexMgrv/CEzq2j3qMUu0UMdfQwK0mX3a2kopqSOBlYzyJiBK0dGgZqUWW32WfnB/w==",
         "dependencies": {
-          "BouncyCastle.Cryptography": "2.6.2",
-          "Google.Protobuf": "3.33.1",
-          "Nethermind.Libp2p.Core": "1.2.1",
+          "BouncyCastle.Cryptography": "2.7.0",
+          "Google.Protobuf": "3.37.0",
+          "Nethermind.Libp2p.Core": "1.2.3",
           "Noise.NET": "1.0.0",
-          "libsodium": "1.0.20.1"
+          "libsodium": "1.0.22"
         }
       },
       "Nethermind.Libp2p.Protocols.Ping": {
         "type": "CentralTransitive",
-        "requested": "[1.2.1, )",
-        "resolved": "1.2.1",
-        "contentHash": "YR4xUACpJejaKw8V1Q5t0n1D5V7vyW6z0q9whyvWqPQRKpmPyUUCImOCTHWo3VJDOZKP9Oz5eFnh6Py69Yli6g==",
+        "requested": "[1.2.3, )",
+        "resolved": "1.2.3",
+        "contentHash": "Voh5urIcbLl8wmb4gkt8QprCMRXcGCn8wEXu/tANbT7LBqJ0j+86iesPMGSnRzFaDkObDZSp/6AD0yeJxO3RYw==",
         "dependencies": {
-          "Nethermind.Libp2p.Core": "1.2.1"
+          "Nethermind.Libp2p.Core": "1.2.3"
         }
       },
       "Nethermind.Libp2p.Protocols.Pubsub": {
         "type": "CentralTransitive",
-        "requested": "[1.2.1, )",
-        "resolved": "1.2.1",
-        "contentHash": "aJjQrf2AuYU07Icn2phxApYE7edJ8ZTfotDH1vzczMb4Vsr8r0k9mx5fCu8JwJDHbD3ea9mF3ng+4xQRJ9cWwQ==",
+        "requested": "[1.2.3, )",
+        "resolved": "1.2.3",
+        "contentHash": "2yQ0dtUmGpXXyL9dq6KYD6SXy/6Ww4PWst9gvH1nHykVN8XTxXuR8T5t9dOrPeTs8+2nHmYj7PmJbCDjFGjVwg==",
         "dependencies": {
-          "BouncyCastle.Cryptography": "2.6.2",
-          "Google.Protobuf": "3.33.1",
-          "Nethermind.Libp2p.Core": "1.2.1",
-          "Nethermind.Libp2p.Protocols.Identify": "1.2.1"
+          "BouncyCastle.Cryptography": "2.7.0",
+          "Google.Protobuf": "3.37.0",
+          "Nethermind.Libp2p.Core": "1.2.3",
+          "Nethermind.Libp2p.Protocols.Identify": "1.2.3"
         }
       },
       "Nethermind.Libp2p.Protocols.Quic": {
         "type": "CentralTransitive",
-        "requested": "[1.2.1, )",
-        "resolved": "1.2.1",
-        "contentHash": "ZVg/zikxzHS1PWNWehki9mrWrcP/uWPvHVzU3blcuAuYue0WAT23ZArbJLDVYvbIdzNfN3kJC0GGCN7fBrMIcg==",
+        "requested": "[1.2.3, )",
+        "resolved": "1.2.3",
+        "contentHash": "PQACl0N9btjq9tL3Ch3lXs/t4qdhBSQoDjSd9fywuKqn/WjnvPHeFF+X6+Ld9MGokjnZj0HEDpaTJXm9JmyU0w==",
         "dependencies": {
-          "BouncyCastle.Cryptography": "2.6.2",
-          "Nethermind.Libp2p.Core": "1.2.1"
+          "BouncyCastle.Cryptography": "2.7.0",
+          "Nethermind.Libp2p.Core": "1.2.3"
         }
       },
       "Nethermind.Libp2p.Protocols.Yamux": {
         "type": "CentralTransitive",
-        "requested": "[1.2.1, )",
-        "resolved": "1.2.1",
-        "contentHash": "JPlsfNVW5si40BQxzv3nAiHdA+eEX+LFe0j7fg8Wr9l34ilPmU+MwPXI+ex8uxDwfCYd4ebvJ2OHq1k8wWv2YA==",
+        "requested": "[1.2.3, )",
+        "resolved": "1.2.3",
+        "contentHash": "YlzvUzPwV0oUeySe79NubTUZATP3Ln8qzv3JtWR57bt3LV1ejFQVsrtEjaByQSeGRuylEL0mfnvJBhmlGU/P5w==",
         "dependencies": {
-          "Nethermind.Libp2p.Core": "1.2.1"
+          "Nethermind.Libp2p.Core": "1.2.3"
         }
       },
       "Nethermind.MclBindings": {
@@ -1580,9 +1593,9 @@
       },
       "NLog": {
         "type": "CentralTransitive",
-        "requested": "[5.5.1, )",
-        "resolved": "5.5.1",
-        "contentHash": "ZpLbXSi91tZJPjzNefE+3NugAkQtpWZpSLfZWJGcP1y8qMiXDKxW/nAQ+LYWo7GwH2iYsbKOdsLCK9S3BeRQxA=="
+        "requested": "[6.2.2, )",
+        "resolved": "6.2.2",
+        "contentHash": "Hoxigm/d7wY/+y4y2ILF2ERSojhxgLd8ASBZQbrnm52jB5NHkF4AWW5tZzMxJ/HTOp0bLwClGOokrA31iSXuMA=="
       },
       "NonBlocking": {
         "type": "CentralTransitive",
@@ -1668,9 +1681,9 @@
       },
       "YamlDotNet": {
         "type": "CentralTransitive",
-        "requested": "[18.1.1, )",
-        "resolved": "18.1.1",
-        "contentHash": "K/mJp2XLo+4WXQqCIQmY1wBg5rUOq/sNcVUqF5jukMswYKVVzOPMVMDTBfTCOvyLIk9CXSVemJBaIMu2aDHQIg=="
+        "requested": "[18.1.2, )",
+        "resolved": "18.1.2",
+        "contentHash": "tICOyA2dfHxfaz1zYUQuos988sMUk/EMjmZ+BR97Y0I6vdjwSdAsIiZM5ev8abxYc+8Sbej1mYCYT2J3sjJ98w=="
       },
       "ZstdSharp.Port": {
         "type": "CentralTransitive",
@@ -1682,14 +1695,20 @@
     "net11.0/linux-arm64": {
       "libsodium": {
         "type": "Transitive",
-        "resolved": "1.0.20.1",
-        "contentHash": "pkiceEqJDQFHjbga3k/oPfTVX9g+GKJZ1VrkuiLhaymt9YNw1Dr7cX9hNuZuNaWcr9WD0moW55k4pMwzQ7JaZQ=="
+        "resolved": "1.0.22",
+        "contentHash": "KPD9SloJFclrsjnhABu7dzWrcyYkwPbvx5l1gRSPAX/0n+OBtSiVCKtGFv4n+ecWUHU0tCG9LSSwoZZx673zBQ=="
       },
       "Ckzg.Bindings": {
         "type": "CentralTransitive",
         "requested": "[2.1.8.1680, )",
         "resolved": "2.1.8.1680",
         "contentHash": "SSJpHH7aXLUgCV4ism0fS91GyCDJ71JISXZfQcCoaYVaNDahgIQxWTQwj4vCnA85Inh3jr3sAn5Yt12vNthlBA=="
+      },
+      "Ethereum.LeanPq": {
+        "type": "CentralTransitive",
+        "requested": "[0.23.0-beta.3, )",
+        "resolved": "0.23.0-beta.3",
+        "contentHash": "r/acFc/qxUgUl2nRufGXPC6Wce9gkF22NzoGIpgjTGSlM1DOD1kJTJ7p73x3xcqmiSZgkc2S6jpNF06kQXrY2Q=="
       },
       "Microsoft.ClearScript.V8.Native.linux-arm64": {
         "type": "CentralTransitive",
@@ -1773,14 +1792,20 @@
     "net11.0/linux-x64": {
       "libsodium": {
         "type": "Transitive",
-        "resolved": "1.0.20.1",
-        "contentHash": "pkiceEqJDQFHjbga3k/oPfTVX9g+GKJZ1VrkuiLhaymt9YNw1Dr7cX9hNuZuNaWcr9WD0moW55k4pMwzQ7JaZQ=="
+        "resolved": "1.0.22",
+        "contentHash": "KPD9SloJFclrsjnhABu7dzWrcyYkwPbvx5l1gRSPAX/0n+OBtSiVCKtGFv4n+ecWUHU0tCG9LSSwoZZx673zBQ=="
       },
       "Ckzg.Bindings": {
         "type": "CentralTransitive",
         "requested": "[2.1.8.1680, )",
         "resolved": "2.1.8.1680",
         "contentHash": "SSJpHH7aXLUgCV4ism0fS91GyCDJ71JISXZfQcCoaYVaNDahgIQxWTQwj4vCnA85Inh3jr3sAn5Yt12vNthlBA=="
+      },
+      "Ethereum.LeanPq": {
+        "type": "CentralTransitive",
+        "requested": "[0.23.0-beta.3, )",
+        "resolved": "0.23.0-beta.3",
+        "contentHash": "r/acFc/qxUgUl2nRufGXPC6Wce9gkF22NzoGIpgjTGSlM1DOD1kJTJ7p73x3xcqmiSZgkc2S6jpNF06kQXrY2Q=="
       },
       "Microsoft.ClearScript.V8.Native.linux-arm64": {
         "type": "CentralTransitive",
@@ -1864,14 +1889,20 @@
     "net11.0/osx-arm64": {
       "libsodium": {
         "type": "Transitive",
-        "resolved": "1.0.20.1",
-        "contentHash": "pkiceEqJDQFHjbga3k/oPfTVX9g+GKJZ1VrkuiLhaymt9YNw1Dr7cX9hNuZuNaWcr9WD0moW55k4pMwzQ7JaZQ=="
+        "resolved": "1.0.22",
+        "contentHash": "KPD9SloJFclrsjnhABu7dzWrcyYkwPbvx5l1gRSPAX/0n+OBtSiVCKtGFv4n+ecWUHU0tCG9LSSwoZZx673zBQ=="
       },
       "Ckzg.Bindings": {
         "type": "CentralTransitive",
         "requested": "[2.1.8.1680, )",
         "resolved": "2.1.8.1680",
         "contentHash": "SSJpHH7aXLUgCV4ism0fS91GyCDJ71JISXZfQcCoaYVaNDahgIQxWTQwj4vCnA85Inh3jr3sAn5Yt12vNthlBA=="
+      },
+      "Ethereum.LeanPq": {
+        "type": "CentralTransitive",
+        "requested": "[0.23.0-beta.3, )",
+        "resolved": "0.23.0-beta.3",
+        "contentHash": "r/acFc/qxUgUl2nRufGXPC6Wce9gkF22NzoGIpgjTGSlM1DOD1kJTJ7p73x3xcqmiSZgkc2S6jpNF06kQXrY2Q=="
       },
       "Microsoft.ClearScript.V8.Native.linux-arm64": {
         "type": "CentralTransitive",
@@ -1955,14 +1986,20 @@
     "net11.0/osx-x64": {
       "libsodium": {
         "type": "Transitive",
-        "resolved": "1.0.20.1",
-        "contentHash": "pkiceEqJDQFHjbga3k/oPfTVX9g+GKJZ1VrkuiLhaymt9YNw1Dr7cX9hNuZuNaWcr9WD0moW55k4pMwzQ7JaZQ=="
+        "resolved": "1.0.22",
+        "contentHash": "KPD9SloJFclrsjnhABu7dzWrcyYkwPbvx5l1gRSPAX/0n+OBtSiVCKtGFv4n+ecWUHU0tCG9LSSwoZZx673zBQ=="
       },
       "Ckzg.Bindings": {
         "type": "CentralTransitive",
         "requested": "[2.1.8.1680, )",
         "resolved": "2.1.8.1680",
         "contentHash": "SSJpHH7aXLUgCV4ism0fS91GyCDJ71JISXZfQcCoaYVaNDahgIQxWTQwj4vCnA85Inh3jr3sAn5Yt12vNthlBA=="
+      },
+      "Ethereum.LeanPq": {
+        "type": "CentralTransitive",
+        "requested": "[0.23.0-beta.3, )",
+        "resolved": "0.23.0-beta.3",
+        "contentHash": "r/acFc/qxUgUl2nRufGXPC6Wce9gkF22NzoGIpgjTGSlM1DOD1kJTJ7p73x3xcqmiSZgkc2S6jpNF06kQXrY2Q=="
       },
       "Microsoft.ClearScript.V8.Native.linux-arm64": {
         "type": "CentralTransitive",
@@ -2046,14 +2083,20 @@
     "net11.0/win-arm64": {
       "libsodium": {
         "type": "Transitive",
-        "resolved": "1.0.20.1",
-        "contentHash": "pkiceEqJDQFHjbga3k/oPfTVX9g+GKJZ1VrkuiLhaymt9YNw1Dr7cX9hNuZuNaWcr9WD0moW55k4pMwzQ7JaZQ=="
+        "resolved": "1.0.22",
+        "contentHash": "KPD9SloJFclrsjnhABu7dzWrcyYkwPbvx5l1gRSPAX/0n+OBtSiVCKtGFv4n+ecWUHU0tCG9LSSwoZZx673zBQ=="
       },
       "Ckzg.Bindings": {
         "type": "CentralTransitive",
         "requested": "[2.1.8.1680, )",
         "resolved": "2.1.8.1680",
         "contentHash": "SSJpHH7aXLUgCV4ism0fS91GyCDJ71JISXZfQcCoaYVaNDahgIQxWTQwj4vCnA85Inh3jr3sAn5Yt12vNthlBA=="
+      },
+      "Ethereum.LeanPq": {
+        "type": "CentralTransitive",
+        "requested": "[0.23.0-beta.3, )",
+        "resolved": "0.23.0-beta.3",
+        "contentHash": "r/acFc/qxUgUl2nRufGXPC6Wce9gkF22NzoGIpgjTGSlM1DOD1kJTJ7p73x3xcqmiSZgkc2S6jpNF06kQXrY2Q=="
       },
       "Microsoft.ClearScript.V8.Native.linux-arm64": {
         "type": "CentralTransitive",
@@ -2137,14 +2180,20 @@
     "net11.0/win-x64": {
       "libsodium": {
         "type": "Transitive",
-        "resolved": "1.0.20.1",
-        "contentHash": "pkiceEqJDQFHjbga3k/oPfTVX9g+GKJZ1VrkuiLhaymt9YNw1Dr7cX9hNuZuNaWcr9WD0moW55k4pMwzQ7JaZQ=="
+        "resolved": "1.0.22",
+        "contentHash": "KPD9SloJFclrsjnhABu7dzWrcyYkwPbvx5l1gRSPAX/0n+OBtSiVCKtGFv4n+ecWUHU0tCG9LSSwoZZx673zBQ=="
       },
       "Ckzg.Bindings": {
         "type": "CentralTransitive",
         "requested": "[2.1.8.1680, )",
         "resolved": "2.1.8.1680",
         "contentHash": "SSJpHH7aXLUgCV4ism0fS91GyCDJ71JISXZfQcCoaYVaNDahgIQxWTQwj4vCnA85Inh3jr3sAn5Yt12vNthlBA=="
+      },
+      "Ethereum.LeanPq": {
+        "type": "CentralTransitive",
+        "requested": "[0.23.0-beta.3, )",
+        "resolved": "0.23.0-beta.3",
+        "contentHash": "r/acFc/qxUgUl2nRufGXPC6Wce9gkF22NzoGIpgjTGSlM1DOD1kJTJ7p73x3xcqmiSZgkc2S6jpNF06kQXrY2Q=="
       },
       "Microsoft.ClearScript.V8.Native.linux-arm64": {
         "type": "CentralTransitive",

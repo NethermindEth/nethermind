@@ -20,11 +20,10 @@ namespace Nethermind.Evm;
 /// <summary>Transaction-scoped context for an in-flight EIP-8141 frame transaction: the read-only envelope
 /// plus the approval state the outer loop advances and the <c>APPROVE</c> opcode writes.</summary>
 /// <remarks>One instance per transaction, not thread-safe: it is mutated by the single frame loop executing it.</remarks>
-/// <param name="sender">The transaction sender, and the default target and signer of frames and entries that name none.</param>
+/// <param name="sender">The transaction sender, and the default target of frames that name none.</param>
 /// <param name="nonce">The nonce the envelope was signed at: the account nonce, or the shared <c>nonce_seq</c> when
 /// <paramref name="nonceKeys"/> is set.</param>
 /// <param name="frames">The envelope's frames, in execution order.</param>
-/// <param name="signatures">The envelope's signature entries, already validated when execution begins.</param>
 /// <param name="transaction">The envelope <see cref="SigHash"/> is computed from on first read.</param>
 /// <param name="sigHash">The canonical signature hash when validation already computed it.</param>
 /// <param name="maxCost">The <c>max_cost</c> the payer's approval collects up front.</param>
@@ -35,7 +34,6 @@ public sealed class FrameTxContext(
     Address sender,
     ulong nonce,
     TxFrame[] frames,
-    TxFrameSignature[] signatures,
     Transaction transaction,
     ValueHash256? sigHash,
     in UInt256 maxCost,
@@ -43,7 +41,7 @@ public sealed class FrameTxContext(
     in UInt256 legacyNonce,
     UInt256[]? nonceKeys = null)
 {
-    /// <summary>The transaction sender: the default target of a frame and signer of an entry that names none.</summary>
+    /// <summary>The transaction sender: the default target of a frame that names none.</summary>
     public Address Sender { get; } = sender;
 
     /// <summary>The nonce the envelope was signed at; with <see cref="NonceKeys"/> set, the shared <c>nonce_seq</c>.</summary>
@@ -69,15 +67,42 @@ public sealed class FrameTxContext(
     /// <summary>The envelope's frames, in execution order.</summary>
     public TxFrame[] Frames { get; } = frames;
 
-    /// <summary>The envelope's signature entries, validated before the first frame runs.</summary>
-    public TxFrameSignature[] Signatures { get; } = signatures;
-
-    /// <summary>The hash entries carrying no explicit <c>msg</c> are taken to have signed.</summary>
-    /// <remarks>Computed on first read unless validation supplied it: only a canonical-hash signature entry and
-    /// <c>TXPARAM(0x08)</c> need it.</remarks>
-    public ValueHash256 SigHash => _sigHash ??= FrameTxSigHash.ComputeValue(transaction);
+    /// <summary>The canonical signature hash, which a proof frame with a zero <c>msg</c> proves.</summary>
+    /// <remarks>Computed on first read unless validation supplied it: only the default code reads it, for the VERIFY
+    /// approval and the set-delegate operation.</remarks>
+    public ValueHash256 SigHash => _sigHash ??= transaction.FrameSigHash is { } memo
+        ? memo.ValueHash256
+        : new ValueHash256(SigHashOfLength(FrameTxSigHash.WideLength)[..ValueHash256.MemorySize]);
 
     private ValueHash256? _sigHash = sigHash;
+
+    /// <summary>The signature hash of <paramref name="length"/> bytes, which a proof frame with a zero <c>msg</c> of that
+    /// length proves.</summary>
+    /// <remarks>The 32-byte hash is <see cref="SigHash"/>, so only a 40-byte read encodes and hashes the transaction again.</remarks>
+    /// <param name="length">32 or 40.</param>
+    public ReadOnlySpan<byte> SigHashOfLength(int length)
+    {
+        byte[] prefix = _sigHashPrefix ??= new byte[FrameTxSigHash.WideLength];
+        if (_sigHashPrefixLength < length)
+        {
+            if (length == ValueHash256.MemorySize)
+            {
+                ValueHash256 hash = SigHash;
+                hash.Bytes.CopyTo(prefix);
+            }
+            else
+            {
+                FrameTxSigHash.Compute(transaction, prefix);
+            }
+
+            _sigHashPrefixLength = Math.Max(_sigHashPrefixLength, length);
+        }
+
+        return prefix.AsSpan(0, length);
+    }
+
+    private byte[]? _sigHashPrefix;
+    private int _sigHashPrefixLength;
 
     /// <summary>The <c>max_cost</c> an approving payer is charged up front: <c>required_max_fee</c> at the block's
     /// base fees plus the largest tip the <c>max_fee</c> budget allows.</summary>
@@ -132,8 +157,114 @@ public sealed class FrameTxContext(
     /// <summary>A frame's target with the omitted-target encoding resolved to the sender.</summary>
     public Address ResolvedTarget(int frameIndex) => Frames[frameIndex].Target ?? Sender;
 
-    /// <summary>An entry's signer with the omitted-signer encoding resolved to the sender.</summary>
-    public Address ResolvedSigner(int signatureIndex) => Signatures[signatureIndex].Signer ?? Sender;
+    private HashSet<FrameClaim>? _claims;
+
+    /// <summary><c>HASCLAIM</c>: whether some proof frame's resolved target, left-padded, equals <paramref name="verifier"/>
+    /// and <c>resolve_claim</c> of its data equals <paramref name="claim"/> byte for byte, both length bytes included.</summary>
+    /// <remarks>The claims are fixed once the proof frames have run, so the set is built on first use and each test is a lookup.
+    /// A literal claim is a slice of the immutable frame data; only a claim over the signature hash gets its own buffer.
+    /// Validation admits only well-formed proof frames, all leading, so a transaction without a leading proof frame or a
+    /// <paramref name="claim"/> that is not exactly one well-formed claim misses without building the set.
+    /// As in a proof frame, a <c>msg</c> of exactly 32 or 40 zero bytes in <paramref name="claim"/> stands for the signature
+    /// hash of that length.</remarks>
+    [SkipLocalsInit]
+    public bool HasClaim(in ValueHash256 verifier, ReadOnlySpan<byte> claim)
+    {
+        if (Frames is not [{ IsProof: true }, ..] || !TxFrame.TryGetClaimLength(claim, out int length) || length != claim.Length)
+        {
+            return false;
+        }
+
+        HashSet<FrameClaim> claims = _claims ??= ResolveClaims();
+        if (!TxFrame.IsSigHashMsg(claim[(length - claim[1])..]))
+        {
+            return claims.GetAlternateLookup<FrameClaimProbe>().Contains(new FrameClaimProbe(verifier, claim));
+        }
+
+        Span<byte> resolved = stackalloc byte[TxFrame.MaxClaimLength];
+        resolved = resolved[..length];
+        ResolveClaim(claim, resolved);
+        return claims.GetAlternateLookup<FrameClaimProbe>().Contains(new FrameClaimProbe(verifier, resolved));
+    }
+
+    /// <summary>Whether some proof frame at <paramref name="verifier"/> proves the 66-byte claim <c>0x2020 || leftpad32(key) || msg</c>.</summary>
+    [SkipLocalsInit]
+    public bool HasClaim(Address verifier, Address key, in ValueHash256 msg)
+    {
+        Span<byte> claim = stackalloc byte[TxFrame.MinClaimLength];
+        claim[0] = TxFrame.MinClaimFieldLength;
+        claim[1] = TxFrame.MinClaimFieldLength;
+        AddressWord(key).Bytes.CopyTo(claim[TxFrame.ClaimHeaderLength..]);
+        msg.Bytes.CopyTo(claim[(TxFrame.ClaimHeaderLength + ValueHash256.MemorySize)..]);
+        return HasClaim(AddressWord(verifier), claim);
+    }
+
+    /// <summary>EIP-8141 <c>resolve_claim</c> of <paramref name="claim"/> over this transaction's signature hash.</summary>
+    /// <param name="claim">Exactly one well-formed claim, <c>k || m || key || msg</c>.</param>
+    /// <param name="destination">At least <c>claim.Length</c> bytes.</param>
+    public void ResolveClaim(ReadOnlySpan<byte> claim, Span<byte> destination)
+    {
+        int msgLength = claim[1];
+        TxFrame.ResolveClaim(claim, TxFrame.IsSigHashMsg(claim[^msgLength..]) ? SigHashOfLength(msgLength) : default, destination);
+    }
+
+    private HashSet<FrameClaim> ResolveClaims()
+    {
+        HashSet<FrameClaim> claims = [with(FrameClaimComparer.Instance)];
+        for (int i = 0; i < Frames.Length && Frames[i].IsProof; i++)
+        {
+            TxFrame frame = Frames[i];
+            ReadOnlyMemory<byte> claim = frame.Data[..frame.ClaimLength];
+            if (frame.ProvesSigHash)
+            {
+                byte[] resolved = new byte[claim.Length];
+                ResolveClaim(frame.GetClaim(), resolved);
+                claim = resolved;
+            }
+
+            claims.Add(new FrameClaim(AddressWord(ResolvedTarget(i)), claim));
+        }
+
+        return claims;
+    }
+
+    private static ValueHash256 AddressWord(Address address)
+    {
+        ValueHash256 word = default;
+        address.Bytes.CopyTo(word.BytesAsSpan[(ValueHash256.MemorySize - Address.Size)..]);
+        return word;
+    }
+
+    private readonly record struct FrameClaim(ValueHash256 Verifier, ReadOnlyMemory<byte> Claim);
+
+    private readonly ref struct FrameClaimProbe(in ValueHash256 verifier, ReadOnlySpan<byte> claim)
+    {
+        public readonly ValueHash256 Verifier = verifier;
+        public readonly ReadOnlySpan<byte> Claim = claim;
+    }
+
+    private sealed class FrameClaimComparer : IEqualityComparer<FrameClaim>, IAlternateEqualityComparer<FrameClaimProbe, FrameClaim>
+    {
+        public static readonly FrameClaimComparer Instance = new();
+
+        public bool Equals(FrameClaim x, FrameClaim y) => x.Verifier == y.Verifier && x.Claim.Span.SequenceEqual(y.Claim.Span);
+
+        public int GetHashCode(FrameClaim obj) => GetHashCode(obj.Verifier, obj.Claim.Span);
+
+        public bool Equals(FrameClaimProbe alternate, FrameClaim other) => alternate.Verifier == other.Verifier && alternate.Claim.SequenceEqual(other.Claim.Span);
+
+        public int GetHashCode(FrameClaimProbe alternate) => GetHashCode(alternate.Verifier, alternate.Claim);
+
+        public FrameClaim Create(FrameClaimProbe alternate) => new(alternate.Verifier, alternate.Claim.ToArray());
+
+        private static int GetHashCode(in ValueHash256 verifier, ReadOnlySpan<byte> claim)
+        {
+            HashCode hash = new();
+            hash.Add(verifier);
+            hash.AddBytes(claim);
+            return hash.ToHashCode();
+        }
+    }
 
     private const int NoOwner = -1;
 

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Buffers;
 using System.Buffers.Binary;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
@@ -77,8 +78,10 @@ internal sealed class TrieNodeLogView(TrieNodeLogShard shard, ArrayPoolList<Trie
         if (_misses != 0) Metrics.TrieNodeLogReads.AddBy(secondLevel ? TrieNodeLogLabel.SecondLevelMiss : TrieNodeLogLabel.Miss, _misses);
     }
 
-    /// <summary>Whether the shard holds the value for <paramref name="key"/> at this view's version; <paramref name="value"/> is null for a tombstone.</summary>
-    public bool TryGet(byte column, ReadOnlySpan<byte> key, out byte[]? value)
+    /// <summary>Whether the shard holds a record for <paramref name="key"/> at this view's version.</summary>
+    /// <param name="action">Receives the value unless the record is a tombstone; it must not keep the span past the call.</param>
+    /// <param name="exists">Whether the record is a value, passed to <paramref name="action"/>, rather than a tombstone.</param>
+    public bool TryGet<TArg>(byte column, scoped ReadOnlySpan<byte> key, ReadOnlySpanAction<byte, TArg> action, TArg arg, out bool exists) where TArg : allows ref struct
     {
         ulong hash = TrieNodeLogRecord.Hash(key);
         Span<byte> buffer = stackalloc byte[ReadBufferSize];
@@ -112,12 +115,13 @@ internal sealed class TrieNodeLogView(TrieNodeLogShard shard, ArrayPoolList<Trie
             if (!found) continue;
 
             Interlocked.Increment(ref walked ? ref _chainHits : ref _hits);
-            value = header.Type == TrieNodeLogRecord.Delete ? null : generation.ReadValue(offset, header, buffer, bytesRead);
+            exists = header.Type != TrieNodeLogRecord.Delete;
+            if (exists) action(generation.ReadValue(offset, header, buffer, bytesRead), arg);
             return true;
         }
 
         Interlocked.Increment(ref _misses);
-        value = null;
+        exists = false;
         return false;
     }
 

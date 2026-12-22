@@ -23,6 +23,7 @@ public interface IJsonRpcConfig : IConfig
             The max number of concurrent requests waiting in the exclusive (non-sharable) queue for:
 
             - `eth_getLogs`
+            - `eth_getFilterLogs`
             - `eth_newFilter`
             - `eth_newBlockFilter`
             - `eth_newPendingTransactionFilter`
@@ -167,6 +168,21 @@ public interface IJsonRpcConfig : IConfig
     public long MaxBufferedTraceLogSize { get; set; }
 
     [ConfigItem(
+        Description = "Allow inline JavaScript in debug traces and simulations. Enable only for trusted callers. Shipped tracers remain available by name.",
+        DefaultValue = "false")]
+    public bool EnableInlineJsTracers { get; set; }
+
+    [ConfigItem(
+        Description = "The max number of elements a JavaScript tracer can pass to one call of a collection built-in, such as `Array.prototype.fill`, `Array.from` or `Object.keys`. Larger calls fail the trace. `Array.prototype.sort` and `Array.prototype.toSorted` use the lower of this limit and 65536 elements. The default keeps calls below the V8 heap limit. Raise it for tracers that build larger collections.",
+        DefaultValue = "1048576")]
+    public int JsTracerMaxCollectionLength { get; set; }
+
+    [ConfigItem(
+        Description = "The max length, in characters, of the text a JavaScript tracer can pass to `JSON.parse`. Longer text fails the trace.",
+        DefaultValue = "33554432")]
+    public int JsTracerMaxJsonParseLength { get; set; }
+
+    [ConfigItem(
         Description = "The number of concurrent instances of the Debug RPC module (`debug_trace*`, `debug_getRawBlock`, etc.). Calls beyond this cap wait up to `Timeout`, then fail with `ModuleTimeout`. Defaults to the number of logical processors capped at 16.")]
     public int? DebugModuleConcurrentInstances { get; set; }
 
@@ -184,6 +200,7 @@ public interface IJsonRpcConfig : IConfig
             The number of concurrent instances for non-sharable calls:
 
             - `eth_getLogs`
+            - `eth_getFilterLogs`
             - `eth_newBlockFilter`
             - `eth_newFilter`
             - `eth_newPendingTransactionFilter`
@@ -362,4 +379,12 @@ public interface IJsonRpcConfig : IConfig
             """,
         DefaultValue = "false")]
     bool CompressTrustedResponses { get; set; }
+
+    [ConfigItem(
+        Description = """
+            Whether to process JSON-RPC requests to URLs without authentication on the thread that completed the socket read, rather than dispatching them to the thread pool.
+            In a benchmark with one in-flight request, cheap nonblocking calls ran faster by skipping extra scheduling hops. Cancellable HTTP calls yield once before module rental so a disconnect that has already signalled cancellation is observed before the request enters the module pool. A long synchronous call holds that thread until it returns, which can delay other requests under load. Responses, including WebSocket messages, are sent on the thread that writes them. WebSocket calls do not use the cancellation yield, so backlogged continuations can still run inline.
+            """,
+        DefaultValue = "false")]
+    bool PreferInlineScheduling { get; set; }
 }

@@ -129,16 +129,16 @@ namespace Nethermind.Network
         /// The simplest hack for now until it is cleaned further.
         /// Peer manager / peer pool responsibilities still not clearly separated.
         /// </summary>
-        private readonly ConcurrentDictionary<PublicKey, object> _nodesBeingAdded = new();
+        private readonly ConcurrentDictionary<PublicKey, object?> _nodesBeingAdded = new();
 
         /// <summary>
         /// New peer probably added via discovery app or some other form of discovery.
         /// </summary>
         /// <param name="sender"></param>
         /// <param name="nodeEventArgs"></param>
-        private void PeerPoolOnPeerAdded(object sender, PeerEventArgs nodeEventArgs)
+        private void PeerPoolOnPeerAdded(object? sender, PeerEventArgs nodeEventArgs)
         {
-            Peer peer = nodeEventArgs.Peer;
+            Peer peer = nodeEventArgs.Peer!;
             int newPeerPoolLength = _peerPool.PeerCount;
             Metrics.PeerCandidateCount = newPeerPoolLength;
             int currentMaxPeerPoolLength = Volatile.Read(ref _maxPeerPoolLength);
@@ -185,8 +185,9 @@ namespace Nethermind.Network
 
         private void PeerPoolOnPeerRemoved(object? sender, PeerEventArgs e)
         {
-            e.Peer.IsAwaitingConnection = false;
-            _peerPool.ActivePeers.TryRemove(e.Peer.Node.Id, out Peer _);
+            Peer peer = e.Peer!;
+            peer.IsAwaitingConnection = false;
+            RemoveActivePeer(peer.Node.Id, "peer removed");
         }
 
         public void Start()
@@ -624,7 +625,7 @@ namespace Nethermind.Network
                     continue;
                 }
 
-                (bool Result, NodeStatsEventType? DelayReason) delayResult = preCandidate.Stats.IsConnectionDelayed(nowUTC);
+                (bool Result, NodeStatsEventType? DelayReason) delayResult = preCandidate.Stats!.IsConnectionDelayed(nowUTC);
                 if (delayResult.Result)
                 {
                     _currentSelection.Counters.Increment(delayResult.DelayReason is { } reason ? FastEnum.ToString(reason) : string.Empty);
@@ -665,7 +666,7 @@ namespace Nethermind.Network
 
                 if (node is null) continue;
 
-                node.CurrentReputation = peer.Stats.CurrentNodeReputation(nowUTC);
+                node.CurrentReputation = peer.Stats!.CurrentNodeReputation(nowUTC);
             }
 
             CollectionsMarshal.AsSpan(_currentSelection.Candidates).Sort(default(PeerComparer));
@@ -751,7 +752,7 @@ namespace Nethermind.Network
             try
             {
                 int failedValidationCandidatesCount = 0;
-                foreach ((PublicKey key, Peer peer) in _peerPool.Peers)
+                foreach ((PublicKeyAsKey key, Peer peer) in _peerPool.Peers)
                 {
                     if (!peer.Node.IsStatic && !peer.Node.IsTrusted)
                     {
@@ -952,10 +953,10 @@ namespace Nethermind.Network
         /// <param name="session"></param>
         private void ProcessOutgoingConnection(ISession session)
         {
-            PublicKey id = session.RemoteNodeId;
+            PublicKey id = session.RemoteNodeId!;
             if (_logger.IsTrace) TraceProcessingOutgoing();
 
-            if (!_peerPool.ActivePeers.TryGetValue(id, out Peer peer))
+            if (!_peerPool.ActivePeers.TryGetValue(id, out Peer? peer))
             {
                 session.MarkDisconnected(DisconnectReason.DuplicatedConnection, DisconnectType.Local, "peer removed");
                 return;
@@ -996,7 +997,7 @@ namespace Nethermind.Network
             if (_logger.IsTrace) TraceProcessingIncoming();
 
             // if we have already initiated connection before
-            if (_peerPool.ActivePeers.TryGetValue(session.RemoteNodeId, out Peer existingActivePeer))
+            if (_peerPool.ActivePeers.TryGetValue(session.RemoteNodeId!, out Peer? existingActivePeer))
             {
                 AddSession(session, existingActivePeer);
                 return;
@@ -1011,13 +1012,13 @@ namespace Nethermind.Network
 
             try
             {
-                _nodesBeingAdded.TryAdd(session.RemoteNodeId, null);
+                _nodesBeingAdded.TryAdd(session.RemoteNodeId!, null);
                 Peer peer = _peerPool.GetOrAdd(session.Node);
                 AddSession(session, peer);
             }
             finally
             {
-                _nodesBeingAdded.TryRemove(session.RemoteNodeId, out _);
+                _nodesBeingAdded.TryRemove(session.RemoteNodeId!, out _);
             }
 
             [MethodImpl(MethodImplOptions.NoInlining)]
@@ -1047,7 +1048,7 @@ namespace Nethermind.Network
                 return false;
             }
 
-            (bool delayed, NodeStatsEventType? reason) = peer.Stats.IsConnectionDelayed(DateTime.UtcNow);
+            (bool delayed, NodeStatsEventType? reason) = peer.Stats!.IsConnectionDelayed(DateTime.UtcNow);
             if (delayed)
             {
                 if (_logger.IsTrace) TraceConnectionDelay(reason);
@@ -1188,7 +1189,7 @@ namespace Nethermind.Network
         {
             if (sessionDirection == ConnectionDirection.In)
             {
-                peer.Stats.AddNodeStatsHandshakeEvent(ConnectionDirection.In);
+                peer.Stats!.AddNodeStatsHandshakeEvent(ConnectionDirection.In);
                 peer.InSession = session;
             }
             else
@@ -1224,7 +1225,7 @@ namespace Nethermind.Network
 
         private (ISession Session, DisconnectReason Reason)? ResolveOppositeDirectionSessionConflict(ISession session, Peer peer, ConnectionDirection sessionDirection)
         {
-            ConnectionDirection directionToKeep = ChooseDirectionToKeep(session.RemoteNodeId);
+            ConnectionDirection directionToKeep = ChooseDirectionToKeep(session.RemoteNodeId!);
             if (session.Direction != directionToKeep)
             {
                 if (_logger.IsDebug) DebugSessionConflict(session, SessionConflictLogEvent.NewSessionAlreadyConnected, directionToKeep);
@@ -1280,7 +1281,7 @@ namespace Nethermind.Network
                     peer.IsAwaitingConnection = false;
                 }
 
-                if (_peerPool.ActivePeers.TryGetValue(session.RemoteNodeId, out Peer activePeer))
+                if (_peerPool.ActivePeers.TryGetValue(session.RemoteNodeId, out Peer? activePeer))
                 {
                     //we want to update reputation always
                     _stats.ReportDisconnect(session.Node, e.DisconnectType, e.DisconnectReason);
@@ -1320,9 +1321,9 @@ namespace Nethermind.Network
             }
         }
 
-        private void OnHandshakeComplete(object sender, EventArgs args)
+        private void OnHandshakeComplete(object? sender, EventArgs args)
         {
-            ISession session = (ISession)sender;
+            ISession session = (ISession)sender!;
             lock (_sessionLock)
             {
                 if (!_sessions.TryGetValue(session, out AdmissionState state))
@@ -1335,7 +1336,7 @@ namespace Nethermind.Network
                 if (session.Direction == ConnectionDirection.In)
                 {
                     if (state != AdmissionState.AwaitingHandshake) return;
-                    Node? poolNode = _peerPool.TryGet(session.Node.Id, out Peer existingPeer) ? existingPeer.Node : null;
+                    Node? poolNode = _peerPool.TryGet(session.Node.Id, out Peer? existingPeer) ? existingPeer.Node : null;
                     bool isPrivileged = poolNode is { IsStatic: true } or { IsTrusted: true };
 
                     // A privileged id may exceed the cap with one pending session, so false claims of it stay bounded.
@@ -1360,14 +1361,14 @@ namespace Nethermind.Network
                 else
                 {
                     ManageNewRemoteNodeId(session);
-                    if (!_peerPool.ActivePeers.TryGetValue(session.RemoteNodeId, out Peer peer))
+                    if (!_peerPool.ActivePeers.TryGetValue(session.RemoteNodeId!, out Peer? peer))
                     {
                         //Can happen when peer sent Disconnect message before handshake is done, it takes us a while to disconnect
                         if (_logger.IsTrace) TraceHandshakeWithoutActivePeer();
                         return;
                     }
 
-                    peer.Stats.AddNodeStatsHandshakeEvent(ConnectionDirection.Out);
+                    peer.Stats!.AddNodeStatsHandshakeEvent(ConnectionDirection.Out);
                 }
 
                 if (_logger.IsTrace) TraceSessionLifecycle(session, SessionLifecycleTraceEvent.HandshakeInitialized);
@@ -1398,7 +1399,7 @@ namespace Nethermind.Network
             Peer newPeer = _peerPool.Replace(session);
 
             RemoveActivePeer(session.ObsoleteRemoteNodeId, $"handshake difference old: {session.ObsoleteRemoteNodeId}, new: {session.RemoteNodeId}");
-            AddActivePeer(session.RemoteNodeId, newPeer, $"handshake difference old: {session.ObsoleteRemoteNodeId}, new: {session.RemoteNodeId}");
+            AddActivePeer(session.RemoteNodeId!, newPeer, $"handshake difference old: {session.ObsoleteRemoteNodeId}, new: {session.RemoteNodeId}");
             if (_logger.IsTrace) TraceRemoteNodeIdUpdated();
 
             [MethodImpl(MethodImplOptions.NoInlining)]

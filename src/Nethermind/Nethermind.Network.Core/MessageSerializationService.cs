@@ -86,7 +86,7 @@ public class MessageSerializationService : IMessageSerializationService
     // The constructor admits only a serializer of the message type it is registered for, so the cast cannot fail.
     private IMessageSerializer<T> GetSerializer<T>() where T : MessageBase
     {
-        if (!_serializers.TryGetValue(typeof(T).TypeHandle, out object serializer))
+        if (!_serializers.TryGetValue(typeof(T).TypeHandle, out object? serializer))
             ThrowNoSerializerRegistered<T>();
 
         return (IMessageSerializer<T>)serializer;

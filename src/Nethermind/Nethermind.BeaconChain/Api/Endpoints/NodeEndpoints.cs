@@ -4,6 +4,7 @@
 using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Multiformats.Address;
 using Multiformats.Base;
 using Multiformats.Hash;
 using Nethermind.BeaconChain.Api.Common;
@@ -18,7 +19,7 @@ using Nethermind.Libp2p.Core;
 namespace Nethermind.BeaconChain.Api.Endpoints;
 
 /// <summary><c>/eth/v1/node/*</c>: health, identity, version, syncing, and peer accounting.</summary>
-internal sealed class NodeEndpoints(BeaconApiHead view, SlotClock slotClock, IEngineDriver engine, LocalMetadataSource metadataSource, BeaconP2P? p2p = null, PeerManager? peerManager = null, BeaconDiscovery? discovery = null)
+internal sealed class NodeEndpoints(BeaconApiHead view, SlotClock slotClock, IEngineDriver engine, LocalMetadataSource metadataSource, BeaconP2P? p2p = null, BeaconPeerManager? peerManager = null, BeaconDiscovery? discovery = null)
 {
     [HttpGet("/eth/v1/node/health")]
     public IResult Health([FromQuery(Name = "syncing_status")] int? syncingStatus)
@@ -52,10 +53,11 @@ internal sealed class NodeEndpoints(BeaconApiHead view, SlotClock slotClock, IEn
         }
 
         string peerIdString = peerId.ToString()!;
-        string[] p2pAddresses = new string[p2p.ListenAddresses.Count];
+        IReadOnlyList<Multiaddress> listenAddresses = p2p.ListenAddresses;
+        string[] p2pAddresses = new string[listenAddresses.Count];
         for (int i = 0; i < p2pAddresses.Length; i++)
         {
-            p2pAddresses[i] = $"{p2p.ListenAddresses[i]}/p2p/{peerIdString}";
+            p2pAddresses[i] = $"{listenAddresses[i]}/p2p/{peerIdString}";
         }
 
         MetadataDto metadata = new(

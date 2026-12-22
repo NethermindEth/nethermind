@@ -87,6 +87,14 @@ public class Eth72ProtocolHandlerTests
 
         _syncManager = Substitute.For<ISyncServer>();
         _transactionPool = Substitute.For<ITxPool>();
+        _transactionPool.NotifyAboutTx(
+            Arg.Any<ValueHash256>(),
+            Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>(),
+            out Arg.Any<long>()).Returns(callInfo =>
+            {
+                callInfo[2] = 1L;
+                return AnnounceResult.RequestRequired;
+            });
         _transactionPool.MergeBlobCells(Arg.Any<Hash256>(), Arg.Any<BlobCellMask>(), Arg.Any<byte[][]>())
             .Returns(BlobCellMergeResult.TransactionUnavailable);
         _gossipPolicy = Substitute.For<IGossipPolicy>();
@@ -462,7 +470,6 @@ public class Eth72ProtocolHandlerTests
         // The elided network-encoding size is not present in legacy entries.
         MempoolTransaction tx = BuildBlobTransaction(fullProvider: true);
         LightTransaction legacyLightTx = new(
-            timestamp: tx.Timestamp,
             sender: tx.SenderAddress!,
             nonce: (ulong)tx.Nonce,
             hash: tx.Hash!,
@@ -815,7 +822,7 @@ public class Eth72ProtocolHandlerTests
         HandleIncomingStatusMessage();
         HandleZeroMessage(message, Eth72MessageCode.NewPooledTransactionHashes);
 
-        _transactionPool.DidNotReceive().NotifyAboutTx(rejectedHash, Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>());
+        _transactionPool.DidNotReceive().NotifyAboutTx(rejectedHash, Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>(), out Arg.Any<long>());
         using (Assert.EnterMultipleScope())
         {
             Assert.That(WasPooledTransactionRequested(rejectedHash), Is.False);
@@ -1322,7 +1329,7 @@ public class Eth72ProtocolHandlerTests
         HandleIncomingStatusMessage();
         HandleZeroMessage(announcement, Eth72MessageCode.NewPooledTransactionHashes);
 
-        _transactionPool.DidNotReceive().NotifyAboutTx(hash, Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>());
+        _transactionPool.DidNotReceive().NotifyAboutTx(hash, Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>(), out Arg.Any<long>());
         Assert.That(WasPooledTransactionRequested(hash), Is.False);
     }
 
@@ -3227,8 +3234,9 @@ public class Eth72ProtocolHandlerTests
         _transactionPool.Received(1).MergeBlobCells(tx.Hash!, cellMask, Arg.Any<byte[][]>());
     }
 
-    [Test]
-    public void should_re_request_ambiguous_buffered_tuple_when_blob_tx_becomes_pending()
+    [TestCase(BlobCellMergeResult.InvalidCells)]
+    [TestCase(BlobCellMergeResult.RecoveryFailed)]
+    public void should_retry_only_ambiguous_buffered_cells_when_blob_tx_becomes_pending(BlobCellMergeResult result)
     {
         RecreateHandler();
         HandleIncomingStatusMessage();
@@ -3247,7 +3255,7 @@ public class Eth72ProtocolHandlerTests
 
         _transactionPool.NotifyAboutTx(tx.Hash!, Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>())
             .Returns(AnnounceResult.RequestRequired);
-        _transactionPool.MergeBlobCells(tx.Hash!, cellMask, Arg.Any<byte[][]>()).Returns(BlobCellMergeResult.InvalidCells);
+        _transactionPool.MergeBlobCells(tx.Hash!, cellMask, Arg.Any<byte[][]>()).Returns(result);
 
         using NewPooledTransactionHashesMessage72 announcement = new(
             [(byte)TxType.Blob],
@@ -3266,7 +3274,7 @@ public class Eth72ProtocolHandlerTests
         HandleZeroMessage(announcement, Eth72MessageCode.NewPooledTransactionHashes);
         _sparseBlobPoolPeerRegistry.AddPeer(otherPeer);
         _sparseBlobPoolPeerRegistry.RecordAnnouncement(otherPeer, tx.Hash!, cellMask);
-        using CellsMessage72 message = new(GetLastGetCellsRequestId(tx.Hash!, cellMask), [tx.Hash!], [invalidCells], cellMask.ToBytes());
+        using CellsMessage72 message = new(GetLastGetCellsRequestId(tx.Hash!, cellMask), [tx.Hash!], [result == BlobCellMergeResult.InvalidCells ? invalidCells : cells], cellMask.ToBytes());
         HandleZeroMessage(message, Eth72MessageCode.Cells);
 
         txAvailable = true;
@@ -3274,6 +3282,12 @@ public class Eth72ProtocolHandlerTests
 
         _transactionPool.Received(1).MergeBlobCells(tx.Hash!, cellMask, Arg.Any<byte[][]>());
         _session.DidNotReceive().InitiateDisconnect(Arg.Any<DisconnectReason>(), Arg.Any<string>());
+        if (result == BlobCellMergeResult.RecoveryFailed)
+        {
+            Assert.That(otherPeer.CellRequests, Is.Empty);
+            return;
+        }
+
         Assert.That(otherPeer.CellRequests, Has.Count.EqualTo(1));
         Assert.That(otherPeer.CellRequests[0], Is.EqualTo((tx.Hash!, cellMask)));
     }
@@ -4869,32 +4883,6 @@ public class Eth72ProtocolHandlerTests
             Arg.Is<MempoolTransaction>(submittedTx => HasExpectedSparseCells(submittedTx, tx.Hash!, cellMask, cells.Length)),
             TxHandlingOptions.None);
         Assert.That(peer.Disconnects, Is.Empty);
-    }
-
-    [Test]
-    public void registry_should_forget_invalid_blob_proofs_verdict_before_submitting_full_blob_tx()
-    {
-        MempoolTransaction tx = Build.A.Transaction
-            .WithShardBlobTxTypeAndFields(spec: Osaka.Instance)
-            .WithNonce(0UL)
-            .SignedAndResolved()
-            .MempoolTestObject;
-
-        using SparseBlobPoolPeerRegistry registry = new(_transactionPool, new BlobCustodyTracker(), RunImmediatelyScheduler.Instance, LimboLogs.Instance);
-        TestSparseBlobPeer peer = new(TestItem.PublicKeyC);
-        _transactionPool.ForgetInvalidBlobProofs(tx.Hash!).Returns(true);
-        _transactionPool.SubmitTx(tx, TxHandlingOptions.None).Returns(AcceptTxResult.Accepted);
-
-        registry.AddPeer(peer);
-        AcceptTxResult? result = registry.RecordTransaction(peer, tx);
-
-        Assert.That(result, Is.EqualTo(AcceptTxResult.Accepted));
-        Received.InOrder(() =>
-        {
-            _transactionPool.ForgetInvalidBlobProofs(tx.Hash!);
-            _transactionPool.SubmitTx(tx, TxHandlingOptions.None);
-        });
-        _transactionPool.Received(1).SubmitTx(tx, TxHandlingOptions.None);
     }
 
     [Test]
@@ -7996,7 +7984,7 @@ public class Eth72ProtocolHandlerTests
                 x[1] = BuildElidedBlobTransaction(tx);
                 return true;
             });
-        _transactionPool.TryGetPendingTransaction(tx.Hash!, out Arg.Any<MempoolTransaction>())
+        _transactionPool.TryGetPendingTransactionByFullHash(FrameTxHash.GetFullHash(tx.Transaction), out Arg.Any<MempoolTransaction>())
             .Returns(x =>
             {
                 x[1] = tx;
@@ -8004,7 +7992,7 @@ public class Eth72ProtocolHandlerTests
             });
 
         _deliveredMessages.Clear();
-        using GetPooledTransactionsMessage serveRequest = new(new[] { tx.Hash!.ValueHash256 }.ToPooledList());
+        using GetPooledTransactionsMessage serveRequest = new(new[] { FrameTxHash.GetFullHash(tx.Transaction).ValueHash256 }.ToPooledList());
         HandleZeroMessage(serveRequest, Eth66MessageCode.GetPooledTransactions);
 
         MempoolTransaction servedTx = _deliveredMessages.OfType<PooledTransactionsMessage>().Single().EthMessage.Transactions[0];
@@ -8019,7 +8007,7 @@ public class Eth72ProtocolHandlerTests
 
         _deliveredMessages.Clear();
         using NewPooledTransactionHashesMessage72 announcement = new(
-            [(byte)TxType.FrameTx], [announcedSize], [tx.Hash!], BlobCellMask.Empty.ToBytes());
+            [(byte)TxType.FrameTx], [announcedSize], [FrameTxHash.GetFullHash(tx.Transaction)], BlobCellMask.Empty.ToBytes());
         HandleZeroMessage(announcement, Eth72MessageCode.NewPooledTransactionHashes);
 
         using (Assert.EnterMultipleScope())
@@ -8029,7 +8017,7 @@ public class Eth72ProtocolHandlerTests
                 "cells are requested for type-3 only");
         }
 
-        long requestId = GetLastGetPooledTransactionsRequestId(tx.Hash!);
+        long requestId = GetLastGetPooledTransactionsRequestId(FrameTxHash.GetFullHash(tx.Transaction));
         using PooledTransactionsMessage66 response = new(
             requestId, new PooledTransactionsMessage65(new[] { servedTx }.ToPooledList()));
         HandleZeroMessage(response, Eth66MessageCode.PooledTransactions);
@@ -8060,10 +8048,10 @@ public class Eth72ProtocolHandlerTests
 
         // Announced at the elided size, so the shape check passes and sidecar validation is what must reject it.
         using NewPooledTransactionHashesMessage72 announcement = new(
-            [(byte)TxType.FrameTx], [elidedTx.GetLength()], [tx.Hash!], BlobCellMask.Empty.ToBytes());
+            [(byte)TxType.FrameTx], [elidedTx.GetLength()], [FrameTxHash.GetFullHash(tx.Transaction)], BlobCellMask.Empty.ToBytes());
         HandleZeroMessage(announcement, Eth72MessageCode.NewPooledTransactionHashes);
 
-        long requestId = GetLastGetPooledTransactionsRequestId(tx.Hash!);
+        long requestId = GetLastGetPooledTransactionsRequestId(FrameTxHash.GetFullHash(tx.Transaction));
         using PooledTransactionsMessage66 response = new(
             requestId, new PooledTransactionsMessage65(new[] { elidedTx }.ToPooledList()));
         HandleZeroMessage(response, Eth66MessageCode.PooledTransactions);
@@ -8085,7 +8073,6 @@ public class Eth72ProtocolHandlerTests
         Transaction tx = mempoolTx.Transaction;
         tx.Type = TxType.FrameTx;
         tx.Frames = [];
-        tx.FrameSignatures = [];
         tx.Hash = tx.CalculateHash();
         return mempoolTx;
     }

@@ -325,10 +325,17 @@ public partial class DebugRpcModuleTests
             MaxFeePerGas = 0,
             MaxPriorityFeePerGas = 0,
             Frames = [
+                new FrameForRpc
+                {
+                    Mode = (byte)FrameMode.Proof,
+                    Target = Eip8141Constants.Secp256k1VerifierAddress,
+                    ExecutionGas = FrameTxTestFrames.Secp256k1ProofGas,
+                    StateGas = 0,
+                    Data = FrameTxTestFrames.ProofData(TestItem.AddressC.Bytes, default, new byte[Eip8141Constants.Secp256k1ProofLength]),
+                },
                 new FrameForRpc { Mode = (byte)FrameMode.Verify, Flags = (byte)FrameFlags.ApproveExecutionAndPayment, ExecutionGas = 50_000 },
                 new FrameForRpc { Mode = (byte)FrameMode.Sender, Target = TestItem.AddressB, ExecutionGas = 50_000 }
-            ],
-            Signatures = [new FrameSignatureForRpc { Scheme = TxFrameSignature.SchemeSecp256k1 }]
+            ]
         };
         object options = new
         {

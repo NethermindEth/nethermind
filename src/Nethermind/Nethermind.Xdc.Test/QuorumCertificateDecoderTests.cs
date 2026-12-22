@@ -56,13 +56,11 @@ internal class QuorumCertificateDecoderTests
     }
 
     [Test]
-    public void BlockRoundInfo_decodes_with_a_trailing_item()
+    public void BlockRoundInfo_rejects_a_trailing_item()
     {
         XdcBlockInfoDecoder decoder = new();
         BlockRoundInfo info = new(Hash256.Zero, 2, 3);
 
-        BlockRoundInfo? decoded = decoder.Decode(RlpTestHelper.WithTrailingItem(decoder.Encode(info)));
-
-        Assert.That(decoded, Is.EqualTo(info).UsingXdcComparer());
+        Assert.That(() => decoder.Decode(RlpTestHelper.WithTrailingItem(decoder.Encode(info))), Throws.TypeOf<RlpReaderException>());
     }
 }

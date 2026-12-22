@@ -97,8 +97,8 @@ public class BlockTransactionsViewTests
                 foreach ((string secondName, Transaction second) in transactions)
                 {
                     Block block = Build.A.Block.WithNumber(25_000_000).WithBaseFeePerGas(7).WithTransactions(first, second).TestObject;
-                    BlockForRpc view = new(block, includeFullTransactionData: true, MainnetSpecProvider.Instance);
-                    BlockForRpc materialized = new(block, includeFullTransactionData: true, MainnetSpecProvider.Instance) { Transactions = view.Transactions!.Full };
+                    BlockForRpc view = new(block, null, includeFullTransactionData: true, MainnetSpecProvider.Instance);
+                    BlockForRpc materialized = new(block, null, includeFullTransactionData: true, MainnetSpecProvider.Instance) { Transactions = view.Transactions!.Full };
 
                     Assert.That(Serialize(view), Is.EqualTo(Serialize(materialized)), $"{firstName} then {secondName}");
                 }
@@ -109,7 +109,7 @@ public class BlockTransactionsViewTests
     public void Full_builds_new_objects_on_each_access()
     {
         Block block = Build.A.Block.WithTransactions(DiverseTransactions().Select(static t => t.Tx).Take(3).ToArray()).TestObject;
-        BlockTransactions transactions = new BlockForRpc(block, includeFullTransactionData: true, MainnetSpecProvider.Instance).Transactions!;
+        BlockTransactions transactions = new BlockForRpc(block, null, includeFullTransactionData: true, MainnetSpecProvider.Instance).Transactions!;
 
         TransactionForRpc[] first = transactions.Full!;
         first[0].Hash = TestItem.KeccakH;
@@ -128,7 +128,7 @@ public class BlockTransactionsViewTests
         // Built directly with a known size, so no RLP encoding, which needs a decoder for the type, runs first.
         Block block = new(Build.A.BlockHeader.TestObject, [unknown], []) { EncodedSize = 100 };
 
-        Assert.That(() => new BlockForRpc(block, includeFullTransactionData: true, MainnetSpecProvider.Instance), Throws.ArgumentException);
+        Assert.That(() => new BlockForRpc(block, null, includeFullTransactionData: true, MainnetSpecProvider.Instance), Throws.ArgumentException);
     }
 
     [Test]
@@ -143,8 +143,8 @@ public class BlockTransactionsViewTests
         }
 
         Block block = Build.A.Block.WithNumber(1).WithBaseFeePerGas(7).WithTransactions(transactions).TestObject;
-        BlockForRpc view = new(block, includeFullTransactionData: true, MainnetSpecProvider.Instance);
-        BlockForRpc materialized = new(block, includeFullTransactionData: true, MainnetSpecProvider.Instance);
+        BlockForRpc view = new(block, null, includeFullTransactionData: true, MainnetSpecProvider.Instance);
+        BlockForRpc materialized = new(block, null, includeFullTransactionData: true, MainnetSpecProvider.Instance);
         ArrayBufferWriter<byte> buffer = new(1 << 20);
 
         long fromView = MinAllocated(() => Write(view, buffer));
@@ -196,8 +196,8 @@ public class BlockTransactionsViewTests
         Transaction keyedFrame = FrameTx(SelfVerify(PrefixFrameGas), OnlyVerify());
         keyedFrame.NonceKeys = [1, 2];
 
-        Transaction signedFrame = FrameTx(SelfVerify(PrefixFrameGas));
-        signedFrame.FrameSignatures = [new TxFrameSignature(1, TestItem.AddressC, new byte[] { 1 }, new byte[] { 2, 3 })];
+        Transaction signedFrame = FrameTx(Proof(Eip8141Constants.Secp256k1VerifierAddress, TestItem.AddressC.Bytes, new byte[] { 1 }, new byte[] { 2, 3 }, Secp256k1ProofGas),
+            SelfVerify(PrefixFrameGas));
         signedFrame.MaxFee = 3;
         signedFrame.BlobVersionedHashes = [TestItem.KeccakE.BytesToArray()];
 

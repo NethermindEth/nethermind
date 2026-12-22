@@ -10,9 +10,8 @@ namespace Nethermind.Network.P2P.Subprotocols.Snap.V1.Messages
 {
     public class GetAccountRangeMessageSerializer : SnapSerializerBase<GetAccountRangeMessage>
     {
-        protected override GetAccountRangeMessage Deserialize(ref RlpReader reader)
+        protected override void Deserialize(ref RlpReader reader, GetAccountRangeMessage message)
         {
-            GetAccountRangeMessage message = new();
             RlpReader ctx = reader.EnterSequence(out int itemLength);
 
             message.RequestId = ctx.DecodeLong();
@@ -20,7 +19,6 @@ namespace Nethermind.Network.P2P.Subprotocols.Snap.V1.Messages
             message.ResponseBytes = ctx.DecodeLong();
 
             reader.ExitSequenceIgnoringRest(ctx, itemLength);
-            return message;
         }
 
         protected override void Serialize(ref RlpWriter writer, GetAccountRangeMessage message)

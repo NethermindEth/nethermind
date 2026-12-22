@@ -8,6 +8,7 @@ using Nethermind.Consensus.Producers;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
+using Nethermind.Crypto;
 using Nethermind.Int256;
 using Nethermind.Serialization.Json;
 using Nethermind.Serialization.Rlp;
@@ -221,16 +222,13 @@ public class ExecutionPayload : IExecutionPayloadParams, IExecutionPayloadFactor
     /// <summary>
     /// Creates the execution block from payload.
     /// </summary>
-    /// <param name="totalDifficulty">A total difficulty of the block.</param>
     /// <returns>The decoded execution block or a decoding error.</returns>
-    public virtual Result<Block> TryGetBlock(UInt256? totalDifficulty = null)
+    public virtual Result<Block> TryGetBlock()
     {
         if (PayloadAttributes.GetWithdrawalsCountError(Withdrawals) is { } withdrawalsCountError)
         {
             return withdrawalsCountError;
         }
-
-        byte[][] encodedTransactions = Transactions;
 
         Result<Transaction[]> transactions = TryGetTransactions();
         if (transactions.IsError)
@@ -238,7 +236,30 @@ public class ExecutionPayload : IExecutionPayloadParams, IExecutionPayloadFactor
             return transactions.Error;
         }
 
-        BlockHeader header = new(
+        Block block = new(BuildHeader(), new BlockBody(transactions.Data, [], Withdrawals))
+        {
+            EncodedTransactions = Transactions
+        };
+        return block;
+    }
+
+    /// <summary>Calculates the block hash from the payload fields without decoding the transactions or the block access list.</summary>
+    /// <returns>The block hash, or <c>null</c> when the withdrawals cannot form a block.</returns>
+    /// <remarks>Hashes the encoded transactions and the encoded block access list, so a rejection path does no decoding.</remarks>
+    internal Hash256? CalculateHashWithoutDecoding()
+    {
+        if (PayloadAttributes.GetWithdrawalsCountError(Withdrawals) is not null) return null;
+
+        BlockHeader header = BuildHeader();
+        if (BlockAccessList is { } encodedBlockAccessList) header.BlockAccessListHash = Keccak.Compute(encodedBlockAccessList);
+        // EIP-1559: every engine payload has a base fee, so the hash includes it even when it is zero.
+        return header.CalculateHash(RlpBehaviors.Eip1559Header);
+    }
+
+    /// <summary>Builds the block header from the payload fields.</summary>
+    /// <remarks>Does not set <see cref="BlockHeader.BlockAccessListHash"/>, which needs the block access list checked first.</remarks>
+    private protected virtual BlockHeader BuildHeader() =>
+        new(
             ParentHash,
             Keccak.OfAnEmptySequenceRlp,
             FeeRecipient,
@@ -258,17 +279,9 @@ public class ExecutionPayload : IExecutionPayloadParams, IExecutionPayloadFactor
             MixHash = PrevRandao,
             Author = FeeRecipient,
             IsPostMerge = true,
-            TotalDifficulty = totalDifficulty,
-            TxRoot = TransactionsRoot ??= TxTrie.CalculateRoot(encodedTransactions),
             WithdrawalsRoot = BuildWithdrawalsRoot(),
+            TxRoot = TransactionsRoot ??= PendingRoot?.GetTransactionsRoot(Transactions) ?? TxTrie.CalculateRoot(Transactions),
         };
-
-        Block block = new(header, new BlockBody(transactions.Data, [], Withdrawals))
-        {
-            EncodedTransactions = encodedTransactions
-        };
-        return block;
-    }
 
     internal PayloadAttributes.WithdrawalCommitment? PreparedWithdrawals { get; set; }
 
@@ -280,9 +293,29 @@ public class ExecutionPayload : IExecutionPayloadParams, IExecutionPayloadFactor
             ? new Hash256(commitment.Root) : WithdrawalTrie.CalculateRoot(withdrawals);
     }
 
+    /// <summary>Returns an error when a withdrawal entry or its address is missing, otherwise <c>null</c>.</summary>
+    /// <remarks>The withdrawals root encodes each address, so a missing one cannot reach the block hash check.</remarks>
+    internal string? GetWithdrawalEntryError()
+    {
+        if (Withdrawals is not { } withdrawals) return null;
+
+        foreach (Withdrawal? withdrawal in withdrawals)
+        {
+            if (withdrawal?.Address is null) return "Withdrawal entries must have an address";
+        }
+
+        return null;
+    }
+
     protected Transaction[]? _transactions = null;
 
     internal Hash256? TransactionsRoot { get; set; }
+    internal ITransactionRootSource? PendingRoot { get; set; }
+
+    internal interface ITransactionRootSource
+    {
+        Hash256? GetTransactionsRoot(byte[][] transactions);
+    }
 
     /// <summary>
     /// Decodes and returns an array of <see cref="Transaction"/> from <see cref="Transactions"/>.
@@ -326,7 +359,7 @@ public class ExecutionPayload : IExecutionPayloadParams, IExecutionPayloadFactor
             1 when spec.WithdrawalsEnabled => "ExecutionPayloadV2 expected",
             > 1 when !spec.WithdrawalsEnabled => "ExecutionPayloadV1 expected",
             _ => actualVersion > version ? $"ExecutionPayloadV{version} expected" : null
-        };
+        } ?? GetWithdrawalEntryError();
 
         return error is null ? ValidationResult.Success : ValidationResult.Fail;
     }

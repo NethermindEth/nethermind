@@ -99,6 +99,9 @@ public interface ITreeSyncStore
     void PublishVerifiedRoot(BlockHeader pivotHeader) =>
         throw new InvalidOperationException("This tree sync store does not support publishing a verified root.");
 
+    /// <summary>Releases transient resources retained for a published intermediate state.</summary>
+    void ReleaseVerifiedRoot() { }
+
     /// <summary>Verifies the state staged by sync against the pivot before it is finalized.</summary>
     /// <remarks>The default is a fail-closed unsupported operation for backends without a verifier.</remarks>
     /// <returns>Whether the staged state is complete and consistent.</returns>

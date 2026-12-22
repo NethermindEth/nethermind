@@ -35,27 +35,23 @@ public interface ISingleCallWitnessCollector
     /// Execute a single call at the given block's state and collect the execution witness.
     /// </summary>
     /// <param name="blockHeader">Block whose post-state to execute against</param>
-    /// <param name="transaction">The call transaction to execute</param>
+    /// <param name="prepareCall">Prepares the transaction against the state recorded in the witness.</param>
     /// <param name="cancellationToken">Aborts the EVM run if it outlives the caller's deadline (e.g. the RPC timeout).</param>
     /// <returns>The call's return data, eth_call-style success/error flags, and the execution witness containing all state data accessed during the call.</returns>
-    SingleCallWitnessResult ExecuteCallAndCollectWitness(BlockHeader blockHeader, Transaction transaction, CancellationToken cancellationToken = default);
+    SingleCallWitnessResult ExecuteCallAndCollectWitness(BlockHeader blockHeader, Func<IAccountStateProvider, Transaction> prepareCall, CancellationToken cancellationToken = default);
 }
 
 public class SingleCallWitnessCollector(
     WitnessGeneratingWorldState worldState,
     ITransactionProcessor transactionProcessor) : ISingleCallWitnessCollector
 {
-    public SingleCallWitnessResult ExecuteCallAndCollectWitness(BlockHeader blockHeader, Transaction transaction, CancellationToken cancellationToken = default)
+    public SingleCallWitnessResult ExecuteCallAndCollectWitness(BlockHeader blockHeader, Func<IAccountStateProvider, Transaction> prepareCall, CancellationToken cancellationToken = default)
     {
         // Uses blockHeader (not parentHeader) intentionally: for a single call we want the
         // post-state of the target block. Block-level witness uses parentHeader because it
         // needs the pre-state to re-execute the block's transactions.
         using IDisposable _ = worldState.BeginScope(blockHeader);
-        // Mirror BlockchainBridge.CallAndRestore: ignore the caller-supplied nonce and resolve it
-        // from the scoped state. Without this, a proof_call request that includes `from` but omits
-        // `nonce` fails pre-VM validation (e.g. TransactionNonceTooHigh) before the EVM runs, and
-        // diverges from eth_call which performs the same ignore-nonce step.
-        transaction.Nonce = worldState.GetNonce(transaction.SenderAddress!);
+        Transaction transaction = prepareCall(worldState);
 
         // Even on revert, the witness captures all accessed state and the tracer records the revert
         // payload via MarkAsFailed. The cancellation tracer aborts a run that outlives the caller's deadline:

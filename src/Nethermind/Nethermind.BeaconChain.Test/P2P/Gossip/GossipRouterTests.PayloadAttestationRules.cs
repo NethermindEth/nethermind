@@ -12,7 +12,6 @@ using Nethermind.Core.Crypto;
 using Nethermind.Db;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Protocols.Pubsub;
-using Nethermind.Logging;
 using Snappier;
 using static Nethermind.BeaconChain.Test.Types.SignedBeaconBlockBuilders;
 
@@ -32,7 +31,7 @@ public partial class GossipRouterTests
         ManualTimestamper time = new(SepoliaSlotStart(PtcSlot).AddSeconds(6));
         BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>(), Sepolia);
         if (held) store.PutForkedBlock(PtcBlockRoot, new ForkedSignedBeaconBlock.OfGloas(CreateMinimalGloasBlock(PtcSlot)));
-        GossipRouter router = new(Sepolia, new SlotClock(Sepolia, time), LimboLogs.Instance, store, failedBlocks: failed);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, new SlotClock(Sepolia, time), store, failedBlocks: failed);
         int received = 0;
         router.PayloadAttestationMessageReceived += (_, _) => received++;
         PayloadAttestationMessage vote = PtcVote(PtcBlockRoot, (ulong)((long)PtcSlot + slotOffset));
@@ -506,7 +505,7 @@ public partial class GossipRouterTests
     public void Payload_attestation_pairs_of_slots_that_can_no_longer_be_voted_are_dropped()
     {
         ManualTimestamper timestamper = new(SepoliaSlotStart(PtcSlot).AddMilliseconds(9000));
-        GossipRouter router = new(Sepolia, new SlotClock(Sepolia, timestamper), LimboLogs.Instance);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, new SlotClock(Sepolia, timestamper));
         PayloadAttestationMessage old = PtcVote(PtcBlockRoot, PtcSlot);
         router.MarkPayloadAttestationVerified(old);
         Assert.That(router.IsPayloadAttestationVerified(old), Is.True, "fixture: the pair is tracked");
@@ -572,7 +571,7 @@ public partial class GossipRouterTests
     {
         BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>(), Sepolia);
         ManualTimestamper timestamper = new(SepoliaSlotStart(wallSlot).AddMilliseconds(millisecondsIntoSlot));
-        GossipRouter router = new(Sepolia, new SlotClock(Sepolia, timestamper), LimboLogs.Instance, store);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, new SlotClock(Sepolia, timestamper), store);
         if (holdBlock)
             store.PutForkedBlock(PtcBlockRoot, new ForkedSignedBeaconBlock.OfGloas(CreateMinimalGloasBlock(PtcSlot)));
         return (router, store);

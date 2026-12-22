@@ -4,7 +4,7 @@ A Python-standard-library runner for the retained **304-request** inventory, req
 
 ## Run
 
-Both nodes must be synced mainnet nodes with recent execution state. Before a new parity run, resolve latest upstream Geth HEAD and verify that the reference node is built from that exact commit. Pass its full SHA through required `--reference-commit`; it is frozen for the capture, not silently advanced mid-run. `web3_clientVersion` exposes the commit prefix, which is checked before and after capture; separately verify full image/source provenance. Resolving a SHA does not build or upgrade either node. Historical reproduction can explicitly select its historical SHA, but must not be reported as latest-Geth parity.
+Both nodes must be synced mainnet nodes with recent execution state. Enable `JsonRpc.EnableInlineJsTracers` on the isolated candidate node for the inline JavaScript cases. Disable it again after the run. Before a new parity run, resolve latest upstream Geth HEAD and verify that the reference node is built from that exact commit. Pass its full SHA through required `--reference-commit`; it is frozen for the capture, not silently advanced mid-run. `web3_clientVersion` exposes the commit prefix, which is checked before and after capture; separately verify full image/source provenance. Resolving a SHA does not build or upgrade either node. Historical reproduction can explicitly select its historical SHA, but must not be reported as latest-Geth parity.
 
 ```sh
 python3 scripts/rpc-parity/test_debug_tracecall.py

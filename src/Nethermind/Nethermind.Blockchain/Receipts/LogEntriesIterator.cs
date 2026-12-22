@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Diagnostics;
 using Nethermind.Core;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
@@ -14,7 +15,7 @@ namespace Nethermind.Blockchain.Receipts
         private readonly int _length;
         private RlpReader _reader;
         private readonly RlpReader _start;
-        private readonly IReceiptRefDecoder _receiptRefDecoder;
+        private readonly IReceiptRefDecoder? _receiptRefDecoder;
         public long Index { get; private set; }
 
         public LogEntriesIterator(ReadOnlySpan<byte> data, IReceiptRefDecoder receiptRefDecoder)
@@ -45,6 +46,7 @@ namespace Nethermind.Blockchain.Receipts
                         continue;
                     }
 
+                    Debug.Assert(_receiptRefDecoder is not null);
                     _receiptRefDecoder.DecodeLogEntryStructRef(ref _reader, RlpBehaviors.TrustedInput, out current);
                     Index++;
                     return true;

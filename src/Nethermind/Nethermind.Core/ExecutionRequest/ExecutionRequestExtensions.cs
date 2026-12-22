@@ -21,7 +21,7 @@ public static partial class ExecutionRequestExtensions
     public const int ConsolidationRequestsBytesSize = Address.Size + PublicKeySize /*source_pubkey: Bytes48*/ + PublicKeySize /*target_pubkey: Bytes48*/;
     public const int BuilderDepositRequestsBytesSize = PublicKeySize + WithdrawalCredentialsSize + AmountSize + SignatureSize;
     public const int BuilderExitRequestsBytesSize = Address.Size + PublicKeySize;
-    public const int MaxRequestsCount = 5;
+    public const int MaxRequestsCount = 7;
     /// <summary>
     /// Number of request types representable before EIP-8282 (deposit, withdrawal, consolidation).
     /// </summary>
@@ -192,6 +192,9 @@ public static partial class ExecutionRequestExtensions
 
                     builderExitRequests = DecodeRequests(encoded, BuilderExitRequestsBytesSize, type, nameof(ExecutionRequestType.BuilderExitRequest), nameof(requests));
                     break;
+                case ExecutionRequestType.PqValidatorRegistrationRequest:
+                case ExecutionRequestType.PqBuilderRegistrationRequest:
+                    throw new NotSupportedException($"EIP-8483 PQ registration requests (type {type}) are not supported by the stateless request format.");
                 default:
                     throw new ArgumentOutOfRangeException(nameof(requests), type, "Unknown execution request type.");
             }

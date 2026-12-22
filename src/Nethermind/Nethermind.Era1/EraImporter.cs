@@ -13,6 +13,7 @@ using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Db;
 using Nethermind.Era1.Exceptions;
+using Nethermind.Int256;
 using Nethermind.Logging;
 
 
@@ -129,7 +130,13 @@ public class EraImporter(
         }
 
         await KnownHeaders.EnsureHeaderlessHeightsLinkToKnownHeaders(blockTree, from, to,
-            async number => (await eraStore.FindBlockAndReceipts(number, cancellation: cancellation)).Item1, cancellation);
+            async number =>
+            {
+                (Block? block, ArrayPoolList<byte>? body, TxReceipt[]? _, UInt256? totalDifficulty) = await eraStore.FindEncodedBlockAndReceipts(number, cancellation: cancellation);
+                body?.Dispose();
+                return (block, totalDifficulty);
+            },
+            cancellation);
 
         // I wish I could say that EraStore can be run used in parallel in any way you like but I could not make it so.
         // This makes the `blockNumber` aligned to era file boundary so that when running parallel, each thread does not
@@ -184,7 +191,7 @@ public class EraImporter(
             if (_logger.IsTrace) _logger.Trace($"Importing block {blockNumber}");
             cancellation.ThrowIfCancellationRequested();
 
-            (Block? block, ArrayPoolList<byte>? body, TxReceipt[]? receipt) = await eraStore.FindEncodedBlockAndReceipts(blockNumber, cancellation: cancellation);
+            (Block? block, ArrayPoolList<byte>? body, TxReceipt[]? receipt, UInt256? totalDifficulty) = await eraStore.FindEncodedBlockAndReceipts(blockNumber, cancellation: cancellation);
             using ArrayPoolList<byte>? _ = body;
 
             if (block is null)
@@ -210,7 +217,7 @@ public class EraImporter(
                 throw new EraImportException($"Unexpected block without a body found for block number {blockNumber}. Archive might be corrupted.");
             }
 
-            KnownHeaders.EnsureMatch(blockTree, block);
+            KnownHeaders.EnsureMatch(blockTree, block, totalDifficulty);
 
             if (suggestFromBlock <= block.Number)
             {
@@ -219,26 +226,25 @@ public class EraImporter(
                 blockTree.ForkChoiceUpdated(block.Hash, blockTree.SafeHash);
             }
             else
-                InsertBlockAndReceipts(block, body!.AsSpan(), receipt, to);
+                InsertBlockAndReceipts(block, body!.AsSpan(), receipt, totalDifficulty, to);
 
             progress.Update(Interlocked.Increment(ref blocksProcessed));
         }
     }
 
     /// <param name="body">The encoded body of <paramref name="b"/>, stored as it is.</param>
-    private void InsertBlockAndReceipts(Block b, ReadOnlySpan<byte> body, TxReceipt[] r, ulong lastBlockNumber)
+    /// <param name="totalDifficulty">The total difficulty the archive records for <paramref name="b"/>, which its verified accumulator covers.</param>
+    private void InsertBlockAndReceipts(Block b, ReadOnlySpan<byte> body, TxReceipt[] r, UInt256? totalDifficulty, ulong lastBlockNumber)
     {
-        if (blockTree.FindBlock(b.Number) is null)
-            blockTree.Insert(b.Header, body, BlockTreeInsertBlockOptions.SaveHeader | BlockTreeInsertBlockOptions.SkipCanAcceptNewBlocks, bodiesWriteFlags: WriteFlags.DisableWAL);
+        if (blockTree.FindBlock(b.Number) is null
+            && blockTree.Insert(b.Header, body, BlockTreeInsertBlockOptions.SkipCanAcceptNewBlocks, bodiesWriteFlags: WriteFlags.DisableWAL) == AddBlockResult.Added)
+            blockTree.Insert(b.Header, totalDifficulty, BlockTreeInsertHeaderOptions.None);
         if (!receiptStorage.HasBlock(b.Number, b.Hash!))
             receiptStorage.Insert(b, r, true, writeFlags: WriteFlags.DisableWAL, lastBlockNumber: lastBlockNumber);
     }
 
     private async Task SuggestAndProcessBlock(Block block)
     {
-        // The block tree recomputes TD from the local parent instead of trusting archive metadata.
-        block.Header.TotalDifficulty = null;
-
         const string unknownParentError = "Unknown parent for block in Era1 archive";
 
         // Processing recomputes only the execution results, so the parent-relative header rules and the body

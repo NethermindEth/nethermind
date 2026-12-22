@@ -236,6 +236,29 @@ public class FlatWorldStateScopeProviderTests
         overridable.Dispose();
     }
 
+    [Test]
+    [NonParallelizable]
+    public void ActiveSnapshotBundle_ReturnsToItsLevelAfterConcurrentBundlesAreDisposed()
+    {
+        using TestContext context = new();
+        ResourcePool resourcePool = context.ResourcePool;
+        INodeRecordBuffer nodeRecordBuffer = context.NodeRecordBuffer;
+        long before = Metrics.ActiveSnapshotBundle;
+        SnapshotBundle held = CreateSnapshotBundle(resourcePool, nodeRecordBuffer);
+
+        Parallel.For(0, 20_000, new ParallelOptions { MaxDegreeOfParallelism = Math.Max(8, Environment.ProcessorCount) },
+            _ =>
+            {
+                SnapshotBundle bundle = CreateSnapshotBundle(resourcePool, nodeRecordBuffer);
+                bundle.Dispose();
+                bundle.Dispose();
+            });
+
+        Assert.That(Metrics.ActiveSnapshotBundle, Is.EqualTo(before + 1));
+        held.Dispose();
+        Assert.That(Metrics.ActiveSnapshotBundle, Is.EqualTo(before));
+    }
+
     private static Exception CreateStateUnavailableException() => new StateUnavailableException("state removed during acquisition");
 
     private static SnapshotBundle CreateSnapshotBundle(ResourcePool resourcePool, INodeRecordBuffer nodeRecordBuffer, IPersistence.IPersistenceReader? persistenceReader = null)
@@ -266,7 +289,7 @@ public class FlatWorldStateScopeProviderTests
         public IPersistence.IPersistenceReader PersistenceReader => field ??= Container.Resolve<IPersistence.IPersistenceReader>();
         public Snapshot? LastCommittedSnapshot { get; set; }
 
-        public TestContext(IBlockTree? blockTree = null, FlatDbConfig? config = null, ITrieWarmer? trieWarmer = null, bool historical = false, Hash256? stateRoot = null, bool decorateBuffer = false, IPersistence.IPersistenceReader? persistenceReader = null, int? warmReadConcurrency = null)
+        public TestContext(IBlockTree? blockTree = null, FlatDbConfig? config = null, ITrieWarmer? trieWarmer = null, bool historical = false, Hash256? stateRoot = null, bool decorateBuffer = false, IPersistence.IPersistenceReader? persistenceReader = null, int? warmReadConcurrency = null, ResourcePool.Usage usage = ResourcePool.Usage.MainBlockProcessing)
         {
             config ??= new FlatDbConfig();
             // Resolving Auto needs the hardware info and records the layout on disk.
@@ -346,14 +369,14 @@ public class FlatWorldStateScopeProviderTests
                 .WithParameter(TypedParameter.From(PersistedSnapshotStack.Empty()))
                 .ExternallyOwned();
 
-            ConfigureSnapshotBundle();
+            ConfigureSnapshotBundle(usage);
             ConfigureFlatWorldStateScope(stateRoot ?? Keccak.EmptyTreeHash);
         }
 
-        private void ConfigureSnapshotBundle() =>
+        private void ConfigureSnapshotBundle(ResourcePool.Usage usage) =>
             _containerBuilder.RegisterType<SnapshotBundle>()
                 .SingleInstance()
-                .WithParameter(TypedParameter.From(ResourcePool.Usage.MainBlockProcessing))
+                .WithParameter(TypedParameter.From(usage))
                 .ExternallyOwned();
 
         private void ConfigureFlatWorldStateScope(Hash256 stateRoot) => _containerBuilder.RegisterType<FlatWorldStateScope>()
@@ -634,9 +657,10 @@ public class FlatWorldStateScopeProviderTests
     }
 
     [Test]
-    public void Get_PromotesAccountFromPersistenceIntoCurrentSnapshot()
+    public void Get_PromotesAccountFromPersistenceIntoCurrentSnapshot(
+        [Values(ResourcePool.Usage.MainBlockProcessing, ResourcePool.Usage.ReadOnlyProcessingEnv)] ResourcePool.Usage usage)
     {
-        using TestContext ctx = new();
+        using TestContext ctx = new(usage: usage);
         Address address = TestItem.AddressA;
         Account account = TestItem.GenerateRandomAccount();
         ctx.PersistenceReader.GetAccount(address).Returns(account);
@@ -741,9 +765,10 @@ public class FlatWorldStateScopeProviderTests
     }
 
     [Test]
-    public void TestAccountAndSlotAfterCommit()
+    public void TestAccountAndSlotAfterCommit(
+        [Values(ResourcePool.Usage.MainBlockProcessing, ResourcePool.Usage.ReadOnlyProcessingEnv)] ResourcePool.Usage usage)
     {
-        using TestContext ctx = new();
+        using TestContext ctx = new(usage: usage);
         FlatWorldStateScope scope = ctx.Scope;
 
         Address testAddress = TestItem.AddressA;
@@ -773,7 +798,11 @@ public class FlatWorldStateScopeProviderTests
         }
 
         ctx.LastCommittedSnapshot!.TryGetStorage((testAddress, slotIndex), out UInt256? committedSlot);
-        Assert.That(committedSlot!.Value.ToMinimalBigEndian(), Is.EqualTo(slotValue));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(committedSlot!.Value.ToMinimalBigEndian(), Is.EqualTo(slotValue));
+            Assert.That(ctx.LastCommittedSnapshot!.StorageNodes, Is.Not.Empty, "the state trie pins the buffer before the batch writes storage nodes");
+        }
     }
 
     [Test]
@@ -3164,6 +3193,29 @@ public class FlatWorldStateScopeProviderTests
             Assert.That(recording.AddressJobPushes, Is.EqualTo(activeWarmer ? new[] { TestItem.AddressA } : Array.Empty<Address>()), "the account hint reaches an active warmer");
             Assert.That(recording.SlotJobPushes, Is.EqualTo(activeWarmer ? 1 : 0), "the storage HintSet reaches an active warmer");
         }
+    }
+
+    [Test]
+    public void HintWarmSlot_MarksTheSlotOnlyWhenTheSharedQueueAcceptsIt([Values] bool sharedQueueAccepts)
+    {
+        RecordingTrieWarmer warmer = new(acceptSlotJob: false, acceptMpmcSlotJob: sharedQueueAccepts);
+        using TestContext ctx = new(trieWarmer: warmer);
+        // The slot hints warm only an account whose storage trie is not empty.
+        ctx.PersistenceReader.GetAccount(TestItem.AddressA).Returns(new Account(1, 1, TestItem.KeccakA, Keccak.OfAnEmptyString));
+        FlatWorldStateScope scope = ctx.Scope;
+
+        scope.HintWarmSlot(TestItem.AddressA, (UInt256)1);
+        scope.CreateStorageTree(TestItem.AddressA).HintSet((UInt256)1);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(warmer.MpmcSlotJobPushes, Is.EqualTo(sharedQueueAccepts ? 1 : 2), "the write tries the shared queue only when the hint was rejected");
+            Assert.That(warmer.SlotJobPushes, Is.EqualTo(sharedQueueAccepts ? 0 : 1), "the write tries its own queue only when the hint was rejected");
+            Assert.That(scope.OutstandingWarmups, Is.EqualTo(sharedQueueAccepts ? 1 : 0));
+        }
+
+        // The recording warmer runs no job, so complete the accepted one before the scope is disposed.
+        if (sharedQueueAccepts) scope.DecrementOutstandingWarmups();
     }
 
     [Test]

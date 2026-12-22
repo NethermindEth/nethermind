@@ -95,6 +95,51 @@ public class XdcOpcodesTests : VirtualMachineTestsBase
         AssertStorage(UInt256.Zero, new Hash256(expectedPrevRandaoHex));
     }
 
+    // XDPoSChain's BASEFEE pushes params.InitialBaseFee while a block has no base fee (before EIP-1559, and always on
+    // subnets) and the header's base fee from EIP-1559. Fees are charged against the header's base fee either way, so
+    // the miner's premium must not shrink by the pushed value.
+    [TestCase(false, 0UL, 12_500_000_000UL)]
+    [TestCase(true, 7UL, 7UL)]
+    public void BaseFee_opcode_pushes_initial_base_fee_until_eip1559(bool eip1559Enabled, ulong headerBaseFee, ulong expectedBaseFee)
+    {
+        const ulong gasPrice = 10;
+        byte[] code = Prepare.EvmCode
+            .Op(Instruction.BASEFEE)
+            .PushData(0)
+            .Op(Instruction.SSTORE)
+            .Done;
+
+        (Block block, Transaction transaction) = PrepareTx((1UL, 0UL), 100000, code, gasPrice: gasPrice);
+        block.Header.BaseFeePerGas = headerBaseFee;
+        Address miner = block.Header.GasBeneficiary!;
+        UInt256 minerBalanceBefore = TestState.GetBalance(miner);
+
+        IReleaseSpec spec = new XdcReleaseSpec { IsEip3198Enabled = true, IsEip1559Enabled = eip1559Enabled };
+        BlockExecutionContext ctx = _xdcProcessor.CreateBlockExecutionContext(block.Header, spec);
+
+        TestAllTracerWithOutput tracer = CreateTracer();
+        _processor.Execute(transaction, ctx, tracer);
+
+        Assert.That(tracer.Error, Is.Null);
+        AssertStorage(UInt256.Zero, (UInt256)expectedBaseFee);
+        Assert.That(TestState.GetBalance(miner) - minerBalanceBefore, Is.EqualTo((UInt256)((gasPrice - headerBaseFee) * tracer.GasSpent)));
+    }
+
+    [Test]
+    public void BaseFee_override_survives_replacing_prev_randao_and_blob_base_fee()
+    {
+        (Block block, _) = PrepareTx((1UL, 0UL), 100000, null);
+        BlockExecutionContext ctx = _xdcProcessor.CreateBlockExecutionContext(block.Header, new XdcReleaseSpec());
+
+        BlockExecutionContext replaced = ctx.With(default, 1);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(replaced.HasBaseFeeOverride, Is.True);
+            Assert.That(replaced.BaseFeeOverride, Is.EqualTo((UInt256)XdcBaseFeeCalculator.BaseFee));
+        }
+    }
+
     private class TestableXdcBlockProcessor : XdcBlockProcessor
     {
         public TestableXdcBlockProcessor() : base(
