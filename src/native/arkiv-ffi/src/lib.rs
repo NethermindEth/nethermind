@@ -434,8 +434,8 @@ impl Node {
     }
 }
 
-/// How many reads run at once; the others wait. Every store operation takes one of MDBX's reader slots, about 120 per
-/// environment, and an execution that finds none free fails.
+/// How many reads run at once; the others wait. Every store operation takes one of MDBX's reader slots, a little over 100
+/// per environment, and an execution that finds none free fails.
 const MAX_READS: usize = 64;
 
 #[derive(Default)]
