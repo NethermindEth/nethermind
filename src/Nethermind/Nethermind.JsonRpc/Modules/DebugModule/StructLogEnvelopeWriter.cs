@@ -7,6 +7,7 @@ using System.Text.Json;
 using System.Threading;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Tracing.GethStyle;
+using Nethermind.Blockchain.Tracing.ParityStyle;
 using Nethermind.Core.Exceptions;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.JsonRpc.Exceptions;
@@ -104,6 +105,7 @@ internal static class StructLogEnvelopeWriter
 
         for (Exception? current = failure; current is not null; current = current.InnerException)
         {
+            if (current is TraceDataLimitExceededException) return ErrorCodes.ClientLimitExceededError;
             if (current is InsufficientBalanceException or InvalidBlockException or InvalidTransactionException) return ErrorCodes.InvalidInput;
         }
 

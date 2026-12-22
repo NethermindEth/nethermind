@@ -38,10 +38,28 @@ public class Eth68ProtocolHandler(ISession session,
     ILogManager logManager,
     ITxPoolConfig txPoolConfig,
     IChainHeadSpecProvider specProvider,
-    ITxGossipPolicy? transactionsGossipPolicy = null
-    )
-    : Eth67ProtocolHandler(session, serializer, nodeStatsManager, syncServer, backgroundTaskScheduler, txPool, gossipPolicy, forkInfo, logManager, transactionsGossipPolicy), IStaticProtocolInfo
+    ITxGossipPolicy? transactionsGossipPolicy = null,
+    TimeProvider? timeProvider = null)
+    : Eth67ProtocolHandler(session, serializer, nodeStatsManager, syncServer, backgroundTaskScheduler, txPool, gossipPolicy, forkInfo, logManager, transactionsGossipPolicy, timeProvider), IStaticProtocolInfo
 {
+    /// <summary>Signature kept for handlers built against the earlier contract; uses the system clock.</summary>
+    public Eth68ProtocolHandler(ISession session,
+        IMessageSerializationService serializer,
+        INodeStatsManager nodeStatsManager,
+        ISyncServer syncServer,
+        IBackgroundTaskScheduler backgroundTaskScheduler,
+        ITxPool txPool,
+        IGossipPolicy gossipPolicy,
+        IForkInfo forkInfo,
+        ILogManager logManager,
+        ITxPoolConfig txPoolConfig,
+        IChainHeadSpecProvider specProvider,
+        ITxGossipPolicy? transactionsGossipPolicy)
+        : this(session, serializer, nodeStatsManager, syncServer, backgroundTaskScheduler, txPool, gossipPolicy, forkInfo, logManager,
+            txPoolConfig, specProvider, transactionsGossipPolicy, TimeProvider.System)
+    {
+    }
+
     private const int MaxPooledTransactionHashesPerRequest = 256;
     private static readonly int PooledTransactionsResponseSoftLimit = (int)2.MiB;
 
@@ -52,9 +70,9 @@ public class Eth68ProtocolHandler(ISession session,
         ? long.MaxValue
         : txPoolConfig.MaxBlobTxSize.Value + (long)specProvider.GetFinalMaxBlobGasPerBlock();
 
-    // A fixed 8192 entries, allocated on the first announcement. Lossy: a lost shape
-    // only skips the delivery check, and writes and lookups allocate nothing. A delivered shape is not removed but
-    // overwritten with a zero-size sentinel.
+    // A fixed 8192 entries, allocated on the first announcement. Lossy: a lost shape skips the delivery check, and a
+    // retry requests that hash as a plain eth/66 hash without size-based splitting. Writes and lookups allocate nothing.
+    // A delivered shape is not removed but overwritten with a zero-size sentinel.
     private const int TxShapeAnnouncementsSetsBits = 12;
     private SeqlockCache<ValueHash256, (int Size, TxType Type)>? _txShapeAnnouncements;
 
@@ -482,7 +500,7 @@ public class Eth68ProtocolHandler(ISession session,
     {
         message.TypeList.Add((byte)tx.Type);
         message.SizeList.Add(tx.GetNetworkLength());
-        message.HashList.Add(tx.Hash!.ValueHash256);
+        message.HashList.Add(FrameTxHash.GetFullHash(tx).ValueHash256);
     }
 
     // The serializer is looked up by the static message type, which must not be the pooled subclass.
@@ -514,7 +532,8 @@ public class Eth68ProtocolHandler(ISession session,
                 // [0, startIdx) were already handled in a prior scheduler slot.
                 ReturnUnsubmittedTransactions(transactionsSpan[startIdx..]);
                 transactions.Dispose();
-                throw new SubprotocolException("invalid pooled tx type or size");
+                request.ResponseContext?.Dispose();
+                throw new InvalidPeerRequestException("invalid pooled tx type or size");
             }
         }
 
@@ -532,7 +551,7 @@ public class Eth68ProtocolHandler(ISession session,
     private bool ValidateSizeAndType(MempoolTransaction tx)
         => tx is not null
         && !IsSparseBlobTransaction(tx)
-        && (!TryTakeTxShape(tx.Hash!, out (int Size, TxType Type) txShape) || (MatchesAnnouncedTransactionSize(tx, txShape.Size) && tx.Type == txShape.Type));
+        && (!TryTakeTxShape(FrameTxHash.GetFullHash(tx.Transaction), out (int Size, TxType Type) txShape) || (MatchesAnnouncedTransactionSize(tx, txShape.Size) && tx.Type == txShape.Type));
 
     /// <summary>
     /// Checks a fetched pooled transaction against the size its announcement declared.

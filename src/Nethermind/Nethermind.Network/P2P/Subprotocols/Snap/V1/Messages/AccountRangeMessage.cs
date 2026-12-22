@@ -14,18 +14,18 @@ namespace Nethermind.Network.P2P.Subprotocols.Snap.V1.Messages
         /// <summary>
         /// List of consecutive accounts from the trie
         /// </summary>
-        public IOwnedReadOnlyList<PathWithAccount> PathsWithAccounts { get; set; }
+        public IOwnedReadOnlyList<PathWithAccount> PathsWithAccounts { get; set; } = IOwnedReadOnlyList<PathWithAccount>.Empty;
 
         /// <summary>
         /// List of trie nodes proving the account range
         /// </summary>
-        public IByteArrayList Proofs { get; set; }
+        public IByteArrayList Proofs { get; set; } = EmptyByteArrayList.Instance;
 
         public override void Dispose()
         {
             base.Dispose();
-            PathsWithAccounts?.Dispose();
-            Proofs?.Dispose();
+            PathsWithAccounts.Dispose();
+            Proofs.Dispose();
         }
     }
 }

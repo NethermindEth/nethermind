@@ -21,7 +21,7 @@ namespace Nethermind.Consensus.AuRa.Contracts
         }
 
         public struct Destination(
-            Address target,
+            Address? target,
             byte[] fnSignature,
             UInt256 value,
 TxPriorityContract.DestinationSource source = TxPriorityContract.DestinationSource.Contract,
@@ -29,7 +29,7 @@ TxPriorityContract.DestinationSource source = TxPriorityContract.DestinationSour
         {
             public static byte[] FnSignatureEmpty = new byte[4];
 
-            public Address Target { get; set; } = target;
+            public Address? Target { get; set; } = target;
             public byte[] FnSignature { get; set; } = fnSignature;
             public UInt256 Value { get; set; } = value;
             public ulong BlockNumber { get; set; } = blockNumber;
@@ -39,7 +39,7 @@ TxPriorityContract.DestinationSource source = TxPriorityContract.DestinationSour
                 new(tuple.Item1, tuple.Item2, tuple.Item3, DestinationSource.Contract, blockNumber);
 
             public static implicit operator DestinationTuple(Destination destination) =>
-                (destination.Target, destination.FnSignature, destination.Value);
+                (destination.Target ?? Address.Zero, destination.FnSignature, destination.Value);
 
             public static implicit operator Destination(Transaction tx) => GetTransactionKey(tx);
 

@@ -29,6 +29,11 @@ namespace Nethermind.Merge.Plugin
         protected override bool Validate<TOrphaned>(BlockHeader header, BlockHeader? parent, bool isUncle, out string? error, bool validateHash)
         {
             error = null;
+            if (isUncle && header.Difficulty.IsZero)
+            {
+                return ValidatePoWTotalDifficulty(header, ref error);
+            }
+
             // Archive imports omit TD; the local parent still constrains the consensus transition (EIP-3675).
             if (header.Difficulty != 0 && parent is not null)
             {
@@ -102,7 +107,7 @@ namespace Nethermind.Merge.Plugin
         {
             if (!EqualityComparer<T>.Default.Equals(value, expected))
             {
-                if (_logger.IsWarn) _logger.Warn($"Invalid block header {header.ToString(BlockHeader.Format.Full)} - the {name} is incorrect expected {expected}, got {value}. TransitionFinished: {poSSwitcher.TransitionFinished}, TTD: {_specProvider.TerminalTotalDifficulty}, IsTerminal: {header.IsTerminalBlock(_blockTree.GetTotalDifficulty(header), _specProvider)}");
+                if (_logger.IsWarn) _logger.Warn($"Invalid block header {header.ToString(BlockHeader.Format.Full)} - the {name} is incorrect expected {expected}, got {value}. TransitionFinished: {poSSwitcher.TransitionFinished}, TTD: {_specProvider.TerminalTotalDifficulty}");
                 return false;
             }
 
