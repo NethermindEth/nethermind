@@ -9,6 +9,7 @@ using Nethermind.Blockchain.Tracing.GethStyle;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
+using Nethermind.Core.Messages;
 using Nethermind.Core.Specs;
 using Nethermind.Crypto;
 using Nethermind.Evm;
@@ -29,7 +30,7 @@ namespace Nethermind.LightClient.Test;
 [TestFixture]
 public class EvmExecutorTests
 {
-    private static readonly Address Contract = new("0x1234567890123456789012345678901234567890");
+    internal static readonly Address Contract = new("0x1234567890123456789012345678901234567890");
 
     [Test]
     public async Task Frame_submission_verifies_payer_prefix_and_keyed_nonce_before_relay(
@@ -195,6 +196,27 @@ public class EvmExecutorTests
     }
 
     [Test]
+    public void Relay_serves_a_frame_transaction_by_its_full_hash()
+    {
+        using BoundedTransactionRelay relay = new();
+        Transaction transaction = CreateFrameSubmission();
+        transaction.Hash = transaction.CalculateHash();
+        ValueHash256 fullHash = FrameTxHash.GetFullHash(transaction).ValueHash256;
+        relay.AddVerified(new MempoolTransaction(transaction, null) { PayerAddress = Contract });
+
+        bool servedByFullHash = relay.TryGetPendingTransactionByFullHash(fullHash, out MempoolTransaction? served);
+        bool servedBySigHash = relay.TryGetPendingTransactionByFullHash(transaction.Hash.ValueHash256, out _);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(fullHash, Is.Not.EqualTo(transaction.Hash.ValueHash256));
+            Assert.That(servedByFullHash, Is.True);
+            Assert.That(served!.Hash, Is.EqualTo(transaction.Hash));
+            Assert.That(servedBySigHash, Is.False);
+        }
+    }
+
+    [Test]
     public void Reannounced_frame_transaction_refreshes_the_validated_payer([Values] bool sponsoredFirst)
     {
         using BoundedTransactionRelay relay = new();
@@ -335,6 +357,22 @@ public class EvmExecutorTests
         };
         transaction.GasLimit = FrameTxValidation.TotalGasLimit(transaction.Frames);
         transaction.FrameCalldataStats = FrameTxNonceCalldata.Measure(transaction);
+        return transaction;
+    }
+
+    internal static Transaction CreateProvedFrameSubmission(byte signature)
+    {
+        Transaction transaction = CreateFrameSubmission();
+        byte[] proof = new byte[TxFrame.MinClaimLength + Eip8141Constants.Secp256k1ProofLength];
+        proof[0] = TxFrame.MinClaimFieldLength;
+        proof[1] = TxFrame.MinClaimFieldLength;
+        Contract.Bytes.CopyTo(proof.AsSpan(TxFrame.ClaimHeaderLength + Hash256.Size - Address.Size));
+        proof[^1] = signature;
+        transaction.Frames = [new TxFrame(FrameMode.Proof, FrameFlags.None, Eip8141Constants.Secp256k1VerifierAddress,
+            Eip8038Constants.WarmAccess + Eip8141Constants.Secp256k1VerifierGasCost, 0, UInt256.Zero, proof), .. transaction.Frames!];
+        transaction.GasLimit = FrameTxValidation.TotalGasLimit(transaction.Frames);
+        transaction.FrameCalldataStats = FrameTxNonceCalldata.Measure(transaction);
+        transaction.Hash = transaction.CalculateHash();
         return transaction;
     }
 
@@ -1982,6 +2020,61 @@ public class EvmExecutorTests
             Assert.That(result.GetProperty("gasUsed").GetString(), Does.StartWith("0x"));
             Assert.That(result.TryGetProperty("error", out _), Is.False);
             Assert.That(source.StorageFetches, Is.EqualTo(1));
+        }
+    }
+
+    [Test]
+    public async Task CreateAccessList_gas_includes_the_intrinsic_cost_of_the_returned_list()
+    {
+        FakeSource source = new(Bytes.FromHexString("0x6001545000"));
+        using ShanghaiBackend backend = new(source);
+        JsonElement parameters = JsonSerializer.SerializeToElement(new object?[] { new { to = Contract.ToString() }, "latest", null, true });
+
+        JsonElement result = (JsonElement)await backend.Rpc.InvokeAsync("eth_createAccessList", parameters, CancellationToken.None);
+
+        // 21,000 base + 2,400 for the listed contract + 1,900 for its slot, then PUSH1 (3), warm SLOAD (100) and POP (2).
+        Assert.That(result.GetProperty("gasUsed").GetString(), Is.EqualTo($"0x{21_000 + 2_400 + 1_900 + 105:x}"));
+    }
+
+    [Test]
+    public async Task EstimateGas_without_gas_is_bounded_by_the_overridden_block_gas_limit([Values(null, "0x0")] string? gas)
+    {
+        FakeSource source = new(Bytes.FromHexString("0x6001545000"));
+        using ShanghaiBackend backend = new(source);
+        Dictionary<string, object> transaction = new() { ["to"] = Contract.ToString() };
+        if (gas is not null) transaction["gas"] = gas;
+        JsonElement parameters = JsonSerializer.SerializeToElement(new object?[] { transaction, "latest", null, new { gasLimit = "0x5208" } });
+
+        RpcException? error = await Assert.ThrowsAsync<RpcException>(async () =>
+            await backend.Rpc.InvokeAsync("eth_estimateGas", parameters, CancellationToken.None));
+
+        Assert.That(error!.Message, Is.EqualTo("gas required exceeds allowance (21000)"));
+    }
+
+    [Test]
+    public async Task Call_and_estimate_reject_blob_hashes_before_Cancun([Values("eth_call", "eth_estimateGas")] string method,
+        [Values(null, "0x0")] string? blobFee)
+    {
+        FakeSource source = new([0x00], contractBalance: 1_000_000_000);
+        using ShanghaiBackend backend = new(source);
+        Dictionary<string, object> transaction = new()
+        {
+            ["from"] = Contract.ToString(),
+            ["to"] = Contract.ToString(),
+            ["maxFeePerGas"] = "0x2",
+            ["maxPriorityFeePerGas"] = "0x1",
+            ["blobVersionedHashes"] = new[] { "0x01" + new string('0', 62) },
+        };
+        if (blobFee is not null) transaction["maxFeePerBlobGas"] = blobFee;
+        JsonElement parameters = JsonSerializer.SerializeToElement(new object[] { transaction, "latest" });
+
+        RpcException? error = await Assert.ThrowsAsync<RpcException>(async () =>
+            await backend.Rpc.InvokeAsync(method, parameters, CancellationToken.None));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(error!.Code, Is.EqualTo(-32602));
+            Assert.That(error.Message, Is.EqualTo(TxErrorMessages.InvalidTxType(Shanghai.Instance.Name)));
         }
     }
 

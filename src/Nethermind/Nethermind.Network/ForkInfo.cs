@@ -21,8 +21,8 @@ namespace Nethermind.Network
     {
         private readonly Lock _initLock = new();
         private bool _wasInitialized = false;
-        private Dictionary<uint, Fork> DictForks { get; set; }
-        internal Fork[] Forks { get; set; }
+        private Dictionary<uint, Fork> DictForks { get; set; } = [];
+        internal Fork[] Forks { get; set; } = [];
         private ForkActivation[] _activations = [];
         private bool _hasTimestampFork;
 
@@ -33,7 +33,7 @@ namespace Nethermind.Network
             if (_wasInitialized) return;
             _wasInitialized = true;
 
-            Hash256 genesisHash = syncServer.Genesis!.Hash;
+            Hash256 genesisHash = syncServer.Genesis!.Hash!;
 
             _hasTimestampFork = specProvider.TimestampFork != ISpecProvider.TimestampForkNever;
             ForkActivation[] transitionActivations = _activations = GetForkActivations();
@@ -130,7 +130,8 @@ namespace Nethermind.Network
 
             if (found.Id.Next != peerId.Next) // if the next fork is different
             {
-                bool headPastLocalFork = headActivation >= found.Id.Next;
+                ulong localHeadActivation = _hasTimestampFork && IsTimestamp(found.Id.Next) ? head.Timestamp : head.Number;
+                bool headPastLocalFork = localHeadActivation >= found.Id.Next;
                 if (!forkIsLast && headPastLocalFork)
                 {
                     // EIP-2124 rule 2: the remote fork hash is a past local fork, so the remote must announce

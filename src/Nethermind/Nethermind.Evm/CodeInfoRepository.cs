@@ -88,7 +88,7 @@ public class CodeInfoRepository : ICodeInfoRepository
         {
             if (followDelegation)
             {
-                codeInfo = InternalGetCodeInfo(delegationAddress);
+                codeInfo = GetDelegatedCodeInfo(delegationAddress, vmSpec);
             }
         }
 

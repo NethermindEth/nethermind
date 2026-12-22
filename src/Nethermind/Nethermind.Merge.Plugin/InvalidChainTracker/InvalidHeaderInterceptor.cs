@@ -25,7 +25,7 @@ public class InvalidHeaderInterceptor(
 
     private bool TrackValidationResult(BlockHeader header, bool result, string? error)
     {
-        if (error == BlockErrorMessages.FutureSealParameters) return result;
+        if (UntrackedValidation.IsActive || error == BlockErrorMessages.FutureSealParameters) return result;
         if (!result)
         {
             if (_logger.IsDebug) _logger.Debug($"Intercepted a bad header {header}");

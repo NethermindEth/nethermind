@@ -114,6 +114,29 @@ public class DoubleEndedLru<TKey, TValue>(int capacity)
         }
     }
 
+    internal int CountMatches(Func<TValue, bool> predicate) => CountMatches(predicate, static (value, match) => match(value));
+
+    internal int CountMatches<TState>(TState state, Func<TValue, TState, bool> predicate)
+    {
+        lock (_lock)
+        {
+            int count = 0;
+            for (int i = _head; i != None; i = _entries[i].Next)
+            {
+                if (predicate(_entries[i].Value, state)) count++;
+            }
+            return count;
+        }
+    }
+
+    internal bool RemoveLast()
+    {
+        lock (_lock)
+        {
+            return _tail != None && Remove(_entries[_tail].Key);
+        }
+    }
+
     public bool Remove(TKey key)
     {
         lock (_lock)

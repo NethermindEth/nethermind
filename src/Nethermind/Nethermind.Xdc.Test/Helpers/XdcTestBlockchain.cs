@@ -150,6 +150,8 @@ public class XdcTestBlockchain : TestBlockchain
             {
                 AllowTestChainOverride = false,
             })
+            // The test chain spec carries no engine section; components that read it get the defaults.
+            .AddSingleton(new XdcChainSpecEngineParameters())
             .AddSingleton<Configuration>()
             .AddSingleton<FromContainer>()
             .AddSingleton<FromXdcContainer>()
@@ -189,11 +191,8 @@ public class XdcTestBlockchain : TestBlockchain
                     new XdcTransactionComparerProvider(ctx.Resolve<ISpecProvider>(), ctx.Resolve<IBlockTree>()).GetDefaultComparer(),
                     ctx.Resolve<FrameTxWidthLedger>(),
                     ctx.Resolve<ITxGossipPolicy>(),
-                    [
-                        new SignTransactionFilter(ctx.Resolve<ISnapshotManager>(), ctx.Resolve<IBlockTree>(), ctx.Resolve<ISpecProvider>()),
-                        new BlackListedAddressFilter(ctx.Resolve<IChainHeadInfoProvider>(), ctx.Resolve<ISpecProvider>(), ctx.Resolve<ILogManager>()),
-                        new MinGasPriceFilter(ctx.Resolve<IChainHeadInfoProvider>(), ctx.Resolve<ISpecProvider>(), ctx.Resolve<ILogManager>())
-                    ]);
+                    XdcModule.CreateIncomingTxFilters(ctx),
+                    thereIsPriorityContract: true);
 
                 return txPool;
             })

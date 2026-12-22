@@ -100,7 +100,8 @@ internal sealed class NodesMsgSerializer() : MsgSerializerBase<NodesMsg>(Message
         try
         {
             RlpReader reader = new(record);
-            if (!_signer.TryDeserialize(ref reader, out nodeRecord) || reader.HasNext || !_signer.Verify(nodeRecord))
+            // Response handlers verify signatures after matching the response to a request.
+            if (!_signer.TryDeserialize(ref reader, out nodeRecord) || reader.HasNext)
             {
                 nodeRecord = null;
                 return false;
