@@ -7907,6 +7907,7 @@ namespace Nethermind.TxPool.Test
             await _txPool.DisposeAsync();
             _txPool = CreatePool(txPoolConfig, GetBogotaSpecProvider(), txStorage: blobTxStorage, frameTxPrefixSimulator: simulator);
             MempoolTransaction reloaded = _txPool.GetPendingLightBlobTransactionsBySender(TestItem.AddressA)[0];
+            bool foundFull = _txPool.TryGetPendingBlobTransaction(tx.Hash!, out MempoolTransaction reloadedFull);
 
             using (Assert.EnterMultipleScope())
             {
@@ -7918,6 +7919,10 @@ namespace Nethermind.TxPool.Test
                 Assert.That(reloaded.PoolIndex, Is.EqualTo(pooled.PoolIndex));
                 Assert.That(reloaded.PayerAddress, Is.EqualTo(pooled.PayerAddress));
                 Assert.That(reloaded.PayerExposure, Is.EqualTo(pooled.PayerExposure));
+                Assert.That(pooled.FrameMaxGas, Is.Not.Null);
+                Assert.That(reloaded.FrameMaxGas, Is.EqualTo(pooled.FrameMaxGas));
+                Assert.That(foundFull, Is.True);
+                Assert.That(reloadedFull.FrameMaxGas, Is.EqualTo(pooled.FrameMaxGas));
             }
         }
 

@@ -107,7 +107,7 @@ public sealed record MempoolTransaction(Transaction Transaction, ShardBlobNetwor
     /// </remarks>
     public UInt256? PayerExposure { get; set; }
 
-    /// <summary>The EIP-8141 <c>max_gas</c> mempool admission priced a frame transaction at; <c>null</c> for other types.</summary>
+    /// <summary>The EIP-8141 <c>max_gas</c> mempool admission priced a blob-carrying frame transaction at; <c>null</c> for any other transaction.</summary>
     /// <remarks>
     /// Held for the same reason as <see cref="PayerExposure"/>: the pool ranks a blob-carrying frame transaction by
     /// <c>max_fee / max_gas</c>, and its light record has no frames to derive <c>max_gas</c> from.
