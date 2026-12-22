@@ -118,6 +118,14 @@ public static class RabdiFixture
         if (OperatingSystem.IsWindows()) Assert.Ignore("Arkiv has no native library for Windows");
     }
 
+    /// <summary>Starts the import of <paramref name="block"/> and accepts it at once.</summary>
+    internal static ArkivBlockResult Execute(this ArkivChain chain, Block block, bool commit)
+    {
+        using ArkivImport import = chain.BeginImport(block, commit);
+        import.Accept();
+        return import.Result;
+    }
+
     /// <summary>Executes and commits <paramref name="block"/>, then waits for the store copy it may have started, so that the copy holds this block.</summary>
     internal static ArkivBlockResult ExecuteAndCopy(this ArkivChain chain, Block block)
     {

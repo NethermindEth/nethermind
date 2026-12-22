@@ -345,20 +345,6 @@ public sealed partial class ArkivChain : IDisposable
     private string RestoreBackup => _storeDirectory + ".restore-backup";
     private string RestoreStaging => _storeDirectory + ".restore-staging";
 
-    /// <summary>Starts the import of <paramref name="block"/> and accepts it at once.</summary>
-    /// <exception cref="InvalidBlockException">Arkiv refuses the block.</exception>
-    public ArkivBlockResult Execute(Block block, bool commit)
-    {
-        if (block.IsGenesis) return ArkivBlockResult.Genesis(GenesisRoot);
-        RefuseWithdrawals(block);
-        lock (_lock)
-        {
-            using ArkivImport import = BeginImport(block, commit);
-            import.Accept();
-            return import.Result;
-        }
-    }
-
     /// <summary>
     /// Executes <paramref name="block"/> or answers its cached result; with <paramref name="commit"/>, holds it until the
     /// import is accepted or, disposed without that, refused.
@@ -1023,6 +1009,4 @@ public sealed partial class ArkivChain : IDisposable
     }
 
     public string StoreDirectory => _storeDirectory;
-
-    public override string ToString() => $"Arkiv store {_storeDirectory} at block {Head.Number}";
 }
