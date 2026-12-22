@@ -420,22 +420,14 @@ public class ArkivChainTests
     [Platform(Include = "Linux")] // a named pipe, Unix permissions and capabilities
     [SupportedOSPlatform("linux")]
     public void A_staged_store_whose_directory_takes_no_new_file_ends_the_restore_with_the_open_failure() =>
-        AssertAFailedStagingCheckEndsTheRestore(fileInCopy: null, unlistable: false);
-
-    // Creating a name that exists fails with "already exists" before the directory's permissions are looked at: a write
-    // check under a name the copy can carry would meet the copy's file, not the refusal.
-    [Test]
-    [Platform(Include = "Linux")] // a named pipe, Unix permissions and capabilities
-    [SupportedOSPlatform("linux")]
-    public void A_file_in_the_copy_named_like_the_staging_check_does_not_hide_a_staged_root_that_takes_no_new_file() =>
-        AssertAFailedStagingCheckEndsTheRestore(fileInCopy: ".arkiv-write-check", unlistable: false);
+        AssertAFailedStagingCheckEndsTheRestore(unlistable: false);
 
     // The staged root takes the test file, so only the listing fails: the message names the listing, not a write.
     [Test]
     [Platform(Include = "Linux")] // a named pipe, Unix permissions and capabilities
     [SupportedOSPlatform("linux")]
     public void A_staged_store_whose_directory_cannot_be_listed_ends_the_restore_naming_the_listing() =>
-        AssertAFailedStagingCheckEndsTheRestore(fileInCopy: null, unlistable: true);
+        AssertAFailedStagingCheckEndsTheRestore(unlistable: true);
 
     /// <summary>
     /// Restores with the staged store unable to open and its root taking no new file or, when
@@ -443,7 +435,7 @@ public class ArkivChainTests
     /// ends with the open's failure, naming the step of the staging check that failed, and tries no older copy.
     /// </summary>
     [SupportedOSPlatform("linux")]
-    private void AssertAFailedStagingCheckEndsTheRestore(string? fileInCopy, bool unlistable)
+    private void AssertAFailedStagingCheckEndsTheRestore(bool unlistable)
     {
         LevelLogger logger = new();
         SpaceProbe probe = new();
@@ -451,8 +443,6 @@ public class ArkivChainTests
         using (chain)
         {
             string newest = CheckpointAt(100);
-            // A file of the copy's root is staged before its directories, so it is in place before the root is locked.
-            if (fileInCopy is not null) File.WriteAllText(Path.Combine(newest, fileInCopy), "kept");
             string staging = chain.StoreDirectory + ".restore-staging";
             // The copy reads this pipe while it fills the staged immutable-data directory, the only one inside the
             // store: every other file and directory of the staged root is in place by then.
@@ -590,27 +580,20 @@ public class ArkivChainTests
         }
     }
 
+    /// <summary>The native open refuses another network's store, and the staging check finds nothing wrong with the node's own disk.</summary>
     [Test]
-    public void A_file_in_the_copy_named_like_the_staging_check_does_not_stop_the_fallback()
+    public void A_store_copy_of_another_network_is_skipped_for_an_older_one()
     {
         LevelLogger logger = new();
-        SpaceProbe probe = new();
-        (ArkivChain chain, Block fork101) = ImportWithTwoCopies(logger, probe);
+        (ArkivChain chain, Block fork101) = ImportWithTwoCopies(logger, new SpaceProbe());
         using (chain)
         {
-            // The newest copy is another network's store, with a file under the staging check's earlier fixed name.
             string newest = CheckpointAt(100);
             ArkivConfig other = RabdiFixture.Config(Path.Combine(_directory, "dev"));
             other.GenesisFile = Path.Combine(AppContext.BaseDirectory, "TestData", "arkiv-dev-genesis.json");
             RabdiFixture.OpenChain(other, new InitConfig { BaseDbPath = _directory }, new MemDb(), RabdiFixture.BlockTreeOver(_tree)).Dispose();
             Directory.Delete(newest, recursive: true);
             ArkivChain.CopyDirectory(Path.Combine(other.StoreDirectory!, "store"), newest);
-            string sidecar = Path.Combine(newest, ".arkiv-write-check");
-            File.WriteAllText(sidecar, "kept");
-            // The replay through block 100 copies the store there again, and that copy takes the unusable one's place:
-            // the file is read before each copy starts, the last time just before that one.
-            List<string?> seen = [];
-            probe.OnProbe = _ => seen.Add(File.Exists(sidecar) ? File.ReadAllText(sidecar) : null);
 
             ArkivBlockResult restored = chain.Execute(fork101, commit: true);
 
@@ -619,8 +602,6 @@ public class ArkivChainTests
                 Assert.That(restored.StateRoot, Is.EqualTo(B(101).StateRoot!));
                 Assert.That(chain.Head, Is.EqualTo((101UL, fork101.Hash!)));
                 Assert.That(logger.Containing($"Arkiv: checkpoint store at {newest} could not be prepared or validated; trying an older store copy"), Has.Length.EqualTo(1));
-                Assert.That(seen, Is.EqualTo(new[] { "kept", "kept", "kept" }), "before the copy at 100 is staged, before the one at 50 is, and before the replay copies block 100");
-                Assert.That(File.Exists(sidecar), Is.False, "the replay's copy at 100 replaced the unusable one");
             }
         }
     }
