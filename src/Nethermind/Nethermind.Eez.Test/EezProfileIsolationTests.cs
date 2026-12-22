@@ -26,6 +26,7 @@ using Nethermind.Logging;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Specs.ChainSpecStyle;
+using Nethermind.Specs.Forks;
 using Nethermind.State.Proofs;
 using Nethermind.TxPool;
 using NSubstitute;
@@ -259,7 +260,7 @@ public class EezProfileIsolationTests
             new RollupXModule(new EezConfig { Enabled = true }, rules).RegisterTransactionTypes(api);
             byte[] encoded = new BlockDecoder().Encode(new Block(Build.A.BlockHeader.TestObject, new BlockBody([system, history], [], null)));
 
-            Assert.That(BlockBodyDecoder.ReadTransactionGasLimits(encoded), Is.EqualTo(new[] { system.GasLimit, history.GasLimit }));
+            Assert.That(BlockBodyDecoder.ReadTransactionGasLimits(encoded, Osaka.Instance), Is.EqualTo(new[] { system.GasLimit, history.GasLimit }));
         }
         finally { EezTestSetup.RegisterRollupXDecoders(); }
     }

@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Buffers;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Threading;
@@ -11,18 +10,21 @@ using Google.Protobuf;
 using Nethermind.Libp2p.Protocols.Pubsub.Dto;
 using Nethermind.Libp2p.Core;
 using GossipRpc = Nethermind.Libp2p.Protocols.Pubsub.Dto.Rpc;
+using PooledBuffer = Nethermind.Libp2p.Channels.PooledBuffer;
 
 namespace Nethermind.Eez.Network;
 
 internal sealed class SequencerFrameChannel(IChannel inner, string? topic = null) : IChannel
 {
+    private const int MaxPrefixedFrameSize = SequencerHeadCodec.MaxFrameSize + 5;
+
     public async Task<int> ReadVarintAsync(CancellationToken token = default)
     {
         uint length = 0;
         for (int shift = 0; shift <= 28; shift += 7)
         {
-            ReadOnlySequence<byte> next = await inner.ReadAsync(1, token: token).OrThrow();
-            byte value = next.FirstSpan[0];
+            using ReadResult next = await inner.ReadAsync(1, token: token);
+            byte value = next.OrThrow().Span[0];
             if (shift == 28 && (value & 0xf0) != 0) break;
             length |= (uint)(value & 0x7f) << shift;
             if (length > SequencerHeadCodec.MaxFrameSize) break;
@@ -43,8 +45,14 @@ internal sealed class SequencerFrameChannel(IChannel inner, string? topic = null
         throw new InvalidDataException("EEZ gossip frame exceeds its size limit.");
     }
 
-    public ValueTask<IOResult> WriteAsync(ReadOnlySequence<byte> bytes, CancellationToken token = default) =>
-        bytes.Length > SequencerHeadCodec.MaxFrameSize + 5L ? RejectWrite() : inner.WriteAsync(bytes, token);
+    public ValueTask<IOResult> WriteAsync(ReadOnlyMemory<byte> bytes, CancellationToken token = default) =>
+        bytes.Length > MaxPrefixedFrameSize ? RejectWrite() : inner.WriteAsync(bytes, token);
+
+    public ValueTask<IOResult> WriteAsync(PooledBuffer buffer, int length, int offset = 0, CancellationToken token = default) =>
+        (uint)length > MaxPrefixedFrameSize ? RejectWrite() : inner.WriteAsync(buffer, length, offset, token);
+
+    public ValueTask<IOResult> WriteAsync(PooledBuffer.Slice slice, CancellationToken token = default) =>
+        slice.ReadOnlyMemory.Length > MaxPrefixedFrameSize ? RejectWrite() : inner.WriteAsync(slice, token);
 
     private async ValueTask<IOResult> RejectWrite()
     {
@@ -64,7 +72,7 @@ internal sealed class SequencerFrameChannel(IChannel inner, string? topic = null
         int offset = 0;
         VarInt.Encode(length, frame, ref offset);
         message.WriteTo(frame.AsSpan(offset));
-        await inner.WriteAsync(new ReadOnlySequence<byte>(frame));
+        await inner.WriteAsync(frame.AsMemory());
     }
 
     public ValueTask<T> ReadPrefixedProtobufAsync<T>(MessageParser<T> parser, CancellationToken token = default)
@@ -79,8 +87,8 @@ internal sealed class SequencerFrameChannel(IChannel inner, string? topic = null
             await inner.CloseAsync();
             throw new InvalidDataException("EEZ gossip frame exceeds its size limit.");
         }
-        ReadOnlySequence<byte> payload = await ReadAsync(length, token: token).OrThrow();
-        T message = parser.ParseFrom(payload);
+        using ReadResult payload = await ReadAsync(length, token: token);
+        T message = parser.ParseFrom(payload.OrThrow().Span);
         if (message is GossipRpc rpc && !IsAllowed(rpc))
         {
             await inner.CloseAsync();
