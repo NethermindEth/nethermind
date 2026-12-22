@@ -39,6 +39,7 @@ namespace Nethermind.State.Flat.Test;
 public class FlatTrieVerifierStreamingTests(bool elideStorageLeaves, bool elideStateLeaves)
 {
     private readonly FlatTrieLayout _layout = new(elideStorageLeaves, elideStateLeaves);
+    private readonly FlatTrieLayout _seedLayout = FlatTrieLayout.Full with { FullAddressStorageKeys = elideStorageLeaves };
 
     // Enough slots for the root and all its children to be full branches, so the storage is built in parts.
     private const int LargeSlotCount = 4096;
@@ -57,7 +58,7 @@ public class FlatTrieVerifierStreamingTests(bool elideStorageLeaves, bool elideS
     {
         _db = new SnapshotableMemColumnsDb<FlatDbColumns>();
         BasePersistence.SetSlotEncoding(_db.GetColumnDb(FlatDbColumns.Metadata), BasePersistence.SlotEncodingRaw);
-        _persistence = new RocksDbPersistence(_db, LimboLogs.Instance, NullTrieNodeLog.Instance);
+        _persistence = new RocksDbPersistence(_db, LimboLogs.Instance, NullTrieNodeLog.Instance, trieLayout: _seedLayout);
     }
 
     [TearDown]
@@ -467,7 +468,7 @@ public class FlatTrieVerifierStreamingTests(bool elideStorageLeaves, bool elideS
         }
 
         // Seeded with every node stored, then converted, as a DB synced in the full layout is.
-        if (_layout != FlatTrieLayout.Full) new FlatTrieLayoutConverter(_db, LimboLogs.Instance).Convert(FlatTrieLayout.Full, _layout);
+        if (_layout != _seedLayout) new FlatTrieLayoutConverter(_db, LimboLogs.Instance).Convert(_seedLayout, _layout);
         _persistence = new RocksDbPersistence(_db, LimboLogs.Instance, NullTrieNodeLog.Instance, trieLayout: _layout);
     }
 
@@ -495,10 +496,17 @@ public class FlatTrieVerifierStreamingTests(bool elideStorageLeaves, bool elideS
         return key;
     }
 
-    private static byte[] StorageKey(Address address, in ValueHash256 slotKey)
+    private byte[] StorageKey(Address address, in ValueHash256 slotKey)
     {
         ValueHash256 addressHash = ValueKeccak.Compute(address.Bytes);
         byte[] key = new byte[52];
+        if (_layout.FullAddressStorageKeys)
+        {
+            addressHash.Bytes[..20].CopyTo(key);
+            slotKey.Bytes.CopyTo(key.AsSpan(20));
+            return key;
+        }
+
         addressHash.Bytes[..4].CopyTo(key);
         slotKey.Bytes.CopyTo(key.AsSpan(4));
         addressHash.Bytes[4..20].CopyTo(key.AsSpan(36));
