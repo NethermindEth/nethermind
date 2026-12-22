@@ -61,7 +61,8 @@ A new node can take the state of a recent block from a peer instead of executing
 
 - The peer has to be a Nethermind node that [serves its state](#serving-state): arkiv-reth does not speak the protocol,
   `arkiv/1`. Name the peer in `static-nodes.json`, a JSON array of enodes in the data directory (`--data-dir`, by default
-  the directory of the executable). Without such a peer the node waits, and logs that it does.
+  the directory of the executable). Without such a peer the node waits, and logs what for: also why it did not take a
+  state it was offered.
 - No peer is trusted. The node computes the state root from what it downloaded and uses the state only if that is the
   root in the block's header.
 - It needs free space of seven times the state file.

@@ -40,6 +40,7 @@ public sealed class ArkivStateSyncTests : RabdiTestBase
 
     private Hash256? _tip;
     private long? _space;
+    private ulong _best;
     private ManualClock _clock = null!;
     private LevelLogger _logger = null!;
     private MemDb _db = null!;
@@ -51,7 +52,7 @@ public sealed class ArkivStateSyncTests : RabdiTestBase
     public void SetUp()
     {
         (_clock, _logger) = (new ManualClock(), new LevelLogger());
-        (_tip, _space, _db, _stateDb, _treeSync) = (B(40).Hash, null, new MemDb(), new MemDb(), Substitute.For<ITreeSyncStore>());
+        (_tip, _space, _best, _db, _stateDb, _treeSync) = (B(40).Hash, null, 40, new MemDb(), new MemDb(), Substitute.For<ITreeSyncStore>());
         _nodes = new NodeStorage(_stateDb);
     }
 
@@ -59,6 +60,7 @@ public sealed class ArkivStateSyncTests : RabdiTestBase
     {
         IBlockTree tree = RabdiFixture.BlockTreeOver(_tree).WithCanonicalTip(_tree, () => _tip);
         tree.SyncPivot.Returns((Pivot, B((int)Pivot).Hash));
+        tree.BestKnownNumber.Returns(_ => _best);
         return tree;
     }
 
@@ -159,15 +161,16 @@ public sealed class ArkivStateSyncTests : RabdiTestBase
         }
     }
 
-    [TestCase("no state yet")]
-    [TestCase("the pivot's own block")]
-    [TestCase("an unknown header")]
-    [TestCase("another number than its header's")]
-    [TestCase("a block off the followed chain")]
-    [TestCase("no bytes")]
-    [TestCase("more bytes than MaxStateSyncBytes")]
-    [TestCase("more bytes than the drive has room for")]
-    public async Task An_offer_the_node_cannot_use_is_passed_over(string offer)
+    /// <summary>The line that says what the node waits for ends with why the last offer was of no use.</summary>
+    [TestCase("no state yet", "; 1 connected peers speak arkiv/1")]
+    [TestCase("the pivot's own block", "was not taken: a block from 11 on is needed")]
+    [TestCase("an unknown header", "was not taken: its header is not known yet")]
+    [TestCase("another number than its header's", "was not taken: its header is not known yet")]
+    [TestCase("a block off the followed chain", "was not taken: the block is not on the chain this node follows")]
+    [TestCase("no bytes", "was not taken: its file has 0 bytes, and Arkiv.MaxStateSyncBytes is 4194304")]
+    [TestCase("more bytes than MaxStateSyncBytes", "was not taken: its file has 4194305 bytes, and Arkiv.MaxStateSyncBytes is 4194304")]
+    [TestCase("more bytes than the drive has room for", "was not taken: its file and the store built from it need 7000 bytes, and 6999 are free beside the store")]
+    public async Task An_offer_the_node_cannot_use_is_passed_over(string offer, string logged)
     {
         Block sibling = RabdiFixture.Sibling(B(20));
         Peer peer = new(TestItem.PublicKeyA, B(20), new byte[1000]);
@@ -183,12 +186,40 @@ public sealed class ArkivStateSyncTests : RabdiTestBase
                 break;
             case "no bytes": peer.Offer = new StateOfferMessage { Number = 20, Hash = B(20).Hash! }; break;
             case "more bytes than MaxStateSyncBytes": peer.Offer = new StateOfferMessage { Number = 20, Hash = B(20).Hash!, Bytes = (4 << 20) + 1 }; break;
-            case "more bytes than the drive has room for": _space = 1000; break;
+            case "more bytes than the drive has room for": _space = 6999; break;
         }
         using ArkivChain node = Joiner();
         await Run(Runner(node, peer), () => peer.Offers == 2);
-        Assert.That(peer.Chunks, Is.Zero);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(peer.Chunks, Is.Zero);
+            Assert.That(_logger.Containing("waiting for a peer that serves the state of block 11 or a later one").Single().Text, Does.EndWith(logged));
+        }
         AssertAtGenesis(node);
+    }
+
+    /// <summary>Nethermind goes on from the installed block with a branch of 8192 blocks at most.</summary>
+    [Test]
+    public async Task A_state_too_far_behind_the_chain_is_not_installed_and_a_later_one_is_asked_for([Values] bool duringTheDownload)
+    {
+        Peer peer = new(TestItem.PublicKeyA, B(20), StateOf(20));
+        if (duringTheDownload) peer.OnChunk = ChunkAsTheChainReaches(20 + 8001);
+        else _best = 20 + 4097;
+        using ArkivChain node = Joiner();
+        await Run(Runner(node, peer), () => peer.Offers == 2);
+        AssertAtGenesis(node);
+        Assert.That((peer.Chunks > 0, peer.MinNumber), Is.EqualTo((duringTheDownload, _best - 4096)));
+
+        _best = 20 + 4096;
+        peer.OnChunk = ChunkAsTheChainReaches(20 + 8000);
+        await Run(Runner(node, peer));
+        Assert.That(node.Head, Is.EqualTo((20UL, B(20).Hash!)));
+
+        Func<long, int, CancellationToken, Task<byte[]>> ChunkAsTheChainReaches(ulong best) => (offset, length, _) =>
+        {
+            _best = best;
+            return Task.FromResult(StateOf(20).AsSpan((int)offset, length).ToArray());
+        };
     }
 
     /// <summary>The pause for a peer that served a false state is an hour; the next peer's file is taken meanwhile.</summary>
@@ -610,11 +641,12 @@ public sealed class ArkivStateSyncTests : RabdiTestBase
         public Func<long, int, CancellationToken, Task<byte[]>>? OnChunk { get; set; }
         public int Offers => _offers;
         public int Chunks => _chunks;
+        public ulong MinNumber { get; private set; }
 
         public Task<StateOfferMessage> GetStateOffer(ulong minNumber, CancellationToken token)
         {
+            MinNumber = minNumber;
             Interlocked.Increment(ref _offers);
-            Assert.That(minNumber, Is.EqualTo(Pivot + 1));
             return OnOffer?.Invoke(token) ?? Task.FromResult(Offer);
         }
 

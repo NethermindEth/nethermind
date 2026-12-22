@@ -4,6 +4,7 @@
 using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -13,6 +14,7 @@ using Nethermind.Blockchain;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.State;
@@ -47,6 +49,10 @@ public sealed class ArkivStateSyncRunner(
     // The store built from a state file, with its tries and its index, takes three to five times the size of the file.
     private const int StoreBytesPerFileByte = 6;
     private const int AccountBytes = Address.Size + 32 + sizeof(ulong);
+    // Nethermind executes every block after the installed one as one branch, of 8192 at most (ProcessingBranchBuilder).
+    private const ulong MaxBlocksPastInstalled = 8000;
+    // Leaves the others for the download and the import.
+    private const ulong MaxBlocksPastOffered = 4096;
     private static readonly TimeSpan Pause = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan MaxPause = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan ProgressInterval = TimeSpan.FromSeconds(30);
@@ -55,6 +61,7 @@ public sealed class ArkivStateSyncRunner(
     private readonly ILogger _logger = logManager.GetClassLogger<ArkivStateSyncRunner>();
     private readonly Dictionary<PublicKey, long> _falsePeers = [];
     private long? _lastWaitingLog;
+    private string? _lastRefusal;
 
     internal TimeProvider Clock { get; init; } = TimeProvider.System;
 
@@ -88,13 +95,17 @@ public sealed class ArkivStateSyncRunner(
 
     public Task RunStateSyncRounds(CancellationToken token) => Task.CompletedTask;
 
-    /// <summary>Asks each peer in turn for a state past the sync pivot, where Nethermind's forward sync goes on, until one is installed.</summary>
+    /// <summary>The first block past the sync pivot, where Nethermind's forward sync goes on, that has at most <paramref name="maxBlocksPast"/> known blocks after it.</summary>
+    private ulong OldestUseful(ulong maxBlocksPast) =>
+        Math.Max(blockTree.SyncPivot.BlockNumber + 1, Math.Max(blockTree.BestKnownNumber, blockTree.BestKnownBeaconNumber).SaturatingSub(maxBlocksPast));
+
+    /// <summary>Asks each peer in turn for a state the node can go on from, until one is installed.</summary>
     private async Task FetchState(CancellationToken token)
     {
-        ulong minNumber = blockTree.SyncPivot.BlockNumber + 1;
         foreach ((ISyncPeer connected, IArkivSyncPeer peer) in ArkivPeers())
         {
             if (_falsePeers.TryGetValue(connected.Id, out long found) && Clock.GetElapsedTime(found) < FalsePeerPause) continue;
+            ulong minNumber = OldestUseful(MaxBlocksPastOffered);
             StateOfferMessage offer;
             try
             {
@@ -105,9 +116,11 @@ public sealed class ArkivStateSyncRunner(
                 if (_logger.IsDebug) _logger.Debug($"Arkiv state sync: no answer from {connected}: {e.Message}");
                 continue;
             }
-            if (Refusal(offer, minNumber, out BlockHeader header) is { } refusal)
+            // A peer without a state to serve answers with an empty offer.
+            if (offer.Number == 0) continue;
+            if (!CanTake(offer, minNumber, out BlockHeader? header, out string? refusal))
             {
-                if (_logger.IsDebug) _logger.Debug($"Arkiv state sync: not taking the state of block {offer.Number} ({offer.Hash}) from {connected}: {refusal}");
+                _lastRefusal = $"; the state of block {offer.Number} ({offer.Hash}) from {connected} was not taken: {refusal}";
                 continue;
             }
 
@@ -118,10 +131,11 @@ public sealed class ArkivStateSyncRunner(
                 byte[] accounts = await Import(header, token);
                 Hash256 trieRoot = BuildAccountTrie(accounts);
                 token.ThrowIfCancellationRequested();
-                bool installed = chain.InstallState(header, trieRoot);
+                bool tooOld = header.Number < OldestUseful(MaxBlocksPastInstalled);
+                bool installed = !tooOld && chain.InstallState(header, trieRoot);
                 if (_logger.IsInfo) _logger.Info(installed
                     ? $"Arkiv state sync: installed the state of block {header.ToString(BlockHeader.Format.Short)}, checked against its state root {header.StateRoot}, with {accounts.Length / AccountBytes} accounts. The node has no entity history before this block"
-                    : $"Arkiv state sync: the state of block {header.ToString(BlockHeader.Format.Short)} is not installed: {Unwanted}");
+                    : $"Arkiv state sync: the state of block {header.ToString(BlockHeader.Format.Short)} is not installed: {(tooOld ? $"the chain is more than {MaxBlocksPastInstalled} blocks past it by now, so a later one is asked for" : Unwanted)}");
                 if (installed) return;
             }
             catch (FalseStateException e)
@@ -148,19 +162,22 @@ public sealed class ArkivStateSyncRunner(
         }
     }
 
-    /// <summary>Why the state offered cannot be taken, or null with its block's header when it can.</summary>
-    private string? Refusal(StateOfferMessage offer, ulong minNumber, out BlockHeader header)
+    /// <summary>Whether the state offered can be taken: with its block's header, or with why not.</summary>
+    private bool CanTake(StateOfferMessage offer, ulong minNumber, [NotNullWhen(true)] out BlockHeader? header, [NotNullWhen(false)] out string? refusal)
     {
-        header = null!;
-        if (offer.Number < minNumber) return $"a block from {minNumber} on is needed";
-        if (blockTree.FindHeader(offer.Hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded) is not { } known || known.Number != offer.Number)
-            return "its header is not known yet";
-        header = known;
-        if (!chain.CanInstall(known)) return "the block is not on the chain this node follows";
-        if (offer.Bytes <= 0 || offer.Bytes > config.MaxStateSyncBytes) return $"its file has {offer.Bytes} bytes, and Arkiv.{nameof(IArkivConfig.MaxStateSyncBytes)} is {config.MaxStateSyncBytes}";
-        return chain.IncomingSpace is { } free && free / (1 + StoreBytesPerFileByte) < offer.Bytes
-            ? $"its file of {offer.Bytes} bytes and the store built from it do not fit in the {free} bytes free beside the store"
-            : null;
+        header = blockTree.FindHeader(offer.Hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded);
+        Int128 needed = (Int128)offer.Bytes * (1 + StoreBytesPerFileByte);
+        if (offer.Number < minNumber) refusal = $"a block from {minNumber} on is needed";
+        else if (header is null || header.Number != offer.Number) refusal = "its header is not known yet";
+        else if (!chain.CanInstall(header)) refusal = "the block is not on the chain this node follows";
+        else if (offer.Bytes <= 0 || offer.Bytes > config.MaxStateSyncBytes) refusal = $"its file has {offer.Bytes} bytes, and Arkiv.{nameof(IArkivConfig.MaxStateSyncBytes)} is {config.MaxStateSyncBytes}";
+        else if (chain.IncomingSpace is { } free && free < needed) refusal = $"its file and the store built from it need {needed} bytes, and {free} are free beside the store";
+        else
+        {
+            refusal = null;
+            return true;
+        }
+        return false;
     }
 
     /// <summary>Writes the offered file; false when the peer stopped serving it or the state is no longer of use.</summary>
@@ -303,7 +320,7 @@ public sealed class ArkivStateSyncRunner(
             foreach ((ISyncPeer, IArkivSyncPeer) _ in ArkivPeers()) peers++;
             _logger.Info((syncModeSelector.Current & SyncMode.StateNodes) == 0
                 ? $"Arkiv state sync: waiting for the headers of the chain the consensus client follows ({syncModeSelector.Current})"
-                : $"Arkiv state sync: waiting for a peer that serves the state of a block past {blockTree.SyncPivot.BlockNumber}; {peers} connected peers speak arkiv/1");
+                : $"Arkiv state sync: waiting for a peer that serves the state of block {OldestUseful(MaxBlocksPastOffered)} or a later one; {peers} connected peers speak arkiv/1{_lastRefusal}");
         }
     }
 

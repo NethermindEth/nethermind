@@ -113,11 +113,13 @@ Snap sync downloads the trie a header's state root commits to, and Arkiv has non
 phase, over the capability `arkiv/1`; headers and later blocks come from Nethermind's usual sync. The state root commits
 to every cell, and the index follows from the cells. So a state file holds only the cells, and the joining node:
 
-1. asks its peers for the state of a block past the sync pivot, on the chain the consensus client follows;
+1. asks its peers for the state of a block past the sync pivot, on the chain the consensus client follows, and at most
+   4096 blocks behind it: Nethermind executes the blocks after it as one branch, and takes 8192 in one;
 2. downloads the file and builds a store from it beside the live one, with GolemDB's own code;
 3. compares the state root it computed with the header's, and does not ask a peer with a false file again for an hour;
 4. builds the local account trie from the state's accounts;
-5. swaps the store in as a restore does, and executes the blocks after it.
+5. swaps the store in as a restore does, and executes the blocks after it; a state more than 8000 blocks behind by then
+   is dropped, and a later one asked for.
 
 A node stopped before step 5 starts over from genesis. The file is the state at one block, so on such a node:
 
