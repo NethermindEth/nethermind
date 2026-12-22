@@ -158,6 +158,7 @@ public class XdcModule : Module
             .AddDecorator<IGasPriceOracle, XdcGasPriceOracle>()
 
             .RegisterSingletonJsonRpcModule<IXdcRpcModule, XdcRpcModule>()
+            .RegisterSingletonJsonRpcModule<IXdcExtendedRpcModule, XdcExtendedRpcModule>()
             .RegisterSingletonJsonRpcModule<IXdcExtendedEthRpcModule, XdcExtendedEthModule>()
             .AddSingleton<IMasternodeRpcEpochs, MasternodeRpcEpochs>()
             .RegisterSingletonJsonRpcModule<IXdcMasternodeEthRpcModule, XdcMasternodeEthModule>()
