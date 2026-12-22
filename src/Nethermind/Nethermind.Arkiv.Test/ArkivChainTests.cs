@@ -185,7 +185,8 @@ public class ArkivChainTests : RabdiTestBase
     {
         LevelLogger logger = new();
         long available = long.MaxValue;
-        (ArkivChain chain, Block fork101) = ImportWithTwoCopies(_db, logs: logger.Manager, availableSpace: _ => available);
+        // Only the restore can lack the space: the copy made once the fork is imported always fits.
+        (ArkivChain chain, Block fork101) = ImportWithTwoCopies(_db, logs: logger.Manager, availableSpace: directory => directory.EndsWith(".checkpoints", StringComparison.Ordinal) ? long.MaxValue : available);
         using (chain)
         {
             string newest = CheckpointAt(100), older = CheckpointAt(50);
@@ -227,8 +228,8 @@ public class ArkivChainTests : RabdiTestBase
                 AssertHead(chain, fork101);
                 Assert.That(skipped.Level, Is.EqualTo("Warn"));
                 Assert.That(skipped.Text, Does.StartWith($"Arkiv: could not restore the store copy at {newest}; trying an older one: ").And.Contain(failure));
-                Assert.That(Directory.Exists(newest), Is.EqualTo(newestIs == TooLarge), "the next copy replaces only one that was tried and failed");
-                Assert.That(Directory.Exists(older) || newestIs == TooLarge, Is.True, "the usable older copy stays");
+                Assert.That((Directory.Exists(newest), Directory.Exists(older)), Is.EqualTo((newestIs == TooLarge, newestIs != TooLarge)),
+                    "of the older copies the next one made keeps the newest that was not tried in vain");
             }
 
             Block fork102 = AddToTree(RabdiFixture.OnParent(B(102), fork101));
