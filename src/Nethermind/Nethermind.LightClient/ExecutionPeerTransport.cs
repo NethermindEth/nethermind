@@ -789,24 +789,24 @@ internal sealed class ExecutionPeerTransport : IExecutionStateSource, IAsyncDisp
                 if (response.Count == 0 || response.Count == 1 && response[0].IsEmpty)
                     throw new ExecutionDataUnavailableException("Execution peer does not have the requested BAL.");
                 if (response.Count != 1) throw new InvalidDataException("Execution peer returned an invalid BAL response size.");
-                return VerifyBlockAccessList(snapshot, response[0]);
+                return VerifyBlockAccessList(snapshot, response[0], spec.IsEip8483Enabled);
             }
             using IOwnedReadOnlyList<byte[]?> responseEth = await peer.GetBlockAccessLists([hash], token);
             if (responseEth.Count == 0 || responseEth.Count == 1 && responseEth[0] is null)
                 throw new ExecutionDataUnavailableException("Execution peer does not have the requested BAL.");
             if (responseEth.Count != 1) throw new InvalidDataException("Execution peer returned an invalid BAL response size.");
-            return VerifyBlockAccessList(snapshot, responseEth[0]!);
+            return VerifyBlockAccessList(snapshot, responseEth[0]!, spec.IsEip8483Enabled);
         }, stopping, static peer => peer.SupportsBlockAccessLists()
             || peer.TryGetSatelliteProtocol<ISnapSyncPeer>(Protocol.Snap, out ISnapSyncPeer? snap) && snap.SnapProtocolVersion >= SnapVersions.Snap2), cancellationToken);
     }
 
-    internal static ReadOnlyBlockAccessList VerifyBlockAccessList(BlockHeader header, ReadOnlySpan<byte> encoded)
+    internal static ReadOnlyBlockAccessList VerifyBlockAccessList(BlockHeader header, ReadOnlySpan<byte> encoded, bool systemItemAllowance)
     {
         if (encoded.Length is 0 or > 16 * 1024 * 1024 || header.BlockAccessListHash is null
             || Keccak.Compute(encoded) != header.BlockAccessListHash)
             throw new InvalidDataException("Execution peer returned a BAL inconsistent with the authenticated header.");
         ReadOnlyBlockAccessList list = BlockAccessListDecoder.Instance.DecodeCompleteNotNull(encoded);
-        if ((ulong)list.ItemCount > header.GasLimit / Eip7928Constants.ItemCost)
+        if (Eip7928Constants.ExceedsMaxItems(list.ItemCount, Eip7928Constants.MaxItems(header.GasLimit, systemItemAllowance)))
             throw new InvalidDataException("Execution peer returned a BAL exceeding the block gas limit.");
         return list;
     }

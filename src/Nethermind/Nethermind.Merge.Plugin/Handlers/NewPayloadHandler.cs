@@ -303,7 +303,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
 
         if (block.BlockAccessList is null && block.EncodedBlockAccessList is { } encodedBlockAccessList && block.Header.BlockAccessListHash is not null)
         {
-            if (!ExecutionPayloadV4.TryDecodeBlockAccessList(encodedBlockAccessList, PayloadTransactionCountGuard.GetParentBoundedGasLimit(block.Header.GasLimit, parentHeader, _specProvider.GetSpec(block.Header), block.Number), out ReadOnlyBlockAccessList? blockAccessList, out string? blockAccessListError, out bool isOverItemLimit))
+            if (!ExecutionPayloadV4.TryDecodeBlockAccessList(encodedBlockAccessList, Eip7928Constants.MaxItems(PayloadTransactionCountGuard.GetParentBoundedGasLimit(block.Header.GasLimit, parentHeader, _specProvider.GetSpec(block.Header), block.Number), _specProvider.GetSpec(block.Header)), out ReadOnlyBlockAccessList? blockAccessList, out string? blockAccessListError, out bool isOverItemLimit))
             {
                 if (_logger.IsWarn) _logger.Warn(InvalidBlockHelper.GetMessage(block, blockAccessListError));
                 Hash256 parentHeaderHash = parentHeader.GetOrCalculateHash();
