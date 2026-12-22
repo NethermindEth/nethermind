@@ -2,7 +2,7 @@
 # run-devnet.sh DATA_DIR — a two-node Arkiv devnet with no consensus client, for exercising block production:
 # Nethermind (with the plugin, Testing RPC module on) and the reference arkiv-reth, both on Arkiv's genesis/dev.json
 # (chain 1337, the Hardhat test accounts funded) with Rabdi's genesis predeploys added (the Prague system calls need
-# them) and Osaka left out (Rabdi runs Prague). Blocks are then built and fed to both with tools/devnet_build.py.
+# them) and Osaka left out (Rabdi runs Prague). Blocks are then built and fed to both with ../tools/devnet_build.py.
 #
 # Environment: ARKIV_DEV_GENESIS (arkiv's genesis/dev.json), NETHERMIND (the Runner's output directory), ARKIV_RETH (the
 # arkiv-reth binary). Ports: NM_RPC 38545, NM_ENGINE 38551, NM_P2P 31303, RETH_RPC 18645, RETH_ENGINE 18651,
@@ -35,4 +35,10 @@ setsid dotnet "$NETHERMIND/nethermind.dll" -c "$data/nethermind.json" -dd "$data
 setsid env ARKIV_STORE_PATH="$data/reth/golemdb" "$ARKIV_RETH" node --chain "$data/genesis.json" --datadir "$data/reth" \
   --disable-discovery --max-outbound-peers 0 --max-inbound-peers 0 --port "$RETH_P2P" --ipcdisable \
   --http --http.port "$RETH_RPC" --authrpc.port "$RETH_ENGINE" --authrpc.jwtsecret "$data/jwt.hex" > "$data/reth.log" 2>&1 < /dev/null &
-echo "logs in $data/{nm,reth}.log; then: JWT=$data/jwt.hex tools/devnet_build.py N"
+# The ports devnet_build.py calls: each opens once its node has started.
+for port in "$NM_RPC" "$NM_ENGINE" "$RETH_RPC" "$RETH_ENGINE"; do
+  timeout 120 bash -c "until (: < /dev/tcp/127.0.0.1/$port) 2> /dev/null; do sleep 1; done" ||
+    { echo "nothing answers on port $port; the logs are $data/nm.log and $data/reth.log" >&2; exit 1; }
+done
+echo "both nodes answer; the logs are $data/nm.log and $data/reth.log"
+echo "to build N blocks, from the root of the repository: JWT=$data/jwt.hex tools/Arkiv/tools/devnet_build.py N"
