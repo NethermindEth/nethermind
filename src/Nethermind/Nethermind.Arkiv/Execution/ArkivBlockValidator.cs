@@ -231,13 +231,6 @@ internal sealed class ArkivIntrinsicGasTxValidator : ITxValidator
         }
 
         (ulong execution, ulong floor) = CalculateIntrinsicGas(transaction);
-        if (releaseSpec.IsEip8037Enabled && (execution > Eip7825Constants.DefaultTxGasLimitCap || floor > Eip7825Constants.DefaultTxGasLimitCap))
-        {
-            return (options & TxValidationOptions.SkipErrorDetails) != 0
-                ? TxErrorMessages.IntrinsicGasTooLow
-                : TxErrorMessages.TxIntrinsicGasExceedsCap(execution, floor, Eip7825Constants.DefaultTxGasLimitCap);
-        }
-
         return transaction.GasLimit < Math.Max(execution, floor)
             ? TxErrorMessages.IntrinsicGasTooLow
             : ValidationResult.Success;
