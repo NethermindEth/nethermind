@@ -98,38 +98,17 @@ internal static class LeanSphincsN20Vector
     }
 
     private static void FinishChains(ReadOnlySpan<byte> keys, ReadOnlySpan<PositionInfo> info, int layer,
-        ReadOnlySpan<int> digits, Span<byte> inputs, Span<byte> ends, Span<byte> nodes)
+        ReadOnlySpan<int> digits, Span<byte> ends)
     {
-        Span<int> offsets = stackalloc int[8];
-        for (int step = 0; step < ChainEnd; step++)
-        {
-            int lanes = 0;
-            for (int k = 0; k < info.Length; k++)
-            {
-                for (int i = 0; i < V; i++)
-                {
-                    int chain = k * V + i;
-                    if (digits[chain] > step) continue;
-                    Span<byte> input = inputs.Slice(lanes * Unary, Unary);
-                    PrefixInput(input, keys[(k * 2 * N)..], layer, info[k].Tree, Chain, info[k].Leaf, (uint)i, (uint)step);
-                    offsets[lanes] = chain * N;
-                    ends.Slice(chain * N, N).CopyTo(input[Prefix..]);
-                    if (++lanes == 8)
-                    {
-                        HashChains(inputs, ends, nodes, offsets);
-                        lanes = 0;
-                    }
-                }
-            }
-            if (lanes > 0) HashChains(inputs, ends, nodes, offsets[..lanes]);
-        }
-    }
-
-    private static void HashChains(Span<byte> inputs, Span<byte> ends, Span<byte> nodes, ReadOnlySpan<int> offsets)
-    {
-        Hash(inputs, Unary, nodes, offsets.Length == 1 ? 1 : 8);
-        for (int k = 0; k < offsets.Length; k++)
-            nodes.Slice(k * N, N).CopyTo(ends[offsets[k]..]);
+        int count = info.Length;
+        Span<byte> prefixes = stackalloc byte[count * Prefix];
+        Span<byte> from = stackalloc byte[count * V];
+        Span<byte> to = stackalloc byte[count * V];
+        for (int k = 0; k < count; k++)
+            PrefixInput(prefixes[(k * Prefix)..], keys[(k * 2 * N)..], layer, info[k].Tree, Chain, info[k].Leaf, 0, 0);
+        for (int i = 0; i < from.Length; i++) from[i] = (byte)digits[i];
+        to.Fill(ChainEnd);
+        TweakableHashX8.Walk(prefixes, V, ends, V * N, from, to);
     }
 
     internal static int Verify(ReadOnlySpan<byte> keys, ReadOnlySpan<byte> messages, int stride,
@@ -195,7 +174,7 @@ internal static class LeanSphincsN20Vector
                 parts.Slice(k * SignatureSize + CounterSize, V * N).CopyTo(values[(k * V * N)..]);
             }
             if (valid == 0) return 0;
-            FinishChains(keys, info, layer, digits, inputs, values, nodes);
+            FinishChains(keys, info, layer, digits, values);
             for (int k = 0; k < count; k++)
             {
                 Span<byte> input = inputs.Slice(k * HashInputSize, HashInputSize);

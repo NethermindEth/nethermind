@@ -170,12 +170,14 @@ public sealed class LeanXmssPrivateKey : IDisposable
     private TreeLevels BuildBlock(TreeLevels block, uint number, int threads)
     {
         uint first = number << Cached;
-        void Fill(int i) => Leaf(_publicKey.AsSpan(0, N), _seed, first + (uint)i, block.LeafAt(i));
+        int groups = (block.LeafCount + 7) / 8;
+        void Fill(int group) =>
+            Leaves(_publicKey.AsSpan(0, N), _seed, first + 8 * (uint)group, block.LeavesAt(8 * group, Math.Min(8, block.LeafCount - 8 * group)));
         if (threads == 1)
         {
-            for (int i = 0; i < block.LeafCount; i++) Fill(i);
+            for (int group = 0; group < groups; group++) Fill(group);
         }
-        else Parallel.For(0, block.LeafCount, new ParallelOptions { MaxDegreeOfParallelism = threads }, Fill);
+        else Parallel.For(0, groups, new ParallelOptions { MaxDegreeOfParallelism = threads }, Fill);
         block.Build(_publicKey.AsSpan(0, N), _seed, first);
         return block;
     }
@@ -197,7 +199,8 @@ public sealed class LeanXmssPrivateKey : IDisposable
             _levels[^1] = new byte[N];
         }
 
-        internal Span<byte> LeafAt(int offset) => _levels[0].AsSpan(offset * N, N);
+        internal Span<byte> LeafAt(int offset) => LeavesAt(offset, 1);
+        internal Span<byte> LeavesAt(int offset, int count) => _levels[0].AsSpan(offset * N, count * N);
         internal ReadOnlySpan<byte> Root => _levels[^1];
 
         internal void Build(ReadOnlySpan<byte> parameter, ReadOnlySpan<byte> seed, uint first)
@@ -212,9 +215,7 @@ public sealed class LeanXmssPrivateKey : IDisposable
                     pairs = 1;
                 }
                 first >>= 1;
-                for (int j = 0; j < pairs; j++)
-                    Node(parameter, _bottom + i + 1, first + (uint)j, level.Slice(j * 2 * N, 2 * N),
-                        _levels[i + 1].AsSpan(j * N, N));
+                Nodes(parameter, _bottom + i + 1, first, level[..(pairs * 2 * N)], _levels[i + 1].AsSpan(0, pairs * N));
             }
         }
 

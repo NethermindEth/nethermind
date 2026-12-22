@@ -18,7 +18,8 @@ internal static class LeanXmssCore
     internal const int PathOffset = 4 + N + ChainBytes;
     private const int Target = 160;
     private const int Prefix = N + 22;
-    private const int ChainInput = Prefix + N;
+    private const int ChainEnd = 3;
+    private const int SecretInput = Prefix + LeanXmss.SeedSize;
     private const int LeafInput = Prefix + ChainBytes;
     private const int NodeInput = Prefix + 2 * N;
     private const int DigestInput = N + LeanXmss.PublicKeySize + 20 + LeanXmss.MessageSize + 4;
@@ -134,48 +135,9 @@ internal static class LeanXmssCore
         throw new CryptographicException("No randomizer in 2^32 attempts gave a codeword.");
     }
 
-    // An empty digest walks all chains to their ends for key generation. For signing walk up to the
-    // digest's digit, for verification walk the remaining steps.
-    private static void Walk(ReadOnlySpan<byte> parameter, uint index, Span<byte> values, ReadOnlySpan<byte> digest, bool signing)
+    private static void Digits(ReadOnlySpan<byte> digest, Span<byte> digits)
     {
-        Span<byte> inputs = stackalloc byte[8 * ChainInput];
-        Span<byte> outputs = stackalloc byte[8 * N];
-        Span<int> offsets = stackalloc int[8];
-        for (int k = 0; k < 8; k++)
-        {
-            Span<byte> input = inputs.Slice(k * ChainInput, ChainInput);
-            parameter.CopyTo(input);
-            Address(input, Chain, index);
-        }
-        for (int step = 0; step < 3; step++)
-        {
-            int count = 0;
-            for (int i = 0; i < Chains; i++)
-            {
-                if (!digest.IsEmpty)
-                {
-                    int digit = digest[i / 4] >> (6 - 2 * (i % 4)) & 3;
-                    if ((digit > step) != signing) continue;
-                }
-                Span<byte> input = inputs.Slice(count * ChainInput, ChainInput);
-                input[Prefix - 5] = (byte)i;
-                input[Prefix - 1] = (byte)step;
-                values.Slice(i * N, N).CopyTo(input[Prefix..]);
-                offsets[count++] = i * N;
-                if (count < 8) continue;
-                WalkStep(inputs, outputs, values, offsets);
-                count = 0;
-            }
-            if (count != 0) WalkStep(inputs, outputs, values, offsets[..count]);
-        }
-        CryptographicOperations.ZeroMemory(inputs);
-        CryptographicOperations.ZeroMemory(outputs);
-    }
-
-    private static void WalkStep(ReadOnlySpan<byte> inputs, Span<byte> outputs, Span<byte> values, ReadOnlySpan<int> offsets)
-    {
-        Keccak.Keccak256X8(inputs, ChainInput, outputs, N);
-        for (int k = 0; k < offsets.Length; k++) outputs.Slice(k * N, N).CopyTo(values[offsets[k]..]);
+        for (int i = 0; i < Chains; i++) digits[i] = (byte)(digest[i / 4] >> (6 - 2 * (i % 4)) & ChainEnd);
     }
 
     internal static void Sign(ReadOnlySpan<byte> key, ReadOnlySpan<byte> seed, ReadOnlySpan<byte> prf,
@@ -187,22 +149,66 @@ internal static class LeanXmssCore
         FindCodeword(key, prf, index, message, signature.Slice(4, N), digest);
         ReadOnlySpan<byte> parameter = key[..N];
         Secrets(parameter, seed, WotsPrf, index, 0, 0, values);
-        Walk(parameter, index, values, digest, signing: true);
+        Span<byte> prefix = stackalloc byte[Prefix];
+        Span<byte> from = stackalloc byte[Chains];
+        Span<byte> digits = stackalloc byte[Chains];
+        parameter.CopyTo(prefix);
+        Address(prefix, Chain, index);
+        from.Clear();
+        Digits(digest, digits);
+        TweakableHashX8.Walk(prefix, Chains, values, 0, from, digits);
         values.CopyTo(signature[(4 + N)..]);
         CryptographicOperations.ZeroMemory(values);
     }
 
-    internal static void Leaf(ReadOnlySpan<byte> parameter, ReadOnlySpan<byte> seed, uint index, Span<byte> leaf)
+    /// <summary>Up to eight leaves in a row from leaf <paramref name="first"/>, <see cref="N"/> bytes each.</summary>
+    internal static void Leaves(ReadOnlySpan<byte> parameter, ReadOnlySpan<byte> seed, uint first, Span<byte> leaves)
     {
-        Span<byte> input = stackalloc byte[LeafInput];
-        parameter.CopyTo(input);
-        Address(input, WotsPk, index);
-        Secrets(parameter, seed, WotsPrf, index, 0, 0, input[Prefix..]);
-        Walk(parameter, index, input[Prefix..], [], signing: false);
-        Keccak.Hash(Keccak.Rate256, Keccak.KeccakSuffix, input, leaf);
+        int count = leaves.Length / N;
+        Span<byte> inputs = stackalloc byte[8 * LeafInput];
+        Span<byte> values = stackalloc byte[8 * ChainBytes];
+        Span<byte> hashes = stackalloc byte[8 * N];
+        Span<byte> prefixes = stackalloc byte[count * Prefix];
+        Span<byte> from = stackalloc byte[count * Chains];
+        Span<byte> to = stackalloc byte[count * Chains];
+        inputs.Clear();
+        for (int k = 0; k < count; k++)
+        {
+            Span<byte> input = inputs.Slice(k * SecretInput, SecretInput), prefix = prefixes.Slice(k * Prefix, Prefix);
+            parameter.CopyTo(input);
+            Address(input, WotsPrf, first + (uint)k);
+            seed.CopyTo(input[Prefix..]);
+            parameter.CopyTo(prefix);
+            Address(prefix, Chain, first + (uint)k);
+        }
+        Keccak.Shake256X8(inputs, SecretInput, values, ChainBytes);
+        CryptographicOperations.ZeroMemory(inputs[..(8 * SecretInput)]);
+
+        from.Clear();
+        to.Fill(ChainEnd);
+        TweakableHashX8.Walk(prefixes, Chains, values, ChainBytes, from, to);
+
+        for (int k = 0; k < count; k++)
+        {
+            Span<byte> input = inputs.Slice(k * LeafInput, LeafInput);
+            parameter.CopyTo(input);
+            Address(input, WotsPk, first + (uint)k);
+            values.Slice(k * ChainBytes, ChainBytes).CopyTo(input[Prefix..]);
+        }
+        Keccak.Keccak256X8(inputs, LeafInput, hashes, N);
+        hashes[..leaves.Length].CopyTo(leaves);
     }
 
-    internal static void Node(ReadOnlySpan<byte> parameter, int height, uint node, ReadOnlySpan<byte> pair, Span<byte> parent)
+    /// <summary>Consecutive nodes at a height from node <paramref name="first"/>, from the pairs of their children.</summary>
+    internal static void Nodes(ReadOnlySpan<byte> parameter, int height, uint first, ReadOnlySpan<byte> pairs, Span<byte> parents)
+    {
+        Span<byte> prefix = stackalloc byte[Prefix];
+        parameter.CopyTo(prefix);
+        Address(prefix, Tree, 0);
+        TweakableHashX8.Hash(prefix, (uint)height, first, pairs, 2 * N, parents);
+    }
+
+    private static void Node(ReadOnlySpan<byte> parameter, int height, uint node, ReadOnlySpan<byte> pair, Span<byte> parent)
     {
         Span<byte> input = stackalloc byte[NodeInput];
         parameter.CopyTo(input);
@@ -226,7 +232,15 @@ internal static class LeanXmssCore
         key[..N].CopyTo(leafInput);
         Address(leafInput, WotsPk, index);
         signature.Slice(4 + N, ChainBytes).CopyTo(leafInput[Prefix..]);
-        Walk(key[..N], index, leafInput[Prefix..], digest, signing: false);
+
+        Span<byte> prefix = stackalloc byte[Prefix];
+        Span<byte> digits = stackalloc byte[Chains];
+        Span<byte> to = stackalloc byte[Chains];
+        key[..N].CopyTo(prefix);
+        Address(prefix, Chain, index);
+        Digits(digest, digits);
+        to.Fill(ChainEnd);
+        TweakableHashX8.Walk(prefix, Chains, leafInput[Prefix..], 0, digits, to);
         return true;
     }
 

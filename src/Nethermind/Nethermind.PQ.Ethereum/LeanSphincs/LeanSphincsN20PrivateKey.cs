@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Buffers;
 using System.Security.Cryptography;
 using Nethermind.PQ.Hashing;
 using static Nethermind.PQ.Ethereum.LeanSphincs.LeanSphincsN20Core;
@@ -167,9 +168,30 @@ public sealed class LeanSphincsN20PrivateKey : IDisposable
             Position(index, 0, out ulong tree0, out uint leaf0);
             byte[] fors = new byte[ForsBytes];
             byte[] roots = new byte[K * N];
-            void ForsTree(int c) => ForsTreeSign(pk, seed, tree0, leaf0, c, indices[c], fors.AsSpan(c * (A + 1) * N, (A + 1) * N), roots.AsSpan(c * N, N));
-            if (threads == 1) for (int c = 0; c < K; c++) ForsTree(c);
-            else Parallel.For(0, K, options, ForsTree);
+            byte[] secrets = ArrayPool<byte>.Shared.Rent(K * ForsSecretBytes);
+            const int secretGroups = (K + 7) / 8;
+            void Secrets(int group) =>
+                ForsSecrets(pk, seed, tree0, leaf0, 8 * group, secrets.AsSpan(8 * group * ForsSecretBytes, Math.Min(8, K - 8 * group) * ForsSecretBytes));
+            void ForsTree(int c) =>
+                ForsTreeSign(pk, secrets.AsSpan(c * ForsSecretBytes, ForsSecretBytes), tree0, leaf0, c, indices[c], fors.AsSpan(c * (A + 1) * N, (A + 1) * N), roots.AsSpan(c * N, N));
+            try
+            {
+                if (threads == 1)
+                {
+                    for (int group = 0; group < secretGroups; group++) Secrets(group);
+                    for (int c = 0; c < K; c++) ForsTree(c);
+                }
+                else
+                {
+                    Parallel.For(0, secretGroups, options, Secrets);
+                    Parallel.For(0, K, options, ForsTree);
+                }
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(secrets.AsSpan(0, K * ForsSecretBytes));
+                ArrayPool<byte>.Shared.Return(secrets);
+            }
             fors.CopyTo(signature[N..]);
             Span<byte> m = stackalloc byte[N];
             ForsKey(pk, tree0, leaf0, roots, m);
