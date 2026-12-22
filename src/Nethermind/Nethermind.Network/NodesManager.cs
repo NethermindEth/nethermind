@@ -4,6 +4,8 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -17,6 +19,7 @@ using Nethermind.Config;
 using Nethermind.Core.Crypto;
 using Nethermind.Logging;
 using Nethermind.Serialization.Json;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Stats.Model;
 
 namespace Nethermind.Network;
@@ -49,6 +52,7 @@ public abstract class NodesManager(string path, ILogger logger)
     /// <summary>Adds a node and updates the IP index. Returns <see langword="false"/> if already present.</summary>
     protected bool TryAddNode(NetworkNode node)
     {
+        ValidateTcpEndpoint(node);
         lock (_indexLock)
         {
             if (!_nodes.TryAdd(node.NodeId, node)) return false;
@@ -121,6 +125,12 @@ public abstract class NodesManager(string path, ILogger logger)
 
             _persistedNodes = new ConcurrentDictionary<PublicKey, NetworkNode>(nodes);
         }
+    }
+
+    private static void ValidateTcpEndpoint(NetworkNode node)
+    {
+        if (node.IsEnr && !node.Enr.TryGetTcpEndpoint(out _))
+            ThrowMissingTcpEndpoint(nameof(node));
     }
 
     private void UnindexIp(NetworkNode node)
@@ -232,8 +242,10 @@ public abstract class NodesManager(string path, ILogger logger)
             try
             {
                 node = new(n);
+                ValidateTcpEndpoint(node);
+                _ = new Node(node);
             }
-            catch (ArgumentException ex)
+            catch (Exception ex) when (ex is ArgumentException or FormatException or RlpReaderException or InvalidOperationException)
             {
                 if (_logger.IsError) _logger.Error($"Failed to parse node: {n:hide}", SensitiveLogMasking.Enabled ? null : ex);
 
@@ -300,6 +312,10 @@ public abstract class NodesManager(string path, ILogger logger)
 
         return File.WriteAllTextAsync(path, contents, cancellationToken);
     }
+
+    [DoesNotReturn, StackTraceHidden]
+    private static void ThrowMissingTcpEndpoint(string paramName) =>
+        throw new ArgumentException("ENR is missing a usable TCP endpoint.", paramName);
 }
 
 [JsonSerializable(typeof(HashSet<string>))]

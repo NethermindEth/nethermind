@@ -198,6 +198,62 @@ public class StatelessInputGeneratorTests
     }
 
     [Test]
+    public void Direct_execution_rejects_the_AuRa_withdrawal_contract_spec([Values] bool auRa)
+    {
+        (Block block, Witness witness, ISpecProvider supported) = CreateBlock(amsterdam: false);
+        using (witness)
+        {
+            ISpecProvider specProvider = auRa ? new AuRaTestSpecProvider(supported.GetSpec(block.Header)) : supported;
+            Assert.That(StatelessExecutor.Execute(block, witness, specProvider), Is.EqualTo(!auRa));
+        }
+    }
+
+    [Test]
+    public void Trusted_execution_support_matches_the_guest_for_an_AuRa_withdrawal_chain([Values] bool gnosis)
+    {
+        ulong chainId = gnosis ? BlockchainIds.Gnosis : BlockchainIds.Mainnet;
+        (Block block, Witness witness, ISpecProvider supported) = CreateBlock(amsterdam: false, currentChainActivation: true,
+            requests: !gnosis, chainId: chainId);
+        using (witness)
+        {
+            Assert.That(StatelessExecutor.Execute(block, witness, supported), Is.True);
+
+            byte[] input = TrustedInput.Write(chainId, block, witness);
+            StatelessValidationResult.Decode(StatelessExecutor.ExecuteTrusted(input), out StatelessValidationResult result);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(StatelessExecutor.SupportsTrustedExecution(input), Is.EqualTo(!gnosis));
+                Assert.That(result.IsSuccess, Is.EqualTo(!gnosis));
+            }
+        }
+    }
+
+    [Test]
+    [NonParallelizable]
+    public async Task Encoded_execution_rejects_an_AuRa_withdrawal_chain_with_its_metadata([Values] bool gnosis)
+    {
+        ulong chainId = gnosis ? BlockchainIds.Gnosis : BlockchainIds.Mainnet;
+        (Block block, Witness witness, ISpecProvider supported) = CreateBlock(amsterdam: false, currentChainActivation: true,
+            requests: !gnosis, chainId: chainId);
+        using (witness)
+        {
+            byte[] encoded = (await InputGenerator.EncodeInput(block, witness, supported))!;
+            StatelessValidationResult.Decode(StatelessExecutor.Execute(encoded), out StatelessValidationResult result);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result.IsSuccess, Is.EqualTo(!gnosis));
+                Assert.That(result.ChainId, Is.EqualTo(chainId));
+                Assert.That(result.NewPayloadRequestRoot, Is.Not.EqualTo(Hash256.Zero));
+            }
+        }
+    }
+
+    private sealed class AuRaTestSpecProvider(IReleaseSpec spec) : TestSpecProvider(spec), ISpecProvider
+    {
+        public string SealEngine => SealEngineType.AuRa;
+    }
+
+    [Test]
     public void Direct_execution_rejects_missing_or_unrelated_parent([Values] bool unrelatedParent)
     {
         Block block = Build.A.Block.WithParentBeaconBlockRoot(TestItem.KeccakA).TestObject;
@@ -414,10 +470,18 @@ public class StatelessInputGeneratorTests
             new TestSpecProvider(Osaka.Instance), new CancellationToken(canceled: true)), Throws.InstanceOf<OperationCanceledException>());
     }
 
-    internal static (Block Block, Witness Witness, ISpecProvider SpecProvider) CreateBlock(bool amsterdam, bool currentChainActivation = false, bool requests = true, byte[]? recoveryCall = null)
+    internal static (Block Block, Witness Witness, ISpecProvider SpecProvider) CreateBlock(bool amsterdam,
+        bool currentChainActivation = false, bool requests = true, byte[]? recoveryCall = null, ulong chainId = BlockchainIds.Mainnet)
     {
-        IReleaseSpec spec = amsterdam ? Amsterdam.Instance : Osaka.Instance;
-        ISpecProvider specProvider = new TestSpecProvider(spec);
+        ulong parentNumber = currentChainActivation ? 30_000_000UL : 0;
+        ulong parentTimestamp = currentChainActivation
+            ? chainId == BlockchainIds.Gnosis ? GnosisSpecProvider.OsakaTimestamp : MainnetSpecProvider.OsakaBlockTimestamp
+            : 1_000_000UL;
+        ForkActivation activation = (parentNumber + 1, parentTimestamp + 12);
+        IReleaseSpec spec = chainId == BlockchainIds.Gnosis
+            ? StatelessSpecProvider.Create(chainId, ProtocolFork.Current, activation).GetSpec(activation)
+            : amsterdam ? Amsterdam.Instance : Osaka.Instance;
+        ISpecProvider specProvider = new TestSpecProvider(spec) { ChainId = chainId };
         using IContainer container = new ContainerBuilder()
             .AddModule(new TestNethermindModule(spec))
             // The witness is assembled from trie nodes persisted in StateDb.
@@ -447,8 +511,8 @@ public class StatelessInputGeneratorTests
             }
             state.Commit(spec);
             state.CommitTree(0);
-            parent = Build.A.BlockHeader.WithNumber(currentChainActivation ? 30_000_000 : 0)
-                .WithTimestamp(currentChainActivation ? MainnetSpecProvider.OsakaBlockTimestamp : 1_000_000UL).WithStateRoot(state.StateRoot).TestObject;
+            parent = Build.A.BlockHeader.WithNumber(parentNumber)
+                .WithTimestamp(parentTimestamp).WithStateRoot(state.StateRoot).TestObject;
         }
 
         using StableLockScope stableState = container.Resolve<MainPruningTrieStoreFactory>().PruningTrieStore.PrepareStableState(CancellationToken.None);

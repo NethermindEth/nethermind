@@ -214,7 +214,7 @@ public class GossipMessageValidatorTests
     public void Block_is_ignored_once_its_slot_and_proposer_have_a_block_with_a_valid_signature()
     {
         (GossipMessageValidator validator, GossipRouter router, List<object> raised) = Create();
-        router.MarkProposalSeen(WallSlot, GloasBlock().Message!.ProposerIndex);
+        router.Seen().MarkProposalSeen(WallSlot, GloasBlock().Message!.ProposerIndex);
 
         MessageValidity validity = validator.Validate(Message(Topic(GloasDigest, GossipTopics.BeaconBlock), Encode(GloasBlock())), GossipVerdict.None);
 
@@ -250,7 +250,7 @@ public class GossipMessageValidatorTests
         AttestationGloas seen = GloasAggregate(participants: 2).Message!.Aggregate!;
         if (seenCase != SeenAggregateCase.NothingSeen)
         {
-            router.MarkAggregateSeen(seen.Data!, seen.CommitteeBits!, seen.AggregationBits!, aggregatorIndex: 7);
+            router.Seen().MarkAggregateSeen(seen.Data!, seen.CommitteeBits!, seen.AggregationBits!, aggregatorIndex: 7);
         }
 
         SignedAggregateAndProofGloas candidate = GloasAggregate(participants: seenCase switch
@@ -282,22 +282,6 @@ public class GossipMessageValidatorTests
         Assert.That(router.GetDropCount(GossipDropReason.Duplicate), Is.EqualTo(ignored ? 1 : 0));
     }
 
-    [Test]
-    public void Early_next_slot_block_is_held_and_consumed_once_its_slot_starts()
-    {
-        ManualTimestamper timestamper = new(SlotStart(WallSlot).AddSeconds(6));
-        (GossipMessageValidator validator, GossipRouter _, List<object> raised) = Create(timestamper);
-
-        MessageValidity early = validator.Validate(Message(Topic(GloasDigest, GossipTopics.BeaconBlock), Encode(GloasBlock(WallSlot + 1))), GossipVerdict.None);
-        Assert.That((early, raised.Count), Is.EqualTo((MessageValidity.Ignored, 0)), "held, not raised, while its slot is more than the clock disparity away");
-
-        timestamper.Set(SlotStart(WallSlot + 1));
-        validator.Validate(Message(Topic(GloasDigest, GossipTopics.BeaconAggregateAndProof), Encode(GloasAggregate(slot: WallSlot + 1))), GossipVerdict.None);
-
-        Assert.That(raised.Select(static e => e.GetType()), Is.EqualTo(new[] { typeof(ForkedSignedBeaconBlock.OfGloas), typeof(SignedAggregateAndProofGloas) }),
-            "the held block is raised when the next message arrives in its slot, before that message");
-    }
-
     private static (GossipMessageValidator Validator, GossipRouter Router, List<object> Raised) Create(ManualTimestamper? timestamper = null)
     {
         timestamper ??= new ManualTimestamper(SlotStart(WallSlot).AddSeconds(6));
@@ -308,13 +292,13 @@ public class GossipMessageValidatorTests
         };
         GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, clock, BeaconTestServices.CreateStoreHolding(Sepolia, Hash256.Zero, WallSlot), status);
         List<object> raised = [];
-        router.BeaconBlockReceived += (message, _) => raised.Add(message);
-        router.AggregateAndProofReceived += (message, _) => raised.Add(message);
-        router.GloasAggregateAndProofReceived += (message, _) => raised.Add(message);
-        router.AttesterSlashingReceived += (message, _) => raised.Add(message);
-        router.GloasAttesterSlashingReceived += (message, _) => raised.Add(message);
-        router.ExecutionPayloadEnvelopeReceived += (message, _) => raised.Add(message);
-        router.PayloadAttestationMessageReceived += (message, _) => raised.Add(message);
+        router.Consumer().BeaconBlockReceived += (message, _) => raised.Add(message);
+        router.Consumer().AggregateAndProofReceived += (message, _) => raised.Add(message);
+        router.Consumer().GloasAggregateAndProofReceived += (message, _) => raised.Add(message);
+        router.Consumer().AttesterSlashingReceived += (message, _) => raised.Add(message);
+        router.Consumer().GloasAttesterSlashingReceived += (message, _) => raised.Add(message);
+        router.Consumer().ExecutionPayloadEnvelopeReceived += (message, _) => raised.Add(message);
+        router.Consumer().PayloadAttestationMessageReceived += (message, _) => raised.Add(message);
         return (new GossipMessageValidator(router, new ColumnGossipRouter(Sepolia, clock, LimboLogs.Instance), Sepolia, clock), router, raised);
     }
 

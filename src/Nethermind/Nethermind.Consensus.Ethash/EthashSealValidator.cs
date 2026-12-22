@@ -68,6 +68,8 @@ namespace Nethermind.Consensus.Ethash
 
         public void HintValidationRange(Guid guid, ulong start, ulong end) => _ethash.HintRange(guid, start, end);
 
+        public void ReleaseValidationRange(Guid guid) => _ethash.ReleaseRange(guid);
+
         public bool ValidateParams(BlockHeader parent, BlockHeader header, bool isUncle = false)
         {
             return ValidateExtraData(header)
