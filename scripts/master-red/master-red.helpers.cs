@@ -250,6 +250,7 @@ sealed partial class MasterRed(string repo, string temp, Func<string[], string> 
                 run = Api(path);
                 attempt = run.Number("run_attempt");
             }
+            if (attempt != 2) return "another attempt has run";
             if (run.Text("conclusion") == "success") return "flaky: failed jobs passed on rerun";
             if (run.Text("conclusion") != "failure") return "rerun cancelled or inconclusive";
             if (CheckMaster() is { } newer) return newer;

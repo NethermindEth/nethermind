@@ -194,6 +194,7 @@ Test("existing_attempt_not_rerun", Inspect(existing: true) is { Decision: "proce
 Test("newer_green_skips", Inspect(greens: [newer]) is { Decision: "master has since passed this workflow", Reruns: 0 });
 Test("different_failure_on_rerun_skips", Inspect(Parses, initial: [Job("Run Nethermind.Evm.Test")], runs: [red, rerun]) is { Decision: "the same failure did not repeat", Reruns: 1 });
 Test("new_attempt_stops_publication", Inspect(recheck: true, runs: [rerun with { run_attempt = 3 }]) is { Decision: "another attempt has run" });
+Test("attempt_three_during_rerun_skips", Inspect(Parses, runs: [red, rerun with { run_attempt = 3 }]) is { Decision: "another attempt has run", Reruns: 1 });
 Console.WriteLine($"Passed {passed} tests.");
 
 sealed class LogHandler(string log) : HttpMessageHandler
