@@ -4041,7 +4041,7 @@ public class RpcBackendTests
         }
         public Task<Hash256[]> GetAncestorHashesAsync(VerifiedHead head, ulong firstNumber, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task<ReadOnlyBlockAccessList> GetBlockAccessListAsync(BlockHeader header, CancellationToken cancellationToken) =>
-            Task.FromResult(ExecutionPeerTransport.VerifyBlockAccessList(header, EncodedAccessList));
+            Task.FromResult(ExecutionPeerTransport.VerifyBlockAccessList(header, EncodedAccessList, systemItemAllowance: false));
         public async Task<Block> GetBlockAsync(BlockHeader header, CancellationToken cancellationToken)
         {
             BlockFetches++;

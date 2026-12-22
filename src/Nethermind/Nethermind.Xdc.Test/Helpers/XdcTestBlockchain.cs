@@ -148,6 +148,8 @@ public class XdcTestBlockchain : TestBlockchain
             {
                 AllowTestChainOverride = false,
             })
+            // The test chain spec carries no engine section; components that read it get the defaults.
+            .AddSingleton(new XdcChainSpecEngineParameters())
             .AddSingleton<Configuration>()
             .AddSingleton<FromContainer>()
             .AddSingleton<FromXdcContainer>()

@@ -344,6 +344,23 @@ public class FlatStateActivationPolicyTests
         Assert.That(flatDb.Events, Is.EqualTo(new[] { SpyFlatColumnsDb.WriteEvent, SpyFlatColumnsDb.WriteEvent, SpyFlatColumnsDb.FlushEvent, SpyFlatColumnsDb.AcknowledgeEvent }));
     }
 
+    [TestCase(DiagnosticMode.ReadOnlyDb)]
+    [TestCase(DiagnosticMode.RpcDb)]
+    public void Diagnostic_overlay_requires_atomic_writes_for_active_flat_snap(DiagnosticMode diagnosticMode)
+    {
+        IInitConfig initConfig = Substitute.For<IInitConfig>();
+        initConfig.StateDbKeyScheme.Returns("Current");
+        initConfig.DiagnosticMode.Returns(diagnosticMode);
+        ISyncConfig syncConfig = Substitute.For<ISyncConfig>();
+        syncConfig.SynchronizationEnabled.Returns(true);
+        syncConfig.SnapSync.Returns(true);
+
+        Assert.Throws<InvalidConfigurationException>(() => CreatePolicy(initConfig: initConfig, syncConfig: syncConfig));
+
+        syncConfig.SynchronizationEnabled.Returns(false);
+        Assert.DoesNotThrow(() => CreatePolicy(initConfig: initConfig, syncConfig: syncConfig));
+    }
+
     private static FlatStateActivationPolicy CreatePolicy(
         IFlatDbConfig? flatDbConfig = null,
         IInitConfig? initConfig = null,

@@ -958,7 +958,6 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
             }
         }
 
-        Hash256? invalidBlockHash = null;
         Block[]? processedBlocks;
         try
         {
@@ -973,29 +972,40 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
         catch (InvalidBlockException ex)
         {
             if (_logger.IsWarn) _logger.Warn($"Issue processing block {ex.InvalidBlock} {ex}");
-            invalidBlockHash = ex.InvalidBlock.Hash;
+            Hash256? invalidBlockHash = ex.InvalidBlock.Hash;
             error = ex.Message;
             Block? invalidBlock = processingBranch.BlocksToProcess.FirstOrDefault(b => b.Hash == invalidBlockHash);
-            if (invalidBlock is not null)
+            bool cleanupCompleted = false;
+            try
             {
-                Metrics.BadBlocks++;
-                if (ex.InvalidBlock.IsByNethermindNode())
+                if (invalidBlockHash is not null)
                 {
-                    Metrics.BadBlocksByNethermindNodes++;
+                    DeleteInvalidBlocks(in processingBranch, invalidBlockHash);
                 }
-                InvalidBlock?.Invoke(this, new IBlockProcessingQueue.InvalidBlockEventArgs { InvalidBlock = invalidBlock, });
+                cleanupCompleted = true;
+            }
+            finally
+            {
+                if (invalidBlock is not null)
+                {
+                    Metrics.BadBlocks++;
+                    if (ex.InvalidBlock.IsByNethermindNode())
+                    {
+                        Metrics.BadBlocksByNethermindNodes++;
+                    }
+                    try
+                    {
+                        InvalidBlock?.Invoke(this, new IBlockProcessingQueue.InvalidBlockEventArgs { InvalidBlock = invalidBlock, });
+                    }
+                    catch (Exception exception) when (!cleanupCompleted)
+                    {
+                        if (_logger.IsError) _logger.Error("Invalid block notification failed during cleanup.", exception);
+                    }
+                }
             }
 
             processedBlocks = null;
         }
-        finally
-        {
-            if (invalidBlockHash is not null)
-            {
-                DeleteInvalidBlocks(in processingBranch, invalidBlockHash);
-            }
-        }
-
         return processedBlocks;
     }
 

@@ -13,6 +13,7 @@ using Nethermind.Consensus.AuRa.Contracts;
 using Nethermind.Consensus.AuRa.Validators;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Exceptions;
 using Nethermind.Specs.Forks;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
@@ -117,6 +118,24 @@ public class ContractBasedValidatorTests
     {
         Action act = () => new ContractBasedValidator(_validatorContract, _blockTree, _receiptsStorage, _validatorStore, _validSealerStrategy, _blockFinalizationManager, default, null, 1);
         Assert.That(act, Throws.TypeOf<ArgumentNullException>());
+    }
+
+    [Test]
+    public void Retry_at_initialization_loads_validators_from_the_retry_parent()
+    {
+        Block retry = Build.A.Block.WithParent(_block.Header).WithNumber(2).WithBeneficiary(TestItem.AddressC).WithAura(2, []).TestObject;
+        Block refused = Build.A.Block.WithParent(retry.Header).WithNumber(3).WithBeneficiary(TestItem.AddressA).WithAura(3, []).TestObject;
+        SetupInitialValidators(retry.Header, TestItem.AddressB);
+        _blockTree.FindHeader(retry.Header.ParentHash, BlockTreeLookupOptions.None, Arg.Any<ulong?>()).Returns(_block.Header);
+        _blockTree.FindHeader(refused.Header.ParentHash, BlockTreeLookupOptions.None, Arg.Any<ulong?>()).Returns(retry.Header);
+        using ContractBasedValidator validator = new(_validatorContract, _blockTree, _receiptsStorage, _validatorStore,
+            _validSealerStrategy, _blockFinalizationManager, _block.Header, _logManager, 2);
+
+        Assert.That(() => validator.OnBlockProcessingStart(refused), Throws.TypeOf<InvalidBlockException>());
+        _initialValidators = [TestItem.AddressC];
+        validator.OnBlockProcessingStart(retry);
+
+        Assert.That(_validatorStore.GetValidators(), Is.EqualTo(_initialValidators));
     }
 
     [Test]
@@ -587,6 +606,46 @@ public class ContractBasedValidatorTests
         Assert.That(_validatorStore.PendingValidators, Is.EqualTo(pendingValidators).UsingPropertiesComparer());
     }
 
+    [Test]
+    public void Block_with_incorrect_proposer_does_not_replace_pending_validators_of_the_main_chain()
+    {
+        Address validator = TestItem.Addresses[50];
+        InMemoryReceiptStorage inMemoryReceiptStorage = new();
+        BlockTree blockTree = Build.A.BlockTree(MainnetSpecProvider.Instance)
+            .WithTransactions(inMemoryReceiptStorage, (block, _) =>
+            [
+                Build.A.LogEntry.WithAddress(_contractAddress)
+                    .WithData(EncodeAddresses([TestItem.Addresses[block.Number * 10]]))
+                    .WithTopics(ValidatorContract.InitiateChangeEvent.Hash, block.ParentHash)
+                    .TestObject
+            ])
+            .OfChainLength(9, blockBeneficiaries: validator)
+            .TestObject;
+
+        Block head = blockTree.FindBlock(blockTree.Head.Hash, BlockTreeLookupOptions.None);
+        Block signalBlock = blockTree.FindBlock(7, BlockTreeLookupOptions.None);
+        Block forkParent = blockTree.FindBlock(3, BlockTreeLookupOptions.None);
+        SetupInitialValidators(head.Header, blockTree.FindHeader(head.ParentHash, BlockTreeLookupOptions.None), validator);
+        _blockFinalizationManager.GetLastLevelFinalizedBy(head.ParentHash).Returns(7UL);
+        _blockFinalizationManager.GetLastLevelFinalizedBy(head.Hash).Returns(7UL);
+        _blockFinalizationManager.GetLastLevelFinalizedBy(forkParent.Hash).Returns(2UL);
+        PendingValidators mainChainPendingValidators = new(signalBlock.Number, signalBlock.Hash, [TestItem.Addresses[signalBlock.Number * 10]]);
+
+        IAuRaValidator contractValidator = new ContractBasedValidator(_validatorContract, blockTree, inMemoryReceiptStorage, _validatorStore, _validSealerStrategy, _blockFinalizationManager, _parentHeader, _logManager, 1);
+        contractValidator.OnBlockProcessingStart(head.WithReplacedHeader(AuRaBlockHeader.UpgradeFrom(head.Header)));
+        Assert.That(_validatorStore.PendingValidators, Is.EqualTo(mainChainPendingValidators).UsingPropertiesComparer());
+
+        // A side branch below the signal, sealed by an address that is not a validator.
+        Block refused = Build.A.Block.WithHeader(Build.A.BlockHeader.WithParent(forkParent.Header).WithAura(100, []).WithBeneficiary(TestItem.AddressA).TestObject).TestObject;
+        Assert.That(() => contractValidator.OnBlockProcessingStart(refused), Throws.TypeOf<InvalidBlockException>());
+        Assert.That(_validatorStore.PendingValidators, Is.EqualTo(mainChainPendingValidators).UsingPropertiesComparer(),
+            "a refused block must not write the pending validators of its branch to the store");
+
+        Block next = Build.A.Block.WithHeader(Build.A.BlockHeader.WithParent(head.Header).WithAura(101, []).WithBeneficiary(validator).TestObject).TestObject;
+        contractValidator.OnBlockProcessingStart(next);
+        Assert.That(_validatorStore.PendingValidators, Is.EqualTo(mainChainPendingValidators).UsingPropertiesComparer());
+    }
+
     private void ValidateFinalizationForChain(ConsecutiveInitiateChangeTestParameters.ChainInfo chain)
     {
         // finalizeChange should be called or not based on test spec
@@ -613,7 +672,7 @@ public class ContractBasedValidatorTests
         if (parentHeader is null)
         {
             parentHeader = _parentHeader = Build.A.BlockHeader.WithNumber(header.Number - 1UL).TestObject;
-            _blockTree.FindHeader(header.ParentHash, BlockTreeLookupOptions.None).Returns(_parentHeader);
+            _blockTree.FindHeader(header.ParentHash, BlockTreeLookupOptions.None, Arg.Any<ulong?>()).Returns(_parentHeader);
         }
 
         _transactionProcessor.When(x => x.CallAndRestore(

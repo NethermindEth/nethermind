@@ -55,6 +55,8 @@ public abstract class StateSyncFeedTestsBase(
 
     public static (string Name, Action<StateTree, ITrieStore, IDb> Action)[] Scenarios => TrieScenarios.Scenarios;
 
+    protected virtual bool UseFlatDb => true;
+
     [SetUp]
     public void Setup()
     {
@@ -148,8 +150,7 @@ public abstract class StateSyncFeedTestsBase(
             })
 
             // Substitute progress resolver + beacon strategy so StateSyncPrecursorWait's
-            // close-to-head poll returns immediately (default test peers have HeadNumber=0
-            // so the real predicate would never be satisfied).
+            // close-to-head poll returns immediately in tests.
             .AddSingleton<ISyncProgressResolver>(static _ =>
             {
                 ISyncProgressResolver resolver = Substitute.For<ISyncProgressResolver>();
@@ -170,6 +171,30 @@ public abstract class StateSyncFeedTestsBase(
         });
 
         return containerBuilder;
+    }
+
+    /// <summary>Runs a round until <paramref name="reached"/> completes, then cancels the round and waits until it drains.</summary>
+    protected async Task ActivateUntil(SafeContext safeContext, Task reached)
+    {
+        using CancellationTokenSource roundCancellation = CancellationTokenSource.CreateLinkedTokenSource(safeContext.CancellationToken);
+        Task feedTask = safeContext.RunFeed(roundCancellation.Token);
+
+        Task completed = await Task.WhenAny(reached, feedTask, Task.Delay(TimeoutLength));
+
+        await roundCancellation.CancelAsync();
+        try
+        {
+            await feedTask.WaitAsync(TimeSpan.FromMilliseconds(DrainTimeoutLength));
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (TimeoutException)
+        {
+            Assert.Fail($"State sync did not drain within {DrainTimeoutLength}ms of cancellation.");
+        }
+
+        Assert.That(completed, Is.SameAs(reached), "the round reached the expected point before it ended");
     }
 
     protected async Task ActivateAndWait(SafeContext safeContext, int timeout = TimeoutLength, bool failOnTimeout = true, Func<CancellationToken, Task>? runFeed = null)
@@ -284,6 +309,8 @@ public abstract class StateSyncFeedTestsBase(
         public bool NodeExists(Hash256? address, in TreePath path, in ValueHash256 hash) => inner.NodeExists(address, path, hash);
         public void RemoveMismatchedNode(Hash256? address, in TreePath path, in ValueHash256 hash) => inner.RemoveMismatchedNode(address, path, hash);
         public void SaveNode(Hash256? address, in TreePath path, in ValueHash256 hash, ReadOnlySpan<byte> data) => inner.SaveNode(address, path, hash, data);
+        public void InvalidateNode(Hash256? address, in TreePath path, in ValueHash256 hash, TrieNode node) => inner.InvalidateNode(address, path, hash, node);
+        public bool InvalidatesNodes => inner.InvalidatesNodes;
         public void EnsureStorageEmpty(in ValueHash256 address) => inner.EnsureStorageEmpty(address);
         public void FinalizeSync(BlockHeader pivotHeader) => inner.FinalizeSync(pivotHeader);
         public bool HasStagedRoot(BlockHeader pivotHeader) => inner.HasStagedRoot(pivotHeader);
@@ -302,6 +329,7 @@ public abstract class StateSyncFeedTestsBase(
         private readonly IReadOnlyKeyValueStore _stateDb;
         private readonly ISnapServer _snapServer;
         private Hash256[]? _filter;
+        private Hash256[]? _withheldTrieNodes;
         private readonly Func<IReadOnlyList<Hash256>, Task<IByteArrayList>>? _executorResultFunction;
         private readonly long _maxRandomizedLatencyMs;
 
@@ -369,8 +397,14 @@ public abstract class StateSyncFeedTestsBase(
         public void SetFilter(Hash256[]? availableHashes) =>
             _filter = availableHashes;
 
-        public void SetBlockTree(IBlockTree blockTree) =>
+        public void SetBlockTree(IBlockTree blockTree)
+        {
             _blockTree = blockTree;
+            BlockHeader head = blockTree.Head!.Header;
+            HeadHash = head.Hash!;
+            HeadNumber = head.Number;
+            TotalDifficulty = blockTree.GetTotalDifficulty(head);
+        }
 
         public override bool TryGetSatelliteProtocol<T>(string protocol, out T protocolHandler) where T : class
         {
@@ -384,7 +418,7 @@ public abstract class StateSyncFeedTestsBase(
         }
 
         public override Task<BlockHeader?> GetHeadBlockHeader(Hash256? hash, CancellationToken token) =>
-            Task.FromResult(_blockTree?.Head?.Header);
+            Task.FromResult(hash is null ? _blockTree?.Head?.Header : _blockTree?.FindHeader(hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded));
 
         public override Task<AccountsAndProofs> GetAccountRange(AccountRange range, CancellationToken token)
         {
@@ -415,12 +449,32 @@ public abstract class StateSyncFeedTestsBase(
                 AccountAndStoragePaths = Snap1ProtocolHandler.GetPathGroups(request),
             }, token);
 
-        public override Task<IByteArrayList> GetTrieNodes(GetTrieNodesRequest request, CancellationToken token) =>
-            Task.FromResult(_snapServer.GetTrieNodes(
+        public override Task<IByteArrayList> GetTrieNodes(GetTrieNodesRequest request, CancellationToken token)
+        {
+            IByteArrayList nodes = _snapServer.GetTrieNodes(
                 request.AccountAndStoragePaths,
                 request.RootHash,
-                token) ?? EmptyByteArrayList.Instance);
+                token) ?? EmptyByteArrayList.Instance;
+            return Task.FromResult(_withheldTrieNodes is null ? nodes : WithoutWithheld(nodes, _withheldTrieNodes));
+        }
 
+        public void SetWithheldTrieNodes(params Hash256[]? hashes) =>
+            _withheldTrieNodes = hashes;
+
+        private static IByteArrayList WithoutWithheld(IByteArrayList nodes, Hash256[] withheld)
+        {
+            using (nodes)
+            {
+                ArrayPoolList<byte[]> result = new(nodes.Count, nodes.Count);
+                for (int i = 0; i < nodes.Count; i++)
+                {
+                    byte[] node = nodes[i].ToArray();
+                    result[i] = withheld.Contains(Keccak.Compute(node)) ? [] : node;
+                }
+
+                return new ByteArrayListAdapter(result);
+            }
+        }
     }
 
 }

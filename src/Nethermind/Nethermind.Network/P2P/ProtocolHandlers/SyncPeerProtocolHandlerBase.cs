@@ -11,6 +11,7 @@ using System.Threading.Tasks;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Consensus.Scheduler;
+using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
@@ -46,21 +47,60 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
         public virtual UInt256? TotalDifficulty { get; set; } = UInt256.Zero; // for compatibility with old code, which relies on 0 being the default value
         public PublicKey Id => Node.Id;
         string ITxPoolPeer.Enode => Node.ToString();
+        bool ITxPoolPeer.IsDisconnected => Session.IsClosing;
 
         public virtual bool IncludeInTxPool => true;
         protected ISyncServer SyncServer { get; }
 
-        public ulong HeadNumber { get; set; }
-        public Hash256 HeadHash { get; set; }
+        private HeadClaim _head = new(null, 0);
+
+        private sealed record HeadClaim(Hash256? Hash, ulong Number);
+
+        public ulong HeadNumber
+        {
+            get => Volatile.Read(ref _head).Number;
+            set
+            {
+                HeadClaim previous;
+                do
+                {
+                    previous = Volatile.Read(ref _head);
+                } while (!ReferenceEquals(Interlocked.CompareExchange(ref _head, new(previous.Hash, value), previous), previous));
+            }
+        }
+
+        public Hash256? HeadHash
+        {
+            get => Volatile.Read(ref _head).Hash;
+            set
+            {
+                HeadClaim previous;
+                do
+                {
+                    previous = Volatile.Read(ref _head);
+                } while (!ReferenceEquals(Interlocked.CompareExchange(ref _head, new(value, previous.Number), previous), previous));
+            }
+        }
+
+        /// <inheritdoc />
+        public void SetHead(Hash256 hash, ulong number) => Volatile.Write(ref _head, new(hash, number));
+
+        /// <inheritdoc />
+        public bool TrySetHead(Hash256? expectedHash, ulong expectedNumber, Hash256? hash, ulong number)
+        {
+            HeadClaim previous = Volatile.Read(ref _head);
+            return previous.Hash == expectedHash && previous.Number == expectedNumber
+                && ReferenceEquals(Interlocked.CompareExchange(ref _head, new(hash, number), previous), previous);
+        }
 
         // this means that we know what the number, hash, and total diff of the head block is
         public bool IsInitialized { get; set; }
         public override string ToString() => $"[Peer|{Name}|{HeadNumber,8}|{Node:a}|{Session?.Direction,4}]";
 
-        protected Hash256 _remoteHeadBlockHash;
+        protected Hash256? _remoteHeadBlockHash;
         protected readonly ITimestamper _timestamper;
 
-        protected readonly MessageQueue<GetBlockHeadersMessage, IOwnedReadOnlyList<BlockHeader?>> _headersRequests;
+        protected readonly MessageQueue<GetBlockHeadersMessage, IOwnedReadOnlyList<BlockHeader>> _headersRequests;
         protected readonly MessageQueue<GetBlockBodiesMessage, (OwnedBlockBodies, long)> _bodiesRequests;
 
         private TransactionHashCache.PeerCache? _notifiedTransactions;
@@ -80,7 +120,18 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
             INodeStatsManager statsManager,
             ISyncServer syncServer,
             IBackgroundTaskScheduler backgroundTaskScheduler,
-            ILogManager logManager) : base(session, statsManager, serializer, backgroundTaskScheduler, logManager)
+            ILogManager logManager)
+            : this(session, serializer, statsManager, syncServer, backgroundTaskScheduler, logManager, TimeProvider.System)
+        {
+        }
+
+        protected SyncPeerProtocolHandlerBase(ISession session,
+            IMessageSerializationService serializer,
+            INodeStatsManager statsManager,
+            ISyncServer syncServer,
+            IBackgroundTaskScheduler backgroundTaskScheduler,
+            ILogManager logManager,
+            TimeProvider? timeProvider) : base(session, statsManager, serializer, backgroundTaskScheduler, logManager, timeProvider)
         {
             SyncServer = syncServer ?? throw new ArgumentNullException(nameof(syncServer));
             _timestamper = Timestamper.Default;
@@ -130,7 +181,7 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
                 token);
         }
 
-        async Task<IOwnedReadOnlyList<BlockHeader>> ISyncPeer.GetBlockHeaders(ulong number, int maxBlocks, int skip, CancellationToken token)
+        async Task<IOwnedReadOnlyList<BlockHeader>?> ISyncPeer.GetBlockHeaders(ulong number, int maxBlocks, int skip, CancellationToken token)
         {
             if (maxBlocks == 0)
             {
@@ -167,6 +218,11 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
                 token);
         }
 
+        void ISyncPeer.NotifyUsefulSyncResponse()
+        {
+            if (Session is Session session) session.MarkUsefulSyncResponse();
+        }
+
         async Task<BlockHeader?> ISyncPeer.GetHeadBlockHeader(Hash256? hash, CancellationToken token)
         {
             Hash256? requestedHash = hash ?? _remoteHeadBlockHash;
@@ -191,10 +247,21 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
                 return null;
             }
 
+            if (Session is Session session && HeaderValidator.ValidateHash(header) && SyncServer.FindHeader(requestedHash)?.Hash == requestedHash)
+                session.MarkUsefulSyncResponse();
             return header;
         }
 
-        async Task<IOwnedReadOnlyList<BlockHeader>> ISyncPeer.GetBlockHeaders(Hash256 startHash, int maxBlocks, int skip, CancellationToken token)
+        Task<IOwnedReadOnlyList<BlockHeader>?> ISyncPeer.GetBlockHeaders(Hash256 startHash, int maxBlocks, int skip, CancellationToken token) =>
+            RequestBlockHeaders(startHash, maxBlocks, skip, reverse: false, token);
+
+        Task<IOwnedReadOnlyList<BlockHeader>?> ISyncPeer.GetAncestorHeaders(Hash256 startHash, int maxBlocks, CancellationToken token) =>
+            RequestBlockHeaders(startHash, maxBlocks, 0, reverse: true, token);
+
+        Task<IOwnedReadOnlyList<BlockHeader>?> ISyncPeer.GetBlockHeaders(Hash256 startHash, int maxBlocks, int skip, bool reverse, CancellationToken token) =>
+            RequestBlockHeaders(startHash, maxBlocks, skip, reverse, token);
+
+        private async Task<IOwnedReadOnlyList<BlockHeader>?> RequestBlockHeaders(Hash256 startHash, int maxBlocks, int skip, bool reverse, CancellationToken token)
         {
             if (maxBlocks == 0)
             {
@@ -204,16 +271,15 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
             GetBlockHeadersMessage msg = new();
             msg.StartBlockHash = startHash;
             msg.MaxHeaders = maxBlocks;
-            msg.Reverse = 0;
+            msg.Reverse = (byte)(reverse ? 1 : 0);
             msg.Skip = skip;
 
-            IOwnedReadOnlyList<BlockHeader> headers = await SendRequest(msg, token);
-            return headers;
+            return await SendRequest(msg, token);
         }
 
-        public virtual Task<IOwnedReadOnlyList<TxReceipt[]>> GetReceipts(IReadOnlyList<Hash256> blockHash, CancellationToken token) => throw new NotSupportedException("Fast sync not supported by eth62 protocol");
+        public virtual Task<IOwnedReadOnlyList<TxReceipt[]?>> GetReceipts(IReadOnlyList<Hash256> blockHash, CancellationToken token) => throw new NotSupportedException("Fast sync not supported by eth62 protocol");
 
-        public virtual Task<IOwnedReadOnlyList<TxReceipt[]>> GetReceipts(IReadOnlyList<Hash256> blockHashes, ReadOnlyMemory<int> expectedReceiptCounts, CancellationToken token) =>
+        public virtual Task<IOwnedReadOnlyList<TxReceipt[]?>> GetReceipts(IReadOnlyList<Hash256> blockHashes, ReadOnlyMemory<int> expectedReceiptCounts, CancellationToken token) =>
             GetReceipts(blockHashes, token);
 
         public virtual bool CanGetNodeData => false;
@@ -226,7 +292,7 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
             => sendFullTx || (tx.Hash is not null && ShouldNotifyTransactionCore(tx));
 
         protected virtual bool ShouldNotifyTransactionCore(Transaction tx)
-            => NotifiedTransactions.Set(tx.Hash!.ValueHash256);
+            => NotifiedTransactions.Set(FrameTxHash.GetFullHash(tx).ValueHash256);
 
         public void SendNewTransaction(Transaction tx)
         {
@@ -339,7 +405,7 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
         {
             if (msg.MaxHeaders > 1024)
             {
-                throw new EthSyncException("Incoming headers request for more than 1024 headers");
+                throw new InvalidPeerRequestException("Incoming headers request for more than 1024 headers", DisconnectReason.EthSyncException);
             }
 
             int maxHeaders = (int)msg.MaxHeaders;
@@ -353,7 +419,7 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
                 skip = 0;
             }
 
-            Hash256 startingHash = msg.StartBlockHash;
+            Hash256? startingHash = msg.StartBlockHash;
             startingHash ??= SyncServer.FindHash(msg.StartBlockNumber);
 
             IOwnedReadOnlyList<byte> headers =
@@ -428,9 +494,9 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
             }
         }
 
-        protected void Handle(BlockHeadersMessage message, long size) => _headersRequests.Handle(message.BlockHeaders, size);
+        protected void Handle(BlockHeadersMessage message, long size) => _headersRequests.Handle(message.BlockHeaders!, size);
 
-        protected void HandleBodies(BlockBodiesMessage blockBodiesMessage, long size) => _bodiesRequests.Handle((blockBodiesMessage.Bodies, size), size);
+        protected void HandleBodies(BlockBodiesMessage blockBodiesMessage, long size) => _bodiesRequests.Handle((blockBodiesMessage.Bodies!, size), size);
 
         protected async Task<ReceiptsMessage> Handle(GetReceiptsMessage msg, CancellationToken cancellationToken)
         {
@@ -563,7 +629,7 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
 
         public bool TryGetSatelliteProtocol<T>(string protocol, [NotNullWhen(true)] out T? protocolHandler) where T : class
         {
-            if (ProtocolHandlers.TryGetValue(protocol, out object handler))
+            if (ProtocolHandlers.TryGetValue(protocol, out object? handler))
             {
                 protocolHandler = handler as T;
                 return protocolHandler is not null;

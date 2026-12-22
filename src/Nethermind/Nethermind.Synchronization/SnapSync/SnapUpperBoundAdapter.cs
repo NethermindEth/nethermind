@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Trie;
@@ -24,16 +26,30 @@ public class SnapUpperBoundAdapter(IScopedTrieStore baseTrieStore, bool boundWho
     public ValueHash256 LowerBound = ValueKeccak.Zero;
     public ValueHash256 UpperBound = ValueKeccak.MaxValue;
 
-    public TrieNode FindCachedOrUnknown(in TreePath path, Hash256 hash) => baseTrieStore.FindCachedOrUnknown(in path, hash);
+    public TrieNode FindCachedOrUnknown(in TreePath path, Hash256 hash) => new(NodeType.Unknown, hash);
 
-    public byte[]? LoadRlp(in TreePath path, Hash256 hash, ReadFlags flags = ReadFlags.None) => baseTrieStore.LoadRlp(in path, hash, flags);
+    public byte[]? LoadRlp(in TreePath path, Hash256 hash, ReadFlags flags = ReadFlags.None) =>
+        ThrowMissingProofNode(path, hash);
 
-    public byte[]? TryLoadRlp(in TreePath path, Hash256 hash, ReadFlags flags = ReadFlags.None) => baseTrieStore.TryLoadRlp(in path, hash, flags);
+    [DoesNotReturn, StackTraceHidden]
+    private static byte[] ThrowMissingProofNode(in TreePath path, Hash256 hash) =>
+        throw new MissingTrieNodeException("Node missing from range proof", null, path, hash);
+
+    public byte[]? TryLoadRlp(in TreePath path, Hash256 hash, ReadFlags flags = ReadFlags.None) => null;
 
     public ITrieNodeResolver GetStorageTrieNodeResolver(Hash256? address) => throw new NotSupportedException("Get storage trie node resolver not supported");
 
 
     public ICommitter BeginCommit(TrieNode? root, WriteFlags writeFlags = WriteFlags.None) => new BoundedSnapCommitter(baseTrieStore.BeginCommit(root, writeFlags), boundWholePath, LowerBound, UpperBound);
+
+    /// <summary>
+    /// Whether <paramref name="node"/> at <paramref name="path"/> lies within [<paramref name="lowerBound"/>, <paramref name="upperBound"/>]
+    /// as the commit bounds it: a branch, or any node when <paramref name="boundWholePath"/>, by its whole path, a leaf or an
+    /// extension otherwise by the keys under it.
+    /// </summary>
+    internal static bool IsWithinBounds(TrieNode node, in TreePath path, bool boundWholePath, in ValueHash256 lowerBound, in ValueHash256 upperBound) =>
+        (node.IsBranch || boundWholePath ? path : path.Append(node.Key)).ToUpperBoundPath() <= upperBound
+        && path.ToLowerBoundPath() >= lowerBound;
 
     private sealed class BoundedSnapCommitter(ICommitter baseCommitter, bool boundWholePath, ValueHash256 subtreeLowerLimit, ValueHash256 subtreeLimit) : ICommitter
     {
@@ -41,10 +57,7 @@ public class SnapUpperBoundAdapter(IScopedTrieStore baseTrieStore, bool boundWho
 
         public TrieNode CommitNode(ref TreePath path, TrieNode node)
         {
-            if (node.IsBoundaryProofNode) return node;
-
-            ValueHash256 subtreeUpperRange = node.IsBranch || boundWholePath ? path.ToUpperBoundPath() : path.Append(node.Key).ToUpperBoundPath();
-            if (subtreeUpperRange > subtreeLimit || path.ToLowerBoundPath() < subtreeLowerLimit) return node;
+            if (node.IsBoundaryProofNode || !IsWithinBounds(node, path, boundWholePath, subtreeLowerLimit, subtreeLimit)) return node;
 
             node = baseCommitter.CommitNode(ref path, node);
             node.IsPersisted = true;

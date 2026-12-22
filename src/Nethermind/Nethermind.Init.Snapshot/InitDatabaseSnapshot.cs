@@ -7,6 +7,7 @@ using System.Security.Cryptography;
 using Autofac.Features.AttributeFilters;
 using Nethermind.Api;
 using Nethermind.Api.Steps;
+using Nethermind.Db;
 using Nethermind.Init.Steps;
 using Nethermind.Logging;
 
@@ -74,8 +75,8 @@ public class InitDatabaseSnapshot(
         // creates its marker before its first file, so a start that saw its files also sees its marker while that extraction
         // remains unfinished.
         bool populated = SnapshotDatabase.Exists(dbPath);
-        if (SnapshotDatabase.HasUnfinishedExtraction(dbPath))
-            throw new IOException(SnapshotDatabase.UnfinishedExtraction(dbPath));
+        if (SnapshotExtractionMarker.Exists(dbPath))
+            throw new IOException(SnapshotExtractionMarker.Description(dbPath));
 
         if (populated)
         {
@@ -315,7 +316,7 @@ public class InitDatabaseSnapshot(
         {
             // Nothing is deleted: the marker keeps every later start from taking the partial extraction for a database.
             if (_logger.IsError)
-                _logger.Error($"Snapshot extraction did not finish. {SnapshotDatabase.UnfinishedExtraction(dbPath)}");
+                _logger.Error($"Snapshot extraction did not finish. {SnapshotExtractionMarker.Description(dbPath)}");
             throw;
         }
 

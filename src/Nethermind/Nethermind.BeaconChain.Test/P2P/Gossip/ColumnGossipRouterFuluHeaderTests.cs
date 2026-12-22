@@ -773,13 +773,7 @@ public class ColumnGossipRouterFuluHeaderTests
     public void Fulu_block_refused_by_the_import_queue_is_throttled_and_accepted_on_a_later_copy()
     {
         (GossipRouter router, _) = BlockRouter(ParentRoot, 0, out List<GossipVerdict> raised);
-        router.BeaconBlockReceived += (_, verdict) =>
-        {
-            if (raised.Count == 1)
-            {
-                verdict.Complete(MessageValidity.Throttled);
-            }
-        };
+        router.Consumer().BeaconBlockReceived += (_, _) => router.Consumer().Refuses = raised.Count == 1;
         SignedBeaconBlock block = SignedBlock(0, Hash256.Zero);
 
         (_, List<MessageValidity> first) = HandleBlock(router, block);
@@ -809,7 +803,7 @@ public class ColumnGossipRouterFuluHeaderTests
             lookaheads: new ProposerLookaheadHolder { Current = Lookahead(dependentRoot, expectedProposer) });
         GossipRouter router = BeaconTestServices.CreateGossipRouter(Spec, new SlotClock(Spec, new ManualTimestamper(DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + CurrentSlot * Spec.SecondsPerSlot + 6))), headers: headers);
         List<GossipVerdict> verdicts = [];
-        router.BeaconBlockReceived += (_, verdict) => verdicts.Add(verdict);
+        router.Consumer().BeaconBlockReceived += (_, verdict) => verdicts.Add(verdict);
         raised = verdicts;
         return (router, headers);
     }

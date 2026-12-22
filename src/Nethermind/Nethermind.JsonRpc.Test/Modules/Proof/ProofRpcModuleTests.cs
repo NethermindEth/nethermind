@@ -97,7 +97,7 @@ public class ProofRpcModuleTests
         _headerFinder = blockTreeBuilder.HeaderStore;
 
         _container = new ContainerBuilder()
-            .AddModule(new TestNethermindModule(new ConfigProvider()))
+            .AddModule(new TestNethermindModule(CreateTrieConfigProvider()))
             .AddSingleton<ISpecProvider>(_specProvider)
             .AddSingleton<IBlockTree>(_blockTree)
             .AddSingleton<IDbProvider>(DbProvider)
@@ -998,6 +998,9 @@ public class ProofRpcModuleTests
         RebuildContainerWith(receiptFinder, tracerEnv);
     }
 
+    // The world state manager is a trie one, so the configured backend must be trie as well.
+    private static ConfigProvider CreateTrieConfigProvider() => new(new FlatDbConfig { Enabled = false });
+
     /// <remarks>
     /// Swaps in a substituted <see cref="IReceiptFinder"/> while keeping the real block tree, so
     /// <c>FindBlockHash</c> and <c>Get(block)</c> can be driven independently — used to reproduce a
@@ -1011,7 +1014,7 @@ public class ProofRpcModuleTests
     {
         _container.Dispose();
         ContainerBuilder builder = new ContainerBuilder()
-            .AddModule(new TestNethermindModule(new ConfigProvider()))
+            .AddModule(new TestNethermindModule(CreateTrieConfigProvider()))
             .AddSingleton<ISpecProvider>(_specProvider)
             .AddSingleton<IBlockTree>(_blockTree)
             .AddSingleton<IReceiptFinder>(receiptFinder)

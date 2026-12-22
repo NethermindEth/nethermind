@@ -509,19 +509,37 @@ public class BlockValidator(
 
     public virtual bool ValidateBodyAgainstHeader(BlockHeader header, BlockBody toBeValidated, [NotNullWhen(false)] out string? error)
     {
-        if (!ValidateTxRootMatchesTxs(header, toBeValidated, out Hash256? txRoot))
+        BlockBodyValidationCache cache = default;
+        return ValidateBodyWithCache(header, toBeValidated, ref cache, out error);
+    }
+
+    public bool ValidateBodyAgainstHeader(BlockHeader header, BlockBody body, ref BlockBodyValidationCache cache, [NotNullWhen(false)] out string? error)
+        => GetType() == typeof(BlockValidator)
+            ? ValidateBodyWithCache(header, body, ref cache, out error)
+            : ValidateBodyAgainstHeader(header, body, out error);
+
+    private bool ValidateBodyWithCache(BlockHeader header, BlockBody body, ref BlockBodyValidationCache cache, out string? error)
+    {
+        Hash256 txRoot = cache.GetTxRoot(body);
+        if (txRoot != header.TxRoot)
         {
             error = BlockErrorMessages.InvalidTxRoot(header.TxRoot, txRoot);
             return false;
         }
 
-        if (!ValidateUnclesHashMatches(header, toBeValidated, out _))
+        if (cache.GetUnclesHash(body) != header.UnclesHash || !UncleHashesMatch(body.Uncles))
         {
             error = BlockErrorMessages.InvalidUnclesHash;
             return false;
         }
 
-        if (!ValidateWithdrawalsHashMatches(header, toBeValidated, out Hash256? withdrawalsRoot))
+        return ValidateBodyWithdrawals(header, body, ref cache, out error);
+    }
+
+    protected virtual bool ValidateBodyWithdrawals(BlockHeader header, BlockBody body, ref BlockBodyValidationCache cache, out string? error)
+    {
+        Hash256? withdrawalsRoot = cache.GetWithdrawalsRoot(body);
+        if (withdrawalsRoot != header.WithdrawalsRoot)
         {
             error = BlockErrorMessages.InvalidWithdrawalsRoot(header.WithdrawalsRoot, withdrawalsRoot);
             return false;
@@ -575,7 +593,7 @@ public class BlockValidator(
 
     private bool ValidateBlockLevelAccessListSize(Block block, int itemCount, [NotNullWhen(false)] ref string? error)
     {
-        if (ItemLimitError(block.Header, itemCount) is { } limitError)
+        if (ItemLimitError(block.Header, _specProvider.GetSpec(block.Header), itemCount) is { } limitError)
         {
             error = limitError;
             if (_logger.IsWarn) _logger.Warn($"{Invalid(block)} {error}");
@@ -585,12 +603,15 @@ public class BlockValidator(
         return true;
     }
 
-    /// <summary>EIP-7928: the error for an access list of <paramref name="itemCount"/> items over the limit of
-    /// <paramref name="header"/>'s gas limit / <see cref="Eip7928Constants.ItemCost"/>, or <c>null</c> within it.</summary>
-    internal static string? ItemLimitError(BlockHeader header, int itemCount) =>
-        Eip7928Constants.ExceedsItemLimit(itemCount, header.GasLimit)
-            ? BlockErrorMessages.BlockAccessListGasLimitExceeded((ulong)itemCount, header.GasLimit / Eip7928Constants.ItemCost)
+    /// <summary>EIP-7928: the error for an access list of <paramref name="itemCount"/> items over the
+    /// <see cref="Eip7928Constants.MaxItems(ulong, IReleaseSpec)"/> limit of <paramref name="header"/>, or <c>null</c> within it.</summary>
+    internal static string? ItemLimitError(BlockHeader header, IReleaseSpec spec, int itemCount)
+    {
+        ulong maxItems = Eip7928Constants.MaxItems(header.GasLimit, spec);
+        return Eip7928Constants.ExceedsMaxItems(itemCount, maxItems)
+            ? BlockErrorMessages.BlockAccessListGasLimitExceeded((ulong)itemCount, maxItems)
             : null;
+    }
 
     // EIP-7928: BlockAccessIndex valid range is [0, txCount + 1]
     // (0 = pre-execution, 1..n = transactions, n+1 = post-execution).
@@ -600,34 +621,42 @@ public class BlockValidator(
         if (bal is null) return true;
 
         uint maxAllowed = (uint)block.Transactions.Length + 1;
+        return FindOutOfRangeIndex(bal, maxAllowed) is not { } index || ReportAccessIndexOutOfRange(block, index, maxAllowed, ref error);
+    }
+
+    internal static uint? FindOutOfRangeIndex(ReadOnlyBlockAccessList bal, uint maxAllowed)
+    {
         if (bal.MaxDecodedAccessIndex is { } maxIndex)
-            return maxIndex <= maxAllowed || ReportAccessIndexOutOfRange(block, maxIndex, maxAllowed, ref error);
+            return maxIndex <= maxAllowed ? null : maxIndex;
 
         // In-process lists can bypass decoder ordering checks.
         foreach (ReadOnlyAccountChanges accountChanges in bal.AccountChanges)
         {
-            if (!ValidateBlockLevelAccessListIndexBounds(block, accountChanges.BalanceChanges, maxAllowed, ref error)) return false;
-            if (!ValidateBlockLevelAccessListIndexBounds(block, accountChanges.NonceChanges, maxAllowed, ref error)) return false;
-            if (!ValidateBlockLevelAccessListIndexBounds(block, accountChanges.CodeChanges, maxAllowed, ref error)) return false;
+            uint? index = FindOutOfRangeIndex(accountChanges.BalanceChanges, maxAllowed)
+                ?? FindOutOfRangeIndex(accountChanges.NonceChanges, maxAllowed)
+                ?? FindOutOfRangeIndex(accountChanges.CodeChanges, maxAllowed);
+            if (index.HasValue) return index;
+
             foreach (ReadOnlySlotChanges slotChanges in accountChanges.StorageChanges)
             {
-                if (!ValidateBlockLevelAccessListIndexBounds(block, slotChanges.Changes, maxAllowed, ref error)) return false;
+                index = FindOutOfRangeIndex(slotChanges.Changes, maxAllowed);
+                if (index.HasValue) return index;
             }
         }
 
-        return true;
+        return null;
     }
 
-    private bool ValidateBlockLevelAccessListIndexBounds<T>(Block block, T[] changes, uint maxAllowed, ref string? error)
+    private static uint? FindOutOfRangeIndex<T>(T[] changes, uint maxAllowed)
         where T : IIndexedChange
     {
         for (int i = 0; i < changes.Length; i++)
         {
             uint index = changes[i].Index;
-            if (index > maxAllowed) return ReportAccessIndexOutOfRange(block, index, maxAllowed, ref error);
+            if (index > maxAllowed) return index;
         }
 
-        return true;
+        return null;
     }
 
     private bool ReportAccessIndexOutOfRange(Block block, uint index, uint maxAllowed, ref string? error)
@@ -658,9 +687,12 @@ public class BlockValidator(
     public static bool ValidateUnclesHashMatches(BlockHeader header, BlockBody body, out Hash256 unclesHash)
     {
         unclesHash = UnclesHash.Calculate(body.Uncles);
-        if (unclesHash != header.UnclesHash) return false;
+        return unclesHash == header.UnclesHash && UncleHashesMatch(body.Uncles);
+    }
 
-        foreach (BlockHeader uncle in body.Uncles)
+    private static bool UncleHashesMatch(BlockHeader[] uncles)
+    {
+        foreach (BlockHeader uncle in uncles)
         {
             if (!HeaderValidator.ValidateHash(uncle)) return false;
         }

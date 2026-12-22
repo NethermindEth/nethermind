@@ -193,7 +193,7 @@ public class FlatStateReaderTests
         Snapshot? stateSnapshot = fromPersistence ? null : snapshot;
         using ReadOnlySnapshotBundle bundle = new CurrentBundleFlatDbManager(new PathRlpReader(nodes), stateSnapshot, persisted: null).GatherReadOnlySnapshotBundle(new StateId(_header));
         NodeCounter counter = new();
-        NodeRecordBufferVisitor<EmptyContext> walk = new(bundle, stateSnapshot, counter, new VisitingOptions { MaxDegreeOfParallelism = 1 }, diagnostics: null);
+        NodeRecordBufferVisitor<EmptyContext> walk = new(bundle, null, counter, new VisitingOptions { MaxDegreeOfParallelism = 1 }, diagnostics: null);
         walk.Accept(rootHash, null);
 
         // A per-walk allocation shows in every window. A one-off runtime allocation on the test thread, seen in CI

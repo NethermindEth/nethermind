@@ -1326,7 +1326,7 @@ public class E2ESyncTests(bool isPostMerge)
         private byte[] EncodeReceipts(TxReceipt[] receipts)
         {
             TxReceipt[][] wrappedReceipts = [receipts];
-            using ReceiptsMessage asReceiptsMessage = new(wrappedReceipts.ToPooledList());
+            using ReceiptsMessage asReceiptsMessage = new(wrappedReceipts.ToPooledList<TxReceipt[]?>());
 
             byte[] encoded = new byte[_receiptsMessageSerializer.GetLength(asReceiptsMessage)];
             _receiptsMessageSerializer.Serialize(encoded, asReceiptsMessage);
