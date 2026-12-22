@@ -35,11 +35,15 @@ eyre = "0.6"
 alloy-sol-types = "1"
 arkiv-bindings = { git = "https://github.com/Arkiv-Network/arkiv", tag = "v1.0.0" }
 jsonrpsee-types = "0.26"
-# GolemDB's own crates, at the tag arkiv v1.0.0 pins, for reading a store directory the node has not opened (state sync).
+# GolemDB's own crates, at the tag arkiv v1.0.0 pins, for the state sync file: writing one from a store and building a
+# store from one.
 golemdb-storage = { git = "https://github.com/Arkiv-Network/golemdb", tag = "v1.0.0" }
 golemdb-storage-mdbx = { git = "https://github.com/Arkiv-Network/golemdb", tag = "v1.0.0" }
 golemdb-cells = { git = "https://github.com/Arkiv-Network/golemdb", tag = "v1.0.0" }
 golemdb-merkle = { git = "https://github.com/Arkiv-Network/golemdb", tag = "v1.0.0" }
+golemdb-index = { git = "https://github.com/Arkiv-Network/golemdb", tag = "v1.0.0" }
+golemdb-branch = { git = "https://github.com/Arkiv-Network/golemdb", tag = "v1.0.0" }
+golemdb-immutable-data = { git = "https://github.com/Arkiv-Network/golemdb", tag = "v1.0.0" }
 
 [dev-dependencies]
 alloy-rpc-types-eth = "2.5"
