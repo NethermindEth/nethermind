@@ -151,12 +151,7 @@ public sealed class ArkivModule(ChainSpec chainSpec, int rpcTimeout = 20000) : M
     {
         try
         {
-            ArkivNative.Open(string.Empty, null);
-        }
-        catch (ArkivNativeException)
-        {
-            // The library itself refused the empty genesis, so it is there and of the right version.
-            return;
+            ArkivNative.EnsureLoaded();
         }
         catch (Exception e) when (e is DllNotFoundException or BadImageFormatException or EntryPointNotFoundException)
         {
