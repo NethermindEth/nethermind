@@ -17,9 +17,12 @@ using Nethermind.Config;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
+using Nethermind.BeaconChain.Test.Spec;
 using Nethermind.BeaconChain.ValidatorClient;
 using Nethermind.Core;
 using Nethermind.Core.Exceptions;
+using Nethermind.Core.Specs;
+using Nethermind.Core.Test.Modules;
 using Nethermind.Db;
 using Nethermind.Libp2p.Protocols.Pubsub;
 using Nethermind.Libp2p.Protocols.Pubsub.Dto;
@@ -184,6 +187,20 @@ public class BeaconChainPluginTests
 
         Assert.That(peerManager.UncustodiedSampledColumns(), Is.EqualTo(new DiscoveryNodeCustodySource(discovery).Current!.SampledColumns).And.Not.Empty,
             "with no peer connected, every sampled column lacks a custodian");
+    }
+
+    [Test]
+    public async Task Production_node_wiring_completes_the_beacon_discv5_graph()
+    {
+        // The node's own modules rather than the stand-ins of BeaconChainTestContainer, so a discv5 dependency the private graph lacks fails here.
+        await using IContainer container = new ContainerBuilder()
+            .AddModule(new TestNethermindModule(new BeaconChainConfig { Discv5Port = 0 }))
+            .AddModule(new BeaconChainModule())
+            .AddSingleton<ISpecProvider>(ExecutionSchedules.ForChainId(BlockchainIds.Mainnet))
+            .Build();
+        BeaconDiscovery discovery = container.Resolve<BeaconDiscovery>();
+
+        Assert.That(() => discovery.CreateDiscv5Services(IPAddress.Loopback), Throws.Nothing);
     }
 
     [Test]

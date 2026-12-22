@@ -299,7 +299,8 @@ public class ArkivStartupTests : RabdiTestBase
             new RealFileSystem(),
             timers,
             triggers,
-            LimboLogs.Instance);
+            LimboLogs.Instance,
+            new Lazy<ISyncModeSelector>(() => Substitute.For<ISyncModeSelector>()));
 
         FullPruner? pruner = factory.Create(Substitute.For<IWorldStateManager>(), Substitute.For<IPruningTrieStore>());
         ManualPruningTrigger manual = new();

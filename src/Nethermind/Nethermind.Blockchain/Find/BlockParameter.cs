@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Buffers.Text;
 using System.Diagnostics;
@@ -165,17 +166,24 @@ namespace Nethermind.JsonRpc.Data
             });
         }
 
-        [SkipLocalsInit]
         public override BlockParameter? Read(
             ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+            Read(ref reader, options, nested: false);
+
+        /// <param name="nested">Whether the value is the block number of an object, which can be neither an object nor
+        /// a string that holds one, so a value nests at most once.</param>
+        [SkipLocalsInit]
+        private BlockParameter Read(ref Utf8JsonReader reader, JsonSerializerOptions options, bool nested) =>
             reader.TokenType switch
             {
                 JsonTokenType.String => !reader.HasValueSequence ?
                                             reader.ValueSpan.Length <= 66 ?
                                                 ReadStringFormat(reader.ValueSpan) :
-                                                ReadStringComplex(ref reader, options) :
-                                            ReadStringFormatValueSequence(ref reader, options),
-                JsonTokenType.StartObject => ReadObjectFormat(ref reader, typeToConvert, options),
+                                                ReadStringComplex(ref reader, options, nested) :
+                                            ReadStringFormatValueSequence(ref reader, options, nested),
+                JsonTokenType.StartObject => nested
+                    ? throw new BlockParameterParseException("unknown block parameter type")
+                    : ReadObjectFormat(ref reader, options),
                 JsonTokenType.Null => BlockParameter.Latest,
                 JsonTokenType.Number when !StrictQuantity =>
                     reader.TryGetUInt64(out ulong parsed)
@@ -184,7 +192,7 @@ namespace Nethermind.JsonRpc.Data
                 _ => throw new FormatException("unknown block parameter type")
             };
 
-        private BlockParameter ReadObjectFormat(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+        private BlockParameter ReadObjectFormat(ref Utf8JsonReader reader, JsonSerializerOptions options)
         {
             bool requireCanonical = false;
             Hash256? blockHash = null;
@@ -206,7 +214,7 @@ namespace Nethermind.JsonRpc.Data
                             break;
                         case var _ when reader.ValueTextEquals("blockNumber"u8):
                             reader.Read();
-                            blockNumberParam = Read(ref reader, typeToConvert, options);
+                            blockNumberParam = Read(ref reader, options, nested: true);
                             break;
                     }
                 }
@@ -261,11 +269,11 @@ namespace Nethermind.JsonRpc.Data
         }
 
         [SkipLocalsInit]
-        private BlockParameter ReadStringFormatValueSequence(ref Utf8JsonReader reader, JsonSerializerOptions options)
+        private BlockParameter ReadStringFormatValueSequence(ref Utf8JsonReader reader, JsonSerializerOptions options, bool nested)
         {
             if (reader.ValueSequence.Length > 66)
             {
-                return ReadStringComplex(ref reader, options);
+                return ReadStringComplex(ref reader, options, nested);
             }
 
             Span<byte> span = stackalloc byte[66];
@@ -275,11 +283,53 @@ namespace Nethermind.JsonRpc.Data
             return ReadStringFormat(span);
         }
 
+        /// <summary>Reads a long string: a hex value, or a block parameter object written as a JSON string.</summary>
+        /// <remarks>The object is read once, with no further strings or objects nested in it, so a request cannot
+        /// make the reads recurse.</remarks>
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private BlockParameter ReadStringComplex(ref Utf8JsonReader reader, JsonSerializerOptions options) =>
-            !reader.HasValueSequence && !reader.ValueIsEscaped && reader.ValueSpan.StartsWith("0x"u8)
-                ? ReadStringFormatOther(reader.ValueSpan)
-                : TypeInfoJsonSerializer.Deserialize<BlockParameter>(reader.GetString()!, options)!;
+        private BlockParameter ReadStringComplex(ref Utf8JsonReader reader, JsonSerializerOptions options, bool nested)
+        {
+            if (!reader.HasValueSequence && !reader.ValueIsEscaped && reader.ValueSpan.StartsWith("0x"u8))
+                return ReadStringFormatOther(reader.ValueSpan);
+
+            if (nested)
+                throw new BlockParameterParseException("unknown block parameter type");
+
+            if (!reader.HasValueSequence && !reader.ValueIsEscaped)
+                return ReadStringifiedObject(reader.ValueSpan, options);
+
+            int length = reader.HasValueSequence ? checked((int)reader.ValueSequence.Length) : reader.ValueSpan.Length;
+            byte[]? rented = null;
+            Span<byte> buffer = length <= 256 ? stackalloc byte[length] : (rented = ArrayPool<byte>.Shared.Rent(length));
+            try
+            {
+                int written = reader.CopyString(buffer);
+                return ReadStringifiedObject(buffer[..written], options);
+            }
+            finally
+            {
+                if (rented is not null) ArrayPool<byte>.Shared.Return(rented);
+            }
+        }
+
+        private BlockParameter ReadStringifiedObject(ReadOnlySpan<byte> utf8, JsonSerializerOptions options)
+        {
+            Utf8JsonReader objectReader = new(utf8,
+                new JsonReaderOptions
+                {
+                    MaxDepth = options.MaxDepth,
+                    AllowTrailingCommas = options.AllowTrailingCommas,
+                    CommentHandling = options.ReadCommentHandling
+                });
+            if (!objectReader.Read() || objectReader.TokenType != JsonTokenType.StartObject)
+                throw new BlockParameterParseException("unknown block parameter type");
+
+            BlockParameter blockParameter = ReadObjectFormat(ref objectReader, options);
+            if (objectReader.Read())
+                throw new BlockParameterParseException("unknown block parameter type");
+
+            return blockParameter;
+        }
 
         private BlockParameter ReadStringFormatOther(ReadOnlySpan<byte> span)
         {

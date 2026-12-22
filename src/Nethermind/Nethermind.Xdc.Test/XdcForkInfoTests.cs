@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Collections.Generic;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Network;
@@ -28,6 +29,17 @@ public class XdcForkInfoTests
     [Test]
     public void Schedule_matches_the_spec_transitions_before_the_switch() =>
         Assert.That(XdcForkId(headNumber: 1).ForkHash, Is.EqualTo(ForkId(headNumber: 1).ForkHash));
+
+    [Test]
+    public void The_seal_validation_height_is_not_advertised_as_a_fork()
+    {
+        const ulong sealValidationBlock = 1_000;
+        XdcChainSpecEngineParameters engineParameters = new() { CanonicalSealTransition = sealValidationBlock };
+        SortedSet<ulong> heights = [];
+        engineParameters.AddTransitions(heights, []);
+
+        Assert.That(heights, Does.Not.Contain(sealValidationBlock));
+    }
 
     [Test]
     public void Fork_summary_sees_the_switch_as_a_pending_fork()

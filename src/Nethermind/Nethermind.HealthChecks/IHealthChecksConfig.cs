@@ -76,6 +76,9 @@ public interface IHealthChecksConfig : IConfig
     [ConfigItem(Description = "Whether to enable the health checks UI.", DefaultValue = "false")]
     public bool UIEnabled { get; set; }
 
+    [ConfigItem(Description = "Whether to include console log events in the local dashboard feed.", DefaultValue = "false")]
+    public bool LocalLogFeedEnabled { get; set; }
+
     [ConfigItem(Description = "The health check updates polling interval, in seconds.", DefaultValue = "5")]
     public int PollingInterval { get; set; }
 
