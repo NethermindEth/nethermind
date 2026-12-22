@@ -31,7 +31,7 @@ using Nethermind.TxPool;
 
 namespace Nethermind.Eez;
 
-public class EezModule(IEezConfig config, EezChainRules rules, EezRollupModule profile) : Module
+public class EezModule(IEezConfig config, EezChainRules rules, EezRollupModule profile, ulong genesisGasLimit) : Module
 {
     internal const string L1RpcClientKey = "Eez.L1";
     internal const string L1TraceRpcClientKey = "Eez.L1Trace";
@@ -95,7 +95,7 @@ public class EezModule(IEezConfig config, EezChainRules rules, EezRollupModule p
             .AddKeyedSingleton<IJsonRpcClient>(L1TraceRpcClientKey, static ctx =>
                 new BasicJsonRpcClient(new Uri(ctx.Resolve<IEezConfig>().L1TraceRpcUrl!), ctx.Resolve<IJsonSerializer>(), ctx.Resolve<ILogManager>()))
             .AddSingleton<EezSettlementContext, ISpecProvider>(specProvider =>
-                new EezSettlementContext(config.RollupId, specProvider.ChainId, Address.Zero, default, config.L2BlockTimeSeconds))
+                new EezSettlementContext(config.RollupId, specProvider.ChainId, Address.Zero, default, config.L2BlockTimeSeconds, genesisGasLimit))
             .AddSingleton<DerivedBlockBuilder>()
             .AddSingleton<IDerivedBlockExecutor, DerivedBlockExecutor>()
             .AddSingleton<IEezL2Engine, EezL2Engine>()

@@ -38,7 +38,7 @@ namespace Nethermind.Eez.Compose;
 /// </para>
 /// </remarks>
 internal sealed class ComposeHub(ComposedBlockCheck check, IEezL2Engine engine, IBlockTree blockTree, TimeSpan ticketTimeout, ulong l2BlockSeconds,
-    ILogManager logManager) : ISequencerHeadSink
+    ILogManager logManager, Func<long>? monotonicClock = null) : ISequencerHeadSink
 {
     internal const int MaxReasonChars = 512;
     private const int ClosedMax = 1024;
@@ -50,7 +50,7 @@ internal sealed class ComposeHub(ComposedBlockCheck check, IEezL2Engine engine, 
     private OpenTicket? _open;
     private ulong _lastTicket;
     private long _headVersion;
-    private byte[]? _head;
+    private ByteString? _head;
     private volatile bool _composerHasJoined;
 
     /// <summary>This sequencer process, chosen at random when it starts: answers that name another are refused.</summary>
@@ -59,14 +59,15 @@ internal sealed class ComposeHub(ComposedBlockCheck check, IEezL2Engine engine, 
     /// <summary>Set once a composer process has subscribed to this sequencer process.</summary>
     public bool ComposerHasJoined => _composerHasJoined;
 
-    private static long Now => Environment.TickCount64;
+    private long Now => monotonicClock?.Invoke() ?? Environment.TickCount64;
 
     public void Publish(byte[] message)
     {
+        ByteString head = ByteString.CopyFrom(message);
         ComposeSubscription[] subscriptions;
         lock (_lock)
         {
-            _head = message;
+            _head = head;
             _headVersion++;
             subscriptions = [.. _sessions.Connected().Select(static s => s.Subscription!)];
         }
@@ -75,7 +76,7 @@ internal sealed class ComposeHub(ComposedBlockCheck check, IEezL2Engine engine, 
     }
 
     /// <summary>The latest signed head and its version, which grows with each head; version 0 has no head.</summary>
-    public (long Version, byte[]? Message) Head
+    public (long Version, ByteString? Message) Head
     {
         get
         {
@@ -85,13 +86,13 @@ internal sealed class ComposeHub(ComposedBlockCheck check, IEezL2Engine engine, 
 
     /// <summary>Serves composer process <paramref name="instance"/> on a new subscription in its own session, ending its older one.</summary>
     /// <exception cref="RpcException"><c>RESOURCE_EXHAUSTED</c> when the table of sessions is full.</exception>
-    public ComposeSubscription Subscribe(UInt128 instance, string name)
+    public ComposeSubscription Subscribe(UInt128 instance, string name, string? certificateOwner = null)
     {
         ComposeSessions.Joined joined;
         int connected;
         lock (_lock)
         {
-            joined = _sessions.Subscribe(instance, name, _lastTicket + 1);
+            joined = _sessions.Subscribe(instance, name, _lastTicket + 1, certificateOwner);
             connected = _sessions.ConnectedCount;
         }
 
@@ -165,9 +166,9 @@ internal sealed class ComposeHub(ComposedBlockCheck check, IEezL2Engine engine, 
     /// Takes a composer's answer: checks it and records it for its ticket's collector. The cheap refusals come first, under the
     /// lock; the block checks run outside it, and the ticket stays open for them until its deadline.
     /// </summary>
-    public async Task<SubmitReply> Submit(Answer answer)
+    public async Task<SubmitReply> Submit(Answer answer, string? certificateOwner = null)
     {
-        (Arrived? arrived, SubmitReply? refusal) = Arrive(answer);
+        (Arrived? arrived, SubmitReply? refusal) = Arrive(answer, certificateOwner);
         SubmitReply reply;
         if (arrived is null)
         {
@@ -276,7 +277,7 @@ internal sealed class ComposeHub(ComposedBlockCheck check, IEezL2Engine engine, 
 
     /// <summary>Takes the arrival of an answer to a ticket that went to its composer and is open, or closed early before its deadline.</summary>
     /// <returns>The arrival to check, or the reply that refuses it.</returns>
-    private (Arrived?, SubmitReply?) Arrive(Answer answer)
+    private (Arrived?, SubmitReply?) Arrive(Answer answer, string? certificateOwner)
     {
         if (!answer.HasTicketId) return (null, Refused(SubmitRefusal.Malformed, "ticket_id is absent"));
         ulong id = answer.TicketId;
@@ -300,7 +301,7 @@ internal sealed class ComposeHub(ComposedBlockCheck check, IEezL2Engine engine, 
         const string duplicate = "this composer already answered the ticket";
         lock (_lock)
         {
-            if (_sessions.Get(composer) is not { } session)
+            if (_sessions.Get(composer) is not { } session || session.CertificateOwner != certificateOwner)
                 return (null, Refused(SubmitRefusal.UnknownSession, "no session of this sequencer process belongs to the secret"));
 
             long now = Now;
@@ -311,7 +312,7 @@ internal sealed class ComposeHub(ComposedBlockCheck check, IEezL2Engine engine, 
                 if (closed is null) return (null, Refused(SubmitRefusal.Late, "the ticket closed"));
                 if (!closed.Targets.Contains(composer)) return (null, Refused(SubmitRefusal.UnknownTicket, notATarget));
                 if (closed.Answered.Contains(composer)) return (null, Refused(SubmitRefusal.Duplicate, duplicate));
-                if (now > closed.DeadlineMs) return (null, Refused(SubmitRefusal.Late, "after the deadline"));
+                if (now >= closed.DeadlineMs) return (null, Refused(SubmitRefusal.Late, "after the deadline"));
                 closed.Answered.Add(composer);
                 return (new Arrived(closed.Ticket, composer, session.Id, session.Name, 0, "the ticket closed early, on another composer's block"), null);
             }
@@ -319,7 +320,7 @@ internal sealed class ComposeHub(ComposedBlockCheck check, IEezL2Engine engine, 
             Target? target = open.Targets.Find(t => t.Composer == composer);
             if (target is null) return (null, Refused(SubmitRefusal.UnknownTicket, notATarget));
             if (target.Answering != Answering.Awaited) return (null, Refused(SubmitRefusal.Duplicate, duplicate));
-            if (now > open.DeadlineMs) return (null, Refused(SubmitRefusal.Late, "after the deadline"));
+            if (now >= open.DeadlineMs) return (null, Refused(SubmitRefusal.Late, "after the deadline"));
             target.Answering = Answering.Checking;
             return (new Arrived(open.Ticket, composer, session.Id, session.Name, open.Arrived++, null), null);
         }
@@ -384,7 +385,7 @@ internal sealed class ComposeHub(ComposedBlockCheck check, IEezL2Engine engine, 
                 fell = _sessions.FellBehind(arrived.Composer, arrived.Ticket.Id);
             }
 
-            if (open is not null)
+            if (open is not null && Now < open.DeadlineMs)
             {
                 if (open.Targets.Find(t => t.Composer == arrived.Composer) is { } target) target.Answering = Answering.Recorded;
                 open.Answers.Add(new Received(arrived.Composer, arrived.Name, arrived.Arrival, answer.Block?.GasUsed ?? 0, answer));
@@ -425,8 +426,13 @@ internal sealed class ComposeHub(ComposedBlockCheck check, IEezL2Engine engine, 
         }
 
         reasons.AddRange(collected.Silent);
-        Dictionary<UInt128, ComposerStanding> standings;
-        lock (_lock) standings = blocks.Select(static b => b.Composer).Distinct().ToDictionary(c => c, c => _sessions.Standing(c, ticket.Id));
+        Dictionary<UInt128, ComposerStanding> standings = [];
+        standings.EnsureCapacity(blocks.Count);
+        lock (_lock)
+        {
+            foreach (Received block in blocks)
+                standings.Add(block.Composer, _sessions.Standing(block.Composer, ticket.Id));
+        }
         return new Sorted(Rank(blocks, c => standings[c]), reasons, collected.RanToDeadline);
     }
 

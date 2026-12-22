@@ -9,6 +9,8 @@ using System.Security.Cryptography.X509Certificates;
 using System.Threading;
 using System.Threading.Tasks;
 using Google.Protobuf;
+using Grpc.Core;
+using Grpc.Net.Client;
 using Nethermind.Blockchain;
 using Nethermind.Config;
 using Nethermind.Consensus.Validators;
@@ -46,19 +48,22 @@ public class ComposeLinkTests
             TestItem.PrivateKeyA, child)!);
         await Until(() => link.Tracker.Candidates().Length == 1);
         BlockHeader? served = await link.Composer.Header(child.Hash!, CancellationToken.None);
+        Block? servedBody = await link.Composer.Block(served!, CancellationToken.None);
 
         Task<(Block? Block, string Reason)> build = sequencer.Fixture.Build();
-        (ComposeTicket ticket, _) = await link.NextTicket();
+        (ComposeTicket ticket, long deadlineMs) = await link.NextTicket();
         SubmitReply reply = await link.Composer.Submit(new Answer
         {
             TicketId = ticket.Id,
             SequencerInstance = link.Composer.SequencerInstance!,
             Block = ByteString.CopyFrom(Rlp.Encode(child)),
-        }, CancellationToken.None);
+        }, deadlineMs, CancellationToken.None);
         (Block? taken, _) = await build.WaitAsync(Patience);
 
         using IDisposable scope = Assert.EnterMultipleScope();
         Assert.That(served?.Hash, Is.EqualTo(child.Hash), "the sequencer serves its canonical blocks");
+        Assert.That(servedBody?.Hash, Is.EqualTo(child.Hash));
+        sequencer.Fixture.Tree.Received(1).FindBlock(child.Hash!, BlockTreeLookupOptions.RequireCanonical);
         Assert.That(ticket.ParentHash, Is.EqualTo(sequencer.Fixture.Parent.Hash));
         Assert.That(reply.OutcomeCase, Is.EqualTo(SubmitReply.OutcomeOneofCase.Accepted));
         Assert.That(taken?.Hash, Is.EqualTo(child.Hash));
@@ -76,16 +81,29 @@ public class ComposeLinkTests
     }
 
     [Test]
-    public async Task A_client_certificate_the_sequencer_does_not_trust_never_joins()
+    public async Task Sequencer_shutdown_completes_with_an_open_subscription()
     {
-        using TestTls certificates = new();
+        await using Sequencer sequencer = await Sequencer.Start(Config, null);
+        await using Link link = Link.Open(sequencer, Config, null, null);
+        await Until(() => sequencer.Fixture.Hub.ComposerHasJoined);
+        await sequencer.Stop().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [TestCase(true, TestName = "An_untrusted_client_certificate_cannot_subscribe")]
+    [TestCase(false, TestName = "A_server_certificate_for_another_address_cannot_subscribe")]
+    public async Task An_invalid_mutual_tls_peer_cannot_subscribe(bool rogueClient)
+    {
+        using TestTls certificates = new(rogueClient ? null : IPAddress.IPv6Loopback);
         using X509Certificate2 rogue = TestTls.Create("rogue", null);
         await using Sequencer sequencer = await Sequencer.Start(Config, certificates);
-        await using Link link = Link.Open(sequencer, Config, certificates, rogue);
-        await Task.Delay(TimeSpan.FromSeconds(1));
+        using ComposeTls tls = Link.ClientTls(certificates, rogueClient ? rogue : certificates.ClientA);
+        using GrpcChannel channel = ComposeLink.Open(sequencer.Address, tls);
+        using AsyncServerStreamingCall<Frame> call = new Nethermind.Eez.Compose.Compose.ComposeClient(channel).Subscribe(
+            Config.ToRequest(RandomNumberGenerator.GetBytes(32), "test"), deadline: DateTime.UtcNow + Patience);
+        RpcException? error = await Assert.ThrowsAsync<RpcException>(async () => await call.ResponseStream.MoveNext(CancellationToken.None));
         using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(error?.StatusCode, Is.EqualTo(StatusCode.Unavailable));
         Assert.That(sequencer.Fixture.Hub.ComposerHasJoined, Is.False);
-        link.Exit.DidNotReceiveWithAnyArgs().Exit(default);
     }
 
     private static async Task Until(Func<bool> condition)
@@ -98,10 +116,11 @@ public class ComposeLinkTests
     {
         public ComposeHubTests.Fixture Fixture { get; } = fixture;
         public Uri Address => server.Address!;
+        public Task Stop() => server.StopAsync();
 
         public static async Task<Sequencer> Start(ComposeConfig config, TestTls? certificates)
         {
-            ComposeHubTests.Fixture fixture = new();
+            ComposeHubTests.Fixture fixture = new(timeout: Patience);
             ComposeTls? tls = certificates is null
                 ? null
                 : ComposeTls.Load(Path.Combine(certificates.DirectoryPath, "ca.pem"), Path.Combine(certificates.DirectoryPath, "cert.pem"),
@@ -148,7 +167,7 @@ public class ComposeLinkTests
         }
 
         /// <summary>Trusts the sequencer's self-signed certificate and presents <paramref name="client"/>.</summary>
-        private static ComposeTls ClientTls(TestTls certificates, X509Certificate2 client)
+        public static ComposeTls ClientTls(TestTls certificates, X509Certificate2 client)
         {
             string directory = Path.Combine(certificates.DirectoryPath, Convert.ToHexString(RandomNumberGenerator.GetBytes(4)));
             Directory.CreateDirectory(directory);

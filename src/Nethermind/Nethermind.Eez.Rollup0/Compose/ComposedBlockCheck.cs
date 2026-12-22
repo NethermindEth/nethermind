@@ -33,8 +33,9 @@ internal sealed class ComposedBlockCheck(SequencerHeadCodec codec, IDerivedHeade
 
     public CheckedBlock Check(ByteString rlp, ComposeTicket ticket)
     {
-        if (codec.TryDecodeBlock(rlp.Memory) is not { } block)
-            return CheckedBlock.Refused(SubmitRefusal.Malformed, "the block is not canonical consensus RLP with a body that matches its header");
+        if (codec.TryDecodeBlock(rlp.Memory, transactionBudget, out bool overBudget) is not { } block)
+            return overBudget ? Invalid($"transactions over the {transactionBudget} bytes of DA one block may take")
+                : CheckedBlock.Refused(SubmitRefusal.Malformed, "the block is not canonical consensus RLP with a body that matches its header");
 
         BlockHeader header = block.Header;
         if (header.ParentHash != ticket.ParentHash) return Invalid($"parent {header.ParentHash}, not the ticket's {ticket.ParentHash}");

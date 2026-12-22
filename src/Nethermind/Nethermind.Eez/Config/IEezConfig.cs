@@ -126,6 +126,10 @@ public interface IEezConfig : IConfig
         "which cannot pin them to their slot.", DefaultValue = "null")]
     string? L1BuilderRpcUrl { get; set; }
 
+    [ConfigItem(Description = "Optional L1 RPC that follows the canonical tip for targeting unpinned bundles. Defaults to Eez.L1RpcUrl.",
+        DefaultValue = "null")]
+    string? L1TargetRpcUrl { get; set; }
+
     [ConfigItem(Description = "The priority fee of a batch transaction, in wei.", DefaultValue = "10000000000")]
     ulong PostBatchPriorityFee { get; set; }
 

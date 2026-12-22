@@ -249,7 +249,8 @@ public class SettlementChecksTests
             new TestCaseData(anchor with { Calls = [flat, flat] }) { ExpectedResult = EntryShape.Outbound, TestName = "OutboundWithSiblingCalls" },
             new TestCaseData(anchor with { Calls = [flat, flat with { Gas = 1 }] }) { ExpectedResult = EntryShape.Invalid, TestName = "OutboundWithASiblingCallWithGas" },
             new TestCaseData(anchor with { Calls = [flat with { RevertNextNCalls = 1 }] }) { ExpectedResult = EntryShape.Invalid, TestName = "OutboundRevertingNext" },
-            new TestCaseData(anchor with { Calls = [flat with { IsStatic = true }] }) { ExpectedResult = EntryShape.Invalid, TestName = "OutboundStatic" },
+            new TestCaseData(anchor with { Calls = [flat with { IsStatic = true, Value = UInt256.Zero }] }) { ExpectedResult = EntryShape.Outbound, TestName = "OutboundStatic" },
+            new TestCaseData(anchor with { Calls = [flat with { IsStatic = true, Value = UInt256.One }] }) { ExpectedResult = EntryShape.Invalid, TestName = "OutboundStaticWithValue" },
             new TestCaseData(anchor with { Calls = [flat with { Gas = 1 }] }) { ExpectedResult = EntryShape.Invalid, TestName = "OutboundWithGas" },
         ];
     }

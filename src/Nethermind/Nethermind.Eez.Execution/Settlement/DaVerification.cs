@@ -136,15 +136,14 @@ public static class DaVerification
                 throw new EezSettlementException($"DA action bracket {i} carries {bracket.Length} calls, but its entry executes {calls.CallHashes.Length}.");
             }
 
-            ExecutionEntry[] published = new ExecutionEntry[bracket.Length];
-            byte[][] results = new byte[bracket.Length][];
+            ValueHash256 rollingHash = calls.PendingRollingHash;
             for (int k = 0; k < bracket.Length; k++)
             {
-                published[k] = bracket[k].ToEntry(rollupId);
-                results[k] = published[k].ReturnData;
+                rollingHash = RollingHash.CallEnd(RollingHash.CallBegin(rollingHash, calls.CallHashes[k]),
+                    calls.BaseDaEntry.Success, bracket[k].ReturnData);
             }
 
-            if (calls.RollingHashWith(results) != calls.ClaimedRollingHash)
+            if (rollingHash != calls.ClaimedRollingHash)
             {
                 throw new EezSettlementException($"DA action bracket {i} publishes results the entry's rolling hash does not record.");
             }
@@ -152,8 +151,8 @@ public static class DaVerification
             outboundEntries[i] = new ExecutionEntry[bracket.Length];
             for (int k = 0; k < bracket.Length; k++)
             {
-                outboundEntries[i][k] = calls.DaEntry(k, results[k]);
-                EnsureRebuilds(published[k], outboundEntries[i][k], i);
+                outboundEntries[i][k] = calls.DaEntry(k, bracket[k].ReturnData);
+                EnsureRebuilds(bracket[k].ToEntry(rollupId), outboundEntries[i][k], i);
             }
         }
 

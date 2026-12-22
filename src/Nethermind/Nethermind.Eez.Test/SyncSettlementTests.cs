@@ -317,6 +317,32 @@ public class SyncSettlementTests
             "the authorized effects are exactly what the DA check consumes");
     }
 
+    [TestCase(1, 0b1, 0)]
+    [TestCase(3, 0b101, 1)]
+    public void StaticOutboundReads_BindDaAndRebuildTheExecutionTable(int calls, int staticMask, int mutableCalls)
+    {
+        SyncSettlementFixture fixture = new(calls, staticMask);
+        (BoundEffect[] effects, SettlingBlock observed) = Bound(fixture);
+        AuthorizedInbound[] inbound = InboundDelivery.AuthorizeAll(effects, observed.InboundCandidates, RollupId);
+        AuthorizedOutbound[] outbound = OutboundCall.AuthorizeAll(effects, observed.OutboundEvents, observed.SystemTransactions, RollupId);
+        byte[] payload = fixture.Payload();
+        ExecutionTable table = EezCalldata.DecodeLoadExecutionTable(fixture.Settling.Transactions[0].Data.Span);
+        DerivedBlock[] derived = BatchDerivation.Derive(DaPayloadCodec.Decode(payload), new ProducingSlice(0, 2), ChainId, RollupId, L1Parent);
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(observed.OutboundEvents, Has.Length.EqualTo(mutableCalls));
+        Assert.That(table.Entries, Has.Length.EqualTo(mutableCalls));
+        Assert.That(table.StaticEntries.Select(static entry => entry.ExpectedEntryIndex),
+            Is.EqualTo(mutableCalls == 0 ? new UInt256[] { 0 } : new UInt256[] { 0, 1 }));
+        Assert.That(derived[1].Transactions[0], Is.EqualTo(fixture.SyncTransactions[0]));
+        Assert.DoesNotThrow(() => DaVerification.Verify(payload, fixture.Window, outbound, inbound, ChainId, RollupId, Target, fixture.SettlingReceipts()));
+
+        DaAction[][] tampered = fixture.Actions;
+        tampered[0][0] = tampered[0][0] with { ReturnData = [0xff] };
+        Assert.That(Assert.Throws<EezSettlementException>(VerifyPayload(fixture, fixture.Payload(actions: tampered)).Invoke)!.Message,
+            Does.Contain("does not record"));
+    }
+
     [TestCase(0, TestName = "AuthorizeAll_UnclaimedDelivery_Throws")]
     [TestCase(1, TestName = "AuthorizeAll_InboundEntryWithoutDelivery_Throws")]
     [TestCase(2, TestName = "AuthorizeAll_DeliveryAtAnOutboundTransaction_Throws")]

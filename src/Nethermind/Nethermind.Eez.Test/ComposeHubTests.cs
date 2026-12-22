@@ -11,7 +11,6 @@ using Google.Protobuf;
 using Grpc.Core;
 using Nethermind.Blockchain;
 using Nethermind.Core;
-using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Eez.Compose;
 using Nethermind.Eez.Execution.Settlement;
@@ -31,6 +30,61 @@ namespace Nethermind.Eez.Test;
 public class ComposeHubTests
 {
     private static readonly TimeSpan Timeout = TimeSpan.FromMilliseconds(400);
+
+    [Test]
+    public async Task Answer_validation_that_finishes_at_the_cutoff_is_late()
+    {
+        long now = 100;
+        using Fixture fixture = new(() => Volatile.Read(ref now));
+        fixture.Rules.Mismatch(Arg.Any<Block>(), Arg.Any<BlockHeader>()).Returns(_ =>
+        {
+            Interlocked.Add(ref now, (long)Timeout.TotalMilliseconds);
+            return (string?)null;
+        });
+        Composer composer = fixture.Join("composer");
+        Task<(Block? Block, string Reason)> build = fixture.Build();
+        ComposeTicket ticket = await composer.NextTicket();
+        SubmitRefusal refused = await Refusal(composer.Answer(ticket, fixture.Child(1)));
+        (Block? block, _) = await build;
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(refused, Is.EqualTo(SubmitRefusal.Late));
+        Assert.That(block, Is.Null);
+    }
+
+    [Test]
+    public void Certificates_own_their_sessions_and_share_the_listener_capacity()
+    {
+        using Fixture fixture = new();
+        for (UInt128 instance = 1; instance <= (UInt128)ComposeSessions.MaxConnectionsPerCertificate; instance++)
+            fixture.Hub.Subscribe(instance, "first", "certificate-a");
+
+        RpcException limit = Assert.Throws<RpcException>(() =>
+            fixture.Hub.Subscribe(100, "first", "certificate-a"))!;
+        RpcException ownership = Assert.Throws<RpcException>(() =>
+            fixture.Hub.Subscribe(1, "other", "certificate-b"))!;
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(limit.StatusCode, Is.EqualTo(StatusCode.ResourceExhausted));
+        Assert.That(ownership.StatusCode, Is.EqualTo(StatusCode.PermissionDenied));
+        Assert.DoesNotThrow(() => fixture.Hub.Subscribe(101, "other", "certificate-b"));
+        Assert.DoesNotThrow(() => fixture.Hub.Subscribe(1, "first reconnect", "certificate-a"));
+    }
+
+    [Test]
+    public async Task Answer_must_be_submitted_by_the_certificate_that_owns_its_session()
+    {
+        using Fixture fixture = new();
+        Composer composer = fixture.Join("composer", "certificate-a");
+        Task<(Block? Block, string Reason)> build = fixture.Build();
+        ComposeTicket ticket = await composer.NextTicket();
+        SubmitReply denied = await composer.Send(new Answer { TicketId = ticket.Id, NotReady = "temporary" }, certificateOwner: "certificate-b");
+        Assert.That(denied.Refused, Is.EqualTo(SubmitRefusal.UnknownSession));
+        Block expected = fixture.Child(1);
+        SubmitReply accepted = await composer.Answer(ticket, expected);
+        (Block? block, _) = await build;
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(accepted.OutcomeCase, Is.EqualTo(SubmitReply.OutcomeOneofCase.Accepted));
+        Assert.That(block?.Hash, Is.EqualTo(expected.Hash));
+    }
 
     [Test]
     public async Task Takes_the_block_with_the_most_gas_and_closes_once_every_composer_answered()
@@ -236,7 +290,7 @@ public class ComposeHubTests
     /// <summary>A sequencer's hub on a parent it holds, with a node that accepts every block unless told otherwise.</summary>
     internal sealed class Fixture : IDisposable
     {
-        public Fixture()
+        public Fixture(Func<long>? monotonicClock = null, TimeSpan? timeout = null)
         {
             Parent = Core.Test.Builders.Build.A.BlockHeader.WithNumber(10).WithTimestamp(1_700_000_000).TestObject;
             IBlockTree tree = Tree;
@@ -245,7 +299,7 @@ public class ComposeHubTests
             rules.Mismatch(Arg.Any<Block>(), Arg.Any<BlockHeader>()).Returns((string?)null);
             Engine.Insert(Arg.Any<Block>()).Returns(Task.CompletedTask);
             Codec = new SequencerHeadCodec(1337, TestItem.AddressB, 1, TestItem.AddressA);
-            Hub = new ComposeHub(new ComposedBlockCheck(Codec, rules, tree, 1_000_000), Engine, tree, Timeout, 2, LimboLogs.Instance);
+            Hub = new ComposeHub(new ComposedBlockCheck(Codec, rules, tree, 1_000_000), Engine, tree, timeout ?? Timeout, 2, LimboLogs.Instance, monotonicClock);
         }
 
         public BlockHeader Parent { get; }
@@ -255,7 +309,7 @@ public class ComposeHubTests
         public SequencerHeadCodec Codec { get; }
         public ComposeHub Hub { get; }
 
-        public Composer Join(string name) => new(Hub, name);
+        public Composer Join(string name, string? certificateOwner = null) => new(Hub, name, certificateOwner);
 
         public Task<(Block? Block, string Reason)> Build() => Hub.Build(Parent, BlockAsk.Live, CancellationToken.None);
 
@@ -270,13 +324,15 @@ public class ComposeHubTests
     internal sealed class Composer
     {
         private readonly ComposeHub _hub;
+        private readonly string? _certificateOwner;
         private readonly ByteString _secret = ByteString.CopyFrom(RandomNumberGenerator.GetBytes(32));
 
-        public Composer(ComposeHub hub, string name)
+        public Composer(ComposeHub hub, string name, string? certificateOwner)
         {
             _hub = hub;
+            _certificateOwner = certificateOwner;
             Instance = Wire.ComposerInstance(_secret);
-            Subscription = hub.Subscribe(Instance, name);
+            Subscription = hub.Subscribe(Instance, name, certificateOwner);
         }
 
         public UInt128 Instance { get; }
@@ -293,11 +349,11 @@ public class ComposeHubTests
         public Task<SubmitReply> Answer(ComposeTicket ticket, Block block) =>
             Send(new Answer { TicketId = ticket.Id, Block = ByteString.CopyFrom(Rlp.Encode(block)) });
 
-        public Task<SubmitReply> Send(Answer answer, ByteString? sequencer = null)
+        public Task<SubmitReply> Send(Answer answer, ByteString? sequencer = null, string? certificateOwner = null)
         {
             answer.SequencerInstance = sequencer ?? _hub.Instance;
             answer.Secret = _secret;
-            return _hub.Submit(answer);
+            return _hub.Submit(answer, certificateOwner ?? _certificateOwner);
         }
     }
 }

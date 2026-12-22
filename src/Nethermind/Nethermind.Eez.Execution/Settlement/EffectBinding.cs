@@ -126,7 +126,7 @@ public static class EntryShapes
         {
             foreach (CrossChainCall call in entry.Calls)
             {
-                if (call is not { RevertNextNCalls: 0, IsStatic: false, Gas: 0 }) return EntryShape.Invalid;
+                if (call is not { RevertNextNCalls: 0, Gas: 0 } || (call.IsStatic && !call.Value.IsZero)) return EntryShape.Invalid;
             }
 
             return EntryShape.Outbound;

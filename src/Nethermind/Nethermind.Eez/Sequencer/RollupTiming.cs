@@ -102,12 +102,9 @@ public readonly record struct RollupTiming(uint L1BlockTimeMs, uint L2BlockTimeM
     /// The time left to the Sync block's compose deadline, <see cref="SyncPrepareMarginMs"/> before the proof-start cutoff, shared
     /// among the blocks with the Sync block counting for two, as it takes longer to compose; zero once that deadline has passed.
     /// </remarks>
-    /// <returns><see langword="null"/> past the proof-start cutoff: the slot then posts nothing the block could delay.</returns>
-    public TimeSpan? BlockTimeShare(long nowMs, ulong syncTimestamp, ulong blocks)
+    public TimeSpan BlockTimeShare(long nowMs, ulong syncTimestamp, ulong blocks)
     {
         long cutoff = (long)syncTimestamp * 1000 - SubmissionSlackMs - ProofTimeMs;
-        if (nowMs > cutoff) return null;
-
         long left = Math.Max(cutoff - SyncPrepareMarginMs - nowMs, 0);
         return TimeSpan.FromMilliseconds(left / (long)(blocks + SyncBlockShares));
     }

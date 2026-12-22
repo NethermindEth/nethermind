@@ -16,7 +16,7 @@ namespace Nethermind.Eez.Sequencer;
 /// The Rollup0 sequencer, scheduled on the L1 slots. Each new L1 block N arms a slot whose Sync block has the timestamp of block
 /// N + 1 and whose height follows from the genesis timestamp; another block, newer or one a reorganization put in its
 /// place, replaces a slot not yet composed. An L1 block off the genesis's grid of L2 timestamps stops the sequencer. Between
-/// slots a Live block is produced every L2 block time while the head is below the slot's Live region. At N's timestamp
+/// slots each due child is produced once its L2 timestamp arrives, with an empty block at a Sync height no trigger built. At N's timestamp
 /// plus the proof window the slot is composed: the Live and Future blocks still missing, then the Sync block, or a
 /// grid-aligned catch-up when the head is far behind. A slot too late for its proof gets an empty Sync block and no
 /// batch, and a head that is not on the slot's grid skips it.
@@ -35,6 +35,7 @@ public sealed class Rollup0Sequencer(
     private readonly ILogger _logger = logManager.GetClassLogger<Rollup0Sequencer>();
     private readonly ulong _l2BlockSeconds = timing.L2BlockTimeMs / 1000;
     private Slot? _slot;
+    private Slot? _lastFired;
     private DateTimeOffset _nextLiveTick;
     private int _offGridSkips;
 
@@ -46,15 +47,39 @@ public sealed class Rollup0Sequencer(
         if (_slot is { Composed: false } slot && now >= slot.ComposeAt)
         {
             slot.Composed = true;
+            _lastFired = slot;
+            _nextLiveTick = GridAfter(slot.ComposeAt);
             await Compose(slot, heads, token);
         }
-        else if (now >= _nextLiveTick)
+        else if (_lastFired is { } fired && now >= _nextLiveTick)
         {
-            _nextLiveTick = now + TimeSpan.FromMilliseconds(timing.L2BlockTimeMs);
-            await LiveTick(heads, token);
+            _nextLiveTick = GridAfter(now);
+            BlockHeader parent = heads.Head;
+            if (ChildIsDue(parent, now) && !AtDepthCap(heads))
+            {
+                if ((parent.Number + 1) % timing.K == fired.SyncHeight % timing.K)
+                    await composer.Compose(parent, SlotPlan.Empty(fired.Anchor.Number), heads, token);
+                else
+                    await blocks.Live(parent, heads, token);
+
+                if (heads.Head.Number > parent.Number && ChildIsDue(heads.Head, now) && !AtDepthCap(heads))
+                    _nextLiveTick = now;
+            }
         }
 
-        return _slot is { Composed: false } next && next.ComposeAt < _nextLiveTick ? next.ComposeAt : _nextLiveTick;
+        DateTimeOffset nextLive = _lastFired is null ? DateTimeOffset.MaxValue : _nextLiveTick;
+        return _slot is { Composed: false } next && next.ComposeAt < nextLive ? next.ComposeAt : nextLive;
+    }
+
+    private bool ChildIsDue(BlockHeader parent, DateTimeOffset now) =>
+        checked((long)(parent.Timestamp + _l2BlockSeconds) * 1000) <= now.ToUnixTimeMilliseconds();
+
+    private DateTimeOffset GridAfter(DateTimeOffset now)
+    {
+        long genesisMs = checked((long)blockTree.Genesis!.Timestamp * 1000);
+        long elapsed = now.ToUnixTimeMilliseconds() - genesisMs;
+        long next = elapsed < 0 ? 0 : (elapsed / timing.L2BlockTimeMs + 1) * timing.L2BlockTimeMs;
+        return DateTimeOffset.FromUnixTimeMilliseconds(genesisMs + next);
     }
 
     private void Arm(EezL1Block anchor)
@@ -74,13 +99,6 @@ public sealed class Rollup0Sequencer(
 
         ulong syncHeight = (syncTimestamp - genesisTimestamp) / _l2BlockSeconds;
         _slot = new Slot(anchor, DateTimeOffset.FromUnixTimeSeconds((long)anchor.Timestamp) + timing.ProofWindowOpen, syncTimestamp, syncHeight);
-    }
-
-    /// <summary>One Live block, while the head is below the current slot's Live region.</summary>
-    private async Task LiveTick(FollowerHeads heads, CancellationToken token)
-    {
-        if (_slot is { } slot && heads.Head.Number + timing.FutureCount + 1 < slot.SyncHeight && !AtDepthCap(heads))
-            await blocks.Live(heads.Head, heads, token);
     }
 
     private async Task Compose(Slot slot, FollowerHeads heads, CancellationToken token)
@@ -110,7 +128,7 @@ public sealed class Rollup0Sequencer(
                 {
                     if (AtDepthCap(heads)) return;
 
-                    TimeSpan? share = timing.BlockTimeShare(clock.UtcNowOffset.ToUnixTimeMilliseconds(), slot.SyncTimestamp, blocksBeforeSync - i);
+                    TimeSpan share = timing.BlockTimeShare(clock.UtcNowOffset.ToUnixTimeMilliseconds(), slot.SyncTimestamp, blocksBeforeSync - i);
                     head = await blocks.Live(head, heads, token, new BlockAsk(i >= composition.Live, share));
                 }
 

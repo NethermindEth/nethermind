@@ -18,7 +18,6 @@ cleanup() {
     done
     exit "$status"
 }
-trap cleanup EXIT
 url() {
     local value
     value="$(kurtosis port print "$KURTOSIS_ENCLAVE" "$1" "$2")"
@@ -43,27 +42,48 @@ rejoined() {
     done
 }
 landed() { [[ "$(receipt_status "$1" "$2")" == 1 ]]; }
+same_block_seen() {
+    local receipt
+    receipt="$(cast receipt "$1" --json --rpc-url "$2" 2>/dev/null)" || return 1
+    jq -e --arg hash "$3" '.blockHash == $hash and .status == "0x1"' <<<"$receipt" >/dev/null
+}
 # A pure L2 tx sent only to composer $1 must land in a block that composer built, and every composer must follow it.
 built_by() {
-    local rpc nonce raw hash block miner n
+    local rpc nonce raw hash receipt block block_hash header miner n
     rpc="$(url "eez-composer-$1" l2-rpc)"
     nonce="$(retry cast nonce "$(cast wallet address --private-key "$key")" --rpc-url "$sequencer")"
     raw="$(cast mktx --chain-id "$chain_id" --private-key "$key" --nonce "$nonce" --gas-limit 21000 \
         --gas-price "$(gas_price_for "$rpc")" --priority-gas-price "$PRIORITY_GAS_PRICE" \
-        --value 1 0x2222222222222222222222222222222222222222)"
+        --value "$2" 0x2222222222222222222222222222222222222222)"
     hash="$(cast keccak "$raw")"
     retry cast publish "$raw" --rpc-url "$rpc" >/dev/null
     wait_until 600 landed "$hash" "$sequencer" || { echo "$hash sent to composer-$1 did not land" >&2; exit 1; }
-    block="$(cast receipt "$hash" blockNumber --rpc-url "$sequencer")"
-    miner="$(cast block "$block" --field miner --rpc-url "$sequencer")"
+    receipt="$(cast receipt "$hash" --json --rpc-url "$sequencer")"
+    block="$(jq -er '.blockNumber' <<<"$receipt")"
+    header="$(cast block "$block" --json --rpc-url "$sequencer")"
+    block_hash="$(jq -er '.hash' <<<"$header")"
+    [[ "$(jq -er '.blockHash' <<<"$receipt")" == "$block_hash" ]] \
+        || { echo "$hash is not in the canonical block $block" >&2; exit 1; }
+    miner="$(jq -er '.miner' <<<"$header")"
     [[ "${miner,,}" == "$(printf '0x%036dc00%d' 0 "$1")" ]] \
         || { echo "$hash landed in block $block of $miner, not of composer-$1" >&2; exit 1; }
     for n in "${composers[@]}"; do
-        wait_until 120 landed "$hash" "$(url "eez-composer-$n" l2-rpc)" || { echo "composer-$n did not follow block $block" >&2; exit 1; }
+        wait_until 120 same_block_seen "$hash" "$(url "eez-composer-$n" l2-rpc)" "$block_hash" \
+            || { echo "composer-$n did not follow block $block" >&2; exit 1; }
     done
+    built_height="$block"
     echo "composer-$1 built block $block with $hash"
 }
 
+if (( $# == 1 )); then
+    sequencer="$(url eez-sequencer l2-rpc)"
+    chain_id="$(cast chain-id --rpc-url "$sequencer")"
+    built_by "$1" 100
+    exit 0
+fi
+
+trap cleanup EXIT
+value=0
 bash "$K/start.sh" "$KURTOSIS_ARGS_FILE"
 started="$(docker inspect -f '{{.State.StartedAt}}' "$(service_container eez-sequencer)")"
 rejoined "$started" "${composers[@]}"
@@ -71,14 +91,20 @@ grep -qF "with mutual TLS." <<<"$(sequencer_log "$started")" || { echo "the sequ
 sequencer="$(url eez-sequencer l2-rpc)"
 chain_id="$(cast chain-id --rpc-url "$sequencer")"
 L2="$sequencer" bash "$K/scripts/verify-eezl2-deployment.sh"
-for n in "${composers[@]}"; do built_by "$n"; done
+for n in "${composers[@]}"; do built_by "$n" "$((++value))"; done
 
 since="$(now)"
 kurtosis service stop "$KURTOSIS_ENCLAVE" eez-composer-1 >/dev/null
 kurtosis service start "$KURTOSIS_ENCLAVE" eez-composer-1 >/dev/null
 rejoined "$since" 1
-built_by 1
+built_by 1 "$((++value))"
 
+safe_reached() {
+    local height
+    height="$(cast block safe --field number --rpc-url "$sequencer")" || return 1
+    (( height >= built_height ))
+}
+wait_until 120 safe_reached || { echo "block $built_height did not become safe before restarting the sequencer" >&2; exit 1; }
 safe="$(cast block safe --json --rpc-url "$sequencer")"
 safe_number="$(jq -r '.number' <<<"$safe")"
 safe_hash="$(jq -r '.hash' <<<"$safe")"
@@ -93,7 +119,7 @@ kurtosis service start "$KURTOSIS_ENCLAVE" eez-sequencer >/dev/null
 sequencer="$(url eez-sequencer l2-rpc)"
 wait_until 600 safe_kept || { echo "safe block $safe_number lost its hash $safe_hash across the sequencer's restart" >&2; exit 1; }
 rejoined "$since" "${composers[@]}"
-for n in "${composers[@]}"; do built_by "$n"; done
+for n in "${composers[@]}"; do built_by "$n" "$((++value))"; done
 
 EEZ_DEVNET_L2_RPC="$sequencer" bash "$K/scripts/verify-follower.sh"
 echo "Nethermind sequencer and ${#composers[@]} composers passed"

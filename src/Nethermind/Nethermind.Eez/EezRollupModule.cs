@@ -26,6 +26,7 @@ namespace Nethermind.Eez;
 public abstract class EezRollupModule : Module
 {
     private const string BuilderRpcClientKey = "Eez.Builder";
+    private const string TargetRpcClientKey = "Eez.Target";
 
     /// <summary>Rejects roles that the profile cannot run with the node configuration.</summary>
     public abstract void ValidateRoles();
@@ -42,10 +43,18 @@ public abstract class EezRollupModule : Module
             .AddKeyedSingleton<IJsonRpcClient>(BuilderRpcClientKey, ctx => string.IsNullOrEmpty(config.L1BuilderRpcUrl)
                 ? ctx.ResolveKeyed<IJsonRpcClient>(EezModule.L1RpcClientKey)
                 : new BasicJsonRpcClient(new Uri(config.L1BuilderRpcUrl), ctx.Resolve<IJsonSerializer>(), ctx.Resolve<ILogManager>(), builderTimeout))
+            .AddKeyedSingleton<IJsonRpcClient>(TargetRpcClientKey, ctx =>
+                new BasicJsonRpcClient(new Uri(config.L1TargetRpcUrl!), ctx.Resolve<IJsonSerializer>(), ctx.Resolve<ILogManager>(), builderTimeout))
             .AddSingleton<IL1PostingApi>(static ctx => new L1PostingApi(ctx.ResolveKeyed<IJsonRpcClient>(EezModule.L1RpcClientKey),
                 ctx.ResolveKeyed<IJsonRpcClient>(BuilderRpcClientKey), ctx.Resolve<IJsonSerializer>()))
-            .AddSingleton<IPostBatchPoster, IL1PostingApi, IEezL1Api, IKeyStore, ILogManager>((api, l1, keyStore, logManager) =>
-                new PostBatchPoster(api, l1, PosterSigner(config, keyStore, logManager), posting(), logManager));
+            .AddSingleton<IPostBatchPoster>(ctx =>
+            {
+                ILogManager logs = ctx.Resolve<ILogManager>();
+                IEezL1Api? targetL1 = string.IsNullOrEmpty(config.L1TargetRpcUrl) ? null
+                    : new EezL1Api(ctx.ResolveKeyed<IJsonRpcClient>(TargetRpcClientKey));
+                return new PostBatchPoster(ctx.Resolve<IL1PostingApi>(), ctx.Resolve<IEezL1Api>(),
+                    PosterSigner(config, ctx.Resolve<IKeyStore>(), logs), posting(), logs, ctx.Resolve<ITimestamper>(), timing, targetL1);
+            });
 
     /// <summary>
     /// The poster key, read from the keystore with its own password file into a signer only the sequencer holds, so no

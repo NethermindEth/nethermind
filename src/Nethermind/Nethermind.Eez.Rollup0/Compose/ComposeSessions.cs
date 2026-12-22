@@ -31,6 +31,7 @@ internal enum ComposerStanding
 internal sealed class ComposeSessions
 {
     public const int MaxComposers = 8;
+    internal const int MaxConnectionsPerCertificate = MaxComposers / 2;
 
     /// <summary>Tickets after a strike for which its composer's blocks rank last.</summary>
     public const ulong StrikeTickets = 32;
@@ -46,9 +47,22 @@ internal sealed class ComposeSessions
 
     /// <summary>Serves <paramref name="instance"/> on a new subscription in its own session, or in a new one whose first ticket is <paramref name="nextTicket"/>.</summary>
     /// <exception cref="RpcException"><c>RESOURCE_EXHAUSTED</c> when every one of <see cref="MaxComposers"/> sessions is connected.</exception>
-    public Joined Subscribe(UInt128 instance, string name, ulong nextTicket)
+    public Joined Subscribe(UInt128 instance, string name, ulong nextTicket, string? certificateOwner)
     {
         int existing = _table.FindIndex(s => s.Instance == instance);
+        ComposeSession? current = existing < 0 ? null : _table[existing];
+        if (current is not null && current.CertificateOwner != certificateOwner)
+            throw new RpcException(new Status(StatusCode.PermissionDenied, "this composer session belongs to another certificate"));
+        if (certificateOwner is not null && current?.Connected is not true)
+        {
+            int connected = 0;
+            foreach (ComposeSession other in _table)
+            {
+                if (other.Connected && other.CertificateOwner == certificateOwner && ++connected == MaxConnectionsPerCertificate)
+                    throw new RpcException(new Status(StatusCode.ResourceExhausted, "the composer's certificate reached its connection limit"));
+            }
+        }
+
         ComposeSession? evicted = null;
         if (existing < 0 && _table.Count >= MaxComposers)
         {
@@ -76,7 +90,7 @@ internal sealed class ComposeSessions
         }
         else
         {
-            session = new ComposeSession(instance, ++_lastSession, logName, nextTicket);
+            session = new ComposeSession(instance, ++_lastSession, logName, nextTicket, certificateOwner);
             subscription = new ComposeSubscription(_nextSubscription++, session);
             session.Subscription = subscription;
             _table.Add(session);
@@ -177,7 +191,7 @@ internal sealed class ComposeSessions
 /// <summary>One composer process the sequencer serves.</summary>
 /// <param name="Id">Unique within this sequencer process: a process whose session was dropped comes back in a new one.</param>
 /// <param name="FirstTicket">The id of the next ticket when the session was created; a reconnect keeps it.</param>
-internal sealed class ComposeSession(UInt128 instance, ulong id, string name, ulong firstTicket)
+internal sealed class ComposeSession(UInt128 instance, ulong id, string name, ulong firstTicket, string? certificateOwner)
 {
     private ulong _paceSetBy;
 
@@ -185,6 +199,7 @@ internal sealed class ComposeSession(UInt128 instance, ulong id, string name, ul
     public ulong Id { get; } = id;
     public string Name { get; set; } = name;
     public ulong FirstTicket { get; } = firstTicket;
+    public string? CertificateOwner { get; } = certificateOwner;
     public ulong StrikeUntil { get; set; }
 
     /// <summary>

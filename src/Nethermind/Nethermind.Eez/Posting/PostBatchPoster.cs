@@ -67,10 +67,13 @@ public sealed class PostBatchPoster(
     IEezL1Api l1,
     ITxSigner signer,
     PostingSettings settings,
-    ILogManager logManager) : IPostBatchPoster
+    ILogManager logManager,
+    ITimestamper clock,
+    RollupTiming timing,
+    IEezL1Api? targetL1 = null) : IPostBatchPoster
 {
     private const int MethodNotFound = -32601;
-    private const ulong NextBlockSlack = 2;
+    private const int TargetReadAttempts = 3;
 
     /// <summary>How much a replacement must pay over the transaction it replaces, above the mempool's 10% minimum.</summary>
     private const ulong ReplacementBumpPercent = 115;
@@ -156,9 +159,7 @@ public sealed class PostBatchPoster(
 
     public async Task<ulong> Submit(SignedPostBatch batch, BundleTarget target, CancellationToken token, IReadOnlyList<byte[]>? following = null)
     {
-        ulong block = target.IsPinned
-            ? target.Block
-            : ((await l1.GetLatestBlock(token))?.Number ?? throw new L1SourceIncompleteException(0, "L1 does not report its latest block.")) + NextBlockSlack;
+        ulong block = target.IsPinned ? target.Block : await NextTarget(token);
         try
         {
             byte[][] bundle = following is null ? [batch.Raw] : [batch.Raw, .. following];
@@ -170,6 +171,27 @@ public sealed class PostBatchPoster(
         }
 
         return block;
+    }
+
+    private async Task<ulong> NextTarget(CancellationToken token)
+    {
+        for (int attempt = 1; ; attempt++)
+        {
+            try
+            {
+                EezL1Block latest = await (targetL1 ?? l1).GetLatestBlock(token)
+                    ?? throw new L1SourceIncompleteException(0, "L1 does not report its latest block.");
+                long childTimestampMs = checked((long)latest.Timestamp * 1000 + timing.L1BlockTimeMs);
+                bool canReachChild = clock.UtcNowOffset.ToUnixTimeMilliseconds() + timing.SubmissionSlackMs <= childTimestampMs;
+                return latest.Number + (canReachChild ? 1UL : 2UL);
+            }
+            catch (Exception e) when (attempt < TargetReadAttempts && !token.IsCancellationRequested
+                && e is HttpRequestException or DataException or JsonException or OperationCanceledException or L1SourceIncompleteException)
+            {
+                if (_logger.IsDebug) _logger.Debug($"Retrying the L1 head for an unpinned submission: {e.Message}");
+                await Task.Delay(PollInterval, token);
+            }
+        }
     }
 
     private async Task Send(SignedPostBatch batch, IReadOnlyList<byte[]> bundle, ulong block, BundleTarget target, CancellationToken token)

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Generic;
 using System.Net.Http;
 using System.Net.Security;
 using System.Security.Cryptography;
@@ -54,8 +55,11 @@ internal sealed class ComposeLink : ISequencerHeadFeed, ISequencerAncestry, ISto
     private readonly CancellationTokenSource _cancellation = new();
     private readonly Channel<byte> _wake = Channel.CreateBounded<byte>(new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropWrite });
     private readonly Lock _lock = new();
+    private readonly Lock _recoveryLock = new();
+    private readonly Dictionary<Hash256AsKey, Block> _recovery = [with((int)ComposeService.MaxBlocksPerReply)];
     private (ComposeTicket Ticket, long DeadlineMs)? _newest;
     private Task? _running;
+    private TimeSpan _backoff = FirstBackoff;
     private int _disposed;
 
     public ComposeLink(GrpcChannel channel, ComposeConfig config, string name, Address sequencer, SequencerHeadCodec codec, SequencerHeadTracker tracker,
@@ -113,6 +117,7 @@ internal sealed class ComposeLink : ISequencerHeadFeed, ISequencerAncestry, ISto
         return GrpcChannel.ForAddress(url, new GrpcChannelOptions
         {
             HttpHandler = handler,
+            DisposeHttpClient = true,
             MaxReceiveMessageSize = Wire.MaxMessageBytes,
             MaxSendMessageSize = Wire.MaxMessageBytes,
         });
@@ -144,27 +149,58 @@ internal sealed class ComposeLink : ISequencerHeadFeed, ISequencerAncestry, ISto
         }
     }
 
-    public async Task<SubmitReply> Submit(Answer answer, CancellationToken token)
+    public async Task<SubmitReply> Submit(Answer answer, long deadlineMs, CancellationToken token)
     {
         answer.Secret = Secret;
-        return await _client.SubmitAsync(answer, cancellationToken: token);
+        DateTime deadline = DateTime.UtcNow.AddMilliseconds(Math.Max(0, deadlineMs - Environment.TickCount64));
+        return await _client.SubmitAsync(answer, deadline: deadline, cancellationToken: token);
     }
 
-    public async Task<BlockHeader?> Header(Hash256 hash, CancellationToken token) => (await ReadBlock(hash, token))?.Header;
+    public async Task<BlockHeader?> Header(Hash256 hash, CancellationToken token)
+    {
+        lock (_recoveryLock)
+            if (_recovery.TryGetValue(hash, out Block? cached)) return cached.Header;
+
+        return (await ReadBlock(hash, ComposeService.MaxBlocksPerReply, token))?.Header;
+    }
 
     public async Task<Block?> Block(BlockHeader header, CancellationToken token)
     {
-        Block? block = await ReadBlock(header.Hash!, token);
+        Block? block;
+        lock (_recoveryLock) _recovery.Remove(header.Hash!, out block);
+        block ??= await ReadBlock(header.Hash!, 1, token);
         return block is not null && _validator.ValidateBodyAgainstHeader(header, block.Body, out _) ? block : null;
     }
 
-    private async Task<Block?> ReadBlock(Hash256 hash, CancellationToken token)
+    private async Task<Block?> ReadBlock(Hash256 hash, ulong count, CancellationToken token)
     {
         try
         {
-            BlocksReply reply = await _client.BlocksAsync(new BlocksRequest { FromHash = ByteString.CopyFrom(hash.Bytes), Count = 1 },
+            BlocksReply reply = await _client.BlocksAsync(new BlocksRequest { FromHash = ByteString.CopyFrom(hash.Bytes), Count = count },
                 deadline: DateTime.UtcNow + BlocksTimeout, cancellationToken: token);
-            return reply.Blocks.Count != 0 && _codec.TryDecodeBlock(reply.Blocks[0].Memory) is { } block && block.Hash == hash ? block : null;
+            if (reply.Blocks.Count == 0 || (ulong)reply.Blocks.Count > count
+                || _codec.TryDecodeBlock(reply.Blocks[0].Memory) is not { } first || first.Hash != hash) return null;
+            if (count > 1)
+            {
+                List<Block> verified = [with(reply.Blocks.Count), first];
+                Block previous = first;
+                for (int i = 1; i < reply.Blocks.Count; i++)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (previous.Number == 0 || _codec.TryDecodeBlock(reply.Blocks[i].Memory) is not { } parent
+                        || parent.Hash != previous.ParentHash || parent.Number != previous.Number - 1) break;
+                    verified.Add(parent);
+                    previous = parent;
+                }
+
+                lock (_recoveryLock)
+                {
+                    _recovery.Clear();
+                    foreach (Block block in verified) _recovery.Add(block.Hash!, block);
+                }
+            }
+
+            return first;
         }
         catch (RpcException e) when (!token.IsCancellationRequested)
         {
@@ -175,12 +211,11 @@ internal sealed class ComposeLink : ISequencerHeadFeed, ISequencerAncestry, ISto
 
     private async Task Run(CancellationToken token)
     {
-        TimeSpan backoff = FirstBackoff;
         while (!token.IsCancellationRequested)
         {
             try
             {
-                if (await Follow(token)) backoff = FirstBackoff;
+                await Follow(token);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
@@ -198,23 +233,23 @@ internal sealed class ComposeLink : ISequencerHeadFeed, ISequencerAncestry, ISto
             }
             catch (Exception e)
             {
-                if (_logger.IsWarn) _logger.Warn($"The compose.v1 link to the sequencer was lost; retrying in {backoff.TotalMilliseconds} ms: {Describe(e)}");
+                if (_logger.IsWarn) _logger.Warn($"The compose.v1 link to the sequencer was lost; retrying in {_backoff.TotalMilliseconds} ms: {Describe(e)}");
             }
 
             lock (_lock) _newest = null;
-            await Task.Delay(backoff, token).ContinueWith(static _ => { }, TaskScheduler.Default);
-            backoff = TimeSpan.FromTicks(Math.Min(backoff.Ticks * 2, MaxBackoff.Ticks));
+            await Task.Delay(_backoff, token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            _backoff = TimeSpan.FromTicks(Math.Min(_backoff.Ticks * 2, MaxBackoff.Ticks));
         }
     }
 
     /// <summary>Follows one subscription until it ends.</summary>
-    /// <returns>Whether the sequencer welcomed this composer.</returns>
-    private async Task<bool> Follow(CancellationToken token)
+    private async Task Follow(CancellationToken token)
     {
         using AsyncServerStreamingCall<Frame> call = _client.Subscribe(_request, cancellationToken: token);
         IAsyncStreamReader<Frame> frames = call.ResponseStream;
-        if (!await frames.MoveNext(token)) return false;
+        if (!await frames.MoveNext(token)) return;
         Welcome(frames.Current);
+        _backoff = FirstBackoff;
 
         while (await frames.MoveNext(token))
         {
@@ -233,7 +268,6 @@ internal sealed class ComposeLink : ISequencerHeadFeed, ISequencerAncestry, ISto
             }
         }
 
-        return true;
     }
 
     private void Welcome(Frame frame)

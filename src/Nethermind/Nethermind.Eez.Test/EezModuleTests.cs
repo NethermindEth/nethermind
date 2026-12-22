@@ -93,10 +93,12 @@ public class EezModuleTests
             .AddModule(new TestNethermindModule())
             .AddSingleton<IEezConfig>(config)
             .AddSingleton(Substitute.For<IEngineRpcModule>())
-            .AddModule(EezTestProfiles.CreateModule(config, EezChainRules.Rollup0))
+            .AddModule(EezTestProfiles.CreateModule(config, EezChainRules.Rollup0, genesisGasLimit: 29_000_000))
             .Build();
-        Assert.That(container.Resolve<EezFollower>(), Is.Not.Null, "the follower and everything it drives resolve");
         using IDerivedBlockSession session = container.Resolve<IDerivedBlockExecutor>().BeginSession();
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(container.Resolve<EezFollower>(), Is.Not.Null, "the follower and everything it drives resolve");
+        Assert.That(container.Resolve<EezSettlementContext>().GasLimit, Is.EqualTo(29_000_000UL));
         Assert.That(session, Is.Not.Null, "a derived block session opens its own processing scope with the strict executor");
     }
 

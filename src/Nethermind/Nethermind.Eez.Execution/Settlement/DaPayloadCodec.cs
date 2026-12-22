@@ -58,8 +58,17 @@ public static class DaPayloadCodec
             NativeStream.EncodeMessage(stream, new StreamMessage.Initiate(bracket[0].SourceRollupId, default));
             foreach (DaAction action in bracket)
             {
-                NativeStream.EncodeMessage(stream, new StreamMessage.Call(action.TargetRollupId, action.SourceAddress, action.TargetAddress,
-                    action.Value, action.Gas, action.Data));
+                if (action.IsStatic)
+                {
+                    if (!action.Value.IsZero) throw Invalid("a static call cannot carry value");
+                    NativeStream.EncodeMessage(stream, new StreamMessage.StaticCall(action.TargetRollupId, action.SourceAddress, action.TargetAddress,
+                        action.Gas, action.Data));
+                }
+                else
+                {
+                    NativeStream.EncodeMessage(stream, new StreamMessage.Call(action.TargetRollupId, action.SourceAddress, action.TargetAddress,
+                        action.Value, action.Gas, action.Data));
+                }
                 NativeStream.EncodeMessage(stream, new StreamMessage.Return(action.Success, action.ReturnData));
             }
 
@@ -91,26 +100,24 @@ public static class DaPayloadCodec
             throw Invalid("the initiating tx data is not empty");
         }
 
-        reader.Expect(NativeStream.Call);
+        byte kind = reader.Byte("message type");
         List<DaAction> bracket = [];
-        while (true)
+        while (kind is NativeStream.Call or NativeStream.StaticCall)
         {
-            bracket.Add(DecodeCall(ref reader, sourceRollupId));
-            switch (reader.Byte("message type"))
-            {
-                case NativeStream.Call: continue;
-                case NativeStream.Finish: return bracket.ToArray();
-                default: throw Invalid($"expected message type {NativeStream.Finish}");
-            }
+            bracket.Add(DecodeCall(ref reader, sourceRollupId, kind == NativeStream.StaticCall));
+            kind = reader.Byte("message type");
         }
+        if (bracket.Count == 0) throw Invalid($"expected message type {NativeStream.Call} or {NativeStream.StaticCall} to open the action bracket");
+        if (kind != NativeStream.Finish) throw Invalid($"expected message type {NativeStream.Finish}");
+        return bracket.ToArray();
     }
 
-    private static DaAction DecodeCall(ref DaReader reader, ulong sourceRollupId)
+    private static DaAction DecodeCall(ref DaReader reader, ulong sourceRollupId, bool isStatic)
     {
         ulong targetRollupId = reader.UInt64("to chain");
         Address sourceAddress = new(reader.Take("from address", Address.Size).ToArray());
         Address targetAddress = new(reader.Take("to address", Address.Size).ToArray());
-        UInt256 value = new(reader.Take("value", 32).Span, isBigEndian: false);
+        UInt256 value = isStatic ? UInt256.Zero : new(reader.Take("value", 32).Span, isBigEndian: false);
         ulong gas = reader.UInt64("gas");
         byte[] data = reader.Bytes("data", padded: true).ToArray();
         bool success = reader.Byte("return message") switch
@@ -120,7 +127,7 @@ public static class DaPayloadCodec
             byte other => throw Invalid($"unknown message type {other}"),
         };
         byte[] returnData = reader.Bytes("return data", padded: true).ToArray();
-        return new DaAction(sourceRollupId, targetRollupId, sourceAddress, targetAddress, value, gas, data, success, returnData);
+        return new DaAction(sourceRollupId, targetRollupId, sourceAddress, targetAddress, value, gas, data, success, returnData, isStatic);
     }
 
     private static DaSpan DecodeSpan(ReadOnlyMemory<byte> operations)
@@ -287,7 +294,8 @@ public sealed record DaAction(
     ulong Gas,
     byte[] Data,
     bool Success,
-    byte[] ReturnData)
+    byte[] ReturnData,
+    bool IsStatic = false)
 {
     /// <summary>The entry the action stands for, rebuilt the way derivation rebuilds it.</summary>
     public ExecutionEntry ToEntry(ulong rollupId)
@@ -299,7 +307,10 @@ public sealed record DaAction(
             throw new EezSettlementException($"DA action from rollup {SourceRollupId} to rollup {TargetRollupId} does not involve rollup {rollupId}.");
         }
 
-        CrossChainCall call = new(0, false, Gas, SourceAddress, SourceRollupId, TargetAddress, Value, Data);
+        if (IsStatic && (!outbound || !Value.IsZero || !Success))
+            throw new EezSettlementException("A static DA action must be a successful, zero-value outbound call.");
+
+        CrossChainCall call = new(0, IsStatic, Gas, SourceAddress, SourceRollupId, TargetAddress, Value, Data);
         if (outbound) return new ExecutionEntry([], default, [call], [], default, rollupId, Success, ReturnData);
 
         ValueHash256 callHash = CrossChainCallHash.Compute(false, SourceAddress, SourceRollupId, TargetAddress, TargetRollupId, Value, 0, Data);
@@ -315,10 +326,13 @@ public sealed record DaAction(
             throw new EezSettlementException("A DA action needs exactly one call on its entry.");
         }
 
-        if (entry.ExpectedCalls.Length != 0 || call.IsStatic || call.RevertNextNCalls != 0)
+        if (entry.ExpectedCalls.Length != 0 || call.RevertNextNCalls != 0)
         {
-            throw new EezSettlementException("A DA action needs a flat, mutable call without expected calls.");
+            throw new EezSettlementException("A DA action needs a flat call without expected calls.");
         }
+
+        if (call.IsStatic && (call.SourceRollupId != rollupId || !call.Value.IsZero || !entry.Success))
+            throw new EezSettlementException("A static DA action must be a successful, zero-value outbound call.");
 
         ulong targetRollupId = call.SourceRollupId == rollupId ? EezConstants.L1RollupId : rollupId;
         if (call.SourceRollupId != rollupId && entry.DestinationRollupId != rollupId)
@@ -327,7 +341,7 @@ public sealed record DaAction(
         }
 
         return new DaAction(call.SourceRollupId, targetRollupId, call.SourceAddress, call.TargetAddress, call.Value, call.Gas, call.Data,
-            entry.Success, entry.ReturnData);
+            entry.Success, entry.ReturnData, call.IsStatic);
     }
 }
 

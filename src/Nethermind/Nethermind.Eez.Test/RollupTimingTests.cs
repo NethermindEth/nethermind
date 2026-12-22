@@ -101,9 +101,9 @@ public class RollupTimingTests
 
     [TestCase(90_000L, 3UL, 860L, TestName = "SharesTheTimeLeftWithTheSyncBlockCountingTwice")]
     [TestCase(94_400L, 1UL, 0L, TestName = "NoTimeLeftPastTheComposeDeadline")]
-    [TestCase(94_501L, 1UL, null, TestName = "NothingToDelayPastTheProofStartCutoff")]
-    public void BlockTimeShare_BeforeTheSyncTrigger_SplitsTheTimeLeftToTheComposeDeadline(long nowMs, ulong blocks, long? expectedMs) =>
-        Assert.That(Mainnet.BlockTimeShare(nowMs, 100, blocks)?.TotalMilliseconds, Is.EqualTo(expectedMs),
+    [TestCase(94_501L, 1UL, 0L, TestName = "NoTimeLeftPastTheProofStartCutoff")]
+    public void BlockTimeShare_BeforeTheSyncTrigger_SplitsTheTimeLeftToTheComposeDeadline(long nowMs, ulong blocks, long expectedMs) =>
+        Assert.That(Mainnet.BlockTimeShare(nowMs, 100, blocks).TotalMilliseconds, Is.EqualTo(expectedMs),
             "the proof starts at 94.5 s, a Sync block at 100 s less 4 s of proof and 1.5 s of slack; its composition, 200 ms earlier");
 
     private static TestCaseData[] Layouts() =>

@@ -56,8 +56,9 @@ def prepare(args):
         prepare_native_evidence(package)
         if os.environ["EEZ_SUITE"] == "protocol":
             prepare_protocol_evidence(package, source)
-    main.write_text('nethermind = import_module("./nethermind.star")\n' + original +
-        '\n    nethermind.add_initial(plan, eez, l1_el.rpc_http_url, chain_id, deploy.files_artifacts[0]' + beacon + ')\n')
+    marker = "\n    if enable_explorers:\n"
+    add_initial = "\n    nethermind.add_initial(plan, eez, l1_el.rpc_http_url, chain_id, deploy.files_artifacts[0]" + beacon + ")\n"
+    main.write_text('nethermind = import_module("./nethermind.star")\n' + replace_once(original, marker, add_initial + marker))
     shutil.copyfile(source / "nethermind.star", package / "nethermind.star")
     args.output.write_text(candidate_args((package / "ci-args.yaml").read_text(), args))
     driver = package / "run-ci.sh"
@@ -141,7 +142,10 @@ def prepare_mixed(package):
         <<<"$(cast tx "$tx" --json --rpc-url "$EEZ_DEVNET_L1_RPC")" >/dev/null \\
         || { echo "settlement $tx is not a blob transaction" >&2; exit 1; }
 """, "")
-    driver.write_text(replace_once(text, "settlement posts are type-3 blob transactions", "settlement posts succeeded"))
+    text = replace_once(text, "settlement posts are type-3 blob transactions", "settlement posts succeeded")
+    marker = 'run_check composers bash "$HERE/scripts/verify-composers.sh"\n'
+    driver.write_text(replace_once(text, marker,
+        marker + 'run_check nethermind-composer-2 bash "$NETHERMIND_COMPOSER_CHECK" 2\n'))
     follower = package / "scripts/verify-follower.sh"
     follower.write_text(replace_once(follower.read_text(), ' eez-l2-follower l2-rpc)', ' eez-composer-2 l2-rpc)'))
     checks = package / "scripts/verify-composers.sh"

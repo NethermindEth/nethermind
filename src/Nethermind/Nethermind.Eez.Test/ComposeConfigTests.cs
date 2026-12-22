@@ -10,7 +10,6 @@ using System.Text.Json;
 using Grpc.Core;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
-using Nethermind.Core.Test.Builders;
 using Nethermind.Eez.Compose;
 using NUnit.Framework;
 

@@ -40,6 +40,7 @@ public class EezConfig : IEezConfig
     public string? PosterAddress { get; set; }
     public string? PosterPasswordFile { get; set; }
     public string? L1BuilderRpcUrl { get; set; }
+    public string? L1TargetRpcUrl { get; set; }
     public ulong PostBatchPriorityFee { get; set; } = 10_000_000_000;
     public ulong MaxPostBatchGas { get; set; } = PostBatchGas.DefaultLimit;
     public ulong MaxBlocksPerBatch { get; set; } = RollupTiming.MaxBlocksPerCatchup;

@@ -45,6 +45,12 @@ internal sealed class ComposeTicketAnswerer(ComposeLink link, ILiveBlockSource b
         if (_pending is not { } pending) return clock.UtcNowOffset + Idle;
 
         (ComposeTicket ticket, long deadlineMs) = pending;
+        if (Environment.TickCount64 >= deadlineMs)
+        {
+            _pending = null;
+            return clock.UtcNowOffset + Idle;
+        }
+
         Answer? answer = ticket.Kind switch
         {
             ComposeTicketKind.Sync => new Answer { Nothing = new Unit() },
@@ -54,7 +60,7 @@ internal sealed class ComposeTicketAnswerer(ComposeLink link, ILiveBlockSource b
         if (answer is null) return clock.UtcNowOffset + ParentPoll;
 
         _pending = null;
-        await Submit(ticket, answer, token);
+        await Submit(ticket, answer, deadlineMs, token);
         return clock.UtcNowOffset + Idle;
     }
 
@@ -68,22 +74,32 @@ internal sealed class ComposeTicketAnswerer(ComposeLink link, ILiveBlockSource b
                 : new Answer { NotReady = $"the parent {ticket.ParentNumber} ({ticket.ParentHash}) is not adopted yet" };
         }
 
-        Block? block = await blocks.Produce(parent, new BlockAsk(ticket.Kind == ComposeTicketKind.Future, null), token);
+        using CancellationTokenSource build = CancellationTokenSource.CreateLinkedTokenSource(token);
+        build.CancelAfter(TimeSpan.FromMilliseconds(Math.Max(0, deadlineMs - Environment.TickCount64)));
+        Block? block;
+        try
+        {
+            block = await blocks.Produce(parent, new BlockAsk(ticket.Kind == ComposeTicketKind.Future, null), build.Token);
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested && build.IsCancellationRequested)
+        {
+            return new Answer { Failed = "the ticket expired while building its block" };
+        }
         return block switch
         {
             null => new Answer { Failed = "the node produced no block" },
             _ when block.Timestamp != ticket.Timestamp => new Answer { Failed = $"the block has timestamp {block.Timestamp}, not the ticket's {ticket.Timestamp}" },
-            _ => new Answer { Block = ByteString.CopyFrom(Rlp.Encode(block)) },
+            _ => new Answer { Block = UnsafeByteOperations.UnsafeWrap(Rlp.Encode(block)) },
         };
     }
 
-    private async Task Submit(ComposeTicket ticket, Answer answer, CancellationToken token)
+    private async Task Submit(ComposeTicket ticket, Answer answer, long deadlineMs, CancellationToken token)
     {
         answer.TicketId = ticket.Id;
         answer.SequencerInstance = ticket.SequencerInstance;
         try
         {
-            SubmitReply reply = await link.Submit(answer, token);
+            SubmitReply reply = await link.Submit(answer, deadlineMs, token);
             if (reply.OutcomeCase == SubmitReply.OutcomeOneofCase.Refused)
             {
                 if (_logger.IsWarn) _logger.Warn($"The sequencer refused the {answer.KindCase} answer to {ticket.KindName} ticket {ticket.Id}: {reply.Refused}: {reply.Detail}");

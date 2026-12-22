@@ -76,6 +76,8 @@ public sealed class Rollup0SlotComposer(
 
     public async Task<BlockHeader> Compose(BlockHeader parent, SlotPlan plan, FollowerHeads heads, CancellationToken token)
     {
+        if (plan.Mode == SyncSlotMode.Empty) return await Sync(parent, heads);
+
         BlockHeader cursor = heads.Safe;
         if (!settlement.BeginSlot(heads, plan.L1Followed)) return await Sync(parent, heads);
 
@@ -87,7 +89,7 @@ public sealed class Rollup0SlotComposer(
         }
 
         BlockHeader sync = await Sync(parent, heads);
-        if (plan.Mode != SyncSlotMode.Empty) await Settle(cursor, sync, plan.Target, token);
+        await Settle(cursor, sync, plan.Target, token);
 
         return sync;
     }

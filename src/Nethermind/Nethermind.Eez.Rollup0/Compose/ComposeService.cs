@@ -3,10 +3,13 @@
 
 using System;
 using System.Collections.Generic;
+using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using Google.Protobuf;
 using Grpc.Core;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Nethermind.Blockchain;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -44,7 +47,7 @@ internal sealed class ComposeService(ComposeHub hub, ComposeConfig config, Addre
             UInt128 instance = Wire.ComposerInstance(request.Secret);
             IReadOnlyList<string> mismatches = config.Mismatches(composer);
             if (mismatches.Count != 0) throw ComposeConfig.Refused(mismatches);
-            subscription = hub.Subscribe(instance, request.Name);
+            subscription = hub.Subscribe(instance, request.Name, CertificateOwner(context));
         }
         catch (RpcException e)
         {
@@ -53,9 +56,15 @@ internal sealed class ComposeService(ComposeHub hub, ComposeConfig config, Addre
         }
 
         if (_logger.IsInfo) _logger.Info($"Composer {subscription.Session.Name} subscribed to the signed heads from {context.Peer}.");
+        CancellationToken stopping = context.GetHttpContext().RequestServices.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping;
+        using CancellationTokenSource lifetime = CancellationTokenSource.CreateLinkedTokenSource(context.CancellationToken, stopping);
         try
         {
-            await Write(subscription, responseStream, context.CancellationToken);
+            await Write(subscription, responseStream, lifetime.Token);
+        }
+        catch (OperationCanceledException) when (stopping.IsCancellationRequested)
+        {
+            if (_logger.IsDebug) _logger.Debug($"Closed composer {subscription.Session.Name}'s subscription during shutdown.");
         }
         finally
         {
@@ -63,7 +72,10 @@ internal sealed class ComposeService(ComposeHub hub, ComposeConfig config, Addre
         }
     }
 
-    public override Task<SubmitReply> Submit(Answer request, ServerCallContext context) => hub.Submit(request);
+    public override Task<SubmitReply> Submit(Answer request, ServerCallContext context) => hub.Submit(request, CertificateOwner(context));
+
+    private static string? CertificateOwner(ServerCallContext context) =>
+        context.GetHttpContext().Connection.ClientCertificate?.GetCertHashString(HashAlgorithmName.SHA256);
 
     public override async Task<BlocksReply> Blocks(BlocksRequest request, ServerCallContext context)
     {
@@ -75,7 +87,8 @@ internal sealed class ComposeService(ComposeHub hub, ComposeConfig config, Addre
 
         try
         {
-            return await Task.Run(() => BlocksBack(from, Math.Min(count, MaxBlocksPerReply)));
+            CancellationToken token = context.CancellationToken;
+            return await Task.Run(() => BlocksBack(from, Math.Min(count, MaxBlocksPerReply), token), token);
         }
         finally
         {
@@ -87,13 +100,14 @@ internal sealed class ComposeService(ComposeHub hub, ComposeConfig config, Addre
     /// Up to <paramref name="count"/> canonical blocks from <paramref name="from"/> down by hash, newest first, as consensus RLP;
     /// fewer where the walk leaves the canonical chain or the message cap ends it.
     /// </summary>
-    private BlocksReply BlocksBack(Hash256 from, ulong count)
+    private BlocksReply BlocksBack(Hash256 from, ulong count, CancellationToken token)
     {
         BlocksReply reply = new();
         long size = 0;
         Hash256? hash = from;
         while ((ulong)reply.Blocks.Count < count && hash is not null)
         {
+            token.ThrowIfCancellationRequested();
             if (blockTree.FindBlock(hash, BlockTreeLookupOptions.RequireCanonical) is not { } block) break;
             byte[] rlp = Rlp.Encode(block);
             size += rlp.Length + BlockFieldOverhead;
@@ -108,7 +122,7 @@ internal sealed class ComposeService(ComposeHub hub, ComposeConfig config, Addre
                 break;
             }
 
-            reply.Blocks.Add(ByteString.CopyFrom(rlp));
+            reply.Blocks.Add(UnsafeByteOperations.UnsafeWrap(rlp));
             hash = block.ParentHash;
         }
 
@@ -134,10 +148,10 @@ internal sealed class ComposeService(ComposeHub hub, ComposeConfig config, Addre
         {
             if (subscription.Ended.IsCompleted) throw new RpcException(new Status(StatusCode.Aborted, subscription.Ended.Result));
 
-            (long version, byte[]? head) = hub.Head;
+            (long version, ByteString? head) = hub.Head;
             if (version != sentHead && head is not null)
             {
-                await Send(subscription, stream, new Frame { RollupId = config.RollupId, Head = ByteString.CopyFrom(head) }, token);
+                await Send(subscription, stream, new Frame { RollupId = config.RollupId, Head = head }, token);
                 sentHead = version;
             }
 

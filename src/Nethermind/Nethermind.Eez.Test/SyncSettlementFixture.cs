@@ -3,6 +3,7 @@
 
 using System;
 using System.Buffers.Binary;
+using System.Linq;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
@@ -34,15 +35,17 @@ public sealed class SyncSettlementFixture
     public static readonly L1PostingTarget Target = new(123, L1Parent);
     internal static readonly NativeLiveSource Source = new(ChainId, L1Parent.ValueHash256);
 
-    public SyncSettlementFixture(int outboundCalls = 1)
+    public SyncSettlementFixture(int outboundCalls = 1, int staticMask = 0)
     {
         using NativeDecoderScope decoders = new(EezChainRules.Rollup0);
-        OutboundCall = new CrossChainCall(0, false, 0, L2Contract, RollupId, L1Target, 3, [4, 5]);
+        bool firstStatic = (staticMask & 1) != 0;
+        OutboundCall = new CrossChainCall(0, firstStatic, 0, L2Contract, RollupId, L1Target, firstStatic ? 0u : 3u, [4, 5]);
         OutboundDaEntries = new ExecutionEntry[outboundCalls];
         OutboundDaEntries[0] = new ExecutionEntry([], default, [OutboundCall], [], default, RollupId, true, [0xee]);
         for (int i = 1; i < outboundCalls; i++)
         {
-            CrossChainCall sibling = new(0, false, 0, L2Contract, RollupId, L1Target, 4, [6, (byte)i]);
+            bool isStatic = (staticMask & (1 << i)) != 0;
+            CrossChainCall sibling = new(0, isStatic, 0, L2Contract, RollupId, L1Target, isStatic ? 0u : 4u, [6, (byte)i]);
             OutboundDaEntries[i] = new ExecutionEntry([], default, [sibling], [], default, RollupId, true, [(byte)(0xee + i)]);
         }
 
@@ -83,8 +86,11 @@ public sealed class SyncSettlementFixture
     public static ValueHash256 PendingRollingHash => Keccak.Compute("outbound seed").ValueHash256;
 
     /// <summary>The call hash of each outbound call's event, in call order.</summary>
-    public ValueHash256[] EventCallHashes => Array.ConvertAll(OutboundDaEntries, static e =>
-        CrossChainCallHash.Compute(false, L2Contract, RollupId, e.Calls[0].TargetAddress, 0, e.Calls[0].Value, 0, e.Calls[0].Data));
+    public ValueHash256[] EventCallHashes => OutboundDaEntries.Where(static e => !e.Calls[0].IsStatic)
+        .Select(static e => HashCall(e.Calls[0])).ToArray();
+
+    private static ValueHash256 HashCall(CrossChainCall call) =>
+        CrossChainCallHash.Compute(call.IsStatic, L2Contract, RollupId, call.TargetAddress, 0, call.Value, 0, call.Data);
 
     /// <summary>The result DA publishes for each outbound call, in call order.</summary>
     public byte[][] OutboundResults => Array.ConvertAll(OutboundDaEntries, static e => e.ReturnData);
@@ -93,7 +99,7 @@ public sealed class SyncSettlementFixture
     public ExecutionEntry OutboundBaseDaEntry => new([], default, Array.ConvertAll(OutboundDaEntries, static e => e.Calls[0]), [], default, RollupId, true, []);
 
     public AuthorizedOutbound[] Outbound =>
-        [new(0, 1, OutboundBaseDaEntry, PendingRollingHash, EventCallHashes, OutboundRollingHash(PendingRollingHash))];
+        [new(0, 1, OutboundBaseDaEntry, PendingRollingHash, Array.ConvertAll(OutboundDaEntries, static e => HashCall(e.Calls[0])), OutboundRollingHash(PendingRollingHash))];
 
     public AuthorizedInbound[] Inbound => [new(2, Observation)];
 
@@ -117,7 +123,9 @@ public sealed class SyncSettlementFixture
     public (ExecutionEntry Outbound, RollupUpdate OutboundUpdate, ExecutionEntry Inbound, RollupUpdate InboundUpdate) ClaimedEntries(in ValueHash256 anchorEnd,
         in ValueHash256 outboundEnd, in ValueHash256 inboundEnd)
     {
-        RollupUpdate outboundUpdate = new(RollupId, anchorEnd, outboundEnd, new Int256.Int256(-3 - 4 * (OutboundDaEntries.Length - 1)));
+        UInt256 debit = UInt256.Zero;
+        foreach (ExecutionEntry entry in OutboundDaEntries) debit += entry.Calls[0].Value;
+        RollupUpdate outboundUpdate = new(RollupId, anchorEnd, outboundEnd, EtherDelta.Debit(debit));
         ValueHash256 outboundRolling = OutboundRollingHash(RollingHash.SeedL1([new StateCommitment(RollupId, anchorEnd)], default));
         ExecutionEntry outbound = OutboundBaseDaEntry with { RollupUpdates = [outboundUpdate], RollingHash = outboundRolling };
         RollupUpdate inboundUpdate = new(RollupId, outboundEnd, inboundEnd, new Int256.Int256(7));
@@ -128,8 +136,8 @@ public sealed class SyncSettlementFixture
 
     private ValueHash256 OutboundRollingHash(ValueHash256 seed)
     {
-        ValueHash256[] callHashes = EventCallHashes;
-        for (int i = 0; i < callHashes.Length; i++) seed = RollingHash.CallEnd(RollingHash.CallBegin(seed, callHashes[i]), true, OutboundDaEntries[i].ReturnData);
+        foreach (ExecutionEntry entry in OutboundDaEntries)
+            seed = RollingHash.CallEnd(RollingHash.CallBegin(seed, HashCall(entry.Calls[0])), true, entry.ReturnData);
         return seed;
     }
 

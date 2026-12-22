@@ -18,6 +18,7 @@ internal sealed class NativeGenesisSnapshot
     internal NativeHistorySchedule History { get; }
     internal ISpecProvider Specs { get; }
     internal ValueHash256 GenesisHash { get; }
+    internal ulong GasLimit { get; }
     internal ValueHash256 SourceDigest { get; }
 
     private NativeGenesisSnapshot(EezChainRules rules, NativeHistorySchedule history, ChainSpec spec, in ValueHash256 digest)
@@ -25,6 +26,7 @@ internal sealed class NativeGenesisSnapshot
         Rules = rules;
         History = history;
         GenesisHash = EezGenesisHash.Compute(spec).ValueHash256;
+        GasLimit = spec.Genesis!.GasLimit;
         SourceDigest = digest;
         Specs = new EezSpecProvider(new ChainSpecBasedSpecProvider(spec), rules);
     }

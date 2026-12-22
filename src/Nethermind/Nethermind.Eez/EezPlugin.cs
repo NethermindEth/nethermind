@@ -66,7 +66,10 @@ public abstract class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInit
         EnsureComposerConfig(eezConfig, Rules, keyStoreConfig);
     }
 
-    public IModule Module => new EezPluginModule(MatchesGenesis() ? new EezModule(eezConfig, Rules, ProfileModule) : null);
+    public IModule Module => new EezPluginModule(MatchesGenesis()
+        ? new EezModule(eezConfig, Rules, ProfileModule, chainSpec.Genesis?.GasLimit
+            ?? throw new InvalidConfigurationException("EEZ requires a genesis block.", ExitCodes.ConflictingConfigurations))
+        : null);
 
     private EezChainRules Rules => SelectRules() ?? throw new InvalidOperationException("The selected genesis belongs to another EEZ profile.");
     private EezRollupModule ProfileModule => _profileModule ??= CreateProfileModule(eezConfig, Rules);
@@ -247,6 +250,8 @@ public abstract class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInit
         string? violation = config switch
         {
             _ when !rules.IsRollupX => Rollup0ComposerViolation(config),
+            { ComposeSequencerUrl: { Length: > 0 } } =>
+                $"does not support {nameof(IEezConfig)}.{nameof(IEezConfig.ComposeSequencerUrl)} on RollupX",
             { FollowerEnabled: false } => $"requires {nameof(IEezConfig)}.{nameof(IEezConfig.FollowerEnabled)}, which confirms what L1 settled",
             { SequencerEnabled: true } => $"excludes {nameof(IEezConfig)}.{nameof(IEezConfig.SequencerEnabled)}",
             _ when !Uri.TryCreate(config.SequencerRpcUrl, UriKind.Absolute, out _) =>
@@ -292,6 +297,8 @@ public abstract class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInit
     private static string? PostingViolation(IEezConfig config, IKeyStoreConfig keyStoreConfig) => config switch
     {
         { Provers.Length: 0 or > AttestationQuorum.MaxAttesters } => $"requires 1 to {AttestationQuorum.MaxAttesters} {nameof(IEezConfig)}.{nameof(IEezConfig.Provers)}",
+        { L1TargetRpcUrl: { Length: > 0 } target } when !Uri.TryCreate(target, UriKind.Absolute, out Uri? uri) || uri.Scheme is not ("http" or "https") =>
+            $"requires {nameof(IEezConfig)}.{nameof(IEezConfig.L1TargetRpcUrl)} to be an http or https URL",
         _ when !Address.TryParse(config.PosterAddress, out _) => $"requires a valid {nameof(IEezConfig)}.{nameof(IEezConfig.PosterAddress)}",
         { PosterPasswordFile: null or "" } => $"requires {nameof(IEezConfig)}.{nameof(IEezConfig.PosterPasswordFile)}",
         _ when keyStoreConfig.FindUnlockAccountIndex(new Address(config.PosterAddress!)) >= 0 =>

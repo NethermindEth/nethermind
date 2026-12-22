@@ -44,22 +44,25 @@ public sealed class ComposeTls : IDisposable
         if (!ca || !certificate || !key) throw new InvalidDataException("mutual TLS needs its CA, certificate and key files together");
 
         X509Certificate2Collection authorities = Read(caFile!, "CA");
-        X509Certificate2Collection chain = Read(certificateFile!, "certificate");
+        X509Certificate2Collection chain = [];
         X509Certificate2? own = null;
         try
         {
+            chain = Read(certificateFile!, "certificate");
             using (X509Certificate2 pem = X509Certificate2.CreateFromPemFile(certificateFile!, keyFile!))
                 own = X509CertificateLoader.LoadPkcs12(pem.Export(X509ContentType.Pkcs12), null);
             chain[0].Dispose();
             chain.RemoveAt(0);
             return new ComposeTls(own, chain, authorities);
         }
-        catch (Exception e) when (e is CryptographicException or ArgumentException)
+        catch (Exception e)
         {
             own?.Dispose();
             Dispose(chain);
             Dispose(authorities);
-            throw new InvalidDataException($"{keyFile} holds no key of the certificate in {certificateFile}: {e.Message}", e);
+            if (e is CryptographicException or ArgumentException)
+                throw new InvalidDataException($"{keyFile} holds no key of the certificate in {certificateFile}: {e.Message}", e);
+            throw;
         }
     }
 
@@ -99,6 +102,7 @@ public sealed class ComposeTls : IDisposable
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or CryptographicException)
         {
+            Dispose(certificates);
             throw new InvalidDataException($"The {what} file {file} cannot be read: {e.Message}", e);
         }
 

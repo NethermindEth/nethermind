@@ -17,11 +17,11 @@ internal sealed class TestTls : IDisposable
 
     private readonly TempPath _directory = TempPath.GetTempDirectory();
 
-    internal TestTls()
+    internal TestTls(IPAddress? serverAddress = null)
     {
         Directory.CreateDirectory(_directory.Path);
         Authority = Create("client-ca", null, authority: true);
-        Server = Create("server", null, server: true);
+        Server = Create("server", null, server: true, address: serverAddress);
         ClientA = Create("composer-a", Authority);
         ClientB = Create("composer-b", Authority);
         File.WriteAllText(Path.Combine(DirectoryPath, "ca.pem"), Authority.ExportCertificatePem());
@@ -40,7 +40,7 @@ internal sealed class TestTls : IDisposable
     internal static string Fingerprint(X509Certificate2 certificate) => certificate.GetCertHashString(HashAlgorithmName.SHA256);
 
     internal static X509Certificate2 Create(string name, X509Certificate2? issuer, bool server = false, bool authority = false,
-        DateTimeOffset? notBefore = null, DateTimeOffset? notAfter = null)
+        DateTimeOffset? notBefore = null, DateTimeOffset? notAfter = null, IPAddress? address = null)
     {
         using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         CertificateRequest request = new($"CN={name}", key, HashAlgorithmName.SHA256);
@@ -52,7 +52,7 @@ internal sealed class TestTls : IDisposable
         else
         {
             SubjectAlternativeNameBuilder names = new();
-            names.AddIpAddress(IPAddress.Loopback);
+            names.AddIpAddress(address ?? IPAddress.Loopback);
             request.CertificateExtensions.Add(names.Build());
             request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension([new Oid(server ? "1.3.6.1.5.5.7.3.1" : "1.3.6.1.5.5.7.3.2")], true));
         }

@@ -63,7 +63,10 @@ if [[ "$profile" == rollupx ]]; then
 fi
 case "$EEZ_SUITE" in
     r0-split) run_timeout=30m driver="$HERE/split.sh" ;;
-    r0-split-mixed) run_timeout=45m driver="$EEZ_UPSTREAM/testing/kurtosis/run-composers.sh" ;;
+    r0-split-mixed)
+        export NETHERMIND_COMPOSER_CHECK="$HERE/split.sh"
+        run_timeout=45m driver="$EEZ_UPSTREAM/testing/kurtosis/run-composers.sh"
+        ;;
 esac
 timeout --kill-after=5s "$run_timeout" bash "$driver"
 [[ "$(docker image inspect --format '{{.Id}}' "${images[@]}")" == "$image_ids" ]] \

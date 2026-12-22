@@ -14,7 +14,7 @@ namespace Nethermind.Eez.Execution.Settlement;
 public static class OutboundCall
 {
     /// <summary>
-    /// Binds every outbound effect to the events its transaction emitted, one per call in call order, and to the
+    /// Binds every outbound effect to the events its transaction emitted, one per mutable call in call order, and to the
     /// system load right before it, and every event to an outbound effect. Outbound effects precede inbound ones.
     /// </summary>
     /// <param name="effects">The bound effects, ascending by transaction.</param>
@@ -46,7 +46,7 @@ public static class OutboundCall
             int first = next;
             while (next < events.Length && events[next].TransactionIndex == effect.TransactionIndex) next++;
 
-            int calls = effect.Entry.Calls.Length;
+            int calls = MutableCount(effect.Entry.Calls);
             if (next - first > calls) throw Unclaimed(events[first + calls]);
 
             if (next - first < calls)
@@ -77,7 +77,7 @@ public static class OutboundCall
         return next < events.Length ? throw Unclaimed(events[next]) : authorized.ToArray();
     }
 
-    /// <param name="events">The EEZL2 <c>CrossChainCallExecuted</c> events of the entry's transaction, one per call in call order.</param>
+    /// <param name="events">The EEZL2 <c>CrossChainCallExecuted</c> events of the entry's transaction, one per mutable call in call order.</param>
     /// <returns>
     /// The entry the calls' DA sidecars carry before their results, the rolling hash before the first call's begin and
     /// each call's hash. An immediate entry publishes no result on L1, so the results and the rolling hash's end are
@@ -86,26 +86,43 @@ public static class OutboundCall
     public static (ExecutionEntry BaseDaEntry, ValueHash256 PendingRollingHash, ValueHash256[] CallHashes) Authorize(ExecutionEntry entry, RollupUpdate update,
         ReadOnlySpan<OutboundEvent> events, ulong rollupId)
     {
-        Require(entry.Calls.Length != 0 && entry.Calls.Length == events.Length, "the entry must carry one call per emitted event");
+        Require(entry.Calls.Length != 0 && MutableCount(entry.Calls) == events.Length, "the entry must carry one call per emitted event");
         Require(entry.DestinationRollupId == rollupId, $"the entry must target rollup {rollupId}");
         Require(entry.Success && entry.ReturnData.Length == 0, "an immediate entry must succeed and carry no return data");
         ValueHash256[] callHashes = new ValueHash256[entry.Calls.Length];
         UInt256 value = UInt256.Zero;
+        int nextEvent = 0;
         for (int i = 0; i < callHashes.Length; i++)
         {
             CrossChainCall call = entry.Calls[i];
             Require(call.SourceRollupId == rollupId, $"the call must come from rollup {rollupId}");
-            Require(events[i].CallGas == 0, "only calls without gas are supported");
-            callHashes[i] = CrossChainCallHash.Compute(false, call.SourceAddress, rollupId, call.TargetAddress, EezConstants.L1RollupId,
-                call.Value, events[i].CallGas, call.Data);
-            Require(callHashes[i] == events[i].CallHash, "the entry executes a different call than the one emitted");
+            Require(call.Gas == 0, "only calls without gas are supported");
             Require(call.SourceAddress != Address.SystemUser, "the system address cannot make outbound calls");
+            callHashes[i] = CrossChainCallHash.Compute(call.IsStatic, call.SourceAddress, rollupId, call.TargetAddress, EezConstants.L1RollupId,
+                call.Value, 0, call.Data);
+            if (call.IsStatic)
+            {
+                Require(call.Value.IsZero, "a static call cannot carry value");
+                continue;
+            }
+
+            OutboundEvent observed = events[nextEvent++];
+            Require(observed.CallGas == 0, "only calls without gas are supported");
+            Require(callHashes[i] == observed.CallHash, "the entry executes a different call than the one emitted");
             // A sum past uint256 is far past an int192 delta, so saturating keeps the debit check failing.
             if (UInt256.AddOverflow(value, call.Value, out value)) value = UInt256.MaxValue;
         }
 
         Require(update.EtherDelta == EtherDelta.Debit(value), "the rollup must be debited the calls' value");
         return (entry with { RollupUpdates = [], RollingHash = default }, RollingHash.SeedL1(update, entry.ProxyEntryHash), callHashes);
+    }
+
+    private static int MutableCount(ReadOnlySpan<CrossChainCall> calls)
+    {
+        int count = 0;
+        foreach (CrossChainCall call in calls)
+            if (!call.IsStatic) count++;
+        return count;
     }
 
     private static EezSettlementException Unclaimed(OutboundEvent observed) =>
