@@ -154,6 +154,11 @@ sealed partial class MasterRed(string repo, string temp, Func<string[], string> 
     }
 
     JsonElement Api(string path, params string[] options) => JsonElement.Parse(gh(["api", $"repos/{repo}/{path}", .. options]));
+    JsonElement? TryApi(string path)
+    {
+        try { return Api(path); }
+        catch (InvalidOperationException) { return null; }
+    }
     IEnumerable<JsonElement> Pages(string path, string? key = null) => Api(path, "--paginate", "--slurp").EnumerateArray()
         .SelectMany(page => (key is null ? page : page.GetProperty(key)).EnumerateArray());
     IEnumerable<JsonElement> Jobs(string id, int attempt) => Pages($"actions/runs/{id}/attempts/{attempt}/jobs?per_page=100", "jobs");
@@ -247,7 +252,8 @@ sealed partial class MasterRed(string repo, string temp, Func<string[], string> 
             while (attempt == 1 || run.Text("status") != "completed")
             {
                 if (!pause(deadline)) return "rerun did not finish in time";
-                run = Api(path);
+                if (TryApi(path) is not { } latest) continue;
+                run = latest;
                 attempt = run.Number("run_attempt");
             }
             if (attempt != 2) return "another attempt has run";
@@ -312,7 +318,7 @@ sealed partial class MasterRed(string repo, string temp, Func<string[], string> 
             do
             {
                 if (!pause(deadline)) return $"gave up waiting for the flaky bot run {url} (still processing)";
-                bot = Api(botPath);
+                if (TryApi(botPath) is { } polled) bot = polled;
             } while (bot.Text("status") != "completed");
             var latest = Api(path);
             return latest.Number("run_attempt") != attempt || latest.Text("conclusion") != "failure" ? "another attempt has run" : CheckMaster();

@@ -76,6 +76,7 @@ foreach (var entry in new[] { Entry + ".github/workflows/build.yml", Entry + "sr
 Test("reuse_only_verified_branch", CanReuse("base", "tree", "base", "tree") && !CanReuse("base", "tree", "wrong", "tree") &&
     !CanReuse("base", "tree", "base", "other") && !CanReuse("base", "tree", "base merge", "tree"));
 
+const string Broken = "broken";
 const string Completed = "2026-12-18T01:00:00Z";
 const string BotUrl = "https://github.com/repo/actions/runs/50";
 var red = new { id = 42, path = ".github/workflows/nethermind-tests.yml", name = "Nethermind/Ethereum tests", @event = "push",
@@ -124,7 +125,7 @@ object Job(string name, params string[] labels) => new { name, id = 17, conclusi
             "compare/good-old...bad" => new { commits = Array.Empty<object>() },
             _ => throw new InvalidOperationException(path)
         };
-        return JsonSerializer.Serialize(response);
+        return response is Broken ? throw new InvalidOperationException("gh: failed") : JsonSerializer.Serialize(response);
     }
     try
     {
@@ -195,6 +196,8 @@ Test("newer_green_skips", Inspect(greens: [newer]) is { Decision: "master has si
 Test("different_failure_on_rerun_skips", Inspect(Parses, initial: [Job("Run Nethermind.Evm.Test")], runs: [red, rerun]) is { Decision: "the same failure did not repeat", Reruns: 1 });
 Test("new_attempt_stops_publication", Inspect(recheck: true, runs: [rerun with { run_attempt = 3 }]) is { Decision: "another attempt has run" });
 Test("attempt_three_during_rerun_skips", Inspect(Parses, runs: [red, rerun with { run_attempt = 3 }]) is { Decision: "another attempt has run", Reruns: 1 });
+Test("failed_poll_during_rerun_retries", Inspect(Parses, runs: [red, Broken, rerun]) is { Decision: "proceed", Sleeps: 2, Reruns: 1 });
+Test("failed_poll_during_flaky_wait_retries", Inspect(Parses, runs: [red, red, rerun], bots: [queued], polls: [Broken, busy, done]) is { Decision: "proceed", Sleeps: 4, Reruns: 1 });
 Console.WriteLine($"Passed {passed} tests.");
 
 sealed class LogHandler(string log) : HttpMessageHandler
