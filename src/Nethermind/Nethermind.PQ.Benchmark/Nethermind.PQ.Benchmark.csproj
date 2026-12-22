@@ -1,24 +1,22 @@
 <Project Sdk="Microsoft.NET.Sdk">
+
   <PropertyGroup>
-    <OutputType>Exe</OutputType>
-    <IsPackable>false</IsPackable>
-    <NethermindPQTestTargetFramework Condition="'$(NethermindPQTestTargetFramework)' == ''">net11.0</NethermindPQTestTargetFramework>
-    <TargetFramework>$(NethermindPQTestTargetFramework)</TargetFramework>
-    <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <Optimize>true</Optimize>
-    <ServerGarbageCollector>false</ServerGarbageCollector>
-    <TieredPGO>true</TieredPGO>
-    <NoWarn>$(NoWarn);SYSLIB5006</NoWarn>
+    <Nullable>enable</Nullable>
   </PropertyGroup>
+
   <ItemGroup>
-    <ProjectReference Include="../../src/Nethermind.PQ/Nethermind.PQ.csproj" />
-    <ProjectReference Include="../../src/Nethermind.PQ.Ethereum/Nethermind.PQ.Ethereum.csproj" />
-    <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
-    <Compile Include="../../tests/Nethermind.PQ.Tests/LeanVmReference.cs" Link="Reference/LeanVmReference.cs" />
-    <None Include="../../tests/Nethermind.PQ.Tests/Data/LeanVm*" Link="Data/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
-    <!-- The plain implementations that the tests check against are also the "simple code" column of some tables. -->
-    <Compile Include="../../tests/Nethermind.PQ.Tests/PrimitivesReference.cs" Link="Reference/PrimitivesReference.cs" />
+    <PackageReference Include="BenchmarkDotNet" />
+    <PackageReference Include="BouncyCastle.Cryptography" />
   </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../Nethermind.PQ.Ethereum/Nethermind.PQ.Ethereum.csproj" />
+    <ProjectReference Include="../Nethermind.PQ/Nethermind.PQ.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="../Nethermind.PQ.Test/Data/LeanVm*" Link="Data/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

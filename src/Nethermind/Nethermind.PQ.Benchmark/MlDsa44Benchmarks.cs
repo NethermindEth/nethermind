@@ -1,34 +1,40 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
+using BenchmarkDotNet.Attributes;
 using Nethermind.PQ.MlDsa;
 using Org.BouncyCastle.Crypto.Parameters;
 using Org.BouncyCastle.Crypto.Signers;
 
-internal static class MlDsa44Benchmarks
+namespace Nethermind.PQ.Benchmark;
+
+public class MlDsa44Benchmarks
 {
-    internal static void Run()
+    private readonly byte[] _message = new byte[32];
+    private byte[] _publicKey = [];
+    private byte[] _signature = [];
+
+    [GlobalSetup]
+    public void Setup()
     {
-        MLDsaParameters parameters = MLDsaParameters.ml_dsa_44;
-        MLDsaPrivateKeyParameters key = MLDsaPrivateKeyParameters.FromSeed(parameters, new byte[32]);
-        byte[] pk = key.GetPublicKeyEncoded();
-        byte[] message = new byte[32];
-        MLDsaSigner signer = new(parameters, true);
+        MLDsaPrivateKeyParameters key = MLDsaPrivateKeyParameters.FromSeed(MLDsaParameters.ml_dsa_44, new byte[32]);
+        _publicKey = key.GetPublicKeyEncoded();
+        MLDsaSigner signer = new(MLDsaParameters.ml_dsa_44, deterministic: true);
         signer.Init(true, key);
-        signer.BlockUpdate(message);
-        byte[] signature = signer.GenerateSignature();
+        signer.BlockUpdate(_message);
+        _signature = signer.GenerateSignature();
+        if (!Verify() || !BouncyCastle()) throw new InvalidOperationException("The signature does not verify.");
+    }
 
-        void Verify()
-        {
-            if (!MlDsa44.Verify(pk, message, [], signature)) throw new InvalidOperationException();
-        }
+    [Benchmark]
+    public bool Verify() => MlDsa44.Verify(_publicKey, _message, [], _signature);
 
-        void BouncyCastle()
-        {
-            MLDsaSigner verifier = new(parameters, false);
-            verifier.Init(false, MLDsaPublicKeyParameters.FromEncoding(parameters, pk));
-            verifier.BlockUpdate(message);
-            if (!verifier.VerifySignature(signature)) throw new InvalidOperationException();
-        }
-
-        Bench.Header("ML-DSA-44, 32-byte message, encoded public key, microseconds", "Nethermind.PQ", "BouncyCastle");
-        Bench.Row("ML-DSA-44 verify", Verify, BouncyCastle);
+    [Benchmark(Baseline = true)]
+    public bool BouncyCastle()
+    {
+        MLDsaSigner verifier = new(MLDsaParameters.ml_dsa_44, deterministic: false);
+        verifier.Init(false, MLDsaPublicKeyParameters.FromEncoding(MLDsaParameters.ml_dsa_44, _publicKey));
+        verifier.BlockUpdate(_message);
+        return verifier.VerifySignature(_signature);
     }
 }

@@ -1,45 +1,35 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
+using System.Buffers.Binary;
+using BenchmarkDotNet.Attributes;
 using Nethermind.PQ.Ethereum.LeanVm;
 
-/// <summary>
-/// leanVM aggregate verification against leanVM's own verifier (Rust, through its C bindings), on
-/// the fixed aggregates of the tests that benchmarks/native/leanvm_bench.rs writes and also times.
-/// </summary>
-internal static class LeanVmBenchmarks
+namespace Nethermind.PQ.Benchmark;
+
+/// <summary>Verification of the aggregate proofs that the tests use: three leanSPHINCS claims, and a node over two proofs.</summary>
+public class LeanVmBenchmarks
 {
-    internal static void Run()
+    private byte[] _proof = [], _leanXmssClaims = [], _leanSphincsClaims = [];
+
+    [Params("LeanVmLeaf", "LeanVmRoot")]
+    public string Proof { get; set; } = "";
+
+    [GlobalSetup]
+    public void Setup()
     {
-        long before = GC.GetAllocatedBytesForCurrentThread();
+        string path = Path.Combine(AppContext.BaseDirectory, "Data", Proof);
+        _proof = File.ReadAllBytes(path + ".proof");
+        byte[] claims = File.ReadAllBytes(path + ".claims");
+        int leanXmssLength = (int)BinaryPrimitives.ReadUInt64LittleEndian(claims) * LeanVmAggregate.ClaimSize;
+        ReadOnlySpan<byte> rest = claims.AsSpan(sizeof(ulong) + leanXmssLength);
+        int leanSphincsLength = (int)BinaryPrimitives.ReadUInt64LittleEndian(rest) * LeanVmAggregate.ClaimSize;
+        _leanXmssClaims = claims.AsSpan(sizeof(ulong), leanXmssLength).ToArray();
+        _leanSphincsClaims = rest.Slice(sizeof(ulong), leanSphincsLength).ToArray();
         LeanVmAggregate.Prepare();
-        long prepared = GC.GetAllocatedBytesForCurrentThread() - before;
-        bool native = !BenchmarkOptions.NoNative && LeanVmReference.Available(BenchmarkOptions.RequireNative);
-
-        Bench.Header("leanVM aggregates: microseconds per verification, and bytes allocated by one",
-            "this", "leanVM (Rust)", "bytes this allocates");
-        foreach ((string name, string file) in new[] { ("leaf of three leanSPHINCS claims", "LeanVmLeaf"), ("node over two leaves", "LeanVmRoot") })
-        {
-            if (!BenchmarkOptions.Matches(name)) continue;
-            byte[] proof = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Data", file + ".proof"));
-            (byte[] xmss, byte[] sphincs) = LeanVmReference.ReadClaims(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Data", file + ".claims")));
-            void VerifyManaged()
-            {
-                if (!LeanVmAggregate.Verify(proof, xmss, sphincs))
-                    throw new InvalidOperationException($"{file} does not verify.");
-            }
-            void VerifyNative()
-            {
-                if (!LeanVmReference.Verify(proof, xmss, sphincs))
-                    throw new InvalidOperationException($"The native leanVM verifier rejected {file}.");
-            }
-
-            double managed = Bench.Time(VerifyManaged);
-            double other = Bench.Time(native ? VerifyNative : null);
-            long start = GC.GetAllocatedBytesForCurrentThread();
-            VerifyManaged();
-            long allocated = GC.GetAllocatedBytesForCurrentThread() - start;
-            Console.WriteLine(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{name},{managed:F3},{other:F3},{allocated}"));
-        }
-        const string preparation = "program preparation (bytes allocated once per process)";
-        if (BenchmarkOptions.Matches(preparation))
-            Console.WriteLine(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{preparation},NaN,NaN,{prepared}"));
+        if (!Verify()) throw new InvalidOperationException("The proof does not verify.");
     }
+
+    [Benchmark]
+    public bool Verify() => LeanVmAggregate.Verify(_proof, _leanXmssClaims, _leanSphincsClaims);
 }
