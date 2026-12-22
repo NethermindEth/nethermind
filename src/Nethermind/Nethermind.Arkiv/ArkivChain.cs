@@ -109,8 +109,9 @@ public sealed partial class ArkivChain : IDisposable
             _genesisJson = genesis.ReadToEnd();
         // One level down, so a swap renames nothing but the node's own folders: the configured one can be a mount point or a link.
         _storeDirectory = Path.Combine(Path.GetFullPath(config.StoreDirectory ?? DefaultStoreDirectory(initConfig.BaseDbPath)), "store");
-        RecoverAndOpen();
+        // First: the recovery can start a store copy, which the sweep would take for an unfinished one.
         SweepLeftovers();
+        RecoverAndOpen();
     }
 
     /// <summary>How long after a failed try to reopen a closed store reads and the serving worker get that failure instead of another try.</summary>

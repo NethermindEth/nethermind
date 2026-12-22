@@ -471,6 +471,36 @@ public sealed class ArkivChainCopyTests : RabdiTestBase
         }
     }
 
+    /// <summary>The copy's first pass ends before the constructor goes on, and its second starts once the constructor has ended.</summary>
+    [Test]
+    public void The_store_copy_a_start_makes_as_it_records_an_adoption_is_complete()
+    {
+        ReadHookDb db = new();
+        using (ArkivChain chain = OpenNode(db)) chain.ExecuteBlocks(1, 60);
+        // As after a stop between the store's commit of block 60 and its record.
+        db[HeadKey] = [.. HeightBytes(59), .. B(59).Hash!.Bytes];
+        db[PendingKey] = [.. HeightBytes(60), .. B(60).Hash!.Bytes];
+
+        using ManualResetEventSlim copied = new(), started = new();
+        int starting = Environment.CurrentManagedThreadId;
+        db.OnRead = () =>
+        {
+            // The copy reads the database only between its passes.
+            if (Environment.CurrentManagedThreadId != starting)
+            {
+                copied.Set();
+                started.Wait(TimeSpan.FromMinutes(1));
+            }
+            else if (!db.KeyExists(PendingKey)) copied.Wait(TimeSpan.FromMinutes(1));
+        };
+        using ArkivChain restarted = OpenNode(db, checkpointInterval: 50);
+        Assert.That(copied.IsSet, Is.True, "a copy was started");
+        started.Set();
+
+        Assert.That(restarted.Checkpointing.Wait(TimeSpan.FromMinutes(1)), Is.True);
+        Assert.That(StoreTag(CheckpointAt(60)), Is.EqualTo(B(60).Hash!));
+    }
+
     [Test]
     public void A_copy_at_a_height_copied_on_another_branch_keeps_the_common_older_copy()
     {
@@ -675,6 +705,18 @@ public sealed class ArkivChainCopyTests : RabdiTestBase
             public void Clear() => inner.Clear();
 
             public void Dispose() => inner.Dispose();
+        }
+    }
+
+    /// <summary>Runs a step before every read of a row.</summary>
+    private sealed class ReadHookDb : MemDb
+    {
+        public Action? OnRead { get; set; }
+
+        public override byte[]? Get(ReadOnlySpan<byte> key, ReadFlags flags = ReadFlags.None)
+        {
+            OnRead?.Invoke();
+            return base.Get(key, flags);
         }
     }
 
