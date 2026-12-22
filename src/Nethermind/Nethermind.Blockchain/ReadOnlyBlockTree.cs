@@ -175,8 +175,6 @@ namespace Nethermind.Blockchain
             remove { }
         }
 
-        public bool IsBetterThanHead(BlockHeader? header) => _wrapped.IsBetterThanHead(header);
-
         public int DeleteChainSlice(in ulong startNumber, ulong? endNumber = null, bool force = false)
         {
             ulong bestKnownNumber = BestKnownNumber;
@@ -215,6 +213,7 @@ namespace Nethermind.Blockchain
 
         }
 
+        public bool IsBetterThanHead(BlockHeader? header) => _wrapped.IsBetterThanHead(header);
         public void UpdateBeaconMainChain(IReadOnlyList<BlockInfo>? blockInfos, ulong clearBeaconMainChainStartPoint) => throw new InvalidOperationException($"{nameof(ReadOnlyBlockTree)} does not expect {nameof(UpdateBeaconMainChain)} calls");
         public void RecalculateTreeLevels() => throw new InvalidOperationException($"{nameof(ReadOnlyBlockTree)} does not expect {nameof(RecalculateTreeLevels)} calls");
         public (ulong BlockNumber, Hash256? BlockHash) SyncPivot
