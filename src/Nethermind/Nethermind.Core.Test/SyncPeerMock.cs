@@ -64,7 +64,7 @@ namespace Nethermind.Core.Test
         public bool CanGetNodeData => true;
         public string ProtocolCode { get; } = null!;
         public string ClientId => Node.ClientId ?? string.Empty;
-        public Hash256 HeadHash { get; set; }
+        public Hash256? HeadHash { get; set; }
         public ulong HeadNumber { get; set; }
         public UInt256? TotalDifficulty { get; set; }
         public bool IsInitialized { get; set; }

@@ -187,6 +187,37 @@ public class DeferredReceiptStorageTests(bool useCompactReceipts)
 
     }
 
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public void Deferred_canonical_cache_does_not_resurrect_a_final_prune_deletion()
+    {
+        _receiptConfig.TxLookupLimit = 1;
+        Transaction sharedTransaction = Build.A.Transaction.WithNonce(1).SignedAndResolved().TestObject;
+        Transaction survivorTransaction = Build.A.Transaction.WithNonce(2).SignedAndResolved().TestObject;
+        Block replacementBlock = Build.A.Block.WithNumber(1).WithTransactions(sharedTransaction).TestObject;
+        Block newBlock = Build.A.Block.WithNumber(2).WithTransactions(sharedTransaction, survivorTransaction).TestObject;
+        Hash256 replacementHash = replacementBlock.Hash!;
+
+        TestMemDb transactionDb = (TestMemDb)_receiptsDb.GetColumnDb(ReceiptsColumns.Transactions);
+        Hash256 initialPruneHash = TestItem.KeccakA;
+        transactionDb.Set(sharedTransaction.Hash!.Bytes, initialPruneHash.BytesToArray());
+        _blockTree.FindBestSuggestedHeader().Returns(newBlock.Header);
+        _blockTree.FindBlockHash(replacementBlock.Number).Returns(initialPruneHash);
+        _blockTree.FindBlockHash(newBlock.Number).Returns(newBlock.Hash);
+
+        _blockTree.BlockAddedToMain += Raise.EventWith(new BlockReplacementEventArgs(newBlock));
+        _blockTree.FindBlockHash(replacementBlock.Number).Returns(replacementHash);
+        _blockStore.GetReceiptRecoveryBlock(replacementBlock.Number, replacementHash).Returns(new ReceiptRecoveryBlock(replacementBlock));
+        _writer.Pump();
+
+        using (Assert.EnterMultipleScope())
+        {
+            _blockStore.Received(1).GetReceiptRecoveryBlock(replacementBlock.Number, replacementHash);
+            Assert.That(transactionDb[sharedTransaction.Hash.Bytes], Is.Null, "the final prune deletion wins in the batch");
+            Assert.That(_storage.FindBlockHash(sharedTransaction.Hash), Is.Null, "the cache must match the final deletion");
+            Assert.That(_storage.FindBlockHash(survivorTransaction.Hash!), Is.EqualTo(newBlock.Hash), "non-deleted transactions remain cached");
+        }
+    }
+
     [Test]
     [MaxTime(Timeout.MaxTestTime)]
     public void Malformed_prune_data_is_skipped_without_blocking_canonical_batch([Values] bool throwsDuringLoad)

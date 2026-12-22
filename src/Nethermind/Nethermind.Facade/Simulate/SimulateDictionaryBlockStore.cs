@@ -22,7 +22,7 @@ public class SimulateDictionaryBlockStore(IBlockStore baseBlockStore) : IBlockSt
 
     public void Insert(Block block, WriteFlags writeFlags = WriteFlags.None)
     {
-        _blockDict[block.Hash] = block;
+        _blockDict[block.Hash!] = block;
         _blockNumDict[block.Number] = block;
     }
 
@@ -60,7 +60,7 @@ public class SimulateDictionaryBlockStore(IBlockStore baseBlockStore) : IBlockSt
 
     public Block? Get(ulong blockNumber, Hash256 blockHash, RlpBehaviors rlpBehaviors = RlpBehaviors.None, bool shouldCache = true)
     {
-        if (_blockNumDict.TryGetValue(blockNumber, out Block block))
+        if (_blockNumDict.TryGetValue(blockNumber, out Block? block))
         {
             return block;
         }
@@ -75,7 +75,7 @@ public class SimulateDictionaryBlockStore(IBlockStore baseBlockStore) : IBlockSt
 
     public byte[]? GetRlp(ulong blockNumber, Hash256 blockHash)
     {
-        if (_blockNumDict.TryGetValue(blockNumber, out Block block))
+        if (_blockNumDict.TryGetValue(blockNumber, out Block? block))
         {
             return _blockDecoder.Encode(block);
         }
@@ -83,7 +83,7 @@ public class SimulateDictionaryBlockStore(IBlockStore baseBlockStore) : IBlockSt
     }
 
     public ReceiptRecoveryBlock? GetReceiptRecoveryBlock(ulong blockNumber, Hash256 blockHash) =>
-        _blockNumDict.TryGetValue(blockNumber, out Block block)
+        _blockNumDict.TryGetValue(blockNumber, out Block? block)
             ? new ReceiptRecoveryBlock(block)
             : baseBlockStore.GetReceiptRecoveryBlock(blockNumber, blockHash);
 

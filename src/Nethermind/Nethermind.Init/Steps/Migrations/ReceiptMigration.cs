@@ -376,10 +376,13 @@ namespace Nethermind.Init.Steps.Migrations
             bool neverIndexTx = _receiptConfig.TxLookupLimit == ulong.MaxValue;
             if (neverIndexTx || txIndexExpired)
             {
-                using IWriteBatch writeBatch = _txIndexDb.StartWriteBatch();
-                foreach (Hash256 txHash in transactionHashes)
+                if (!_migrationStore.TryDeleteTransactionIndexForMigration(transactionHashes))
                 {
-                    writeBatch[txHash.Bytes] = null;
+                    using IWriteBatch writeBatch = _txIndexDb.StartWriteBatch();
+                    foreach (Hash256 txHash in transactionHashes)
+                    {
+                        writeBatch[txHash.Bytes] = null;
+                    }
                 }
             }
 
