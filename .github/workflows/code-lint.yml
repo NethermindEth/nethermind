@@ -98,6 +98,9 @@ jobs:
       - name: Run script test suites
         run: dotnet run --file scripts/ci/run-script-tests.cs -- scripts/ci
 
+      - name: Run the workflow script test suite
+        run: python3 -m unittest discover -s .github/scripts -p 'test_*.py'
+
       - name: Check light-client deployment
         run: dotnet run --file src/Nethermind/Nethermind.LightClient/Deployment/tests/test-deployment.cs
 
