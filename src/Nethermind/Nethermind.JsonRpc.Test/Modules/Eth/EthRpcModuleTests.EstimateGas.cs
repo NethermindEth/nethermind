@@ -845,18 +845,31 @@ public partial class EthRpcModuleTests
     [Test]
     public async Task FrameGas_CallPricesTheOverriddenAccountNonce([Values] bool explicitBudget)
     {
-        using Context ctx = await Context.Create(new TestSpecProvider(Eip8250Prototype.Instance));
-        FrameTransactionForRpc tx = UnsignedFrameRequest();
-        foreach (FrameForRpc frame in tx.Frames ?? []) frame.StateGas = 0;
-        tx.MaxFeePerGas = explicitBudget ? null : 1;
-        if (explicitBudget) tx.MaxFee = 1;
-        Dictionary<string, object> overrides = new() { [TestItem.AddressC.ToString()] = new { nonce = "0x80", balance = OneEther } };
-
-        string response = await ctx.Test.TestEthRpc("eth_call", tx, "latest", overrides, new { baseFeePerGas = "0x1" });
+        string response = await CallFrameWithAccountNonce("0x80", maxFeePerGas: explicitBudget ? null : 1, maxFee: explicitBudget ? 1 : null);
 
         JToken? error = JToken.Parse(response)["error"];
         if (explicitBudget) Assert.That(error?["message"]?.Value<string>(), Does.Contain("max fee less than required max fee"), response);
         else Assert.That(error, Is.Null, response);
+    }
+
+    [Test]
+    public async Task FrameGas_CallRejectsOverCapBudgetRegardlessOfAccountNonce([Values("0x0", "0x1")] string nonce)
+    {
+        string response = await CallFrameWithAccountNonce(nonce, maxFeePerGas: UInt256.One << 120);
+
+        Assert.That(JToken.Parse(response)["error"]?["message"]?.Value<string>(), Does.Contain(FrameTxValidation.FeeTooHigh), response);
+    }
+
+    private static async Task<string> CallFrameWithAccountNonce(string nonce, UInt256? maxFeePerGas, UInt256? maxFee = null)
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(Eip8250Prototype.Instance));
+        FrameTransactionForRpc tx = UnsignedFrameRequest();
+        foreach (FrameForRpc frame in tx.Frames ?? []) frame.StateGas = 0;
+        tx.MaxFeePerGas = maxFeePerGas;
+        tx.MaxFee = maxFee;
+        Dictionary<string, object> overrides = new() { [TestItem.AddressC.ToString()] = new { nonce, balance = OneEther } };
+
+        return await ctx.Test.TestEthRpc("eth_call", tx, "latest", overrides, new { baseFeePerGas = "0x1" });
     }
 
     [Test]

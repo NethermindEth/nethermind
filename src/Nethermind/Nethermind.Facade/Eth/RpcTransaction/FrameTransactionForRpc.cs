@@ -122,6 +122,7 @@ public class FrameTransactionForRpc : EIP1559TransactionForRpc, IFromTransaction
         // Block inclusion needs nonce calldata even for an unpriced call or an explicit max_fee.
         if (spec?.IsEip8250Enabled == true && tx.NonceKeys is not { Length: > Eip8250Constants.MaxNonceKeys })
             tx.FrameCalldataStats = FrameTxNonceCalldata.Measure(tx);
+        tx.MaxFee = UInt256.Zero;
         tx.MaxFee = MaxFee ?? BudgetFor(tx, MaxFeePerGas ?? GasPrice ?? UInt256.Zero, MaxFeePerBlobGas ?? UInt256.Zero, spec);
         tx.DecodedMaxFeePerGas = FrameTxValidation.ImpliedMaxFeePerGas(tx.MaxFee, tx.GasLimit);
     }
@@ -179,11 +180,8 @@ public class FrameTransactionForRpc : EIP1559TransactionForRpc, IFromTransaction
     public UInt256? PerGasBudget(Transaction tx, ulong maxGas) =>
         MaxFee is null ? Price(tx, MaxFeePerGas ?? GasPrice ?? UInt256.Zero, MaxFeePerBlobGas ?? UInt256.Zero, maxGas) : null;
 
-    /// <summary>The largest <c>max_fee</c> that still clears the processor's own ceiling on it, used as a stand-in
-    /// budget for a frame transaction left for the processor to reject on structural grounds.</summary>
-    private static readonly UInt256 LargestFeeUnderProcessorCap = new(ulong.MaxValue, ulong.MaxValue);
-
-    /// <remarks>Without a fork to price <c>max_gas</c> by, the frame gas sum stands in.</remarks>
+    /// <remarks>Without a fork to price <c>max_gas</c> by, the frame gas sum stands in. For malformed transactions,
+    /// <see cref="FrameTxValidation.MaxAllowedFee"/> stands in so the processor can report the structural error.</remarks>
     private static UInt256 BudgetFor(Transaction tx, in UInt256 maxFeePerGas, in UInt256 maxFeePerBlobGas, IReleaseSpec? spec)
     {
         if (maxFeePerGas.IsZero && maxFeePerBlobGas.IsZero)
@@ -196,17 +194,15 @@ public class FrameTransactionForRpc : EIP1559TransactionForRpc, IFromTransaction
             return Price(tx, maxFeePerGas, maxFeePerBlobGas, tx.GasLimit);
         }
 
-        // The measurements below assume the processor's structural checks; a transaction failing them is left for the
-        // processor to reject with its own error, and a budget under its own fee cap will do.
         if (!FrameTxValidation.IsWellFormed(tx, spec.IsEip7906Enabled, out _)
             || (tx.NonceKeys is { } nonceKeys && !KeyedNonceManager.AreNonceKeysWellFormed(nonceKeys)))
         {
-            return LargestFeeUnderProcessorCap;
+            return FrameTxValidation.MaxAllowedFee;
         }
 
         return FrameTxValidation.TryCalculateGasBudget(tx, spec, out _, out _, out ulong maxGas)
             ? Price(tx, maxFeePerGas, maxFeePerBlobGas, maxGas)
-            : LargestFeeUnderProcessorCap;
+            : FrameTxValidation.MaxAllowedFee;
     }
 
     private static UInt256 Price(Transaction tx, in UInt256 maxFeePerGas, in UInt256 maxFeePerBlobGas, ulong maxGas) =>
