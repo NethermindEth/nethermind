@@ -15,6 +15,7 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.Logging;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
+using Nethermind.Specs.Test;
 using NUnit.Framework;
 
 namespace Nethermind.Arkiv.Test;
@@ -127,13 +128,18 @@ public sealed class ArkivBlockValidatorTests
         return new ArkivTransactionValidator(ChainId).IsWellFormed(transaction, Spec).AsBool();
     }
 
+    /// <summary>
+    /// A block just large enough for an access-list transfer at Arkiv's price, also under EIP-7778, whose minimum block
+    /// gas would add Ethereum's access-list charge.
+    /// </summary>
     [Test]
-    public void Validates_typed_transfer_through_Arkiv_block_validator()
+    public void Validates_typed_transfer_through_Arkiv_block_validator([Values] bool eip7778)
     {
-        TestSpecProvider specProvider = new(Spec);
+        TestSpecProvider specProvider = new(new OverridableReleaseSpec(Spec) { IsEip7778Enabled = eip7778 });
         BlockHeader parent = Build.A.BlockHeader.TestObject;
         Block block = Build.A.Block
             .WithParent(parent)
+            .WithGasLimit(GasCostOf.Transaction)
             .WithBlobGasUsed(0)
             .WithExcessBlobGas(0)
             .WithWithdrawals(Array.Empty<Withdrawal>())

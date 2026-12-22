@@ -9,8 +9,6 @@ The plugin hooks into Nethermind through existing services (it decorates the Eng
 its advertised capabilities, its witness methods and its SSZ-REST endpoints, and the full-state finder, from its own
 project). Outside its own projects it adds its registration, the Rabdi chain spec and presets, and these changes:
 
-- `BlockValidator` gains an overridable per-transaction step; the stock validator passes it the same arguments as
-  before, so its behaviour is unchanged.
 - `BlockToProduce` carries two optional properties, `MandatoryPrefix` and `Settle`, which a stock producer leaves unset.
 - Both testing methods of the Merge plugin (`testing_buildBlockV1`, `testing_commitBlockV1`) compare an explicit
   transaction list with the built block transaction by transaction, so a stock node now also refuses a list of the

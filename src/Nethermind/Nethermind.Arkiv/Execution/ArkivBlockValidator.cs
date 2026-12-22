@@ -18,6 +18,7 @@ public sealed class ArkivBlockValidator : BlockValidator
     public const string ContractCreationNotSupported = "Arkiv does not support contract creation: its executor runs no EVM";
 
     private readonly ArkivTransactionValidator _transactionValidator;
+    private readonly ILogger _logger;
 
     public ArkivBlockValidator(
         ISpecProvider specProvider,
@@ -40,18 +41,30 @@ public sealed class ArkivBlockValidator : BlockValidator
         ILogManager logManager,
         ArkivTransactionValidator transactionValidator)
         : base(transactionValidator, headerValidator, unclesValidator, specProvider, logManager)
-        => _transactionValidator = transactionValidator;
+    {
+        _transactionValidator = transactionValidator;
+        _logger = logManager.GetClassLogger<ArkivBlockValidator>();
+    }
 
-    // Block-scoped validation can assign a protocol transaction's sender, so it must run in block order.
-    protected override bool ValidateTransactions(Block block, IReleaseSpec spec, ref string? errorMessage) =>
-        ValidateTransactionsInOrder(block, spec, ref errorMessage);
+    /// <remarks>
+    /// The stock checks for EIP-2780 (retry with the sender recovered) and EIP-7778 (minimum block gas) price a
+    /// transaction by Ethereum's rules; Arkiv's intrinsic gas depends on neither the sender nor those rules.
+    /// </remarks>
+    protected override bool ValidateTransactions(Block block, IReleaseSpec spec, ref string? errorMessage)
+    {
+        foreach (Transaction transaction in block.Transactions)
+        {
+            ValidationResult isWellFormed = _transactionValidator.IsWellFormedForBlock(transaction, spec, block.GasLimit, block.Number);
+            if (!isWellFormed)
+            {
+                if (_logger.IsDebug) _logger.Debug($"Invalid block {block.ToString(Block.Format.FullHashAndNumber)}: Invalid transaction: {isWellFormed}");
+                errorMessage = isWellFormed.Error;
+                return false;
+            }
+        }
 
-    protected override ValidationResult ValidateTransaction(
-        Transaction transaction,
-        IReleaseSpec spec,
-        ulong blockNumber,
-        ulong blockGasLimit) =>
-        _transactionValidator.IsWellFormedForBlock(transaction, spec, blockGasLimit, blockNumber);
+        return true;
+    }
 }
 
 /// <summary>
