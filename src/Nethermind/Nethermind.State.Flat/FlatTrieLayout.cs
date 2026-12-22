@@ -15,7 +15,7 @@ namespace Nethermind.State.Flat;
 /// its metadata column, and kept for the life of the DB, whatever the config says later; see <see cref="Resolve"/>.
 /// </remarks>
 /// <param name="ElideStorageLeaves">Storage trie leaves are not stored; each is rebuilt from the flat slot under its path.</param>
-/// <param name="ElideStateLeaves">State trie leaves are stored as a stub of the account hash bytes the flat account key lacks.</param>
+/// <param name="ElideStateLeaves">State trie leaves are stored as a stub holding the account hash.</param>
 public sealed record FlatTrieLayout(bool ElideStorageLeaves, bool ElideStateLeaves)
 {
     private const byte EncodingVersion = 1;
@@ -94,7 +94,7 @@ public sealed record FlatTrieLayout(bool ElideStorageLeaves, bool ElideStateLeav
             layout = existing;
             if (logger.IsInfo)
                 logger.Info($"Flat DB trie layout is {existing}. FlatDb.{nameof(IFlatDbConfig.ConvertTrieLayout)}=true converts it to {configured} " +
-                    "with the trie node log off and no state migration running: on mainnet this saves about 115 GB and takes about 20 minutes " +
+                    "with the trie node log off and no state migration running: on mainnet this saves about 105 GB and takes about 20 minutes " +
                     "at startup, with JSON-RPC down until it ends.");
         }
 

@@ -388,37 +388,28 @@ public class FlatTrieLayoutTests
         }
     }
 
-    /// <summary>The flat account key with the highest bytes under a path is the last key of the range the rebuild scans.</summary>
+    /// <summary>
+    /// A leaf snap sync stored at a short path is rebuilt from the account its stub names, though an account from a later
+    /// pivot is under that path too.
+    /// </summary>
     [Test]
-    public void State_leaf_rebuild_finds_the_last_account_under_its_path([Values(2, 40)] int depth, [Values(0xab, 0xff)] byte firstByte)
+    public void State_leaf_rebuild_reads_the_account_its_stub_names([Values] bool otherAccountUnderPath, [Values] bool accountInFlat)
     {
-        byte[] flatKey = [firstByte, .. Enumerable.Repeat((byte)0xff, 19)];
-        Assert.That(TryRebuildStateLeaf(depth, flatKey), Is.True);
-    }
-
-    [Test]
-    public void State_leaf_rebuild_counts_the_all_ff_account_beside_another()
-    {
-        byte[] lastKey = [.. Enumerable.Repeat((byte)0xff, 20)];
-        byte[] otherKey = [.. Enumerable.Repeat((byte)0xff, 19), 0xfe];
-        Assert.That(TryRebuildStateLeaf(2, lastKey, otherKey), Is.False);
-    }
-
-    private static bool TryRebuildStateLeaf(int depth, params byte[][] flatKeys)
-    {
+        ValueHash256 key = new("0x11" + new string('a', 62));
+        TreePath path = new TreePath(key, 64).Truncate(1);
         using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
         RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled, trieLayout: AllElided);
-        foreach (byte[] flatKey in flatKeys)
+        byte[] leaf = new byte[128];
+        leaf = leaf[..LeafRlp.Write(key, path.Length, AccountDecoder.Instance.Encode(new Account(1, 1)), leaf)];
+        using (IPersistence.IWriteBatch batch = persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.None))
         {
-            db.GetColumnDb(FlatDbColumns.Account).PutSpan(flatKey, AccountDecoder.Slim.Encode(new Account(1, 1)));
+            if (accountInFlat) batch.SetAccountRaw(key, new AccountStruct(1, 1));
+            if (otherAccountUnderPath) batch.SetAccountRaw(new ValueHash256("0x1e" + new string('a', 62)), new AccountStruct(2, 2));
+            batch.SetStateTrieNode(path, leaf);
         }
 
-        ValueHash256 key = default;
-        flatKeys[0].CopyTo(key.BytesAsSpan);
-
         using IPersistence.IPersistenceReader reader = persistence.CreateReader();
-        return StateLeafElision.TryRebuild(reader, new TreePath(key, 64).Truncate(depth), new byte[StateLeafElision.KeySuffixLength], null,
-            static (_, _) => { }, 0);
+        Assert.That(reader.LoadStateRlp(path, ReadFlags.None), accountInFlat ? Is.EqualTo(leaf) : Is.Null);
     }
 
     private static FlatDbConfig Config(bool elide) => new() { Layout = FlatLayout.Flat, ElideTrieLeaves = elide };

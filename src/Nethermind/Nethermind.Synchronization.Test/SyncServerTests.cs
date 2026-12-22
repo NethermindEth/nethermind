@@ -183,7 +183,7 @@ public class SyncServerTests
         ReceiptsMessageSerializer serializer = withBloom
             ? new ReceiptsMessageSerializer(MainnetSpecProvider.Instance)
             : new ReceiptsMessageInnerSerializer69(MainnetSpecProvider.Instance);
-        using ReceiptsMessage message = new(new ArrayPoolList<TxReceipt[]>(1) { receipts });
+        using ReceiptsMessage message = new(new ArrayPoolList<TxReceipt[]?>(1) { receipts });
         byte[] serialized = new byte[serializer.GetLength(message)];
         serializer.Serialize(serialized, message);
         return new RlpReader(serialized).EnterSequence(out _).ReadEncodedItem().ToArray();

@@ -9,7 +9,7 @@ using Nethermind.Stats.SyncLimits;
 
 namespace Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages
 {
-    public class BlockHeadersMessageSerializer(IHeaderDecoder headerDecoder = null) : IMessageSerializer<BlockHeadersMessage>
+    public class BlockHeadersMessageSerializer(IHeaderDecoder? headerDecoder = null) : IMessageSerializer<BlockHeadersMessage>
     {
         private static readonly RlpLimit RlpLimit = RlpLimit.For<BlockHeadersMessage>(NethermindSyncLimits.MaxHeaderFetch, nameof(BlockHeadersMessage.BlockHeaders));
         private readonly IHeaderDecoder _headerDecoder = headerDecoder ?? new HeaderDecoder();
@@ -26,7 +26,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages
                 return writer.Length;
             }
 
-            ReadOnlySpan<BlockHeader> blockHeaders = message.BlockHeaders.AsSpan();
+            ReadOnlySpan<BlockHeader> blockHeaders = message.BlockHeaders!.AsSpan();
             for (int i = 0; i < blockHeaders.Length; i++)
             {
                 _headerDecoder.Encode(ref writer, blockHeaders[i]);
@@ -49,7 +49,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages
             if (message.EncodedHeaders is { } encodedHeaders) return encodedHeaders.Count;
 
             int contentLength = 0;
-            ReadOnlySpan<BlockHeader> blockHeaders = message.BlockHeaders.AsSpan();
+            ReadOnlySpan<BlockHeader> blockHeaders = message.BlockHeaders!.AsSpan();
             for (int i = 0; i < blockHeaders.Length; i++)
             {
                 contentLength += _headerDecoder.GetLength(blockHeaders[i], RlpBehaviors.None);

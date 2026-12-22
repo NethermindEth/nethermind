@@ -512,7 +512,7 @@ public partial class FlatTrieVerifier
     /// </summary>
     /// <remarks>
     /// A flat account key keeps the first 20 bytes of the account hash. The stored leaf, or the stub a layout keeps in its
-    /// place, holds the rest. A stub carries no hash: once the reader has rebuilt one leaf from its stub, which only a layout
+    /// place, holds the whole hash. A stub carries no hash: once the reader has rebuilt one leaf from its stub, which only a layout
     /// with state stubs does, every stub is taken as rebuilt from its flat account, as the build does. The stub's key bytes
     /// are still checked, through the hash of the leaf's parent.
     /// </remarks>
@@ -534,19 +534,20 @@ public partial class FlatTrieVerifier
             ValueHash256 key = leaf.Key;
             if (StateLeafElision.IsStub(stored))
             {
-                stored[1..].CopyTo(key.BytesAsSpan[FlatKeyLength..]);
+                key = StateLeafElision.Key(stored);
                 _leafLength = StubLeaf;
             }
             else if (LeafRlp.IsLeaf(stored))
             {
                 key = LeafRlp.FullKey(path, stored);
-                if (!key.Bytes[..FlatKeyLength].SequenceEqual(leaf.Key.Bytes[..FlatKeyLength])) return -1;
                 _leafLength = length;
             }
             else
             {
                 return -1;
             }
+
+            if (!key.Bytes[..FlatKeyLength].SequenceEqual(leaf.Key.Bytes[..FlatKeyLength])) return -1;
 
             Span<byte> nibbles = stackalloc byte[64];
             int count = 64 - path.Length;

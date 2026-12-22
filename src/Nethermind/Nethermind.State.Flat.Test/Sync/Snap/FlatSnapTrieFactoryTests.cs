@@ -337,6 +337,40 @@ public class FlatSnapTrieFactoryTests
         }
     }
 
+    /// <summary>
+    /// The stub of the last account downloaded is kept though an account written after the checkpoint is under its path,
+    /// and though the stub's flat account is lost with the unflushed memtables.
+    /// </summary>
+    [Test]
+    public void EnsureInitialize_Resuming_KeepsTheStateLeafStubOfTheLastAccount([Values] bool lastAccountInFlat)
+    {
+        using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
+        IPersistence persistence = new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled,
+            trieLayout: new FlatTrieLayout(ElideStorageLeaves: true, ElideStateLeaves: true));
+        ValueHash256 writtenAfter = Path("98");
+        TreePath leafPath = TreePath.FromHexString("9");
+
+        using (IPersistence.IWriteBatch batch = persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL))
+        {
+            if (lastAccountInFlat) batch.SetAccountRaw(LastAccount, new AccountStruct(1));
+            batch.SetAccountRaw(writtenAfter, new AccountStruct(1));
+            batch.SetStateTrieNode(leafPath, BuildLeafRlp(new string('0', 63)));
+        }
+
+        CreateResumingFactory(persistence, db).SaveCheckpoint(CreateCheckpoint());
+        CreateResumingFactory(persistence, db).EnsureInitialize();
+
+        using IPersistence.IPersistenceReader reader = persistence.CreateReader();
+        byte[] stub = new byte[StateLeafElision.StubLength];
+        int length = ((IStoredTrieNodeReader)PersistenceTrieStoreAdapter.UnwrapOwnedReader(reader)!).CopyStoredStateNode(leafPath, stub);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reader.GetAccountRaw(writtenAfter), Is.Null, "the account written after the checkpoint");
+            Assert.That(length, Is.EqualTo(StateLeafElision.StubLength));
+            Assert.That(StateLeafElision.Key(stub), Is.EqualTo(LastAccount));
+        }
+    }
+
     public enum Unresumable { ResumeDisabled, PartitionCountChanged, Unreadable, WipedByAnOlderVersion, WipeByAnOlderVersionInterrupted }
 
     [Test]

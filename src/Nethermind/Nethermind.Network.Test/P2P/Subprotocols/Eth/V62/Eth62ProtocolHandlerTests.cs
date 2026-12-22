@@ -381,9 +381,12 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
         [Test]
         public void Can_handle_new_block_message()
         {
-            using NewBlockMessage newBlockMessage = new();
-            newBlockMessage.Block = Build.A.Block.WithParent(_genesisBlock).TestObject;
-            newBlockMessage.TotalDifficulty = _genesisBlock.Difficulty + newBlockMessage.Block.Difficulty;
+            Block newBlock = Build.A.Block.WithParent(_genesisBlock).TestObject;
+            using NewBlockMessage newBlockMessage = new()
+            {
+                Block = newBlock,
+                TotalDifficulty = _genesisBlock.Difficulty + newBlock.Difficulty
+            };
 
             HandleIncomingStatusMessage();
             HandleZeroMessage(newBlockMessage, Eth62MessageCode.NewBlock);
@@ -397,9 +400,12 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
         [Test]
         public void Should_disconnect_peer_sending_new_block_message_in_PoS()
         {
-            using NewBlockMessage newBlockMessage = new();
-            newBlockMessage.Block = Build.A.Block.WithParent(_genesisBlock).TestObject;
-            newBlockMessage.TotalDifficulty = _genesisBlock.Difficulty + newBlockMessage.Block.Difficulty;
+            Block newBlock = Build.A.Block.WithParent(_genesisBlock).TestObject;
+            using NewBlockMessage newBlockMessage = new()
+            {
+                Block = newBlock,
+                TotalDifficulty = _genesisBlock.Difficulty + newBlock.Difficulty
+            };
 
             _gossipPolicy.ShouldDisconnectGossipingNodes.Returns(true);
 
@@ -412,9 +418,12 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
         [Test]
         public void Disconnects_peer_if_adding_new_block_fails()
         {
-            using NewBlockMessage newBlockMessage = new();
-            newBlockMessage.Block = Build.A.Block.WithParent(_genesisBlock).TestObject;
-            newBlockMessage.TotalDifficulty = _genesisBlock.Difficulty + newBlockMessage.Block.Difficulty;
+            Block newBlock = Build.A.Block.WithParent(_genesisBlock).TestObject;
+            using NewBlockMessage newBlockMessage = new()
+            {
+                Block = newBlock,
+                TotalDifficulty = _genesisBlock.Difficulty + newBlock.Difficulty
+            };
 
             HandleIncomingStatusMessage();
 
@@ -1254,9 +1263,12 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
         [Test]
         public void Throws_if_new_block_message_received_before_status()
         {
-            using NewBlockMessage newBlockMessage = new();
-            newBlockMessage.Block = Build.A.Block.WithParent(_genesisBlock).TestObject;
-            newBlockMessage.TotalDifficulty = _genesisBlock.Difficulty + newBlockMessage.Block.Difficulty;
+            Block newBlock = Build.A.Block.WithParent(_genesisBlock).TestObject;
+            using NewBlockMessage newBlockMessage = new()
+            {
+                Block = newBlock,
+                TotalDifficulty = _genesisBlock.Difficulty + newBlock.Difficulty
+            };
 
             using DisposableByteBuffer getBlockHeadersPacket = _svc.ZeroSerialize(newBlockMessage).AsDisposable();
             getBlockHeadersPacket.ReadByte();

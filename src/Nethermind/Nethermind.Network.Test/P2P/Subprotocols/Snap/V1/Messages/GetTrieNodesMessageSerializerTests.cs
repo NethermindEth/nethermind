@@ -110,18 +110,10 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Snap.V1.Messages
         [Test]
         public void Deserialize_throws_on_null_root_hash()
         {
-            using GetTrieNodesMessage msg = new()
-            {
-                RequestId = MessageConstants.Random.NextLong(),
-                RootHash = null!,
-                Paths = PathGroup.EncodeToRlpPathGroupList([]),
-                Bytes = 10
-            };
-            GetTrieNodesMessageSerializer serializer = new();
-            using DisposableByteBuffer buffer = PooledByteBufferAllocator.Default.Buffer(1024).AsDisposable();
-            serializer.Serialize(buffer, msg);
+            // [requestId: 1, rootHash: empty, paths: [], bytes: 10]
+            byte[] encoded = [0xc4, 0x01, 0x80, 0xc0, 0x0a];
 
-            Assert.That(() => serializer.Deserialize(buffer), Throws.InstanceOf<RlpReaderException>());
+            Assert.That(() => new GetTrieNodesMessageSerializer().Deserialize(encoded), Throws.InstanceOf<RlpReaderException>());
         }
 
         [Test]

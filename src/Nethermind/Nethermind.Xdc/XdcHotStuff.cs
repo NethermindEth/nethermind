@@ -456,7 +456,8 @@ namespace Nethermind.Xdc
             Address[] currentMasternodes;
             if (_epochSwitchManager.IsEpochSwitchAtRound(round, currentHead))
             {
-                (currentMasternodes, _) = _masternodesCalculator.CalculateNextEpochMasternodes(currentHead.Number + 1, currentHead.Hash, spec);
+                (currentMasternodes, _) = _masternodesCalculator.CalculateNextEpochMasternodes(currentHead.Number + 1, currentHead.Hash, spec)
+                    ?? throw new InvalidOperationException($"No snapshot found for header #{currentHead.Number + 1}");
             }
             else
             {
