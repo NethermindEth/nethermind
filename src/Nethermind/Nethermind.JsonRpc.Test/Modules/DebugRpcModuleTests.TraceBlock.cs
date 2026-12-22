@@ -610,7 +610,7 @@ public partial class DebugRpcModuleTests
             Assert.That((int?)json["error"]?["code"], Is.EqualTo(ErrorCodes.InvalidInput), response);
             Assert.That((string?)json["error"]?["message"], Is.EqualTo(setupFailure ? "Error: ordinary setup failure" : "execution timeout"), response);
             Assert.That(json["result"], Is.Null, response);
-            Assert.That(clock.Timers, Has.Count.EqualTo(setupFailure ? 0 : expiry == "before" ? 2 : 1));
+            Assert.That(clock.Timers, Has.Count.EqualTo(!setupFailure && expiry == "before" ? 2 : 1));
             Assert.That(clock.Timers.TrueForAll(timer => timer.Disposed), Is.True);
         }
     }
@@ -1386,7 +1386,7 @@ public partial class DebugRpcModuleTests
                 Assert.That(json["error"], Is.Null, response);
                 Assert.That(entries, Has.Count.EqualTo(block.Transactions.Length));
                 Assert.That(clock.Calls, Is.EqualTo(block.Transactions.Length));
-                Assert.That(clock.Timers, Is.Empty, "standalone recovery precedes owner start; this is not owned expiry");
+                Assert.That(clock.Timers, Has.Count.EqualTo(block.Transactions.Length), "each setup attempt uses one budget, not an additional replay timer");
                 Assert.That(clock.Timers.TrueForAll(timer => timer.Disposed), Is.True);
             }
             string expectedError = failure == "setup" ? "Error: ordinary setup failure" : "SyntaxError: Unexpected token ')'";
@@ -2534,7 +2534,11 @@ public partial class DebugRpcModuleTests
                 else if (failure != "null")
                     Assert.That((string?)error["message"], Does.Contain(failure == "primitive" ? "42" : "setup-before-timeout"), response);
             }
-            Assert.That(clock.Timers, Is.Empty, "a failed mux setup must never arm an execution timer");
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(clock.Timers, Has.Count.EqualTo(1), "the first child uses the shared setup budget");
+                Assert.That(clock.Timers.TrueForAll(timer => timer.Disposed), Is.True);
+            }
             return;
         }
         Assert.That(json["error"], Is.Null, response);
@@ -2553,7 +2557,11 @@ public partial class DebugRpcModuleTests
                 else Assert.That(traces[i]["result"]?.Type, Is.EqualTo(JTokenType.Null), response);
             }
         }
-        Assert.That(clock.Timers, Is.Empty, "a recovered setup failure must never arm an execution timer");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(clock.Timers, Has.Count.EqualTo(block.Transactions.Length), "each failed setup releases its own budget");
+            Assert.That(clock.Timers.TrueForAll(timer => timer.Disposed), Is.True);
+        }
     }
 
     private static IEnumerable<TestCaseData> RawBlockTimeoutCases()
