@@ -223,9 +223,9 @@ internal static class JsonRpcRequestDecoder
 
         return new()
         {
-            JsonRpc = envelope.JsonRpc!,
+            JsonRpc = envelope.JsonRpc,
             Id = envelope.Id,
-            Method = envelope.Method!,
+            Method = envelope.Method,
             Params = paramsElement,
             ParamsUtf8 = paramsUtf8,
             ParamsKind = envelope.HasParams ? envelope.ParamsKind : JsonValueKind.Undefined

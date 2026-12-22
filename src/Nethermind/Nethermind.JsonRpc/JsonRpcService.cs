@@ -43,7 +43,7 @@ public sealed class JsonRpcService(IRpcModuleProvider rpcModuleProvider, ILogMan
 
     public ValueTask<JsonRpcResponse> SendRequestAsync(JsonRpcRequest rpcRequest, JsonRpcContext context, CancellationToken cancellationToken = default)
     {
-        if (context.IsAuthenticated && rpcRequest?.Method?.StartsWith("engine_newPayload", StringComparison.Ordinal) == true)
+        if (context.IsAuthenticated && rpcRequest.Method?.StartsWith("engine_newPayload", StringComparison.Ordinal) == true)
             gcKeeper.CancelPendingGC();
 
         (int? errorCode, string? errorMessage, string methodName, ResolvedMethodInfo? method, bool operatorActionable) = Validate(rpcRequest, context);
@@ -1095,7 +1095,7 @@ public sealed class JsonRpcService(IRpcModuleProvider rpcModuleProvider, ILogMan
         GetErrorResponse(methodName ?? string.Empty, errorCode, errorMessage, in id);
 
     private JsonRpcErrorResponse GetErrorResponse(
-        string methodName,
+        string? methodName,
         int errorCode,
         string? errorMessage,
         in JsonRpcId id,
@@ -1134,10 +1134,10 @@ public sealed class JsonRpcService(IRpcModuleProvider rpcModuleProvider, ILogMan
             return (ErrorCodes.InvalidRequest, "Invalid request", string.Empty, null, false);
         }
 
-        string methodName = rpcRequest.Method;
+        string? methodName = rpcRequest.Method;
         if (string.IsNullOrWhiteSpace(methodName))
         {
-            return (ErrorCodes.InvalidRequest, "Method is required", methodName, null, false);
+            return (ErrorCodes.InvalidRequest, "Method is required", methodName ?? string.Empty, null, false);
         }
 
         string trimmedMethodName = methodName.Trim();
@@ -1150,7 +1150,7 @@ public sealed class JsonRpcService(IRpcModuleProvider rpcModuleProvider, ILogMan
             return (null, null, trimmedMethodName, method, false);
         }
 
-        (int? errorType, string errorMessage, bool operatorActionable) = GetErrorResult(trimmedMethodName, context, result, module);
+        (int? errorType, string? errorMessage, bool operatorActionable) = GetErrorResult(trimmedMethodName, context, result, module);
         return (errorType, errorMessage, trimmedMethodName, null, operatorActionable);
 
         // OperatorActionable is decided here, at the only place that knows *why* the request failed. A namespace
@@ -1158,7 +1158,7 @@ public sealed class JsonRpcService(IRpcModuleProvider rpcModuleProvider, ILogMan
         // request, and its message tells the operator how to fix it - so it must not be demoted with the rest of
         // the -32601 traffic. Unknown methods and failed authentication are genuine caller faults.
         [MethodImpl(MethodImplOptions.NoInlining)]
-        static (int? ErrorType, string ErrorMessage, bool OperatorActionable) GetErrorResult(string methodName, JsonRpcContext context, ModuleResolution result, string module) => result switch
+        static (int? ErrorType, string? ErrorMessage, bool OperatorActionable) GetErrorResult(string methodName, JsonRpcContext context, ModuleResolution result, string? module) => result switch
         {
             ModuleResolution.Unknown => (ErrorCodes.MethodNotFound, ErrorMessages.MethodNotFound(methodName), false),
             ModuleResolution.Disabled when context.RpcEndpoint == RpcEndpoint.IPC => (ErrorCodes.MethodNotFound,

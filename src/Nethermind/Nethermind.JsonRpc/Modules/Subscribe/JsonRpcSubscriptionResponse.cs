@@ -11,11 +11,11 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
         [JsonPropertyName("method")]
         [JsonPropertyOrder(1)]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        public string MethodName { get; set; }
+        public string? MethodName { get; set; }
 
         [JsonPropertyOrder(2)]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        public JsonRpcSubscriptionResult Params { get; set; }
+        public JsonRpcSubscriptionResult? Params { get; set; }
 
         [JsonPropertyOrder(3)]
         [JsonConverter(typeof(JsonRpcIdConverter))]
@@ -51,7 +51,7 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
     {
         [JsonPropertyOrder(2)]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        public new JsonRpcSubscriptionResult<T> Params { get; set; }
+        public new JsonRpcSubscriptionResult<T>? Params { get; set; }
 
         internal override void WriteTo(Utf8JsonWriter writer, JsonSerializerOptions options)
         {
@@ -62,10 +62,10 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
                 writer.WriteString("method"u8, MethodName);
             }
 
-            if (Params is not null)
+            if (Params is { } subscriptionParams)
             {
                 writer.WritePropertyName("params"u8);
-                WriteParams(writer, options);
+                WriteParams(writer, options, subscriptionParams);
             }
 
             if (!_id.IsMissing)
@@ -77,12 +77,12 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
             writer.WriteEndObject();
         }
 
-        private void WriteParams(Utf8JsonWriter writer, JsonSerializerOptions options)
+        private static void WriteParams(Utf8JsonWriter writer, JsonSerializerOptions options, JsonRpcSubscriptionResult<T> subscriptionParams)
         {
             writer.WriteStartObject();
-            writer.WriteString("subscription"u8, Params.Subscription);
+            writer.WriteString("subscription"u8, subscriptionParams.Subscription);
 
-            T result = Params.Result;
+            T result = subscriptionParams.Result;
             if (result is null)
             {
                 writer.WriteEndObject();
