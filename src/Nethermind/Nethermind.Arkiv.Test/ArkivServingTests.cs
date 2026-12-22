@@ -213,6 +213,7 @@ public sealed class ArkivServingTests
             Assert.That(Asked(chain, 6), Is.Null, "nothing at block 6");
         }
         chain.Serving.Wait();
+        Assert.That(Directory.Exists(_store + ".served"), Is.False, "no file is made that would not answer the request");
         ArkivServedState? atFive = Asked(chain, 5);
         Assert.That((atFive?.Number, atFive?.Hash), Is.EqualTo((5UL, B(5).Hash)), "and those requests did not count");
     }
