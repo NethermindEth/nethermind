@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using System.Threading;
@@ -17,7 +18,7 @@ namespace Nethermind.JsonRpc
     {
         private int _responseContextClaimed;
 
-        private protected T _data;
+        private protected T _data = default!;
 
         object? IResultWrapper.Data => Data;
         public T Data { get => GetData(); init => _data = value; }
@@ -62,11 +63,11 @@ namespace Nethermind.JsonRpc
         public static ResultWrapper<T> From(RpcResult<T>? rpcResult) =>
             rpcResult is null
                 ? Fail("Missing result.")
-                : rpcResult.IsValid ? Success(rpcResult.Result) : Fail(rpcResult.Error.Message);
+                : rpcResult.IsValid ? Success(rpcResult.Result!) : Fail(rpcResult.Error!.Message);
 
         public static ResultWrapper<T> From(IResultWrapper source, T? data = default) => new()
         {
-            Data = data ?? (T)source.Data,
+            Data = data ?? (T)source.Data!,
             Result = source.Result,
             ErrorCode = source.ErrorCode,
             IsTemporary = source.IsTemporary,
@@ -115,7 +116,7 @@ namespace Nethermind.JsonRpc
             return true;
         }
 
-        internal override bool TryGetStreamableResult(out IStreamableResult? streamable)
+        internal override bool TryGetStreamableResult([NotNullWhen(true)] out IStreamableResult? streamable)
         {
             streamable = Result.ResultType == ResultType.Success && RpcPayloadTypeShape<T>.CanBeStreamable
                 ? Data as IStreamableResult
@@ -204,7 +205,7 @@ namespace Nethermind.JsonRpc
 
     public class ResultWrapper<T, TErrorData> : ResultWrapper<T>, IResultWrapper
     {
-        public TErrorData ErrorData { get; init; }
+        public TErrorData ErrorData { get; init; } = default!;
 
         object? IResultWrapper.Data => ErrorData;
 
@@ -218,7 +219,7 @@ namespace Nethermind.JsonRpc
             new() { ErrorCode = errorCode, ErrorData = errorData, Result = Result.Fail(error), HasErrorData = true };
 
         public new static ResultWrapper<T, TErrorData> Success(T data) =>
-            new() { Data = data, ErrorData = default, Result = Result.Success };
+            new() { Data = data, Result = Result.Success };
 
         public static implicit operator Task<ResultWrapper<T, TErrorData>>(ResultWrapper<T, TErrorData> resultWrapper) => Task.FromResult(resultWrapper);
 
