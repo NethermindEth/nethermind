@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -1202,6 +1203,7 @@ public class DebugBridgeTests
             Substitute.For<IReceiptFinder>(),
             Substitute.For<IReceiptsMigration>(),
             Substitute.For<ISpecProvider>(),
+            ReceiptsRootCalculator.Instance,
             Substitute.For<ISyncModeSelector>(),
             Substitute.For<IBadBlockStore>(),
             Substitute.For<IBlockStore>(),
@@ -1252,6 +1254,49 @@ public class DebugBridgeTests
             yield return new TestCaseData(RawTransactionLookup.Unindexed, 0, compactIndex, TxType.Legacy);
             yield return new TestCaseData(RawTransactionLookup.Mismatched, 0, compactIndex, TxType.Legacy);
             yield return new TestCaseData(RawTransactionLookup.Pending, 0, compactIndex, TxType.Legacy);
+        }
+    }
+
+    // A chain can commit to receipts in a form the default root rule does not reproduce (XDC's typed sign
+    // transactions), so inserted receipts must be checked with the registered calculator.
+    [Test]
+    public void InsertReceipts_checks_the_root_with_the_injected_calculator([Values] bool calculatorAccepts)
+    {
+        Block block = Build.A.Block.WithReceiptsRoot(TestItem.KeccakA).TestObject;
+        IBlockTree blockTree = Substitute.For<IBlockTree>();
+        blockTree.FindBlock(Arg.Any<BlockParameter>()).Returns(block);
+        IReceiptStorage receiptStorage = Substitute.For<IReceiptStorage>();
+        IReceiptsRootCalculator calculator = Substitute.For<IReceiptsRootCalculator>();
+        calculator.GetReceiptsRoot(Arg.Any<TxReceipt[]>(), Arg.Any<IReceiptSpec>(), TestItem.KeccakA)
+            .Returns(calculatorAccepts ? TestItem.KeccakA : TestItem.KeccakB);
+        TxReceipt[] receipts = [Build.A.Receipt.TestObject];
+        DebugBridge bridge = new(
+            Substitute.For<IConfigProvider>(),
+            Substitute.For<IReadOnlyDbProvider>(),
+            Substitute.For<IGethStyleTracer>(),
+            blockTree,
+            receiptStorage,
+            Substitute.For<IReceiptFinder>(),
+            Substitute.For<IReceiptsMigration>(),
+            Substitute.For<ISpecProvider>(),
+            calculator,
+            Substitute.For<ISyncModeSelector>(),
+            Substitute.For<IBadBlockStore>(),
+            Substitute.For<IBlockStore>(),
+            Substitute.For<IWorldStateManager>(),
+            LimboLogs.Instance, new BlockTreeMutationLock(), Substitute.For<IBlockProcessingPauseControl>(),
+            Substitute.For<IBlockProcessingQueue>(), new BlockProcessingTracker(),
+            Substitute.For<ISyncProgressResolver>(), Substitute.For<ISyncPointers>(), Substitute.For<ITxPool>());
+
+        if (calculatorAccepts)
+        {
+            bridge.InsertReceipts(new BlockParameter(block.Number), receipts);
+            receiptStorage.Received(1).Insert(block, receipts);
+        }
+        else
+        {
+            Assert.Throws<InvalidDataException>(() => bridge.InsertReceipts(new BlockParameter(block.Number), receipts));
+            receiptStorage.DidNotReceiveWithAnyArgs().Insert(default!, default!);
         }
     }
 }

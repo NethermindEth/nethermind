@@ -1109,14 +1109,14 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
             return new TransactionSubstate(EvmExceptionType.OutOfGas, isTracingInstructions);
         }
 
-        bool provesSigHash = frame.ProvesSigHash;
-        ValueHash256 sigHash = provesSigHash ? frameContext.SigHash : default;
         ReadOnlySpan<byte> key = frame.GetProofKey();
-        ReadOnlySpan<byte> msg = provesSigHash ? sigHash.Bytes : frame.GetProofMsg();
+        ReadOnlySpan<byte> msg = frame.GetProofMsg();
+        if (frame.ProvesSigHash) msg = frameContext.SigHash40[..msg.Length];
 
         // A signer recovered ahead of execution, never in the guest, settles the secp256k1 verifier without running it.
         if (!ZkEvmFlag.IsActive && !isTracing && verifier == Eip8141Constants.Secp256k1VerifierAddress && frame.HasSecp256k1Recovery()
-            && frame.TryGetSecp256k1Recovery(provesSigHash ? sigHash : new ValueHash256(msg), out Address? signer))
+            && key.Length == Hash256.Size && msg.Length == Hash256.Size
+            && frame.TryGetSecp256k1Recovery(new ValueHash256(msg), out Address? signer))
         {
             return key[(Hash256.Size - Address.Size)..].SequenceEqual(signer.Bytes)
                    && key[..(Hash256.Size - Address.Size)].IndexOfAnyExcept((byte)0) < 0
@@ -1129,13 +1129,13 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
             : new TransactionSubstate(EvmExceptionType.PrecompileFailure, isTracingInstructions);
     }
 
-    /// <summary>A proof frame's <c>key || msg || proof</c>, the canonical signature hash standing in for a zero <c>msg</c>.</summary>
+    /// <summary>A proof frame's resolved claim followed by its proof, the calldata of its verifier.</summary>
     private static ReadOnlyMemory<byte> ResolveClaimInput(TxFrame frame, FrameTxContext frameContext)
     {
         if (!frame.ProvesSigHash) return frame.Data;
 
         byte[] input = frame.Data.ToArray();
-        frameContext.SigHash.Bytes.CopyTo(input.AsSpan(Hash256.Size));
+        frame.ResolveClaim(frameContext.SigHash40, input);
         return input;
     }
 

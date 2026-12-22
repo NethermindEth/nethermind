@@ -155,8 +155,8 @@ public class RecoverSignaturesTest
         {
             TxFrame proof = tx.Frames![0];
             byte[] data = proof.Data.ToArray();
-            UInt256 s = new(data.AsSpan(TxFrame.ClaimLength + 33, 32), isBigEndian: true);
-            (SecP256k1Curve.N - s).ToBigEndian(data.AsSpan(TxFrame.ClaimLength + 33, 32));
+            UInt256 s = new(data.AsSpan(TxFrame.MinClaimLength + 33, 32), isBigEndian: true);
+            (SecP256k1Curve.N - s).ToBigEndian(data.AsSpan(TxFrame.MinClaimLength + 33, 32));
             tx.Frames[0] = new TxFrame(proof.Mode, proof.Flags, proof.Target, proof.ExecutionGasLimit, proof.StateGasLimit, proof.Value, data);
         }
 
@@ -185,7 +185,7 @@ public class RecoverSignaturesTest
     {
         TxFrame proof = FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, 7);
         byte[] data = proof.Data.ToArray();
-        Span<byte> signature = data.AsSpan(TxFrame.ClaimLength);
+        Span<byte> signature = data.AsSpan(TxFrame.MinClaimLength);
         switch (mutation)
         {
             case "high-s":

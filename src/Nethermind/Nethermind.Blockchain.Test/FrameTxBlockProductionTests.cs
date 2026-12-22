@@ -267,7 +267,7 @@ public class FrameTxBlockProductionTests
         if (tampered) signature[^1] ^= 1;
 
         Result<byte[]> result = LeanSphincsProtocolVerifier.Instance.Run(
-            FrameTxTestFrames.ProofData(Keccak.Compute(publicKey).Bytes, message, [.. publicKey, .. signature]), Eip8141Prototype.Instance);
+            FrameTxTestFrames.ProofData(publicKey, message, signature), Eip8141Prototype.Instance);
 
         Assert.That(result.IsError, Is.EqualTo(tampered), result.Error);
     }

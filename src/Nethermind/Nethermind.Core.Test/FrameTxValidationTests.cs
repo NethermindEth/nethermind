@@ -47,6 +47,49 @@ public class FrameTxValidationTests
         }
     }
 
+    [TestCase(32, 32, 66, ExpectedResult = 66)]
+    [TestCase(32, 40, 139, ExpectedResult = 74)]
+    [TestCase(64, 64, 130, ExpectedResult = 130)]
+    [TestCase(31, 32, 200, ExpectedResult = -1)]
+    [TestCase(32, 31, 200, ExpectedResult = -1)]
+    [TestCase(65, 32, 200, ExpectedResult = -1)]
+    [TestCase(32, 65, 200, ExpectedResult = -1)]
+    [TestCase(32, 32, 0, ExpectedResult = -1)]
+    [TestCase(32, 32, 1, ExpectedResult = -1)]
+    [TestCase(40, 32, 41, ExpectedResult = -1)]
+    [TestCase(32, 40, 73, ExpectedResult = -1)]
+    public int TryGetClaimLength_FieldLengthsInRangeAndBothFieldsPresent(int keyLength, int msgLength, int dataLength)
+    {
+        byte[] data = new byte[dataLength];
+        if (dataLength > 0) data[0] = (byte)keyLength;
+        if (dataLength > 1) data[1] = (byte)msgLength;
+
+        return TxFrame.TryGetClaimLength(data, out int length) ? length : -1;
+    }
+
+    [Test]
+    public void ProvesSigHash_OnlyAZeroMsgOf32Or40Bytes([Range(32, 64)] int msgLength, [Values] bool zeroMsg)
+    {
+        byte[] msg = new byte[msgLength];
+        if (!zeroMsg) msg[^1] = 1;
+        TxFrame frame = FrameTxTestFrames.Proof(TestItem.AddressC, TestItem.AddressB.Bytes, msg, [0xde, 0xad], 50_000);
+
+        Assert.That(frame.ProvesSigHash, Is.EqualTo(zeroMsg && msgLength is 32 or 40));
+    }
+
+    [Test]
+    public void ResolveClaim_ZeroMsgOf40Bytes_TakesTheWholeWideSigHash()
+    {
+        byte[] sigHash40 = new byte[40];
+        for (int i = 0; i < sigHash40.Length; i++) sigHash40[i] = (byte)(i + 1);
+        TxFrame frame = FrameTxTestFrames.Proof(TestItem.AddressC, TestItem.AddressB.Bytes, new byte[40], [0xde, 0xad], 50_000);
+        byte[] resolved = new byte[frame.ClaimLength];
+
+        frame.ResolveClaim(sigHash40, resolved);
+
+        Assert.That(resolved, Is.EqualTo([.. frame.GetClaim()[..34].ToArray(), .. sigHash40]));
+    }
+
     private static IEnumerable<TestCaseData> ConstraintCases()
     {
         yield return Case("MinimalSelfVerifyFrame_Valid",
@@ -349,12 +392,14 @@ public class FrameTxValidationTests
     private static TxFrame Frame(FrameMode mode = FrameMode.Default, FrameFlags flags = FrameFlags.None, Address? target = null, ulong gasLimit = 50_000, UInt256 value = default, byte[]? data = null) =>
         new(mode, flags, target, gasLimit, value, data ?? Array.Empty<byte>());
 
-    /// <summary>A proof frame's data with a one-byte key and msg, each in the low byte of its word.</summary>
+    /// <summary>A proof frame's data with a 32-byte key and msg, each holding its one-byte value in its low byte.</summary>
     private static byte[] ProofData(byte key, byte msg, int proofLength = 65)
     {
-        byte[] data = new byte[TxFrame.ClaimLength + proofLength];
-        data[31] = key;
-        data[63] = msg;
+        byte[] data = new byte[TxFrame.MinClaimLength + proofLength];
+        data[0] = TxFrame.MinClaimFieldLength;
+        data[1] = TxFrame.MinClaimFieldLength;
+        data[TxFrame.ClaimHeaderLength + 31] = key;
+        data[TxFrame.ClaimHeaderLength + 63] = msg;
         return data;
     }
 
@@ -700,7 +745,7 @@ public class FrameTxValidationTests
         spec.IsEip7976Enabled.Returns(true);
         byte[] zeros = ProofData(0x01, 0x00);
         byte[] ones = ProofData(0x01, 0x00);
-        Array.Fill(ones, (byte)0xff, TxFrame.ClaimLength, ones.Length - TxFrame.ClaimLength);
+        Array.Fill(ones, (byte)0xff, TxFrame.MinClaimLength, ones.Length - TxFrame.MinClaimLength);
         Transaction zeroProof = CreateValidFrameTx(t => t.Frames = [Frame(mode, target: Eip8141Constants.Secp256k1VerifierAddress, data: zeros), SelfVerifyFrame()]);
         Transaction oneProof = CreateValidFrameTx(t => t.Frames = [Frame(mode, target: Eip8141Constants.Secp256k1VerifierAddress, data: ones), SelfVerifyFrame()]);
 
@@ -716,7 +761,7 @@ public class FrameTxValidationTests
         }
     }
 
-    /// <summary>A proof frame's claim is priced byte by byte: <c>tokens_in(data[0:64]) + floor_tokens_in(data[64:])</c>.</summary>
+    /// <summary>A proof frame's claim is priced byte by byte: <c>tokens_in(claim) + floor_tokens_in(proof)</c>.</summary>
     [Test]
     public void TryCalculateGasBudget_ProofFrameData_MatchesTheSpecFormula()
     {
@@ -724,9 +769,9 @@ public class FrameTxValidationTests
         Transaction tx = CreateValidFrameTx(t => t.Frames = [ProofFrame(), SelfVerifyFrame()]);
 
         Assert.That(FrameTxValidation.TryCalculateGasBudget(tx, spec, out ulong intrinsic, out _, out _), Is.True);
-        // The claim holds one non-zero byte and 63 zero bytes; the 65-byte proof, all zeros, is priced as non-zero bytes.
+        // The claim holds three non-zero bytes and 63 zero bytes; the 65-byte proof, all zeros, is priced as non-zero bytes.
         ulong nonZero = spec.GasCosts.TxDataNonZeroMultiplier;
-        ulong tokens = 63 + nonZero + 65 * nonZero;
+        ulong tokens = 63 + 3 * nonZero + 65 * nonZero;
         Assert.That(intrinsic, Is.EqualTo((ulong)Eip8141Constants.IntrinsicGasCost + 2 * (ulong)Eip8141Constants.PerFrameGasCost + GasCostOf.TxDataZero * tokens));
     }
 
@@ -751,13 +796,13 @@ public class FrameTxValidationTests
 
     private static IEnumerable<TestCaseData> ProofFrameFloorCases()
     {
-        yield return new TestCaseData(Eip8141Constants.Secp256k1VerifierAddress, 65 * 48UL + 97 * 64UL)
+        yield return new TestCaseData(Eip8141Constants.Secp256k1VerifierAddress, 65 * 48UL + 99 * 64UL)
             .SetName("CalldataFloor_ProtocolVerifierProofAtProofRate");
-        yield return new TestCaseData(Eip8141Constants.LeanSphincsVerifierAddress, 65 * 48UL + 97 * 64UL)
+        yield return new TestCaseData(Eip8141Constants.LeanSphincsVerifierAddress, 65 * 48UL + 99 * 64UL)
             .SetName("CalldataFloor_LeanSphincsVerifierProofAtProofRate");
-        yield return new TestCaseData(TestItem.AddressC, 162 * 64UL)
+        yield return new TestCaseData(TestItem.AddressC, 164 * 64UL)
             .SetName("CalldataFloor_ContractVerifierProofAtFloorRate");
-        yield return new TestCaseData(null, 142 * 64UL)
+        yield return new TestCaseData(null, 144 * 64UL)
             .SetName("CalldataFloor_SenderVerifierProofAtFloorRate");
     }
 
@@ -811,7 +856,7 @@ public class FrameTxValidationTests
             .SetName("EncodedLength_DataOfFiftyFiveBytes");
         yield return new TestCaseData(new TxFrame(FrameMode.Default, FrameFlags.None, null, 0, 0, UInt256.Zero, new byte[56]), 67)
             .SetName("EncodedLength_DataOfFiftySixBytes");
-        yield return new TestCaseData(new TxFrame(FrameMode.Proof, FrameFlags.None, Eip8141Constants.LeanSphincsVerifierAddress, 0, 0, UInt256.Zero, new byte[TxFrame.ClaimLength + 5682]), 5779)
+        yield return new TestCaseData(new TxFrame(FrameMode.Proof, FrameFlags.None, Eip8141Constants.LeanSphincsVerifierAddress, 0, 0, UInt256.Zero, new byte[TxFrame.MinClaimLength + 5682]), 5781)
             .SetName("EncodedLength_LeanSphincsProofFrame");
     }
 

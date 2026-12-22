@@ -16,13 +16,14 @@ namespace Nethermind.Consensus.Processing;
 /// block stays within <c>block_gas_limit / ITEM_COST</c>.
 /// </summary>
 /// <remarks>
-/// Withdrawals and the request-queue system calls (EIP-7002, EIP-7251, EIP-8282) spend no block gas. Withdrawals add
-/// one item per new recipient. Each queue adds its address and four header words, plus the slots of records queued
-/// before the block, up to its per-block maximum.
+/// Withdrawals and the request-queue system calls (EIP-7002, EIP-7251, EIP-8282, EIP-8483) spend no block gas. Withdrawals add
+/// one item per new recipient. Each queue adds its address and four header words (three for EIP-8483, whose slot 1 is
+/// unused), plus the slots of records queued before the block, up to its per-block maximum.
 /// </remarks>
 public static class BlockAccessListItemReserve
 {
-    /// <summary>Address item plus the excess, count, head and tail words of a request queue contract.</summary>
+    /// <summary>Address item plus the excess, count, head and tail words of a request queue contract; one more than the
+    /// EIP-8483 queues read, which keeps their bound an upper one.</summary>
     internal const int QueueFixedItems = 1 + 4;
 
     private static readonly UInt256 QueueHeadSlot = 2;
@@ -36,6 +37,10 @@ public static class BlockAccessListItemReserve
     internal const int BuilderDepositRequestSlots = 6;
     internal const int MaxBuilderExitRequestsPerBlock = 16;
     internal const int BuilderExitRequestSlots = 3;
+    internal const int MaxPqValidatorRegistrationRequestsPerBlock = 1024;
+    internal const int PqValidatorRegistrationRequestSlots = 5;
+    internal const int MaxPqBuilderRegistrationRequestsPerBlock = 1024;
+    internal const int PqBuilderRegistrationRequestSlots = 4;
 
     /// <summary>Items the end-of-block steps of <paramref name="block"/> can add to <paramref name="blockAccessList"/>.</summary>
     /// <param name="block">The block being built; only its withdrawals are read.</param>
@@ -50,22 +55,30 @@ public static class BlockAccessListItemReserve
 
         if (spec.WithdrawalRequestsEnabled)
         {
-            reserve += Queue(state, blockAccessList, spec.Eip7002ContractAddress, Eip7002Constants.WithdrawalRequestPredeployAddress,
-                Eip7002Constants.CodeHash, MaxWithdrawalRequestsPerBlock, WithdrawalRequestSlots);
+            reserve += Queue(state, blockAccessList, spec.Eip7002ContractAddress, Eip7002Constants.CodeHash,
+                MaxWithdrawalRequestsPerBlock, WithdrawalRequestSlots);
         }
 
         if (spec.ConsolidationRequestsEnabled)
         {
-            reserve += Queue(state, blockAccessList, spec.Eip7251ContractAddress, Eip7251Constants.ConsolidationRequestPredeployAddress,
-                Eip7251Constants.CodeHash, MaxConsolidationRequestsPerBlock, ConsolidationRequestSlots);
+            reserve += Queue(state, blockAccessList, spec.Eip7251ContractAddress, Eip7251Constants.CodeHash,
+                MaxConsolidationRequestsPerBlock, ConsolidationRequestSlots);
         }
 
         if (spec.BuilderRequestsEnabled)
         {
-            reserve += Queue(state, blockAccessList, Eip8282Constants.BuilderDepositRequestPredeployAddress, Eip8282Constants.BuilderDepositRequestPredeployAddress,
-                Eip8282Constants.BuilderDepositCodeHash, MaxBuilderDepositRequestsPerBlock, BuilderDepositRequestSlots);
-            reserve += Queue(state, blockAccessList, Eip8282Constants.BuilderExitRequestPredeployAddress, Eip8282Constants.BuilderExitRequestPredeployAddress,
-                Eip8282Constants.BuilderExitCodeHash, MaxBuilderExitRequestsPerBlock, BuilderExitRequestSlots);
+            reserve += Queue(state, blockAccessList, Eip8282Constants.BuilderDepositRequestPredeployAddress, Eip8282Constants.BuilderDepositCodeHash,
+                MaxBuilderDepositRequestsPerBlock, BuilderDepositRequestSlots);
+            reserve += Queue(state, blockAccessList, Eip8282Constants.BuilderExitRequestPredeployAddress, Eip8282Constants.BuilderExitCodeHash,
+                MaxBuilderExitRequestsPerBlock, BuilderExitRequestSlots);
+        }
+
+        if (spec.PqRegistrationRequestsEnabled)
+        {
+            reserve += Queue(state, blockAccessList, spec.Eip8483ValidatorContractAddress, Eip8483Constants.PqValidatorRegistrationCodeHash,
+                MaxPqValidatorRegistrationRequestsPerBlock, PqValidatorRegistrationRequestSlots);
+            reserve += Queue(state, blockAccessList, spec.Eip8483BuilderContractAddress, Eip8483Constants.PqBuilderRegistrationCodeHash,
+                MaxPqBuilderRegistrationRequestsPerBlock, PqBuilderRegistrationRequestSlots);
         }
 
         return reserve;
@@ -83,13 +96,15 @@ public static class BlockAccessListItemReserve
         return recipients.Count;
     }
 
-    private static long Queue(IWorldState state, GeneratedBlockAccessList blockAccessList, Address? contract, Address canonicalAddress,
-        in ValueHash256 canonicalCodeHash, int maxPerBlock, int slotsPerRecord)
+    private static long Queue(IWorldState state, GeneratedBlockAccessList blockAccessList, Address? contract,
+        in ValueHash256 predeployCodeHash, int maxPerBlock, int slotsPerRecord)
     {
         if (contract is null) return 0;
 
+        // The predeploy code never reads ADDRESS, so its storage layout holds wherever the spec places it; any other
+        // code may dequeue up to the maximum.
         long dequeued = maxPerBlock;
-        if (contract == canonicalAddress && state.GetCodeHash(contract) == canonicalCodeHash)
+        if (state.GetCodeHash(contract) == predeployCodeHash)
         {
             UInt256 head = ReadWord(state, contract, QueueHeadSlot);
             UInt256 tail = ReadWord(state, contract, QueueTailSlot);

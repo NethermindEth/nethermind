@@ -6,6 +6,7 @@ using Autofac.Features.AttributeFilters;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Headers;
+using Nethermind.Blockchain.Receipts;
 using Nethermind.Consensus;
 using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Producers;
@@ -52,6 +53,7 @@ public class XdcModule : Module
         builder
             .AddModule(new XdcHeaderModule())
             .AddDecorator<IRocksDbConfigFactory, XdcRocksDbConfigFactory>() // Register custom RocksDb config factory that handles XdcSnapshots without validation
+            .AddDecorator<IReceiptsRootCalculator, XdcReceiptsRootCalculator>()
             .AddProtocolHandler<P2P.XdcProtocolHandler>() // One factory per version; each intercepts the ETH protocol at its own version number
             .AddProtocolHandler<P2P.Xdc164ProtocolHandler>()
             .AddProtocolHandler<P2P.Xdc165ProtocolHandler>()

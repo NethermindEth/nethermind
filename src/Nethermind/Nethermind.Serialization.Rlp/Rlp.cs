@@ -774,10 +774,10 @@ namespace Nethermind.Serialization.Rlp
                     : $"Collection count {limit.CollectionExpression} of {count} is over limit {limit.Limit} or {bytesLeft} bytes left";
                 _logger.Error($"{message}; {new StackTrace()}");
 
-                throw new RlpLimitException(message);
+                throw limit.Local ? new RlpLocalLimitException(message) : new RlpLimitException(message);
             }
 
-            throw new RlpLimitException("An RLP limit exceeded");
+            throw limit.Local ? new RlpLocalLimitException("An RLP limit exceeded") : new RlpLimitException("An RLP limit exceeded");
         }
 
         [DoesNotReturn]

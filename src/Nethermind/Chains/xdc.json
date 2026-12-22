@@ -154,7 +154,11 @@
         "XDCXAddressBinary": "0x0000000000000000000000000000000000000091",
         "tradingStateAddressBinary": "0x0000000000000000000000000000000000000092",
         "XDCXLendingAddressBinary": "0x0000000000000000000000000000000000000093",
-        "XDCXLendingFinalizedTradeAddressBinary": "0x0000000000000000000000000000000000000094"
+        "XDCXLendingFinalizedTradeAddressBinary": "0x0000000000000000000000000000000000000094",
+        "trc21IssuerSMC": "0x8c0faeb5C6bEd2129b8674F262Fd45c4e9468bee",
+        "xdcxListingSMC": "0xDE34dD0f536170993E8CFF639DdFfCF1A85D3E53",
+        "relayerRegistrationSMC": "0x16c63b79f9C8784168103C0b74E6A59EC2de4a02",
+        "lendingRegistrationSMC": "0x7d761afd7ff65a79e4173897594a194e3c506e57"
       }
     }
   },
