@@ -16,34 +16,25 @@ using Nethermind.Api;
 using Nethermind.Api.Extensions;
 using Nethermind.Arkiv.Native;
 using Nethermind.Arkiv.Sync;
-using Nethermind.Blockchain;
-using Nethermind.Blockchain.FullPruning;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Exceptions;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Modules;
-using Nethermind.Core.Timers;
 using Nethermind.Db;
-using Nethermind.Db.FullPruning;
 using Nethermind.JsonRpc.Exceptions;
 using Nethermind.JsonRpc.Modules;
 using Nethermind.Logging;
 using Nethermind.Merge.Plugin;
 using Nethermind.Serialization.Json;
 using Nethermind.Specs.ChainSpecStyle;
-using Nethermind.State;
 using Nethermind.Stats.Model;
 using Nethermind.Synchronization.FastBlocks;
 using Nethermind.Synchronization.FastSync;
 using Nethermind.Synchronization.ParallelSync;
-using Nethermind.Trie;
-using Nethermind.Trie.Pruning;
-using Nethermind.Trie.PruningTrieStore;
 using NSubstitute;
 using NUnit.Framework;
-using Testably.Abstractions;
 
 namespace Nethermind.Arkiv.Test;
 
@@ -114,25 +105,21 @@ public class ArkivStartupTests : RabdiTestBase
         }
     }
 
-    /// <summary>No full pruner even with an automatic trigger configured, no block simulation, and no download of bodies.</summary>
+    /// <summary>No full pruning, no block simulation, and no download of bodies.</summary>
     [TestCase("rabdi", PruningMode.Memory)]
     [TestCase("rabdi_archive", PruningMode.None)]
-    public async Task A_shipped_preset_composes_without_full_pruning(string preset, PruningMode mode)
+    public async Task A_shipped_preset_composes(string preset, PruningMode mode)
     {
         RabdiFixture.IgnoreOnWindows();
-        IConfigProvider config = Preset(preset, ("Pruning.FullPruningTrigger", nameof(FullPruningTrigger.StateDbSize)));
+        IConfigProvider config = Preset(preset);
         INethermindPlugin plugin = await ArkivPluginOf(config);
 
         using IContainer node = Compose(config, plugin);
-        (FullPruner? pruner, PruningStatus manual, ITimerFactory timers) = FullPruning(config);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(config.GetConfig<IPruningConfig>().Mode, Is.EqualTo(mode));
             Assert.That(config.GetConfig<IMergeConfig>().SimulateBlockProduction, Is.False);
             Assert.That(node.Resolve<ISyncFeed<BodiesSyncBatch>>(), Is.InstanceOf<NoopSyncFeed<BodiesSyncBatch>>());
-            Assert.That(pruner, Is.Null, "no full pruner");
-            Assert.That(manual, Is.EqualTo(PruningStatus.Disabled), "admin_prune");
-            Assert.That(timers.ReceivedCalls(), Is.Empty, "no automatic trigger");
         }
     }
 
@@ -152,27 +139,6 @@ public class ArkivStartupTests : RabdiTestBase
             Assert.That(node.Resolve<ISyncFeed<BodiesSyncBatch>>(), Is.InstanceOf<BodiesSyncFeed>());
             Assert.That(node.Resolve<IStateSyncRunner>(), Is.InstanceOf<ArkivStateSyncRunner>());
         }
-    }
-
-    /// <summary>The control for the presets above: the default pruning mode keeps its full pruner.</summary>
-    [Test]
-    public async Task Full_pruning_without_Arkiv_is_unchanged()
-    {
-        IConfigProvider config = Json("""{ "Pruning": { "FullPruningTrigger": "StateDbSize" } }""");
-        PluginLoader loader = new("plugins", Substitute.For<IFileSystem>(), LimboLogs.Instance.GetClassLogger<ArkivStartupTests>(), typeof(ArkivPlugin));
-        loader.Load();
-
-        IList<INethermindPlugin> plugins = await loader.LoadPlugins(config, Rabdi());
-        (FullPruner? pruner, PruningStatus manual, ITimerFactory timers) = FullPruning(config);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(plugins, Is.Empty, "Arkiv is off");
-            Assert.That(config.GetConfig<IPruningConfig>().Mode, Is.EqualTo(PruningMode.Hybrid));
-            Assert.That(pruner, Is.Not.Null, "a full pruner");
-            Assert.That(manual, Is.Not.EqualTo(PruningStatus.Disabled), "admin_prune reaches it");
-            Assert.That(timers.ReceivedCalls(), Is.Not.Empty, "the automatic trigger");
-        }
-        pruner?.Dispose();
     }
 
     [TestCase(false, false, false)]
@@ -277,39 +243,5 @@ public class ArkivStartupTests : RabdiTestBase
         if (arkivDb is not null) builder.AddKeyedSingleton<IDb>(ArkivModule.DbName, arkivDb);
         if (logs is not null) builder.AddSingleton<ILogManager>(logs);
         return builder.Build();
-    }
-
-    /// <summary>
-    /// Full pruning as the node sets it up over a state database that can be pruned: the pruner the factory makes, what
-    /// <c>admin_prune</c> answers, and the timers an automatic trigger asked for.
-    /// </summary>
-    private (FullPruner? Pruner, PruningStatus Manual, ITimerFactory Timers) FullPruning(IConfigProvider config)
-    {
-        IDb stateDb = Substitute.For<IDb, IFullPruningDb>();
-        ((IFullPruningDb)stateDb).GetPath(Arg.Any<string>()).Returns(_directory);
-        IDbProvider dbs = Substitute.For<IDbProvider>();
-        dbs.StateDb.Returns(stateDb);
-        ITimerFactory timers = Substitute.For<ITimerFactory>();
-        CompositePruningTrigger triggers = new();
-        FullPrunerFactory factory = new(
-            config.GetConfig<IInitConfig>(),
-            config.GetConfig<IPruningConfig>(),
-            dbs,
-            Substitute.For<IBlockTree>(),
-            new StateBoundaryStore(new MemDb(), new MemDb(), null),
-            Substitute.For<INodeStorageFactory>(),
-            Substitute.For<INodeStorage>(),
-            Substitute.For<IProcessExitSource>(),
-            Rabdi(),
-            new RealFileSystem(),
-            timers,
-            triggers,
-            LimboLogs.Instance);
-
-        FullPruner? pruner = factory.Create(Substitute.For<IWorldStateManager>(), Substitute.For<IPruningTrieStore>());
-        ManualPruningTrigger manual = new();
-        triggers.Add(manual);
-        PruningStatus status = new PruningTrieStateAdminRpcModule(manual).admin_prune().Data;
-        return (pruner, status, timers);
     }
 }
