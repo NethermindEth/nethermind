@@ -44,7 +44,7 @@ internal sealed class ExecutionPayloadPreparation : IDisposable, ExecutionPayloa
         if (!deferRoot) StartRoot();
     }
 
-    internal bool StartedTransactionWork { get; private set; }
+    internal bool StartedSenderRecovery { get; private set; }
 
     internal CancellationToken SenderRecoveryToken => (_pendingSenderRecovery ??= new()).Token;
 
@@ -52,14 +52,18 @@ internal sealed class ExecutionPayloadPreparation : IDisposable, ExecutionPayloa
         PayloadTransactionCountGuard? guard, Action startRecovery, out string? error, out Hash256? latestValidHash)
     {
         using ParallelUnbalancedWork.WorkerScope workers = Workers.Enter();
+        // V4 can hash the wire bytes during decode. Sender recovery needs the decoded transactions.
+        if (version == EngineApiVersions.NewPayload.V4)
+            return parameters.ValidateParams(spec, version, guard, out error, out latestValidHash, StartRoot);
+
         ValidationResult result = parameters.ValidateParams(spec, version, guard, out error, out latestValidHash, () =>
         {
             StartRoot();
             startRecovery();
-            StartedTransactionWork = true;
+            StartedSenderRecovery = true;
         });
         // Cached and deferred lists skip the decode callback.
-        if (result == ValidationResult.Success && !StartedTransactionWork) StartRoot();
+        if (result == ValidationResult.Success && !StartedSenderRecovery) StartRoot();
         return result;
     }
 

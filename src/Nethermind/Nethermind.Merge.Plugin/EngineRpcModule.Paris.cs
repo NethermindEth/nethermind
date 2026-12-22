@@ -129,15 +129,20 @@ public partial class EngineRpcModule : IEngineRpcModule
                 : ResultWrapper<PayloadStatusV1>.Success(PayloadStatusV1.Invalid(latestValidHash, error));
         }
 
+        const int MinTransactionsForParallelValidation = 200;
+        bool overlapTxRoot = version == EngineApiVersions.NewPayload.V4 && executionPayload.BlockAccessList is null
+            && executionPayload.Transactions.Length >= MinTransactionsForParallelValidation;
+
         // Keep recovery serialized with the handler that owns it. A contended call still validates before waiting.
         NewPayloadHandler? handler = _newPayloadV1Handler as NewPayloadHandler;
         PayloadTransactions? committed = null;
-        if (handler is not null && executionPayload is ExecutionPayloadV4 amsterdam)
+        if (handler is not null && (overlapTxRoot || executionPayload is ExecutionPayloadV4))
         {
             committed = handler.GetCommittedTransactions(executionPayload.BlockHash);
-            amsterdam.PreparedAccessList = committed?.AccessList;
+            if (executionPayload is ExecutionPayloadV4 amsterdam) amsterdam.PreparedAccessList = committed?.AccessList;
         }
-        bool prepareTogether = handler is not null && executionPayload.BlockAccessList is { Length: >= BlockAccessListDecoder.MinParallelPayloadBytes }
+        bool prepareTogether = handler is not null
+            && (overlapTxRoot || executionPayload.BlockAccessList is { Length: >= BlockAccessListDecoder.MinParallelPayloadBytes })
             && Environment.ProcessorCount > 1 && _locker.Wait(0);
         if (!prepareTogether && ValidateParams() is { } invalid) return invalid;
 

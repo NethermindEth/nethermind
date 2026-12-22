@@ -214,6 +214,10 @@ public class ExecutionPayloadParams<TVersionedExecutionPayload>(
                 }
             }
         }
+        else if (version == EngineApiVersions.NewPayload.V4)
+        {
+            startTransactionWork?.Invoke();
+        }
 
         Result<Transaction[]> transactionDecodingResult = executionPayload.TryGetTransactions();
         if (transactionDecodingResult.IsError)

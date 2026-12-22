@@ -196,7 +196,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
         using (preparation.Enter())
         {
             // Started before TryGetBlock so recovery overlaps the background transactions-root job it waits for.
-            if (!preparation.StartedTransactionWork) StartSenderRecovery(request, senderRecoveryCancellation.Token);
+            if (!preparation.StartedSenderRecovery) StartSenderRecovery(request, senderRecoveryCancellation.Token);
             decodingResult = preparation.TryGetBlock();
         }
         if (decodingResult.IsError)

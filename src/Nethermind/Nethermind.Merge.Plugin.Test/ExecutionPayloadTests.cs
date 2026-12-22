@@ -351,6 +351,35 @@ public class ExecutionPayloadTests
     }
 
     [Test]
+    public void V4_starts_transaction_work_after_the_count_guard_and_before_decode([Values] bool overLimit)
+    {
+        DecodeProbePayload payload = new()
+        {
+            ParentHash = TestItem.KeccakA,
+            Transactions = Enumerable.Repeat(EncodeTx(TxType.EIP1559), overLimit ? 4_096 : 200).ToArray(),
+            Withdrawals = [],
+            BlobGasUsed = 0,
+            ExcessBlobGas = 0
+        };
+        IExecutionPayloadParams parameters = new ExecutionPayloadParams<DecodeProbePayload>(payload, [], TestItem.KeccakB, []);
+        int starts = 0;
+
+        ValidationResult result = parameters.ValidateParams(Osaka.Instance, EngineApiVersions.NewPayload.V4,
+            Guard(parentProcessed: false), out string? error, out _, () =>
+            {
+                Assert.That(payload.KeepsDecodedTransactions, Is.False);
+                starts++;
+            });
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(overLimit ? ValidationResult.Invalid : ValidationResult.Success), error);
+            Assert.That(starts, Is.EqualTo(overLimit ? 0 : 1));
+            Assert.That(payload.KeepsDecodedTransactions, Is.EqualTo(!overLimit));
+        }
+    }
+
+    [Test]
     public void Preparation_cancels_sender_recovery_until_handoff([Values] bool throwDuringPreparation)
     {
         ExecutionPayloadV4 payload = new() { BlockAccessList = [0xc0], SlotNumber = 0, Withdrawals = [], BlobGasUsed = 0, ExcessBlobGas = 0 };
@@ -521,11 +550,24 @@ public class ExecutionPayloadTests
     }
 
     [Test]
-    public void Preparation_keeps_the_withdrawals_hook_and_releases_the_worker_after_conversion()
+    public void Preparation_keeps_the_withdrawals_hook_and_releases_the_worker_after_conversion([Values] bool validateV4)
     {
         byte[][] transactions = EncodeTxs(64);
-        WithdrawalProbe payload = new() { Transactions = transactions, Withdrawals = [new Withdrawal { Address = TestItem.AddressA }] };
-        using ExecutionPayloadPreparation preparation = new(payload);
+        WithdrawalProbe payload = new()
+        {
+            Transactions = transactions,
+            Withdrawals = [new Withdrawal { Address = TestItem.AddressA }],
+            BlobGasUsed = 0,
+            ExcessBlobGas = 0
+        };
+        using ExecutionPayloadPreparation preparation = new(payload, deferRoot: validateV4);
+        if (validateV4)
+        {
+            ExecutionPayloadParams<WithdrawalProbe> parameters = new(payload, [], TestItem.KeccakA, []);
+            ValidationResult result = preparation.ValidateParams(parameters, Osaka.Instance, EngineApiVersions.NewPayload.V4, null,
+                () => Assert.Fail("V4 sender recovery belongs to the handler"), out string? error, out _);
+            Assert.That(result, Is.EqualTo(ValidationResult.Success), error);
+        }
         Block block = preparation.TryGetBlock().Data!;
 
         using (Assert.EnterMultipleScope())
