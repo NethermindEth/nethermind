@@ -3502,17 +3502,20 @@ public class TraceRpcModuleTests
         Assert.That(output, Is.EqualTo("0x" + 1.ToString("x64")));
     }
 
-    /// <summary>A frame transaction can read its own nonce, which is the sender's overridden one.</summary>
+    /// <summary>A frame transaction can read its own nonce: the sender's overridden one, or with nonce keys its keyed
+    /// sequence, which the sender's nonce override does not change.</summary>
     [Test]
-    public async Task Trace_call_frame_transaction_reads_the_overridden_nonce([Values] bool streaming)
+    public async Task Trace_call_frame_transaction_reads_the_overridden_nonce([Values] bool streaming, [Values] bool keyed)
     {
         using Context context = new();
-        await context.Build(new TestSpecProvider(Eip8141Prototype.Instance) { AllowTestChainOverride = false });
+        await context.Build(new TestSpecProvider(keyed ? Eip8250Prototype.Instance : Eip8141Prototype.Instance) { AllowTestChainOverride = false });
         context.Blockchain.Container.Resolve<IJsonRpcConfig>().EnableTracingStreamMode = streaming;
         FrameTransactionForRpc call = new()
         {
             From = TestItem.AddressC,
             To = TestItem.AddressC,
+            Nonce = keyed ? 0 : null,
+            NonceKeys = keyed ? [7] : null,
             MaxFeePerGas = 0,
             MaxPriorityFeePerGas = 0,
             Frames = [
@@ -3524,20 +3527,21 @@ public class TraceRpcModuleTests
                     StateGas = 0,
                     Data = FrameTxTestFrames.ProofData(TestItem.AddressC.Bytes, default, new byte[Eip8141Constants.Secp256k1ProofLength]),
                 },
-                new FrameForRpc { Mode = (byte)FrameMode.Verify, Flags = (byte)FrameFlags.ApproveExecutionAndPayment, ExecutionGas = 50_000 },
+                // State gas pays for a keyed sequence's write.
+                new FrameForRpc { Mode = (byte)FrameMode.Verify, Flags = (byte)FrameFlags.ApproveExecutionAndPayment, ExecutionGas = 50_000, StateGas = 200_000 },
                 new FrameForRpc { Mode = (byte)FrameMode.Sender, Target = TestItem.AddressD, ExecutionGas = 50_000, StateGas = 200_000 }
             ]
         };
         Dictionary<string, object> overrides = new()
         {
             [TestItem.AddressC.ToString()] = new { nonce = "0x7" },
-            // Stores TXPARAM(1), the transaction's nonce, in slot 0.
-            [TestItem.AddressD.ToString()] = new { code = "0x6001b05f5500" }
+            // Stores TXPARAM(1), the transaction's nonce, in slot 0, which starts nonzero so that storing 0 is a change.
+            [TestItem.AddressD.ToString()] = new { code = "0x6001b05f5500", stateDiff = new Dictionary<string, string> { ["0x" + 0.ToString("x64")] = "0x" + 0xff.ToString("x64") } }
         };
         string response = await RpcTest.TestSerializedRequest(context.TraceRpcModule, "trace_call", call, new[] { "stateDiff" }, "latest", overrides);
 
         JToken? slot = JToken.Parse(response)["result"]?["stateDiff"]?[TestItem.AddressD.ToString()]?["storage"]?["0x" + 0.ToString("x64")];
-        Assert.That((string?)slot?["*"]?["to"], Is.EqualTo("0x" + 7.ToString("x64")), response);
+        Assert.That((string?)slot?["*"]?["to"], Is.EqualTo("0x" + (keyed ? 0 : 7).ToString("x64")), response);
     }
 
     [Test]

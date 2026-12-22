@@ -7,6 +7,7 @@ using Nethermind.Core.Specs;
 using Nethermind.Evm;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
+using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
 
 namespace Nethermind.JsonRpc.Modules.Trace;
@@ -50,8 +51,8 @@ internal sealed class StateOverrideBlockTracer(
         {
             worldState.ApplyStateOverrides(codeInfoRepository, overrides, spec, _block.Number, merkleize: false);
 
-            // The processor loaded the nonce before the overrides applied.
-            if (tx.SenderAddress is { } sender && sender != Address.SystemUser) tx.Nonce = worldState.GetNonce(sender);
+            // The processor loaded the nonce before the overrides applied. A keyed nonce (EIP-8250) is not the account nonce.
+            if (tx.SenderAddress is { } sender && sender != Address.SystemUser && !KeyedNonceManager.UsesKeyedNonce(tx)) tx.Nonce = worldState.GetNonce(sender);
             IsApplied = true;
         }
 
