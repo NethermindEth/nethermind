@@ -78,6 +78,30 @@ sealed partial class MasterRed(string repo, string temp, Func<string[], string> 
         return lines.ToArray();
     }
 
+    internal static string Excerpt(string log)
+    {
+        var lines = Timestamp().Replace(Escape().Replace(log, ""), "").Split('\n');
+        var keep = new bool[lines.Length];
+        var tail = 0;
+        for (var i = lines.Length - 1; i >= 0 && tail < 20000; i--)
+        {
+            keep[i] = true;
+            tail += lines[i].Length + 1;
+        }
+        var details = 0;
+        for (var i = 0; i < lines.Length && details < 60000; i++)
+        {
+            var line = Duration().Replace(lines[i].Trim(), "");
+            if (!Test().IsMatch(line) && !Error().IsMatch(line)) continue;
+            for (var j = i; j < Math.Min(lines.Length, i + 40); j++)
+            {
+                keep[j] = true;
+                details += lines[j].Length + 1;
+            }
+        }
+        return string.Join('\n', lines.Where((_, i) => keep[i]));
+    }
+
     internal static string[] TestProjects(string name, string log)
     {
         if (name.Split(' ') is ["Run", var project, ..] && TestProject().IsMatch(project)) return [project];
@@ -215,7 +239,7 @@ sealed partial class MasterRed(string repo, string temp, Func<string[], string> 
                 foreach (var line in lines)
                     if (BuildProject().Match(line) is { Success: true } match) projects.Add(match.Groups[1].Value);
             failures[name] = lines;
-            evidence.Add($"Attempt {attempt}, {name}, ['{string.Join("', '", steps)}']\n{log[Math.Max(0, log.Length - 50000)..]}");
+            evidence.Add($"Attempt {attempt}, {name}, ['{string.Join("', '", steps)}']\n{Excerpt(log)}");
         }
         return failures;
     }

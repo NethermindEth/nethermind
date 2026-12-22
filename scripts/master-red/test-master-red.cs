@@ -90,7 +90,7 @@ var queued = busy with { status = "queued" };
 var done = busy with { status = "completed" };
 object Job(string name, params string[] labels) => new { name, id = 17, conclusion = "failure", labels, steps = new[] { new { name = "Test", conclusion = "failure" } } };
 
-(string Decision, string Projects, string Output, string Summary, int Sleeps, int Reruns, int Logs) Inspect(
+(string Decision, string Projects, string Output, string Summary, int Sleeps, int Reruns, int Logs, string Evidence) Inspect(
     string log = ErrorLine, object[]? failed = null, bool dry = false, bool recheck = false, bool existing = false,
     object[]? runs = null, object[]? greens = null, object[]? bots = null, object[]? polls = null,
     bool open = false, bool flaky = false, int maxSleeps = 5, object[]? initial = null, bool merged = false)
@@ -149,7 +149,8 @@ object Job(string name, params string[] labels) => new { name, id = 17, conclusi
         var bot = new MasterRed("repo", temp.FullName, Gh, Log, Pause);
         var decision = bot.Check("42", dry, recheck, text => output += text, text => summary += text);
         var file = data + "/failed-projects.txt";
-        return (decision, File.Exists(file) ? File.ReadAllText(file) : "", output, summary, sleeps, reruns, logs);
+        var evidence = data + "/logs.txt";
+        return (decision, File.Exists(file) ? File.ReadAllText(file) : "", output, summary, sleeps, reruns, logs, File.Exists(evidence) ? File.ReadAllText(evidence) : "");
     }
     finally { temp.Delete(true); }
 }
@@ -211,6 +212,9 @@ Test("spaced_arguments_match_flaky_pr", CompetingFix(new() { [Core] = [named[0]]
 Test("fixture_and_method_arguments_match_flaky_pr", CompetingFix(new() { [Core] = [named[1]] }, [], ["fix: stabilize Method"]).Contains("branch"));
 Test("bracketed_name_matches_flaky_pr", CompetingFix(new() { [Core] = [named[2]] }, [], ["fix: stabilize Decodes"]).Contains("branch"));
 Test("fixture_name_does_not_match_flaky_pr", !CompetingFix(new() { [Core] = [named[1]] }, [], ["fix: stabilize Fixture"]).Contains("branch"));
+var longLog = "failed Parses (3ms)\nAssertion message: expected 4\n   at Parses.Test()\n" + string.Concat(Enumerable.Repeat(new string('x', 99) + "\n", 2000)) + "last line";
+var excerpt = Inspect(longLog, existing: true).Evidence;
+Test("evidence_keeps_details_of_early_failure", excerpt.Contains("Assertion message: expected 4") && excerpt.Contains("at Parses.Test()") && excerpt.Contains("last line") && excerpt.Length < 100000);
 Console.WriteLine($"Passed {passed} tests.");
 
 sealed class LogHandler(string log) : HttpMessageHandler
