@@ -624,7 +624,7 @@ public class GuestOpcodeHandlerTests
 
     /// <remarks>
     /// A new stand-in digest for an input that was hashed shows whether a hash took the word memo's digest or
-    /// <see cref="KeccakCache"/>'s. The memo picks an entry from an XOR of the input's outer words, so inputs that swap
+    /// <see cref="KeccakCache"/>'s. The memo picks an entry from an XOR of the input's selected words, so inputs that swap
     /// two words share one entry. A hash of an input with no stand-in throws after its entry takes the new key.
     /// </remarks>
     [Test]
@@ -635,6 +635,12 @@ public class GuestOpcodeHandlerTests
         byte[] third = [.. first[..16], .. first[24..32], .. first[16..24], .. first[32..]];
 
         AssertWordMemoHash(first, 1, 1);
+        if (length == 64)
+        {
+            byte[] nextMappingKey = first.ToArray();
+            nextMappingKey[31] ^= 1;
+            AssertWordMemoHash(nextMappingKey, 3, 3);
+        }
         AssertWordMemoHash(first, 2, 1);
         AssertWordMemoHash(second, 3, 3);
         Assert.That(() => RunHash(third), Throws.Exception);

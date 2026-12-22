@@ -18,7 +18,7 @@ public abstract partial class BaseTxDecoder(TxType txType, Func<Transaction>? tr
 
     // 30MB should be good enough for 300MGas block just filled with call data
     private const int DataLimit = 30 * 1024 * 1024;
-    private static readonly RlpLimit _dataRlpLimit = RlpLimit.For<Transaction>(DataLimit, nameof(Transaction.Data));
+    private static readonly RlpLimit _dataRlpLimit = RlpLimit.ForLocal<Transaction>(DataLimit, nameof(Transaction.Data));
 
     public TxType Type => txType;
 
@@ -188,7 +188,7 @@ public abstract partial class BaseTxDecoder(TxType txType, Func<Transaction>? tr
     private static ReadOnlySpan<byte> DecodeSignatureScalar<TCanonicalChecks>(ref RlpReader reader) where TCanonicalChecks : struct, IFlag
     {
         ReadOnlySpan<byte> value = reader.ReadBytes<TCanonicalChecks>();
-        if (value.Length > Hash256.Size) ThrowOverLimit(value.Length, reader.Remaining, RlpLimit.L32);
+        if (value.Length > Hash256.Size) RlpReaderExtensions.ThrowOverL32(value.Length, reader.Remaining);
         return value;
     }
 

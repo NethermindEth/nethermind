@@ -123,6 +123,7 @@ namespace Nethermind.Network.Test.P2P
 
             using HelloMessage message = new()
             {
+                ClientId = string.Empty,
                 Capabilities = new ArrayPoolList<Capability>(1) { new(Protocol.Eth, 63) },
                 NodeId = TestItem.PublicKeyB,
             };
@@ -523,6 +524,7 @@ namespace Nethermind.Network.Test.P2P
 
             using HelloMessage message = new()
             {
+                ClientId = string.Empty,
                 Capabilities = new ArrayPoolList<Capability>(4)
                 {
                     new(Protocol.Eth, 68),
@@ -704,6 +706,7 @@ namespace Nethermind.Network.Test.P2P
 
         private static HelloMessage CreateHello() => new()
         {
+            ClientId = string.Empty,
             Capabilities = new ArrayPoolList<Capability>(1) { new(Protocol.Eth, 68) },
             NodeId = TestItem.PublicKeyB,
         };

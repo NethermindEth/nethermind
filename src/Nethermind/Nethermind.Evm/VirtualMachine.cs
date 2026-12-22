@@ -4,7 +4,6 @@
 using System;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
-using System.Globalization;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -486,8 +485,8 @@ public partial class VirtualMachine<TGasPolicy>(
                 ReturnDataBuffer = default;
             }
 
-            Exception? failure = null;
-            string? substateError = null;
+            Exception? failure;
+            string? substateError;
             try
             {
                 bool frameInitialized = TryExecuteFrameInitialization(_currentState, out CallResult callResult);
@@ -554,10 +553,15 @@ public partial class VirtualMachine<TGasPolicy>(
                 // If the current execution state is the top-level call, finalize tracing and return the result.
                 if (_currentState.IsTopLevel)
                 {
-                    if (SpecFlags.Eip7851(BlockExecutionContext.Spec) && !callResult.ShouldRevert) WritePendingDelegations(_currentState);
+                    bool isCreateSuccess = !callResult.ShouldRevert && _currentState.ExecutionType.IsAnyCreate();
+                    bool hasAdoptedCode = isCreateSuccess
+                        && CodeDepositHandler.HasAdoptedCode(BlockExecutionContext.Spec, _worldState, _currentState.Env.ExecutingAccount);
+                    byte[]? creationIndicator = SpecFlags.Eip7851(BlockExecutionContext.Spec) && !callResult.ShouldRevert
+                        ? WritePendingDelegations(_currentState, isCreateSuccess ? _currentState.Env.ExecutingAccount : null)
+                        : null;
                     // Restore reverted EIP-8037 state gas before the tracer observes the final gas remaining.
-                    substate = PrepareTopLevelSubstate(in callResult);
-                    if (IsTracingActions)
+                    substate = PrepareTopLevelSubstate(in callResult, hasAdoptedCode, creationIndicator);
+                    if (IsTracingActions && !(_currentState.ExecutionType.IsAnyCreate() && !callResult.IsException && !callResult.ShouldRevert))
                     {
                         TraceTransactionActionEnd(_currentState, callResult);
                     }
@@ -1008,7 +1012,12 @@ public partial class VirtualMachine<TGasPolicy>(
             return;
         }
 
-        if (!CodeDepositHandler.CalculateCost(spec, callResult.Output.Length, in previousState.Gas, out ulong executionDepositCost, out long stateDepositCost))
+        byte[]? pendingIndicator = SpecFlags.Eip7851(spec) && previousState.AccessTracker.PendingDelegations?.TryGetLatest(previousState.Env.ExecutingAccount, out PendingDelegation? pending) == true
+            ? pending.Code
+            : null;
+        ReadOnlyMemory<byte> code = CodeDepositHandler.SelectDepositCode(spec, callResult.Output, pendingIndicator, out bool invalidCode);
+
+        if (!CodeDepositHandler.CalculateCost(spec, code.Length, in previousState.Gas, out ulong executionDepositCost, out long stateDepositCost))
         {
             executionDepositCost = ulong.MaxValue;
             stateDepositCost = long.MaxValue;
@@ -1020,32 +1029,44 @@ public partial class VirtualMachine<TGasPolicy>(
             stateDepositCost = 0;
         }
 
-        bool invalidCode = CodeDepositHandler.CodeIsInvalid(spec, callResult.Output);
         TryChargeAndDepositCode(previousState, gasAvailableForCodeDeposit, ref previousStateSucceeded,
-            executionDepositCost, stateDepositCost, invalidCode, callResult.Output);
+            executionDepositCost, stateDepositCost, invalidCode, code);
     }
 
     /// <summary>EIP-7851: writes the latest pending delegation indicator of every account, then clears them, as the top-level frame ends successfully.</summary>
-    private void WritePendingDelegations(VmState<TGasPolicy> topLevelState)
+    /// <remarks>
+    /// The account a top-level creation creates is skipped: its creation consumes its indicator and deposits it once the
+    /// deposit is paid for, so the indicator is returned instead of written.
+    /// </remarks>
+    /// <param name="topLevelState">The top-level frame that ended.</param>
+    /// <param name="created">The account the top-level frame created, if it is a successful creation.</param>
+    /// <returns>The indicator pending for <paramref name="created"/>, if any.</returns>
+    private byte[]? WritePendingDelegations(VmState<TGasPolicy> topLevelState, Address? created)
     {
         PendingDelegationJournal? recorded = topLevelState.AccessTracker.PendingDelegations;
-        if (recorded is null || recorded.Count == 0) return;
+        if (recorded is null || recorded.Count == 0) return null;
 
         IReleaseSpec spec = BlockExecutionContext.Spec;
+        byte[]? creationIndicator = null;
         foreach (int index in recorded.LatestIndices)
         {
             PendingDelegation pending = recorded[index];
-            if (_worldState.GetCodeHash(pending.Address) != pending.CodeHash)
+            if (pending.Address == created)
+            {
+                creationIndicator = pending.Code;
+            }
+            else if (_worldState.GetCodeHash(pending.Address) != pending.CodeHash)
             {
                 _codeInfoRepository.InsertCode(_worldState, pending.Code, pending.Address, spec);
             }
         }
 
         recorded.Clear();
+        return creationIndicator;
     }
 
     [SkipLocalsInit]
-    protected TransactionSubstate PrepareTopLevelSubstate(scoped in CallResult callResult)
+    protected TransactionSubstate PrepareTopLevelSubstate(scoped in CallResult callResult, bool hasAdoptedCode, byte[]? creationIndicator)
     {
         if (callResult.ShouldRevert)
         {
@@ -1063,6 +1084,8 @@ public partial class VirtualMachine<TGasPolicy>(
             _logger)
         {
             ShouldRestoreRipemdTouch = _shouldRestoreRipemdTouch,
+            HasAdoptedCode = hasAdoptedCode,
+            CreationIndicator = creationIndicator,
         };
     }
 
@@ -1078,10 +1101,8 @@ public partial class VirtualMachine<TGasPolicy>(
         IReleaseSpec spec = BlockExecutionContext.Spec;
         Address callCodeOwner = previousState.Env.ExecutingAccount;
 
-        ulong stateSpill = TGasPolicy.CalculateStateGasSpill(in previousState.Gas, stateDepositCost);
+        bool hasEnoughGas = CodeDepositHandler.HasGasForDeposit(in previousState.Gas, gasAvailableForCodeDeposit, executionDepositCost, stateDepositCost, out ulong stateSpill);
         ulong codeDepositGasCost = executionDepositCost + stateSpill;
-        bool hasEnoughGas = gasAvailableForCodeDeposit >= executionDepositCost
-            && gasAvailableForCodeDeposit - executionDepositCost >= stateSpill;
         bool chargedCodeDeposit = false;
 
         if (hasEnoughGas && !invalidCode)
@@ -1143,7 +1164,7 @@ public partial class VirtualMachine<TGasPolicy>(
                 _txTracer.ReportActionRemainingGas(0);
                 if (!invalidCode)
                 {
-                    TraceCodeDepositError(spec, code.Length, gasAvailableForCodeDeposit, hasEnoughGas);
+                    CodeDepositHandler.TraceCodeDepositError(_txTracer, spec, code.Length, gasAvailableForCodeDeposit, hasEnoughGas);
                 }
                 _txTracer.ReportActionError(invalidCode ? EvmExceptionType.InvalidCode : EvmExceptionType.OutOfGas);
             }
@@ -1652,116 +1673,26 @@ public partial class VirtualMachine<TGasPolicy>(
     }
 
     /// <summary>
-    /// Reports the final outcome of a transaction action to the transaction tracer, taking into account
-    /// various conditions such as exceptions, reverts, and contract creation flows. For successful contract
-    /// creation, the method adjusts the available gas by the code deposit cost and validates the deployed code.
+    /// Reports the final outcome of the top-level action to the transaction tracer: its exception, its revert, or its
+    /// successful end. A successful top-level creation is ended by the transaction processor once its code deposit
+    /// settles, since the deposit can still fail it.
     /// </summary>
-    /// <param name="currentState">
-    /// The current EVM state, which contains the available gas, execution type, and target address.
-    /// </param>
-    /// <param name="spec">
-    /// The release specification that provides rules and parameters such as code deposit cost and code validation.
-    /// </param>
-    /// <param name="callResult">
-    /// The result of the executed call, including output bytes, exception and revert flags, and additional metadata.
-    /// </param>
+    /// <param name="currentState">The top-level EVM state, which holds the gas left.</param>
+    /// <param name="callResult">The result of the executed call, including output bytes and exception and revert flags.</param>
     [MethodImpl(MethodImplOptions.NoInlining)]
     protected void TraceTransactionActionEnd(VmState<TGasPolicy> currentState, in CallResult callResult)
     {
-        IReleaseSpec spec = BlockExecutionContext.Spec;
-        bool isCreateSuccess = currentState.ExecutionType.IsAnyCreate() && !callResult.IsException && !callResult.ShouldRevert;
-        // Adopted code (EIP-8298) has no return data to deposit, but is reported as the created code.
-        bool hasAdoptedCode = isCreateSuccess && CodeDepositHandler.HasAdoptedCode(spec, _worldState, currentState.Env.ExecutingAccount);
-        ReadOnlyMemory<byte> outputBytes = hasAdoptedCode ? ReadOnlyMemory<byte>.Empty : callResult.Output;
-
-        // Calculate the gas cost required for depositing the contract code based on the length of the output.
-        ulong codeDepositGasCost = 0;
-        bool hasEnoughGasForCodeDeposit = true;
-        if (isCreateSuccess)
-        {
-            if (CodeDepositHandler.CalculateCost(spec, outputBytes.Length, in currentState.Gas, out ulong executionDepositCost, out long stateDepositCost))
-            {
-                ulong remainingGas = TGasPolicy.GetRemainingGas(currentState.Gas);
-                ulong stateSpill = TGasPolicy.CalculateStateGasSpill(in currentState.Gas, stateDepositCost);
-                codeDepositGasCost = executionDepositCost + stateSpill;
-                hasEnoughGasForCodeDeposit = remainingGas >= executionDepositCost
-                    && remainingGas - executionDepositCost >= stateSpill;
-            }
-            else
-            {
-                codeDepositGasCost = ulong.MaxValue;
-                hasEnoughGasForCodeDeposit = false;
-            }
-        }
-
-        // If an exception occurred during execution, report the error immediately.
         if (callResult.IsException)
         {
             _txTracer.ReportActionError(callResult.ExceptionType);
         }
         else if (callResult.ShouldRevert)
         {
-            _txTracer.ReportActionRevert(TGasPolicy.GetRemainingGas(currentState.Gas), outputBytes);
-        }
-        // Process contract creation flows.
-        else if (currentState.ExecutionType.IsAnyCreate())
-        {
-            ulong gasAvailable = TGasPolicy.GetRemainingGas(currentState.Gas);
-            // EIP-3541 prefix validation precedes the EIP-170 size limit and deposit gas.
-            if (CodeDepositHandler.CodeIsInvalid(spec, outputBytes))
-            {
-                _txTracer.ReportActionRemainingGas(0);
-                _txTracer.ReportActionError(EvmExceptionType.InvalidCode);
-            }
-            // If available gas is insufficient to cover the code deposit cost...
-            else if (!hasEnoughGasForCodeDeposit)
-            {
-                // When the spec mandates charging for top-level creation, report an out-of-gas error,
-                // which consumes all the frame's gas.
-                if (spec.ChargeForTopLevelCreate)
-                {
-                    _txTracer.ReportActionRemainingGas(0);
-                    TraceCodeDepositError(spec, outputBytes.Length, gasAvailable, hasEnoughGas: false);
-                    _txTracer.ReportActionError(EvmExceptionType.OutOfGas);
-                }
-                // Otherwise, report a successful action end with the remaining gas.
-                else
-                {
-                    _txTracer.ReportActionEnd(gasAvailable, currentState.To, outputBytes);
-                }
-            }
-            // In the successful contract creation case, deduct the code deposit gas cost and report a normal action end.
-            else
-            {
-                ReadOnlyMemory<byte> createdCode = hasAdoptedCode ? _worldState.GetCode(currentState.Env.ExecutingAccount) : outputBytes;
-                _txTracer.ReportActionEnd(gasAvailable - codeDepositGasCost, currentState.To, createdCode);
-            }
+            _txTracer.ReportActionRevert(TGasPolicy.GetRemainingGas(currentState.Gas), callResult.Output);
         }
         else
         {
-            _txTracer.ReportActionEnd(TGasPolicy.GetRemainingGas(currentState.Gas), outputBytes);
-        }
-    }
-
-    /// <summary>Reports Geth's error for a code deposit that fails its size limit or its deposit gas.</summary>
-    /// <remarks>
-    /// Before EIP-8037, Geth charges the deposit before it checks the EIP-170 size (go-ethereum #33601), so oversized
-    /// code the frame cannot pay for runs out of code storage gas; from EIP-8037 the size is checked first. Every order
-    /// fails the frame alike, so it changes only the reported error. The pre-EIP-8037 price repeats
-    /// <see cref="CodeDepositHandler.CalculateCost(IReleaseSpec, int)"/>, which prices no oversized code.
-    /// </remarks>
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private void TraceCodeDepositError(IReleaseSpec spec, int codeLength, ulong gasAvailable, bool hasEnoughGas)
-    {
-        if (spec.LimitCodeSize && codeLength > spec.MaxCodeSize
-            && (spec.IsEip8037Enabled || gasAvailable >= GasCostOf.CodeDeposit * (ulong)codeLength))
-        {
-            _txTracer.ReportCodeDepositError(string.Create(CultureInfo.InvariantCulture,
-                $"max code size exceeded: code size {codeLength} limit {spec.MaxCodeSize}"));
-        }
-        else if (!hasEnoughGas)
-        {
-            _txTracer.ReportCodeDepositError("contract creation code storage out of gas");
+            _txTracer.ReportActionEnd(TGasPolicy.GetRemainingGas(currentState.Gas), callResult.Output);
         }
     }
 
@@ -2263,6 +2194,11 @@ public partial class VirtualMachine<TGasPolicy>(
     {
         VmState<TGasPolicy> vmState = VmState;
         _isInstructionTraceActive = true;
+        if (instruction == Instruction.SELFDESTRUCT && _txExecutionContext.FrameTxContext is not null)
+        {
+            gasCost = 0;
+            stackInputs = 0;
+        }
         tracer.StartOperation(programCounter, instruction, gasAvailable, vmState.Env);
         if (gasCost is ulong cost && IsTracingOperationStart)
             tracer.ForEach<ITraceOperationStart, (ulong Cost, int Head, int Inputs, int Growth)>(

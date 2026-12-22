@@ -3,6 +3,7 @@
 
 using Autofac;
 using Nethermind.Api.Steps;
+using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.Core;
 
@@ -21,6 +22,7 @@ public class BeaconApiModule : Module
 
         builder
             .AddSingleton<HeadSnapshotHolder, IBeaconApiConfig>(config => new HeadSnapshotHolder { CaptureState = config.Enabled })
+            .AddSingleton<ConfigSpecOverrides, BeaconChainSpec, IBeaconChainConfig, Lazy<BeaconNetworkConfig>>(ConfigSpecOverrides.For)
             .AddStep(typeof(StartBeaconApi));
 
         builder.RegisterType<BeaconApiHost>().SingleInstance();

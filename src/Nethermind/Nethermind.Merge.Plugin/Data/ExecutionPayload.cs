@@ -222,9 +222,8 @@ public class ExecutionPayload : IExecutionPayloadParams, IExecutionPayloadFactor
     /// <summary>
     /// Creates the execution block from payload.
     /// </summary>
-    /// <param name="totalDifficulty">A total difficulty of the block.</param>
     /// <returns>The decoded execution block or a decoding error.</returns>
-    public virtual Result<Block> TryGetBlock(UInt256? totalDifficulty = null)
+    public virtual Result<Block> TryGetBlock()
     {
         if (PayloadAttributes.GetWithdrawalsCountError(Withdrawals) is { } withdrawalsCountError)
         {
@@ -237,7 +236,7 @@ public class ExecutionPayload : IExecutionPayloadParams, IExecutionPayloadFactor
             return transactions.Error;
         }
 
-        Block block = new(BuildHeader(totalDifficulty), new BlockBody(transactions.Data, [], Withdrawals))
+        Block block = new(BuildHeader(), new BlockBody(transactions.Data, [], Withdrawals))
         {
             EncodedTransactions = Transactions
         };
@@ -251,7 +250,7 @@ public class ExecutionPayload : IExecutionPayloadParams, IExecutionPayloadFactor
     {
         if (PayloadAttributes.GetWithdrawalsCountError(Withdrawals) is not null) return null;
 
-        BlockHeader header = BuildHeader(totalDifficulty: null);
+        BlockHeader header = BuildHeader();
         if (BlockAccessList is { } encodedBlockAccessList) header.BlockAccessListHash = Keccak.Compute(encodedBlockAccessList);
         // EIP-1559: every engine payload has a base fee, so the hash includes it even when it is zero.
         return header.CalculateHash(RlpBehaviors.Eip1559Header);
@@ -259,7 +258,7 @@ public class ExecutionPayload : IExecutionPayloadParams, IExecutionPayloadFactor
 
     /// <summary>Builds the block header from the payload fields.</summary>
     /// <remarks>Does not set <see cref="BlockHeader.BlockAccessListHash"/>, which needs the block access list checked first.</remarks>
-    private protected virtual BlockHeader BuildHeader(UInt256? totalDifficulty) =>
+    private protected virtual BlockHeader BuildHeader() =>
         new(
             ParentHash,
             Keccak.OfAnEmptySequenceRlp,
@@ -280,7 +279,6 @@ public class ExecutionPayload : IExecutionPayloadParams, IExecutionPayloadFactor
             MixHash = PrevRandao,
             Author = FeeRecipient,
             IsPostMerge = true,
-            TotalDifficulty = totalDifficulty,
             WithdrawalsRoot = BuildWithdrawalsRoot(),
             TxRoot = TransactionsRoot ??= PendingRoot?.GetTransactionsRoot(Transactions) ?? TxTrie.CalculateRoot(Transactions),
         };

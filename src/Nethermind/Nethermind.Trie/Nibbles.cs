@@ -15,8 +15,6 @@ namespace Nethermind.Trie
     {
         private const int StackAllocLengthLimit = 255;
 
-        public static Nibble[] FromBytes(byte[] bytes) => FromBytes(bytes.AsSpan());
-
         public static Nibble[] FromBytes(params ReadOnlySpan<byte> bytes)
         {
             Nibble[] nibbles = new Nibble[2 * bytes.Length];

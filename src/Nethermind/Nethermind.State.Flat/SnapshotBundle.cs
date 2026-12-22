@@ -487,6 +487,39 @@ public sealed class SnapshotBundle : IDisposable
         }
     }
 
+    /// <summary>Whether the dedupe bloom marks the slot as queued, without marking it as <see cref="ShouldQueuePrewarm"/> does.</summary>
+    /// <remarks>A torn-down bundle reports the slot as queued, so the caller declines the prewarm.</remarks>
+    public bool IsPrewarmQueued(Address address, in UInt256 slot)
+    {
+        TransientResource? transientResource = TryLeaseTransientResource();
+        if (transientResource is null) return true;
+
+        try
+        {
+            return transientResource.IsPrewarmed(address, slot);
+        }
+        finally
+        {
+            transientResource.ReleaseLease();
+        }
+    }
+
+    /// <summary>Marks the slot as queued in the dedupe bloom, so <see cref="ShouldQueuePrewarm"/> skips it from now on.</summary>
+    public void MarkPrewarmQueued(Address address, in UInt256 slot)
+    {
+        TransientResource? transientResource = TryLeaseTransientResource();
+        if (transientResource is null) return;
+
+        try
+        {
+            transientResource.MarkPrewarmed(address, slot);
+        }
+        finally
+        {
+            transientResource.ReleaseLease();
+        }
+    }
+
     /// <summary>
     /// Takes a lease on the underlying <see cref="ReadOnlySnapshotBundle"/> for the duration of a trie warmer traversal.
     /// </summary>

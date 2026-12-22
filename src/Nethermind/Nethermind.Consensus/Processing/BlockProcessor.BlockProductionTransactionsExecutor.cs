@@ -303,7 +303,7 @@ namespace Nethermind.Consensus.Processing
 
             /// <summary>
             /// EIP-7928: the items transactions may add to the block access list, so that the end-of-block steps still fit
-            /// under <c>block_gas_limit / ITEM_COST</c>. Disabled when no block access list is built.
+            /// under <see cref="Eip7928Constants.MaxItems(ulong, IReleaseSpec)"/>. Disabled when no block access list is built.
             /// </summary>
             private BlockAccessListItemBudget CreateItemBudget(Block block)
             {
@@ -316,7 +316,7 @@ namespace Nethermind.Consensus.Processing
                 }
 
                 GeneratedBlockAccessList blockAccessList = balManager.GeneratedBlockAccessList;
-                long limit = (long)(block.Header.GasLimit / Eip7928Constants.ItemCost);
+                long limit = (long)Eip7928Constants.MaxItems(block.Header.GasLimit, _spec);
                 long reserve = BlockAccessListItemReserve.Calculate(block, _spec, stateProvider, blockAccessList)
                     + _learnedItemReserve;
                 // Only the pre-execution system calls are merged at this point, so the count is cheap.

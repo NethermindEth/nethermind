@@ -72,7 +72,7 @@ namespace Nethermind.Synchronization
         private readonly ulong _pivotNumber;
         private readonly Hash256 _pivotHash;
         private BlockHeader? _pivotHeader;
-        private CancellationTokenSource _rangeBroadcastCts = new();
+        private CancellationTokenSource? _rangeBroadcastCts;
         private Task _rangeBroadcastTask = Task.CompletedTask;
         private readonly Lock _rangeBroadcastLock = new();
 
@@ -140,7 +140,7 @@ namespace Nethermind.Synchronization
         }
 
         public ulong NetworkId => _blockTree.NetworkId;
-        public BlockHeader Genesis => _blockTree.Genesis;
+        public BlockHeader Genesis => _blockTree.Genesis ?? throw new InvalidOperationException("The genesis block is not loaded");
 
         public BlockHeader? Head
         {
@@ -151,7 +151,7 @@ namespace Nethermind.Synchronization
                     return null;
                 }
 
-                bool headIsGenesis = _blockTree.Head.Hash == _blockTree.Genesis.Hash;
+                bool headIsGenesis = _blockTree.Head.Hash == _blockTree.Genesis?.Hash;
                 if (headIsGenesis)
                 {
                     _pivotHeader ??= _blockTree.FindHeader(_pivotHash, BlockTreeLookupOptions.None);
@@ -162,6 +162,8 @@ namespace Nethermind.Synchronization
                     : _blockTree.Head?.Header;
             }
         }
+
+        public UInt256? GetTotalDifficulty(BlockHeader header) => _blockTree.GetTotalDifficulty(header);
 
         // The advertised range covers bodies and receipts, so the honest earliest is the later of the two
         // download frontiers - the block tree's boundary is only the truth once the pruner has published one.
@@ -188,15 +190,17 @@ namespace Nethermind.Synchronization
 
         private readonly Guid _sealValidatorUserGuid = Guid.NewGuid();
 
-        public void AddNewBlock(Block block, ISyncPeer nodeWhoSentTheBlock)
+        /// <summary>Handles a block gossiped in a NewBlock message.</summary>
+        /// <remarks>
+        /// <paramref name="totalDifficulty"/> is the value the peer announced and is not verified, yet it updates the peer's
+        /// head information and the block is relayed with it as received. This is retained from when total difficulty was
+        /// carried on the block header. The block tree never stores it: it calculates the block's total difficulty from
+        /// the parent when the block is suggested.
+        /// </remarks>
+        public void AddNewBlock(Block block, UInt256 totalDifficulty, ISyncPeer nodeWhoSentTheBlock)
         {
             if (!_gossipPolicy.CanGossipBlocks) return;
             if (block.Difficulty == 0) return; // don't gossip post merge blocks
-
-            if (block.TotalDifficulty is null)
-            {
-                throw new InvalidDataException("Cannot add a block with unknown total difficulty");
-            }
 
             if (block.Hash is null)
             {
@@ -218,7 +222,7 @@ namespace Nethermind.Synchronization
             // The other risky scenario (as happened in the past) is when we nor validate the TotalDifficulty
             // neither nullify it and then BlockTree may end up saving a header or block with incorrect value set.
             // This may lead to corrupted block tree history.
-            UpdatePeerInfoBasedOnBlockData(block, nodeWhoSentTheBlock);
+            UpdatePeerInfoBasedOnBlockData(block, totalDifficulty, nodeWhoSentTheBlock);
 
             // Now it is important that all the following checks happen after the peer information was updated
             // even if the block is not something that we want to include in the block tree
@@ -244,19 +248,14 @@ namespace Nethermind.Synchronization
 
             if (_recentlySuggested.Set(block.Hash, nodeWhoSentTheBlock))
             {
-                if (_specProvider.TerminalTotalDifficulty is not null && block.TotalDifficulty >= _specProvider.TerminalTotalDifficulty)
+                if (_specProvider.TerminalTotalDifficulty is not null && totalDifficulty >= _specProvider.TerminalTotalDifficulty)
                 {
-                    if (_logger.IsInfo) _logger.Info($"Peer {nodeWhoSentTheBlock:hide} sent block {block} with total difficulty {block.TotalDifficulty} higher than TTD {_specProvider.TerminalTotalDifficulty}");
+                    if (_logger.IsInfo) _logger.Info($"Peer {nodeWhoSentTheBlock:hide} sent block {block} with total difficulty {totalDifficulty} higher than TTD {_specProvider.TerminalTotalDifficulty}");
                 }
 
-                Block? parent = _blockTree.FindBlock(block.ParentHash);
+                Block? parent = block.ParentHash is null ? null : _blockTree.FindBlock(block.ParentHash);
                 if (parent is not null)
                 {
-                    // we null total difficulty for a block in a block tree as we don't trust the message
-                    UInt256? totalDifficulty = block.TotalDifficulty;
-
-                    // Recalculate total difficulty as we don't trust total difficulty from gossip
-                    block.Header.TotalDifficulty = parent.TotalDifficulty + block.Header.Difficulty;
                     if (!_blockValidator.ValidateSuggestedBlock(block, parent.Header, out _))
                     {
                         ThrowOnInvalidBlock(block, nodeWhoSentTheBlock);
@@ -267,25 +266,21 @@ namespace Nethermind.Synchronization
                         ThrowOnInvalidBlock(block, nodeWhoSentTheBlock);
                     }
 
-                    // we want to broadcast original block, lets check if TD changed
-                    Block blockToBroadCast = totalDifficulty == block.TotalDifficulty
-                        ? block
-                        : new(block.Header.Clone(), block.Body) { Header = { TotalDifficulty = totalDifficulty } };
-
-                    BroadcastBlock(blockToBroadCast, false, nodeWhoSentTheBlock);
+                    // The block tree calculates its own total difficulty; the announced one is broadcast as received.
+                    BroadcastBlock(block, totalDifficulty, false, nodeWhoSentTheBlock);
 
                     SyncMode syncMode = _syncModeSelector.Current;
                     bool notInStateSync = (syncMode & SyncMode.StateNodes) == SyncMode.None;
                     bool inWaitingForBlocks = (syncMode & SyncMode.WaitingForBlock) != SyncMode.None;
                     if (notInStateSync || inWaitingForBlocks)
                     {
-                        LogBlockAuthorNicely(block, nodeWhoSentTheBlock);
+                        LogBlockAuthorNicely(block, totalDifficulty, nodeWhoSentTheBlock);
                         SyncBlock(block, nodeWhoSentTheBlock);
                     }
                 }
                 else
                 {
-                    LogBlockAuthorNicely(block, nodeWhoSentTheBlock);
+                    LogBlockAuthorNicely(block, totalDifficulty, nodeWhoSentTheBlock);
                     if (_logger.IsDebug) _logger.Debug($"Peer {nodeWhoSentTheBlock:hide} sent block with unknown parent {block}, best suggested {_blockTree.BestSuggestedHeader}.");
                 }
             }
@@ -312,14 +307,14 @@ namespace Nethermind.Synchronization
             return _sealValidator.ValidateSeal(block.Header, true);
         }
 
-        private void UpdatePeerInfoBasedOnBlockData(Block block, ISyncPeer syncPeer)
+        private void UpdatePeerInfoBasedOnBlockData(Block block, UInt256 totalDifficulty, ISyncPeer syncPeer)
         {
-            if (syncPeer.TotalDifficulty is { } peerTD && (block.TotalDifficulty ?? UInt256.Zero) > peerTD)
+            if (syncPeer.TotalDifficulty is { } peerTD && totalDifficulty > peerTD)
             {
-                if (_logger.IsTrace) _logger.Trace($"ADD NEW BLOCK Updating header of {syncPeer:hide} from {syncPeer.HeadNumber} {syncPeer.TotalDifficulty} to {block.Number} {block.TotalDifficulty}");
+                if (_logger.IsTrace) _logger.Trace($"ADD NEW BLOCK Updating header of {syncPeer:hide} from {syncPeer.HeadNumber} {syncPeer.TotalDifficulty} to {block.Number} {totalDifficulty}");
                 syncPeer.HeadNumber = block.Number;
-                syncPeer.HeadHash = block.Hash;
-                syncPeer.TotalDifficulty = block.TotalDifficulty ?? syncPeer.TotalDifficulty;
+                syncPeer.HeadHash = block.Hash!;
+                syncPeer.TotalDifficulty = totalDifficulty;
             }
         }
 
@@ -331,12 +326,12 @@ namespace Nethermind.Synchronization
                 if (_logger.IsInfo) _logger.Info($"Skipped processing of discovered block {block}, block.IsPostMerge: {block.IsPostMerge}, current head: {_blockTree.Head}");
             }
 
-            if (_logger.IsTrace) _logger.Trace($"SyncServer SyncPeer {nodeWhoSentTheBlock:hide} SuggestBlock BestSuggestedBlock {_blockTree.BestSuggestedBody}, BestSuggestedBlock TD {_blockTree.BestSuggestedBody?.TotalDifficulty}, Block TD {block.TotalDifficulty}, Head: {_blockTree.Head}, Head: {_blockTree.Head?.TotalDifficulty}  Block {block.ToString(Block.Format.FullHashAndNumber)}");
+            if (_logger.IsTrace) _logger.Trace($"SyncServer SyncPeer {nodeWhoSentTheBlock:hide} SuggestBlock BestSuggestedBlock {_blockTree.BestSuggestedBody}, Head: {_blockTree.Head}  Block {block.ToString(Block.Format.FullHashAndNumber)}");
             AddBlockResult result = _blockTree.SuggestBlock(block, shouldSkipProcessing ? BlockTreeSuggestOptions.ForceDontSetAsMain : BlockTreeSuggestOptions.ShouldProcess);
             if (_logger.IsTrace) _logger.Trace($"SyncServer block {block.ToString(Block.Format.FullHashAndNumber)}, SuggestBlock result: {result}.");
         }
 
-        private void BroadcastBlock(Block block, bool allowHashes, ISyncPeer? nodeWhoSentTheBlock = null)
+        private void BroadcastBlock(Block block, UInt256 totalDifficulty, bool allowHashes, ISyncPeer? nodeWhoSentTheBlock = null)
         {
             if (!_gossipPolicy.CanGossipBlocks) return;
 
@@ -354,13 +349,13 @@ namespace Nethermind.Synchronization
                         {
                             if (_broadcastRandomizer.NextDouble() < broadcastRatio)
                             {
-                                NotifyOfNewBlock(peerInfo, peerInfo.SyncPeer, block, SendBlockMode.FullBlock);
+                                NotifyOfNewBlock(peerInfo, peerInfo.SyncPeer, block, totalDifficulty, SendBlockMode.FullBlock);
                                 counter++;
                                 minPeers--;
                             }
                             else if (allowHashes)
                             {
-                                NotifyOfNewBlock(peerInfo, peerInfo.SyncPeer, block, SendBlockMode.HashOnly);
+                                NotifyOfNewBlock(peerInfo, peerInfo.SyncPeer, block, totalDifficulty, SendBlockMode.HashOnly);
                             }
 
                             peerCount--;
@@ -382,7 +377,7 @@ namespace Nethermind.Synchronization
         /// Code from AndreaLanfranchi - https://github.com/NethermindEth/nethermind/pull/2078
         /// Generally it tries to find the sealer / miner name.
         /// </summary>
-        private void LogBlockAuthorNicely(Block block, ISyncPeer syncPeer)
+        private void LogBlockAuthorNicely(Block block, UInt256 totalDifficulty, ISyncPeer syncPeer)
         {
             StringBuilder sb = new();
             sb.Append($"Discovered new block {block.ToString(Block.Format.HashNumberAndTx)}");
@@ -402,7 +397,7 @@ namespace Nethermind.Synchronization
 
             if (_logger.IsDebug)
             {
-                sb.Append($", with difficulty {block.Difficulty}/{block.TotalDifficulty}");
+                sb.Append($", with difficulty {block.Difficulty}/{totalDifficulty}");
             }
 
             _logger.Info(sb.ToString());
@@ -750,9 +745,10 @@ namespace Nethermind.Synchronization
             }
 
             Block block = blockEventArgs.Block;
-            if ((_blockTree.BestSuggestedHeader?.TotalDifficulty ?? 0) <= block.TotalDifficulty)
+            UInt256? bestSuggestedTotalDifficulty = _blockTree.BestSuggestedHeader is { } bestSuggestedHeader ? _blockTree.GetTotalDifficulty(bestSuggestedHeader) : null;
+            if (_blockTree.GetTotalDifficulty(block.Header) is { } totalDifficulty && (bestSuggestedTotalDifficulty ?? 0) <= totalDifficulty)
             {
-                BroadcastBlock(block, true, _recentlySuggested.Get(block.Hash));
+                BroadcastBlock(block, totalDifficulty, true, _recentlySuggested.Get(block.Hash));
             }
         }
 
@@ -851,13 +847,13 @@ namespace Nethermind.Synchronization
                 _logger.Debug($"Broadcasting range update {earliest.Number}-{latest.Number} to {counter} peers.");
         }
 
-        private void NotifyOfNewBlock(PeerInfo? peerInfo, ISyncPeer syncPeer, Block broadcastedBlock, SendBlockMode mode)
+        private void NotifyOfNewBlock(PeerInfo? peerInfo, ISyncPeer syncPeer, Block broadcastedBlock, UInt256 totalDifficulty, SendBlockMode mode)
         {
             if (!_gossipPolicy.CanGossipBlocks) return;
 
             try
             {
-                syncPeer.NotifyOfNewBlock(broadcastedBlock, mode);
+                syncPeer.NotifyOfNewBlock(broadcastedBlock, totalDifficulty, mode);
             }
             catch (Exception e)
             {
@@ -877,7 +873,7 @@ namespace Nethermind.Synchronization
             }
         }
 
-        private void OnNotifyPeerBlock(object? sender, PeerBlockNotificationEventArgs e) => NotifyOfNewBlock(null, e.SyncPeer, e.Block, SendBlockMode.FullBlock);
+        private void OnNotifyPeerBlock(object? sender, PeerBlockNotificationEventArgs e) => NotifyOfNewBlock(null, e.SyncPeer, e.Block, e.TotalDifficulty, SendBlockMode.FullBlock);
 
         private void StopNotifyingPeersAboutNewBlocks()
         {
