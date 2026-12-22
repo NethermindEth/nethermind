@@ -296,6 +296,23 @@ public partial class DebugRpcModuleTests
                 yield return new TestCaseData(json, value, segmented);
     }
 
+    [Test]
+    public async Task Debug_getChainLevel_reports_the_total_difficulty_of_a_newly_processed_block()
+    {
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).Build();
+        BlockHeader head = chain.BlockTree.Head!.Header;
+        UInt256? totalDifficulty = chain.BlockTree.GetTotalDifficulty(head);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(totalDifficulty, Is.GreaterThan(UInt256.Zero), "precondition: the head has a known positive total difficulty");
+            Assert.That(chain.BlockTree.FindLevel(head.Number)!.FindBlockInfo(head.Hash!)!.TotalDifficulty, Is.EqualTo(UInt256.Zero), "precondition: the block info stores none");
+        }
+
+        ResultWrapper<ChainLevelForRpc> result = chain.DebugRpcModule.debug_getChainLevel((long)head.Number);
+
+        Assert.That(result.Data.BlockInfos.Single(blockInfo => blockInfo.BlockHash == head.Hash).TotalDifficulty, Is.EqualTo(totalDifficulty));
+    }
+
     [TestCaseSource(nameof(ValidTransactionIndices))]
     public void Trace_options_read_transaction_index_quantities(string json, ulong? expected, bool segmented) =>
         Assert.That(ReadTransactionIndex(json, segmented), Is.EqualTo(expected));

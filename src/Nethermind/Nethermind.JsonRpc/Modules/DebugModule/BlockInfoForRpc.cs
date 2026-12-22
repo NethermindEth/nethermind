@@ -7,11 +7,11 @@ using Nethermind.Int256;
 
 namespace Nethermind.JsonRpc.Modules.DebugModule
 {
-    public class BlockInfoForRpc(BlockInfo blockInfo)
+    public class BlockInfoForRpc(BlockInfo blockInfo, UInt256 totalDifficulty)
     {
         public Hash256 BlockHash { get; set; } = blockInfo.BlockHash;
 
-        public UInt256 TotalDifficulty { get; set; } = blockInfo.TotalDifficulty;
+        public UInt256 TotalDifficulty { get; set; } = totalDifficulty;
 
         public bool WasProcessed { get; set; } = blockInfo.WasProcessed;
 

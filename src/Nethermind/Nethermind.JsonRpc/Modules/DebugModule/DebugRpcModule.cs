@@ -82,10 +82,19 @@ public class DebugRpcModule(
         {
             return ResultWrapper<ChainLevelForRpc>.Fail($"Chain level must be non-negative (got {number})", ErrorCodes.InvalidParams);
         }
-        ChainLevelInfo? levelInfo = debugBridge.GetLevelInfo((ulong)number);
+        ulong levelNumber = (ulong)number;
+        ChainLevelInfo? levelInfo = debugBridge.GetLevelInfo(levelNumber);
         return levelInfo is null
             ? ResultWrapper<ChainLevelForRpc>.Fail($"Chain level {number} does not exist", ErrorCodes.ResourceNotFound)
-            : ResultWrapper<ChainLevelForRpc>.Success(new ChainLevelForRpc(levelInfo));
+            : ResultWrapper<ChainLevelForRpc>.Success(new ChainLevelForRpc(levelInfo, blockInfo => GetTotalDifficulty(blockInfo.BlockHash, levelNumber)));
+    }
+
+    private UInt256 GetTotalDifficulty(Hash256 blockHash, ulong number)
+    {
+        BlockHeader? header = blockFinder.FindHeader(blockHash, BlockTreeLookupOptions.DoNotCreateLevelIfMissing, number);
+        if (header is null) return UInt256.Zero;
+
+        return blockFinder.GetTotalDifficulty(header) ?? UInt256.Zero;
     }
 
     public ResultWrapper<int> debug_deleteChainSlice(in long startNumber, bool force = false) =>
