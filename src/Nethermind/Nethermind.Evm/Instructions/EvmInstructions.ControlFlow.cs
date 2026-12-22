@@ -519,7 +519,7 @@ public static partial class EvmInstructions
             {
                 if (TTracingInst.IsActive)
                 {
-                    traceTransientCreateCost += TransientCreateBalanceWriteCost<TSpec>(in original, in result);
+                    traceTransientCreateCost += TransientCreateBalanceWriteCost(TSpec.IsEip8038Enabled, in original, in result);
                     if (TEip8037.IsActive) traceStateGasCost += TransientCreateBalanceStateCost<TGasPolicy>(in original, in result, UInt256.Zero);
                 }
                 if (!vm.TryChargeTransientCreateBalanceChange(vmState, ref gas, in original, in result, UInt256.Zero))
@@ -534,7 +534,7 @@ public static partial class EvmInstructions
                 UInt256 inheritorBalance = state.GetBalance(inheritor);
                 if (TTracingInst.IsActive)
                 {
-                    traceTransientCreateCost += TransientCreateBalanceWriteCost<TSpec>(in original, in inheritorBalance);
+                    traceTransientCreateCost += TransientCreateBalanceWriteCost(TSpec.IsEip8038Enabled, in original, in inheritorBalance);
                     if (TEip8037.IsActive) traceStateGasCost += TransientCreateBalanceStateCost<TGasPolicy>(in original, in inheritorBalance, inheritorBalance + result);
                 }
                 if (!vm.TryChargeTransientCreateBalanceChange(vmState, ref gas, in original, in inheritorBalance, inheritorBalance + result))
@@ -601,9 +601,9 @@ public static partial class EvmInstructions
         };
 
     /// <summary>The ACCOUNT_WRITE execution gas EIP-8360 charges when a TCREATE account first moves away from its original balance.</summary>
-    /// <remarks>SELFDESTRUCT calls this only for a non-zero transfer, so the balance always changes.</remarks>
-    private static ulong TransientCreateBalanceWriteCost<TSpec>(in UInt256 original, in UInt256 current) where TSpec : struct, ISelfDestructSpec =>
-        TSpec.IsEip8038Enabled && current == original ? Eip8038Constants.AccountWrite : 0;
+    /// <remarks>SELFDESTRUCT and PAY call this only for a non-zero transfer, so the balance always changes.</remarks>
+    private static ulong TransientCreateBalanceWriteCost(bool isEip8038Enabled, in UInt256 original, in UInt256 current) =>
+        isEip8038Enabled && current == original ? Eip8038Constants.AccountWrite : 0;
 
     /// <summary>The signed state gas EIP-8360 charges for a TCREATE account's balance change under EIP-8037: NEW_ACCOUNT
     /// when the balance leaves a zero original balance, and a refill of it when the balance returns to zero.</summary>

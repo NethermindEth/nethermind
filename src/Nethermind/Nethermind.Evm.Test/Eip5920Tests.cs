@@ -71,12 +71,12 @@ public class Eip5920Tests : VirtualMachineTestsBase
 
     private ulong PayCost(byte[] code) => OpcodeCost(code, Instruction.PAY);
 
-    // Gas charged at the opcode's step, per the debug_trace* struct log.
+    // Gas charged at the opcode's step, per the debug_trace* struct log: its execution cost and its EIP-8037 state gas.
     private ulong OpcodeCost(byte[] code, Instruction opcode)
     {
         foreach (GethTxTraceEntry entry in ExecuteAndTrace(GasLimit, code).Entries)
         {
-            if (entry.Opcode == opcode.ToString()) return entry.GasCost;
+            if (entry.Opcode == opcode.ToString()) return entry.GasCost + (ulong)entry.StateGasCost;
         }
 
         throw new InvalidOperationException($"{opcode} was not traced");
@@ -277,13 +277,14 @@ public class Eip5920Tests : VirtualMachineTestsBase
         }
     }
 
-    /// <remarks>As for CALL, the frame's reservoir is taken after the NEW_ACCOUNT charge, and the step keeps that charge
-    /// when the balance check fails and refills it.</remarks>
+    /// <remarks>As for CALL, the frame's reservoir is taken after the NEW_ACCOUNT charge, the step keeps that charge
+    /// when the balance check fails and refills it, and the step's cost leaves it out when gas_left pays for it.</remarks>
     [Test]
-    public void Geth_traces_report_pay_state_gas([Values] bool withinBalance)
+    public void Geth_traces_report_pay_state_gas([Values] bool withinBalance, [Values] bool reservoirFunded)
     {
         const ulong reservoirLeft = 1000;
-        (Block block, Transaction transaction) = PrepareTx(Activation, Eip7825Constants.DefaultTxGasLimitCap + NewAccountCost + reservoirLeft,
+        (Block block, Transaction transaction) = PrepareTx(Activation,
+            reservoirFunded ? Eip7825Constants.DefaultTxGasLimitCap + NewAccountCost + reservoirLeft : GasLimit,
             Pay(Prepare.EvmCode, Missing, withinBalance ? 7 : UInt256.MaxValue).STOP().Done, blockGasLimit: 2 * Eip7825Constants.DefaultTxGasLimitCap);
         using NativeCallTracer callTracer = new(transaction, Spec, GethTraceOptions.Default);
         GethLikeTxMemoryTracer structLogger = new(transaction, GethTraceOptions.Default);
@@ -293,10 +294,12 @@ public class Eip5920Tests : VirtualMachineTestsBase
         using GethLikeTxTrace callTrace = callTracer.BuildResult();
         using GethLikeTxTrace structLogs = structLogger.BuildResult();
         NativeCallTracerCallFrame pay = ((NativeCallTracerCallFrame)callTrace.CustomTracerResult!.Value).Calls.Single();
+        GethTxTraceEntry step = structLogs.Entries.Single(static e => e.Opcode == nameof(Instruction.PAY));
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(pay.StateGasReservoir, Is.EqualTo(reservoirLeft));
-            Assert.That(structLogs.Entries.Single(static e => e.Opcode == nameof(Instruction.PAY)).StateGasCost, Is.EqualTo(GasCostOf.NewAccountState));
+            Assert.That(pay.StateGasReservoir, Is.EqualTo(reservoirFunded ? reservoirLeft : 0));
+            Assert.That(step.StateGasCost, Is.EqualTo(GasCostOf.NewAccountState));
+            Assert.That(step.GasCost, Is.EqualTo(ColdAccess + ValueCost));
         }
     }
 

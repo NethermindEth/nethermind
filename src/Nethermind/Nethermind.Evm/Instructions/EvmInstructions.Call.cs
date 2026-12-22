@@ -425,10 +425,13 @@ public static partial class EvmInstructions
         IReleaseSpec spec = vm.Spec;
         IWorldState state = vm.WorldState;
 
+        // EIP-8037: the step's execution charge, summed apart from the state gas the step may draw from gas_left or refill it with.
+        ulong traceGasCost = TTracingInst.IsActive && TEip8037.IsActive ? TGasPolicy.GetRemainingGas(in gas) : 0;
         if (hasValueTransfer && !TGasPolicy.UpdateGas(ref gas, TSpec.IsEip8038Enabled ? Eip8038Constants.AccountWrite : GasCostOf.CallValue))
             goto OutOfGas;
         if (!TSpec.TryConsumeAccountAccessGas<TGasPolicy>(ref gas, spec, in vmState.AccessTracker, target))
             goto OutOfGas;
+        if (TTracingInst.IsActive && TEip8037.IsActive) traceGasCost -= TGasPolicy.GetRemainingGas(in gas);
 
         // EIP-8279: meter the target's block access list entry.
         if (TSpec.IsEip8279Enabled && !vm.TryMeterBalAddress(target)) goto OutOfGas;
@@ -468,7 +471,10 @@ public static partial class EvmInstructions
                 if (!vm.TryChargeTransientCreateBalanceChange(vmState, ref gas, in original, in executingBalance, executingBalance - value))
                     goto OutOfGas;
                 if (TTracingInst.IsActive && TEip8037.IsActive)
+                {
+                    traceGasCost += TransientCreateBalanceWriteCost(TSpec.IsEip8038Enabled, in original, in executingBalance);
                     traceStateGasCost += TransientCreateBalanceStateCost<TGasPolicy>(in original, in executingBalance, executingBalance - value);
+                }
             }
 
             if (vmState.AccessTracker.IsTransientCreate(state, target, out original))
@@ -477,11 +483,18 @@ public static partial class EvmInstructions
                 if (!vm.TryChargeTransientCreateBalanceChange(vmState, ref gas, in original, in targetBalance, targetBalance + value))
                     goto OutOfGas;
                 if (TTracingInst.IsActive && TEip8037.IsActive)
+                {
+                    traceGasCost += TransientCreateBalanceWriteCost(TSpec.IsEip8038Enabled, in original, in targetBalance);
                     traceStateGasCost += TransientCreateBalanceStateCost<TGasPolicy>(in original, in targetBalance, targetBalance + value);
+                }
             }
 
             if (TTracingInst.IsActive && TEip8037.IsActive) vm.TraceOperationStateGasCost(traceStateGasCost);
         }
+
+        // EIP-8037: as for CALL, the step's cost is its execution charge alone. No charge can fail past this point, so a
+        // halting step reports none.
+        if (TTracingInst.IsActive && TEip8037.IsActive) vm.TraceOperationGasCost(traceGasCost);
 
         // Traced as a zero-gas CALL that runs no code.
         bool reportsAction = vm.IsTracingActions;

@@ -523,7 +523,11 @@ public class Eip8360Tests : VirtualMachineTestsBase
         }
     }
 
-    /// <remarks>The transfers pay no NEW_ACCOUNT, so the step's state gas is the EIP-8360 balance change alone.</remarks>
+    /// <remarks>
+    /// The transfers pay no NEW_ACCOUNT, so the step's state gas is the EIP-8360 balance change alone. The transaction
+    /// has no reservoir, so that state gas moves gas_left, and PAY's cost still holds its execution charge alone: the
+    /// value charge, the target's access and the ACCOUNT_WRITE of a balance that leaves its original value.
+    /// </remarks>
     [Test]
     public void Struct_log_reports_the_state_gas_of_a_tcreate_balance_change(
         [Values(Instruction.SELFDESTRUCT, Instruction.PAY)] Instruction opcode, [Values] bool fromTransientCreate)
@@ -536,7 +540,14 @@ public class Eip8360Tests : VirtualMachineTestsBase
 
         using GethLikeTxTrace trace = tracer.BuildResult();
         GethTxTraceEntry step = trace.Entries.Single(e => e.Opcode == opcode.ToString());
-        Assert.That(step.StateGasCost, Is.EqualTo(fromTransientCreate ? -GasCostOf.NewAccountState : GasCostOf.NewAccountState));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(step.StateGasCost, Is.EqualTo(fromTransientCreate ? -GasCostOf.NewAccountState : GasCostOf.NewAccountState));
+            if (opcode == Instruction.PAY)
+                Assert.That(step.GasCost, Is.EqualTo(fromTransientCreate
+                    ? Eip8038Constants.AccountWrite + Eip8038Constants.ColdAccountAccess
+                    : 2 * Eip8038Constants.AccountWrite + Eip8038Constants.WarmAccess));
+        }
     }
 
     [Test]
