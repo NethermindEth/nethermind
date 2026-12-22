@@ -14,7 +14,9 @@ using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
 using Nethermind.Logging;
+using Nethermind.Serialization.Json;
 using Nethermind.Specs;
+using Nethermind.Specs.ChainSpecStyle;
 using Nethermind.Specs.Forks;
 using Nethermind.Specs.Test;
 using NUnit.Framework;
@@ -257,42 +259,49 @@ public sealed class ArkivBlockValidatorTests
     }
 
     /// <summary>
-    /// A type-3 transaction with an empty list of blob versioned hashes, its destination and blob fee cap set.
+    /// Type-3 transactions whose blob versioned hashes have the given versions, their destination and blob fee cap set.
     /// arkiv-reth v1.0.0 accepts a block carrying one; Nethermind's stock rule, which the pool keeps, refuses it.
     /// </summary>
-    [Test]
-    public void Accepts_blob_transaction_without_blobs()
+    [TestCase(new byte[0])]
+    [TestCase(new byte[] { 0 })]
+    [TestCase(new byte[] { 1, 2 })]
+    public void Accepts_blob_hash_lists_the_stock_rule_refuses(byte[] versions)
     {
-        Transaction transaction = BuildBlobTransaction([]);
+        Transaction transaction = BuildBlobTransaction([.. versions.Select(BlobHash)]);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(new ArkivTransactionValidator(ChainId).IsWellFormed(transaction, Spec).AsBool(), Is.True);
-            Assert.That(new TxValidator(ChainId).IsWellFormed(transaction, Spec).Error, Is.EqualTo(TxErrorMessages.BlobTxMissingBlobs));
+            Assert.That(new ArkivTransactionValidator(ChainId).IsWellFormed(transaction, Spec).Error, Is.Null);
+            Assert.That(new TxValidator(ChainId).IsWellFormed(transaction, Spec).Error,
+                Is.EqualTo(versions.Length == 0 ? TxErrorMessages.BlobTxMissingBlobs : TxErrorMessages.InvalidBlobVersionedHashVersion));
         }
     }
 
-    /// <summary>The controls for the case above: every other blob field check is the stock one.</summary>
+    /// <summary>
+    /// Rabdi's chain spec allows nine blobs a block, as arkiv-reth v1.0.0 does; the dev genesis of the other tests
+    /// names no blob schedule, which leaves Nethermind at Cancun's six.
+    /// </summary>
+    [Test]
+    public void Rabdi_blocks_carry_up_to_nine_blobs()
+    {
+        ChainSpec chainSpec = new ChainSpecFileLoader(new EthereumJsonSerializer(), LimboLogs.Instance).LoadEmbeddedOrFromFile(RabdiFixture.GenesisFile);
+
+        Assert.That(new ChainSpecBasedSpecProvider(chainSpec).GetFinalSpec().MaxBlobCount, Is.EqualTo(9));
+    }
+
+    /// <summary>The controls for the hash lists above: the other blob field checks are the stock ones.</summary>
     [TestCase("no destination", TxErrorMessages.TxMissingTo)]
     [TestCase("no blob fee cap", null)]
     [TestCase("no blob list", null)]
-    [TestCase("a hash of another version", TxErrorMessages.InvalidBlobVersionedHashVersion)]
-    [TestCase("a hash of 31 bytes", null)]
     [TestCase("more blobs than a transaction may carry", null)]
     public void Refuses_blob_transactions_the_stock_rules_refuse(string shape, string? expected)
     {
-        byte[] wrongVersion = new byte[32];
-        wrongVersion[0] = 2;
-        byte[] kzgVersion = new byte[32];
-        kzgVersion[0] = 1;
         Transaction transaction = shape switch
         {
             "no destination" => BuildBlobTransaction([], static tx => tx.To = null),
             "no blob fee cap" => BuildBlobTransaction([], static tx => tx.MaxFeePerBlobGas = null),
             "no blob list" => BuildBlobTransaction([], static tx => tx.BlobVersionedHashes = null),
-            "a hash of another version" => BuildBlobTransaction([wrongVersion]),
-            "a hash of 31 bytes" => BuildBlobTransaction([new byte[31]]),
-            _ => BuildBlobTransaction([.. Enumerable.Repeat(kzgVersion, (int)Spec.MaxBlobsPerTx + 1)]),
+            _ => BuildBlobTransaction([.. Enumerable.Repeat(BlobHash(1), (int)Spec.MaxBlobsPerTx + 1)]),
         };
 
         ValidationResult stock = new TxValidator(ChainId).IsWellFormed(transaction, Spec);
@@ -304,6 +313,8 @@ public sealed class ArkivBlockValidatorTests
             if (expected is not null) Assert.That(arkiv.Error, Is.EqualTo(expected));
         }
     }
+
+    private static byte[] BlobHash(byte version) => [version, .. new byte[31]];
 
     private static Hash256[] ManyKeys(int count) => [.. Enumerable.Repeat(new Hash256(Enumerable.Repeat((byte)1, 32).ToArray()), count)];
 
