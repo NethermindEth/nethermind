@@ -319,6 +319,6 @@ public class TaikoHeaderValidator(
         return base.ValidateBlobGasFields(header, spec, ref error);
     }
 
-    protected override bool ValidateExcessBlobGas(BlockHeader header, BlockHeader parent, IReleaseSpec spec, ref string? error) =>
+    protected override bool ValidateExcessBlobGas(BlockHeader header, BlockHeader? parent, IReleaseSpec spec, ref string? error) =>
         ((ITaikoReleaseSpec)spec).IsUnzenEnabled || base.ValidateExcessBlobGas(header, parent, spec, ref error);
 }

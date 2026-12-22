@@ -348,7 +348,7 @@ namespace Nethermind.Consensus.Processing
             Block? block = data.Block;
             if (block is null) return;
 
-            ulong blockNumber = data.Block.Number;
+            ulong blockNumber = block.Number;
             double chunkMGas = (_chunkMGas += data.GasUsed / 1_000_000.0);
 
             // We want the rate here
@@ -403,9 +403,9 @@ namespace Nethermind.Consensus.Processing
             long cachedContractsUsed = (_cachedContractsUsed += data.CurrentCachedContractsUsed - data.StartCachedContractsUsed);
 
             Address beneficiary = block.Header.GasBeneficiary ?? Address.Zero;
-            Transaction lastTx = txs.Length > 0 ? txs[^1] : null;
+            Transaction? lastTx = txs.Length > 0 ? txs[^1] : null;
             bool isMev = false;
-            if (lastTx?.To is not null && (lastTx.SenderAddress == beneficiary || _alternateMevPayees.Contains(lastTx.SenderAddress)))
+            if (lastTx is { To: not null, SenderAddress: { } lastTxSender } && (lastTxSender == beneficiary || _alternateMevPayees.Contains(lastTxSender)))
             {
                 // Mev reward with in last tx
                 isMev = true;
@@ -607,11 +607,11 @@ namespace Nethermind.Consensus.Processing
             {
                 try
                 {
-                    if (!isMev) return CalculateBalanceChange(data.BaseBlock, block.Header, beneficiary);
+                    if (!isMev || lastTx?.To is not { } lastTxRecipient) return CalculateBalanceChange(data.BaseBlock, block.Header, beneficiary);
 
                     // Sometimes the beneficiary has done their own balance changing tx
                     // So prefer the mev reward tx value
-                    return lastTx.Value.IsZero ? CalculateBalanceChange(data.BaseBlock, block.Header, lastTx.To) : lastTx.Value;
+                    return lastTx.Value.IsZero ? CalculateBalanceChange(data.BaseBlock, block.Header, lastTxRecipient) : lastTx.Value;
                 }
                 // The report runs later on the thread pool, so pruning may have removed the state it reads.
                 catch (Nethermind.Trie.MissingTrieNodeException ex)
@@ -905,7 +905,7 @@ namespace Nethermind.Consensus.Processing
 
         protected class BlockData
         {
-            public Block Block;
+            public Block? Block;
             public BlockHeader? BaseBlock;
             public long BlockCount;
             public ulong FirstBlockNumber;

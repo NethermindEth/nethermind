@@ -90,21 +90,22 @@ namespace Nethermind.Consensus.Validators
             IReleaseSpec spec;
             error = null;
             bool orphaned = typeof(TOrphaned) == typeof(OnFlag);
-            parent = orphaned ? null : parent!;
+            // Past ValidateParent, a null parent means an orphaned header or genesis: the parent-relative checks don't apply.
+            if (orphaned) parent = null;
 
             // bool gasLimitAboveAbsoluteMinimum = header.GasLimit >= 125000; // described in the YellowPaper but not followed
             return ValidateFieldLimit(header, ref error)
                    && (!validateHash || ValidateHash(header, ref error))
                    && ValidateExtraData(header, spec = _specProvider.GetSpec(header), isUncle, ref error)
                    && (orphaned || ValidateParent(header, parent, ref error))
-                   && (orphaned || ValidateBlockNumber(header, parent, ref error))
-                   && (orphaned || ValidateDifficulty(header, parent, ref error))
-                   && (orphaned || ValidateSeal(header, parent, isUncle, ref error))
+                   && (parent is null || ValidateBlockNumber(header, parent, ref error))
+                   && (parent is null || ValidateDifficulty(header, parent, ref error))
+                   && (parent is null || ValidateSeal(header, parent, isUncle, ref error))
                    && ValidateGasUsed(header, ref error)
-                   && (orphaned || ValidateGasLimitRange(header, parent, spec, ref error))
-                   && (orphaned || ValidateTimestamp(header, parent, ref error))
+                   && (parent is null || ValidateGasLimitRange(header, parent, spec, ref error))
+                   && (parent is null || ValidateTimestamp(header, parent, ref error))
                    && ValidateBaseFeeActivation(header, spec, ref error)
-                   && (orphaned || Validate1559(header, parent, spec, ref error))
+                   && (parent is null || Validate1559(header, parent, spec, ref error))
                    && ValidateWithdrawalsRoot(header, spec, ref error)
                    && ValidateBlobGasFields(header, spec, ref error)
                    && (orphaned || ValidateExcessBlobGas(header, parent, spec, ref error))
@@ -219,9 +220,6 @@ namespace Nethermind.Consensus.Validators
 
         protected bool ValidateBlockNumber(BlockHeader header, BlockHeader parent, ref string? error)
         {
-            // No parent-relative block-number check at genesis (parent is null only when ValidateParent already accepted genesis).
-            if (parent is null) return true;
-
             if (header.Number != parent.Number + 1)
             {
                 if (_logger.IsWarn) _logger.Warn($"Invalid block header ({header.Hash}) - block number is not parent + 1");
@@ -318,10 +316,6 @@ namespace Nethermind.Consensus.Validators
 
         protected virtual bool ValidateGasLimitRange(BlockHeader header, BlockHeader parent, IReleaseSpec spec, ref string? error)
         {
-            // ValidateParent (called earlier in the chain) accepts a null parent only for genesis.
-            // Gas-limit-vs-parent comparisons don't apply at genesis, so skip them.
-            if (parent is null) return true;
-
             ulong adjustedParentGasLimit = Eip1559GasLimitAdjuster.AdjustGasLimit(spec, parent.GasLimit, header.Number);
             ulong maxGasLimitDifference = adjustedParentGasLimit / spec.GasLimitBoundDivisor;
 
@@ -354,9 +348,6 @@ namespace Nethermind.Consensus.Validators
 
         protected virtual bool ValidateTimestamp(BlockHeader header, BlockHeader parent, ref string? error)
         {
-            // No parent-relative timestamp check at genesis (parent is null only when ValidateParent already accepted genesis).
-            if (parent is null) return true;
-
             bool timestampMoreThanAtParent = header.Timestamp > parent.Timestamp;
             if (!timestampMoreThanAtParent)
             {
@@ -419,10 +410,10 @@ namespace Nethermind.Consensus.Validators
         }
 
         /// <summary>
-        /// Checks that <see cref="BlockHeader.ExcessBlobGas"/> matches the value derived from <paramref name="parent"/>.
+        /// Checks that <see cref="BlockHeader.ExcessBlobGas"/> matches the value derived from <paramref name="parent"/>, or the genesis value when <paramref name="parent"/> is <see langword="null"/>.
         /// </summary>
         /// <remarks>Assumes <see cref="ValidateBlobGasFields"/> has passed.</remarks>
-        protected virtual bool ValidateExcessBlobGas(BlockHeader header, BlockHeader parent, IReleaseSpec spec, ref string? error)
+        protected virtual bool ValidateExcessBlobGas(BlockHeader header, BlockHeader? parent, IReleaseSpec spec, ref string? error)
         {
             if (!spec.IsEip4844Enabled)
             {
@@ -440,7 +431,7 @@ namespace Nethermind.Consensus.Validators
             return true;
         }
 
-        protected virtual ulong? CalculateExcessBlobGas(BlockHeader parent, IReleaseSpec spec) =>
+        protected virtual ulong? CalculateExcessBlobGas(BlockHeader? parent, IReleaseSpec spec) =>
             BlobGasCalculator.CalculateExcessBlobGas(parent, spec);
 
         protected bool ValidateBlockAccessListHash(BlockHeader header, IReleaseSpec spec, ref string? error)

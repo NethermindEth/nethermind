@@ -222,7 +222,7 @@ public class StatelessBlockTree : IBlockTree, IBlockhashCache, IHeaderFinder, IS
     public void RecalculateTreeLevels()
         => throw new NotSupportedException();
 
-    public (ulong BlockNumber, Hash256 BlockHash) SyncPivot
+    public (ulong BlockNumber, Hash256? BlockHash) SyncPivot
     {
         get => throw new NotSupportedException();
         set => throw new NotSupportedException();
