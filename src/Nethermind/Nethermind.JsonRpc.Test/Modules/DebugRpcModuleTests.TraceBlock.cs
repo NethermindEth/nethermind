@@ -526,7 +526,7 @@ public partial class DebugRpcModuleTests
             Assert.That((int?)json["error"]?["code"], Is.EqualTo(ErrorCodes.InvalidInput), response);
             Assert.That((string?)json["error"]?["message"], Is.EqualTo(setupFailure ? "Error: ordinary setup failure" : "execution timeout"), response);
             Assert.That(json["result"], Is.Null, response);
-            Assert.That(clock.Timers, Has.Count.EqualTo(setupFailure ? 0 : expiry == "before" ? 2 : 1));
+            Assert.That(clock.Timers, Has.Count.EqualTo(!setupFailure && expiry == "before" ? 2 : 1));
             Assert.That(clock.Timers.TrueForAll(timer => timer.Disposed), Is.True);
         }
     }
