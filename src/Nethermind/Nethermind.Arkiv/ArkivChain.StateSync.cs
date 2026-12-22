@@ -135,7 +135,7 @@ public sealed partial class ArkivChain
 
             string file = Path.Combine(ServedRoot, $"{block.Number:D12}-{block.Hash}");
             unfinished = file + PartialSuffix;
-            byte[] exported = ExportState(database, unfinished);
+            byte[] exported = ArkivNative.ExportState(database, unfinished, _exportControl.Values);
             // commit | state root | rows | bytes
             Hash256 root = new(exported.AsSpan(sizeof(ulong), Hash256.Size));
             ulong rows = BinaryPrimitives.ReadUInt64LittleEndian(exported.AsSpan(sizeof(ulong) + Hash256.Size));
@@ -165,8 +165,6 @@ public sealed partial class ArkivChain
             if (unfinished is not null) File.Delete(unfinished);
         }
     }
-
-    private unsafe byte[] ExportState(string directory, string file) => ArkivNative.ExportState(directory, file, _exportControl.Pointer);
 
     /// <summary>The block whose state the store's files hold: the head or, after blocks that changed nothing, an earlier one. Under the execution lock.</summary>
     private BlockHeader CommittedBlock()
@@ -219,8 +217,8 @@ public sealed partial class ArkivChain
     /// </summary>
     /// <returns>Every account of that state: address (20 bytes), balance (32, big-endian), nonce (8, little-endian).</returns>
     /// <exception cref="ArkivNativeException"><see cref="ArkivStatus.BadInput"/> for a file that is not that state.</exception>
-    internal unsafe byte[] ImportState(BlockHeader header, ArkivNativeControl control) =>
-        ArkivNative.ImportState(_genesisJson, IncomingStateFile, IncomingStoreDirectory, header.Hash!.Bytes, header.StateRoot!.Bytes, control.Pointer)[sizeof(ulong)..];
+    internal byte[] ImportState(BlockHeader header, ArkivNativeControl control) =>
+        ArkivNative.ImportState(_genesisJson, IncomingStateFile, IncomingStoreDirectory, header.Hash!.Bytes, header.StateRoot!.Bytes, control.Values)[sizeof(ulong)..];
 
     /// <summary>Whether the node can still take the state of <paramref name="header"/>'s block: at genesis, with no accepted block over it.</summary>
     internal bool CanInstall(BlockHeader header)
@@ -276,12 +274,10 @@ public sealed record ArkivServedState(ulong Number, Hash256 Hash, string File, l
 /// <summary>What a long native call shares with its caller: a request to stop, and the rows processed so far.</summary>
 internal sealed class ArkivNativeControl
 {
-    // Pinned: the native side keeps the pointer for the whole call.
-    private readonly long[] _values = GC.AllocateArray<long>(2, pinned: true);
+    /// <summary>The control argument of <see cref="ArkivNative.ExportState"/> and <see cref="ArkivNative.ImportState"/>.</summary>
+    public long[] Values { get; } = new long[2];
 
-    public unsafe long* Pointer => (long*)System.Runtime.InteropServices.Marshal.UnsafeAddrOfPinnedArrayElement(_values, 0);
+    public long Rows => Volatile.Read(ref Values[1]);
 
-    public long Rows => Volatile.Read(ref _values[1]);
-
-    public void Stop() => Volatile.Write(ref _values[0], 1);
+    public void Stop() => Volatile.Write(ref Values[0], 1);
 }
