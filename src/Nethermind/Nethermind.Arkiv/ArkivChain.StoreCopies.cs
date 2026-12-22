@@ -27,13 +27,19 @@ public sealed partial class ArkivChain
     // Copies a restore tried and could not use: the next copy made replaces them, whatever their block. Under the execution lock.
     private readonly HashSet<string> _unusableCheckpoints = [];
 
+    // The block of the newest store copy, or of the last try at one. Under the execution lock.
+    private ulong? _lastCheckpoint;
+
     internal Task Checkpointing => _checkpointing;
 
-    /// <summary>Starts a store copy in the background when block <paramref name="number"/> is due one. The caller holds the execution lock.</summary>
+    /// <summary>Starts a store copy in the background at the first block of an interval that has none. The caller holds the execution lock.</summary>
     private void MaybeCheckpoint(ulong number)
     {
         ulong interval = _config.CheckpointInterval;
-        if (interval == 0 || number % interval != 0 || _stopping.IsCancellationRequested) return;
+        if (interval == 0 || _stopping.IsCancellationRequested) return;
+        _lastCheckpoint ??= !Directory.Exists(CheckpointRoot) ? 0 : Directory.GetDirectories(CheckpointRoot).Where(IsCheckpoint).Max(static d => (ulong?)ulong.Parse(Path.GetFileName(d.AsSpan())[..12])) ?? 0;
+        if (number / interval == _lastCheckpoint / interval) return;
+        _lastCheckpoint = number;
         if (!_checkpointing.IsCompleted)
         {
             if (_logger.IsInfo) _logger.Info($"Arkiv: no store copy at block {number}: the one before is still being made");
@@ -207,6 +213,7 @@ public sealed partial class ArkivChain
 
             SwapInStaged(restored, () => PublishReplacementHead(restored.Number, restored.Hash!, historyRepair,
                 $"restoring the store copy at block {restored.Number} could not rebuild every restored block's entity history from cached results"));
+            _lastCheckpoint = restored.Number;
             return restored;
         }
         catch

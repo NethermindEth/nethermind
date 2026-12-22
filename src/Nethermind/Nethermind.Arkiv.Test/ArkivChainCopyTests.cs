@@ -457,6 +457,20 @@ public sealed class ArkivChainCopyTests : RabdiTestBase
         }
     }
 
+    /// <summary>As after a stop that cut the copy at 5 short, or after a state sync to block 6.</summary>
+    [Test]
+    public void An_interval_without_a_store_copy_gets_one_at_its_next_block_and_no_second_one()
+    {
+        MemDb db = new();
+        using (ArkivChain none = OpenNode(db)) none.ExecuteBlocks(1, 6);
+        foreach ((int first, int last, int[] copies) in new (int, int, int[])[] { (7, 8, [7]), (9, 9, [7]), (10, 11, [7, 10]) })
+        {
+            using ArkivChain chain = OpenNode(db, checkpointInterval: 5);
+            chain.ExecuteBlocks(first, last);
+            Assert.That(CheckpointNames(), Is.EqualTo(copies.Select(static n => $"{n:D12}-{B(n).Hash}")));
+        }
+    }
+
     [Test]
     public void A_copy_at_a_height_copied_on_another_branch_keeps_the_common_older_copy()
     {
