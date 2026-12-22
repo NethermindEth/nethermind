@@ -63,6 +63,8 @@ A new node can take the state of a recent block from a peer instead of executing
   `arkiv/1`. Name the peer in `static-nodes.json`, a JSON array of enodes in the data directory (`--data-dir`, by default
   the directory of the executable). Without such a peer the node waits, and logs what for: also why it did not take a
   state it was offered.
+- The consensus client has to start near the head, by its own checkpoint sync. One that syncs from genesis, as in the
+  script above, hands the node block 1 first, and the node then executes every block.
 - No peer is trusted. The node computes the state root from what it downloaded and uses the state only if that is the
   root in the block's header.
 - It needs free space of seven times the state file.
@@ -109,7 +111,9 @@ taken on the new branch, and executing the blocks after it.
   or a store saved on that branch is put back.
 - **Disk:** two checkpoints are kept. A third exists while the next is made, and a restore, which can run meanwhile, copies
   one more. Reserve free space for four stores besides the live one. A checkpoint that does not fit is not made, and the
-  log says so.
+  log says so. The `arkiv` database grows as well: it keeps the result of every block for good, whatever
+  `Arkiv.EntityHistory` is. That is about 1.2 KB a block on Rabdi's recorded blocks, 54 MB a day at a block every 2
+  seconds.
 - **Import:** a checkpoint is copied in the background. Block import waits only while the copy's last step reads the
   store once more.
 - A block on a branch below the committed head causes a restore even if that branch never becomes the chain. A child of a
