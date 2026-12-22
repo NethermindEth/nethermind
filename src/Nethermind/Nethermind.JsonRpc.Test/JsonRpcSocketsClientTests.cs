@@ -1089,7 +1089,7 @@ public class JsonRpcSocketsClientTests
     public async Task Disposing_send_lock_completes_the_writer_unless_a_send_holds_it([Values] bool sendInFlight)
     {
         using MemoryMessageStream stream = new();
-        SocketSendLock sendLock = new();
+        using SocketSendLock sendLock = new();
         CountingStreamPipeWriter writer = sendLock.GetWriter(stream, new StreamPipeWriterOptions(leaveOpen: true), 0);
         await writer.WriteAsync(new byte[] { 1 });
         writer.Write(new byte[] { 2 });
@@ -1102,6 +1102,43 @@ public class JsonRpcSocketsClientTests
             Assert.That(writer.IsCompleted, Is.EqualTo(!sendInFlight));
             Assert.That(stream.ToArray(), Is.EqualTo(new byte[] { 1 }), "unflushed data must not be written on dispose");
         }
+        if (sendInFlight)
+        {
+            sendLock.Release();
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(writer.IsCompleted, Is.True);
+                Assert.That(stream.ToArray(), Is.EqualTo(new byte[] { 1 }), "deferred disposal must not flush either");
+            }
+        }
+    }
+
+    [Test]
+    public async Task Disposing_send_lock_drains_queued_senders_before_completing_writer([Values] bool cancelWaiter)
+    {
+        using MemoryMessageStream stream = new();
+        using SocketSendLock sendLock = new();
+        using CancellationTokenSource cancellation = new();
+        await sendLock.WaitAsync(CancellationToken.None);
+        CountingStreamPipeWriter writer = sendLock.GetWriter(stream, new StreamPipeWriterOptions(leaveOpen: true), 0);
+        Task queued = sendLock.WaitAsync(cancellation.Token).AsTask();
+
+        sendLock.Dispose();
+        sendLock.Dispose();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(queued.IsCompleted, Is.False);
+            Assert.That(writer.IsCompleted, Is.False);
+        }
+        if (cancelWaiter) cancellation.Cancel();
+        sendLock.Release();
+        if (cancelWaiter)
+            Assert.CatchAsync<OperationCanceledException>(async () => await queued.WaitAsync(TimeSpan.FromSeconds(5)));
+        else
+            Assert.ThrowsAsync<ObjectDisposedException>(async () => await queued.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.That(writer.IsCompleted, Is.True);
+        Assert.ThrowsAsync<ObjectDisposedException>(async () => await sendLock.WaitAsync(CancellationToken.None));
     }
 
     [Test]

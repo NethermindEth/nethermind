@@ -28,6 +28,7 @@ using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.IO;
+using Nethermind.Core.Test.Threading;
 using Nethermind.Crypto;
 using Nethermind.Db;
 using Nethermind.Blockchain.Tracing.GethStyle;
@@ -55,6 +56,7 @@ using Nethermind.Network;
 using Nethermind.Serialization.Rlp;
 using Nethermind.State;
 using Nethermind.State.OverridableEnv;
+using Nethermind.Sockets;
 using Nethermind.Synchronization;
 using Nethermind.Synchronization.ParallelSync;
 using NSubstitute;
@@ -1803,6 +1805,83 @@ public class DebugModuleTests
     }
 
     [Test]
+    public async Task TraceChain_disconnect_releases_queued_and_active_notification_results()
+    {
+        SubscriptionManager manager = new(new SubscriptionFactory(), new JsonRpcConfig(), LimboLogs.Instance);
+        DebugRpcModule module = CreateTraceChainModule(manager);
+        SetUpTraceChain();
+        IDisposable firstResource = Substitute.For<IDisposable>();
+        IDisposable secondResource = Substitute.For<IDisposable>();
+        int replayed = 0;
+        module.TraceChainReplay = (block, _, _, _) =>
+        {
+            IDisposable resource = Interlocked.Increment(ref replayed) == 1 ? firstResource : secondResource;
+            return [new TraceChainTransaction(block.Transactions[0].Hash!, new GethLikeTxTrace(resource), null)];
+        };
+        using DisconnectMessageStream stream = new();
+        using QueuedNotificationClient client = new(stream);
+        JsonRpcContext context = new(RpcEndpoint.Ws, client);
+        PendingTraceChainResponse Subscribe() => RpcTest.WithContext(context, () => (PendingTraceChainResponse)((IDebugSubscriptionRpcModule)module)
+            .debug_subscribe("traceChain", new BlockParameter(0UL), new BlockParameter(1UL)));
+        using PendingTraceChainResponse first = Subscribe();
+        using PendingTraceChainResponse second = Subscribe();
+        RpcTest.ConfigureTraceChainRental(first.Subscription, module);
+        RpcTest.ConfigureTraceChainRental(second.Subscription, module);
+        try
+        {
+            first.TakeActivation().Activate();
+            await stream.Writing.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            second.TakeActivation().Activate();
+            await client.SecondSendQueued.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            client.Dispose();
+
+            await second.Subscription.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.That(first.Subscription.Completion.IsCompleted, Is.False, "the active write is still gated");
+            firstResource.DidNotReceive().Dispose();
+            secondResource.Received(1).Dispose();
+            stream.ReleaseWrite.TrySetResult();
+            await first.Subscription.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+            firstResource.Received(1).Dispose();
+        }
+        finally
+        {
+            stream.ReleaseWrite.TrySetResult();
+            first.Subscription.Abort();
+            second.Subscription.Abort();
+            await Task.WhenAll(first.Subscription.Completion, second.Subscription.Completion).WaitAsync(TimeSpan.FromSeconds(5));
+        }
+    }
+
+    private sealed class DisconnectMessageStream : MemoryMessageStream, IMessageBorderPreservingStream
+    {
+        internal TaskCompletionSource Writing { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource ReleaseWrite { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        async ValueTask<int> IMessageBorderPreservingStream.WriteEndOfMessageAsync(ReadOnlyMemory<byte> data, CancellationToken cancellationToken)
+        {
+            Writing.TrySetResult();
+            // Keep the lock held across disconnect even after connection cancellation has been delivered.
+            await ReleaseWrite.Task;
+            return await base.WriteEndOfMessageAsync(data, cancellationToken);
+        }
+    }
+
+    private sealed class QueuedNotificationClient(DisconnectMessageStream stream) : JsonRpcSocketsClient<DisconnectMessageStream>(
+        "disconnect-client", stream, RpcEndpoint.Ws, Substitute.For<IJsonRpcProcessor>(), new NullJsonRpcLocalStats(), new EthereumJsonSerializer())
+    {
+        private int _sends;
+        internal TaskCompletionSource SecondSendQueued { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override Task<int> SendJsonRpcResult(JsonRpcResult result, CancellationToken cancellationToken = default)
+        {
+            Task<int> sending = base.SendJsonRpcResult(result, cancellationToken);
+            if (Interlocked.Increment(ref _sends) == 2) SecondSendQueued.TrySetResult();
+            return sending;
+        }
+    }
+
+    [Test]
     public async Task TraceChain_completed_block_callbacks_are_unlinked_before_module_reuse()
     {
         SetUpTraceChain();
@@ -2113,6 +2192,25 @@ public class DebugModuleTests
     }
 
     [Test]
+    public void TraceChain_missing_endpoint_preserves_lookup_error([Values] bool missingStart)
+    {
+        DebugRpcModule module = CreateTraceChainModule();
+        SetUpTraceChain();
+        _blockFinder.FindBlock(new BlockParameter(missingStart ? 0UL : 4UL)).ReturnsNull();
+        IJsonRpcDuplexClient client = Substitute.For<IJsonRpcDuplexClient>();
+        JsonRpcContext context = new(RpcEndpoint.Ws, client);
+
+        using ResultWrapper<string> response = RpcTest.WithContext(context, () => ((IDebugSubscriptionRpcModule)module)
+            .debug_subscribe("traceChain", new BlockParameter(0UL), new BlockParameter(4UL)));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(response.ErrorCode, Is.EqualTo(ErrorCodes.ResourceNotFound));
+            Assert.That(response.Result.Error, Is.EqualTo(BlockFinderExtensions.HeaderNotFound));
+        }
+    }
+
+    [Test]
     public void TraceChain_respects_inline_javascript_opt_in(
         [Values("inline", "nested", "native", "shipped")] string kind, [Values] bool enabled)
     {
@@ -2332,7 +2430,8 @@ public class DebugModuleTests
         ITxTracer owned = Substitute.For<ITxTracer>();
         IBlockTracer<GethLikeTxTrace> inner = Substitute.For<IBlockTracer<GethLikeTxTrace>>();
         inner.StartNewTxTrace(transaction).Returns(owned);
-        using (TraceChainBlockTracer tracer = new(block, inner, new TraceChainOptions { Timeout = timeout }))
+        ManualTimeProvider clock = new();
+        using (TraceChainBlockTracer tracer = new(block, inner, new TraceChainOptions { Timeout = timeout, DeadlineClock = clock }))
         {
             if (invalid)
             {
@@ -2345,7 +2444,9 @@ public class DebugModuleTests
                     owned.DidNotReceive().Dispose();
                     if (timeout == "0")
                     {
-                        Assert.That(SpinWait.SpinUntil(() => tracer.TransactionTimedOut, TimeSpan.FromSeconds(5)), Is.True);
+                        Assert.That(tracer.TransactionTimedOut, Is.False);
+                        clock.AdvanceAndFireDueTimers(TimeSpan.Zero);
+                        Assert.That(tracer.TransactionTimedOut, Is.True);
                         Assert.Throws<OperationCanceledException>(() => tracer.EndTxTrace());
                     }
                     else tracer.EndTxTrace();

@@ -27,6 +27,7 @@ using Nethermind.Blockchain.Tracing.GethStyle;
 using NUnit.Framework;
 using Nethermind.Specs;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Core.Test.Threading;
 using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
@@ -2891,12 +2892,19 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
     [Test]
     public void Shared_deadline_interrupts_an_executing_js_callback([Values] bool cloneOptions)
     {
-        using GethTraceDeadline deadline = new();
+        ManualTimeProvider clock = new();
+        using GethTraceDeadline deadline = new(clock: clock);
         IWorldState state = Substitute.For<IWorldState>();
         state.GetNonce(Arg.Any<Address>()).Returns(_ =>
         {
             deadline.Start(TimeSpan.Zero);
-            Assert.That(SpinWait.SpinUntil(() => deadline.Expired, TimeSpan.FromSeconds(5)), Is.True);
+            Assert.That(deadline.Expired, Is.False);
+            clock.AdvanceAndFireDueTimers(TimeSpan.Zero);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(deadline.Expired, Is.True);
+                Assert.That(deadline.Token.IsCancellationRequested, Is.True);
+            }
             return 0UL;
         });
         GethTraceDeadlineScope cancellation = new();

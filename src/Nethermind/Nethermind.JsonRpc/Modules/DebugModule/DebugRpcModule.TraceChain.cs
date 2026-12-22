@@ -33,10 +33,14 @@ public partial class DebugRpcModule
 
         SearchResult<Block> from = blockFinder.SearchForBlock(start);
         if (from.IsError) return ResultWrapper<string>.Fail(from);
+        if (from.Object is not Block fromBlock)
+            return ResultWrapper<string>.Fail(BlockFinderExtensions.HeaderNotFound, ErrorCodes.ResourceNotFound);
         SearchResult<Block> to = blockFinder.SearchForBlock(end);
         if (to.IsError) return ResultWrapper<string>.Fail(to);
-        ulong first = from.Object.Number;
-        ulong last = to.Object.Number;
+        if (to.Object is not Block toBlock)
+            return ResultWrapper<string>.Fail(BlockFinderExtensions.HeaderNotFound, ErrorCodes.ResourceNotFound);
+        ulong first = fromBlock.Number;
+        ulong last = toBlock.Number;
         if (first >= last)
             return ResultWrapper<string>.Fail($"end block (#{last}) needs to come after start block (#{first})", ErrorCodes.InvalidInput);
 

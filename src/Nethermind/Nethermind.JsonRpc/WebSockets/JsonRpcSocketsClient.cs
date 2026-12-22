@@ -92,9 +92,16 @@ public class JsonRpcSocketsClient<TStream> : SocketClient<TStream>, IJsonRpcDupl
             _sendFailure.Cancel();
             _sendFailure.Dispose();
         }
-        base.Dispose();
-        _sendLock.Dispose();
-        Closed?.Invoke(this, EventArgs.Empty);
+        try
+        {
+            base.Dispose();
+        }
+        finally
+        {
+            // In-flight and queued sends retain the lock resources until they exit.
+            _sendLock.Dispose();
+            Closed?.Invoke(this, EventArgs.Empty);
+        }
     }
 
     public override async Task ProcessAsync(ArraySegment<byte> data, CancellationToken cancellationToken)
