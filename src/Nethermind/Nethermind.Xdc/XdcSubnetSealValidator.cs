@@ -16,7 +16,8 @@ namespace Nethermind.Xdc;
 internal sealed class XdcSubnetSealValidator(
     ISubnetMasternodesCalculator masternodesCalculator,
     IEpochSwitchManager epochSwitchManager,
-    ISpecProvider specProvider) : XdcSealValidator(masternodesCalculator, epochSwitchManager, specProvider)
+    ISpecProvider specProvider,
+    XdcChainSpecEngineParameters? parameters = null) : XdcSealValidator(masternodesCalculator, epochSwitchManager, specProvider, parameters)
 {
     protected override RlpDecoder<BlockHeader> HeaderDecoder { get; } = new XdcSubnetHeaderDecoder();
 

@@ -18,6 +18,6 @@ namespace Nethermind.JsonRpc.Modules.Admin.Models
         [JsonPropertyName("network")]
         public ulong NetworkId { get; set; }
         public ulong ChainId { get; set; }
-        public ChainParameters Config { get; set; }
+        public ChainParameters? Config { get; set; }
     }
 }

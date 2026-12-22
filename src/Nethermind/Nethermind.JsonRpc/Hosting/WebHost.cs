@@ -31,7 +31,6 @@ public sealed partial class WebHost : IHost, IAsyncDisposable
     private readonly IConfiguration _config;
     private readonly IServiceProvider? _applicationServices;
     private readonly ILogger _logger;
-    private readonly ILogManager _logManager;
     private readonly IStartup _startup;
 
     private readonly Lock _stopLock = new();
@@ -60,7 +59,6 @@ public sealed partial class WebHost : IHost, IAsyncDisposable
         _config = config;
         _startup = startup;
         _logger = logManager.GetLogger("Runner.JsonRpc.WebHost");
-        _logManager = logManager;
     }
 
     /// <inheritdoc/>
@@ -122,7 +120,7 @@ public sealed partial class WebHost : IHost, IAsyncDisposable
             cancellationToken, _applicationLifetime!.ApplicationStopping);
 
         HttpContextFactory httpContextFactory = new(Services);
-        HostingApplication hostingApp = new(application, _logManager, httpContextFactory);
+        HostingApplication hostingApp = new(application, httpContextFactory);
 
         foreach (IHostedService hostedService in hostedServices)
         {
@@ -187,11 +185,11 @@ public sealed partial class WebHost : IHost, IAsyncDisposable
         {
             Server = _applicationServices.GetRequiredService<IServer>();
 
-            IServerAddressesFeature serverAddressesFeature = Server.Features?.Get<IServerAddressesFeature>();
-            ICollection<string> addresses = serverAddressesFeature?.Addresses;
+            IServerAddressesFeature? serverAddressesFeature = Server.Features?.Get<IServerAddressesFeature>();
+            ICollection<string>? addresses = serverAddressesFeature?.Addresses;
             if (addresses != null && !addresses.IsReadOnly && addresses.Count == 0)
             {
-                string urls = _config[WebHostDefaults.ServerUrlsKey];//?? _config[DeprecatedServerUrlsKey];
+                string? urls = _config[WebHostDefaults.ServerUrlsKey];//?? _config[DeprecatedServerUrlsKey];
                 if (!string.IsNullOrEmpty(urls))
                 {
                     //serverAddressesFeature!.PreferHostingUrls = WebHostUtilities.ParseBool(_config[WebHostDefaults.PreferHostingUrlsKey]);

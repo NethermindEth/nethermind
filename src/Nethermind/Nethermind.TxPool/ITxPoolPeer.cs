@@ -12,6 +12,9 @@ namespace Nethermind.TxPool
         public PublicKey Id { get; }
         public string Enode => string.Empty;
         ulong HeadNumber { get; set; }
+
+        /// <summary>Whether the session to the peer is closed or closing.</summary>
+        bool IsDisconnected => false;
         void SendNewTransaction(Transaction tx) => SendNewTransactions(new ReadOnlySpan<Transaction>(in tx), true);
 
         /// <summary>Notifies the peer about <paramref name="txs"/>, as full transactions or as hash announcements.</summary>

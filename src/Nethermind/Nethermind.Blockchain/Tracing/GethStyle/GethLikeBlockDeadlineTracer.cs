@@ -36,7 +36,7 @@ internal sealed class GethLikeBlockDeadlineTracer(
     {
         if (!options.EnforceExecutionDeadline || options.ParsedTimeout.Error is not null
             || !enforceNativeExecutionDeadline && !SupportsExecutionDeadline(options.Tracer, options.TracerConfig)) return createTracer(options);
-        GethTraceDeadlineScope scope = new();
+        GethTraceDeadlineScope scope = new() { External = external };
         GethLikeBlockDeadlineTracer tracer = new(createTracer(options with { DeadlineScope = scope }), options, external, scope, transactionIndex);
         if (completeBeforeEmission) scope.BeforeEmission = tracer.CompleteExecution;
         return tracer;
@@ -63,6 +63,7 @@ internal sealed class GethLikeBlockDeadlineTracer(
     {
         if (tracer is not GethLikeBlockDeadlineTracer deadline) return tracer.WithCancellation(external);
         deadline._external = external;
+        deadline._scope.External = external;
         return deadline;
     }
 
@@ -91,11 +92,11 @@ internal sealed class GethLikeBlockDeadlineTracer(
             current = inner.StartNewTxTrace(tx);
             if (current == NullTxTracer.Instance && _scope.HasRecoverableSetupFailure)
             {
-                ReleaseDeadline();
+                ReleaseDeadline(trackExpiry: false);
                 return current.WithCancellation(_external);
             }
             TimeSpan duration = options.ResolveTimeout() ?? GethTraceDeadline.DefaultTimeout;
-            _deadline.Start(duration);
+            if (!_deadline.HasStarted || duration <= TimeSpan.Zero) _deadline.Start(duration);
             CheckDeadline();
             return current.WithCancellation(_deadline.Token);
         }
@@ -162,7 +163,7 @@ internal sealed class GethLikeBlockDeadlineTracer(
         CheckDeadline();
     }
 
-    private void ReleaseDeadline()
+    private void ReleaseDeadline(bool trackExpiry = true)
     {
         _scope.Current = null;
         GethTraceDeadline? deadline = _deadline;
@@ -170,7 +171,7 @@ internal sealed class GethLikeBlockDeadlineTracer(
         if (deadline is null) return;
         deadline.Dispose();
         // Disposal serializes with the watcher, so capture its final delivery state afterward.
-        _expired |= deadline.Expired;
+        if (trackExpiry) _expired |= deadline.Expired;
     }
 
     internal void HandleFailure(Exception exception)

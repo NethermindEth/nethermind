@@ -116,6 +116,8 @@ internal sealed class GethLikeTraceStream : IParallelTraceStream<GethLikeTxTrace
         using (trace)
         {
             GethLikeTxTraceCollectionConverter.WriteEntry(output, trace, EthereumJsonSerializer.JsonOptions, _includeErrorResult);
+            // The serialized entry is bounded by the parallel tracer's own budget, so the trace's charges go back.
+            trace.ReleaseRetainedData();
         }
     }
 
