@@ -1,10 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using Nethermind.Consensus;
 using Nethermind.Consensus.Scheduler;
 using Nethermind.Core;
-using Nethermind.Core.Caching;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Logging;
@@ -33,26 +34,39 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V66
     /// </summary>
     public class Eth66ProtocolHandler : Eth65ProtocolHandler, IStaticProtocolInfo
     {
-        private const int MaxPooledTransactionRequests = 2048;
-        private const int MaxPooledTransactionRequestSnapshots = 64;
-        private ClockCache<long, byte>? _pooledTransactionRequests;
-        private readonly PooledTransactionRequests _pooledTransactionSnapshots = new(MaxPooledTransactionRequestSnapshots);
+        private PooledTransactionRequests? _pooledTransactionRequests;
 
         private readonly MessageDictionary<GetBlockHeadersMessage, IOwnedReadOnlyList<BlockHeader>> _headersRequests66;
         private readonly MessageDictionary<GetBlockBodiesMessage, (OwnedBlockBodies, long)> _bodiesRequests66;
         private readonly MessageDictionary<GetNodeDataMessage, IByteArrayList> _nodeDataRequests66;
-        private protected readonly MessageDictionary<GetReceiptsMessage, (IOwnedReadOnlyList<TxReceipt[]>, long)> _receiptsRequests66;
+        private protected readonly MessageDictionary<GetReceiptsMessage, (IOwnedReadOnlyList<TxReceipt[]?>, long)> _receiptsRequests66;
 
         private static readonly Func<BlockHeadersMessage, int, IOwnedReadOnlyList<BlockHeader>> SelectBlockHeaders =
-            static (message, _) => message.EthMessage.BlockHeaders;
+            static (message, _) => message.EthMessage.BlockHeaders!;
         private static readonly Func<BlockBodiesMessage, int, (OwnedBlockBodies, long)> SelectBlockBodies =
-            static (message, size) => (message.EthMessage.Bodies, size);
-        private static readonly Func<ReceiptsMessage, int, (IOwnedReadOnlyList<TxReceipt[]>, long)> SelectReceipts =
+            static (message, size) => (message.EthMessage.Bodies!, size);
+        private static readonly Func<ReceiptsMessage, int, (IOwnedReadOnlyList<TxReceipt[]?>, long)> SelectReceipts =
             static (message, size) => (message.EthMessage.TxReceipts, size);
         private static readonly Action<ReadOnlySpan<byte>, GetReceiptsMessage> ValidateReceipts =
             static (content, request) => ThrowIfReceiptsExceedRequest(content, 1, request.EthMessage);
         private static readonly Func<NodeDataMessage, int, IByteArrayList> SelectNodeData =
             static (message, _) => message.EthMessage.Data;
+
+        /// <summary>Signature kept for handlers built against the earlier contract; uses the system clock.</summary>
+        public Eth66ProtocolHandler(ISession session,
+            IMessageSerializationService serializer,
+            INodeStatsManager nodeStatsManager,
+            ISyncServer syncServer,
+            IBackgroundTaskScheduler backgroundTaskScheduler,
+            ITxPool txPool,
+            IGossipPolicy gossipPolicy,
+            IForkInfo forkInfo,
+            ILogManager logManager,
+            ITxGossipPolicy? transactionsGossipPolicy)
+            : this(session, serializer, nodeStatsManager, syncServer, backgroundTaskScheduler, txPool, gossipPolicy, forkInfo, logManager,
+                transactionsGossipPolicy, TimeProvider.System)
+        {
+        }
 
         public Eth66ProtocolHandler(ISession session,
             IMessageSerializationService serializer,
@@ -63,13 +77,14 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V66
             IGossipPolicy gossipPolicy,
             IForkInfo forkInfo,
             ILogManager logManager,
-            ITxGossipPolicy? transactionsGossipPolicy = null)
-            : base(session, serializer, nodeStatsManager, syncServer, backgroundTaskScheduler, txPool, gossipPolicy, forkInfo, logManager, transactionsGossipPolicy)
+            ITxGossipPolicy? transactionsGossipPolicy = null,
+            TimeProvider? timeProvider = null)
+            : base(session, serializer, nodeStatsManager, syncServer, backgroundTaskScheduler, txPool, gossipPolicy, forkInfo, logManager, transactionsGossipPolicy, timeProvider)
         {
             _headersRequests66 = new MessageDictionary<GetBlockHeadersMessage, IOwnedReadOnlyList<BlockHeader>>(this);
             _bodiesRequests66 = new MessageDictionary<GetBlockBodiesMessage, (OwnedBlockBodies, long)>(this);
             _nodeDataRequests66 = new MessageDictionary<GetNodeDataMessage, IByteArrayList>(this);
-            _receiptsRequests66 = new MessageDictionary<GetReceiptsMessage, (IOwnedReadOnlyList<TxReceipt[]>, long)>(this);
+            _receiptsRequests66 = new MessageDictionary<GetReceiptsMessage, (IOwnedReadOnlyList<TxReceipt[]?>, long)>(this);
         }
 
         public override string Name => "eth66";
@@ -103,28 +118,31 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V66
                     {
                         if (!Eth66RequestId.TryPeek(message.Content, out long requestId))
                             throw new SubprotocolException($"Could not read request ID from {nameof(PooledTransactionsMessage)}.");
-                        if (Volatile.Read(ref _pooledTransactionRequests)?.Delete(requestId) != true)
+                        if (Volatile.Read(ref _pooledTransactionRequests)?.TryClaim(requestId, out PooledTransactionRequests.Request? requested) != true)
                         {
                             ReportIn($"Uncorrelated {nameof(PooledTransactionsMessage)} response ignored", size);
                             return true;
                         }
-                        bool hasSnapshot = _pooledTransactionSnapshots.TryGetLease(requestId, out PooledTransactionRequests.Lease snapshotLease);
-                        bool snapshotHandedOff = false;
-                        try
+                        using PooledTransactionRequests.Request snapshot = requested!;
+                        if (!TryDeserializeTransactions(message, out PooledTransactionsMessage? pooledTxMsg, static txMessage => txMessage.EthMessage, pooledResponse: true))
+                            return true;
+                        ReportIn(pooledTxMsg, size);
+                        if (!MatchesPooledTransactionRequest(pooledTxMsg.EthMessage.Transactions.AsSpan(), snapshot.Hashes))
                         {
-                            if (!TryDeserializeTransactions(message, out PooledTransactionsMessage pooledTxMsg, static txMessage => txMessage.EthMessage, pooledResponse: true))
-                                return true;
-                            ReportIn(pooledTxMsg, size);
-                            HandlePooledTransactions(pooledTxMsg.EthMessage, snapshotLease);
-                            snapshotHandedOff = true;
+                            ReturnUnsubmittedTransactions(pooledTxMsg.EthMessage.Transactions.AsSpan());
+                            pooledTxMsg.Dispose();
+                            IgnorePooledTransactionResponse();
+                            ThrowMismatchedPooledTransactionsResponse(requestId);
                         }
-                        finally
-                        {
-                            if (hasSnapshot && !snapshotHandedOff) snapshotLease.Dispose();
-                        }
+                        HandlePooledTransactions(pooledTxMsg.EthMessage, solicited: true, snapshot.Reservation,
+                            snapshot.CreateResponseContext(pooledTxMsg.EthMessage.Transactions.AsSpan()));
                     }
                     else
                     {
+                        if (Eth66RequestId.TryPeek(message.Content, out long ignoredRequestId)
+                            && Volatile.Read(ref _pooledTransactionRequests)?.TryClaim(ignoredRequestId,
+                                out PooledTransactionRequests.Request? ignoredRequest, message.ReceivedAt) == true)
+                            ignoredRequest!.Dispose();
                         IgnorePooledTransactionResponse();
                         const string ignored = $"{nameof(PooledTransactionsMessage)} ignored, syncing";
                         ReportIn(ignored, size);
@@ -183,23 +201,35 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V66
             return new NodeDataMessage(message.RequestId, nodeDataMessage);
         }
 
-        private protected override void TrackPooledTransactionRequest(P2PMessage message, bool reportUndelivered, ReadOnlySpan<long> requestGenerations)
+        protected void Handle(ReceiptsMessage msg, long size) => _receiptsRequests66.Handle(msg.RequestId, (msg.EthMessage.TxReceipts, size), size);
+
+        private protected override void ExpirePooledTransactionRequests() => Volatile.Read(ref _pooledTransactionRequests)?.ExpirePending();
+
+        private protected override bool TryTrackPooledTransactionRequest(P2PMessage message, PeerWorkQuota.Reservation reservation,
+            bool reportUndelivered, ReadOnlySpan<long> requestGenerations, out RetryRequestConfirmation? confirmation)
         {
-            if (message is GetPooledTransactionsMessage request)
-            {
-                LazyInitializer.EnsureInitialized(ref _pooledTransactionRequests, static () => new(MaxPooledTransactionRequests, lockPartition: 1))
-                    .Set(request.RequestId, 0);
-                if (reportUndelivered)
-                    _pooledTransactionSnapshots.Add(request.RequestId, request.EthMessage.Hashes.AsSpan(), requestGenerations);
-            }
+            confirmation = null;
+            if (message is not GetPooledTransactionsMessage request) return false;
+            using ArrayPoolList<RetryRequestToken<ValueHash256>> tokens = CaptureRequestTokens(request.EthMessage.Hashes.AsSpan());
+            confirmation = GetRequestConfirmation(tokens);
+            return PooledRequests.TryAdd(request.RequestId, request.EthMessage.Hashes.AsSpan(), reservation, tokens: tokens.AsSpan(),
+                requestGenerations: requestGenerations, reportUndelivered: reportUndelivered);
         }
 
         protected override void HandleMessagesWithGenerations(ReadOnlySpan<ValueHash256> txHashes, ReadOnlySpan<long> requestGenerations) =>
             HandleMessagesWithGenerations<GetPooledTransactionsMessage>(txHashes, requestGenerations);
 
+        private PooledTransactionRequests PooledRequests => LazyInitializer.EnsureInitialized(ref _pooledTransactionRequests,
+            () => new(32, timeProvider: BackgroundTaskScheduler.TimeProvider));
+
+        private protected override void CancelPooledTransactionRequest(P2PMessage message)
+        {
+            if (message is GetPooledTransactionsMessage request) _pooledTransactionRequests?.Cancel(request.RequestId);
+        }
+
         protected override void OnDisposed()
         {
-            _pooledTransactionSnapshots.Dispose();
+            PooledRequests.Dispose();
             base.OnDisposed();
         }
 
@@ -265,7 +295,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V66
                 token);
         }
 
-        protected override async Task<(IOwnedReadOnlyList<TxReceipt[]>, long)> SendRequest(V63.Messages.GetReceiptsMessage message, CancellationToken token)
+        protected override async Task<(IOwnedReadOnlyList<TxReceipt[]?>, long)> SendRequest(V63.Messages.GetReceiptsMessage message, CancellationToken token)
         {
             if (Logger.IsTrace)
             {
@@ -331,5 +361,9 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V66
         {
             public static Task<NodeDataMessage> Execute(Eth66ProtocolHandler handler, GetNodeDataMessage request, CancellationToken cancellationToken) => handler.Handle(request, cancellationToken);
         }
+
+        [DoesNotReturn, StackTraceHidden]
+        private static void ThrowMismatchedPooledTransactionsResponse(long requestId) =>
+            throw new SubprotocolException($"Mismatched {nameof(PooledTransactionsMessage)} response ID {requestId}.");
     }
 }

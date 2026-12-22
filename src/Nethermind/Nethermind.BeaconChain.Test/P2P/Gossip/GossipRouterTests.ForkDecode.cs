@@ -23,7 +23,7 @@ public partial class GossipRouterTests
     {
         GossipRouter router = CreateSepoliaRouter();
         List<ForkedSignedBeaconBlock> received = [];
-        router.BeaconBlockReceived += (message, _) => received.Add(message);
+        router.Consumer().BeaconBlockReceived += (message, _) => received.Add(message);
 
         router.Handle(GossipTopics.BeaconBlock, gloasTopic, SepoliaBlockMessage(gloasBlock));
 

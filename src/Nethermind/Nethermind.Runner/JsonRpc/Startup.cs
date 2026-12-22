@@ -295,13 +295,21 @@ public class Startup : IStartup
                     }
                 }
 
-                try
+                // The dashboard event feed stays off authenticated ports.
+                IReadOnlySet<int> dashboardPorts = jsonRpcUrlCollection.Values
+                    .Where(url => !url.IsAuthenticated && url.IsModuleEnabled(ModuleType.Health))
+                    .Select(url => url.Port)
+                    .ToHashSet();
+                if (dashboardPorts.Count > 0)
                 {
-                    endpoints.MapDataFeeds(lifetime).RequireLocalPort(healthPorts);
-                }
-                catch (Exception e)
-                {
-                    if (logger.IsError) logger.Error("Unable to initialize health check data feeds. Check if you have Nethermind.HealthChecks.dll in your plugins folder.", e);
+                    try
+                    {
+                        endpoints.MapDataFeeds(lifetime, healthChecksConfig.LocalLogFeedEnabled).RequireLocalPort(dashboardPorts);
+                    }
+                    catch (Exception e)
+                    {
+                        if (logger.IsError) logger.Error("Unable to initialize health check data feeds. Check if you have Nethermind.HealthChecks.dll in your plugins folder.", e);
+                    }
                 }
             }
         });

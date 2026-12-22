@@ -5,6 +5,7 @@ using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Logging;
+using Nethermind.Serialization.Rlp;
 using Nethermind.Stats.Model;
 using Nethermind.TxPool;
 using System;
@@ -88,23 +89,21 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
                 // frame tx its own policy admits (EIP-8141 Peer Handling: never disconnect solely for a
                 // mempool policy rejection). Neither alone establishes abuse, so neither throttles nor
                 // disconnects the peer. Rejections for hard limits still count below.
-                if (!accepted && accepted != AcceptTxResult.FrameTxVerifyGasTooHigh && accepted != AcceptTxResult.FrameTxSponsored)
+                if (!accepted && accepted != AcceptTxResult.FrameTxVerifyGasTooHigh && accepted != AcceptTxResult.FrameTxSponsored
+                    && accepted != AcceptTxResult.BlobVerificationUnavailable)
                 {
-                    if (accepted == AcceptTxResult.Invalid)
+                    bool invalidProofs = accepted == AcceptTxResult.InvalidBlobProofs;
+                    if (accepted == AcceptTxResult.Invalid || invalidProofs)
                     {
+                        if (invalidProofs) _isLegacyDowngraded = true;
                         if (!_isInvalidTransactionDisconnectRequested && disconnectRequest is null)
                         {
                             _isInvalidTransactionDisconnectRequested = true;
                             disconnectRequest = new(
                                 DisconnectReason.InvalidTxReceived,
-                                "invalid tx",
-                                "invalid tx received");
+                                invalidProofs ? "invalid blob proofs" : "invalid tx",
+                                invalidProofs ? "invalid blob proofs" : "invalid tx received");
                         }
-                    }
-                    else if (accepted == AcceptTxResult.InvalidBlobProofs)
-                    {
-                        if (_logger.IsTrace) TraceDowngrading("invalid blob proofs");
-                        _isLegacyDowngraded = true;
                     }
                     else
                     {
@@ -164,11 +163,10 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
             using ArrayPoolListRef<ulong> fingerprints = new(transactionCount);
             for (int i = 0; i < transactionCount; i++)
             {
-                Hash256? hash = transactions[i].Hash;
-                if (hash is not null)
+                if (transactions[i].Hash is not null)
                 {
                     fingerprints.Add(GetPooledTransactionFingerprint(
-                        hash.ValueHash256,
+                        FrameTxHash.GetFullHash(transactions[i].Transaction).ValueHash256,
                         _pooledTransactionFingerprintKey));
                 }
             }

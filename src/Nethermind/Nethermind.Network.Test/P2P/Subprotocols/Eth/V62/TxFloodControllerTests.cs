@@ -551,18 +551,25 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
         }
 
         [Test]
-        public void Will_downgrade_without_disconnect_on_invalid_blob_proofs([Values(1, 101)] int reports)
+        public void Invalid_blob_proofs_request_one_disconnect([Values(1, 101)] int reports)
         {
             for (int i = 0; i < reports; i++)
             {
                 _controller.Report(AcceptTxResult.InvalidBlobProofs);
             }
 
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(_controller.IsDowngraded, Is.True);
-                Assert.That(_testLogger.LogList, Has.Some.EndsWith("due to invalid blob proofs"));
-            }
+            _session.Received(1).InitiateDisconnect(DisconnectReason.InvalidTxReceived, "invalid blob proofs");
+            _controller.Report(AcceptTxResult.Invalid);
+            _session.Received(1).InitiateDisconnect(Arg.Any<DisconnectReason>(), Arg.Any<string>());
+        }
+
+        [Test]
+        public void Local_blob_verification_failure_does_not_penalize_the_peer()
+        {
+            for (int i = 0; i < 1000; i++)
+                _controller.Report(AcceptTxResult.BlobVerificationUnavailable);
+
+            Assert.That(_controller.IsDowngraded, Is.False);
             _session.DidNotReceive().InitiateDisconnect(Arg.Any<DisconnectReason>(), Arg.Any<string>());
         }
 

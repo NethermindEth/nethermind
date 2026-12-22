@@ -10,29 +10,26 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
-using Nethermind.Logging;
 
 namespace Nethermind.Consensus.Ethash
 {
-    internal class HintBasedCache(Func<uint, IEthashDataSet> createDataSet, ILogManager logManager)
+    internal class HintBasedCache(Func<uint, IEthashDataSet> createDataSet, TimeProvider? timeProvider = null)
     {
+        private static readonly TimeSpan RecentRetention = TimeSpan.FromSeconds(30);
         private readonly Dictionary<Guid, HashSet<uint>> _epochsPerGuid = [];
         private readonly Dictionary<uint, int> _epochRefs = [];
         private readonly ConcurrentDictionary<uint, Task<IEthashDataSet>> _cachedSets = new();
         private readonly Dictionary<uint, DataSetWithTime> _recent = [];
+        private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
+        private ITimer? _recentExpiry;
 
-        private struct DataSetWithTime(DateTimeOffset timestamp, Task<IEthashDataSet> dataSet)
-        {
-            public DateTimeOffset Timestamp { get; set; } = timestamp;
-            public Task<IEthashDataSet> DataSet { get; set; } = dataSet;
-        }
+        private readonly record struct DataSetWithTime(long Timestamp, Task<IEthashDataSet> DataSet);
 
         private int _cachedEpochsCount;
 
         public int CachedEpochsCount => _cachedEpochsCount;
 
         private readonly Func<uint, IEthashDataSet> _createDataSet = createDataSet;
-        private readonly ILogger _logger = logManager?.GetClassLogger<HintBasedCache>() ?? throw new ArgumentNullException(nameof(logManager));
 
         [MethodImpl(MethodImplOptions.Synchronized)]
         public void Hint(Guid guid, ulong start, ulong end)
@@ -61,6 +58,9 @@ namespace Nethermind.Consensus.Ethash
             value ??= [];
 
             HashSet<uint> epochForGuid = value;
+            if (startEpoch == endEpoch && epochForGuid.Count == 1 && epochForGuid.Contains((uint)startEpoch))
+                return;
+
             uint currentMin = uint.MaxValue;
             uint currentMax = 0;
             foreach (uint alreadyCachedEpoch in epochForGuid.ToList())
@@ -78,22 +78,7 @@ namespace Nethermind.Consensus.Ethash
                 if (alreadyCachedEpoch < startEpoch || alreadyCachedEpoch > endEpoch)
                 {
                     epochForGuid.Remove(alreadyCachedEpoch);
-                    if (!_epochRefs.TryGetValue(alreadyCachedEpoch, out int epochValue))
-                    {
-                        throw new InvalidAsynchronousStateException("Epoch ref missing");
-                    }
-
-                    _epochRefs[alreadyCachedEpoch] = epochValue - 1;
-                    if (_epochRefs[alreadyCachedEpoch] == 0)
-                    {
-                        // _logger.Warn($"Removing data set for epoch {alreadyCachedEpoch}");
-                        if (_cachedSets.TryRemove(alreadyCachedEpoch, out Task<IEthashDataSet>? removed))
-                        {
-                            _recent[alreadyCachedEpoch] = new DataSetWithTime(DateTimeOffset.UtcNow, removed);
-                        }
-
-                        Interlocked.Decrement(ref _cachedEpochsCount);
-                    }
+                    RemoveEpochRef(alreadyCachedEpoch);
                 }
             }
 
@@ -114,19 +99,14 @@ namespace Nethermind.Consensus.Ethash
                         if (_epochRefs[epoch] == 1)
                         {
                             // _logger.Warn($"Building data set for epoch {epoch}");
-                            if (_recent.Remove(epoch, out DataSetWithTime reused))
+                            // The expiry timer runs once per retention period, so an entry can outlive the period until the next tick.
+                            if (_recent.Remove(epoch, out DataSetWithTime reused) && _timeProvider.GetElapsedTime(reused.Timestamp) < RecentRetention)
                             {
                                 _cachedSets[epoch] = reused.DataSet;
                             }
                             else
                             {
-                                foreach (KeyValuePair<uint, DataSetWithTime> recent in _recent.ToList())
-                                {
-                                    if (recent.Value.Timestamp < DateTimeOffset.UtcNow.AddSeconds(-30))
-                                    {
-                                        _recent.Remove(recent.Key);
-                                    }
-                                }
+                                ExpireRecent();
 
                                 _cachedSets[epoch] = Task<IEthashDataSet>.Run(() => _createDataSet(epoch));
                             }
@@ -135,6 +115,52 @@ namespace Nethermind.Consensus.Ethash
                         }
                     }
                 }
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.Synchronized)]
+        public void Release(Guid guid)
+        {
+            if (!_epochsPerGuid.Remove(guid, out HashSet<uint>? epochs)) return;
+
+            foreach (uint epoch in epochs) RemoveEpochRef(epoch);
+        }
+
+        private void RemoveEpochRef(uint epoch)
+        {
+            if (!_epochRefs.TryGetValue(epoch, out int references))
+                throw new InvalidAsynchronousStateException("Epoch ref missing");
+            if (references > 1)
+            {
+                _epochRefs[epoch] = references - 1;
+                return;
+            }
+
+            _epochRefs.Remove(epoch);
+            if (_cachedSets.TryRemove(epoch, out Task<IEthashDataSet>? removed))
+            {
+                _recent[epoch] = new DataSetWithTime(_timeProvider.GetTimestamp(), removed);
+                _recentExpiry ??= _timeProvider.CreateTimer(
+                    static state => ((HintBasedCache)state!).ExpireRecent(), this, RecentRetention, RecentRetention);
+            }
+
+            Interlocked.Decrement(ref _cachedEpochsCount);
+        }
+
+        [MethodImpl(MethodImplOptions.Synchronized)]
+        private void ExpireRecent()
+        {
+            long now = _timeProvider.GetTimestamp();
+            foreach (KeyValuePair<uint, DataSetWithTime> recent in _recent.ToList())
+            {
+                if (_timeProvider.GetElapsedTime(recent.Value.Timestamp, now) >= RecentRetention)
+                    _recent.Remove(recent.Key);
+            }
+
+            if (_recent.Count == 0)
+            {
+                _recentExpiry?.Dispose();
+                _recentExpiry = null;
             }
         }
 

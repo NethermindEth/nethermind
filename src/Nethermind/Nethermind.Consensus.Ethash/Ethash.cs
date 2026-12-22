@@ -32,7 +32,7 @@ namespace Nethermind.Consensus.Ethash
         public Ethash(ILogManager logManager)
         {
             _logger = logManager?.GetClassLogger<Ethash>() ?? throw new ArgumentNullException(nameof(logManager));
-            _hintBasedCache = new HintBasedCache(BuildCache, logManager);
+            _hintBasedCache = new HintBasedCache(BuildCache);
         }
 
         public const int WordBytes = 4; // bytes in word
@@ -212,6 +212,8 @@ namespace Nethermind.Consensus.Ethash
         private static uint GetUInt(byte[] bytes, uint offset) => BitConverter.ToUInt32(bytes, (int)offset * 4);
 
         public void HintRange(Guid guid, ulong start, ulong end) => _hintBasedCache.Hint(guid, start, end);
+
+        public void ReleaseRange(Guid guid) => _hintBasedCache.Release(guid);
 
         public bool Validate(BlockHeader header)
         {
