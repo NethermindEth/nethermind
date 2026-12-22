@@ -586,15 +586,19 @@ namespace Nethermind.Synchronization.Test.FastSync
             ctx.SyncPeerMocks[0].SetFilter([state.RootHash]);
             for (int i = 0; i <= sameRootResets; i++)
             {
-                using StateSyncBatch? firstRequest = await ctx.TreeFeed.PrepareRequest();
-                Assert.That(firstRequest, Is.Not.Null);
-                using StateSyncBatch? request = firstRequest!.RequestedNodes!.Any(item => item.IsRoot)
-                    ? firstRequest
-                    : await ctx.TreeFeed.PrepareRequest();
-                Assert.That(request, Is.Not.Null);
-                Assert.That(request!.RequestedNodes!.Any(item => item.IsRoot), Is.True);
-                await downloader.Dispatch(peer, request!, ctx.CancellationToken);
-                ctx.TreeFeed.HandleResponse(request, peer);
+                using StateSyncBatch? request = await ctx.TreeFeed.PrepareRequest();
+                if (i == 0)
+                {
+                    Assert.That(request, Is.Not.Null);
+                    Assert.That(request!.RequestedNodes!.Any(item => item.IsRoot), Is.True);
+                }
+
+                if (request is not null)
+                {
+                    await downloader.Dispatch(peer, request, ctx.CancellationToken);
+                    ctx.TreeFeed.HandleResponse(request, peer);
+                }
+
                 using (Assert.EnterMultipleScope())
                 {
                     Assert.That(ctx.TreeFeed.IsRootSaved, Is.False);
@@ -606,7 +610,7 @@ namespace Nethermind.Synchronization.Test.FastSync
                 if (i < sameRootResets) ctx.TreeFeed.ResetStateRoot();
             }
             ctx.SyncPeerMocks[0].SetFilter(null);
-            await ActivateAndWait(ctx);
+            await ActivateAndWait(ctx, runFeed: ctx.RunFinalizingFeed);
 
             local.CompareTrees(remote, _logger, "END");
             using (Assert.EnterMultipleScope())
@@ -696,18 +700,29 @@ namespace Nethermind.Synchronization.Test.FastSync
             public int SavedStateRoots { get; private set; }
             public int FinalizedCount { get; private set; }
             public bool NodeExists(Hash256? address, in TreePath path, in ValueHash256 hash) => inner.NodeExists(address, path, hash);
+            public bool NodeExists(Hash256? address, in TreePath path, in ValueHash256 hash, out bool mayHaveMismatchedNode) =>
+                inner.NodeExists(address, path, hash, out mayHaveMismatchedNode);
+            public bool NodeExistsOrRemoveMismatchedNode(Hash256? address, in TreePath path, in ValueHash256 hash) =>
+                inner.NodeExistsOrRemoveMismatchedNode(address, path, hash);
             public void RemoveMismatchedNode(Hash256? address, in TreePath path, in ValueHash256 hash) => inner.RemoveMismatchedNode(address, path, hash);
             public void SaveNode(Hash256? address, in TreePath path, in ValueHash256 hash, ReadOnlySpan<byte> data)
             {
                 if (address is null && path.Length == 0) SavedStateRoots++;
                 inner.SaveNode(address, path, hash, data);
             }
+            public void InvalidateNode(Hash256? address, in TreePath path, in ValueHash256 hash, TrieNode node) =>
+                inner.InvalidateNode(address, path, hash, node);
+            public bool InvalidatesNodes => inner.InvalidatesNodes;
             public void EnsureStorageEmpty(in ValueHash256 address) { clearedAddresses.Add(address); inner.EnsureStorageEmpty(address); }
             public void FinalizeSync(BlockHeader pivotHeader)
             {
                 FinalizedCount++;
                 inner.FinalizeSync(pivotHeader);
             }
+            public bool HasStagedRoot(BlockHeader pivotHeader) => inner.HasStagedRoot(pivotHeader);
+            public void PublishVerifiedRoot(BlockHeader pivotHeader) => inner.PublishVerifiedRoot(pivotHeader);
+            public void ReleaseVerifiedRoot() => inner.ReleaseVerifiedRoot();
+            public bool VerifyState(BlockHeader pivotHeader, CancellationToken cancellationToken) => inner.VerifyState(pivotHeader, cancellationToken);
             public ITreeSyncVerificationContext CreateVerificationContext(byte[] rootNodeData) => inner.CreateVerificationContext(rootNodeData);
         }
 

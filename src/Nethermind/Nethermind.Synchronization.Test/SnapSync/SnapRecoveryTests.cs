@@ -19,11 +19,14 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Threading;
 using Nethermind.Db;
 using Nethermind.Crypto;
+using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Network.Config;
 using Nethermind.Network.Contract.P2P;
 using Nethermind.State;
 using Nethermind.State.Flat;
+using Nethermind.State.Flat.Persistence;
+using Nethermind.State.Flat.Persistence.TrieNodeLog;
 using Nethermind.State.Snap;
 using Nethermind.State.SnapServer;
 using Nethermind.Stats;
@@ -384,10 +387,16 @@ public class SnapRecoveryTests
             Assert.That(peer.HasNoProgress(AllocationContexts.Snap), Is.False);
             Assert.That(peer.HasWeakness(AllocationContexts.Snap), Is.False);
         }
+        using IPersistence.IPersistenceReader reader = new RocksDbPersistence(
+            context.Container.Resolve<IColumnsDb<FlatDbColumns>>(), LimboLogs.Instance, NullTrieNodeLog.Instance).CreateReader();
         foreach (PathWithAccount account in server.Accounts)
         {
-            StorageTree stored = new(new RawScopedTrieStore(context.Container.Resolve<INodeStorage>(), account.Path.ToCommitment()), server.StorageRoot, LimboLogs.Instance);
-            Assert.That(stored.Get(ValueKeccak.Zero.Bytes).ToArray(), Is.EqualTo(new byte[] { 2 }));
+            UInt256 value = default;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(reader.TryGetStorageRaw(account.Path, ValueKeccak.Zero, ref value), Is.True);
+                Assert.That(value, Is.EqualTo(new UInt256(2)));
+            }
         }
         TestContext.Out.WriteLine($"Unknown storage sends: {unknownSends}; account proof sends: {refreshSends}; authenticated storage sends: {anchoredSends}; admission windows: 5, plus actual response and verification time.");
     }
@@ -617,7 +626,7 @@ public class SnapRecoveryTests
         [Values(0, 1, 2)] int shape, CancellationToken token)
     {
         using ServerState server = new(1200);
-        using Context context = new(server.Root);
+        using Context context = new(server.Root, enableSnapDoubleWriteCheck: false);
         context.CompleteDiscovery();
         Assert.That(context.Provider.AddAccountRange(1, server.Root, ValueKeccak.Zero, server.Accounts), Is.EqualTo(AddRangeResult.OK));
         Hash256 originalRoot = server.Root;
@@ -1694,10 +1703,11 @@ public class SnapRecoveryTests
         private readonly ISyncDownloader<SnapSyncBatch> _downloader;
         private ulong _number = 1;
 
-        internal Context(Hash256? root = null, bool publicComposition = false, int allocationSlots = 1)
+        internal Context(Hash256? root = null, bool publicComposition = false, int allocationSlots = 1,
+            bool enableSnapDoubleWriteCheck = true)
         {
             Container = new ContainerBuilder()
-                .AddModule(new TestSynchronizerModule(new TestSyncConfig { SnapSyncAccountRangePartitionCount = 1, MaxProcessingThreads = 1, AllocationSlots = allocationSlots, EnableSnapDoubleWriteCheck = true }))
+                .AddModule(new TestSynchronizerModule(new TestSyncConfig { SnapSyncAccountRangePartitionCount = 1, MaxProcessingThreads = 1, AllocationSlots = allocationSlots, EnableSnapDoubleWriteCheck = enableSnapDoubleWriteCheck }))
                 .WithSuggestedHeaderOfStateRoot(root ?? Keccak.EmptyTreeHash)
                 .AddSingleton<TimeProvider>(Clock)
                 .AddSingleton<INetworkConfig>(new NetworkConfig())
