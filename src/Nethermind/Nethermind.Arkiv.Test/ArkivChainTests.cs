@@ -1184,8 +1184,6 @@ public class ArkivChainTests
         }
     }
 
-    }
-
     [Test]
     public void Switching_entity_history_off_and_on_leaves_the_unrecorded_blocks_unavailable()
     {
