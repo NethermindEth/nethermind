@@ -28,7 +28,7 @@ An unmodified arkiv-reth builds none of the first two: its pool checks the chain
 Here both clients agree, and the rule is not Ethereum's or is easy to get wrong. All verdicts are measured.
 `ArkivHostTests` pins Nethermind's.
 
-| Transaction | Both clients |
+| Transaction or block | Both clients |
 | --- | --- |
 | Contract creation, any type | `INVALID` |
 | Gas limit below the EIP-7623 calldata floor | `INVALID` |
@@ -45,6 +45,7 @@ Here both clients agree, and the rule is not Ethereum's or is easy to get wrong.
 | A fee cap that does not fit in 128 bits | `INVALID` |
 | The protocol purge with a calldata floor above its gas limit | `VALID`, with a failed receipt and no gas used |
 | The purge call sent by a user | `INVALID` |
+| A block without transactions, whatever state root its header has | `VALID` |
 
 The transaction pool is stricter than block import: it keeps Nethermind's own rules, such as those for blobs and the gas an
 access list costs on Ethereum.
@@ -75,7 +76,7 @@ state root is no trie's root, so no trie witness proves it.
 | … at any other block | refused: "Arkiv serves state at the chain head only" | refused with a similar message | source |
 | `eth_simulateV1` | `-32603` | answered | source |
 | `debug_trace*`, `trace_*` | refused: "Arkiv transactions run no EVM and cannot be traced" | not compared | |
-| `debug_executionWitness`, `proof_call` | `-32601` | refused: it serves no witness | source |
+| `debug_executionWitness` | `-32601`, as `proof_call` in both clients | refused: it serves no witness | source |
 | `arkiv_getEntity`, `arkiv_debugEntityExists` at a past block | answered with `Arkiv.EntityHistory` on since genesis, else `-32006` | `-32006` | source |
 | `arkiv_query`, `arkiv_getEntityCount` at a past block | `-32006` | `-32006` | source |
 | The block parameter of `arkiv_getEntity` and `arkiv_debugEntityExists` | a JSON number, a hex quantity or `latest` | a JSON number | source |

@@ -95,7 +95,8 @@ Making one needs free space of twice the store's `mdbx.dat`.
 
 A configuration of your own also needs `Init.ChainSpecPath` set to the network's genesis file, the one with
 `config.arkiv.golemdb`, `Pruning.Mode` set to `Memory` or `None`, and `FlatDb.Enabled=false`. The node
-refuses to start with a setting it cannot run with, and says which one to change.
+refuses to start with a setting it cannot run with, and says which one to change. Set `Blocks.PreWarming=None` too, as the
+presets do: with another value the node works, but drops its caches at every block.
 
 ## What an operator must know
 
@@ -111,7 +112,8 @@ taken on the new branch, and executing the blocks after it.
   log says so.
 - **Import:** a checkpoint is copied in the background. Block import waits only while the copy's last step reads the
   store once more.
-- A block on a branch below the committed head causes a restore even if that branch never becomes the chain.
+- A block on a branch below the committed head causes a restore even if that branch never becomes the chain. A child of a
+  competing tip, even an invalid one, commits that tip.
 - If the log says that `store.restore-backup` could not be removed, remove it: later restores are refused while it is there.
 
 ### Building blocks
