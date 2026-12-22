@@ -233,6 +233,25 @@ public class ArkivChainHoldTests : RabdiTestBase
         }
     }
 
+    /// <summary>The store's files name the last block that changed something, and its head is that one again after a restart.</summary>
+    [Test]
+    public void A_build_on_a_block_that_changed_nothing_runs_after_a_restart()
+    {
+        Block empty = AddToTree(RabdiFixture.EmptyAfter(B(5)));
+        using (ArkivChain chain = Open())
+        {
+            chain.ExecuteBlocks(1, 5);
+            chain.Execute(empty, commit: true);
+        }
+
+        using ArkivChain reopened = Open();
+        Assert.That((reopened.Head.Hash, NativeTag(reopened)), Is.EqualTo((empty.Hash!, B(5).Hash!)));
+        BlockHeader next = RabdiFixture.EmptyAfter(empty).Header;
+        reopened.PrepareBuild(next);
+        reopened.OpenBuildSession(next).Dispose();
+        AssertHead(reopened, empty);
+    }
+
     /// <summary>The adoption moves the head the session builds on, so the call fails before it reaches the store.</summary>
     [Test]
     public void A_build_call_waits_for_an_adoption_and_then_fails_locally()

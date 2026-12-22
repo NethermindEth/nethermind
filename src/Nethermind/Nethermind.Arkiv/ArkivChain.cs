@@ -424,7 +424,8 @@ public sealed partial class ArkivChain : IDisposable
         {
             ReopenAfterFailedRollback();
             RecoverPending();
-            if (Head.Hash != header.ParentHash) BringHeadTo(header);
+            // The store's own head too: after a reopen it can be behind the recorded one (ReadHeadFromStore).
+            if (Head.Hash != header.ParentHash || StoreHead.Block != header.ParentHash) BringHeadTo(header);
         }
     }
 
