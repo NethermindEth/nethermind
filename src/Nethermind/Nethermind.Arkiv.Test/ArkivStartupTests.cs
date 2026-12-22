@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Abstractions;
+using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
 using Autofac;
@@ -14,6 +15,7 @@ using Nethermind.Arkiv.Execution;
 using Nethermind.Arkiv.Sync;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.FullPruning;
+using Nethermind.Blockchain.Synchronization;
 using Nethermind.Config;
 using Nethermind.Consensus.Producers;
 using Nethermind.Core;
@@ -34,6 +36,7 @@ using Nethermind.Specs.ChainSpecStyle;
 using Nethermind.State;
 using Nethermind.Stats.Model;
 using Nethermind.Synchronization.FastBlocks;
+using Nethermind.Synchronization.FastSync;
 using Nethermind.Synchronization.ParallelSync;
 using Nethermind.Trie;
 using Nethermind.Trie.Pruning;
@@ -93,14 +96,13 @@ public class ArkivStartupTests
     }
 
     /// <summary>
-    /// Fast or snap sync without <see cref="IArkivConfig.AllowUnverifiedStateSync"/> is refused before the synchronizer
-    /// chooses its feeds from those settings: the fast bodies feed it would choose cannot run once the plugin turns fast
-    /// sync off.
+    /// Fast or snap sync without <see cref="IArkivConfig.StateSync"/> is refused before the synchronizer chooses its feeds
+    /// from those settings: the node would wait for a state nothing fetches.
     /// </summary>
     [TestCase(true, false)]
     [TestCase(true, true)]
     [TestCase(false, true)]
-    public async Task Fast_or_snap_sync_without_peer_state_sync_is_refused_before_the_bodies_feed_is_made(bool fastSync, bool snapSync)
+    public async Task Fast_or_snap_sync_without_state_sync_is_refused_before_the_bodies_feed_is_made(bool fastSync, bool snapSync)
     {
         IConfigProvider config = Preset("rabdi", ("Sync.FastSync", fastSync.ToString()), ("Sync.SnapSync", snapSync.ToString()));
         INethermindPlugin plugin = await ArkivPluginOf(config);
@@ -114,21 +116,50 @@ public class ArkivStartupTests
         {
             Assert.That(refused.ExitCode, Is.EqualTo(ExitCodes.ConflictingConfigurations));
             // Snap sync turns fast sync on (SyncConfig.FastSync).
-            Assert.That(refused.Message, Does.StartWith($"Arkiv: Sync.FastSync=true and Sync.SnapSync={(snapSync ? "true" : "false")} conflict with Arkiv.AllowUnverifiedStateSync=false."));
+            Assert.That(refused.Message, Does.StartWith($"Arkiv: Sync.FastSync=true and Sync.SnapSync={(snapSync ? "true" : "false")} need Arkiv.StateSync=true, which sets both"));
         }
     }
 
-    [TestCase(0L)]
-    [TestCase(-1L)]
-    public async Task A_state_sync_limit_that_admits_no_copy_is_refused_as_the_node_is_composed(long limit)
+    [TestCase("Arkiv.EntityHistory", "true", ExitCodes.ConflictingConfigurations, "cannot keep Arkiv.EntityHistory=true: a state from a peer has no history. Set Arkiv.EntityHistory=false")]
+    [TestCase("Arkiv.MaxStateSyncBytes", "0", ExitCodes.ForbiddenOptionValue, "with Arkiv.StateSync=true set a positive number of bytes")]
+    [TestCase("Arkiv.MaxStateSyncBytes", "-1", ExitCodes.ForbiddenOptionValue, "with Arkiv.StateSync=true set a positive number of bytes")]
+    public async Task State_sync_with_a_setting_it_cannot_work_with_is_refused_as_the_node_is_composed(string setting, string value, int exitCode, string whatToDo)
     {
-        IConfigProvider config = Preset("rabdi", ("Arkiv.AllowUnverifiedStateSync", "true"), ("Arkiv.MaxStateSyncBytes", limit.ToString()),
-            ("Sync.FastSync", "true"), ("Sync.SnapSync", "true"));
+        IConfigProvider config = Preset("rabdi", ("Arkiv.StateSync", "true"), (setting, value));
         INethermindPlugin plugin = await ArkivPluginOf(config);
 
         InvalidConfigurationException refused = Assert.Throws<InvalidConfigurationException>(() => Compose(config, plugin).Dispose())!;
-        Assert.That((refused.ExitCode, refused.Message), Is.EqualTo((ExitCodes.ForbiddenOptionValue,
-            $"Arkiv.MaxStateSyncBytes={limit} admits no store copy: with Arkiv.AllowUnverifiedStateSync=true it must be a positive number of bytes (by default 68719476736, 64 GiB).")));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(refused.ExitCode, Is.EqualTo(exitCode));
+            Assert.That(refused.Message, Does.Contain(whatToDo));
+        }
+    }
+
+    /// <summary>
+    /// State sync is for a node whose store is at genesis: with blocks executed over it, the start is refused, since
+    /// nothing could then give the node a state. One whose state came from a peer keeps starting with the setting on.
+    /// </summary>
+    [TestCase(0, false, true)]
+    [TestCase(1, false, false)]
+    [TestCase(1, true, true)]
+    public async Task State_sync_starts_only_over_a_store_at_genesis_or_one_it_installed(int executed, bool installed, bool starts)
+    {
+        MemDb db = new();
+        ArkivConfig arkiv = RabdiFixture.Config(_directory, entityHistory: false);
+        using (ArkivChain earlier = RabdiFixture.OpenChain(arkiv, new InitConfig { BaseDbPath = _directory }, db, RabdiFixture.BlockTreeOver(RabdiFixture.Blocks.ToDictionary(b => b.Hash!))))
+        {
+            for (int n = 1; n <= executed; n++) earlier.Execute(RabdiFixture.Blocks[n - 1], commit: true);
+        }
+        // The record an install leaves (ArkivChain.InstalledState), here of block 1.
+        if (installed) db.Set([0x05, (byte)'S'], [0, 0, 0, 0, 0, 0, 0, 1, .. RabdiFixture.Blocks[0].Hash!.Bytes, 2]);
+        IConfigProvider config = Preset("rabdi", ("Arkiv.StateSync", "true"));
+        INethermindPlugin plugin = await ArkivPluginOf(config);
+
+        using IContainer node = Compose(config, plugin, db);
+        if (starts) Assert.That(node.Resolve<ArkivChain>().Head.Number, Is.EqualTo((ulong)executed));
+        else Assert.That(() => node.Resolve<ArkivChain>(), Throws.InnerException.TypeOf<InvalidConfigurationException>()
+            .And.InnerException.Message.Contains("this one executed its own way to block 1: remove Arkiv.StateSync to go on from there"));
     }
 
     /// <summary>
@@ -174,43 +205,24 @@ public class ArkivStartupTests
     }
 
     /// <summary>
-    /// A node that takes a trusted peer's state keeps fast sync on, and gets the bodies feed it chooses. Making that feed
-    /// opens the node's store, so the native library is needed.
+    /// <c>--config rabdi --Arkiv.StateSync=true</c> is the whole recipe: the node syncs headers first and downloads fast
+    /// bodies, which it chooses by the sync settings the plugin turns on. Making that feed opens the node's store, so the
+    /// native library is needed.
     /// </summary>
     [Test]
-    public async Task A_node_that_syncs_state_from_peers_composes_with_fast_bodies()
+    public async Task State_sync_turns_fast_and_snap_sync_on_before_the_synchronizer_reads_them()
     {
         RequireNativeLibrary();
-        IConfigProvider config = Preset("rabdi", ("Arkiv.AllowUnverifiedStateSync", "true"), ("Sync.FastSync", "true"), ("Sync.SnapSync", "true"));
+        IConfigProvider config = Preset("rabdi", ("Arkiv.StateSync", "true"));
         INethermindPlugin plugin = await ArkivPluginOf(config);
 
         using IContainer node = Compose(config, plugin);
-        Assert.That(node.Resolve<ISyncFeed<BodiesSyncBatch>>(), Is.InstanceOf<BodiesSyncFeed>());
-    }
-
-    /// <summary>
-    /// A store copy download a stopped node left beside its store is removed as the node is composed, whether the node
-    /// syncs state from peers or executes every block: otherwise only the next download would remove it, which a node with
-    /// state, or with state sync off, never starts. Composing opens the node's store, so the native library is needed.
-    /// </summary>
-    [TestCase(false, TestName = "A_download_a_stopped_node_left_is_removed_as_the_node_is_composed(state sync off)")]
-    [TestCase(true, TestName = "A_download_a_stopped_node_left_is_removed_as_the_node_is_composed(state sync on)")]
-    public async Task A_download_a_stopped_node_left_is_removed_as_the_node_is_composed(bool stateSync)
-    {
-        RequireNativeLibrary();
-        string sync = stateSync.ToString();
-        IConfigProvider config = Preset("rabdi", ("Arkiv.AllowUnverifiedStateSync", sync), ("Sync.FastSync", sync), ("Sync.SnapSync", sync));
-        INethermindPlugin plugin = await ArkivPluginOf(config);
-        string incoming = Path.GetFullPath(Path.Combine(_directory, "store")) + ".incoming";
-        Directory.CreateDirectory(Path.Combine(incoming, "db"));
-        File.WriteAllBytes(Path.Combine(incoming, "db", "mdbx.dat"), new byte[4096]);
-
-        using IContainer node = Compose(config, plugin);
-        ArkivChain chain = node.Resolve<ArkivChain>();
+        ISyncConfig sync = node.Resolve<ISyncConfig>();
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(chain.IncomingStoreDirectory, Is.EqualTo(incoming), "where a download goes");
-            Assert.That(Directory.Exists(incoming), Is.False, "removed");
+            Assert.That((sync.FastSync, sync.SnapSync), Is.EqualTo((true, true)));
+            Assert.That(node.Resolve<ISyncFeed<BodiesSyncBatch>>(), Is.InstanceOf<BodiesSyncFeed>());
+            Assert.That(node.Resolve<IStateSyncRunner>(), Is.InstanceOf<ArkivStateSyncRunner>());
         }
     }
 
@@ -239,11 +251,9 @@ public class ArkivStartupTests
     [TestCase(true, false, true)]
     [TestCase(false, true, true)]
     [TestCase(true, true, true)]
-    public async Task Arkiv1_is_advertised_as_the_node_is_composed(bool serveState, bool allowStateSync, bool advertised)
+    public async Task Arkiv1_is_advertised_as_the_node_is_composed(bool serveState, bool stateSync, bool advertised)
     {
-        string sync = allowStateSync.ToString();
-        IConfigProvider config = Preset("rabdi", ("Arkiv.ServeState", serveState.ToString()), ("Arkiv.AllowUnverifiedStateSync", sync),
-            ("Sync.FastSync", sync), ("Sync.SnapSync", sync));
+        IConfigProvider config = Preset("rabdi", ("Arkiv.ServeState", serveState.ToString()), ("Arkiv.StateSync", stateSync.ToString()));
         INethermindPlugin plugin = await ArkivPluginOf(config);
 
         using IContainer node = Compose(config, plugin);
@@ -325,14 +335,15 @@ public class ArkivStartupTests
     }
 
     /// <summary>Nethermind's modules and the plugin's, as the runner composes a node; the plugin's module is taken first.</summary>
-    private IContainer Compose(IConfigProvider config, INethermindPlugin plugin)
+    private IContainer Compose(IConfigProvider config, INethermindPlugin plugin, IDb? arkivDb = null)
     {
         Autofac.Core.IModule arkiv = plugin.Module!;
-        return new ContainerBuilder()
+        ContainerBuilder builder = new ContainerBuilder()
             .AddModule(new PseudoNethermindModule(Rabdi(), config, LimboLogs.Instance))
             .AddModule(new TestEnvironmentModule(TestItem.PrivateKeyA, _directory))
-            .AddModule(arkiv)
-            .Build();
+            .AddModule(arkiv);
+        if (arkivDb is not null) builder.AddKeyedSingleton<IDb>(ArkivModule.DbName, arkivDb);
+        return builder.Build();
     }
 
     /// <summary>
