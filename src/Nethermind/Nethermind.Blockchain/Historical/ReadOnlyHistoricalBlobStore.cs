@@ -19,6 +19,8 @@ public sealed class ReadOnlyHistoricalBlobStore(IHistoricalBlobStore baseStore) 
         return false;
     }
 
+    public bool TryWrite(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> payload) => false;
+
     public MemoryManager<byte>? Get(ulong blockNumber, in ValueHash256 blockHash) => baseStore.Get(blockNumber, blockHash);
     public bool Contains(ulong blockNumber, in ValueHash256 blockHash) => baseStore.Contains(blockNumber, blockHash);
     public void Delete(ulong blockNumber, in ValueHash256 blockHash) { }

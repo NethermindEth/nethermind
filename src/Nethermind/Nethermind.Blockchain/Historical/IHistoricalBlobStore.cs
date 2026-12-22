@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Buffers;
 using System.Diagnostics.CodeAnalysis;
 using Nethermind.Core.Crypto;
@@ -23,6 +24,10 @@ public interface IHistoricalBlobStore
     /// stores it elsewhere.
     /// </returns>
     bool TryBeginWrite(ulong blockNumber, in ValueHash256 blockHash, [NotNullWhen(true)] out IHistoricalBlobWriter? writer);
+
+    /// <summary>Stores the blob of a block if it belongs here.</summary>
+    /// <returns>The result of <see cref="TryBeginWrite"/>.</returns>
+    bool TryWrite(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> payload);
 
     /// <summary>The payload stored for the block, in memory that the caller disposes.</summary>
     /// <remarks>An empty payload reads as missing.</remarks>

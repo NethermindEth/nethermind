@@ -51,6 +51,19 @@ public sealed class HistoricalBlobStore : IHistoricalBlobStore, IDisposable
         return writer is not null;
     }
 
+    public bool TryWrite(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> payload)
+    {
+        if (!TryBeginWrite(blockNumber, blockHash, out IHistoricalBlobWriter? writer)) return false;
+
+        using (writer)
+        {
+            writer.Write(payload);
+            writer.Commit(blockHash);
+        }
+
+        return true;
+    }
+
     public MemoryManager<byte>? Get(ulong blockNumber, in ValueHash256 blockHash) =>
         _files.TryGetValue(blockNumber / HistoricalEraFile.SlotCount, out HistoricalEraFile? file) ? file.Read(SlotOf(blockNumber), blockHash) : null;
 
