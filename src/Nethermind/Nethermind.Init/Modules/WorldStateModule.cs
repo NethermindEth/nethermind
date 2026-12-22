@@ -28,6 +28,7 @@ public class WorldStateModule(IInitConfig initConfig) : Module
             .AddSingleton<FlatWorldStateManager>()
 
             .Bind<IWorldStateManager, FlatWorldStateManager>()
+            .BindScoped<IOverridableWorldScope, FlatOverridableWorldScope>()
 
             .Map<IStateReader, IWorldStateManager>((m) => m.GlobalStateReader)
 

@@ -39,9 +39,9 @@ public class OverridableEnvLifetimeTests
     }
 
     [Test]
-    public async Task Request_world_scope_opens_the_head_state_of_the_active_backend([Values] bool flatDb)
+    public async Task Request_world_scope_opens_the_flat_head_state()
     {
-        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).WithFlatDb(flatDb).Build();
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).Build();
         BlockHeader head = (await chain.AddBlock()).Header;
 
         await using ILifetimeScope requestScope = chain.Container.BeginLifetimeScope();
