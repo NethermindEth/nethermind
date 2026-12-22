@@ -108,9 +108,9 @@ namespace Nethermind.Core
             else
             {
                 BlockInfo existingBlockInfo = blockInfos[foundIndex.Value];
-                // Inserts no longer write a total difficulty, so a reinsert would zero one an earlier version stored.
-                // Zeroing it would lose the anchor total difficulty lookups stop at, and the mismatch below would drop
-                // WasProcessed. The hash fixes the total difficulty, so the stored one is still right.
+                // Inserts no longer write a total difficulty, so a reinsert would zero one an earlier version stored,
+                // and the mismatch below would then drop WasProcessed. The hash fixes the total difficulty, so the
+                // stored one is still right.
                 if (blockInfo.TotalDifficulty.IsZero) blockInfo.TotalDifficulty = existingBlockInfo.TotalDifficulty;
 
                 if (keepExistingMetadata)
