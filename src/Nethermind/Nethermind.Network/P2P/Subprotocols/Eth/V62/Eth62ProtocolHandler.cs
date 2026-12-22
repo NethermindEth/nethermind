@@ -164,7 +164,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
                     {
                         if (IsTransactionGossipAllowed())
                         {
-                            if (!TryDeserializeTransactions(message, out TransactionsMessage txMsg, static txMessage => txMessage))
+                            if (!TryDeserializeTransactions(message, out TransactionsMessage? txMsg, static txMessage => txMessage))
                                 return true;
                             ReportIn(txMsg, size);
                             Handle(txMsg);
@@ -637,7 +637,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
                 return;
             }
 
-            if (LastBlockNotificationCache.Set(block.Hash))
+            if (LastBlockNotificationCache.Set(block.Hash!))
             {
                 switch (mode)
                 {
@@ -645,11 +645,11 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
                         SendNewBlock(block, totalDifficulty);
                         break;
                     case SendBlockMode.HashOnly:
-                        HintNewBlock(block.Hash, block.Number);
+                        HintNewBlock(block.Hash!, block.Number);
                         break;
                     default:
                         if (Logger.IsError) Logger.Error($"Unknown mode ({mode}) passed to {nameof(NotifyOfNewBlock)} - handling as {nameof(SendBlockMode.HashOnly)} mode");
-                        HintNewBlock(block.Hash, block.Number);
+                        HintNewBlock(block.Hash!, block.Number);
                         break;
                 }
             }

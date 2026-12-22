@@ -264,12 +264,6 @@ public class NodeRecord
     public static NodeRecord FromBytes(ReadOnlySpan<byte> bytes)
         => FromBytes(bytes, DefaultEcdsa);
 
-    public static NodeRecord FromBytes(byte[] bytes)
-        => FromBytes(bytes.AsSpan(), DefaultEcdsa);
-
-    public static NodeRecord FromBytes(byte[] bytes, IEcdsa ecdsa)
-        => FromBytes(bytes.AsSpan(), ecdsa);
-
     public static NodeRecord FromBytes(ReadOnlySpan<byte> bytes, IEcdsa ecdsa)
     {
         ArgumentNullException.ThrowIfNull(ecdsa);

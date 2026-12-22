@@ -237,7 +237,10 @@ public static class BaseFlatPersistence
             byte[] start = new byte[AccountKeyLength];
             startKey.Bytes[..AccountKeyLength].CopyTo(start);
 
-            byte[] end = new byte[AccountKeyLength];
+            // An account key is the first 20 bytes of a 32-byte path. An end whose last 12 bytes are not zero, such as
+            // ValueKeccak.MaxValue, is above the key made of its own first 20 bytes, so that key stays in the range.
+            bool keepsEndPrefix = endKey.Bytes[AccountKeyLength..].ContainsAnyExcept((byte)0);
+            byte[] end = new byte[keepsEndPrefix ? AccountKeyLength + 1 : AccountKeyLength];
             endKey.Bytes[..AccountKeyLength].CopyTo(end);
 
             return new AccountIterator(state.GetViewBetween(start, end));

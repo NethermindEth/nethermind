@@ -72,7 +72,7 @@ namespace Nethermind.Synchronization
         private readonly ulong _pivotNumber;
         private readonly Hash256 _pivotHash;
         private BlockHeader? _pivotHeader;
-        private CancellationTokenSource _rangeBroadcastCts = new();
+        private CancellationTokenSource? _rangeBroadcastCts;
         private Task _rangeBroadcastTask = Task.CompletedTask;
         private readonly Lock _rangeBroadcastLock = new();
 
@@ -140,7 +140,7 @@ namespace Nethermind.Synchronization
         }
 
         public ulong NetworkId => _blockTree.NetworkId;
-        public BlockHeader Genesis => _blockTree.Genesis;
+        public BlockHeader Genesis => _blockTree.Genesis ?? throw new InvalidOperationException("The genesis block is not loaded");
 
         public BlockHeader? Head
         {
@@ -151,7 +151,7 @@ namespace Nethermind.Synchronization
                     return null;
                 }
 
-                bool headIsGenesis = _blockTree.Head.Hash == _blockTree.Genesis.Hash;
+                bool headIsGenesis = _blockTree.Head.Hash == _blockTree.Genesis?.Hash;
                 if (headIsGenesis)
                 {
                     _pivotHeader ??= _blockTree.FindHeader(_pivotHash, BlockTreeLookupOptions.None);
@@ -253,7 +253,7 @@ namespace Nethermind.Synchronization
                     if (_logger.IsInfo) _logger.Info($"Peer {nodeWhoSentTheBlock:hide} sent block {block} with total difficulty {totalDifficulty} higher than TTD {_specProvider.TerminalTotalDifficulty}");
                 }
 
-                Block? parent = _blockTree.FindBlock(block.ParentHash);
+                Block? parent = block.ParentHash is null ? null : _blockTree.FindBlock(block.ParentHash);
                 if (parent is not null)
                 {
                     if (!_blockValidator.ValidateSuggestedBlock(block, parent.Header, out _))
@@ -313,7 +313,7 @@ namespace Nethermind.Synchronization
             {
                 if (_logger.IsTrace) _logger.Trace($"ADD NEW BLOCK Updating header of {syncPeer:hide} from {syncPeer.HeadNumber} {syncPeer.TotalDifficulty} to {block.Number} {totalDifficulty}");
                 syncPeer.HeadNumber = block.Number;
-                syncPeer.HeadHash = block.Hash;
+                syncPeer.HeadHash = block.Hash!;
                 syncPeer.TotalDifficulty = totalDifficulty;
             }
         }

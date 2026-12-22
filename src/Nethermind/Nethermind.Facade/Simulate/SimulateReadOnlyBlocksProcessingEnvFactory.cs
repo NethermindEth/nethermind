@@ -38,7 +38,7 @@ public class SimulateReadOnlyBlocksProcessingEnvFactory(
     IDbProvider dbProvider,
     ISpecProvider specProvider,
     IReadOnlyList<IBlockValidationModule> validationModules,
-    ILogManager? logManager = null) : ISimulateReadOnlyBlocksProcessingEnvFactory
+    ILogManager logManager) : ISimulateReadOnlyBlocksProcessingEnvFactory
 {
     // Read once: the root scope's registrations do not change after it is built.
     private IReadOnlyQueryModule[]? _readOnlyQueryModules;
@@ -113,7 +113,7 @@ public class SimulateReadOnlyBlocksProcessingEnvFactory(
     }
 
     private static BlockTree CreateTempBlockTree(
-        ISpecProvider? specProvider,
+        ISpecProvider specProvider,
         ILogManager logManager,
         IReadOnlyDbProvider editableDbProvider,
         SimulateDictionaryHeaderStore tmpHeaderStore,

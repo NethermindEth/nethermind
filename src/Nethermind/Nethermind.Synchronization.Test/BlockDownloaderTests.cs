@@ -1263,6 +1263,49 @@ public partial class BlockDownloaderTests
         Assert.That(followUp!.BodiesRequests.Select(static b => b.Number), Is.EqualTo(new[] { 1UL }));
     }
 
+    // A consensus engine whose validation data is derived from processed blocks (e.g. XDPoS snapshots) cannot judge a
+    // header that sync downloaded ahead of processing; it throws BlockTreeNotReadyException, and the peer is not blamed.
+    [Test]
+    public async Task Downloaded_block_validation_not_ready_is_deferred_without_reporting_the_peer()
+    {
+        bool ready = false;
+        IBlockValidator blockValidator = Substitute.For<IBlockValidator>();
+        blockValidator.ValidateSuggestedBlock(default!, default!, out _, default)
+            .ReturnsForAnyArgs(_ => ready ? true : throw new BlockTreeNotReadyException("Validation data not available yet."));
+        blockValidator.ValidateBodyAgainstHeader(default!, default!, out _).ReturnsForAnyArgs(true);
+        await using IContainer node = CreateNode(builder => builder.AddSingleton<IBlockValidator>(blockValidator));
+        Context ctx = node.Resolve<Context>();
+
+        ISyncPeer syncPeer = Substitute.For<ISyncPeer>();
+        syncPeer.TotalDifficulty.Returns(UInt256.MaxValue);
+        syncPeer.GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(ci => ctx.ResponseBuilder.BuildHeaderResponse(ci.ArgAt<ulong>(0), ci.ArgAt<int>(1), Response.AllCorrect | Response.WithTransactions));
+        syncPeer.GetBlockBodies(Arg.Any<IReadOnlyList<Hash256>>(), Arg.Any<CancellationToken>())
+            .Returns(ci => ctx.ResponseBuilder.BuildBlocksResponse(ci.ArgAt<IList<Hash256>>(0), Response.AllCorrect | Response.WithTransactions));
+
+        PeerInfo peerInfo = new(syncPeer);
+        syncPeer.HeadNumber.Returns(2UL);
+        ctx.ConfigureBestPeer(peerInfo);
+
+        Assert.That(await ctx.HandleOneRequest(peerInfo), Is.EqualTo(SyncResponseHandlingResult.OK));
+        using (BlocksRequest? deferred = await ctx.ForwardSyncFeedComponent.Feed.PrepareRequest())
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(deferred, Is.Null);
+                Assert.That(ctx.BlockTree.BestSuggestedHeader!.Number, Is.Zero);
+            }
+        }
+
+        ready = true;
+        await ctx.FullSyncUntilNoRequest(peerInfo);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ctx.BlockTree.BestSuggestedHeader!.Number, Is.GreaterThan(0));
+            Assert.That(() => ctx.PeerPool.DidNotReceiveWithAnyArgs().ReportBreachOfProtocol(default!, default, default!), Throws.Nothing);
+        }
+    }
+
     [Test]
     public async Task Downloaded_blocks_are_validated_without_deriving_the_body_roots_again()
     {
@@ -1886,7 +1929,7 @@ public partial class BlockDownloaderTests
         public byte ProtocolVersion { get; } = default;
         public bool CanGetNodeData => true;
         public string ProtocolCode { get; } = null!;
-        public Hash256 HeadHash { get; set; } = null!;
+        public Hash256? HeadHash { get; set; }
         public PublicKey Id => Node.Id;
         public ulong HeadNumber { get; set; }
         public UInt256? TotalDifficulty { get; set; }
@@ -1945,7 +1988,7 @@ public partial class BlockDownloaderTests
                 receipts[i++] = blockReceipts;
             }
 
-            using ReceiptsMessage message = new(receipts.ToPooledList());
+            using ReceiptsMessage message = new(receipts.ToPooledList<TxReceipt[]?>());
             byte[] messageSerialized = new byte[_receiptsSerializer.GetLength(message)];
             _receiptsSerializer.Serialize(messageSerialized, message);
             return await Task.FromResult(_receiptsSerializer.Deserialize(messageSerialized).TxReceipts);
@@ -2146,7 +2189,7 @@ public partial class BlockDownloaderTests
             }
 
             ReceiptsMessageSerializer serializer = eth69 ? _receiptsSerializer69 : _receiptsSerializer;
-            using ReceiptsMessage message = new(receipts.ToPooledList());
+            using ReceiptsMessage message = new(receipts.ToPooledList<TxReceipt[]?>());
             byte[] messageSerialized = new byte[serializer.GetLength(message)];
             serializer.Serialize(messageSerialized, message);
             return await Task.FromResult(serializer.Deserialize(messageSerialized).TxReceipts);

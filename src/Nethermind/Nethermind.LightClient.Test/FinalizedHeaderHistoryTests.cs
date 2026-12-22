@@ -1006,7 +1006,7 @@ public class FinalizedHeaderHistoryTests
         public Node Node => throw new NotSupportedException();
         public string Name => nameof(HeaderPeer);
         public PublicKey Id => throw new NotSupportedException();
-        public Hash256 HeadHash { get; set; } = Keccak.Zero;
+        public Hash256? HeadHash { get; set; } = Keccak.Zero;
         public ulong HeadNumber { get; set; }
         public UInt256? TotalDifficulty { get; set; }
         public bool IsInitialized { get; set; }
