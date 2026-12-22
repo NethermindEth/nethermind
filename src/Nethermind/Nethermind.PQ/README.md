@@ -113,6 +113,13 @@ using XmssPrivateKey xmss = XmssPrivateKey.Generate(XmssParameters.Sha2_10_256, 
 
 Every operation that can use several threads takes `maxDegreeOfParallelism`: a positive number is that many threads, zero or less is all processors, the default is one. Keys and signatures never depend on it. These examples are compiled and run by the tests (`ReadmeTests.cs`).
 
+### Ethereum proof frames
+
+`Nethermind.PQ.Ethereum.ProofFrameVerifier` checks the resolved key, message and proof from the draft [SLH-DSA](https://github.com/ethereum/EIPs/pull/12945) and [ML-DSA-44](https://github.com/ethereum/EIPs/pull/12902) verifiers. Each takes the 32-byte Keccak-256 commitment to the encoded public key, the 32-byte message and the proof including the public key. The execution client resolves zero messages and handles addresses, frame decoding and gas.
+
+- `VerifySlhDsaShake256s` and `VerifySlhDsaShake256f` check pure signatures with the empty context. The tests use the [proposal vectors](https://github.com/ethereum/EIPs/blob/ea99442667b658338af46ef95037f893c0723430/assets/eip-8562/verifier-vectors.json).
+- `VerifyMlDsa44` checks a direct signature. `VerifyMlDsa44WebAuthn` checks the assertion type, challenge, user presence and signed authenticator and client data. Applications remain responsible for origin and relying-party policy.
+
 ## Build and test
 
 Use the .NET 11 SDK in [global.json](global.json). Both packages target `net10.0;net11.0`. The single console test runner defaults to net11.0; use `dotnet run`, not `dotnet test`.
