@@ -10,6 +10,7 @@ using System.Threading.Tasks;
 using Autofac;
 using Autofac.Features.AttributeFilters;
 using Nethermind.Blockchain;
+using Nethermind.Blockchain.Receipts;
 using Nethermind.Config;
 using Nethermind.Consensus.Ethash;
 using Nethermind.Consensus.Producers;
@@ -22,6 +23,7 @@ using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Modules;
 using Nethermind.Crypto;
+using Nethermind.Evm;
 using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Merge.Plugin;
@@ -161,8 +163,11 @@ public class BalRecorderE2ETests
         ITxPool txPool,
         ManualTimestamper timestamper,
         IPayloadPreparationService payloadPreparationService,
+        IReceiptStorage receiptStorage,
         PseudoNethermindRunner runner)
     {
+        // The first transfer creates the recipient, which costs EIP-8037 state gas on top of the 21_000 base cost.
+        private const ulong TransferGasLimit = 500_000;
         private ulong _nonce;
 
         public async Task StartAndBuildBlocks(int count, CancellationToken token)
@@ -178,7 +183,7 @@ public class BalRecorderE2ETests
                 .WithTo(TestItem.AddressB)
                 .WithValue(1.Ether)
                 .WithNonce(_nonce++)
-                .WithGasLimit(21_000)
+                .WithGasLimit(TransferGasLimit)
                 .WithGasPrice(10.GWei)
                 .SignedAndResolved(ecdsa, nodeKey, spec.IsEip155Enabled).TestObject;
 
@@ -205,6 +210,9 @@ public class BalRecorderE2ETests
 #pragma warning restore NUnit2045
             Assert.That((await blockTree.SuggestBlockAsync(ctx!.CurrentBestBlock!)), Is.EqualTo(AddBlockResult.Added));
             await newBlock;
+
+            // The recorded access list must come from a transfer that took effect, not one that ran out of gas.
+            Assert.That(receiptStorage.Get(blockTree.Head!).Select(static r => r.StatusCode), Is.EqualTo(new[] { StatusCode.Success }));
         }
     }
 

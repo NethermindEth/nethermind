@@ -63,6 +63,8 @@ public class ConfigSpecEndpointTests
     }
 
     [TestCase("mainnet", null, "505600")]
+    [TestCase("mainnet", 505601ul, "505601")]
+    [TestCase("mainnet", Presets.FarFutureEpoch, null)]
     [TestCase("sepolia", null, "353024")]
     [TestCase("hoodi", null, "143616")]
     [TestCase("hoodi", 143617ul, "143617")]
