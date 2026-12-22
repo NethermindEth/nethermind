@@ -3,7 +3,6 @@
 
 using Nethermind.Core;
 using Nethermind.Evm.State;
-using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
 
 namespace Nethermind.Xdc.Contracts;
@@ -12,9 +11,15 @@ public interface IMasternodeVotingContract
 {
     Address[] GetCandidatesByStake(BlockHeader blockHeader);
     Address[] GetCandidates(BlockHeader blockHeader);
-    Address[] GetCandidates(ITransactionProcessor transactionProcessor, BlockHeader blockHeader);
+
+    /// <summary>Returns the current candidates in contract order, without the empty slots of resigned ones.</summary>
+    /// <remarks>
+    /// Read straight from contract storage, as the reference client does. The array never shrinks, so a gas-capped
+    /// <c>getCandidates()</c> call would eventually run out of gas.
+    /// </remarks>
+    Address[] GetCandidates(IWorldState worldState);
     UInt256 GetCandidateStake(BlockHeader blockHeader, Address candidate);
-    UInt256 GetCandidateStake(ITransactionProcessor transactionProcessor, BlockHeader blockHeader, Address candidate);
+    UInt256 GetCandidateStake(IWorldState worldState, Address candidate);
     Address GetCandidateOwner(BlockHeader blockHeader, Address candidate);
     Address GetCandidateOwner(IWorldState worldState, Address candidate);
 

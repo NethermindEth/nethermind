@@ -4,7 +4,6 @@
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
 using Nethermind.Evm.State;
-using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
 using Nethermind.Xdc.Contracts;
 using System.Linq;
@@ -20,14 +19,14 @@ internal class XdcTestDepositContract(CandidateContainer candidateContainer) : I
     public Address[] GetCandidates(BlockHeader blockHeader) =>
         candidateContainer.MasternodeCandidates.Select(m => m.Address).ToArray();
 
-    public Address[] GetCandidates(ITransactionProcessor transactionProcessor, BlockHeader blockHeader) =>
-        GetCandidates(blockHeader);
+    public Address[] GetCandidates(IWorldState worldState) =>
+        candidateContainer.MasternodeCandidates.Select(m => m.Address).ToArray();
 
     public UInt256 GetCandidateStake(BlockHeader blockHeader, Address candidate) =>
         10_000_000.Ether;
 
-    public UInt256 GetCandidateStake(ITransactionProcessor transactionProcessor, BlockHeader blockHeader, Address candidate) =>
-        GetCandidateStake(blockHeader, candidate);
+    public UInt256 GetCandidateStake(IWorldState worldState, Address candidate) =>
+        10_000_000.Ether;
 
     public Address GetCandidateOwner(BlockHeader blockHeader, Address candidate) =>
         throw new System.NotImplementedException();
