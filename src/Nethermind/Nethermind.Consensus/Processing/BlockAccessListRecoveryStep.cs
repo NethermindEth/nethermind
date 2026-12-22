@@ -6,6 +6,7 @@ using Nethermind.Blockchain.Synchronization;
 using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
+using Nethermind.Core.Specs;
 using Nethermind.Logging;
 using Nethermind.Serialization.FluentRlp;
 
@@ -23,7 +24,7 @@ namespace Nethermind.Consensus.Processing;
 /// where the limit is checked on the list execution builds.
 /// A stored list is looked up only when parallel execution, read warming, or finalized catch-up needs it.
 /// </remarks>
-public sealed class BlockAccessListRecoveryStep(IBlockAccessListStore balStore, IBlocksConfig blocksConfig, ILogManager logManager, ISyncConfig? syncConfig = null) : IBlockPreprocessorStep
+public sealed class BlockAccessListRecoveryStep(IBlockAccessListStore balStore, IBlocksConfig blocksConfig, ISpecProvider specProvider, ILogManager logManager, ISyncConfig? syncConfig = null) : IBlockPreprocessorStep
 {
     private readonly ILogger _logger = logManager.GetClassLogger<BlockAccessListRecoveryStep>();
     private readonly bool _hasConsumer = ExecutionUsesAccessLists(blocksConfig) || syncConfig?.ReconstructFinalizedStateFromBlockAccessLists == true;
@@ -59,9 +60,10 @@ public sealed class BlockAccessListRecoveryStep(IBlockAccessListStore balStore, 
         // A stored list skipped the engine API's pre-execution item limit check. The validator would still reject
         // the block afterwards, but an over-limit list would first drive prewarming, the index build and parallel
         // execution, so leave it off and let the sequential path check the generated list after execution.
-        if (Eip7928Constants.ExceedsItemLimit(stored.ItemCount, block.Header.GasLimit))
+        ulong maxItems = Eip7928Constants.MaxItems(block.Header.GasLimit, specProvider.GetSpec(block.Header));
+        if (Eip7928Constants.ExceedsMaxItems(stored.ItemCount, maxItems))
         {
-            if (_logger.IsDebug) _logger.Debug($"Ignoring stored block access list of {block.ToString(Block.Format.Short)}: {stored.ItemCount} items exceed the limit of {block.Header.GasLimit / Eip7928Constants.ItemCost}");
+            if (_logger.IsDebug) _logger.Debug($"Ignoring stored block access list of {block.ToString(Block.Format.Short)}: {stored.ItemCount} items exceed the limit of {maxItems}");
             return;
         }
 

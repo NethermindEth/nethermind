@@ -13,7 +13,7 @@ using Nethermind.Serialization.Rlp.TxDecoders;
 namespace Nethermind.Serialization.Rlp;
 
 /// <summary>Computes the EIP-8141 canonical signature hash <c>shake256(FRAME_TX_TYPE || rlp(tx))</c>, with the data of every
-/// proof frame elided to <c>[claim, len(proof)]</c>: <see cref="WideLength"/> bytes, of which the 32-byte hash is the prefix.
+/// proof frame elided to <c>claim ++ uint32be(len(proof))</c> with <c>ELIDED_FLAG</c> set: <see cref="WideLength"/> bytes, of which the 32-byte hash is the prefix.
 /// Encodes to a scratch buffer, so the transaction is never mutated.</summary>
 public static class FrameTxSigHash
 {

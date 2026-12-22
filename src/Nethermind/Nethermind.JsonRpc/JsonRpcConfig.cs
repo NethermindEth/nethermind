@@ -118,4 +118,5 @@ public class JsonRpcConfig : IJsonRpcConfig
     public string[] TrustedProxyNetworks { get; set; } = [];
     public bool RequestDecompressionEnabled { get; set; }
     public bool CompressTrustedResponses { get; set; }
+    public bool PreferInlineScheduling { get; set; }
 };

@@ -49,7 +49,7 @@ internal class RocksdbSortedView(Iterator iterator, ReadOptions readOptions) : I
         {
             _iterator.Next();
         }
-        return _iterator.Valid();
+        return IsValidOrThrow();
     }
 
     public bool MovePrevious()
@@ -70,7 +70,7 @@ internal class RocksdbSortedView(Iterator iterator, ReadOptions readOptions) : I
     {
         _iterator.Seek(key);
         _started = true;
-        return _iterator.Valid();
+        return IsValidOrThrow();
     }
 
     public ReadOnlySpan<byte> CurrentKey => _iterator.GetKeySpan();
