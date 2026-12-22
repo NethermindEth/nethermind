@@ -3,10 +3,8 @@ using System.Security.Cryptography;
 
 /// <summary>
 /// The test vectors of EthLib (https://github.com/ethereum/EthLib, "formally verified Ethereum primitives, written
-/// in Lean", CC0-1.0): the specification of leanSPHINCS and leanXMSS and the cases it publishes for them, directory
-/// tests/cryptography. Data/EthLib/sphincs and Data/EthLib/xmss hold the files unchanged, at the EthLib commit that
-/// each folder's COMMIT file names, as leanVM carries them at commit 324c10bd (its last one with leanXMSS in two
-/// layers). Each folder's format.md files describe the cases.
+/// in Lean", CC0-1.0). Data/EthLib/sphincs holds the leanSPHINCS cases unchanged at the revision
+/// its COMMIT file names. Each folder's format.md describes the cases.
 /// </summary>
 /// <remarks>
 /// A case is a data.yaml of a fixed shape: "input:", indented "name: value" lines, and "output: value". A value is

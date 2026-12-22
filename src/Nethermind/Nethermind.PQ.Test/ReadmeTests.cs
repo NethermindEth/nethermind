@@ -16,11 +16,12 @@ internal static class ReadmeTests
         new Random(7).NextBytes(message);
 
         {
-            // leanXMSS: 2^32 one-time keys; the index is the slot. Zero threads means all processors.
-            using LeanXmssPrivateKey key = LeanXmssPrivateKey.Generate(maxDegreeOfParallelism: 0);
-            byte[] signature = new byte[LeanXmss.SignatureSize];            // 2,404 bytes
-            key.Sign(index: 7, message, signature, maxDegreeOfParallelism: 0);
-            bool valid = LeanXmss.Verify(key.PublicKey, message, signature);
+            using LeanXmssPrivateKey key = LeanXmssPrivateKey.GeneratePruned(b: 10, maxDegreeOfParallelism: 0);
+            byte[] xmssMessage = new byte[LeanXmss.MessageSize];
+            message.CopyTo(xmssMessage, 0);
+            byte[] signature = new byte[LeanXmss.SignatureSize];
+            key.Sign(index: 7, xmssMessage, signature);
+            bool valid = LeanXmss.Verify(key.PublicKey, xmssMessage, signature);
             Check.True(valid, "leanXMSS example");
 
             // Many signatures of one message (an attestation): eight are verified together.
@@ -32,7 +33,7 @@ internal static class ReadmeTests
             }
             signatures[LeanXmss.SignatureSize + 100] ^= 1;
             bool[] results = new bool[3];
-            LeanXmss.VerifyBatch(publicKeys, message, signatures, results);
+            LeanXmss.VerifyBatch(publicKeys, xmssMessage, signatures, results);
             Check.True(results[0] && !results[1] && results[2], "leanXMSS batch example");
         }
         {

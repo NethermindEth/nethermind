@@ -26,7 +26,6 @@ Console.WriteLine($"{RuntimeInformation.FrameworkDescription}; {RuntimeInformati
     ("SlhDsa", SlhDsaTests.Run),
     ("MlDsa44", MlDsa44Tests.Run),
     ("LeanXmss", LeanXmssTests.Run),
-    ("LeanXmssEthLib", LeanXmssEthLibTests.Run),
     ("LeanSphincs", LeanSphincsTests.Run),
     ("LeanSphincsCross", LeanSphincsCrossTests.Run),
     ("LeanSphincsEthLib", LeanSphincsEthLibTests.Run),

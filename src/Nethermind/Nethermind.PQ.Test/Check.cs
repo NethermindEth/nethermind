@@ -27,11 +27,11 @@ internal static class Check
         Count++;
     }
 
-    internal static void Throws<T>(Action action, string? what = null, [CallerFilePath] string file = "", [CallerLineNumber] int line = 0)
+    internal static T Throws<T>(Action action, string? what = null, [CallerFilePath] string file = "", [CallerLineNumber] int line = 0)
         where T : Exception
     {
         try { action(); }
-        catch (T) { Count++; return; }
+        catch (T error) { Count++; return error; }
         throw new InvalidOperationException($"FAIL {Path.GetFileName(file)}:{line} {what}: expected {typeof(T).Name}");
     }
 
