@@ -243,7 +243,8 @@ public class JsonRpcRunnerTests
             InlineSchedulingScenario.DefaultAuthenticated,
             InlineSchedulingScenario.SharedHttp,
             InlineSchedulingScenario.SharedWebSocket,
-            InlineSchedulingScenario.UnspecifiedEngineHost)] InlineSchedulingScenario scenario)
+            InlineSchedulingScenario.UnspecifiedEngineHost)] InlineSchedulingScenario scenario,
+        [Values] bool preferInlineScheduling)
     {
         using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(30));
         int publicPort = FreePort();
@@ -258,6 +259,7 @@ public class JsonRpcRunnerTests
             Enabled = true,
             Host = IPAddress.Loopback.ToString(),
             Port = publicPort,
+            PreferInlineScheduling = preferInlineScheduling,
         };
         bool expectedInlineScheduling;
         bool webSocketsEnabled = false;
@@ -283,12 +285,12 @@ public class JsonRpcRunnerTests
                 rpcConfig.EnginePort = enginePort;
                 rpcConfig.WebSocketsPort = enginePort;
                 webSocketsEnabled = true;
-                expectedInlineScheduling = false;
+                expectedInlineScheduling = preferInlineScheduling;
                 break;
             case InlineSchedulingScenario.UnspecifiedEngineHost:
                 rpcConfig.EngineHost = null!;
                 rpcConfig.EnginePort = enginePort;
-                expectedInlineScheduling = false;
+                expectedInlineScheduling = preferInlineScheduling;
                 break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(scenario), scenario, null);
@@ -300,6 +302,27 @@ public class JsonRpcRunnerTests
         await runner.Start(deadline.Token);
 
         Assert.That(await configurer.InlineScheduling.Task.WaitAsync(deadline.Token), Is.EqualTo(expectedInlineScheduling));
+    }
+
+    [Test]
+    [NonParallelizable]
+    public async Task Public_host_inline_scheduling_follows_config([Values] bool preferInlineScheduling)
+    {
+        using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(30));
+        JsonRpcConfig rpcConfig = new()
+        {
+            Enabled = true,
+            Host = IPAddress.Loopback.ToString(),
+            Port = FreePort(),
+            PreferInlineScheduling = preferInlineScheduling,
+        };
+
+        TransportOptionsConfigurer configurer = new();
+        await using JsonRpcRunner runner = CreateRunner(rpcConfig, [configurer]);
+
+        await runner.Start(deadline.Token);
+
+        Assert.That(await configurer.InlineScheduling.Task.WaitAsync(deadline.Token), Is.EqualTo(preferInlineScheduling));
     }
 
     [Test]

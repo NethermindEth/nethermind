@@ -5107,7 +5107,7 @@ public class TransportTests
 
         private void SendReply(ReceiptRequest request, TxReceipt[][] receipts, bool partial)
         {
-            ArrayPoolList<TxReceipt[]> blocks = new(receipts.Length);
+            ArrayPoolList<TxReceipt[]?> blocks = new(receipts.Length);
             blocks.AddRange(receipts);
             if (_version >= 70)
             {
@@ -5518,6 +5518,32 @@ public class TransportTests
         {
             Assert.That(removed, Is.True);
             Assert.That(retainedAfterRemoval, Is.False);
+        }
+    }
+
+    [Test]
+    [CancelAfter(30_000)]
+    public async Task Rebroadcast_of_a_shared_hash_announces_the_retained_variant(CancellationToken token)
+    {
+        await using ExecutionPeers peers = new(1);
+        BoundedTransactionRelay relay = (BoundedTransactionRelay)Services(peers.Transport).Resolve<ITxPool>();
+        Transaction first = EvmExecutorTests.CreateProvedFrameSubmission(1);
+        Transaction second = EvmExecutorTests.CreateProvedFrameSubmission(2);
+
+        await peers.Transport.BroadcastTransactionAsync(new MempoolTransaction(first, null) { PayerAddress = EvmExecutorTests.Contract }, token);
+        await peers.Transport.BroadcastTransactionAsync(new MempoolTransaction(second, null) { PayerAddress = EvmExecutorTests.Contract }, token);
+        Transaction[] announced = peers.Ordered[0].SyncPeer.ReceivedCalls()
+            .Where(call => call.GetMethodInfo().Name == nameof(ISyncPeer.SendNewTransaction))
+            .Select(call => (Transaction)call.GetArguments()[0]!)
+            .ToArray();
+        Hash256 announcedFullHash = FrameTxHash.ComputeFullHash(announced[1]);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(second.Hash, Is.EqualTo(first.Hash));
+            Assert.That(announced, Has.Length.EqualTo(2));
+            Assert.That(announcedFullHash, Is.EqualTo(FrameTxHash.ComputeFullHash(first)));
+            Assert.That(relay.TryGetPendingTransactionByFullHash(announcedFullHash.ValueHash256, out _), Is.True);
         }
     }
 
