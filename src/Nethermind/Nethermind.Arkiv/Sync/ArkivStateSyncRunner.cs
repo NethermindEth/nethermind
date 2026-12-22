@@ -284,8 +284,10 @@ public sealed class ArkivStateSyncRunner(
             Address address = new(accounts[..Address.Size]);
             UInt256 balance = new(accounts.Slice(Address.Size, 32), isBigEndian: true);
             ulong nonce = BinaryPrimitives.ReadUInt64LittleEndian(accounts[(Address.Size + 32)..]);
-            Account current = tree.Get(address) ?? Account.TotallyEmpty;
-            tree.Set(address, current.WithChangedBalance(balance).WithChangedNonce(nonce));
+            Account? current = tree.Get(address);
+            // Arkiv keeps an address that was only touched, with zeros; the world state of a node that executes the blocks does not.
+            if (current is null && balance.IsZero && nonce == 0) continue;
+            tree.Set(address, (current ?? Account.TotallyEmpty).WithChangedBalance(balance).WithChangedNonce(nonce));
         }
         tree.Commit();
         nodeStorage.Flush(onlyWal: false);

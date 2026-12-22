@@ -47,7 +47,9 @@ public class ArkivPeerInstallTests
     {
         await using ArkivHost replayed = await ArkivHost.Start(configureArkiv: static arkiv => arkiv.ServeState = true);
         List<Block> blocks = [];
-        for (int i = 0; i < 3; i++) blocks.Add(await replayed.ProduceAndImport(ArkivHost.Transfer((ulong)i)));
+        // Gets nothing: an account with neither balance nor nonce.
+        Address touched = TestItem.AddressC;
+        for (int i = 0; i < 3; i++) blocks.Add(await replayed.ProduceAndImport(ArkivHost.Transfer((ulong)i), ArkivHost.Transfer(ArkivHost.Keys[1], (ulong)i, touched, 0)));
         // The committed state: with Arkiv.HoldHeadBlock, the head's parent.
         ArkivServedState served = Served(replayed.Chain);
         Block at = blocks.Single(b => b.Hash == served.Hash);
@@ -91,7 +93,7 @@ public class ArkivPeerInstallTests
         using (Assert.EnterMultipleScope())
         {
             // Every account the blocks touched, and the dev genesis' funded ones.
-            foreach (Address address in ArkivHost.Keys.Select(static k => k.Address).Append(ArkivHost.FeeRecipient).Append(ArkivPurge.Sender))
+            foreach (Address address in ArkivHost.Keys.Select(static k => k.Address).Append(ArkivHost.FeeRecipient).Append(ArkivPurge.Sender).Append(touched))
             {
                 Assert.That(installed.TrieAccount(at.Header, address), Is.EqualTo(replayed.TrieAccount(at.Header, address)), $"account {address}");
             }
