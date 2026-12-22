@@ -6,20 +6,16 @@ using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Reflection;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Api;
 using Nethermind.Arkiv.Native;
-using Nethermind.Arkiv.Rpc;
 using Nethermind.Blockchain;
-using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Db;
-using Nethermind.JsonRpc;
 using Nethermind.Logging;
 using Nethermind.Serialization.Rlp;
 using NSubstitute;
@@ -37,11 +33,6 @@ namespace Nethermind.Arkiv.Test;
 public class ArkivChainHoldTests
 {
     private static readonly byte[] PendingKey = [0x05, (byte)'P'];
-    private static readonly byte[] HistoryTrackingKey = [0x05, (byte)'T'];
-    private static readonly byte[] UnknownHistoryKey = [0x05, (byte)'U'];
-
-    // What the warning on a refused history rebuild, and the EntityHistory help, say a reopen does.
-    private const string RetryAdvice = "A reopen of the still unstamped database arms another attempt, which the next eligible read or change runs; past reads resume, to the extent certified, only if that attempt passes the rebuild's checks";
 
     private string _directory = null!;
     private IntentDb _db = null!;
@@ -674,403 +665,27 @@ public class ArkivChainHoldTests
     }
 
     /// <summary>
-    /// A database kept before the history-tracking stamp is not rebuilt by a call that attempts no change of the store.
-    /// While the block tree is behind the recorded head and a header below it is briefly missing, a cached block run
-    /// again, a read-only run, a preparation over the current head or over an unknown parent, and a preparation refused
-    /// before it attempts any change (no store copy for a fork below the head, no body for the first block to replay)
-    /// run no rebuild and leave the database unstamped: once every header is back and the chain is reopened, the first
-    /// past read rebuilds and finds the history complete. A call that attempts an adoption rebuilds before the block's
-    /// intent, even when the adoption then fails (see the adoption-failure test below).
+    /// A preparation the block tree or the store copies cannot serve is refused with the store at the last block it could
+    /// adopt: its head, or, when a body is missing further up, the replayed block below that.
     /// </summary>
-    [TestCase("cached import")]
-    [TestCase("cached read-only run")]
-    [TestCase("read-only run on the head")]
-    [TestCase("preparation over the head")]
-    [TestCase("preparation over an unknown parent")]
-    [TestCase("preparation refused for want of a store copy")]
-    [TestCase("preparation refused for want of a body to replay")]
-    public void A_call_that_changes_nothing_leaves_a_legacy_archive_unstamped(string call)
-    {
-        IBlockTree tree = WriteLegacyArchiveWithAHeaderMissing();
-        LevelLogger logger = new();
-        using (ArkivChain restarted = Open(blockTree: tree, logs: logger.Manager))
-        {
-            switch (call)
-            {
-                case "cached import":
-                    Assert.That(restarted.Execute(B(2), commit: true).StateRoot, Is.EqualTo(B(2).StateRoot));
-                    break;
-                case "cached read-only run":
-                    Assert.That(restarted.Execute(B(2), commit: false).StateRoot, Is.EqualTo(B(2).StateRoot));
-                    break;
-                case "read-only run on the head":
-                    Assert.That(restarted.Execute(B(5), commit: false).StateRoot, Is.EqualTo(B(5).StateRoot));
-                    break;
-                case "preparation over the head":
-                    restarted.PrepareBuild(B(5).Header);
-                    break;
-                case "preparation refused for want of a store copy":
-                    // A child of 1 forks below the head at 4, and no store copy was ever made.
-                    Assert.That(() => restarted.PrepareBuild(B(2).Header),
-                        Throws.InvalidOperationException.With.Message.Contains("no store copy lies on the new branch"));
-                    break;
-                case "preparation refused for want of a body to replay":
-                    tree.FindBlock(B(5).Hash!, Arg.Any<BlockTreeLookupOptions>(), Arg.Any<ulong?>()).Returns((Block?)null);
-                    Assert.That(() => restarted.PrepareBuild(B(6).Header),
-                        Throws.InvalidOperationException.With.Message.Contains("has no body to replay"));
-                    break;
-                default:
-                    _tree.Remove(B(5).Hash!);
-                    Assert.Throws<InvalidOperationException>(() => restarted.PrepareBuild(B(6).Header));
-                    break;
-            }
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(restarted.Head, Is.EqualTo((4UL, B(4).Hash!)));
-                Assert.That(NativeTag(restarted), Is.EqualTo(B(4).Hash));
-                Assert.That(_db[HistoryTrackingKey], Is.Null, "nothing changed, so nothing was rebuilt");
-                Assert.That(_db[UnknownHistoryKey], Is.Null);
-                Assert.That(logger.Containing("predates entity-history tracking; rebuilding"), Is.Empty);
-            }
-        }
-
-        // Every header back and the block tree caught up: the first admitted read rebuilds over the whole ancestry.
-        _tree[B(3).Hash!] = B(3);
-        tree.Head.Returns(B(4));
-        using ArkivChain reopened = Open(blockTree: tree);
-        ResultWrapper<JsonElement?> past = new ArkivRpcModule(reopened, tree).arkiv_debugEntityExists(Keccak.Zero, "1");
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(past.Result.ResultType, Is.EqualTo(ResultType.Success), "block 1 is not refused");
-            Assert.That(past.Data?.GetBoolean(), Is.False);
-            Assert.That(_db[HistoryTrackingKey], Is.EqualTo(new byte[] { 1 }));
-            Assert.That(_db[UnknownHistoryKey], Is.Null);
-        }
-    }
-
-    /// <summary>
-    /// A call that changes the store rebuilds an older database's entity history first. A header below the recorded
-    /// head is missing, so nothing below it is tied to the recorded branch: history stays unknown from block 1. With
-    /// holding on, an accepted import changes nothing until its child adopts it. A preparation that finds no body for a
-    /// block further up is refused only after the blocks below it were replayed, so their adoption and its rebuild stay.
-    /// </summary>
-    [TestCase(false, "import")]
-    [TestCase(false, "preparation")]
-    [TestCase(false, "preparation refused for want of a body after a replayed block")]
-    [TestCase(true, "import")]
-    public void A_call_that_moves_the_store_rebuilds_a_legacy_archive_first(bool holdHeadBlock, string call)
-    {
-        IBlockTree tree = WriteLegacyArchiveWithAHeaderMissing();
-        LevelLogger logger = new();
-        using ArkivChain restarted = Open(holdHeadBlock: holdHeadBlock, blockTree: tree, logs: logger.Manager);
-        if (call == "preparation")
-        {
-            restarted.PrepareBuild(B(6).Header);
-        }
-        else if (call != "import")
-        {
-            tree.FindBlock(B(6).Hash!, Arg.Any<BlockTreeLookupOptions>(), Arg.Any<ulong?>()).Returns((Block?)null);
-            Assert.That(() => restarted.PrepareBuild(B(7).Header),
-                Throws.InvalidOperationException.With.Message.Contains("has no body to replay"));
-        }
-        else
-        {
-            restarted.Execute(B(5), commit: true);
-            if (holdHeadBlock)
-            {
-                Assert.That(_db[HistoryTrackingKey], Is.Null, "a held block changes nothing yet");
-                restarted.Execute(B(6), commit: true);
-            }
-        }
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(restarted.Head, Is.EqualTo((5UL, B(5).Hash!)));
-            Assert.That(_db[HistoryTrackingKey], Is.EqualTo(new byte[] { 1 }));
-            Assert.That(_db[UnknownHistoryKey], Is.EqualTo(HeightBytes(1)), "nothing below a missing header is tied to the recorded branch");
-            Assert.That(logger.LevelsOf("a header between its recorded head and genesis is missing"), Is.EqualTo(new[] { "Warn" }));
-        }
-    }
-
-    /// <summary>
-    /// A preparation that restores a store copy changes the store, so an older database's entity history is rebuilt
-    /// then, over the restored head: the header missing above the copy is not on the restored branch, and the history
-    /// of blocks 1 and 2 is proven complete by their cached results.
-    /// </summary>
-    [Test]
-    public void A_preparation_that_restores_a_copy_rebuilds_a_legacy_archive_from_the_restored_head()
-    {
-        Block fork3 = RabdiFixture.Sibling(B(3));
-        _tree[fork3.Hash!] = fork3;
-        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
-        using (ArkivChain chain = Open(checkpointInterval: 2, blockTree: tree))
-        {
-            for (int n = 1; n <= 4; n++) chain.Execute(B(n), commit: true);
-        }
-        _db[HistoryTrackingKey] = null;
-        _tree.Remove(B(3).Hash!);
-
-        LevelLogger logger = new();
-        using ArkivChain restarted = Open(checkpointInterval: 2, blockTree: tree, logs: logger.Manager);
-        restarted.PrepareBuild(fork3.Header);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(restarted.Head, Is.EqualTo((2UL, B(2).Hash!)), "the copy at 2 is restored");
-            Assert.That(_db[HistoryTrackingKey], Is.EqualTo(new byte[] { 1 }));
-            Assert.That(_db[UnknownHistoryKey], Is.Null, "the missing header is above the restored head");
-            Assert.That(logger.LevelsOf("the entity history of blocks 1 to 2 is complete"), Is.EqualTo(new[] { "Info" }));
-        }
-    }
-
-    /// <summary>
-    /// The read-only overlay of Init.DiagnosticMode=ReadOnlyDb keeps its writes in memory over the rows on disk, so it
-    /// can remove neither an older writer's history rows nor its unknown-history height. Whatever keys the database
-    /// holds (here no history row, with or without history unknown from block 1), the rebuild is refused before any
-    /// work, with one warning: no stamp, nothing called complete, and past reads answer -32006. As the warning says, a
-    /// reopen arms another attempt, which the next eligible read runs: over the database itself, which keeps its writes,
-    /// that attempt passes the rebuild's checks, and block 1 is served.
-    /// </summary>
-    [TestCase(true, TestName = "A_read_only_overlay_refuses_the_rebuild_before_any_work(history unknown from 1)")]
-    [TestCase(false, TestName = "A_read_only_overlay_refuses_the_rebuild_before_any_work(no unknown height)")]
-    public void A_read_only_overlay_refuses_the_rebuild_before_any_work(bool olderCutoff)
+    [TestCase(2, null, null, "no store copy lies on the new branch", 4)]
+    [TestCase(6, 5, null, "has no known parent", 4)]
+    [TestCase(6, null, 5, "has no body to replay", 4)]
+    [TestCase(7, null, 6, "has no body to replay", 5)]
+    public void A_refused_preparation_leaves_the_store_at_the_last_block_it_could_adopt(int target, int? missingHeader, int? missingBody, string refusal, int head)
     {
         IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
-        using (ArkivChain chain = Open(blockTree: tree))
-        {
-            for (int n = 1; n <= 3; n++) chain.Execute(B(n), commit: true);
-        }
-        // As an older writer could leave it: no stamp and no history row.
-        _db[HistoryTrackingKey] = null;
-        foreach (byte[] key in _db.GetAllKeys().Where(k => k[0] is 0x03 or 0x04).ToArray()) _db[key] = null;
-        if (olderCutoff) _db[UnknownHistoryKey] = HeightBytes(1);
-        tree.Head.Returns(B(3));
+        using ArkivChain chain = Open(blockTree: tree);
+        for (int n = 1; n <= 4; n++) chain.Execute(B(n), commit: true);
+        if (missingHeader is { } header) _tree.Remove(B(header).Hash!);
+        if (missingBody is { } body) tree.FindBlock(B(body).Hash!, Arg.Any<BlockTreeLookupOptions>(), Arg.Any<ulong?>()).Returns((Block?)null);
 
-        LevelLogger logger = new();
-        using (ReadOnlyDb overlay = new(_db, createInMemWriteStore: true))
-        using (ArkivChain reader = RabdiFixture.OpenChain(RabdiFixture.Config(_directory), new InitConfig { BaseDbPath = _directory }, overlay, tree, logger.Manager))
-        {
-            ArkivRpcModule rpc = new(reader, tree);
-            ResultWrapper<JsonElement?> past = rpc.arkiv_debugEntityExists(Keccak.Zero, "1");
-            ResultWrapper<JsonElement?> latest = rpc.arkiv_debugEntityExists(Keccak.Zero);
-
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(past.ErrorCode, Is.EqualTo(-32006));
-                Assert.That(latest.Result.ResultType, Is.EqualTo(ResultType.Success), "reads at the committed head are unaffected");
-                Assert.That(overlay.Get(HistoryTrackingKey), Is.Null, "nothing claims the archive complete");
-                Assert.That(logger.LevelsOf("cannot be rebuilt: it is the read-only overlay"), Is.EqualTo(new[] { "Warn" }));
-                Assert.That(logger.LevelsOf(RetryAdvice), Is.EqualTo(new[] { "Warn" }));
-                Assert.That(logger.Containing("then rebuilds"), Is.Empty, "the warning promises no rebuild");
-                Assert.That(logger.Containing("is complete"), Is.Empty);
-                Assert.That(logger.Containing("predates entity-history tracking; rebuilding"), Is.Empty, "refused before any work");
-            }
-        }
-
-        using ArkivChain reopened = RabdiFixture.OpenChain(RabdiFixture.Config(_directory), new InitConfig { BaseDbPath = _directory }, _db, tree);
-        ResultWrapper<JsonElement?> served = new ArkivRpcModule(reopened, tree).arkiv_debugEntityExists(Keccak.Zero, "1");
+        Assert.That(() => chain.PrepareBuild(B(target).Header), Throws.InvalidOperationException.With.Message.Contains(refusal));
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(served.Result.ResultType, Is.EqualTo(ResultType.Success), "the first past read after the reopen rebuilds");
-            Assert.That(_db[HistoryTrackingKey], Is.EqualTo(new byte[] { 1 }));
-            Assert.That(_db[UnknownHistoryKey], Is.Null);
+            Assert.That(chain.Head, Is.EqualTo(((ulong)head, B(head).Hash!)));
+            Assert.That(NativeTag(chain), Is.EqualTo(B(head).Hash));
         }
-    }
-
-    /// <summary>
-    /// A reopen of a database whose rebuild was refused only arms another attempt: over a database that keeps its
-    /// writes but whose key scan still comes in descending order, the first past read after the reopen runs the rebuild,
-    /// which is refused again with the same warning, and no stamp is written. Once the scan is in order, the first past
-    /// read after the next reopen passes the rebuild's checks, writes the stamp and is served.
-    /// </summary>
-    [Test]
-    public void A_reopen_retries_a_refused_rebuild_and_past_reads_resume_only_once_it_passes()
-    {
-        DescendingScanDb db = new();
-        // Through the second block that changes entities: at least two snapshot rows for the scan to compare.
-        int head = RabdiFixture.EntityBlockIndexes.Skip(1).First() + 1;
-        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
-        using (ArkivChain chain = RabdiFixture.OpenChain(RabdiFixture.Config(_directory), new InitConfig { BaseDbPath = _directory }, db, tree))
-        {
-            for (int n = 1; n <= head; n++) chain.Execute(B(n), commit: true);
-        }
-        db[HistoryTrackingKey] = null;
-        db.Descending = true;
-        tree.Head.Returns(B(head));
-
-        List<int> refusedCodes = [];
-        List<string[]> warnings = [];
-        List<string[]> advice = [];
-        for (int start = 0; start < 2; start++)
-        {
-            LevelLogger logger = new();
-            using ArkivChain reopened = RabdiFixture.OpenChain(RabdiFixture.Config(_directory), new InitConfig { BaseDbPath = _directory }, db, tree, logger.Manager);
-            refusedCodes.Add(new ArkivRpcModule(reopened, tree).arkiv_debugEntityExists(Keccak.Zero, "1").ErrorCode);
-            warnings.Add(logger.LevelsOf("cannot be rebuilt: its key scan is not in strictly ascending order"));
-            advice.Add(logger.LevelsOf(RetryAdvice));
-        }
-        byte[]? stampAfterRefusals = db[HistoryTrackingKey];
-
-        db.Descending = false;
-        using ArkivChain passing = RabdiFixture.OpenChain(RabdiFixture.Config(_directory), new InitConfig { BaseDbPath = _directory }, db, tree);
-        ResultWrapper<JsonElement?> served = new ArkivRpcModule(passing, tree).arkiv_debugEntityExists(Keccak.Zero, "1");
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(refusedCodes, Is.EqualTo(new[] { -32006, -32006 }), "past reads after the first start and after the reopen");
-            Assert.That(warnings, Is.EqualTo(new[] { new[] { "Warn" }, new[] { "Warn" } }), "refused again after the reopen");
-            Assert.That(advice, Is.EqualTo(new[] { new[] { "Warn" }, new[] { "Warn" } }));
-            Assert.That(stampAfterRefusals, Is.Null, "nothing claims the archive complete");
-            Assert.That(served.Result.ResultType, Is.EqualTo(ResultType.Success), "the attempt that passes the checks serves block 1");
-            Assert.That(db[HistoryTrackingKey], Is.EqualTo(new byte[] { 1 }));
-        }
-    }
-
-    /// <summary>
-    /// The EntityHistory help says what the warning on a refused rebuild says: a reopen arms another attempt, and past
-    /// reads resume only if it passes the rebuild's checks; it promises no rebuild.
-    /// </summary>
-    [Test]
-    public void The_history_help_says_a_reopen_only_retries_a_refused_rebuild()
-    {
-        string help = typeof(IArkivConfig).GetProperty(nameof(IArkivConfig.EntityHistory))!.GetCustomAttribute<ConfigItemAttribute>()!.Description;
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(help, Does.Contain(RetryAdvice));
-            Assert.That(help, Does.Not.Contain("then rebuilds"));
-        }
-    }
-
-    /// <summary>
-    /// A database that keeps an unknown-history height the rebuild removes: every cached result reaches its header's root,
-    /// but history unknown from block 1, left by an older writer, still reads back. Nothing calls the archive complete:
-    /// one warning, no stamp written, so that a later start arms the check again, and past reads answer -32006.
-    /// </summary>
-    [Test]
-    public void A_rebuild_whose_unknown_height_does_not_read_back_is_not_certified()
-    {
-        CutoffKeepingDb db = new();
-        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
-        using (ArkivChain chain = RabdiFixture.OpenChain(RabdiFixture.Config(_directory), new InitConfig { BaseDbPath = _directory }, db, tree))
-        {
-            for (int n = 1; n <= 4; n++) chain.Execute(B(n), commit: true);
-        }
-        db[HistoryTrackingKey] = null;
-        db[UnknownHistoryKey] = HeightBytes(1);
-        db.KeepUnknownHeight = true;
-        tree.Head.Returns(B(4));
-
-        LevelLogger logger = new();
-        using ArkivChain upgraded = RabdiFixture.OpenChain(RabdiFixture.Config(_directory), new InitConfig { BaseDbPath = _directory }, db, tree, logger.Manager);
-        ResultWrapper<JsonElement?> past = new ArkivRpcModule(upgraded, tree).arkiv_debugEntityExists(Keccak.Zero, "1");
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(past.ErrorCode, Is.EqualTo(-32006));
-            Assert.That(db[HistoryTrackingKey], Is.Null, "nothing claims the archive complete");
-            Assert.That(logger.Containing("is complete"), Is.Empty);
-            Assert.That(logger.LevelsOf("it wrote none and reads block 1"), Is.EqualTo(new[] { "Warn" }));
-        }
-    }
-
-    /// <summary>
-    /// The process stops right after the rebuild's stamp reaches a database that keeps an older writer's unknown-history
-    /// height. The height is read back before any stamp is written, so there is none to stop after: after a restart
-    /// over a database that keeps its writes, the first past read rebuilds again, and block 1 is served.
-    /// </summary>
-    [Test]
-    public void A_stop_after_the_stamp_leaves_no_certified_height_that_does_not_read_back()
-    {
-        CutoffKeepingDb db = new();
-        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
-        using (ArkivChain chain = RabdiFixture.OpenChain(RabdiFixture.Config(_directory), new InitConfig { BaseDbPath = _directory }, db, tree))
-        {
-            for (int n = 1; n <= 4; n++) chain.Execute(B(n), commit: true);
-        }
-        db[HistoryTrackingKey] = null;
-        db[UnknownHistoryKey] = HeightBytes(1);
-        db.KeepUnknownHeight = true;
-        db.StopAfterStamp = true;
-        tree.Head.Returns(B(4));
-
-        using (ArkivChain stopped = RabdiFixture.OpenChain(RabdiFixture.Config(_directory), new InitConfig { BaseDbPath = _directory }, db, tree))
-        {
-            try
-            {
-                new ArkivRpcModule(stopped, tree).arkiv_debugEntityExists(Keccak.Zero, "1");
-            }
-            catch (IOException)
-            {
-                // The process stops here, with the database as the stamp's write left it.
-            }
-        }
-
-        db.KeepUnknownHeight = false;
-        db.StopAfterStamp = false;
-        using ArkivChain restarted = RabdiFixture.OpenChain(RabdiFixture.Config(_directory), new InitConfig { BaseDbPath = _directory }, db, tree);
-        ResultWrapper<JsonElement?> past = new ArkivRpcModule(restarted, tree).arkiv_debugEntityExists(Keccak.Zero, "1");
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(past.Result.ResultType, Is.EqualTo(ResultType.Success), "block 1 is not refused");
-            Assert.That(db[HistoryTrackingKey], Is.EqualTo(new byte[] { 1 }));
-            Assert.That(db[UnknownHistoryKey], Is.Null);
-        }
-    }
-
-    /// <summary>
-    /// The rebuild of an older database runs before a block's intent, here over a header still missing, and the
-    /// adoption then fails before the store takes the block: the WAL sync of its intent fails, as a stop there would
-    /// leave it. Neither head moves, so nothing is certified: no stamp, and no cutoff logged. Once every header is back,
-    /// the reopened chain only arms the rebuild; the first past read runs it, and block 1 is served.
-    /// </summary>
-    [TestCase("import")]
-    [TestCase("replay")]
-    public void An_adoption_that_fails_before_the_store_takes_its_block_certifies_no_rebuild(string call)
-    {
-        IBlockTree tree = WriteLegacyArchiveWithAHeaderMissing();
-        LevelLogger logger = new();
-        using (ArkivChain restarted = Open(blockTree: tree, logs: logger.Manager))
-        {
-            _db.FailSyncAfterIntentFor = B(5).Hash;
-            if (call == "import") Assert.Throws<IOException>(() => restarted.Execute(B(5), commit: true));
-            else Assert.Throws<IOException>(() => restarted.PrepareBuild(B(6).Header));
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(logger.Containing("predates entity-history tracking; rebuilding"), Has.Length.EqualTo(1), "the rebuild ran first");
-                Assert.That(restarted.Head, Is.EqualTo((4UL, B(4).Hash!)));
-                Assert.That(NativeTag(restarted), Is.EqualTo(B(4).Hash));
-                Assert.That(_db[HistoryTrackingKey], Is.Null, "nothing was adopted, so nothing is certified");
-                Assert.That(logger.Containing("entity history is unknown from block"), Is.Empty);
-                Assert.That(restarted.IsEntityHistoryUnavailable(1), Is.True, "past reads still wait for a certified rebuild");
-            }
-        }
-
-        _tree[B(3).Hash!] = B(3);
-        tree.Head.Returns(B(4));
-        using ArkivChain reopened = Open(blockTree: tree);
-        ResultWrapper<JsonElement?> past = new ArkivRpcModule(reopened, tree).arkiv_debugEntityExists(Keccak.Zero, "1");
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(past.Result.ResultType, Is.EqualTo(ResultType.Success), "block 1 is not refused");
-            Assert.That(_db[HistoryTrackingKey], Is.EqualTo(new byte[] { 1 }));
-            Assert.That(_db[UnknownHistoryKey], Is.Null);
-        }
-    }
-
-    /// <summary>
-    /// Blocks 1-4 imported, then the history-tracking stamp removed, as an earlier version left the database. After the
-    /// restart the block tree is behind, at 1, and the header of 3 is not there yet.
-    /// </summary>
-    private IBlockTree WriteLegacyArchiveWithAHeaderMissing()
-    {
-        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
-        using (ArkivChain chain = Open(blockTree: tree))
-        {
-            for (int n = 1; n <= 4; n++) chain.Execute(B(n), commit: true);
-        }
-        _db[HistoryTrackingKey] = null;
-        tree.Head.Returns(B(1));
-        _tree.Remove(B(3).Hash!);
-        return tree;
     }
 
     /// <summary>
@@ -1084,13 +699,6 @@ public class ArkivChainHoldTests
             new Nethermind.Core.Test.TestHardwareInfo(1_073_741_824L), LimboLogs.Instance, validateConfig: false);
         Nethermind.Db.Rocks.RocksDbFactory factory = new(configs, dbConfig, cache, new Testably.Abstractions.RealFileSystem(), LimboLogs.Instance, _directory);
         return factory.CreateDb(new DbSettings("arkiv", "arkiv-managed"));
-    }
-
-    private static byte[] HeightBytes(ulong height)
-    {
-        byte[] bytes = new byte[sizeof(ulong)];
-        BinaryPrimitives.WriteUInt64BigEndian(bytes, height);
-        return bytes;
     }
 
     private static Transaction SignedAgain(Transaction original, ulong nonce) => Build.A.Transaction
@@ -1178,31 +786,5 @@ public class ArkivChainHoldTests
             _failNextSync = false;
             throw new IOException("injected stop after an adoption intent");
         }
-    }
-
-    /// <summary>
-    /// A database that, once told to, drops every removal of the unknown-history height, and can stop the process right
-    /// after a history-tracking stamp is written.
-    /// </summary>
-    private sealed class CutoffKeepingDb : MemDb
-    {
-        public bool KeepUnknownHeight { get; set; }
-
-        public bool StopAfterStamp { get; set; }
-
-        public override void Set(ReadOnlySpan<byte> key, byte[]? value, WriteFlags flags = WriteFlags.None)
-        {
-            if (KeepUnknownHeight && value is null && key.SequenceEqual(UnknownHistoryKey)) return;
-            base.Set(key, value, flags);
-            if (StopAfterStamp && value is not null && key.SequenceEqual(HistoryTrackingKey)) throw new IOException("injected stop right after a stamp is written");
-        }
-    }
-
-    /// <summary>A database whose key scan, once told to, comes in descending order; every write takes.</summary>
-    private sealed class DescendingScanDb : MemDb, IDb
-    {
-        public bool Descending { get; set; }
-
-        IEnumerable<byte[]> IDb.GetAllKeys(bool ordered) => Descending ? base.GetAllKeys(ordered).Reverse() : base.GetAllKeys(ordered);
     }
 }

@@ -359,9 +359,7 @@ public sealed partial class ArkivChain
         try
         {
             // The candidate is copied beside the live directory, so each subsequent Directory.Move is a rename within
-            // one filesystem: the live directory is neither a mount point nor a link, as the start refuses both
-            // (RefuseUnswappableStoreDirectory). The old live directory remains open and untouched while this copy is
-            // completed and checked.
+            // one filesystem. The old live directory remains open and untouched while this copy is completed and checked.
             CopyCandidate(copy, staging);
             try
             {
