@@ -185,7 +185,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Snap.V1
                 ?? throw new InvalidOperationException("A storage range request requires a root hash.");
             (IOwnedReadOnlyList<IOwnedReadOnlyList<PathWithStorageSlot>>? ranges, IByteArrayList? proofs) = SyncServer.GetStorageRanges(rootHash, storageRange.Accounts,
                 storageRange.StartingHash, storageRange.LimitHash, getStorageRangeMessage.ResponseBytes, cancellationToken);
-            return new StorageRangeMessage { Proofs = proofs, Slots = ranges };
+            return new StorageRangeMessage { Proofs = proofs ?? EmptyByteArrayList.Instance, Slots = ranges ?? IOwnedReadOnlyList<IOwnedReadOnlyList<PathWithStorageSlot>>.Empty };
         }
 
         private ByteCodesMessage FulfillByteCodesMessage(GetByteCodesMessage getByteCodesMessage, CancellationToken cancellationToken)
@@ -291,7 +291,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Snap.V1
             Request<TIn, TOut> request = new(msg);
             messageDictionary.Send(request);
 
-            return await HandleResponse(request, speedType, static req => req.ToString(), token);
+            return await HandleResponse(request, speedType, static req => req.ToString() ?? typeof(TIn).Name, token);
         }
     }
 }

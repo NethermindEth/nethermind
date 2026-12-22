@@ -164,7 +164,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
                     {
                         if (IsTransactionGossipAllowed())
                         {
-                            if (!TryDeserializeTransactions(message, out TransactionsMessage txMsg, static txMessage => txMessage))
+                            if (!TryDeserializeTransactions(message, out TransactionsMessage? txMsg, static txMessage => txMessage))
                                 return true;
                             ReportIn(txMsg, size);
                             Handle(txMsg);
@@ -402,7 +402,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
             for (int i = 0; i < requested.Length; i++)
             {
                 ValueHash256 hash = requested.Span[i];
-                if (next < delivered.Length && delivered[next].Hash?.ValueHash256 == hash)
+                if (next < delivered.Length && delivered[next].Hash is not null && FrameTxHash.GetFullHash(delivered[next].Transaction).ValueHash256 == hash)
                 {
                     next++;
                     if (next == delivered.Length) break;
@@ -567,7 +567,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
             tx.Timestamp = _timestamper.UnixTime.Seconds;
             if (tx.Hash is not null)
             {
-                NotifiedTransactions.Set(tx.Hash.ValueHash256);
+                NotifiedTransactions.Set(FrameTxHash.GetFullHash(tx.Transaction).ValueHash256);
             }
 
             bool canRecycle = false;
@@ -637,7 +637,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
                 return;
             }
 
-            if (LastBlockNotificationCache.Set(block.Hash))
+            if (LastBlockNotificationCache.Set(block.Hash!))
             {
                 switch (mode)
                 {
@@ -645,11 +645,11 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
                         SendNewBlock(block, totalDifficulty);
                         break;
                     case SendBlockMode.HashOnly:
-                        HintNewBlock(block.Hash, block.Number);
+                        HintNewBlock(block.Hash!, block.Number);
                         break;
                     default:
                         if (Logger.IsError) Logger.Error($"Unknown mode ({mode}) passed to {nameof(NotifyOfNewBlock)} - handling as {nameof(SendBlockMode.HashOnly)} mode");
-                        HintNewBlock(block.Hash, block.Number);
+                        HintNewBlock(block.Hash!, block.Number);
                         break;
                 }
             }

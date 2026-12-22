@@ -482,7 +482,7 @@ public class Eth68ProtocolHandler(ISession session,
     {
         message.TypeList.Add((byte)tx.Type);
         message.SizeList.Add(tx.GetNetworkLength());
-        message.HashList.Add(tx.Hash!.ValueHash256);
+        message.HashList.Add(FrameTxHash.GetFullHash(tx).ValueHash256);
     }
 
     // The serializer is looked up by the static message type, which must not be the pooled subclass.
@@ -532,7 +532,7 @@ public class Eth68ProtocolHandler(ISession session,
     private bool ValidateSizeAndType(MempoolTransaction tx)
         => tx is not null
         && !IsSparseBlobTransaction(tx)
-        && (!TryTakeTxShape(tx.Hash!, out (int Size, TxType Type) txShape) || (MatchesAnnouncedTransactionSize(tx, txShape.Size) && tx.Type == txShape.Type));
+        && (!TryTakeTxShape(FrameTxHash.GetFullHash(tx.Transaction), out (int Size, TxType Type) txShape) || (MatchesAnnouncedTransactionSize(tx, txShape.Size) && tx.Type == txShape.Type));
 
     /// <summary>
     /// Checks a fetched pooled transaction against the size its announcement declared.

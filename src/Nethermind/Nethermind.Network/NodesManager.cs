@@ -182,7 +182,7 @@ public abstract class NodesManager(string path, ILogger logger)
         if (_logger.IsDebug) _logger.Debug($"Nodes file was not found, creating one at {Path.GetFullPath(path):hide}");
 
         using Stream actualNodes = File.Create(path);
-        using Stream embeddedNodes = typeof(NodesManager).Assembly.GetManifestResourceStream(resource);
+        using Stream? embeddedNodes = typeof(NodesManager).Assembly.GetManifestResourceStream(resource);
 
         if (embeddedNodes is null)
         {

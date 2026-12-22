@@ -41,7 +41,7 @@ public class P2PProtocolHandler(
     /// </summary>
     public static readonly long BaseProtocolMaxMsgSize = 2.KiB;
 
-    private TaskCompletionSource _pongCompletionSource;
+    private TaskCompletionSource? _pongCompletionSource;
     private readonly INodeStatsManager _nodeStatsManager = nodeStatsManager ?? throw new ArgumentNullException(nameof(nodeStatsManager));
     private bool _sentHello;
     private bool _receivedHello;
@@ -64,7 +64,7 @@ public class P2PProtocolHandler(
 
     public int ListenPort { get; } = session.LocalPort;
     private readonly PublicKey _localNodeId = enode.PublicKey;
-    private string RemoteClientId { get; set; }
+    private string? RemoteClientId { get; set; }
 
     public void AddSupportedCapability(Capability capability)
     {
@@ -398,7 +398,7 @@ public class P2PProtocolHandler(
     public async Task<bool> SendPing()
     {
         TaskCompletionSource newSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource previousSource =
+        TaskCompletionSource? previousSource =
             Interlocked.CompareExchange(ref _pongCompletionSource, newSource, null);
 
         if (previousSource is not null)

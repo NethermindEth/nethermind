@@ -12,10 +12,10 @@ namespace Nethermind.Network.P2P.Messages
         public override string Protocol => "p2p";
         public override int PacketType => P2PMessageCode.Hello;
         public byte P2PVersion { get; set; }
-        public string ClientId { get; set; }
+        public required string ClientId { get; set; }
         public int ListenPort { get; set; }
-        public PublicKey NodeId { get; set; }
-        public IOwnedReadOnlyList<Capability> Capabilities { get; set; }
+        public required PublicKey NodeId { get; set; }
+        public required IOwnedReadOnlyList<Capability> Capabilities { get; set; }
 
         public override string ToString() => $"Hello({ClientId}, {string.Join(", ", Capabilities)})";
 

@@ -45,7 +45,7 @@ public class Eth69ProtocolHandler(
     : Eth68ProtocolHandler(session, serializer, nodeStatsManager, syncServer, backgroundTaskScheduler, txPool,
         gossipPolicy, forkInfo, logManager, txPoolConfig, specProvider, transactionsGossipPolicy), ISyncPeer, IStaticProtocolInfo
 {
-    private static readonly Func<ReceiptsMessage69, int, (IOwnedReadOnlyList<TxReceipt[]>, long)> SelectReceipts =
+    private static readonly Func<ReceiptsMessage69, int, (IOwnedReadOnlyList<TxReceipt[]?>, long)> SelectReceipts =
         static (message, size) => (message.EthMessage.TxReceipts, size);
     private static readonly Action<ReadOnlySpan<byte>, GetReceiptsMessage> ValidateReceipts =
         static (content, request) => ThrowIfReceiptsExceedRequest(content, 1, request.EthMessage);

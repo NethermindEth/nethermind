@@ -390,7 +390,7 @@ internal sealed class SocketRlpxConnection(
         {
             if (_role == HandshakeRole.Initiator)
             {
-                Packet auth = _handshakeService.Auth(_session.RemoteNodeId, handshake);
+                Packet auth = _handshakeService.Auth(_session.RemoteNodeId!, handshake);
                 if (_logger.IsTrace) _logger.Trace($"Sending AUTH to {_session.RemoteNodeId:hide} @ {_session.RemoteHost:hide}");
                 QueueRaw(auth.Data);
                 Interlocked.Add(ref Metrics.P2PBytesSent, auth.Data.Length);

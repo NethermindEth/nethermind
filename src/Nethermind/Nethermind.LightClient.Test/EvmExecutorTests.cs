@@ -29,7 +29,7 @@ namespace Nethermind.LightClient.Test;
 [TestFixture]
 public class EvmExecutorTests
 {
-    private static readonly Address Contract = new("0x1234567890123456789012345678901234567890");
+    internal static readonly Address Contract = new("0x1234567890123456789012345678901234567890");
 
     [Test]
     public async Task Frame_submission_verifies_payer_prefix_and_keyed_nonce_before_relay(
@@ -195,6 +195,27 @@ public class EvmExecutorTests
     }
 
     [Test]
+    public void Relay_serves_a_frame_transaction_by_its_full_hash()
+    {
+        using BoundedTransactionRelay relay = new();
+        Transaction transaction = CreateFrameSubmission();
+        transaction.Hash = transaction.CalculateHash();
+        ValueHash256 fullHash = FrameTxHash.GetFullHash(transaction).ValueHash256;
+        relay.AddVerified(new MempoolTransaction(transaction, null) { PayerAddress = Contract });
+
+        bool servedByFullHash = relay.TryGetPendingTransactionByFullHash(fullHash, out MempoolTransaction? served);
+        bool servedBySigHash = relay.TryGetPendingTransactionByFullHash(transaction.Hash.ValueHash256, out _);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(fullHash, Is.Not.EqualTo(transaction.Hash.ValueHash256));
+            Assert.That(servedByFullHash, Is.True);
+            Assert.That(served!.Hash, Is.EqualTo(transaction.Hash));
+            Assert.That(servedBySigHash, Is.False);
+        }
+    }
+
+    [Test]
     public void Reannounced_frame_transaction_refreshes_the_validated_payer([Values] bool sponsoredFirst)
     {
         using BoundedTransactionRelay relay = new();
@@ -335,6 +356,22 @@ public class EvmExecutorTests
         };
         transaction.GasLimit = FrameTxValidation.TotalGasLimit(transaction.Frames);
         transaction.FrameCalldataStats = FrameTxNonceCalldata.Measure(transaction);
+        return transaction;
+    }
+
+    internal static Transaction CreateProvedFrameSubmission(byte signature)
+    {
+        Transaction transaction = CreateFrameSubmission();
+        byte[] proof = new byte[TxFrame.MinClaimLength + Eip8141Constants.Secp256k1ProofLength];
+        proof[0] = TxFrame.MinClaimFieldLength;
+        proof[1] = TxFrame.MinClaimFieldLength;
+        Contract.Bytes.CopyTo(proof.AsSpan(TxFrame.ClaimHeaderLength + Hash256.Size - Address.Size));
+        proof[^1] = signature;
+        transaction.Frames = [new TxFrame(FrameMode.Proof, FrameFlags.None, Eip8141Constants.Secp256k1VerifierAddress,
+            Eip8038Constants.WarmAccess + Eip8141Constants.Secp256k1VerifierGasCost, 0, UInt256.Zero, proof), .. transaction.Frames!];
+        transaction.GasLimit = FrameTxValidation.TotalGasLimit(transaction.Frames);
+        transaction.FrameCalldataStats = FrameTxNonceCalldata.Measure(transaction);
+        transaction.Hash = transaction.CalculateHash();
         return transaction;
     }
 
