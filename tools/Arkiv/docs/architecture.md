@@ -135,7 +135,9 @@ A read takes the execution lock only to be admitted, then runs beside block impo
 store moves past that commit, the read is admitted again; the third try runs under the lock. Closing the store, for a
 restore or a shutdown, waits for running reads.
 
-An `eth_call` on the held block runs over its committed parent. A call at any block but the head is refused.
+An `eth_call` on the held block, or on its parent, runs over that committed parent. With `latest`, the RPC layer picks the
+block before the call reaches the store, and the held block can become the head in between. A call at any other block is
+refused.
 
 ## Building a block
 

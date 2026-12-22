@@ -73,6 +73,7 @@ state root is no trie's root, so no trie witness proves it.
 | `eth_getCode`, `eth_getStorageAt` for the system contracts | their code, and what the system calls stored | empty | source |
 | `eth_getLogs` | answered | fails for a block with a matching log that is not in its cache: `segment_range_of` is not implemented | source |
 | `eth_call`, `eth_estimateGas` at the tip | answered at once, from the state before the tip while it is held | waits until the tip is committed | source |
+| … at the parent of a held tip | answered, from the parent's own state | refused, as at any other block | source |
 | … at any other block | refused: "Arkiv serves state at the chain head only" | refused with a similar message | source |
 | `eth_simulateV1` | `-32603` | answered | source |
 | `debug_trace*`, `trace_*` | refused: "Arkiv transactions run no EVM and cannot be traced" | not compared | |
@@ -95,7 +96,7 @@ arkiv-reth answers `arkiv_*` reads of state at its head. Nethermind answers them
 | `false` | answers from the newest block, or `-32006` between its import and the forkchoice update that makes it the head | the same |
 
 Two methods differ: `arkiv_getBlockTiming` reads the newest block's header in both cases, and `eth_call` that names the
-held block answers, from the state before it.
+held block or its parent answers, from the parent's state.
 
 ## State sync
 

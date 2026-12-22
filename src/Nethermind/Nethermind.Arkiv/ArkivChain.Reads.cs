@@ -139,6 +139,13 @@ public sealed partial class ArkivChain
             return null;
         }
 
+        bool held = _config.HoldHeadBlock && canonical.Number == committedNumber + 1 && canonical.ParentHash == committedHash;
+        // A call that chose its block just before the held one became the head names the parent, where the store still is.
+        if (held && header.Hash == committedHash)
+        {
+            canonical = _blockTree.Value.FindHeader(committedHash, BlockTreeLookupOptions.None, committedNumber) ?? canonical;
+        }
+
         if (canonical.Hash is not { } canonicalHash)
         {
             throw new ArkivNativeException(ArkivStatus.Internal, $"{CallHeadOnly}. The canonical head has no recorded hash.");
@@ -155,10 +162,7 @@ public sealed partial class ArkivChain
         }
 
         if (canonical.Number == committedNumber && canonicalHash == committedHash) return null;
-        if (_config.HoldHeadBlock && canonical.Number == committedNumber + 1 && canonical.ParentHash == committedHash)
-        {
-            return canonicalHash;
-        }
+        if (held) return canonicalHash;
         throw CallHeadError(header, committedNumber, committedHash);
     }
 

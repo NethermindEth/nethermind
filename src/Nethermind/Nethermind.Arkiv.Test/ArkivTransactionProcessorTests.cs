@@ -66,24 +66,23 @@ public class ArkivTransactionProcessorTests : RabdiTestBase
         }
     }
 
-    /// <summary>Also from SystemUser, whose call the EVM would answer from a state Arkiv does not keep.</summary>
+    /// <summary>Also from SystemUser, whose call the EVM would answer from a state Arkiv does not keep. The parent of a held head is no past block.</summary>
     [Test]
     public void A_call_off_the_head_is_refused(
-        [Values("a past block", "a sibling of the head", "the head under another parent")] string at,
+        [Values("a past block", "a sibling of the head", "the head under another parent", "the head's parent under another parent")] string at,
         [Values] bool held,
         [ValueSource(nameof(CallOptions))] ExecutionOptions options)
     {
-        UseChainAt(B(2), held);
-        _chain.ExecuteBlocks(1, 2);
-        BlockHeader reparented = new BlockOverride { Number = 3 }.ApplyTo(B(2).Header);
-        reparented.ParentHash = Hash256.Zero;
+        UseChainAt(B(3), held);
+        _chain.ExecuteBlocks(1, 3);
         ITransactionProcessor evm = Substitute.For<ITransactionProcessor>();
         ArkivTransactionProcessor processor = new(evm, new ArkivBlockContext(), _chain);
         processor.SetBlockExecutionContext(at switch
         {
-            "a past block" => B(1).Header,
-            "a sibling of the head" => RabdiFixture.Sibling(B(2)).Header,
-            _ => reparented,
+            "a past block" => B(held ? 1 : 2).Header,
+            "a sibling of the head" => RabdiFixture.Sibling(B(3)).Header,
+            "the head under another parent" => Reparented(B(3)),
+            _ => Reparented(B(2)),
         });
 
         TransactionResult[] results = [.. ((Address[])[TestItem.AddressA, Address.SystemUser]).Select(sender => processor.Process(EntityNonceCall(sender), NullTxTracer.Instance, options))];
@@ -93,6 +92,13 @@ public class ArkivTransactionProcessorTests : RabdiTestBase
             Assert.That(results.Select(static r => r.TransactionExecuted), Has.All.False);
             Assert.That(results.Select(static r => r.ErrorDescription), Has.All.Contains(HeadOnly));
             evm.DidNotReceiveWithAnyArgs().Process(default!, default!, default);
+        }
+
+        static BlockHeader Reparented(Block block)
+        {
+            BlockHeader header = new BlockOverride { Number = block.Number + 1 }.ApplyTo(block.Header);
+            header.ParentHash = Hash256.Zero;
+            return header;
         }
     }
 
@@ -125,11 +131,14 @@ public class ArkivTransactionProcessorTests : RabdiTestBase
     /// create runs under the number it was mined at and overflows its expiry under the highest, both far above the head.
     /// </summary>
     [Test]
-    public void A_call_at_the_head_runs_under_an_overridden_block_number([Values] bool held, [ValueSource(nameof(CallOptions))] ExecutionOptions options)
+    public void A_call_at_the_head_runs_under_an_overridden_block_number(
+        [Values("the committed head", "the held head", "the held head's parent")] string at,
+        [ValueSource(nameof(CallOptions))] ExecutionOptions options)
     {
         Block live = B(1);
-        UseChainAt(live, held);
-        _chain.Execute(live, commit: true);
+        int head = at == "the held head's parent" ? 2 : 1;
+        UseChainAt(B(head), hold: at != "the committed head");
+        _chain.ExecuteBlocks(1, head);
         Block mined = RabdiFixture.Blocks[RabdiFixture.EntityBlockIndexes.First()];
         Transaction create = mined.Transactions.First(IsEntityExecute);
 
@@ -155,7 +164,7 @@ public class ArkivTransactionProcessorTests : RabdiTestBase
             Assert.That(atHighest.TransactionExecuted, Is.True, atHighest.ErrorDescription);
             Assert.That(highestTracer.StatusCode, Is.EqualTo(StatusCode.Failure));
             Assert.That(highestTracer.Error, Does.StartWith($"expiry overflow ({ulong.MaxValue} + "), "the call ran under the number it carried");
-            Assert.That(_chain.Head.Number, Is.EqualTo(held ? 0UL : 1UL), "no call moved the store");
+            Assert.That(_chain.Head.Number, Is.EqualTo(at == "the held head" ? 0UL : 1UL), "no call moved the store");
         }
     }
 
@@ -270,16 +279,19 @@ public class ArkivTransactionProcessorTests : RabdiTestBase
         return tree;
     }
 
-    /// <summary>The nonce of an owner who minted entities before the child, and mints more in it, tells the two states and a fresh account apart.</summary>
+    /// <summary>
+    /// The nonce of an owner who minted entities before the child, and mints more in it, tells the two states and a fresh
+    /// account apart. A call that a new head overtakes is still answered, from the state of its own block.
+    /// </summary>
     [Test]
     public void A_held_child_is_called_at_its_parent_state_and_at_its_own_once_adopted([ValueSource(nameof(CallOptions))] ExecutionOptions options)
     {
         (int child, Address owner) = RepeatedOwnerBlock();
-        Block held = RabdiFixture.Blocks[child], next = RabdiFixture.Blocks[child + 1];
+        Block parent = RabdiFixture.Blocks[child - 1], held = RabdiFixture.Blocks[child], next = RabdiFixture.Blocks[child + 1];
         IBlockTree tree = UseChainAt(held, hold: true);
         _chain.ExecuteBlocks(1, child + 1);
 
-        ulong? parentNonce = EntityNonceAt(held.Header, owner, options);
+        ulong? parentNonce = EntityNonceAt(held.Header, owner, options), overtakenNonce = EntityNonceAt(parent.Header, owner, options);
         Hash256 headWhileHeld = _chain.Head.Hash;
         tree.Head.Returns(next);
         _chain.Execute(next, commit: true);
@@ -292,7 +304,9 @@ public class ArkivTransactionProcessorTests : RabdiTestBase
             Assert.That(_chain.Head.Hash, Is.EqualTo(held.Hash), "the child is adopted once the next block builds on it");
             Assert.That(parentNonce, Is.EqualTo(1UL), "the parent's state: one entity minted before the child");
             Assert.That(childNonce, Is.EqualTo(2UL), "the child's own state once it is adopted");
-            Assert.That(EntityNonceAt(held.Header, owner, options), Is.Null, "the adopted child is no longer the head to call at");
+            Assert.That(overtakenNonce, Is.EqualTo(1UL), "the parent's state at the parent, once the child is the head");
+            Assert.That(EntityNonceAt(held.Header, owner, options), Is.EqualTo(2UL), "the child's own state at the child, once the next block is the head");
+            Assert.That(EntityNonceAt(parent.Header, owner, options), Is.Null, "two blocks below the head");
         }
     }
 

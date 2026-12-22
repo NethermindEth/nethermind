@@ -136,8 +136,9 @@ blocks overtake twice runs once more under the execution lock: a query slower th
 Give a public endpoint a node of its own.
 
 While the newest block is held, `eth_call` and the `arkiv_*` reads of state that name no block answer from the state
-before it. An `arkiv_*` read of state that names the held block's number answers `-32006`. `arkiv_getBlockTiming` reads
-the held block's header.
+before it. An `eth_call` that names the block before it is answered too, so a call is not refused because a new block
+arrived. An `arkiv_*` read of state that names the held block's number answers `-32006`. `arkiv_getBlockTiming` reads the
+held block's header.
 
 ### History after state sync
 
