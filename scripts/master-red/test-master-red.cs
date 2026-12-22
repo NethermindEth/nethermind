@@ -205,6 +205,12 @@ var grouped = Diagnostics(Grouped, "Test");
 Test("diagnostics_carry_project", grouped is ["Nethermind.Core.Test: failed Parses", "Nethermind.Network.Test: failed Parses", "failed Parses"]);
 Test("same_test_in_two_projects_differs", Signature(new() { [Pack] = [grouped[0]] }) != Signature(new() { [Pack] = [grouped[1]] }));
 Test("project_prefix_keeps_test_name", CompetingFix(new() { [Pack] = [grouped[0]] }, [], ["fix: stabilize Parses"]).Contains("branch"));
+var named = Diagnostics("failed Ns.Abi.Encodes(expected 4, got 5) (3ms)\nfailed Ns.Fixture(False).Method(1, [a]) [<1ms]\nfailed Ns.Abi.Decodes [expected 4, got 5]\nfailed to start", "Test");
+Test("diagnostics_keep_full_test_names", named is ["failed Ns.Abi.Encodes(expected 4, got 5)", "failed Ns.Fixture(False).Method(1, [a])", "failed Ns.Abi.Decodes [expected 4, got 5]"]);
+Test("spaced_arguments_match_flaky_pr", CompetingFix(new() { [Core] = [named[0]] }, [], ["fix: stabilize Encodes"]).Contains("branch"));
+Test("fixture_and_method_arguments_match_flaky_pr", CompetingFix(new() { [Core] = [named[1]] }, [], ["fix: stabilize Method"]).Contains("branch"));
+Test("bracketed_name_matches_flaky_pr", CompetingFix(new() { [Core] = [named[2]] }, [], ["fix: stabilize Decodes"]).Contains("branch"));
+Test("fixture_name_does_not_match_flaky_pr", !CompetingFix(new() { [Core] = [named[1]] }, [], ["fix: stabilize Fixture"]).Contains("branch"));
 Console.WriteLine($"Passed {passed} tests.");
 
 sealed class LogHandler(string log) : HttpMessageHandler

@@ -17,7 +17,7 @@ sealed partial class MasterRed(string repo, string temp, Func<string[], string> 
     private static partial Regex Infrastructure();
     [GeneratedRegex(@"(?i)download|checkout|check out|set up|upload|restore|submodule")]
     private static partial Regex Setup();
-    [GeneratedRegex(@"(?i)^(?:" + Project + @": )?failed (?!to |with )([\w.]+(?:\(.*\))?)$")]
+    [GeneratedRegex(@"(?i)^(?:" + Project + @": )?failed (?!to |with )(.+)$")]
     private static partial Regex Test();
     [GeneratedRegex(@"(?i)\berror [A-Z]+\d+:|\.cs\(\d+,\d+\): error ")]
     private static partial Regex Error();
@@ -94,7 +94,23 @@ sealed partial class MasterRed(string repo, string temp, Func<string[], string> 
     }
 
     static IEnumerable<string> FailedTests(Failures failures) => failures.Values.SelectMany(lines => lines)
-        .Select(line => Test().Match(line)).Where(match => match.Success).Select(match => match.Groups[1].Value.Split('(')[0].Split('.')[^1]);
+        .Select(line => Test().Match(line)).Where(match => match.Success).Select(match => MethodName(match.Groups[1].Value));
+
+    static string MethodName(string name)
+    {
+        while (name.Length > 0 && name[^1] is ')' or ']')
+        {
+            var depth = 0;
+            var open = name.Length - 1;
+            for (; open > 0; open--)
+            {
+                if (name[open] is ')' or ']') depth++;
+                else if (name[open] is '(' or '[' && --depth == 0) break;
+            }
+            name = name[..open].TrimEnd();
+        }
+        return name.Split('.')[^1];
+    }
 
     internal static bool Verifiable(string name, HashSet<string>? excluded = null) =>
         excluded?.Contains(name) != true && !OtherRunner().IsMatch(name.TrimEnd());
