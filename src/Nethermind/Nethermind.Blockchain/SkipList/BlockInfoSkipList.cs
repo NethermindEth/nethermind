@@ -35,6 +35,10 @@ namespace Nethermind.Blockchain.SkipList;
 /// which takes as many hops as the block number has set bits, unless the strategy has an anchor number between the
 /// block and its skip ancestor; then it steps to the parent so that it lands on the anchor.
 /// </para>
+/// <para>
+/// When nothing below the block answers, as below a sync pivot whose older headers are missing, a lookup subtracts the
+/// difficulty from the lowest anchor above the block down to it instead.
+/// </para>
 /// </remarks>
 public sealed class BlockInfoSkipList(
     [KeyFilter(DbNames.BlockInfoSkipList)] IDb db,
@@ -69,7 +73,7 @@ public sealed class BlockInfoSkipList(
     {
         if (_totalDifficultyCache.TryGet(hash, out UInt256 cachedTotalDifficulty)) return cachedTotalDifficulty;
 
-        UInt256? totalDifficulty = WalkTotalDifficulty(number, hash);
+        UInt256? totalDifficulty = WalkTotalDifficulty(number, hash) ?? SubtractFromAnchorAbove(number, hash);
         if (totalDifficulty is { } known) _totalDifficultyCache.Set(hash, known);
         return totalDifficulty;
     }
@@ -189,6 +193,42 @@ public sealed class BlockInfoSkipList(
             mustStep = true;
             return true;
         }
+    }
+
+    /// <summary>Returns the total difficulty of the lowest anchor above block <paramref name="number"/> less the difficulty of the blocks after it.</summary>
+    /// <returns>The total difficulty, or <see langword="null"/> when there is no anchor above, a block between is missing,
+    /// or the anchor does not descend from the block.</returns>
+    /// <remarks>It hops down from the anchor along the entries whose skip ancestor is not below the block, and steps to the
+    /// parent otherwise, so it lands on the block's number and compares the hash it reaches with the block's.</remarks>
+    private UInt256? SubtractFromAnchorAbove(ulong number, in ValueHash256 hash)
+    {
+        if (strategy.GetLowestAnchorAbove(number) is not { } anchor) return null;
+
+        ulong currentNumber = anchor.Number;
+        ValueHash256 currentHash = anchor.Hash;
+        UInt256 subtracted = UInt256.Zero;
+        while (currentNumber > number)
+        {
+            BlockInfoSkipListEntry? entry = TryLoad(currentNumber, currentHash);
+            BlockHeader? current = entry is null ? FindHeader(currentHash, currentNumber) : null;
+            if (entry is null && current is null) return null;
+
+            ulong skipNumber = GetSkipNumber(currentNumber);
+            if (skipNumber >= number && (entry ??= BuildEntry(current!)) is { } skipEntry)
+            {
+                subtracted += skipEntry.SkipDifficulty;
+                currentNumber = skipNumber;
+                currentHash = skipEntry.SkipHash;
+            }
+            else
+            {
+                subtracted += entry?.Difficulty ?? current!.Difficulty;
+                currentNumber--;
+                currentHash = entry?.ParentHash ?? current!.ParentHash!.ValueHash256;
+            }
+        }
+
+        return currentHash == hash && subtracted <= anchor.TotalDifficulty ? anchor.TotalDifficulty - subtracted : null;
     }
 
     /// <inheritdoc/>

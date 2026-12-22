@@ -34,4 +34,6 @@ public sealed class MergeTotalDifficultyStrategy(
             : strategy.GetTotalDifficulty(number, hash, difficulty);
 
     public ulong? GetHighestAnchorNumberBelow(ulong number) => strategy.GetHighestAnchorNumberBelow(number);
+
+    public (ulong Number, ValueHash256 Hash, UInt256 TotalDifficulty)? GetLowestAnchorAbove(ulong number) => strategy.GetLowestAnchorAbove(number);
 }

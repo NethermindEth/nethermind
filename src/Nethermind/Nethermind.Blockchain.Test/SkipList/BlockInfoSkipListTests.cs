@@ -40,7 +40,10 @@ public class BlockInfoSkipListTests
 
     public enum Anchor
     {
-        /// <summary>The configured sync pivot, with no headers stored far below it.</summary>
+        /// <summary>
+        /// The configured sync pivot, with no headers stored far below it, so that the blocks just below it are answered
+        /// by subtracting from it.
+        /// </summary>
         SyncPivot,
 
         /// <summary>A block whose total difficulty is fixed rather than summed, as Optimism's Bedrock parent.</summary>
@@ -120,12 +123,27 @@ public class BlockInfoSkipListTests
 
         AssertTotalDifficulties(context.Index, chain, n => anchor switch
         {
-            Anchor.SyncPivot => n < AnchorNumber ? null : AnchorTotalDifficulty + Sum(chain, AnchorNumber + 1, n),
+            Anchor.SyncPivot => AtSyncPivot(n),
             Anchor.Fixed => n < AnchorNumber ? Sum(chain, 0, n) : AnchorTotalDifficulty + Sum(chain, AnchorNumber + 1, n),
             Anchor.Zero => UInt256.Zero,
             Anchor.LegacyAboveMissingHeaders or Anchor.LegacyAboveMissingHeadersFromSkipAncestor => n < AnchorNumber ? null : Sum(chain, 0, n),
             _ => Sum(chain, 0, n),
         });
+
+        if (anchor == Anchor.SyncPivot)
+        {
+            BlockHeader[] fork = BuildChain(chain[AnchorNumber - 6], 2, seed: 2)[1..];
+            context.Store(fork, insertion);
+            AssertTotalDifficulties(context.Index, fork, _ => null);
+        }
+
+        UInt256? AtSyncPivot(ulong n)
+        {
+            // Block AnchorNumber - 11 has no header stored, but its child's parent hash fixes it.
+            if (n < AnchorNumber - 11) return null;
+            if (n < AnchorNumber) return AnchorTotalDifficulty - Sum(chain, n + 1, AnchorNumber);
+            return AnchorTotalDifficulty + Sum(chain, AnchorNumber + 1, n);
+        }
     }
 
     [Test, MaxTime(Timeout.LongTestTime)]
