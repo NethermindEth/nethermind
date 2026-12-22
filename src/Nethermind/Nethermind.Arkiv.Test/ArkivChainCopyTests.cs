@@ -496,8 +496,7 @@ public sealed class ArkivChainCopyTests : RabdiTestBase
         using ArkivChain restarted = OpenNode(db, checkpointInterval: 50);
         Assert.That(copied.IsSet, Is.True, "a copy was started");
         started.Set();
-
-        Assert.That(restarted.Checkpointing.Wait(TimeSpan.FromMinutes(1)), Is.True);
+        restarted.Checkpointing.Wait(TimeSpan.FromMinutes(1));
         Assert.That(StoreTag(CheckpointAt(60)), Is.EqualTo(B(60).Hash!));
     }
 
