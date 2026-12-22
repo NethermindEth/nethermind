@@ -239,7 +239,8 @@ async Task<int> RunAsync(ParseResult parseResult, PluginLoader pluginLoader, Can
 
     string configuredDbPath = initConfig.BaseDbPath;
     string? dataDirectory = parseResult.GetValue(BasicOptions.DataDirectory);
-    ResolveDataDirectory(dataDirectory, initConfig, keyStoreConfig, snapshotConfig, jsonRpcConfig);
+    string? dbDir = parseResult.GetValue(BasicOptions.DatabasePath);
+    ResolveDataDirectory(dataDirectory, dbDir, initConfig, keyStoreConfig, snapshotConfig, jsonRpcConfig);
 
     IpMasker.Enabled = initConfig.MaskIpsInLogs;
     NLogManager logManager = new(initConfig.LogFileName, initConfig.LogDirectory, initConfig.LogRules);
@@ -251,7 +252,7 @@ async Task<int> RunAsync(ParseResult parseResult, PluginLoader pluginLoader, Can
     logger = logManager.GetClassLogger<Program>();
 
     ConfigureSeqLogger(configProvider);
-    ResolveDatabaseDirectory(parseResult.GetValue(BasicOptions.DatabasePath), configuredDbPath, !string.IsNullOrWhiteSpace(dataDirectory), initConfig);
+    ResolveDatabaseDirectory(dbDir, configuredDbPath, !string.IsNullOrWhiteSpace(dataDirectory), initConfig);
 
     if (parseResult.GetValue(BasicOptions.PurgeDb))
     {
@@ -568,14 +569,15 @@ void ResolveDatabaseDirectory(string? path, string configuredDbPath, bool dataDi
 void PurgeDatabaseDirectory(string basePath, bool preserveNetwork = false) =>
     DatabasePurger.Purge(basePath, preserveNetwork, logger);
 
-void ResolveDataDirectory(string? path, IInitConfig initConfig, IKeyStoreConfig keyStoreConfig, ISnapshotConfig snapshotConfig, IJsonRpcConfig jsonRpcConfig)
+void ResolveDataDirectory(string? path, string? dbDir, IInitConfig initConfig, IKeyStoreConfig keyStoreConfig, ISnapshotConfig snapshotConfig, IJsonRpcConfig jsonRpcConfig)
 {
     if (string.IsNullOrWhiteSpace(path)) path = initConfig.DataDir;
 
     if (string.IsNullOrWhiteSpace(path))
     {
         StartRpc.KeepWorkingDirectorySecret(keyStoreConfig, jsonRpcConfig);
-        path = DataDirectory.GetDefault(initConfig.BaseDbPath, keyStoreConfig.KeyStoreDirectory, PathUtils.ExecutingDirectory,
+        // With --db-dir, the database does not depend on the data directory
+        path = DataDirectory.GetDefault(string.IsNullOrWhiteSpace(dbDir) ? initConfig.BaseDbPath : null, keyStoreConfig.KeyStoreDirectory, PathUtils.ExecutingDirectory,
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.DoNotVerify), logger);
     }
 

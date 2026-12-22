@@ -17,7 +17,7 @@ internal static class DataDirectory
     /// Returns the data directory used when none is configured: the <c>nethermind</c> directory in <paramref name="userDataDirectory"/>,
     /// or <paramref name="executingDirectory"/> if it already holds a database or a keystore.
     /// </summary>
-    /// <param name="configuredDbPath">The configured <c>Init.BaseDbPath</c>.</param>
+    /// <param name="configuredDbPath">The configured <c>Init.BaseDbPath</c>, or <see langword="null"/> if the database does not depend on the data directory.</param>
     /// <param name="configuredKeyStoreDirectory">The configured <c>KeyStore.KeyStoreDirectory</c>.</param>
     /// <param name="executingDirectory">The directory earlier versions resolved the data directory against.</param>
     /// <param name="userDataDirectory">The per-user data directory of the OS, or an empty string if there is none.</param>
@@ -29,7 +29,7 @@ internal static class DataDirectory
     /// an empty <c>keystore</c> directory, and they decide the data directory together, so the node key, the JWT secret
     /// and the database never come from different locations.
     /// </remarks>
-    public static string GetDefault(string configuredDbPath, string configuredKeyStoreDirectory, string executingDirectory,
+    public static string GetDefault(string? configuredDbPath, string configuredKeyStoreDirectory, string executingDirectory,
         string userDataDirectory, ILogger logger)
     {
         string path = string.IsNullOrEmpty(userDataDirectory) ? string.Empty : Path.Join(userDataDirectory, Name);
@@ -58,7 +58,7 @@ internal static class DataDirectory
         return path;
     }
 
-    private static bool HoldsData(string path, string executingDirectory)
+    private static bool HoldsData(string? path, string executingDirectory)
     {
         // Rooted and explicitly relative paths do not depend on the data directory
         if (string.IsNullOrWhiteSpace(path) || Path.IsPathRooted(path) || PathUtils.IsExplicitlyRelative(path)) return false;

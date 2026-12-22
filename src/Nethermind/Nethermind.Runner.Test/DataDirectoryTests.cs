@@ -61,9 +61,15 @@ public class DataDirectoryTests
     }
 
     [Test]
-    public void Ignores_data_at_paths_that_do_not_depend_on_the_data_directory([Values] bool rooted)
+    public void Ignores_data_at_paths_that_do_not_depend_on_the_data_directory([Values] IndependentDbPath kind)
     {
-        string dbPath = rooted ? Path.Combine(ExecutingDirectory, DbPath) : $".{Path.DirectorySeparatorChar}{DbPath}";
+        string? dbPath = kind switch
+        {
+            IndependentDbPath.Rooted => Path.Combine(ExecutingDirectory, DbPath),
+            IndependentDbPath.ExplicitlyRelative => $".{Path.DirectorySeparatorChar}{DbPath}",
+            // --db-dir is passed
+            _ => null
+        };
         CreateEntry(Path.Combine(ExecutingDirectory, DbPath));
 
         Assert.That(GetDefault(dbPath, KeyStoreDirectory), Is.EqualTo(DefaultDataDirectory));
@@ -80,7 +86,9 @@ public class DataDirectoryTests
             Throws.InstanceOf<IOException>().With.Message.Contains("Pass --data-dir"));
     }
 
-    private string GetDefault(string dbPath, string keyStoreDirectory) =>
+    public enum IndependentDbPath { Rooted, ExplicitlyRelative, DbDir }
+
+    private string GetDefault(string? dbPath, string keyStoreDirectory) =>
         DataDirectory.GetDefault(dbPath, keyStoreDirectory, ExecutingDirectory, UserDataDirectory, new ILogger(_logger));
 
     private static void CreateEntry(string path) => Directory.CreateDirectory(Path.Combine(path, "entry"));

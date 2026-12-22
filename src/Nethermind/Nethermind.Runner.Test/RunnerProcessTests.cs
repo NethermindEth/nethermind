@@ -79,19 +79,24 @@ public partial class RunnerProcessTests
     }
 
     [Test]
-    public async Task Data_directory_is_read_from_the_environment()
+    [Platform("Linux")]
+    public async Task Default_data_directory_follows_XDG_DATA_HOME_unless_Init_DataDir_is_set([Values] bool initDataDirSet)
     {
-        // The Docker images set it to keep the data in their volumes
-        using TempPath dataDirectory = TempPath.GetTempDirectory();
-        using (RunnerProcess runner = StartIsolatedNodeWith(new Dictionary<string, string> { ["NETHERMIND_INITCONFIG_DATADIR"] = dataDirectory.Path }, []))
+        // The Docker images set XDG_DATA_HOME to keep the data in their volumes, while Init.DataDir still takes precedence
+        using TempPath userDataDirectory = TempPath.GetTempDirectory();
+        using TempPath initDataDirectory = TempPath.GetTempDirectory();
+        string[] arguments = initDataDirSet ? ["--Init.DataDir", initDataDirectory.Path] : [];
+        using (RunnerProcess runner = StartIsolatedNodeWith(new Dictionary<string, string> { ["XDG_DATA_HOME"] = userDataDirectory.Path }, arguments))
         {
             await runner.WaitForOutputAsync("Initialization Completed");
         }
 
+        string dataDirectory = initDataDirSet ? initDataDirectory.Path : Path.Combine(userDataDirectory.Path, "nethermind");
+
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(Directory.Exists(Path.Combine(dataDirectory.Path, "nethermind_db", "hoodi")), Is.True);
-            Assert.That(Directory.Exists(Path.Combine(dataDirectory.Path, "keystore")), Is.True);
+            Assert.That(Directory.Exists(Path.Combine(dataDirectory, "nethermind_db", "hoodi")), Is.True);
+            Assert.That(Directory.Exists(Path.Combine(dataDirectory, "keystore")), Is.True);
         }
     }
 

@@ -41,6 +41,8 @@ namespace Nethermind.JsonRpc
             }
 
             _currentRecorderFilePath = _recorderBaseFilePath.Replace("{counter}", _recorderFileCounter.ToString());
+            string? directory = Path.GetDirectoryName(_currentRecorderFilePath);
+            if (!string.IsNullOrEmpty(directory)) _fileSystem.Directory.CreateDirectory(directory);
             using Stream stream = _fileSystem.File.Create(_currentRecorderFilePath);
             _recorderFileCounter++;
             _currentRecorderFileLength = 0;
