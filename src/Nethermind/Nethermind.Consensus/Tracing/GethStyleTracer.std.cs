@@ -173,8 +173,10 @@ public partial class GethStyleTracer(
         // Taken before preprocessing restores IsPostMerge, which stored headers do not carry.
         poSSwitcher.RestorePostMergeForCall(header);
         options.BlockOverrides?.ApplyOverrides(header);
+        IReleaseSpec spec = specProvider.GetSpec(header);
+        if (spec.IsEip4844Enabled) header.ExcessBlobGas ??= 0;
         if (options.NoBaseFee) header.BaseFeePerGas = UInt256.Zero;
-        return (header, specProvider.GetSpec(header));
+        return (header, spec);
     }
 
     private IBlockTracer<GethLikeTxTrace> CreateIndexedCallTracer(BlockHeader header, Transaction call,
@@ -498,6 +500,12 @@ public partial class GethStyleTracer(
             block.Header.BaseFeePerGas = UInt256.Zero;
         }
 
+        IReleaseSpec spec = specProvider.GetSpec(block.Header);
+        if (options.BlockOverrides is not null && spec.IsEip4844Enabled)
+        {
+            block.Header.ExcessBlobGas ??= 0;
+        }
+
         bool unaltered = allowIndexed && options.StateOverrides is null && options.BlockOverrides is null && !options.NoBaseFee;
         if (txIndex < 0 && !useBlockAsBase && unaltered) txIndex = TransactionTraceBoundary.FindIndex(receiptFinder, prefixSeeds, block, txHash);
         BlockLogIndex? logIndex = null;
@@ -514,7 +522,6 @@ public partial class GethStyleTracer(
 
         options = options with { ExecutionCancellationToken = cancellationToken, IsTraceCall = useBlockAsBase };
         GethTraceOptions filtered = options with { TxHash = tracePreceding ? null : txHash };
-        IReleaseSpec spec = specProvider.GetSpec(block.Header);
         long destroyRefund = (long)spec.GasCosts.DestroyRefund;
         IBlockTracer<GethLikeTxTrace> tracer = writer is null
             ? GethLikeBlockDeadlineTracer.Wrap(
