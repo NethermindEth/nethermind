@@ -17,7 +17,7 @@ public class BlockAccessListDecoder : RlpDecoder<ReadOnlyBlockAccessList>
 {
     public static readonly BlockAccessListDecoder Instance = new();
 
-    internal const int MinParallelPayloadBytes = 64 * 1024;
+    internal const int MinParallelPayloadBytes = 16 * 1024;
     private static readonly RlpLimit _accountsLimit = new(Eip7928Constants.MaxAccounts, "", ReadOnlyMemory<char>.Empty);
 
     public override int GetLength(ReadOnlyBlockAccessList? item, RlpBehaviors rlpBehaviors)

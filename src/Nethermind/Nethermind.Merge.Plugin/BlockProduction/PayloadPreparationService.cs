@@ -65,7 +65,8 @@ public class PayloadPreparationService : IPayloadPreparationService, IDisposable
 
     private void PrepareAccessList(PayloadBlockAccessList list)
     {
-        if (Environment.ProcessorCount == 1 || list.Encoded.Length < BlockAccessListDecoder.MinParallelPayloadBytes ||
+        const int MinBackgroundDecodeBytes = 64 * 1024;
+        if (Environment.ProcessorCount == 1 || list.Encoded.Length < MinBackgroundDecodeBytes ||
             Interlocked.CompareExchange(ref _preparingAccessList, 1, 0) != 0) return;
 
         // Claimed only once the job can run, so a list skipped while another decodes is tried again on a later request.

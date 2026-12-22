@@ -107,9 +107,9 @@ public class ExecutionPayloadV4Tests
     }
 
     [Test]
-    public void TryGetBlock_validates_order_and_hash_across_large_bal_chunks([Values] bool ordered, [Values] bool grouped)
+    public void TryGetBlock_validates_order_and_hash_across_large_bal_chunks([Values] bool ordered, [Values] bool grouped, [Values(24, 96)] int count)
     {
-        ReadOnlyAccountChanges[] accounts = new ReadOnlyAccountChanges[96];
+        ReadOnlyAccountChanges[] accounts = new ReadOnlyAccountChanges[count];
         for (int i = 0; i < accounts.Length; i++)
         {
             accounts[i] = new(new Address(i.ToString("x40")), [], [], [], [], [new CodeChange(1, new byte[1024])]);
