@@ -24,6 +24,6 @@ public class WithdrawalContractFactory : IWithdrawalContractFactory
     {
         ArgumentNullException.ThrowIfNull(processor);
 
-        return new WithdrawalContract(processor, _contractAddress ?? throw new InvalidOperationException("AuRa chainspec has no withdrawal contract address."));
+        return new WithdrawalContract(processor, _contractAddress);
     }
 }
