@@ -18,6 +18,8 @@ public static class FrameTxValidation
     public const string MissingFrames = "frame transaction must contain between 1 and 64 frames";
     public const string MissingSender = "frame transaction sender must be set";
     public const string FeeTooHigh = "frame transaction max_fee and max_priority_fee_per_gas must be less than 2^128";
+    /// <summary>The largest <c>max_fee</c> and <c>max_priority_fee_per_gas</c> a frame transaction may name.</summary>
+    public static readonly UInt256 MaxAllowedFee = new(ulong.MaxValue, ulong.MaxValue);
     public const string InvalidMode = "frame mode must be DEFAULT, VERIFY, SENDER, ASSERT, or PROOF";
     public const string AssertFrameNotTrailing = "ASSERT frames must form a trailing suffix of the frame list";
     public const string AssertFrameNotEnabled = "ASSERT frames are not enabled";
@@ -226,7 +228,7 @@ public static class FrameTxValidation
         // are enforced by FrameTxFieldsTxValidator rather than in this stateless check.
         return true;
 
-        static bool IsBelow2To128(in UInt256 value) => (value.u2 | value.u3) == 0;
+        static bool IsBelow2To128(in UInt256 value) => value <= MaxAllowedFee;
 
         static bool BelongsToAtomicBatch(TxFrame[] frames, int i) =>
             (frames[i].Flags & FrameFlags.AtomicBatch) != 0
