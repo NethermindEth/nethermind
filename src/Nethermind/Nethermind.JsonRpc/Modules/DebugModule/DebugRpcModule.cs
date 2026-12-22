@@ -115,7 +115,7 @@ public class DebugRpcModule(
             return headerError;
         }
 
-        if (CheckTraceBaseState<GethLikeTxTrace>(header) is { } stateError)
+        if (CheckTraceBaseState<GethLikeTxTrace>(header!) is { } stateError)
         {
             return stateError;
         }
@@ -552,7 +552,7 @@ public class DebugRpcModule(
         }
     }
 
-    public ResultWrapper<GethLikeTxTrace> debug_traceTransactionByBlockhashAndIndex(Hash256 blockhash, int index, GethTraceOptions options = null, CancellationToken cancellationToken = default)
+    public ResultWrapper<GethLikeTxTrace> debug_traceTransactionByBlockhashAndIndex(Hash256 blockhash, int index, GethTraceOptions? options = null, CancellationToken cancellationToken = default)
     {
         if (RejectInlineTracer(options)) return ResultWrapper<GethLikeTxTrace>.Fail(TracerRuntime.InlineTracerError(options?.Tracer), ErrorCodes.InvalidParams);
 
@@ -566,7 +566,7 @@ public class DebugRpcModule(
         return error ?? TraceTransactionAtIndex(blockhash, index, options, nameof(debug_traceTransactionByBlockhashAndIndex), cancellationToken);
     }
 
-    public ResultWrapper<GethLikeTxTrace> debug_traceTransactionByBlockAndIndex(BlockParameter blockParameter, int index, GethTraceOptions options = null, CancellationToken cancellationToken = default)
+    public ResultWrapper<GethLikeTxTrace> debug_traceTransactionByBlockAndIndex(BlockParameter blockParameter, int index, GethTraceOptions? options = null, CancellationToken cancellationToken = default)
     {
         if (RejectInlineTracer(options)) return ResultWrapper<GethLikeTxTrace>.Fail(TracerRuntime.InlineTracerError(options?.Tracer), ErrorCodes.InvalidParams);
 
@@ -616,7 +616,7 @@ public class DebugRpcModule(
         return ResultWrapper<GethLikeTxTrace>.Success(transactionTrace);
     }
 
-    public ResultWrapper<GethLikeTxTrace> debug_traceTransactionInBlockByHash(byte[] blockRlp, Hash256 transactionHash, GethTraceOptions options = null, CancellationToken cancellationToken = default)
+    public ResultWrapper<GethLikeTxTrace> debug_traceTransactionInBlockByHash(byte[] blockRlp, Hash256 transactionHash, GethTraceOptions? options = null, CancellationToken cancellationToken = default)
     {
         if (RejectInlineTracer(options)) return ResultWrapper<GethLikeTxTrace>.Fail(TracerRuntime.InlineTracerError(options?.Tracer), ErrorCodes.InvalidParams);
 
@@ -636,7 +636,7 @@ public class DebugRpcModule(
         GethLikeTxTrace? transactionTrace;
         try
         {
-            transactionTrace = debugBridge.GetTransactionTrace(block, transactionHash, cancellationToken, WithBufferedLimit(options));
+            transactionTrace = debugBridge.GetTransactionTrace(block!, transactionHash, cancellationToken, WithBufferedLimit(options));
         }
         catch (NativeTracerConfigException ex)
         {
@@ -658,7 +658,7 @@ public class DebugRpcModule(
         return ResultWrapper<GethLikeTxTrace>.Success(transactionTrace);
     }
 
-    public ResultWrapper<GethLikeTxTrace> debug_traceTransactionInBlockByIndex(byte[] blockRlp, int txIndex, GethTraceOptions options = null, CancellationToken cancellationToken = default)
+    public ResultWrapper<GethLikeTxTrace> debug_traceTransactionInBlockByIndex(byte[] blockRlp, int txIndex, GethTraceOptions? options = null, CancellationToken cancellationToken = default)
     {
         if (RejectInlineTracer(options)) return ResultWrapper<GethLikeTxTrace>.Fail(TracerRuntime.InlineTracerError(options?.Tracer), ErrorCodes.InvalidParams);
 
@@ -743,10 +743,10 @@ public class DebugRpcModule(
         return Task.FromResult(ResultWrapper<bool>.Success(true));
     }
 
-    public ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>> debug_traceBlock(byte[] blockRlp, GethTraceOptions options = null, CancellationToken cancellationToken = default) =>
+    public ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>> debug_traceBlock(byte[] blockRlp, GethTraceOptions? options = null, CancellationToken cancellationToken = default) =>
         TraceBlockRlp(blockRlp, options, cancellationToken, redactDecodingDiagnostic: false);
 
-    private ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>> TraceBlockRlp(byte[] blockRlp, GethTraceOptions options, CancellationToken cancellationToken, bool redactDecodingDiagnostic)
+    private ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>> TraceBlockRlp(byte[] blockRlp, GethTraceOptions? options, CancellationToken cancellationToken, bool redactDecodingDiagnostic)
     {
         if (RejectInlineTracer(options)) return ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>>.Fail(TracerRuntime.InlineTracerError(options?.Tracer), ErrorCodes.InvalidParams);
 
@@ -759,7 +759,7 @@ public class DebugRpcModule(
             return blockError;
         }
 
-        if (block.IsGenesis)
+        if (block!.IsGenesis)
         {
             return ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>>.Fail("genesis is not traceable", ErrorCodes.InvalidInput);
         }
@@ -809,7 +809,7 @@ public class DebugRpcModule(
         }
     }
 
-    public async Task<ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>>> debug_traceBlockFromFile(string fileName, GethTraceOptions options = null, CancellationToken cancellationToken = default)
+    public async Task<ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>>> debug_traceBlockFromFile(string fileName, GethTraceOptions? options = null, CancellationToken cancellationToken = default)
     {
         if (!IsAbsoluteLocalPath(fileName))
         {
@@ -865,7 +865,7 @@ public class DebugRpcModule(
         return buffer;
     }
 
-    public ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>> debug_traceBlockByNumber(BlockParameter blockNumber, GethTraceOptions options = null, CancellationToken cancellationToken = default)
+    public ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>> debug_traceBlockByNumber(BlockParameter blockNumber, GethTraceOptions? options = null, CancellationToken cancellationToken = default)
     {
         if (RejectNegativeOpcodeStepLimit<IReadOnlyCollection<GethLikeTxTrace>>(options) is { } limitError)
             return limitError;
@@ -874,7 +874,7 @@ public class DebugRpcModule(
         if (blockNumber.Type == BlockParameterType.Pending)
             return ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>>.Fail("pending block is not available", ErrorCodes.InvalidInput);
 
-        BlockHeader? header = TryGetHeader(blockNumber, out ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>>? headerError);
+        BlockHeader header = TryGetHeader(blockNumber, out ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>>? headerError)!;
         if (headerError is not null)
         {
             if (headerError.ErrorCode == ErrorCodes.ResourceNotFound
@@ -952,7 +952,7 @@ public class DebugRpcModule(
         }
     }
 
-    public ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>> debug_traceBlockByHash(Hash256 blockHash, GethTraceOptions options = null, CancellationToken cancellationToken = default)
+    public ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>> debug_traceBlockByHash(Hash256 blockHash, GethTraceOptions? options = null, CancellationToken cancellationToken = default)
     {
         if (RejectInlineTracer(options)) return ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>>.Fail(TracerRuntime.InlineTracerError(options?.Tracer), ErrorCodes.InvalidParams);
 
@@ -1126,16 +1126,16 @@ public class DebugRpcModule(
     public ResultWrapper<bool> debug_setHead(BlockParameter blockParameter) =>
         ResultWrapper<bool>.Success(debugBridge.UpdateHeadBlock(blockParameter));
 
-    public ResultWrapper<byte[]> debug_getFromDb(string dbName, byte[] key)
+    public ResultWrapper<byte[]?> debug_getFromDb(string dbName, byte[] key)
     {
-        byte[] dbValue = debugBridge.GetDbValue(dbName, key);
-        return ResultWrapper<byte[]>.Success(dbValue);
+        byte[]? dbValue = debugBridge.GetDbValue(dbName, key);
+        return ResultWrapper<byte[]?>.Success(dbValue);
     }
 
-    public ResultWrapper<object> debug_getConfigValue(string category, string name)
+    public ResultWrapper<object?> debug_getConfigValue(string category, string name)
     {
-        object configValue = debugBridge.GetConfigValue(category, name);
-        return ResultWrapper<object>.Success(configValue);
+        object? configValue = debugBridge.GetConfigValue(category, name);
+        return ResultWrapper<object?>.Success(configValue);
     }
 
     public ResultWrapper<JsonNode> debug_config()
@@ -1177,7 +1177,7 @@ public class DebugRpcModule(
             : MempoolTxDecoder.Instance.EncodeToArrayPoolList(transaction, RlpBehaviors.SkipTypedWrapping));
     }
 
-    public ResultWrapper<RawReceiptsResult> debug_getRawReceipts(BlockParameter blockParameter)
+    public ResultWrapper<RawReceiptsResult?> debug_getRawReceipts(BlockParameter blockParameter)
     {
         Block? block;
         if (blockParameter.BlockHash is { } blockHash)
@@ -1188,7 +1188,7 @@ public class DebugRpcModule(
             // Deliberately unlike geth, which returns [] here: pruned history is reported rather than shown as an empty block.
             if (block is null && blockFinder.IsBlockPruned(blockParameter))
             {
-                return ResultWrapper<RawReceiptsResult>.Fail($"{ErrorMessages.PrunedHistoryUnavailable} for block {blockParameter}", ErrorCodes.PrunedHistoryUnavailable);
+                return ResultWrapper<RawReceiptsResult?>.Fail($"{ErrorMessages.PrunedHistoryUnavailable} for block {blockParameter}", ErrorCodes.PrunedHistoryUnavailable);
             }
         }
         else
@@ -1198,8 +1198,8 @@ public class DebugRpcModule(
             {
                 // Unknown block numbers yield null; pruned history and unknown safe/finalized blocks keep their error.
                 return searchResult.Error == BlockFinderExtensions.HeaderNotFound
-                    ? ResultWrapper<RawReceiptsResult>.Success(null)
-                    : ResultWrapper<RawReceiptsResult>.Fail(searchResult);
+                    ? ResultWrapper<RawReceiptsResult?>.Success(null)
+                    : ResultWrapper<RawReceiptsResult?>.Fail(searchResult);
             }
 
             block = searchResult.Object;
@@ -1208,7 +1208,7 @@ public class DebugRpcModule(
         TxReceipt[] receipts = block is null ? [] : debugBridge.GetReceiptsForBlock(block);
         if (receipts.Length == 0)
         {
-            return ResultWrapper<RawReceiptsResult>.Success(new RawReceiptsResult(ArrayPoolList<ArrayPoolList<byte>>.Empty()));
+            return ResultWrapper<RawReceiptsResult?>.Success(new RawReceiptsResult(ArrayPoolList<ArrayPoolList<byte>>.Empty()));
         }
 
         RlpBehaviors behavior =
@@ -1232,7 +1232,7 @@ public class DebugRpcModule(
                     throw;
                 }
             }
-            return ResultWrapper<RawReceiptsResult>.Success(new RawReceiptsResult(encoded));
+            return ResultWrapper<RawReceiptsResult?>.Success(new RawReceiptsResult(encoded));
         }
         catch
         {
@@ -1286,7 +1286,7 @@ public class DebugRpcModule(
 
     public Task<ResultWrapper<SyncReportSummary>> debug_getSyncStage() => ResultWrapper<SyncReportSummary>.Success(debugBridge.GetCurrentSyncStage());
 
-    public ResultWrapper<IEnumerable<string>> debug_standardTraceBlockToFile(Hash256 blockHash, GethTraceOptions options = null, CancellationToken cancellationToken = default)
+    public ResultWrapper<IEnumerable<string>> debug_standardTraceBlockToFile(Hash256 blockHash, GethTraceOptions? options = null, CancellationToken cancellationToken = default)
     {
         BlockHeader? header = TryGetHeader<IEnumerable<string>>(blockHash, out ResultWrapper<IEnumerable<string>>? headerError, requireBody: true);
         if (headerError is null && header!.IsGenesis)
@@ -1305,7 +1305,7 @@ public class DebugRpcModule(
         return ResultWrapper<IEnumerable<string>>.Success(files);
     }
 
-    public ResultWrapper<IEnumerable<string>> debug_standardTraceBadBlockToFile(Hash256 blockHash, GethTraceOptions options = null, CancellationToken cancellationToken = default)
+    public ResultWrapper<IEnumerable<string>> debug_standardTraceBadBlockToFile(Hash256 blockHash, GethTraceOptions? options = null, CancellationToken cancellationToken = default)
     {
         BlockHeader? header = TryGetHeader<IEnumerable<string>>(blockHash, out ResultWrapper<IEnumerable<string>>? headerError, badBlocksOnly: true);
         if (headerError is null && header!.IsGenesis)
@@ -1388,24 +1388,24 @@ public class DebugRpcModule(
             ? path is [var drive, ':', '/' or '\\', ..] && char.IsAsciiLetter(drive)
             : path is ['/', ..] and not ['/', '/', ..];
 
-    public ResultWrapper<IEnumerable<BadBlock>> debug_getBadBlocks(string? file = null)
+    public ResultWrapper<IEnumerable<BadBlock>?> debug_getBadBlocks(string? file = null)
     {
         IEnumerable<Block> blocks = debugBridge.GetBadBlocks();
         if (file is null)
         {
-            return ResultWrapper<IEnumerable<BadBlock>>.Success(blocks.Select(ToBadBlock));
+            return ResultWrapper<IEnumerable<BadBlock>?>.Success(blocks.Select(ToBadBlock));
         }
 
         if (!IsAbsoluteLocalPath(file))
         {
-            return ResultWrapper<IEnumerable<BadBlock>>.Fail(AbsoluteLocalPathError, ErrorCodes.InvalidParams);
+            return ResultWrapper<IEnumerable<BadBlock>?>.Fail(AbsoluteLocalPathError, ErrorCodes.InvalidParams);
         }
 
         // Checked up front to fail before serializing, and so an existing directory fails the same way on every
         // platform; the move below stays the final guard.
         if (Path.Exists(file))
         {
-            return ResultWrapper<IEnumerable<BadBlock>>.Fail(ExistingFileError, ErrorCodes.Default);
+            return ResultWrapper<IEnumerable<BadBlock>?>.Fail(ExistingFileError, ErrorCodes.Default);
         }
 
         // Written next to the target and moved into place, so the target never holds a partial file and a failed
@@ -1428,7 +1428,7 @@ public class DebugRpcModule(
         {
             if (_logger.IsWarn) _logger.Warn($"{nameof(debug_getBadBlocks)} failed to write {file}: {e.Message}");
             DeleteTemporaryFile(temporaryFile);
-            return ResultWrapper<IEnumerable<BadBlock>>.Fail(e.Message, ErrorCodes.Default);
+            return ResultWrapper<IEnumerable<BadBlock>?>.Fail(e.Message, ErrorCodes.Default);
         }
 
         try
@@ -1438,10 +1438,10 @@ public class DebugRpcModule(
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             DeleteTemporaryFile(temporaryFile);
-            return ResultWrapper<IEnumerable<BadBlock>>.Fail(e is IOException && Path.Exists(file) ? ExistingFileError : e.Message, ErrorCodes.Default);
+            return ResultWrapper<IEnumerable<BadBlock>?>.Fail(e is IOException && Path.Exists(file) ? ExistingFileError : e.Message, ErrorCodes.Default);
         }
 
-        return ResultWrapper<IEnumerable<BadBlock>>.Success(null);
+        return ResultWrapper<IEnumerable<BadBlock>?>.Success(null);
 
         BadBlock ToBadBlock(Block block) => new(block, true, specProvider, _blockDecoder, blockForRpcFactory);
 
@@ -1498,7 +1498,7 @@ public class DebugRpcModule(
 
         blockParameter ??= BlockParameter.Latest;
 
-        BlockHeader header = TryGetHeaderAndCheckState(blockParameter, out ResultWrapper<IEnumerable<IEnumerable<GethLikeTxTrace>>>? headerError);
+        BlockHeader header = TryGetHeaderAndCheckState(blockParameter, out ResultWrapper<IEnumerable<IEnumerable<GethLikeTxTrace>>>? headerError)!;
         if (headerError is not null)
         {
             return headerError;

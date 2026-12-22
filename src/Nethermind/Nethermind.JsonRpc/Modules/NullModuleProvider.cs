@@ -37,7 +37,7 @@ namespace Nethermind.JsonRpc.Modules
             return ModuleResolution.Unknown;
         }
 
-        public ResolvedMethodInfo Resolve(string methodName) => new();
+        public ResolvedMethodInfo? Resolve(string methodName) => null;
 
         public ValueTask<IRpcModule> Rent(string methodName, bool canBeShared) => ValueTask.FromResult<IRpcModule>(null!);
 

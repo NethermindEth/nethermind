@@ -61,7 +61,7 @@ public interface IJsonRpcConfig : IConfig
     int WebSocketsPort { get; set; }
 
     [ConfigItem(Description = "The path to connect a UNIX domain socket over.", IsSensitiveWhenMasked = true)]
-    string IpcUnixDomainSocketPath { get; set; }
+    string? IpcUnixDomainSocketPath { get; set; }
 
     [ConfigItem(Description = "Whether to set the IPC socket UNIX file permissions to owner-only (600).", DefaultValue = "true")]
     bool RestrictIpcSocketPermissions { get; set; }
@@ -219,7 +219,7 @@ public interface IJsonRpcConfig : IConfig
     int? EthCallMaxConcurrentRequests { get; set; }
 
     [ConfigItem(Description = "The path to the JWT secret file required for the Engine API authentication.", DefaultValue = "null", IsSensitiveWhenMasked = true)]
-    public string JwtSecretFile { get; set; }
+    public string? JwtSecretFile { get; set; }
 
     [ConfigItem(Description = "Whether to disable authentication of the Engine API. Should not be used in production environments.", DefaultValue = "false", HiddenFromDocs = true)]
     public bool UnsecureDevNoRpcAuthentication { get; set; }

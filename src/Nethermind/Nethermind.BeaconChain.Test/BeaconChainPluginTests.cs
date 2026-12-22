@@ -199,7 +199,7 @@ public class BeaconChainPluginTests
 
         Assert.That(resolved.Select(r => (r.Consumer, r.Dependency, ReferenceEquals(r.Instance, r.Dependency == typeof(AttestationSubnets) ? subnets : validator))), Is.EquivalentTo(new[]
         {
-            (typeof(GossipRouter), typeof(SingleAttestationValidator), true),
+            (typeof(AttestationGossipHandler), typeof(SingleAttestationValidator), true),
             (typeof(BeaconSyncOrchestrator), typeof(AttestationSubnets), true),
             (typeof(AttesterApi), typeof(SingleAttestationValidator), true),
             (typeof(AggregatorApi), typeof(AttestationSubnets), true),

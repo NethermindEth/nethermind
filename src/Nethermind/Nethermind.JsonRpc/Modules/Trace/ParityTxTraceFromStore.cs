@@ -117,9 +117,9 @@ namespace Nethermind.JsonRpc.Modules.Trace
         }
 
         [JsonConverter(typeof(ParityTraceActionConverter))]
-        public ParityTraceAction Action { get; set; }
+        public ParityTraceAction Action { get; set; } = null!;
 
-        public Hash256 BlockHash { get; set; }
+        public Hash256? BlockHash { get; set; }
 
         [JsonConverter(typeof(ULongRawJsonConverter))]
         public ulong BlockNumber { get; set; }
@@ -139,7 +139,7 @@ namespace Nethermind.JsonRpc.Modules.Trace
         /// <summary>The transaction's position in its block, written as null for a reward.</summary>
         [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
         public int? TransactionPosition { get; set; }
-        public string Type { get; set; }
+        public string? Type { get; set; }
         public string? Error { get; set; }
     }
 }
