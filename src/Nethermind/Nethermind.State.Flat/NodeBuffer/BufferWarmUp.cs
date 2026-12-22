@@ -4,6 +4,7 @@
 using System.Buffers;
 using System.Buffers.Binary;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
@@ -177,6 +178,7 @@ internal static class BufferWarmUp
     /// An updated or deleted slot's leaf holds only its key and its pre-block value, so it need not be read. The rebuilt node is
     /// accepted only when its hash is the one the parent holds, which also rejects a branch or extension at <paramref name="path"/>.
     /// </remarks>
+    [SkipLocalsInit]
     private static bool TryRebuildLeaf(in TreePath path, in ChildRef child, in ValueHash256 key, ReadOnlySpan<byte> leafValue, ArrayPoolList<byte> scratch)
     {
         if (leafValue.IsEmpty || child.Kind != ChildRefKind.Hash) return false;
