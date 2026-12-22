@@ -613,6 +613,29 @@ public partial class GossipRouterTests
         }
     }
 
+    // gloas/p2p-interface.md execution_payload, the v1.7.0 reference case: a full 30M-gas parent payload bounds the payload of a 60M-gas bid at
+    // (30_000_000 + 30_000_000 / 1024 - 1) / MIN_TRANSACTION_GAS = 7_331 transactions. An empty parent with no held full ancestor leaves the
+    // bid's gas limit, 60_000_000 / 4096 = 14_648 transactions.
+    [TestCase(true, 7_331, MessageValidity.Ignored)]
+    [TestCase(true, 7_332, MessageValidity.Rejected)]
+    [TestCase(false, 14_648, MessageValidity.Ignored)]
+    [TestCase(false, 14_649, MessageValidity.Rejected)]
+    public void Envelope_transaction_count_is_bounded_by_the_closest_full_parent_payload(bool parentFull, int transactions, MessageValidity expected)
+    {
+        EnvelopeFixture fixture = new();
+        Hash256 parentPayloadHash = Keccak.Compute("parent payload");
+        Hash256 parentRoot = fixture.PutGloasBlock(EnvelopeFixture.WallSlot - 1, Hash256.Zero, gasLimit: 30_000_000, blockHash: parentPayloadHash);
+        Hash256 root = fixture.PutGloasBlock(EnvelopeFixture.WallSlot, parentRoot, parentBlockHash: parentFull ? parentPayloadHash : Keccak.Compute("grandparent payload"));
+        SignedExecutionPayloadEnvelope envelope = fixture.Envelope(root);
+        envelope.Message!.ParentBeaconBlockRoot = parentRoot;
+        envelope.Message.Payload!.Transactions = [.. Enumerable.Range(0, transactions).Select(static _ => new TransactionGloas { Bytes = [0x02] })];
+
+        MessageValidity validity = fixture.Handle(envelope);
+
+        bool passes = expected == MessageValidity.Ignored;
+        Assert.That((validity, fixture.Raised, fixture.Router.GetDropCount(GossipDropReason.LimitExceeded)), Is.EqualTo((expected, passes ? 1 : 0, passes ? 0L : 1L)));
+    }
+
     [Test]
     public void Envelope_for_a_block_not_held_is_checked_against_its_bid_once_the_block_is_stored()
     {
@@ -775,13 +798,14 @@ public partial class GossipRouterTests
         public long BlockReads => ((MemDb)_db.GetColumnDb(BeaconChainDbColumns.Blocks)).ReadsCount;
         public void CorruptBlock(Hash256 root) => _db.GetColumnDb(BeaconChainDbColumns.Blocks)[root.Bytes] = [0xFF];
 
-        public Hash256 PutGloasBlock(ulong slot, Hash256 parentRoot, bool store = true)
+        public Hash256 PutGloasBlock(ulong slot, Hash256 parentRoot, bool store = true, ulong gasLimit = GasLimit, Hash256? blockHash = null, Hash256? parentBlockHash = null)
         {
             SignedBeaconBlockGloas block = CreateMinimalGloasBlock(slot, parentRoot);
             ExecutionPayloadBid bid = block.Message!.Body!.SignedExecutionPayloadBid!.Message!;
             bid.BuilderIndex = BuilderIndex;
-            bid.GasLimit = GasLimit;
-            bid.BlockHash = BlockHash;
+            bid.GasLimit = gasLimit;
+            bid.BlockHash = blockHash ?? BlockHash;
+            bid.ParentBlockHash = parentBlockHash ?? bid.ParentBlockHash;
             bid.ExecutionRequestsRoot = SszRoots.HashTreeRoot(new ExecutionRequestsGloas());
             Hash256 root = SszRoots.HashTreeRoot(block.Message);
             if (store)

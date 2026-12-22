@@ -36,6 +36,13 @@ public sealed class ExecutionPayloadEnvelopeGossipHandler(BeaconChainSpec spec, 
     /// </remarks>
     internal const int StoreDecodesPerSlot = 16;
 
+    /// <summary>The spec <c>MIN_TRANSACTION_GAS</c>: a lower bound on a transaction's gas, which bounds a payload's transaction count by its gas limit.</summary>
+    internal const ulong MinTransactionGas = 4096;
+
+    /// <summary>The most held ancestors read when searching for the closest full one; past it the bid's gas limit bounds the payload.</summary>
+    /// <remarks>Two epochs of consecutive empty payloads; the bid's gas limit only loosens the bound, as the engine still checks the gas limit transition.</remarks>
+    internal const int MaxFullAncestorReads = 64;
+
     private readonly ILogger _logger = logManager.GetClassLogger<ExecutionPayloadEnvelopeGossipHandler>();
     private readonly PerSlotBudget _envelopeBlockDecodes = new(StoreDecodesPerSlot);
 
@@ -114,6 +121,12 @@ public sealed class ExecutionPayloadEnvelopeGossipHandler(BeaconChainSpec spec, 
             return GossipCheck.Reject(GossipDropReason.InvalidField);
         }
 
+        // [REJECT] the transaction count is within the bound implied by the parent payload's gas limit.
+        if ((ulong)(payload.Transactions?.Length ?? 0) > block.MaxPayloadGasLimit / MinTransactionGas)
+        {
+            return GossipCheck.Reject(GossipDropReason.LimitExceeded);
+        }
+
         if ((payload.Withdrawals?.Length ?? 0) > Presets.MaxWithdrawalsPerPayload)
         {
             return GossipCheck.Reject(GossipDropReason.LimitExceeded);
@@ -159,7 +172,8 @@ public sealed class ExecutionPayloadEnvelopeGossipHandler(BeaconChainSpec spec, 
             if (stored.IsGloas)
             {
                 ExecutionPayloadBid.RefReader bid = stored.Bid;
-                block = new EnvelopeBlock(true, stored.Slot, stored.ParentRoot, bid.BuilderIndex, bid.PrevRandao.ToHash256(), bid.GasLimit, bid.BlockHash.ToHash256(), bid.ExecutionRequestsRoot.ToHash256());
+                block = new EnvelopeBlock(true, stored.Slot, stored.ParentRoot, bid.BuilderIndex, bid.PrevRandao.ToHash256(), bid.GasLimit, bid.BlockHash.ToHash256(), bid.ExecutionRequestsRoot.ToHash256(),
+                    MaxPayloadGasLimit(stored));
             }
         }
         catch (Exception e) when (e is BeaconStateException or InvalidDataException)
@@ -170,6 +184,41 @@ public sealed class ExecutionPayloadEnvelopeGossipHandler(BeaconChainSpec spec, 
 
         _envelopeBlocks.Set(blockRoot, block);
         return EnvelopeBlockLookup.Found;
+    }
+
+    /// <summary>
+    /// <c>get_max_payload_gas_limit</c> (gloas/p2p-interface.md): the highest gas limit the EIP-1559 transition allows above the payload of the
+    /// closest full held ancestor, or the bid's gas limit when none is found.
+    /// </summary>
+    /// <remarks>
+    /// A block builds on its parent's payload when its bid's parent block hash is the parent bid's block hash (<c>is_parent_node_full</c>), and a
+    /// payload's gas limit is its bid's. A pre-Gloas parent ends the search, as does <see cref="MaxFullAncestorReads"/>; both fall back to the bid.
+    /// </remarks>
+    private ulong MaxPayloadGasLimit(in StoredBlock block)
+    {
+        ExecutionPayloadBid.RefReader bid = block.Bid;
+        ulong bidGasLimit = bid.GasLimit;
+        Hash256 parentBlockHash = bid.ParentBlockHash.ToHash256();
+        Hash256 parentRoot = block.ParentRoot;
+        for (int read = 0; read < MaxFullAncestorReads && store.HasBlock(parentRoot); read++)
+        {
+            if (!store.TryGetStoredBlock(parentRoot, out StoredBlock parent) || !parent.IsGloas)
+            {
+                break;
+            }
+
+            ExecutionPayloadBid.RefReader parentBid = parent.Bid;
+            if (parentBid.BlockHash == parentBlockHash)
+            {
+                ulong parentGasLimit = parentBid.GasLimit;
+                return parentGasLimit + Math.Max(parentGasLimit / 1024, 1) - 1;
+            }
+
+            parentBlockHash = parentBid.ParentBlockHash.ToHash256();
+            parentRoot = parent.ParentRoot;
+        }
+
+        return bidGasLimit;
     }
 
     // Only exempts a decode from the budget: the decoded block is still checked against the envelope.
@@ -189,8 +238,10 @@ public sealed class ExecutionPayloadEnvelopeGossipHandler(BeaconChainSpec spec, 
     }
 
     /// <summary>The parent root and bid fields of a held block that an envelope is checked against; <see cref="IsGloas"/> is false for a held block with no readable bid.</summary>
-    private sealed record EnvelopeBlock(bool IsGloas, ulong Slot, Hash256? ParentRoot, ulong BuilderIndex, Hash256? PrevRandao, ulong GasLimit, Hash256? BlockHash, Hash256? ExecutionRequestsRoot)
+    /// <param name="MaxPayloadGasLimit">The <c>get_max_payload_gas_limit</c> of the block, which bounds its payload's transaction count.</param>
+    private sealed record EnvelopeBlock(bool IsGloas, ulong Slot, Hash256? ParentRoot, ulong BuilderIndex, Hash256? PrevRandao, ulong GasLimit, Hash256? BlockHash, Hash256? ExecutionRequestsRoot,
+        ulong MaxPayloadGasLimit)
     {
-        public static readonly EnvelopeBlock NotGloas = new(false, 0, null, 0, null, 0, null, null);
+        public static readonly EnvelopeBlock NotGloas = new(false, 0, null, 0, null, 0, null, null, 0);
     }
 }
