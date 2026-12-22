@@ -163,8 +163,9 @@ var build = Inspect(ErrorLine + " [/path/src/Nethermind/Nethermind.Abi.Test/Neth
 Test("solution_build_includes_test_project", build is { Decision: "proceed", Projects: "Nethermind.Abi.Test\n" });
 const string Compiler = "Nethermind.Core.Test/FrameTxValidationTests.cs(758,56): error CS0117: unknown [/src/Nethermind/Nethermind.Core.Test/Nethermind.Core.Test.csproj]";
 var shard = Inspect(Compiler, [Job("Run Ethereum.Legacy.Blockchain.Test (1of8) (macos-latest)"), Job("build / Build release (linux-x64)")], existing: true);
-Test("ethereum_shard_and_x64_build_50308703343", shard.Decision == "proceed" &&
-    shard.Projects == "Ethereum.Legacy.Blockchain.Test\nNethermind.Core.Test\n");
+Test("ethereum_shard_and_x64_build_50308703343", shard.Decision == "proceed" && shard.Projects == "Nethermind.Core.Test\n");
+var chunked = Inspect(Parses, [Job("Run Ethereum.Legacy.Blockchain.Test (3of8) (macos-latest)"), Job("Run Nethermind.Core.Test", "ubuntu-latest")], dry: true);
+Test("chunked_other_runner_project_not_verified", chunked is { Decision: "proceed", Projects: "Nethermind.Core.Test\n" });
 var pack = Inspect("failed TestEmpty (2ms)\n##[error]Failed: Ethereum.Rlp.Test", [Job("Run Ethereum tests (ubuntu-latest)")], dry: true);
 Test("ethereum_packed_tests", pack is { Decision: "proceed", Projects: "Ethereum.Rlp.Test\n" });
 foreach (var label in new[] { "ubuntu-24.04-arm", "macos-latest", "windows-latest" })

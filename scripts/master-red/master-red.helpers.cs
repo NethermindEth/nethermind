@@ -97,12 +97,14 @@ sealed partial class MasterRed(string repo, string temp, Func<string[], string> 
     static IEnumerable<string> FailedTests(Failures failures) => failures.Values.SelectMany(lines => lines)
         .Select(line => Test().Match(line)).Where(match => match.Success).Select(match => match.Groups[1].Value.Split('(')[0].Split('.')[^1]);
 
+    internal static bool Verifiable(string name, HashSet<string>? excluded = null) =>
+        excluded?.Contains(name) != true && !OtherRunner().IsMatch(name.TrimEnd());
+
     internal static string Decide(Failures failures, Failures? previous, HashSet<string>? excluded = null)
     {
         if (failures.Count == 0 || failures.Values.Any(lines => lines.Length == 0))
             return "infrastructure failure or no recognized code diagnostic";
-        if (!failures.Any(job => excluded?.Contains(job.Key) != true && !OtherRunner().IsMatch(job.Key.TrimEnd()) &&
-            job.Value.Any(line => !Format().IsMatch(line))))
+        if (!failures.Any(job => Verifiable(job.Key, excluded) && job.Value.Any(line => !Format().IsMatch(line))))
             return "no failing job that the verification job can recheck on ubuntu-latest";
         if (previous is not null && (previous.Count != failures.Count || failures.Any(job =>
             !previous.TryGetValue(job.Key, out var lines) || !lines.ToHashSet().SetEquals(job.Value))))
@@ -187,10 +189,11 @@ sealed partial class MasterRed(string repo, string temp, Func<string[], string> 
             {
                 var names = TestProjects(name, log);
                 if (names.Length == 0) lines = [];
-                projects.UnionWith(names);
+                if (Verifiable(name, excluded)) projects.UnionWith(names);
             }
-            foreach (var line in lines)
-                if (BuildProject().Match(line) is { Success: true } match) projects.Add(match.Groups[1].Value);
+            if (Verifiable(name, excluded))
+                foreach (var line in lines)
+                    if (BuildProject().Match(line) is { Success: true } match) projects.Add(match.Groups[1].Value);
             failures[name] = lines;
             evidence.Add($"Attempt {attempt}, {name}, ['{string.Join("', '", steps)}']\n{log[Math.Max(0, log.Length - 50000)..]}");
         }
