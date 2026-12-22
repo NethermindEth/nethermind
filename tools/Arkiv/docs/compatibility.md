@@ -9,8 +9,7 @@ them.
 The column "Known by" says how the arkiv-reth side was established:
 
 - **measured**: both clients were given the same blocks through `engine_newPayloadV4` on a private network;
-- **source**: read in the source of arkiv-reth v1.0.0, or of the reth fork it is built on;
-- **expected**: follows from the design, and was not checked.
+- **source**: read in the source of arkiv-reth v1.0.0, or of the reth fork it is built on.
 
 ## Block validity
 
@@ -73,15 +72,16 @@ no trie's root, so no trie witness proves it.
 | `eth_getLogs` | answered | fails for a block with a matching log that is not in its cache: `segment_range_of` is not implemented | source |
 | `eth_call`, `eth_estimateGas` at the tip | answered at once, from the state before the tip while it is held | waits until the tip is committed | source |
 | … at any other block | refused: "Arkiv serves state at the chain head only" | refused with a similar message | source |
-| `eth_simulateV1` | `-32603` | not compared | |
+| `eth_simulateV1` | `-32603` | answered | source |
 | `debug_trace*`, `trace_*` | refused: "Arkiv transactions run no EVM and cannot be traced" | not compared | |
 | `debug_executionWitness`, `proof_call` | `-32601` | refused: it serves no witness | source |
 | `arkiv_getEntity`, `arkiv_debugEntityExists` at a past block | answered with `Arkiv.EntityHistory` on since genesis, else `-32006` | `-32006` | source |
 | `arkiv_query`, `arkiv_getEntityCount` at a past block | `-32006` | `-32006` | source |
 | The block parameter of `arkiv_getEntity` and `arkiv_debugEntityExists` | a JSON number, a hex quantity or `latest` | a JSON number | source |
-| `arkiv_query` with an empty query | `-32602` | `-32001` | expected |
+| `arkiv_query` with an empty query | `-32602` | `-32001` | source |
 
-`arkiv_*` reads at the head run Arkiv's own code in both clients, with the same answers and error codes.
+Apart from these rows, `arkiv_*` reads at the head run Arkiv's own code in both clients, with the same answers and error
+codes.
 
 ### Reads at the head
 

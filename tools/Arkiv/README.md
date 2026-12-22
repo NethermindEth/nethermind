@@ -128,13 +128,13 @@ that names the held block's number answers `-32006`.
 ### History after state sync
 
 A node that joined by state sync has no entity history from before the block it joined at, so `Arkiv.StateSync` and
-`Arkiv.EntityHistory` exclude each other. There, and from the first block a node imported with `EntityHistory` off, reads
-of entities at past blocks answer `-32006`. For the full history, sync from genesis with `rabdi_archive`.
+`Arkiv.EntityHistory` exclude each other. Its reads of entities at past blocks answer `-32006`. On any node they do so from
+the first block imported with `EntityHistory` off. For the full history, sync from genesis with `rabdi_archive`.
 
 ### The store and the databases belong together
 
-Back up and restore the store's directory together with Nethermind's databases. The node refuses to start when one is
-there without the other.
+Back up and restore the store's directory together with Nethermind's databases. Past genesis, the node refuses to start
+when one is there without the other.
 
 ### Upgrades of the network
 
