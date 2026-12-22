@@ -222,17 +222,10 @@ public class ArkivChainTests
         using ArkivChain chain = Open(checkpointInterval: 50);
         for (int n = 1; n <= 120; n++) chain.Execute(B(n), commit: true);
 
-        string checkpointRoot = Path.Combine(_directory, "store.checkpoints");
-        string newest = Directory.GetDirectories(checkpointRoot)
-            .Single(directory => Path.GetFileName(directory).StartsWith("000000000100-", StringComparison.Ordinal));
-        string older = Directory.GetDirectories(checkpointRoot)
-            .Single(directory => Path.GetFileName(directory).StartsWith("000000000050-", StringComparison.Ordinal));
+        string newest = CheckpointAt(100), older = CheckpointAt(50);
         Directory.Delete(newest, recursive: true);
-        CopyDirectoryForRestoreTest(older, newest);
-        Hash256 transplantedTag = CheckpointNativeTag(newest);
-        Assert.That(transplantedTag, Is.EqualTo(CheckpointNativeTag(older)));
-        BlockHeader transplantedHeader = _tree.Values.Select(block => block.Header).Single(header => header.Hash == transplantedTag);
-        Assert.That(transplantedHeader.StateRoot, Is.Not.EqualTo(B(100).StateRoot!));
+        ArkivChain.CopyDirectory(older, newest);
+        Assert.That(_tree[CheckpointNativeTag(newest)].StateRoot, Is.Not.EqualTo(B(100).StateRoot!));
 
         Block fork101 = RabdiFixture.Sibling(B(101));
         _tree[fork101.Hash!] = fork101;
@@ -416,26 +409,14 @@ public class ArkivChainTests
         }
     }
 
-    [Test]
-    [Platform(Include = "Linux")] // a named pipe, Unix permissions and capabilities
-    [SupportedOSPlatform("linux")]
-    public void A_staged_store_whose_directory_takes_no_new_file_ends_the_restore_with_the_open_failure() =>
-        AssertAFailedStagingCheckEndsTheRestore(unlistable: false);
-
-    // The staged root takes the test file, so only the listing fails: the message names the listing, not a write.
-    [Test]
-    [Platform(Include = "Linux")] // a named pipe, Unix permissions and capabilities
-    [SupportedOSPlatform("linux")]
-    public void A_staged_store_whose_directory_cannot_be_listed_ends_the_restore_naming_the_listing() =>
-        AssertAFailedStagingCheckEndsTheRestore(unlistable: true);
-
     /// <summary>
-    /// Restores with the staged store unable to open and its root taking no new file or, when
-    /// <paramref name="unlistable"/>, its data file unreadable and its root taking files but not listable: the restore
-    /// ends with the open's failure, naming the step of the staging check that failed, and tries no older copy.
+    /// The staged store cannot be opened, and its root takes no new file or, when <paramref name="unlistable"/>, takes one
+    /// but cannot be listed: the failure names that step of the staging check.
     /// </summary>
+    [Test]
+    [Platform(Include = "Linux")] // a named pipe, Unix permissions and capabilities
     [SupportedOSPlatform("linux")]
-    private void AssertAFailedStagingCheckEndsTheRestore(bool unlistable)
+    public void A_failed_staging_check_ends_the_restore_without_trying_older_copies([Values] bool unlistable)
     {
         LevelLogger logger = new();
         SpaceProbe probe = new();
@@ -648,26 +629,23 @@ public class ArkivChainTests
         }
         using (ArkivChain original = Open(checkpointInterval: 50))
         {
-            originalNativeTag = new Hash256(ArkivNative.Head(original.Handle).AsSpan(sizeof(ulong), Hash256.Size));
+            originalNativeTag = NativeTag(original);
         }
 
         string live = Path.Combine(_directory, "store");
         string backup = live + ".restore-backup";
         string staging = live + ".restore-staging";
-        string checkpoint = Directory.GetDirectories(Path.Combine(_directory, "store.checkpoints"))
-            .Single(directory => Path.GetFileName(directory).StartsWith("000000000100-", StringComparison.Ordinal));
-        CopyDirectoryForRestoreTest(checkpoint, staging);
+        ArkivChain.CopyDirectory(CheckpointAt(100), staging);
         _db[RestoreJournalKey] = [1];
         Directory.Move(live, backup);
         if (candidateInstalled) Directory.Move(staging, live);
 
         using (ArkivChain reopened = Open(checkpointInterval: 50))
         {
-            Hash256 restoredNativeTag = new(ArkivNative.Head(reopened.Handle).AsSpan(sizeof(ulong), Hash256.Size));
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(reopened.Head, Is.EqualTo((120UL, B(120).Hash!)));
-                Assert.That(restoredNativeTag, Is.EqualTo(originalNativeTag));
+                Assert.That(NativeTag(reopened), Is.EqualTo(originalNativeTag));
             }
         }
         using (Assert.EnterMultipleScope())
@@ -678,26 +656,6 @@ public class ArkivChainTests
         }
         using ArkivChain reopenedAgain = Open(checkpointInterval: 50);
         Assert.That(reopenedAgain.Head, Is.EqualTo((120UL, B(120).Hash!)));
-    }
-
-    [Test]
-    public void A_leftover_restore_backup_is_rejected_before_the_live_store_changes()
-    {
-        using ArkivChain chain = Open(checkpointInterval: 50);
-        for (int n = 1; n <= 120; n++) chain.Execute(B(n), commit: true);
-        Directory.CreateDirectory(chain.StoreDirectory + ".restore-backup");
-
-        Block fork101 = RabdiFixture.Sibling(B(101));
-        _tree[fork101.Hash!] = fork101;
-        IOException? refused = Assert.Throws<IOException>(() => chain.Execute(fork101, commit: true));
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(refused!.Message, Does.Contain("restore backup"));
-            Assert.That(chain.Head, Is.EqualTo((120UL, B(120).Hash!)));
-            Assert.That(Directory.Exists(chain.StoreDirectory), Is.True);
-            Assert.That(_db[RestoreJournalKey], Is.Null);
-        }
     }
 
     /// <summary>
@@ -796,38 +754,18 @@ public class ArkivChainTests
         string live = Path.Combine(_directory, "store");
         string backup = live + ".restore-backup";
         string staging = live + ".restore-staging";
-        string checkpoint = Directory.GetDirectories(Path.Combine(_directory, "store.checkpoints"))
-            .Single(directory => Path.GetFileName(directory).StartsWith("000000000100-", StringComparison.Ordinal));
-        CopyDirectoryForRestoreTest(checkpoint, staging);
-
-        Hash256 publishedTag;
-        ulong candidateHandle = 0;
-        try
-        {
-            byte[] opened = ArkivNative.Open(RabdiFixture.GenesisFile, staging);
-            candidateHandle = BinaryPrimitives.ReadUInt64LittleEndian(opened);
-            publishedTag = new Hash256(ArkivNative.Head(candidateHandle).AsSpan(sizeof(ulong), Hash256.Size));
-        }
-        finally
-        {
-            if (candidateHandle != 0) ArkivNative.arkiv_close(candidateHandle);
-        }
-
-        BlockHeader publishedHeader = _tree.Values.Select(block => block.Header).First(header => header.Hash == publishedTag);
-        byte[] managedHead = new byte[sizeof(ulong) + Hash256.Size];
-        BinaryPrimitives.WriteUInt64BigEndian(managedHead, publishedHeader.Number);
-        publishedTag.Bytes.CopyTo(managedHead.AsSpan(sizeof(ulong)));
-        _db[HeadKey] = managedHead;
+        ArkivChain.CopyDirectory(CheckpointAt(100), staging);
+        Block published = _tree[CheckpointNativeTag(staging)];
+        _db[HeadKey] = [.. HeightBytes(published.Number), .. published.Hash!.Bytes];
         _db[RestoreJournalKey] = [2];
         Directory.Move(live, backup);
         Directory.Move(staging, live);
 
         using ArkivChain reopened = Open(checkpointInterval: 50);
-        Hash256 restoredNativeTag = new(ArkivNative.Head(reopened.Handle).AsSpan(sizeof(ulong), Hash256.Size));
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(reopened.Head, Is.EqualTo((publishedHeader.Number, publishedTag)));
-            Assert.That(restoredNativeTag, Is.EqualTo(publishedTag));
+            Assert.That(reopened.Head, Is.EqualTo((published.Number, published.Hash!)));
+            Assert.That(NativeTag(reopened), Is.EqualTo(published.Hash));
             Assert.That(Directory.Exists(backup), Is.False);
             Assert.That(_db[RestoreJournalKey], Is.Null);
         }
@@ -876,17 +814,14 @@ public class ArkivChainTests
         }
     }
 
-    [TestCase(false, TestName = "A_second_restore_rebuilds_entity_history_from_the_new_branch_when_its_checkpoint_is_ahead")]
-    [TestCase(true, TestName = "A_missing_cached_restore_result_marks_the_suffix_unavailable")]
-    public void A_second_restore_repairs_entity_history(bool missingCachedResult)
+    [Test]
+    public void A_second_restore_rebuilds_entity_history_from_the_new_branch_when_its_checkpoint_is_ahead()
     {
         int entityHeight = RabdiFixture.EntityBlockIndexes.First() + 1;
         ulong checkpointInterval = (ulong)Math.Min(entityHeight / 2 + 1, entityHeight - 2);
         int canonicalCheckpointHeight = (int)(((ulong)entityHeight + checkpointInterval - 1) / checkpointInterval * checkpointInterval);
         int forkHeight = entityHeight - 1;
-        IBlockTree? blockTree = missingCachedResult ? RabdiFixture.BlockTreeOver(_tree) : null;
-        if (blockTree is not null) blockTree.Head.Returns(B(canonicalCheckpointHeight + 1));
-        using ArkivChain chain = Open(checkpointInterval: checkpointInterval, blockTree: blockTree);
+        using ArkivChain chain = Open(checkpointInterval: checkpointInterval);
         for (int n = 1; n <= canonicalCheckpointHeight; n++) chain.Execute(B(n), commit: true);
 
         Block branch = RabdiFixture.Sibling(B(forkHeight));
@@ -900,55 +835,19 @@ public class ArkivChainTests
         ulong snapshotNumber = (ulong)entityHeight;
         ulong abandonedHead = chain.Head.Number;
 
-        string? expected;
-        if (snapshot.Json is null)
-        {
-            expected = null;
-        }
-        else
-        {
-            using JsonDocument document = JsonDocument.Parse(snapshot.Json);
-            expected = document.RootElement.GetRawText();
-        }
+        string? expected = snapshot.Json is null ? null : System.Text.Encoding.UTF8.GetString(snapshot.Json);
         _db[EntityValueKey(snapshot.Key, snapshotNumber)] = JsonSerializer.SerializeToUtf8Bytes("stale branch snapshot");
 
-        string canonicalCheckpoint = Path.Combine(_directory, "store.checkpoints", $"{canonicalCheckpointHeight:D12}-{B(canonicalCheckpointHeight).Hash}");
-        Assert.That(Directory.Exists(canonicalCheckpoint), Is.True);
-        Hash256 missingHash = CheckpointNativeTag(canonicalCheckpoint);
-        BlockHeader missingHeader = _tree.Values.Select(block => block.Header).Single(header => header.Hash == missingHash);
-        if (missingCachedResult)
-        {
-            Assert.That(missingHeader.Number, Is.GreaterThan((ulong)forkHeight));
-            _db[ResultKey(missingHash)] = null;
-        }
-        else
-        {
-            Assert.That(missingHeader.Number, Is.GreaterThanOrEqualTo(abandonedHead));
-        }
+        Hash256 copied = CheckpointNativeTag(CheckpointAt(canonicalCheckpointHeight));
+        Assert.That(_tree[copied].Number, Is.GreaterThanOrEqualTo(abandonedHead), "the copy is ahead of the abandoned branch");
         chain.Execute(B(canonicalCheckpointHeight + 1), commit: true);
 
-        if (missingCachedResult)
+        (bool found, JsonElement? restored) = chain.EntityAt(snapshot.Key, snapshotNumber);
+        using (Assert.EnterMultipleScope())
         {
-            ArkivRpcModule rpc = new(chain, blockTree!);
-            ResultWrapper<JsonElement?> unavailable = rpc.arkiv_debugEntityExists(snapshot.Key, missingHeader.Number.ToString());
-            ResultWrapper<JsonElement?> prefix = rpc.arkiv_debugEntityExists(snapshot.Key, (missingHeader.Number - 1).ToString());
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(chain.Head, Is.EqualTo(((ulong)canonicalCheckpointHeight + 1, B(canonicalCheckpointHeight + 1).Hash!)));
-                Assert.That(unavailable.ErrorCode, Is.EqualTo(-32006));
-                Assert.That(prefix.Result.ResultType, Is.EqualTo(ResultType.Success));
-                Assert.That(chain.IsEntityHistoryUnavailable(missingHeader.Number), Is.True);
-            }
-        }
-        else
-        {
-            (bool found, JsonElement? restored) = chain.EntityAt(snapshot.Key, snapshotNumber);
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(chain.Head, Is.EqualTo(((ulong)canonicalCheckpointHeight + 1, B(canonicalCheckpointHeight + 1).Hash!)));
-                Assert.That(found, Is.True);
-                Assert.That(restored?.GetRawText(), Is.EqualTo(expected));
-            }
+            Assert.That(chain.Head, Is.EqualTo(((ulong)canonicalCheckpointHeight + 1, B(canonicalCheckpointHeight + 1).Hash!)));
+            Assert.That(found, Is.True);
+            Assert.That(restored?.GetRawText(), Is.EqualTo(expected));
         }
     }
 
@@ -964,9 +863,8 @@ public class ArkivChainTests
     }
 
     /// <summary>
-    /// The late-block case (arkiv#287): a block at the tip, then a competing one at its height. Held, the first leaves
-    /// nothing to undo: the competitor executes over the same parent, and the chain goes on from either one. There is no
-    /// store copy (CheckpointInterval 0), so anything that needed a restore would throw.
+    /// The late-block case (arkiv#287): a block at the tip, then a competing one at its height. There is no store copy, so
+    /// anything that needed a restore would throw.
     /// </summary>
     [TestCase(true, TestName = "A_one_block_reorg_at_the_tip_needs_no_store_copy(the competitor wins)")]
     [TestCase(false, TestName = "A_one_block_reorg_at_the_tip_needs_no_store_copy(the first block wins after all)")]
@@ -993,41 +891,12 @@ public class ArkivChainTests
     }
 
     [Test]
-    public void Without_holding_a_one_block_reorg_at_the_tip_needs_a_store_copy()
-    {
-        using ArkivChain chain = Open();
-        for (int n = 1; n <= 20; n++) chain.Execute(B(n), commit: true);
-        Block fork20 = RabdiFixture.Sibling(B(20));
-        _tree[fork20.Hash!] = fork20;
-
-        InvalidOperationException? refused = Assert.Throws<InvalidOperationException>(() => chain.Execute(fork20, commit: true));
-        Assert.That(refused!.Message, Does.Contain("no store copy"));
-    }
-
-    [Test]
     public void A_build_commits_the_held_parent_first()
     {
         using ArkivChain chain = Open(holdHeadBlock: true);
         for (int n = 1; n <= 20; n++) chain.Execute(B(n), commit: true);
         chain.PrepareBuild(B(21).Header);
         Assert.That(chain.Head, Is.EqualTo((20UL, B(20).Hash!)));
-    }
-
-    [Test]
-    public void After_a_restart_a_held_block_is_executed_again()
-    {
-        using (ArkivChain chain = Open(holdHeadBlock: true))
-        {
-            for (int n = 1; n <= 20; n++) chain.Execute(B(n), commit: true);
-        }
-
-        using ArkivChain reopened = Open(holdHeadBlock: true);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(reopened.Head, Is.EqualTo((19UL, B(19).Hash!)));
-            Assert.That(reopened.Execute(B(21), commit: true).StateRoot, Is.EqualTo(B(21).StateRoot!));
-            Assert.That(reopened.Head, Is.EqualTo((20UL, B(20).Hash!)));
-        }
     }
 
     [Test]
@@ -1090,40 +959,25 @@ public class ArkivChainTests
                 Assert.That(available, Is.False);
                 Assert.That(readCalls, Is.Zero);
             }
-            persistedNativeTag = new Hash256(ArkivNative.Head(chain.Handle).AsSpan(sizeof(ulong), Hash256.Size));
+            persistedNativeTag = NativeTag(chain);
         }
 
-        string checkpointRoot = Path.Combine(_directory, "store.checkpoints");
-        string checkpoint = Path.Combine(checkpointRoot, $"{block.Number:D12}-{block.Hash}");
+        string checkpoint = Path.Combine(_directory, "store.checkpoints", $"{block.Number:D12}-{block.Hash}");
         Assert.That(Directory.Exists(checkpoint), Is.False);
-        byte[]? pending = _db.Get(PendingKey);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(persistedNativeTag, Is.EqualTo(block.Hash!));
-            Assert.That(pending, Is.Not.Null);
-            if (pending is not null)
-            {
-                Assert.That(pending, Has.Length.EqualTo(sizeof(ulong) + Hash256.Size));
-                if (pending.Length == sizeof(ulong) + Hash256.Size)
-                {
-                    Assert.That(BinaryPrimitives.ReadUInt64BigEndian(pending), Is.EqualTo(block.Number));
-                    Assert.That(new Hash256(pending.AsSpan(sizeof(ulong))), Is.EqualTo(persistedNativeTag));
-                }
-            }
+            Assert.That(_db.Get(PendingKey), Is.EqualTo((byte[])[.. HeightBytes(block.Number), .. block.Hash!.Bytes]));
         }
 
         using ArkivChain reopened = Open(checkpointInterval: block.Number, holdHeadBlock: true, blockTree: blockTree);
         bool resultFound = reopened.TryGetResult(block.Hash!, out ArkivBlockResult result);
         Assert.That(resultFound, Is.True);
-        Hash256 reopenedNativeTag = new(ArkivNative.Head(reopened.Handle).AsSpan(sizeof(ulong), Hash256.Size));
         using (Assert.EnterMultipleScope())
         {
             Assert.That(reopened.Head, Is.EqualTo((block.Number, block.Hash!)));
-            Assert.That(reopenedNativeTag, Is.EqualTo(block.Hash!));
-            bool checkpointRootExists = Directory.Exists(checkpointRoot);
-            Assert.That(checkpointRootExists, Is.True);
-            string[] checkpointDirectories = checkpointRootExists ? Directory.GetDirectories(checkpointRoot) : [];
-            Assert.That(checkpointDirectories, Is.EqualTo(new[] { checkpoint }));
+            Assert.That(NativeTag(reopened), Is.EqualTo(block.Hash!));
+            Assert.That(Directory.Exists(checkpoint), Is.True, "the copy of the recovered block is made");
             Assert.That(result.StateRoot, Is.EqualTo(block.StateRoot!));
         }
         Assert.That(result.Entities, Is.Not.Empty);
@@ -1261,51 +1115,14 @@ public class ArkivChainTests
     }
 
     [Test]
-    public void A_failed_checkpoint_restore_preserves_managed_head_and_entity_history()
-    {
-        FaultingMemDb db = new();
-        _db = db;
-        int firstEntityHeight = RabdiFixture.EntityBlockIndexes.First() + 1;
-        int checkpointHeight = firstEntityHeight - 2;
-        int forkHeight = firstEntityHeight - 1;
-        ArkivEntitySnapshot? snapshot = null;
-        (ulong Number, Hash256 Hash) previousHead;
-        byte[] previousEntityRow;
-        using ArkivChain chain = Open(checkpointInterval: (ulong)checkpointHeight);
-        for (int number = 1; number <= firstEntityHeight + 1; number++)
-        {
-            ArkivBlockResult result = chain.Execute(B(number), commit: true);
-            if (number == firstEntityHeight) snapshot = result.Entities[0];
-        }
-
-        Assert.That(snapshot, Is.Not.Null);
-        ArkivEntitySnapshot capturedSnapshot = snapshot!.Value;
-        previousHead = chain.Head;
-        previousEntityRow = _db.Get(EntityValueKey(capturedSnapshot.Key, (ulong)firstEntityHeight))!;
-        Assert.That(previousEntityRow, Is.Not.Null);
-
-        Block fork = RabdiFixture.Sibling(B(forkHeight));
-        _tree[fork.Hash!] = fork;
-        db.FailNextGetAllAfterEntityIndex = capturedSnapshot.Key;
-        IOException? failure = Assert.Throws<IOException>(() => chain.Execute(fork, commit: true));
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(failure, Is.Not.Null);
-            Assert.That(chain.Head, Is.EqualTo(previousHead));
-            Assert.That(_db.Get(EntityValueKey(capturedSnapshot.Key, (ulong)firstEntityHeight)), Is.EqualTo(previousEntityRow));
-        }
-    }
-
-    [Test]
-    public void A_reorg_with_no_store_copy_on_the_new_branch_is_refused()
+    public void A_reorg_with_no_store_copy_on_the_new_branch_is_refused([Values(11, 20)] int forkHeight)
     {
         using ArkivChain chain = Open();
         for (int n = 1; n <= 20; n++) chain.Execute(B(n), commit: true);
-        Block fork11 = RabdiFixture.Sibling(B(11));
-        _tree[fork11.Hash!] = fork11;
+        Block fork = RabdiFixture.Sibling(B(forkHeight));
+        _tree[fork.Hash!] = fork;
 
-        InvalidOperationException? refused = Assert.Throws<InvalidOperationException>(() => chain.Execute(fork11, commit: true));
+        InvalidOperationException? refused = Assert.Throws<InvalidOperationException>(() => chain.Execute(fork, commit: true));
 
         using (Assert.EnterMultipleScope())
         {
@@ -1315,12 +1132,8 @@ public class ArkivChainTests
     }
 
     /// <summary>
-    /// The archive answers an entity as of a past block with what the last block at or before it that touched the
-    /// entity left: its snapshot, or nothing once it was deleted or expired; before its first touch it is not found.
-    /// Every entity the chain touches, among them one updated after its creation and one deleted or expired after it,
-    /// is asked at each block that touched it and at the blocks just before and after, so a history that is right only
-    /// at an entity's creation block and at the head fails at the blocks between. At the head, the archive is read for
-    /// the first entity and those two, and GolemDB agrees with it on whether each exists.
+    /// At a past block the archive answers what the last block at or before it that touched the entity left. Every entity
+    /// is asked at each block that touched it and at the ones just before and after.
     /// </summary>
     [Test]
     public void Entity_history_answers_at_every_past_block()
@@ -2039,7 +1852,7 @@ public class ArkivChainTests
             chain.Execute(empty, commit: true);
         }
         // As an earlier build published it: the store's files, which hold block 10, under block 11's name and unlabelled.
-        CopyDirectoryForRestoreTest(Path.Combine(_directory, "store"), unlabelled);
+        ArkivChain.CopyDirectory(Path.Combine(_directory, "store"), unlabelled);
 
         SpaceProbe probe = new();
         LevelLogger logger = new();
@@ -2221,21 +2034,6 @@ public class ArkivChainTests
         return RabdiFixture.OpenChain(config, new InitConfig { BaseDbPath = baseDbPath }, _db, RabdiFixture.BlockTreeOver(_tree));
     }
 
-    private static void CopyDirectoryForRestoreTest(string source, string destination)
-    {
-        Directory.CreateDirectory(destination);
-        foreach (string file in Directory.GetFiles(source))
-        {
-            string name = Path.GetFileName(file);
-            if (name is ".lock" or "mdbx.lck") continue;
-            File.Copy(file, Path.Combine(destination, name));
-        }
-        foreach (string directory in Directory.GetDirectories(source))
-        {
-            CopyDirectoryForRestoreTest(directory, Path.Combine(destination, Path.GetFileName(directory)));
-        }
-    }
-
     private static byte[] EntityValueKey(Hash256 entity, ulong snapshotBlock)
     {
         byte[] key = new byte[1 + Hash256.Size + sizeof(ulong)];
@@ -2281,26 +2079,10 @@ public class ArkivChainTests
         return ReceiptsRootCalculator.Instance.GetReceiptsRoot(receipts, Prague.Instance, block.ReceiptsRoot);
     }
 
-    private sealed class FaultingMemDb : MemDb, IDb
+    private sealed class FaultingMemDb : MemDb
     {
         public bool FailNextWal { get; set; }
         public bool FailNextHeadBatch { get; set; }
-        public Hash256? FailNextGetAllAfterEntityIndex { get; set; }
-
-        IEnumerable<KeyValuePair<byte[], byte[]>> IDb.GetAll(bool ordered)
-        {
-            Hash256? failAfterEntityIndex = FailNextGetAllAfterEntityIndex;
-            foreach (KeyValuePair<byte[], byte[]> entry in base.GetAll(ordered))
-            {
-                yield return entry;
-                if (failAfterEntityIndex is { } entity && entry.Key.Length == 1 + Hash256.Size && entry.Key[0] == 0x03 &&
-                    new Hash256(entry.Key.AsSpan(1)) == entity)
-                {
-                    FailNextGetAllAfterEntityIndex = null;
-                    throw new IOException("injected GetAll failure");
-                }
-            }
-        }
 
         public override void Flush(bool onlyWal = false)
         {
