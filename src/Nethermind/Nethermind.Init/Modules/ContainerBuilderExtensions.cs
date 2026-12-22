@@ -41,12 +41,19 @@ public static class ContainerBuilderExtensions
             });
 
     // Note: The convention for `dbName` is that it is camelCase.
-    // this is not necessarily true for plugins. More importantly, this is also the path. Use the second overload for a more
-    // explicit param.
-    public static ContainerBuilder AddDatabase(this ContainerBuilder builder, string dbName, Action<DbSettings>? configure = null) => builder
+    // this is not necessarily true for plugins. More importantly, this is also the path. Use the overloads taking `keyName`
+    // for more explicit params.
+    public static ContainerBuilder AddDatabase(this ContainerBuilder builder, string dbName) => builder
+        .AddDatabase(dbName, GetTitleDbName(dbName), dbName);
+
+    public static ContainerBuilder AddDatabase(this ContainerBuilder builder, string dbName, Action<DbSettings>? configure) => builder
         .AddDatabase(dbName, GetTitleDbName(dbName), dbName, configure);
 
-    public static ContainerBuilder AddDatabase(this ContainerBuilder builder, string keyName, string dbName, string path, Action<DbSettings>? configure = null) => builder
+    // The overloads without `configure` stay so that plugins compiled against them keep binding.
+    public static ContainerBuilder AddDatabase(this ContainerBuilder builder, string keyName, string dbName, string path) => builder
+        .AddDatabase(keyName, dbName, path, null);
+
+    public static ContainerBuilder AddDatabase(this ContainerBuilder builder, string keyName, string dbName, string path, Action<DbSettings>? configure) => builder
         .AddKeyedSingleton<IDb>(keyName, (ctx) =>
         {
             DbSettings settings = new(dbName, path);

@@ -306,10 +306,23 @@ public class RocksDbFactory : IDbFactory
         }
 
         int tables = moved.Count(static name => name.EndsWith(".sst", StringComparison.Ordinal));
-        string files = string.Join(", ", moved.Select(name => $"{name} ({_fileSystem.FileInfo.New(Path.Join(lostPath, name)).Length} B)"));
+        string files = string.Join(", ", moved.Select(name => DescribeLostFile(lostPath, name)));
         _logger.Warn(tables == 0
             ? $"Repair moved {moved.Length} file(s) to {lostPath}: {files}."
             : $"Repair moved {moved.Length} file(s) to {lostPath}: {files}. Keys in the {tables} table file(s) (.sst) may be missing or have an older value.");
+    }
+
+    // The size only feeds the log line, so a file that is gone or unreadable is named without it.
+    private string DescribeLostFile(string lostPath, string name)
+    {
+        try
+        {
+            return $"{name} ({_fileSystem.FileInfo.New(Path.Join(lostPath, name)).Length} B)";
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return name;
+        }
     }
 
     private void WarmupFile(string name, string basePath, RocksDb db)
