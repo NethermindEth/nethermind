@@ -92,7 +92,7 @@ object Job(string name, params string[] labels) => new { name, id = 17, conclusi
 (string Decision, string Projects, string Output, string Summary, int Sleeps, int Reruns, int Logs) Inspect(
     string log = ErrorLine, object[]? failed = null, bool dry = false, bool recheck = false, bool existing = false,
     object[]? runs = null, object[]? greens = null, object[]? bots = null, object[]? polls = null,
-    bool open = false, bool flaky = false, int maxSleeps = 5)
+    bool open = false, bool flaky = false, int maxSleeps = 5, object[]? initial = null)
 {
     var temp = Directory.CreateTempSubdirectory();
     var data = temp.FullName + "/evidence";
@@ -113,6 +113,7 @@ object Job(string name, params string[] labels) => new { name, id = 17, conclusi
             "actions/runs/42" => attempts.Dequeue(),
             "actions/runs/50" => updates.Dequeue(),
             "actions/runs/51/attempts/1/jobs?per_page=100" => new[] { new { jobs = new[] { new { name = Core, conclusion = "success" } } } },
+            var p when initial is not null && p.StartsWith("actions/runs/42/attempts/1/") => new[] { new { jobs = initial } },
             var p when p.StartsWith("actions/runs/42/attempts/") => new[] { new { jobs = failed ?? [Job(Core)] } },
             var p when p.StartsWith("actions/workflows/flaky-test-fix.yml/") => new[] { new { workflow_runs = bots ?? [] } },
             var p when p.EndsWith("&head_sha=bad") => new { workflow_runs = flaky ? new[] { red with { id = 51 } } : [] },
@@ -191,6 +192,8 @@ Test("waits_for_new_attempt_and_skips_success", Inspect(runs: [red, red, rerun w
 Test("green_during_rerun_skips", Inspect(runs: [red, rerun], greens: [green, newer]) is { Decision: "master has since passed this workflow", Reruns: 1 });
 Test("existing_attempt_not_rerun", Inspect(existing: true) is { Decision: "proceed", Reruns: 0 });
 Test("newer_green_skips", Inspect(greens: [newer]) is { Decision: "master has since passed this workflow", Reruns: 0 });
+Test("different_failure_on_rerun_skips", Inspect(Parses, initial: [Job("Run Nethermind.Evm.Test")], runs: [red, rerun]) is { Decision: "the same failure did not repeat", Reruns: 1 });
+Test("new_attempt_stops_publication", Inspect(recheck: true, runs: [rerun with { run_attempt = 3 }]) is { Decision: "another attempt has run" });
 Console.WriteLine($"Passed {passed} tests.");
 
 sealed class LogHandler(string log) : HttpMessageHandler
