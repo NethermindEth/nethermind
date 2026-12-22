@@ -170,7 +170,7 @@ public sealed class SyncCommitteeValidator(BeaconChainSpec spec, SlotClock slotC
     private static SyncCommitteeCheck UnknownCommittee(BeaconStateFulu state, ulong slot) =>
         SyncCommitteeCheck.Ignore(GossipDropReason.Unverifiable, $"The head at epoch {state.GetCurrentEpoch()} does not know the sync committee of slot {slot}.");
 
-    private SyncCommitteeCheck? CheckCurrentSlot(ulong slot) => GossipRouter.CurrentSlotRefusal(slotClock, slot) switch
+    private SyncCommitteeCheck? CheckCurrentSlot(ulong slot) => GossipRules.CurrentSlotRefusal(slotClock, slot) switch
     {
         GossipDropReason.FutureSlot => SyncCommitteeCheck.Ignore(GossipDropReason.FutureSlot, $"Slot {slot} is in the future."),
         { } stale => SyncCommitteeCheck.Ignore(stale, $"Slot {slot} has passed."),

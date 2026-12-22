@@ -6,7 +6,6 @@ using System.Security.Cryptography;
 using System.Text;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
-using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Core.Caching;
 using Nethermind.Core.Collections;
@@ -467,23 +466,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager,
         }
 
         return BeaconFork.Fulu;
-    }
-
-    /// <summary>
-    /// Why <paramref name="slot"/> fails altair p2p <c>is_current_slot</c>, start(slot) - MAXIMUM_GOSSIP_CLOCK_DISPARITY &lt;= now &lt;=
-    /// start(slot + 1) + MAXIMUM_GOSSIP_CLOCK_DISPARITY: <see cref="GossipDropReason.FutureSlot"/> or <see cref="GossipDropReason.StaleSlot"/>;
-    /// <c>null</c> when it is current.
-    /// </summary>
-    public static GossipDropReason? CurrentSlotRefusal(SlotClock slotClock, ulong slot)
-    {
-        long now = slotClock.UnixMilliseconds;
-        // Checked before any slot-start time, which a wire slot near ulong.MaxValue would overflow.
-        if (slot > slotClock.CurrentSlot + 1 || now + MaximumGossipClockDisparityMs < slotClock.SlotStartMilliseconds(slot))
-        {
-            return GossipDropReason.FutureSlot;
-        }
-
-        return now > slotClock.SlotStartMilliseconds(slot + 1) + MaximumGossipClockDisparityMs ? GossipDropReason.StaleSlot : null;
     }
 
     private MessageValidity Drop(string name, GossipDropReason reason, MessageValidity validity)

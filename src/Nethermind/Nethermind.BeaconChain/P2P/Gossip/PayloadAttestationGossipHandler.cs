@@ -69,5 +69,16 @@ public sealed class PayloadAttestationGossipHandler(BeaconChainSpec spec, SlotCl
     /// <inheritdoc/>
     public bool Handle(PayloadAttestationMessage vote, GossipVerdict verdict) => consumer.Value.TryQueuePayloadAttestationMessage(vote, verdict);
 
-    private GossipCheck? CheckCurrentSlot(ulong slot) => GossipRouter.CurrentSlotRefusal(slotClock, slot) is { } reason ? GossipCheck.Ignore(reason) : null;
+    // altair p2p is_current_slot: start(slot) - MAXIMUM_GOSSIP_CLOCK_DISPARITY <= now <= start(slot + 1) + MAXIMUM_GOSSIP_CLOCK_DISPARITY.
+    private GossipCheck? CheckCurrentSlot(ulong slot)
+    {
+        long now = slotClock.UnixMilliseconds;
+        // Checked before any slot-start time, which a wire slot near ulong.MaxValue would overflow.
+        if (slot > slotClock.CurrentSlot + 1 || now + GossipRouter.MaximumGossipClockDisparityMs < slotClock.SlotStartMilliseconds(slot))
+        {
+            return GossipCheck.Ignore(GossipDropReason.FutureSlot);
+        }
+
+        return now > slotClock.SlotStartMilliseconds(slot + 1) + GossipRouter.MaximumGossipClockDisparityMs ? GossipCheck.Ignore(GossipDropReason.StaleSlot) : null;
+    }
 }
