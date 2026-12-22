@@ -135,7 +135,8 @@ public sealed class BlockInfoSkipList(
     private UInt256? WalkTotalDifficulty(ulong number, ValueHash256 hash)
     {
         UInt256 accumulated = UInt256.Zero;
-        (ulong Number, ValueHash256 Hash, UInt256 Accumulated)? hopStart = null;
+        // Where each hop started, so that the walk can step through the blocks a hop skipped when it finds nothing below them.
+        using ArrayPoolList<(ulong Number, ValueHash256 Hash, UInt256 Accumulated)> hopStarts = new(8);
         bool mustStep = false;
         while (true)
         {
@@ -146,26 +147,23 @@ public sealed class BlockInfoSkipList(
             BlockHeader? current = entry is null ? FindHeader(hash, number) : null;
             if (entry is null && current is null)
             {
-                if (hopStart is not { } start) return null;
-
-                // The skip landed below the stored headers, past a total difficulty an earlier version stored
-                // between them, so step through the skipped blocks instead.
-                (number, hash, accumulated) = start;
-                hopStart = null;
-                mustStep = true;
+                if (!TryStepThroughLastHop()) return null;
                 continue;
             }
 
             UInt256 difficulty = entry?.Difficulty ?? current!.Difficulty;
             if (strategy.GetTotalDifficulty(number, hash, difficulty) is { } anchorTotalDifficulty) return anchorTotalDifficulty + accumulated;
-            if (number == 0) return null;
+            if (number == 0)
+            {
+                if (!TryStepThroughLastHop()) return null;
+                continue;
+            }
 
             ulong skipNumber = GetSkipNumber(number);
             if (mustStep || strategy.GetHighestAnchorNumberBelow(number) > skipNumber || (entry ??= BuildEntry(current!)) is not { } skipEntry)
             {
                 // Skipping would jump over an anchor, or a header the skip spans is missing, as below the total
                 // difficulty an earlier version stored, so step to the parent.
-                hopStart = null;
                 mustStep = false;
                 accumulated += difficulty;
                 number--;
@@ -173,11 +171,23 @@ public sealed class BlockInfoSkipList(
             }
             else
             {
-                hopStart = (number, hash, accumulated);
+                hopStarts.Add((number, hash, accumulated));
                 accumulated += skipEntry.SkipDifficulty;
                 number = skipNumber;
                 hash = skipEntry.SkipHash;
             }
+        }
+
+        // The walk found nothing below a hop, which may have skipped a total difficulty an earlier version stored
+        // above headers that are missing, so step through the blocks the last hop skipped instead.
+        bool TryStepThroughLastHop()
+        {
+            if (hopStarts.Count == 0) return false;
+
+            (number, hash, accumulated) = hopStarts[^1];
+            hopStarts.RemoveAt(hopStarts.Count - 1);
+            mustStep = true;
+            return true;
         }
     }
 

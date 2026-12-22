@@ -59,6 +59,12 @@ public class BlockInfoSkipListTests
         /// below it, so that a skip over the anchor lands on a block with nothing stored.
         /// </summary>
         LegacyAboveMissingHeaders,
+
+        /// <summary>
+        /// As <see cref="LegacyAboveMissingHeaders"/>, with the headers stored from the skip ancestor a skip over the anchor
+        /// lands on, so that the skip lands on a stored header whose own entry cannot be built.
+        /// </summary>
+        LegacyAboveMissingHeadersFromSkipAncestor,
     }
 
     [Test, MaxTime(Timeout.MaxTestTime)]
@@ -102,10 +108,10 @@ public class BlockInfoSkipListTests
             context.Store(chain[AnchorNumber..(AnchorNumber + 1)], Insertion.Lazy);
             context.Store(chain[(AnchorNumber + 1)..], insertion);
         }
-        else if (anchor == Anchor.LegacyAboveMissingHeaders)
+        else if (anchor is Anchor.LegacyAboveMissingHeaders or Anchor.LegacyAboveMissingHeadersFromSkipAncestor)
         {
             context.Levels.PersistLevel(AnchorNumber, new ChainLevelInfo(true, new BlockInfo(chain[AnchorNumber].Hash!, Sum(chain, 0, AnchorNumber))));
-            context.Store(chain[(AnchorNumber - 7)..], insertion);
+            context.Store(chain[(AnchorNumber - (anchor == Anchor.LegacyAboveMissingHeaders ? 7 : 8))..], insertion);
         }
         else
         {
@@ -117,7 +123,7 @@ public class BlockInfoSkipListTests
             Anchor.SyncPivot => n < AnchorNumber ? null : AnchorTotalDifficulty + Sum(chain, AnchorNumber + 1, n),
             Anchor.Fixed => n < AnchorNumber ? Sum(chain, 0, n) : AnchorTotalDifficulty + Sum(chain, AnchorNumber + 1, n),
             Anchor.Zero => UInt256.Zero,
-            Anchor.LegacyAboveMissingHeaders => n < AnchorNumber ? null : Sum(chain, 0, n),
+            Anchor.LegacyAboveMissingHeaders or Anchor.LegacyAboveMissingHeadersFromSkipAncestor => n < AnchorNumber ? null : Sum(chain, 0, n),
             _ => Sum(chain, 0, n),
         });
     }
