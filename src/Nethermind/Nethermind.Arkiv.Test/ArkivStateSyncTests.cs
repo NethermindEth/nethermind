@@ -279,7 +279,7 @@ public sealed class ArkivStateSyncTests : RabdiTestBase
     }
 
     [TestCase("no answer to the request for a state")]
-    [TestCase("disconnected during the download")]
+    [TestCase("no answer to the requests for a chunk")]
     [TestCase("empty chunks")]
     public async Task A_peer_that_stops_serving_is_left_for_the_next_and_asked_again_later(string how)
     {
@@ -288,8 +288,8 @@ public sealed class ArkivStateSyncTests : RabdiTestBase
         switch (how)
         {
             case "no answer to the request for a state": peer.OnOffer = static _ => throw new TimeoutException(); break;
-            case "disconnected during the download":
-                peer.OnChunk = (offset, length, _) => offset == 0 ? Task.FromResult(new byte[length]) : throw new OperationCanceledException("disconnected");
+            case "no answer to the requests for a chunk":
+                peer.OnChunk = (offset, length, _) => offset == 0 ? Task.FromResult(new byte[length]) : throw new TaskCanceledException();
                 break;
             case "empty chunks": peer.OnChunk = static (_, _, _) => Task.FromResult<byte[]>([]); break;
         }
@@ -315,6 +315,21 @@ public sealed class ArkivStateSyncTests : RabdiTestBase
     }
 
     [Test]
+    public async Task A_chunk_is_not_asked_for_again_from_a_peer_that_disconnected()
+    {
+        Peer peer = new(TestItem.PublicKeyA, B(20), StateOf(20));
+        peer.OnChunk = (_, _, _) =>
+        {
+            peer.Info.SyncPeer.IsDisconnected.Returns(true);
+            throw new TaskCanceledException();
+        };
+        using ArkivChain node = Joiner();
+        await Run(Runner(node, peer), () => _logger.Containing("gave up fetching").Length > 0);
+        Assert.That(peer.Chunks, Is.EqualTo(1));
+    }
+
+    /// <summary>One request of the second chunk is not answered: the others go on, and it is asked for again.</summary>
+    [Test]
     public async Task The_chunks_of_a_file_are_put_together_in_order()
     {
         byte[] file = new byte[3 * ArkivSyncProtocol.MaxChunk + 7];
@@ -323,7 +338,13 @@ public sealed class ArkivStateSyncTests : RabdiTestBase
         List<long> asked = [];
         peer.OnChunk = async (offset, length, token) =>
         {
-            lock (asked) asked.Add(offset);
+            bool again;
+            lock (asked)
+            {
+                again = asked.Contains(offset);
+                asked.Add(offset);
+            }
+            if (offset == ArkivSyncProtocol.MaxChunk && !again) throw new TaskCanceledException();
             if (offset / ArkivSyncProtocol.MaxChunk % 2 == 0) await Task.Delay(50, token);
             return file.AsSpan((int)offset, length).ToArray();
         };
@@ -335,7 +356,8 @@ public sealed class ArkivStateSyncTests : RabdiTestBase
         using (Assert.EnterMultipleScope())
         {
             Assert.That(imported, Is.EqualTo(file));
-            Assert.That(asked, Is.EquivalentTo(new[] { 0L, ArkivSyncProtocol.MaxChunk, 2L * ArkivSyncProtocol.MaxChunk, 3L * ArkivSyncProtocol.MaxChunk }));
+            Assert.That(asked, Is.EquivalentTo(new[] { 0L, ArkivSyncProtocol.MaxChunk, ArkivSyncProtocol.MaxChunk, 2L * ArkivSyncProtocol.MaxChunk, 3L * ArkivSyncProtocol.MaxChunk }));
+            Assert.That(peer.Offers, Is.EqualTo(1));
         }
     }
 

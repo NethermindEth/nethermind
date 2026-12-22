@@ -44,8 +44,8 @@ public sealed class ArkivStateSyncRunner(
 {
     // With MaxChunk, at most 2 MiB queued at the serving peer: under its 3 MB outbound buffer.
     private const int ChunksInFlight = 2;
-    // A serving node answers with nothing while it processes a block, so an empty chunk is asked for again.
-    private const int EmptyChunkAttempts = 5;
+    // A serving node answers with nothing while it processes a block, and one that is busy can drop a request or its answer.
+    private const int ChunkAttempts = 5;
     // The store built from a state file, with its tries and its index, takes three to five times the size of the file.
     private const int StoreBytesPerFileByte = 6;
     private const int AccountBytes = Address.Size + 32 + sizeof(ulong);
@@ -199,7 +199,7 @@ public sealed class ArkivStateSyncRunner(
             {
                 for (; asked < bytes && inFlight.Count < ChunksInFlight; asked += ArkivSyncProtocol.MaxChunk)
                 {
-                    inFlight.Add(FetchChunk(peer, header.Hash!, asked, ChunkLength(asked), requests.Token));
+                    inFlight.Add(FetchChunk(connected, peer, header.Hash!, asked, ChunkLength(asked), requests.Token));
                 }
                 Task<(long Offset, byte[]? Data)> done = await Task.WhenAny(inFlight);
                 inFlight.Remove(done);
@@ -232,12 +232,12 @@ public sealed class ArkivStateSyncRunner(
         }
     }
 
-    /// <summary>One chunk, or null when the peer did not answer, or answered with nothing <see cref="EmptyChunkAttempts"/> times.</summary>
-    private async Task<(long Offset, byte[]? Data)> FetchChunk(IArkivSyncPeer peer, Hash256 hash, long offset, int length, CancellationToken token)
+    /// <summary>One chunk, or null when <see cref="ChunkAttempts"/> requests brought none or the peer has disconnected.</summary>
+    private async Task<(long Offset, byte[]? Data)> FetchChunk(ISyncPeer connected, IArkivSyncPeer peer, Hash256 hash, long offset, int length, CancellationToken token)
     {
-        for (int attempt = 0; attempt < EmptyChunkAttempts; attempt++)
+        // A request to a closed session would end only with its timeout.
+        for (int attempt = 0; attempt < ChunkAttempts && !connected.IsDisconnected; attempt++)
         {
-            if (attempt > 0) await Task.Delay(Pause / 4, token);
             try
             {
                 byte[] data = await peer.GetStateChunk(hash, offset, length, token);
@@ -245,9 +245,9 @@ public sealed class ArkivStateSyncRunner(
             }
             catch (Exception e) when (!token.IsCancellationRequested)
             {
-                if (_logger.IsDebug) _logger.Debug($"Arkiv state sync: no chunk at {offset} from {peer}: {e.Message}");
-                break;
+                if (_logger.IsDebug) _logger.Debug($"Arkiv state sync: no chunk at {offset} from {connected}: {e.Message}");
             }
+            await Task.Delay(Pause / 4, token);
         }
         return (offset, null);
     }
