@@ -19,12 +19,16 @@ using Nethermind.Core.Extensions;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Db;
+using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Network;
 using Nethermind.Network.P2P;
 using Nethermind.Network.P2P.Subprotocols.Snap.V2;
 using Nethermind.Serialization.Rlp;
 using Nethermind.State;
+using Nethermind.State.Flat;
+using Nethermind.State.Flat.Persistence;
+using Nethermind.State.Flat.Persistence.TrieNodeLog;
 using Nethermind.State.Proofs;
 using Nethermind.State.Snap;
 using Nethermind.State.SnapServer;
@@ -830,12 +834,17 @@ namespace Nethermind.Synchronization.Test.SnapSync.SnapSyncFeed
                 Assert.That(peer.HasNoProgress(AllocationContexts.Snap), Is.False);
                 Assert.That(peer.HasNoProgress(AllocationContexts.Headers), Is.True);
             }
+            using IPersistence.IPersistenceReader reader = new RocksDbPersistence(
+                container.Resolve<IColumnsDb<FlatDbColumns>>(), LimboLogs.Instance, NullTrieNodeLog.Instance).CreateReader();
             for (int i = 0; i < accounts.Length; i++)
             {
                 PathWithAccount account = accounts[i];
-                StorageTree persisted = new(new RawScopedTrieStore(container.Resolve<INodeStorage>(), account.Path.ToCommitment()),
-                    state.Get(account.Path.ToCommitment())!.StorageRoot, LimboLogs.Instance);
-                Assert.That(persisted.Get(ValueKeccak.Zero.Bytes).ToArray(), Is.EqualTo(new byte[] { changed.Contains(account.Path) ? (byte)2 : (byte)1 }));
+                UInt256 value = default;
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(reader.TryGetStorageRaw(account.Path, ValueKeccak.Zero, ref value), Is.True);
+                    Assert.That(value, Is.EqualTo(new UInt256(changed.Contains(account.Path) ? 2UL : 1UL)));
+                }
             }
         }
 

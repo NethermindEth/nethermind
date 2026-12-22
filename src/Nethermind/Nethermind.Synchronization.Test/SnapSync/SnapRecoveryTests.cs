@@ -828,11 +828,21 @@ public class SnapRecoveryTests
         Task run = context.CreateDispatcher(feed).Run(runCancellation.Token);
         try
         {
+            async Task WaitForMilestone(Task milestone)
+            {
+                for (int tick = 0; tick < 4 && !milestone.IsCompleted; tick++)
+                {
+                    Task nextTimer = context.Clock.AdvanceAndObserveNextTimer(TimeSpan.FromMilliseconds(50));
+                    context.Clock.AdvanceAndFireDueTimers(TimeSpan.Zero);
+                    await Task.WhenAny(milestone, nextTimer).WaitAsync(token);
+                    if (!milestone.IsCompleted) context.Clock.AdvanceAndFireDueTimers(TimeSpan.FromMilliseconds(50));
+                }
+                await milestone.WaitAsync(token);
+            }
+
             await feed.Entered.Task.WaitAsync(token);
-            context.Clock.AdvanceAndFireDueTimers(TimeSpan.FromMilliseconds(50));
-            await twoDownloaded.Task.WaitAsync(token);
-            context.Clock.AdvanceAndFireDueTimers(TimeSpan.FromMilliseconds(50));
-            await feed.ThirdPrepared.Task.WaitAsync(token);
+            await WaitForMilestone(twoDownloaded.Task);
+            await WaitForMilestone(feed.ThirdPrepared.Task);
             Assert.That(context.Tracker.Recovery.PinnedIdentities, Is.EqualTo(1));
             if (outcome == 1) await runCancellation.CancelAsync();
             feed.Release.Set();
