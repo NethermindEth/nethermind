@@ -4,6 +4,7 @@
 using Autofac;
 using Autofac.Features.AttributeFilters;
 using Nethermind.Api;
+using Nethermind.Blockchain;
 using Nethermind.Core;
 using Nethermind.Crypto;
 using Nethermind.Db;
@@ -118,6 +119,8 @@ public class DiscoveryModule(IInitConfig initConfig, INetworkConfig networkConfi
             builder
                 .AddSingleton<IDiscoveryApp, CompositeDiscoveryApp>()
                 .AddSingleton<INodeRecordProvider, NodeRecordProvider>()
+                .AddSingleton<EnrContentEntry[], IDiscoveryConfig>(static config => config.GetAdditionalEnrEntries())
+                .AddSingleton<DiscoveryTopic, IBlockTree>(static tree => DiscoveryTopic.Eth(tree.ChainId, tree.GenesisHash))
                 .AddSingleton<SnapEnrAdvertisement>()
 
                 .AddNetworkStorage(DbNames.DiscoveryNodes, DbNames.DiscoveryNodes)

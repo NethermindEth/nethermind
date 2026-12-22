@@ -36,6 +36,8 @@ public abstract class KademliaDiscoveryApp(
 
     protected ILogger Logger { get; } = logger;
 
+    protected CancellationToken StoppingToken => _stopCts.Token;
+
     protected IKademlia<PublicKey, Node> Kademlia => _kademlia ?? throw new InvalidOperationException("Kademlia services were not initialized.");
 
     public async Task StartAsync()

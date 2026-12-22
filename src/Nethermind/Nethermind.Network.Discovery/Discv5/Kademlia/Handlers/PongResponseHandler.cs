@@ -6,7 +6,7 @@ using Nethermind.Stats.Model;
 
 namespace Nethermind.Network.Discovery.Discv5.Kademlia.Handlers;
 
-internal sealed class PongResponseHandler(Node receiver) : ResponseHandler<PongMsg>(MessageType.Pong)
+internal sealed class PongResponseHandler(Node receiver) : ResponseHandler<PongMsg>
 {
     private readonly TaskCompletionSource _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
 

@@ -20,6 +20,7 @@ using Org.BouncyCastle.Crypto.Modes;
 using Org.BouncyCastle.Crypto.Parameters;
 using System;
 using System.Buffers.Binary;
+using System.Collections.Generic;
 using System.Net;
 using System.Threading.Tasks;
 
@@ -153,6 +154,43 @@ public class CodecTests
         {
             Assert.That(decoded, Is.False);
         }
+    }
+
+    [Test]
+    public void Registration_ticket_cannot_exceed_the_packet_limit([Values] bool handshake)
+    {
+        using PrivateKey key = new(GethNodeAPrivateKey);
+        using PrivateKey remote = new(GethNodeBPrivateKey);
+        using PacketCodec codec = CreateCodec(key);
+        NodeRecord record = TestEnrBuilder.BuildSigned(key);
+        using RegTopicMsg request = new([1], Hash256.Zero, record, new byte[handshake ? 900 : 1100], [256]);
+        using Challenge challenge = new(0, new byte[63]);
+        if (handshake)
+        {
+            Assert.That(() => codec.EncodeHandshake(remote.PublicKey, challenge, request, record, out _),
+                Throws.TypeOf<ArgumentOutOfRangeException>());
+        }
+        else
+        {
+            Assert.That(() => codec.EncodeOrdinary(remote.PublicKey, new byte[16], request, new byte[PacketCodec.NonceSize]),
+                Throws.TypeOf<ArgumentOutOfRangeException>());
+        }
+    }
+
+    [Test]
+    public void Wide_unknown_topic_version_preserves_the_signed_enr()
+    {
+        using PrivateKey key = new(GethNodeAPrivateKey);
+        NodeRecord record = TestEnrBuilder.BuildSigned(key, configureExtras: enr =>
+            enr.SetEntry(new TopicDiscoveryEntry(new byte[] { 0x80, 0, 0, 0 })));
+        byte[] encoded = record.ToRlpBytes();
+        RlpReader reader = new(encoded);
+        NodeRecordSigner signer = new(new Ecdsa());
+        NodeRecord decoded = signer.Deserialize(ref reader);
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(signer.Verify(decoded), Is.True);
+        Assert.That(decoded.ToRlpBytes(), Is.EqualTo(encoded));
+        Assert.That(TopicDiscoveryEntry.IsSupported(decoded), Is.False);
     }
 
     [Test]
@@ -356,11 +394,116 @@ public class CodecTests
         Assert.That(decodedTalkResp.Response, Is.SequenceEqualTo(message.Response));
     }
 
+    // https://github.com/ethereum/network-specs/blob/4ffa143c5c8ed851dfa411e2e6f13e5a69b66758/discovery/discv5/discv5-wire-test-vectors.md#topdisc-message-encodings
+    [Test]
+    public void Outbound_topic_hints_remain_available_to_a_late_handshake()
+    {
+        int[] distances = [256, 255, 254, 253];
+        Distances hints = new(distances);
+        hints.Dispose();
+        Assert.That(hints, Is.EqualTo(distances));
+    }
+
+    [TestCase("ip", 16)]
+    [TestCase("ip6", 4)]
+    public void Rejects_swapped_enr_address_widths(string key, int length)
+    {
+        byte[] record = RlpTestHelper.EncodeSequence(Rlp.Encode(new byte[64]), Rlp.Encode(1), Rlp.Encode("id"u8),
+            Rlp.Encode("v4"u8), Rlp.Encode(System.Text.Encoding.ASCII.GetBytes(key)), Rlp.Encode(new byte[length]));
+        RlpReader reader = new(record);
+        Assert.That(new NodeRecordSigner(new Ecdsa()).TryDeserialize(ref reader, out _), Is.False);
+    }
+
+    private const string TopicHex = "acac0a3cfc659b9392c42a643065965e71cae5229afeade460788cca53315f89";
+    private const string TicketHex = "0102030405060708090a0b0c0d0e0f10";
+    private const string RecordHex =
+        "f888b840f36f7d2609019afe961991302e5269e47d9401f33faf6e56ba1b81f9" +
+        "a827de5778c20038bcf71e98ed832aec61ff7ed9454b1893ad41ff20d3bf9d63" +
+        "ca65c04901826964827634826970847f00000189736563703235366b31a10313" +
+        "d14211e0287b2361a1615890a9b5212080546d0a257ae4cff96cf534992cb982" +
+        "7464018375647082765f";
+
+    [TestCase("07f8b98400000001a0" + TopicHex + "80" + RecordHex + "c782010081ff81fe", 1, "")]
+    [TestCase("07f8c98400000002a0" + TopicHex + "90" + TicketHex + RecordHex + "c782010081ff81fe", 2, TicketHex)]
+    public void MessageCodec_RegTopic_Matches_TopDisc_Vector(string hex, byte id, string ticket)
+    {
+        using RegTopicMsg message = (RegTopicMsg)DecodeOwned(Bytes.FromHexString(hex));
+        AssertEncoding(message, hex);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(message.RequestId, Is.EqualTo(RequestId.From([0, 0, 0, id])));
+            Assert.That(message.Topic, Is.EqualTo(new Hash256(TopicHex)));
+            Assert.That(message.Ticket, Is.SequenceEqualTo(Bytes.FromHexString(ticket)));
+            Assert.That(message.Record.ToRlpBytes(), Is.EqualTo(Bytes.FromHexString(RecordHex)));
+            Assert.That(TopicDiscoveryEntry.IsSupported(message.Record), Is.True);
+            Assert.That(message.Distances, Is.EqualTo(new[] { 256, 255, 254 }));
+        }
+    }
+
+    [TestCase("08cb84000000010180830dbba0", 1, "", 900_000)]
+    [TestCase("08da84000000010290" + TicketHex + "823039", 2, TicketHex, 12_345)]
+    [TestCase("08c88400000001018080", 1, "", 0)]
+    public void MessageCodec_RegConfirmation_Matches_TopDisc_Vector(string hex, int total, string ticket, long wait)
+    {
+        using RegConfirmationMsg message = (RegConfirmationMsg)DecodeOwned(Bytes.FromHexString(hex));
+        AssertEncoding(message, hex);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(message.RequestId, Is.EqualTo(RequestId.From(Devp2pPingRequestId)));
+            Assert.That(message.Total, Is.EqualTo(total));
+            Assert.That(message.Ticket, Is.SequenceEqualTo(Bytes.FromHexString(ticket)));
+            Assert.That(message.WaitTimeMilliseconds, Is.EqualTo(wait));
+        }
+    }
+
+    [Test]
+    public void MessageCodec_TopicQuery_Matches_TopDisc_Vector()
+    {
+        const string hex = "09ec8400000003a0" + TopicHex + "c582010081ff";
+        using TopicQueryMsg message = (TopicQueryMsg)MessageCodec.Decode(Bytes.FromHexString(hex));
+        AssertEncoding(message, hex);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(message.RequestId, Is.EqualTo(RequestId.From([0, 0, 0, 3])));
+            Assert.That(message.Topic, Is.EqualTo(new Hash256(TopicHex)));
+            Assert.That(message.Distances, Is.EqualTo(new[] { 256, 255 }));
+        }
+    }
+
+    [TestCase("0af892840000000301f88a" + RecordHex, 1)]
+    [TestCase("0ac7840000000301c0", 0)]
+    public void MessageCodec_TopicNodes_Matches_TopDisc_Vector(string hex, int count)
+    {
+        using TopicNodesMsg message = (TopicNodesMsg)MessageCodec.Decode(Bytes.FromHexString(hex));
+        AssertEncoding(message, hex);
+        Assert.That(message.Records, Has.Count.EqualTo(count));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(message.RequestId, Is.EqualTo(RequestId.From([0, 0, 0, 3])));
+            Assert.That(message.Total, Is.EqualTo(1));
+            if (count != 0) Assert.That(message.Records[0].ToRlpBytes(), Is.EqualTo(Bytes.FromHexString(RecordHex)));
+        }
+    }
+
+    private static void AssertEncoding(Discv5Message message, string hex)
+    {
+        using ArrayPoolSpan<byte> encoded = MessageCodec.Encode(message);
+        Assert.That(encoded.AsReadOnlyMemory().Span, Is.SequenceEqualTo(Bytes.FromHexString(hex)));
+    }
+
     [Test]
     public void MessageCodec_Requires_Owned_Memory_For_Talk_Messages()
     {
         using TalkRespMsg message = new([0, 0, 0, 4], new byte[] { 5, 6, 7, 8 });
         using ArrayPoolSpan<byte> encoded = MessageCodec.Encode(message);
+
+        Assert.That(() => MessageCodec.Decode(encoded), Throws.TypeOf<RlpReaderException>());
+    }
+
+    [Test]
+    public void MessageCodec_Requires_Owned_Memory_For_Tickets([Values] bool registration)
+    {
+        byte[] encoded = registration ? CreateTopicRequest(true, Hash256.Size) : Bytes.FromHexString("08c88400000001018080");
 
         Assert.That(() => MessageCodec.Decode(encoded), Throws.TypeOf<RlpReaderException>());
     }
@@ -482,14 +625,174 @@ public class CodecTests
     }
 
     [Test]
-    public void MessageCodec_Rejects_Too_Many_Nodes_Records()
+    public void MessageCodec_Enforces_Nodes_Record_Count_Before_Validation([Values] bool topic, [Range(15, 17)] int count)
     {
-        byte[][] records = new byte[17][];
-        Array.Fill(records, Rlp.Encode(Array.Empty<byte>()));
-        byte[] message = CreateMessage(MessageType.Nodes, RlpTestHelper.EncodeSequence(Rlp.Encode(new byte[] { 1 }), Rlp.Encode(1), RlpTestHelper.EncodeSequence(records)));
+        byte[][] records = new byte[count][];
+        Array.Fill(records, RlpTestHelper.OfEmptyByteArray);
+        records[^1] = Bytes.FromHexString(RecordHex);
+        byte[] message = CreateNodes(topic, records);
 
-        Assert.That(() => MessageCodec.Decode(message), Throws.TypeOf<RlpReaderException>());
+        if (count > 16)
+        {
+            AssertDecodeOwnedThrows(message);
+            return;
+        }
+
+        using Discv5Message decoded = MessageCodec.Decode(message);
+        IReadOnlyList<NodeRecord> valid = topic ? ((TopicNodesMsg)decoded).Records : ((NodesMsg)decoded).Records;
+        Assert.That(valid, Has.Count.EqualTo(1));
+        Assert.That(valid[0].ToRlpBytes(), Is.EqualTo(records[^1]));
     }
+
+    [Test]
+    public void MessageCodec_Skips_Invalid_Enrs_Between_Valid_Records([Values] bool topic, [Values("tcp", "tcp6", "udp", "udp6")] string key)
+    {
+        NodeRecord WithPort(int port) => TestEnrBuilder.BuildSigned(new PrivateKey(GethNodeAPrivateKey),
+            tcpPort: null, udpPort: null, configureExtras: record => record.SetEntry(key switch
+            {
+                "tcp" => new TcpEntry(port),
+                "tcp6" => new Tcp6Entry(port),
+                "udp" => new UdpEntry(port),
+                _ => new Udp6Entry(port)
+            }));
+
+        byte[] first = WithPort(0).ToRlpBytes();
+        byte[] last = WithPort(ushort.MaxValue).ToRlpBytes();
+        byte[] invalidPort = WithPort(ushort.MaxValue + 1).ToRlpBytes();
+        byte[] invalidIdentity = RlpTestHelper.EncodeSequence(Rlp.Encode(new byte[64]), Rlp.Encode(1), Rlp.Encode("id"u8), Rlp.Encode("v5"u8));
+        using Discv5Message decoded = MessageCodec.Decode(CreateNodes(topic, first, invalidPort, invalidIdentity, last));
+
+        IReadOnlyList<NodeRecord> records = topic ? ((TopicNodesMsg)decoded).Records : ((NodesMsg)decoded).Records;
+        Assert.That(records, Has.Count.EqualTo(2));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(records[0].ToRlpBytes(), Is.EqualTo(first));
+            Assert.That(records[1].ToRlpBytes(), Is.EqualTo(last));
+        }
+    }
+
+    private static byte[] CreateNodes(bool topic, params byte[][] records)
+        => CreateMessage(topic ? MessageType.TopicNodes : MessageType.Nodes,
+            RlpTestHelper.EncodeSequence(Rlp.Encode(1), Rlp.Encode(1), RlpTestHelper.EncodeSequence(records)));
+
+    [Test]
+    public void MessageCodec_Enforces_Topic_Distance_Count([Values] bool registration, [Range(255, 257)] int count)
+    {
+        byte[][] distances = new byte[count][];
+        Array.Fill(distances, Rlp.Encode(1));
+        byte[] message = CreateTopicRequest(registration, Hash256.Size, distances);
+
+        if (count > 256)
+        {
+            AssertDecodeOwnedThrows(message);
+            return;
+        }
+
+        using Discv5Message decoded = DecodeOwned(message);
+        Distances hints = registration ? ((RegTopicMsg)decoded).Distances : ((TopicQueryMsg)decoded).Distances;
+        Assert.That(hints, Has.Count.EqualTo(count));
+    }
+
+    [Test]
+    public void MessageCodec_Rejects_Invalid_Topic_Length([Values] bool registration, [Values(31, 33)] int length)
+        => AssertDecodeOwnedThrows(CreateTopicRequest(registration, length));
+
+    [Test]
+    public void MessageCodec_Preserves_Ignored_Topic_Hint_Positions([Values] bool registration)
+    {
+        byte[] message = CreateTopicRequest(registration, Hash256.Size, Rlp.Encode(0), Rlp.Encode(257), Rlp.Encode(ulong.MaxValue), Rlp.Encode(254));
+        using Discv5Message decoded = DecodeOwned(message);
+
+        Distances hints = registration ? ((RegTopicMsg)decoded).Distances : ((TopicQueryMsg)decoded).Distances;
+        Assert.That(hints, Is.EqualTo(new[] { 0, 257, int.MaxValue, 254 }));
+    }
+
+    private static byte[] CreateTopicRequest(bool registration, int topicLength, params byte[][] distances)
+    {
+        byte[] topic = Rlp.Encode(new byte[topicLength]);
+        byte[] hints = RlpTestHelper.EncodeSequence(distances);
+        return registration
+            ? CreateMessage(MessageType.RegTopic, RlpTestHelper.EncodeSequence(Rlp.Encode(1), topic,
+                RlpTestHelper.OfEmptyByteArray, Bytes.FromHexString(RecordHex), hints))
+            : CreateMessage(MessageType.TopicQuery, RlpTestHelper.EncodeSequence(Rlp.Encode(1), topic, hints));
+    }
+
+    [Test]
+    public void MessageCodec_RegTopic_With_Invalid_Signature_Reaches_Registrar()
+    {
+        byte[] record = Bytes.FromHexString(RecordHex);
+        record[5] ^= 1;
+        byte[] message = CreateMessage(MessageType.RegTopic, RlpTestHelper.EncodeSequence(Rlp.Encode(1), Rlp.Encode(Hash256.Zero),
+            RlpTestHelper.OfEmptyByteArray, record, RlpTestHelper.OfEmptyList));
+
+        using RegTopicMsg decoded = (RegTopicMsg)DecodeOwned(message);
+        Assert.That(new NodeRecordSigner(new Ecdsa()).Verify(decoded.Record), Is.False);
+    }
+
+    [Test]
+    public void MessageCodec_Rejects_Undecodable_RegTopic_Enr()
+        => AssertDecodeOwnedThrows(CreateMessage(MessageType.RegTopic, RlpTestHelper.EncodeSequence(Rlp.Encode(1), Rlp.Encode(Hash256.Zero),
+            RlpTestHelper.OfEmptyByteArray, RlpTestHelper.OfEmptyList, RlpTestHelper.OfEmptyList)));
+
+    [Test]
+    public void MessageCodec_Rejects_RegTopic_With_Oversized_Signed_Record()
+    {
+        using PrivateKey key = new(GethNodeAPrivateKey);
+        byte[] version = new byte[200];
+        version[0] = 1;
+        NodeRecord record = TestEnrBuilder.BuildSigned(key, configureExtras: enr =>
+            enr.SetEntry(new TopicDiscoveryEntry(version)));
+        byte[] encoded = record.ToRlpBytes();
+        Assert.That(encoded, Has.Length.GreaterThan(300));
+        AssertDecodeOwnedThrows(CreateMessage(MessageType.RegTopic, RlpTestHelper.EncodeSequence(Rlp.Encode(1), Rlp.Encode(Hash256.Zero),
+            RlpTestHelper.OfEmptyByteArray, encoded, RlpTestHelper.OfEmptyList)));
+    }
+
+    [Test]
+    public void MessageCodec_Rejects_RegTopic_With_Record_Before_Ticket()
+        => AssertDecodeOwnedThrows(CreateMessage(MessageType.RegTopic, RlpTestHelper.EncodeSequence(Rlp.Encode(1), Rlp.Encode(Hash256.Zero),
+            Bytes.FromHexString(RecordHex), RlpTestHelper.OfEmptyByteArray, RlpTestHelper.OfEmptyList)));
+
+    [Test]
+    public void MessageCodec_Rejects_Extra_Data_After_Topic_Distances([Values] bool registration, [Values] bool insideSequence)
+    {
+        byte[] message = CreateTopicRequest(registration, Hash256.Size, Rlp.Encode(1), Rlp.Encode(2), Rlp.Encode(3), Rlp.Encode(4));
+        byte[] malformed = insideSequence
+            ? [message[0], .. RlpTestHelper.WithTrailingItem(message.AsSpan(1))]
+            : [.. message, 0x80];
+        AssertDecodeOwnedThrows(malformed);
+    }
+
+    [Test]
+    public void MessageCodec_Rejects_Total_Greater_Than_255([Values] bool confirmation)
+    {
+        byte[] message = confirmation
+            ? CreateMessage(MessageType.RegConfirmation, RlpTestHelper.EncodeSequence(Rlp.Encode(1), Rlp.Encode(256), RlpTestHelper.OfEmptyByteArray, Rlp.Encode(0)))
+            : CreateMessage(MessageType.TopicNodes, RlpTestHelper.EncodeSequence(Rlp.Encode(1), Rlp.Encode(256), RlpTestHelper.OfEmptyList));
+
+        AssertDecodeOwnedThrows(message);
+    }
+
+    [TestCase("887ffffffffffffffe", long.MaxValue - 1)]
+    [TestCase("887fffffffffffffff", long.MaxValue)]
+    [TestCase("888000000000000000", long.MaxValue)]
+    [TestCase("89010000000000000000", long.MaxValue)]
+    public void MessageCodec_Saturates_RegConfirmation_Wait_Time(string wait, long expected)
+    {
+        byte[] message = CreateMessage(MessageType.RegConfirmation, RlpTestHelper.EncodeSequence(Rlp.Encode(1), Rlp.Encode(255),
+            RlpTestHelper.OfEmptyByteArray, Bytes.FromHexString(wait)));
+        using RegConfirmationMsg decoded = (RegConfirmationMsg)DecodeOwned(message);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(decoded.Total, Is.EqualTo(255));
+            Assert.That(decoded.WaitTimeMilliseconds, Is.EqualTo(expected));
+        }
+    }
+
+    [Test]
+    public void MessageCodec_Rejects_Noncanonical_RegConfirmation_Wait_Time()
+        => AssertDecodeOwnedThrows(Bytes.FromHexString("08c401018000"));
 
     private static PacketCodec CreateCodec(PrivateKey privateKey)
         => new(
@@ -513,6 +816,16 @@ public class CodecTests
         payload.CopyTo(message.AsSpan(1));
         return message;
     }
+
+    private static Discv5Message DecodeOwned(byte[] message)
+    {
+        ArrayPoolSpan<byte> owner = new(message.Length);
+        message.CopyTo(owner);
+        return MessageCodec.DecodeOwned(owner.AsReadOnlyMemory(), owner);
+    }
+
+    private static void AssertDecodeOwnedThrows(byte[] message)
+        => Assert.That(() => { using Discv5Message decoded = DecodeOwned(message); }, Throws.InstanceOf<RlpReaderException>());
 
     private static void AssertRequestId(RequestId requestId, ReadOnlySpan<byte> expected)
     {

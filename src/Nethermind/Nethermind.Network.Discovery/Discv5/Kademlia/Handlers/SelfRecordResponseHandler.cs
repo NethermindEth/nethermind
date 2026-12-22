@@ -9,7 +9,7 @@ using Nethermind.Stats.Model;
 namespace Nethermind.Network.Discovery.Discv5.Kademlia.Handlers;
 
 internal sealed class SelfRecordResponseHandler(Node receiver, ulong minimumSequence)
-    : ResponseHandler<NodesMsg>(MessageType.Nodes), IDisposable
+    : ResponseHandler<NodesMsg>, IDisposable
 {
     private const int MaxNodesResponseMessages = 16;
 

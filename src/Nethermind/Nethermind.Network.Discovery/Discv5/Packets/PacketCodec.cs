@@ -104,10 +104,11 @@ public sealed class PacketCodec(
             ephemeralPublicKey.CopyTo(authData[(HandshakeAuthDataHeadSize + IdSignatureSize)..]);
             record.CopyTo(authData[(HandshakeAuthDataHeadSize + IdSignatureSize + EphemeralPublicKeySize)..]);
 
-            session = new Session(destination, recipientKey, initiatorKey);
             Span<byte> nonce = stackalloc byte[NonceSize];
             _cryptoRandom.GenerateRandomBytes(nonce);
-            return EncodePacket(destination.Hash.Bytes, PacketFlag.Handshake, nonce, authData, initiatorKey, message);
+            byte[] packet = EncodePacket(destination.Hash.Bytes, PacketFlag.Handshake, nonce, authData, initiatorKey, message);
+            session = new Session(destination, recipientKey, initiatorKey);
+            return packet;
         }
         finally
         {
@@ -370,7 +371,9 @@ public sealed class PacketCodec(
         int messageAdLength = MaskingIvSize + headerLength;
         int encryptedMessageLength = plaintext.IsEmpty ? 0 : plaintext.Length + AesGcmTagSize;
 
-        byte[] packet = new byte[MaskingIvSize + headerLength + encryptedMessageLength];
+        int packetLength = messageAdLength + encryptedMessageLength;
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(packetLength, MaxPacketSize);
+        byte[] packet = new byte[packetLength];
         Span<byte> maskingIv = packet.AsSpan(0, MaskingIvSize);
         _cryptoRandom.GenerateRandomBytes(maskingIv);
 

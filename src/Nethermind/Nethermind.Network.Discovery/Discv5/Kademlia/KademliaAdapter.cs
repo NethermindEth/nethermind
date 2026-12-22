@@ -25,7 +25,7 @@ namespace Nethermind.Network.Discovery.Discv5.Kademlia;
 /// <summary>
 /// Maps discv5 FINDNODE distance requests onto the protocol-specific Kademlia table.
 /// </summary>
-public sealed class KademliaAdapter(
+public sealed partial class KademliaAdapter(
     Lazy<IKademlia<PublicKey, Node>> kademlia, // Cyclic dependency: Kademlia uses this adapter as its message sender.
     IRoutingTable<Node, ValueHash256> routingTable, // Direct hash lookup also works before a packet's public key is authenticated.
     DiscoveryV5Transport transport,
@@ -35,6 +35,8 @@ public sealed class KademliaAdapter(
     KademliaConfig<Node> kademliaConfig,
     ICryptoRandom cryptoRandom,
     IKademliaDistance<ValueHash256> distance,
+    Lazy<INodeHealthTracker<Node>> healthTracker,
+    TimeProvider timeProvider,
     ILogManager logManager,
     NetworkListenerState listenerState) : KademliaAdapterBase("discv5", logManager.GetClassLogger<KademliaAdapter>(), listenerState), IKademliaAdapter
 {
@@ -62,6 +64,8 @@ public sealed class KademliaAdapter(
     private readonly Lock _sentChallengeExpiriesLock = new();
     private long _lastSentChallengeTrimMilliseconds;
     private readonly LruCache<PendingNonceKey, PendingRequest> _pendingByNonce = new(MaxPendingRequests, "discv5 pending requests");
+    private readonly Dictionary<SessionKey, TaskCompletionSource> _handshakes = [];
+    private readonly Lock _handshakesLock = new();
     private readonly LruCache<ResponseKey, IResponseHandler> _responseHandlers = new(MaxResponseHandlers, "discv5 response handlers");
     private readonly LruCache<SessionKey, long> _endpointChecks = new(MaxEndpointChecks, "discv5 endpoint checks");
     private readonly AddressBurstLimiter _challengeRateLimiter = new(ChallengeRateLimitBurstPerIp, ChallengeRateLimitFilterSize, ChallengeRateLimitWindow);
@@ -150,13 +154,21 @@ public sealed class KademliaAdapter(
 
     public async Task RunAsync(CancellationToken token)
     {
-        Task[] workers = new Task[PacketWorkerCount];
-        for (int i = 0; i < workers.Length; i++)
+        if (_registrar is not null) kademlia.Value.OnNodeRemoved += RemoveAdvertisements;
+        try
         {
-            workers[i] = RunPacketWorkerAsync(token);
-        }
+            Task[] workers = new Task[PacketWorkerCount];
+            for (int i = 0; i < workers.Length; i++)
+            {
+                workers[i] = RunPacketWorkerAsync(token);
+            }
 
-        await Task.WhenAll(workers);
+            await Task.WhenAll(workers);
+        }
+        finally
+        {
+            if (_registrar is not null) kademlia.Value.OnNodeRemoved -= RemoveAdvertisements;
+        }
     }
 
     private async Task RunPacketWorkerAsync(CancellationToken token)
@@ -196,27 +208,46 @@ public sealed class KademliaAdapter(
     public ValueTask DisposeAsync()
     {
         _sessions.Clear();
+        _registrar?.Dispose();
         return ValueTask.CompletedTask;
     }
 
-    private async Task<bool> SendRequest<TResponse>(
+    private async Task<bool> SendRequest(
         Node receiver,
         Discv5Message request,
-        IResponseHandler<TResponse> responseHandler,
+        IResponseHandler responseHandler,
         TimeSpan timeout,
         CancellationToken token)
-        where TResponse : Discv5Message
     {
         if (token.IsCancellationRequested) return false;
-        ResponseKey responseKey = new(receiver.Id.Hash.ValueHash256, request.RequestId, responseHandler.MessageType);
-        _responseHandlers.Set(responseKey, responseHandler);
-
+        SessionKey key = new(receiver.Id.Hash.ValueHash256, receiver.DiscoveryAddress);
+        ResponseKey responseKey = new(key.NodeId, request.RequestId);
         using CancellationTokenSource timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(token);
-        timeoutCts.CancelAfter(timeout);
-
+        TopicResponseHandler? topic = responseHandler as TopicResponseHandler;
+        TaskCompletionSource? handshake = null;
         PendingNonceKey? pendingNonceKey = null;
         try
         {
+            timeoutCts.CancelAfter(timeout);
+            // Concurrent cold requests receive the same WHOAREYOU, which names only the first nonce.
+            while (_registrar is not null && !TryGetSession(key, out _))
+            {
+                Task pending;
+                lock (_handshakesLock)
+                {
+                    if (!_handshakes.TryGetValue(key, out TaskCompletionSource? existing))
+                    {
+                        _handshakes.Add(key, handshake = new(TaskCreationOptions.RunContinuationsAsynchronously));
+                        break;
+                    }
+                    pending = existing.Task;
+                }
+                await pending.WaitAsync(timeoutCts.Token);
+                timeoutCts.CancelAfter(timeout);
+            }
+
+            topic?.Start(timeoutCts);
+            _responseHandlers.Set(responseKey, responseHandler);
             pendingNonceKey = await SendMessage(receiver, request, timeoutCts.Token);
             Task response = responseHandler.Task.WaitAsync(timeoutCts.Token);
             await response.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
@@ -237,6 +268,12 @@ public sealed class KademliaAdapter(
         finally
         {
             _responseHandlers.TryRemove(responseKey, out _);
+            topic?.Stop();
+            if (handshake is not null)
+            {
+                lock (_handshakesLock) _handshakes.Remove(key);
+                handshake.TrySetResult();
+            }
             if (pendingNonceKey is not null)
             {
                 _pendingByNonce.TryRemove(pendingNonceKey.Value, out _);
@@ -405,6 +442,12 @@ public sealed class KademliaAdapter(
         ulong requestedEnrSequence;
         using (Challenge challenge = packetCodec.DecodeWhoAreYou(in packet))
         {
+            if (pendingRequest.Message is RegTopicMsg or TopicQueryMsg &&
+                _responseHandlers.TryGet(new(pendingRequest.Receiver.Id.Hash.ValueHash256, pendingRequest.Message.RequestId), out IResponseHandler? handler) &&
+                handler is TopicResponseHandler topic)
+            {
+                topic.OnChallenge();
+            }
             NodeRecord currentNodeRecord = await nodeRecordProvider.GetCurrentAsync(token);
             handshakePacket = packetCodec.EncodeHandshake(pendingRequest.Receiver.Id, challenge, pendingRequest.Message, currentNodeRecord, out session);
             requestedEnrSequence = challenge.EnrSequence;
@@ -628,10 +671,12 @@ public sealed class KademliaAdapter(
             remoteNode.SetVerifiedEnr(verifiedHandshakeRecord);
         }
 
-        if (HandleResponse(remoteNodeId, message))
+        ResponseKey responseKey = new(remoteNodeId, message.RequestId);
+        if (_responseHandlers.TryGet(responseKey, out IResponseHandler? handler) && handler.Handle(message))
         {
             if (Logger.IsTrace) Logger.Trace($"Handled discv5 response {message.MessageType} {message.RequestId} from {endpoint:hide}.");
-            AddOrRefreshRemoteNode(remoteNode);
+            // Auxiliary fragments alone do not prove a successful TopDisc exchange.
+            if (handler is not TopicResponseHandler) AddOrRefreshRemoteNode(remoteNode);
             return;
         }
 
@@ -653,6 +698,12 @@ public sealed class KademliaAdapter(
                 break;
             case FindNodeMsg findNode:
                 await HandleFindNode(remoteNode, findNode, token);
+                break;
+            case RegTopicMsg registration when _registrar is not null:
+                await HandleRegistration(remoteNode, registration, _registrar, token);
+                break;
+            case TopicQueryMsg query when _registrar is not null:
+                await HandleTopicQuery(remoteNode, query, _registrar, token);
                 break;
             case TalkReqMsg talkReq:
                 using (TalkRespMsg talkResp = new(talkReq.RequestId, ReadOnlyMemory<byte>.Empty))
@@ -754,12 +805,6 @@ public sealed class KademliaAdapter(
         return false;
     }
 
-    private bool HandleResponse(ValueHash256 nodeId, Discv5Message message)
-    {
-        ResponseKey responseKey = new(nodeId, message.RequestId, message.MessageType);
-        return _responseHandlers.TryGet(responseKey, out IResponseHandler? handler) && handler.Handle(message);
-    }
-
     private async Task HandleFindNode(Node remoteNode, FindNodeMsg findNode, CancellationToken token)
     {
         NodeRecord selfRecord = await nodeRecordProvider.GetCurrentAsync(token);
@@ -771,12 +816,18 @@ public sealed class KademliaAdapter(
             return;
         }
 
-        int total = (records.Length + MaxEnrsPerNodesMessage - 1) / MaxEnrsPerNodesMessage;
+        await SendNodes(remoteNode, findNode.RequestId, records, PacketCount(records), token);
+    }
+
+    private static int PacketCount(NodeRecord[] records) => (records.Length + MaxEnrsPerNodesMessage - 1) / MaxEnrsPerNodesMessage;
+
+    private async Task SendNodes(Node remoteNode, RequestId requestId, NodeRecord[] records, int total, CancellationToken token)
+    {
         for (int i = 0; i < records.Length; i += MaxEnrsPerNodesMessage)
         {
             int count = Math.Min(MaxEnrsPerNodesMessage, records.Length - i);
             ArraySegment<NodeRecord> chunk = new(records, i, count);
-            using NodesMsg nodes = new(findNode.RequestId, total, chunk);
+            using NodesMsg nodes = new(requestId, total, chunk);
             await SendResponse(remoteNode, nodes, token);
         }
     }

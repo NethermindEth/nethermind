@@ -143,6 +143,12 @@ public interface IDiscoveryConfig : IConfig
     DiscoveryVersion DiscoveryVersion { get; set; }
 
     /// <summary>
+    /// Whether discv5 topic discovery registration, lookup, and ENR advertisement are enabled. Defaults to true and only applies when V5 discovery is enabled.
+    /// </summary>
+    [ConfigItem(Description = "Whether discv5 topic discovery registration, lookup, and ENR advertisement are enabled.", DefaultValue = "true", HiddenFromDocs = true)]
+    bool EnableTopicDiscovery { get; set; }
+
+    /// <summary>
     /// When discv5 is enabled, use well known discv5 bootnodes, in addition to provided by user.
     /// See Nethermind.Network.Discovery/Discv5/discv5-bootnodes.json
     /// </summary>
