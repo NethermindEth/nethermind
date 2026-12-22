@@ -984,6 +984,36 @@ public class SszMiddlewareTests
     }
 
     [Test]
+    public async Task Concurrent_requests_are_each_counted_once()
+    {
+        const int requestCount = 40_000;
+        const int wrongMediaTypeEvery = 4;
+        const int wrongMediaTypeCount = requestCount / wrongMediaTypeEvery;
+        _engineModule.engine_newPayloadV1(Arg.Any<ExecutionPayload>())
+            .Returns(ResultWrapper<PayloadStatusV1>.Success(new PayloadStatusV1 { Status = PayloadStatus.Valid, LatestValidHash = TestItem.KeccakA }));
+        byte[] body = BuildMinimalV1NewPayloadRequest();
+        long requests = Metrics.SszRestRequestsTotal;
+        long successes = Metrics.SszRestRequestsSuccessTotal;
+        long clientErrors = Metrics.SszRestRequestsClientErrorTotal;
+        long bytes = Metrics.SszRestRequestBytesTotal;
+
+        await Parallel.ForAsync(0, requestCount, new ParallelOptions { MaxDegreeOfParallelism = 16 }, async (i, _) =>
+        {
+            DefaultHttpContext ctx = MakePostContext("/engine/v1/payloads", body, fork: "paris");
+            if (i % wrongMediaTypeEvery == 0) ctx.Request.ContentType = "text/plain";
+            await _middleware.InvokeAsync(ctx);
+        });
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Metrics.SszRestRequestsTotal - requests, Is.EqualTo(requestCount));
+            Assert.That(Metrics.SszRestRequestsSuccessTotal - successes, Is.EqualTo(requestCount - wrongMediaTypeCount));
+            Assert.That(Metrics.SszRestRequestsClientErrorTotal - clientErrors, Is.EqualTo(wrongMediaTypeCount));
+            Assert.That(Metrics.SszRestRequestBytesTotal - bytes, Is.EqualTo((long)body.Length * (requestCount - wrongMediaTypeCount)));
+        }
+    }
+
+    [Test]
     public async Task Encoder_returning_zero_length_for_non_null_data_yields_204()
     {
         // Build a middleware whose only handler succeeds with a non-null result through
