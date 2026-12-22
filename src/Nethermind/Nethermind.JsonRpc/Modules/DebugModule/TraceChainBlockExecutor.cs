@@ -20,8 +20,8 @@ internal sealed class TraceChainBlockExecutor(
 {
     internal TraceChainTransaction?[] Trace(Block block, TraceChainOptions options, GethTraceOptions effective, CancellationToken token)
     {
-        using Scope<GethStyleTracer.BlockProcessingComponents> scope = environment.BuildAndOverrideAtTarget(block.Header);
         if (block.Transactions.Length == 0) return [];
+        using Scope<GethStyleTracer.BlockProcessingComponents> scope = environment.BuildAndOverrideAtTarget(block.Header);
         BlockLogIndex logIndex = new();
         GethTraceDeadlineScope cancellation = new() { External = token };
         GethTraceOptions tracerOptions = effective with

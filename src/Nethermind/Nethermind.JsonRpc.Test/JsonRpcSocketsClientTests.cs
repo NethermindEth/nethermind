@@ -237,7 +237,13 @@ public class JsonRpcSocketsClientTests
             (notification, token) => notification.SendAsync(new TraceChainBlock(1, TestItem.KeccakA,
                 [new TraceChainTransaction(TestItem.KeccakB, new GethLikeTxTrace { Gas = 21_000 }, null)]), token));
         manager.AddSubscription(subscription);
-        subscription.OwnLease(() => released.SetResult());
+        IRpcModule rented = Substitute.For<IRpcModule>();
+        subscription.ConfigureRental(Substitute.For<IExclusiveRpcModulePool>(), returned =>
+        {
+            Assert.That(returned, Is.SameAs(rented));
+            released.SetResult();
+        });
+        Assert.That(subscription.OwnLease(rented), Is.True);
         using PendingTraceChainResponse response = new(subscription) { Data = subscription.Id, Id = 7 };
         if (batch)
         {
@@ -356,6 +362,7 @@ public class JsonRpcSocketsClientTests
         internal TaskCompletionSource Released { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal PendingTraceChainResponse Response { get; }
         internal int ReturnCount;
+        private readonly IRpcModule _rented = Substitute.For<IRpcModule>();
 
         internal PendingChainFixture(Func<CancellationToken, Task> produce, bool attachLease = true)
         {
@@ -368,14 +375,21 @@ public class JsonRpcSocketsClientTests
             });
             Manager.AddSubscription(subscription);
             Response = new PendingTraceChainResponse(subscription) { Data = subscription.Id, Id = 1 };
+            subscription.ConfigureRental(Substitute.For<IExclusiveRpcModulePool>(), ReturnRental);
             if (attachLease) AttachLease();
         }
 
-        internal void AttachLease() => Response.Subscription.OwnLease(() =>
+        internal void AttachLease()
         {
+            if (!Response.Subscription.OwnLease(_rented)) ReturnRental(_rented);
+        }
+
+        private void ReturnRental(IRpcModule rented)
+        {
+            Assert.That(rented, Is.SameAs(_rented));
             Interlocked.Increment(ref ReturnCount);
             Released.TrySetResult();
-        });
+        }
 
         public void Dispose()
         {

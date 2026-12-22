@@ -16,7 +16,7 @@ internal sealed class TraceChainSubscription : Subscription, IPostAcknowledgemen
     private readonly CancellationTokenSource _cancellation = new();
     private readonly SubscriptionManager _manager;
     private Func<TraceChainSubscription, CancellationToken, Task>? _produce;
-    private Action? _returnLease;
+    private IRpcModule? _lease;
     private IExclusiveRpcModulePool? _rentalPool;
     private Action<IRpcModule>? _returnRental;
     private readonly TaskCompletionSource _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -50,15 +50,14 @@ internal sealed class TraceChainSubscription : Subscription, IPostAcknowledgemen
         }
     }
 
-    internal void OwnLease(Action returnLease)
+    internal bool OwnLease(IRpcModule rented)
     {
-        bool finished;
         lock (_gate)
         {
-            finished = _finished;
-            if (!finished) _returnLease = returnLease;
+            if (_finished) return false;
+            _lease = rented;
+            return true;
         }
-        if (finished) returnLease();
     }
 
     void IPostAcknowledgementActivation.Activate() => Activate();
@@ -92,8 +91,8 @@ internal sealed class TraceChainSubscription : Subscription, IPostAcknowledgemen
             bool transferred = false;
             try
             {
-                OwnLease(() => returnRental(rented));
-                transferred = true;
+                transferred = OwnLease(rented);
+                if (!transferred) return false;
                 token.ThrowIfCancellationRequested();
                 DebugRpcModule module = rented as DebugRpcModule
                     ?? throw new InvalidOperationException("The rented module does not support chain replay.");
@@ -119,15 +118,21 @@ internal sealed class TraceChainSubscription : Subscription, IPostAcknowledgemen
 
     private void ReturnBlockLease()
     {
-        Action? returnLease;
+        IRpcModule? lease;
+        Action<IRpcModule>? returnRental;
         lock (_gate)
         {
             // Cancellation callbacks may still touch the module; TryFinish returns it after they exit.
             if (_disposed) return;
-            returnLease = _returnLease;
-            _returnLease = null;
+            lease = _lease;
+            _lease = null;
+            returnRental = _returnRental;
         }
-        returnLease?.Invoke();
+        if (lease is not null)
+        {
+            ArgumentNullException.ThrowIfNull(returnRental);
+            returnRental(lease);
+        }
     }
 
     private async Task RunAsync()
@@ -193,23 +198,29 @@ internal sealed class TraceChainSubscription : Subscription, IPostAcknowledgemen
 
     private void TryFinish()
     {
-        Action? returnLease;
+        IRpcModule? lease;
+        Action<IRpcModule>? returnRental;
         lock (_gate)
         {
             if (_finished || !_producerFinished || !_cancellationFinished) return;
             _finished = true;
             _produce = null;
             _rentalPool = null;
+            returnRental = _returnRental;
             _returnRental = null;
-            returnLease = _returnLease;
-            _returnLease = null;
+            lease = _lease;
+            _lease = null;
         }
         _cancellation.Dispose();
         JsonRpcDuplexClient.Closed -= OnClosed;
         base.Dispose();
         try
         {
-            returnLease?.Invoke();
+            if (lease is not null)
+            {
+                ArgumentNullException.ThrowIfNull(returnRental);
+                returnRental(lease);
+            }
         }
         finally
         {

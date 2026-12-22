@@ -54,6 +54,7 @@ using Nethermind.History;
 using Nethermind.Network;
 using Nethermind.Serialization.Rlp;
 using Nethermind.State;
+using Nethermind.State.OverridableEnv;
 using Nethermind.Synchronization;
 using Nethermind.Synchronization.ParallelSync;
 using NSubstitute;
@@ -2166,10 +2167,30 @@ public class DebugModuleTests
     }
 
     [Test]
-    public async Task TraceChain_missing_block_or_parent_state_stops_and_releases([Values] bool missingBlock)
+    public void TraceChain_empty_block_does_not_open_world_state_scope()
+    {
+        IOverridableEnv<GethStyleTracer.BlockProcessingComponents> environment = Substitute.For<IOverridableEnv<GethStyleTracer.BlockProcessingComponents>>();
+        TraceChainBlockExecutor executor = new(environment, _specProvider);
+        Block block = Build.A.Block.WithTransactions([]).TestObject;
+
+        TraceChainTransaction?[] traces = executor.Trace(block, new TraceChainOptions(), new GethTraceOptions(), CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(traces, Is.Empty);
+            Assert.That(environment.ReceivedCalls(), Is.Empty);
+        }
+    }
+
+    [TestCase(true, false)]
+    [TestCase(false, false)]
+    [TestCase(false, true)]
+    public async Task TraceChain_missing_block_or_parent_state_stops_and_releases(bool missingBlock, bool emptyBlock)
     {
         DebugRpcModule module = CreateTraceChainModule();
-        SetUpTraceChain();
+        Block[] blocks = SetUpTraceChain();
+        if (emptyBlock)
+            _blockFinder.FindBlock(new BlockParameter(1UL)).Returns(Build.A.Block.WithHeader(blocks[1].Header).WithTransactions([]).TestObject);
         if (missingBlock) _blockFinder.FindBlock(new BlockParameter(1UL)).ReturnsNull();
         else _blockchainBridge.HasStateForBlock(Arg.Any<BlockHeader>()).Returns(false);
         IJsonRpcDuplexClient client = Substitute.For<IJsonRpcDuplexClient>();
