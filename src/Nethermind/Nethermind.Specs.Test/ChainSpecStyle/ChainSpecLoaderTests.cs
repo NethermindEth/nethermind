@@ -233,6 +233,41 @@ public class ChainSpecLoaderTests
     private const string BlobGasAt16 = "\"eip4844TransitionTimestamp\": \"0x10\",";
     private const string BeaconRootAt16 = "\"eip4788TransitionTimestamp\": \"0x10\",";
 
+    [TestCase(10UL, 20UL, "eip7805Prototype enabled at timestamp 10, but amsterdam enabled at timestamp 20")]
+    [TestCase(20UL, 20UL, null)]
+    [TestCase(30UL, 20UL, null)]
+    [TestCase(10UL, null, "eip7805Prototype enabled, but amsterdam is not enabled")]
+    [TestCase(null, 20UL, null)]
+    public void Eip7805_prototype_must_follow_amsterdam_in_named_fork_labels(
+        ulong? eip7805Timestamp, ulong? amsterdamTimestamp, string? expectedError)
+    {
+        string eip7805 = eip7805Timestamp is { } eip7805Value ? $", \"eip7805Prototype\": \"0x{eip7805Value:x}\"" : "";
+        string amsterdam = amsterdamTimestamp is { } amsterdamValue ? $", \"amsterdam\": \"0x{amsterdamValue:x}\"" : "";
+        string json = $$"""
+            {
+                "name": "Test",
+                "engine": { "NethDev": {} },
+                "params": { "networkID": "1"{{eip7805}}{{amsterdam}} },
+                "genesis": {
+                    "seal": { "ethereum": { "nonce": "0x0", "mixHash": "0x0000000000000000000000000000000000000000000000000000000000000000" } },
+                    "difficulty": "0x1",
+                    "gasLimit": "0x1000000",
+                    "timestamp": "0x0"
+                }
+            }
+            """;
+
+        Assert.That(() => LoadChainSpecFromString(json), expectedError is null
+            ? Throws.Nothing
+            : Throws.InstanceOf<InvalidDataException>().With.Message.Contains($"Unsupported fork ordering: {expectedError}"));
+    }
+
+    private static ChainSpec LoadChainSpecFromString(string json)
+    {
+        using MemoryStream stream = new(Encoding.UTF8.GetBytes(json));
+        return new ChainSpecLoader(new EthereumJsonSerializer(), LimboLogs.Instance).Load(stream);
+    }
+
     /// <summary>Loads a chain spec whose genesis, at timestamp 0, follows <paramref name="transitionParam"/> set to <paramref name="transitionTimestamp"/>.</summary>
     private static ChainSpec LoadChainSpecWithTransition(string transitionParam, ulong transitionTimestamp, string extraParams = "")
     {
