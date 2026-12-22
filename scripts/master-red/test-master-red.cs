@@ -200,6 +200,11 @@ Test("attempt_three_during_rerun_skips", Inspect(Parses, runs: [red, rerun with 
 Test("failed_poll_during_rerun_retries", Inspect(Parses, runs: [red, Broken, rerun]) is { Decision: "proceed", Sleeps: 2, Reruns: 1 });
 Test("failed_poll_during_flaky_wait_retries", Inspect(Parses, runs: [red, red, rerun], bots: [queued], polls: [Broken, busy, done]) is { Decision: "proceed", Sleeps: 4, Reruns: 1 });
 Test("merged_flaky_branch_does_not_block", Inspect(Parses, existing: true, merged: true) is { Decision: "proceed" });
+const string Grouped = "##[group]Nethermind.Core.Test\nfailed Parses\n##[endgroup]\n##[group]Nethermind.Network.Test\nfailed Parses\n##[endgroup]\nfailed Parses";
+var grouped = Diagnostics(Grouped, "Test");
+Test("diagnostics_carry_project", grouped is ["Nethermind.Core.Test: failed Parses", "Nethermind.Network.Test: failed Parses", "failed Parses"]);
+Test("same_test_in_two_projects_differs", Signature(new() { [Pack] = [grouped[0]] }) != Signature(new() { [Pack] = [grouped[1]] }));
+Test("project_prefix_keeps_test_name", CompetingFix(new() { [Pack] = [grouped[0]] }, [], ["fix: stabilize Parses"]).Contains("branch"));
 Console.WriteLine($"Passed {passed} tests.");
 
 sealed class LogHandler(string log) : HttpMessageHandler

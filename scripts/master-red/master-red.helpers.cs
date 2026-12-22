@@ -17,7 +17,7 @@ sealed partial class MasterRed(string repo, string temp, Func<string[], string> 
     private static partial Regex Infrastructure();
     [GeneratedRegex(@"(?i)download|checkout|check out|set up|upload|restore|submodule")]
     private static partial Regex Setup();
-    [GeneratedRegex(@"(?i)^failed (?!to |with )([\w.]+(?:\(.*\))?)$")]
+    [GeneratedRegex(@"(?i)^(?:" + Project + @": )?failed (?!to |with )([\w.]+(?:\(.*\))?)$")]
     private static partial Regex Test();
     [GeneratedRegex(@"(?i)\berror [A-Z]+\d+:|\.cs\(\d+,\d+\): error ")]
     private static partial Regex Error();
@@ -63,11 +63,15 @@ sealed partial class MasterRed(string repo, string temp, Func<string[], string> 
     {
         if (Setup().IsMatch(step)) return [];
         var lines = new List<string>();
+        string? group = null;
         foreach (var raw in Timestamp().Replace(Escape().Replace(log, ""), "").Split('\n'))
         {
             if (raw.StartsWith("##[", StringComparison.Ordinal) && Infrastructure().IsMatch(raw)) return [];
             var line = Duration().Replace(raw.Trim(), "");
-            if (Test().Match(line) is { Success: true } test) lines.Add("failed " + test.Groups[1].Value);
+            if (line.StartsWith("##[group]", StringComparison.Ordinal)) group = line["##[group]".Length..];
+            else if (line.StartsWith("##[endgroup]", StringComparison.Ordinal)) group = null;
+            else if (Test().Match(line) is { Success: true } test)
+                lines.Add((group is not null && TestProject().IsMatch(group) ? group + ": " : "") + "failed " + test.Groups[1].Value);
             else if (Error().IsMatch(line))
                 lines.Add(line);
         }
