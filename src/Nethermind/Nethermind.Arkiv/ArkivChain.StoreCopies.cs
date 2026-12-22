@@ -619,7 +619,7 @@ public sealed partial class ArkivChain
         }
         finally
         {
-            if (candidate != 0) ArkivNative.arkiv_close(candidate);
+            if (candidate != 0) ArkivNative.Close(candidate);
         }
     }
 

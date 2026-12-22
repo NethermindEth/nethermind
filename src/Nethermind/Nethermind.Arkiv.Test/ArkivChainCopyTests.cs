@@ -873,7 +873,7 @@ public sealed class ArkivChainCopyTests
         }
         finally
         {
-            if (handle != 0) ArkivNative.arkiv_close(handle);
+            if (handle != 0) ArkivNative.Close(handle);
         }
     }
 

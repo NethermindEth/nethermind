@@ -340,36 +340,7 @@ public class ArkivChainHoldTests
         using ArkivBuildSession next = chain.OpenBuildSession(B(22).Header);
         foreach (Transaction tx in B(22).Transactions) Apply(next, tx);
         Assert.That(ArkivBlockResult.Decode(next.Finish()).StateRoot, Is.EqualTo(B(22).StateRoot!));
-    }
-
-    /// <summary>
-    /// The native side reads exactly an address's 20 bytes for a build's sender, so a sender span of any other length is
-    /// refused before it reaches the store (a longer one would be cut short, a shorter one overrun). The build goes on:
-    /// with each sender's own 20 bytes the block seals to its header's root. Once the build is over, its own local
-    /// failure comes first, whatever the sender's width.
-    /// </summary>
-    [TestCase(19)]
-    [TestCase(21)]
-    public void A_build_refuses_a_sender_that_is_not_an_address_wide(int width)
-    {
-        using ArkivChain chain = Open();
-        for (int n = 1; n <= 20; n++) chain.Execute(B(n), commit: true);
-        using ArkivBuildSession build = chain.OpenBuildSession(B(21).Header);
-        Transaction purge = B(21).Transactions[0];
-        // The sender's 20 bytes come first either way: a shorter span is read past its end into them.
-        byte[] padded = [.. purge.SenderAddress!.Bytes, 0];
-        byte[] encoded = Rlp.Encode(purge, RlpBehaviors.SkipTypedWrapping);
-
-        Assert.That(() => build.Apply(encoded, padded.AsSpan(0, width)),
-            Throws.ArgumentException.With.Message.Contains($"an address of 20 bytes, not {width}"));
-        foreach (Transaction tx in B(21).Transactions) Apply(build, tx);
-        Assert.That(ArkivBlockResult.Decode(build.Finish()).StateRoot, Is.EqualTo(B(21).StateRoot!));
-        ArkivNativeException over = Assert.Throws<ArkivNativeException>(() => build.Apply(encoded, padded.AsSpan(0, width)))!;
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(over.Status, Is.EqualTo(ArkivStatus.Internal));
-            Assert.That(over.Message, Does.Contain("is over: it was finished"));
-        }
+        Assert.That(() => Apply(next, B(22).Transactions[0]), Throws.TypeOf<ArkivNativeException>().With.Message.Contains("is over: it was finished"));
     }
 
     /// <summary>

@@ -42,7 +42,7 @@ public class ArkivTransactionProcessorTests
     [TearDown]
     public void TearDown()
     {
-        // Null when the native library is missing and the test was skipped.
+        // Null when the test was ignored (RabdiFixture.IgnoreOnWindows).
         _chain?.Dispose();
         if (Directory.Exists(_directory)) Directory.Delete(_directory, recursive: true);
     }

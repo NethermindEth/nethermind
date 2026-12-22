@@ -9,9 +9,9 @@ using Nethermind.Serialization.Rlp;
 namespace Nethermind.Arkiv.Execution;
 
 /// <summary>
-/// A block being built natively on the store's head (<c>arkiv_ffi::build</c>): transactions applied one at a time, each
-/// taken or refused by Arkiv's executor, then sealed for the root the header must carry. Never committed: the block
-/// commits when it is imported like any other.
+/// A block being built natively on the store's head: transactions applied one at a time, each taken or refused by
+/// Arkiv's executor, then sealed for the root the header must carry. Never committed: the block commits when it is
+/// imported like any other.
 /// </summary>
 /// <remarks>
 /// Over an <see cref="ArkivBuildSession"/>, every call runs under the chain's execution lock; once the store's head or
@@ -68,7 +68,7 @@ public sealed class ArkivBuild : IDisposable
             bound.Dispose();
             return;
         }
-        if (_session != 0) ArkivNative.arkiv_build_abort(_session);
+        if (_session != 0) ArkivNative.BuildAbort(_session);
         _session = 0;
     }
 }
