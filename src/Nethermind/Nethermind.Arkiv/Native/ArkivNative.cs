@@ -152,9 +152,6 @@ internal static unsafe partial class ArkivNative
     private static partial int arkiv_build_apply(ulong session, byte* tx, nuint txLen, byte* sender, out byte* outPtr, out nuint outLen);
 
     [LibraryImport(Library)]
-    private static partial int arkiv_build_report_accounts(ulong session, out byte* outPtr, out nuint outLen);
-
-    [LibraryImport(Library)]
     private static partial int arkiv_build_finish(ulong session, out byte* outPtr, out nuint outLen);
 
     [LibraryImport(Library)]
@@ -369,13 +366,6 @@ internal static unsafe partial class ArkivNative
             int status = arkiv_build_apply(session, t, (nuint)tx.Length, s, out byte* ptr, out nuint len);
             return Take(status, ptr, len);
         }
-    }
-
-    /// <summary>Makes the build's <see cref="BuildFinish"/> report every account its block wrote, as an executed block's result does.</summary>
-    public static void BuildReportAccounts(ulong session)
-    {
-        int status = arkiv_build_report_accounts(session, out byte* ptr, out nuint len);
-        Take(status, ptr, len);
     }
 
     public static byte[] BuildFinish(ulong session)

@@ -61,7 +61,6 @@ public sealed class ArkivPlugin(IArkivConfig config, ChainSpec chainSpec) : INet
 {
     private readonly ISyncConfig? _syncConfig;
     private readonly IPruningConfig? _pruningConfig;
-    private readonly IBlocksConfig? _blocksConfig;
     private readonly IMergeConfig? _mergeConfig;
 
     /// <summary>
@@ -80,13 +79,8 @@ public sealed class ArkivPlugin(IArkivConfig config, ChainSpec chainSpec) : INet
     /// <see cref="Module"/> refuses the sync, pruning and block-building settings an Arkiv node cannot run with
     /// (<see cref="ArkivModule.RefuseUnsupportedConfiguration"/>).
     /// </summary>
-    public ArkivPlugin(IArkivConfig config, ChainSpec chainSpec, ISyncConfig syncConfig, IPruningConfig pruningConfig,
-        IBlocksConfig blocksConfig, IMergeConfig mergeConfig)
-        : this(config, chainSpec, syncConfig, pruningConfig)
-    {
-        _blocksConfig = blocksConfig;
-        _mergeConfig = mergeConfig;
-    }
+    public ArkivPlugin(IArkivConfig config, ChainSpec chainSpec, ISyncConfig syncConfig, IPruningConfig pruningConfig, IMergeConfig mergeConfig)
+        : this(config, chainSpec, syncConfig, pruningConfig) => _mergeConfig = mergeConfig;
 
     public string Name => "Arkiv";
     public string Description => "Arkiv database-chain (GolemDB) execution";
@@ -101,7 +95,7 @@ public sealed class ArkivPlugin(IArkivConfig config, ChainSpec chainSpec) : INet
             // ISyncConfig decorator would otherwise contradict once they are resolved). The two-parameter constructor has
             // none of these settings, and nothing is checked.
             if (_syncConfig is not null && _pruningConfig is not null)
-                ArkivModule.RefuseUnsupportedConfiguration(config, _syncConfig, _pruningConfig, _blocksConfig, _mergeConfig);
+                ArkivModule.RefuseUnsupportedConfiguration(config, _syncConfig, _pruningConfig, _mergeConfig);
             return new ArkivModule(chainSpec);
         }
     }
@@ -117,18 +111,15 @@ public sealed class ArkivModule(ChainSpec chainSpec) : Module
     /// of it could succeed; with it off, neither <c>admin_prune</c> nor an automatic trigger has a pruner to start. Fast or
     /// snap sync is how an Arkiv node takes a trusted peer's store (<see cref="ArkivStateSyncRunner"/>), so without
     /// <see cref="IArkivConfig.AllowUnverifiedStateSync"/> it is refused rather than turned off behind the feeds chosen
-    /// for it. A block built on the main state that the node never imports leaves its root mapping staged for as long as
-    /// the node runs. Simulated block production builds a payload at a forkchoice update without payload attributes that
-    /// the stock handler takes as far as payload building (it answers some earlier, such as one whose head is behind the
+    /// for it. Simulated block production builds a payload at a forkchoice update without payload attributes that the
+    /// stock handler takes as far as payload building (it answers some earlier, such as one whose head is behind the
     /// finalized block), the one <see cref="ArkivForkchoiceUpdatedHandler"/> applies before it refuses attributes with
-    /// withdrawals included.
-    /// The block-building settings are checked only when given.
+    /// withdrawals included; that setting is checked only when given.
     /// </remarks>
     /// <exception cref="InvalidConfigurationException">Pruning includes full pruning, fast or snap sync is on while
-    /// state sync from peers is not allowed, blocks are built on the main state, block production is simulated, or state
-    /// sync from peers is allowed with no room for a store copy (<see cref="ArkivStateSyncRunner.StateSyncLimit"/>).</exception>
-    internal static void RefuseUnsupportedConfiguration(IArkivConfig arkiv, ISyncConfig sync, IPruningConfig pruning,
-        IBlocksConfig? blocks = null, IMergeConfig? merge = null)
+    /// state sync from peers is not allowed, block production is simulated, or state sync from peers is allowed with no
+    /// room for a store copy (<see cref="ArkivStateSyncRunner.StateSyncLimit"/>).</exception>
+    internal static void RefuseUnsupportedConfiguration(IArkivConfig arkiv, ISyncConfig sync, IPruningConfig pruning, IMergeConfig? merge = null)
     {
         if (pruning.Mode.IsFull())
         {
@@ -141,13 +132,6 @@ public sealed class ArkivModule(ChainSpec chainSpec) : Module
         {
             throw new InvalidConfigurationException(
                 $"Arkiv: Sync.FastSync={Lower(sync.FastSync)} and Sync.SnapSync={Lower(sync.SnapSync)} conflict with Arkiv.AllowUnverifiedStateSync=false. An Arkiv node either executes every block from genesis (Sync.FastSync=false and Sync.SnapSync=false, as --config rabdi and --config rabdi_archive set) or takes a trusted peer's state (Arkiv.AllowUnverifiedStateSync=true with Sync.FastSync=true and Sync.SnapSync=true, and the peer's enode in Init.TrustedNodesPath).",
-                ExitCodes.ConflictingConfigurations);
-        }
-
-        if (blocks?.BuildBlocksOnMainState == true)
-        {
-            throw new InvalidConfigurationException(
-                "Arkiv cannot build blocks on the main state, which Blocks.BuildBlocksOnMainState=true asks for: a block built there that the node never imports leaves its root mapping staged for as long as the node runs. Remove the setting; it is off by default, and neither --config rabdi nor --config rabdi_archive sets it.",
                 ExitCodes.ConflictingConfigurations);
         }
 
@@ -220,6 +204,8 @@ public sealed class ArkivModule(ChainSpec chainSpec) : Module
             .AddScoped<BlockProcessor.IBlockProductionTransactionPicker, ArkivTransactionPicker>()
             // An Arkiv chain has no consensus-layer withdrawals: forkchoice updates asking to build with any are refused (-38003).
             .AddDecorator<IForkchoiceUpdatedHandler, ArkivForkchoiceUpdatedHandler>()
+            // An Arkiv block carries the protocol's own transaction and must be imported: no explicit lists, no commits.
+            .AddDecorator<ITestingRpcModule, ArkivTestingRpcModule>()
             // An Arkiv block has no execution witness (its state root is GolemDB's): the witness methods and endpoints are
             // not advertised, over JSON-RPC or HTTP, and every way to a witness is refused.
             .AddDecorator<IRpcCapabilitiesProvider, ArkivEngineCapabilities>()

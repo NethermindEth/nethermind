@@ -358,7 +358,7 @@ public sealed class ArkivChainCopyTests
             logger.OnInfo = text =>
             {
                 if (!recovering || !text.StartsWith("Arkiv store at", StringComparison.Ordinal)) return;
-                if (then == AcceptedWhileRecovered) chain.AcceptRoot(hash, import);
+                if (then == AcceptedWhileRecovered) chain.AcceptRoot(hash);
                 if (then == ReadsFailingUntilRecovered) db.InsideNextRootRead(static () => { });
             };
             // Armed as the install passes its last check, so the sync that fails is its publication's.
@@ -474,14 +474,13 @@ public sealed class ArkivChainCopyTests
         Hash256 acceptedRoot = Keccak.Compute("the acceptance's root"), installedRoot = Keccak.Compute("the install's root");
         // The managed database's key of the block's root mapping.
         byte[] rootKey = [0x02, .. hash.Bytes];
-        object owner = new();
         bool accepted;
         Hash256? live, written;
         (ulong, Hash256, Hash256)? published;
         using (ArkivChain chain = RabdiFixture.OpenChain(node, db, RabdiFixture.BlockTreeOver(_tree)))
         {
             ArkivChain.CopyDirectory(copy.Directory, chain.IncomingStoreDirectory);
-            chain.StageRoot(hash, acceptedRoot, owner);
+            chain.StageRoot(hash, acceptedRoot);
             using ManualResetEventSlim paused = new(), resume = new(), publishing = new();
             void Pause()
             {
@@ -494,7 +493,7 @@ public sealed class ArkivChainCopyTests
             if (when == WhileAnAcceptanceWrites)
             {
                 db.InsideNextRootWrite(Pause);
-                acceptance = Task.Run(() => chain.AcceptRoot(hash, owner));
+                acceptance = Task.Run(() => chain.AcceptRoot(hash));
                 Assert.That(paused.Wait(TimeSpan.FromSeconds(30)), Is.True, "the acceptance wrote its mapping");
                 install = Task.Run(() => chain.InstallStore(B(20).Header, _ => installedRoot, ensureWanted: publishing.Set));
                 Assert.That(publishing.Wait(TimeSpan.FromSeconds(60)), Is.True, "the install passed its last check");
@@ -504,7 +503,7 @@ public sealed class ArkivChainCopyTests
                 // Armed as the install passes its last check, so the sync it stops in is its publication's.
                 install = Task.Run(() => chain.InstallStore(B(20).Header, _ => installedRoot, ensureWanted: () => db.InsideNextWalSync(Pause)));
                 Assert.That(paused.Wait(TimeSpan.FromSeconds(60)), Is.True, "the install wrote its publication");
-                acceptance = Task.Run(() => chain.AcceptRoot(hash, owner));
+                acceptance = Task.Run(() => chain.AcceptRoot(hash));
             }
 
             // Time for the call that came second to finish, unless it waits for the first.

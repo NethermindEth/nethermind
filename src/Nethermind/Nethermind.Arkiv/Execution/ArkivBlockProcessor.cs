@@ -34,9 +34,7 @@ namespace Nethermind.Arkiv.Execution;
 /// trie, mirroring each account the block wrote (balance and nonce, read back from GolemDB), so <c>eth_getBalance</c>,
 /// <c>eth_getTransactionCount</c> and <c>eth_getProof</c> answer at every past block. Its root is local: once the trie is
 /// committed, the header gets GolemDB's root back and the pair is recorded for <see cref="State.ArkivWorldStateManager"/>
-/// once the block is kept: an imported block's when its import is accepted, a built one's only for a build processed
-/// without <see cref="ProcessingOptions.ReadOnlyChain"/> (<c>testing_commitBlockV1</c>, or a proposal built on the main
-/// state), once its caller has settled it as kept, and owed from the build until then. A read-only run records nothing.
+/// when the block's import is accepted. A build and a read-only run record nothing.
 /// </remarks>
 public class ArkivBlockProcessor(
     ArkivChain chain,
@@ -70,8 +68,6 @@ public class ArkivBlockProcessor(
     private readonly ArkivTransactionValidator _admission = new(specProvider.ChainId);
     private readonly EthereumEcdsa _ecdsa = new(specProvider.ChainId);
     private readonly ILogger _logger = logManager.GetClassLogger<ArkivBlockProcessor>();
-    // The build being processed without ReadOnlyChain, from Produce to its FinalizeBlock.
-    private KeptBuild? _keptBuild;
 
     public override (Block Block, TxReceipt[] Receipts) ProcessOne(Block suggestedBlock, ProcessingOptions options, IBlockTracer blockTracer, IReleaseSpec spec, CancellationToken token)
     {
@@ -105,27 +101,18 @@ public class ArkivBlockProcessor(
     /// <summary>
     /// Builds a block as arkiv-reth's payload builder does: the protocol purge first (expired keys chosen at the parent),
     /// then the candidates in order, each taken or refused by Arkiv's executor; the header gets the root of the sealed,
-    /// uncommitted branch. Nothing is committed: the block commits when it comes back for import.
+    /// uncommitted branch. Nothing is committed: the block commits when it comes back for import, which also maps its
+    /// account trie root, whatever <paramref name="options"/> the build ran with. A block carrying withdrawals is refused
+    /// before anything runs, as its import would refuse it.
     /// </summary>
-    /// <remarks>
-    /// A block carrying withdrawals is refused before anything runs, as its import would refuse it. A build processed
-    /// without <see cref="ProcessingOptions.ReadOnlyChain"/> may be kept without being imported
-    /// (<c>testing_commitBlockV1</c> makes it canonical as built; a proposal built on the main state is processed so
-    /// too): its session reports the accounts the block wrote, so its account trie is the one an import would build,
-    /// and its root mapping is staged, as the build's own, and written as owed, until the caller settles the block
-    /// (<see cref="BlockToProduce.Settle"/>). Any other build is discarded or imported later, so it maps nothing.
-    /// </remarks>
     private (Block Block, TxReceipt[] Receipts) Produce(BlockToProduce block, ProcessingOptions options, IBlockTracer blockTracer, IReleaseSpec spec, CancellationToken token)
     {
-        // Built anyway, such a block could be kept as built (testing_commitBlockV1): canonical here, refused by every
-        // importer, this node's own included.
         ArkivChain.RefuseWithdrawals(block);
         ulong number = block.Number;
         // The parent may still be held (IArkivConfig.HoldHeadBlock): a block is built over committed state.
         chain.PrepareBuild(block.Header);
         Transaction purge = ArkivPurge.Create(_specProvider.ChainId, number, chain.PurgeKeys(number));
         block.Transactions = Candidates(purge, block.Transactions, block.Header, spec);
-        block.MandatoryPrefix = [purge];
         HashSet<Transaction> transactionsExemptFromByteLimit = block.TransactionsExemptFromByteLimit is { } existing
             ? [.. existing, purge]
             : [purge];
@@ -134,17 +121,10 @@ public class ArkivBlockProcessor(
         context.BeginBuild(build);
         try
         {
-            if (!options.ContainsFlag(ProcessingOptions.ReadOnlyChain))
-            {
-                build.ReportAccounts();
-                _keptBuild = new KeptBuild(chain);
-                block.Settle = _keptBuild.Settle;
-            }
             return base.ProcessOne(block, options, blockTracer, spec, token);
         }
         finally
         {
-            _keptBuild = null;
             context.End();
         }
     }
@@ -175,8 +155,7 @@ public class ArkivBlockProcessor(
 
     protected override TxReceipt[] FinalizeBlock(Block block, IBlockTracer blockTracer, ProcessingOptions options, IReleaseSpec spec, TxReceipt[] receipts)
     {
-        // Built: the session seals now, after the last transaction. Only a build processed without ReadOnlyChain asks
-        // for the accounts its block wrote (see Produce); any other has none to mirror into a block not imported here.
+        // Built: the session seals now, after the last transaction. It reports no accounts to mirror.
         ArkivBlockResult result = context.Build is { } build ? build.Finish() : context.Current!;
         foreach (ArkivAccount account in result.Accounts) Mirror(account, spec);
 
@@ -187,42 +166,12 @@ public class ArkivBlockProcessor(
         {
             header.StateRoot = result.StateRoot;
             header.Hash = header.CalculateHash();
-            // A read-only run (a witness, a receipt regeneration) maps nothing: a block with no cached result ran dry and
-            // reported no account, so its trie root is not the block's, and mapped it would replace an accepted block's.
-            if (options.ContainsFlag(ProcessingOptions.ReadOnlyChain)) return receipts;
-            if (context.Import is { } import) import.MapRoot(header.Hash, trieRoot);
-            else if (context.Build is null) chain.MapRoot(header.Hash, trieRoot);
-            else _keptBuild?.Stage(header.Hash, trieRoot);
+            // A build has no import, and its trie root is not the block's. Neither is a read-only run's (a witness, a
+            // receipt regeneration): a block with no cached result ran dry and reported no account, and mapped its root
+            // would replace an accepted block's.
+            if (!options.ContainsFlag(ProcessingOptions.ReadOnlyChain)) context.Import?.MapRoot(header.Hash, trieRoot);
         }
         return receipts;
-    }
-
-    /// <summary>
-    /// The root mapping a build processed without <see cref="ProcessingOptions.ReadOnlyChain"/> staged as its own, until
-    /// its caller settles the block (<see cref="BlockToProduce.Settle"/>): persisted once the block is kept, dropped
-    /// otherwise. It is also written as owed before the caller can make the block canonical
-    /// (<see cref="ArkivChain.StageRootUntilSettled"/>), so a canonical block keeps its root though the settlement fails
-    /// to write it or never comes. Another owner of the same block, such as an import of it, keeps its own mapping
-    /// either way.
-    /// </summary>
-    private sealed class KeptBuild(ArkivChain chain)
-    {
-        private Hash256? _staged;
-
-        public void Stage(Hash256 blockHash, Hash256 trieRoot)
-        {
-            chain.StageRootUntilSettled(blockHash, trieRoot, this);
-            _staged = blockHash;
-        }
-
-        /// <summary>Settles the mapping this build staged, whichever copy of its block the caller names.</summary>
-        public void Settle(Block _, bool canonical)
-        {
-            if (_staged is not { } blockHash) return;
-            if (canonical) chain.AcceptRoot(blockHash, this);
-            else chain.DiscardRoot(blockHash, this);
-            _staged = null;
-        }
     }
 
     /// <summary>Sets the account trie's copy of <paramref name="account"/> to GolemDB's values.</summary>

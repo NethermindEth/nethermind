@@ -15,8 +15,8 @@ namespace Nethermind.Arkiv.Execution;
 /// </summary>
 /// <remarks>
 /// Over an <see cref="ArkivBuildSession"/>, every call runs under the chain's execution lock; once the store's head or
-/// the store itself is no longer the one the build was opened over, <see cref="Apply"/>, <see cref="ReportAccounts"/>
-/// and <see cref="Finish"/> fail locally, and <see cref="Dispose"/> does nothing.
+/// the store itself is no longer the one the build was opened over, <see cref="Apply"/> and <see cref="Finish"/> fail
+/// locally, and <see cref="Dispose"/> does nothing.
 /// </remarks>
 public sealed class ArkivBuild : IDisposable
 {
@@ -50,17 +50,6 @@ public sealed class ArkivBuild : IDisposable
         {
             return (null, 0, e.NativeMessage);
         }
-    }
-
-    /// <summary>
-    /// Asks the build to report, when it finishes, every account the block wrote as the sealed block holds it, for a
-    /// block that is kept without being imported. Call it before the first <see cref="Apply"/>. Over an
-    /// <see cref="ArkivBuildSession"/> that is over, it fails locally as <see cref="Apply"/> does.
-    /// </summary>
-    internal void ReportAccounts()
-    {
-        if (_bound is { } bound) bound.ReportAccounts();
-        else if (_session != 0) ArkivNative.BuildReportAccounts(_session);
     }
 
     /// <summary>Seals the block: its root, gas and receipts. The build is over after this.</summary>

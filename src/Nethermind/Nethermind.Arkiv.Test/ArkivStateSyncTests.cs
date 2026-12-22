@@ -2689,11 +2689,10 @@ public class ArkivStateSyncTests
         ulong expected = installHeld ? 0UL : 20UL;
         using (ArkivChain node = Joiner("node", db))
         {
-            object import = new();
-            node.StageRoot(hash, importRoot, import);
+            node.StageRoot(hash, importRoot);
             ArkivChain.CopyDirectory(copy.Directory, node.IncomingStoreDirectory);
             node.InstallStore(B(20).Header, _ => installRoot);
-            Assert.That(node.AcceptRoot(hash, import), Is.True);
+            Assert.That(node.AcceptRoot(hash), Is.True);
             ArkivStateReader reader = new(trie, new ArkivRoots(node));
             using (Assert.EnterMultipleScope())
             {
@@ -2930,11 +2929,10 @@ public class ArkivStateSyncTests
         Hash256 installRoot = TrieWith(installTrie, 7), importRoot = TrieWith(importTrie, 8);
         using (ArkivChain node = Joiner("node", db))
         {
-            object import = new();
-            node.StageRoot(hash, anotherRoot ? importRoot : installRoot, import);
+            node.StageRoot(hash, anotherRoot ? importRoot : installRoot);
             ArkivChain.CopyDirectory(copy.Directory, node.IncomingStoreDirectory);
             node.InstallStore(B(20).Header, _ => installRoot);
-            Assert.That(node.AcceptRoot(hash, import), Is.True, "accepted");
+            Assert.That(node.AcceptRoot(hash), Is.True, "accepted");
         }
         Assert.That(db.Get(InstallKey), Is.Not.Null, "the install not finished");
         accepted = anotherRoot ? importTrie : installTrie;
@@ -2954,14 +2952,13 @@ public class ArkivStateSyncTests
         Hash256 hash = B(20).Hash!;
         Hash256 installRoot = Keccak.Compute("the install's trie"), importRoot = Keccak.Compute("the import's trie");
         using ArkivChain node = Joiner("node", db);
-        object import = new();
-        node.StageRoot(hash, importRoot, import);
+        node.StageRoot(hash, importRoot);
         ArkivChain.CopyDirectory(copy.Directory, node.IncomingStoreDirectory);
         Task<bool>? acceptance = null;
         // Armed as the publication's batch opens: the next mapping read is the installed store's check, after its value.
         node.InstallStore(B(20).Header, _ => installRoot, ensureWanted: () => db.InsideNextRootRead(() =>
         {
-            acceptance = Task.Run(() => node.AcceptRoot(hash, import));
+            acceptance = Task.Run(() => node.AcceptRoot(hash));
             // Time to land inside the check, which it must not.
             acceptance.Wait(TimeSpan.FromSeconds(1));
         }));

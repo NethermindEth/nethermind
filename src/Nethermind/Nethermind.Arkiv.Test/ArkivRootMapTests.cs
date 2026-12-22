@@ -15,12 +15,9 @@ using NUnit.Framework;
 namespace Nethermind.Arkiv.Test;
 
 /// <summary>
-/// The block-to-trie-root map (<see cref="ArkivChain.TrieRootOf"/>): each import or build of a block stages a mapping of
-/// its own, so another owner of the same block, refusing or accepting it, neither drops nor persists that mapping, and
-/// the one staged last is read; a mapping counts as persisted, and leaves the staged ones, only once its write has
-/// succeeded, and overlapping writes leave the value read as written; a mapping owed until settled stays written until
-/// an owner owing it accepts it, which writes the mapping in its place, or the last owner owing it discards it. Real
-/// Rabdi blocks over a GolemDB store on disk.
+/// The block-to-trie-root map (<see cref="ArkivChain.TrieRootOf"/>): an import stages its block's mapping; a mapping
+/// counts as persisted, and leaves the staged ones, only once its write has succeeded, and overlapping writes leave the
+/// value read as written. Real Rabdi blocks over a GolemDB store on disk.
 /// The managed database is in memory and outlives each chain: "reopened" here is a new chain over the same database,
 /// which reads only what was written to it.
 /// </summary>
@@ -29,8 +26,6 @@ namespace Nethermind.Arkiv.Test;
 public sealed class ArkivRootMapTests
 {
     private const byte RootPrefix = 0x02;
-    // The managed database's prefix of a mapping owed until settled (ArkivChain.StageRootUntilSettled).
-    private const byte OwedRootPrefix = 0x06;
 
     // The managed database's key of the record a published install leaves (ArkivChain.PublishedInstall).
     private static readonly byte[] InstallKey = [0x05, (byte)'S'];
@@ -57,63 +52,6 @@ public sealed class ArkivRootMapTests
     private ArkivChain Open() => RabdiFixture.OpenChain(_directory, _db, RabdiFixture.BlockTreeOver(_tree));
 
     private static Block B(int number) => RabdiFixture.Blocks[number - 1];
-
-    /// <summary>
-    /// An import that is accepted persists its own mapping though another owner of the block staged one of the block
-    /// too and dropped it before the acceptance: a read-only import of it refused, or a mapping staged through the
-    /// members without an owner (as a build kept by the testing namespace staged one) discarded.
-    /// </summary>
-    [TestCase("refused import")]
-    [TestCase("discarded stage")]
-    public void An_accepted_import_persists_its_mapping_though_another_owner_dropped_one(string other)
-    {
-        Hash256 root = Keccak.Compute("the import's root");
-        Hash256 otherRoot = Keccak.Compute("the other owner's root");
-        using (ArkivChain chain = Open())
-        {
-            using ArkivImport accepted = chain.BeginImport(B(1), commit: true);
-            accepted.MapRoot(B(1).Hash!, root);
-            if (other == "refused import")
-            {
-                using ArkivImport refused = chain.BeginImport(B(1), commit: false);
-                refused.MapRoot(B(1).Hash!, otherRoot);
-            }
-            else
-            {
-                chain.StageRoot(B(1).Hash!, otherRoot);
-                Assert.That(chain.DiscardRoot(B(1).Hash!), Is.True);
-            }
-
-            Assert.That(chain.TrieRootOf(B(1).Hash), Is.EqualTo(root), "the import's own mapping is still staged");
-            accepted.Accept();
-        }
-
-        using ArkivChain reopened = Open();
-        Assert.That(reopened.TrieRootOf(B(1).Hash), Is.EqualTo(root));
-    }
-
-    /// <summary>
-    /// A mapping staged without an owner (as a build kept by the testing namespace staged one) is persisted by its
-    /// acceptance though an import of the same block, which staged a mapping of its own, was refused in between.
-    /// </summary>
-    [Test]
-    public void A_staged_mapping_is_persisted_though_an_import_of_the_block_was_refused()
-    {
-        Hash256 root = Keccak.Compute("the build's root");
-        using (ArkivChain chain = Open())
-        {
-            chain.StageRoot(B(1).Hash!, root);
-            using (ArkivImport refused = chain.BeginImport(B(1), commit: true))
-            {
-                refused.MapRoot(B(1).Hash!, Keccak.Compute("the import's root"));
-            }
-
-            Assert.That(chain.AcceptRoot(B(1).Hash!), Is.True, "the build's mapping was still staged");
-        }
-
-        using ArkivChain reopened = Open();
-        Assert.That(reopened.TrieRootOf(B(1).Hash), Is.EqualTo(root));
-    }
 
     /// <summary>
     /// An import whose root mapping failed to be written, after its block was adopted, writes it when accepted again:
@@ -158,140 +96,9 @@ public sealed class ArkivRootMapTests
     }
 
     /// <summary>
-    /// The mapping staged last is the one read: an owner that stages its block again, after another owner staged it,
-    /// makes its new mapping the one read; once it drops that, the other owner's is read again.
-    /// </summary>
-    [Test]
-    public void A_mapping_staged_again_is_the_one_read()
-    {
-        Hash256 hash = B(1).Hash!;
-        Hash256 first = Keccak.Compute("first"), other = Keccak.Compute("another owner's"), again = Keccak.Compute("staged again");
-        object owner = new(), otherOwner = new();
-        using ArkivChain chain = Open();
-        chain.StageRoot(hash, first, owner);
-        chain.StageRoot(hash, other, otherOwner);
-        chain.StageRoot(hash, again, owner);
-
-        Hash256? read = chain.TrieRootOf(hash);
-        bool dropped = chain.DiscardRoot(hash, owner);
-        Hash256? readOnceDropped = chain.TrieRootOf(hash);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(read, Is.EqualTo(again), "staged last");
-            Assert.That(dropped, Is.True);
-            Assert.That(readOnceDropped, Is.EqualTo(other), "the other owner's, once the one staged last is dropped");
-        }
-    }
-
-    /// <summary>
-    /// A mapping staged until settled is written to the database as owed at once. One of two owners owing it dropping it
-    /// leaves it owed; the other owner's settlement then removes it, its acceptance replacing it with the written
-    /// mapping.
-    /// </summary>
-    [TestCase(false)]
-    [TestCase(true)]
-    public void An_owed_mapping_one_owner_drops_stays_until_the_other_settles(bool accept)
-    {
-        Hash256 hash = B(1).Hash!;
-        Hash256 root = Keccak.Compute("a kept build's root");
-        object build = new(), rebuild = new();
-        using ArkivChain chain = Open();
-        chain.StageRootUntilSettled(hash, root, build);
-        chain.StageRootUntilSettled(hash, root, rebuild);
-        Hash256? owedOnceStaged = Stored(OwedRootPrefix, hash);
-        bool dropped = chain.DiscardRoot(hash, build);
-        Hash256? owedOnceOneDropped = Stored(OwedRootPrefix, hash);
-        bool settled = accept ? chain.AcceptRoot(hash, rebuild) : chain.DiscardRoot(hash, rebuild);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(owedOnceStaged, Is.EqualTo(root), "owed once staged");
-            Assert.That(dropped, Is.True);
-            Assert.That(owedOnceOneDropped, Is.EqualTo(root), "still owed by the other owner");
-            Assert.That(settled, Is.True);
-            Assert.That(Stored(OwedRootPrefix, hash), Is.Null, "nothing is left owed");
-            Assert.That(Stored(RootPrefix, hash), accept ? Is.EqualTo(root) : Is.Null);
-        }
-    }
-
-    /// <summary>
-    /// The first of two owners owing a mapping to accept it writes it and forgets the owed one in the same write, though
-    /// the other still owes it: the written mapping is read from then on. The other owner can still settle: accepting
-    /// writes its own mapping, discarding leaves the written one.
-    /// </summary>
-    [TestCase(false)]
-    [TestCase(true)]
-    public void An_owed_mapping_one_owner_accepts_is_written_and_the_other_can_still_settle(bool otherAccepts)
-    {
-        Hash256 hash = B(1).Hash!;
-        Hash256 root = Keccak.Compute("a kept build's root"), otherRoot = Keccak.Compute("another kept build's root");
-        Hash256 expected = otherAccepts ? otherRoot : root;
-        object build = new(), rebuild = new();
-        Hash256? owedOnceAccepted, writtenOnceAccepted, live;
-        bool accepted, settled;
-        using (ArkivChain chain = Open())
-        {
-            chain.StageRootUntilSettled(hash, root, build);
-            chain.StageRootUntilSettled(hash, otherRoot, rebuild);
-            accepted = chain.AcceptRoot(hash, build);
-            owedOnceAccepted = Stored(OwedRootPrefix, hash);
-            writtenOnceAccepted = Stored(RootPrefix, hash);
-            settled = otherAccepts ? chain.AcceptRoot(hash, rebuild) : chain.DiscardRoot(hash, rebuild);
-            live = chain.TrieRootOf(hash);
-        }
-
-        using ArkivChain reopened = Open();
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(accepted, Is.True);
-            Assert.That(owedOnceAccepted, Is.Null, "forgotten by the first acceptance");
-            Assert.That(writtenOnceAccepted, Is.EqualTo(root), "written by the first acceptance");
-            Assert.That(settled, Is.True, "the other owner can still settle");
-            Assert.That(Stored(OwedRootPrefix, hash), Is.Null, "nothing is left owed");
-            Assert.That(Stored(RootPrefix, hash), Is.EqualTo(expected));
-            Assert.That(live, Is.EqualTo(expected), "read live");
-            Assert.That(reopened.TrieRootOf(hash), Is.EqualTo(expected), "read once reopened");
-        }
-    }
-
-    /// <summary>
-    /// An owed mapping read after a restart is not cached as persisted: a renewed owner can replace and then discard it,
-    /// leaving neither the owed mapping nor a stale cached answer.
-    /// </summary>
-    [Test]
-    public void A_restarted_owed_mapping_is_removed_after_a_renewed_owner_discards_it()
-    {
-        Hash256 hash = B(1).Hash!;
-        Hash256 root = Keccak.Compute("the first owed root");
-        using (ArkivChain chain = Open())
-        {
-            chain.StageRootUntilSettled(hash, root, new object());
-        }
-
-        using ArkivChain reopened = Open();
-        Hash256? readAfterRestart = reopened.TrieRootOf(hash);
-        Hash256 renewedRoot = Keccak.Compute("the renewed owed root");
-        object renewedOwner = new();
-        reopened.StageRootUntilSettled(hash, renewedRoot, renewedOwner);
-        Hash256? readWhileRenewed = reopened.TrieRootOf(hash);
-        bool discarded = reopened.DiscardRoot(hash, renewedOwner);
-        Hash256? readAfterDiscard = reopened.TrieRootOf(hash);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(readAfterRestart, Is.EqualTo(root), "the owed mapping is readable after restart");
-            Assert.That(readWhileRenewed, Is.EqualTo(renewedRoot), "the renewed staged mapping takes precedence");
-            Assert.That(discarded, Is.True);
-            Assert.That(Stored(OwedRootPrefix, hash), Is.Null, "the renewed owner removed the owed mapping");
-            Assert.That(readAfterDiscard, Is.Null, "the discarded mapping is not returned from a stale cache");
-        }
-    }
-
-    /// <summary>
     /// Two writes of one block's mapping that overlap leave the value read live the one written, which a chain reopened
-    /// afterwards reads too: a second owner's acceptance that comes while a first owner's acceptance is writing its
-    /// mapping, or while a lookup is filling the cache from the database, lands after it.
+    /// afterwards reads too: an acceptance that comes while an earlier one is writing its mapping, or while a lookup is
+    /// filling the cache from the database, lands after it.
     /// </summary>
     [TestCase("acceptance")]
     [TestCase("lookup")]
@@ -299,7 +106,6 @@ public sealed class ArkivRootMapTests
     {
         Hash256 hash = B(1).Hash!;
         Hash256 earlier = Keccak.Compute("the earlier root"), later = Keccak.Compute("the later root");
-        object firstOwner = new(), secondOwner = new();
         if (first == "lookup")
         {
             using ArkivChain writer = Open();
@@ -320,9 +126,9 @@ public sealed class ArkivRootMapTests
             Task<bool> firstCall;
             if (first == "acceptance")
             {
-                chain.StageRoot(hash, earlier, firstOwner);
+                chain.StageRoot(hash, earlier);
                 _db.InsideNextRootWrite(Pause);
-                firstCall = Task.Run(() => chain.AcceptRoot(hash, firstOwner));
+                firstCall = Task.Run(() => chain.AcceptRoot(hash));
             }
             else
             {
@@ -333,8 +139,8 @@ public sealed class ArkivRootMapTests
 
             Task<bool> second = Task.Run(() =>
             {
-                chain.StageRoot(hash, later, secondOwner);
-                return chain.AcceptRoot(hash, secondOwner);
+                chain.StageRoot(hash, later);
+                return chain.AcceptRoot(hash);
             });
             // Time for the second acceptance to finish, unless it waits for the first call.
             second.Wait(TimeSpan.FromSeconds(1));
@@ -379,7 +185,7 @@ public sealed class ArkivRootMapTests
         _db.Set(InstallKey, install);
 
         using ArkivChain reopened = Open();
-        reopened.StageRoot(B(1).Hash!, Keccak.Compute("another root"), new object());
+        reopened.StageRoot(B(1).Hash!, Keccak.Compute("another root"));
 
         using (Assert.EnterMultipleScope())
         {
@@ -389,12 +195,6 @@ public sealed class ArkivRootMapTests
     }
 
     private static byte[] RootKey(Hash256 blockHash) => [RootPrefix, .. blockHash.Bytes];
-
-    private Hash256? Stored(byte prefix, Hash256 blockHash)
-    {
-        byte[] key = [prefix, .. blockHash.Bytes];
-        return _db.Get(key) is { } stored ? new Hash256(stored) : null;
-    }
 
     /// <summary>
     /// A database that can fail the next write of a root mapping, as a storage error would, or stop inside the next write

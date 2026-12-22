@@ -6,16 +6,13 @@ Runs Nethermind as an execution node of an [Arkiv](https://docs.arkiv.network) d
 Lighthouse, archive mode, and the `arkiv_*` RPC namespace.
 
 The plugin hooks into Nethermind through existing services (it decorates the Engine API's forkchoice-update handler,
-its advertised capabilities, its witness methods and its SSZ-REST endpoints, and the full-state finder, from its own
-project). Outside its own projects it adds its registration, the Rabdi chain spec and presets, and these changes:
+its advertised capabilities, its witness methods and its SSZ-REST endpoints, the testing namespace and the full-state
+finder, from its own project). Outside its own projects it adds only its registration, the Rabdi chain spec and presets,
+cases for those presets in the Runner's tests, and CI jobs for the plugin's tests.
 
-- `BlockToProduce` carries two optional properties, `MandatoryPrefix` and `Settle`, which a stock producer leaves unset.
-- Both testing methods of the Merge plugin (`testing_buildBlockV1`, `testing_commitBlockV1`) compare an explicit
-  transaction list with the built block transaction by transaction, so a stock node now also refuses a list of the
-  right length that carries another transaction. To a producer that asks for it (Arkiv's does), they report once
-  whether the block was kept, also when processing or the commit fails: after a commit that threw, as the chain has
-  the block by then, or as kept when the chain cannot tell. The commit's own error still reaches the caller.
-- The Runner's tests gain cases for the Rabdi presets, and CI gains jobs for the plugin's tests.
+In the testing namespace, `testing_buildBlockV1` builds from the pool (a null transaction list). An explicit list is
+refused (error `-32000`), since every Arkiv block starts with the protocol's own transaction, and so is
+`testing_commitBlockV1` (error `-32601`), since the store follows a block only when it is imported.
 
 It is off unless `Arkiv.Enabled` is set (`--config rabdi` sets it).
 
@@ -206,13 +203,11 @@ Arkiv is GolemDB's root, not the local account trie's. An Arkiv node therefore r
 `Full` or `Hybrid`, Nethermind's default when the mode is not set. `rabdi` sets `Memory` and `rabdi_archive` keeps
 `None`; a configuration of your own needs one of the two.
 
-Two block-building settings are refused at startup as well, with exit code 103: `Blocks.BuildBlocksOnMainState=true`,
-since a block built on the main state that the node never imports would keep its local root mapping staged for as long
-as the node runs, and `Merge.SimulateBlockProduction=true`, a stress-testing setting under which a forkchoice update
-without payload attributes can start building a payload once the stock handler has not already answered it (syncing,
-invalid, or a head that is a canonical ancestor of the finalized block), the update Arkiv applies before it refuses attributes that carry
-withdrawals included. Both are off by default, and neither Rabdi preset sets them. Like the pruning mode, they are checked as the
-node is composed, before the synchronizer chooses its feeds.
+`Merge.SimulateBlockProduction=true` is refused at startup as well, with exit code 103: a stress-testing setting under
+which a forkchoice update without payload attributes can start building a payload once the stock handler has not already
+answered it (syncing, invalid, or a head that is a canonical ancestor of the finalized block), the update Arkiv applies
+before it refuses attributes that carry withdrawals included. It is off by default, and neither Rabdi preset sets it.
+Like the pruning mode, it is checked as the node is composed, before the synchronizer chooses its feeds.
 
 The `arkiv_*` state methods (every one except `arkiv_getBlockTiming`, which reads the canonical head's header) answer,
 for valid parameters, only while the head the `arkiv` database records is the canonical head or, with `HoldHeadBlock`,

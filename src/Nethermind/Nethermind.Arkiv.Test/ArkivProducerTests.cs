@@ -2,13 +2,12 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using Autofac;
-using Nethermind.Api;
 using Nethermind.Arkiv.Execution;
-using Nethermind.Blockchain;
+using Nethermind.Arkiv.Rpc;
+using Nethermind.Config;
 using Nethermind.Consensus.Producers;
 using Nethermind.Consensus.Receipts;
 using Nethermind.Core;
@@ -23,7 +22,6 @@ using Nethermind.Init.Modules;
 using Nethermind.Int256;
 using Nethermind.JsonRpc;
 using Nethermind.JsonRpc.Exceptions;
-using Nethermind.Logging;
 using Nethermind.Merge.Plugin;
 using Nethermind.Merge.Plugin.BlockProduction;
 using Nethermind.Merge.Plugin.Data;
@@ -38,10 +36,9 @@ using NUnit.Framework;
 namespace Nethermind.Arkiv.Test;
 
 /// <summary>
-/// What the registered producer of <see cref="ArkivHost"/> puts in a block: from its candidates, and from an explicit
-/// list given to <c>testing_buildBlockV1</c> or <c>testing_commitBlockV1</c>. The tests check that the blocks they build
-/// from payload attributes Arkiv takes are admitted and imported; attributes carrying a withdrawal, which no Arkiv
-/// import takes, get no block.
+/// What the registered producer of <see cref="ArkivHost"/> puts in a block, and what a build leaves behind. The tests
+/// check that the blocks they build from payload attributes Arkiv takes are admitted and imported; attributes carrying a
+/// withdrawal, which no Arkiv import takes, get no block.
 /// </summary>
 [TestFixture]
 [NonParallelizable]
@@ -55,61 +52,33 @@ public sealed class ArkivProducerTests
     /// <summary>The protocol purge's key, which arkiv-reth publishes as protocol material; the dev genesis does not fund its account.</summary>
     internal static readonly PrivateKey PurgeKey = new("8b3a350cf5c34c9194ca3a545d4b54b69356a5f5a39d9c7f94a17e5f7f9a6c31");
 
-    // Explicit lists---------------------------------------------------------------------------------------------------
+    // Testing namespace------------------------------------------------------------------------------------------------
 
     /// <summary>
-    /// Both testing methods build an explicit list exactly, after the block's own protocol purge: empty, all valid, or
-    /// with that purge listed first; with these payload attributes (no withdrawal), the block <c>testing_buildBlockV1</c>
-    /// builds imports. A list the block cannot carry as given is refused as
-    /// invalid input, and nothing is committed: one holding a transaction the import refuses (a blob hash of another
-    /// version), or a copy of the purge out of place. Letters: a and b transfers, p the block's purge, x the refused one.
+    /// <c>testing_buildBlockV1</c> refuses an explicit list, empty or not, and <c>testing_commitBlockV1</c> is refused
+    /// with any: each names what to do instead, and the head stays. (That a null list builds a block that imports is
+    /// <see cref="A_build_maps_no_root_until_its_block_is_imported"/>'s to check.)
     /// </summary>
-    [TestCase("", true)]
-    [TestCase("ab", true)]
-    [TestCase("pa", true)]
-    [TestCase("ax", false)]
-    [TestCase("ap", false)]
-    public async Task Builds_an_explicit_list_after_the_purge_or_refuses_it(string listed, bool accepted)
+    [TestCase(null)]
+    [TestCase(0)]
+    [TestCase(1)]
+    public async Task The_testing_namespace_takes_no_list_and_commits_no_block(int? listed)
     {
-        Transaction purge = ArkivPurge.Create(ArkivHost.ChainId, 1, []);
-        Transaction[] list = [.. listed.Select(c => c switch
-        {
-            'a' => Transfer(Sender, 0, Recipient, 1),
-            'b' => Transfer(Other, 0, Recipient, 1),
-            'p' => purge,
-            _ => BlobTransfer(Other, version: 2),
-        })];
-        byte[][] rlps = [.. list.Select(static tx => TxDecoder.Instance.Encode(tx, RlpBehaviors.SkipTypedWrapping))];
-        Hash256[] expected = [purge.Hash!, .. list.Where(tx => tx != purge).Select(static tx => tx.Hash!)];
+        await using ArkivHost host = await ArkivHost.Start();
+        BlockHeader genesis = host.BlockTree.Head!.Header;
+        PayloadAttributes attributes = ArkivHost.NextAttributes(genesis);
+        byte[][]? list = listed is { } count
+            ? [.. Enumerable.Range(0, count).Select(static _ => TxDecoder.Instance.Encode(Transfer(Sender, 0, Recipient, 1), RlpBehaviors.SkipTypedWrapping))]
+            : null;
 
-        await using (ArkivHost host = await ArkivHost.Start())
-        {
-            BlockHeader genesis = host.BlockTree.Head!.Header;
-            ResultWrapper<object> built = await host.Testing.testing_buildBlockV1(genesis.Hash!, ArkivHost.NextAttributes(genesis), rlps, null);
-            AssertOutcome(built.Result, built.ErrorCode, accepted);
-            if (accepted)
-            {
-                Block block = ((GetPayloadV5Result)built.Data).ExecutionPayload.TryGetBlock().Data!;
-                Assert.That(block.Transactions.Select(static tx => tx.Hash), Is.EqualTo(expected));
-                PayloadStatusV1 status = await host.NewPayload(block);
-                Assert.That(status.Status, Is.EqualTo(PayloadStatus.Valid), status.ValidationError);
-            }
-        }
+        ResultWrapper<object> built = await host.Testing.testing_buildBlockV1(genesis.Hash!, attributes, list);
+        ResultWrapper<Hash256> committed = await host.Testing.testing_commitBlockV1(attributes, list);
 
-        await using (ArkivHost host = await ArkivHost.Start())
+        using (Assert.EnterMultipleScope())
         {
-            BlockHeader genesis = host.BlockTree.Head!.Header;
-            ResultWrapper<Hash256> committed = await host.Testing.testing_commitBlockV1(ArkivHost.NextAttributes(genesis), rlps, null);
-            AssertOutcome(committed.Result, committed.ErrorCode, accepted);
-            Block head = host.BlockTree.Head!;
-            Assert.That(head.Hash, Is.EqualTo(accepted ? committed.Data : genesis.Hash));
-            if (accepted) Assert.That(head.Transactions.Select(static tx => tx.Hash), Is.EqualTo(expected));
-        }
-
-        static void AssertOutcome(Result result, int errorCode, bool accepted)
-        {
-            Assert.That(result.ResultType, Is.EqualTo(accepted ? ResultType.Success : ResultType.Failure), result.Error);
-            if (!accepted) Assert.That(errorCode, Is.EqualTo(ErrorCodes.InvalidInput));
+            Assert.That((built.ErrorCode, built.Result.Error), Is.EqualTo(list is null ? (0, null) : (ErrorCodes.InvalidInput, ArkivTestingRpcModule.ListNotSupported)));
+            Assert.That((committed.ErrorCode, committed.Result.Error), Is.EqualTo((ErrorCodes.MethodNotFound, ArkivTestingRpcModule.CommitNotSupported)));
+            Assert.That(host.BlockTree.Head!.Hash, Is.EqualTo(genesis.Hash));
         }
     }
 
@@ -193,185 +162,54 @@ public sealed class ArkivProducerTests
         await host.Import(block);
     }
 
-    // Kept builds------------------------------------------------------------------------------------------------------
+    // Root mappings----------------------------------------------------------------------------------------------------
 
     /// <summary>
-    /// A block that is built and not kept (a payload build, <c>testing_buildBlockV1</c>) leaves no root mapping: it gets
-    /// its mapping when it is imported.
+    /// A build maps no root, on a state of its own or on the node's main state
+    /// (<see cref="IBlocksConfig.BuildBlocksOnMainState"/>): its block's import does, with the accounts the block wrote. The
+    /// next block, which <c>testing_buildBlockV1</c> builds from the pool (a null list), imports over it.
     /// </summary>
     [Test]
-    public async Task A_discarded_build_maps_no_root()
+    public async Task A_build_maps_no_root_until_its_block_is_imported([Values] bool onMainState)
     {
-        await using ArkivHost host = await ArkivHost.Start();
-        Transaction transfer = Transfer(Sender, 0, Recipient, 1);
+        await using ArkivHost host = await ArkivHost.Start(blocks => blocks.BuildBlocksOnMainState = onMainState);
         BlockHeader genesis = host.BlockTree.Head!.Header;
-        Block produced = await host.Produce(transfer);
-        ResultWrapper<object> built = await host.Testing.testing_buildBlockV1(genesis.Hash!, ArkivHost.NextAttributes(genesis), [Encode(transfer)], null);
+
+        Block block = await host.Produce(Transfer(Sender, 0, Recipient, 5));
+        Hash256? builtRoot = host.Chain.TrieRootOf(block.Hash);
+        await host.Import(block);
+        ResultWrapper<object> built = await host.Testing.testing_buildBlockV1(block.Hash!, ArkivHost.NextAttributes(block.Header), null);
         Assert.That(built.Result.ResultType, Is.EqualTo(ResultType.Success), built.Result.Error);
-        Block fromTesting = ((GetPayloadV5Result)built.Data).ExecutionPayload.TryGetBlock().Data!;
+        Block next = ((GetPayloadV5Result)built.Data).ExecutionPayload.TryGetBlock().Data!;
+        Hash256? nextBuiltRoot = host.Chain.TrieRootOf(next.Hash);
+        await host.Import(next);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(host.Chain.TrieRootOf(produced.Hash), Is.Null);
-            Assert.That(host.Chain.TrieRootOf(fromTesting.Hash), Is.Null);
-        }
-
-        await host.Import(produced);
-        Assert.That(host.Chain.TrieRootOf(produced.Hash), Is.Not.Null);
-    }
-
-    /// <summary>
-    /// A transfer <c>testing_commitBlockV1</c> makes canonical without importing it leaves the account trie and the root
-    /// mapping an ordinary import of the same block gives: the recipient's balance, the sender's nonce and the trie root
-    /// match a second node that imported the block, and the mapping is written to the node's managed database, with
-    /// nothing left owed for the block (both read back from that database, not from a node reopened over it). The next
-    /// block then builds and imports over it.
-    /// </summary>
-    [Test]
-    public async Task A_committed_block_gets_the_accounts_and_root_mapping_its_import_gives()
-    {
-        await using ArkivHost committing = await ArkivHost.Start();
-        await using ArkivHost importing = await ArkivHost.Start();
-        BlockHeader genesis = committing.BlockTree.Head!.Header;
-
-        ResultWrapper<Hash256> committed = await committing.Testing.testing_commitBlockV1(ArkivHost.NextAttributes(genesis), [Encode(Transfer(Sender, 0, Recipient, 5))], null);
-        Assert.That(committed.Result.ResultType, Is.EqualTo(ResultType.Success), committed.Result.Error);
-        Block block = committing.BlockTree.FindBlock(committed.Data)!;
-        await importing.Import(block);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(committing.BlockTree.Head!.Hash, Is.EqualTo(block.Hash));
-            Assert.That(committing.TrieAccount(block.Header, Recipient), Is.EqualTo(importing.TrieAccount(block.Header, Recipient)));
-            Assert.That(committing.TrieAccount(block.Header, Recipient).Balance, Is.EqualTo(committing.TrieAccount(genesis, Recipient).Balance + 5));
-            Assert.That(committing.TrieAccount(block.Header, Sender.Address).Nonce, Is.EqualTo(1));
-            Assert.That(committing.TrieAccount(block.Header, Sender.Address), Is.EqualTo(importing.TrieAccount(block.Header, Sender.Address)));
-            Assert.That(committing.Chain.TrieRootOf(block.Hash), Is.EqualTo(importing.Chain.TrieRootOf(block.Hash)).And.Not.Null);
-            Assert.That(WrittenRoot(committing, block.Hash!), Is.EqualTo(importing.Chain.TrieRootOf(block.Hash)), "written");
-            Assert.That(OwedRoot(committing, block.Hash!), Is.Null, "settled: nothing is left owed");
-        }
-
-        Block next = await committing.ProduceAndImport(Transfer(Sender, 1, Recipient, 1));
-        await importing.Import(next);
-        Assert.That(committing.TrieAccount(next.Header, Recipient), Is.EqualTo(importing.TrieAccount(next.Header, Recipient)));
-    }
-
-    /// <summary>
-    /// A <c>testing_commitBlockV1</c> list the block cannot carry (one transfer the executor refuses for its nonce) is
-    /// refused, and the block built for it is not kept: the canonical head and its accounts stay as they were, and the
-    /// candidate is not mapped. The same block, built again by <c>testing_buildBlockV1</c> from the list it could carry,
-    /// has the candidate's hash; committed from that list, it is kept and mapped.
-    /// </summary>
-    [Test]
-    public async Task A_refused_commit_keeps_the_head_and_maps_nothing()
-    {
-        await using ArkivHost host = await ArkivHost.Start();
-        BlockHeader head = host.BlockTree.Head!.Header;
-        (bool, UInt256, ulong)[] accounts = [.. new[] { Sender.Address, Other.Address, Recipient }.Select(a => host.TrieAccount(head, a))];
-        PayloadAttributes attributes = ArkivHost.NextAttributes(head);
-        byte[] taken = Encode(Transfer(Other, 0, Recipient, 7));
-
-        ResultWrapper<Hash256> refused = await host.Testing.testing_commitBlockV1(attributes, [taken, Encode(Transfer(Sender, 5, Recipient, 1))], null);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(refused.Result.ResultType, Is.EqualTo(ResultType.Failure));
-            Assert.That(refused.ErrorCode, Is.EqualTo(ErrorCodes.InvalidInput));
-        }
-        ResultWrapper<object> built = await host.Testing.testing_buildBlockV1(head.Hash!, attributes, [taken], null);
-        Block candidate = ((GetPayloadV5Result)built.Data).ExecutionPayload.TryGetBlock().Data!;
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(host.BlockTree.Head!.Hash, Is.EqualTo(head.Hash));
-            Assert.That(new[] { Sender.Address, Other.Address, Recipient }.Select(a => host.TrieAccount(head, a)), Is.EqualTo(accounts));
-            Assert.That(host.Chain.TrieRootOf(candidate.Hash), Is.Null, "the refused candidate is not mapped");
-            Assert.That(OwedRoot(host, candidate.Hash!), Is.Null, "dropped: nothing is left owed");
-        }
-
-        ResultWrapper<Hash256> committed = await host.Testing.testing_commitBlockV1(attributes, [taken], null);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(committed.Data, Is.EqualTo(candidate.Hash), "the candidate the refused call built");
-            Assert.That(host.Chain.TrieRootOf(candidate.Hash), Is.Not.Null);
-            Assert.That(WrittenRoot(host, candidate.Hash!), Is.EqualTo(host.Chain.TrieRootOf(candidate.Hash)), "written");
-            Assert.That(OwedRoot(host, candidate.Hash!), Is.Null, "settled: nothing is left owed");
+            Assert.That(builtRoot, Is.Null, "built, not imported");
+            Assert.That(nextBuiltRoot, Is.Null, "built by the testing namespace, not imported");
+            Assert.That(WrittenRoot(host, block.Hash!), Is.Not.Null.And.EqualTo(host.Chain.TrieRootOf(block.Hash)), "imported");
+            Assert.That(WrittenRoot(host, next.Hash!), Is.Not.Null.And.EqualTo(host.Chain.TrieRootOf(next.Hash)), "imported");
+            Assert.That(host.TrieAccount(block.Header, Recipient).Balance, Is.EqualTo(host.TrieAccount(genesis, Recipient).Balance + 5));
+            Assert.That(host.TrieAccount(next.Header, Recipient), Is.EqualTo(host.TrieAccount(block.Header, Recipient)));
+            Assert.That(host.TrieAccount(next.Header, Sender.Address).Nonce, Is.EqualTo(1));
         }
     }
-
-    /// <summary>
-    /// A block <c>testing_commitBlockV1</c> made canonical keeps its root mapping though writing the mapping failed once
-    /// the block was canonical (the call then ends with that storage error): a chain opened afterwards over the node's
-    /// store and a copy of its managed database, as it was when the call ended, reads the block's root. Without the
-    /// failure, the same.
-    /// </summary>
-    [TestCase(true)]
-    [TestCase(false)]
-    public async Task A_committed_block_keeps_its_root_though_writing_it_failed(bool fail)
-    {
-        ArkivRootMapTests.RootWriteFailingDb db = new();
-        MemDb copy;
-        string store = Path.Combine(Path.GetTempPath(), $"arkiv-committed-root-{Guid.NewGuid():N}");
-        Hash256 hash;
-        Hash256? root;
-        try
-        {
-            await using (ArkivHost host = await ArkivHost.Start(null, arkiv => arkiv.StoreDirectory = store, db))
-            {
-                BlockHeader genesis = host.BlockTree.Head!.Header;
-                db.FailNextRootWrite = fail;
-                string outcome;
-                try
-                {
-                    ResultWrapper<Hash256> committed = await host.Testing.testing_commitBlockV1(ArkivHost.NextAttributes(genesis), [Encode(Transfer(Sender, 0, Recipient, 1))], null);
-                    outcome = committed.Result.ResultType.ToString();
-                }
-                catch (IOException)
-                {
-                    outcome = "storage error";
-                }
-
-                Block head = host.BlockTree.Head!;
-                using (Assert.EnterMultipleScope())
-                {
-                    Assert.That(outcome, Is.EqualTo(fail ? "storage error" : nameof(ResultType.Success)));
-                    Assert.That(head.Number, Is.EqualTo(1), "canonical");
-                }
-                hash = head.Hash!;
-                root = host.Chain.TrieRootOf(hash);
-                copy = MemDb.CopyFrom(db);
-            }
-
-            ArkivConfig config = new() { Enabled = true, GenesisFile = ArkivHost.GenesisFile, StoreDirectory = store };
-            using ArkivChain reopened = new(config, new InitConfig(), copy, new Lazy<IBlockTree>(() => Substitute.For<IBlockTree>()), ArkivHost.Ecdsa, LimboLogs.Instance);
-            Assert.That(reopened.TrieRootOf(hash), Is.EqualTo(root).And.Not.Null);
-        }
-        finally
-        {
-            if (Directory.Exists(store)) Directory.Delete(store, recursive: true);
-        }
-    }
-
-    // Read-only runs---------------------------------------------------------------------------------------------------
 
     /// <summary>
     /// A read-only run of a block maps no root, and a refused witness changes no mapping. With "receipts", a receipt
-    /// regeneration runs each block read-only: a block <c>testing_commitBlockV1</c> made canonical, read before anything
-    /// is built over it (the store does not hold it yet, so its run is dry), keeps the mapping it was given and the
-    /// accounts under it, and a block that was only built, never imported, read the same way, stays unmapped. With
-    /// "witness", the reader runs no block: an Arkiv node refuses to build a witness (an
-    /// <see cref="RpcErrorException"/>, see <see cref="ArkivWitnessTests"/>) before the block is executed, and the case
-    /// checks what the refusals leave: the committed block's root, as read and as written, and its sender's nonce, and
-    /// no mapping for the built block.
+    /// regeneration runs each block read-only: an imported block keeps the mapping its import gave it and the accounts
+    /// under it, and a block that was only built, never imported, stays unmapped. With "witness", the reader runs no
+    /// block: an Arkiv node refuses to build a witness (an <see cref="RpcErrorException"/>, see
+    /// <see cref="ArkivWitnessTests"/>) before the block is executed, and the case checks what the refusals leave: the
+    /// imported block's root, as read and as written, and its sender's nonce, and no mapping for the built block.
     /// </summary>
     [TestCase("witness")]
     [TestCase("receipts")]
     public async Task A_read_only_run_maps_no_root(string reader)
     {
         await using ArkivHost host = await ArkivHost.Start();
-        BlockHeader genesis = host.BlockTree.Head!.Header;
-        ResultWrapper<Hash256> committed = await host.Testing.testing_commitBlockV1(ArkivHost.NextAttributes(genesis), [Encode(Transfer(Sender, 0, Recipient, 5))], null);
-        Assert.That(committed.Result.ResultType, Is.EqualTo(ResultType.Success), committed.Result.Error);
-        Block block = host.BlockTree.FindBlock(committed.Data)!;
+        Block block = await host.ProduceAndImport(Transfer(Sender, 0, Recipient, 5));
         Hash256 root = host.Chain.TrieRootOf(block.Hash)!;
 
         ReadOnlyRun(host, block, reader);
@@ -403,18 +241,10 @@ public sealed class ArkivProducerTests
     }
 
     /// <summary>The trie root written for <paramref name="blockHash"/> to <paramref name="host"/>'s managed database, read from it directly.</summary>
-    private static Hash256? WrittenRoot(ArkivHost host, Hash256 blockHash) => Read(host, 0x02, blockHash);
-
-    /// <summary>
-    /// The trie root a kept build of <paramref name="blockHash"/> still owes in <paramref name="host"/>'s managed database
-    /// (written before its block could become canonical, gone once the build is settled), read from it directly.
-    /// </summary>
-    private static Hash256? OwedRoot(ArkivHost host, Hash256 blockHash) => Read(host, 0x06, blockHash);
-
-    private static Hash256? Read(ArkivHost host, byte prefix, Hash256 blockHash)
+    private static Hash256? WrittenRoot(ArkivHost host, Hash256 blockHash)
     {
         // The managed database's key for a block's mapping: its prefix, then the block hash.
-        byte[] key = [prefix, .. blockHash.Bytes];
+        byte[] key = [0x02, .. blockHash.Bytes];
         return host.Container.ResolveKeyed<IDb>(ArkivModule.DbName).Get(key) is { } root ? new Hash256(root) : null;
     }
 
@@ -422,31 +252,20 @@ public sealed class ArkivProducerTests
 
     /// <summary>
     /// Payload attributes carrying a consensus-layer withdrawal, which every Arkiv import refuses, get no block from
-    /// either testing method, with an explicit list (empty or not) or from the candidates: nothing is built, committed
-    /// or mapped, and the head stays. With an empty withdrawal list the same calls build and commit the block.
+    /// <c>testing_buildBlockV1</c>. With an empty withdrawal list the same call builds one.
     /// </summary>
-    [TestCase(1, "", false)]
-    [TestCase(1, "a", false)]
-    [TestCase(1, null, false)]
-    [TestCase(0, "", true)]
-    public async Task A_testing_block_with_a_withdrawal_is_refused_as_its_import_refuses_it(int withdrawals, string? listed, bool accepted)
+    [TestCase(1, false)]
+    [TestCase(0, true)]
+    public async Task A_testing_block_with_a_withdrawal_is_refused_as_its_import_refuses_it(int withdrawals, bool accepted)
     {
         await using ArkivHost host = await ArkivHost.Start();
         BlockHeader genesis = host.BlockTree.Head!.Header;
         PayloadAttributes attributes = ArkivHost.NextAttributes(genesis);
         attributes.Withdrawals = [.. Enumerable.Range(0, withdrawals).Select(static i => new Withdrawal { Index = (ulong)i, ValidatorIndex = 1, Address = Recipient, AmountInGwei = 1 })];
-        byte[][]? list = listed?.Select(_ => Encode(Transfer(Sender, 0, Recipient, 1))).ToArray();
 
-        ResultWrapper<object> built = await host.Testing.testing_buildBlockV1(genesis.Hash!, attributes, list, null);
-        ResultWrapper<Hash256> committed = await host.Testing.testing_commitBlockV1(attributes, list, null);
+        ResultWrapper<object> built = await host.Testing.testing_buildBlockV1(genesis.Hash!, attributes, null);
 
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(built.Result.ResultType, Is.EqualTo(accepted ? ResultType.Success : ResultType.Failure), built.Result.Error);
-            Assert.That(committed.Result.ResultType, Is.EqualTo(accepted ? ResultType.Success : ResultType.Failure), committed.Result.Error);
-            Assert.That(host.BlockTree.Head!.Number, Is.EqualTo(accepted ? 1 : 0));
-            if (accepted) Assert.That(host.Chain.TrieRootOf(committed.Data), Is.Not.Null);
-        }
+        Assert.That(built.Result.ResultType, Is.EqualTo(accepted ? ResultType.Success : ResultType.Failure), built.Result.Error);
     }
 
     // Forkchoice-------------------------------------------------------------------------------------------------------
@@ -531,8 +350,6 @@ public sealed class ArkivProducerTests
     }
 
     // Helpers ---------------------------------------------------------------------------------------------------------
-
-    private static byte[] Encode(Transaction tx) => TxDecoder.Instance.Encode(tx, RlpBehaviors.SkipTypedWrapping);
 
     private static Transaction Transfer(PrivateKey from, ulong nonce, Address to, UInt256 value, byte[]? data = null) => Build.A.Transaction
         .WithType(TxType.EIP1559)

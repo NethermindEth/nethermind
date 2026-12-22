@@ -15,8 +15,7 @@ namespace Nethermind.Arkiv;
 /// import. Disposed with no call to <see cref="Accept"/>, the block is refused: nothing of it is adopted or published,
 /// the root mappings staged through it are dropped, and its hold, never adoptable unaccepted, serves a later import of
 /// the same block or goes with the next adoption at its height (a call to <see cref="Accept"/> that failed may have
-/// left more behind: see there). The root mappings are the import's own: another import or build of the same block,
-/// accepted or refused, neither persists nor drops them. One owner; not thread-safe.
+/// left more behind: see there). One owner; not thread-safe.
 /// </summary>
 public sealed class ArkivImport : IDisposable
 {
@@ -43,16 +42,15 @@ public sealed class ArkivImport : IDisposable
     public ArkivBlockResult Result { get; }
 
     /// <summary>
-    /// Stages, as this import's own, that block <paramref name="blockHash"/> has local account trie root
-    /// <paramref name="trieRoot"/>: persisted by <see cref="Accept"/>, dropped by <see cref="Dispose"/> if not written by
-    /// then. Until then <see cref="ArkivChain.TrieRootOf"/> reads it while it is the block's mapping staged last and no
-    /// persisted mapping of the block is cached. <see cref="Execution.ArkivBlockProcessor"/> maps nothing through a
+    /// Stages that block <paramref name="blockHash"/> has local account trie root <paramref name="trieRoot"/>: persisted
+    /// by <see cref="Accept"/>, dropped by <see cref="Dispose"/> if not written by then. Until then
+    /// <see cref="ArkivChain.TrieRootOf"/> reads it while no persisted mapping of the block is cached. <see cref="Execution.ArkivBlockProcessor"/> maps nothing through a
     /// read-only run's import, so such a run leaves no mapping, staged or persisted.
     /// </summary>
     public void MapRoot(Hash256 blockHash, Hash256 trieRoot)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        _chain.StageRoot(blockHash, trieRoot, this);
+        _chain.StageRoot(blockHash, trieRoot);
         List<Hash256> staged = _stagedRoots ??= [];
         if (!staged.Contains(blockHash)) staged.Add(blockHash);
     }
@@ -75,7 +73,7 @@ public sealed class ArkivImport : IDisposable
         // A mapping leaves the list only once it is written.
         while (_stagedRoots is [Hash256 blockHash, ..] staged)
         {
-            _chain.AcceptRoot(blockHash, this);
+            _chain.AcceptRoot(blockHash);
             staged.RemoveAt(0);
         }
         _accepted = true;
@@ -92,7 +90,7 @@ public sealed class ArkivImport : IDisposable
         if (_disposed) return;
         _disposed = true;
         if (_stagedRoots is null) return;
-        foreach (Hash256 blockHash in _stagedRoots) _chain.DiscardRoot(blockHash, this);
+        foreach (Hash256 blockHash in _stagedRoots) _chain.DiscardRoot(blockHash);
         _stagedRoots = null;
     }
 }
