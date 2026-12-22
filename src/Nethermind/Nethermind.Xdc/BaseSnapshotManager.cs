@@ -151,7 +151,7 @@ internal abstract class BaseSnapshotManager<TSnapshot> : ISnapshotManager
 
         if (gapBlockHeader.Hash is null || !_blockTree.WasProcessed(gapBlockHeader.Number, gapBlockHeader.Hash))
         {
-            if (_logger.IsWarn) _logger.Warn($"Cannot recover snapshot for block {gapBlockHeader.Number} ({gapBlockHeader.Hash}): block not processed");
+            if (_logger.IsDebug) _logger.Debug($"Cannot recover snapshot for block {gapBlockHeader.Number} ({gapBlockHeader.Hash}): block not processed");
             return null;
         }
 

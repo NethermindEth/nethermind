@@ -15,9 +15,11 @@ using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.Discovery;
 using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.Spec;
+using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.StateTransition.Shuffling;
 using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
+using Nethermind.BeaconChain.Types;
 using Nethermind.BeaconChain.ValidatorApi;
 using Nethermind.BeaconChain.ValidatorApi.AggregatorDuties;
 using Nethermind.BeaconChain.ValidatorApi.AttesterDuties;
@@ -101,6 +103,24 @@ public class BeaconChainModule : Module
             .AddSingleton<BeaconP2P>()
             .Bind<IBeaconP2P, BeaconP2P>()
             .AddSingleton<BeaconDiscovery>()
+            .AddSingleton<GossipSeen>()
+            .Bind<IGossipSeen, GossipSeen>()
+            .AddSingleton<GossipRules>()
+            .AddSingleton<BeaconBlockGossipHandler>()
+            .Bind<IGossipMessageHandler<ForkedSignedBeaconBlock.OfFulu>, BeaconBlockGossipHandler>()
+            .Bind<IGossipMessageHandler<ForkedSignedBeaconBlock.OfGloas>, BeaconBlockGossipHandler>()
+            .AddSingleton<AggregateGossipHandler>()
+            .Bind<IGossipMessageHandler<SignedAggregateAndProof>, AggregateGossipHandler>()
+            .Bind<IGossipMessageHandler<SignedAggregateAndProofGloas>, AggregateGossipHandler>()
+            .AddSingleton<AttesterSlashingGossipHandler>()
+            .Bind<IGossipMessageHandler<AttesterSlashing>, AttesterSlashingGossipHandler>()
+            .Bind<IGossipMessageHandler<AttesterSlashingGloas>, AttesterSlashingGossipHandler>()
+            .AddSingleton<ExecutionPayloadEnvelopeGossipHandler>()
+            .Bind<IGossipMessageHandler<SignedExecutionPayloadEnvelope>, ExecutionPayloadEnvelopeGossipHandler>()
+            .AddSingleton<PayloadAttestationGossipHandler>()
+            .Bind<IGossipMessageHandler<PayloadAttestationMessage>, PayloadAttestationGossipHandler>()
+            .AddSingleton<AttestationGossipHandler>()
+            .Bind<IGossipMessageHandler<GossipAttestation>, AttestationGossipHandler>()
             .AddSingleton<GossipRouter>()
             .Bind<IGossipRouter, GossipRouter>()
             .AddSingleton<AttestationPool>()
@@ -113,6 +133,7 @@ public class BeaconChainModule : Module
             .AddSingleton<RangeSync>()
             .AddSingleton<ColumnBackfill>()
             .AddSingleton<BeaconSyncOrchestrator>()
+            .Bind<IGossipConsumer, BeaconSyncOrchestrator>()
             .AddSingleton<ForkChoiceSnapshotHolder>()
             .AddSingleton<ProposerLookaheadHolder>()
             .AddSingleton<ValidatorApiHead>()

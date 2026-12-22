@@ -608,7 +608,7 @@ public class GloasBlockImporterTests
         SignedGloasChain.Block second = _chain.Next(first, ForkSlot + 1, full: false, 0xA2);
         Import(importer, first, second);
         GossipRouter router = BeaconTestServices.CreateGossipRouter(_chain.Spec, clock, store);
-        router.PayloadAttestationMessageReceived += (vote, _) => importer.OnGossipPayloadAttestation(vote);
+        router.Consumer().PayloadAttestationMessageReceived += (vote, _) => importer.OnGossipPayloadAttestation(vote);
         importer.ComputeHead();
         ulong member = second.PostState.GetPtc(ForkSlot + 1, _chain.Spec).Indices![0];
         PayloadAttestationMessage genuine = PtcVote(second, member, payloadPresent: true);
@@ -623,8 +623,8 @@ public class GloasBlockImporterTests
         }
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That(RefusedByForkChoice("gossip_payload_attestation") - refusedBefore, Is.EqualTo(GossipRouter.PayloadAttestationVerifyAttempts), "the pair's verify attempts");
-        Assert.That(router.GetDropCount(GossipDropReason.Duplicate), Is.EqualTo(forgeries - GossipRouter.PayloadAttestationVerifyAttempts));
+        Assert.That(RefusedByForkChoice("gossip_payload_attestation") - refusedBefore, Is.EqualTo(GossipSeen.PayloadAttestationVerifyAttempts), "the pair's verify attempts");
+        Assert.That(router.GetDropCount(GossipDropReason.Duplicate), Is.EqualTo(forgeries - GossipSeen.PayloadAttestationVerifyAttempts));
         Assert.That(importer.OnGossipPayloadAttestation(genuine), Is.True, "fixture: the genuine vote verifies when it reaches fork choice");
     }
 
@@ -641,12 +641,12 @@ public class GloasBlockImporterTests
         GossipRouter router = BeaconTestServices.CreateGossipRouter(_chain.Spec, clock, store);
         int accepted = 0;
         importer.ComputeHead();
-        router.PayloadAttestationMessageReceived += (vote, _) =>
+        router.Consumer().PayloadAttestationMessageReceived += (vote, _) =>
         {
             if (importer.OnGossipPayloadAttestation(vote) == true)
             {
                 accepted++;
-                router.MarkPayloadAttestationVerified(vote);
+                router.Seen().MarkPayloadAttestationVerified(vote);
             }
         };
         ulong member = second.PostState.GetPtc(ForkSlot + 1, _chain.Spec).Indices![0];

@@ -280,7 +280,11 @@ public class BeaconDiscoveryTests
 
         using CancellationTokenSource stopCandidates = CancellationTokenSource.CreateLinkedTokenSource(token);
         await using IAsyncEnumerator<BeaconPeerCandidate> candidates = discovery.DiscoverPeers(stopCandidates.Token).GetAsyncEnumerator(stopCandidates.Token);
+        // Configured bootnodes are dial candidates without liveness proof; only saved hints must wait for live admission.
+        string bootnodePeerId = BeaconDiscovery.DerivePeerId(bootnode.Enr!.GetObj<CompressedPublicKey>(EnrContentKey.SecP256k1)!);
         Task<bool> nextCandidate = candidates.MoveNextAsync().AsTask();
+        while (nextCandidate is { IsCompletedSuccessfully: true, Result: true } && candidates.Current.PeerId == bootnodePeerId)
+            nextCandidate = candidates.MoveNextAsync().AsTask();
         bool offeredWithoutLiveAdmission = nextCandidate.IsCompleted;
         await stopCandidates.CancelAsync();
         try { await nextCandidate; }

@@ -42,7 +42,7 @@ namespace Nethermind.Consensus.AuRa.Transactions
 
         public IEnumerable<MempoolTransaction> GetTransactions(BlockHeader parent, BlockHeader targetBlock, ulong gasLimit, PayloadAttributes? payloadAttribute, bool filterSources)
         {
-            if (_contracts.TryGetForBlock(parent.Number + 1, out IRandomContract contract))
+            if (_contracts.TryGetForBlock(parent.Number + 1, out IRandomContract? contract))
             {
                 Transaction? tx = GetTransaction(contract, parent);
                 if (tx is not null)
@@ -80,7 +80,7 @@ namespace Nethermind.Consensus.AuRa.Transactions
                             byte[] bytes;
                             try
                             {
-                                PrivateKey privateKey = _signer.Key;
+                                PrivateKey? privateKey = _signer.Key;
                                 if (privateKey is not null)
                                 {
                                     using (privateKey)

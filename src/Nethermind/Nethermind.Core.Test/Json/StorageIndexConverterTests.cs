@@ -82,4 +82,25 @@ public class StorageIndexConverterTests
     [Test]
     public void Storage_keys_read_empty_hex_as_zero() =>
         Assert.That(JsonSerializer.Deserialize<StorageKeys>("[\"0x\"]")!.ToArray(), Is.EqualTo(new[] { UInt256.Zero }));
+
+    [Test]
+    public void Storage_keys_honor_reader_options_in_a_stringified_array()
+    {
+        JsonSerializerOptions options = new() { AllowTrailingCommas = true, ReadCommentHandling = JsonCommentHandling.Skip };
+        string json = JsonSerializer.Serialize("""[/*key*/"0x2",]""");
+        Assert.That(JsonSerializer.Deserialize<StorageKeys>(json, options)!.ToArray(), Is.EqualTo(new UInt256[] { 2 }));
+    }
+
+    [Test]
+    public void Storage_keys_read_an_array_written_as_a_string_once()
+    {
+        string array = JsonSerializer.Serialize("[\"0x2\",\"0x1\"]");
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(JsonSerializer.Deserialize<StorageKeys>(array)!.ToArray(), Is.EqualTo(new UInt256[] { 2, 1 }));
+            Assert.That(() => JsonSerializer.Deserialize<StorageKeys>(JsonSerializer.Serialize(array)), Throws.InstanceOf<JsonException>(),
+                "a string that holds a string is not read again");
+        }
+    }
 }
