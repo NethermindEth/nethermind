@@ -725,7 +725,7 @@ public class ArkivChainTests
         config.StoreDirectory = Path.Combine(_directory, "link");
         Directory.CreateSymbolicLink(config.StoreDirectory, volume);
         using ArkivChain chain = RabdiFixture.OpenChain(config, new InitConfig { BaseDbPath = _directory }, _db, RabdiFixture.BlockTreeOver(_tree));
-        for (int n = 1; n <= 8; n++) chain.Execute(B(n), commit: true);
+        for (int n = 1; n <= 8; n++) chain.ExecuteAndCopy(B(n));
         Block fork = RabdiFixture.Sibling(B(7));
         _tree[fork.Hash!] = fork;
 

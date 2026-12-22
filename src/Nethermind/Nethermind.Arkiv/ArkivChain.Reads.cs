@@ -224,8 +224,6 @@ public sealed partial class ArkivChain
     private static ArkivNativeException NativeHeadError(Hash256 expected) =>
         new(ArkivStatus.Internal, $"{CallHeadOnly}. The native store head does not match the expected state head {expected}.");
 
-    private static ulong NativeCommit(ulong handle) => BinaryPrimitives.ReadUInt64LittleEndian(ArkivNative.Head(handle));
-
     /// <summary>An account at the store's head, which can be one block past <see cref="Head"/> while an adoption is unrecorded.</summary>
     public (bool Exists, UInt256 Balance, ulong Nonce) Account(Address address)
     {
