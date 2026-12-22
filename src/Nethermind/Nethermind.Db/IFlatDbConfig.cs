@@ -120,7 +120,7 @@ public interface IFlatDbConfig : IConfig
     FlatLayout Layout { get; set; }
 
     /// <summary>Elide trie leaves by default for new Flat databases. Existing databases retain their layout unless conversion is enabled.</summary>
-    [ConfigItem(Description = "Leave trie leaves out of the trie columns of a new `Flat` layout DB and rebuild each from the flat columns on read: storage leaves are not stored, and state leaves are stored as a 33-byte stub holding the account hash. The default (null) enables this for new Flat DBs. Existing DBs keep their layout unless ConvertTrieLayout is enabled. Older clients reject DBs that use this format.", DefaultValue = "null")]
+    [ConfigItem(Description = "Leave trie leaves out of the trie columns of a new `Flat` layout DB and rebuild each from the flat columns on read: storage leaves are not stored, and state leaves are stored as a 33-byte stub holding the account hash. A DB that elides storage leaves keys its storage slots by the full address hash; with HistoryEnabled, which reads the split keys, storage leaves are stored. The default (null) enables this for new Flat DBs. Existing DBs keep their layout unless ConvertTrieLayout is enabled. Older clients reject DBs that use this format.", DefaultValue = "null")]
     bool? ElideTrieLeaves { get; set; }
 
     /// <summary>Leave storage trie nodes over at most this many slots out of a new Flat database. 16 by default for new Flat databases.</summary>
@@ -128,7 +128,7 @@ public interface IFlatDbConfig : IConfig
     int? StorageTrieBucketSize { get; set; }
 
     /// <summary>Convert an existing database to the configured leaf layout at startup. Disabled by default.</summary>
-    [ConfigItem(Description = "At startup, rewrite the trie columns of an existing `Flat` layout DB to the configured ElideTrieLeaves and StorageTrieBucketSize when they elide more than the DB does. The pass deletes storage leaves and, with StorageTrieBucketSize, storage bucket nodes, replaces state leaves with stubs, compacts the changed columns and records the new layout before block processing and JSON-RPC start; on mainnet it saves about 105 GB and takes about 20 minutes, or about 175 GB and 29 minutes with a bucket size of 16. It needs the trie node log off and no state migration running.", DefaultValue = "false")]
+    [ConfigItem(Description = "At startup, rewrite the trie columns of an existing `Flat` layout DB to the configured ElideTrieLeaves and StorageTrieBucketSize when they elide more than the DB does. The pass replaces state leaves with stubs, deletes storage leaves and, with StorageTrieBucketSize, storage bucket nodes only in a DB that keys storage slots by the full address hash (a DB created with storage leaf elision), compacts the changed columns and records the new layout before block processing and JSON-RPC start. It needs the trie node log off and no state migration running.", DefaultValue = "false")]
     bool ConvertTrieLayout { get; set; }
 
     [ConfigItem(Description = "Max in flight compact job", DefaultValue = "32")]

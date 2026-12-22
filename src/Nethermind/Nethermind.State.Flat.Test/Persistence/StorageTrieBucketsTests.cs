@@ -29,6 +29,7 @@ public class StorageTrieBucketsTests
     private const int BucketSize = 16;
     private static readonly ValueHash256 Contract = TestItem.AddressA.ToAccountPath;
     private static readonly FlatTrieLayout BucketLayout = new(ElideStorageLeaves: true, ElideStateLeaves: false, BucketSize);
+    private static readonly FlatTrieLayout FullWithFullAddressKeys = FlatTrieLayout.Full with { FullAddressStorageKeys = true };
 
     [Test]
     public void Rebuilds_every_storage_node_of_a_bucket_from_flat_storage([Values(1, 2, 5, 16, 17, 60)] int slots)
@@ -202,7 +203,7 @@ public class StorageTrieBucketsTests
     public void Conversion_deletes_every_bucket_node_of_accounts_sharing_a_key_prefix()
     {
         using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
-        IPersistence fullPersistence = new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance);
+        IPersistence fullPersistence = new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance, trieLayout: FullWithFullAddressKeys);
         (ValueHash256 Address, int Slots)[] accounts =
         [
             (new ValueHash256("0xaabbccdd01000000000000000000000000000000000000000000000000000000"), 300),
@@ -223,7 +224,7 @@ public class StorageTrieBucketsTests
             }
         }
 
-        new FlatTrieLayoutConverter(db, LimboLogs.Instance).Convert(FlatTrieLayout.Full, BucketLayout);
+        new FlatTrieLayoutConverter(db, LimboLogs.Instance).Convert(FullWithFullAddressKeys, BucketLayout);
 
         IPersistence persistence = CreatePersistence(db);
         Assert.That(StoredNodeCount(db), Is.EqualTo(expectedStored));
@@ -350,14 +351,14 @@ public class StorageTrieBucketsTests
         }
         else
         {
-            IPersistence full = new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance);
+            IPersistence full = new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance, trieLayout: FullWithFullAddressKeys);
             using (IPersistence.IWriteBatch batch = SyncBatch(full))
             {
                 WriteSlots(batch, Contract, slots);
                 WriteNodes(batch, Contract, nodes);
             }
 
-            new FlatTrieLayoutConverter(db, LimboLogs.Instance).Convert(FlatTrieLayout.Full, BucketLayout);
+            new FlatTrieLayoutConverter(db, LimboLogs.Instance).Convert(FullWithFullAddressKeys, BucketLayout);
         }
 
         TreePath padded = new(SlotKey(paddedSlot), 64);

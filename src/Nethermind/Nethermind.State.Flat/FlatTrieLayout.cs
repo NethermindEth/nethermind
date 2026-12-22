@@ -29,6 +29,16 @@ public sealed record FlatTrieLayout(bool ElideStorageLeaves, bool ElideStateLeav
     private const byte EncodingVersion = 1;
     private const byte StorageLeavesFlag = 1;
     private const byte StateLeavesFlag = 2;
+    private const byte FullAddressStorageKeysFlag = 4;
+
+    /// <summary>Flat storage keys start with the whole 20-byte address hash, not with its first 4 bytes.</summary>
+    /// <remarks>
+    /// A storage leaf is rebuilt from a range read of the flat slots under its path. With the whole address leading the key,
+    /// that range holds only the slots of the leaf's account; with only 4 bytes leading, it holds the slots of every account
+    /// that shares them. So <see cref="ElideStorageLeaves"/> needs these keys, and only a new DB gets them, as the flat
+    /// columns are not rewritten. The default follows <see cref="ElideStorageLeaves"/>.
+    /// </remarks>
+    public bool FullAddressStorageKeys { get; init; } = ElideStorageLeaves;
 
     /// <summary>Every trie node is stored, as by a DB created before the layout was configurable.</summary>
     public static readonly FlatTrieLayout Full = new(false, false);
@@ -37,6 +47,7 @@ public sealed record FlatTrieLayout(bool ElideStorageLeaves, bool ElideStateLeav
     public int ElidedStorageSlots => StorageTrieBucketSize > 0 ? StorageTrieBucketSize : ElideStorageLeaves ? 1 : 0;
 
     /// <summary>The layout <paramref name="config"/> asks a new DB to use; an unset flag elides.</summary>
+    /// <remarks>Flat history reads the flat storage column with split keys, so with history on, storage leaves are stored.</remarks>
     /// <exception cref="InvalidConfigurationException"><see cref="IFlatDbConfig.StorageTrieBucketSize"/> is out of range, or set with trie leaves stored.</exception>
     public static FlatTrieLayout FromConfig(IFlatDbConfig config)
     {
@@ -49,7 +60,7 @@ public sealed record FlatTrieLayout(bool ElideStorageLeaves, bool ElideStateLeav
             throw new InvalidConfigurationException(
                 $"{nameof(IFlatDbConfig)}.{nameof(IFlatDbConfig.StorageTrieBucketSize)} elides storage leaves too, so it needs {nameof(IFlatDbConfig.ElideTrieLeaves)} unset or true.", -1);
 
-        return new(elide, elide, bucketSize);
+        return new(elide && !config.HistoryEnabled, elide, bucketSize);
     }
 
     /// <summary>Decides the layout of the flat DB: the recorded one, else the configured one for a new DB, which is then recorded.</summary>
@@ -59,8 +70,10 @@ public sealed record FlatTrieLayout(bool ElideStorageLeaves, bool ElideStateLeav
     /// the DB to a layout that elides more; otherwise changing the layout needs a resync from an empty DB. The same setting
     /// completes a conversion that a crash or a cancellation stopped part-way. A wipe for a
     /// resync keeps the record, like the other format markers. Only the <see cref="FlatLayout.Flat"/> key layout
-    /// implements elision; any other is <see cref="Full"/>.
+    /// implements elision; any other is <see cref="Full"/>. A conversion keeps the <see cref="FullAddressStorageKeys"/> of the
+    /// DB, so it elides storage leaves only in a DB that already has those keys.
     /// </remarks>
+    /// <exception cref="InvalidConfigurationException">The record is unknown, or the DB has full-address storage keys and flat history is on.</exception>
     public static FlatTrieLayout Resolve(IColumnsDb<FlatDbColumns> db, IFlatDbConfig config, ILogManager logManager, CancellationToken cancellationToken = default)
     {
         ILogger logger = logManager.GetClassLogger<FlatTrieLayout>();
@@ -78,6 +91,13 @@ public sealed record FlatTrieLayout(bool ElideStorageLeaves, bool ElideStateLeav
         FlatTrieLayout configured = FromConfig(config);
         IDb metadata = db.GetColumnDb(FlatDbColumns.Metadata);
         FlatTrieLayout? existing = BasePersistence.ReadTrieLayout(metadata) ?? (IsEmpty(db) ? null : Full);
+        if (existing is { FullAddressStorageKeys: true } && config.HistoryEnabled)
+        {
+            throw new InvalidConfigurationException(
+                $"Flat DB keys storage slots by the full address, which flat history cannot read. Set FlatDb.{nameof(IFlatDbConfig.HistoryEnabled)}=false, " +
+                "or delete the flat DB and resync with history on.", -1);
+        }
+
         bool canConvert = config.ConvertTrieLayout && !config.TrieNodeLogEnabled && BasePersistence.ReadMigrationCursor(metadata) is null;
         if (existing is not null && BasePersistence.ReadTrieLayoutConversion(metadata) is { } pendingFrom)
         {
@@ -92,30 +112,38 @@ public sealed record FlatTrieLayout(bool ElideStorageLeaves, bool ElideStateLeav
             }
         }
 
+        FlatTrieLayout target = existing is null ? configured
+            : new(configured.ElideStorageLeaves && existing.FullAddressStorageKeys, configured.ElideStateLeaves, configured.StorageTrieBucketSize) {FullAddressStorageKeys = existing.FullAddressStorageKeys };
         FlatTrieLayout layout;
         if (existing is null)
         {
             layout = configured;
             BasePersistence.WriteTrieLayout(metadata, layout);
+            if (config.ElideTrieLeaves is true && config.HistoryEnabled && logger.IsWarn)
+                logger.Warn("Flat history reads the flat storage column by split keys, so the new flat DB stores the storage trie leaves.");
         }
-        else if (existing == configured || !FlatTrieLayoutConverter.CanConvert(existing, configured))
+        else if (existing == target || !FlatTrieLayoutConverter.CanConvert(existing, target))
         {
             layout = existing;
-            if (existing != configured && logger.IsWarn)
-                logger.Warn($"Flat DB keeps its trie layout {existing}; the configured {configured} stores more trie nodes and needs a resync from an empty DB.");
+            if (existing != target && logger.IsWarn)
+                logger.Warn($"Flat DB keeps its trie layout {existing}; the configured {target} stores more trie nodes and needs a resync from an empty DB.");
         }
         else if (canConvert)
         {
-            new FlatTrieLayoutConverter(db, logManager).Convert(existing, configured, cancellationToken);
-            layout = configured;
+            new FlatTrieLayoutConverter(db, logManager).Convert(existing, target, cancellationToken);
+            layout = target;
         }
         else
         {
             layout = existing;
             if (logger.IsInfo)
-                logger.Info($"Flat DB trie layout is {existing}. FlatDb.{nameof(IFlatDbConfig.ConvertTrieLayout)}=true converts it to {configured} " +
-                    "at startup with the trie node log off and no state migration running; JSON-RPC is down until it ends.");
+                logger.Info($"Flat DB trie layout is {existing}. FlatDb.{nameof(IFlatDbConfig.ConvertTrieLayout)}=true converts it to {target} " +
+                    "with the trie node log off and no state migration running, at startup, with JSON-RPC down until it ends.");
         }
+
+        if (target.ElideStorageLeaves != configured.ElideStorageLeaves && logger.IsInfo)
+            logger.Info("Flat DB keeps its storage trie leaves, as it keys storage slots by a split address; a conversion stubs only its state leaves. " +
+                "Only a new flat DB elides storage leaves.");
 
         if (logger.IsInfo) logger.Info($"Flat DB trie layout: {layout}");
         FlatDbColumnSizes.Log(db, logger, "at startup");
@@ -133,18 +161,22 @@ public sealed record FlatTrieLayout(bool ElideStorageLeaves, bool ElideStateLeav
         return true;
     }
 
-    /// <summary>Encodes the layout as its metadata record: a version, the elision flags and the bucket size.</summary>
+    /// <summary>Encodes the layout as its metadata record: a version, the layout flags and the bucket size.</summary>
     internal byte[] Encode() =>
-        [EncodingVersion, (byte)((ElideStorageLeaves ? StorageLeavesFlag : 0) | (ElideStateLeaves ? StateLeavesFlag : 0)), (byte)StorageTrieBucketSize];
+        [EncodingVersion, (byte)((ElideStorageLeaves ? StorageLeavesFlag : 0) | (ElideStateLeaves ? StateLeavesFlag : 0) | (FullAddressStorageKeys ? FullAddressStorageKeysFlag : 0)), (byte)StorageTrieBucketSize];
 
-    /// <exception cref="InvalidConfigurationException">The record is not one this version writes.</exception>
+    /// <exception cref="InvalidConfigurationException">
+    /// The record is not one this version writes, such as one that elides storage leaves without <see cref="FullAddressStorageKeys"/>.
+    /// </exception>
     internal static FlatTrieLayout Decode(ReadOnlySpan<byte> record) =>
-        record is [EncodingVersion, var flags, var bucketSize] && (flags & ~(StorageLeavesFlag | StateLeavesFlag)) == 0
-            && bucketSize <= MaxStorageTrieBucketSize && (bucketSize == 0 || (flags & StorageLeavesFlag) != 0)
-            ? new FlatTrieLayout((flags & StorageLeavesFlag) != 0, (flags & StateLeavesFlag) != 0, bucketSize)
+        record is [EncodingVersion, var flags, var bucketSize]
+        && (flags & ~(StorageLeavesFlag | StateLeavesFlag | FullAddressStorageKeysFlag)) == 0
+        && bucketSize <= MaxStorageTrieBucketSize && (bucketSize == 0 || (flags & StorageLeavesFlag) != 0)
+        && ((flags & StorageLeavesFlag) == 0 || (flags & FullAddressStorageKeysFlag) != 0)
+            ? new FlatTrieLayout((flags & StorageLeavesFlag) != 0, (flags & StateLeavesFlag) != 0, bucketSize) { FullAddressStorageKeys = (flags & FullAddressStorageKeysFlag) != 0 }
             : throw new InvalidConfigurationException(
                 $"Flat DB metadata contains an unrecognized trie layout '{Convert.ToHexString(record)}'. The DB may be corrupt or was written by a newer version.", -1);
 
     public override string ToString() =>
-        $"{nameof(ElideStorageLeaves)}={ElideStorageLeaves}, {nameof(ElideStateLeaves)}={ElideStateLeaves}, {nameof(StorageTrieBucketSize)}={StorageTrieBucketSize}";
+        $"{nameof(ElideStorageLeaves)}={ElideStorageLeaves}, {nameof(ElideStateLeaves)}={ElideStateLeaves}, {nameof(StorageTrieBucketSize)}={StorageTrieBucketSize}, {nameof(FullAddressStorageKeys)}={FullAddressStorageKeys}";
 }

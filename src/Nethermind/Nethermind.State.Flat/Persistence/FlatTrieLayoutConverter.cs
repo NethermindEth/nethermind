@@ -33,8 +33,11 @@ public sealed class FlatTrieLayoutConverter(IColumnsDb<FlatDbColumns> db, ILogMa
     private readonly ILogger _logger = logManager.GetClassLogger<FlatTrieLayoutConverter>();
 
     /// <summary>Whether a DB in <paramref name="from"/> can be rewritten to <paramref name="to"/>: only more can be elided, never restored.</summary>
+    /// <remarks>The flat columns are not rewritten, so the storage key shape stays, and storage leaves are elided only with full-address keys.</remarks>
     public static bool CanConvert(FlatTrieLayout from, FlatTrieLayout to) =>
         from != to
+        && from.FullAddressStorageKeys == to.FullAddressStorageKeys
+        && (to.FullAddressStorageKeys || !to.ElideStorageLeaves)
         && (to.ElideStorageLeaves || !from.ElideStorageLeaves)
         && (to.ElideStateLeaves || !from.ElideStateLeaves)
         && to.ElidedStorageSlots >= from.ElidedStorageSlots
