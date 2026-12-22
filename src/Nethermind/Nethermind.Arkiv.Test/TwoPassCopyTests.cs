@@ -12,7 +12,7 @@ namespace Nethermind.Arkiv.Test;
 
 public class TwoPassCopyTests
 {
-    private const int Mib = 1 << 20;
+    private const int Block = TwoPassCopy.BlockSize;
 
     private string _directory = null!;
     private string Source => Path.Combine(_directory, "source");
@@ -46,7 +46,7 @@ public class TwoPassCopyTests
     public void The_second_pass_makes_the_copy_equal_the_source(string change, int rewritten)
     {
         string data = Path.Combine(Source, "data"), nested = Path.Combine(Source, "nested", "segment");
-        File.WriteAllBytes(data, Bytes(4 * Mib + 10));
+        File.WriteAllBytes(data, Bytes(4 * Block + 10));
         File.WriteAllBytes(nested, Bytes(100));
         File.WriteAllBytes(Path.Combine(Source, "left-out"), Bytes(7));
         TwoPassCopy copy = new(Source, Target, static file => file != "left-out");
@@ -57,13 +57,13 @@ public class TwoPassCopyTests
         {
             switch (change)
             {
-                case "one byte": Flip(writer, 2 * Mib - 1); break;
-                case "a byte of the last, partial block": Flip(writer, 4 * Mib + 9); break;
-                case "two blocks": Flip(writer, 0); Flip(writer, 3 * Mib); break;
-                case "grown within its last block": writer.SetLength(4 * Mib + 11); break;
-                case "grown by three blocks": writer.SetLength(7 * Mib + 1); break;
-                case "cut to the middle of a block": writer.SetLength(Mib + 5); break;
-                case "cut to whole blocks": writer.SetLength(2 * Mib); break;
+                case "one byte": Flip(writer, 2 * Block - 1); break;
+                case "a byte of the last, partial block": Flip(writer, 4 * Block + 9); break;
+                case "two blocks": Flip(writer, 0); Flip(writer, 3 * Block); break;
+                case "grown within its last block": writer.SetLength(4 * Block + 11); break;
+                case "grown by three blocks": writer.SetLength(7 * Block + 1); break;
+                case "cut to the middle of a block": writer.SetLength(Block + 5); break;
+                case "cut to whole blocks": writer.SetLength(2 * Block); break;
                 case "emptied": writer.SetLength(0); break;
                 case "a new file": File.WriteAllBytes(Path.Combine(Source, "nested", "newer"), Bytes(5)); break;
                 case "a removed file": File.Delete(nested); break;
@@ -82,7 +82,7 @@ public class TwoPassCopyTests
     [Test]
     public void A_cancelled_first_pass_stops()
     {
-        File.WriteAllBytes(Path.Combine(Source, "data"), Bytes(Mib));
+        File.WriteAllBytes(Path.Combine(Source, "data"), Bytes(Block));
         Assert.That(() => new TwoPassCopy(Source, Target, static _ => true).CopyAll(new CancellationToken(canceled: true)), Throws.InstanceOf<OperationCanceledException>());
     }
 

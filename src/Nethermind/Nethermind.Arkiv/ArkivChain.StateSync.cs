@@ -14,7 +14,6 @@ using Nethermind.Arkiv.Native;
 using Nethermind.Blockchain;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
-using Nethermind.Core.Extensions;
 
 namespace Nethermind.Arkiv;
 
@@ -164,7 +163,7 @@ public sealed partial class ArkivChain
                     _served.RemoveAt(_served.Count - 1);
                 }
             }
-            if (_logger.IsInfo) _logger.Info($"Arkiv: serving the state of block {block.ToString(BlockHeader.Format.Short)} to peers: {rows} rows, {bytes / (1024 * 1024)} MiB, made in {elapsed.Elapsed.TotalSeconds:N1} s; block import waited {locked.TotalMilliseconds:N0} ms while {changed} changed MiB were copied again");
+            if (_logger.IsInfo) _logger.Info($"Arkiv: serving the state of block {block.ToString(BlockHeader.Format.Short)} to peers: {rows} rows, {bytes / (1024 * 1024)} MiB, made in {elapsed.Elapsed.TotalSeconds:N1} s; block import waited {locked.TotalMilliseconds:N0} ms while {changed * (long)TwoPassCopy.BlockSize / (1024 * 1024)} MiB changed meanwhile were copied again");
         }
         catch (Exception e)
         {

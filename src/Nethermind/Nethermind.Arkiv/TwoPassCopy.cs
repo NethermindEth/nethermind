@@ -14,12 +14,13 @@ namespace Nethermind.Arkiv;
 
 /// <summary>
 /// Copies a directory whose files are still written to: <see cref="CopyAll"/> beside the writer, then, with the writer
-/// stopped, <see cref="CopyChanged"/>, after which the copy holds the files as they are at that moment.
+/// stopped, <see cref="CopyChanged"/>, after which the copy holds the files as they are at that moment. Only files whose
+/// path relative to the directory is <paramref name="included"/> belong to it.
 /// </summary>
-/// <param name="included">Which files, by their path relative to <paramref name="source"/>, belong to the copy.</param>
 internal sealed class TwoPassCopy(string source, string target, Func<string, bool> included)
 {
-    private const int BlockSize = 1 << 20;
+    // Small, as a commit rewrites pages all over the file, and the second pass writes whole blocks.
+    internal const int BlockSize = 1 << 16;
     private static readonly ParallelOptions Readers = new() { MaxDegreeOfParallelism = Math.Min(Environment.ProcessorCount, 8) };
 
     // Seeded per copy: whoever writes into the store cannot prepare two contents of a block with one hash.
