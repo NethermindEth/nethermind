@@ -3,6 +3,7 @@
 
 using System;
 using System.Buffers;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -14,16 +15,33 @@ using Nethermind.Db;
 
 namespace Nethermind.Blockchain.Historical;
 
-/// <summary>The values of a database keyed by block number and hash.</summary>
-/// <remarks>A key is the big-endian block number followed by the block hash, so the values are ordered by block number.</remarks>
-public sealed class BlockKeyedDb(IDb db) : IBlockKeyedStore
+/// <summary>The values of a database keyed by block number and hash, with those at or below the sync pivot in a historical store.</summary>
+/// <remarks>
+/// A database key is the big-endian block number followed by the block hash, so its values are ordered by block number.
+/// A value may move from the database to the historical store at any time, so lookups end with a second look there.
+/// </remarks>
+public sealed class BlockKeyedDb(IDb db, IHistoricalBlobStore historical) : IBlockKeyedStore
 {
     public const int KeyLength = sizeof(ulong) + Hash256.Size;
 
     /// <inheritdoc/>
     /// <remarks>Pins the value in the database when it can, until the memory is disposed.</remarks>
-    [SkipLocalsInit]
     public MemoryManager<byte>? Get(ulong blockNumber, in ValueHash256 blockHash)
+    {
+        MemoryManager<byte>? value = historical.Get(blockNumber, blockHash);
+        if (value is not null) return value;
+
+        value = GetFromDatabase(blockNumber, blockHash);
+        if (value is not null) return value;
+
+        return historical.Get(blockNumber, blockHash);
+    }
+
+    /// <summary>The value the historical store holds for the block, in memory that the caller disposes.</summary>
+    public MemoryManager<byte>? GetHistorical(ulong blockNumber, in ValueHash256 blockHash) => historical.Get(blockNumber, blockHash);
+
+    [SkipLocalsInit]
+    private MemoryManager<byte>? GetFromDatabase(ulong blockNumber, in ValueHash256 blockHash)
     {
         Span<byte> key = stackalloc byte[KeyLength];
         KeyValueStoreExtensions.GetBlockNumPrefixedKey(blockNumber, blockHash, key);
@@ -54,25 +72,7 @@ public sealed class BlockKeyedDb(IDb db) : IBlockKeyedStore
         }
     }
 
-    /// <summary>The value stored for the block, pinned in the database until <see cref="ReleasePinned"/>.</summary>
-    /// <param name="handle">The handle to release, or 0 when there is none.</param>
-    [SkipLocalsInit]
-    public ReadOnlySpan<byte> GetPinned(ulong blockNumber, in ValueHash256 blockHash, out nint handle)
-    {
-        Span<byte> key = stackalloc byte[KeyLength];
-        KeyValueStoreExtensions.GetBlockNumPrefixedKey(blockNumber, blockHash, key);
-        if (db is IReadOnlyNativeKeyValueStore native) return native.GetNativeSlice(key, out handle);
-
-        handle = 0;
-        return db.Get(key);
-    }
-
-    public void ReleasePinned(nint handle)
-    {
-        if (handle != 0) ((IReadOnlyNativeKeyValueStore)db).DangerousReleaseHandle(handle);
-    }
-
-    /// <summary>Decodes the values of a batch of blocks. A missing value leaves the default.</summary>
+    /// <summary>Decodes the values the database holds for a batch of blocks. A missing value leaves the default.</summary>
     public void GetMany<T, TDecoder>(ReadOnlySpan<(ulong Number, ValueHash256 Hash)> blocks, Span<T> values, TDecoder decoder)
         where TDecoder : IValueDecoder<T>
     {
@@ -101,8 +101,13 @@ public sealed class BlockKeyedDb(IDb db) : IBlockKeyedStore
     /// <inheritdoc cref="KeyValueStoreExtensions.PrefetchBlockNumPrefixed"/>
     public void Prefetch(ReadOnlySpan<(ulong Number, ValueHash256 Hash)> blocks) => KeyValueStoreExtensions.PrefetchBlockNumPrefixed(db, blocks);
 
+    public bool Contains(ulong blockNumber, in ValueHash256 blockHash) =>
+        historical.Contains(blockNumber, blockHash) || ContainsInDatabase(blockNumber, blockHash) || historical.Contains(blockNumber, blockHash);
+
+    public bool ContainsHistorical(ulong blockNumber, in ValueHash256 blockHash) => historical.Contains(blockNumber, blockHash);
+
     [SkipLocalsInit]
-    public bool Contains(ulong blockNumber, in ValueHash256 blockHash)
+    private bool ContainsInDatabase(ulong blockNumber, in ValueHash256 blockHash)
     {
         Span<byte> key = stackalloc byte[KeyLength];
         KeyValueStoreExtensions.GetBlockNumPrefixedKey(blockNumber, blockHash, key);
@@ -110,31 +115,51 @@ public sealed class BlockKeyedDb(IDb db) : IBlockKeyedStore
     }
 
     /// <inheritdoc/>
-    /// <remarks>Always writes.</remarks>
-    [SkipLocalsInit]
+    /// <remarks>Always writes: to the historical store if the block belongs there, else to the database.</remarks>
     public bool TryWrite(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> value, WriteFlags writeFlags)
+    {
+        if (!historical.TryWrite(blockNumber, blockHash, value, writeFlags)) WriteToDatabase(blockNumber, blockHash, value, writeFlags);
+        return true;
+    }
+
+    /// <inheritdoc cref="IBlockKeyedStore.TryWrite"/>
+    public bool TryWriteHistorical(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> value, WriteFlags writeFlags) =>
+        historical.TryWrite(blockNumber, blockHash, value, writeFlags);
+
+    /// <inheritdoc cref="IHistoricalBlobStore.TryBeginWrite"/>
+    public bool TryBeginHistoricalWrite(ulong blockNumber, in ValueHash256 blockHash, [NotNullWhen(true)] out IHistoricalBlobWriter? writer) =>
+        historical.TryBeginWrite(blockNumber, blockHash, out writer);
+
+    /// <summary>Stores the value in the database, even for a block that belongs in the historical store.</summary>
+    [SkipLocalsInit]
+    public void WriteToDatabase(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> value, WriteFlags writeFlags)
     {
         Span<byte> key = stackalloc byte[KeyLength];
         KeyValueStoreExtensions.GetBlockNumPrefixedKey(blockNumber, blockHash, key);
         db.PutSpan(key, value, writeFlags);
-        return true;
     }
 
+    /// <inheritdoc/>
+    /// <remarks>From the database first, so a value that is being moved to the historical store is not left behind.</remarks>
     [SkipLocalsInit]
     public void Delete(ulong blockNumber, in ValueHash256 blockHash)
     {
         Span<byte> key = stackalloc byte[KeyLength];
         KeyValueStoreExtensions.GetBlockNumPrefixedKey(blockNumber, blockHash, key);
         db.Remove(key);
+        historical.Delete(blockNumber, blockHash);
     }
 
-    /// <inheritdoc cref="KeyValueStoreExtensions.DeleteBlockNumberRange"/>
-    public void DeleteRange(ulong fromInclusive, ulong toExclusive) => db.DeleteBlockNumberRange(fromInclusive, toExclusive);
+    public void DeleteRange(ulong fromInclusive, ulong toExclusive)
+    {
+        db.DeleteBlockNumberRange(fromInclusive, toExclusive);
+        historical.DeleteRange(fromInclusive, toExclusive);
+    }
 
     /// <inheritdoc cref="KeyValueStoreExtensions.ReclaimBlockNumberRange"/>
     public void ReclaimRange(ulong fromInclusive, ulong toExclusive) => db.ReclaimBlockNumberRange(fromInclusive, toExclusive);
 
-    /// <summary>Iterates the keys and values in <c>[fromInclusive, toExclusive)</c>, including entries under other keys there.</summary>
+    /// <summary>Iterates the database keys and values in <c>[fromInclusive, toExclusive)</c>, including entries under other keys there.</summary>
     [SkipLocalsInit]
     public ISortedView GetViewBetween(ulong fromInclusive, ulong toExclusive)
     {
@@ -145,9 +170,13 @@ public sealed class BlockKeyedDb(IDb db) : IBlockKeyedStore
         return ((ISortedKeyValueStore)db).GetViewBetween(from, to);
     }
 
-    public void Flush() => db.FlushOrThrow();
+    public void Flush()
+    {
+        db.FlushOrThrow();
+        historical.Flush();
+    }
 
-    /// <summary>Syncs the write-ahead log, without flushing the memtables.</summary>
+    /// <summary>Syncs the write-ahead log of the database, without flushing the memtables.</summary>
     public void FlushWal() => db.Flush(onlyWal: true);
 
     // A nonzero native lease keeps the pointer valid until disposal.

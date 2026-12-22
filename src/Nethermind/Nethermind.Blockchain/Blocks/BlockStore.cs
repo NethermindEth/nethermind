@@ -24,7 +24,6 @@ public class BlockStore : IBlockStore, IClearableCache
 
     private readonly IDb _blockDb;
     private readonly BlockKeyedDb _blocks;
-    private readonly IHistoricalBlobStore _historicalBlocks;
     private readonly IHeaderDecoder _headerDecoder;
     private readonly BlockDecoder _blockDecoder;
     // A block body is a re-execution input, so the persistence barrier must make it durable before state. Null when off.
@@ -43,8 +42,7 @@ public class BlockStore : IBlockStore, IClearableCache
         IStatePersistenceBarrier? persistenceBarrier = null)
     {
         _blockDb = blockDb;
-        _blocks = new BlockKeyedDb(blockDb);
-        _historicalBlocks = historicalBlocks;
+        _blocks = new BlockKeyedDb(blockDb, historicalBlocks);
         _headerDecoder = headerDecoder ?? new HeaderDecoder();
         _blockDecoder = new(_headerDecoder);
 
@@ -69,11 +67,7 @@ public class BlockStore : IBlockStore, IClearableCache
     {
         if (_pending?.Contains(blockHash) == true) return true;
 
-        return _historicalBlocks.Contains(blockNumber, blockHash)
-            || _blocks.Contains(blockNumber, blockHash)
-            || _blockDb.KeyExists(blockHash.Bytes)
-            // Moved there since the first look.
-            || _historicalBlocks.Contains(blockNumber, blockHash);
+        return _blocks.Contains(blockNumber, blockHash) || _blockDb.KeyExists(blockHash.Bytes);
     }
 
     public void Insert(Block block, WriteFlags writeFlags = WriteFlags.None)
@@ -84,7 +78,7 @@ public class BlockStore : IBlockStore, IClearableCache
         }
 
         using ArrayPoolSpan<byte> rlp = _blockDecoder.EncodeToArrayPoolSpan(block);
-        if (!_historicalBlocks.TryWrite(block.Number, block.Hash, rlp, writeFlags)) _blocks.TryWrite(block.Number, block.Hash, rlp, writeFlags);
+        _blocks.TryWrite(block.Number, block.Hash, rlp, writeFlags);
     }
 
     /// <inheritdoc/>
@@ -101,7 +95,7 @@ public class BlockStore : IBlockStore, IClearableCache
         ReadOnlySpan<byte> bodyContent = bodyItems.ReadRaw(bodyItems.Remaining);
         int headerLength = _headerDecoder.GetLength(header, RlpBehaviors.None);
         int contentLength = headerLength + bodyContent.Length;
-        if (_historicalBlocks.TryBeginWrite(header.Number, header.Hash, out IHistoricalBlobWriter? historicalWriter))
+        if (_blocks.TryBeginHistoricalWrite(header.Number, header.Hash, out IHistoricalBlobWriter? historicalWriter))
         {
             using (historicalWriter)
             {
@@ -123,7 +117,7 @@ public class BlockStore : IBlockStore, IClearableCache
         _headerDecoder.Encode(ref writer, header);
         writer.WriteEncoded(bodyContent);
         writer.EndSequence(sequence);
-        _blocks.TryWrite(header.Number, header.Hash, rlp, writeFlags);
+        _blocks.WriteToDatabase(header.Number, header.Hash, rlp, writeFlags);
     }
 
     public void InsertDeferred(Block block)
@@ -152,7 +146,7 @@ public class BlockStore : IBlockStore, IClearableCache
         // Runs on the deferred-writer consumer: encode here, off the processing path. Always to the database, whose
         // log the persistence barrier syncs.
         using ArrayPoolSpan<byte> rlp = _blockDecoder.EncodeToArrayPoolSpan(block);
-        _blocks.TryWrite(blockNumber, blockHash, rlp, WriteFlags.None);
+        _blocks.WriteToDatabase(blockNumber, blockHash, rlp, WriteFlags.None);
     }
 
     public void Delete(ulong blockNumber, Hash256 blockHash)
@@ -172,8 +166,6 @@ public class BlockStore : IBlockStore, IClearableCache
         _blockCache.Delete(in blockHash.ValueHash256);
         _blocks.Delete(blockNumber, blockHash);
         _blockDb.Remove(blockHash.Bytes);
-        // After the database, so a block that is being moved there is not left behind.
-        _historicalBlocks.Delete(blockNumber, blockHash);
     }
 
     /// <summary>Drops every stored block in <c>[fromInclusive, toExclusive)</c> in one operation, whatever their
@@ -191,11 +183,11 @@ public class BlockStore : IBlockStore, IClearableCache
         {
             if (_pending is not null)
             {
-                _pending.RemoveRange(fromInclusive, toExclusive, () => DeleteRangeFromStorage(fromInclusive, toExclusive));
+                _pending.RemoveRange(fromInclusive, toExclusive, () => _blocks.DeleteRange(fromInclusive, toExclusive));
             }
             else
             {
-                DeleteRangeFromStorage(fromInclusive, toExclusive);
+                _blocks.DeleteRange(fromInclusive, toExclusive);
             }
 
             removedAny |= fromInclusive < toExclusive;
@@ -210,12 +202,6 @@ public class BlockStore : IBlockStore, IClearableCache
         {
             if (fromInclusive < toExclusive) _blocks.ReclaimRange(fromInclusive, toExclusive);
         }
-    }
-
-    private void DeleteRangeFromStorage(ulong fromInclusive, ulong toExclusive)
-    {
-        _blocks.DeleteRange(fromInclusive, toExclusive);
-        _historicalBlocks.DeleteRange(fromInclusive, toExclusive);
     }
 
     public Block? Get(ulong blockNumber, Hash256 blockHash, RlpBehaviors rlpBehaviors = RlpBehaviors.None, bool shouldCache = false)
@@ -239,22 +225,8 @@ public class BlockStore : IBlockStore, IClearableCache
 
     private Block? GetStored(ulong blockNumber, Hash256 blockHash, RlpBehaviors rlpBehaviors)
     {
-        Block? block = Decode(_historicalBlocks, blockNumber, blockHash, rlpBehaviors);
-        if (block is not null) return block;
-
-        block = Decode(_blocks, blockNumber, blockHash, rlpBehaviors);
-        if (block is not null) return block;
-        block = _blockDb.Get(blockHash, _blockDecoder, cache: (AssociativeCache<ValueHash256, Block>?)null, rlpBehaviors: rlpBehaviors, shouldCache: false);
-        if (block is not null) return block;
-
-        // Moved there since the first look.
-        return Decode(_historicalBlocks, blockNumber, blockHash, rlpBehaviors);
-    }
-
-    private Block? Decode(IBlockKeyedStore store, ulong blockNumber, Hash256 blockHash, RlpBehaviors rlpBehaviors)
-    {
-        using MemoryManager<byte>? rlp = store.Get(blockNumber, blockHash);
-        if (rlp is null) return null;
+        using MemoryManager<byte>? rlp = _blocks.Get(blockNumber, blockHash);
+        if (rlp is null) return _blockDb.Get(blockHash, _blockDecoder, cache: (AssociativeCache<ValueHash256, Block>?)null, rlpBehaviors: rlpBehaviors, shouldCache: false);
 
         RlpReader reader = new(rlp.GetSpan());
         return _blockDecoder.Decode(ref reader, rlpBehaviors | RlpBehaviors.AllowExtraBytes | RlpBehaviors.TrustedInput);
@@ -268,21 +240,8 @@ public class BlockStore : IBlockStore, IClearableCache
             return _blockDecoder.Encode(pendingBlock);
         }
 
-        byte[]? rlp = GetRlp(_historicalBlocks, blockNumber, blockHash);
-        if (rlp is not null) return rlp;
-        rlp = GetRlp(_blocks, blockNumber, blockHash);
-        if (rlp is not null) return rlp;
-        rlp = _blockDb.Get(blockHash);
-        if (rlp is not null) return rlp;
-
-        // Moved there since the first look.
-        return GetRlp(_historicalBlocks, blockNumber, blockHash);
-    }
-
-    private static byte[]? GetRlp(IBlockKeyedStore store, ulong blockNumber, Hash256 blockHash)
-    {
-        using MemoryManager<byte>? rlp = store.Get(blockNumber, blockHash);
-        return rlp?.GetSpan().ToArray();
+        using MemoryManager<byte>? rlp = _blocks.Get(blockNumber, blockHash);
+        return rlp is null ? _blockDb.Get(blockHash) : rlp.GetSpan().ToArray();
     }
 
     /// <inheritdoc/>
@@ -317,7 +276,7 @@ public class BlockStore : IBlockStore, IClearableCache
 
     private ReadOnlyMemory<byte>? AddHistorical((ulong Number, ValueHash256 Hash) block, PooledSegmentedBuffer destination)
     {
-        using MemoryManager<byte>? rlp = _historicalBlocks.Get(block.Number, block.Hash);
+        using MemoryManager<byte>? rlp = _blocks.GetHistorical(block.Number, block.Hash);
         if (rlp is null) return null;
         return destination.Add(rlp.GetSpan());
     }
@@ -339,18 +298,8 @@ public class BlockStore : IBlockStore, IClearableCache
         return ReadStoredBlock(blockNumber, blockHash);
     }
 
-    private MemoryManager<byte>? ReadStoredBlock(ulong blockNumber, Hash256 blockHash)
-    {
-        MemoryManager<byte>? rlp = _historicalBlocks.Get(blockNumber, blockHash);
-        if (rlp is not null) return rlp;
-        rlp = _blocks.Get(blockNumber, blockHash);
-        if (rlp is not null) return rlp;
-        rlp = _blocks.GetUnderBareHash(blockHash);
-        if (rlp is not null) return rlp;
-
-        // Moved there since the first look.
-        return _historicalBlocks.Get(blockNumber, blockHash);
-    }
+    private MemoryManager<byte>? ReadStoredBlock(ulong blockNumber, Hash256 blockHash) =>
+        _blocks.Get(blockNumber, blockHash) ?? _blocks.GetUnderBareHash(blockHash);
 
     /// <inheritdoc/>
     /// <remarks>Skips the prefetch when the last block is already cached.</remarks>
@@ -398,11 +347,7 @@ public class BlockStore : IBlockStore, IClearableCache
         _blockCache.Set(in cacheKey, cachedBlock);
     }
 
-    public void Flush()
-    {
-        _blocks.Flush();
-        _historicalBlocks.Flush();
-    }
+    public void Flush() => _blocks.Flush();
 
     void IClearableCache.ClearCache() => _blockCache.Clear();
 }

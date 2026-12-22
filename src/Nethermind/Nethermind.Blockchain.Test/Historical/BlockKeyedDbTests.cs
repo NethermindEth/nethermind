@@ -25,7 +25,7 @@ public class BlockKeyedDbTests
     public void Stores_by_number_and_hash(ulong deleteFrom, ulong deleteTo)
     {
         TestMemDb db = new();
-        BlockKeyedDb store = new(db);
+        BlockKeyedDb store = new(db, NullHistoricalBlobStore.Instance);
         for (int i = 0; i < Hashes.Length; i++) Assert.That(store.TryWrite((ulong)i, Hashes[i], [(byte)i, 1], WriteFlags.None), Is.True);
         db.Set(Hashes[0].Bytes, [9]);
 

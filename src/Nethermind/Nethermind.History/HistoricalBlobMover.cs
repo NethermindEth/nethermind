@@ -57,9 +57,9 @@ public sealed class HistoricalBlobMover(
     // What the pruner is about to delete is not moved.
     private readonly MovedData[] _movedData =
     [
-        new("blocks", new BlockKeyedDb(blocksDb), historicalBlocks, () => historyPruner.CutoffBlockNumber),
-        new("receipts", new BlockKeyedDb(receiptsDb.GetColumnDb(ReceiptsColumns.Blocks)), historicalReceipts, () => historyPruner.CutoffBlockNumber),
-        new("block access lists", new BlockKeyedDb(balDb), historicalBals, () => historyPruner.BalCutoffBlockNumber),
+        new("blocks", new BlockKeyedDb(blocksDb, NullHistoricalBlobStore.Instance), historicalBlocks, () => historyPruner.CutoffBlockNumber),
+        new("receipts", new BlockKeyedDb(receiptsDb.GetColumnDb(ReceiptsColumns.Blocks), NullHistoricalBlobStore.Instance), historicalReceipts, () => historyPruner.CutoffBlockNumber),
+        new("block access lists", new BlockKeyedDb(balDb, NullHistoricalBlobStore.Instance), historicalBals, () => historyPruner.BalCutoffBlockNumber),
     ];
     private readonly Channel<bool> _wakeUps = Channel.CreateBounded<bool>(new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropWrite });
     private readonly CancellationTokenSource _stop = new();

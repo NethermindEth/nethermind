@@ -44,7 +44,6 @@ namespace Nethermind.Blockchain.Receipts
         private readonly ReceiptsRecovery? _defaultReceiptsRecovery;
         private readonly IDb _receiptsDb;
         private readonly BlockKeyedDb _receipts;
-        private readonly IHistoricalBlobStore _historicalReceipts;
         // Read-locked by each insert batch. A batch commits its transaction index after it wrote bodies to the historical
         // store, and sync skips a block that has a body, so a flush must not make a body durable before the index.
         private readonly ReaderWriterLockSlim _historicalFlushLock = new();
@@ -171,8 +170,7 @@ namespace Nethermind.Blockchain.Receipts
             _receiptsRecovery = receiptsRecovery ?? throw new ArgumentNullException(nameof(receiptsRecovery));
             _defaultReceiptsRecovery = receiptsRecovery.GetType() == typeof(ReceiptsRecovery) ? (ReceiptsRecovery)receiptsRecovery : null;
             _receiptsDb = _database.GetColumnDb(ReceiptsColumns.Blocks);
-            _receipts = new BlockKeyedDb(_receiptsDb);
-            _historicalReceipts = historicalReceipts;
+            _receipts = new BlockKeyedDb(_receiptsDb, historicalReceipts);
             _transactionDb = _database.GetColumnDb(ReceiptsColumns.Transactions);
             _blockTree = blockTree ?? throw new ArgumentNullException(nameof(blockTree));
             _blockStore = blockStore ?? throw new ArgumentNullException(nameof(blockStore));
@@ -868,7 +866,7 @@ namespace Nethermind.Blockchain.Receipts
 
         private byte[]? GetHistoricalReceiptData(ulong blockNumber, Hash256 blockHash)
         {
-            using MemoryManager<byte>? receiptsData = _historicalReceipts.Get(blockNumber, blockHash);
+            using MemoryManager<byte>? receiptsData = _receipts.GetHistorical(blockNumber, blockHash);
             return receiptsData?.GetSpan().ToArray();
         }
 
@@ -1349,7 +1347,7 @@ namespace Nethermind.Blockchain.Receipts
         /// <summary>Writes the encoded receipts to the historical store if they belong there, else to <paramref name="database"/>.</summary>
         private void StoreReceipts(IWriteOnlyKeyValueStore database, ulong blockNumber, Hash256 blockHash, ReadOnlySpan<byte> rlp, WriteFlags writeFlags)
         {
-            if (!_historicalReceipts.TryWrite(blockNumber, blockHash, rlp, writeFlags)) PutReceipts(database, blockNumber, blockHash, rlp, writeFlags);
+            if (!_receipts.TryWriteHistorical(blockNumber, blockHash, rlp, writeFlags)) PutReceipts(database, blockNumber, blockHash, rlp, writeFlags);
         }
 
         [SkipLocalsInit]
@@ -1771,25 +1769,19 @@ namespace Nethermind.Blockchain.Receipts
             if (_receiptsCache.Contains(blockHash)) return true;
             if (_pendingReceipts?.Contains(blockHash) == true) return true;
 
-            return _historicalReceipts.Contains(blockNumber, blockHash)
-                || HasBlockInDatabase(blockNumber, blockHash)
-                // Moved there since the first look.
-                || _historicalReceipts.Contains(blockNumber, blockHash);
+            return _legacyHashKey
+                ? _receiptsDb.KeyExists(blockHash) || _receipts.Contains(blockNumber, blockHash)
+                : _receipts.Contains(blockNumber, blockHash) || _receiptsDb.KeyExists(blockHash);
         }
-
-        private bool HasBlockInDatabase(ulong blockNumber, Hash256 blockHash) => _legacyHashKey
-            ? _receiptsDb.KeyExists(blockHash) || _receipts.Contains(blockNumber, blockHash)
-            : _receipts.Contains(blockNumber, blockHash) || _receiptsDb.KeyExists(blockHash);
 
         public void Flush()
         {
-            _receipts.Flush();
             _transactionDb.FlushOrThrow();
 
             _historicalFlushLock.EnterWriteLock();
             try
             {
-                _historicalReceipts.Flush();
+                _receipts.Flush();
             }
             finally
             {
@@ -1821,8 +1813,6 @@ namespace Nethermind.Blockchain.Receipts
             _receiptsCache.Delete(block.Hash);
 
             _receipts.Delete(block.Number, block.Hash);
-            // After the database, so receipts that are being moved there are not left behind.
-            _historicalReceipts.Delete(block.Number, block.Hash);
 
             RemoveBlockTx(block);
         }
@@ -1847,7 +1837,6 @@ namespace Nethermind.Blockchain.Receipts
             _receiptsCache.Delete(blockHash);
 
             _receipts.Delete(blockNumber, blockHash);
-            _historicalReceipts.Delete(blockNumber, blockHash);
         }
 
         /// <summary>Drops the receipts of every block in <c>[fromInclusive, toExclusive)</c> in one operation. The
@@ -1865,11 +1854,11 @@ namespace Nethermind.Blockchain.Receipts
                 // it would permanently drop the tx-index write of every block queued near the head.
                 if (_pendingReceipts is not null)
                 {
-                    _pendingReceipts.RemoveRange(fromInclusive, toExclusive, () => DeleteRangeFromStorage(fromInclusive, toExclusive));
+                    _pendingReceipts.RemoveRange(fromInclusive, toExclusive, () => _receipts.DeleteRange(fromInclusive, toExclusive));
                 }
                 else
                 {
-                    DeleteRangeFromStorage(fromInclusive, toExclusive);
+                    _receipts.DeleteRange(fromInclusive, toExclusive);
                 }
 
                 removedAny |= fromInclusive < toExclusive;
@@ -1881,12 +1870,6 @@ namespace Nethermind.Blockchain.Receipts
             {
                 if (fromInclusive < toExclusive) _receipts.ReclaimRange(fromInclusive, toExclusive);
             }
-        }
-
-        private void DeleteRangeFromStorage(ulong fromInclusive, ulong toExclusive)
-        {
-            _receipts.DeleteRange(fromInclusive, toExclusive);
-            _historicalReceipts.DeleteRange(fromInclusive, toExclusive);
         }
 
         [SkipLocalsInit]

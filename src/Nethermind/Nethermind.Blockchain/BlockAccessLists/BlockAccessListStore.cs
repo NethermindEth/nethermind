@@ -24,7 +24,6 @@ public class BlockAccessListStore : IBlockAccessListStore
     public Lock WriteLock { get; } = new();
 
     private readonly BlockKeyedDb _bals;
-    private readonly IHistoricalBlobStore _historicalBals;
     private readonly BlockAccessListDecoder _balDecoder;
     // Like a block body, a lost BAL cannot be regenerated, so the barrier must make it durable before state. Null when off.
     private readonly DeferredWriteOverlay<byte[]>? _pending;
@@ -36,8 +35,7 @@ public class BlockAccessListStore : IBlockAccessListStore
         IDeferredBlockDataWriter? deferredWriter = null,
         IStatePersistenceBarrier? persistenceBarrier = null)
     {
-        _bals = new BlockKeyedDb(balDb);
-        _historicalBals = historicalBals;
+        _bals = new BlockKeyedDb(balDb, historicalBals);
         _balDecoder = decoder ?? new();
 
         if (deferredWriter is { Enabled: true })
@@ -55,14 +53,12 @@ public class BlockAccessListStore : IBlockAccessListStore
 
     public void Insert(ulong blockNumber, Hash256 blockHash, byte[] encodedBal) => Insert(blockNumber, blockHash, encodedBal.AsSpan());
 
-    public void Insert(ulong blockNumber, Hash256 blockHash, scoped ReadOnlySpan<byte> encodedBal)
-    {
-        if (!_historicalBals.TryWrite(blockNumber, blockHash, encodedBal, WriteFlags.None)) InsertToDb(blockNumber, blockHash, encodedBal);
-    }
+    public void Insert(ulong blockNumber, Hash256 blockHash, scoped ReadOnlySpan<byte> encodedBal) =>
+        _bals.TryWrite(blockNumber, blockHash, encodedBal, WriteFlags.None);
 
     /// <remarks>Also takes the deferred writes, as the persistence barrier syncs only the log of the database.</remarks>
     private void InsertToDb(ulong blockNumber, Hash256 blockHash, scoped ReadOnlySpan<byte> encodedBal) =>
-        _bals.TryWrite(blockNumber, blockHash, encodedBal, WriteFlags.None);
+        _bals.WriteToDatabase(blockNumber, blockHash, encodedBal, WriteFlags.None);
 
     public void InsertFromBlockDeferred(Block block)
     {
@@ -90,14 +86,10 @@ public class BlockAccessListStore : IBlockAccessListStore
 
     public MemoryManager<byte>? GetRlp(ulong blockNumber, Hash256 blockHash)
     {
-        MemoryManager<byte>? rlp = GetPendingOrHistorical(blockNumber, blockHash);
-        if (rlp is not null) return rlp;
+        // Non-owning wrapper: disposing the returned manager must not free the still-pending overlay buffer.
+        if (_pending is not null && _pending.TryGet(blockHash, out byte[] pendingRlp)) return ArrayMemoryManager.From(pendingRlp);
 
-        rlp = _bals.Get(blockNumber, blockHash);
-        if (rlp is not null) return rlp;
-
-        // Moved there since the first look.
-        return _historicalBals.Get(blockNumber, blockHash);
+        return _bals.Get(blockNumber, blockHash);
     }
 
     private MemoryManager<byte>? GetPendingOrHistorical(ulong blockNumber, in ValueHash256 blockHash)
@@ -105,7 +97,7 @@ public class BlockAccessListStore : IBlockAccessListStore
         // Non-owning wrapper: disposing the returned manager must not free the still-pending overlay buffer.
         if (_pending is not null && _pending.TryGet(in blockHash, out byte[] pendingRlp)) return ArrayMemoryManager.From(pendingRlp);
 
-        return _historicalBals.Get(blockNumber, blockHash);
+        return _bals.GetHistorical(blockNumber, blockHash);
     }
 
     /// <inheritdoc/>
@@ -164,7 +156,7 @@ public class BlockAccessListStore : IBlockAccessListStore
                 if (range.Equals(AppendingDecoder.Skipped)) return i;
                 end = range.End.Value;
             }
-            else if (_historicalBals.Contains(blockNumbers[i], blockHashes[i]))
+            else if (_bals.ContainsHistorical(blockNumbers[i], blockHashes[i]))
             {
                 destination.Truncate(end);
                 return i;
@@ -202,10 +194,7 @@ public class BlockAccessListStore : IBlockAccessListStore
     {
         if (_pending?.Contains(blockHash) == true) return true;
 
-        return _historicalBals.Contains(blockNumber, blockHash)
-            || _bals.Contains(blockNumber, blockHash)
-            // Moved there since the first look.
-            || _historicalBals.Contains(blockNumber, blockHash);
+        return _bals.Contains(blockNumber, blockHash);
     }
 
     public ReadOnlyBlockAccessList? Get(ulong blockNumber, Hash256 blockHash)
@@ -219,11 +208,11 @@ public class BlockAccessListStore : IBlockAccessListStore
     {
         if (_pending is not null)
         {
-            _pending.Remove(blockHash, () => Remove(blockNumber, blockHash));
+            _pending.Remove(blockHash, () => _bals.Delete(blockNumber, blockHash));
         }
         else
         {
-            Remove(blockNumber, blockHash);
+            _bals.Delete(blockNumber, blockHash);
         }
     }
 
@@ -235,33 +224,16 @@ public class BlockAccessListStore : IBlockAccessListStore
         {
             if (_pending is not null)
             {
-                _pending.RemoveRange(fromInclusive, toExclusive, () => RemoveRange(fromInclusive, toExclusive));
+                _pending.RemoveRange(fromInclusive, toExclusive, () => _bals.DeleteRange(fromInclusive, toExclusive));
             }
             else
             {
-                RemoveRange(fromInclusive, toExclusive);
+                _bals.DeleteRange(fromInclusive, toExclusive);
             }
         }
 
         _bals.ReclaimRange(fromInclusive, toExclusive);
     }
 
-    public void Flush()
-    {
-        _bals.Flush();
-        _historicalBals.Flush();
-    }
-
-    private void Remove(ulong blockNumber, Hash256 blockHash)
-    {
-        _bals.Delete(blockNumber, blockHash);
-        // After the database, so a list that is being moved there is not left behind.
-        _historicalBals.Delete(blockNumber, blockHash);
-    }
-
-    private void RemoveRange(ulong fromInclusive, ulong toExclusive)
-    {
-        _bals.DeleteRange(fromInclusive, toExclusive);
-        _historicalBals.DeleteRange(fromInclusive, toExclusive);
-    }
+    public void Flush() => _bals.Flush();
 }
