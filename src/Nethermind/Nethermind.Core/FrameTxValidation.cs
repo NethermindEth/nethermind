@@ -89,6 +89,12 @@ public static class FrameTxValidation
             return false;
         }
 
+        if (!IsBelow2To128(transaction.MaxFee) || !IsBelow2To128(transaction.MaxPriorityFeePerGas))
+        {
+            error = FeeTooHigh;
+            return false;
+        }
+
         ulong totalFrameGas = 0;
         bool hasExpiryFrame = false;
         for (int i = 0; i < frames.Length; i++)
@@ -214,12 +220,6 @@ public static class FrameTxValidation
             }
 
             totalFrameGas = accumulated;
-        }
-
-        if (!IsBelow2To128(transaction.MaxFee) || !IsBelow2To128(transaction.MaxPriorityFeePerGas))
-        {
-            error = FeeTooHigh;
-            return false;
         }
 
         // The EIP-7594 blob-count limit and versioned-hash version byte need the release spec, so they
