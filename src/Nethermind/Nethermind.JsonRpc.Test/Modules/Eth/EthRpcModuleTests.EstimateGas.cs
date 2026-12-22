@@ -860,6 +860,18 @@ public partial class EthRpcModuleTests
         Assert.That(JToken.Parse(response)["error"]?["message"]?.Value<string>(), Does.Contain(FrameTxValidation.FeeTooHigh), response);
     }
 
+    [Test]
+    public async Task FrameGas_FilledBudgetAboveTheFeeCap([Values("eth_estimateGas", "eth_fillTransaction")] string method)
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(Eip8141Prototype.Instance));
+        FrameTransactionForRpc request = FrameGasRequest();
+        request.MaxFeePerGas = UInt256.One << 112;
+
+        string response = await ctx.Test.TestEthRpc(method, request);
+
+        Assert.That(JToken.Parse(response)["error"]?["message"]?.Value<string>(), Does.Contain(FrameTxValidation.FeeTooHigh), response);
+    }
+
     private static async Task<string> CallFrameWithAccountNonce(string nonce, UInt256? maxFeePerGas, UInt256? maxFee = null)
     {
         using Context ctx = await Context.Create(new TestSpecProvider(Eip8250Prototype.Instance));
