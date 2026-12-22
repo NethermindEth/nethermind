@@ -107,7 +107,6 @@ public sealed partial class ArkivChain : IDisposable
         _genesisJson = File.ReadAllText(ResolveGenesisFile(genesisFile));
         // One level down, so a swap renames nothing but the node's own folders: the configured one can be a mount point or a link.
         _storeDirectory = Path.Combine(Path.GetFullPath(config.StoreDirectory ?? DefaultStoreDirectory(initConfig.BaseDbPath)), "store");
-        ArkivNative.Configure(config.NativeLibrary);
         RecoverAndOpen();
         SweepLeftovers();
     }
@@ -193,7 +192,7 @@ public sealed partial class ArkivChain : IDisposable
         _storeGate.EnterWriteLock();
         try
         {
-            ArkivNative.arkiv_close(_handle);
+            ArkivNative.Close(_handle);
             _handle = 0;
             _storeHead = null;
         }
@@ -822,7 +821,7 @@ public sealed partial class ArkivChain : IDisposable
         lock (_lock)
         {
             if (build.Session == 0) return;
-            ArkivNative.arkiv_build_abort(build.Session);
+            ArkivNative.BuildAbort(build.Session);
             build.End("it was abandoned");
             _builds.Remove(build);
         }
@@ -833,7 +832,7 @@ public sealed partial class ArkivChain : IDisposable
     {
         if (build.Session != 0 && build.Handle != _handle)
         {
-            ArkivNative.arkiv_build_abort(build.Session);
+            ArkivNative.BuildAbort(build.Session);
             build.End("the store it was opened over was closed");
             _builds.Remove(build);
         }
@@ -847,7 +846,7 @@ public sealed partial class ArkivChain : IDisposable
         if (_builds.Count == 0) return;
         foreach (ArkivBuildSession build in _builds)
         {
-            ArkivNative.arkiv_build_abort(build.Session);
+            ArkivNative.BuildAbort(build.Session);
             build.End(reason);
         }
         _builds.Clear();

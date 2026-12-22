@@ -5,7 +5,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Api;
@@ -104,7 +103,7 @@ public sealed class ArkivServingTests : RabdiTestBase
     public void Blocks_are_imported_while_a_state_file_is_made()
     {
         using ArkivChain chain = NodeAt(5);
-        object executionLock = typeof(ArkivChain).GetField("_lock", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(chain)!;
+        object executionLock = chain.ExecutionLock();
         using ManualResetEventSlim aboutToCopy = new(), importing = new();
         _onSpaceCheck = () =>
         {
@@ -146,7 +145,7 @@ public sealed class ArkivServingTests : RabdiTestBase
         {
             for (int n = 2; n <= 700; n++)
             {
-                if (n % 100 == 0) next.Wait(TimeSpan.FromMinutes(1));
+                if (n % 100 == 0) Assert.That(next.Wait(TimeSpan.FromMinutes(1)), Is.True, "no state file was made");
                 chain.Execute(B(n), commit: true);
             }
         });

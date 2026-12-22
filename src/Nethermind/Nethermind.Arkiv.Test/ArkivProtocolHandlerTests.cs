@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using DotNetty.Buffers;
@@ -29,7 +30,7 @@ namespace Nethermind.Arkiv.Test;
 [NonParallelizable]
 public class ArkivProtocolHandlerTests : RabdiTestBase
 {
-    /// <summary>A chunk is as long as the protocol allows, and empty past the file's end.</summary>
+    /// <summary>A chunk ends with the file, and is empty past its end.</summary>
     [Test]
     public void A_peer_that_only_downloads_gets_the_served_state()
     {
@@ -50,6 +51,22 @@ public class ArkivProtocolHandlerTests : RabdiTestBase
             Assert.That(chunks[0].Data, Is.EqualTo(File.ReadAllBytes(served.File).Skip(4).Take(ArkivSyncProtocol.MaxChunk)));
             Assert.That(chunks[1].Data, Is.Empty);
         }
+    }
+
+    [Test]
+    public void A_chunk_has_a_mebibyte_at_most_whatever_a_peer_asks_for()
+    {
+        using ArkivChain server = ServingChain(out ArkivServedState served);
+        // The states of the fixture's blocks are smaller.
+        string file = Path.Combine(_directory, "large");
+        File.WriteAllBytes(file, new byte[3 * ArkivSyncProtocol.MaxChunk]);
+        List<ArkivServedState> states = (List<ArkivServedState>)typeof(ArkivChain).GetField("_served", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(server)!;
+        states[0] = served with { File = file, Bytes = 3 * ArkivSyncProtocol.MaxChunk };
+        Delivered delivered = new();
+
+        Handler(server, delivered, CancellationToken.None).HandleMessage(
+            Packet(new GetStateChunkMessageSerializer(), new GetStateChunkMessage { Hash = served.Hash, Offset = 1, Length = int.MaxValue, RequestId = 1 }));
+        Assert.That(delivered.All<StateChunkMessage>().Single().Data, Has.Length.EqualTo(ArkivSyncProtocol.MaxChunk));
     }
 
     /// <summary>The background queue cancels a request it gave up on; an empty answer keeps the peer connected.</summary>

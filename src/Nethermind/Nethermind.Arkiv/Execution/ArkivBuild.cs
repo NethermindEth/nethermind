@@ -57,7 +57,7 @@ public sealed class ArkivBuild : IDisposable
             bound.Dispose();
             return;
         }
-        if (_session != 0) ArkivNative.arkiv_build_abort(_session);
+        if (_session != 0) ArkivNative.BuildAbort(_session);
         _session = 0;
     }
 }

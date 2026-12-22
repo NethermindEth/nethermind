@@ -6,11 +6,15 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Abstractions;
 using System.Linq;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Runtime.Loader;
 using System.Text;
 using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Api;
 using Nethermind.Api.Extensions;
+using Nethermind.Arkiv.Native;
 using Nethermind.Arkiv.Sync;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.FullPruning;
@@ -109,6 +113,7 @@ public class ArkivStartupTests : RabdiTestBase
     [TestCase("rabdi_archive", PruningMode.None)]
     public async Task A_shipped_preset_composes_without_full_pruning(string preset, PruningMode mode)
     {
+        RabdiFixture.IgnoreOnWindows();
         IConfigProvider config = Preset(preset, ("Pruning.FullPruningTrigger", nameof(FullPruningTrigger.StateDbSize)));
         INethermindPlugin plugin = await ArkivPluginOf(config);
 
@@ -125,11 +130,11 @@ public class ArkivStartupTests : RabdiTestBase
         }
     }
 
-    /// <summary><c>--config rabdi --Arkiv.StateSync=true</c> is the whole recipe; making the bodies feed opens the node's store.</summary>
+    /// <summary><c>--config rabdi --Arkiv.StateSync=true</c> is the whole recipe.</summary>
     [Test]
     public async Task State_sync_turns_fast_and_snap_sync_on_before_the_synchronizer_reads_them()
     {
-        RequireNativeLibrary();
+        RabdiFixture.IgnoreOnWindows();
         IConfigProvider config = Preset("rabdi", ("Arkiv.StateSync", "true"));
         INethermindPlugin plugin = await ArkivPluginOf(config);
 
@@ -170,6 +175,7 @@ public class ArkivStartupTests : RabdiTestBase
     [TestCase(true, true, true)]
     public async Task Arkiv1_is_advertised_as_the_node_is_composed(bool serveState, bool stateSync, bool advertised)
     {
+        RabdiFixture.IgnoreOnWindows();
         IConfigProvider config = Preset("rabdi", ("Arkiv.ServeState", serveState.ToString()), ("Arkiv.StateSync", stateSync.ToString()));
         INethermindPlugin plugin = await ArkivPluginOf(config);
 
@@ -182,7 +188,7 @@ public class ArkivStartupTests : RabdiTestBase
     [Test]
     public async Task State_reads_beyond_the_bound_wait_for_a_place()
     {
-        RequireNativeLibrary();
+        RabdiFixture.IgnoreOnWindows();
         IConfigProvider config = Preset("rabdi", ("JsonRpc.Timeout", "100"));
         using IContainer node = Compose(config, await ArkivPluginOf(config));
         IRpcModuleProvider modules = node.Resolve<IRpcModuleProvider>();
@@ -197,13 +203,27 @@ public class ArkivStartupTests : RabdiTestBase
         Assert.That(await modules.Rent(reads[0]), Is.SameAs(places[0]));
     }
 
-    /// <summary>Skips the test when the native library was not built, and fails it instead when <c>ARKIV_REQUIRE_NATIVE</c> is set.</summary>
-    private static void RequireNativeLibrary()
+    /// <summary>The plugin with a library that is not Arkiv's in place of its own is refused as the node is composed.</summary>
+    [Test]
+    public void A_node_without_a_usable_native_library_is_refused_as_it_is_composed()
     {
-        if (File.Exists(Path.Combine(AppContext.BaseDirectory, "libarkiv_ffi.so"))) return;
-        const string Missing = "libarkiv_ffi.so was not built: build with -p:BuildArkivNative=true to run the Arkiv tests";
-        if (Environment.GetEnvironmentVariable("ARKIV_REQUIRE_NATIVE") is not null) Assert.Fail(Missing);
-        Assert.Ignore(Missing);
+        object module = Activator.CreateInstance(new OtherNativeLibrary().LoadFromAssemblyPath(typeof(ArkivModule).Assembly.Location).GetType(typeof(ArkivModule).FullName!)!, Rabdi(), 0)!;
+
+        InvalidConfigurationException refused = Assert.Throws<InvalidConfigurationException>(() => new ContainerBuilder().AddModule((Autofac.Core.IModule)module).Build())!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(refused.ExitCode, Is.EqualTo(ExitCodes.ConflictingConfigurations));
+            Assert.That(refused.Message, Does.StartWith("Arkiv has no usable native library on this platform: ").And.Contain("arkiv_abi_version"));
+        }
+    }
+
+    /// <summary>Loads the plugin and its bindings a second time, with this process itself as the library they ask for.</summary>
+    private sealed class OtherNativeLibrary : AssemblyLoadContext
+    {
+        protected override Assembly? Load(AssemblyName name) =>
+            name.Name == typeof(ArkivNative).Assembly.GetName().Name ? LoadFromAssemblyPath(typeof(ArkivNative).Assembly.Location) : null;
+
+        protected override nint LoadUnmanagedDll(string name) => NativeLibrary.GetMainProgramHandle();
     }
 
     /// <summary>The configuration as the runner reads it for <c>--config <paramref name="preset"/></c> with <paramref name="args"/>.</summary>

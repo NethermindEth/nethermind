@@ -4,7 +4,6 @@
 using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
-using System.Runtime.InteropServices;
 using Nethermind.Arkiv.Native;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Int256;
@@ -55,35 +54,6 @@ public class ArkivBlockResultTests
 
         long allocated = AllocationWindows.Fewest(() => Assert.Throws<FormatException>(() => ArkivBlockResult.Decode(bytes)), below: 64 * 1024);
         Assert.That(allocated, Is.LessThan(64 * 1024));
-    }
-
-    /// <summary>Also with a failing status, and when it is longer than an array holds, which is refused before any byte is read.</summary>
-    [Test]
-    public void Releases_a_native_buffer_once_whatever_it_holds()
-    {
-        byte[] native = "bad"u8.ToArray();
-        nuint huge = (nuint)Array.MaxLength + 1;
-        List<(IntPtr, nuint)> freed = [];
-        void Free(IntPtr ptr, nuint len) => freed.Add((ptr, len));
-        GCHandle pin = GCHandle.Alloc(native, GCHandleType.Pinned);
-        try
-        {
-            IntPtr ptr = pin.AddrOfPinnedObject();
-            byte[] copy = ArkivNative.Take((int)ArkivStatus.Ok, ptr, 3, Free);
-            ArkivNativeException failed = Assert.Throws<ArkivNativeException>(() => ArkivNative.Take((int)ArkivStatus.BadInput, ptr, 3, Free))!;
-            Assert.Throws<FormatException>(() => ArkivNative.Take((int)ArkivStatus.Ok, ptr, huge, Free));
-
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(copy, Is.EqualTo(native));
-                Assert.That(failed.NativeMessage, Is.EqualTo("bad"));
-                Assert.That(freed, Is.EqualTo(new[] { (ptr, (nuint)3), (ptr, (nuint)3), (ptr, huge) }));
-            }
-        }
-        finally
-        {
-            pin.Free();
-        }
     }
 
     /// <summary>A result as the library encodes it, with the offset of each count.</summary>

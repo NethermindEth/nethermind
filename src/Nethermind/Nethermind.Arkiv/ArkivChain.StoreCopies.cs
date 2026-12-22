@@ -338,7 +338,7 @@ public sealed partial class ArkivChain
         }
         finally
         {
-            ArkivNative.arkiv_close(candidate);
+            ArkivNative.Close(candidate);
         }
     }
 

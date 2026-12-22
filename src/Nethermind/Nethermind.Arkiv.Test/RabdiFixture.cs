@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Reflection;
 using System.Text.Json;
 using Nethermind.Api;
 using Nethermind.Arkiv.Native;
@@ -67,9 +68,8 @@ public static class RabdiFixture
     }
 
     /// <summary>
-    /// Opens an <see cref="ArkivChain"/> on Rabdi's genesis over a store in <paramref name="baseDbPath"/>; the test is
-    /// skipped when the native library was not built (<c>-p:BuildArkivNative=true</c>), and fails instead when
-    /// <c>ARKIV_REQUIRE_NATIVE</c> is set. Unlike on a node, blocks commit as they execute unless <paramref name="holdHeadBlock"/> is set.
+    /// Opens an <see cref="ArkivChain"/> on Rabdi's genesis over a store in <paramref name="baseDbPath"/>. Unlike on a node,
+    /// blocks commit as they execute unless <paramref name="holdHeadBlock"/> is set.
     /// </summary>
     public static ArkivChain OpenChain(string baseDbPath, IDb db, IBlockTree blockTree, ulong checkpointInterval = 0, bool holdHeadBlock = false, bool entityHistory = true,
         TimeProvider? rollbackRetryClock = null) =>
@@ -89,7 +89,7 @@ public static class RabdiFixture
     internal static ArkivChain OpenChain(IArkivConfig config, IInitConfig initConfig, IDb db, IBlockTree blockTree, ILogManager? logManager = null, Func<string, long?>? availableSpace = null,
         TimeProvider? rollbackRetryClock = null, TimeProvider? servingClock = null)
     {
-        RequireNativeLibrary();
+        IgnoreOnWindows();
         Lazy<IBlockTree> tree = new(blockTree);
         ILogManager logs = logManager ?? LimboLogs.Instance;
         TimeProvider clock = rollbackRetryClock ?? TimeProvider.System, serving = servingClock ?? TimeProvider.System;
@@ -98,16 +98,14 @@ public static class RabdiFixture
             : new ArkivChain(config, initConfig, db, tree, new EthereumEcdsa(ChainId), logs, availableSpace) { RollbackRetryClock = clock, ServingClock = serving };
     }
 
-    /// <summary>
-    /// Skips the test when the native library was not built, or fails it when <c>ARKIV_REQUIRE_NATIVE</c> is set. A test
-    /// whose first opening is expected to throw calls it first: <c>Assert.Throws</c> would take the skip for that exception.
-    /// </summary>
-    internal static void RequireNativeLibrary()
+    /// <summary>Ignores a test that needs the native library on the one platform without it.</summary>
+    /// <remarks>
+    /// Opening a chain here or starting an <see cref="ArkivHost"/> calls it. A test that expects its first opening to throw
+    /// calls it before, since <c>Assert.Throws</c> would take the ignoring for that exception.
+    /// </remarks>
+    internal static void IgnoreOnWindows()
     {
-        if (File.Exists(Path.Combine(AppContext.BaseDirectory, "libarkiv_ffi.so"))) return;
-        const string Missing = "libarkiv_ffi.so was not built: build with -p:BuildArkivNative=true to run the Arkiv tests";
-        if (Environment.GetEnvironmentVariable("ARKIV_REQUIRE_NATIVE") is not null) Assert.Fail(Missing);
-        Assert.Ignore(Missing);
+        if (OperatingSystem.IsWindows()) Assert.Ignore("Arkiv has no native library for Windows");
     }
 
     /// <summary>Executes and commits <paramref name="block"/>, then waits for the store copy it may have started, so that the copy holds this block.</summary>
@@ -123,6 +121,10 @@ public static class RabdiFixture
     {
         for (int n = first; n <= last; n++) chain.ExecuteAndCopy(Blocks[n - 1]);
     }
+
+    /// <summary>The lock a block is executed under.</summary>
+    internal static object ExecutionLock(this ArkivChain chain) =>
+        typeof(ArkivChain).GetField("_lock", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(chain)!;
 
     /// <summary>Copies a store no block is committed to meanwhile, or a copy of one, without its lock files.</summary>
     internal static void CopyDirectory(string source, string destination)

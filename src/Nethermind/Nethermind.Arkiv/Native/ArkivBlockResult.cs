@@ -18,7 +18,7 @@ public readonly record struct ArkivAccount(Address Address, UInt256 Balance, ulo
 /// <summary>An entity after a block: its <c>arkiv_getEntity</c> JSON, or null once it is gone.</summary>
 public readonly record struct ArkivEntitySnapshot(Hash256 Key, byte[]? Json);
 
-/// <summary>The outcome of one natively executed block, decoded from <c>arkiv_ffi::wire::BlockResult::encode</c>, the bytes also cached per block.</summary>
+/// <summary>The outcome of one natively executed block, decoded from what <see cref="ArkivNative.ExecuteBlock"/> returns, the bytes also cached per block.</summary>
 public sealed class ArkivBlockResult
 {
     public required Hash256 StateRoot { get; init; }
@@ -66,7 +66,7 @@ public sealed class ArkivBlockResult
         };
     }
 
-    /// <summary>One receipt as <c>arkiv_build_apply</c> returns it.</summary>
+    /// <summary>One receipt as <see cref="ArkivNative.BuildApply"/> returns it.</summary>
     public static ArkivReceipt DecodeReceipt(ReadOnlySpan<byte> bytes)
     {
         Reader reader = new(bytes);

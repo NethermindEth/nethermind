@@ -39,7 +39,7 @@ public class ArkivTransactionProcessorTests : RabdiTestBase
     public void SetUp() => _chain = OpenNode(new MemDb());
 
     [TearDown]
-    public void TearDown() => _chain?.Dispose();
+    public void TearDown() => _chain?.Dispose(); // null when the test was ignored (RabdiFixture.IgnoreOnWindows)
 
     [Test]
     public void System_calls_go_to_the_evm()

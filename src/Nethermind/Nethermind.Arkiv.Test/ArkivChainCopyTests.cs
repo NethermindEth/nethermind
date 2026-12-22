@@ -435,6 +435,29 @@ public sealed class ArkivChainCopyTests : RabdiTestBase
         }
     }
 
+    /// <summary>Blocks are imported while the store is copied: the copy is then of the last of them, and named after it.</summary>
+    [Test]
+    public void A_store_copy_holds_the_block_imported_while_it_was_made()
+    {
+        using ManualResetEventSlim importing = new();
+        SpaceProbe probe = new() { OnProbe = () => importing.Wait(TimeSpan.FromMinutes(1)) };
+        using ArkivChain chain = OpenNode(new MemDb(), checkpointInterval: 50, availableSpace: probe.Probe);
+        for (int n = 1; n <= 50; n++) chain.Execute(B(n), commit: true); // without waiting for the copy
+        string source = Path.Combine(chain.StoreDirectory, "mdbx.dat"), copy = Path.Combine(_directory, "store.checkpoints", "next.partial", "mdbx.dat");
+        lock (chain.ExecutionLock())
+        {
+            importing.Set();
+            Assert.That(() => File.Exists(copy) ? new FileInfo(copy).Length : 0, Is.EqualTo(new FileInfo(source).Length).After(30_000, 10), "copied without the lock");
+            chain.Execute(B(51), commit: true);
+        }
+        Assert.That(chain.Checkpointing.Wait(TimeSpan.FromMinutes(1)), Is.True);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(CheckpointNames(), Is.EqualTo(new[] { $"{51:D12}-{B(51).Hash}" }));
+            Assert.That(StoreTag(CheckpointAt(51)), Is.EqualTo(B(51).Hash!));
+        }
+    }
+
     [Test]
     public void A_copy_at_a_height_copied_on_another_branch_keeps_the_common_older_copy()
     {
@@ -567,6 +590,21 @@ public sealed class ArkivChainCopyTests : RabdiTestBase
     /// <summary>The names of the completed checkpoint copies, in order.</summary>
     private string[] CheckpointNames() => Directory.GetDirectories(Path.Combine(_directory, "store.checkpoints"))
         .Select(d => Path.GetFileName(d)).Where(name => !name.EndsWith(".partial", StringComparison.Ordinal)).Order(StringComparer.Ordinal).ToArray();
+
+    /// <summary>The block the head commit of the store in <paramref name="directory"/> is tagged with.</summary>
+    private static Hash256 StoreTag(string directory)
+    {
+        ulong handle = 0;
+        try
+        {
+            handle = BinaryPrimitives.ReadUInt64LittleEndian(ArkivNative.Open(RabdiFixture.GenesisFile, directory));
+            return new Hash256(ArkivNative.Head(handle).AsSpan(sizeof(ulong), Hash256.Size));
+        }
+        finally
+        {
+            if (handle != 0) ArkivNative.Close(handle);
+        }
+    }
 
     /// <summary>
     /// Can fail the next scan just after the row <see cref="FailScanAfter"/>, and the write of the recorded head, over

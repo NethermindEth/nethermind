@@ -282,31 +282,7 @@ public class ArkivChainHoldTests : RabdiTestBase
         using ArkivBuildSession next = chain.OpenBuildSession(B(22).Header);
         foreach (Transaction tx in B(22).Transactions) Apply(next, tx);
         Assert.That(ArkivBlockResult.Decode(next.Finish()).StateRoot, Is.EqualTo(B(22).StateRoot!));
-    }
-
-    /// <summary>The native side reads exactly 20 bytes for a sender: a longer span would be cut short, a shorter one overrun.</summary>
-    [TestCase(19)]
-    [TestCase(21)]
-    public void A_build_refuses_a_sender_that_is_not_an_address_wide(int width)
-    {
-        using ArkivChain chain = Open();
-        chain.ExecuteBlocks(1, 20);
-        using ArkivBuildSession build = chain.OpenBuildSession(B(21).Header);
-        Transaction purge = B(21).Transactions[0];
-        // The sender's 20 bytes come first either way.
-        byte[] padded = [.. purge.SenderAddress!.Bytes, 0];
-        byte[] encoded = Rlp.Encode(purge, RlpBehaviors.SkipTypedWrapping);
-
-        Assert.That(() => build.Apply(encoded, padded.AsSpan(0, width)),
-            Throws.ArgumentException.With.Message.Contains($"an address of 20 bytes, not {width}"));
-        foreach (Transaction tx in B(21).Transactions) Apply(build, tx);
-        Assert.That(ArkivBlockResult.Decode(build.Finish()).StateRoot, Is.EqualTo(B(21).StateRoot!));
-        ArkivNativeException over = Assert.Throws<ArkivNativeException>(() => build.Apply(encoded, padded.AsSpan(0, width)))!;
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(over.Status, Is.EqualTo(ArkivStatus.Internal));
-            Assert.That(over.Message, Does.Contain("is over: it was finished"));
-        }
+        Assert.That(() => Apply(next, B(22).Transactions[0]), Throws.TypeOf<ArkivNativeException>().With.Message.Contains("is over: it was finished"));
     }
 
     [Test]
