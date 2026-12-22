@@ -51,6 +51,7 @@ namespace Nethermind.Arkiv;
 public sealed class ArkivPlugin(
     IArkivConfig config,
     ChainSpec chainSpec,
+    IInitConfig initConfig,
     ISyncConfig syncConfig,
     IPruningConfig pruningConfig,
     IFlatDbConfig flatDbConfig,
@@ -68,7 +69,7 @@ public sealed class ArkivPlugin(
         {
             // During composition, before the synchronizer's modules choose their feeds from these settings.
             if (config.StateSync) syncConfig.FastSync = syncConfig.SnapSync = true;
-            ArkivModule.RefuseUnsupportedConfiguration(config, syncConfig, pruningConfig, flatDbConfig, mergeConfig);
+            ArkivModule.RefuseUnsupportedConfiguration(config, initConfig, syncConfig, pruningConfig, flatDbConfig, mergeConfig);
             return new ArkivModule(chainSpec, jsonRpcConfig.Timeout);
         }
     }
@@ -85,8 +86,15 @@ public sealed class ArkivModule(ChainSpec chainSpec, int rpcTimeout) : Module
 
     /// <summary>Refuses the settings an Arkiv node cannot run with, naming them and what to set instead.</summary>
     /// <remarks>Fast or snap sync without <see cref="IArkivConfig.StateSync"/> would wait for a state nothing fetches.</remarks>
-    internal static void RefuseUnsupportedConfiguration(IArkivConfig arkiv, ISyncConfig sync, IPruningConfig pruning, IFlatDbConfig flat, IMergeConfig merge)
+    internal static void RefuseUnsupportedConfiguration(IArkivConfig arkiv, IInitConfig init, ISyncConfig sync, IPruningConfig pruning, IFlatDbConfig flat, IMergeConfig merge)
     {
+        if (init.DiagnosticMode is DiagnosticMode.ReadOnlyDb or DiagnosticMode.RpcDb)
+        {
+            throw new InvalidConfigurationException(
+                $"Arkiv cannot run with Init.DiagnosticMode={init.DiagnosticMode}: Nethermind's databases would stay unwritten while the GolemDB store is written, and the two belong together. Remove the setting.",
+                ExitCodes.ConflictingConfigurations);
+        }
+
         if (pruning.Mode.IsFull())
         {
             throw new InvalidConfigurationException(

@@ -68,6 +68,8 @@ public class ArkivStartupTests : RabdiTestBase
     [TestCase("Arkiv.StateSync=true Arkiv.EntityHistory=true", ExitCodes.ConflictingConfigurations, "cannot keep Arkiv.EntityHistory=true: a state from a peer has no history. Set Arkiv.EntityHistory=false")]
     [TestCase("Arkiv.StateSync=true Arkiv.MaxStateSyncBytes=0", ExitCodes.ForbiddenOptionValue, "with Arkiv.StateSync=true set a positive number of bytes")]
     [TestCase("Arkiv.StateSync=true Arkiv.MaxStateSyncBytes=-1", ExitCodes.ForbiddenOptionValue, "with Arkiv.StateSync=true set a positive number of bytes")]
+    [TestCase("Init.DiagnosticMode=ReadOnlyDb", ExitCodes.ConflictingConfigurations, "Arkiv cannot run with Init.DiagnosticMode=ReadOnlyDb")]
+    [TestCase("Init.DiagnosticMode=RpcDb", ExitCodes.ConflictingConfigurations, "Arkiv cannot run with Init.DiagnosticMode=RpcDb")]
     [TestCase("Merge.SimulateBlockProduction=true", ExitCodes.ConflictingConfigurations, "Arkiv cannot simulate block production", "Merge.SimulateBlockProduction=true")]
     public Task A_setting_Arkiv_cannot_run_with_is_refused_as_the_node_is_composed(string settings, int exitCode, params string[] message) =>
         AssertRefused(Preset("rabdi", [.. settings.Split(' ').Select(static s => s.Split('=')).Select(static s => (s[0], s[1]))]), exitCode, message);

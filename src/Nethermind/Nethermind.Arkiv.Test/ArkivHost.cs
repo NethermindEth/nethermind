@@ -136,8 +136,8 @@ internal sealed class ArkivHost : IAsyncDisposable
             new MergeConfig { Enabled = true, TerminalTotalDifficulty = "0", NewPayloadBlockProcessingTimeout = 60_000 },
             new SyncConfig { FastSync = false, SnapSync = false });
 
-        ArkivPlugin plugin = new(arkiv, chainSpec, configProvider.GetConfig<ISyncConfig>(), configProvider.GetConfig<IPruningConfig>(),
-            configProvider.GetConfig<IFlatDbConfig>(), configProvider.GetConfig<IMergeConfig>(), configProvider.GetConfig<IJsonRpcConfig>());
+        ArkivPlugin plugin = new(arkiv, chainSpec, configProvider.GetConfig<IInitConfig>(), configProvider.GetConfig<ISyncConfig>(),
+            configProvider.GetConfig<IPruningConfig>(), configProvider.GetConfig<IFlatDbConfig>(), configProvider.GetConfig<IMergeConfig>(), configProvider.GetConfig<IJsonRpcConfig>());
 
         CandidateSource candidates = new();
         IContainer container = new ContainerBuilder()
