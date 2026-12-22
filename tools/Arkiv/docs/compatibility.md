@@ -60,8 +60,8 @@ access list costs on Ethereum.
 | `testing_commitBlockV1` | `-32601` | not compared | |
 | `engine_newPayloadWithWitnessV4` to `V6`, and the SSZ witness endpoints | refused and not advertised | not compared | |
 
-An Arkiv block always starts with the protocol's own transaction, so no block has exactly a given list. Its state root is
-no trie's root, so no trie witness proves it.
+Both clients start a block they build with the protocol's own transaction, so none has exactly a given list. A block's
+state root is no trie's root, so no trie witness proves it.
 
 ## RPC
 
@@ -86,14 +86,15 @@ codes.
 
 ### Reads at the head
 
-arkiv-reth answers `arkiv_*` reads at its head. Nethermind answers them at the last block it committed:
+arkiv-reth answers `arkiv_*` reads of state at its head. Nethermind answers them at the last block it committed:
 
 | `Arkiv.HoldHeadBlock` | A read that names no block | A read that names the newest block's number |
 | --- | --- | --- |
 | `true`, the default | answers from the parent of the held block | `-32006` until that block is committed |
 | `false` | answers from the newest block, or `-32006` between its import and the forkchoice update that makes it the head | the same |
 
-`arkiv_getBlockTiming` reads the newest block's header in both cases.
+Two methods differ: `arkiv_getBlockTiming` reads the newest block's header in both cases, and `eth_call` that names the
+held block answers, from the state before it.
 
 ## State sync
 

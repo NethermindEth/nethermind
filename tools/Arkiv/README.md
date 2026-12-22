@@ -106,8 +106,9 @@ taken on the new branch, and executing the blocks after it.
 
 - **Without a checkpoint on the new branch the node cannot follow a deep reorg.** Its imports fail until it is synced again
   or a store saved on that branch is put back.
-- **Disk:** two checkpoints are kept. A third exists while the next is made, and a restore copies one more. Reserve free
-  space for three stores besides the live one. A checkpoint that does not fit is not made, and the log says so.
+- **Disk:** two checkpoints are kept. A third exists while the next is made, and a restore, which can run meanwhile, copies
+  one more. Reserve free space for four stores besides the live one. A checkpoint that does not fit is not made, and the
+  log says so.
 - **Import:** a checkpoint is copied in the background. Block import waits only while the copy's last step reads the
   store once more.
 - A block on a branch below the committed head causes a restore even if that branch never becomes the chain.
@@ -124,8 +125,9 @@ Reads run beside block import, at most 32 `arkiv_*` reads at once. The store ans
 blocks overtake twice runs once more under the execution lock: a query slower than the block interval can delay an import.
 Give a public endpoint a node of its own.
 
-While the newest block is held, `arkiv_*` reads that name no block, and `eth_call`, answer from the state before it. A read
-that names the held block's number answers `-32006`.
+While the newest block is held, `eth_call` and the `arkiv_*` reads of state that name no block answer from the state
+before it. An `arkiv_*` read of state that names the held block's number answers `-32006`. `arkiv_getBlockTiming` reads
+the held block's header.
 
 ### History after state sync
 

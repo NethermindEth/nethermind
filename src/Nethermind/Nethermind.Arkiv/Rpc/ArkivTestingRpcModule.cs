@@ -13,7 +13,7 @@ namespace Nethermind.Arkiv.Rpc;
 /// <summary>The testing namespace on an Arkiv chain: <c>testing_buildBlockV1</c> from the pool only, no <c>testing_commitBlockV1</c>.</summary>
 public sealed class ArkivTestingRpcModule(ITestingRpcModule inner) : ITestingRpcModule
 {
-    public const string ListNotSupported = "testing_buildBlockV1 takes no transaction list on an Arkiv chain: every Arkiv block starts with the protocol's own transaction, so none carries exactly a given list. Pass null to build from the pool";
+    public const string ListNotSupported = "testing_buildBlockV1 takes no transaction list on an Arkiv chain: a block built on one starts with the protocol's own transaction, so none carries exactly a given list. Pass null to build from the pool";
 
     public const string CommitNotSupported = "testing_commitBlockV1 is not supported on an Arkiv chain: the Arkiv store follows a block only when it is imported. Build it with testing_buildBlockV1 and import it with engine_newPayload";
 

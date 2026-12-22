@@ -10,7 +10,7 @@ Lighthouse, drives the execution client over the Engine API. Execution differs f
 | Transactions | A transfer, or a call to the entity engine at `0x4400000000000000000000000000000000000044`. No EVM runs for them, and contract creation is refused. System calls still run on the EVM. |
 | State | Accounts, entities and their index are in GolemDB, a store of typed cells on MDBX. |
 | State root | GolemDB's commitment to every cell, not the root of an account trie. |
-| Protocol purge | Every block starts with a transaction, signed with a published key, that deletes up to ten expired entities. |
+| Protocol purge | A block producer puts first a transaction, signed with a published key, that deletes up to ten expired entities. It is no rule for imports: an empty block is valid. |
 | Base fee | Never below the genesis base fee. |
 
 ## The native boundary
