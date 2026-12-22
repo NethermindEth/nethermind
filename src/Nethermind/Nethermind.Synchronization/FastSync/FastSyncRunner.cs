@@ -93,18 +93,7 @@ public class FastSyncRunner(
             await RunTuned(receiptsFeed, receiptsDispatcher, receiptsDb, syncConfig.TuneDbMode, token);
     }
 
-    private async Task RunBlockAccessLists(CancellationToken token)
-    {
-        if (blockAccessListsFeed is NoopBarrierSyncFeed<BlockAccessListsSyncBatch>) return;
-
-        // There is nothing to download until the sync pivot passes the EIP-7928 activation, which can be long after state sync.
-        while (syncProgressResolver.IsFastBlockAccessListsFinished())
-        {
-            await Task.Delay(_pollInterval, token);
-        }
-
-        await RunFeed(blockAccessListsFeed, blockAccessListsDispatcher, token);
-    }
+    private Task RunBlockAccessLists(CancellationToken token) => RunFeed(blockAccessListsFeed, blockAccessListsDispatcher, token);
 
     private static async Task RunTuned<T>(
         IBarrierSyncFeed<T> feed,

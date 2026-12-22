@@ -212,7 +212,12 @@ public class BlockAccessListsSyncFeedTests
             .TestObject;
         _blockTree.SyncPivot.Returns(_ => syncPivot);
         _blockTree.FindHeader(TestItem.KeccakB, blockNumber: 2UL).Returns(preBalPivotHeader);
+        _feed = CreateFeed(SpecProviderWithBlockAccessLists());
         _feed.InitializeFeed();
+        using (CancellationTokenSource waiting = new(TimeSpan.FromMilliseconds(100)))
+        {
+            Assert.That(async () => await _feed.PrepareRequest(waiting.Token), Throws.InstanceOf<OperationCanceledException>());
+        }
 
         TestSyncConfig syncConfig = new()
         {
@@ -260,7 +265,6 @@ public class BlockAccessListsSyncFeedTests
 
         Assert.That(selector.Current, Is.EqualTo(SyncMode.Full | SyncMode.FastBlockAccessLists));
 
-        _feed.InitializeFeed();
         using BlockAccessListsSyncBatch batch = (await _feed.PrepareRequest())!;
         Assert.That(batch, Is.Not.Null);
 
@@ -343,7 +347,12 @@ public class BlockAccessListsSyncFeedTests
         }
 
         BlockAccessListsSyncFeed restarted = CreateFeed(specProvider);
-        Assert.That(restarted.IsFinished, Is.True);
+        restarted.InitializeFeed();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(restarted.IsFinished, Is.True);
+            Assert.That(await restarted.PrepareRequest(), Is.Null);
+        }
     }
 
     [Test]

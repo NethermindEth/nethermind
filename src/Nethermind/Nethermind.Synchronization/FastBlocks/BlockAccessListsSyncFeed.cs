@@ -121,6 +121,9 @@ public class BlockAccessListsSyncFeed : BarrierSyncFeed<BlockAccessListsSyncBatc
 
     public override void InitializeFeed()
     {
+        // Until the pivot has block access lists there is nothing to set up; `TryPrepareBatch` initializes the feed then.
+        if (IsFinished) return;
+
         ulong barrier = ResolveBarrier(logFallback: true);
         if (!_feedInitialized || _pivotNumber != _blockTree.SyncPivot.BlockNumber || _barrier != barrier)
         {
@@ -200,6 +203,8 @@ public class BlockAccessListsSyncFeed : BarrierSyncFeed<BlockAccessListsSyncBatc
 
     protected override void OnFinished()
     {
+        if (!_feedInitialized) return;
+
         ResetSyncStatusList();
         _syncReport.FastBlockAccessLists.Update(_pivotNumber - _barrier);
         _syncReport.FastBlockAccessLists.MarkEnd();
@@ -213,6 +218,10 @@ public class BlockAccessListsSyncFeed : BarrierSyncFeed<BlockAccessListsSyncBatc
 
     protected override async Task<BlockAccessListsSyncBatch?> TryPrepareBatch(CancellationToken token)
     {
+        // There is nothing to download until the sync pivot passes the EIP-7928 activation, which can be long after state sync.
+        if (PivotHasNoBlockAccessLists) return null;
+        if (!_feedInitialized) InitializeFeed();
+
         BlockAccessListsSyncBatch? batch = null;
         int requestSize =
             (await _syncPeerPool.EstimateRequestLimit(RequestType.BlockAccessLists, _approximateAllocationStrategy, AllocationContexts.BlockAccessLists, token))

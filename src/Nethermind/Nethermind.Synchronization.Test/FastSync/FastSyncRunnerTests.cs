@@ -55,7 +55,6 @@ public class FastSyncRunnerTests
         _progress.IsFastBlocksHeadersFinished().Returns(true);
         _progress.IsFastBlocksBodiesFinished().Returns(_ => _bodies.IsFinished);
         _progress.IsFastBlocksReceiptsFinished().Returns(_ => _receipts.IsFinished);
-        _progress.IsFastBlockAccessListsFinished().Returns(_ => _blockAccessLists.IsFinished);
     }
 
     [Test]
@@ -138,19 +137,12 @@ public class FastSyncRunnerTests
     }
 
     [Test]
-    public async Task Starts_block_access_lists_once_there_is_something_to_download(CancellationToken token)
+    public async Task Completes_when_block_access_lists_are_finished_for_good(CancellationToken token)
     {
-        _blockAccessLists.IsFinished = true;
+        _progress.IsFastBlockAccessListsFinished().Returns(true);
         CompleteAll();
 
-        Task run = CreateRunner().Run(token);
-        await _receipts.Started.WaitAsync(token);
-        await Task.Delay(10 * PollIntervalMs, token);
-        Assert.That(_blockAccessLists.Started.IsCompleted || run.IsCompleted, Is.False);
-
-        _blockAccessLists.IsFinished = false;
-        await run.WaitAsync(token);
-        Assert.That(_blockAccessLists.Started.IsCompleted, Is.True);
+        await CreateRunner().Run(token).WaitAsync(token);
     }
 
     [Test]
