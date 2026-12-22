@@ -95,29 +95,11 @@ public class BlockStore : IBlockStore, IClearableCache
         ReadOnlySpan<byte> bodyContent = bodyItems.ReadRaw(bodyItems.Remaining);
         int headerLength = _headerDecoder.GetLength(header, RlpBehaviors.None);
         int contentLength = headerLength + bodyContent.Length;
-        if (_blocks.TryBeginHistoricalWrite(header.Number, header.Hash, out IHistoricalBlobWriter? historicalWriter))
-        {
-            using (historicalWriter)
-            {
-                using ArrayPoolSpan<byte> prefixAndHeader = new(Rlp.LengthOfSequence(contentLength) - bodyContent.Length);
-                int headerStart = Rlp.StartSequence(prefixAndHeader, 0, contentLength);
-                RlpWriter headerWriter = RlpWriter.ContentWriter(prefixAndHeader.Slice(headerStart, headerLength));
-                _headerDecoder.Encode(ref headerWriter, header);
-                historicalWriter.Write(prefixAndHeader);
-                historicalWriter.Write(bodyContent);
-                historicalWriter.Commit(header.Hash);
-            }
-
-            return;
-        }
-
-        using ArrayPoolSpan<byte> rlp = new(Rlp.LengthOfSequence(contentLength));
-        RlpWriter writer = RlpWriter.ContentWriter(rlp);
-        RlpSequence sequence = writer.StartSequence(contentLength);
-        _headerDecoder.Encode(ref writer, header);
-        writer.WriteEncoded(bodyContent);
-        writer.EndSequence(sequence);
-        _blocks.WriteToDatabase(header.Number, header.Hash, rlp, writeFlags);
+        using ArrayPoolSpan<byte> prefixAndHeader = new(Rlp.LengthOfSequence(contentLength) - bodyContent.Length);
+        int headerStart = Rlp.StartSequence(prefixAndHeader, 0, contentLength);
+        RlpWriter headerWriter = RlpWriter.ContentWriter(prefixAndHeader.Slice(headerStart, headerLength));
+        _headerDecoder.Encode(ref headerWriter, header);
+        _blocks.Write(header.Number, header.Hash, prefixAndHeader, bodyContent, writeFlags);
     }
 
     public void InsertDeferred(Block block)
@@ -245,7 +227,7 @@ public class BlockStore : IBlockStore, IClearableCache
     }
 
     /// <inheritdoc/>
-    /// <remarks>Reads the number-prefixed keys in one batch. Pending and historical blocks are taken before the batch, as
+    /// <remarks>Reads the number-prefixed keys in one batch. Pending blocks are taken before the batch, as
     /// <see cref="GetRlp"/> does, so a block whose write lands during the batch is not missed. A block missing from the
     /// batch is read under its bare hash, as a database predating the block-number prefix stores it.</remarks>
     public void GetRlps(ReadOnlySpan<(ulong Number, ValueHash256 Hash)> blocks, PooledSegmentedBuffer destination, Span<ReadOnlyMemory<byte>?> rlps)
@@ -258,10 +240,6 @@ public class BlockStore : IBlockStore, IClearableCache
             {
                 found.Add((i, destination.Add(_blockDecoder.Encode(pendingBlock))));
             }
-            else if (AddHistorical(blocks[i], destination) is { } historicalRlp)
-            {
-                found.Add((i, historicalRlp));
-            }
         }
 
         if (found.Count < blocks.Length) _blocks.GetMany(blocks, rlps, new AddingDecoder(destination));
@@ -269,14 +247,14 @@ public class BlockStore : IBlockStore, IClearableCache
         for (int i = 0; i < rlps.Length; i++)
         {
             if (rlps[i] is null && _blockDb.Get(blocks[i].Hash.Bytes) is { Length: > 0 } rlp) rlps[i] = destination.Add(rlp);
-            // Moved there since the first look.
-            if (rlps[i] is null) rlps[i] = AddHistorical(blocks[i], destination);
+            // The batch may have missed it.
+            if (rlps[i] is null) rlps[i] = AddStored(blocks[i], destination);
         }
     }
 
-    private ReadOnlyMemory<byte>? AddHistorical((ulong Number, ValueHash256 Hash) block, PooledSegmentedBuffer destination)
+    private ReadOnlyMemory<byte>? AddStored((ulong Number, ValueHash256 Hash) block, PooledSegmentedBuffer destination)
     {
-        using MemoryManager<byte>? rlp = _blocks.GetHistorical(block.Number, block.Hash);
+        using MemoryManager<byte>? rlp = _blocks.Get(block.Number, block.Hash);
         if (rlp is null) return null;
         return destination.Add(rlp.GetSpan());
     }

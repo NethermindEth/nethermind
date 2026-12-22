@@ -3,7 +3,7 @@
 
 using System;
 using System.Buffers;
-using System.Diagnostics.CodeAnalysis;
+using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -37,9 +37,6 @@ public sealed class BlockKeyedDb(IDb db, IHistoricalBlobStore historical) : IBlo
         return historical.Get(blockNumber, blockHash);
     }
 
-    /// <summary>The value the historical store holds for the block, in memory that the caller disposes.</summary>
-    public MemoryManager<byte>? GetHistorical(ulong blockNumber, in ValueHash256 blockHash) => historical.Get(blockNumber, blockHash);
-
     [SkipLocalsInit]
     private MemoryManager<byte>? GetFromDatabase(ulong blockNumber, in ValueHash256 blockHash)
     {
@@ -72,7 +69,62 @@ public sealed class BlockKeyedDb(IDb db, IHistoricalBlobStore historical) : IBlo
         }
     }
 
-    /// <summary>Decodes the values the database holds for a batch of blocks. A missing value leaves the default.</summary>
+    /// <summary>The value stored for the block, pinned until <see cref="ReleasePinned"/>.</summary>
+    /// <param name="handle">The handle to release, or 0 when there is none.</param>
+    [SkipLocalsInit]
+    public ReadOnlySpan<byte> GetPinned(ulong blockNumber, scoped in ValueHash256 blockHash, out nint handle)
+    {
+        handle = 0;
+        ReadOnlySpan<byte> value = CopyHistorical(blockNumber, blockHash);
+        if (!value.IsEmpty) return value;
+
+        Span<byte> key = stackalloc byte[KeyLength];
+        KeyValueStoreExtensions.GetBlockNumPrefixedKey(blockNumber, blockHash, key);
+        if (db is not IReadOnlyNativeKeyValueStore native) return db.Get(key) ?? CopyHistorical(blockNumber, blockHash);
+
+        value = native.GetNativeSlice(key, out handle);
+        if (!value.IsEmpty) return value;
+
+        ReleasePinned(handle);
+        handle = 0;
+        return CopyHistorical(blockNumber, blockHash);
+    }
+
+    public void ReleasePinned(nint handle)
+    {
+        if (handle != 0) ((IReadOnlyNativeKeyValueStore)db).DangerousReleaseHandle(handle);
+    }
+
+    /// <summary>The value stored for the block.</summary>
+    /// <param name="owner">The database to release the value to, or <see langword="null"/> when it needs no release.</param>
+    [SkipLocalsInit]
+    public Span<byte> GetSpan(ulong blockNumber, scoped in ValueHash256 blockHash, out IDb? owner)
+    {
+        owner = null;
+        Span<byte> value = CopyHistorical(blockNumber, blockHash);
+        if (!value.IsEmpty) return value;
+
+        Span<byte> key = stackalloc byte[KeyLength];
+        KeyValueStoreExtensions.GetBlockNumPrefixedKey(blockNumber, blockHash, key);
+        value = db.GetSpan(key);
+        if (!value.IsEmpty)
+        {
+            owner = db;
+            return value;
+        }
+
+        db.DangerousReleaseMemory(value);
+        return CopyHistorical(blockNumber, blockHash);
+    }
+
+    private byte[]? CopyHistorical(ulong blockNumber, in ValueHash256 blockHash)
+    {
+        using MemoryManager<byte>? value = historical.Get(blockNumber, blockHash);
+        return value?.GetSpan().ToArray();
+    }
+
+    /// <summary>Decodes the values of a batch of blocks, in their order. A missing value leaves the default.</summary>
+    /// <remarks>May miss a value that is written or moved to the historical store during the read.</remarks>
     public void GetMany<T, TDecoder>(ReadOnlySpan<(ulong Number, ValueHash256 Hash)> blocks, Span<T> values, TDecoder decoder)
         where TDecoder : IValueDecoder<T>
     {
@@ -82,7 +134,7 @@ public sealed class BlockKeyedDb(IDb db, IHistoricalBlobStore historical) : IBlo
             KeyValueStoreExtensions.GetBlockNumPrefixedKey(blocks[i].Number, blocks[i].Hash, keys.Slice(i * KeyLength, KeyLength));
         }
 
-        db.GetMany(keys, KeyLength, values, decoder);
+        GetMany<T, TDecoder>(keys, values, decoder);
     }
 
     /// <inheritdoc cref="GetMany{T, TDecoder}(ReadOnlySpan{ValueTuple{ulong, ValueHash256}}, Span{T}, TDecoder)"/>
@@ -95,16 +147,36 @@ public sealed class BlockKeyedDb(IDb db, IHistoricalBlobStore historical) : IBlo
             KeyValueStoreExtensions.GetBlockNumPrefixedKey(blockNumbers[i], blockHashes[i], keys.Slice(i * KeyLength, KeyLength));
         }
 
-        db.GetMany(keys, KeyLength, values, decoder);
+        GetMany<T, TDecoder>(keys, values, decoder);
     }
+
+    /// <remarks>Each run of values between two in the historical store is read from the database in one batch.</remarks>
+    private void GetMany<T, TDecoder>(ReadOnlySpan<byte> keys, Span<T> values, TDecoder decoder)
+        where TDecoder : IValueDecoder<T>
+    {
+        int runStart = 0;
+        // The run at the end is read at the index after the last value.
+        for (int i = 0; i <= values.Length; i++)
+        {
+            using MemoryManager<byte>? historicalValue = i < values.Length ? GetHistorical(keys.Slice(i * KeyLength, KeyLength)) : null;
+            if (i < values.Length && historicalValue is null) continue;
+
+            if (runStart < i) db.GetMany(keys[(runStart * KeyLength)..(i * KeyLength)], KeyLength, values[runStart..i], decoder);
+            if (historicalValue is null) break;
+
+            values[i] = decoder.Decode(historicalValue.GetSpan());
+            runStart = i + 1;
+        }
+    }
+
+    private MemoryManager<byte>? GetHistorical(ReadOnlySpan<byte> key) =>
+        historical.Get(BinaryPrimitives.ReadUInt64BigEndian(key), new ValueHash256(key[sizeof(ulong)..]));
 
     /// <inheritdoc cref="KeyValueStoreExtensions.PrefetchBlockNumPrefixed"/>
     public void Prefetch(ReadOnlySpan<(ulong Number, ValueHash256 Hash)> blocks) => KeyValueStoreExtensions.PrefetchBlockNumPrefixed(db, blocks);
 
     public bool Contains(ulong blockNumber, in ValueHash256 blockHash) =>
         historical.Contains(blockNumber, blockHash) || ContainsInDatabase(blockNumber, blockHash) || historical.Contains(blockNumber, blockHash);
-
-    public bool ContainsHistorical(ulong blockNumber, in ValueHash256 blockHash) => historical.Contains(blockNumber, blockHash);
 
     [SkipLocalsInit]
     private bool ContainsInDatabase(ulong blockNumber, in ValueHash256 blockHash)
@@ -122,13 +194,37 @@ public sealed class BlockKeyedDb(IDb db, IHistoricalBlobStore historical) : IBlo
         return true;
     }
 
-    /// <inheritdoc cref="IBlockKeyedStore.TryWrite"/>
-    public bool TryWriteHistorical(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> value, WriteFlags writeFlags) =>
-        historical.TryWrite(blockNumber, blockHash, value, writeFlags);
+    /// <summary>Stores a value given in two parts, without joining them when it can be streamed.</summary>
+    public void Write(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> firstPart, ReadOnlySpan<byte> secondPart, WriteFlags writeFlags)
+    {
+        if (historical.TryBeginWrite(blockNumber, blockHash, out IHistoricalBlobWriter? writer))
+        {
+            using (writer)
+            {
+                writer.Write(firstPart);
+                writer.Write(secondPart);
+                writer.Commit(blockHash);
+            }
 
-    /// <inheritdoc cref="IHistoricalBlobStore.TryBeginWrite"/>
-    public bool TryBeginHistoricalWrite(ulong blockNumber, in ValueHash256 blockHash, [NotNullWhen(true)] out IHistoricalBlobWriter? writer) =>
-        historical.TryBeginWrite(blockNumber, blockHash, out writer);
+            return;
+        }
+
+        using ArrayPoolSpan<byte> value = new(firstPart.Length + secondPart.Length);
+        firstPart.CopyTo(value);
+        secondPart.CopyTo(value.Slice(firstPart.Length, secondPart.Length));
+        WriteToDatabase(blockNumber, blockHash, value, writeFlags);
+    }
+
+    /// <summary>Stores the value, sending a write to the database through <paramref name="databaseBatch"/>.</summary>
+    [SkipLocalsInit]
+    public void Write(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> value, WriteFlags writeFlags, IWriteOnlyKeyValueStore databaseBatch)
+    {
+        if (historical.TryWrite(blockNumber, blockHash, value, writeFlags)) return;
+
+        Span<byte> key = stackalloc byte[KeyLength];
+        KeyValueStoreExtensions.GetBlockNumPrefixedKey(blockNumber, blockHash, key);
+        databaseBatch.PutSpan(key, value, writeFlags);
+    }
 
     /// <summary>Stores the value in the database, even for a block that belongs in the historical store.</summary>
     [SkipLocalsInit]

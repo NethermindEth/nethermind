@@ -842,39 +842,23 @@ namespace Nethermind.Blockchain.Receipts
             }
         }
 
-        [SkipLocalsInit]
         private ReadOnlySpan<byte> GetReceiptData(ulong blockNumber, Hash256 blockHash, out nint handle)
         {
-            handle = 0;
-            ReadOnlySpan<byte> receiptsData = GetHistoricalReceiptData(blockNumber, blockHash);
+            ReadOnlySpan<byte> receiptsData;
+            if (_legacyHashKey)
+            {
+                receiptsData = ReadPinned(_receiptsDb, blockHash.Bytes, out handle);
+                if (!receiptsData.IsEmpty) return receiptsData;
+
+                ReleasePinned(_receiptsDb, handle);
+                return _receipts.GetPinned(blockNumber, blockHash, out handle);
+            }
+
+            receiptsData = _receipts.GetPinned(blockNumber, blockHash, out handle);
             if (!receiptsData.IsEmpty) return receiptsData;
 
-            Span<byte> blockNumPrefixed = stackalloc byte[40];
-            GetReceiptKeys(blockNumber, blockHash, blockNumPrefixed, out ReadOnlySpan<byte> firstKey, out ReadOnlySpan<byte> secondKey);
-            receiptsData = ReadPinned(_receiptsDb, firstKey, out handle);
-            if (!receiptsData.IsEmpty) return receiptsData;
-
-            ReleasePinned(_receiptsDb, handle);
-            receiptsData = ReadPinned(_receiptsDb, secondKey, out handle);
-            if (!receiptsData.IsEmpty) return receiptsData;
-
-            ReleasePinned(_receiptsDb, handle);
-            handle = 0;
-            // Moved there since the first look.
-            return GetHistoricalReceiptData(blockNumber, blockHash);
-        }
-
-        private byte[]? GetHistoricalReceiptData(ulong blockNumber, Hash256 blockHash)
-        {
-            using MemoryManager<byte>? receiptsData = _receipts.GetHistorical(blockNumber, blockHash);
-            return receiptsData?.GetSpan().ToArray();
-        }
-
-        private void GetReceiptKeys(ulong blockNumber, Hash256 blockHash, Span<byte> blockNumPrefixed, out ReadOnlySpan<byte> firstKey, out ReadOnlySpan<byte> secondKey)
-        {
-            GetBlockNumPrefixedKey(blockNumber, blockHash, blockNumPrefixed);
-            firstKey = _legacyHashKey ? blockHash.Bytes : blockNumPrefixed;
-            secondKey = _legacyHashKey ? blockNumPrefixed : blockHash.Bytes;
+            _receipts.ReleasePinned(handle);
+            return ReadPinned(_receiptsDb, blockHash.Bytes, out handle);
         }
 
         private static ReadOnlySpan<byte> ReadPinned(IDb db, scoped ReadOnlySpan<byte> key, out nint handle)
@@ -891,27 +875,24 @@ namespace Nethermind.Blockchain.Receipts
         }
 
         /// <param name="owner">The database to release the data to, or <see langword="null"/> when it needs no release.</param>
-        [SkipLocalsInit]
         private Span<byte> GetOwnedReceiptData(ulong blockNumber, Hash256 blockHash, out IDb? owner)
         {
-            owner = null;
-            Span<byte> receiptsData = GetHistoricalReceiptData(blockNumber, blockHash);
+            Span<byte> receiptsData;
+            if (_legacyHashKey)
+            {
+                receiptsData = _receiptsDb.GetSpan(blockHash.Bytes);
+                owner = _receiptsDb;
+                if (!receiptsData.IsEmpty) return receiptsData;
+
+                _receiptsDb.DangerousReleaseMemory(receiptsData);
+                return _receipts.GetSpan(blockNumber, blockHash, out owner);
+            }
+
+            receiptsData = _receipts.GetSpan(blockNumber, blockHash, out owner);
             if (!receiptsData.IsEmpty) return receiptsData;
 
-            Span<byte> blockNumPrefixed = stackalloc byte[40];
-            GetReceiptKeys(blockNumber, blockHash, blockNumPrefixed, out ReadOnlySpan<byte> firstKey, out ReadOnlySpan<byte> secondKey);
             owner = _receiptsDb;
-            receiptsData = _receiptsDb.GetSpan(firstKey);
-            if (!receiptsData.IsEmpty) return receiptsData;
-
-            _receiptsDb.DangerousReleaseMemory(receiptsData);
-            receiptsData = _receiptsDb.GetSpan(secondKey);
-            if (!receiptsData.IsEmpty) return receiptsData;
-
-            _receiptsDb.DangerousReleaseMemory(receiptsData);
-            owner = null;
-            // Moved there since the first look.
-            return GetHistoricalReceiptData(blockNumber, blockHash);
+            return _receiptsDb.GetSpan(blockHash.Bytes);
         }
 
         private static void GetBlockNumPrefixedKey(ulong blockNumber, Hash256 blockHash, Span<byte> output)
@@ -1344,11 +1325,8 @@ namespace Nethermind.Blockchain.Receipts
             return txReceipts;
         }
 
-        /// <summary>Writes the encoded receipts to the historical store if they belong there, else to <paramref name="database"/>.</summary>
-        private void StoreReceipts(IWriteOnlyKeyValueStore database, ulong blockNumber, Hash256 blockHash, ReadOnlySpan<byte> rlp, WriteFlags writeFlags)
-        {
-            if (!_receipts.TryWriteHistorical(blockNumber, blockHash, rlp, writeFlags)) PutReceipts(database, blockNumber, blockHash, rlp, writeFlags);
-        }
+        private void StoreReceipts(IWriteOnlyKeyValueStore database, ulong blockNumber, Hash256 blockHash, ReadOnlySpan<byte> rlp, WriteFlags writeFlags) =>
+            _receipts.Write(blockNumber, blockHash, rlp, writeFlags, database);
 
         [SkipLocalsInit]
         private static void PutReceipts(IWriteOnlyKeyValueStore database, ulong blockNumber, Hash256 blockHash, ReadOnlySpan<byte> rlp, WriteFlags writeFlags)

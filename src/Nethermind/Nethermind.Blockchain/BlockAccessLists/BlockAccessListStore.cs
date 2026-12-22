@@ -84,21 +84,12 @@ public class BlockAccessListStore : IBlockAccessListStore
         _pending.Publish(block.Number, blockHash, rlp);
     }
 
-    public MemoryManager<byte>? GetRlp(ulong blockNumber, Hash256 blockHash)
-    {
-        // Non-owning wrapper: disposing the returned manager must not free the still-pending overlay buffer.
-        if (_pending is not null && _pending.TryGet(blockHash, out byte[] pendingRlp)) return ArrayMemoryManager.From(pendingRlp);
+    public MemoryManager<byte>? GetRlp(ulong blockNumber, Hash256 blockHash) =>
+        GetPending(blockHash) ?? _bals.Get(blockNumber, blockHash);
 
-        return _bals.Get(blockNumber, blockHash);
-    }
-
-    private MemoryManager<byte>? GetPendingOrHistorical(ulong blockNumber, in ValueHash256 blockHash)
-    {
-        // Non-owning wrapper: disposing the returned manager must not free the still-pending overlay buffer.
-        if (_pending is not null && _pending.TryGet(in blockHash, out byte[] pendingRlp)) return ArrayMemoryManager.From(pendingRlp);
-
-        return _bals.GetHistorical(blockNumber, blockHash);
-    }
+    // Non-owning wrapper: disposing the returned manager must not free the still-pending overlay buffer.
+    private ArrayMemoryManager? GetPending(in ValueHash256 blockHash) =>
+        _pending is not null && _pending.TryGet(in blockHash, out byte[] pendingRlp) ? ArrayMemoryManager.From(pendingRlp) : null;
 
     /// <inheritdoc/>
     public void AppendRlps(ReadOnlySpan<ulong> blockNumbers, ReadOnlySpan<ValueHash256> blockHashes, ArrayPoolList<byte> destination, Span<Range?> ranges) =>
@@ -106,8 +97,8 @@ public class BlockAccessListStore : IBlockAccessListStore
 
     /// <inheritdoc/>
     /// <remarks>
-    /// Appends the lists in the order of <paramref name="blockHashes"/>. Each run of lists stored in the database, between
-    /// pending and historical lists, is read in one batch.
+    /// Appends the lists in the order of <paramref name="blockHashes"/>. Each run of stored lists, between pending
+    /// lists, is read in one batch.
     /// </remarks>
     public int AppendRlps(ReadOnlySpan<ulong> blockNumbers, ReadOnlySpan<ValueHash256> blockHashes, ArrayPoolList<byte> destination, Span<Range?> ranges, long byteLimit)
     {
@@ -116,7 +107,7 @@ public class BlockAccessListStore : IBlockAccessListStore
         // The run at the end is appended at the index after the last list.
         for (int i = 0; i <= blockHashes.Length; i++)
         {
-            using MemoryManager<byte>? rlp = i < blockHashes.Length ? GetPendingOrHistorical(blockNumbers[i], blockHashes[i]) : null;
+            using MemoryManager<byte>? rlp = i < blockHashes.Length ? GetPending(blockHashes[i]) : null;
             if (i < blockHashes.Length && rlp is null) continue;
 
             int appended = AppendStored(blockNumbers[runStart..i], blockHashes[runStart..i], destination, ranges[runStart..i], decoder) + runStart;
@@ -124,7 +115,7 @@ public class BlockAccessListStore : IBlockAccessListStore
             {
                 if (decoder.LimitExceeded) return appended;
 
-                // Goes back to a list that moved to the historical store after it was looked up there.
+                // Goes back to a list that the batch missed.
                 runStart = appended;
                 i = appended - 1;
                 continue;
@@ -142,7 +133,7 @@ public class BlockAccessListStore : IBlockAccessListStore
         return blockHashes.Length;
     }
 
-    /// <returns>How many lists of the run have their range set. The next one is over the limit or in the historical store.</returns>
+    /// <returns>How many lists of the run have their range set. The next one is over the limit or was missed by the batch.</returns>
     private int AppendStored(ReadOnlySpan<ulong> blockNumbers, ReadOnlySpan<ValueHash256> blockHashes, ArrayPoolList<byte> destination, Span<Range?> ranges, AppendingDecoder decoder)
     {
         if (ranges.IsEmpty) return 0;
@@ -156,7 +147,7 @@ public class BlockAccessListStore : IBlockAccessListStore
                 if (range.Equals(AppendingDecoder.Skipped)) return i;
                 end = range.End.Value;
             }
-            else if (_bals.ContainsHistorical(blockNumbers[i], blockHashes[i]))
+            else if (IsStored(blockNumbers[i], blockHashes[i]))
             {
                 destination.Truncate(end);
                 return i;
@@ -164,6 +155,12 @@ public class BlockAccessListStore : IBlockAccessListStore
         }
 
         return ranges.Length;
+    }
+
+    private bool IsStored(ulong blockNumber, in ValueHash256 blockHash)
+    {
+        using MemoryManager<byte>? rlp = _bals.Get(blockNumber, blockHash);
+        return rlp is not null && rlp.Memory.Length > 0;
     }
 
     /// <remarks>
