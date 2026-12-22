@@ -3,6 +3,8 @@
 
 using System;
 using System.Buffers;
+using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Trie;
@@ -37,6 +39,10 @@ public interface INodeStorage
     void Set(Hash256? address, in TreePath path, in ValueHash256 hash, ReadOnlySpan<byte> data, WriteFlags writeFlags = WriteFlags.None);
     IWriteBatch StartWriteBatch();
 
+    /// <summary>Creates an abortable transaction for atomically persisting trie nodes.</summary>
+    /// <exception cref="NotSupportedException">The backing store does not support atomic writes.</exception>
+    IAtomicNodeStorageBatch StartAtomicWriteBatch() => ThrowAtomicWritesNotSupported();
+
     /// <summary>
     /// Used by StateSync
     /// </summary>
@@ -58,8 +64,19 @@ public interface INodeStorage
         Current,
     }
 
+    /// <summary>A node transaction whose disposal aborts pending writes.</summary>
+    public interface IAtomicNodeStorageBatch : IWriteBatch
+    {
+        /// <summary>Publishes all pending nodes atomically.</summary>
+        void Commit();
+    }
+
     public interface IWriteBatch : IDisposable
     {
         void Set(Hash256? address, in TreePath path, in ValueHash256 currentNodeKeccak, ReadOnlySpan<byte> data, WriteFlags writeFlags);
     }
+
+    [DoesNotReturn, StackTraceHidden]
+    private static IAtomicNodeStorageBatch ThrowAtomicWritesNotSupported() =>
+        throw new NotSupportedException("Atomic node writes are not supported by this storage.");
 }

@@ -131,14 +131,20 @@ public readonly ref struct NodeRlpReader(ReadOnlySpan<byte> data)
     /// <summary>Checks that the data is one trie node, for RLP not found by its hash.</summary>
     /// <remarks>
     /// The node must be one list whose items, the 17 of a branch or the 2 of a leaf or an extension, fill the data exactly: a short
-    /// item is otherwise checked only as it is sliced. The node reads below then stay within the data.
+    /// item is otherwise checked only as it is sliced. The node reads below then stay within the data. Data cut off
+    /// anywhere throws one of the exceptions below, never one of reading past the end.
     /// </remarks>
     /// <exception cref="TrieException">The data is not a branch, an extension or a leaf.</exception>
     /// <exception cref="RlpReaderException">An item has a malformed prefix.</exception>
     public void ValidateNode()
     {
+        if (_data.IsEmpty) ThrowNotANode();
+
         int position = 0;
         ReadSequenceLength(ref position, out int length);
+        // The items are read up to the end the list declares, so it must lie within the data.
+        if (length > _data.Length - position) ThrowNotANode();
+
         int end = position + length;
         int itemCount = 0;
         for (; position < end && itemCount <= BranchItemCount; itemCount++) SkipItem(ref position);
@@ -146,7 +152,7 @@ public readonly ref struct NodeRlpReader(ReadOnlySpan<byte> data)
         if (position != end || end != _data.Length || itemCount is not (LeafOrExtensionItemCount or BranchItemCount)
             || (itemCount == LeafOrExtensionItemCount && KeyHexPrefix.IsEmpty))
         {
-            throw new TrieException("The RLP is neither a branch, an extension nor a leaf.");
+            ThrowNotANode();
         }
     }
 
@@ -266,6 +272,11 @@ public readonly ref struct NodeRlpReader(ReadOnlySpan<byte> data)
         if (lengthOfLength > sizeof(int))
         {
             ThrowInvalidLengthOfLength(lengthOfLength);
+        }
+
+        if (lengthOfLength > data.Length - position)
+        {
+            ThrowTruncated();
         }
 
         contentLength = DeserializeLengthRef(ref MemoryMarshal.GetReference(data.Slice(position, lengthOfLength)), lengthOfLength);
@@ -391,6 +402,9 @@ public readonly ref struct NodeRlpReader(ReadOnlySpan<byte> data)
 
         return result;
     }
+
+    [DoesNotReturn, StackTraceHidden]
+    private static void ThrowNotANode() => throw new TrieException("The RLP is neither a branch, an extension nor a leaf.");
 
     [DoesNotReturn, StackTraceHidden]
     private static void ThrowInvalid(string message) => throw new RlpReaderException(message);

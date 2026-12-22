@@ -90,7 +90,7 @@ namespace Nethermind.JsonRpc.Modules
         public void Register<T>(IRpcModulePool<T> pool) where T : IRpcModule
         {
             Type moduleClass = typeof(T);
-            RpcModuleAttribute attribute = moduleClass.GetCustomAttribute<RpcModuleAttribute>();
+            RpcModuleAttribute? attribute = moduleClass.GetCustomAttribute<RpcModuleAttribute>();
             if (attribute is null)
             {
                 if (_logger.IsWarn) _logger.Warn($"Cannot register {moduleClass.Name} as a JSON RPC module because it does not have a {nameof(RpcModuleAttribute)} applied.");
@@ -192,7 +192,7 @@ namespace Nethermind.JsonRpc.Modules
             }
 
             static ResolvedMethodInfo? Resolve(FrozenDictionary<string, ResolvedMethodInfo> methods, string methodName) =>
-                methods.TryGetValue(methodName, out ResolvedMethodInfo result) ? result : null;
+                methods.TryGetValue(methodName, out ResolvedMethodInfo? result) ? result : null;
         }
 
         private static bool TryGetResolvedMethod(MethodCache cache, string methodName, [NotNullWhen(true)] out ResolvedMethodInfo? method)
@@ -203,7 +203,7 @@ namespace Nethermind.JsonRpc.Modules
                 return true;
             }
 
-            if (cache.Methods.TryGetValue(methodName, out ResolvedMethodInfo result))
+            if (cache.Methods.TryGetValue(methodName, out ResolvedMethodInfo? result))
             {
                 method = result;
                 return true;
@@ -408,8 +408,6 @@ namespace Nethermind.JsonRpc.Modules
                 ReparseString = 0b100,
             }
 
-            public ResolvedMethodInfo() => ExpectedParameters = [];
-
             public ResolvedMethodInfo(
                 string moduleType,
                 MethodInfo methodInfo,
@@ -486,7 +484,7 @@ namespace Nethermind.JsonRpc.Modules
                 Availability = availability;
                 RequiresAuthentication = requiresAuthentication;
                 IsTaskWrapped = TryGetTaskResultType(methodInfo.ReturnType, out Type? taskResultType);
-                ResultWrapperType = IsTaskWrapped ? taskResultType : methodInfo.ReturnType;
+                ResultWrapperType = IsTaskWrapped ? taskResultType! : methodInfo.ReturnType;
                 if (!ResultWrapperType.IsAssignableTo(typeof(IResultWrapper)))
                 {
                     ResultWrapperType = null;

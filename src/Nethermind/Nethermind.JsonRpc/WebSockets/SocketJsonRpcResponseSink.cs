@@ -28,6 +28,7 @@ internal sealed class SocketJsonRpcResponseSink<TStream>(
     private bool _holdsSendLock;
     private CountingStreamPipeWriter? _batchWriter;
     private List<IPostAcknowledgementActivation>? _pendingSubscriptions;
+    private CountingStreamPipeWriter BatchWriter => _batchWriter ?? throw new InvalidOperationException("The batch has not been started.");
 
     public long BytesWritten { get; private set; }
     public bool StopRequested { get; private set; }
@@ -78,7 +79,7 @@ internal sealed class SocketJsonRpcResponseSink<TStream>(
     {
         if (!_isFirstBatchItem)
         {
-            JsonRpcResponseWriter.WriteBatchSeparator(_batchWriter);
+            JsonRpcResponseWriter.WriteBatchSeparator(BatchWriter);
             _topLevelResponseBytes++;
         }
 
@@ -86,7 +87,7 @@ internal sealed class SocketJsonRpcResponseSink<TStream>(
 
         try
         {
-            _topLevelResponseBytes += await SocketJsonRpcResponseWriter.WriteBatchItemAsync(sendLock, _batchWriter, response, cancellationToken);
+            _topLevelResponseBytes += await SocketJsonRpcResponseWriter.WriteBatchItemAsync(sendLock, BatchWriter, response, cancellationToken);
             // An item is disposed before the enclosing batch has reached the client.
             if (response is IPostAcknowledgementResponse pending)
             {
@@ -118,10 +119,10 @@ internal sealed class SocketJsonRpcResponseSink<TStream>(
     {
         try
         {
-            JsonRpcResponseWriter.WriteBatchEnd(_batchWriter);
+            JsonRpcResponseWriter.WriteBatchEnd(BatchWriter);
             _topLevelResponseBytes++;
 
-            _topLevelResponseBytes += await SocketJsonRpcResponseWriter.EndMessageAsync(stream, sendLock, _batchWriter, cancellationToken);
+            _topLevelResponseBytes += await SocketJsonRpcResponseWriter.EndMessageAsync(stream, sendLock, BatchWriter, cancellationToken);
             if (_pendingSubscriptions is not null)
             {
                 foreach (IPostAcknowledgementActivation subscription in _pendingSubscriptions) subscription.Activate();

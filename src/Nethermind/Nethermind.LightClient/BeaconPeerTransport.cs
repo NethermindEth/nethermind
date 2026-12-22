@@ -349,7 +349,7 @@ internal sealed class BeaconPeerTransport : IAsyncDisposable
             Func<IBeaconSyncPeer, CancellationToken, Task<T>> request, Func<T, CancellationToken, Task<bool>> validate,
             CancellationToken token, Func<(IReadOnlyList<IBeaconSyncPeer> Peers, Task Admission)>? watch = null) where T : class
         {
-            int start = 0, preferred = -1, offset = 0;
+            int start, preferred, offset;
             void OrderPeers()
             {
                 start = 0;

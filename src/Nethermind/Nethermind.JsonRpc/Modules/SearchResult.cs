@@ -14,7 +14,7 @@ namespace Nethermind.JsonRpc.Modules
             ErrorCode = errorCode;
         }
 
-        public SearchResult(T @object)
+        public SearchResult(T? @object)
         {
             Object = @object;
             Error = null;

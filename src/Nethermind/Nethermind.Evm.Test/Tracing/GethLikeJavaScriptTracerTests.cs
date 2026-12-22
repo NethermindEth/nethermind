@@ -27,6 +27,7 @@ using Nethermind.Blockchain.Tracing.GethStyle;
 using NUnit.Framework;
 using Nethermind.Specs;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
@@ -43,6 +44,16 @@ using Nethermind.Blockchain.Tracing.GethStyle.Custom.JavaScript;
 
 public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
 {
+    [Test]
+    public void Tracer_engine_has_no_script_visible_lifecycle_methods()
+    {
+        using Engine tracerEngine = new(Shanghai.Instance);
+        using V8ScriptEngine scriptEngine = new();
+        scriptEngine.AddHostObject("host", tracerEngine);
+
+        Assert.That(scriptEngine.Evaluate("typeof host.Dispose"), Is.EqualTo("undefined"));
+    }
+
     private static IEnumerable<TestCaseData> JavaScriptResultCases()
     {
         yield return new TestCaseData("new Uint8Array([])", "{}");
@@ -298,7 +309,7 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
         dynamic tracer = engine.CreateTracer("{result:function(){return { a: new Uint8Array(" + (limit + 1) + ") };}}");
         object result = tracer.result();
 
-        Assert.That(() => engine.StringifyResult(result, 64, out _), Throws.InstanceOf<ScriptEngineException>().With.Message.Contains("exceeds the tracer limit of " + limit));
+        Assert.That(() => engine.StringifyResult(result, 64, new System.Buffers.ArrayBufferWriter<byte>(), out _), Throws.InstanceOf<ScriptEngineException>().With.Message.Contains("exceeds the tracer limit of " + limit));
     }
 
     [Test]
@@ -1177,6 +1188,81 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
         using GethLikeTxTrace traces = tracer.BuildResult().First();
         int[] expectedResult = { 0, 32, 64 };
         AssertResult(traces, expectedResult);
+    }
+
+    [Test]
+    public void Result_sees_empty_views_after_the_final_frame()
+    {
+        const string script = """
+            {
+                step: function(log) {
+                    if (log.op.toNumber() === 0) {
+                        this.stack = log.stack;
+                        this.memory = log.memory;
+                        this.before = [this.stack.length(), this.memory.length()];
+                    }
+                },
+                fault: function() {},
+                result: function() { return { before: this.before, after: [this.stack.length(), this.memory.length()] }; }
+            }
+            """;
+        byte[] code = Prepare.EvmCode.PushData(42).PushData(0).Op(Instruction.MSTORE)
+            .PushData(7).Op(Instruction.STOP).Done;
+        using GethLikeBlockJavaScriptTracer tracer = ExecuteBlock(GetTracer(script), code);
+        using GethLikeTxTrace trace = tracer.BuildResult().First();
+
+        AssertResult(trace, new { before = new[] { 1, 32 }, after = new[] { 0, 0 } });
+    }
+
+    [Test]
+    public void Nested_call_input_is_owned_by_the_trace()
+    {
+        const string script = """
+            {
+                enter: function(frame) { this.frame = frame; },
+                exit: function() {},
+                fault: function() {},
+                result: function() { return toHex(this.frame.getInput()); }
+            }
+            """;
+        using GethLikeJavaScriptTxTracer tracer = new(new Engine(Shanghai.Instance), new Db(TestState), new Context(),
+            GethTraceOptions.Default with { Tracer = script });
+        byte[] input = [0x2a];
+        tracer.ReportAction(100_000, UInt256.Zero, TestItem.AddressA, TestItem.AddressB, ReadOnlyMemory<byte>.Empty, ExecutionType.CALL);
+        tracer.ReportAction(50_000, UInt256.Zero, TestItem.AddressB, TestItem.AddressC, input, ExecutionType.CALL);
+        tracer.ReportActionEnd(49_000, ReadOnlyMemory<byte>.Empty);
+        input[0] = 0x12;
+        tracer.ReportActionEnd(98_000, ReadOnlyMemory<byte>.Empty);
+        using GethLikeTxTrace trace = tracer.BuildResult();
+
+        AssertResult(trace, "0x2a");
+    }
+
+    [Test]
+    public void Retained_log_contract_keeps_its_call_input()
+    {
+        const string script = """
+            {
+                postStep: function(log) { this.contract = log.contract; },
+                fault: function() {},
+                result: function() { return toHex(this.contract.getInput()); }
+            }
+            """;
+        using GethLikeJavaScriptTxTracer tracer = new(new Engine(Shanghai.Instance), new Db(TestState), new Context(),
+            GethTraceOptions.Default with { Tracer = script });
+        byte[] input = [0x2a];
+        tracer.ReportAction(100_000, UInt256.Zero, TestItem.AddressA, TestItem.AddressB, ReadOnlyMemory<byte>.Empty, ExecutionType.CALL);
+        tracer.ReportAction(50_000, UInt256.Zero, TestItem.AddressB, TestItem.AddressC, input, ExecutionType.CALL);
+        using ExecutionEnvironment environment = ExecutionEnvironment.Rent(
+            CodeInfo.Empty, TestItem.AddressC, TestItem.AddressB, TestItem.AddressC, 1, UInt256.Zero, input);
+        tracer.StartOperation(0, Instruction.STOP, 49_000, environment);
+        tracer.ReportOperationRemainingGas(49_000);
+        tracer.ReportActionEnd(49_000, ReadOnlyMemory<byte>.Empty);
+        input[0] = 0x12;
+        tracer.ReportActionEnd(98_000, ReadOnlyMemory<byte>.Empty);
+        using GethLikeTxTrace trace = tracer.BuildResult();
+
+        AssertResult(trace, "0x2a");
     }
 
     [Test]
@@ -3123,26 +3209,28 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
     }, TimeSpan.FromSeconds(5));
 
     [Test]
-    public void Javascript_trace_timeout_starts_after_setup_and_interrupts_a_busy_result([Values] bool busyResult)
+    public void Javascript_trace_timeout_interrupts_setup_or_result([Values] bool busyResult)
     {
         using Engine engine = new(Shanghai.Instance);
         string script = busyResult
             ? "{fault: function() {}, result: function() { var end = Date.now() + 5000; while (Date.now() < end) {} throw new Error('escape'); }}"
             : "{fault: function() {}, result: function() { return 7; }, setup: function() { var end = Date.now() + 750; while (Date.now() < end) {} }}";
-        using GethLikeJavaScriptTxTracer tracer = new(engine, new Db(TestState), new Context(),
-            GethTraceOptions.Default with { Tracer = script, Timeout = TimeSpan.FromMilliseconds(250) });
+        GethTraceOptions options = GethTraceOptions.Default with { Tracer = script, Timeout = TimeSpan.FromMilliseconds(250) };
 
         Stopwatch elapsed = Stopwatch.StartNew();
         if (busyResult)
         {
+            using GethLikeJavaScriptTxTracer tracer = new(engine, new Db(TestState), new Context(), options);
             Assert.That(() => tracer.BuildResult(), Throws.TypeOf<GethTraceDeadlineException>().With.Message.EqualTo("execution timeout"));
-            Assert.That(elapsed.Elapsed, Is.LessThan(TimeSpan.FromSeconds(3)));
         }
         else
         {
-            using GethLikeTxTrace trace = tracer.BuildResult();
-            Assert.That(JsonSerializer.Serialize(trace, EthereumJsonSerializer.JsonOptions), Is.EqualTo("7"));
+            Assert.That(() =>
+            {
+                using GethLikeJavaScriptTxTracer tracer = new(engine, new Db(TestState), new Context(), options);
+            }, Throws.TypeOf<GethTraceDeadlineException>().With.Message.EqualTo("execution timeout"));
         }
+        Assert.That(elapsed.Elapsed, Is.LessThan(TimeSpan.FromSeconds(3)));
     }
 
     [TestCase(2, true)]
@@ -4218,6 +4306,34 @@ public class GethLikeJavaScriptCallTracerTests : VirtualMachineTestsBase
         string result = RunTrace(block, transaction, tracer, out GethLikeTxTrace native);
         using (native)
             Assert.That(result, Is.EqualTo("[1025,1025,0,[[0,\"max call depth exceeded\"]],1]"));
+    }
+
+    [Test]
+    public void Rejected_call_keeps_caller_views_for_post_step()
+    {
+        byte[] code = Prepare.EvmCode.PushData(42).PushData(0).Op(Instruction.MSTORE)
+            .PushData(0).PushData(0).PushData(0).PushData(0).PushData(1_000.Ether)
+            .PushData(TestItem.AddressC).PushData(50_000).Op(Instruction.CALL).Op(Instruction.STOP).Done;
+        (Block block, Transaction transaction) = PrepareTx((2UL, 0), 100_000, code);
+        const string tracer = """
+            {
+                rejected: false,
+                views: null,
+                step: function() {},
+                fault: function() {},
+                enter: function() {},
+                exit: function(frame) { if (frame.getError()) this.rejected = true; },
+                postStep: function(log) {
+                    if (log.op.toString() === 'CALL')
+                        this.views = [log.stack.length(), log.memory.length(), log.memory.getUint(0).toString()];
+                },
+                result: function() { return [this.rejected, this.views]; }
+            }
+            """;
+
+        string result = RunTrace(block, transaction, tracer, out GethLikeTxTrace native);
+        using (native)
+            Assert.That(result, Is.EqualTo("[true,[7,32,\"42\"]]"));
     }
 
     private const string ErrorTracer = """

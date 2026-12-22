@@ -33,6 +33,7 @@ using Nethermind.State.Flat.Sync;
 using Nethermind.Synchronization;
 using Nethermind.Synchronization.FastSync;
 using Nethermind.TxPool;
+using Nethermind.TxPool.Filters;
 using Nethermind.Xdc.Contracts;
 using Nethermind.Xdc.P2P;
 using Nethermind.Xdc.P2P.Messages;
@@ -103,6 +104,8 @@ public class XdcModule : Module
             // forensics handler
             .AddSingleton<IForensicsProcessor, NullForensicsProcessor>()
 
+            .AddDecorator<ITxSender, XdcTxSender>()
+
             // Validators
             .AddDecorator<ITxValidator>(static (_, txValidator) => XdcTxValidator.Decorate(txValidator))
             .AddSingleton<IBlockValidator, XdcBlockValidator>()
@@ -156,6 +159,7 @@ public class XdcModule : Module
 
             .RegisterSingletonJsonRpcModule<IXdcRpcModule, XdcRpcModule>()
             .RegisterSingletonJsonRpcModule<IXdcExtendedEthRpcModule, XdcExtendedEthModule>()
+            .AddSingleton<IMasternodeRpcEpochs, MasternodeRpcEpochs>()
             .RegisterSingletonJsonRpcModule<IXdcMasternodeEthRpcModule, XdcMasternodeEthModule>()
             .OnBuild(static _ => XdcBlockParameterConverter.Register());
 
@@ -199,14 +203,25 @@ public class XdcModule : Module
             new XdcTransactionComparerProvider(specProvider, blockTree).GetDefaultComparer(),
             ctx.Resolve<FrameTxWidthLedger>(),
             ctx.Resolve<ITxGossipPolicy>(),
-            [
-                new SignTransactionFilter(ctx.Resolve<ISnapshotManager>(), blockTree, specProvider),
-                new BlackListedAddressFilter(chainHeadInfoProvider, specProvider, logManager),
-                new MinGasPriceFilter(chainHeadInfoProvider, specProvider, logManager)
-            ],
+            CreateIncomingTxFilters(ctx),
             true,
             frameTxPrefixSimulator: ctx.ResolveOptional<IFrameTxPrefixSimulator>(),
             stateHeaderProvider: ctx.Resolve<IStateHeaderProvider>());
+    }
+
+    internal static IIncomingTxFilter[] CreateIncomingTxFilters(IComponentContext ctx)
+    {
+        ISpecProvider specProvider = ctx.Resolve<ISpecProvider>();
+        IChainHeadInfoProvider chainHeadInfoProvider = ctx.Resolve<IChainHeadInfoProvider>();
+        ILogManager logManager = ctx.Resolve<ILogManager>();
+
+        return
+        [
+            new FreeSpecialTransactionFilter(),
+            new SignTransactionFilter(ctx.Resolve<ISnapshotManager>(), ctx.Resolve<IBlockTree>(), specProvider),
+            new BlackListedAddressFilter(chainHeadInfoProvider, specProvider, logManager),
+            new MinGasPriceFilter(chainHeadInfoProvider, specProvider, logManager)
+        ];
     }
 
     private IMasternodeVotingContract CreateVotingContract(

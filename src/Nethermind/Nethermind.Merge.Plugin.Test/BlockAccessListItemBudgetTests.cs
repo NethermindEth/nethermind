@@ -36,9 +36,10 @@ using NUnit.Framework;
 namespace Nethermind.Merge.Plugin.Test;
 
 /// <summary>
-/// EIP-7928: a produced block's access list must stay within <c>block_gas_limit / ITEM_COST</c> items, end-of-block
-/// items included. The chain runs a low gas limit, where the cap's <c>gas_limit / 42000</c> slack no longer covers
-/// the items that withdrawals and request dequeues add without spending block gas.
+/// EIP-7928: a produced block's access list must stay within <c>block_gas_limit / ITEM_COST</c> items (plus
+/// <c>BAL_SYSTEM_ITEMS</c> from EIP-8483), end-of-block items included. The chain runs a low gas limit, where the cap's
+/// <c>gas_limit / 42000</c> slack no longer covers the items that withdrawals and request dequeues add without spending
+/// block gas.
 /// </summary>
 [TestFixture(true)]
 [TestFixture(false)]
@@ -414,25 +415,29 @@ public class BlockAccessListItemBudgetTests(bool parallel) : BaseEngineModuleTes
     /// <summary>
     /// The reserve's per-record slot counts against the predeploy bytecode: every queue holds more than its per-block
     /// maximum, so each end-of-block call reads the queue words (four, or three for EIP-8483, which leaves slot 1 unused)
-    /// and the maximum number of whole records.
+    /// and the maximum number of whole records. At 10,000,000 gas the EIP-8483 block's items fit only with
+    /// <c>BAL_SYSTEM_ITEMS</c> (5,000 without it), so the builder, the produced-block check and newPayload all need it.
     /// </summary>
     [Test]
     public async Task Request_dequeues_read_the_slots_the_reserve_counts([Values] bool eip8483)
     {
         using MergeTestBlockchain chain = eip8483
-            ? await CreateLowGasLimitChain(Eip8483Prototype.Instance, 30_000_000, static state =>
+            ? await CreateLowGasLimitChain(Eip8483Prototype.Instance, 10_000_000, static state =>
             {
                 EnqueueAboveMax(state);
                 Enqueue(state, Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress, 1030);
                 Enqueue(state, Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress, 1030);
             })
             : await CreateLowGasLimitChain(Amsterdam.Instance, 30_000_000, EnqueueAboveMax);
+        Transaction c = TxC;
+        Submit(chain, c);
 
         Block block = (await BuildBlock(chain, []))!;
 
         ReadOnlyBlockAccessList bal = Rlp.Decode<ReadOnlyBlockAccessList>(block.EncodedBlockAccessList!)!;
         using (Assert.EnterMultipleScope())
         {
+            Assert.That(block.Transactions.Select(static t => t.Hash), Is.EqualTo(new[] { c.Hash }));
             Assert.That(StorageKeys(bal, Eip7002Constants.WithdrawalRequestPredeployAddress), Is.EqualTo(4 + 16 * 3));
             Assert.That(StorageKeys(bal, Eip7251Constants.ConsolidationRequestPredeployAddress), Is.EqualTo(4 + 2 * 4));
             Assert.That(StorageKeys(bal, Eip8282Constants.BuilderDepositRequestPredeployAddress), Is.EqualTo(4 + 64 * 6));

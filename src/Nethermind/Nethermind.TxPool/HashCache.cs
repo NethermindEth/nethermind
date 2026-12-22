@@ -41,6 +41,8 @@ namespace Nethermind.TxPool
         public bool Get(in ValueHash256 hash) =>
             _currentBlockCache.GetNoRefresh(in hash) || _longTermCache.Get(in hash);
 
+        public bool GetLongTerm(in ValueHash256 hash) => _longTermCache.Get(in hash);
+
         public void SetLongTerm(Hash256 hash)
         {
             ref readonly ValueHash256 valueHash = ref hash.ValueHash256;
