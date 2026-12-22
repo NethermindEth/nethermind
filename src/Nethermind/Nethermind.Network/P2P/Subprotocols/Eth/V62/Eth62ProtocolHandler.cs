@@ -402,7 +402,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
             for (int i = 0; i < requested.Length; i++)
             {
                 ValueHash256 hash = requested.Span[i];
-                if (next < delivered.Length && delivered[next].Hash?.ValueHash256 == hash)
+                if (next < delivered.Length && delivered[next].Hash is not null && FrameTxHash.GetFullHash(delivered[next].Transaction).ValueHash256 == hash)
                 {
                     next++;
                     if (next == delivered.Length) break;
@@ -567,7 +567,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
             tx.Timestamp = _timestamper.UnixTime.Seconds;
             if (tx.Hash is not null)
             {
-                NotifiedTransactions.Set(tx.Hash.ValueHash256);
+                NotifiedTransactions.Set(FrameTxHash.GetFullHash(tx.Transaction).ValueHash256);
             }
 
             bool canRecycle = false;
