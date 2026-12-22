@@ -109,7 +109,7 @@ public class StandardDbInitializerTests
             {
                 Assert.That(refusal, Is.TypeOf<InvalidConfigurationException>(), $"start {start} opened the repaired {dbName} DB");
                 Assert.That((refusal as InvalidConfigurationException)?.ExitCode, Is.EqualTo(ExitCodes.DbCorruption));
-                Assert.That(refusal?.Message ?? string.Empty, Does.Contain(repairedMarker));
+                Assert.That(refusal?.Message ?? string.Empty, Does.Contain(repairedMarker).And.Contain("--force-resync"));
                 Assert.That(File.Exists(repairedMarker), Is.True);
             }
         }

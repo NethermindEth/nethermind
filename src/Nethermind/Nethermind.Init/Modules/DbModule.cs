@@ -95,8 +95,6 @@ public class DbModule(
 
     }
 
-    // A RocksDB repair drops every table it cannot read, which can remove a range of blocks below the head. Sync trusts
-    // the stored block-tree progress and never downloads that range again, so the node must not start on such a DB.
     private static void RefuseToOpenAfterRepair(DbSettings settings) => settings.RefuseToOpenAfterRepair = true;
 
     private IDbFactory CreateRpcDbFactory(
