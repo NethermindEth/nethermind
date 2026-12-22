@@ -281,6 +281,18 @@ public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge)
             Nonce = Eip7251TestConstants.Nonce
         };
 
+        allocations[Eip8282Constants.BuilderDepositRequestPredeployAddress] = new ChainSpecAllocation
+        {
+            Code = Eip8282TestConstants.BuilderDeposit.Code,
+            Nonce = Eip8282TestConstants.BuilderDeposit.Nonce
+        };
+
+        allocations[Eip8282Constants.BuilderExitRequestPredeployAddress] = new ChainSpecAllocation
+        {
+            Code = Eip8282TestConstants.BuilderExit.Code,
+            Nonce = Eip8282TestConstants.BuilderExit.Nonce
+        };
+
         // Without this the chainspec's block transitions sit at mainnet heights while this chain is ~1000 blocks
         // long with post-merge timestamps, so none of them would activate. See the helper's remarks.
         ActivateAllBlockTransitionsFromGenesis(spec);
@@ -580,8 +592,9 @@ public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge)
                 throw new InvalidOperationException("Injected processing failure");
             };
 
-            await Assert.ThrowsAsync<BlockchainException>(() => newPayload.HandleAsync(CreatePayload(dropped)));
-            Assert.That((await newPayload.HandleAsync(CreatePayload(head))).Data.Status, Is.EqualTo(PayloadStatus.Syncing));
+            IBlockAccessListStore serverBals = server.Resolve<IBlockAccessListStore>();
+            await Assert.ThrowsAsync<BlockchainException>(() => newPayload.HandleAsync(CreatePayload(dropped, serverBals)));
+            Assert.That((await newPayload.HandleAsync(CreatePayload(head, serverBals))).Data.Status, Is.EqualTo(PayloadStatus.Syncing));
 
             ForkchoiceStateV1 forkchoiceState = new(head.Hash!, processedHash, processedHash);
             Assert.That((await forkchoiceUpdated.Handle(forkchoiceState, null, 3)).Data.PayloadStatus.Status, Is.EqualTo(PayloadStatus.Syncing));
@@ -599,9 +612,15 @@ public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge)
         });
     }
 
-    private static ExecutionPayload CreatePayload(Block block)
+    private static ExecutionPayload CreatePayload(Block block, IBlockAccessListStore bals)
     {
         ExecutionPayloadV4 payload = ExecutionPayloadV4.Create(block);
+        // Blocks read back from the tree carry no access list; it lives in its own store.
+        if (payload.BlockAccessList is null && block.BlockAccessListHash is not null)
+        {
+            using MemoryManager<byte>? rlp = bals.GetRlp(block.Number, block.Hash!);
+            payload.BlockAccessList = rlp!.Memory.ToArray();
+        }
         payload.ExecutionRequests = block.RequestsHash is null ? null : block.ExecutionRequests ?? [];
         return payload;
     }
@@ -1094,6 +1113,8 @@ public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge)
                 SuggestedFeeRecipient = TestItem.AddressA,
                 Withdrawals = [],
                 ParentBeaconBlockRoot = Hash256.Zero,
+                // Post-merge blocks are stamped from 2030, after Amsterdam, which requires the EIP-7843 slot number.
+                SlotNumber = blockTree.Head!.Number + 1,
                 Timestamp = (ulong)timestamper.UtcNow.Subtract(new DateTime(1970, 1, 1)).TotalSeconds
             });
             Assert.That(payloadId, Is.Not.Null.And.Not.Empty);
@@ -1160,6 +1181,7 @@ public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge)
         private const bool CheckBlocksAndReceiptsContent = false;
         private const bool VerifyTrieOnFinished = false;
         private const int DeployEveryNBlocks = 10;
+        private const ulong DeployGasLimit = 10_000_000;
         private const ulong DefaultFinalizedDistanceFromHead = 250;
 
         private readonly BlockDecoder _blockDecoder = new();
@@ -1237,10 +1259,11 @@ public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge)
             if (blockNumber % DeployEveryNBlocks == 0 || _deployedContracts.Count == 0)
             {
                 // Deploy new contract
+                // Amsterdam (EIP-8037) charges state gas for the new account, slot and code, well above 200k.
                 tx = Build.A.Transaction
                     .WithCode(InitCode)
                     .WithNonce(currentNonce++)
-                    .WithGasLimit(gasLimit)
+                    .WithGasLimit(DeployGasLimit)
                     .WithGasPrice(10.GWei)
                     .SignedAndResolved(ecdsa, nodeKey, spec.IsEip155Enabled).TestObject;
 

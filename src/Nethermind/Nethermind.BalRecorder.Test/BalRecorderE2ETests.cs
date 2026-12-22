@@ -117,6 +117,16 @@ public class BalRecorderE2ETests
             Code = Eip7251TestConstants.Code,
             Nonce = Eip7251TestConstants.Nonce
         };
+        spec.Allocations[Eip8282Constants.BuilderDepositRequestPredeployAddress] = new ChainSpecAllocation
+        {
+            Code = Eip8282TestConstants.BuilderDeposit.Code,
+            Nonce = Eip8282TestConstants.BuilderDeposit.Nonce
+        };
+        spec.Allocations[Eip8282Constants.BuilderExitRequestPredeployAddress] = new ChainSpecAllocation
+        {
+            Code = Eip8282TestConstants.BuilderExit.Code,
+            Nonce = Eip8282TestConstants.BuilderExit.Nonce
+        };
 
         ActivateAllBlockTransitionsFromGenesis(spec);
 
@@ -184,6 +194,7 @@ public class BalRecorderE2ETests
                     SuggestedFeeRecipient = TestItem.AddressA,
                     Withdrawals = [],
                     ParentBeaconBlockRoot = Hash256.Zero,
+                    SlotNumber = blockTree.Head!.Number + 1, // Amsterdam (EIP-7843)
                     Timestamp = (ulong)timestamper.UtcNow.Subtract(new DateTime(1970, 1, 1)).TotalSeconds
                 });
             Assert.That(payloadId, Is.Not.Null.And.Not.Empty);
