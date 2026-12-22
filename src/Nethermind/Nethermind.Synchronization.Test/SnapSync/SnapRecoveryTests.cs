@@ -1782,7 +1782,7 @@ public class SnapRecoveryTests
         private readonly MemDb _db = new();
         private readonly TestRawTrieStore _store;
         private readonly StateTree _state;
-        private readonly SnapStateServer _server;
+        private readonly TestTrieSnapStateServer _server;
         internal PathWithAccount[] Accounts { get; }
         internal Hash256 Root => _state.RootHash;
         internal Hash256 StorageRoot { get; private set; } = null!;
@@ -1808,7 +1808,7 @@ public class SnapRecoveryTests
                 _state.Commit();
             }
             Array.Sort(Accounts, static (left, right) => left.Path.CompareTo(right.Path));
-            _server = new(_store.AsReadOnly(), LimboLogs.Instance);
+            _server = new(_store, LimboLogs.Instance);
         }
 
         internal ValueHash256[] ReplaceWithDenseStorage()

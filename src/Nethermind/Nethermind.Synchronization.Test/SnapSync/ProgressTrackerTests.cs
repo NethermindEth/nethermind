@@ -1085,7 +1085,7 @@ public class ProgressTrackerTests
             foreach (PathWithAccount account in request.Accounts) source.Set(account.Path, account.Account.ToAccount());
             source.Commit();
         }
-        SnapStateServer server = new(store.AsReadOnly(), LimboLogs.Instance);
+        TestTrieSnapStateServer server = new(store, LimboLogs.Instance);
         using IContainer container = CreateContainer(root: source.RootHash);
         ProgressTracker tracker = container.Resolve<ProgressTracker>();
         SnapProvider provider = container.Resolve<SnapProvider>();
@@ -1463,7 +1463,7 @@ public class ProgressTrackerTests
             foreach (PathWithAccount account in request.Accounts) source.Set(account.Path, account.Account.ToAccount());
             source.Commit();
         }
-        SnapStateServer server = new(serverStore.AsReadOnly(), LimboLogs.Instance);
+        TestTrieSnapStateServer server = new(serverStore, LimboLogs.Instance);
         using IContainer container = CreateContainer(root: source.RootHash);
         SnapProvider provider = container.Resolve<SnapProvider>();
         ProgressTracker tracker = container.Resolve<ProgressTracker>();
@@ -1636,7 +1636,7 @@ public class ProgressTrackerTests
                 state.Set(account.Path, emptied ? new Account(0, 1) : account.Account.ToAccount());
             state.Commit();
         }
-        SnapStateServer server = new(store.AsReadOnly(), LimboLogs.Instance);
+        TestTrieSnapStateServer server = new(store, LimboLogs.Instance);
         using IContainer container = CreateContainer(root: state.RootHash);
         ProgressTracker tracker = container.Resolve<ProgressTracker>();
         SnapProvider provider = container.Resolve<SnapProvider>();
@@ -1924,7 +1924,7 @@ public class ProgressTrackerTests
             state.Commit();
         }
         Hash256 emptyRoot = state.RootHash;
-        SnapStateServer server = new(store.AsReadOnly(), LimboLogs.Instance);
+        TestTrieSnapStateServer server = new(store, LimboLogs.Instance);
         using IContainer container = CreateContainer(root: emptyRoot);
         ProgressTracker tracker = container.Resolve<ProgressTracker>();
         SnapProvider provider = container.Resolve<SnapProvider>();
@@ -2175,7 +2175,7 @@ public class ProgressTrackerTests
             foreach (PathWithAccount account in accounts.Accounts) source.Set(account.Path, account.Account.ToAccount());
             source.Commit();
         }
-        SnapStateServer server = new(store.AsReadOnly(), LimboLogs.Instance);
+        TestTrieSnapStateServer server = new(store, LimboLogs.Instance);
         using IContainer container = CreateContainer(root: source.RootHash);
         ProgressTracker tracker = container.Resolve<ProgressTracker>();
         SnapProvider provider = container.Resolve<SnapProvider>();
@@ -2242,7 +2242,7 @@ public class ProgressTrackerTests
             foreach (PathWithAccount account in accounts.Accounts) source.Set(account.Path, account.Account.ToAccount());
             source.Commit();
         }
-        SnapStateServer server = new(serverStore.AsReadOnly(), LimboLogs.Instance);
+        TestTrieSnapStateServer server = new(serverStore, LimboLogs.Instance);
         using IContainer container = CreateContainer(root: source.RootHash);
         ProgressTracker tracker = container.Resolve<ProgressTracker>();
         SnapProvider provider = container.Resolve<SnapProvider>();

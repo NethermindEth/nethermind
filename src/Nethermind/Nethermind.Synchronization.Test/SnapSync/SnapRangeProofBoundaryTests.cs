@@ -698,14 +698,14 @@ public class SnapRangeProofBoundaryTests
     /// <summary>A state at one root, with an honest snap server over it.</summary>
     private sealed class Versioned
     {
-        private readonly SnapStateServer _server;
+        private readonly TestTrieSnapStateServer _server;
         private readonly Hash256 _stateRoot;
         private readonly PathWithAccount? _account;
         private readonly byte[]? _singletonStorageProof;
 
         private Versioned(TestRawTrieStore store, Hash256 stateRoot, PathWithAccount? account, byte[]? singletonStorageProof = null)
         {
-            _server = new SnapStateServer(store.AsReadOnly(), LimboLogs.Instance);
+            _server = new TestTrieSnapStateServer(store, LimboLogs.Instance);
             _stateRoot = stateRoot;
             _account = account;
             _singletonStorageProof = singletonStorageProof;

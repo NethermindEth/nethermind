@@ -702,7 +702,7 @@ namespace Nethermind.Synchronization.Test.SnapSync.SnapSyncFeed
                 state.Commit();
             }
             System.Array.Sort(accounts, static (first, second) => first.Path.CompareTo(second.Path));
-            SnapStateServer server = new(serverStore.AsReadOnly(), LimboLogs.Instance);
+            TestTrieSnapStateServer server = new(serverStore, LimboLogs.Instance);
             using IContainer container = new ContainerBuilder()
                 .AddModule(new TestSynchronizerModule(new TestSyncConfig { SnapSyncAccountRangePartitionCount = 1 }))
                 .WithSuggestedHeaderOfStateRoot(state.RootHash).Build();
@@ -922,7 +922,7 @@ namespace Nethermind.Synchronization.Test.SnapSync.SnapSyncFeed
             tracker.IsFinished(out SnapSyncBatch? refresh);
             AccountsToRefreshRequest refreshRequest = refresh!.AccountsToRefreshRequest!;
             Assert.That(refreshRequest.Paths[0].StorageStartingHash, Is.EqualTo(start));
-            SnapStateServer server = new(store.AsReadOnly(), LimboLogs.Instance);
+            TestTrieSnapStateServer server = new(store, LimboLogs.Instance);
             (IOwnedReadOnlyList<PathWithAccount> values, IByteArrayList accountProof) =
                 server.GetAccountRanges(state.RootHash, account.Path, account.Path.IncrementPath(), 4000, CancellationToken.None);
             refresh.AccountsToRefreshResponse = new() { PathAndAccounts = values, Proofs = accountProof };
@@ -1199,7 +1199,7 @@ namespace Nethermind.Synchronization.Test.SnapSync.SnapSyncFeed
             tracker.EnqueueAccountRefresh(account, null, null);
             tracker.IsFinished(out SnapSyncBatch? refresh);
             Assert.That(refresh!.AccountsToRefreshRequest, Is.Not.Null);
-            SnapStateServer server = new(store.AsReadOnly(), LimboLogs.Instance);
+            TestTrieSnapStateServer server = new(store, LimboLogs.Instance);
             (IOwnedReadOnlyList<PathWithAccount> values, IByteArrayList proofs) = server.GetAccountRanges(
                 state.RootHash, account.Path, account.Path.IncrementPath(), 4000, CancellationToken.None);
             refresh.AccountsToRefreshResponse = new() { PathAndAccounts = values, Proofs = proofs };
@@ -1287,7 +1287,7 @@ namespace Nethermind.Synchronization.Test.SnapSync.SnapSyncFeed
         {
             private readonly MemDb _db = new();
             private readonly IContainer _container;
-            private readonly SnapStateServer _server;
+            private readonly TestTrieSnapStateServer _server;
             private readonly Hash256 _root;
             public PathWithAccount[] Original { get; }
             public PathWithAccount[] Current { get; }
@@ -1345,7 +1345,7 @@ namespace Nethermind.Synchronization.Test.SnapSync.SnapSyncFeed
                 blockTree.FindHeader(Arg.Any<ulong>()).Returns(pivot);
                 Provider.UpdatePivot();
                 for (int i = 0; i < omitted; i++) Tracker.EnqueueAccountStorage(Original[i]);
-                _server = new(store.AsReadOnly(), LimboLogs.Instance);
+                _server = new(store, LimboLogs.Instance);
                 _root = state.RootHash;
                 (IOwnedReadOnlyList<PathWithAccount> values, IByteArrayList proofs) = _server.GetAccountRanges(
                     state.RootHash, Original[omitted].Path, ValueKeccak.MaxValue, 2_000_000, CancellationToken.None);
@@ -1465,7 +1465,7 @@ namespace Nethermind.Synchronization.Test.SnapSync.SnapSyncFeed
                     state.Set(context.Original[0].Path, new Account(0, 1, storage.RootHash, Keccak.OfAnEmptyString));
                     state.Commit();
                 }
-                SnapStateServer server = new(store.AsReadOnly(), LimboLogs.Instance);
+                TestTrieSnapStateServer server = new(store, LimboLogs.Instance);
                 context.Batch!.StorageRangeResponse!.Dispose();
                 StorageRange request = context.Batch.StorageRangeRequest!;
                 (IOwnedReadOnlyList<IOwnedReadOnlyList<PathWithStorageSlot>> slots, IByteArrayList? proofs) = server.GetStorageRanges(

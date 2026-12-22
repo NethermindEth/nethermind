@@ -82,7 +82,7 @@ public partial class SnapProviderTests
             state.Commit();
         }
         Array.Sort(slots, static (left, right) => left.Path.CompareTo(right.Path));
-        SnapStateServer server = new(store.AsReadOnly(), LimboLogs.Instance);
+        TestTrieSnapStateServer server = new(store, LimboLogs.Instance);
         using StorageRange request = new()
         {
             RootHash = state.RootHash,
