@@ -96,6 +96,29 @@ public class ArkivTransactionProcessorTests : RabdiTestBase
         }
     }
 
+    /// <summary>A block tree has no head until its genesis is processed.</summary>
+    [Test]
+    public void Without_a_canonical_head_a_call_runs_at_the_stores_head_only([ValueSource(nameof(CallOptions))] ExecutionOptions options)
+    {
+        _chain.ExecuteBlocks(1, 2);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(CallAt(B(2).Header, options, new CallOutputTracer()).TransactionExecuted, Is.True);
+            Assert.That(CallAt(B(1).Header, options, new CallOutputTracer()).ErrorDescription, Does.Contain(HeadOnly), "a past block");
+            Assert.That(CallAt(RabdiFixture.Sibling(B(2)).Header, options, new CallOutputTracer()).ErrorDescription, Does.Contain(HeadOnly), "a sibling of the head");
+        }
+    }
+
+    /// <summary>A block committed as it is imported takes the store past the canonical head until forkchoice follows.</summary>
+    [Test]
+    public void A_call_at_the_canonical_head_is_refused_while_the_store_is_past_it([ValueSource(nameof(CallOptions))] ExecutionOptions options)
+    {
+        UseChainAt(B(1), hold: false);
+        _chain.ExecuteBlocks(1, 2);
+
+        Assert.That(CallAt(B(1).Header, options, new CallOutputTracer()).ErrorDescription, Does.Contain(HeadOnly).And.Contain($"head 2 ({B(2).Hash})"));
+    }
     /// <summary>
     /// An entity create buys storage from the block number on, to max(expiresAt, number + minLifetime). The fixture's first
     /// create runs under the number it was mined at and overflows its expiry under the highest, both far above the head.
