@@ -243,13 +243,17 @@ public class FlatTrieLayoutTests
         AssertNodesLoad(new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance, trieLayout: AllElided), stateNodes, storageNodes);
     }
 
-    /// <summary>A DB with leaves elided converts to buckets on request, and every node then loads, most of the storage ones rebuilt.</summary>
+    /// <summary>
+    /// A DB with leaves elided converts to buckets on request, and every node then loads, most of the storage ones rebuilt.
+    /// A DB with split storage keys keeps every storage node, as a range read for a bucket would also scan the accounts that share its key prefix.
+    /// </summary>
     [Test]
-    public void Db_converts_to_storage_buckets()
+    public void Db_converts_to_storage_buckets_only_with_full_address_storage_keys([Values] bool fullAddressStorageKeys)
     {
         using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
-        (List<(TreePath Path, byte[] Rlp)> stateNodes, List<(TreePath Path, byte[] Rlp)> storageNodes) = WriteState(db, AllElided);
-        BasePersistence.WriteTrieLayout(db.GetColumnDb(FlatDbColumns.Metadata), AllElided);
+        FlatTrieLayout seed = fullAddressStorageKeys ? AllElided : StateLeavesElided;
+        (List<(TreePath Path, byte[] Rlp)> stateNodes, List<(TreePath Path, byte[] Rlp)> storageNodes) = WriteState(db, seed);
+        BasePersistence.WriteTrieLayout(db.GetColumnDb(FlatDbColumns.Metadata), seed);
         int storedBefore = db.GetColumnDb(FlatDbColumns.StorageNodes).GetAll().Count();
 
         FlatDbConfig config = new() { Layout = FlatLayout.Flat, StorageTrieBucketSize = 16, ConvertTrieLayout = true };
@@ -257,11 +261,20 @@ public class FlatTrieLayoutTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(layout, Is.EqualTo(AllElided with { StorageTrieBucketSize = 16 }));
-            Assert.That(db.GetColumnDb(FlatDbColumns.StorageNodes).GetAll().Count(), Is.LessThan(storedBefore));
+            Assert.That(layout, Is.EqualTo(fullAddressStorageKeys ? AllElided with { StorageTrieBucketSize = 16 } : seed));
+            Assert.That(db.GetColumnDb(FlatDbColumns.StorageNodes).GetAll().Count(), fullAddressStorageKeys ? Is.LessThan(storedBefore) : Is.EqualTo(storedBefore));
         }
 
         AssertNodesLoad(new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance, trieLayout: layout), stateNodes, storageNodes);
+    }
+
+    [Test]
+    public void Conversion_to_storage_buckets_needs_full_address_storage_keys([Values] bool fullAddressStorageKeys, [Values] bool elideStorageLeaves)
+    {
+        FlatTrieLayout from = StateLeavesElided with { FullAddressStorageKeys = fullAddressStorageKeys };
+        FlatTrieLayout to = new(elideStorageLeaves, ElideStateLeaves: true, StorageTrieBucketSize: 16) { FullAddressStorageKeys = fullAddressStorageKeys };
+
+        Assert.That(FlatTrieLayoutConverter.CanConvert(from, to), Is.EqualTo(fullAddressStorageKeys));
     }
 
     [TestCase(-1, null)]
@@ -299,6 +312,7 @@ public class FlatTrieLayoutTests
     [TestCase(new byte[] { 2, 3, 0 })]
     [TestCase(new byte[] { 1, 3 })]
     [TestCase(new byte[] { 1, 1, FlatTrieLayout.MaxStorageTrieBucketSize + 1 })]
+    [TestCase(new byte[] { 1, 3, 16 })]
     [TestCase(new byte[0])]
     public void Unknown_record_is_refused(byte[] record)
     {

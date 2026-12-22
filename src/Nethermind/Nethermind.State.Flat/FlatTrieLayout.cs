@@ -47,7 +47,7 @@ public sealed record FlatTrieLayout(bool ElideStorageLeaves, bool ElideStateLeav
     public int ElidedStorageSlots => StorageTrieBucketSize > 0 ? StorageTrieBucketSize : ElideStorageLeaves ? 1 : 0;
 
     /// <summary>The layout <paramref name="config"/> asks a new DB to use; an unset flag elides.</summary>
-    /// <remarks>Flat history reads the flat storage column with split keys, so with history on, storage leaves are stored.</remarks>
+    /// <remarks>Flat history reads the flat storage column with split keys, so with history on, storage leaves and buckets are stored.</remarks>
     /// <exception cref="InvalidConfigurationException"><see cref="IFlatDbConfig.StorageTrieBucketSize"/> is out of range, or set with trie leaves stored.</exception>
     public static FlatTrieLayout FromConfig(IFlatDbConfig config)
     {
@@ -60,7 +60,8 @@ public sealed record FlatTrieLayout(bool ElideStorageLeaves, bool ElideStateLeav
             throw new InvalidConfigurationException(
                 $"{nameof(IFlatDbConfig)}.{nameof(IFlatDbConfig.StorageTrieBucketSize)} elides storage leaves too, so it needs {nameof(IFlatDbConfig.ElideTrieLeaves)} unset or true.", -1);
 
-        return new(elide && !config.HistoryEnabled, elide, bucketSize);
+        bool elideStorage = elide && !config.HistoryEnabled;
+        return new(elideStorage, elide, elideStorage ? bucketSize : 0);
     }
 
     /// <summary>Decides the layout of the flat DB: the recorded one, else the configured one for a new DB, which is then recorded.</summary>
@@ -71,7 +72,7 @@ public sealed record FlatTrieLayout(bool ElideStorageLeaves, bool ElideStateLeav
     /// completes a conversion that a crash or a cancellation stopped part-way. A wipe for a
     /// resync keeps the record, like the other format markers. Only the <see cref="FlatLayout.Flat"/> key layout
     /// implements elision; any other is <see cref="Full"/>. A conversion keeps the <see cref="FullAddressStorageKeys"/> of the
-    /// DB, so it elides storage leaves only in a DB that already has those keys.
+    /// DB, so it elides storage leaves and buckets only in a DB that already has those keys.
     /// </remarks>
     /// <exception cref="InvalidConfigurationException">The record is unknown, or the DB has full-address storage keys and flat history is on.</exception>
     public static FlatTrieLayout Resolve(IColumnsDb<FlatDbColumns> db, IFlatDbConfig config, ILogManager logManager, CancellationToken cancellationToken = default)
@@ -113,13 +114,15 @@ public sealed record FlatTrieLayout(bool ElideStorageLeaves, bool ElideStateLeav
         }
 
         FlatTrieLayout target = existing is null ? configured
-            : new(configured.ElideStorageLeaves && existing.FullAddressStorageKeys, configured.ElideStateLeaves, configured.StorageTrieBucketSize) {FullAddressStorageKeys = existing.FullAddressStorageKeys };
+            : new(configured.ElideStorageLeaves && existing.FullAddressStorageKeys, configured.ElideStateLeaves,
+                existing.FullAddressStorageKeys ? configured.StorageTrieBucketSize : 0)
+            { FullAddressStorageKeys = existing.FullAddressStorageKeys };
         FlatTrieLayout layout;
         if (existing is null)
         {
             layout = configured;
             BasePersistence.WriteTrieLayout(metadata, layout);
-            if (config.ElideTrieLeaves is true && config.HistoryEnabled && logger.IsWarn)
+            if ((config.ElideTrieLeaves is true || config.StorageTrieBucketSize > 0) && config.HistoryEnabled && logger.IsWarn)
                 logger.Warn("Flat history reads the flat storage column by split keys, so the new flat DB stores the storage trie leaves.");
         }
         else if (existing == target || !FlatTrieLayoutConverter.CanConvert(existing, target))
@@ -166,7 +169,7 @@ public sealed record FlatTrieLayout(bool ElideStorageLeaves, bool ElideStateLeav
         [EncodingVersion, (byte)((ElideStorageLeaves ? StorageLeavesFlag : 0) | (ElideStateLeaves ? StateLeavesFlag : 0) | (FullAddressStorageKeys ? FullAddressStorageKeysFlag : 0)), (byte)StorageTrieBucketSize];
 
     /// <exception cref="InvalidConfigurationException">
-    /// The record is not one this version writes, such as one that elides storage leaves without <see cref="FullAddressStorageKeys"/>.
+    /// The record is not one this version writes, such as one that elides storage leaves or buckets without <see cref="FullAddressStorageKeys"/>.
     /// </exception>
     internal static FlatTrieLayout Decode(ReadOnlySpan<byte> record) =>
         record is [EncodingVersion, var flags, var bucketSize]
