@@ -102,6 +102,7 @@ public sealed class ArkivStateSyncRunner(
     /// <summary>Asks each peer in turn for a state the node can go on from, until one is installed.</summary>
     private async Task FetchState(CancellationToken token)
     {
+        _lastRefusal = null;
         foreach ((ISyncPeer connected, IArkivSyncPeer peer) in ArkivPeers())
         {
             if (_falsePeers.TryGetValue(connected.Id, out long found) && Clock.GetElapsedTime(found) < FalsePeerPause) continue;

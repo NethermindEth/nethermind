@@ -161,7 +161,7 @@ public sealed class ArkivStateSyncTests : RabdiTestBase
         }
     }
 
-    /// <summary>The line that says what the node waits for ends with why the last offer was of no use.</summary>
+    /// <summary>The line that says what the node waits for ends with why the last offer was of no use, while its peer is there. Nothing else is logged.</summary>
     [TestCase("no state yet", "; 1 connected peers speak arkiv/1")]
     [TestCase("the pivot's own block", "was not taken: a block from 11 on is needed")]
     [TestCase("an unknown header", "was not taken: its header is not known yet")]
@@ -189,13 +189,20 @@ public sealed class ArkivStateSyncTests : RabdiTestBase
             case "more bytes than the drive has room for": _space = 6999; break;
         }
         using ArkivChain node = Joiner();
-        await Run(Runner(node, peer), () => peer.Offers == 2);
+        Peer[] connected = [peer];
+        ArkivStateSyncRunner runner = Runner(node, () => connected);
+        await Run(runner, () => peer.Offers == 2);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(peer.Chunks, Is.Zero);
-            Assert.That(_logger.Containing("waiting for a peer that serves the state of block 11 or a later one").Single().Text, Does.EndWith(logged));
+            Assert.That(_logger.Containing("Arkiv state sync").Single().Text, Does.Contain("waiting for a peer that serves the state of block 11 or a later one").And.EndsWith(logged));
         }
         AssertAtGenesis(node);
+
+        connected = [];
+        _clock.Advance(TimeSpan.FromSeconds(30));
+        await Run(runner, () => _logger.Containing("Arkiv state sync").Length == 2);
+        Assert.That(_logger.Containing("Arkiv state sync")[1].Text, Does.EndWith("; 0 connected peers speak arkiv/1"));
     }
 
     /// <summary>Nethermind goes on from the installed block with a branch of 8192 blocks at most.</summary>
