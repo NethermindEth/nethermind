@@ -1046,10 +1046,6 @@ public class ArkivChainTests
     }
 
     [Test]
-        }
-    }
-
-    [Test]
     public void A_reorg_with_no_store_copy_on_the_new_branch_is_refused([Values(11, 20)] int forkHeight)
     {
         using ArkivChain chain = Open();
