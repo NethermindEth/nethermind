@@ -23,6 +23,9 @@ public sealed record FlatTrieLayout(bool ElideStorageLeaves, bool ElideStateLeav
     /// <summary>The largest <see cref="StorageTrieBucketSize"/>, which keeps the range read of a rebuild short.</summary>
     public const int MaxStorageTrieBucketSize = 31;
 
+    /// <summary>The <see cref="StorageTrieBucketSize"/> of a new DB when <see cref="IFlatDbConfig.StorageTrieBucketSize"/> is unset.</summary>
+    public const int DefaultStorageTrieBucketSize = 16;
+
     private const byte EncodingVersion = 1;
     private const byte StorageLeavesFlag = 1;
     private const byte StateLeavesFlag = 2;
@@ -37,15 +40,15 @@ public sealed record FlatTrieLayout(bool ElideStorageLeaves, bool ElideStateLeav
     /// <exception cref="InvalidConfigurationException"><see cref="IFlatDbConfig.StorageTrieBucketSize"/> is out of range, or set with trie leaves stored.</exception>
     public static FlatTrieLayout FromConfig(IFlatDbConfig config)
     {
-        int bucketSize = config.StorageTrieBucketSize;
+        bool elide = config.ElideTrieLeaves ?? true;
+        int bucketSize = config.StorageTrieBucketSize ?? (elide ? DefaultStorageTrieBucketSize : 0);
         if (bucketSize is < 0 or > MaxStorageTrieBucketSize)
             throw new InvalidConfigurationException(
                 $"{nameof(IFlatDbConfig)}.{nameof(IFlatDbConfig.StorageTrieBucketSize)} must be between 0 and {MaxStorageTrieBucketSize}, but is {bucketSize}.", -1);
-        if (bucketSize > 0 && config.ElideTrieLeaves is false)
+        if (bucketSize > 0 && !elide)
             throw new InvalidConfigurationException(
                 $"{nameof(IFlatDbConfig)}.{nameof(IFlatDbConfig.StorageTrieBucketSize)} elides storage leaves too, so it needs {nameof(IFlatDbConfig.ElideTrieLeaves)} unset or true.", -1);
 
-        bool elide = config.ElideTrieLeaves ?? true;
         return new(elide, elide, bucketSize);
     }
 
@@ -111,8 +114,7 @@ public sealed record FlatTrieLayout(bool ElideStorageLeaves, bool ElideStateLeav
             layout = existing;
             if (logger.IsInfo)
                 logger.Info($"Flat DB trie layout is {existing}. FlatDb.{nameof(IFlatDbConfig.ConvertTrieLayout)}=true converts it to {configured} " +
-                    "with the trie node log off and no state migration running: on mainnet this saves about 115 GB and takes about 20 minutes " +
-                    "at startup, with JSON-RPC down until it ends.");
+                    "at startup with the trie node log off and no state migration running; JSON-RPC is down until it ends.");
         }
 
         if (logger.IsInfo) logger.Info($"Flat DB trie layout: {layout}");

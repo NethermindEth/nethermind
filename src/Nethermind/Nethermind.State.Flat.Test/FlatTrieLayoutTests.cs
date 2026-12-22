@@ -30,6 +30,7 @@ namespace Nethermind.State.Flat.Test;
 public class FlatTrieLayoutTests
 {
     private static readonly FlatTrieLayout AllElided = new(ElideStorageLeaves: true, ElideStateLeaves: true);
+    private static readonly FlatTrieLayout DefaultLayout = AllElided with { StorageTrieBucketSize = FlatTrieLayout.DefaultStorageTrieBucketSize };
     private const int StateAccounts = 200;
 
     [Test]
@@ -179,11 +180,15 @@ public class FlatTrieLayoutTests
     }
 
     [Test]
-    public void New_db_elides_leaves_by_default()
+    public void New_db_elides_leaves_and_storage_buckets_by_default()
     {
         using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
-        Assert.That(Resolve(db, new FlatDbConfig { Layout = FlatLayout.Flat }), Is.EqualTo(AllElided));
+        Assert.That(Resolve(db, new FlatDbConfig { Layout = FlatLayout.Flat }), Is.EqualTo(DefaultLayout));
     }
+
+    [Test]
+    public void Stored_leaves_turn_the_default_storage_buckets_off() =>
+        Assert.That(FlatTrieLayout.FromConfig(new FlatDbConfig { ElideTrieLeaves = false }), Is.EqualTo(FlatTrieLayout.Full));
 
     [Test]
     public void Db_without_a_record_is_full_unless_converted([Values] bool convert)
@@ -196,7 +201,7 @@ public class FlatTrieLayoutTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(layout, Is.EqualTo(convert ? AllElided : FlatTrieLayout.Full));
+            Assert.That(layout, Is.EqualTo(convert ? DefaultLayout : FlatTrieLayout.Full));
             Assert.That(Resolve(db, Config(false)), Is.EqualTo(layout), "the layout is recorded");
             Assert.That(CountStoredLeaves(db), convert ? Is.Zero : Is.Positive);
             Assert.That(logger.GetSnapshot().Count(line => line.Contains(nameof(IFlatDbConfig.ConvertTrieLayout))), Is.EqualTo(convert ? 0 : 1),
@@ -450,7 +455,7 @@ public class FlatTrieLayoutTests
             static (_, _) => { }, 0);
     }
 
-    private static FlatDbConfig Config(bool elide) => new() { Layout = FlatLayout.Flat, ElideTrieLeaves = elide };
+    private static FlatDbConfig Config(bool elide) => new() { Layout = FlatLayout.Flat, ElideTrieLeaves = elide, StorageTrieBucketSize = 0 };
 
     private static FlatTrieLayout Resolve(SnapshotableMemColumnsDb<FlatDbColumns> db, IFlatDbConfig config) =>
         FlatTrieLayout.Resolve(db, config, LimboLogs.Instance);
