@@ -82,21 +82,27 @@ public partial class RunnerProcessTests
     [Platform("Linux")]
     public async Task Default_data_directory_follows_XDG_DATA_HOME_unless_Init_DataDir_is_set([Values] bool initDataDirSet)
     {
-        // The Docker images set XDG_DATA_HOME to keep the data in their volumes, while Init.DataDir still takes precedence
+        // The Docker images set XDG_DATA_HOME to keep the data in their volumes, while Init.DataDir still takes precedence.
+        // Unique names keep data that other tests leave next to the executable from deciding the data directory.
+        string dbPath = $"db-{Guid.NewGuid():N}";
+        string keyStoreDirectory = $"keystore-{Guid.NewGuid():N}";
         using TempPath userDataDirectory = TempPath.GetTempDirectory();
         using TempPath initDataDirectory = TempPath.GetTempDirectory();
-        string[] arguments = initDataDirSet ? ["--Init.DataDir", initDataDirectory.Path] : [];
+        string[] arguments = ["--Init.BaseDbPath", dbPath, "--KeyStore.KeyStoreDirectory", keyStoreDirectory,
+            .. initDataDirSet ? ["--Init.DataDir", initDataDirectory.Path] : Array.Empty<string>()];
+        string output;
         using (RunnerProcess runner = StartIsolatedNodeWith(new Dictionary<string, string> { ["XDG_DATA_HOME"] = userDataDirectory.Path }, arguments))
         {
             await runner.WaitForOutputAsync("Initialization Completed");
+            output = runner.Output;
         }
 
         string dataDirectory = initDataDirSet ? initDataDirectory.Path : Path.Combine(userDataDirectory.Path, "nethermind");
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(Directory.Exists(Path.Combine(dataDirectory, "nethermind_db", "hoodi")), Is.True);
-            Assert.That(Directory.Exists(Path.Combine(dataDirectory, "keystore")), Is.True);
+            Assert.That(Directory.Exists(Path.Combine(dataDirectory, dbPath)), Is.True, output);
+            Assert.That(Directory.Exists(Path.Combine(dataDirectory, keyStoreDirectory)), Is.True, output);
         }
     }
 
