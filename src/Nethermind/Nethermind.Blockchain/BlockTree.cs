@@ -612,10 +612,12 @@ namespace Nethermind.Blockchain
             !BlockExtensions.IsPostTTD(totalDifficulty, SpecProvider) && totalDifficulty < FindTotalDifficulty(BestSuggestedHeader);
 
         /// <inheritdoc/>
-        public bool IsLighterPreMergeThanHead(BlockHeader header)
+        public bool IsBetterThanHead(BlockHeader? header)
         {
+            if (header is null) return false; // null is never better
+
             UInt256? totalDifficulty = FindTotalDifficulty(header);
-            return !BlockExtensions.IsPostTTD(totalDifficulty, SpecProvider) && totalDifficulty < FindTotalDifficulty(Head?.Header);
+            return BlockExtensions.IsPostTTD(totalDifficulty, SpecProvider) || !(totalDifficulty < FindTotalDifficulty(Head?.Header));
         }
 
         /// <summary>Tells whether <paramref name="header"/> is one <see cref="Suggest"/> answers with

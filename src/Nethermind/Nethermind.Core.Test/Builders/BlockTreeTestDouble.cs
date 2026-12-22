@@ -224,7 +224,7 @@ public class BlockTreeTestDouble : IBlockTree
         Inner?.ForkChoiceUpdated(finalizedBlockHash, safeBlockBlockHash);
     public virtual int DeleteChainSlice(in ulong startNumber, ulong? endNumber = null, bool force = false) =>
         Inner?.DeleteChainSlice(startNumber, endNumber, force) ?? 0;
-    public virtual bool IsLighterPreMergeThanHead(BlockHeader header) => Inner?.IsLighterPreMergeThanHead(header) ?? false;
+    public virtual bool IsBetterThanHead(BlockHeader? header) => Inner?.IsBetterThanHead(header) ?? false;
     public virtual void UpdateBeaconMainChain(IReadOnlyList<BlockInfo>? blockInfos, ulong clearBeaconMainChainStartPoint) =>
         Inner?.UpdateBeaconMainChain(blockInfos, clearBeaconMainChainStartPoint);
     public virtual void RecalculateTreeLevels() => Inner?.RecalculateTreeLevels();

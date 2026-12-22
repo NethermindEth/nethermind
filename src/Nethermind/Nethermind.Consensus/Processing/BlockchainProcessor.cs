@@ -859,9 +859,14 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
             return null;
         }
 
-        if (!suggestedBlock.IsGenesis && !options.ContainsFlag(ProcessingOptions.ForceProcessing) && _blockTree.IsLighterPreMergeThanHead(suggestedBlock.Header))
+        bool shouldProcess =
+            suggestedBlock.IsGenesis
+            || _blockTree.IsBetterThanHead(suggestedBlock.Header)
+            || options.ContainsFlag(ProcessingOptions.ForceProcessing);
+
+        if (!shouldProcess)
         {
-            if (_logger.IsDebug) _logger.Debug($"Skipped processing of {suggestedBlock.ToString(Block.Format.FullHashAndNumber)}, lighter than Head = {_blockTree.Head?.Header?.ToString(BlockHeader.Format.Short)}");
+            if (_logger.IsDebug) _logger.Debug($"Skipped processing of {suggestedBlock.ToString(Block.Format.FullHashAndNumber)}, Head = {_blockTree.Head?.Header?.ToString(BlockHeader.Format.Short)}");
             return null;
         }
 
