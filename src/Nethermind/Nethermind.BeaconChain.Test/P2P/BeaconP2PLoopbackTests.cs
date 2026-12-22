@@ -399,10 +399,10 @@ public class BeaconP2PLoopbackTests
             TestChain.BuildLinkedChain(AnchorSlot, AnchorSlot + 1, AnchorSlot + 2, AnchorSlot + 4);
         Hash256[] chainRoots = [.. chain.Select(b => SszRoots.HashTreeRoot(b.Message!))];
 
-        byte[] forkDigest = ForkDigest.Compute(Spec, Spec.GetEpoch(Spec.GetSlotAtTime((ulong)Timestamper.Default.UnixTime.Seconds)));
+        ForkDigest forkDigest = ForkDigest.Compute(Spec, Spec.GetEpoch(Spec.GetSlotAtTime((ulong)Timestamper.Default.UnixTime.Seconds)));
         StatusMessageV2 serverStatus = new()
         {
-            ForkDigest = forkDigest,
+            ForkDigest = forkDigest.ToArray(),
             FinalizedRoot = anchorRoot,
             FinalizedEpoch = Spec.GetEpoch(AnchorSlot),
             HeadRoot = chainRoots[^1],
@@ -419,7 +419,7 @@ public class BeaconP2PLoopbackTests
         Node client = CreateNode();
         client.StatusHolder.CurrentStatus = new StatusMessageV2
         {
-            ForkDigest = forkDigest,
+            ForkDigest = forkDigest.ToArray(),
             FinalizedRoot = anchorRoot,
             FinalizedEpoch = Spec.GetEpoch(AnchorSlot),
             HeadRoot = anchorRoot,
@@ -458,7 +458,7 @@ public class BeaconP2PLoopbackTests
         }
 
         client.Config.StaticPeers = PeerSessionNodes.LoopbackAddress(server.P2P).ToString();
-        PeerManager peerManager = new(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance);
+        BeaconPeerManager peerManager = new(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance);
         await peerManager.RunMaintenanceRoundAsync(token);
         IBeaconSyncPeer syncPeer = peerManager.GetBestPeers(AnchorSlot + 4).Single();
         Assert.That(syncPeer.HeadSlot, Is.EqualTo(AnchorSlot + 4), "peer manager records the peer head");
@@ -476,7 +476,7 @@ public class BeaconP2PLoopbackTests
         Hash256 pendingRoot = Keccak.Compute("pending Gloas block");
         StatusMessageV2 status = new()
         {
-            ForkDigest = ForkDigest.Compute(spec, spec.GetEpoch(gloasSlot)),
+            ForkDigest = ForkDigest.Compute(spec, spec.GetEpoch(gloasSlot)).ToArray(),
             FinalizedRoot = Hash256.Zero,
             HeadRoot = heldRoot,
             HeadSlot = gloasSlot,
@@ -499,10 +499,10 @@ public class BeaconP2PLoopbackTests
         await hosts.StartAsync(token, server.P2P, client.P2P);
 
         client.Config.StaticPeers = PeerSessionNodes.LoopbackAddress(server.P2P).ToString();
-        PeerManager peerManager = new(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance);
+        BeaconPeerManager peerManager = new(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance);
         await peerManager.RunMaintenanceRoundAsync(token);
         IBeaconSyncPeer peer = peerManager.GetBestPeers(gloasSlot).Single();
-        long messagesSent = PeerManager.MessagesSentForTest(peer);
+        long messagesSent = BeaconPeerManager.MessagesSentForTest(peer);
 
         IReadOnlyList<DataColumnSidecarGloas> byRoot = await peer.RequestGloasDataColumnSidecarsByRootAsync(
             [new DataColumnsByRootIdentifier { BlockRoot = heldRoot, Columns = [7, 5, 3] }, new DataColumnsByRootIdentifier { BlockRoot = pendingRoot, Columns = [3] }], token);
@@ -510,7 +510,7 @@ public class BeaconP2PLoopbackTests
         {
             Assert.That(byRoot.Select(static s => (s.BeaconBlockRoot, s.Index, s.Slot)), Is.EqualTo(new[] { (heldRoot, 7UL, gloasSlot), (heldRoot, 3UL, gloasSlot) }),
                     "served verified Gloas columns in request order under the Gloas digest, never the pending candidate");
-            Assert.That(PeerManager.MessagesSentForTest(peer), Is.EqualTo(messagesSent + 1), "the by-root ask counts as a message sent");
+            Assert.That(BeaconPeerManager.MessagesSentForTest(peer), Is.EqualTo(messagesSent + 1), "the by-root ask counts as a message sent");
         }
 
         IReadOnlyList<DataColumnSidecarGloas> byRange = await peer.RequestGloasDataColumnSidecarsByRangeAsync(gloasSlot, 1, [3], token);
@@ -518,7 +518,7 @@ public class BeaconP2PLoopbackTests
         {
             Assert.That(byRange.Select(static s => (s.BeaconBlockRoot, s.Index, s.Slot)), Is.EqualTo(new[] { (heldRoot, 3UL, gloasSlot) }),
                     "served the canonical block's verified Gloas column by range, read in the Gloas shape");
-            Assert.That(PeerManager.MessagesSentForTest(peer), Is.EqualTo(messagesSent + 2), "the by-range ask counts as a message sent");
+            Assert.That(BeaconPeerManager.MessagesSentForTest(peer), Is.EqualTo(messagesSent + 2), "the by-range ask counts as a message sent");
         }
 
         ISession toServer = await PeerSessionNodes.DialAsync(client.P2P, server.P2P, token);
@@ -641,8 +641,8 @@ public class BeaconP2PLoopbackTests
         BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore();
         BeaconChainStatusHolder statusHolder = new(spec, Timestamper.Default);
         LocalMetadataSource metadataSource = new();
-        DataColumnSidecarPool pool = new();
-        BeaconP2P p2p = new(config, spec, store, statusHolder, metadataSource, pool, new ExecutionPayloadEnvelopePool(), LimboLogs.Instance,
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool();
+        BeaconP2P p2p = new(config, spec, store, statusHolder, metadataSource, pool, BeaconTestServices.CreateMemoryExecutionPayloadEnvelopePool(), LimboLogs.Instance,
             lightClientRequests: lightClient);
         return new Node(p2p, store, statusHolder, metadataSource, config, pool);
     }

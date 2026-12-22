@@ -14,6 +14,7 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Db;
 using Nethermind.Logging;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Network
@@ -35,7 +36,7 @@ namespace Nethermind.Network
 
         public NetworkNode[] GetPersistedNodes()
         {
-            NetworkNode[] nodes = _nodes;
+            NetworkNode[]? nodes = _nodes;
             return nodes ?? GenerateNodes();
         }
 
@@ -237,8 +238,8 @@ namespace Nethermind.Network
 
         private static NetworkNode GetNode(byte[] networkNodeRaw)
         {
-            NetworkNode persistedNode = NodeDecoder.DecodeComplete(networkNodeRaw);
-            return persistedNode;
+            NetworkNode? persistedNode = NodeDecoder.DecodeComplete(networkNodeRaw);
+            return persistedNode ?? throw new RlpReaderException("A persisted node decodes to null.");
         }
 
         private void LogDbContent(IEnumerable<byte[]> values)

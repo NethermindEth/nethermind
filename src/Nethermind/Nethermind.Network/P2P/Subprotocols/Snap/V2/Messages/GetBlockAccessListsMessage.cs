@@ -14,7 +14,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Snap.V2.Messages
         /// <summary>
         /// Block hashes to retrieve the block access lists for
         /// </summary>
-        public IOwnedReadOnlyList<ValueHash256> BlockHashes { get; set; }
+        public IOwnedReadOnlyList<ValueHash256> BlockHashes { get; set; } = IOwnedReadOnlyList<ValueHash256>.Empty;
 
         /// <summary>
         /// Soft limit at which to stop returning data
@@ -24,7 +24,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Snap.V2.Messages
         public override void Dispose()
         {
             base.Dispose();
-            BlockHashes?.Dispose();
+            BlockHashes.Dispose();
         }
     }
 }

@@ -17,9 +17,12 @@ using Nethermind.Config;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
+using Nethermind.BeaconChain.Test.Spec;
 using Nethermind.BeaconChain.ValidatorClient;
 using Nethermind.Core;
 using Nethermind.Core.Exceptions;
+using Nethermind.Core.Specs;
+using Nethermind.Core.Test.Modules;
 using Nethermind.Db;
 using Nethermind.Libp2p.Protocols.Pubsub;
 using Nethermind.Libp2p.Protocols.Pubsub.Dto;
@@ -69,6 +72,22 @@ public class BeaconChainPluginTests
     }
 
     [Test]
+    [CancelAfter(60_000)]
+    public async Task Plugin_wiring_subscribes_gossip_on_the_libp2p_host_once_it_has_started(CancellationToken token)
+    {
+        await using IContainer container = BeaconChainTestContainer.Builder(config: new BeaconChainConfig { P2PPort = 0 }).Build();
+        IGossipRouter router = container.Resolve<IGossipRouter>();
+        BeaconP2P p2p = container.Resolve<BeaconP2P>();
+        ForkDigest digest = ForkDigest.Compute(BeaconChainSpec.Mainnet, 0);
+
+        Assert.That(() => router.SubscribeDigest(digest), Throws.InvalidOperationException);
+        await p2p.StartAsync(token);
+        router.SubscribeDigest(digest);
+
+        Assert.That(((PubsubRouter)p2p.RoutingStateForTest!).GetTopic(GossipTopics.Topic(digest, GossipTopics.BeaconBlock), subscribe: false).IsSubscribed);
+    }
+
+    [Test]
     public async Task Gossipsub_runs_the_StrictNoSign_policy()
     {
         using IContainer container = BeaconChainTestContainer.Builder().Build();
@@ -96,7 +115,7 @@ public class BeaconChainPluginTests
         List<string> missing = [];
         foreach (ulong epoch in GossipTopics.DigestRotationEpochs(spec, 0).Prepend(0UL))
         {
-            byte[] digest = ForkDigest.Compute(spec, epoch);
+            ForkDigest digest = ForkDigest.Compute(spec, epoch);
             string[] names = [.. GossipTopics.SubscribedTopicNames, .. GossipTopics.GloasTopicNames, .. GossipTopics.BeaconAttestationTopicNames];
             for (ulong subnet = 0; subnet < Eip7594DasConstants.DataColumnSidecarSubnetCount; subnet++)
             {
@@ -162,12 +181,26 @@ public class BeaconChainPluginTests
     {
         await using IContainer container = BeaconChainTestContainer.Builder(config: new BeaconChainConfig { Discv5Port = 0 }).Build();
         BeaconDiscovery discovery = container.Resolve<BeaconDiscovery>();
-        PeerManager peerManager = container.Resolve<PeerManager>();
+        BeaconPeerManager peerManager = container.Resolve<BeaconPeerManager>();
 
         discovery.CreateDiscv5Services(IPAddress.Loopback);
 
         Assert.That(peerManager.UncustodiedSampledColumns(), Is.EqualTo(new DiscoveryNodeCustodySource(discovery).Current!.SampledColumns).And.Not.Empty,
             "with no peer connected, every sampled column lacks a custodian");
+    }
+
+    [Test]
+    public async Task Production_node_wiring_completes_the_beacon_discv5_graph()
+    {
+        // The node's own modules rather than the stand-ins of BeaconChainTestContainer, so a discv5 dependency the private graph lacks fails here.
+        await using IContainer container = new ContainerBuilder()
+            .AddModule(new TestNethermindModule(new BeaconChainConfig { Discv5Port = 0 }))
+            .AddModule(new BeaconChainModule())
+            .AddSingleton<ISpecProvider>(ExecutionSchedules.ForChainId(BlockchainIds.Mainnet))
+            .Build();
+        BeaconDiscovery discovery = container.Resolve<BeaconDiscovery>();
+
+        Assert.That(() => discovery.CreateDiscv5Services(IPAddress.Loopback), Throws.Nothing);
     }
 
     [Test]
@@ -183,7 +216,7 @@ public class BeaconChainPluginTests
 
         Assert.That(resolved.Select(r => (r.Consumer, r.Dependency, ReferenceEquals(r.Instance, r.Dependency == typeof(AttestationSubnets) ? subnets : validator))), Is.EquivalentTo(new[]
         {
-            (typeof(GossipRouter), typeof(SingleAttestationValidator), true),
+            (typeof(AttestationGossipHandler), typeof(SingleAttestationValidator), true),
             (typeof(BeaconSyncOrchestrator), typeof(AttestationSubnets), true),
             (typeof(AttesterApi), typeof(SingleAttestationValidator), true),
             (typeof(AggregatorApi), typeof(AttestationSubnets), true),

@@ -37,7 +37,7 @@ public class FilterManagerTests
     private FilterManager _filterManager = null!;
     private int _processedBlockCount;
 
-    private int _currentFilterId;
+    private uint _currentFilterId;
 
     [SetUp]
     public void Setup()

@@ -28,7 +28,7 @@ public partial class BeaconSyncOrchestratorTests
 
         using IDisposable assertions = Assert.EnterMultipleScope();
         Assert.That(harness.Orchestrator.PendingRetryBlockCount, Is.EqualTo(signature == true ? 1 : 0));
-        Assert.That(harness.Router.IsProposalSeen(block.Slot, block.ProposerIndex), Is.EqualTo(signature == true));
+        Assert.That(harness.Router.Seen().IsProposalSeen(block.Slot, block.ProposerIndex), Is.EqualTo(signature == true));
     }
 
     [Test]

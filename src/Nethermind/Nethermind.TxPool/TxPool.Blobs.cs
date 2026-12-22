@@ -97,9 +97,18 @@ namespace Nethermind.TxPool
                 : found + FillIncludedBlobCellsAndProofsV1(requestedBlobVersionedHashes, requestedMask, availableMasks, cells, proofs);
         }
 
-        public BlobCellMergeResult MergeBlobCells(Hash256 hash, BlobCellMask cellMask, byte[][] cells)
+        public BlobCellMergeResult MergeBlobCells(Hash256 hash, BlobCellMask cellMask, byte[][] cells) =>
+            MergeBlobCellsCore(hash, cellMask, cells, out _);
+
+        public BlobCellMergeResult MergeBlobCells(Hash256 hash, BlobCellMask cellMask, byte[][] cells, out BlobCellMask addedMask)
+            => MergeBlobCellsCore(hash, cellMask, cells, out addedMask);
+
+        public BlobCellMergeResult MergeBlobCellsWithProofs(Hash256 hash, BlobCellMask cellMask, byte[][] cells, byte[] proofs, out BlobCellMask addedMask)
+            => MergeBlobCellsCore(hash, cellMask, cells, out addedMask, proofs);
+
+        private BlobCellMergeResult MergeBlobCellsCore(Hash256 hash, BlobCellMask cellMask, byte[][] cells, out BlobCellMask addedMask, byte[]? proofs = null)
         {
-            BlobCellMergeResult result = _blobTransactions.MergeCells(hash, cellMask, cells, out Transaction? recovered);
+            BlobCellMergeResult result = _blobTransactions.MergeCells(hash, cellMask, cells, out addedMask, out Transaction? recovered, proofs);
             if (result != BlobCellMergeResult.Accepted)
             {
                 return result;
@@ -145,7 +154,9 @@ namespace Nethermind.TxPool
 
         public void ForgetRejectedBlobTransaction(Hash256 hash) => _hashCache.DeleteFromCurrentBlock(hash);
 
-        public bool ForgetInvalidBlobProofs(Hash256 hash) => _hashCache.TryDeleteInvalidBlobProofs(hash);
+        /// <inheritdoc/>
+        [Obsolete("The pool forgets the hash when it rejects a copy for its sidecar. Submit the corrected copy directly.")]
+        public bool ForgetInvalidBlobProofs(Hash256 hash) => false;
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         private void RecordUnrecoverableReorgedBlobTx(Transaction blobTx, Block previousBlock)
@@ -415,6 +426,36 @@ namespace Nethermind.TxPool
             }
         }
 
+        /// <summary>Gets the kept copy of a reorganised blob tx, its sidecar translated to the proof version of <paramref name="block"/>.</summary>
+        /// <remarks>The re-add that read the copy back may be rejected before its sidecar is translated, so the copy can still
+        /// carry the proof version of the replaced block. Only the blob txs of the new head are kept, which bounds this work.</remarks>
+        private bool TryGetReorganisedBlobTx(Block block, Transaction blockTx, [NotNullWhen(true)] out MempoolTransaction? fullBlobTx)
+        {
+            if (!_reorganisedBlobTxs.TryGetValue(blockTx.Hash!.ValueHash256, out fullBlobTx) || fullBlobTx is null)
+            {
+                return false;
+            }
+
+            if (!_txPoolConfig.ProofsTranslationEnabled)
+            {
+                return true;
+            }
+
+            ShardBlobNetworkWrapper? wrapper = fullBlobTx.NetworkWrapper;
+            if (!BlobProofsTranslator.TranslateToCurrentProofVersion(fullBlobTx.Transaction, ref wrapper, _specProvider.GetSpec(block.Header).BlobProofVersion, ProofsManager))
+            {
+                fullBlobTx = null;
+                return false;
+            }
+
+            if (!ReferenceEquals(wrapper, fullBlobTx.NetworkWrapper))
+            {
+                fullBlobTx = fullBlobTx with { NetworkWrapper = wrapper };
+            }
+
+            return true;
+        }
+
         /// <summary>Saves the pool-held blob transactions of <paramref name="block"/> to the processed rows and indexes their blobs.</summary>
         /// <returns>The failure of the save, which the caller rethrows once the block's transactions have left the pool.</returns>
         /// <remarks>
@@ -443,7 +484,7 @@ namespace Nethermind.TxPool
                     }
 
                     if (_blobTransactions.TryGetMempoolTransaction(blockTx.Hash, out MempoolTransaction? fullBlobTx)
-                        || (_reorganisedBlobTxs.TryGetValue(blockTx.Hash!.ValueHash256, out fullBlobTx) && fullBlobTx is not null))
+                        || TryGetReorganisedBlobTx(block, blockTx, out fullBlobTx))
                     {
                         if (_logger.IsTrace) _logger.Trace($"Saved processed blob tx {blockTx.Hash} from block {block.Number} to ProcessedTxs db");
                         blobTxsToSave.Add(fullBlobTx);

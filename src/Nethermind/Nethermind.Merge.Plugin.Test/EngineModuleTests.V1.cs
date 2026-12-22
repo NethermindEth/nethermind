@@ -534,6 +534,94 @@ public partial class EngineModuleTests
     }
 
     [Test]
+    public async Task executePayloadV1_orphan_numbered_as_genesis_is_invalid()
+    {
+        using MergeTestBlockchain chain = await CreateBlockchain();
+        IEngineRpcModule rpc = chain.EngineRpcModule;
+        await ProduceBranchV1(rpc, chain, 1, CreateParentBlockRequestOnHead(chain.BlockTree), setHead: true);
+        ExecutionPayload payload = await BuildAndGetPayloadResult(chain, rpc);
+        payload.ParentHash = TestItem.KeccakF;
+        payload.BlockNumber = 0;
+        TryCalculateHash(payload, out Hash256? hash);
+        payload.BlockHash = hash!;
+
+        ResultWrapper<PayloadStatusV1> newPayloadResult = await rpc.engine_newPayloadV1(payload);
+        ResultWrapper<PayloadStatusV1> repeated = await rpc.engine_newPayloadV1(payload);
+        ResultWrapper<ForkchoiceUpdatedV1Result> forkchoiceResult = await rpc.engine_forkchoiceUpdatedV1(new ForkchoiceStateV1(hash!, Keccak.Zero, Keccak.Zero));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(newPayloadResult.Data.Status, Is.EqualTo(PayloadStatus.Invalid));
+            Assert.That(newPayloadResult.Data.ValidationError, Does.Contain("block number 0 is reserved for genesis"));
+            Assert.That(newPayloadResult.Data.LatestValidHash, Is.Null);
+            Assert.That(repeated.Data.Status, Is.EqualTo(PayloadStatus.Invalid));
+            Assert.That(repeated.Data.LatestValidHash, Is.Null);
+            Assert.That(chain.Container.Resolve<IBadBlockStore>().GetAll().Single().Hash, Is.EqualTo(hash));
+            Assert.That(forkchoiceResult.Data.PayloadStatus.LatestValidHash, Is.Null);
+            Assert.That(forkchoiceResult.ErrorCode, Is.EqualTo(ErrorCodes.None));
+            Assert.That(forkchoiceResult.Data.PayloadStatus.Status, Is.EqualTo(PayloadStatus.Invalid));
+        }
+    }
+
+    protected virtual bool GenesisSealFitsExecutionPayload => true;
+
+    [Test]
+    public async Task executePayloadV1_stored_genesis_is_not_a_foreign_zero_height_payload()
+    {
+        using MergeTestBlockchain chain = await CreateBlockchain(configurer: builder => builder.WithGenesisPostProcessor((block, _) =>
+        {
+            block.Header.Difficulty = UInt256.Zero;
+            block.Header.Nonce = 0;
+        }));
+        IEngineRpcModule rpc = chain.EngineRpcModule;
+        Block genesis = chain.BlockTree.Head!;
+        await ProduceBranchV1(rpc, chain, 1, CreateParentBlockRequestOnHead(chain.BlockTree), setHead: true);
+
+        ExecutionPayload payload = ExecutionPayload.Create(genesis);
+        TryCalculateHash(payload, out Hash256? hash);
+
+        ResultWrapper<PayloadStatusV1> result = await rpc.engine_newPayloadV1(payload);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(genesis.Number, Is.Zero);
+            if (GenesisSealFitsExecutionPayload)
+            {
+                Assert.That(hash, Is.EqualTo(genesis.Hash));
+                Assert.That(result.Data.ValidationError ?? string.Empty, Does.Not.Contain("block number 0 is reserved for genesis"));
+            }
+            else
+            {
+                Assert.That(hash, Is.Not.EqualTo(genesis.Hash));
+                Assert.That(result.Data.Status, Is.EqualTo(PayloadStatus.Invalid));
+                Assert.That(result.Data.ValidationError, Does.StartWith("Invalid block hash"));
+            }
+            Assert.That(chain.Container.Resolve<IBadBlockStore>().GetAll(), Is.Empty);
+        }
+    }
+
+    [Test]
+    public async Task forkchoiceUpdatedV1_foreign_genesis_does_not_start_header_sync()
+    {
+        using MergeTestBlockchain chain = await CreateBlockchain();
+        IBlockCacheService cache = chain.Container.Resolve<IBlockCacheService>();
+        Block foreign = Build.A.Block.WithNumber(0).WithParentHash(TestItem.KeccakF).TestObject;
+        Hash256? before = cache.HeadBlockHash;
+        Assert.That(cache.TryAddBlock(foreign), Is.True);
+
+        ResultWrapper<ForkchoiceUpdatedV1Result> result = await chain.EngineRpcModule.engine_forkchoiceUpdatedV1(
+            new ForkchoiceStateV1(foreign.Hash!, Keccak.Zero, Keccak.Zero));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Data.PayloadStatus.Status, Is.EqualTo(PayloadStatus.Invalid));
+            Assert.That(result.Data.PayloadStatus.LatestValidHash, Is.Null);
+            Assert.That(result.Data.PayloadStatus.ValidationError, Does.Contain("block number 0 is reserved for genesis"));
+            Assert.That(cache.HeadBlockHash, Is.EqualTo(before));
+        }
+    }
+
+    [Test]
     public async Task invalid_chain_response_waits_for_queued_ancestor([Values] bool invalidParent)
     {
         using MergeTestBlockchain chain = await CreateBlockchain();
@@ -745,7 +833,7 @@ public partial class EngineModuleTests
             .Build(new TestSingleReleaseSpecProvider(London.Instance)));
         IEngineRpcModule rpc = chain.EngineRpcModule;
         TestBranchProcessorInterceptor branchProcessor = (TestBranchProcessorInterceptor)chain.BranchProcessor;
-        Hash256 parentHash = chain.BlockTree.HeadHash;
+        Hash256 parentHash = chain.BlockTree.HeadHash!;
 
         branchProcessor.ExceptionToThrow = new Exception("unexpected exception");
         ExecutionPayload executionPayload = await CreateBlockRequest(chain, CreateParentBlockRequestOnHead(chain.BlockTree), TestItem.AddressD);
@@ -792,6 +880,24 @@ public partial class EngineModuleTests
         Assert.That((await chain.EngineRpcModule.engine_forkchoiceUpdatedV1(forkchoiceState)).Data.PayloadStatus.Status, Is.EqualTo(PayloadStatus.Syncing));
 #pragma warning restore NUnit2045
         Assert.That(chain.BlockTree.GetInfo(head.Number, head.Hash!).Info, Is.Null);
+    }
+
+    [Test]
+    public async Task forkchoiceUpdatedV1_does_not_create_block_info_for_a_stored_parent_without_one()
+    {
+        using MergeTestBlockchain chain = await CreateBlockchain();
+        Block grandparent = chain.BlockTree.Head!;
+        Block parent = Build.A.Block.WithParent(grandparent).WithStateRoot(grandparent.StateRoot!).TestObject;
+        Block head = Build.A.Block.WithParent(parent).WithStateRoot(grandparent.StateRoot!).TestObject;
+        // An interrupted header insert leaves the parent header without its level.
+        chain.Container.Resolve<IHeaderStore>().Insert(parent.Header);
+        chain.BlockTree.Insert(head, BlockTreeInsertBlockOptions.SaveHeader, BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
+
+        ForkchoiceStateV1 forkchoiceState = new(head.Hash!, grandparent.Hash!, grandparent.Hash!);
+#pragma warning disable NUnit2045 // The assertions sequence an asynchronous state transition or wait prerequisite with dependent state checks; preserve fail-fast ordering.
+        Assert.That((await chain.EngineRpcModule.engine_forkchoiceUpdatedV1(forkchoiceState)).Data.PayloadStatus.Status, Is.EqualTo(PayloadStatus.Syncing));
+#pragma warning restore NUnit2045
+        Assert.That(chain.BlockTree.GetInfo(parent.Number, parent.Hash!).Info, Is.Null);
     }
 
 
@@ -889,9 +995,8 @@ public partial class EngineModuleTests
         await chain.AddBlockThroughPoW();
         Block terminalBlock = chain.BlockTree.Head!;
         Block replacementTerminalBlock = Build.A.Block
-            .WithNumber(terminalBlock.Number)
+            .WithParent(chain.BlockTree.FindParentHeader(terminalBlock.Header, BlockTreeLookupOptions.None)!)
             .WithDifficulty(terminalBlock.Difficulty)
-            .WithTotalDifficulty(terminalBlock.TotalDifficulty)
             .WithGasLimit(terminalBlock.GasLimit + 1)
             .TestObject;
         Hash256 terminalBlockHash = terminalBlock.Hash!;
@@ -899,7 +1004,7 @@ public partial class EngineModuleTests
 #pragma warning disable NUnit2045 // Keep this state-changing operation separate from its prerequisites, dependent observations, or subsequent mutations.
         Assert.That(poSSwitcher.TryUpdateTerminalBlock(terminalBlock.Header), Is.True);
 #pragma warning restore NUnit2045
-        Assert.That(replacementTerminalBlock.IsTerminalBlock(chain.SpecProvider), Is.True);
+        Assert.That(replacementTerminalBlock.Header.IsTerminalBlock(chain.BlockTree.GetTotalDifficulty(replacementTerminalBlock.Header), chain.SpecProvider), Is.True);
 
         ExecutionPayload postMergeBlock = await SendNewBlockV1(rpc, chain);
         ResultWrapper<ForkchoiceUpdatedV1Result> firstHeadUpdate = await rpc.engine_forkchoiceUpdatedV1(
@@ -955,7 +1060,6 @@ public partial class EngineModuleTests
             .WithNumber(terminalBlock.Number)
             .WithParent(parent)
             .WithDifficulty(terminalBlock.Difficulty)
-            .WithTotalDifficulty(terminalBlock.TotalDifficulty)
             .WithGasLimit(terminalBlock.GasLimit + 1)
             .TestObject;
 
@@ -1159,7 +1263,6 @@ public partial class EngineModuleTests
         // ensuring subsequent blocks route through the recovery queue (slow path)
         Block occupyBlock = Build.A.Block.WithNumber(blockTreeHead.Number + 1).WithParent(blockTreeHead)
             .WithNonce(0).WithDifficulty(0).WithStateRoot(blockTreeHead.StateRoot!).TestObject;
-        occupyBlock.Header.TotalDifficulty = blockTreeHead.TotalDifficulty;
         _ = Task.Run(async () => await chain.BlockProcessingQueue.Enqueue(
             occupyBlock, ProcessingOptions.ForceProcessing | ProcessingOptions.DoNotUpdateHead));
         processingStarted.Wait(TimeSpan.FromSeconds(5));
@@ -1225,7 +1328,6 @@ public partial class EngineModuleTests
     {
         Block sibling = Build.A.Block.WithNumber(head.Number + 1).WithParent(head).WithNonce(0).WithDifficulty(0).WithStateRoot(head.StateRoot!)
             .WithExtraData([1]).TestObject;
-        sibling.Header.TotalDifficulty = head.TotalDifficulty;
         return sibling;
     }
 
@@ -1593,7 +1695,6 @@ public partial class EngineModuleTests
         // ensuring subsequent blocks route through the recovery queue (slow path)
         Block occupyBlock = Build.A.Block.WithNumber(head.Number + 1).WithParent(head)
             .WithNonce(0).WithDifficulty(0).WithStateRoot(head.StateRoot!).TestObject;
-        occupyBlock.Header.TotalDifficulty = head.TotalDifficulty;
         _ = Task.Run(async () => await chain.BlockProcessingQueue.Enqueue(
             occupyBlock, ProcessingOptions.ForceProcessing | ProcessingOptions.DoNotUpdateHead));
         processingStarted.Wait(TimeSpan.FromSeconds(5));
@@ -3873,7 +3974,6 @@ public partial class EngineModuleTests
             .WithParent(head)
             .WithNonce(0)
             .WithDifficulty(1000000)
-            .WithTotalDifficulty(2000000L)
             .WithStateRoot(new Hash256("0x1ef7300d8961797263939a3d29bbba4ccf1702fabf02d8ad7a20b454edb6fd2f"));
 
     protected virtual BlockBuilder BuildOneMoreTerminalBlock(Block head, bool correctStateRoot = true)
@@ -3881,6 +3981,5 @@ public partial class EngineModuleTests
             .WithParent(head)
             .WithNonce(0)
             .WithDifficulty(900000)
-            .WithTotalDifficulty(1900000L)
             .WithStateRoot(new Hash256(correctStateRoot ? "0x1ef7300d8961797263939a3d29bbba4ccf1702fabf02d8ad7a20b454edb6fd2f" : "0x1ef7300d8961797263939a3d29bfba4ccf1702fabf02d8ad7a20b454edb6fd2f"));
 }

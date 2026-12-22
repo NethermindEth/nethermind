@@ -242,9 +242,9 @@ internal class XdcStateSyncSnapshotManagerTests
         blockTree.OnUpdateMainChain += Raise.EventWith(new OnUpdateMainChainArgs([gapHeader], true));
         IXdcReleaseSpec spec = CreateSubnetSpec(maxMasternodes);
         (Address[] Masternodes, Address[] Penalties) stateSync = new SubnetMasternodesCalculator((ISubnetSnapshotManager)stateSyncSnapshots)
-            .CalculateNextEpochMasternodes(gapHeader.Number + 5, TestItem.KeccakA, spec);
+            .CalculateNextEpochMasternodes(gapHeader.Number + 5, TestItem.KeccakA, spec) ?? throw new AssertionException("No snapshot found.");
         (Address[] Masternodes, Address[] Penalties) fullSync = new SubnetMasternodesCalculator((ISubnetSnapshotManager)fullSyncSnapshots)
-            .CalculateNextEpochMasternodes(gapHeader.Number + 5, TestItem.KeccakA, spec);
+            .CalculateNextEpochMasternodes(gapHeader.Number + 5, TestItem.KeccakA, spec) ?? throw new AssertionException("No snapshot found.");
 
         using (Assert.EnterMultipleScope())
         {

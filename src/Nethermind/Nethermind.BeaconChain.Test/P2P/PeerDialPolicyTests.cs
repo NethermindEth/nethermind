@@ -6,6 +6,7 @@ using System.Net.Sockets;
 using System.Threading.Channels;
 using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.Discovery;
+using Nethermind.BeaconChain.P2P.ReqResp.Protocols;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Types;
@@ -36,7 +37,7 @@ public class PeerDialPolicyTests
         await using PeerHostScope hosts = new(remote, local);
         await remote.P2P.StartAsync(token);
         await local.P2P.StartAsync(token);
-        PeerManager manager = new(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance, discovery, clock);
+        BeaconPeerManager manager = new(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance, discovery, clock);
         manager.PeerAdmitted += _ =>
         {
             caller.Cancel();
@@ -82,7 +83,7 @@ public class PeerDialPolicyTests
 
         StatusMessageV2 local = new() { FinalizedEpoch = LocalEpoch, FinalizedRoot = Root(localRoot) };
         StatusMessageV2 remote = new() { FinalizedEpoch = remoteEpoch, FinalizedRoot = Root(remoteRoot) };
-        return PeerManager.ConflictsWithFinalized(remote, local, store, SlotsPerEpoch);
+        return BeaconPeerManager.ConflictsWithFinalized(remote, local, store, SlotsPerEpoch);
     }
 
     [Test]
@@ -98,13 +99,13 @@ public class PeerDialPolicyTests
         await remote.P2P.StartAsync(token);
         await local.P2P.StartAsync(token);
         ManualTimestamper clock = new();
-        PeerManager manager = new(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance, timestamper: clock);
+        BeaconPeerManager manager = new(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance, timestamper: clock);
 
         Assert.That(await manager.TryAddPeerAsync(LoopbackAddress(remote.P2P), token), Is.EqualTo(!conflicting));
         if (conflicting)
         {
             // The recorded disconnect proves the refusal was for the checkpoint, not a failed dial.
-            PeerManager.PeerDiagnostics diagnostics = manager.GetPeerDiagnostics().Single(d => d.PeerId == remote.P2P.LocalPeerId!.ToString());
+            BeaconPeerManager.PeerDiagnostics diagnostics = manager.GetPeerDiagnostics().Single(d => d.PeerId == remote.P2P.LocalPeerId!.ToString());
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(diagnostics.LastDisconnectReason, Is.EqualTo("IrrelevantNetwork"));
@@ -130,7 +131,7 @@ public class PeerDialPolicyTests
             await remote.P2P.StartAsync(token);
             await local.P2P.StartAsync(token);
             ManualTimestamper clock = new();
-            PeerManager manager = new(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance, timestamper: clock);
+            BeaconPeerManager manager = new(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance, timestamper: clock);
             dialing = manager.DialDiscoveredPeersAsync(offered.Reader.ReadAllAsync(stop.Token), stop.Token);
             string address = LoopbackAddress(remote.P2P);
             BeaconPeerCandidate candidate = new(address, remote.P2P.LocalPeerId!.ToString(), [], 1,
@@ -185,7 +186,7 @@ public class PeerDialPolicyTests
         try
         {
             await local.P2P.StartAsync(token);
-            PeerManager manager = new(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance, timestamper: new ManualTimestamper());
+            BeaconPeerManager manager = new(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance, timestamper: new ManualTimestamper());
             // Only the side with the lower peer id redials after a crossing dial, so this node would redial this peer.
             Nethermind.Libp2p.Core.PeerId remote;
             do
@@ -215,36 +216,129 @@ public class PeerDialPolicyTests
 
     [Test]
     [CancelAfter(90_000)]
-    public async Task A_static_peer_is_redialed_without_waiting_out_a_backoff(CancellationToken token)
+    public async Task A_static_peer_is_redialed_once_its_capped_backoff_ends(CancellationToken token)
     {
         Node local = CreateNode();
-        SetMatchingStatus(local);
-        bool compatible = false;
-        StatusMessageV2 incompatible = new()
-        {
-            ForkDigest = [0xde, 0xad, 0xbe, 0xef],
-            FinalizedRoot = Hash256.Zero,
-            HeadRoot = Hash256.Zero,
-        };
-        Node remote = CreateNode(new ScriptedStatusSource(_ => Volatile.Read(ref compatible) ? local.StatusHolder.CurrentStatus : incompatible));
+        Node remote = CreateNode();
+        SetMatchingStatus(local, remote);
         await using PeerHostScope hosts = new(remote, local);
         await remote.P2P.StartAsync(token);
         await local.P2P.StartAsync(token);
-        local.Config.StaticPeers = LoopbackAddress(remote.P2P);
-        PeerManager manager = new(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance, timestamper: new ManualTimestamper());
-
-        await manager.RunMaintenanceRoundAsync(token);
-        Assert.That(manager.PeerCount, Is.Zero, "a static peer on another fork was admitted");
-        await WaitUntilAsync(() => remote.P2P.SessionCountForTest == 0 && local.P2P.SessionCountForTest == 0, token, "the session of the peer on another fork was left open");
-
-        Volatile.Write(ref compatible, true);
-        // The clock never moves, so only a dial that ignores the backoff of the failed one can connect.
-        for (int round = 0; round < 3 && manager.PeerCount == 0; round++)
+        ManualTimestamper clock = new();
+        await using BeaconDiscovery discovery = new(local.Config, BeaconChainSpec.Mainnet, new BeaconChainStore(new Nethermind.Db.MemColumnsDb<BeaconChainDbColumns>(), BeaconChainSpec.Mainnet),
+            new RangeSyncTests.FixedIPResolver(IPAddress.Loopback), clock, LimboLogs.Instance);
+        string address = LoopbackAddress(remote.P2P);
+        for (int failure = 0; failure < 8; failure++)
         {
-            await manager.RunMaintenanceRoundAsync(token);
+            discovery.DialHistory.Record(address, connected: false);
         }
 
-        Assert.That(manager.PeerCount, Is.EqualTo(1), "a configured static peer waited out a discovery backoff");
+        local.Config.StaticPeers = address;
+        BeaconPeerManager manager = new(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance, discovery, clock);
+
+        await manager.RunMaintenanceRoundAsync(token);
+        Assert.That(manager.PeerCount, Is.Zero, "a static peer was redialed before its backoff ended");
+
+        clock.Add(BeaconPeerManager.StaticPeerMaximumBackoff);
+        Assert.That(discovery.DialHistory.CanDial(address), Is.False, "fixture: a discovered peer would still be backing off");
+        await manager.RunMaintenanceRoundAsync(token);
+        Assert.That(manager.PeerCount, Is.EqualTo(1), "a static peer waited past its capped backoff");
+    }
+
+    [TestCase(GoodbyeReason.ClientShutdown, 0, 0)]
+    [TestCase(GoodbyeReason.TooManyPeers, 5, 10)]
+    [TestCase(GoodbyeReason.RateLimiting, 5, 10)]
+    [CancelAfter(90_000)]
+    public async Task A_static_peer_that_said_goodbye_is_redialed_once_its_growing_cooldown_ends(ulong reason, int firstCooldownMinutes, int secondCooldownMinutes, CancellationToken token)
+    {
+        BeaconPeerManager? manager = null;
+        Node local = CreateNode(peerPool: new Lazy<IBeaconPeerManager>(() => manager!));
+        Node remote = CreateNode();
+        SetMatchingStatus(local, remote);
+        await using PeerHostScope hosts = new(remote, local);
+        await remote.P2P.StartAsync(token);
+        await local.P2P.StartAsync(token);
+        ManualTimestamper clock = new();
+        string address = LoopbackAddress(remote.P2P);
+        string peerId = remote.P2P.LocalPeerId!.ToString();
+        local.Config.StaticPeers = address;
+        manager = new(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance, timestamper: clock);
+
+        foreach (int cooldownMinutes in new[] { firstCooldownMinutes, secondCooldownMinutes })
+        {
+            await manager.RunMaintenanceRoundAsync(token);
+            Assert.That(manager.PeerCount, Is.EqualTo(1), "the static peer was not redialed");
+            remote.P2P.TryGetEstablishedSession(local.P2P.LocalPeerId!, out Nethermind.Libp2p.Core.ISession? session);
+            await remote.P2P.GoodbyeAsync(session!, reason, token);
+            if (cooldownMinutes > 0)
+            {
+                await WaitUntilAsync(() => manager.IsCoolingDownAfterGoodbyeForTest(peerId), token, "the goodbye started no cooldown");
+            }
+
+            await session!.DisconnectAsync();
+            await WaitUntilAsync(() => manager.PeerCount == 0 && local.P2P.SessionCountForTest == 0, token, "the session that said goodbye was left open");
+            clock.Add(TimeSpan.FromMinutes(cooldownMinutes) - TimeSpan.FromSeconds(1));
+            if (cooldownMinutes > 0)
+            {
+                await manager.RunMaintenanceRoundAsync(token);
+                Assert.That(manager.PeerCount, Is.Zero, $"redialed a peer that said goodbye before its {cooldownMinutes} min cooldown ended");
+            }
+
+            clock.Add(TimeSpan.FromSeconds(1));
+        }
+
+        await manager.RunMaintenanceRoundAsync(token);
+        Assert.That(manager.PeerCount, Is.EqualTo(1), "the static peer was not redialed after its cooldown");
+    }
+
+    [Test]
+    [CancelAfter(60_000)]
+    public async Task This_node_never_dials_its_own_peer_id(CancellationToken token)
+    {
+        Node local = CreateNode();
+        SetMatchingStatus(local);
+        await using PeerHostScope hosts = new(local);
+        await local.P2P.StartAsync(token);
+        ManualTimestamper clock = new();
+        await using BeaconDiscovery discovery = new(local.Config, BeaconChainSpec.Mainnet, new BeaconChainStore(new Nethermind.Db.MemColumnsDb<BeaconChainDbColumns>(), BeaconChainSpec.Mainnet),
+            new RangeSyncTests.FixedIPResolver(IPAddress.Loopback), clock, LimboLogs.Instance);
+        string own = LoopbackAddress(local.P2P);
+        local.Config.StaticPeers = own;
+        BeaconPeerManager manager = new(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance, discovery, clock);
+
+        bool admitted = await manager.TryAddPeerAsync(own, token, allowAboveTarget: true);
+        await manager.RunMaintenanceRoundAsync(token);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(admitted, Is.False);
+            Assert.That(manager.PeerCount, Is.Zero);
+            Assert.That(discovery.DialHistory.Quality(own), Is.Zero, "this node dialed itself");
+        }
+    }
+
+    [Test]
+    [CancelAfter(60_000)]
+    public async Task Under_peered_maintenance_checks_peer_health_no_more_often_than_a_full_round(CancellationToken token)
+    {
+        Node local = CreateNode();
+        SetMatchingStatus(local);
+        ScriptedStatusSource served = new(_ => local.StatusHolder.CurrentStatus);
+        Node remote = CreateNode(served);
+        await using PeerHostScope hosts = new(remote, local);
+        await remote.P2P.StartAsync(token);
+        await local.P2P.StartAsync(token);
+        local.Config.MinPeerCount = 20;
+        local.Config.StaticPeers = LoopbackAddress(remote.P2P);
+        BeaconPeerManager manager = new(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance, timestamper: new ManualTimestamper());
+        using CancellationTokenSource stop = CancellationTokenSource.CreateLinkedTokenSource(token);
+        Task running = manager.Run(stop.Token);
+
+        // Two under-peered maintenance intervals: the admission and one health check each ask for status once.
+        await Task.Delay(manager.NextMaintenanceIntervalForTest * 2 + TimeSpan.FromSeconds(1), token);
+        await stop.CancelAsync();
+        Assert.That(async () => await running, Throws.InstanceOf<OperationCanceledException>());
+        Assert.That(served.Requests, Is.EqualTo(2), "health checks ran on the under-peered reconnect cadence");
     }
 
     [Test]
@@ -264,7 +358,7 @@ public class PeerDialPolicyTests
             await hangingRemote.P2P.StartAsync(token);
             await slowRemote.P2P.StartAsync(token);
             await local.P2P.StartAsync(token);
-            PeerManager manager = new(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance, timestamper: new ManualTimestamper());
+            BeaconPeerManager manager = new(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance, timestamper: new ManualTimestamper());
 
             Task<bool> holdsSlot = manager.TryAddPeerAsync(LoopbackAddress(hangingRemote.P2P), token);
             await hanging.Entered.WaitAsync(token);
@@ -282,6 +376,49 @@ public class PeerDialPolicyTests
             await local.DisposeAsync();
             await hangingRemote.DisposeAsync();
             await slowRemote.DisposeAsync();
+        }
+    }
+
+    [Test]
+    [CancelAfter(90_000)]
+    public async Task A_queued_dial_is_dropped_when_its_peer_says_goodbye_while_it_waits(CancellationToken token)
+    {
+        Node local = CreateNode();
+        Node queuedRemote = CreateNode();
+        SetMatchingStatus(local, queuedRemote);
+        using BlockingStatusSource hanging = new(local.StatusHolder);
+        Node hangingRemote = CreateNode(hanging);
+        local.Config.MaxConcurrentOutboundDials = 1;
+        try
+        {
+            await hangingRemote.P2P.StartAsync(token);
+            await queuedRemote.P2P.StartAsync(token);
+            await local.P2P.StartAsync(token);
+            string queuedAddress = LoopbackAddress(queuedRemote.P2P);
+            // Only a known, dialing or static peer's goodbye starts a cooldown.
+            local.Config.StaticPeers = queuedAddress;
+            BeaconPeerManager manager = new(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance, timestamper: new ManualTimestamper());
+
+            Task<bool> holdsSlot = manager.TryAddPeerAsync(LoopbackAddress(hangingRemote.P2P), token);
+            await hanging.Entered.WaitAsync(token);
+            Task<bool> waitsForSlot = manager.TryAddPeerAsync(queuedAddress, token);
+            Assert.That(waitsForSlot.IsCompleted, Is.False);
+            manager.OnGoodbyeReceived(queuedRemote.P2P.LocalPeerId!, GoodbyeReason.TooManyPeers);
+            hanging.Release();
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(await holdsSlot, Is.True);
+                Assert.That(await waitsForSlot, Is.False, "a dial queued before the goodbye still dialed the peer");
+                Assert.That(queuedRemote.P2P.SessionCountForTest, Is.Zero);
+            }
+        }
+        finally
+        {
+            hanging.Release();
+            await local.DisposeAsync();
+            await hangingRemote.DisposeAsync();
+            await queuedRemote.DisposeAsync();
         }
     }
 

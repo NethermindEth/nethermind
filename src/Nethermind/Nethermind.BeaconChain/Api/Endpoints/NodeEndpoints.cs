@@ -19,7 +19,7 @@ using Nethermind.Libp2p.Core;
 namespace Nethermind.BeaconChain.Api.Endpoints;
 
 /// <summary><c>/eth/v1/node/*</c>: health, identity, version, syncing, and peer accounting.</summary>
-internal sealed class NodeEndpoints(BeaconApiHead view, SlotClock slotClock, IEngineDriver engine, LocalMetadataSource metadataSource, BeaconP2P? p2p = null, PeerManager? peerManager = null, BeaconDiscovery? discovery = null)
+internal sealed class NodeEndpoints(BeaconApiHead view, SlotClock slotClock, IEngineDriver engine, LocalMetadataSource metadataSource, BeaconP2P? p2p = null, BeaconPeerManager? peerManager = null, BeaconDiscovery? discovery = null)
 {
     [HttpGet("/eth/v1/node/health")]
     public IResult Health([FromQuery(Name = "syncing_status")] int? syncingStatus)

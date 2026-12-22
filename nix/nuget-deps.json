@@ -75,6 +75,11 @@
     "hash": "sha256-Xc8BOCI9M8gSM5raVnPezA4yeO1eoyxXPPn9jh5/RaY="
   },
   {
+    "pname": "Ethereum.LeanPq",
+    "version": "0.23.0-beta.3",
+    "hash": "sha256-bSCdMEvfq5UHeumxxCbfmyX+qGux83FZ9kkeORuM2UM="
+  },
+  {
     "pname": "FastEnum",
     "version": "2.1.0",
     "hash": "sha256-9A+vRbjw2ThjT7wxAFUD0XtWmZLhuEWp6RDwnQuT9ss="
@@ -616,8 +621,13 @@
   },
   {
     "pname": "NLog",
-    "version": "5.5.1",
-    "hash": "sha256-cLAAj2QWWhbfh4vgnE/fLq5Rpr3uTe4ufnVWTig0nEo="
+    "version": "6.2.2",
+    "hash": "sha256-vYdy+wLPnBZFHUWphM0ysBYhwCNLAhkZI9+Ag9Y0Mm8="
+  },
+  {
+    "pname": "NLog.RegEx",
+    "version": "6.2.2",
+    "hash": "sha256-aaKxOm5cPbTqXQ+2vujylir24eG6Elg9qMwmzwk+JJM="
   },
   {
     "pname": "NLog.Targets.Seq",
@@ -856,8 +866,8 @@
   },
   {
     "pname": "YamlDotNet",
-    "version": "18.1.1",
-    "hash": "sha256-3FK+akojVJd2BmFX3X7ZJqmFp5MlcUtt/QVHRSZcROo="
+    "version": "18.1.2",
+    "hash": "sha256-lurr95Z1uKE+bErdheH6HjJ62ulQrO7cwAj9RtcNM88="
   },
   {
     "pname": "ZstdSharp.Port",

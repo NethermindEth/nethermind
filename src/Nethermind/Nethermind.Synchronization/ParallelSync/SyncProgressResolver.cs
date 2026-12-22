@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using Autofac.Features.AttributeFilters;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core;
@@ -16,7 +15,6 @@ namespace Nethermind.Synchronization.ParallelSync
         IBlockTree blockTree,
         IFullStateFinder fullStateFinder,
         ISyncConfig syncConfig,
-        [KeyFilter(nameof(HeadersSyncFeed))] ISyncFeed<HeadersSyncBatch?> headersSyncFeed,
         ISyncFeed<BodiesSyncBatch?> bodiesSyncFeed,
         ISyncFeed<ReceiptsSyncBatch?> receiptsSyncFeed,
         ISyncFeed<BlockAccessListsSyncBatch?> blockAccessListsSyncFeed)
@@ -38,35 +36,20 @@ namespace Nethermind.Synchronization.ParallelSync
         }
         public bool IsLoadingBlocksFromDb() => !_blockTree.CanAcceptNewBlocks;
         public ulong FindBestProcessedBlock() => _blockTree.Head?.Number ?? ulong.MaxValue;
-        public UInt256 ChainDifficulty => _blockTree.BestSuggestedBody?.TotalDifficulty ?? _blockTree.Head?.TotalDifficulty ?? UInt256.Zero;
+        public UInt256 ChainDifficulty => GetTotalDifficulty(_blockTree.BestSuggestedBody) ?? GetTotalDifficulty(_blockTree.Head) ?? UInt256.Zero;
+        public UInt256? BestHeaderDifficulty => _blockTree.BestSuggestedHeader is { } bestSuggestedHeader ? _blockTree.GetTotalDifficulty(bestSuggestedHeader) : null;
 
-        public UInt256? GetTotalDifficulty(Hash256 blockHash)
-        {
-            BlockHeader best = _blockTree.BestSuggestedHeader;
+        private UInt256? GetTotalDifficulty(Block? block) => block is null ? null : _blockTree.GetTotalDifficulty(block.Header);
 
-            if (best is not null)
-            {
-                if (best.Hash == blockHash)
-                {
-                    return best.TotalDifficulty;
-                }
+        public UInt256? GetTotalDifficulty(Hash256 blockHash) =>
+            _blockTree.FindHeader(blockHash) is { } header ? _blockTree.GetTotalDifficulty(header) : null;
 
-                if (best.ParentHash == blockHash)
-                {
-                    return best.TotalDifficulty - best.Difficulty;
-                }
-            }
-
-            UInt256? totalDifficulty = _blockTree.FindHeader(blockHash)?.TotalDifficulty;
-            return totalDifficulty?.IsZero == true ? null : totalDifficulty;
-        }
-
-        public bool IsFastBlocksHeadersFinished() => !IsFastBlocks() || !_syncConfig.DownloadHeadersInFastSync || headersSyncFeed.IsFinished;
+        public bool IsFastBlocksHeadersFinished() => !IsFastBlocks() || !_syncConfig.DownloadHeadersInFastSync || (_blockTree.LowestInsertedHeader?.Number ?? ulong.MaxValue) <= 1;
         public bool IsFastBlocksBodiesFinished() => !IsFastBlocks() || !_syncConfig.DownloadBodiesInFastSync || bodiesSyncFeed.IsFinished;
         public bool IsFastBlocksReceiptsFinished() => !IsFastBlocks() || !_syncConfig.DownloadReceiptsInFastSync || receiptsSyncFeed.IsFinished;
         public bool IsFastBlockAccessListsFinished() => !IsFastBlocks() || !_syncConfig.DownloadBlockAccessListsInFastSync || blockAccessListsSyncFeed.IsFinished;
         public void RecalculateProgressPointers() => _blockTree.RecalculateTreeLevels();
-        public (ulong BlockNumber, Hash256 BlockHash) SyncPivot => _blockTree.SyncPivot;
+        public (ulong BlockNumber, Hash256? BlockHash) SyncPivot => _blockTree.SyncPivot;
         private bool IsFastBlocks() => _syncConfig.FastSync && _blockTree.SyncPivot.BlockNumber != 0UL; // if pivot number is 0 then it is equivalent to fast blocks disabled
     }
 }

@@ -5,6 +5,7 @@ using System;
 using System.Buffers;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using System.Text.Json;
 using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Receipts;
@@ -58,12 +59,21 @@ public class ReceiptFinderExtensionsTests
 
         using ResultWrapper<IEnumerable<ReceiptForRpc>?> result = receiptFinder.GetBlockReceipts(block, Substitute.For<IBlockFinder>(), new TestSpecProvider(spec));
 
+        ArrayBufferWriter<byte> actualBuffer = new();
+        JsonRpcResponseWriter.Write(actualBuffer, result, EthereumJsonSerializer.JsonOptions);
+        string actualJson = Encoding.UTF8.GetString(actualBuffer.WrittenSpan);
+
         ReceiptForRpc[] expected = receipts.Select((r, i) => new ReceiptForRpc(transactions[i].Hash!, r, block.Timestamp,
             transactions[i].GetGasInfo(spec, block.Header), eip8116 ? 0 : receipts.GetBlockLogFirstIndex(r.Index))).ToArray();
         EthereumJsonSerializer serializer = new();
         string expectedJson = serializer.Serialize(expected);
+        ArrayBufferWriter<byte> expectedBuffer = new();
+        using ResultWrapper<IEnumerable<ReceiptForRpc>?> expectedResult = ResultWrapper<IEnumerable<ReceiptForRpc>?>.Success(expected);
+        JsonRpcResponseWriter.Write(expectedBuffer, expectedResult, EthereumJsonSerializer.JsonOptions);
+
         using (Assert.EnterMultipleScope())
         {
+            Assert.That(actualJson, Is.EqualTo(Encoding.UTF8.GetString(expectedBuffer.WrittenSpan)), "serialized HTTP response");
             Assert.That(serializer.Serialize<object>(result.Data!), Is.EqualTo(expectedJson), "serialized result");
             Assert.That(serializer.Serialize(result.Data!.ToArray()), Is.EqualTo(expectedJson), "enumerated result");
         }

@@ -15,9 +15,11 @@ using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.Discovery;
 using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.Spec;
+using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.StateTransition.Shuffling;
 using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
+using Nethermind.BeaconChain.Types;
 using Nethermind.BeaconChain.ValidatorApi;
 using Nethermind.BeaconChain.ValidatorApi.AggregatorDuties;
 using Nethermind.BeaconChain.ValidatorApi.AttesterDuties;
@@ -69,12 +71,15 @@ public class BeaconChainModule : Module
             .AddSingleton<ProcessStallWatchdog>()
             // The network and its fork timing come from the execution layer's chainspec, so both sides follow the same schedule.
             .AddSingleton<ISignatureVerifier>(BlsSignatureVerifier.Instance)
-            .AddSingleton<BeaconChainSpec, ISpecProvider, IBeaconChainConfig, ChainSpec, ISignatureVerifier>((specProvider, chainConfig, chainSpec, signatureVerifier) =>
+            // Resolved only for a BeaconChain.NetworkConfigFile, so the spec and the beacon API share one loaded and checked copy.
+            .AddSingleton<BeaconNetworkConfig, IBeaconChainConfig, ISpecProvider>(static (chainConfig, specProvider) =>
+                BeaconNetworkConfig.Load(chainConfig.NetworkConfigFile ?? throw new InvalidOperationException("BeaconChain.NetworkConfigFile is not set."), specProvider.ChainId))
+            .AddSingleton<BeaconChainSpec, ISpecProvider, IBeaconChainConfig, ChainSpec, ISignatureVerifier, Lazy<BeaconNetworkConfig>>((specProvider, chainConfig, chainSpec, signatureVerifier, networkConfig) =>
             {
                 BeaconPresetSelection.Initialize(specProvider.ChainId);
                 IEnumerable<ulong>? blobScheduleTimestamps = chainSpec.Parameters.BlobSchedule?.Select(static entry => entry.Timestamp);
-                BeaconChainSpec spec = chainConfig.NetworkConfigFile is { } networkConfigFile
-                    ? BeaconChainSpec.ForNetworkConfig(networkConfigFile, specProvider, chainConfig.GloasForkVersion, blobScheduleTimestamps)
+                BeaconChainSpec spec = chainConfig.NetworkConfigFile is not null
+                    ? BeaconChainSpec.ForNetworkConfig(networkConfig.Value, specProvider, chainConfig.GloasForkVersion, blobScheduleTimestamps)
                     : BeaconChainSpec.ForExecution(specProvider, chainConfig.GloasForkVersion, blobScheduleTimestamps);
                 spec = spec with { SignatureVerifier = signatureVerifier };
                 ValidatePreset(spec);
@@ -89,22 +94,46 @@ public class BeaconChainModule : Module
             .AddSingleton<LocalMetadataSource>()
             .AddSingleton<SlotClock>()
             .AddSingleton<ColumnStoreWriter>()
+            .Bind<IColumnWriteScheduler, ColumnStoreWriter>()
+            .AddSingleton<StoredDataColumnSidecars>()
+            .Bind<IDataColumnSidecarPersistence, StoredDataColumnSidecars>()
             .AddSingleton<DataColumnSidecarPool>()
             .AddSingleton<ExecutionPayloadEnvelopePool>()
+            .Bind<IExecutionPayloadEnvelopePool, ExecutionPayloadEnvelopePool>()
             .AddSingleton<BeaconP2P>()
-            .Bind<IGossipPublisher, BeaconP2P>()
+            .Bind<IBeaconP2P, BeaconP2P>()
             .AddSingleton<BeaconDiscovery>()
+            .AddSingleton<GossipSeen>()
+            .Bind<IGossipSeen, GossipSeen>()
+            .AddSingleton<GossipRules>()
+            .AddSingleton<BeaconBlockGossipHandler>()
+            .Bind<IGossipMessageHandler<ForkedSignedBeaconBlock.OfFulu>, BeaconBlockGossipHandler>()
+            .Bind<IGossipMessageHandler<ForkedSignedBeaconBlock.OfGloas>, BeaconBlockGossipHandler>()
+            .AddSingleton<AggregateGossipHandler>()
+            .Bind<IGossipMessageHandler<SignedAggregateAndProof>, AggregateGossipHandler>()
+            .Bind<IGossipMessageHandler<SignedAggregateAndProofGloas>, AggregateGossipHandler>()
+            .AddSingleton<AttesterSlashingGossipHandler>()
+            .Bind<IGossipMessageHandler<AttesterSlashing>, AttesterSlashingGossipHandler>()
+            .Bind<IGossipMessageHandler<AttesterSlashingGloas>, AttesterSlashingGossipHandler>()
+            .AddSingleton<ExecutionPayloadEnvelopeGossipHandler>()
+            .Bind<IGossipMessageHandler<SignedExecutionPayloadEnvelope>, ExecutionPayloadEnvelopeGossipHandler>()
+            .AddSingleton<PayloadAttestationGossipHandler>()
+            .Bind<IGossipMessageHandler<PayloadAttestationMessage>, PayloadAttestationGossipHandler>()
+            .AddSingleton<AttestationGossipHandler>()
+            .Bind<IGossipMessageHandler<GossipAttestation>, AttestationGossipHandler>()
             .AddSingleton<GossipRouter>()
+            .Bind<IGossipRouter, GossipRouter>()
             .AddSingleton<AttestationPool>()
             .AddSingleton<SingleAttestationValidator>()
             .AddSingleton<AttestationSubnets>()
             .AddSingleton<GossipMessageValidator>()
             .AddSingleton<ColumnGossipRouter>()
-            .AddSingleton<PeerManager>()
-            .Bind<IBeaconSyncPeerPool, PeerManager>()
+            .AddSingleton<BeaconPeerManager>()
+            .Bind<IBeaconPeerManager, BeaconPeerManager>()
             .AddSingleton<RangeSync>()
             .AddSingleton<ColumnBackfill>()
             .AddSingleton<BeaconSyncOrchestrator>()
+            .Bind<IGossipConsumer, BeaconSyncOrchestrator>()
             .AddSingleton<ForkChoiceSnapshotHolder>()
             .AddSingleton<ProposerLookaheadHolder>()
             .AddSingleton<ValidatorApiHead>()

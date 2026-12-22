@@ -23,7 +23,7 @@ namespace Nethermind.BeaconChain.ValidatorApi;
 /// </para>
 /// <para>Validator duties are served up to Fulu; a Gloas head or epoch is refused as not supported.</para>
 /// </remarks>
-public sealed class ValidatorApiHead(BeaconChainSpec spec, SlotClock slotClock, HeadSnapshotHolder headSnapshots, IEngineDriver engine, IGossipPublisher gossipPublisher)
+public sealed class ValidatorApiHead(BeaconChainSpec spec, SlotClock slotClock, HeadSnapshotHolder headSnapshots, IEngineDriver engine, IBeaconP2P p2p)
 {
     internal SyncingStatus Status(HeadSnapshot? head)
     {
@@ -60,7 +60,7 @@ public sealed class ValidatorApiHead(BeaconChainSpec spec, SlotClock slotClock, 
     {
         try
         {
-            gossipPublisher.Publish(topic, message);
+            p2p.Publish(topic, message);
             return null;
         }
         catch (InvalidOperationException e)

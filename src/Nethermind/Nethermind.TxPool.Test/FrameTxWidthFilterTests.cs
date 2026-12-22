@@ -30,7 +30,7 @@ public class FrameTxWidthFilterTests
     private const ulong Baseline = 1;
     private const ulong SafetyFactorPermille = 1000;
 
-    private const ulong Cost = (ulong)Eip8141Constants.IntrinsicGasCost + Eip8141Constants.Secp256k1VerificationGasCost + Eip8250Constants.KeyedNonceAccessCost;
+    private const ulong Cost = (ulong)Eip8141Constants.IntrinsicGasCost + Eip8250Constants.KeyedNonceAccessCost;
 
     [TestCase(0, true, TestName = "the single baseline admission is free")]
     [TestCase((int)Baseline, false, TestName = "first admission beyond the baseline")]
@@ -81,15 +81,18 @@ public class FrameTxWidthFilterTests
     [Test]
     public void Accept_ChargeScalesWithAdmissionGas()
     {
+        Transaction tx = KeyedTx(nonceSeq: Baseline, proofs: 2);
+        UInt256 charge = ChargeOf(tx);
         SenderWidthCache cache = new();
-        cache.Earn(Sender, Cost + 2 * Eip8141Constants.Secp256k1VerificationGasCost);
+        cache.Earn(Sender, charge);
 
-        AcceptTxResult result = Accept(cache, KeyedTx(nonceSeq: Baseline, signatures: 3), PendingKeyedTxs((int)Baseline));
+        AcceptTxResult result = Accept(cache, tx, PendingKeyedTxs((int)Baseline));
 
         using (Assert.EnterMultipleScope())
         {
+            Assert.That(charge, Is.GreaterThanOrEqualTo((UInt256)(Cost + 2 * Secp256k1ProofGas)), "two proof frames add their verification limits to the admission gas");
             Assert.That(result, Is.EqualTo(AcceptTxResult.Accepted));
-            Assert.That(cache.GetWidth(Sender), Is.EqualTo(UInt256.Zero), "two more signatures add two signature verifications to the admission gas");
+            Assert.That(cache.GetWidth(Sender), Is.EqualTo(UInt256.Zero));
         }
     }
 
@@ -538,16 +541,19 @@ public class FrameTxWidthFilterTests
         return FrameTxFilterTestPools.Pool(false, pending);
     }
 
-    private static Transaction KeyedTx(ulong nonceSeq, uint gasPrice = 1, int signatures = 1) => FrameTx(nonceSeq, [NonceKey], gasPrice, signatures);
-
-    private static Transaction FrameTx(ulong nonce, UInt256[]? nonceKeys, uint gasPrice = 1, int signatures = 1, TxFrame[]? frames = null)
+    private static Transaction KeyedTx(ulong nonceSeq, uint gasPrice = 1, int proofs = 0)
     {
-        TxFrameSignature[] frameSignatures = new TxFrameSignature[signatures];
-        for (int i = 0; i < signatures; i++)
+        TxFrame[] frames = new TxFrame[proofs];
+        for (int i = 0; i < proofs; i++)
         {
-            frameSignatures[i] = new TxFrameSignature(TxFrameSignature.SchemeSecp256k1, null, default, default);
+            frames[i] = Secp256k1Proof(Sender);
         }
 
+        return FrameTx(nonceSeq, [NonceKey], gasPrice, frames);
+    }
+
+    private static Transaction FrameTx(ulong nonce, UInt256[]? nonceKeys, uint gasPrice = 1, TxFrame[]? frames = null)
+    {
         Transaction tx = new()
         {
             Type = TxType.FrameTx,
@@ -555,7 +561,6 @@ public class FrameTxWidthFilterTests
             Nonce = nonce,
             NonceKeys = nonceKeys,
             Frames = frames ?? [],
-            FrameSignatures = frameSignatures,
             GasLimit = 1_000_000,
             GasPrice = gasPrice,
             DecodedMaxFeePerGas = gasPrice,

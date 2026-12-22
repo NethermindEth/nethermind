@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.TxPool;
@@ -10,6 +11,12 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V72;
 /// <summary>
 /// Coordinates node-wide sparse blob announcements, requests, admission, and serving budgets across eth/72 peers.
 /// </summary>
+/// <remarks>
+/// Restoration, body-attempt and cell-claim tokens can only be created by <see cref="SparseBlobPoolPeerRegistry"/>.
+/// Decorators must forward the original tokens and borrowed leases without replacing or disposing them.
+/// Implementations that only provide the original members get defaults that create no tokens: announcements
+/// removed for a backoff are not restored, body requests are not tracked, and requests are treated as uncovered.
+/// </remarks>
 public interface ISparseBlobPoolPeerRegistry
 {
     /// <summary>Registers an active eth/72 peer.</summary>
@@ -34,6 +41,59 @@ public interface ISparseBlobPoolPeerRegistry
     /// it later; <see cref="BlobCellMask.Empty"/> when the peer had no announcement.
     /// </returns>
     BlobCellMask RemoveAnnouncement(ISparseBlobPoolPeer peer, in ValueHash256 hash);
+
+    /// <summary>Temporarily removes an announcement and retains a conditional restoration.</summary>
+    /// <returns><c>false</c> on local ticket capacity refusal; otherwise <c>true</c>.</returns>
+    /// <remarks>
+    /// A supplied request ownership is borrowed and must match the original registry, state, peer and reservation revision. Stale or foreign ownership cannot change current state. Decorators must forward it without disposing it.
+    /// The default removes the announcement through <see cref="RemoveAnnouncement"/> without a restoration.
+    /// </remarks>
+    bool TryBeginAnnouncementRestore(ISparseBlobPoolPeer peer, Hash256 hash, out AnnouncementRestoration? restoration, IDisposable? requestOwnership = null)
+    {
+        restoration = null;
+        RemoveAnnouncement(peer, in hash.ValueHash256);
+        return true;
+    }
+
+    /// <summary>Restores an owned announcement, preserving any fresh announcement already present.</summary>
+    /// <remarks>The default restores nothing, since only <see cref="SparseBlobPoolPeerRegistry"/> creates restorations.</remarks>
+    bool TryRestoreAnnouncement(ISparseBlobPoolPeer peer, Hash256 hash, AnnouncementRestoration restoration) => false;
+
+    /// <summary>Removes an announcement and invalidates its outstanding restoration.</summary>
+    /// <returns>The canceled restoration, or <c>null</c> when none existed.</returns>
+    /// <remarks>
+    /// A supplied request ownership is borrowed and must match the original registry, state, peer and reservation revision. Stale or foreign ownership cannot change current state. Decorators must forward it without disposing it.
+    /// The default removes the announcement through <see cref="RemoveAnnouncement"/>.
+    /// </remarks>
+    AnnouncementRestoration? RemoveAnnouncementPermanently(ISparseBlobPoolPeer peer, Hash256 hash, IDisposable? requestOwnership = null)
+    {
+        RemoveAnnouncement(peer, in hash.ValueHash256);
+        return null;
+    }
+
+    /// <summary>Captures body request ownership against the current tracked transaction.</summary>
+    /// <returns>An unarmed attempt, or <c>null</c> when the peer or state is no longer active.</returns>
+    /// <remarks>The default returns <c>null</c>, so body requests are sent without tracked completion.</remarks>
+    BodyRequestAttempt? CreateBodyRequestAttempt(ISparseBlobPoolPeer peer, Hash256 hash) => null;
+
+    /// <inheritdoc cref="CreateBodyRequestAttempt(ISparseBlobPoolPeer, Hash256)"/>
+    BodyRequestAttempt? CreateBodyRequestAttempt(ISparseBlobPoolPeer peer, in ValueHash256 hash) =>
+        CreateBodyRequestAttempt(peer, hash.ToHash256());
+
+    /// <summary>Excludes a peer from body retries for an omitted requested transaction.</summary>
+    /// <returns>The canceled announcement restoration, when one existed.</returns>
+    /// <remarks>
+    /// A supplied original attempt is borrowed and must match its owner, tracked state, peer and current confirmed generation. Completion does not consume omission ownership; each omission is applied once.
+    /// The default records nothing.
+    /// </remarks>
+    AnnouncementRestoration? RecordBodyUnavailable(ISparseBlobPoolPeer peer, Hash256 hash, BodyRequestAttempt? requestAttempt = null, bool retainCellAnnouncement = false) => null;
+
+    /// <summary>Gets whether the peer announced every column in the requested mask.</summary>
+    /// <remarks>
+    /// Registry decorators must forward coverage so covered underdelivery remains attributable.
+    /// The default returns <c>false</c>, so underdelivery is not attributed to the peer.
+    /// </remarks>
+    bool CoversRequest(ISparseBlobPoolPeer peer, ValueHash256 hash, BlobCellMask mask) => false;
 
     /// <summary>
     /// Requests cells from a randomly selected announcing peer. Cells already held in the local
@@ -65,9 +125,21 @@ public interface ISparseBlobPoolPeerRegistry
     /// <returns>The admission result when submission completed; otherwise <c>null</c>.</returns>
     AcceptTxResult? RecordTransaction(ISparseBlobPoolPeer peer, MempoolTransaction transaction);
 
+    /// <summary>Records a transaction with the receipt time of its correlated response, if any.</summary>
+    AcceptTxResult? RecordTransaction(ISparseBlobPoolPeer peer, MempoolTransaction transaction, DateTimeOffset? receivedAt) =>
+        RecordTransaction(peer, transaction);
+
     /// <summary>Records cells attributed to a peer for later validation and admission.</summary>
     /// <returns><c>true</c> when the cells were retained; otherwise <c>false</c>.</returns>
     bool RecordCells(ISparseBlobPoolPeer peer, Hash256 hash, BlobCellMask cellMask, byte[][] cells);
+
+    /// <inheritdoc cref="RecordCells(ISparseBlobPoolPeer, Hash256, BlobCellMask, byte[][])"/>
+    /// <remarks>
+    /// A supplied request ownership is borrowed and must match the original registry, state, peer and reservation revision. Stale or foreign ownership cannot change current state. Decorators must forward it without disposing it.
+    /// The default ignores the ownership and forwards to <see cref="RecordCells(ISparseBlobPoolPeer, Hash256, BlobCellMask, byte[][])"/>.
+    /// </remarks>
+    bool RecordCells(ISparseBlobPoolPeer peer, Hash256 hash, BlobCellMask cellMask, byte[][] cells, IDisposable? requestOwnership) =>
+        RecordCells(peer, hash, cellMask, cells);
 
     /// <summary>Attempts to validate and merge recorded cells into the transaction pool.</summary>
     /// <returns><c>true</c> when recorded cells were applied or are already present; otherwise <c>false</c>.</returns>

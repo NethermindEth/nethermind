@@ -11,6 +11,7 @@ namespace Nethermind.Stats.Model
         DifferentGenesis,
         MissingForkId,
         InvalidForkId,
+        StatsUnavailable,
         InvalidStatus
     }
 }

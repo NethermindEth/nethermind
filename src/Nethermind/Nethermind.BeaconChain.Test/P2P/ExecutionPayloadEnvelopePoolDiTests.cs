@@ -38,7 +38,7 @@ public class ExecutionPayloadEnvelopePoolDiTests
         store.SetCanonicalRoot(FirstGloasSlot + 1, childRoot);
         status.CurrentStatus = new StatusMessageV2
         {
-            ForkDigest = ForkDigest.Compute(Sepolia, Sepolia.GloasForkEpoch),
+            ForkDigest = ForkDigest.Compute(Sepolia, Sepolia.GloasForkEpoch).ToArray(),
             FinalizedRoot = Hash256.Zero,
             HeadRoot = childRoot,
             HeadSlot = FirstGloasSlot + 1,

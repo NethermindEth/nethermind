@@ -68,9 +68,9 @@ public class TrailingRequestBytesLoopbackTests
         IBeaconSyncPeer peer = Substitute.For<IBeaconSyncPeer>();
         Identity requester = new(privateKey: null, KeyType.Secp256K1);
         peer.Id.Returns($"/ip4/127.0.0.1/tcp/4001/p2p/{requester.PeerId}");
-        IBeaconSyncPeerPool pool = Substitute.For<IBeaconSyncPeerPool>();
+        IBeaconPeerManager pool = Substitute.For<IBeaconPeerManager>();
         pool.GetBestPeers(Arg.Any<ulong>()).Returns([peer]);
-        await using BeaconP2P server = PeerSessionNodes.Create(peerPool: new Lazy<IBeaconSyncPeerPool>(() => pool)).P2P;
+        await using BeaconP2P server = PeerSessionNodes.Create(peerPool: new Lazy<IBeaconPeerManager>(() => pool)).P2P;
         await server.StartAsync(token);
         byte[] wire = await EncodeAsync(protocolId, 0, token);
 
@@ -136,9 +136,9 @@ public class TrailingRequestBytesLoopbackTests
         peer.Id.Returns($"/ip4/127.0.0.1/tcp/4001/p2p/{requester.PeerId}");
         peer.When(static p => p.ReportFailure(Arg.Any<PeerFailureReason>(), Arg.Any<string?>()))
             .Do(call => reported.TrySetResult(call.ArgAt<PeerFailureReason>(0)));
-        IBeaconSyncPeerPool pool = Substitute.For<IBeaconSyncPeerPool>();
+        IBeaconPeerManager pool = Substitute.For<IBeaconPeerManager>();
         pool.GetBestPeers(Arg.Any<ulong>()).Returns([peer]);
-        await using BeaconP2P server = PeerSessionNodes.Create(gate, peerPool: new Lazy<IBeaconSyncPeerPool>(() => pool)).P2P;
+        await using BeaconP2P server = PeerSessionNodes.Create(gate, peerPool: new Lazy<IBeaconPeerManager>(() => pool)).P2P;
         await server.StartAsync(token);
 
         byte[] wire = await EncodeAsync(StatusV2, 0, token);
@@ -171,9 +171,9 @@ public class TrailingRequestBytesLoopbackTests
         peer.Id.Returns($"/ip4/127.0.0.1/tcp/4001/p2p/{requester.PeerId}");
         peer.When(static p => p.ReportFailure(Arg.Any<PeerFailureReason>(), Arg.Any<string?>()))
             .Do(call => reported.TrySetResult(call.ArgAt<PeerFailureReason>(0)));
-        IBeaconSyncPeerPool pool = Substitute.For<IBeaconSyncPeerPool>();
+        IBeaconPeerManager pool = Substitute.For<IBeaconPeerManager>();
         pool.GetBestPeers(Arg.Any<ulong>()).Returns([peer]);
-        await using BeaconP2P server = PeerSessionNodes.Create(peerPool: new Lazy<IBeaconSyncPeerPool>(() => pool)).P2P;
+        await using BeaconP2P server = PeerSessionNodes.Create(peerPool: new Lazy<IBeaconPeerManager>(() => pool)).P2P;
         await server.StartAsync(token);
 
         byte[] wire = await EncodeAsync(protocolId, 0, token);

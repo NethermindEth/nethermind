@@ -40,11 +40,30 @@ public class Eth70ProtocolHandler : Eth69ProtocolHandler, IStaticProtocolInfo
     private static readonly Action<ReadOnlySpan<byte>, GetReceiptsMessage70> ValidateReceipts =
         static (content, request) => ReceiptsResponseBudget.ThrowIfExceeded(content, 2, request.RequestedBlocks, request.MaxReceiptsPerBlock.Span, request.FirstBlockReceiptIndex);
 
-    // Before EIP-3529, refunds could reduce gas used by at most half.
-    private const ulong MinimumSupportedTransactionGas = GasCostOf.Transaction / 2;
+    // Before EIP-3529, refunds could reduce gas used by at most half; an EIP-8141 frame transaction can cost less still.
+    private static readonly ulong MinimumSupportedTransactionGas = Math.Min(GasCostOf.Transaction / 2, (ulong)Eip8141Constants.IntrinsicGasCost);
 
     private readonly MessageDictionary<GetReceiptsMessage70, ReceiptsMessage70> _receiptsRequests70;
     private readonly ISpecProvider _specProvider;
+
+    /// <summary>Signature kept for handlers built against the earlier contract; uses the system clock.</summary>
+    public Eth70ProtocolHandler(
+        ISession session,
+        IMessageSerializationService serializer,
+        INodeStatsManager nodeStatsManager,
+        ISyncServer syncServer,
+        IBackgroundTaskScheduler backgroundTaskScheduler,
+        ITxPool txPool,
+        IGossipPolicy gossipPolicy,
+        IForkInfo forkInfo,
+        ILogManager logManager,
+        ITxPoolConfig txPoolConfig,
+        IChainHeadSpecProvider specProvider,
+        ITxGossipPolicy? transactionsGossipPolicy)
+        : this(session, serializer, nodeStatsManager, syncServer, backgroundTaskScheduler, txPool, gossipPolicy, forkInfo, logManager,
+            txPoolConfig, specProvider, transactionsGossipPolicy, TimeProvider.System)
+    {
+    }
 
     public Eth70ProtocolHandler(
         ISession session,
@@ -58,9 +77,10 @@ public class Eth70ProtocolHandler : Eth69ProtocolHandler, IStaticProtocolInfo
         ILogManager logManager,
         ITxPoolConfig txPoolConfig,
         IChainHeadSpecProvider specProvider,
-        ITxGossipPolicy? transactionsGossipPolicy = null)
+        ITxGossipPolicy? transactionsGossipPolicy = null,
+        TimeProvider? timeProvider = null)
         : base(session, serializer, nodeStatsManager, syncServer, backgroundTaskScheduler, txPool,
-            gossipPolicy, forkInfo, logManager, txPoolConfig, specProvider, transactionsGossipPolicy)
+            gossipPolicy, forkInfo, logManager, txPoolConfig, specProvider, transactionsGossipPolicy, timeProvider)
     {
         _specProvider = specProvider ?? throw new ArgumentNullException(nameof(specProvider));
         _receiptsRequests70 = new MessageDictionary<GetReceiptsMessage70, ReceiptsMessage70>(this);
@@ -133,7 +153,7 @@ public class Eth70ProtocolHandler : Eth69ProtocolHandler, IStaticProtocolInfo
                 long requestedStartIndex = blockIndex == 0 ? getReceiptsMessage.FirstBlockReceiptIndex : 0;
                 if (requestedStartIndex < 0 || requestedStartIndex > receiptCount)
                 {
-                    throw new SubprotocolException($"Invalid firstBlockReceiptIndex {requestedStartIndex} for block receipts length {receiptCount}");
+                    throw new InvalidPeerRequestException($"Invalid firstBlockReceiptIndex {requestedStartIndex} for block receipts length {receiptCount}");
                 }
 
                 int startIndex = (int)requestedStartIndex;
@@ -149,7 +169,7 @@ public class Eth70ProtocolHandler : Eth69ProtocolHandler, IStaticProtocolInfo
 
                     if (receiptCount == 0 && startIndex != 0)
                     {
-                        throw new SubprotocolException($"Invalid firstBlockReceiptIndex {startIndex} for empty receipts block");
+                        throw new InvalidPeerRequestException($"Invalid firstBlockReceiptIndex {startIndex} for empty receipts block");
                     }
 
                     KeepReceipts(buffer, blocks, blockStart, buffer.Count, 0);
@@ -229,14 +249,14 @@ public class Eth70ProtocolHandler : Eth69ProtocolHandler, IStaticProtocolInfo
         blocks.Add(new Range(blockStart, buffer.Count));
     }
 
-    public override async Task<IOwnedReadOnlyList<TxReceipt[]>> GetReceipts(IReadOnlyList<Hash256> blockHashes, ReadOnlyMemory<int> expectedReceiptCounts, CancellationToken token)
+    public override async Task<IOwnedReadOnlyList<TxReceipt[]?>> GetReceipts(IReadOnlyList<Hash256> blockHashes, ReadOnlyMemory<int> expectedReceiptCounts, CancellationToken token)
     {
         if (blockHashes.Count == 0)
         {
-            return ArrayPoolList<TxReceipt[]>.Empty();
+            return ArrayPoolList<TxReceipt[]?>.Empty();
         }
 
-        return await _nodeStats.RunSizeAndLatencyRequestSizer<IOwnedReadOnlyList<TxReceipt[]>, Hash256, TxReceipt[]>(
+        return await _nodeStats.RunSizeAndLatencyRequestSizer<IOwnedReadOnlyList<TxReceipt[]?>, Hash256, TxReceipt[]?>(
             RequestType.Receipts,
             blockHashes,
             async clampedHashes =>
@@ -252,7 +272,7 @@ public class Eth70ProtocolHandler : Eth69ProtocolHandler, IStaticProtocolInfo
     /// are bounded by the transactions of the local block body when there is one.
     /// </param>
     /// <param name="token">Cancels the requests.</param>
-    private async Task<(IOwnedReadOnlyList<TxReceipt[]>, long)> SendGetReceiptsWithPaging(IOwnedReadOnlyList<Hash256> blockHashes, ReadOnlyMemory<int> expectedReceiptCounts, CancellationToken token)
+    private async Task<(IOwnedReadOnlyList<TxReceipt[]?>, long)> SendGetReceiptsWithPaging(IOwnedReadOnlyList<Hash256> blockHashes, ReadOnlyMemory<int> expectedReceiptCounts, CancellationToken token)
     {
         using ReceiptAggregationBuilder aggregated = new(blockHashes.Count);
         ArrayPoolList<TxReceipt>? partialReceipts = null;
@@ -279,7 +299,7 @@ public class Eth70ProtocolHandler : Eth69ProtocolHandler, IStaticProtocolInfo
             ulong[]? transactionGasLimits;
             using (MemoryManager<byte>? blockRlp = SyncServer.FindBlockRlp(blockHash))
             {
-                transactionGasLimits = blockRlp is null ? null : BlockBodyDecoder.ReadTransactionGasLimits(blockRlp.Memory.Span);
+                transactionGasLimits = blockRlp is null ? null : BlockBodyDecoder.ReadTransactionGasLimits(blockRlp.Memory.Span, spec);
             }
 
             validationContexts.Add(new(header.GasUsed, header.GasLimit, transactionGasLimits,
@@ -510,7 +530,7 @@ public class Eth70ProtocolHandler : Eth69ProtocolHandler, IStaticProtocolInfo
             _allEncoded = false;
         }
 
-        public IOwnedReadOnlyList<TxReceipt[]> Build()
+        public IOwnedReadOnlyList<TxReceipt[]?> Build()
         {
             if (_allEncoded && _blocks.Count > 0)
             {
@@ -521,7 +541,7 @@ public class Eth70ProtocolHandler : Eth69ProtocolHandler, IStaticProtocolInfo
                 return result;
             }
 
-            ArrayPoolList<TxReceipt[]> receipts = [with(_blocks.Count)];
+            ArrayPoolList<TxReceipt[]?> receipts = [with(_blocks.Count)];
             try
             {
                 foreach (AggregatedReceipts block in _blocks.AsSpan())
@@ -615,9 +635,9 @@ public class Eth70ProtocolHandler : Eth69ProtocolHandler, IStaticProtocolInfo
     private static readonly RefRlpReaderFunc<TxReceipt[]> DecodeReceiptsBlock = static (ref RlpReader reader) =>
         reader.DecodeNonNullArray(static (ref RlpReader receipt) => ReceiptMessageDecoder.Decode(ref receipt)!);
 
-    private readonly struct ReceiptsResponse(IOwnedReadOnlyList<TxReceipt[]> txReceipts, bool lastBlockIncomplete)
+    private readonly struct ReceiptsResponse(IOwnedReadOnlyList<TxReceipt[]?> txReceipts, bool lastBlockIncomplete)
     {
-        public IOwnedReadOnlyList<TxReceipt[]> TxReceipts { get; } = txReceipts;
+        public IOwnedReadOnlyList<TxReceipt[]?> TxReceipts { get; } = txReceipts;
 
         public bool LastBlockIncomplete { get; } = lastBlockIncomplete;
     }

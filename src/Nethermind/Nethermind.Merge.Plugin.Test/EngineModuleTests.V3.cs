@@ -294,7 +294,7 @@ public partial class EngineModuleTests
 
     [Test]
     public async Task NewPayloadV3_rejects_more_transactions_than_parent_gas_limit_allows_before_decoding(
-        [Values(null, "withdrawals", "blobGasUsed", "excessBlobGas", "blobVersionedHashes", "parentBeaconBlockRoot")] string? missingField)
+        [Values(null, "withdrawals", "withdrawal", "withdrawalAddress", "blobGasUsed", "excessBlobGas", "blobVersionedHashes", "parentBeaconBlockRoot")] string? missingField)
     {
         (IEngineRpcModule rpcModule, string? payloadId, _, MergeTestBlockchain chain) = await BuildAndGetPayloadV3Result(Cancun.Instance, 0);
         using MergeTestBlockchain disposeChain = chain;
@@ -308,6 +308,8 @@ public partial class EngineModuleTests
         switch (missingField)
         {
             case "withdrawals": payload.Withdrawals = null; break;
+            case "withdrawal": payload.Withdrawals = [null!]; break;
+            case "withdrawalAddress": payload.Withdrawals = [new Withdrawal { Address = null! }]; break;
             case "blobGasUsed": payload.BlobGasUsed = null; break;
             case "excessBlobGas": payload.ExcessBlobGas = null; break;
         }
@@ -321,8 +323,8 @@ public partial class EngineModuleTests
             using (Assert.EnterMultipleScope())
             {
                 AssertInvalidNewPayload(result, expectedValidationErrorPrefix: "Transaction count");
-                // The parent is the terminal PoW block.
-                Assert.That(result.Data.LatestValidHash, Is.EqualTo(Keccak.Zero));
+                // The payload keeps the hash of the original block, so no ancestor is named.
+                Assert.That(result.Data.LatestValidHash, Is.Null);
             }
         }
         else

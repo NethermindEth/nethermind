@@ -25,6 +25,9 @@ namespace Nethermind.Consensus.Scheduler;
 /// </summary>
 public class BackgroundTaskScheduler : IBackgroundTaskScheduler, IAsyncDisposable
 {
+    /// <inheritdoc/>
+    public int? QueueCapacity => _capacity;
+
     private static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(2);
 
     private readonly CancellationTokenSource _mainCancellationTokenSource;
@@ -113,8 +116,8 @@ public class BackgroundTaskScheduler : IBackgroundTaskScheduler, IAsyncDisposabl
 
     private void BranchProcessorOnBranchProcessingCompleted(object? sender, BranchProcessingCompletedEventArgs e)
     {
-        CancellationTokenSource? oldTokenSource = null;
-        TaskCompletionSource? signal = null;
+        CancellationTokenSource? oldTokenSource;
+        TaskCompletionSource? signal;
 
         lock (_blockProcessingLock)
         {
@@ -163,7 +166,7 @@ public class BackgroundTaskScheduler : IBackgroundTaskScheduler, IAsyncDisposabl
                 try
                 {
                     CancellationToken token = cts.Token;
-                    while (_taskQueue.Reader.TryRead(out IActivity activity))
+                    while (_taskQueue.Reader.TryRead(out IActivity? activity))
                     {
                         Interlocked.Decrement(ref _queueCount);
                         UpdateQueueCount();
@@ -178,6 +181,7 @@ public class BackgroundTaskScheduler : IBackgroundTaskScheduler, IAsyncDisposabl
                                 {
                                     Interlocked.Increment(ref _queueCount);
                                     UpdateQueueCount();
+                                    AfterRequeue?.Invoke();
                                     // Wait for block processing to complete before draining more tasks
                                     goto WaitForBlockProcessing;
                                 }
@@ -294,6 +298,9 @@ public class BackgroundTaskScheduler : IBackgroundTaskScheduler, IAsyncDisposabl
 
     private void UpdateQueueCount() => Evm.Metrics.NumberOfBackgroundTasksScheduled = Volatile.Read(ref _queueCount);
 
+    /// <summary>Runs on the worker after it puts a task back during block processing, before it waits for processing to end.</summary>
+    internal Action? AfterRequeue { get; set; }
+
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.CompareExchange(ref _disposed, true, false)) return;
@@ -306,6 +313,7 @@ public class BackgroundTaskScheduler : IBackgroundTaskScheduler, IAsyncDisposabl
         // StartChannel continuations run on the custom scheduler, so its workers must stay alive
         // until they observe cancellation and complete.
         await Task.WhenAll(_tasksExecutors);
+        await RunRemainingCancelled();
         _mainCancellationTokenSource.Dispose();
         lock (_blockProcessingLock)
         {
@@ -314,6 +322,36 @@ public class BackgroundTaskScheduler : IBackgroundTaskScheduler, IAsyncDisposabl
             _blockProcessorCancellationTokenSource.Dispose();
         }
         _scheduler.Dispose();
+    }
+
+    /// <summary>
+    /// Runs every task still queued after the workers stopped with a cancelled token, so each accepted task
+    /// gets its cleanup exactly once.
+    /// </summary>
+    /// <remarks>
+    /// Workers stop reading on shutdown even while tasks remain queued, for example tasks put back during block
+    /// processing. The writer is already completed, so a handler cannot queue more work here.
+    /// </remarks>
+    private async Task RunRemainingCancelled()
+    {
+        while (_taskQueue.Reader.TryRead(out IActivity? activity))
+        {
+            Interlocked.Decrement(ref _queueCount);
+            AddToStats(activity.TaskId, -1);
+            try
+            {
+                await activity.Do(CancellationTokenExtensions.AlreadyCancelledToken);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (Exception e)
+            {
+                if (_logger.IsError) _logger.Error($"Error processing background task {e}.");
+            }
+        }
+
+        UpdateQueueCount();
     }
 
     /// <summary>
@@ -444,7 +482,7 @@ public class BackgroundTaskScheduler : IBackgroundTaskScheduler, IAsyncDisposabl
                             })];
         }
 
-        private void ProcessBackgroundTasks(object _)
+        private void ProcessBackgroundTasks(object? _)
         {
             try
             {

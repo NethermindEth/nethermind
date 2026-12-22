@@ -92,6 +92,13 @@ internal class WorldStateDbDeciderModule : Module
                         ? flatFactory()
                         : (IFullStateFinder)patriciaFactory())
 
+            // Resolved in the overridable env's child scope, which disposes it with the env.
+            .AddScoped<IOverridableWorldScope, FlatStateActivationPolicy, IWorldStateManager, Func<FlatOverridableWorldScope>>(
+                (policy, worldStateManager, flatFactory) =>
+                    policy.ShouldTurnOnFlatDb()
+                        ? flatFactory()
+                        : worldStateManager.CreateOverridableWorldScope())
+
             .AddSingleton<IBalHealing, FlatStateActivationPolicy, Func<FlatBalHealing>>(
                 (policy, flatFactory) =>
                     policy.ShouldTurnOnFlatDb()

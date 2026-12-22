@@ -76,7 +76,7 @@ public class GloasColumnReqRespTests
         ulong slot = (Spec.GloasForkEpoch + 1) * Spec.SlotsPerEpoch;
         DataColumnSidecarGloas sidecar = DataColumnSidecarGloasTestFixture.BuildSidecar(9, slot);
         (sidecar.Column, sidecar.KzgProofs) = (sidecar.Column![..cells], sidecar.KzgProofs![..cells]);
-        byte[] context = ForkDigest.Compute(spec, underForkEpochDigest ? spec.GloasForkEpoch : spec.GetEpoch(slot));
+        byte[] context = ForkDigest.Compute(spec, underForkEpochDigest ? spec.GloasForkEpoch : spec.GetEpoch(slot)).ToArray();
         Assert.That(ForkDigest.Compute(spec, spec.GloasForkEpoch), Is.Not.EqualTo(ForkDigest.Compute(spec, spec.GetEpoch(slot))), "the BPO entry must change the digest");
         using MemoryStream stream = await ChunksAsync((context, DataColumnSidecarGloas.Encode(sidecar)));
 
@@ -100,7 +100,7 @@ public class GloasColumnReqRespTests
         (sidecar.Column, sidecar.KzgProofs) = ([.. Enumerable.Repeat(sidecar.Column![0], maxBlobs)], [.. Enumerable.Repeat(sidecar.KzgProofs![0], maxBlobs)]);
         byte[] payload = DataColumnSidecarGloas.Encode(sidecar);
         Assert.That((ulong)payload.Length, Is.EqualTo(DataColumnSidecarGloasSize.ComputeMax(spec)));
-        using MemoryStream stream = await ChunksAsync((ForkDigest.Compute(spec, spec.GetEpoch(slot)), payload));
+        using MemoryStream stream = await ChunksAsync((ForkDigest.Compute(spec, spec.GetEpoch(slot)).ToArray(), payload));
 
         IReadOnlyList<DataColumnSidecarGloas> read = await new TestProtocol(spec).ReadGloasAsync(stream, 1);
 
@@ -158,7 +158,7 @@ public class GloasColumnReqRespTests
     public async Task The_Gloas_range_dial_refuses_a_window_not_wholly_in_Gloas_before_writing_to_the_wire(long startOffset, ulong count)
     {
         ulong start = startOffset == long.MinValue ? ulong.MaxValue - 1 : (ulong)((long)GloasStartSlot + startOffset);
-        DataColumnSidecarsByRangeProtocol protocol = new(Spec, new DataColumnSidecarPool(), null!);
+        DataColumnSidecarsByRangeProtocol protocol = new(Spec, BeaconTestServices.CreateDataColumnSidecarPool(), null!);
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => protocol.DialAsync(null!, null!, new(new DataColumnSidecarsByRangeRequest { StartSlot = start, Count = count, Columns = [3] }, Gloas: true)));
     }
 
@@ -194,7 +194,7 @@ public class GloasColumnReqRespTests
     {
         Hash256 heldRoot = Keccak.Compute("held block");
         Hash256 pendingRoot = Keccak.Compute("pending block");
-        DataColumnSidecarPool pool = new();
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool();
         pool.AddGloas(DataColumnSidecarGloasTestFixture.BuildSidecar(3, GloasStartSlot + 2, heldRoot));
         pool.AddPendingGloas(DataColumnSidecarGloasTestFixture.BuildSidecar(3, GloasStartSlot + 2, pendingRoot), GloasStartSlot + 2);
         DataColumnSidecarsByRootProtocol protocol = new(Spec, pool);
@@ -208,7 +208,7 @@ public class GloasColumnReqRespTests
         Assert.That((served.BeaconBlockRoot, served.Index), Is.EqualTo((heldRoot, 3UL)));
     }
 
-    private static byte[] ContextOf(ulong slot) => ForkDigest.Compute(Spec, Spec.GetEpoch(slot));
+    private static byte[] ContextOf(ulong slot) => ForkDigest.Compute(Spec, Spec.GetEpoch(slot)).ToArray();
 
     private static byte[] Encode(ulong slot, Action<DataColumnSidecarGloas>? tamper = null)
     {
@@ -233,7 +233,7 @@ public class GloasColumnReqRespTests
     {
         Channel channel = new();
         _ = ServeAsync(channel.Reverse, served);
-        ForkedDataColumnSidecars read = await new DataColumnSidecarsByRangeProtocol(Spec, new DataColumnSidecarPool(), null!).DialAsync(channel, ReqRespTestChannel.Context(), new(request, Gloas: true));
+        ForkedDataColumnSidecars read = await new DataColumnSidecarsByRangeProtocol(Spec, BeaconTestServices.CreateDataColumnSidecarPool(), null!).DialAsync(channel, ReqRespTestChannel.Context(), new(request, Gloas: true));
         return read.Gloas;
     }
 
@@ -241,7 +241,7 @@ public class GloasColumnReqRespTests
     {
         Channel channel = new();
         _ = ServeAsync(channel.Reverse, served);
-        ForkedDataColumnSidecars read = await new DataColumnSidecarsByRootProtocol(Spec, new DataColumnSidecarPool()).DialAsync(channel, ReqRespTestChannel.Context(), new(request, Gloas: true));
+        ForkedDataColumnSidecars read = await new DataColumnSidecarsByRootProtocol(Spec, BeaconTestServices.CreateDataColumnSidecarPool()).DialAsync(channel, ReqRespTestChannel.Context(), new(request, Gloas: true));
         return read.Gloas;
     }
 

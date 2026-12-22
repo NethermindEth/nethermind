@@ -280,7 +280,11 @@ public class BeaconDiscoveryTests
 
         using CancellationTokenSource stopCandidates = CancellationTokenSource.CreateLinkedTokenSource(token);
         await using IAsyncEnumerator<BeaconPeerCandidate> candidates = discovery.DiscoverPeers(stopCandidates.Token).GetAsyncEnumerator(stopCandidates.Token);
+        // Configured bootnodes are dial candidates without liveness proof; only saved hints must wait for live admission.
+        string bootnodePeerId = BeaconDiscovery.DerivePeerId(bootnode.Enr!.GetObj<CompressedPublicKey>(EnrContentKey.SecP256k1)!);
         Task<bool> nextCandidate = candidates.MoveNextAsync().AsTask();
+        while (nextCandidate is { IsCompletedSuccessfully: true, Result: true } && candidates.Current.PeerId == bootnodePeerId)
+            nextCandidate = candidates.MoveNextAsync().AsTask();
         bool offeredWithoutLiveAdmission = nextCandidate.IsCompleted;
         await stopCandidates.CancelAsync();
         try { await nextCandidate; }
@@ -884,7 +888,7 @@ public class BeaconDiscoveryTests
 
         Assert.That(EnrForkId.TryDecode(forkId.Encode(), out EnrForkId? decoded), Is.True);
         using IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That(forkId.ForkDigest, Is.EqualTo(ForkDigest.Compute(spec, epoch)));
+        Assert.That(forkId.ForkDigest, Is.EqualTo(ForkDigest.Compute(spec, epoch).ToArray()));
         Assert.That(forkId.NextForkVersion, Is.EqualTo(Bytes.FromHexString(expectedNextVersion)));
         Assert.That(forkId.NextForkEpoch, Is.EqualTo(expectedNextEpoch));
         Assert.That(decoded, Is.EqualTo(forkId));
@@ -936,7 +940,7 @@ public class BeaconDiscoveryTests
         TestContext.Progress.WriteLine($"Local ENR: {discovery.LocalNodeRecord}");
 
         ulong currentEpoch = BeaconChainSpec.Mainnet.GetEpoch(BeaconChainSpec.Mainnet.GetSlotAtTime(Timestamper.Default.UnixTime.Seconds));
-        byte[] currentDigest = ForkDigest.Compute(BeaconChainSpec.Mainnet, currentEpoch);
+        byte[] currentDigest = ForkDigest.Compute(BeaconChainSpec.Mainnet, currentEpoch).ToArray();
         List<BeaconPeerCandidate> candidates = [];
         try
         {

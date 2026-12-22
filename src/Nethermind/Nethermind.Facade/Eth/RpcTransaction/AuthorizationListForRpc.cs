@@ -28,7 +28,7 @@ public class AuthorizationListForRpc : IEnumerable<RpcAuthTuple>
     {
         public UInt256 ChainId { get; set; }
         public ulong Nonce { get; set; }
-        public Address Address { get; set; }
+        public Address? Address { get; set; }
         public ulong? YParity { get; set; }
         [JsonConverter(typeof(UInt256Converter))]
         public UInt256 S { get; set; }
@@ -62,7 +62,7 @@ public class AuthorizationListForRpc : IEnumerable<RpcAuthTuple>
     public AuthorizationTuple[] ToAuthorizationList() => _tuples
         .Select(static tuple => new AuthorizationTuple(
             tuple.ChainId,
-            tuple.Address,
+            tuple.Address!,
             tuple.Nonce,
             new Signature(tuple.R, tuple.S, tuple.YParity.GetValueOrDefault() + Signature.VOffset))
         ).ToArray();

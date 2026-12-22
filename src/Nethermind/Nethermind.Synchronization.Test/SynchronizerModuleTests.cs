@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -9,6 +10,8 @@ using Nethermind.Blockchain;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Config;
 using Nethermind.Core;
+using Nethermind.Core.Collections;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Modules;
@@ -24,6 +27,7 @@ using Nethermind.Synchronization.FastSync;
 using Nethermind.Synchronization.ParallelSync;
 using Nethermind.Synchronization.Peers;
 using Nethermind.Synchronization.Reporting;
+using Nethermind.Synchronization.SnapSync;
 using NSubstitute;
 using NUnit.Framework;
 
@@ -31,6 +35,34 @@ namespace Nethermind.Synchronization.Test;
 
 public class SynchronizerModuleTests
 {
+    [Test]
+    public void Snap_feed_records_only_verified_work_through_registered_stats_manager()
+    {
+        ISnapProvider provider = Substitute.For<ISnapProvider>();
+        INodeStatsManager stats = Substitute.For<INodeStatsManager>();
+        using IContainer container = new ContainerBuilder()
+            .AddModule(new TestNethermindModule())
+            .AddModule(new SynchronizerModule(new TestSyncConfig()))
+            .AddSingleton(provider)
+            .AddSingleton(stats)
+            .Build();
+        ISimpleSyncFeed<SnapSyncBatch> feed = container.Resolve<ISimpleSyncFeed<SnapSyncBatch>>();
+        ISyncPeer peer = Substitute.For<ISyncPeer>();
+        Node node = new(TestItem.PublicKeyA, "127.0.0.1", 30303);
+        peer.Node.Returns(node);
+        byte[] code = new byte[256];
+        using SnapSyncBatch batch = new()
+        {
+            CodesRequest = new ArrayPoolList<ValueHash256>([ValueKeccak.Compute(code)]),
+            CodesResponse = new ByteArrayListAdapter(new ArrayPoolList<byte[]>([code])),
+            ResponseMilliseconds = 2
+        };
+
+        Assert.That(feed.HandleResponse(batch, new PeerInfo(peer)), Is.EqualTo(SyncResponseHandlingResult.OK));
+
+        stats.Received(1).ReportTransferSpeedEvent(node, TransferSpeedType.SnapRanges, 128);
+    }
+
     [Test]
     public void SyncPeerPool_should_use_INetworkConfig_MaxActivePeers()
     {
@@ -74,8 +106,8 @@ public class SynchronizerModuleTests
     [Test]
     public async Task Synchronizer_dispose_is_idempotent()
     {
-        ISyncFeed<BlocksRequest> fullSyncFeed = Substitute.For<ISyncFeed<BlocksRequest>>();
-        await using IContainer container = BuildSyncContainer(fullSyncFeed: fullSyncFeed);
+        ISyncFeed<BlocksRequest> forwardSyncFeed = Substitute.For<ISyncFeed<BlocksRequest>>();
+        await using IContainer container = BuildSyncContainer(forwardSyncFeed: forwardSyncFeed);
 
         ISynchronizer synchronizer = container.Resolve<ISynchronizer>();
 
@@ -84,7 +116,7 @@ public class SynchronizerModuleTests
 
         // Container teardown can dispose this more than once, and a repeat run would wait on
         // the feed tasks again - with a stuck feed it would pay the full termination timeout twice.
-        _ = fullSyncFeed.Received(1).FeedTask;
+        _ = forwardSyncFeed.Received(1).FeedTask;
     }
 
     [Test, CancelAfter(30_000)]
@@ -177,6 +209,38 @@ public class SynchronizerModuleTests
         }
     }
 
+    [Test, CancelAfter(30_000)]
+    public async Task Synchronizer_dispose_waits_for_fast_headers_runner_past_the_feeds_budget(CancellationToken cancellationToken)
+    {
+        TaskCompletionSource runnerGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        CancellationToken runnerToken = default;
+        IHeadersSyncRunner headersSyncRunner = Substitute.For<IHeadersSyncRunner>();
+        headersSyncRunner.Run(Arg.Any<CancellationToken>()).Returns(ci =>
+        {
+            runnerToken = ci.Arg<CancellationToken>();
+            return runnerGate.Task;
+        });
+
+        await using IContainer container = BuildSyncContainer(headersSyncRunner: headersSyncRunner);
+        ISynchronizer synchronizer = container.Resolve<ISynchronizer>();
+        synchronizer.Start();
+
+        Task disposeTask = synchronizer.DisposeAsync().AsTask();
+        try
+        {
+            await WaitForCancellation(runnerToken, cancellationToken);
+            // Longer than the five seconds the other feeds get.
+            await Task.Delay(TimeSpan.FromSeconds(6), cancellationToken);
+            Assert.That(disposeTask.IsCompleted, Is.False, "DisposeAsync must wait for the fast headers runner");
+        }
+        finally
+        {
+            runnerGate.TrySetResult();
+        }
+
+        await disposeTask.WaitAsync(cancellationToken);
+    }
+
     [Test]
     public async Task Downloader_sync_event_is_reported_once([Values] bool fastSync)
     {
@@ -196,27 +260,20 @@ public class SynchronizerModuleTests
         downloadTask.RunSynchronously();
         container.Resolve<BlockDownloader>().HandleResponse(new BlocksRequest { DownloadTask = downloadTask }, new PeerInfo(peer));
 
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(
-                container.ResolveNamed<SyncFeedComponent<BlocksRequest>>(nameof(FastSyncFeed)).BlockDownloader,
-                Is.SameAs(container.ResolveNamed<SyncFeedComponent<BlocksRequest>>(nameof(FullSyncFeed)).BlockDownloader),
-                "the full and fast sync components share one downloader");
-            Assert.That(reported, Is.EqualTo(1));
-        }
+        Assert.That(reported, Is.EqualTo(1));
     }
 
     /// <summary>
     /// A production container: SynchronizerModule wires the feeds, their dispatchers and the lifetime scopes that own
     /// them, and the join added for #13154 relies on Autofac owning the concrete <see cref="Synchronizer"/>. Only the
-    /// collaborators a test drives are substituted, and a feed override is applied inside the keyed scope that owns it
-    /// rather than on the outer container, which cannot reach in.
+    /// collaborators a test drives are substituted.
     /// </summary>
     private static IContainer BuildSyncContainer(
         IStateSyncRunner? stateSyncRunner = null,
-        ISyncFeed<BlocksRequest>? fullSyncFeed = null,
+        ISyncFeed<BlocksRequest>? forwardSyncFeed = null,
         ILogManager? logManager = null,
-        bool fastSync = true)
+        bool fastSync = true,
+        IHeadersSyncRunner? headersSyncRunner = null)
     {
         SyncConfig syncConfig = new() { FastSync = fastSync, SnapSync = fastSync };
 
@@ -226,13 +283,9 @@ public class SynchronizerModuleTests
             .AddSingleton(stateSyncRunner ?? Substitute.For<IStateSyncRunner>())
             .AddSingleton(Substitute.For<IWorldStateManager>());
 
-        if (fullSyncFeed is not null)
-        {
-            builder.RegisterNamedComponentInItsOwnLifetime<SyncFeedComponent<BlocksRequest>>(
-                nameof(FullSyncFeed), cfg => cfg.AddSingleton(fullSyncFeed));
-        }
-
+        if (forwardSyncFeed is not null) builder.AddSingleton(forwardSyncFeed);
         if (logManager is not null) builder.AddSingleton(logManager);
+        if (headersSyncRunner is not null) builder.RegisterInstance(headersSyncRunner).Named<IHeadersSyncRunner>(nameof(HeadersSyncRunner));
 
         return builder.Build();
     }
@@ -249,10 +302,9 @@ public class SynchronizerModuleTests
             container.Resolve<ISyncPivotResolver>(),
             container.Resolve<ILogManager>(),
             container.Resolve<INodeStatsManager>(),
-            container.ResolveNamed<SyncFeedComponent<BlocksRequest>>(nameof(FullSyncFeed)),
-            container.ResolveNamed<SyncFeedComponent<BlocksRequest>>(nameof(FastSyncFeed)),
+            container.Resolve<SyncFeedComponent<BlocksRequest>>(),
             container.Resolve<IStateSyncRunner>(),
-            container.ResolveNamed<SyncFeedComponent<HeadersSyncBatch>>(nameof(HeadersSyncFeed)),
+            container.ResolveNamed<IHeadersSyncRunner>(nameof(HeadersSyncRunner)),
             container.Resolve<SyncFeedComponent<BodiesSyncBatch>>(),
             container.Resolve<SyncFeedComponent<ReceiptsSyncBatch>>(),
             container.Resolve<SyncFeedComponent<BlockAccessListsSyncBatch>>(),

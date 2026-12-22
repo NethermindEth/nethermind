@@ -40,6 +40,8 @@ internal static partial class SpecFlags
 
     public static bool Eip7805(IReleaseSpec spec) => spec.IsEip7805Enabled;
 
+    public static bool Eip7851(IReleaseSpec spec) => spec.IsEip7851Enabled;
+
     public static bool Eip7906(IReleaseSpec spec) => spec.IsEip7906Enabled;
 
     public static bool Eip7979(IReleaseSpec spec) => spec.IsEip7979Enabled;

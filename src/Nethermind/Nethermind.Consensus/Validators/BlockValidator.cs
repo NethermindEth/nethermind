@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers;
 using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using Nethermind.Blockchain;
@@ -11,6 +12,7 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Messages;
 using Nethermind.Core.Specs;
+using Nethermind.Core.Threading;
 using Nethermind.Crypto;
 using Nethermind.Evm;
 using Nethermind.Evm.GasPolicy;
@@ -38,10 +40,10 @@ public class BlockValidator(
     private readonly ILogger _logger = logManager?.GetClassLogger<BlockValidator>() ?? throw new ArgumentNullException(nameof(logManager));
     private readonly EthereumEcdsa _ecdsa = new(specProvider.ChainId);
 
-    public bool Validate(BlockHeader header, BlockHeader parent, bool isUncle, out string? error) =>
+    public bool Validate(BlockHeader header, BlockHeader parent, bool isUncle, [NotNullWhen(false)] out string? error) =>
         _headerValidator.Validate(header, parent, isUncle, out error);
 
-    public bool Validate(BlockHeader header, BlockHeader parent, bool isUncle, out string? error, bool validateHash) =>
+    public bool Validate(BlockHeader header, BlockHeader parent, bool isUncle, [NotNullWhen(false)] out string? error, bool validateHash) =>
         _headerValidator.Validate(header, parent, isUncle, out error, validateHash);
 
     public bool ValidateOrphaned(BlockHeader header, [NotNullWhen(false)] out string? error) =>
@@ -55,7 +57,7 @@ public class BlockValidator(
     /// <remarks>
     /// Parent may be absent during BeaconSync
     /// </remarks>
-    public bool ValidateOrphanedBlock(Block block, out string? error) =>
+    public bool ValidateOrphanedBlock(Block block, [NotNullWhen(false)] out string? error) =>
         ValidateBlock<OnFlag>(block, null, out error);
 
     /// <summary>
@@ -65,23 +67,16 @@ public class BlockValidator(
     /// <param name="parent">Parent of the block</param>
     /// <param name="errorMessage">Message detailing a validation failure.</param>
     /// <param name="validateHashes">
-    /// <c>false</c> to skip four keccaks: the header hash, which binds <see cref="BlockHeader.Hash"/> to the header
-    /// contents, and the uncles hash, transactions root and withdrawals root, which bind the body to the header.
-    /// Everything else still runs, the EIP-4895 withdrawals presence rules included. Validators overriding
-    /// <see cref="ValidateWithdrawals(Block, IReleaseSpec, bool, ref string)"/> (a chain-specific validator does) apply their own
-    /// withdrawals rules regardless of this flag.
-    /// <para>
-    /// Only pass <c>false</c> after deriving those three roots from the block's own body and verifying the header
-    /// hash against the header contents (see <see cref="HeaderValidator.ValidateHash(BlockHeader)"/>). A payload
-    /// type that takes the roots off the wire instead - Taiko's is one - hashes consistently while leaving them
-    /// unchecked, so the skip is unsound for it. Without the hash check, a block whose hash does not match its
-    /// contents is accepted, and that hash is what the block tree and the consensus layer see.
-    /// </para>
+    /// Pass <c>false</c> only when the caller has verified the header hash, each stored uncle
+    /// hash and the body's uncles hash, transactions root and withdrawals root. This skips those
+    /// comparisons in the block validator. The uncles validator still validates each uncle header.
+    /// Withdrawal presence and chain-specific withdrawal rules still apply. A payload that supplies
+    /// roots directly, such as a Taiko payload, still needs the comparisons against the body.
     /// </param>
     /// <returns>
     /// <c>true</c> if the <paramref name="block"/> is valid; otherwise, <c>false</c>.
     /// </returns>
-    public bool ValidateSuggestedBlock(Block block, BlockHeader parent, out string? errorMessage, bool validateHashes = true) =>
+    public bool ValidateSuggestedBlock(Block block, BlockHeader parent, [NotNullWhen(false)] out string? errorMessage, bool validateHashes = true) =>
         ValidateBlock<OffFlag>(block, parent, out errorMessage, validateHashes);
 
     private bool ValidateBlock<TOrphaned>(Block block, BlockHeader? parent, out string? errorMessage, bool validateHashes = true) where TOrphaned : struct, IFlag
@@ -123,15 +118,23 @@ public class BlockValidator(
 
         if (validateHashes && !ValidateUnclesHashMatches(block, out Hash256 unclesHash))
         {
-            if (_logger.IsDebug) _logger.Debug($"{Invalid(block)} Uncles hash mismatch: expected {block.Header.UnclesHash}, got {unclesHash}");
+            if (_logger.IsDebug)
+            {
+                if (unclesHash != block.Header.UnclesHash)
+                    _logger.Debug($"{Invalid(block)} Uncles hash mismatch: expected {block.Header.UnclesHash}, got {unclesHash}");
+                else
+                    _logger.Debug($"{Invalid(block)} An uncle header does not match its stored hash.");
+            }
             errorMessage = BlockErrorMessages.InvalidUnclesHash;
             return false;
         }
 
-        if (typeof(TOrphaned) == typeof(OffFlag) && block.Uncles.Length > 0 && !_unclesValidator.Validate(block.Header, block.Uncles))
+        if (typeof(TOrphaned) == typeof(OffFlag) && block.Uncles.Length > 0 && !_unclesValidator.Validate(block.Header, block.Uncles, out string? uncleError))
         {
             if (_logger.IsDebug) _logger.Debug($"{Invalid(block)} Invalid uncles");
-            errorMessage = BlockErrorMessages.InvalidUncle;
+            errorMessage = uncleError == BlockErrorMessages.FutureSealParameters
+                ? uncleError
+                : BlockErrorMessages.InvalidUncle;
             return false;
         }
 
@@ -174,7 +177,7 @@ public class BlockValidator(
     /// <param name="suggestedBlock">Block received from the network - unchanged.</param>
     /// <param name="error">Detailed error message if validation fails otherwise <value>null</value>.</param>
     /// <returns><c>true</c> if the <paramref name="processedBlock"/> is valid; otherwise, <c>false</c>.</returns>
-    public bool ValidateProcessedBlock(Block processedBlock, TxReceipt[] receipts, Block suggestedBlock, out string? error)
+    public bool ValidateProcessedBlock(Block processedBlock, TxReceipt[] receipts, Block suggestedBlock, [NotNullWhen(false)] out string? error)
     {
         // EIP-7928: enforce the BAL item gas-limit floor against the BAL produced during
         // execution. The pre-execution check in ValidateBlockLevelAccessList only fires when
@@ -214,7 +217,8 @@ public class BlockValidator(
             suggestedBlock.GeneratedBlockAccessList = processedBlock.GeneratedBlockAccessList;
         }
 
-        error = DescribeMismatch(processedBlock, receipts, suggestedBlock, _logger);
+        error = DescribeMismatch(processedBlock, receipts, suggestedBlock, _logger)
+            ?? BlockErrorMessages.InvalidHeaderHash(suggestedBlock.Hash, processedBlock.Hash);
         return false;
     }
 
@@ -334,7 +338,7 @@ public class BlockValidator(
             return false;
         }
 
-        if (validateHashes && block.Withdrawals is not null && !ValidateWithdrawalsHashMatches(block, out Hash256 withdrawalsRoot))
+        if (validateHashes && block.Withdrawals is not null && !ValidateWithdrawalsHashMatches(block, out Hash256? withdrawalsRoot))
         {
             error = BlockErrorMessages.InvalidWithdrawalsRoot(block.Header.WithdrawalsRoot, withdrawalsRoot);
             if (_logger.IsWarn) _logger.Warn($"Withdrawals root hash mismatch in block {block.ToString(Block.Format.FullHashAndNumber)}: expected {block.Header.WithdrawalsRoot}, got {withdrawalsRoot}");
@@ -347,6 +351,34 @@ public class BlockValidator(
     protected virtual bool ValidateTransactions(Block block, IReleaseSpec spec, ref string? errorMessage)
     {
         Transaction[] transactions = block.Transactions;
+        if (transactions.Length < MinParallelWellFormedChecks ||
+            ParallelUnbalancedWork.GetWorkerCount(0, transactions.Length, ParallelUnbalancedWork.DefaultOptions) <= 1)
+            return ValidateTransactionsInOrder(block, spec, null, ref errorMessage);
+
+        bool[] wellFormed = ArrayPool<bool>.Shared.Rent(transactions.Length);
+        try
+        {
+            // Each worker writes its own position. Validation reads the results only after all workers finish.
+            ParallelUnbalancedWork.For(0, transactions.Length, (validator: _txValidator, transactions, spec, block.Header.GasLimit, wellFormed), static (i, state) =>
+            {
+                state.wellFormed[i] = state.validator.IsWellFormed(state.transactions[i], state.spec, state.GasLimit);
+                return state;
+            });
+            return ValidateTransactionsInOrder(block, spec, wellFormed, ref errorMessage);
+        }
+        finally
+        {
+            ArrayPool<bool>.Shared.Return(wellFormed);
+        }
+    }
+
+    // Below this many transactions a parallel pass costs more to start than the checks it takes off the request thread.
+    private const int MinParallelWellFormedChecks = 64;
+
+    /// <param name="wellFormed">Only successful checks can be skipped. Failures are retried in order because the sender may now be known.</param>
+    private bool ValidateTransactionsInOrder(Block block, IReleaseSpec spec, bool[]? wellFormed, ref string? errorMessage)
+    {
+        Transaction[] transactions = block.Transactions;
         bool isEip2780Enabled = spec.IsEip2780Enabled;
         bool isEip7778Enabled = spec.IsEip7778Enabled;
         ulong minimumBlockGas = 0;
@@ -355,7 +387,9 @@ public class BlockValidator(
         {
             Transaction transaction = transactions[txIndex];
 
-            ValidationResult isWellFormed = _txValidator.IsWellFormed(transaction, spec, block.Header.GasLimit);
+            ValidationResult isWellFormed = wellFormed?[txIndex] == true
+                ? ValidationResult.Success
+                : _txValidator.IsWellFormed(transaction, spec, block.Header.GasLimit);
 
             // The EIP-2780 self-transfer discount makes intrinsic gas sender-dependent, but an unknown sender is
             // priced as a transfer to someone else, the higher charge: a transaction that is well formed without
@@ -473,21 +507,39 @@ public class BlockValidator(
     public bool ValidateBodyAgainstHeader(BlockHeader header, BlockBody toBeValidated) =>
         ValidateBodyAgainstHeader(header, toBeValidated, out _);
 
-    public virtual bool ValidateBodyAgainstHeader(BlockHeader header, BlockBody toBeValidated, out string? error)
+    public virtual bool ValidateBodyAgainstHeader(BlockHeader header, BlockBody toBeValidated, [NotNullWhen(false)] out string? error)
     {
-        if (!ValidateTxRootMatchesTxs(header, toBeValidated, out Hash256? txRoot))
+        BlockBodyValidationCache cache = default;
+        return ValidateBodyWithCache(header, toBeValidated, ref cache, out error);
+    }
+
+    public bool ValidateBodyAgainstHeader(BlockHeader header, BlockBody body, ref BlockBodyValidationCache cache, [NotNullWhen(false)] out string? error)
+        => GetType() == typeof(BlockValidator)
+            ? ValidateBodyWithCache(header, body, ref cache, out error)
+            : ValidateBodyAgainstHeader(header, body, out error);
+
+    private bool ValidateBodyWithCache(BlockHeader header, BlockBody body, ref BlockBodyValidationCache cache, out string? error)
+    {
+        Hash256 txRoot = cache.GetTxRoot(body);
+        if (txRoot != header.TxRoot)
         {
             error = BlockErrorMessages.InvalidTxRoot(header.TxRoot, txRoot);
             return false;
         }
 
-        if (!ValidateUnclesHashMatches(header, toBeValidated, out _))
+        if (cache.GetUnclesHash(body) != header.UnclesHash || !UncleHashesMatch(body.Uncles))
         {
             error = BlockErrorMessages.InvalidUnclesHash;
             return false;
         }
 
-        if (!ValidateWithdrawalsHashMatches(header, toBeValidated, out Hash256? withdrawalsRoot))
+        return ValidateBodyWithdrawals(header, body, ref cache, out error);
+    }
+
+    protected virtual bool ValidateBodyWithdrawals(BlockHeader header, BlockBody body, ref BlockBodyValidationCache cache, out string? error)
+    {
+        Hash256? withdrawalsRoot = cache.GetWithdrawalsRoot(body);
+        if (withdrawalsRoot != header.WithdrawalsRoot)
         {
             error = BlockErrorMessages.InvalidWithdrawalsRoot(header.WithdrawalsRoot, withdrawalsRoot);
             return false;
@@ -514,7 +566,7 @@ public class BlockValidator(
 
         if (block.BlockAccessList is not null)
         {
-            if (!ValidateBlockLevelAccessListHashMatches(block, out Hash256 blockLevelAccessListHash))
+            if (!ValidateBlockLevelAccessListHashMatches(block, out Hash256? blockLevelAccessListHash))
             {
                 error = BlockErrorMessages.InvalidBlockLevelAccessListHash(block.Header.BlockAccessListHash, blockLevelAccessListHash);
                 if (_logger.IsWarn) _logger.Warn($"Block level access list hash mismatch in block {block.ToString(Block.Format.FullHashAndNumber)}: expected {block.Header.BlockAccessListHash}, got {blockLevelAccessListHash}");
@@ -539,9 +591,9 @@ public class BlockValidator(
 
     }
 
-    private bool ValidateBlockLevelAccessListSize(Block block, int itemCount, ref string? error)
+    private bool ValidateBlockLevelAccessListSize(Block block, int itemCount, [NotNullWhen(false)] ref string? error)
     {
-        if (ItemLimitError(block.Header, itemCount) is { } limitError)
+        if (ItemLimitError(block.Header, _specProvider.GetSpec(block.Header), itemCount) is { } limitError)
         {
             error = limitError;
             if (_logger.IsWarn) _logger.Warn($"{Invalid(block)} {error}");
@@ -551,12 +603,15 @@ public class BlockValidator(
         return true;
     }
 
-    /// <summary>EIP-7928: the error for an access list of <paramref name="itemCount"/> items over the limit of
-    /// <paramref name="header"/>'s gas limit / <see cref="Eip7928Constants.ItemCost"/>, or <c>null</c> within it.</summary>
-    internal static string? ItemLimitError(BlockHeader header, int itemCount) =>
-        Eip7928Constants.ExceedsItemLimit(itemCount, header.GasLimit)
-            ? BlockErrorMessages.BlockAccessListGasLimitExceeded((ulong)itemCount, header.GasLimit / Eip7928Constants.ItemCost)
+    /// <summary>EIP-7928: the error for an access list of <paramref name="itemCount"/> items over the
+    /// <see cref="Eip7928Constants.MaxItems(ulong, IReleaseSpec)"/> limit of <paramref name="header"/>, or <c>null</c> within it.</summary>
+    internal static string? ItemLimitError(BlockHeader header, IReleaseSpec spec, int itemCount)
+    {
+        ulong maxItems = Eip7928Constants.MaxItems(header.GasLimit, spec);
+        return Eip7928Constants.ExceedsMaxItems(itemCount, maxItems)
+            ? BlockErrorMessages.BlockAccessListGasLimitExceeded((ulong)itemCount, maxItems)
             : null;
+    }
 
     // EIP-7928: BlockAccessIndex valid range is [0, txCount + 1]
     // (0 = pre-execution, 1..n = transactions, n+1 = post-execution).
@@ -566,34 +621,42 @@ public class BlockValidator(
         if (bal is null) return true;
 
         uint maxAllowed = (uint)block.Transactions.Length + 1;
+        return FindOutOfRangeIndex(bal, maxAllowed) is not { } index || ReportAccessIndexOutOfRange(block, index, maxAllowed, ref error);
+    }
+
+    internal static uint? FindOutOfRangeIndex(ReadOnlyBlockAccessList bal, uint maxAllowed)
+    {
         if (bal.MaxDecodedAccessIndex is { } maxIndex)
-            return maxIndex <= maxAllowed || ReportAccessIndexOutOfRange(block, maxIndex, maxAllowed, ref error);
+            return maxIndex <= maxAllowed ? null : maxIndex;
 
         // In-process lists can bypass decoder ordering checks.
         foreach (ReadOnlyAccountChanges accountChanges in bal.AccountChanges)
         {
-            if (!ValidateBlockLevelAccessListIndexBounds(block, accountChanges.BalanceChanges, maxAllowed, ref error)) return false;
-            if (!ValidateBlockLevelAccessListIndexBounds(block, accountChanges.NonceChanges, maxAllowed, ref error)) return false;
-            if (!ValidateBlockLevelAccessListIndexBounds(block, accountChanges.CodeChanges, maxAllowed, ref error)) return false;
+            uint? index = FindOutOfRangeIndex(accountChanges.BalanceChanges, maxAllowed)
+                ?? FindOutOfRangeIndex(accountChanges.NonceChanges, maxAllowed)
+                ?? FindOutOfRangeIndex(accountChanges.CodeChanges, maxAllowed);
+            if (index.HasValue) return index;
+
             foreach (ReadOnlySlotChanges slotChanges in accountChanges.StorageChanges)
             {
-                if (!ValidateBlockLevelAccessListIndexBounds(block, slotChanges.Changes, maxAllowed, ref error)) return false;
+                index = FindOutOfRangeIndex(slotChanges.Changes, maxAllowed);
+                if (index.HasValue) return index;
             }
         }
 
-        return true;
+        return null;
     }
 
-    private bool ValidateBlockLevelAccessListIndexBounds<T>(Block block, T[] changes, uint maxAllowed, ref string? error)
+    private static uint? FindOutOfRangeIndex<T>(T[] changes, uint maxAllowed)
         where T : IIndexedChange
     {
         for (int i = 0; i < changes.Length; i++)
         {
             uint index = changes[i].Index;
-            if (index > maxAllowed) return ReportAccessIndexOutOfRange(block, index, maxAllowed, ref error);
+            if (index > maxAllowed) return index;
         }
 
-        return true;
+        return null;
     }
 
     private bool ReportAccessIndexOutOfRange(Block block, uint index, uint maxAllowed, ref string? error)
@@ -621,8 +684,21 @@ public class BlockValidator(
     public static bool ValidateUnclesHashMatches(Block block, out Hash256 unclesHash) =>
         ValidateUnclesHashMatches(block.Header, block.Body, out unclesHash);
 
-    public static bool ValidateUnclesHashMatches(BlockHeader header, BlockBody body, out Hash256 unclesHash) =>
-        (unclesHash = UnclesHash.Calculate(body.Uncles)) == header.UnclesHash;
+    public static bool ValidateUnclesHashMatches(BlockHeader header, BlockBody body, out Hash256 unclesHash)
+    {
+        unclesHash = UnclesHash.Calculate(body.Uncles);
+        return unclesHash == header.UnclesHash && UncleHashesMatch(body.Uncles);
+    }
+
+    private static bool UncleHashesMatch(BlockHeader[] uncles)
+    {
+        foreach (BlockHeader uncle in uncles)
+        {
+            if (!HeaderValidator.ValidateHash(uncle)) return false;
+        }
+
+        return true;
+    }
 
     public static bool ValidateWithdrawalsHashMatches(Block block, out Hash256? withdrawalsRoot) =>
         ValidateWithdrawalsHashMatches(block.Header, block.Body, out withdrawalsRoot);

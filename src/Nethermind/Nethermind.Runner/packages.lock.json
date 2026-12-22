@@ -32,6 +32,15 @@
         "resolved": "1.23.0",
         "contentHash": "2wDnb4umupJZ/1ikgWozFVpggH1mlHQFc0odXVv2ZagL3RYwXgW9zmC15fiqIBzmaC0vLZUnLGwDY+p8ZR7Syw=="
       },
+      "NLog.RegEx": {
+        "type": "Direct",
+        "requested": "[6.2.2, )",
+        "resolved": "6.2.2",
+        "contentHash": "DSXA/KSP9nwMbPXh83aTdzx2xNTu0TkejaNJnBnzUixn25Ud3funiZlU8wF02D2rjujw1aFZPxDyrxVZX3YGAw==",
+        "dependencies": {
+          "NLog": "6.2.2"
+        }
+      },
       "NLog.Targets.Seq": {
         "type": "Direct",
         "requested": "[4.1.0, )",
@@ -422,7 +431,7 @@
           "Nethermind.Network.Libp2p": "[2.4.0-preview, )",
           "Nethermind.Serialization.Ssz": "[2.4.0-preview, )",
           "Snappier": "[1.3.3, )",
-          "YamlDotNet": "[18.1.1, )"
+          "YamlDotNet": "[18.1.2, )"
         }
       },
       "nethermind.blockchain": {
@@ -505,15 +514,6 @@
           "Nito.Collections.Deque": "[1.2.1, )"
         }
       },
-      "nethermind.consensus.clique": {
-        "type": "Project",
-        "dependencies": {
-          "Nethermind.Api": "[2.4.0-preview, )",
-          "Nethermind.Blockchain": "[2.4.0-preview, )",
-          "Nethermind.Consensus": "[2.4.0-preview, )",
-          "Nethermind.JsonRpc": "[2.4.0-preview, )"
-        }
-      },
       "nethermind.consensus.ethash": {
         "type": "Project",
         "dependencies": {
@@ -547,6 +547,7 @@
         "dependencies": {
           "BouncyCastle.Cryptography": "[2.7.0, )",
           "Ckzg.Bindings": "[2.1.8.1680, )",
+          "Ethereum.LeanPq": "[0.23.0-beta.3, )",
           "Nethermind.Core": "[2.4.0-preview, )",
           "Nethermind.Crypto.Bls": "[0.3.17.15, )",
           "Nethermind.Serialization.Rlp": "[2.4.0-preview, )",
@@ -779,7 +780,7 @@
       "nethermind.logging.nlog": {
         "type": "Project",
         "dependencies": {
-          "NLog": "[5.5.1, )",
+          "NLog": "[6.2.2, )",
           "Nethermind.Logging": "[2.4.0-preview, )"
         }
       },
@@ -1240,6 +1241,12 @@
         "resolved": "1.8.0",
         "contentHash": "RRwtaCXkXWsx0mmsReGDqCbRLtItfUbkRJlet1FpdciVhyMGKcPd57T1+8Jki9ojHlq9fntVhXQroOOgRak8DQ=="
       },
+      "Ethereum.LeanPq": {
+        "type": "CentralTransitive",
+        "requested": "[0.23.0-beta.3, )",
+        "resolved": "0.23.0-beta.3",
+        "contentHash": "r/acFc/qxUgUl2nRufGXPC6Wce9gkF22NzoGIpgjTGSlM1DOD1kJTJ7p73x3xcqmiSZgkc2S6jpNF06kQXrY2Q=="
+      },
       "FastEnum": {
         "type": "CentralTransitive",
         "requested": "[2.1.0, )",
@@ -1586,9 +1593,9 @@
       },
       "NLog": {
         "type": "CentralTransitive",
-        "requested": "[5.5.1, )",
-        "resolved": "5.5.1",
-        "contentHash": "ZpLbXSi91tZJPjzNefE+3NugAkQtpWZpSLfZWJGcP1y8qMiXDKxW/nAQ+LYWo7GwH2iYsbKOdsLCK9S3BeRQxA=="
+        "requested": "[6.2.2, )",
+        "resolved": "6.2.2",
+        "contentHash": "Hoxigm/d7wY/+y4y2ILF2ERSojhxgLd8ASBZQbrnm52jB5NHkF4AWW5tZzMxJ/HTOp0bLwClGOokrA31iSXuMA=="
       },
       "NonBlocking": {
         "type": "CentralTransitive",
@@ -1674,9 +1681,9 @@
       },
       "YamlDotNet": {
         "type": "CentralTransitive",
-        "requested": "[18.1.1, )",
-        "resolved": "18.1.1",
-        "contentHash": "K/mJp2XLo+4WXQqCIQmY1wBg5rUOq/sNcVUqF5jukMswYKVVzOPMVMDTBfTCOvyLIk9CXSVemJBaIMu2aDHQIg=="
+        "requested": "[18.1.2, )",
+        "resolved": "18.1.2",
+        "contentHash": "tICOyA2dfHxfaz1zYUQuos988sMUk/EMjmZ+BR97Y0I6vdjwSdAsIiZM5ev8abxYc+8Sbej1mYCYT2J3sjJ98w=="
       },
       "ZstdSharp.Port": {
         "type": "CentralTransitive",
@@ -1696,6 +1703,12 @@
         "requested": "[2.1.8.1680, )",
         "resolved": "2.1.8.1680",
         "contentHash": "SSJpHH7aXLUgCV4ism0fS91GyCDJ71JISXZfQcCoaYVaNDahgIQxWTQwj4vCnA85Inh3jr3sAn5Yt12vNthlBA=="
+      },
+      "Ethereum.LeanPq": {
+        "type": "CentralTransitive",
+        "requested": "[0.23.0-beta.3, )",
+        "resolved": "0.23.0-beta.3",
+        "contentHash": "r/acFc/qxUgUl2nRufGXPC6Wce9gkF22NzoGIpgjTGSlM1DOD1kJTJ7p73x3xcqmiSZgkc2S6jpNF06kQXrY2Q=="
       },
       "Microsoft.ClearScript.V8.Native.linux-arm64": {
         "type": "CentralTransitive",
@@ -1788,6 +1801,12 @@
         "resolved": "2.1.8.1680",
         "contentHash": "SSJpHH7aXLUgCV4ism0fS91GyCDJ71JISXZfQcCoaYVaNDahgIQxWTQwj4vCnA85Inh3jr3sAn5Yt12vNthlBA=="
       },
+      "Ethereum.LeanPq": {
+        "type": "CentralTransitive",
+        "requested": "[0.23.0-beta.3, )",
+        "resolved": "0.23.0-beta.3",
+        "contentHash": "r/acFc/qxUgUl2nRufGXPC6Wce9gkF22NzoGIpgjTGSlM1DOD1kJTJ7p73x3xcqmiSZgkc2S6jpNF06kQXrY2Q=="
+      },
       "Microsoft.ClearScript.V8.Native.linux-arm64": {
         "type": "CentralTransitive",
         "requested": "[7.5.1.1, )",
@@ -1878,6 +1897,12 @@
         "requested": "[2.1.8.1680, )",
         "resolved": "2.1.8.1680",
         "contentHash": "SSJpHH7aXLUgCV4ism0fS91GyCDJ71JISXZfQcCoaYVaNDahgIQxWTQwj4vCnA85Inh3jr3sAn5Yt12vNthlBA=="
+      },
+      "Ethereum.LeanPq": {
+        "type": "CentralTransitive",
+        "requested": "[0.23.0-beta.3, )",
+        "resolved": "0.23.0-beta.3",
+        "contentHash": "r/acFc/qxUgUl2nRufGXPC6Wce9gkF22NzoGIpgjTGSlM1DOD1kJTJ7p73x3xcqmiSZgkc2S6jpNF06kQXrY2Q=="
       },
       "Microsoft.ClearScript.V8.Native.linux-arm64": {
         "type": "CentralTransitive",
@@ -1970,6 +1995,12 @@
         "resolved": "2.1.8.1680",
         "contentHash": "SSJpHH7aXLUgCV4ism0fS91GyCDJ71JISXZfQcCoaYVaNDahgIQxWTQwj4vCnA85Inh3jr3sAn5Yt12vNthlBA=="
       },
+      "Ethereum.LeanPq": {
+        "type": "CentralTransitive",
+        "requested": "[0.23.0-beta.3, )",
+        "resolved": "0.23.0-beta.3",
+        "contentHash": "r/acFc/qxUgUl2nRufGXPC6Wce9gkF22NzoGIpgjTGSlM1DOD1kJTJ7p73x3xcqmiSZgkc2S6jpNF06kQXrY2Q=="
+      },
       "Microsoft.ClearScript.V8.Native.linux-arm64": {
         "type": "CentralTransitive",
         "requested": "[7.5.1.1, )",
@@ -2061,6 +2092,12 @@
         "resolved": "2.1.8.1680",
         "contentHash": "SSJpHH7aXLUgCV4ism0fS91GyCDJ71JISXZfQcCoaYVaNDahgIQxWTQwj4vCnA85Inh3jr3sAn5Yt12vNthlBA=="
       },
+      "Ethereum.LeanPq": {
+        "type": "CentralTransitive",
+        "requested": "[0.23.0-beta.3, )",
+        "resolved": "0.23.0-beta.3",
+        "contentHash": "r/acFc/qxUgUl2nRufGXPC6Wce9gkF22NzoGIpgjTGSlM1DOD1kJTJ7p73x3xcqmiSZgkc2S6jpNF06kQXrY2Q=="
+      },
       "Microsoft.ClearScript.V8.Native.linux-arm64": {
         "type": "CentralTransitive",
         "requested": "[7.5.1.1, )",
@@ -2151,6 +2188,12 @@
         "requested": "[2.1.8.1680, )",
         "resolved": "2.1.8.1680",
         "contentHash": "SSJpHH7aXLUgCV4ism0fS91GyCDJ71JISXZfQcCoaYVaNDahgIQxWTQwj4vCnA85Inh3jr3sAn5Yt12vNthlBA=="
+      },
+      "Ethereum.LeanPq": {
+        "type": "CentralTransitive",
+        "requested": "[0.23.0-beta.3, )",
+        "resolved": "0.23.0-beta.3",
+        "contentHash": "r/acFc/qxUgUl2nRufGXPC6Wce9gkF22NzoGIpgjTGSlM1DOD1kJTJ7p73x3xcqmiSZgkc2S6jpNF06kQXrY2Q=="
       },
       "Microsoft.ClearScript.V8.Native.linux-arm64": {
         "type": "CentralTransitive",

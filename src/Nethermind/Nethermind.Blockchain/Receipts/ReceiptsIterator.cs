@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Diagnostics;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Db;
@@ -13,7 +14,7 @@ namespace Nethermind.Blockchain.Receipts
 {
     public ref struct ReceiptsIterator
     {
-        private readonly IDb _blocksDb;
+        private readonly IDb? _blocksDb;
         private readonly int _length;
         private RlpReader _reader;
         private readonly RlpReader _start;
@@ -22,15 +23,15 @@ namespace Nethermind.Blockchain.Receipts
         private readonly TxReceipt[]? _receipts;
         private int _receiptIndex;
 
-        private readonly Func<IReceiptsRecovery.IRecoveryContext>? _recoveryContextFactory;
-        private readonly Func<IReceiptsRecovery.IRecoveryContext>? _logRecoveryContextFactory;
+        private readonly Func<IReceiptsRecovery.IRecoveryContext?>? _recoveryContextFactory;
+        private readonly Func<IReceiptsRecovery.IRecoveryContext?>? _logRecoveryContextFactory;
         private IReceiptsRecovery.IRecoveryContext? _recoveryContext;
         private IReceiptsRecovery.ISelectiveLogRecoveryContext? _selectiveLogRecoveryContext;
         private readonly IReceiptsRecovery.IDeferredLogRecoveryContext? _deferredRecoveryContext;
         // 0 until the first log recovery, as _receiptIndex is at least 1 after TryGetNext.
         private int _logRecoveryReceiptIndex;
         private ValueHash256 _logRecoveryTransactionHash;
-        private readonly IReceiptRefDecoder _receiptRefDecoder;
+        private readonly IReceiptRefDecoder? _receiptRefDecoder;
         private readonly IReceiptRefTopicDecoder? _receiptRefTopicDecoder;
         private bool _recoveryContextConfigured;
         private readonly ReadOnlySpan<byte> _txHashes;
@@ -102,6 +103,7 @@ namespace Nethermind.Blockchain.Receipts
                         return false;
                     }
 
+                    Debug.Assert(_receiptRefDecoder is not null);
                     _receiptRefDecoder.DecodeStructRef(ref _reader, RlpBehaviors.Storage | RlpBehaviors.TrustedInput, out current);
                     _recoveryContext?.RecoverReceiptData(ref current);
                     _receiptIndex++;
@@ -236,6 +238,7 @@ namespace Nethermind.Blockchain.Receipts
                 _reader = _start;
                 for (int i = 0; i < _receiptIndex; i++)
                 {
+                    Debug.Assert(_receiptRefDecoder is not null);
                     _receiptRefDecoder.DecodeStructRef(ref _reader, RlpBehaviors.Storage | RlpBehaviors.TrustedInput, out current);
                     _recoveryContext?.RecoverReceiptData(ref current);
                 }
@@ -254,13 +257,19 @@ namespace Nethermind.Blockchain.Receipts
             _selectiveLogRecoveryContext?.Dispose();
         }
 
-        public readonly LogEntriesIterator IterateLogs(TxReceiptStructRef receipt) =>
-            receipt.Logs is null
-                ? new LogEntriesIterator(receipt.LogsRlp, _receiptRefDecoder)
-                : new LogEntriesIterator(receipt.Logs);
+        public readonly LogEntriesIterator IterateLogs(TxReceiptStructRef receipt)
+        {
+            if (receipt.Logs is not null) return new LogEntriesIterator(receipt.Logs);
 
-        public readonly Hash256[] DecodeTopics(RlpReader reader) =>
-            _receiptRefDecoder.DecodeTopics(reader, RlpBehaviors.TrustedInput);
+            Debug.Assert(_receiptRefDecoder is not null);
+            return new LogEntriesIterator(receipt.LogsRlp, _receiptRefDecoder);
+        }
+
+        public readonly Hash256[] DecodeTopics(RlpReader reader)
+        {
+            Debug.Assert(_receiptRefDecoder is not null);
+            return _receiptRefDecoder.DecodeTopics(reader, RlpBehaviors.TrustedInput);
+        }
 
         /// <summary>Starts decoding the topics of a log read without them, as when <see cref="LogEntryStructRef.Topics"/> is null, one at a time.</summary>
         /// <returns><c>false</c> when the decoder is not an <see cref="IReceiptRefTopicDecoder"/>; use <see cref="DecodeTopics"/> instead.</returns>

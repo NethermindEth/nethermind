@@ -45,7 +45,7 @@ namespace Nethermind.BeaconChain.P2P;
 /// <summary>Hosts beacon libp2p TCP/Noise with yamux or mplex, optional QUIC, eth2 req/resp and gossipsub, exposing typed requests and topics.</summary>
 /// <remarks>Persisted secp256k1 identity survives restarts and supplies the discv5 ENR key. Uses eth2 StrictNoSign, Eth2MessageId,
 /// D=8/D_low=6/D_high=12/D_lazy=6, 700 ms heartbeat and two-epoch seen TTL (p2p-interface.md).</remarks>
-public sealed class BeaconP2P : IAsyncDisposable, IGossipPublisher
+public sealed class BeaconP2P : IAsyncDisposable, IBeaconP2P
 {
     internal static readonly TimeSpan IdentifyTimeout = TimeSpan.FromSeconds(5);
     internal const int MaxIdentifyProtocols = 64;
@@ -62,7 +62,7 @@ public sealed class BeaconP2P : IAsyncDisposable, IGossipPublisher
     private readonly GossipMessageValidator? _messageValidator;
     private readonly Action<PubsubRouter, PubsubSettings>? _configureGossip;
     // Lazy because the pool's implementation is built from this host.
-    private readonly Lazy<IBeaconSyncPeerPool>? _peerPool;
+    private readonly Lazy<IBeaconPeerManager>? _peerPool;
 
     // Identify starts before a simultaneous-dial replacement can appear in the session snapshot.
     private readonly ConditionalWeakTable<ISession, TaskCompletionSource<SessionInfo>> _sessionInfo = [];
@@ -76,7 +76,7 @@ public sealed class BeaconP2P : IAsyncDisposable, IGossipPublisher
     private PubsubRouter? _router;
     private DeferredGossipValidation? _deferredValidation;
 
-    /// <summary>The per-session facts <see cref="PeerManager"/> cannot read off an <see cref="ISession"/>.
+    /// <summary>The per-session facts <see cref="BeaconPeerManager"/> cannot read off an <see cref="ISession"/>.
     /// <paramref name="AgentVersion"/> is <c>null</c> only when the peer's identify answer carries none
     /// (see <see cref="IdentifyResult"/>), never as a stand-in for "not wired".</summary>
     /// <param name="Identify">The session's verified identify answer, which reaches the peer store only through <see cref="RecordIdentify"/>.</param>
@@ -94,11 +94,11 @@ public sealed class BeaconP2P : IAsyncDisposable, IGossipPublisher
         IBeaconChainStatusSource statusSource,
         LocalMetadataSource metadataSource,
         DataColumnSidecarPool dataColumnSidecarPool,
-        ExecutionPayloadEnvelopePool executionPayloadEnvelopePool,
+        IExecutionPayloadEnvelopePool executionPayloadEnvelopePool,
         ILogManager logManager,
         GossipMessageValidator? messageValidator = null,
         SlotClock? clock = null,
-        Lazy<IBeaconSyncPeerPool>? peerPool = null,
+        Lazy<IBeaconPeerManager>? peerPool = null,
         Action<PubsubRouter, PubsubSettings>? configureGossip = null,
         bool lightClientRequests = false)
         : this(config, spec, store, statusSource, metadataSource, dataColumnSidecarPool, executionPayloadEnvelopePool, logManager,
@@ -113,12 +113,12 @@ public sealed class BeaconP2P : IAsyncDisposable, IGossipPublisher
         IBeaconChainStatusSource statusSource,
         LocalMetadataSource metadataSource,
         DataColumnSidecarPool dataColumnSidecarPool,
-        ExecutionPayloadEnvelopePool executionPayloadEnvelopePool,
+        IExecutionPayloadEnvelopePool executionPayloadEnvelopePool,
         ILogManager logManager,
         int? quicListenPort,
         GossipMessageValidator? messageValidator = null,
         SlotClock? clock = null,
-        Lazy<IBeaconSyncPeerPool>? peerPool = null,
+        Lazy<IBeaconPeerManager>? peerPool = null,
         Action<PubsubRouter, PubsubSettings>? configureGossip = null,
         bool lightClientRequests = false)
     {
@@ -230,7 +230,7 @@ public sealed class BeaconP2P : IAsyncDisposable, IGossipPublisher
                 MaxRpcBytes = Eth2MessageId.MaxMessageSize,
                 MaxOutboundRpcBytesPerPeer = 2L * Eth2MessageId.MaxMessageSize,
                 MaxIwantResponseBytes = Eth2MessageId.MaxMessageSize,
-                // PeerManager owns transport dialing so new and returning peers pass its admission and backoff rules.
+                // BeaconPeerManager owns transport dialing so new and returning peers pass its admission and backoff rules.
                 AutoConnect = false,
                 // fulu/das-core.md "Reconstruction and cross-seeding": this node publishes only reconstructed columns, which go to the topic mesh neighbors.
                 FloodPublish = false,
@@ -294,7 +294,7 @@ public sealed class BeaconP2P : IAsyncDisposable, IGossipPublisher
         ];
         foreach (ulong epoch in GossipTopics.DigestRotationEpochs(spec, 0).Prepend(0UL))
         {
-            byte[] digest = ForkDigest.Compute(spec, epoch);
+            ForkDigest digest = ForkDigest.Compute(spec, epoch);
             foreach (string name in names)
             {
                 yield return GossipTopics.Topic(digest, name);
@@ -307,26 +307,27 @@ public sealed class BeaconP2P : IAsyncDisposable, IGossipPublisher
         new NethermindLoggerFactory(logManager, lowerLogLevel: true, maxLogLevel: Microsoft.Extensions.Logging.LogLevel.Trace);
 
     // Status, Ping, MetaData and Goodbye stay open to every session, as admission needs them; a host without the peer manager admits no one itself.
-    private bool IsAdmittedPeer(PeerId peerId) => _peerPool?.Value is not PeerManager manager || manager.IsAdmitted(peerId);
+    private bool IsAdmittedPeer(PeerId peerId) => _peerPool?.Value is not BeaconPeerManager manager || manager.IsAdmitted(peerId);
 
     private bool CanAcceptIdentifyPush(PeerId peerId, CancellationToken connection) =>
-        _peerPool?.Value is not PeerManager manager || manager.CanAcceptIdentifyPush(peerId, connection);
+        _peerPool?.Value is not BeaconPeerManager manager || manager.CanAcceptIdentifyPush(peerId, connection);
 
     private void OnStatusServed(PeerId peerId, StatusMessageV2 status)
     {
-        if (_peerPool?.Value is PeerManager manager) manager.OnInboundStatus(peerId, status);
+        if (_peerPool?.Value is BeaconPeerManager manager) manager.OnInboundStatus(peerId, status);
     }
 
     private void OnGoodbyeServed(PeerId peerId, Uint64Request request)
     {
         if (_logger.IsDebug) _logger.Debug($"Beacon chain peer {peerId} sent goodbye reason {request.Value}");
+        if (_peerPool?.Value is BeaconPeerManager manager) manager.OnGoodbyeReceived(peerId, request.Value);
     }
 
     /// <summary>Records a protocol violation by an inbound requester against the peer's failure count, when the peer is connected.</summary>
     /// <remarks>The peer manager finds the peer by id; any other pool can only offer the peers selection would hand out.</remarks>
     internal void ReportRequestViolation(PeerId peerId, string detail)
     {
-        if (_peerPool?.Value is PeerManager manager)
+        if (_peerPool?.Value is BeaconPeerManager manager)
         {
             manager.TryReportInboundViolation(peerId, detail);
             return;
@@ -348,8 +349,7 @@ public sealed class BeaconP2P : IAsyncDisposable, IGossipPublisher
     public PeerId? LocalPeerId => _localPeer?.Identity.PeerId;
     public IReadOnlyList<Multiaddress> ListenAddresses => Volatile.Read(ref _listenAddresses);
 
-    /// <summary>Starts listening and the pubsub router.</summary>
-    /// <param name="token">Must stay uncancelled for the host lifetime, including the pubsub heartbeat.</param>
+    /// <inheritdoc/>
     public async Task StartAsync(CancellationToken token)
     {
         if (_quicListenPort is not null && !(QuicListener.IsSupported && QuicConnection.IsSupported))
@@ -389,7 +389,7 @@ public sealed class BeaconP2P : IAsyncDisposable, IGossipPublisher
                 {
                     ReportRejectedMessage = (source, detail) =>
                     {
-                        if (_peerPool?.Value is PeerManager manager) manager.ReportRejectedGossip(source, detail);
+                        if (_peerPool?.Value is BeaconPeerManager manager) manager.ReportRejectedGossip(source, detail);
                     },
                 };
                 _router.VerifyMessage = _deferredValidation.Verify;
@@ -416,14 +416,13 @@ public sealed class BeaconP2P : IAsyncDisposable, IGossipPublisher
         }
     }
 
-    /// <summary>Gets (and subscribes) the pubsub topic; available after <see cref="StartAsync"/>.</summary>
+    /// <inheritdoc/>
     public ITopic GetTopic(string topicId) =>
         (_router ?? throw new InvalidOperationException($"{nameof(BeaconP2P)} is not started")).GetTopic(topicId);
 
-    internal void Publish(string topicId, byte[] data) =>
+    /// <inheritdoc/>
+    public void Publish(string topicId, byte[] data) =>
         (_router ?? throw new InvalidOperationException($"{nameof(BeaconP2P)} is not started")).Publish(topicId, data);
-
-    void IGossipPublisher.Publish(string topicId, byte[] data) => Publish(topicId, data);
 
     /// <summary>The direction and agent string recorded for a live session, waiting for the identify
     /// handshake when the session is that fresh. Throws if the session closes, including while waiting.</summary>
@@ -473,7 +472,7 @@ public sealed class BeaconP2P : IAsyncDisposable, IGossipPublisher
     /// <summary>The public key the session's handshake verified, from which the peer's discv5 node id derives.</summary>
     internal static Nethermind.Libp2p.Core.Dto.PublicKey? RemotePublicKeyOf(ISession session) => (session as LocalPeer.Session)?.State.RemotePublicKey;
     /// <summary>Internal so a test can check the container gave the host the pool that request violations are reported to.</summary>
-    internal IBeaconSyncPeerPool? PeerPoolForTest => _peerPool?.Value;
+    internal IBeaconPeerManager? PeerPoolForTest => _peerPool?.Value;
     /// <summary>Internal so a test can give one node a distinguishable agent string before it connects.</summary>
     internal IdentifyProtocolSettings IdentifySettingsForTest => _serviceProvider.GetRequiredService<IdentifyProtocolSettings>();
     /// <summary>Internal so a test can read the gossipsub parameters the host was built with.</summary>

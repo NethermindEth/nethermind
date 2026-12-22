@@ -160,7 +160,6 @@ namespace Nethermind.TxPool
                 Transaction = new LightTransaction(tx)
                 {
                     Frames = transaction.Frames,
-                    FrameSignatures = transaction.FrameSignatures,
                     FrameCalldataStats = transaction.FrameCalldataStats,
                 },
                 NetworkWrapper = null
@@ -213,7 +212,8 @@ namespace Nethermind.TxPool
 
         private void OnInsertedTx(object? sender, SortedPool<ValueHash256, MempoolTransaction, AddressAsKey>.SortedPoolEventArgs args)
         {
-            if (HasExpiryDeadline(args.Value.Transaction)) Interlocked.Increment(ref _expiringFrameTxCount);
+            Transaction insertedTx = args.Value.Transaction;
+            if (HasExpiryDeadline(insertedTx)) Interlocked.Increment(ref _expiringFrameTxCount);
         }
 
         private void OnRemovedTx(object? sender, SortedPool<ValueHash256, MempoolTransaction, AddressAsKey>.SortedPoolRemovedEventArgs args)
@@ -496,6 +496,17 @@ namespace Nethermind.TxPool
         public bool TryGetPersistentTx(in ValueHash256 hash, [NotNullWhen(true)] out MempoolTransaction? transaction)
         {
             if (_persistentTxs.TryGetValue(hash, out transaction) && !transaction.CarriesBlobs)
+            {
+                return true;
+            }
+
+            transaction = null;
+            return false;
+        }
+
+        public bool TryGetPersistentTxByFullHash(in ValueHash256 fullHash, [NotNullWhen(true)] out MempoolTransaction? transaction)
+        {
+            if (_persistentTxs.TryGetValueByFullHash(in fullHash, out transaction) && !transaction.CarriesBlobs)
             {
                 return true;
             }
