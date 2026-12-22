@@ -547,7 +547,7 @@ public sealed partial class ArkivChain
 
             // StoreAccounts requires the candidate to be closed. Keep the current native handle and live directory
             // untouched while the candidate is opened, checked, and materialized.
-            byte[] listed = ArkivNative.StoreAccounts(incoming);
+            byte[] listed = StoreAccounts(incoming);
             IReadOnlyList<(Address Address, UInt256 Balance, ulong Nonce)> accounts = ReadCandidateAccounts(
                 incoming,
                 expectedTag,
@@ -766,6 +766,9 @@ public sealed partial class ArkivChain
         return value;
     }
 
+    private static byte[] StoreAccounts(string directory) =>
+        throw new NotSupportedException($"Arkiv: the accounts of {directory} come from {nameof(ArkivNative.ImportState)}");
+
     private IReadOnlyList<(Address Address, UInt256 Balance, ulong Nonce)> ReadCandidateAccounts(
         string directory,
         Hash256 expectedTag,
@@ -798,7 +801,7 @@ public sealed partial class ArkivChain
             for (int i = 0; i < listed.Length; i += Address.Size)
             {
                 Address address = new(listed.AsSpan(i, Address.Size));
-                byte[] account = ArkivNative.Account(candidate, address.Bytes);
+                byte[] account = ArkivNative.Account(candidate, NativeCommit(candidate), address.Bytes);
                 if (account.Length != 1 + 32 + sizeof(ulong))
                     throw new InvalidDataException($"Arkiv: native account {address} has {account.Length} bytes");
                 if (account[0] == 0) continue;

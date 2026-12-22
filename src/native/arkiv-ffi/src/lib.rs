@@ -10,11 +10,21 @@
 //!
 //! Every buffer handed out is allocated here and must be returned through [`arkiv_free`]. Every function returns
 //! an [`Status`]; on failure the output buffer carries a UTF-8 message instead of a result.
+//!
+//! # Threads
+//!
+//! Executions, adoptions and commits of one chain come from one thread at a time: the host's execution lock. The
+//! reads [`arkiv_account`], [`arkiv_call`] and [`arkiv_rpc`] may run beside each other and beside all of those and the
+//! builds. GolemDB gives every operation its own snapshot, so a read blocks no commit and no commit blocks a read; a
+//! read whose commit is no longer the head ends as [`Status::NotOnHead`]. The locks a read shares with the writers (the
+//! handle registry, the held and the unchanged blocks) are taken for a lookup and never while the store works. A read
+//! seals nothing, so it touches neither the seal registry nor [`sealed`]'s record, which is per thread. A read in
+//! progress keeps the pages of its snapshot from being reused, so the store's file can grow meanwhile.
 
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
 
 use alloy_consensus::{BlockHeader as _, TxReceipt as _};
 use alloy_primitives::{Address, B256, Bytes, TxKind, U256};
@@ -25,7 +35,7 @@ use arkiv_interfaces::gas::OpCost;
 use arkiv_interfaces::store::{CommitId, ReadTarget, Store, StoreExt};
 use arkiv_reth_chainspec::{ArkivChainSpec, ArkivChainSpecParser};
 use arkiv_reth_executor::{ARKIV_ADDRESS, ArkivEvmFactory};
-use arkiv_reth_statemanager::{BlockSeals, GenesisAccount, GolemAccounts, HostStore, seed_genesis};
+use arkiv_reth_statemanager::{BlockSeals, GenesisAccount, HostStore, seed_genesis};
 use arkiv_rpc_types::entity::{Projection, entity_data_from};
 use reth_cli::chainspec::ChainSpecParser;
 use reth_ethereum::chainspec::EthChainSpec;
@@ -41,7 +51,6 @@ use reth_evm::execute::{BlockExecutionError, BlockExecutor};
 
 pub mod build;
 mod sealed;
-pub mod store;
 mod rpc;
 pub mod wire;
 
@@ -63,12 +72,15 @@ pub enum Status {
     /// The block is invalid: it does not decode as a block, a transaction was refused or execution failed. Nothing
     /// was committed.
     InvalidBlock = 2,
-    /// The block's parent is not the store's head, so it cannot run on it: GolemDB has no rewind.
+    /// The store's head is not the one asked for: a block's parent, which it runs on since GolemDB has no rewind, or
+    /// the commit of a read.
     NotOnHead = 3,
     /// Bad input from the host.
     BadInput = 4,
     /// A store or internal failure.
     Internal = 5,
+    /// The host stopped the work.
+    Cancelled = 6,
 }
 
 /// What [`Node::execute_block`] does with a block that executes to its header's root.
@@ -86,6 +98,7 @@ pub enum Apply {
 }
 
 /// A block executed with [`Apply::Hold`] and not yet adopted.
+#[derive(Clone, Copy)]
 struct Held {
     height: u64,
     hash: B256,
@@ -113,6 +126,7 @@ pub struct Node {
     unchanged_blocks: Mutex<Vec<B256>>,
     /// Blocks executed over the head and held for [`Node::adopt`]; their sealed branches sit in `seals`.
     held: Mutex<Vec<Held>>,
+    reads: ReadSlots,
 }
 
 impl Node {
@@ -157,7 +171,7 @@ impl Node {
         let evm_config =
             EthEvmConfig::new_with_evm_factory(spec.clone(), ArkivEvmFactory::new(store.clone(), seals.clone(), OpCost::FromStore));
         let genesis_db = genesis_database(&spec);
-        Ok(Self { spec, store, seals, evm_config, genesis_db, genesis_hash, genesis_root, unchanged_blocks: Mutex::default(), held: Mutex::default() })
+        Ok(Self { spec, store, seals, evm_config, genesis_db, genesis_hash, genesis_root, unchanged_blocks: Mutex::default(), held: Mutex::default(), reads: ReadSlots::default() })
     }
 
     /// The head: the store's head commit number, the latest block applied (the block that commit is tagged with,
@@ -186,8 +200,7 @@ impl Node {
     /// The result reports the accounts and entities the block wrote as the block's own state holds them: its sealed
     /// branch, which is what commits, so a held block reports the same as a committed one.
     ///
-    /// A commit or an adoption must not run concurrently with any other call on the chain. A dry run seals into a
-    /// registry of its own, so several may run at once.
+    /// A dry run seals into a registry of its own, so several may run at once.
     pub fn execute_block(&self, block: Block, senders: Vec<Address>, apply: Apply) -> Result<wire::BlockResult, (Status, String)> {
         let header = &block.header;
         let (_, head_tag, _) = self.head().map_err(internal)?;
@@ -293,22 +306,23 @@ impl Node {
     /// [`Apply::Hold`], dropped by an earlier adoption, or held before a restart); the host then executes it again.
     pub fn adopt(&self, hash: B256) -> Result<(), (Status, String)> {
         let (_, head_tag, _) = self.head().map_err(internal)?;
-        let mut held = self.held.lock().expect("held blocks poisoned");
-        let Some(block) = held.iter().find(|b| b.hash == hash) else {
+        // Not held while the store commits: a call at a held block takes this lock too.
+        let held = self.held.lock().expect("held blocks poisoned").iter().find(|b| b.hash == hash).copied();
+        let Some(Held { height, root, parent, sealed, .. }) = held else {
             return Err((Status::NotOnHead, format!("block {hash} is not held")));
         };
-        if block.parent != head_tag {
-            return Err((Status::NotOnHead, format!("block {hash} is held over {}, the store's head is {head_tag}", block.parent)));
+        if parent != head_tag {
+            return Err((Status::NotOnHead, format!("block {hash} is held over {parent}, the store's head is {head_tag}")));
         }
-        let (height, root) = (block.height, block.root);
-        if block.sealed {
+        let drop_held = || self.held.lock().expect("held blocks poisoned").retain(|b| b.height > height);
+        if sealed {
             let committed = self
                 .seals
                 .adopt(&self.store, height, hash.0, root.0, &[])
                 .map_err(|e| (Status::Internal, format!("commit block {height}: {e:?}")))?;
             self.seals.finish_adoption(hash.0);
             if committed.is_none() {
-                held.retain(|b| b.height > height);
+                drop_held();
                 return Err((Status::NotOnHead, format!("block {hash}'s sealed state was dropped")));
             }
             self.unchanged_blocks.lock().expect("unchanged blocks poisoned").clear();
@@ -319,7 +333,7 @@ impl Node {
             self.seals.finish_adoption(hash.0);
             self.unchanged_blocks.lock().expect("unchanged blocks poisoned").push(hash);
         }
-        held.retain(|b| b.height > height);
+        drop_held();
         Ok(())
     }
 
@@ -328,41 +342,58 @@ impl Node {
         self.store.head()
     }
 
-    /// An account at the head, as `eth_getBalance` / `eth_getTransactionCount` answer it.
-    pub fn account(&self, address: Address) -> eyre::Result<Option<(U256, u64)>> {
-        let record = self
-            .store
-            .get(ReadTarget::Commit(self.store.head()), record_key(address.into_array()), None, None)
-            .map_err(|e| eyre::eyre!("{e:?}"))?
-            .into_value();
-        let Some(record) = record else { return Ok(None) };
-        if !record.cells.iter().any(|(name, _)| name == CELL_BALANCE || name == CELL_NONCE) {
-            return Ok(None);
+    /// Run `read` at `commit`, or fail with [`Status::NotOnHead`] when the store's head is another commit.
+    ///
+    /// The store reads at its head only, and a head that moves under a read surfaces in many shapes: an invalid
+    /// handle, a refused branch, an error text of the executor. The head only ever advances, so a failure is the
+    /// read's own exactly when `commit` is still the head after it.
+    fn read_at<T, E>(&self, commit: u64, read: impl FnOnce(CommitId) -> Result<T, E>) -> Result<Result<T, E>, (Status, String)> {
+        let commit = CommitId(commit);
+        let _slot = self.reads.take();
+        self.ensure_head(commit)?;
+        let answer = read(commit);
+        if answer.is_err() {
+            self.ensure_head(commit)?;
         }
-        let account = GolemAccounts::new(self.store.clone(), self.store.head())
-            .account(address)
-            .map_err(|e| eyre::eyre!("{e}"))?;
-        Ok(account.map(|a| (a.balance, a.nonce)))
+        Ok(answer)
     }
 
-    /// A call that commits nothing (`eth_call`, `eth_estimateGas`), executed by the Arkiv executor at the committed
-    /// head. A request carrying a held hash is accepted only for that live held child over this head; the block fields
-    /// the call runs under, its number included, are the request's own, which may simulate others (a block override).
-    pub fn call(&self, request: &wire::CallRequest) -> Result<wire::CallResult, (Status, String)> {
+    fn ensure_head(&self, commit: CommitId) -> Result<(), (Status, String)> {
+        match self.store.head() {
+            head if head == commit => Ok(()),
+            head => Err((Status::NotOnHead, format!("the read is of commit {}, the store's head is {}", commit.0, head.0))),
+        }
+    }
+
+    /// An account at `commit`, as `eth_getBalance` / `eth_getTransactionCount` answer it.
+    pub fn account(&self, commit: u64, address: Address) -> Result<Option<(U256, u64)>, (Status, String)> {
+        self.read_at(commit, |at| read_account(&self.store, ReadTarget::Commit(at), address))?.map_err(internal)
+    }
+
+    /// An `arkiv_*` JSON-RPC method at `commit`, whose block is `head_number`: an object with `result` or `error`.
+    pub fn rpc(&self, commit: u64, method: &str, params: &serde_json::Value, head_number: u64) -> Result<serde_json::Value, (Status, String)> {
+        Ok(match self.read_at(commit, |at| rpc::dispatch(&self.store, at, method, params, head_number))? {
+            Ok(result) => serde_json::json!({ "result": result }),
+            Err(error) => serde_json::json!({ "error": error }),
+        })
+    }
+
+    /// A call that commits nothing (`eth_call`, `eth_estimateGas`), executed by the Arkiv executor at `commit`. A
+    /// request carrying a held hash is accepted only for that live held child over this head; the block fields the call
+    /// runs under, its number included, are the request's own, which may simulate others (a block override).
+    pub fn call(&self, commit: u64, request: &wire::CallRequest) -> Result<wire::CallResult, (Status, String)> {
+        self.read_at(commit, |at| self.call_at(at, request))?
+    }
+
+    fn call_at(&self, at: CommitId, request: &wire::CallRequest) -> Result<wire::CallResult, (Status, String)> {
         use reth_ethereum::evm::primitives::Evm as _;
         use reth_ethereum::evm::revm::context::TxEnv;
 
         if let Some(held_hash) = request.held_block_hash {
             let (_, head_tag, _) = self.head().map_err(internal)?;
-            let held = self.held.lock().expect("held blocks poisoned");
-            let Some(block) = held.iter().find(|block| block.hash == held_hash) else {
-                return Err((Status::NotOnHead, format!("block {held_hash} is not held")));
-            };
-            if block.parent != head_tag {
-                return Err((
-                    Status::NotOnHead,
-                    format!("block {held_hash} is held over {}, not over {head_tag}", block.parent),
-                ));
+            let parent = self.held.lock().expect("held blocks poisoned").iter().find(|block| block.hash == held_hash).map(|block| block.parent);
+            if parent != Some(head_tag) {
+                return Err((Status::NotOnHead, format!("block {held_hash} is not held over {head_tag}")));
             }
         }
 
@@ -378,6 +409,8 @@ impl Node {
         env.cfg_env.disable_fee_charge = true;
         env.cfg_env.disable_nonce_check = true;
         let mut evm = self.evm_config.evm_with_env(State::builder().with_database(self.genesis_db.clone()).build(), env);
+        // The executor binds itself to the head it finds as it is created, and refuses to run on any other.
+        self.ensure_head(at)?;
         let tx = TxEnv::builder()
             .caller(request.from)
             .kind(request.to.map_or(TxKind::Create, TxKind::Call))
@@ -398,6 +431,33 @@ impl Node {
     }
 }
 
+/// How many reads run at once; the others wait. Every store operation takes one of MDBX's reader slots, about 120 per
+/// environment, and an execution that finds none free fails.
+const MAX_READS: usize = 64;
+
+#[derive(Default)]
+struct ReadSlots {
+    taken: Mutex<usize>,
+    freed: Condvar,
+}
+
+struct ReadSlot<'a>(&'a ReadSlots);
+
+impl ReadSlots {
+    fn take(&self) -> ReadSlot<'_> {
+        let taken = self.taken.lock().expect("read slots poisoned");
+        *self.freed.wait_while(taken, |taken| *taken == MAX_READS).expect("read slots poisoned") += 1;
+        ReadSlot(self)
+    }
+}
+
+impl Drop for ReadSlot<'_> {
+    fn drop(&mut self) {
+        *self.0.taken.lock().expect("read slots poisoned") -= 1;
+        self.0.freed.notify_one();
+    }
+}
+
 pub(crate) fn internal(e: eyre::Report) -> (Status, String) {
     (Status::Internal, format!("{e:#}"))
 }
@@ -413,7 +473,7 @@ fn block_execution_error(error: BlockExecutionError) -> (Status, String) {
 /// Every account a block wrote to, with the values `target` (the block's own state) holds, in address order. The
 /// executor mirrors each GolemDB balance and nonce write into reth's account diff, so the bundle names them; the values
 /// are read from the block's state, which is the only authority on them.
-pub(crate) fn written_accounts(store: &HostStore, target: ReadTarget, state: &mut State<CacheDB<EmptyDB>>) -> Result<Vec<wire::Account>, (Status, String)> {
+fn written_accounts(store: &HostStore, target: ReadTarget, state: &mut State<CacheDB<EmptyDB>>) -> Result<Vec<wire::Account>, (Status, String)> {
     // Executed transactions sit in the state's transitions until merged; without this the bundle is empty and no
     // account would be reported (reth merges the same way after executing a block).
     state.merge_transitions(BundleRetention::PlainState);
@@ -589,21 +649,9 @@ fn guarded(out_ptr: *mut *mut u8, out_len: *mut usize, f: impl FnOnce() -> Resul
 }
 
 /// The version of this library's C ABI and of the behaviour behind it: the exported calls, their arguments and wire
-/// formats, and what each status means. The host refuses a library whose version is not the one it was built for.
-///
-/// Version 1, the first: a block that does not decode is [`Status::InvalidBlock`]; a block that executed a transaction
-/// but sealed no state is [`Status::Internal`]; a build's apply skips only candidates Arkiv refuses
-/// ([`Status::InvalidBlock`]) and ends the build on a fatal executor failure; [`arkiv_call`] uses committed state under
-/// the environment of the block the host selects (a live held child reads its committed parent), apart from the block
-/// number it simulates. A library without this export may implement some of these, but the host cannot establish the
-/// whole contract from it.
-///
-/// Version 2: [`arkiv_head`] also returns the block the head commit is tagged with, after the root. It differs from the
-/// latest block after unchanged blocks, which are kept in memory only, and it is what a copy of the store reopens at.
-///
-/// Version 3: [`arkiv_build_report_accounts`] makes a build's [`arkiv_build_finish`] report the accounts the block
-/// wrote, as [`arkiv_execute_block`] does; a build not asked reports none, as before.
-pub const ABI_VERSION: u32 = 3;
+/// formats, and what each status means. The host refuses a library whose version is not the one it was built for, so
+/// any change of these needs another number.
+pub const ABI_VERSION: u32 = 4;
 
 /// [`ABI_VERSION`].
 #[unsafe(no_mangle)]
@@ -736,17 +784,18 @@ pub unsafe extern "C" fn arkiv_adopt(handle: u64, hash: *const u8, out_ptr: *mut
     })
 }
 
-/// An account at the head: `exists (1) ‖ balance (32 BE) ‖ nonce (8 LE)`.
+/// An account at `commit`, the store's head as the host saw it: `exists (1) ‖ balance (32 BE) ‖ nonce (8 LE)`.
+/// [`Status::NotOnHead`] when the head is another commit by the time the read ends without an answer.
 ///
 /// # Safety
 /// `address` must be 20 readable bytes, or null.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn arkiv_account(handle: u64, address: *const u8, out_ptr: *mut *mut u8, out_len: *mut usize) -> i32 {
+pub unsafe extern "C" fn arkiv_account(handle: u64, commit: u64, address: *const u8, out_ptr: *mut *mut u8, out_len: *mut usize) -> i32 {
     let address = (!address.is_null()).then(|| Address::from_slice(unsafe { slice(address, 20) }));
     guarded(out_ptr, out_len, || {
         let node = lookup(&NODES, handle)?;
         let address = address.ok_or_else(|| (Status::BadInput, "no address".to_owned()))?;
-        let account = node.account(address).map_err(internal)?;
+        let account = node.account(commit, address)?;
         let mut out = vec![u8::from(account.is_some())];
         let (balance, nonce) = account.unwrap_or_default();
         out.extend_from_slice(&balance.to_be_bytes::<32>());
@@ -755,28 +804,30 @@ pub unsafe extern "C" fn arkiv_account(handle: u64, address: *const u8, out_ptr:
     })
 }
 
-/// A non-committing call at the head; request and response are JSON (see [`wire::CallRequest`]).
+/// A non-committing call at `commit`, as [`arkiv_account`] reads; request and response are JSON (see
+/// [`wire::CallRequest`]).
 ///
 /// # Safety
 /// Pointers valid for their lengths.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn arkiv_call(handle: u64, request: *const u8, request_len: usize, out_ptr: *mut *mut u8, out_len: *mut usize) -> i32 {
+pub unsafe extern "C" fn arkiv_call(handle: u64, commit: u64, request: *const u8, request_len: usize, out_ptr: *mut *mut u8, out_len: *mut usize) -> i32 {
     let request = unsafe { slice(request, request_len) };
     guarded(out_ptr, out_len, || {
         let node = lookup(&NODES, handle)?;
         let request: wire::CallRequest = serde_json::from_slice(request).map_err(|e| (Status::BadInput, format!("{e}")))?;
-        node.call(&request).map(|r| serde_json::to_vec(&r).expect("call result serialises"))
+        node.call(commit, &request).map(|r| serde_json::to_vec(&r).expect("call result serialises"))
     })
 }
 
-/// An `arkiv_*` JSON-RPC method at the head. `params` is the JSON params array, `head_number` the block number of
-/// the store's head. The output is a JSON object with either `result` or `error`.
+/// An `arkiv_*` JSON-RPC method at `commit`, as [`arkiv_account`] reads. `params` is the JSON params array,
+/// `head_number` the number of that commit's block. The output is a JSON object with either `result` or `error`.
 ///
 /// # Safety
 /// Pointers valid for their lengths.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn arkiv_rpc(
     handle: u64,
+    commit: u64,
     method: *const u8,
     method_len: usize,
     params: *const u8,
@@ -792,7 +843,7 @@ pub unsafe extern "C" fn arkiv_rpc(
         let method = std::str::from_utf8(method).map_err(|e| (Status::BadInput, format!("{e}")))?;
         let params: serde_json::Value =
             if params.is_empty() { serde_json::Value::Array(vec![]) } else { serde_json::from_slice(params).map_err(|e| (Status::BadInput, format!("{e}")))? };
-        Ok(serde_json::to_vec(&rpc::dispatch(&node.store, method, &params, head_number)).expect("json"))
+        node.rpc(commit, method, &params, head_number).map(|answer| serde_json::to_vec(&answer).expect("json"))
     })
 }
 
@@ -846,21 +897,8 @@ pub unsafe extern "C" fn arkiv_build_apply(session: u64, tx: *const u8, tx_len: 
     })
 }
 
-/// Ask an open build to report, when it finishes, every account its block wrote, with the values the sealed block holds
-/// (see [`build::BuildSession::report_accounts`]); for a built block kept without being imported. No output.
-///
-/// # Safety
-/// Out pointers valid.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn arkiv_build_report_accounts(session: u64, out_ptr: *mut *mut u8, out_len: *mut usize) -> i32 {
-    guarded(out_ptr, out_len, || {
-        lookup(&SESSIONS, session)?.report_accounts();
-        Ok(Vec::new())
-    })
-}
-
-/// Finish and free a build. Output: [`wire::BlockResult`]'s encoding, whose root the block's header must carry, with the
-/// accounts the block wrote when [`arkiv_build_report_accounts`] asked for them.
+/// Finish and free a build. Output: [`wire::BlockResult`]'s encoding, whose root the block's header must carry; it lists
+/// no accounts and no entities, which the block's execution reports.
 ///
 /// # Safety
 /// Out pointers valid.
@@ -873,25 +911,55 @@ pub unsafe extern "C" fn arkiv_build_finish(session: u64, out_ptr: *mut *mut u8,
     })
 }
 
-/// Abandon and free a build; nothing it applied is kept.
-///
 /// Abandon a build; nothing it applied is kept. An unknown or finished build is ignored.
 #[unsafe(no_mangle)]
 pub extern "C" fn arkiv_build_abort(session: u64) {
     drop(remove(&SESSIONS, session));
 }
 
-/// Every account of the GolemDB store in `dir`, which this process must not have open (see
-/// [`store::account_addresses`]): 20 bytes each.
+/// Write the state of the GolemDB store in `dir` to the new file `file`, and sync it. `dir` holds a copy of
+/// `mdbx.dat` that nothing else has open. Output: `commit (8 LE) ‖ state root (32) ‖ rows (8 LE) ‖ bytes (8 LE)`.
+///
+/// `control` is null, or two values both sides access atomically: the host sets the first to non-zero to stop the
+/// work ([`Status::Cancelled`]), and reads the rows done so far from the second.
 ///
 /// # Safety
-/// Pointers must be valid for their lengths.
+/// Pointers must be valid for their lengths, and `control` for the whole call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn arkiv_store_accounts(dir: *const u8, dir_len: usize, out_ptr: *mut *mut u8, out_len: *mut usize) -> i32 {
-    let dir = unsafe { slice(dir, dir_len) };
-    guarded(out_ptr, out_len, || {
-        let dir = std::str::from_utf8(dir).map_err(|e| (Status::BadInput, format!("dir: {e}")))?;
-        let addresses = store::account_addresses(Path::new(dir)).map_err(internal)?;
-        Ok(addresses.into_iter().flat_map(|a| a.into_array()).collect())
-    })
+pub unsafe extern "C" fn arkiv_export_state(
+    dir: *const u8,
+    dir_len: usize,
+    file: *const u8,
+    file_len: usize,
+    control: *mut i64,
+    out_ptr: *mut *mut u8,
+    out_len: *mut usize,
+) -> i32 {
+    let _ = (dir, dir_len, file, file_len, control);
+    guarded(out_ptr, out_len, || Err((Status::Internal, "not implemented".into())))
+}
+
+/// Create in `dir`, which must be missing or empty, the store of `genesis` with the state in `file`, as the block
+/// `hash` (32 bytes) left it. The state is accepted only when the root computed from it is `state_root` (32 bytes);
+/// after any failure `dir` does not open as a store. `control` is as for [`arkiv_export_state`]. Output: `commit
+/// (8 LE)`, then every account as `address (20) ‖ balance (32 BE) ‖ nonce (8 LE)`.
+///
+/// # Safety
+/// Pointers must be valid for their lengths, and `control` for the whole call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn arkiv_import_state(
+    genesis: *const u8,
+    genesis_len: usize,
+    file: *const u8,
+    file_len: usize,
+    dir: *const u8,
+    dir_len: usize,
+    hash: *const u8,
+    state_root: *const u8,
+    control: *mut i64,
+    out_ptr: *mut *mut u8,
+    out_len: *mut usize,
+) -> i32 {
+    let _ = (genesis, genesis_len, file, file_len, dir, dir_len, hash, state_root, control);
+    guarded(out_ptr, out_len, || Err((Status::Internal, "not implemented".into())))
 }
