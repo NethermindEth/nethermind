@@ -11,6 +11,8 @@ namespace Nethermind.TxPool;
 /// announced or broadcast. A light blob record has no frames and answers from the paymaster it persisted.</remarks>
 public sealed class FrameTxSponsoredGossipPolicy : ITxGossipPolicy
 {
+    public static readonly FrameTxSponsoredGossipPolicy Instance = new();
+
     public bool ShouldGossipTransaction(Transaction tx) =>
         !tx.SupportsFrames || FrameTxValidation.GetPrefixPaymaster(tx) is null;
 }

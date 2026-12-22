@@ -124,12 +124,15 @@ namespace Nethermind.TxPool
         {
             // broadcast local tx only if MaxFeePerGas is not lower than configurable percent of current base fee
             // (70% by default). Otherwise only add to persistent txs and broadcast when tx will be ready for inclusion
+            // A tx the gossip policy withholds is not added: it would take a rebroadcast slot without being sent, and the
+            // pool would count one it evicted on arrival as accepted.
 
             if (tx is not null
                 && (tx.Transaction.MaxFeePerGas >= _baseFeeThreshold || tx.Transaction.IsFree()))
             {
                 MempoolTransaction broadcastTx = PrecomputeBlobAnnouncement(tx);
-                if (_persistentTxs.TryInsert(tx.Transaction.Hash, broadcastTx, out MempoolTransaction? removed)
+                if (_txGossipPolicy.ShouldGossipTransaction(broadcastTx.Transaction)
+                    && _persistentTxs.TryInsert(tx.Transaction.Hash, broadcastTx, out MempoolTransaction? removed)
                     && removed?.Hash != tx.Hash)
                 {
                     NotifyPeersAboutLocalTx(broadcastTx.Transaction);
@@ -474,7 +477,7 @@ namespace Nethermind.TxPool
 
         private void NotifyPeersAboutLocalTx(Transaction tx)
         {
-            if (!CanGossipTransactions || !_txGossipPolicy.ShouldGossipTransaction(tx)) return;
+            if (!CanGossipTransactions) return;
 
             if (_logger.IsTrace) _logger.Trace($"Broadcasting new local transaction {tx.Hash} to all peers");
 

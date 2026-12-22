@@ -5757,6 +5757,35 @@ namespace Nethermind.TxPool.Test
             }
         }
 
+        // A local tx the full pool evicts on arrival counts as accepted only because the broadcaster keeps announcing it.
+        // A sponsored one is never announced, so nothing would hold it and it is too cheap to compete instead.
+        [TestCase(true, TestName = "SubmitTx_SponsoredFrameTx_EvictedOnArrival_IsFeeTooLowToCompete")]
+        [TestCase(false, TestName = "SubmitTx_SelfPayingFrameTx_EvictedOnArrival_IsKeptForBroadcast")]
+        public void SubmitTx_FrameTxEvictedOnArrival_IsKeptForBroadcastOnlyIfGossiped(bool sponsored)
+        {
+            Address payer = sponsored ? TestItem.AddressD : TestItem.PrivateKeyA.Address;
+            CreatePoolWithSimulator(FrameTxSimulationResult.Accept(payer), config: new TxPoolConfig { FrameTxMaxVerifyGas = 0, Size = 1 },
+                gossipPolicy: new FrameTxSponsoredGossipPolicy());
+            Transaction better = Build.A.Transaction.WithGasPrice(1000.GWei).SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyB).TestObject;
+            EnsureSenderBalance(better);
+            Assert.That(_txPool.SubmitTx(better, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+            ITxPoolPeer peer = GetPeer(TestItem.PublicKeyC);
+            _txPool.AddPeer(peer);
+            Transaction tx = sponsored
+                ? SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD)
+                : SelfPayingFrameTx(nonce: 0, feePerGas: 1_000_000_000);
+            EnsureSenderBalance(payer, MaxCostOf(tx));
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.PersistentBroadcast),
+                    Is.EqualTo(sponsored ? AcceptTxResult.FeeTooLowToCompete : AcceptTxResult.Accepted));
+                Assert.That(_txPool.GetPendingTransactions().Select(static pending => pending.Transaction), Is.EqualTo(new[] { better }));
+                Assert.That(_txPool.GetOwnPendingTransactions().Select(static own => own.Transaction), sponsored ? Is.Empty : Is.EqualTo(new[] { tx }));
+                peer.Received(sponsored ? 0 : 1).SendNewTransaction(tx);
+            }
+        }
+
         // A prefix that approves and then fails a later filter cost the full validation, so the sending peer pays for it;
         // a duplicate is turned away before any validation work and costs it nothing.
         [TestCase(true, TestName = "SubmitOwnedTx_ChargesThePeer_ForARejectionAfterProofsAndSimulation")]

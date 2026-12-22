@@ -996,6 +996,42 @@ public class TxBroadcasterTests
         }
     }
 
+    // A withheld tx is never sent, so keeping it for rebroadcast would spend the per-head quota (one tx here) on it and
+    // starve the node's other local txs.
+    [Test]
+    public void Does_not_keep_a_withheld_tx_for_rebroadcast()
+    {
+        _broadcaster = new TxBroadcaster(_comparer, TimerFactory.Default, _txPoolConfig, _headInfo, _logManager, new FrameTxSponsoredGossipPolicy());
+        _headInfo.CurrentBaseFee = 0.GWei;
+        Transaction ordinary = Build.A.Transaction.WithGasPrice(1.GWei).SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyB).TestObject;
+        Transaction sponsored = new()
+        {
+            Type = TxType.FrameTx,
+            ChainId = _specProvider.ChainId,
+            SenderAddress = TestItem.AddressA,
+            Frames =
+            [
+                new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecution, target: null, gasLimit: 50_000, UInt256.Zero, Array.Empty<byte>()),
+                new TxFrame(FrameMode.Verify, FrameFlags.ApprovePayment, TestItem.AddressD, gasLimit: 0, UInt256.Zero, Array.Empty<byte>()),
+            ],
+            GasLimit = 100_000,
+            GasPrice = 10.GWei,
+            MaxFee = (UInt256)1_000_000 * 10.GWei,
+            DecodedMaxFeePerGas = 10.GWei,
+        };
+        sponsored.Hash = sponsored.CalculateHash();
+
+        bool keptOrdinary = _broadcaster.Broadcast(ordinary, true);
+        bool keptSponsored = _broadcaster.Broadcast(sponsored, true);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(keptOrdinary, Is.True);
+            Assert.That(keptSponsored, Is.False);
+            Assert.That(_broadcaster.GetPersistentTxsToSend().TransactionsToSend, Is.EqualTo(new[] { ordinary }));
+        }
+    }
+
     [Test]
     public void Timer_announces_each_gossipable_tx_once_to_every_peer()
     {
