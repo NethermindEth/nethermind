@@ -134,7 +134,6 @@ public class SyncDispatcherTests
         {
         }
 
-        public override bool IsFinished => false;
         public override string FeedName => nameof(TestSyncFeed);
 
         private int _pendingRequests;
@@ -657,7 +656,6 @@ public class SyncDispatcherTests
         public TaskCompletionSource Accounted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public override bool IsMultiFeed => false;
         public override AllocationContexts Contexts => context;
-        public override bool IsFinished => false;
         public override string FeedName => nameof(OneBatchFeed<T>);
         public override void SyncModeSelectorOnChanged(SyncMode current) { }
         public override async Task<T> PrepareRequest(CancellationToken token = default)
