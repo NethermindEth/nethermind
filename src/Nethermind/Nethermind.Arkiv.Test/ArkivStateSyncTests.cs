@@ -100,7 +100,8 @@ public sealed class ArkivStateSyncTests : RabdiTestBase
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            // Not there when the test is ignored (RabdiFixture.IgnoreOnWindows).
+            if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
         }
     });
 
