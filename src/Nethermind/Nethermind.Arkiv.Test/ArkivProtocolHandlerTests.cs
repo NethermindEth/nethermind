@@ -11,7 +11,6 @@ using DotNetty.Buffers;
 using Nethermind.Arkiv.Sync;
 using Nethermind.Blockchain;
 using Nethermind.Consensus.Scheduler;
-using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Db;
 using Nethermind.Logging;
