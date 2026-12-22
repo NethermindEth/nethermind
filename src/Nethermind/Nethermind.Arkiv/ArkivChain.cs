@@ -10,7 +10,6 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Api;
-using Nethermind.Arkiv.Execution;
 using Nethermind.Arkiv.Native;
 using Nethermind.Blockchain;
 using Nethermind.Core;

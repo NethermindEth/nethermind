@@ -12,7 +12,6 @@ using System.Runtime.Loader;
 using System.Text;
 using System.Threading.Tasks;
 using Autofac;
-using Nethermind.Api;
 using Nethermind.Api.Extensions;
 using Nethermind.Arkiv.Native;
 using Nethermind.Arkiv.Sync;
