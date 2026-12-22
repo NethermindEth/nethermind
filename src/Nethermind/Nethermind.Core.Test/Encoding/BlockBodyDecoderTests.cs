@@ -306,8 +306,8 @@ public class BlockTransactionCountLimitTests
     [TearDown]
     public void RestoreBlockGas() => RlpLimit.InitMaxBlockGas(_maxBlockGas);
 
-    [TestCase(1_000_000_000ul, 111_112)]
-    [TestCase(20_000_000_000_000ul, int.MaxValue - 3)]
+    [TestCase(1_000_000_000ul, 83_334)]
+    [TestCase(30_000_000_000_000ul, int.MaxValue - 3)]
     [TestCase(ulong.MaxValue, int.MaxValue - 3)]
     public void Transaction_count_limit_derives_from_the_block_gas_ceiling(ulong maxBlockGas, int expectedLimit)
     {
