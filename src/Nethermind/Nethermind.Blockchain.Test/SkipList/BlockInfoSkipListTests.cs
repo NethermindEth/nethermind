@@ -53,6 +53,12 @@ public class BlockInfoSkipListTests
         /// oldest ones missing so that only the stored total difficulty can answer for them.
         /// </summary>
         Legacy,
+
+        /// <summary>
+        /// Total difficulty an earlier version stored at the anchor alone, with the headers stored from a few blocks
+        /// below it, so that a skip over the anchor lands on a block with nothing stored.
+        /// </summary>
+        LegacyAboveMissingHeaders,
     }
 
     [Test, MaxTime(Timeout.MaxTestTime)]
@@ -96,6 +102,11 @@ public class BlockInfoSkipListTests
             context.Store(chain[AnchorNumber..(AnchorNumber + 1)], Insertion.Lazy);
             context.Store(chain[(AnchorNumber + 1)..], insertion);
         }
+        else if (anchor == Anchor.LegacyAboveMissingHeaders)
+        {
+            context.Levels.PersistLevel(AnchorNumber, new ChainLevelInfo(true, new BlockInfo(chain[AnchorNumber].Hash!, Sum(chain, 0, AnchorNumber))));
+            context.Store(chain[(AnchorNumber - 7)..], insertion);
+        }
         else
         {
             context.Store(chain[(anchor == Anchor.SyncPivot ? AnchorNumber - 10 : 0)..], insertion);
@@ -106,6 +117,7 @@ public class BlockInfoSkipListTests
             Anchor.SyncPivot => n < AnchorNumber ? null : AnchorTotalDifficulty + Sum(chain, AnchorNumber + 1, n),
             Anchor.Fixed => n < AnchorNumber ? Sum(chain, 0, n) : AnchorTotalDifficulty + Sum(chain, AnchorNumber + 1, n),
             Anchor.Zero => UInt256.Zero,
+            Anchor.LegacyAboveMissingHeaders => n < AnchorNumber ? null : Sum(chain, 0, n),
             _ => Sum(chain, 0, n),
         });
     }

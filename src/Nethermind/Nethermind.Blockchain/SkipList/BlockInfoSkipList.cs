@@ -135,6 +135,8 @@ public sealed class BlockInfoSkipList(
     private UInt256? WalkTotalDifficulty(ulong number, ValueHash256 hash)
     {
         UInt256 accumulated = UInt256.Zero;
+        (ulong Number, ValueHash256 Hash, UInt256 Accumulated)? hopStart = null;
+        bool mustStep = false;
         while (true)
         {
             // Checked before the header, which a database written by an earlier version may not have.
@@ -142,23 +144,36 @@ public sealed class BlockInfoSkipList(
 
             BlockInfoSkipListEntry? entry = TryLoad(number, hash);
             BlockHeader? current = entry is null ? FindHeader(hash, number) : null;
-            if (entry is null && current is null) return null;
+            if (entry is null && current is null)
+            {
+                if (hopStart is not { } start) return null;
+
+                // The skip landed below the stored headers, past a total difficulty an earlier version stored
+                // between them, so step through the skipped blocks instead.
+                (number, hash, accumulated) = start;
+                hopStart = null;
+                mustStep = true;
+                continue;
+            }
 
             UInt256 difficulty = entry?.Difficulty ?? current!.Difficulty;
             if (strategy.GetTotalDifficulty(number, hash, difficulty) is { } anchorTotalDifficulty) return anchorTotalDifficulty + accumulated;
             if (number == 0) return null;
 
             ulong skipNumber = GetSkipNumber(number);
-            if (strategy.GetHighestAnchorNumberBelow(number) > skipNumber || (entry ??= BuildEntry(current!)) is not { } skipEntry)
+            if (mustStep || strategy.GetHighestAnchorNumberBelow(number) > skipNumber || (entry ??= BuildEntry(current!)) is not { } skipEntry)
             {
                 // Skipping would jump over an anchor, or a header the skip spans is missing, as below the total
                 // difficulty an earlier version stored, so step to the parent.
+                hopStart = null;
+                mustStep = false;
                 accumulated += difficulty;
                 number--;
                 hash = entry?.ParentHash ?? current!.ParentHash!.ValueHash256;
             }
             else
             {
+                hopStart = (number, hash, accumulated);
                 accumulated += skipEntry.SkipDifficulty;
                 number = skipNumber;
                 hash = skipEntry.SkipHash;
