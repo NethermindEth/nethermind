@@ -536,6 +536,33 @@ public class SnapSstIngestionTests
         }
     }
 
+    /// <summary>The files of a split batch are ingested in one call, so a damaged later file leaves the earlier ranges out too.</summary>
+    [Test]
+    public void A_failed_ingest_of_a_split_batch_commits_none_of_its_files()
+    {
+        byte[] first = new byte[52];
+        byte[] second = new byte[52];
+        BinaryPrimitives.WriteInt32BigEndian(second, 1);
+        using TempPath directory = TempPath.GetTempDirectory();
+        using IColumnsDb<FlatDbColumns> db = Open(directory.Path);
+        IDb column = db.GetColumnDb(FlatDbColumns.Storage);
+        string stagingDir = SnapSstIngestion.StagingDirOf((ISstIngestible)column);
+
+        using ISstIngestWriteBatch batch = ((ISstIngestible)column).StartSstIngestBatch(stagingDir, splitPrefixBits: 32);
+        batch.PutSpan(first, [1]);
+        batch.PutSpan(second, [2]);
+        Assert.That(batch.Seal().Files, Is.EqualTo(2));
+        string last = Directory.GetFiles(stagingDir).MaxBy(static file => int.Parse(System.IO.Path.GetFileNameWithoutExtension(file).Split('_')[^1]))!;
+        File.WriteAllBytes(last, new byte[(int)new FileInfo(last).Length]);
+
+        Assert.That(batch.Ingest, Throws.Exception);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(column.Get(first), Is.Null);
+            Assert.That(column.Get(second), Is.Null);
+        }
+    }
+
     /// <summary>
     /// A key written behind what the bucket ingested before, as a trie node parent written after its children, overlaps
     /// the earlier file; cut off into a file of its own, it leaves the rest of the batch free to land in the last level.

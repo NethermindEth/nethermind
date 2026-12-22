@@ -59,4 +59,5 @@ public interface ISstIngestWriteBatch : IWriteBatch
 /// <param name="Deletes">The keys of <paramref name="Entries"/> written as deletes.</param>
 /// <param name="FileBytes">The size of the files.</param>
 /// <param name="Files">The number of files.</param>
-public readonly record struct SstSealStats(long Entries, long Deletes, long FileBytes, int Files);
+/// <param name="HighestKey">The highest key written, null when none was.</param>
+public readonly record struct SstSealStats(long Entries, long Deletes, long FileBytes, int Files, byte[]? HighestKey = null);

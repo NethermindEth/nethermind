@@ -257,7 +257,10 @@ internal sealed class SstIngestWriteBatch(ColumnDb columnDb, string stagingDir, 
         SstSealStats stats;
         try
         {
-            stats = WriteFiles(comparer, sorted, FirstAbove(comparer, sorted, splitAfter));
+            stats = WriteFiles(comparer, sorted, FirstAbove(comparer, sorted, splitAfter)) with
+            {
+                HighestKey = comparer.KeyOf(in sorted[_count - 1]).ToArray()
+            };
         }
         catch
         {
@@ -295,7 +298,7 @@ internal sealed class SstIngestWriteBatch(ColumnDb columnDb, string stagingDir, 
     /// <remarks>Writes of one key share a range and a side of the cut, so they never land in different files.</remarks>
     private SstSealStats WriteFiles(EntryComparer comparer, Entry[] sorted, int firstAbove)
     {
-        if (splitPrefixBits == 0)
+        if (splitPrefixBits == 0 || (_count > 0 && RangeOf(in sorted[0]) == RangeOf(in sorted[_count - 1])))
         {
             return firstAbove > 0 && firstAbove < _count
                 ? Sum(WriteFile(comparer, sorted, 0, firstAbove), WriteFile(comparer, sorted, firstAbove, _count))

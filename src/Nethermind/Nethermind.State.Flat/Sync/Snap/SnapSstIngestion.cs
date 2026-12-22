@@ -245,7 +245,7 @@ public sealed class SnapSstIngestion
         public readonly bool IsIndexed;
         public readonly int SplitPrefixBits;
         public readonly bool SplitsFiles;
-        // Whether batches keep their key range: leaf reads check it, and the cut at the ingested keys needs the highest key.
+        // Whether batches keep their key range, which leaf reads check.
         public readonly bool TracksRange;
         public readonly int EntryOverhead;
         public readonly long BucketBytes;
@@ -267,7 +267,7 @@ public sealed class SnapSstIngestion
             // Storage and storage trie node keys start with the account prefix.
             SplitsFiles = owner._accountRangeBits > 0;
             SplitPrefixBits = column is FlatDbColumns.Storage or FlatDbColumns.StorageNodes ? owner._accountRangeBits : 0;
-            TracksRange = !indexed || SplitsFiles;
+            TracksRange = !indexed;
             EntryOverhead = indexed ? IndexedEntryOverhead : SnapSstIngestion.EntryOverhead;
             // Trie node buckets are half the size, which keeps the buffers of all four columns within about 3 GiB.
             BucketBytes = indexed ? owner._bucketBytes / 2 : owner._bucketBytes;
@@ -299,13 +299,14 @@ public sealed class SnapSstIngestion
             BucketOf(key).Put(key, value, isDelete);
         }
 
-        public void Ingest(ISstIngestWriteBatch batch, ReadOnlySpan<byte> splitAfter)
+        public SstSealStats Ingest(ISstIngestWriteBatch batch, ReadOnlySpan<byte> splitAfter)
         {
             long start = Stopwatch.GetTimestamp();
             SstSealStats seal = batch.Seal(splitAfter);
             long sealedAt = Stopwatch.GetTimestamp();
             batch.Ingest();
             Stats.OnIngested(seal, sealedAt - start, Stopwatch.GetTimestamp() - sealedAt);
+            return seal;
         }
     }
 
@@ -427,8 +428,8 @@ public sealed class SnapSstIngestion
                     {
                         if (column.SplitsFiles)
                         {
-                            column.Ingest(oldest.Writes, _highWaterMark);
-                            if (oldest.Max.SequenceCompareTo(_highWaterMark) > 0) _highWaterMark = oldest.Max.ToArray();
+                            SstSealStats seal = column.Ingest(oldest.Writes, _highWaterMark);
+                            if (seal.HighestKey is { } highest && highest.AsSpan().SequenceCompareTo(_highWaterMark) > 0) _highWaterMark = highest;
                         }
                         else column.Ingest(oldest.Writes, default);
                     }
