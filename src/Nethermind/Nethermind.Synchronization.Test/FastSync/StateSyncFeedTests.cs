@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
@@ -556,9 +557,9 @@ namespace Nethermind.Synchronization.Test.FastSync
             state.Set(TestItem.KeccakC, Build.An.Account.WithNonce(1).TestObject);
             state.Commit();
 
-            TrackingTreeSyncStore? trackingStore = null;
+            TrackingTreeSyncStoreCounters trackingCounters = new();
             await using IContainer container = PrepareDownloader(remote, configureBuilder: builder =>
-                builder.AddDecorator<ITreeSyncStore>((_, inner) => trackingStore = new TrackingTreeSyncStore(inner, [])));
+                builder.AddDecorator<ITreeSyncStore>((_, inner) => new TrackingTreeSyncStore(inner, trackingCounters)));
             container.Resolve<ISyncConfig>().StaticSnapPivot = staticPivot;
             if (staticPivot)
             {
@@ -603,8 +604,8 @@ namespace Nethermind.Synchronization.Test.FastSync
                 {
                     Assert.That(ctx.TreeFeed.IsRootSaved, Is.False);
                     Assert.That(ctx.TreeFeed.IsSyncRoundFinished(), Is.False);
-                    Assert.That(trackingStore!.FinalizedCount, Is.Zero);
-                    Assert.That(trackingStore.SavedStateRoots, Is.Zero);
+                    Assert.That(trackingCounters.FinalizedCount, Is.Zero);
+                    Assert.That(trackingCounters.SavedStateRoots, Is.Zero);
                 }
 
                 if (i < sameRootResets) ctx.TreeFeed.ResetStateRoot();
@@ -616,8 +617,8 @@ namespace Nethermind.Synchronization.Test.FastSync
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(ctx.TreeFeed.IsRootSaved, Is.True);
-                Assert.That(trackingStore!.FinalizedCount, Is.EqualTo(1));
-                Assert.That(trackingStore.SavedStateRoots, Is.EqualTo(1));
+                Assert.That(trackingCounters.FinalizedCount, Is.EqualTo(1));
+                Assert.That(trackingCounters.SavedStateRoots, Is.EqualTo(1));
             }
         }
 
@@ -633,12 +634,11 @@ namespace Nethermind.Synchronization.Test.FastSync
             state.Set(TestItem.KeccakB, Build.An.Account.WithNonce(2).TestObject);
             state.Commit();
 
-            List<ValueHash256> clearedAddresses = [];
+            TrackingTreeSyncStoreCounters trackingCounters = new();
 
             await using IContainer container = PrepareDownloader(remote, configureBuilder: builder =>
             {
-                builder.AddDecorator<ITreeSyncStore>((ctx, inner) =>
-                    new TrackingTreeSyncStore(inner, clearedAddresses));
+                builder.AddDecorator<ITreeSyncStore>((_, inner) => new TrackingTreeSyncStore(inner, trackingCounters));
             });
             IStateSyncTestOperation local = container.Resolve<IStateSyncTestOperation>();
 
@@ -656,7 +656,7 @@ namespace Nethermind.Synchronization.Test.FastSync
             await ActivateAndWait(ctx);
 
             local.CompareTrees(remote, _logger, "END");
-            Assert.That(clearedAddresses, Does.Contain(TestItem.KeccakA.ValueHash256), "EnsureStorageEmpty should be called for account with empty storage root in UpdatedStorages");
+            Assert.That(trackingCounters.ClearedAddresses, Does.Contain(TestItem.KeccakA.ValueHash256), "EnsureStorageEmpty should be called for account with empty storage root in UpdatedStorages");
         }
 
         [Test]
@@ -671,12 +671,11 @@ namespace Nethermind.Synchronization.Test.FastSync
             state.Set(TestItem.KeccakB, Build.An.Account.WithNonce(2).TestObject);
             state.Commit();
 
-            List<ValueHash256> clearedAddresses = [];
+            TrackingTreeSyncStoreCounters trackingCounters = new();
 
             await using IContainer container = PrepareDownloader(remote, configureBuilder: builder =>
             {
-                builder.AddDecorator<ITreeSyncStore>((ctx, inner) =>
-                    new TrackingTreeSyncStore(inner, clearedAddresses));
+                builder.AddDecorator<ITreeSyncStore>((_, inner) => new TrackingTreeSyncStore(inner, trackingCounters));
             });
             IStateSyncTestOperation local = container.Resolve<IStateSyncTestOperation>();
 
@@ -692,13 +691,11 @@ namespace Nethermind.Synchronization.Test.FastSync
             await ActivateAndWait(ctx);
 
             local.CompareTrees(remote, _logger, "END");
-            Assert.That(clearedAddresses, Does.Contain(TestItem.KeccakA.ValueHash256), "EnsureStorageEmpty should be called when the account no longer exists in final state");
+            Assert.That(trackingCounters.ClearedAddresses, Does.Contain(TestItem.KeccakA.ValueHash256), "EnsureStorageEmpty should be called when the account no longer exists in final state");
         }
 
-        private class TrackingTreeSyncStore(ITreeSyncStore inner, List<ValueHash256> clearedAddresses) : ITreeSyncStore
+        private sealed class TrackingTreeSyncStore(ITreeSyncStore inner, TrackingTreeSyncStoreCounters counters) : ITreeSyncStore
         {
-            public int SavedStateRoots { get; private set; }
-            public int FinalizedCount { get; private set; }
             public bool NodeExists(Hash256? address, in TreePath path, in ValueHash256 hash) => inner.NodeExists(address, path, hash);
             public bool NodeExists(Hash256? address, in TreePath path, in ValueHash256 hash, out bool mayHaveMismatchedNode) =>
                 inner.NodeExists(address, path, hash, out mayHaveMismatchedNode);
@@ -707,16 +704,16 @@ namespace Nethermind.Synchronization.Test.FastSync
             public void RemoveMismatchedNode(Hash256? address, in TreePath path, in ValueHash256 hash) => inner.RemoveMismatchedNode(address, path, hash);
             public void SaveNode(Hash256? address, in TreePath path, in ValueHash256 hash, ReadOnlySpan<byte> data)
             {
-                if (address is null && path.Length == 0) SavedStateRoots++;
+                if (address is null && path.Length == 0) counters.RecordSavedStateRoot();
                 inner.SaveNode(address, path, hash, data);
             }
             public void InvalidateNode(Hash256? address, in TreePath path, in ValueHash256 hash, TrieNode node) =>
                 inner.InvalidateNode(address, path, hash, node);
             public bool InvalidatesNodes => inner.InvalidatesNodes;
-            public void EnsureStorageEmpty(in ValueHash256 address) { clearedAddresses.Add(address); inner.EnsureStorageEmpty(address); }
+            public void EnsureStorageEmpty(in ValueHash256 address) { counters.RecordClearedAddress(in address); inner.EnsureStorageEmpty(address); }
             public void FinalizeSync(BlockHeader pivotHeader)
             {
-                FinalizedCount++;
+                counters.RecordFinalized();
                 inner.FinalizeSync(pivotHeader);
             }
             public bool HasStagedRoot(BlockHeader pivotHeader) => inner.HasStagedRoot(pivotHeader);
@@ -724,6 +721,23 @@ namespace Nethermind.Synchronization.Test.FastSync
             public void ReleaseVerifiedRoot() => inner.ReleaseVerifiedRoot();
             public bool VerifyState(BlockHeader pivotHeader, CancellationToken cancellationToken) => inner.VerifyState(pivotHeader, cancellationToken);
             public ITreeSyncVerificationContext CreateVerificationContext(byte[] rootNodeData) => inner.CreateVerificationContext(rootNodeData);
+        }
+
+        private sealed class TrackingTreeSyncStoreCounters
+        {
+            private readonly ConcurrentQueue<ValueHash256> _clearedAddresses = new();
+            private int _savedStateRoots;
+            private int _finalizedCount;
+
+            public int SavedStateRoots => Volatile.Read(ref _savedStateRoots);
+            public int FinalizedCount => Volatile.Read(ref _finalizedCount);
+            public IEnumerable<ValueHash256> ClearedAddresses => _clearedAddresses;
+
+            public void RecordSavedStateRoot() => Interlocked.Increment(ref _savedStateRoots);
+
+            public void RecordFinalized() => Interlocked.Increment(ref _finalizedCount);
+
+            public void RecordClearedAddress(in ValueHash256 address) => _clearedAddresses.Enqueue(address);
         }
 
         [Test]

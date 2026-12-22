@@ -1707,7 +1707,14 @@ public class SnapRecoveryTests
             bool enableSnapDoubleWriteCheck = true)
         {
             Container = new ContainerBuilder()
-                .AddModule(new TestSynchronizerModule(new TestSyncConfig { SnapSyncAccountRangePartitionCount = 1, MaxProcessingThreads = 1, AllocationSlots = allocationSlots, EnableSnapDoubleWriteCheck = enableSnapDoubleWriteCheck }))
+                .AddModule(new TestSynchronizerModule(new TestSyncConfig { SnapSyncAccountRangePartitionCount = 1, AllocationSlots = allocationSlots, EnableSnapDoubleWriteCheck = enableSnapDoubleWriteCheck }))
+                // Override TestEnvironmentModule's worker count: cancellation coverage requires the second
+                // response to wait behind the blocked first.
+                .AddDecorator<ISyncConfig>(static (_, config) =>
+                {
+                    config.MaxProcessingThreads = 1;
+                    return config;
+                })
                 .WithSuggestedHeaderOfStateRoot(root ?? Keccak.EmptyTreeHash)
                 .AddSingleton<TimeProvider>(Clock)
                 .AddSingleton<INetworkConfig>(new NetworkConfig())
