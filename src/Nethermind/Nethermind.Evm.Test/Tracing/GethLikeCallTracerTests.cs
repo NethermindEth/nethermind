@@ -2603,6 +2603,60 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
         }
     }
 
+    /// <remarks>The creating frame pays for the new account, so the creation's own state gas is its code deposit.</remarks>
+    [Test]
+    public void Call_trace_reports_the_state_gas_of_a_nested_creation([Values] bool reservoirFunded)
+    {
+        const int codeLength = 3;
+        const ulong reservoir = 1_000_000;
+        IReleaseSpec spec = MainnetSpecProvider.Instance.GetSpec(MainnetSpecProvider.AmsterdamActivation);
+        byte[] code = Prepare.EvmCode.Create(Prepare.EvmCode.ForInitOf(new byte[codeLength]).Done, 0).Op(Instruction.STOP).Done;
+        (Block block, Transaction tx) = PrepareTx(MainnetSpecProvider.AmsterdamActivation,
+            Eip7825Constants.DefaultTxGasLimitCap + (reservoirFunded ? reservoir : 0), code, blockGasLimit: 2 * Eip7825Constants.DefaultTxGasLimitCap);
+        using NativeCallTracer tracer = new(tx, spec, GetGethTraceOptions(null));
+
+        _processor.Execute(tx, new BlockExecutionContext(block.Header, spec), tracer);
+
+        using GethLikeTxTrace result = tracer.BuildResult();
+        using JsonDocument json = JsonDocument.Parse(JsonSerializer.Serialize(result.CustomTracerResult!.Value, SerializerOptions));
+        JsonElement create = json.RootElement.GetProperty("calls")[0];
+        const ulong deposit = (ulong)GasCostOf.CodeDepositState * codeLength;
+        // The init code's four pushes and its MSTORE of the first memory word, then the execution charge of a one-word deposit.
+        const ulong execution = 5 * GasCostOf.VeryLow + GasCostOf.Memory + GasCostOf.CodeDepositExecutionPerWord;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(create.TryGetProperty("error", out _), Is.False);
+            Assert.That(create.GetProperty("stateGasUsed").GetString(), Is.EqualTo($"0x{deposit:x}"));
+            Assert.That(create.GetProperty("regularGasUsed").GetString(), Is.EqualTo($"0x{execution:x}"));
+            Assert.That(create.GetProperty("gasUsed").GetString(), Is.EqualTo($"0x{execution + (reservoirFunded ? 0 : deposit):x}"));
+            Assert.That(create.GetProperty("stateGasReservoir").GetString(),
+                Is.EqualTo(reservoirFunded ? $"0x{reservoir - (ulong)GasCostOf.CreateState:x}" : "0x0"));
+        }
+    }
+
+    [Test]
+    public void Call_trace_reports_a_selfdestruct_frame_without_gas_on_Amsterdam()
+    {
+        IReleaseSpec spec = MainnetSpecProvider.Instance.GetSpec(MainnetSpecProvider.AmsterdamActivation);
+        // The beneficiary is new, so the opcode draws state gas from a reservoir that stays funded.
+        byte[] code = Prepare.EvmCode.PushData(TestItem.AddressF).Op(Instruction.SELFDESTRUCT).Done;
+        (Block block, Transaction tx) = PrepareTx(MainnetSpecProvider.AmsterdamActivation, Eip7825Constants.DefaultTxGasLimitCap + 1_000_000, code,
+            blockGasLimit: 2 * Eip7825Constants.DefaultTxGasLimitCap);
+        using NativeCallTracer tracer = new(tx, spec, GetGethTraceOptions(null));
+
+        _processor.Execute(tx, new BlockExecutionContext(block.Header, spec), tracer);
+
+        using GethLikeTxTrace result = tracer.BuildResult();
+        using JsonDocument json = JsonDocument.Parse(JsonSerializer.Serialize(result.CustomTracerResult!.Value, SerializerOptions));
+        JsonElement frame = json.RootElement.GetProperty("calls")[0];
+        string[] gasFields = ["gas", "gasUsed", "regularGasUsed", "stateGasUsed", "stateGasReservoir"];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(frame.GetProperty("type").GetString(), Is.EqualTo("SELFDESTRUCT"));
+            Assert.That(gasFields.Select(field => frame.GetProperty(field).GetString()), Is.All.EqualTo("0x0"));
+        }
+    }
+
     [Test]
     public void Test_CallTrace_Amsterdam_SubFrames_OmitTransactionSettlement()
     {
