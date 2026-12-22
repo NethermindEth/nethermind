@@ -4,6 +4,7 @@
 using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -372,7 +373,9 @@ public sealed partial class ArkivChain : IDisposable
         {
             ReopenAfterFailedRollback();
             RecoverPending();
-            if (TryGetReplayed(block, commit, out ArkivBlockResult replayed)) return new ArkivImport(this, block, replayed, held: false);
+            // The cached result of a block the store has gone past. One cached for the block right above the recorded head, by a
+            // failed adoption or on an earlier branch, does not mean that the store took it.
+            if (!(commit && block.ParentHash == Head.Hash) && TryGetResult(block.Hash!, out ArkivBlockResult? replayed)) return new ArkivImport(this, block, replayed, held: false);
             if (!commit) return new ArkivImport(this, block, DryRun(block), held: false);
             return new ArkivImport(this, block, HoldForImport(block).Result, held: true);
         }
@@ -402,19 +405,6 @@ public sealed partial class ArkivChain : IDisposable
             if (_config.HoldHeadBlock) _db.PutSpan(Key(ResultPrefix, block.Hash!.Bytes), held.Encoded);
             else AdoptHeld(block.Header, held);
         }
-    }
-
-    /// <summary>The cached result of a block the store has gone past, answered without executing it again.</summary>
-    /// <remarks>
-    /// Not for a committing run of the block right above the recorded head: a result cached for that one, by a failed
-    /// adoption or on an earlier branch, does not mean that the store took it.
-    /// </remarks>
-    private bool TryGetReplayed(Block block, bool commit, out ArkivBlockResult result)
-    {
-        result = null!;
-        if (!TryGetResultBytes(block.Hash!, out byte[]? encoded) || (commit && block.ParentHash == Head.Hash)) return false;
-        result = ArkivBlockResult.Decode(encoded);
-        return true;
     }
 
     /// <summary>Commits the parent of the block <paramref name="header"/> describes if it is not the store's head yet: a build runs over committed state.</summary>
@@ -674,21 +664,10 @@ public sealed partial class ArkivChain : IDisposable
         }
     }
 
-    public bool TryGetResult(Hash256 blockHash, out ArkivBlockResult result)
+    public bool TryGetResult(Hash256 blockHash, [NotNullWhen(true)] out ArkivBlockResult? result)
     {
-        if (TryGetResultBytes(blockHash, out byte[]? bytes))
-        {
-            result = ArkivBlockResult.Decode(bytes);
-            return true;
-        }
-        result = null!;
-        return false;
-    }
-
-    private bool TryGetResultBytes(Hash256 blockHash, out byte[] bytes)
-    {
-        bytes = _db.Get(Key(ResultPrefix, blockHash.Bytes))!;
-        return bytes is not null;
+        result = _db.Get(Key(ResultPrefix, blockHash.Bytes)) is { } encoded ? ArkivBlockResult.Decode(encoded) : null;
+        return result is not null;
     }
 
     private void StagePending(BlockHeader header, byte[] encoded)
@@ -720,12 +699,11 @@ public sealed partial class ArkivChain : IDisposable
             return;
         }
 
-        if (!TryGetResultBytes(hash, out byte[]? encoded))
+        if (!TryGetResult(hash, out ArkivBlockResult? result))
         {
             throw new InvalidDataException($"Arkiv: native head {hash} has no staged block result");
         }
 
-        ArkivBlockResult result = ArkivBlockResult.Decode(encoded);
         DropHolds(number);
         CommitMetadata(number, hash, result);
         MaybeCheckpoint(number);

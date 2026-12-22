@@ -581,14 +581,14 @@ public class ArkivChainTests : RabdiTestBase
 
         using ArkivChain reopened = Open(checkpointInterval: block.Number, holdHeadBlock: true, blockTree: blockTree);
         reopened.Checkpointing.Wait();
-        bool resultFound = reopened.TryGetResult(block.Hash!, out ArkivBlockResult result);
+        bool resultFound = reopened.TryGetResult(block.Hash!, out ArkivBlockResult? result);
         Assert.That(resultFound, Is.True);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(reopened.Head, Is.EqualTo((block.Number, block.Hash!)));
             Assert.That(NativeTag(reopened), Is.EqualTo(block.Hash!));
             Assert.That(Directory.Exists(checkpoint), Is.True, "the copy of the recovered block is made");
-            Assert.That(result.StateRoot, Is.EqualTo(block.StateRoot!));
+            Assert.That(result!.StateRoot, Is.EqualTo(block.StateRoot!));
         }
         Assert.That(result.Entities, Is.Not.Empty);
 
@@ -767,8 +767,8 @@ public class ArkivChainTests : RabdiTestBase
             Assert.That(balance, Is.GreaterThanOrEqualTo(transfer.Value));
 
             // The block reports both, with the store's values: they are what the account trie mirrors.
-            Assert.That(chain.TryGetResult(block.Hash!, out ArkivBlockResult result), Is.True);
-            Assert.That(result.Accounts, Does.Contain(new ArkivAccount(transfer.SenderAddress!, chain.Account(transfer.SenderAddress!).Balance, nonce)));
+            Assert.That(chain.TryGetResult(block.Hash!, out ArkivBlockResult? result), Is.True);
+            Assert.That(result!.Accounts, Does.Contain(new ArkivAccount(transfer.SenderAddress!, chain.Account(transfer.SenderAddress!).Balance, nonce)));
             Assert.That(result.Accounts, Does.Contain(new ArkivAccount(transfer.To!, balance, chain.Account(transfer.To!).Nonce)));
         }
     }

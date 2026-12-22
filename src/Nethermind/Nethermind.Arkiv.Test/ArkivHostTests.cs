@@ -94,10 +94,10 @@ public sealed class ArkivHostTests
 
         Block block = await host.ProduceAndImport(transfer);
 
-        Assert.That(host.Chain.TryGetResult(block.Hash!, out ArkivBlockResult result), Is.True);
+        Assert.That(host.Chain.TryGetResult(block.Hash!, out ArkivBlockResult? result), Is.True);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(result.Accounts.Select(static a => a.Address), Does.Contain(Sender.Address).And.Contain(fresh));
+            Assert.That(result!.Accounts.Select(static a => a.Address), Does.Contain(Sender.Address).And.Contain(fresh));
             foreach (ArkivAccount account in result.Accounts)
             {
                 Assert.That(host.TrieAccount(block.Header, account.Address), Is.EqualTo((true, account.Balance, account.Nonce)), $"{account.Address}");
@@ -255,8 +255,8 @@ public sealed class ArkivHostTests
         {
             Assert.That(receipt.StatusCode, Is.EqualTo(StatusCode.Success));
             Assert.That(block.BlobGasUsed, Is.EqualTo((ulong)(tx.BlobVersionedHashes?.Length ?? 0) * Eip4844Constants.GasPerBlob));
-            Assert.That(host.Chain.TryGetResult(block.Hash!, out ArkivBlockResult result), Is.True);
-            Assert.That(result.StateRoot, Is.EqualTo(block.StateRoot));
+            Assert.That(host.Chain.TryGetResult(block.Hash!, out ArkivBlockResult? result), Is.True);
+            Assert.That(result?.StateRoot, Is.EqualTo(block.StateRoot));
             Assert.That(host.TrieAccount(block.Header, Sender.Address).Nonce, Is.EqualTo(1));
         }
     }

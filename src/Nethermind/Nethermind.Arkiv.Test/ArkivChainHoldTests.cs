@@ -74,11 +74,11 @@ public class ArkivChainHoldTests : RabdiTestBase
         }
 
         using ArkivChain reopened = Open(checkpointInterval: 50);
-        bool kept = reopened.TryGetResult(B(51).Hash!, out ArkivBlockResult result);
+        bool kept = reopened.TryGetResult(B(51).Hash!, out ArkivBlockResult? result);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(kept, Is.True, "the archived result of 51 survives the withdrawn intent");
-            Assert.That(kept ? result.StateRoot : null, Is.EqualTo(B(51).StateRoot!));
+            Assert.That(result?.StateRoot, Is.EqualTo(B(51).StateRoot!));
             AssertHead(reopened, B(50));
             Assert.That(_db[PendingKey], Is.Null);
         }
@@ -116,8 +116,8 @@ public class ArkivChainHoldTests : RabdiTestBase
 
             _db.Syncs.Clear();
             Hash256 root = chain.Execute(last, commit: true).StateRoot;
-            Assert.That(chain.TryGetResult(block.Hash!, out ArkivBlockResult result), Is.True);
-            ArkivEntitySnapshot created = result.Entities.First(e => e.Json is not null);
+            Assert.That(chain.TryGetResult(block.Hash!, out ArkivBlockResult? result), Is.True);
+            ArkivEntitySnapshot created = result!.Entities.First(e => e.Json is not null);
             (bool found, JsonElement? entity) = chain.EntityAt(created.Key, block.Number);
             using (Assert.EnterMultipleScope())
             {

@@ -4,6 +4,7 @@
 using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Text.Json;
 using Nethermind.Arkiv.Native;
@@ -60,7 +61,7 @@ public sealed partial class ArkivChain
         ulong? missing = null;
         foreach (BlockHeader block in path)
         {
-            if (block.Hash is not { } hash || !TryGetCachedEntities(block, hash, out ArkivBlockResult result))
+            if (block.Hash is not { } hash || !TryGetCachedEntities(block, hash, out ArkivBlockResult? result))
             {
                 missing = block.Number;
                 break;
@@ -75,19 +76,17 @@ public sealed partial class ArkivChain
     }
 
     /// <summary>The block's cached result, if it decodes and reaches the header's state root.</summary>
-    private bool TryGetCachedEntities(BlockHeader header, Hash256 hash, out ArkivBlockResult result)
+    private bool TryGetCachedEntities(BlockHeader header, Hash256 hash, [NotNullWhen(true)] out ArkivBlockResult? result)
     {
-        result = null!;
-        if (header.StateRoot is not { } expectedRoot || !TryGetResultBytes(hash, out byte[]? encoded)) return false;
+        result = null;
         try
         {
-            result = ArkivBlockResult.Decode(encoded);
+            return TryGetResult(hash, out result) && result.StateRoot == header.StateRoot;
         }
         catch (Exception e) when (e is FormatException or ArgumentException or IndexOutOfRangeException)
         {
             return false;
         }
-        return result.StateRoot == expectedRoot;
     }
 
     private static BlockHeader? FindCommonAncestor(IBlockTree tree, BlockHeader left, BlockHeader right)
