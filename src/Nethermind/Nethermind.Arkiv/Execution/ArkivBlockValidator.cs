@@ -230,9 +230,9 @@ internal sealed class ArkivIntrinsicGasTxValidator : ITxValidator
 }
 
 /// <summary>
-/// The blob transaction checks, except that a present, empty list of blob versioned hashes is allowed: Arkiv's executor
-/// imports such a transaction (with its destination and blob fee cap) as it imports any other, so a block carrying one
-/// is valid. Every other field, count and version check is the stock one.
+/// The blob transaction checks, except that the list of blob versioned hashes may be empty and its hashes may have any
+/// version: Arkiv's executor reads neither, so a block carrying such a transaction is valid. The decoder fixes each
+/// hash's size.
 /// </summary>
 internal sealed class ArkivBlobFieldsTxValidator : ITxValidator
 {
@@ -250,7 +250,7 @@ internal sealed class ArkivBlobFieldsTxValidator : ITxValidator
             { MaxFeePerBlobGas: null } => TxErrorMessages.BlobTxMissingMaxFeePerBlobGas,
             { BlobVersionedHashes: null } => TxErrorMessages.BlobTxMissingBlobVersionedHashes,
             { BlobVersionedHashes.Length: 0 } => ValidationResult.Success,
-            _ => BlobFieldsTxValidator.Instance.IsWellFormed(transaction, releaseSpec)
+            _ => BlobFieldsTxValidator.ValidateBlobGasLimits(transaction.BlobVersionedHashes.Length, releaseSpec)
         };
 }
 
