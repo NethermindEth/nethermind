@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -935,12 +936,15 @@ namespace Nethermind.Synchronization.Test.SnapSync.SnapSyncFeed
             StateTree source = new(new RawScopedTrieStore(nodes), LimboLogs.Instance);
             using StorageRange sample = ProgressTrackerTests.CreateRequest(1);
             PathWithAccount[] accounts = new PathWithAccount[accountCount];
-            ValueHash256 path = ValueKeccak.Zero;
+            Span<byte> pathBytes = stackalloc byte[ValueHash256.MemorySize];
+            // Flat range scans group accounts by leading bytes, so each fixture account needs a distinct prefix.
+            pathBytes.Clear();
             for (int i = 0; i < accounts.Length; i++)
             {
+                BinaryPrimitives.WriteUInt32BigEndian(pathBytes, (uint)i);
+                ValueHash256 path = new(pathBytes);
                 accounts[i] = new(path, sample.Accounts[0].Account);
                 source.Set(path, accounts[i].Account.ToAccount());
-                path = path.IncrementPath();
             }
             source.UpdateRootHash();
             using IContainer container = new ContainerBuilder()
