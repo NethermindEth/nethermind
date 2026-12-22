@@ -4288,6 +4288,43 @@ namespace Nethermind.TxPool.Test
         }
 
         [Test]
+        public async Task Reloaded_blob_frame_tx_keeps_its_max_gas_rank_after_a_new_head()
+        {
+            const ulong baseFee = 7;
+            _blockTree.Head = Build.A.Block.WithNumber(_blockTree.Head!.Number).WithBaseFeePerGas(baseFee).WithExcessBlobGas(0).TestObject;
+            TxPoolConfig txPoolConfig = new() { BlobsSupport = BlobsSupportMode.Storage };
+            BlobTxStorage blobTxStorage = new();
+            _txPool = CreatePool(txPoolConfig, GetBogotaSpecProvider(), txStorage: blobTxStorage);
+            EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
+
+            MempoolTransaction budgetShort = BuildBlobFrameTx(nonce: 0, blobCount: 1, withSidecar: true);
+            budgetShort.Transaction.FrameCalldataStats = FrameTxNonceCalldata.Measure(budgetShort.Transaction);
+            FrameTxValidation.TryCalculateGasBudget(budgetShort.Transaction, Eip8141Prototype.Instance, out _, out _, out ulong maxGas);
+            budgetShort.Transaction.MaxFee = (UInt256)maxGas * baseFee - 1;
+            budgetShort.Transaction.Hash = budgetShort.Transaction.CalculateHash();
+            UInt256 uncappedMaxFeePerGas = FrameTxValidation.ImpliedMaxFeePerGas(
+                budgetShort.Transaction.MaxFee,
+                FrameTxValidation.TotalGasLimit(budgetShort.Transaction.Frames));
+
+            Assert.That(_txPool.SubmitTx(budgetShort, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+            await _txPool.DisposeAsync();
+
+            _txPool = CreatePool(txPoolConfig, GetBogotaSpecProvider(), txStorage: blobTxStorage);
+            Block head = Build.A.Block.WithNumber(_blockTree.Head!.Number + 1).WithBaseFeePerGas(baseFee).WithExcessBlobGas(0).TestObject;
+            await RaiseBlockAddedToMainAndWaitForNewHead(head);
+            Assert.That(() => _txPool.IsRevalidatedFor(head.Header), Is.True.After(Timeout, 10));
+
+            _txPool.TryGetBlobTxSortingEquivalent(budgetShort.Transaction.Hash!, out MempoolTransaction reloaded);
+            Assert.That(reloaded, Is.Not.Null);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(uncappedMaxFeePerGas, Is.GreaterThanOrEqualTo((UInt256)baseFee), "the uncapped per-gas fee must reach the base fee, or this pins nothing");
+                Assert.That(reloaded.Transaction.Frames, Is.Null, "the reloaded record must lack the frames, or this pins nothing");
+                Assert.That(reloaded.GasBottleneck, Is.LessThan((UInt256)baseFee), "a max_fee short of required_max_fee ranks below the base fee after a reload");
+            }
+        }
+
+        [Test]
         public void should_not_request_blob_tx_with_nonce_gap_again_while_the_gap_is_open()
         {
             _txPool = CreatePool(

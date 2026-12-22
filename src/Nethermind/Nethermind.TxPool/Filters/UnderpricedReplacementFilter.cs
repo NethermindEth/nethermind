@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Nethermind.Core;
+using Nethermind.Core.Specs;
 using Nethermind.TxPool.Collections;
 
 namespace Nethermind.TxPool.Filters;
@@ -18,7 +19,7 @@ internal sealed class UnderpricedReplacementFilter(TxDistinctSortedPool standard
             || PendingReplacement.Find(tx.Transaction, standardPool, blobPool) is not { } replaced
             // The blob pool holds light records, which carry the proof version the replacement rule compares.
             || (tx.Transaction.CarriesBlobs
-                ? blobPool.CanReplace(tx with { Transaction = new LightTransaction(tx with { NetworkWrapper = state.NetworkWrapper }), NetworkWrapper = null }, replaced)
+                ? blobPool.CanReplace(tx with { Transaction = CreateLightRecord(tx, state.NetworkWrapper, state.HeadSpec), NetworkWrapper = null }, replaced)
                 : standardPool.CanReplace(tx, replaced)))
         {
             return AcceptTxResult.Accepted;
@@ -27,4 +28,10 @@ internal sealed class UnderpricedReplacementFilter(TxDistinctSortedPool standard
         Metrics.PendingTransactionsPassedFiltersButCannotReplace++;
         return AcceptTxResult.ReplacementNotAllowed;
     }
+
+    private static LightTransaction CreateLightRecord(MempoolTransaction tx, ShardBlobNetworkWrapper? networkWrapper, IReleaseSpec headSpec) =>
+        new(tx with { NetworkWrapper = networkWrapper })
+        {
+            DecodedMaxFeePerGas = tx.Transaction.CalculateBudgetCappedMaxFeePerGas(headSpec)
+        };
 }

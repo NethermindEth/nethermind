@@ -18,14 +18,14 @@ public class LightTxDecoder : TxDecoder<Transaction>
     // is unknown; otherwise records keep the foundational consensus size, from which future encodings can be derived.
     private const byte ElidedNetworkEncodingSizeFormatVersion = 2;
 
-    private static int GetLength(MempoolTransaction tx, Address? paymaster, int networkSize, int persistedEncodingSize, byte sizeFormatVersion) => Rlp.LengthOf(tx.Timestamp)
+    private static int GetLength(MempoolTransaction tx, Address? paymaster, in UInt256 maxFeePerGas, int networkSize, int persistedEncodingSize, byte sizeFormatVersion) => Rlp.LengthOf(tx.Timestamp)
                + Rlp.LengthOf(tx.SenderAddress)
                + Rlp.LengthOf(tx.Nonce)
                + Rlp.LengthOf(tx.Hash)
                + Rlp.LengthOf(tx.Value)
                + Rlp.LengthOf(tx.GasLimit)
                + Rlp.LengthOf(tx.GasPrice)
-               + Rlp.LengthOf(tx.DecodedMaxFeePerGas)
+               + Rlp.LengthOf(maxFeePerGas)
                + Rlp.LengthOf(tx.MaxFeePerBlobGas.GetValueOrDefault())
                + Rlp.LengthOf(tx.BlobVersionedHashes!)
                + Rlp.LengthOf(tx.PoolIndex)
@@ -69,8 +69,9 @@ public class LightTxDecoder : TxDecoder<Transaction>
         // Read once through the pool's own key, so the record and the cap's ledger cannot disagree on the sponsor.
         Address? paymaster = PendingPaymasterCache.KeyFor(tx.Transaction);
         int networkSize = tx.GetLength();
+        UInt256 maxFeePerGas = tx.RecordMaxFeePerGas ?? tx.DecodedMaxFeePerGas;
         (int persistedEncodingSize, byte sizeFormatVersion) = GetPersistedEncodingSize(tx.Transaction);
-        byte[] bytes = new byte[GetLength(tx, paymaster, networkSize, persistedEncodingSize, sizeFormatVersion)];
+        byte[] bytes = new byte[GetLength(tx, paymaster, maxFeePerGas, networkSize, persistedEncodingSize, sizeFormatVersion)];
         RlpWriter writer = RlpWriter.ContentWriter(bytes);
 
         writer.Encode(tx.Timestamp);
@@ -80,7 +81,7 @@ public class LightTxDecoder : TxDecoder<Transaction>
         writer.Encode(in tx.ValueRef);
         writer.Encode(tx.GasLimit);
         writer.Encode(tx.GasPrice);
-        writer.Encode(tx.DecodedMaxFeePerGas);
+        writer.Encode(maxFeePerGas);
         // A frame transaction has no max_fee_per_blob_gas; its max_fee is a trailing slot.
         writer.Encode(tx.MaxFeePerBlobGas.GetValueOrDefault());
         writer.Encode(tx.BlobVersionedHashes!);

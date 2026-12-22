@@ -178,6 +178,15 @@ namespace Nethermind.TxPool
             return tx.GasPrice;
         }
 
+        /// <summary>The per-gas cap a pooled record of <paramref name="tx"/> is ranked by, capped by <c>max_fee</c>
+        /// over the intrinsic-inclusive <c>max_gas</c> for an EIP-8141 frame transaction.</summary>
+        /// <remarks>A record without frames cannot price <c>max_gas</c> later, so the cap is taken while the frames
+        /// are still there and carried by the record, persisted one included.</remarks>
+        internal static UInt256 CalculateBudgetCappedMaxFeePerGas(this Transaction tx, IReleaseSpec spec) =>
+            tx.SupportsFrames && FrameTxValidation.TryCalculateGasBudget(tx, spec, out _, out _, out ulong maxGas)
+                ? UInt256.Min(tx.DecodedMaxFeePerGas, FrameTxValidation.ImpliedMaxFeePerGas(tx.MaxFee, maxGas))
+                : tx.DecodedMaxFeePerGas;
+
         /// <summary>The effective gas price the pool ranks <paramref name="tx"/> by at <paramref name="baseFee"/>.</summary>
         /// <remarks>An EIP-8141 <see cref="Transaction.MaxFeePerGas"/> spreads <c>max_fee</c> over the frame gas alone, so it is
         /// also capped by <c>max_fee</c> over the intrinsic-inclusive <c>max_gas</c>: a <c>max_fee</c> short of

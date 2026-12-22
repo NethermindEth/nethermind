@@ -2207,10 +2207,12 @@ namespace Nethermind.TxPool
                 lightTx.FrameCalldataStats = fullBlobTx.Transaction.FrameCalldataStats;
             }
 
-            if (fullBlobTx.Transaction.SupportsFrames && FrameTxValidation.TryCalculateGasBudget(fullBlobTx.Transaction, spec, out _, out _, out ulong maxGas))
+            if (fullBlobTx.Transaction.SupportsFrames)
             {
                 // A record without frames cannot price max_gas on later head updates, so it keeps the capped per-gas view.
-                lightTx.DecodedMaxFeePerGas = UInt256.Min(lightTx.DecodedMaxFeePerGas, FrameTxValidation.ImpliedMaxFeePerGas(lightTx.MaxFee, maxGas));
+                UInt256 cappedMaxFeePerGas = fullBlobTx.Transaction.CalculateBudgetCappedMaxFeePerGas(spec);
+                lightTx.DecodedMaxFeePerGas = cappedMaxFeePerGas;
+                fullBlobTx.RecordMaxFeePerGas = cappedMaxFeePerGas;
             }
 
             return lightTx;

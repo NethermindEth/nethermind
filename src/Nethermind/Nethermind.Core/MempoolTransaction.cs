@@ -106,4 +106,17 @@ public sealed record MempoolTransaction(Transaction Transaction, ShardBlobNetwor
     /// record with no frames, which cannot be priced, and the pricing spec moves with the head besides.
     /// </remarks>
     public UInt256? PayerExposure { get; set; }
+
+    /// <summary>
+    /// The per-gas fee the pool's light record of this transaction is ranked by, capped by <c>max_fee</c> over the
+    /// intrinsic-inclusive <c>max_gas</c> of an EIP-8141 frame transaction; <c>null</c> when the record is ranked by
+    /// <see cref="MaxFeePerGas"/> itself.
+    /// </summary>
+    /// <remarks>
+    /// Held rather than re-derived: the pool keeps a blob-carrying frame transaction as a light record with no
+    /// frames, which cannot price <c>max_gas</c>, so the cap taken while the frames were still there is what the
+    /// persisted record carries. Kept beside <see cref="MaxFeePerGas"/> rather than replacing it, which is what
+    /// <c>GASPRICE</c> reads.
+    /// </remarks>
+    public UInt256? RecordMaxFeePerGas { get; set; }
 }
