@@ -163,19 +163,32 @@ namespace Nethermind.TxPool
 
         public static bool CanBeBroadcast(this Transaction tx) => !tx.CarriesBlobs && tx.GetLength() <= MaxSizeOfTxForBroadcast;
 
-        internal static UInt256 CalculateGasPrice(this Transaction tx, bool eip1559Enabled, in UInt256 baseFee)
+        internal static UInt256 CalculateGasPrice(this Transaction tx, bool eip1559Enabled, in UInt256 baseFee, IReleaseSpec spec)
         {
             if (eip1559Enabled && tx.Supports1559)
             {
                 if (tx.GasLimit > 0)
                 {
-                    return tx.CalculateEffectiveGasPrice(eip1559Enabled, baseFee);
+                    return tx.CalculateEffectiveGasPrice(eip1559Enabled, baseFee, spec);
                 }
 
                 return 0;
             }
 
             return tx.GasPrice;
+        }
+
+        internal static UInt256 CalculateBudgetCappedMaxFeePerGas(this Transaction tx, IReleaseSpec spec) =>
+            tx.SupportsFrames && FrameTxValidation.TryCalculateGasBudget(tx, spec, out _, out _, out ulong maxGas)
+                ? UInt256.Min(tx.DecodedMaxFeePerGas, FrameTxValidation.ImpliedMaxFeePerGas(tx.MaxFee, maxGas))
+                : tx.DecodedMaxFeePerGas;
+
+        internal static UInt256 CalculateEffectiveGasPrice(this Transaction tx, bool eip1559Enabled, in UInt256 baseFee, IReleaseSpec spec)
+        {
+            UInt256 effectiveGasPrice = tx.CalculateEffectiveGasPrice(eip1559Enabled, baseFee);
+            return tx.SupportsFrames && tx.Frames is not null && FrameTxValidation.TryCalculateGasBudget(tx, spec, out _, out _, out ulong maxGas)
+                ? UInt256.Min(effectiveGasPrice, FrameTxValidation.ImpliedMaxFeePerGas(tx.MaxFee, maxGas))
+                : effectiveGasPrice;
         }
 
         internal static UInt256 CalculateAffordableGasPrice(this Transaction tx, bool eip1559Enabled, in UInt256 baseFee, in UInt256 balance)

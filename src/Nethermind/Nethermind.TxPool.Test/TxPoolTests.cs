@@ -4814,6 +4814,45 @@ namespace Nethermind.TxPool.Test
         }
 
         [Test]
+        public async Task Full_pool_ranks_a_frame_tx_by_max_fee_over_max_gas([Values] bool afterNewHead, [Values] bool keyed)
+        {
+            const ulong baseFee = 7;
+            _blockTree.Head = Build.A.Block.WithNumber(_blockTree.Head!.Number).WithBaseFeePerGas(baseFee).TestObject;
+            ISpecProvider specProvider = KeyedNonceSpecProvider();
+            _txPool = CreatePool(new TxPoolConfig { Size = 1 }, specProvider);
+            EnsureSenderBalance(TestItem.PrivateKeyA.Address, UInt256.MaxValue);
+            EnsureSenderBalance(TestItem.PrivateKeyB.Address, UInt256.MaxValue);
+
+            Transaction budgetShort = BuildFrameTx(nonce: 0, TestItem.PrivateKeyA.Address, deadline: null, maxPriorityFeePerGas: 100, maxFeePerGas: 100,
+                nonceKeys: keyed ? [UInt256.One] : null);
+            budgetShort.FrameCalldataStats = FrameTxNonceCalldata.Measure(budgetShort);
+            FrameTxValidation.TryCalculateGasBudget(budgetShort, specProvider.GenesisSpec, out _, out _, out ulong maxGas);
+            budgetShort.MaxFee = (UInt256)maxGas * baseFee - 1;
+            budgetShort.Hash = budgetShort.CalculateHash();
+
+            Assert.That(_txPool.SubmitTx(budgetShort, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+            if (afterNewHead)
+            {
+                Block head = Build.A.Block.WithNumber(_blockTree.Head!.Number + 1).WithBaseFeePerGas(baseFee).TestObject;
+                await RaiseBlockAddedToMainAndWaitForNewHead(head);
+                Assert.That(() => _txPool.IsRevalidatedFor(head.Header), Is.True.After(Timeout, 10));
+            }
+
+            Transaction honest = Build.A.Transaction.WithType(TxType.EIP1559)
+                .WithMaxFeePerGas(baseFee + 1).WithMaxPriorityFeePerGas(1)
+                .SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyB).TestObject;
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(_headInfo.CurrentBaseFee, Is.EqualTo((UInt256)baseFee), "the budget is priced at this base fee, or this pins nothing");
+                Assert.That(budgetShort.CanPayBaseFee(baseFee), Is.True, "the per-gas view must clear the base fee, or this pins nothing");
+                Assert.That(Pooled(budgetShort).GasBottleneck, Is.LessThan((UInt256)baseFee), "a max_fee short of required_max_fee ranks below the base fee");
+                Assert.That(_txPool.SubmitTx(honest, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+                Assert.That(_txPool.TryGetPendingTransaction(budgetShort.Hash!, out _), Is.False, "the never-includable frame transaction is evicted first");
+            }
+        }
+
+        [Test]
         public async Task Shedding_reads_the_pressure_left_after_the_head_s_own_bucket_cleanup()
         {
             // The slot UpdateBuckets is about to free is not pressure, so nothing should be shed for it.
@@ -6505,6 +6544,7 @@ namespace Nethermind.TxPool.Test
                 GasLimit = 1_000_000,
                 GasPrice = 1.GWei,
                 DecodedMaxFeePerGas = 1.GWei,
+                MaxFee = 1_000_000 * 1.GWei,
             };
             tx.Hash = tx.CalculateHash();
             return tx;

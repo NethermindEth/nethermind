@@ -2189,7 +2189,7 @@ namespace Nethermind.TxPool
             return AcceptTxResult.Accepted;
         }
 
-        private LightTransaction CreateLightBlobTransaction(MempoolTransaction fullBlobTx, bool isPersistentBroadcast)
+        private LightTransaction CreateLightBlobTransaction(MempoolTransaction fullBlobTx, bool isPersistentBroadcast, IReleaseSpec spec)
         {
             LightTransaction lightTx = new(fullBlobTx) { PendingInsert = fullBlobTx };
             // The in-memory pool keeps the full body anyway, so its light record shares the recipient and calldata
@@ -2205,6 +2205,13 @@ namespace Nethermind.TxPool
                 // Share the pool's live priority while keeping the inputs needed to reprice local frame announcements.
                 lightTx.Frames = fullBlobTx.Transaction.Frames;
                 lightTx.FrameCalldataStats = fullBlobTx.Transaction.FrameCalldataStats;
+            }
+
+            if (fullBlobTx.Transaction.SupportsFrames)
+            {
+                UInt256 cappedMaxFeePerGas = fullBlobTx.Transaction.CalculateBudgetCappedMaxFeePerGas(spec);
+                lightTx.DecodedMaxFeePerGas = cappedMaxFeePerGas;
+                fullBlobTx.RecordMaxFeePerGas = cappedMaxFeePerGas;
             }
 
             return lightTx;
@@ -2229,7 +2236,7 @@ namespace Nethermind.TxPool
             try
             {
                 bool eip1559Enabled = headSpec.IsEip1559Enabled;
-                UInt256 effectiveGasPrice = tx.Transaction.CalculateEffectiveGasPrice(eip1559Enabled, _headInfo.CurrentBaseFee);
+                UInt256 effectiveGasPrice = tx.Transaction.CalculateEffectiveGasPrice(eip1559Enabled, _headInfo.CurrentBaseFee, headSpec);
 
                 relevantPool.TryGetBucketsWorstValue(tx.SenderAddress!, out MempoolTransaction? worstTx);
                 tx.GasBottleneck = (worstTx is null || effectiveGasPrice <= worstTx.GasBottleneck)
@@ -2240,7 +2247,7 @@ namespace Nethermind.TxPool
                 MempoolTransaction? fullBlobTx = tx.CarriesBlobs ? tx with { NetworkWrapper = state.NetworkWrapper } : null;
                 MempoolTransaction pooledTx = fullBlobTx is null
                     ? tx
-                    : fullBlobTx with { Transaction = CreateLightBlobTransaction(fullBlobTx, isPersistentBroadcast), NetworkWrapper = null };
+                    : fullBlobTx with { Transaction = CreateLightBlobTransaction(fullBlobTx, isPersistentBroadcast, headSpec), NetworkWrapper = null };
                 bool inserted = relevantPool.TryInsert(tx.Hash!, pooledTx, out MempoolTransaction? removed, out MempoolTransaction? previousTail);
                 // The reservation is now the pool's, or was already released by a self-eviction Removed.
                 reservationSettled = true;
@@ -2485,7 +2492,7 @@ namespace Nethermind.TxPool
                         {
                             // Only what is retained stays a liability for the sender's other transactions.
                             cumulativeCost = keyedCumulativeCost;
-                            UInt256 keyedBottleneck = tx.Transaction.CalculateEffectiveGasPrice(isEip1559, _headInfo.CurrentBaseFee);
+                            UInt256 keyedBottleneck = tx.Transaction.CalculateEffectiveGasPrice(isEip1559, _headInfo.CurrentBaseFee, headSpec);
                             if (tx.GasBottleneck != keyedBottleneck)
                             {
                                 updateTx(transactions, tx, keyedBottleneck, lastElement);
@@ -2537,7 +2544,7 @@ namespace Nethermind.TxPool
                     {
                         UInt256 effectiveGasPrice =
                             tx.Transaction.CalculateEffectiveGasPrice(isEip1559,
-                                _headInfo.CurrentBaseFee);
+                                _headInfo.CurrentBaseFee, headSpec);
 
                         // Short-circuits for a frame tx, so its payer-funded cost is left out of the running
                         // total the sender's other transactions are measured against.
