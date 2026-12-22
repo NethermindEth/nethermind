@@ -52,7 +52,7 @@ internal sealed class XmssCore : IDisposable
         if (skSeed.Length != XmssLayout.N) throw new ArgumentException("SK_SEED must have 32 bytes.", nameof(skSeed));
         if (skPrf.Length != XmssLayout.N) throw new ArgumentException("SK_PRF must have 32 bytes.", nameof(skPrf));
         if (publicSeed.Length != XmssLayout.N) throw new ArgumentException("PUB_SEED must have 32 bytes.", nameof(publicSeed));
-        if (nextIndex > shape.SignatureCount) throw new ArgumentOutOfRangeException(nameof(nextIndex));
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(nextIndex, shape.SignatureCount);
         XmssCore core = new(shape, skSeed.ToArray(), skPrf.ToArray(), publicSeed.ToArray(), maxDegreeOfParallelism);
         try
         {

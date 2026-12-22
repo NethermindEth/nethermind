@@ -320,7 +320,7 @@ internal static class XmssEngine
     internal static void RootFromSignature(XmssHasher hasher, uint layer, ulong tree, uint ots, ReadOnlySpan<byte> message, ReadOnlySpan<byte> signature, int height, ReadOnlySpan<byte> path, Span<uint> node)
     {
         const int MaxHeight = 20;
-        if (height > MaxHeight) throw new ArgumentOutOfRangeException(nameof(height));
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(height, MaxHeight);
         LTreePlan plan = Plan;
         Span<byte> digits = stackalloc byte[Len];
         Digits(message, digits);

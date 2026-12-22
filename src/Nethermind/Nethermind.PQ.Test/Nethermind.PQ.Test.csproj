@@ -2,7 +2,10 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <IsPackable>false</IsPackable>
+    <NethermindPQTestTargetFramework Condition="'$(NethermindPQTestTargetFramework)' == ''">net11.0</NethermindPQTestTargetFramework>
     <TargetFramework>$(NethermindPQTestTargetFramework)</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Optimize>true</Optimize>
     <NoWarn>$(NoWarn);SYSLIB5006</NoWarn>

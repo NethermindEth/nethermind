@@ -105,7 +105,7 @@ internal struct Lanes16Avx512 : IMontyLanes<Vector512<uint>, Split512, Wide512>
         // The low halves cancel, so the 64-bit differences hold the results in their upper halves.
         Vector512<ulong> dEven = even - qpEven, dOdd = odd - qpOdd;
         // Odd lanes from dOdd (upper halves already in place), even lanes from dEven shifted down.
-        Vector512<uint> t = Avx512F.TernaryLogic(OddMask,dOdd.AsUInt32(), Avx512F.ShiftRightLogical(dEven, 32).AsUInt32(), 0xCA);
+        Vector512<uint> t = Avx512F.TernaryLogic(OddMask, dOdd.AsUInt32(), Avx512F.ShiftRightLogical(dEven, 32).AsUInt32(), 0xCA);
         return Avx512F.Min(t, t + PV);
     }
 

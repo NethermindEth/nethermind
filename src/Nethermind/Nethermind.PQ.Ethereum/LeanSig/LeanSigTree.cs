@@ -3,18 +3,12 @@ using System.Buffers.Binary;
 namespace Nethermind.PQ.Ethereum.LeanSig;
 
 /// <summary>One stored layer of a sparse subtree (HashTreeLayer): the index of its first node and the nodes.</summary>
-internal sealed class LeanSigLayer
+internal sealed class LeanSigLayer(ulong startIndex, uint[] nodes)
 {
-    public ulong StartIndex;
+    public ulong StartIndex = startIndex;
 
     /// <summary>Canonical field elements, eight per node, one node after another.</summary>
-    public uint[] Nodes;
-
-    public LeanSigLayer(ulong startIndex, uint[] nodes)
-    {
-        StartIndex = startIndex;
-        Nodes = nodes;
-    }
+    public uint[] Nodes = nodes;
 
     public int Count => Nodes.Length / 8;
 
@@ -26,18 +20,11 @@ internal sealed class LeanSigLayer
 /// (layers 0 to LOG_LIFETIME / 2, the last holding only its root) or the top tree (layers LOG_LIFETIME / 2 to
 /// LOG_LIFETIME, padded with random nodes as the specification pads them).
 /// </summary>
-internal sealed class LeanSigSubTree
+internal sealed class LeanSigSubTree(ulong depth, ulong lowestLayer, LeanSigLayer[] layers)
 {
-    public ulong Depth;
-    public ulong LowestLayer;
-    public LeanSigLayer[] Layers;
-
-    public LeanSigSubTree(ulong depth, ulong lowestLayer, LeanSigLayer[] layers)
-    {
-        Depth = depth;
-        LowestLayer = lowestLayer;
-        Layers = layers;
-    }
+    public ulong Depth = depth;
+    public ulong LowestLayer = lowestLayer;
+    public LeanSigLayer[] Layers = layers;
 
     public ReadOnlySpan<uint> Root => Layers[^1].Node(0);
 

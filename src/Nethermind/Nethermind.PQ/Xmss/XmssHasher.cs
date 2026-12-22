@@ -54,10 +54,7 @@ internal sealed class XmssHasher : IDisposable
         state.Clear();
     }
 
-    public void Dispose()
-    {
-        Array.Clear(_keygenRows);
-    }
+    public void Dispose() => Array.Clear(_keygenRows);
 
     internal ReadOnlySpan<uint> PrfState => _prfState;
     internal ReadOnlySpan<uint> PrfRows => _prfRows;

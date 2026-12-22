@@ -88,7 +88,7 @@ public sealed class LmsPrivateKey : IDisposable
         Check(lms, ots);
         if (seed.Length != ots.N) throw new ArgumentException($"The seed must have {ots.N} bytes.", nameof(seed));
         if (identifier.Length != LmsLayout.IdentifierLength) throw new ArgumentException("The identifier must have 16 bytes.", nameof(identifier));
-        if (nextIndex > 1u << lms.Height) throw new ArgumentOutOfRangeException(nameof(nextIndex));
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(nextIndex, 1u << lms.Height);
         byte[] seedCopy = seed.ToArray(), identifierCopy = identifier.ToArray();
         LmsTree tree = LmsTree.Build(new LmsKeyMaterial(lms, ots, identifierCopy, seedCopy), maxDegreeOfParallelism);
         return new LmsPrivateKey(lms, ots, seedCopy, identifierCopy, nextIndex, tree, maxDegreeOfParallelism);

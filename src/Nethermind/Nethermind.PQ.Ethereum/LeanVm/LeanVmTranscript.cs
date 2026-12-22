@@ -290,10 +290,7 @@ internal ref struct Transcript(ReadOnlySpan<byte> proof, Digest fiatShamirIv, Di
     }
 
     /// <summary>Nothing of the proof is left unread.</summary>
-    public void Finish()
-    {
-        LeanVmRejection.Require(_remaining.IsEmpty, LeanVmVerifierError.StreamNotConsumed);
-    }
+    public void Finish() => LeanVmRejection.Require(_remaining.IsEmpty, LeanVmVerifierError.StreamNotConsumed);
 
     /// <summary>Rounds of sumcheck, one per entry of <paramref name="equalities"/>: the point and the final claim.</summary>
     public (E[] Point, E Claim) Sumcheck(E claim, int count, ReadOnlySpan<E?> equalities)

@@ -9,7 +9,6 @@ namespace Nethermind.PQ.Xmss;
 /// </summary>
 internal sealed class XmssTree
 {
-    private const int Width = 16;
     private readonly uint[][] _levels;
 
     private XmssTree(int height, uint[][] levels)

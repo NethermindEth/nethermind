@@ -84,10 +84,7 @@ internal struct SlhDsaContext
         Sha512.Compress(ref Seeded512[0], ref block[0], 1);
     }
 
-    internal void Clear()
-    {
-        CryptographicOperations.ZeroMemory(Key);
-    }
+    internal void Clear() => CryptographicOperations.ZeroMemory(Key);
 }
 
 /// <summary>A message given in up to three pieces, so that M' = 0 ‖ |ctx| ‖ ctx ‖ M needs no copy.</summary>

@@ -18,10 +18,7 @@ public sealed class SlhDsaPrivateKey : IDisposable
     internal SlhDsaContext Context;
     private bool _disposed;
 
-    private SlhDsaPrivateKey(SlhDsaParameters parameters, ReadOnlySpan<byte> privateKey)
-    {
-        Context.Init(parameters, privateKey, 0);
-    }
+    private SlhDsaPrivateKey(SlhDsaParameters parameters, ReadOnlySpan<byte> privateKey) => Context.Init(parameters, privateKey, 0);
 
     /// <summary>The parameter set.</summary>
     public SlhDsaParameters Parameters => Context.P;
