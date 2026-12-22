@@ -273,6 +273,7 @@ public class ArkivChainTests : RabdiTestBase
                 AssertHead(chain, fork101);
                 Assert.That(skipped.Level, Is.EqualTo("Warn"));
                 Assert.That(skipped.Text, Does.StartWith($"Arkiv: could not restore the store copy at {newest}; trying an older one: ").And.Contain(failure));
+                Assert.That(logger.Containing("executing the 50 blocks after it").Single().Text, Does.Contain($"the store copy at block {B(50).Header.ToString(BlockHeader.Format.Short)}"));
                 Assert.That((Directory.Exists(newest), Directory.Exists(older)), Is.EqualTo((newestIs == TooLarge, newestIs != TooLarge)),
                     "of the older copies the next one made keeps the newest that was not tried in vain");
             }

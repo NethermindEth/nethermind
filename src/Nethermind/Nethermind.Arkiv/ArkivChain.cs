@@ -629,6 +629,7 @@ public sealed partial class ArkivChain : IDisposable
                 ancestry.Add(cursor);
                 cursor = tree.FindHeader(cursor.ParentHash!, BlockTreeLookupOptions.None)!;
             }
+            if (_logger.IsWarn) _logger.Warn($"Arkiv: restored the store copy at block {from.ToString(BlockHeader.Format.Short)}; executing the {ancestry.Count} blocks after it from the block tree");
         }
 
         int executed = 0;

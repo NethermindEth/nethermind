@@ -114,6 +114,10 @@ taken on the new branch, and executing the blocks after it.
   log says so. The `arkiv` database grows as well: it keeps the result of every block for good, whatever
   `Arkiv.EntityHistory` is. That is about 1.2 KB a block on Rabdi's recorded blocks, 54 MB a day at a block every 2
   seconds.
+- **Time:** after a restore the node executes every block since the checkpoint, 30 to 40 a second on a busy disk: up to
+  about half an hour with the presets' 50000, in which `engine_newPayload` answers `SYNCING` and reads wait; a node killed
+  meanwhile goes on where it was. A smaller `Arkiv.CheckpointInterval` shortens this but copies the store more often,
+  which matters most while a new node executes the whole chain.
 - **Import:** a checkpoint is copied in the background. Block import waits only while the copy's last step reads the
   store once more.
 - A block on a branch below the committed head causes a restore even if that branch never becomes the chain. A child of a
