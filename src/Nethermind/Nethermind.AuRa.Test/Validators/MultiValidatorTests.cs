@@ -10,6 +10,7 @@ using Nethermind.Consensus.AuRa.Validators;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
+using Nethermind.Core.Exceptions;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Logging;
 using NSubstitute;
@@ -150,6 +151,38 @@ namespace Nethermind.AuRa.Test.Validators
 
             // Assert
             EnsureInnerValidatorsCalled(i => (_innerValidators.ElementAt(i).Value, 0));
+        }
+
+        [Test]
+        public void Reselects_validator_after_a_refused_block_from_before_the_transition()
+        {
+            _validator = GetValidator(AuRaParameters.ValidatorType.Contract);
+            Block refusedBlock = new(Build.A.BlockHeader.WithNumber(5).TestObject, new BlockBody());
+            List<AuRaParameters.Validator> createdValidators = [];
+            _factory.CreateValidatorProcessor(default, default, default)
+                .ReturnsForAnyArgs(x =>
+                {
+                    createdValidators.Add(x.Arg<AuRaParameters.Validator>());
+                    IAuRaValidator innerValidator = Substitute.For<IAuRaValidator>();
+                    innerValidator
+                        .When(v => v.OnBlockProcessingStart(refusedBlock, Arg.Any<ProcessingOptions>()))
+                        .Do(static x => throw new InvalidBlockException(x.Arg<Block>(), "Incorrect proposer"));
+                    return innerValidator;
+                });
+            IAuRaValidator validator = new MultiValidator(_validator, _factory, _blockTree, _validatorStore, _finalizationManager, default, _logManager);
+
+            // The main chain passes the transition at block 10, which block 11 finalizes.
+            ProcessBlocks(15, validator, 1);
+            _finalizationManager.LastFinalizedBlockLevel.Returns(13UL);
+            Assert.That(createdValidators[^1], Is.SameAs(_validator.Validators[10]));
+
+            // A block below the transition is refused by the validator of its own height.
+            Assert.That(() => validator.OnBlockProcessingStart(refusedBlock), Throws.TypeOf<InvalidBlockException>());
+            Assert.That(createdValidators[^1], Is.SameAs(_validator.Validators[0]));
+
+            _block.Header.Number = 15;
+            validator.OnBlockProcessingStart(_block);
+            Assert.That(createdValidators[^1], Is.SameAs(_validator.Validators[10]));
         }
 
         [TestCase(16UL, ExpectedResult = 11UL)]

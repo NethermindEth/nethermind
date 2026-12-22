@@ -65,6 +65,10 @@ public enum FrameFlags : byte
 
     /// <summary>Ties the frame to the batch it opens or continues: any member failing unrolls them all.</summary>
     AtomicBatch = 0x4,
+
+    /// <summary>EIP-8141 <c>ELIDED_FLAG</c>: marks a proof frame whose proof is elided in the signature hash preimage.
+    /// Valid with no mode, so a transaction that sets it is invalid.</summary>
+    ElidedProof = 0x40,
 }
 
 /// <summary>
@@ -206,28 +210,29 @@ public class TxFrame(FrameMode mode, FrameFlags flags, Address? target, ulong ex
 
     private Hash256? _proofDigest;
 
-    /// <summary>The Keccak-256 hash of <see cref="Proof"/>, which the transaction hash commits to and verdict caches key on.</summary>
+    /// <summary>The Keccak-256 hash of <see cref="Proof"/>, which verdict caches key on.</summary>
     /// <remarks>Computed on first read and kept, which is sound as <see cref="Data"/> is immutable. Held by reference, so a
     /// racing first read only stores the same value again and no reader sees a torn one.</remarks>
     public Hash256 ProofDigest => _proofDigest ??= Keccak.Compute(Proof.Span);
 
     /// <summary>Whether a proof frame's <c>msg</c> is exactly 32 or 40 zero bytes, so its claim is over the signature hash of
     /// that length.</summary>
-    public bool ProvesSigHash => GetProofMsg() is { Length: 32 or 40 } msg && msg.IndexOfAnyExcept((byte)0) < 0;
+    public bool ProvesSigHash => IsSigHashMsg(GetProofMsg());
 
-    /// <summary>EIP-8141 <c>resolve_claim</c>: writes a proof frame's claim to <paramref name="destination"/>, the leading
-    /// bytes of <paramref name="sigHash40"/> in place of a <c>msg</c> that stands for the signature hash.</summary>
-    /// <param name="sigHash40">The 40-byte signature hash; read only when <see cref="ProvesSigHash"/>.</param>
-    /// <param name="destination">At least <see cref="ClaimLength"/> bytes.</param>
-    public void ResolveClaim(ReadOnlySpan<byte> sigHash40, Span<byte> destination)
+    /// <summary>Whether <paramref name="msg"/> is exactly 32 or 40 zero bytes, which stand for the signature hash of that length.</summary>
+    public static bool IsSigHashMsg(ReadOnlySpan<byte> msg) => msg.Length is 32 or 40 && msg.IndexOfAnyExcept((byte)0) < 0;
+
+    /// <summary>EIP-8141 <c>resolve_claim</c>: writes the well-formed <paramref name="claim"/> to <paramref name="destination"/>,
+    /// the signature hash in place of a <c>msg</c> that stands for it.</summary>
+    /// <param name="claim">Exactly one well-formed claim, <c>k || m || key || msg</c>.</param>
+    /// <param name="sigHash">The signature hash of the <c>msg</c>'s length; read only when <see cref="IsSigHashMsg"/>.</param>
+    /// <param name="destination">At least <c>claim.Length</c> bytes.</param>
+    public static void ResolveClaim(ReadOnlySpan<byte> claim, ReadOnlySpan<byte> sigHash, Span<byte> destination)
     {
-        ReadOnlySpan<byte> claim = GetClaim();
-        claim.CopyTo(destination);
-        if (ProvesSigHash)
-        {
-            int msgLength = claim[1];
-            sigHash40[..msgLength].CopyTo(destination[(claim.Length - msgLength)..claim.Length]);
-        }
+        int msgStart = claim.Length - claim[1];
+        ReadOnlySpan<byte> msg = claim[msgStart..];
+        claim[..msgStart].CopyTo(destination);
+        (IsSigHashMsg(msg) ? sigHash[..msg.Length] : msg).CopyTo(destination[msgStart..]);
     }
 
     private Secp256k1Recovery? _secp256k1Recovery;

@@ -25,7 +25,7 @@ namespace Nethermind.Facade
 {
     public interface IBlockchainBridge : ILogFinder, ISimulateBridge
     {
-        Block HeadBlock { get; }
+        Block? HeadBlock { get; }
         void RecoverTxSenders(Block block);
         Address? RecoverTxSender(Transaction tx);
 
@@ -33,7 +33,7 @@ namespace Nethermind.Facade
         /// <param name="useSignatureChainId">Whether a legacy EIP-155 signature is recovered over the chain id it carries, as
         /// block processing does where the spec does not validate chain ids.</param>
         Address? RecoverTxSender(Transaction tx, bool useSignatureChainId);
-        TxReceipt GetReceipt(Hash256 txHash);
+        TxReceipt? GetReceipt(Hash256 txHash);
         (TxReceipt? Receipt, ulong BlockTimestamp, TxGasInfo? GasInfo, int LogIndexStart, ulong? BlockTimestampMs) GetTxReceiptInfo(Hash256 txHash);
         bool TryGetTransaction(Hash256 txHash, [NotNullWhen(true)] out TransactionLookupResult? result, bool checkTxnPool = true);
 

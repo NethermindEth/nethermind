@@ -6,6 +6,7 @@ using System.Diagnostics.CodeAnalysis;
 using Autofac;
 using Nethermind.Blockchain;
 using Nethermind.Consensus.Processing;
+using Nethermind.Consensus.Rewards;
 using Nethermind.Consensus.Tracing;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
@@ -72,6 +73,7 @@ public class TraceModuleFactory(
                     return p => adapterFactory(callDecorator.DecorateFor(p, RpcCallKind.TraceCall));
                 })
                 .AddDecorator<ITransactionProcessor.IBlobBaseFeeCalculator, UnpricedBlobFeeCalculator>()
+                .AddSingleton<RewardContractGasLimit>(RewardContractGasLimit.Rpc)
                 .AddModule(env)
                 .AddBalWorkerPrecompileOverrides()
                 .AddReadOnlyQueryModules(readOnlyQueryModules, ReadOnlyQueryKind.Trace));
@@ -97,6 +99,7 @@ public class TraceModuleFactory(
         ILifetimeScope rpcLifetimeScope = rootLifetimeScope.BeginLifetimeScope((builder) =>
         {
             builder.AddScoped(tracerEnv);
+            builder.AddScoped(rpcProcessingScope.Resolve<IRewardCalculator>());
             if (parallelTracer is not null) builder.AddScoped<IParallelBlockTracer>(parallelTracer);
         });
 
