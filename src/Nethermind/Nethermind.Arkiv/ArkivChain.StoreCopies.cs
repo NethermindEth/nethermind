@@ -98,8 +98,8 @@ public sealed partial class ArkivChain
             throw new IOException($"Arkiv: {what} needs {required} bytes, but {directory} has {available} bytes free");
     }
 
-    /// <summary>Gives the complete copy in <paramref name="staging"/> its name and retires the others, except the newest below it, for a reorg that reaches behind it.</summary>
-    /// <remarks>Of several at that height, one per branch, the one on the new copy's ancestry stays.</remarks>
+    /// <summary>Gives the complete copy in <paramref name="staging"/> its name and retires the others, except one for a reorg that reaches behind it.</summary>
+    /// <remarks>That one is the newest below it on its own branch or, with none there, the newest below it.</remarks>
     /// <returns>The retired copies, under names no restore reads, for the caller to delete.</returns>
     private List<string> PublishCheckpoint(string staging, ulong number, Hash256 hash)
     {
@@ -109,27 +109,32 @@ public sealed partial class ArkivChain
         if (Directory.Exists(target)) Retire(target);
         Directory.Move(staging, target);
 
-        List<(ulong Number, string Directory)> others = [];
+        List<string> others = [];
         foreach (string directory in Directory.GetDirectories(CheckpointRoot))
         {
             if (directory == target || !IsCheckpoint(directory)) continue;
             if (_unusableCheckpoints.Contains(directory)) Retire(directory);
-            else others.Add((ulong.Parse(Path.GetFileName(directory.AsSpan())[..12]), directory));
+            else others.Add(directory);
         }
         _unusableCheckpoints.Clear();
-        string? older = null;
-        if (others.Where(c => c.Number < number).Select(c => (ulong?)c.Number).Max() is { } height)
+        List<string> below = [.. others.Where(c => CheckpointNumber(c) < number).OrderDescending(StringComparer.Ordinal)];
+        string? older = below.FirstOrDefault();
+        if (below.Count > 1)
         {
-            List<string> atHeight = [.. others.Where(c => c.Number == height).Select(c => c.Directory).Order(StringComparer.Ordinal)];
-            older = atHeight[^1];
-            if (atHeight.Count > 1)
+            // One walk down the new copy's branch, not one for each copy: it can be several intervals long.
+            IBlockTree tree = _blockTree.Value;
+            BlockHeader? ancestor = tree.FindHeader(hash, BlockTreeLookupOptions.None);
+            foreach (string directory in below)
             {
-                IBlockTree tree = _blockTree.Value;
-                BlockHeader? ancestor = tree.FindHeader(hash, BlockTreeLookupOptions.None) is { } header ? FindAncestor(tree, header, height) : null;
-                older = atHeight.Find(d => Path.GetFileName(d) == $"{height:D12}-{ancestor?.Hash}") ?? older;
+                ancestor = FindAncestor(tree, ancestor, CheckpointNumber(directory));
+                if (Path.GetFileName(directory) == $"{ancestor?.Number:D12}-{ancestor?.Hash}")
+                {
+                    older = directory;
+                    break;
+                }
             }
         }
-        foreach ((_, string directory) in others)
+        foreach (string directory in others)
         {
             if (directory != older) Retire(directory);
         }
@@ -165,6 +170,9 @@ public sealed partial class ArkivChain
             && name[12..15] is "-0x"
             && !name[15..].ContainsAnyExcept(LowerHexDigits);
     }
+
+    /// <summary>The block number in the name of a store copy.</summary>
+    private static ulong CheckpointNumber(string path) => ulong.Parse(Path.GetFileName(path.AsSpan())[..12]);
 
     private const string PartialSuffix = ".partial";
     private const string CheckpointStaging = "next" + PartialSuffix;
@@ -384,11 +392,10 @@ public sealed partial class ArkivChain
         if (_logger.IsInfo) _logger.Info("Arkiv: the store, closed since a failed swap could not be rolled back, was recovered and reopened");
     }
 
-    private static BlockHeader? FindAncestor(IBlockTree tree, BlockHeader from, ulong number)
+    private static BlockHeader? FindAncestor(IBlockTree tree, BlockHeader? from, ulong number)
     {
-        BlockHeader? cursor = from;
-        while (cursor is not null && cursor.Number > number) cursor = tree.FindHeader(cursor.ParentHash!, BlockTreeLookupOptions.None);
-        return cursor;
+        while (from is not null && from.Number > number) from = tree.FindHeader(from.ParentHash!, BlockTreeLookupOptions.None);
+        return from;
     }
 
     private void DeleteStaging(string staging)

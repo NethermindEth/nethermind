@@ -502,6 +502,27 @@ public sealed class ArkivChainCopyTests : RabdiTestBase
         Assert.That(CheckpointNames(), Is.EqualTo(new[] { $"{100:D12}-{B(100).Hash}", $"{150:D12}-{B(150).Hash}" }));
     }
 
+    /// <summary>The abandoned branch's copy is the newer of the two, as the copy at its height on the new branch was not made.</summary>
+    [Test]
+    public void An_older_copy_on_the_new_copy_branch_is_kept_over_a_newer_one_on_an_abandoned_branch()
+    {
+        long free = long.MaxValue;
+        using ArkivChain chain = OpenNode(new MemDb(), checkpointInterval: 50,
+            availableSpace: directory => directory.EndsWith(".checkpoints", StringComparison.Ordinal) ? free : long.MaxValue);
+        chain.ExecuteBlocks(1, 99);
+        chain.ExecuteAndCopy(AddToTree(RabdiFixture.Sibling(B(100))));
+        free = 0;
+        chain.ExecuteAndCopy(B(100));
+        free = long.MaxValue;
+        chain.ExecuteBlocks(101, 150);
+        Assert.That(CheckpointNames(), Is.EqualTo(new[] { $"{50:D12}-{B(50).Hash}", $"{150:D12}-{B(150).Hash}" }));
+
+        // A branch off block 119 needs the copy at 50.
+        Block other120 = AddToTree(RabdiFixture.Sibling(B(120)));
+        chain.Execute(other120, commit: true);
+        AssertHead(chain, other120);
+    }
+
     [Test]
     public void A_restore_whose_archive_scan_fails_writes_none_of_its_publication()
     {
