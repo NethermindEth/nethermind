@@ -32,6 +32,7 @@ permissions:
 
 env:
   RUNS: 20
+  NETHERMIND_CONSENSUS_SPEC_MAINNET: '1'
 
 defaults:
   run:
