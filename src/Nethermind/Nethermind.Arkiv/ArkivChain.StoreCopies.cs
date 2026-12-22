@@ -24,6 +24,8 @@ public sealed partial class ArkivChain
     private string CheckpointRoot => StoreDirectoryPath + ".checkpoints";
 
     private Task _checkpointing = Task.CompletedTask;
+    // Copies a restore found unusable: the next copy replaces them, whatever their block. Under the execution lock.
+    private readonly HashSet<string> _unusableCheckpoints = [];
 
     /// <summary>The checkpoint being made, or the last one made.</summary>
     internal Task Checkpointing => _checkpointing;
@@ -112,8 +114,11 @@ public sealed partial class ArkivChain
         List<(ulong Number, string Directory)> others = [];
         foreach (string directory in Directory.GetDirectories(CheckpointRoot))
         {
-            if (directory != target && IsCheckpoint(directory)) others.Add((ulong.Parse(Path.GetFileName(directory.AsSpan())[..12]), directory));
+            if (directory == target || !IsCheckpoint(directory)) continue;
+            if (_unusableCheckpoints.Contains(directory)) Retire(directory);
+            else others.Add((ulong.Parse(Path.GetFileName(directory.AsSpan())[..12]), directory));
         }
+        _unusableCheckpoints.Clear();
         string? older = null;
         if (others.Where(c => c.Number < number).Select(c => (ulong?)c.Number).Max() is { } height)
         {
@@ -240,6 +245,7 @@ public sealed partial class ArkivChain
             catch (CheckpointCandidateException e)
             {
                 lastFailure = e;
+                _unusableCheckpoints.Add(copy);
                 // Staging that could not be removed leaves no room to stage another copy.
                 bool stagingLeft = Directory.Exists(staging);
                 if (_logger.IsWarn) _logger.Warn($"{e.Message}{(stagingLeft ? string.Empty : next)}: {e.InnerException}");

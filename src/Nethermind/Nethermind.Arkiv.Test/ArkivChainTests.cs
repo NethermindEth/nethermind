@@ -600,7 +600,7 @@ public class ArkivChainTests
             {
                 Assert.That(failure.Message, Is.EqualTo($"Arkiv: checkpoint store at {newest} could not be prepared or validated"), "the candidate's failure, not the cleanup's");
                 Assert.That(failure.InnerException, Is.TypeOf<InvalidDataException>());
-                Assert.That(logger.LevelsOf($"could not remove the unfinished store copy {staging}"), Is.EqualTo(new[] { "Warn" }));
+                Assert.That(logger.LevelsOf($"could not remove {staging}"), Is.EqualTo(new[] { "Warn" }));
                 Assert.That(logger.Containing("could not be prepared or validated").Single().Text, Does.Not.Contain("trying an older store copy"), "the staging left behind leaves no room for another copy");
                 Assert.That(probe.Calls, Is.EqualTo(callsBefore + 1), "the older copy is not tried");
                 Assert.That(chain.Head, Is.EqualTo((120UL, B(120).Hash!)));
@@ -626,20 +626,20 @@ public class ArkivChainTests
             RabdiFixture.CopyDirectory(other.StoreDirectory!, newest);
             string sidecar = Path.Combine(newest, ".arkiv-write-check");
             File.WriteAllText(sidecar, "kept");
-            // The replay through block 100 copies the store there again, and that copy takes the unusable one's place:
-            // the file is read before each copy starts, the last time just before that one.
+            // The replay makes a copy again, which takes the unusable one's place: the file is read before each copy
+            // starts, the last time just before that one.
             List<string?> seen = [];
             probe.OnProbe = _ => seen.Add(File.Exists(sidecar) ? File.ReadAllText(sidecar) : null);
 
-            ArkivBlockResult restored = chain.Execute(fork101, commit: true);
+            ArkivBlockResult restored = chain.ExecuteAndCopy(fork101);
 
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(restored.StateRoot, Is.EqualTo(B(101).StateRoot!));
                 Assert.That(chain.Head, Is.EqualTo((101UL, fork101.Hash!)));
                 Assert.That(logger.Containing($"Arkiv: checkpoint store at {newest} could not be prepared or validated; trying an older store copy"), Has.Length.EqualTo(1));
-                Assert.That(seen, Is.EqualTo(new[] { "kept", "kept", "kept" }), "before the copy at 100 is staged, before the one at 50 is, and before the replay copies block 100");
-                Assert.That(File.Exists(sidecar), Is.False, "the replay's copy at 100 replaced the unusable one");
+                Assert.That(seen, Is.EqualTo(new[] { "kept", "kept", "kept" }), "before the copy at 100 is staged, before the one at 50 is, and before the replay makes a copy");
+                Assert.That(Directory.GetDirectories(chain.StoreDirectory + ".checkpoints").Select(Path.GetFileName), Is.EquivalentTo(new[] { $"{50:D12}-{B(50).Hash}", $"{101:D12}-{fork101.Hash}" }), "the usable older copy stays, not the unusable one");
             }
         }
     }
