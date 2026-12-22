@@ -123,7 +123,7 @@ internal sealed class ArkivHost : IAsyncDisposable
 
         string directory = Path.Combine(Path.GetTempPath(), $"arkiv-host-{Guid.NewGuid():N}");
         ChainSpec chainSpec = new ChainSpecFileLoader(new EthereumJsonSerializer(), LimboLogs.Instance).LoadEmbeddedOrFromFile(GenesisFile);
-        ArkivConfig arkiv = new() { Enabled = true, GenesisFile = GenesisFile, StoreDirectory = Path.Combine(directory, "store") };
+        ArkivConfig arkiv = new() { Enabled = true, GenesisFile = GenesisFile, StoreDirectory = directory };
         configureArkiv?.Invoke(arkiv);
         // The Rabdi preset's settings (Runner/configs/rabdi.json) and a pruning mode Arkiv supports.
         BlocksConfig blocks = new() { MinGasPrice = 0, TargetBlockGasLimit = 200_000_000, SecondsPerSlot = 2, PreWarming = PreWarmMode.None };

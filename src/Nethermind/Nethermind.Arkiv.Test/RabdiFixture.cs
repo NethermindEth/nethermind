@@ -68,22 +68,17 @@ public static class RabdiFixture
     /// <paramref name="entityHistory"/> is false.
     /// </summary>
     /// <param name="entityHistory">Whether to retain entity snapshots for historical RPC reads.</param>
-    /// <param name="trailingStoreDirectory">Whether to configure the store path with a trailing directory separator.</param>
     /// <param name="rollbackRetryClock">The clock between tries to reopen a store a failed swap left closed; the system's when null.</param>
-    public static ArkivChain OpenChain(string baseDbPath, IDb db, IBlockTree blockTree, ulong checkpointInterval = 0, bool holdHeadBlock = false, bool entityHistory = true, bool trailingStoreDirectory = false,
-        TimeProvider? rollbackRetryClock = null)
-    {
-        ArkivConfig config = Config(baseDbPath, checkpointInterval, holdHeadBlock, entityHistory);
-        if (trailingStoreDirectory) config.StoreDirectory += Path.DirectorySeparatorChar;
-        return OpenChain(config, new InitConfig { BaseDbPath = baseDbPath }, db, blockTree, rollbackRetryClock: rollbackRetryClock);
-    }
+    public static ArkivChain OpenChain(string baseDbPath, IDb db, IBlockTree blockTree, ulong checkpointInterval = 0, bool holdHeadBlock = false, bool entityHistory = true,
+        TimeProvider? rollbackRetryClock = null) =>
+        OpenChain(Config(baseDbPath, checkpointInterval, holdHeadBlock, entityHistory), new InitConfig { BaseDbPath = baseDbPath }, db, blockTree, rollbackRetryClock: rollbackRetryClock);
 
-    /// <summary>The configuration <see cref="OpenChain(string, IDb, IBlockTree, ulong, bool, bool, bool, TimeProvider)"/> opens with: the store in <c>store</c> under <paramref name="baseDbPath"/>.</summary>
+    /// <summary>The configuration <see cref="OpenChain(string, IDb, IBlockTree, ulong, bool, bool, TimeProvider)"/> opens with: the store in <c>store</c> under <paramref name="baseDbPath"/>.</summary>
     public static ArkivConfig Config(string baseDbPath, ulong checkpointInterval = 0, bool holdHeadBlock = false, bool entityHistory = true) => new()
     {
         Enabled = true,
         GenesisFile = GenesisFile,
-        StoreDirectory = Path.Combine(baseDbPath, "store"),
+        StoreDirectory = baseDbPath,
         CheckpointInterval = checkpointInterval,
         HoldHeadBlock = holdHeadBlock,
         EntityHistory = entityHistory,
@@ -104,13 +99,6 @@ public static class RabdiFixture
         return availableSpace is null
             ? new ArkivChain(config, initConfig, db, tree, new EthereumEcdsa(ChainId), logs) { RollbackRetryClock = clock }
             : new ArkivChain(config, initConfig, db, tree, new EthereumEcdsa(ChainId), logs, availableSpace) { RollbackRetryClock = clock };
-    }
-
-    /// <summary>Opens an <see cref="ArkivChain"/> as the node does, with <paramref name="mountTable"/> read as the process's mount table.</summary>
-    internal static ArkivChain OpenChainWithMountTable(IArkivConfig config, IInitConfig initConfig, IDb db, IBlockTree blockTree, Func<string?> mountTable)
-    {
-        RequireNativeLibrary();
-        return new ArkivChain(config, initConfig, db, new Lazy<IBlockTree>(blockTree), new EthereumEcdsa(ChainId), LimboLogs.Instance, _ => null, mountTable);
     }
 
     /// <summary>

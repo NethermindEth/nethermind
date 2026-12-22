@@ -134,16 +134,6 @@ public sealed partial class ArkivChain : IDisposable
 
     /// <param name="availableSpace">The free bytes on the drive holding a directory, or null when unknown.</param>
     internal ArkivChain(IArkivConfig config, IInitConfig initConfig, IDb arkivDb, Lazy<IBlockTree> blockTree, IEthereumEcdsa ecdsa, ILogManager logManager, Func<string, long?> availableSpace)
-        : this(config, initConfig, arkivDb, blockTree, ecdsa, logManager, availableSpace, ProcessMountTable)
-    {
-    }
-
-    /// <param name="availableSpace">The free bytes on the drive holding a directory, or null when unknown.</param>
-    /// <param name="mountTable">
-    /// The process's mount table, as <c>/proc/self/mountinfo</c> lists it, or null where there is none to read; read once,
-    /// at the start (<see cref="RefuseUnswappableStoreDirectory"/>).
-    /// </param>
-    internal ArkivChain(IArkivConfig config, IInitConfig initConfig, IDb arkivDb, Lazy<IBlockTree> blockTree, IEthereumEcdsa ecdsa, ILogManager logManager, Func<string, long?> availableSpace, Func<string?> mountTable)
     {
         _availableSpace = availableSpace;
         _config = config;
@@ -154,9 +144,10 @@ public sealed partial class ArkivChain : IDisposable
         // The network's published genesis file is the chain spec too, so it is the default.
         string genesisFile = config.GenesisFile ?? initConfig.ChainSpecPath;
         _genesisJson = File.ReadAllText(ResolveGenesisFile(genesisFile));
-        _storeDirectory = ConfiguredStoreDirectory(config, initConfig);
+        // One level down, so a swap renames nothing but the node's own folders: the configured one can be a mount point or a link.
+        _storeDirectory = Path.Combine(Path.GetFullPath(config.StoreDirectory ?? DefaultStoreDirectory(initConfig.BaseDbPath)), "store");
         ArkivNative.Configure(config.NativeLibrary);
-        Open(mountTable);
+        RecoverAndOpen();
         SweepCopies();
     }
 
@@ -180,13 +171,6 @@ public sealed partial class ArkivChain : IDisposable
     /// system's wall clock neither stretches nor cuts the pause.
     /// </summary>
     internal TimeProvider RollbackRetryClock { get; init; } = TimeProvider.System;
-
-    /// <summary>The store directory in one absolute form without a trailing separator, so the sibling copy roots never land inside the store.</summary>
-    private static string ConfiguredStoreDirectory(IArkivConfig config, IInitConfig initConfig)
-    {
-        string storeDirectory = config.StoreDirectory ?? DefaultStoreDirectory(initConfig.BaseDbPath);
-        return NormalizeStoreDirectoryIfSafe(storeDirectory) ?? Path.GetFullPath(storeDirectory);
-    }
 
     /// <summary>
     /// A relative path is taken from the working directory when it exists there, otherwise from Nethermind's own
@@ -216,7 +200,7 @@ public sealed partial class ArkivChain : IDisposable
 
     internal ulong Handle => _handle;
 
-    /// <summary>The default store directory: <c>arkiv_golemdb</c> beside the plugin's <c>arkiv</c> database.</summary>
+    /// <summary>The default for <see cref="IArkivConfig.StoreDirectory"/>: <c>arkiv_golemdb</c> beside the plugin's <c>arkiv</c> database.</summary>
     /// <remarks>
     /// A relative database path resolves as Nethermind's databases resolve it: against Nethermind's directory unless it
     /// starts with <c>./</c> or <c>../</c>.
@@ -230,140 +214,17 @@ public sealed partial class ArkivChain : IDisposable
     /// <summary>The GolemDB store's data file (MDBX), at the top of the store directory.</summary>
     private const string StoreDataFile = "mdbx.dat";
 
-    private void Open(Func<string?> mountTable)
-    {
-        RefuseUnswappableStoreDirectory(mountTable());
-        RecoverAndOpen();
-    }
-
-    /// <summary>
-    /// The end of a start, and the whole of a reopen after a failed swap (<see cref="ReopenAfterRestoreFailure"/>,
-    /// <see cref="ReopenAfterFailedRollback"/>): recovers a restore from its journal (<see cref="RecoverRestore"/>), checks
-    /// what the store directory then holds (<see cref="EnsureStoreCanBeOpened"/>), and opens the store as a start does
-    /// (<see cref="OpenNative"/>). The journal's recovery comes in two phases. A pending restore is undone before the
-    /// check: its backup is put back in the store's place, its staging removed and its journal cleared in the arkiv
-    /// database. A published restore keeps its journal and its backup through the check: the store is opened as
-    /// published, and only once the open finds its native head at the recorded head
-    /// (<see cref="CompletePublishedRestore"/>) does it try to remove the backup and clear the journal: the journal is
-    /// cleared even when the removal fails, which a Warn names, and the backup then kept refuses every later restore and
-    /// install until it is removed. The check refuses a
-    /// missing or emptied store directory while the arkiv database records progress, before a store is created or
-    /// opened and before anything else is written, so a reopen does not make a genesis store over the node's progress,
-    /// as a start does not. The check of the configured location that comes before it in a start
-    /// (<see cref="RefuseUnswappableStoreDirectory"/>) is not repeated.
-    /// </summary>
+    /// <summary>Opens the store, at a start and again after a failed swap, once a restore a stop interrupted is recovered.</summary>
+    /// <remarks>
+    /// A pending restore is undone before the store is checked and opened. A published one keeps its journal and backup until
+    /// the store opens at the recorded head (<see cref="CompletePublishedRestore"/>).
+    /// </remarks>
     private void RecoverAndOpen()
     {
         RecoverRestore();
         EnsureStoreCanBeOpened();
         OpenNative();
     }
-
-    /// <summary>
-    /// Refuses a store directory that a restore or a state-sync install could not swap: a symbolic link, or a directory a
-    /// filesystem is mounted at (<paramref name="mountTable"/>, the process's mount table; null where there is none). A
-    /// swap renames the store directory to its backup beside it and its staging into its place. A mount point refuses
-    /// that rename, so every restore and install would fail, after a restart too; a link would be renamed itself and
-    /// replaced by the staging, a directory on the link's own filesystem, so the store would leave the disk the link
-    /// points to. Decided before anything is recovered, opened or created.
-    /// </summary>
-    private void RefuseUnswappableStoreDirectory(string? mountTable)
-    {
-        string store = Path.TrimEndingDirectorySeparator(Path.GetFullPath(_storeDirectory));
-        string setting = $"Arkiv.{nameof(IArkivConfig.StoreDirectory)}";
-        string swap = $"a restore and a state-sync install swap the store by renaming this directory to {store}{RestoreBackupSuffix} and {store}{RestoreStagingSuffix} into its place";
-        if (new DirectoryInfo(store).LinkTarget is { } target)
-        {
-            throw new InvalidDataException(
-                $"Arkiv: the store directory {store} is a symbolic link to {target}; {swap}, which would replace the link with a directory " +
-                $"on the link's side and leave the store off the disk the link points to. Set {setting} to a directory that is not a link, such " +
-                "as the link's target if that is not a mount point. Nothing was opened or changed");
-        }
-        if (mountTable is not null && IsMountPoint(WithLinksResolved(store), mountTable))
-        {
-            throw new InvalidDataException(
-                $"Arkiv: the store directory {store} is a mount point; {swap}, which a mount point refuses, so every restore and install would fail. " +
-                $"Mount the volume at the parent directory {Path.GetDirectoryName(store)} instead, or set {setting} to a directory inside the volume " +
-                "and move the store's files there. Nothing was opened or changed");
-        }
-    }
-
-    /// <summary>The text of <c>/proc/self/mountinfo</c>, or null where it cannot be read (not Linux, no procfs).</summary>
-    private static string? ProcessMountTable()
-    {
-        try
-        {
-            return File.Exists(ProcessMountInfo) ? File.ReadAllText(ProcessMountInfo) : null;
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            return null;
-        }
-    }
-
-    private const string ProcessMountInfo = "/proc/self/mountinfo";
-
-    /// <summary>
-    /// Whether a filesystem is mounted at <paramref name="directory"/>, an absolute path without links, in
-    /// <paramref name="mountTable"/>: lines as <c>/proc/self/mountinfo</c> has them, whose fifth field is the mount point,
-    /// with a space, tab, newline or backslash in it written as a backslash and three octal digits.
-    /// </summary>
-    internal static bool IsMountPoint(string directory, string mountTable)
-    {
-        foreach (string line in mountTable.Split('\n'))
-        {
-            string[] fields = line.Split(' ');
-            if (fields.Length > 4 && string.Equals(UnescapeMountField(fields[4]), directory, StringComparison.Ordinal)) return true;
-        }
-        return false;
-    }
-
-    // A backslash is written as \134, so it is restored last: the other three never produce one.
-    private static string UnescapeMountField(string field) =>
-        field.Replace(@"\040", " ").Replace(@"\011", "\t").Replace(@"\012", "\n").Replace(@"\134", @"\");
-
-    /// <summary>
-    /// <paramref name="path"/>, absolute, with each symbolic link along it replaced by its target, as a mount table names
-    /// directories. The names are taken in the order the filesystem takes them, those of each link's target included: a
-    /// link is followed before a <c>..</c> after it, which then goes up from the directory the link reached. After
-    /// <see cref="MaxLinksResolved"/> links the names left are taken as they are, links or not: a loop of links ends there,
-    /// and so does an acyclic chain longer than that, either of which the filesystem may refuse to follow when the store
-    /// is opened.
-    /// </summary>
-    private static string WithLinksResolved(string path)
-    {
-        string resolved = Path.GetPathRoot(path)!;
-        List<string> names = [.. PathNames(path[resolved.Length..])];
-        int links = 0;
-        for (int i = 0; i < names.Count; i++)
-        {
-            if (names[i] == ".") continue;
-            if (names[i] == "..")
-            {
-                resolved = Path.GetDirectoryName(resolved) ?? resolved;
-                continue;
-            }
-            string next = Path.Combine(resolved, names[i]);
-            string? target = links < MaxLinksResolved ? new DirectoryInfo(next).LinkTarget : null;
-            if (target is null)
-            {
-                resolved = next;
-                continue;
-            }
-            // On from the link's target, from its root if it has one, else from the directory holding the link, and then
-            // with the names after the link.
-            links++;
-            string? root = Path.GetPathRoot(target);
-            if (!string.IsNullOrEmpty(root)) resolved = root;
-            names = [.. PathNames(target[(root?.Length ?? 0)..]), .. names.Skip(i + 1)];
-            i = -1;
-        }
-        return resolved;
-    }
-
-    private static string[] PathNames(string path) => path.Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries);
-
-    private const int MaxLinksResolved = 40;
 
     private void OpenNative(bool recoverStartup = true)
     {
@@ -397,63 +258,29 @@ public sealed partial class ArkivChain : IDisposable
         }
     }
 
-    /// <summary>
-    /// Refuses a store past genesis (at block <paramref name="tag"/>) beside an arkiv database that holds nothing at all, as
-    /// when the node's databases were removed to sync again and the store was kept.
-    /// </summary>
+    /// <summary>Refuses a store past genesis (at block <paramref name="tag"/>) beside an arkiv database that holds nothing at all.</summary>
     /// <remarks>
     /// Nothing there says which blocks the store holds, so no import could bring it to the chain's block 1. A database that
-    /// holds anything else is left to <see cref="MarkUnrecordedHistory"/> and the first import, which reads the head from the
-    /// store.
+    /// holds anything else is left to <see cref="MarkUnrecordedHistory"/> and the first import.
     /// </remarks>
     private void RefuseStoreBesideEmptyDatabase(Hash256 tag)
     {
         if (_db.Get(HeadKey) is not null || _db.GetAllKeys().Any()) return;
         throw new InvalidDataException(
-            $"Arkiv: the store at {_storeDirectory} is past genesis (its head is block {tag}), but the arkiv database holds nothing: it was created " +
-            "anew or emptied while the store was kept, and no import could bring the store to the chain from there. Restore the arkiv database " +
-            $"kept with this store, or remove the store directory {_storeDirectory} so that the store is made again from genesis. The store was " +
-            $"opened only to read its head and closed again, and no block data was written; {RecoveredBeforeRefusal}");
+            $"Arkiv: the store at {_storeDirectory} is past genesis (its head is block {tag}), but the arkiv database holds nothing, so no import " +
+            $"could bring them together. Restore the arkiv database kept with this store, or remove {_storeDirectory} so that the store is made again from genesis");
     }
 
-    // Each refusal of the store directory's contents comes after the recovery of a restore's journal, at a start or at a
-    // reopen after a failed swap, which can move or remove the restore's directories and clear its journal in the arkiv
-    // database.
-    private const string RecoveredBeforeRefusal =
-        "a restore's directories beside the store may already have been moved or removed by the recovery of its journal before this check, " +
-        "and its journal cleared from the arkiv database";
-
     /// <summary>
-    /// Lets a store be opened, or a new one be created, only where that loses nothing: a directory holding the store's
-    /// data file is opened. One holding other entries but no store (a new volume's <c>lost+found</c>, files put there by
-    /// mistake, a store whose files were not copied yet) is refused, as a new store would be created among entries that
-    /// are not the node's, which a swap would then move and remove with the store, and the arkiv database's progress would
-    /// be reset to genesis. A missing or empty one is refused only while the arkiv database records progress or a
-    /// restore's directories remain.
+    /// Refuses to create a store where one is missing: the arkiv database records progress, or a restore's directories remain.
     /// </summary>
     private void EnsureStoreCanBeOpened()
     {
         if (HoldsStore(_storeDirectory)) return;
-        bool recordedBeyondGenesis = RecordedHeadBeyondGenesis();
-        if (Directory.Exists(_storeDirectory) && Directory.EnumerateFileSystemEntries(_storeDirectory).Any())
-        {
-            string reset = recordedBeyondGenesis ? ", which would also reset the arkiv database's head to genesis and remove its entity history" : string.Empty;
-            // An empty directory is refused too while the arkiv database records progress (below).
-            string empty = recordedBeyondGenesis
-                ? " (an empty directory would be refused too, as the arkiv database records progress)"
-                : ", or use an empty directory";
-            throw new InvalidDataException(
-                $"Arkiv: the store directory {_storeDirectory} holds other entries but no store (no {StoreDataFile}); refusing to create a new store " +
-                $"among them{reset}. Restore the store's files there, or set Arkiv.{nameof(IArkivConfig.StoreDirectory)} to the directory that holds " +
-                $"them{empty}. No store was opened or created and the entries were left as they are; {RecoveredBeforeRefusal}");
-        }
-
-        string? backup = RestoreBackupPathIfSafe(_storeDirectory);
-        string? staging = RestoreStagingPathIfSafe(_storeDirectory);
-        if (recordedBeyondGenesis || (backup is not null && Directory.Exists(backup)) || (staging is not null && Directory.Exists(staging)))
+        if (RecordedHeadBeyondGenesis() || Directory.Exists(RestoreBackupPath(_storeDirectory)) || Directory.Exists(RestoreStagingPath(_storeDirectory)))
         {
             throw new InvalidDataException(
-                $"Arkiv: the store at {_storeDirectory} is missing, but managed state or a restore artifact remains; " +
+                $"Arkiv: the store at {_storeDirectory} is missing (no {StoreDataFile}), but managed state or a restore artifact remains; " +
                 "refusing to create a new genesis store; restore from a known-good backup or use a fresh data directory");
         }
     }
@@ -477,8 +304,8 @@ public sealed partial class ArkivChain : IDisposable
         {
             // A staging directory is never a live store. It is safe to remove one left by a crash before the journal
             // was persisted; a recorded non-genesis head is rejected by EnsureStoreCanBeOpened below.
-            string? abandonedStaging = RestoreStagingPathIfSafe(_storeDirectory);
-            if (abandonedStaging is not null && Directory.Exists(abandonedStaging) && Directory.Exists(_storeDirectory)) Directory.Delete(abandonedStaging, recursive: true);
+            string abandonedStaging = RestoreStagingPath(_storeDirectory);
+            if (Directory.Exists(abandonedStaging) && Directory.Exists(_storeDirectory)) Directory.Delete(abandonedStaging, recursive: true);
             return;
         }
 
@@ -488,8 +315,8 @@ public sealed partial class ArkivChain : IDisposable
         }
 
         string live = StoreDirectoryPath;
-        string backup = Path.GetFullPath(RestoreBackupPath(_storeDirectory));
-        string staging = Path.GetFullPath(RestoreStagingPath(_storeDirectory));
+        string backup = RestoreBackupPath(_storeDirectory);
+        string staging = RestoreStagingPath(_storeDirectory);
         bool liveExists = Directory.Exists(live);
         bool backupExists = Directory.Exists(backup);
         bool stagingExists = Directory.Exists(staging);
@@ -561,7 +388,7 @@ public sealed partial class ArkivChain : IDisposable
                 $"Arkiv: published restore live store has native head {nativeTag}, not managed head {managedHash}");
         }
 
-        string backup = Path.GetFullPath(RestoreBackupPath(_storeDirectory));
+        string backup = RestoreBackupPath(_storeDirectory);
         if (Directory.Exists(backup))
         {
             try
@@ -579,37 +406,13 @@ public sealed partial class ArkivChain : IDisposable
         _publishedRestorePending = false;
     }
 
-    private static string RestoreBackupPath(string storeDirectory) => NormalizeStoreDirectory(storeDirectory) + RestoreBackupSuffix;
+    private static string RestoreBackupPath(string storeDirectory) => storeDirectory + RestoreBackupSuffix;
 
-    private static string RestoreStagingPath(string storeDirectory) => NormalizeStoreDirectory(storeDirectory) + RestoreStagingSuffix;
+    private static string RestoreStagingPath(string storeDirectory) => storeDirectory + RestoreStagingSuffix;
 
-    private static string? RestoreBackupPathIfSafe(string storeDirectory)
-    {
-        string? live = NormalizeStoreDirectoryIfSafe(storeDirectory);
-        return live is null ? null : live + RestoreBackupSuffix;
-    }
+    private string StoreDirectoryPath => _storeDirectory;
 
-    private static string? RestoreStagingPathIfSafe(string storeDirectory)
-    {
-        string? live = NormalizeStoreDirectoryIfSafe(storeDirectory);
-        return live is null ? null : live + RestoreStagingSuffix;
-    }
-
-    private string StoreDirectoryPath => NormalizeStoreDirectory(_storeDirectory);
-
-    internal string IncomingStoreDirectory => StoreDirectoryPath + ".incoming";
-
-    private static string NormalizeStoreDirectory(string storeDirectory) =>
-        NormalizeStoreDirectoryIfSafe(storeDirectory)
-            ?? throw new InvalidDataException($"Arkiv: store directory '{storeDirectory}' has no parent for restore staging");
-
-    private static string? NormalizeStoreDirectoryIfSafe(string storeDirectory)
-    {
-        string full = Path.GetFullPath(storeDirectory);
-        string trimmed = Path.TrimEndingDirectorySeparator(full);
-        string root = Path.TrimEndingDirectorySeparator(Path.GetPathRoot(full)!);
-        return string.Equals(trimmed, root, StringComparison.OrdinalIgnoreCase) ? null : trimmed;
-    }
+    internal string IncomingStoreDirectory => _storeDirectory + ".incoming";
 
     /// <summary>
     /// Executes <paramref name="block"/> on the store's head and, when <paramref name="commit"/> is set and its state

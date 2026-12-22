@@ -201,7 +201,7 @@ public class ArkivStartupTests
         string sync = stateSync.ToString();
         IConfigProvider config = Preset("rabdi", ("Arkiv.AllowUnverifiedStateSync", sync), ("Sync.FastSync", sync), ("Sync.SnapSync", sync));
         INethermindPlugin plugin = await ArkivPluginOf(config);
-        string incoming = Path.GetFullPath(Path.Combine(_directory, "store")) + ".incoming";
+        string incoming = Path.Combine(_directory, "store.incoming");
         Directory.CreateDirectory(Path.Combine(incoming, "db"));
         File.WriteAllBytes(Path.Combine(incoming, "db", "mdbx.dat"), new byte[4096]);
 
@@ -301,7 +301,7 @@ public class ArkivStartupTests
         {
             ["Init.BaseDbPath"] = Path.Combine(_directory, "db"),
             ["Arkiv.GenesisFile"] = RabdiFixture.GenesisFile,
-            ["Arkiv.StoreDirectory"] = Path.Combine(_directory, "store"),
+            ["Arkiv.StoreDirectory"] = _directory,
         };
         foreach ((string key, string value) in args) settings[key] = value;
         ConfigProvider provider = new();

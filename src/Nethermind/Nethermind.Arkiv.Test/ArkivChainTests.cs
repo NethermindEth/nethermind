@@ -81,25 +81,6 @@ public class ArkivChainTests
     }
 
     [Test]
-    public void Store_copy_roots_use_the_normalized_live_store_path_with_a_trailing_separator()
-    {
-        using ArkivChain chain = RabdiFixture.OpenChain(
-            _directory,
-            _db,
-            RabdiFixture.BlockTreeOver(_tree),
-            trailingStoreDirectory: true);
-        string normalizedStoreDirectory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(chain.StoreDirectory));
-        string checkpointRoot = (string)typeof(ArkivChain).GetProperty("CheckpointRoot", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(chain)!;
-        string servedRoot = (string)typeof(ArkivChain).GetProperty("ServedRoot", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(chain)!;
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(checkpointRoot, Is.EqualTo(normalizedStoreDirectory + ".checkpoints"));
-            Assert.That(servedRoot, Is.EqualTo(normalizedStoreDirectory + ".served"));
-        }
-    }
-
-    [Test]
     public void Every_block_reaches_its_headers_state_root_receipts_root_and_gas()
     {
         using ArkivChain chain = Open();
@@ -623,7 +604,7 @@ public class ArkivChainTests
             other.GenesisFile = Path.Combine(AppContext.BaseDirectory, "TestData", "arkiv-dev-genesis.json");
             RabdiFixture.OpenChain(other, new InitConfig { BaseDbPath = _directory }, new MemDb(), RabdiFixture.BlockTreeOver(_tree)).Dispose();
             Directory.Delete(newest, recursive: true);
-            ArkivChain.CopyDirectory(other.StoreDirectory!, newest);
+            ArkivChain.CopyDirectory(Path.Combine(other.StoreDirectory!, "store"), newest);
             string sidecar = Path.Combine(newest, ".arkiv-write-check");
             File.WriteAllText(sidecar, "kept");
             // The replay through block 100 copies the store there again, and that copy takes the unusable one's place:
@@ -738,203 +719,84 @@ public class ArkivChainTests
         }
     }
 
-    [Test]
-    public void A_missing_live_store_with_progressed_managed_state_refuses_to_reseed_genesis()
-    {
-        using (ArkivChain chain = Open()) chain.Execute(B(1), commit: true);
-
-        string live = Path.Combine(_directory, "store");
-        string moved = live + ".temporarily-away";
-        Directory.Move(live, moved);
-        try
-        {
-            InvalidDataException? refused = Assert.Throws<InvalidDataException>(() => Open());
-            Assert.That(refused!.Message, Does.Contain("refusing to create a new genesis store"));
-        }
-        finally
-        {
-            if (Directory.Exists(moved)) Directory.Move(moved, live);
-        }
-    }
-
-    [TestCase(true, TestName = "A_store_directory_holding_other_entries_but_no_store_is_refused(with recorded progress)")]
-    [TestCase(false, TestName = "A_store_directory_holding_other_entries_but_no_store_is_refused(on a new node)")]
-    public void A_store_directory_holding_other_entries_but_no_store_is_refused(bool progress)
+    /// <summary>
+    /// A store folder that is gone, or holds no data file, is not filled with a new genesis store while the arkiv database
+    /// records progress or a restore's <paramref name="leftover"/> remains.
+    /// </summary>
+    [TestCase(null, false)]
+    [TestCase(null, true)]
+    [TestCase(".restore-backup", false)]
+    [TestCase(".restore-staging", false)]
+    public void A_missing_store_is_not_made_again_beside_progress_or_a_restore(string? leftover, bool folderLeft)
     {
         RabdiFixture.RequireNativeLibrary();
         string store = Path.Combine(_directory, "store");
-        if (progress)
+        if (leftover is not null)
         {
-            int touched = RabdiFixture.EntityBlockIndexes.First() + 1;
-            using (ArkivChain chain = Open())
-            {
-                for (int n = 1; n <= touched; n++) chain.Execute(B(n), commit: true);
-            }
+            Directory.CreateDirectory(store + leftover);
+        }
+        else
+        {
+            using (ArkivChain chain = Open()) chain.Execute(B(1), commit: true);
             Directory.Move(store, store + ".away");
         }
+        if (folderLeft) Directory.CreateDirectory(Path.Combine(store, "immutable-data"));
         string[] before = Rows();
-        // A new volume for the store, its files not copied yet.
-        Directory.CreateDirectory(Path.Combine(store, "lost+found"));
 
         InvalidDataException? refused = Assert.Throws<InvalidDataException>(() => Open());
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(refused!.Message, Does.Contain($"the store directory {store} holds other entries but no store"));
-            Assert.That(refused.Message.Contains("reset the arkiv database's head to genesis"), Is.EqualTo(progress));
-            Assert.That(refused.Message.Contains("or use an empty directory"), Is.EqualTo(!progress), "an empty directory only for a database without progress");
-            Assert.That(refused.Message, Does.Contain("may already have been moved or removed by the recovery of its journal"), "the no-change statement qualified");
-            Assert.That(Directory.GetFileSystemEntries(store).Select(Path.GetFileName), Is.EqualTo(new[] { "lost+found" }), "no store was created");
+            Assert.That(refused!.Message, Does.Contain($"the store at {store} is missing").And.Contain("refusing to create a new genesis store"));
+            Assert.That(File.Exists(Path.Combine(store, "mdbx.dat")), Is.False);
             Assert.That(Rows(), Is.EqualTo(before), "the head and the entity history are kept");
-            Assert.That(before.Length > 0, Is.EqualTo(progress), "rows to keep only with recorded progress");
         }
     }
 
-    [TestCase(false, TestName = "A_store_past_genesis_beside_an_empty_arkiv_database_is_refused_at_the_start")]
-    [TestCase(true, TestName = "A_store_past_genesis_beside_an_empty_arkiv_database_is_refused_at_the_start(beside a restore's journal the start clears)")]
-    public void A_store_past_genesis_beside_an_empty_arkiv_database_is_refused_at_the_start(bool journal)
+    [Test]
+    public void A_store_past_genesis_beside_an_empty_arkiv_database_is_refused_at_the_start([Values] bool journal)
     {
         using (ArkivChain chain = Open())
         {
             for (int n = 1; n <= 3; n++) chain.Execute(B(n), commit: true);
         }
 
-        // The node's databases removed to sync again, and the store, configured elsewhere, kept. With a journal: all
-        // that is left is a restore's journal, of a restore stopped before it renamed anything, which the start's
-        // recovery clears before the check.
+        // With a journal: of a restore stopped before it renamed anything, which the start clears before the check.
         MemDb emptied = new();
-        byte[] restoreJournalKey = [0x05, (byte)'R'];
-        if (journal) emptied[restoreJournalKey] = [1];
+        if (journal) emptied[RestoreJournalKey] = [1];
         InvalidDataException? refused = Assert.Throws<InvalidDataException>(() => RabdiFixture.OpenChain(_directory, emptied, RabdiFixture.BlockTreeOver(_tree)));
         using ArkivChain kept = Open();
         using (Assert.EnterMultipleScope())
         {
             Assert.That(refused!.Message, Does.Contain("is past genesis").And.Contain("the arkiv database holds nothing"));
-            Assert.That(refused.Message, Does.Contain("opened only to read its head and closed again, and no block data was written")
-                .And.Contain("may already have been moved or removed by the recovery of its journal before this check, and its journal cleared from the arkiv database"));
-            Assert.That(emptied.GetAllKeys(), Is.Empty, journal ? "the journal cleared, and nothing else written" : "nothing was written to it");
+            Assert.That(emptied.GetAllKeys(), Is.Empty);
             Assert.That(kept.Head, Is.EqualTo((3UL, B(3).Hash!)), "the store opens again beside its own database");
         }
     }
 
-    [Test]
-    public void A_store_directory_that_is_a_symbolic_link_is_refused_before_anything_is_opened()
-    {
-        RabdiFixture.RequireNativeLibrary();
-        // The store meant for another disk, the configured directory a link to it.
-        string target = Path.Combine(_directory, "disk", "golemdb");
-        Directory.CreateDirectory(target);
-        string store = Path.Combine(_directory, "store");
-        Directory.CreateSymbolicLink(store, target);
-
-        InvalidDataException? refused = Assert.Throws<InvalidDataException>(() => Open());
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(refused!.Message, Does.Contain($"the store directory {store} is a symbolic link to {target}"));
-            Assert.That(Directory.GetFileSystemEntries(target), Is.Empty, "no store was created through the link");
-            Assert.That(Rows(), Is.Empty);
-        }
-    }
-
-    [Test]
-    public void A_store_directory_that_is_a_mount_point_is_refused_before_anything_is_opened()
-    {
-        using (ArkivChain chain = Open()) chain.Execute(B(1), commit: true);
-        string[] before = Rows();
-        string store = Path.Combine(_directory, "store");
-        // The same directory reached through a link to its parent: the mount table names it by its own path.
-        ArkivConfig throughLink = RabdiFixture.Config(_directory);
-        throughLink.StoreDirectory = Path.Combine(_directory, "alias", "store");
-        Directory.CreateSymbolicLink(Path.Combine(_directory, "alias"), _directory);
-        InitConfig init = new() { BaseDbPath = _directory };
-        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
-        static string MountedAt(string directory) => $"22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n35 22 8:17 / {directory} rw,noatime shared:12 - ext4 /dev/sdb1 rw\n";
-
-        InvalidDataException? refused = Assert.Throws<InvalidDataException>(
-            () => RabdiFixture.OpenChainWithMountTable(RabdiFixture.Config(_directory), init, _db, tree, () => MountedAt(store)));
-        InvalidDataException? refusedThroughLink = Assert.Throws<InvalidDataException>(
-            () => RabdiFixture.OpenChainWithMountTable(throughLink, init, _db, tree, () => MountedAt(store)));
-        string[] after = Rows();
-        using ArkivChain inside = RabdiFixture.OpenChainWithMountTable(RabdiFixture.Config(_directory), init, _db, tree, () => MountedAt(_directory));
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(refused!.Message, Does.Contain($"the store directory {store} is a mount point").And.Contain($"at the parent directory {_directory} instead"));
-            Assert.That(refusedThroughLink!.Message, Does.Contain("is a mount point"), "through a link to its parent");
-            Assert.That(after, Is.EqualTo(before), "nothing was recorded");
-            Assert.That(inside.Head, Is.EqualTo((1UL, B(1).Hash!)), "a store inside a mounted volume opens");
-        }
-    }
-
     /// <summary>
-    /// A link along the store directory's path whose target goes through another link and then up from it is followed
-    /// as the filesystem follows it, the other link first and the parent of where it leads after: the mount table is
-    /// read for the directory the store is in, not for the one the target names when its parent is taken first.
+    /// The configured folder can be a link to another disk and hold a volume's own entries: a restore renames only the
+    /// folders inside it.
     /// </summary>
     [Test]
-    public void A_link_target_that_goes_up_from_another_link_is_followed_in_the_order_the_filesystem_follows_it()
+    public void A_restore_keeps_a_configured_folder_that_is_a_link_and_its_other_entries()
     {
-        using (ArkivChain chain = Open()) chain.Execute(B(1), commit: true);
-        // jump leads to physical/deep, and parent to jump/../alt: to physical/alt, where the store now is.
-        string physical = Path.Combine(_directory, "physical");
-        Directory.CreateDirectory(Path.Combine(physical, "deep"));
-        Directory.CreateDirectory(Path.Combine(physical, "alt"));
-        string actual = Path.Combine(physical, "alt", "store");
-        Directory.Move(Path.Combine(_directory, "store"), actual);
-        Directory.CreateSymbolicLink(Path.Combine(_directory, "jump"), Path.Combine(physical, "deep"));
-        Directory.CreateSymbolicLink(Path.Combine(_directory, "parent"), "jump/../alt");
-        ArkivConfig config = RabdiFixture.Config(_directory);
-        config.StoreDirectory = Path.Combine(_directory, "parent", "store");
-        InitConfig init = new() { BaseDbPath = _directory };
-        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
-        static string MountedAt(string directory) => $"22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n35 22 8:17 / {directory} rw,noatime shared:12 - ext4 /dev/sdb1 rw\n";
+        string volume = Path.Combine(_directory, "volume");
+        Directory.CreateDirectory(Path.Combine(volume, "lost+found"));
+        ArkivConfig config = RabdiFixture.Config(_directory, checkpointInterval: 5);
+        config.StoreDirectory = Path.Combine(_directory, "link");
+        Directory.CreateSymbolicLink(config.StoreDirectory, volume);
+        using ArkivChain chain = RabdiFixture.OpenChain(config, new InitConfig { BaseDbPath = _directory }, _db, RabdiFixture.BlockTreeOver(_tree));
+        for (int n = 1; n <= 8; n++) chain.Execute(B(n), commit: true);
+        Block fork = RabdiFixture.Sibling(B(7));
+        _tree[fork.Hash!] = fork;
 
-        Exception? refused = null;
-        try
-        {
-            using ArkivChain mounted = RabdiFixture.OpenChainWithMountTable(config, init, _db, tree, () => MountedAt(actual));
-        }
-        catch (InvalidDataException e)
-        {
-            refused = e;
-        }
-        Exception? refusedElsewhere = null;
-        (ulong, Hash256)? head = null;
-        try
-        {
-            using ArkivChain ordinary = RabdiFixture.OpenChainWithMountTable(config, init, _db, tree, () => MountedAt(Path.Combine(_directory, "alt", "store")));
-            head = ordinary.Head;
-        }
-        catch (InvalidDataException e)
-        {
-            refusedElsewhere = e;
-        }
+        chain.Execute(fork, commit: true);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(File.Exists(Path.Combine(config.StoreDirectory, "mdbx.dat")) && File.Exists(Path.Combine(actual, "mdbx.dat")), Is.True, "the path reaches the store");
-            Assert.That(refused?.Message ?? "no refusal", Does.Contain("is a mount point"), "a volume mounted where the store is");
-            Assert.That(refusedElsewhere, Is.Null, "a volume mounted at the directory the target names with its parent taken first");
-            Assert.That(head, Is.EqualTo((1UL, B(1).Hash!)), "the store opens");
-        }
-    }
-
-    [Test]
-    public void A_mount_point_is_found_by_its_path_in_the_mount_table()
-    {
-        const string Table =
-            "22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n" +
-            "35 22 8:17 / /mnt/disk rw,noatime shared:12 - ext4 /dev/sdb1 rw\n" +
-            "36 22 8:33 /volumes/arkiv /data/arkiv\\040golemdb rw master:3 - xfs /dev/sdc1 rw\n" +
-            "37 22 0:42 / /odd\\134040name\\011tab rw - tmpfs tmpfs rw\n";
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(ArkivChain.IsMountPoint("/mnt/disk", Table), Is.True, "a volume's mount point");
-            Assert.That(ArkivChain.IsMountPoint("/data/arkiv golemdb", Table), Is.True, "a space, written as \\040");
-            Assert.That(ArkivChain.IsMountPoint("/odd\\040name\ttab", Table), Is.True, "a backslash and a tab");
-            Assert.That(ArkivChain.IsMountPoint("/", Table), Is.True, "the root");
-            Assert.That(ArkivChain.IsMountPoint("/mnt/disk/store", Table), Is.False, "a directory inside a volume");
-            Assert.That(ArkivChain.IsMountPoint("/mnt", Table), Is.False, "a volume's parent");
-            Assert.That(ArkivChain.IsMountPoint("/volumes/arkiv", Table), Is.False, "a directory of the mounted filesystem, not of this tree");
-            Assert.That(ArkivChain.IsMountPoint("/data/arkiv\\040golemdb", Table), Is.False, "the written form is not the path");
+            Assert.That(chain.Head, Is.EqualTo((7UL, fork.Hash!)), "restored from the copy at block 5");
+            Assert.That(new DirectoryInfo(config.StoreDirectory).LinkTarget, Is.EqualTo(volume));
+            Assert.That(Directory.GetFileSystemEntries(volume).Select(Path.GetFileName), Is.EquivalentTo(new[] { "lost+found", "store", "store.checkpoints" }));
         }
     }
 
@@ -1594,34 +1456,6 @@ public class ArkivChainTests
         {
             Assert.That(B(5).Transactions[0].Nonce, Is.EqualTo(5UL));
             Assert.That(chain.Account(RabdiFixture.PurgeCaller).Exists, Is.False);
-        }
-    }
-
-    [Test]
-    public void A_store_directory_with_a_trailing_separator_copies_beside_the_store()
-    {
-        string store = Path.Combine(_directory, "store");
-        ArkivConfig config = RabdiFixture.Config(_directory, checkpointInterval: 5);
-        config.StoreDirectory = store + Path.DirectorySeparatorChar;
-        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
-        using ArkivChain chain = RabdiFixture.OpenChain(config, new InitConfig { BaseDbPath = _directory }, _db, tree).FollowedBy(tree, _tree);
-        for (int n = 1; n <= 5; n++) chain.Execute(B(n), commit: true);
-        ArkivStoreCopy? served = null;
-        Assert.That(() => served = chain.ServedCopy(5), Is.Not.Null.After(60_000, 50));
-
-        string copyName = $"{5:D12}-{B(5).Hash}";
-        string checkpoint = Path.Combine(_directory, "store.checkpoints", copyName);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(chain.StoreDirectory, Is.EqualTo(store));
-            Assert.That(Directory.Exists(checkpoint), Is.True, "the checkpoint is a sibling of the store");
-            Assert.That(served!.Directory, Is.EqualTo(Path.Combine(_directory, "store.served", copyName)));
-            Assert.That(Directory.GetFileSystemEntries(store).Select(Path.GetFileName), Has.None.StartsWith("."), "no copy root inside the store");
-        }
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(CheckpointNativeTag(checkpoint), Is.EqualTo(B(5).Hash));
-            Assert.That(CheckpointNativeTag(served!.Directory), Is.EqualTo(B(5).Hash));
         }
     }
 
@@ -2387,7 +2221,7 @@ public class ArkivChainTests
             using ArkivChain reopened = OpenWithDefaultStore(relative);
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(reopened.StoreDirectory, Is.EqualTo(Path.Combine(runnerBase, "arkiv_golemdb")));
+                Assert.That(reopened.StoreDirectory, Is.EqualTo(Path.Combine(runnerBase, "arkiv_golemdb", "store")));
                 Assert.That(reopened.Head, Is.EqualTo((1UL, B(1).Hash!)));
                 Assert.That(Directory.Exists(Path.Combine(first, relative)), Is.False, "nothing is made under the working directory");
             }
