@@ -12,11 +12,7 @@ using Microsoft.Win32.SafeHandles;
 
 namespace Nethermind.Arkiv;
 
-/// <summary>
-/// Copies a directory whose files are still written to: <see cref="CopyAll"/> beside the writer, then, with the writer
-/// stopped, <see cref="CopyChanged"/>, after which the copy holds the files as they are at that moment. Only files whose
-/// path relative to the directory is <paramref name="included"/> belong to it.
-/// </summary>
+/// <summary>Copies a directory whose files are still written to: <see cref="CopyAll"/> beside the writer, then <see cref="CopyChanged"/> with the writer stopped.</summary>
 internal sealed class TwoPassCopy(string source, string target, Func<string, bool> included)
 {
     // Small, as a commit rewrites pages all over the file, and the second pass writes whole blocks.
@@ -27,7 +23,7 @@ internal sealed class TwoPassCopy(string source, string target, Func<string, boo
     private readonly long _seed = Random.Shared.NextInt64();
     private readonly Dictionary<string, List<UInt128>> _copied = [];
 
-    /// <summary>Copies every file, block by block, whatever is written meanwhile, and remembers what each block held.</summary>
+    /// <summary>Copies every file, whatever is written meanwhile, and remembers what each block held.</summary>
     public void CopyAll(CancellationToken token)
     {
         byte[] buffer = ArrayPool<byte>.Shared.Rent(BlockSize);
@@ -86,7 +82,6 @@ internal sealed class TwoPassCopy(string source, string target, Func<string, boo
         return written;
     }
 
-    /// <summary>Makes the copied files durable.</summary>
     public void Flush()
     {
         foreach (string file in Directory.EnumerateFiles(target, "*", SearchOption.AllDirectories))

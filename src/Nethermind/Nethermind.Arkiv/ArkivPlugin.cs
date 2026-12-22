@@ -40,23 +40,12 @@ using Nethermind.Synchronization.ParallelSync;
 namespace Nethermind.Arkiv;
 
 /// <summary>
-/// Runs Nethermind as an execution node of an Arkiv database chain (Rabdi and the other GolemDB networks):
-/// a post-merge Ethereum chain whose execution is Arkiv's no-EVM entity engine over GolemDB, and whose header
-/// <c>stateRoot</c> is GolemDB's commitment.
+/// Runs Nethermind as an execution node of an Arkiv database chain: a post-merge Ethereum chain executed by Arkiv's no-EVM
+/// entity engine over GolemDB, whose commitment is the header's <c>stateRoot</c>.
 /// </summary>
 /// <remarks>
-/// Everything Ethereum about the chain — blocks, transactions, receipts, the Engine API, devp2p, the base-fee
-/// floor (the chain spec's <c>Eip1559BaseFeeMinValue</c>) — is Nethermind's own. What this plugin replaces:
-/// <list type="bullet">
-/// <item>user transaction execution, by Arkiv's executor (<see cref="ArkivBlockProcessor"/>, <see cref="ArkivTransactionProcessor"/>);</item>
-/// <item>the header state root, by GolemDB's (<see cref="ArkivGenesisBuilder"/>, <see cref="ArkivWorldStateManager"/>);</item>
-/// <item>the <c>arkiv_*</c> RPC namespace (<see cref="ArkivRpcModule"/>);</item>
-/// <item>state sync: the rows of a peer's GolemDB state over <c>arkiv/1</c> instead of snap (<see cref="ArkivStateSyncRunner"/>), and
-/// the store's block as the node's full state (<see cref="ArkivFullStateFinder"/>);</item>
-/// <item>execution witnesses, which an Arkiv node does not build: their Engine API methods and SSZ-REST endpoints are not
-/// advertised (<see cref="ArkivEngineCapabilities"/>, <see cref="ArkivSszEndpoints"/>), and every way to a witness is refused
-/// (<see cref="ArkivWitnessRefusal"/>).</item>
-/// </list>
+/// Blocks, receipts, the Engine API and devp2p are Nethermind's own. The plugin replaces execution, the state root, state
+/// sync and the <c>arkiv_*</c> namespace, and refuses what an Arkiv chain cannot have (withdrawals, witnesses, traces).
 /// </remarks>
 public sealed class ArkivPlugin(IArkivConfig config, ChainSpec chainSpec) : INethermindPlugin
 {
@@ -65,10 +54,6 @@ public sealed class ArkivPlugin(IArkivConfig config, ChainSpec chainSpec) : INet
     private readonly IMergeConfig? _mergeConfig;
     private readonly IJsonRpcConfig _jsonRpcConfig = new JsonRpcConfig();
 
-    /// <summary>
-    /// The plugin with the sync and pruning settings: <see cref="Module"/> refuses those an Arkiv node cannot run with
-    /// (<see cref="ArkivModule.RefuseUnsupportedConfiguration"/>).
-    /// </summary>
     public ArkivPlugin(IArkivConfig config, ChainSpec chainSpec, ISyncConfig syncConfig, IPruningConfig pruningConfig)
         : this(config, chainSpec)
     {
@@ -76,11 +61,7 @@ public sealed class ArkivPlugin(IArkivConfig config, ChainSpec chainSpec) : INet
         _pruningConfig = pruningConfig;
     }
 
-    /// <summary>
-    /// The plugin as the plugin loader makes it, which takes the constructor with the most parameters it can supply:
-    /// <see cref="Module"/> refuses the sync, pruning and block-building settings an Arkiv node cannot run with
-    /// (<see cref="ArkivModule.RefuseUnsupportedConfiguration"/>).
-    /// </summary>
+    // The plugin loader takes the constructor with the most parameters it can supply.
     public ArkivPlugin(IArkivConfig config, ChainSpec chainSpec, ISyncConfig syncConfig, IPruningConfig pruningConfig, IMergeConfig mergeConfig, IJsonRpcConfig jsonRpcConfig)
         : this(config, chainSpec, syncConfig, pruningConfig)
     {
@@ -97,8 +78,7 @@ public sealed class ArkivPlugin(IArkivConfig config, ChainSpec chainSpec) : INet
     {
         get
         {
-            // During composition, before the synchronizer's modules choose their feeds from these settings. The
-            // two-parameter constructor has none of them, and nothing is checked.
+            // During composition, before the synchronizer's modules choose their feeds from these settings.
             if (_syncConfig is not null && _pruningConfig is not null)
             {
                 if (config.StateSync) _syncConfig.FastSync = _syncConfig.SnapSync = true;
@@ -120,14 +100,10 @@ public sealed class ArkivModule(ChainSpec chainSpec, int rpcTimeout = 20000) : M
 
     /// <summary>Refuses the settings an Arkiv node cannot run with, naming them and what to set instead.</summary>
     /// <remarks>
-    /// Full pruning visits the account trie from the header's state root, which on an Arkiv chain is GolemDB's, so no run
-    /// of it could succeed; with it off, neither <c>admin_prune</c> nor an automatic trigger has a pruner to start. Fast or
-    /// snap sync without <see cref="IArkivConfig.StateSync"/> would leave the node waiting for a state nothing fetches.
-    /// Simulated block production builds a payload at a forkchoice update without payload attributes that the stock
-    /// handler takes as far as payload building, the one <see cref="ArkivForkchoiceUpdatedHandler"/> applies before it
-    /// refuses attributes with withdrawals included; that setting is checked only when given.
+    /// Full pruning reads the account trie at the header's state root, which is GolemDB's here; fast or snap sync without
+    /// <see cref="IArkivConfig.StateSync"/> waits for a state nothing fetches; simulated block production builds payloads
+    /// that bypass the refusal of withdrawals.
     /// </remarks>
-    /// <exception cref="InvalidConfigurationException">One of these settings, or combinations, is on.</exception>
     internal static void RefuseUnsupportedConfiguration(IArkivConfig arkiv, ISyncConfig sync, IPruningConfig pruning, IMergeConfig? merge = null)
     {
         if (pruning.Mode.IsFull())
@@ -204,27 +180,22 @@ public sealed class ArkivModule(ChainSpec chainSpec, int rpcTimeout = 20000) : M
             })
             .AddSingleton<ArkivRoots>()
 
-            // The header's state root is GolemDB's; state is opened by the local account trie's root instead.
+            // State is opened by the local account trie's root: the header's is GolemDB's.
             .AddDecorator<IWorldStateManager, ArkivWorldStateManager>()
             .AddDecorator<IStateHeaderProvider, ArkivStateHeaderProvider>()
             .AddDecorator<IGenesisBuilder, ArkivGenesisBuilder>()
 
-            // Execution: the block runs natively, transactions take its outcomes, system calls stay on the EVM.
+            // The block runs natively, transactions take its outcomes, system calls stay on the EVM.
             .AddScoped<ArkivBlockContext>()
             .AddSingleton<IBlockValidator, ArkivBlockValidator>()
             .AddScoped<IBlockProcessor, ArkivBlockProcessor>()
             .AddDecorator<ITransactionProcessor, ArkivTransactionProcessor>()
-            // Tracing: the debug_* and trace_* modules replay blocks on the block processor under this key, which refuses
-            // each replay before any of it runs (an Arkiv transaction is no EVM execution to replay).
             .AddKeyedScoped<BlockProcessor, ArkivTraceBlockProcessor>(TransactionTraceModule.BlockProcessorKey)
-            // Building: the protocol purge first, candidates taken or refused by Arkiv's executor, not by the trie.
             .AddScoped<BlockProcessor.IBlockProductionTransactionPicker, ArkivTransactionPicker>()
-            // An Arkiv chain has no consensus-layer withdrawals: forkchoice updates asking to build with any are refused (-38003).
+            // Forkchoice updates asking to build with withdrawals are refused (-38003).
             .AddDecorator<IForkchoiceUpdatedHandler, ArkivForkchoiceUpdatedHandler>()
-            // An Arkiv block carries the protocol's own transaction and must be imported: no explicit lists, no commits.
             .AddDecorator<ITestingRpcModule, ArkivTestingRpcModule>()
-            // An Arkiv block has no execution witness (its state root is GolemDB's): the witness methods and endpoints are
-            // not advertised, over JSON-RPC or HTTP, and every way to a witness is refused.
+            // An Arkiv block has no execution witness: its methods and endpoints are not advertised, and refused.
             .AddDecorator<IRpcCapabilitiesProvider, ArkivEngineCapabilities>()
             .AddDecorator<IJsonRpcServiceConfigurer, ArkivSszEndpoints>()
             .AddDecorator<IWitnessGeneratingBlockProcessingEnvFactory>(static (_, _) => ArkivWitnessRefusal.Instance)
@@ -232,7 +203,7 @@ public sealed class ArkivModule(ChainSpec chainSpec, int rpcTimeout = 20000) : M
             .AddDecorator<IAsyncHandler<ExecutionPayloadParams<ExecutionPayloadV4>, NewPayloadWithWitnessV1Result>>(static (_, _) => ArkivWitnessRefusal.Instance)
             .AddDecorator<IAsyncHandler<InclusionListExecutionPayloadParams, NewPayloadWithWitnessV1Result>>(static (_, _) => ArkivWitnessRefusal.Instance)
 
-            // State sync: the state is GolemDB's, so its rows are fetched (arkiv/1) instead of the account trie (snap).
+            // GolemDB's rows are fetched (arkiv/1) instead of the account trie (snap).
             .AddMessageSerializer<GetStateOfferMessage, GetStateOfferMessageSerializer>()
             .AddMessageSerializer<StateOfferMessage, StateOfferMessageSerializer>()
             .AddMessageSerializer<GetStateChunkMessage, GetStateChunkMessageSerializer>()
@@ -246,14 +217,8 @@ public sealed class ArkivModule(ChainSpec chainSpec, int rpcTimeout = 20000) : M
             .RegisterBoundedJsonRpcModule<IArkivRpcModule, AutoRpcModuleFactory<IArkivRpcModule>>(MaxConcurrentReads, rpcTimeout);
     }
 
-    /// <summary>
-    /// Arkiv's one consensus rule on top of Ethereum's: <c>next base fee = max(EIP-1559(parent), genesis base fee)</c>
-    /// from block 0 (<c>arkiv-reth-chainspec</c>), which is Nethermind's <c>Eip1559BaseFeeMinValue</c>.
-    /// </summary>
-    /// <remarks>
-    /// A network's published genesis file serves as its chain spec, and carries no such parameter, so it is taken from
-    /// the genesis header unless the chain spec sets it.
-    /// </remarks>
+    /// <summary>Arkiv's one consensus rule on top of Ethereum's: no base fee is below the genesis block's (<c>arkiv-reth-chainspec</c>).</summary>
+    /// <remarks>A network's published genesis file has no such parameter, so it comes from the genesis header unless the chain spec sets it.</remarks>
     internal static void ApplyBaseFeeFloor(ChainSpec chainSpec)
     {
         if (chainSpec.Parameters.Eip1559BaseFeeMinValue is not null || chainSpec.Genesis is not { } genesis) return;

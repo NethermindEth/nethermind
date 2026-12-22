@@ -23,15 +23,10 @@ using Nethermind.Trie.Pruning;
 
 namespace Nethermind.Arkiv.Sync;
 
-/// <summary>
-/// State sync on an Arkiv chain: a node whose store is at genesis takes the state of one recent block from any peer
-/// (<c>arkiv/1</c>), builds its store from it, and uses it only when the state root it computes is the one in that
-/// block's header, which it has from the chain it follows.
-/// </summary>
+/// <summary>Takes the state of one recent block from a peer (<c>arkiv/1</c>) when the store is at genesis, and only if it has that block's state root.</summary>
 /// <remarks>
-/// The store stays at genesis until the checked one takes its place (<see cref="ArkivChain.InstallState"/>), so a stop, a
-/// lost peer or a false file at any point before that only means starting over. After it, what is left is to tell
-/// Nethermind which block the node has the state of; a record in the arkiv database says whether that was done.
+/// The store stays at genesis until the checked one takes its place (<see cref="ArkivChain.InstallState"/>), so a stop or a
+/// false file before that only means starting over. A record says whether Nethermind was told of the installed block.
 /// </remarks>
 public sealed class ArkivStateSyncRunner(
     ArkivChain chain,
@@ -55,20 +50,15 @@ public sealed class ArkivStateSyncRunner(
     private static readonly TimeSpan Pause = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan MaxPause = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan ProgressInterval = TimeSpan.FromSeconds(30);
-    /// <summary>How long a peer that served a false file is not asked again.</summary>
     internal static readonly TimeSpan FalsePeerPause = TimeSpan.FromHours(1);
 
     private readonly ILogger _logger = logManager.GetClassLogger<ArkivStateSyncRunner>();
     private readonly Dictionary<PublicKey, long> _falsePeers = [];
     private long? _lastWaitingLog;
 
-    /// <summary>The clock waits are measured on.</summary>
     internal TimeProvider Clock { get; init; } = TimeProvider.System;
 
-    /// <remarks>
-    /// Nothing else fetches state for this node, so a failure of its own (its disk, its databases) does not end the run: it
-    /// is logged and tried again after a pause that doubles up to <see cref="MaxPause"/>.
-    /// </remarks>
+    /// <remarks>Nothing else fetches state for this node, so a failure of its own is logged and tried again, after a pause that doubles.</remarks>
     public async Task Run(CancellationToken token)
     {
         if (!config.StateSync) return;
@@ -146,7 +136,6 @@ public sealed class ArkivStateSyncRunner(
         }
     }
 
-    /// <summary>What a peer served is not the state it offered.</summary>
     private sealed class FalseStateException(string message, Exception? inner = null) : Exception(message, inner);
 
     private const string Unwanted = "its block left the chain this node follows, or the node went on from genesis by itself";
@@ -174,10 +163,7 @@ public sealed class ArkivStateSyncRunner(
             : null;
     }
 
-    /// <summary>
-    /// Writes the offered file to <see cref="ArkivChain.IncomingStateFile"/>; false when the peer stopped serving it or the
-    /// state is no longer of use.
-    /// </summary>
+    /// <summary>Writes the offered file; false when the peer stopped serving it or the state is no longer of use.</summary>
     /// <exception cref="FalseStateException">A chunk had another length than asked for.</exception>
     private async Task<bool> Download(ISyncPeer connected, IArkivSyncPeer peer, BlockHeader header, long bytes, CancellationToken token)
     {
@@ -270,10 +256,7 @@ public sealed class ArkivStateSyncRunner(
         }
     }
 
-    /// <summary>
-    /// The local account trie at the installed block: the genesis trie, whose predeploys keep their code and storage, with
-    /// every account's balance and nonce as the installed state holds them, written straight to the node storage.
-    /// </summary>
+    /// <summary>The account trie at the installed block: the genesis trie, whose predeploys keep code and storage, with every account's balance and nonce of the installed state.</summary>
     private Hash256 BuildAccountTrie(ReadOnlySpan<byte> accounts)
     {
         Hash256 genesisTrie = chain.TrieRootOf(chain.GenesisHash) ?? throw new InvalidOperationException("Arkiv: the genesis account trie's root is not recorded");

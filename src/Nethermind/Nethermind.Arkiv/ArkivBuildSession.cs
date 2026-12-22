@@ -7,13 +7,11 @@ using Nethermind.Core.Crypto;
 
 namespace Nethermind.Arkiv;
 
-/// <summary>
-/// A native build session (<see cref="ArkivChain.OpenBuildSession"/>) bound to the store's handle and head it was opened
-/// over. Every call runs under the chain's execution lock, one at a time against imports, adoptions, restores and
-/// close; once the store's head moves, or the store is reopened or closed, the session is over (aborted natively) and
-/// its next <see cref="Apply"/> or <see cref="Finish"/> throws <see cref="ArkivNativeException"/> with
-/// <see cref="ArkivStatus.Internal"/>, a local failure, without reaching the store. Disposing it is always safe.
-/// </summary>
+/// <summary>A native build over the store's head, opened by <see cref="ArkivChain.OpenBuildSession"/>.</summary>
+/// <remarks>
+/// Every call runs under the chain's execution lock. Once the head moves or the store is closed or opened again the build
+/// is over, and its next call throws <see cref="ArkivStatus.Internal"/> without reaching the store.
+/// </remarks>
 public sealed class ArkivBuildSession : IDisposable
 {
     private readonly ArkivChain _chain;
@@ -27,34 +25,25 @@ public sealed class ArkivBuildSession : IDisposable
         ParentHash = parentHash;
     }
 
-    /// <summary>The number of the block being built.</summary>
     public ulong Number { get; }
 
-    /// <summary>The block the build is over: the store's head when it was opened.</summary>
     public Hash256 ParentHash { get; }
 
     /// <summary>The native session; 0 once the build is over. Under the chain's execution lock.</summary>
     internal ulong Session { get; private set; }
 
-    /// <summary>The native store handle the session was opened over.</summary>
     internal ulong Handle { get; }
 
-    /// <summary>Why the build is over, once it is.</summary>
     internal string? EndReason { get; private set; }
 
-    /// <summary>
-    /// Applies one EIP-2718 transaction from <paramref name="sender"/>, an address's 20 bytes: its encoded receipt, or
-    /// <see cref="ArkivNativeException"/> with <see cref="ArkivStatus.InvalidBlock"/> when Arkiv's executor refuses it
-    /// (the build goes on). Any other status ends the build. While the build runs, a sender of any other length throws
-    /// <see cref="ArgumentException"/> before the store is reached, and the build goes on; once the build is over, its
-    /// local failure (<see cref="ArkivStatus.Internal"/>) comes first, whatever the sender.
-    /// </summary>
+    /// <summary>Applies one EIP-2718 transaction and returns its encoded receipt.</summary>
+    /// <remarks>The build goes on after <see cref="ArkivStatus.InvalidBlock"/>, Arkiv's refusal of the transaction; any other status ends it.</remarks>
+    /// <exception cref="ArgumentException"><paramref name="sender"/> is not an address's 20 bytes.</exception>
     public byte[] Apply(ReadOnlySpan<byte> transaction, ReadOnlySpan<byte> sender) => _chain.ApplyToBuild(this, transaction, sender);
 
-    /// <summary>Seals the block: its encoded <see cref="ArkivBlockResult"/>. The build is over after this, whatever it answers.</summary>
+    /// <summary>Seals the block and returns its encoded <see cref="ArkivBlockResult"/>; the build is then over, whatever the answer.</summary>
     public byte[] Finish() => _chain.FinishBuild(this);
 
-    /// <summary>Abandons the build if it is still open; nothing it applied is kept.</summary>
     public void Dispose() => _chain.AbortBuild(this);
 
     internal void End(string reason)

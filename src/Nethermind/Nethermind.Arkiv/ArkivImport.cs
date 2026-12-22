@@ -9,19 +9,15 @@ using Nethermind.Core.Crypto;
 
 namespace Nethermind.Arkiv;
 
-/// <summary>
-/// One import of a block (<see cref="ArkivChain.BeginImport"/>): executed, and for a committing run held over the
-/// store's head, but adopted and published only by <see cref="Accept"/>, once the block has passed the rest of its
-/// import. Disposed with no call to <see cref="Accept"/>, the block is refused: nothing of it is adopted or published,
-/// the root mappings staged through it are dropped, and its hold, never adoptable unaccepted, serves a later import of
-/// the same block or goes with the next adoption at its height (a call to <see cref="Accept"/> that failed may have
-/// left more behind: see there). One owner; not thread-safe.
-/// </summary>
+/// <summary>One import of a block (<see cref="ArkivChain.BeginImport"/>): executed at once, adopted and published only by <see cref="Accept"/>.</summary>
+/// <remarks>
+/// Disposed without <see cref="Accept"/>, it refuses the block and drops the root mappings staged through it; the hold it
+/// leaves can serve a later import of the same block, but nothing adopts it unaccepted. Not thread-safe.
+/// </remarks>
 public sealed class ArkivImport : IDisposable
 {
     private readonly ArkivChain _chain;
     private readonly bool _held;
-    // The blocks whose root mappings are staged through this import and not persisted yet.
     private List<Hash256>? _stagedRoots;
     private bool _adopted;
     private bool _accepted;
@@ -35,18 +31,11 @@ public sealed class ArkivImport : IDisposable
         Result = result;
     }
 
-    /// <summary>The block being imported.</summary>
     public Block Block { get; }
 
-    /// <summary>What Arkiv's executor reported for the block.</summary>
     public ArkivBlockResult Result { get; }
 
-    /// <summary>
-    /// Stages that block <paramref name="blockHash"/> has local account trie root <paramref name="trieRoot"/>: persisted
-    /// by <see cref="Accept"/>, dropped by <see cref="Dispose"/> if not written by then. Until then
-    /// <see cref="ArkivChain.TrieRootOf"/> reads it while no persisted mapping of the block is cached. <see cref="Execution.ArkivBlockProcessor"/> maps nothing through a
-    /// read-only run's import, so such a run leaves no mapping, staged or persisted.
-    /// </summary>
+    /// <summary>Stages the local account trie root of block <paramref name="blockHash"/>: <see cref="Accept"/> persists it, <see cref="Dispose"/> drops it.</summary>
     public void MapRoot(Hash256 blockHash, Hash256 trieRoot)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -55,22 +44,17 @@ public sealed class ArkivImport : IDisposable
         if (!staged.Contains(blockHash)) staged.Add(blockHash);
     }
 
-    /// <summary>
-    /// Adopts the block (committed now, or held until a child adopts it, as <see cref="IArkivConfig.HoldHeadBlock"/>
-    /// says), publishes its result and persists the root mappings staged through this import. A read-only run, a block
-    /// the store has gone past and genesis adopt nothing. Once accepted, a second call does nothing. If a root mapping
-    /// fails to be written, the block stays adopted and a repeated call writes the mappings not written yet. If the
-    /// adoption fails, the call throws and the block needs recovery, not a retry: a hold the call had already marked
-    /// accepted, before the durable record of its adoption failed, can still be adopted by a child built over it, and
-    /// disposing this import then drops its staged mappings unwritten.
-    /// </summary>
+    /// <summary>Adopts the block (<see cref="IArkivConfig.HoldHeadBlock"/> says when it is committed) and persists the root mappings staged here.</summary>
+    /// <remarks>
+    /// When a mapping cannot be written the block stays adopted, and another call writes what is left. When the adoption
+    /// fails the block needs recovery, not a retry: its hold may be marked accepted, and a child can still adopt it.
+    /// </remarks>
     public void Accept()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (_accepted) return;
         if (_held && !_adopted) _chain.AcceptImport(Block);
         _adopted = true;
-        // A mapping leaves the list only once it is written.
         while (_stagedRoots is [Hash256 blockHash, ..] staged)
         {
             _chain.AcceptRoot(blockHash);
@@ -79,12 +63,7 @@ public sealed class ArkivImport : IDisposable
         _accepted = true;
     }
 
-    /// <summary>
-    /// Drops the root mappings this import staged and has not written. With no call to <see cref="Accept"/>, the block is
-    /// refused. After an <see cref="Accept"/> that failed, what it did stays: a block adopted before its mapping write
-    /// failed stays adopted, without that mapping, and a hold marked accepted before its adoption failed stays
-    /// adoptable (see <see cref="Accept"/>).
-    /// </summary>
+    /// <summary>Drops the root mappings not written yet; a block already adopted stays so.</summary>
     public void Dispose()
     {
         if (_disposed) return;

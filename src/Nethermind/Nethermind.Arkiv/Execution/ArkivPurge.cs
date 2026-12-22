@@ -11,12 +11,8 @@ using Nethermind.Int256;
 
 namespace Nethermind.Arkiv.Execution;
 
-/// <summary>
-/// The protocol transaction the Arkiv producer puts first in a block: <c>purgeExpired(bytes32[])</c> to <c>0x44…44</c>, from the
-/// protocol sender, its nonce the block number — exactly as <c>arkiv-reth-payload-builder</c>'s <c>protocol_transaction</c>
-/// signs it, and as the executor's <c>is_protocol_purge</c> requires (type 2, gas limit 1 000 000, max fee 2^128 − 1,
-/// no tip, no value, no access list).
-/// </summary>
+/// <summary>The protocol transaction an Arkiv producer puts first in a block: <c>purgeExpired(bytes32[])</c>, its nonce the block number.</summary>
+/// <remarks>Signed exactly as <c>arkiv-reth-payload-builder</c>'s <c>protocol_transaction</c>: the executor takes no other (<see cref="IsProtocolPurge"/>).</remarks>
 public static class ArkivPurge
 {
     public static readonly Address Arkiv = new("0x4400000000000000000000000000000000000044");
@@ -32,8 +28,8 @@ public static class ArkivPurge
     /// <summary>Whether <paramref name="transaction"/> is the protocol purge of block <paramref name="blockNumber"/> on the chain of <paramref name="ecdsa"/>.</summary>
     /// <remarks>
     /// Field by field the executor's
-    /// <see href="https://github.com/Arkiv-Network/arkiv/blob/827a83b25b9ca23a78b586975fd1596c1de5cc4f/crates/arkiv-reth-executor/src/lib.rs#L698-L713">is_protocol_purge</see>;
-    /// its caller check is the recovered signer here, as a block's transactions may come without their senders.
+    /// <see href="https://github.com/Arkiv-Network/arkiv/blob/827a83b25b9ca23a78b586975fd1596c1de5cc4f/crates/arkiv-reth-executor/src/lib.rs#L698-L713">is_protocol_purge</see>,
+    /// with the recovered signer as its caller: a block's transactions may come without their senders.
     /// </remarks>
     internal static bool IsProtocolPurge(Transaction transaction, IEthereumEcdsa ecdsa, ulong blockNumber)
     {

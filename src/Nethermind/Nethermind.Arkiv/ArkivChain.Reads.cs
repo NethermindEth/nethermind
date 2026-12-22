@@ -16,19 +16,15 @@ namespace Nethermind.Arkiv;
 
 public sealed partial class ArkivChain
 {
-    /// <summary>A native read of the open store <paramref name="handle"/> at its head commit <paramref name="commit"/>. It must not take the execution lock.</summary>
+    /// <summary>A native read of the open store at its head commit; it must not take the execution lock.</summary>
     internal delegate byte[] StoreRead(ulong handle, ulong commit);
 
-    // The last of these tries runs under the execution lock, where the head cannot move.
+    // The last try runs under the execution lock, where the head cannot move.
     private const int ReadTries = 3;
 
     /// <summary>Runs a native read beside block imports: only its admission takes the execution lock.</summary>
-    /// <remarks>
-    /// A block adopted while the read runs can take the store past the commit it was admitted at: it is then admitted
-    /// again, over the new head.
-    /// </remarks>
-    /// <param name="admit">Gives the read to run, or null when there is none to run. Called under the execution lock, once per try.</param>
-    /// <returns>What the read returned, or null when <paramref name="admit"/> gave none.</returns>
+    /// <remarks>A read is admitted again, over the new head, when a block adopted while it runs takes the store past its commit.</remarks>
+    /// <param name="admit">Gives the read, or null for none. Called under the execution lock, once per try.</param>
     internal byte[]? ReadStore(Func<StoreRead?> admit)
     {
         for (int tries = 1; ; tries++)
@@ -37,7 +33,6 @@ public sealed partial class ArkivChain
             ulong handle, commit;
             lock (_lock)
             {
-                // The store refused the head known here, so it is asked again.
                 if (tries > 1) _storeHead = null;
                 read = admit();
                 if (read is null) return null;
@@ -60,7 +55,7 @@ public sealed partial class ArkivChain
         }
     }
 
-    /// <summary>The open store's head commit and the block it holds, asked of the store once per change. Under the execution lock.</summary>
+    /// <summary>The open store's head commit and the block it holds. Under the execution lock.</summary>
     private (ulong Commit, Hash256 Block) StoreHead
     {
         get
@@ -74,16 +69,8 @@ public sealed partial class ArkivChain
     }
 
     /// <summary>Reads Arkiv state only while the recorded head is the canonical tip (or its held parent) and no adoption is unrecorded.</summary>
-    /// <remarks>
-    /// While a failed swap leaves the store closed, a read that needs the store first tries to reopen it
-    /// (<see cref="ReopenAfterFailedRollback"/>) and is admitted again over the head the reopen left.
-    /// </remarks>
-    /// <param name="read">
-    /// Gives the native read for the recorded height, or null when it answered from the arkiv database itself. Called
-    /// under the execution lock, again when the head moves before the read ends.
-    /// </param>
+    /// <param name="read">Gives the native read for the recorded height, or null when it answered from the arkiv database. Called as <see cref="ReadStore"/>'s.</param>
     /// <param name="pastBlock">The block <paramref name="read"/> answers from the arkiv database alone when it is below the recorded height.</param>
-    /// <returns>Whether the read was admitted, the recorded height either way, and what the native read returned.</returns>
     internal (bool Available, ulong Committed, byte[]? Response) TryReadAtCanonical(Func<ulong, StoreRead?> read, ulong? pastBlock = null)
     {
         bool available = false;
@@ -107,10 +94,7 @@ public sealed partial class ArkivChain
         return IsCanonicalView(_blockTree.Value.Head, committedNumber, committedHash);
     }
 
-    /// <summary>
-    /// Whether the managed head is <paramref name="canonical"/>, the canonical tip the caller read, or the parent of that
-    /// tip held over it, with no adoption pending. The caller holds the execution lock.
-    /// </summary>
+    /// <summary>Whether the recorded head is the canonical tip or the parent of the tip held over it. Under the execution lock.</summary>
     private bool IsCanonicalView(Block? canonical, ulong committedNumber, Hash256 committedHash)
     {
         bool matchesCanonical = canonical?.Hash is { } canonicalHash &&
@@ -118,11 +102,7 @@ public sealed partial class ArkivChain
         return matchesCanonical && !AdoptionUnrecorded();
     }
 
-    /// <summary>
-    /// Whether the native store may hold a block the arkiv database has not recorded yet: the marker is written before the
-    /// native adoption and removed with its record, or by the recovery of one that failed between them. The caller holds
-    /// the execution lock.
-    /// </summary>
+    /// <summary>Whether the store may hold a block not recorded yet: the marker is there from before an adoption until its record.</summary>
     private bool AdoptionUnrecorded() => _db.Get(PendingKey) is not null;
 
     private bool IsHeldChild(Block canonical, ulong committedNumber, Hash256 committedHash) =>
@@ -164,8 +144,8 @@ public sealed partial class ArkivChain
         {
             throw new ArkivNativeException(ArkivStatus.Internal, $"{CallHeadOnly}. The canonical head has no recorded hash.");
         }
-        // Number is the call's execution-environment override; hash and parent identify the managed block state. A
-        // changed number clears ParentHash in BlockOverride.ApplyTo because EIP-2935 would otherwise use the wrong slot.
+        // Number can be an override of the call's environment, which clears ParentHash (BlockOverride.ApplyTo); the hash
+        // still names the state.
         bool parentMatchesCanonical = header.ParentHash == canonical.ParentHash ||
             (header.Number != canonical.Number && header.ParentHash is null);
         if (header.Hash is not { } requestedCanonicalHash ||
@@ -183,11 +163,7 @@ public sealed partial class ArkivChain
         throw CallHeadError(header, committedNumber, committedHash);
     }
 
-    /// <summary>
-    /// Holds the canonical child over the store's head again when the store no longer does: holds live in the native
-    /// store's memory, so the first call after the store was opened again executes the child once more. The caller holds
-    /// the execution lock and has checked that the block is the canonical tip right over the store's head.
-    /// </summary>
+    /// <summary>Holds the canonical child over the store's head again if a reopen of the store lost the hold. Under the execution lock.</summary>
     private void HoldAgain(Hash256 blockHash)
     {
         if (_held.ContainsKey(blockHash)) return;
@@ -203,7 +179,7 @@ public sealed partial class ArkivChain
         {
             throw new ArkivNativeException(ArkivStatus.Internal, $"{CallHeadOnly}. The held block {block.ToString(Block.Format.Short)} did not execute again over its parent: {e.Message}");
         }
-        // The canonical tip: its import was accepted before the store was opened again.
+        // The canonical tip was accepted before the store was opened again.
         held.Accepted = true;
         _db.PutSpan(Key(ResultPrefix, blockHash.Bytes), held.Encoded);
         if (_logger.IsInfo) _logger.Info($"Arkiv: block {block.ToString(Block.Format.Short)}, the canonical tip over the store's head, held again for a call after the store was opened again");

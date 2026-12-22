@@ -23,17 +23,11 @@ using Nethermind.Logging;
 
 namespace Nethermind.Arkiv.Execution;
 
-/// <summary>
-/// Nethermind's block processor with Arkiv's state transition. The block runs natively first — Arkiv's executor over
-/// GolemDB, committed only if it reaches the header's state root — and Nethermind then builds receipts, logs and
-/// blooms from that outcome, as for any block.
-/// </summary>
+/// <summary>Nethermind's block processor with Arkiv's state transition: the block runs natively first, and receipts, logs and blooms are built from that outcome.</summary>
 /// <remarks>
-/// The header's <c>stateRoot</c> is GolemDB's commitment, not a Merkle-Patricia root. Nethermind still keeps an account
-/// trie, mirroring each account the block wrote (balance and nonce, read back from GolemDB), so <c>eth_getBalance</c>,
-/// <c>eth_getTransactionCount</c> and <c>eth_getProof</c> answer at every past block. Its root is local: once the trie is
-/// committed, the header gets GolemDB's root back and the pair is recorded for <see cref="State.ArkivWorldStateManager"/>
-/// when the block's import is accepted. A build and a read-only run record nothing.
+/// The account trie only mirrors the balance and nonce of each account the block wrote, for <c>eth_getBalance</c> and
+/// <c>eth_getProof</c> at past blocks. Its root is local: the header gets GolemDB's root back, and the pair is recorded once
+/// the block's import is accepted (<see cref="State.ArkivRoots"/>).
 /// </remarks>
 public class ArkivBlockProcessor(
     ArkivChain chain,
@@ -75,14 +69,9 @@ public class ArkivBlockProcessor(
             return Produce(toProduce, options, blockTracer, spec, token);
         }
 
-        // ProcessingOptions.ReadOnlyChain, and only that flag, makes this a read-only run: it must not move the store,
-        // which cannot be moved back (a block with no cached result runs dry over the store's head, which must be its
-        // parent; a cached result is answered as it is), and it maps no root (see FinalizeBlock). The debug_* and trace_*
-        // replays do not come here: their block processor refuses them (ArkivTraceBlockProcessor).
+        // A read-only run must not move the store, which cannot be moved back, and maps no root (FinalizeBlock).
         bool commit = !options.ContainsFlag(ProcessingOptions.ReadOnlyChain);
-        // Executed now, adopted only once the block has passed the rest of its import (the checks of base.ProcessOne):
-        // a block refused after its execution adopts nothing of its own and leaves no root mapping, though bringing the
-        // store to its parent may have adopted an accepted ancestor held there.
+        // Executed now, adopted only once the block has passed the checks of base.ProcessOne as well.
         using ArkivImport import = chain.BeginImport(suggestedBlock, commit);
         context.Begin(import);
         try
@@ -97,13 +86,8 @@ public class ArkivBlockProcessor(
         }
     }
 
-    /// <summary>
-    /// Builds a block as arkiv-reth's payload builder does: the protocol purge first (expired keys chosen at the parent),
-    /// then the candidates in order, each taken or refused by Arkiv's executor; the header gets the root of the sealed,
-    /// uncommitted branch. Nothing is committed: the block commits when it comes back for import, which also maps its
-    /// account trie root, whatever <paramref name="options"/> the build ran with. A block carrying withdrawals is refused
-    /// before anything runs, as its import would refuse it.
-    /// </summary>
+    /// <summary>Builds a block as arkiv-reth does: the protocol purge, then the candidates in order, each taken or refused by Arkiv's executor.</summary>
+    /// <remarks>Nothing is committed and no root is mapped: the block commits when it comes back for import.</remarks>
     private (Block Block, TxReceipt[] Receipts) Produce(BlockToProduce block, ProcessingOptions options, IBlockTracer blockTracer, IReleaseSpec spec, CancellationToken token)
     {
         ArkivChain.RefuseWithdrawals(block);
@@ -128,19 +112,14 @@ public class ArkivBlockProcessor(
         }
     }
 
-    /// <summary>
-    /// The block's own <paramref name="purge"/>, then each candidate the block's import would admit: Arkiv's checks for a
-    /// transaction in this block at this fork, the ones <see cref="ArkivBlockValidator"/> applies.
-    /// </summary>
+    /// <summary>The block's own <paramref name="purge"/>, then each candidate the block's import would admit.</summary>
     private IEnumerable<MempoolTransaction> Candidates(Transaction purge, IEnumerable<MempoolTransaction> candidates, BlockHeader header, IReleaseSpec spec)
     {
         yield return purge;
         foreach (MempoolTransaction candidate in candidates)
         {
             Transaction tx = candidate.Transaction;
-            // Another protocol purge for this block, such as a copy of the block's own: the executor skips a protocol
-            // purge's sender checks, so it would run a second time. Any other call, from that address or not, is an
-            // ordinary candidate: a user's purgeExpired call is refused by the executor and skipped.
+            // A copy of the block's own purge would run a second time: the executor skips a protocol purge's sender checks.
             if (ArkivPurge.IsProtocolPurge(tx, _ecdsa, header.Number)) continue;
             ValidationResult admission = _admission.IsWellFormedForBlock(tx, spec, header.GasLimit, header.Number);
             if (!admission.AsBool())
@@ -165,9 +144,8 @@ public class ArkivBlockProcessor(
         {
             header.StateRoot = result.StateRoot;
             header.Hash = header.CalculateHash();
-            // A build has no import, and its trie root is not the block's. Neither is a read-only run's (a witness, a
-            // receipt regeneration): a block with no cached result ran dry and reported no account, and mapped its root
-            // would replace an accepted block's.
+            // A read-only run's root is not the block's: without a cached result it reported no account, and its root would
+            // replace an accepted block's.
             if (!options.ContainsFlag(ProcessingOptions.ReadOnlyChain)) context.Import?.MapRoot(header.Hash, trieRoot);
         }
         return receipts;

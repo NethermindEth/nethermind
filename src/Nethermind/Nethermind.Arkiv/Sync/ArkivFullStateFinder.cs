@@ -10,18 +10,11 @@ using Nethermind.Synchronization.ParallelSync;
 
 namespace Nethermind.Arkiv.Sync;
 
-/// <summary>
-/// Nethermind's full-state finder, which also finds the block the Arkiv store is at, however far that is below the best
-/// known header.
-/// </summary>
-/// <remarks>
-/// The stock finder looks 128 blocks down from the head and from the best known header. The headers of a node that takes a
-/// peer's state move on meanwhile, and again while the node is down, so it would report no state and state sync would never end.
-/// </remarks>
+/// <summary>The stock full-state finder, which also finds the block the Arkiv store is at, however far below the best known header.</summary>
+/// <remarks>The stock one looks 128 blocks down, and the headers move on while a peer's state is fetched: state sync would never end.</remarks>
 public sealed class ArkivFullStateFinder(IFullStateFinder inner, ArkivChain chain, IBlockTree blockTree, IStateReader stateReader) : IFullStateFinder
 {
-    // The account tries of the last blocks are in memory until pruning writes them (Pruning.MaxUnpersistedBlockCount, 300):
-    // after a kill the last one written is that far below the store's head, and the blocks between are processed again.
+    // After a kill the last account trie written is up to Pruning.MaxUnpersistedBlockCount (300) blocks below the store's head.
     private const int MaxLookupBack = 1024;
 
     public ulong FindBestFullState()

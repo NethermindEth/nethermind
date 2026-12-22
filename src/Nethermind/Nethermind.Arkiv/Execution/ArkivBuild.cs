@@ -8,16 +8,7 @@ using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Arkiv.Execution;
 
-/// <summary>
-/// A block being built natively on the store's head (<c>arkiv_ffi::build</c>): transactions applied one at a time, each
-/// taken or refused by Arkiv's executor, then sealed for the root the header must carry. Never committed: the block
-/// commits when it is imported like any other.
-/// </summary>
-/// <remarks>
-/// Over an <see cref="ArkivBuildSession"/>, every call runs under the chain's execution lock; once the store's head or
-/// the store itself is no longer the one the build was opened over, <see cref="Apply"/> and <see cref="Finish"/> fail
-/// locally, and <see cref="Dispose"/> does nothing.
-/// </remarks>
+/// <summary>A block being built on the store's head, each transaction taken or refused by Arkiv's executor; only its import commits it.</summary>
 public sealed class ArkivBuild : IDisposable
 {
     private readonly ArkivBuildSession? _bound;
@@ -26,13 +17,11 @@ public sealed class ArkivBuild : IDisposable
 
     internal ArkivBuild(ulong session) => _session = session;
 
-    /// <summary>A build over <paramref name="session"/>, which it owns from now on: disposing the build disposes it.</summary>
+    /// <summary>A build over <paramref name="session"/>, which it owns: disposing the build disposes it.</summary>
     public ArkivBuild(ArkivBuildSession session) => _bound = session;
 
-    /// <summary>
-    /// Applies <paramref name="tx"/>; its receipt and the gas it spent, or null with the reason it was refused (the
-    /// build goes on without it). Any other native failure throws: the build is over and its block must not be built.
-    /// </summary>
+    /// <summary>Applies <paramref name="tx"/>: its receipt and the gas it spent, or null and why it was refused, after which the build goes on.</summary>
+    /// <remarks>Any other native failure throws and ends the build: its block must not be built.</remarks>
     public (ArkivReceipt? Receipt, ulong Spent, string? Refused) Apply(Transaction tx)
     {
         byte[] encoded = Rlp.Encode(tx, RlpBehaviors.SkipTypedWrapping);
@@ -52,7 +41,7 @@ public sealed class ArkivBuild : IDisposable
         }
     }
 
-    /// <summary>Seals the block: its root, gas and receipts. The build is over after this.</summary>
+    /// <summary>Seals the block; the build is over after this.</summary>
     public ArkivBlockResult Finish()
     {
         if (_bound is { } bound) return ArkivBlockResult.Decode(bound.Finish());

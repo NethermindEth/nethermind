@@ -15,10 +15,7 @@ namespace Nethermind.Arkiv;
 
 public sealed partial class ArkivChain
 {
-    /// <summary>
-    /// Marks entity history unknown from block 1 when the store is past genesis but no head past it is recorded: nothing
-    /// says which of the store's blocks the archive covers.
-    /// </summary>
+    /// <summary>Marks entity history unknown from block 1 when the store is past genesis but no head past it is recorded.</summary>
     private void MarkUnrecordedHistory(Hash256 nativeTag)
     {
         if (nativeTag == GenesisHash || RecordedHeadBeyondGenesis()) return;
@@ -29,8 +26,8 @@ public sealed partial class ArkivChain
     }
 
     /// <summary>
-    /// What a restore of the copy at <paramref name="actualHead"/> does to the archive: rows above the common ancestor of the
-    /// two branches go, and the copy's own blocks are recorded again from their cached results, up to the first one missing.
+    /// What a restore of the copy at <paramref name="actualHead"/> does to the archive: rows above the branches' common ancestor
+    /// go, and the copy's own blocks are recorded again from their cached results, up to the first one missing.
     /// </summary>
     private EntityHistoryRepair BuildEntityHistoryRepair(Hash256 previousManagedHash, BlockHeader actualHead, IBlockTree tree)
     {
@@ -77,7 +74,7 @@ public sealed partial class ArkivChain
         return new EntityHistoryRepair(common.Number, suffix, unknown);
     }
 
-    /// <summary>The cached result of the block <paramref name="header"/> describes, if it decodes and reaches the header's state root.</summary>
+    /// <summary>The block's cached result, if it decodes and reaches the header's state root.</summary>
     private bool TryGetCachedEntities(BlockHeader header, Hash256 hash, out ArkivBlockResult result)
     {
         result = null!;
@@ -153,7 +150,6 @@ public sealed partial class ArkivChain
         return encoded.Length == sizeof(ulong) ? BinaryPrimitives.ReadUInt64BigEndian(encoded) : 0;
     }
 
-    /// <summary>Writes <paramref name="repair"/>: rows above the height it preserves go, and its suffix's take their place.</summary>
     private void ApplyEntityHistoryRepair(IWriteBatch batch, EntityHistoryRepair repair)
     {
         Dictionary<Hash256, List<(ulong Number, byte[]? Json)>> events = [];
@@ -258,10 +254,7 @@ public sealed partial class ArkivChain
         }
     }
 
-    /// <summary>
-    /// The entity's <c>arkiv_getEntity</c> JSON as of the end of block <paramref name="number"/>, from the archive this
-    /// node keeps. <c>Found</c> is false when no block up to <paramref name="number"/> touched it.
-    /// </summary>
+    /// <summary>The entity's <c>arkiv_getEntity</c> JSON as of the end of block <paramref name="number"/>; not found when no block up to it touched the entity.</summary>
     public (bool Found, JsonElement? Entity) EntityAt(Hash256 key, ulong number)
     {
         byte[]? index = _db.Get(Key(EntityIndexPrefix, key.Bytes));
@@ -274,7 +267,7 @@ public sealed partial class ArkivChain
         return (true, JsonDocument.Parse(json).RootElement.Clone());
     }
 
-    /// <summary>Whether the archive cannot answer for block <paramref name="number"/>: history is off, or unknown from there or before.</summary>
+    /// <summary>Whether the archive cannot answer for block <paramref name="number"/>.</summary>
     internal bool IsEntityHistoryUnavailable(ulong number) =>
         !_config.EntityHistory || UnknownEntityHistoryFrom() is { } unknown && number >= unknown;
 }

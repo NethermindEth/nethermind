@@ -13,13 +13,11 @@ using Nethermind.TxPool;
 
 namespace Nethermind.Arkiv.Execution;
 
-/// <summary>
-/// Which candidates a block being built tries. Only what is not Arkiv's to decide is checked here — room left in the
-/// block, a sender, no repeat. Nonce, balance and fees are Arkiv's executor's call when the transaction is applied, as
-/// in arkiv-reth's builder: the account trie here is mirrored once per block, so it cannot answer for a sender's
-/// second transaction in the block, and the protocol purge (its nonce the block number, its sender holding nothing)
-/// would fail both checks it never takes.
-/// </summary>
+/// <summary>Checks what a block being built needs of a candidate: room, a sender, no repeat.</summary>
+/// <remarks>
+/// Nonce, balance and fees are Arkiv's executor's to check, as in arkiv-reth: the account trie is mirrored once per block, so
+/// it cannot answer for a sender's second transaction, and the protocol purge would fail both checks.
+/// </remarks>
 public sealed class ArkivTransactionPicker(IBlocksConfig blocksConfig) : BlockProcessor.IBlockProductionTransactionPicker
 {
     private readonly long _maxTxLengthBytes = blocksConfig.BlockProductionMaxTxKilobytes.KiB;

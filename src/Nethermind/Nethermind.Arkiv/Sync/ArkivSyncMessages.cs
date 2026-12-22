@@ -9,11 +9,8 @@ using Nethermind.Serialization.FluentRlp;
 
 namespace Nethermind.Arkiv.Sync;
 
-/// <summary>
-/// <c>arkiv/1</c>: the state of one recent block, fetched by a node that joins the network. Snap carries the account trie,
-/// which on Arkiv is neither the header's state root nor the state; this carries the rows the header's state root commits
-/// to, as one file in chunks. Each message is an RLP list starting with a request id.
-/// </summary>
+/// <summary><c>arkiv/1</c>: the state of one recent block, as one file in chunks, for a node that joins the network.</summary>
+/// <remarks>Snap would carry the account trie, which on Arkiv is neither the header's state root nor the state.</remarks>
 public static class ArkivSyncProtocol
 {
     public const string Code = "arkiv";
@@ -24,10 +21,7 @@ public static class ArkivSyncProtocol
     public const int GetStateChunk = 0x02;
     public const int StateChunk = 0x03;
 
-    /// <summary>
-    /// The most bytes a chunk carries. Nethermind stops writing to a peer whose outbound buffer passes 3 MB and drops what
-    /// it would send meanwhile, so a chunk, times the chunks a node keeps in flight, stays under that.
-    /// </summary>
+    /// <summary>The most bytes a chunk carries: Nethermind drops messages to a peer with over 3 MB queued, and the chunks in flight stay under that.</summary>
     public const int MaxChunk = 1024 * 1024;
 }
 
@@ -44,10 +38,7 @@ public sealed class GetStateOfferMessage : ArkivSyncMessage
     public ulong MinNumber { get; set; }
 }
 
-/// <summary>
-/// The state the peer serves: its block and the size of its file. <see cref="Number"/> 0 means none late enough yet: ask
-/// again shortly.
-/// </summary>
+/// <summary>The state the peer serves; <see cref="Number"/> 0 means none late enough yet: ask again shortly.</summary>
 public sealed class StateOfferMessage : ArkivSyncMessage
 {
     public override int PacketType => ArkivSyncProtocol.StateOffer;

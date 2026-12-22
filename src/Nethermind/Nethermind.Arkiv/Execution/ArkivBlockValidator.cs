@@ -16,7 +16,6 @@ namespace Nethermind.Arkiv.Execution;
 /// <summary>Validates Arkiv blocks with the intrinsic-gas policy used by the Arkiv executor.</summary>
 public sealed class ArkivBlockValidator : BlockValidator
 {
-    /// <summary>Why a legacy, type-1 or type-2 transaction creating a contract is refused; a type-4 one keeps the stock EIP-7702 reason.</summary>
     public const string ContractCreationNotSupported = "Arkiv does not support contract creation: its executor runs no EVM";
 
     private readonly ArkivTransactionValidator _transactionValidator;
@@ -48,10 +47,7 @@ public sealed class ArkivBlockValidator : BlockValidator
         _logger = logManager.GetClassLogger<ArkivBlockValidator>();
     }
 
-    /// <remarks>
-    /// The stock checks for EIP-2780 (retry with the sender recovered) and EIP-7778 (minimum block gas) price a
-    /// transaction by Ethereum's rules; Arkiv's intrinsic gas depends on neither the sender nor those rules.
-    /// </remarks>
+    /// <remarks>Without the stock EIP-2780 and EIP-7778 checks: they price a transaction by Ethereum's rules, which Arkiv's intrinsic gas does not follow.</remarks>
     protected override bool ValidateTransactions(Block block, IReleaseSpec spec, ref string? errorMessage)
     {
         foreach (Transaction transaction in block.Transactions)
@@ -93,10 +89,7 @@ public sealed class ArkivBlockValidator : BlockValidator
     }
 }
 
-/// <summary>
-/// Applies the normal transaction checks with Arkiv's envelope gas rules in their place. Block admission also handles
-/// creation and the Arkiv list-shape rules.
-/// </summary>
+/// <summary>The stock transaction checks with Arkiv's rules for intrinsic gas, blobs and authorization lists, and no contract creation.</summary>
 internal sealed class ArkivTransactionValidator : ITxValidator
 {
     private readonly EthereumEcdsa _ecdsa;
@@ -268,11 +261,7 @@ internal sealed class ArkivIntrinsicGasTxValidator : ITxValidator
     }
 }
 
-/// <summary>
-/// The blob transaction checks, except that the list of blob versioned hashes may be empty and its hashes may have any
-/// version: Arkiv's executor reads neither, so a block carrying such a transaction is valid. The decoder fixes each
-/// hash's size.
-/// </summary>
+/// <summary>The stock blob checks, except that the list of blob hashes may be empty and of any version: Arkiv's executor reads neither.</summary>
 internal sealed class ArkivBlobFieldsTxValidator : ITxValidator
 {
     public static readonly ArkivBlobFieldsTxValidator Instance = new();

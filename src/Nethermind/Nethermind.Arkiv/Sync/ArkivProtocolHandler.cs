@@ -26,10 +26,7 @@ public interface IArkivSyncPeer
     Task<byte[]> GetStateChunk(Hash256 hash, long offset, int length, CancellationToken token);
 }
 
-/// <summary>
-/// The <c>arkiv/1</c> satellite protocol (see <see cref="ArkivSyncProtocol"/>): serves this node's state files to peers
-/// that state-sync, and asks peers for theirs. Registered on the peer's sync peer, as <c>snap</c> is.
-/// </summary>
+/// <summary>The <c>arkiv/1</c> satellite protocol (<see cref="ArkivSyncProtocol"/>): serves this node's state files and asks peers for theirs.</summary>
 public sealed class ArkivProtocolHandler(
     ISession session,
     INodeStatsManager nodeStats,
@@ -74,8 +71,8 @@ public sealed class ArkivProtocolHandler(
         }
     }
 
-    // A request runs with a cancelled token when it waited in the queue past its deadline or block processing started
-    // meanwhile. Throwing would disconnect the peer, so it is answered empty, and the peer asks again.
+    // The token is cancelled when the request waited past its deadline or block processing started meanwhile. Throwing would
+    // disconnect the peer, so it is answered empty and asks again.
     private ValueTask<StateOfferMessage> ServeOffer(GetStateOfferMessage request, CancellationToken token)
     {
         using GetStateOfferMessage _ = request;
@@ -137,10 +134,7 @@ public sealed class ArkivProtocolHandler(
     }
 }
 
-/// <summary>
-/// Advertises <c>arkiv/1</c> when this node serves its state (<see cref="IArkivConfig.ServeState"/>) or may fetch a peer's
-/// (<see cref="IArkivConfig.StateSync"/>): the protocol is negotiated only when both sides advertise it.
-/// </summary>
+/// <summary>Advertises <c>arkiv/1</c> when this node serves its state or may fetch a peer's.</summary>
 public sealed class ArkivCapabilityResolver(IArkivConfig config) : IP2PCapabilityResolver
 {
     public event Action? Changed { add { } remove { } }

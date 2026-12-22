@@ -24,12 +24,14 @@ public sealed partial class ArkivChain
     private const int ServedStatesKept = 2;
 
     private string ServedRoot => _storeDirectory + ".served";
+    // The state files served to peers and the task that makes them; taken alone or under the execution lock, and no holder
+    // takes another lock.
     private readonly Lock _servedLock = new();
-    // Newest first. Under _servedLock, as are the two below.
+    // Newest first.
     private readonly List<ArkivServedState> _served = [];
     private Task _serving = Task.CompletedTask;
     private long? _servingStarted;
-    // Cancelled as the chain is disposed; stops a store copy or a state file being made.
+    // Cancelled as the chain is disposed: stops a store copy or a state file being made.
     private readonly CancellationTokenSource _stopping = new();
     private readonly ArkivNativeControl _exportControl = new();
 
@@ -45,13 +47,7 @@ public sealed partial class ArkivChain
         }
     }
 
-    // ---- serving --------------------------------------------------------------------------------------------------
-
-    /// <summary>
-    /// The newest state file at block <paramref name="minNumber"/> or later, of a block on the chain this node follows.
-    /// With none, returns null and has one made in the background, at most one per <see cref="ServedStateInterval"/>: the
-    /// peer asks again.
-    /// </summary>
+    /// <summary>The newest state file at block <paramref name="minNumber"/> or later of a block on the followed chain; with none, one is made in the background.</summary>
     public ArkivServedState? ServedState(ulong minNumber)
     {
         if (!_config.ServeState) return null;
@@ -72,10 +68,7 @@ public sealed partial class ArkivChain
         }
     }
 
-    /// <summary>
-    /// Up to <paramref name="length"/> bytes at <paramref name="offset"/> of the served state file of block
-    /// <paramref name="hash"/>; none past its end or when it is no longer served.
-    /// </summary>
+    /// <summary>A part of the served state file of block <paramref name="hash"/>; empty past its end or when it is no longer served.</summary>
     public byte[] ReadServedState(Hash256 hash, long offset, int length)
     {
         ArkivServedState? state;
@@ -95,16 +88,13 @@ public sealed partial class ArkivChain
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            // Replaced by a newer one between the lookup and the read, or damaged: the peer asks elsewhere.
+            // Replaced by a newer one since the lookup, or damaged: the peer asks elsewhere.
             if (_logger.IsDebug) _logger.Debug($"Arkiv: cannot read the served state file {state.File}: {e.Message}");
             return [];
         }
     }
 
-    /// <summary>
-    /// Writes the state file of the block the open store's files hold. Only the second pass of the copy it is made from
-    /// holds the execution lock (<see cref="TwoPassCopy"/>).
-    /// </summary>
+    /// <summary>Writes a state file of the open store; only its copy's second pass holds the execution lock (<see cref="TwoPassCopy"/>).</summary>
     private void MakeServedState(ulong minNumber)
     {
         string database = Path.Combine(ServedRoot, "database");
@@ -119,14 +109,14 @@ public sealed partial class ArkivChain
                 store = _handle;
                 if (CommittedBlock().Number < minNumber)
                 {
-                    // The blocks since changed nothing, so the store has no later state to serve yet: this start does not count.
+                    // The blocks since changed nothing, so there is no later state to serve yet: this start does not count.
                     lock (_servedLock) _servingStarted = null;
                     return;
                 }
             }
 
             Directory.CreateDirectory(ServedRoot);
-            // The copy, and the state file written from it, which holds only a part of what the store does.
+            // The copy, and the state file made from it.
             EnsureSpace(ServedRoot, 2 * new FileInfo(Path.Combine(_storeDirectory, StoreDataFile)).Length, "a state file for peers");
             TwoPassCopy copy = new(_storeDirectory, database, static file => file == StoreDataFile);
             copy.CopyAll(_stopping.Token);
@@ -178,10 +168,7 @@ public sealed partial class ArkivChain
 
     private unsafe byte[] ExportState(string directory, string file) => ArkivNative.ExportState(directory, file, _exportControl.Pointer);
 
-    /// <summary>
-    /// The block whose state the store's files hold: the head or, after blocks that changed nothing, an earlier one with
-    /// the same state root. The caller holds the execution lock.
-    /// </summary>
+    /// <summary>The block whose state the store's files hold: the head or, after blocks that changed nothing, an earlier one. Under the execution lock.</summary>
     private BlockHeader CommittedBlock()
     {
         byte[] head = ArkivNative.Head(_handle);
@@ -194,11 +181,7 @@ public sealed partial class ArkivChain
     private const BlockTreeLookupOptions CanonicalLookup =
         BlockTreeLookupOptions.RequireCanonical | BlockTreeLookupOptions.TotalDifficultyNotNeeded | BlockTreeLookupOptions.DoNotCreateLevelIfMissing;
 
-    /// <summary>
-    /// Whether block <paramref name="number"/> (<paramref name="hash"/>) is on the chain this node follows: the main
-    /// chain of its block tree or, at a height where the tree has no main-chain block (a joining node's headers before
-    /// it has processed any block), the beacon chain its consensus client selected.
-    /// </summary>
+    /// <summary>Whether a block is on the main chain or, at a height that has none yet (a joining node's headers), on the beacon chain.</summary>
     internal bool IsCanonical(ulong number, Hash256 hash)
     {
         IBlockTree tree = _blockTree.Value;
@@ -211,20 +194,17 @@ public sealed partial class ArkivChain
         return false;
     }
 
-    // ---- joining --------------------------------------------------------------------------------------------------
-
     private const byte InstallUnreported = 1;
     private const byte InstallReported = 2;
 
-    /// <summary>What a state sync works in: the downloaded file and the store built from it. A start removes it.</summary>
+    /// <summary>The downloaded file and the store built from it; a start removes what is left of them.</summary>
     private string IncomingDirectory => _storeDirectory + ".incoming";
     private string IncomingStoreDirectory => Path.Combine(IncomingDirectory, "store");
     internal string IncomingStateFile => Path.Combine(IncomingDirectory, "state");
 
-    /// <summary>The free bytes where <see cref="IncomingStateFile"/> and the store built from it go, or null when unknown.</summary>
+    /// <summary>The free bytes where <see cref="IncomingStateFile"/> goes, or null when unknown.</summary>
     internal long? IncomingSpace => _availableSpace(Path.GetDirectoryName(IncomingDirectory)!);
 
-    /// <summary>An empty directory for <see cref="IncomingStateFile"/>, whatever an earlier attempt left.</summary>
     internal void PrepareIncoming()
     {
         RemoveIncoming();
@@ -234,29 +214,22 @@ public sealed partial class ArkivChain
     internal void RemoveIncoming() => DeleteStaging(IncomingDirectory);
 
     /// <summary>
-    /// Builds a store from <see cref="IncomingStateFile"/> beside the live one, without any lock, and checks that its state
-    /// is that of <paramref name="header"/>'s block, by the root it computes from the file's rows.
+    /// Builds a store from <see cref="IncomingStateFile"/> beside the live one, without any lock, and checks the root it
+    /// computes from the file's rows against <paramref name="header"/>'s.
     /// </summary>
     /// <returns>Every account of that state: address (20 bytes), balance (32, big-endian), nonce (8, little-endian).</returns>
     /// <exception cref="ArkivNativeException"><see cref="ArkivStatus.BadInput"/> for a file that is not that state.</exception>
     internal unsafe byte[] ImportState(BlockHeader header, ArkivNativeControl control) =>
         ArkivNative.ImportState(_genesisJson, IncomingStateFile, IncomingStoreDirectory, header.Hash!.Bytes, header.StateRoot!.Bytes, control.Pointer)[sizeof(ulong)..];
 
-    /// <summary>
-    /// Whether the state of <paramref name="header"/>'s block can still become this node's: its store is at genesis with no
-    /// accepted block over it, and the block is on the chain it follows.
-    /// </summary>
+    /// <summary>Whether the node can still take the state of <paramref name="header"/>'s block: at genesis, with no accepted block over it.</summary>
     internal bool CanInstall(BlockHeader header)
     {
         lock (_lock) return Head.Number == 0 && !AdoptionUnrecorded() && !_held.Values.Any(static h => h.Accepted) && IsCanonical(header.Number, header.Hash!);
     }
 
-    /// <summary>
-    /// Makes the store <see cref="ImportState"/> built this node's store, at <paramref name="header"/>'s block, whose local
-    /// account trie has root <paramref name="trieRoot"/>; false, with nothing changed, unless <see cref="CanInstall"/>. A
-    /// failure or a stop leaves the genesis store in place or the installed one with its record
-    /// (<see cref="InstalledState"/>), never anything between.
-    /// </summary>
+    /// <summary>Swaps in the store <see cref="ImportState"/> built; false, with nothing changed, unless <see cref="CanInstall"/>.</summary>
+    /// <remarks>A failure or a stop leaves the genesis store, or the installed one with its record (<see cref="InstalledState"/>).</remarks>
     internal bool InstallState(BlockHeader header, Hash256 trieRoot)
     {
         lock (_lock)
@@ -283,10 +256,7 @@ public sealed partial class ArkivChain
         }
     }
 
-    /// <summary>
-    /// The block whose state this node took from a peer, and whether that was reported to Nethermind; null for a node that
-    /// executed every block itself. It stays for good: it is how a later start tells the two apart.
-    /// </summary>
+    /// <summary>The block whose state this node took from a peer, and whether Nethermind was told; null for a node that executed every block.</summary>
     internal (ulong Number, Hash256 Hash, bool Reported)? InstalledState =>
         _db.Get(InstallKey) is { Length: sizeof(ulong) + Hash256.Size + 1 } record && BinaryPrimitives.ReadUInt64BigEndian(record) is var number && Head.Number >= number
             ? (number, new Hash256(record.AsSpan(sizeof(ulong), Hash256.Size)), record[^1] == InstallReported)
@@ -300,13 +270,13 @@ public sealed partial class ArkivChain
     private static byte[] InstallValue(ulong number, Hash256 hash, byte phase) => [.. HeadValue(number, hash), phase];
 }
 
-/// <summary>A file with the state of block <see cref="Number"/> (<see cref="Hash"/>), served to peers that state-sync.</summary>
+/// <summary>A file with the state of one block, served to peers that state-sync.</summary>
 public sealed record ArkivServedState(ulong Number, Hash256 Hash, string File, long Bytes);
 
-/// <summary>Two values a long native call shares with its caller: a request to stop, and the rows processed so far.</summary>
+/// <summary>What a long native call shares with its caller: a request to stop, and the rows processed so far.</summary>
 internal sealed class ArkivNativeControl
 {
-    // Pinned, as the native side keeps the pointer for the whole call.
+    // Pinned: the native side keeps the pointer for the whole call.
     private readonly long[] _values = GC.AllocateArray<long>(2, pinned: true);
 
     public unsafe long* Pointer => (long*)System.Runtime.InteropServices.Marshal.UnsafeAddrOfPinnedArrayElement(_values, 0);

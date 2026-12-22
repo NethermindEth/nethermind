@@ -12,26 +12,11 @@ using Nethermind.Merge.Plugin.Handlers;
 
 namespace Nethermind.Arkiv.Execution;
 
-/// <summary>
-/// <c>engine_forkchoiceUpdated</c> on a chain without consensus-layer withdrawals: payload attributes that carry any,
-/// and that the stock shape and version rules accept, are refused as invalid (<c>-38003</c>), as arkiv-reth refuses them,
-/// once the stock handler has answered the call's forkchoice state, sent without them, <c>VALID</c>; the payload they
-/// ask for is not started. Any other call goes to the stock handler as it is.
-/// </summary>
+/// <summary>Refuses payload attributes that carry withdrawals, which an Arkiv chain does not have, as invalid (<c>-38003</c>), as arkiv-reth does.</summary>
 /// <remarks>
-/// <para>
-/// The refusal answers as reth answers attributes it refuses: the stock answer is awaited, and an error or a status other
-/// than <c>VALID</c> (<c>SYNCING</c>, <c>INVALID</c>) is the answer instead. A <c>VALID</c> answer need not have moved the
-/// head or the safe and finalized blocks: the stock handler skips a head that is a canonical ancestor of the finalized block.
-/// The stock timestamp check needs attributes, so it does not run here: attributes with withdrawals and a stale timestamp
-/// get this refusal, with the same code.
-/// </para>
-/// <para>
-/// The stock handler can build a simulated payload for an update without attributes when <c>Merge.SimulateBlockProduction</c>
-/// is set, once it takes the update as far as payload building, the update sent from here included: an Arkiv node
-/// refuses that setting as it is composed
-/// (<see cref="ArkivModule.RefuseUnsupportedConfiguration"/>).
-/// </para>
+/// The forkchoice state is applied first, without the attributes, and an error or a status other than <c>VALID</c> is the
+/// answer instead, as in reth. The stock timestamp check needs attributes, so a stale timestamp gets this refusal, with
+/// the same code.
 /// </remarks>
 public sealed class ArkivForkchoiceUpdatedHandler(IForkchoiceUpdatedHandler inner, ISpecProvider specProvider) : IForkchoiceUpdatedHandler
 {

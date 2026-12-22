@@ -13,16 +13,8 @@ using Nethermind.JsonRpc;
 
 namespace Nethermind.Arkiv.Rpc;
 
-/// <summary>
-/// <c>arkiv_*</c>. Reads at the head are Arkiv's own (<c>arkiv-reth-rpc</c> over the GolemDB store, natively), so their
-/// answers and errors are the reference node's. GolemDB keeps no history; <c>arkiv_getEntity</c> and
-/// <c>arkiv_debugEntityExists</c> at a past block are answered from this node's entity archive where it covers the block.
-/// </summary>
-/// <remarks>
-/// Every state read answers <c>-32006</c>, once its parameters are valid, unless the head the arkiv database records is
-/// the canonical head (or, with <see cref="IArkivConfig.HoldHeadBlock"/>, its parent) and no adoption is unrecorded
-/// (<see cref="ArkivChain.TryReadAtCanonical"/>). The native reads run beside block imports.
-/// </remarks>
+/// <summary><c>arkiv_*</c>: Arkiv's own reads at the head, run natively, and this node's entity archive for past blocks, as GolemDB keeps no history.</summary>
+/// <remarks>Every state read answers <c>-32006</c> unless the recorded head is the canonical one or its held parent (<see cref="ArkivChain.TryReadAtCanonical"/>).</remarks>
 public sealed class ArkivRpcModule(ArkivChain chain, IBlockTree blockTree) : IArkivRpcModule
 {
     public const string ModuleName = "arkiv";
@@ -47,10 +39,7 @@ public sealed class ArkivRpcModule(ArkivChain chain, IBlockTree blockTree) : IAr
     public ResultWrapper<JsonElement?> arkiv_getEntityCount(JsonElement? request = null) =>
         Read("arkiv_getEntityCount", Params(request), RequestedBlock(request, "block"));
 
-    /// <summary>
-    /// The canonical head's header: its number, timestamp and distance from its parent. It reads no Arkiv state, so
-    /// neither the canonical-head check nor an unrecorded adoption refuses it, as they refuse the state reads.
-    /// </summary>
+    /// <summary>The canonical head's number, timestamp and distance from its parent; no Arkiv state is read, so no state check refuses it.</summary>
     public ResultWrapper<JsonElement?> arkiv_getBlockTiming()
     {
         BlockHeader head = blockTree.Head?.Header ?? throw new InvalidOperationException("no head");
@@ -63,11 +52,7 @@ public sealed class ArkivRpcModule(ArkivChain chain, IBlockTree blockTree) : IAr
         }));
     }
 
-    /// <summary>
-    /// The block argument as arkiv-reth takes it — a JSON number (serde's <c>Option&lt;u64&gt;</c>) — and, as every
-    /// <c>eth_*</c> method takes one, a hex quantity. A <c>string</c> parameter is how Nethermind's binder hands over
-    /// both: a string's value, or a number's raw text.
-    /// </summary>
+    /// <summary>The block argument, a number as arkiv-reth takes it or a hex quantity as <c>eth_*</c> methods do; the binder hands over both as a string.</summary>
     public static bool TryBlock(string? block, out ulong? number)
     {
         number = null;
@@ -83,11 +68,7 @@ public sealed class ArkivRpcModule(ArkivChain chain, IBlockTree blockTree) : IAr
         return true;
     }
 
-    /// <summary>
-    /// The block an options object names in <paramref name="property"/>, for a refused read's error only: when the read
-    /// goes ahead, the native method parses and checks it. A JSON number or a string <see cref="TryBlock"/> takes;
-    /// anything else counts as the head.
-    /// </summary>
+    /// <summary>The block an options object names, for a refused read's error only: the native method parses and checks it.</summary>
     private static ulong? RequestedBlock(JsonElement? options, string property) =>
         options is { ValueKind: JsonValueKind.Object } value && value.TryGetProperty(property, out JsonElement block) ? BlockValue(block) : null;
 
@@ -108,11 +89,8 @@ public sealed class ArkivRpcModule(ArkivChain chain, IBlockTree blockTree) : IAr
         return ResultWrapper<JsonElement?>.Fail(message, BlockUnavailableCode, data);
     }
 
-    /// <summary>Runs a state read; every refusal names the recorded height as the latest, and an omitted block is that height too.</summary>
-    /// <remarks>
-    /// <paramref name="readPast"/> answers from the entity archive when <paramref name="requested"/> is below the recorded
-    /// height; null for a method that has no past.
-    /// </remarks>
+    /// <summary>Runs a state read; every refusal names the recorded height as the latest.</summary>
+    /// <param name="readPast">Answers from the entity archive below the recorded height; null for a method that has no past.</param>
     private ResultWrapper<JsonElement?> Read(string method, string parameters, ulong? requested, Func<ulong, JsonElement?>? readPast = null)
     {
         ResultWrapper<JsonElement?>? past = null;
@@ -157,10 +135,7 @@ public sealed class ArkivRpcModule(ArkivChain chain, IBlockTree blockTree) : IAr
         return new NativeError(message, code, error.TryGetProperty("data", out JsonElement data) ? data : null);
     }
 
-    /// <summary>
-    /// An error of Arkiv's own reads. Their <c>-32005</c> is a cursor the node will not resume from, so it is marked as
-    /// the request's fault: the server otherwise takes that code for a limit of the node's own and answers HTTP 503.
-    /// </summary>
+    /// <summary>An error of Arkiv's own reads; <c>-32005</c>, a cursor it will not resume, is marked as the request's fault, or the server would answer HTTP 503.</summary>
     private sealed class NativeError : ResultWrapper<JsonElement?>
     {
         public NativeError(string message, int code, JsonElement? data)

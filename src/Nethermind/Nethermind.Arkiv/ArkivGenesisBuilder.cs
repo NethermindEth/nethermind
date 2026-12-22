@@ -10,11 +10,7 @@ using Nethermind.Logging;
 
 namespace Nethermind.Arkiv;
 
-/// <summary>
-/// Block 0 carries GolemDB's root over the genesis accounts, not the account trie's. The genesis is built as usual —
-/// the account trie still holds the allocation — and its header then takes GolemDB's root, which makes its hash the
-/// network's.
-/// </summary>
+/// <summary>Gives block 0 GolemDB's root over the genesis accounts in place of the account trie's, which makes its hash the network's.</summary>
 public sealed class ArkivGenesisBuilder(IGenesisBuilder inner, ArkivChain chain, ILogManager logManager) : IGenesisBuilder
 {
     public Block Build()

@@ -27,7 +27,6 @@ public sealed partial class ArkivChain
     // Copies a restore tried and could not use: the next copy made replaces them, whatever their block. Under the execution lock.
     private readonly HashSet<string> _unusableCheckpoints = [];
 
-    /// <summary>The checkpoint being made, or the last one made.</summary>
     internal Task Checkpointing => _checkpointing;
 
     /// <summary>Starts a store copy in the background when block <paramref name="number"/> is due one. The caller holds the execution lock.</summary>
@@ -44,11 +43,7 @@ public sealed partial class ArkivChain
         _checkpointing = Task.Run(() => Checkpoint(store));
     }
 
-    /// <summary>
-    /// Copies the open store (<paramref name="store"/>, its handle) for a later reorg to restore, named after the block it
-    /// holds once the copy is complete. Blocks are imported meanwhile, except while the second pass runs
-    /// (<see cref="TwoPassCopy"/>).
-    /// </summary>
+    /// <summary>Copies the open store for a later reorg to restore; imports go on meanwhile, except during the second pass (<see cref="TwoPassCopy"/>).</summary>
     private void Checkpoint(ulong store)
     {
         string staging = Path.Combine(CheckpointRoot, CheckpointStaging);
@@ -65,8 +60,8 @@ public sealed partial class ArkivChain
             lock (_lock)
             {
                 EnsureStillOpen(store);
-                // The files are those of the store's last commit: this block's or, after blocks that changed nothing, an
-                // earlier block's with the same state root, which a restore validates and takes as the block the copy holds.
+                // After blocks that changed nothing the files hold an earlier block with the same state root, which a
+                // restore accepts (ValidateCheckpointStore).
                 (number, hash) = AdoptionUnrecorded() ? throw new InvalidOperationException("the arkiv database has not recorded the store's head yet") : Head;
                 copy.CopyChanged();
             }
@@ -97,11 +92,8 @@ public sealed partial class ArkivChain
             throw new IOException($"Arkiv: {what} needs {required} bytes, but {directory} has {available} bytes free");
     }
 
-    /// <summary>
-    /// Gives the complete copy in <paramref name="staging"/> its name and retires the copies it replaces. Two stay, at
-    /// different heights: the new one, and the newest one below it should a reorg reach behind it. Of several at that
-    /// height (one per branch), the one on the new copy's ancestry stays, else the one with the greatest name.
-    /// </summary>
+    /// <summary>Gives the complete copy in <paramref name="staging"/> its name and retires the others, except the newest below it, for a reorg that reaches behind it.</summary>
+    /// <remarks>Of several at that height, one per branch, the one on the new copy's ancestry stays.</remarks>
     /// <returns>The retired copies, under names no restore reads, for the caller to delete.</returns>
     private List<string> PublishCheckpoint(string staging, ulong number, Hash256 hash)
     {
@@ -126,7 +118,6 @@ public sealed partial class ArkivChain
             older = atHeight[^1];
             if (atHeight.Count > 1)
             {
-                // Walks the new copy's ancestry down to that height: only when the choice needs it.
                 IBlockTree tree = _blockTree.Value;
                 BlockHeader? ancestor = tree.FindHeader(hash, BlockTreeLookupOptions.None) is { } header ? FindAncestor(tree, header, height) : null;
                 older = atHeight.Find(d => Path.GetFileName(d) == $"{height:D12}-{ancestor?.Hash}") ?? older;
@@ -147,10 +138,7 @@ public sealed partial class ArkivChain
         }
     }
 
-    /// <summary>
-    /// Removes what a stopped process left beside the store: a state download with what was built from it, every state
-    /// file it served, and store copies that were unfinished or being deleted. A failure is logged and the start goes on.
-    /// </summary>
+    /// <summary>Removes what a stopped process left beside the store: a state download, served state files, unfinished or retired store copies.</summary>
     private void SweepLeftovers()
     {
         DeleteStaging(IncomingDirectory);
@@ -162,10 +150,7 @@ public sealed partial class ArkivChain
         }
     }
 
-    /// <summary>
-    /// Whether <paramref name="path"/> has a name this node gives its store copies: 12 digits of height, <c>-0x</c> and the
-    /// 64 lowercase hex digits of the block hash. Nothing else beside them is ever removed.
-    /// </summary>
+    /// <summary>Whether <paramref name="path"/> has the name of a store copy: nothing else beside them is ever removed.</summary>
     private static bool IsCheckpoint(string path)
     {
         ReadOnlySpan<char> name = Path.GetFileName(path.AsSpan());
@@ -180,10 +165,7 @@ public sealed partial class ArkivChain
     private static readonly SearchValues<char> LowerHexDigits = SearchValues.Create("0123456789abcdef");
 
     /// <summary>Puts the newest usable store copy on the new branch's ancestry in the live store's place.</summary>
-    /// <remarks>
-    /// A copy is usable when it fits beside the store, can be read, opens and holds its block. One that fails any of these is
-    /// logged and the next older one is tried; when none is left, the last failure is thrown.
-    /// </remarks>
+    /// <remarks>A copy that does not fit, cannot be read or does not hold its block is logged and the next older one tried; when none is left, the last failure is thrown.</remarks>
     /// <returns>The block the restored store holds.</returns>
     private BlockHeader RestoreCheckpointOnAncestry(BlockHeader forkCursor, List<BlockHeader> ancestry)
     {
@@ -283,11 +265,11 @@ public sealed partial class ArkivChain
 
     private static TwoPassCopy CopyOf(string store, string target) => new(store, target, static file => !IsLockFile(Path.GetFileName(file)));
 
-    /// <summary>
-    /// Puts the staged store, checked to hold block <paramref name="expected"/>, in the live one's place, and has
-    /// <paramref name="publish"/> write in one batch what the arkiv database says of it. The caller holds the execution
-    /// lock and has written the journal; a failure before the batch puts the old store back, one after it keeps the new.
-    /// </summary>
+    /// <summary>Puts the staged store in the live one's place; <paramref name="publish"/> writes in one batch what the arkiv database says of it.</summary>
+    /// <remarks>
+    /// Under the execution lock, with the journal written. A failure before the batch puts the old store back, one after it
+    /// keeps the new store.
+    /// </remarks>
     private void SwapInStaged(BlockHeader expected, Action publish)
     {
         CloseNative();
@@ -314,12 +296,8 @@ public sealed partial class ArkivChain
         }
     }
 
-    /// <summary>
-    /// Removes what a restore that failed before any rename left, the live handle still open: its staging and, when
-    /// its journal was written although writing it failed, that journal, by the journal's own pending phase
-    /// (<see cref="RecoverRestore"/>, which removes the staging too). Any other journal is left, with the staging, to
-    /// the next start. A failure here is logged and never replaces the error that ended the restore.
-    /// </summary>
+    /// <summary>Removes what a restore that failed before any rename left: its staging and, if one was written, its pending journal.</summary>
+    /// <remarks>Any other journal is left to the next start. A failure here is only logged: it must not replace the one that ended the restore.</remarks>
     private void DiscardUnpublishedRestore(string staging, string backup)
     {
         try
@@ -371,14 +349,7 @@ public sealed partial class ArkivChain
         }
     }
 
-    /// <summary>
-    /// After a swap failed with the live store closed, recovers it as its journal says and reopens the store
-    /// (<see cref="RecoverAndOpen"/>): a pending swap puts the old store back, a published one keeps the new store, and a
-    /// journal already cleared leaves the live store as it is. A store directory that no longer holds the store while
-    /// the arkiv database records progress is refused there, as at a start. When any of it fails, the store stays closed
-    /// and the failure is kept: the first operation that needs the native store tries again
-    /// (<see cref="ReopenAfterFailedRollback"/>), later ones as that says, and so does the next start.
-    /// </summary>
+    /// <summary>Recovers a failed swap as its journal says and opens the store again; if that fails too, the store stays closed (<see cref="ReopenAfterFailedRollback"/>).</summary>
     private void ReopenAfterRestoreFailure()
     {
         CloseNative();
@@ -394,21 +365,8 @@ public sealed partial class ArkivChain
         }
     }
 
-    /// <summary>
-    /// Before an operation uses the native store, tries again the recovery and reopen that failed after a failed swap and
-    /// left the store closed (<see cref="ReopenAfterRestoreFailure"/>), with the same steps (<see cref="RecoverAndOpen"/>).
-    /// The fault that stopped it, a transient I/O error say, may have cleared; otherwise every operation that needs the
-    /// store would fail with a native error that does not say why, until a restart. While it still fails, the store stays
-    /// closed and the failure stays kept, and the error thrown names both failures; the serving worker, which has no
-    /// caller to throw to, logs it. Operations that need no native store, such as offering a copy already made, do not
-    /// try. Under the execution lock.
-    /// </summary>
-    /// <param name="paced">
-    /// For a read for a request and the serving worker: within <see cref="RollbackRetryInterval"/> after a failed try by
-    /// one of them, the operation does not try, and throws that try's failure again, saying when they can try again:
-    /// the interval is checked only as one of them starts, so the first of them after it tries. The first of them after
-    /// the swap's failure always tries, and so does every other operation.
-    /// </param>
+    /// <summary>Tries the recovery and the reopen again when a failed swap left the store closed, and throws if they still fail. Under the execution lock.</summary>
+    /// <param name="paced">For reads and the serving worker: within <see cref="RollbackRetryInterval"/> of their last failed try, its failure is thrown instead of another try.</param>
     private void ReopenAfterFailedRollback(bool paced = false)
     {
         if (_failedRollback is not { } failed) return;

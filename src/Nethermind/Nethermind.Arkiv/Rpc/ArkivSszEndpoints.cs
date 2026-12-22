@@ -16,21 +16,8 @@ using Nethermind.Merge.Plugin.SszRest.Handlers;
 
 namespace Nethermind.Arkiv.Rpc;
 
-/// <summary>
-/// The Engine API's SSZ-REST endpoints (<c>/engine/v1/...</c>) on an Arkiv node, which builds no execution witness
-/// (<see cref="ArkivWitnessRefusal"/>): <c>GET capabilities</c> lists no witness resource, and an authenticated,
-/// negotiated <c>GET payloads/{payload_id}/witness</c> that reaches the handler is refused before the payload is looked
-/// up, with the answer <c>POST payloads/witness</c> gives: HTTP 404, problem type
-/// <c>/engine-api/errors/method-not-found</c>, and <see cref="ArkivWitnessRefusal.Message"/> as its detail. A request in
-/// a wire fork the endpoint does not support can be refused earlier, with HTTP 400.
-/// </summary>
-/// <remarks>
-/// Decorates each configurer of the JSON-RPC web host: after the decorated configurer runs, the whole collection it
-/// added to is scanned, and any stock capabilities or witness-payload handler still in it is replaced by Arkiv's, which
-/// takes its route (method, resource, version) from the handler it replaces; so a configurer that registers neither
-/// still has one registered before it replaced. The capabilities are filtered in the document's top-level lists, of
-/// names containing <c>witness</c> in any case. A node without the Arkiv plugin keeps the stock endpoints.
-/// </remarks>
+/// <summary>Takes the witness resources out of the SSZ-REST capabilities document and refuses the witness payload endpoint (<see cref="ArkivWitnessRefusal"/>).</summary>
+/// <remarks>Arkiv's handlers replace the stock ones after the decorated configurer has run and keep their routes (method, resource, version).</remarks>
 public sealed class ArkivSszEndpoints(IJsonRpcServiceConfigurer inner) : IJsonRpcServiceConfigurer
 {
     public void Configure(IServiceCollection services)
@@ -53,10 +40,7 @@ public sealed class ArkivSszEndpoints(IJsonRpcServiceConfigurer inner) : IJsonRp
         }
     }
 
-    /// <summary>
-    /// The stock capabilities document without the witness resources (<see cref="ArkivEngineCapabilities.IsWitness"/>)
-    /// in any of its lists. It is built from the stock answer at the first request and kept.
-    /// </summary>
+    /// <summary>The stock capabilities document without the witness resources, built at the first request and kept.</summary>
     private sealed class WithoutWitnesses(ISszEndpointHandler stock) : ISszEndpointHandler
     {
         private byte[]? _document;
@@ -96,7 +80,6 @@ public sealed class ArkivSszEndpoints(IJsonRpcServiceConfigurer inner) : IJsonRp
         }
     }
 
-    /// <summary>A witness endpoint, on its stock route, refused with <see cref="ArkivWitnessRefusal.Message"/>.</summary>
     private sealed class WitnessRefused(ISszEndpointHandler stock) : ISszEndpointHandler
     {
         public string HttpMethod => stock.HttpMethod;

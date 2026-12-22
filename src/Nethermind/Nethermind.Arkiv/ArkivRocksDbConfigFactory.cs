@@ -6,7 +6,7 @@ using Nethermind.Db.Rocks.Config;
 
 namespace Nethermind.Arkiv;
 
-/// <summary>Opens the plugin's database with the global RocksDB options: core declares per-table options for its own tables only, and a Debug build refuses a table without them.</summary>
+/// <summary>Opens the plugin's database with the global RocksDB options: core has per-table options for its own tables only.</summary>
 public sealed class ArkivRocksDbConfigFactory(IRocksDbConfigFactory inner, IDbConfig config) : IRocksDbConfigFactory
 {
     public IRocksDbConfig GetForDatabase(string? databaseName, string? columnName) =>

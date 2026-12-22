@@ -15,11 +15,8 @@ using Nethermind.Trie.Pruning;
 
 namespace Nethermind.Arkiv.State;
 
-/// <summary>
-/// Where Nethermind opens state by a header, it opens the account trie by the header's <c>stateRoot</c>. On Arkiv that
-/// field is GolemDB's commitment, so every such lookup goes through <see cref="Translate"/>, which swaps it for the root
-/// of the local account trie recorded when the block was processed. Headers this node has not processed pass unchanged.
-/// </summary>
+/// <summary>Swaps a header's <c>stateRoot</c>, GolemDB's commitment, for the root of the local account trie, by which Nethermind opens state.</summary>
+/// <remarks>The header of a block this node has not processed passes unchanged.</remarks>
 public sealed class ArkivRoots(ArkivChain chain)
 {
     [return: NotNullIfNotNull(nameof(header))]

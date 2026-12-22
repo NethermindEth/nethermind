@@ -18,11 +18,7 @@ public readonly record struct ArkivAccount(Address Address, UInt256 Balance, ulo
 /// <summary>An entity after a block: its <c>arkiv_getEntity</c> JSON, or null once it is gone.</summary>
 public readonly record struct ArkivEntitySnapshot(Hash256 Key, byte[]? Json);
 
-/// <summary>
-/// Everything Nethermind takes from one block executed natively: the GolemDB state root, the receipts, the accounts
-/// it wrote and the entities it touched. Decodes <c>arkiv_ffi::wire::BlockResult::encode</c>; the encoding is also
-/// what is cached per block, so a block re-processed along the committed chain replays it exactly.
-/// </summary>
+/// <summary>The outcome of one natively executed block, decoded from <c>arkiv_ffi::wire::BlockResult::encode</c>, the bytes also cached per block.</summary>
 public sealed class ArkivBlockResult
 {
     public required Hash256 StateRoot { get; init; }
@@ -95,7 +91,6 @@ public sealed class ArkivBlockResult
         return new ArkivReceipt(success, cumulative, logs);
     }
 
-    /// <summary>The genesis block: GolemDB's genesis root, and nothing executed.</summary>
     public static ArkivBlockResult Genesis(Hash256 root) => new()
     {
         StateRoot = root,
@@ -106,9 +101,7 @@ public sealed class ArkivBlockResult
         Entities = [],
     };
 
-    // The fewest bytes each element takes on the wire, so that a count is checked against what is left before an array
-    // of that many is allocated: a receipt (status, gas, log count), an account, an entity (key, length) and a log
-    // (address, topic count, data length).
+    // The fewest bytes each element takes on the wire, to check a count before an array of that many is allocated.
     private const int ReceiptSize = 1 + 8 + 4;
     private const int AccountSize = 20 + 32 + 8;
     private const int EntitySize = 32 + 4;

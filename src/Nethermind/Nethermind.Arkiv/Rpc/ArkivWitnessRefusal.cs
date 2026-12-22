@@ -10,30 +10,10 @@ using Nethermind.Merge.Plugin.Handlers;
 
 namespace Nethermind.Arkiv.Rpc;
 
-/// <summary>
-/// An Arkiv node builds no execution witness. A witness proves a block's reads against its parent header's state root,
-/// which on an Arkiv chain is GolemDB's commitment, not the root of the local account trie the node executes against: the
-/// witness walk finds no trie node there, and no witness of that commitment is defined.
-/// </summary>
+/// <summary>Refuses every way to an execution witness: the Engine API methods and the builder <c>debug_executionWitness</c> and <c>proof_call</c> use.</summary>
 /// <remarks>
-/// <para>
-/// Every way to a witness is refused with <see cref="Message"/>. The Engine API's <c>engine_newPayloadWithWitness</c>
-/// methods answer <see cref="ErrorCodes.MethodNotFound"/> before the payload is processed. The witness builder
-/// (<see cref="IWitnessGeneratingBlockProcessingEnvFactory"/>) that <c>debug_executionWitness</c> and <c>proof_call</c>
-/// use throws an <see cref="RpcErrorException"/> with that code, which the JSON-RPC service answers with that code and
-/// message. The SSZ-REST witness endpoints answer HTTP 404 with the problem type
-/// <c>/engine-api/errors/method-not-found</c>: <c>POST payloads/witness</c> through the Engine method, and
-/// <c>GET payloads/{payload_id}/witness</c> before the payload is looked up (<see cref="ArkivSszEndpoints"/>). An SSZ-REST
-/// request naming a fork that predates the endpoint gets the stock unsupported-fork answer first.
-/// </para>
-/// <para>
-/// <see cref="ArkivEngineCapabilities"/> leaves the witness methods and endpoints out of
-/// <c>engine_exchangeCapabilities</c>, which also keeps the main block processor from capturing witnesses, and
-/// <see cref="ArkivSszEndpoints"/> leaves the witness resources out of <c>GET /engine/v1/capabilities</c>.
-/// </para>
-/// <para>
-/// Plain <c>engine_newPayload</c> is not affected: a block is processed and its state root checked as before.
-/// </para>
+/// A witness proves a block's reads against its parent's state root, which is GolemDB's commitment here, not the root of the
+/// account trie the node executes against: no witness of that commitment is defined.
 /// </remarks>
 public sealed class ArkivWitnessRefusal :
     IWitnessGeneratingBlockProcessingEnvFactory,
@@ -45,7 +25,6 @@ public sealed class ArkivWitnessRefusal :
 
     public static ArkivWitnessRefusal Instance { get; } = new();
 
-    /// <exception cref="RpcErrorException">Always: see <see cref="Message"/>.</exception>
     public IWitnessGeneratingBlockProcessingEnvScope CreateScope() => throw new RpcErrorException(ErrorCodes.MethodNotFound, Message);
 
     public Task<ResultWrapper<NewPayloadWithWitnessV1Result>> HandleAsync(ExecutionPayloadParams<ExecutionPayloadV3> request) => Refused();
