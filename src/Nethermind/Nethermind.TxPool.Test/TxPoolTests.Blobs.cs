@@ -4266,7 +4266,6 @@ namespace Nethermind.TxPool.Test
             _txPool = CreatePool(new TxPoolConfig { BlobsSupport = BlobsSupportMode.Storage }, GetBogotaSpecProvider());
             EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
 
-            // The pooled record has no frames, so the head update can only rank it by what admission left on it.
             MempoolTransaction budgetShort = BuildBlobFrameTx(nonce: 0, blobCount: 1, withSidecar: true);
             budgetShort.Transaction.FrameCalldataStats = FrameTxNonceCalldata.Measure(budgetShort.Transaction);
             FrameTxValidation.TryCalculateGasBudget(budgetShort.Transaction, Eip8141Prototype.Instance, out _, out _, out ulong maxGas);
@@ -4288,7 +4287,7 @@ namespace Nethermind.TxPool.Test
         }
 
         [Test]
-        public async Task Reloaded_blob_frame_tx_keeps_its_max_gas_rank_after_a_new_head()
+        public async Task Reloaded_blob_frame_tx_keeps_its_max_gas_rank_after_a_new_head([Values] bool mergeCells)
         {
             const ulong baseFee = 7;
             _blockTree.Head = Build.A.Block.WithNumber(_blockTree.Head!.Number).WithBaseFeePerGas(baseFee).WithExcessBlobGas(0).TestObject;
@@ -4306,8 +4305,18 @@ namespace Nethermind.TxPool.Test
                 budgetShort.Transaction.MaxFee,
                 FrameTxValidation.TotalGasLimit(budgetShort.Transaction.Frames));
 
-            Assert.That(_txPool.SubmitTx(budgetShort, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+            MempoolTransaction submitted = mergeCells ? ConvertToSparseBlobTransaction(budgetShort, BlobCellMask.FromIndices([1])) : budgetShort;
+            Assert.That(_txPool.SubmitTx(submitted, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
             await _txPool.DisposeAsync();
+
+            if (mergeCells)
+            {
+                BlobCellMask updateMask = BlobCellMask.FromIndices([3]);
+                Assert.That(BlobCellsHelper.TryGetFlattenedCells(budgetShort.NetworkWrapper!, updateMask, out byte[][] updateCells), Is.True);
+                _txPool = CreatePool(txPoolConfig, GetBogotaSpecProvider(), txStorage: blobTxStorage);
+                Assert.That(_txPool.MergeBlobCells(budgetShort.Hash!, updateMask, updateCells), Is.EqualTo(BlobCellMergeResult.Accepted));
+                await _txPool.DisposeAsync();
+            }
 
             _txPool = CreatePool(txPoolConfig, GetBogotaSpecProvider(), txStorage: blobTxStorage);
             Block head = Build.A.Block.WithNumber(_blockTree.Head!.Number + 1).WithBaseFeePerGas(baseFee).WithExcessBlobGas(0).TestObject;
@@ -4320,6 +4329,7 @@ namespace Nethermind.TxPool.Test
             {
                 Assert.That(uncappedMaxFeePerGas, Is.GreaterThanOrEqualTo((UInt256)baseFee), "the uncapped per-gas fee must reach the base fee, or this pins nothing");
                 Assert.That(reloaded.Transaction.Frames, Is.Null, "the reloaded record must lack the frames, or this pins nothing");
+                Assert.That(reloaded.DecodedMaxFeePerGas, Is.EqualTo((UInt256)(baseFee - 1)));
                 Assert.That(reloaded.GasBottleneck, Is.LessThan((UInt256)baseFee), "a max_fee short of required_max_fee ranks below the base fee after a reload");
             }
         }

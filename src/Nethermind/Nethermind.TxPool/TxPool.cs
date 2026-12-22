@@ -2209,7 +2209,6 @@ namespace Nethermind.TxPool
 
             if (fullBlobTx.Transaction.SupportsFrames)
             {
-                // A record without frames cannot price max_gas on later head updates, so it keeps the capped per-gas view.
                 UInt256 cappedMaxFeePerGas = fullBlobTx.Transaction.CalculateBudgetCappedMaxFeePerGas(spec);
                 lightTx.DecodedMaxFeePerGas = cappedMaxFeePerGas;
                 fullBlobTx.RecordMaxFeePerGas = cappedMaxFeePerGas;

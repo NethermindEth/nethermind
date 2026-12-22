@@ -993,6 +993,10 @@ public class PersistentBlobTxDistinctSortedPool : BlobTxDistinctSortedPool, IDis
     {
         fullBlobTx.PayerAddress = lightTx.PayerAddress;
         fullBlobTx.PayerExposure = lightTx.PayerExposure;
+        if (fullBlobTx.SupportsFrames)
+        {
+            fullBlobTx.RecordMaxFeePerGas = lightTx.DecodedMaxFeePerGas;
+        }
     }
 
     protected override bool Remove(ValueHash256 hash, out MempoolTransaction? tx)

@@ -4823,8 +4823,6 @@ namespace Nethermind.TxPool.Test
             EnsureSenderBalance(TestItem.PrivateKeyA.Address, UInt256.MaxValue);
             EnsureSenderBalance(TestItem.PrivateKeyB.Address, UInt256.MaxValue);
 
-            // The per-gas view over the frame gas alone outranks the honest transaction, while max_fee is one wei
-            // short of max_gas * base_fee, so the transaction can never be included at this base fee.
             Transaction budgetShort = BuildFrameTx(nonce: 0, TestItem.PrivateKeyA.Address, deadline: null, maxPriorityFeePerGas: 100, maxFeePerGas: 100,
                 nonceKeys: keyed ? [UInt256.One] : null);
             budgetShort.FrameCalldataStats = FrameTxNonceCalldata.Measure(budgetShort);
