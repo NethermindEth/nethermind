@@ -80,7 +80,12 @@ public sealed partial class ArkivChain
             string? older = OlderCheckpoint(number, hash);
             List<string> retired;
             // A restore holds this lock, so it never finds a copy that is only partly there.
-            lock (_lock) retired = PublishCheckpoint(staging, number, hash, older);
+            lock (_lock)
+            {
+                // After a restore this copy is of the branch the node has left, and would retire the one the restore used.
+                EnsureStillOpen(store);
+                retired = PublishCheckpoint(staging, number, hash, older);
+            }
             foreach (string directory in retired) DeleteStaging(directory);
             if (_logger.IsInfo) _logger.Info($"Arkiv: store copy at block {number} ({hash.ToShortString()})");
         }

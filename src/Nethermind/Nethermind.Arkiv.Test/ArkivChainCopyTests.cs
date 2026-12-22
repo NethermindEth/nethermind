@@ -552,6 +552,37 @@ public sealed class ArkivChainCopyTests : RabdiTestBase
         Assert.That(walk, Is.EqualTo(Enumerable.Range(0, 51).Select(static n => ((ulong?)(150 - n), false))));
     }
 
+    /// <summary>The restore uses the copy at 50, below the one at 100 that was chosen to stay beside the new copy.</summary>
+    [Test]
+    public void A_store_copy_overtaken_by_a_restore_is_dropped_and_the_older_ones_stay()
+    {
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        Block other99 = AddToTree(RabdiFixture.Sibling(B(99)));
+        using ArkivChain chain = OpenNode(new MemDb(), checkpointInterval: 50, blockTree: tree);
+        chain.ExecuteBlocks(1, 149);
+        using ManualResetEventSlim choosing = new(), restored = new();
+        int importing = Environment.CurrentManagedThreadId;
+        tree.When(static t => t.FindHeader(Arg.Any<Hash256>(), Arg.Any<BlockTreeLookupOptions>(), Arg.Any<ulong?>())).Do(_ =>
+        {
+            if (Environment.CurrentManagedThreadId == importing) return;
+            choosing.Set();
+            restored.Wait(TimeSpan.FromMinutes(1));
+        });
+
+        chain.Execute(B(150), commit: true);
+        Assert.That(choosing.Wait(TimeSpan.FromMinutes(1)), Is.True, "the copy of block 150 is complete");
+        chain.Execute(other99, commit: true);
+        Assert.That(chain.Checkpointing.IsCompleted, Is.False, "the restore did not wait for the copy");
+        restored.Set();
+        chain.Checkpointing.Wait(TimeSpan.FromMinutes(1));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(CheckpointNames(), Is.EqualTo(new[] { $"{50:D12}-{B(50).Hash}", $"{100:D12}-{B(100).Hash}" }));
+            Assert.That(Directory.GetDirectories(Path.Combine(_directory, "store.checkpoints"), "*.partial"), Is.Empty);
+            AssertHead(chain, other99);
+        }
+    }
+
     /// <summary>The abandoned branch's copy is the newer of the two, as the copy at its height on the new branch was not made.</summary>
     [Test]
     public void An_older_copy_on_the_new_copy_branch_is_kept_over_a_newer_one_on_an_abandoned_branch()
