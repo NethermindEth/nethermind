@@ -628,9 +628,13 @@ public partial class VirtualMachine<TGasPolicy>(
                     else
                     {
                         // On revert, return remaining execution gas and restore state gas to parent reservoir.
+                        ulong gasBeforeReturn = TGasPolicy.GetRemainingGas(in _currentState.Gas);
                         TGasPolicy.UpdateGasUp(ref _currentState.Gas, TGasPolicy.GetRemainingGas(in previousState.Gas));
                         RemoveAdvancedStateGasRefund(previousState, ref previousState.Gas);
                         TGasPolicy.RestoreChildStateGas(ref _currentState.Gas, in previousState.Gas);
+                        // The gas the frame returns: its remainder plus the state gas its rollback puts back into
+                        // gas_left. The refund below belongs to the calling opcode, not to the frame.
+                        ulong returnedGas = TGasPolicy.GetRemainingGas(in _currentState.Gas) - gasBeforeReturn;
                         if (previousState.ExecutionType.IsAnyCreate() && previousState.IsCreateStateGasCharged)
                         {
                             CreditStateGasRefund(ref _currentState.Gas, TGasPolicy.GetCreateStateCost());
@@ -642,7 +646,7 @@ public partial class VirtualMachine<TGasPolicy>(
                             CreditStateGasRefund(ref _currentState.Gas, TGasPolicy.GetNewAccountStateCost());
                         }
                         // Revert state changes for the previous call frame when a revert condition is signaled.
-                        HandleRevert(previousState, callResult, ref previousCallOutputLength);
+                        HandleRevert(previousState, callResult, ref previousCallOutputLength, returnedGas);
                     }
                 }
 #pragma warning restore IDE0063
@@ -1208,7 +1212,12 @@ public partial class VirtualMachine<TGasPolicy>(
     /// <param name="previousCallOutputLength">
     /// The bounded number of reverted output bytes to copy into parent memory.
     /// </param>
-    protected void HandleRevert(VmState<TGasPolicy> previousState, in CallResult callResult, ref nuint previousCallOutputLength)
+    protected void HandleRevert(VmState<TGasPolicy> previousState, in CallResult callResult, ref nuint previousCallOutputLength) =>
+        HandleRevert(previousState, in callResult, ref previousCallOutputLength, TGasPolicy.GetRemainingGas(previousState.Gas));
+
+    /// <inheritdoc cref="HandleRevert(VmState{TGasPolicy}, in CallResult, ref nuint)"/>
+    /// <param name="returnedGas">The gas the frame returns to its caller, after its EIP-8037 state-gas rollback.</param>
+    private void HandleRevert(VmState<TGasPolicy> previousState, in CallResult callResult, ref nuint previousCallOutputLength, ulong returnedGas)
     {
         // Restore the world state to the snapshot taken before the execution of the call.
         _worldState.Restore(previousState.Snapshot);
@@ -1228,10 +1237,10 @@ public partial class VirtualMachine<TGasPolicy>(
         // Record the output window for subsequent operations.
         SetPreviousCallOutputWindow(previousState);
 
-        // If transaction tracing is enabled, report the revert action along with the available gas and output bytes.
+        // If transaction tracing is enabled, report the revert action along with the returned gas and output bytes.
         if (IsTracingActions)
         {
-            _txTracer.ReportActionRevert(TGasPolicy.GetRemainingGas(previousState.Gas), outputBytes);
+            _txTracer.ReportActionRevert(returnedGas, outputBytes);
         }
     }
 

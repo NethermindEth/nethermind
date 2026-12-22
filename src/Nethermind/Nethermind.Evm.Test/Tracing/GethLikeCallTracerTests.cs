@@ -20,6 +20,7 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.Blockchain.Tracing.GethStyle;
 using Nethermind.Blockchain.Tracing.GethStyle.Custom;
 using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.Call;
+using Nethermind.Blockchain.Tracing.ParityStyle;
 using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Evm.GasPolicy;
 using Nethermind.Evm.Precompiles;
@@ -2550,6 +2551,55 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
             Assert.That(reservoirs, Is.EqualTo(amsterdam
                 ? [.. Enumerable.Repeat($"0x{GasCostOf.SSetState - 20:x}", 4), "0x0"]
                 : new string?[5]));
+        }
+    }
+
+    public enum FailedChild { CallReverts, CreateReverts, CallHalts }
+
+    /// <remarks>
+    /// The child sets a new slot and fails, so its state gas is rolled back: a reverted child used its execution gas,
+    /// whichever budget paid for the slot, and a halted child used all of its gas.
+    /// </remarks>
+    [Test]
+    public void Call_trace_reports_a_failed_frame_after_its_state_gas_rollback(
+        [Values] FailedChild child, [Values(0UL, 1_000UL, 1_000_000UL)] ulong reservoir)
+    {
+        IReleaseSpec spec = MainnetSpecProvider.Instance.GetSpec(MainnetSpecProvider.AmsterdamActivation);
+        bool halts = child == FailedChild.CallHalts;
+        Prepare setSlot = Prepare.EvmCode.PushData(1).PushData(0).Op(Instruction.SSTORE);
+        byte[] failing = halts ? setSlot.Op(Instruction.INVALID).Done : setSlot.PushData(0).PushData(0).Op(Instruction.REVERT).Done;
+        byte[] code;
+        if (child == FailedChild.CreateReverts)
+        {
+            code = Prepare.EvmCode.Create(failing, 0).Op(Instruction.STOP).Done;
+        }
+        else
+        {
+            TestState.CreateAccount(TestItem.AddressC, 0);
+            TestState.InsertCode(TestItem.AddressC, failing, spec);
+            code = Prepare.EvmCode.Call(TestItem.AddressC, 300_000).Op(Instruction.STOP).Done;
+        }
+        (Block block, Transaction tx) = PrepareTx(MainnetSpecProvider.AmsterdamActivation, Eip7825Constants.DefaultTxGasLimitCap + reservoir, code,
+            blockGasLimit: 2 * Eip7825Constants.DefaultTxGasLimitCap);
+        using NativeCallTracer tracer = new(tx, spec, GetGethTraceOptions(null));
+        ParityLikeTxTracer parity = new(block, tx, ParityTraceTypes.Trace);
+
+        _processor.Execute(tx, new BlockExecutionContext(block.Header, spec), new CompositeTxTracer(tracer, parity));
+
+        using GethLikeTxTrace result = tracer.BuildResult();
+        using JsonDocument json = JsonDocument.Parse(JsonSerializer.Serialize(result.CustomTracerResult!.Value, SerializerOptions));
+        JsonElement frame = json.RootElement.GetProperty("calls")[0];
+        // Four pushes and the SSTORE's execution charge; a REVERT of no data is free.
+        const ulong execution = 4 * GasCostOf.VeryLow + Eip8038Constants.ColdStorageAccess + Eip8038Constants.StorageWrite;
+        string expectedGasUsed = halts ? frame.GetProperty("gas").GetString()! : $"0x{execution:x}";
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(frame.GetProperty("error").GetString(), Is.EqualTo(halts ? "invalid opcode: INVALID" : "execution reverted"));
+            Assert.That(frame.GetProperty("gasUsed").GetString(), Is.EqualTo(expectedGasUsed));
+            Assert.That(frame.GetProperty("regularGasUsed").GetString(), Is.EqualTo(expectedGasUsed));
+            Assert.That(frame.GetProperty("stateGasUsed").GetString(), Is.EqualTo("0x0"));
+            // The trace_* tracer takes no state-gas reports, so the frame's gas comes from the VM as well.
+            if (!halts) Assert.That(parity.BuildResult().Action!.Subtraces[0].Result!.GasUsed, Is.EqualTo(execution));
         }
     }
 
