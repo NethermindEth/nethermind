@@ -167,6 +167,66 @@ fn building_rabdi_blocks_reproduces_their_purge_and_root() {
     assert!(checked >= 3, "{checked} blocks with a non-empty purge");
 }
 
+/// `block` with a transaction of `sender` that creates one entity per expiry of `expiries`, in their order, and the root
+/// that gives.
+fn with_entities(node: &Node, (block, senders): &(Block, Vec<Address>), sender: Address, expiries: &[u64]) -> (Block, Vec<Address>) {
+    use alloy_consensus::SignableTransaction as _;
+    use arkiv_bindings::{IEntityRegistry::executeCall, Operation};
+    let ops = expiries.iter().zip(0..).map(|(&expiry, salt)| Operation::create(salt, expiry, 0, 0, vec![])).collect();
+    let create = alloy_consensus::TxEip1559 {
+        chain_id: node.spec.chain().id(),
+        nonce: node.account(node.store_head().0, sender).unwrap().unwrap().1,
+        gas_limit: block.header.gas_limit / 2,
+        max_fee_per_gas: 1 << 40,
+        max_priority_fee_per_gas: 0,
+        to: TxKind::Call(ARKIV_ADDRESS),
+        value: U256::ZERO,
+        access_list: Default::default(),
+        input: executeCall { ops }.abi_encode().into(),
+    };
+    // Senders are taken as given, so the signature is a placeholder.
+    let create = create.into_signed(alloy_primitives::Signature::new(U256::from(1), U256::from(1), false)).into();
+    let (mut block, mut senders) = (block.clone(), senders.clone());
+    block.body.transactions.push(create);
+    senders.push(sender);
+    let session = node.build_begin(block.header.clone()).unwrap();
+    for (tx, sender) in block.body.transactions.iter().zip(&senders) {
+        let receipt = session.apply(tx.clone(), *sender).unwrap();
+        assert!(receipt.success, "the transaction of {sender} reverted");
+    }
+    block.header.state_root = session.finish().unwrap().state_root;
+    (block, senders)
+}
+
+/// The purge takes the first `MAX_PURGE_KEYS` entities by expiry, then key, whatever the order they were created in and
+/// however many of them share the expiry at which it stops.
+#[test]
+fn a_purge_names_the_oldest_expiries_and_the_lowest_keys_of_the_last_one() {
+    use arkiv_bindings::MAX_PURGE_KEYS;
+    use arkiv_interfaces::query::Query;
+    let block = &rabdi_blocks()[0];
+    let genesis: serde_json::Value = serde_json::from_str(RABDI_GENESIS).unwrap();
+    let balance = |account: &serde_json::Value| account["balance"].as_str().unwrap().parse::<U256>().unwrap();
+    let rich = genesis["alloc"].as_object().unwrap().iter().max_by_key(|(_, account)| balance(account)).unwrap().0.parse().unwrap();
+    for groups in [&[(3_000, 3), (2_000, 25), (1_000, 4)][..], &[(2_000, 2), (1_000, 12)], &[(2_000, 5), (1_000, 10)], &[(2_000, 9)]] {
+        let node = Node::open(RABDI_GENESIS, None).unwrap();
+        let expiries: Vec<u64> = groups.iter().flat_map(|&(expiry, entities)| vec![expiry; entities]).collect();
+        let (block, senders) = with_entities(&node, block, rich, &expiries);
+        node.execute_block(block, senders, Apply::Commit).unwrap();
+
+        let created = arkiv_reth_rpc::store_reads::query(&*node.store, node.store_head(), &Query::All, None, 0, 100, false).unwrap().entities;
+        let created: Vec<(u64, B256)> = created.iter().map(|entity| (entity.expires_at, B256::from(entity.key))).collect();
+        assert_eq!(created.iter().map(|entity| entity.0).collect::<Vec<_>>(), expiries, "read in the order of creation");
+        assert!(created.windows(2).any(|pair| pair[0].0 == pair[1].0 && pair[0].1 > pair[1].1), "which is not the keys'");
+        let mut ordered = created;
+        ordered.sort();
+        for block in [0, 999, 1_000, 1_999, 2_000, 2_999, 3_000, u64::MAX] {
+            let expected: Vec<B256> = ordered.iter().filter(|entity| entity.0 <= block).take(MAX_PURGE_KEYS).map(|entity| entity.1).collect();
+            assert_eq!(node.purge_keys(block).unwrap(), expected, "{groups:?}, block {block}");
+        }
+    }
+}
+
 /// A transaction Arkiv's executor refuses is skipped and leaves the build as it was.
 #[test]
 fn a_refused_transaction_leaves_the_build_untouched() {
@@ -442,6 +502,13 @@ fn a_held_call_runs_under_its_own_block_number() {
     assert!(reason.contains(&format!("expiry overflow ({} + ", u64::MAX)), "the call ran under the number it carried: {reason}");
 }
 
+/// The parameters of an `arkiv_query` for all that is known of every entity.
+pub(crate) fn every_entity() -> serde_json::Value {
+    let fields = ["key", "owner", "creator", "createdAt", "updatedAt", "expiresAt", "creationFlags", "attributeSchema", "attributes", "count"];
+    let select: serde_json::Map<_, _> = fields.map(|field| (field.to_owned(), true.into())).into_iter().collect();
+    serde_json::json!(["*", { "select": select }])
+}
+
 /// Reads on other threads while blocks commit, as the host runs them outside its execution lock: each answers exactly
 /// what its commit holds, or says that the head is another one.
 #[test]
@@ -461,7 +528,11 @@ fn reads_beside_an_import_answer_from_their_commit_or_not_on_head() {
         .expect("a block that creates an entity");
     // On Rabdi every block commits, so commit 1 is genesis and each commit's block is the one before its number.
     let rpc = |method: &'static str, params: serde_json::Value| -> Read<'_> {
-        Box::new(move |node, commit| node.rpc(commit, method, &params, commit - 1).map(|answer| answer.to_string()))
+        Box::new(move |node, commit| {
+            let answer = node.rpc(commit, method, &params, commit - 1)?;
+            assert!(answer.get("result").is_some(), "{method}: {answer}");
+            Ok(answer.to_string())
+        })
     };
     let call = |data: Vec<u8>| -> Read<'_> {
         Box::new(move |node, commit| {
@@ -486,7 +557,7 @@ fn reads_beside_an_import_answer_from_their_commit_or_not_on_head() {
     };
     let reads: [Read<'_>; 5] = [
         Box::new(|node, commit| node.account(commit, owner).map(|account| format!("{account:?}"))),
-        rpc("arkiv_query", serde_json::json!(["*", { "select": "*" }])),
+        rpc("arkiv_query", every_entity()),
         rpc("arkiv_getEntityCount", serde_json::json!([])),
         call(entityNonceCall { owner }.abi_encode()),
         call(create),
