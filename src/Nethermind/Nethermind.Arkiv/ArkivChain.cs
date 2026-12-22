@@ -73,10 +73,6 @@ public sealed partial class ArkivChain : IDisposable
     private readonly IEthereumEcdsa _ecdsa;
     private readonly ILogger _logger;
     private readonly string _storeDirectory;
-    // With the default location in use: what earlier versions left where they resolved that default against the working
-    // directory (a store, a restore's directories), found from the files alone, before opening either candidate native
-    // store.
-    private readonly (string Store, string Found)[] _formerStoreEvidence;
     private readonly string _genesisJson;
     private readonly Func<string, long?> _availableSpace;
     private readonly ClockCache<ValueHash256, Hash256> _roots = new(1 << 16);
@@ -159,7 +155,6 @@ public sealed partial class ArkivChain : IDisposable
         string genesisFile = config.GenesisFile ?? initConfig.ChainSpecPath;
         _genesisJson = File.ReadAllText(ResolveGenesisFile(genesisFile));
         _storeDirectory = ConfiguredStoreDirectory(config, initConfig);
-        _formerStoreEvidence = config.StoreDirectory is null ? FormerStoreEvidence(initConfig.BaseDbPath, _storeDirectory) : [];
         ArkivNative.Configure(config.NativeLibrary);
         Open(mountTable);
         SweepCopies();
@@ -185,18 +180,6 @@ public sealed partial class ArkivChain : IDisposable
     /// system's wall clock neither stretches nor cuts the pause.
     /// </summary>
     internal TimeProvider RollbackRetryClock { get; init; } = TimeProvider.System;
-
-    /// <summary>
-    /// The refusal of the default location that opening an <see cref="ArkivChain"/> makes (see
-    /// <see cref="RefuseFormerStores"/>), decided from the files alone, for the node to make before it resolves the
-    /// arkiv database, which resolving creates on disk. Nothing is opened, created or written.
-    /// </summary>
-    internal static void RefuseFormerStoreLocations(IArkivConfig config, IInitConfig initConfig)
-    {
-        if (config.StoreDirectory is not null) return;
-        string storeDirectory = ConfiguredStoreDirectory(config, initConfig);
-        ThrowForFormerStores(FormerStoreEvidence(initConfig.BaseDbPath, storeDirectory), storeDirectory, restore: string.Empty);
-    }
 
     /// <summary>The store directory in one absolute form without a trailing separator, so the sibling copy roots never land inside the store.</summary>
     private static string ConfiguredStoreDirectory(IArkivConfig config, IInitConfig initConfig)
@@ -233,50 +216,13 @@ public sealed partial class ArkivChain : IDisposable
 
     internal ulong Handle => _handle;
 
-    /// <summary>
-    /// <c>arkiv_golemdb</c> beside the plugin's <c>arkiv</c> database. Early builds put the store inside that database's
-    /// directory (<c>arkiv/golemdb</c>); a store found there (its data file, or a restore's directories beside it) is
-    /// kept where it is. An empty directory there, or one holding other files, is not a store.
-    /// </summary>
+    /// <summary>The default store directory: <c>arkiv_golemdb</c> beside the plugin's <c>arkiv</c> database.</summary>
     /// <remarks>
     /// A relative database path resolves as Nethermind's databases resolve it: against Nethermind's directory unless it
-    /// starts with <c>./</c> or <c>../</c>, so the store stays beside the <c>arkiv</c> database whatever the working directory.
+    /// starts with <c>./</c> or <c>../</c>.
     /// </remarks>
-    public static string DefaultStoreDirectory(string baseDbPath) => DefaultStoreDirectoryIn(DatabaseDirectory(baseDbPath));
-
-    private static string DatabaseDirectory(string baseDbPath) => Path.GetFullPath(string.Empty.GetApplicationResourcePath(baseDbPath));
-
-    private static string DefaultStoreDirectoryIn(string databaseDirectory)
-    {
-        string early = EarlyStoreDirectoryIn(databaseDirectory);
-        // A process can stop after renaming the live directory to its restore backup, so a restore's directories keep
-        // the early location selected too.
-        return HoldsStore(early) || HasRestoreDirectories(early) ? early : Path.Combine(databaseDirectory, "arkiv_golemdb");
-    }
-
-    private static string EarlyStoreDirectoryIn(string databaseDirectory) => Path.Combine(databaseDirectory, ArkivModule.DbName, "golemdb");
-
-    /// <summary>
-    /// For a relative <paramref name="baseDbPath"/> that earlier versions resolved against the working directory, to a
-    /// different directory than Nethermind's databases: the stores and restore directories at either default layout
-    /// there (<c>arkiv_golemdb</c>, and the early <c>arkiv/golemdb</c>), each with the store directory it belongs to.
-    /// Decided from the files alone: nothing is opened.
-    /// </summary>
-    private static (string Store, string Found)[] FormerStoreEvidence(string baseDbPath, string storeDirectory)
-    {
-        if (string.IsNullOrEmpty(baseDbPath)) return [];
-        string workingDirectoryBase = Path.GetFullPath(baseDbPath);
-        if (string.Equals(workingDirectoryBase, DatabaseDirectory(baseDbPath), StringComparison.Ordinal)) return [];
-        List<(string, string)> found = [];
-        foreach (string store in (string[])[Path.Combine(workingDirectoryBase, "arkiv_golemdb"), EarlyStoreDirectoryIn(workingDirectoryBase)])
-        {
-            if (string.Equals(store, storeDirectory, StringComparison.Ordinal)) continue;
-            if (HoldsStore(store)) found.Add((store, $"a store at {store}"));
-            if (Directory.Exists(store + RestoreBackupSuffix)) found.Add((store, $"a restore's backup at {store + RestoreBackupSuffix}"));
-            if (Directory.Exists(store + RestoreStagingSuffix)) found.Add((store, $"a restore's staging directory at {store + RestoreStagingSuffix}"));
-        }
-        return [.. found];
-    }
+    public static string DefaultStoreDirectory(string baseDbPath) =>
+        Path.Combine(Path.GetFullPath(string.Empty.GetApplicationResourcePath(baseDbPath)), "arkiv_golemdb");
 
     /// <summary>Whether <paramref name="directory"/> holds a GolemDB store: its data file, not just any entry.</summary>
     private static bool HoldsStore(string directory) => File.Exists(Path.Combine(directory, StoreDataFile));
@@ -284,13 +230,8 @@ public sealed partial class ArkivChain : IDisposable
     /// <summary>The GolemDB store's data file (MDBX), at the top of the store directory.</summary>
     private const string StoreDataFile = "mdbx.dat";
 
-    /// <summary>Whether a restore left its backup or staging directory beside <paramref name="directory"/>.</summary>
-    private static bool HasRestoreDirectories(string directory) =>
-        Directory.Exists(directory + RestoreBackupSuffix) || Directory.Exists(directory + RestoreStagingSuffix);
-
     private void Open(Func<string?> mountTable)
     {
-        RefuseFormerStores();
         RefuseUnswappableStoreDirectory(mountTable());
         RecoverAndOpen();
     }
@@ -308,8 +249,8 @@ public sealed partial class ArkivChain : IDisposable
     /// install until it is removed. The check refuses a
     /// missing or emptied store directory while the arkiv database records progress, before a store is created or
     /// opened and before anything else is written, so a reopen does not make a genesis store over the node's progress,
-    /// as a start does not. The checks of the configured location that come before it in a start
-    /// (<see cref="RefuseFormerStores"/>, <see cref="RefuseUnswappableStoreDirectory"/>) are not repeated.
+    /// as a start does not. The check of the configured location that comes before it in a start
+    /// (<see cref="RefuseUnswappableStoreDirectory"/>) is not repeated.
     /// </summary>
     private void RecoverAndOpen()
     {
@@ -423,34 +364,6 @@ public sealed partial class ArkivChain : IDisposable
     private static string[] PathNames(string path) => path.Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries);
 
     private const int MaxLinksResolved = 40;
-
-    /// <summary>
-    /// With the default location in use, refuses to start while a store or a restore's directories sit where earlier
-    /// versions put the default store, whatever the default location holds: which store the arkiv database's progress
-    /// belongs to is for the operator to say. Decided from the files alone, before either store location is opened,
-    /// created or recovered and before the restore journal changes; the journal is only read, to add advice. The node
-    /// makes the same decision before it resolves the arkiv database (<see cref="RefuseFormerStoreLocations"/>).
-    /// </summary>
-    private void RefuseFormerStores()
-    {
-        if (_formerStoreEvidence.Length == 0) return;
-        string restore = _db.Get(RestoreKey) is null
-            ? string.Empty
-            : "; the unfinished restore the arkiv database records is finished or undone at the location set";
-        ThrowForFormerStores(_formerStoreEvidence, _storeDirectory, restore);
-    }
-
-    private static void ThrowForFormerStores((string Store, string Found)[] evidence, string storeDirectory, string restore)
-    {
-        if (evidence.Length == 0) return;
-        string setting = $"Arkiv.{nameof(IArkivConfig.StoreDirectory)}";
-        string former = string.Join(" or ", evidence.Select(e => e.Store).Distinct());
-        string defaultHolds = HoldsStore(storeDirectory) ? ", which holds a store too" : ", which holds no store";
-        throw new InvalidDataException(
-            $"Arkiv: {setting} is not set, and earlier versions, which resolved the default store directory against the working directory, left " +
-            $"{string.Join(" and ", evidence.Select(e => e.Found))}; the default store directory is now {storeDirectory}{defaultHolds}. " +
-            $"Neither location was opened or changed. Set {setting} to {former} to keep the store an earlier version used, or to {storeDirectory} to use the default location{restore}");
-    }
 
     private void OpenNative(bool recoverStartup = true)
     {

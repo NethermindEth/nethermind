@@ -172,8 +172,6 @@ public sealed class ArkivModule(ChainSpec chainSpec) : Module
                 }
                 IArkivConfig arkiv = ctx.Resolve<IArkivConfig>();
                 IInitConfig init = ctx.Resolve<IInitConfig>();
-                // From the files alone, before the arkiv database is resolved: resolving it creates it on disk.
-                ArkivChain.RefuseFormerStoreLocations(arkiv, init);
                 ILogManager logManager = ctx.Resolve<ILogManager>();
                 ArkivChain chain = new(
                     arkiv,
