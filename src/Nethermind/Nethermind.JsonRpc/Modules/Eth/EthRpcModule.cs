@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using Nethermind.Blockchain;
 using Nethermind.Facade.Filters;
 using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Receipts;
@@ -58,7 +57,6 @@ public partial class EthRpcModule(
     FilterStore filterStore,
     FilterManager filterManager,
     IBlockFinder blockFinder,
-    IBlockTree blockTree,
     IReceiptFinder receiptFinder,
     IStateReader stateReader,
     ITxPool txPool,
@@ -87,7 +85,6 @@ public partial class EthRpcModule(
     protected readonly IJsonRpcConfig _rpcConfig = rpcConfig ?? throw new ArgumentNullException(nameof(rpcConfig));
     protected readonly IBlockchainBridge _blockchainBridge = blockchainBridge ?? throw new ArgumentNullException(nameof(blockchainBridge));
     protected readonly IBlockFinder _blockFinder = blockFinder ?? throw new ArgumentNullException(nameof(blockFinder));
-    private readonly IBlockTree _blockTree = blockTree ?? throw new ArgumentNullException(nameof(blockTree));
     protected readonly IReceiptFinder _receiptFinder = receiptFinder ?? throw new ArgumentNullException(nameof(receiptFinder));
     protected readonly IStateReader _stateReader = stateReader ?? throw new ArgumentNullException(nameof(stateReader));
     protected readonly ITxPool _txPool = txPool ?? throw new ArgumentNullException(nameof(txPool));
@@ -874,8 +871,18 @@ public partial class EthRpcModule(
 
     protected virtual ResultWrapper<BlockForRpc?> GetBlock(BlockParameter blockParameter, bool returnFullTransactionObjects)
     {
+        // The default models are written straight from the block; a pending block's are changed after they are built.
+        BlockForRpcFactory? directFactory = _blockForRpcFactory is BlockForRpcFactory { BuildsDefaultModels: true } factory && blockParameter.Type != BlockParameterType.Pending
+            ? factory
+            : null;
+
         if (!returnFullTransactionObjects && _hashesOnlyBlockReader?.Find(_blockFinder, blockParameter) is { } hashesOnly)
         {
+            if (directFactory is not null)
+            {
+                return DirectBlockResult.Create(hashesOnly.Block, fullTransactions: false, _specProvider, directFactory, hashesOnly.TransactionHashes);
+            }
+
             BlockForRpc? hashesOnlyForRpc = _blockForRpcFactory.Create(hashesOnly.Block, includeFullTransactionData: false, _specProvider, skipTxs: true);
             hashesOnlyForRpc?.Transactions = BlockTransactions.FromHashes(hashesOnly.TransactionHashes);
             return ResultWrapper<BlockForRpc?>.Success(hashesOnlyForRpc);
@@ -896,6 +903,11 @@ public partial class EthRpcModule(
         if (block is null)
         {
             return ResultWrapper<BlockForRpc?>.Success(null);
+        }
+
+        if (directFactory is not null)
+        {
+            return DirectBlockResult.Create(block, returnFullTransactionObjects, _specProvider, directFactory);
         }
 
         BlockForRpc? blockForRpc = _blockForRpcFactory.Create(block, returnFullTransactionObjects, _specProvider);
@@ -946,7 +958,14 @@ public partial class EthRpcModule(
             return ResultWrapper<TransactionForRpc?>.Success(null);
         }
 
-        RecoverTxSenderIfNeeded(transactionResult.Value.Transaction);
+        Transaction transaction = transactionResult.Value.Transaction;
+        RecoverTxSenderIfNeeded(transaction);
+        if (transactionResult.Value.NetworkWrapper is null && BlockJsonWriter.IsWrittenDirectly(transaction.Type))
+        {
+            if (_logger.IsTrace) _logger.Trace($"eth_getTransactionByHash request {transactionHash}, result: {transaction.Hash}");
+            return new DirectTransactionResult(transaction, transactionResult.Value.ExtraData);
+        }
+
         // The execution-apis spec does not define sidecar fields for this method; they are filled only for a pending blob transaction.
         TransactionForRpc transactionModel = ToRpcModel(transactionResult.Value.Transaction, transactionResult.Value.NetworkWrapper, transactionResult.Value.ExtraData);
         if (_logger.IsTrace) _logger.Trace($"eth_getTransactionByHash request {transactionHash}, result: {transactionModel.Hash}");
@@ -1458,7 +1477,7 @@ public partial class EthRpcModule(
         }
 
         if (_logger.IsTrace) _logger.Trace($"eth_getTransactionReceipt request {txHash}, result: {txHash}");
-        return ResultWrapper<ReceiptForRpc>.Success(new(txHash, receipt, blockTimestamp, gasInfo.Value, logIndexStart, blockTimestampMs));
+        return new DirectReceiptResult(txHash, receipt, blockTimestamp, gasInfo.Value, logIndexStart, blockTimestampMs);
     }
 
     /// <summary>

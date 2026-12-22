@@ -13,6 +13,7 @@ using Nethermind.Core.Caching;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
+using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Network.Contract.Messages;
 using Nethermind.Network.Contract.P2P;
@@ -163,7 +164,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
                     {
                         if (IsTransactionGossipAllowed())
                         {
-                            if (!TryDeserializeTransactions(message, out TransactionsMessage txMsg, static txMessage => txMessage))
+                            if (!TryDeserializeTransactions(message, out TransactionsMessage? txMsg, static txMessage => txMessage))
                                 return true;
                             ReportIn(txMsg, size);
                             Handle(txMsg);
@@ -401,7 +402,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
             for (int i = 0; i < requested.Length; i++)
             {
                 ValueHash256 hash = requested.Span[i];
-                if (next < delivered.Length && delivered[next].Hash?.ValueHash256 == hash)
+                if (next < delivered.Length && delivered[next].Hash is not null && FrameTxHash.GetFullHash(delivered[next].Transaction).ValueHash256 == hash)
                 {
                     next++;
                     if (next == delivered.Length) break;
@@ -566,7 +567,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
             tx.Timestamp = _timestamper.UnixTime.Seconds;
             if (tx.Hash is not null)
             {
-                NotifiedTransactions.Set(tx.Hash.ValueHash256);
+                NotifiedTransactions.Set(FrameTxHash.GetFullHash(tx.Transaction).ValueHash256);
             }
 
             bool canRecycle = false;
@@ -597,8 +598,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
         {
             try
             {
-                msg.Block.Header.TotalDifficulty = msg.TotalDifficulty;
-                SyncServer.AddNewBlock(msg.Block, this);
+                SyncServer.AddNewBlock(msg.Block, msg.TotalDifficulty, this);
             }
             catch (Exception e)
             {
@@ -615,7 +615,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
             {
                 NetworkId = SyncServer.NetworkId,
                 ProtocolVersion = ProtocolVersion,
-                TotalDifficulty = head.TotalDifficulty ?? head.Difficulty,
+                TotalDifficulty = SyncServer.GetTotalDifficulty(head) ?? head.Difficulty,
                 BestHash = head.Hash!,
                 GenesisHash = SyncServer.Genesis.Hash!
             };
@@ -625,7 +625,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
             Send(statusMessage);
         }
 
-        public override void NotifyOfNewBlock(Block block, SendBlockMode mode)
+        public override void NotifyOfNewBlock(Block block, UInt256 totalDifficulty, SendBlockMode mode)
         {
             if (!CanGossip || !_gossipPolicy.ShouldGossipBlock(block.Header))
             {
@@ -637,34 +637,29 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
                 return;
             }
 
-            if (LastBlockNotificationCache.Set(block.Hash))
+            if (LastBlockNotificationCache.Set(block.Hash!))
             {
                 switch (mode)
                 {
                     case SendBlockMode.FullBlock:
-                        SendNewBlock(block);
+                        SendNewBlock(block, totalDifficulty);
                         break;
                     case SendBlockMode.HashOnly:
-                        HintNewBlock(block.Hash, block.Number);
+                        HintNewBlock(block.Hash!, block.Number);
                         break;
                     default:
                         if (Logger.IsError) Logger.Error($"Unknown mode ({mode}) passed to {nameof(NotifyOfNewBlock)} - handling as {nameof(SendBlockMode.HashOnly)} mode");
-                        HintNewBlock(block.Hash, block.Number);
+                        HintNewBlock(block.Hash!, block.Number);
                         break;
                 }
             }
         }
 
-        private void SendNewBlock(Block block)
+        private void SendNewBlock(Block block, UInt256 totalDifficulty)
         {
-            if (!block.TotalDifficulty.HasValue)
-            {
-                throw new InvalidOperationException($"Trying to send a block {block.Hash} with null total difficulty");
-            }
-
             if (Logger.IsTrace) Logger.Trace($"OUT {Counter:D5} NewBlock to {Node?.ToString("c"):hide}");
 
-            NewBlockMessage msg = new() { Block = block, TotalDifficulty = block.TotalDifficulty.Value };
+            NewBlockMessage msg = new() { Block = block, TotalDifficulty = totalDifficulty };
 
             Send(msg);
         }

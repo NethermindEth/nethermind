@@ -13,7 +13,7 @@ public class SyncModeExtensionsTests
     [TestCase(SyncMode.None, "None")]
     [TestCase(SyncMode.All, "All")]
     [TestCase(SyncMode.FastHeaders, "FastHeaders")]
-    [TestCase(SyncMode.FastSync | SyncMode.StateNodes | SyncMode.FastHeaders, "FastHeaders, StateNodes, FastSync")]
+    [TestCase(SyncMode.Full | SyncMode.StateNodes | SyncMode.FastHeaders, "FastHeaders, Full, StateNodes")]
     [TestCase(SyncMode.FastBodies | SyncMode.FastBlockAccessLists | SyncMode.Full, "FastBlockAccessLists, FastBodies, Full")]
     [TestCase(SyncMode.BeaconHeaders | SyncMode.FastBlockAccessLists | SyncMode.FastBodies, "BeaconHeaders, FastBlockAccessLists, FastBodies")]
     [TestCase(SyncMode.StateNodes | (SyncMode)64, "StateNodes, unknown: 0x40")]

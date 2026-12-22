@@ -212,7 +212,7 @@ public class FrameTxPayerResolverTests
             state =>
             {
                 DefaultCodeAccount(state, Sender);
-                return FrameTx([P256Proof(), Secp256k1Proof(Sponsor), SenderProof(), SelfVerify(PrefixFrameGas)]);
+                return FrameTx([LeanSphincsProof(TestItem.KeccakB.Bytes), Secp256k1Proof(Sponsor), SenderProof(), SelfVerify(PrefixFrameGas)]);
             }, FrameTxPayerOutcome.Resolved, Sender);
 
         // A contract verifier runs code ahead of the self relay, so its success is not provable from the frame list.
@@ -300,7 +300,8 @@ public class FrameTxPayerResolverTests
         yield return ("ClaimOfAnotherKey", [Secp256k1Proof(Sponsor), SelfVerify(PrefixFrameGas)]);
         yield return ("ClaimOfAnExplicitMsg", [Proof(Eip8141Constants.Secp256k1VerifierAddress, Sender.Bytes, ExplicitMsg,
             new byte[Eip8141Constants.Secp256k1ProofLength], Secp256k1ProofGas), SelfVerify(PrefixFrameGas)]);
-        yield return ("ClaimOfAP256Verifier", [P256Proof(), SelfVerify(PrefixFrameGas)]);
+        yield return ("ClaimOfALeanSphincsVerifier", [Proof(Eip8141Constants.LeanSphincsVerifierAddress, Sender.Bytes, default,
+            new byte[Eip8141Constants.LeanSphincsPublicKeySize + Eip8141Constants.LeanSphincsSignatureSize], PrefixFrameGas), SelfVerify(PrefixFrameGas)]);
         yield return ("ClaimOfAContractVerifier", [ContractProof(Sponsor), SelfVerify(PrefixFrameGas)]);
     }
 
@@ -364,9 +365,6 @@ public class FrameTxPayerResolverTests
     private static readonly byte[] ExplicitMsg = [.. new byte[31], 1];
 
     private static TxFrame SenderProof() => Secp256k1Proof(Sender);
-
-    private static TxFrame P256Proof() =>
-        Proof(Eip8141Constants.P256VerifierAddress, Sender.Bytes, default, new byte[Eip8141Constants.P256ProofLength], PrefixFrameGas);
 
     /// <remarks>A null <paramref name="verifier"/> resolves to the sender, whose code then verifies the claim.</remarks>
     private static TxFrame ContractProof(Address? verifier) =>

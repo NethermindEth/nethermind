@@ -284,9 +284,9 @@ public class EthSimulateTestsBlocksAndTransactions
         Assert.That(error.GetProperty("code").GetInt32(), Is.EqualTo(ErrorCodes.InvalidParams), response);
     }
 
-    [TestCase("{" + ConflictingStorage + "}", ErrorCodes.InvalidInput, null, TestName = "Simulate rejects conflicting storage overrides in a block without calls")]
-    [TestCase("{" + ConflictingStorage + "," + Calls + "}", ErrorCodes.InvalidInput, null, TestName = "Simulate rejects conflicting storage overrides")]
-    [TestCase("{" + ConflictingStorage + "," + MixedFeeCalls + "}", ErrorCodes.InvalidInput, null, TestName = "Simulate rejects conflicting storage overrides before the calls of their block")]
+    [TestCase("{" + ConflictingStorage + "}", ErrorCodes.InvalidParams, null, TestName = "Simulate rejects conflicting storage overrides in a block without calls")]
+    [TestCase("{" + ConflictingStorage + "," + Calls + "}", ErrorCodes.InvalidParams, null, TestName = "Simulate rejects conflicting storage overrides")]
+    [TestCase("{" + ConflictingStorage + "," + MixedFeeCalls + "}", ErrorCodes.InvalidParams, null, TestName = "Simulate rejects conflicting storage overrides before the calls of their block")]
     [TestCase("{" + MixedFeeCalls + "},{" + ConflictingStorage + "}", ErrorCodes.InvalidInput, RpcTransactionErrors.GasPriceInEip1559, TestName = "Simulate rejects the calls of an earlier block before conflicting storage overrides")]
     [TestCase("{" + ConflictingStorage + "},{\"blockOverrides\":{\"number\":\"0x0\"}}", ErrorCodes.InvalidInputBlocksOutOfOrder, SimulateErrorMessages.BlockNumberNotIncreasing, TestName = "Simulate orders its blocks before rejecting conflicting storage overrides")]
     public async Task Simulate_rejects_conflicting_storage_overrides(string blockStateCalls, int expectedCode, string? expectedMessage)
@@ -304,6 +304,19 @@ public class EthSimulateTestsBlocksAndTransactions
             Assert.That(error.GetProperty("message").GetString(),
                 Is.EqualTo(expectedMessage ?? $"account {new Address("0xc100000000000000000000000000000000000000").ToString(withEip55Checksum: true)} has both 'state' and 'stateDiff'"), response);
         }
+    }
+
+    [Test]
+    public async Task Debug_and_trace_simulate_reject_conflicting_storage_overrides([Values("debug_simulateV1", "trace_simulateV1")] string method)
+    {
+        using TestRpcBlockchain chain = await EthRpcSimulateTestsBase.CreateChain();
+        JsonElement payload = SimulatePayloadJson("{" + ConflictingStorage + "," + Calls + "}");
+
+        string response = method == "debug_simulateV1"
+            ? await RpcTest.TestSerializedRequest(chain.DebugRpcModule, method, payload, "latest")
+            : await RpcTest.TestSerializedRequest(chain.TraceRpcModule, method, payload, "latest");
+
+        AssertError(response, ErrorCodes.InvalidParams, $"account {new Address("0xc100000000000000000000000000000000000000").ToString(withEip55Checksum: true)} has both 'state' and 'stateDiff'");
     }
 
     [Test]
@@ -717,7 +730,7 @@ public class EthSimulateTestsBlocksAndTransactions
         {
             BlockStateCalls =
             [
-                new() { BlockOverrides = new BlockOverride { Number = checked(chain.Bridge.HeadBlock.Number + 130) }, Calls = [] },
+                new() { BlockOverrides = new BlockOverride { Number = checked(chain.Bridge.HeadBlock!.Number + 130) }, Calls = [] },
                 new() { BlockOverrides = new BlockOverride { Number = checked(chain.Bridge.HeadBlock.Number + 260) }, Calls = [] }
             ]
         };
@@ -745,7 +758,7 @@ public class EthSimulateTestsBlocksAndTransactions
                 new() { BlockOverrides = new BlockOverride { Time = ulong.MaxValue }, Calls = [] },
                 new()
                 {
-                    BlockOverrides = fillGap ? new BlockOverride { Number = checked(chain.Bridge.HeadBlock.Number + 3) } : null,
+                    BlockOverrides = fillGap ? new BlockOverride { Number = checked(chain.Bridge.HeadBlock!.Number + 3) } : null,
                     Calls = []
                 }
             ]
@@ -2034,6 +2047,22 @@ public class EthSimulateTestsBlocksAndTransactions
         }
     }
 
+    [Test]
+    public async Task eth_simulateV1_reports_total_difficulty_on_a_chain_with_no_merge_configured()
+    {
+        TestSpecProvider specProvider = new(Cancun.Instance);
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(new TestRpcBlockchain()).Build(specProvider);
+        BlockHeader head = chain.BlockFinder.Head!.Header;
+        SimulatePayload<TransactionForRpc> payload = new() { BlockStateCalls = [new() { Calls = [] }] };
+
+        ResultWrapper<IReadOnlyList<SimulateBlockResult<SimulateCallResult>>> result =
+            chain.EthRpcModule.eth_simulateV1(payload, BlockParameter.Latest);
+
+        Assert.That(result.Result.ResultType, Is.EqualTo(Core.ResultType.Success), result.Result.ToString());
+        SimulateBlockResult<SimulateCallResult> simulated = result.Data.Single();
+        Assert.That(simulated.TotalDifficulty, Is.EqualTo(chain.BlockFinder.GetTotalDifficulty(head) + simulated.Difficulty));
+    }
+
     /// <summary>
     /// On a chain that merges by terminal total difficulty without pinning the terminal block (Mainnet, Sepolia), the
     /// merge block number stays unknown. A block simulated on top of the terminal PoW block is post-merge (EIP-3675), so
@@ -2046,7 +2075,7 @@ public class EthSimulateTestsBlocksAndTransactions
         TestSpecProvider specProvider = new(Cancun.Instance);
         using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(new TestRpcBlockchain()).Build(specProvider);
         BlockHeader head = chain.BlockFinder.Head!.Header;
-        specProvider.TerminalTotalDifficulty = head.TotalDifficulty;
+        specProvider.TerminalTotalDifficulty = chain.BlockFinder.GetTotalDifficulty(head);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(specProvider.MergeBlockNumber, Is.Null);

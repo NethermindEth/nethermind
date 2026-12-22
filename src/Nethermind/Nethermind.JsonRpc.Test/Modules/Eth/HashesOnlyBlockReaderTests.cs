@@ -50,13 +50,13 @@ public class HashesOnlyBlockReaderTests
     {
         foreach ((string name, Block block) in BlockShapes())
         {
-            yield return new TestCaseData(block, new HeaderDecoder(), new BlockForRpcFactory(NullBlockTimestampMsProvider.Instance)).SetArgDisplayNames(name);
+            yield return new TestCaseData(block, new HeaderDecoder(), new BlockForRpcFactory(Substitute.For<IBlockFinder>(), NullBlockTimestampMsProvider.Instance)).SetArgDisplayNames(name);
         }
 
-        AuRaBlockHeader aura = AuRaBlockHeader.UpgradeFrom(Build.A.BlockHeader.WithNumber(5).WithDifficulty(3).WithTotalDifficulty(15L).TestObject);
+        AuRaBlockHeader aura = AuRaBlockHeader.UpgradeFrom(Build.A.BlockHeader.WithNumber(5).WithDifficulty(3).TestObject);
         aura.AuRaStep = 42;
         aura.AuRaSignature = Enumerable.Repeat((byte)7, Signature.Size).ToArray();
-        yield return new TestCaseData(new Block(aura, Build.A.Block.WithTransactions(LegacyTransactions(3)).TestObject.Body), new AuRaHeaderDecoder(), new AuRaBlockForRpcFactory(NullBlockTimestampMsProvider.Instance))
+        yield return new TestCaseData(new Block(aura, Build.A.Block.WithTransactions(LegacyTransactions(3)).TestObject.Body), new AuRaHeaderDecoder(), new AuRaBlockForRpcFactory(Substitute.For<IBlockFinder>(), NullBlockTimestampMsProvider.Instance))
             .SetArgDisplayNames("aura");
     }
 
@@ -67,14 +67,14 @@ public class HashesOnlyBlockReaderTests
         BlockStore blockStore = new(blockDb, headerDecoder);
         blockStore.Insert(block);
         Block decoded = blockStore.Get(block.Number, block.Hash!)!;
-        decoded.Header.TotalDifficulty = block.TotalDifficulty;
         HashesOnlyBlockReader reader = StandaloneReader(blockDb, headerDecoder);
 
         HashesOnlyBlock? hashesOnly = reader.Read(block.Number, block.Hash!);
 
+#pragma warning disable NUnit2045 // The later assertion consumes or dereferences the value checked by the earlier guard, including through a constraint or conversion.
         Assert.That(hashesOnly, Is.Not.Null, "the block is stored");
-        hashesOnly!.Block.Header.TotalDifficulty = block.TotalDifficulty;
-        Assert.That(Serialize(factory, hashesOnly), Is.EqualTo(Serialize(factory, decoded)),
+#pragma warning restore NUnit2045
+        Assert.That(Serialize(factory, hashesOnly!), Is.EqualTo(Serialize(factory, decoded)),
             "the response must be byte-identical to the one built from the decoded block");
     }
 
@@ -148,7 +148,7 @@ public class HashesOnlyBlockReaderTests
     public void Find_BlockBelowTheHeadWindow_ServesTheBlockTreeResponse(bool byHash)
     {
         (IBlockTree blockTree, HashesOnlyBlockReader reader) = BuildChain();
-        BlockForRpcFactory factory = new(NullBlockTimestampMsProvider.Instance);
+        BlockForRpcFactory factory = new(blockTree, NullBlockTimestampMsProvider.Instance);
         ulong windowStart = blockTree.Head!.Number - HeadWindow;
         Assert.That(windowStart, Is.EqualTo((ulong)(HeadNumber - HeadWindow)), "precondition: blocks below the window exist");
 
@@ -234,7 +234,7 @@ public class HashesOnlyBlockReaderTests
     {
         // Genesis and blocks 1-4 have difficulty, block 5 is the terminal block, blocks 6-12 are post-merge.
         Block[] blocks = new Block[13];
-        blocks[0] = Build.A.Block.Genesis.WithDifficulty(1).WithTotalDifficulty(1L).TestObject;
+        blocks[0] = Build.A.Block.Genesis.WithDifficulty(1).TestObject;
         for (int i = 1; i < blocks.Length; i++)
         {
             blocks[i] = Build.A.Block.WithParent(blocks[i - 1]).WithDifficulty(i <= 5 ? 10UL : 0UL).TestObject;
@@ -244,7 +244,7 @@ public class HashesOnlyBlockReaderTests
         IBlockTree blockTree = builder.TestObject;
         HashesOnlyBlockReader reader = CreateReader(builder);
         TestSpecProvider specProvider = new(London.Instance);
-        BlockForRpcFactory factory = new(NullBlockTimestampMsProvider.Instance);
+        BlockForRpcFactory factory = new(blockTree, NullBlockTimestampMsProvider.Instance);
 
         for (ulong number = 1; number < blockTree.Head!.Number - HeadWindow; number++)
         {
@@ -296,9 +296,8 @@ public class HashesOnlyBlockReaderTests
         ((IClearableCache)builder.BlockStore).ClearCache();
         ((IClearableCache)builder.HeaderStore).ClearCache();
         Block decoded = blockTree.FindBlock(new BlockParameter(block.Hash!))!;
-        Assert.That(decoded.TotalDifficulty, Is.Null, "precondition: the block tree leaves an unknown total difficulty unset");
         TestSpecProvider specProvider = new(London.Instance);
-        BlockForRpcFactory factory = new(NullBlockTimestampMsProvider.Instance);
+        BlockForRpcFactory factory = new(blockTree, NullBlockTimestampMsProvider.Instance);
         string expected = BlockForRpcWireFormatTests.Serialize(factory.Create(decoded, false, specProvider));
 
         HashesOnlyBlock miss = reader.Find(blockTree, new BlockParameter(2UL))!;
@@ -314,22 +313,21 @@ public class HashesOnlyBlockReaderTests
     }
 
     [Test]
-    public void Find_CachedBlockWhoseTotalDifficultyChanged_IsReplacedForBothLookups()
+    public void Find_CachedBlockWhoseTotalDifficultyChanged_ServesTheNewTotalDifficultyFromTheCache()
     {
         (IBlockTree blockTree, HashesOnlyBlockReader reader, CountingChainLevels chainLevels) = BuildCountingChain();
         Block block = blockTree.FindBlock(2)!;
-        HashesOnlyBlock stale = reader.Find(blockTree, new BlockParameter(2UL))!;
-        UInt256 totalDifficulty = stale.Block.TotalDifficulty!.Value + 1;
+        HashesOnlyBlock cached = reader.Find(blockTree, new BlockParameter(2UL))!;
+        UInt256 totalDifficulty = blockTree.GetTotalDifficulty(block.Header)!.Value + 1;
         SetTotalDifficulty(chainLevels, block, totalDifficulty);
-
-        HashesOnlyBlock fresh = reader.Find(blockTree, new BlockParameter(2UL))!;
+        BlockForRpcFactory factory = new(blockTree, NullBlockTimestampMsProvider.Instance);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(fresh, Is.Not.SameAs(stale), "a changed total difficulty is read again");
-            Assert.That(fresh.Block.TotalDifficulty, Is.EqualTo(totalDifficulty), "the new total difficulty is served");
-            Assert.That(reader.Find(blockTree, new BlockParameter(2UL)), Is.SameAs(fresh), "the fresh block replaces the stale one");
-            Assert.That(reader.Find(blockTree, new BlockParameter(block.Hash!)), Is.SameAs(fresh), "a lookup by hash serves the same block");
+            Assert.That(reader.Find(blockTree, new BlockParameter(2UL)), Is.SameAs(cached), "a changed total difficulty does not evict the cached block");
+            Assert.That(reader.Find(blockTree, new BlockParameter(block.Hash!)), Is.SameAs(cached), "a lookup by hash serves the same block");
+            Assert.That(factory.Create(cached.Block, false, new TestSpecProvider(London.Instance)).TotalDifficulty, Is.EqualTo(totalDifficulty),
+                "the new total difficulty is read from the block tree");
         }
     }
 
@@ -389,7 +387,7 @@ public class HashesOnlyBlockReaderTests
     public void Find_BlockOffTheMainChain_IsNotCached()
     {
         (IBlockTree blockTree, HashesOnlyBlockReader reader) = BuildChain();
-        Block side = Build.A.Block.WithParent(blockTree.FindBlock(1)!).WithExtraData([0xAA]).WithTotalDifficulty(0L).TestObject;
+        Block side = Build.A.Block.WithParent(blockTree.FindBlock(1)!).WithExtraData([0xAA]).TestObject;
         blockTree.SuggestBlock(side);
         Assert.That(blockTree.IsMainChain(side.Header), Is.False, "precondition: the block is on a side chain");
 
@@ -417,7 +415,7 @@ public class HashesOnlyBlockReaderTests
 
         using TestRpcBlockchain chain = await BuildRpcChainWithoutHeadWindow(provider);
         HashesOnlyBlockReader reader = chain.Container.Resolve<HashesOnlyBlockReader>();
-        BlockForRpcFactory factory = new(provider);
+        BlockForRpcFactory factory = new(chain.BlockTree, provider);
 
         Assert.That(chain.BlockTree.Head!.Number, Is.GreaterThan(1UL), "precondition: blocks below the head exist");
 
@@ -528,9 +526,9 @@ public class HashesOnlyBlockReaderTests
     {
         TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).Build(builder => builder
             .AddSingleton(blockTimestampMsProvider ?? NullBlockTimestampMsProvider.Instance)
-            .AddSingleton<HashesOnlyBlockReader, IDbProvider, IHeaderDecoder, IChainLevelInfoRepository, IHeaderStore, IBlockTree, ISpecProvider>(
-                static (dbProvider, headerDecoder, chainLevels, headerStore, blockTree, specProvider) => new HashesOnlyBlockReader(
-                    dbProvider.BlocksDb, headerDecoder, chainLevels, headerStore, blockTree, specProvider, headWindow: 0, CacheBudget)));
+            .AddSingleton<HashesOnlyBlockReader, IDbProvider, IHeaderDecoder, IChainLevelInfoRepository, IHeaderStore, IBlockTree>(
+                static (dbProvider, headerDecoder, chainLevels, headerStore, blockTree) => new HashesOnlyBlockReader(
+                    dbProvider.BlocksDb, headerDecoder, chainLevels, headerStore, blockTree, headWindow: 0, CacheBudget)));
         await chain.AddBlock(
             Build.A.Transaction.WithNonce(0).WithType(TxType.Legacy).SignedAndResolved(TestItem.PrivateKeyB).TestObject,
             Build.A.Transaction.WithNonce(0).WithType(TxType.EIP1559).WithMaxFeePerGas(20.GWei).SignedAndResolved(TestItem.PrivateKeyC).TestObject);
@@ -577,11 +575,11 @@ public class HashesOnlyBlockReaderTests
 
     private static HashesOnlyBlockReader CreateReader(BlockTreeBuilder builder, ulong headWindow = HeadWindow) =>
         new(builder.BlocksDb, new HeaderDecoder(), builder.ChainLevelInfoRepository, builder.HeaderStore, builder.TestObject,
-            MainnetSpecProvider.Instance, headWindow, CacheBudget);
+            headWindow, CacheBudget);
 
     private static HashesOnlyBlockReader StandaloneReader(IDb blockDb, IHeaderDecoder headerDecoder) =>
         new(blockDb, headerDecoder, Substitute.For<IChainLevelInfoRepository>(), Substitute.For<IHeaderStore>(),
-            Substitute.For<IBlockTree>(), MainnetSpecProvider.Instance, HeadWindow, CacheBudget);
+            Substitute.For<IBlockTree>(), HeadWindow, CacheBudget);
 
     // A later fork's body field: one more item after the withdrawals.
     private static byte[] WithTrailingBodyField(byte[] storedBlock)
@@ -618,7 +616,7 @@ public class HashesOnlyBlockReaderTests
             Build.A.BlockHeader.WithNumber(1).WithExtraData([0xCC]).TestObject,
         ];
 
-        yield return ("pre-merge", Build.A.Block.WithNumber(2).WithDifficulty(17).WithTotalDifficulty(34L)
+        yield return ("pre-merge", Build.A.Block.WithNumber(2).WithDifficulty(17)
             .WithTransactions(LegacyTransactions(4)).WithUncles(uncles).TestObject);
         yield return ("london", Build.A.Block.WithNumber(12_965_000).WithBaseFeePerGas(7).WithTransactions(BlockForRpcWireFormatTests.AllTypes()[..4]).TestObject);
         yield return ("shanghai", Build.A.Block.WithNumber(17_034_870).WithTimestamp(1_681_338_455).WithBaseFeePerGas(7)

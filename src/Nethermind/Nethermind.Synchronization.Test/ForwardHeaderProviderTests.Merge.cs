@@ -61,9 +61,9 @@ public partial class ForwardHeaderProviderTests
         }
     }
 
-    [TestCase(32UL, DownloaderOptions.Insert, 16, false, 16L)]
-    [TestCase(32UL, DownloaderOptions.Insert, 16, true, null)] // No beacon header, so it does not sync
-    public async Task IfNoBeaconPivot_thenStopAtPoS(ulong headNumber, int options, int ttdBlock, bool withBeaconPivot, long? expectedBestKnownNumber)
+    [TestCase(32UL, 16, false, 16L)]
+    [TestCase(32UL, 16, true, null)] // No beacon header, so it does not sync
+    public async Task IfNoBeaconPivot_thenStopAtPoS(ulong headNumber, int ttdBlock, bool withBeaconPivot, long? expectedBestKnownNumber)
     {
         UInt256 ttd = 10_000_000;
         int negativeTd = BlockHeaderBuilder.DefaultDifficulty.ToInt32(null);

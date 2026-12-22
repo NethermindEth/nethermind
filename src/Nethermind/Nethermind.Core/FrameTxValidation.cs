@@ -42,7 +42,7 @@ public static class FrameTxValidation
     public const string MultipleExpiryFrames = "at most one expiry verifier frame is allowed";
     public const string ProofFrameNotLeading = "PROOF frames must precede every other frame";
     public const string ProofFrameWithStateGas = "PROOF frames must have a zero state gas limit";
-    public const string ProofFrameWithoutClaim = "PROOF frame data must start with a 64-byte claim";
+    public const string ProofFrameWithoutClaim = "PROOF frame data must start with a claim whose key and msg lengths are 32 to 64";
     public const string ProofFrameZeroKey = "PROOF frame key must not be zero";
 
     /// <summary>The claim of a proof frame does not hold, which invalidates the transaction.</summary>
@@ -231,7 +231,7 @@ public static class FrameTxValidation
         error = index > 0 && !frames[index - 1].IsProof ? ProofFrameNotLeading
             : frame.Flags != 0 ? InvalidFlags
             : frame.StateGasLimit != 0 ? ProofFrameWithStateGas
-            : frame.Data.Length < TxFrame.ClaimLength ? ProofFrameWithoutClaim
+            : !frame.HasClaim ? ProofFrameWithoutClaim
             : frame.GetProofKey().IndexOfAnyExcept((byte)0) < 0 ? ProofFrameZeroKey
             : null;
         return error is null;
@@ -678,7 +678,8 @@ public static class FrameTxValidation
         }
 
         ulong tokens = 0;
-        ulong dataLength = 0;
+        ulong contentBytes = 0;
+        ulong verifierProofBytes = 0;
         ulong totalFrameGas = 0;
         ulong totalStateGas = 0;
         ulong valueTransferCost = 0;
@@ -687,10 +688,14 @@ public static class FrameTxValidation
             // A proof is elided from the canonical signature hash, which commits to its length alone, so it is priced
             // as if every byte were non-zero.
             tokens += frame.IsProof
-                ? CountCalldataTokens(frame.Data.Span[..Math.Min(frame.Data.Length, TxFrame.ClaimLength)], spec)
+                ? CountCalldataTokens(frame.GetClaim(), spec)
                   + (ulong)frame.Proof.Length * spec.GasCosts.TxDataNonZeroMultiplier
                 : CountCalldataTokens(frame.Data.Span, spec);
-            dataLength += (ulong)frame.Data.Length;
+            contentBytes += (ulong)frame.EncodedLength;
+            if (Eip8141Constants.IsProofFloorPriced(frame))
+            {
+                verifierProofBytes += (ulong)frame.Proof.Length;
+            }
 
             ulong frameGas = frame.ExecutionGasLimit + frame.StateGasLimit;
             ulong accumulated = totalFrameGas + frameGas;
@@ -714,17 +719,21 @@ public static class FrameTxValidation
         {
             (int zeroBytes, int nonZeroBytes) = transaction.FrameCalldataStats;
             tokens += (ulong)zeroBytes + (ulong)nonZeroBytes * spec.GasCosts.TxDataNonZeroMultiplier;
-            dataLength += (ulong)(zeroBytes + nonZeroBytes);
+            contentBytes += (ulong)(zeroBytes + nonZeroBytes);
             keyedNonceAccessCost = (ulong)(transaction.NonceKeys?.Length ?? 0) * Eip8250Constants.KeyedNonceAccessCost;
         }
 
-        ulong mandatoryGas = (ulong)Eip8141Constants.IntrinsicGasCost
-                             + (ulong)frames.Length * (ulong)Eip8141Constants.PerFrameGasCost
-                             + valueTransferCost
-                             + keyedNonceAccessCost;
-        ulong floorTokens = spec.IsEip7976Enabled ? dataLength * spec.GasCosts.TxDataNonZeroMultiplier : tokens;
-        floorGas = spec.IsEip7623Enabled ? mandatoryGas + floorTokens * spec.GasCosts.TotalCostFloorPerToken : 0;
-        intrinsicGas = mandatoryGas + tokens * GasCostOf.TxDataZero;
+        ulong baseGas = (ulong)Eip8141Constants.IntrinsicGasCost + keyedNonceAccessCost;
+        // EIP-8141 calldata_floor_gas: FRAME_TX_INTRINSIC_COST + sum(frame_floor_gas(frame)), with a protocol verifier's proof at PROOF_FLOOR_GAS_PER_BYTE; EIP-8250 adds its nonce cost and calldata.
+        floorGas = spec.IsEip7623Enabled
+            ? baseGas
+              + (contentBytes - verifierProofBytes) * Eip8141Constants.FloorGasPerByte
+              + verifierProofBytes * Eip8141Constants.ProofFloorGasPerByte
+            : 0;
+        intrinsicGas = baseGas
+                       + (ulong)frames.Length * (ulong)Eip8141Constants.PerFrameGasCost
+                       + valueTransferCost
+                       + tokens * GasCostOf.TxDataZero;
 
         ulong standardGas = intrinsicGas.SaturatingAdd(totalFrameGas);
         ulong floorReservation = floorGas.SaturatingAdd(totalStateGas);

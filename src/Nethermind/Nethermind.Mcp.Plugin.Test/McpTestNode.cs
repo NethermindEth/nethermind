@@ -153,8 +153,7 @@ internal sealed class McpTestNode : IAsyncDisposable
     public Block Reorganise(ulong number)
     {
         BlockHeader parent = Chain.BlockTree.FindHeader(number - 1, BlockTreeLookupOptions.RequireCanonical)!;
-        Block sibling = Build.A.Block.WithParent(parent).WithStateRoot(parent.StateRoot!).WithExtraData([0x72, 0x65, 0x6f, 0x72, 0x67])
-            .WithTotalDifficulty(parent.TotalDifficulty + parent.Difficulty).TestObject;
+        Block sibling = Build.A.Block.WithParent(parent).WithStateRoot(parent.StateRoot!).WithExtraData([0x72, 0x65, 0x6f, 0x72, 0x67]).TestObject;
 #pragma warning disable NUnit2045 // The sibling must be inserted before it can become canonical.
         Assert.That(Chain.BlockTree.Insert(sibling, BlockTreeInsertBlockOptions.SaveHeader), Is.EqualTo(AddBlockResult.Added));
 #pragma warning restore NUnit2045

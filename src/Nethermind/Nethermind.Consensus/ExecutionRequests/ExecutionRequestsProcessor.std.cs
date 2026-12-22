@@ -13,5 +13,7 @@ public partial class ExecutionRequestsProcessor
         _consolidationTransaction.Hash = _consolidationTransaction.CalculateHash();
         _builderDepositTransaction.Hash = _builderDepositTransaction.CalculateHash();
         _builderExitTransaction.Hash = _builderExitTransaction.CalculateHash();
+        _pqValidatorRegistrationTransaction.Hash = _pqValidatorRegistrationTransaction.CalculateHash();
+        _pqBuilderRegistrationTransaction.Hash = _pqBuilderRegistrationTransaction.CalculateHash();
     }
 }

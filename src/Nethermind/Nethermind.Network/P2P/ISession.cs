@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Diagnostics.CodeAnalysis;
 using Nethermind.Core.Crypto;
 using Nethermind.Network.P2P.EventArg;
 using Nethermind.Network.P2P.Messages;
@@ -28,9 +29,9 @@ namespace Nethermind.Network.P2P
         /// </summary>
         bool IsOutboundBufferFull { get; }
 
-        PublicKey RemoteNodeId { get; }
-        PublicKey ObsoleteRemoteNodeId { get; }
-        string RemoteHost { get; set; }
+        PublicKey? RemoteNodeId { get; }
+        PublicKey? ObsoleteRemoteNodeId { get; }
+        string? RemoteHost { get; set; }
         int RemotePort { get; set; }
         int LocalPort { get; }
         bool IsNetworkIdMatched { get; set; }
@@ -55,11 +56,11 @@ namespace Nethermind.Network.P2P
         int DeliverMessage<T>(T message) where T : P2PMessage;
         void EnableSnappy();
 
-        IPingSender PingSender { get; set; }
+        IPingSender? PingSender { get; set; }
 
         void AddProtocolHandler(IProtocolHandler handler);
 
-        bool TryGetProtocolHandler(string protocolCode, out IProtocolHandler handler);
+        bool TryGetProtocolHandler(string protocolCode, [NotNullWhen(true)] out IProtocolHandler? handler);
 
         void Init(byte p2PVersion, IPacketSender packetSender);
 

@@ -197,7 +197,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
         {
             // Started before TryGetBlock so recovery overlaps the background transactions-root job it waits for.
             if (!preparation.StartedTransactionWork) StartSenderRecovery(request, senderRecoveryCancellation.Token);
-            decodingResult = preparation.TryGetBlock(_poSSwitcher.FinalTotalDifficulty);
+            decodingResult = preparation.TryGetBlock();
         }
         if (decodingResult.IsError)
         {
@@ -265,8 +265,6 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
             return NewPayloadV1Result.Syncing;
         }
 
-        block.Header.TotalDifficulty = _poSSwitcher.FinalTotalDifficulty;
-
         BlockHeader? parentHeader = _blockTree.FindHeader(block.ParentHash!, BlockTreeLookupOptions.DoNotCreateLevelIfMissing);
         if (parentHeader is null)
         {
@@ -278,7 +276,10 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
             }
 
             // Keep full orphan validation because ValidateOrphanedBlock is also used without this handler's hash gate.
-            if (!_blockValidator.ValidateOrphanedBlock(block!, out string? error))
+            bool valid;
+            string? error;
+            using (workers.Enter()) valid = _blockValidator.ValidateOrphanedBlock(block!, out error);
+            if (!valid)
             {
                 if (_logger.IsWarn) _logger.Warn(InvalidBlockHelper.GetMessage(block, $"orphaned block is invalid: {error}"));
                 RecordBadBlock(block, parentExecuted: false);
@@ -302,7 +303,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
 
         if (block.BlockAccessList is null && block.EncodedBlockAccessList is { } encodedBlockAccessList && block.Header.BlockAccessListHash is not null)
         {
-            if (!ExecutionPayloadV4.TryDecodeBlockAccessList(encodedBlockAccessList, PayloadTransactionCountGuard.GetParentBoundedGasLimit(block.Header.GasLimit, parentHeader, _specProvider.GetSpec(block.Header), block.Number), out ReadOnlyBlockAccessList? blockAccessList, out string? blockAccessListError, out bool isOverItemLimit))
+            if (!ExecutionPayloadV4.TryDecodeBlockAccessList(encodedBlockAccessList, Eip7928Constants.MaxItems(PayloadTransactionCountGuard.GetParentBoundedGasLimit(block.Header.GasLimit, parentHeader, _specProvider.GetSpec(block.Header), block.Number), _specProvider.GetSpec(block.Header)), out ReadOnlyBlockAccessList? blockAccessList, out string? blockAccessListError, out bool isOverItemLimit))
             {
                 if (_logger.IsWarn) _logger.Warn(InvalidBlockHelper.GetMessage(block, blockAccessListError));
                 Hash256 parentHeaderHash = parentHeader.GetOrCalculateHash();
@@ -393,7 +394,10 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
                 return NewPayloadV1Result.Syncing;
             }
 
-            if (!_blockValidator.ValidateSuggestedBlock(block, parentHeader, out string? error, validateHashes: false))
+            bool valid;
+            string? error;
+            using (workers.Enter()) valid = _blockValidator.ValidateSuggestedBlock(block, parentHeader, out error, validateHashes: false);
+            if (!valid)
             {
                 if (_logger.IsWarn) _logger.Warn(InvalidBlockHelper.GetMessage(block, $"suggested block is invalid, {error}"));
                 RecordBadBlock(block, parentExecuted: parentBlockInfo is { WasProcessed: true });
@@ -415,7 +419,10 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
             }
 
             _beaconPivot.EnsurePivot(block.Header, true);
-            _blockTree.Insert(block, BlockTreeInsertBlockOptions.SaveHeader | BlockTreeInsertBlockOptions.SkipCanAcceptNewBlocks, insertHeaderOptions);
+            if (_blockTree.Insert(block, BlockTreeInsertBlockOptions.SkipCanAcceptNewBlocks) == AddBlockResult.Added)
+            {
+                _blockTree.Insert(block.Header, _poSSwitcher.FinalTotalDifficulty, insertHeaderOptions);
+            }
 
             if (_logger.IsInfo) _logger.Info($"Syncing... Inserting block {block}.");
             return NewPayloadV1Result.Syncing;
@@ -436,9 +443,10 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
             return NewPayloadV1Result.Invalid(Keccak.Zero, errorMessage);
         }
 
-        if ((block.TotalDifficulty ?? 0) != 0 && _poSSwitcher.BlockBeforeTerminalTotalDifficulty(parentHeader))
+        UInt256? parentTotalDifficulty = _blockTree.GetTotalDifficulty(parentHeader);
+        if ((_poSSwitcher.FinalTotalDifficulty ?? 0) != 0 && _poSSwitcher.BlockBeforeTerminalTotalDifficulty(parentTotalDifficulty))
         {
-            string errorMessage = $"Invalid terminal block. Nethermind TTD {_poSSwitcher.TerminalTotalDifficulty}, Parent TD: {parentHeader.TotalDifficulty}. Request: {requestStr}.";
+            string errorMessage = $"Invalid terminal block. Nethermind TTD {_poSSwitcher.TerminalTotalDifficulty}, Parent TD: {parentTotalDifficulty}. Request: {requestStr}.";
             if (_logger.IsWarn) _logger.Warn(errorMessage);
 
             // {status: INVALID, latestValidHash: 0x0000000000000000000000000000000000000000000000000000000000000000, validationError: errorMessage | null} if terminal block conditions are not satisfied
@@ -703,7 +711,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
 
         if (!parentProcessed && processTerminalBlock) // so if parent wasn't processed
         {
-            if (_logger.IsInfo) _logger.Info($"Forced processing block {block}, block TD: {block.TotalDifficulty}, parent: {parent}, parent TD: {parent.TotalDifficulty}");
+            if (_logger.IsInfo) _logger.Info($"Forced processing block {block}, parent: {parent}");
 
             // if parent wasn't processed and we want to force processing terminal block then we need to allow to process whole branch, not just one block
             // in all other cases when parent is processed ProcessingOptions.IgnoreParentNotOnMainChain allows us to process just this block ignoring that its not on Head
@@ -779,7 +787,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
             return result;
         }
 
-        (ValidationResult? result, string? validationMessage) = (null, null);
+        ValidationResult? result = null;
         ValidationResult terminalResult = ValidationResult.Syncing;
         BlockVerdict? answer = null;
 
@@ -796,7 +804,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
             return (cachedResult.Result, cachedResult.Message);
         }
 
-        if (!ValidateWhileRecoveringInclusionList(block, parent, workers, out validationMessage))
+        if (!ValidateWhileRecoveringInclusionList(block, parent, workers, out string? validationMessage))
         {
             return (TryCacheResult(ValidationResult.Invalid, validationMessage), validationMessage);
         }
@@ -1027,11 +1035,11 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
 
     private bool ValidateWhileRecoveringInclusionList(Block block, BlockHeader parent, ParallelUnbalancedWork.WorkerGroup workers, out string? message)
     {
+        using ParallelUnbalancedWork.WorkerScope scope = workers.Enter();
         if (block.InclusionListTransactions is not { Length: > 0 } il || workers.Concurrency == 1
             || block.MatchingInclusionListPrefix(il) == il.Length)
             return ValidateWithBlockValidator(block, parent, out message);
 
-        using ParallelUnbalancedWork.WorkerScope scope = workers.Enter();
         using ParallelUnbalancedWork.BackgroundWork recovery = ParallelUnbalancedWork.BackgroundFor(0, 1,
             ParallelUnbalancedWork.DefaultOptions, _ => _senderRecovery.RecoverInclusionList(block, _specProvider.GetSpec(block.Header)));
         if (!ValidateWithBlockValidator(block, parent, out message)) return false;
@@ -1041,7 +1049,6 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
 
     private bool ValidateWithBlockValidator(Block block, BlockHeader parent, out string? error)
     {
-        block.Header.TotalDifficulty ??= parent.TotalDifficulty + block.Difficulty;
         block.Header.IsPostMerge = true; // I think we don't need to set it again here.
         bool isValid = _blockValidator.ValidateSuggestedBlock(block, parent, out error, validateHashes: false);
         if (!isValid && _logger.IsWarn) _logger.Warn($"Block validator rejected the block {block.ToString(Block.Format.FullHashAndNumber)}.");
@@ -1092,7 +1099,10 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
 
             while (stack.TryPop(out Block? child))
             {
-                _blockTree.Insert(child, BlockTreeInsertBlockOptions.SaveHeader, insertHeaderOptions);
+                if (_blockTree.Insert(child) == AddBlockResult.Added)
+                {
+                    _blockTree.Insert(child.Header, _poSSwitcher.FinalTotalDifficulty, insertHeaderOptions);
+                }
                 _blockCacheService.TryRemoveBlock(child.Hash!);
             }
 

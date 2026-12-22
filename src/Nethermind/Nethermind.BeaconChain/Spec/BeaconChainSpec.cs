@@ -161,6 +161,8 @@ public partial record BeaconChainSpec
     public ulong ChainId { get; init; }
     /// <summary>Default checkpoint-sync provider for this network, used when no override is configured.</summary>
     public string? CheckpointSyncUrl { get; init; }
+    /// <summary>The network's <c>DEPOSIT_CONTRACT_ADDRESS</c>, or <c>null</c> for one with none configured.</summary>
+    public string? DepositContractAddress { get; init; }
     /// <summary>Verifies the signatures checked without a <see cref="PubkeyCache"/> key, such as deposits.</summary>
     public ISignatureVerifier SignatureVerifier { get; init; } = BlsSignatureVerifier.Instance;
     public required ulong SecondsPerSlot { get; init; }
@@ -323,6 +325,7 @@ public partial record BeaconChainSpec
     /// <remarks>
     /// Resolved as <see cref="ForExecution(ISpecProvider, string?, IEnumerable{ulong}?)"/> resolves a built-in network, with the
     /// file standing in for the built-in definition; the file must then agree with the spec that results (see <see cref="BeaconNetworkConfig"/>).
+    /// A file without <c>DEPOSIT_CONTRACT_ADDRESS</c> takes the execution chainspec's EIP-6110 deposit contract, if it has one.
     /// </remarks>
     /// <param name="networkConfigFile"><c>BeaconChain.NetworkConfigFile</c>: the network's consensus <c>config.yaml</c>, beside its <c>genesis.ssz</c>.</param>
     /// <param name="execution">The execution-layer fork schedule.</param>
@@ -330,11 +333,18 @@ public partial record BeaconChainSpec
     /// <param name="blobScheduleTimestamps">The activation timestamps of the chainspec's <c>blobSchedule</c> entries, or <c>null</c>.</param>
     /// <exception cref="InvalidConfigurationException">The file or its <c>genesis.ssz</c> is unreadable or contradicts the resolved spec, or
     /// <see cref="ForExecution(ISpecProvider, string?, IEnumerable{ulong}?)"/> refuses the execution schedule.</exception>
-    public static BeaconChainSpec ForNetworkConfig(string networkConfigFile, ISpecProvider execution, string? gloasForkVersion, IEnumerable<ulong>? blobScheduleTimestamps)
+    public static BeaconChainSpec ForNetworkConfig(string networkConfigFile, ISpecProvider execution, string? gloasForkVersion, IEnumerable<ulong>? blobScheduleTimestamps) =>
+        ForNetworkConfig(BeaconNetworkConfig.Load(networkConfigFile, execution.ChainId), execution, gloasForkVersion, blobScheduleTimestamps);
+
+    /// <inheritdoc cref="ForNetworkConfig(string, ISpecProvider, string?, IEnumerable{ulong}?)"/>
+    /// <param name="config">The loaded <c>BeaconChain.NetworkConfigFile</c>.</param>
+    internal static BeaconChainSpec ForNetworkConfig(BeaconNetworkConfig config, ISpecProvider execution, string? gloasForkVersion, IEnumerable<ulong>? blobScheduleTimestamps)
     {
-        BeaconNetworkConfig config = BeaconNetworkConfig.Load(networkConfigFile, execution.ChainId);
         BeaconChainSpec spec = ForExecution(config.Network, execution, gloasForkVersion, blobScheduleTimestamps);
         config.ThrowIfContradicts(spec, execution);
+        IReleaseSpec finalSpec = execution.GetFinalSpec();
+        if (spec.DepositContractAddress is null && finalSpec.IsEip6110Enabled && finalSpec.DepositContractAddress is { } executionDepositContract)
+            return spec with { DepositContractAddress = executionDepositContract.ToString() };
         return spec;
     }
 
@@ -407,6 +417,7 @@ public partial record BeaconChainSpec
         {
             ChainId = network.ChainId,
             CheckpointSyncUrl = network.CheckpointSyncUrl,
+            DepositContractAddress = network.DepositContractAddress,
             Bootnodes = network.Bootnodes,
             SecondsPerSlot = network.SecondsPerSlot,
             SlotsPerEpoch = network.SlotsPerEpoch,

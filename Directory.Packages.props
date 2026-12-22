@@ -86,7 +86,7 @@
     <PackageVersion Include="Nethermind.RocksDbBindings" Version="11.14.0.227" />
     <PackageVersion Include="Nethermind.Sp1.Runtime" Version="[6.9.0.99]" />
     <PackageVersion Include="Nethermind.TurboPForBindings" Version="1.2.0" />
-    <PackageVersion Include="Nethermind.ZiskOS.Runtime" Version="[1.4.0-alpha.162]" />
+    <PackageVersion Include="Nethermind.ZiskOS.Runtime" Version="[1.4.0-alpha.163]" />
     <PackageVersion Include="Nito.Collections.Deque" Version="1.2.1" />
     <PackageVersion Include="NJsonSchema" Version="11.6.2" />
     <PackageVersion Include="NLog" Version="6.2.2" />
@@ -119,7 +119,7 @@
     <PackageVersion Include="Testably.Abstractions.Testing" Version="8.1.2" />
     <PackageVersion Include="Testcontainers" Version="4.17.0" />
     <PackageVersion Include="Websocket.Client" Version="5.5.1" />
-    <PackageVersion Include="YamlDotNet" Version="18.1.1" />
+    <PackageVersion Include="YamlDotNet" Version="18.1.2" />
     <PackageVersion Include="ZstdSharp.Port" Version="0.9.1" />
   </ItemGroup>
 </Project>

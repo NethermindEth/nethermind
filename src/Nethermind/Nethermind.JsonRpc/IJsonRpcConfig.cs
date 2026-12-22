@@ -379,4 +379,12 @@ public interface IJsonRpcConfig : IConfig
             """,
         DefaultValue = "false")]
     bool CompressTrustedResponses { get; set; }
+
+    [ConfigItem(
+        Description = """
+            Whether to process JSON-RPC requests to URLs without authentication on the thread that completed the socket read, rather than dispatching them to the thread pool.
+            In a benchmark with one in-flight request, cheap nonblocking calls ran faster by skipping extra scheduling hops. Cancellable HTTP calls yield once before module rental so a disconnect that has already signalled cancellation is observed before the request enters the module pool. A long synchronous call holds that thread until it returns, which can delay other requests under load. Responses, including WebSocket messages, are sent on the thread that writes them. WebSocket calls do not use the cancellation yield, so backlogged continuations can still run inline.
+            """,
+        DefaultValue = "false")]
+    bool PreferInlineScheduling { get; set; }
 }

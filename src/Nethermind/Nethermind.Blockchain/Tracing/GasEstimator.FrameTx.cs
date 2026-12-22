@@ -70,7 +70,7 @@ public partial class GasEstimator
             executionReverted = search.LastProbeReverted;
             return Result<TxFrame[]>.Fail(error);
         }
-        if (!search.FitsRooms()) return Result<TxFrame[]>.Fail(CannotEstimateGasExceeded);
+        if (!search.FitsRooms() && !search.TryFitEncodingBoundaries()) return Result<TxFrame[]>.Fail(CannotEstimateGasExceeded);
         return search.Verify(out executionReverted);
     }
 
@@ -98,6 +98,8 @@ public partial class GasEstimator
         public ulong Execution;
         public ulong State;
         public bool OutgrewSplit;
+        public ulong ExecutionLowerBound;
+        public ulong StateLowerBound;
     }
 
     /// <summary>The state of one <see cref="EstimateFrameGas"/> call, whose phases run in declaration order.</summary>
@@ -314,6 +316,44 @@ public partial class GasEstimator
                 && totalGas <= _gasCap;
         }
 
+        /// <summary>Lowers filled limits that sit within the error margin above an RLP length boundary onto it, since the
+        /// extra encoded byte raises the floor; a probe checks the lowered limits before they are accepted.</summary>
+        /// <remarks>A limit is never lowered below the bound its search proved, and once the rooms fit, earlier lowerings
+        /// the fit does not need are undone. A lowering that the probe rejects is taken back.</remarks>
+        public bool TryFitEncodingBoundaries()
+        {
+            TxFrame[]? filled = null;
+            for (int i = 0; i < _frames.Length; i++)
+            {
+                TxFrame frame = _frames[i];
+                ulong execution = _fillExecution[i] ? LowerToEncodingBoundary(frame.ExecutionGasLimit, _reservations[i].ExecutionLowerBound) : frame.ExecutionGasLimit;
+                ulong state = _fillState[i] ? LowerToEncodingBoundary(frame.StateGasLimit, _reservations[i].StateLowerBound) : frame.StateGasLimit;
+                if (execution == frame.ExecutionGasLimit && state == frame.StateGasLimit) continue;
+                filled ??= (TxFrame[])_frames.Clone();
+                _frames[i] = WithGas(frame, execution, state);
+                if (!FitsRooms()) continue;
+                for (int j = 0; j < i; j++)
+                {
+                    TxFrame lowered = _frames[j];
+                    if (ReferenceEquals(lowered, filled[j])) continue;
+                    _frames[j] = filled[j];
+                    if (!FitsRooms()) _frames[j] = lowered;
+                }
+                if (_probes >= MaxFrameProbes - 1 || Probe()) return true;
+                _frames[i] = frame;
+            }
+            filled?.CopyTo(_frames, 0);
+            return false;
+        }
+
+        private readonly ulong LowerToEncodingBoundary(ulong limit, ulong lowerBound)
+        {
+            int length = sizeof(ulong) - Bytes.LeadingZeroBytes(limit);
+            if (limit < 0x80) return limit;
+            ulong boundary = length == 1 ? 0x7f : (1UL << 8 * (length - 1)) - 1;
+            return boundary >= lowerBound && limit - boundary <= limit * (ulong)_errorMargin / 10000 ? boundary : limit;
+        }
+
         /// <summary>Runs the filled transaction at its real fees, which decides the outcome.</summary>
         public Result<TxFrame[]> Verify(out bool executionReverted)
         {
@@ -488,6 +528,8 @@ public partial class GasEstimator
                 candidate = low + (high - low) / 2;
             }
             _frames[index] = WithGas(frame, execution ? high : frame.ExecutionGasLimit, execution ? frame.StateGasLimit : high);
+            if (execution) _reservations[index].ExecutionLowerBound = low;
+            else _reservations[index].StateLowerBound = low;
         }
 
         // Without a measurement, a frame keeps its reservation plus an even part of the slack among the frames still

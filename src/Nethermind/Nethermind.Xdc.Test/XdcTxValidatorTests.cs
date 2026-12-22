@@ -145,11 +145,24 @@ internal class XdcTxValidatorTests
         specProvider.NextForkSpec = ((XdcReleaseSpec)specProvider.GetSpec(head)).Clone();
         specProvider.ForkOnBlockNumber = head.Number + 1;
 
-        Block forkBlock = await chain.AddBlock();
-        Assert.That(chain.TxPool.SubmitTx(gapFiller, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+        // Fills the gap once the fork block is built but before the pool takes it as its head, so the pool's sweep for
+        // the fork spec runs only after it: a sender none of whose transactions is at the account nonce is dropped
+        // whatever the validator.
+        AcceptTxResult? gapFillerResult = null;
+        void SubmitGapFiller(object? sender, BlockEventArgs e)
+        {
+            chain.BranchProcessor.BlockProcessing -= SubmitGapFiller;
+            gapFillerResult = chain.TxPool.SubmitTx(gapFiller, TxHandlingOptions.None);
+        }
+        chain.BranchProcessor.BlockProcessing += SubmitGapFiller;
 
-        // Waits for the pool's sweep for the fork spec only once the gap is filled: a sender none of whose
-        // transactions is at the account nonce is dropped whatever the validator.
+        Block forkBlock = await chain.AddBlock();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(gapFillerResult, Is.EqualTo(AcceptTxResult.Accepted));
+            Assert.That(specProvider.GetSpec(forkBlock.Header), Is.Not.SameAs(specProvider.GetSpec(head)));
+        }
+
         Assert.That(() => chain.TxPool.GetPendingForProduction(forkBlock.Header, false, UInt256.Zero).IsRevalidated, Is.True.After(5000, 50));
         using (Assert.EnterMultipleScope())
         {

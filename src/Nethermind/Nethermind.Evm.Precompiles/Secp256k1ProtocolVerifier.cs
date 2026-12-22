@@ -12,11 +12,11 @@ namespace Nethermind.Evm.Precompiles;
 
 /// <summary>EIP-8141 <c>SECP256K1_VERIFIER</c> protocol verifier: succeeds when <c>proof</c> is a canonical secp256k1
 /// signature of <c>msg</c> by the address <c>key</c>.</summary>
-/// <remarks>Input <c>key (32) || msg (32) || v (1) || r (32) || s (32)</c>, <c>v</c> the 0/1 recovery id and <c>s</c> low
+/// <remarks>Input <c>0x20 || 0x20 || key (32) || msg (32) || v (1) || r (32) || s (32)</c>, <c>v</c> the 0/1 recovery id and <c>s</c> low
 /// per EIP-2; any other input fails. <inheritdoc cref="FrameTxProofVerifier" path="/remarks"/></remarks>
 public sealed class Secp256k1ProtocolVerifier : IPrecompile<Secp256k1ProtocolVerifier>, IProtocolVerifier
 {
-    private const int InputLength = 2 * 32 + Eip8141Constants.Secp256k1ProofLength;
+    private const int InputLength = TxFrame.MinClaimLength + Eip8141Constants.Secp256k1ProofLength;
     private const int KeyPadding = 32 - Address.Size;
     private const int EcRecoverInputLength = 128;
 

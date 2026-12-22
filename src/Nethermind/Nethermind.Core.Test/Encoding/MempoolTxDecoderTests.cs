@@ -45,9 +45,17 @@ public partial class MempoolTxDecoderTests
             Assert.That(encoded, Has.Length.EqualTo(_decoder.GetLength(mempoolTx, rlpBehaviors)));
             Assert.That(decoded, Is.EqualTo(mempoolTx with { Transaction = canonicalDecoded }).UsingMempoolTransactionComparer());
             Assert.That(decoded.Hash, Is.EqualTo(mempoolTx.Transaction.CalculateHash()));
+            if (mempoolTx.Transaction.Type == TxType.FrameTx && (rlpBehaviors & RlpBehaviors.ExcludeHashes) == 0)
+            {
+                Assert.That(decoded.Transaction.FrameSigHash, Is.EqualTo(FrameTxSigHash.Compute(decoded.Transaction)));
+            }
             if (mempoolTx.NetworkWrapper is null)
             {
                 Assert.That(encoded, Is.EqualTo(canonical));
+            }
+            if (mempoolTx.Transaction.Type == TxType.FrameTx && mempoolTx.NetworkWrapper is null && (rlpBehaviors & RlpBehaviors.ExcludeHashes) == 0)
+            {
+                Assert.That(decoded.Transaction.FullHash, Is.EqualTo(FrameTxHash.ComputeFullHash(decoded.Transaction)));
             }
         }
     }

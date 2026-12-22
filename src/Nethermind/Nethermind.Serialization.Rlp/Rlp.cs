@@ -622,8 +622,6 @@ namespace Nethermind.Serialization.Rlp
             return 1 + LengthOfLength(contentLength) + contentLength;
         }
 
-        public static int LengthOf(byte[]? array) => LengthOf(array.AsSpan());
-
         public static int LengthOf(Memory<byte>? memory) => LengthOf(memory.GetValueOrDefault().Span);
 
         public static int LengthOf(in ReadOnlyMemory<byte> memory) => LengthOf(memory.Span);
@@ -774,10 +772,10 @@ namespace Nethermind.Serialization.Rlp
                     : $"Collection count {limit.CollectionExpression} of {count} is over limit {limit.Limit} or {bytesLeft} bytes left";
                 _logger.Error($"{message}; {new StackTrace()}");
 
-                throw new RlpLimitException(message);
+                throw limit.Local ? new RlpLocalLimitException(message) : new RlpLimitException(message);
             }
 
-            throw new RlpLimitException("An RLP limit exceeded");
+            throw limit.Local ? new RlpLocalLimitException("An RLP limit exceeded") : new RlpLimitException("An RLP limit exceeded");
         }
 
         [DoesNotReturn]
