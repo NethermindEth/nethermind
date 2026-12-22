@@ -126,6 +126,9 @@ jobs:
             exit 0
           fi
           cp "$RUNNER_TEMP/original/$file" "$RUNNER_TEMP/review/"
+          if [ "$MASTER_RED" = true ]; then
+            cp "$RUNNER_TEMP/original/failed-builds.txt" "$RUNNER_TEMP/review/"
+          fi
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/issues/$pr/comments?per_page=100" |
             jq -r '[flatten[] | select(.user.login == "claude[bot]")] | last | .body // ""' > "$RUNNER_TEMP/review/summary.md"
           echo "next=fix" >> "$GITHUB_OUTPUT"
