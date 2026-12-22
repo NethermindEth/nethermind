@@ -6,7 +6,7 @@
 # peers at every start. It syncs from genesis — there is no snapshot step: every block is executed.
 #
 # Environment: NETWORK_DIR (a db-chain-networks networks/testnet/rabdi checkout), NETHERMIND (the Runner's output
-# directory, built with the Arkiv native library; see tools/Arkiv/README.md), LIGHTHOUSE (the lighthouse binary). Ports: EL_RPC (8545), EL_ENGINE (8551), EL_P2P (30303),
+# directory), LIGHTHOUSE (the lighthouse binary). Ports: EL_RPC (8545), EL_ENGINE (8551), EL_P2P (30303),
 # CL_HTTP (5052), CL_P2P (9000). EL_EXTRA_ARGS is appended to Nethermind's arguments (e.g. health-check thresholds on
 # a large shared volume, whose free percentage says little about the space this node needs).
 set -euo pipefail
@@ -17,9 +17,6 @@ EL_RPC=${EL_RPC:-8545}; EL_ENGINE=${EL_ENGINE:-8551}; EL_P2P=${EL_P2P:-30303}; C
 [ -s "$data/jwt.hex" ] || { head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$data/jwt.hex"; chmod 600 "$data/jwt.hex"; }
 el_peers=$(grep -oE 'enode://[^ ]+' "$NETWORK_DIR/p2p.yaml" | paste -sd, -)
 cl_enrs=$(grep -oE 'enr:[A-Za-z0-9_-]+' "$NETWORK_DIR/p2p.yaml" | paste -sd, -)
-# When the sync started (UTC), for tools/sync_report.py: written at the first start on DATA_DIR, kept at later ones.
-# tools/sync_monitor.sh DATA_DIR samples the node for the same report.
-[ -s "$data/started.txt" ] || date -u +%Y-%m-%dT%H:%M:%SZ > "$data/started.txt"
 
 setsid dotnet "$NETHERMIND/nethermind.dll" \
   -c rabdi_archive -dd "$data/el" \
