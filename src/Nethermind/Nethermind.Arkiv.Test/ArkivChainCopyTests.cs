@@ -107,13 +107,13 @@ public sealed class ArkivChainCopyTests : RabdiTestBase
         }
     }
 
-    private const string ARead = "a read", ACall = "a call", TheServingWorker = "the serving worker",
+    private const string ACall = "a call", ARegisteredRead = "a registered read", TheServingWorker = "the serving worker",
         AnAcceptance = "a block's acceptance", ABuildsPreparation = "a build's preparation", APurgeKeyQuery = "a purge-key query",
-        ABuildSession = "a build session", AnInstall = "an install", ARegisteredRead = "a registered read";
+        ABuildSession = "a build session", AnInstall = "an install";
 
-    /// <summary>A call and an install refuse past the reopen: the call is incomplete, the store past genesis.</summary>
-    [TestCase(ARead)]
+    /// <summary>An install refuses past the reopen, as the store is past genesis.</summary>
     [TestCase(ACall)]
+    [TestCase(ARegisteredRead)]
     [TestCase(TheServingWorker)]
     [TestCase(AnAcceptance)]
     [TestCase(ABuildsPreparation)]
@@ -129,10 +129,7 @@ public sealed class ArkivChainCopyTests : RabdiTestBase
 
         switch (first)
         {
-            case ARead: _ = chain.Account(Address.Zero); break;
-            case ACall:
-                Assert.That(() => chain.Call(B(120).Header, new { }), Throws.Exception.With.Message.Contains("missing field"));
-                break;
+            case ACall or ARegisteredRead: closed.Read(first); break;
             case TheServingWorker:
                 _ = chain.ServedState(120);
                 chain.Serving.Wait();
@@ -157,7 +154,7 @@ public sealed class ArkivChainCopyTests : RabdiTestBase
 
     private const string Paused = "reads for requests and the serving worker can try it again on their next use once 5 s have passed since that try";
 
-    private static readonly string[] ReadsForRequests = [ARead, ARegisteredRead];
+    private static readonly string[] ReadsForRequests = [ACall, ARegisteredRead];
 
     /// <summary>
     /// The interval is elapsed time, not the wall clock's, and runs from the last try of a read: an import tries within it,
@@ -248,7 +245,11 @@ public sealed class ArkivChainCopyTests : RabdiTestBase
         {
             switch (read)
             {
-                case ARead: _ = chain.Account(Address.Zero); break;
+                case ACall:
+                    // Incomplete, so an open store refuses it.
+                    try { _ = chain.Call(B(120).Header, new { }); }
+                    catch (ArkivNativeException e) when (e.Message.Contains("missing field")) { }
+                    break;
                 case ARegisteredRead:
                     Assert.That(module.arkiv_getEntityCount().Result.ResultType, Is.EqualTo(ResultType.Success));
                     break;
@@ -305,7 +306,7 @@ public sealed class ArkivChainCopyTests : RabdiTestBase
         Directory.Move(chain.StoreDirectory, detached);
         string[] before = Rows(db);
 
-        Assert.That(() => chain.Account(Address.Zero), Throws.TypeOf<IOException>()
+        Assert.That(() => closed.Read(ARegisteredRead), Throws.TypeOf<IOException>()
             .With.Message.StartsWith(ClosedSinceAFailedSwap).And.Message.Contains("refusing to create a new genesis store"));
         using (Assert.EnterMultipleScope())
         {
@@ -317,7 +318,7 @@ public sealed class ArkivChainCopyTests : RabdiTestBase
 
         Directory.Move(detached, chain.StoreDirectory);
         closed.Clock.Advance(ArkivChain.RollbackRetryInterval);
-        _ = chain.Account(Address.Zero);
+        closed.Read(ARegisteredRead);
         AssertHead(chain, B(120));
     }
 
@@ -420,7 +421,7 @@ public sealed class ArkivChainCopyTests : RabdiTestBase
                 Assert.That(db[RestoreJournalKey], Is.Null, "the journal cleared");
                 Assert.That(chain.Head, Is.EqualTo((100UL, B(100).Hash!)), "the restored head kept");
             }
-            Assert.That(() => chain.Account(Address.Zero), Throws.TypeOf<IOException>()
+            Assert.That(() => chain.Call(B(100).Header, new { }), Throws.TypeOf<IOException>()
                 .With.Message.StartsWith(ClosedSinceAFailedSwap).And.Message.Contains("refusing to create a new genesis store"));
 
             Directory.Move(detached, chain.StoreDirectory);

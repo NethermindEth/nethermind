@@ -10,7 +10,6 @@ using Nethermind.Blockchain;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Exceptions;
-using Nethermind.Int256;
 
 namespace Nethermind.Arkiv;
 
@@ -199,15 +198,4 @@ public sealed partial class ArkivChain
 
     private static ArkivNativeException NativeHeadError(Hash256 expected) =>
         new(ArkivStatus.Internal, $"{CallHeadOnly}. The native store head does not match the expected state head {expected}.");
-
-    /// <summary>An account at the store's head, which can be one block past <see cref="Head"/> while an adoption is unrecorded.</summary>
-    public (bool Exists, UInt256 Balance, ulong Nonce) Account(Address address)
-    {
-        byte[] bytes = ReadStore(() =>
-        {
-            ReopenAfterFailedRollback(paced: true);
-            return (handle, commit) => ArkivNative.Account(handle, commit, address.Bytes);
-        })!;
-        return (bytes[0] != 0, new UInt256(bytes.AsSpan(1, 32), isBigEndian: true), BinaryPrimitives.ReadUInt64LittleEndian(bytes.AsSpan(33)));
-    }
 }

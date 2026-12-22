@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
@@ -16,6 +17,7 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Crypto;
 using Nethermind.Db;
+using Nethermind.Int256;
 using Nethermind.Logging;
 using NSubstitute;
 using NUnit.Framework;
@@ -65,6 +67,13 @@ public static class RabdiFixture
             return (handle, commit) => ArkivNative.Rpc(handle, commit, method, parametersJson, head);
         })!;
         return JsonDocument.Parse(response).RootElement.Clone();
+    }
+
+    /// <summary>An account at the store's head.</summary>
+    internal static (bool Exists, UInt256 Balance, ulong Nonce) Account(this ArkivChain chain, Address address)
+    {
+        byte[] bytes = chain.ReadStore(() => (handle, commit) => ArkivNative.Account(handle, commit, address.Bytes))!;
+        return (bytes[0] != 0, new UInt256(bytes.AsSpan(1, 32), isBigEndian: true), BinaryPrimitives.ReadUInt64LittleEndian(bytes.AsSpan(33)));
     }
 
     /// <summary>
