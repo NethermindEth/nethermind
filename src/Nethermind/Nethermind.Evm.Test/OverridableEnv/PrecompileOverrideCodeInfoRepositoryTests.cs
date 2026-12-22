@@ -394,14 +394,14 @@ public class PrecompileOverrideCodeInfoRepositoryTests
         worldState.InsertCode(Precompile, CodeA, spec);
         CodeOverrideStore overrides = new();
         OverridableCodeInfoRepository overridable = new(inner, worldState, overrides);
-        if (overrideTarget) overridable.SetCodeOverride(spec, Precompile, new CodeInfo(CodeA));
+        if (overrideTarget) overridable.SetCodeOverride(spec, Precompile, new CodeInfo(CodeB));
         ICodeInfoRepository repository = movedRepository ? new MovedPrecompileCodeInfoRepository(inner, worldState, overrides) : overridable;
 
         CodeInfo codeInfo = repository.GetCachedCodeInfo(TestItem.AddressA, followDelegation: true, spec, out Address? delegationAddress);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(codeInfo.CodeSpan, Is.SequenceEqualTo(CodeA));
+            Assert.That(codeInfo.CodeSpan, Is.SequenceEqualTo(overrideTarget ? CodeB : CodeA));
             Assert.That(delegationAddress, Is.EqualTo(Precompile));
         }
     }
