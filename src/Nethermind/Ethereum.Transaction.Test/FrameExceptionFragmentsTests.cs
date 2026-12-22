@@ -104,6 +104,16 @@ public class FrameExceptionFragmentsTests
     public void FeeOverflow_CoversBothWordingsOfTheLengthGuard(string message) =>
         Assert.That(Covers(FrameExceptionFragments.FeeOverflow, message), Is.True);
 
+    [Test]
+    public void Format_CoversTheFeeCapRejection()
+    {
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Covers(FrameExceptionFragments.Format, FrameTxValidation.FeeTooHigh), Is.True);
+            Assert.That(Covers(FrameExceptionFragments.Execution, FrameTxValidation.FeeTooHigh), Is.False);
+        }
+    }
+
     // A proof frame's claim is verified as the transaction executes, so the fixtures file one that does
     // not hold under the execution label (EIP-8141).
     [TestCase(FrameTxValidation.ProofClaimDoesNotHold)]
