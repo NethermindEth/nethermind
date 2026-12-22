@@ -229,21 +229,12 @@ public sealed partial class ArkivChain
     {
         List<(string, BlockHeader)> candidates = [];
         if (!Directory.Exists(CheckpointRoot)) return candidates;
-        foreach (string copy in Directory.GetDirectories(CheckpointRoot).Where(d => !d.EndsWith(".partial", StringComparison.Ordinal)).OrderByDescending(d => d))
+        foreach (string copy in Directory.GetDirectories(CheckpointRoot).Where(IsCheckpoint).OrderDescending(StringComparer.Ordinal))
         {
-            string[] parts = Path.GetFileName(copy).Split('-', 2);
-            if (parts.Length != 2 || !ulong.TryParse(parts[0], out ulong number)) continue;
-            Hash256 hash;
-            try
-            {
-                hash = new Hash256(parts[1]);
-            }
-            catch (Exception e) when (e is FormatException or ArgumentException)
-            {
-                continue;
-            }
+            string name = Path.GetFileName(copy);
+            ulong number = ulong.Parse(name.AsSpan(0, 12));
             BlockHeader? onAncestry = number <= forkCursor.Number ? FindAncestor(tree, forkCursor, number) : ancestry.Find(h => h.Number == number);
-            if (onAncestry is not null && onAncestry.Hash == hash) candidates.Add((copy, onAncestry));
+            if (onAncestry is not null && onAncestry.Hash == new Hash256(name[13..])) candidates.Add((copy, onAncestry));
         }
         return candidates;
     }
