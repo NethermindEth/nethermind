@@ -16,10 +16,10 @@ public interface IArkivConfig : IConfig
     [ConfigItem(Description = "The directory of the GolemDB store, which holds Arkiv's state, and of its copies. If not set, `arkiv_golemdb` in `Init.BaseDbPath` is used.", DefaultValue = "null")]
     string? StoreDirectory { get; set; }
 
-    [ConfigItem(Description = "Whether to keep every entity as it was after every block, so that `arkiv_getEntity` and `arkiv_debugEntityExists` answer at past blocks. Once a block was imported with this off, past blocks from there on stay unanswered until the node syncs from genesis again.", DefaultValue = "true")]
+    [ConfigItem(Description = "Whether to keep every entity as it was after every block, so that `arkiv_getEntity` and `arkiv_debugEntityExists` answer at past blocks. Once a block was imported with this off, past blocks from there on stay unanswered until the node syncs again, from genesis or from a backup made before that block.", DefaultValue = "true")]
     bool EntityHistory { get; set; }
 
-    [ConfigItem(Description = "The number of blocks between copies of the GolemDB store, from which the node recovers after a reorg below the store's head; `0` makes none, and such a reorg then needs a new sync. Reserve free space for three more stores.", DefaultValue = "0")]
+    [ConfigItem(Description = "The number of blocks between checkpoints, copies of the GolemDB store from which the node recovers after a reorg below the store's head; `0` makes none, and such a reorg then needs a new sync. Reserve free space for three more stores.", DefaultValue = "0")]
     ulong CheckpointInterval { get; set; }
 
     [ConfigItem(Description = "Whether to commit a block to the GolemDB store only when a child is imported or this node builds on it, so that a competing block at the same height needs no checkpoint. Until then, `arkiv_*` reads that name no block and `eth_call` answer from the parent's state.", DefaultValue = "true")]

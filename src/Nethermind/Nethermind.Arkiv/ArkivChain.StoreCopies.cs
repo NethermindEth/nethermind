@@ -175,7 +175,7 @@ public sealed partial class ArkivChain
         {
             throw new InvalidOperationException(
                 "Arkiv: a reorg reaches below the GolemDB store's head and no store copy lies on the new branch. GolemDB cannot rewind; " +
-                $"resync the Arkiv store, or restore a backup taken on the new branch. {nameof(IArkivConfig)}.{nameof(IArkivConfig.CheckpointInterval)} " +
+                $"resync the Arkiv store, or restore a backup taken on the new branch. Arkiv.{nameof(IArkivConfig.CheckpointInterval)} " +
                 "makes copies for later reorgs.");
         }
 

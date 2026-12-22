@@ -84,11 +84,7 @@ public sealed class ArkivModule(ChainSpec chainSpec, int rpcTimeout) : Module
     internal const int MaxConcurrentReads = 32;
 
     /// <summary>Refuses the settings an Arkiv node cannot run with, naming them and what to set instead.</summary>
-    /// <remarks>
-    /// Full pruning reads the account trie at the header's state root, which is GolemDB's here; fast or snap sync without
-    /// <see cref="IArkivConfig.StateSync"/> waits for a state nothing fetches; simulated block production builds payloads
-    /// that bypass the refusal of withdrawals.
-    /// </remarks>
+    /// <remarks>Fast or snap sync without <see cref="IArkivConfig.StateSync"/> would wait for a state nothing fetches.</remarks>
     internal static void RefuseUnsupportedConfiguration(IArkivConfig arkiv, ISyncConfig sync, IPruningConfig pruning, IFlatDbConfig flat, IMergeConfig merge)
     {
         if (pruning.Mode.IsFull())
@@ -217,7 +213,7 @@ public sealed class ArkivModule(ChainSpec chainSpec, int rpcTimeout) : Module
             .RegisterBoundedJsonRpcModule<IArkivRpcModule, AutoRpcModuleFactory<IArkivRpcModule>>(MaxConcurrentReads, rpcTimeout);
     }
 
-    /// <summary>Arkiv's one consensus rule on top of Ethereum's: no base fee is below the genesis block's (<c>arkiv-reth-chainspec</c>).</summary>
+    /// <summary>Keeps every base fee at or above the genesis block's, as Arkiv's consensus does (<c>arkiv-reth-chainspec</c>).</summary>
     /// <remarks>A network's published genesis file has no such parameter, so it comes from the genesis header unless the chain spec sets it.</remarks>
     internal static void ApplyBaseFeeFloor(ChainSpec chainSpec)
     {

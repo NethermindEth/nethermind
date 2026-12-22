@@ -43,7 +43,7 @@ public sealed class ArkivTransactionProcessor(ITransactionProcessor evm, ArkivBl
         if (context.Current is not null) return Replay(transaction, txTracer, opts);
         // The prewarmer runs a block's transactions ahead to load trie nodes; Arkiv's state is native, nothing to warm.
         if (opts.HasFlag(ExecutionOptions.Warmup)) return TransactionResult.Ok;
-        // A replay or a traced execution on a block processor other than Arkiv's; arkiv-reth has no tracing either.
+        // A replay or a traced execution on a block processor other than Arkiv's.
         return TransactionResult.WithDetail(TransactionResult.ErrorType.MalformedTransaction, NotTraceable);
     }
 

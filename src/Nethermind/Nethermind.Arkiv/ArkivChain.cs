@@ -25,9 +25,9 @@ namespace Nethermind.Arkiv;
 
 /// <summary>The node's one handle on Arkiv's state: the native GolemDB store, executed and committed block by block.</summary>
 /// <remarks>
-/// GolemDB has no rewind and reads at its head only. So a block is held, uncommitted, until a child adopts it
-/// (<see cref="IArkivConfig.HoldHeadBlock"/>), and a reorg below the head restores a store copy and replays from it
-/// (<see cref="IArkivConfig.CheckpointInterval"/>).
+/// GolemDB has no rewind and reads at its head only. So a block is held, uncommitted, until a child's import or a build on
+/// it adopts it (<see cref="IArkivConfig.HoldHeadBlock"/>), and a reorg below the head restores a store copy and replays
+/// from it (<see cref="IArkivConfig.CheckpointInterval"/>).
 /// </remarks>
 public sealed partial class ArkivChain : IDisposable
 {
