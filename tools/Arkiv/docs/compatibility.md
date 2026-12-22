@@ -46,7 +46,8 @@ Here both clients agree, and the rule is not Ethereum's or is easy to get wrong.
 | The protocol purge with a calldata floor above its gas limit | `VALID`, with a failed receipt and no gas used |
 | The purge call sent by a user | `INVALID` |
 
-The transaction pool is stricter than block import: it keeps Nethermind's own rules for blobs.
+The transaction pool is stricter than block import: it keeps Nethermind's own rules, such as those for blobs and the gas an
+access list costs on Ethereum.
 
 ## Engine API and block production
 
