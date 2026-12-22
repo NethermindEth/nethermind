@@ -29,10 +29,16 @@ public static class ArkivPurge
     /// <summary><c>keccak("purgeExpired(bytes32[])")[..4]</c>.</summary>
     private static readonly byte[] Selector = Bytes.FromHexString("0xad9e3f1c");
 
-    internal static bool IsProtocolPurge(Transaction transaction, ulong chainId, ulong blockNumber)
+    /// <summary>Whether <paramref name="transaction"/> is the protocol purge of block <paramref name="blockNumber"/> on the chain of <paramref name="ecdsa"/>.</summary>
+    /// <remarks>
+    /// Field by field the executor's
+    /// <see href="https://github.com/Arkiv-Network/arkiv/blob/827a83b25b9ca23a78b586975fd1596c1de5cc4f/crates/arkiv-reth-executor/src/lib.rs#L698-L713">is_protocol_purge</see>;
+    /// its caller check is the recovered signer here, as a block's transactions may come without their senders.
+    /// </remarks>
+    internal static bool IsProtocolPurge(Transaction transaction, IEthereumEcdsa ecdsa, ulong blockNumber)
     {
         if (transaction.Type != TxType.EIP1559
-            || transaction.ChainId != chainId
+            || transaction.ChainId != ecdsa.ChainId
             || transaction.Nonce != blockNumber
             || transaction.To != Arkiv
             || transaction.GasLimit != GasLimit
@@ -47,8 +53,7 @@ public static class ArkivPurge
         }
 
         return transaction.Data.Span.StartsWith(Selector)
-            && transaction.Signature is not null
-            && new EthereumEcdsa(chainId).Verify(Sender, transaction);
+            && ecdsa.Verify(Sender, transaction);
     }
 
     public static Transaction Create(ulong chainId, ulong blockNumber, IReadOnlyList<Hash256> keys)

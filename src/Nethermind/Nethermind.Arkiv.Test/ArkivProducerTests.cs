@@ -53,7 +53,7 @@ public sealed class ArkivProducerTests
     private static readonly Address Recipient = ArkivHost.Keys[8].Address;
 
     /// <summary>The protocol purge's key, which arkiv-reth publishes as protocol material; the dev genesis does not fund its account.</summary>
-    private static readonly PrivateKey PurgeKey = new("8b3a350cf5c34c9194ca3a545d4b54b69356a5f5a39d9c7f94a17e5f7f9a6c31");
+    internal static readonly PrivateKey PurgeKey = new("8b3a350cf5c34c9194ca3a545d4b54b69356a5f5a39d9c7f94a17e5f7f9a6c31");
 
     // Explicit lists---------------------------------------------------------------------------------------------------
 

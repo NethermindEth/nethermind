@@ -12,6 +12,7 @@ using Nethermind.Core.Extensions;
 using Nethermind.Core.Messages;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Crypto;
 using Nethermind.Logging;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
@@ -25,6 +26,7 @@ public sealed class ArkivBlockValidatorTests
 {
     private const ulong ChainId = TestBlockchainIds.ChainId;
     private static readonly IReleaseSpec Spec = Prague.Instance;
+    private static readonly EthereumEcdsa Ecdsa = new(ChainId);
 
     [TestCase(TxType.AccessList)]
     [TestCase(TxType.EIP1559)]
@@ -163,8 +165,8 @@ public sealed class ArkivBlockValidatorTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(ArkivPurge.IsProtocolPurge(matching, ChainId, blockNumber), Is.True);
-            Assert.That(ArkivPurge.IsProtocolPurge(nearMatch, ChainId, blockNumber), Is.False);
+            Assert.That(ArkivPurge.IsProtocolPurge(matching, Ecdsa, blockNumber), Is.True);
+            Assert.That(ArkivPurge.IsProtocolPurge(nearMatch, Ecdsa, blockNumber), Is.False);
             Assert.That(
                 validator.IsWellFormedForBlock(matching, Spec, 30_000_000, blockNumber).AsBool(),
                 Is.True);
@@ -173,6 +175,49 @@ public sealed class ArkivBlockValidatorTests
                 Is.EqualTo(TxErrorMessages.IntrinsicGasTooLow));
             Assert.That(matching.SenderAddress, Is.EqualTo(ArkivPurge.Sender));
         }
+    }
+
+    /// <summary>
+    /// A purge that differs from the block's in one field is not the protocol purge, though the protocol key signed it;
+    /// nor is the block's own envelope signed with another key.
+    /// </summary>
+    [TestCase("none", ExpectedResult = true)]
+    [TestCase("type", ExpectedResult = false)]
+    [TestCase("chain id", ExpectedResult = false)]
+    [TestCase("nonce", ExpectedResult = false)]
+    [TestCase("destination", ExpectedResult = false)]
+    [TestCase("selector", ExpectedResult = false)]
+    [TestCase("gas limit", ExpectedResult = false)]
+    [TestCase("max fee", ExpectedResult = false)]
+    [TestCase("tip", ExpectedResult = false)]
+    [TestCase("value", ExpectedResult = false)]
+    [TestCase("access list", ExpectedResult = false)]
+    [TestCase("blob hashes", ExpectedResult = false)]
+    [TestCase("authorizations", ExpectedResult = false)]
+    [TestCase("signer", ExpectedResult = false)]
+    public bool Protocol_purge_differs_in_no_field(string difference)
+    {
+        const ulong blockNumber = 1;
+        Transaction purge = ArkivPurge.Create(ChainId, blockNumber, ManyKeys(1));
+        EthereumEcdsa signing = difference == "chain id" ? new(ChainId + 1) : Ecdsa;
+        switch (difference)
+        {
+            case "type": purge.Type = TxType.SetCode; purge.AuthorizationList = []; break;
+            case "nonce": purge.Nonce++; break;
+            case "destination": purge.To = TestItem.AddressB; break;
+            case "selector": purge.Data = (byte[])[.. purge.Data.Span[..3], 0, .. purge.Data.Span[4..]]; break;
+            case "gas limit": purge.GasLimit++; break;
+            case "max fee": purge.DecodedMaxFeePerGas -= 1; break;
+            case "tip": purge.GasPrice = 1; break;
+            case "value": purge.Value = 1; break;
+            case "access list": purge.AccessList = new AccessList.Builder().AddAddress(TestItem.AddressC).Build(); break;
+            case "blob hashes": purge.BlobVersionedHashes = [new byte[32]]; break;
+            case "authorizations": purge.AuthorizationList = [new AuthorizationTuple(0, TestItem.AddressA, 0, 0, 0, 0)]; break;
+        }
+        signing.Sign(difference == "signer" ? TestItem.PrivateKeyA : ArkivProducerTests.PurgeKey, purge);
+
+        Assert.That(Ecdsa.Verify(ArkivPurge.Sender, purge), Is.EqualTo(difference != "signer"), "signed by the protocol key");
+        return ArkivPurge.IsProtocolPurge(purge, Ecdsa, blockNumber);
     }
 
     /// <summary>

@@ -68,6 +68,7 @@ public class ArkivBlockProcessor(
         balManager)
 {
     private readonly ArkivTransactionValidator _admission = new(specProvider.ChainId);
+    private readonly EthereumEcdsa _ecdsa = new(specProvider.ChainId);
     private readonly ILogger _logger = logManager.GetClassLogger<ArkivBlockProcessor>();
     // The build being processed without ReadOnlyChain, from Produce to its FinalizeBlock.
     private KeptBuild? _keptBuild;
@@ -155,14 +156,13 @@ public class ArkivBlockProcessor(
     private IEnumerable<MempoolTransaction> Candidates(Transaction purge, IEnumerable<MempoolTransaction> candidates, BlockHeader header, IReleaseSpec spec)
     {
         yield return purge;
-        ulong chainId = _specProvider.ChainId;
         foreach (MempoolTransaction candidate in candidates)
         {
             Transaction tx = candidate.Transaction;
             // Another protocol purge for this block, such as a copy of the block's own: the executor skips a protocol
             // purge's sender checks, so it would run a second time. Any other call, from that address or not, is an
             // ordinary candidate: a user's purgeExpired call is refused by the executor and skipped.
-            if (ArkivPurge.IsProtocolPurge(tx, chainId, header.Number)) continue;
+            if (ArkivPurge.IsProtocolPurge(tx, _ecdsa, header.Number)) continue;
             ValidationResult admission = _admission.IsWellFormedForBlock(tx, spec, header.GasLimit, header.Number);
             if (!admission.AsBool())
             {

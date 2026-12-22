@@ -6,6 +6,7 @@ using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.Messages;
 using Nethermind.Core.Specs;
+using Nethermind.Crypto;
 using Nethermind.Logging;
 using Nethermind.TxPool;
 
@@ -73,12 +74,12 @@ public sealed class ArkivBlockValidator : BlockValidator
 /// </summary>
 internal sealed class ArkivTransactionValidator : ITxValidator
 {
-    private readonly ulong _chainId;
+    private readonly EthereumEcdsa _ecdsa;
     private readonly TxValidator _validator;
 
     public ArkivTransactionValidator(ulong chainId)
     {
-        _chainId = chainId;
+        _ecdsa = new(chainId);
         _validator = new(chainId);
         ExpectedChainIdTxValidator expectedChainId = new(chainId);
 
@@ -166,7 +167,7 @@ internal sealed class ArkivTransactionValidator : ITxValidator
     {
         ValidationResult result = _validator.IsWellFormed(transaction, releaseSpec, blockGasLimit, TxValidationOptions.None);
         if (result.Error == TxErrorMessages.IntrinsicGasTooLow
-            && ArkivPurge.IsProtocolPurge(transaction, _chainId, blockNumber))
+            && ArkivPurge.IsProtocolPurge(transaction, _ecdsa, blockNumber))
         {
             transaction.SenderAddress = ArkivPurge.Sender;
             result = ValidationResult.Success;
