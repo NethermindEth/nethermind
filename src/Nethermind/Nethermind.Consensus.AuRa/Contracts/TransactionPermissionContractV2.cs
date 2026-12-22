@@ -21,7 +21,7 @@ namespace Nethermind.Consensus.AuRa.Contracts
         protected override (ITransactionPermissionContract.TxPermissions, bool) CallAllowedTxTypes(BlockHeader parentHeader, Transaction tx, out bool toIsContract)
         {
             Address to = tx.To ?? Address.Zero;
-            (uint permissions, bool shouldCache) = Constant.Call(parentHeader, AllowedTxTypesFunction, (tx.SenderAddress, to, tx.Value), to, out toIsContract);
+            (uint permissions, bool shouldCache) = Constant.Call(parentHeader, AllowedTxTypesFunction, (tx.SenderAddress!, to, tx.Value), to, out toIsContract);
             return ((ITransactionPermissionContract.TxPermissions)permissions, shouldCache);
         }
 

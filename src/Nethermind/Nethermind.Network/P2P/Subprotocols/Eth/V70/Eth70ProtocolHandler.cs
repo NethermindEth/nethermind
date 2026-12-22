@@ -46,6 +46,7 @@ public class Eth70ProtocolHandler : Eth69ProtocolHandler, IStaticProtocolInfo
     private readonly MessageDictionary<GetReceiptsMessage70, ReceiptsMessage70> _receiptsRequests70;
     private readonly ISpecProvider _specProvider;
 
+    /// <summary>Signature kept for handlers built against the earlier contract; uses the system clock.</summary>
     public Eth70ProtocolHandler(
         ISession session,
         IMessageSerializationService serializer,
@@ -58,9 +59,28 @@ public class Eth70ProtocolHandler : Eth69ProtocolHandler, IStaticProtocolInfo
         ILogManager logManager,
         ITxPoolConfig txPoolConfig,
         IChainHeadSpecProvider specProvider,
-        ITxGossipPolicy? transactionsGossipPolicy = null)
+        ITxGossipPolicy? transactionsGossipPolicy)
+        : this(session, serializer, nodeStatsManager, syncServer, backgroundTaskScheduler, txPool, gossipPolicy, forkInfo, logManager,
+            txPoolConfig, specProvider, transactionsGossipPolicy, TimeProvider.System)
+    {
+    }
+
+    public Eth70ProtocolHandler(
+        ISession session,
+        IMessageSerializationService serializer,
+        INodeStatsManager nodeStatsManager,
+        ISyncServer syncServer,
+        IBackgroundTaskScheduler backgroundTaskScheduler,
+        ITxPool txPool,
+        IGossipPolicy gossipPolicy,
+        IForkInfo forkInfo,
+        ILogManager logManager,
+        ITxPoolConfig txPoolConfig,
+        IChainHeadSpecProvider specProvider,
+        ITxGossipPolicy? transactionsGossipPolicy = null,
+        TimeProvider? timeProvider = null)
         : base(session, serializer, nodeStatsManager, syncServer, backgroundTaskScheduler, txPool,
-            gossipPolicy, forkInfo, logManager, txPoolConfig, specProvider, transactionsGossipPolicy)
+            gossipPolicy, forkInfo, logManager, txPoolConfig, specProvider, transactionsGossipPolicy, timeProvider)
     {
         _specProvider = specProvider ?? throw new ArgumentNullException(nameof(specProvider));
         _receiptsRequests70 = new MessageDictionary<GetReceiptsMessage70, ReceiptsMessage70>(this);
@@ -133,7 +153,7 @@ public class Eth70ProtocolHandler : Eth69ProtocolHandler, IStaticProtocolInfo
                 long requestedStartIndex = blockIndex == 0 ? getReceiptsMessage.FirstBlockReceiptIndex : 0;
                 if (requestedStartIndex < 0 || requestedStartIndex > receiptCount)
                 {
-                    throw new SubprotocolException($"Invalid firstBlockReceiptIndex {requestedStartIndex} for block receipts length {receiptCount}");
+                    throw new InvalidPeerRequestException($"Invalid firstBlockReceiptIndex {requestedStartIndex} for block receipts length {receiptCount}");
                 }
 
                 int startIndex = (int)requestedStartIndex;
@@ -149,7 +169,7 @@ public class Eth70ProtocolHandler : Eth69ProtocolHandler, IStaticProtocolInfo
 
                     if (receiptCount == 0 && startIndex != 0)
                     {
-                        throw new SubprotocolException($"Invalid firstBlockReceiptIndex {startIndex} for empty receipts block");
+                        throw new InvalidPeerRequestException($"Invalid firstBlockReceiptIndex {startIndex} for empty receipts block");
                     }
 
                     KeepReceipts(buffer, blocks, blockStart, buffer.Count, 0);

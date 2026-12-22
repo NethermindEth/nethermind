@@ -44,8 +44,11 @@ public class AuRaChainSpecEngineParameters : IChainSpecEngineParameters
 
     public ulong ValidateStepTransition { get; set; }
 
+    /// <summary>First block that requires a canonical seal recovery byte. The default leaves the rule inactive.</summary>
+    public ulong? CanonicalSealTransition { get; set; }
+
     [JsonPropertyName("Validators")]
-    public AuRaValidatorJson ValidatorsJson { get; set; }
+    public AuRaValidatorJson? ValidatorsJson { get; set; }
 
     public IDictionary<ulong, Address> RandomnessContractAddress { get; set; } = new Dictionary<ulong, Address>();
 
@@ -72,14 +75,14 @@ public class AuRaChainSpecEngineParameters : IChainSpecEngineParameters
         }
     }
 
-    public Address WithdrawalContractAddress { get; set; }
+    public Address? WithdrawalContractAddress { get; set; }
 
     private AuRaParameters.Validator? _validators;
 
     [JsonIgnore]
     public AuRaParameters.Validator Validators
     {
-        get => _validators ??= LoadValidator(ValidatorsJson);
+        get => _validators ??= LoadValidator(ValidatorsJson ?? throw new InvalidOperationException("AuRa chainspec has no validators."));
     }
 
     public void ApplyToReleaseSpec(ReleaseSpec spec, ulong startBlock, ulong? startTimestamp)
@@ -88,7 +91,8 @@ public class AuRaChainSpecEngineParameters : IChainSpecEngineParameters
         spec.Eip158IgnoredAccount = Address.SystemUser;
     }
 
-    public void AddTransitions(SortedSet<ulong> blockNumbers, SortedSet<ulong> timestamps) => timestamps.AddRange(RewriteBytecodeTimestamp.Keys);
+    public void AddTransitions(SortedSet<ulong> blockNumbers, SortedSet<ulong> timestamps) =>
+        timestamps.AddRange(RewriteBytecodeTimestamp.Keys);
 
     static AuRaParameters.Validator LoadValidator(AuRaValidatorJson validatorJson, int level = 0)
     {
@@ -100,10 +104,10 @@ public class AuRaChainSpecEngineParameters : IChainSpecEngineParameters
                 validator.Addresses = validatorJson.List;
                 break;
             case AuRaParameters.ValidatorType.Contract:
-                validator.Addresses = [validatorJson.SafeContract];
+                validator.Addresses = [validatorJson.SafeContract!];
                 break;
             case AuRaParameters.ValidatorType.ReportingContract:
-                validator.Addresses = [validatorJson.Contract];
+                validator.Addresses = [validatorJson.Contract!];
                 break;
             case AuRaParameters.ValidatorType.Multi:
                 if (level != 0) throw new ArgumentException("AuRa multi validator cannot be inner validator.");
@@ -142,11 +146,11 @@ public class AuRaChainSpecEngineParameters : IChainSpecEngineParameters
                     {
                         throw new ArgumentException("Cannot deserialize BlockReward.");
                     }
-                    ulong key = ulong.Parse(reader.GetString());
+                    ulong key = ulong.Parse(reader.GetString()!);
                     reader.Read();
                     if (reader.TokenType == JsonTokenType.String)
                     {
-                        value.Add(key, long.Parse(reader.GetString()));
+                        value.Add(key, long.Parse(reader.GetString()!));
                     }
                     else if (reader.TokenType == JsonTokenType.Number)
                     {

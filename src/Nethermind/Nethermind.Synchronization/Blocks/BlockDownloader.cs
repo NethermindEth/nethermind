@@ -257,11 +257,13 @@ namespace Nethermind.Synchronization.Blocks
                         return null;
                     }
 
+                    entry.PeerInfo?.RecordServedHead(currentBlock.Number);
                     GC.KeepAlive(entry.ParentHeader); // ParentHeader is used with `Header.MaybeParent` to ensure reference is kept.
 
                     bool shouldProcess = entry.Header.Number > lastInsertedBlock;
                     if (SuggestBlock(entry.PeerInfo, currentBlock, blockIndex == 0, shouldProcess, ShouldDownloadReceipts(entry.Header, shouldProcess), entry.Receipts))
                     {
+                        entry.PeerInfo?.SyncPeer.NotifyUsefulSyncResponse();
                         blocksSynced++;
                     }
                 }
@@ -650,6 +652,7 @@ namespace Nethermind.Synchronization.Blocks
 
         public SyncResponseHandlingResult HandleResponse(BlocksRequest response, PeerInfo? peer)
         {
+            response.VerifiedProgressContexts = AllocationContexts.None;
             using BlocksRequest _ = response;
             SyncResponseHandlingResult result = SyncResponseHandlingResult.OK;
             BlockBody?[]? bodies;
@@ -763,11 +766,13 @@ namespace Nethermind.Synchronization.Blocks
                     entry.PeerInfo = peer;
                     blocks.Add(block);
                     bodiesCount++;
+                    peer?.RecordHistoryData(AllocationContexts.Bodies, block.Number);
                 }
             }
 
             int bodyIndex = firstBodyMismatch;
             Hash256? rejectedBodyTxRoot = null;
+            BlockBodyValidationCache bodyCache = default;
             for (int i = firstBodyMismatch; i < requestedBodiesCount; i++)
             {
                 BlockHeader header = response.BodiesRequests[i];
@@ -784,17 +789,18 @@ namespace Nethermind.Synchronization.Blocks
                 {
                     bodyIndex++;
                     rejectedBodyTxRoot = null;
+                    bodyCache = default;
                     entry?.RetryBlockRequest();
                     continue;
                 }
 
                 string? bodyError = null;
                 bool bodyFitsHeader = (rejectedBodyTxRoot is null || rejectedBodyTxRoot == header.TxRoot)
-                                      && _blockValidator.ValidateBodyAgainstHeader(header, body, out bodyError);
+                                      && _blockValidator.ValidateBodyAgainstHeader(header, body, ref bodyCache, out bodyError);
                 if (!bodyFitsHeader)
                 {
                     if (_logger.IsTrace) _logger.Trace($"Body {bodyIndex} from {peer:hide} does not fit {header.ToString(BlockHeader.Format.Short)}: {bodyError ?? "tx root differs"}");
-                    rejectedBodyTxRoot ??= TxTrie.CalculateRoot(body.Transactions);
+                    rejectedBodyTxRoot ??= bodyCache.GetTxRoot(body);
                     entry?.RetryBlockRequest();
                     continue;
                 }
@@ -805,11 +811,13 @@ namespace Nethermind.Synchronization.Blocks
                     else undecodableBodyFits = true;
                     bodyIndex++;
                     rejectedBodyTxRoot = null;
+                    bodyCache = default;
                     continue;
                 }
 
                 bodyIndex++;
                 rejectedBodyTxRoot = null;
+                bodyCache = default;
                 if (entry is null)
                 {
                     continue;
@@ -825,6 +833,7 @@ namespace Nethermind.Synchronization.Blocks
                 entry.PeerInfo = peer;
                 blocks.Add(block);
                 bodiesCount++;
+                peer?.RecordHistoryData(AllocationContexts.Bodies, block.Number);
             }
 
             if (undecodableBodyFits)
@@ -918,6 +927,7 @@ namespace Nethermind.Synchronization.Blocks
                                 item.Entry.Receipts = item.Receipts;
                                 item.Entry.PeerInfo = peer;
                                 receiptsCount++;
+                                peer?.RecordHistoryData(AllocationContexts.Receipts, header.Number);
                                 break;
                         }
                     }
@@ -980,6 +990,9 @@ namespace Nethermind.Synchronization.Blocks
                 }
             }
 
+            if (bodiesCount > 0) response.VerifiedProgressContexts |= AllocationContexts.Bodies;
+            if (receiptsCount > 0) response.VerifiedProgressContexts |= AllocationContexts.Receipts;
+            if (blockAccessListsCount > 0) response.VerifiedProgressContexts |= AllocationContexts.BlockAccessLists;
             HandleSyncRequestResult(response.DownloadTask, peer);
 
             return result;
@@ -1342,12 +1355,13 @@ namespace Nethermind.Synchronization.Blocks
         {
             void UpdatePeerInfo(PeerInfo? peer, BlockHeader header)
             {
-                if (peer?.SyncPeer is not null && header.Hash is not null && _blockTree.GetTotalDifficulty(header) is { } totalDifficulty
-                    && _betterPeerStrategy.Compare((totalDifficulty, header.Number), peer.SyncPeer) > 0)
+                if (peer?.SyncPeer is not { } syncPeer || header.Hash is null || _blockTree.GetTotalDifficulty(header) is not { } totalDifficulty) return;
+                Hash256? expectedHash = syncPeer.HeadHash;
+                ulong expectedNumber = syncPeer.HeadNumber;
+                if (_betterPeerStrategy.Compare((totalDifficulty, header.Number), syncPeer) > 0
+                    && syncPeer.TrySetHead(expectedHash, expectedNumber, header.Hash, header.Number))
                 {
-                    peer.SyncPeer.TotalDifficulty = totalDifficulty;
-                    peer.SyncPeer.HeadNumber = header.Number;
-                    peer.SyncPeer.HeadHash = header.Hash;
+                    syncPeer.TotalDifficulty = totalDifficulty;
                 }
             }
             string DescribePeer() => SensitiveLogMasking.Enabled ? "[redacted]" : peerInfo?.ToString() ?? string.Empty;

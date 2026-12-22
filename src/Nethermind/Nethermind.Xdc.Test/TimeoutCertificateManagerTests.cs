@@ -43,9 +43,23 @@ public class TimeoutCertificateManagerTests
     }
 
     [Test]
+    public void VerifyTC_RequiresSignatureBeforeLookingUpSnapshot()
+    {
+        TimeoutCertificateManager manager = BuildTimeoutCertificateManager();
+        TimeoutCertificate tc = new(1, [], 0);
+
+        bool valid = manager.VerifyTimeoutCertificate(tc, out string? error);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(valid, Is.False);
+            Assert.That(error, Is.EqualTo("Timeout certificate must have a signature."));
+        }
+    }
+
+    [Test]
     public void VerifyTC_SnapshotMissing_ReturnsFalse()
     {
-        TimeoutCertificate tc = new(1, Array.Empty<Signature>(), 0);
+        TimeoutCertificate tc = new(1, [TestItem.RandomSignatureA], 0);
         ISnapshotManager snapshotManager = Substitute.For<ISnapshotManager>();
         snapshotManager.GetSnapshotByGapNumber(Arg.Any<ulong>())
                     .Returns((Snapshot?)null);
@@ -77,7 +91,7 @@ public class TimeoutCertificateManagerTests
     [Test]
     public void VerifyTC_EmptyCandidates_ReturnsFalse()
     {
-        TimeoutCertificate tc = new(1, Array.Empty<Signature>(), 0);
+        TimeoutCertificate tc = new(1, [TestItem.RandomSignatureA], 0);
         ISnapshotManager snapshotManager = Substitute.For<ISnapshotManager>();
         snapshotManager.GetSnapshotByGapNumber(Arg.Any<ulong>())
             .Returns(new Snapshot(0, Hash256.Zero, Array.Empty<Address>()));
@@ -173,7 +187,8 @@ public class TimeoutCertificateManagerTests
         Address[] candidates = keys.Select(k => k.Address).ToArray();
         TimeoutCertificateManager tcManager = BuildVerifyingManager(candidates, candidates[1..]);
 
-        bool ok = tcManager.VerifyTimeoutCertificate(BuildTimeoutCertificate(keys), out string? err);
+        // As many signatures as masternodes, so the non-masternode signer is what fails.
+        bool ok = tcManager.VerifyTimeoutCertificate(BuildTimeoutCertificate(keys[..^1]), out string? err);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(ok, Is.False);
@@ -181,13 +196,32 @@ public class TimeoutCertificateManagerTests
         }
     }
 
-    private static TimeoutCertificateManager BuildVerifyingManager(Address[] candidates, Address[] masternodes)
+    [Test]
+    public void VerifyTC_SignerNotCandidate_RejectedBeforeEpochLookup()
+    {
+        PrivateKey[] keys = new PrivateKeyGenerator().Generate(20).ToArray();
+        Address[] candidates = keys[1..].Select(k => k.Address).ToArray();
+        TimeoutCertificateManager tcManager = BuildVerifyingManager(candidates, candidates, out IEpochSwitchManager epochSwitchManager);
+
+        bool ok = tcManager.VerifyTimeoutCertificate(BuildTimeoutCertificate(keys[..^1]), out string? err);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ok, Is.False);
+            Assert.That(err, Does.Contain("invalid signature"));
+            Assert.That(epochSwitchManager.ReceivedCalls(), Is.Empty);
+        }
+    }
+
+    private static TimeoutCertificateManager BuildVerifyingManager(Address[] candidates, Address[] masternodes) =>
+        BuildVerifyingManager(candidates, masternodes, out _);
+
+    private static TimeoutCertificateManager BuildVerifyingManager(Address[] candidates, Address[] masternodes, out IEpochSwitchManager epochSwitchManager)
     {
         ISnapshotManager snapshotManager = Substitute.For<ISnapshotManager>();
         snapshotManager.GetSnapshotByGapNumber(Arg.Any<ulong>())
             .Returns(new Snapshot(0, Hash256.Zero, candidates));
 
-        IEpochSwitchManager epochSwitchManager = Substitute.For<IEpochSwitchManager>();
+        epochSwitchManager = Substitute.For<IEpochSwitchManager>();
         EpochSwitchInfo epochSwitchInfo = new(masternodes, [], [], new BlockRoundInfo(Hash256.Zero, 1, 10));
         epochSwitchManager
             .GetEpochSwitchInfo(Arg.Any<XdcBlockHeader>())

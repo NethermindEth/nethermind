@@ -54,6 +54,7 @@ namespace Nethermind.Blockchain.Tracing;
 [JsonSerializable(typeof(IReadOnlyCollection<ParityLikeTxTrace>))]
 [JsonSerializable(typeof(IReadOnlyCollection<GethLikeTxTrace>))]
 [JsonSerializable(typeof(TxReceipt[]))]
+[JsonSerializable(typeof(IReadOnlyList<TxReceipt>))]
 [JsonSerializable(typeof(UInt256?))]
 [JsonSerializable(typeof(byte[][]))]
 [JsonSerializable(typeof(Dictionary<ValueHash256, byte[]>))]

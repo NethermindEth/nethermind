@@ -1079,6 +1079,7 @@ public class SocketRlpxConnectionTests
             Session = Substitute.For<ISession>();
             Session.Node.Returns(new Node(TestItem.PublicKeyB, "127.0.0.1", 30303, isStatic: privileged));
             Session.RemoteNodeId.Returns(TestItem.PublicKeyB);
+            Session.InboundReceipts.Returns(new PacketReceiptTracker());
             Session.When(static s => s.ReceiveMessage(Arg.Any<ZeroPacket>())).Do(call =>
             {
                 ZeroPacket packet = call.Arg<ZeroPacket>();
