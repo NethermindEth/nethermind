@@ -9,6 +9,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json.Serialization;
+using System.Threading;
 using Microsoft.Extensions.ObjectPool;
 using Nethermind.Core.Buffers;
 using Nethermind.Core.Crypto;
@@ -190,6 +191,7 @@ namespace Nethermind.Core
                     ClearPreHash();
                     IntrinsicGasMemo = null;
                     FrameSigHash = null;
+                    FullHash = null;
                     _hash = value;
                 }
             }
@@ -216,6 +218,7 @@ namespace Nethermind.Core
             _hash = null;
             IntrinsicGasMemo = null;
             FrameSigHash = null;
+            FullHash = null;
 
             int size = transactionSequence.Length;
             _preHashMemoryOwner = MemoryPool<byte>.Shared.Rent(size);
@@ -229,6 +232,7 @@ namespace Nethermind.Core
             _hash = null;
             IntrinsicGasMemo = null;
             FrameSigHash = null;
+            FullHash = null;
             _preHash = transactionSequence;
             _preHashMemoryOwner = preHashMemoryOwner;
         }
@@ -292,12 +296,15 @@ namespace Nethermind.Core
             public TxFrame[]? Frames;
             public UInt256[]? NonceKeys;
             public Hash256? SigHash;
+            public Hash256? FullHash;
             public (int ZeroBytes, int NonZeroBytes) FrameCalldataStats;
 
             public FrameData Copy() => (FrameData)MemberwiseClone();
         }
 
         private FrameData? _frameData;
+
+        private FrameData EnsureFrameData() => _frameData ?? Interlocked.CompareExchange(ref _frameData, new FrameData(), null) ?? _frameData!;
 
         /// <summary>
         /// List of frames of a frame transaction.
@@ -308,7 +315,7 @@ namespace Nethermind.Core
             get => _frameData?.Frames;
             set
             {
-                if (value is not null || _frameData is not null) (_frameData ??= new()).Frames = value;
+                if (value is not null || _frameData is not null) EnsureFrameData().Frames = value;
             }
         }
 
@@ -320,7 +327,18 @@ namespace Nethermind.Core
             get => _frameData?.SigHash;
             internal set
             {
-                if (value is not null || _frameData is not null) (_frameData ??= new()).SigHash = value;
+                if (value is not null || _frameData is not null) EnsureFrameData().SigHash = value;
+            }
+        }
+
+        /// <summary>The EIP-8141 full hash, <c>keccak(FRAME_TX_TYPE || rlp(payload))</c>, memoized once computed.</summary>
+        /// <remarks>Dropped with <see cref="FrameSigHash"/>. Read it through <c>FrameTxHash.GetFullHash</c>, which computes it when absent.</remarks>
+        public Hash256? FullHash
+        {
+            get => _frameData?.FullHash;
+            internal set
+            {
+                if (value is not null || _frameData is not null) EnsureFrameData().FullHash = value;
             }
         }
 
@@ -343,7 +361,7 @@ namespace Nethermind.Core
             get => _frameData?.NonceKeys;
             set
             {
-                if (value is not null || _frameData is not null) (_frameData ??= new()).NonceKeys = value;
+                if (value is not null || _frameData is not null) EnsureFrameData().NonceKeys = value;
             }
         }
 
@@ -354,7 +372,7 @@ namespace Nethermind.Core
             get => _frameData?.FrameCalldataStats ?? default;
             set
             {
-                if (value != default || _frameData is not null) (_frameData ??= new()).FrameCalldataStats = value;
+                if (value != default || _frameData is not null) EnsureFrameData().FrameCalldataStats = value;
             }
         }
 
@@ -509,7 +527,11 @@ namespace Nethermind.Core
             tx._size = _size;
             tx.AuthorizationList = AuthorizationList;
             tx._frameData = _frameData?.Copy();
-            if (!copyHash) tx.FrameSigHash = null;
+            if (!copyHash)
+            {
+                tx.FrameSigHash = null;
+                tx.FullHash = null;
+            }
         }
 
         /// <summary>A copy of this transaction, of its runtime type and with its hash.</summary>

@@ -159,6 +159,7 @@ public class XdcModule : Module
 
             .RegisterSingletonJsonRpcModule<IXdcRpcModule, XdcRpcModule>()
             .RegisterSingletonJsonRpcModule<IXdcExtendedEthRpcModule, XdcExtendedEthModule>()
+            .AddSingleton<IMasternodeRpcEpochs, MasternodeRpcEpochs>()
             .RegisterSingletonJsonRpcModule<IXdcMasternodeEthRpcModule, XdcMasternodeEthModule>()
             .OnBuild(static _ => XdcBlockParameterConverter.Register());
 
