@@ -57,10 +57,7 @@ public class ArkivBlockResultTests
         Assert.That(allocated, Is.LessThan(64 * 1024));
     }
 
-    /// <summary>
-    /// The library's buffer goes back to it once, with the length it gave: after a copy, with a failing status, and
-    /// when it is longer than an array holds, which is refused before any byte is read.
-    /// </summary>
+    /// <summary>Also with a failing status, and when it is longer than an array holds, which is refused before any byte is read.</summary>
     [Test]
     public void Releases_a_native_buffer_once_whatever_it_holds()
     {
@@ -89,10 +86,7 @@ public class ArkivBlockResultTests
         }
     }
 
-    /// <summary>
-    /// A result as the library encodes it, with the offset of each count: two receipts (one with a log of two topics and
-    /// three data bytes), one account, and two entities, one of them gone.
-    /// </summary>
+    /// <summary>A result as the library encodes it, with the offset of each count.</summary>
     private static byte[] Layout(out Dictionary<string, int> counts)
     {
         List<byte> bytes = [];

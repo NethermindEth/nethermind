@@ -19,7 +19,6 @@ using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Stateless;
 using Nethermind.Core;
 using Nethermind.Core.Authentication;
-using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
 using Nethermind.Facade.Eth.RpcTransaction;
 using Nethermind.Int256;
@@ -38,21 +37,11 @@ using NUnit.Framework;
 
 namespace Nethermind.Arkiv.Test;
 
-/// <summary>
-/// An Arkiv node builds no execution witness: a block's state root is GolemDB's commitment, which the account-trie walk
-/// of a witness cannot prove. The witness methods and endpoints are not advertised, over JSON-RPC or SSZ-REST, and every
-/// way to a witness is refused with one message that says so.
-/// </summary>
+/// <summary>A block's state root is GolemDB's commitment, which no walk of the account trie proves: every way to a witness is refused with one message.</summary>
 [TestFixture]
 public class ArkivWitnessTests
 {
-    private static readonly PrivateKey Sender = ArkivHost.Keys[0];
-    private static readonly Address Recipient = ArkivHost.Keys[8].Address;
-
-    /// <summary>
-    /// <c>engine_exchangeCapabilities</c> lists no witness method or endpoint, the plain methods stay, and the block
-    /// processor does not capture witnesses, which it does when the witness method is advertised.
-    /// </summary>
+    /// <summary>The block processor captures witnesses when the witness method is advertised.</summary>
     [Test]
     public async Task The_witness_methods_are_not_advertised_and_no_witness_is_captured()
     {
@@ -67,16 +56,11 @@ public class ArkivWitnessTests
         }
     }
 
-    /// <summary>
-    /// <c>engine_newPayloadWithWitnessV4</c> is refused for a payload the node holds, and for a new one, which the refusal
-    /// leaves unprocessed: <c>engine_newPayloadV4</c> imports it as before.
-    /// </summary>
-    [TestCase(true, TestName = "The_engine_witness_method_is_refused(known payload)")]
-    [TestCase(false, TestName = "The_engine_witness_method_is_refused(new payload)")]
-    public async Task The_engine_witness_method_is_refused(bool known)
+    [Test]
+    public async Task The_engine_witness_method_is_refused_and_leaves_a_new_payload_unprocessed([Values] bool known)
     {
         await using ArkivHost host = await ArkivHost.Start();
-        Block block = known ? await host.ProduceAndImport(Transfer()) : await host.Produce(Transfer());
+        Block block = known ? await host.ProduceAndImport(ArkivHost.Transfer()) : await host.Produce(ArkivHost.Transfer());
 
         using ResultWrapper<NewPayloadWithWitnessV1Result> answer = await host.Engine.engine_newPayloadWithWitnessV4(
             ExecutionPayloadV3.Create(block), [], block.ParentBeaconBlockRoot, block.ExecutionRequests ?? []);
@@ -91,23 +75,18 @@ public class ArkivWitnessTests
         if (!known) Assert.That((await host.NewPayload(block)).Status, Is.EqualTo(PayloadStatus.Valid), "the plain method imports it");
     }
 
-    /// <summary>
-    /// The other ways to a witness of an imported block are refused with the same code and message, which the JSON-RPC
-    /// service answers an <see cref="RpcErrorException"/> with: <c>debug_executionWitness</c>, <c>proof_call</c>, and
-    /// the witness builder of the Engine API's SSZ witness endpoints.
-    /// </summary>
     [TestCase("debug_executionWitness")]
     [TestCase("proof_call")]
     [TestCase("payload witness builder")]
     public async Task Every_other_way_to_a_witness_is_refused(string path)
     {
         await using ArkivHost host = await ArkivHost.Start();
-        Block block = await host.ProduceAndImport(Transfer());
+        Block block = await host.ProduceAndImport(ArkivHost.Transfer());
         Action witness = path switch
         {
             "debug_executionWitness" => () => host.Container.Resolve<IRpcModuleFactory<IDebugRpcModule>>().Create().debug_executionWitness(new BlockParameter(block.Number)),
             "proof_call" => () => host.Container.Resolve<IRpcModuleFactory<IProofRpcModule>>().Create()
-                .proof_call(new LegacyTransactionForRpc { To = Recipient }, new BlockParameter(block.Number)).Dispose(),
+                .proof_call(new LegacyTransactionForRpc { To = ArkivHost.FeeRecipient }, new BlockParameter(block.Number)).Dispose(),
             _ => () => host.Container.Resolve<BlockWitnessGenerator>().Generate(block),
         };
 
@@ -120,18 +99,14 @@ public class ArkivWitnessTests
     }
 
     /// <summary>
-    /// Over SSZ-REST, <c>GET /engine/v1/capabilities</c> lists no witness resource and keeps the others, and an
-    /// authenticated <c>GET payloads/{payload_id}/witness</c> in a supported wire fork, which reaches the endpoint's
-    /// handler, answers the refusal <c>POST payloads/witness</c> answers (HTTP 404, method-not-found) before the payload
-    /// is looked up. The control is the stock configurer alone over this Arkiv node's container: it lists both witness
-    /// resources and reaches the node's witness builder, which refuses, so it answers a generic server error (HTTP 500).
-    /// A node without the Arkiv plugin builds the witness with its own stock factory instead.
+    /// The control is the stock configurer alone over the same node: it lists both witness resources and reaches the
+    /// node's witness builder, whose refusal it answers as a server error.
     /// </summary>
     [Test]
     public async Task The_SSZ_witness_endpoints_are_not_advertised_and_refused()
     {
         await using ArkivHost host = await ArkivHost.Start();
-        Block block = await host.Produce(Transfer());
+        Block block = await host.Produce(ArkivHost.Transfer());
         SszMiddleware arkiv = SszEndpoints(block, host.Container.Resolve<IJsonRpcServiceConfigurer[]>());
         SszMiddleware stock = SszEndpoints(block, [new SszMiddlewareConfigurer(host.Container)]);
 
@@ -162,10 +137,7 @@ public class ArkivWitnessTests
 
     private const int EnginePort = 8551;
 
-    /// <summary>
-    /// The SSZ-REST middleware as the JSON-RPC web host composes it from <paramref name="configurers"/>, on an
-    /// authenticated engine port, with a payload build that holds <paramref name="block"/>.
-    /// </summary>
+    /// <summary>The SSZ-REST middleware as the web host composes it from <paramref name="configurers"/>, with a payload build that holds <paramref name="block"/>.</summary>
     private static SszMiddleware SszEndpoints(Block block, IEnumerable<IJsonRpcServiceConfigurer> configurers)
     {
         ServiceCollection services = [];
@@ -201,16 +173,4 @@ public class ArkivWitnessTests
         await middleware.InvokeAsync(context);
         return (context.Response.StatusCode, Encoding.UTF8.GetString(response.ToArray()));
     }
-
-    private static Transaction Transfer() => Build.A.Transaction
-        .WithType(TxType.EIP1559)
-        .WithChainId(ArkivHost.ChainId)
-        .WithNonce(0)
-        .WithTo(Recipient)
-        .WithValue(5)
-        .WithGasLimit(21_000)
-        .WithMaxFeePerGas(10 * Unit.GWei)
-        .WithMaxPriorityFeePerGas(Unit.GWei)
-        .SignedAndResolved(ArkivHost.Ecdsa, Sender)
-        .TestObject;
 }

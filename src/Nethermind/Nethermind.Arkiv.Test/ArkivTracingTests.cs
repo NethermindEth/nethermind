@@ -14,7 +14,6 @@ using Nethermind.Arkiv.Execution;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Core;
 using Nethermind.Core.Memory;
-using Nethermind.Core.Test.Builders;
 using Nethermind.JsonRpc;
 using Nethermind.JsonRpc.Modules;
 using Nethermind.JsonRpc.Modules.DebugModule;
@@ -28,12 +27,7 @@ using Testably.Abstractions;
 
 namespace Nethermind.Arkiv.Test;
 
-/// <summary>
-/// Tracing on the node as the Runner composes it (<see cref="ArkivHost"/>): <c>debug_trace*</c> and <c>trace_*</c>
-/// replay a block, or a transaction in it, on their own block processor, outside Arkiv's block processing, and an Arkiv
-/// transaction is no EVM execution to replay, so each replay is refused before any of it runs. Each request goes through
-/// the node's JSON-RPC service, and each answer is read whole as the server writes it, a streamed one as it streams.
-/// </summary>
+/// <summary><c>debug_trace*</c> and <c>trace_*</c> replay a block outside Arkiv's block processing, and an Arkiv transaction is no EVM execution to replay.</summary>
 [TestFixture]
 [NonParallelizable]
 public sealed class ArkivTracingTests
@@ -49,20 +43,17 @@ public sealed class ArkivTracingTests
     ];
 
     /// <summary>
-    /// Every replay answers with the refusal alone, at the head and below it, streamed or not, with struct logs or the
-    /// call tracer: no entry of a transaction's trace, no other error. That holds for a block given whole under the
-    /// head's header with the block's own body, a body without its protocol purge, and no transaction at all, where a
-    /// replay that ran would reach the block's withdrawal requests. The calls Arkiv's executor serves answer as before.
+    /// The refusal is the whole answer, also for a block given under the head's header with a body it never had: with no
+    /// transaction at all, a replay that ran would reach the block's withdrawal requests.
     /// </summary>
     [Test]
     public async Task Replays_are_refused_before_any_of_them_runs_at_the_head_and_below_it()
     {
         await using ArkivHost host = await ArkivHost.Start();
-        Transaction transfer = Transfer(0);
+        Transaction transfer = ArkivHost.Transfer();
         Block first = await host.ProduceAndImport(transfer);
         host.Container.Resolve<IBadBlockStore>().Insert(first);
         string number = $"0x{first.Number:x}", block = first.Hash!.ToString(), transaction = transfer.Hash!.ToString();
-        // The head's own header, so its hash, over its body and over bodies it never had.
         Dictionary<string, string> bodies = new()
         {
             ["its own body"] = Raw(first),
@@ -117,7 +108,7 @@ public sealed class ArkivTracingTests
             Assert.That(notRefused, Is.Empty);
             foreach (string position in new[] { "at the head", "below the head" })
             {
-                // Arkiv's executor answers the call and its estimate; a simulation is not supported, as before.
+                // A simulation is not supported.
                 Assert.That(calls[$"eth_call {position}"], Is.EqualTo("""{"jsonrpc":"2.0","result":"0x","id":1}"""), position);
                 Assert.That(calls[$"eth_estimateGas {position}"], Is.EqualTo("""{"jsonrpc":"2.0","result":"0x5208","id":1}"""), position);
                 Assert.That(calls[$"eth_simulateV1 {position}"], Is.EqualTo("""{"jsonrpc":"2.0","error":{"code":-32603,"message":"Internal error"},"id":1}"""), position);
@@ -126,10 +117,8 @@ public sealed class ArkivTracingTests
     }
 
     /// <summary>
-    /// Why <paramref name="answer"/>, a whole response as the server wrote it, is not the refusal alone; null when it is.
-    /// The refusal is an error of its own (<c>-32000</c>), or, where the method has already begun its answer when it
-    /// streams, that answer's only content: a block trace's one entry, or a transaction trace that failed with nothing
-    /// traced.
+    /// Why <paramref name="answer"/> is not the refusal alone, or null. A method that has begun its answer when it streams
+    /// puts the refusal into it: as a block trace's one entry, or as a transaction trace that failed with nothing traced.
     /// </summary>
     private static string? WhyNotRefused(string answer)
     {
@@ -180,10 +169,7 @@ public sealed class ArkivTracingTests
             _service = new JsonRpcService(provider, LimboLogs.Instance, config, _keeper);
         }
 
-        /// <summary>
-        /// The whole response to <paramref name="method"/>, written as the server writes it to a client: a streamed
-        /// answer is produced while it is written, so it is read here only by writing it out.
-        /// </summary>
+        /// <summary>The whole response as the server writes it: a streamed answer is produced only as it is written.</summary>
         public async Task<string> Send(string method, params object[] parameters)
         {
             using JsonDocument arguments = JsonDocument.Parse(JsonSerializer.Serialize(parameters));
@@ -199,16 +185,4 @@ public sealed class ArkivTracingTests
 
         public void Dispose() => _keeper.Dispose();
     }
-
-    private static Transaction Transfer(ulong nonce) => Build.A.Transaction
-        .WithType(TxType.EIP1559)
-        .WithChainId(ArkivHost.ChainId)
-        .WithNonce(nonce)
-        .WithTo(ArkivHost.Keys[8].Address)
-        .WithValue(1)
-        .WithGasLimit(21_000)
-        .WithMaxFeePerGas(10 * Unit.GWei)
-        .WithMaxPriorityFeePerGas(Unit.GWei)
-        .SignedAndResolved(ArkivHost.Ecdsa, ArkivHost.Keys[0])
-        .TestObject;
 }

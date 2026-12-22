@@ -29,10 +29,7 @@ public class TwoPassCopyTests
     [TearDown]
     public void TearDown() => Directory.Delete(_directory, recursive: true);
 
-    /// <summary>
-    /// Whatever the writer did between the two passes, the copy then holds the same files with the same bytes, and only the
-    /// blocks that changed were written again.
-    /// </summary>
+    /// <summary>Only the blocks that changed are written again.</summary>
     [TestCase("nothing", 0)]
     [TestCase("one byte", 1)]
     [TestCase("a byte of the last, partial block", 1)]

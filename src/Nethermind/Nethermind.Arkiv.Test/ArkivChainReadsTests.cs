@@ -23,38 +23,16 @@ namespace Nethermind.Arkiv.Test;
 /// <summary>Native reads beside what moves or closes the store: block imports, a restore, a shutdown.</summary>
 [TestFixture]
 [NonParallelizable]
-public class ArkivChainReadsTests
+public class ArkivChainReadsTests : RabdiTestBase
 {
     private static readonly TimeSpan Patience = TimeSpan.FromSeconds(30);
 
     // Long enough for a store that does not wait for a read to close under it.
     private static readonly TimeSpan Watched = TimeSpan.FromSeconds(1);
-
-    private string _directory = null!;
-    private Dictionary<Hash256, Block> _tree = null!;
-
-    [SetUp]
-    public void SetUp()
-    {
-        _directory = Path.Combine(Path.GetTempPath(), "arkiv-reads-tests-" + Guid.NewGuid().ToString("N"));
-        _tree = RabdiFixture.Blocks.ToDictionary(static b => b.Hash!);
-    }
-
-    [TearDown]
-    public void TearDown()
-    {
-        if (Directory.Exists(_directory)) Directory.Delete(_directory, recursive: true);
-    }
-
-    private static Block B(int number) => RabdiFixture.Blocks[number - 1];
-
     private ArkivChain Open(string name = "node", ulong checkpointInterval = 0) =>
         RabdiFixture.OpenChain(Path.Combine(_directory, name), new MemDb(), RabdiFixture.BlockTreeOver(_tree), checkpointInterval);
 
-    /// <summary>
-    /// Four readers ask while blocks are imported as a node imports them, each tip held over the store's head. Every
-    /// answer is the one a node with nothing else to do gives at one of the heads the store had meanwhile.
-    /// </summary>
+    /// <summary>Every answer is the one an idle node gives at one of the heads the store had meanwhile.</summary>
     [Test]
     public void Reads_beside_imports_answer_as_they_do_between_imports()
     {
@@ -114,7 +92,7 @@ public class ArkivChainReadsTests
         }
     }
 
-    /// <summary>What each reader asks: a query, an entity, an account, and a call for the owner's entity nonce (null when the tip it named is gone).</summary>
+    /// <summary>A query, an entity, an account, and a call for the owner's entity nonce (null when the tip it named is gone).</summary>
     private static readonly Func<Node, Hash256, Address, string?>[] Readers =
     [
         static (node, _, _) => Text(node.Rpc.arkiv_query("*")),
@@ -245,9 +223,8 @@ public class ArkivChainReadsTests
     public void Closing_the_store_waits_for_a_running_read([Values] bool restore)
     {
         using ArkivChain chain = Open(checkpointInterval: 10);
-        for (int n = 1; n <= 15; n++) chain.ExecuteAndCopy(B(n));
-        Block fork = RabdiFixture.Sibling(B(12));
-        _tree[fork.Hash!] = fork;
+        chain.ExecuteBlocks(1, 15);
+        Block fork = AddToTree(RabdiFixture.Sibling(B(12)));
         using ManualResetEventSlim started = new(), release = new();
         Task<byte[]> read = Task.Run(() => Query(chain, () =>
         {

@@ -11,10 +11,7 @@ namespace Nethermind.Arkiv.Test;
 
 public class ArkivPurgeTests
 {
-    /// <summary>
-    /// Every Rabdi block's purge, rebuilt from its number and keys alone, is that block's transaction to the byte — the
-    /// same envelope key, fields and (RFC 6979) signature arkiv-reth's builder produced.
-    /// </summary>
+    /// <summary>To the byte, and so with arkiv-reth's (RFC 6979) signature.</summary>
     [Test]
     public void Rebuilds_every_rabdi_purge_exactly()
     {

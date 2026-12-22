@@ -1,12 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
-using Nethermind.Arkiv.Native;
 using Nethermind.Arkiv.Rpc;
 using Nethermind.Blockchain;
 using Nethermind.Core;
@@ -20,8 +18,7 @@ namespace Nethermind.Arkiv.Test;
 
 public class ArkivRpcModuleTests
 {
-    // arkiv-reth takes the block as a JSON number; the eth_* habit is a hex quantity. Both must work.
-    // What Nethermind's binder hands a string parameter: a JSON number's raw text, or a JSON string's value.
+    // arkiv-reth takes a JSON number, whose raw text the binder hands over; the eth_* habit is a hex quantity.
     [TestCase("739018", 739018UL)]
     [TestCase("0xb46ca", 739018UL)]
     [TestCase(null, null)]
@@ -44,39 +41,15 @@ public class ArkivRpcModuleTests
 
 [TestFixture]
 [NonParallelizable]
-public class ArkivCanonicalRpcTests
+public class ArkivCanonicalRpcTests : RabdiTestBase
 {
-    private string _directory = null!;
-    private MemDb _db = null!;
-    private Dictionary<Hash256, Block> _tree = null!;
-
-    [SetUp]
-    public void SetUp()
-    {
-        _directory = Path.Combine(Path.GetTempPath(), "arkiv-rpc-tests-" + Guid.NewGuid().ToString("N"));
-        _db = new MemDb();
-        _tree = [];
-        foreach (Block block in RabdiFixture.Blocks) _tree[block.Hash!] = block;
-    }
-
-    [TearDown]
-    public void TearDown()
-    {
-        if (Directory.Exists(_directory)) Directory.Delete(_directory, recursive: true);
-    }
-
     [Test]
     public void Entity_reads_require_the_canonical_store_head_and_recover_after_a_forkchoice_change()
     {
-        Block canonical = RabdiFixture.Blocks[9];
-        Block sibling = RabdiFixture.Sibling(canonical);
-        _tree[sibling.Hash!] = sibling;
-        IBlockTree blockTree = RabdiFixture.BlockTreeOver(_tree);
-        blockTree.Head.Returns(canonical);
-        using ArkivChain chain = RabdiFixture.OpenChain(_directory, _db, blockTree);
-        for (int number = 1; number <= (int)canonical.Number; number++) chain.Execute(RabdiFixture.Blocks[number - 1], commit: true);
-        ArkivRpcModule rpc = new(chain, blockTree);
-        Hash256 key = new("0x0000000000000000000000000000000000000000000000000000000000000000");
+        Block canonical = B(10);
+        Block sibling = AddToTree(RabdiFixture.Sibling(canonical));
+        using ArkivChain chain = NodeAt(10, out IBlockTree blockTree, out ArkivRpcModule rpc);
+        Hash256 key = Keccak.Zero;
 
         AssertSuccess(rpc.arkiv_getEntity(key));
         AssertSuccess(rpc.arkiv_getEntity(key, "1"));
@@ -110,76 +83,25 @@ public class ArkivCanonicalRpcTests
     }
 
     [Test]
-    public void Held_canonical_child_keeps_the_committed_parent_state_available()
-    {
-        Block committedParent = RabdiFixture.Blocks[8];
-        Block canonicalChild = RabdiFixture.Blocks[9];
-        Block laterChild = RabdiFixture.Blocks[10];
-        IBlockTree blockTree = RabdiFixture.BlockTreeOver(_tree);
-        blockTree.Head.Returns(canonicalChild);
-        using ArkivChain chain = RabdiFixture.OpenChain(_directory, _db, blockTree, holdHeadBlock: true);
-        for (int number = 1; number <= (int)canonicalChild.Number; number++) chain.Execute(RabdiFixture.Blocks[number - 1], commit: true);
-        ArkivRpcModule rpc = new(chain, blockTree);
-
-        Assert.That(chain.Head, Is.EqualTo((committedParent.Number, committedParent.Hash!)));
-        AssertSuccess(rpc.arkiv_getEntityCount());
-
-        blockTree.Head.Returns(laterChild);
-        AssertUnavailable(rpc.arkiv_getEntityCount(), committedParent.Number, committedParent.Number);
-
-        blockTree.Head.Returns(canonicalChild);
-        AssertSuccess(rpc.arkiv_getEntityCount());
-    }
-
-    [Test]
-    public void Disabled_entity_history_refuses_past_entity_reads_but_keeps_latest_available()
-    {
-        Block canonical = RabdiFixture.Blocks[9];
-        IBlockTree blockTree = RabdiFixture.BlockTreeOver(_tree);
-        blockTree.Head.Returns(canonical);
-        using ArkivChain chain = RabdiFixture.OpenChain(_directory, _db, blockTree, entityHistory: false);
-        for (int number = 1; number <= (int)canonical.Number; number++) chain.Execute(RabdiFixture.Blocks[number - 1], commit: true);
-        ArkivRpcModule rpc = new(chain, blockTree);
-        Hash256 key = new("0x0000000000000000000000000000000000000000000000000000000000000000");
-
-        AssertUnavailable(rpc.arkiv_getEntity(key, "1"), 1, canonical.Number);
-        AssertUnavailable(rpc.arkiv_debugEntityExists(key, "1"), 1, canonical.Number);
-        AssertSuccess(rpc.arkiv_getEntity(key));
-        AssertSuccess(rpc.arkiv_debugEntityExists(key));
-    }
-
-    [Test]
     public void Entity_history_gap_survives_an_off_and_on_restart_with_the_same_store()
     {
         int knownHeight = RabdiFixture.EntityBlockIndexes.First() + 1;
         int disabledEnd = knownHeight + 9;
-        Block canonical = RabdiFixture.Blocks[knownHeight + 10];
+        Block canonical = B(knownHeight + 11);
         IBlockTree blockTree = RabdiFixture.BlockTreeOver(_tree);
         blockTree.Head.Returns(canonical);
+        MemDb db = new();
         Hash256 key = null!;
 
-        using (ArkivChain chain = RabdiFixture.OpenChain(_directory, _db, blockTree))
+        using (ArkivChain chain = OpenNode(db, blockTree: blockTree))
         {
-            for (int number = 1; number <= knownHeight; number++)
-            {
-                ArkivBlockResult result = chain.Execute(RabdiFixture.Blocks[number - 1], commit: true);
-                if (number == knownHeight) key = result.Entities[0].Key;
-            }
+            chain.ExecuteBlocks(1, knownHeight - 1);
+            key = chain.Execute(B(knownHeight), commit: true).Entities[0].Key;
         }
+        using (ArkivChain chain = OpenNode(db, entityHistory: false, blockTree: blockTree)) chain.ExecuteBlocks(knownHeight + 1, disabledEnd);
+        using (ArkivChain chain = OpenNode(db, blockTree: blockTree)) chain.ExecuteBlocks(disabledEnd + 1, (int)canonical.Number);
 
-        using (ArkivChain chain = RabdiFixture.OpenChain(_directory, _db, blockTree, entityHistory: false))
-        {
-            for (int number = knownHeight + 1; number <= disabledEnd; number++)
-                chain.Execute(RabdiFixture.Blocks[number - 1], commit: true);
-        }
-
-        using (ArkivChain chain = RabdiFixture.OpenChain(_directory, _db, blockTree))
-        {
-            for (int number = disabledEnd + 1; number <= (int)canonical.Number; number++)
-                chain.Execute(RabdiFixture.Blocks[number - 1], commit: true);
-        }
-
-        using ArkivChain reopened = RabdiFixture.OpenChain(_directory, _db, blockTree);
+        using ArkivChain reopened = OpenNode(db, blockTree: blockTree);
         ArkivRpcModule rpc = new(reopened, blockTree);
         ulong gapHeight = (ulong)knownHeight + 1;
         ulong laterHeight = canonical.Number - 1;
@@ -197,49 +119,40 @@ public class ArkivCanonicalRpcTests
         }
     }
 
-    [TestCase(true, TestName = "A_refusal_reports_the_requested_block_and_the_committed_height(held parent view)")]
-    [TestCase(false, TestName = "A_refusal_reports_the_requested_block_and_the_committed_height(off the canonical chain)")]
-    public void A_refusal_reports_the_requested_block_and_the_committed_height(bool heldParentView)
+    /// <summary>The store commits block 9 and holds 10; the canonical tip is 10, the held child, or 11, which is not the store's.</summary>
+    [Test]
+    public void A_refusal_reports_the_requested_block_and_the_committed_height([Values] bool heldParentView)
     {
-        // The store commits block 9 and holds 10; the canonical tip is 10 (the held child) or 11 (not the store's).
-        ulong committed = RabdiFixture.Blocks[8].Number;
-        IBlockTree blockTree = RabdiFixture.BlockTreeOver(_tree);
-        blockTree.Head.Returns(RabdiFixture.Blocks[9]);
-        using ArkivChain chain = RabdiFixture.OpenChain(_directory, _db, blockTree, holdHeadBlock: true, entityHistory: false);
-        for (int number = 1; number <= 10; number++) chain.Execute(RabdiFixture.Blocks[number - 1], commit: true);
-        if (!heldParentView) blockTree.Head.Returns(RabdiFixture.Blocks[10]);
-        ArkivRpcModule rpc = new(chain, blockTree);
-        Hash256 key = new("0x0000000000000000000000000000000000000000000000000000000000000000");
+        const ulong Committed = 9;
+        using ArkivChain chain = NodeAt(10, out IBlockTree blockTree, out ArkivRpcModule rpc, holdHeadBlock: true, entityHistory: false);
+        if (!heldParentView) blockTree.Head.Returns(B(11));
+        Hash256 key = Keccak.Zero;
 
-        Assert.That(chain.Head.Number, Is.EqualTo(committed));
-        AssertUnavailable(rpc.arkiv_query("*", JsonSerializer.SerializeToElement(new { atBlock = "0x1" })), 1, committed);
-        AssertUnavailable(rpc.arkiv_getEntityCount(JsonSerializer.SerializeToElement(new { block = 1 })), 1, committed);
-        AssertUnavailable(rpc.arkiv_getEntity(key, "1"), 1, committed);
-        AssertUnavailable(rpc.arkiv_debugEntityExists(key, "0x1"), 1, committed);
+        Assert.That(chain.Head.Number, Is.EqualTo(Committed));
+        AssertUnavailable(rpc.arkiv_query("*", JsonSerializer.SerializeToElement(new { atBlock = "0x1" })), 1, Committed);
+        AssertUnavailable(rpc.arkiv_getEntityCount(JsonSerializer.SerializeToElement(new { block = 1 })), 1, Committed);
+        AssertUnavailable(rpc.arkiv_getEntity(key, "1"), 1, Committed);
+        AssertUnavailable(rpc.arkiv_debugEntityExists(key, "0x1"), 1, Committed);
         if (heldParentView)
         {
             AssertSuccess(rpc.arkiv_getEntityCount());
+            AssertSuccess(rpc.arkiv_getEntity(key));
+            AssertSuccess(rpc.arkiv_debugEntityExists(key));
         }
         else
         {
-            AssertUnavailable(rpc.arkiv_getEntityCount(), committed, committed);
-            AssertUnavailable(rpc.arkiv_query("*"), committed, committed);
+            AssertUnavailable(rpc.arkiv_getEntityCount(), Committed, Committed);
+            AssertUnavailable(rpc.arkiv_query("*"), Committed, Committed);
         }
     }
 
-    /// <summary>
-    /// A cursor the node will not resume from is answered with the reference's code and data, and not as a node short of
-    /// resources, which the HTTP server would answer with status 503.
-    /// </summary>
+    /// <summary>The HTTP server would answer a node short of resources with status 503.</summary>
     [Test]
     public void A_refused_cursor_is_not_reported_as_the_nodes_own_limit()
     {
-        IBlockTree blockTree = RabdiFixture.BlockTreeOver(_tree);
-        blockTree.Head.Returns(RabdiFixture.Blocks[0]);
-        using ArkivChain chain = RabdiFixture.OpenChain(_directory, _db, blockTree);
-        chain.Execute(RabdiFixture.Blocks[0], commit: true);
+        using ArkivChain chain = NodeAt(1, out _, out ArkivRpcModule rpc);
 
-        ResultWrapper<JsonElement?> refused = new ArkivRpcModule(chain, blockTree).arkiv_query("*", JsonSerializer.SerializeToElement(new { cursor = "not a cursor" }));
+        ResultWrapper<JsonElement?> refused = rpc.arkiv_query("*", JsonSerializer.SerializeToElement(new { cursor = "not a cursor" }));
 
         using (Assert.EnterMultipleScope())
         {
@@ -248,6 +161,17 @@ public class ArkivCanonicalRpcTests
             Assert.That(refused.Data?.GetProperty("message").GetString(), Is.EqualTo(refused.Result.Error));
             Assert.That(JsonRpcResponseWriter.IsResourceUnavailableError(refused), Is.False);
         }
+    }
+
+    /// <summary>A node that executed blocks 1 to <paramref name="tip"/>, the canonical tip.</summary>
+    private ArkivChain NodeAt(int tip, out IBlockTree blockTree, out ArkivRpcModule rpc, bool holdHeadBlock = false, bool entityHistory = true)
+    {
+        blockTree = RabdiFixture.BlockTreeOver(_tree);
+        blockTree.Head.Returns(B(tip));
+        ArkivChain chain = OpenNode(new MemDb(), holdHeadBlock: holdHeadBlock, entityHistory: entityHistory, blockTree: blockTree);
+        chain.ExecuteBlocks(1, tip);
+        rpc = new ArkivRpcModule(chain, blockTree);
+        return chain;
     }
 
     private static void AssertSuccess(ResultWrapper<JsonElement?> response) =>

@@ -42,12 +42,8 @@ using NUnit.Framework;
 namespace Nethermind.Arkiv.Test;
 
 /// <summary>
-/// An Arkiv node for tests: Nethermind's modules, the Merge plugin's and <see cref="ArkivPlugin"/>'s, configured as the
-/// Rabdi preset is. It composes the production Arkiv validator, processor, producer and Merge Engine module within a
-/// test runner; the test substitutes synchronization services and can prepend a private source of candidates. It runs
-/// Arkiv's dev genesis (chain 1337), the chain arkiv-reth v1.0.0 and Nethermind ran side by side. Blocks are built by
-/// the registered producer and imported through <c>engine_newPayloadV4</c>. Nethermind's databases are in memory and
-/// the native Arkiv store is in a temporary directory, with no peers and nothing to sync.
+/// An Arkiv node for tests, composed as the plugin composes one under the Rabdi preset, on Arkiv's dev genesis: the chain
+/// arkiv-reth v1.0.0 and Nethermind ran side by side. It has no peers; blocks come from its registered producer.
 /// </summary>
 internal sealed class ArkivHost : IAsyncDisposable
 {
@@ -77,7 +73,6 @@ internal sealed class ArkivHost : IAsyncDisposable
 
     public static readonly Address FeeRecipient = new("0x000000000000000000000000000000000000fee1");
 
-    /// <summary>The dev genesis the node runs.</summary>
     private static string GenesisFile => Path.Combine(AppContext.BaseDirectory, "TestData", "arkiv-dev-genesis.json");
 
     private readonly string _directory;
@@ -96,7 +91,6 @@ internal sealed class ArkivHost : IAsyncDisposable
 
     public IEngineRpcModule Engine => Container.Resolve<IEngineRpcModule>();
 
-    /// <summary>The testing namespace as the plugin serves it (<see cref="Rpc.ArkivTestingRpcModule"/>).</summary>
     public ITestingRpcModule Testing => Container.Resolve<ITestingRpcModule>();
 
     public IBlockTree BlockTree => Container.Resolve<IBlockTree>();
@@ -105,13 +99,24 @@ internal sealed class ArkivHost : IAsyncDisposable
 
     public static IEthereumEcdsa Ecdsa { get; } = new EthereumEcdsa(ChainId);
 
-    /// <summary>Starts a node with the default Arkiv settings: the signature this fixture had before it took them.</summary>
-    public static Task<ArkivHost> Start(Action<BlocksConfig>? configure) => Start(configure, null);
+    /// <summary>A transfer of one wei from the first of <see cref="Keys"/> to the last, at transfer gas.</summary>
+    public static Transaction Transfer(ulong nonce = 0) => Transfer(Keys[0], nonce, Keys[8].Address, 1);
 
-    /// <summary>
-    /// Starts a node on the dev genesis. <paramref name="configure"/> may change the block settings and
-    /// <paramref name="configureArkiv"/> the Arkiv ones; the native library must be built (see <see cref="RabdiFixture.OpenChain"/>).
-    /// </summary>
+    public static Transaction Transfer(PrivateKey from, ulong nonce, Address to, UInt256 value, byte[]? data = null) => Build.A.Transaction
+        .WithType(TxType.EIP1559)
+        .WithChainId(ChainId)
+        .WithNonce(nonce)
+        .WithTo(to)
+        .WithValue(value)
+        .WithData(data ?? [])
+        // Arkiv's executor charges at least the calldata floor (EIP-7623), 10 gas a zero byte.
+        .WithGasLimit(21_000 + 10 * (ulong)(data?.Length ?? 0))
+        .WithMaxFeePerGas(10 * Unit.GWei)
+        .WithMaxPriorityFeePerGas(Unit.GWei)
+        .SignedAndResolved(Ecdsa, from)
+        .TestObject;
+
+    /// <summary>Starts a node after <paramref name="configure"/> and <paramref name="configureArkiv"/> have changed its settings.</summary>
     public static async Task<ArkivHost> Start(Action<BlocksConfig>? configure = null, Action<ArkivConfig>? configureArkiv = null)
     {
         if (!File.Exists(Path.Combine(AppContext.BaseDirectory, "libarkiv_ffi.so")))
@@ -149,7 +154,7 @@ internal sealed class ArkivHost : IAsyncDisposable
                 config.PreWarming = blocks.PreWarming;
                 return config;
             })
-            // No peers and nothing to sync, as in the Merge plugin's own engine tests.
+            // No peers and nothing to sync.
             .AddSingleton(Substitute.For<ISyncPeerPool>())
             .AddSingleton(Substitute.For<ISyncPointers>())
             .AddSingleton(Substitute.For<ISyncProgressResolver>())
@@ -164,10 +169,7 @@ internal sealed class ArkivHost : IAsyncDisposable
         return new ArkivHost(directory, container, runner, candidates);
     }
 
-    /// <summary>
-    /// Builds the block after the head with the registered producer (the purge, then <paramref name="candidates"/>, then
-    /// the pool), as a payload build does; the block is not imported.
-    /// </summary>
+    /// <summary>Builds the block after the head (the purge, <paramref name="candidates"/>, the pool's), which is not imported.</summary>
     public async Task<Block> Produce(params Transaction[] candidates)
     {
         BlockHeader parent = BlockTree.Head!.Header;
@@ -176,7 +178,7 @@ internal sealed class ArkivHost : IAsyncDisposable
         return block ?? throw new InvalidOperationException($"no block was built on {parent.ToString(BlockHeader.Format.Short)}");
     }
 
-    /// <summary>The payload attributes of the block after <paramref name="parent"/>, as <see cref="Produce"/> builds it.</summary>
+    /// <summary>The attributes <see cref="Produce"/> builds the block after <paramref name="parent"/> from.</summary>
     public static PayloadAttributes NextAttributes(BlockHeader parent) => new()
     {
         Timestamp = parent.Timestamp + 2,
@@ -186,10 +188,7 @@ internal sealed class ArkivHost : IAsyncDisposable
         ParentBeaconBlockRoot = Keccak.Zero,
     };
 
-    /// <summary>
-    /// <c>engine_newPayloadV4</c> for <paramref name="block"/>; on <c>VALID</c> it also waits for the block to leave the
-    /// processing queue, so its receipts and state can be read.
-    /// </summary>
+    /// <summary><c>engine_newPayloadV4</c>; once it answers <c>VALID</c>, the block's receipts and state can be read.</summary>
     public async Task<PayloadStatusV1> NewPayload(Block block)
     {
         Hash256?[] blobHashes = [.. block.Transactions.SelectMany(static tx => tx.BlobVersionedHashes ?? []).Select(static h => new Hash256(h!))];
@@ -202,7 +201,7 @@ internal sealed class ArkivHost : IAsyncDisposable
         return result.Data;
     }
 
-    /// <summary>Makes <paramref name="block"/> the head (<c>engine_forkchoiceUpdatedV3</c>); its status.</summary>
+    /// <summary>Makes <paramref name="block"/> the head; the status <c>engine_forkchoiceUpdatedV3</c> answers.</summary>
     public async Task<string> ForkChoice(Block block)
     {
         ResultWrapper<ForkchoiceUpdatedV1Result> result = await Engine.engine_forkchoiceUpdatedV3(new ForkchoiceStateV1(block.Hash!, Keccak.Zero, Keccak.Zero));
@@ -219,7 +218,6 @@ internal sealed class ArkivHost : IAsyncDisposable
         Assert.That(head, Is.EqualTo(PayloadStatus.Valid));
     }
 
-    /// <summary>Builds the next block with <paramref name="candidates"/> and imports it.</summary>
     public async Task<Block> ProduceAndImport(params Transaction[] candidates)
     {
         Block block = await Produce(candidates);
@@ -227,11 +225,8 @@ internal sealed class ArkivHost : IAsyncDisposable
         return block;
     }
 
-    /// <summary>
-    /// <paramref name="template"/> carrying <paramref name="transactions"/> instead, with its transactions root and hash
-    /// recomputed; the rest of its header is kept unless a value is given.
-    /// </summary>
-    public static Block Craft(Block template, Transaction[] transactions, Hash256? stateRoot = null, ulong? gasUsed = null, Hash256? receiptsRoot = null, Bloom? bloom = null)
+    /// <summary><paramref name="template"/> carrying <paramref name="transactions"/> instead, its header changed only as they and the other values need.</summary>
+    public static Block Craft(Block template, Transaction[] transactions, Hash256? stateRoot = null, ulong? gasUsed = null, Hash256? receiptsRoot = null, Bloom? bloom = null, ulong? blobGasUsed = null)
     {
         BlockHeader header = template.Header.Clone();
         header.TxRoot = TxTrie.CalculateRoot(transactions);
@@ -239,17 +234,16 @@ internal sealed class ArkivHost : IAsyncDisposable
         if (gasUsed is not null) header.GasUsed = gasUsed.Value;
         if (receiptsRoot is not null) header.ReceiptsRoot = receiptsRoot;
         if (bloom is not null) header.Bloom = bloom;
+        if (blobGasUsed is not null) header.BlobGasUsed = blobGasUsed;
         header.Hash = header.CalculateHash();
         return new Block(header, template.Body.WithChangedTransactions(transactions));
     }
 
-    /// <summary>The rules <paramref name="block"/> is under.</summary>
     public IReleaseSpec Spec(Block block) => Container.Resolve<ISpecProvider>().GetSpec(block.Header);
 
-    /// <summary>The receipts the node stored for <paramref name="block"/>.</summary>
     public TxReceipt[] Receipts(Block block) => Container.Resolve<IReceiptStorage>().Get(block);
 
-    /// <summary>An account in the node's account trie at <paramref name="header"/> (the trie the node keeps beside GolemDB).</summary>
+    /// <summary>An account in the trie the node keeps beside GolemDB.</summary>
     public (bool Exists, UInt256 Balance, ulong Nonce) TrieAccount(BlockHeader header, Address address) =>
         Container.Resolve<IStateReader>().TryGetAccount(header, address, out AccountStruct account)
             ? (true, account.Balance, (ulong)account.Nonce)

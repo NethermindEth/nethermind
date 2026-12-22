@@ -3,16 +3,17 @@
 
 using System;
 using System.IO;
+using Nethermind.Arkiv.Sync;
+using Nethermind.Blockchain.Synchronization;
+using Nethermind.Core.Crypto;
 using Nethermind.Db;
 using Nethermind.Logging;
+using Nethermind.Synchronization.Peers;
+using NSubstitute;
 
 namespace Nethermind.Arkiv.Test;
 
-/// <summary>
-/// A clock that stands still until a test moves it on, its timestamps in ticks: <see cref="Advance"/> moves its
-/// time and its timestamps alike, as time passing does; <see cref="StepWall"/> moves its time alone, as a step of
-/// the system's clock does.
-/// </summary>
+/// <summary>A clock a test moves: <see cref="Advance"/> as time passing does, <see cref="StepWall"/> as a step of the system's clock does.</summary>
 internal sealed class ManualClock : TimeProvider
 {
     private long _elapsed;
@@ -33,7 +34,7 @@ internal sealed class ManualClock : TimeProvider
     public void StepWall(TimeSpan by) => _wall += by.Ticks;
 }
 
-/// <summary>A log that runs a step at each Info message, and at each Warn message.</summary>
+/// <summary>Runs a step at each Info message, and at each Warn message.</summary>
 internal sealed class HookLogger : InterfaceLogger
 {
     public Action<string>? OnInfo { get; set; }
@@ -51,10 +52,7 @@ internal sealed class HookLogger : InterfaceLogger
     public bool IsError => false;
 }
 
-/// <summary>
-/// A database whose batches write each change at once, as MemDb's do, that runs a step at each WAL sync, and whose
-/// next WAL sync fails when asked, after the writes before it have landed.
-/// </summary>
+/// <summary>Runs a step at each WAL sync, and can fail the next one, after the writes before it have landed.</summary>
 internal sealed class WalFaultingDb : MemDb
 {
     public bool FailNextWal { get; set; }
@@ -67,5 +65,21 @@ internal sealed class WalFaultingDb : MemDb
         if (!FailNextWal) return;
         FailNextWal = false;
         throw new IOException("injected WAL failure");
+    }
+}
+
+internal static class ArkivPeers
+{
+    /// <summary>A connected peer that speaks <c>arkiv/1</c> as <paramref name="arkiv"/>.</summary>
+    public static PeerInfo Connected(PublicKey key, IArkivSyncPeer arkiv)
+    {
+        ISyncPeer peer = Substitute.For<ISyncPeer>();
+        peer.Id.Returns(key);
+        peer.TryGetSatelliteProtocol(ArkivSyncProtocol.Code, out Arg.Any<IArkivSyncPeer>()!).Returns(c =>
+        {
+            c[1] = arkiv;
+            return true;
+        });
+        return new PeerInfo(peer);
     }
 }

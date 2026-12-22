@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -13,47 +12,21 @@ using NUnit.Framework;
 
 namespace Nethermind.Arkiv.Test;
 
-/// <summary>
-/// The block-to-trie-root map (<see cref="ArkivChain.TrieRootOf"/>): an import stages its block's mapping; a mapping
-/// counts as persisted, and leaves the staged ones, only once its write has succeeded, and overlapping writes leave the
-/// value read as written. Real Rabdi blocks over a GolemDB store on disk.
-/// The managed database is in memory and outlives each chain: "reopened" here is a new chain over the same database,
-/// which reads only what was written to it.
-/// </summary>
+/// <summary>The block-to-trie-root map: a mapping counts as persisted, and leaves the staged ones, only once its write has succeeded.</summary>
 [TestFixture]
 [NonParallelizable]
-public sealed class ArkivRootMapTests
+public sealed class ArkivRootMapTests : RabdiTestBase
 {
     private const byte RootPrefix = 0x02;
 
-    private string _directory = null!;
     private RootWriteFailingDb _db = null!;
-    private Dictionary<Hash256, Block> _tree = null!;
 
     [SetUp]
-    public void SetUp()
-    {
-        _directory = Path.Combine(Path.GetTempPath(), "arkiv-root-map-tests-" + Guid.NewGuid().ToString("N"));
-        _db = new RootWriteFailingDb();
-        _tree = [];
-        foreach (Block block in RabdiFixture.Blocks) _tree[block.Hash!] = block;
-    }
+    public void SetUp() => _db = new RootWriteFailingDb();
 
-    [TearDown]
-    public void TearDown()
-    {
-        if (Directory.Exists(_directory)) Directory.Delete(_directory, recursive: true);
-    }
+    private ArkivChain Open() => OpenNode(_db);
 
-    private ArkivChain Open() => RabdiFixture.OpenChain(_directory, _db, RabdiFixture.BlockTreeOver(_tree));
-
-    private static Block B(int number) => RabdiFixture.Blocks[number - 1];
-
-    /// <summary>
-    /// An import whose root mapping failed to be written, after its block was adopted, writes it when accepted again:
-    /// the block is not adopted a second time, the mapping stays readable in between, and a chain reopened afterwards
-    /// reads it.
-    /// </summary>
+    /// <summary>The block is adopted before the write fails, and not a second time.</summary>
     [Test]
     public void An_import_whose_root_write_failed_writes_it_when_accepted_again()
     {
@@ -80,7 +53,6 @@ public sealed class ArkivRootMapTests
         Assert.That(reopened.TrieRootOf(B(1).Hash), Is.EqualTo(root));
     }
 
-    /// <summary>A mapping whose write failed is not read back as if it had been written.</summary>
     [Test]
     public void A_mapping_whose_write_failed_is_not_read()
     {
@@ -91,11 +63,7 @@ public sealed class ArkivRootMapTests
         Assert.That(chain.TrieRootOf(B(1).Hash), Is.Null);
     }
 
-    /// <summary>
-    /// Two writes of one block's mapping that overlap leave the value read live the one written, which a chain reopened
-    /// afterwards reads too: an acceptance that comes while an earlier one is writing its mapping, or while a lookup is
-    /// filling the cache from the database, lands after it.
-    /// </summary>
+    /// <summary>An acceptance that comes while an earlier one writes its mapping, or while a lookup fills the cache from the database, lands after it.</summary>
     [TestCase("acceptance")]
     [TestCase("lookup")]
     public async Task Overlapping_writes_of_a_mapping_leave_the_value_read_as_written(string first)
@@ -160,10 +128,7 @@ public sealed class ArkivRootMapTests
 
     private static byte[] RootKey(Hash256 blockHash) => [RootPrefix, .. blockHash.Bytes];
 
-    /// <summary>
-    /// A database that can fail the next write of a root mapping, as a storage error would, or stop inside the next write
-    /// or read of one, or as the next sync of its write-ahead log starts, until a test lets it go on.
-    /// </summary>
+    /// <summary>Can fail the next write of a root mapping, or run a step inside the next write or read of one or as the next WAL sync starts.</summary>
     internal sealed class RootWriteFailingDb : MemDb
     {
         private Action? _insideNextRootWrite;
@@ -172,13 +137,10 @@ public sealed class ArkivRootMapTests
 
         public bool FailNextRootWrite { get; set; }
 
-        /// <summary>Runs <paramref name="action"/> once, inside the next write of a root mapping, after the value is written.</summary>
         public void InsideNextRootWrite(Action action) => Volatile.Write(ref _insideNextRootWrite, action);
 
-        /// <summary>Runs <paramref name="action"/> once, inside the next read of a root mapping, after the value is read.</summary>
         public void InsideNextRootRead(Action action) => Volatile.Write(ref _insideNextRootRead, action);
 
-        /// <summary>Runs <paramref name="action"/> once, as the next sync of the write-ahead log starts.</summary>
         public void InsideNextWalSync(Action action) => Volatile.Write(ref _insideNextWalSync, action);
 
         public override void Flush(bool onlyWal = false)

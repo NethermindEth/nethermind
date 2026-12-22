@@ -3,7 +3,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using Nethermind.Arkiv.Execution;
 using Nethermind.Arkiv.Native;
@@ -26,32 +25,26 @@ namespace Nethermind.Arkiv.Test;
 
 [TestFixture]
 [NonParallelizable]
-public class ArkivTransactionProcessorTests
+public class ArkivTransactionProcessorTests : RabdiTestBase
 {
-    private const ulong CallEnvironmentNumberOffset = 1;
-    private string _directory = null!;
+    private const string HeadOnly = "Arkiv serves state at the chain head only";
+
+    /// <summary>What an <c>eth_call</c> and an <c>eth_estimateGas</c> run with.</summary>
+    private static readonly ExecutionOptions[] CallOptions =
+        [ExecutionOptions.BuildUp | ExecutionOptions.SkipValidation | ExecutionOptions.SkipRollupFees | ExecutionOptions.SkipTxGasCaps, ExecutionOptions.CommitAndRestore];
+
     private ArkivChain _chain = null!;
 
     [SetUp]
-    public void SetUp()
-    {
-        _directory = Path.Combine(Path.GetTempPath(), "arkiv-tp-tests-" + Guid.NewGuid().ToString("N"));
-        _chain = RabdiFixture.OpenChain(_directory, new MemDb(), Substitute.For<IBlockTree>());
-    }
+    public void SetUp() => _chain = OpenNode(new MemDb());
 
     [TearDown]
-    public void TearDown()
-    {
-        // Null when the native library is missing and the test was skipped.
-        _chain?.Dispose();
-        if (Directory.Exists(_directory)) Directory.Delete(_directory, recursive: true);
-    }
+    public void TearDown() => _chain?.Dispose();
 
     [Test]
     public void System_calls_go_to_the_evm()
     {
-        // Inside a block being processed and one being built: EIP-4788 and friends, as a system transaction or, before
-        // EIP-8037, as a plain transaction from SystemUser.
+        // EIP-4788 and friends: a system transaction or, before EIP-8037, a plain transaction from SystemUser.
         ITransactionProcessor evm = Substitute.For<ITransactionProcessor>();
         ArkivBlockContext context = new();
         ArkivTransactionProcessor processor = new(evm, context, _chain);
@@ -73,43 +66,45 @@ public class ArkivTransactionProcessorTests
         }
     }
 
+    /// <summary>Also from SystemUser, whose call the EVM would answer from a state Arkiv does not keep.</summary>
     [Test]
-    [TestCase(ExecutionOptions.BuildUp | ExecutionOptions.SkipValidation | ExecutionOptions.SkipRollupFees | ExecutionOptions.SkipTxGasCaps)]
-    [TestCase(ExecutionOptions.CommitAndRestore)]
-    public void A_call_from_the_system_sender_outside_a_block_is_held_to_the_head(ExecutionOptions options)
+    public void A_call_off_the_head_is_refused(
+        [Values("a past block", "a sibling of the head", "the head under another parent")] string at,
+        [Values] bool held,
+        [ValueSource(nameof(CallOptions))] ExecutionOptions options)
     {
-        _chain.Execute(RabdiFixture.Blocks[0], commit: true);
-        _chain.Execute(RabdiFixture.Blocks[1], commit: true);
+        UseChainAt(B(2), held);
+        _chain.ExecuteBlocks(1, 2);
+        BlockHeader reparented = new BlockOverride { Number = 3 }.ApplyTo(B(2).Header);
+        reparented.ParentHash = Hash256.Zero;
         ITransactionProcessor evm = Substitute.For<ITransactionProcessor>();
         ArkivTransactionProcessor processor = new(evm, new ArkivBlockContext(), _chain);
-        Transaction call = Build.A.Transaction.WithSenderAddress(Address.SystemUser).To(RabdiFixture.ArkivAddress).WithGasLimit(1_000_000).TestObject;
+        processor.SetBlockExecutionContext(at switch
+        {
+            "a past block" => B(1).Header,
+            "a sibling of the head" => RabdiFixture.Sibling(B(2)).Header,
+            _ => reparented,
+        });
 
-        processor.SetBlockExecutionContext(RabdiFixture.Blocks[0].Header);
-        TransactionResult past = processor.Process(call, NullTxTracer.Instance, options);
-        processor.SetBlockExecutionContext(RabdiFixture.Sibling(RabdiFixture.Blocks[1]).Header);
-        TransactionResult sibling = processor.Process(call, NullTxTracer.Instance, options);
+        TransactionResult[] results = [.. ((Address[])[TestItem.AddressA, Address.SystemUser]).Select(sender => processor.Process(EntityNonceCall(sender), NullTxTracer.Instance, options))];
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(past.ErrorDescription, Does.Contain("Arkiv serves state at the chain head only"));
-            Assert.That(sibling.ErrorDescription, Does.Contain("Arkiv serves state at the chain head only"));
+            Assert.That(results.Select(static r => r.TransactionExecuted), Has.All.False);
+            Assert.That(results.Select(static r => r.ErrorDescription), Has.All.Contains(HeadOnly));
             evm.DidNotReceiveWithAnyArgs().Process(default!, default!, default);
         }
     }
 
+    /// <summary>
+    /// An entity create buys storage from the block number on, to max(expiresAt, number + minLifetime). The fixture's first
+    /// create runs under the number it was mined at and overflows its expiry under the highest, both far above the head.
+    /// </summary>
     [Test]
-    [TestCase(false, ExecutionOptions.BuildUp | ExecutionOptions.SkipValidation | ExecutionOptions.SkipRollupFees | ExecutionOptions.SkipTxGasCaps)]
-    [TestCase(false, ExecutionOptions.CommitAndRestore)]
-    [TestCase(true, ExecutionOptions.BuildUp | ExecutionOptions.SkipValidation | ExecutionOptions.SkipRollupFees | ExecutionOptions.SkipTxGasCaps)]
-    [TestCase(true, ExecutionOptions.CommitAndRestore)]
-    public void A_call_at_the_head_runs_under_an_overridden_block_number(bool held, ExecutionOptions options)
+    public void A_call_at_the_head_runs_under_an_overridden_block_number([Values] bool held, [ValueSource(nameof(CallOptions))] ExecutionOptions options)
     {
-        // An entity create resolves its expiry from the block number, max(expiresAt, number + minLifetime), and buys
-        // storage from that number on: under the highest number the expiry overflows or has passed, and the create
-        // fails. The fixture's first create, re-sent by a fresh caller, under the number it was mined at and under the
-        // highest, both far above the head the call reads.
-        Block live = RabdiFixture.Blocks[0];
-        UseChainAt(live, hold: held);
+        Block live = B(1);
+        UseChainAt(live, held);
         _chain.Execute(live, commit: true);
         Block mined = RabdiFixture.Blocks[RabdiFixture.EntityBlockIndexes.First()];
         Transaction create = mined.Transactions.First(IsEntityExecute);
@@ -176,37 +171,23 @@ public class ArkivTransactionProcessorTests
         }
     }
 
-    [Test]
-    public void Tracing_outside_a_block_is_refused()
+    /// <summary>
+    /// Off Arkiv's own block processor a replay runs a block's transactions and system calls with Commit, and a traced call
+    /// adds SkipValidation: a native run would answer with outcomes the block never gave them.
+    /// </summary>
+    [TestCase(ExecutionOptions.Commit)]
+    [TestCase(ExecutionOptions.SkipValidationAndCommit)]
+    [TestCase(ExecutionOptions.SkipValidationAndCommit | ExecutionOptions.SkipRollupFees | ExecutionOptions.SkipTxGasCaps)]
+    public void A_replay_outside_a_block_is_refused_at_the_head(ExecutionOptions options)
     {
-        ArkivTransactionProcessor processor = new(Substitute.For<ITransactionProcessor>(), new ArkivBlockContext(), _chain);
-        processor.SetBlockExecutionContext(Build.A.BlockHeader.TestObject);
-
-        TransactionResult result = processor.Process(Build.A.Transaction.TestObject, NullTxTracer.Instance, ExecutionOptions.SkipValidationAndCommit);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(result.TransactionExecuted, Is.False);
-            Assert.That(result.ErrorDescription, Is.EqualTo(ArkivTransactionProcessor.NotTraceable));
-        }
-    }
-
-    [Test]
-    public void A_block_replayed_outside_a_block_is_refused_at_the_head()
-    {
-        // A replay on a block processor other than Arkiv's runs each transaction with Commit alone, and the block's system
-        // calls with it, with no Arkiv block around them (the debug_* and trace_* modules refuse theirs before it starts,
-        // ArkivTraceBlockProcessor). At the head a call would run them natively and answer with outcomes the block never
-        // gave them.
-        Block head = RabdiFixture.Blocks[0];
-        UseChainAt(head, hold: false);
-        _chain.Execute(head, commit: true);
+        UseChainAt(B(1), hold: false);
+        _chain.Execute(B(1), commit: true);
         ITransactionProcessor evm = Substitute.For<ITransactionProcessor>();
         ArkivTransactionProcessor processor = new(evm, new ArkivBlockContext(), _chain);
-        processor.SetBlockExecutionContext(head.Header);
+        processor.SetBlockExecutionContext(B(1).Header);
         Transaction system = new SystemTransaction { SenderAddress = Address.SystemUser, To = TestItem.AddressA, GasLimit = 30_000_000 };
 
-        TransactionResult[] results = [.. head.Transactions.Append(system).Select(tx => processor.Process(tx, NullTxTracer.Instance, ExecutionOptions.Commit))];
+        TransactionResult[] results = [.. ((Transaction[])[.. B(1).Transactions, system, EntityNonceCall(Address.SystemUser)]).Select(tx => processor.Process(tx, NullTxTracer.Instance, options))];
 
         using (Assert.EnterMultipleScope())
         {
@@ -217,239 +198,62 @@ public class ArkivTransactionProcessorTests
     }
 
     [Test]
-    public void A_traced_call_from_the_system_sender_outside_a_block_never_reaches_the_evm()
+    public void A_call_runs_natively_at_the_head_without_moving_the_store([Values] bool held, [ValueSource(nameof(CallOptions))] ExecutionOptions options)
     {
-        // A traced call runs Commit | SkipValidation, not a call's Restore or BuildUp: a SystemUser sender written by the
-        // caller is no protocol system call there, and the EVM would answer from a state Arkiv does not keep.
-        _chain.Execute(RabdiFixture.Blocks[0], commit: true);
-        ITransactionProcessor evm = Substitute.For<ITransactionProcessor>();
-        ArkivTransactionProcessor processor = new(evm, new ArkivBlockContext(), _chain);
-        processor.SetBlockExecutionContext(RabdiFixture.Blocks[0].Header);
-        Transaction call = Build.A.Transaction.WithSenderAddress(Address.SystemUser).To(RabdiFixture.ArkivAddress).WithGasLimit(1_000_000).TestObject;
-
-        TransactionResult result = processor.Process(call, NullTxTracer.Instance,
-            ExecutionOptions.SkipValidationAndCommit | ExecutionOptions.SkipRollupFees | ExecutionOptions.SkipTxGasCaps);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(result.TransactionExecuted, Is.False);
-            Assert.That(result.ErrorDescription, Is.EqualTo(ArkivTransactionProcessor.NotTraceable));
-            evm.DidNotReceiveWithAnyArgs().Process(default!, default!, default);
-        }
-    }
-
-    [Test]
-    public void A_call_runs_natively_at_the_head(
-        [Values] bool overrideNumber,
-        [Values(ExecutionOptions.BuildUp | ExecutionOptions.SkipValidation | ExecutionOptions.SkipRollupFees | ExecutionOptions.SkipTxGasCaps, ExecutionOptions.CommitAndRestore)] ExecutionOptions options)
-    {
-        // eth_call uses BuildUp. eth_estimateGas uses CommitAndRestore.
-        UseChainAt(RabdiFixture.Blocks[0], hold: false);
-        _chain.Execute(RabdiFixture.Blocks[0], commit: true);
-        ArkivTransactionProcessor processor = new(Substitute.For<ITransactionProcessor>(), new ArkivBlockContext(), _chain);
-        processor.SetBlockExecutionContext(CallHeader(RabdiFixture.Blocks[0].Header, overrideNumber));
+        UseChainAt(B(1), held);
+        _chain.Execute(B(1), commit: true);
         CallOutputTracer tracer = new();
 
-        TransactionResult result = processor.Process(EntityNonceCall(), tracer, options);
+        TransactionResult result = CallAt(B(1).Header, options, tracer);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
             Assert.That(tracer.StatusCode, Is.EqualTo(StatusCode.Success));
             Assert.That(tracer.ReturnValue, Is.EqualTo(new byte[32]), "a fresh owner has minted no entity");
+            Assert.That(_chain.Head, Is.EqualTo(held ? (0UL, RabdiFixture.GenesisHash) : (1UL, B(1).Hash!)));
         }
     }
 
     [Test]
-    [TestCase(ExecutionOptions.BuildUp | ExecutionOptions.SkipValidation | ExecutionOptions.SkipRollupFees | ExecutionOptions.SkipTxGasCaps)]
-    [TestCase(ExecutionOptions.CommitAndRestore)]
-    public void A_call_with_a_mismatching_parent_is_refused_even_under_an_overridden_block_number(ExecutionOptions options)
+    public void A_stale_held_result_is_not_used_after_native_adoption([ValueSource(nameof(CallOptions))] ExecutionOptions options)
     {
-        Block live = RabdiFixture.Blocks[0];
-        UseChainAt(live, hold: false);
-        _chain.Execute(live, commit: true);
-        BlockHeader overridden = new BlockOverride { Number = live.Number + CallEnvironmentNumberOffset }.ApplyTo(live.Header);
-        overridden.ParentHash = Hash256.Zero;
+        UseChainAt(B(1), hold: true);
+        _chain.Execute(B(1), commit: true);
+        ArkivNative.Adopt(_chain.Handle, B(1).Hash!.Bytes);
 
-        TransactionResult result = CallAt(overridden, options);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(result.TransactionExecuted, Is.False);
-            Assert.That(result.ErrorDescription, Does.Contain("Arkiv serves state at the chain head only"));
-        }
+        Assert.That(CallAt(B(1).Header, options, new CallOutputTracer()).ErrorDescription, Does.Contain(HeadOnly));
     }
 
-    [Test]
-    [TestCase(ExecutionOptions.BuildUp | ExecutionOptions.SkipValidation | ExecutionOptions.SkipRollupFees | ExecutionOptions.SkipTxGasCaps)]
-    [TestCase(ExecutionOptions.CommitAndRestore)]
-    public void A_call_at_a_past_block_is_refused(ExecutionOptions options)
-    {
-        _chain.Execute(RabdiFixture.Blocks[0], commit: true);
-        _chain.Execute(RabdiFixture.Blocks[1], commit: true);
-
-        TransactionResult result = CallAt(RabdiFixture.Blocks[0].Header, options);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(result.TransactionExecuted, Is.False);
-            Assert.That(result.ErrorDescription, Does.Contain("Arkiv serves state at the chain head only"));
-        }
-    }
-
-    [Test]
-    [TestCase(ExecutionOptions.BuildUp | ExecutionOptions.SkipValidation | ExecutionOptions.SkipRollupFees | ExecutionOptions.SkipTxGasCaps)]
-    [TestCase(ExecutionOptions.CommitAndRestore)]
-    public void A_call_at_a_different_hash_at_the_head_height_is_refused(ExecutionOptions options)
-    {
-        _chain.Execute(RabdiFixture.Blocks[0], commit: true);
-        Block sibling = RabdiFixture.Sibling(RabdiFixture.Blocks[0]);
-
-        TransactionResult result = CallAt(sibling.Header, options);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(result.TransactionExecuted, Is.False);
-            Assert.That(result.ErrorDescription, Does.Contain("Arkiv serves state at the chain head only"));
-        }
-    }
-
-    [Test]
-    public void A_call_runs_at_the_live_held_head_without_moving_the_store(
-        [Values] bool overrideNumber,
-        [Values(ExecutionOptions.BuildUp | ExecutionOptions.SkipValidation | ExecutionOptions.SkipRollupFees | ExecutionOptions.SkipTxGasCaps, ExecutionOptions.CommitAndRestore)] ExecutionOptions options)
-    {
-        Block live = RabdiFixture.Blocks[0];
-        UseChainAt(live);
-        _chain.Execute(live, commit: true);
-
-        ArkivTransactionProcessor processor = new(Substitute.For<ITransactionProcessor>(), new ArkivBlockContext(), _chain);
-        processor.SetBlockExecutionContext(CallHeader(live.Header, overrideNumber));
-        CallOutputTracer tracer = new();
-        TransactionResult result = processor.Process(EntityNonceCall(), tracer, options);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
-            Assert.That(tracer.ReturnValue, Is.EqualTo(new byte[32]), "the held-tip call reads the preserved committed parent");
-            Assert.That(_chain.Head, Is.EqualTo((0UL, RabdiFixture.GenesisHash)));
-        }
-    }
-
-    [Test]
-    [TestCase(ExecutionOptions.BuildUp | ExecutionOptions.SkipValidation | ExecutionOptions.SkipRollupFees | ExecutionOptions.SkipTxGasCaps)]
-    [TestCase(ExecutionOptions.CommitAndRestore)]
-    public void An_RPC_call_does_not_fall_back_to_the_EVM_for_a_system_address_transaction_off_head(ExecutionOptions options)
-    {
-        _chain.Execute(RabdiFixture.Blocks[0], commit: true);
-        _chain.Execute(RabdiFixture.Blocks[1], commit: true);
-        ITransactionProcessor evm = Substitute.For<ITransactionProcessor>();
-        ArkivTransactionProcessor processor = new(evm, new ArkivBlockContext(), _chain);
-        processor.SetBlockExecutionContext(RabdiFixture.Blocks[0].Header);
-        Transaction transaction = Build.A.Transaction.To(RabdiFixture.ArkivAddress).WithSenderAddress(Address.SystemUser).TestObject;
-
-        TransactionResult result = processor.Process(transaction, NullTxTracer.Instance, options);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(result.TransactionExecuted, Is.False);
-            Assert.That(result.ErrorDescription, Does.Contain("Arkiv serves state at the chain head only"));
-        }
-        evm.DidNotReceiveWithAnyArgs().Process(default!, default!, default);
-    }
-
-    [Test]
-    [TestCase(ExecutionOptions.BuildUp | ExecutionOptions.SkipValidation | ExecutionOptions.SkipRollupFees | ExecutionOptions.SkipTxGasCaps)]
-    [TestCase(ExecutionOptions.CommitAndRestore)]
-    public void A_call_at_a_true_historical_block_is_refused_when_the_tip_is_held(ExecutionOptions options)
-    {
-        Block live = RabdiFixture.Blocks[1];
-        UseChainAt(live);
-        _chain.Execute(RabdiFixture.Blocks[0], commit: true);
-        _chain.Execute(live, commit: true);
-
-        TransactionResult result = CallAt(RabdiFixture.Blocks[0].Header, options);
-
-        Assert.That(result.ErrorDescription, Does.Contain("Arkiv serves state at the chain head only"));
-    }
-
-    [Test]
-    [TestCase(ExecutionOptions.BuildUp | ExecutionOptions.SkipValidation | ExecutionOptions.SkipRollupFees | ExecutionOptions.SkipTxGasCaps)]
-    [TestCase(ExecutionOptions.CommitAndRestore)]
-    public void A_call_at_a_same_height_sibling_is_refused_when_the_tip_is_held(ExecutionOptions options)
-    {
-        Block live = RabdiFixture.Blocks[0];
-        UseChainAt(live);
-        _chain.Execute(live, commit: true);
-
-        TransactionResult result = CallAt(RabdiFixture.Sibling(live).Header, options);
-
-        Assert.That(result.ErrorDescription, Does.Contain("Arkiv serves state at the chain head only"));
-    }
-
-    [Test]
-    [TestCase(ExecutionOptions.BuildUp | ExecutionOptions.SkipValidation | ExecutionOptions.SkipRollupFees | ExecutionOptions.SkipTxGasCaps)]
-    [TestCase(ExecutionOptions.CommitAndRestore)]
-    public void A_stale_held_result_is_not_used_after_native_adoption(ExecutionOptions options)
-    {
-        Block live = RabdiFixture.Blocks[0];
-        UseChainAt(live);
-        _chain.Execute(live, commit: true);
-        ArkivNative.Adopt(_chain.Handle, live.Hash!.Bytes);
-
-        TransactionResult result = CallAt(live.Header, options);
-
-        Assert.That(result.ErrorDescription, Does.Contain("Arkiv serves state at the chain head only"));
-    }
-
-    private TransactionResult CallAt(BlockHeader header, ExecutionOptions options)
+    private TransactionResult CallAt(BlockHeader header, ExecutionOptions options, CallOutputTracer tracer, Address? owner = null)
     {
         ArkivTransactionProcessor processor = new(Substitute.For<ITransactionProcessor>(), new ArkivBlockContext(), _chain);
         processor.SetBlockExecutionContext(header);
-        return processor.Process(EntityNonceCall(), NullTxTracer.Instance, options);
+        return processor.Process(EntityNonceCall(owner ?? TestItem.AddressA), tracer, options);
     }
-
-    private static Transaction EntityNonceCall() => EntityNonceCall(TestItem.AddressA);
 
     private static Transaction EntityNonceCall(Address owner) =>
         Build.A.Transaction.To(RabdiFixture.ArkivAddress).WithSenderAddress(owner).WithValue(0).WithGasLimit(1_000_000)
             .WithData(Bytes.FromHexString("0x36917bfd000000000000000000000000" + owner.ToString(false, false))).TestObject;
 
-    private static BlockHeader WithCallEnvironmentNumber(BlockHeader header)
-    {
-        BlockHeader overridden = header.Clone();
-        overridden.Number += CallEnvironmentNumberOffset;
-        return overridden;
-    }
-
-    private static BlockHeader CallHeader(BlockHeader header, bool overrideNumber) => overrideNumber ? WithCallEnvironmentNumber(header) : header;
-
-    /// <summary>
-    /// Reopens the chain over a block tree whose canonical head is <paramref name="canonicalHead"/>, holding each head
-    /// block until its child arrives unless <paramref name="hold"/> is false.
-    /// </summary>
-    private IBlockTree UseChainAt(Block canonicalHead, bool hold = true, int blockCount = 2)
+    /// <summary>Reopens the chain over a block tree whose canonical head is <paramref name="canonicalHead"/>.</summary>
+    private IBlockTree UseChainAt(Block canonicalHead, bool hold)
     {
         _chain.Dispose();
-        Dictionary<Hash256, Block> blocks = [];
-        foreach (Block block in RabdiFixture.Blocks.Take(blockCount)) blocks[block.Hash!] = block;
-        IBlockTree tree = RabdiFixture.BlockTreeOver(blocks);
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
         tree.Head.Returns(canonicalHead);
-        _chain = RabdiFixture.OpenChain(_directory, new MemDb(), tree, holdHeadBlock: hold);
+        _chain = OpenNode(new MemDb(), holdHeadBlock: hold, blockTree: tree);
         return tree;
     }
 
+    /// <summary>The nonce of an owner who minted entities before the child, and mints more in it, tells the two states and a fresh account apart.</summary>
     [Test]
-    [TestCase(ExecutionOptions.BuildUp | ExecutionOptions.SkipValidation | ExecutionOptions.SkipRollupFees | ExecutionOptions.SkipTxGasCaps)]
-    [TestCase(ExecutionOptions.CommitAndRestore)]
-    public void A_held_child_is_called_at_its_parent_state_and_at_its_own_once_adopted(ExecutionOptions options)
+    public void A_held_child_is_called_at_its_parent_state_and_at_its_own_once_adopted([ValueSource(nameof(CallOptions))] ExecutionOptions options)
     {
-        // An owner who minted entities before the child and mints more in it: its nonce tells the parent's state from
-        // the child's own and from a fresh account.
         (int child, Address owner) = RepeatedOwnerBlock();
         Block held = RabdiFixture.Blocks[child], next = RabdiFixture.Blocks[child + 1];
-        IBlockTree tree = UseChainAt(held, blockCount: child + 2);
-        for (int i = 0; i <= child; i++) _chain.Execute(RabdiFixture.Blocks[i], commit: true);
+        IBlockTree tree = UseChainAt(held, hold: true);
+        _chain.ExecuteBlocks(1, child + 1);
 
         ulong? parentNonce = EntityNonceAt(held.Header, owner, options);
         Hash256 headWhileHeld = _chain.Head.Hash;
@@ -468,7 +272,7 @@ public class ArkivTransactionProcessorTests
         }
     }
 
-    /// <summary>The first entity block whose <c>execute</c> sender already ran one in an earlier block, and that sender.</summary>
+    /// <summary>The first block with an entity <c>execute</c> from a sender who ran one in an earlier block.</summary>
     private static (int Index, Address Owner) RepeatedOwnerBlock()
     {
         HashSet<Address> seen = [];
@@ -484,10 +288,8 @@ public class ArkivTransactionProcessorTests
     /// <summary>The owner's entity nonce from a call at <paramref name="header"/>, or null when the call is refused.</summary>
     private ulong? EntityNonceAt(BlockHeader header, Address owner, ExecutionOptions options)
     {
-        ArkivTransactionProcessor processor = new(Substitute.For<ITransactionProcessor>(), new ArkivBlockContext(), _chain);
-        processor.SetBlockExecutionContext(header);
         CallOutputTracer tracer = new();
-        TransactionResult result = processor.Process(EntityNonceCall(owner), tracer, options);
+        TransactionResult result = CallAt(header, options, tracer, owner);
         if (!result.TransactionExecuted) return null;
         Assert.That(tracer.StatusCode, Is.EqualTo(StatusCode.Success), tracer.Error);
         return (ulong)new UInt256(tracer.ReturnValue, isBigEndian: true);
@@ -535,8 +337,7 @@ public class ArkivTransactionProcessorTests
     [Test]
     public void The_state_header_provider_passes_on_the_forkchoice_head_with_its_local_root()
     {
-        // State retention anchors on the forkchoice head, by its state root: like every header the provider hands out,
-        // it carries the local trie's root when this node processed the block, and comes as it is otherwise.
+        // State retention anchors on the forkchoice head, by its state root.
         ArkivRoots roots = new(_chain);
         BlockHeader processed = Build.A.BlockHeader.WithStateRoot(TestItem.KeccakA).TestObject;
         _chain.MapRoot(processed.Hash!, TestItem.KeccakB);
@@ -546,7 +347,6 @@ public class ArkivTransactionProcessorTests
         BlockHeader? Head(BlockHeader? head)
         {
             inner.Head = head;
-            // Read as its consumers read it, through the interface.
             IStateHeaderProvider provider = new ArkivStateHeaderProvider(inner, roots);
             return provider.ForkchoiceHead;
         }

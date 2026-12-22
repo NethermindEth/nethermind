@@ -22,10 +22,7 @@ using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Arkiv.Test;
 
-/// <summary>
-/// Real Rabdi data: the network's genesis file and blocks 1–700 as raw RLP (exported with <c>debug_getRawBlock</c> from
-/// a Nethermind node that had validated them against their headers), with facts the public RPC reports about them.
-/// </summary>
+/// <summary>Real Rabdi data: the network's genesis file and blocks 1–700, exported as raw RLP from a node that had validated them.</summary>
 public static class RabdiFixture
 {
     public const ulong ChainId = 7794095;
@@ -51,11 +48,7 @@ public static class RabdiFixture
         return tree;
     }
 
-    /// <summary>
-    /// Makes <paramref name="tree"/>'s canonical tip the block <paramref name="chain"/> records as its head, looked up in
-    /// <paramref name="blocks"/>: a forkchoice that has caught up and selects the recorded block. A node can also process
-    /// a block before its consensus client selects it, or keep a selected sibling; tests that need that set the tip.
-    /// </summary>
+    /// <summary>Makes <paramref name="tree"/>'s canonical tip follow the block <paramref name="chain"/> records as its head.</summary>
     public static ArkivChain FollowedBy(this ArkivChain chain, IBlockTree tree, Dictionary<Hash256, Block> blocks)
     {
         tree.Head.Returns(_ => blocks.GetValueOrDefault(chain.Head.Hash));
@@ -75,18 +68,13 @@ public static class RabdiFixture
 
     /// <summary>
     /// Opens an <see cref="ArkivChain"/> on Rabdi's genesis over a store in <paramref name="baseDbPath"/>; the test is
-    /// skipped when the native library was not built (<c>-p:BuildArkivNative=true</c>), as Nethermind builds without Rust,
-    /// and fails instead when <c>ARKIV_REQUIRE_NATIVE</c> is set (the Arkiv CI workflow). Blocks commit as they execute
-    /// unless <paramref name="holdHeadBlock"/> is set, as it is by default on a node. Entity history is enabled unless
-    /// <paramref name="entityHistory"/> is false.
+    /// skipped when the native library was not built (<c>-p:BuildArkivNative=true</c>), and fails instead when
+    /// <c>ARKIV_REQUIRE_NATIVE</c> is set. Unlike on a node, blocks commit as they execute unless <paramref name="holdHeadBlock"/> is set.
     /// </summary>
-    /// <param name="entityHistory">Whether to retain entity snapshots for historical RPC reads.</param>
-    /// <param name="rollbackRetryClock">The clock between tries to reopen a store a failed swap left closed; the system's when null.</param>
     public static ArkivChain OpenChain(string baseDbPath, IDb db, IBlockTree blockTree, ulong checkpointInterval = 0, bool holdHeadBlock = false, bool entityHistory = true,
         TimeProvider? rollbackRetryClock = null) =>
         OpenChain(Config(baseDbPath, checkpointInterval, holdHeadBlock, entityHistory), new InitConfig { BaseDbPath = baseDbPath }, db, blockTree, rollbackRetryClock: rollbackRetryClock);
 
-    /// <summary>The configuration <see cref="OpenChain(string, IDb, IBlockTree, ulong, bool, bool, TimeProvider)"/> opens with: the store in <c>store</c> under <paramref name="baseDbPath"/>.</summary>
     public static ArkivConfig Config(string baseDbPath, ulong checkpointInterval = 0, bool holdHeadBlock = false, bool entityHistory = true) => new()
     {
         Enabled = true,
@@ -98,11 +86,6 @@ public static class RabdiFixture
         ServeState = true,
     };
 
-    /// <summary>
-    /// Opens an <see cref="ArkivChain"/> as the node does, with an optional log, free-space probe and clocks for the pause
-    /// between tries to reopen a store a failed swap left closed (<see cref="ArkivChain.RollbackRetryClock"/>) and between
-    /// two state files made for peers (<see cref="ArkivChain.ServingClock"/>).
-    /// </summary>
     internal static ArkivChain OpenChain(IArkivConfig config, IInitConfig initConfig, IDb db, IBlockTree blockTree, ILogManager? logManager = null, Func<string, long?>? availableSpace = null,
         TimeProvider? rollbackRetryClock = null, TimeProvider? servingClock = null)
     {
@@ -116,9 +99,8 @@ public static class RabdiFixture
     }
 
     /// <summary>
-    /// Skips the test when the native library was not built, or fails it when <c>ARKIV_REQUIRE_NATIVE</c> is set. Every
-    /// opening here calls it; a test whose first opening is expected to throw calls it first, since
-    /// <c>Assert.Throws</c> would take the skip for an exception of the wrong type and fail the test.
+    /// Skips the test when the native library was not built, or fails it when <c>ARKIV_REQUIRE_NATIVE</c> is set. A test
+    /// whose first opening is expected to throw calls it first: <c>Assert.Throws</c> would take the skip for that exception.
     /// </summary>
     internal static void RequireNativeLibrary()
     {
@@ -128,15 +110,18 @@ public static class RabdiFixture
         Assert.Ignore(Missing);
     }
 
-    /// <summary>
-    /// Executes and commits <paramref name="block"/>, then waits for the store copy it may have started
-    /// (<see cref="IArkivConfig.CheckpointInterval"/>), so that the copy holds this block and not a later one.
-    /// </summary>
+    /// <summary>Executes and commits <paramref name="block"/>, then waits for the store copy it may have started, so that the copy holds this block.</summary>
     internal static ArkivBlockResult ExecuteAndCopy(this ArkivChain chain, Block block)
     {
         ArkivBlockResult result = chain.Execute(block, commit: true);
         chain.Checkpointing.Wait();
         return result;
+    }
+
+    /// <summary>Executes and commits blocks <paramref name="first"/> to <paramref name="last"/>, waiting for each store copy they start.</summary>
+    internal static void ExecuteBlocks(this ArkivChain chain, int first, int last)
+    {
+        for (int n = first; n <= last; n++) chain.ExecuteAndCopy(Blocks[n - 1]);
     }
 
     /// <summary>Copies a store no block is committed to meanwhile, or a copy of one, without its lock files.</summary>
@@ -214,11 +199,7 @@ public static class RabdiFixture
     public static IEnumerable<int> EntityBlockIndexes => Enumerable.Range(0, 700).Where(i =>
         Blocks[i].Transactions.Any(tx => tx.To == ArkivAddress && tx.Data.Span.StartsWith((ReadOnlySpan<byte>)[0x49, 0x65, 0x00, 0x44])));
 
-    /// <summary>
-    /// Makes <paramref name="tree"/> answer canonical lookups (<see cref="BlockTreeLookupOptions.RequireCanonical"/>) as
-    /// a node's block tree does: only for block 0 and the blocks of <paramref name="blocks"/> on the ancestry of the
-    /// block <paramref name="tip"/> names when asked, which a test can move to another branch.
-    /// </summary>
+    /// <summary>Makes <paramref name="tree"/> answer canonical lookups as a node's does: only for block 0 and the ancestry of the block <paramref name="tip"/> names when asked.</summary>
     public static IBlockTree WithCanonicalTip(this IBlockTree tree, Dictionary<Hash256, Block> blocks, Func<Hash256?> tip)
     {
         tree.FindHeader(Arg.Any<Hash256>(), Arg.Is<BlockTreeLookupOptions>(o => (o & BlockTreeLookupOptions.RequireCanonical) != 0), Arg.Any<ulong?>())

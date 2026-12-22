@@ -45,8 +45,6 @@ public sealed class ArkivHostTests
 
     private const ulong PurgeOnlyGas = 21_830;
 
-    // Genesis----------------------------------------------------------------------------------------------------------
-
     [Test]
     public async Task Starts_on_the_dev_genesis_arkiv_reth_ran()
     {
@@ -64,10 +62,7 @@ public sealed class ArkivHostTests
         }
     }
 
-    /// <summary>
-    /// The registered producer builds the block as arkiv-reth does: the protocol purge first, at the genesis base fee kept
-    /// as the floor (London's rule would give 0.875 gwei), to the root arkiv-reth reaches; the node then imports it.
-    /// </summary>
+    /// <summary>The purge first, the genesis base fee kept as the floor (London's rule would give 0.875 gwei), and arkiv-reth's root.</summary>
     [Test]
     public async Task Builds_and_imports_a_block_as_arkiv_reth_does()
     {
@@ -89,10 +84,6 @@ public sealed class ArkivHostTests
         Assert.That(host.BlockTree.Head!.Hash, Is.EqualTo(block.Hash));
     }
 
-    /// <summary>
-    /// The account trie the node keeps beside GolemDB (for historical balance and nonce reads) holds, after a block, the
-    /// values Arkiv's executor reports for every account the block wrote.
-    /// </summary>
     [Test]
     public async Task Mirrors_the_accounts_a_block_wrote_into_the_account_trie()
     {
@@ -117,14 +108,7 @@ public sealed class ArkivHostTests
         }
     }
 
-    // Import-----------------------------------------------------------------------------------------------------------
-
-    /// <summary>
-    /// With each block committed to the store as it imports (no held head) and no checkpoints, a block whose execution
-    /// reaches the header's Arkiv root but whose receipts root is wrong is refused by the checks after its execution, and
-    /// moves nothing: the store's head and the block tree's head stay at its parent, and it leaves no result and no root
-    /// mapping. Its valid sibling then imports over that parent, which no store restore could have brought back.
-    /// </summary>
+    /// <summary>With each block committed as it imports and no store copy, nothing could bring the parent back for the sibling.</summary>
     [Test]
     public async Task A_block_refused_after_its_execution_moves_nothing_and_its_sibling_imports()
     {
@@ -148,12 +132,7 @@ public sealed class ArkivHostTests
         Assert.That(host.Chain.Head, Is.EqualTo((block.Number, block.Hash!)));
     }
 
-    // Admission--------------------------------------------------------------------------------------------------------
-
-    /// <summary>
-    /// The block validator the node resolves (Arkiv's, as decorated) takes a type-1 transfer with an access list at
-    /// transfer gas, which the stock rule refuses (21 000 + 2 400 + 1 900 needed).
-    /// </summary>
+    /// <summary>Ethereum's rule, which the pool keeps, needs 21 000 + 2 400 + 1 900 gas.</summary>
     [Test]
     public async Task The_registered_block_validator_takes_an_access_list_transfer_at_transfer_gas()
     {
@@ -167,17 +146,14 @@ public sealed class ArkivHostTests
         {
             Assert.That(block.Transactions, Does.Contain(transfer));
             Assert.That(validator.ValidateSuggestedBlock(block, parent, out string? error), Is.True, error);
-            Assert.That(new TxValidator(ArkivHost.ChainId).IsWellFormed(transfer, host.Spec(block)).Error, Is.EqualTo(TxErrorMessages.IntrinsicGasTooLow));
+            Assert.That(host.Container.Resolve<ITxValidator>().IsWellFormed(transfer, host.Spec(block)).Error, Is.EqualTo(TxErrorMessages.IntrinsicGasTooLow), "the pool's rule");
         }
     }
-
-    // Shapes-----------------------------------------------------------------------------------------------------------
 
     private static readonly AccessList OneSlot = new AccessList.Builder().AddAddress(Recipient).AddStorage(UInt256.Zero).Build();
 
     private static byte[] NonZero(int count) => Enumerable.Repeat((byte)0xab, count).ToArray();
 
-    /// <summary>"Mixed" calldata: 40 non-zero bytes, then 60 zero bytes.</summary>
     private static readonly byte[] Mixed = [.. NonZero(40), .. new byte[60]];
 
     /// <summary>EIP-7623's floor for <paramref name="data"/>, which Arkiv's executor charges at least.</summary>
@@ -199,6 +175,7 @@ public sealed class ArkivHostTests
             yield return Case($"type3-blob-hash-version-{version}", () => BlobTx([BlobHash(version)]));
         }
         yield return Case("type3-blob-fee-cap-below-the-blob-base-fee", () => BlobTx([BlobHash(1)], UInt256.Zero));
+        yield return Case("type3-no-blobs", () => BlobTx([]));
         foreach ((string label, byte[] data) in Calldata())
         {
             foreach (TxType type in (TxType[])[TxType.Legacy, TxType.EIP1559, TxType.SetCode])
@@ -232,6 +209,8 @@ public sealed class ArkivHostTests
                 }
             }
         }
+        // The protocol purge's own envelope, under another key.
+        yield return Case("purge-from-another-sender-below-its-floor", () => Changed(ArkivPurge.Create(ArkivHost.ChainId, 1, Keys800), static tx => tx.SenderAddress = Sender.Address), TxErrorMessages.IntrinsicGasTooLow);
         yield return Case("type2-priority-fee-above-the-fee-cap", () => Changed(Tx(TxType.EIP1559, 21_000), static tx => tx.GasPrice = tx.DecodedMaxFeePerGas + 1), TxErrorMessages.InvalidMaxPriorityFeePerGas);
         yield return Case("type2-fee-cap-below-the-base-fee", () => Changed(Tx(TxType.EIP1559, 21_000), static tx => tx.GasPrice = tx.DecodedMaxFeePerGas = ArkivHost.GenesisBaseFee - 1), RefusedByArkiv);
         yield return Case("type2-nonce-one-too-high", () => Changed(Tx(TxType.EIP1559, 21_000), static tx => tx.Nonce = 1), RefusedByArkiv);
@@ -239,9 +218,12 @@ public sealed class ArkivHostTests
         yield return Case("type2-s-above-half-the-curve-order", () => WithHighS(Tx(TxType.EIP1559, 21_000)), TxErrorMessages.InvalidTxSignature);
         yield return Case("type3-ten-blob-hashes", () => BlobTx([.. Enumerable.Repeat(BlobHash(1), 10)]), "BlockBlobGasExceeded");
         yield return Case("type3-blob-fee-cap-2^128", () => BlobTx([BlobHash(1)], UInt256.One << 128), RefusedByArkiv);
+        // One more than the executor's 128 bits is a block it cannot decode; at 2^128 - 1 the sender's funds are short.
+        yield return Case("type2-fee-cap-2^128", () => Changed(Tx(TxType.EIP1559, 21_000), static tx => tx.DecodedMaxFeePerGas = UInt256.One << 128), $"{RefusedByArkiv}: block rlp");
+        yield return Case("type2-fee-cap-2^128-1", () => Changed(Tx(TxType.EIP1559, 21_000), static tx => tx.DecodedMaxFeePerGas = (UInt256.One << 128) - 1), "funds");
     }
 
-    /// <summary>The shapes arkiv-reth v1.0.0 takes and Nethermind does not, carried as the refused ones are.</summary>
+    /// <summary>The shapes arkiv-reth v1.0.0 takes and Nethermind does not.</summary>
     public static IEnumerable<TestCaseData> DifferingShapes()
     {
         yield return Case("type0-another-chain-id", () => Changed(Tx(TxType.Legacy, 21_000), chainId: 1), TxErrorMessages.InvalidTxSignature);
@@ -290,8 +272,7 @@ public sealed class ArkivHostTests
         await using ArkivHost host = await ArkivHost.Start();
         Block template = await host.Produce();
         Transaction tx = make();
-        template.Header.BlobGasUsed = BlobGasCalculator.CalculateBlobGas(tx);
-        Block block = ArkivHost.Craft(template, [template.Transactions[0], tx]);
+        Block block = ArkivHost.Craft(template, [template.Transactions[0], tx], blobGasUsed: BlobGasCalculator.CalculateBlobGas(tx));
 
         PayloadStatusV1 status = await host.NewPayload(block);
         using (Assert.EnterMultipleScope())
@@ -300,12 +281,13 @@ public sealed class ArkivHostTests
             Assert.That(status.ValidationError, Does.Contain(error));
             Assert.That(host.BlockTree.Head!.Hash, Is.EqualTo(ArkivHost.GenesisHash));
         }
+
+        await host.Import(template);
     }
 
     /// <summary>
-    /// A block this node built, sent back as bytes: the decoder bounds a transaction's authorizations, at one for each
-    /// 12 500 gas of <c>Blocks.MaxGasLimit</c> and one more, and does not bound its storage keys so. arkiv-reth v1.0.0
-    /// takes all three.
+    /// The decoder takes an authorization for each 12 500 gas of <c>Blocks.MaxGasLimit</c> and one more, and does not
+    /// bound storage keys; arkiv-reth v1.0.0 takes all three blocks.
     /// </summary>
     [TestCase(TxType.EIP1559, 80_002, true)]
     [TestCase(TxType.SetCode, 80_001, true)]
@@ -327,7 +309,6 @@ public sealed class ArkivHostTests
         if (!decodes) Assert.That(result.Data.ValidationError, Does.StartWith("Transaction 1 is not valid"));
     }
 
-    /// <summary>A transaction may ask for all the gas the purge left of the block's limit, and for no more.</summary>
     [TestCase(0UL, PayloadStatus.Valid)]
     [TestCase(1UL, PayloadStatus.Invalid)]
     public async Task A_gas_limit_is_bounded_by_the_gas_left_in_the_block(ulong over, string expected)
@@ -342,15 +323,9 @@ public sealed class ArkivHostTests
         if (over != 0) Assert.That(status.ValidationError, Does.Contain("is more than blocks available gas"));
     }
 
-    // Purge------------------------------------------------------------------------------------------------------------
-
     private static readonly Hash256[] Keys800 = [.. Enumerable.Repeat(new Hash256(Enumerable.Repeat((byte)1, 32).ToArray()), 800)];
 
-    /// <summary>
-    /// Block 1 carrying the protocol purge naming 800 keys. Its calldata floor is above the purge's fixed gas limit;
-    /// arkiv-reth v1.0.0 accepts the block, the purge halting out of gas inside it (a failed receipt using no gas, the
-    /// state as after an empty purge), and so does the node.
-    /// </summary>
+    /// <summary>The calldata floor of a purge naming 800 keys is above its fixed gas limit: it halts out of gas inside the block, as on arkiv-reth v1.0.0.</summary>
     [Test]
     public async Task Imports_the_protocol_purge_naming_800_keys_with_its_failed_receipt()
     {
@@ -374,124 +349,7 @@ public sealed class ArkivHostTests
         }
     }
 
-    /// <summary>
-    /// The controls for the purge above: a purgeExpired call from anyone but the protocol sender is not the protocol purge, so it pays its
-    /// calldata floor like an ordinary call below its floor, and both are refused.
-    /// </summary>
-    [TestCase(true, TxErrorMessages.IntrinsicGasTooLow)]
-    [TestCase(false, TxErrorMessages.IntrinsicGasTooLow)]
-    public async Task Refuses_an_impostor_purge_and_an_ordinary_call_below_its_floor(bool impostor, string error)
-    {
-        await using ArkivHost host = await ArkivHost.Start();
-        Block template = await host.Produce();
-        byte[] data = ArkivPurge.Calldata(Keys800);
-        if (!impostor) data[0] ^= 0xff;
-        Transaction call = Build.A.Transaction
-            .WithType(TxType.EIP1559)
-            .WithChainId(ArkivHost.ChainId)
-            .WithTo(ArkivPurge.Arkiv)
-            .WithData(data)
-            .WithGasLimit(ArkivPurge.GasLimit)
-            .WithMaxFeePerGas(10 * Unit.GWei)
-            .WithMaxPriorityFeePerGas(0)
-            .SignedAndResolved(ArkivHost.Ecdsa, Sender)
-            .TestObject;
-        Block block = ArkivHost.Craft(template, [template.Transactions[0], call]);
-
-        PayloadStatusV1 status = await host.NewPayload(block);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(status.Status, Is.EqualTo(PayloadStatus.Invalid));
-            Assert.That(status.ValidationError, Does.Contain(error));
-        }
-    }
-
-    // Blobs------------------------------------------------------------------------------------------------------------
-
-    /// <summary>
-    /// A type-3 transaction with an empty list of blob versioned hashes, its destination and blob fee cap set, imported
-    /// through newPayloadV4. arkiv-reth v1.0.0 accepts the block, and so does the node. The pool's rule stays the stock
-    /// one.
-    /// </summary>
-    [Test]
-    public async Task Imports_a_blob_transaction_without_blobs()
-    {
-        await using ArkivHost host = await ArkivHost.Start();
-        Transaction tx = BlobTx([]);
-        Block block = await host.Produce(tx);
-        Assert.That(block.Transactions, Does.Contain(tx), "the producer took it");
-
-        await host.Import(block);
-        TxReceipt receipt = host.Receipts(block).Single(r => r.TxHash == tx.Hash);
-        Assert.That(host.Chain.TryGetResult(block.Hash!, out ArkivBlockResult result), Is.True);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(block.BlobGasUsed, Is.Zero);
-            Assert.That(receipt.StatusCode, Is.EqualTo(StatusCode.Success));
-            Assert.That(result.StateRoot, Is.EqualTo(block.StateRoot));
-            Assert.That(host.TrieAccount(block.Header, Sender.Address), Is.EqualTo((true, result.Accounts.Single(a => a.Address == Sender.Address).Balance, 1UL)));
-            Assert.That(host.Container.Resolve<ITxValidator>().IsWellFormed(tx, host.Spec(block)).Error, Is.EqualTo(TxErrorMessages.BlobTxMissingBlobs), "the pool's rule");
-        }
-    }
-
-    /// <summary>A type-3 transfer from <see cref="Sender"/>'s first nonce carrying <paramref name="blobVersionedHashes"/>, at the fees the comparison with arkiv-reth used unless <paramref name="maxFeePerBlobGas"/> is given.</summary>
-    private static Transaction BlobTx(byte[][] blobVersionedHashes, UInt256? maxFeePerBlobGas = null) => Build.A.Transaction
-        .WithType(TxType.Blob)
-        .WithChainId(ArkivHost.ChainId)
-        .WithNonce(0)
-        .WithTo(Recipient)
-        .WithValue(1)
-        .WithGasLimit(21_000)
-        .WithMaxFeePerGas(10 * Unit.GWei)
-        .WithMaxPriorityFeePerGas(Unit.GWei)
-        .WithMaxFeePerBlobGas(maxFeePerBlobGas ?? Unit.GWei)
-        .WithBlobVersionedHashes(blobVersionedHashes)
-        .SignedAndResolved(ArkivHost.Ecdsa, Sender)
-        .TestObject;
-
-    // Decoding---------------------------------------------------------------------------------------------------------
-
-    /// <summary>
-    /// A fee cap of 2^128 does not fit Arkiv's executor, which refuses the block as one it cannot decode; the
-    /// node reports it invalid. A fee cap of 2^128 - 1 decodes and is refused for the sender's funds.
-    /// </summary>
-    [TestCase(false, "block rlp")]
-    [TestCase(true, "funds")]
-    public async Task A_fee_cap_wider_than_128_bits_is_an_invalid_block(bool fits, string error)
-    {
-        await using ArkivHost host = await ArkivHost.Start();
-        Block template = await host.Produce();
-        UInt256 feeCap = fits ? (UInt256.One << 128) - 1 : UInt256.One << 128;
-        Transaction tx = Build.A.Transaction
-            .WithType(TxType.EIP1559)
-            .WithChainId(ArkivHost.ChainId)
-            .WithTo(Recipient)
-            .WithValue(1)
-            .WithGasLimit(21_000)
-            .WithMaxFeePerGas(feeCap)
-            .WithMaxPriorityFeePerGas(0)
-            .SignedAndResolved(ArkivHost.Ecdsa, Sender)
-            .TestObject;
-        Block block = ArkivHost.Craft(template, [template.Transactions[0], tx]);
-
-        PayloadStatusV1 status = await host.NewPayload(block);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(status.Status, Is.EqualTo(PayloadStatus.Invalid));
-            Assert.That(status.ValidationError, Does.Contain("Arkiv refused the block"));
-            Assert.That(status.ValidationError, Does.Contain(error));
-        }
-
-        // The node goes on: the template imports.
-        await host.Import(template);
-    }
-
-    // Budget-----------------------------------------------------------------------------------------------------------
-
-    /// <summary>
-    /// With a byte budget below the protocol purge's size, the producer still puts the purge in (it is exempt), once,
-    /// and a transfer from the pool, which is not, does not fit.
-    /// </summary>
+    /// <summary>The purge does not count against the budget, here smaller than it; a transfer from the pool does.</summary>
     [TestCase(0, false)]
     [TestCase(1024, true)]
     public async Task The_purge_is_exempt_from_the_byte_budget_and_pool_transactions_are_not(long budgetKilobytes, bool fits)
@@ -510,13 +368,12 @@ public sealed class ArkivHostTests
         await host.Import(block);
     }
 
-    // Helpers ----------------------------------------------------------------------------------------------------------
-
     /// <summary>
-    /// A transfer (or, with <paramref name="create"/>, a creation) from <see cref="Sender"/>'s first nonce, at the
-    /// fees the comparison with arkiv-reth used. A type-4 one carries the sender's signed delegation <paramref name="authorizations"/> times.
+    /// A transaction from <see cref="Sender"/>'s first nonce at the fees the comparison with arkiv-reth used; a type-4 one
+    /// carries the sender's delegation <paramref name="authorizations"/> times.
     /// </summary>
-    private static Transaction Tx(TxType type, ulong gas, byte[]? data = null, AccessList? accessList = null, bool create = false, int authorizations = 1, Address? to = null)
+    private static Transaction Tx(TxType type, ulong gas, byte[]? data = null, AccessList? accessList = null, bool create = false, int authorizations = 1, Address? to = null,
+        byte[][]? blobVersionedHashes = null, UInt256? maxFeePerBlobGas = null)
     {
         TransactionBuilder<Transaction> builder = Build.A.Transaction
             .WithType(type)
@@ -530,12 +387,16 @@ public sealed class ArkivHostTests
             ? builder.WithGasPrice(3 * Unit.GWei)
             : builder.WithMaxFeePerGas(10 * Unit.GWei).WithMaxPriorityFeePerGas(Unit.GWei);
         if (accessList is not null || type == TxType.AccessList) builder = builder.WithAccessList(accessList ?? AccessList.Empty);
+        if (type == TxType.Blob) builder = builder.WithMaxFeePerBlobGas(maxFeePerBlobGas ?? Unit.GWei).WithBlobVersionedHashes(blobVersionedHashes);
         if (type == TxType.SetCode)
         {
             builder = builder.WithAuthorizationCode([.. Enumerable.Repeat(ArkivHost.Ecdsa.Sign(Sender, ArkivHost.ChainId, CodeAddress, 1), authorizations)]);
         }
         return builder.SignedAndResolved(ArkivHost.Ecdsa, Sender).TestObject;
     }
+
+    private static Transaction BlobTx(byte[][] blobVersionedHashes, UInt256? maxFeePerBlobGas = null) =>
+        Tx(TxType.Blob, 21_000, blobVersionedHashes: blobVersionedHashes, maxFeePerBlobGas: maxFeePerBlobGas);
 
     /// <summary><paramref name="tx"/> after <paramref name="change"/>, signed again by <see cref="Sender"/> for <paramref name="chainId"/>.</summary>
     private static Transaction Changed(Transaction tx, Action<Transaction>? change = null, ulong chainId = ArkivHost.ChainId, bool eip155 = true)

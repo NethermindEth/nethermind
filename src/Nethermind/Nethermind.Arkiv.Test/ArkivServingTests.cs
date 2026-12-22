@@ -17,39 +17,21 @@ using NUnit.Framework;
 
 namespace Nethermind.Arkiv.Test;
 
-/// <summary>
-/// The state files a node makes for peers (<see cref="ArkivChain.ServedState"/>), on real Rabdi blocks: when one is made,
-/// which block it is of, and that blocks are imported meanwhile.
-/// </summary>
+/// <summary>The state files a node makes for peers: when one is made, which block it is of, and that blocks are imported meanwhile.</summary>
 [TestFixture]
 [NonParallelizable]
-public sealed class ArkivServingTests
+public sealed class ArkivServingTests : RabdiTestBase
 {
-    private string _directory = null!;
     private string _store = null!;
-    private Dictionary<Hash256, Block> _tree = null!;
     private Hash256? _tip;
     private readonly ManualClock _clock = new();
     private Action? _onSpaceCheck;
     private long? _space = long.MaxValue;
 
     [SetUp]
-    public void SetUp()
-    {
-        _directory = Path.Combine(Path.GetTempPath(), "arkiv-serving-tests-" + Guid.NewGuid().ToString("N"));
-        _tree = RabdiFixture.Blocks.ToDictionary(b => b.Hash!);
-        (_tip, _onSpaceCheck, _space) = (null, null, long.MaxValue);
-    }
+    public void SetUp() => (_tip, _onSpaceCheck, _space) = (null, null, long.MaxValue);
 
-    [TearDown]
-    public void TearDown()
-    {
-        if (Directory.Exists(_directory)) Directory.Delete(_directory, recursive: true);
-    }
-
-    private static Block B(int number) => RabdiFixture.Blocks[number - 1];
-
-    /// <summary>A serving node at block <paramref name="number"/>, whose followed chain ends at <see cref="_tip"/> or, while that is null, at its head.</summary>
+    /// <summary>A serving node at block <paramref name="number"/>, whose followed chain ends at <see cref="_tip"/>, or at its head while that is null.</summary>
     private ArkivChain NodeAt(int number, bool serve = true, ulong checkpointInterval = 0, IDb? db = null)
     {
         ArkivConfig config = RabdiFixture.Config(_directory, checkpointInterval);
@@ -66,7 +48,7 @@ public sealed class ArkivServingTests
         return chain;
     }
 
-    /// <summary>What a peer gets that asks for <paramref name="minNumber"/> and, told there is nothing yet, asks again once the file is made.</summary>
+    /// <summary>What a peer gets that asks, and asks again once the file is made.</summary>
     private static ArkivServedState? Asked(ArkivChain chain, ulong minNumber)
     {
         if (chain.ServedState(minNumber) is { } ready) return ready;
@@ -117,7 +99,7 @@ public sealed class ArkivServingTests
         }
     }
 
-    /// <summary>The first pass of the copy waits for no block and holds none up: it runs to its end while the execution lock is held elsewhere.</summary>
+    /// <summary>The first pass of the copy runs to its end while the execution lock is held elsewhere.</summary>
     [Test]
     public void Blocks_are_imported_while_a_state_file_is_made()
     {
@@ -152,7 +134,7 @@ public sealed class ArkivServingTests
         Assert.That((served.Number, served.Hash), Is.EqualTo((6UL, B(6).Hash!)), "the block the store held when the copy was completed");
     }
 
-    /// <summary>However blocks and state files fall together, a file is the state of the block it is served as: a store built from it has that block's root.</summary>
+    /// <summary>However blocks and state files fall together, a store built from a file has the root of the block it is served as.</summary>
     [Test]
     public void State_files_made_while_blocks_commit_are_the_state_of_their_block()
     {
@@ -188,8 +170,7 @@ public sealed class ArkivServingTests
     {
         using ArkivChain chain = NodeAt(5);
         ArkivServedState atFive = Asked(chain, 5)!;
-        Block sibling = RabdiFixture.Sibling(B(5));
-        _tree[sibling.Hash!] = sibling;
+        Block sibling = AddToTree(RabdiFixture.Sibling(B(5)));
 
         _tip = sibling.Hash;
         Assert.That(chain.ServedState(5), Is.Null);
@@ -197,16 +178,12 @@ public sealed class ArkivServingTests
         Assert.That(chain.ServedState(5), Is.SameAs(atFive));
     }
 
-    /// <summary>
-    /// A block that changes nothing commits nothing: the store's files still hold the block before, so a file is of that
-    /// block, and a request for a later one gets none and leaves the next request free to start one.
-    /// </summary>
+    /// <summary>Such a block commits nothing. A request for a later one than the files hold leaves the next request free to start one.</summary>
     [Test]
     public void After_a_block_that_changed_nothing_the_state_is_served_as_the_block_the_files_hold()
     {
         using ArkivChain chain = NodeAt(5);
-        Block empty = RabdiFixture.EmptyAfter(B(5));
-        _tree[empty.Hash!] = empty;
+        Block empty = AddToTree(RabdiFixture.EmptyAfter(B(5)));
         chain.Execute(empty, commit: true);
         using (Assert.EnterMultipleScope())
         {
@@ -277,7 +254,6 @@ public sealed class ArkivServingTests
         }
     }
 
-    /// <summary>Every range of the file a peer asks for, and nothing outside it or of a block that is not served.</summary>
     [Test]
     public void Chunks_are_read_only_within_the_file()
     {

@@ -9,7 +9,6 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
-using Nethermind.Api;
 using Nethermind.Arkiv.Native;
 using Nethermind.Blockchain;
 using Nethermind.Core;
@@ -23,80 +22,52 @@ using NUnit.Framework;
 
 namespace Nethermind.Arkiv.Test;
 
-/// <summary>
-/// How <see cref="ArkivChain"/> stages and adopts blocks: only a block the store still holds is staged, one durable
-/// intent goes before each native adoption, and an adoption that does not happen leaves every cached result in place
-/// without letting it stand in for the block. Real Rabdi blocks over a GolemDB store on disk.
-/// </summary>
+/// <summary>How <see cref="ArkivChain"/> stages and adopts blocks: one durable intent goes before each native adoption.</summary>
 [TestFixture]
 [NonParallelizable]
-public class ArkivChainHoldTests
+public class ArkivChainHoldTests : RabdiTestBase
 {
-    private static readonly byte[] PendingKey = [0x05, (byte)'P'];
-
-    private string _directory = null!;
     private IntentDb _db = null!;
-    private Dictionary<Hash256, Block> _tree = null!;
 
     [SetUp]
-    public void SetUp()
-    {
-        _directory = Path.Combine(Path.GetTempPath(), "arkiv-hold-tests-" + Guid.NewGuid().ToString("N"));
-        _db = new IntentDb();
-        _tree = [];
-        foreach (Block block in RabdiFixture.Blocks) _tree[block.Hash!] = block;
-    }
-
-    [TearDown]
-    public void TearDown()
-    {
-        if (Directory.Exists(_directory)) Directory.Delete(_directory, recursive: true);
-    }
+    public void SetUp() => _db = new IntentDb();
 
     private ArkivChain Open(ulong checkpointInterval = 0, bool holdHeadBlock = false, IBlockTree? blockTree = null, ILogManager? logs = null) =>
-        RabdiFixture.OpenChain(RabdiFixture.Config(_directory, checkpointInterval, holdHeadBlock), new InitConfig { BaseDbPath = _directory }, _db,
-            blockTree ?? RabdiFixture.BlockTreeOver(_tree), logs);
+        OpenNode(_db, checkpointInterval, holdHeadBlock, blockTree: blockTree, logs: logs);
 
-    private static Block B(int number) => RabdiFixture.Blocks[number - 1];
-
-    private static Hash256 NativeTag(ArkivChain chain) => new(ArkivNative.Head(chain.Handle).AsSpan(sizeof(ulong), Hash256.Size));
-
-    /// <summary>
-    /// After a restart nothing is held, so the block that was held is executed again with no attempt to adopt its
-    /// cached result first: one durable intent before its adoption, not one for the failed attempt and one more.
-    /// </summary>
+    /// <summary>After a restart nothing is held: the block is executed again, without a first intent for an adoption that must fail.</summary>
     [Test]
-    public void A_block_held_before_a_restart_is_staged_once_before_its_adoption()
+    public void A_held_block_is_staged_once_before_its_adoption([Values] bool restarted)
     {
         using (ArkivChain chain = Open(holdHeadBlock: true))
         {
-            for (int n = 1; n <= 20; n++) chain.Execute(B(n), commit: true);
+            chain.ExecuteBlocks(1, 20);
+            if (!restarted) AssertAdoptedOnce(chain);
         }
-
+        if (!restarted) return;
         using ArkivChain reopened = Open(holdHeadBlock: true);
-        _db.Syncs.Clear();
-        reopened.PrepareBuild(B(21).Header);
-        using (Assert.EnterMultipleScope())
+        AssertAdoptedOnce(reopened);
+
+        void AssertAdoptedOnce(ArkivChain chain)
         {
-            Assert.That(_db.Syncs, Is.EqualTo(new ulong?[] { 20 }), "WAL syncs, by the block the pending marker named");
-            Assert.That(reopened.Head, Is.EqualTo((20UL, B(20).Hash!)));
-            Assert.That(NativeTag(reopened), Is.EqualTo(B(20).Hash!));
+            _db.Syncs.Clear();
+            chain.PrepareBuild(B(21).Header);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(_db.Syncs, Is.EqualTo(new ulong?[] { 20 }), "WAL syncs, by the block the pending marker named");
+                AssertHead(chain, B(20));
+            }
         }
     }
 
-    /// <summary>
-    /// A replay after a restore stops between block 51's intent and its adoption. Its result, archived when the block
-    /// was first adopted, survives the restart, so a later restore through it still rebuilds that block's history.
-    /// </summary>
+    /// <summary>A replay after a restore stops between block 51's intent and its adoption; a later restore through 51 still rebuilds its history.</summary>
     [Test]
     public void An_interrupted_replay_keeps_the_archived_result_for_a_later_restore()
     {
-        Block fork52 = RabdiFixture.Sibling(B(52)), fork51 = RabdiFixture.Sibling(B(51));
-        _tree[fork52.Hash!] = fork52;
-        _tree[fork51.Hash!] = fork51;
+        Block fork51 = AddToTree(RabdiFixture.Sibling(B(51))), fork52 = AddToTree(RabdiFixture.Sibling(B(52)));
         using (ArkivChain chain = Open(checkpointInterval: 50))
         {
-            for (int n = 1; n <= 120; n++) chain.ExecuteAndCopy(B(n));
+            chain.ExecuteBlocks(1, 120);
             // 52' forks off 51: the copy at 50 is restored and 51 replayed, and the process stops at 51's intent.
             _db.FailSyncAfterIntentFor = B(51).Hash;
             Assert.Throws<IOException>(() => chain.Execute(fork52, commit: true));
@@ -108,13 +79,11 @@ public class ArkivChainHoldTests
         {
             Assert.That(kept, Is.True, "the archived result of 51 survives the withdrawn intent");
             Assert.That(kept ? result.StateRoot : null, Is.EqualTo(B(51).StateRoot!));
-            Assert.That(reopened.Head, Is.EqualTo((50UL, B(50).Hash!)));
-            Assert.That(NativeTag(reopened), Is.EqualTo(B(50).Hash!));
+            AssertHead(reopened, B(50));
             Assert.That(_db[PendingKey], Is.Null);
         }
 
-        // Onto 51', then back to the original branch at 121: the copy at 100 is restored, and the history of 51-100 is
-        // rebuilt from their cached results.
+        // Onto 51', then back at 121: the copy at 100 is restored, and the history of 51-100 rebuilt from cached results.
         reopened.Execute(fork51, commit: true);
         Assert.That(reopened.Execute(B(121), commit: true).StateRoot, Is.EqualTo(B(121).StateRoot!));
         using (Assert.EnterMultipleScope())
@@ -125,41 +94,38 @@ public class ArkivChainHoldTests
         }
     }
 
-    /// <summary>
-    /// With <c>HoldHeadBlock=false</c> the WAL sync of a block's intent fails, and the same block is offered again, at
-    /// once or after a restart, before any child. The retry adopts it once, and its entity rows are recorded; the
-    /// result row the failed intent left does not stand in for the block.
-    /// </summary>
-    [TestCase(false, TestName = "A_block_whose_intent_failed_is_adopted_by_its_own_retry(at once)")]
-    [TestCase(true, TestName = "A_block_whose_intent_failed_is_adopted_by_its_own_retry(after a restart)")]
-    public void A_block_whose_intent_failed_is_adopted_by_its_own_retry(bool restart)
+    /// <summary>The result row the failed intent left does not stand in for the block.</summary>
+    [TestCase("at once")]
+    [TestCase("after a restart")]
+    [TestCase("by its child")]
+    public void A_block_whose_intent_failed_is_adopted_by_its_retry(string retried)
     {
-        int index = RabdiFixture.EntityBlockIndexes.First();
-        Block block = RabdiFixture.Blocks[index];
+        int number = RabdiFixture.EntityBlockIndexes.First() + 1;
+        Block block = B(number), last = retried == "by its child" ? B(number + 1) : block;
         ArkivChain chain = Open();
         try
         {
-            for (int i = 0; i < index; i++) chain.Execute(RabdiFixture.Blocks[i], commit: true);
+            chain.ExecuteBlocks(1, number - 1);
             _db.FailSyncAfterIntentFor = block.Hash;
             Assert.Throws<IOException>(() => chain.Execute(block, commit: true));
-            if (restart)
+            if (retried == "after a restart")
             {
                 chain.Dispose();
                 chain = Open();
             }
 
             _db.Syncs.Clear();
-            ArkivBlockResult retried = chain.Execute(block, commit: true);
-            ArkivEntitySnapshot created = retried.Entities.First(e => e.Json is not null);
+            Hash256 root = chain.Execute(last, commit: true).StateRoot;
+            Assert.That(chain.TryGetResult(block.Hash!, out ArkivBlockResult result), Is.True);
+            ArkivEntitySnapshot created = result.Entities.First(e => e.Json is not null);
             (bool found, JsonElement? entity) = chain.EntityAt(created.Key, block.Number);
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(retried.StateRoot, Is.EqualTo(block.StateRoot!));
-                Assert.That(chain.Head, Is.EqualTo((block.Number, block.Hash!)));
-                Assert.That(NativeTag(chain), Is.EqualTo(block.Hash!));
-                Assert.That(_db.Syncs, Is.EqualTo(new ulong?[] { block.Number }), "one intent, one adoption");
+                Assert.That(root, Is.EqualTo(last.StateRoot!));
+                AssertHead(chain, last);
+                Assert.That(_db.Syncs, Is.EqualTo(last == block ? new ulong?[] { block.Number } : [block.Number, last.Number]), "one intent and one adoption a block");
                 Assert.That(found, Is.True, "the retry recorded the block's entities");
-                Assert.That(entity?.GetRawText(), Is.EqualTo(System.Text.Encoding.UTF8.GetString(created.Json!)));
+                Assert.That(entity?.GetRawText(), Is.EqualTo(Text(created.Json)));
             }
         }
         finally
@@ -168,18 +134,12 @@ public class ArkivChainHoldTests
         }
     }
 
-    /// <summary>
-    /// With <c>HoldHeadBlock=false</c> an import refused after its execution (a later check of the block failed) moves
-    /// nothing: the store's head, the recorded head, the published results and the root map stay at its parent, the
-    /// staged mapping readable until then. The same block offered again is adopted from the hold the refusal left; a
-    /// sibling instead imports straight over the parent. Either way with one intent and no recovery.
-    /// </summary>
-    [TestCase(false, TestName = "A_refused_import_moves_nothing_and_its_retry_is_adopted")]
-    [TestCase(true, TestName = "A_refused_import_moves_nothing_and_its_sibling_imports_without_recovery")]
-    public void A_refused_import_moves_nothing(bool sibling)
+    /// <summary>An import refused by a check after its execution. Its block is adopted from the hold the refusal left, or a sibling imports over the parent.</summary>
+    [Test]
+    public void A_refused_import_moves_nothing([Values] bool sibling)
     {
         using ArkivChain chain = Open();
-        for (int n = 1; n <= 20; n++) chain.Execute(B(n), commit: true);
+        chain.ExecuteBlocks(1, 20);
         Hash256 trieRoot = Keccak.Compute("block 21's trie root");
         using (ArkivImport import = chain.BeginImport(B(21), commit: true))
         {
@@ -195,42 +155,34 @@ public class ArkivChainHoldTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(chain.Head, Is.EqualTo((20UL, B(20).Hash!)));
-            Assert.That(NativeTag(chain), Is.EqualTo(B(20).Hash!));
+            AssertHead(chain, B(20));
             Assert.That(chain.TryGetResult(B(21).Hash!, out _), Is.False, "the refused block's result is not published");
             Assert.That(chain.TrieRootOf(B(21).Hash), Is.Null, "the staged mapping is dropped");
             Assert.That(_db[PendingKey], Is.Null);
         }
 
-        Block next = sibling ? RabdiFixture.Sibling(B(21)) : B(21);
-        _tree[next.Hash!] = next;
+        Block next = AddToTree(sibling ? RabdiFixture.Sibling(B(21)) : B(21));
         _db.Syncs.Clear();
         Assert.That(chain.Execute(next, commit: true).StateRoot, Is.EqualTo(next.StateRoot!));
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(chain.Head, Is.EqualTo((21UL, next.Hash!)));
-            Assert.That(NativeTag(chain), Is.EqualTo(next.Hash!));
+            AssertHead(chain, next);
             Assert.That(_db.Syncs, Is.EqualTo(new ulong?[] { 21 }), "one intent, no recovery");
             Assert.That(chain.TryGetResult(next.Hash!, out _), Is.True);
         }
     }
 
-    /// <summary>
-    /// With <c>HoldHeadBlock=true</c> an import in progress holds its block and publishes nothing, and a child cannot
-    /// adopt that hold until the import is accepted.
-    /// </summary>
     [Test]
     public void A_held_import_is_adopted_by_its_child_only_once_accepted()
     {
         using ArkivChain chain = Open(holdHeadBlock: true);
-        for (int n = 1; n <= 20; n++) chain.Execute(B(n), commit: true);
+        chain.ExecuteBlocks(1, 20);
         using ArkivImport import = chain.BeginImport(B(21), commit: true);
         Assert.Throws<InvalidOperationException>(() => chain.Execute(B(22), commit: true));
         using (Assert.EnterMultipleScope())
         {
             Assert.That(chain.TryGetResult(B(21).Hash!, out _), Is.False, "nothing published before the import is accepted");
-            Assert.That(chain.Head, Is.EqualTo((20UL, B(20).Hash!)));
-            Assert.That(NativeTag(chain), Is.EqualTo(B(20).Hash!), "the unaccepted hold is not adopted");
+            AssertHead(chain, B(20), "the unaccepted hold is not adopted");
         }
 
         import.Accept();
@@ -240,15 +192,10 @@ public class ArkivChainHoldTests
         {
             Assert.That(published, Is.True, "published once accepted");
             Assert.That(root, Is.EqualTo(B(22).StateRoot!));
-            Assert.That(chain.Head, Is.EqualTo((21UL, B(21).Hash!)));
-            Assert.That(NativeTag(chain), Is.EqualTo(B(21).Hash!));
+            AssertHead(chain, B(21));
         }
     }
 
-    /// <summary>
-    /// A staged block-to-trie-root mapping is read at once and is persisted only when accepted: one discarded, or never
-    /// accepted before a restart, is gone. An accepted import persists the mapping staged through it.
-    /// </summary>
     [Test]
     public void A_staged_root_is_readable_at_once_and_persists_only_once_accepted()
     {
@@ -286,16 +233,12 @@ public class ArkivChainHoldTests
         }
     }
 
-    /// <summary>
-    /// A build session call made while an import holds the store mid-adoption waits for it; the adoption moves the
-    /// store's head, so the call then fails locally without reaching the store, finishing fails the same way,
-    /// disposing is safe, and a build over the new head succeeds.
-    /// </summary>
+    /// <summary>The adoption moves the head the session builds on, so the call fails before it reaches the store.</summary>
     [Test]
     public void A_build_call_waits_for_an_adoption_and_then_fails_locally()
     {
         using ArkivChain chain = Open();
-        for (int n = 1; n <= 20; n++) chain.Execute(B(n), commit: true);
+        chain.ExecuteBlocks(1, 20);
         ArkivBuildSession build = chain.OpenBuildSession(B(21).Header);
         Transaction purge = B(21).Transactions[0];
         Assert.That(Apply(build, purge), Is.Not.Empty, "the build takes the purge");
@@ -316,8 +259,7 @@ public class ArkivChainHoldTests
             }
         });
         applying.Start();
-        // Nothing on the call's way to the store waits but the execution lock the import holds: once its thread is seen
-        // blocked, still running, it is waiting for the import; a call that did not wait ends without ever blocking.
+        // Nothing on the call's way to the store waits but the execution lock the import holds.
         bool waited = SpinWait.SpinUntil(() => !applying.IsAlive || (applying.ThreadState & ThreadState.WaitSleepJoin) != 0, TimeSpan.FromSeconds(60))
             && applying.IsAlive;
         _db.ReleaseSync.Set();
@@ -342,21 +284,16 @@ public class ArkivChainHoldTests
         Assert.That(ArkivBlockResult.Decode(next.Finish()).StateRoot, Is.EqualTo(B(22).StateRoot!));
     }
 
-    /// <summary>
-    /// The native side reads exactly an address's 20 bytes for a build's sender, so a sender span of any other length is
-    /// refused before it reaches the store (a longer one would be cut short, a shorter one overrun). The build goes on:
-    /// with each sender's own 20 bytes the block seals to its header's root. Once the build is over, its own local
-    /// failure comes first, whatever the sender's width.
-    /// </summary>
+    /// <summary>The native side reads exactly 20 bytes for a sender: a longer span would be cut short, a shorter one overrun.</summary>
     [TestCase(19)]
     [TestCase(21)]
     public void A_build_refuses_a_sender_that_is_not_an_address_wide(int width)
     {
         using ArkivChain chain = Open();
-        for (int n = 1; n <= 20; n++) chain.Execute(B(n), commit: true);
+        chain.ExecuteBlocks(1, 20);
         using ArkivBuildSession build = chain.OpenBuildSession(B(21).Header);
         Transaction purge = B(21).Transactions[0];
-        // The sender's 20 bytes come first either way: a shorter span is read past its end into them.
+        // The sender's 20 bytes come first either way.
         byte[] padded = [.. purge.SenderAddress!.Bytes, 0];
         byte[] encoded = Rlp.Encode(purge, RlpBehaviors.SkipTypedWrapping);
 
@@ -372,22 +309,16 @@ public class ArkivChainHoldTests
         }
     }
 
-    /// <summary>
-    /// A restore replaces the store under an open build session, and closing the chain closes it: the session's next
-    /// call fails locally, disposing it is safe, and a build over the restored head runs.
-    /// </summary>
     [Test]
     public void A_build_session_ends_when_the_store_is_replaced_or_closed()
     {
-        Block fork52 = RabdiFixture.Sibling(B(52));
-        _tree[fork52.Hash!] = fork52;
+        Block fork52 = AddToTree(RabdiFixture.Sibling(B(52)));
         ArkivChain chain = Open(checkpointInterval: 50);
         ArkivBuildSession closed;
         try
         {
-            for (int n = 1; n <= 60; n++) chain.ExecuteAndCopy(B(n));
+            chain.ExecuteBlocks(1, 60);
             ArkivBuildSession replaced = chain.OpenBuildSession(B(61).Header);
-            // 52' forks off 51: the copy at 50 is restored under the session.
             chain.Execute(fork52, commit: true);
             ArkivNativeException e = Assert.Throws<ArkivNativeException>(() => Apply(replaced, B(61).Transactions[0]))!;
             using (Assert.EnterMultipleScope())
@@ -418,21 +349,14 @@ public class ArkivChainHoldTests
         }
     }
 
-    /// <summary>
-    /// A read-only run on a parent other than the store's committed head (a child of the held block, a fork below the
-    /// head) is refused as local unavailability (<see cref="ArkivStatus.NotOnHead"/>), not as an invalid block, and moves
-    /// nothing: the store's tag, the recorded head, the archived results and the held block stay as they were. A
-    /// read-only run on the committed parent still runs.
-    /// </summary>
+    /// <summary>The refusal is local unavailability, not an invalid block.</summary>
     [Test]
     public void A_read_only_run_off_the_head_moves_nothing()
     {
-        Block fork52 = RabdiFixture.Sibling(B(52)), sibling60 = RabdiFixture.Sibling(B(60));
-        _tree[fork52.Hash!] = fork52;
-        _tree[sibling60.Hash!] = sibling60;
+        Block fork52 = AddToTree(RabdiFixture.Sibling(B(52))), sibling60 = AddToTree(RabdiFixture.Sibling(B(60)));
         LevelLogger logger = new();
         using ArkivChain chain = Open(checkpointInterval: 50, holdHeadBlock: true, logs: logger.Manager);
-        for (int n = 1; n <= 60; n++) chain.ExecuteAndCopy(B(n));
+        chain.ExecuteBlocks(1, 60);
 
         ArkivNativeException? overHeld = Assert.Catch<ArkivNativeException>(() => chain.Execute(B(61), commit: false));
         ArkivNativeException? belowHead = Assert.Catch<ArkivNativeException>(() => chain.Execute(fork52, commit: false));
@@ -442,8 +366,7 @@ public class ArkivChainHoldTests
             Assert.That(overHeld?.Status, Is.EqualTo(ArkivStatus.NotOnHead), "a child of the held block");
             Assert.That(belowHead?.Status, Is.EqualTo(ArkivStatus.NotOnHead), "a fork below the store's head");
             Assert.That(atHead.StateRoot, Is.EqualTo(B(60).StateRoot!), "a read-only run over the committed parent runs");
-            Assert.That(chain.Head, Is.EqualTo((59UL, B(59).Hash!)));
-            Assert.That(NativeTag(chain), Is.EqualTo(B(59).Hash!));
+            AssertHead(chain, B(59));
             Assert.That(Enumerable.Range(51, 10).All(n => chain.TryGetResult(B(n).Hash!, out _)), Is.True, "every archived result stays");
             Assert.That(chain.TryGetResult(fork52.Hash!, out _), Is.False);
             Assert.That(chain.TryGetResult(sibling60.Hash!, out _), Is.False);
@@ -454,19 +377,13 @@ public class ArkivChainHoldTests
         chain.Execute(B(61), commit: true);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(chain.Head, Is.EqualTo((60UL, B(60).Hash!)));
-            Assert.That(NativeTag(chain), Is.EqualTo(B(60).Hash!));
+            AssertHead(chain, B(60));
             Assert.That(_db.Syncs, Is.EqualTo(new ulong?[] { 60 }));
             Assert.That(logger.Containing("from the block tree"), Is.Empty, "nothing was executed again");
         }
     }
 
-    /// <summary>
-    /// A call at the canonical tip held over the store's head runs before a restart and after it: the first call after
-    /// the restart holds that block again (executed over its parent, its cached result notwithstanding), reads the
-    /// parent's state and leaves the store's tag where it was. A call at a sibling of the tip is still refused, and
-    /// the next block adopts the tip from that hold without executing it again.
-    /// </summary>
+    /// <summary>The first call after the restart holds the tip again, and the next block adopts it from that hold.</summary>
     [Test]
     public void A_call_at_the_held_tip_runs_across_a_restart()
     {
@@ -474,7 +391,7 @@ public class ArkivChainHoldTests
         tree.Head.Returns(B(20));
         using (ArkivChain chain = Open(holdHeadBlock: true, blockTree: tree))
         {
-            for (int n = 1; n <= 20; n++) chain.Execute(B(n), commit: true);
+            chain.ExecuteBlocks(1, 20);
             AssertCallRuns(chain, B(20), "before the restart");
         }
 
@@ -490,8 +407,7 @@ public class ArkivChainHoldTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(logger.LevelsOf("held again"), Is.EqualTo(new[] { "Info" }), "held again once, at the first call");
-            Assert.That(reopened.Head, Is.EqualTo((20UL, B(20).Hash!)));
-            Assert.That(NativeTag(reopened), Is.EqualTo(B(20).Hash!));
+            AssertHead(reopened, B(20));
             Assert.That(_db.Syncs, Is.EqualTo(new ulong?[] { 20 }));
             Assert.That(logger.Containing("from the block tree"), Is.Empty, "21 adopted 20 from the call's hold");
         }
@@ -524,20 +440,13 @@ public class ArkivChainHoldTests
         beneficiary = (header.Beneficiary ?? Address.Zero).ToString(),
     };
 
-    /// <summary>
-    /// A held tip is lost with a restart, so the next block runs it again from the block tree. In hold mode, for the
-    /// single canonical child of the recorded head, that is expected: logged at Info, with no warning. A longer
-    /// recovery still warns.
-    /// </summary>
+    /// <summary>In hold mode the single canonical child of the recorded head is expected to run again; a longer recovery still warns.</summary>
     [Test]
     public void Executing_the_held_tip_again_after_a_restart_is_not_a_warning()
     {
         IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
         tree.IsMainChain(Arg.Any<BlockHeader>()).Returns(true);
-        using (ArkivChain chain = Open(holdHeadBlock: true, blockTree: tree))
-        {
-            for (int n = 1; n <= 20; n++) chain.Execute(B(n), commit: true);
-        }
+        using (ArkivChain chain = Open(holdHeadBlock: true, blockTree: tree)) chain.ExecuteBlocks(1, 20);
 
         LevelLogger healthy = new();
         using (ArkivChain reopened = Open(holdHeadBlock: true, blockTree: tree, logs: healthy.Manager))
@@ -546,7 +455,7 @@ public class ArkivChainHoldTests
             Assert.That(reopened.Head, Is.EqualTo((20UL, B(20).Hash!)));
         }
 
-        // Restarted again, 21 is lost too; 24 then needs 21-23 executed from the tree: not the expected single block.
+        // Restarted again, 21 is lost too; 24 then needs 21-23.
         LevelLogger longer = new();
         using (ArkivChain reopened = Open(holdHeadBlock: true, blockTree: tree, logs: longer.Manager))
         {
@@ -562,20 +471,14 @@ public class ArkivChainHoldTests
         }
     }
 
-    /// <summary>
-    /// Two store copies at one height, the other branch's sorting first: a fork restore takes the copy on its own
-    /// ancestry and never tries the other.
-    /// </summary>
     [Test]
     public void A_restore_takes_the_copy_on_its_ancestry_over_a_same_height_sibling()
     {
-        Block sibling50 = SiblingSortingAbove(B(50)), fork52 = RabdiFixture.Sibling(B(52));
-        _tree[sibling50.Hash!] = sibling50;
-        _tree[fork52.Hash!] = fork52;
+        Block sibling50 = AddToTree(SiblingSortingAbove(B(50))), fork52 = AddToTree(RabdiFixture.Sibling(B(52)));
         string other = Path.Combine(_directory, "other");
         using (ArkivChain side = RabdiFixture.OpenChain(other, new MemDb(), RabdiFixture.BlockTreeOver(_tree), checkpointInterval: 50))
         {
-            for (int n = 1; n < 50; n++) side.ExecuteAndCopy(B(n));
+            side.ExecuteBlocks(1, 49);
             side.ExecuteAndCopy(sibling50);
         }
         string siblingCopy = Path.Combine(other, "store.checkpoints", $"{50:D12}-{sibling50.Hash}");
@@ -583,7 +486,7 @@ public class ArkivChainHoldTests
 
         LevelLogger logger = new();
         using ArkivChain chain = Open(checkpointInterval: 50, logs: logger.Manager);
-        for (int n = 1; n <= 60; n++) chain.ExecuteAndCopy(B(n));
+        chain.ExecuteBlocks(1, 60);
         string checkpoints = Path.Combine(_directory, "store.checkpoints");
         RabdiFixture.CopyDirectory(siblingCopy, Path.Combine(checkpoints, Path.GetFileName(siblingCopy)));
         Assert.That(Directory.GetDirectories(checkpoints).Select(Path.GetFileName).OrderByDescending(d => d, StringComparer.Ordinal).First(),
@@ -592,30 +495,21 @@ public class ArkivChainHoldTests
         chain.Execute(fork52, commit: true);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(chain.Head, Is.EqualTo((52UL, fork52.Hash!)));
-            Assert.That(NativeTag(chain), Is.EqualTo(fork52.Hash!));
+            AssertHead(chain, fork52);
             Assert.That(logger.Containing(sibling50.Hash!.ToString()), Is.Empty, "the other branch's copy is never tried");
             Assert.That(logger.Containing(ownCopy).Length + logger.Containing("restoring a store copy").Length, Is.GreaterThan(0), "a copy was restored");
         }
     }
 
-    /// <summary>
-    /// Two sibling blocks, one GolemDB root under two hashes, each keep their own local trie root, read from disk after
-    /// an import, a restore and a reopen: the arkiv database is RocksDB on disk, closed and opened again, as is the
-    /// native store.
-    /// </summary>
+    /// <summary>Two siblings, one GolemDB root under two hashes; the arkiv database is RocksDB on disk, closed and opened again.</summary>
     [Test]
     public void Sibling_trie_roots_are_read_from_disk_after_import_restore_and_reopen()
     {
-        Block sibling55 = RabdiFixture.Sibling(B(55)), fork52 = RabdiFixture.Sibling(B(52));
-        _tree[sibling55.Hash!] = sibling55;
-        _tree[fork52.Hash!] = fork52;
+        Block sibling55 = AddToTree(RabdiFixture.Sibling(B(55))), fork52 = AddToTree(RabdiFixture.Sibling(B(52)));
         Hash256 root55 = Keccak.Compute("block 55's trie root"), rootSibling = Keccak.Compute("block 55' trie root");
-        ArkivConfig config = RabdiFixture.Config(_directory, checkpointInterval: 50);
-        InitConfig init = new() { BaseDbPath = _directory };
         using Nethermind.Db.Rocks.HyperClockCacheWrapper cache = new();
         using (IDb written = OpenDiskDatabase(cache))
-        using (ArkivChain chain = RabdiFixture.OpenChain(config, init, written, RabdiFixture.BlockTreeOver(_tree)))
+        using (ArkivChain chain = OpenNode(written, checkpointInterval: 50))
         {
             for (int n = 1; n <= 60; n++)
             {
@@ -630,7 +524,7 @@ public class ArkivChainHoldTests
         }
 
         using IDb readBack = OpenDiskDatabase(cache);
-        using ArkivChain reopened = RabdiFixture.OpenChain(config, init, readBack, RabdiFixture.BlockTreeOver(_tree));
+        using ArkivChain reopened = OpenNode(readBack, checkpointInterval: 50);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(B(55).StateRoot, Is.EqualTo(sibling55.StateRoot), "one GolemDB root");
@@ -639,18 +533,14 @@ public class ArkivChainHoldTests
         }
     }
 
-    /// <summary>
-    /// Entities tied on expiry, created out of key order, are named by the purge through the managed entry in
-    /// arkiv-reth's order (expiry, then key); before they expire the selection is empty. Rabdi's own 100-block
-    /// creations, signed again on the dev chain and taken in one block, make the tie.
-    /// </summary>
+    /// <summary>arkiv-reth's order is expiry, then key. Rabdi's own 100-block creations, taken in one block on the dev chain, make the tie.</summary>
     [Test]
     public async Task The_purge_names_keys_tied_on_expiry_in_key_order()
     {
         await using ArkivHost host = await ArkivHost.Start();
         Transaction[] creates = [.. new[] { 539, 547, 563, 567, 569 }.Select((n, i) => SignedAgain(RabdiFixture.Blocks[n - 1].Transactions[1], (ulong)i))];
         Block created = await host.ProduceAndImport(creates);
-        // The next block commits the held one, so its entities are in the store's committed index.
+        // The next block commits the held one.
         await host.ProduceAndImport();
         Hash256[] inCreationOrder = [.. host.Receipts(created).Skip(1)
             .Select(r => r.Logs!.First(l => l.Address == RabdiFixture.ArkivAddress && l.Topics.Length > 1).Topics[1])];
@@ -665,10 +555,7 @@ public class ArkivChainHoldTests
         }
     }
 
-    /// <summary>
-    /// A preparation the block tree or the store copies cannot serve is refused with the store at the last block it could
-    /// adopt: its head, or, when a body is missing further up, the replayed block below that.
-    /// </summary>
+    /// <summary>The last block is the store's head or, when a body is missing further up, the replayed block below that one.</summary>
     [TestCase(2, null, null, "no store copy lies on the new branch", 4)]
     [TestCase(6, 5, null, "has no known parent", 4)]
     [TestCase(6, null, 5, "has no body to replay", 4)]
@@ -677,22 +564,18 @@ public class ArkivChainHoldTests
     {
         IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
         using ArkivChain chain = Open(blockTree: tree);
-        for (int n = 1; n <= 4; n++) chain.Execute(B(n), commit: true);
+        chain.ExecuteBlocks(1, 4);
         if (missingHeader is { } header) _tree.Remove(B(header).Hash!);
         if (missingBody is { } body) tree.FindBlock(B(body).Hash!, Arg.Any<BlockTreeLookupOptions>(), Arg.Any<ulong?>()).Returns((Block?)null);
 
         Assert.That(() => chain.PrepareBuild(B(target).Header), Throws.InvalidOperationException.With.Message.Contains(refusal));
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(chain.Head, Is.EqualTo(((ulong)head, B(head).Hash!)));
-            Assert.That(NativeTag(chain), Is.EqualTo(B(head).Hash));
+            AssertHead(chain, B(head));
         }
     }
 
-    /// <summary>
-    /// The arkiv database in RocksDB under the test directory, as a node opens it: disposing it closes its files, and
-    /// opening it again reads them back.
-    /// </summary>
+    /// <summary>The arkiv database in RocksDB under the test directory, as a node opens it.</summary>
     private IDb OpenDiskDatabase(Nethermind.Db.Rocks.HyperClockCacheWrapper cache)
     {
         Nethermind.Db.Rocks.Config.DbConfig dbConfig = new();
@@ -725,10 +608,7 @@ public class ArkivChainHoldTests
     private static byte[] Apply(ArkivBuildSession build, Transaction tx) =>
         build.Apply(Rlp.Encode(tx, RlpBehaviors.SkipTypedWrapping), tx.SenderAddress!.Bytes);
 
-    /// <summary>
-    /// A database that records, for every WAL sync, the block the pending marker named as it ran, and can fail the sync
-    /// of one block's intent: a stop between the intent and the native adoption.
-    /// </summary>
+    /// <summary>Records, for every WAL sync, the block the pending marker named as it ran, and can fail or hold the sync of one block's intent.</summary>
     private sealed class IntentDb : MemDb
     {
         private ulong? _pending;
@@ -738,7 +618,7 @@ public class ArkivChainHoldTests
 
         public Hash256? FailSyncAfterIntentFor { get; set; }
 
-        /// <summary>The WAL sync of this block's intent waits, inside the execution lock, until <see cref="ReleaseSync"/> is set.</summary>
+        /// <summary>The sync of this block's intent waits, inside the execution lock, until <see cref="ReleaseSync"/> is set.</summary>
         public Hash256? HoldSyncAfterIntentFor { get; set; }
 
         public ManualResetEventSlim SyncHeld { get; } = new();

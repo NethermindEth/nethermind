@@ -9,7 +9,6 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Api;
-using Nethermind.Arkiv.Native;
 using Nethermind.Arkiv.Sync;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Synchronization;
@@ -30,20 +29,16 @@ using NUnit.Framework;
 namespace Nethermind.Arkiv.Test;
 
 /// <summary>
-/// The joining side of <c>arkiv/1</c> on real Rabdi blocks: a node at genesis with the headers of the chain takes the state
-/// of a recent block from peers (<see cref="ArkivStateSyncRunner"/>), and stays at genesis whatever they serve instead.
+/// The joining side of <c>arkiv/1</c>: a node at genesis with the chain's headers takes the state of a recent block from
+/// peers, and stays at genesis whatever they serve instead.
 /// </summary>
 [TestFixture]
 [NonParallelizable]
-public sealed class ArkivStateSyncTests
+public sealed class ArkivStateSyncTests : RabdiTestBase
 {
     private const ulong Pivot = 10;
-    private static readonly byte[] RestoreJournalKey = [0x05, (byte)'R'];
-    private static readonly byte[] UnknownEntityHistoryKey = [0x05, (byte)'U'];
     private static readonly ConcurrentDictionary<int, byte[]> StateFiles = new();
 
-    private string _directory = null!;
-    private Dictionary<Hash256, Block> _tree = null!;
     private Hash256? _tip;
     private long? _space;
     private ManualClock _clock = null!;
@@ -55,19 +50,9 @@ public sealed class ArkivStateSyncTests
     [SetUp]
     public void SetUp()
     {
-        _directory = Path.Combine(Path.GetTempPath(), "arkiv-sync-tests-" + Guid.NewGuid().ToString("N"));
-        _tree = RabdiFixture.Blocks.ToDictionary(b => b.Hash!);
         (_clock, _logger) = (new ManualClock(), new LevelLogger());
         (_tip, _space, _db, _nodes, _treeSync) = (B(40).Hash, null, new MemDb(), new NodeStorage(new MemDb()), Substitute.For<ITreeSyncStore>());
     }
-
-    [TearDown]
-    public void TearDown()
-    {
-        if (Directory.Exists(_directory)) Directory.Delete(_directory, recursive: true);
-    }
-
-    private static Block B(int number) => RabdiFixture.Blocks[number - 1];
 
     private IBlockTree Tree()
     {
@@ -77,9 +62,9 @@ public sealed class ArkivStateSyncTests
     }
 
     /// <summary>A node at genesis whose local account trie there is empty, over <see cref="_db"/>.</summary>
-    private ArkivChain Joiner(string name = "node", ILogManager? logs = null)
+    private ArkivChain Joiner(ILogManager? logs = null)
     {
-        string directory = Path.Combine(_directory, name);
+        string directory = Path.Combine(_directory, "node");
         ArkivChain chain = RabdiFixture.OpenChain(RabdiFixture.Config(directory, entityHistory: false), new InitConfig { BaseDbPath = directory }, _db, Tree(), logs, _ => _space);
         if (chain.TrieRootOf(RabdiFixture.GenesisHash) is null) chain.MapRoot(RabdiFixture.GenesisHash, Keccak.EmptyTreeHash);
         return chain;
@@ -98,7 +83,7 @@ public sealed class ArkivStateSyncTests
         { Clock = _clock };
     }
 
-    /// <summary>The state file of block <paramref name="number"/>, as a node that executed blocks 1 to it serves it.</summary>
+    /// <summary>The state file of block <paramref name="number"/>, as a node that executed the chain to it serves it.</summary>
     private static byte[] StateOf(int number) => StateFiles.GetOrAdd(number, static number =>
     {
         string directory = Path.Combine(Path.GetTempPath(), "arkiv-state-" + Guid.NewGuid().ToString("N"));
@@ -106,7 +91,7 @@ public sealed class ArkivStateSyncTests
         {
             Dictionary<Hash256, Block> blocks = RabdiFixture.Blocks.ToDictionary(b => b.Hash!);
             using ArkivChain server = RabdiFixture.OpenChain(directory, new MemDb(), RabdiFixture.BlockTreeOver(blocks));
-            for (int n = 1; n <= number; n++) server.Execute(B(n), commit: true);
+            server.ExecuteBlocks(1, number);
             _ = server.ServedState((ulong)number);
             server.Serving.Wait();
             return File.ReadAllBytes(server.ServedState((ulong)number)!.File);
@@ -133,7 +118,7 @@ public sealed class ArkivStateSyncTests
     {
         using (Assert.EnterMultipleScope())
         {
-            Assert.That((node.Head, new Hash256(ArkivNative.Head(node.Handle).AsSpan(sizeof(ulong), Hash256.Size))), Is.EqualTo(((0UL, RabdiFixture.GenesisHash), RabdiFixture.GenesisHash)), when);
+            Assert.That((node.Head, NativeTag(node)), Is.EqualTo(((0UL, RabdiFixture.GenesisHash), RabdiFixture.GenesisHash)), when);
             Assert.That(node.InstalledState, Is.Null, when);
             Assert.That(Directory.Exists(node.StoreDirectory + ".incoming"), Is.False, when);
         }
@@ -143,10 +128,6 @@ public sealed class ArkivStateSyncTests
     public void State_sync_and_serving_state_are_off_by_default() =>
         Assert.That((new ArkivConfig().StateSync, new ArkivConfig().ServeState), Is.EqualTo((false, false)));
 
-    /// <summary>
-    /// A node at genesis takes a block's state from a peer, tells Nethermind of it once, executes the blocks after it to
-    /// their headers' roots, and says it has no entity history before it, also once started again.
-    /// </summary>
     [Test]
     public async Task A_node_takes_the_state_of_a_recent_block_and_goes_on_from_it()
     {
@@ -195,7 +176,7 @@ public sealed class ArkivStateSyncTests
             case "an unknown header": _tree.Remove(B(20).Hash!); break;
             case "another number than its header's": peer.Offer = new StateOfferMessage { Number = 21, Hash = B(20).Hash!, Bytes = 1 }; break;
             case "a block off the followed chain":
-                _tree[sibling.Hash!] = sibling;
+                AddToTree(sibling);
                 peer.Offer = new StateOfferMessage { Number = 20, Hash = sibling.Hash!, Bytes = 1 };
                 break;
             case "no bytes": peer.Offer = new StateOfferMessage { Number = 20, Hash = B(20).Hash! }; break;
@@ -208,10 +189,7 @@ public sealed class ArkivStateSyncTests
         AssertAtGenesis(node);
     }
 
-    /// <summary>
-    /// A peer that serves anything but the offered block's state is found out before the node uses any of it, and is not
-    /// asked again for an hour; the next peer's file is taken meanwhile.
-    /// </summary>
+    /// <summary>The pause for a peer that served a false state is an hour; the next peer's file is taken meanwhile.</summary>
     [TestCase("a changed value")]
     [TestCase("a missing row")]
     [TestCase("another block's state")]
@@ -260,7 +238,6 @@ public sealed class ArkivStateSyncTests
         AssertAtGenesis(node);
     }
 
-    /// <summary>Losing a peer, before or during the download, only moves the node on to the next one; the same peer may serve it later.</summary>
     [TestCase("no answer to the request for a state")]
     [TestCase("disconnected during the download")]
     [TestCase("empty chunks")]
@@ -285,7 +262,7 @@ public sealed class ArkivStateSyncTests
         Assert.That(node.Head, Is.EqualTo((20UL, B(20).Hash!)));
     }
 
-    /// <summary>A serving node answers empty while it processes a block: the chunk is asked for again.</summary>
+    /// <summary>A serving node answers empty while it processes a block.</summary>
     [Test]
     public async Task An_empty_chunk_is_asked_for_again()
     {
@@ -297,7 +274,6 @@ public sealed class ArkivStateSyncTests
         Assert.That((node.Head.Number, peer.Offers), Is.EqualTo((20UL, 1)));
     }
 
-    /// <summary>A file of several chunks, answered out of order, reaches the import as the peer holds it.</summary>
     [Test]
     public async Task The_chunks_of_a_file_are_put_together_in_order()
     {
@@ -354,12 +330,11 @@ public sealed class ArkivStateSyncTests
         Assert.That(_logger.LevelsOf("Arkiv state sync"), Has.None.EqualTo("Error").And.None.EqualTo("Warn"));
     }
 
-    /// <summary>A state whose block leaves the followed chain while it is fetched is given up, and the peer is not blamed.</summary>
+    /// <summary>The peer is not blamed: it serves the state once the chain is back.</summary>
     [Test]
     public async Task A_block_that_leaves_the_followed_chain_during_the_download_is_not_installed()
     {
-        Block sibling = RabdiFixture.Sibling(B(20));
-        _tree[sibling.Hash!] = sibling;
+        Block sibling = AddToTree(RabdiFixture.Sibling(B(20)));
         Peer peer = new(TestItem.PublicKeyA, B(20), StateOf(20));
         peer.OnChunk = (offset, length, _) =>
         {
@@ -375,23 +350,18 @@ public sealed class ArkivStateSyncTests
         Assert.That(node.Head, Is.EqualTo((20UL, B(20).Hash!)));
     }
 
-    /// <summary>
-    /// The conditions are checked again as the imported store would take its place: the node may have gone on from genesis by
-    /// itself, held a block over it, or left the block's chain since they were checked first.
-    /// </summary>
+    /// <summary>The conditions are checked again as the imported store would take its place.</summary>
     [TestCase("a block executed")]
     [TestCase("a block accepted and held")]
     [TestCase("the block off the followed chain")]
     public void An_imported_state_is_not_installed_once_it_is_of_no_use(string change)
     {
-        Block sibling = RabdiFixture.Sibling(B(20));
-        _tree[sibling.Hash!] = sibling;
-        ArkivConfig config = RabdiFixture.Config(_directory, holdHeadBlock: true, entityHistory: false);
-        using ArkivChain node = RabdiFixture.OpenChain(config, new InitConfig { BaseDbPath = _directory }, _db, Tree());
+        Block sibling = AddToTree(RabdiFixture.Sibling(B(20)));
+        using ArkivChain node = OpenNode(_db, holdHeadBlock: true, entityHistory: false, blockTree: Tree());
         Import(node, 20);
         switch (change)
         {
-            case "a block executed": for (int n = 1; n <= 2; n++) node.Execute(B(n), commit: true); break;
+            case "a block executed": node.ExecuteBlocks(1, 2); break;
             case "a block accepted and held": node.Execute(B(1), commit: true); break;
             case "the block off the followed chain": _tip = sibling.Hash; break;
         }
@@ -406,10 +376,7 @@ public sealed class ArkivStateSyncTests
         Assert.That(node.Execute(B(next), commit: true).StateRoot, Is.EqualTo(B(next).StateRoot!));
     }
 
-    /// <summary>
-    /// Every state of the files and the arkiv database a stop can leave while a state is installed, taken as the install runs:
-    /// the next start is at genesis with nothing left over, or at the installed block with its record to be reported.
-    /// </summary>
+    /// <summary>The images are of the files and the arkiv database, taken as the install runs; the node is started from each of them.</summary>
     [Test]
     public void A_stop_at_any_step_of_an_install_leaves_genesis_or_the_installed_state()
     {
@@ -481,7 +448,7 @@ public sealed class ArkivStateSyncTests
                 {
                     Assert.That(reopened.InstalledState, Is.EqualTo(installed ? (20UL, B(20).Hash!, false) : ((ulong, Hash256, bool)?)null), step);
                     Assert.That(reopened.TrieRootOf(B(20).Hash), Is.EqualTo(installed ? trieRoot : null), step);
-                    Assert.That(contents[UnknownEntityHistoryKey] is not null, Is.EqualTo(installed), step);
+                    Assert.That(contents[UnknownHistoryKey] is not null, Is.EqualTo(installed), step);
                     Assert.That(Names(directory), Is.EqualTo("store"), step);
                     Assert.That(contents[RestoreJournalKey], Is.Null, step);
                     Block next = B(installed ? 21 : 1);
@@ -495,7 +462,7 @@ public sealed class ArkivStateSyncTests
         }
     }
 
-    /// <summary>A failure while the state is installed puts the genesis store back in the same process, and the next try installs it.</summary>
+    /// <summary>The genesis store is put back in the same process.</summary>
     [Test]
     public void A_failed_install_leaves_the_node_at_genesis_and_can_be_tried_again()
     {
@@ -514,10 +481,7 @@ public sealed class ArkivStateSyncTests
         Assert.That(node.InstallState(B(20).Header, Keccak.EmptyTreeHash), Is.True);
     }
 
-    /// <summary>
-    /// The report to Nethermind follows the install and has its own record: a stop, or a failure, before it is recorded makes
-    /// the next start, or the next round, report again.
-    /// </summary>
+    /// <summary>The report to Nethermind has its own record: a stop or a failure before it is written makes the next start or round report again.</summary>
     [Test]
     public async Task An_installed_state_is_reported_until_that_is_recorded()
     {
@@ -546,15 +510,12 @@ public sealed class ArkivStateSyncTests
         Assert.That(calls, Is.EqualTo(2), "not again");
     }
 
-    /// <summary>
-    /// The store's block is the node's state however far below the best known header it is; when the account tries of the
-    /// last blocks were lost with the process, the newest one still there below it is.
-    /// </summary>
+    /// <summary>The store's block, however far below the best known header; or, when the last blocks' account tries were lost, the newest one still there.</summary>
     [Test]
     public void The_finder_finds_the_stores_block()
     {
         using ArkivChain node = RabdiFixture.OpenChain(Path.Combine(_directory, "node"), _db, Tree(), entityHistory: false);
-        for (int n = 1; n <= 200; n++) node.Execute(B(n), commit: true);
+        node.ExecuteBlocks(1, 200);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(Found(), Is.EqualTo(200), "the best header is at 700");
@@ -601,7 +562,7 @@ public sealed class ArkivStateSyncTests
         return serializer.Deserialize(bytes);
     }
 
-    /// <summary>Builds the store of block <paramref name="number"/>'s state beside <paramref name="node"/>'s, as a run does once it has the file.</summary>
+    /// <summary>Builds the store of block <paramref name="number"/>'s state beside <paramref name="node"/>'s.</summary>
     private static void Import(ArkivChain node, int number)
     {
         node.PrepareIncoming();
@@ -622,7 +583,7 @@ public sealed class ArkivStateSyncTests
         return row;
     }
 
-    /// <summary>A connected peer that speaks <c>arkiv/1</c> and offers a file as the state of a block, unless told otherwise.</summary>
+    /// <summary>A peer that offers a file as the state of a block, unless told otherwise.</summary>
     private sealed class Peer : IArkivSyncPeer
     {
         private readonly byte[] _file;
@@ -632,14 +593,7 @@ public sealed class ArkivStateSyncTests
         {
             _file = file;
             Offer = new StateOfferMessage { Number = block.Number, Hash = block.Hash!, Bytes = file.Length };
-            ISyncPeer connected = Substitute.For<ISyncPeer>();
-            connected.Id.Returns(key);
-            connected.TryGetSatelliteProtocol(ArkivSyncProtocol.Code, out Arg.Any<IArkivSyncPeer>()!).Returns(c =>
-            {
-                c[1] = this;
-                return true;
-            });
-            Info = new PeerInfo(connected);
+            Info = ArkivPeers.Connected(key, this);
         }
 
         public PeerInfo Info { get; }

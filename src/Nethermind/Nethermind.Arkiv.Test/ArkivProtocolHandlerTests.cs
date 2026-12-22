@@ -11,7 +11,6 @@ using DotNetty.Buffers;
 using Nethermind.Arkiv.Sync;
 using Nethermind.Blockchain;
 using Nethermind.Consensus.Scheduler;
-using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Db;
@@ -26,57 +25,12 @@ using NUnit.Framework;
 
 namespace Nethermind.Arkiv.Test;
 
-/// <summary>
-/// <c>arkiv/1</c> between two peers: which nodes advertise it, how a request is answered, and how one of this node's ends.
-/// </summary>
+/// <summary><c>arkiv/1</c> between two peers: how a request is answered, and how one of this node's ends.</summary>
 [TestFixture]
 [NonParallelizable]
-public class ArkivProtocolHandlerTests
+public class ArkivProtocolHandlerTests : RabdiTestBase
 {
-    private string _directory = null!;
-    private Dictionary<Hash256, Block> _tree = null!;
-
-    [SetUp]
-    public void SetUp()
-    {
-        _directory = Path.Combine(Path.GetTempPath(), "arkiv-handler-tests-" + Guid.NewGuid().ToString("N"));
-        _tree = RabdiFixture.Blocks.ToDictionary(b => b.Hash!);
-    }
-
-    [TearDown]
-    public void TearDown()
-    {
-        if (Directory.Exists(_directory)) Directory.Delete(_directory, recursive: true);
-    }
-
-    private static readonly Capability Arkiv1 = new(ArkivSyncProtocol.Code, ArkivSyncProtocol.Version);
-
-    [TestCase(false, false, false)]
-    [TestCase(true, false, true)]
-    [TestCase(false, true, true)]
-    [TestCase(true, true, true)]
-    public void Arkiv1_is_advertised_by_a_node_that_serves_or_downloads_state(bool serveState, bool stateSync, bool advertised)
-    {
-        HashSet<Capability> capabilities = [];
-        new ArkivCapabilityResolver(new ArkivConfig { Enabled = true, ServeState = serveState, StateSync = stateSync }).Resolve(capabilities);
-        Assert.That(capabilities.Contains(Arkiv1), Is.EqualTo(advertised));
-    }
-
-    /// <summary>A protocol runs between two peers when both advertise it: a joiner that only downloads needs it as much as its server.</summary>
-    [TestCase(true, false, false, true, true, TestName = "Arkiv1_is_negotiated(server serves, joiner downloads)")]
-    [TestCase(true, true, true, true, true, TestName = "Arkiv1_is_negotiated(both serve and download)")]
-    [TestCase(true, false, false, false, false, TestName = "Arkiv1_is_negotiated(the joiner neither serves nor downloads: not negotiated)")]
-    [TestCase(false, false, false, true, false, TestName = "Arkiv1_is_negotiated(the server neither serves nor downloads: not negotiated)")]
-    public void Arkiv1_is_negotiated(bool serverServes, bool serverDownloads, bool joinerServes, bool joinerDownloads, bool negotiated)
-    {
-        HashSet<Capability> server = [];
-        new ArkivCapabilityResolver(new ArkivConfig { Enabled = true, ServeState = serverServes, StateSync = serverDownloads }).Resolve(server);
-        HashSet<Capability> joiner = [];
-        new ArkivCapabilityResolver(new ArkivConfig { Enabled = true, ServeState = joinerServes, StateSync = joinerDownloads }).Resolve(joiner);
-        Assert.That(server.Intersect(joiner).Contains(Arkiv1), Is.EqualTo(negotiated));
-    }
-
-    /// <summary>A serving node answers with the state it has, whole chunks of its file, and nothing past the file's end.</summary>
+    /// <summary>A chunk is as long as the protocol allows, and empty past the file's end.</summary>
     [Test]
     public void A_peer_that_only_downloads_gets_the_served_state()
     {
@@ -99,15 +53,12 @@ public class ArkivProtocolHandlerTests
         }
     }
 
-    /// <summary>
-    /// A request the background queue gave up on (its token is cancelled before it runs) is answered empty, so that the peer
-    /// is not disconnected: it starts no state file and reads no chunk.
-    /// </summary>
+    /// <summary>The background queue cancels a request it gave up on; an empty answer keeps the peer connected.</summary>
     [Test]
     public void A_cancelled_request_is_answered_empty()
     {
         using ArkivChain server = Open("server");
-        for (int n = 1; n <= 5; n++) server.Execute(B(n), commit: true);
+        server.ExecuteBlocks(1, 5);
         Delivered delivered = new();
         ArkivProtocolHandler handler = Handler(server, delivered, new CancellationToken(canceled: true));
 
@@ -127,7 +78,6 @@ public class ArkivProtocolHandlerTests
         }
     }
 
-    /// <summary>A joining node's request is completed by the answer with its id, and ends with the connection or its token.</summary>
     [Test]
     public async Task A_request_is_completed_by_its_answer_or_ends_with_the_connection()
     {
@@ -162,16 +112,14 @@ public class ArkivProtocolHandlerTests
     private ArkivChain ServingChain(out ArkivServedState served)
     {
         ArkivChain server = Open("server");
-        for (int n = 1; n <= 5; n++) server.Execute(B(n), commit: true);
+        server.ExecuteBlocks(1, 5);
         _ = server.ServedState(1);
         server.Serving.Wait();
         served = server.ServedState(1)!;
         return server;
     }
 
-    private static Block B(int number) => RabdiFixture.Blocks[number - 1];
-
-    /// <summary>A handler whose requests run at once with <paramref name="token"/>, as the background queue would run them after their wait.</summary>
+    /// <summary>A handler whose requests run at once with <paramref name="token"/>, as the background queue runs them after their wait.</summary>
     private static ArkivProtocolHandler Handler(ArkivChain chain, Delivered delivered, CancellationToken token)
     {
         ISession session = Substitute.For<ISession>();
@@ -210,7 +158,6 @@ public class ArkivProtocolHandlerTests
         }
     }
 
-    /// <summary>Runs each request at once, with the token a test gives it, as the background queue would after its wait.</summary>
     private sealed class InlineScheduler(CancellationToken token) : IBackgroundTaskScheduler
     {
         public bool TryScheduleTask<TReq>(TReq request, Func<TReq, CancellationToken, Task> fulfillFunc, TimeSpan? timeout = null)

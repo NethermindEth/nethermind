@@ -9,16 +9,8 @@ using NUnit.Framework;
 
 namespace Nethermind.Arkiv.Test;
 
-/// <summary>
-/// Takes from the calling thread, until disposed, the capabilities that let root ignore file modes (CAP_DAC_OVERRIDE,
-/// CAP_DAC_READ_SEARCH and CAP_FOWNER), so that a test running as root can make a file it cannot read or a directory
-/// it cannot change. Linux keeps capabilities per thread: the code under test must run on the thread that made this.
-/// </summary>
-/// <remarks>
-/// A thread that holds none of them (a test run by an ordinary user, or with them out of its bounding set) changes
-/// nothing. Where the runner refuses <c>capset</c> (a seccomp policy), the rest of the test cannot run as meant, and it
-/// is ignored with that reason.
-/// </remarks>
+/// <summary>Takes from the calling thread, until disposed, the capabilities that let root ignore file modes.</summary>
+/// <remarks>Linux keeps capabilities per thread: the code under test must run on this one. Where the runner refuses <c>capset</c>, the test is ignored.</remarks>
 [SupportedOSPlatform("linux")]
 internal sealed class WithoutFileOverride : IDisposable
 {

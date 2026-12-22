@@ -30,9 +30,8 @@ public sealed class ArkivBlockValidatorTests
     private static readonly IReleaseSpec Spec = Prague.Instance;
     private static readonly EthereumEcdsa Ecdsa = new(ChainId);
 
-    [TestCase(TxType.AccessList)]
-    [TestCase(TxType.EIP1559)]
-    public void Accepts_typed_transfer_with_access_list_at_transfer_gas(TxType type)
+    [Test]
+    public void Accepts_what_Ethereum_charges_extra_for_at_transfer_gas([Values(TxType.AccessList, TxType.EIP1559, TxType.Blob, TxType.SetCode)] TxType type)
     {
         Transaction transaction = BuildTypedTransfer(type);
 
@@ -43,39 +42,7 @@ public sealed class ArkivBlockValidatorTests
         }
     }
 
-    [Test]
-    public void Accepts_blob_transfer_with_access_list_at_transfer_gas()
-    {
-        Transaction transaction = BuildBlobTransfer();
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(new ArkivTransactionValidator(ChainId).IsWellFormed(transaction, Spec).AsBool(), Is.True);
-            Assert.That(new TxValidator(ChainId).IsWellFormed(transaction, Spec).AsBool(), Is.False);
-        }
-    }
-
-    [Test]
-    public void Accepts_set_code_transfer_with_authorization_at_transfer_gas()
-    {
-        Transaction transaction = BuildSetCodeTransfer([new AuthorizationTuple(0, TestItem.AddressA, 0, 0, 0, 0)]);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(new ArkivTransactionValidator(ChainId).IsWellFormed(transaction, Spec).AsBool(), Is.True);
-            Assert.That(new TxValidator(ChainId).IsWellFormed(transaction, Spec).AsBool(), Is.False);
-        }
-    }
-
-    [Test]
-    public void Accepts_set_code_transfer_with_empty_authorization_list()
-    {
-        Transaction transaction = BuildSetCodeTransfer([]);
-
-        Assert.That(new ArkivTransactionValidator(ChainId).IsWellFormed(transaction, Spec).AsBool(), Is.True);
-    }
-
-    /// <summary>Arkiv's own reason for the envelopes the stock rules let create; a type-4 creation keeps EIP-7702's.</summary>
+    /// <summary>A type-4 creation keeps EIP-7702's reason.</summary>
     [TestCase(TxType.Legacy, ArkivBlockValidator.ContractCreationNotSupported)]
     [TestCase(TxType.AccessList, ArkivBlockValidator.ContractCreationNotSupported)]
     [TestCase(TxType.EIP1559, ArkivBlockValidator.ContractCreationNotSupported)]
@@ -85,33 +52,6 @@ public sealed class ArkivBlockValidatorTests
         Transaction transaction = BuildContractCreation(type);
 
         Assert.That(new ArkivTransactionValidator(ChainId).IsWellFormed(transaction, Spec).Error, Is.EqualTo(error));
-    }
-
-    /// <summary>The cases above under their earlier signature, each type with the reason it gets.</summary>
-    [TestCase(TxType.Legacy)]
-    [TestCase(TxType.AccessList)]
-    [TestCase(TxType.EIP1559)]
-    [TestCase(TxType.SetCode)]
-    public void Rejects_contract_creation_for_supported_transaction_types(TxType type) =>
-        Rejects_contract_creation_for_supported_transaction_types(
-            type, type == TxType.SetCode ? TxErrorMessages.NotAllowedCreateTransaction : ArkivBlockValidator.ContractCreationNotSupported);
-
-    [Test]
-    public void Rejects_data_that_exceeds_transfer_gas()
-    {
-        Transaction transaction = Build.A.Transaction
-            .WithType(TxType.EIP1559)
-            .WithChainId(ChainId)
-            .WithTo(TestItem.AddressB)
-            .WithData([1])
-            .WithAccessList(AccessList.Empty)
-            .WithMaxFeePerGas(1)
-            .WithMaxPriorityFeePerGas(1)
-            .WithGasLimit(GasCostOf.Transaction)
-            .SignedAndResolved()
-            .TestObject;
-
-        Assert.That(new ArkivTransactionValidator(ChainId).IsWellFormed(transaction, Spec).AsBool(), Is.False);
     }
 
     [TestCase(0, 21_009UL, ExpectedResult = false)]
@@ -132,10 +72,7 @@ public sealed class ArkivBlockValidatorTests
         return new ArkivTransactionValidator(ChainId).IsWellFormed(transaction, Spec).AsBool();
     }
 
-    /// <summary>
-    /// A block just large enough for an access-list transfer at Arkiv's price, also under EIP-7778, whose minimum block
-    /// gas would add Ethereum's access-list charge.
-    /// </summary>
+    /// <summary>Under EIP-7778 the minimum block gas would add Ethereum's access-list charge.</summary>
     [Test]
     public void Validates_typed_transfer_through_Arkiv_block_validator([Values] bool eip7778)
     {
@@ -167,6 +104,7 @@ public sealed class ArkivBlockValidatorTests
 
         using (Assert.EnterMultipleScope())
         {
+            Assert.That(matching.GasLimit, Is.LessThan(CalldataFloor(matching.Data.Span)), "arkiv-reth v1.0.0 takes the purge below its floor");
             Assert.That(ArkivPurge.IsProtocolPurge(matching, Ecdsa, blockNumber), Is.True);
             Assert.That(ArkivPurge.IsProtocolPurge(nearMatch, Ecdsa, blockNumber), Is.False);
             Assert.That(
@@ -179,10 +117,6 @@ public sealed class ArkivBlockValidatorTests
         }
     }
 
-    /// <summary>
-    /// A purge that differs from the block's in one field is not the protocol purge, though the protocol key signed it;
-    /// nor is the block's own envelope signed with another key.
-    /// </summary>
     [TestCase("none", ExpectedResult = true)]
     [TestCase("type", ExpectedResult = false)]
     [TestCase("chain id", ExpectedResult = false)]
@@ -222,30 +156,11 @@ public sealed class ArkivBlockValidatorTests
         return ArkivPurge.IsProtocolPurge(purge, Ecdsa, blockNumber);
     }
 
-    /// <summary>
-    /// The protocol purge's gas limit is fixed at 1 000 000, below the calldata floor of a purge naming 800 keys,
-    /// and arkiv-reth v1.0.0 accepts such a block, the purge halting out of gas inside it.
-    /// </summary>
-    [Test]
-    public void Accepts_protocol_purge_below_its_calldata_floor()
-    {
-        Transaction purge = ArkivPurge.Create(ChainId, 1, ManyKeys(800));
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(purge.GasLimit, Is.LessThan(CalldataFloor(purge.Data.Span)));
-            Assert.That(new ArkivTransactionValidator(ChainId).IsWellFormedForBlock(purge, Spec, 30_000_000, 1).AsBool(), Is.True);
-        }
-    }
-
-    /// <summary>
-    /// The controls for the purge above: below its calldata floor only the exact protocol purge is taken; every other call is refused, a
-    /// user's purgeExpired call to the Arkiv address included.
-    /// </summary>
-    [TestCase("0xad9e3f1c", "0x4400000000000000000000000000000000000044", TestName = "purgeExpired from a user to the Arkiv address")]
-    [TestCase("0xad9e3f1c", "0x0000000000000000000000000000000000000045", TestName = "purgeExpired to another address")]
-    [TestCase("0x12345678", "0x4400000000000000000000000000000000000044", TestName = "another call to the Arkiv address")]
-    [TestCase("0xad9e3f", "0x4400000000000000000000000000000000000044", TestName = "a truncated selector to the Arkiv address")]
+    /// <summary>Below its calldata floor only the exact protocol purge is taken, no other purgeExpired call and no other call to Arkiv.</summary>
+    [TestCase("0xad9e3f1c", "0x4400000000000000000000000000000000000044")]
+    [TestCase("0xad9e3f1c", "0x0000000000000000000000000000000000000045")]
+    [TestCase("0x12345678", "0x4400000000000000000000000000000000000044")]
+    [TestCase("0xad9e3f", "0x4400000000000000000000000000000000000044")]
     public void Refuses_other_calls_below_their_calldata_floor(string selector, string to)
     {
         byte[] data = [.. Bytes.FromHexString(selector), .. ArkivPurge.Calldata(ManyKeys(800)).AsSpan(4)];
@@ -258,10 +173,7 @@ public sealed class ArkivBlockValidatorTests
         }
     }
 
-    /// <summary>
-    /// Type-3 transactions whose blob versioned hashes have the given versions, their destination and blob fee cap set.
-    /// arkiv-reth v1.0.0 accepts a block carrying one; Nethermind's stock rule, which the pool keeps, refuses it.
-    /// </summary>
+    /// <summary>arkiv-reth v1.0.0 takes a block carrying one; the stock rule, which the pool keeps, refuses it.</summary>
     [TestCase(new byte[0])]
     [TestCase(new byte[] { 0 })]
     [TestCase(new byte[] { 1, 2 })]
@@ -277,10 +189,7 @@ public sealed class ArkivBlockValidatorTests
         }
     }
 
-    /// <summary>
-    /// Rabdi's chain spec allows nine blobs a block, as arkiv-reth v1.0.0 does; the dev genesis of the other tests
-    /// names no blob schedule, which leaves Nethermind at Cancun's six.
-    /// </summary>
+    /// <summary>Nine as on arkiv-reth v1.0.0; a chain spec without a blob schedule would leave Nethermind at Cancun's six.</summary>
     [Test]
     public void Rabdi_blocks_carry_up_to_nine_blobs()
     {
@@ -289,7 +198,7 @@ public sealed class ArkivBlockValidatorTests
         Assert.That(new ChainSpecBasedSpecProvider(chainSpec).GetFinalSpec().MaxBlobCount, Is.EqualTo(9));
     }
 
-    /// <summary>The controls for the hash lists above: the other blob field checks are the stock ones.</summary>
+    /// <summary>The other blob field checks are the stock ones.</summary>
     [TestCase("no destination", TxErrorMessages.TxMissingTo)]
     [TestCase("no blob fee cap", null)]
     [TestCase("no blob list", null)]
@@ -338,10 +247,7 @@ public sealed class ArkivBlockValidatorTests
         .SignedAndResolved()
         .TestObject;
 
-    /// <summary>
-    /// A signed blob transfer carrying <paramref name="blobVersionedHashes"/>, then changed by <paramref name="change"/>:
-    /// a blob transaction without a blob fee cap or a hash list has no encoding to sign.
-    /// </summary>
+    /// <summary>A blob transfer changed only once it is signed: without a blob fee cap or a hash list it has no encoding to sign.</summary>
     private static Transaction BuildBlobTransaction(byte[][] blobVersionedHashes, Action<Transaction>? change = null)
     {
         Transaction transaction = Build.A.Transaction
@@ -359,6 +265,7 @@ public sealed class ArkivBlockValidatorTests
         return transaction;
     }
 
+    /// <summary>A transfer at the gas of a plain one, with an access list, and a blob or an authorization where its type has one.</summary>
     private static Transaction BuildTypedTransfer(TxType type)
     {
         TransactionBuilder<Transaction> builder = Build.A.Transaction
@@ -368,26 +275,12 @@ public sealed class ArkivBlockValidatorTests
             .WithGasLimit(GasCostOf.Transaction)
             .WithAccessList(new AccessList.Builder().AddAddress(TestItem.AddressC).Build());
 
-        if (type == TxType.EIP1559)
-        {
-            builder.WithMaxFeePerGas(1).WithMaxPriorityFeePerGas(1);
-        }
+        if (type != TxType.AccessList) builder.WithMaxFeePerGas(1).WithMaxPriorityFeePerGas(1);
+        if (type == TxType.Blob) builder.WithMaxFeePerBlobGas(1).WithBlobVersionedHashes(1);
+        if (type == TxType.SetCode) builder.WithAuthorizationCode(new AuthorizationTuple(0, TestItem.AddressA, 0, 0, 0, 0));
 
         return builder.SignedAndResolved().TestObject;
     }
-
-    private static Transaction BuildBlobTransfer() => Build.A.Transaction
-        .WithType(TxType.Blob)
-        .WithChainId(ChainId)
-        .WithTo(TestItem.AddressB)
-        .WithGasLimit(GasCostOf.Transaction)
-        .WithMaxFeePerGas(1)
-        .WithMaxPriorityFeePerGas(1)
-        .WithMaxFeePerBlobGas(1)
-        .WithBlobVersionedHashes(1)
-        .WithAccessList(new AccessList.Builder().AddAddress(TestItem.AddressC).Build())
-        .SignedAndResolved()
-        .TestObject;
 
     private static Transaction BuildContractCreation(TxType type)
     {
@@ -415,15 +308,4 @@ public sealed class ArkivBlockValidatorTests
 
         return builder.SignedAndResolved().TestObject;
     }
-
-    private static Transaction BuildSetCodeTransfer(AuthorizationTuple[] authorizations) => Build.A.Transaction
-        .WithType(TxType.SetCode)
-        .WithChainId(ChainId)
-        .WithTo(TestItem.AddressB)
-        .WithGasLimit(GasCostOf.Transaction)
-        .WithMaxFeePerGas(1)
-        .WithMaxPriorityFeePerGas(1)
-        .WithAuthorizationCode(authorizations)
-        .SignedAndResolved()
-        .TestObject;
 }
