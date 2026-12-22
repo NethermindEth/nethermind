@@ -691,8 +691,11 @@ public sealed class ArkivChainCopyTests
             chain.Execute(B(51), commit: true);
         }
         Assert.That(chain.Checkpointing.Wait(TimeSpan.FromMinutes(1)), Is.True);
-        Assert.That(CheckpointNames(), Is.EqualTo(new[] { $"{51:D12}-{B(51).Hash}" }));
-        Assert.That(StoreTag(CheckpointAt(51)), Is.EqualTo(B(51).Hash!));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(CheckpointNames(), Is.EqualTo(new[] { $"{51:D12}-{B(51).Hash}" }));
+            Assert.That(StoreTag(CheckpointAt(51)), Is.EqualTo(B(51).Hash!));
+        }
     }
 
     [Test]

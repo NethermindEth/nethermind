@@ -49,6 +49,7 @@ public sealed class ArkivStateSyncTests
     private ManualClock _clock = null!;
     private LevelLogger _logger = null!;
     private MemDb _db = null!;
+    private MemDb _stateDb = null!;
     private NodeStorage _nodes = null!;
     private ITreeSyncStore _treeSync = null!;
 
@@ -58,7 +59,8 @@ public sealed class ArkivStateSyncTests
         _directory = Path.Combine(Path.GetTempPath(), "arkiv-sync-tests-" + Guid.NewGuid().ToString("N"));
         _tree = RabdiFixture.Blocks.ToDictionary(b => b.Hash!);
         (_clock, _logger) = (new ManualClock(), new LevelLogger());
-        (_tip, _space, _db, _nodes, _treeSync) = (B(40).Hash, null, new MemDb(), new NodeStorage(new MemDb()), Substitute.For<ITreeSyncStore>());
+        (_tip, _space, _db, _stateDb, _treeSync) = (B(40).Hash, null, new MemDb(), new MemDb(), Substitute.For<ITreeSyncStore>());
+        _nodes = new NodeStorage(_stateDb);
     }
 
     [TearDown]
@@ -351,7 +353,11 @@ public sealed class ArkivStateSyncTests
         using ArkivChain node = Joiner();
         await Runner(node, peer).Run(stop.Token).WaitAsync(TimeSpan.FromSeconds(30));
         AssertAtGenesis(node);
-        Assert.That(_logger.LevelsOf("Arkiv state sync"), Has.None.EqualTo("Error").And.None.EqualTo("Warn"));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_stateDb.Keys, Is.Empty, "a stopped import goes on to no account trie");
+            Assert.That(_logger.LevelsOf("Arkiv state sync"), Has.None.EqualTo("Error").And.None.EqualTo("Warn"));
+        }
     }
 
     /// <summary>A state whose block leaves the followed chain while it is fetched is given up, and the peer is not blamed.</summary>
@@ -502,13 +508,15 @@ public sealed class ArkivStateSyncTests
         WalFaultingDb db = new();
         _db = db;
         using ArkivChain node = Joiner();
-        foreach (string failing in (string[])["the journal's write", "the swapped store's check"])
+        foreach (string failing in (string[])["the journal's write", "the first move", "the swapped store's check"])
         {
-            Import(node, failing == "the journal's write" ? 20 : 21);
+            Import(node, failing == "the swapped store's check" ? 21 : 20);
             db.FailNextWal = failing == "the journal's write";
+            if (failing == "the first move") node.RemoveIncoming();
             Assert.That(() => node.InstallState(B(20).Header, Keccak.EmptyTreeHash), Throws.InstanceOf<IOException>().Or.InstanceOf<InvalidDataException>(), failing);
             node.RemoveIncoming();
             AssertAtGenesis(node, failing);
+            Assert.That(db[RestoreJournalKey], Is.Null, failing);
         }
         Import(node, 20);
         Assert.That(node.InstallState(B(20).Header, Keccak.EmptyTreeHash), Is.True);
