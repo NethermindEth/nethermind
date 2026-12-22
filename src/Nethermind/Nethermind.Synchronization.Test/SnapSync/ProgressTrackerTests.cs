@@ -26,7 +26,6 @@ using NUnit.Framework;
 using Autofac;
 using Nethermind.Db;
 using Nethermind.State;
-using Nethermind.State.SnapServer;
 using Nethermind.Synchronization.ParallelSync;
 using Nethermind.Synchronization.Peers;
 using Nethermind.Stats.Model;
