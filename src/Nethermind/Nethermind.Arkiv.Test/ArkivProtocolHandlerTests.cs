@@ -27,8 +27,7 @@ using NUnit.Framework;
 namespace Nethermind.Arkiv.Test;
 
 /// <summary>
-/// The serving side of <c>arkiv/1</c>: which nodes advertise it, and how a request the background queue gave up on is
-/// answered (it starts no store copy and reads no chunk).
+/// <c>arkiv/1</c> between two peers: which nodes advertise it, how a request is answered, and how one of this node's ends.
 /// </summary>
 [TestFixture]
 [NonParallelizable]
@@ -56,10 +55,10 @@ public class ArkivProtocolHandlerTests
     [TestCase(true, false, true)]
     [TestCase(false, true, true)]
     [TestCase(true, true, true)]
-    public void Arkiv1_is_advertised_by_a_node_that_serves_or_downloads_state(bool serveState, bool allowStateSync, bool advertised)
+    public void Arkiv1_is_advertised_by_a_node_that_serves_or_downloads_state(bool serveState, bool stateSync, bool advertised)
     {
         HashSet<Capability> capabilities = [];
-        new ArkivCapabilityResolver(new ArkivConfig { Enabled = true, ServeState = serveState, AllowUnverifiedStateSync = allowStateSync }).Resolve(capabilities);
+        new ArkivCapabilityResolver(new ArkivConfig { Enabled = true, ServeState = serveState, StateSync = stateSync }).Resolve(capabilities);
         Assert.That(capabilities.Contains(Arkiv1), Is.EqualTo(advertised));
     }
 
@@ -71,140 +70,85 @@ public class ArkivProtocolHandlerTests
     public void Arkiv1_is_negotiated(bool serverServes, bool serverDownloads, bool joinerServes, bool joinerDownloads, bool negotiated)
     {
         HashSet<Capability> server = [];
-        new ArkivCapabilityResolver(new ArkivConfig { Enabled = true, ServeState = serverServes, AllowUnverifiedStateSync = serverDownloads }).Resolve(server);
+        new ArkivCapabilityResolver(new ArkivConfig { Enabled = true, ServeState = serverServes, StateSync = serverDownloads }).Resolve(server);
         HashSet<Capability> joiner = [];
-        new ArkivCapabilityResolver(new ArkivConfig { Enabled = true, ServeState = joinerServes, AllowUnverifiedStateSync = joinerDownloads }).Resolve(joiner);
+        new ArkivCapabilityResolver(new ArkivConfig { Enabled = true, ServeState = joinerServes, StateSync = joinerDownloads }).Resolve(joiner);
         Assert.That(server.Intersect(joiner).Contains(Arkiv1), Is.EqualTo(negotiated));
     }
 
+    /// <summary>A serving node answers with the state it has, whole chunks of its file, and nothing past the file's end.</summary>
     [Test]
-    public void The_parameterless_resolver_still_advertises_arkiv1()
+    public void A_peer_that_only_downloads_gets_the_served_state()
     {
-        HashSet<Capability> capabilities = [];
-        new ArkivCapabilityResolver().Resolve(capabilities);
-        Assert.That(capabilities, Does.Contain(Arkiv1));
-    }
-
-    /// <summary>A serving node answers a manifest request from a peer that only downloads with the copy it serves.</summary>
-    [Test]
-    public void A_download_only_peer_gets_the_served_copy()
-    {
-        using ArkivChain server = ServingChain(out ArkivStoreCopy copy);
+        using ArkivChain server = ServingChain(out ArkivServedState served);
         Delivered delivered = new();
-        ArkivProtocolHandler handler = Handler(server, delivered, new InlineScheduler(CancellationToken.None));
+        ArkivProtocolHandler handler = Handler(server, delivered, CancellationToken.None);
 
-        handler.HandleMessage(Packet(new GetStoreManifestMessageSerializer(), new GetStoreManifestMessage { MinNumber = 1, RequestId = 7 }));
+        handler.HandleMessage(Packet(new GetStateOfferMessageSerializer(), new GetStateOfferMessage { MinNumber = 1, RequestId = 7 }));
+        handler.HandleMessage(Packet(new GetStateChunkMessageSerializer(), new GetStateChunkMessage { Hash = served.Hash, Offset = 4, Length = int.MaxValue, RequestId = 8 }));
+        handler.HandleMessage(Packet(new GetStateChunkMessageSerializer(), new GetStateChunkMessage { Hash = served.Hash, Offset = served.Bytes, Length = 1, RequestId = 9 }));
 
-        StoreManifestMessage answer = delivered.Single<StoreManifestMessage>();
+        StateOfferMessage offer = delivered.All<StateOfferMessage>().Single();
+        StateChunkMessage[] chunks = delivered.All<StateChunkMessage>();
         using (Assert.EnterMultipleScope())
         {
-            Assert.That((answer.RequestId, answer.Number, answer.Hash), Is.EqualTo((7L, copy.Number, copy.Hash)));
-            Assert.That(answer.Files, Is.EqualTo(copy.Files));
+            Assert.That((offer.RequestId, offer.Number, offer.Hash, offer.Bytes), Is.EqualTo((7L, served.Number, served.Hash, served.Bytes)));
+            Assert.That(chunks.Select(static c => c.RequestId), Is.EqualTo(new[] { 8L, 9L }));
+            Assert.That(chunks[0].Data, Is.EqualTo(File.ReadAllBytes(served.File).Skip(4).Take(ArkivSyncProtocol.MaxChunk)));
+            Assert.That(chunks[1].Data, Is.Empty);
         }
     }
 
     /// <summary>
-    /// A manifest request that the queue gave up on (its token is cancelled before it runs) is answered with no copy, and
-    /// starts none; one with a live token starts the copy, which then finishes even though its token is cancelled.
+    /// A request the background queue gave up on (its token is cancelled before it runs) is answered empty, so that the peer
+    /// is not disconnected: it starts no state file and reads no chunk.
     /// </summary>
     [Test]
-    public void A_cancelled_manifest_request_starts_no_copy()
+    public void A_cancelled_request_is_answered_empty()
     {
         using ArkivChain server = Open("server");
         for (int n = 1; n <= 5; n++) server.Execute(B(n), commit: true);
-
         Delivered delivered = new();
-        using CancellationTokenSource cancelled = new();
-        cancelled.Cancel();
-        Handler(server, delivered, new InlineScheduler(cancelled.Token))
-            .HandleMessage(Packet(new GetStoreManifestMessageSerializer(), new GetStoreManifestMessage { MinNumber = 1, RequestId = 1 }));
-        Thread.Sleep(500);
-        using (Assert.EnterMultipleScope())
-        {
-            StoreManifestMessage answer = delivered.Single<StoreManifestMessage>();
-            Assert.That((answer.RequestId, answer.Number), Is.EqualTo((1L, 0UL)));
-            Assert.That(answer.Files, Is.Empty, "no copy is offered");
-            Assert.That(ServedEntries("server"), Is.Empty, "and none was started");
-        }
+        ArkivProtocolHandler handler = Handler(server, delivered, new CancellationToken(canceled: true));
 
-        using CancellationTokenSource live = new();
-        Handler(server, delivered, new InlineScheduler(live.Token))
-            .HandleMessage(Packet(new GetStoreManifestMessageSerializer(), new GetStoreManifestMessage { MinNumber = 1, RequestId = 2 }));
-        live.Cancel();
-        // The copy the live request started is shared by every peer that asks: the request's token does not stop it.
-        for (int i = 0; i < 200 && ServedEntries("server").Length == 0; i++) Thread.Sleep(50);
+        handler.HandleMessage(Packet(new GetStateOfferMessageSerializer(), new GetStateOfferMessage { MinNumber = 1, RequestId = 1 }));
+        Assert.That(server.Serving, Is.SameAs(Task.CompletedTask), "no state file is made");
+        _ = server.ServedState(1);
+        server.Serving.Wait();
+        handler.HandleMessage(Packet(new GetStateChunkMessageSerializer(), new GetStateChunkMessage { Hash = B(5).Hash!, Length = 16, RequestId = 2 }));
+
+        StateOfferMessage offer = delivered.All<StateOfferMessage>().Single();
+        StateChunkMessage chunk = delivered.All<StateChunkMessage>().Single();
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(ServedEntries("server"), Is.Not.Empty, "the live request started a copy");
-            Assert.That(WaitForCopy(server, 1).Number, Is.EqualTo(5UL), "which completes");
+            Assert.That((offer.RequestId, offer.Number, offer.Bytes), Is.EqualTo((1L, 0UL, 0L)));
+            Assert.That(chunk.RequestId, Is.EqualTo(2L));
+            Assert.That(chunk.Data, Is.Empty);
         }
     }
 
+    /// <summary>A joining node's request is completed by the answer with its id, and ends with the connection or its token.</summary>
     [Test]
-    public void A_cancelled_chunk_request_is_not_read()
+    public async Task A_request_is_completed_by_its_answer_or_ends_with_the_connection()
     {
-        using ArkivChain server = ServingChain(out ArkivStoreCopy copy);
-        int file = copy.Files.ToList().FindIndex(static f => f.Size > 0);
+        using ArkivChain joiner = Open("joiner");
         Delivered delivered = new();
-        using CancellationTokenSource cancelled = new();
-        cancelled.Cancel();
+        ArkivProtocolHandler handler = Handler(joiner, delivered, CancellationToken.None);
 
-        Handler(server, delivered, new InlineScheduler(cancelled.Token)).HandleMessage(Packet(new GetStoreChunkMessageSerializer(),
-            new GetStoreChunkMessage { Hash = copy.Hash, File = file, Offset = 0, Length = 16, RequestId = 3 }));
-        Handler(server, delivered, new InlineScheduler(CancellationToken.None)).HandleMessage(Packet(new GetStoreChunkMessageSerializer(),
-            new GetStoreChunkMessage { Hash = copy.Hash, File = file, Offset = 0, Length = 16, RequestId = 4 }));
+        Task<StateOfferMessage> offer = handler.GetStateOffer(3, CancellationToken.None);
+        GetStateOfferMessage asked = delivered.All<GetStateOfferMessage>().Single();
+        Assert.That(asked.MinNumber, Is.EqualTo(3UL));
+        handler.HandleMessage(Packet(new StateOfferMessageSerializer(), new StateOfferMessage { RequestId = asked.RequestId + 1, Number = 1 }));
+        Assert.That(offer.IsCompleted, Is.False, "another request's answer");
+        handler.HandleMessage(Packet(new StateOfferMessageSerializer(), new StateOfferMessage { RequestId = asked.RequestId, Number = 5, Hash = TestItem.KeccakA, Bytes = 9 }));
+        Assert.That((await offer).Number, Is.EqualTo(5UL));
 
-        StoreChunkMessage[] answers = delivered.All<StoreChunkMessage>();
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(answers.Select(static a => a.RequestId), Is.EqualTo(new[] { 3L, 4L }));
-            Assert.That(answers[0].Data, Is.Empty, "the cancelled request gets no data");
-            Assert.That(answers[1].Data, Has.Length.EqualTo(16), "the live one is served");
-        }
-    }
-
-    /// <summary>The answer to a chunk request: none is read once the request is cancelled, and what was read while it was cancelled is dropped.</summary>
-    [Test]
-    public void A_chunk_read_for_a_request_cancelled_meanwhile_is_dropped()
-    {
-        GetStoreChunkMessage request = new() { Hash = Keccak.Compute("copy"), File = 1, Offset = 1 << 20, Length = 3, RequestId = 5 };
-        byte[] chunk = [1, 2, 3];
-        List<(Hash256, int, long, int)> reads = [];
-
-        using CancellationTokenSource duringRead = new();
-        StoreChunkMessage dropped = ArkivProtocolHandler.AnswerChunk(request, duringRead.Token, (hash, file, offset, length) =>
-        {
-            reads.Add((hash, file, offset, length));
-            duringRead.Cancel();
-            return chunk;
-        });
-
-        using CancellationTokenSource before = new();
-        before.Cancel();
-        StoreChunkMessage unread = ArkivProtocolHandler.AnswerChunk(request, before.Token, (hash, file, offset, length) =>
-        {
-            reads.Add((hash, file, offset, length));
-            return chunk;
-        });
-
-        StoreChunkMessage served = ArkivProtocolHandler.AnswerChunk(new GetStoreChunkMessage { Hash = request.Hash, Length = ArkivSyncProtocol.MaxChunk + 1, RequestId = 6 },
-            CancellationToken.None, (hash, file, offset, length) =>
-            {
-                reads.Add((hash, file, offset, length));
-                return chunk;
-            });
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(dropped.RequestId, Is.EqualTo(5L));
-            Assert.That(dropped.Data, Is.Empty, "read, then dropped");
-            Assert.That(unread.RequestId, Is.EqualTo(5L));
-            Assert.That(unread.Data, Is.Empty, "not read");
-            Assert.That(served.RequestId, Is.EqualTo(6L));
-            Assert.That(served.Data, Is.EqualTo(chunk));
-            Assert.That(reads, Is.EqualTo(new[] { (request.Hash, 1, 1L << 20, 3), (request.Hash, 0, 0L, ArkivSyncProtocol.MaxChunk) }),
-                "the request cancelled before is not read, and a read is capped at MaxChunk");
-        }
+        using CancellationTokenSource stop = new();
+        Task<byte[]> cancelled = handler.GetStateChunk(TestItem.KeccakA, 0, 9, stop.Token), lost = handler.GetStateChunk(TestItem.KeccakA, 0, 9, CancellationToken.None);
+        await stop.CancelAsync();
+        Assert.That(async () => await cancelled, Throws.InstanceOf<OperationCanceledException>());
+        handler.DisconnectProtocol(DisconnectReason.Other, "gone");
+        Assert.That(async () => await lost.WaitAsync(TimeSpan.FromSeconds(10)), Throws.InstanceOf<OperationCanceledException>());
     }
 
     /// <summary>A node that serves state (<see cref="RabdiFixture.Config"/>), its store in <c>store</c> under <paramref name="name"/>.</summary>
@@ -214,46 +158,33 @@ public class ArkivProtocolHandlerTests
         return RabdiFixture.OpenChain(Path.Combine(_directory, name), new MemDb(), tree).FollowedBy(tree, _tree);
     }
 
-    /// <summary>A node with a copy of its store at block 5, ready to serve.</summary>
-    private ArkivChain ServingChain(out ArkivStoreCopy copy)
+    /// <summary>A node that serves the state of block 5.</summary>
+    private ArkivChain ServingChain(out ArkivServedState served)
     {
         ArkivChain server = Open("server");
         for (int n = 1; n <= 5; n++) server.Execute(B(n), commit: true);
-        copy = WaitForCopy(server, 1);
+        _ = server.ServedState(1);
+        server.Serving.Wait();
+        served = server.ServedState(1)!;
         return server;
     }
 
     private static Block B(int number) => RabdiFixture.Blocks[number - 1];
 
-    private static ArkivStoreCopy WaitForCopy(ArkivChain chain, ulong minNumber)
-    {
-        for (int i = 0; i < 600; i++)
-        {
-            if (chain.ServedCopy(minNumber) is { } copy) return copy;
-            Thread.Sleep(50);
-        }
-        throw new TimeoutException("no store copy was made");
-    }
-
-    /// <summary>The directory beside node <paramref name="name"/>'s store where copies to serve are made, as they start.</summary>
-    private string[] ServedEntries(string name)
-    {
-        string served = Path.Combine(_directory, name, "store") + ".served";
-        return Directory.Exists(served) ? Directory.GetFileSystemEntries(served) : [];
-    }
-
-    private static ArkivProtocolHandler Handler(ArkivChain chain, Delivered delivered, IBackgroundTaskScheduler scheduler)
+    /// <summary>A handler whose requests run at once with <paramref name="token"/>, as the background queue would run them after their wait.</summary>
+    private static ArkivProtocolHandler Handler(ArkivChain chain, Delivered delivered, CancellationToken token)
     {
         ISession session = Substitute.For<ISession>();
         session.Node.Returns(new Node(TestItem.PublicKeyB, "127.0.0.1", 30303));
-        session.When(static s => s.DeliverMessage(Arg.Any<StoreManifestMessage>())).Do(c => delivered.Add(c.Arg<StoreManifestMessage>()));
-        session.When(static s => s.DeliverMessage(Arg.Any<StoreChunkMessage>())).Do(c => delivered.Add(c.Arg<StoreChunkMessage>()));
+        delivered.Collect<StateOfferMessage>(session);
+        delivered.Collect<StateChunkMessage>(session);
+        delivered.Collect<GetStateOfferMessage>(session);
         MessageSerializationService serializer = new(
-            SerializerInfo.Create(new GetStoreManifestMessageSerializer()),
-            SerializerInfo.Create(new StoreManifestMessageSerializer()),
-            SerializerInfo.Create(new GetStoreChunkMessageSerializer()),
-            SerializerInfo.Create(new StoreChunkMessageSerializer()));
-        return new ArkivProtocolHandler(session, Substitute.For<INodeStatsManager>(), serializer, scheduler, LimboLogs.Instance, chain);
+            SerializerInfo.Create(new GetStateOfferMessageSerializer()),
+            SerializerInfo.Create(new StateOfferMessageSerializer()),
+            SerializerInfo.Create(new GetStateChunkMessageSerializer()),
+            SerializerInfo.Create(new StateChunkMessageSerializer()));
+        return new ArkivProtocolHandler(session, Substitute.For<INodeStatsManager>(), serializer, new InlineScheduler(token), LimboLogs.Instance, chain);
     }
 
     private static NettyBufferPacket Packet<T>(ArkivSyncSerializer<T> serializer, T message) where T : ArkivSyncMessage
@@ -267,21 +198,15 @@ public class ArkivProtocolHandlerTests
     {
         private readonly List<ArkivSyncMessage> _messages = [];
 
-        public void Add(ArkivSyncMessage message)
-        {
-            lock (_messages) _messages.Add(message);
-        }
+        public void Collect<T>(ISession session) where T : ArkivSyncMessage =>
+            session.When(static s => s.DeliverMessage(Arg.Any<T>())).Do(c =>
+            {
+                lock (_messages) _messages.Add(c.Arg<T>());
+            });
 
         public T[] All<T>() where T : ArkivSyncMessage
         {
             lock (_messages) return [.. _messages.OfType<T>()];
-        }
-
-        public T Single<T>() where T : ArkivSyncMessage
-        {
-            T[] messages = All<T>();
-            Assert.That(messages, Has.Length.EqualTo(1));
-            return messages[0];
         }
     }
 

@@ -196,7 +196,7 @@ public class ArkivChainTests
     public void A_reorg_below_the_head_restores_a_store_copy_and_replays()
     {
         using ArkivChain chain = Open(checkpointInterval: 50);
-        for (int n = 1; n <= 120; n++) chain.Execute(B(n), commit: true);
+        for (int n = 1; n <= 120; n++) chain.ExecuteAndCopy(B(n));
 
         // 101' forks off 100: same contents, another hash.
         Block fork101 = RabdiFixture.Sibling(B(101));
@@ -219,11 +219,11 @@ public class ArkivChainTests
     public void A_mismatching_newest_checkpoint_falls_back_to_an_older_copy_and_replays()
     {
         using ArkivChain chain = Open(checkpointInterval: 50);
-        for (int n = 1; n <= 120; n++) chain.Execute(B(n), commit: true);
+        for (int n = 1; n <= 120; n++) chain.ExecuteAndCopy(B(n));
 
         string newest = CheckpointAt(100), older = CheckpointAt(50);
         Directory.Delete(newest, recursive: true);
-        ArkivChain.CopyDirectory(older, newest);
+        RabdiFixture.CopyDirectory(older, newest);
         Assert.That(_tree[CheckpointNativeTag(newest)].StateRoot, Is.Not.EqualTo(B(100).StateRoot!));
 
         Block fork101 = RabdiFixture.Sibling(B(101));
@@ -551,7 +551,7 @@ public class ArkivChainTests
             {
                 Assert.That(failure.Message, Is.EqualTo($"Arkiv: checkpoint store at {newest} could not be prepared or validated"), "the candidate's failure, not the cleanup's");
                 Assert.That(failure.InnerException, Is.TypeOf<InvalidDataException>());
-                Assert.That(logger.LevelsOf($"could not remove the unfinished store copy {staging}"), Is.EqualTo(new[] { "Warn" }));
+                Assert.That(logger.LevelsOf($"could not remove {staging}"), Is.EqualTo(new[] { "Warn" }));
                 Assert.That(logger.Containing("could not be prepared or validated").Single().Text, Does.Not.Contain("trying an older store copy"), "the staging left behind leaves no room for another copy");
                 Assert.That(probe.Calls, Is.EqualTo(callsBefore + 1), "the older copy is not tried");
                 Assert.That(chain.Head, Is.EqualTo((120UL, B(120).Hash!)));
@@ -573,15 +573,16 @@ public class ArkivChainTests
             other.GenesisFile = Path.Combine(AppContext.BaseDirectory, "TestData", "arkiv-dev-genesis.json");
             RabdiFixture.OpenChain(other, new InitConfig { BaseDbPath = _directory }, new MemDb(), RabdiFixture.BlockTreeOver(_tree)).Dispose();
             Directory.Delete(newest, recursive: true);
-            ArkivChain.CopyDirectory(Path.Combine(other.StoreDirectory!, "store"), newest);
+            RabdiFixture.CopyDirectory(Path.Combine(other.StoreDirectory!, "store"), newest);
 
-            ArkivBlockResult restored = chain.Execute(fork101, commit: true);
+            ArkivBlockResult restored = chain.ExecuteAndCopy(fork101);
 
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(restored.StateRoot, Is.EqualTo(B(101).StateRoot!));
                 Assert.That(chain.Head, Is.EqualTo((101UL, fork101.Hash!)));
                 Assert.That(logger.Containing($"Arkiv: checkpoint store at {newest} could not be prepared or validated; trying an older store copy"), Has.Length.EqualTo(1));
+                Assert.That(Directory.GetDirectories(chain.StoreDirectory + ".checkpoints").Select(Path.GetFileName), Is.EquivalentTo(new[] { $"{50:D12}-{B(50).Hash}", $"{101:D12}-{fork101.Hash}" }), "the usable older copy stays, not the unusable one");
             }
         }
     }
@@ -594,7 +595,7 @@ public class ArkivChainTests
     {
         ArkivChain chain = RabdiFixture.OpenChain(RabdiFixture.Config(_directory, checkpointInterval: 50), new InitConfig { BaseDbPath = _directory }, _db,
             RabdiFixture.BlockTreeOver(_tree), logger.Manager, probe.Probe);
-        for (int n = 1; n <= 120; n++) chain.Execute(B(n), commit: true);
+        for (int n = 1; n <= 120; n++) chain.ExecuteAndCopy(B(n));
         Block fork101 = RabdiFixture.Sibling(B(101));
         _tree[fork101.Hash!] = fork101;
         return (chain, fork101);
@@ -624,7 +625,7 @@ public class ArkivChainTests
         Hash256 originalNativeTag;
         using (ArkivChain chain = Open(checkpointInterval: 50))
         {
-            for (int n = 1; n <= 120; n++) chain.Execute(B(n), commit: true);
+            for (int n = 1; n <= 120; n++) chain.ExecuteAndCopy(B(n));
         }
         using (ArkivChain original = Open(checkpointInterval: 50))
         {
@@ -634,7 +635,7 @@ public class ArkivChainTests
         string live = Path.Combine(_directory, "store");
         string backup = live + ".restore-backup";
         string staging = live + ".restore-staging";
-        ArkivChain.CopyDirectory(CheckpointAt(100), staging);
+        RabdiFixture.CopyDirectory(CheckpointAt(100), staging);
         _db[RestoreJournalKey] = [1];
         Directory.Move(live, backup);
         if (candidateInstalled) Directory.Move(staging, live);
@@ -747,13 +748,13 @@ public class ArkivChainTests
     {
         using (ArkivChain chain = Open(checkpointInterval: 50))
         {
-            for (int n = 1; n <= 120; n++) chain.Execute(B(n), commit: true);
+            for (int n = 1; n <= 120; n++) chain.ExecuteAndCopy(B(n));
         }
 
         string live = Path.Combine(_directory, "store");
         string backup = live + ".restore-backup";
         string staging = live + ".restore-staging";
-        ArkivChain.CopyDirectory(CheckpointAt(100), staging);
+        RabdiFixture.CopyDirectory(CheckpointAt(100), staging);
         Block published = _tree[CheckpointNativeTag(staging)];
         _db[HeadKey] = [.. HeightBytes(published.Number), .. published.Hash!.Bytes];
         _db[RestoreJournalKey] = [2];
@@ -781,7 +782,7 @@ public class ArkivChainTests
         Dictionary<Hash256, (ulong Number, string? Json)> touched = [];
         for (int n = 1; n <= endHeight; n++)
         {
-            ArkivBlockResult result = chain.Execute(B(n), commit: true);
+            ArkivBlockResult result = chain.ExecuteAndCopy(B(n));
             foreach (ArkivEntitySnapshot entity in result.Entities)
                 if (n > forkHeight) touched[entity.Key] = ((ulong)n, entity.Json is null ? null : System.Text.Encoding.UTF8.GetString(entity.Json));
         }
@@ -821,7 +822,7 @@ public class ArkivChainTests
         int canonicalCheckpointHeight = (int)(((ulong)entityHeight + checkpointInterval - 1) / checkpointInterval * checkpointInterval);
         int forkHeight = entityHeight - 1;
         using ArkivChain chain = Open(checkpointInterval: checkpointInterval);
-        for (int n = 1; n <= canonicalCheckpointHeight; n++) chain.Execute(B(n), commit: true);
+        for (int n = 1; n <= canonicalCheckpointHeight; n++) chain.ExecuteAndCopy(B(n));
 
         Block branch = RabdiFixture.Sibling(B(forkHeight));
         _tree[branch.Hash!] = branch;
@@ -970,6 +971,7 @@ public class ArkivChainTests
         }
 
         using ArkivChain reopened = Open(checkpointInterval: block.Number, holdHeadBlock: true, blockTree: blockTree);
+        reopened.Checkpointing.Wait();
         bool resultFound = reopened.TryGetResult(block.Hash!, out ArkivBlockResult result);
         Assert.That(resultFound, Is.True);
         using (Assert.EnterMultipleScope())
@@ -1044,41 +1046,6 @@ public class ArkivChainTests
     }
 
     [Test]
-    public void No_store_copy_is_served_while_an_adoption_is_unrecorded()
-    {
-        FaultingMemDb db = new();
-        _db = db;
-        int firstEntity = RabdiFixture.EntityBlockIndexes.First();
-        Block parent = RabdiFixture.Blocks[firstEntity - 1], child = RabdiFixture.Blocks[firstEntity];
-        BlockHeader next = RabdiFixture.Blocks[firstEntity + 1].Header;
-        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
-        tree.Head.Returns(child);
-        SpaceProbe probe = new();
-        LevelLogger logger = new();
-        ArkivConfig config = RabdiFixture.Config(_directory, holdHeadBlock: true);
-        config.ServedCopyAge = 0;
-        using ArkivChain chain = RabdiFixture.OpenChain(config, new InitConfig { BaseDbPath = _directory }, db, tree, logger.Manager, probe.Probe);
-        for (int i = 0; i <= firstEntity; i++) chain.Execute(RabdiFixture.Blocks[i], commit: true);
-        // The native store adopts the child; the batch recording it fails, so the arkiv database still records the parent.
-        db.FailNextHeadBatch = true;
-        Assert.Throws<IOException>(() => chain.PrepareBuild(next));
-
-        Assert.That(chain.ServedCopy(parent.Number), Is.Null);
-        Assert.That(() => logger.Containing("not copying the store to serve").Length, Is.EqualTo(1).After(10_000, 10));
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(probe.Calls, Is.Zero, "no copy was started");
-            Assert.That(ServedEntries(), Is.Empty);
-            Assert.That(db[PendingKey], Is.Not.Null, "serving leaves the staged adoption to recovery");
-        }
-
-        chain.PrepareBuild(next);
-        ArkivStoreCopy? copy = null;
-        Assert.That(() => copy = chain.ServedCopy(child.Number), Is.Not.Null.After(60_000, 50));
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That((copy!.Number, copy.Hash), Is.EqualTo((child.Number, child.Hash)));
-            Assert.That(CheckpointNativeTag(copy.Directory), Is.EqualTo(child.Hash), "the copy holds the block it is named after");
         }
     }
 
@@ -1221,45 +1188,6 @@ public class ArkivChainTests
         }
     }
 
-    [TestCase("", TestName = "A_copy_into_its_own_source_is_refused_before_anything_is_created(itself)")]
-    [TestCase("/", TestName = "A_copy_into_its_own_source_is_refused_before_anything_is_created(itself with a separator)")]
-    [TestCase("/nested/copy", TestName = "A_copy_into_its_own_source_is_refused_before_anything_is_created(inside)")]
-    public void A_copy_into_its_own_source_is_refused_before_anything_is_created(string suffix)
-    {
-        string source = Path.Combine(_directory, "source");
-        Directory.CreateDirectory(source);
-        File.WriteAllText(Path.Combine(source, "data"), "x");
-        string destination = source + suffix.Replace('/', Path.DirectorySeparatorChar);
-
-        // Refused by the copy's own check, by its message: copying a file onto itself fails with an IOException too.
-        Assert.That(() => ArkivChain.CopyDirectory(source, destination), Throws.TypeOf<IOException>()
-            .With.Message.EqualTo($"Arkiv: refusing to copy {source} to {destination}, which is the source itself or lies inside it"));
-
-        Assert.That(Directory.GetFileSystemEntries(source).Select(Path.GetFileName), Is.EqualTo(new[] { "data" }));
-        ArkivChain.CopyDirectory(source, source + "-sibling");
-        Assert.That(File.ReadAllText(Path.Combine(source + "-sibling", "data")), Is.EqualTo("x"), "a sibling destination is copied");
-    }
-
-    [Test]
-    public void A_copy_into_its_own_source_through_a_directory_link_is_refused()
-    {
-        string source = Path.Combine(_directory, "source");
-        Directory.CreateDirectory(source);
-        File.WriteAllText(Path.Combine(source, "data"), "x");
-        string alias = Path.Combine(_directory, "alias");
-        Directory.CreateSymbolicLink(alias, source);
-        string relativeAlias = Path.Combine(_directory, "relative-alias");
-        Directory.CreateSymbolicLink(relativeAlias, "source");
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(() => ArkivChain.CopyDirectory(source, Path.Combine(alias, "copy")), Throws.TypeOf<IOException>().With.Message.Contains("refusing to copy"), "into the source through a link to it");
-            Assert.That(() => ArkivChain.CopyDirectory(alias, Path.Combine(source, "copy")), Throws.TypeOf<IOException>().With.Message.Contains("refusing to copy"), "from a link into its target");
-            Assert.That(() => ArkivChain.CopyDirectory(source, relativeAlias), Throws.TypeOf<IOException>().With.Message.Contains("refusing to copy"), "onto a relative link to the source");
-        }
-        Assert.That(Directory.GetFileSystemEntries(source).Select(Path.GetFileName), Is.EqualTo(new[] { "data" }), "nothing was created");
-        ArkivChain.CopyDirectory(alias, Path.Combine(_directory, "copy"));
-        Assert.That(File.ReadAllText(Path.Combine(_directory, "copy", "data")), Is.EqualTo("x"), "a link to the source is copied elsewhere");
     }
 
     [Test]
@@ -1300,14 +1228,14 @@ public class ArkivChainTests
     {
         using (ArkivChain on = Open(checkpointInterval: 10))
         {
-            for (int n = 1; n <= 10; n++) on.Execute(B(n), commit: true);
+            for (int n = 1; n <= 10; n++) on.ExecuteAndCopy(B(n));
         }
         using (ArkivChain off = RabdiFixture.OpenChain(_directory, _db, RabdiFixture.BlockTreeOver(_tree), checkpointInterval: 10, entityHistory: false))
         {
-            for (int n = 11; n <= 15; n++) off.Execute(B(n), commit: true);
+            for (int n = 11; n <= 15; n++) off.ExecuteAndCopy(B(n));
         }
         using ArkivChain chain = Open(checkpointInterval: 10);
-        for (int n = 16; n <= 20; n++) chain.Execute(B(n), commit: true);
+        for (int n = 16; n <= 20; n++) chain.ExecuteAndCopy(B(n));
         bool unknownBefore = chain.IsEntityHistoryUnavailable(12);
 
         // A fork at 12 restores the copy at 10, below the unrecorded blocks, and replays 11 with history on.
@@ -1378,7 +1306,7 @@ public class ArkivChainTests
         LevelLogger logger = new();
         IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
         using ArkivChain chain = RabdiFixture.OpenChain(RabdiFixture.Config(_directory, checkpointInterval: 5), new InitConfig { BaseDbPath = _directory }, _db, tree, logger.Manager);
-        for (int n = 1; n <= 10; n++) chain.Execute(B(n), commit: true);
+        for (int n = 1; n <= 10; n++) chain.ExecuteAndCopy(B(n));
         // A sibling of 9 restores the copy at 5 and replays 6-8: nothing is lost.
         Block sibling = RabdiFixture.Sibling(B(9));
         _tree[sibling.Hash!] = sibling;
@@ -1387,7 +1315,7 @@ public class ArkivChainTests
 
         // Back on 11 restores the copy at 10, whose block's cached result is gone, so its entity history is unknown.
         _db[ResultKey(B(10).Hash!)] = null;
-        for (int n = 11; n <= 13; n++) chain.Execute(B(n), commit: true);
+        for (int n = 11; n <= 13; n++) chain.ExecuteAndCopy(B(n));
 
         (string Level, string Text)[] messages = CutoffMessages(logger);
         using (Assert.EnterMultipleScope())
@@ -1408,7 +1336,7 @@ public class ArkivChainTests
         IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
         using (ArkivChain on = RabdiFixture.OpenChain(RabdiFixture.Config(_directory, checkpointInterval: 10), new InitConfig { BaseDbPath = _directory }, _db, tree, logger.Manager))
         {
-            for (int n = 1; n <= 20; n++) on.Execute(B(n), commit: true);
+            for (int n = 1; n <= 20; n++) on.ExecuteAndCopy(B(n));
             // A sibling of 15 restores the copy at 10; the copy at 20 stays, above the fork.
             Block sibling = RabdiFixture.Sibling(B(15));
             _tree[sibling.Hash!] = sibling;
@@ -1453,496 +1381,6 @@ public class ArkivChainTests
         byte[] bytes = new byte[sizeof(ulong)];
         BinaryPrimitives.WriteUInt64BigEndian(bytes, height);
         return bytes;
-    }
-
-    [Test]
-    public void A_served_copy_short_of_space_is_refused_before_copying_and_retried_only_after_the_interval()
-    {
-        SpaceProbe probe = new() { Available = 0 };
-        using ArkivChain chain = OpenServing(probe, servedCopyAge: 5);
-        for (int n = 1; n <= 5; n++) chain.Execute(B(n), commit: true);
-
-        Assert.That(chain.ServedCopy(5), Is.Null);
-        Assert.That(() => probe.Calls, Is.EqualTo(1).After(10_000, 10));
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(RequestsStartNoCopy(chain, 5, probe, 1), Is.True, "a request after the failure starts no copy");
-            Assert.That(ServedEntries(), Is.Empty, "refused before anything was copied");
-        }
-
-        for (int n = 6; n <= 9; n++) chain.Execute(B(n), commit: true);
-        Assert.That(RequestsStartNoCopy(chain, 9, probe, 1), Is.True, "four blocks on, the interval has not passed");
-
-        chain.Execute(B(10), commit: true);
-        probe.Available = long.MaxValue;
-        ArkivStoreCopy? copy = null;
-        Assert.That(() => copy = chain.ServedCopy(10), Is.Not.Null.After(60_000, 50));
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(probe.Calls, Is.EqualTo(2));
-            Assert.That((copy!.Number, copy.Hash), Is.EqualTo((10UL, B(10).Hash)));
-            Assert.That(ServedEntries(), Is.EquivalentTo(new[] { $"{10:D12}-{B(10).Hash}", $"{10:D12}-{B(10).Hash}.label" }));
-            Assert.That(copy.Files, Is.Not.Empty);
-            Assert.That(CheckpointNativeTag(copy.Directory), Is.EqualTo(B(10).Hash));
-        }
-    }
-
-    [Test]
-    public void A_copy_failing_midway_leaves_no_partial_and_the_earlier_copy_stays_served()
-    {
-        SpaceProbe probe = new();
-        using ArkivChain chain = OpenServing(probe, servedCopyAge: 5);
-        for (int n = 1; n <= 5; n++) chain.Execute(B(n), commit: true);
-        ArkivStoreCopy? first = null;
-        Assert.That(() => first = chain.ServedCopy(5), Is.Not.Null.After(60_000, 50));
-        for (int n = 6; n <= 10; n++) chain.Execute(B(n), commit: true);
-
-        // A file the copy cannot read: it fails after the staging directory was made and partly filled.
-        string unreadable = Path.Combine(_directory, "store", "zz-unreadable");
-        File.CreateSymbolicLink(unreadable, Path.Combine(_directory, "missing"));
-        try
-        {
-            Assert.That(chain.ServedCopy(10), Is.Null);
-            Assert.That(() => probe.Calls, Is.EqualTo(2).After(10_000, 10));
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(RequestsStartNoCopy(chain, 10, probe, 2), Is.True, "a request after the failure starts no copy");
-                Assert.That(ServedEntries(), Is.EquivalentTo(new[] { $"{5:D12}-{B(5).Hash}", $"{5:D12}-{B(5).Hash}.label" }), "no partial copy is left");
-                Assert.That(chain.ServedCopy(5), Is.SameAs(first), "the earlier copy is still served");
-            }
-        }
-        finally
-        {
-            File.Delete(unreadable);
-        }
-    }
-
-    [Test]
-    public void Concurrent_requests_start_one_served_copy()
-    {
-        using ManualResetEventSlim spaceChecked = new();
-        SpaceProbe probe = new() { Gate = spaceChecked };
-        TestLogger logger = new();
-        // No interval: only the copy already running keeps the others from starting one.
-        using ArkivChain chain = OpenServing(probe, servedCopyAge: 0, new OneLoggerLogManager(new ILogger(logger)));
-        for (int n = 1; n <= 5; n++) chain.Execute(B(n), commit: true);
-
-        Parallel.For(0, 8, _ => chain.ServedCopy(5));
-        Assert.That(() => probe.Calls, Is.EqualTo(1).After(10_000, 10));
-        Task first = CopyWorker(chain);
-        Parallel.For(0, 8, _ => chain.ServedCopy(5));
-        spaceChecked.Set();
-
-        // Every copy started logs when it is served, a later one too: it finds the first one's directory and reuses it.
-        Assert.That(() => chain.ServedCopy(5), Is.Not.Null.After(60_000, 50));
-        AwaitWorker(first);
-        using (Assert.EnterMultipleScope())
-        {
-            // A request sets the worker of any copy it starts before it returns: none after the first started another.
-            Assert.That(CopyWorker(chain), Is.SameAs(first), "one copy for all the requests");
-            Assert.That(ServingMessages(logger), Is.EqualTo(1));
-            Assert.That(probe.Calls, Is.EqualTo(1));
-        }
-    }
-
-    private static int ServingMessages(TestLogger logger) =>
-        logger.GetSnapshot().Count(m => m.Contains("serving a store copy at block"));
-
-    [Test]
-    public void A_request_past_the_head_starts_and_charges_no_copy()
-    {
-        SpaceProbe probe = new();
-        using ArkivChain chain = OpenServing(probe, servedCopyAge: 64);
-        for (int n = 1; n <= 5; n++) chain.Execute(B(n), commit: true);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(RequestsStartNoCopy(chain, 6, probe, 0), Is.True);
-            Assert.That(Directory.Exists(Path.Combine(_directory, "store.served")), Is.False, "no staging directory");
-        }
-
-        chain.Execute(B(6), commit: true);
-        ArkivStoreCopy? copy = null;
-        Assert.That(() => copy = chain.ServedCopy(6), Is.Not.Null.After(60_000, 50), "the request is served once the head reaches it");
-        Assert.That((copy!.Number, probe.Calls), Is.EqualTo((6UL, 1)));
-    }
-
-    [Test]
-    public void A_failed_copy_is_charged_at_the_block_it_tried_to_copy()
-    {
-        SpaceProbe probe = new() { Available = 0 };
-        LevelLogger logger = new();
-        using ArkivChain chain = OpenServing(probe, servedCopyAge: 5, logger.Manager);
-        for (int n = 1; n <= 5; n++) chain.Execute(B(n), commit: true);
-
-        // Queued at 5; the head reaches 8 before the copy takes the execution lock, and the copy at 8 fails.
-        object executionLock = ExecutionLock(chain);
-        Task worker;
-        Monitor.Enter(executionLock);
-        try
-        {
-            Assert.That(chain.ServedCopy(5), Is.Null);
-            worker = CopyWorker(chain);
-            Assert.That(worker.IsCompleted, Is.False, "the copy waits for the execution lock");
-            for (int n = 6; n <= 8; n++) chain.Execute(B(n), commit: true);
-        }
-        finally
-        {
-            Monitor.Exit(executionLock);
-        }
-        Assert.That(() => logger.Containing("making a store copy to serve at block 8 failed").Length, Is.EqualTo(1).After(10_000, 10));
-        // Single flight would hold back the requests below while this worker runs, whatever the charge.
-        AwaitWorker(worker);
-
-        for (int n = 9; n <= 10; n++) chain.Execute(B(n), commit: true);
-        Assert.That(RequestsStartNoCopy(chain, 10, probe, 1), Is.True, "two blocks past the failed attempt, within the interval");
-
-        for (int n = 11; n <= 13; n++) chain.Execute(B(n), commit: true);
-        probe.Available = long.MaxValue;
-        ArkivStoreCopy? copy = null;
-        Assert.That(() => copy = chain.ServedCopy(13), Is.Not.Null.After(60_000, 50));
-        Assert.That((copy!.Number, probe.Calls), Is.EqualTo((13UL, 2)));
-    }
-
-    [Test]
-    public void A_copy_queued_for_a_block_a_reorg_then_takes_the_head_below_is_not_made()
-    {
-        SpaceProbe probe = new();
-        LevelLogger logger = new();
-        ArkivConfig config = RabdiFixture.Config(_directory, checkpointInterval: 5);
-        config.ServedCopyAge = 0;
-        using ArkivChain chain = RabdiFixture.OpenChain(config, new InitConfig { BaseDbPath = _directory }, _db, RabdiFixture.BlockTreeOver(_tree), logger.Manager, probe.Probe);
-        for (int n = 1; n <= 12; n++) chain.Execute(B(n), commit: true);
-        Block fork7 = RabdiFixture.Sibling(B(7));
-        _tree[fork7.Hash!] = fork7;
-
-        // Queued at 12; a reorg to a sibling of 7 lands before the copy takes the execution lock.
-        object executionLock = ExecutionLock(chain);
-        int callsAfterReorg;
-        Task worker;
-        Monitor.Enter(executionLock);
-        try
-        {
-            Assert.That(chain.ServedCopy(12), Is.Null);
-            worker = CopyWorker(chain);
-            Assert.That(worker.IsCompleted, Is.False, "the copy waits for the execution lock");
-            chain.Execute(fork7, commit: true);
-            callsAfterReorg = probe.Calls;
-        }
-        finally
-        {
-            Monitor.Exit(executionLock);
-        }
-
-        Assert.That(() => logger.Containing("its head 7 is below the requested block 12").Length, Is.EqualTo(1).After(10_000, 10));
-        // Single flight would hold back the requests below while this worker runs, whatever the charge.
-        AwaitWorker(worker);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(chain.Head, Is.EqualTo((7UL, fork7.Hash!)));
-            Assert.That(probe.Calls, Is.EqualTo(callsAfterReorg), "no copy was started");
-            Assert.That(ServedEntries(), Is.Empty);
-        }
-        // The attempt still counts at 12, the head it was queued at, so a request at the new head starts nothing.
-        Assert.That(RequestsStartNoCopy(chain, 7, probe, callsAfterReorg), Is.True);
-    }
-
-    [TestCase(true)]
-    [TestCase(false)]
-    public void A_copy_attempted_below_its_queued_head_is_charged_at_its_block(bool fails)
-    {
-        SpaceProbe probe = new();
-        LevelLogger logger = new();
-        ArkivConfig config = RabdiFixture.Config(_directory, checkpointInterval: 5);
-        config.ServedCopyAge = 5;
-        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
-        using ArkivChain chain = RabdiFixture.OpenChain(config, new InitConfig { BaseDbPath = _directory }, _db, tree, logger.Manager, probe.Probe).FollowedBy(tree, _tree);
-        for (int n = 1; n <= 12; n++) chain.Execute(B(n), commit: true);
-        Block tip = RabdiFixture.Sibling(B(7));
-        _tree[tip.Hash!] = tip;
-
-        // Queued at 12 for a copy at 5 or later; a reorg to a sibling of 7 lands before the copy takes the execution
-        // lock, so the copy is made, or fails for want of space, at 7.
-        object executionLock = ExecutionLock(chain);
-        Task worker;
-        Monitor.Enter(executionLock);
-        try
-        {
-            Assert.That(chain.ServedCopy(5), Is.Null);
-            worker = CopyWorker(chain);
-            Assert.That(worker.IsCompleted, Is.False, "the copy waits for the execution lock");
-            chain.Execute(tip, commit: true);
-            if (fails) probe.Available = 0;
-        }
-        finally
-        {
-            Monitor.Exit(executionLock);
-        }
-        AwaitWorker(worker);
-        probe.Available = long.MaxValue;
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(logger.Containing("making a store copy to serve at block 7 failed"), Has.Length.EqualTo(fails ? 1 : 0));
-            Assert.That(chain.ServedCopy(5)?.Hash, Is.EqualTo(fails ? null : tip.Hash), "the copy at 7, when it was made");
-        }
-
-        for (int n = 8; n <= 12; n++)
-        {
-            tip = RabdiFixture.OnParent(B(n), tip);
-            _tree[tip.Hash!] = tip;
-            chain.Execute(tip, commit: true);
-            // The checkpoint at 10 consults the space probe too, so the count is read here.
-            if (n == 11) Assert.That(RequestsStartNoCopy(chain, 11, probe, probe.Calls), Is.True, "four blocks past the attempt at 7");
-        }
-
-        // Five blocks past the attempt at 7: had it kept the charge at 12, the queued head, none would start before 17.
-        // The same request again after a failure; after the copy at 7, one that copy cannot serve.
-        int calls = probe.Calls;
-        ulong request = fails ? 5UL : 12UL;
-        Assert.That(chain.ServedCopy(request), Is.Null);
-        Task next = CopyWorker(chain);
-        Assert.That(next, Is.Not.SameAs(worker), "a copy is started at 12");
-        AwaitWorker(next);
-        ArkivStoreCopy? copy = chain.ServedCopy(request);
-        Assert.That((copy?.Number, copy?.Hash, probe.Calls), Is.EqualTo(((ulong?)12, tip.Hash, calls + 1)));
-    }
-
-    [Test]
-    public void No_copy_is_served_under_a_block_that_changed_nothing()
-    {
-        Block empty = EmptyAfter(B(10));
-        _tree[empty.Hash!] = empty;
-        SpaceProbe probe = new();
-        LevelLogger logger = new();
-        using ArkivChain chain = OpenServing(probe, servedCopyAge: 0, logger.Manager);
-        for (int n = 1; n <= 10; n++) chain.Execute(B(n), commit: true);
-        ArkivStoreCopy? atTen = null;
-        Assert.That(() => atTen = chain.ServedCopy(10), Is.Not.Null.After(60_000, 50));
-        AwaitCopy(chain);
-
-        // Block 11 changes nothing: the store's head commit stays tagged with block 10, which a copy would reopen at.
-        chain.Execute(empty, commit: true);
-        (Hash256 managed, Hash256 live) = (chain.Head.Hash, NativeTag(chain));
-        Assert.That(chain.ServedCopy(11), Is.Null);
-        AwaitCopy(chain);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That((managed, live), Is.EqualTo((empty.Hash!, empty.Hash!)), "both live heads name block 11");
-            Assert.That(logger.Containing($"its files hold block {B(10).Hash}, not the recorded head 11"), Has.Length.EqualTo(1));
-            Assert.That(probe.Calls, Is.EqualTo(1), "only the copy at 10 was made");
-            Assert.That(chain.ServedCopy(10), Is.SameAs(atTen), "the copy at 10 is still served");
-            Assert.That(CheckpointNativeTag(atTen!.Directory), Is.EqualTo(B(10).Hash), "and reopens at its label");
-            Assert.That(ServedEntries(), Is.EquivalentTo(new[] { $"{10:D12}-{B(10).Hash}", $"{10:D12}-{B(10).Hash}.label" }));
-        }
-    }
-
-    [Test]
-    public void No_copy_is_served_from_a_recorded_sibling_of_the_canonical_tip()
-    {
-        Block other = RabdiFixture.Sibling(B(2));
-        _tree[other.Hash!] = other;
-        SpaceProbe probe = new();
-        LevelLogger logger = new();
-        ArkivConfig config = RabdiFixture.Config(_directory);
-        config.ServedCopyAge = 0;
-        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
-        tree.Head.Returns(B(2));
-        using ArkivChain chain = RabdiFixture.OpenChain(config, new InitConfig { BaseDbPath = _directory }, _db, tree, logger.Manager, probe.Probe);
-        chain.Execute(B(1), commit: true);
-        // The store commits a sibling of the canonical block 2: its files hold the recorded head, with its root.
-        chain.Execute(other, commit: true);
-        (Hash256 managed, Hash256 native) = (chain.Head.Hash, NativeTag(chain));
-        Assert.That(chain.ServedCopy(2), Is.Null);
-        AwaitCopy(chain);
-        (int callsOnSibling, string[] entriesOnSibling) = (probe.Calls, ServedEntries());
-
-        // The canonical tip moves to the recorded block: the same request is served from it.
-        tree.Head.Returns(other);
-        ArkivStoreCopy? copy = null;
-        Assert.That(() => copy = chain.ServedCopy(2), Is.Not.Null.After(60_000, 50));
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That((managed, native), Is.EqualTo((other.Hash!, other.Hash!)), "the tags agree");
-            Assert.That(callsOnSibling, Is.Zero, "no copy of a block off the canonical chain");
-            Assert.That(entriesOnSibling, Is.Empty);
-            Assert.That(logger.Containing($"the recorded head 2 ({other.Hash}) is not the canonical tip"), Has.Length.EqualTo(1));
-            Assert.That(copy!.Hash, Is.EqualTo(other.Hash));
-            Assert.That(probe.Calls, Is.EqualTo(1));
-        }
-    }
-
-    [Test]
-    public void No_copy_is_served_while_the_heads_header_is_unavailable()
-    {
-        SpaceProbe probe = new();
-        LevelLogger logger = new();
-        ArkivConfig config = RabdiFixture.Config(_directory);
-        config.ServedCopyAge = 0;
-        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
-        tree.Head.Returns(B(5));
-        using ArkivChain chain = RabdiFixture.OpenChain(config, new InitConfig { BaseDbPath = _directory }, _db, tree, logger.Manager, probe.Probe);
-        for (int n = 1; n <= 5; n++) chain.Execute(B(n), commit: true);
-        // Block 5 is the canonical tip and the store's files hold it, as recorded, but its header cannot be looked up.
-        _tree.Remove(B(5).Hash!);
-        (Hash256 managed, Hash256 native) = (chain.Head.Hash, NativeTag(chain));
-        Assert.That(chain.ServedCopy(5), Is.Null);
-        AwaitCopy(chain);
-        (int callsWithout, string[] entriesWithout) = (probe.Calls, ServedEntries());
-
-        _tree[B(5).Hash!] = B(5);
-        ArkivStoreCopy? copy = null;
-        Assert.That(() => copy = chain.ServedCopy(5), Is.Not.Null.After(60_000, 50));
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That((managed, native), Is.EqualTo((B(5).Hash!, B(5).Hash!)), "the tags agree");
-            Assert.That(callsWithout, Is.Zero, "no copy without the header");
-            Assert.That(entriesWithout, Is.Empty);
-            Assert.That(logger.Containing($"its state root is not the one block 5 ({B(5).Hash}) names"), Has.Length.EqualTo(1));
-            Assert.That((copy!.Number, copy.Hash), Is.EqualTo((5UL, B(5).Hash)), "made once the header is back");
-            Assert.That(probe.Calls, Is.EqualTo(1));
-        }
-    }
-
-    [Test]
-    public void After_a_restart_over_a_block_that_changed_nothing_only_labelled_copies_are_served()
-    {
-        Block empty = EmptyAfter(B(10));
-        _tree[empty.Hash!] = empty;
-        string unlabelled = Path.Combine(_directory, "store.served", $"{11:D12}-{empty.Hash}");
-        using (ArkivChain chain = OpenServing(new SpaceProbe(), servedCopyAge: 0))
-        {
-            for (int n = 1; n <= 10; n++) chain.Execute(B(n), commit: true);
-            Assert.That(() => chain.ServedCopy(10), Is.Not.Null.After(60_000, 50));
-            AwaitCopy(chain);
-            chain.Execute(empty, commit: true);
-        }
-        // As an earlier build published it: the store's files, which hold block 10, under block 11's name and unlabelled.
-        ArkivChain.CopyDirectory(Path.Combine(_directory, "store"), unlabelled);
-
-        SpaceProbe probe = new();
-        LevelLogger logger = new();
-        using ArkivChain resumed = OpenServing(probe, servedCopyAge: 0, logger.Manager);
-        (Hash256 managed, Hash256 native) = (resumed.Head.Hash, NativeTag(resumed));
-        Assert.That(resumed.ServedCopy(11), Is.Null, "the unlabelled copy is not offered");
-        AwaitCopy(resumed);
-        ArkivStoreCopy? atTen = resumed.ServedCopy(10);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That((managed, native), Is.EqualTo((empty.Hash!, B(10).Hash!)), "the store reopens at the block its files hold");
-            Assert.That(logger.Containing($"its files hold block {B(10).Hash}, not the recorded head 11"), Has.Length.EqualTo(1), "and none is made");
-            Assert.That(probe.Calls, Is.Zero);
-            Assert.That(Directory.Exists(unlabelled), Is.False, "the unlabelled copy is removed");
-            Assert.That((atTen?.Number, atTen?.Hash), Is.EqualTo(((ulong?)10, B(10).Hash)), "the labelled copy at 10 is offered after the restart");
-            Assert.That(CheckpointNativeTag(atTen!.Directory), Is.EqualTo(B(10).Hash), "and reopens at its label");
-        }
-    }
-
-    [Test]
-    public void No_copy_is_served_while_an_adoption_is_staged_but_not_applied()
-    {
-        FaultingMemDb db = new();
-        _db = db;
-        SpaceProbe probe = new();
-        LevelLogger logger = new();
-        using ArkivChain chain = OpenServing(probe, servedCopyAge: 0, logger.Manager);
-        chain.Execute(B(1), commit: true);
-        // Block 2's adoption is staged, and the sync after it fails before the store applies the block.
-        db.FailNextWal = true;
-        Assert.Throws<IOException>(() => chain.Execute(B(2), commit: true));
-        (bool staged, Hash256 native) = (db[PendingKey] is not null, NativeTag(chain));
-
-        Assert.That(chain.ServedCopy(1), Is.Null);
-        AwaitCopy(chain);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That((staged, native), Is.EqualTo((true, chain.Head.Hash)), "the marker alone: the store still holds the recorded head");
-            Assert.That(logger.Containing("the arkiv database has not recorded the block the store adopted yet"), Has.Length.EqualTo(1));
-            Assert.That(probe.Calls, Is.Zero, "no copy was started");
-            Assert.That(ServedEntries(), Is.Empty);
-        }
-    }
-
-    [Test]
-    public void Entries_the_node_did_not_make_survive_serving_and_rotation()
-    {
-        string root = Path.Combine(_directory, "store.served");
-        string notes = Path.Combine(root, "operator-notes");
-        Directory.CreateDirectory(notes);
-        File.WriteAllText(Path.Combine(notes, "readme.txt"), "kept");
-        File.WriteAllText(Path.Combine(root, "operator.label"), "kept");
-        // Names a copy's would have but for one character: a hash digit that is not hex, and a staging name's label.
-        string nearCopy = $"{4:D12}-{B(4).Hash!.ToString()[..^1]}g";
-        string stagingLabel = $"{4:D12}-{B(4).Hash}.partial.label";
-        Directory.CreateDirectory(Path.Combine(root, nearCopy));
-        File.WriteAllText(Path.Combine(root, stagingLabel), "kept");
-        using ArkivChain chain = OpenServing(new SpaceProbe(), servedCopyAge: 0);
-        for (int n = 1; n <= 5; n++) chain.Execute(B(n), commit: true);
-
-        Assert.That(chain.ServedCopy(6), Is.Null, "a request past the head starts nothing");
-        bool keptByTheFirstRequest = File.Exists(Path.Combine(notes, "readme.txt"));
-        for (int n = 5; n <= 7; n++)
-        {
-            if (n > 5) chain.Execute(B(n), commit: true);
-            Assert.That(() => chain.ServedCopy((ulong)n), Is.Not.Null.After(60_000, 50));
-            AwaitCopy(chain);
-        }
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(keptByTheFirstRequest, Is.True);
-            Assert.That(ServedEntries(), Is.EquivalentTo(new[]
-            {
-                "operator-notes", "operator.label", nearCopy, stagingLabel,
-                $"{6:D12}-{B(6).Hash}", $"{6:D12}-{B(6).Hash}.label", $"{7:D12}-{B(7).Hash}", $"{7:D12}-{B(7).Hash}.label",
-            }), "the rotation removed the copy at 5 and nothing else");
-            Assert.That(File.ReadAllText(Path.Combine(notes, "readme.txt")), Is.EqualTo("kept"));
-        }
-    }
-
-    /// <summary>Waits for the served-copy worker started last, so that what follows sees that attempt over.</summary>
-    private static void AwaitCopy(ArkivChain chain) => AwaitWorker(CopyWorker(chain));
-
-    /// <summary>Waits for <paramref name="worker"/>: once it is over, single flight no longer holds back a request.</summary>
-    private static void AwaitWorker(Task worker) =>
-        Assert.That(worker.Wait(TimeSpan.FromMinutes(1)), Is.True, "the copy worker finished");
-
-    /// <summary>The served-copy worker started last.</summary>
-    private static Task CopyWorker(ArkivChain chain) =>
-        (Task)typeof(ArkivChain).GetField("_copying", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(chain)!;
-
-    /// <summary>The lock every store operation takes; a test holding it keeps a queued copy from starting.</summary>
-    private static object ExecutionLock(ArkivChain chain) =>
-        typeof(ArkivChain).GetField("_lock", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(chain)!;
-
-    private ArkivChain OpenServing(SpaceProbe probe, ulong servedCopyAge, ILogManager? logManager = null)
-    {
-        ArkivConfig config = RabdiFixture.Config(_directory);
-        config.ServedCopyAge = servedCopyAge;
-        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
-        return RabdiFixture.OpenChain(config, new InitConfig { BaseDbPath = _directory }, _db, tree, logManager, probe.Probe).FollowedBy(tree, _tree);
-    }
-
-    /// <summary>
-    /// Asks for a copy at <paramref name="minNumber"/> once the copy worker started last has finished; true when the
-    /// request served none and started none. A request decides whether to start a copy, and sets its worker, before it
-    /// returns, so one request after the worker is done shows it: while a worker runs, no request starts another.
-    /// </summary>
-    private static bool RequestsStartNoCopy(ArkivChain chain, ulong minNumber, SpaceProbe probe, int callsBefore)
-    {
-        Task last = CopyWorker(chain);
-        AwaitWorker(last);
-        return chain.ServedCopy(minNumber) is null && ReferenceEquals(CopyWorker(chain), last) && probe.Calls == callsBefore;
-    }
-
-    private string[] ServedEntries()
-    {
-        string root = Path.Combine(_directory, "store.served");
-        return Directory.Exists(root) ? Directory.GetFileSystemEntries(root).Select(e => Path.GetFileName(e)).ToArray() : [];
     }
 
     /// <summary>

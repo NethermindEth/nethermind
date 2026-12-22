@@ -2,19 +2,17 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Arkiv.Execution;
-using Nethermind.Arkiv.Native;
 using Nethermind.Arkiv.Sync;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Blockchain.Tracing;
-using Nethermind.Config;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -22,22 +20,19 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
 using Nethermind.Int256;
 using Nethermind.Logging;
-using Nethermind.Network;
 using Nethermind.State;
-using Nethermind.Stats.Model;
 using Nethermind.Synchronization.FastSync;
 using Nethermind.Synchronization.ParallelSync;
 using Nethermind.Synchronization.Peers;
 using NSubstitute;
 using NUnit.Framework;
-using Testably.Abstractions;
 
 namespace Nethermind.Arkiv.Test;
 
 /// <summary>
-/// A node that joined by state sync next to one that executed every block from genesis, at the same block: what the
-/// installed node's account trie holds (<see cref="ArkivStateSyncRunner"/> builds it from the genesis trie and the
-/// accounts the store copy holds), and how both then execute the next block.
+/// A node that joined by state sync next to one that executed every block from genesis, both with Nethermind's own services:
+/// what the installed node's account trie holds at the block (<see cref="ArkivStateSyncRunner"/> builds it from the genesis
+/// trie and the state's accounts), how both then execute the next blocks, and the state the installed one serves in turn.
 /// </summary>
 [TestFixture]
 [NonParallelizable]
@@ -54,48 +49,49 @@ public class ArkivPeerInstallTests
     ];
 
     [Test]
-    [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
-    public async Task An_installed_node_has_the_replayed_accounts_and_genesis_code_but_not_the_system_storage_written_before_it()
+    public async Task An_installed_node_has_the_replayed_accounts_and_genesis_code_goes_on_with_the_chain_and_serves_the_same_state()
     {
-        await using ArkivHost replayed = await ArkivHost.Start();
-        Block[] blocks = new Block[3];
-        for (int i = 0; i < blocks.Length; i++) blocks[i] = await replayed.ProduceAndImport(Transfer((ulong)i));
-
-        // The copy is the committed store: with Arkiv.HoldHeadBlock, the head's parent.
-        replayed.Container.Resolve<IArkivConfig>().ServeState = true;
-        ArkivStoreCopy copy = WaitForCopy(replayed.Chain);
-        Block at = blocks.Single(b => b.Hash == copy.Hash);
-        Block child = blocks.Single(b => b.ParentHash == copy.Hash);
+        await using ArkivHost replayed = await ArkivHost.Start(configureArkiv: static arkiv => arkiv.ServeState = true);
+        List<Block> blocks = [];
+        for (int i = 0; i < 3; i++) blocks.Add(await replayed.ProduceAndImport(Transfer((ulong)i)));
+        // The committed state: with Arkiv.HoldHeadBlock, the head's parent.
+        ArkivServedState served = Served(replayed.Chain);
+        Block at = blocks.Single(b => b.Hash == served.Hash);
+        for (int i = 3; i < 6; i++) blocks.Add(await replayed.ProduceAndImport(Transfer((ulong)i)));
         BlockHeader genesis = replayed.BlockTree.Genesis!;
 
-        await using ArkivHost installed = await ArkivHost.Start();
-        // The joiner has the headers up to the copy's block, as beacon header sync inserts them (on the beacon main chain,
-        // the chain it follows before it has processed a block there), and no state past genesis.
-        foreach (Block block in blocks.Where(b => b.Number <= at.Number)) installed.BlockTree.Insert(block.Header.Clone(), BlockTreeInsertHeaderOptions.BeaconHeaderInsert);
-        string trustedNodesPath = Path.Combine(Path.GetTempPath(), $"arkiv-install-trusted-{Guid.NewGuid():N}.json");
-        TrustedNodesManager trustedNodes = new(trustedNodesPath, LimboLogs.Instance);
-        await trustedNodes.AddAsync(new Enode(TestItem.PublicKeyA, IPAddress.Loopback, 30303), updateFile: false);
-        PeerInfo peer = new(SyncPeer(TestItem.PublicKeyA, Serving(replayed.Chain, copy)));
+        await using ArkivHost installed = await ArkivHost.Start(configureArkiv: static arkiv =>
+        {
+            arkiv.EntityHistory = false;
+            arkiv.StateSync = arkiv.ServeState = true;
+        });
+        // The joiner has the chain's headers, as beacon header sync inserts them (on the beacon main chain, the chain it
+        // follows before it has processed a block there), and no state past genesis.
+        foreach (Block block in blocks) installed.BlockTree.Insert(block.Header.Clone(), BlockTreeInsertHeaderOptions.BeaconHeaderInsert);
+        PeerInfo peer = new(SyncPeer(TestItem.PublicKeyA, new ServingPeer(replayed.Chain)));
         ISyncPeerPool peers = Substitute.For<ISyncPeerPool>();
         peers.InitializedPeers.Returns([peer]);
-        INodeStorage nodes = installed.Container.Resolve<INodeStorage>();
+        IFullStateFinder finder = installed.Container.Resolve<IFullStateFinder>();
         ArkivStateSyncRunner runner = new(
             installed.Chain,
-            new ArkivConfig { Enabled = true, AllowUnverifiedStateSync = true },
+            installed.Container.Resolve<IArkivConfig>(),
+            // Nethermind's own walk of the account trie, against the root built for the block.
+            new SyncConfig { VerifyTrieOnStateSyncFinished = true },
             new StaticSelector(SyncMode.StateNodes),
-            Substitute.For<ISyncProgressResolver>(),
+            finder,
             peers,
-            trustedNodes,
             installed.BlockTree,
-            nodes,
-            Substitute.For<ITreeSyncStore>(),
-            new RealFileSystem(),
-            LimboLogs.Instance,
-            ArkivStateSyncTests.Recorded(),
-            ArkivStateSyncTests.StateIn(nodes));
+            installed.Container.Resolve<INodeStorage>(),
+            installed.Container.Resolve<ITreeSyncStore>(),
+            LimboLogs.Instance);
+        Assert.That(finder.FindBestFullState(), Is.Zero);
         using CancellationTokenSource timeout = new(TimeSpan.FromMinutes(2));
         await runner.Run(timeout.Token);
-        Assert.That(installed.Chain.Head, Is.EqualTo((at.Number, at.Hash)), "installed at the copy's block");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(installed.Chain.Head, Is.EqualTo((at.Number, at.Hash)), "installed at the served block");
+            Assert.That(finder.FindBestFullState(), Is.EqualTo(at.Number), "which is the node's full state");
+        }
 
         IStateReader replayedState = replayed.Container.Resolve<IStateReader>();
         IStateReader installedState = installed.Container.Resolve<IStateReader>();
@@ -127,25 +123,31 @@ public class ArkivPeerInstallTests
             Assert.That(installed.Chain.TrieRootOf(at.Hash!), Is.Not.EqualTo(replayed.Chain.TrieRootOf(at.Hash!)));
         }
 
-        // The next block, as the replayed node imported it: natively (no commit), then through the node's block processing.
-        ArkivBlockResult native = installed.Chain.Execute(Copy(child), commit: false);
-        Block[] processed = installed.Container.Resolve<IMainProcessingContext>().BranchProcessor
-            .Process(at.Header, [Copy(child)], ProcessingOptions.None, NullBlockTracer.Instance);
-        using (Assert.EnterMultipleScope())
+        // The next blocks, as the replayed node imported them, through the node's block processing.
+        BlockHeader parent = at.Header;
+        foreach (Block block in blocks.Where(b => b.Number > at.Number))
         {
-            Assert.That(processed, Has.Length.EqualTo(1));
-            Assert.That(processed[0].Hash, Is.EqualTo(child.Hash), "the same block");
-            Assert.That(processed[0].Header.RequestsHash, Is.EqualTo(child.Header.RequestsHash));
-            Assert.That(processed[0].ExecutionRequests, Is.EqualTo(child.ExecutionRequests));
-            Assert.That(native.RequestsEmpty, Is.EqualTo(processed[0].ExecutionRequests is not { Length: > 0 }), "the native flag agrees with the managed requests");
-            Assert.That(native.RequestsEmpty, Is.True);
-            // The block writes its own EIP-2935 slot on both nodes; the one before the install stays missing.
-            UInt256 childSlot = (child.Number - 1) % Eip2935Constants.RingBufferSize;
-            Assert.That(Storage(installedState, child.Header, Eip2935Constants.BlockHashHistoryAddress, childSlot),
-                Is.EqualTo(Storage(replayedState, child.Header, Eip2935Constants.BlockHashHistoryAddress, childSlot)).And.EqualTo(new UInt256(at.Hash!.Bytes, isBigEndian: true)));
-            Assert.That(Storage(installedState, child.Header, Eip2935Constants.BlockHashHistoryAddress, (at.Number - 1) % Eip2935Constants.RingBufferSize), Is.EqualTo(UInt256.Zero));
+            Block[] processed = installed.Container.Resolve<IMainProcessingContext>().BranchProcessor
+                .Process(parent, [Copy(block)], ProcessingOptions.None, NullBlockTracer.Instance);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(processed.Single().Hash, Is.EqualTo(block.Hash), "the same block, its state root included");
+                Assert.That(processed[0].ExecutionRequests, Is.EqualTo(block.ExecutionRequests));
+                // The block writes its own EIP-2935 slot on both nodes; the one before the install stays missing.
+                UInt256 slot = (block.Number - 1) % Eip2935Constants.RingBufferSize;
+                Assert.That(Storage(installedState, block.Header, Eip2935Constants.BlockHashHistoryAddress, slot),
+                    Is.EqualTo(Storage(replayedState, block.Header, Eip2935Constants.BlockHashHistoryAddress, slot)).And.EqualTo(new UInt256(block.ParentHash!.Bytes, isBigEndian: true)));
+            }
+            parent = block.Header;
         }
-        File.Delete(trustedNodesPath);
+
+        // The installed node serves its state in turn: the same file, byte for byte, as the replayed one makes of that block.
+        ArkivServedState again = Served(installed.Chain);
+        Assert.That(again.Number, Is.GreaterThan(at.Number));
+        await using ArkivHost other = await ArkivHost.Start(configureArkiv: static arkiv => (arkiv.ServeState, arkiv.HoldHeadBlock) = (true, false));
+        foreach (Block block in blocks.Where(b => b.Number <= again.Number)) await other.Import(Copy(block));
+        ArkivServedState executed = Served(other.Chain);
+        Assert.That((executed.Hash, await File.ReadAllBytesAsync(executed.File)), Is.EqualTo((again.Hash, await File.ReadAllBytesAsync(again.File))));
     }
 
     private static Transaction Transfer(ulong nonce) => Build.A.Transaction
@@ -163,14 +165,11 @@ public class ArkivPeerInstallTests
     /// <summary>A block as a peer delivers it: the header and body as imported, with the requests it carried.</summary>
     private static Block Copy(Block block) => new(block.Header.Clone(), block.Body) { ExecutionRequests = block.ExecutionRequests };
 
-    private static ArkivStoreCopy WaitForCopy(ArkivChain chain)
+    private static ArkivServedState Served(ArkivChain chain)
     {
-        for (int i = 0; i < 600; i++)
-        {
-            if (chain.ServedCopy(1) is { } copy) return copy;
-            Thread.Sleep(50);
-        }
-        throw new TimeoutException("no store copy was made");
+        _ = chain.ServedState(1);
+        chain.Serving.Wait();
+        return chain.ServedState(1)!;
     }
 
     private static ValueHash256 CodeHash(IStateReader state, BlockHeader header, Address address) =>
@@ -182,21 +181,19 @@ public class ArkivPeerInstallTests
         return value;
     }
 
-    /// <summary>An arkiv/1 peer serving <paramref name="copy"/> straight from <paramref name="server"/>.</summary>
-    private static IArkivSyncPeer Serving(ArkivChain server, ArkivStoreCopy copy)
+    /// <summary>A peer that answers <c>arkiv/1</c> straight from <paramref name="server"/>.</summary>
+    private sealed class ServingPeer(ArkivChain server) : IArkivSyncPeer
     {
-        IArkivSyncPeer peer = Substitute.For<IArkivSyncPeer>();
-        peer.GetStoreManifest(Arg.Any<ulong>(), Arg.Any<CancellationToken>())
-            .Returns(_ => new StoreManifestMessage { Number = copy.Number, Hash = copy.Hash, Files = copy.Files });
-        peer.GetStoreChunk(Arg.Any<Hash256>(), Arg.Any<int>(), Arg.Any<long>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
-            .Returns(c => server.ReadServedChunk(c.ArgAt<Hash256>(0), c.ArgAt<int>(1), c.ArgAt<long>(2), c.ArgAt<int>(3)) ?? []);
-        return peer;
+        public Task<StateOfferMessage> GetStateOffer(ulong minNumber, CancellationToken token) => Task.FromResult(
+            server.ServedState(minNumber) is { } state ? new StateOfferMessage { Number = state.Number, Hash = state.Hash, Bytes = state.Bytes } : new StateOfferMessage());
+
+        public Task<byte[]> GetStateChunk(Hash256 hash, long offset, int length, CancellationToken token) => Task.FromResult(server.ReadServedState(hash, offset, length));
     }
 
     private static ISyncPeer SyncPeer(PublicKey key, IArkivSyncPeer arkiv)
     {
         ISyncPeer peer = Substitute.For<ISyncPeer>();
-        peer.Node.Returns(new Node(key, "127.0.0.1", 30303));
+        peer.Id.Returns(key);
         peer.TryGetSatelliteProtocol(ArkivSyncProtocol.Code, out Arg.Any<IArkivSyncPeer>()!)
             .Returns(c =>
             {

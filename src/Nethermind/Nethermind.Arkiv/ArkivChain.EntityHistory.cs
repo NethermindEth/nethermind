@@ -77,32 +77,6 @@ public sealed partial class ArkivChain
         return new EntityHistoryRepair(common.Number, suffix, unknown);
     }
 
-    private EntityHistoryRepair BuildInstalledEntityHistoryCoverage((ulong Number, Hash256 Hash) previousManaged, BlockHeader incoming)
-    {
-        ulong? previousUnknown = UnknownEntityHistoryFrom();
-        if (previousManaged.Number == 0)
-        {
-            ulong? unknownFromGenesis = incoming.Number > 0 ? 1 : previousUnknown is 0 ? 0 : null;
-            return new EntityHistoryRepair(0, [], unknownFromGenesis);
-        }
-
-        IBlockTree tree = _blockTree.Value;
-        BlockHeader? previousManagedHeader = tree.FindHeader(previousManaged.Hash, BlockTreeLookupOptions.None);
-        BlockHeader? common = previousManagedHeader is null ? null : FindCommonAncestor(tree, previousManagedHeader, incoming);
-        if (common is null)
-        {
-            return new EntityHistoryRepair(0, [], EarliestUnknown(previousUnknown, 1));
-        }
-
-        ulong? preservedUnknown = previousUnknown is { } previousNumber && previousNumber <= common.Number
-            ? previousNumber
-            : null;
-        ulong? unknown = incoming.Number > common.Number
-            ? EarliestUnknown(preservedUnknown, NextHeight(common.Number))
-            : preservedUnknown;
-        return new EntityHistoryRepair(common.Number, [], unknown);
-    }
-
     /// <summary>The cached result of the block <paramref name="header"/> describes, if it decodes and reaches the header's state root.</summary>
     private bool TryGetCachedEntities(BlockHeader header, Hash256 hash, out ArkivBlockResult result)
     {

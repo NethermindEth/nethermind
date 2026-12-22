@@ -99,19 +99,20 @@ public static class RabdiFixture
     };
 
     /// <summary>
-    /// Opens an <see cref="ArkivChain"/> as the node does, with an optional log, free-space probe and clock for the pause
-    /// between tries to reopen a store a failed swap left closed (<see cref="ArkivChain.RollbackRetryClock"/>).
+    /// Opens an <see cref="ArkivChain"/> as the node does, with an optional log, free-space probe and clocks for the pause
+    /// between tries to reopen a store a failed swap left closed (<see cref="ArkivChain.RollbackRetryClock"/>) and between
+    /// two state files made for peers (<see cref="ArkivChain.ServingClock"/>).
     /// </summary>
     internal static ArkivChain OpenChain(IArkivConfig config, IInitConfig initConfig, IDb db, IBlockTree blockTree, ILogManager? logManager = null, Func<string, long?>? availableSpace = null,
-        TimeProvider? rollbackRetryClock = null)
+        TimeProvider? rollbackRetryClock = null, TimeProvider? servingClock = null)
     {
         RequireNativeLibrary();
         Lazy<IBlockTree> tree = new(blockTree);
         ILogManager logs = logManager ?? LimboLogs.Instance;
-        TimeProvider clock = rollbackRetryClock ?? TimeProvider.System;
+        TimeProvider clock = rollbackRetryClock ?? TimeProvider.System, serving = servingClock ?? TimeProvider.System;
         return availableSpace is null
-            ? new ArkivChain(config, initConfig, db, tree, new EthereumEcdsa(ChainId), logs) { RollbackRetryClock = clock }
-            : new ArkivChain(config, initConfig, db, tree, new EthereumEcdsa(ChainId), logs, availableSpace) { RollbackRetryClock = clock };
+            ? new ArkivChain(config, initConfig, db, tree, new EthereumEcdsa(ChainId), logs) { RollbackRetryClock = clock, ServingClock = serving }
+            : new ArkivChain(config, initConfig, db, tree, new EthereumEcdsa(ChainId), logs, availableSpace) { RollbackRetryClock = clock, ServingClock = serving };
     }
 
     /// <summary>
@@ -125,6 +126,28 @@ public static class RabdiFixture
         const string Missing = "libarkiv_ffi.so was not built: build with -p:BuildArkivNative=true to run the Arkiv tests";
         if (Environment.GetEnvironmentVariable("ARKIV_REQUIRE_NATIVE") is not null) Assert.Fail(Missing);
         Assert.Ignore(Missing);
+    }
+
+    /// <summary>
+    /// Executes and commits <paramref name="block"/>, then waits for the store copy it may have started
+    /// (<see cref="IArkivConfig.CheckpointInterval"/>), so that the copy holds this block and not a later one.
+    /// </summary>
+    internal static ArkivBlockResult ExecuteAndCopy(this ArkivChain chain, Block block)
+    {
+        ArkivBlockResult result = chain.Execute(block, commit: true);
+        chain.Checkpointing.Wait();
+        return result;
+    }
+
+    /// <summary>Copies a store no block is committed to meanwhile, or a copy of one, without its lock files.</summary>
+    internal static void CopyDirectory(string source, string destination)
+    {
+        System.IO.Directory.CreateDirectory(destination);
+        foreach (string file in System.IO.Directory.GetFiles(source))
+        {
+            if (Path.GetFileName(file) is not (".lock" or "mdbx.lck")) File.Copy(file, Path.Combine(destination, Path.GetFileName(file)));
+        }
+        foreach (string directory in System.IO.Directory.GetDirectories(source)) CopyDirectory(directory, Path.Combine(destination, Path.GetFileName(directory)));
     }
 
     private static readonly Lazy<Block[]> _blocks = new(LoadBlocks);
@@ -169,6 +192,20 @@ public static class RabdiFixture
         header.ParentHash = parent.Hash;
         header.Hash = header.CalculateHash();
         return block.WithReplacedHeader(header);
+    }
+
+    /// <summary>A child of <paramref name="parent"/> with no transactions, which changes no state.</summary>
+    public static Block EmptyAfter(Block parent)
+    {
+        BlockHeader header = Blocks[(int)parent.Number].Header.Clone();
+        header.ParentHash = parent.Hash;
+        header.StateRoot = parent.StateRoot;
+        header.TxRoot = Keccak.EmptyTreeHash;
+        header.ReceiptsRoot = Keccak.EmptyTreeHash;
+        header.Bloom = Bloom.Empty;
+        header.GasUsed = 0;
+        header.Hash = header.CalculateHash();
+        return new Block(header, [], [], []);
     }
 
     public static readonly Address ArkivAddress = new("0x4400000000000000000000000000000000000044");

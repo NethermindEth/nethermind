@@ -96,7 +96,7 @@ public class ArkivChainHoldTests
         _tree[fork51.Hash!] = fork51;
         using (ArkivChain chain = Open(checkpointInterval: 50))
         {
-            for (int n = 1; n <= 120; n++) chain.Execute(B(n), commit: true);
+            for (int n = 1; n <= 120; n++) chain.ExecuteAndCopy(B(n));
             // 52' forks off 51: the copy at 50 is restored and 51 replayed, and the process stops at 51's intent.
             _db.FailSyncAfterIntentFor = B(51).Hash;
             Assert.Throws<IOException>(() => chain.Execute(fork52, commit: true));
@@ -385,7 +385,7 @@ public class ArkivChainHoldTests
         ArkivBuildSession closed;
         try
         {
-            for (int n = 1; n <= 60; n++) chain.Execute(B(n), commit: true);
+            for (int n = 1; n <= 60; n++) chain.ExecuteAndCopy(B(n));
             ArkivBuildSession replaced = chain.OpenBuildSession(B(61).Header);
             // 52' forks off 51: the copy at 50 is restored under the session.
             chain.Execute(fork52, commit: true);
@@ -432,7 +432,7 @@ public class ArkivChainHoldTests
         _tree[sibling60.Hash!] = sibling60;
         LevelLogger logger = new();
         using ArkivChain chain = Open(checkpointInterval: 50, holdHeadBlock: true, logs: logger.Manager);
-        for (int n = 1; n <= 60; n++) chain.Execute(B(n), commit: true);
+        for (int n = 1; n <= 60; n++) chain.ExecuteAndCopy(B(n));
 
         ArkivNativeException? overHeld = Assert.Catch<ArkivNativeException>(() => chain.Execute(B(61), commit: false));
         ArkivNativeException? belowHead = Assert.Catch<ArkivNativeException>(() => chain.Execute(fork52, commit: false));
@@ -575,17 +575,17 @@ public class ArkivChainHoldTests
         string other = Path.Combine(_directory, "other");
         using (ArkivChain side = RabdiFixture.OpenChain(other, new MemDb(), RabdiFixture.BlockTreeOver(_tree), checkpointInterval: 50))
         {
-            for (int n = 1; n < 50; n++) side.Execute(B(n), commit: true);
-            side.Execute(sibling50, commit: true);
+            for (int n = 1; n < 50; n++) side.ExecuteAndCopy(B(n));
+            side.ExecuteAndCopy(sibling50);
         }
         string siblingCopy = Path.Combine(other, "store.checkpoints", $"{50:D12}-{sibling50.Hash}");
         string ownCopy = $"{50:D12}-{B(50).Hash}";
 
         LevelLogger logger = new();
         using ArkivChain chain = Open(checkpointInterval: 50, logs: logger.Manager);
-        for (int n = 1; n <= 60; n++) chain.Execute(B(n), commit: true);
+        for (int n = 1; n <= 60; n++) chain.ExecuteAndCopy(B(n));
         string checkpoints = Path.Combine(_directory, "store.checkpoints");
-        CopyDirectory(siblingCopy, Path.Combine(checkpoints, Path.GetFileName(siblingCopy)));
+        RabdiFixture.CopyDirectory(siblingCopy, Path.Combine(checkpoints, Path.GetFileName(siblingCopy)));
         Assert.That(Directory.GetDirectories(checkpoints).Select(Path.GetFileName).OrderByDescending(d => d, StringComparer.Ordinal).First(),
             Is.EqualTo(Path.GetFileName(siblingCopy)), "the other branch's copy comes first by name");
 
@@ -622,6 +622,7 @@ public class ArkivChainHoldTests
                 using ArkivImport import = chain.BeginImport(B(n), commit: true);
                 if (n == 55) import.MapRoot(B(55).Hash!, root55);
                 import.Accept();
+                chain.Checkpointing.Wait();
             }
             chain.MapRoot(sibling55.Hash!, rootSibling);
             chain.Execute(fork52, commit: true);
@@ -719,13 +720,6 @@ public class ArkivChainHoldTests
         Block sibling = RabdiFixture.Sibling(block);
         while (string.CompareOrdinal(sibling.Hash!.ToString(), block.Hash!.ToString()) <= 0) sibling = RabdiFixture.Sibling(sibling);
         return sibling;
-    }
-
-    private static void CopyDirectory(string from, string to)
-    {
-        Directory.CreateDirectory(to);
-        foreach (string file in Directory.GetFiles(from)) File.Copy(file, Path.Combine(to, Path.GetFileName(file)));
-        foreach (string directory in Directory.GetDirectories(from)) CopyDirectory(directory, Path.Combine(to, Path.GetFileName(directory)));
     }
 
     private static byte[] Apply(ArkivBuildSession build, Transaction tx) =>

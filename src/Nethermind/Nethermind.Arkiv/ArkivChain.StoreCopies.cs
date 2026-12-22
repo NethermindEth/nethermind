@@ -9,6 +9,7 @@ using System.IO;
 using System.IO.Abstractions;
 using System.Linq;
 using System.Runtime.ExceptionServices;
+using System.Threading.Tasks;
 using Nethermind.Arkiv.Native;
 using Nethermind.Blockchain;
 using Nethermind.Core;
@@ -20,51 +21,108 @@ namespace Nethermind.Arkiv;
 
 public sealed partial class ArkivChain
 {
-    private string CheckpointRoot => StoreDirectoryPath + ".checkpoints";
+    private string CheckpointRoot => _storeDirectory + ".checkpoints";
 
-    private void MaybeCheckpoint(ulong number, Hash256 hash)
+    private Task _checkpointing = Task.CompletedTask;
+    // Copies a restore found unusable: the next copy replaces them, whatever their block. Under the execution lock.
+    private readonly HashSet<string> _unusableCheckpoints = [];
+
+    /// <summary>The checkpoint being made, or the last one made.</summary>
+    internal Task Checkpointing => _checkpointing;
+
+    /// <summary>Starts a store copy in the background when block <paramref name="number"/> is due one. The caller holds the execution lock.</summary>
+    private void MaybeCheckpoint(ulong number)
     {
         ulong interval = _config.CheckpointInterval;
-        if (interval == 0 || number % interval != 0) return;
-        try
+        if (interval == 0 || number % interval != 0 || _stopping.IsCancellationRequested) return;
+        if (!_checkpointing.IsCompleted)
         {
-            Checkpoint(number, hash);
+            if (_logger.IsInfo) _logger.Info($"Arkiv: no store copy at block {number}: the one before is still being made");
+            return;
         }
-        catch (Exception e)
-        {
-            // A copy is a recovery aid; the block is committed either way, and a failed copy must not fail it.
-            if (_logger.IsError) _logger.Error($"Arkiv: store copy at block {number} ({hash.ToShortString()}) failed", e);
-        }
-    }
-
-    private void Checkpoint(ulong number, Hash256 hash)
-    {
-        string target = Path.Combine(CheckpointRoot, $"{number:D12}-{hash}");
-        // Under the execution lock no commit runs, so the store's files stay those of its last durable commit while they
-        // are copied: this block's or, after blocks that changed nothing, an earlier block's with the same state root,
-        // which a restore validates and takes as the block the copy holds. A copy already under the name (made before a
-        // restore that could not use it, and now replayed) gives way to the new one once that is complete.
-        RetainCheckpointsAfterStop(number, hash);
-        CopyStore(CheckpointRoot, target, replace: true);
-        RetainCheckpoints(number, hash, target);
-        if (_logger.IsInfo) _logger.Info($"Arkiv: store copy at block {number} ({hash.ToShortString()})");
+        ulong store = _handle;
+        _checkpointing = Task.Run(() => Checkpoint(store));
     }
 
     /// <summary>
-    /// Keeps two copies, at different heights, for a reorg to restore: the new one at <paramref name="number"/>, and the
-    /// newest one below it should a reorg reach behind the new one. Of several there at one height (one per branch), the
-    /// one on the new copy's ancestry is kept, else the one with the greatest name. The others go, those at the new
-    /// copy's height or above included (the branches the node left); only names the node gives its copies are touched.
-    /// This runs once the new copy has its name, so a stop just before it leaves a third completed copy, which the next
-    /// copy's <see cref="RetainCheckpointsAfterStop"/> removes.
+    /// Copies the open store (<paramref name="store"/>, its handle) for a later reorg to restore, named after the block it
+    /// holds once the copy is complete. Blocks are imported meanwhile, except while the second pass runs
+    /// (<see cref="TwoPassCopy"/>).
     /// </summary>
-    private void RetainCheckpoints(ulong number, Hash256 hash, string kept)
+    private void Checkpoint(ulong store)
     {
-        List<(ulong Number, string Directory)> completed = CompletedCheckpoints(except: kept);
-        string? older = null;
-        if (completed.Where(c => c.Number < number).Select(c => (ulong?)c.Number).Max() is { } height)
+        string staging = Path.Combine(CheckpointRoot, CheckpointStaging);
+        try
         {
-            List<string> atHeight = [.. completed.Where(c => c.Number == height).Select(c => c.Directory).Order(StringComparer.Ordinal)];
+            if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
+            Directory.CreateDirectory(CheckpointRoot);
+            EnsureSpace(CheckpointRoot, StoreBytes(_storeDirectory), "a store copy");
+            TwoPassCopy copy = new(_storeDirectory, staging, static file => !IsLockFile(Path.GetFileName(file)));
+            copy.CopyAll(_stopping.Token);
+
+            ulong number;
+            Hash256 hash;
+            lock (_lock)
+            {
+                EnsureStillOpen(store);
+                // The files are those of the store's last commit: this block's or, after blocks that changed nothing, an
+                // earlier block's with the same state root, which a restore validates and takes as the block the copy holds.
+                (number, hash) = AdoptionUnrecorded() ? throw new InvalidOperationException("the arkiv database has not recorded the store's head yet") : Head;
+                copy.CopyChanged();
+            }
+            copy.Flush();
+
+            List<string> retired;
+            // A restore holds this lock, so it never finds a copy that is only partly there.
+            lock (_lock) retired = PublishCheckpoint(staging, number, hash);
+            foreach (string directory in retired) DeleteStaging(directory);
+            if (_logger.IsInfo) _logger.Info($"Arkiv: store copy at block {number} ({hash.ToShortString()})");
+        }
+        catch (Exception e)
+        {
+            // A copy is a recovery aid: the blocks are committed whether or not it succeeds.
+            DeleteStaging(staging);
+            if (_logger.IsError && !_stopping.IsCancellationRequested) _logger.Error("Arkiv: making a store copy failed", e);
+        }
+    }
+
+    private void EnsureStillOpen(ulong store)
+    {
+        if (_handle == 0 || _handle != store) throw new InvalidOperationException("the store was closed or replaced while it was being copied");
+    }
+
+    private void EnsureSpace(string directory, long required, string what)
+    {
+        if (_availableSpace(directory) is { } available && available < required)
+            throw new IOException($"Arkiv: {what} needs {required} bytes, but {directory} has {available} bytes free");
+    }
+
+    /// <summary>
+    /// Gives the complete copy in <paramref name="staging"/> its name and retires the copies it replaces. Two stay, at
+    /// different heights: the new one, and the newest one below it should a reorg reach behind it. Of several at that
+    /// height (one per branch), the one on the new copy's ancestry stays, else the one with the greatest name.
+    /// </summary>
+    /// <returns>The retired copies, under names no restore reads, for the caller to delete.</returns>
+    private List<string> PublishCheckpoint(string staging, ulong number, Hash256 hash)
+    {
+        List<string> retired = [];
+        string target = Path.Combine(CheckpointRoot, $"{number:D12}-{hash}");
+        // A copy of the same block made before a restore that could not use it.
+        if (Directory.Exists(target)) Retire(target);
+        Directory.Move(staging, target);
+
+        List<(ulong Number, string Directory)> others = [];
+        foreach (string directory in Directory.GetDirectories(CheckpointRoot))
+        {
+            if (directory == target || !IsCheckpoint(directory)) continue;
+            if (_unusableCheckpoints.Contains(directory)) Retire(directory);
+            else others.Add((ulong.Parse(Path.GetFileName(directory.AsSpan())[..12]), directory));
+        }
+        _unusableCheckpoints.Clear();
+        string? older = null;
+        if (others.Where(c => c.Number < number).Select(c => (ulong?)c.Number).Max() is { } height)
+        {
+            List<string> atHeight = [.. others.Where(c => c.Number == height).Select(c => c.Directory).Order(StringComparer.Ordinal)];
             older = atHeight[^1];
             if (atHeight.Count > 1)
             {
@@ -74,94 +132,52 @@ public sealed partial class ArkivChain
                 older = atHeight.Find(d => Path.GetFileName(d) == $"{height:D12}-{ancestor?.Hash}") ?? older;
             }
         }
-
-        foreach ((_, string directory) in completed)
+        foreach ((_, string directory) in others)
         {
-            if (directory != older) Directory.Delete(directory, recursive: true);
+            if (directory != older) Retire(directory);
+        }
+        return retired;
+
+        void Retire(string directory)
+        {
+            string name = directory + PartialSuffix;
+            if (Directory.Exists(name)) Directory.Delete(name, recursive: true);
+            Directory.Move(directory, name);
+            retired.Add(name);
         }
     }
 
     /// <summary>
-    /// Before a new checkpoint copy at <paramref name="number"/> (<paramref name="hash"/>), removes the completed copies
-    /// beyond the two kept that a stop between a copy taking its name and <see cref="RetainCheckpoints"/> left, which
-    /// would take the space the new copy is checked against: that rotation runs again, for the newest copy left. That is
-    /// the highest one on the new copy's ancestry or, with none there, the highest with the greatest name.
+    /// Removes what a stopped process left beside the store: a state download with what was built from it, every state
+    /// file it served, and store copies that were unfinished or being deleted. A failure is logged and the start goes on.
     /// </summary>
-    private void RetainCheckpointsAfterStop(ulong number, Hash256 hash)
+    private void SweepLeftovers()
     {
+        DeleteStaging(IncomingDirectory);
+        DeleteStaging(ServedRoot);
         if (!Directory.Exists(CheckpointRoot)) return;
-        List<(ulong Number, string Directory)> completed = CompletedCheckpoints(except: null);
-        if (completed.Count <= 2) return;
-
-        // Highest first and, at one height, greatest name first. Walks the new copy's ancestry down: only after a stop.
-        completed.Sort((a, b) => a.Number != b.Number ? b.Number.CompareTo(a.Number) : StringComparer.Ordinal.Compare(b.Directory, a.Directory));
-        (ulong Number, string Directory) newest = completed[0];
-        IBlockTree tree = _blockTree.Value;
-        BlockHeader? ancestor = tree.FindHeader(hash, BlockTreeLookupOptions.None);
-        foreach ((ulong height, string directory) in completed)
+        foreach (string directory in Directory.GetDirectories(CheckpointRoot, "*" + PartialSuffix))
         {
-            if (height > number) continue;
-            ancestor = ancestor is null ? null : FindAncestor(tree, ancestor, height);
-            if (ancestor is null) break;
-            if (Path.GetFileName(directory) != $"{height:D12}-{ancestor.Hash}") continue;
-            newest = (height, directory);
-            break;
+            if (Path.GetFileName(directory) == CheckpointStaging || IsCheckpoint(directory[..^PartialSuffix.Length])) DeleteStaging(directory);
         }
-
-        if (_logger.IsInfo)
-            _logger.Info($"Arkiv: {completed.Count} completed store copies were left by a stop; keeping the one at block {newest.Number} and the newest below it");
-        RetainCheckpoints(newest.Number, CopyHash(newest.Directory), newest.Directory);
     }
-
-    /// <summary>The completed checkpoint copies, with their heights, but the one in <paramref name="except"/>.</summary>
-    private List<(ulong Number, string Directory)> CompletedCheckpoints(string? except)
-    {
-        List<(ulong Number, string Directory)> completed = [];
-        foreach (string directory in Directory.GetDirectories(CheckpointRoot))
-        {
-            if (directory == except || !IsCopyGeneration(directory, out bool staging) || staging) continue;
-            completed.Add((ulong.Parse(Path.GetFileName(directory.AsSpan())[..12]), directory));
-        }
-        return completed;
-    }
-
-    /// <summary>The block hash in the name of the copy in <paramref name="directory"/>.</summary>
-    private static Hash256 CopyHash(string directory) => new(Path.GetFileName(directory)[(12 + 1)..]);
 
     /// <summary>
-    /// At a start, removes the store copies a stopped process left unfinished beside the checkpoints and, with
-    /// <see cref="IArkivConfig.ServeState"/> off, every served copy with its label (a new one a stop left before it took
-    /// its place included) and unfinished copy. Only the names the node gives its copies are touched (the restore's
-    /// staging and backup are not copies): other entries stay, and the served directory goes only once empty. A failure
-    /// is logged, and the start goes on.
+    /// Whether <paramref name="path"/> has a name this node gives its store copies: 12 digits of height, <c>-0x</c> and the
+    /// 64 lowercase hex digits of the block hash. Nothing else beside them is ever removed.
     /// </summary>
-    private void SweepCopies()
+    private static bool IsCheckpoint(string path)
     {
-        try
-        {
-            if (Directory.Exists(CheckpointRoot))
-            {
-                foreach (string directory in Directory.GetDirectories(CheckpointRoot))
-                {
-                    if (IsCopyGeneration(directory, out bool staging) && staging) Directory.Delete(directory, recursive: true);
-                }
-            }
-            if (_config.ServeState || !Directory.Exists(ServedRoot)) return;
-            foreach (string directory in Directory.GetDirectories(ServedRoot))
-            {
-                if (IsCopyGeneration(directory, out _)) Directory.Delete(directory, recursive: true);
-            }
-            foreach (string file in Directory.GetFiles(ServedRoot))
-            {
-                if (LabelledCopy(file, out _) is not null) File.Delete(file);
-            }
-            if (!Directory.EnumerateFileSystemEntries(ServedRoot).Any()) Directory.Delete(ServedRoot);
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            if (_logger.IsWarn) _logger.Warn($"Arkiv: could not remove the node's unfinished or unserved store copies: {e.Message}");
-        }
+        ReadOnlySpan<char> name = Path.GetFileName(path.AsSpan());
+        return name.Length == 12 + 1 + 2 + 2 * Hash256.Size
+            && !name[..12].ContainsAnyExceptInRange('0', '9')
+            && name[12..15] is "-0x"
+            && !name[15..].ContainsAnyExcept(LowerHexDigits);
     }
+
+    private const string PartialSuffix = ".partial";
+    private const string CheckpointStaging = "next" + PartialSuffix;
+    private static readonly SearchValues<char> LowerHexDigits = SearchValues.Create("0123456789abcdef");
 
     /// <summary>
     /// Restores the newest usable store copy on the new branch's ancestry. A copy that is too large for the free space
@@ -187,12 +203,12 @@ public sealed partial class ArkivChain
                 "makes copies for later reorgs.");
         }
 
-        string staging = Path.GetFullPath(RestoreStagingPath(_storeDirectory));
+        string staging = RestoreStaging;
         string stagingParent = Path.GetDirectoryName(staging)!;
         // Refused once the copies on the new branch's ancestry are found, before any of them is sized, staged, opened or
         // swapped in: a backup is an earlier restore's, which only the operator removes, and is never this restore's
         // predecessor (RestoreCheckpoint checks again just before the journal).
-        string backup = Path.GetFullPath(RestoreBackupPath(_storeDirectory));
+        string backup = RestoreBackup;
         if (Directory.Exists(backup)) throw new IOException($"Arkiv: restore backup already exists at {backup}");
         // A staging directory left by a stopped restore takes the space the copies below are checked against.
         if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
@@ -229,6 +245,7 @@ public sealed partial class ArkivChain
             catch (CheckpointCandidateException e)
             {
                 lastFailure = e;
+                _unusableCheckpoints.Add(copy);
                 // Staging that could not be removed leaves no room to stage another copy.
                 bool stagingLeft = Directory.Exists(staging);
                 if (_logger.IsWarn) _logger.Warn($"{e.Message}{(stagingLeft ? string.Empty : next)}: {e.InnerException}");
@@ -274,9 +291,8 @@ public sealed partial class ArkivChain
             throw new InvalidDataException("Arkiv: checkpoint ancestry header has no hash or state root");
         }
 
-        string live = StoreDirectoryPath;
-        string backup = Path.GetFullPath(RestoreBackupPath(_storeDirectory));
-        string staging = Path.GetFullPath(RestoreStagingPath(_storeDirectory));
+        string backup = RestoreBackup;
+        string staging = RestoreStaging;
         Hash256 previousManagedHash = Head.Hash;
 
         BlockHeader actualHead = PrepareCheckpointCandidate(copy, header, tree, staging);
@@ -288,30 +304,8 @@ public sealed partial class ArkivChain
             if (Directory.Exists(backup)) throw new IOException($"Arkiv: restore backup already exists at {backup}");
             PersistRestoreJournal();
 
-            CloseNative();
-
-            try
-            {
-                Directory.Move(live, backup);
-                Directory.Move(staging, live);
-                // The candidate was validated before either rename. Open it without startup recovery so no managed
-                // metadata changes can precede the publication batch below.
-                OpenNative(recoverStartup: false);
-                Hash256 reopenedTag = NativeHeadHash(ArkivNative.Head(_handle));
-                if (reopenedTag != actualHead.Hash)
-                {
-                    throw new InvalidDataException($"Arkiv: restored store head changed from {actualHead.Hash} to {reopenedTag}");
-                }
-                PublishReplacementHead(actualHead.Number, actualHead.Hash!, trieRoot: null, historyRepair: historyRepair,
-                    $"restoring the store copy at block {actualHead.Number} could not rebuild every restored block's entity history from cached results");
-                CompletePublishedRestore(reopenedTag);
-            }
-            catch
-            {
-                ReopenAfterRestoreFailure();
-                throw;
-            }
-
+            SwapInStaged(actualHead, () => PublishReplacementHead(actualHead.Number, actualHead.Hash!, historyRepair,
+                $"restoring the store copy at block {actualHead.Number} could not rebuild every restored block's entity history from cached results"));
             return actualHead;
         }
         catch
@@ -322,6 +316,44 @@ public sealed partial class ArkivChain
             if (_handle != 0) DiscardUnpublishedRestore(staging, backup);
             throw;
         }
+    }
+
+    /// <summary>
+    /// Puts the staged store, checked to hold block <paramref name="expected"/>, in the live one's place, and has
+    /// <paramref name="publish"/> write in one batch what the arkiv database says of it. The caller holds the execution
+    /// lock and has written the journal; a failure before the batch puts the old store back, one after it keeps the new.
+    /// </summary>
+    private void SwapInStaged(BlockHeader expected, Action publish)
+    {
+        CloseNative();
+        try
+        {
+            Directory.Move(_storeDirectory, RestoreBackup);
+            Directory.Move(RestoreStaging, _storeDirectory);
+            // Without startup recovery, so that nothing is written to the arkiv database before the batch.
+            OpenNative(recoverStartup: false);
+            byte[] head = ArkivNative.Head(_handle);
+            Hash256 tag = NativeHeadHash(head);
+            if (tag != expected.Hash || NativeHeadRoot(head) != expected.StateRoot)
+            {
+                throw new InvalidDataException(
+                    $"Arkiv: the swapped store's head is block {tag} with root {NativeHeadRoot(head)}, not block {expected.ToString(BlockHeader.Format.Short)} with root {expected.StateRoot}");
+            }
+            publish();
+            CompletePublishedRestore(tag);
+        }
+        catch
+        {
+            ReopenAfterRestoreFailure();
+            throw;
+        }
+    }
+
+    /// <summary>Closes the native store. For the integrator: package L's version, which also waits for reads in progress, replaces this one.</summary>
+    private void CloseNative()
+    {
+        if (_handle != 0) ArkivNative.arkiv_close(_handle);
+        _handle = 0;
     }
 
     /// <summary>
@@ -453,7 +485,6 @@ public sealed partial class ArkivChain
     /// </summary>
     private static void CopyCandidate(string copy, string staging)
     {
-        EnsureOutside(copy, staging);
         byte[] buffer = ArrayPool<byte>.Shared.Rent(1 << 20);
         try
         {
@@ -610,7 +641,6 @@ public sealed partial class ArkivChain
     private void ReopenAfterRestoreFailure()
     {
         CloseNative();
-
         try
         {
             RecoverAndOpen();
@@ -619,7 +649,7 @@ public sealed partial class ArkivChain
         {
             _failedRollback = e;
             _failedRetry = null;
-            if (_logger.IsError) _logger.Error($"Arkiv: failed to roll back the store swap (a checkpoint restore or a peer copy's install); the store stays closed, and operations that need it try again, reads for requests and the serving worker not within {RollbackRetryInterval.TotalSeconds:0} s of a failed try by either", e);
+            if (_logger.IsError) _logger.Error($"Arkiv: failed to roll back the store swap (a checkpoint restore or a state sync's install); the store stays closed, and operations that need it try again, reads for requests and the serving worker not within {RollbackRetryInterval.TotalSeconds:0} s of a failed try by either", e);
         }
     }
 
@@ -668,44 +698,6 @@ public sealed partial class ArkivChain
         return cursor;
     }
 
-    /// <summary>
-    /// Copies the live store to <paramref name="target"/> in <paramref name="root"/> through a staging sibling. An
-    /// unfinished copy left under the staging name is removed and <paramref name="root"/> created first; then, where the
-    /// drive reports its free space, a known shortfall stops the copy before any store data is copied. On a failed copy
-    /// the staging is removed, and a failure to remove it is logged. The caller holds the execution lock.
-    /// </summary>
-    /// <param name="replace">
-    /// Whether a copy already at <paramref name="target"/> gives way to this one, once this one is complete. A stop
-    /// while the old one is removed leaves the name without a usable copy (a restore's validation refuses what is
-    /// left) and this one unfinished, which the next start removes.
-    /// </param>
-    /// <param name="inspect">Checks the complete staged copy before it takes its name; a failure fails the copy.</param>
-    private void CopyStore(string root, string target, bool replace = false, Action<string>? inspect = null)
-    {
-        string staging = target + ".partial";
-        EnsureOutside(_storeDirectory, staging);
-        if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
-        Directory.CreateDirectory(root);
-        long required = StoreBytes(_storeDirectory);
-        if (_availableSpace(root) is { } available && available < required)
-        {
-            throw new IOException($"Arkiv: a store copy needs {required} bytes, but {root} has {available} bytes free");
-        }
-
-        try
-        {
-            CopyDirectory(_storeDirectory, staging);
-            inspect?.Invoke(staging);
-            if (replace && Directory.Exists(target)) Directory.Delete(target, recursive: true);
-            Directory.Move(staging, target);
-        }
-        catch
-        {
-            DeleteStaging(staging);
-            throw;
-        }
-    }
-
     private void DeleteStaging(string staging)
     {
         try
@@ -714,7 +706,7 @@ public sealed partial class ArkivChain
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            if (_logger.IsWarn) _logger.Warn($"Arkiv: could not remove the unfinished store copy {staging}: {e.Message}");
+            if (_logger.IsWarn) _logger.Warn($"Arkiv: could not remove {staging}: {e.Message}");
         }
     }
 
@@ -733,61 +725,6 @@ public sealed partial class ArkivChain
 
     private static long? AvailableFreeSpace(string directory) =>
         Disk.GetDriveInfos(directory).FirstOrDefault()?.AvailableFreeSpace;
-
-    /// <summary>Copies <paramref name="from"/> to <paramref name="to"/>, which must not be the source or lie inside it.</summary>
-    internal static void CopyDirectory(string from, string to)
-    {
-        EnsureOutside(from, to);
-        CopyDirectoryTree(from, to);
-    }
-
-    /// <summary>
-    /// Refuses a copy destination equal to or inside its source before anything is created: the copy would enumerate
-    /// its own output. Both paths are compared with their directory links resolved, so an alias of the source counts as
-    /// the source.
-    /// </summary>
-    private static void EnsureOutside(string source, string destination)
-    {
-        string relative = Path.GetRelativePath(ResolveLinks(source), ResolveLinks(destination));
-        bool outside = Path.IsPathRooted(relative) || relative == ".." ||
-            relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal);
-        if (!outside) throw new IOException($"Arkiv: refusing to copy {source} to {destination}, which is the source itself or lies inside it");
-    }
-
-    /// <summary>
-    /// The absolute form of <paramref name="path"/> with every link among its existing components replaced by its
-    /// target; the components past the deepest existing one are kept as they are.
-    /// </summary>
-    private static string ResolveLinks(string path, int depth = 0)
-    {
-        // Gives up past 40 nested link resolutions, the kernel's limit, whether the chain loops or not.
-        if (depth > 40) throw new IOException($"Arkiv: too many levels of links in {path}");
-        string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
-        string resolved = Path.GetPathRoot(full)!;
-        string[] parts = full[resolved.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries);
-        for (int i = 0; i < parts.Length; i++)
-        {
-            string next = Path.Combine(resolved, parts[i]);
-            FileSystemInfo entry = new DirectoryInfo(next);
-            if (!entry.Exists && !File.Exists(next)) return Path.Combine([next, .. parts[(i + 1)..]]);
-            // A relative link target is taken from the directory holding the link.
-            resolved = entry.LinkTarget is { } target ? ResolveLinks(Path.Combine(resolved, target), depth + 1) : next;
-        }
-        return resolved;
-    }
-
-    private static void CopyDirectoryTree(string from, string to)
-    {
-        Directory.CreateDirectory(to);
-        foreach (string file in Directory.GetFiles(from))
-        {
-            // Lock files (MDBX's mdbx.lck, the immutable-data .lock) belong to the running store and hold no data.
-            string name = Path.GetFileName(file);
-            if (IsLockFile(name)) continue;
-            File.Copy(file, Path.Combine(to, name));
-        }
-        foreach (string dir in Directory.GetDirectories(from)) CopyDirectoryTree(dir, Path.Combine(to, Path.GetFileName(dir)));
-    }
 
     private static bool IsLockFile(string name) => name is ".lock" or "mdbx.lck";
 }

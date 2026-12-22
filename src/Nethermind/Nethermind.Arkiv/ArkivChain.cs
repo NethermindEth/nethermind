@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using Nethermind.Api;
 using Nethermind.Arkiv.Execution;
 using Nethermind.Arkiv.Native;
@@ -38,18 +39,14 @@ public sealed partial class ArkivChain : IDisposable
     private const byte RootPrefix = 0x02;
     private const byte EntityIndexPrefix = 0x03;
     private const byte EntityPrefix = 0x04;
-    private const string RestoreBackupSuffix = ".restore-backup";
-    private const string RestoreStagingSuffix = ".restore-staging";
     private const byte RestoreJournalPending = 1;
     private const byte RestoreJournalPublished = 2;
     private static readonly byte[] HeadKey = [0x05, (byte)'H'];
     private static readonly byte[] PendingKey = [0x05, (byte)'P'];
     private static readonly byte[] RestoreKey = [0x05, (byte)'R'];
     private static readonly byte[] UnknownEntityHistoryKey = [0x05, (byte)'U'];
-    // The block a peer's store copy was installed at, with the local trie root prepared for it: number, hash, root.
+    // The block whose state came from a peer, with whether that was reported to Nethermind (InstalledState).
     private static readonly byte[] InstallKey = [0x05, (byte)'S'];
-    // The block the last peer's store copy was installed at: number, hash (InstalledPeerStore).
-    private static readonly byte[] InstalledStoreKey = [0x05, (byte)'C'];
     private static readonly byte[] Tombstone = [0x00];
 
     private readonly IArkivConfig _config;
@@ -79,8 +76,6 @@ public sealed partial class ArkivChain : IDisposable
     // The store's head commit and the block it holds, for the reads (StoreHead); null once it may have moved. Under the
     // execution lock.
     private (ulong Commit, Hash256 Block)? _storeHead;
-    // The installed peer store the open store was checked to be (InstalledPeerStore); withdrawn before a block is adopted on it.
-    private volatile InstalledStoreState? _installedStore;
     // Why the store is closed: a swap failed, and so did its recovery. Operations that need the store try to reopen it
     // (ReopenAfterFailedRollback). Under the execution lock.
     private Exception? _failedRollback;
@@ -93,8 +88,6 @@ public sealed partial class ArkivChain : IDisposable
         ulong PreserveThrough,
         List<(ulong Number, ArkivEntitySnapshot[] Entities)> Suffix,
         ulong? UnknownFrom);
-
-    private sealed record InstalledStoreState(ulong Number, Hash256 Hash, Hash256 TrieRoot, ulong Handle);
 
     private sealed class CheckpointCandidateException(string path, Exception innerException)
         : Exception($"Arkiv: checkpoint store at {path} could not be prepared or validated", innerException);
@@ -130,7 +123,7 @@ public sealed partial class ArkivChain : IDisposable
         _storeDirectory = Path.Combine(Path.GetFullPath(config.StoreDirectory ?? DefaultStoreDirectory(initConfig.BaseDbPath)), "store");
         ArkivNative.Configure(config.NativeLibrary);
         RecoverAndOpen();
-        SweepCopies();
+        SweepLeftovers();
     }
 
     /// <summary>
@@ -219,8 +212,6 @@ public sealed partial class ArkivChain : IDisposable
             if (recoverStartup && tag != GenesisHash) RefuseStoreBesideEmptyDatabase(tag);
             if (recoverStartup && _publishedRestorePending) CompletePublishedRestore(tag);
             if (recoverStartup) RecoverPending(tag);
-            // Can fail, so it comes before the rewind to genesis, which removes the entity history.
-            if (recoverStartup) CheckInstalledStore();
             if (recoverStartup && tag == GenesisHash) WriteHead(0, GenesisHash, clearUnknownHistory: false);
             if (recoverStartup) MarkUnrecordedHistory(tag);
         }
@@ -270,7 +261,7 @@ public sealed partial class ArkivChain : IDisposable
     private void EnsureStoreCanBeOpened()
     {
         if (HoldsStore(_storeDirectory)) return;
-        if (RecordedHeadBeyondGenesis() || Directory.Exists(RestoreBackupPath(_storeDirectory)) || Directory.Exists(RestoreStagingPath(_storeDirectory)))
+        if (RecordedHeadBeyondGenesis() || Directory.Exists(RestoreBackup) || Directory.Exists(RestoreStaging))
         {
             throw new InvalidDataException(
                 $"Arkiv: the store at {_storeDirectory} is missing (no {StoreDataFile}), but managed state or a restore artifact remains; " +
@@ -297,7 +288,7 @@ public sealed partial class ArkivChain : IDisposable
         if (encoded is null)
         {
             // Without a journal nothing was renamed, so the staging was never the store.
-            string abandonedStaging = RestoreStagingPath(_storeDirectory);
+            string abandonedStaging = RestoreStaging;
             if (Directory.Exists(abandonedStaging) && Directory.Exists(_storeDirectory)) Directory.Delete(abandonedStaging, recursive: true);
             return;
         }
@@ -307,9 +298,9 @@ public sealed partial class ArkivChain : IDisposable
             throw new InvalidDataException("Arkiv: restore journal has an unsupported format");
         }
 
-        string live = StoreDirectoryPath;
-        string backup = RestoreBackupPath(_storeDirectory);
-        string staging = RestoreStagingPath(_storeDirectory);
+        string live = _storeDirectory;
+        string backup = RestoreBackup;
+        string staging = RestoreStaging;
         bool liveExists = Directory.Exists(live);
         bool backupExists = Directory.Exists(backup);
         bool stagingExists = Directory.Exists(staging);
@@ -379,7 +370,7 @@ public sealed partial class ArkivChain : IDisposable
                 $"Arkiv: published restore live store has native head {nativeTag}, not managed head {managedHash}");
         }
 
-        string backup = RestoreBackupPath(_storeDirectory);
+        string backup = RestoreBackup;
         if (Directory.Exists(backup))
         {
             try
@@ -397,13 +388,9 @@ public sealed partial class ArkivChain : IDisposable
         _publishedRestorePending = false;
     }
 
-    private static string RestoreBackupPath(string storeDirectory) => storeDirectory + RestoreBackupSuffix;
-
-    private static string RestoreStagingPath(string storeDirectory) => storeDirectory + RestoreStagingSuffix;
-
-    private string StoreDirectoryPath => _storeDirectory;
-
-    internal string IncomingStoreDirectory => _storeDirectory + ".incoming";
+    // Where a swap keeps the store it replaces, and the store it is about to put in place.
+    private string RestoreBackup => _storeDirectory + ".restore-backup";
+    private string RestoreStaging => _storeDirectory + ".restore-staging";
 
     /// <summary>Starts the import of <paramref name="block"/> and accepts it at once.</summary>
     /// <exception cref="InvalidBlockException">Arkiv refuses the block.</exception>
@@ -594,7 +581,7 @@ public sealed partial class ArkivChain : IDisposable
     private void Committed(BlockHeader header, ArkivBlockResult result)
     {
         CommitMetadata(header.Number, header.Hash!, result);
-        MaybeCheckpoint(header.Number, header.Hash!);
+        MaybeCheckpoint(header.Number);
     }
 
     private void CommitMetadata(ulong number, Hash256 hash, ArkivBlockResult result)
@@ -665,8 +652,6 @@ public sealed partial class ArkivChain : IDisposable
 
     private void Adopt(BlockHeader header, ArkivBlockResult result)
     {
-        // Withdrawn before the native head moves, whether or not the adoption is then recorded.
-        _installedStore = null;
         _storeHead = null;
         try
         {
@@ -815,7 +800,7 @@ public sealed partial class ArkivChain : IDisposable
         ArkivBlockResult result = ArkivBlockResult.Decode(encoded);
         DropHolds(number);
         CommitMetadata(number, hash, result);
-        MaybeCheckpoint(number, hash);
+        MaybeCheckpoint(number);
     }
 
     private void ClearPending()
@@ -984,16 +969,11 @@ public sealed partial class ArkivChain : IDisposable
         lock (_stagedLock) return _stagedRoots.Remove(blockHash);
     }
 
-    // Under _stagedLock. The installed store's identity names the root written last for its block; it is replaced only
-    // while it is still the one read here, so a withdrawal in between (Adopt) stands.
+    // Under _stagedLock: written, then cached.
     private void WriteRoot(Hash256 blockHash, Hash256 trieRoot)
     {
         _db.PutSpan(Key(RootPrefix, blockHash.Bytes), trieRoot.Bytes);
         _roots.Set(blockHash, trieRoot);
-        if (_installedStore is { } installed && installed.Hash == blockHash && installed.TrieRoot != trieRoot)
-        {
-            System.Threading.Interlocked.CompareExchange(ref _installedStore, installed with { TrieRoot = trieRoot }, installed);
-        }
     }
 
     /// <summary>
@@ -1053,50 +1033,46 @@ public sealed partial class ArkivChain : IDisposable
         }
     }
 
-    /// <summary>
-    /// Records the store a swap put in place, with the journal's published phase, in one batch: its head, the entity
-    /// history and, for a peer install, the local trie root.
-    /// </summary>
-    /// <param name="followed">A block that must still be on the followed chain just before the batch opens, or nothing is written.</param>
-    /// <param name="ensureWanted">Called after <paramref name="followed"/>'s check: by throwing, it refuses the publication with nothing written.</param>
-    private void PublishReplacementHead(ulong number, Hash256 hash, Hash256? trieRoot, EntityHistoryRepair historyRepair, string cutoffReason,
-        BlockHeader? followed = null, Action? ensureWanted = null)
+    /// <summary>Publishes a restored store copy: its head and the entity history repaired to it.</summary>
+    private void PublishReplacementHead(ulong number, Hash256 hash, EntityHistoryRepair historyRepair, string cutoffReason)
     {
         ulong? unknownBefore = UnknownEntityHistoryFrom();
-        // Every read comes before the batch: one that writes each change at once (see WriteGathered) could not drop them.
         GatheredWrites writes = new();
         ApplyEntityHistoryRepair(writes, historyRepair);
         WriteHead(writes, number, hash, truncateEntityHistory: false);
-        // The scan above reads the whole database, so a forkchoice change can land during it.
-        if (followed is not null) EnsureCanonical(followed);
-        ensureWanted?.Invoke();
-        // The mapping is written, cached and synced under the lock every other writer of the map takes. It is cached before
-        // the sync: when that fails, the journal reads as published, so the recovery keeps the new store and this mapping.
+        PublishSwap(writes);
+        ReportEntityHistoryCutoff(unknownBefore, historyRepair.UnknownFrom, cutoffReason, warn: _config.EntityHistory);
+    }
+
+    /// <summary>
+    /// Publishes a peer's state installed at <paramref name="header"/>'s block over the genesis store: the head, the
+    /// block's local trie root, entity history unknown from block 1 and the record of the install (<see cref="InstalledState"/>).
+    /// </summary>
+    private void PublishInstalledHead(BlockHeader header, Hash256 trieRoot)
+    {
+        Hash256 hash = header.Hash!;
+        GatheredWrites writes = new();
+        WriteHead(writes, header.Number, hash, truncateEntityHistory: false);
+        writes.Set(UnknownEntityHistoryKey, HeightValue(1));
+        writes.Set(InstallKey, InstallValue(header.Number, hash, InstallUnreported));
+        writes.Set(Key(RootPrefix, hash.Bytes), trieRoot.Bytes.ToArray());
         lock (_stagedLock)
         {
-            using (IWriteBatch batch = _db.StartWriteBatch())
-            {
-                try
-                {
-                    writes.WriteTo(batch);
-                    if (trieRoot is not null) batch.PutSpan(Key(RootPrefix, hash.Bytes), trieRoot.Bytes);
-                    // A peer install records its block (PublishedInstall, InstalledPeerStore); a restored copy replaces
-                    // any earlier install that waits to be finished.
-                    batch.Set(InstallKey, trieRoot is null ? null : InstallValue(number, hash, trieRoot));
-                    if (trieRoot is not null) batch.Set(InstalledStoreKey, InstalledStoreValue(number, hash));
-                    batch.Set(RestoreKey, [RestoreJournalPublished]);
-                }
-                catch
-                {
-                    batch.Clear();
-                    throw;
-                }
-            }
-            if (trieRoot is not null) _roots.Set(hash, trieRoot);
-            _db.SyncWal();
+            PublishSwap(writes);
+            _roots.Set(hash, trieRoot);
         }
+    }
+
+    /// <summary>
+    /// Writes in one durable batch what a swapped store changes in the arkiv database, with the journal's published phase:
+    /// a stop before it brings the old store back, one after it keeps the new store.
+    /// </summary>
+    private void PublishSwap(GatheredWrites writes)
+    {
+        writes.Set(RestoreKey, [RestoreJournalPublished]);
+        WriteGathered(writes);
+        _db.SyncWal();
         _publishedRestorePending = true;
-        ReportEntityHistoryCutoff(unknownBefore, historyRepair.UnknownFrom, cutoffReason, warn: _config.EntityHistory);
     }
 
     /// <summary>Writes gathered in memory for one batch, so that every read they come from succeeds before it opens.</summary>
@@ -1184,6 +1160,12 @@ public sealed partial class ArkivChain : IDisposable
 
     public void Dispose()
     {
+        _stopping.Cancel();
+        _exportControl.Stop();
+        Task checkpointing;
+        lock (_lock) checkpointing = _checkpointing;
+        // Outside the lock, which both take. Neither faults, and each stops at its next block or row.
+        Task.WaitAll(checkpointing, Serving);
         lock (_lock)
         {
             EndBuilds("the store was closed");
@@ -1198,6 +1180,3 @@ public sealed partial class ArkivChain : IDisposable
 
     public override string ToString() => $"Arkiv store {_storeDirectory} at block {Head.Number}";
 }
-
-/// <summary>A copy of the GolemDB store at block <see cref="Number"/> (<see cref="Hash"/>), served to peers that state-sync.</summary>
-public sealed record ArkivStoreCopy(ulong Number, Hash256 Hash, string Directory, IReadOnlyList<(string Path, long Size)> Files);
