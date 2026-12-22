@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Nethermind.Db;
 using Nethermind.Logging;
 
 namespace Nethermind.Init.Snapshot;
@@ -8,9 +9,6 @@ namespace Nethermind.Init.Snapshot;
 internal static class SnapshotDatabase
 {
     private const string MountArtifact = "lost+found";
-
-    // In the database directory, so it stays with the data when the snapshot directory and its checkpoint change or are lost.
-    private const string ExtractionMarker = ".nethermind-snapshot-extracting";
 
     // How an exclusive create reports that its path exists: ERROR_FILE_EXISTS on Windows, EEXIST on Linux and macOS.
     private const int FileExistsHResult = unchecked((int)0x80070050);
@@ -31,7 +29,7 @@ internal static class SnapshotDatabase
             {
                 // lost+found is the filesystem's, skipped by name and never opened: the extraction writes nothing into it.
                 string name = Path.GetFileName(entry);
-                if (name != ExtractionMarker && name != MountArtifact)
+                if (name != SnapshotExtractionMarker.FileName && name != MountArtifact)
                     return true;
             }
         }
@@ -58,18 +56,18 @@ internal static class SnapshotDatabase
         // Checked here too: content or another extraction can appear during a long download, and the extraction would write
         // over it. As at admission, the content is read before the marker: an extraction creates its marker first.
         if (Exists(dbPath))
-            throw new IOException(HasUnfinishedExtraction(dbPath) ? UnfinishedExtraction(dbPath) : HoldsContent(dbPath));
+            throw new IOException(SnapshotExtractionMarker.Exists(dbPath) ? SnapshotExtractionMarker.Description(dbPath) : HoldsContent(dbPath));
 
         Directory.CreateDirectory(dbPath);
         FileStream marker;
         try
         {
-            marker = new(MarkerPath(dbPath), FileMode.CreateNew, FileAccess.Write, FileShare.None, bufferSize: 0, FileOptions.WriteThrough);
+            marker = new(SnapshotExtractionMarker.PathIn(dbPath), FileMode.CreateNew, FileAccess.Write, FileShare.None, bufferSize: 0, FileOptions.WriteThrough);
         }
         catch (Exception e) when (IsMarkerCollision(e, dbPath))
         {
             // Another extraction created its marker after the content check. Other failures stay as they are.
-            throw new IOException(UnfinishedExtraction(dbPath), SensitiveLogMasking.Enabled ? null : e);
+            throw new IOException(SnapshotExtractionMarker.Description(dbPath), SensitiveLogMasking.Enabled ? null : e);
         }
 
         using (marker)
@@ -93,7 +91,7 @@ internal static class SnapshotDatabase
         if (!Exists(dbPath))
             return;
 
-        File.Delete(MarkerPath(dbPath));
+        File.Delete(SnapshotExtractionMarker.PathIn(dbPath));
         throw new IOException(HoldsContent(dbPath));
     }
 
@@ -101,40 +99,7 @@ internal static class SnapshotDatabase
     /// Deletes the file at the marker's path, which <see cref="BeginExtraction"/> created, after the extraction succeeded,
     /// and nothing else. A failure must stop the start.
     /// </summary>
-    public static void CompleteExtraction(string dbPath) => File.Delete(MarkerPath(dbPath));
-
-    /// <summary>Whether anything is at the marker's path: an extraction began in the database directory and did not finish.</summary>
-    /// <remarks>Only the metadata of whatever is there is read; it is not opened.</remarks>
-    /// <exception cref="IOException">The marker's path could not be looked up, so whether it holds anything is unknown.</exception>
-    public static bool HasUnfinishedExtraction(string dbPath)
-    {
-        // A regular file at the database path counts as content and holds no marker: nothing is looked up below it, where
-        // the lookup could fail, for example with a path too long for the marker's name. A link or a directory is looked
-        // up, and a lookup that fails stops the start.
-        if (File.Exists(dbPath) && new FileInfo(dbPath).LinkTarget is null)
-            return false;
-
-        try
-        {
-            _ = File.GetAttributes(MarkerPath(dbPath));
-            return true;
-        }
-        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
-        {
-            return false;
-        }
-        catch (Exception e) when (e is UnauthorizedAccessException or IOException)
-        {
-            // Such as a database directory the node may not search: a marker in it would go unseen.
-            throw new IOException(
-                $"Could not check the database directory {(SensitiveLogMasking.Enabled ? "[redacted]" : dbPath)} for the snapshot extraction marker {ExtractionMarker}, so the snapshot initialization stops. Make sure the node may read the directory, then restart. Error: {(SensitiveLogMasking.Enabled ? e.GetType().Name : e.Message)}",
-                SensitiveLogMasking.Enabled ? null : e);
-        }
-    }
-
-    /// <summary>What the marker shows and what the operator does about it; the step leaves the directory as it is.</summary>
-    public static string UnfinishedExtraction(string dbPath) =>
-        $"The database directory {(SensitiveLogMasking.Enabled ? "[redacted]" : dbPath)} holds the snapshot extraction marker {ExtractionMarker}: an extraction into it began and was not completed, or is still running in another process. The snapshot initialization leaves the directory as it is. Make sure no node or container is using the directory and let a running extraction finish. Otherwise empty the directory by hand, the hidden marker included (move aside anything you do not recognise), or configure a new empty database directory, then restart.";
+    public static void CompleteExtraction(string dbPath) => File.Delete(SnapshotExtractionMarker.PathIn(dbPath));
 
     /// <summary>
     /// Whether an archive entry, given by its full path under <paramref name="destinationRoot"/> (which ends with a
@@ -149,7 +114,7 @@ internal static class SnapshotDatabase
             return false;
 
         ReadOnlySpan<char> relative = path[destinationRoot.Length..];
-        if (relative.Equals(ExtractionMarker, StringComparison.OrdinalIgnoreCase))
+        if (relative.Equals(SnapshotExtractionMarker.FileName, StringComparison.OrdinalIgnoreCase))
             return true;
         if (!relative.StartsWith(MountArtifact, StringComparison.OrdinalIgnoreCase))
             return false;
@@ -171,8 +136,6 @@ internal static class SnapshotDatabase
             && path.EndsWith(MountArtifact, StringComparison.OrdinalIgnoreCase);
     }
 
-    private static string MarkerPath(string dbPath) => Path.Combine(dbPath, ExtractionMarker);
-
     private static string HoldsContent(string dbPath) =>
         $"The database at {(SensitiveLogMasking.Enabled ? "[redacted]" : dbPath)} holds content when the snapshot extraction would begin, so nothing was extracted. Make sure no other node is using it. To initialize from the snapshot, empty the database directory, then restart.";
 
@@ -181,8 +144,8 @@ internal static class SnapshotDatabase
     // other failure, a permission error with no marker included, is not a collision.
     private static bool IsMarkerCollision(Exception e, string dbPath) => e switch
     {
-        UnauthorizedAccessException => OperatingSystem.IsWindows() && Directory.Exists(MarkerPath(dbPath)),
-        IOException => e.HResult == (OperatingSystem.IsWindows() ? FileExistsHResult : FileExistsErrno) && HasUnfinishedExtraction(dbPath),
+        UnauthorizedAccessException => OperatingSystem.IsWindows() && Directory.Exists(SnapshotExtractionMarker.PathIn(dbPath)),
+        IOException => e.HResult == (OperatingSystem.IsWindows() ? FileExistsHResult : FileExistsErrno) && SnapshotExtractionMarker.Exists(dbPath),
         _ => false,
     };
 }

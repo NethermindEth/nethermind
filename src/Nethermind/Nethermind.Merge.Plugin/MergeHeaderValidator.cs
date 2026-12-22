@@ -29,6 +29,11 @@ namespace Nethermind.Merge.Plugin
         protected override bool Validate<TOrphaned>(BlockHeader header, BlockHeader? parent, bool isUncle, out string? error, bool validateHash)
         {
             error = null;
+            if (isUncle && header.Difficulty.IsZero)
+            {
+                return ValidatePoWTotalDifficulty(header, ref error);
+            }
+
             // Archive imports omit TD; the local parent still constrains the consensus transition (EIP-3675).
             if (header.Difficulty != 0 && parent is not null)
             {

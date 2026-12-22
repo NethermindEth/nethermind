@@ -9,6 +9,7 @@ using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core.Exceptions;
 using Nethermind.Core.Attributes;
 using Nethermind.Logging;
+using Nethermind.Synchronization.FastBlocks;
 using Nethermind.Synchronization.Peers;
 
 namespace Nethermind.Synchronization.ParallelSync;
@@ -87,6 +88,7 @@ public class SimpleDispatcher<T>(
                 if (request is null)
                     break;
 
+                (request as IDispatchTerminal)?.PrepareDispatch(peerPool);
                 try
                 {
                     await inFlightLimit.WaitForInFlightSlot(token);
@@ -95,7 +97,8 @@ public class SimpleDispatcher<T>(
                 {
                     // Mirror a cancelled Allocate: hand the request back to the feed as a
                     // null-peer response instead of dropping it.
-                    HandleResponse(request, null);
+                    try { HandleResponse(request, null); }
+                    finally { (request as IDispatchTerminal)?.CompleteDispatch(); }
                     continue;
                 }
 
@@ -143,7 +146,11 @@ public class SimpleDispatcher<T>(
                 {
                     // The in-flight slot follows the in-flight counter: a started dispatch returns
                     // it in its own finally; every path that never starts one returns it here.
-                    if (!inFlightSlotTransferred) inFlightLimit.ReleaseInFlightSlot();
+                    if (!inFlightSlotTransferred)
+                    {
+                        try { (request as IDispatchTerminal)?.CompleteDispatch(); }
+                        finally { inFlightLimit.ReleaseInFlightSlot(); }
+                    }
                 }
             }
         }
@@ -163,7 +170,19 @@ public class SimpleDispatcher<T>(
         InFlightLimit inFlightLimit,
         CancellationToken token)
     {
+        try { await DoDispatchCore(request, peer, allocation, inFlightLimit, token); }
+        finally { (request as IDispatchTerminal)?.CompleteDispatch(); }
+    }
+
+    private async Task DoDispatchCore(
+        T request,
+        PeerInfo peer,
+        SyncPeerAllocation allocation,
+        InFlightLimit inFlightLimit,
+        CancellationToken token)
+    {
         long dispatchTime = Stopwatch.GetTimestamp();
+        bool locallyRefused = false;
         using (allocation)
         {
             Metrics.SyncDispatcherDownloadingRequests.AddOrUpdate(_feedName, 1, static (_, count) => count + 1);
@@ -173,14 +192,21 @@ public class SimpleDispatcher<T>(
             }
             catch (ConcurrencyLimitReachedException)
             {
+                // Refused locally before reaching the peer, so the response is handled as unassigned.
+                locallyRefused = true;
+                if (request is FastBlocksBatch refused) refused.ResponseSourcePeer = null;
                 if (_logger.IsDebug) _logger.Debug($"{request} - concurrency limit reached. Peer: {peer:hide}");
             }
             catch (TimeoutException)
             {
+                if (!token.IsCancellationRequested && request is FastBlocksBatch { TimeoutRequestOrdinal: not null } timedOut)
+                    timedOut.RequestTimedOut = true;
                 if (_logger.IsDebug) _logger.Debug($"{request} - timed out. Peer: {peer:hide}");
             }
             catch (OperationCanceledException)
             {
+                if (!token.IsCancellationRequested && request is FastBlocksBatch { TimeoutRequestOrdinal: not null } timedOut)
+                    timedOut.RequestTimedOut = true;
                 if (_logger.IsTrace) _logger.Trace($"{request} - cancelled");
             }
             catch (Exception e)
@@ -197,6 +223,9 @@ public class SimpleDispatcher<T>(
 
         if (token.IsCancellationRequested) return;
 
+        if (request is FastBlocksBatch { RequestTimedOut: true, TimeoutRequestOrdinal: { } ordinal })
+            peer.RecordAllocatedTimeout(contexts, ordinal);
+
         long waitTime = Stopwatch.GetTimestamp();
         bool processingWasIdleAtLimit = await inFlightLimit.WaitForProcessingSlot();
         Metrics.SyncDispatcherProcessingWaitTimeMicros.Observe(
@@ -204,7 +233,7 @@ public class SimpleDispatcher<T>(
         try
         {
             if (!token.IsCancellationRequested
-                && HandleResponse(request, peer) == SyncResponseHandlingResult.OK
+                && HandleResponse(request, locallyRefused ? null : peer) == SyncResponseHandlingResult.OK
                 && processingWasIdleAtLimit)
             {
                 inFlightLimit.Grow();
@@ -248,6 +277,9 @@ public class SimpleDispatcher<T>(
 
         switch (result)
         {
+            case SyncResponseHandlingResult.OK:
+                peer.RecordProgress(contexts);
+                break;
             case SyncResponseHandlingResult.LesserQuality:
                 peerPool.ReportWeakPeer(peer, contexts);
                 break;

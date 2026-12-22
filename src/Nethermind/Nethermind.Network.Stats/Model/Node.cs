@@ -31,7 +31,40 @@ namespace Nethermind.Stats.Model
         private EnrCacheState? _enrState;
         private int? _discoveryPort;
         private IPEndPoint? _discoveryAddress;
+        private volatile bool _restrictEnrDialToPrimaryAddress;
+        private DiscoveryDialNode? _discoveryDialNode;
         private static long _nextEnrCacheStateId;
+
+        public bool RestrictEnrDialToPrimaryAddress
+        {
+            get => _restrictEnrDialToPrimaryAddress;
+            set => _restrictEnrDialToPrimaryAddress = value;
+        }
+
+        public bool CanDialAlternateEnrAddress => !RestrictEnrDialToPrimaryAddress || IsStatic || IsTrusted || IsBootnode;
+
+        public Node GetOutboundNode() => IsStatic || IsTrusted || IsBootnode
+            ? this
+            : Volatile.Read(ref _discoveryDialNode)?.Node ?? this;
+
+        public void PreferProvenDiscoveryNode(Node candidate)
+        {
+            if (ReferenceEquals(this, candidate) || !candidate.RestrictEnrDialToPrimaryAddress || candidate.Id != Id ||
+                candidate.Enr is not { } record) return;
+
+            ulong sequence = record.EnrSequence;
+            DiscoveryDialNode? replacement = null;
+            DiscoveryDialNode? previous;
+            do
+            {
+                previous = Volatile.Read(ref _discoveryDialNode);
+                if (previous is not null && (previous.Sequence > sequence ||
+                    (previous.Sequence == sequence && ReferenceEquals(previous.Node, candidate)))) return;
+                replacement ??= new(candidate, sequence);
+            } while (!ReferenceEquals(Interlocked.CompareExchange(ref _discoveryDialNode, replacement, previous), previous));
+        }
+
+        private sealed record DiscoveryDialNode(Node Node, ulong Sequence);
 
         private sealed class EnrCacheState
         {
@@ -41,6 +74,7 @@ namespace Nethermind.Stats.Model
             public EnrRecordState? RecordState;
             public ulong HighestObservedSequence;
             public ulong RequestingSequence;
+            public long ActiveOwners;
         }
 
         private sealed class EnrRecordState(NodeRecord record, bool isVerified)
@@ -347,6 +381,8 @@ namespace Nethermind.Stats.Model
             Volatile.Write(ref existing.HighestObservedSequence, highestObservedSequence);
             Volatile.Write(ref existing.RecordState, existingRecord);
             Volatile.Write(ref existing.RequestingSequence, requestingSequence);
+            existing.ActiveOwners = checked(existing.ActiveOwners + candidate.ActiveOwners);
+            candidate.ActiveOwners = 0;
         }
 
         private EnrCacheState? GetEnrState()
@@ -467,7 +503,48 @@ namespace Nethermind.Stats.Model
                     }
 
                     Volatile.Write(ref state.RequestingSequence, sequence);
-                    return current == 0;
+                    return current == 0 && state.ActiveOwners == 0;
+                }
+            }
+        }
+
+        internal bool TryAcquireEnrRefresh(ulong sequence, [NotNullWhen(true)] out IDisposable? owner)
+        {
+            owner = null;
+            if (sequence == 0) return false;
+            while (true)
+            {
+                EnrCacheState state = GetOrCreateEnrState();
+                lock (state.Sync)
+                {
+                    if (state.Redirect is not null) continue;
+                    if (state.HighestObservedSequence >= sequence) return false;
+                    ulong pending = state.RequestingSequence;
+                    state.RequestingSequence = Math.Max(pending, sequence);
+                    if (state.ActiveOwners != 0 || pending != 0) return false;
+                    state.ActiveOwners = 1;
+                    owner = new EnrRefreshOwner(state);
+                    return true;
+                }
+            }
+        }
+
+        private sealed class EnrRefreshOwner(EnrCacheState state) : IDisposable
+        {
+            private int _disposed;
+
+            public void Dispose()
+            {
+                if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+                while (true)
+                {
+                    state = FollowEnrState(state);
+                    lock (state.Sync)
+                    {
+                        if (state.Redirect is not null) continue;
+                        if (--state.ActiveOwners == 0) state.RequestingSequence = 0;
+                        return;
+                    }
                 }
             }
         }
@@ -788,6 +865,15 @@ namespace Nethermind.Stats.Model
         }
 
         public bool? ValidatedProtocol { get; set; }
+
+        internal sealed record DiscoveryProof(IPAddress Address, int Port, long Timestamp);
+
+        private DiscoveryProof? _lastDiscoveryProof;
+        internal DiscoveryProof? LastDiscoveryProof
+        {
+            get => Volatile.Read(ref _lastDiscoveryProof);
+            set => Volatile.Write(ref _lastDiscoveryProof, value);
+        }
 
         private static IPEndPoint GetIPEndPoint(string host, int port) => new(IPAddress.Parse(host), port);
 
