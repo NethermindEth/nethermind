@@ -26,24 +26,10 @@ namespace Nethermind.Arkiv;
 /// The node's one handle on Arkiv's state: the native GolemDB store, executed and committed block by block.
 /// </summary>
 /// <remarks>
-/// <para>
-/// GolemDB has no rewind and reads at its head only, so Nethermind and the store must agree on which block the store
-/// holds. Three things keep them in step:
-/// </para>
-/// <list type="bullet">
-/// <item>Each committed block's native result is kept under its hash. A block Nethermind processes again — after a
-/// restart that lost its last blocks, or when a multi-block branch is retried — is answered from it, not executed
-/// twice.</item>
-/// <item>A block is held, executed but not committed, until a block builds on it (<see cref="IArkivConfig.HoldHeadBlock"/>):
-/// a competing block at the tip executes over the same parent, and whichever one the chain goes on from commits.</item>
-/// <item>A store behind Nethermind's chain is brought forward by committing the held block and executing any other
-/// missing blocks from Nethermind's own block tree.</item>
-/// <item>A reorg below the store's head restores the newest usable store copy (<see cref="IArkivConfig.CheckpointInterval"/>)
-/// on the new branch's ancestry and replays forward from it.</item>
-/// </list>
-/// Alongside, it keeps what GolemDB cannot: the map from each block's hash to its local account trie's root (keyed by
-/// block, since sibling blocks can share a GolemDB state root and still need their own trie roots), and every entity's
-/// state after every block that touched it.
+/// GolemDB has no rewind and reads at its head only. A block is held, uncommitted, until a block builds on it, so a
+/// competing tip executes over the same parent (<see cref="IArkivConfig.HoldHeadBlock"/>); a reorg below the store's head
+/// restores a store copy (<see cref="IArkivConfig.CheckpointInterval"/>) and replays from it. Each block's result, its
+/// local account trie's root and its entities are kept beside the store, in the <c>arkiv</c> database.
 /// </remarks>
 public sealed partial class ArkivChain : IDisposable
 {
@@ -62,8 +48,7 @@ public sealed partial class ArkivChain : IDisposable
     private static readonly byte[] UnknownEntityHistoryKey = [0x05, (byte)'U'];
     // The block a peer's store copy was installed at, with the local trie root prepared for it: number, hash, root.
     private static readonly byte[] InstallKey = [0x05, (byte)'S'];
-    // The block the last peer's store copy was installed at: number, hash. Kept once the node has finished syncing from
-    // it, until a later install replaces it (InstalledPeerStore).
+    // The block the last peer's store copy was installed at: number, hash (InstalledPeerStore).
     private static readonly byte[] InstalledStoreKey = [0x05, (byte)'C'];
     private static readonly byte[] Tombstone = [0x00];
 
@@ -77,33 +62,23 @@ public sealed partial class ArkivChain : IDisposable
     private readonly Func<string, long?> _availableSpace;
     private readonly ClockCache<ValueHash256, Hash256> _roots = new(1 << 16);
     private readonly object _lock = new();
-    // The blocks the native store holds over its head (executed with ArkivApply.Hold, not adopted, not dropped): the
-    // only evidence an adoption stages. The native holds live in memory, so this goes with the handle: cleared when the
-    // store is opened again (a restart, a restore, an install) and pruned as an adoption drops the holds at or below
-    // its height. Under the execution lock.
+    // The blocks the native store holds over its head. The holds live in its memory, so they go with the handle. Under the
+    // execution lock.
     private readonly Dictionary<ValueHash256, HeldBlock> _held = [];
-    // Block-to-trie-root mappings of blocks not accepted yet (an import before its postchecks): read through
-    // TrieRootOf, persisted by AcceptRoot, dropped by DiscardRoot. Block processing runs one import at a time. Under
-    // _stagedLock, which also covers every write of a mapping with its caching, and every cache fill from the database,
-    // so no write of a mapping lands between another's write and caching. A store swap's batch that fails partway on a
-    // database that writes each change at once can leave a root written that the cache has not adopted
-    // (PublishReplacementHead). Never the execution lock, so a staging or a lookup does not wait for an import.
+    // Block-to-trie-root mappings of blocks not accepted yet. Under _stagedLock, as is every write of a mapping and every
+    // fill of _roots; no holder of it takes the execution lock.
     private readonly Dictionary<ValueHash256, Hash256> _stagedRoots = [];
     private readonly object _stagedLock = new();
-    // The native build sessions open over the store's current head. An adoption, a reopen or a close ends them all
-    // (aborted natively), so a session never runs over a head or a store other than its own. Under the execution lock.
+    // The native build sessions open over the store's current head. Under the execution lock.
     private readonly HashSet<ArkivBuildSession> _builds = [];
     private ulong _handle;
-    // The installed peer store the open native store was checked to be (InstalledPeerStore), with that store's handle;
-    // withdrawn before a block is adopted on it.
+    // The installed peer store the open store was checked to be (InstalledPeerStore); withdrawn before a block is adopted on it.
     private volatile InstalledStoreState? _installedStore;
-    // Why the store is closed: a swap failed, and its recovery or the reopen after it failed too
-    // (ReopenAfterRestoreFailure). Null while the store is open. Operations that need the native store try again
-    // (ReopenAfterFailedRollback), a read for a request and the serving worker at most once per RollbackRetryInterval.
-    // Under the execution lock.
+    // Why the store is closed: a swap failed, and so did its recovery. Operations that need the store try to reopen it
+    // (ReopenAfterFailedRollback). Under the execution lock.
     private Exception? _failedRollback;
-    // The last failed try of ReopenAfterFailedRollback by a read for a request or the serving worker, and the
-    // RollbackRetryClock timestamp of its end; null until one fails after the swap's failure. Under the execution lock.
+    // The last failed try to reopen it by a read or the serving worker, and when it ended (RollbackRetryClock). Under the
+    // execution lock.
     private (Exception Error, long At)? _failedRetry;
     private bool _publishedRestorePending;
 
@@ -121,8 +96,8 @@ public sealed partial class ArkivChain : IDisposable
     private sealed record HeldBlock(ulong Number, byte[] Encoded, ArkivBlockResult Result)
     {
         /// <summary>
-        /// The block passed its import (<see cref="ArkivImport.Accept"/>) or is replayed from the chain: only then may an
-        /// adoption commit it. An import in progress, or one refused, leaves its hold unaccepted.
+        /// Whether the block passed its import (<see cref="ArkivImport.Accept"/>) or is replayed from the chain: only then may
+        /// an adoption commit it.
         /// </summary>
         public bool Accepted { get; set; }
     }
@@ -152,23 +127,18 @@ public sealed partial class ArkivChain : IDisposable
     }
 
     /// <summary>
-    /// How long after its failed try to reopen a store a failed swap left closed (<see cref="ReopenAfterFailedRollback"/>)
-    /// a read for a request, or the serving worker, throws that try's failure again instead of trying once more; a
-    /// failed try by either holds both back. A fault that lasts (a full disk, permissions, a damaged store) needs an
-    /// operator, so a few seconds more before the store reopens cost little, while without the pause each admitted
-    /// request that needs the closed native store would recover the journal, check the store directory and open the
-    /// store again, under the execution lock. Other operations that need the store try each time, and their failed
-    /// tries do not hold the reads back: a block's import, acceptance or build, as the consensus client sends blocks;
-    /// and the state sync runner each time it checks the open store against a published install (as it decides on the
-    /// install, at its start, while it waits for the install's header and in each round, and again before it asks each
-    /// peer for a manifest) and when it installs a copy. The store any of them reopens serves the reads too.
+    /// How long after a failed try to reopen a closed store (<see cref="ReopenAfterFailedRollback"/>) reads and the serving
+    /// worker get that failure again instead of another try.
     /// </summary>
+    /// <remarks>
+    /// What fails a reopen (a full disk, permissions, a damaged store) needs an operator, and each try holds the execution
+    /// lock. Imports, builds and state sync try each time.
+    /// </remarks>
     internal static readonly TimeSpan RollbackRetryInterval = TimeSpan.FromSeconds(5);
 
     /// <summary>
-    /// The clock whose timestamps <see cref="RollbackRetryInterval"/> is measured on, as elapsed time
-    /// (<see cref="TimeProvider.GetTimestamp"/>, <see cref="TimeProvider.GetElapsedTime(long)"/>), so a step of the
-    /// system's wall clock neither stretches nor cuts the pause.
+    /// The clock <see cref="RollbackRetryInterval"/> is measured on, as elapsed time: a step of the wall clock does not
+    /// change the pause.
     /// </summary>
     internal TimeProvider RollbackRetryClock { get; init; } = TimeProvider.System;
 
@@ -185,10 +155,8 @@ public sealed partial class ArkivChain : IDisposable
     /// <summary>Block 0's hash, with <see cref="GenesisRoot"/> in its header.</summary>
     public Hash256 GenesisHash { get; private set; } = Keccak.Zero;
 
-    /// <summary>
-    /// The head recorded in the managed arkiv database. After a restart over blocks that changed nothing, the store's own
-    /// head commit can hold an earlier block.
-    /// </summary>
+    /// <summary>The head recorded in the arkiv database.</summary>
+    /// <remarks>After a restart over blocks that changed nothing, the store's own head commit can hold an earlier block.</remarks>
     public (ulong Number, Hash256 Hash) Head
     {
         get
@@ -228,7 +196,7 @@ public sealed partial class ArkivChain : IDisposable
 
     private void OpenNative(bool recoverStartup = true)
     {
-        // A store opened again holds nothing: its holds were in the closed handle's memory, and no build runs over it.
+        // The holds were in the closed handle's memory.
         _held.Clear();
         EndBuilds("the store was opened again");
         Directory.CreateDirectory(_storeDirectory);
@@ -244,8 +212,7 @@ public sealed partial class ArkivChain : IDisposable
             if (recoverStartup && tag != GenesisHash) RefuseStoreBesideEmptyDatabase(tag);
             if (recoverStartup && _publishedRestorePending) CompletePublishedRestore(tag);
             if (recoverStartup) RecoverPending(tag);
-            // A swap's own reopen is checked once the swap publishes. The check can fail, so it comes before the rewind
-            // to genesis, which removes the entity history.
+            // Can fail, so it comes before the rewind to genesis, which removes the entity history.
             if (recoverStartup) CheckInstalledStore();
             if (recoverStartup && tag == GenesisHash) WriteHead(0, GenesisHash, clearUnknownHistory: false);
             if (recoverStartup) MarkUnrecordedHistory(tag);
@@ -296,14 +263,14 @@ public sealed partial class ArkivChain : IDisposable
         return BinaryPrimitives.ReadUInt64BigEndian(head) > 0;
     }
 
+    /// <summary>Finishes or undoes the store swap a stop interrupted, as its journal says.</summary>
     private void RecoverRestore()
     {
         _publishedRestorePending = false;
         byte[]? encoded = _db.Get(RestoreKey);
         if (encoded is null)
         {
-            // A staging directory is never a live store. It is safe to remove one left by a crash before the journal
-            // was persisted; a recorded non-genesis head is rejected by EnsureStoreCanBeOpened below.
+            // Without a journal nothing was renamed, so the staging was never the store.
             string abandonedStaging = RestoreStagingPath(_storeDirectory);
             if (Directory.Exists(abandonedStaging) && Directory.Exists(_storeDirectory)) Directory.Delete(abandonedStaging, recursive: true);
             return;
@@ -332,15 +299,14 @@ public sealed partial class ArkivChain : IDisposable
             {
                 throw new InvalidDataException("Arkiv: published restore still has a staging directory");
             }
-            // The journal and the backup stay through the directory check, until the store opens at the recorded head
-            // (CompletePublishedRestore), which then tries to remove the backup and clears the journal.
+            // The journal and the backup stay until the store opens at the recorded head (CompletePublishedRestore).
             _publishedRestorePending = true;
             return;
         }
 
         if (!backupExists)
         {
-            // No rename has happened yet. Discard only the uncommitted candidate and leave the live store untouched.
+            // Nothing was renamed yet: only the staging goes.
             if (!liveExists)
             {
                 throw new InvalidDataException(
@@ -351,8 +317,7 @@ public sealed partial class ArkivChain : IDisposable
             return;
         }
 
-        // A backup proves that the old store was preserved. If the new directory was already installed, move it back
-        // to staging first; the following steps are idempotent if this recovery itself is interrupted.
+        // The backup is the old store. Every step below can be repeated if this recovery is interrupted.
         if (liveExists)
         {
             if (stagingExists)
@@ -414,12 +379,8 @@ public sealed partial class ArkivChain : IDisposable
 
     internal string IncomingStoreDirectory => _storeDirectory + ".incoming";
 
-    /// <summary>
-    /// Executes <paramref name="block"/> on the store's head and, when <paramref name="commit"/> is set and its state
-    /// root is the header's, applies it: committed, or held until a block builds on it (<see cref="IArkivConfig.HoldHeadBlock"/>).
-    /// Throws <see cref="InvalidBlockException"/> for a block Arkiv refuses. The same as <see cref="BeginImport"/> accepted
-    /// at once, with nothing run in between.
-    /// </summary>
+    /// <summary>Starts the import of <paramref name="block"/> and accepts it at once.</summary>
+    /// <exception cref="InvalidBlockException">Arkiv refuses the block.</exception>
     public ArkivBlockResult Execute(Block block, bool commit)
     {
         if (block.IsGenesis) return ArkivBlockResult.Genesis(GenesisRoot);
@@ -433,14 +394,14 @@ public sealed partial class ArkivChain : IDisposable
     }
 
     /// <summary>
-    /// Starts the import of <paramref name="block"/>, adopting and publishing nothing of the block itself:
-    /// <see cref="ArkivImport.Accept"/> does that once the block has passed the rest of its import, as
-    /// <see cref="IArkivConfig.HoldHeadBlock"/> says; disposing the import without it refuses the block. A cached
-    /// result answers without executing, except to a committing run whose parent is the store's head. Otherwise a
-    /// read-only run executes over the store's committed head only, and a committing run first brings the store to the
-    /// block's parent (which can adopt an accepted held ancestor, replay blocks or restore a store copy) and holds the
-    /// block there. Throws <see cref="InvalidBlockException"/> for a block Arkiv refuses.
+    /// Executes <paramref name="block"/> and, with <paramref name="commit"/>, holds it over its parent until
+    /// <see cref="ArkivImport.Accept"/> adopts it; disposing the import without that refuses the block.
     /// </summary>
+    /// <remarks>
+    /// A cached result answers without executing, except for a committing run over the store's head. A committing run first
+    /// brings the store to the block's parent; a read-only one executes over the committed head only.
+    /// </remarks>
+    /// <exception cref="InvalidBlockException">Arkiv refuses the block.</exception>
     public ArkivImport BeginImport(Block block, bool commit)
     {
         if (block.IsGenesis) return new ArkivImport(this, block, ArkivBlockResult.Genesis(GenesisRoot), held: false);
@@ -457,9 +418,8 @@ public sealed partial class ArkivChain : IDisposable
 
     internal static void RefuseWithdrawals(Block block)
     {
-        // arkiv-reth refuses any block carrying consensus-layer withdrawals (ArkivPayloadValidator): a withdrawal credits
-        // an account outside Arkiv's executor, so GolemDB's balance would never see it. Refused here as there, before
-        // anything runs, or the two clients would part ways on such a block.
+        // As arkiv-reth does (ArkivPayloadValidator): a withdrawal credits an account outside Arkiv's executor, so
+        // GolemDB's balance would never see it.
         if (block.Withdrawals is { Length: > 0 } withdrawals)
         {
             throw new InvalidBlockException(block, $"Arkiv does not support consensus-layer withdrawals; the block carries {withdrawals.Length}");
@@ -467,10 +427,10 @@ public sealed partial class ArkivChain : IDisposable
     }
 
     /// <summary>
-    /// Adopts the block an import held, as <see cref="IArkivConfig.HoldHeadBlock"/> says (committed now, or kept held,
-    /// its result beside the store, until a child adopts it). A store opened again since the execution (a restore, an
-    /// install) no longer holds it: the block runs again first.
+    /// Adopts the block an import held: committed now or, with <see cref="IArkivConfig.HoldHeadBlock"/>, kept held until a
+    /// child adopts it.
     /// </summary>
+    /// <remarks>A store opened again since the execution no longer holds the block, so it runs again first.</remarks>
     internal void AcceptImport(Block block)
     {
         lock (_lock)
@@ -480,18 +440,17 @@ public sealed partial class ArkivChain : IDisposable
             if (Head.Hash == block.Hash) return;
             HeldBlock held = HoldForImport(block);
             held.Accepted = true;
-            // Kept beside the store, not durably, until a child adopts the block (TryAdopt stages it then).
+            // Not durable until a child adopts the block (TryAdopt stages it then).
             if (_config.HoldHeadBlock) _db.PutSpan(Key(ResultPrefix, block.Hash!.Bytes), held.Encoded);
             else AdoptHeld(block.Header, held);
         }
     }
 
-    /// <summary>
-    /// The cached result of a block the store has gone past, answered without executing the block again. The block
-    /// right above the recorded head is not adopted, so a result cached for it (an adoption the store never took, an
-    /// earlier branch's) proves nothing about the store: it is executed, or answered from its live hold. A read-only
-    /// run takes any cached result.
-    /// </summary>
+    /// <summary>The cached result of a block the store has gone past, answered without executing it again.</summary>
+    /// <remarks>
+    /// A committing run does not take it for the block right above the recorded head: a result cached for that one, by an
+    /// adoption the store never took or on an earlier branch, proves nothing about the store.
+    /// </remarks>
     private bool TryGetReplayed(Block block, bool commit, out ArkivBlockResult result)
     {
         result = null!;
@@ -550,11 +509,11 @@ public sealed partial class ArkivChain : IDisposable
         return held;
     }
 
-    /// <summary>
-    /// A read-only run over the store's committed head. The store moves only forward, so a block on any other parent
-    /// is not served by adopting, replaying or restoring toward it: that state is not at hand here, reported as
-    /// <see cref="ArkivStatus.NotOnHead"/>, a local unavailability, not a refusal of the block.
-    /// </summary>
+    /// <summary>A read-only run over the store's committed head.</summary>
+    /// <remarks>
+    /// The store moves only forward, so a block on any other parent fails with <see cref="ArkivStatus.NotOnHead"/>: a state
+    /// not at hand here, not a refusal of the block.
+    /// </remarks>
     private ArkivBlockResult DryRun(Block block)
     {
         try
@@ -569,8 +528,8 @@ public sealed partial class ArkivChain : IDisposable
     }
 
     /// <summary>
-    /// The store's hold of <paramref name="block"/>: the one it still has (an earlier attempt's, refused or failed after
-    /// the execution, is not executed again), or a new execution over the block's parent.
+    /// The store's hold of <paramref name="block"/>: the one it still has from an earlier attempt, or a new execution over
+    /// the block's parent.
     /// </summary>
     private HeldBlock HoldForImport(Block block)
     {
@@ -628,8 +587,7 @@ public sealed partial class ArkivChain : IDisposable
             batch.Set(HeadKey, HeadValue(number, hash));
             batch.Set(PendingKey, null);
         }
-        // The operator turned history off, so this is Info. The reason is formatted only for a new or earlier cutoff,
-        // whether or not Info is enabled.
+        // The operator turned history off, so this is Info. Checked here too, so the reason is formatted only to be logged.
         if (IsNewCutoff(unknownBefore, unknownAfter))
         {
             ReportEntityHistoryCutoff(unknownBefore, unknownAfter, $"{nameof(IArkivConfig.EntityHistory)} is off, so block {number}'s entity changes are not archived", warn: false);
@@ -658,10 +616,8 @@ public sealed partial class ArkivChain : IDisposable
     }
 
     /// <summary>
-    /// Commits <paramref name="header"/>'s block if the store holds it over its head; false when it does not (this
-    /// handle never held it, or an adoption dropped it), with nothing written: the caller executes the block then. A
-    /// cached result alone is not a hold, and a hold whose import was not accepted (in progress, or refused) is never
-    /// adopted.
+    /// Commits <paramref name="header"/>'s block if the store holds it over its head; false when it does not, and the
+    /// caller executes the block then.
     /// </summary>
     private bool TryAdopt(BlockHeader header)
     {
@@ -683,8 +639,7 @@ public sealed partial class ArkivChain : IDisposable
 
     private void Adopt(BlockHeader header, ArkivBlockResult result)
     {
-        // The native head moves before the recorded one: the installed store's block is not reported as the store's
-        // from here (InstalledPeerStore), whether or not the adoption is recorded, until a store is checked again.
+        // Withdrawn before the native head moves, whether or not the adoption is then recorded.
         _installedStore = null;
         try
         {
@@ -710,12 +665,10 @@ public sealed partial class ArkivChain : IDisposable
         }
     }
 
-    /// <summary>
-    /// The block the store's live native head names (<see cref="NativeHeadHash"/>, not the tag of its persisted commit),
-    /// from the store itself. While the store is open it follows blocks that changed nothing, which only its memory
-    /// holds; on reopen it can be behind the recorded managed head, which counts such blocks. A head the block tree
-    /// knows is recorded.
-    /// </summary>
+    /// <summary>Records the block the store's live native head names, if the block tree knows it.</summary>
+    /// <remarks>
+    /// The live head follows blocks that changed nothing in memory only, so after a reopen it can be behind the recorded one.
+    /// </remarks>
     /// <returns>Whether the store's head differed from the recorded one.</returns>
     private bool ReadHeadFromStore()
     {
@@ -768,9 +721,8 @@ public sealed partial class ArkivChain : IDisposable
             executed++;
         }
         if (executed == 0) return;
-        // A held block lives in the store's memory only, so after a restart the canonical child held over the recorded
-        // head runs again: expected in hold mode. Anything more (a longer replay, a restore, a head the store did not
-        // record, a block off the canonical chain, or any replay with holding off) still warns.
+        // After a restart the canonical child held over the recorded head runs again: expected in hold mode. Anything more
+        // warns.
         if (_config.HoldHeadBlock && executed == 1 && ancestry.Count == 1 && !restored && !headCorrected && tree.IsMainChain(ancestry[0]))
         {
             if (_logger.IsInfo) _logger.Info($"Arkiv: block {ancestry[0].ToString(BlockHeader.Format.Short)}, held over the store's head before it was opened again, executed again from the block tree");
@@ -822,10 +774,8 @@ public sealed partial class ArkivChain : IDisposable
         Hash256 actualTag = nativeTag ?? NativeHeadHash(ArkivNative.Head(_handle));
         if (actualTag != hash)
         {
-            // The store never took the block: the intent is withdrawn. Its result row stays, since an earlier adoption
-            // may have archived it (a replay after a restore). A committing run of that block over the recorded head
-            // never takes it as its answer (it executes, or adopts its live hold; see TryGetReplayed), but a read-only
-            // run can, and so can a committing run once the store's head is no longer the block's parent.
+            // The store never took the block, so the intent is withdrawn. Its result row stays: an earlier adoption may have
+            // archived it (a replay after a restore).
             ClearPending();
             return;
         }
@@ -862,10 +812,8 @@ public sealed partial class ArkivChain : IDisposable
         return new Hash256(head.Slice(sizeof(ulong) + Hash256.Size, Hash256.Size));
     }
 
-    /// <summary>
-    /// The block the native head commit is tagged with: what the store's files hold, and so what a copy of them reopens
-    /// at. After a block that changed nothing it is older than <see cref="NativeHeadHash"/>, which names that block.
-    /// </summary>
+    /// <summary>The block the store's files hold, and so what a copy of them reopens at.</summary>
+    /// <remarks>After a block that changed nothing it is older than <see cref="NativeHeadHash"/>, which names that block.</remarks>
     private static Hash256 NativeCommittedHash(ReadOnlySpan<byte> head)
     {
         if (head.Length < sizeof(ulong) + 3 * Hash256.Size)
@@ -901,12 +849,11 @@ public sealed partial class ArkivChain : IDisposable
         }
     }
 
-    /// <summary>
-    /// Opens a native build of the block <paramref name="header"/> describes, over the store's head (its parent). Each
-    /// call on the session runs under the execution lock, so it never overlaps an import, an adoption, a restore or a
-    /// close; an adoption, a reopen or a close of the store ends the session (aborted natively), and its next call
-    /// fails locally with <see cref="ArkivStatus.Internal"/>.
-    /// </summary>
+    /// <summary>Opens a native build of the block <paramref name="header"/> describes, over the store's head (its parent).</summary>
+    /// <remarks>
+    /// Each call on the session runs under the execution lock. An adoption, a reopen or a close of the store ends the
+    /// session, and its next call fails with <see cref="ArkivStatus.Internal"/>.
+    /// </remarks>
     public ArkivBuildSession OpenBuildSession(BlockHeader header)
     {
         lock (_lock)
@@ -974,32 +921,26 @@ public sealed partial class ArkivChain : IDisposable
 
     // ---- state root map -------------------------------------------------------------------------------------------
 
-    /// <summary>
-    /// Records that block <paramref name="blockHash"/> has local account trie root <paramref name="trieRoot"/>, persisted
-    /// at once. The mapping is cached only once written, so a failed write leaves nothing that reads as persisted; and
-    /// the write and its caching are one step for every other writer of the map and for a lookup filling the cache from
-    /// the database, so two writes of one block's mapping leave the cache with the value written last.
-    /// </summary>
+    /// <summary>Records the local account trie root of block <paramref name="blockHash"/>, persisted at once.</summary>
+    /// <remarks>
+    /// It is cached only once written, both under one lock, so the cache ends with the value written last.
+    /// </remarks>
     public void MapRoot(Hash256 blockHash, Hash256 trieRoot)
     {
         lock (_stagedLock) WriteRoot(blockHash, trieRoot);
     }
 
     /// <summary>
-    /// Stages that block <paramref name="blockHash"/>, not accepted yet, has local account trie root
-    /// <paramref name="trieRoot"/>: persisted only by <see cref="AcceptRoot"/>, dropped by <see cref="DiscardRoot"/> and
-    /// by a restart. <see cref="TrieRootOf"/> reads it unless it has a persisted mapping of the block cached. Staging the
-    /// block again replaces its mapping.
+    /// Stages the local account trie root of block <paramref name="blockHash"/>, not accepted yet, until
+    /// <see cref="AcceptRoot"/> persists it or <see cref="DiscardRoot"/> drops it.
     /// </summary>
     public void StageRoot(Hash256 blockHash, Hash256 trieRoot)
     {
         lock (_stagedLock) _stagedRoots[blockHash] = trieRoot;
     }
 
-    /// <summary>
-    /// Persists the mapping staged for <paramref name="blockHash"/>, as <see cref="MapRoot"/> does; false when none is
-    /// staged. The mapping stays staged until it is written, so after a failed write a later call writes it.
-    /// </summary>
+    /// <summary>Persists the mapping staged for <paramref name="blockHash"/>; false when none is staged.</summary>
+    /// <remarks>It stays staged until it is written, so a later call retries a failed write.</remarks>
     public bool AcceptRoot(Hash256 blockHash)
     {
         lock (_stagedLock)
@@ -1016,9 +957,8 @@ public sealed partial class ArkivChain : IDisposable
         lock (_stagedLock) return _stagedRoots.Remove(blockHash);
     }
 
-    // Under _stagedLock: written, then cached. The installed store's identity (InstalledPeerStore) then names the root
-    // written last for its block, as a start reads it (CheckInstalledStore); it is replaced only while it is still the
-    // one read here, so a withdrawal in between (Adopt) stands.
+    // Under _stagedLock. The installed store's identity names the root written last for its block; it is replaced only
+    // while it is still the one read here, so a withdrawal in between (Adopt) stands.
     private void WriteRoot(Hash256 blockHash, Hash256 trieRoot)
     {
         _db.PutSpan(Key(RootPrefix, blockHash.Bytes), trieRoot.Bytes);
@@ -1030,10 +970,10 @@ public sealed partial class ArkivChain : IDisposable
     }
 
     /// <summary>
-    /// The local account trie root of the block <paramref name="blockHash"/> names, if this node processed that block:
-    /// a persisted mapping this process has cached, else the staged one, else the written one. Keyed by block hash, not
-    /// by GolemDB root: sibling blocks can share a GolemDB root and still have their own trie roots.
+    /// The local account trie root of block <paramref name="blockHash"/>, if this node processed it: the cached mapping,
+    /// else the staged one, else the written one.
     /// </summary>
+    /// <remarks>Keyed by block hash: sibling blocks can share a GolemDB root and still have their own trie roots.</remarks>
     public Hash256? TrieRootOf(Hash256? blockHash)
     {
         if (blockHash is null) return null;
@@ -1067,11 +1007,11 @@ public sealed partial class ArkivChain : IDisposable
         WriteGathered(writes);
     }
 
-    /// <summary>
-    /// Writes <paramref name="writes"/> in one batch. A write that fails while the batch is filled clears it before it is
-    /// disposed, so the production database's batch (RocksDB's), which applies its writes when it is disposed, writes
-    /// none of them; a batch that writes each change at once (MemDb's, the read-only overlay's) keeps those before it.
-    /// </summary>
+    /// <summary>Writes <paramref name="writes"/> in one batch, cleared if filling it fails.</summary>
+    /// <remarks>
+    /// RocksDB's batch applies its writes when it is disposed, so none of them is written then; a batch that writes each
+    /// change at once (MemDb's, the read-only overlay's) keeps those before the failure.
+    /// </remarks>
     private void WriteGathered(GatheredWrites writes)
     {
         using IWriteBatch batch = _db.StartWriteBatch();
@@ -1086,46 +1026,25 @@ public sealed partial class ArkivChain : IDisposable
         }
     }
 
-    /// <param name="followed">
-    /// A block that must still be on the chain this node follows once every write is prepared, just before the batch
-    /// opens (<see cref="InstallStore"/>'s last check); otherwise nothing is written and this throws
-    /// <see cref="InvalidOperationException"/>.
-    /// </param>
-    /// <param name="ensureWanted">
-    /// Called after <paramref name="followed"/>'s check, before the batch opens: by throwing, it refuses the publication,
-    /// and nothing is written.
-    /// </param>
+    /// <summary>
+    /// Records the store a swap put in place, with the journal's published phase, in one batch: its head, the entity
+    /// history and, for a peer install, the local trie root.
+    /// </summary>
+    /// <param name="followed">A block that must still be on the followed chain just before the batch opens, or nothing is written.</param>
+    /// <param name="ensureWanted">Called after <paramref name="followed"/>'s check: by throwing, it refuses the publication with nothing written.</param>
     private void PublishReplacementHead(ulong number, Hash256 hash, Hash256? trieRoot, EntityHistoryRepair historyRepair, string cutoffReason,
         BlockHeader? followed = null, Action? ensureWanted = null)
     {
         ulong? unknownBefore = UnknownEntityHistoryFrom();
-        // Every read the publication needs (the scan of the entity archive) runs before its batch opens: a batch some
-        // databases give (MemDb's, the read-only overlay's) writes each change at once and cannot drop it, so a read
-        // failing inside the batch would leave part of the publication written. A write failing inside the batch on
-        // such a database still leaves the ones before it.
+        // Every read comes before the batch: one that writes each change at once (see WriteGathered) could not drop them.
         GatheredWrites writes = new();
         ApplyEntityHistoryRepair(writes, historyRepair);
         WriteHead(writes, number, hash, truncateEntityHistory: false);
-        // The scan above reads the whole database, so a forkchoice change can land during it: checked after it.
+        // The scan above reads the whole database, so a forkchoice change can land during it.
         if (followed is not null) EnsureCanonical(followed);
         ensureWanted?.Invoke();
-        // The block's mapping is written, cached and made durable under the lock that every other writer of the map and
-        // every lookup filling the cache from the database take (WriteRoot, TrieRootOf), so no other write of a mapping
-        // or fill of the cache lands in between. The cache and the store a failure's recovery keeps are settled apart.
-        // The cache: once the whole batch is written, its root enters the cache, before the WAL sync; a batch that
-        // fails leaves the cache as it was. The store: recovery keeps the one the journal names as the database reads
-        // it then (below). The production database's batch (RocksDB's) applies its writes when it is disposed: a
-        // failure while it is filled clears it before disposal, so none of it is written, and the WAL sync can still
-        // fail after it is applied. A batch that writes each change at once (MemDb's, the read-only overlay's) keeps
-        // the writes made before a failure, which can include this root and the journal's published phase, while the
-        // cache still holds the old mapping. The lock is taken after the checks above and inside the execution lock;
-        // no holder of it takes the execution lock.
-        // That value is the one written last, not always the install's. An acceptance of the block, by an import that
-        // ran on the store this swap replaces, writes its own mapping over the install's when it comes after this step,
-        // and PublishedInstall then reads no install, unless the two roots are equal; one that came before is written
-        // over here. The two roots hold the
-        // same balances and nonces, read from the same GolemDB state at the block; the imported one also holds the
-        // storage the block's system calls wrote, which the install's trie, built from the accounts alone, does not.
+        // The mapping is written, cached and synced under the lock every other writer of the map takes. It is cached before
+        // the sync: when that fails, the journal reads as published, so the recovery keeps the new store and this mapping.
         lock (_stagedLock)
         {
             using (IWriteBatch batch = _db.StartWriteBatch())
@@ -1146,20 +1065,6 @@ public sealed partial class ArkivChain : IDisposable
                     throw;
                 }
             }
-            // The cache follows the step's outcome, not a comparison of root values: it is set once the batch is
-            // written, before the sync. A sync that fails after it leaves the batch written and the journal reading as
-            // published, so the failure's recovery keeps the new store and this mapping, which a lookup then reads in
-            // place of an older one and of one staged for the block (an import of it not accepted yet), as after a
-            // publication that succeeded. A step that fails before this point leaves the cache as it was. The store its
-            // recovery keeps is the one the journal names: the old store while the journal reads pending, and the new
-            // store once it reads published, as it already can after a failure that comes after the journal's write on
-            // a database whose batch writes each change at once. A failure before the root is written leaves the block
-            // looked up as before, whatever mapping of it the database already holds, the install's root or another. A
-            // failure after it, on a database whose batch writes each change at once, leaves this root written but not
-            // cached, whichever store is kept: a cached mapping of the block is still read until it is evicted, and a
-            // lookup without one reads a mapping staged for the block first, then this root. The entry is read while
-            // the bounded cache keeps it: once it is evicted, a
-            // mapping staged for the block is read before the written one again, as after any write of a mapping.
             if (trieRoot is not null) _roots.Set(hash, trieRoot);
             _db.SyncWal();
         }
@@ -1167,12 +1072,7 @@ public sealed partial class ArkivChain : IDisposable
         ReportEntityHistoryCutoff(unknownBefore, historyRepair.UnknownFrom, cutoffReason, warn: _config.EntityHistory);
     }
 
-    /// <summary>
-    /// Writes gathered in memory for one batch, so that the reads they come from all succeed before the batch opens.
-    /// Used by store swaps, which rewrite at most the entity archive's changed rows, and by the recorded head's writes,
-    /// whose largest is a rewind's removal of the entity history above the new head: the batch holds the same writes once
-    /// it is filled, so the list is worth its memory.
-    /// </summary>
+    /// <summary>Writes gathered in memory for one batch, so that every read they come from succeeds before it opens.</summary>
     private sealed class GatheredWrites : IWriteBatch
     {
         private readonly List<(byte[] Key, byte[]? Value, WriteFlags Flags)> _writes = [];

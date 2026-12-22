@@ -30,6 +30,10 @@ public sealed partial class ArkivChain
         ReportEntityHistoryCutoff(unknown, 1, "the store is past genesis, but the arkiv database records no head beyond it");
     }
 
+    /// <summary>
+    /// What a restore of the copy at <paramref name="actualHead"/> does to the archive: rows above the common ancestor of the
+    /// two branches go, and the copy's own blocks are recorded again from their cached results, up to the first one missing.
+    /// </summary>
     private EntityHistoryRepair BuildEntityHistoryRepair(Hash256 previousManagedHash, BlockHeader actualHead, IBlockTree tree)
     {
         ulong? previousUnknown = UnknownEntityHistoryFrom();
@@ -101,6 +105,7 @@ public sealed partial class ArkivChain
         return new EntityHistoryRepair(common.Number, [], unknown);
     }
 
+    /// <summary>The cached result of the block <paramref name="header"/> describes, if it decodes and reaches the header's state root.</summary>
     private bool TryGetCachedEntities(BlockHeader header, Hash256 hash, out ArkivBlockResult result)
     {
         result = null!;
@@ -168,6 +173,7 @@ public sealed partial class ArkivChain
     private static ulong EarliestUnknown(ulong? existing, ulong candidate) =>
         existing is { } value ? Math.Min(value, candidate) : candidate;
 
+    /// <summary>The first block whose entity history is unknown, or null when none is; 0 for a malformed row.</summary>
     private ulong? UnknownEntityHistoryFrom()
     {
         byte[]? encoded = _db.Get(UnknownEntityHistoryKey);
@@ -175,6 +181,7 @@ public sealed partial class ArkivChain
         return encoded.Length == sizeof(ulong) ? BinaryPrimitives.ReadUInt64BigEndian(encoded) : 0;
     }
 
+    /// <summary>Writes <paramref name="repair"/>: rows above the height it preserves go, and its suffix's take their place.</summary>
     private void ApplyEntityHistoryRepair(IWriteBatch batch, EntityHistoryRepair repair)
     {
         Dictionary<Hash256, List<(ulong Number, byte[]? Json)>> events = [];
@@ -295,11 +302,7 @@ public sealed partial class ArkivChain
         return (true, JsonDocument.Parse(json).RootElement.Clone());
     }
 
-    internal bool IsEntityHistoryUnavailable(ulong number)
-    {
-        if (!_config.EntityHistory) return true;
-        byte[]? encoded = _db.Get(UnknownEntityHistoryKey);
-        if (encoded is null) return false;
-        return encoded.Length != sizeof(ulong) || number >= BinaryPrimitives.ReadUInt64BigEndian(encoded);
-    }
+    /// <summary>Whether the archive cannot answer for block <paramref name="number"/>: history is off, or unknown from there or before.</summary>
+    internal bool IsEntityHistoryUnavailable(ulong number) =>
+        !_config.EntityHistory || UnknownEntityHistoryFrom() is { } unknown && number >= unknown;
 }
