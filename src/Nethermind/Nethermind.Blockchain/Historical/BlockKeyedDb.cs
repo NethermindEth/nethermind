@@ -147,6 +147,9 @@ public sealed class BlockKeyedDb(IDb db) : IBlockKeyedStore
 
     public void Flush() => db.FlushOrThrow();
 
+    /// <summary>Syncs the write-ahead log, without flushing the memtables.</summary>
+    public void FlushWal() => db.Flush(onlyWal: true);
+
     // A nonzero native lease keeps the pointer valid until disposal.
     private sealed unsafe class PinnedMemory(IReadOnlyNativeKeyValueStore db, nint handle, ReadOnlySpan<byte> bytes) : MemoryManager<byte>
     {

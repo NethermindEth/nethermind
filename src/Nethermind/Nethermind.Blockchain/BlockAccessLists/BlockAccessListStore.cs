@@ -23,7 +23,6 @@ public class BlockAccessListStore : IBlockAccessListStore
     /// <inheritdoc/>
     public Lock WriteLock { get; } = new();
 
-    private readonly IDb _balDb;
     private readonly BlockKeyedDb _bals;
     private readonly IHistoricalBlobStore _historicalBals;
     private readonly BlockAccessListDecoder _balDecoder;
@@ -37,7 +36,6 @@ public class BlockAccessListStore : IBlockAccessListStore
         IDeferredBlockDataWriter? deferredWriter = null,
         IStatePersistenceBarrier? persistenceBarrier = null)
     {
-        _balDb = balDb;
         _bals = new BlockKeyedDb(balDb);
         _historicalBals = historicalBals;
         _balDecoder = decoder ?? new();
@@ -45,7 +43,7 @@ public class BlockAccessListStore : IBlockAccessListStore
         if (deferredWriter is { Enabled: true })
         {
             _pending = new DeferredWriteOverlay<byte[]>(deferredWriter, (number, hash, rlp) => InsertToDb(number, hash, rlp));
-            (persistenceBarrier ?? NullStatePersistenceBarrier.Instance).RegisterFlush(() => _balDb.Flush(onlyWal: true));
+            (persistenceBarrier ?? NullStatePersistenceBarrier.Instance).RegisterFlush(_bals.FlushWal);
         }
     }
 
