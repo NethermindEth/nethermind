@@ -19,7 +19,8 @@ namespace Nethermind.Xdc;
 internal class XdcSealValidator(
     IMasternodesCalculator masternodesCalculator,
     IEpochSwitchManager epochSwitchManager,
-    ISpecProvider specProvider) : ISealValidator
+    ISpecProvider specProvider,
+    XdcChainSpecEngineParameters? parameters = null) : ISealValidator
 {
     private readonly EthereumEcdsa _ethereumEcdsa = new(0); //Ignore chainId since we don't sign transactions here
 
@@ -39,6 +40,12 @@ internal class XdcSealValidator(
     {
         if (header is not XdcBlockHeader xdcHeader)
             throw new ArgumentException($"Only type of {nameof(XdcBlockHeader)} is allowed, but got type {header.GetType().Name}.", nameof(header));
+        if (!HasValidSealEncoding(xdcHeader))
+        {
+            error = "Invalid block seal encoding.";
+            return false;
+        }
+
         if (xdcHeader.ExtraConsensusData is null)
         {
             error = "ExtraData doesn't contain required consensus data.";
@@ -140,6 +147,7 @@ internal class XdcSealValidator(
             throw new ArgumentException($"Only type of {nameof(XdcBlockHeader)} is allowed, but got type {header.GetType().Name}.", nameof(header));
         if (xdcHeader.Number == 0)
             return true;
+        if (!HasValidSealEncoding(xdcHeader)) return false;
         if (header.Author is null)
         {
             // XDPoSChain recovers the seal with plain Ecrecover: no low-S rule, and no signer from a recovery byte above 1.
@@ -155,4 +163,9 @@ internal class XdcSealValidator(
         }
         return xdcHeader.Beneficiary == xdcHeader.Author;
     }
+
+    private bool HasValidSealEncoding(XdcBlockHeader header)
+        => parameters?.CanonicalSealTransition is not { } transition
+            || header.Number < transition
+            || header.Validator is { Length: Signature.Size } validator && validator[^1] <= 1;
 }
