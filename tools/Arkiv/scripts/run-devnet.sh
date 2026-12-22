@@ -4,9 +4,9 @@
 # (chain 1337, the Hardhat test accounts funded) with Rabdi's genesis predeploys added (the Prague system calls need
 # them) and Osaka left out (Rabdi runs Prague). Blocks are then built and fed to both with tools/devnet_build.py.
 #
-# Environment: ARKIV_DEV_GENESIS (arkiv's genesis/dev.json), NETHERMIND (the Runner output directory, built with the Arkiv native library),
-# ARKIV_RETH (the arkiv-reth binary). Ports: NM_RPC 38545,
-# NM_ENGINE 38551, NM_P2P 31303, RETH_RPC 18645, RETH_ENGINE 18651, RETH_P2P 31304.
+# Environment: ARKIV_DEV_GENESIS (arkiv's genesis/dev.json), NETHERMIND (the Runner's output directory), ARKIV_RETH (the
+# arkiv-reth binary). Ports: NM_RPC 38545, NM_ENGINE 38551, NM_P2P 31303, RETH_RPC 18645, RETH_ENGINE 18651,
+# RETH_P2P 31304.
 set -euo pipefail
 data=$(realpath -m "$1"); mkdir -p "$data"/{nm,reth}
 : "${ARKIV_DEV_GENESIS:?}" "${NETHERMIND:?}" "${ARKIV_RETH:?}"
