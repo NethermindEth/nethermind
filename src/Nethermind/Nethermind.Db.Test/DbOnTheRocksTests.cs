@@ -1397,6 +1397,37 @@ namespace Nethermind.Db.Test
         }
 
         [Test]
+        public void Repair_logs_the_table_files_it_moved_to_lost()
+        {
+            string fullPath = DbOnTheRocks.GetFullDbPath(DbPath, DbPath);
+            DbSettings settings = GetRocksDbSettings(DbPath, "test");
+            using (IDb db = new TestRocksDbFactory(_rocksdbConfigFactory, new DbConfig(), LimboLogs.Instance, DbPath, new RealFileSystem()).CreateDb(settings))
+            {
+                db.Set(TestItem.KeccakA, [1, 2, 3]);
+                db.Flush();
+            }
+
+            string tablePath = Directory.GetFiles(fullPath, "*.sst").Single();
+            string table = Path.GetFileName(tablePath);
+            // Garble the whole table so repair cannot read it, like the flipped metaindex byte in #17142.
+            File.WriteAllBytes(tablePath, Enumerable.Repeat((byte)0xFF, (int)new FileInfo(tablePath).Length).ToArray());
+            File.WriteAllText(Path.Join(fullPath, "corrupt.marker"), "marker");
+
+            TestLogger logger = new();
+            using IDb repaired = new TestRocksDbFactory(_rocksdbConfigFactory, new DbConfig(), new OneLoggerLogManager(new ILogger(logger)), DbPath, new RealFileSystem()).CreateDb(settings);
+
+            string lost = Path.Join(fullPath, "lost");
+            string[] logs = logger.GetSnapshot();
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(File.Exists(Path.Join(lost, table)), Is.True, "RocksDB repair should move the unreadable table to lost/");
+                Assert.That(repaired.Get(TestItem.KeccakA), Is.Null, "the key in the dropped table should be gone");
+                Assert.That(logs.Any(log => log.Contains(lost) && log.Contains(table)), Is.True,
+                    $"no log names {table} under {lost}:{Environment.NewLine}{string.Join(Environment.NewLine, logs)}");
+            }
+        }
+
+        [Test]
         public void TestExtractOptions()
         {
             string options = "compression=kSnappyCompression;optimize_filters_for_hits=true;optimize_filters_for_hits=false;memtable_whole_key_filtering=true;memtable_prefix_bloom_size_ratio=0.02;advise_random_on_open=true;block_based_table_factory.block_size=16000;block_based_table_factory.pin_l0_filter_and_index_blocks_in_cache=true;block_based_table_factory.cache_index_and_filter_blocks_with_high_priority=true;block_based_table_factory.format_version=5;block_based_table_factory.index_type=kTwoLevelIndexSearch;block_based_table_factory.partition_filters=true;block_based_table_factory.metadata_block_size=4096;";

@@ -140,6 +140,15 @@ public class RocksDbFactory : IDbFactory
 
             if (_logger.IsDebug) _logger.Debug($"Loading DB {name,-13} from {fullPath} with max memory footprint of {accounting.MaxSize / 1000 / 1000,5} MB");
             bool wasRepairedOnOpen = RepairIfCorrupted(settings, fullPath, dbOptions);
+            if (wasRepairedOnOpen && settings.RefuseToOpenAfterRepair)
+            {
+                throw new InvalidConfigurationException(
+                    $"The {name} DB at {fullPath} was repaired by RocksDB after corruption. Repair drops every table file it cannot read (moving it to {LostPath(fullPath)}), " +
+                    $"which can leave blocks below the head missing, and sync does not download them again. Resync the node from an empty database, " +
+                    $"or delete {RocksDbInstance.RepairedMarkerPath(fullPath)} to run on the repaired data.",
+                    ExitCodes.DbCorruption);
+            }
+
             RocksDb db = DoOpen(fullPath, dbOptions, columnFamilies);
             if (accounting.MemoryPressure > 0) GC.AddMemoryPressure(accounting.MemoryPressure);
 
@@ -213,12 +222,15 @@ public class RocksDbFactory : IDbFactory
     {
         string corruptMarker = RocksDbInstance.CorruptMarkerPath(fullPath);
         string repairedMarker = RocksDbInstance.RepairedMarkerPath(fullPath);
-        bool persistRepairMarker = settings.PersistRepairMarkerUntilAcknowledged;
+        bool persistRepairMarker = settings.PersistRepairMarkerUntilAcknowledged || settings.RefuseToOpenAfterRepair;
 
         if (_fileSystem.File.Exists(corruptMarker))
         {
             if (_logger.IsWarn) _logger.Warn($"Corrupted DB marker detected for db {fullPath}. Attempting repair...");
+            string lostPath = LostPath(fullPath);
+            HashSet<string> lostBefore = ListFileNames(lostPath);
             RepairDb(dbOptions, fullPath);
+            LogFilesMovedToLost(lostPath, lostBefore);
 
             if (persistRepairMarker)
             {
@@ -235,6 +247,34 @@ public class RocksDbFactory : IDbFactory
         }
 
         return persistRepairMarker && _fileSystem.File.Exists(repairedMarker);
+    }
+
+    /// <summary>Where RocksDB repair archives the files it replaces or cannot read.</summary>
+    private static string LostPath(string fullPath) => Path.Join(fullPath, "lost");
+
+    private HashSet<string> ListFileNames(string directory) =>
+        _fileSystem.Directory.Exists(directory)
+            ? _fileSystem.Directory.EnumerateFiles(directory).Select(static path => Path.GetFileName(path)).ToHashSet(StringComparer.Ordinal)
+            : [];
+
+    // Repair always archives the old MANIFEST and the WAL files it replayed. A table file (.sst) among them is one
+    // it could not read, so its keys are gone from the repaired DB.
+    private void LogFilesMovedToLost(string lostPath, HashSet<string> before)
+    {
+        if (!_logger.IsWarn) return;
+
+        string[] moved = [.. ListFileNames(lostPath).Where(name => !before.Contains(name)).Order(StringComparer.Ordinal)];
+        if (moved.Length == 0)
+        {
+            _logger.Warn($"Repair moved no files to {lostPath}.");
+            return;
+        }
+
+        int tables = moved.Count(static name => name.EndsWith(".sst", StringComparison.Ordinal));
+        string files = string.Join(", ", moved.Select(name => $"{name} ({_fileSystem.FileInfo.New(Path.Join(lostPath, name)).Length} B)"));
+        _logger.Warn(tables == 0
+            ? $"Repair moved {moved.Length} file(s) to {lostPath}: {files}."
+            : $"Repair moved {moved.Length} file(s) to {lostPath}: {files}. The keys in the {tables} table file(s) (.sst) are no longer in the DB.");
     }
 
     private void WarmupFile(string name, string basePath, RocksDb db)

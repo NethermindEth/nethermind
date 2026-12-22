@@ -60,14 +60,14 @@ public class DbModule(
             .AddDatabase(DbNames.State)
             .AddDatabase(DbNames.Code)
             .AddDatabase(DbNames.Metadata)
-            .AddDatabase(DbNames.BlockNumbers)
+            .AddDatabase(DbNames.BlockNumbers, RefuseToOpenAfterRepair)
             .AddDatabase(DbNames.BadBlocks)
-            .AddDatabase(DbNames.Blocks)
-            .AddDatabase(DbNames.Headers)
-            .AddDatabase(DbNames.BlockInfos)
+            .AddDatabase(DbNames.Blocks, RefuseToOpenAfterRepair)
+            .AddDatabase(DbNames.Headers, RefuseToOpenAfterRepair)
+            .AddDatabase(DbNames.BlockInfos, RefuseToOpenAfterRepair)
             .AddDatabase(DbNames.BlockAccessLists)
 
-            .AddColumnDatabase<ReceiptsColumns>(DbNames.Receipts)
+            .AddColumnDatabase<ReceiptsColumns>(DbNames.Receipts, RefuseToOpenAfterRepair)
             .AddColumnDatabase<BlobTxsColumns>(DbNames.BlobTransactions)
 
             .AddSingleton<HyperClockCacheWrapper>((ctx) => new HyperClockCacheWrapper(ctx.Resolve<IDbConfig>().SharedBlockCacheSize))
@@ -94,6 +94,10 @@ public class DbModule(
         }
 
     }
+
+    // A RocksDB repair drops every table it cannot read, which can remove a range of blocks below the head. Sync trusts
+    // the stored block-tree progress and never downloads that range again, so the node must not start on such a DB.
+    private static void RefuseToOpenAfterRepair(DbSettings settings) => settings.RefuseToOpenAfterRepair = true;
 
     private IDbFactory CreateRpcDbFactory(
         IComponentContext ctx,
