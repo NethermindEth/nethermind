@@ -25,8 +25,10 @@ public interface IBlockInfoSkipList
     UInt256? GetTotalDifficulty(BlockHeader header);
 
     /// <summary>Builds and stores the entries of <paramref name="headers"/>, a chain in ascending order, that need no other header.</summary>
-    /// <remarks>An entry whose skip ancestor is below the parent of the first header is skipped, to be built by a later lookup.</remarks>
-    /// <exception cref="System.ArgumentException">A header is not the child of the header before it.</exception>
+    /// <remarks>
+    /// An entry whose skip ancestor is below the parent of the first header is skipped, to be built by a later lookup, and
+    /// so is every entry when a header is not the child of the header before it.
+    /// </remarks>
     void BuildPartialEntries(IReadOnlyList<BlockHeader> headers);
 
     /// <summary>Builds and stores the entry of <paramref name="header"/>, building the missing entries it sums.</summary>

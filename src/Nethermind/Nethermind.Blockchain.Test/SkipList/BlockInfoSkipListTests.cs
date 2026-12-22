@@ -161,13 +161,16 @@ public class BlockInfoSkipListTests
     [TestCase(new[] { 1, 3 }, TestName = "Gap")]
     [TestCase(new[] { 2, 1 }, TestName = "Decreasing")]
     [TestCase(new[] { 1, -2 }, TestName = "Not the child")]
-    public void Rejects_headers_that_are_not_a_chain(int[] numbers)
+    public void Builds_no_entries_of_headers_that_are_not_a_chain(int[] numbers)
     {
         BlockHeader[] chain = BuildChain(Build.A.BlockHeader.WithNumber(0).WithDifficulty(17).TestObject, 3, seed: 1);
         BlockHeader[] fork = BuildChain(chain[0], 2, seed: 2);
         BlockHeader[] headers = numbers.Select(n => n < 0 ? fork[-n] : chain[n]).ToArray();
+        Context context = new(new CumulativeTotalDifficultyStrategy(new SyncConfig()));
 
-        Assert.That(() => new Context(new CumulativeTotalDifficultyStrategy(new SyncConfig())).Index.BuildPartialEntries(headers), Throws.ArgumentException);
+        context.Index.BuildPartialEntries(headers);
+
+        Assert.That(context.Db.Count, Is.EqualTo(0));
     }
 
     private static void AssertTotalDifficulties(BlockInfoSkipList index, BlockHeader[] headers, Func<ulong, UInt256?> expected)

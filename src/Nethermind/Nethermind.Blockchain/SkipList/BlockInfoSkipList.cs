@@ -187,10 +187,7 @@ public sealed class BlockInfoSkipList(
     {
         for (int i = 1; i < headers.Count; i++)
         {
-            if (headers[i].Number != headers[i - 1].Number + 1 || headers[i].ParentHash != headers[i - 1].Hash)
-            {
-                throw new ArgumentException($"Header {headers[i].ToString(BlockHeader.Format.Short)} is not the child of the header before it.", nameof(headers));
-            }
+            if (headers[i].Number != headers[i - 1].Number + 1 || headers[i].ParentHash != headers[i - 1].Hash) return;
         }
 
         if (headers.Count > 0 && headers[0].IsGenesis) headers = headers.Slice(1);

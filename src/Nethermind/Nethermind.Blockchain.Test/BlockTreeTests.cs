@@ -5662,7 +5662,7 @@ public class BlockTreeTests
         BlockHeader header8 = Build.A.BlockHeader.WithNumber(8).WithParent(header7).TestObject;
         tree.Insert(header7, beaconInsert);
 
-        tree.BulkInsertHeader([header5, header6], beaconInsert);
+        tree.BulkInsertHeader([header6, header5], beaconInsert);
         Assert.That(tree.LowestInsertedBeaconHeader, Is.SameAs(header5));
 
         tree.BulkInsertHeader([header8], beaconInsert);
