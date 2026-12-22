@@ -605,7 +605,7 @@ namespace Nethermind.Blockchain.Test
         }
 
         [TestCase(100_000UL, 0, false)]
-        [TestCase(118_000UL, 0, true)]
+        [TestCase(121_000UL, 0, true)]
         [TestCase(10_000UL, 4000, true)]
         public void Frame_transaction_is_gated_on_its_max_gas(ulong frameGasLimit, int frameDataLength, bool expectedSkipped)
         {

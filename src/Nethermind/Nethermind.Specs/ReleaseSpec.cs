@@ -94,6 +94,7 @@ public class ReleaseSpec : IReleaseSpec
     public bool IsEip6780Enabled { get; set; }
     public bool IsEip8038Enabled { get; set; }
     public bool IsEip8282Enabled { get; set; }
+    public bool IsEip8483Enabled { get; set; }
     public bool IsEip8141Enabled { get; set; }
     public bool IsEip8250Enabled { get; set; }
     public bool IsEip8272Enabled { get; set; }
@@ -116,6 +117,8 @@ public class ReleaseSpec : IReleaseSpec
     public ulong BlobBaseFeeUpdateFraction { get; set; }
     public Address? Eip7251ContractAddress { get => IsEip7251Enabled ? field : null; set; }
     public Address? Eip7002ContractAddress { get => IsEip7002Enabled ? field : null; set; }
+    public Address? Eip8483ValidatorContractAddress { get => IsEip8483Enabled ? field : null; set; }
+    public Address? Eip8483BuilderContractAddress { get => IsEip8483Enabled ? field : null; set; }
     public Address? Eip4788ContractAddress { get => IsEip4788Enabled ? field : null; set; }
     public bool IsEip8024Enabled { get; set; }
     public bool IsEip6110Enabled { get; set; }

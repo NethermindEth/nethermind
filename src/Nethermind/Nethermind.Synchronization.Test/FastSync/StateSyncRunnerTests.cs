@@ -845,7 +845,7 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
         ISyncPeer peer = Substitute.For<ISyncPeer>();
         peer.HeadHash.Returns(bestHeader.Hash);
         peer.HeadNumber.Returns(bestHeader.Number);
-        peer.TotalDifficulty.Returns(bestHeader.TotalDifficulty!.Value);
+        peer.TotalDifficulty.Returns(blockTree.GetTotalDifficulty(bestHeader)!.Value);
         peer.IsInitialized.Returns(true);
         ISyncPeerPool peerPool = Substitute.For<ISyncPeerPool>();
         peerPool.InitializedPeers.Returns(_ => [new PeerInfo(peer)]);

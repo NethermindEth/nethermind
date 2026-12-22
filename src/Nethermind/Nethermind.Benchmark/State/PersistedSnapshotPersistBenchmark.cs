@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Threading.Tasks;
 using Autofac;
 using BenchmarkDotNet.Attributes;
 using Nethermind.Api;
@@ -84,8 +85,9 @@ public class PersistedSnapshotPersistBenchmark
         _dbPath.Dispose();
     }
 
+    // Waits for the page-cache drop, so an invocation does not overlap the next one over the same base.
     [Benchmark]
-    public void Persist() => _persistenceManager.PersistPersistedSnapshot(_persisted);
+    public void Persist() => _persistenceManager.WriteWithBlobReadAhead(_persisted, Task.CompletedTask).GetAwaiter().GetResult();
 
     private FlatSnapshot BuildSnapshot(FlatDbConfig config, ResourcePool resourcePool)
     {

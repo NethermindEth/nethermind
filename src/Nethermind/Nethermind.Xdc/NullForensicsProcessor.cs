@@ -19,6 +19,4 @@ internal sealed class NullForensicsProcessor : IForensicsProcessor
     public Task ForensicsMonitoring(IEnumerable<XdcBlockHeader> headerQcToBeCommitted, QuorumCertificate incomingQC) => Task.CompletedTask;
 
     public Task ProcessVoteEquivocation(Vote incomingVote) => Task.CompletedTask;
-
-    public Task DetectEquivocationInVotePool(Vote vote, IEnumerable<Vote> votePool) => Task.CompletedTask;
 }

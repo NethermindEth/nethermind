@@ -270,7 +270,7 @@ internal sealed partial class EvmExecutor(IExecutionStateSource execution, ISpec
         IReleaseSpec spec = specs.GetSpec(callHeader);
         if (kind == SingleCallKind.AccessList && !spec.IsEip2930Enabled)
             throw new RpcException(-32000, "Access lists are unavailable before Berlin.");
-        if (StateOverrideValidation.GetError(stateOverrides, spec) is { } error) throw new RpcException(-32602, error);
+        if (StateOverrideValidation.GetError(stateOverrides, spec) is { } error) throw new RpcException(-32602, error.Message);
         if (kind == SingleCallKind.TraceCall && model is LegacyTransactionForRpc { ChainId: { } requestedChainId } && requestedChainId != specs.ChainId)
             throw new RpcException(-32000, $"chainId does not match node's (have={requestedChainId}, want={specs.ChainId})");
         Nethermind.Core.Result<Transaction> converted = kind == SingleCallKind.TraceCall

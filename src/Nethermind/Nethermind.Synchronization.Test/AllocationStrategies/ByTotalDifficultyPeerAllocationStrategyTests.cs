@@ -4,6 +4,7 @@
 using System;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Synchronization;
+using Nethermind.Core;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Int256;
 using Nethermind.Stats;
@@ -27,7 +28,9 @@ public class ByTotalDifficultyPeerAllocationStrategyTests
         INodeStatsManager stats = Substitute.For<INodeStatsManager>();
         PeerInfo[] peers = [CreatePeer(stats, 0, leaderTotalDifficulty, 0, leaderSpeed), CreatePeer(stats, 1, 1005, 0, secondSpeed), CreatePeer(stats, 2, 1005, 0, thirdSpeed)];
         IBlockTree blockTree = Substitute.For<IBlockTree>();
-        blockTree.BestSuggestedHeader.Returns(Build.A.BlockHeader.WithTotalDifficulty(1000).TestObject);
+        BlockHeader bestSuggested = Build.A.BlockHeader.WithNumber(1).TestObject;
+        blockTree.BestSuggestedHeader.Returns(bestSuggested);
+        blockTree.GetTotalDifficulty(Arg.Is<BlockHeader>(h => h.Hash == bestSuggested.Hash)).Returns((UInt256?)1000);
         blockTree.Head.Returns(Build.A.Block.WithDifficulty(1).TestObject);
 
         Assert.That(Allocate(peers, stats, blockTree), Is.EqualTo(expected));

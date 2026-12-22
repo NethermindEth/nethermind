@@ -45,6 +45,10 @@ public class XdcReleaseSpec : ReleaseSpec, IXdcReleaseSpec
     public Address XDCXLendingAddressBinary { get; set; }
     public Address XDCXAddressBinary { get; set; }
     public Address TradingStateAddressBinary { get; set; }
+    public Address? TRC21IssuerSMC { get; set; }
+    public Address? XDCXListingSMC { get; set; }
+    public Address? RelayerRegistrationSMC { get; set; }
+    public Address? LendingRegistrationSMC { get; set; }
     public Address FoundationWallet { get; set; }
     public Address MasternodeVotingContract { get; set; }
     public bool IsTipUpgradeRewardEnabled { get; set; }
@@ -157,6 +161,10 @@ public interface IXdcReleaseSpec : IReleaseSpec
     public Address XDCXLendingAddressBinary { get; set; }
     public Address XDCXAddressBinary { get; set; }
     public Address TradingStateAddressBinary { get; set; }
+    public Address? TRC21IssuerSMC { get; set; }
+    public Address? XDCXListingSMC { get; set; }
+    public Address? RelayerRegistrationSMC { get; set; }
+    public Address? LendingRegistrationSMC { get; set; }
     public HashSet<Address> BlackListedAddresses { get; set; }
     public Address FoundationWallet { get; set; }
     public Address MasternodeVotingContract { get; set; }

@@ -550,8 +550,6 @@ namespace Nethermind.Core.Extensions
                 throw new OverflowException($"Value 0x{bytes.ToHexString()} exceeds maximum allowed value");
         }
 
-        public static ulong ToULong(this byte[] bytes) => ToULong((ReadOnlySpan<byte>)bytes);
-
         // Folds two 64-bit words to one with a multiply (mum/wymix): the product is non-linear in both
         // words and spreads each word's high bits into the low output bits. The XOR constants move each
         // factor's zeroing input off the common all-zero word; a factor still degenerates when a word
