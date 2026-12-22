@@ -1,21 +1,28 @@
 using System.Buffers.Binary;
 using System.Buffers.Text;
+using Nethermind.PQ.Ethereum.LeanSphincs;
 using Nethermind.PQ.Hashing;
 using Nethermind.PQ.MlDsa;
 using Nethermind.PQ.SlhDsa;
 
 namespace Nethermind.PQ.Ethereum;
 
-/// <summary>Signature checks for the draft SLH-DSA and ML-DSA-44 protocol verifiers of EIP-8141.</summary>
+/// <summary>Signature checks for the EIP-8141 leanSPHINCS verifier and the SLH-DSA and ML-DSA-44 drafts.</summary>
 /// <remarks>
-/// The caller resolves the claim and supplies the 32-byte key commitment, 32-byte message and proof separately.
-/// Address selection, gas and transaction validity belong to the execution client.
+/// The caller resolves the claim. The SLH-DSA and ML-DSA-44 drafts take a 32-byte key commitment,
+/// 32-byte message and proof separately. Address selection, gas and transaction validity belong to the execution client.
 /// </remarks>
 public static class ProofFrameVerifier
 {
     private const int MlProofSize = MlDsa44.PublicKeySize + MlDsa44.SignatureSize;
     private const int WebAuthnHeaderSize = MlProofSize + 4;
     private const int MaxEnvelopeSize = 1024;
+
+    /// <summary>Verifies the resolved EIP-8141 leanSPHINCS protocol verifier input.</summary>
+    /// <param name="input">Two length bytes (40, 40), the public key, the resolved message and the 6,772-byte signature.</param>
+    public static bool VerifyLeanSphincs(ReadOnlySpan<byte> input) =>
+        input.Length == 6854 && input[0] == 40 && input[1] == 40 &&
+        LeanSphincsN20.Verify(input[2..42], input[42..82], input[82..]);
 
     /// <summary>Verifies a pure SLH-DSA-SHAKE-256s signature with the empty context.</summary>
     public static bool VerifySlhDsaShake256s(ReadOnlySpan<byte> key, ReadOnlySpan<byte> message, ReadOnlySpan<byte> proof) =>

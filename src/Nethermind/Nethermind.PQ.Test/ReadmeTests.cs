@@ -37,12 +37,13 @@ internal static class ReadmeTests
             Check.True(results[0] && !results[1] && results[2], "leanXMSS batch example");
         }
         {
-            // leanSPHINCS: stateless, nothing to remember between signatures.
-            using LeanSphincsPrivateKey key = LeanSphincsPrivateKey.Generate();
-            byte[] signature = new byte[LeanSphincs.SignatureSize];         // 7,740 bytes
-            key.Sign(message, signature);
-            bool valid = LeanSphincs.Verify(key.PublicKey, message, signature);
-            Check.True(valid, "leanSPHINCS example");
+            // leanSPHINCS of ethereum/lean-sphincs: 40-byte messages; the profile is part of the key.
+            using LeanSphincsN20PrivateKey key20 = LeanSphincsN20PrivateKey.Generate(LeanSphincsN20Profile.Standard, maxDegreeOfParallelism: 0);
+            byte[] message20 = new byte[LeanSphincsN20.MessageSize];
+            byte[] signature20 = new byte[LeanSphincsN20.SignatureSize];    // 6,772 bytes
+            key20.Sign(message20, signature20);
+            bool valid20 = LeanSphincsN20.Verify(key20.PublicKey, message20, signature20);
+            Check.True(valid20, "leanSPHINCS n20 example");
         }
         {
             // leanSPHINCS of ethereum/lean-sphincs: 40-byte messages; the profile is part of the key.

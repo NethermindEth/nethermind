@@ -23,7 +23,6 @@ public enum LeanSphincsN20Profile
 /// WOTS+C with 40 chains of 16 positions whose digits sum to 375. Messages are 40 bytes.
 /// </summary>
 /// <remarks>
-/// This is not the parameter set of <see cref="LeanSphincs"/>, which follows the earlier leanVM draft (n = 16).
 /// Create a key with <see cref="LeanSphincsN20PrivateKey.Generate"/> or <see cref="LeanSphincsN20PrivateKey.FromSeed"/>,
 /// sign with <see cref="LeanSphincsN20PrivateKey.Sign"/> and verify with <see cref="Verify"/>.
 /// </remarks>

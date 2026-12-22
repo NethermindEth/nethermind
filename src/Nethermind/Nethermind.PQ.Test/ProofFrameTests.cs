@@ -18,8 +18,40 @@ internal static class ProofFrameTests
 
     internal static void Run()
     {
+        LeanSphincs();
         SlhDsa();
         MlDsa();
+    }
+
+    private static void LeanSphincs()
+    {
+        using JsonDocument data = JsonDocument.Parse(Check.ReadVerifiedData("mixed-signatures.json",
+            "53fb15a8025ff9d513bf3f8008b9277e703a70e23294aa2685b72d317fb6b32e"));
+        JsonElement vector = data.RootElement;
+        static byte[] Bytes(JsonElement field) => Convert.FromHexString(field.GetString().AsSpan(2));
+        byte[] claim = Bytes(vector.GetProperty("resolvedClaims")[1]);
+        byte[] raw = Bytes(vector.GetProperty("rawTransaction"));
+
+        // The second proof frame in this pinned transaction has a 6,854-byte payload at offset 230.
+        Span<byte> input = raw.AsSpan(230, 6854);
+        Check.Equal(claim.AsSpan(0, 42), input[..42]);
+        Span<byte> message = input[42..82];
+        Check.Equal(new byte[40], message);
+        Check.True(!ProofFrameVerifier.VerifyLeanSphincs(input), "unresolved claim");
+        Bytes(vector.GetProperty("sigHash")).CopyTo(message);
+        Check.True(!ProofFrameVerifier.VerifyLeanSphincs(input), "zero-padded short hash");
+        Bytes(vector.GetProperty("wideSigHash")).CopyTo(message);
+        Check.Equal(claim, input[..82]);
+        Check.True(ProofFrameVerifier.VerifyLeanSphincs(input));
+        Check.True(!ProofFrameVerifier.VerifyLeanSphincs(input[2..]));
+        Check.True(!ProofFrameVerifier.VerifyLeanSphincs(input[..^1]));
+        Check.True(!ProofFrameVerifier.VerifyLeanSphincs([..input, 0]));
+        foreach (int i in new[] { 0, 1, 2, 42, 82, input.Length - 1 })
+        {
+            input[i] ^= 1;
+            Check.True(!ProofFrameVerifier.VerifyLeanSphincs(input), $"changed byte {i}");
+            input[i] ^= 1;
+        }
     }
 
     private static void SlhDsa()
