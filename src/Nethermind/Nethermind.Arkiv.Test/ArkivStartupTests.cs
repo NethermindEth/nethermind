@@ -219,7 +219,7 @@ public class ArkivStartupTests : RabdiTestBase
         using (Assert.EnterMultipleScope())
         {
             Assert.That(refused.ExitCode, Is.EqualTo(ExitCodes.ConflictingConfigurations));
-            Assert.That(refused.Message, Does.StartWith("Arkiv has no usable native library on this platform: ").And.Contain("arkiv_abi_version"));
+            Assert.That(refused.Message, Does.StartWith("Arkiv has no usable native library on this platform. There is one for Linux").And.Contain("arkiv_abi_version"));
         }
     }
 

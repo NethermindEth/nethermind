@@ -148,7 +148,9 @@ public sealed class ArkivModule(ChainSpec chainSpec, int rpcTimeout) : Module
         }
         catch (Exception e) when (e is DllNotFoundException or BadImageFormatException or EntryPointNotFoundException)
         {
-            throw new InvalidConfigurationException($"Arkiv has no usable native library on this platform: {e.Message}", ExitCodes.ConflictingConfigurations);
+            throw new InvalidConfigurationException(
+                $"Arkiv has no usable native library on this platform. There is one for Linux with glibc 2.35 or later and for macOS 15 or later, on x64 and arm64: run the node on one of these. {e.Message}",
+                ExitCodes.ConflictingConfigurations);
         }
     }
 
