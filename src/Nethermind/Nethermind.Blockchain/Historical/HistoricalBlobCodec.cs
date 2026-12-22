@@ -9,4 +9,5 @@ public enum HistoricalBlobCodec : byte
 {
     None = 0,
     Snappy = 1,
+    Lz4 = 2,
 }

@@ -4,6 +4,7 @@
 using System;
 using System.IO;
 using System.IO.Compression;
+using K4os.Compression.LZ4.Streams;
 using Nethermind.Core.Crypto;
 using Snappier;
 
@@ -17,7 +18,7 @@ internal sealed class HistoricalBlobWriter : IHistoricalBlobWriter
     private readonly HistoricalBlobCodec _codec;
     private readonly long _offset;
     private readonly FileStream _output;
-    private readonly SnappyStream? _compressor;
+    private readonly Stream? _compressor;
     private uint _payloadLength;
     private bool _finished;
     private bool _disposed;
@@ -29,7 +30,12 @@ internal sealed class HistoricalBlobWriter : IHistoricalBlobWriter
         _slot = slot;
         _codec = codec;
         _output = file.StartBlob(out _offset);
-        if (codec == HistoricalBlobCodec.Snappy) _compressor = new SnappyStream(_output, CompressionMode.Compress, leaveOpen: true);
+        _compressor = codec switch
+        {
+            HistoricalBlobCodec.Snappy => new SnappyStream(_output, CompressionMode.Compress, leaveOpen: true),
+            HistoricalBlobCodec.Lz4 => LZ4Stream.Encode(_output, leaveOpen: true),
+            _ => null,
+        };
     }
 
     public void Write(ReadOnlySpan<byte> payload)

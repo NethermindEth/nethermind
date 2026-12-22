@@ -10,6 +10,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Runtime.InteropServices;
 using System.Threading;
+using K4os.Compression.LZ4.Streams;
 using Microsoft.Win32.SafeHandles;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
@@ -84,7 +85,10 @@ internal sealed class HistoricalEraFile(string path) : IDisposable
 
             byte[] stored = ArrayPool<byte>.Shared.Rent((int)header.StoredLength);
             ReadExactly(handle, stored.AsSpan(0, (int)header.StoredLength), payloadStart);
-            using (SnappyStream decompressor = new(new MemoryStream(stored, 0, (int)header.StoredLength), CompressionMode.Decompress))
+            MemoryStream storedStream = new(stored, 0, (int)header.StoredLength);
+            using (Stream decompressor = header.Codec == HistoricalBlobCodec.Lz4
+                ? LZ4Stream.Decode(storedStream)
+                : new SnappyStream(storedStream, CompressionMode.Decompress))
             {
                 decompressor.ReadExactly(payload.GetSpan());
             }
