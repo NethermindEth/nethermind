@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Buffers;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -34,6 +33,7 @@ using Nethermind.Serialization.Rlp;
 using NUnit.Framework;
 using NSubstitute;
 using GossipRpc = Nethermind.Libp2p.Protocols.Pubsub.Dto.Rpc;
+using PooledBuffer = Nethermind.Libp2p.Channels.PooledBuffer;
 
 namespace Nethermind.Eez.Test;
 
@@ -129,7 +129,7 @@ public partial class SequencerHeadTests
         Assert.That(async () => await channel.WriteSizeAndProtobufAsync(new OversizedGossipMessage(length)),
             Throws.TypeOf<InvalidDataException>());
         await inner.Received(1).CloseAsync();
-        await inner.DidNotReceiveWithAnyArgs().WriteAsync(default);
+        await inner.DidNotReceiveWithAnyArgs().WriteAsync(default(ReadOnlyMemory<byte>));
     }
 
     [Test]
@@ -165,17 +165,31 @@ public partial class SequencerHeadTests
         byte[] bytes = new byte[SequencerHeadCodec.MaxFrameSize + 5 + (oversized ? 1 : 0)];
         if (oversized)
         {
-            Assert.That(async () => await channel.WriteAsync(new ReadOnlySequence<byte>(bytes)),
-                Throws.TypeOf<InvalidDataException>());
+            Assert.That(async () => await channel.WriteAsync(bytes.AsMemory()), Throws.TypeOf<InvalidDataException>());
             using IDisposable scope = Assert.EnterMultipleScope();
             Assert.That(inner.Closed, Is.True);
             Assert.That(inner.Written, Is.Null);
         }
         else
         {
-            await channel.WriteAsync(new ReadOnlySequence<byte>(bytes));
+            await channel.WriteAsync(bytes.AsMemory());
             Assert.That(inner.Written, Is.EqualTo(bytes));
         }
+    }
+
+    [Test]
+    public async Task Oversized_pooled_frames_are_rejected_before_forwarding([Values] bool useSlice)
+    {
+        IChannel inner = Substitute.For<IChannel>();
+        IChannel channel = new SequencerFrameChannel(inner);
+        using PooledBuffer buffer = PooledBuffer.Rent(SequencerHeadCodec.MaxFrameSize + 6);
+        using PooledBuffer.Slice slice = buffer[..buffer.Length];
+        Assert.That(async () => await (useSlice ? channel.WriteAsync(slice) : channel.WriteAsync(buffer, buffer.Length)),
+            Throws.TypeOf<InvalidDataException>());
+        await inner.Received(1).CloseAsync();
+        await inner.DidNotReceiveWithAnyArgs().WriteAsync(default(ReadOnlyMemory<byte>));
+        await inner.DidNotReceive().WriteAsync(Arg.Any<PooledBuffer>(), Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>());
+        await inner.DidNotReceive().WriteAsync(Arg.Any<PooledBuffer.Slice>(), Arg.Any<CancellationToken>());
     }
 
     [Test]
@@ -187,7 +201,7 @@ public partial class SequencerHeadTests
         int offset = 0;
         using CancellationTokenSource cancellation = new();
         inner.ReadAsync(1, ReadBlockingMode.WaitAll, cancellation.Token).Returns(_ =>
-            ValueTask.FromResult(new ReadResult { Result = IOResult.Ok, Data = new ReadOnlySequence<byte>(prefix.AsMemory(offset++, 1)) }));
+            ValueTask.FromResult(ReadResult.Ok(prefix.AsMemory(offset++, 1))));
         IChannel channel = new SequencerFrameChannel(inner);
         int length = await channel.ReadVarintAsync(cancellation.Token);
         Assert.That(length, Is.EqualTo(expected));
@@ -483,12 +497,12 @@ public partial class SequencerHeadTests
         {
             token.ThrowIfCancellationRequested();
             if (length > input.Length - _position) return ValueTask.FromResult(ReadResult.Ended);
-            ReadOnlySequence<byte> data = new(input.AsMemory(_position, length));
+            ReadOnlyMemory<byte> data = input.AsMemory(_position, length);
             _position += length;
             return ValueTask.FromResult(new ReadResult { Result = IOResult.Ok, Data = data });
         }
 
-        public ValueTask<IOResult> WriteAsync(ReadOnlySequence<byte> bytes, CancellationToken token = default)
+        public ValueTask<IOResult> WriteAsync(ReadOnlyMemory<byte> bytes, CancellationToken token = default)
         {
             token.ThrowIfCancellationRequested();
             Written = bytes.ToArray();

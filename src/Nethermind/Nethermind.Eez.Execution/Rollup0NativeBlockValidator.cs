@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Diagnostics.CodeAnalysis;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
@@ -18,10 +19,10 @@ internal sealed class Rollup0NativeBlockValidator(ITxValidator txValidator, IHea
     protected override bool ValidateTransactions(Block block, IReleaseSpec spec, ref string? errorMessage) =>
         ValidateGroups(block.Transactions, out errorMessage) && base.ValidateTransactions(block, spec, ref errorMessage);
 
-    public override bool ValidateBodyAgainstHeader(BlockHeader header, BlockBody body, out string? error) =>
+    public override bool ValidateBodyAgainstHeader(BlockHeader header, BlockBody body, [NotNullWhen(false)] out string? error) =>
         ValidateGroups(body.Transactions, out error) && base.ValidateBodyAgainstHeader(header, body, out error);
 
-    private static bool ValidateGroups(ReadOnlySpan<Transaction> transactions, out string? error)
+    private static bool ValidateGroups(ReadOnlySpan<Transaction> transactions, [NotNullWhen(false)] out string? error)
     {
         try
         {
