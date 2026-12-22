@@ -415,6 +415,7 @@
         "type": "Project",
         "dependencies": {
           "Nethermind.Api": "[2.4.0-preview, )",
+          "Nethermind.Arkiv.Bindings": "[1.0.0, )",
           "Nethermind.Blockchain": "[2.4.0-preview, )",
           "Nethermind.Consensus": "[2.4.0-preview, )",
           "Nethermind.Init": "[2.4.0-preview, )",
@@ -1412,6 +1413,12 @@
           "ModelContextProtocol": "[2.4.1]"
         }
       },
+      "Nethermind.Arkiv.Bindings": {
+        "type": "CentralTransitive",
+        "requested": "[1.0.0, )",
+        "resolved": "1.0.0",
+        "contentHash": "S3KXMbV/fuM0X2zoqKN8IFb3HhuYZ0orm/S+yuTcMzjxKZGa7nTpFtMDjzIUVTrwpAUHkU8XAQDBf0nDWxds8w=="
+      },
       "Nethermind.Crypto.Bls": {
         "type": "CentralTransitive",
         "requested": "[0.3.17.15, )",
@@ -1760,6 +1767,12 @@
         "resolved": "7.5.1.1",
         "contentHash": "N79bR+RG7FD8wv/tdXZuOLDx3YAQ+mSB5P0gcUNMGEFO4DljRSPlJcEzHLrPvrlPzNnc3aV6Rx2v5V3qordPJg=="
       },
+      "Nethermind.Arkiv.Bindings": {
+        "type": "CentralTransitive",
+        "requested": "[1.0.0, )",
+        "resolved": "1.0.0",
+        "contentHash": "S3KXMbV/fuM0X2zoqKN8IFb3HhuYZ0orm/S+yuTcMzjxKZGa7nTpFtMDjzIUVTrwpAUHkU8XAQDBf0nDWxds8w=="
+      },
       "Nethermind.Crypto.Bls": {
         "type": "CentralTransitive",
         "requested": "[0.3.17.15, )",
@@ -1856,6 +1869,12 @@
         "requested": "[7.5.1.1, )",
         "resolved": "7.5.1.1",
         "contentHash": "N79bR+RG7FD8wv/tdXZuOLDx3YAQ+mSB5P0gcUNMGEFO4DljRSPlJcEzHLrPvrlPzNnc3aV6Rx2v5V3qordPJg=="
+      },
+      "Nethermind.Arkiv.Bindings": {
+        "type": "CentralTransitive",
+        "requested": "[1.0.0, )",
+        "resolved": "1.0.0",
+        "contentHash": "S3KXMbV/fuM0X2zoqKN8IFb3HhuYZ0orm/S+yuTcMzjxKZGa7nTpFtMDjzIUVTrwpAUHkU8XAQDBf0nDWxds8w=="
       },
       "Nethermind.Crypto.Bls": {
         "type": "CentralTransitive",
@@ -1954,6 +1973,12 @@
         "resolved": "7.5.1.1",
         "contentHash": "N79bR+RG7FD8wv/tdXZuOLDx3YAQ+mSB5P0gcUNMGEFO4DljRSPlJcEzHLrPvrlPzNnc3aV6Rx2v5V3qordPJg=="
       },
+      "Nethermind.Arkiv.Bindings": {
+        "type": "CentralTransitive",
+        "requested": "[1.0.0, )",
+        "resolved": "1.0.0",
+        "contentHash": "S3KXMbV/fuM0X2zoqKN8IFb3HhuYZ0orm/S+yuTcMzjxKZGa7nTpFtMDjzIUVTrwpAUHkU8XAQDBf0nDWxds8w=="
+      },
       "Nethermind.Crypto.Bls": {
         "type": "CentralTransitive",
         "requested": "[0.3.17.15, )",
@@ -2050,6 +2075,12 @@
         "requested": "[7.5.1.1, )",
         "resolved": "7.5.1.1",
         "contentHash": "N79bR+RG7FD8wv/tdXZuOLDx3YAQ+mSB5P0gcUNMGEFO4DljRSPlJcEzHLrPvrlPzNnc3aV6Rx2v5V3qordPJg=="
+      },
+      "Nethermind.Arkiv.Bindings": {
+        "type": "CentralTransitive",
+        "requested": "[1.0.0, )",
+        "resolved": "1.0.0",
+        "contentHash": "S3KXMbV/fuM0X2zoqKN8IFb3HhuYZ0orm/S+yuTcMzjxKZGa7nTpFtMDjzIUVTrwpAUHkU8XAQDBf0nDWxds8w=="
       },
       "Nethermind.Crypto.Bls": {
         "type": "CentralTransitive",
@@ -2148,6 +2179,12 @@
         "resolved": "7.5.1.1",
         "contentHash": "N79bR+RG7FD8wv/tdXZuOLDx3YAQ+mSB5P0gcUNMGEFO4DljRSPlJcEzHLrPvrlPzNnc3aV6Rx2v5V3qordPJg=="
       },
+      "Nethermind.Arkiv.Bindings": {
+        "type": "CentralTransitive",
+        "requested": "[1.0.0, )",
+        "resolved": "1.0.0",
+        "contentHash": "S3KXMbV/fuM0X2zoqKN8IFb3HhuYZ0orm/S+yuTcMzjxKZGa7nTpFtMDjzIUVTrwpAUHkU8XAQDBf0nDWxds8w=="
+      },
       "Nethermind.Crypto.Bls": {
         "type": "CentralTransitive",
         "requested": "[0.3.17.15, )",
@@ -2244,6 +2281,12 @@
         "requested": "[7.5.1.1, )",
         "resolved": "7.5.1.1",
         "contentHash": "N79bR+RG7FD8wv/tdXZuOLDx3YAQ+mSB5P0gcUNMGEFO4DljRSPlJcEzHLrPvrlPzNnc3aV6Rx2v5V3qordPJg=="
+      },
+      "Nethermind.Arkiv.Bindings": {
+        "type": "CentralTransitive",
+        "requested": "[1.0.0, )",
+        "resolved": "1.0.0",
+        "contentHash": "S3KXMbV/fuM0X2zoqKN8IFb3HhuYZ0orm/S+yuTcMzjxKZGa7nTpFtMDjzIUVTrwpAUHkU8XAQDBf0nDWxds8w=="
       },
       "Nethermind.Crypto.Bls": {
         "type": "CentralTransitive",

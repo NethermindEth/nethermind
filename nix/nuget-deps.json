@@ -470,6 +470,11 @@
     "hash": "sha256-UHhb+MqCORaCHt/hFDS6FR662qwytmMeeNxVq5clkX4="
   },
   {
+    "pname": "Nethermind.Arkiv.Bindings",
+    "version": "1.0.0",
+    "hash": "sha256-NM2XVKFAAYCGBE5nKrRQ5VAaCDkCRbU9iVlwtDQbnNA="
+  },
+  {
     "pname": "Nethermind.Crypto.Bls",
     "version": "0.3.17.15",
     "hash": "sha256-xw0BGEyPo9WTDj70Rme4eD/ISp7yEmvWSrln2xN0S6Y="
