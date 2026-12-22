@@ -219,7 +219,7 @@ public class BlockAccessListsSyncFeed : BarrierSyncFeed<BlockAccessListsSyncBatc
     protected override async Task<BlockAccessListsSyncBatch?> TryPrepareBatch(CancellationToken token)
     {
         // There is nothing to download until the sync pivot passes the EIP-7928 activation, which can be long after state sync.
-        if (PivotHasNoBlockAccessLists) return null;
+        while (PivotHasNoBlockAccessLists) await Task.Delay(_syncConfig.MultiSyncModeSelectorLoopTimerMs, token);
         if (!_feedInitialized) InitializeFeed();
 
         BlockAccessListsSyncBatch? batch = null;
