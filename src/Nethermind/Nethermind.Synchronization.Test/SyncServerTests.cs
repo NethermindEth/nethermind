@@ -183,7 +183,7 @@ public class SyncServerTests
         ReceiptsMessageSerializer serializer = withBloom
             ? new ReceiptsMessageSerializer(MainnetSpecProvider.Instance)
             : new ReceiptsMessageInnerSerializer69(MainnetSpecProvider.Instance);
-        using ReceiptsMessage message = new(new ArrayPoolList<TxReceipt[]>(1) { receipts });
+        using ReceiptsMessage message = new(new ArrayPoolList<TxReceipt[]?>(1) { receipts });
         byte[] serialized = new byte[serializer.GetLength(message)];
         serializer.Serialize(serialized, message);
         return new RlpReader(serialized).EnterSequence(out _).ReadEncodedItem().ToArray();
@@ -1514,7 +1514,7 @@ public class SyncServerTests
         public Task<SyncPeerAllocation> Allocate(IPeerAllocationStrategy peerAllocationStrategy, AllocationContexts allocationContexts, int timeoutMilliseconds = 0, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public void Free(SyncPeerAllocation syncPeerAllocation) => throw new NotSupportedException();
         public void ReportNoSyncProgress(PeerInfo peerInfo, AllocationContexts allocationContexts) => throw new NotSupportedException();
-        public void ReportBreachOfProtocol(PeerInfo peerInfo, DisconnectReason disconnectReason, string details) => throw new NotSupportedException();
+        public void ReportBreachOfProtocol(PeerInfo? peerInfo, DisconnectReason disconnectReason, string details) => throw new NotSupportedException();
         public void ReportWeakPeer(PeerInfo peerInfo, AllocationContexts allocationContexts) => throw new NotSupportedException();
         public Task<int?> EstimateRequestLimit(RequestType requestType, IPeerAllocationStrategy peerAllocationStrategy, AllocationContexts contexts, CancellationToken token) => throw new NotSupportedException();
         public void WakeUpAll() => throw new NotSupportedException();

@@ -10,6 +10,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
+using Microsoft.AspNetCore.Connections;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.DependencyInjection;
@@ -1082,16 +1083,18 @@ public class SszMiddlewareTests
         // (encode failure path: WriteSszAsync calls ctx.Abort), the WriteAsync would throw
         // a secondary OperationCanceledException, producing a duplicate exception log.
         // The fix: the outer catch checks RequestAborted and skips the error write.
-        _engineModule.engine_newPayloadV1(Arg.Any<ExecutionPayload>())
-            .Returns<Task<ResultWrapper<PayloadStatusV1>>>(_ => throw new InvalidOperationException("simulated server error"));
-
-        DefaultHttpContext ctx = MakePostContext("/engine/v1/payloads", BuildMinimalV1NewPayloadRequest(), fork: "paris");
-
-        // Simulate the encode-failure → ctx.Abort() effect by pre-cancelling RequestAborted.
+        // Simulate the encode-failure → ctx.Abort() effect by cancelling RequestAborted after the body is read.
         // DefaultHttpContext's Abort() is a no-op without a real lifetime feature, so we
         // signal the cancellation directly to drive the catch's IsCancellationRequested branch.
         using CancellationTokenSource cts = new();
-        cts.Cancel();
+        _engineModule.engine_newPayloadV1(Arg.Any<ExecutionPayload>())
+            .Returns<Task<ResultWrapper<PayloadStatusV1>>>(_ =>
+            {
+                cts.Cancel();
+                throw new InvalidOperationException("simulated server error");
+            });
+
+        DefaultHttpContext ctx = MakePostContext("/engine/v1/payloads", BuildMinimalV1NewPayloadRequest(), fork: "paris");
         ctx.RequestAborted = cts.Token;
 
         await _middleware.InvokeAsync(ctx);
@@ -1103,6 +1106,85 @@ public class SszMiddlewareTests
         {
             Assert.That(ctx.Response.StatusCode, Is.Not.EqualTo(StatusCodes.Status500InternalServerError));
             Assert.That(ResponseBytes(ctx), Is.Empty, "aborted request must not have an error body written");
+        }
+    }
+
+    [TestCaseSource(nameof(BodyReadErrorCases))]
+    public async Task Body_the_client_does_not_send_is_a_client_error_without_an_error_log(Exception readError, bool abortOnRead, int? expectedStatus, string? expectedMessage)
+    {
+        TestErrorLogManager logManager = new();
+        SszMiddleware middleware = ActivatorUtilities.CreateInstance<SszMiddleware>(_services!, (RequestDelegate)(_ => Task.CompletedTask), logManager);
+        DefaultHttpContext ctx = MakePostContext("/engine/v1/payloads", BuildMinimalV1NewPayloadRequest(), fork: "paris");
+        using CancellationTokenSource cts = new();
+        ctx.Request.Body = new UnreadableBodyStream(readError, abortOnRead ? cts : null);
+        ctx.RequestAborted = cts.Token;
+        long clientErrors = Metrics.SszRestRequestsClientErrorTotal;
+        long serverErrors = Metrics.SszRestRequestsServerErrorTotal;
+
+        await middleware.InvokeAsync(ctx);
+
+        string response = System.Text.Encoding.UTF8.GetString(ResponseBytes(ctx));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(logManager.Errors, Is.Empty);
+            Assert.That(Metrics.SszRestRequestsClientErrorTotal, Is.EqualTo(clientErrors + 1));
+            Assert.That(Metrics.SszRestRequestsServerErrorTotal, Is.EqualTo(serverErrors));
+            Assert.That(ctx.Response.StatusCode, Is.EqualTo(expectedStatus ?? StatusCodes.Status200OK));
+            Assert.That(response, expectedMessage is null ? Is.Empty : Does.Contain(expectedMessage));
+        }
+        await _engineModule.DidNotReceive().engine_newPayloadV1(Arg.Any<ExecutionPayload>());
+    }
+
+    private static IEnumerable<TestCaseData> BodyReadErrorCases()
+    {
+        yield return new TestCaseData(new BadHttpRequestException("Unexpected end of request content.", StatusCodes.Status400BadRequest), false, StatusCodes.Status400BadRequest, "Request body could not be read")
+            .SetArgDisplayNames("Kestrel short body");
+        yield return new TestCaseData(new BadHttpRequestException("Request body too large. The max request body size is 10 bytes.", StatusCodes.Status413PayloadTooLarge), false, StatusCodes.Status413PayloadTooLarge, "The max request body size is 10 bytes.")
+            .SetArgDisplayNames("Kestrel body over its limit");
+        yield return new TestCaseData(new OperationCanceledException(), false, StatusCodes.Status400BadRequest, "Request body could not be read")
+            .SetArgDisplayNames("Read canceled with a live token");
+        yield return new TestCaseData(new ConnectionResetException("An existing connection was forcibly closed by the remote host."), false, null, null)
+            .SetArgDisplayNames("Connection reset");
+        yield return new TestCaseData(new IOException("The client reset the request stream."), false, null, null)
+            .SetArgDisplayNames("HTTP2 stream reset with a live token");
+        yield return new TestCaseData(new Exception("transport"), true, null, null)
+            .SetArgDisplayNames("Read fails after the client aborts");
+    }
+
+    /// <summary>A request body that Kestrel cannot read, optionally aborting the request before the read fails.</summary>
+    private sealed class UnreadableBodyStream(Exception readError, CancellationTokenSource? abortOnRead) : MemoryStream
+    {
+        public override int Read(byte[] buffer, int offset, int count) => throw Fail();
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            ValueTask.FromException<int>(Fail());
+
+        private Exception Fail()
+        {
+            abortOnRead?.Cancel();
+            return readError;
+        }
+    }
+
+    [Test]
+    public async Task Engine_cancellation_after_the_body_is_read_is_a_server_error()
+    {
+        TestErrorLogManager logManager = new();
+        SszMiddleware middleware = ActivatorUtilities.CreateInstance<SszMiddleware>(_services!, (RequestDelegate)(_ => Task.CompletedTask), logManager);
+        _engineModule.engine_newPayloadV1(Arg.Any<ExecutionPayload>())
+            .Returns<Task<ResultWrapper<PayloadStatusV1>>>(_ => throw new OperationCanceledException());
+        DefaultHttpContext ctx = MakePostContext("/engine/v1/payloads", BuildMinimalV1NewPayloadRequest(), fork: "paris");
+        long clientErrors = Metrics.SszRestRequestsClientErrorTotal;
+        long serverErrors = Metrics.SszRestRequestsServerErrorTotal;
+
+        await middleware.InvokeAsync(ctx);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ctx.Response.StatusCode, Is.EqualTo(StatusCodes.Status500InternalServerError));
+            Assert.That(Metrics.SszRestRequestsClientErrorTotal, Is.EqualTo(clientErrors));
+            Assert.That(Metrics.SszRestRequestsServerErrorTotal, Is.EqualTo(serverErrors + 1));
+            Assert.That(logManager.Errors, Is.Not.Empty);
         }
     }
 

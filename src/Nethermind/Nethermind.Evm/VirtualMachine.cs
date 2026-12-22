@@ -485,8 +485,8 @@ public partial class VirtualMachine<TGasPolicy>(
                 ReturnDataBuffer = default;
             }
 
-            Exception? failure = null;
-            string? substateError = null;
+            Exception? failure;
+            string? substateError;
             try
             {
                 bool frameInitialized = TryExecuteFrameInitialization(_currentState, out CallResult callResult);

@@ -264,7 +264,7 @@ namespace Nethermind.Synchronization.Peers
             UpdatePeerCountMetric(peerInfo.PeerClientType, 1);
             if (_logger.IsTrace) TracePeerCount();
 
-            BlockHeader? header = _blockTree.FindHeader(syncPeer.HeadHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded);
+            BlockHeader? header = syncPeer.HeadHash is { } headHash ? _blockTree.FindHeader(headHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded) : null;
             if (header is not null)
             {
                 syncPeer.HeadNumber = header.Number;
@@ -296,7 +296,7 @@ namespace Nethermind.Synchronization.Peers
             }
 
             // Overlapping sessions can advertise the same node ID. Only the registered session owns the entry.
-            if (!_peers.TryGetValue(id, out PeerInfo peerInfo)
+            if (!_peers.TryGetValue(id, out PeerInfo? peerInfo)
                 || !ReferenceEquals(peerInfo.SyncPeer, syncPeer)
                 || !_peers.TryRemove(KeyValuePair.Create(id, peerInfo)))
             {
@@ -334,7 +334,7 @@ namespace Nethermind.Synchronization.Peers
 
         public void SetPeerPriority(PublicKey id)
         {
-            if (!_peers.TryGetValue(id, out PeerInfo peerInfo)) return;
+            if (!_peers.TryGetValue(id, out PeerInfo? peerInfo)) return;
             peerInfo.SyncPeer.IsPriority = true;
             TrackPriorityPeer(id, peerInfo);
         }
@@ -479,7 +479,7 @@ namespace Nethermind.Synchronization.Peers
                         if (NotifyPeerBlock is { } notifyPeerBlock && syncPeer.TotalDifficulty is { } syncPeerTD &&
                             _blockTree.BestSuggestedHeader is { } best && syncPeerTD == _blockTree.GetTotalDifficulty(best) && syncPeer.HeadHash != best.Hash)
                         {
-                            Block block = _blockTree.FindBlock(best.Hash!, BlockTreeLookupOptions.None);
+                            Block? block = _blockTree.FindBlock(best.Hash!, BlockTreeLookupOptions.None);
                             if (block is not null) // can be null if fast syncing headers only
                             {
                                 if (_logger.IsDebug) _logger.Debug($"Sending my best block {block} to {syncPeer:hide}");
@@ -665,7 +665,7 @@ namespace Nethermind.Synchronization.Peers
                     return;
                 }
 
-                if (_logger.IsTrace) _logger.Trace($"Received head block info from {syncPeer.Node?.ToString("c"):hide} with head block {header.ToString(BlockHeader.Format.Short)}");
+                if (_logger.IsTrace) _logger.Trace($"Received head block info from {syncPeer.Node.ToString("c"):hide} with head block {header.ToString(BlockHeader.Format.Short)}");
                 if (!syncPeer.IsInitialized) _stats.ReportSyncEvent(syncPeer.Node, NodeStatsEventType.SyncInitCompleted);
 
                 if (_logger.IsTrace) _logger.Trace($"REFRESH Updating header of {syncPeer:hide} from {syncPeer.HeadNumber} to {header.Number}");
@@ -733,7 +733,7 @@ namespace Nethermind.Synchronization.Peers
 
         public void ReportRefreshFailed(ISyncPeer syncPeer, string reason, Exception? exception = null)
         {
-            if (_logger.IsTrace) _logger.Trace($"Refresh failed reported: {syncPeer.Node?.ToString("c"):hide}, {reason:hide}, {exception:hide}");
+            if (_logger.IsTrace) _logger.Trace($"Refresh failed reported: {syncPeer.Node.ToString("c"):hide}, {reason:hide}, {exception:hide}");
             _stats.ReportSyncEvent(syncPeer.Node, syncPeer.IsInitialized ? NodeStatsEventType.SyncFailed : NodeStatsEventType.SyncInitFailed);
 
             // A faulted task hands over its failure wrapped in an AggregateException, so classify what it wraps.

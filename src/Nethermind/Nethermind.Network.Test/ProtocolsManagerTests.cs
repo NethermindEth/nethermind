@@ -497,24 +497,28 @@ public class ProtocolsManagerTests
 
         public Context ReceiveHello(byte p2pVersion = 5)
         {
-            using HelloMessage msg = new();
-            msg.Capabilities = new ArrayPoolList<Capability>(1) { new("eth", 68) };
-            msg.NodeId = TestItem.PublicKeyB;
-            msg.ClientId = "other client v1";
-            msg.P2PVersion = p2pVersion;
-            msg.ListenPort = 30314;
+            using HelloMessage msg = new()
+            {
+                Capabilities = new ArrayPoolList<Capability>(1) { new("eth", 68) },
+                NodeId = TestItem.PublicKeyB,
+                ClientId = "other client v1",
+                P2PVersion = p2pVersion,
+                ListenPort = 30314
+            };
 
             return ReceiveHello(msg);
         }
 
         public Context ReceiveHelloWithSatellites()
         {
-            using HelloMessage msg = new();
-            msg.Capabilities = new ArrayPoolList<Capability>(1 + _satelliteProtocols.Length, [new Capability("eth", 68), .. _satelliteProtocols.Select(code => new Capability(code, 1))]);
-            msg.NodeId = TestItem.PublicKeyB;
-            msg.ClientId = "other client v1";
-            msg.P2PVersion = 5;
-            msg.ListenPort = 30314;
+            using HelloMessage msg = new()
+            {
+                Capabilities = new ArrayPoolList<Capability>(1 + _satelliteProtocols.Length, [new Capability("eth", 68), .. _satelliteProtocols.Select(code => new Capability(code, 1))]),
+                NodeId = TestItem.PublicKeyB,
+                ClientId = "other client v1",
+                P2PVersion = 5,
+                ListenPort = 30314
+            };
 
             return ReceiveHello(msg);
         }
@@ -530,23 +534,27 @@ public class ProtocolsManagerTests
 
         public Context ReceiveHelloNoEth()
         {
-            using HelloMessage msg = new();
-            msg.Capabilities = ArrayPoolList<Capability>.Empty();
-            msg.NodeId = TestItem.PublicKeyB;
-            msg.ClientId = "other client v1";
-            msg.P2PVersion = 5;
-            msg.ListenPort = 30314;
+            using HelloMessage msg = new()
+            {
+                Capabilities = ArrayPoolList<Capability>.Empty(),
+                NodeId = TestItem.PublicKeyB,
+                ClientId = "other client v1",
+                P2PVersion = 5,
+                ListenPort = 30314
+            };
             return ReceiveHello(msg);
         }
 
         public Context ReceiveHelloEth(int protocolVersion)
         {
-            using HelloMessage msg = new();
-            msg.Capabilities = new ArrayPoolList<Capability>(1) { new("eth", protocolVersion) };
-            msg.NodeId = TestItem.PublicKeyB;
-            msg.ClientId = "other client v1";
-            msg.P2PVersion = 5;
-            msg.ListenPort = 30314;
+            using HelloMessage msg = new()
+            {
+                Capabilities = new ArrayPoolList<Capability>(1) { new("eth", protocolVersion) },
+                NodeId = TestItem.PublicKeyB,
+                ClientId = "other client v1",
+                P2PVersion = 5,
+                ListenPort = 30314
+            };
             return ReceiveHello(msg);
         }
 

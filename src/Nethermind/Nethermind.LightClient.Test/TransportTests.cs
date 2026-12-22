@@ -581,11 +581,15 @@ public class TransportTests
     {
         await using ExecutionPeers peers = new(1);
         peers.Ordered[0].InvalidData = wrongHash;
-        if (!wrongHash) peers.Ordered[0].BeforeResponse = static (_, _) => Task.FromException(new IOException("Unavailable header."));
+        peers.Ordered[0].BeforeResponse = (_, _) =>
+        {
+            // Expire the deadline before the retry delay is scheduled: a retry loop woken mid-advance
+            // would otherwise see the 15 s cooldown elapsed before the 30 s deadline cancels it.
+            peers.Clock.BeforeNextTimer = () => peers.Clock.Advance(TimeSpan.FromSeconds(30));
+            return wrongHash ? Task.CompletedTask : Task.FromException(new IOException("Unavailable header."));
+        };
         Hash256 hash = new(peers.Header.Hash!.ValueHash256);
         Task<BlockHeader> failed = peers.Transport.GetHeaderByHashAsync(hash, token);
-        await peers.Started.Reader.ReadAsync(token);
-        peers.Clock.Advance(TimeSpan.FromSeconds(30));
         Assert.That(async () => await failed, Throws.TypeOf<RpcException>());
         peers.Ordered[0].InvalidData = false;
         peers.Ordered[0].BeforeResponse = null;
@@ -2865,7 +2869,7 @@ public class TransportTests
         for (int i = 0; i < peers.Ordered.Length; i++)
         {
             bool supported = i < snapPeers;
-            peers.Ordered[i].SyncPeer.TryGetSatelliteProtocol<ISnapSyncPeer>(Protocol.Snap, out Arg.Any<ISnapSyncPeer>()).Returns(call =>
+            peers.Ordered[i].SyncPeer.TryGetSatelliteProtocol<ISnapSyncPeer>(Protocol.Snap, out Arg.Any<ISnapSyncPeer?>()).Returns(call =>
             {
                 call[1] = supported ? snap : null;
                 if (Volatile.Read(ref observing)) entered.TrySetResult();
@@ -3564,7 +3568,7 @@ public class TransportTests
         Assert.That(async () => await peers.Transport.GetCodeAsync(peers.SnapAccount, token), Throws.TypeOf<ExecutionDataUnavailableException>());
         Assert.That(HistoryCooldowns(peers).Count, Is.Zero);
         peers.Ordered[0].SyncPeer.DidNotReceive().Disconnect(Arg.Any<DisconnectReason>(), Arg.Any<string>());
-        snap.Configure().GetByteCodes(Arg.Any<IReadOnlyList<ValueHash256>>(), Arg.Any<CancellationToken>())
+        snap!.Configure().GetByteCodes(Arg.Any<IReadOnlyList<ValueHash256>>(), Arg.Any<CancellationToken>())
             .Returns(_ => Task.FromResult<IByteArrayList>(new ByteArrayListAdapter(new ArrayPoolList<byte[]>([peers.SnapCode]))));
         Assert.That(await peers.Transport.GetCodeAsync(peers.SnapAccount, token), Is.EqualTo(peers.SnapCode));
     }
@@ -5103,7 +5107,7 @@ public class TransportTests
 
         private void SendReply(ReceiptRequest request, TxReceipt[][] receipts, bool partial)
         {
-            ArrayPoolList<TxReceipt[]> blocks = new(receipts.Length);
+            ArrayPoolList<TxReceipt[]?> blocks = new(receipts.Length);
             blocks.AddRange(receipts);
             if (_version >= 70)
             {
@@ -5514,6 +5518,32 @@ public class TransportTests
         {
             Assert.That(removed, Is.True);
             Assert.That(retainedAfterRemoval, Is.False);
+        }
+    }
+
+    [Test]
+    [CancelAfter(30_000)]
+    public async Task Rebroadcast_of_a_shared_hash_announces_the_retained_variant(CancellationToken token)
+    {
+        await using ExecutionPeers peers = new(1);
+        BoundedTransactionRelay relay = (BoundedTransactionRelay)Services(peers.Transport).Resolve<ITxPool>();
+        Transaction first = EvmExecutorTests.CreateProvedFrameSubmission(1);
+        Transaction second = EvmExecutorTests.CreateProvedFrameSubmission(2);
+
+        await peers.Transport.BroadcastTransactionAsync(new MempoolTransaction(first, null) { PayerAddress = EvmExecutorTests.Contract }, token);
+        await peers.Transport.BroadcastTransactionAsync(new MempoolTransaction(second, null) { PayerAddress = EvmExecutorTests.Contract }, token);
+        Transaction[] announced = peers.Ordered[0].SyncPeer.ReceivedCalls()
+            .Where(call => call.GetMethodInfo().Name == nameof(ISyncPeer.SendNewTransaction))
+            .Select(call => (Transaction)call.GetArguments()[0]!)
+            .ToArray();
+        Hash256 announcedFullHash = FrameTxHash.ComputeFullHash(announced[1]);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(second.Hash, Is.EqualTo(first.Hash));
+            Assert.That(announced, Has.Length.EqualTo(2));
+            Assert.That(announcedFullHash, Is.EqualTo(FrameTxHash.ComputeFullHash(first)));
+            Assert.That(relay.TryGetPendingTransactionByFullHash(announcedFullHash.ValueHash256, out _), Is.True);
         }
     }
 
@@ -6775,7 +6805,7 @@ public class TransportTests
             {
                 ISnapSyncPeer snap = Substitute.For<ISnapSyncPeer>();
                 snap.SnapProtocolVersion.Returns(snap2 ? (byte)2 : (byte)1);
-                SyncPeer.TryGetSatelliteProtocol<ISnapSyncPeer>(Protocol.Snap, out Arg.Any<ISnapSyncPeer>()).Returns(call =>
+                SyncPeer.TryGetSatelliteProtocol<ISnapSyncPeer>(Protocol.Snap, out Arg.Any<ISnapSyncPeer?>()).Returns(call =>
                 {
                     call[1] = snap;
                     return true;

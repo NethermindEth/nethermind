@@ -81,6 +81,27 @@ namespace Nethermind.Synchronization.Test
         }
 
         [Test]
+        public void Total_difficulty_by_hash_is_the_recorded_one()
+        {
+            SyncProgressResolver syncProgressResolver = CreateProgressResolver(false, new SyncConfig { PivotNumber = 1 });
+            BlockHeader parent = Build.A.BlockHeader.WithNumber(4).TestObject;
+            // Taiko headers have a non-zero difficulty while the total difficulty stays zero.
+            BlockHeader best = Build.A.BlockHeader.WithParent(parent).WithDifficulty(5).TestObject;
+            _blockTree.BestSuggestedHeader.Returns(best);
+            _blockTree.FindHeader(parent.Hash!, Arg.Any<ulong?>()).Returns(parent);
+            _blockTree.FindHeader(best.Hash!, Arg.Any<ulong?>()).Returns(best);
+            SetTotalDifficulty(parent, UInt256.Zero);
+            SetTotalDifficulty(best, UInt256.Zero);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(syncProgressResolver.GetTotalDifficulty(best.Hash!), Is.EqualTo((UInt256?)UInt256.Zero));
+                Assert.That(syncProgressResolver.GetTotalDifficulty(parent.Hash!), Is.EqualTo((UInt256?)UInt256.Zero));
+                Assert.That(syncProgressResolver.GetTotalDifficulty(TestItem.KeccakA), Is.Null);
+            }
+        }
+
+        [Test]
         public void Suggested_pointers_behind_head_are_not_hidden()
         {
             SyncProgressResolver syncProgressResolver = CreateProgressResolver(false, new SyncConfig { PivotNumber = 1 });

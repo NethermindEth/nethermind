@@ -65,8 +65,8 @@ namespace Nethermind.Synchronization.FastBlocks
         protected ulong _lowestRequestedHeaderNumber;
         protected ulong _pivotNumber;
 
-        protected record NextHeader(Hash256 Hash256, UInt256? TotalDifficulty);
-        protected NextHeader _expectedNextHeader;
+        protected record NextHeader(Hash256? Hash256, UInt256? TotalDifficulty);
+        protected NextHeader _expectedNextHeader = new(null, null); // First set in `ResetPivot`.
 
         /// <summary>
         /// Requests awaiting to be sent - these are results of partial or invalid responses being queued again
@@ -156,7 +156,7 @@ namespace Nethermind.Synchronization.FastBlocks
             ulong amount = 0;
             while (enumerator.MoveNext())
             {
-                amount += (ulong)enumerator.Current.Value?.ResponseSizeEstimate;
+                amount += (ulong)enumerator.Current.Value.ResponseSizeEstimate;
             }
 
             return amount;
@@ -174,7 +174,7 @@ namespace Nethermind.Synchronization.FastBlocks
 
         protected virtual void ResetPivot()
         {
-            (ulong pivotNumberUlong, Hash256 nextHeaderHash) = _blockTree.SyncPivot;
+            (ulong pivotNumberUlong, Hash256? nextHeaderHash) = _blockTree.SyncPivot;
             _pivotNumber = pivotNumberUlong;
             _lowestRequestedHeaderNumber = _pivotNumber + 1; // Because we want the pivot to be requested
             _expectedNextHeader = new NextHeader(nextHeaderHash, TryGetPivotTotalDifficulty(nextHeaderHash));
@@ -211,12 +211,12 @@ namespace Nethermind.Synchronization.FastBlocks
             }
         }
 
-        private UInt256 TryGetPivotTotalDifficulty(Hash256 headerHash)
+        private UInt256 TryGetPivotTotalDifficulty(Hash256? headerHash)
         {
             if (_pivotNumber == _syncConfig.PivotNumber)
                 return _syncConfig.PivotTotalDifficultyParsed; // Pivot is the same as in config
 
-            BlockHeader? pivotHeader = _blockTree.FindHeader(headerHash, BlockTreeLookupOptions.RequireCanonical | BlockTreeLookupOptions.DoNotCreateLevelIfMissing);
+            BlockHeader? pivotHeader = headerHash is null ? null : _blockTree.FindHeader(headerHash, BlockTreeLookupOptions.RequireCanonical | BlockTreeLookupOptions.DoNotCreateLevelIfMissing);
             if (pivotHeader is not null && _blockTree.GetTotalDifficulty(pivotHeader) is { } pivotTotalDifficulty) return pivotTotalDifficulty;
 
             // Probably PoS
@@ -267,7 +267,7 @@ namespace Nethermind.Synchronization.FastBlocks
         {
             long processedBatchCount = 0;
             long maxBatchToProcess = (MemoryInQueue < _fastHeadersMemoryBudget / 2) ? 2 : 4; // Try to keep queue large
-            while (processedBatchCount < maxBatchToProcess && NextHeaderNumber is { } nextHeaderNumber && _dependencies.TryRemove(nextHeaderNumber, out HeadersSyncBatch dependentBatch))
+            while (processedBatchCount < maxBatchToProcess && NextHeaderNumber is { } nextHeaderNumber && _dependencies.TryRemove(nextHeaderNumber, out HeadersSyncBatch? dependentBatch))
             {
                 using (dependentBatch)
                 {
@@ -394,11 +394,10 @@ namespace Nethermind.Synchronization.FastBlocks
         private HeadersSyncBatch? ProcessPersistedHeadersOrBuildNewBatch(int requestSize, CancellationToken cancellationToken, out bool retryPending)
         {
             retryPending = false;
-            HeadersSyncBatch? batch = null;
+            HeadersSyncBatch? batch;
             do
             {
-                batch = BuildNewBatch(requestSize);
-                batch = ProcessPersistedPortion(batch);
+                batch = ProcessPersistedPortion(BuildNewBatch(requestSize));
 
                 if (batch is null)
                 {
@@ -418,7 +417,7 @@ namespace Nethermind.Synchronization.FastBlocks
             return batch;
         }
 
-        private HeadersSyncBatch? BuildNewBatch(int requestSize)
+        private HeadersSyncBatch BuildNewBatch(int requestSize)
         {
             HeadersSyncBatch batch = new();
             ulong requestSizeU = (ulong)requestSize;
@@ -607,7 +606,7 @@ namespace Nethermind.Synchronization.FastBlocks
             using HeadersSyncBatch newBatchToProcess = new();
             newBatchToProcess.StartNumber = headersSpan[0].Number;
             newBatchToProcess.RequestSize = headersSpan.Length;
-            newBatchToProcess.Response = headers;
+            newBatchToProcess.Response = headers!;
             if (_logger.IsDebug) _logger.Debug($"Handling header portion {newBatchToProcess.StartNumber} to {newBatchToProcess.EndNumber} with persisted headers.");
             try
             {
@@ -656,7 +655,7 @@ namespace Nethermind.Synchronization.FastBlocks
             }
 
             using ArrayPoolList<BlockHeader> headersToAdd = new(response.Length);
-            (Hash256 nextHeaderHash, UInt256? nextHeaderTotalDifficulty) = _expectedNextHeader;
+            (Hash256? nextHeaderHash, UInt256? nextHeaderTotalDifficulty) = _expectedNextHeader;
 
             ulong addedLast = batch.StartNumber == 0 ? 0UL : batch.StartNumber - 1UL;
             ulong addedEarliest = batch.EndNumber + 1UL;
@@ -809,7 +808,7 @@ namespace Nethermind.Synchronization.FastBlocks
             bool ValidateFirstHeader(BlockHeader header, int headerIndex, out bool isStored)
             {
                 isStored = false;
-                BlockHeader lowestInserted = LowestInsertedBlockHeader;
+                BlockHeader? lowestInserted = LowestInsertedBlockHeader;
                 // response does not carry expected data
                 if (header.Number == lowestInserted?.Number && header.Hash != lowestInserted?.Hash)
                 {

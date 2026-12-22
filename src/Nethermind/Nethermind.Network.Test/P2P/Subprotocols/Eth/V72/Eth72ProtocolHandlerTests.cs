@@ -7984,7 +7984,7 @@ public class Eth72ProtocolHandlerTests
                 x[1] = BuildElidedBlobTransaction(tx);
                 return true;
             });
-        _transactionPool.TryGetPendingTransaction(tx.Hash!, out Arg.Any<MempoolTransaction>())
+        _transactionPool.TryGetPendingTransactionByFullHash(FrameTxHash.GetFullHash(tx.Transaction), out Arg.Any<MempoolTransaction>())
             .Returns(x =>
             {
                 x[1] = tx;
@@ -7992,7 +7992,7 @@ public class Eth72ProtocolHandlerTests
             });
 
         _deliveredMessages.Clear();
-        using GetPooledTransactionsMessage serveRequest = new(new[] { tx.Hash!.ValueHash256 }.ToPooledList());
+        using GetPooledTransactionsMessage serveRequest = new(new[] { FrameTxHash.GetFullHash(tx.Transaction).ValueHash256 }.ToPooledList());
         HandleZeroMessage(serveRequest, Eth66MessageCode.GetPooledTransactions);
 
         MempoolTransaction servedTx = _deliveredMessages.OfType<PooledTransactionsMessage>().Single().EthMessage.Transactions[0];
@@ -8007,7 +8007,7 @@ public class Eth72ProtocolHandlerTests
 
         _deliveredMessages.Clear();
         using NewPooledTransactionHashesMessage72 announcement = new(
-            [(byte)TxType.FrameTx], [announcedSize], [tx.Hash!], BlobCellMask.Empty.ToBytes());
+            [(byte)TxType.FrameTx], [announcedSize], [FrameTxHash.GetFullHash(tx.Transaction)], BlobCellMask.Empty.ToBytes());
         HandleZeroMessage(announcement, Eth72MessageCode.NewPooledTransactionHashes);
 
         using (Assert.EnterMultipleScope())
@@ -8017,7 +8017,7 @@ public class Eth72ProtocolHandlerTests
                 "cells are requested for type-3 only");
         }
 
-        long requestId = GetLastGetPooledTransactionsRequestId(tx.Hash!);
+        long requestId = GetLastGetPooledTransactionsRequestId(FrameTxHash.GetFullHash(tx.Transaction));
         using PooledTransactionsMessage66 response = new(
             requestId, new PooledTransactionsMessage65(new[] { servedTx }.ToPooledList()));
         HandleZeroMessage(response, Eth66MessageCode.PooledTransactions);
@@ -8048,10 +8048,10 @@ public class Eth72ProtocolHandlerTests
 
         // Announced at the elided size, so the shape check passes and sidecar validation is what must reject it.
         using NewPooledTransactionHashesMessage72 announcement = new(
-            [(byte)TxType.FrameTx], [elidedTx.GetLength()], [tx.Hash!], BlobCellMask.Empty.ToBytes());
+            [(byte)TxType.FrameTx], [elidedTx.GetLength()], [FrameTxHash.GetFullHash(tx.Transaction)], BlobCellMask.Empty.ToBytes());
         HandleZeroMessage(announcement, Eth72MessageCode.NewPooledTransactionHashes);
 
-        long requestId = GetLastGetPooledTransactionsRequestId(tx.Hash!);
+        long requestId = GetLastGetPooledTransactionsRequestId(FrameTxHash.GetFullHash(tx.Transaction));
         using PooledTransactionsMessage66 response = new(
             requestId, new PooledTransactionsMessage65(new[] { elidedTx }.ToPooledList()));
         HandleZeroMessage(response, Eth66MessageCode.PooledTransactions);
