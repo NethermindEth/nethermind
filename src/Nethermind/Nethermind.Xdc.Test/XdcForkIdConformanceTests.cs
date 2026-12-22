@@ -40,7 +40,9 @@ public class XdcForkIdConformanceTests
     [TestCase(66825000ul, 0x6e0b9072u, 71550000ul, TestName = "tipXDCXReceiverDisable")]
     [TestCase(83600000ul, 0x7fcfc8b0u, 84333000ul, TestName = "tipUpgradeReward")]
     [TestCase(84333000ul, 0xe9d53101u, 84733000ul, TestName = "prague")]
-    [TestCase(84733000ul, 0x74a32537u, 0ul, TestName = "tipProportionalReward")]
+    [TestCase(84733000ul, 0x74a32537u, 87065000ul, TestName = "tipProportionalReward")]
+    [TestCase(87064999ul, 0x74a32537u, 87065000ul, TestName = "last block before tipBaseFeeBurn")]
+    [TestCase(87065000ul, 0x0d55210bu, 0ul, TestName = "tipBaseFeeBurn")]
     public void Apothem_fork_ids_match_the_reference_client(ulong head, uint expectedChecksum, ulong expectedNext) =>
         AssertForkId("xdc-testnet.json", TestnetGenesisHash, head, expectedChecksum, expectedNext);
 

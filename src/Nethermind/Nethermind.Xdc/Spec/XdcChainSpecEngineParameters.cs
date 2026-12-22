@@ -87,6 +87,10 @@ public class XdcChainSpecEngineParameters : IChainSpecEngineParameters
     /// <see cref="TipUpgradeReward"/> does.
     /// </remarks>
     public ulong? TipProportionalReward { get; set; }
+
+    /// <summary>Block from which the base fee is burned and the masternode owner receives only the tip.</summary>
+    /// <remarks><c>TIPBaseFeeBurnBlock</c> of XDPoSChain. The default leaves the rule inactive.</remarks>
+    public ulong? TipBaseFeeBurn { get; set; }
     [JsonConverter(typeof(XdcToWeiConverter))]
     public UInt256 MasternodeReward { get; set; }
     [JsonConverter(typeof(XdcToWeiConverter))]
@@ -158,6 +162,8 @@ public class XdcChainSpecEngineParameters : IChainSpecEngineParameters
             blockNumbers.Add(TipUpgradeReward.Value);
         if (TipProportionalReward is not null)
             blockNumbers.Add(TipProportionalReward.Value);
+        if (TipBaseFeeBurn is not null)
+            blockNumbers.Add(TipBaseFeeBurn.Value);
         // Without its own release spec boundary the flag would only flip on whichever transition encloses it.
         if (DynamicGasLimitBlock is not null)
             blockNumbers.Add(DynamicGasLimitBlock.Value);

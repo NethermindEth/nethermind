@@ -451,7 +451,7 @@ closed on mainnet.
 ### Fees and blacklist
 
 - Post-`TipTrc21Fee`, gas fees are paid to the **candidate owner** of the block beneficiary rather than the
-  beneficiary itself.
+  beneficiary itself. From `TIPBaseFeeBurn` the owner receives only the tip and the base fee is burned.
 - Post-`BlackListHFNumber`, transactions with a blacklisted sender or recipient are rejected during execution,
   and on pool admission, so they are never gossiped.
 
@@ -602,6 +602,7 @@ on the block number *and* the consensus round.
 | `Gas50xBlock` | Transaction pool gas price floor raised 50×, from 0.25 to 12.5 gwei |
 | `Gas2500xBlock` | Gas price floor and base fee raised to 2500× the default, 625 gwei |
 | `TIPProportionalReward` | Signers paid in proportion to the sign slots they signed; enables the per-role reward tiers |
+| `TIPBaseFeeBurn` | Base fee burned; the masternode owner receives only the tip |
 
 Standard Ethereum forks use the usual `eip*Transition` parameters, set to the reference client's gates: the Berlin and
 Shanghai EIPs it ties to EIP-1559 activate at `eip1559Transition`, and Prague (EIP-2028, 2537, 2935, 7623, 7702) at

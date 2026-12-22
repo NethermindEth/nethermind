@@ -176,6 +176,18 @@ public class XdcChainSpecTests
         Assert.That(specProvider.GetXdcSpec(block).IsTipProportionalRewardEnabled, Is.EqualTo(proportional));
     }
 
+    // The reference client's TestnetChainConfig.TIPBaseFeeBurnBlock; mainnet has not scheduled it.
+    [TestCase("xdc-testnet.json", 87_064_999UL, false)]
+    [TestCase("xdc-testnet.json", 87_065_000UL, true)]
+    [TestCase("xdc.json", 98_802_000UL, false)]
+    public void Base_fee_burn_activates_at_the_reference_block(string chainSpecFile, ulong block, bool burned)
+    {
+        ChainSpec chainSpec = LoadChainSpec(chainSpecFile);
+        XdcChainSpecBasedSpecProvider specProvider = new(chainSpec, EngineParameters(chainSpec), LimboLogs.Instance);
+
+        Assert.That(specProvider.GetXdcSpec(block).IsTipBaseFeeBurnEnabled, Is.EqualTo(burned));
+    }
+
     private static ChainSpec LoadChainSpec(string chainSpecFile) =>
         new ChainSpecFileLoader(new EthereumJsonSerializer(), LimboLogs.Instance).LoadEmbeddedOrFromFile(chainSpecFile);
 
