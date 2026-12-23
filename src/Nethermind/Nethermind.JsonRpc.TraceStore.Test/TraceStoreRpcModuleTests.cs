@@ -19,6 +19,7 @@ using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Precompiles;
+using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.IO;
@@ -37,6 +38,8 @@ using Nethermind.JsonRpc.Modules.Trace;
 using Nethermind.JsonRpc.TraceStore.Ots;
 using Nethermind.Logging;
 using Nethermind.Serialization.Json;
+using Nethermind.Specs;
+using Nethermind.Specs.Forks;
 using Nethermind.State;
 using NSubstitute;
 using NUnit.Framework;
@@ -392,6 +395,40 @@ public class TraceStoreRpcModuleTests
         using TestContext test = new();
 
         Assert.That(JToken.Parse(Serializer.Serialize(test.Module.trace_replayTransaction(test.DbTrace.TransactionHash!, new[] { ParityTraceTypes.Trace.ToString() }))), Is.EqualTo(JToken.Parse(Serializer.Serialize(ResultWrapper<ParityTxTraceFromReplay>.Success(new ParityTxTraceFromReplay(test.DbTrace))))).Using(JToken.EqualityComparer));
+    }
+
+    [TestCase(true, null, null, false, TestName = "Amsterdam traces stored before state gas was reported are traced again")]
+    [TestCase(true, 0UL, null, true, TestName = "Amsterdam traces with a reservoir come from the store")]
+    [TestCase(true, null, 0UL, true, TestName = "Amsterdam frame transactions, whose frames alone have a reservoir, come from the store")]
+    [TestCase(false, null, null, true, TestName = "Traces from before Amsterdam come from the store")]
+    public void Stored_traces_with_combined_gas_are_not_served(bool isAmsterdam, ulong? rootReservoir, ulong? childReservoir, bool fromStore)
+    {
+        using TestContext test = new(specProvider: new TestSpecProvider(isAmsterdam ? Amsterdam.Instance : Osaka.Instance));
+        ParityTraceAction child = CreateCall(childReservoir);
+        child.TraceAddress = new int[] { 0 };
+        test.DbTrace.Action = CreateCall(rootReservoir);
+        test.DbTrace.Action.Subtraces.Add(child);
+        test.Store.Set(test.DbTrace.BlockHash!, new ParityLikeTraceSerializer(LimboLogs.Instance).Serialize(test.DbTraces));
+
+        using ResultWrapper<IEnumerable<ParityTxTraceFromStore>?>? transaction = test.Module.trace_transaction(test.DbTrace.TransactionHash!);
+        using ResultWrapper<IEnumerable<ParityTxTraceFromStore>>? block = test.Module.trace_block(BlockParameter.Latest);
+
+        using (Assert.EnterMultipleScope())
+        {
+            test.InnerModule.Received(fromStore ? 0 : 1).trace_transaction(test.DbTrace.TransactionHash!);
+            test.InnerModule.Received(fromStore ? 0 : 1).trace_block(BlockParameter.Latest);
+        }
+
+        static ParityTraceAction CreateCall(ulong? reservoir) => new()
+        {
+            Type = "call",
+            CallType = "call",
+            From = TestItem.AddressA,
+            To = TestItem.AddressB,
+            Gas = 200_000,
+            StateGasReservoir = reservoir,
+            Result = new ParityTraceResult { GasUsed = 110_026, Output = [] }
+        };
     }
 
     [Test]
@@ -1766,7 +1803,7 @@ public class TraceStoreRpcModuleTests
         public ITraceRpcModule Module { get; }
 
         public TestContext(int parallelization = 0, bool streaming = true, ParityTraceTypes storedTraceTypes = ParityTraceTypes.All,
-            ulong chainLength = 3, ITraceSerializer<ParityLikeTxTrace>? serializer = null, ITraceRpcModule? innerModule = null)
+            ulong chainLength = 3, ITraceSerializer<ParityLikeTxTrace>? serializer = null, ITraceRpcModule? innerModule = null, ISpecProvider? specProvider = null)
         {
             InnerModule = innerModule ?? Substitute.For<ITraceRpcModule>();
             Store = new MemDb();
@@ -1776,6 +1813,7 @@ public class TraceStoreRpcModuleTests
             JsonRpcConfig rpcConfig = new() { EnableTracingStreamMode = streaming };
             _container = new ContainerBuilder()
                 .AddModule(new TestNethermindModule(traceConfig, rpcConfig))
+                .AddSingleton<ISpecProvider>(specProvider ?? new TestSpecProvider(Osaka.Instance))
                 .AddModule(new TraceStorePlugin(traceConfig, rpcConfig).Module)
                 .AddSingleton<ITraceRpcModule>(InnerModule)
                 .AddKeyedSingleton<IDb>(TraceStorePlugin.DbName, Store)

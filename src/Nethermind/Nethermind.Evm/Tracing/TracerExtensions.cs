@@ -90,6 +90,15 @@ public static class TracerExtensions
             static tracer => tracer.IsTracingActions, (ulong)Math.Max(0, reservoir),
             static (tracer, value) => tracer.ReportActionStateGasReservoir(value));
 
+    /// <summary>Reports the EIP-8037 execution gas and state-gas reservoir of a transaction's creation that collides with an existing account.</summary>
+    internal static void ReportCollidedCreation(this ITxTracer txTracer, ulong gas, long reservoir)
+    {
+        txTracer.ReportActionStateGasReservoir(reservoir);
+        txTracer.ForEach<ITraceActionStateGas, ulong>(
+            static tracer => tracer.IsTracingActions, gas,
+            static (tracer, value) => tracer.ReportCollidedCreationGas(value));
+    }
+
     /// <summary>Reports the EIP-8037 state gas of the action that returns or reverts next.</summary>
     internal static void ReportActionStateGasUsed(this ITxTracer txTracer, long stateGasUsed, long reservoir) =>
         txTracer.ForEach<ITraceActionStateGas, (long Used, ulong Reservoir)>(

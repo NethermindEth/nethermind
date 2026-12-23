@@ -3,12 +3,14 @@
 
 using System.IO.Pipelines;
 using System.Text.Json;
+using Nethermind.Blockchain;
 using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
+using Nethermind.Core.Specs;
 using Nethermind.Db;
 using Nethermind.Evm;
 using Nethermind.Blockchain.Tracing.ParityStyle;
@@ -32,6 +34,7 @@ public class TraceStoreRpcModule(ITraceRpcModule traceModule,
     IDb traceStore,
     IBlockFinder blockFinder,
     IReceiptFinder receiptFinder,
+    ISpecProvider specProvider,
     ITraceSerializer<ParityLikeTxTrace> traceSerializer,
     ParityTraceTypes storedTraceTypes,
     IJsonRpcConfig jsonRpcConfig,
@@ -818,7 +821,7 @@ public class TraceStoreRpcModule(ITraceRpcModule traceModule,
             if (!tracesSerialized.IsEmpty)
             {
                 List<ParityLikeTxTrace>? tracesDeserialized = _traceSerializer.Deserialize(tracesSerialized);
-                if (tracesDeserialized is not null)
+                if (tracesDeserialized is not null && !HasCombinedGas(blockHash, tracesDeserialized))
                 {
                     if (_logger.IsTrace) _logger.Trace($"Found persisted traces for block {blockHash}");
                     traces = tracesDeserialized;
@@ -833,6 +836,31 @@ public class TraceStoreRpcModule(ITraceRpcModule traceModule,
         {
             _traceStore.DangerousReleaseMemory(tracesSerialized);
         }
+    }
+
+    /// <summary>Whether the traces of an EIP-8037 block were stored before traces told state gas from execution gas.</summary>
+    /// <remarks>
+    /// Such traces count state gas in <c>gasUsed</c>, so they are traced again. They hold no state-gas reservoir at
+    /// all; the root of an EIP-8141 frame transaction never does, but its frames do. A store without call traces has
+    /// nothing to tell them by.
+    /// </remarks>
+    private bool HasCombinedGas(Hash256 blockHash, List<ParityLikeTxTrace> traces)
+    {
+        bool hasFrames = false;
+        foreach (ParityLikeTxTrace trace in traces)
+        {
+            if (trace.Action is not { Type: "call" or "create" } root) continue;
+            if (root.StateGasReservoir is not null) return false;
+            foreach (ParityTraceAction subtrace in root.Subtraces)
+            {
+                if (subtrace.StateGasReservoir is not null) return false;
+            }
+
+            hasFrames = true;
+        }
+
+        return hasFrames && _blockFinder.FindHeader(blockHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded) is { } header
+            && specProvider.GetSpec(header).IsEip8037Enabled;
     }
 
     private static ParityLikeTxTrace? GetTxTrace(Hash256 txHash, List<ParityLikeTxTrace> traces)

@@ -485,7 +485,8 @@ public partial class ParityLikeTxTracer : TxTracer, ITraceOperationStart
         action.To = _tx.To;
         action.Value = _tx.Value;
         action.Input = CopyActionInput(_tx.Data);
-        action.Gas = _tx.GasLimit;
+        action.Gas = _collidedCreationGas ?? _tx.GasLimit;
+        _collidedCreationGas = null;
         action.StateGasReservoir = TakeNextActionStateGasReservoir();
         action.CallType = _tx.IsMessageCall ? "call" : "init";
         return action;

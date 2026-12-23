@@ -54,6 +54,7 @@ public class TraceStorePlugin(ITraceStoreConfig traceStoreConfig, IJsonRpcConfig
                         ctx.ResolveKeyed<IDb>(DbName),
                         ctx.Resolve<IBlockFinder>(),
                         ctx.ResolveKeyed<IReceiptFinder>(IReceiptFinder.RegenerableKey),
+                        ctx.Resolve<ISpecProvider>(),
                         ctx.Resolve<ITraceSerializer<ParityLikeTxTrace>>(),
                         ctx.Resolve<ITraceStoreConfig>().TraceTypes,
                         ctx.Resolve<IJsonRpcConfig>(),

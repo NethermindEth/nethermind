@@ -1605,7 +1605,8 @@ namespace Nethermind.Evm.TransactionProcessing
                     {
                         if (Logger.IsTrace) Logger.Trace("Restoring state from before transaction");
                         WorldState.Restore(snapshot);
-                        if (tracer.IsTracingActions && spec.IsEip8037Enabled) tracer.ReportActionStateGasReservoir(TGasPolicy.GetStateReservoir(in gasAvailable));
+                        if (tracer.IsTracingActions && spec.IsEip8037Enabled)
+                            tracer.ReportCollidedCreation(TGasPolicy.GetRemainingGas(in gasAvailable), TGasPolicy.GetStateReservoir(in gasAvailable));
                         substate = new TransactionSubstate(EvmExceptionType.TransactionCollision, tracer.IsTracing);
                         TGasPolicy collisionIntrinsicGasStandard = gas.Standard;
                         gasConsumed = RefundOnContractCollision(

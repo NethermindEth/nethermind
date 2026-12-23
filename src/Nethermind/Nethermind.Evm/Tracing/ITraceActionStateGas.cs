@@ -10,6 +10,12 @@ public interface ITraceActionStateGas : ITxTracer
     void ReportActionStateGasReservoir(ulong reservoir);
 
     /// <summary>
+    /// Sets the execution gas of a transaction's creation that collides with an existing account, for which no action
+    /// is reported.
+    /// </summary>
+    void ReportCollidedCreationGas(ulong gas) { }
+
+    /// <summary>
     /// Sets the state gas of the action that returns or reverts next, before its end is reported.
     /// </summary>
     /// <param name="stateGasUsed">

@@ -15,10 +15,13 @@ namespace Nethermind.Blockchain.Tracing.ParityStyle;
 public partial class ParityLikeTxTracer : ITraceActionStateGas, ITraceOperationStateGas, ITraceOperationRemainingStateGas
 {
     private ulong? _nextActionStateGasReservoir;
+    private ulong? _collidedCreationGas;
     private ulong _operationStateGasReservoir;
     private (long Used, ulong Reservoir)? _endingActionStateGas;
 
     void ITraceActionStateGas.ReportActionStateGasReservoir(ulong reservoir) => _nextActionStateGasReservoir = reservoir;
+
+    void ITraceActionStateGas.ReportCollidedCreationGas(ulong gas) => _collidedCreationGas = gas;
 
     void ITraceActionStateGas.ReportActionStateGasUsed(long stateGasUsed, ulong stateGasReservoir) =>
         _endingActionStateGas = (stateGasUsed, stateGasReservoir);

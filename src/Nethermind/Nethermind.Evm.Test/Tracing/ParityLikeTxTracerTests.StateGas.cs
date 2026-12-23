@@ -194,6 +194,29 @@ public partial class ParityLikeTxTracerTests
     }
 
     [Test]
+    public void Amsterdam_top_level_creation_collision_reports_the_budgets_after_intrinsic_gas()
+    {
+        const ulong reservoir = 100_000;
+        IReleaseSpec spec = SpecProvider.GetSpec(MainnetSpecProvider.AmsterdamActivation);
+        TestState.CreateAccount(ContractAddress.From(Sender, TestState.GetNonce(Sender)), 0, 1);
+        TestState.Commit(spec);
+        (_, Transaction tx) = PrepareInitTx(MainnetSpecProvider.AmsterdamActivation, Eip7825Constants.DefaultTxGasLimitCap + reservoir, [0x00]);
+        Block block = BuildBlock(MainnetSpecProvider.AmsterdamActivation, SenderRecipientAndMiner.Default, null, 2 * Eip7825Constants.DefaultTxGasLimitCap);
+        ParityLikeTxTracer tracer = new(block, tx, ParityTraceTypes.Trace);
+
+        _processor.Execute(tx, new BlockExecutionContext(block.Header, spec), tracer);
+
+        ParityTraceAction action = tracer.BuildResult().Action!;
+        ulong intrinsicGas = IntrinsicGasCalculator.Calculate(tx, spec, block.GasLimit).Standard;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(action.Error, Is.EqualTo("Contract address collision"));
+            Assert.That(action.StateGasReservoir, Is.EqualTo(reservoir));
+            Assert.That(action.Gas, Is.EqualTo(Eip7825Constants.DefaultTxGasLimitCap - intrinsicGas));
+        }
+    }
+
+    [Test]
     public void Amsterdam_call_to_an_account_without_code_reports_zero_state_gas()
     {
         (Block block, Transaction tx) = PrepareAmsterdamTx([], 0);
