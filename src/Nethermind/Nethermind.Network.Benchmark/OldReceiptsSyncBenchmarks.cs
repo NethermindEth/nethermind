@@ -85,7 +85,7 @@ public class OldReceiptsSyncBenchmarks
 
         _serializer = new ReceiptsMessageSerializer69(specProvider);
         IMessageSerializer<ReceiptsMessage69> serializer = _serializer;
-        using ReceiptsMessage69 message = new(1, new Eth63.ReceiptsMessage(new ArrayPoolList<TxReceipt[]>(1) { receipts }));
+        using ReceiptsMessage69 message = new(1, new Eth63.ReceiptsMessage(new ArrayPoolList<TxReceipt[]?>(1) { receipts }));
         _message = new byte[serializer.GetLength(message)];
         serializer.Serialize(_message, message);
     }

@@ -49,7 +49,7 @@ public class StateTreeTests
     public void Batched_account_updates_match_individual_updates(
         [Values(0, 1, 3, 4, 5, 7, 8, 9, 16, 33, 128)] int count, [Values] bool warm)
     {
-        Dictionary<AddressAsKey, Account> accounts = [];
+        Dictionary<AddressAsKey, Account?> accounts = [];
         StateTree actual = new();
         StateTree expected = new();
         Random random = new(7321 + count + (warm ? 100 : 0));
@@ -58,19 +58,19 @@ public class StateTreeTests
             byte[] bytes = new byte[Address.Size];
             random.NextBytes(bytes);
             Address address = new(bytes);
-            Account account = i % 3 == 0 ? null : i % 3 == 1 ? Account.TotallyEmpty : _account1;
+            Account? account = i % 3 == 0 ? null : i % 3 == 1 ? Account.TotallyEmpty : _account1;
             accounts.Add(address, account);
             if (warm) KeccakCache.ComputeTo(bytes, out _);
         }
         actual.SetAccounts(accounts);
-        foreach (KeyValuePair<AddressAsKey, Account> entry in accounts) expected.Set(ValueKeccak.Compute(entry.Key.Value.Bytes), entry.Value);
+        foreach (KeyValuePair<AddressAsKey, Account?> entry in accounts) expected.Set(ValueKeccak.Compute(entry.Key.Value.Bytes), entry.Value);
         actual.UpdateRootHash();
         expected.UpdateRootHash();
         Assert.That(actual.RootHash, Is.EqualTo(expected.RootHash));
 
         foreach (AddressAsKey address in new List<AddressAsKey>(accounts.Keys)) accounts[address] = _account2;
         actual.SetAccounts(accounts);
-        foreach (KeyValuePair<AddressAsKey, Account> entry in accounts) expected.Set(ValueKeccak.Compute(entry.Key.Value.Bytes), entry.Value);
+        foreach (KeyValuePair<AddressAsKey, Account?> entry in accounts) expected.Set(ValueKeccak.Compute(entry.Key.Value.Bytes), entry.Value);
         actual.UpdateRootHash();
         expected.UpdateRootHash();
         Assert.That(actual.RootHash, Is.EqualTo(expected.RootHash));
@@ -185,7 +185,7 @@ public class StateTreeTests
         (MemDb db, StateTree tree) = CreateTree();
         tree.Set(new Hash256("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeb00000000"), _account0);
         tree.Set(new Hash256("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeb11111111"), _account1);
-        Account account = tree.Get(new Hash256("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeb11111111"));
+        Account account = tree.Get(new Hash256("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeb11111111"))!;
         using (Assert.EnterMultipleScope())
         {
             Assert.That(db.ReadsCount, Is.EqualTo(0));
@@ -200,7 +200,7 @@ public class StateTreeTests
         (MemDb _, StateTree tree) = CreateTree();
         tree.Set(new Hash256("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeb00000000"), _account0);
         tree.Set(new Hash256("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeb11111111"), _account1);
-        Account account = tree.Get(new Hash256("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeedddddddddddddddddddddddd"));
+        Account? account = tree.Get(new Hash256("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeedddddddddddddddddddddddd"));
         Assert.That(account, Is.Null);
         AssertRootHashAfterUpdateAndCommit(tree, "0xf99f1d3234bad8d63d818db36ff63eefc8916263e654db8b800d3bd03f6339a5");
     }
@@ -288,7 +288,7 @@ public class StateTreeTests
     {
         (MemDb _, StateTree tree) = CreateTree();
         tree.Set(new Hash256("1111111111111111111111111111111111111111111111111111111111111111"), _account0);
-        Account account = tree.Get(new Hash256("1111111111111111111111111111111111111111111111111111111111111111"));
+        Account? account = tree.Get(new Hash256("1111111111111111111111111111111111111111111111111111111111111111"));
         Assert.That(account, Is.Not.Null);
         AssertRootHashAfterUpdateAndCommit(tree, "0x491fbb33aaff22c0a7ff68d5c81ec114dddf89d022ccdee838a0e9d6cd45cab4");
     }
@@ -298,7 +298,7 @@ public class StateTreeTests
     {
         (MemDb _, StateTree tree) = CreateTree();
         tree.Set(new Hash256("1111111111111111111111111111111111111111111111111111111111111111"), _account0);
-        Account account = tree.Get(new Hash256("111111111111111111111111111111111111111111111111111111111ddddddd"));
+        Account? account = tree.Get(new Hash256("111111111111111111111111111111111111111111111111111111111ddddddd"));
         Assert.That(account, Is.Null);
         AssertRootHashAfterUpdateAndCommit(tree, "0x491fbb33aaff22c0a7ff68d5c81ec114dddf89d022ccdee838a0e9d6cd45cab4");
     }
@@ -319,7 +319,7 @@ public class StateTreeTests
         (MemDb _, StateTree tree) = CreateTree();
         tree.Set(new Hash256("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeb00000"), _account0);
         tree.Set(new Hash256("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeb11111"), _account1);
-        Account account = tree.Get(new Hash256("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeb22222"));
+        Account? account = tree.Get(new Hash256("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeb22222"));
         Assert.That(account, Is.Null);
         AssertRootHashAfterUpdateAndCommit(tree, "0x94a193704e99c219d9a21428eb37d6d2d71b3d2cea80c77ff0e201c0df70a283");
     }

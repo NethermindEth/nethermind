@@ -21,16 +21,17 @@ namespace Ethereum.Blockchain.Pyspec.Test;
 [NonParallelizable]
 public class PyspecLoaderTests
 {
-    private TempPath _directory;
-    private LoadPyspecTestsStrategy _strategy;
-    private string _file;
-    private string _testChunk;
+    private TempPath _directory = null!;
+    private LoadPyspecTestsStrategy _strategy = null!;
+    private string _file = null!;
+    private string _testChunk = null!;
 
     [SetUp]
     public void SetUp()
     {
         ForkAliases.Set([]);
         _testChunk = Environment.GetEnvironmentVariable("TEST_CHUNK");
+        _testChunk = Environment.GetEnvironmentVariable("TEST_CHUNK")!;
         Environment.SetEnvironmentVariable("TEST_CHUNK", null);
         _directory = TempPath.GetTempDirectory(Path.Combine(TestContext.CurrentContext.WorkDirectory, Guid.NewGuid().ToString()));
         string archiveRoot = Path.Combine(_directory.Path, "local");
@@ -141,13 +142,13 @@ public class PyspecLoaderTests
     [TestCase(false, "JsonException")]
     public void Execution_reports_original_load_failure(bool delete, string error)
     {
-        PyspecTestRef testRef = (PyspecTestRef)PyspecLoader.LoadCases<BlockchainTest>(_strategy, "blockchain_tests").Single().Arguments[0];
+        PyspecTestRef testRef = (PyspecTestRef)PyspecLoader.LoadCases<BlockchainTest>(_strategy, "blockchain_tests").Single().Arguments[0]!;
         if (delete)
             File.Delete(_file);
         else
             File.WriteAllText(_file, "{");
 
-        InvalidDataException exception = Assert.Throws<InvalidDataException>(() => PyspecLoader.LoadTest<BlockchainTest>(testRef));
+        InvalidDataException exception = Assert.Throws<InvalidDataException>(() => PyspecLoader.LoadTest<BlockchainTest>(testRef))!;
         using (Assert.EnterMultipleScope())
         {
             Assert.That(exception.Message, Does.Contain(_file));
@@ -162,7 +163,7 @@ public class PyspecLoaderTests
         Assume.That(ZkEvmFixtures.ZkEvmMutatedWitnessIndex.MutatedWitnessesByTest.IsValueCreated, Is.False, "engine-fixture index already built");
 
         TestCaseData testCase = PyspecLoader.LoadZkEvmStatelessCases(_strategy, "blockchain_tests").Single();
-        (string input, string output) = PyspecLoader.LoadZkEvmStatelessBytes((PyspecStatelessRef)testCase.Arguments[0]);
+        (string input, string output) = PyspecLoader.LoadZkEvmStatelessBytes((PyspecStatelessRef)testCase.Arguments[0]!);
 
         using (Assert.EnterMultipleScope())
         {
@@ -175,7 +176,7 @@ public class PyspecLoaderTests
 
     [TestCase(null)]
     [TestCase("2of3")]
-    public void Discovery_matches_eager_case_identity(string chunk)
+    public void Discovery_matches_eager_case_identity(string? chunk)
     {
         WriteFixtureTree();
         Environment.SetEnvironmentVariable("TEST_CHUNK", chunk);
@@ -188,7 +189,7 @@ public class PyspecLoaderTests
             string.IsNullOrEmpty(test.Category) ? $"{test.Name}#{index}" : $"{test.Category}/{test.Name}#{index}")));
         for (int i = 0; i < cases.Length; i++)
         {
-            BlockchainTest loaded = PyspecLoader.LoadTest<BlockchainTest>((PyspecTestRef)cases[i].Arguments[0]);
+            BlockchainTest loaded = PyspecLoader.LoadTest<BlockchainTest>((PyspecTestRef)cases[i].Arguments[0]!);
             Assert.That((loaded.Category, loaded.Name), Is.EqualTo((eager[i].Category, eager[i].Name)), cases[i].TestName);
         }
     }
@@ -200,15 +201,15 @@ public class PyspecLoaderTests
         TestCaseData[] cases = stateless
             ? [.. PyspecLoader.LoadZkEvmStatelessCases(_strategy, "blockchain_tests")]
             : [.. PyspecLoader.LoadCases<BlockchainTest>(_strategy, "blockchain_tests")];
-        TestCaseData broken = cases.Single(static test => test.TestName.Contains("broken.json"));
+        TestCaseData broken = cases.Single(static test => test.TestName!.Contains("broken.json"));
 
         InvalidDataException exception = Assert.Throws<InvalidDataException>(() =>
         {
             if (stateless)
-                PyspecLoader.LoadZkEvmStatelessBytes((PyspecStatelessRef)broken.Arguments[0]);
+                PyspecLoader.LoadZkEvmStatelessBytes((PyspecStatelessRef)broken.Arguments[0]!);
             else
-                PyspecLoader.LoadTest<BlockchainTest>((PyspecTestRef)broken.Arguments[0]);
-        });
+                PyspecLoader.LoadTest<BlockchainTest>((PyspecTestRef)broken.Arguments[0]!);
+        })!;
         Assert.That(exception.Message, Does.Contain("JsonException"));
     }
 
@@ -225,7 +226,7 @@ public class PyspecLoaderTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(cases.Select(static test => test.TestName), Is.EqualTo(new[] { "first_stateless_block_0", "first_stateless_block_1", "second_stateless_block_0" }));
-            Assert.That(cases.Select(static test => PyspecLoader.LoadZkEvmStatelessBytes((PyspecStatelessRef)test.Arguments[0])),
+            Assert.That(cases.Select(static test => PyspecLoader.LoadZkEvmStatelessBytes((PyspecStatelessRef)test.Arguments[0]!)),
                 Is.EqualTo(new[] { ("0x01", "0x02"), ("0x03", "0x04"), ("0x05", "0x06") }));
         }
     }
@@ -242,7 +243,7 @@ public class PyspecLoaderTests
         int second = json.IndexOf("\"second\"", StringComparison.Ordinal);
         File.WriteAllText(_file, json[..second] + "!" + json[(second + 1)..]);
 
-        BlockchainTest loaded = PyspecLoader.LoadTest<BlockchainTest>((PyspecTestRef)cases[0].Arguments[0]);
+        BlockchainTest loaded = PyspecLoader.LoadTest<BlockchainTest>((PyspecTestRef)cases[0].Arguments[0]!);
         Assert.That(loaded.Name, Is.EqualTo("first"));
     }
 
@@ -262,7 +263,7 @@ public class PyspecLoaderTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(cases.Select(static test => test.TestName), Is.EqualTo(new[] { "first::Cancun#0", "first::Prague#1", "second::Cancun#2" }));
-            Assert.That(cases.Select(static test => PyspecLoader.LoadTest<TransactionTest>((PyspecTestRef)test.Arguments[0]).ExpectedException),
+            Assert.That(cases.Select(static test => PyspecLoader.LoadTest<TransactionTest>((PyspecTestRef)test.Arguments[0]!).ExpectedException),
                 Is.EqualTo(new[] { "first_error", "second_error", "third_error" }));
         }
     }
@@ -290,7 +291,7 @@ public class PyspecLoaderTests
     {
         LoadPyspecTestsStrategy strategy = new() { ArchiveVersion = null, ArchiveName = Guid.NewGuid().ToString() };
         using Barrier barrier = new(8);
-        Task<Exception>[] tasks = Enumerable.Range(0, 8).Select(worker => Task.Factory.StartNew(() =>
+        Task<Exception?>[] tasks = Enumerable.Range(0, 8).Select(worker => Task.Factory.StartNew(() =>
         {
             if (!barrier.SignalAndWait(TimeSpan.FromSeconds(30)))
                 throw new TimeoutException("Concurrent discovery did not start in time.");
@@ -309,7 +310,7 @@ public class PyspecLoaderTests
             }
         }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)).ToArray();
 
-        Exception[] failures = await Task.WhenAll(tasks);
+        Exception?[] failures = await Task.WhenAll(tasks);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(failures[0], Is.TypeOf<ArgumentNullException>());

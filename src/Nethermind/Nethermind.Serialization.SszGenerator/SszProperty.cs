@@ -75,8 +75,16 @@ class SszProperty
                 result.Limit = limit;
             }
 
-            result.IsProgressiveList = HasAttribute(attributes, nameof(SszProgressiveListAttribute));
-            result.IsProgressiveBitList = HasAttribute(attributes, nameof(SszProgressiveBitlistAttribute));
+            AttributeData? progressiveListAttr = GetAttribute(attributes, nameof(SszProgressiveListAttribute));
+            AttributeData? progressiveBitlistAttr = GetAttribute(attributes, nameof(SszProgressiveBitlistAttribute));
+            result.IsProgressiveList = progressiveListAttr is not null;
+            result.IsProgressiveBitList = progressiveBitlistAttr is not null;
+            if ((progressiveListAttr ?? progressiveBitlistAttr) is { ConstructorArguments.IsEmpty: false } progressiveAttr && progressiveAttr.ConstructorArguments[0].Value is ulong progressiveLimit)
+            {
+                if (alternatePreset && progressiveAttr.NamedArguments.FirstOrDefault(p => p.Key == nameof(SszProgressiveListAttribute.AlternateLimit)).Value.Value is ulong alternateLimit)
+                    progressiveLimit = alternateLimit;
+                result.Limit = progressiveLimit;
+            }
         }
 
         return result;
@@ -186,9 +194,6 @@ class SszProperty
     private static AttributeData? GetAttribute(ImmutableArray<AttributeData> attributes, string attributeName) =>
         attributes.FirstOrDefault(attribute => attribute.AttributeClass?.Name == attributeName);
 
-    private static bool HasAttribute(ImmutableArray<AttributeData> attributes, string attributeName) =>
-        attributes.Any(attribute => attribute.AttributeClass?.Name == attributeName);
-
 
     public required string Name { get; init; }
     public required SszType Type { get; init; }
@@ -216,6 +221,11 @@ class SszProperty
                 return Kind.ProgressiveBitList;
             }
 
+            if (IsProgressiveList)
+            {
+                return Kind.ProgressiveList;
+            }
+
             if (Limit is not null)
             {
                 return Type.Name == nameof(BitArray) ? Kind.BitList : Kind.List;
@@ -224,11 +234,6 @@ class SszProperty
             if (Length is not null)
             {
                 return Type.Name == nameof(BitArray) ? Kind.BitVector : Kind.Vector;
-            }
-
-            if (IsProgressiveList)
-            {
-                return Kind.ProgressiveList;
             }
 
             return Type.Kind;
@@ -260,6 +265,7 @@ class SszProperty
     }
 
     public int? Length { get; set; }
+    /// <summary>The list limit; for a progressive kind it bounds only what decodes, and is null when the type has no limit.</summary>
     public ulong? Limit { get; set; }
 
     public bool IsCompatibleWith(SszProperty other, HashSet<(SszType, SszType)> visited)

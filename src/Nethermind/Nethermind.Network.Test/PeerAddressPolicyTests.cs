@@ -359,8 +359,8 @@ public class PeerAddressPolicyTests
 
     private sealed class PublicAddressSource : IIPSource
     {
-        public Task<(bool Success, IPAddress Ip)> TryGetIP(CancellationToken cancellationToken = default)
-            => Task.FromResult((true, IPAddress.Parse("8.8.8.8")));
+        public Task<(bool Success, IPAddress? Ip)> TryGetIP(CancellationToken cancellationToken = default)
+            => Task.FromResult<(bool, IPAddress?)>((true, IPAddress.Parse("8.8.8.8")));
     }
 
     [Test]

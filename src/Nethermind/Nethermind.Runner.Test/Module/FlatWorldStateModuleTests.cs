@@ -38,14 +38,14 @@ public class FlatWorldStateModuleTests
             .AddModule(new FlatWorldStateModule(new FlatDbConfig { DropPruningTrieState = drop }))
             .Build();
 
-        StepInfo step = container.Resolve<IEnumerable<StepInfo>>().SingleOrDefault(s => s.StepBaseType == typeof(DropPruningTrieState));
+        StepInfo? step = container.Resolve<IEnumerable<StepInfo>>().SingleOrDefault(s => s.StepBaseType == typeof(DropPruningTrieState));
 
         Assert.That(step is not null, Is.EqualTo(drop));
         if (drop)
         {
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(step.Dependencies, Does.Contain(typeof(InitializeBlockTree)));
+                Assert.That(step!.Dependencies, Does.Contain(typeof(InitializeBlockTree)));
                 Assert.That(step.Dependents, Does.Contain(typeof(InitializeBlockchain)));
             }
         }

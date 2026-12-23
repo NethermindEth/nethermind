@@ -60,7 +60,7 @@ public class PayloadAttributesValidateTests
         ISpecProvider sp = MakeSpecProvider(isAmsterdam);
         PayloadAttributes attrs = BuildAttrs(withSlotNumber);
 
-        PayloadAttributesValidationResult result = attrs.Validate(sp, fcuVersion, out string error);
+        PayloadAttributesValidationResult result = attrs.Validate(sp, fcuVersion, out string? error);
 
         Assert.That(result, Is.EqualTo(expected));
         if (expected == PayloadAttributesValidationResult.Success)
@@ -94,7 +94,7 @@ public class PayloadAttributesValidateTests
         PayloadAttributes attrs = BuildAttrs(withSlotNumber: true);
         attrs.InclusionListTransactions = withInclusionList ? [] : null;
 
-        PayloadAttributesValidationResult result = attrs.Validate(sp, fcuVersion, out string error);
+        PayloadAttributesValidationResult result = attrs.Validate(sp, fcuVersion, out string? error);
 
         using (Assert.EnterMultipleScope())
         {
@@ -129,7 +129,7 @@ public class PayloadAttributesValidateTests
         PayloadAttributesValidationResult result = attrs.Validate(
             MakeSpecProvider(isAmsterdam: false),
             PayloadAttributesVersions.V3,
-            out string error);
+            out string? error);
 
         using (Assert.EnterMultipleScope())
         {
@@ -149,7 +149,7 @@ public class PayloadAttributesValidateTests
         PayloadAttributesValidationResult result = attrs.Validate(
             MakeSpecProvider(isAmsterdam: true),
             PayloadAttributesVersions.V4,
-            out string error);
+            out string? error);
 
         using (Assert.EnterMultipleScope())
         {

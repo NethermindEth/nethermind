@@ -28,7 +28,7 @@ public class ReceiptsMessageSerializerTests
 
     private static void Test(TxReceipt[][]? txReceipts)
     {
-        using ReceiptsMessage message = new(txReceipts?.ToPooledList());
+        using ReceiptsMessage message = new(txReceipts?.ToPooledList<TxReceipt[]?>());
         ReceiptsMessageSerializer serializer = new(MainnetSpecProvider.Instance);
         byte[] serialized = serializer.SerializeToArray(message);
         using ReceiptsMessage deserialized = serializer.Deserialize(serialized);
@@ -52,20 +52,20 @@ public class ReceiptsMessageSerializerTests
                     {
                         using (Assert.EnterMultipleScope())
                         {
-                            Assert.That(deserialized.TxReceipts[i][j].TxType, Is.EqualTo(txReceipts[i][j].TxType), $"receipts[{i}][{j}].TxType");
-                            Assert.That(deserialized.TxReceipts[i][j].Bloom, Is.EqualTo(txReceipts[i][j].Bloom), $"receipts[{i}][{j}].Bloom");
-                            Assert.That(deserialized.TxReceipts[i][j].Error, Is.Null, $"receipts[{i}][{j}].Error");
-                            Assert.That(deserialized.TxReceipts[i][j].Index, Is.EqualTo(0), $"receipts[{i}][{j}].Index");
-                            Assert.That(deserialized.TxReceipts[i][j].Logs.Length, Is.EqualTo(txReceipts[i][j].Logs.Length), $"receipts[{i}][{j}].Logs.Length");
-                            Assert.That(deserialized.TxReceipts[i][j].Recipient, Is.Null, $"receipts[{i}][{j}].Recipient");
-                            Assert.That(deserialized.TxReceipts[i][j].Sender, Is.Null, $"receipts[{i}][{j}].Sender");
-                            Assert.That(deserialized.TxReceipts[i][j].BlockHash, Is.Null, $"receipts[{i}][{j}].BlockHash");
-                            Assert.That(deserialized.TxReceipts[i][j].BlockNumber, Is.EqualTo(0L), $"receipts[{i}][{j}].BlockNumber");
-                            Assert.That(deserialized.TxReceipts[i][j].ContractAddress, Is.Null, $"receipts[{i}][{j}].ContractAddress");
-                            Assert.That(deserialized.TxReceipts[i][j].GasUsed, Is.EqualTo(0L), $"receipts[{i}][{j}].GasUsed");
-                            Assert.That(deserialized.TxReceipts[i][j].GasUsedTotal, Is.EqualTo(txReceipts[i][j].GasUsedTotal), $"receipts[{i}][{j}].GasUsedTotal");
-                            Assert.That(deserialized.TxReceipts[i][j].StatusCode, Is.EqualTo(txReceipts[i][j].BlockNumber < MainnetSpecProvider.ByzantiumBlockNumber ? 0 : txReceipts[i][j].StatusCode), $"receipts[{i}][{j}].StatusCode");
-                            Assert.That(deserialized.TxReceipts[i][j].PostTransactionState, Is.EqualTo(txReceipts[i][j].BlockNumber < MainnetSpecProvider.ByzantiumBlockNumber ? txReceipts[i][j].PostTransactionState : null), $"receipts[{i}][{j}].PostTransactionState");
+                            Assert.That(deserialized.TxReceipts[i]![j].TxType, Is.EqualTo(txReceipts[i][j].TxType), $"receipts[{i}][{j}].TxType");
+                            Assert.That(deserialized.TxReceipts[i]![j].Bloom, Is.EqualTo(txReceipts[i][j].Bloom), $"receipts[{i}][{j}].Bloom");
+                            Assert.That(deserialized.TxReceipts[i]![j].Error, Is.Null, $"receipts[{i}][{j}].Error");
+                            Assert.That(deserialized.TxReceipts[i]![j].Index, Is.EqualTo(0), $"receipts[{i}][{j}].Index");
+                            Assert.That(deserialized.TxReceipts[i]![j].Logs!.Length, Is.EqualTo(txReceipts[i][j].Logs!.Length), $"receipts[{i}][{j}].Logs.Length");
+                            Assert.That(deserialized.TxReceipts[i]![j].Recipient, Is.Null, $"receipts[{i}][{j}].Recipient");
+                            Assert.That(deserialized.TxReceipts[i]![j].Sender, Is.Null, $"receipts[{i}][{j}].Sender");
+                            Assert.That(deserialized.TxReceipts[i]![j].BlockHash, Is.Null, $"receipts[{i}][{j}].BlockHash");
+                            Assert.That(deserialized.TxReceipts[i]![j].BlockNumber, Is.EqualTo(0L), $"receipts[{i}][{j}].BlockNumber");
+                            Assert.That(deserialized.TxReceipts[i]![j].ContractAddress, Is.Null, $"receipts[{i}][{j}].ContractAddress");
+                            Assert.That(deserialized.TxReceipts[i]![j].GasUsed, Is.EqualTo(0L), $"receipts[{i}][{j}].GasUsed");
+                            Assert.That(deserialized.TxReceipts[i]![j].GasUsedTotal, Is.EqualTo(txReceipts[i][j].GasUsedTotal), $"receipts[{i}][{j}].GasUsedTotal");
+                            Assert.That(deserialized.TxReceipts[i]![j].StatusCode, Is.EqualTo(txReceipts[i][j].BlockNumber < MainnetSpecProvider.ByzantiumBlockNumber ? 0 : txReceipts[i][j].StatusCode), $"receipts[{i}][{j}].StatusCode");
+                            Assert.That(deserialized.TxReceipts[i]![j].PostTransactionState, Is.EqualTo(txReceipts[i][j].BlockNumber < MainnetSpecProvider.ByzantiumBlockNumber ? txReceipts[i][j].PostTransactionState : null), $"receipts[{i}][{j}].PostTransactionState");
                         }
                     }
                 }
@@ -78,13 +78,13 @@ public class ReceiptsMessageSerializerTests
     {
         IReleaseSpec spec = eip7668 ? new OverridableReleaseSpec(Bogota.Instance) { IsEip7668Enabled = true } : Bogota.Instance;
         ReceiptsMessageSerializer serializer = new(new TestSingleReleaseSpecProvider(spec));
-        using ReceiptsMessage message = new(new TxReceipt[][] { [Build.A.Receipt.WithAllFieldsFilled.WithBloom(Bloom.ZeroLength).TestObject] }.ToPooledList());
+        using ReceiptsMessage message = new(new TxReceipt[][] { [Build.A.Receipt.WithAllFieldsFilled.WithBloom(Bloom.ZeroLength).TestObject] }.ToPooledList<TxReceipt[]?>());
         byte[] serialized = serializer.SerializeToArray(message);
 
         if (eip7668)
         {
             using ReceiptsMessage deserialized = serializer.Deserialize(serialized);
-            Assert.That(deserialized.TxReceipts[0][0].Bloom, Is.SameAs(Bloom.ZeroLength));
+            Assert.That(deserialized.TxReceipts[0]![0].Bloom, Is.SameAs(Bloom.ZeroLength));
         }
         else
         {
@@ -108,7 +108,7 @@ public class ReceiptsMessageSerializerTests
         byte[] encoded = decoder.EncodeNew(receipt);
 
         RlpReader context = new(encoded);
-        TxReceipt decoded = decoder.Decode(ref context);
+        TxReceipt decoded = decoder.Decode(ref context)!;
 
         TxReceipt expectedDecoded = new()
         {
@@ -141,7 +141,7 @@ public class ReceiptsMessageSerializerTests
     [Test]
     public void Roundtrip_with_null_block()
     {
-        TxReceipt[][] data = [[Build.A.Receipt.WithAllFieldsFilled.TestObject, Build.A.Receipt.WithAllFieldsFilled.TestObject], null];
+        TxReceipt[][] data = [[Build.A.Receipt.WithAllFieldsFilled.TestObject, Build.A.Receipt.WithAllFieldsFilled.TestObject], null!];
         Test(data);
     }
 
@@ -198,7 +198,7 @@ public class ReceiptsMessageSerializerTests
         if (isValid)
         {
             using ReceiptsMessage message = serializer.Deserialize(bytes);
-            Assert.That(message.TxReceipts[0][0].Bloom, Is.EqualTo(new Bloom(bloomBytes)));
+            Assert.That(message.TxReceipts[0]![0].Bloom, Is.EqualTo(new Bloom(bloomBytes)));
         }
         else
         {
@@ -210,7 +210,7 @@ public class ReceiptsMessageSerializerTests
     public void Deserialize_non_empty_but_bytebuffer_starts_with_empty()
     {
         TxReceipt[][] data = [[Build.A.Receipt.WithAllFieldsFilled.TestObject, Build.A.Receipt.WithAllFieldsFilled.WithBlockNumber(0).TestObject], [Build.A.Receipt.WithAllFieldsFilled.TestObject, Build.A.Receipt.WithAllFieldsFilled.TestObject]];
-        using ReceiptsMessage message = new(data.ToPooledList());
+        using ReceiptsMessage message = new(data.ToPooledList<TxReceipt[]?>());
         ReceiptsMessageSerializer serializer = new(MainnetSpecProvider.Instance);
 
         using DisposableByteBuffer buffer = Unpooled.Buffer(serializer.GetLength(message) + 1).AsDisposable();
@@ -264,13 +264,13 @@ public class ReceiptsMessageSerializerTests
         ReceiptsMessageSerializer serializer = new(MainnetSpecProvider.Instance);
 
         using ReceiptsMessage deserialized = serializer.Deserialize(serialized);
-        Assert.That(deserialized.TxReceipts[0].Length, Is.EqualTo(receiptCount));
+        Assert.That(deserialized.TxReceipts[0]!.Length, Is.EqualTo(receiptCount));
     }
 
     private static byte[] SerializeSingleBlock(int receiptCount)
     {
         TxReceipt receipt = new() { StatusCode = 1, GasUsedTotal = 21_000, Bloom = Bloom.Empty, Logs = [] };
-        using ReceiptsMessage message = new(new TxReceipt[][] { Enumerable.Repeat(receipt, receiptCount).ToArray() }.ToPooledList());
+        using ReceiptsMessage message = new(new TxReceipt[][] { Enumerable.Repeat(receipt, receiptCount).ToArray() }.ToPooledList<TxReceipt[]?>());
         return new ReceiptsMessageSerializer(MainnetSpecProvider.Instance).SerializeToArray(message);
     }
 
@@ -281,12 +281,12 @@ public class ReceiptsMessageSerializerTests
         receipt.Logs = Enumerable.Repeat(Build.A.LogEntry.TestObject, FormerFixedLogsLimit + 1).ToArray();
 
         TxReceipt[][] txReceipts = [new[] { receipt }];
-        using ReceiptsMessage message = new(txReceipts.ToPooledList());
+        using ReceiptsMessage message = new(txReceipts.ToPooledList<TxReceipt[]?>());
         ReceiptsMessageSerializer serializer = new(MainnetSpecProvider.Instance);
 
         byte[] serialized = serializer.SerializeToArray(message);
         using ReceiptsMessage deserialized = serializer.Deserialize(serialized);
-        Assert.That(deserialized.TxReceipts[0][0].Logs.Length, Is.EqualTo(FormerFixedLogsLimit + 1));
+        Assert.That(deserialized.TxReceipts[0]![0].Logs!.Length, Is.EqualTo(FormerFixedLogsLimit + 1));
     }
 
     [Test]
