@@ -17,6 +17,8 @@ internal sealed class TwoPassCopy(string source, string target, Func<string, boo
 {
     // Small, as a commit rewrites pages all over the file, and the second pass writes whole blocks.
     internal const int BlockSize = 1 << 16;
+    // The disk syncs of a block's import wait for whatever the disk has to write already, which without this is the whole copy.
+    private const int FlushInterval = 1 << 23;
     private static readonly ParallelOptions Readers = new() { MaxDegreeOfParallelism = Math.Min(Environment.ProcessorCount, 8) };
 
     // Seeded per copy: whoever writes into the store cannot prepare two contents of a block with one hash.
@@ -40,6 +42,7 @@ internal sealed class TwoPassCopy(string source, string target, Func<string, boo
                     token.ThrowIfCancellationRequested();
                     RandomAccess.Write(to, buffer.AsSpan(0, read), offset);
                     blocks.Add(Hash(buffer.AsSpan(0, read)));
+                    if ((offset + BlockSize) % FlushInterval == 0) RandomAccess.FlushToDisk(to);
                 }
                 _copied[file] = blocks;
             }
