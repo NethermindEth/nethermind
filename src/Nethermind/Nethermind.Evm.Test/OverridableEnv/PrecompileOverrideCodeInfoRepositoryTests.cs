@@ -465,7 +465,9 @@ public class PrecompileOverrideCodeInfoRepositoryTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(codeInfo.CodeSpan, Is.SequenceEqualTo(overrideTarget ? CodeB : CodeA));
+            // An active override still runs as code. With no override, a delegation to the precompile is empty
+            // even when earlier bytecode is still stored at that address (#16464).
+            Assert.That(codeInfo.CodeSpan, Is.SequenceEqualTo(overrideTarget ? CodeB : []));
             Assert.That(delegationAddress, Is.EqualTo(Precompile));
         }
     }
