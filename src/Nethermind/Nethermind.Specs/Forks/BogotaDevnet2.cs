@@ -4,7 +4,7 @@
 namespace Nethermind.Specs.Forks;
 
 /// <summary>
-/// The fork bogota-devnet-2 runs: <see cref="FramesDevnet1"/> plus EIP-8253, EIP-4758, EIP-8298 and EIP-8151.
+/// The fork bogota-devnet-2 runs: <see cref="FramesDevnet1"/> plus EIP-8253, EIP-8298 and EIP-8151.
 /// Not scheduled on any network.
 /// </summary>
 public class BogotaDevnet2() : NamedReleaseSpec<BogotaDevnet2>(FramesDevnet1.Instance)
@@ -13,7 +13,6 @@ public class BogotaDevnet2() : NamedReleaseSpec<BogotaDevnet2>(FramesDevnet1.Ins
     {
         spec.Name = "BogotaDevnet2";
         spec.IsEip8253Enabled = true;
-        spec.IsEip4758Enabled = true;
         spec.IsEip8298Enabled = true;
         spec.IsEip8151Enabled = true;
     }
