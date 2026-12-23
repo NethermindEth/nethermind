@@ -387,7 +387,6 @@ namespace Nethermind.Consensus.Processing
             Metrics.BlockchainHeight = blockNumber;
 
             Metrics.Transactions += data.TransactionCount;
-            Metrics.TotalDifficulty = block.TotalDifficulty ?? UInt256.Zero;
             Metrics.LastDifficulty = block.Difficulty;
             // These gauges describe the latest processed block; chunk totals above use data.GasUsed and data.TransactionCount.
             Metrics.GasUsed = block.GasUsed;

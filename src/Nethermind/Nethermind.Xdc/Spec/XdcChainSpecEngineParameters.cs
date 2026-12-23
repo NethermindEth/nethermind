@@ -35,6 +35,11 @@ public class XdcChainSpecEngineParameters : IChainSpecEngineParameters
 
     public Address MasternodeVotingContract { get; set; }
 
+    public Address? TRC21IssuerSMC { get; set; }
+    public Address? XDCXListingSMC { get; set; }
+    public Address? RelayerRegistrationSMC { get; set; }
+    public Address? LendingRegistrationSMC { get; set; }
+
     private List<V2ConfigParams> _v2Configs = [];
     public List<V2ConfigParams> V2Configs
     {
@@ -95,6 +100,9 @@ public class XdcChainSpecEngineParameters : IChainSpecEngineParameters
     public ulong? TIPXDCXMinerDisable { get; set; }
     public ulong? TIPXDCXReceiverDisable { get; set; }
     public ulong? DynamicGasLimitBlock { get; set; }
+
+    /// <summary>First block that requires a canonical seal recovery byte. The default leaves the rule inactive.</summary>
+    public ulong? CanonicalSealTransition { get; set; }
 
     /// <summary>The transaction pool's gas price floor, in wei, at <paramref name="blockNumber"/>.</summary>
     /// <remarks>Mirrors <c>params.GetMinGasPrice</c> of XDPoSChain: the configured floor below

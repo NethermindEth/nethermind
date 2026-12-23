@@ -26,6 +26,7 @@ using Nethermind.Network.P2P.Subprotocols.Eth.V65.Messages;
 using Nethermind.Network.P2P.Subprotocols.Eth.V67;
 using Nethermind.Network.P2P.Subprotocols.Eth.V68;
 using Nethermind.Network.P2P.Subprotocols.Eth.V68.Messages;
+using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
 using Nethermind.Stats;
@@ -1156,6 +1157,95 @@ public class TxBroadcasterTests
             Assert.That(_broadcaster.ContainsTx(frameTx.Hash!), Is.EqualTo(!shouldBeDropped));
             Assert.That(_broadcaster.ContainsTx(regularTx.Hash!), Is.True,
                 "a transaction without a frame expiry deadline must never be swept");
+        }
+    }
+
+    [Test]
+    public void Persistent_pool_eviction_terminates_after_its_worst_tx_gets_a_higher_gas_bottleneck()
+    {
+        // The Hoodi preset's TxPool.Size, which also caps the persistent (local) broadcast pool.
+        const int capacity = 1024;
+        const int senders = 32;
+        const int noncesPerSender = capacity / senders;
+        _txPoolConfig = new TxPoolConfig { Size = capacity };
+        _broadcaster = new TxBroadcaster(_comparer, TimerFactory.Default, _txPoolConfig, _headInfo, _logManager);
+        _headInfo.CurrentBaseFee = 0;
+
+        MempoolTransaction[] cheapestSenderTxs = new MempoolTransaction[noncesPerSender];
+        for (int sender = 0; sender < senders; sender++)
+        {
+            for (int nonce = 0; nonce < noncesPerSender; nonce++)
+            {
+                MempoolTransaction tx = LocalTx(TestItem.PrivateKeys[sender], (ulong)nonce, (sender + 1).GWei);
+                if (sender == 0) cheapestSenderTxs[nonce] = tx;
+                Assert.That(_broadcaster.Broadcast(tx, true), Is.True);
+            }
+        }
+
+        Assert.That(_broadcaster.GetSnapshot(), Has.Length.EqualTo(capacity));
+
+        // Replacing the cheapest sender's nonce-0 tx with a better-paying one makes the pending pool raise the gas
+        // bottleneck of every later tx of that sender. The persistent pool holds those same instances, sorted by
+        // that field, and is not told.
+        foreach (MempoolTransaction tx in cheapestSenderTxs)
+        {
+            tx.GasBottleneck = 100.GWei;
+        }
+
+        // Each further local tx overflows the persistent pool, which then evicts its worst entry.
+        MempoolTransaction[] newcomers =
+        [
+            LocalTx(TestItem.PrivateKeys[senders], 0, 50.GWei),
+            LocalTx(TestItem.PrivateKeys[senders + 1], 0, 50.GWei),
+            LocalTx(TestItem.PrivateKeys[senders + 2], 0, 50.GWei),
+        ];
+
+        bool completed = TestThread.CompletesWithin(() =>
+        {
+            foreach (MempoolTransaction tx in newcomers)
+            {
+                _broadcaster.Broadcast(tx, true);
+            }
+        }, TimeSpan.FromSeconds(10));
+
+        Assert.That(completed, Is.True, "persistent pool eviction livelocked in SortedPool.RemoveLast");
+        MempoolTransaction[] snapshot = _broadcaster.GetSnapshot();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(snapshot, Has.Length.EqualTo(capacity));
+            Assert.That(snapshot.All(tx => _broadcaster.ContainsTx(tx.Hash!)), Is.True);
+        }
+
+        MempoolTransaction LocalTx(PrivateKey key, ulong nonce, UInt256 gasPrice)
+        {
+            MempoolTransaction tx = Build.A.Transaction
+                .WithNonce(nonce)
+                .WithGasPrice(gasPrice)
+                .SignedAndResolved(_ethereumEcdsa, key)
+                .TestObject;
+            // TxPool.AddCore sets the gas bottleneck before handing a local tx to the broadcaster.
+            tx.GasBottleneck = gasPrice;
+            return tx;
+        }
+    }
+
+    [Test]
+    public void should_serve_a_persistent_frame_tx_by_full_hash_only_while_it_is_broadcast()
+    {
+        _broadcaster = new TxBroadcaster(_comparer, TimerFactory.Default, _txPoolConfig, _headInfo, _logManager);
+        Transaction frameTx = FrameTxWithDeadline(ulong.MaxValue);
+        ValueHash256 fullHash = FrameTxHash.GetFullHash(frameTx).ValueHash256;
+
+        _broadcaster.Broadcast(frameTx, true);
+        bool servedWhileBroadcast = _broadcaster.TryGetPersistentTxByFullHash(fullHash, out MempoolTransaction served);
+        _broadcaster.StopBroadcast(frameTx.Hash!);
+        bool servedAfterStop = _broadcaster.TryGetPersistentTxByFullHash(fullHash, out _);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(servedWhileBroadcast, Is.True);
+            Assert.That(served.Hash, Is.EqualTo(frameTx.Hash));
+            Assert.That(servedAfterStop, Is.False);
         }
     }
 

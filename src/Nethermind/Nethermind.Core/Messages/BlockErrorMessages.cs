@@ -176,6 +176,18 @@ public static class BlockErrorMessages
     public const string BuilderExitsContractFailed =
         "BuilderExitsFailed: Contract execution failed.";
 
+    public const string PqValidatorRegistrationsContractEmpty =
+        "PqValidatorRegistrationsEmpty: Contract is not deployed.";
+
+    public const string PqValidatorRegistrationsContractFailed =
+        "PqValidatorRegistrationsFailed: Contract execution failed.";
+
+    public const string PqBuilderRegistrationsContractEmpty =
+        "PqBuilderRegistrationsEmpty: Contract is not deployed.";
+
+    public const string PqBuilderRegistrationsContractFailed =
+        "PqBuilderRegistrationsFailed: Contract execution failed.";
+
     public static string InvalidDepositEventLayout(string error) =>
         $"DepositsInvalid: Invalid deposit event layout: {error}";
 
@@ -198,7 +210,7 @@ public static class BlockErrorMessages
         $"InvalidBlockLevelAccessListHash: Expected {expected}, got {actual}";
 
     public static string BlockAccessListGasLimitExceeded(ulong balItems, ulong maxBalItems) =>
-        $"BlockAccessListGasLimitExceeded: BAL has {balItems} items, exceeds limit of {maxBalItems} (block_gas_limit / {Eip7928Constants.ItemCost}).";
+        $"BlockAccessListGasLimitExceeded: BAL has {balItems} items, exceeds limit of {maxBalItems}.";
 
     /// <summary>Describes a block whose transactions' minimum gas charge exceeds its gas limit.</summary>
     public static string MinimumBlockGasAboveGasLimit(ulong minimumBlockGas, ulong gasLimit) =>

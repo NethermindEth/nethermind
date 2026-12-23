@@ -436,7 +436,7 @@ public partial class BeaconSyncOrchestratorTests
         BlockContext s = ParkedBlocks();
         s.ServeEach(1);
         await s.Gossip(0);
-        s.Harness.Router.MarkProposalSeen(s[1].Slot, s[1].ProposerIndex);
+        s.Harness.Router.Seen().MarkProposalSeen(s[1].Slot, s[1].ProposerIndex);
         await s.Gossip(2);
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         s.Requests(1, 1);
@@ -841,7 +841,7 @@ public partial class BeaconSyncOrchestratorTests
 
         public void Blame(int count = 1) => peer.Received(count).ReportFailure(PeerFailureReason.ProtocolViolation, Arg.Any<string>());
         public void NoBlame() => peer.DidNotReceive().ReportFailure(Arg.Any<PeerFailureReason>(), Arg.Any<string>());
-        public void Seen(int index, bool seen) => Assert.That(harness.Router.IsProposalSeen(this[index].Slot, this[index].ProposerIndex), Is.EqualTo(seen));
+        public void Seen(int index, bool seen) => Assert.That(harness.Router.Seen().IsProposalSeen(this[index].Slot, this[index].ProposerIndex), Is.EqualTo(seen));
         public void Tip(int index) => Assert.That(Sync.SyncTip, Is.EqualTo((Root(index), this[index].Slot)));
         public void Requests(int index, int count) => Assert.That(ByRootRequestsFor(peer, Root(index)), Is.EqualTo(count));
     }

@@ -74,7 +74,7 @@ namespace Nethermind.JsonRpc.Modules.Trace
         }
 
         private static bool? Match(Address[]? addresses, HashSet<AddressAsKey>? addressSet, Address? address) =>
-            addressSet?.Contains(address) ?? addresses?.Contains(address);
+            addressSet?.Contains(address!) ?? addresses?.Contains(address);
 
         private static HashSet<AddressAsKey>? ToSet(Address[]? addresses)
         {

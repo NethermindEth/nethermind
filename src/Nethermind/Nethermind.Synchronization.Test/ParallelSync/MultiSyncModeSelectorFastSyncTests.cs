@@ -4,7 +4,10 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using Nethermind.Blockchain;
 using Nethermind.Blockchain.Synchronization;
+using Nethermind.Core.Crypto;
+using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Synchronization.ParallelSync;
 using Nethermind.Synchronization.Peers;
@@ -18,6 +21,138 @@ namespace Nethermind.Synchronization.Test.ParallelSync
     [TestFixture(true)]
     public class MultiSyncModeSelectorFastSyncTests(bool needToWaitForHeaders) : MultiSyncModeSelectorTestsBase(needToWaitForHeaders)
     {
+        [Test]
+        public async Task Initial_fast_sync_uses_only_eligible_forward_height(
+            [Values(100UL, 101UL)] ulong shortHead, [Values(100UL, 490UL, 500UL)] ulong knownHeight)
+        {
+            ISyncProgressResolver progress = Substitute.For<ISyncProgressResolver>();
+            progress.SyncPivot.Returns((100UL, Keccak.Zero));
+            progress.FindBestHeader().Returns(100UL);
+            progress.ChainDifficulty.Returns(new UInt256(100));
+            progress.BestHeaderDifficulty.Returns(new UInt256(175));
+            progress.IsFastBlocksHeadersFinished().Returns(true);
+            ISyncPeer shorter = Substitute.For<ISyncPeer>();
+            shorter.HeadNumber.Returns(shortHead);
+            shorter.TotalDifficulty.Returns(new UInt256(200));
+            ISyncPeer forward = Substitute.For<ISyncPeer>();
+            forward.HeadNumber.Returns(500UL);
+            forward.TotalDifficulty.Returns(new UInt256(150));
+            IBlockTree blockTree = Substitute.For<IBlockTree>();
+            blockTree.BestKnownNumber.Returns(knownHeight);
+            ISyncPeerPool pool = Substitute.For<ISyncPeerPool>();
+            pool.InitializedPeers.Returns([new PeerInfo(shorter), new PeerInfo(forward, null, TimeProvider.System, blockTree)]);
+            using MultiSyncModeSelector selector = new(progress, pool, new TestSyncConfig { FastSync = true, StateMinDistanceFromHead = 32 },
+                No.BeaconSync, new TotalDifficultyBetterPeerStrategy(LimboLogs.Instance), LimboLogs.Instance);
+            await selector.StopAsync();
+
+            selector.Update();
+
+            Assert.That(selector.Current.HasFlag(SyncMode.Full), Is.EqualTo(knownHeight == 100));
+        }
+
+        [Test]
+        public async Task State_sync_uses_a_peer_at_the_frozen_pivot_with_equal_difficulty()
+        {
+            ISyncProgressResolver progress = Substitute.For<ISyncProgressResolver>();
+            progress.SyncPivot.Returns((100UL, Keccak.Zero));
+            progress.FindBestHeader().Returns(100UL);
+            progress.ChainDifficulty.Returns(new UInt256(100));
+            progress.BestHeaderDifficulty.Returns(new UInt256(100));
+            progress.IsFastBlocksHeadersFinished().Returns(true);
+            ISyncPeer atPivot = Substitute.For<ISyncPeer>();
+            atPivot.HeadNumber.Returns(100UL);
+            atPivot.TotalDifficulty.Returns(new UInt256(100));
+            ISyncPeerPool pool = Substitute.For<ISyncPeerPool>();
+            pool.InitializedPeers.Returns([new PeerInfo(atPivot)]);
+            using MultiSyncModeSelector selector = new(progress, pool, new TestSyncConfig { FastSync = true, StaticSnapPivot = true },
+                No.BeaconSync, new TotalDifficultyBetterPeerStrategy(LimboLogs.Instance), LimboLogs.Instance);
+            await selector.StopAsync();
+
+            selector.Update();
+
+            Assert.That(selector.Current.HasFlag(SyncMode.StateNodes), Is.True);
+        }
+
+        [Test]
+        public async Task Archive_sync_keeps_either_desired_peer_in_both_orders([Values] bool forwardFirst, [Values] bool heavierFork)
+        {
+            ISyncProgressResolver progress = Substitute.For<ISyncProgressResolver>();
+            progress.FindBestHeader().Returns(heavierFork ? 100UL : 5UL);
+            progress.ChainDifficulty.Returns(new UInt256(100));
+            ISyncPeer shorter = Substitute.For<ISyncPeer>();
+            shorter.HeadNumber.Returns(heavierFork ? 90UL : 2UL);
+            shorter.TotalDifficulty.Returns(new UInt256(heavierFork ? 110UL : 50UL));
+            ISyncPeer forward = Substitute.For<ISyncPeer>();
+            forward.HeadNumber.Returns(heavierFork ? 95UL : 10UL);
+            forward.TotalDifficulty.Returns((UInt256?)null);
+            PeerInfo[] peers = forwardFirst
+                ? [new PeerInfo(forward), new PeerInfo(shorter)]
+                : [new PeerInfo(shorter), new PeerInfo(forward)];
+            ISyncPeerPool pool = Substitute.For<ISyncPeerPool>();
+            pool.InitializedPeers.Returns(peers);
+            using MultiSyncModeSelector selector = new(progress, pool, new TestSyncConfig { FastSync = false },
+                No.BeaconSync, new TotalDifficultyBetterPeerStrategy(LimboLogs.Instance), LimboLogs.Instance);
+            await selector.StopAsync();
+
+            selector.Update();
+
+            Assert.That(selector.Current, Is.EqualTo(SyncMode.Full));
+        }
+
+        [Test]
+        public async Task Archive_sync_uses_a_forward_peer_when_a_heavier_peer_reports_genesis()
+        {
+            ISyncProgressResolver progress = Substitute.For<ISyncProgressResolver>();
+            ISyncPeer genesis = Substitute.For<ISyncPeer>();
+            genesis.TotalDifficulty.Returns(new UInt256(200));
+            ISyncPeer forward = Substitute.For<ISyncPeer>();
+            forward.HeadNumber.Returns(10UL);
+            forward.TotalDifficulty.Returns(new UInt256(100));
+            ISyncPeerPool pool = Substitute.For<ISyncPeerPool>();
+            pool.InitializedPeers.Returns([new PeerInfo(genesis), new PeerInfo(forward)]);
+            using MultiSyncModeSelector selector = new(progress, pool, new TestSyncConfig { FastSync = false },
+                No.BeaconSync, new TotalDifficultyBetterPeerStrategy(LimboLogs.Instance), LimboLogs.Instance);
+            await selector.StopAsync();
+
+            selector.Update();
+
+            Assert.That(selector.Current, Is.EqualTo(SyncMode.Full));
+        }
+
+        [Test]
+        public async Task Unproductive_claim_does_not_keep_a_synced_node_in_full_sync([Values] bool noProgress, [Values] bool honestFailed)
+        {
+            ISyncProgressResolver progress = Substitute.For<ISyncProgressResolver>();
+            progress.FindBestHeader().Returns(100UL);
+            progress.FindBestFullBlock().Returns(100UL);
+            progress.FindBestFullState().Returns(100UL);
+            progress.FindBestProcessedBlock().Returns(100UL);
+            progress.ChainDifficulty.Returns(new UInt256(100));
+            ISyncPeer honest = Substitute.For<ISyncPeer>();
+            honest.HeadNumber.Returns(100UL);
+            honest.TotalDifficulty.Returns(new UInt256(100));
+            ISyncPeer liar = Substitute.For<ISyncPeer>();
+            liar.HeadNumber.Returns(100000UL);
+            liar.TotalDifficulty.Returns(UInt256.MaxValue);
+            PeerInfo liarInfo = new(liar);
+            if (noProgress) liarInfo.RecordNoProgress(AllocationContexts.ForwardHeader);
+            PeerInfo honestInfo = new(honest);
+            if (honestFailed) honestInfo.RecordNoProgress(AllocationContexts.ForwardHeader);
+            ISyncPeerPool pool = Substitute.For<ISyncPeerPool>();
+            pool.InitializedPeers.Returns([honestInfo, liarInfo]);
+            using MultiSyncModeSelector selector = new(progress, pool, new TestSyncConfig { FastSync = false },
+                No.BeaconSync, new TotalDifficultyBetterPeerStrategy(LimboLogs.Instance), LimboLogs.Instance);
+            await selector.StopAsync();
+
+            selector.Update();
+
+            Assert.That(selector.Current, Is.EqualTo(noProgress && !honestFailed ? SyncMode.WaitingForBlock : SyncMode.Full));
+
+            liarInfo.RecordProgress(AllocationContexts.ForwardHeader);
+            selector.Update();
+            Assert.That(selector.Current, Is.EqualTo(SyncMode.Full));
+        }
+
         [Test]
         public void Genesis_network() => Scenario.GoesLikeThis(_needToWaitForHeaders)
                 .IfThisNodeHasNeverSyncedBefore()
@@ -328,8 +463,8 @@ namespace Nethermind.Synchronization.Test.ParallelSync
                 .TheSyncModeShouldBe(SyncMode.Full);
 
         [Test]
-        public void When_recently_started_full_sync_on_empty_clique_chain() => Scenario.GoesLikeThis(_needToWaitForHeaders)
-                .IfThisNodeRecentlyStartedFullSyncProcessingOnEmptyCliqueChain()
+        public void When_recently_started_full_sync_on_empty_chain_without_block_rewards() => Scenario.GoesLikeThis(_needToWaitForHeaders)
+                .IfThisNodeRecentlyStartedFullSyncProcessingOnEmptyChainWithoutBlockRewards()
                 .AndGoodPeersAreKnown()
                 .ThenInAnyFastSyncConfiguration()
                 .TheSyncModeShouldBe(SyncMode.Full);
@@ -477,7 +612,7 @@ namespace Nethermind.Synchronization.Test.ParallelSync
             ISyncPeer peer = Substitute.For<ISyncPeer>();
             peer.HeadHash.Returns(Scenario.ChainHead.Hash);
             peer.HeadNumber.Returns(Scenario.ChainHead.Number);
-            peer.TotalDifficulty.Returns(Scenario.ChainHead.TotalDifficulty);
+            peer.TotalDifficulty.Returns(Scenario.TotalDifficultyOf(Scenario.ChainHead));
             peer.IsInitialized.Returns(true);
             ISyncPeerPool pool = Substitute.For<ISyncPeerPool>();
             pool.InitializedPeers.Returns([new PeerInfo(peer)]);

@@ -34,7 +34,7 @@ internal sealed class RpcServiceDiagnostics(IJsonRpcService service, ILogger log
                 IResultWrapper wrapper when wrapper.ErrorCode != 0 => $"error {wrapper.ErrorCode}",
                 _ => request.Id.IsMissing ? "notification" : "ok",
             };
-            Observation observation = new(this, request.Method, outcome, started,
+            Observation observation = new(this, request.Method!, outcome, started,
                 context.RequestAborted.CanBeCanceled ? context.RequestAborted : cancellationToken);
             Pending.Add(response, observation);
             response.AddDisposable(() =>

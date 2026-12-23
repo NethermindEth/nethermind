@@ -18,6 +18,7 @@ using Nethermind.Evm.Precompiles;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
 using Nethermind.Int256;
+using Nethermind.Serialization.Rlp;
 using Nethermind.Serialization.Rlp.TxDecoders;
 
 namespace Nethermind.Evm.TransactionProcessing;
@@ -235,12 +236,10 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         bool inBatch = false;
         StackAccessTracker batchTracker = default;
         FrameCheckpoint batchStart = new(
-            Snapshot.Empty, Index: 0, Refund: 0, StateGas: 0, Journal: 0,
-            Destroys: accessTracker.DestroyList.TakeSnapshot());
+            Snapshot.Empty, Index: 0, Refund: 0, StateGas: 0, Journal: 0);
 
         FrameCheckpoint prefixEnd = new(
-            txSnapshot, Index: -1, Refund: 0, StateGas: 0, Journal: 0,
-            Destroys: accessTracker.DestroyList.TakeSnapshot());
+            txSnapshot, Index: -1, Refund: 0, StateGas: 0, Journal: 0);
         bool assertReverted = false;
         // EIP-161: once any frame touches RIPEMD-160, the touch outlives every later rollback that
         // leaves the transaction valid, so it is tracked for the whole transaction rather than per frame.
@@ -258,7 +257,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
                 inBatch = true;
                 batchStart = new FrameCheckpoint(
                     WorldState.TakeSnapshot(), Index: i, Refund: refundCounter, StateGas: totalFrameStateGasUsed,
-                    Journal: frameContext.FrameJournalCheckpoint, Destroys: accessTracker.DestroyList.TakeSnapshot());
+                    Journal: frameContext.FrameJournalCheckpoint);
                 batchTracker = accessTracker;
                 batchTracker.TakeSnapshot();
             }
@@ -343,7 +342,6 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
                 // A failed assertion discards the body down to the validation prefix, overriding any
                 // batch unroll, but unlike a VERIFY revert it leaves the transaction valid.
                 WorldState.Restore(prefixEnd.Snapshot);
-                accessTracker.DestroyList.Restore(prefixEnd.Destroys);
                 VirtualMachineStatics.RestoreRipemdTouch(WorldState, spec, shouldRestoreRipemdTouch);
                 refundCounter = prefixEnd.Refund;
 
@@ -372,7 +370,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
                     // End of the validation prefix: EIP-7906 keeps everything up to here when ASSERT reverts.
                     prefixEnd = new FrameCheckpoint(
                         WorldState.TakeSnapshot(), Index: i, Refund: refundCounter, StateGas: totalFrameStateGasUsed,
-                        Journal: frameContext.FrameJournalCheckpoint, Destroys: accessTracker.DestroyList.TakeSnapshot());
+                        Journal: frameContext.FrameJournalCheckpoint);
                 }
             }
             else if (!inBatch)
@@ -483,8 +481,8 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
     }
 
     /// <summary>Settles a frame transaction once every frame has run: nets the EIP-3529 refund, computes the
-    /// payer and block gas, returns the unspent <c>max_cost</c> escrow, credits the fee recipients, finalizes
-    /// EIP-6780 destructions and commits or restores the transaction-wide snapshot.</summary>
+    /// payer and block gas, returns the unspent <c>max_cost</c> escrow, credits the fee recipients
+    /// and commits or restores the transaction-wide snapshot.</summary>
     /// <remarks>Straight-line tail of <see cref="ExecuteFrameTx{TTracing}"/>, taking the loop's accumulated totals as
     /// inputs. Invalid settlement restores <paramref name="txSnapshot"/>.</remarks>
     /// <param name="intrinsicGas">The transaction's intrinsic gas, gross of any frame execution.</param>
@@ -593,20 +591,6 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         if (accessTracker.TransientCreates is not null)
         {
             FinalizeTransientCreates(WorldState, in accessTracker, opts.HasFlag(ExecutionOptions.Commit) && !opts.HasFlag(ExecutionOptions.Restore));
-        }
-
-        // EIP-6780: finalize committed frames' self-destructs.
-        if (accessTracker.DestroyList.Count > 0)
-        {
-            bool commitDestroys = opts.HasFlag(ExecutionOptions.Commit) && !opts.HasFlag(ExecutionOptions.Restore);
-            bool removeSelfdestructBurn = spec.IsEip8246Enabled;
-            Debug.Assert(removeSelfdestructBurn && spec.GasCosts.DestroyRefund == 0,
-                "frame-tx self-destruct finalization assumes EIP-8246 (balance kept, no burn log) and a zero post-EIP-3529 destroy refund, so it emits no burn log, adds no refund and needs no canonical ordering");
-            foreach (Address toBeDestroyed in accessTracker.DestroyList)
-            {
-                UInt256 destroyedBalance = removeSelfdestructBurn ? WorldState.GetBalance(toBeDestroyed) : default;
-                DestroyAccount(WorldState, toBeDestroyed, in destroyedBalance, commitDestroys, removeSelfdestructBurn);
-            }
         }
 
         // CommitAndRestore asks for both, but a commit clears the journals the snapshot indexes into; the
@@ -1134,9 +1118,12 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
             return new TransactionSubstate(EvmExceptionType.OutOfGas, isTracingInstructions);
         }
 
-        ReadOnlySpan<byte> key = frame.GetProofKey();
-        ReadOnlySpan<byte> msg = frame.GetProofMsg();
-        if (frame.ProvesSigHash) msg = frameContext.SigHash40[..msg.Length];
+        ReadOnlySpan<byte> claim = frame.GetClaim();
+        int keyEnd = TxFrame.ClaimHeaderLength + claim[0];
+        Span<byte> resolved = stackalloc byte[TxFrame.MaxClaimLength];
+        frameContext.ResolveClaim(claim, resolved);
+        ReadOnlySpan<byte> key = resolved[TxFrame.ClaimHeaderLength..keyEnd];
+        ReadOnlySpan<byte> msg = resolved[keyEnd..claim.Length];
 
         // A signer recovered ahead of execution, never in the guest, settles the secp256k1 verifier without running it.
         if (!ZkEvmFlag.IsActive && !isTracing && verifier == Eip8141Constants.Secp256k1VerifierAddress && frame.HasSecp256k1Recovery()
@@ -1160,7 +1147,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         if (!frame.ProvesSigHash) return frame.Data;
 
         byte[] input = frame.Data.ToArray();
-        frame.ResolveClaim(frameContext.SigHash40, input);
+        frameContext.ResolveClaim(frame.GetClaim(), input);
         return input;
     }
 
@@ -1235,7 +1222,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
     /// <summary><c>proves_account_key(tx, account, name)</c> over the signature hash.</summary>
     private EvmExceptionType ProvesAccountKey(Address account, bool usesKeystore, ReadOnlySpan<byte> name, FrameTxContext frameContext, ref TGasPolicy gas, in StackAccessTracker accessTracker, IReleaseSpec spec) =>
         Eip8141DefaultCode.ProvesAccountKey(WorldState, VirtualMachine.TxExecutionContext.BalDataMeter, frameContext, account, usesKeystore, name,
-            frameContext.SigHash40, ref gas, in accessTracker, spec);
+            frameContext.SigHashOfLength(FrameTxSigHash.WideLength), ref gas, in accessTracker, spec);
 
     /// <summary>Whether a frame targeting <paramref name="account"/> runs the default code: the account has no code, or holds an
     /// ECDSA-disabled delegation to <see cref="Eip8141Constants.DefaultAccountAddress"/>.</summary>
@@ -1434,7 +1421,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
 }
 
 /// <summary>A point in the frame loop a later failure can unwind the transaction to.</summary>
-/// <remarks>The six members are only meaningful together: restoring <see cref="Snapshot"/> without
+/// <remarks>The five members are only meaningful together: restoring <see cref="Snapshot"/> without
 /// <see cref="Journal"/> would leave the frame journal indexing past its truncated end, and unwinding to it
 /// would throw. Holding them as one value is what stops the two checkpoints the loop keeps from drifting.
 /// The batch's <see cref="StackAccessTracker"/> copy stays outside: it carries its own snapshot/restore pair,
@@ -1444,14 +1431,12 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
 /// <param name="Refund">The EIP-3529 refund counter at the checkpoint.</param>
 /// <param name="StateGas">Accumulated frame state gas at the checkpoint.</param>
 /// <param name="Journal">The frame journal position at the checkpoint.</param>
-/// <param name="Destroys">The EIP-6780 destroy-list position at the checkpoint.</param>
 file readonly record struct FrameCheckpoint(
     Snapshot Snapshot,
     int Index,
     long Refund,
     long StateGas,
-    int Journal,
-    int Destroys);
+    int Journal);
 
 /// <summary>Frame-loop rollback bookkeeping that does not depend on the processor's gas policy.</summary>
 file static class FrameTxRollback

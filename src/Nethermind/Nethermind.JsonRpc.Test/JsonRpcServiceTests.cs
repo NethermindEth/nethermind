@@ -16,6 +16,7 @@ using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Tracing.GethStyle;
+using Nethermind.Blockchain.Tracing.ParityStyle;
 using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -434,9 +435,71 @@ public class JsonRpcServiceTests
         }
     }
 
-    private JsonRpcService CreateServiceFor(IMetadataTestRpcModule module)
+    [Test]
+    public void Inline_scheduling_preserves_cancellable_public_http_method_scope([Values] bool preferInlineScheduling)
     {
-        IJsonRpcConfig config = _configurationProvider.GetConfig<IJsonRpcConfig>();
+        JsonRpcConfig config = new() { PreferInlineScheduling = preferInlineScheduling };
+        IMetadataTestRpcModule module = Substitute.For<IMetadataTestRpcModule>();
+        int methodThreadId = 0;
+        module.test_cancellation_token(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(call =>
+        {
+            methodThreadId = Environment.CurrentManagedThreadId;
+            return ResultWrapper<string>.Success(call.ArgAt<string>(0));
+        });
+        JsonRpcService service = CreateServiceFor(module, config);
+        using CancellationTokenSource transport = new();
+        int callerThreadId = Environment.CurrentManagedThreadId;
+
+        using JsonRpcResponse response = service.SendRequestAsync(
+            RpcTest.BuildJsonRequest("test_cancellation_token", "a"), _context, transport.Token).GetAwaiter().GetResult();
+        string result = RpcTest.AssertSuccess<string>(response);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo("a"));
+            Assert.That(methodThreadId, Is.GreaterThan(0));
+            if (preferInlineScheduling)
+            {
+                Assert.That(methodThreadId, Is.Not.EqualTo(callerThreadId));
+            }
+            else
+            {
+                Assert.That(methodThreadId, Is.EqualTo(callerThreadId));
+            }
+        }
+    }
+
+    [Test]
+    public async Task Inline_scheduling_skips_rental_and_invocation_for_an_already_cancelled_public_http_request()
+    {
+        JsonRpcConfig config = new() { PreferInlineScheduling = true };
+        IMetadataTestRpcModule module = Substitute.For<IMetadataTestRpcModule>();
+        IRpcModulePool<IMetadataTestRpcModule> pool = Substitute.For<IRpcModulePool<IMetadataTestRpcModule>>();
+        pool.GetModule(Arg.Any<bool>(), Arg.Any<CancellationToken>()).Returns(Task.FromResult(module));
+        RpcModuleProvider provider = new(new RealFileSystem(), config, new EthereumJsonSerializer(), LimboLogs.Instance);
+        provider.Register(pool);
+        JsonRpcService service = new(provider, _logManager, config, _gcKeeper);
+        using CancellationTokenSource transport = new();
+        transport.Cancel();
+
+        OperationCanceledException? cancellation = await Assert.ThrowsAsync<OperationCanceledException>(async () =>
+        {
+            using JsonRpcResponse response = await service.SendRequestAsync(
+                RpcTest.BuildJsonRequest("test_cancellation_token", "a"), _context, transport.Token);
+        });
+        await pool.DidNotReceive().GetModule(Arg.Any<bool>(), Arg.Any<CancellationToken>());
+        Assert.That(cancellation, Is.Not.Null);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(cancellation!.CancellationToken, Is.EqualTo(transport.Token));
+            module.DidNotReceive().test_cancellation_token(Arg.Any<string>(), Arg.Any<CancellationToken>());
+        }
+    }
+
+    private JsonRpcService CreateServiceFor(IMetadataTestRpcModule module, IJsonRpcConfig? config = null)
+    {
+        config ??= _configurationProvider.GetConfig<IJsonRpcConfig>();
         RpcModuleProvider moduleProvider = new(new RealFileSystem(), config, new EthereumJsonSerializer(), LimboLogs.Instance);
         moduleProvider.Register(new SingletonModulePool<IMetadataTestRpcModule>(new SingletonFactory<IMetadataTestRpcModule>(module), true));
         return new JsonRpcService(moduleProvider, _logManager, config, _gcKeeper);
@@ -476,7 +539,7 @@ public class JsonRpcServiceTests
     {
         IEthRpcModule ethRpcModule = Substitute.For<IEthRpcModule>();
         ISpecProvider specProvider = Substitute.For<ISpecProvider>();
-        ethRpcModule.eth_getBlockByNumber(Arg.Any<BlockParameter>(), true).ReturnsForAnyArgs(x => ResultWrapper<BlockForRpc>.Success(new BlockForRpc(Build.A.Block.WithNumber(2).TestObject, true, specProvider)));
+        ethRpcModule.eth_getBlockByNumber(Arg.Any<BlockParameter>(), true).ReturnsForAnyArgs(x => ResultWrapper<BlockForRpc?>.Success(new BlockForRpc(Build.A.Block.WithNumber(2).TestObject, null, true, specProvider)));
         BlockForRpc result = RpcTest.AssertSuccess<BlockForRpc>(TestRequest(ethRpcModule, "eth_getBlockByNumber", "0x1b4", "true"));
         Assert.That(assertSize ? (ulong)result.Size : result.Number!.Value, Is.EqualTo(expected));
     }
@@ -820,6 +883,8 @@ public class JsonRpcServiceTests
         yield return (new IOException("History read failed"), ErrorCodes.InternalError, false);
         yield return (new ArgumentException("Invalid replay argument"), ErrorCodes.InvalidParams, false);
         yield return (new LimitExceededException("limit"), ErrorCodes.LimitExceeded, false);
+        yield return (new TraceDataLimitExceededException(1), ErrorCodes.ClientLimitExceededError, false);
+        yield return (new TargetInvocationException(new TraceDataLimitExceededException(1)), ErrorCodes.ClientLimitExceededError, false);
         yield return (new OperationCanceledException("Replay timeout"), ErrorCodes.Timeout, false);
         yield return (new OperationCanceledException("Replay timeout"), ErrorCodes.Timeout, true);
     }
@@ -1292,7 +1357,7 @@ public class JsonRpcServiceTests
         ISpecProvider specProvider = Substitute.For<ISpecProvider>();
         ethRpcModule
             .eth_getBlockByNumber(Arg.Any<BlockParameter>(), Arg.Any<bool>())
-            .ReturnsForAnyArgs(_ => ResultWrapper<BlockForRpc>.Success(new BlockForRpc(Build.A.Block.WithNumber(2).TestObject, true, specProvider)));
+            .ReturnsForAnyArgs(_ => ResultWrapper<BlockForRpc?>.Success(new BlockForRpc(Build.A.Block.WithNumber(2).TestObject, null, true, specProvider)));
 
         RpcTest.AssertSuccess<BlockForRpc>(rawUtf8
             ? TestRawRequest(ethRpcModule, "eth_getBlockByNumber", """["0x1b4",""]""")
@@ -1784,7 +1849,7 @@ public class JsonRpcServiceTests
     public void BlockForRpc_should_expose_withdrawals_if_any(bool expected, Block block)
     {
         ISpecProvider specProvider = Substitute.For<ISpecProvider>();
-        BlockForRpc rpcBlock = new(block, false, specProvider);
+        BlockForRpc rpcBlock = new(block, null, false, specProvider);
 
         using (Assert.EnterMultipleScope())
         {
@@ -2167,7 +2232,7 @@ public class JsonRpcServiceTests
 
         public ValueTask<JsonRpcResponse> SendRequestAsync(JsonRpcRequest request, JsonRpcContext context, CancellationToken cancellationToken = default)
         {
-            Methods.Add(request.Method);
+            Methods.Add(request.Method!);
             return inner.SendRequestAsync(request, context, cancellationToken);
         }
 

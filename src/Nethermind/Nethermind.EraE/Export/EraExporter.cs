@@ -197,7 +197,7 @@ public sealed class EraExporter(
                             }
                         }
 
-                        await eraWriter.Add(block, bodies.GetEncoded(0), receipts, cancel);
+                        await eraWriter.Add(block, blockTree.GetTotalDifficulty(block.Header), bodies.GetEncoded(0), receipts, cancel);
                     }
                     finally
                     {

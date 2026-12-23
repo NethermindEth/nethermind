@@ -66,6 +66,7 @@ public sealed class FrameTxValidationTracer(
 
     /// <summary>Set between a CREATE2 and the creation frame it is expected to open.</summary>
     private bool _createPending;
+    private bool _senderCreationOpen;
 
     /// <summary>The <c>RECENT_ROOT_ADDRESS</c> storage keys the executing EIP-8272 <c>recent_root_verify</c> frame
     /// derives from its tuples, or <c>null</c> outside one.</summary>
@@ -118,13 +119,11 @@ public sealed class FrameTxValidationTracer(
 
     private List<FrameTxCodeDependency>? _codeDependencies;
 
-    /// <summary>Whether the executing frame is the pay frame of a paymaster other than tx.sender.</summary>
-    private bool _inPaymasterFrame;
-
     void IFrameTxPrefixTracer.StartPrefixFrame(TxFrame frame, bool isDeployFrame, Address target)
     {
         SettleCreate();
         _inDeployFrame = isDeployFrame;
+        _senderCreationOpen = false;
         _recentRootKeys = null;
         if (FrameTxValidation.IsRecentRootVerifyFrame(frame))
         {
@@ -140,7 +139,6 @@ public sealed class FrameTxValidationTracer(
 
         _inProofFrame = frame.IsProof;
         _inExpiryFrame = !frame.IsProof && _prefixFrameIndex++ == 0 && !isDeployFrame && target == expiryVerifier;
-        _inPaymasterFrame = frame.Mode == FrameMode.Verify && (frame.Flags & FrameFlags.ApprovePayment) != 0 && target != sender;
 
         // The processor dispatches this target rather than an opcode, so it never meets the CALL* rule below,
         // and it is the one arbitrary address the prefix executes. A delegated factory is mutable by its
@@ -156,7 +154,7 @@ public sealed class FrameTxValidationTracer(
         }
         else if (!isDeployFrame && target != sender && !spec.IsPrecompile(target))
         {
-            CheckPrefixFrameTarget(target);
+            CheckPrefixFrameTarget(target, isPayFrame: frame.Mode == FrameMode.Verify && (frame.Flags & FrameFlags.ApprovePayment) != 0);
         }
     }
 
@@ -167,7 +165,8 @@ public sealed class FrameTxValidationTracer(
     /// its delegate under the EIP-8141 paymaster cap, so the delegate must be an undelegated contract satisfying the
     /// EIP-8298 mutability rule, and is recorded in <see cref="CodeDependencies"/>. Any other target must not be delegated.
     /// </remarks>
-    private void CheckPrefixFrameTarget(Address target)
+    /// <param name="isPayFrame">Whether <paramref name="target"/> is the paymaster of a pay frame.</param>
+    private void CheckPrefixFrameTarget(Address target, bool isPayFrame)
     {
         ValueHash256 codeHash = state.GetCodeHash(target);
         if (codeHash == ValueKeccak.OfAnEmptyString) return;
@@ -179,7 +178,7 @@ public sealed class FrameTxValidationTracer(
             return;
         }
 
-        if (!_inPaymasterFrame)
+        if (!isPayFrame)
         {
             Violate($"prefix frame target {target} is a delegated account");
             return;
@@ -190,7 +189,7 @@ public sealed class FrameTxValidationTracer(
         {
             Violate($"prefix frame target {target} delegate {delegateAddress} is not an undelegated contract");
         }
-        else if (HasMutableCode(delegateAddress, delegateCodeHash))
+        else if (GetCodeMutability(delegateAddress, delegateCodeHash) == CodeMutability.Direct)
         {
             Violate($"prefix frame target {target} delegate {delegateAddress} has mutable code");
         }
@@ -269,8 +268,7 @@ public sealed class FrameTxValidationTracer(
             //     Violate($"banned opcode {opcode} in validation prefix");
             //     break;
             case Instruction.SETSELFDELEGATE when spec.IsEip7851Enabled:
-                // EIP-7851 Public Mempool: banned as SELFDESTRUCT is.
-                Violate($"banned opcode {opcode} in validation prefix");
+                if (!_inDeployFrame || !_senderCreationOpen || env.ExecutingAccount != sender) Violate($"banned opcode {opcode} in validation prefix");
                 break;
             case Instruction.CREATE:
                 // Its address is f(factory, factory.nonce), which any third party can move by making the
@@ -356,6 +354,7 @@ public sealed class FrameTxValidationTracer(
         if (!callType.IsAnyCreate()) return;
 
         _createPending = false;
+        if (to == sender) _senderCreationOpen = true;
         // The carve-out covers code installed at tx.sender only; a contract deployed anywhere else is a
         // state write whose result the prefix would silently depend on.
         if (!Violated && to != sender) Violate("CREATE outside tx.sender");
@@ -363,7 +362,11 @@ public sealed class FrameTxValidationTracer(
 
     public override void ReportActionEnd(ulong gas, ReadOnlyMemory<byte> output) => SettleCreate();
 
-    public override void ReportActionEnd(ulong gas, Address deploymentAddress, ReadOnlyMemory<byte> deployedCode) => SettleCreate();
+    public override void ReportActionEnd(ulong gas, Address deploymentAddress, ReadOnlyMemory<byte> deployedCode)
+    {
+        if (deploymentAddress == sender) _senderCreationOpen = false;
+        SettleCreate();
+    }
 
     public override void ReportActionError(EvmExceptionType evmExceptionType) => SettleCreate();
 
@@ -382,9 +385,10 @@ public sealed class FrameTxValidationTracer(
     /// EIP-8151 withholds, and that form is irreversible, so the same accounts are recorded.
     /// Without either EIP nothing can flip the result: a key-controlled address cannot be a CREATE, CREATE2 or TCREATE target,
     /// so it only ever holds empty code or a delegation, both of which EIP-8151 passes, and regular code is permanent under
-    /// EIP-6780. Trade-off: the per-account cap (FrameTxMaxPendingPerDelegatingCode) bounds re-simulation amplification but
-    /// now applies to signing keys, so anyone holding one signature of a key can fill the slots that key has for verify
-    /// frames; a paymaster's pay frame uses a separate set of slots. tx.sender is exempt, its code hash being tracked already.</remarks>
+    /// EIP-6780. Trade-off: the per-account cap (FrameTxMaxPendingPerDelegatingCode, EIP-8151's pending transaction limit)
+    /// bounds re-simulation amplification but now applies to signing keys, so anyone who knows a key's public key, which any
+    /// transaction it signed reveals, can craft ecRecover inputs that recover to it without any of its signatures and fill
+    /// that key's slots, a paymaster's pay frame recovering it included. tx.sender is exempt, its code hash being tracked already.</remarks>
     public override void ReportPrecompileAccountRead(Address address)
     {
         if (Violated || !(spec.IsEip8298Enabled || spec.IsEip7851Enabled) || address == sender) return;
@@ -443,7 +447,16 @@ public sealed class FrameTxValidationTracer(
     /// <param name="codeHash">The code hash of <paramref name="target"/>, already read by the caller; <paramref name="target"/> must not be a precompile.</param>
     private bool HasMutableCode(Address target, in ValueHash256 codeHash)
     {
-        if (!spec.IsEip8298Enabled || target == sender) return false;
+        CodeMutability mutability = GetCodeMutability(target, codeHash);
+        if (mutability == CodeMutability.ViaDelegation) AddCodeDependency(target, codeHash);
+        return mutability == CodeMutability.Direct;
+    }
+
+    /// <summary>Classifies how <paramref name="target"/> can rewrite its own code under EIP-8298, without recording it.</summary>
+    /// <param name="codeHash">The code hash of <paramref name="target"/>; <paramref name="target"/> must not be a precompile.</param>
+    private CodeMutability GetCodeMutability(Address target, in ValueHash256 codeHash)
+    {
+        if (!spec.IsEip8298Enabled || target == sender) return CodeMutability.None;
 
         (ValueHash256, bool) key = (codeHash, spec.IsEip8024Enabled);
         if (!MutableCodeCache.TryGet(key, out CodeMutability mutability))
@@ -452,8 +465,7 @@ public sealed class FrameTxValidationTracer(
             MutableCodeCache.Set(key, mutability);
         }
 
-        if (mutability == CodeMutability.ViaDelegation) AddCodeDependency(target, codeHash);
-        return mutability == CodeMutability.Direct;
+        return mutability;
     }
 
     /// <summary>Records <paramref name="target"/> once, or violates the prefix when <c>maxCodeDependencies</c> other
@@ -472,9 +484,7 @@ public sealed class FrameTxValidationTracer(
             return;
         }
 
-        // The pay frame is the last frame of a prefix the public mempool admits, so an account it shares with a verify
-        // frame was already recorded there.
-        dependencies.Add(new FrameTxCodeDependency(target, codeHash, _inPaymasterFrame));
+        dependencies.Add(new FrameTxCodeDependency(target, codeHash));
     }
 
     internal enum CodeMutability : byte
