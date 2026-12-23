@@ -27,8 +27,8 @@ namespace Nethermind.Xdc.Test;
 [TestFixture, Parallelizable(ParallelScope.All)]
 public class XdcForkIdConformanceTests
 {
-    private static readonly Hash256 MainnetGenesisHash = new("0x4a9d748bd78a8d0385b67788c2435dcdb914f98a96250b68863a1f8b7642d6b1");
-    private static readonly Hash256 TestnetGenesisHash = new("0xbdea512b4f12ff1135ec92c00dc047ffb93890c2ea1aa0eefe9b013d80640075");
+    internal static readonly Hash256 MainnetGenesisHash = new("0x4a9d748bd78a8d0385b67788c2435dcdb914f98a96250b68863a1f8b7642d6b1");
+    internal static readonly Hash256 TestnetGenesisHash = new("0xbdea512b4f12ff1135ec92c00dc047ffb93890c2ea1aa0eefe9b013d80640075");
 
     // head, expected checksum, expected next fork
     [TestCase(0ul, 0x6627b1abu, 1ul, TestName = "genesis")]
