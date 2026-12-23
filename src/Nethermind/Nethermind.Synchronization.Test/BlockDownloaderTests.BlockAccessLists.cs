@@ -24,7 +24,11 @@ using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.History;
 using Nethermind.Logging;
+using Nethermind.Merge.Plugin;
+using Nethermind.Merge.Plugin.InvalidChainTracker;
 using Nethermind.Network.Contract.P2P;
+using Nethermind.Specs;
+using Nethermind.Specs.Forks;
 using Nethermind.Stats;
 using Nethermind.Stats.Model;
 using Nethermind.Synchronization.Blocks;
@@ -383,6 +387,41 @@ public partial class BlockDownloaderTests
             Assert.That(suggested, Is.EqualTo(canonical));
             Assert.That(catchUp.BalStore.Exists(block.Number, block.Hash!), Is.EqualTo(canonical));
         }
+    }
+
+    /// <remarks>With the state of the block already present the access list is required, and no peer serves the list of an invalid block.</remarks>
+    [Test]
+    public async Task Marks_an_invalid_block_whose_access_list_is_withheld([Values] bool accessListRequired)
+    {
+        IBlockValidator blockValidator = Substitute.For<IBlockValidator>();
+        blockValidator.ValidateBodyAgainstHeader(default!, default!, out _).ReturnsForAnyArgs(true);
+        blockValidator.ValidateSuggestedBlock(default!, default!, out _, default).ReturnsForAnyArgs(false);
+        IForwardHeaderProvider headerProvider = Substitute.For<IForwardHeaderProvider>();
+        await using IContainer container = CreateMergeNode(builder => builder
+            .AddSingleton<IForwardHeaderProvider>(headerProvider)
+            .AddSingleton<ISpecProvider>(new TestSpecProvider(London.Instance) { TerminalTotalDifficulty = 0 })
+            .AddSingleton<IFullStateFinder>(new SettableFullStateFinder { Best = accessListRequired ? 1ul : 0ul })
+            .AddSingleton(blockValidator), new MergeConfig { TerminalTotalDifficulty = "0" });
+        Context ctx = container.Resolve<Context>();
+        BlockDownloader downloader = ctx.ForwardSyncFeedComponent.BlockDownloader;
+        BlockHeader genesis = ctx.BlockTree.Genesis!;
+        BlockHeader child = Build.A.BlockHeader.WithParent(genesis).WithBlockAccessListHash(TestItem.KeccakA).TestObject;
+        BlockHeader?[] chain = [genesis, child];
+        headerProvider.GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromResult<IOwnedReadOnlyList<BlockHeader?>?>(new ArrayPoolList<BlockHeader?>(chain.Length, chain)));
+        PeerInfo peer = CreateBlockAccessListsPeer(child.Number);
+        ctx.PeerPool.InitializedPeers.Returns([peer]);
+
+        BlocksRequest bodyRequest = (await downloader.PrepareRequest(CancellationToken.None))!;
+        bodyRequest.OwnedBodies = new OwnedBlockBodies([new BlockBody()]);
+        downloader.HandleResponse(bodyRequest, peer);
+        BlocksRequest accessListRequest = (await downloader.PrepareRequest(CancellationToken.None))!;
+        Assert.That(accessListRequest.BlockAccessListsRequests, Has.Count.EqualTo(1));
+        accessListRequest.BlockAccessLists = BuildBlockAccessLists((byte[]?)null);
+        downloader.HandleResponse(accessListRequest, peer);
+        using BlocksRequest? next = await downloader.PrepareRequest(CancellationToken.None);
+
+        Assert.That(container.Resolve<IInvalidChainTracker>().IsOnKnownInvalidChain(child.Hash!, out _), Is.True);
     }
 
     private static PeerInfo CreateBlockAccessListsPeer(ulong headNumber)
