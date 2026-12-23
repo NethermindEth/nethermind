@@ -125,6 +125,12 @@ public partial class FrameTxProcessorTests
                     Frame(FrameMode.Default, target: Observer)
                 ];
                 break;
+            case "stateGasInNestedCall":
+                DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+                DeployContract(ParitySlotWriter, Prepare.EvmCode.PushData(1).PushData(0).Op(Instruction.SSTORE).Op(Instruction.STOP).Done);
+                DeployContract(ParityTailCaller, Prepare.EvmCode.Call(ParitySlotWriter, 100_000).Done);
+                frames = [SelfVerifyFrame(), Frame(FrameMode.Sender, target: ParityTailCaller)];
+                break;
             case "defaultCodeVerify":
                 _stateProvider.CreateAccount(Sender, 1.Ether);
                 frames =
@@ -292,29 +298,15 @@ public partial class FrameTxProcessorTests
             $"streamed:{streamed}{System.Environment.NewLine}buffered:{buffered}");
     }
 
-    /// <summary>A frame's state gas is final only in its receipt, as a later frame can lower it, and a default-code
-    /// <c>VERIFY</c> frame, which runs outside the VM, enters with its whole state gas limit.</summary>
+    /// <summary>State gas is left to the receipts, and stays out of the execution gas the trace reports.</summary>
     [Test]
-    public void ParityTrace_FrameTx_TakesEveryFrameStateGasFromItsReceipt([Values("batchUnrolled", "defaultCodeVerify")] string scenario)
+    public void ParityTrace_FrameTx_LeavesStateGasToItsReceipt([Values("nested", "batchUnrolled", "defaultCodeVerify", "stateGasInNestedCall")] string scenario, [Values] bool streamed)
     {
-        (ParityLikeTxTrace trace, TxReceipt receipt) = TraceParity(ParityScenarioTx(scenario), ParityTraceTypes.Trace);
+        const ParityTraceStreamMode mode = ParityTraceStreamMode.Replay;
+        Transaction tx = ParityScenarioTx(scenario);
+        string json = streamed ? StreamedParityJson(mode, tx) : BufferedParityJson(mode, tx);
 
-        List<ParityTraceAction> frames = trace.Action!.Subtraces;
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(frames, Has.Count.EqualTo(receipt.FrameReceipts!.Length));
-            for (int i = 0; i < frames.Count; i++)
-            {
-                Assert.That(frames[i].StateGasReservoir, Is.Not.Null, $"frame {i} reservoir");
-                if (frames[i].Result is { } result)
-                    Assert.That(result.StateGasUsed, Is.EqualTo((long)receipt.FrameReceipts[i].StateGasUsed), $"frame {i} state gas");
-            }
-
-            if (scenario == "batchUnrolled")
-                Assert.That(frames[1].Result!.StateGasUsed, Is.Zero, "the unrolled write");
-            else
-                Assert.That(frames[1].StateGasReservoir, Is.EqualTo(DefaultCodeVerifyStateGasLimit), "the default-code VERIFY frame");
-        }
+        Assert.That(json, Does.Contain("gasUsed").And.Not.Contain("stateGas").And.Not.Contain("stateUsed"));
     }
 
     /// <summary>A frame ending on its nested call's return, driven without the resume gas update that normally

@@ -39,7 +39,8 @@ public partial class ParityLikeTxTracer : IFrameTxReceiptTracer
     /// are reported, with a frame's gas and gasUsed being its limit and its receipt's spend, as in callTracer. In the
     /// vmTrace, each frame that ran hangs off a synthetic operation of the root, as a callee hangs off its CALL: its
     /// <c>pc</c> is the frame index, its <c>cost</c> the frame's gas limit and its <c>ex.used</c> that limit less the
-    /// receipt's gasUsed, per the execution-apis frame transaction trace profile.
+    /// receipt's gasUsed, per the execution-apis frame transaction trace profile. That profile leaves state gas to the
+    /// receipts, so no part of the trace reports it.
     /// </remarks>
     private sealed class FrameTxTraceBuilder(ParityLikeTxTracer tracer, Transaction tx)
     {
@@ -71,6 +72,35 @@ public partial class ParityLikeTxTracer : IFrameTxReceiptTracer
             if (_root is not null && tracer._currentAction == _root)
             {
                 tracer.PopAction();
+            }
+        }
+
+        /// <summary>Clears the state gas of the finished trace, which its execution gas was computed with.</summary>
+        public void RemoveStateGas()
+        {
+            if (tracer._spec?.IsEip8037Enabled == false) return;
+            if (_root is not null) RemoveStateGas(_root);
+            if (tracer._trace.VmTrace is { } vmTrace) RemoveStateGas(vmTrace);
+        }
+
+        private static void RemoveStateGas(ParityTraceAction action)
+        {
+            action.StateGasReservoir = null;
+            action.Result?.StateGasUsed = null;
+            foreach (ParityTraceAction subtrace in action.Subtraces)
+            {
+                RemoveStateGas(subtrace);
+            }
+        }
+
+        private static void RemoveStateGas(ParityVmTrace vmTrace)
+        {
+            foreach (ParityVmOperationTrace? operation in vmTrace.Operations ?? [])
+            {
+                if (operation is null) continue;
+                operation.StateGasCost = 0;
+                operation.StateUsed = 0;
+                if (operation.Sub is { } sub) RemoveStateGas(sub);
             }
         }
 
@@ -177,7 +207,6 @@ public partial class ParityLikeTxTracer : IFrameTxReceiptTracer
             _frameReceipts = frameReceipts;
 
             EnsureRoot();
-            bool isEip8037Enabled = tracer._spec?.IsEip8037Enabled == true;
             int frameCount = Math.Min(frameReceipts.Length, _frames.Length);
             // The processor reports every frame's end before the receipts, so each dispatched frame is claimed here.
             List<ParityTraceAction> ordered = [with(frameCount)];
@@ -191,13 +220,6 @@ public partial class ParityLikeTxTracer : IFrameTxReceiptTracer
                 }
                 action.Gas = _frames[i].ExecutionGasLimit;
                 action.Result?.GasUsed = frameReceipts[i].ExecutionGasUsed;
-                if (isEip8037Enabled)
-                {
-                    // A default-code VERIFY frame runs outside the VM, from its whole state gas limit.
-                    action.StateGasReservoir ??= frameReceipts[i].Status == TxFrameReceipt.StatusSuccess ? _frames[i].StateGasLimit : 0;
-                    // A later frame can still lower this frame's state gas, so only its receipt has the final amount.
-                    action.Result?.StateGasUsed = (long)frameReceipts[i].StateGasUsed;
-                }
                 if (_frameOperations?[i] is { } operation)
                 {
                     operation.Used = operation.Cost > frameReceipts[i].ExecutionGasUsed ? operation.Cost - frameReceipts[i].ExecutionGasUsed : 0;

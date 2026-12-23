@@ -10,7 +10,8 @@ namespace Nethermind.Blockchain.Tracing.ParityStyle;
 /// From Amsterdam (EIP-8037) every call and creation reports the state-gas reservoir it is entered with, and its result
 /// the signed net state gas it used, zero when it reverted. Its <c>gasUsed</c> is execution gas alone, so state gas
 /// that spilled into the execution budget is taken out of it, as it is out of an operation's <c>cost</c>. A
-/// <c>vmTrace</c> operation reports the state gas it charged and the reservoir it left.
+/// <c>vmTrace</c> operation reports the state gas it charged and the reservoir it left. An EIP-8141 frame transaction
+/// reports none of these, only the execution gas.
 /// </remarks>
 public partial class ParityLikeTxTracer : ITraceActionStateGas, ITraceOperationStateGas, ITraceOperationRemainingStateGas
 {

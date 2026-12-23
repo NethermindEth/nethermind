@@ -635,13 +635,13 @@ public partial class VirtualMachine<TGasPolicy>(
                     else
                     {
                         // On revert, return remaining execution gas and restore state gas to parent reservoir.
-                        ulong gasBeforeReturn = TGasPolicy.GetRemainingGas(in _currentState.Gas);
+                        ulong gasBeforeReturn = IsTracingActions ? TGasPolicy.GetRemainingGas(in _currentState.Gas) : 0;
                         TGasPolicy.UpdateGasUp(ref _currentState.Gas, TGasPolicy.GetRemainingGas(in previousState.Gas));
                         RemoveAdvancedStateGasRefund(previousState, ref previousState.Gas);
                         TGasPolicy.RestoreChildStateGas(ref _currentState.Gas, in previousState.Gas);
                         // The gas the frame returns: its remainder plus the state gas its rollback puts back into
                         // gas_left. The refund below belongs to the calling opcode, not to the frame.
-                        ulong returnedGas = TGasPolicy.GetRemainingGas(in _currentState.Gas) - gasBeforeReturn;
+                        ulong returnedGas = IsTracingActions ? TGasPolicy.GetRemainingGas(in _currentState.Gas) - gasBeforeReturn : 0;
                         if (previousState.ExecutionType.IsAnyCreate() && previousState.IsCreateStateGasCharged)
                         {
                             CreditStateGasRefund(ref _currentState.Gas, TGasPolicy.GetCreateStateCost());
@@ -1214,7 +1214,7 @@ public partial class VirtualMachine<TGasPolicy>(
         HandleRevert(previousState, in callResult, ref previousCallOutputLength, TGasPolicy.GetRemainingGas(previousState.Gas));
 
     /// <inheritdoc cref="HandleRevert(VmState{TGasPolicy}, in CallResult, ref nuint)"/>
-    /// <param name="returnedGas">The gas the frame returns to its caller, after its EIP-8037 state-gas rollback.</param>
+    /// <param name="returnedGas">The gas the frame returns to its caller, after its EIP-8037 state-gas rollback; read only when tracing actions.</param>
     private void HandleRevert(VmState<TGasPolicy> previousState, in CallResult callResult, ref nuint previousCallOutputLength, ulong returnedGas)
     {
         // Restore the world state to the snapshot taken before the execution of the call.

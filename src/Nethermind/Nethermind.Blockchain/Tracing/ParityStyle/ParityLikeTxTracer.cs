@@ -188,6 +188,7 @@ public partial class ParityLikeTxTracer : TxTracer, ITraceOperationStart
     public virtual ParityLikeTxTrace BuildResult()
     {
         _frameTx?.CloseRoot();
+        _frameTx?.RemoveStateGas();
 
         if ((_parityTraceTypes & ParityTraceTypes.Trace) == ParityTraceTypes.None)
         {
