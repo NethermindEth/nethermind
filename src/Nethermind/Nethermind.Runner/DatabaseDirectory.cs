@@ -25,7 +25,7 @@ internal static class DatabaseDirectory
     /// the previous location is kept and a warning is logged, so the node does not start over with an empty database.
     /// Without <c>--data-dir</c>, earlier versions already used the <c>--db-dir</c> location, so no previous location is kept.
     /// </remarks>
-    public static string Resolve(string? dbDir, string? configured, string resolved, bool dataDirPassed, ILogger logger)
+    public static string Resolve(string? dbDir, string configured, string resolved, bool dataDirPassed, ILogger logger)
     {
         if (string.IsNullOrWhiteSpace(dbDir)) return resolved;
 

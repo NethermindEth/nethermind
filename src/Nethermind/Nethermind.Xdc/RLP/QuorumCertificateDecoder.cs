@@ -13,7 +13,7 @@ namespace Nethermind.Xdc.RLP;
 internal sealed class QuorumCertificateDecoder : RlpDecoder<QuorumCertificate>
 {
     private readonly XdcBlockInfoDecoder _blockInfoDecoder = new();
-    protected override QuorumCertificate DecodeInternal(ref RlpReader decoderContext, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
+    protected override QuorumCertificate? DecodeInternal(ref RlpReader decoderContext, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
     {
         if (decoderContext.TryReadEmptySequence())
             return null;
@@ -34,10 +34,10 @@ internal sealed class QuorumCertificateDecoder : RlpDecoder<QuorumCertificate>
 
         ulong gap = fields.DecodeULong();
         decoderContext.ExitSequence(in fields, itemLength, rlpBehaviors);
-        return new QuorumCertificate(blockInfo, signatures, gap);
+        return new QuorumCertificate(blockInfo!, signatures, gap);
     }
 
-    public override void Encode(ref RlpWriter writer, QuorumCertificate item, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
+    public override void Encode(ref RlpWriter writer, QuorumCertificate? item, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
     {
         if (item is null)
         {
@@ -71,7 +71,7 @@ internal sealed class QuorumCertificateDecoder : RlpDecoder<QuorumCertificate>
         writer.EndSequence(sequence);
     }
 
-    public override int GetLength(QuorumCertificate item, RlpBehaviors rlpBehaviors = RlpBehaviors.None) => Rlp.LengthOfSequence(GetContentLength(item, rlpBehaviors));
+    public override int GetLength(QuorumCertificate? item, RlpBehaviors rlpBehaviors = RlpBehaviors.None) => Rlp.LengthOfSequence(GetContentLength(item, rlpBehaviors));
     private int GetContentLength(QuorumCertificate? item, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
     {
         if (item is null)

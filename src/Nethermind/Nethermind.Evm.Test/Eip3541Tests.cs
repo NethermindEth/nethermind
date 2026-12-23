@@ -48,7 +48,7 @@ namespace Nethermind.Evm.Test
 
         public class Eip3541TestCase
         {
-            public string Code { get; set; }
+            public string Code { get; set; } = null!;
 
             public bool WithoutAnyInvalidCodeErrors { get; set; }
 

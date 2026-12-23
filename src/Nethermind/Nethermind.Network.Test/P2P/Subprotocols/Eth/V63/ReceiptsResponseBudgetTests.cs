@@ -28,6 +28,31 @@ public class ReceiptsResponseBudgetTests
     private const long RequestId = 1111;
 
     [Test]
+    public void Sparse_legacy_receipts_keep_later_positions_within_the_request([Values] bool fits)
+    {
+        using ReceiptsMessage message = new(BuildBlocks(fits ? [1, 2] : [2, 2]));
+        using DisposableByteBuffer content = Unpooled.WrappedBuffer(
+            new ReceiptsMessageSerializer(MainnetSpecProvider.Instance).SerializeToArray(message)).AsDisposable();
+
+        Assert.That(() => ReceiptsResponseBudget.ThrowIfExceeded(content.AsSpan(), null, 3, [1, 1, 2], allowOmissions: true),
+            fits ? Throws.Nothing : Throws.TypeOf<SubprotocolException>());
+    }
+
+    [TestCase(new[] { 2 }, new[] { 1, 3 }, false)]
+    [TestCase(new[] { 3 }, new[] { 1, 3 }, true)]
+    [TestCase(new[] { 1 }, new[] { 1, 3 }, true)]
+    [TestCase(new[] { 2 }, new[] { -1, 3 }, true)]
+    public void Sparse_legacy_receipts_match_known_counts_exactly(int[] receiptsPerList, int[] expectedCounts, bool matches)
+    {
+        using ReceiptsMessage message = new(BuildBlocks(receiptsPerList));
+        using DisposableByteBuffer content = Unpooled.WrappedBuffer(
+            new ReceiptsMessageSerializer(MainnetSpecProvider.Instance).SerializeToArray(message)).AsDisposable();
+
+        Assert.That(() => ReceiptsResponseBudget.ThrowIfExceeded(content.AsSpan(), null, expectedCounts.Length, expectedCounts, allowOmissions: true),
+            matches ? Throws.Nothing : Throws.TypeOf<SubprotocolException>());
+    }
+
+    [Test]
     public void Response_is_checked_against_the_request(
         [ValueSource(nameof(Envelopes))] Envelope envelope,
         [ValueSource(nameof(Scenarios))] Scenario scenario)
@@ -66,8 +91,8 @@ public class ReceiptsResponseBudgetTests
         Assert.That(() => ReceiptsResponseBudget.ThrowIfExceeded(content.AsSpan(), fieldsBeforeReceipts, 1, [5]), Throws.TypeOf<RlpReaderException>());
     }
 
-    private static ArrayPoolList<TxReceipt[]> BuildBlocks(int[] receiptsPerBlock) =>
-        receiptsPerBlock.Select(static count => Enumerable.Repeat(Build.A.Receipt.WithAllFieldsFilled.TestObject, count).ToArray()).ToPooledList(receiptsPerBlock.Length);
+    private static ArrayPoolList<TxReceipt[]?> BuildBlocks(int[] receiptsPerBlock) =>
+        receiptsPerBlock.Select(static count => Enumerable.Repeat(Build.A.Receipt.WithAllFieldsFilled.TestObject, count).ToArray()).ToPooledList<TxReceipt[]?>(receiptsPerBlock.Length);
 
     private static IEnumerable<Envelope> Envelopes()
     {
@@ -102,7 +127,7 @@ public class ReceiptsResponseBudgetTests
         yield return new Scenario("receipts over a zero count", [1], 1, [0], true);
     }
 
-    public sealed record Envelope(string Name, int? FieldsBeforeReceipts, Func<ArrayPoolList<TxReceipt[]>, IByteBuffer> Encode)
+    public sealed record Envelope(string Name, int? FieldsBeforeReceipts, Func<ArrayPoolList<TxReceipt[]?>, IByteBuffer> Encode)
     {
         public override string ToString() => Name;
     }

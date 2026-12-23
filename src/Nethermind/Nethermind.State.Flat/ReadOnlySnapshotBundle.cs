@@ -60,6 +60,75 @@ public sealed class ReadOnlySnapshotBundle(
     /// <summary>The in-memory snapshot of this bundle's state, which resolves its tries' roots; null when the state is persisted.</summary>
     internal Snapshot? StateSnapshot => snapshots.Count > 0 ? snapshots[^1] : null;
 
+    /// <summary>Finds the root record of a trie in the newest in-memory snapshot of this chain that wrote one.</summary>
+    /// <remarks>
+    /// The buffer's root index finds a root by hash among the roots of every block executed, on any branch. A record leaves the
+    /// children its block did not change to be loaded by path from the persisted state, which is right only on the branch that wrote
+    /// it, so a trie changed on this chain must be opened at this chain's record. When no in-memory snapshot changed the trie, the
+    /// persisted trie is the trie of the root itself, and any record of that root loads the right nodes.
+    /// </remarks>
+    /// <param name="address">The storage trie's address hash, or null for the state trie.</param>
+    /// <param name="newerSnapshots">Snapshots of the same chain newer than this bundle's, searched first; null for none.</param>
+    /// <param name="pointer">The record's pointer; 0 when the snapshot left the trie empty.</param>
+    /// <returns>False when no in-memory snapshot of the chain changed the trie.</returns>
+    internal bool TryGetTrieRoot(Hash256? address, SnapshotPooledList? newerSnapshots, out ulong pointer)
+    {
+        GuardDispose();
+
+        if (address is null)
+        {
+            Snapshot? state = newerSnapshots is { Count: > 0 } ? newerSnapshots[^1] : StateSnapshot;
+            pointer = state?.StateRootPointer ?? 0;
+            return state is not null;
+        }
+
+        if (newerSnapshots is not null)
+        {
+            for (int i = newerSnapshots.Count - 1; i >= 0; i--)
+            {
+                if (newerSnapshots[i].TryGetStorageRoot(address, out pointer)) return true;
+            }
+        }
+
+        for (int i = snapshots.Count - 1; i >= 0; i--)
+        {
+            if (snapshots[i].TryGetStorageRoot(address, out pointer)) return true;
+        }
+
+        pointer = 0;
+        return false;
+    }
+
+    /// <summary>The root record of <paramref name="rootHash"/> at this chain's state, as <see cref="TryGetTrieRoot"/> finds it, otherwise from the state snapshot's root index.</summary>
+    /// <param name="address">The storage trie's address hash, or null for the state trie.</param>
+    /// <param name="newerSnapshots">As for <see cref="TryGetTrieRoot"/>.</param>
+    /// <returns>The pointer in the state snapshot's buffer; 0 when the state is persisted or the root is not found.</returns>
+    internal ulong ResolveRoot(Hash256? address, in ValueHash256 rootHash, SnapshotPooledList? newerSnapshots)
+    {
+        TryResolveRootRecord(address, rootHash, newerSnapshots, out ulong pointer, out _);
+        return pointer;
+    }
+
+    internal bool TryResolveRootRecord(Hash256? address, in ValueHash256 rootHash, SnapshotPooledList? newerSnapshots,
+        out ulong pointer, out NodeRecord record)
+    {
+        Snapshot? state = newerSnapshots is { Count: > 0 } ? newerSnapshots[^1] : StateSnapshot;
+        if (state?.BufferPin is { } pin && rootHash != ValueKeccak.EmptyTreeHash)
+        {
+            if (TryGetTrieRoot(address, newerSnapshots, out pointer) && pin.Buffer.TryLocate(pointer, out record) && record.Hash == rootHash)
+                return true;
+
+            pointer = state.ResolveRoot(address, rootHash);
+        }
+        else
+        {
+            pointer = 0;
+        }
+
+        record = default;
+        return false;
+    }
+
     /// <summary>
     /// True when this bundle is backed by the finalized history index (trie-less): it serves account/storage values
     /// only and has no trie nodes, so post-block state-root recomputation must not traverse it.
@@ -421,7 +490,7 @@ public sealed class ReadOnlySnapshotBundle(
     /// <exception cref="MissingTrieNodeException">A node on the path is in none of this bundle's tiers.</exception>
     private bool TryGetWithTrie<TArg>(Hash256? address, in ValueHash256 root, in ValueHash256 key, ReadOnlySpanAction<byte, TArg> action, TArg arg)
         where TArg : allows ref struct =>
-        NodeRecordTrie.TryGet(new TrieNodes(this, address), address, (root, StateSnapshot?.ResolveRoot(address, root) ?? 0), key, action, arg);
+        NodeRecordTrie.TryGet(new TrieNodes(this, address), address, (root, ResolveRoot(address, root, null)), key, action, arg);
 
     /// <summary>The state root of this bundle's state: its newest snapshot's, otherwise persistence's.</summary>
     private ValueHash256 StateRoot => (StateSnapshot?.To ?? persistedSnapshots.To ?? persistenceReader.CurrentState).StateRoot;

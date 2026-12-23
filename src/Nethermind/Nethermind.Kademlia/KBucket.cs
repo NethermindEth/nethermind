@@ -12,7 +12,7 @@ public class KBucket<TNode, TKadKey>(int k)
     public const int DefaultReplacementCacheSize = 16;
 
     private readonly DoubleEndedLru<TKadKey, TNode> _items = new(k);
-    private readonly DoubleEndedLru<TKadKey, TNode> _replacement = new(GetReplacementCacheSize(k));
+    private readonly DoubleEndedLru<TKadKey, (TNode Node, object Revision)> _replacement = new(GetReplacementCacheSize(k));
     private readonly bool _cacheItems = k <= DefaultReplacementCacheSize;
 
     public int Count => _items.Count;
@@ -39,11 +39,17 @@ public class KBucket<TNode, TKadKey>(int k)
         // Either added or refreshed
         if (addResult != BucketAddResult.Full)
         {
+            _replacement.Remove(hash);
             toRefresh = default;
             return addResult;
         }
 
-        _replacement.AddOrRefresh(hash, item);
+        (TNode, object) replacement = (item, new object());
+        if (_replacement.AddOrRefresh(hash, replacement) == BucketAddResult.Full)
+        {
+            _replacement.RemoveLast();
+            _replacement.AddOrRefresh(hash, replacement);
+        }
         _items.TryGetLast(out toRefresh);
         return BucketAddResult.Full;
     }
@@ -56,22 +62,57 @@ public class KBucket<TNode, TKadKey>(int k)
 
     internal int CopyAllWithHash((TKadKey Hash, TNode Node)[] destination) => _items.CopyAllWithKey(destination);
 
-    public bool RemoveAndReplace(in TKadKey hash)
+    public bool RemoveAndReplace(in TKadKey hash) => Remove(hash, promote: true, out _, out _);
+
+    internal bool Remove(in TKadKey hash, bool promote, out TNode? promoted, out bool didPromote)
     {
-        if (!_items.Remove(hash)) return false;
+        promoted = default;
+        didPromote = false;
+        if (!_items.Remove(hash)) return _replacement.Remove(hash);
 
-        if (_replacement.TryPopHead(out TKadKey replacementHash, out TNode? replacement))
+        if (promote && _replacement.TryPopHead(out TKadKey replacementHash, out (TNode Node, object Revision) replacement))
         {
-            _items.AddOrRefresh(replacementHash, replacement!);
+            _items.AddOrRefresh(replacementHash, replacement.Node);
+            promoted = replacement.Node;
+            didPromote = true;
         }
 
-        if (_cacheItems)
-        {
-            _cachedArray = _items.GetAll();
-        }
-
+        if (_cacheItems) _cachedArray = _items.GetAll();
         return true;
     }
+
+    internal TNode[] GetReplacementCandidates() => Array.ConvertAll(_replacement.GetAll(), static entry => entry.Node);
+
+    internal bool TryGetReplacement(in TKadKey hash, [MaybeNullWhen(false)] out TNode node, out object? revision)
+    {
+        if (_replacement.TryGetValue(hash, out (TNode Node, object Revision) entry))
+        {
+            (node, revision) = entry;
+            return true;
+        }
+
+        node = default;
+        revision = null;
+        return false;
+    }
+
+    internal void RemoveReplacement(in TKadKey hash, object revision)
+    {
+        if (TryGetReplacement(hash, out _, out object? current) && ReferenceEquals(current, revision))
+            _replacement.Remove(hash);
+    }
+
+    internal bool TryGetReplacementToEvict(out TNode? node)
+    {
+        node = default;
+        if (_items.Count < k || _replacement.Count < GetReplacementCacheSize(k) || !_replacement.TryGetLast(out (TNode Node, object Revision) entry))
+            return false;
+        node = entry.Node;
+        return true;
+    }
+
+    internal int CountMatches(Func<TNode, bool> predicate) =>
+        _items.CountMatches(predicate) + _replacement.CountMatches(predicate, static (entry, match) => match(entry.Node));
 
     public void Clear()
     {
@@ -85,7 +126,7 @@ public class KBucket<TNode, TKadKey>(int k)
     public TNode? GetByHash(TKadKey hash) => _items.GetByKey(hash);
 
     internal bool TryGetStored(in TKadKey hash, [MaybeNullWhen(false)] out TNode node)
-        => _items.TryGetValue(hash, out node) || _replacement.TryGetValue(hash, out node);
+        => _items.TryGetValue(hash, out node) || TryGetReplacement(hash, out node, out _);
 
     private static bool ShouldUpdateCachedArray(TNode? previous, TNode item)
         => previous is not null &&

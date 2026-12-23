@@ -22,9 +22,9 @@ public class ResolvedCodeMemoTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(memo.TryGet(TestItem.AddressA, out CodeInfo first), Is.True);
+            Assert.That(memo.TryGet(TestItem.AddressA, out CodeInfo? first), Is.True);
             Assert.That(first, Is.SameAs(CodeA));
-            Assert.That(memo.TryGet(new Address(TestItem.AddressA.Bytes), out CodeInfo repeat), Is.True);
+            Assert.That(memo.TryGet(new Address(TestItem.AddressA.Bytes), out CodeInfo? repeat), Is.True);
             Assert.That(repeat, Is.SameAs(CodeA));
             Assert.That(memo.TryGet(TestItem.AddressB, out _), Is.False);
         }
@@ -41,7 +41,7 @@ public class ResolvedCodeMemoTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(memo.TryGet(TestItem.AddressA, out CodeInfo code), Is.True);
+            Assert.That(memo.TryGet(TestItem.AddressA, out CodeInfo? code), Is.True);
             Assert.That(code, Is.SameAs(CodeB));
         }
     }

@@ -25,8 +25,8 @@ namespace Nethermind.Network.Test.Rlpx
         [TearDown]
         public void TearDown() => _macProcessor?.Dispose();
 
-        private IFrameCipher _frameCipher;
-        private IFrameMacProcessor _macProcessor;
+        private IFrameCipher _frameCipher = null!;
+        private IFrameMacProcessor _macProcessor = null!;
 
         [Test]
         public void Encrypt_and_mac_block()

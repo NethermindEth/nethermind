@@ -68,9 +68,9 @@ public class ChainLevelInfoRepositoryTests
             repository.PersistLevel(10, level10);
         }
 
-        using IOwnedReadOnlyList<ChainLevelInfo> levels = repository.MultiLoadLevel(new ArrayPoolListRef<ulong>(2, 1UL, 10UL));
-        AssertChainLevelInfo(levels[0], level1);
-        AssertChainLevelInfo(levels[1], level10);
+        using IOwnedReadOnlyList<ChainLevelInfo?> levels = repository.MultiLoadLevel(new ArrayPoolListRef<ulong>(2, 1UL, 10UL));
+        AssertChainLevelInfo(levels[0]!, level1);
+        AssertChainLevelInfo(levels[1]!, level10);
     }
 
     [Test]
@@ -80,7 +80,7 @@ public class ChainLevelInfoRepositoryTests
         using TempPath directory = TempPath.GetTempDirectory();
         ulong[] requested = new ulong[count];
         ChainLevelInfo[] expected = new ChainLevelInfo[count];
-        IOwnedReadOnlyList<ChainLevelInfo> levels;
+        IOwnedReadOnlyList<ChainLevelInfo?> levels;
         using (IDb db = CreateBatchDb(native, directory))
         {
             using IContainer container = CreateContainer(db);
@@ -107,7 +107,7 @@ public class ChainLevelInfoRepositoryTests
         using (levels)
         {
             Assert.That(levels.Count, Is.EqualTo(count), "the batch must retain the request length");
-            for (int i = 0; i < count; i++) AssertBatchLevel(levels[i], expected[i]);
+            for (int i = 0; i < count; i++) AssertBatchLevel(levels[i]!, expected[i]);
         }
     }
 
@@ -123,12 +123,12 @@ public class ChainLevelInfoRepositoryTests
         repository.PersistLevel(number, expected);
 
         using ArrayPoolListRef<ulong> numbers = new(2, number, number);
-        using IOwnedReadOnlyList<ChainLevelInfo> levels = repository.MultiLoadLevel(numbers);
+        using IOwnedReadOnlyList<ChainLevelInfo?> levels = repository.MultiLoadLevel(numbers);
         Assert.That(levels.Count, Is.EqualTo(2));
         using (Assert.EnterMultipleScope())
         {
-            AssertChainLevelInfo(levels[0], expected);
-            AssertChainLevelInfo(levels[1], expected);
+            AssertChainLevelInfo(levels[0]!, expected);
+            AssertChainLevelInfo(levels[1]!, expected);
         }
     }
 
@@ -151,13 +151,13 @@ public class ChainLevelInfoRepositoryTests
         }
 
         using ArrayPoolListRef<ulong> numbers = new(requested);
-        using IOwnedReadOnlyList<ChainLevelInfo> levels = repository.MultiLoadLevel(numbers);
+        using IOwnedReadOnlyList<ChainLevelInfo?> levels = repository.MultiLoadLevel(numbers);
         Assert.That(levels.Count, Is.EqualTo(requested.Length), "mixed key lengths must not drop requests");
         for (int i = 0; i < requested.Length; i++)
         {
             ulong number = requested[i];
-            ChainLevelInfo expected = number is 256 or 65_535 ? null : CreateBatchLevel(number);
-            AssertBatchLevel(levels[i], expected);
+            ChainLevelInfo? expected = number is 256 or 65_535 ? null : CreateBatchLevel(number);
+            AssertBatchLevel(levels[i]!, expected!);
         }
     }
 
@@ -172,9 +172,9 @@ public class ChainLevelInfoRepositoryTests
         ((IClearableCache)repository).ClearCache();
 
         using ArrayPoolListRef<ulong> numbers = new(requested);
-        using IOwnedReadOnlyList<ChainLevelInfo> levels = repository.MultiLoadLevel(numbers);
+        using IOwnedReadOnlyList<ChainLevelInfo?> levels = repository.MultiLoadLevel(numbers);
         Assert.That(levels.Count, Is.EqualTo(requested.Length));
-        for (int i = 0; i < requested.Length; i++) AssertChainLevelInfo(levels[i], CreateBatchLevel(requested[i]));
+        for (int i = 0; i < requested.Length; i++) AssertChainLevelInfo(levels[i]!, CreateBatchLevel(requested[i]));
         Assert.That(db.BatchKeyLengths, Is.EqualTo(mixedLengths ? new[] { 1, 2, 3 } : new[] { 1 }));
     }
 
@@ -195,10 +195,10 @@ public class ChainLevelInfoRepositoryTests
         repository.PersistLevel(1, pending, batch);
 
         using ArrayPoolListRef<ulong> numbers = new(3, 2UL, 1UL, 4UL);
-        using IOwnedReadOnlyList<ChainLevelInfo> levels = repository.MultiLoadLevel(numbers);
+        using IOwnedReadOnlyList<ChainLevelInfo?> levels = repository.MultiLoadLevel(numbers);
         using (Assert.EnterMultipleScope())
         {
-            AssertChainLevelInfo(levels[0], stored);
+            AssertChainLevelInfo(levels[0]!, stored);
             Assert.That(levels[1], Is.SameAs(pending), "the level of the uncommitted batch must win over the stored one");
             Assert.That(levels[2], Is.Null);
         }
@@ -244,17 +244,17 @@ public class ChainLevelInfoRepositoryTests
         Assert.Throws<RlpReaderException>(() =>
         {
             using ArrayPoolListRef<ulong> invalid = new(2, 1UL, secondNumber);
-            using IOwnedReadOnlyList<ChainLevelInfo> ignored = repository.MultiLoadLevel(invalid);
+            using IOwnedReadOnlyList<ChainLevelInfo?> ignored = repository.MultiLoadLevel(invalid);
         });
 
         ChainLevelInfo expected = CreateBatchLevel(secondNumber);
         repository.PersistLevel(secondNumber, expected);
         using ArrayPoolListRef<ulong> numbers = new(2, 1UL, secondNumber);
-        using IOwnedReadOnlyList<ChainLevelInfo> levels = repository.MultiLoadLevel(numbers);
+        using IOwnedReadOnlyList<ChainLevelInfo?> levels = repository.MultiLoadLevel(numbers);
         using (Assert.EnterMultipleScope())
         {
-            AssertChainLevelInfo(levels[0], CreateBatchLevel(1));
-            AssertChainLevelInfo(levels[1], expected);
+            AssertChainLevelInfo(levels[0]!, CreateBatchLevel(1));
+            AssertChainLevelInfo(levels[1]!, expected);
         }
     }
 
@@ -273,12 +273,12 @@ public class ChainLevelInfoRepositoryTests
         }
 
         // Load level to populate cache
-        ChainLevelInfo loaded = repository.LoadLevel(1);
+        ChainLevelInfo loaded = repository.LoadLevel(1)!;
         AssertChainLevelInfo(loaded, level1);
 
         // Clear DB but level should still be in cache
         db.Clear();
-        loaded = repository.LoadLevel(1);
+        loaded = repository.LoadLevel(1)!;
         AssertChainLevelInfo(loaded, level1);
 
         // Clear cache - level should no longer be retrievable
@@ -323,8 +323,8 @@ public class ChainLevelInfoRepositoryTests
         PersistUncached(repository, db, level);
 
         long readsBefore = db.ReadsCount;
-        AssertChainLevelInfo(repository.LoadLevelWithoutCaching(1), level);
-        AssertChainLevelInfo(repository.LoadLevelWithoutCaching(1), level);
+        AssertChainLevelInfo(repository.LoadLevelWithoutCaching(1)!, level);
+        AssertChainLevelInfo(repository.LoadLevelWithoutCaching(1)!, level);
         Assert.That(db.ReadsCount - readsBefore, Is.EqualTo(2));
 
         ChainLevelInfo cached = repository.LoadLevel(1)!;
@@ -351,7 +351,7 @@ public class ChainLevelInfoRepositoryTests
             return staleRlp;
         };
 
-        Func<ChainLevelInfo> load = withoutCaching ? () => repository.LoadLevelWithoutCaching(1) : () => repository.LoadLevel(1);
+        Func<ChainLevelInfo> load = withoutCaching ? () => repository.LoadLevelWithoutCaching(1)! : () => repository.LoadLevel(1)!;
         Assert.That(load(), Is.SameAs(persisted));
         Assert.That(load(), Is.SameAs(persisted));
     }
@@ -367,7 +367,7 @@ public class ChainLevelInfoRepositoryTests
         db.ReadFunc = _ =>
         {
             db.ReadFunc = null;
-            using BatchWrite batch = batched ? repository.StartBatch() : null;
+            using BatchWrite? batch = batched ? repository.StartBatch() : null;
             repository.PersistLevel(1, replacement, batch);
             ((IClearableCache)repository).ClearCache();
             return stale;
@@ -375,7 +375,7 @@ public class ChainLevelInfoRepositoryTests
 
         repository.LoadLevel(1);
 
-        AssertChainLevelInfo(repository.LoadLevel(1), replacement);
+        AssertChainLevelInfo(repository.LoadLevel(1)!, replacement);
     }
 
     [Test]
@@ -387,14 +387,14 @@ public class ChainLevelInfoRepositoryTests
         ChainLevelInfo original = new(true, new BlockInfo(TestItem.KeccakA, 1));
         ChainLevelInfo replacement = new(true, new BlockInfo(TestItem.KeccakB, 2));
         repository.PersistLevel(1, original);
-        ChainLevelInfo observed = null;
+        ChainLevelInfo? observed = null;
         using (BatchWrite batch = repository.StartBatch())
         {
             repository.PersistLevel(1, replacement, batch);
             ((IClearableCache)repository).ClearCache();
             if (otherThread)
             {
-                Exception failure = null;
+                Exception? failure = null;
                 Thread reader = new(() =>
                 {
                     try { observed = repository.LoadLevel(1); }
@@ -417,12 +417,12 @@ public class ChainLevelInfoRepositoryTests
             }
 
             long reads = db.ReadsCount;
-            AssertChainLevelInfo(repository.LoadLevel(1), original);
+            AssertChainLevelInfo(repository.LoadLevel(1)!, original);
             Assert.That(db.ReadsCount - reads, Is.EqualTo(1));
         }
 
         Assert.That(observed, Is.Not.Null);
-        AssertChainLevelInfo(repository.LoadLevel(1), replacement);
+        AssertChainLevelInfo(repository.LoadLevel(1)!, replacement);
     }
 
     [Test]
@@ -460,8 +460,8 @@ public class ChainLevelInfoRepositoryTests
         using IContainer container = CreateContainer(db);
         IChainLevelInfoRepository repository = container.Resolve<IChainLevelInfoRepository>();
         if (stored) PersistUncached(repository, db, new ChainLevelInfo(true, new BlockInfo(TestItem.KeccakA, 1)));
-        ChainLevelInfo replacement = delete ? null : new ChainLevelInfo(true, new BlockInfo(TestItem.KeccakB, 2));
-        ChainLevelInfo loadedBeforeWrite = null;
+        ChainLevelInfo? replacement = delete ? null : new ChainLevelInfo(true, new BlockInfo(TestItem.KeccakB, 2));
+        ChainLevelInfo? loadedBeforeWrite = null;
         db.WriteFunc = (_, _) =>
         {
             db.WriteFunc = null;
@@ -473,13 +473,13 @@ public class ChainLevelInfoRepositoryTests
 
         if (commit == Commit.Direct)
         {
-            repository.PersistLevel(1, replacement);
+            repository.PersistLevel(1, replacement!);
         }
         else
         {
             using BatchWrite batch = repository.StartBatch();
             if (delete) repository.Delete(1, batch);
-            else repository.PersistLevel(1, replacement, batch);
+            else repository.PersistLevel(1, replacement!, batch);
             // A nested batch commits nothing of the outer batch's.
             if (nestedBatch) repository.StartBatch().Dispose();
             if (commit == Commit.Flush)
@@ -495,7 +495,7 @@ public class ChainLevelInfoRepositoryTests
         {
             Assert.That(loadedBeforeWrite, stored ? Is.Not.Null : Is.Null, "the level must be loaded before its replacement is written");
             if (delete) Assert.That(repository.LoadLevel(1), Is.Null);
-            else AssertChainLevelInfo(repository.LoadLevel(1), replacement);
+            else AssertChainLevelInfo(repository.LoadLevel(1)!, replacement!);
         }
     }
 
@@ -511,8 +511,8 @@ public class ChainLevelInfoRepositoryTests
         using ManualResetEventSlim reading = new();
         using ManualResetEventSlim deleting = new();
         TimeSpan timeout = TimeSpan.FromSeconds(5);
-        Exception failure = null;
-        ChainLevelInfo observed = null;
+        Exception? failure = null;
+        ChainLevelInfo? observed = null;
         db.ReadFunc = _ =>
         {
             db.ReadFunc = null;
@@ -610,7 +610,7 @@ public class ChainLevelInfoRepositoryTests
         }
 
         ((IClearableCache)repository).ClearCache();
-        AssertChainLevelInfo(repository.LoadLevel(1), replacement);
+        AssertChainLevelInfo(repository.LoadLevel(1)!, replacement);
     }
 
     [TestCaseSource(nameof(StoredLevels))]
@@ -622,7 +622,7 @@ public class ChainLevelInfoRepositoryTests
         IChainLevelInfoRepository repository = container.Resolve<IChainLevelInfoRepository>();
         if (rlp is not null) db.PutSpan(1UL.ToBigEndianSpanWithoutLeadingZeros(out _), rlp);
 
-        BlockInfo expected = repository.LoadLevelWithoutCaching(1)?.MainChainBlock;
+        BlockInfo? expected = repository.LoadLevelWithoutCaching(1)?.MainChainBlock;
         bool found = repository.TryGetMainChainBlockWithoutCaching(1, out ValueHash256 blockHash, out UInt256 totalDifficulty);
 
         using (Assert.EnterMultipleScope())
@@ -741,7 +741,7 @@ public class ChainLevelInfoRepositoryTests
 
     private static IEnumerable<TestCaseData> StoredLevels()
     {
-        (string Name, byte[] Rlp)[] levels =
+        (string Name, byte[]? Rlp)[] levels =
         [
             ("missing", null),
             ("empty value", []),
@@ -758,7 +758,7 @@ public class ChainLevelInfoRepositoryTests
             ("main before a legacy trailing item", Level(true, List(Info(TestItem.KeccakA, 5)), Info(TestItem.KeccakC, 8))),
         ];
 
-        foreach ((string name, byte[] rlp) in levels)
+        foreach ((string name, byte[]? rlp) in levels)
         {
             yield return new TestCaseData(false, rlp).SetArgDisplayNames("mem", name);
             yield return new TestCaseData(true, rlp).SetArgDisplayNames("native", name);
@@ -861,7 +861,7 @@ public class ChainLevelInfoRepositoryTests
             BatchKeyLengths.Add(keyLength);
             for (int i = 0; i < values.Length; i++)
             {
-                byte[] value = Get(keys.Slice(i * keyLength, keyLength));
+                byte[]? value = Get(keys.Slice(i * keyLength, keyLength));
                 values[i] = value is null ? default! : decoder.Decode(value);
             }
         }
@@ -869,7 +869,7 @@ public class ChainLevelInfoRepositoryTests
 
     private sealed class RemoveHookDb : TestMemDb
     {
-        public Action BeforeRemove { get; set; }
+        public Action? BeforeRemove { get; set; }
 
         public override void Remove(ReadOnlySpan<byte> key)
         {

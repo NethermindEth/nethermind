@@ -122,6 +122,7 @@ public class XdcModule : Module
             .AddSingleton<IXdcConsensusContext, XdcConsensusContext>()
             .AddDatabase(XdcRocksDbConfigFactory.XdcSnapshotDbName)
             .AddDatabase(XdcRocksDbConfigFactory.XdcRewardsDbName)
+            .AddDatabase(XdcRocksDbConfigFactory.XdcVotesDbName, static settings => settings.PersistRepairMarkerUntilAcknowledged = true)
             .AddSingleton<IPenaltyHandler, PenaltyHandler>()
             .AddSingleton<ITimeoutTimer, TimeoutTimer>()
             .AddSingleton<ISyncInfoManager, SyncInfoManager>()
@@ -158,7 +159,9 @@ public class XdcModule : Module
             .AddDecorator<IGasPriceOracle, XdcGasPriceOracle>()
 
             .RegisterSingletonJsonRpcModule<IXdcRpcModule, XdcRpcModule>()
+            .RegisterSingletonJsonRpcModule<IXdcExtendedRpcModule, XdcExtendedRpcModule>()
             .RegisterSingletonJsonRpcModule<IXdcExtendedEthRpcModule, XdcExtendedEthModule>()
+            .AddSingleton<IMasternodeRpcEpochs, MasternodeRpcEpochs>()
             .RegisterSingletonJsonRpcModule<IXdcMasternodeEthRpcModule, XdcMasternodeEthModule>()
             .OnBuild(static _ => XdcBlockParameterConverter.Register());
 

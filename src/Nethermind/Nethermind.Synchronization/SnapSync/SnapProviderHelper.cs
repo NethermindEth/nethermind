@@ -7,14 +7,320 @@ using System.Runtime.CompilerServices;
 using System.Threading;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.State.Snap;
 using Nethermind.Trie;
+using Nethermind.Trie.Pruning;
 
 namespace Nethermind.Synchronization.SnapSync
 {
     public static class SnapProviderHelper
     {
         private const int ExtensionRlpChildIndex = 1;
+
+        /// <remarks>
+        /// SNAP GetStorageRanges requires a proof of the origin even when no slot exists in a partial range.
+        /// See https://github.com/ethereum/devp2p/blob/master/caps/snap.md#getstorageranges-0x02.
+        /// </remarks>
+        internal static AddRangeResult VerifyEmptyStorageRange(StorageRange request, IByteArrayList proofs) =>
+            request.Accounts.Count == 0
+                ? AddRangeResult.InvalidProof
+                : VerifyEmptyStorageRange(request.Accounts[0].Account.StorageRoot, request.StartingHash, request.LimitHash, proofs);
+
+        /// <inheritdoc cref="VerifyEmptyStorageRange(StorageRange, IByteArrayList)"/>
+        internal static AddRangeResult VerifyEmptyStorageRange(in ValueHash256 storageRoot, ValueHash256? startingHash, ValueHash256? limitHash, IByteArrayList proofs)
+        {
+            TreePath start = TreePath.FromPath((startingHash ?? ValueKeccak.Zero).Bytes);
+            TreePath limit = TreePath.FromPath((limitHash ?? ValueKeccak.MaxValue).Bytes);
+            if (start.CompareTo(limit) > 0) return AddRangeResult.InvalidProof;
+
+            try
+            {
+                Dictionary<ValueHash256, TrieNode> nodes = CreateProofNodeDict(proofs);
+                if (ValidateProofGraph(nodes) is not { } edges) return AddRangeResult.InvalidProof;
+                ValueHash256 rootHash = storageRoot;
+                bool alternate = false;
+                if (!nodes.TryGetValue(storageRoot, out TrieNode? root))
+                {
+                    alternate = true;
+                    if (!TryFindConnectedRoot(edges, out rootHash)) return AddRangeResult.InvalidProof;
+                    root = nodes[rootHash];
+                }
+
+                if (!ValidateRootedProofDepths(nodes, edges, rootHash)) return AddRangeResult.InvalidProof;
+
+                Stack<(TrieNode Node, TreePath Path)> pending = new();
+                pending.Push((root, TreePath.Empty));
+                // A proof node can appear at several paths, but the 64-nibble boundary bounds useful expansion.
+                long remainingVisits = 65L * (nodes.Count + 1);
+                while (pending.TryPop(out (TrieNode Node, TreePath Path) entry))
+                {
+                    if (--remainingVisits < 0) return AddRangeResult.InvalidProof;
+                    (TrieNode node, TreePath path) = entry;
+                    if (!IsCanonicalProofNode(node, nodes)) return AddRangeResult.InvalidProof;
+                    if (node.IsLeaf)
+                    {
+                        if (path.Length + node.Key!.Length != 64) return AddRangeResult.InvalidProof;
+                        TreePath leaf = path.Append(node.Key);
+                        if (Intersects(leaf)) return AddRangeResult.InvalidProof;
+                    }
+                    else if (node.IsExtension)
+                    {
+                        if (node.Key is not { Length: > 0 } || path.Length + node.Key.Length >= 64)
+                            return AddRangeResult.InvalidProof;
+                        if (!VisitChild(node, ExtensionRlpChildIndex, path.Append(node.Key))) return AddRangeResult.InvalidProof;
+                    }
+                    else if (node.IsBranch && path.Length < 64)
+                    {
+                        for (int i = 0; i < 16; i++)
+                            if (!VisitChild(node, i, path.Append(i))) return AddRangeResult.InvalidProof;
+                    }
+                    else return AddRangeResult.InvalidProof;
+                }
+                return alternate ? AddRangeResult.MissingRootHashInProofs : AddRangeResult.OK;
+
+                bool Intersects(TreePath path) => start.CompareToTruncated(path, path.Length) <= 0
+                    && limit.CompareToTruncated(path, path.Length) >= 0;
+
+                bool VisitChild(TrieNode node, int index, TreePath path)
+                {
+                    if (!Intersects(path)) return true;
+                    TrieNode? child;
+                    if (node.GetChildHashAsValueKeccak(index, out ValueHash256 hash))
+                    {
+                        if (!nodes.TryGetValue(hash, out child)) return false;
+                    }
+                    else if (node.GetInlineNodeRlp(index) is { } rlp)
+                    {
+                        child = new TrieNode(NodeType.Unknown, rlp);
+                        child.ResolveNode(NullTrieNodeResolver.Instance, path);
+                    }
+                    else return !node.IsExtension;
+
+                    pending.Push((child, path));
+                    return true;
+                }
+            }
+            catch (Exception exception) when (IsInvalidProofException(exception))
+            {
+                return AddRangeResult.InvalidProof;
+            }
+        }
+
+        /// <summary>
+        /// Finds the only node of the proof that no other node references, and checks that every node is reachable from it.
+        /// </summary>
+        /// <param name="edges">The graph <see cref="ValidateProofGraph"/> returned; it holds every node, inline ones included.</param>
+        private static bool TryFindConnectedRoot(Dictionary<ValueHash256, List<ValueHash256>> edges, out ValueHash256 root)
+        {
+            root = default;
+            HashSet<ValueHash256> referenced = [];
+            foreach (List<ValueHash256> children in edges.Values)
+                foreach (ValueHash256 child in children) referenced.Add(child);
+            bool found = false;
+            foreach (ValueHash256 candidate in edges.Keys)
+            {
+                if (referenced.Contains(candidate)) continue;
+                if (found) return false;
+                root = candidate;
+                found = true;
+            }
+            if (!found) return false;
+
+            HashSet<ValueHash256> connected = [];
+            Stack<ValueHash256> pending = new();
+            pending.Push(root);
+            while (pending.TryPop(out ValueHash256 hash))
+            {
+                if (!connected.Add(hash)) continue;
+                foreach (ValueHash256 child in edges[hash]) pending.Push(child);
+            }
+            return connected.Count == edges.Count;
+        }
+
+        /// <summary>
+        /// Checks that every proof node is canonical and that no chain of nodes is deeper than a key, and adds the
+        /// inline children to <paramref name="nodes"/>.
+        /// </summary>
+        /// <returns>The children of each node that the proof holds, or <c>null</c> when the proof is invalid.</returns>
+        private static Dictionary<ValueHash256, List<ValueHash256>>? ValidateProofGraph(Dictionary<ValueHash256, TrieNode> nodes)
+        {
+            // Each hash is queued once: the keys are unique, and an inline child is queued only when first added.
+            Queue<ValueHash256> discovered = new(nodes.Keys);
+            while (discovered.TryDequeue(out ValueHash256 hash))
+            {
+                TrieNode node = nodes[hash];
+                if (!IsCanonicalProofNode(node, nodes)) return null;
+                int count = node.IsBranch ? 16 : node.IsExtension ? 2 : 0;
+                for (int i = node.IsExtension ? ExtensionRlpChildIndex : 0; i < count; i++)
+                {
+                    if (node.GetChildHashAsValueKeccak(i, out _)) continue;
+                    if (node.GetInlineNodeRlp(i) is not { } rlp) continue;
+                    ValueHash256 childHash = ValueKeccak.Compute(rlp);
+                    if (nodes.ContainsKey(childHash)) continue;
+                    TrieNode child = new(NodeType.Unknown, rlp, isDirty: false);
+                    child.ResolveNode(NullTrieNodeResolver.Instance, TreePath.Empty);
+                    nodes.Add(childHash, child);
+                    discovered.Enqueue(childHash);
+                }
+            }
+
+            Dictionary<ValueHash256, List<ValueHash256>> edges = [];
+            foreach (KeyValuePair<ValueHash256, TrieNode> entry in nodes)
+            {
+                TrieNode node = entry.Value;
+                if (!IsCanonicalProofNode(node, nodes)) return null;
+                List<ValueHash256> children = [];
+                edges.Add(entry.Key, children);
+                int count = node.IsBranch ? 16 : node.IsExtension ? 2 : 0;
+                for (int i = node.IsExtension ? ExtensionRlpChildIndex : 0; i < count; i++)
+                {
+                    if (node.GetChildHashAsValueKeccak(i, out ValueHash256 childHash))
+                    {
+                        if (nodes.ContainsKey(childHash)) children.Add(childHash);
+                    }
+                    else if (node.GetInlineNodeRlp(i) is { } rlp) children.Add(ValueKeccak.Compute(rlp));
+                }
+            }
+
+            Dictionary<ValueHash256, int> depths = [];
+            Queue<(ValueHash256 Hash, int Depth)> pending = new();
+            foreach (ValueHash256 hash in nodes.Keys)
+            {
+                depths.Add(hash, 0);
+                pending.Enqueue((hash, 0));
+            }
+            // Detached nodes may begin deeper; known edges establish a lower bound without assuming a root.
+            long remainingVisits = 65L * nodes.Count;
+            while (pending.TryDequeue(out (ValueHash256 Hash, int Depth) entry))
+            {
+                if (--remainingVisits < 0) return null;
+                if (depths[entry.Hash] != entry.Depth) continue;
+                TrieNode node = nodes[entry.Hash];
+                int end = entry.Depth + (node.IsBranch ? 1 : node.Key!.Length);
+                if (node.IsLeaf && end > 64 || node.IsExtension && end >= 64 || node.IsBranch && entry.Depth >= 64) return null;
+                foreach (ValueHash256 childHash in edges[entry.Hash])
+                {
+                    if (end <= depths[childHash]) continue;
+                    depths[childHash] = end;
+                    pending.Enqueue((childHash, end));
+                }
+            }
+            return edges;
+        }
+
+        /// <summary>
+        /// Checks that every leaf reached from <paramref name="root"/> ends at a full key; passes when the proof does
+        /// not hold <paramref name="root"/>.
+        /// </summary>
+        /// <param name="edges">The graph <see cref="ValidateProofGraph"/> returned for <paramref name="nodes"/>.</param>
+        private static bool ValidateRootedProofDepths(Dictionary<ValueHash256, TrieNode> nodes,
+            Dictionary<ValueHash256, List<ValueHash256>> edges, in ValueHash256 root)
+        {
+            if (!nodes.ContainsKey(root)) return true;
+            HashSet<(ValueHash256 Hash, int Depth)> visited = [];
+            Queue<(ValueHash256 Hash, int Depth)> pending = new();
+            pending.Enqueue((root, 0));
+            long remainingVisits = 65L * nodes.Count;
+            while (pending.TryDequeue(out (ValueHash256 Hash, int Depth) entry))
+            {
+                if (!visited.Add(entry)) continue;
+                if (--remainingVisits < 0) return false;
+                TrieNode node = nodes[entry.Hash];
+                int end = entry.Depth + (node.IsBranch ? 1 : node.Key!.Length);
+                if (node.IsLeaf && end != 64 || node.IsExtension && end >= 64 || node.IsBranch && entry.Depth >= 64) return false;
+                foreach (ValueHash256 childHash in edges[entry.Hash]) pending.Enqueue((childHash, end));
+            }
+            return true;
+        }
+
+        private static bool IsCanonicalProofNode(TrieNode node, Dictionary<ValueHash256, TrieNode> nodes)
+        {
+            RlpReader encoded = new(node.FullRlp.AsSpan());
+            RlpReader reader = encoded.EnterSequence(out int itemLength);
+            if (itemLength != encoded.Remaining) return false;
+            if (node.IsBranch)
+            {
+                int children = 0;
+                for (int i = 0; i < 16; i++)
+                {
+                    if (!ReadCanonicalChild(ref reader, nodes, out _, out bool empty)) return false;
+                    if (!empty) children++;
+                }
+                if (children < 2 || !reader.ReadBytes().IsEmpty) return false;
+            }
+            else
+            {
+                ReadOnlySpan<byte> key = reader.ReadBytes();
+                if (key.IsEmpty || key[0] >> 4 > 3 || (key[0] & 0x10) == 0 && (key[0] & 0x0f) != 0) return false;
+                int pathLength = (key.Length - 1) * 2 + ((key[0] & 0x10) != 0 ? 1 : 0);
+                if (node.IsLeaf)
+                {
+                    if (pathLength > 64 || (key[0] & 0x20) == 0 || reader.ReadBytes().IsEmpty) return false;
+                }
+                else if (node.IsExtension)
+                {
+                    if ((key[0] & 0x20) != 0 || pathLength is 0 or >= 64 ||
+                        !ReadCanonicalChild(ref reader, nodes, out TrieNode? child, out bool empty) || empty ||
+                        child is not null && !child.IsBranch) return false;
+                }
+                else return false;
+            }
+            return !reader.HasNext;
+        }
+
+        private static bool ReadCanonicalChild(ref RlpReader reader, Dictionary<ValueHash256, TrieNode> nodes,
+            out TrieNode? child, out bool empty)
+        {
+            child = null;
+            empty = false;
+            if (reader.IsNextSequence)
+            {
+                ReadOnlySpan<byte> encoded = reader.ReadEncodedItem();
+                if (encoded.Length >= 32) return false;
+                child = new TrieNode(NodeType.Unknown, encoded.ToArray());
+                child.ResolveNode(NullTrieNodeResolver.Instance, TreePath.Empty);
+                return IsCanonicalProofNode(child, nodes);
+            }
+            ReadOnlySpan<byte> value = reader.ReadBytes();
+            if (value.IsEmpty)
+            {
+                empty = true;
+                return true;
+            }
+            if (value.Length != 32) return false;
+            if (nodes.TryGetValue(new ValueHash256(value), out child) && child.FullRlp.Length < 32) return false;
+            return true;
+        }
+
+        internal static AddRangeResult VerifyStorageRange(ISnapTrieFactory factory, PathWithAccount account,
+            IReadOnlyList<PathWithStorageSlot> slots, ValueHash256? startingHash, ValueHash256? limitHash, IByteArrayList? proofs)
+        {
+            using ISnapTree<PathWithStorageSlot> tree = factory.CreateStorageTree(account.Path);
+            return BuildAndVerifyRoot(tree, slots, startingHash ?? ValueKeccak.Zero,
+                limitHash ?? ValueKeccak.MaxValue, account.Account.StorageRoot, keepLeftLeaf: false, proofs).result;
+        }
+
+        internal static AddRangeResult VerifyAlternateStorageRange(ISnapTrieFactory factory, ValueHash256 accountPath,
+            IReadOnlyList<PathWithStorageSlot> slots, ValueHash256? startingHash, ValueHash256? limitHash, IByteArrayList? proofs)
+        {
+            if (proofs is not { Count: > 0 }) return AddRangeResult.InvalidProof;
+            try
+            {
+                Dictionary<ValueHash256, TrieNode> nodes = CreateProofNodeDict(proofs);
+                if (ValidateProofGraph(nodes) is not { } edges
+                    || !TryFindConnectedRoot(edges, out ValueHash256 candidateRoot)
+                    || !ValidateRootedProofDepths(nodes, edges, candidateRoot))
+                    return AddRangeResult.InvalidProof;
+                using ISnapTree<PathWithStorageSlot> tree = factory.CreateStorageTree(accountPath);
+                return BuildAndVerifyRoot(tree, slots, startingHash ?? ValueKeccak.Zero,
+                    limitHash ?? ValueKeccak.MaxValue, candidateRoot, keepLeftLeaf: false, proofs, proofValidated: true).result;
+            }
+            catch (Exception exception) when (IsInvalidProofException(exception))
+            {
+                return AddRangeResult.InvalidProof;
+            }
+        }
 
         public static (AddRangeResult result, bool moreChildrenToRight, List<PathWithAccount>? storageRoots, List<ValueHash256>? codeHashes, Hash256 actualRootHash) AddAccountRange(
             ISnapTrieFactory factory,
@@ -24,12 +330,27 @@ namespace Nethermind.Synchronization.SnapSync
             in ValueHash256 limitHash,
             IReadOnlyList<PathWithAccount> accounts,
             IByteArrayList? proofs = null
+        ) => AddAccountRange(factory, blockNumber, expectedRootHash, startingHash, limitHash, accounts, proofs, partitionStart: null);
+
+        /// <param name="partitionStart">
+        /// The start of the account partition the range belongs to, which bounds what the range may clean up; the start
+        /// of the key space when <c>null</c>.
+        /// </param>
+        public static (AddRangeResult result, bool moreChildrenToRight, List<PathWithAccount>? storageRoots, List<ValueHash256>? codeHashes, Hash256 actualRootHash) AddAccountRange(
+            ISnapTrieFactory factory,
+            ulong blockNumber,
+            in ValueHash256 expectedRootHash,
+            in ValueHash256 startingHash,
+            in ValueHash256 limitHash,
+            IReadOnlyList<PathWithAccount> accounts,
+            IByteArrayList? proofs,
+            ValueHash256? partitionStart
         )
         {
             using ISnapTree<PathWithAccount> tree = factory.CreateStateTree();
 
             (AddRangeResult result, bool moreChildrenToRight, _) = CommitRange(
-                tree, accounts, startingHash, runStart: null, limitHash, expectedRootHash, proofs);
+                tree, accounts, startingHash, runStart: null, limitHash, expectedRootHash, proofs, partitionStart ?? ValueKeccak.Zero);
             if (result != AddRangeResult.OK)
                 return (result, true, null, null, tree.RootHash);
 
@@ -167,7 +488,8 @@ namespace Nethermind.Synchronization.SnapSync
             in ValueHash256? runStart,
             in ValueHash256 limitHash,
             in ValueHash256 expectedRootHash,
-            IByteArrayList? proofs) where TEntry : ISnapEntry
+            IByteArrayList? proofs,
+            ValueHash256? accountPartitionStart = null) where TEntry : ISnapEntry
         {
             (AddRangeResult result, bool moreChildrenToRight) =
                 BuildAndVerifyRoot(tree, entries, startingHash, limitHash, expectedRootHash, keepLeftLeaf: runStart is not null, proofs);
@@ -194,6 +516,10 @@ namespace Nethermind.Synchronization.SnapSync
             // The range continuing this one at the same root persists what reaches past it.
             if (runStart is not null) upperBound = moreChildrenToRight && lastPath < limitHash ? lastPath : limitHash;
 
+            ValueHash256 cleanupEnd = accountPartitionStart is not null && limitHash < upperBound ? limitHash : upperBound;
+            ValueHash256 cleanupStart = accountPartitionStart ?? runStart ?? ValueKeccak.Zero;
+            tree.SetCleanupBounds(cleanupStart, cleanupEnd);
+
             bool isRootPersisted = tree.Commit(runStart ?? ValueKeccak.Zero, upperBound);
             return (AddRangeResult.OK, moreChildrenToRight, isRootPersisted);
         }
@@ -209,8 +535,23 @@ namespace Nethermind.Synchronization.SnapSync
             in ValueHash256 limitHash,
             in ValueHash256 expectedRootHash,
             bool keepLeftLeaf,
-            IByteArrayList? proofs) where TEntry : ISnapEntry
+            IByteArrayList? proofs,
+            bool proofValidated = false) where TEntry : ISnapEntry
         {
+            if (!proofValidated && typeof(TEntry) == typeof(PathWithStorageSlot) && proofs is { Count: > 0 })
+            {
+                try
+                {
+                    Dictionary<ValueHash256, TrieNode> originalNodes = CreateProofNodeDict(proofs);
+                    if (ValidateProofGraph(originalNodes) is not { } edges || !ValidateRootedProofDepths(originalNodes, edges, expectedRootHash))
+                        return (AddRangeResult.InvalidProof, false);
+                }
+                catch (Exception exception) when (IsInvalidProofException(exception))
+                {
+                    return (AddRangeResult.InvalidProof, false);
+                }
+            }
+
             // Without entries a proof is a proof of absence: on its own it has to rebuild the root with all of
             // [startingHash, limitHash] cleared, which leaves nothing more to fetch in the range.
             bool isProofOfAbsence = entries.Count == 0;
@@ -235,8 +576,11 @@ namespace Nethermind.Synchronization.SnapSync
             {
                 (result, moreChildrenToRight) =
                     FillBoundaryTree(tree, startingHash, lastPath, limitHash, expectedRootHash, keepLeftLeaf, isProofOfAbsence ? (ValueHash256?)null : entries[0].Path, proofs);
+                // The tree holds only the proof nodes, so the bulk set loads a node only when an entry reaches a child
+                // the proof keeps as a hash, such as a leaf beside the range: the entries do not fit the proof.
+                if (result == AddRangeResult.OK) tree.BulkSetAndUpdateRootHash(entries);
             }
-            catch (Exception)
+            catch (Exception exception) when (IsInvalidProofException(exception))
             {
                 return (AddRangeResult.InvalidProof, false);
             }
@@ -244,21 +588,21 @@ namespace Nethermind.Synchronization.SnapSync
             if (result != AddRangeResult.OK)
                 return (result, false);
 
-            try
-            {
-                tree.BulkSetAndUpdateRootHash(entries);
-            }
-            catch (MissingTrieNodeException)
-            {
-                // The tree holds only the proof nodes, so the bulk set loads a node only when an entry reaches a child
-                // the proof keeps as a hash, such as a leaf beside the range: the entries do not fit the proof.
-                return (AddRangeResult.InvalidProof, false);
-            }
-
             if (tree.RootHash.ValueHash256 != expectedRootHash)
                 return (AddRangeResult.DifferentRootHash, false);
 
             return (AddRangeResult.OK, moreChildrenToRight && !isProofOfAbsence);
+        }
+
+        private static bool IsInvalidProofException(Exception exception)
+        {
+            if (exception is AggregateException aggregate)
+            {
+                foreach (Exception inner in aggregate.InnerExceptions)
+                    if (!IsInvalidProofException(inner)) return false;
+                return true;
+            }
+            return exception is TrieException or RlpReaderException;
         }
 
         [SkipLocalsInit]
@@ -330,8 +674,10 @@ namespace Nethermind.Synchronization.SnapSync
             sortedBoundaryList.Add(new SnapProofNode(rootIndex, TreePath.Empty, -1, 0, 0));
 
             bool moreChildrenToRight = false;
+            long remainingVisits = 65L * (dict.Count + 1);
             while (proofNodesToProcess.Count > 0)
             {
+                if (--remainingVisits < 0) return (AddRangeResult.InvalidProof, true);
                 int nodeIndex = proofNodesToProcess.Pop();
                 TreePath path = sortedBoundaryList[nodeIndex].Path;
                 NodeRlpReader node = new(proofs[sortedBoundaryList[nodeIndex].ProofIndex]);
@@ -476,6 +822,26 @@ namespace Nethermind.Synchronization.SnapSync
 
             tree.SetRootFromProof(proofs, sortedBoundaryList);
             return (AddRangeResult.OK, moreChildrenToRight);
+        }
+
+        /// <summary>The proof's nodes by hash, keeping the encoding they were received in, for validating the proof's shape.</summary>
+        private static Dictionary<ValueHash256, TrieNode> CreateProofNodeDict(IByteArrayList proofs)
+        {
+            Dictionary<ValueHash256, TrieNode> dict = [];
+
+            for (int i = 0; i < proofs.Count; i++)
+            {
+                TrieNode node = new(NodeType.Unknown, proofs[i].ToArray(), isDirty: false);
+                node.IsBoundaryProofNode = true;
+
+                TreePath emptyPath = TreePath.Empty;
+                node.ResolveNode(UnknownNodeResolver.Instance, emptyPath);
+                node.ResolveKey(UnknownNodeResolver.Instance, ref emptyPath);
+
+                dict[node.Keccak] = node;
+            }
+
+            return dict;
         }
 
         private static Dictionary<ValueHash256, int> CreateProofDict(IByteArrayList proofs)

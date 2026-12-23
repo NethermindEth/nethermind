@@ -1,8 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-#nullable enable
-
 using System.IO;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.IO;

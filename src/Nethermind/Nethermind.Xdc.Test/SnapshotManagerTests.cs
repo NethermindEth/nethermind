@@ -20,13 +20,13 @@ namespace Nethermind.Xdc.Test;
 
 internal class SnapshotManagerTests
 {
-    private ISnapshotManager _snapshotManager;
-    private IBlockTree _blockTree;
-    private IXdcReleaseSpec _xdcReleaseSpec;
-    private ISpecProvider _specProvider;
-    private IStateReader _stateReader;
-    private IMasternodeVotingContract _votingContract;
-    private IDb _snapshotDb;
+    private ISnapshotManager _snapshotManager = null!;
+    private IBlockTree _blockTree = null!;
+    private IXdcReleaseSpec _xdcReleaseSpec = null!;
+    private ISpecProvider _specProvider = null!;
+    private IStateReader _stateReader = null!;
+    private IMasternodeVotingContract _votingContract = null!;
+    private IDb _snapshotDb = null!;
 
     [SetUp]
     public void Setup()

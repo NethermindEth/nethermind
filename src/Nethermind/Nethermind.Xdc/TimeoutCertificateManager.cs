@@ -66,24 +66,25 @@ public class TimeoutCertificateManager : ITimeoutCertificateManager
 
     public Task HandleTimeoutVote(Timeout timeout)
     {
+        // XDPoSChain relays every verified timeout, including one for a round it then declines to pool.
+        BroadcastTimeout(timeout);
+
         if (timeout.Round != _consensusContext.CurrentRound)
         {
             // Not interested in processing timeout for round different from the current one
             return Task.CompletedTask;
         }
 
-        _timeouts.Add(timeout);
+        if (!_timeouts.TryAdd(timeout)) return Task.CompletedTask;
         IReadOnlyCollection<Timeout> collectedTimeouts = _timeouts.GetItemsByKey(timeout);
 
-        XdcBlockHeader xdcHeader = _blockTree.Head?.Header as XdcBlockHeader;
-        EpochSwitchInfo epochSwitchInfo = _epochSwitchManager.GetEpochSwitchInfo(xdcHeader);
+        XdcBlockHeader xdcHeader = (_blockTree.Head?.Header as XdcBlockHeader)!;
+        EpochSwitchInfo? epochSwitchInfo = _epochSwitchManager.GetEpochSwitchInfo(xdcHeader);
         if (epochSwitchInfo is null)
         {
             // Failed to get epoch switch info, cannot process timeout
             return Task.CompletedTask;
         }
-
-        BroadcastTimeout(timeout);
 
         IXdcReleaseSpec spec = _specProvider.GetXdcSpec(xdcHeader, timeout.Round);
         double requiredTimeouts = epochSwitchInfo.Masternodes.Length * spec.CertificateThreshold;
@@ -132,6 +133,7 @@ public class TimeoutCertificateManager : ITimeoutCertificateManager
         TimeoutCertificate timeoutCertificate = new(timeout.Round, signatures.ToArray(), timeout.GapNumber);
 
         ProcessTimeoutCertificate(timeoutCertificate);
+        BroadcastSyncInfo();
     }
 
     /// <remarks>
@@ -183,8 +185,13 @@ public class TimeoutCertificateManager : ITimeoutCertificateManager
     {
         ArgumentNullException.ThrowIfNull(timeoutCertificate);
         if (timeoutCertificate.Signatures is null) throw new ArgumentNullException(nameof(timeoutCertificate.Signatures));
+        if (timeoutCertificate.Signatures.Length == 0)
+        {
+            errorMessage = "Timeout certificate must have a signature.";
+            return false;
+        }
 
-        Snapshot snapshot = _snapshotManager.GetSnapshotByGapNumber(timeoutCertificate.GapNumber);
+        Snapshot? snapshot = _snapshotManager.GetSnapshotByGapNumber(timeoutCertificate.GapNumber);
         if (snapshot is null)
         {
             errorMessage = $"Failed to get snapshot using gap number {timeoutCertificate.GapNumber}";
@@ -196,32 +203,33 @@ public class TimeoutCertificateManager : ITimeoutCertificateManager
             errorMessage = "Empty master node list from snapshot";
             return false;
         }
-        XdcBlockHeader xdcHeader = _blockTree.Head?.Header as XdcBlockHeader;
+
+        // Signers are checked against the gap snapshot candidates first, so the epoch lookup below
+        // only runs for a certificate signed by known candidates.
+        ValueHash256 timeoutMsgHash = ComputeTimeoutMsgHash(timeoutCertificate.Round, timeoutCertificate.GapNumber);
+        if (VotesManager.RecoverSigners(snapshot.NextEpochCandidates, timeoutCertificate.Signatures, timeoutMsgHash, out errorMessage!) is not { } signers)
+        {
+            return false;
+        }
+
+        XdcBlockHeader xdcHeader = (_blockTree.Head?.Header as XdcBlockHeader)!;
         IXdcReleaseSpec spec = _specProvider.GetXdcSpec(xdcHeader, timeoutCertificate.Round);
-        EpochSwitchInfo epochInfo = _epochSwitchManager.GetTimeoutCertificateEpochInfo(timeoutCertificate);
+        EpochSwitchInfo? epochInfo = _epochSwitchManager.GetTimeoutCertificateEpochInfo(timeoutCertificate);
         if (epochInfo is null)
         {
             errorMessage = $"Failed to get epoch switch info for timeout certificate with round {timeoutCertificate.Round}";
             return false;
         }
 
+        if (VotesManager.CountSigners(epochInfo.Masternodes, signers, out errorMessage!) is not { } signCount)
+        {
+            return false;
+        }
+
         double required = epochInfo.Masternodes.Length * spec.CertificateThreshold;
-        (Address[] masternodes, Signature[] signatures) = (epochInfo.Masternodes, timeoutCertificate.Signatures);
-        if (signatures.Length < required)
+        if (signCount < required)
         {
-            errorMessage = $"Number of signatures ({signatures.Length}) does not meet threshold of {required}";
-            return false;
-        }
-
-        ValueHash256 timeoutMsgHash = ComputeTimeoutMsgHash(timeoutCertificate.Round, timeoutCertificate.GapNumber);
-        if (VotesManager.CountValidSignatures(masternodes, signatures, timeoutMsgHash, out errorMessage) is not { } signCount)
-        {
-            return false;
-        }
-
-        if (signCount < epochInfo.Masternodes.Length * spec.CertificateThreshold)
-        {
-            errorMessage = $"Number of unique signers {signCount} does not meet threshold of {epochInfo.Masternodes.Length * spec.CertificateThreshold}";
+            errorMessage = $"Number of unique signers {signCount} does not meet threshold of {required}";
             return false;
         }
 
@@ -242,18 +250,11 @@ public class TimeoutCertificateManager : ITimeoutCertificateManager
             SendTimeout(currentRound);
             _consensusContext.TimeoutCounter++;
 
-            XdcBlockHeader xdcHeader = _blockTree.Head?.Header as XdcBlockHeader;
+            XdcBlockHeader? xdcHeader = _blockTree.Head?.Header as XdcBlockHeader;
             IXdcReleaseSpec spec = _specProvider.GetXdcSpec(xdcHeader!, currentRound);
 
             if (_consensusContext.TimeoutCounter % spec.TimeoutSyncThreshold == 0)
-            {
-                SyncInfo syncInfo = GetSyncInfo();
-                foreach (PeerInfo peerInfo in _syncPeerPool.AllPeers)
-                {
-                    if (peerInfo.SyncPeer is IXdcConsensusPeer xdcProtocolHandler)
-                        xdcProtocolHandler.SendSyncInfo(syncInfo);
-                }
-            }
+                BroadcastSyncInfo();
         }
         finally
         {
@@ -261,18 +262,28 @@ public class TimeoutCertificateManager : ITimeoutCertificateManager
         }
     }
 
+    private void BroadcastSyncInfo()
+    {
+        SyncInfo syncInfo = GetSyncInfo();
+        foreach (PeerInfo peerInfo in _syncPeerPool.AllPeers)
+        {
+            if (peerInfo.SyncPeer is IXdcConsensusPeer xdcProtocolHandler)
+                xdcProtocolHandler.SendSyncInfo(syncInfo);
+        }
+    }
+
     private void ResetTimer()
     {
-        IXdcReleaseSpec spec = _specProvider.GetXdcSpec(_blockTree.Head?.Header as XdcBlockHeader, _consensusContext.CurrentRound);
+        IXdcReleaseSpec spec = _specProvider.GetXdcSpec((_blockTree.Head?.Header as XdcBlockHeader)!, _consensusContext.CurrentRound);
         _timeoutTimer.Reset(TimeSpan.FromSeconds(spec.TimeoutPeriod));
     }
 
     public Task OnReceiveTimeout(Timeout timeout)
     {
         Block currentBlock = _blockTree.Head ?? throw new InvalidOperationException("Failed to get current block");
-        XdcBlockHeader currentHeader = currentBlock.Header as XdcBlockHeader;
+        XdcBlockHeader? currentHeader = currentBlock.Header as XdcBlockHeader;
         ulong currentBlockNumber = currentBlock.Number;
-        ulong epochLength = _specProvider.GetXdcSpec(currentHeader, timeout.Round).EpochLength;
+        ulong epochLength = _specProvider.GetXdcSpec(currentHeader!, timeout.Round).EpochLength;
 
         ulong gapDiff = timeout.GapNumber > currentBlockNumber
             ? timeout.GapNumber - currentBlockNumber
@@ -299,7 +310,7 @@ public class TimeoutCertificateManager : ITimeoutCertificateManager
             if (_logger.IsDebug) _logger.Debug($"Discarded stale timeout for round {timeout.Round}, current round is {_consensusContext.CurrentRound}.");
             return false;
         }
-        Snapshot snapshot = _snapshotManager.GetSnapshotByGapNumber(timeout.GapNumber);
+        Snapshot? snapshot = _snapshotManager.GetSnapshotByGapNumber(timeout.GapNumber);
         if (snapshot is null || snapshot.NextEpochCandidates.Length == 0)
         {
             if (_logger.IsDebug) _logger.Debug($"Rejected timeout for round {timeout.Round}: no snapshot/candidates for gap {timeout.GapNumber}.");
@@ -313,10 +324,10 @@ public class TimeoutCertificateManager : ITimeoutCertificateManager
         }
 
         ValueHash256 timeoutMsgHash = ComputeTimeoutMsgHash(timeout.Round, timeout.GapNumber);
-        Address signer = _ethereumEcdsa.RecoverAddress(timeout.Signature, in timeoutMsgHash);
+        Address? signer = _ethereumEcdsa.RecoverAddress(timeout.Signature, in timeoutMsgHash);
         timeout.Signer = signer;
 
-        bool isKnownSigner = snapshot.NextEpochCandidates.Contains(signer);
+        bool isKnownSigner = snapshot.NextEpochCandidates.Contains(signer!);
         if (!isKnownSigner && _logger.IsDebug) _logger.Debug($"Rejected timeout for round {timeout.Round}: signer {signer} not in candidate set.");
         return isKnownSigner;
     }
@@ -325,7 +336,7 @@ public class TimeoutCertificateManager : ITimeoutCertificateManager
 
     private void SendTimeout(ulong currentRound)
     {
-        XdcBlockHeader currentHeader = (XdcBlockHeader)_blockTree.Head?.Header
+        XdcBlockHeader currentHeader = (XdcBlockHeader?)_blockTree.Head?.Header
             ?? throw new InvalidOperationException("Failed to retrieve current header");
         IXdcReleaseSpec spec = _specProvider.GetXdcSpec(currentHeader, currentRound);
 
@@ -361,8 +372,8 @@ public class TimeoutCertificateManager : ITimeoutCertificateManager
     // Returns true if the signer is within the master node list
     private bool AllowedToSend()
     {
-        XdcBlockHeader currentHeader = (XdcBlockHeader)_blockTree.Head?.Header;
-        EpochSwitchInfo epochSwitchInfo = _epochSwitchManager.GetEpochSwitchInfo(currentHeader);
+        XdcBlockHeader? currentHeader = (XdcBlockHeader?)_blockTree.Head?.Header;
+        EpochSwitchInfo? epochSwitchInfo = _epochSwitchManager.GetEpochSwitchInfo(currentHeader!);
         if (epochSwitchInfo is null)
             return false;
         return epochSwitchInfo.Masternodes.Contains(_signer.Address);
