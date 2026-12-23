@@ -61,7 +61,7 @@ public static partial class Accelerators
     [SuppressGCTransition]
     private static unsafe partial void* memset(void* s, int c, nuint n);
 
-    // ZisK 1.4's own library routines (definitions/src/zkvmcall.rs), each a call thunk in the runtime that the
+    // ZisK's own library routines since 1.4 (definitions/src/zkvmcall.rs), each a call thunk in the runtime that the
     // transpiler turns into a jump to the routine. The zisklib_ ones take the C ABI of the standard zkvm_ imports
     // and are named apart from them, as the ZisK Rust crate still exports those.
     [LibraryImport("__Internal")]
