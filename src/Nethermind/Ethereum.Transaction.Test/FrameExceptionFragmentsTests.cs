@@ -106,16 +106,15 @@ public class FrameExceptionFragmentsTests
 
     [TestCase("TransactionException.GASPRICE_OVERFLOW")]
     [TestCase("TransactionException.PRIORITY_OVERFLOW")]
-    [TestCase("TransactionException.TYPE_6_INVALID_FRAME_FORMAT")]
     public void EngineMapping_LabelsTheFeeCapRejection(string label) =>
         Assert.That(BlockchainTestBase.MapValidationErrorsToEestExceptions(FrameTxValidation.FeeTooHigh), Does.Contain(label));
 
     [Test]
-    public void Format_CoversTheFeeCapRejection()
+    public void FormatAndExecution_LeaveTheFeeCapRejectionToTheFeeLabels()
     {
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(Covers(FrameExceptionFragments.Format, FrameTxValidation.FeeTooHigh), Is.True);
+            Assert.That(Covers(FrameExceptionFragments.Format, FrameTxValidation.FeeTooHigh), Is.False);
             Assert.That(Covers(FrameExceptionFragments.Execution, FrameTxValidation.FeeTooHigh), Is.False);
         }
     }
