@@ -96,7 +96,8 @@ object Job(string name, params string[] labels) => new { name, id = 17, conclusi
 (string Decision, string Projects, string Output, string Summary, int Sleeps, int Reruns, int Logs, string Evidence, string Builds) Inspect(
     string log = ErrorLine, object[]? failed = null, bool dry = false, bool recheck = false, bool existing = false,
     object[]? runs = null, object[]? greens = null, object[]? bots = null, object[]? polls = null,
-    bool open = false, bool flaky = false, int maxSleeps = 5, object[]? initial = null, bool merged = false, bool closed = false)
+    bool open = false, bool flaky = false, int maxSleeps = 5, object[]? initial = null, bool merged = false, bool closed = false,
+    bool closedOld = false, bool closedBroken = false)
 {
     var temp = Directory.CreateTempSubdirectory();
     var data = temp.FullName + "/evidence";
@@ -108,11 +109,14 @@ object Job(string name, params string[] labels) => new { name, id = 17, conclusi
     var logs = 0;
     var output = "";
     var summary = "";
+    var closedMarker = $"<!-- master-red-fix: {Signature(failure)} -->";
+    var recentClosed = DateTime.UtcNow.AddDays(-1).ToString("o");
+    var staleClosed = DateTime.UtcNow.AddDays(-20).ToString("o");
+    object ClosedPr(string at, bool wasMerged) => new { head = new { @ref = "master-red-fix/99" }, body = closedMarker,
+        merged_at = wasMerged ? at : null, closed_at = at, updated_at = at };
     string Gh(string[] command)
     {
         if (command is ["run", "rerun", "42", "--failed", "-R", "repo"]) { reruns++; return ""; }
-        if (command is ["api", var search] && search.StartsWith("search/issues?q=repo:repo+is:pr+is:closed+is:unmerged+in:body+"))
-            return JsonSerializer.Serialize(new { total_count = closed ? 1 : 0 });
         if (command is not ["api", var path, ..]) throw new InvalidOperationException(string.Join(' ', command));
         var response = path["repos/repo/".Length..] switch
         {
@@ -125,8 +129,11 @@ object Job(string name, params string[] labels) => new { name, id = 17, conclusi
             var p when p.EndsWith("&head_sha=bad") => new { workflow_runs = flaky ? new[] { red with { id = 51 } } : [] },
             var p when p.EndsWith("&created=%3C" + red.created_at) => new { workflow_runs = new[] { green } },
             var p when p.EndsWith("&status=success&per_page=1") => new { workflow_runs = new[] { history.TryDequeue(out var next) ? next : green } },
-            "git/matching-refs/heads/test/flaky-" => merged ? new[] { new { @object = new { sha = "merged" } } } : Array.Empty<object>(),
-            "compare/master...merged" => new { commits = new[] { new { commit = new { message = "fix: stabilize Parses" } } } },
+            "pulls?state=closed&sort=updated&direction=desc&per_page=100&page=1" => closedBroken ? Broken :
+                closed ? new object[] { ClosedPr(recentClosed, false) } :
+                merged ? new object[] { ClosedPr(recentClosed, true) } :
+                closedOld ? new object[] { ClosedPr(staleClosed, false) } : Array.Empty<object>(),
+            var p when p.StartsWith("pulls?state=closed&") => Array.Empty<object>(),
             "pulls?state=open&per_page=100" => new[] { open ? new[] { new { head = new { @ref = "test/flaky-1" }, title = "fix: stabilize Parses" } } : [] },
             "compare/good-old...bad" => new { commits = Array.Empty<object>(), files = Array.Empty<object>() },
             _ => throw new InvalidOperationException(path)
@@ -209,6 +216,8 @@ Test("failed_poll_during_rerun_retries", Inspect(Parses, runs: [red, Broken, rer
 Test("failed_poll_during_flaky_wait_retries", Inspect(Parses, runs: [red, red, rerun], bots: [queued], polls: [Broken, busy, done]) is { Decision: "proceed", Sleeps: 4, Reruns: 1 });
 Test("closed_fix_pr_skips", Inspect(Parses, existing: true, closed: true).Decision == "a fix PR for this failure was closed without merging");
 Test("merged_flaky_branch_does_not_block", Inspect(Parses, existing: true, merged: true) is { Decision: "proceed" });
+Test("closed_fix_pr_older_than_14_days_does_not_block", Inspect(Parses, existing: true, closedOld: true) is { Decision: "proceed" });
+Test("closed_fix_pr_lookup_failure_does_not_throw", Inspect(Parses, existing: true, closedBroken: true) is { Decision: "proceed" });
 const string Grouped = "##[group]Nethermind.Core.Test\nfailed Parses\n##[endgroup]\n##[group]Nethermind.Network.Test\nfailed Parses\n##[endgroup]\nfailed Parses";
 var grouped = Diagnostics(Grouped, "Test");
 Test("diagnostics_carry_project", grouped is ["Nethermind.Core.Test: failed Parses", "Nethermind.Network.Test: failed Parses", "failed Parses"]);

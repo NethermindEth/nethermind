@@ -154,13 +154,15 @@ sealed partial class MasterRed(string repo, string temp, Func<string[], string> 
         return "proceed";
     }
 
+    internal static bool MatchesFix(JsonElement pr, string marker) =>
+        pr.GetProperty("head").Text("ref").StartsWith("master-red-fix/", StringComparison.Ordinal) && pr.Text("body").Contains(marker);
+
     internal static string CompetingFix(Failures failures, IEnumerable<JsonElement> pulls, List<string> titles)
     {
         var marker = $"<!-- master-red-fix: {Signature(failures)} -->";
         foreach (var pr in pulls)
         {
-            if (pr.GetProperty("head").Text("ref").StartsWith("master-red-fix/", StringComparison.Ordinal) && pr.Text("body").Contains(marker))
-                return "open PR with the same failure signature";
+            if (MatchesFix(pr, marker)) return "open PR with the same failure signature";
             titles.Add(pr.Text("title"));
         }
         var tests = FailedTests(failures).ToHashSet();
@@ -270,6 +272,28 @@ sealed partial class MasterRed(string repo, string temp, Func<string[], string> 
         return false;
     }
 
+    bool ClosedWithoutMerge(Failures failures)
+    {
+        var marker = $"<!-- master-red-fix: {Signature(failures)} -->";
+        var cutoff = DateTime.UtcNow.AddDays(-14);
+        try
+        {
+            for (var page = 1; ; page++)
+            {
+                var pulls = Api($"pulls?state=closed&sort=updated&direction=desc&per_page=100&page={page}").EnumerateArray().ToArray();
+                if (pulls.Length == 0) return false;
+                foreach (var pr in pulls)
+                {
+                    if (DateTime.Parse(pr.Text("updated_at"), CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal) < cutoff) return false;
+                    if (pr.GetProperty("merged_at").ValueKind != JsonValueKind.Null) continue;
+                    if (DateTime.Parse(pr.Text("closed_at"), CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal) < cutoff) continue;
+                    if (MatchesFix(pr, marker)) return true;
+                }
+            }
+        }
+        catch (InvalidOperationException) { return false; }
+    }
+
     internal string Check(string id, bool dry, bool recheck, Action<string> output, Action<string> summary)
     {
         var decision = Classify(id, dry, recheck, output, summary);
@@ -360,9 +384,7 @@ sealed partial class MasterRed(string repo, string temp, Func<string[], string> 
                 if (wait && WaitForFlakyBot() is { } skip) return skip;
                 if (PassedElsewhere(workflow, run, jobs)) return "flaky: passed on the same commit";
             }
-            var since = DateTime.UtcNow.AddDays(-14).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-            var closed = $"search/issues?q=repo:{repo}+is:pr+is:closed+is:unmerged+in:body+{Signature(jobs)}+closed:%3E%3D{since}";
-            if (JsonElement.Parse(gh(["api", closed])).Number("total_count") > 0) return "a fix PR for this failure was closed without merging";
+            if (ClosedWithoutMerge(jobs)) return "a fix PR for this failure was closed without merging";
             return CompetingFix(jobs, Pages("pulls?state=open&per_page=100"), titles);
         }
 
