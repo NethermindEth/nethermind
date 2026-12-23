@@ -895,6 +895,7 @@ public partial class DebugRpcModuleTests
         // reads. The third holds its trace until the fourth has traced too, so the fourth does not fit beside it.
         overlap.Held = block.Transactions[2].Hash;
         overlap.Other = block.Transactions[3].Hash;
+        overlap.HeldMayStart.Reset();
         using ResultWrapper<IEnumerable<ParityTxTraceFromStore>> result = calls.Chain.TraceRpcModule.trace_filter(new TraceFilterForRpc
         {
             FromBlock = new BlockParameter(block.Number),
@@ -909,6 +910,15 @@ public partial class DebugRpcModuleTests
         bool stalled;
         try
         {
+            // The third is traced only once the second is written and has given back its charge, which the first flush
+            // shows: charged beside the second, the third fails, and the block stops before the fourth is traced.
+            using (CancellationTokenSource flushExpiry = new(TimeSpan.FromSeconds(10)))
+            {
+                ReadResult flushed = await pipe.Reader.ReadAsync(flushExpiry.Token);
+                pipe.Reader.AdvanceTo(flushed.Buffer.Start, flushed.Buffer.End);
+            }
+
+            overlap.HeldMayStart.Set();
             fourthTraced = overlap.OtherStarted.Wait(TimeSpan.FromSeconds(10));
             permitsFree = TakeEveryPermit(budget, TimeSpan.FromSeconds(5));
             stalled = !writing.IsCompleted;
@@ -1012,11 +1022,12 @@ public partial class DebugRpcModuleTests
     {
         public Hash256? Held { get; set; }
         public Hash256? Other { get; set; }
+        public ManualResetEventSlim HeldMayStart { get; } = new(initialState: true);
         public ManualResetEventSlim OtherStarted { get; } = new();
         public ManualResetEventSlim OtherFinished { get; } = new();
     }
 
-    /// <summary>Holds <see cref="OverlappingTraces.Held"/>, executed with its trace kept, until <see cref="OverlappingTraces.Other"/> is executed too.</summary>
+    /// <summary>Starts <see cref="OverlappingTraces.Held"/> once <see cref="OverlappingTraces.HeldMayStart"/> is set and holds it, executed with its trace kept, until <see cref="OverlappingTraces.Other"/> is executed too.</summary>
     private sealed class OverlappingAdapter(ITransactionProcessorAdapter inner, OverlappingTraces overlap) : ITransactionProcessorAdapter
     {
         public TransactionResult Execute(Transaction transaction, ITxTracer tracer)
@@ -1035,6 +1046,7 @@ public partial class DebugRpcModuleTests
                 }
             }
 
+            if (transaction.Hash == overlap.Held) overlap.HeldMayStart.Wait(TimeSpan.FromSeconds(10));
             TransactionResult result = inner.Execute(transaction, tracer);
             if (transaction.Hash == overlap.Held && overlap.OtherStarted.Wait(TimeSpan.FromSeconds(10)))
                 overlap.OtherFinished.Wait(TimeSpan.FromMilliseconds(500));
