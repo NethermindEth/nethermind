@@ -419,6 +419,7 @@ public partial class SequencerHeadTests
     }
 
     private static IServiceCollection PeerServices() => new ServiceCollection().AddSingleton<PeerStore>()
+        .AddSingleton<IPeerStore>(static services => services.GetRequiredService<PeerStore>())
         .AddSingleton<IProtocolStackSettings, ProtocolStackSettings>().AddSingleton<MultiplexerSettings>().AddSingleton<MultistreamProtocol>();
 
     private static IContainer GossipContainer(EezConfig config) => new ContainerBuilder()
