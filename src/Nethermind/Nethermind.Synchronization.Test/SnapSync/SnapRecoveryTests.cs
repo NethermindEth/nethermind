@@ -105,7 +105,7 @@ public class SnapRecoveryTests
 
         Task<SnapSyncBatch?> rollover = context.Feed.PrepareRequest(token);
         Assert.That(rollover.IsCompleted, Is.False);
-        context.Clock.AdvanceAndFireDueTimers(TimeSpan.FromMinutes(1));
+        await context.Clock.AdvanceUntilCompleted(TimeSpan.FromMinutes(1), rollover, token);
         SnapSyncBatch? resumed = await rollover.WaitAsync(token);
         using (Assert.EnterMultipleScope())
         {
@@ -296,6 +296,36 @@ public class SnapRecoveryTests
         Assert.That(second.HasNoProgress(AllocationContexts.Snap), Is.False);
     }
 
+    [Test, CancelAfter(30_000)]
+    public async Task Readiness_timer_armed_after_the_clock_advance_still_wakes_the_waiter(CancellationToken token)
+    {
+        using Context context = new();
+        context.CompleteDiscovery();
+        PeerInfo peer = context.AddPeer(TestItem.PublicKeyA);
+        for (int i = 0; i < 4; i++) context.ConsumeRetired(peer);
+        using StorageRange source = ProgressTrackerTests.CreateRequest(1);
+        context.Tracker.EnqueueAccountStorage(source.Accounts[0]);
+        Task<SnapSyncBatch?> waiting = context.Feed.PrepareRequest(token);
+        TaskCompletionSource judgedUnready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        using ManualResetEventSlim arm = new();
+        context.Clock.BeforeNextTimer = () =>
+        {
+            judgedUnready.TrySetResult();
+            arm.Wait(token);
+        };
+        Task tick = Task.Run(() => context.Clock.AdvanceAndFireDueTimers(TimeSpan.FromMilliseconds(50)), token);
+        await judgedUnready.Task.WaitAsync(token);
+
+        Task advancing = context.Clock.AdvanceUntilCompleted(TimeSpan.FromMinutes(1), waiting, token);
+        arm.Set();
+        await advancing;
+        await tick.WaitAsync(token);
+
+        SnapSyncBatch? batch = await waiting;
+        Assert.That(batch!.StorageRangeRequest, Is.Not.Null);
+        ((IDispatchTerminal)batch).CompleteDispatch();
+    }
+
     // Hang guard only: the clock is simulated, but proving and committing 1200 storage tries takes tens of seconds on slow runners.
     [Test, CancelAfter(180_000)]
     // Admission alone takes five minute windows; responses and processing add to that delay.
@@ -360,7 +390,7 @@ public class SnapRecoveryTests
                     Assert.That(unknownSends, Is.EqualTo(4 * (window + 1)));
                     Assert.That(refreshSends, Is.EqualTo(256 * (window + 1)));
                 }
-                context.Clock.AdvanceAndFireDueTimers(TimeSpan.FromMinutes(1));
+                await context.Clock.AdvanceUntilCompleted(TimeSpan.FromMinutes(1), preparing, token);
             }
             SnapSyncBatch? batch = await preparing.WaitAsync(token);
             Assert.That(batch, Is.Not.Null);
@@ -819,10 +849,8 @@ public class SnapRecoveryTests
         try
         {
             await feed.Entered.Task.WaitAsync(token);
-            context.Clock.AdvanceAndFireDueTimers(TimeSpan.FromMilliseconds(50));
-            await twoDownloaded.Task.WaitAsync(token);
-            context.Clock.AdvanceAndFireDueTimers(TimeSpan.FromMilliseconds(50));
-            await feed.ThirdPrepared.Task.WaitAsync(token);
+            await context.Clock.AdvanceUntilCompleted(TimeSpan.FromMilliseconds(50), twoDownloaded.Task, token);
+            await context.Clock.AdvanceUntilCompleted(TimeSpan.FromMilliseconds(50), feed.ThirdPrepared.Task, token);
             Assert.That(context.Tracker.Recovery.PinnedIdentities, Is.EqualTo(1));
             if (outcome == 1) await runCancellation.CancelAsync();
             feed.Release.Set();
@@ -930,12 +958,9 @@ public class SnapRecoveryTests
                     Assert.That(await fourth.WaitAsync(token), Is.EqualTo(SyncResponseHandlingResult.Emptish));
                     Assert.That(context.Tracker.Recovery.CanDispatch(reconnected, true, false), Is.False);
                 }
-                Task nextTimer = context.Clock.AdvanceAndObserveNextTimer(TimeSpan.FromMinutes(1));
-                context.Clock.AdvanceAndFireDueTimers(TimeSpan.Zero);
+                Task advancing = context.Clock.AdvanceUntilCompleted(TimeSpan.FromMinutes(1), waiting, token);
                 Assert.That(context.Tracker.Recovery.CanDispatch(reconnected, true, false), Is.True);
-                // The release may still be canceling its old timer when the manual clock crosses the window.
-                await Task.WhenAny(waiting, nextTimer).WaitAsync(token);
-                if (!waiting.IsCompleted) context.Clock.AdvanceAndFireDueTimers(TimeSpan.FromMilliseconds(50));
+                await advancing;
             }
             SnapSyncBatch? fresh = await waiting.WaitAsync(token);
             using (Assert.EnterMultipleScope())
@@ -1631,7 +1656,7 @@ public class SnapRecoveryTests
     private sealed class ObservedTimeProvider : TimeProvider
     {
         private readonly ManualTimeProvider _clock = new();
-        private readonly Lock _timerCreationLock = new();
+        private Action? _beforeNextTimer;
         private int _activeTimers;
         internal int ActiveTimers => Volatile.Read(ref _activeTimers);
         internal IReadOnlyList<TimeSpan> DueTimes => _clock.DueTimes;
@@ -1641,24 +1666,33 @@ public class SnapRecoveryTests
         public override long GetTimestamp() => _clock.GetTimestamp();
         public override DateTimeOffset GetUtcNow() => _clock.GetUtcNow();
         internal void Advance(TimeSpan elapsed) => _clock.Advance(elapsed);
-        internal Task AdvanceAndObserveNextTimer(TimeSpan elapsed)
+        /// <summary>Runs once, on the creating thread, before the next timer reads the clock.</summary>
+        internal Action? BeforeNextTimer { set => Volatile.Write(ref _beforeNextTimer, value); }
+        internal void AdvanceAndFireDueTimers(TimeSpan elapsed) => _clock.AdvanceAndFireDueTimers(elapsed);
+
+        /// <summary>Advances the clock, then fires each newly armed timer at the new time until <paramref name="waiter"/> completes.</summary>
+        /// <remarks>
+        /// A polling waiter can judge readiness before the advance and arm its next timer after it.
+        /// A single advance never fires that timer, because the manual clock then stands still.
+        /// <paramref name="elapsed"/> must be enough for the waiter to become ready: each later timer is fired without moving
+        /// the clock, so a waiter that is still not ready arms another one and the loop spins until <paramref name="token"/> fires.
+        /// </remarks>
+        internal async Task AdvanceUntilCompleted(TimeSpan elapsed, Task waiter, CancellationToken token)
         {
-            lock (_timerCreationLock)
+            Task nextTimer = _clock.NextTimerCreated;
+            _clock.AdvanceAndFireDueTimers(elapsed);
+            while (await Task.WhenAny(waiter, nextTimer).WaitAsync(token) != waiter)
             {
-                Task nextTimer = _clock.NextTimerCreated;
-                _clock.Advance(elapsed);
-                return nextTimer;
+                nextTimer = _clock.NextTimerCreated;
+                _clock.AdvanceAndFireTimer(TimeSpan.Zero);
             }
         }
-        internal void AdvanceAndFireDueTimers(TimeSpan elapsed) => _clock.AdvanceAndFireDueTimers(elapsed);
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {
-            lock (_timerCreationLock)
-            {
-                Interlocked.Increment(ref _activeTimers);
-                try { return new ObservedTimer(this, _clock.CreateTimer(callback, state, dueTime, period)); }
-                catch { Interlocked.Decrement(ref _activeTimers); throw; }
-            }
+            Interlocked.Exchange(ref _beforeNextTimer, null)?.Invoke();
+            Interlocked.Increment(ref _activeTimers);
+            try { return new ObservedTimer(this, _clock.CreateTimer(callback, state, dueTime, period)); }
+            catch { Interlocked.Decrement(ref _activeTimers); throw; }
         }
         private sealed class ObservedTimer(ObservedTimeProvider clock, ITimer inner) : ITimer
         {
