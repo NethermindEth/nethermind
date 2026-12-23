@@ -55,6 +55,7 @@ public class XdcReleaseSpec : ReleaseSpec, IXdcReleaseSpec
     public bool IsTipProportionalRewardEnabled { get; set; }
     public bool IsTipUpgradePenaltyEnabled { get; set; }
     public bool IsTipTrc21FeeEnabled { get; set; }
+    public bool IsTipBaseFeeBurnEnabled { get; set; }
     public bool IsBlackListingEnabled { get; set; }
     public bool IsTIP2019 { get; set; }
     public bool IsTIPXDCXMiner { get; set; }
@@ -174,6 +175,10 @@ public interface IXdcReleaseSpec : IReleaseSpec
     /// <remarks>XDPoSChain's <c>CalculateRewardForSignerProportional</c>, from <c>TIPProportionalRewardBlock</c>.</remarks>
     public bool IsTipProportionalRewardEnabled { get; set; }
     public bool IsTipTrc21FeeEnabled { get; set; }
+
+    /// <summary>Whether the base fee is burned, leaving only the tip to the masternode owner.</summary>
+    /// <remarks>Only affects fees paid under <see cref="IsTipTrc21FeeEnabled"/>; before it the beneficiary already receives the tip alone.</remarks>
+    public bool IsTipBaseFeeBurnEnabled { get; set; }
     public bool IsBlackListingEnabled { get; set; }
     public bool IsTIP2019 { get; set; }
     public bool IsTIPXDCXMiner { get; set; }

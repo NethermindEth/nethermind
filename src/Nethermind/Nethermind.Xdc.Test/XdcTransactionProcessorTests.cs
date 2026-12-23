@@ -203,6 +203,49 @@ internal class XdcTransactionProcessorTests
         }
     }
 
+    [TestCase(false, 14, 14, 0, TestName = "Before the burn the owner receives the whole fee")]
+    [TestCase(true, 14, 9, 5, TestName = "With the burn the owner receives only the tip")]
+    [TestCase(true, 5, 0, 5, TestName = "With the burn a zero tip leaves the owner untouched")]
+    [TestCase(true, 0, 0, 0, TestName = "With the burn an unpriced simulated call pays and burns nothing")]
+    [TestCase(true, 14, 0, 5, false, TestName = "With the burn and no owner the base fee is still reported as burned")]
+    public void Execute_BaseFeeBurn_SplitsTheFeeBetweenOwnerAndBurn(bool burn, int gasPrice, int ownerPerGas, int burnedPerGas, bool hasOwner = true)
+    {
+        const int baseFee = 5;
+        const ulong spentGas = 21_000;
+        Address beneficiary = TestItem.AddressB;
+        Address owner = TestItem.AddressD;
+        // EIP-158 is off, so a zero credit would leave the owner behind as an empty account.
+        UseRealSpec(new XdcReleaseSpec { IsTipTrc21FeeEnabled = true, IsTipBaseFeeBurnEnabled = burn, IsEip1559Enabled = true });
+        _masternodeVotingContract.GetCandidateOwner(Arg.Any<IWorldState>(), beneficiary).Returns(hasOwner ? owner : Address.Zero);
+
+        Transaction tx = Build.A.Transaction
+            .WithTo(TestItem.AddressE)
+            .WithGasPrice((UInt256)gasPrice)
+            .WithGasLimit(spentGas)
+            .WithSenderAddress(TestItem.AddressA)
+            .TestObject;
+        XdcBlockHeader header = (XdcBlockHeader)Build.A.XdcBlockHeader()
+            .WithNumber(1).WithBaseFee(baseFee).WithGasLimit(30_000_000).TestObject;
+        header.Beneficiary = beneficiary;
+        _transactionProcessor!.SetBlockExecutionContext(header);
+        ITxTracer tracer = Substitute.For<ITxTracer>();
+        tracer.IsTracingFees.Returns(true);
+
+        TransactionResult result = _transactionProcessor.Process(tx, tracer,
+            gasPrice == 0 ? ExecutionOptions.SkipValidationAndCommit : ExecutionOptions.Commit);
+
+        UInt256 ownerFee = (UInt256)ownerPerGas * spentGas;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(TransactionResult.Ok));
+            Assert.That(_stateProvider!.GetBalance(owner), Is.EqualTo(ownerFee));
+            Assert.That(_stateProvider.AccountExists(owner), Is.EqualTo(ownerPerGas > 0));
+            Assert.That(_stateProvider.GetBalance(Address.Zero), Is.EqualTo(UInt256.Zero));
+            Assert.That(_stateProvider.GetBalance(beneficiary), Is.EqualTo(UInt256.Zero));
+        }
+        tracer.Received(1).ReportFees(ownerFee, (UInt256)burnedPerGas * spentGas);
+    }
+
     // A randomize transaction reaches PayFees and must pay nobody; a sign transaction is routed to
     // ExecuteSpecialTransaction long before, and is covered here only against a future routing change.
     // The transaction carries a tip - without one the premium is zero and paying the fee out looks the

@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text.Json.Serialization;
@@ -87,6 +88,13 @@ public class XdcChainSpecEngineParameters : IChainSpecEngineParameters
     /// <see cref="TipUpgradeReward"/> does.
     /// </remarks>
     public ulong? TipProportionalReward { get; set; }
+
+    /// <summary>Block from which the base fee is burned and the masternode owner receives only the tip.</summary>
+    /// <remarks>
+    /// <c>TIPBaseFeeBurnBlock</c> of XDPoSChain. The default leaves the rule inactive. When set, EIP-1559,
+    /// <see cref="TipTrc21Fee"/> and <see cref="Gas50xBlock"/> must be scheduled at or before it.
+    /// </remarks>
+    public ulong? TipBaseFeeBurn { get; set; }
     [JsonConverter(typeof(XdcToWeiConverter))]
     public UInt256 MasternodeReward { get; set; }
     [JsonConverter(typeof(XdcToWeiConverter))]
@@ -146,6 +154,23 @@ public class XdcChainSpecEngineParameters : IChainSpecEngineParameters
         }
     }
 
+    public void ApplyToChainSpec(ChainSpec chainSpec)
+    {
+        if (TipBaseFeeBurn is not { } burnBlock) return;
+
+        Require("EIP-1559", chainSpec.Parameters.Eip1559Transition);
+        Require(nameof(TipTrc21Fee), TipTrc21Fee);
+        Require(nameof(Gas50xBlock), Gas50xBlock);
+
+        void Require(string prerequisite, ulong? block)
+        {
+            if (block is null)
+                throw new InvalidDataException($"Unsupported fork ordering: {prerequisite} not enabled, but {nameof(TipBaseFeeBurn)} enabled at block {burnBlock}");
+            if (block > burnBlock)
+                throw new InvalidDataException($"Unsupported fork ordering: {prerequisite} enabled at block {block}, but {nameof(TipBaseFeeBurn)} enabled at block {burnBlock}");
+        }
+    }
+
     public void ApplyToReleaseSpec(ReleaseSpec spec, ulong startBlock, ulong? startTimestamp) => spec.BaseFeeCalculator = new XdcBaseFeeCalculator(this);
 
     public void AddTransitions(SortedSet<ulong> blockNumbers, SortedSet<ulong> timestamps)
@@ -158,6 +183,8 @@ public class XdcChainSpecEngineParameters : IChainSpecEngineParameters
             blockNumbers.Add(TipUpgradeReward.Value);
         if (TipProportionalReward is not null)
             blockNumbers.Add(TipProportionalReward.Value);
+        if (TipBaseFeeBurn is not null)
+            blockNumbers.Add(TipBaseFeeBurn.Value);
         // Without its own release spec boundary the flag would only flip on whichever transition encloses it.
         if (DynamicGasLimitBlock is not null)
             blockNumbers.Add(DynamicGasLimitBlock.Value);
