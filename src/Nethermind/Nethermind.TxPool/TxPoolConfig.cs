@@ -24,7 +24,7 @@ public class TxPoolConfig : ITxPoolConfig
     public int MaxPendingTxsPerSender { get; set; } = 0;
     public bool FrameTxPaymastersEnabled { get; set; } = false;
     public ulong FrameTxMaxVerifyGas { get; set; } = DefaultFrameTxMaxVerifyGas;
-    public ulong FrameTxMaxVerifyStateGas { get; set; } = 600_000;
+    public ulong FrameTxMaxVerifyStateGas { get; set; } = 500_000;
     public int FrameTxMaxPendingPerDelegatingCode { get; set; } = 16;
     public int FrameTxMaxCodeDependencies { get; set; } = 8;
     public int FrameTxSimulationTimeoutMs { get; set; } = 250;
