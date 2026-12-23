@@ -207,7 +207,8 @@ internal class XdcTransactionProcessorTests
     [TestCase(true, 14, 9, 5, TestName = "With the burn the owner receives only the tip")]
     [TestCase(true, 5, 0, 5, TestName = "With the burn a zero tip leaves the owner untouched")]
     [TestCase(true, 0, 0, 0, TestName = "With the burn an unpriced simulated call pays and burns nothing")]
-    public void Execute_BaseFeeBurn_SplitsTheFeeBetweenOwnerAndBurn(bool burn, int gasPrice, int ownerPerGas, int burnedPerGas)
+    [TestCase(true, 14, 0, 5, false, TestName = "With the burn and no owner the base fee is still reported as burned")]
+    public void Execute_BaseFeeBurn_SplitsTheFeeBetweenOwnerAndBurn(bool burn, int gasPrice, int ownerPerGas, int burnedPerGas, bool hasOwner = true)
     {
         const int baseFee = 5;
         const ulong spentGas = 21_000;
@@ -215,7 +216,7 @@ internal class XdcTransactionProcessorTests
         Address owner = TestItem.AddressD;
         // EIP-158 is off, so a zero credit would leave the owner behind as an empty account.
         UseRealSpec(new XdcReleaseSpec { IsTipTrc21FeeEnabled = true, IsTipBaseFeeBurnEnabled = burn, IsEip1559Enabled = true });
-        _masternodeVotingContract.GetCandidateOwner(Arg.Any<IWorldState>(), beneficiary).Returns(owner);
+        _masternodeVotingContract.GetCandidateOwner(Arg.Any<IWorldState>(), beneficiary).Returns(hasOwner ? owner : Address.Zero);
 
         Transaction tx = Build.A.Transaction
             .WithTo(TestItem.AddressE)
@@ -239,6 +240,7 @@ internal class XdcTransactionProcessorTests
             Assert.That(result, Is.EqualTo(TransactionResult.Ok));
             Assert.That(_stateProvider!.GetBalance(owner), Is.EqualTo(ownerFee));
             Assert.That(_stateProvider.AccountExists(owner), Is.EqualTo(ownerPerGas > 0));
+            Assert.That(_stateProvider.GetBalance(Address.Zero), Is.EqualTo(UInt256.Zero));
             Assert.That(_stateProvider.GetBalance(beneficiary), Is.EqualTo(UInt256.Zero));
         }
         tracer.Received(1).ReportFees(ownerFee, (UInt256)burnedPerGas * spentGas);

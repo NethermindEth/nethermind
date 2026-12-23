@@ -65,12 +65,17 @@ internal class XdcTransactionProcessor(
 
         Address? owner = _coinbaseOwner;
 
-        if (owner is null || owner == Address.Zero)
-            return;
-
         bool burnBaseFee = xdcSpec.IsTipBaseFeeBurnEnabled;
         // An unpriced simulated call skips the base fee check, so the subtraction below must not underflow.
         UInt256 burnedPerGas = burnBaseFee ? UInt256.Min(header.BaseFeePerGas, effectiveGasPrice) : UInt256.Zero;
+
+        if (owner is null || owner == Address.Zero)
+        {
+            if (burnBaseFee && tracer.IsTracingFees)
+                tracer.ReportFees(UInt256.Zero, burnedPerGas * spentGas);
+            return;
+        }
+
         UInt256 fee = (effectiveGasPrice - burnedPerGas) * spentGas;
 
         // With the burn active the reference client skips a zero credit, which would otherwise touch an empty owner.
