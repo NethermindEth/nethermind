@@ -4180,7 +4180,7 @@ namespace Nethermind.TxPool.Test
             _txPool = CreatePool(new TxPoolConfig { BlobsSupport = BlobsSupportMode.InMemory, Size = 1 }, GetBogotaSpecProvider());
             EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
             EnsureSenderBalance(TestItem.AddressB, UInt256.MaxValue);
-            MempoolTransaction better = BuildBlobFrameTx(nonce: 0, blobCount: 0, maxFee: UInt256.MaxValue >> 128, sender: TestItem.PrivateKeyB);
+            MempoolTransaction better = BuildBlobFrameTx(nonce: 0, blobCount: 0, maxFee: FrameTxValidation.MaxAllowedFee, sender: TestItem.PrivateKeyB);
             better.DecodedMaxFeePerGas = 100.GWei;
             better.GasPrice = 100.GWei;
             better.Hash = better.Transaction.CalculateHash();

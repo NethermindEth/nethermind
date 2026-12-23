@@ -122,6 +122,7 @@ public class FrameTransactionForRpc : EIP1559TransactionForRpc, IFromTransaction
         // Block inclusion needs nonce calldata even for an unpriced call or an explicit max_fee.
         if (spec?.IsEip8250Enabled == true && tx.NonceKeys is not { Length: > Eip8250Constants.MaxNonceKeys })
             tx.FrameCalldataStats = FrameTxNonceCalldata.Measure(tx);
+        tx.MaxFee = UInt256.Zero;
         tx.MaxFee = MaxFee ?? BudgetFor(tx, MaxFeePerGas ?? GasPrice ?? UInt256.Zero, MaxFeePerBlobGas ?? UInt256.Zero, spec);
         tx.DecodedMaxFeePerGas = FrameTxValidation.ImpliedMaxFeePerGas(tx.MaxFee, tx.GasLimit);
     }
@@ -197,12 +198,12 @@ public class FrameTransactionForRpc : EIP1559TransactionForRpc, IFromTransaction
         if (!FrameTxValidation.IsWellFormed(tx, spec.IsEip7906Enabled, out _)
             || (tx.NonceKeys is { } nonceKeys && !KeyedNonceManager.AreNonceKeysWellFormed(nonceKeys)))
         {
-            return UInt256.MaxValue;
+            return FrameTxValidation.MaxAllowedFee;
         }
 
         return FrameTxValidation.TryCalculateGasBudget(tx, spec, out _, out _, out ulong maxGas)
             ? Price(tx, maxFeePerGas, maxFeePerBlobGas, maxGas)
-            : UInt256.MaxValue;
+            : FrameTxValidation.MaxAllowedFee;
     }
 
     private static UInt256 Price(Transaction tx, in UInt256 maxFeePerGas, in UInt256 maxFeePerBlobGas, ulong maxGas) =>
