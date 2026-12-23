@@ -20,6 +20,7 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.Blockchain.Tracing.GethStyle;
 using Nethermind.Blockchain.Tracing.GethStyle.Custom;
 using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.Call;
+using Nethermind.Blockchain.Tracing.ParityStyle;
 using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Evm.GasPolicy;
 using Nethermind.Evm.TransactionProcessing;
@@ -40,6 +41,124 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
     private static readonly IReleaseSpec CancunSpec = MainnetSpecProvider.Instance.GetSpec(MainnetSpecProvider.CancunActivation);
     // ArrayPoolList only returns a rental when its capacity is non-zero.
     private const int ProbeBufferCapacity = 32;
+
+    [Test]
+    public void Call_inputs_count_toward_the_shared_trace_data_budget()
+    {
+        TraceDataBudget budget = new(2 * NativeCallTracer.CallFrameRetainedBytes + 3);
+        GethTraceOptions options = GetGethTraceOptions(null) with { NativeTraceDataBudget = budget };
+        Transaction tx = Build.A.Transaction.TestObject;
+        using NativeCallTracer first = new(tx, CancunSpec, options);
+        using NativeCallTracer second = new(tx, CancunSpec, options);
+
+        first.ReportAction(21_000, 0, TestItem.AddressA, TestItem.AddressB, new byte[3], ExecutionType.CALL);
+
+        Assert.That(budget.Used, Is.EqualTo(NativeCallTracer.CallFrameRetainedBytes + 3));
+        Assert.Throws<TraceDataLimitExceededException>(() =>
+            second.ReportAction(21_000, 0, TestItem.AddressA, TestItem.AddressB, new byte[1], ExecutionType.CALL));
+    }
+
+    [Test]
+    public void Empty_records_count_toward_the_shared_budget()
+    {
+        TraceDataBudget budget = new(NativeCallTracer.CallFrameRetainedBytes + NativeCallTracer.LogEntryRetainedBytes);
+        GethTraceOptions options = GetGethTraceOptions(WithLog) with { NativeTraceDataBudget = budget };
+        using NativeCallTracer tracer = new(Build.A.Transaction.TestObject, CancunSpec, options);
+
+        tracer.ReportAction(21_000, 0, TestItem.AddressA, TestItem.AddressB, default, ExecutionType.CALL);
+        tracer.ReportLog(new LogEntry(TestItem.AddressA, [], []));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(budget.Used, Is.EqualTo(budget.Limit));
+            Assert.That(() => tracer.ReportLog(new LogEntry(TestItem.AddressA, [], [])), Throws.TypeOf<TraceDataLimitExceededException>());
+        }
+    }
+
+    [Test]
+    public void A_kept_log_is_charged_in_one_go([Values] bool fits)
+    {
+        LogEntry log = new(TestItem.AddressA, new byte[3], [TestItem.KeccakA, TestItem.KeccakB]);
+        long logBytes = NativeCallTracer.RetainedLogBytes(log.Data.Length, log.Topics.Length);
+        long limit = NativeCallTracer.CallFrameRetainedBytes + logBytes;
+        ITraceDataGate gate = Substitute.For<ITraceDataGate>();
+        TraceDataBudget budget = new(fits ? limit : limit - 1, gate);
+        GethTraceOptions options = GetGethTraceOptions(WithLog) with { NativeTraceDataBudget = budget };
+        using NativeCallTracer tracer = new(Build.A.Transaction.TestObject, CancunSpec, options);
+        tracer.ReportAction(21_000, 0, TestItem.AddressA, TestItem.AddressB, default, ExecutionType.CALL);
+
+        if (fits) tracer.ReportLog(log);
+        else Assert.That(() => tracer.ReportLog(log), Throws.TypeOf<TraceDataLimitExceededException>());
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(budget.Used, Is.EqualTo(limit));
+            gate.Received(2).Charge(Arg.Any<long>(), Arg.Any<bool>());
+            gate.Received(1).Charge(logBytes, fits);
+        }
+    }
+
+    [Test]
+    public void A_log_of_a_reverted_call_gives_back_its_whole_charge()
+    {
+        TraceDataBudget budget = new(1_000);
+        GethTraceOptions options = GetGethTraceOptions(WithLog) with { NativeTraceDataBudget = budget };
+        using NativeCallTracer tracer = new(Build.A.Transaction.WithGasLimit(100_000).TestObject, CancunSpec, options);
+        tracer.ReportAction(79_000, 0, TestItem.AddressA, TestItem.AddressB, default, ExecutionType.CALL);
+        tracer.ReportAction(50_000, 0, TestItem.AddressB, TestItem.AddressC, default, ExecutionType.CALL);
+        tracer.ReportLog(new LogEntry(TestItem.AddressC, new byte[3], [TestItem.KeccakA, TestItem.KeccakB]));
+        tracer.ReportActionRevert(40_000, ReadOnlyMemory<byte>.Empty);
+        tracer.ReportActionEnd(30_000, ReadOnlyMemory<byte>.Empty);
+
+        tracer.MarkAsSuccess(TestItem.AddressB, new GasConsumed(49_000, 49_000), [], []);
+
+        Assert.That(budget.Used, Is.EqualTo(2 * NativeCallTracer.CallFrameRetainedBytes));
+    }
+
+    [Test]
+    public void A_discarded_call_returns_its_charges_to_the_shared_budget()
+    {
+        TraceDataBudget budget = new(128);
+        budget.Add(8);
+        TraceDataBudget discarded = budget.CreateChild();
+        discarded.Add(64);
+        Assert.That(() => discarded.Add(64), Throws.TypeOf<TraceDataLimitExceededException>());
+        discarded.Release(discarded.Used);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(budget.Used, Is.EqualTo(8));
+            Assert.That(budget.TryAdd(120), Is.True);
+        }
+    }
+
+    [Test]
+    public void Output_budget_failure_keeps_the_nested_frame_owned([Values] bool reverted)
+    {
+        GethTraceOptions options = GetGethTraceOptions(null) with { NativeTraceDataBudget = new TraceDataBudget(2 * NativeCallTracer.CallFrameRetainedBytes + 1) };
+        NativeCallTracer tracer = new(Build.A.Transaction.TestObject, CancunSpec, options);
+        TrackingPool pool;
+        try
+        {
+            tracer.ReportAction(50_000, 0, TestItem.AddressA, TestItem.AddressB, default, ExecutionType.TRANSACTION);
+            tracer.ReportAction(30_000, 0, TestItem.AddressB, TestItem.AddressC, default, ExecutionType.CALL);
+            pool = AttachRentalProbe(TopLevelFramesOf(tracer)[^1]);
+
+            byte[] output = new byte[2];
+            Assert.Throws<TraceDataLimitExceededException>(() =>
+            {
+                if (reverted) tracer.ReportActionRevert(20_000, output);
+                else tracer.ReportActionEnd(20_000, output);
+            });
+        }
+        finally
+        {
+            tracer.Dispose();
+        }
+
+        Assert.That(pool.Returned, Has.Count.EqualTo(1));
+    }
+
     internal const string? WithLog = """{"withLog":true}""";
     internal const string? OnlyTopCall = """{"onlyTopCall":true}""";
     internal const string? WithLogAndOnlyTopCall = """{"withLog":true,"onlyTopCall":true}""";
@@ -92,6 +211,37 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
             Assert.That(frame.GetProperty("revertReason").GetString(), Is.EqualTo(expected));
             Assert.That(frame.GetProperty("output").GetString(), Is.EqualTo(output.ToHexString(withZeroX: true)));
         }
+    }
+
+    [Test]
+    public void Decoded_revert_reasons_count_toward_the_shared_budget([Values] bool nested)
+    {
+        const int abiWordLength = 32;
+        string reason = new('r', abiWordLength);
+        int selectorLength = TransactionSubstate.ErrorFunctionSelector.Length;
+        int stringDataOffset = selectorLength + 2 * abiWordLength;
+        byte[] output = new byte[stringDataOffset + abiWordLength];
+        TransactionSubstate.ErrorFunctionSelector.CopyTo(output, 0);
+        output[selectorLength + abiWordLength - 1] = abiWordLength;
+        output[stringDataOffset - 1] = (byte)reason.Length;
+        Encoding.ASCII.GetBytes(reason).CopyTo(output, stringDataOffset);
+        long reasonBytes = reason.Length * sizeof(char);
+        long expected = nested
+            ? 2 * NativeCallTracer.CallFrameRetainedBytes + output.Length + reasonBytes
+            : NativeCallTracer.CallFrameRetainedBytes + output.Length + reasonBytes;
+        TraceDataBudget budget = new(expected);
+        GethTraceOptions options = GetGethTraceOptions(null) with { NativeTraceDataBudget = budget };
+        using NativeCallTracer tracer = new(Build.A.Transaction.WithGasLimit(100000).TestObject, CancunSpec, options);
+        tracer.ReportAction(79000, 0, TestItem.AddressA, TestItem.AddressB, ReadOnlyMemory<byte>.Empty, ExecutionType.CALL);
+        if (nested)
+            tracer.ReportAction(50000, 0, TestItem.AddressB, TestItem.AddressC, ReadOnlyMemory<byte>.Empty, ExecutionType.CALL);
+        tracer.ReportActionRevert(40000, output);
+        if (nested)
+            tracer.ReportActionEnd(60000, ReadOnlyMemory<byte>.Empty);
+        else
+            tracer.MarkAsFailed(TestItem.AddressB, new GasConsumed(39000, 39000), output, TransactionSubstate.GetErrorMessage(output));
+
+        Assert.That(budget.Used, Is.EqualTo(expected));
     }
 
     [Test]

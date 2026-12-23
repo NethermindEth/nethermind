@@ -90,6 +90,21 @@ namespace Nethermind.AuRa.Test
         }
 
         [Test]
+        public void Builds_container_when_chainspec_sets_rewrite_bytecode_to_null()
+        {
+            ChainSpec chainSpec = CreateChainSpec();
+            // Mirrors "rewriteBytecode": null in a chainspec JSON, which overwrites the empty default.
+            chainSpec.EngineChainSpecParametersProvider.GetChainSpecParameters<AuRaChainSpecEngineParameters>().RewriteBytecode = null!;
+
+            using IContainer container = new ContainerBuilder()
+                .AddModule(new TestNethermindModule(chainSpec))
+                .AddModule(new AuRaModule(chainSpec))
+                .Build();
+
+            Assert.That(container.IsRegistered<ContractRewriter>(), Is.False);
+        }
+
+        [Test]
         public void ApplyToReleaseSpec_sets_Eip158IgnoredAccount()
         {
             AuRaChainSpecEngineParameters parameters = new();

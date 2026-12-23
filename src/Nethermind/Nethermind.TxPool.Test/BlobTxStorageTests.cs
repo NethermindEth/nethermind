@@ -670,6 +670,22 @@ public class BlobTxStorageTests
         static Func<byte[][], byte[][]> WithBlobsItem(byte[] blobs) => items => [items[0], items[1], blobs, .. items[3..]];
     }
 
+    [Test]
+    public void Can_read_a_stored_record_with_an_explicit_v0_version()
+    {
+        MempoolTransaction tx = CreateBlobTransaction(TestItem.PrivateKeyA, blobCount: 2, spec: Cancun.Instance);
+        MemColumnsDb<BlobTxsColumns> columnsDb = new();
+        BlobTxStorage storage = new(columnsDb);
+        byte[][] items = ReadNetworkItems(tx);
+        StoreFullRecord(columnsDb, tx, BuildFullRecord(tx.Type, [items[0], [0], .. items[1..]]));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(storage.TryGet(tx.Hash!, tx.SenderAddress!, tx.Timestamp, out MempoolTransaction? decoded), Is.True);
+            Assert.That(decoded?.NetworkWrapper, Is.TypeOf<ShardBlobNetworkWrapper>());
+        }
+    }
+
     private static byte[][] ReadNetworkItems(MempoolTransaction tx)
     {
         byte[] typedTx = MempoolTxDecoder.Instance.Encode(tx, RlpBehaviors.SkipTypedWrapping);

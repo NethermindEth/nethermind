@@ -101,6 +101,9 @@ public class XdcChainSpecEngineParameters : IChainSpecEngineParameters
     public ulong? TIPXDCXReceiverDisable { get; set; }
     public ulong? DynamicGasLimitBlock { get; set; }
 
+    /// <summary>First block that requires a canonical seal recovery byte. The default leaves the rule inactive.</summary>
+    public ulong? CanonicalSealTransition { get; set; }
+
     /// <summary>The transaction pool's gas price floor, in wei, at <paramref name="blockNumber"/>.</summary>
     /// <remarks>Mirrors <c>params.GetMinGasPrice</c> of XDPoSChain: the configured floor below
     /// <see cref="Gas50xBlock"/>, raised by the active gas price tier from it.</remarks>

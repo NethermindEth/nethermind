@@ -8,6 +8,7 @@ using System.Numerics;
 using System.Runtime.InteropServices;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Trie;
 using Nethermind.Trie.NodeBuffer;
 
@@ -43,6 +44,8 @@ namespace Nethermind.State.Flat.NodeBuffer;
 /// <para>
 /// The root index is two tables of slots, one for the state trie and one for storage tries. A slot holds the pointer of the newest root key
 /// record hashing to it, and each root key record links to the one it displaced, so colliding roots chain without locks or deletion.
+/// The slot comes from a per-process seeded hash of the root and the address hash, because transaction senders choose storage roots
+/// and must not be able to aim many of them at one chain.
 /// A chain never links to a newer generation, so the first link that no longer resolves ends it.
 /// Root key records live in the generations like node records and go away with them.
 /// </para>
@@ -587,8 +590,9 @@ public sealed class NodeRecordBuffer : INodeRecordBuffer
     private ref ulong RootSlot(Hash256? address, in ValueHash256 root)
     {
         ulong[] slots = address is null ? _stateRootIndex : _storageRootIndex;
-        ulong addressWord = address is null ? 0 : MemoryMarshal.Read<ulong>(address.Bytes);
-        return ref slots[(MemoryMarshal.Read<ulong>(root.Bytes) ^ addressWord) & (ulong)(slots.Length - 1)];
+        ulong hash = (ulong)root.GetHashCode64();
+        if (address is not null) hash = (ulong)SpanExtensions.MumFold(hash, (ulong)address.ValueHash256.GetHashCode64());
+        return ref slots[hash & (ulong)(slots.Length - 1)];
     }
 
     private bool HasPinAllBefore(ulong epoch)

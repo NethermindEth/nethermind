@@ -29,11 +29,11 @@ namespace Nethermind.Consensus.AuRa.Validators
         private readonly ContractBasedValidator _contractValidator;
         private readonly ulong _posdaoTransition;
         private readonly ITxSender _posdaoTxSender;
-        private readonly IReadOnlyStateProvider _stateProvider;
         private readonly Cache _cache;
         private readonly ITxSender _nonPosdaoTxSender;
         private readonly ILogger _logger;
 
+        /// <summary>Creates the validator; <paramref name="stateProvider"/> is not used.</summary>
         public ReportingContractBasedValidator(
             ContractBasedValidator contractValidator,
             IReportingValidatorContract reportingValidatorContract,
@@ -45,12 +45,26 @@ namespace Nethermind.Consensus.AuRa.Validators
             Cache cache,
             IGasPriceOracle gasPriceOracle,
             ILogManager logManager)
+            : this(contractValidator, reportingValidatorContract, posdaoTransition, txSender, txPool, blocksConfig, cache,
+                gasPriceOracle, logManager)
+        {
+        }
+
+        public ReportingContractBasedValidator(
+            ContractBasedValidator contractValidator,
+            IReportingValidatorContract reportingValidatorContract,
+            ulong posdaoTransition,
+            ITxSender txSender,
+            ITxPool txPool,
+            IBlocksConfig blocksConfig,
+            Cache cache,
+            IGasPriceOracle gasPriceOracle,
+            ILogManager logManager)
         {
             _contractValidator = contractValidator ?? throw new ArgumentNullException(nameof(contractValidator));
             ValidatorContract = reportingValidatorContract ?? throw new ArgumentNullException(nameof(reportingValidatorContract));
             _posdaoTransition = posdaoTransition;
             _posdaoTxSender = txSender ?? throw new ArgumentNullException(nameof(txSender));
-            _stateProvider = stateProvider ?? throw new ArgumentNullException(nameof(stateProvider));
             _cache = cache ?? throw new ArgumentNullException(nameof(cache));
             _nonPosdaoTxSender = new TxGasPriceSender(txSender, gasPriceOracle);
             _persistentReports = cache.PersistentReports;
@@ -63,7 +77,7 @@ namespace Nethermind.Consensus.AuRa.Validators
 
         private Transaction? CreateReportMaliciousTransaction(Address validator, ulong blockNumber, byte[] proof)
         {
-            if (!Validators.Contains(validator))
+            if (Validators?.Contains(validator) != true)
             {
                 if (_logger.IsWarn) _logger.Warn($"Not reporting {validator} on block {blockNumber}: Not a validator");
                 return null;
@@ -80,12 +94,8 @@ namespace Nethermind.Consensus.AuRa.Validators
             return CreateReportMaliciousTransactionCore(persistentReport);
         }
 
-        private Transaction CreateReportMaliciousTransactionCore(PersistentReport persistentReport)
-        {
-            Transaction transaction = ValidatorContract.ReportMalicious(persistentReport.MaliciousValidator, persistentReport.BlockNumber, persistentReport.Proof);
-            transaction.Nonce = _stateProvider.GetNonce(ValidatorContract.NodeAddress);
-            return transaction;
-        }
+        private Transaction CreateReportMaliciousTransactionCore(PersistentReport persistentReport) =>
+            ValidatorContract.ReportMalicious(persistentReport.MaliciousValidator, persistentReport.BlockNumber, persistentReport.Proof);
 
         public void ReportBenign(Address validator, ulong blockNumber, IReportingValidator.BenignCause cause) => Report(ReportType.Benign, validator, blockNumber, [], cause.ToString(), CreateReportBenignTransaction);
 
@@ -101,7 +111,7 @@ namespace Nethermind.Consensus.AuRa.Validators
                 }
                 else
                 {
-                    if (!Validators.Contains(ValidatorContract.NodeAddress))
+                    if (Validators?.Contains(ValidatorContract.NodeAddress) != true)
                     {
                         if (_logger.IsTrace) _logger.Trace($"Skipping reporting {reportType} misbehaviour (cause: {cause}) at block #{blockNumber} from {validator} as we are not validator");
                     }

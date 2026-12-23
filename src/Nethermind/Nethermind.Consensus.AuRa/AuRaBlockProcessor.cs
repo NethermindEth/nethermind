@@ -36,7 +36,7 @@ namespace Nethermind.Consensus.AuRa
         private readonly ContractRewriter? _contractRewriter;
         private readonly ITxFilter _txFilter;
         private readonly ILogger _logger;
-        private readonly Address _withdrawalContractAddress;
+        private readonly Address? _withdrawalContractAddress;
 
         public AuRaBlockProcessor(ISpecProvider specProvider,
             AuRaChainSpecEngineParameters chainSpecEngineParameters,
@@ -128,7 +128,8 @@ namespace Nethermind.Consensus.AuRa
             if (!_balManager.Enabled) return;
 
             _stateProvider.CreateAccountIfNotExists(Address.SystemUser, UInt256.Zero, 0);
-            _stateProvider.CreateAccountIfNotExists(_withdrawalContractAddress, UInt256.Zero, 0);
+            if (_withdrawalContractAddress is not null)
+                _stateProvider.CreateAccountIfNotExists(_withdrawalContractAddress, UInt256.Zero, 0);
             _stateProvider.Commit(spec.ForSystemTransaction(isGenesis: false), commitRoots: false);
         }
 

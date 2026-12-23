@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System.Diagnostics.CodeAnalysis;
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Find;
 using Nethermind.Consensus.Processing;
@@ -25,7 +25,7 @@ namespace Nethermind.Consensus.AuRa.Validators
         private readonly ILogger _logger;
         private IAuRaValidator? _currentValidator;
         private AuRaParameters.Validator? _currentValidatorPrototype;
-        private ulong _lastProcessedBlock = 0;
+        private ulong? _lastProcessedBlock = 0;
 
         public bool SupportsBlobs => false;
 
@@ -110,6 +110,9 @@ namespace Nethermind.Consensus.AuRa.Validators
                 bool isProducingBlock = options.ContainsFlag(ProcessingOptions.ProducingBlock);
                 ulong previousBlockNumber = block.Number - 1;
                 bool isNotConsecutive = previousBlockNumber != _lastProcessedBlock;
+                // The validator selected below stays current if this block is refused, so the next block must
+                // not count as consecutive until OnBlockProcessingEnd confirms this one.
+                _lastProcessedBlock = null;
 
                 if (isProducingBlock || isNotConsecutive)
                 {
@@ -143,7 +146,7 @@ namespace Nethermind.Consensus.AuRa.Validators
             _currentValidator?.OnBlockProcessingStart(block, options);
         }
 
-        private bool TryGetValidator(ulong blockNumber, [NotNullWhen(true)] out AuRaParameters.Validator? validator) => _validators.TryGetValue(blockNumber, out validator);
+        private bool TryGetValidator(ulong blockNumber, [MaybeNullWhen(false)] out AuRaParameters.Validator validator) => _validators.TryGetValue(blockNumber, out validator);
 
         public void OnBlockProcessingEnd(Block block, TxReceipt[] receipts, ProcessingOptions options = ProcessingOptions.None)
         {

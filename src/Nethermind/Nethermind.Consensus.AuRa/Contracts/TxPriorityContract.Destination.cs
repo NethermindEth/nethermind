@@ -39,7 +39,7 @@ TxPriorityContract.DestinationSource source = TxPriorityContract.DestinationSour
                 new(tuple.Item1, tuple.Item2, tuple.Item3, DestinationSource.Contract, blockNumber);
 
             public static implicit operator DestinationTuple(Destination destination) =>
-                (destination.Target!, destination.FnSignature, destination.Value);
+                (destination.Target ?? Address.Zero, destination.FnSignature, destination.Value);
 
             public static implicit operator Destination(Transaction tx) => GetTransactionKey(tx);
 
@@ -82,7 +82,7 @@ TxPriorityContract.DestinationSource source = TxPriorityContract.DestinationSour
             public int Compare(Destination x, Destination y)
             {
                 // if same method, we want to treat destinations as same - to be unique
-                int targetComparison = Comparer<Address?>.Default.Compare(x.Target, y.Target);
+                int targetComparison = Comparer<Address>.Default.Compare(x.Target, y.Target);
                 if (targetComparison != 0) return targetComparison;
                 return Bytes.BytesComparer.Compare(x.FnSignature, y.FnSignature);
             }

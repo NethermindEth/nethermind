@@ -21,7 +21,7 @@ namespace Nethermind.Consensus.AuRa.Transactions
         private readonly IContractDataStore<Address> _sendersWhitelist = sendersWhitelist ?? throw new ArgumentNullException(nameof(sendersWhitelist));
         private readonly IDictionaryContractDataStore<TxPriorityContract.Destination> _priorities = priorities ?? throw new ArgumentNullException(nameof(priorities));
         private Hash256? _blockHash;
-        private ISet<Address> _sendersWhiteListSet = null!;
+        private ISet<Address> _sendersWhiteListSet = new HashSet<Address>();
 
         // expected SortedList based)
 

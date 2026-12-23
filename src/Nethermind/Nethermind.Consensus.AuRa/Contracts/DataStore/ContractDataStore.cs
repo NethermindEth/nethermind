@@ -34,7 +34,7 @@ namespace Nethermind.Consensus.AuRa.Contracts.DataStore
 
         protected internal ContractDataStore(IContractDataStoreCollection<T> collection, IDataContract<T> dataContract, IBlockTree blockTree, IReceiptFinder receiptFinder, ILogManager logManager)
         {
-            Collection = collection is null || collection is ThreadSafeContractDataStoreCollectionDecorator<T> ? collection! : new ThreadSafeContractDataStoreCollectionDecorator<T>(collection);
+            Collection = collection is ThreadSafeContractDataStoreCollectionDecorator<T> ? collection : new ThreadSafeContractDataStoreCollectionDecorator<T>(collection);
             _dataContract = dataContract ?? throw new ArgumentNullException(nameof(dataContract));
             _receiptFinder = receiptFinder ?? throw new ArgumentNullException(nameof(receiptFinder));
             _blockTree = blockTree ?? throw new ArgumentNullException(nameof(blockTree));
@@ -65,13 +65,15 @@ namespace Nethermind.Consensus.AuRa.Contracts.DataStore
 
         private void RefreshPendingHead()
         {
-            Block block;
+            Block? block;
             lock (_refreshLock)
             {
-                block = _pendingHead!;
+                block = _pendingHead;
                 _pendingHead = null;
                 _refreshQueued = false;
             }
+
+            if (block is null) return;
 
             try
             {
@@ -116,9 +118,9 @@ namespace Nethermind.Consensus.AuRa.Contracts.DataStore
 
                     lock (_lock)
                     {
-                        if (canGetFullStateFromReceipts)
+                        if (canGetFullStateFromReceipts && receipts is not null)
                         {
-                            dataChanged = _dataContract.TryGetItemsChangedFromBlock(blockHeader, receipts!, out items);
+                            dataChanged = _dataContract.TryGetItemsChangedFromBlock(blockHeader, receipts, out items);
 
                             if (!dataChanged && !isConsecutiveBlock)
                             {

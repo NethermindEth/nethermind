@@ -10,6 +10,7 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Facade.Eth;
+using Nethermind.Int256;
 using Nethermind.JsonRpc;
 using Nethermind.JsonRpc.Modules;
 using Nethermind.Serialization.Rlp;
@@ -120,6 +121,8 @@ internal sealed class XdcExtendedEthModule(
 
         return Task.FromResult(ResultWrapper<XdcTransactionAndReceiptProof?>.Success(proof));
     }
+
+    public ResultWrapper<UInt256?> eth_blobBaseFee() => ResultWrapper<UInt256?>.Success(UInt256.Zero);
 
     public Task<ResultWrapper<XdcAccountInfo>> eth_getAccountInfo(Address accountAddress, BlockParameter? blockParameter = null)
     {

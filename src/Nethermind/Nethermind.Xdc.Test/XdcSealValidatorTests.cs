@@ -48,6 +48,27 @@ internal class XdcSealValidatorTests
         Assert.That(() => validator.ValidateSeal(header), Throws.InstanceOf<ArgumentException>());
     }
 
+    [TestCase(9UL, (byte)2, true)]
+    [TestCase(10UL, (byte)0, true)]
+    [TestCase(10UL, (byte)1, true)]
+    [TestCase(10UL, (byte)2, false)]
+    public void should_validate_seal_encoding_from_activation(ulong number, byte recoveryByte, bool expected)
+    {
+        XdcSealValidator validator = new(
+            Substitute.For<IMasternodesCalculator>(),
+            Substitute.For<IEpochSwitchManager>(),
+            Substitute.For<ISpecProvider>(),
+            new XdcChainSpecEngineParameters { CanonicalSealTransition = 10 });
+        XdcBlockHeader header = Build.A.XdcBlockHeader().TestObject;
+        header.Number = number;
+        header.Author = header.Beneficiary = TestItem.AddressA;
+        byte[] signature = new byte[Signature.Size];
+        signature[^1] = recoveryByte;
+        header.Validator = signature;
+
+        Assert.That(validator.ValidateSeal(header), Is.EqualTo(expected));
+    }
+
     [Test]
     public void ValidateSeal_ValidSeal_ReturnsTrue([Values] bool highS)
     {

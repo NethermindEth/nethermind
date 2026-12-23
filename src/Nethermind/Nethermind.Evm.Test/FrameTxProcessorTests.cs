@@ -6,6 +6,8 @@ using System.Buffers.Binary;
 using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
+using System.IO.Pipelines;
 using System.Linq;
 using System.Numerics;
 using System.Text.Json;
@@ -6163,7 +6165,8 @@ public partial class FrameTxProcessorTests
     }
 
     [Test]
-    public void Execute_FrameTxTracedWithJavaScript_PreservesTheTransactionError([Values] bool earlierRevert, [Values] bool assertionReverts)
+    public void Execute_FrameTxTracedWithJavaScript_PreservesTheTransactionError([Values] bool earlierRevert, [Values] bool assertionReverts,
+        [Values] bool inWorker)
     {
         DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
         byte[] revert = Prepare.EvmCode.PushData(0).PushData(0).Op(Instruction.REVERT).Done;
@@ -6176,7 +6179,9 @@ public partial class FrameTxProcessorTests
         {
             Tracer = "{fault:function(){},result:function(ctx){return ctx.error || '';}}"
         };
-        using JsonDocument document = TraceThroughReceiptsTracer(tx, options, baseFeePerGas: 0, out TxReceipt receipt);
+        using JsonDocument document = inWorker
+            ? TraceThroughJavaScriptWorker(tx, options, out TxReceipt receipt)
+            : TraceThroughReceiptsTracer(tx, options, baseFeePerGas: 0, out receipt);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(receipt.StatusCode, Is.EqualTo(earlierRevert || assertionReverts ? StatusCode.Failure : StatusCode.Success));
@@ -6864,6 +6869,38 @@ public partial class FrameTxProcessorTests
         using IDisposable? cleanup = blockTracer as IDisposable;
         using GethLikeTxTrace trace = blockTracer!.BuildResult().Single();
         return JsonDocument.Parse(JsonSerializer.Serialize(trace.CustomTracerResult?.Value, EthereumJsonSerializer.JsonOptions));
+    }
+
+    /// <summary>Runs <paramref name="tx"/> under the JavaScript tracer of <paramref name="options"/> through the receipts
+    /// tracer, with the script run by a worker served over pipes in this process, and returns the serialized trace.</summary>
+    private JsonDocument TraceThroughJavaScriptWorker(Transaction tx, GethTraceOptions options, out TxReceipt receipt)
+    {
+        GethLikeBlockJavaScriptTracer? blockTracer = null;
+        receipt = ProcessThroughReceiptsTracer(tx,
+            tracedState => blockTracer = new GethLikeBlockJavaScriptTracer(tracedState, Spec, options, StartInProcessWorker));
+
+        using GethLikeBlockJavaScriptTracer tracer = blockTracer!;
+        using GethLikeTxTrace trace = tracer.BuildResult().Single();
+        return JsonDocument.Parse(JsonSerializer.Serialize(trace.CustomTracerResult?.Value, EthereumJsonSerializer.JsonOptions));
+    }
+
+    private static JavaScriptTracerWorker StartInProcessWorker(CancellationToken _)
+    {
+        Pipe toWorker = new();
+        Pipe fromWorker = new();
+        Stream workerInput = toWorker.Reader.AsStream();
+        Stream workerOutput = fromWorker.Writer.AsStream();
+        Thread worker = new(() =>
+        {
+            using (workerInput)
+            using (workerOutput)
+            {
+                JavaScriptTracerWorker.Run(workerInput, workerOutput);
+            }
+        })
+        { IsBackground = true };
+        worker.Start();
+        return JavaScriptTracerWorker.Connect(fromWorker.Reader.AsStream(), toWorker.Writer.AsStream());
     }
 
     /// <summary>Runs <paramref name="tx"/> through the receipts tracer over the cancellable block tracer

@@ -33,6 +33,7 @@ using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Blockchain;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Core.Test.Threading;
 using Nethermind.Crypto;
 using Nethermind.Evm;
 using Nethermind.Evm.State;
@@ -69,7 +70,7 @@ namespace Nethermind.TxPool.Test
         private ILogManager _logManager = null!;
         private IEthereumEcdsa _ethereumEcdsa = null!;
         private ISpecProvider _specProvider = null!;
-        private TxPool _txPool = null!;
+        private TxPool? _txPool = null!;
         private TestReadOnlyStateProvider _stateProvider = null!;
         private TestBlockTree _blockTree = null!;
         private BlockProcessingTracker _blockProcessing = null!;
@@ -368,6 +369,7 @@ namespace Nethermind.TxPool.Test
             byte[] blob = new byte[CkzgLib.Ckzg.BytesPerBlob];
             Array.Fill(blob, fill);
             Transaction source = Build.A.Transaction.WithType(TxType.Blob)
+                .WithMaxFeePerGas(1.GWei).WithMaxPriorityFeePerGas(1.GWei)
                 .WithMaxFeePerBlobGas(1).WithBlobVersionedHashes(1).TestObject;
             source.Signature = new Signature(1, 2, 27);
             RlpReader reader = new(MempoolTxDecoder.Instance.Encode(new MempoolTransaction(source, new ShardBlobNetworkWrapper([blob], [], [], ProofVersion.V0))));
@@ -2328,6 +2330,47 @@ namespace Nethermind.TxPool.Test
             Assert.That(_txPool.GetPendingTransactions().Select(static tx => tx.Transaction), Is.EqualTo(transactions.SkipLast(2)));
         }
 
+        [TestCase(0, true, TestName = "a replacement that leaves the later nonces funded is accepted")]
+        [TestCase(1, false, TestName = "a replacement one wei short of the later nonces is refused")]
+        [TestCase(9 * TxGasLimit * 10, false, TestName = "a replacement that spends the later nonces' balance is refused")]
+        public void should_add_replacement_only_if_txs_with_higher_nonces_stay_funded(int replacementValue, bool accepted)
+        {
+            const int count = 10;
+            const int gasPrice = 10;
+            _txPool = CreatePool();
+            // Pays for the ten transactions and the fee the replacement adds to the first of them.
+            EnsureSenderBalance(TestItem.AddressA, (UInt256)(TxGasLimit * gasPrice * (count + 1)));
+
+            for (int i = 0; i < count; i++)
+            {
+                Transaction tx = Build.A.Transaction
+                    .WithSenderAddress(TestItem.AddressA)
+                    .WithNonce((ulong)i)
+                    .WithGasPrice(gasPrice)
+                    .WithGasLimit(TxGasLimit)
+                    .WithValue(0)
+                    .SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA).TestObject;
+                Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+            }
+
+            Transaction replacement = Build.A.Transaction
+                .WithSenderAddress(TestItem.AddressA)
+                .WithNonce(0)
+                .WithGasPrice(gasPrice * 2)
+                .WithGasLimit(TxGasLimit)
+                .WithValue((UInt256)replacementValue)
+                .SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA).TestObject;
+
+            AcceptTxResult result = _txPool.SubmitTx(replacement, TxHandlingOptions.None);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result, Is.EqualTo(accepted ? AcceptTxResult.Accepted : AcceptTxResult.InsufficientFunds));
+                Assert.That(_txPool.GetPendingTransactionsCount(), Is.EqualTo(count), "no later nonce may be dropped");
+                Assert.That(_txPool.GetPendingTransactions().Any(tx => tx.Hash == replacement.Hash), Is.EqualTo(accepted));
+            }
+        }
+
         [Test]
         public void should_discard_tx_because_of_overflow_of_cumulative_cost_of_this_tx_and_all_txs_with_lower_nonces()
         {
@@ -3179,6 +3222,89 @@ namespace Nethermind.TxPool.Test
             }
         }
 
+        /// <summary>
+        /// Local transactions submitted over RPC are held by the pending pool and by the persistent broadcast pool, which
+        /// share the instances. Replacements make the pending pool rewrite the gas bottleneck of a sender's later
+        /// transactions, which the persistent pool sorts by.
+        /// </summary>
+        [Test]
+        public void Local_tx_spam_with_replacements_does_not_livelock_persistent_broadcast_eviction()
+        {
+            // The Hoodi preset's TxPool.Size, which also caps the persistent broadcast pool.
+            const int capacity = 1024;
+            const int senders = 64;
+            const int operations = 8_000;
+            _txPool = CreatePool(new TxPoolConfig { Size = capacity, GasLimit = TxGasLimit });
+
+            PrivateKey[] keys = TestItem.PrivateKeys[..senders];
+            foreach (PrivateKey key in keys)
+            {
+                EnsureSenderBalance(key.Address, UInt256.MaxValue);
+            }
+
+            Random random = new(1);
+            ulong[] nextNonce = new ulong[senders];
+            Dictionary<(int Sender, ulong Nonce), UInt256> prices = [];
+            int submitted = 0;
+            int accepted = 0;
+            int acceptedReplacements = 0;
+            int acceptedOnceFull = 0;
+            bool persistentPoolFull = false;
+
+            bool completed = TestThread.CompletesWithin(() =>
+            {
+                for (int i = 0; i < operations; i++)
+                {
+                    int sender = random.Next(senders);
+                    ulong nonce;
+                    UInt256 price;
+                    bool replacement = nextNonce[sender] > 0 && random.Next(4) == 0;
+                    if (replacement)
+                    {
+                        // Replace a pending nonce with a fee bump above the 10% the pool requires.
+                        nonce = (ulong)random.Next((int)nextNonce[sender]);
+                        price = prices[(sender, nonce)] * 12 / 10 + 1;
+                    }
+                    else
+                    {
+                        nonce = nextNonce[sender]++;
+                        price = random.Next(1, 100).GWei;
+                    }
+
+                    prices[(sender, nonce)] = price;
+                    Transaction tx = Build.A.Transaction
+                        .WithNonce(nonce)
+                        .WithGasPrice(price)
+                        .SignedAndResolved(_ethereumEcdsa, keys[sender])
+                        .TestObject;
+                    if (_txPool.SubmitTx(tx, TxHandlingOptions.PersistentBroadcast) == AcceptTxResult.Accepted)
+                    {
+                        accepted++;
+                        if (replacement) acceptedReplacements++;
+                        if (persistentPoolFull) acceptedOnceFull++;
+                        else persistentPoolFull = _txPool.GetOwnPendingTransactions().Length == capacity;
+                    }
+
+                    submitted++;
+                }
+            }, TimeSpan.FromSeconds(30));
+
+            if (!completed)
+            {
+                // The livelocked submission holds the pool's locks, so disposing it would hang the teardown too.
+                _txPool = null;
+            }
+
+            Assert.That(completed, Is.True, $"local tx submission livelocked on submission {submitted + 1} of {operations} ({accepted} accepted before it)");
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(persistentPoolFull, Is.True, "the workload never filled the persistent broadcast pool");
+                Assert.That(acceptedOnceFull, Is.GreaterThan(0), "no local tx was accepted into the full persistent broadcast pool");
+                Assert.That(acceptedReplacements, Is.GreaterThan(0), "no same-sender, same-nonce replacement was accepted");
+                Assert.That(_txPool!.GetOwnPendingTransactions(), Has.Length.LessThanOrEqualTo(capacity));
+            }
+        }
+
         [Test]
         public void should_notify_added_peer_of_own_tx_when_we_are_synced([Values(0u, 1u)] uint headNumber) =>
             AssertAnnouncementsToAddedPeer(peerHeadNumber: headNumber, expectedAnnouncements: (int)headNumber);
@@ -3199,6 +3325,30 @@ namespace Nethermind.TxPool.Test
             // Setup leaves the processed head at 9_999_999; the tip carries both the best downloaded block and the peer
             _blockTree.BestKnownNumberOverride = tipNumber;
             AssertAnnouncementsToAddedPeer(peerHeadNumber: tipNumber, expectedAnnouncements);
+        }
+
+        [Test]
+        public void Retry_cache_counts_the_connected_peers()
+        {
+            _txPool = CreatePool();
+
+            RecordingTxPoolPeer peerB = new(TestItem.PublicKeyB);
+            _txPool.AddPeer(new RecordingTxPoolPeer(TestItem.PublicKeyA));
+            _txPool.AddPeer(peerB);
+            _txPool.AddPeer(new RecordingTxPoolPeer(TestItem.PublicKeyB));
+            int connected = _txPool.RetryCache.ConnectedPeers;
+            _txPool.RemovePeer(TestItem.PublicKeyA);
+            _txPool.RemovePeer(TestItem.PublicKeyA);
+            int afterKeyRemoval = _txPool.RetryCache.ConnectedPeers;
+            _txPool.RemovePeer(peerB);
+            _txPool.RemovePeer(peerB);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(connected, Is.EqualTo(2), "a peer added twice counts once");
+                Assert.That(afterKeyRemoval, Is.EqualTo(1), "a peer removed twice counts once");
+                Assert.That(_txPool.RetryCache.ConnectedPeers, Is.EqualTo(0), "a session removed by its peer instance stops counting");
+            }
         }
 
         [Test]
@@ -4432,7 +4582,7 @@ namespace Nethermind.TxPool.Test
                 ? new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecution, target: null, gasLimit: 1_000, UInt256.Zero, Array.Empty<byte>())
                 : new TxFrame(FrameMode.Sender, FrameFlags.None, TestItem.AddressB, gasLimit: 1_000, UInt256.Zero, Array.Empty<byte>());
 
-            AcceptTxResult result = _txPool.SubmitTx(UnrecognizedPrefixFrameTx(trailing), TxHandlingOptions.PersistentBroadcast);
+            AcceptTxResult result = _txPool!.SubmitTx(UnrecognizedPrefixFrameTx(trailing), TxHandlingOptions.PersistentBroadcast);
 
             using (Assert.EnterMultipleScope())
             {
@@ -4703,7 +4853,7 @@ namespace Nethermind.TxPool.Test
             EnsureSenderBalance(TestItem.PrivateKeyA.Address, first.MaxFee);
 
 #pragma warning disable NUnit2045 // Keep transaction admission and its dependent pool state or subsequent admissions fail-fast.
-            Assert.That(_txPool.SubmitTx(first, options), Is.EqualTo(AcceptTxResult.Accepted));
+            Assert.That(_txPool!.SubmitTx(first, options), Is.EqualTo(AcceptTxResult.Accepted));
 #pragma warning restore NUnit2045
             Assert.That(first.PayerAddress, Is.EqualTo(TestItem.PrivateKeyA.Address), "no reservation is taken unless the payer resolves");
 
@@ -5288,7 +5438,7 @@ namespace Nethermind.TxPool.Test
             void ReadForProduction()
             {
                 selected = source!.GetTransactions(head.Header, target, target.GasLimit, filterSource: true).Select(static tx => tx.Transaction).ToArray();
-                differentParent = _txPool.GetPendingForProduction(otherTarget, true, UInt256.Zero).Transactions[sender].Select(static tx => tx.Transaction).ToArray();
+                differentParent = _txPool!.GetPendingForProduction(otherTarget, true, UInt256.Zero).Transactions[sender].Select(static tx => tx.Transaction).ToArray();
                 try { _txPool.GetPendingForProduction(target, false, UInt256.Zero); }
                 catch (InvalidOperationException e) { unfilteredRead = e; }
             }
@@ -5618,7 +5768,7 @@ namespace Nethermind.TxPool.Test
             Assert.That(FrameTxValidation.TryCalculateMaxCost(first, Eip8141Prototype.Instance, out UInt256 maxCost), Is.True);
             EnsureSenderBalance(sponsor, maxCost + maxCost / 2); // fits one tx, not two
 
-            AcceptTxResult firstResult = _txPool.SubmitTx(first, TxHandlingOptions.PersistentBroadcast);
+            AcceptTxResult firstResult = _txPool!.SubmitTx(first, TxHandlingOptions.PersistentBroadcast);
             AcceptTxResult secondResult = _txPool.SubmitTx(second, TxHandlingOptions.PersistentBroadcast);
 
             _txPool.RemoveTransaction(first.Hash);
@@ -5645,7 +5795,7 @@ namespace Nethermind.TxPool.Test
             long budgetExhaustedBefore = Volatile.Read(ref Metrics.FrameTxSimulationsBudgetExhausted);
             long deferredBefore = Volatile.Read(ref Metrics.PendingTransactionsFrameTxSimulationDeferred);
 
-            AcceptTxResult result = _txPool.SubmitTx(tx, local ? TxHandlingOptions.PersistentBroadcast : TxHandlingOptions.None);
+            AcceptTxResult result = _txPool!.SubmitTx(tx, local ? TxHandlingOptions.PersistentBroadcast : TxHandlingOptions.None);
 
             using (Assert.EnterMultipleScope())
             {
@@ -5668,7 +5818,7 @@ namespace Nethermind.TxPool.Test
                 new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, executionGasLimit, UInt256.Zero, Array.Empty<byte>())
             ]);
 
-            AcceptTxResult result = _txPool.SubmitTx(tx, TxHandlingOptions.PersistentBroadcast);
+            AcceptTxResult result = _txPool!.SubmitTx(tx, TxHandlingOptions.PersistentBroadcast);
 
             using (Assert.EnterMultipleScope())
             {
@@ -5690,7 +5840,7 @@ namespace Nethermind.TxPool.Test
             simulator.Simulate(invalidTwin, Arg.Any<bool>(), Arg.Any<bool>(), Arg.Any<CancellationToken>(), Arg.Any<Func<bool>>())
                 .Returns(FrameTxSimulationResult.Reject("contract verifier rejected the proof"));
 
-            AcceptTxResult invalidResult = _txPool.SubmitTx(invalidTwin, TxHandlingOptions.None);
+            AcceptTxResult invalidResult = _txPool!.SubmitTx(invalidTwin, TxHandlingOptions.None);
             AcceptTxResult validResult = _txPool.SubmitTx(valid, TxHandlingOptions.None);
 
             using (Assert.EnterMultipleScope())
@@ -5712,7 +5862,7 @@ namespace Nethermind.TxPool.Test
             simulator.Simulate(deferredTwin, Arg.Any<bool>(), Arg.Any<bool>(), Arg.Any<CancellationToken>(), Arg.Any<Func<bool>>())
                 .Returns(FrameTxSimulationResult.RejectIndeterminate("simulation budget spent"));
 
-            AcceptTxResult deferredResult = _txPool.SubmitTx(deferredTwin, TxHandlingOptions.None);
+            AcceptTxResult deferredResult = _txPool!.SubmitTx(deferredTwin, TxHandlingOptions.None);
             bool twinBytesKnown = _txPool.IsKnown(FrameTxHash.GetFullHash(deferredTwin).ValueHash256);
             AcceptTxResult validResult = _txPool.SubmitTx(valid, TxHandlingOptions.None);
 
@@ -5734,7 +5884,7 @@ namespace Nethermind.TxPool.Test
             IFrameTxPrefixSimulator simulator = CreatePoolWithSimulator(FrameTxSimulationResult.Reject("validation prefix frame reverted"));
             Transaction tx = SignedFrameTx([FrameTxTestFrames.ExpiryAt(ulong.MaxValue, expiryGasLimit), SelfVerifyPrefixFrame()]);
 
-            AcceptTxResult result = _txPool.SubmitTx(tx, TxHandlingOptions.PersistentBroadcast);
+            AcceptTxResult result = _txPool!.SubmitTx(tx, TxHandlingOptions.PersistentBroadcast);
 
             using (Assert.EnterMultipleScope())
             {
@@ -5757,7 +5907,7 @@ namespace Nethermind.TxPool.Test
             Transaction tx = SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD);
             EnsureSenderBalance(TestItem.AddressD, sponsorCoversMaxCost ? MaxCostOf(tx) : MaxCostOf(tx) - 1);
 
-            Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.None),
+            Assert.That(_txPool!.SubmitTx(tx, TxHandlingOptions.None),
                 Is.EqualTo(sponsorCoversMaxCost ? AcceptTxResult.Accepted : AcceptTxResult.FrameTxPayerExposureExceeded));
         }
 
@@ -5778,7 +5928,7 @@ namespace Nethermind.TxPool.Test
             }
             EnsureSenderBalance(TestItem.AddressD, MaxCostOf(tx) - 1);
             object peer = new();
-            PeerValidationShares shares = _txPool.PeerValidationShares!;
+            PeerValidationShares shares = _txPool!.PeerValidationShares!;
 
             AcceptTxResult rejected = ((IRecyclableTxPool)_txPool).SubmitOwnedTx(tx, peer, out _);
             long spentAfterRejection = shares.SpentTicks(peer);
@@ -5806,7 +5956,7 @@ namespace Nethermind.TxPool.Test
                 new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, Eip8038Constants.WarmAccess - 1, UInt256.Zero, Array.Empty<byte>())
             ]);
 
-            AcceptTxResult result = ((IRecyclableTxPool)_txPool).SubmitOwnedTx(tx, peer, out _);
+            AcceptTxResult result = ((IRecyclableTxPool)_txPool!).SubmitOwnedTx(tx, peer, out _);
 
             using (Assert.EnterMultipleScope())
             {
@@ -5825,7 +5975,7 @@ namespace Nethermind.TxPool.Test
             EnsureSenderBalance(tx);
             long discarded = Metrics.PendingTransactionsDiscarded;
 
-            AcceptTxResult result = ((IRecyclableTxPool)_txPool).SubmitOwnedTx(tx, new object(), out _);
+            AcceptTxResult result = ((IRecyclableTxPool)_txPool!).SubmitOwnedTx(tx, new object(), out _);
 
             using (Assert.EnterMultipleScope())
             {
@@ -5841,7 +5991,7 @@ namespace Nethermind.TxPool.Test
                 config: new TxPoolConfig { FrameTxMaxVerifyGas = 0, FrameTxPeerSimulationFairShare = true });
             object spent = new();
             object fresh = new();
-            PeerValidationShares shares = _txPool.PeerValidationShares!;
+            PeerValidationShares shares = _txPool!.PeerValidationShares!;
             shares.HasShare(spent, headGeneration: 0);
             shares.Charge(spent, headGeneration: 0, ticks: long.MaxValue / 2);
             // One gas below its entry charge, so the native shortcut declines it and it is simulated.
@@ -5871,7 +6021,7 @@ namespace Nethermind.TxPool.Test
 
             Transaction tx = SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD);
 
-            Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.InsufficientFunds));
+            Assert.That(_txPool!.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.InsufficientFunds));
         }
 
         [Test]
@@ -5882,7 +6032,7 @@ namespace Nethermind.TxPool.Test
             CreatePoolWithSimulator(FrameTxSimulationResult.Accept(TestItem.PrivateKeyA.Address));
             EnsureSenderBalance(TestItem.PrivateKeyA.Address, UInt256.Zero);
 
-            Assert.That(_txPool.SubmitTx(SelfPayingFrameTx(nonce: 0, feePerGas: 1), TxHandlingOptions.None),
+            Assert.That(_txPool!.SubmitTx(SelfPayingFrameTx(nonce: 0, feePerGas: 1), TxHandlingOptions.None),
                 Is.EqualTo(AcceptTxResult.InsufficientFunds));
         }
 
@@ -5903,7 +6053,7 @@ namespace Nethermind.TxPool.Test
             EnsureSenderBalance(TestItem.PrivateKeyA.Address, rejected ? both - 1 : both);
 
 #pragma warning disable NUnit2045 // Keep transaction admission and its dependent pool state or subsequent admissions fail-fast.
-            Assert.That(_txPool.SubmitTx(first, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+            Assert.That(_txPool!.SubmitTx(first, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
 #pragma warning restore NUnit2045
             Assert.That(_txPool.SubmitTx(second, TxHandlingOptions.None),
                 Is.EqualTo(rejected ? AcceptTxResult.InsufficientFunds : AcceptTxResult.Accepted));
@@ -5925,7 +6075,7 @@ namespace Nethermind.TxPool.Test
             UInt256 both = MaxCostOf(selfPaid) + MaxCostOf(payerless);
             EnsureSenderBalance(TestItem.PrivateKeyA.Address, rejected ? both - 1 : both);
 
-            Assert.That(_txPool.SubmitTx(selfPaid, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+            Assert.That(_txPool!.SubmitTx(selfPaid, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
             SimulatesAs(simulator, FrameTxSimulationResult.Undecided("simulator unavailable"));
 
 #pragma warning disable NUnit2045 // Keep transaction admission and its dependent pool state or subsequent admissions fail-fast.
@@ -5950,7 +6100,7 @@ namespace Nethermind.TxPool.Test
             UInt256 product = tx.MaxFeePerGas * (UInt256)tx.GasLimit;
             EnsureSenderBalance(TestItem.PrivateKeyA.Address, priced);
 
-            Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+            Assert.That(_txPool!.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
 
             EnsureSenderBalance(TestItem.PrivateKeyA.Address, evicted ? product : priced);
             await RaiseBlockAddedToMainAndWaitForNewHead(Build.A.Block.WithNumber(1).TestObject);
@@ -5987,7 +6137,7 @@ namespace Nethermind.TxPool.Test
             Transaction tx = SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD, nonceKeys: keyedNonce ? [UInt256.One] : null);
             EnsureSenderBalance(TestItem.AddressD, UInt256.MaxValue);
 
-            Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+            Assert.That(_txPool!.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
 
             await RaiseBlockAddedToMainAndWaitForNewHead(Build.A.Block.WithNumber(1).TestObject);
 
@@ -6008,7 +6158,7 @@ namespace Nethermind.TxPool.Test
             EnsureSenderBalance(TestItem.PrivateKeyA.Address, UInt256.MaxValue);
             EnsureSenderBalance(TestItem.AddressD, UInt256.MaxValue);
 
-            Assert.That(_txPool.SubmitTx(SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD), TxHandlingOptions.None),
+            Assert.That(_txPool!.SubmitTx(SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD), TxHandlingOptions.None),
                 Is.EqualTo(AcceptTxResult.Accepted));
 
             SimulatesAs(simulator, FrameTxSimulationResult.Reject("prefix reverts"));
@@ -6035,7 +6185,7 @@ namespace Nethermind.TxPool.Test
             Assert.That(FrameTxValidation.TryCalculateMaxCost(next, Eip8141Prototype.Instance, out UInt256 oneTx), Is.True);
             EnsureSenderBalance(TestItem.AddressD, oneTx);
 
-            Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+            Assert.That(_txPool!.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
 
             SimulatesAs(simulator, FrameTxSimulationResult.Accept(TestItem.AddressF));
             await RaiseBlockAddedToMainAndWaitForNewHead(Build.A.Block.WithNumber(1).TestObject);
@@ -6115,7 +6265,7 @@ namespace Nethermind.TxPool.Test
             IFrameTxPrefixSimulator simulator = CreatePoolWithSimulator(FrameTxSimulationResult.Accept(TestItem.AddressD, DelegatingCodeDependency));
             EnsureSenderBalance(TestItem.PrivateKeyA.Address, UInt256.MaxValue);
             EnsureSenderBalance(TestItem.AddressD, UInt256.MaxValue);
-            Assert.That(_txPool.SubmitTx(SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD), TxHandlingOptions.None),
+            Assert.That(_txPool!.SubmitTx(SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD), TxHandlingOptions.None),
                 Is.EqualTo(AcceptTxResult.Accepted));
 
             // A baseline head first, so the following change list is trusted as complete.
@@ -6138,7 +6288,7 @@ namespace Nethermind.TxPool.Test
             IFrameTxPrefixSimulator simulator = CreatePoolWithSimulator(FrameTxSimulationResult.Accept(TestItem.AddressD));
             EnsureSenderBalance(TestItem.PrivateKeyA.Address, UInt256.MaxValue);
             EnsureSenderBalance(TestItem.AddressD, UInt256.MaxValue);
-            Assert.That(_txPool.SubmitTx(SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD), TxHandlingOptions.None),
+            Assert.That(_txPool!.SubmitTx(SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD), TxHandlingOptions.None),
                 Is.EqualTo(AcceptTxResult.Accepted));
 
             SimulatesAs(simulator, FrameTxSimulationResult.Accept(TestItem.AddressD, DelegatingCodeDependency));
@@ -6190,7 +6340,7 @@ namespace Nethermind.TxPool.Test
             EnsureSenderBalance(TestItem.PrivateKeyB.Address, UInt256.MaxValue);
             Transaction replaced = SponsoredFrameTx(TestItem.PrivateKeyA, Paymasters[0]);
 #pragma warning disable NUnit2045 // Keep transaction admission and its dependent pool state or subsequent admissions fail-fast.
-            Assert.That(_txPool.SubmitTx(replaced, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+            Assert.That(_txPool!.SubmitTx(replaced, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
 #pragma warning restore NUnit2045
             Assert.That(_txPool.SubmitTx(SponsoredFrameTx(TestItem.PrivateKeyB, Paymasters[1]), TxHandlingOptions.None),
                 Is.EqualTo(AcceptTxResult.FrameTxCodeDependencyLimitReached), "the only slot must be taken");
@@ -6222,7 +6372,7 @@ namespace Nethermind.TxPool.Test
             foreach (PrivateKey sender in senders) EnsureSenderBalance(sender.Address, UInt256.MaxValue);
             Transaction holder = SponsoredFrameTx(TestItem.PrivateKeyA, Paymasters[0]);
 #pragma warning disable NUnit2045 // Keep transaction admission and its dependent pool state or subsequent admissions fail-fast.
-            Assert.That(_txPool.SubmitTx(holder, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+            Assert.That(_txPool!.SubmitTx(holder, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
 #pragma warning restore NUnit2045
             Assert.That(_txPool.SubmitTx(SponsoredFrameTx(TestItem.PrivateKeyB, Paymasters[1]), TxHandlingOptions.None),
                 Is.EqualTo(AcceptTxResult.FrameTxCodeDependencyLimitReached), "the only slot must be taken");
@@ -6342,12 +6492,12 @@ namespace Nethermind.TxPool.Test
             ];
             using FrameTxPrefixSimulator simulator = CreatePoolWithEvmSimulator(Eip8151And8298SpecProvider(), accounts);
 
-            AcceptTxResult[] fillerResults = Array.ConvertAll(fillers[..^1], filler => _txPool.SubmitTx(OpaqueFrameTx(filler), TxHandlingOptions.None));
+            AcceptTxResult[] fillerResults = Array.ConvertAll(fillers[..^1], filler => _txPool!.SubmitTx(OpaqueFrameTx(filler), TxHandlingOptions.None));
 
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(fillerResults, Is.All.EqualTo(AcceptTxResult.Accepted));
-                Assert.That(_txPool.SubmitTx(OpaqueFrameTx(TestItem.AddressA, paymaster), TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+                Assert.That(_txPool!.SubmitTx(OpaqueFrameTx(TestItem.AddressA, paymaster), TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
                 Assert.That(_txPool.SubmitTx(OpaqueFrameTx(fillers[^1]), TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.FrameTxCodeDependencyLimitReached));
             }
         }
@@ -6364,7 +6514,7 @@ namespace Nethermind.TxPool.Test
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(_txPool.SubmitTx(OpaqueFrameTx(TestItem.AddressA), TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+                Assert.That(_txPool!.SubmitTx(OpaqueFrameTx(TestItem.AddressA), TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
                 Assert.That(_txPool.SubmitTx(OpaqueFrameTx(TestItem.AddressB), TxHandlingOptions.None),
                     Is.EqualTo(withheld ? AcceptTxResult.Accepted : AcceptTxResult.FrameTxCodeDependencyLimitReached));
             }
@@ -6383,7 +6533,7 @@ namespace Nethermind.TxPool.Test
             List<(Address, byte[])> accounts = [(TestItem.AddressA, senderCode), .. helpers.Select(helper => (helper, helperCode))];
             using FrameTxPrefixSimulator simulator = CreatePoolWithEvmSimulator(Eip8151And8298SpecProvider(), accounts);
 
-            AcceptTxResult result = _txPool.SubmitTx(OpaqueFrameTx(TestItem.AddressA), TxHandlingOptions.None);
+            AcceptTxResult result = _txPool!.SubmitTx(OpaqueFrameTx(TestItem.AddressA), TxHandlingOptions.None);
 
             using (Assert.EnterMultipleScope())
             {
@@ -6413,7 +6563,7 @@ namespace Nethermind.TxPool.Test
             ];
             using FrameTxPrefixSimulator simulator = CreatePoolWithEvmSimulator(Eip8151And8298SpecProvider(), accounts, maxPendingPerCode: 1);
 
-            AcceptTxResult first = _txPool.SubmitTx(OpaqueFrameTx(TestItem.AddressA, paymaster1), TxHandlingOptions.None);
+            AcceptTxResult first = _txPool!.SubmitTx(OpaqueFrameTx(TestItem.AddressA, paymaster1), TxHandlingOptions.None);
             AcceptTxResult samePaymaster = _txPool.SubmitTx(OpaqueFrameTx(TestItem.AddressB, paymaster1), TxHandlingOptions.None);
             AcceptTxResult secondPaymasterSameDelegate = _txPool.SubmitTx(OpaqueFrameTx(TestItem.AddressC, paymaster2), TxHandlingOptions.None);
 
@@ -6598,7 +6748,7 @@ namespace Nethermind.TxPool.Test
             EnsureSenderBalance(TestItem.AddressD, UInt256.MaxValue);
 
             Transaction tx = SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD);
-            Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+            Assert.That(_txPool!.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
 
             SimulatesAs(simulator, FrameTxSimulationResult.Accept(TestItem.AddressF));
             Block first = Build.A.Block.WithNumber(1).TestObject;
@@ -6630,7 +6780,7 @@ namespace Nethermind.TxPool.Test
             EnsureSenderBalance(TestItem.AddressD, UInt256.MaxValue);
 
             Transaction tx = SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD, deadline: 9_000_000);
-            Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+            Assert.That(_txPool!.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
 
             // A sequential baseline first, so the following change list is trusted as complete.
             Block parent = Build.A.Block.WithNumber(1).TestObject;
@@ -6659,7 +6809,7 @@ namespace Nethermind.TxPool.Test
             EnsureSenderBalance(TestItem.PrivateKeyA.Address, UInt256.MaxValue);
             EnsureSenderBalance(TestItem.AddressD, UInt256.MaxValue);
 
-            _txPool.SubmitTx(SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD), TxHandlingOptions.None);
+            _txPool!.SubmitTx(SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD), TxHandlingOptions.None);
 
             SimulatesAs(simulator, FrameTxSimulationResult.RejectTimedOut("timed out"));
             Block first = Build.A.Block.WithNumber(1).TestObject;
@@ -6684,7 +6834,7 @@ namespace Nethermind.TxPool.Test
             EnsureSenderBalance(TestItem.PrivateKeyA.Address, UInt256.MaxValue);
             EnsureSenderBalance(TestItem.AddressD, UInt256.MaxValue);
 
-            _txPool.SubmitTx(SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD), TxHandlingOptions.None);
+            _txPool!.SubmitTx(SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD), TxHandlingOptions.None);
 
             SimulatesAs(simulator, FrameTxSimulationResult.RejectIndeterminate("budget exhausted"));
             Block first = Build.A.Block.WithNumber(1).TestObject;
@@ -6915,7 +7065,7 @@ namespace Nethermind.TxPool.Test
             EnsureSenderBalance(TestItem.PrivateKeyA.Address, UInt256.MaxValue);
             EnsureSenderBalance(TestItem.AddressD, UInt256.MaxValue);
 
-            _txPool.SubmitTx(SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD), TxHandlingOptions.None);
+            _txPool!.SubmitTx(SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD), TxHandlingOptions.None);
 
             SimulatesAs(simulator, FrameTxSimulationResult.RejectIndeterminate("budget exhausted"));
             await RaiseBlockAddedToMainAndWaitForNewHead(Build.A.Block.WithNumber(1).TestObject);
@@ -6937,7 +7087,7 @@ namespace Nethermind.TxPool.Test
             Assert.That(FrameTxValidation.TryCalculateMaxCost(next, Eip8141Prototype.Instance, out UInt256 oneTx), Is.True);
             EnsureSenderBalance(TestItem.AddressD, oneTx);
 
-            _txPool.SubmitTx(evicted, TxHandlingOptions.None);
+            _txPool!.SubmitTx(evicted, TxHandlingOptions.None);
 
             SimulatesAs(simulator, FrameTxSimulationResult.Reject("prefix reverts"));
             await RaiseBlockAddedToMainAndWaitForNewHead(Build.A.Block.WithNumber(1).TestObject);
@@ -6992,10 +7142,10 @@ namespace Nethermind.TxPool.Test
             EnsureSenderBalance(TestItem.AddressD, UInt256.MaxValue);
             Transaction tx = SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD);
             IMessageHandler<PooledTransactionRequestMessage> peer = Substitute.For<IMessageHandler<PooledTransactionRequestMessage>>();
-            if (announced) Assert.That(_txPool.NotifyAboutTx(FrameTxHash.GetFullHash(tx), peer), Is.EqualTo(AnnounceResult.RequestRequired));
+            if (announced) Assert.That(_txPool!.NotifyAboutTx(FrameTxHash.GetFullHash(tx), peer), Is.EqualTo(AnnounceResult.RequestRequired));
 
 #pragma warning disable NUnit2045 // Keep transaction admission and its dependent pool state or subsequent admissions fail-fast.
-            Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.FrameSimulationDeferred));
+            Assert.That(_txPool!.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.FrameSimulationDeferred));
 #pragma warning restore NUnit2045
             Hash256 knownHash = FrameTxHash.GetFullHash(tx);
             Assert.That(_txPool.IsKnown(knownHash), Is.EqualTo(!(yielded && announced)));
@@ -7099,7 +7249,7 @@ namespace Nethermind.TxPool.Test
             EnsureSenderBalance(TestItem.AddressD, UInt256.MaxValue);
             Transaction tx = SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD);
 
-            Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.FrameSimulationDeferred));
+            Assert.That(_txPool!.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.FrameSimulationDeferred));
             for (int resend = 0; resend < 3; resend++)
             {
                 Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.AlreadyKnown));
@@ -7113,6 +7263,31 @@ namespace Nethermind.TxPool.Test
                 Assert.That(simulator.ReceivedCalls().Count(static c => c.GetMethodInfo().Name == nameof(IFrameTxPrefixSimulator.Simulate)), Is.EqualTo(1));
                 Assert.That(_txPool.NotifyAboutTx(FrameTxHash.GetFullHash(tx), peer), Is.EqualTo(AnnounceResult.RequestRequired));
             }
+        }
+
+        [Test]
+        public async Task Locally_unsent_transaction_retries_through_the_original_announcer()
+        {
+            _txPool = CreatePool();
+            FieldInfo retryField = typeof(TxPool).GetField("_retryCache", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            await ((RetryCache<PooledTransactionRequestMessage, ValueHash256>)retryField.GetValue(_txPool)!).DisposeAsync();
+            ManualTimeProvider clock = new();
+            RetryCache<PooledTransactionRequestMessage, ValueHash256> cache = new(LimboLogs.Instance, clock, timeoutMs: 500);
+            retryField.SetValue(_txPool, cache);
+            IMessageHandler<PooledTransactionRequestMessage> source = Substitute.For<IMessageHandler<PooledTransactionRequestMessage>>();
+            ValueHash256 hash = TestItem.KeccakA.ValueHash256;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(_txPool.NotifyAboutTx(in hash, source), Is.EqualTo(AnnounceResult.RequestRequired));
+                Assert.That(_txPool.TryDeferTransactionRequest(in hash, source), Is.True);
+                Assert.That(_txPool.NotifyAboutTx(in hash, source), Is.EqualTo(AnnounceResult.Delayed));
+            }
+
+            clock.Advance(TimeSpan.FromMilliseconds(500));
+            cache.ProcessRetryTick();
+            source.Received(1).HandleMessage(Arg.Is<PooledTransactionRequestMessage>(request => request.TxHash == hash));
+            cache.Received(in hash);
+            Assert.That(_txPool.TryDeferTransactionRequest(in hash, source), Is.False);
         }
 
         // Asserts against the shared preemption counter, so it runs from TxPoolProcessWideStateTests.
@@ -7154,7 +7329,7 @@ namespace Nethermind.TxPool.Test
             EnsureSenderBalance(TestItem.PrivateKeyA.Address, UInt256.MaxValue);
             EnsureSenderBalance(TestItem.AddressD, UInt256.MaxValue);
 
-            _txPool.SubmitTx(SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD), TxHandlingOptions.None);
+            _txPool!.SubmitTx(SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD), TxHandlingOptions.None);
 
             SimulatesAs(simulator, FrameTxSimulationResult.Reject("payer over its exposure"));
             await RaiseBlockAddedToMainAndWaitForNewHead(Build.A.Block.WithNumber(1).TestObject);
@@ -7173,7 +7348,7 @@ namespace Nethermind.TxPool.Test
             EnsureSenderBalance(TestItem.PrivateKeyA.Address, UInt256.MaxValue);
             EnsureSenderBalance(TestItem.AddressD, UInt256.MaxValue);
 
-            _txPool.SubmitTx(SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD), TxHandlingOptions.None);
+            _txPool!.SubmitTx(SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD), TxHandlingOptions.None);
 
             byte[] delegation = [.. Eip7702Constants.DelegationHeader, .. TestItem.AddressC.Bytes];
             _stateProvider.InsertCode(TestItem.PrivateKeyA.Address, delegation, Eip8141Prototype.Instance);
@@ -7199,7 +7374,7 @@ namespace Nethermind.TxPool.Test
             EnsureSenderBalance(TestItem.PrivateKeyA.Address, UInt256.MaxValue);
             EnsureSenderBalance(TestItem.AddressD, UInt256.MaxValue);
 
-            _txPool.SubmitTx(SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD), TxHandlingOptions.None);
+            _txPool!.SubmitTx(SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD), TxHandlingOptions.None);
 
             SimulatesAs(simulator, FrameTxSimulationResult.Reject("prefix reverts"));
             Block block = Build.A.Block.WithNumber(1).TestObject;
@@ -7216,7 +7391,7 @@ namespace Nethermind.TxPool.Test
             EnsureSenderBalance(TestItem.PrivateKeyA.Address, UInt256.MaxValue);
             EnsureSenderBalance(TestItem.AddressD, UInt256.MaxValue);
 
-            _txPool.SubmitTx(SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD), TxHandlingOptions.None);
+            _txPool!.SubmitTx(SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD), TxHandlingOptions.None);
 
             // A change list is trusted to describe everything that moved only after a sequential baseline.
             Block parent = Build.A.Block.WithNumber(1).TestObject;
@@ -7257,7 +7432,7 @@ namespace Nethermind.TxPool.Test
             EnsureSenderBalance(TestItem.AddressD, totalCost);
             foreach (Transaction tx in sponsored)
             {
-                Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+                Assert.That(_txPool!.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
             }
 
             if (gainsCode) _stateProvider.InsertCode([0x60, 0x01, 0x60, 0x00, 0x60, 0x00, 0xaa, 0x00], TestItem.AddressD);
@@ -7266,7 +7441,7 @@ namespace Nethermind.TxPool.Test
             head.AccountChanges = new ArrayPoolList<AddressAsKey>(1) { TestItem.AddressD };
             await RaiseBlockAddedToMainAndWaitForNewHead(head);
 
-            MempoolTransaction[] pending = _txPool.GetPendingTransactions();
+            MempoolTransaction[] pending = _txPool!.GetPendingTransactions();
             int expectedCount = gainsCode ? Eip8141Constants.MaxPendingTxsUsingNonCanonicalPaymaster : sponsored.Length;
             Assert.That(pending, Has.Length.EqualTo(expectedCount));
             if (!gainsCode) return;
@@ -7299,7 +7474,7 @@ namespace Nethermind.TxPool.Test
             Transaction second = SponsoredFrameTx(TestItem.PrivateKeyB, TestItem.PrivateKeyD);
             Transaction third = SponsoredFrameTx(TestItem.PrivateKeyC, TestItem.PrivateKeyD);
 
-            AcceptTxResult firstResult = _txPool.SubmitTx(first, TxHandlingOptions.PersistentBroadcast);
+            AcceptTxResult firstResult = _txPool!.SubmitTx(first, TxHandlingOptions.PersistentBroadcast);
             AcceptTxResult secondResult = _txPool.SubmitTx(second, TxHandlingOptions.PersistentBroadcast);
 
             _txPool.RemoveTransaction(first.Hash);
@@ -7337,7 +7512,7 @@ namespace Nethermind.TxPool.Test
 
             AcceptTxResult[] results = new AcceptTxResult[sponsored.Length];
 
-            Parallel.For(0, sponsored.Length, i => results[i] = _txPool.SubmitTx(sponsored[i], TxHandlingOptions.PersistentBroadcast));
+            Parallel.For(0, sponsored.Length, i => results[i] = _txPool!.SubmitTx(sponsored[i], TxHandlingOptions.PersistentBroadcast));
 
             int accepted = 0;
             foreach (AcceptTxResult result in results)
@@ -7360,7 +7535,7 @@ namespace Nethermind.TxPool.Test
             Transaction baseline = SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD);
             Transaction additional = SponsoredFrameTx(TestItem.PrivateKeyC, TestItem.PrivateKeyD);
 
-            AcceptTxResult baselineResult = _txPool.SubmitTx(baseline, TxHandlingOptions.None);
+            AcceptTxResult baselineResult = _txPool!.SubmitTx(baseline, TxHandlingOptions.None);
             AcceptTxResult withoutWidth = _txPool.SubmitTx(SponsoredFrameTx(TestItem.PrivateKeyB, TestItem.PrivateKeyD), TxHandlingOptions.None);
             int simulations = simulator.ReceivedCalls().Count(static c => c.GetMethodInfo().Name == nameof(IFrameTxPrefixSimulator.Simulate));
             _frameTxWidthLedger.EarnWidthOnFinalization(Build.A.Block.WithTransactions(baseline).TestObject, [new TxReceipt { Payer = TestItem.PrivateKeyD.Address, GasUsed = (ulong)WidthChargeOf(additional, Eip8141Prototype.Instance) }]);
@@ -7388,7 +7563,7 @@ namespace Nethermind.TxPool.Test
             Transaction additional = SponsoredFrameTx(TestItem.PrivateKeyB, TestItem.PrivateKeyD);
             _frameTxWidthLedger.EarnWidthOnFinalization(Build.A.Block.WithTransactions(baseline).TestObject, [new TxReceipt { Payer = TestItem.PrivateKeyD.Address, GasUsed = (ulong)(WidthChargeOf(additional, Eip8141Prototype.Instance) * 2) }]);
 #pragma warning disable NUnit2045 // Keep transaction admission and its dependent pool state or subsequent admissions fail-fast.
-            Assert.That(_txPool.SubmitTx(baseline, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+            Assert.That(_txPool!.SubmitTx(baseline, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
 #pragma warning restore NUnit2045
             Assert.That(_txPool.SubmitTx(additional, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
 
@@ -7421,7 +7596,7 @@ namespace Nethermind.TxPool.Test
             UInt256 charge = WidthChargeOf(additional, Eip8141Prototype.Instance);
             _frameTxWidthLedger.EarnWidthOnFinalization(Build.A.Block.WithTransactions(baseline).TestObject, [new TxReceipt { Payer = TestItem.PrivateKeyD.Address, GasUsed = (ulong)(charge * 2) }]);
 #pragma warning disable NUnit2045 // Keep transaction admission and its dependent pool state or subsequent admissions fail-fast.
-            Assert.That(_txPool.SubmitTx(baseline, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+            Assert.That(_txPool!.SubmitTx(baseline, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
 #pragma warning restore NUnit2045
             Assert.That(_txPool.SubmitTx(additional, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
 
@@ -7444,7 +7619,7 @@ namespace Nethermind.TxPool.Test
             UInt256 charge = WidthChargeOf(additional);
             _frameTxWidthLedger.EarnWidthOnFinalization(Build.A.Block.WithTransactions(baseline).TestObject, [new TxReceipt { Payer = TestItem.PrivateKeyD.Address, GasUsed = (ulong)(charge * 2) }]);
 #pragma warning disable NUnit2045 // Keep transaction admission and its dependent pool state or subsequent admissions fail-fast.
-            Assert.That(_txPool.SubmitTx(baseline, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+            Assert.That(_txPool!.SubmitTx(baseline, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
 #pragma warning restore NUnit2045
             Assert.That(_txPool.SubmitTx(additional, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
 
@@ -7472,7 +7647,7 @@ namespace Nethermind.TxPool.Test
             Transaction additional = SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD, nonceKeys: [(UInt256)2]);
             UInt256 charge = WidthChargeOf(additional);
             _frameTxWidthLedger.EarnWidthOnFinalization(Build.A.Block.WithTransactions(SponsoredFrameTx(TestItem.PrivateKeyB, TestItem.PrivateKeyD)).TestObject, [new TxReceipt { Payer = TestItem.PrivateKeyD.Address, GasUsed = (ulong)charge }]);
-            Assert.That(_txPool.SubmitTx(baseline, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+            Assert.That(_txPool!.SubmitTx(baseline, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
 
             AcceptTxResult result = _txPool.SubmitTx(additional, TxHandlingOptions.None);
 
@@ -7491,7 +7666,7 @@ namespace Nethermind.TxPool.Test
             SimulatesAs(simulator, FrameTxSimulationResult.Accept(TestItem.AddressE));
             EnsureSenderBalance(TestItem.AddressE, UInt256.MaxValue);
 #pragma warning disable NUnit2045 // Keep transaction admission and its dependent pool state or subsequent admissions fail-fast.
-            Assert.That(_txPool.SubmitTx(SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyE), TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+            Assert.That(_txPool!.SubmitTx(SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyE), TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
 #pragma warning restore NUnit2045
             Assert.That(_txPool.SubmitTx(SponsoredFrameTx(TestItem.PrivateKeyB, TestItem.PrivateKeyE), TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
 
@@ -7505,7 +7680,7 @@ namespace Nethermind.TxPool.Test
         {
             CreatePoolWithPaymasterWidth(new TestSpecProvider(Eip8141Prototype.Instance), TestItem.PrivateKeyA);
             Transaction sponsored = SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD);
-            Thread remover = new(() => _txPool.RemoveTransaction(sponsored.Hash));
+            Thread remover = new(() => _txPool!.RemoveTransaction(sponsored.Hash));
             bool removerQueuedOnThePoolLock = false;
             PendingPool().Inserted += (_, _) =>
             {
@@ -7513,7 +7688,7 @@ namespace Nethermind.TxPool.Test
                 removerQueuedOnThePoolLock = SpinWait.SpinUntil(() => remover.ThreadState.HasFlag(ThreadState.WaitSleepJoin), TimeSpan.FromSeconds(30));
             };
 
-            AcceptTxResult result = _txPool.SubmitTx(sponsored, TxHandlingOptions.None);
+            AcceptTxResult result = _txPool!.SubmitTx(sponsored, TxHandlingOptions.None);
             remover.Join();
 
             using (Assert.EnterMultipleScope())
@@ -7541,7 +7716,7 @@ namespace Nethermind.TxPool.Test
             Transaction additional = SponsoredFrameTx(TestItem.PrivateKeyB, TestItem.PrivateKeyD);
             _frameTxWidthLedger.EarnWidthOnFinalization(Build.A.Block.WithTransactions(baseline).TestObject, [new TxReceipt { Payer = TestItem.PrivateKeyD.Address, GasUsed = (ulong)(WidthChargeOf(additional, Eip8141Prototype.Instance) * 3) }]);
 #pragma warning disable NUnit2045 // Keep transaction admission and its dependent pool state or subsequent admissions fail-fast.
-            Assert.That(_txPool.SubmitTx(baseline, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+            Assert.That(_txPool!.SubmitTx(baseline, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
 #pragma warning restore NUnit2045
             Assert.That(_txPool.SubmitTx(additional, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
 
@@ -7578,7 +7753,7 @@ namespace Nethermind.TxPool.Test
             _frameTxWidthLedger.EarnWidthOnFinalization(Build.A.Block.WithTransactions(sponsored[0]).TestObject, [new TxReceipt { Payer = TestItem.PrivateKeyD.Address, GasUsed = (ulong)earned }]);
 
             using Barrier start = new(submissions);
-            AcceptTxResult[] results = SubmitTogether(start, i => _txPool.SubmitTx(sponsored[i], TxHandlingOptions.None));
+            AcceptTxResult[] results = SubmitTogether(start, i => _txPool!.SubmitTx(sponsored[i], TxHandlingOptions.None));
 
             using (Assert.EnterMultipleScope())
             {
@@ -7587,7 +7762,7 @@ namespace Nethermind.TxPool.Test
                 UInt256 acceptedTotal = acceptedCharges.Aggregate(UInt256.Zero, static (sum, charge) => sum + charge);
                 Assert.That(results.Count(static r => r == AcceptTxResult.Accepted), Is.EqualTo(1 + covered));
                 Assert.That(results.Count(static r => r == AcceptTxResult.PaymasterWidthUnmet), Is.EqualTo(submissions - 1 - covered));
-                Assert.That(_txPool.GetPendingTransactionsCount(), Is.EqualTo(1 + covered));
+                Assert.That(_txPool!.GetPendingTransactionsCount(), Is.EqualTo(1 + covered));
                 Assert.That(simulator.ReceivedCalls().Count(static c => c.GetMethodInfo().Name == nameof(IFrameTxPrefixSimulator.Simulate)), Is.EqualTo(1 + covered), "paymaster width bounds the prefixes simulated at once");
                 Assert.That(left, Is.LessThan(charges.Min()), "no refusal left width that covered it");
                 Assert.That(acceptedCharges.Any(baseline => earned - left == acceptedTotal - baseline), Is.True, "every admission but the baseline spent exactly its charge");
@@ -7606,7 +7781,7 @@ namespace Nethermind.TxPool.Test
             EnsureSenderBalance(TestItem.AddressD, UInt256.MaxValue);
             _stateProvider.InsertCode([0x60, 0x00], TestItem.AddressD);
 
-            AcceptTxResult rejected = _txPool.SubmitTx(SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD), TxHandlingOptions.PersistentBroadcast);
+            AcceptTxResult rejected = _txPool!.SubmitTx(SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD), TxHandlingOptions.PersistentBroadcast);
 
             SimulatesAs(simulator, FrameTxSimulationResult.Accept(TestItem.AddressD));
             AcceptTxResult afterRelease = _txPool.SubmitTx(SponsoredFrameTx(TestItem.PrivateKeyB, TestItem.PrivateKeyD), TxHandlingOptions.PersistentBroadcast);
@@ -7699,7 +7874,7 @@ namespace Nethermind.TxPool.Test
             EnsureSenderBalance(TestItem.AddressD, UInt256.MaxValue);
 
             Transaction tx = SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD);
-            AcceptTxResult result = _txPool.SubmitTx(tx, TxHandlingOptions.PersistentBroadcast);
+            AcceptTxResult result = _txPool!.SubmitTx(tx, TxHandlingOptions.PersistentBroadcast);
 
             using (Assert.EnterMultipleScope())
             {
@@ -7711,8 +7886,8 @@ namespace Nethermind.TxPool.Test
         [Test]
         public void Frame_transaction_payer_reservation_is_taken_through_the_pool_and_released_on_removal()
         {
-            // BalanceTooLowFilter sums only nonces below tx.Nonce, so a same-nonce replacement is the one
-            // shape reaching the exposure gate here.
+            // With a single pending nonce, a same-nonce replacement is the one shape reaching the exposure
+            // gate here.
             _txPool = CreatePool(null, new TestSpecProvider(Eip8141Prototype.Instance));
 
             Transaction first = SelfPayingFrameTx(nonce: 0, feePerGas: 6);
@@ -7813,7 +7988,7 @@ namespace Nethermind.TxPool.Test
 
             Transaction bump = SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD, feePerGas: 2.GWei);
 
-            AcceptTxResult admitted = _txPool.SubmitTx(SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD), TxHandlingOptions.None);
+            AcceptTxResult admitted = _txPool!.SubmitTx(SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD), TxHandlingOptions.None);
             AcceptTxResult replaced = _txPool.SubmitTx(bump, TxHandlingOptions.None);
             // One pending, so the sponsor is still at the cap: another sender must be turned away.
             AcceptTxResult whileHeld = _txPool.SubmitTx(SponsoredFrameTx(TestItem.PrivateKeyB, TestItem.PrivateKeyD), TxHandlingOptions.None);
@@ -7848,7 +8023,7 @@ namespace Nethermind.TxPool.Test
             EnsureSenderBalance(TestItem.PrivateKeyA.Address, MaxCostOf(selfPaying));
 
 #pragma warning disable NUnit2045 // Keep transaction admission and its dependent pool state or subsequent admissions fail-fast.
-            Assert.That(_txPool.SubmitTx(selfPaying, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+            Assert.That(_txPool!.SubmitTx(selfPaying, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
 #pragma warning restore NUnit2045
             Assert.That(_txPool.SubmitTx(SponsoredFrameTx(TestItem.PrivateKeyB, TestItem.PrivateKeyD), TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
 
@@ -7991,7 +8166,7 @@ namespace Nethermind.TxPool.Test
             Transaction first = SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD, nonceKeys: [(UInt256)1]);
             Transaction second = SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD, nonceKeys: [(UInt256)2]);
 
-            AcceptTxResult firstResult = _txPool.SubmitTx(first, TxHandlingOptions.PersistentBroadcast);
+            AcceptTxResult firstResult = _txPool!.SubmitTx(first, TxHandlingOptions.PersistentBroadcast);
             AcceptTxResult secondResult = _txPool.SubmitTx(second, TxHandlingOptions.PersistentBroadcast);
 
             using (Assert.EnterMultipleScope())
@@ -9130,7 +9305,8 @@ namespace Nethermind.TxPool.Test
             ITxValidator? specChangeTxValidator = null,
             IFrameTxPrefixSimulator? frameTxPrefixSimulator = null,
             IStateHeaderProvider? stateHeaderProvider = null,
-            ITxValidator? txValidator = null)
+            ITxValidator? txValidator = null,
+            Func<ProofVersion, IBlobProofsManager>? proofsManager = null)
         {
             specProvider ??= MainnetSpecProvider.Instance;
             ITransactionComparerProvider transactionComparerProvider =
@@ -9160,7 +9336,10 @@ namespace Nethermind.TxPool.Test
                 incomingTxFilter is null ? null : [incomingTxFilter],
                 thereIsPriorityContract,
                 frameTxPrefixSimulator,
-                stateHeaderProvider);
+                stateHeaderProvider)
+            {
+                ProofsManager = proofsManager ?? IBlobProofsManager.For
+            };
         }
 
         private ITxPoolPeer GetPeer(PublicKey publicKey)
@@ -9190,7 +9369,7 @@ namespace Nethermind.TxPool.Test
 
             foreach (Transaction transaction in transactions)
             {
-                _txPool.SubmitTx(transaction, TxHandlingOptions.PersistentBroadcast);
+                _txPool!.SubmitTx(transaction, TxHandlingOptions.PersistentBroadcast);
             }
 
             return transactions;
@@ -9199,7 +9378,7 @@ namespace Nethermind.TxPool.Test
         private Transaction AddTransactionToPool(bool isOwn = true)
         {
             Transaction transaction = GetTransaction(TestItem.PrivateKeyA, Address.Zero);
-            _txPool.SubmitTx(transaction, isOwn ? TxHandlingOptions.PersistentBroadcast : TxHandlingOptions.None);
+            _txPool!.SubmitTx(transaction, isOwn ? TxHandlingOptions.PersistentBroadcast : TxHandlingOptions.None);
             return transaction;
         }
 
@@ -9207,7 +9386,7 @@ namespace Nethermind.TxPool.Test
         {
             foreach (Transaction transaction in transactions)
             {
-                _txPool.RemoveTransaction(transaction.Hash);
+                _txPool!.RemoveTransaction(transaction.Hash);
             }
         }
 
@@ -9412,7 +9591,7 @@ namespace Nethermind.TxPool.Test
         private void EnsureSenderBalance(Address address, UInt256 balance) => _stateProvider.CreateAccount(address, balance);
 
         private MempoolTransaction? Pooled(Transaction transaction) =>
-            _txPool.TryGetPendingTransaction(transaction.Hash!, out MempoolTransaction? pooled) ? pooled : null;
+            _txPool!.TryGetPendingTransaction(transaction.Hash!, out MempoolTransaction? pooled) ? pooled : null;
 
         private Transaction GetTransaction(ulong nonce, ulong gasLimit, UInt256 gasPrice, Address to, byte[] data,
             PrivateKey privateKey)
@@ -9426,7 +9605,7 @@ namespace Nethermind.TxPool.Test
                 .TestObject;
 
         private void AssertRevalidatedForHead() =>
-            Assert.That(() => _txPool.IsRevalidatedFor(_blockTree.BestSuggestedHeader!), Is.True.After(Timeout, 10));
+            Assert.That(() => _txPool!.IsRevalidatedFor(_blockTree.BestSuggestedHeader!), Is.True.After(Timeout, 10));
 
         private void SetCanonicalHead(Block head)
         {
@@ -9451,8 +9630,8 @@ namespace Nethermind.TxPool.Test
             using CancellationTokenSource timeout = new(HeadChangeTimeout);
             Task waitTask = Wait.ForEventCondition<Block>(
                 timeout.Token,
-                e => _txPool.TxPoolHeadChanged += e,
-                e => _txPool.TxPoolHeadChanged -= e,
+                e => _txPool!.TxPoolHeadChanged += e,
+                e => _txPool!.TxPoolHeadChanged -= e,
                 e => e.Number == block!.Number
             );
 

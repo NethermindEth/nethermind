@@ -89,6 +89,24 @@ public class BlockAccessListRecoveryStepTests
         Assert.That(block.BlockAccessList?.WireHash, expectAttached ? Is.EqualTo(StoredHash) : Is.Null);
     }
 
+    [TestCase(1u, true)]
+    [TestCase(2u, false)]
+    public void Stored_list_is_attached_only_within_index_bounds(uint index, bool expectAttached)
+    {
+        ReadOnlyBlockAccessList list = Build.A.BlockAccessList
+            .WithAccountChanges(Build.An.AccountChanges.WithAddress(TestItem.AddressA).WithBalanceChanges(new BalanceChange(index, 5)).TestObject)
+            .TestObject;
+        byte[] rlp = Rlp.Encode(list);
+        Hash256 hash = Keccak.Compute(rlp);
+        Block block = BlockCommittingTo(hash);
+        TestMemDb db = new();
+        new BlockAccessListStore(db).Insert(BlockNumber, block.Hash!, rlp);
+
+        CreateStep(db).RecoverDataForQueuedProcessing(block);
+
+        Assert.That(block.BlockAccessList?.WireHash, expectAttached ? Is.EqualTo(hash) : Is.Null);
+    }
+
     [Test]
     public void Non_queued_processing_is_left_on_its_own_path()
     {

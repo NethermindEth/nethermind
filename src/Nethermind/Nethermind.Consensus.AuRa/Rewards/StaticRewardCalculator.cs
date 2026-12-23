@@ -15,8 +15,8 @@ namespace Nethermind.Consensus.AuRa.Rewards
 
         public BlockReward[] CalculateRewards(Block block)
         {
-            _blockRewards.TryGetForActivation(block.Number, out BlockRewardInfo? blockReward);
-            return new[] { new BlockReward(block.Beneficiary!, blockReward!.Reward) };
+            UInt256 reward = _blockRewards.TryGetForActivation(block.Number, out BlockRewardInfo? blockReward) ? blockReward.Reward : UInt256.Zero;
+            return new[] { new BlockReward(block.Beneficiary!, reward) };
         }
 
         private static IList<BlockRewardInfo> CreateBlockRewards(IDictionary<ulong, UInt256>? blockRewards)

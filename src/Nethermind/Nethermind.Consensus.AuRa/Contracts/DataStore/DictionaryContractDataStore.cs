@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System.Diagnostics.CodeAnalysis;
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Data;
 using Nethermind.Blockchain.Receipts;
@@ -34,7 +34,7 @@ namespace Nethermind.Consensus.AuRa.Contracts.DataStore
             ILogManager logManager,
             ILocalDataSource<IEnumerable<T>>? localDataSource)
             : this(localDataSource is null
-                ? CreateContractDataStore(collection, dataContract!, blockTree, receiptFinder, logManager)
+                ? CreateContractDataStore(collection, dataContract ?? throw new ArgumentNullException(nameof(dataContract)), blockTree, receiptFinder, logManager)
                 : CreateContractDataStoreWithLocalData(collection, dataContract, blockTree, receiptFinder, logManager, localDataSource))
         {
         }

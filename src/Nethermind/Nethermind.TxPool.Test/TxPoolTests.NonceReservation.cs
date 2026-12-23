@@ -26,7 +26,7 @@ public partial class TxPoolTests
         NonceManager nonces = CreateReservingPool();
         Transaction reserved = SubmitReserved(nonces, TestItem.PrivateKeyA, 1, TxHandlingOptions.None);
 
-        _txPool.RemoveTransaction(reserved.Hash);
+        _txPool!.RemoveTransaction(reserved.Hash);
 
         Assert.That(Reserve(nonces, TestItem.AddressA), Is.EqualTo(0UL));
     }
@@ -39,7 +39,7 @@ public partial class TxPoolTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(_txPool.EvictTransaction(reserved), Is.True, "precondition: the transaction is evicted");
+            Assert.That(_txPool!.EvictTransaction(reserved), Is.True, "precondition: the transaction is evicted");
 
             Assert.That(Reserve(nonces, TestItem.AddressA), Is.EqualTo(0UL));
         }
@@ -54,7 +54,7 @@ public partial class TxPoolTests
         Transaction better = GetTransaction(0, GasCostOf.Transaction, 10, TestItem.AddressF, [], TestItem.PrivateKeyB);
         EnsureSenderBalance(TestItem.AddressB, UInt256.MaxValue);
 #pragma warning disable NUnit2045 // Keep transaction admission and its dependent pool state or subsequent admissions fail-fast.
-        Assert.That(_txPool.SubmitTx(better, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+        Assert.That(_txPool!.SubmitTx(better, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
 #pragma warning restore NUnit2045
         Assert.That(_txPool.ContainsTx(reserved.Hash!, reserved.Type), Is.False, "precondition: the capacity eviction took the reserved transaction");
 
@@ -72,7 +72,7 @@ public partial class TxPoolTests
         AssertRevalidatedForHead();
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(_txPool.ContainsTx(reserved.Hash!, reserved.Type), Is.False, "precondition: the head update dropped the unfunded transaction");
+            Assert.That(_txPool!.ContainsTx(reserved.Hash!, reserved.Type), Is.False, "precondition: the head update dropped the unfunded transaction");
 
             Assert.That(Reserve(nonces, TestItem.AddressA), Is.EqualTo(0UL));
         }
@@ -87,7 +87,7 @@ public partial class TxPoolTests
         await RaiseBlockAddedToMainAndWaitForNewHead(Build.A.Block.WithTransactions(reserved).TestObject);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(_txPool.ContainsTx(reserved.Hash!, reserved.Type), Is.False, "precondition: inclusion removed the transaction");
+            Assert.That(_txPool!.ContainsTx(reserved.Hash!, reserved.Type), Is.False, "precondition: inclusion removed the transaction");
 
             Assert.That(Reserve(nonces, TestItem.AddressA), Is.EqualTo(0UL), "the account nonce is left unchanged so only the removal can free it");
         }
@@ -101,7 +101,7 @@ public partial class TxPoolTests
 
         Transaction replacement = GetTransaction(reserved.Nonce, GasCostOf.Transaction, 100, TestItem.AddressF, [], TestItem.PrivateKeyA);
 #pragma warning disable NUnit2045 // Keep transaction admission and its dependent pool state or subsequent admissions fail-fast.
-        Assert.That(_txPool.SubmitTx(replacement, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+        Assert.That(_txPool!.SubmitTx(replacement, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
 #pragma warning restore NUnit2045
         Assert.That(Reserve(nonces, TestItem.AddressA), Is.EqualTo(1UL));
 
@@ -116,7 +116,7 @@ public partial class TxPoolTests
         NonceManager nonces = CreateReservingPool(new TxPoolConfig { BlobsSupport = BlobsSupportMode.InMemory }, GetCancunSpecProvider());
         EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
         Transaction reserved;
-        using (NonceLocker locker = nonces.ReserveNonce(TestItem.AddressA, _txPool, out ulong nonce))
+        using (NonceLocker locker = nonces.ReserveNonce(TestItem.AddressA, _txPool!, out ulong nonce))
         {
             MempoolTransaction reservedWithSidecar = Build.A.Transaction
                 .WithNonce(nonce)
@@ -125,7 +125,7 @@ public partial class TxPoolTests
                 .WithMaxPriorityFeePerGas(1.GWei)
                 .SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA).MempoolTestObject;
             reserved = reservedWithSidecar.Transaction;
-            Assert.That(_txPool.SubmitTx(reservedWithSidecar, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+            Assert.That(_txPool!.SubmitTx(reservedWithSidecar, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
             locker.Accept(reserved);
         }
 
@@ -145,7 +145,7 @@ public partial class TxPoolTests
         Transaction better = GetTransaction(0, GasCostOf.Transaction, 10, TestItem.AddressF, [], TestItem.PrivateKeyB);
         EnsureSenderBalance(TestItem.AddressB, UInt256.MaxValue);
 #pragma warning disable NUnit2045 // Keep transaction admission and its dependent pool state or subsequent admissions fail-fast.
-        Assert.That(_txPool.SubmitTx(better, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+        Assert.That(_txPool!.SubmitTx(better, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
 #pragma warning restore NUnit2045
         Assert.That(Reserve(nonces, TestItem.AddressA), Is.EqualTo(1UL), "precondition: only the broadcaster still holds the nonce");
 
@@ -171,10 +171,10 @@ public partial class TxPoolTests
     {
         EnsureSenderBalance(sender.Address, UInt256.MaxValue);
         Transaction transaction;
-        using (NonceLocker locker = nonces.ReserveNonce(sender.Address, _txPool, out ulong nonce))
+        using (NonceLocker locker = nonces.ReserveNonce(sender.Address, _txPool!, out ulong nonce))
         {
             transaction = GetTransaction(nonce, GasCostOf.Transaction, gasPrice, TestItem.AddressF, [], sender);
-            Assert.That(_txPool.SubmitTx(transaction, options), Is.EqualTo(AcceptTxResult.Accepted));
+            Assert.That(_txPool!.SubmitTx(transaction, options), Is.EqualTo(AcceptTxResult.Accepted));
             locker.Accept(transaction);
         }
 
@@ -184,7 +184,7 @@ public partial class TxPoolTests
 
     private ulong Reserve(NonceManager nonces, Address sender)
     {
-        using NonceLocker locker = nonces.ReserveNonce(sender, _txPool, out ulong nonce);
+        using NonceLocker locker = nonces.ReserveNonce(sender, _txPool!, out ulong nonce);
         return nonce;
     }
 }

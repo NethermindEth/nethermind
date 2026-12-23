@@ -25,8 +25,7 @@ namespace Nethermind.Consensus.AuRa.Contracts.DataStore
 
             foreach (T item in items)
             {
-                bool keyAlreadyPresent = dictionary.TryGetValue(item, out T? value);
-                if (!keyAlreadyPresent || CanReplace(item, value!))
+                if (!dictionary.TryGetValue(item, out T? value) || CanReplace(item, value))
                 {
                     dictionary[item] = item;
                 }

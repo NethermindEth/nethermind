@@ -14,6 +14,7 @@ using Nethermind.Blockchain;
 using Nethermind.Blockchain.Data;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Services;
+using Nethermind.Config;
 using Nethermind.Consensus.AuRa.Config;
 using Nethermind.Consensus.AuRa.Contracts;
 using Nethermind.Consensus.AuRa.Contracts.DataStore;
@@ -37,6 +38,7 @@ using Nethermind.Serialization.Rlp;
 using Nethermind.Specs.ChainSpecStyle;
 using Nethermind.State.Repositories;
 using Nethermind.Synchronization;
+using Nethermind.Synchronization.FastSync;
 using Nethermind.TxPool;
 using Nethermind.TxPool.Comparison;
 
@@ -126,16 +128,22 @@ namespace Nethermind.Consensus.AuRa
 
                 ;
 
+            if (AuRaStateSyncPivot.IsNeededFor(specParam.ValidatorsJson))
+            {
+                builder.AddDecorator<IStateSyncPivot>((ctx, inner) => new AuRaStateSyncPivot(
+                    inner, ctx.Resolve<IBlockTree>(), ctx.Resolve<ISpecProvider>(), ctx.Resolve<ILogManager>(), ctx.Resolve<IProcessExitSource>()));
+            }
+
             if (specParam.BlockGasLimitContractTransitions?.Any() == true)
             {
                 builder.AddSingleton<IHeaderValidator, AuRaHeaderValidator>();
             }
 
-            IDictionary<ulong, IDictionary<Address, byte[]>> rewriteBytecode = specParam.RewriteBytecode;
+            IDictionary<ulong, IDictionary<Address, byte[]>> rewriteBytecode = specParam.RewriteBytecode ?? new Dictionary<ulong, IDictionary<Address, byte[]>>();
             (ulong, Address, byte[])[] rewriteBytecodeTimestamp = [.. specParam.RewriteBytecodeTimestampParsed];
-            if (rewriteBytecode?.Count > 0 || rewriteBytecodeTimestamp.Length > 0)
+            if (rewriteBytecode.Count > 0 || rewriteBytecodeTimestamp.Length > 0)
             {
-                builder.AddSingleton(new ContractRewriter(rewriteBytecode!, rewriteBytecodeTimestamp));
+                builder.AddSingleton(new ContractRewriter(rewriteBytecode, rewriteBytecodeTimestamp));
             }
 
             if (Rlp.GetDecoder<ValidatorInfo>() is null) Rlp.RegisterDecoder(typeof(ValidatorInfo), new ValidatorInfoDecoder());

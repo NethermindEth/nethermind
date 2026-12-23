@@ -31,7 +31,7 @@ namespace Nethermind.Consensus.AuRa.Validators
         {
             if (!ForSealing && InitBlockNumber == DefaultStartBlockNumber)
             {
-                ValidatorStore.SetValidators(InitBlockNumber, Validators!);
+                ValidatorStore.SetValidators(InitBlockNumber, Validators ?? throw new InvalidOperationException("Validators are not loaded."));
             }
         }
 
@@ -40,7 +40,7 @@ namespace Nethermind.Consensus.AuRa.Validators
             if (!options.ContainsFlag(ProcessingOptions.ProducingBlock) && !block.IsGenesis)
             {
                 ulong auRaStep = block.Header.RequireAuRa().AuRaStep;
-                if (!_validSealerStrategy.IsValidSealer(Validators!, block.Beneficiary, auRaStep, out Address? expectedAddress))
+                if (!_validSealerStrategy.IsValidSealer(Validators ?? throw new InvalidOperationException("Validators are not loaded."), block.Beneficiary, auRaStep, out Address? expectedAddress))
                 {
                     string reason = $"Incorrect proposer at step {auRaStep}, expected {expectedAddress}, but found {block.Beneficiary}";
                     if (_logger.IsError) _logger.Error($"Proposed block is not valid {block.ToString(Block.Format.FullHashAndNumber)}. {reason}.");

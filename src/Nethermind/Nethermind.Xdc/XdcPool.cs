@@ -7,30 +7,50 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Threading;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.InteropServices;
 
 namespace Nethermind.Xdc;
 
 public class XdcPool<T> where T : IXdcPoolItem
 {
+    internal const int MaxKeysPerSignerPerRound = 2;
     private readonly Dictionary<(ulong Round, Hash256 Hash), Dictionary<Address, T>> _items = [];
+    private readonly Dictionary<(ulong Round, Address Signer), int> _keysPerSigner = [];
     private readonly McsLock _lock = new();
 
     public long Add(T item)
     {
-        if (item.Signer is null)
+        TryAdd(item, out long count);
+        return count;
+    }
+
+    internal bool TryAdd(T item) => TryAdd(item, out _);
+
+    private bool TryAdd(T item, out long count)
+    {
+        if (item.Signer is not { } signer)
             throw new ArgumentException($"Signature must be recovered before adding {typeof(T).Name}.");
 
         using McsLock.Disposable lockRelease = _lock.Acquire();
         {
             (ulong Round, Hash256 hash) key = item.PoolKey();
-            if (!_items.TryGetValue(key, out Dictionary<Address, T>? list))
+            _items.TryGetValue(key, out Dictionary<Address, T>? list);
+            count = list?.Count ?? 0;
+            if (list?.ContainsKey(signer) == true) return true;
+
+            // Retain one conflicting vote for equivocation evidence.
+            ref int signerKeys = ref CollectionsMarshal.GetValueRefOrAddDefault(_keysPerSigner, (key.Round, signer), out _);
+            if (signerKeys >= MaxKeysPerSignerPerRound) return false;
+
+            if (list is null)
             {
-                //128 should be enough to cover all master nodes and some extras
-                list = [with(128)];
-                _items[key] = list;
+                list = [];
+                _items.Add(key, list);
             }
-            list.TryAdd(item.Signer, item);
-            return list.Count;
+            list.Add(signer, item);
+            signerKeys++;
+            count = list.Count;
+            return true;
         }
     }
 
@@ -44,6 +64,11 @@ public class XdcPool<T> where T : IXdcPoolItem
                 {
                     _items.Remove(key, out Dictionary<Address, T>? _);
                 }
+            }
+
+            foreach ((ulong Round, Address Signer) key in _keysPerSigner.Keys)
+            {
+                if (key.Round <= round) _keysPerSigner.Remove(key);
             }
         }
     }
