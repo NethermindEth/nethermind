@@ -5,6 +5,7 @@ using System.Collections;
 using System.Diagnostics;
 using System.Reflection;
 using Nethermind.BeaconChain.Crypto;
+using Nethermind.BeaconChain.Engine;
 using Nethermind.BeaconChain.ForkChoice;
 using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.Spec;
@@ -133,10 +134,12 @@ public class GloasBlockImporterTests
         ParentHash,
         Timestamp,
         Withdrawals,
+        BlockHash,
     }
 
     // gloas/p2p-interface.md execution_payload: [REJECT] a payload whose parent hash, timestamp or withdrawals disagree with the block's post-state,
-    // checked before the envelope is accepted; re-signing keeps the signature valid, so only the field decides.
+    // or whose block hash is not the hash of its execution block header, checked before the envelope is accepted; the payload's block hash is
+    // recomputed and the envelope re-signed after the change, so only the field decides.
     [Test]
     public void Gossip_envelope_check_rejects_a_signed_payload_that_disagrees_with_the_block_post_state([Values] PayloadStateField field)
     {
@@ -156,6 +159,12 @@ public class GloasBlockImporterTests
             case PayloadStateField.Withdrawals:
                 payload.Withdrawals = [.. payload.Withdrawals ?? [], new SszWithdrawal { Index = 1_000_000, Address = Address.Zero, Amount = 1 }];
                 break;
+        }
+
+        payload.BlockHash = PayloadConverter.ComputeExecutionBlockHash(envelope.Message);
+        if (field == PayloadStateField.BlockHash)
+        {
+            payload.BlockHash = Keccak.Compute(payload.BlockHash!.Bytes);
         }
 
         envelope.Signature = ImportableBlobBlock.Sign(ValidatorKey((int)target.Signed.Message!.ProposerIndex), SszRoots.HashTreeRoot(envelope.Message), target.PostState.GetDomain(DomainType.BeaconBuilder));

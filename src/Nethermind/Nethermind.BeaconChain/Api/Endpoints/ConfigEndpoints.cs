@@ -72,7 +72,7 @@ internal sealed class ConfigEndpoints(BeaconChainSpec spec, ConfigSpecOverrides 
         data["BLOB_SCHEDULE"] = overrides.BlobSchedule
             .Select(entry => new Dictionary<string, string> { ["EPOCH"] = entry.Epoch.ToString(), ["MAX_BLOBS_PER_BLOCK"] = entry.MaxBlobsPerBlock.ToString() })
             .ToArray();
-        data["GAS_LIMIT_SCHEDULE"] = spec.ChainId is BlockchainIds.Sepolia or BlockchainIds.Hoodi && spec.GloasForkEpoch != Presets.FarFutureEpoch
+        data["GAS_LIMIT_SCHEDULE"] = spec.ChainId is BlockchainIds.Mainnet or BlockchainIds.Sepolia or BlockchainIds.Hoodi && spec.GloasForkEpoch != Presets.FarFutureEpoch
             ? new Dictionary<string, string>[] { new() { ["EPOCH"] = spec.GloasForkEpoch.ToString(), ["GAS_LIMIT"] = "200000000" } }
             : Array.Empty<Dictionary<string, string>>();
         foreach ((string key, string value) in overrides.Values)

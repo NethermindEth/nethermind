@@ -136,6 +136,7 @@ public partial class GossipValidationTests
                 ("payload's block hash does not match the bid's block hash", RouterVerdict.Rejected(GossipDropReason.InvalidField)),
                 ("payload's gas limit does not match the bid's gas limit", RouterVerdict.Rejected(GossipDropReason.InvalidField)),
                 ("payload's previous randao does not match the bid's previous randao", RouterVerdict.Rejected(GossipDropReason.InvalidField)),
+                ("too many transactions", RouterVerdict.Rejected(GossipDropReason.LimitExceeded)),
             ],
             [("gloas", GossipTopics.PayloadAttestationMessage)] =
             [
