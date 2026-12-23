@@ -128,7 +128,7 @@ object Job(string name, params string[] labels) => new { name, id = 17, conclusi
             "git/matching-refs/heads/test/flaky-" => merged ? new[] { new { @object = new { sha = "merged" } } } : Array.Empty<object>(),
             "compare/master...merged" => new { commits = new[] { new { commit = new { message = "fix: stabilize Parses" } } } },
             "pulls?state=open&per_page=100" => new[] { open ? new[] { new { head = new { @ref = "test/flaky-1" }, title = "fix: stabilize Parses" } } : [] },
-            "compare/good-old...bad" => new { commits = Array.Empty<object>() },
+            "compare/good-old...bad" => new { commits = Array.Empty<object>(), files = Array.Empty<object>() },
             _ => throw new InvalidOperationException(path)
         };
         return response is Broken ? throw new InvalidOperationException("gh: failed") : JsonSerializer.Serialize(response);
@@ -225,6 +225,10 @@ var excerpt = Inspect(longLog, existing: true).Evidence;
 Test("evidence_keeps_details_of_early_failure", excerpt.Contains("Assertion message: expected 4") && excerpt.Contains("at Parses.Test()") && excerpt.Contains("last line") && excerpt.Length < 100000);
 var plugin = Inspect(ErrorLine + " [/src/Nethermind/Nethermind.Merge.Plugin/Nethermind.Merge.Plugin.csproj]", [Job("EEST nethtest / Prepare nethtest matrix")], dry: true);
 Test("non_test_project_build_error_is_rebuilt", plugin is { Decision: "proceed", Projects: "", Builds: "Nethermind.Merge.Plugin\n" });
+var compare = JsonSerializer.SerializeToElement(new { files = new object[] { new { filename = "a.cs", patch = "@@ -1 +1 @@" }, new { filename = "b.png" } } });
+Test("suspects_diff_lists_patches", Suspects(compare) == "a.cs\n@@ -1 +1 @@\n\nb.png\n(no text patch)");
+var huge = Suspects(JsonSerializer.SerializeToElement(new { files = new[] { new { filename = "c.cs", patch = new string('x', 300000) } } }));
+Test("suspects_diff_truncated", huge.Length < 201000 && huge.EndsWith("\n(truncated)"));
 Console.WriteLine($"Passed {passed} tests.");
 
 sealed class LogHandler(string log) : HttpMessageHandler

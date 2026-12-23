@@ -168,6 +168,13 @@ sealed partial class MasterRed(string repo, string temp, Func<string[], string> 
             ? "the flaky test bot already has a PR or branch for this test" : "proceed";
     }
 
+    internal static string Suspects(JsonElement compare)
+    {
+        var diff = string.Join("\n\n", compare.Rows("files")
+            .Select(file => file.Text("filename") + "\n" + (file.TryGetProperty("patch", out var patch) ? patch.ToString() : "(no text patch)")));
+        return diff.Length <= 200000 ? diff : diff[..200000] + "\n(truncated)";
+    }
+
     internal static string JobLog(HttpClient client, string api, string repo, string id, string? token, CancellationToken cancellation)
     {
         try
@@ -320,13 +327,15 @@ sealed partial class MasterRed(string repo, string temp, Func<string[], string> 
         if (green.ValueKind == JsonValueKind.Undefined) return "no last green master run found before the failure";
         var start = green.Text("head_sha");
         var head = run.Text("head_sha");
-        var commits = Api($"compare/{start}...{head}").Rows("commits");
+        var compare = Api($"compare/{start}...{head}");
+        var commits = compare.Rows("commits");
         evidence.Add(string.Join('\n', commits.Select(c => c.Text("sha") + " " + Title(c))));
         Directory.CreateDirectory(data);
         File.Copy(".github/scripts/flaky-test.txt", $"{data}/flaky-test.txt");
         File.WriteAllLines($"{data}/failed-projects.txt", projects.Order(StringComparer.Ordinal));
         File.WriteAllLines($"{data}/failed-builds.txt", builds.Order(StringComparer.Ordinal));
         File.WriteAllText($"{data}/logs.txt", string.Join("\n\n", evidence));
+        File.WriteAllText($"{data}/suspects.diff", Suspects(compare));
         File.WriteAllText($"{data}/failures.json", JsonSerializer.Serialize(new { attempt, failures }));
         output($"sha={head}\nbase={start}\nsignature={Signature(failures)}");
         return decision;
