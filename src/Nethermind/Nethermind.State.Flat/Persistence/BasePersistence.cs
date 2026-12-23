@@ -367,6 +367,8 @@ public static class BasePersistence
             batch.GetColumnBatch(FlatDbColumns.Metadata).PutSpan(WipedForSyncKey, [1]);
             batch.GetColumnBatch(FlatDbColumns.Metadata).Remove(SnapCheckpointKey);
             batch.GetColumnBatch(FlatDbColumns.Metadata).Remove(MigrationCursorKey);
+            // A resync writes the DB in its recorded layout, so there is nothing left to convert.
+            batch.GetColumnBatch(FlatDbColumns.Metadata).Remove(TrieLayoutConversionKey);
             // Range deletions bypass the batch.
             batch = CommitAndStartNext(db, batch);
             RemoveRangeRemovableColumns(db);

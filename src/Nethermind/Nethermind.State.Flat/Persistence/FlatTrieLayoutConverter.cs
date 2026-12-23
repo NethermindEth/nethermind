@@ -61,6 +61,9 @@ public sealed class FlatTrieLayoutConverter(IColumnsDb<FlatDbColumns> db, ILogMa
         // Recorded first: reads in the new layout use a node still stored as it is, so a DB left half converted by a crash is
         // still consistent, only larger.
         IDb metadata = db.GetColumnDb(FlatDbColumns.Metadata);
+        // While a conversion is pending, the DB runs and is written in the new layout, so a storage trie written then leaves its
+        // buckets out too, and a missing child is no longer known to be a leaf.
+        bool resume = BasePersistence.ReadTrieLayoutConversion(metadata) is not null;
         using (IWriteBatch batch = metadata.StartWriteBatch())
         {
             BasePersistence.WriteTrieLayout(batch, to);
@@ -73,7 +76,7 @@ public sealed class FlatTrieLayoutConverter(IColumnsDb<FlatDbColumns> db, ILogMa
         bool stubs = to.ElideStateLeaves && !from.ElideStateLeaves;
         FlatDbColumns[] storageColumns = stubs ? [FlatDbColumns.StorageNodes] : [FlatDbColumns.StorageNodes, FlatDbColumns.FallbackNodes];
         Action? storagePhase = to.StorageTrieBucketSize > from.StorageTrieBucketSize
-            ? () => Run("storage buckets", token => DeleteStorageBuckets(to.StorageTrieBucketSize, token), cancellationToken, storageColumns)
+            ? () => Run("storage buckets", token => DeleteStorageBuckets(to.StorageTrieBucketSize, resume, token), cancellationToken, storageColumns)
             : to.ElideStorageLeaves && !from.ElideStorageLeaves
                 ? () => Run("storage leaves", DeleteStorageLeaves, cancellationToken, storageColumns)
                 : null;
@@ -102,7 +105,17 @@ public sealed class FlatTrieLayoutConverter(IColumnsDb<FlatDbColumns> db, ILogMa
         }
         catch (AggregateException e)
         {
-            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(e.InnerExceptions.FirstOrDefault(static inner => inner is OperationCanceledException) ?? e.InnerExceptions[0]);
+            Exception failure = e.InnerExceptions[0];
+            foreach (Exception inner in e.InnerExceptions)
+            {
+                if (inner is OperationCanceledException)
+                {
+                    failure = inner;
+                    break;
+                }
+            }
+
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(failure);
         }
     }
 
@@ -165,21 +178,22 @@ public sealed class FlatTrieLayoutConverter(IColumnsDb<FlatDbColumns> db, ILogMa
 
     /// <remarks>
     /// The deep nodes in <see cref="FlatDbColumns.FallbackNodes"/> go first: the slot counts of the ones whose parent is shorter
-    /// complete the counts of their parents in <see cref="FlatDbColumns.StorageNodes"/>.
+    /// complete the counts of their parents in <see cref="FlatDbColumns.StorageNodes"/>. On a resume a child that is not stored
+    /// counts past the limit, as it may be a bucket left out while the conversion was pending, which keeps every node above it.
     /// </remarks>
-    private Counts DeleteStorageBuckets(int bucketSlots, CancellationToken cancellationToken)
+    private Counts DeleteStorageBuckets(int bucketSlots, bool resume, CancellationToken cancellationToken)
     {
         IDb storageNodes = db.GetColumnDb(FlatDbColumns.StorageNodes);
         Dictionary<(ValueHash256, TreePath), int> deepCounts = [];
         Counts total = DeleteBuckets(db.GetColumnDb(FlatDbColumns.FallbackNodes), [BaseTriePersistence.StorageFallbackPrefix],
-            [BaseTriePersistence.StorageFallbackPrefix + 1], BaseTriePersistence.FullStorageNodesKeyLength, DecodeFullStorageKey, bucketSlots, deepCounts,
+            [BaseTriePersistence.StorageFallbackPrefix + 1], BaseTriePersistence.FullStorageNodesKeyLength, DecodeFullStorageKey, bucketSlots, resume, deepCounts,
             deepCounts, cancellationToken);
         Lock totalLock = new();
         Parallel.For(0, 256, new ParallelOptions { CancellationToken = cancellationToken },
             first =>
             {
                 Counts counts = DeleteBuckets(storageNodes, [(byte)first], UpperBoundOfFirstByte((byte)first),
-                    BaseTriePersistence.ShortenedStorageNodesKeyLength, DecodeShortStorageKey, bucketSlots, deepCounts, null, cancellationToken);
+                    BaseTriePersistence.ShortenedStorageNodesKeyLength, DecodeShortStorageKey, bucketSlots, resume, deepCounts, null, cancellationToken);
                 lock (totalLock) total.Add(counts);
             });
         return total;
@@ -215,7 +229,7 @@ public sealed class FlatTrieLayoutConverter(IColumnsDb<FlatDbColumns> db, ILogMa
     /// </remarks>
     /// <param name="deepCounts">The counts of the nodes of a deeper column whose parent is in this range; null for none.</param>
     /// <param name="parentlessCounts">Receives the counts of the nodes whose parent is not in this range; null to drop them.</param>
-    private static Counts DeleteBuckets(IDb nodes, byte[] firstKey, byte[] upperKey, int keyLength, DecodeStorageKey decode, int bucketSlots,
+    private static Counts DeleteBuckets(IDb nodes, byte[] firstKey, byte[] upperKey, int keyLength, DecodeStorageKey decode, int bucketSlots, bool resume,
         Dictionary<(ValueHash256, TreePath), int>? deepCounts, Dictionary<(ValueHash256, TreePath), int>? parentlessCounts, CancellationToken cancellationToken)
     {
         Counts counts = new();
@@ -223,7 +237,7 @@ public sealed class FlatTrieLayoutConverter(IColumnsDb<FlatDbColumns> db, ILogMa
         int groupOffset = keyLength == BaseTriePersistence.FullStorageNodesKeyLength ? 1 : 0;
         uint group = uint.MaxValue;
         using BatchWriter writer = new(nodes);
-        Scan scan = new(writer, counts, bucketSlots, deepCounts, parentlessCounts);
+        Scan scan = new(writer, counts, bucketSlots, resume ? bucketSlots + 1 : 1, deepCounts, parentlessCounts);
         using ISortedView view = ((ISortedKeyValueStore)nodes).GetViewBetween(firstKey, upperKey);
         while (view.MoveNext())
         {
@@ -272,7 +286,7 @@ public sealed class FlatTrieLayoutConverter(IColumnsDb<FlatDbColumns> db, ILogMa
         public void See(in TreePath path) => Unseen = IsExtension ? (ushort)0 : (ushort)(Unseen & ~(1 << path[Path.Length]));
     }
 
-    private sealed class Scan(BatchWriter writer, Counts counts, int bucketSlots,
+    private sealed class Scan(BatchWriter writer, Counts counts, int bucketSlots, int missingChildSlots,
         Dictionary<(ValueHash256, TreePath), int>? deepCounts, Dictionary<(ValueHash256, TreePath), int>? parentlessCounts)
     {
         private readonly Stack<Frame> _frames = new();
@@ -403,12 +417,12 @@ public sealed class FlatTrieLayoutConverter(IColumnsDb<FlatDbColumns> db, ILogMa
         private int UnseenSlots(in ValueHash256 address, Frame frame)
         {
             if (frame.Unseen == 0) return 0;
-            if (deepCounts is null || deepCounts.Count == 0) return frame.IsExtension ? 1 : BitOperations.PopCount(frame.Unseen);
-            if (frame.IsExtension) return deepCounts.TryGetValue((address, frame.ExtensionChild), out int deep) ? deep : 1;
+            if (deepCounts is null || deepCounts.Count == 0) return (frame.IsExtension ? 1 : BitOperations.PopCount(frame.Unseen)) * missingChildSlots;
+            if (frame.IsExtension) return deepCounts.TryGetValue((address, frame.ExtensionChild), out int deep) ? deep : missingChildSlots;
 
             int slots = 0;
             for (int mask = frame.Unseen; mask != 0 && slots <= bucketSlots; mask &= mask - 1)
-                slots += deepCounts.TryGetValue((address, frame.Path.Append(BitOperations.TrailingZeroCount(mask))), out int deep) ? deep : 1;
+                slots += deepCounts.TryGetValue((address, frame.Path.Append(BitOperations.TrailingZeroCount(mask))), out int deep) ? deep : missingChildSlots;
             return slots;
         }
 

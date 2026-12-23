@@ -232,6 +232,25 @@ public class StorageTrieBucketsTests
             AssertNodesLoad(persistence, address, BuildStorageTrie(slots), slots, storedNonBuckets: true);
     }
 
+    /// <summary>
+    /// While a conversion to buckets is pending, the DB is written in the bucket layout, so a storage trie snap-written then
+    /// already leaves its buckets out: finishing the conversion must keep every node over a bucket, the root included.
+    /// </summary>
+    [Test]
+    public void Finishing_a_pending_bucket_conversion_keeps_the_nodes_over_a_bucket_written_meanwhile([Values(17, 60, 300)] int slots)
+    {
+        using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
+        BasePersistence.WriteTrieLayoutConversion(db.GetColumnDb(FlatDbColumns.Metadata), FullWithFullAddressKeys);
+        IPersistence persistence = CreatePersistence(db);
+        SnapWholeStorage(persistence, slots);
+
+        new FlatTrieLayoutConverter(db, LimboLogs.Instance).Convert(FullWithFullAddressKeys, BucketLayout);
+
+        List<(TreePath Path, byte[] Rlp)> nodes = BuildStorageTrie(slots);
+        Assert.That(StoredNodeCount(db), Is.EqualTo(ExpectedStored(nodes, slots)));
+        AssertNodesLoad(persistence, Contract, nodes, slots, storedNonBuckets: true);
+    }
+
     [Test]
     public void Snap_range_does_not_write_bucket_nodes([Values(1, 5, 16, 17, 60, 300)] int slots)
     {
