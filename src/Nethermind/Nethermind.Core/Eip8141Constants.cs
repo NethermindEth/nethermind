@@ -3,7 +3,6 @@
 
 using System;
 using Nethermind.Core.Extensions;
-using Nethermind.Int256;
 
 namespace Nethermind.Core;
 
