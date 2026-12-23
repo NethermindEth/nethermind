@@ -68,6 +68,9 @@ public enum GossipDropReason
 
     /// <summary>An attestation on a subnet this node has not joined.</summary>
     UnjoinedSubnet,
+
+    /// <summary>An attester slashing, or a block that contains one, while EIP-8560 disables them.</summary>
+    AttesterSlashingsDisabled,
 }
 
 /// <summary>

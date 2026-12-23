@@ -97,6 +97,12 @@ public sealed class BeaconBlockGossipHandler(BeaconChainSpec spec, BeaconChainSt
                 : timing;
         }
 
+        // ethereum/consensus-specs gloas/p2p-interface.md (EIP-8560): "[REJECT] The block does not contain attester slashings".
+        if (gloasBody?.AttesterSlashings is { Length: > 0 } && spec.AttesterSlashingsDisabledAt(slot))
+        {
+            return Invalid(GossipDropReason.AttesterSlashingsDisabled);
+        }
+
         if (parentHeld && rules.TryReadBlockSlot(block.ParentRoot, _parentSlotReads, out ulong parentSlot) && slot <= parentSlot)
         {
             return Invalid(GossipDropReason.NotAboveParentSlot);
