@@ -52,7 +52,7 @@ namespace Nethermind.Synchronization.FastBlocks
             () => _blockTree.SyncPivot is (ulong pivotNumber, { } pivotHash) && _receiptStorage.HasBlock(pivotNumber, pivotHash);
 
         /// <summary>How many bodies of a batch are read at once. The reads mostly wait for the disk, so it does not depend on the cores.</summary>
-        internal const int BodyReadConcurrency = 16;
+        internal const int BodyReadConcurrency = 32;
 
         // Only sizes the next request, which is not built yet; its own allocation checks the exact range.
         private readonly FastBlocksRequestSizeStrategy _approximateAllocationStrategy;
