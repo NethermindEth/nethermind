@@ -2768,6 +2768,22 @@ public partial class FrameTxProcessorTests
         return Process(tx).TransactionExecuted;
     }
 
+    [Test]
+    public void Execute_ApproveInAStaticCallWithThePayerSet_BurnsTheForwardedGas([Values(FrameMode.Default, FrameMode.Sender)] FrameMode mode)
+    {
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        Address paymaster = TestItem.AddressD;
+        byte[] staticCallSelf = Prepare.EvmCode
+            .PushData(0).PushData(0).PushData(1).PushData(0).Op(Instruction.ADDRESS).PushData(100_000)
+            .Op(Instruction.STATICCALL).Op(Instruction.POP).Op(Instruction.STOP).Done;
+        DeployContract(paymaster, BranchOnStackTop(Prepare.EvmCode.Op(Instruction.CALLDATASIZE).Done, ApproveCode(FrameFlags.ApprovePayment), staticCallSelf), 1.Ether);
+
+        FrameReceiptTracer tracer = new();
+        Process(FrameTx(nonce: 0, SelfVerifyFrame(), Frame(mode, FrameFlags.ApprovePayment, paymaster)), tracer: tracer);
+
+        Assert.That(tracer.FrameReceipts![1].GasUsed, Is.GreaterThan(100_000L));
+    }
+
     /// <remarks>The transitions are independent, and static validation is not on the <c>eth_call</c> or
     /// block-building path, so the mode has to be refused here rather than run with assertion semantics.</remarks>
     [Test]
