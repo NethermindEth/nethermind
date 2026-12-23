@@ -521,6 +521,19 @@ public partial class EthRpcModuleTests
     }
 
     [Test]
+    public async Task FrameGas_CallMethods_InvalidFrameModeWithAPricedBudget([Values("eth_call", "eth_estimateGas")] string method)
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(Eip8141Prototype.Instance));
+        FrameTransactionForRpc request = FrameGasRequest();
+        request.MaxFeePerGas = 1;
+        request.Frames![2].Mode = byte.MaxValue;
+
+        string response = await ctx.Test.TestEthRpc(method, request, "latest");
+
+        Assert.That(JToken.Parse(response)["error"]?["message"]?.Value<string>(), Does.Contain(FrameTxValidation.InvalidMode), response);
+    }
+
+    [Test]
     public async Task FrameGas_EstimateGas_FillsAnExpensiveVerifierAtAnAffordableBudget([Values] bool explicitLimits)
     {
         using Context ctx = await Context.Create(new TestSpecProvider(Eip8141Prototype.Instance));
