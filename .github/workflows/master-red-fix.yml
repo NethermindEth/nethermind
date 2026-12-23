@@ -96,7 +96,7 @@ jobs:
           SIGNATURE: ${{ needs.classify.outputs.signature }}
         run: |
           same=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=master-red-$SIGNATURE&per_page=100" \
-            --jq "[.artifacts[] | select(.workflow_run.id != $GITHUB_RUN_ID and .expired == false)] | length")
+            --jq "[.artifacts[] | select(.workflow_run.id < $GITHUB_RUN_ID and .expired == false)] | length")
           if [ "$same" -ne 0 ]; then
             echo "Another run already works on this failure"
             exit 0
