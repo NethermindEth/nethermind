@@ -50,6 +50,7 @@ public class ChainParametersTests
             if (jsonParamsProp.Name == nameof(ChainSpecParamsJson.Eip7805TransitionTimestamp))
             {
                 test.Params.Eip7928TransitionTimestamp = testValue;
+                test.Params.Eip7843TransitionTimestamp = testValue;
             }
             (ChainSpecBasedSpecProvider? prov, ChainSpec? spec) = TestSpecHelper.LoadChainSpec(test);
 

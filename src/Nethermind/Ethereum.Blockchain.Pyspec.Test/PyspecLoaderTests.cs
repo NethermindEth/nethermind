@@ -66,10 +66,10 @@ public class PyspecLoaderTests
         PyspecTestRef testRef = (PyspecTestRef)PyspecBogotaEngineBlockchainTestFixture.LoadTests().First().Arguments[0];
         BlockchainTest test = PyspecLoader.LoadTest<BlockchainTest>(testRef);
 
-    #pragma warning disable NUnit2045
+#pragma warning disable NUnit2045
         Assert.That(testRef.ForkAliases, Is.Not.Null);
         Assert.That(test.Network, Is.Not.Null);
-    #pragma warning restore NUnit2045
+#pragma warning restore NUnit2045
 
         using (Assert.EnterMultipleScope())
         {

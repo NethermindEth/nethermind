@@ -237,6 +237,7 @@ public class ChainSpecLoaderTests
     [TestCase(10UL, 10UL, 5UL, null)]
     [TestCase(10UL, 10UL, 20UL, "eip7805Prototype enabled at timestamp 10, but EIP-7843 enabled at timestamp 20")]
     [TestCase(10UL, 10UL, null, "eip7805Prototype enabled, but EIP-7843 is not enabled")]
+    [TestCase(10UL, 20UL, 10UL, "eip7805Prototype enabled at timestamp 10, but amsterdam enabled at timestamp 20")]
     [TestCase(10UL, null, 10UL, "eip7805Prototype enabled, but amsterdam is not enabled")]
     [TestCase(null, 20UL, null, null)]
     public void Eip7805_prototype_must_follow_amsterdam_in_named_fork_labels(
