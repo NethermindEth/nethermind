@@ -1028,6 +1028,7 @@ public class ChainSpecBasedSpecProviderTests
             Parameters = new ChainParameters
             {
                 Eip8141TransitionTimestamp = eip8141Timestamp,
+                Eip8246TransitionTimestamp = eip8141Timestamp,
                 Eip7843TransitionTimestamp = eip8141Timestamp,
                 Eip8250TransitionTimestamp = eip8250Timestamp,
                 Eip8272TransitionTimestamp = eip8272Timestamp,
@@ -1055,6 +1056,29 @@ public class ChainSpecBasedSpecProviderTests
             Assert.That(provider.GetSpec(ForkActivation.TimestampOnly(eip8037Timestamp - 1)).IsEip8037Enabled, Is.False);
             Assert.That(provider.GetSpec(ForkActivation.TimestampOnly(eip8037Timestamp)).IsEip8037Enabled, Is.True);
         }
+    }
+
+    [TestCase(null, null, true)]
+    [TestCase(10ul, null, false)]
+    [TestCase(null, 10ul, false)]
+    [TestCase(10ul, 10ul, false)]
+    public void Eip8141_without_eip4758_or_eip8246_is_rejected(ulong? eip4758, ulong? eip8246, bool rejected)
+    {
+        ChainSpec chainSpec = new()
+        {
+            Parameters = new ChainParameters
+            {
+                Eip8141TransitionTimestamp = 10,
+                Eip4758TransitionTimestamp = eip4758,
+                Eip8246TransitionTimestamp = eip8246,
+            },
+            EngineChainSpecParametersProvider = TestChainSpecParametersProvider.NethDev
+        };
+
+        Action build = () => _ = new ChainSpecBasedSpecProvider(chainSpec);
+
+        if (rejected) Assert.That(build, Throws.InvalidOperationException);
+        else Assert.That(build, Throws.Nothing);
     }
 
     [TestCase(99ul, false)]

@@ -400,6 +400,11 @@ namespace Nethermind.Specs.ChainSpecStyle
                 item.ApplyToReleaseSpec(releaseSpec, block, releaseStartTimestamp);
             }
 
+            if (releaseSpec.IsEip8141Enabled && !releaseSpec.IsEip4758Enabled && !releaseSpec.IsEip8246Enabled)
+            {
+                throw new InvalidOperationException($"{nameof(chainSpec.Parameters.Eip8141TransitionTimestamp)} requires {nameof(chainSpec.Parameters.Eip4758TransitionTimestamp)} or {nameof(chainSpec.Parameters.Eip8246TransitionTimestamp)} to be active at the same time, because a frame transaction settles SELFDESTRUCT without burning the balance.");
+            }
+
             SetBlobScheduleParameters();
 
             return releaseSpec;
