@@ -935,6 +935,8 @@ namespace Nethermind.Synchronization.Blocks
                 entry.RecordMissingAccessList();
                 entry.RetryAccessListRequest();
                 SleepForAccessLists(entry, peer);
+                // A required list is never served for a block that is invalid without it, so judge the body now: validation records the verdict.
+                if (!entry.CanExecuteMissingData && entry.Block is not null && !IsValidDownloadedBlock(entry.Block, entry.ParentHeader, out _)) return false;
                 bool mustServe = _balServingWindow.MustServe(header, peer?.HeadNumber ?? 0);
                 // Outside the serving window (e.g. full sync resuming far behind after downtime) a required list may be
                 // pruned on every peer, so the answer is not proof of withholding.
