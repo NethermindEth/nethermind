@@ -1502,6 +1502,43 @@ public class FrameTxStructuralAdmissionTests
         }
     }
 
+    [TestCase(0ul, true, false)]
+    [TestCase(1ul, false, false)]
+    [TestCase(0ul, true, true)]
+    [TestCase(1ul, false, true)]
+    public void IsWellFormed_BoundsTheTotalGasByTheCalldataFloor(ulong overshoot, bool expected, bool atHead)
+    {
+        const ulong cap = Eip8037Constants.TxMaxTotalGasLimit;
+        static TxFrame Frame(ulong stateGas) => new(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, null, 10_000, stateGas, UInt256.Zero, new byte[256]);
+        Transaction probe = OnChain(Frame(cap / 2));
+        bool priced = FrameTxValidation.TryCalculateGasBudget(probe, Eip8141Prototype.Instance, out ulong intrinsicGas, out ulong floorGas, out _);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(priced, Is.True);
+            Assert.That(floorGas, Is.GreaterThan(intrinsicGas + 10_000), "the floor must be the binding leg of the total");
+        }
+
+        Transaction tx = OnChain(Frame(cap + overshoot - floorGas));
+        ITxValidator validator = atHead ? new HeadTxValidator() : new TxValidator(TestBlockchainIds.ChainId);
+
+        ValidationResult result = validator.IsWellFormed(tx, Eip8141Prototype.Instance);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.AsBool, Is.EqualTo(expected), result.Error);
+            Assert.That(result.Error, expected ? Is.Null : Is.EqualTo(TxErrorMessages.TxGasLimitCapExceeded(cap + overshoot, cap)));
+        }
+    }
+
+    [Test]
+    public void IsWellFormed_FrameGasSumAtTheMaximum_ReportsTheSaturatedTotalAgainstTheCap()
+    {
+        Transaction tx = OnChain(SelfVerify(10_000),
+            new TxFrame(FrameMode.Sender, FrameFlags.None, TestItem.AddressB, 10_000, ulong.MaxValue - 20_000, UInt256.Zero, default));
+
+        Assert.That(Validate(tx).Error, Is.EqualTo(TxErrorMessages.TxGasLimitCapExceeded(ulong.MaxValue, Eip8037Constants.TxMaxTotalGasLimit)));
+    }
+
     [Test]
     public void IsWellFormed_FrameGasSumOverflow_IsRejected()
     {
