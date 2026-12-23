@@ -9,7 +9,7 @@ using Nethermind.State.Flat.Sync.Snap;
 
 namespace Nethermind.State.Flat.Persistence;
 
-/// <param name="trieLayout">The trie nodes this DB leaves out of its trie columns; every node is stored when null.</param>
+/// <param name="trieLayout">The trie nodes this DB leaves out of its trie columns, and its storage key shape; every node is stored, with split storage keys, when null.</param>
 /// <param name="snapSstIngestion">Takes the flat leaves and trie nodes it ingests of snap sync batches while it is active.</param>
 public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logManager, ITrieNodeLog trieNodeLog, SnapSstIngestion snapSstIngestion, IFlatDbConfig? config = null, FlatTrieLayout? trieLayout = null) : IPersistence
 {
@@ -17,6 +17,7 @@ public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logMan
     private int _layoutPersisted = BasePersistence.ValidateLayoutReturnFlag(db, FlatLayout.Flat);
     private readonly bool _rlpWrapSlots = BasePersistence.ResolveSlotEncoding(db, (ISortedKeyValueStore)db.GetColumnDb(FlatDbColumns.Storage), logManager.GetClassLogger<RocksDbPersistence>());
     private readonly PrefetchSampling _prefetchSampling = new();
+    private readonly bool _fullAddressStorageKey = trieLayout?.FullAddressStorageKeys ?? false;
 
     public void Flush()
     {
@@ -55,7 +56,8 @@ public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logMan
                         ingestion?.ReadsOf(FlatDbColumns.Account) ?? (ISortedKeyValueStore)view.Snapshot.GetColumn(FlatDbColumns.Account),
                         ingestion?.ReadsOf(FlatDbColumns.Storage) ?? (ISortedKeyValueStore)view.Snapshot.GetColumn(FlatDbColumns.Storage),
                         isPreimageMode: false,
-                        rlpWrapSlots: _rlpWrapSlots
+                        rlpWrapSlots: _rlpWrapSlots,
+                        fullAddressStorageKey: _fullAddressStorageKey
                     ),
                     sampling: _prefetchSampling
                 ),
@@ -139,7 +141,8 @@ public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logMan
                     accountBatch,
                     storageBatch,
                     flags,
-                    rlpWrapSlots: _rlpWrapSlots
+                    rlpWrapSlots: _rlpWrapSlots,
+                    fullAddressStorageKey: _fullAddressStorageKey
                 )
             ),
             trieWriteBatch,
