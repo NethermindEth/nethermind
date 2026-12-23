@@ -222,7 +222,7 @@ namespace Nethermind.Synchronization.Blocks
                     previousStartingHeaderNumber = startingHeader.Number;
                 }
 
-                using ArrayPoolList<BlockEntry> satisfiedEntry = AssembleSatisfiedEntries(headers, lastInsertedBlock, out BlockEntry? invalidBodyEntry);
+                using ArrayPoolList<BlockEntry> satisfiedEntry = AssembleSatisfiedEntries(headers, lastInsertedBlock, out BlockEntry? invalidBodyEntry, out BlockEntry? unservedEntry);
 
                 if (satisfiedEntry.Count == 0)
                 {
@@ -269,6 +269,17 @@ namespace Nethermind.Synchronization.Blocks
                 }
 
                 if (invalidBodyEntry is not null && !cancellation.IsCancellationRequested) OnInvalidBlockBody(invalidBodyEntry.Header);
+
+                if (unservedEntry is not null && !cancellation.IsCancellationRequested)
+                {
+                    // Nobody serves the list of an invalid block, so waiting for it would leave the block without a verdict.
+                    if (!IsValidDownloadedBlock(unservedEntry.Block!, unservedEntry.ParentHeader, out string? unservedError))
+                    {
+                        if (_logger.IsDebug) _logger.Debug($"Invalid downloaded block whose access list is not served, {unservedError:hide}");
+                        return null;
+                    }
+                    unservedEntry.JudgeWithoutAccessList = false;
+                }
 
                 // Should only happen because of a lot of reorg
                 // or if the `HeaderLookupSize` become smaller significantly.
@@ -602,10 +613,12 @@ namespace Nethermind.Synchronization.Blocks
         }
 
         /// <param name="invalidBodyEntry">The entry after the satisfied ones when its body is rejected as invalid in its block.</param>
-        private ArrayPoolList<BlockEntry> AssembleSatisfiedEntries(IOwnedReadOnlyList<BlockHeader?> headers, ulong lastInsertedBlock, out BlockEntry? invalidBodyEntry)
+        /// <param name="unservedEntry">The entry after the satisfied ones when a peer did not serve its required access list and its body is not validated yet.</param>
+        private ArrayPoolList<BlockEntry> AssembleSatisfiedEntries(IOwnedReadOnlyList<BlockHeader?> headers, ulong lastInsertedBlock, out BlockEntry? invalidBodyEntry, out BlockEntry? unservedEntry)
         {
             ArrayPoolList<BlockEntry>? satisfiedEntry = null;
             invalidBodyEntry = null;
+            unservedEntry = null;
             try
             {
                 satisfiedEntry = [with(headers.Count)];
@@ -632,7 +645,11 @@ namespace Nethermind.Synchronization.Blocks
                     }
                     // A peer that answered without the list sleeps for lists, so the block need not wait for the next request.
                     UpdateNoAccessListPeer(blockEntry, ref blockAccessListsPeerHead, ref blockAccessListsPeerHeadKnown);
-                    if (ShouldDownloadAccessList(blockHeader, shouldProcess) && !blockEntry.HasAccessList) break;
+                    if (ShouldDownloadAccessList(blockHeader, shouldProcess) && !blockEntry.HasAccessList)
+                    {
+                        if (!blockEntry.CanExecuteMissingData && blockEntry.JudgeWithoutAccessList == true) unservedEntry = blockEntry;
+                        break;
+                    }
                     if (ShouldDownloadReceipts(blockHeader, shouldProcess) && !blockEntry.HasReceipt) break;
 
                     if (_admissionDelay.ShouldDefer(blockEntry.Block.Header)) break;
@@ -1471,7 +1488,8 @@ namespace Nethermind.Synchronization.Blocks
             private int _missingReceipts;
             public void RecordMissingAccessList()
             {
-                if (CanExecuteMissingData && ++_missingAccessLists >= MissingDataRetries) SkipAccessListDownload = true;
+                if (!CanExecuteMissingData) JudgeWithoutAccessList ??= true;
+                else if (++_missingAccessLists >= MissingDataRetries) SkipAccessListDownload = true;
             }
             public void RecordMissingReceipt()
             {
@@ -1481,6 +1499,8 @@ namespace Nethermind.Synchronization.Blocks
             public void ResetMissingReceipt() { _missingReceipts = 0; SkipReceiptDownload = false; }
             public bool CanExecuteMissingData { get; set; }
             public bool SkipAccessListDownload { get; set; }
+            /// <summary>Set once a required list is not served, and <c>false</c> once the body is found valid without it.</summary>
+            public bool? JudgeWithoutAccessList { get; set; }
             public bool NoAccessListPeer { get; set; }
             public bool AccessListStored { get; init; }
             public bool SkipReceiptDownload { get; set; }
