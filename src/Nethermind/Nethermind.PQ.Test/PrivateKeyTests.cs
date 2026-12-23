@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Nethermind.PQ.Ethereum.LeanSig;
+using Nethermind.PQ.Ethereum.LeanSphincs;
 using Nethermind.PQ.Lms;
 using Nethermind.PQ.Primitives;
 using Nethermind.PQ.SlhDsa;
@@ -116,35 +117,57 @@ public class PrivateKeyTests
         Assert.That(signer.Verify(message, signature), Is.True);
     }
 
-    /// <summary>As <see cref="DisposeWhileSigning"/> for leanSig, whose messages are too short to time it: several threads sign until the key is gone.</summary>
     [Test]
     public async Task DisposeWhileSigningLeanSig()
     {
         LeanSigParameters parameters = LeanSigParameters.Test;
-        byte[] message = TestData.Bytes("leansig dispose", 32);
+        byte[] message = TestData.Bytes("leansig dispose", 32), encoded;
         (LeanSigPublicKey _, LeanSigSecretKey original) = LeanSig.GenerateKey(parameters, 0, 32);
-        using LeanSigSecretKey source = original;
-        byte[] encoded = source.ToBytes(), expected = LeanSig.Sign(source, 3, message).ToBytes();
-        for (int trial = 0; trial < 10; trial++)
+        using (original) encoded = original.ToBytes();
+        await SignUntilDisposed(10, () => LeanSigSecretKey.FromBytes(parameters, encoded)!, key => LeanSig.Sign(key, 3, message).ToBytes());
+    }
+
+    [Test]
+    public async Task DisposeWhileSigningLeanSphincs()
+    {
+        byte[] seed = TestData.Bytes("leansphincs dispose seed", LeanSphincsN20.SeedSize), message = TestData.Bytes("leansphincs dispose", LeanSphincsN20.MessageSize);
+        await SignUntilDisposed(3, () => LeanSphincsN20PrivateKey.FromSeed(seed), key =>
         {
-            LeanSigSecretKey key = LeanSigSecretKey.FromBytes(parameters, encoded)!;
+            byte[] signature = new byte[LeanSphincsN20.SignatureSize];
+            key.Sign(message, signature);
+            return signature;
+        });
+    }
+
+    /// <summary>
+    /// As <see cref="DisposeWhileSigning"/> for keys that sign only short messages, which cannot be timed: three threads
+    /// sign until the key is gone, and all their signatures are those of a single thread.
+    /// </summary>
+    private static async Task SignUntilDisposed<TKey>(int trials, Func<TKey> create, Func<TKey, byte[]> sign) where TKey : IDisposable
+    {
+        byte[] expected;
+        using (TKey key = create()) expected = sign(key);
+        for (int trial = 0; trial < trials; trial++)
+        {
+            TKey key = create();
             using CountdownEvent started = new(3);
             Task<byte[]>[] signers = new Task<byte[]>[started.InitialCount];
-            for (int i = 0; i < signers.Length; i++) signers[i] = Start(() => SignUntilDisposed(key, started));
+            for (int i = 0; i < signers.Length; i++) signers[i] = Start(() => LastSignature(key, started));
             started.Wait();
             key.Dispose();
             foreach (byte[] last in await Task.WhenAll(signers)) Assert.That(last, Is.EqualTo(expected), $"trial {trial}");
         }
 
-        byte[] SignUntilDisposed(LeanSigSecretKey key, CountdownEvent started)
+        byte[] LastSignature(TKey key, CountdownEvent started)
         {
-            byte[] last = LeanSig.Sign(key, 3, message).ToBytes();
+            byte[] last = sign(key);
             started.Signal();
-            while (true)
+            while (last.AsSpan().SequenceEqual(expected))
             {
-                try { last = LeanSig.Sign(key, 3, message).ToBytes(); }
-                catch (ObjectDisposedException) { return last; }
+                try { last = sign(key); }
+                catch (ObjectDisposedException) { break; }
             }
+            return last;
         }
     }
 

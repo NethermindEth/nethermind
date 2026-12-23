@@ -15,9 +15,9 @@ namespace Nethermind.PQ.Ethereum.LeanSphincs;
 /// surrogates above that. Dispose the key to clear S and SK.prf.
 /// </summary>
 /// <remarks>
-/// Signing is deterministic and stateless. One key can be used from several threads; signatures are made one at a
-/// time. With <c>maxDegreeOfParallelism</c> above one, key generation and signing spread their independent trees over
-/// that many threads; the result is the same.
+/// Signing is deterministic and stateless. A key may be used from several threads at once; <see cref="Dispose"/> waits
+/// for them. With <c>maxDegreeOfParallelism</c> above one, key generation and signing spread their independent trees
+/// over that many threads; the result is the same.
 /// </remarks>
 public sealed class LeanSphincsN20PrivateKey : IDisposable
 {
@@ -27,7 +27,8 @@ public sealed class LeanSphincsN20PrivateKey : IDisposable
     private readonly int _b;
     private byte[] _kept;
     private readonly byte[] _surrogates;
-    private readonly Lock _sync = new();
+    /// <summary>Held for reading while the secrets are in use, and for writing while they are cleared.</summary>
+    private readonly ReaderWriterLockSlim _secrets = new();
     private bool _disposed;
 
     private LeanSphincsN20PrivateKey(LeanSphincsN20Profile profile)
@@ -138,7 +139,8 @@ public sealed class LeanSphincsN20PrivateKey : IDisposable
         if (message.Length != LeanSphincsN20.MessageSize) throw new ArgumentException($"The message must be {LeanSphincsN20.MessageSize} bytes.", nameof(message));
         if (signature.Length < SignatureSize) throw new ArgumentException($"The signature needs {SignatureSize} bytes.", nameof(signature));
         if (maxDegreeOfParallelism <= 0) maxDegreeOfParallelism = Environment.ProcessorCount;
-        lock (_sync)
+        _secrets.EnterReadLock();
+        try
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             signature = signature[..SignatureSize];
@@ -229,18 +231,20 @@ public sealed class LeanSphincsN20PrivateKey : IDisposable
                 }
             }
         }
+        finally
+        {
+            _secrets.ExitReadLock();
+        }
     }
 
-    /// <summary>Clears the seed and SK.prf and releases the cached tree. The public key stays readable.</summary>
+    /// <summary>Clears the seed and SK.prf and releases the cached tree once no other thread uses them. The public key stays readable.</summary>
     public void Dispose()
     {
-        lock (_sync)
-        {
-            if (_disposed) return;
-            _disposed = true;
-            CryptographicOperations.ZeroMemory(_seed);
-            CryptographicOperations.ZeroMemory(_prf);
-            _kept = [];
-        }
+        _secrets.EnterWriteLock();
+        _disposed = true;
+        CryptographicOperations.ZeroMemory(_seed);
+        CryptographicOperations.ZeroMemory(_prf);
+        _kept = [];
+        _secrets.ExitWriteLock();
     }
 }
