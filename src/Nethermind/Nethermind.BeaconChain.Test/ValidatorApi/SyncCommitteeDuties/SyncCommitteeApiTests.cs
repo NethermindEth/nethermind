@@ -5,6 +5,7 @@ using Nethermind.BeaconChain.P2P.SyncCommittee;
 using System.Collections;
 using System.Net;
 using Autofac;
+using Nethermind.BeaconChain.ForkChoice;
 using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
@@ -134,6 +135,7 @@ public class SyncCommitteeApiTests
         IReadOnlyList<SubmissionFailure> failures = await node.SyncCommittee.SubmitSyncCommitteeMessages([everySubnet, submitted], CancellationToken.None);
         SyncCommitteeContribution first = await node.SyncCommittee.ProduceSyncCommitteeContribution(HeadSlot, 0, HeadRoot, CancellationToken.None);
         SyncCommitteeContribution second = await node.SyncCommittee.ProduceSyncCommitteeContribution(HeadSlot, 1, HeadRoot, CancellationToken.None);
+        BeaconNodeApiError?[] votedBlockNotValid = [await RefusalWhileVotedBlockIs(ExecutionStatus.Invalid), await RefusalWhileVotedBlockIs(null)];
 
         ForkDigest digest = ForkDigest.Compute(node.Spec, HeadEpoch);
         bool accepted = refusal is null;
@@ -155,6 +157,17 @@ public class SyncCommitteeApiTests
         Assert.That(first.Signature, Is.EqualTo(GloasTestFixtures.AggregateSignature(signingRoot, [.. firstPositions.Select(static position => position % 32)])));
         Assert.That((second.Slot, second.BeaconBlockRoot, second.SubcommitteeIndex, second.AggregationBits), Is.EqualTo((HeadSlot, HeadRoot, 1UL, Bits(secondPositions))));
         Assert.That(second.Signature, Is.EqualTo(GloasTestFixtures.AggregateSignature(signingRoot, [.. secondPositions.Select(static _ => 0)])), "one signature for each position held");
+        Assert.That(votedBlockNotValid, Is.EqualTo(new BeaconNodeApiError?[] { BeaconNodeApiError.NotFound, BeaconNodeApiError.NotFound }),
+            "no contribution once the block's payload is invalid or fork choice pruned it");
+
+        // A null status: fork choice no longer holds the block.
+        Task<BeaconNodeApiError?> RefusalWhileVotedBlockIs(ExecutionStatus? status)
+        {
+            List<ForkChoiceSnapshotNode> nodes = [.. Nodes.Where(static block => block.Root != HeadRoot)];
+            if (status is { } executionStatus) nodes.Add(Nodes.Single(static block => block.Root == HeadRoot) with { ExecutionStatus = executionStatus });
+            node.Heads.Current = Head(state, HeadRoot, executionInSync: true) with { ForkChoice = new ForkChoiceSnapshot(Finalized, Finalized, Hash256.Zero, nodes) };
+            return Refusal(() => node.SyncCommittee.ProduceSyncCommitteeContribution(HeadSlot, 0, HeadRoot, CancellationToken.None).AsTask());
+        }
     }
 
     [Test]

@@ -71,6 +71,26 @@ public class SyncCommitteeDutyRunnerTests
     }
 
     [Test]
+    public async Task A_key_not_yet_scheduled_for_activation_is_looked_up_each_epoch_and_signs_only_once_its_index_is_final()
+    {
+        ulong lastSlotOfEpoch = LastSlot - Spec.SlotsPerEpoch;
+        Harness harness = new(Spec, new() { [Period] = [(1, [0]), (2, [5])] });
+        List<BlsPublicKey[]> lookedUp = [];
+        harness.Node.Configure().GetValidators(default!, default).ReturnsForAnyArgs(call =>
+        {
+            lookedUp.Add([.. call.ArgAt<IReadOnlyList<BlsPublicKey>>(0)]);
+            return new ValueTask<IReadOnlyList<ValidatorSummary>>([.. lookedUp[^1].Select(key =>
+                new ValidatorSummary(key, key.Bytes[0] - 0xa0UL, lookedUp.Count == 1 && key == Key(2) ? Presets.FarFutureEpoch : 0, Presets.FarFutureEpoch, Slashed: false))]);
+        });
+
+        await harness.RunFrom(lastSlotOfEpoch, until: lastSlotOfEpoch + 2);
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(lookedUp, Is.EqualTo(new[] { new[] { Key(1), Key(2), Key(3) }, [Key(2)] }));
+        Assert.That(harness.Submitted, Is.EqualTo(new[] { new[] { Message(lastSlotOfEpoch, 1) }, [Message(lastSlotOfEpoch + 1, 1), Message(lastSlotOfEpoch + 1, 2)] }));
+    }
+
+    [Test]
     public async Task Duties_of_a_Gloas_slot_or_period_are_neither_fetched_nor_performed()
     {
         Harness harness = new(Spec with { GloasForkEpoch = NextPeriodStartEpoch }, new() { [Period] = [(1, [0])], [Period + 1] = [(1, [0])] });

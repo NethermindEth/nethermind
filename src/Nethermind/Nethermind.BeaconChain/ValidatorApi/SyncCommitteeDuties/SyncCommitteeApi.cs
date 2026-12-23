@@ -132,17 +132,23 @@ public sealed class SyncCommitteeApi(
     /// <inheritdoc/>
     /// <remarks>Served from the <see cref="SyncCommitteePool"/>, which aggregates every message the node validated for the vote.</remarks>
     /// <exception cref="BeaconNodeApiException">
-    /// <see cref="BeaconNodeApiError.NotReady"/> while the block is optimistic (beacon-APIs <c>produceSyncCommitteeContribution</c>), and
+    /// <see cref="BeaconNodeApiError.NotReady"/> while the block is optimistic (beacon-APIs <c>produceSyncCommitteeContribution</c>),
+    /// <see cref="BeaconNodeApiError.NotFound"/> once its payload is invalid or fork choice no longer holds it, and
     /// <see cref="BeaconNodeApiError.InvalidRequest"/> for a subcommittee index past the last.
     /// </exception>
     public ValueTask<SyncCommitteeContribution> ProduceSyncCommitteeContribution(ulong slot, ulong subcommitteeIndex, Hash256 beaconBlockRoot, CancellationToken cancellationToken)
     {
         apiHead.RefuseGloas(spec.GetEpoch(slot));
         if (subcommitteeIndex >= SyncCommitteeContribution.SubnetCount) throw ValidatorApiHead.InvalidRequest($"Subcommittee index {subcommitteeIndex} is not below {SyncCommitteeContribution.SubnetCount}.");
+        ExecutionStatus? status = null;
         foreach (ForkChoiceSnapshotNode node in headSnapshots.Current?.ForkChoice?.Nodes ?? [])
         {
-            if (node.Root == beaconBlockRoot && node.ExecutionStatus == ExecutionStatus.Optimistic) throw ValidatorApiHead.NotReady($"Block {beaconBlockRoot} is optimistic.");
+            if (node.Root == beaconBlockRoot) status = node.ExecutionStatus;
         }
+
+        if (status == ExecutionStatus.Optimistic) throw ValidatorApiHead.NotReady($"Block {beaconBlockRoot} is optimistic.");
+        if (status is not (ExecutionStatus.Valid or ExecutionStatus.Irrelevant))
+            throw new BeaconNodeApiException(BeaconNodeApiError.NotFound, $"Block {beaconBlockRoot} has an invalid execution payload or is no longer held by fork choice.");
 
         return new(syncCommitteePool.GetContribution(slot, beaconBlockRoot, subcommitteeIndex)
             ?? throw new BeaconNodeApiException(BeaconNodeApiError.NotFound, $"No sync committee message of subcommittee {subcommitteeIndex} at slot {slot} for block {beaconBlockRoot} is held."));

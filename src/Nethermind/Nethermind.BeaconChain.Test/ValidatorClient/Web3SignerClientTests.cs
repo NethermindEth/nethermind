@@ -156,6 +156,24 @@ public class Web3SignerClientTests
             : Throws.TypeOf<ValidatorSignerException>().With.Property(nameof(ValidatorSignerException.Refused)).EqualTo(refused));
     }
 
+    [Test]
+    public void A_sync_committee_selection_proof_is_abandoned_at_the_contribution_deadline_of_its_slot()
+    {
+        ManualTimestamper time = new(DateTimeOffset.FromUnixTimeSeconds((long)Spec.GenesisTime).UtcDateTime);
+        time.Add(TimeSpan.FromMilliseconds(Spec.SecondsPerSlot * 1000 * GloasTiming.ContributionDueBps / Presets.BasisPoints));
+        using Web3SignerClient signer = new(new ValidatorClientConfig { RemoteSignerUrl = "http://signer.test:9000/" }, Spec, new SlotClock(Spec, time))
+        {
+            Http = new HttpClient(new ScriptedHandler(static async (_, cancellationToken) =>
+            {
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+                return Respond(HttpStatusCode.OK, "{}");
+            })),
+        };
+
+        Assert.That(async () => await signer.SignSyncCommitteeSelectionProof(new BlsPublicKey(Bytes.FromHexString(PublicKey)), 0, 0, CancellationToken.None).AsTask().WaitAsync(TimeSpan.FromSeconds(1)),
+            Throws.TypeOf<ValidatorSignerException>().With.Property(nameof(ValidatorSignerException.Refused)).False);
+    }
+
     /// <summary>The <c>AGGREGATE_AND_PROOF_V2 (FULU)</c> example's aggregate: committee 56, whose member at position 168 of 176 attests.</summary>
     private static AggregateAndProof AggregateAndProof()
     {

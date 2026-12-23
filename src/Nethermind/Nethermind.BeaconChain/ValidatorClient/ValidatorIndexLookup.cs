@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Nethermind.BeaconChain.Api.Common;
+using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.Types;
 using Nethermind.BeaconChain.ValidatorApi;
 using Nethermind.Config;
@@ -12,7 +13,7 @@ namespace Nethermind.BeaconChain.ValidatorClient;
 
 /// <summary>The registry index of each configured validator key, found through <see cref="IBeaconNodeValidatorApi.GetValidators"/>.</summary>
 /// <remarks>
-/// <para>Keys not in the registry yet are looked up again in a later epoch, at most once an epoch; a lookup that fails is tried again at the next call.</para>
+/// <para>Keys not in the registry yet, or not scheduled for activation yet, are looked up again in a later epoch, at most once an epoch; a lookup that fails is tried again at the next call.</para>
 /// <para>
 /// Constructing one throws <see cref="InvalidConfigurationException"/> when <see cref="IValidatorClientConfig.PublicKeys"/> is empty or holds a
 /// malformed key.
@@ -39,13 +40,15 @@ internal sealed class ValidatorIndexLookup(IValidatorClientConfig config, IBeaco
             HashSet<BlsPublicKey> found = [];
             foreach (ValidatorSummary validator in await node.GetValidators(_unresolvedKeys, cancellationToken))
             {
-                if (!found.Add(validator.PublicKey)) continue;
+                // Until its activation is scheduled a validator has no duties, and a re-org can still give its index to another
+                // deposit; scheduling needs the deposit finalized (is_eligible_for_activation), so the index is final from then on.
+                if (validator.ActivationEpoch == Presets.FarFutureEpoch || !found.Add(validator.PublicKey)) continue;
                 Indices = [.. Indices, validator.ValidatorIndex];
                 if (logger.IsInfo) logger.Info($"Validator {validator.PublicKey} is index {validator.ValidatorIndex}");
             }
 
             _unresolvedKeys = Array.FindAll(_unresolvedKeys, key => !found.Contains(key));
-            if (_unresolvedKeys.Length > 0 && logger.IsInfo) logger.Info($"{_unresolvedKeys.Length} validator keys are not in the registry yet; looking them up again next epoch");
+            if (_unresolvedKeys.Length > 0 && logger.IsInfo) logger.Info($"{_unresolvedKeys.Length} validator keys are not scheduled for activation yet; looking them up again next epoch");
             _lookedUpInEpoch = epoch;
         }
         catch (Exception e) when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
