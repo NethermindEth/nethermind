@@ -829,8 +829,10 @@ public partial class BeaconSyncOrchestratorTests
     private static (ulong Slot, GossipRouter Router, Harness Harness) CreatePayloadVoteHarness()
     {
         ulong slot = FirstGloasSlot + 1;
-        GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, new SlotClock(Sepolia, new ManualTimestamper(DateTime.UnixEpoch.AddSeconds(Sepolia.GenesisTime + slot * Sepolia.SecondsPerSlot + 9))),
-            BeaconTestServices.CreateStoreHolding(Sepolia, Hash256.Zero, slot));
+        // Attester slashings are one of the kinds of vote queued.
+        BeaconChainSpec spec = Sepolia with { DisableAttesterSlashings = false };
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(spec, new SlotClock(spec, new ManualTimestamper(DateTime.UnixEpoch.AddSeconds(spec.GenesisTime + slot * spec.SecondsPerSlot + 9))),
+            BeaconTestServices.CreateStoreHolding(spec, Hash256.Zero, slot));
         return (slot, router, CreateHarness(wallSlot: slot, router: router));
     }
 

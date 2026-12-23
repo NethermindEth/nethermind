@@ -260,6 +260,14 @@ public class BeaconChainPluginTests
     }
 
     [Test]
+    public void Attester_slashing_enforcement_follows_the_config([Values] bool disabled)
+    {
+        using IContainer container = BeaconChainTestContainer.Builder(config: new BeaconChainConfig { Enabled = true, DisableAttesterSlashings = disabled }).Build();
+
+        Assert.That(container.Resolve<BeaconChainSpec>().DisableAttesterSlashings, Is.EqualTo(disabled));
+    }
+
+    [Test]
     public void Plugin_wiring_fails_loudly_for_an_unsupported_chain_id()
     {
         // A synthetic id, not a real network: naming one here makes the test fail the day we model it.

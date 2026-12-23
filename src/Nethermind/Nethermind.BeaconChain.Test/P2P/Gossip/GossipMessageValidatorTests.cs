@@ -84,13 +84,9 @@ public class GossipMessageValidatorTests
         yield return Case("Fulu aggregate is consumed", Topic(FuluDigest, GossipTopics.BeaconAggregateAndProof), Encode(FuluAggregate(index: 0)), MessageValidity.Ignored, typeof(SignedAggregateAndProof), null);
         yield return Case("Fulu aggregate with data index 1", Topic(FuluDigest, GossipTopics.BeaconAggregateAndProof), Encode(FuluAggregate(index: 1)), MessageValidity.Rejected, null, GossipDropReason.InvalidField);
 
-        yield return Case("Gloas attester slashing is consumed", Topic(GloasDigest, GossipTopics.AttesterSlashing), Encode(GloasSlashing([1, 2], [2, 3], secondSource: 2, secondTarget: 3)), MessageValidity.Ignored, typeof(AttesterSlashingGloas), null);
-        yield return Case("attester slashing of non-slashable data", Topic(GloasDigest, GossipTopics.AttesterSlashing), Encode(GloasSlashing([1, 2], [2, 3], secondSource: 5, secondTarget: 6)), MessageValidity.Rejected, null, GossipDropReason.InvalidField);
-        yield return Case("attester slashing with no common index", Topic(GloasDigest, GossipTopics.AttesterSlashing), Encode(GloasSlashing([1, 2], [3, 4], secondSource: 2, secondTarget: 3)), MessageValidity.Ignored, null, GossipDropReason.InvalidField);
-        yield return Case("no common index is dropped whatever the attestation data", Topic(GloasDigest, GossipTopics.AttesterSlashing), Encode(GloasSlashing([1, 2], [3, 4], secondSource: 5, secondTarget: 6)), MessageValidity.Ignored, null, GossipDropReason.InvalidField);
-        yield return Case("Fulu attester slashing is consumed", Topic(FuluDigest, GossipTopics.AttesterSlashing), Encode(FuluSlashing([1, 2], [2, 3], secondSource: 2, secondTarget: 3)), MessageValidity.Ignored, typeof(AttesterSlashing), null);
-        yield return Case("Fulu attester slashing of non-slashable data", Topic(FuluDigest, GossipTopics.AttesterSlashing), Encode(FuluSlashing([1, 2], [2, 3], secondSource: 5, secondTarget: 6)), MessageValidity.Rejected, null, GossipDropReason.InvalidField);
-        yield return Case("Fulu attester slashing with no common index", Topic(FuluDigest, GossipTopics.AttesterSlashing), Encode(FuluSlashing([1, 2], [3, 4], secondSource: 5, secondTarget: 6)), MessageValidity.Ignored, null, GossipDropReason.InvalidField);
+        yield return Case("Gloas attester slashing is ignored under EIP-8560", Topic(GloasDigest, GossipTopics.AttesterSlashing), Encode(GloasSlashing([1, 2], [2, 3], secondSource: 2, secondTarget: 3)), MessageValidity.Ignored, null, GossipDropReason.AttesterSlashingsDisabled);
+        yield return Case("Fulu attester slashing is ignored under EIP-8560", Topic(FuluDigest, GossipTopics.AttesterSlashing), Encode(FuluSlashing([1, 2], [2, 3], secondSource: 2, secondTarget: 3)), MessageValidity.Ignored, null, GossipDropReason.AttesterSlashingsDisabled);
+        yield return Case("EIP-8560 IGNORE precedes the non-slashable data REJECT", Topic(GloasDigest, GossipTopics.AttesterSlashing), Encode(GloasSlashing([1, 2], [2, 3], secondSource: 5, secondTarget: 6)), MessageValidity.Ignored, null, GossipDropReason.AttesterSlashingsDisabled);
 
         yield return Case("execution payload envelope is consumed", Topic(GloasDigest, GossipTopics.ExecutionPayload), Encode(Envelope()), MessageValidity.Ignored, typeof(SignedExecutionPayloadEnvelope), null);
         yield return Case("envelope over an execution request limit", Topic(GloasDigest, GossipTopics.ExecutionPayload), Encode(Envelope(requests: RequestsOverLimit())), MessageValidity.Rejected, null, GossipDropReason.LimitExceeded);
@@ -106,6 +102,30 @@ public class GossipMessageValidatorTests
         yield return Case("attestation on a subnet this node has not joined", Topic(FuluDigest, GossipTopics.BeaconAttestationTopicNames[3]), validBlock, MessageValidity.Ignored, null, GossipDropReason.UnjoinedSubnet);
         yield return Case("attestation on a Gloas digest", Topic(GloasDigest, GossipTopics.BeaconAttestationTopicNames[3]), validBlock, MessageValidity.Ignored, null, GossipDropReason.UnjoinedSubnet);
     }
+
+    private static IEnumerable<TestCaseData> EnabledAttesterSlashingCases()
+    {
+        yield return Case("Gloas attester slashing is consumed", Topic(GloasDigest, GossipTopics.AttesterSlashing), Encode(GloasSlashing([1, 2], [2, 3], secondSource: 2, secondTarget: 3)), MessageValidity.Ignored, typeof(AttesterSlashingGloas), null);
+        yield return Case("attester slashing of non-slashable data", Topic(GloasDigest, GossipTopics.AttesterSlashing), Encode(GloasSlashing([1, 2], [2, 3], secondSource: 5, secondTarget: 6)), MessageValidity.Rejected, null, GossipDropReason.InvalidField);
+        yield return Case("attester slashing with no common index", Topic(GloasDigest, GossipTopics.AttesterSlashing), Encode(GloasSlashing([1, 2], [3, 4], secondSource: 2, secondTarget: 3)), MessageValidity.Ignored, null, GossipDropReason.InvalidField);
+        yield return Case("no common index is dropped whatever the attestation data", Topic(GloasDigest, GossipTopics.AttesterSlashing), Encode(GloasSlashing([1, 2], [3, 4], secondSource: 5, secondTarget: 6)), MessageValidity.Ignored, null, GossipDropReason.InvalidField);
+        yield return Case("Fulu attester slashing is consumed", Topic(FuluDigest, GossipTopics.AttesterSlashing), Encode(FuluSlashing([1, 2], [2, 3], secondSource: 2, secondTarget: 3)), MessageValidity.Ignored, typeof(AttesterSlashing), null);
+        yield return Case("Fulu attester slashing of non-slashable data", Topic(FuluDigest, GossipTopics.AttesterSlashing), Encode(FuluSlashing([1, 2], [2, 3], secondSource: 5, secondTarget: 6)), MessageValidity.Rejected, null, GossipDropReason.InvalidField);
+        yield return Case("Fulu attester slashing with no common index", Topic(FuluDigest, GossipTopics.AttesterSlashing), Encode(FuluSlashing([1, 2], [3, 4], secondSource: 5, secondTarget: 6)), MessageValidity.Ignored, null, GossipDropReason.InvalidField);
+    }
+
+    [TestCaseSource(nameof(EnabledAttesterSlashingCases))]
+    public void Attester_slashing_follows_the_phase0_rules_when_EIP_8560_is_not_enforced(string topic, byte[] data, MessageValidity expected, Type? consumedAs, GossipDropReason? reason) =>
+        AssertVerdict(Create(spec: Sepolia with { DisableAttesterSlashings = false }), topic, data, expected, consumedAs, reason);
+
+    // gloas p2p attester_slashing: [IGNORE] once !is_future_epoch(GLOAS_FORK_EPOCH), which allows MAXIMUM_GOSSIP_CLOCK_DISPARITY.
+    [TestCase(MaximumGossipClockDisparityMs + 1, true)]
+    [TestCase(MaximumGossipClockDisparityMs, false)]
+    [TestCase(0, false)]
+    public void Fulu_attester_slashing_is_consumed_until_the_clock_disparity_before_the_Gloas_fork(long msBeforeFork, bool consumed) =>
+        AssertVerdict(Create(new ManualTimestamper(SlotStart(FirstGloasSlot).AddMilliseconds(-msBeforeFork))), Topic(FuluDigest, GossipTopics.AttesterSlashing),
+            Encode(FuluSlashing([1, 2], [2, 3], secondSource: 2, secondTarget: 3)), MessageValidity.Ignored,
+            consumed ? typeof(AttesterSlashing) : null, consumed ? null : GossipDropReason.AttesterSlashingsDisabled);
 
     /// <summary>
     /// gloas/p2p-interface.md execution_payload: [IGNORE] an envelope whose block has not been seen, which MAY be queued; it still reaches
@@ -137,17 +157,24 @@ public class GossipMessageValidatorTests
     [TestCaseSource(nameof(Cases))]
     public void Metrics_verdict_and_consumption_follow_the_gossip_rules(string topic, byte[] data, MessageValidity expected, Type? consumedAs, GossipDropReason? reason)
     {
-        (GossipMessageValidator validator, GossipRouter router, List<object> raised) = Create();
-
         string label = GossipTopics.TryParse(topic, out _, out string? name)
             && (Array.IndexOf(GossipTopics.SubscribedTopicNames, name) >= 0 || Array.IndexOf(GossipTopics.GloasTopicNames, name) >= 0 || Array.IndexOf(GossipTopics.BeaconAttestationTopicNames, name) >= 0)
             ? name! : "unhandled";
         StringLabel key = new(label);
         long before = Metrics.BeaconChainGossipReceivedByTopic.GetValueOrDefault(key);
+
+        using IDisposable assertionScope = Assert.EnterMultipleScope();
+        AssertVerdict(Create(), topic, data, expected, consumedAs, reason);
+        Assert.That(Metrics.BeaconChainGossipReceivedByTopic.GetValueOrDefault(key), Is.EqualTo(before + 1));
+    }
+
+    private static void AssertVerdict((GossipMessageValidator Validator, GossipRouter Router, List<object> Raised) services, string topic, byte[] data,
+        MessageValidity expected, Type? consumedAs, GossipDropReason? reason)
+    {
+        (GossipMessageValidator validator, GossipRouter router, List<object> raised) = services;
         MessageValidity validity = validator.Validate(Message(topic, data), GossipVerdict.None);
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That(Metrics.BeaconChainGossipReceivedByTopic.GetValueOrDefault(key), Is.EqualTo(before + 1));
         Assert.That(validity, Is.EqualTo(expected), "validity");
         Assert.That(raised.Select(static e => e.GetType()), consumedAs is null ? Is.Empty : Is.EqualTo(new[] { consumedAs }), "typed event");
         Assert.That(Enum.GetValues<GossipDropReason>().Select(router.GetDropCount).Sum(), Is.EqualTo(reason is null ? 0 : 1), "one drop at most");
@@ -282,15 +309,16 @@ public class GossipMessageValidatorTests
         Assert.That(router.GetDropCount(GossipDropReason.Duplicate), Is.EqualTo(ignored ? 1 : 0));
     }
 
-    private static (GossipMessageValidator Validator, GossipRouter Router, List<object> Raised) Create(ManualTimestamper? timestamper = null)
+    private static (GossipMessageValidator Validator, GossipRouter Router, List<object> Raised) Create(ManualTimestamper? timestamper = null, BeaconChainSpec? spec = null)
     {
+        spec ??= Sepolia;
         timestamper ??= new ManualTimestamper(SlotStart(WallSlot).AddSeconds(6));
-        SlotClock clock = new(Sepolia, timestamper);
-        BeaconChainStatusHolder status = new(Sepolia, timestamper)
+        SlotClock clock = new(spec, timestamper);
+        BeaconChainStatusHolder status = new(spec, timestamper)
         {
             CurrentStatus = new StatusMessageV2 { ForkDigest = GloasDigest.ToArray(), FinalizedRoot = Hash256.Zero, FinalizedEpoch = FinalizedEpoch, HeadRoot = Hash256.Zero },
         };
-        GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, clock, BeaconTestServices.CreateStoreHolding(Sepolia, Hash256.Zero, WallSlot), status);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(spec, clock, BeaconTestServices.CreateStoreHolding(spec, Hash256.Zero, WallSlot), status);
         List<object> raised = [];
         router.Consumer().BeaconBlockReceived += (message, _) => raised.Add(message);
         router.Consumer().AggregateAndProofReceived += (message, _) => raised.Add(message);

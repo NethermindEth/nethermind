@@ -3,6 +3,7 @@
 
 using Nethermind.BeaconChain.ForkChoice;
 using Nethermind.BeaconChain.P2P.Gossip;
+using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
@@ -534,7 +535,7 @@ public partial class GossipRouterTests
     [Test]
     public void Payload_attestation_flood_keeps_the_message_ids_of_other_topics()
     {
-        (GossipRouter router, _) = CreatePtcRouter(PtcSlot, millisecondsIntoSlot: 9000, holdBlock: true);
+        (GossipRouter router, _) = CreatePtcRouter(PtcSlot, millisecondsIntoSlot: 9000, holdBlock: true, spec: Sepolia with { DisableAttesterSlashings = false });
         int slashings = 0;
         int votes = 0;
         router.Consumer().AttesterSlashingReceived += (_, _) => slashings++;
@@ -567,11 +568,12 @@ public partial class GossipRouterTests
         Signature = new BlsSignature([.. Enumerable.Repeat(signatureSeed, BlsSignature.Length)]),
     };
 
-    private static (GossipRouter Router, BeaconChainStore Store) CreatePtcRouter(ulong wallSlot, long millisecondsIntoSlot, bool holdBlock = false)
+    private static (GossipRouter Router, BeaconChainStore Store) CreatePtcRouter(ulong wallSlot, long millisecondsIntoSlot, bool holdBlock = false, BeaconChainSpec? spec = null)
     {
-        BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>(), Sepolia);
+        spec ??= Sepolia;
+        BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>(), spec);
         ManualTimestamper timestamper = new(SepoliaSlotStart(wallSlot).AddMilliseconds(millisecondsIntoSlot));
-        GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, new SlotClock(Sepolia, timestamper), store);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(spec, new SlotClock(spec, timestamper), store);
         if (holdBlock)
             store.PutForkedBlock(PtcBlockRoot, new ForkedSignedBeaconBlock.OfGloas(CreateMinimalGloasBlock(PtcSlot)));
         return (router, store);

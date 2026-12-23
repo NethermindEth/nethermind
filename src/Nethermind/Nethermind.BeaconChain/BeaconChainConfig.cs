@@ -35,6 +35,7 @@ public class BeaconChainConfig : IBeaconChainConfig
     public int FaultDisconnectsBeforeBan { get; set; } = 3;
     public int PeerBanMinutes { get; set; } = 30;
     public string? GloasForkVersion { get; set; }
+    public bool DisableAttesterSlashings { get; set; } = true;
     public bool DisableOnExternalCl { get; set; } = true;
     public int DataColumnSidecarPoolCapacity { get; set; } = 1 << 14;
     public int ExecutionPayloadEnvelopePoolCapacity { get; set; } = 1 << 12;

@@ -66,12 +66,12 @@ public partial class GossipRouterTests
         AssertVerdict(router, validity, received, null, rejected: false);
     }
 
-    public enum InvalidBlockField { FuluTimestamp, FuluBlobCount, FuluParentSlot, GloasBlobCount, GloasParentSlot, GloasBidParentRoot }
+    public enum InvalidBlockField { FuluTimestamp, FuluBlobCount, FuluParentSlot, GloasBlobCount, GloasParentSlot, GloasBidParentRoot, GloasAttesterSlashing }
 
     [Test]
     public void Invalid_block_fields_require_validated_parent_data([Values] InvalidBlockField fault, [Values] bool earlyNextSlot, [Values] bool parentValidated)
     {
-        bool gloas = fault is InvalidBlockField.GloasBlobCount or InvalidBlockField.GloasParentSlot or InvalidBlockField.GloasBidParentRoot;
+        bool gloas = fault is InvalidBlockField.GloasBlobCount or InvalidBlockField.GloasParentSlot or InvalidBlockField.GloasBidParentRoot or InvalidBlockField.GloasAttesterSlashing;
         ulong currentSlot = gloas ? VoteSlot : CurrentSlot;
         ulong slot = currentSlot + (earlyNextSlot ? 1UL : 0UL);
         BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>(), gloas ? Sepolia : Spec);
@@ -96,6 +96,7 @@ public partial class GossipRouterTests
             SignedBeaconBlockGloas block = CreateMinimalGloasBlock(slot, parentRoot);
             if (fault == InvalidBlockField.GloasBidParentRoot) block.Message!.Body!.SignedExecutionPayloadBid!.Message!.ParentBlockRoot = Keccak.Compute("other parent");
             if (fault == InvalidBlockField.GloasBlobCount) block.Message!.Body!.SignedExecutionPayloadBid!.Message!.BlobKzgCommitments = Commitments();
+            if (fault == InvalidBlockField.GloasAttesterSlashing) block.Message!.Body!.AttesterSlashings = [GossipMessageValidatorTests.GloasSlashing([1, 2], [2, 3], secondSource: 2, secondTarget: 3)];
             payload = SignedBeaconBlockGloas.Encode(block);
         }
         else
@@ -113,6 +114,7 @@ public partial class GossipRouterTests
         {
             InvalidBlockField.FuluParentSlot or InvalidBlockField.GloasParentSlot => GossipDropReason.NotAboveParentSlot,
             InvalidBlockField.FuluBlobCount or InvalidBlockField.GloasBlobCount => GossipDropReason.LimitExceeded,
+            InvalidBlockField.GloasAttesterSlashing => GossipDropReason.AttesterSlashingsDisabled,
             _ => GossipDropReason.InvalidField,
         };
         if (!parentValidated && earlyNextSlot)

@@ -3,6 +3,7 @@
 
 using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.Spec;
+using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Libp2p.Core;
 using Nethermind.Network.Libp2p;
@@ -10,7 +11,8 @@ using Nethermind.Network.Libp2p;
 namespace Nethermind.BeaconChain.P2P.Gossip;
 
 /// <summary>Decodes and checks <c>attester_slashing</c> messages, as the slashing type of the topic's fork.</summary>
-public sealed class AttesterSlashingGossipHandler(GossipSeen seen, Lazy<IGossipConsumer> consumer) : IGossipMessageHandler<AttesterSlashing>, IGossipMessageHandler<AttesterSlashingGloas>
+public sealed class AttesterSlashingGossipHandler(BeaconChainSpec spec, SlotClock slotClock, GossipSeen seen, Lazy<IGossipConsumer> consumer)
+    : IGossipMessageHandler<AttesterSlashing>, IGossipMessageHandler<AttesterSlashingGloas>
 {
     // gloas/p2p-interface.md type-specific SSZ bound: the Gloas lists are progressive, so the type itself carries none.
     private const int MaxAttesterSlashingSizeGloas = 2097616;
@@ -33,9 +35,17 @@ public sealed class AttesterSlashingGossipHandler(GossipSeen seen, Lazy<IGossipC
 
     bool IGossipMessageHandler<AttesterSlashingGloas>.Handle(AttesterSlashingGloas slashing, GossipVerdict verdict) => consumer.Value.TryQueueGloasAttesterSlashing(slashing, verdict);
 
-    // phase0 attester_slashing: IGNORE unless an intersecting index is not in the seen set, then REJECT non-slashable data.
+    // gloas attester_slashing (EIP-8560): IGNORE from GLOAS_FORK_EPOCH, whatever the topic's fork; then phase0: IGNORE unless an
+    // intersecting index is not in the seen set, then REJECT non-slashable data.
     private GossipCheck? ValidateAttesterSlashing(ulong[] indices1, AttestationData data1, ulong[] indices2, AttestationData data2, bool gloas)
     {
+        // is_future_epoch allows MAXIMUM_GOSSIP_CLOCK_DISPARITY.
+        ulong latestSlot = slotClock.MillisecondsToNextSlot <= GossipRouter.MaximumGossipClockDisparityMs ? slotClock.CurrentSlot + 1 : slotClock.CurrentSlot;
+        if (spec.AttesterSlashingsDisabledAt(latestSlot))
+        {
+            return GossipCheck.Ignore(GossipDropReason.AttesterSlashingsDisabled);
+        }
+
         if (!seen.HasUnseenSlashingIndex(indices1, indices2, out bool intersects))
         {
             return GossipCheck.Ignore(intersects ? GossipDropReason.Duplicate : GossipDropReason.InvalidField);

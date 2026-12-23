@@ -101,7 +101,7 @@ internal static class BeaconTestServices
         Lazy<IGossipConsumer> lazyConsumer = new(consumer);
         BeaconBlockGossipHandler blocks = new(spec, store, headers, seen, rules, lazyConsumer);
         AggregateGossipHandler aggregates = new(spec, clock, headers, seen, rules, lazyConsumer);
-        AttesterSlashingGossipHandler slashings = new(seen, lazyConsumer);
+        AttesterSlashingGossipHandler slashings = new(spec, clock, seen, lazyConsumer);
         GossipRouter router = new(spec, logManager, blocks, blocks, aggregates, aggregates, slashings, slashings,
             new ExecutionPayloadEnvelopeGossipHandler(spec, clock, logManager, store, failedBlocks, seen, rules, lazyConsumer),
             new PayloadAttestationGossipHandler(spec, clock, seen, rules, lazyConsumer),
