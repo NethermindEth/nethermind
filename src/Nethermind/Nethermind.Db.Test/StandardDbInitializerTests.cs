@@ -128,7 +128,7 @@ public class StandardDbInitializerTests
         }
         catch (Exception e)
         {
-            while (e is DependencyResolutionException { InnerException: not null } resolution) e = resolution.InnerException;
+            while (e is DependencyResolutionException { InnerException: { } innerException }) e = innerException;
             return e;
         }
     }
