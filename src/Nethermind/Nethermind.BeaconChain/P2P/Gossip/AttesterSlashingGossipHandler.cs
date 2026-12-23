@@ -14,7 +14,8 @@ namespace Nethermind.BeaconChain.P2P.Gossip;
 public sealed class AttesterSlashingGossipHandler(BeaconChainSpec spec, SlotClock slotClock, GossipSeen seen, Lazy<IGossipConsumer> consumer)
     : IGossipMessageHandler<AttesterSlashing>, IGossipMessageHandler<AttesterSlashingGloas>
 {
-    // gloas/p2p-interface.md type-specific SSZ bound.
+    // Largest SSZ size of AttesterSlashingGloas, from the AttestingIndices LIMIT (MAX_VALIDATORS_PER_SLOT = 131072):
+    // 2 x (4 + 128 + 96 + 131072 x 8) + 8 = 2,097,616.
     private const int MaxAttesterSlashingSizeGloas = 2097616;
 
     int IGossipMessageHandler<AttesterSlashing>.MaxSize => Eth2MessageId.MaxGossipSize;

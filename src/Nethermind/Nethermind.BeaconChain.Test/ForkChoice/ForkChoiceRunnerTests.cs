@@ -189,6 +189,23 @@ public class ForkChoiceRunnerTests
         Assert.That(runner.ConfirmedRoot, Is.EqualTo(runner.FinalizedCheckpoint.Root));
     }
 
+    [Test]
+    public void Fast_confirmation_observes_a_slot_just_before_the_rounded_deadline()
+    {
+        (UnsignedChain chain, ForkChoiceRunner runner) = CreateRunner();
+        TickToSlot(runner, 1);
+        UnsignedChain.ChainBlock block = chain.Extend(chain.AnchorRoot, 1, 1);
+        ImportWithBodyReplay(runner, block);
+        runner.OnFastConfirmation(runner.TimeMilliseconds);
+        TickToSlot(runner, 2);
+        ulong deadline = chain.Spec.GetSlotComponentMilliseconds(GloasTiming.AttestationDueBps);
+        runner.OnFastConfirmation(runner.TimeMilliseconds + deadline - 1);
+
+        using IDisposable assertions = Assert.EnterMultipleScope();
+        Assert.That(runner.FastConfirmation.PreviousSlotHead, Is.EqualTo(block.Root));
+        Assert.That(runner.FastConfirmation.CurrentSlotHead, Is.EqualTo(block.Root));
+    }
+
     [TestCase(0ul, 0ul, true, TestName = "same_epoch_is_ok")]
     [TestCase(64ul, 0ul, true, TestName = "exactly_the_max_gap_is_ok")]
     [TestCase(96ul, 0ul, false, TestName = "one_epoch_past_the_max_gap_is_not_ok")]
