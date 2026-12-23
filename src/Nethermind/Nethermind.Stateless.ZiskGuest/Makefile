@@ -60,11 +60,13 @@ build-no-memory-guest: dotnet-build
 # The ROM optimizer passes of ziskemu (bflat-libziskos's image): unset, ZisK's defaults, which give the ROM a
 # proof runs. ZisK 1.5 optimizes the ROM at every start, about 20 s on this guest, so the CI runs that check
 # outputs on many inputs set ZISK_ROM_OPT=none. stats keeps the defaults, as only they give the proven cost.
+# Exported and passed by name, so a list with spaces stays one value.
 ZISK_ROM_OPT ?=
+export ZISK_ROM_OPT
 
 run:
 	@$(REQUIRE_INPUT)
-	docker run --rm -e RUST_BACKTRACE=full $(if $(ZISK_ROM_OPT),-e ZISK_ROM_OPT=$(ZISK_ROM_OPT)) \
+	docker run --rm -e RUST_BACKTRACE=full $(if $(ZISK_ROM_OPT),-e ZISK_ROM_OPT) \
 		--mount type=bind,source="$(GUEST_DIR)/bin",target=/n \
 		$(ZISK_IMAGE) \
 		ziskemu -e /n/$(GUEST_NAME) -i /n/$(INPUT)

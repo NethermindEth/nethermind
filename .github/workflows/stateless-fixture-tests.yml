@@ -9,9 +9,10 @@ name: Stateless fixture tests
 # same failure. A full run, which the release and a dispatch make, feeds every guest every unique guest input
 # of the release instead: about 29,000 across blockchain_tests and blockchain_tests_engine. A fixture block
 # executes in milliseconds, so a run costs little more than the zkVM's start-up, 1-4 s per block on a hosted
-# runner. ZisK runs with ZISK_ROM_OPT=none: ziskemu 1.5 would otherwise spend about 20 s of each start
-# optimizing the guest's ROM. Each shard therefore runs all its blocks in one container, one per core, and
-# the shard count sets the wall-clock time.
+# runner. Each shard therefore runs all its blocks in one container, one per core, and the shard count sets
+# the wall-clock time. ziskemu 1.5 spends about 20 s of each start optimizing the guest's ROM, so a full run
+# skips that with ZISK_ROM_OPT=none. Nightly keeps the optimized ROM, the one a proof runs, so the failure
+# paths are checked on it too: its ~220 blocks take about 25 minutes.
 
 on:
   schedule:
@@ -167,7 +168,7 @@ jobs:
             zisk)
               image=$(sed -n 's/^ZISK_IMAGE ?= //p' src/Nethermind/Nethermind.Stateless.ZiskGuest/Makefile)
               guest_command='ziskemu -e /n/nethermind -i'
-              docker_options=(-e ZISK_ROM_OPT=none)
+              if [[ "$FULL" == true ]]; then docker_options=(-e ZISK_ROM_OPT=none); fi
               public_output=1 ;;
             openvm)
               image=$(sed -n 's/^OPENVM_IMAGE ?= //p' src/Nethermind/Nethermind.Stateless.OpenVMGuest/Makefile)

@@ -21,6 +21,9 @@ static partial class ZiskBench
     private static partial Regex MemoryRegex();
     [GeneratedRegex(@"^TOTAL\s+(\d[\d,]*)\s", RegexOptions.Multiline)]
     private static partial Regex TotalRegex();
+    // ZisK 1.5 numbers its cost model in the report's heading. Costs of different models are not comparable.
+    [GeneratedRegex(@"^REPORT \(cost version (\d+)\)", RegexOptions.Multiline)]
+    private static partial Regex CostVersionRegex();
 
     [GeneratedRegex(@"\A-?[0-9]+\z")]
     private static partial Regex IntegerValueRegex();
@@ -61,8 +64,14 @@ static partial class ZiskBench
         var row = new JsonObject { ["input"] = input, ["steps"] = Number("STEPS", true) };
         foreach (var bucket in Buckets) row[bucket] = Number(bucket.ToUpperInvariant());
         row["total"] = Number("TOTAL");
+        // Older ziskemu prints no version; such rows compare only with rows that have none either.
+        if (CostVersionRegex().Match(log) is { Success: true } version)
+            row["cost_version"] = int.Parse(version.Groups[1].Value, CultureInfo.InvariantCulture);
         return row;
     }
+
+    /// <summary>The ZisK cost model a row was measured with, or null if the log did not name one.</summary>
+    internal static int? CostVersion(JsonObject row) => row["cost_version"]?.GetValue<int>();
 
     internal static (Dictionary<string, JsonObject> Rows, string Commit)? Load(string path)
     {
@@ -77,6 +86,7 @@ static partial class ZiskBench
             {
                 if (node is not JsonObject row || row["input"] is not JsonValue input || !input.TryGetValue<string>(out var name) ||
                     new[] { "steps", "total", "main", "opcodes", "precompiles", "memory" }.Any(field => row[field] is not JsonValue number || number.GetValueKind() != JsonValueKind.Number || !IntegerValueRegex().IsMatch(number.ToJsonString())) ||
+                    (row.ContainsKey("cost_version") && (row["cost_version"] is not JsonValue version || version.GetValueKind() != JsonValueKind.Number || !version.TryGetValue<int>(out _))) ||
                     !result.TryAdd(name, row)) return null;
             }
             return (result, commitNode?.GetValue<string>() ?? "");
@@ -111,23 +121,38 @@ static partial class ZiskBench
         }
         else
         {
+            var shared = current.Keys.Where(baseline.ContainsKey).ToArray();
+            // A ZisK bump can change the cost model: steps still compare, costs do not, so their deltas and the cost
+            // regression check are left out wherever the two runs used different models.
+            string Model(int? version) => version is null ? "unnamed" : "v" + version.Value.ToString(CultureInfo.InvariantCulture);
+            var models = shared.Select(name => (Before: CostVersion(baseline[name]), After: CostVersion(current[name]))).Where(pair => pair.Before != pair.After).Distinct().ToArray();
+            if (models.Length > 0)
+                lines.AddRange([$"⚠️ **The baseline's prover cost comes from cost model {string.Join(", ", models.Select(pair => Model(pair.Before)).Distinct())} and this run's from {string.Join(", ", models.Select(pair => Model(pair.After)).Distinct())}, so cost deltas are left out.** Steps compare as before.", ""]);
             lines.AddRange(["| block | steps | Δ steps | prover cost | Δ cost |", "|---|---:|---:|---:|---:|"]);
             foreach (var (name, row) in current.OrderBy(pair => pair.Key, StringComparer.Ordinal))
             {
                 if (!baseline.TryGetValue(name, out var before)) { lines.Add($"| {Block(name)} | {Number(Integer(row, "steps"))} | new | {Number(Integer(row, "total"))} | new |"); continue; }
                 var stepDelta = Percent(Integer(row, "steps"), Integer(before, "steps"));
-                var costDelta = Percent(Integer(row, "total"), Integer(before, "total"));
-                regressed |= costDelta > 0.05;
-                lines.Add($"| {Block(name)} | {Number(Integer(row, "steps"))} | {Sign(stepDelta)} | {Number(Integer(row, "total"))} | {Sign(costDelta)} |");
+                var costCell = "other model";
+                if (CostVersion(row) == CostVersion(before))
+                {
+                    var costDelta = Percent(Integer(row, "total"), Integer(before, "total"));
+                    regressed |= costDelta > 0.05;
+                    costCell = Sign(costDelta);
+                }
+                lines.Add($"| {Block(name)} | {Number(Integer(row, "steps"))} | {Sign(stepDelta)} | {Number(Integer(row, "total"))} | {costCell} |");
             }
-            var shared = current.Keys.Where(baseline.ContainsKey).ToArray();
             BigInteger Sum(Dictionary<string, JsonObject> rows, string field) => shared.Aggregate(BigInteger.Zero, (sum, name) => sum + Integer(rows[name], field));
             if (shared.Length > 0)
             {
-                lines.Add($"| **all {shared.Length} blocks** | **{Number(Sum(current, "steps"))}** | **{Sign(Percent(Sum(current, "steps"), Sum(baseline, "steps")))}** | **{Number(Sum(current, "total"))}** | **{Sign(Percent(Sum(current, "total"), Sum(baseline, "total")))}** |");
-                lines.AddRange(["", "<details><summary>Variable cost by bucket, summed over shared blocks (excludes BASE)</summary>", "", "| bucket | before | after | Δ |", "|---|---:|---:|---:|"]);
-                foreach (var bucket in Buckets) lines.Add($"| {bucket.ToUpperInvariant()} | {Number(Sum(baseline, bucket))} | {Number(Sum(current, bucket))} | {Sign(Percent(Sum(current, bucket), Sum(baseline, bucket)))} |");
-                lines.AddRange(["", "</details>"]);
+                var totalCost = models.Length > 0 ? "other model" : $"**{Sign(Percent(Sum(current, "total"), Sum(baseline, "total")))}**";
+                lines.Add($"| **all {shared.Length} blocks** | **{Number(Sum(current, "steps"))}** | **{Sign(Percent(Sum(current, "steps"), Sum(baseline, "steps")))}** | **{Number(Sum(current, "total"))}** | {totalCost} |");
+                if (models.Length == 0)
+                {
+                    lines.AddRange(["", "<details><summary>Variable cost by bucket, summed over shared blocks (excludes BASE)</summary>", "", "| bucket | before | after | Δ |", "|---|---:|---:|---:|"]);
+                    foreach (var bucket in Buckets) lines.Add($"| {bucket.ToUpperInvariant()} | {Number(Sum(baseline, bucket))} | {Number(Sum(current, bucket))} | {Sign(Percent(Sum(current, bucket), Sum(baseline, bucket)))} |");
+                    lines.AddRange(["", "</details>"]);
+                }
             }
             var missing = current.Keys.Except(baseline.Keys).Order(StringComparer.Ordinal).ToArray();
             var removed = baseline.Keys.Except(current.Keys).Order(StringComparer.Ordinal).ToArray();

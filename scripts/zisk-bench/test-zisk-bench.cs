@@ -62,6 +62,32 @@ try
             var rows = JsonNode.Parse(File.ReadAllText(path))!.AsArray();
             Require(rows.Count == (name == "25532382.ssz" ? 1 : 2) && rows[0]!["input"]!.ToString() == name && rows[^1]!["steps"]!.GetValue<long>() == 437561208, "append/replacement changed");
         });
+    Case("parse cost model version", () =>
+    {
+        var row = ZiskBench.Parse("REPORT (cost version 4)                 \n" + grouped, "25526356.ssz");
+        Require(ZiskBench.CostVersion(row) == 4 && ZiskBench.Integer(row, "total") == 45038525560, "cost version not parsed");
+        Require(ZiskBench.CostVersion(ZiskBench.Parse(log, "1.ssz")) is null && !ZiskBench.Parse(log, "1.ssz").ContainsKey("cost_version"), "version invented");
+    });
+    JsonObject Versioned(JsonObject row, int version) { row["cost_version"] = version; return row; }
+    foreach (var (before, after) in new (int? Before, int After)[] { (null, 4), (1, 4) })
+        Case($"cost model change {before?.ToString() ?? "unnamed"} to {after}", () =>
+        {
+            var old = Row(total: 1000); if (before is { } b) Versioned(old, b);
+            var result = Render([Versioned(Row(steps: 90, total: 2000), after)], [old]);
+            Contains(result.Body, "| a | 90 | -10.000% | 2,000 | other model |", "| **all 1 blocks** | **90** | **-10.000%** | **2,000** | other model |", "so cost deltas are left out", $"this run's from v{after}");
+            Require(!result.Regressed && !result.Body.Contains("<details>", StringComparison.Ordinal) && !result.Body.Contains("Prover cost is up", StringComparison.Ordinal), "costs of different models compared");
+        });
+    Case("same cost model compares costs", () =>
+    {
+        var result = Render([Versioned(Row(total: 1100), 4)], [Versioned(Row(), 4)]);
+        Require(result.Regressed && result.Body.Contains("+10.000%", StringComparison.Ordinal) && !result.Body.Contains("other model", StringComparison.Ordinal), "same model not compared");
+    });
+    Case("load cost model version", () =>
+    {
+        Require(ZiskBench.Load(Write("load.json", new JsonArray(Versioned(Row(), 4)).ToJsonString())) is { } loaded && ZiskBench.CostVersion(loaded.Rows["a.ssz"]) == 4, "versioned row rejected");
+        var bad = Row(); bad["cost_version"] = "4";
+        Require(ZiskBench.Load(Write("load.json", new JsonArray(bad).ToJsonString())) is null, "string version accepted");
+    });
     Case("signed percentages and step-only regression", () =>
     {
         var result = Render([Row(steps: 110, total: 900)], [Row()]);
