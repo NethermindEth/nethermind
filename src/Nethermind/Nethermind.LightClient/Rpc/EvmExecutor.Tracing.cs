@@ -48,6 +48,8 @@ internal sealed partial class EvmExecutor
         {
             if (tx.GetTipAboveFeeCapError(context.Spec) is { } error)
                 return TransactionResult.ErrorType.MalformedTransaction.WithDetail(error);
+            // The search replaces the access list before each run, which the intrinsic gas memo does not track.
+            tx.IntrinsicGasMemo = null;
             try { return processor.CallAndRestore(tx, in context, tracer); }
             catch (InsufficientBalanceException) { return TransactionResult.InsufficientSenderBalance; }
         }

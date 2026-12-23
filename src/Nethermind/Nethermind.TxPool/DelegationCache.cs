@@ -10,8 +10,7 @@ namespace Nethermind.TxPool;
 
 internal sealed class DelegationCache(ulong chainId)
 {
-    // Keyed by authority for a lock-free miss; the nonce lists are read and written only under _lock.
-    private readonly ConcurrentDictionary<AddressAsKey, List<ulong>> _pendingNonces = new();
+    private readonly ConcurrentDictionary<AddressAsKey, PendingNonces> _pendingNonces = new();
     private readonly Lock _lock = new();
 
     /// <summary>Returns the authority <paramref name="tuple"/> can delegate on this chain, or <c>null</c> when it cannot.</summary>
@@ -24,19 +23,13 @@ internal sealed class DelegationCache(ulong chainId)
     /// so one below <paramref name="accountNonce"/> can never apply again.</remarks>
     public bool HasPending(AddressAsKey authority, ulong accountNonce)
     {
-        if (!_pendingNonces.TryGetValue(authority, out List<ulong>? nonces))
+        if (!_pendingNonces.ContainsKey(authority))
             return false;
 
         lock (_lock)
         {
-            foreach (ulong nonce in nonces)
-            {
-                if (nonce >= accountNonce)
-                    return true;
-            }
+            return _pendingNonces.TryGetValue(authority, out PendingNonces? nonces) && nonces.Maximum >= accountNonce;
         }
-
-        return false;
     }
 
     public void Add(AuthorizationTuple tuple)
@@ -46,7 +39,7 @@ internal sealed class DelegationCache(ulong chainId)
 
         lock (_lock)
         {
-            _pendingNonces.GetOrAdd(authority, static _ => []).Add(tuple.Nonce);
+            _pendingNonces.GetOrAdd(authority, static _ => new()).Add(tuple.Nonce);
         }
     }
 
@@ -57,8 +50,65 @@ internal sealed class DelegationCache(ulong chainId)
 
         lock (_lock)
         {
-            if (_pendingNonces.TryGetValue(authority, out List<ulong>? nonces) && nonces.Remove(tuple.Nonce) && nonces.Count == 0)
+            if (_pendingNonces.TryGetValue(authority, out PendingNonces? nonces) && nonces.Remove(tuple.Nonce))
                 _pendingNonces.TryRemove(authority, out _);
         }
+    }
+
+    private sealed class PendingNonces
+    {
+        private SortedDictionary<ulong, int>? _counts;
+        private int _singleCount;
+
+        public ulong Maximum { get; private set; }
+
+        public void Add(ulong nonce)
+        {
+            if (_counts is null)
+            {
+                if (_singleCount == 0 || nonce == Maximum)
+                {
+                    Maximum = nonce;
+                    _singleCount++;
+                    return;
+                }
+
+                _counts = new SortedDictionary<ulong, int>(DescendingNonceComparer.Instance) { [Maximum] = _singleCount };
+            }
+
+            _counts[nonce] = _counts.GetValueOrDefault(nonce) + 1;
+            if (nonce > Maximum) Maximum = nonce;
+        }
+
+        public bool Remove(ulong nonce)
+        {
+            if (_counts is null) return nonce == Maximum && --_singleCount == 0;
+
+            if (!_counts.TryGetValue(nonce, out int count)) return false;
+            if (count > 1)
+            {
+                _counts[nonce] = count - 1;
+                return false;
+            }
+
+            _counts.Remove(nonce);
+            if (_counts.Count == 0) return true;
+            if (nonce == Maximum)
+            {
+                foreach ((ulong highest, _) in _counts)
+                {
+                    Maximum = highest;
+                    break;
+                }
+            }
+            return false;
+        }
+    }
+
+    private sealed class DescendingNonceComparer : IComparer<ulong>
+    {
+        public static readonly DescendingNonceComparer Instance = new();
+
+        public int Compare(ulong first, ulong second) => second.CompareTo(first);
     }
 }

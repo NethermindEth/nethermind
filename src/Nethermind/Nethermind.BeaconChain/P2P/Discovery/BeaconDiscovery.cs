@@ -789,6 +789,9 @@ public sealed class BeaconDiscovery(
                 .AddSingleton<IForkInfo>(PermissiveForkInfo.Instance)
                 // The same resolver the local ENR was built from, so the adapter advertises that one address.
                 .AddSingleton(ipResolver)
+                // Admits non-public peer addresses only as the EL's policy does: from that resolver's external address, else private host interfaces.
+                .AddSingleton<LocalAddressSource>()
+                .AddSingleton<PeerAddressPolicy>()
                 .AddSingleton(new NetworkListenerState(new NetworkConfig { LocalIp = IPAddress.Any.ToString() }, new DiscoveryListenerResolver(), logManager))
                 .Build();
         }
@@ -885,6 +888,12 @@ public sealed class BeaconDiscovery(
 
     private sealed class DiscoveryListenerResolver : IIPResolver
     {
+        public event EventHandler<IIPResolver.NethermindIp>? Resolved
+        {
+            add { }
+            remove { }
+        }
+
         // The CL listener binds IPv4 independently of the EL listener's configured address.
         public ValueTask<IIPResolver.NethermindIp> Resolve(CancellationToken cancellationToken = default) =>
             ValueTask.FromResult(new IIPResolver.NethermindIp(IPAddress.Any, IPAddress.Any));
