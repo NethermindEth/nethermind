@@ -119,6 +119,18 @@ public class FrameTxValidationTests
             static tx => tx.GasPrice = (UInt256.One << 128) - 1, null);
         yield return Case("MaxPriorityFeeAt2To128_FeeTooHigh",
             static tx => tx.GasPrice = UInt256.One << 128, FrameTxValidation.FeeTooHigh);
+        yield return Case("MaxFeeAt2To128WithInvalidFrame_FeeTooHigh",
+            static tx =>
+            {
+                tx.MaxFee = UInt256.One << 128;
+                tx.Frames = [Frame(flags: (FrameFlags)8)];
+            }, FrameTxValidation.FeeTooHigh);
+        yield return Case("MaxPriorityFeeAt2To128WithInvalidFrame_FeeTooHigh",
+            static tx =>
+            {
+                tx.GasPrice = UInt256.One << 128;
+                tx.Frames = [Frame(flags: (FrameFlags)8)];
+            }, FrameTxValidation.FeeTooHigh);
 
         // assert frame.mode < 4 (EIP-7906 widened it from 3)
 
