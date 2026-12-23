@@ -389,39 +389,87 @@ public partial class BlockDownloaderTests
         }
     }
 
-    /// <remarks>With the state of the block already present the access list is required, and no peer serves the list of an invalid block.</remarks>
-    [Test]
-    public async Task Marks_an_invalid_block_whose_access_list_is_withheld([Values] bool accessListRequired)
-    {
-        IBlockValidator blockValidator = Substitute.For<IBlockValidator>();
-        blockValidator.ValidateBodyAgainstHeader(default!, default!, out _).ReturnsForAnyArgs(true);
-        blockValidator.ValidateSuggestedBlock(default!, default!, out _, default).ReturnsForAnyArgs(false);
-        IForwardHeaderProvider headerProvider = Substitute.For<IForwardHeaderProvider>();
-        await using IContainer container = CreateMergeNode(builder => builder
-            .AddSingleton<IForwardHeaderProvider>(headerProvider)
-            .AddSingleton<ISpecProvider>(new TestSpecProvider(London.Instance) { TerminalTotalDifficulty = 0 })
-            .AddSingleton<IFullStateFinder>(new SettableFullStateFinder { Best = accessListRequired ? 1ul : 0ul })
-            .AddSingleton(blockValidator), new MergeConfig { TerminalTotalDifficulty = "0" });
-        Context ctx = container.Resolve<Context>();
-        BlockDownloader downloader = ctx.ForwardSyncFeedComponent.BlockDownloader;
-        BlockHeader genesis = ctx.BlockTree.Genesis!;
-        BlockHeader child = Build.A.BlockHeader.WithParent(genesis).WithBlockAccessListHash(TestItem.KeccakA).TestObject;
-        BlockHeader?[] chain = [genesis, child];
-        headerProvider.GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>())
-            .Returns(_ => Task.FromResult<IOwnedReadOnlyList<BlockHeader?>?>(new ArrayPoolList<BlockHeader?>(chain.Length, chain)));
-        PeerInfo peer = CreateBlockAccessListsPeer(child.Number);
-        ctx.PeerPool.InitializedPeers.Returns([peer]);
+    public enum UnservedReply { Withheld, Empty }
 
-        BlocksRequest bodyRequest = (await downloader.PrepareRequest(CancellationToken.None))!;
-        bodyRequest.OwnedBodies = new OwnedBlockBodies([new BlockBody()]);
-        downloader.HandleResponse(bodyRequest, peer);
-        BlocksRequest accessListRequest = (await downloader.PrepareRequest(CancellationToken.None))!;
-        Assert.That(accessListRequest.BlockAccessListsRequests, Has.Count.EqualTo(1));
-        accessListRequest.BlockAccessLists = BuildBlockAccessLists((byte[]?)null);
-        downloader.HandleResponse(accessListRequest, peer);
+    [Test]
+    public async Task Marks_an_invalid_block_whose_required_access_list_is_not_served([Values] UnservedReply reply)
+    {
+        // Too little gas for the intrinsic cost, which validation finds before execution.
+        Block block = Build.A.Block.WithTransactions(Build.A.Transaction.WithGasLimit(1).SignedAndResolved().TestObject).TestObject;
+        await using IContainer container = CreateNodeWithStateAhead(out Hash256[] hashes, (block, TestItem.KeccakA));
+        BlockDownloader downloader = container.Resolve<Context>().ForwardSyncFeedComponent.BlockDownloader;
+        PeerInfo peer = CreateBlockAccessListsPeer(1);
+
+        await ServeBodies(downloader, peer, block);
+        BlocksRequest request = (await downloader.PrepareRequest(CancellationToken.None))!;
+        Assert.That(request.BlockAccessListsRequests, Has.Count.EqualTo(1));
+        request.BlockAccessLists = reply == UnservedReply.Empty ? BuildBlockAccessLists() : BuildBlockAccessLists((byte[]?)null);
+        downloader.HandleResponse(request, peer);
         using BlocksRequest? next = await downloader.PrepareRequest(CancellationToken.None);
 
-        Assert.That(container.Resolve<IInvalidChainTracker>().IsOnKnownInvalidChain(child.Hash!, out _), Is.True);
+        Assert.That(container.Resolve<IInvalidChainTracker>().IsOnKnownInvalidChain(hashes[0], out _), Is.True);
+    }
+
+    [Test]
+    public async Task Judges_a_block_without_its_access_list_only_after_its_ancestors()
+    {
+        // Without transactions the parent does not wait for receipts; gas used above the limit makes its header invalid.
+        Block parent = Build.A.Block.WithGasUsed(ulong.MaxValue).TestObject;
+        Block child = Build.A.Block.WithTransactions(Build.A.Transaction.WithGasLimit(1).SignedAndResolved().TestObject).TestObject;
+        byte[] accessList = BlockAccessListEncodings.Canonical;
+        await using IContainer container = CreateNodeWithStateAhead(out Hash256[] hashes, (parent, Keccak.Compute(accessList)), (child, TestItem.KeccakA));
+        BlockDownloader downloader = container.Resolve<Context>().ForwardSyncFeedComponent.BlockDownloader;
+        PeerInfo peer = CreateBlockAccessListsPeer(2);
+
+        await ServeBodies(downloader, peer, parent, child);
+        BlocksRequest request = (await downloader.PrepareRequest(CancellationToken.None))!;
+        Assert.That(request.BlockAccessListsRequests, Has.Count.EqualTo(2));
+        request.BlockAccessLists = BuildBlockAccessLists(accessList, null);
+        downloader.HandleResponse(request, peer);
+        using BlocksRequest? next = await downloader.PrepareRequest(CancellationToken.None);
+
+        IInvalidChainTracker tracker = container.Resolve<IInvalidChainTracker>();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracker.IsOnKnownInvalidChain(hashes[0], out _), Is.True);
+            Assert.That(tracker.IsOnKnownInvalidChain(hashes[1], out _), Is.False, "the invalid parent must not be reported as the last valid block");
+        }
+    }
+
+    private static async Task ServeBodies(BlockDownloader downloader, PeerInfo peer, params Block[] blocks)
+    {
+        BlocksRequest request = (await downloader.PrepareRequest(CancellationToken.None))!;
+        Assert.That(request.BodiesRequests, Has.Count.EqualTo(blocks.Length));
+        request.OwnedBodies = new OwnedBlockBodies([.. blocks.Select(static block => block.Body)]);
+        downloader.HandleResponse(request, peer);
+    }
+
+    /// <summary>A merge node with the real block validator that already has the state of <paramref name="blocks"/>, so that their access lists are required.</summary>
+    private IContainer CreateNodeWithStateAhead(out Hash256[] hashes, params (Block Block, Hash256 AccessListHash)[] blocks)
+    {
+        IForwardHeaderProvider headerProvider = Substitute.For<IForwardHeaderProvider>();
+        IContainer container = CreateMergeNode(builder => builder
+            .AddSingleton<IForwardHeaderProvider>(headerProvider)
+            .AddSingleton<ISpecProvider>(new TestSpecProvider(London.Instance) { TerminalTotalDifficulty = 0 })
+            .AddSingleton<IFullStateFinder>(new SettableFullStateFinder { Best = (ulong)blocks.Length })
+            .AddSingleton<IBlockValidator, BlockValidator>(), new MergeConfig { TerminalTotalDifficulty = "0" });
+        Context ctx = container.Resolve<Context>();
+
+        BlockHeader[] chain = new BlockHeader[blocks.Length + 1];
+        chain[0] = ctx.BlockTree.Genesis!;
+        for (int i = 0; i < blocks.Length; i++)
+        {
+            chain[i + 1] = Build.A.BlockHeader.WithParent(chain[i])
+                .WithTransactionsRoot(blocks[i].Block.Header.TxRoot!)
+                .WithGasUsed(blocks[i].Block.Header.GasUsed)
+                .WithBlockAccessListHash(blocks[i].AccessListHash)
+                .TestObject;
+        }
+
+        headerProvider.GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromResult<IOwnedReadOnlyList<BlockHeader?>?>(new ArrayPoolList<BlockHeader?>(chain.Length, chain)));
+        hashes = [.. chain.Skip(1).Select(static header => header.Hash!)];
+        return container;
     }
 
     private static PeerInfo CreateBlockAccessListsPeer(ulong headNumber)
