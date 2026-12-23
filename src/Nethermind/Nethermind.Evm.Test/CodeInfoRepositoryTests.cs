@@ -79,6 +79,7 @@ public class CodeInfoRepositoryTests
 
         Assert.That(repository.GetDelegatedCodeInfo(target, Prague.Instance), Is.SameAs(CodeInfo.Empty));
         worldState.Received(1).RecordAccountAccess(target);
+        worldState.Received(1).AddAccountRead(target);
     }
 
     private static IPrecompileProvider NoPrecompiles()

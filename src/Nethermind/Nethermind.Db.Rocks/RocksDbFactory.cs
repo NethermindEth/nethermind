@@ -149,6 +149,23 @@ public class RocksDbFactory : IDbFactory
 
             if (_logger.IsDebug) _logger.Debug($"Loading DB {name,-13} from {fullPath} with max memory footprint of {accounting.MaxSize / 1000 / 1000,5} MB");
             bool wasRepairedOnOpen = RepairIfCorrupted(settings, fullPath, dbOptions);
+            if (wasRepairedOnOpen && settings.RefuseToOpenAfterRepair)
+            {
+                string lostPath = LostPath(fullPath);
+                string repairedMarker = RocksDbInstance.RepairedMarkerPath(fullPath);
+                // The startup failure handler logs no exception text when sensitive data is masked, so the operator's
+                // way forward is logged here as well, with the paths maskable.
+                if (_logger.IsError)
+                    _logger.Error($"The {name} DB at {fullPath:hide} was repaired by RocksDB after corruption. Repair drops every table file it cannot read (moving it to {lostPath:hide}), " +
+                        $"which can leave blocks below the head missing, and sync does not download them again. {RefusalAdvice} " +
+                        $"Or delete {repairedMarker:hide} to run on the repaired data.");
+                throw new InvalidConfigurationException(
+                    $"The {name} DB at {fullPath} was repaired by RocksDB after corruption. Repair drops every table file it cannot read (moving it to {lostPath}), " +
+                    $"which can leave blocks below the head missing, and sync does not download them again. {RefusalAdvice} " +
+                    $"Or delete {repairedMarker} to run on the repaired data.",
+                    ExitCodes.DbCorruption);
+            }
+
             RocksDb db = DoOpen(fullPath, dbOptions, columnFamilies);
             if (accounting.MemoryPressure > 0) GC.AddMemoryPressure(accounting.MemoryPressure);
 
@@ -222,12 +239,15 @@ public class RocksDbFactory : IDbFactory
     {
         string corruptMarker = RocksDbInstance.CorruptMarkerPath(fullPath);
         string repairedMarker = RocksDbInstance.RepairedMarkerPath(fullPath);
-        bool persistRepairMarker = settings.PersistRepairMarkerUntilAcknowledged;
+        bool persistRepairMarker = settings.PersistRepairMarkerUntilAcknowledged || settings.RefuseToOpenAfterRepair;
 
         if (_fileSystem.File.Exists(corruptMarker))
         {
             if (_logger.IsWarn) _logger.Warn($"Corrupted DB marker detected for db {fullPath}. Attempting repair...");
+            string lostPath = LostPath(fullPath);
+            HashSet<string>? lostBefore = _logger.IsWarn ? TryListFileNames(lostPath) : null;
             RepairDb(dbOptions, fullPath);
+            if (lostBefore is not null) LogFilesMovedToLost(lostPath, lostBefore);
 
             if (persistRepairMarker)
             {
@@ -244,6 +264,65 @@ public class RocksDbFactory : IDbFactory
         }
 
         return persistRepairMarker && _fileSystem.File.Exists(repairedMarker);
+    }
+
+    // --force-resync deletes the DBs on every start that has it. Deleting only the refused DB also deletes its
+    // repaired.marker, and the node then starts with that whole DB empty.
+    private const string RefusalAdvice =
+        "Restart once with --force-resync to resync from an empty database (deleting only this DB is not enough).";
+
+    /// <summary>Where RocksDB repair archives the files it replaces or cannot read.</summary>
+    private static string LostPath(string fullPath) => Path.Join(fullPath, "lost");
+
+    /// <returns>The file names, or <c>null</c> when the directory cannot be listed.</returns>
+    /// <remarks>The listing only feeds a log line, so a failure to list must not stop the repair or the start.</remarks>
+    private HashSet<string>? TryListFileNames(string directory)
+    {
+        try
+        {
+            return _fileSystem.Directory.Exists(directory)
+                ? _fileSystem.Directory.EnumerateFiles(directory).Select(static path => Path.GetFileName(path)).ToHashSet(StringComparer.Ordinal)
+                : [];
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            if (_logger.IsWarn) _logger.Warn($"Cannot list {directory}, so the files RocksDB repair moves there are not reported: {e.Message}");
+            return null;
+        }
+    }
+
+    // Repair always archives the old MANIFEST and the WAL files it replayed. A table file (.sst) among them is one
+    // it could not read. Its keys may be missing from the repaired DB, or be back at an older value another table holds.
+    private void LogFilesMovedToLost(string lostPath, HashSet<string> before)
+    {
+        HashSet<string>? after = TryListFileNames(lostPath);
+        if (after is null) return;
+
+        string[] moved = [.. after.Where(name => !before.Contains(name)).Order(StringComparer.Ordinal)];
+        if (moved.Length == 0)
+        {
+            _logger.Warn($"Repair moved no files to {lostPath}.");
+            return;
+        }
+
+        int tables = moved.Count(static name => name.EndsWith(".sst", StringComparison.Ordinal));
+        string files = string.Join(", ", moved.Select(name => DescribeLostFile(lostPath, name)));
+        _logger.Warn(tables == 0
+            ? $"Repair moved {moved.Length} file(s) to {lostPath}: {files}."
+            : $"Repair moved {moved.Length} file(s) to {lostPath}: {files}. Keys in the {tables} table file(s) (.sst) may be missing or have an older value.");
+    }
+
+    // The size only feeds the log line, so a file that is gone or unreadable is named without it.
+    private string DescribeLostFile(string lostPath, string name)
+    {
+        try
+        {
+            return $"{name} ({_fileSystem.FileInfo.New(Path.Join(lostPath, name)).Length} B)";
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return name;
+        }
     }
 
     private void WarmupFile(string name, string basePath, RocksDb db)

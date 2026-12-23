@@ -31,8 +31,15 @@ namespace Nethermind.BeaconChain.Test;
 /// <summary>Builds beacon services with only the dependencies a test cares about; the rest get fresh, inert instances.</summary>
 internal static class BeaconTestServices
 {
+    /// <summary>Mainnet without its Gloas fork, for tests of the Fulu-era chain that must never cross into Gloas.</summary>
+    public static BeaconChainSpec MainnetWithoutGloas { get; } = BeaconChainSpec.Mainnet with
+    {
+        Forks = [.. BeaconChainSpec.Mainnet.Forks.Where(static fork => fork.Epoch < BeaconChainSpec.Mainnet.GloasForkEpoch)],
+        GloasForkEpoch = Presets.FarFutureEpoch,
+    };
+
     /// <summary>A schedule in which every slot is Fulu, the shape tests store blocks and columns in unless they pass a spec.</summary>
-    public static BeaconChainSpec FuluSpec { get; } = BeaconChainSpec.Mainnet with { FuluForkEpoch = 0, GloasForkEpoch = Presets.FarFutureEpoch };
+    public static BeaconChainSpec FuluSpec { get; } = MainnetWithoutGloas with { FuluForkEpoch = 0 };
 
     /// <summary>A clock stopped at genesis: every stored block is within the block serve window.</summary>
     public static SlotClock GenesisClock(BeaconChainSpec spec) =>
