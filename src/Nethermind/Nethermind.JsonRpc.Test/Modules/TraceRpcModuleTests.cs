@@ -3678,7 +3678,7 @@ public class TraceRpcModuleTests
                 ["0x0000000000000000000000000000000000000001"] = new { movePrecompileToAddress = destination },
                 [destination] = new { balance = "0x1" }
             }, "is already overridden"),
-            _ => (new Dictionary<string, object> { [account] = new { nonce = "0x10000000000000000" } }, ""),
+            _ => (new Dictionary<string, object> { [account] = new { nonce = "0x10000000000000000" } }, "invalid argument 3"),
         };
 
         string response = await RpcTest.TestSerializedRequest(context.TraceRpcModule, "trace_call",
