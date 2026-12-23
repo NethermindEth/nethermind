@@ -4,14 +4,23 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using Nethermind.Facade.Filters;
 using Nethermind.Blockchain.Test.Builders;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Core.Test.IO;
+using Nethermind.Db;
 using Nethermind.Db.LogIndex;
+using Nethermind.Db.Rocks;
+using Nethermind.Db.Rocks.Config;
+using Nethermind.Logging;
+using Testably.Abstractions;
 using NSubstitute;
 using NUnit.Framework;
 
@@ -392,6 +401,77 @@ public class LogIndexFilterVisitorTests
         }
 
         Assert.That(storage.EnumerateBlockNumbersFor(filter, FromBlock, ToBlock), Is.EqualTo(expected));
+    }
+
+    [TestCaseSource(nameof(FilterTestData))]
+    public async Task FilterEnumerator_OnRocksDb_MatchesWithAndWithoutMultiScan(string name, LogFilter filter, List<int> expected)
+    {
+        using TempPath dbPath = TempPath.GetTempDirectory();
+        await using LogIndexStorage singleKey = await CreateIndexedStorageAsync(Path.Combine(dbPath.Path, "single"), multiScan: false);
+        await using LogIndexStorage multiScan = await CreateIndexedStorageAsync(Path.Combine(dbPath.Path, "multi"), multiScan: true);
+        await using LogIndexStorage ioUring = await CreateIndexedStorageAsync(Path.Combine(dbPath.Path, "io-uring"), multiScan: true, ioUring: true);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(singleKey.EnumerateBlockNumbersFor(filter, FromBlock, ToBlock), Is.EqualTo(expected));
+            foreach (LogIndexStorage storage in new[] { multiScan, ioUring })
+            {
+                Assert.That(storage.EnumerateBlockNumbersFor(filter, FromBlock, ToBlock), Is.EqualTo(expected));
+                Assert.That(storage.EnumerateBlockNumbersFor(filter, 17, 63), Is.EqualTo(expected.Where(static b => b is >= 17 and <= 63)));
+            }
+        }
+    }
+
+    /// <summary>
+    /// Indexes <see cref="LogIndexRanges"/> into RocksDB, half forward and half backward in batches of ten blocks,
+    /// with chunks small enough that every key spans several of them.
+    /// </summary>
+    private static async Task<LogIndexStorage> CreateIndexedStorageAsync(string path, bool multiScan, bool ioUring = false)
+    {
+        Directory.CreateDirectory(path);
+        DbConfig dbConfig = new();
+        RocksDbConfigFactory configFactory = new(dbConfig, new PruningConfig(), new TestHardwareInfo(0), LimboLogs.Instance);
+        RocksDbFactory dbFactory = new(configFactory, dbConfig, new HyperClockCacheWrapper(), new RealFileSystem(), LimboLogs.Instance, path);
+        LogIndexStorage storage = new(dbFactory, LimboLogs.Instance,
+            new LogIndexConfig { Enabled = true, MaxReorgDepth = 1, CompressionDistance = 4, UseMultiScan = multiScan, UseIoUring = ioUring });
+
+        const int batchSize = 10;
+        const int half = (int)(ToBlock + 1) / 2;
+        for (int start = half; start <= (int)ToBlock; start += batchSize)
+            await AddBatchAsync(Enumerable.Range(start, batchSize), isBackwardSync: false);
+        for (int end = half; end > 0; end -= batchSize)
+            await AddBatchAsync(Enumerable.Range(end - batchSize, batchSize).Reverse(), isBackwardSync: true);
+
+        return storage;
+
+        async Task AddBatchAsync(IEnumerable<int> blocks, bool isBackwardSync)
+        {
+            BlockReceipts[] batch = [.. blocks.Select(static block => new BlockReceipts(block, [Build.A.Receipt.WithLogs(CreateLogs(block)).TestObject]))];
+            await storage.AddReceiptsAsync(storage.Aggregate(batch, isBackwardSync, null), null);
+            await storage.CompactAsync(mergeIterations: 1);
+        }
+
+        static LogEntry[] CreateLogs(int block)
+        {
+            List<LogEntry> logs = [];
+            foreach ((Address address, List<int> blocks) in LogIndexRanges.Address)
+            {
+                if (blocks.Contains(block))
+                    logs.Add(Build.A.LogEntry.WithAddress(address).TestObject);
+            }
+
+            for (int topicIndex = 0; topicIndex < LogIndexRanges.Topic.Length; topicIndex++)
+            {
+                foreach ((Hash256 topic, List<int> blocks) in LogIndexRanges.Topic[topicIndex])
+                {
+                    if (!blocks.Contains(block)) continue;
+                    Hash256[] topics = [.. Enumerable.Repeat(Keccak.Zero, topicIndex), topic];
+                    logs.Add(Build.A.LogEntry.WithAddress(TestItem.AddressF).WithTopics(topics).TestObject);
+                }
+            }
+
+            return [.. logs];
+        }
     }
 
     [TestCaseSource(nameof(FilterTestData))]

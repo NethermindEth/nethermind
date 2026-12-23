@@ -3,6 +3,7 @@
 
 using System;
 using System.Buffers;
+using System.Collections.Generic;
 using System.Threading;
 using Nethermind.Core;
 using Nethermind.RocksDbBindings;
@@ -240,6 +241,15 @@ public class RocksDbReader(DbOnTheRocks mainDb,
         {
             EndRead(reads);
         }
+    }
+
+    /// <inheritdoc/>
+    public IMultiRangeView GetMultiRangeView(IReadOnlyList<KeyRange> ranges, long maxReadAheadBytes = 0)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(maxReadAheadBytes);
+        _mainDb.ThrowIfDisposing();
+
+        return _mainDb.GetMultiRangeView(ranges, maxReadAheadBytes, _readOptionsFactory(), _columnFamily);
     }
 
     public ISortedView GetViewBetween(ReadOnlySpan<byte> firstKey, ReadOnlySpan<byte> lastKey, ReadFlags flags = ReadFlags.None)

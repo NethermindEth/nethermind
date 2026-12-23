@@ -509,7 +509,8 @@ namespace Nethermind.Db.Test.LogIndex
 
         private ILogIndexStorage CreateLogIndexStorage(
             int compactionDistance = 262_144, int compressionParallelism = 16, ulong maxReorgDepth = 64, IDbFactory? dbFactory = null,
-            string? compressionAlgo = null, int? failOnBlock = null, int? failOnCallN = null, bool failOnMerge = false, bool reset = false
+            string? compressionAlgo = null, int? failOnBlock = null, int? failOnCallN = null, bool failOnMerge = false, bool reset = false,
+            bool multiScan = false, bool ioUring = false
         )
         {
             LogIndexConfig config = new()
@@ -519,7 +520,9 @@ namespace Nethermind.Db.Test.LogIndex
                 CompactionDistance = compactionDistance,
                 MaxCompressionParallelism = compressionParallelism,
                 MaxReorgDepth = maxReorgDepth,
-                CompressionAlgorithm = compressionAlgo ?? testData.Compression
+                CompressionAlgorithm = compressionAlgo ?? testData.Compression,
+                UseMultiScan = multiScan,
+                UseIoUring = ioUring
             };
 
             ILogIndexStorage storage = failOnBlock is null && failOnCallN is null
@@ -639,6 +642,113 @@ namespace Nethermind.Db.Test.LogIndex
                 await CompactAsync(logIndexStorage);
 
             VerifyReceipts(logIndexStorage, testData);
+        }
+
+        public enum MultiScanCap { None, Keys, ReadAhead, BufferedBlocks }
+
+        [Test]
+        public async Task GetEnumerators_with_multi_scan_match_single_key_enumerators([Values] bool compact, [Values] MultiScanCap cap)
+        {
+            LogIndexStorage storage = (LogIndexStorage)CreateLogIndexStorage(compactionDistance: 100, multiScan: true, ioUring: true);
+            Action setCap = cap switch
+            {
+                MultiScanCap.Keys => () => storage.MultiScanMaxKeys = 2,
+                MultiScanCap.ReadAhead => () => storage.MultiScanMaxReadAheadBytes = 1,
+                MultiScanCap.BufferedBlocks => () => storage.MultiScanMaxBufferedBlocks = 10,
+                _ => static () => { }
+            };
+            setCap();
+
+            BlockReceipts[][] batches = testData.Batches;
+            int half = batches.Length / 2;
+            await AddReceiptsAsync(storage, batches[half..], isBackwardsSync: false);
+            await AddReceiptsAsync(storage, Reverse(batches[..half]), isBackwardsSync: true);
+            if (compact)
+                await CompactAsync(storage);
+
+            List<(int? TopicIndex, byte[][] Keys)> keySets =
+            [
+                (null, [.. testData.Addresses.Select(static a => a.Bytes.ToArray())]),
+                (null, [.. testData.Addresses.Take(3).Select(static a => a.Bytes.ToArray()), testData.Addresses[0].Bytes.ToArray(), TestItem.AddressF.Bytes.ToArray()]),
+                .. testData.Topics.GroupBy(static t => t.Item1).Select(static g => ((int?)g.Key, g.Select(static t => t.Item2.BytesToArray()).ToArray()))
+            ];
+
+            int fallbacks = 0;
+            foreach ((int from, int to) in testData.Ranges.Append((int.MaxValue, int.MaxValue)))
+            {
+                foreach ((int? topicIndex, byte[][] keys) in keySets)
+                {
+                    IEnumerator<int>[] enumerators = storage.GetEnumerators(topicIndex, keys, from, to);
+                    for (int i = 0; i < keys.Length; i++)
+                    {
+                        using IEnumerator<int> expected = topicIndex is { } index
+                            ? storage.GetEnumerator(index, new Hash256(keys[i]), from, to)
+                            : storage.GetEnumerator(new Address(keys[i]), from, to);
+                        using IEnumerator<int> actual = enumerators[i];
+                        if (actual is LogIndexEnumerator) fallbacks++;
+                        Assert.That(Drain(actual, from, i), Is.EqualTo(Drain(expected, from, i)), $"Key {keys[i].ToHexString()}, from {from} to {to}");
+                    }
+                }
+            }
+
+            // Data still in memtables is not read ahead, so only table files can pass the read-ahead cap.
+            bool expectFallback = cap is MultiScanCap.BufferedBlocks || (cap is MultiScanCap.ReadAhead && compact);
+            if (expectFallback) Assert.That(fallbacks, Is.Positive, "a cap did not make keys fall back to the single-key path");
+            else if (cap is not MultiScanCap.ReadAhead) Assert.That(fallbacks, Is.Zero, "multi-scan path not taken");
+
+            // Mixes SkipTo and MoveNext the way intersections do, with targets that depend on the key position.
+            static List<int> Drain(IEnumerator<int> enumerator, int from, int seed)
+            {
+                ISeekableIntEnumerator seekable = (ISeekableIntEnumerator)enumerator;
+                List<int> values = [];
+                int target = from + seed % 7;
+                for (int step = 0; ; step++)
+                {
+                    bool moved = step % 3 == 0 ? seekable.SkipTo(target) : seekable.MoveNext();
+                    if (!moved) break;
+                    values.Add(seekable.Current);
+                    target = seekable.Current + 1 + step % 5;
+                }
+
+                values.Add(seekable.MoveNext() ? seekable.Current : -1);
+                return values;
+            }
+        }
+
+        [Test]
+        public async Task GetEnumerators_with_multi_scan_keep_repeated_key_after_first_is_disposed()
+        {
+            LogIndexStorage storage = (LogIndexStorage)CreateLogIndexStorage(compactionDistance: 100, multiScan: true);
+            await AddReceiptsAsync(storage, testData.Batches, isBackwardsSync: false);
+            await CompactAsync(storage);
+
+            byte[] key = testData.Addresses[0].Bytes.ToArray();
+            List<int> expected = [];
+            using (IEnumerator<int> single = storage.GetEnumerator(testData.Addresses[0], 0, int.MaxValue))
+            {
+                while (single.MoveNext()) expected.Add(single.Current);
+            }
+
+            IEnumerator<int>[] enumerators = storage.GetEnumerators(null, [key, key], 0, int.MaxValue);
+            enumerators[0].Dispose();
+
+            // Takes back from the pool, and overwrites, any array that the disposed enumerator returned.
+            List<int[]> reused = [];
+            for (int length = 1; length <= expected.Count * 2; length *= 2)
+            {
+                int[] array = SafeArrayPool<int>.Shared.Rent(length);
+                array.AsSpan().Fill(-1);
+                reused.Add(array);
+            }
+
+            List<int> actual = [];
+            using (IEnumerator<int> repeated = enumerators[1])
+            {
+                while (repeated.MoveNext()) actual.Add(repeated.Current);
+            }
+
+            foreach (int[] array in reused) SafeArrayPool<int>.Shared.Return(array);
+            Assert.That(actual, Is.EqualTo(expected));
         }
 
         [Combinatorial]

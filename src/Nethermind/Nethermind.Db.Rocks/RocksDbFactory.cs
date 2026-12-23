@@ -132,6 +132,7 @@ public class RocksDbFactory : IDbFactory
             NativeAccounting accounting = new();
             DbOptions dbOptions = new();
             BuildOptions(name, tableConfig, dbOptions, settings.MergeOperator, accounting);
+            if (settings.UseIoUring) dbOptions.SetIoUring(true);
 
             ColumnFamilies? columnFamilies = null;
             if (columns is not null)

@@ -373,8 +373,20 @@ public class LogIndexFilterVisitor(ILogIndexStorage storage, LogFilter filter, i
     {
         UnionBuilder union = new(addressFilter.Addresses.Count);
 
-        foreach (AddressAsKey address in addressFilter.Addresses)
-            union.Add(Visit(address));
+        if (addressFilter.Addresses.Count > 1 && storage is LogIndexStorage logIndex)
+        {
+            List<byte[]> keys = [with(addressFilter.Addresses.Count)];
+            foreach (AddressAsKey address in addressFilter.Addresses)
+                keys.Add(((Address)address).Bytes.ToArray());
+
+            foreach (IEnumerator<int> enumerator in logIndex.GetEnumerators(null, keys, fromBlock, toBlock))
+                union.Add(enumerator);
+        }
+        else
+        {
+            foreach (AddressAsKey address in addressFilter.Addresses)
+                union.Add(Visit(address));
+        }
 
         return union.Build();
     }
@@ -406,11 +418,21 @@ public class LogIndexFilterVisitor(ILogIndexStorage storage, LogFilter filter, i
     private IEnumerator<int>? Visit(int topicIndex, OrExpression orExpression)
     {
         UnionBuilder union = new(orExpression.SubExpressions.TryGetNonEnumeratedCount(out int count) ? count : 0);
+        LogIndexStorage? logIndex = storage as LogIndexStorage;
+        List<byte[]>? topics = null;
 
         foreach (TopicExpression expression in orExpression.SubExpressions)
         {
-            if (Visit(topicIndex, expression) is { } next)
+            if (expression is SpecificTopic specificTopic && logIndex is not null)
+                (topics ??= []).Add(specificTopic.Topic.BytesToArray());
+            else if (Visit(topicIndex, expression) is { } next)
                 union.Add(next);
+        }
+
+        if (topics is not null)
+        {
+            foreach (IEnumerator<int> enumerator in logIndex!.GetEnumerators(topicIndex, topics, fromBlock, toBlock))
+                union.Add(enumerator);
         }
 
         return union.Build();

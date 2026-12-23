@@ -93,4 +93,18 @@ public interface ILogIndexConfig : IConfig
         HiddenFromDocs = true
     )]
     bool DetailedLogs { get; set; }
+
+    [ConfigItem(
+        Description = "Whether a query over several addresses, or several topics at one position, reads the postings of all of them in one prepared multi-range scan.",
+        DefaultValue = "false",
+        HiddenFromDocs = true
+    )]
+    bool UseMultiScan { get; set; }
+
+    [ConfigItem(
+        Description = "Whether RocksDB reads the log index with io_uring on Linux. Other databases are not affected.",
+        DefaultValue = "false",
+        HiddenFromDocs = true
+    )]
+    bool UseIoUring { get; set; }
 }

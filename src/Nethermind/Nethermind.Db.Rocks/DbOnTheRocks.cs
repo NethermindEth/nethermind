@@ -962,6 +962,39 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
         }
     }
 
+    /// <inheritdoc/>
+    /// <remarks>
+    /// One RocksDB multi-range scan: creating it reads the data blocks of every range together, with async IO.
+    /// <paramref name="maxReadAheadBytes"/> caps the compressed blocks read from each table file.
+    /// </remarks>
+    public IMultiRangeView GetMultiRangeView(IReadOnlyList<KeyRange> ranges, long maxReadAheadBytes = 0)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(maxReadAheadBytes);
+        ThrowIfDisposing();
+
+        return GetMultiRangeView(ranges, maxReadAheadBytes, CreateReadOptions(), _columnFamily);
+    }
+
+    /// <summary>Opens a multi-range scan that reads with <paramref name="readOptions"/>, which the view then owns.</summary>
+    internal IMultiRangeView GetMultiRangeView(IReadOnlyList<KeyRange> ranges, long maxReadAheadBytes, ReadOptions readOptions, IColumnFamilyHandle? cf)
+    {
+        readOptions.SetTotalOrderSeek(true);
+
+        ScanRange[] scanRanges = new ScanRange[ranges.Count];
+        for (int i = 0; i < scanRanges.Length; i++) scanRanges[i] = new ScanRange(ranges[i].First, ranges[i].Last);
+
+        try
+        {
+            return new MultiScanRangeView(_db.NewMultiScanIterator(scanRanges, cf, readOptions, useAsyncIo: true, maxPrefetchSize: (ulong)maxReadAheadBytes), readOptions, ranges);
+        }
+        catch (RocksDbException e)
+        {
+            readOptions.Dispose();
+            HandleFatalDbError(e);
+            throw;
+        }
+    }
+
     public IEnumerable<byte[]> GetAllKeys(bool ordered = false)
     {
         ThrowIfDisposing();

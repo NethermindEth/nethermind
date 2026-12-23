@@ -23,6 +23,9 @@ namespace Nethermind.Db
         /// </summary>
         public bool PersistRepairMarkerUntilAcknowledged { get; set; }
 
+        /// <summary>When <c>true</c>, RocksDB reads this database with io_uring on Linux; other databases are not affected.</summary>
+        public bool UseIoUring { get; set; }
+
         public IMergeOperator? MergeOperator { get; set; }
         public Dictionary<string, IMergeOperator>? ColumnsMergeOperators { get; set; }
 

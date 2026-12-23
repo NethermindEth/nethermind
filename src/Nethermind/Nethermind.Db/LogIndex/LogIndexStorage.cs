@@ -243,12 +243,16 @@ namespace Nethermind.Db.LogIndex
 
         private bool _stopped;
         private bool _disposed;
+        private readonly bool _useMultiScan;
+        private readonly bool _useIoUring;
 
         public LogIndexStorage(IDbFactory dbFactory, ILogManager logManager, ILogIndexConfig config)
         {
             try
             {
                 Enabled = config.Enabled;
+                _useMultiScan = config.UseMultiScan;
+                _useIoUring = config.UseIoUring;
 
                 _maxReorgDepth = (int)config.MaxReorgDepth!.Value;
 
@@ -370,6 +374,7 @@ namespace Nethermind.Db.LogIndex
 
             DbSettings RootSettings() => new("logIndexStorage", DbNames.LogIndex)
             {
+                UseIoUring = _useIoUring,
                 ColumnsMergeOperators = Enumerable.Range(-1, MaxTopics + 1).ToDictionary(
                     topicIndex => $"{GetColumn(topicIndex < 0 ? null : topicIndex)}",
                     topicIndex => _mergeOperators[topicIndex + 1]
