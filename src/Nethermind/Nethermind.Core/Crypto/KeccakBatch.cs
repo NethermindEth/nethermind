@@ -28,18 +28,34 @@ internal static class KeccakBatch
     /// <param name="messages">Where each message lies in <paramref name="buffer"/>.</param>
     /// <param name="hashes">Receives the hash of each message, in the order of <paramref name="messages"/>.</param>
     public static void Hash(ReadOnlySpan<byte> buffer, ReadOnlySpan<(int Start, int Length)> messages, Span<ValueHash256> hashes)
+        => Hash(new Messages(buffer, messages, default), hashes);
+
+    internal static void Hash(ReadOnlySpan<byte[]> messages, Span<ValueHash256> hashes)
+        => Hash(new Messages(default, default, messages), hashes);
+
+    private readonly ref struct Messages(ReadOnlySpan<byte> buffer, ReadOnlySpan<(int Start, int Length)> ranges, ReadOnlySpan<byte[]> arrays)
+    {
+        private readonly ReadOnlySpan<byte> _buffer = buffer;
+        private readonly ReadOnlySpan<(int Start, int Length)> _ranges = ranges;
+        private readonly ReadOnlySpan<byte[]> _arrays = arrays;
+
+        public int Length => _arrays.IsEmpty ? _ranges.Length : _arrays.Length;
+        public ReadOnlySpan<byte> this[int i] => _arrays.IsEmpty ? _buffer.Slice(_ranges[i].Start, _ranges[i].Length) : _arrays[i];
+    }
+
+    private static void Hash(Messages messages, Span<ValueHash256> hashes)
     {
         if (KeccakHash.MaxBatchWidth == 0 || messages.Length < MinimumBatchCount)
         {
-            for (int i = 0; i < messages.Length; i++) HashOne(buffer, messages, i, hashes);
+            for (int i = 0; i < messages.Length; i++) HashOne(messages, i, hashes);
             return;
         }
 
-        HashBatched(buffer, messages, hashes);
+        HashBatched(messages, hashes);
     }
 
     [SkipLocalsInit]
-    private static void HashBatched(ReadOnlySpan<byte> buffer, ReadOnlySpan<(int Start, int Length)> messages, Span<ValueHash256> hashes)
+    private static void HashBatched(Messages messages, Span<ValueHash256> hashes)
     {
         int kernelWidth = KeccakHash.MaxBatchWidth;
         Span<int> byClass = stackalloc int[MaxPaddedClass * MaxLanes];
@@ -53,7 +69,7 @@ internal static class KeccakBatch
         {
             if (messages[i].Length >= KeccakHash.MaxBatchablePaddedLength)
             {
-                HashOne(buffer, messages, i, hashes);
+                HashOne(messages, i, hashes);
                 continue;
             }
 
@@ -62,26 +78,26 @@ internal static class KeccakBatch
             group[classCount[classIndex]++] = i;
             if (classCount[classIndex] == kernelWidth)
             {
-                HashGroup(buffer, messages, group[..kernelWidth], classIndex + 1, inputs, laneHashes, hashes);
+                HashGroup(messages, group[..kernelWidth], classIndex + 1, inputs, laneHashes, hashes);
                 classCount[classIndex] = 0;
             }
         }
 
         for (int classIndex = 0; classIndex < MaxPaddedClass; classIndex++)
         {
-            HashGroup(buffer, messages, byClass.Slice(classIndex * MaxLanes, classCount[classIndex]), classIndex + 1, inputs, laneHashes, hashes);
+            HashGroup(messages, byClass.Slice(classIndex * MaxLanes, classCount[classIndex]), classIndex + 1, inputs, laneHashes, hashes);
         }
     }
 
-    private static void HashOne(ReadOnlySpan<byte> buffer, ReadOnlySpan<(int Start, int Length)> messages, int index, Span<ValueHash256> hashes)
-        => hashes[index] = ValueKeccak.Compute(buffer.Slice(messages[index].Start, messages[index].Length));
+    private static void HashOne(Messages messages, int index, Span<ValueHash256> hashes)
+        => hashes[index] = ValueKeccak.Compute(messages[index]);
 
-    private static void HashGroup(ReadOnlySpan<byte> buffer, ReadOnlySpan<(int Start, int Length)> messages, ReadOnlySpan<int> group,
+    private static void HashGroup(Messages messages, ReadOnlySpan<int> group,
         int paddedClass, Span<byte> staging, Span<ValueHash256> laneHashes, Span<ValueHash256> hashes)
     {
         if (group.Length < MinimumBatchCount)
         {
-            foreach (int index in group) HashOne(buffer, messages, index, hashes);
+            foreach (int index in group) HashOne(messages, index, hashes);
             return;
         }
 
@@ -93,9 +109,10 @@ internal static class KeccakBatch
         if (!KeccakHash.ArmSha3BatchSupported) inputs.Clear();
         for (int lane = 0; lane < group.Length; lane++)
         {
-            (int start, int length) = messages[group[lane]];
+            ReadOnlySpan<byte> message = messages[group[lane]];
+            int length = message.Length;
             Span<byte> input = inputs.Slice(lane * paddedLength, paddedLength);
-            buffer.Slice(start, length).CopyTo(input);
+            message.CopyTo(input);
             if (KeccakHash.ArmSha3BatchSupported) input[length..].Clear();
             // Both padding bytes land on the same byte when the message fills all but one byte of its blocks, so they merge.
             input[length] = 0x01;

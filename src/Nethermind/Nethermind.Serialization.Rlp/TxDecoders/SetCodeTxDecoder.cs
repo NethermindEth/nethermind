@@ -12,7 +12,7 @@ namespace Nethermind.Serialization.Rlp.TxDecoders;
 public sealed class SetCodeTxDecoder(Func<Transaction>? transactionFactory = null)
     : BaseEIP1559TxDecoder(TxType.SetCode, transactionFactory)
 {
-    private static RlpLimit AuthorizationListLimit => RlpLimit.For<Transaction>(
+    private static RlpLimit AuthorizationListLimit => RlpLimit.ForLocal<Transaction>(
         checked((int)(RlpLimit.MaxBlockGas / GasCostOf.PerAuthBaseCost + 1)),
         nameof(Transaction.AuthorizationList)
     );

@@ -5,6 +5,8 @@ using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using Autofac;
 using Nethermind.Blockchain;
+using Nethermind.Consensus.Processing;
+using Nethermind.Consensus.Rewards;
 using Nethermind.Consensus.Tracing;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
@@ -71,6 +73,7 @@ public class TraceModuleFactory(
                     return p => adapterFactory(callDecorator.DecorateFor(p, RpcCallKind.TraceCall));
                 })
                 .AddDecorator<ITransactionProcessor.IBlobBaseFeeCalculator, UnpricedBlobFeeCalculator>()
+                .AddSingleton<RewardContractGasLimit>(RewardContractGasLimit.Rpc)
                 .AddModule(env)
                 .AddBalWorkerPrecompileOverrides()
                 .AddReadOnlyQueryModules(readOnlyQueryModules, ReadOnlyQueryKind.Trace));
@@ -84,7 +87,9 @@ public class TraceModuleFactory(
             .AddScoped<ITracer, IStateReader>((stateReader) => new Tracer(
                 stateReader,
                 rpcProcessingScope.Resolve<BlockchainProcessorFacade>(),
-                validationProcessingScope.Resolve<BlockchainProcessorFacade>())));
+                validationProcessingScope.Resolve<BlockchainProcessorFacade>(),
+                traceOptions: TraceProcessingOptions.ReadOnlyReplay | ProcessingOptions.UseBlockAsBase,
+                executeSignedOptions: TraceProcessingOptions.ReadOnlySigned | ProcessingOptions.UseBlockAsBase)));
 
         // Split out only the env to prevent accidental leak
         IOverridableEnv<ITracer> tracerEnv = tracerLifetimeScope.Resolve<IOverridableEnv<ITracer>>();
@@ -93,6 +98,7 @@ public class TraceModuleFactory(
         ILifetimeScope rpcLifetimeScope = rootLifetimeScope.BeginLifetimeScope((builder) =>
         {
             builder.AddScoped(tracerEnv);
+            builder.AddScoped(rpcProcessingScope.Resolve<IRewardCalculator>());
             if (parallelTracer is not null) builder.AddScoped<IParallelBlockTracer>(parallelTracer);
         });
 

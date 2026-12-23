@@ -3,6 +3,7 @@
 
 using System;
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Contracts;
@@ -20,9 +21,10 @@ namespace Nethermind.Consensus.AuRa.Validators
     {
         private readonly ILogger _logger;
 
-        private PendingValidators _currentPendingValidators;
+        private PendingValidators? _currentPendingValidators;
         private ulong? _lastProcessedBlockNumber = null;
         private Hash256? _lastProcessedBlockHash = null;
+        private bool _requiresValidatorReload;
         private IAuRaBlockFinalizationManager _blockFinalizationManager;
         internal IBlockTree BlockTree { get; }
         private readonly IReceiptFinder _receiptFinder;
@@ -36,7 +38,7 @@ namespace Nethermind.Consensus.AuRa.Validators
             IValidatorStore validatorStore,
             IValidSealerStrategy validSealerStrategy,
             IAuRaBlockFinalizationManager finalizationManager,
-            BlockHeader parentHeader,
+            BlockHeader? parentHeader,
             ILogManager logManager,
             ulong startBlockNumber,
             ulong posdaoTransition = ulong.MaxValue,
@@ -51,7 +53,8 @@ namespace Nethermind.Consensus.AuRa.Validators
             SetFinalizationManager(finalizationManager, parentHeader ?? BlockTree.Head?.Header);
         }
 
-        private void SetFinalizationManager(IAuRaBlockFinalizationManager finalizationManager, BlockHeader parentHeader)
+        [MemberNotNull(nameof(_blockFinalizationManager))]
+        private void SetFinalizationManager(IAuRaBlockFinalizationManager finalizationManager, BlockHeader? parentHeader)
         {
             _blockFinalizationManager = finalizationManager ?? throw new ArgumentNullException(nameof(finalizationManager));
 
@@ -81,36 +84,44 @@ namespace Nethermind.Consensus.AuRa.Validators
             bool isMainChainProcessing = !ForSealing && !isProducingBlock;
             bool isInProcessedRange = _lastProcessedBlockNumber is not null && block.Number - 1 <= _lastProcessedBlockNumber;
             bool isConsecutiveBlock = _lastProcessedBlockHash is not null && block.ParentHash == _lastProcessedBlockHash;
+            // The state below moves to this block's branch before its proposer is checked. Until the block passes,
+            // the next block must not count as consecutive, so a refused block makes it reload the state.
+            _lastProcessedBlockHash = null;
 
-            // this condition is probably redundant because whenever Validators is null, isConsecutiveBlock will be false
-            // but let's leave it here just in case, it does not harm
-            if (Validators is null || (!isConsecutiveBlock && !isInitBlock))
+            Address[]? validators = Validators;
+            bool reload = _requiresValidatorReload || validators is null || (!isConsecutiveBlock && !isInitBlock);
+            _requiresValidatorReload = true;
+            if (reload || validators is null)
             {
-                BlockHeader parentHeader = BlockTree.FindParentHeader(block.Header, BlockTreeLookupOptions.None);
-                Validators = isInitBlock || !isInProcessedRange ? LoadValidatorsFromContract(parentHeader) : ValidatorStore.GetValidators(block.Number);
+                BlockHeader? parentHeader = BlockTree.FindParentHeader(block.Header, BlockTreeLookupOptions.None);
+                Validators = validators = isInitBlock || !isInProcessedRange
+                    ? LoadValidatorsFromContract(parentHeader ?? throw new InvalidOperationException($"Parent of block {block.ToString(Block.Format.Short)} not found."))
+                    : ValidatorStore.GetValidators(block.Number);
 
                 if (isMainChainProcessing)
                 {
                     if (_logger.IsInfo)
-                        _logger.Info($"{(isInitBlock ? "Initial" : "Current")} contract validators ({Validators.Length}): [{string.Join<Address>(", ", Validators)}].");
+                        _logger.Info($"{(isInitBlock ? "Initial" : "Current")} contract validators ({validators.Length}): [{string.Join<Address>(", ", validators)}].");
                 }
             }
+
+            base.OnBlockProcessingStart(block, options);
 
             if (isInitBlock)
             {
                 if (isMainChainProcessing)
                 {
-                    ValidatorStore.SetValidators(InitBlockNumber, Validators);
+                    ValidatorStore.SetValidators(InitBlockNumber, validators);
                 }
             }
             else
             {
                 if (isMainChainProcessing && !isInProcessedRange)
                 {
-                    bool loadedValidatorsAreSameInStore = (ValidatorStore.GetValidators()?.SequenceEqual(Validators) == true);
+                    bool loadedValidatorsAreSameInStore = (ValidatorStore.GetValidators()?.SequenceEqual(validators) == true);
                     if (!loadedValidatorsAreSameInStore)
                     {
-                        ValidatorStore.SetValidators(_blockFinalizationManager.GetLastLevelFinalizedBy(block.ParentHash), Validators);
+                        ValidatorStore.SetValidators(_blockFinalizationManager.GetLastLevelFinalizedBy(block.ParentHash!), validators);
                     }
                 }
 
@@ -121,36 +132,34 @@ namespace Nethermind.Consensus.AuRa.Validators
                     _currentPendingValidators = ValidatorStore.PendingValidators;
                 }
                 else if (!isConsecutiveBlock) // either reorg or blocks skipped (like fast sync)
-                    _currentPendingValidators = ValidatorStore.PendingValidators = TryGetInitChangeFromPastBlocks(block.ParentHash);
+                    _currentPendingValidators = ValidatorStore.PendingValidators = TryGetInitChangeFromPastBlocks(block.ParentHash!);
             }
-
-
-            base.OnBlockProcessingStart(block, options);
 
             FinalizePendingValidatorsIfNeeded(block.Header, isProducingBlock);
 
             (_lastProcessedBlockNumber, _lastProcessedBlockHash) = (block.Number, block.Hash);
+            _requiresValidatorReload = false;
         }
 
-        private PendingValidators TryGetInitChangeFromPastBlocks(Hash256 blockHash)
+        private PendingValidators? TryGetInitChangeFromPastBlocks(Hash256 blockHash)
         {
-            PendingValidators pendingValidators = null;
+            PendingValidators? pendingValidators = null;
             ulong lastFinalized = _blockFinalizationManager.GetLastLevelFinalizedBy(blockHash);
             ulong toBlock = Math.Max(lastFinalized, InitBlockNumber);
-            Block block = BlockTree.FindBlock(blockHash, BlockTreeLookupOptions.None);
-            while (block?.Number >= toBlock)
+            Block? block = BlockTree.FindBlock(blockHash, BlockTreeLookupOptions.None);
+            while (block is not null && block.Number >= toBlock)
             {
                 TxReceipt[] receipts = _receiptFinder.Get(block) ?? [];
-                if (ValidatorContract.CheckInitiateChangeEvent(block.Header, receipts, out Address[] potentialValidators))
+                if (ValidatorContract.CheckInitiateChangeEvent(block.Header, receipts, out Address[]? potentialValidators))
                 {
-                    if (Validators.SequenceEqual(potentialValidators))
+                    if (Validators?.SequenceEqual(potentialValidators) == true)
                     {
                         break; // TODO: why this?
                     }
 
-                    pendingValidators = new PendingValidators(block.Number, block.Hash, potentialValidators);
+                    pendingValidators = new PendingValidators(block.Number, block.Hash!, potentialValidators);
                 }
-                block = BlockTree.FindBlock(block.ParentHash, BlockTreeLookupOptions.None);
+                block = BlockTree.FindBlock(block.ParentHash!, BlockTreeLookupOptions.None);
             }
 
             return pendingValidators;
@@ -165,7 +174,7 @@ namespace Nethermind.Consensus.AuRa.Validators
                 ValidatorStore.SetValidators(block.Number, LoadValidatorsFromContract(block.Header));
             }
 
-            if (ValidatorContract.CheckInitiateChangeEvent(block.Header, receipts, out Address[] potentialValidators))
+            if (ValidatorContract.CheckInitiateChangeEvent(block.Header, receipts, out Address[]? potentialValidators))
             {
                 bool isProducingBlock = options.ContainsFlag(ProcessingOptions.ProducingBlock);
 
@@ -173,7 +182,7 @@ namespace Nethermind.Consensus.AuRa.Validators
                 // This replicates openethereum's behaviour which can be seen as a bug.
                 if (_currentPendingValidators is null && potentialValidators.Length > 0)
                 {
-                    _currentPendingValidators = new PendingValidators(block.Number, block.Hash, potentialValidators);
+                    _currentPendingValidators = new PendingValidators(block.Number, block.Hash!, potentialValidators);
                     if (!isProducingBlock)
                     {
                         ValidatorStore.PendingValidators = _currentPendingValidators;
@@ -185,13 +194,18 @@ namespace Nethermind.Consensus.AuRa.Validators
             }
         }
 
+        internal static bool IsFinalizingChange(IValidatorStore validatorStore, ulong initBlockNumber, ulong blockNumber)
+        {
+            ValidatorInfo validatorsInfo = validatorStore.GetValidatorsInfo(blockNumber);
+            bool isInitialValidatorSet = validatorsInfo.FinalizingBlockNumber == initBlockNumber
+                                        && (validatorsInfo.PreviousFinalizingBlockNumber == ulong.MaxValue || validatorsInfo.PreviousFinalizingBlockNumber < initBlockNumber);
+
+            return initBlockNumber == blockNumber || (!isInitialValidatorSet && validatorsInfo.FinalizingBlockNumber == blockNumber - 1);
+        }
+
         private void FinalizePendingValidatorsIfNeeded(BlockHeader block, bool isProducingBlock)
         {
-            ValidatorInfo validatorsInfo = ValidatorStore.GetValidatorsInfo(block.Number);
-            bool isInitialValidatorSet = validatorsInfo.FinalizingBlockNumber == InitBlockNumber
-                                        && (validatorsInfo.PreviousFinalizingBlockNumber == ulong.MaxValue || validatorsInfo.PreviousFinalizingBlockNumber < InitBlockNumber);
-
-            if (InitBlockNumber == block.Number || (!isInitialValidatorSet && validatorsInfo.FinalizingBlockNumber == block.Number - 1))
+            if (IsFinalizingChange(ValidatorStore, InitBlockNumber, block.Number))
             {
                 if (_logger.IsInfo && !isProducingBlock)
                     _logger.Info($"Applying validator set change before block {block.ToString(BlockHeader.Format.Short)}.");
@@ -223,14 +237,14 @@ namespace Nethermind.Consensus.AuRa.Validators
         }
 
         // NOTE: this is only added to `_blockFinalizationManager.BlocksFinalized` when `!ForSealing`
-        private void OnBlocksFinalized(object sender, AuRaFinalizeEventArgs e)
+        private void OnBlocksFinalized(object? sender, AuRaFinalizeEventArgs e)
         {
-            if (e.FinalizedBlocks.Any(header => header.Hash == _currentPendingValidators?.BlockHash))
+            if (_currentPendingValidators is { } pendingValidators && e.FinalizedBlocks.Any(header => header.Hash == pendingValidators.BlockHash))
             {
-                Validators = _currentPendingValidators.Addresses;
+                Validators = pendingValidators.Addresses;
                 ValidatorStore.SetValidators(e.FinalizingBlock.Number, Validators);
                 if (_logger.IsInfo)
-                    _logger.Info($"Finalizing validators for transition signalled within contract at block {_currentPendingValidators.BlockNumber} after block {e.FinalizingBlock.ToString(BlockHeader.Format.Short)}.");
+                    _logger.Info($"Finalizing validators for transition signalled within contract at block {pendingValidators.BlockNumber} after block {e.FinalizingBlock.ToString(BlockHeader.Format.Short)}.");
                 _currentPendingValidators = ValidatorStore.PendingValidators = null;
             }
         }

@@ -44,8 +44,8 @@ jobs:
     # timeout plus boot, checkout and build.
     runs-on: >-
       ${{ inputs.machine_type == 'reproducible-benchmarks' && fromJSON('["reproducible-benchmarks"]') || fromJSON(format(
-      '["gcp-broker","id=frame-tx-measurements-{0}","machine={1}","lssd=1","model=STANDARD","duration={2}","zones=listed"]',
-      github.run_id, inputs.machine_type,
+      '["gcp-broker","id=frame-tx-measurements-{0}",{1},"lssd=1","model=STANDARD","duration={2}","zones=listed"]',
+      github.run_id, toJSON(format('machine={0}', inputs.machine_type)),
       fromJSON('{"cost":"50m","producer":"70m","import":"70m","import-tails":"160m","honest":"50m"}')[inputs.suite])) }}
     # Suite budget plus build and setup; see the campaign SPEC.
     timeout-minutes: ${{ fromJSON('{"cost":30,"producer":50,"import":50,"import-tails":140,"honest":30}')[inputs.suite] }}

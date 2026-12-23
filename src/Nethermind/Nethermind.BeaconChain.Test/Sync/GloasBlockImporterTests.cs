@@ -5,6 +5,7 @@ using System.Collections;
 using System.Diagnostics;
 using System.Reflection;
 using Nethermind.BeaconChain.Crypto;
+using Nethermind.BeaconChain.Engine;
 using Nethermind.BeaconChain.ForkChoice;
 using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.Spec;
@@ -133,10 +134,12 @@ public class GloasBlockImporterTests
         ParentHash,
         Timestamp,
         Withdrawals,
+        BlockHash,
     }
 
     // gloas/p2p-interface.md execution_payload: [REJECT] a payload whose parent hash, timestamp or withdrawals disagree with the block's post-state,
-    // checked before the envelope is accepted; re-signing keeps the signature valid, so only the field decides.
+    // or whose block hash is not the hash of its execution block header, checked before the envelope is accepted; the payload's block hash is
+    // recomputed and the envelope re-signed after the change, so only the field decides.
     [Test]
     public void Gossip_envelope_check_rejects_a_signed_payload_that_disagrees_with_the_block_post_state([Values] PayloadStateField field)
     {
@@ -156,6 +159,12 @@ public class GloasBlockImporterTests
             case PayloadStateField.Withdrawals:
                 payload.Withdrawals = [.. payload.Withdrawals ?? [], new SszWithdrawal { Index = 1_000_000, Address = Address.Zero, Amount = 1 }];
                 break;
+        }
+
+        payload.BlockHash = PayloadConverter.ComputeExecutionBlockHash(envelope.Message);
+        if (field == PayloadStateField.BlockHash)
+        {
+            payload.BlockHash = Keccak.Compute(payload.BlockHash!.Bytes);
         }
 
         envelope.Signature = ImportableBlobBlock.Sign(ValidatorKey((int)target.Signed.Message!.ProposerIndex), SszRoots.HashTreeRoot(envelope.Message), target.PostState.GetDomain(DomainType.BeaconBuilder));
@@ -608,7 +617,7 @@ public class GloasBlockImporterTests
         SignedGloasChain.Block second = _chain.Next(first, ForkSlot + 1, full: false, 0xA2);
         Import(importer, first, second);
         GossipRouter router = BeaconTestServices.CreateGossipRouter(_chain.Spec, clock, store);
-        router.PayloadAttestationMessageReceived += (vote, _) => importer.OnGossipPayloadAttestation(vote);
+        router.Consumer().PayloadAttestationMessageReceived += (vote, _) => importer.OnGossipPayloadAttestation(vote);
         importer.ComputeHead();
         ulong member = second.PostState.GetPtc(ForkSlot + 1, _chain.Spec).Indices![0];
         PayloadAttestationMessage genuine = PtcVote(second, member, payloadPresent: true);
@@ -623,8 +632,8 @@ public class GloasBlockImporterTests
         }
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That(RefusedByForkChoice("gossip_payload_attestation") - refusedBefore, Is.EqualTo(GossipRouter.PayloadAttestationVerifyAttempts), "the pair's verify attempts");
-        Assert.That(router.GetDropCount(GossipDropReason.Duplicate), Is.EqualTo(forgeries - GossipRouter.PayloadAttestationVerifyAttempts));
+        Assert.That(RefusedByForkChoice("gossip_payload_attestation") - refusedBefore, Is.EqualTo(GossipSeen.PayloadAttestationVerifyAttempts), "the pair's verify attempts");
+        Assert.That(router.GetDropCount(GossipDropReason.Duplicate), Is.EqualTo(forgeries - GossipSeen.PayloadAttestationVerifyAttempts));
         Assert.That(importer.OnGossipPayloadAttestation(genuine), Is.True, "fixture: the genuine vote verifies when it reaches fork choice");
     }
 
@@ -641,12 +650,12 @@ public class GloasBlockImporterTests
         GossipRouter router = BeaconTestServices.CreateGossipRouter(_chain.Spec, clock, store);
         int accepted = 0;
         importer.ComputeHead();
-        router.PayloadAttestationMessageReceived += (vote, _) =>
+        router.Consumer().PayloadAttestationMessageReceived += (vote, _) =>
         {
             if (importer.OnGossipPayloadAttestation(vote) == true)
             {
                 accepted++;
-                router.MarkPayloadAttestationVerified(vote);
+                router.Seen().MarkPayloadAttestationVerified(vote);
             }
         };
         ulong member = second.PostState.GetPtc(ForkSlot + 1, _chain.Spec).Indices![0];

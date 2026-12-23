@@ -11,7 +11,9 @@ using Nethermind.Consensus.Stateless;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
+using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Core.Test.Container;
 using Nethermind.Evm;
 using Nethermind.Evm.State;
 using Nethermind.Facade.Eth.RpcTransaction;
@@ -902,6 +904,43 @@ public class ProofRpcModuleCallTests
         Assert.That(result.Result, Is.Not.Null.And.Not.Empty,
             "from-but-no-nonce must not be rejected pre-VM");
         Assert.That(result.Result![^1], Is.EqualTo(0x42));
+    }
+
+    [Test]
+    public async Task Proof_call_prices_the_resolved_frame_nonce([Values] bool keyed)
+    {
+        const byte accountNonce = 0x80;
+        const byte sequence = 42;
+        byte[] code = Prepare.EvmCode.PushData(1).Op(Instruction.TXPARAM).PushData(keyed ? sequence : accountNonce).Op(Instruction.EQ)
+            .PushData((byte)FrameFlags.ApproveExecutionAndPayment).Op(Instruction.MUL)
+            .PushData(0).PushData(0).Op(Instruction.APPROVE).Done;
+        using TestRpcBlockchain blockchain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).Build(builder => builder
+            .AddSingleton<ISpecProvider>(new TestSpecProvider(Eip8250Prototype.Instance))
+            .WithGenesisPostProcessor((block, state, specProvider) =>
+            {
+                block.Header.BaseFeePerGas = 1;
+                state.SetNonce(TestItem.AddressC, accountNonce);
+                state.InsertCode(TestItem.AddressC, code, specProvider.GenesisSpec);
+            }));
+        FrameTransactionForRpc call = new()
+        {
+            From = TestItem.AddressC,
+            To = TestItem.AddressC,
+            Nonce = keyed ? sequence : null,
+            NonceKeys = keyed ? [7] : null,
+            MaxFeePerGas = 1,
+            MaxPriorityFeePerGas = 0,
+            Frames = [new FrameForRpc(FrameTxTestFrames.SelfVerify(50_000)) { StateGas = 100_000 }],
+        };
+
+        using ResultWrapper<CallResultWithProof> result = blockchain.ProofRpcModule.proof_call(call, BlockParameter.Latest);
+
+        Assert.That(result.Data, Is.Not.Null, result.Result.Error);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Data.Error, Is.Null);
+            Assert.That(result.Data.Witness.Codes, Has.Member(code));
+        }
     }
 
     /// <summary>A call with the fields and signature of a signed transaction runs as its <c>from</c>, the zero address when omitted.</summary>

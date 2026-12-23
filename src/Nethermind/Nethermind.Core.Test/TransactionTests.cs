@@ -162,7 +162,6 @@ public class TransactionTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(transaction.Frames, Is.Null, nameof(Transaction.Frames));
-            Assert.That(transaction.FrameSignatures, Is.Null, nameof(Transaction.FrameSignatures));
         }
     }
 
@@ -225,7 +224,6 @@ public class TransactionTests
         {
             Type = TxType.FrameTx,
             Frames = [new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, null, 50_000, 0, default)],
-            FrameSignatures = [new TxFrameSignature(TxFrameSignature.SchemeSecp256k1, null, default, new byte[65])],
         };
         source.NonceKeys = [1];
         source.FrameCalldataStats = (2, 3);
@@ -234,8 +232,7 @@ public class TransactionTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(destination.Frames, Is.SameAs(source.Frames));
-            Assert.That(destination.FrameSignatures, Is.SameAs(source.FrameSignatures));
+            Assert.That(destination.Frames, Is.SameAs(source.Frames), nameof(Transaction.Frames));
             destination.Frames = null;
             Assert.That(source.Frames, Is.Not.Null);
             Assert.That(new Transaction.PoolPolicy().Return(source), Is.True);
@@ -286,6 +283,35 @@ public class TransactionTests
             Assert.That(source.Hash, Is.EqualTo(copy.Hash));
             Assert.That(source.Nonce, Is.EqualTo(5UL));
         }
+    }
+
+    public enum BorrowedPreHash { SameArray, OtherArray, Slice, Owned, AlreadyHashed }
+
+    [Test]
+    public void TrySetBorrowedHash_publishes_only_for_the_exact_borrowed_array([Values] BorrowedPreHash preHash)
+    {
+        byte[] encoded = [0xc1, 0x80];
+        byte[] padded = [.. encoded, 0x00];
+        Transaction tx = new();
+        switch (preHash)
+        {
+            case BorrowedPreHash.Slice: tx.SetPreHashMemoryNoLock(padded.AsMemory(0, encoded.Length)); break;
+            case BorrowedPreHash.Owned: tx.SetPreHash(encoded); break;
+            default: tx.SetPreHashMemoryNoLock(encoded); break;
+        }
+        if (preHash is BorrowedPreHash.AlreadyHashed) _ = tx.Hash;
+        byte[] source = preHash switch
+        {
+            BorrowedPreHash.OtherArray => [.. encoded],
+            BorrowedPreHash.Slice => padded,
+            _ => encoded,
+        };
+        // Not the real hash, so the test sees whether the batched value was taken.
+        ValueHash256 batched = Keccak.OfAnEmptyString.ValueHash256;
+
+        tx.TrySetBorrowedHash(source, in batched);
+
+        Assert.That(tx.Hash, Is.EqualTo(preHash is BorrowedPreHash.SameArray ? new Hash256(batched) : Keccak.Compute(encoded)));
     }
 
     [Test]

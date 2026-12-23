@@ -91,7 +91,11 @@ public class StateSyncRunner(
     /// </remarks>
     private static readonly TimeSpan MaxResumedAnchorAge = TimeSpan.FromDays(1);
 
+    /// <summary>How many more blocks the headers can fall behind before state sync waits for them.</summary>
+    private const ulong StickyStateNodesDelta = 32;
+
     private readonly ILogger _logger = logManager.GetClassLogger<StateSyncRunner>();
+    internal TimeProvider PrecursorTimeProvider { get; set; } = TimeProvider.System;
 
     public async Task Run(CancellationToken token)
     {
@@ -169,13 +173,20 @@ public class StateSyncRunner(
 
         BlockHeader? anchor = blockTree.FindHeader(checkpoint.AnchorHash, BlockTreeLookupOptions.None, checkpoint.AnchorNumber);
         ulong syncPivot = blockTree.SyncPivot.BlockNumber;
-        bool allowedBySyncPivot = syncConfig.StaticSnapPivot ? anchor?.Number == syncPivot : anchor?.Number > syncPivot;
+        bool allowedBySyncPivot = syncConfig.StaticSnapPivot
+            ? anchor?.Number == syncPivot
+            : anchor is not null && (anchor.Number > syncPivot || anchor.Number == syncPivot && stateSyncPivot.CanResumeAtSyncPivot(anchor));
         if (anchor is not null && allowedBySyncPivot && blockTree.IsMainChain(anchor))
         {
             TimeSpan age = TimeSpan.FromSeconds(timestamper.UnixTime.Seconds.SaturatingSub(anchor.Timestamp));
-            if (syncConfig.StaticSnapPivot || age <= MaxResumedAnchorAge) return anchor;
-
-            if (_logger.IsWarn) _logger.Warn($"Not resuming the snap sync: its checkpoint starts from block {anchor.Number} ({anchor.Hash}), {age.TotalHours:N0} hours ago, past the {MaxResumedAnchorAge.TotalHours:N0} hours a resumed sync may start from.");
+            if (syncConfig.StaticSnapPivot || age <= MaxResumedAnchorAge)
+            {
+                if (RangePivotsAreCanonical(checkpoint)) return anchor;
+            }
+            else if (_logger.IsWarn)
+            {
+                _logger.Warn($"Not resuming the snap sync: its checkpoint starts from block {anchor.Number} ({anchor.Hash}), {age.TotalHours:N0} hours ago, past the {MaxResumedAnchorAge.TotalHours:N0} hours a resumed sync may start from.");
+            }
         }
         else if (_logger.IsWarn)
         {
@@ -184,6 +195,21 @@ public class StateSyncRunner(
 
         snapTrieFactory.SaveCheckpoint(null);
         return null;
+    }
+
+    private bool RangePivotsAreCanonical(SnapCheckpoint checkpoint)
+    {
+        foreach ((ulong number, Hash256 hash) in checkpoint.RangePivots)
+        {
+            if (hash == checkpoint.AnchorHash) continue;
+            BlockHeader? pivot = blockTree.FindHeader(hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded, number);
+            if (pivot is not null && blockTree.IsMainChain(pivot)) continue;
+
+            if (_logger.IsWarn) _logger.Warn($"Not resuming the snap sync: block {number} ({hash}) supplied ranges and is no longer canonical.");
+            return false;
+        }
+
+        return true;
     }
 
     private async Task RunSnapSync(CancellationToken token)
@@ -206,16 +232,14 @@ public class StateSyncRunner(
             return;
         }
 
-        await StateSyncPrecursorWait(token);
-        token.ThrowIfCancellationRequested();
-
-        // The mode can drop after the lag window was satisfied. Wait for the next actual StateNodes mode before
-        // handing control to the snap runner, including on BAL-healing retries that enter here directly.
-        while ((syncModeSelector.Current & SyncMode.StateNodes) == 0)
+        // The mode can drop after the lag window was satisfied, and StateNodes alone does not say that the headers are
+        // close to the head, so both are checked again before handing control to the snap runner, including on
+        // BAL-healing retries that enter here directly.
+        do
         {
-            await syncModeSelector.WaitUntilMode(m => (m & SyncMode.StateNodes) != 0, token);
+            await StateSyncPrecursorWait(token);
             token.ThrowIfCancellationRequested();
-        }
+        } while ((syncModeSelector.Current & SyncMode.StateNodes) == 0);
     }
 
     /// <remarks>
@@ -396,7 +420,7 @@ public class StateSyncRunner(
         while (!token.IsCancellationRequested)
         {
             // Yield between rounds when the mode selector has moved away from StateNodes
-            // (e.g. beacon control, UpdatingPivot, fast-sync re-entry) or when we've drifted
+            // (e.g. beacon control, UpdatingPivot) or when we've drifted
             // away from head, so those phases can claim peers. Returns immediately if already
             // in StateNodes mode and close to head.
             await StateSyncPrecursorWait(token);
@@ -568,9 +592,9 @@ public class StateSyncRunner(
 
         // The header download pauses `StateMinDistanceFromHead` behind the target and resumes once the target moves
         // on, so with fast blocks the header is rarely that close; accept the union of the header-distance and sticky
-        // StateNodes windows.
+        // windows.
         ulong headerStateWindow = syncConfig.StateMinDistanceFromHead.SaturatingAdd(syncConfig.HeaderStateDistance);
-        ulong stickyStateWindow = syncConfig.StateMinDistanceFromHead.SaturatingAdd(MultiSyncModeSelector.StickyStateNodesDelta);
+        ulong stickyStateWindow = syncConfig.StateMinDistanceFromHead.SaturatingAdd(StickyStateNodesDelta);
 
         while (!token.IsCancellationRequested)
         {
@@ -579,19 +603,20 @@ public class StateSyncRunner(
             ulong peerBlock = 0;
             foreach (PeerInfo p in syncPeerPool.InitializedPeers)
             {
-                ulong peerHeadNumber = p.HeadNumber;
+                ulong peerHeadNumber = p.ServedHeadNumber;
                 if (peerHeadNumber > peerBlock) peerBlock = peerHeadNumber;
             }
             ulong targetBlock = beaconSyncStrategy.GetTargetBlockHeight() ?? peerBlock;
 
-            if (targetBlock >= header)
-            {
-                ulong lag = targetBlock - header;
-                if (lag <= headerStateWindow || lag < stickyStateWindow)
-                    return;
-            }
+            // A target at or below the header is not ahead of it.
+            if (targetBlock <= header)
+                return;
 
-            await Task.Delay(1000, token);
+            ulong lag = targetBlock - header;
+            if (lag <= headerStateWindow || lag < stickyStateWindow)
+                return;
+
+            await Task.Delay(TimeSpan.FromSeconds(1), PrecursorTimeProvider, token);
         }
     }
 }

@@ -165,6 +165,10 @@ public sealed class FlatStateActivationPolicy(
             activateFlat = true;
         }
 
+        if (activateFlat && syncConfig.SynchronizationEnabled && syncConfig.SnapSync
+            && initConfig.DiagnosticMode is DiagnosticMode.ReadOnlyDb or DiagnosticMode.RpcDb)
+            throw new InvalidConfigurationException($"Flat SNAP requires atomic storage writes, which Init.DiagnosticMode={initConfig.DiagnosticMode} does not support.", ExitCodes.ForbiddenOptionValue);
+
         // A wipe deletes the cursor, ending the migration.
         bool migrating = startMigration || (activateFlat && !wipe && BasePersistence.ReadMigrationCursor(metadata) is not null);
         if (activateFlat
@@ -172,7 +176,7 @@ public sealed class FlatStateActivationPolicy(
             && !syncConfig.SnapSync
             && !flatTreeSyncSupport.AllowsTreeSync
             && !migrating
-            && !(flatDbConfig.ImportFromPruningTrieState && (patriciaHasData ??= HasAnyKey(patriciaStateDb.Value))))
+            && !(flatDbConfig.ImportFromPruningTrieState && (patriciaHasData ?? HasAnyKey(patriciaStateDb.Value))))
         {
             // TreeSync holes only form during state sync. An already-synced flat node can keep serving.
             if (existingFlat)

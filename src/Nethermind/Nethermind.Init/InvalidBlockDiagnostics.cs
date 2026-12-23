@@ -46,6 +46,8 @@ public sealed class InvalidBlockDiagnostics(
     ILogManager logManager) : IDisposable
 {
     private const int DumpedBlocksCacheSize = 64;
+    private const long TraceRetainedBytes = 32 * 1024 * 1024;
+    private const long TraceOutputBytes = 64 * 1024 * 1024;
     private const ProcessingOptions ReplayOptions = ProcessingOptions.ForceProcessing | ProcessingOptions.ReadOnlyChain;
     private static readonly TimeSpan CompletionWait = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan CancellationWait = TimeSpan.FromSeconds(5);
@@ -105,19 +107,19 @@ public sealed class InvalidBlockDiagnostics(
     {
         List<IBlockTracer> tracers = [];
         if ((dumpOptions & DumpOptions.Receipts) != 0) tracers.Add(new BlockReceiptsTracer());
-        if ((dumpOptions & DumpOptions.Parity) != 0) tracers.Add(new ParityLikeBlockTracer(ParityTraceTypes.StateDiff | ParityTraceTypes.Trace, specProvider));
-        if ((dumpOptions & DumpOptions.Geth) != 0) tracers.Add(new GethLikeBlockMemoryTracer(new GethTraceOptions { EnableMemory = true }, specProvider));
+        if ((dumpOptions & DumpOptions.Parity) != 0) tracers.Add(new ParityLikeBlockTracer(ParityTraceTypes.StateDiff | ParityTraceTypes.Trace, specProvider) { MaxRetainedBytes = TraceRetainedBytes });
+        if ((dumpOptions & DumpOptions.Geth) != 0) tracers.Add(new GethLikeBlockMemoryTracer(new GethTraceOptions { EnableMemory = true }, specProvider) { MaxRetainedBytes = TraceRetainedBytes });
         return tracers;
     }
 
     private void Replay(Block block, List<IBlockTracer> tracers)
     {
         BlockHeader? parent = blockTree.FindParentHeader(block.Header, BlockTreeLookupOptions.TotalDifficultyNotNeeded);
-        (IOverridableEnv env, ILifetimeScope scope) = _replayEnv ??= CreateReplayEnv();
         bool validOnRerun = false;
         // One replay per tracer: a BlockReceiptsTracer only receives receipts as the processor's direct tracer, not inside a CompositeBlockTracer.
         foreach (IBlockTracer tracer in tracers)
         {
+            (IOverridableEnv env, ILifetimeScope scope) = _replayEnv ??= CreateReplayEnv();
             if (parent is null || !env.TryBuildAndOverride(parent, null, null, null, out IDisposable? state))
             {
                 if (_logger.IsInfo) _logger.Info($"Skipped traces of invalid block {block.ToString(Block.Format.FullHashAndNumber)}: the state of its parent is unavailable.");
@@ -127,30 +129,34 @@ public sealed class InvalidBlockDiagnostics(
             // The rejected block may still be read by the processing pipeline, so the replay mutates a header of its own.
             Block isolated = block.WithReplacedHeader(block.Header.Clone());
             Either<Hash256, IList<Block>> outcome;
-            using (state)
+            try
             {
-                try
+                using (state)
                 {
-                    scope.Resolve<BlockchainProcessorFacade>().Process(isolated, ReplayOptions, tracer, _cancellation.Token);
-                    outcome = new List<Block> { block };
-                    validOnRerun = true;
-                }
-                catch (InvalidBlockException)
-                {
-                    outcome = block.Hash!;
-                }
-                catch (Exception exception) when (exception is not OperationCanceledException)
-                {
-                    BlockTraceDumper.LogTraceFailure(tracer, parent, exception, _logger);
-                    continue;
-                }
-                finally
-                {
-                    isolated.DisposeAccountChanges();
+                    try
+                    {
+                        scope.Resolve<BlockchainProcessorFacade>().Process(isolated, ReplayOptions, tracer, _cancellation.Token);
+                        outcome = new List<Block> { block };
+                        validOnRerun = true;
+                    }
+                    catch (InvalidBlockException)
+                    {
+                        outcome = block.Hash!;
+                    }
+                    finally
+                    {
+                        isolated.DisposeAccountChanges();
+                    }
                 }
             }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                if (exception is TraceDataLimitExceededException) DisposeReplayEnv();
+                BlockTraceDumper.LogTraceFailure(tracer, parent, exception, _logger);
+                continue;
+            }
 
-            BlockTraceDumper.LogDiagnosticTrace(tracer, outcome, _logger);
+            BlockTraceDumper.LogDiagnosticTrace(tracer, outcome, _logger, TraceOutputBytes);
         }
 
         if (validOnRerun)
@@ -195,12 +201,21 @@ public sealed class InvalidBlockDiagnostics(
             return;
         }
 
-        if (_replayEnv is { } replayEnv)
+        DisposeReplayEnv();
+        _cancellation.Dispose();
+    }
+
+    private void DisposeReplayEnv()
+    {
+        if (_replayEnv is not { } replayEnv) return;
+        _replayEnv = null;
+        try
         {
             replayEnv.Scope.Dispose();
+        }
+        finally
+        {
             (replayEnv.Env as IDisposable)?.Dispose();
         }
-
-        _cancellation.Dispose();
     }
 }

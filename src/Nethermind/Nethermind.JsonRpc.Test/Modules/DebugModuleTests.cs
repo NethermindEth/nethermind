@@ -78,7 +78,7 @@ public class DebugModuleTests
         _blockchainBridge,
         new BlocksConfig(),
         _blockFinder,
-        new BlockForRpcFactory(NullBlockTimestampMsProvider.Instance),
+        new BlockForRpcFactory(_blockFinder, NullBlockTimestampMsProvider.Instance),
         _codeInfoRepository,
         new ReceiptConfig(),
         Substitute.For<ISyncPointers>(),
@@ -333,7 +333,6 @@ public class DebugModuleTests
         Transaction frameTx = Build.A.Transaction.WithShardBlobTxTypeAndFields().SignedAndResolved().TestObject;
         frameTx.Type = TxType.FrameTx;
         frameTx.Frames = [];
-        frameTx.FrameSignatures = [];
         frameTx.Hash = frameTx.CalculateHash();
         yield return new TestCaseData(frameTx).SetName("{m}(Blob-carrying frame)");
     }
@@ -1553,12 +1552,12 @@ public class DebugModuleTests
         AddBlockResult result = blockTree.SuggestBlock(block1);
         Assert.That(result, Is.EqualTo(AddBlockResult.InvalidBlock));
 
-        ResultWrapper<IEnumerable<BadBlock>> blocks = CreateModule().debug_getBadBlocks();
-        Assert.That(blocks.Data.Count(), Is.EqualTo(1));
+        ResultWrapper<IEnumerable<BadBlock>?> blocks = CreateModule().debug_getBadBlocks();
+        Assert.That(blocks.Data!.Count(), Is.EqualTo(1));
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(blocks.Data.ElementAt(0).Hash, Is.EqualTo(block1.Hash));
-            Assert.That(blocks.Data.ElementAt(0).Block.Difficulty, Is.EqualTo(new UInt256(2)));
+            Assert.That(blocks.Data!.ElementAt(0).Hash, Is.EqualTo(block1.Hash));
+            Assert.That(blocks.Data!.ElementAt(0).Block.Difficulty, Is.EqualTo(new UInt256(2)));
         }
     }
 

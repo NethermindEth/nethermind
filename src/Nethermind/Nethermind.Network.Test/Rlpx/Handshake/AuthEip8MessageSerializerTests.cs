@@ -24,10 +24,12 @@ public class AuthEip8MessageSerializerTests
 
     private void TestEncodeDecode(IEthereumEcdsa ecdsa)
     {
-        AuthEip8Message authMessage = new();
-        authMessage.Nonce = new byte[AuthMessageSerializer.NonceLength]; // sic!
-        authMessage.Signature = ecdsa.Sign(_privateKey, Keccak.Compute("anything"));
-        authMessage.PublicKey = _privateKey.PublicKey;
+        AuthEip8Message authMessage = new()
+        {
+            Nonce = new byte[AuthMessageSerializer.NonceLength], // sic!
+            Signature = ecdsa.Sign(_privateKey, Keccak.Compute("anything")),
+            PublicKey = _privateKey.PublicKey
+        };
         _random.NextBytes(authMessage.Nonce);
         byte[] data = _serializer.SerializeToArray(authMessage);
         AuthEip8Message after = _serializer.Deserialize(data);

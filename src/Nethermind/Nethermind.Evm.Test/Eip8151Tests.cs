@@ -53,7 +53,8 @@ public class Eip8151Tests : VirtualMachineTestsBase
     private const long PrecompileGasLimit = 100_000;
     private const int OutputOffset = 128;
     private const int SlotsPerMeasurement = 5;
-    private const ulong EcRecoverBaseCost = 3000;
+    private const ulong EcRecoverBaseCost = 2800;
+    private const ulong PreEip8151EcRecoverBaseCost = 3000;
     private const ulong ColdAccountAccess = Eip8038Constants.ColdAccountAccess;
     /// <remarks>EIP-8151 charges a <c>WARM_ACCESS</c> for reading the recovered account's code.</remarks>
     private const ulong CodeRead = GasCostOf.WarmStateRead;
@@ -149,7 +150,7 @@ public class Eip8151Tests : VirtualMachineTestsBase
             Assert.That(call.Output, Is.EqualTo(returnsAddress ? AsWord(Signer) : SentinelWord), "output");
             Assert.That(call.ReturnDataSize, Is.EqualTo(returnsAddress ? (UInt256)32 : UInt256.Zero), "return data size");
             // A withheld address pays the same as a returned one, code read included.
-            Assert.That(PrecompileCost(call, callOpcode), Is.EqualTo(eip8151Enabled ? ColdRecoveryCost : EcRecoverBaseCost), "gas");
+            Assert.That(PrecompileCost(call, callOpcode), Is.EqualTo(eip8151Enabled ? ColdRecoveryCost : PreEip8151EcRecoverBaseCost), "gas");
         }
     }
 
@@ -243,7 +244,7 @@ public class Eip8151Tests : VirtualMachineTestsBase
         [Values] bool enoughGas)
     {
         _spec.IsEip8151Enabled = eip8151Enabled;
-        long gasLimit = (long)EcRecoverBaseCost - (enoughGas ? 0 : 1);
+        long gasLimit = (long)(eip8151Enabled ? EcRecoverBaseCost : PreEip8151EcRecoverBaseCost) - (enoughGas ? 0 : 1);
 
         Run(MeasureEcRecover(Prepare.EvmCode, 0, callOpcode, gasLimit, malformedV ? InvalidVInput : UnrecoverableInput).Done);
 
@@ -276,8 +277,8 @@ public class Eip8151Tests : VirtualMachineTestsBase
         {
             Assert.That(Read(0).Output, Is.EqualTo(AsWord(Signer)), "first output");
             Assert.That(Read(1).Output, Is.EqualTo(AsWord(Signer)), "second output");
-            Assert.That(PrecompileCost(Read(0), callOpcode), Is.EqualTo(eip8151Enabled ? EcRecoverBaseCost + coldAccountAccess + CodeRead : EcRecoverBaseCost), "first recovery gas");
-            Assert.That(PrecompileCost(Read(1), callOpcode), Is.EqualTo(eip8151Enabled ? EcRecoverBaseCost + GasCostOf.WarmStateRead + CodeRead : EcRecoverBaseCost), "second recovery gas");
+            Assert.That(PrecompileCost(Read(0), callOpcode), Is.EqualTo(eip8151Enabled ? EcRecoverBaseCost + coldAccountAccess + CodeRead : PreEip8151EcRecoverBaseCost), "first recovery gas");
+            Assert.That(PrecompileCost(Read(1), callOpcode), Is.EqualTo(eip8151Enabled ? EcRecoverBaseCost + GasCostOf.WarmStateRead + CodeRead : PreEip8151EcRecoverBaseCost), "second recovery gas");
             Assert.That(BalanceCost(Read(2)), Is.EqualTo(eip8151Enabled ? GasCostOf.WarmStateRead : coldAccountAccess), "later BALANCE gas");
         }
     }
@@ -342,7 +343,7 @@ public class Eip8151Tests : VirtualMachineTestsBase
         using (Assert.EnterMultipleScope())
         {
             Assert.That(call.Result, Is.EqualTo(enoughGas || !eip8151Enabled ? UInt256.One : UInt256.Zero), "success");
-            Assert.That(PrecompileCost(call, callOpcode), Is.EqualTo(eip8151Enabled ? (ulong)gasLimit : EcRecoverBaseCost), "gas");
+            Assert.That(PrecompileCost(call, callOpcode), Is.EqualTo(eip8151Enabled ? (ulong)gasLimit : PreEip8151EcRecoverBaseCost), "gas");
             Assert.That(_tracedState.GetGeneratingBlockAccessList()!.GetAccountChanges(Signer), charged ? Is.Not.Null : Is.Null, "EIP-7928 entry");
         }
     }
@@ -362,6 +363,21 @@ public class Eip8151Tests : VirtualMachineTestsBase
             Assert.That(Read(0).Result, Is.EqualTo(UInt256.Zero), "success");
             Assert.That(BalanceCost(Read(1)), Is.EqualTo(ColdAccountAccess), "later BALANCE gas");
         }
+    }
+
+    /// <remarks>
+    /// The frame that calls the precompile goes on, so only the precompile path can report it. A mempool run recorded on
+    /// another coinbase must not be reused when the recovered account is the block's warm coinbase.
+    /// </remarks>
+    [Test]
+    public void Running_out_of_gas_for_the_access_cost_is_reported_as_out_of_gas([Values(0, 1)] int shortfall)
+    {
+        VirtualMachine<EthereumGasPolicy> machine = (VirtualMachine<EthereumGasPolicy>)_processingScope!.Resolve<IVirtualMachine>();
+        machine.BlockContextReads = BlockContextReads.None;
+
+        Run(MeasureEcRecover(Prepare.EvmCode, 0, Instruction.STATICCALL, (long)ColdRecoveryCost - shortfall, ValidInput).Done);
+
+        Assert.That(machine.BlockContextReads, Is.EqualTo(shortfall == 0 ? BlockContextReads.None : BlockContextReads.OutOfGas));
     }
 
     [Test]
@@ -471,7 +487,7 @@ public class Eip8151Tests : VirtualMachineTestsBase
         {
             Assert.That(call.Result, Is.EqualTo(UInt256.One), "success");
             Assert.That(call.Output, Is.EqualTo(eip8151Enabled ? SentinelWord : AsWord(Signer)), "output");
-            Assert.That(PrecompileCost(call, callOpcode), Is.EqualTo(coldTargetAccess + EcRecoverBaseCost + (eip8151Enabled ? ColdAccountAccess + CodeRead : 0)), "gas");
+            Assert.That(PrecompileCost(call, callOpcode), Is.EqualTo(coldTargetAccess + (eip8151Enabled ? ColdRecoveryCost : PreEip8151EcRecoverBaseCost)), "gas");
         }
     }
 
@@ -574,7 +590,7 @@ public class Eip8151Tests : VirtualMachineTestsBase
         {
             Assert.That(call.To, Is.EqualTo(PrecompiledAddresses.ECRecover), "to");
             Assert.That(call.Output.ToArray(), Is.EqualTo(eip8151Enabled ? Array.Empty<byte>() : AsWord(Signer).ToBigEndian()), "output");
-            Assert.That(call.GasUsed, Is.EqualTo(eip8151Enabled ? ColdRecoveryCost : EcRecoverBaseCost), "gas used");
+            Assert.That(call.GasUsed, Is.EqualTo(eip8151Enabled ? ColdRecoveryCost : PreEip8151EcRecoverBaseCost), "gas used");
         }
     }
 

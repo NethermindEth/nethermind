@@ -51,7 +51,7 @@ internal static class GloasTestFixtures
         SlotsPerEpoch = 32,
         GenesisTime = 1_606_824_023,
         GenesisValidatorsRoot = Hash256.Zero,
-        Forks = [.. BeaconChainSpec.Mainnet.Forks.Select(static fork => fork with { Epoch = 0 })],
+        Forks = [.. BeaconTestServices.MainnetWithoutGloas.Forks.Select(static fork => fork with { Epoch = 0 })],
         BlobSchedule = [],
         ElectraForkEpoch = 0,
         FuluForkEpoch = 0,

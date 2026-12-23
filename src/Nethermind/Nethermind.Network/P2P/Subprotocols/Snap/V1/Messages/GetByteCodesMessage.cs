@@ -14,7 +14,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Snap.V1.Messages
         /// <summary>
         /// Code hashes to retrieve the code for
         /// </summary>
-        public IOwnedReadOnlyList<ValueHash256> Hashes { get; set; }
+        public IOwnedReadOnlyList<ValueHash256> Hashes { get; set; } = IOwnedReadOnlyList<ValueHash256>.Empty;
 
         /// <summary>
         /// Soft limit at which to stop returning data
@@ -24,7 +24,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Snap.V1.Messages
         public override void Dispose()
         {
             base.Dispose();
-            Hashes?.Dispose();
+            Hashes.Dispose();
         }
     }
 }

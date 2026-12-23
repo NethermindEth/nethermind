@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Net;
+using System.Runtime.CompilerServices;
 using Nethermind.BeaconChain.Attestations;
 using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.Engine;
@@ -30,8 +31,15 @@ namespace Nethermind.BeaconChain.Test;
 /// <summary>Builds beacon services with only the dependencies a test cares about; the rest get fresh, inert instances.</summary>
 internal static class BeaconTestServices
 {
+    /// <summary>Mainnet without its Gloas fork, for tests of the Fulu-era chain that must never cross into Gloas.</summary>
+    public static BeaconChainSpec MainnetWithoutGloas { get; } = BeaconChainSpec.Mainnet with
+    {
+        Forks = [.. BeaconChainSpec.Mainnet.Forks.Where(static fork => fork.Epoch < BeaconChainSpec.Mainnet.GloasForkEpoch)],
+        GloasForkEpoch = Presets.FarFutureEpoch,
+    };
+
     /// <summary>A schedule in which every slot is Fulu, the shape tests store blocks and columns in unless they pass a spec.</summary>
-    public static BeaconChainSpec FuluSpec { get; } = BeaconChainSpec.Mainnet with { FuluForkEpoch = 0, GloasForkEpoch = Presets.FarFutureEpoch };
+    public static BeaconChainSpec FuluSpec { get; } = MainnetWithoutGloas with { FuluForkEpoch = 0 };
 
     /// <summary>A clock stopped at genesis: every stored block is within the block serve window.</summary>
     public static SlotClock GenesisClock(BeaconChainSpec spec) =>
@@ -73,16 +81,42 @@ internal static class BeaconTestServices
         return store;
     }
 
+    private sealed record GossipRouterParts(GossipConsumerStub Consumer, GossipSeen Seen);
+
+    private static readonly ConditionalWeakTable<GossipRouter, GossipRouterParts> GossipParts = [];
+
+    private static GossipRouterParts Parts(GossipRouter router) => GossipParts.GetValue(router, static _ => throw new InvalidOperationException("The router was not made by CreateGossipRouter."));
+
+    /// <summary>The consumer a router made by <see cref="CreateGossipRouter"/> hands its messages to.</summary>
+    public static GossipConsumerStub Consumer(this GossipRouter router) => Parts(router).Consumer;
+
+    /// <summary>The seen messages a router made by <see cref="CreateGossipRouter"/> checks against.</summary>
+    public static GossipSeen Seen(this GossipRouter router) => Parts(router).Seen;
+
     /// <summary>A router over an empty store whose default <paramref name="headers"/> has no fork-choice snapshot, so no block header verifies.</summary>
+    /// <remarks>Its consumer, read by <see cref="Consumer"/>, takes every message until a test gives it a target.</remarks>
     public static GossipRouter CreateGossipRouter(BeaconChainSpec spec, SlotClock clock, BeaconChainStore? store = null, IBeaconChainStatusSource? status = null,
         FailedBlockRoots? failedBlocks = null, ColumnGossipRouter? headers = null, ILogManager? logManager = null, Func<string, ITopic>? getTopic = null)
     {
         logManager ??= LimboLogs.Instance;
         failedBlocks ??= new FailedBlockRoots();
-        return new(spec, clock, logManager, store ?? CreateBeaconChainStore(spec: spec), status ?? new BeaconChainStatusHolder(spec, Timestamper.Default), failedBlocks,
-            headers ?? new ColumnGossipRouter(spec, clock, logManager),
-            new SingleAttestationValidator(spec, clock, new HeadSnapshotHolder(), new PubkeyCache(), new CommitteeCacheLru(), failedBlocks, new AttestationPool(clock)),
+        GossipConsumerStub consumer = new();
+        GossipSeen seen = new(clock);
+        store ??= CreateBeaconChainStore(spec: spec);
+        headers ??= new ColumnGossipRouter(spec, clock, logManager);
+        GossipRules rules = new(clock, logManager, store, status ?? new BeaconChainStatusHolder(spec, Timestamper.Default), failedBlocks);
+        Lazy<IGossipConsumer> lazyConsumer = new(consumer);
+        BeaconBlockGossipHandler blocks = new(spec, store, headers, seen, rules, lazyConsumer);
+        AggregateGossipHandler aggregates = new(spec, clock, headers, seen, rules, lazyConsumer);
+        AttesterSlashingGossipHandler slashings = new(seen, lazyConsumer);
+        GossipRouter router = new(spec, logManager, blocks, blocks, aggregates, aggregates, slashings, slashings,
+            new ExecutionPayloadEnvelopeGossipHandler(spec, clock, logManager, store, failedBlocks, seen, rules, lazyConsumer),
+            new PayloadAttestationGossipHandler(spec, clock, seen, rules, lazyConsumer),
+            new AttestationGossipHandler(new SingleAttestationValidator(spec, clock, new HeadSnapshotHolder(), new PubkeyCache(), new CommitteeCacheLru(), failedBlocks, new AttestationPool(clock)), lazyConsumer),
+            seen,
             new Lazy<IBeaconP2P>(new StubBeaconP2P(getTopic ?? (static _ => new GossipDigestWindowTests.SilentTopic()))));
+        GossipParts.Add(router, new GossipRouterParts(consumer, seen));
+        return router;
     }
 
     /// <summary>An orchestrator whose networking components, unless given, never start: no peer id and no custody.</summary>
@@ -95,7 +129,7 @@ internal static class BeaconTestServices
         IBeaconPeerManager peerManager,
         RangeSync rangeSync,
         SlotClock slotClock,
-        IGossipRouter gossipRouter,
+        GossipRouter gossipRouter,
         BeaconChainStatusHolder statusHolder,
         ILogManager logManager,
         IBeaconP2P? p2p = null,
@@ -109,7 +143,7 @@ internal static class BeaconTestServices
         discovery ??= new BeaconDiscovery(config, spec, store, new RangeSyncTests.FixedIPResolver(IPAddress.Loopback), Timestamper.Default, logManager);
         columnPool ??= CreateDataColumnSidecarPool();
         headSnapshots ??= new HeadSnapshotHolder();
-        return new(config, spec, store, importerFactory, engine, peerManager, rangeSync, slotClock, gossipRouter, statusHolder, logManager,
+        return new(config, spec, store, importerFactory, engine, peerManager, rangeSync, slotClock, gossipRouter, gossipRouter.Seen(), statusHolder, logManager,
             p2p ?? Substitute.For<IBeaconP2P>(),
             discovery,
             columnRouter ?? new ColumnGossipRouter(spec, slotClock, logManager),

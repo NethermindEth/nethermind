@@ -31,6 +31,8 @@ public class CodeInfoRepositoryTests
 {
     private static readonly IReleaseSpec _releaseSpec;
 
+    private static readonly byte[] _delegationTargetCode = new byte[32];
+
     static CodeInfoRepositoryTests()
     {
         _releaseSpec = ReleaseSpecSubstitute.Create();
@@ -77,6 +79,7 @@ public class CodeInfoRepositoryTests
 
         Assert.That(repository.GetDelegatedCodeInfo(target, Prague.Instance), Is.SameAs(CodeInfo.Empty));
         worldState.Received(1).RecordAccountAccess(target);
+        worldState.Received(1).AddAccountRead(target);
     }
 
     private static IPrecompileProvider NoPrecompiles()
@@ -273,13 +276,17 @@ public class CodeInfoRepositoryTests
     {
         foreach (TestCaseData testCase in DelegationCodeCases())
         {
-            yield return new TestCaseData(testCase.Arguments[0], Prague.Instance, true).SetName($"{testCase.TestName}, Prague");
-            yield return new TestCaseData(testCase.Arguments[0], Cancun.Instance, false).SetName($"{testCase.TestName}, Cancun");
+            byte[] code = (byte[])testCase.Arguments[0]!;
+            yield return new TestCaseData(code, Prague.Instance, true, _delegationTargetCode).SetName($"{testCase.TestName}, Prague");
+            yield return new TestCaseData(code, Cancun.Instance, false, code).SetName($"{testCase.TestName}, Cancun");
         }
+
+        byte[] toPrecompile = [.. Eip7702Constants.DelegationHeader, .. IdentityPrecompile.Address.Bytes];
+        yield return new TestCaseData(toPrecompile, Prague.Instance, true, Array.Empty<byte>()).SetName("Valid delegation to a precompile holding code, Prague");
     }
 
     [TestCaseSource(nameof(DelegationCodeBeforeAndAfterPragueCases))]
-    public void GetCachedCodeInfo_DelegatedCode_FollowsDelegationOnlyWhenEip7702Enabled(byte[] code, IReleaseSpec spec, bool followed)
+    public void GetCachedCodeInfo_DelegatedCode_FollowsDelegationOnlyWhenEip7702Enabled(byte[] code, IReleaseSpec spec, bool followed, byte[] expectedCode)
     {
         IWorldState stateProvider = TestWorldStateFactory.CreateForTest();
         using IDisposable _ = stateProvider.BeginScope(IWorldState.PreGenesis);
@@ -287,14 +294,14 @@ public class CodeInfoRepositoryTests
         stateProvider.InsertCode(TestItem.AddressA, code, spec);
         Address delegationAddress = new(code.Slice(3, Address.Size));
         stateProvider.CreateAccount(delegationAddress, 0);
-        byte[] delegationCode = new byte[32];
-        stateProvider.InsertCode(delegationAddress, delegationCode, spec);
+        stateProvider.InsertCode(delegationAddress, _delegationTargetCode, spec);
         EthereumCodeInfoRepository sut = new(stateProvider);
 
         CodeInfo result = sut.GetCachedCodeInfo(TestItem.AddressA, true, spec, out Address? delegated);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(result.CodeSpan, Is.SequenceEqualTo(followed ? delegationCode : code));
+            Assert.That(result.CodeSpan, Is.SequenceEqualTo(expectedCode));
+            Assert.That(result.IsPrecompile, Is.False);
             Assert.That(delegated, Is.EqualTo(followed ? delegationAddress : null));
         }
     }

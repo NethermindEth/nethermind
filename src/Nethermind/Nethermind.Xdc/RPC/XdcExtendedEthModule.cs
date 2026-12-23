@@ -10,6 +10,7 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Facade.Eth;
+using Nethermind.Int256;
 using Nethermind.JsonRpc;
 using Nethermind.JsonRpc.Modules;
 using Nethermind.Serialization.Rlp;
@@ -100,7 +101,7 @@ internal sealed class XdcExtendedEthModule(
 
         IReleaseSpec spec = specProvider.GetSpec(block.Header);
         byte[][] txProof = TxTrie.CalculateProof(transactions, index);
-        byte[][] receiptProof = ReceiptTrie.CalculateReceiptProofs(spec, receipts, index, ReceiptEncoder);
+        byte[][] receiptProof = ReceiptTrie.CalculateReceiptProofs(spec, receipts, index, ReceiptEncoder, out Hash256 receiptRoot);
         (string[] txProofKeys, string[] txProofValues) = FromProofNodes(txProof);
         (string[] receiptProofKeys, string[] receiptProofValues) = FromProofNodes(receiptProof);
 
@@ -108,7 +109,9 @@ internal sealed class XdcExtendedEthModule(
         {
             BlockHash = block.Hash ?? throw new InvalidOperationException($"Block returned by FindBlock has a null hash for block hash lookup {blockHash}"),
             TxRoot = block.Header.TxRoot ?? throw new InvalidOperationException($"Block {blockHash} has a null tx root"),
-            ReceiptRoot = block.Header.ReceiptsRoot ?? throw new InvalidOperationException($"Block {blockHash} has a null receipts root"),
+            // The reference returns the root of the trie it proves against, which differs from the header's
+            // for a block whose typed sign transaction's receipt the header commits to as legacy.
+            ReceiptRoot = receiptRoot,
             Key = Bytes.ToHexString(Rlp.Encode(index), withZeroX: true),
             TxProofKeys = txProofKeys,
             TxProofValues = txProofValues,
@@ -118,6 +121,8 @@ internal sealed class XdcExtendedEthModule(
 
         return Task.FromResult(ResultWrapper<XdcTransactionAndReceiptProof?>.Success(proof));
     }
+
+    public ResultWrapper<UInt256?> eth_blobBaseFee() => ResultWrapper<UInt256?>.Success(UInt256.Zero);
 
     public Task<ResultWrapper<XdcAccountInfo>> eth_getAccountInfo(Address accountAddress, BlockParameter? blockParameter = null)
     {

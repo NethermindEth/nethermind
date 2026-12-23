@@ -654,6 +654,64 @@ jobs:
               )
             fi
           fi
+          if [ "$SCOPE" = "frames" ] && [ "$RESOLVED_EEST_VERSION" = "tests-bogota-devnet@v2.0.0" ]; then
+            KNOWN_FAILURES+=(
+              # v2.0.0 predates ethereum/execution-specs#4154, which lowers the EIP-8151 ecRecover base gas
+              # from 3000 to 2800; these cases still expect 3000. Drop once a bogota-devnet release carries #4154.
+              'test_access_oog_preserves_prior_warmth\['
+              'test_authorization_warms_signer\['
+              'test_bal_after_oog\[fork_Bogota-blockchain_test(?:_engine)?_from_state_test-access-list-access-minus-one\]$'
+              'test_bal_after_oog\[fork_Bogota-blockchain_test(?:_engine)?_from_state_test-balance-access-minus-one\]$'
+              'test_bal_after_oog\[fork_Bogota-blockchain_test(?:_engine)?_from_state_test-cold-access-minus-one\]$'
+              'test_bal_after_oog\[fork_Bogota-blockchain_test(?:_engine)?_from_state_test_frame_tx-balance-access-minus-one\]$'
+              'test_bal_after_oog\[fork_Bogota-blockchain_test(?:_engine)?_from_state_test_frame_tx-cold-access-minus-one\]$'
+              'test_bal_records_recovered_signer\['
+              'test_cold_signer_warmed_only_when_access_paid\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test-balance-only-access-minus-one\]$'
+              'test_cold_signer_warmed_only_when_access_paid\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test-balance-only-exact\]$'
+              'test_cold_signer_warmed_only_when_access_paid\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test-contract-access-minus-one\]$'
+              'test_cold_signer_warmed_only_when_access_paid\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test-contract-exact\]$'
+              'test_cold_signer_warmed_only_when_access_paid\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test_frame_tx-balance-only-access-minus-one\]$'
+              'test_cold_signer_warmed_only_when_access_paid\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test_frame_tx-balance-only-exact\]$'
+              'test_cold_signer_warmed_only_when_access_paid\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test_frame_tx-contract-access-minus-one\]$'
+              'test_cold_signer_warmed_only_when_access_paid\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test_frame_tx-contract-exact\]$'
+              'test_delegation_target_not_read\['
+              'test_delegation_target_stays_cold\['
+              'test_exact_gas_boundary\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test-access-list-balance-only-access-minus-one\]$'
+              'test_exact_gas_boundary\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test-access-list-balance-only-base\]$'
+              'test_exact_gas_boundary\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test-access-list-balance-only-exact\]$'
+              'test_exact_gas_boundary\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test-access-list-contract-access-minus-one\]$'
+              'test_exact_gas_boundary\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test-access-list-contract-base\]$'
+              'test_exact_gas_boundary\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test-access-list-contract-exact\]$'
+              'test_exact_gas_boundary\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test-cold-balance-only-access-minus-one\]$'
+              'test_exact_gas_boundary\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test-cold-balance-only-exact\]$'
+              'test_exact_gas_boundary\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test-cold-contract-access-minus-one\]$'
+              'test_exact_gas_boundary\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test-cold-contract-exact\]$'
+              'test_exact_gas_boundary\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test_frame_tx-cold-balance-only-access-minus-one\]$'
+              'test_exact_gas_boundary\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test_frame_tx-cold-balance-only-exact\]$'
+              'test_exact_gas_boundary\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test_frame_tx-cold-contract-access-minus-one\]$'
+              'test_exact_gas_boundary\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test_frame_tx-cold-contract-exact\]$'
+              'test_failed_recovery_gas_boundary\['
+              'test_frame_signer_warmth\['
+              'test_invalid_v_leaves_signer_cold\['
+              'test_invalid_v_reads_no_account\['
+              'test_permitted_code\['
+              'test_rejected_code\['
+              'test_repeated_recovery\['
+              'test_returndatasize_after_rejection\['
+              'test_signature_entry_ignores_signer_code\['
+              'test_signer_warmed_by_transaction\['
+              'test_transaction_to_ecrecover\[fork_Bogota-blockchain_test(?:_engine)?_from_state_test_frame_tx-v-29\]$'
+              'test_transaction_to_ecrecover\[fork_Bogota-blockchain_test(?:_engine)?_from_state_test_frame_tx-valid\]$'
+              'test_verify_frame_recovers_owner\[fork_Bogota-blockchain_test(?:_engine)?_from_state_test-balance-only\]$'
+              'test_warmth_after_recovering_frame\[fork_Bogota-blockchain_test(?:_engine)?_from_state_test-access-list-invalid\]$'
+              'test_warmth_after_recovering_frame\[fork_Bogota-blockchain_test(?:_engine)?_from_state_test-access-list-revert\]$'
+              'test_warmth_after_recovering_frame\[fork_Bogota-blockchain_test(?:_engine)?_from_state_test-access-list-success\]$'
+              'test_warmth_after_recovering_frame\[fork_Bogota-blockchain_test(?:_engine)?_from_state_test-cold-revert\]$'
+              'test_warmth_after_recovering_frame\[fork_Bogota-blockchain_test(?:_engine)?_from_state_test-cold-success\]$'
+              'test_warmth_after_recovering_frame\[fork_Bogota-blockchain_test(?:_engine)?_from_state_test_frame_tx-cold-revert\]$'
+              'test_warmth_after_recovering_frame\[fork_Bogota-blockchain_test(?:_engine)?_from_state_test_frame_tx-cold-success\]$'
+            )
+          fi
           if [ "$SCOPE" = "frames" ]; then
             # EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE
             KNOWN_FAILURES+=('test_adopted_code_replaces_delegation\[')

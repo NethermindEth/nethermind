@@ -38,7 +38,8 @@ public static class TxPoolErrorMessages
     public const string FrameSimulationFailed = "frame transaction validation-prefix simulation failed";
     public const string FrameSimulationDeferred = "frame transaction validation-prefix simulation deferred";
     public const string FramePeerValidationBudgetSpent = "peer spent its share of the frame transaction validation time";
-    public const string FrameSignatureVerificationDeferred = "frame transaction signature verification deferred";
+    public const string FrameProofVerificationDeferred = "frame transaction proof verification deferred";
+    public const string FrameProofVerificationUnavailable = "frame transaction proof verification unavailable";
     public const string FrameSimulationBudgetSpent = "validation-prefix simulation budget exhausted for this head";
     public const string BlobTxMissingSidecar = "blob transaction is missing its blob sidecar";
     public const string FrameTxMissingSidecar = "blob-carrying frame transaction is missing its blob sidecar";
@@ -47,7 +48,7 @@ public static class TxPoolErrorMessages
     public const string FrameTxMisplacedRecentRootFrame = "frame transaction has a malformed or misplaced recent_root_verify frame";
     public const string FrameTxRecentRootWithPersistentBlobs = "blob-carrying frame transaction with a recent_root_verify frame is not accepted by a persistent blob pool";
     public const string NonCanonicalPaymasterLimitReached = "non-canonical paymaster already sponsors the maximum number of pending frame transactions";
-    public const string FrameTxCodeDependencyLimitReached = "frame transaction validation prefix relies on an account whose code can change, or that EIP-8151 ecRecover returned, already relied on by the maximum number of pending frame transactions, or by the pay frames of the maximum number of paymasters";
+    public const string FrameTxCodeDependencyLimitReached = "frame transaction validation prefix relies on an account whose code can change, that EIP-8151 ecRecover returned, or that a paymaster delegates to under EIP-7702, already relied on by the maximum number of pending frame transactions";
     public const string WidthUnmet = "sender width insufficient for another pending keyed-nonce frame transaction";
     public const string PaymasterWidthUnmet = "paymaster width insufficient for another pending sponsored frame transaction";
 

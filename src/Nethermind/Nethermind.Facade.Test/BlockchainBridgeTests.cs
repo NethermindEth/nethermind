@@ -253,7 +253,7 @@ public class BlockchainBridgeTests
     [Test]
     public void Pending_frame_transaction_lookup_reports_the_gas_it_has_once_included_in_the_next_block()
     {
-        Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA, [], FrameTxTestFrames.SelfVerify(100_000), new TxFrame(FrameMode.Default, FrameFlags.None, TestItem.AddressD, 100_000, 1, default));
+        Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA, FrameTxTestFrames.SelfVerify(100_000), new TxFrame(FrameMode.Default, FrameFlags.None, TestItem.AddressD, 100_000, 1, default));
         tx.GasLimit = 200_000;
         tx.Hash = TestItem.KeccakA;
         OverridableReleaseSpec headSpec = new(Eip8141Prototype.Instance) { IsEip2780Enabled = false };
@@ -1919,7 +1919,7 @@ public class BlockchainBridgeTests
         Assert.That(omittedGas.GasLimit, Is.EqualTo(expectedGasLimit));
     }
 
-    // Two empty unsigned frames reserve about 612,950 execution and 600,000 state gas: both fit a 1,000,000-gas
+    // Two empty unsigned frames reserve about 609,950 execution and 600,000 state gas: both fit a 1,000,000-gas
     // block although their summed gas limit (1,200,000) does not.
     [TestCase(300_000ul, false, TestName = "Simulate adapter admits a frame transaction whose reservations fit the block")]
     [TestCase(500_000ul, true, TestName = "Simulate adapter rejects a frame transaction whose execution reservation exceeds the block")]
@@ -1949,7 +1949,7 @@ public class BlockchainBridgeTests
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(reason.Error, Is.EqualTo(TransactionResult.ErrorType.BlockGasLimitExceeded));
-                Assert.That(reason.ErrorDescription, Does.EndWith("remaining: 1000000, required: 1012950"));
+                Assert.That(reason.ErrorDescription, Does.EndWith("remaining: 1000000, required: 1009950"));
             }
         }
         else

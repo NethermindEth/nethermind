@@ -8,6 +8,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -20,6 +21,7 @@ using Nethermind.Core.Threading;
 using Nethermind.Db.Rocks.Config;
 using Nethermind.Logging;
 using Nethermind.RocksDbBindings;
+using Nethermind.RocksDbBindings.Native;
 using IWriteBatch = Nethermind.Core.IWriteBatch;
 
 namespace Nethermind.Db.Rocks;
@@ -149,11 +151,8 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
             _readAheadReadOptions.SetTailing(true);
         }
 
-        // A pooled seek iterator outlives the read that rented it, so it must see writes made after its creation.
-        // Tailing gives that, at the cost of re-seeking every immutable child whenever a seek goes backwards.
-        // They also don't support SeekForPrev and SeekToLast
+        // Not tailing: tailing iterators ignore range deletes, so a seek would land on keys RemoveRange has removed.
         _seekReadOptions = CreateReadOptions();
-        _seekReadOptions.SetTailing(true);
 
         _iteratorManager = CreateLazyReadAheadIteratorManager(columnFamily);
         _seekIteratorManager = CreateLazySeekIteratorManager(columnFamily);
@@ -420,8 +419,6 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
         return found;
     }
 
-    // Uses a pool of tailing seek iterators: each one reads a live sequence,
-    // so write-batch atomicity is not guaranteed - dirty or phantom reads are possible
     internal static bool TryGetCeilingWithIterator(
         scoped ReadOnlySpan<byte> lowerBoundIncl, scoped ReadOnlySpan<byte> upperBoundExcl, IteratorManager iteratorManager,
         Span<byte> keyBuffer, out int keyLength, Span<byte> valueBuffer, out int valueLength)
@@ -432,6 +429,8 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
         using IteratorManager.RentWrapper wrapper = iteratorManager.Rent(ReadFlags.None);
         Iterator iterator = wrapper.Iterator;
 
+        // A pooled iterator outlives the read that rented it, so it must be moved on to the writes made since.
+        Refresh(iterator);
         iterator.Seek(lowerBoundIncl);
         if (!iterator.Valid()) return false;
 
@@ -447,11 +446,23 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
         return true;
     }
 
+    /// <summary>Moves <paramref name="iterator"/> to the latest state of the database, leaving it unpositioned.</summary>
+    private static unsafe void Refresh(Iterator iterator)
+    {
+        sbyte* error = null;
+        RocksDbNative.rocksdb_iter_refresh((rocksdb_iterator_t*)iterator.Handle, &error);
+        if (error is null) return;
+
+        string message = Marshal.PtrToStringUTF8((nint)error) ?? string.Empty;
+        RocksDbNative.rocksdb_free(error);
+        throw new RocksDbException(message);
+    }
+
     /// <summary> Pool for calls with <see cref="ReadFlags.HintReadAhead"/> - tailing iterators with large read steps. </summary>
     internal DisposableLazy<IteratorManager>? CreateLazyReadAheadIteratorManager(IColumnFamilyHandle? cf) =>
         _readAheadReadOptions is null ? null : CreateLazyIteratorManager(cf, _readAheadReadOptions);
 
-    /// <summary> Pool for ceiling seeks - tailing iterators. </summary>
+    /// <summary> Pool for ceiling seeks. </summary>
     internal DisposableLazy<IteratorManager> CreateLazySeekIteratorManager(IColumnFamilyHandle? cf) =>
         CreateLazyIteratorManager(cf, _seekReadOptions);
 
@@ -1158,12 +1169,45 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
         return writeBatch;
     }
 
+    /// <inheritdoc/>
+    public IAtomicWriteBatch StartAtomicWriteBatch()
+    {
+        AtomicRocksDbWriteBatch writeBatch = new(this);
+        _currentBatches.Add(writeBatch);
+        if (_isDisposing)
+        {
+            writeBatch.Dispose();
+            throw new ObjectDisposedException(nameof(DbOnTheRocks));
+        }
+        return writeBatch;
+    }
+
+    internal sealed class AtomicRocksDbWriteBatch(DbOnTheRocks db) : RocksDbWriteBatch(db, atomic: true), IAtomicWriteBatch
+    {
+        public void Commit() { lock (Gate) CommitAtomic(); }
+        public override void Clear() { lock (Gate) base.Clear(); }
+        public override void Delete(ReadOnlySpan<byte> key, IColumnFamilyHandle? cf = null)
+        {
+            lock (Gate) base.Delete(key, cf);
+        }
+        public override void Set(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, IColumnFamilyHandle? cf = null, WriteFlags flags = WriteFlags.None)
+        {
+            lock (Gate) base.Set(key, value, cf, flags);
+        }
+        public override void Merge(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, IColumnFamilyHandle? cf = null, WriteFlags flags = WriteFlags.None)
+        {
+            lock (Gate) base.Merge(key, value, cf, flags);
+        }
+    }
+
     internal class RocksDbWriteBatch : IWriteBatch
     {
         private readonly DbOnTheRocks _dbOnTheRocks;
         private WriteBatch _rocksBatch;
         private WriteFlags _writeFlags = WriteFlags.None;
         private bool _isDisposed;
+        private readonly bool _atomic;
+        protected readonly Lock Gate = new();
 
         [ThreadStatic]
         private static WriteBatch? _reusableWriteBatch;
@@ -1174,14 +1218,24 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
         /// It does not work as well as just turning on unordered_write, but Snapshot and Iterator can still work.
         /// </summary>
         private const int MaxWritesOnNoWal = 256;
+
+        /// <summary>
+        /// The split for <see cref="WriteFlags.Bulk"/> batches: large enough to keep a whole snap response in one write.
+        /// </summary>
+        /// <remarks>
+        /// At 256, each snap response made about 150 writes, and the processing threads spent most of their time queued
+        /// in the RocksDB write thread. Other no-WAL writers, such as trie node flushes during block processing, keep the
+        /// small split so they do not hold the write queue.
+        /// </remarks>
+        private const int MaxWritesOnBulkNoWal = 65536;
         private int _writeCount;
 
-        public RocksDbWriteBatch(DbOnTheRocks dbOnTheRocks)
+        public RocksDbWriteBatch(DbOnTheRocks dbOnTheRocks, bool atomic = false)
         {
             _dbOnTheRocks = dbOnTheRocks;
-            _rocksBatch = CreateWriteBatch();
-
             ObjectDisposedException.ThrowIf(_dbOnTheRocks._isDisposing, _dbOnTheRocks);
+            _rocksBatch = CreateWriteBatch();
+            _atomic = atomic;
         }
 
         private static WriteBatch CreateWriteBatch()
@@ -1206,20 +1260,26 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
             _reusableWriteBatch = batch;
         }
 
-        public void Clear()
+        public virtual void Clear()
         {
+            ObjectDisposedException.ThrowIf(_isDisposed, this);
             ObjectDisposedException.ThrowIf(_dbOnTheRocks._isDisposed, _dbOnTheRocks);
             _rocksBatch.Clear();
         }
 
         public void Dispose()
         {
-            ObjectDisposedException.ThrowIf(_dbOnTheRocks._isDisposed, _dbOnTheRocks);
-
-            if (_isDisposed)
+            using Lock.Scope scope = Gate.EnterScope();
+            if (_isDisposed) return;
+            if (_atomic)
             {
+                _isDisposed = true;
+                ReleaseAtomicBatch();
                 return;
             }
+
+            ObjectDisposedException.ThrowIf(_dbOnTheRocks._isDisposed, _dbOnTheRocks);
+
             _isDisposed = true;
 
             try
@@ -1236,14 +1296,40 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
             }
         }
 
-        public void Delete(ReadOnlySpan<byte> key, IColumnFamilyHandle? cf = null)
+        protected void CommitAtomic()
+        {
+            ObjectDisposedException.ThrowIf(_isDisposed, this);
+            _isDisposed = true;
+            try
+            {
+                ObjectDisposedException.ThrowIf(_dbOnTheRocks._isDisposing, _dbOnTheRocks);
+                _dbOnTheRocks._db.Write(_rocksBatch, _dbOnTheRocks.WriteFlagsToWriteOptions(_writeFlags));
+            }
+            catch (RocksDbException e)
+            {
+                _dbOnTheRocks.HandleFatalDbError(e);
+                throw;
+            }
+            finally
+            {
+                ReleaseAtomicBatch();
+            }
+        }
+
+        private void ReleaseAtomicBatch()
+        {
+            _dbOnTheRocks._currentBatches.TryRemove(this);
+            ReturnWriteBatch(_rocksBatch);
+        }
+
+        public virtual void Delete(ReadOnlySpan<byte> key, IColumnFamilyHandle? cf = null)
         {
             ObjectDisposedException.ThrowIf(_isDisposed, this);
 
             _rocksBatch.Delete(key, cf);
         }
 
-        public void Set(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, IColumnFamilyHandle? cf = null, WriteFlags flags = WriteFlags.None)
+        public virtual void Set(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, IColumnFamilyHandle? cf = null, WriteFlags flags = WriteFlags.None)
         {
             ObjectDisposedException.ThrowIf(_isDisposed, this);
 
@@ -1257,7 +1343,7 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
             }
             _writeFlags = flags;
 
-            if ((flags & WriteFlags.DisableWAL) != 0) FlushOnTooManyWrites();
+            if (!_atomic && (flags & WriteFlags.DisableWAL) != 0) FlushOnTooManyWrites(flags);
         }
 
         public void Set(ReadOnlySpan<byte> key, byte[]? value, WriteFlags flags = WriteFlags.None) =>
@@ -1269,19 +1355,20 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
         public void Merge(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, WriteFlags flags = WriteFlags.None) =>
             Merge(key, value, _dbOnTheRocks._columnFamily, flags);
 
-        public void Merge(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, IColumnFamilyHandle? cf = null, WriteFlags flags = WriteFlags.None)
+        public virtual void Merge(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, IColumnFamilyHandle? cf = null, WriteFlags flags = WriteFlags.None)
         {
             ObjectDisposedException.ThrowIf(_isDisposed, this);
 
             _rocksBatch.Merge(key, value, cf);
             _writeFlags = flags;
 
-            if ((flags & WriteFlags.DisableWAL) != 0) FlushOnTooManyWrites();
+            if (!_atomic && (flags & WriteFlags.DisableWAL) != 0) FlushOnTooManyWrites(flags);
         }
 
-        private void FlushOnTooManyWrites()
+        private void FlushOnTooManyWrites(WriteFlags flags)
         {
-            if (Interlocked.Increment(ref _writeCount) % MaxWritesOnNoWal != 0) return;
+            int maxWrites = (flags & WriteFlags.Bulk) != 0 ? MaxWritesOnBulkNoWal : MaxWritesOnNoWal;
+            if (Interlocked.Increment(ref _writeCount) % maxWrites != 0) return;
 
             WriteBatch currentBatch = Interlocked.Exchange(ref _rocksBatch, CreateWriteBatch());
 

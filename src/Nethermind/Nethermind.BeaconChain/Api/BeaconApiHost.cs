@@ -35,6 +35,7 @@ namespace Nethermind.BeaconChain.Api;
 public sealed class BeaconApiHost(
     IBeaconApiConfig apiConfig,
     BeaconChainSpec spec,
+    ConfigSpecOverrides configSpecOverrides,
     IBeaconChainStatusSource statusSource,
     SlotClock slotClock,
     BeaconChainStore store,
@@ -74,7 +75,7 @@ public sealed class BeaconApiHost(
         builder.Logging.ClearProviders();
         builder.WebHost.UseKestrelCore().UseUrls($"http://{apiConfig.Host}:{apiConfig.Port}");
         builder.Services.AddRoutingCore();
-        BeaconApiEndpoints.AddServices(builder.Services, spec, statusSource, slotClock, store, metadataSource, engine, logManager, attesterApi, aggregatorApi, proposerApi, syncCommitteeApi, committees, p2p, peerManager, discovery, forkChoiceSnapshots, headSnapshots, columnPool);
+        BeaconApiEndpoints.AddServices(builder.Services, spec, configSpecOverrides, statusSource, slotClock, store, metadataSource, engine, logManager, attesterApi, aggregatorApi, proposerApi, syncCommitteeApi, committees, p2p, peerManager, discovery, forkChoiceSnapshots, headSnapshots, columnPool);
 
         WebApplication app = builder.Build();
         if (IsLoopbackHost(apiConfig.Host))

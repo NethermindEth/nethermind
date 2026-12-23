@@ -97,7 +97,6 @@ public sealed class ExecutionPayloadEnvelopePool(BeaconChainStore store, IBeacon
         Hash256? root = null;
         BlockLink? child = null;
         Hash256? fullHeadRoot = null;
-        ulong lastSlot = 0;
         bool resolved = false;
         for (int reads = 0; reads < MaxTopReads && !resolved; reads++)
         {
@@ -108,7 +107,7 @@ public sealed class ExecutionPayloadEnvelopePool(BeaconChainStore store, IBeacon
                 return [];
             }
 
-            lastSlot = Math.Min(headSlot, count - 1 > ulong.MaxValue - startSlot ? ulong.MaxValue : startSlot + count - 1);
+            ulong lastSlot = Math.Min(headSlot, count - 1 > ulong.MaxValue - startSlot ? ulong.MaxValue : startSlot + count - 1);
             root = ReadTop(startSlot, lastSlot, headRoot, out child, out resolved);
         }
 

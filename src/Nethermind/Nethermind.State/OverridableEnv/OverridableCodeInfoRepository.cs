@@ -43,23 +43,29 @@ public class OverridableCodeInfoRepository(
                 : result;
         }
 
-        return codeInfoRepository.GetCachedCodeInfo(codeSource, followDelegation, vmSpec, out delegationAddress);
+        CodeInfo innerCodeInfo = codeInfoRepository.GetCachedCodeInfo(codeSource, followDelegation: false, vmSpec, out delegationAddress);
+        return followDelegation && delegationAddress is not null
+            ? GetDelegatedCodeInfo(delegationAddress, vmSpec)
+            : innerCodeInfo;
     }
 
     /// <inheritdoc/>
     /// <remarks>
-    /// A code override, including one at a precompile's address, runs as code. A precompile's address otherwise
-    /// resolves to its code in the world state, as in geth, so code an earlier block's override left there still runs.
+    /// A protocol verifier always resolves to empty code. Other code overrides, including those at precompile
+    /// addresses, run as code. A precompile otherwise resolves to its code in the world state, as in geth, so code
+    /// an earlier block's override left there still runs.
     /// A move destination resolves to its own code, not to the precompile moved there.
     /// </remarks>
     public CodeInfo GetDelegatedCodeInfo(Address target, IReleaseSpec vmSpec) =>
-        TryGetCodeOverride(target, vmSpec, out CodeInfo? result, forDelegation: true) ? result
+        vmSpec.IsEip8141Enabled && Eip8141Constants.IsProtocolVerifier(target) ? codeInfoRepository.GetDelegatedCodeInfo(target, vmSpec)
+        : TryGetCodeOverride(target, vmSpec, out CodeInfo? result, forDelegation: true) ? result
         : vmSpec.IsPrecompile(target) ? new CodeInfo(worldState.GetCode(target))
         : codeInfoRepository.GetDelegatedCodeInfo(target, vmSpec);
 
     public IPrecompile? GetPrecompile(Address codeSource, IReleaseSpec vmSpec) =>
         _precompileOverrides.TryGetValue(codeSource, out CodeInfo? precompile) ? precompile.Precompile
-        : TryGetCodeOverride(codeSource, vmSpec, out CodeInfo? result) ? result.Precompile
+        // A protocol verifier is no precompile, so code overriding its account leaves it to the inner repository.
+        : !Eip8141Constants.IsProtocolVerifier(codeSource) && TryGetCodeOverride(codeSource, vmSpec, out CodeInfo? result) ? result.Precompile
         : codeInfoRepository.GetPrecompile(codeSource, vmSpec);
 
     public void InsertCode(IWorldState worldState, ReadOnlyMemory<byte> code, Address codeOwner, IReleaseSpec spec) =>
@@ -76,6 +82,7 @@ public class OverridableCodeInfoRepository(
         CodeInfo delegatedCodeInfo = value;
         if (!DisablePrecompileOnAccountOverride &&
             (!_codeOverrides.TryGetValue(key, out (CodeInfo codeInfo, CodeInfo delegatedCodeInfo, ValueHash256 codeHash) previous) || previous.codeInfo.IsPrecompile) &&
+            !Eip8141Constants.IsProtocolVerifier(key) &&
             codeInfoRepository.GetPrecompile(key, vmSpec) is { } precompile)
         {
             value = new CodeInfo(precompile, value.Code);

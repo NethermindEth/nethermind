@@ -81,8 +81,7 @@ public class BlobTxStorage(IColumnsDb<BlobTxsColumns> database, ILogManager? log
         {
             if (!elidedBytes.IsNull())
             {
-                RlpReader reader = new(elidedBytes);
-                transaction = _txDecoder.Decode(ref reader);
+                transaction = DecodePendingRecord(elidedBytes, RlpBehaviors.None);
                 if (transaction is null)
                 {
                     return false;
@@ -183,6 +182,12 @@ public class BlobTxStorage(IColumnsDb<BlobTxsColumns> database, ILogManager? log
                 try
                 {
                     transaction = LightTxDecoder.Decode(txBytes);
+                    if (transaction.SupportsFrames && HasSignatureList(transaction))
+                    {
+                        skipped++;
+                        firstFailure ??= "Frame transaction predates EIP-8141 proof frames.";
+                        continue;
+                    }
                 }
                 // A truncated record surfaces from RlpReader's unchecked Span.Slice, not as an RlpReaderException, so the
                 // filter spans every root a corrupt record is known to decode into.
@@ -204,6 +209,40 @@ public class BlobTxStorage(IColumnsDb<BlobTxsColumns> database, ILogManager? log
                 _logger.Warn($"Skipped {skipped} of {skipped + restored} blob transaction record(s) as unreadable while restoring the blob transaction pool. First failure: {firstFailure}");
             }
         }
+    }
+
+    // Both EIP-8141 formats wrote the same light record. Only the wrapped payload distinguishes them.
+    private bool HasSignatureList(MempoolTransaction transaction)
+    {
+        Span<byte> key = stackalloc byte[FullTxKeyLength];
+        Span<byte> elidedKey = key[..ElidedTxKeyLength];
+        GetElidedTxKey(transaction.Hash, elidedKey);
+        ReadOnlySpan<byte> record = _fullBlobTxsDb.GetSpan(elidedKey);
+        if (record.IsNull())
+        {
+            GetHashPrefixedByTimestamp(transaction.Timestamp, transaction.Hash, key);
+            record = _fullBlobTxsDb.GetSpan(key);
+        }
+        try
+        {
+            return !record.IsEmpty && HasSignatureList(record);
+        }
+        finally
+        {
+            _fullBlobTxsDb.DangerousReleaseMemory(record);
+        }
+    }
+
+    private static bool HasSignatureList(ReadOnlySpan<byte> record)
+    {
+        ReadOnlySpan<byte> typed = new RlpReader(record).ReadBytes();
+        if (typed.IsEmpty || typed[0] != (byte)TxType.FrameTx) return false;
+
+        RlpReader wrapper = new RlpReader(typed[1..]).EnterSequence(out _);
+        RlpReader payload = wrapper.EnterSequence(out _);
+        payload.SkipItem(); // chain_id
+        // A scalar nonce used to follow chain_id directly. With nonce_keys, the signature list was an extra field.
+        return !payload.IsNextSequence || payload.CountItems(7) == 7;
     }
 
     public void Add(MempoolTransaction transaction)
@@ -614,7 +653,7 @@ public class BlobTxStorage(IColumnsDb<BlobTxsColumns> database, ILogManager? log
         count = 0;
         if (index.Length != ProcessedBlockIndexLength) return false;
         count = BinaryPrimitives.ReadInt32BigEndian(index[1..]);
-        return count > 0 && (ulong)count <= RlpLimit.MaxBlockGas / GasCostOf.TransactionEip2780 + 1;
+        return count > 0 && count <= BlockBodyDecoder.TransactionsCountLimit.Limit;
     }
 
     private static void RemoveProcessedTransactionRecords(IWriteBatch batch, Span<byte> key, int start, int count)
@@ -657,8 +696,7 @@ public class BlobTxStorage(IColumnsDb<BlobTxsColumns> database, ILogManager? log
     {
         if (!txBytes.IsNull())
         {
-            RlpReader reader = new(txBytes);
-            transaction = _txDecoder.Decode(ref reader, RlpBehaviors.Storage | RlpBehaviors.TrustedInput | extraBehaviors);
+            transaction = DecodePendingRecord(txBytes, RlpBehaviors.Storage | RlpBehaviors.TrustedInput | extraBehaviors);
             if (transaction is null)
             {
                 return false;
@@ -673,13 +711,23 @@ public class BlobTxStorage(IColumnsDb<BlobTxsColumns> database, ILogManager? log
         return false;
     }
 
+    private static MempoolTransaction? DecodePendingRecord(ReadOnlySpan<byte> record, RlpBehaviors behaviors)
+    {
+        RlpReader reader = new(record);
+        try
+        {
+            return _txDecoder.Decode(ref reader, behaviors);
+        }
+        catch (RlpReaderException) when (HasSignatureList(record))
+        {
+            return null;
+        }
+    }
+
     private readonly struct FullTransactionDecoder : IValueDecoder<MempoolTransaction?>
     {
-        public MempoolTransaction? Decode(ReadOnlySpan<byte> buffer)
-        {
-            RlpReader reader = new(buffer);
-            return _txDecoder.Decode(ref reader, RlpBehaviors.Storage | RlpBehaviors.TrustedInput);
-        }
+        public MempoolTransaction? Decode(ReadOnlySpan<byte> buffer) =>
+            DecodePendingRecord(buffer, RlpBehaviors.Storage | RlpBehaviors.TrustedInput);
     }
 
     private static void GetElidedTxKey(in ValueHash256 hash, scoped Span<byte> elidedKey)

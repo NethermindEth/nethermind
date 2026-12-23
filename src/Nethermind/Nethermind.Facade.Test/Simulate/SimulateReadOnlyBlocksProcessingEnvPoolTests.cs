@@ -9,6 +9,7 @@ using Nethermind.Blockchain;
 using Nethermind.Core;
 using Nethermind.Core.Caching;
 using Nethermind.Core.Exceptions;
+using Nethermind.Core.Test.Builders;
 using Nethermind.Db;
 using Nethermind.Facade.Proxy.Models.Simulate;
 using Nethermind.Facade.Simulate;
@@ -139,7 +140,7 @@ public class SimulateReadOnlyBlocksProcessingEnvPoolTests
         using SimulateReadOnlyBlocksProcessingEnvPool pool = new(factory.Create, maxConcurrent: 1);
 
         SimulateReadOnlyBlocksProcessingEnvPool.PooledScope scope = pool.Begin(null);
-        scope.Scope.SimulateRequestState.Calls = [new TransactionWithSourceDetails()];
+        scope.Scope.SimulateRequestState.Calls = [new TransactionWithSourceDetails { Transaction = Build.A.Transaction.TestObject }];
         scope.Dispose();
 
         using (Assert.EnterMultipleScope())

@@ -1,7 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Collections.Generic;
+using System.Numerics;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Evm.Precompiles;
 using Nethermind.Specs.Forks;
@@ -51,6 +54,79 @@ public class ModExpPrecompileTests : PrecompileTests<ModExpPrecompile, ModExpPre
     public void TestOversizedLengths(string input, string expectedOutput, bool status) =>
         RunTest(input, expectedOutput, status, Prague.Instance);
 
+    [Test]
+    public void Reused_thread_scratch_gives_same_results_after_large_and_empty_operands()
+    {
+        // Operands above 128 bytes skip the per-thread scratch; empty operands must not see values left by earlier calls
+        (int BaseLength, int ExpLength, int ModulusLength)[] shapes =
+        [
+            (32, 32, 32),
+            (300, 3, 300),
+            (32, 32, 32),
+            (0, 32, 64),
+            (64, 0, 64),
+            (128, 2, 128),
+            (129, 2, 129),
+            (16, 200, 16),
+            (0, 0, 0),
+            (16, 16, 16),
+        ];
+        Random random = new(42);
+
+        foreach ((int baseLength, int expLength, int modulusLength) in shapes)
+        {
+            byte[] baseBytes = RandomBytes(random, baseLength);
+            byte[] expBytes = RandomBytes(random, expLength);
+            byte[] modulusBytes = RandomBytes(random, modulusLength);
+            if (modulusLength > 0)
+                modulusBytes[^1] |= 1;
+
+            byte[] input = Bytes.Concat(
+                new BigInteger(baseLength).ToBigEndianByteArray(32),
+                new BigInteger(expLength).ToBigEndianByteArray(32),
+                new BigInteger(modulusLength).ToBigEndianByteArray(32),
+                baseBytes, expBytes, modulusBytes);
+
+            BigInteger modulus = ToBigInteger(modulusBytes);
+            byte[] expected = modulus.IsZero
+                ? new byte[modulusLength]
+                : BigInteger.ModPow(ToBigInteger(baseBytes), ToBigInteger(expBytes), modulus).ToBigEndianByteArray(modulusLength);
+
+            Assert.That(Instance.Run(input, Prague.Instance).Data, Is.EqualTo(expected), $"shape {baseLength}/{expLength}/{modulusLength}");
+        }
+
+        static byte[] RandomBytes(Random random, int length)
+        {
+            byte[] bytes = new byte[length];
+            random.NextBytes(bytes);
+            return bytes;
+        }
+
+        static BigInteger ToBigInteger(byte[] bytes) => new(bytes, isUnsigned: true, isBigEndian: true);
+    }
+
+    [Test]
+    public void Zero_modulus_does_not_copy_truncated_base([Values(100, 1000)] int baseLength)
+    {
+        // The input ends inside the base, so the exponent and the modulus are missing and the modulus reads as zero
+        byte[] input = Bytes.Concat(
+            new BigInteger(baseLength).ToBigEndianByteArray(32),
+            new BigInteger(1).ToBigEndianByteArray(32),
+            new BigInteger(1).ToBigEndianByteArray(32),
+            new byte[] { 1, 2, 3 });
+
+        Instance.Run(input, Prague.Instance);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        byte[]? output = Instance.Run(input, Prague.Instance).Data;
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(output, Is.EqualTo(new byte[1]));
+            Assert.That(allocated, Is.LessThan(baseLength));
+        }
+    }
+
     static IEnumerable<(string file, IReleaseSpec spec)> IPrecompileTests.TestFilesWithSpec()
     {
         yield return ("modexp_eip2565.json", Prague.Instance);
@@ -76,6 +152,15 @@ public class ModExpPrecompileTests : PrecompileTests<ModExpPrecompile, ModExpPre
             { TestName = "baseLen=uint32.MaxValue-68 (0xffffffbb): huge baseLength wraps exponent offset to header, must return zero (pre-EIP-7823)" };
         }
     }
+
+    [TestCase("80000000", "00000000", TestName = "Base length above int range with no modulus bytes returns zero")]
+    [TestCase("00000001", "80000000", TestName = "Exponent length above int range with no modulus bytes returns zero")]
+    public void Lengths_above_int_range_leave_no_modulus_bytes(string baseLength, string expLength) =>
+        RunTest(baseLength.PadLeft(64, '0') + expLength.PadLeft(64, '0') + "1".PadLeft(64, '0') + "02", "00", true, Prague.Instance);
+
+    [Test]
+    public void Fails_when_modulus_length_exceeds_array_limit([Values("7fffffd0", "80000000")] string modulusLength) =>
+        RunTest(new string('0', 128) + modulusLength.PadLeft(64, '0') + "01", "", false, Prague.Instance);
 
     [TestCaseSource(nameof(ReducibleBases))]
     public void TestReducibleBase(string input, string expectedOutput, bool status)

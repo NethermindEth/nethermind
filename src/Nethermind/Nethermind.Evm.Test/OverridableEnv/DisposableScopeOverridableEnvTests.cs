@@ -186,6 +186,39 @@ public class DisposableScopeOverridableEnvTests
     }
 
     [Test]
+    public void BuildAndOverride_ResetsOverridesOncePerScope()
+    {
+        using IContainer container = new ContainerBuilder()
+            .AddModule(new TestNethermindModule())
+            .AddSingleton<IStateHeaderProvider>(new TestStateHeaderProvider())
+            .AddScoped<ITransactionProcessor, TestTransactionProcessor>()
+            .Add<Components>()
+            .Build();
+        IWorldStateManager worldStateManager = container.Resolve<IWorldStateManager>();
+        ResetCountingScope overridableScope = new(worldStateManager.CreateOverridableWorldScope());
+        // The env takes the world scope the state backend registers, so the counting scope replaces that registration.
+        using ILifetimeScope backendLifetime = container.BeginLifetimeScope(builder => builder.AddScoped<IOverridableWorldScope>(_ => overridableScope));
+        IOverridableEnv envModule = new OverridableEnvFactory(worldStateManager, backendLifetime, container.Resolve<ISpecProvider>()).Create();
+        using ILifetimeScope envLifetime = backendLifetime.BeginLifetimeScope(builder => builder.AddModule(envModule));
+        IOverridableEnv<Components> env = envLifetime.Resolve<IOverridableEnv<Components>>();
+
+        foreach ((Address overridden, Address untouched) in new[] { (TestItem.AddressA, TestItem.AddressB), (TestItem.AddressB, TestItem.AddressA) })
+        {
+            using Scope<Components> scope = env.BuildAndOverride(
+                Build.A.BlockHeader.TestObject,
+                new Dictionary<Address, AccountOverride> { { overridden, new AccountOverride { Balance = 123 } } });
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(scope.Component.WorldState.GetBalance(overridden), Is.EqualTo((UInt256)123));
+                Assert.That(scope.Component.WorldState.GetBalance(untouched), Is.EqualTo(UInt256.Zero), "the previous scope's override is gone");
+            }
+        }
+
+        Assert.That(overridableScope.Resets, Is.EqualTo(2), "each scope's dispose resets the env, and the next open does not again");
+    }
+
+    [Test]
     public void PrecompileMoveError_ChecksSourceBeforeDestination([Values] bool isPrecompile, [Values] bool destinationOverridden)
     {
         Address source = new("0x000000000000000000000000000000000000dead");
@@ -264,6 +297,21 @@ public class DisposableScopeOverridableEnvTests
             context.RootCalculations++;
             base.RecalculateStateRoot();
         }
+    }
+
+    private sealed class ResetCountingScope(IOverridableWorldScope inner) : IOverridableWorldScope
+    {
+        public int Resets { get; private set; }
+        public IWorldStateScopeProvider WorldState => inner.WorldState;
+        public IStateReader GlobalStateReader => inner.GlobalStateReader;
+
+        public void ResetOverrides()
+        {
+            Resets++;
+            inner.ResetOverrides();
+        }
+
+        public void Dispose() => inner.Dispose();
     }
 
     private record Components(

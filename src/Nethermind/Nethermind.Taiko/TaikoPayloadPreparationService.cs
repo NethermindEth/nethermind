@@ -139,7 +139,6 @@ public class TaikoPayloadPreparationService(
             ParentBeaconBlockRoot = payloadAttributes.ParentBeaconBlockRoot,
             BaseFeePerGas = payloadAttributes.BaseFeePerGas,
             Difficulty = UInt256.Zero,
-            TotalDifficulty = UInt256.Zero,
         };
 
         ITaikoReleaseSpec taikoSpec = (ITaikoReleaseSpec)specProvider.GetSpec(header);

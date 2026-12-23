@@ -266,17 +266,14 @@ internal static partial class IndexedTrieRoot
                 }
                 if (KeccakHash.MaxBatchWidth != 0 && leafEncoder.Batching == LeafBatching.Encoded)
                 {
-                    int valueLength = leafEncoder.GetEncodedValue(inputs[GetIndex(start, count)]).Length;
-                    if (valueLength is >= Keccak.Size and <= MaxSingleBlockValueLength)
+                    for (int position = start; position < end; position++)
                     {
-                        calculator.CalculateEncodedLeafBatch(start, end, references.AsSpan());
-                        return;
-                    }
-                    if (valueLength is > MaxSingleBlockValueLength and <= MaxMultiBlockValueLength)
-                    {
+                        if (leafEncoder.GetEncodedValue(inputs[GetIndex(position, count)]).Length is <= MaxSingleBlockValueLength or > MaxMultiBlockValueLength) continue;
                         calculator.CalculateMultiBlockLeafBatch(start, end, references.AsSpan());
                         return;
                     }
+                    calculator.CalculateEncodedLeafBatch(start, end, references.AsSpan());
+                    return;
                 }
                 for (int position = start; position < end; position++)
                 {
@@ -309,6 +306,7 @@ internal static partial class IndexedTrieRoot
             Span<int> valueLengths = MemoryMarshal.Cast<byte, int>(storage.Slice(metadataLength, metadataLength));
             Span<int> pathLengths = MemoryMarshal.Cast<byte, int>(storage.Slice(2 * metadataLength, metadataLength));
             Span<byte> paths = storage.Slice(3 * metadataLength, pathsLength);
+            int minValueLength = _encoder.Batching == LeafBatching.Encoded ? Keccak.Size : MaxSingleBlockValueLength + 1;
             int maxPaddedLength = 0;
             int itemCount = _items.Length;
             for (int position = start; position < end; position++)
@@ -320,7 +318,7 @@ internal static partial class IndexedTrieRoot
                 ReadOnlySpan<byte> value = _encoder.GetEncodedValue(item);
                 int valueLength = value.IsEmpty ? GetLength(position) : value.Length;
                 paddedLengths[slot] = 0;
-                if (valueLength <= MaxSingleBlockValueLength || valueLength > MaxMultiBlockValueLength)
+                if (valueLength < minValueLength || valueLength > MaxMultiBlockValueLength)
                 {
                     references[position] = Leaf(key, leafDepth, position);
                     continue;

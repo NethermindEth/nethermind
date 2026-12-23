@@ -13,6 +13,7 @@ using Nethermind.Crypto;
 using Nethermind.Kademlia;
 using Nethermind.Logging;
 using Nethermind.Network.Discovery.Discv5.Kademlia;
+using Nethermind.Network.Discovery.Kademlia;
 using Nethermind.Network.Enr;
 using Nethermind.Stats.Model;
 using NSubstitute;
@@ -22,6 +23,21 @@ namespace Nethermind.Network.Discovery.Test.Discv5;
 
 public class NodeSourceTests
 {
+    private readonly List<PeerAddressPolicy> _ownedPolicies = [];
+
+    private PeerAddressPolicy OwnPolicy(PeerAddressPolicy policy)
+    {
+        _ownedPolicies.Add(policy);
+        return policy;
+    }
+
+    [TearDown]
+    public void DisposePolicies()
+    {
+        foreach (PeerAddressPolicy policy in _ownedPolicies) policy.Dispose();
+        _ownedPolicies.Clear();
+    }
+
     private const uint CompatibleForkHash = 0x11111111;
     private const uint IncompatibleForkHash = 0x22222222;
 
@@ -94,10 +110,10 @@ public class NodeSourceTests
     public async Task DiscoverNodes_ShouldPreserveSelectedDiscoveryAddressFamily(CancellationToken token)
     {
         PrivateKey privateKey = TestItem.PrivateKeys[1];
-        IPAddress ip6 = IPAddress.Parse("2001:db8::1");
+        IPAddress ip6 = IPAddress.Parse("2001:4860::1");
         NodeRecord enr = TestEnrBuilder.BuildSigned(
             privateKey,
-            IPAddress.Parse("192.0.2.1"),
+            IPAddress.Parse("8.8.8.1"),
             tcpPort: 30303,
             udpPort: 30304,
             configureExtras: record =>
@@ -108,6 +124,7 @@ public class NodeSourceTests
                 record.SetEntry(new EthEntry(new ForkId(CompatibleForkHash, 0).HashBytes, 0));
             });
         Assert.That(Node.TryFromDiscoveryEnr(enr, AddressFamily.InterNetworkV6, out Node? discoveryNode), Is.True);
+        DiscoveryLiveness.Mark(discoveryNode!);
 
         IKademlia<PublicKey, Node> kademlia = Substitute.For<IKademlia<PublicKey, Node>>();
         kademlia.IterateNodes().Returns([discoveryNode!]);
@@ -126,11 +143,11 @@ public class NodeSourceTests
 
     [Test]
     [CancelAfter(10000)]
-    public async Task DiscoverNodes_ShouldFallBackToAnotherTcpAddressFamily(CancellationToken token)
+    public async Task DiscoverNodes_OnlyConfiguredPeersCanFallBackToAnotherTcpAddressFamily([Values] bool configured, CancellationToken token)
     {
         PrivateKey privateKey = TestItem.PrivateKeys[1];
-        IPAddress ip4 = IPAddress.Parse("192.0.2.1");
-        IPAddress ip6 = IPAddress.Parse("2001:db8::1");
+        IPAddress ip4 = IPAddress.Parse("8.8.8.1");
+        IPAddress ip6 = IPAddress.Parse("2001:4860::1");
         NodeRecord enr = TestEnrBuilder.BuildSigned(
             privateKey,
             ip4,
@@ -143,9 +160,12 @@ public class NodeSourceTests
                 record.SetEntry(new EthEntry(new ForkId(CompatibleForkHash, 0).HashBytes, 0));
             });
         Assert.That(Node.TryFromDiscoveryEnr(enr, AddressFamily.InterNetwork, out Node? discoveryNode), Is.True);
+        discoveryNode!.IsTrusted = configured;
+        DiscoveryLiveness.Mark(discoveryNode);
+        Node fallback = CreateNode(2);
 
         IKademlia<PublicKey, Node> kademlia = Substitute.For<IKademlia<PublicKey, Node>>();
-        kademlia.IterateNodes().Returns([discoveryNode!]);
+        kademlia.IterateNodes().Returns([discoveryNode, fallback]);
         NodeSource source = CreateSource(kademlia);
 
         await using IAsyncEnumerator<Node> enumerator = source.DiscoverNodes(token).GetAsyncEnumerator(token);
@@ -153,9 +173,9 @@ public class NodeSourceTests
         Assert.That(await enumerator.MoveNextAsync(), Is.True);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(enumerator.Current.Host, Is.EqualTo(ip6.ToString()));
-            Assert.That(enumerator.Current.Port, Is.EqualTo(30306));
-            Assert.That(enumerator.Current.DiscoveryPort, Is.EqualTo(30304));
+            Assert.That(enumerator.Current.Host, Is.EqualTo(configured ? ip6.ToString() : fallback.Host));
+            Assert.That(enumerator.Current.Port, Is.EqualTo(configured ? 30306 : fallback.Port));
+            Assert.That(enumerator.Current.DiscoveryPort, Is.EqualTo(configured ? 30304 : fallback.DiscoveryPort));
         }
     }
 
@@ -254,8 +274,10 @@ public class NodeSourceTests
         IKademlia<PublicKey, Node> kademlia = Substitute.For<IKademlia<PublicKey, Node>>();
         kademlia.IterateNodes().Returns(Array.Empty<Node>());
         IKademliaDiscovery<PublicKey, Node> discovery = Substitute.For<IKademliaDiscovery<PublicKey, Node>>();
+        Node hint = CreateNode(2, proved: false);
+        hint.SetVerifiedEnr(hint.Enr!);
         discovery.DiscoverNodes(1, Arg.Any<int>(), Arg.Any<CancellationToken>())
-            .Returns(CreateAsyncEnumerable(CreateNode(1, tcpPort: 30303, udpPort: 30304)));
+            .Returns(CreateAsyncEnumerable(hint, CreateNode(1, tcpPort: 30303, udpPort: 30304)));
 
         NodeSource source = new(
             kademlia,
@@ -264,7 +286,8 @@ public class NodeSourceTests
             new KademliaConfig<Node> { CurrentNodeId = CreateNode(0) },
             ExecutionLayerDiscv5RecordFilter.Instance,
             CreateForkInfo(),
-            LimboLogs.Instance);
+            LimboLogs.Instance, OwnPolicy(new PeerAddressPolicy(new IIPResolver.NethermindIp(IPAddress.Any, CreateNode(0).DiscoveryAddress.Address),
+                new LocalAddressSource(LimboLogs.Instance, () => []))));
 
         await using IAsyncEnumerator<Node> enumerator = source.DiscoverNodes(token).GetAsyncEnumerator(token);
 
@@ -276,7 +299,41 @@ public class NodeSourceTests
         }
     }
 
-    private static NodeSource CreateSource(IKademlia<PublicKey, Node> kademlia)
+    [Test]
+    [CancelAfter(10000)]
+    public async Task Public_discovery_cannot_relay_private_tcp_family(
+        [Values("::1", "fe80::1", "fc00::1")] string tcpAddress, CancellationToken token)
+    {
+        NodeRecord record = TestEnrBuilder.BuildSigned(TestItem.PrivateKeyB, IPAddress.Parse("8.8.8.8"),
+            tcpPort: null, udpPort: 30304, configureExtras: enr =>
+            {
+                enr.SetEntry(new Ip6Entry(IPAddress.Parse(tcpAddress)));
+                enr.SetEntry(new Tcp6Entry(8551));
+                enr.SetEntry(new EthEntry(new ForkId(CompatibleForkHash, 0).HashBytes, 0));
+            });
+        Assert.That(Node.TryFromDiscoveryEnr(record, AddressFamily.InterNetwork, out Node? rejected), Is.True);
+        DiscoveryLiveness.Mark(rejected!);
+        Node accepted = CreateNode(2);
+        IKademlia<PublicKey, Node> kademlia = Substitute.For<IKademlia<PublicKey, Node>>();
+        kademlia.IterateNodes().Returns([rejected!, accepted]);
+        NodeSource source = CreateSource(kademlia);
+        await using IAsyncEnumerator<Node> enumerator = source.DiscoverNodes(token).GetAsyncEnumerator(token);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(await enumerator.MoveNextAsync(), Is.True);
+            Assert.That(enumerator.Current.Id, Is.EqualTo(accepted.Id));
+        }
+    }
+
+    private NodeSource CreateSource(IKademlia<PublicKey, Node> kademlia)
+    {
+        Node self = CreateNode(0);
+        PeerAddressPolicy policy = OwnPolicy(new PeerAddressPolicy(new IIPResolver.NethermindIp(IPAddress.Any, self.DiscoveryAddress.Address),
+            new LocalAddressSource(LimboLogs.Instance, () => [])));
+        return CreateSource(kademlia, self, policy);
+    }
+
+    internal static NodeSource CreateSource(IKademlia<PublicKey, Node> kademlia, Node self, PeerAddressPolicy addressPolicy)
     {
         IKademliaDiscovery<PublicKey, Node> discovery = Substitute.For<IKademliaDiscovery<PublicKey, Node>>();
         discovery.DiscoverNodes(Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
@@ -286,10 +343,10 @@ public class NodeSourceTests
             kademlia,
             discovery,
             new DiscoveryConfig { ConcurrentDiscoveryJob = 0 },
-            new KademliaConfig<Node> { CurrentNodeId = CreateNode(0) },
+            new KademliaConfig<Node> { CurrentNodeId = self ?? CreateNode(0) },
             ExecutionLayerDiscv5RecordFilter.Instance,
             CreateForkInfo(),
-            LimboLogs.Instance);
+            LimboLogs.Instance, addressPolicy);
     }
 
     private static IForkInfo CreateForkInfo()
@@ -305,7 +362,8 @@ public class NodeSourceTests
         int udpPort = 30304,
         bool includeEth2 = false,
         uint? ethForkHash = CompatibleForkHash,
-        bool mapDiscoveryAddressToIpv6 = false)
+        bool mapDiscoveryAddressToIpv6 = false,
+        bool proved = true)
     {
         PrivateKey privateKey = TestItem.PrivateKeys[index];
         string host = $"192.168.1.{index + 1}";
@@ -320,7 +378,7 @@ public class NodeSourceTests
                 if (includeEth2) enr.SetEntry(new TestEth2Entry());
                 if (ethForkHash is { } forkHash) enr.SetEntry(new EthEntry(new ForkId(forkHash, 0).HashBytes, 0));
             });
-        return new Node(
+        Node node = new(
             privateKey.PublicKey,
             mapDiscoveryAddressToIpv6 ? discoveryAddress.MapToIPv6().ToString() : host,
             tcpPort,
@@ -328,6 +386,8 @@ public class NodeSourceTests
         {
             Enr = enr
         };
+        if (proved) DiscoveryLiveness.Mark(node);
+        return node;
     }
 
     private static void RaiseNode(IKademlia<PublicKey, Node> kademlia, Node node) =>

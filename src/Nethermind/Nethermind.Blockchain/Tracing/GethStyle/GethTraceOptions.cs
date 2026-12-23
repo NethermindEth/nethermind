@@ -8,6 +8,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading;
+using Nethermind.Blockchain.Tracing.ParityStyle;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Exceptions;
@@ -34,11 +35,15 @@ public record GethTraceOptions
 
     internal bool RefuseInlineTracer { get; init; }
 
+    internal bool DeferTimeoutValidation { get; init; }
+
     internal TimeProvider? DeadlineClock { get; init; }
 
     internal GethTraceDeadlineScope? DeadlineScope { get; init; }
 
     internal CancellationToken ExecutionCancellationToken { get; init; }
+
+    internal TraceDataBudget? NativeTraceDataBudget { get; init; }
 
     public bool DisableStack { get; init; }
 
@@ -55,8 +60,14 @@ public record GethTraceOptions
     [JsonConverter(typeof(LimitConverter))]
     public long Limit { get; init; }
 
+    internal TraceDataBudget? JavaScriptResultBudget { get; init; }
+
     /// <summary>Zero uses the full heap budget. A mux sets the number of runtimes sharing it across the tree.</summary>
     internal int JavaScriptRuntimeCount { get; init; }
+
+    internal int JavaScriptMaxCollectionLength { get; init; } = Custom.JavaScript.Engine.DefaultMaxCollectionLength;
+
+    internal int JavaScriptMaxJsonParseLength { get; init; } = Custom.JavaScript.Engine.DefaultMaxJsonParseLength;
 
     internal long OpcodeStepLimit { get; init; }
 
@@ -71,11 +82,11 @@ public record GethTraceOptions
         init => ParsedTimeout = new(value);
     }
 
-    internal TimeSpan? ResolveTimeout() => ParsedTimeout.Error is null
+    internal TimeSpan? ResolveTimeout() => ParsedTimeout.Error is null || DeferTimeoutValidation
         ? ParsedTimeout.Value
         : throw new TraceDurationFormatException(ParsedTimeout.Error);
 
-    public string Tracer { get; init; }
+    public string? Tracer { get; init; }
 
     public Hash256? TxHash { get; init; }
 
