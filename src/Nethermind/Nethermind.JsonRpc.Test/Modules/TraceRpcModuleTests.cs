@@ -17,6 +17,7 @@ using Autofac;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Config;
+using Nethermind.Consensus.Rewards;
 using Nethermind.Consensus.Tracing;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
@@ -3576,7 +3577,7 @@ public class TraceRpcModuleTests
             tracer.EndBlockTrace();
         }, out _);
 
-        Assert.That(() => TraceCallWithOverride(module, streaming), Throws.InvalidOperationException.With.Message.Contains("were not applied"));
+        Assert.That(TraceCallWithOverride(module, streaming), Throws.InvalidOperationException.With.Message.Contains("were not applied"));
     }
 
     [Test]
@@ -3596,10 +3597,11 @@ public class TraceRpcModuleTests
                 tracer.StartNewTxTrace(block.Transactions[0]);
             }, out IOverridableCodeInfoRepository codeInfoRepository);
             if (!duringSystemCalls) timeout.Cancel();
+            Action traceCall = TraceCallWithOverride(module, streaming);
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(() => TraceCallWithOverride(module, streaming), Throws.InstanceOf<OperationCanceledException>());
+                Assert.That(traceCall, Throws.InstanceOf<OperationCanceledException>());
                 Assert.That(codeInfoRepository.ReceivedCalls(), Is.Empty, "the overrides were applied");
             }
         }
@@ -3635,6 +3637,7 @@ public class TraceRpcModuleTests
             Substitute.For<ITxValidator>(),
             Substitute.For<IBlocksConfig>(),
             NullPrefixStateSeedSource.Instance,
+            NoBlockRewards.Instance,
             LimboLogs.Instance);
     }
 
@@ -3699,9 +3702,13 @@ public class TraceRpcModuleTests
         bool traced = false;
         TraceRpcModule module = BuildModuleTracingWith(context, streaming, (_, _) => traced = true, out _);
 
-        Assert.That(() => TraceCallWithOverride(module, streaming, new() { [TestItem.AddressC] = new AccountOverride { MovePrecompileToAddress = TestItem.AddressD } }),
-            Throws.ArgumentException.With.Message.Contains("is not a precompile"));
-        Assert.That(traced, Is.False, "the block ran");
+        Action traceCall = TraceCallWithOverride(module, streaming, new() { [TestItem.AddressC] = new AccountOverride { MovePrecompileToAddress = TestItem.AddressD } });
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(traceCall, Throws.ArgumentException.With.Message.Contains("is not a precompile"));
+            Assert.That(traced, Is.False, "the block ran");
+        }
     }
 
     public enum TraceFailure { CallNotTraced, CancelledDuringSystemCalls, BlockFailed }
@@ -3746,7 +3753,7 @@ public class TraceRpcModuleTests
         Dictionary<Address, AccountOverride> overrides = rejected
             ? new() { [TestItem.AddressC] = new AccountOverride { MovePrecompileToAddress = TestItem.AddressD } }
             : CallOverride;
-        Assert.That(() => TraceCallWithOverride(module, streaming, overrides), outcome);
+        Assert.That(TraceCallWithOverride(module, streaming, overrides), outcome);
         return new WeakReference(overrides);
     }
 
@@ -3758,16 +3765,30 @@ public class TraceRpcModuleTests
         Assert.That(reference.IsAlive, Is.False, "the overrides are still reachable");
     }
 
-    private static void TraceCallWithOverride(ITraceRpcModule module, bool streaming, Dictionary<Address, AccountOverride>? overrides = null)
+    /// <summary>What traces a call with overrides: <c>trace_call</c> itself when buffered, otherwise the deferred execution
+    /// of its result, once <c>trace_call</c> has been asserted to defer it.</summary>
+    private static Action TraceCallWithOverride(ITraceRpcModule module, bool streaming, Dictionary<Address, AccountOverride>? overrides = null)
     {
-        using ResultWrapper<ParityTxTraceFromReplay> result = module.trace_call(
-            new LegacyTransactionForRpc { From = TestItem.AddressA, To = TestItem.AddressB }, ["trace"], BlockParameter.Latest, overrides ?? CallOverride);
-        if (streaming)
+        Dictionary<Address, AccountOverride> callOverrides = overrides ?? CallOverride;
+        ResultWrapper<ParityTxTraceFromReplay> TraceCall() => module.trace_call(
+            new LegacyTransactionForRpc { From = TestItem.AddressA, To = TestItem.AddressB }, ["trace"], BlockParameter.Latest, callOverrides);
+
+        if (!streaming)
         {
-            ArrayBufferWriter<byte> buffer = new();
-            using Utf8JsonWriter writer = new(buffer);
-            ((ParityTxTraceFromReplayStreamingResult)result.Data).WriteAsJson(writer);
+            return () => TraceCall().Dispose();
         }
+
+        ResultWrapper<ParityTxTraceFromReplay> result = TraceCall();
+        Assert.That(result.Data, Is.TypeOf<ParityTxTraceFromReplayStreamingResult>(), "trace_call did not defer the trace");
+        return () =>
+        {
+            using (result)
+            {
+                ArrayBufferWriter<byte> buffer = new();
+                using Utf8JsonWriter writer = new(buffer);
+                ((ParityTxTraceFromReplayStreamingResult)result.Data).WriteAsJson(writer);
+            }
+        };
     }
 
     /// <summary>The output of a <c>trace_call</c> to <paramref name="contract"/>, checked against that of <c>eth_call</c>.</summary>
