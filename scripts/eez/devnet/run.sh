@@ -56,13 +56,22 @@ python3 "$HERE/prepare.py" prepare --upstream "$EEZ_UPSTREAM" --output "$EEZ_CI_
     --deploy-image "$EEZ_DEPLOY_IMAGE" --follower-image "$EEZ_NETHERMIND_IMAGE"
 export KURTOSIS_ARGS_FILE="$EEZ_CI_RESULT_DIR/ci-args-template.yaml"
 run_timeout=13m
+driver="$EEZ_UPSTREAM/testing/kurtosis/run-ci.sh"
 if [[ "$profile" == rollupx ]]; then
     run_timeout=19m
     if [[ "$EEZ_SUITE" == protocol ]]; then run_timeout=56m; fi
 fi
-timeout --kill-after=5s "$run_timeout" bash "$EEZ_UPSTREAM/testing/kurtosis/run-ci.sh"
+case "$EEZ_SUITE" in
+    r0-split) run_timeout=30m driver="$HERE/split.sh" ;;
+    r0-split-mixed)
+        export NETHERMIND_COMPOSER_CHECK="$HERE/split.sh"
+        run_timeout=45m driver="$EEZ_UPSTREAM/testing/kurtosis/run-composers.sh"
+        ;;
+esac
+timeout --kill-after=5s "$run_timeout" bash "$driver"
 [[ "$(docker image inspect --format '{{.Id}}' "${images[@]}")" == "$image_ids" ]] \
     || { echo "candidate images were replaced during the upstream run" >&2; exit 1; }
+if [[ "$EEZ_SUITE" == r0-split* ]]; then exit 0; fi
 python3 "$HERE/prepare.py" check --revision "${EEZ_UPSTREAM_REVISION:?}" \
     --protocol "$(git -C "$EEZ_UPSTREAM" rev-parse HEAD:eez-core-protocol)"
 if [[ "$EEZ_SUITE" == protocol ]]; then

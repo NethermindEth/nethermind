@@ -10,7 +10,21 @@
   </ItemGroup>
 
   <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Grpc.AspNetCore.Server" />
+    <PackageReference Include="Grpc.Net.Client" />
+    <PackageReference Include="Grpc.Tools" PrivateAssets="All" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\Nethermind.Eez\Nethermind.Eez.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Protobuf Include="Compose\compose.proto" GrpcServices="Both" />
   </ItemGroup>
 
 </Project>

@@ -95,7 +95,7 @@ public class AttesterTests
         {
             ["config"] = config,
             ["alloc"] = new JsonObject(),
-            ["gasLimit"] = "0x1c9c380",
+            ["gasLimit"] = "0x1ba8140",
             ["difficulty"] = "0x0",
             ["nonce"] = "0x0",
             ["timestamp"] = "0x0",
@@ -106,9 +106,10 @@ public class AttesterTests
         File.WriteAllText(path, document.ToJsonString());
         try
         {
-            ISpecProvider provider = ChainConfigLoader.LoadProfile(path).Specs;
+            (ISpecProvider provider, _, _, ulong gasLimit) = ChainConfigLoader.LoadProfile(path);
             using IDisposable scope = Assert.EnterMultipleScope();
             Assert.That(provider.GenesisSpec.FeeCollector, Is.EqualTo(TestItem.AddressD));
+            Assert.That(gasLimit, Is.EqualTo(29_000_000UL));
             Assert.That(provider.GetSpec(new ForkActivation(1, 1)).FeeCollector, Is.EqualTo(TestItem.AddressD));
         }
         finally { File.Delete(path); }

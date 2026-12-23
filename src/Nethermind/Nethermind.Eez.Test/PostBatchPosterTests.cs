@@ -16,6 +16,7 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
 using Nethermind.Eez.Follower;
 using Nethermind.Eez.Posting;
+using Nethermind.Eez.Sequencer;
 using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Serialization.Rlp;
@@ -239,7 +240,32 @@ public class PostBatchPosterTests
 
     private static Transaction Decode(SignedPostBatch signed) => TxDecoder.Instance.Decode(signed.Raw, RlpBehaviors.SkipTypedWrapping)!;
 
-    private PostBatchPoster Poster(bool bundlesOnly = false, bool hasBuilder = true) =>
+    [TestCase(111_199L, 101UL)]
+    [TestCase(111_200L, 101UL)]
+    [TestCase(111_201L, 102UL)]
+    public async Task Submit_Unpinned_UsesTheChildWhileTheSlotCanStillBeReached(long nowMs, ulong block)
+    {
+        _l1.GetLatestBlock(Arg.Any<CancellationToken>()).Returns(new EezL1Block { Number = 100, Timestamp = 100 });
+        Bundles(new RpcAnswer<object>(new object(), null, null));
+        ITimestamper clock = new Timestamper(DateTimeOffset.FromUnixTimeMilliseconds(nowMs).UtcDateTime);
+        Assert.That(await Poster(clock: clock).Submit(Batch(1), BundleTarget.NextBlock, CancellationToken.None), Is.EqualTo(block));
+        await _posting.Received(1).SendBundle(Arg.Any<IReadOnlyList<byte[]>>(), block, BundleTarget.NextBlock, CancellationToken.None);
+    }
+
+    [Test]
+    public async Task Submit_Unpinned_UsesTheConfiguredCanonicalTip()
+    {
+        IEezL1Api target = Substitute.For<IEezL1Api>();
+        target.GetLatestBlock(CancellationToken.None).Returns(new EezL1Block { Number = 120, Timestamp = 120 });
+        Bundles(new RpcAnswer<object>(new object(), null, null));
+        ITimestamper clock = new Timestamper(DateTimeOffset.FromUnixTimeSeconds(121).UtcDateTime);
+        ulong block = await Poster(clock: clock, targetL1: target).Submit(Batch(1), BundleTarget.NextBlock, CancellationToken.None);
+        Assert.That(block, Is.EqualTo(121));
+        await _l1.DidNotReceiveWithAnyArgs().GetLatestBlock(default);
+    }
+
+    private PostBatchPoster Poster(bool bundlesOnly = false, bool hasBuilder = true, ITimestamper? clock = null, IEezL1Api? targetL1 = null) =>
         new(_posting, _l1, new Signer(ChainId, PosterKey, LimboLogs.Instance),
-            new PostingSettings(ChainId, Registry, RollupId, PosterKey.Address, Tip, 16_777_216, hasBuilder, bundlesOnly), LimboLogs.Instance);
+            new PostingSettings(ChainId, Registry, RollupId, PosterKey.Address, Tip, 16_777_216, hasBuilder, bundlesOnly), LimboLogs.Instance,
+            clock ?? Timestamper.Default, new RollupTiming(12_000, 2_000, 3_000, 800), targetL1);
 }

@@ -124,7 +124,7 @@ public sealed class SettlingBlock
 
         try
         {
-            return EezCalldata.DecodeLoadExecutionTable(transactions[load].Data.Span) is { Entries.Length: 1, StaticEntries.Length: 0 } ? user : null;
+            return EezCalldata.DecodeLoadExecutionTable(transactions[load].Data.Span) is { Entries.Length: > 0 } or { StaticEntries.Length: > 0 } ? user : null;
         }
         catch (EezAbiException)
         {

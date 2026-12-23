@@ -164,6 +164,8 @@ jobs:
       ${{ inputs.profile == 'rollupx' && matrix.suite == 'protocol' && 60
           || matrix.suite == 'protocol' && 30
           || matrix.suite == 'composer' && 40
+          || matrix.suite == 'r0-split-mixed' && 55
+          || matrix.suite == 'r0-split' && 40
           || matrix.suite == 'quorum' && 25
           || inputs.profile == 'rollupx' && !startsWith(matrix.suite, 'embedded-') && 24
           || (matrix.suite == 'wave-mixed' || matrix.suite == 'wave-state-chaining') && 20 || 15 }}

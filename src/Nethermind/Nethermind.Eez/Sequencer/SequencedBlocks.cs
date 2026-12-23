@@ -16,7 +16,7 @@ namespace Nethermind.Eez.Sequencer;
 public interface ISequencedBlocks
 {
     /// <exception cref="EezSequencerException">The node cannot produce a block on <paramref name="parent"/>.</exception>
-    Task<BlockHeader> Live(BlockHeader parent, FollowerHeads heads, CancellationToken token);
+    Task<BlockHeader> Live(BlockHeader parent, FollowerHeads heads, CancellationToken token, BlockAsk ask = default);
 
     /// <summary>The Sync block <paramref name="sync"/> on <paramref name="parent"/>, executed as followers derive it.</summary>
     Task<BlockHeader> Sync(BlockHeader parent, DerivedBlock sync, FollowerHeads heads);
@@ -24,7 +24,7 @@ public interface ISequencedBlocks
 
 /// <summary>Commits each block into the node through its engine, as the head, with its witness recorded.</summary>
 public sealed class SequencedBlocks(
-    LiveBlockProducer live,
+    ILiveBlockSource live,
     IDerivedBlockExecutor derived,
     IEezL2Engine engine,
     IWitnessRecorder witnesses,
@@ -32,9 +32,9 @@ public sealed class SequencedBlocks(
 {
     private readonly ILogger _logger = logManager.GetClassLogger<SequencedBlocks>();
 
-    public async Task<BlockHeader> Live(BlockHeader parent, FollowerHeads heads, CancellationToken token)
+    public async Task<BlockHeader> Live(BlockHeader parent, FollowerHeads heads, CancellationToken token, BlockAsk ask = default)
     {
-        Block block = live.Produce(parent, token) ?? throw new EezSequencerException($"The node did not produce a block on {parent.ToString(BlockHeader.Format.Short)}.");
+        Block block = await live.Produce(parent, ask, token) ?? throw new EezSequencerException($"The node did not produce a block on {parent.ToString(BlockHeader.Format.Short)}.");
         await Commit(parent, block, heads);
         return block.Header;
     }

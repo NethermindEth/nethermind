@@ -99,6 +99,13 @@ public class RollupTimingTests
     public void HistoricalChunkBoundary_EdgeCases_MatchTheReference(ulong cursor, ulong syncHeight, ulong cap, ulong? expected) =>
         Assert.That(Mainnet.HistoricalChunkBoundary(cursor, syncHeight, cap), Is.EqualTo(expected), "the boundary the reference computes");
 
+    [TestCase(90_000L, 3UL, 860L, TestName = "SharesTheTimeLeftWithTheSyncBlockCountingTwice")]
+    [TestCase(94_400L, 1UL, 0L, TestName = "NoTimeLeftPastTheComposeDeadline")]
+    [TestCase(94_501L, 1UL, 0L, TestName = "NoTimeLeftPastTheProofStartCutoff")]
+    public void BlockTimeShare_BeforeTheSyncTrigger_SplitsTheTimeLeftToTheComposeDeadline(long nowMs, ulong blocks, long expectedMs) =>
+        Assert.That(Mainnet.BlockTimeShare(nowMs, 100, blocks).TotalMilliseconds, Is.EqualTo(expectedMs),
+            "the proof starts at 94.5 s, a Sync block at 100 s less 4 s of proof and 1.5 s of slack; its composition, 200 ms earlier");
+
     private static TestCaseData[] Layouts() =>
     [
         new(Mainnet, 6u, 2u, 3u, 6) { TestName = "Mainnet" },
@@ -106,6 +113,7 @@ public class RollupTimingTests
         new(ChiadoFast, 5u, 1u, 3u, 3) { TestName = "ChiadoFast" },
         new(new RollupTiming(5_000, 1_000, 2_500, 1_300), 5u, 3u, 1u, 1) { TestName = "ChiadoDeployed" },
         new(new RollupTiming(12_000, 2_000, 2_000, 1_000), 6u, 1u, 4u, 8) { TestName = "KurtosisDeployed" },
+        new(new RollupTiming(12_000, 2_000, 1_500, 500, 5_000), 6u, 3u, 2u, 4) { TestName = "FarComposers" },
     ];
 
     private static TestCaseData[] Violations() =>
@@ -116,6 +124,7 @@ public class RollupTimingTests
         new(new RollupTiming(12_000, 2_000, 10_000, 3_000), "below the L1 block time") { TestName = "ProofLongerThanTheSlot" },
         new(new RollupTiming(4_000, 2_000, 3_000, 100), "of blocks before the Sync block") { TestName = "ProofLongerThanTheFutureRegion" },
         new(new RollupTiming(12_000, 2_000, 1_900, 100), "to compose the Sync block in") { TestName = "NoTimeLeftToComposeTheSyncBlock" },
+        new(new RollupTiming(12_000, 2_000, 4_000, 1_500, 5_000), "compose time (5000 ms)") { TestName = "ComposeTimeLeavesNoFutureBlock" },
         new(new RollupTiming(0, 2_000, 4_000, 100), "must be positive") { TestName = "ZeroL1" },
         new(new RollupTiming(12_000, 0, 4_000, 100), "must be positive") { TestName = "ZeroL2" },
         new(new RollupTiming(12_000, 2_000, 0, 100), "must be positive") { TestName = "ZeroProof" },

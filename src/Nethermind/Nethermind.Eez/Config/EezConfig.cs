@@ -40,6 +40,7 @@ public class EezConfig : IEezConfig
     public string? PosterAddress { get; set; }
     public string? PosterPasswordFile { get; set; }
     public string? L1BuilderRpcUrl { get; set; }
+    public string? L1TargetRpcUrl { get; set; }
     public ulong PostBatchPriorityFee { get; set; } = 10_000_000_000;
     public ulong MaxPostBatchGas { get; set; } = PostBatchGas.DefaultLimit;
     public ulong MaxBlocksPerBatch { get; set; } = RollupTiming.MaxBlocksPerCatchup;
@@ -48,4 +49,15 @@ public class EezConfig : IEezConfig
     public bool ComposerEnabled { get; set; }
     public string? WitnessRpcUrl { get; set; }
     public ulong ComposerSettleBlocks { get; set; } = 150;
+    public string? ComposeListen { get; set; }
+    public uint ComposeTicketTimeoutMs { get; set; } = 500;
+    public uint ComposeTimeMs { get; set; }
+    public string? ComposeTlsCertFile { get; set; }
+    public string? ComposeTlsKeyFile { get; set; }
+    public string? ComposeTlsClientCaFile { get; set; }
+    public string? ComposeSequencerUrl { get; set; }
+    public string? ComposerName { get; set; }
+    public string? ComposeSequencerTlsCaFile { get; set; }
+    public string? ComposeClientTlsCertFile { get; set; }
+    public string? ComposeClientTlsKeyFile { get; set; }
 }

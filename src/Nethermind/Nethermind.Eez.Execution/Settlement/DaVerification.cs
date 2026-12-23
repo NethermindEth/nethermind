@@ -12,8 +12,8 @@ namespace Nethermind.Eez.Execution.Settlement;
 
 /// <summary>
 /// Binds a batch's DA payload to the window it settles. Blocks before the settling block are published whole. The
-/// settling block is published without its system transactions, which derivation rebuilds from one action per
-/// effect entry; the rebuilt Sync block must be byte for byte the block that was executed.
+/// settling block is published without its system transactions, which derivation rebuilds from one action bracket
+/// per effect entry; the rebuilt Sync block must be byte for byte the block that was executed.
 /// </summary>
 public static class DaVerification
 {
@@ -85,7 +85,7 @@ public static class DaVerification
             throw new EezSettlementException($"The DA payload publishes {span.Transactions.Length - published} transactions beyond the window.");
         }
 
-        ExecutionEntry[] outboundEntries = VerifySidecars(decoded.Actions, outbound, inbound, rollupId);
+        ExecutionEntry[][] outboundEntries = VerifySidecars(decoded.Actions, outbound, inbound, rollupId);
         if (omitted != 0)
         {
             if (target is not { ParentHash: { } parent } || parent == Hash256.Zero)
@@ -117,48 +117,70 @@ public static class DaVerification
         }
     }
 
-    private static ExecutionEntry[] VerifySidecars(DaAction[] actions, AuthorizedOutbound[] outbound, AuthorizedInbound[] inbound, ulong rollupId)
+    /// <returns>Each outbound effect's DA sidecars, one per call in call order.</returns>
+    private static ExecutionEntry[][] VerifySidecars(DaAction[][] brackets, AuthorizedOutbound[] outbound, AuthorizedInbound[] inbound, ulong rollupId)
     {
         int expected = outbound.Length + inbound.Length;
-        if (actions.Length != expected)
+        if (brackets.Length != expected)
         {
-            throw new EezSettlementException($"The DA payload carries {actions.Length} actions, but the batch has {expected} effects.");
+            throw new EezSettlementException($"The DA payload carries {brackets.Length} action brackets, but the batch has {expected} effects.");
         }
 
-        ExecutionEntry[] outboundEntries = new ExecutionEntry[outbound.Length];
-        for (int i = 0; i < actions.Length; i++)
+        ExecutionEntry[][] outboundEntries = new ExecutionEntry[outbound.Length][];
+        for (int i = 0; i < outbound.Length; i++)
         {
-            ExecutionEntry published = actions[i].ToEntry(rollupId);
-            ExecutionEntry derived;
-            if (i < outbound.Length)
+            AuthorizedOutbound calls = outbound[i];
+            DaAction[] bracket = brackets[i];
+            if (bracket.Length != calls.CallHashes.Length)
             {
-                AuthorizedOutbound call = outbound[i];
-                derived = call.BaseDaEntry with { ReturnData = published.ReturnData };
-                if (RollingHash.CallEnd(call.PendingRollingHash, call.BaseDaEntry.Success, published.ReturnData) != call.ClaimedRollingHash)
-                {
-                    throw new EezSettlementException($"DA action {i} publishes a result the entry's rolling hash does not record.");
-                }
-
-                outboundEntries[i] = derived;
-            }
-            else
-            {
-                derived = inbound[i - outbound.Length].Observation.DerivedDaEntry;
+                throw new EezSettlementException($"DA action bracket {i} carries {bracket.Length} calls, but its entry executes {calls.CallHashes.Length}.");
             }
 
-            if (!EezCalldata.EncodeEntry(published).AsSpan().SequenceEqual(EezCalldata.EncodeEntry(derived)))
+            ValueHash256 rollingHash = calls.PendingRollingHash;
+            for (int k = 0; k < bracket.Length; k++)
             {
-                throw new EezSettlementException($"DA action {i} does not rebuild the entry of its effect.");
+                rollingHash = RollingHash.CallEnd(RollingHash.CallBegin(rollingHash, calls.CallHashes[k]),
+                    calls.BaseDaEntry.Success, bracket[k].ReturnData);
             }
+
+            if (rollingHash != calls.ClaimedRollingHash)
+            {
+                throw new EezSettlementException($"DA action bracket {i} publishes results the entry's rolling hash does not record.");
+            }
+
+            outboundEntries[i] = new ExecutionEntry[bracket.Length];
+            for (int k = 0; k < bracket.Length; k++)
+            {
+                outboundEntries[i][k] = calls.DaEntry(k, bracket[k].ReturnData);
+                EnsureRebuilds(bracket[k].ToEntry(rollupId), outboundEntries[i][k], i);
+            }
+        }
+
+        for (int i = outbound.Length; i < brackets.Length; i++)
+        {
+            if (brackets[i] is not [{ } delivery])
+            {
+                throw new EezSettlementException($"DA action bracket {i} carries {brackets[i].Length} calls, but a delivery is one call.");
+            }
+
+            EnsureRebuilds(delivery.ToEntry(rollupId), inbound[i - outbound.Length].Observation.DerivedDaEntry, i);
         }
 
         return outboundEntries;
     }
 
-    private static void VerifySyncBlock(Block block, byte[][] encoded, AuthorizedOutbound[] outbound, ExecutionEntry[] outboundEntries, AuthorizedInbound[] inbound,
+    private static void EnsureRebuilds(ExecutionEntry published, ExecutionEntry derived, int bracket)
+    {
+        if (!EezCalldata.EncodeEntry(published).AsSpan().SequenceEqual(EezCalldata.EncodeEntry(derived)))
+        {
+            throw new EezSettlementException($"DA action bracket {bracket} does not rebuild the entry of its effect.");
+        }
+    }
+
+    private static void VerifySyncBlock(Block block, byte[][] encoded, AuthorizedOutbound[] outbound, ExecutionEntry[][] outboundEntries, AuthorizedInbound[] inbound,
         ulong rollupId, NativeLiveSource source, TxReceipt[] receipts)
     {
-        (ExecutionEntry, byte[])[] outboundInputs = new (ExecutionEntry, byte[])[outbound.Length];
+        (ExecutionEntry[], byte[])[] outboundInputs = new (ExecutionEntry[], byte[])[outbound.Length];
         for (int i = 0; i < outbound.Length; i++)
         {
             outboundInputs[i] = (outboundEntries[i], encoded[outbound[i].TransactionIndex]);

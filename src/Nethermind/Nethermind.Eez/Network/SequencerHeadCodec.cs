@@ -138,7 +138,7 @@ internal sealed class SequencerHeadCodec
             outer.CheckEnd();
             if (blockBytes.IsEmpty) return false;
             ReadOnlyMemory<byte> blockMemory = decoded.Memory.SliceOf(blockBytes);
-            if (!AuthenticateBody(blockMemory, claim, out BlockHeader? header)) return false;
+            if (!AuthenticateBody(blockMemory, claim, int.MaxValue, out BlockHeader? header, out _)) return false;
             Block block = DecodeBlock(blockBytes, header);
             if (!ValidateBlock(block, blockBytes, claim)) return false;
             head = new(claim, _sequencer, block);
@@ -147,6 +147,25 @@ internal sealed class SequencerHeadCodec
         catch (Exception error) when (error is RlpReaderException or InvalidDataException or ArgumentException or IndexOutOfRangeException or OverflowException)
         {
             return false;
+        }
+    }
+
+    /// <summary>A block in consensus RLP, checked as the block of a signed head is: canonical, with a body that matches its header.</summary>
+    /// <returns><see langword="null"/> when the bytes are not such a block.</returns>
+    internal Block? TryDecodeBlock(ReadOnlyMemory<byte> bytes) => TryDecodeBlock(bytes, int.MaxValue, out _);
+
+    internal Block? TryDecodeBlock(ReadOnlyMemory<byte> bytes, int transactionBudget, out bool overBudget)
+    {
+        overBudget = false;
+        try
+        {
+            if (!AuthenticateBody(bytes, null, transactionBudget, out BlockHeader? header, out overBudget)) return null;
+            Block block = DecodeBlock(bytes.Span, header);
+            return ValidateBlock(block, bytes.Span, null) ? block : null;
+        }
+        catch (Exception error) when (error is RlpReaderException or InvalidDataException or ArgumentException or IndexOutOfRangeException or OverflowException)
+        {
+            return null;
         }
     }
 
@@ -193,9 +212,10 @@ internal sealed class SequencerHeadCodec
             && PublicKey.ComputeAddress(publicKey[1..]) == _sequencer;
     }
 
-    private bool ValidateBlock(Block block, ReadOnlySpan<byte> bytes, in SequencerHeadClaim claim)
+    private bool ValidateBlock(Block block, ReadOnlySpan<byte> bytes, SequencerHeadClaim? claim)
     {
-        if (block.Number != claim.Number || block.ParentHash != claim.ParentHash || block.Hash != claim.BlockHash) return false;
+        if (claim is { } expected && (block.Number != expected.Number || block.ParentHash != expected.ParentHash || block.Hash != expected.BlockHash))
+            return false;
         RlpReader outer = new(bytes);
         RlpReader reader = outer.EnterSequence(out int end);
         if (end != bytes.Length) return false;
@@ -235,18 +255,26 @@ internal sealed class SequencerHeadCodec
         return true;
     }
 
-    private static bool AuthenticateBody(ReadOnlyMemory<byte> bytes, in SequencerHeadClaim claim,
-        [NotNullWhen(true)] out BlockHeader? header)
+    private static bool AuthenticateBody(ReadOnlyMemory<byte> bytes, SequencerHeadClaim? claim, int transactionBudget,
+        [NotNullWhen(true)] out BlockHeader? header, out bool overBudget)
     {
         header = null;
+        overBudget = false;
         RlpReader outer = new(bytes.Span);
         RlpReader reader = outer.EnterSequence(out int end);
         if (end != bytes.Length) return false;
         ReadOnlySpan<byte> headerBytes = ReadItem(ref reader);
-        if (!ValidateHeaderShape(headerBytes) || Keccak.Compute(headerBytes) != claim.BlockHash) return false;
+        if (!ValidateHeaderShape(headerBytes) || (claim is { } signed && Keccak.Compute(headerBytes) != signed.BlockHash)) return false;
         BlockHeader decoded = HeaderDecoder.DecodeCompleteNotNull(headerBytes);
-        if (decoded.Number != claim.Number || decoded.ParentHash != claim.ParentHash) return false;
+        if (claim is { } expected && (decoded.Number != expected.Number || decoded.ParentHash != expected.ParentHash)) return false;
         ReadOnlyMemory<byte> transactions = ReadItemMemory(ref reader, bytes);
+        if (transactionBudget != int.MaxValue)
+        {
+            RlpReader list = new(transactions.Span);
+            // DA's per-transaction framing allowance covers any RLP envelope around a typed transaction.
+            overBudget = list.EnterSequence(out _).Remaining > transactionBudget;
+            if (overBudget) return false;
+        }
         ReadOnlyMemory<byte> uncles = ReadItemMemory(ref reader, bytes);
         if (Keccak.Compute(uncles.Span) != decoded.UnclesHash || !MatchesRoot(transactions, decoded.TxRoot!, true)) return false;
         if (reader.HasNext)

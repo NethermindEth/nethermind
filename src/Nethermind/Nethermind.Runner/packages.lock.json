@@ -635,6 +635,8 @@
       "nethermind.eez.rollup0": {
         "type": "Project",
         "dependencies": {
+          "Grpc.AspNetCore.Server": "[2.84.0, )",
+          "Grpc.Net.Client": "[2.84.0, )",
           "Nethermind.Eez": "[2.4.0-preview, )"
         }
       },
@@ -1331,6 +1333,15 @@
         "requested": "[3.37.0, )",
         "resolved": "3.37.0",
         "contentHash": "qyfUWUvKx/W+0PKypLFdM664RTkI8fCQPh3+35UsNTCVMstyhBJMmARhH1SsDLiE0tkovexp10QX6wYIPHarSA=="
+      },
+      "Grpc.AspNetCore.Server": {
+        "type": "CentralTransitive",
+        "requested": "[2.84.0, )",
+        "resolved": "2.84.0",
+        "contentHash": "RXUkMjU+Hu5tvf5EXNoJlKX+ADvR2HERkNRznMFpsQQiHFsaQ+OYyhgomuLxAaiNuPUmCUGPxyiCdqq//lrQdg==",
+        "dependencies": {
+          "Grpc.Net.Common": "2.84.0"
+        }
       },
       "Grpc.Net.Client": {
         "type": "CentralTransitive",

@@ -23,7 +23,7 @@ internal sealed class SequencerPeerHeadSource : IUnsafeHeadSource
     private readonly Dictionary<Hash256AsKey, BlockHeader> _headers = [with(UnsafeHeadFollower.MaxDepth)];
     private readonly Queue<Hash256AsKey> _headerOrder = new(UnsafeHeadFollower.MaxDepth);
 
-    public SequencerPeerHeadSource(SequencerHeadTracker tracker, SequencerPeerBlocks blocks, IBlockTree blockTree,
+    public SequencerPeerHeadSource(SequencerHeadTracker tracker, ISequencerAncestry blocks, IBlockTree blockTree,
         IEezL2Engine engine, IDerivedHeaderRules rules, ILogManager logManager, IUnsafeBlockPreparation? preparation = null)
     {
         _tracker = tracker;
@@ -82,7 +82,7 @@ internal sealed class SequencerPeerHeadSource : IUnsafeHeadSource
         _headerOrder.Enqueue(key);
     }
 
-    private sealed class Snapshot(SequencerPeerBlocks blocks, IBlockTree blockTree) : IEezSequencerApi
+    private sealed class Snapshot(ISequencerAncestry blocks, IBlockTree blockTree) : IEezSequencerApi
     {
         private readonly Dictionary<ulong, BlockHeader> _byNumber = [];
         private readonly Dictionary<Hash256AsKey, BlockHeader> _byHash = [];

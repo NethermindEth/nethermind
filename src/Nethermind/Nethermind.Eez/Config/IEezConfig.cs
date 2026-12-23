@@ -126,6 +126,10 @@ public interface IEezConfig : IConfig
         "which cannot pin them to their slot.", DefaultValue = "null")]
     string? L1BuilderRpcUrl { get; set; }
 
+    [ConfigItem(Description = "Optional L1 RPC that follows the canonical tip for targeting unpinned bundles. Defaults to Eez.L1RpcUrl.",
+        DefaultValue = "null")]
+    string? L1TargetRpcUrl { get; set; }
+
     [ConfigItem(Description = "The priority fee of a batch transaction, in wei.", DefaultValue = "10000000000")]
     ulong PostBatchPriorityFee { get; set; }
 
@@ -140,8 +144,9 @@ public interface IEezConfig : IConfig
     [ConfigItem(Description = "How many blocks the sequencer may build above what L1 settled before it waits; 0 for no limit.", DefaultValue = "64")]
     ulong MaxSpeculativeDepth { get; set; }
 
-    [ConfigItem(Description = "Whether to settle a RollupX chain the upstream sequencer produces: compose batches from the blocks the follower " +
-        "takes from `Eez.SequencerRpcUrl` and post them with the proofs of `Eez.Provers`. Requires `Eez.FollowerEnabled`.", DefaultValue = "false")]
+    [ConfigItem(Description = "Whether to compose for a sequencer. On a RollupX chain, settle the chain the upstream sequencer produces: compose " +
+        "batches from the blocks the follower takes from `Eez.SequencerRpcUrl` and post them with the proofs of `Eez.Provers`. On a Rollup0 chain, " +
+        "build the blocks the sequencer at `Eez.ComposeSequencerUrl` asks for. Requires `Eez.FollowerEnabled`.", DefaultValue = "false")]
     bool ComposerEnabled { get; set; }
 
     [ConfigItem(Description = "The JSON-RPC URL serving `eez_executionWitnessByBlockHash` for the sequencer's blocks. Required when " +
@@ -151,7 +156,48 @@ public interface IEezConfig : IConfig
     [ConfigItem(Description = "How many blocks above what L1 settled the composer waits for before it settles them.", DefaultValue = "150")]
     ulong ComposerSettleBlocks { get; set; }
 
-    [ConfigItem(Description = "The beneficiary of the blocks the sequencer produces; the batch's DA carries it. The zero address when not set.",
+    [ConfigItem(Description = "The beneficiary of the blocks the sequencer, or a Rollup0 composer, produces; the batch's DA carries it. The zero address when not set.",
         DefaultValue = "null")]
     string? SequencerFeeRecipient { get; set; }
+
+    [ConfigItem(Description = "The `host:port` on which a Rollup0 sequencer serves compose.v1 to its composers. Each Live and Future block is " +
+        "then asked of every connected composer first, and the sequencer builds it itself when none answers with a block it accepts. " +
+        "Requires `Eez.SequencerEnabled` and `Eez.SequencerHeadKeyFile`.", DefaultValue = "null")]
+    string? ComposeListen { get; set; }
+
+    [ConfigItem(Description = "How long a sequencer waits for its composers' blocks, in milliseconds: at least 100 and below the L2 block time. " +
+        "At a slot's Sync trigger each block gets at most its share of the time left before the proof starts.", DefaultValue = "500")]
+    uint ComposeTicketTimeoutMs { get; set; }
+
+    [ConfigItem(Description = "The least time between composing a slot and the last moment its proof may start, in milliseconds. Each L2 block " +
+        "time of it adds a Future block to every slot.", DefaultValue = "0")]
+    uint ComposeTimeMs { get; set; }
+
+    [ConfigItem(Description = "The PEM certificate chain, its own certificate first, that a sequencer serves compose.v1 with. Set it with " +
+        "`Eez.ComposeTlsKeyFile` and `Eez.ComposeTlsClientCaFile` for mutual TLS; without all three the link is plaintext.", DefaultValue = "null")]
+    string? ComposeTlsCertFile { get; set; }
+
+    [ConfigItem(Description = "The PEM private key of `Eez.ComposeTlsCertFile`.", DefaultValue = "null")]
+    string? ComposeTlsKeyFile { get; set; }
+
+    [ConfigItem(Description = "The PEM CA every composer's client certificate must chain to.", DefaultValue = "null")]
+    string? ComposeTlsClientCaFile { get; set; }
+
+    [ConfigItem(Description = "The compose.v1 URL of the Rollup0 sequencer a composer builds blocks for: `http://host:port`, or `https://host:port` " +
+        "for mutual TLS. The composer follows the heads the sequencer signs there as `Eez.SequencerAddress`. Requires `Eez.ComposerEnabled`.",
+        DefaultValue = "null")]
+    string? ComposeSequencerUrl { get; set; }
+
+    [ConfigItem(Description = "The name a composer gives the sequencer's logs; it proves nothing. Defaults to its instance.", DefaultValue = "null")]
+    string? ComposerName { get; set; }
+
+    [ConfigItem(Description = "The PEM CA the sequencer's certificate must chain to. Set it with `Eez.ComposeClientTlsCertFile` and " +
+        "`Eez.ComposeClientTlsKeyFile` for an `https` `Eez.ComposeSequencerUrl`.", DefaultValue = "null")]
+    string? ComposeSequencerTlsCaFile { get; set; }
+
+    [ConfigItem(Description = "The PEM client certificate chain, its own certificate first, a composer presents to the sequencer.", DefaultValue = "null")]
+    string? ComposeClientTlsCertFile { get; set; }
+
+    [ConfigItem(Description = "The PEM private key of `Eez.ComposeClientTlsCertFile`.", DefaultValue = "null")]
+    string? ComposeClientTlsKeyFile { get; set; }
 }

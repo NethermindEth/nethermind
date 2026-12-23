@@ -31,8 +31,8 @@ public static class Program
         root.SetAction(async (result, cancellation) =>
         {
             string chainConfig = AttesterCommandLine.Required(result, AttesterCommandLine.ChainConfig);
-            (ISpecProvider specs, EezChainRules rules, NativeGenesisSnapshot? genesis) = ChainConfigLoader.LoadProfile(chainConfig);
-            await Serve(AttesterCommandLine.Parse(result, rules), specs, rules, genesis);
+            (ISpecProvider specs, EezChainRules rules, NativeGenesisSnapshot? genesis, ulong gasLimit) = ChainConfigLoader.LoadProfile(chainConfig);
+            await Serve(AttesterCommandLine.Parse(result, rules), specs, rules, genesis, gasLimit);
         });
 
         Command import = new("keystore-import", "Encrypts a raw private key read from standard input into the keystore");
@@ -79,14 +79,14 @@ public static class Program
         return app;
     }
 
-    private static async Task Serve(AttesterOptions options, ISpecProvider specProvider, EezChainRules rules, NativeGenesisSnapshot? genesis)
+    private static async Task Serve(AttesterOptions options, ISpecProvider specProvider, EezChainRules rules, NativeGenesisSnapshot? genesis, ulong gasLimit)
     {
         ILogManager logManager = SimpleConsoleLogManager.Instance;
         PrivateKey key = AttestationKeyStore.Unlock(options.KeyStoreDirectory, options.PasswordFile, options.AttesterAddress, logManager);
         if (options.SkipConsensusLayerCalls) rules = rules.WithoutConsensusLayerCalls();
         EezTxType.RegisterDecoders(rules, TxDecoder.Instance);
         await StreamingProfile.Select(rules).InitializeAsync();
-        EezSettlementContext context = new(options.RollupId, specProvider.ChainId, options.ProofSystem, options.VerificationKey, options.BlockTimeSeconds);
+        EezSettlementContext context = new(options.RollupId, specProvider.ChainId, options.ProofSystem, options.VerificationKey, options.BlockTimeSeconds, gasLimit);
 
         EezAttestationSigner signer = new(key);
         AttestationPipeline pipeline = new(specProvider, context, logManager, rules);

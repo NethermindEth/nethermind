@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Generic;
 using Autofac;
 using Nethermind.Api.Steps;
 using Nethermind.Blockchain;
@@ -29,7 +30,7 @@ using Nethermind.TxPool;
 
 namespace Nethermind.Eez;
 
-public class EezModule(IEezConfig config, EezChainRules rules, EezRollupModule profile) : Module
+public class EezModule(IEezConfig config, EezChainRules rules, EezRollupModule profile, ulong genesisGasLimit) : Module
 {
     internal const string L1RpcClientKey = "Eez.L1";
     internal const string L1TraceRpcClientKey = "Eez.L1Trace";
@@ -93,7 +94,7 @@ public class EezModule(IEezConfig config, EezChainRules rules, EezRollupModule p
             .AddKeyedSingleton<IJsonRpcClient>(L1TraceRpcClientKey, static ctx =>
                 new BasicJsonRpcClient(new Uri(ctx.Resolve<IEezConfig>().L1TraceRpcUrl!), ctx.Resolve<IJsonSerializer>(), ctx.Resolve<ILogManager>()))
             .AddSingleton<EezSettlementContext, ISpecProvider>(specProvider =>
-                new EezSettlementContext(config.RollupId, specProvider.ChainId, Address.Zero, default, config.L2BlockTimeSeconds))
+                new EezSettlementContext(config.RollupId, specProvider.ChainId, Address.Zero, default, config.L2BlockTimeSeconds, genesisGasLimit))
             .AddSingleton<DerivedBlockBuilder>()
             .AddSingleton<IDerivedBlockExecutor, DerivedBlockExecutor>()
             .AddSingleton<IEezL2Engine, EezL2Engine>()
@@ -105,15 +106,37 @@ public class EezModule(IEezConfig config, EezChainRules rules, EezRollupModule p
             .AddSingleton<EezDriver>(static ctx => new EezDriver(ctx.Resolve<EezFollower>(),
                 ctx.Resolve<IEezConfig>() is { SequencerEnabled: true } or { ComposerEnabled: true } ? ctx.Resolve<IEezSequencer>() : null, ctx.Resolve<IEezConfig>(), ctx.Resolve<ITimestamper>(),
                 ctx.Resolve<IProcessExitSource>(), ctx.Resolve<ILogManager>(),
-                ctx.Resolve<IEezConfig>() is { P2PEnabled: true, SequencerEnabled: false } ? ctx.Resolve<EezPeerNetwork>() : null,
-                ctx.Resolve<IEezConfig>() is { P2PEnabled: true, SequencerEnabled: true } ? ctx.Resolve<SequencerHeadPublisher>() : null));
+                ctx.Resolve<IEezConfig>() is { P2PEnabled: true, SequencerEnabled: false } || FollowsComposeLink(ctx.Resolve<IEezConfig>())
+                    ? ctx.Resolve<ISequencerHeadFeed>() : null,
+                SignsHeads(ctx.Resolve<IEezConfig>()) ? ctx.Resolve<SequencerHeadPublisher>() : null));
 
         builder.AddStep(typeof(StartEezDriver));
+
+        if (config.P2PEnabled || SignsHeads(config) || FollowsComposeLink(config))
+        {
+            builder.AddSingleton<SequencerHeadCodec, ISpecProvider>(specProvider => new SequencerHeadCodec(specProvider.ChainId,
+                new Address(config.RegistryAddress!), config.RollupId, new Address(config.SequencerAddress!)));
+        }
+
+        if (SignsHeads(config))
+        {
+            builder.AddSingleton<SequencerHeadPublisher, SequencerHeadCodec, IEnumerable<ISequencerHeadSink>, IBlockTree, ITimestamper, ILogManager>(
+                (codec, sinks, blockTree, clock, logManager) => new SequencerHeadPublisher(codec, PublishToAll([.. sinks]), blockTree,
+                    SequencerHeadPublisher.ReadKey(config.SequencerHeadKeyFile!, new Address(config.SequencerAddress!)), config.RollupId, clock, logManager));
+        }
+
+        if (FollowsComposeLink(config))
+        {
+            builder
+                .AddSingleton<SequencerHeadTracker>()
+                .AddSingleton<IUnsafeHeadSource, SequencerPeerHeadSource>();
+        }
 
         if (config.P2PEnabled)
         {
             builder
                 .AddSingleton<EezPeerNetwork>()
+                .AddSingleton<ISequencerHeadFeed, EezPeerNetwork>(static network => network)
                 .AddSingleton<SequencerHeadTracker, EezPeerNetwork>(static network => network.Tracker)
                 .AddDecorator<INodeSource, EezPeerDiscovery>()
                 .AddSingleton<EezPeerRecordProvider>()
@@ -121,14 +144,13 @@ public class EezModule(IEezConfig config, EezChainRules rules, EezRollupModule p
                     context.Resolve<EezPeerRecordProvider>(TypedParameter.From(inner)));
             if (config.SequencerEnabled)
             {
-                builder.AddSingleton<SequencerHeadPublisher, EezPeerNetwork, IBlockTree, ITimestamper, ILogManager>((peers, blockTree, clock, logManager) =>
-                    new SequencerHeadPublisher(peers.Codec, peers.Publish, blockTree,
-                        SequencerHeadPublisher.ReadKey(config.SequencerHeadKeyFile!, new Address(config.SequencerAddress!)), config.RollupId, clock, logManager));
+                builder.AddSingleton<ISequencerHeadSink, EezPeerNetwork>(static network => network);
             }
             else
             {
                 builder
                     .AddSingleton<SequencerPeerBlocks>()
+                    .Bind<ISequencerAncestry, SequencerPeerBlocks>()
                     .AddSingleton<IUnsafeHeadSource, SequencerPeerHeadSource>();
             }
         }
@@ -146,4 +168,28 @@ public class EezModule(IEezConfig config, EezChainRules rules, EezRollupModule p
         }
     }
 
+    /// <summary>Whether the node signs its heads: a sequencer that publishes them on the overlay or serves composers.</summary>
+    private static bool SignsHeads(IEezConfig config) => config.SequencerEnabled && (config.P2PEnabled || !string.IsNullOrEmpty(config.ComposeListen));
+
+    /// <summary>Whether the node follows the signed heads of the sequencer it composes for.</summary>
+    private static bool FollowsComposeLink(IEezConfig config) => config.ComposerEnabled && !string.IsNullOrEmpty(config.ComposeSequencerUrl);
+
+    /// <summary>Publishes each head to every sink, so one that fails does not keep it from the others.</summary>
+    private static Action<byte[]> PublishToAll(ISequencerHeadSink[] sinks) => message =>
+    {
+        List<Exception>? failures = null;
+        foreach (ISequencerHeadSink sink in sinks)
+        {
+            try
+            {
+                sink.Publish(message);
+            }
+            catch (Exception exception)
+            {
+                (failures ??= []).Add(exception);
+            }
+        }
+
+        if (failures is not null) throw new AggregateException(failures);
+    };
 }

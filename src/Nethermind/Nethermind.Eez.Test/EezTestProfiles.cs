@@ -8,7 +8,8 @@ namespace Nethermind.Eez.Test;
 
 internal static class EezTestProfiles
 {
-    internal static EezModule CreateModule(IEezConfig config, EezChainRules rules) => new(config, rules, CreateProfile(config, rules));
+    internal static EezModule CreateModule(IEezConfig config, EezChainRules rules, ulong genesisGasLimit = EezChainRules.Rollup0BlockGasLimit) =>
+        new(config, rules, CreateProfile(config, rules), genesisGasLimit);
 
     internal static void ValidateRoles(IEezConfig config, EezChainRules rules) => CreateProfile(config, rules).ValidateRoles();
 

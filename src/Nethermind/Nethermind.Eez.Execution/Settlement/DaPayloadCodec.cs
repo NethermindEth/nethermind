@@ -14,8 +14,8 @@ namespace Nethermind.Eez.Execution.Settlement;
 /// <summary>
 /// The EEZ message stream carried in <c>batch.callData</c> (no blobs yet, so the calldata is the whole stream):
 /// the protocol version, one <c>ChainOperation</c> whose opaque operations are the rollup's
-/// <c>native_block_span_v0</c>, then one <c>Initiate</c>, <c>Call</c>, <c>Return</c>, <c>Finish</c> bracket per
-/// action. Stream scalars are little-endian and its <c>bytes</c> lengths are varints that may be padded; span
+/// <c>native_block_span_v0</c>, then one <c>Initiate</c>, (<c>Call</c>, <c>Return</c>)+, <c>Finish</c> bracket per
+/// outbound transaction or inbound call. Stream scalars are little-endian and its <c>bytes</c> lengths are varints that may be padded; span
 /// varints must be minimal and span runs maximal, so a span has exactly one encoding.
 /// </summary>
 public static class DaPayloadCodec
@@ -37,32 +37,61 @@ public static class DaPayloadCodec
         ulong rollupId = reader.UInt64("chain id");
         DaSpan span = DecodeSpan(reader.Bytes("operations", padded: true));
 
-        List<DaAction> actions = [];
-        while (reader.Remaining != 0) actions.Add(DecodeAction(ref reader));
+        List<DaAction[]> brackets = [];
+        while (reader.Remaining != 0) brackets.Add(DecodeBracket(ref reader));
 
-        return new DaPayload(rollupId, span, actions.ToArray());
+        return new DaPayload(rollupId, span, brackets.ToArray());
     }
 
-    /// <exception cref="EezSettlementException">The span is empty or a field exceeds its limit.</exception>
+    /// <exception cref="EezSettlementException">
+    /// The span is empty, a field exceeds its limit, or a bracket holds no call or calls from different rollups.
+    /// </exception>
     public static byte[] Encode(ulong rollupId, IReadOnlyList<DaBlock> blocks,
-        IReadOnlyList<DaAction> actions)
+        IReadOnlyList<IReadOnlyList<DaAction>> brackets)
     {
         List<byte> stream = [StreamVersion, NativeStream.ChainOperation];
         DaWriter.UInt64(stream, rollupId);
         DaWriter.Bytes(stream, EncodeSpan(blocks).ToArray());
-        foreach (DaAction action in actions)
+        foreach (IReadOnlyList<DaAction> bracket in brackets)
         {
-            NativeStream.EncodeMessage(stream, new StreamMessage.Initiate(action.SourceRollupId, default));
-            NativeStream.EncodeMessage(stream, new StreamMessage.Call(action.TargetRollupId, action.SourceAddress, action.TargetAddress,
-                action.Value, action.Gas, action.Data));
-            NativeStream.EncodeMessage(stream, new StreamMessage.Return(action.Success, action.ReturnData));
+            EnsureOneSource(bracket);
+            NativeStream.EncodeMessage(stream, new StreamMessage.Initiate(bracket[0].SourceRollupId, default));
+            foreach (DaAction action in bracket)
+            {
+                if (action.IsStatic)
+                {
+                    if (!action.Value.IsZero) throw Invalid("a static call cannot carry value");
+                    NativeStream.EncodeMessage(stream, new StreamMessage.StaticCall(action.TargetRollupId, action.SourceAddress, action.TargetAddress,
+                        action.Gas, action.Data));
+                }
+                else
+                {
+                    NativeStream.EncodeMessage(stream, new StreamMessage.Call(action.TargetRollupId, action.SourceAddress, action.TargetAddress,
+                        action.Value, action.Gas, action.Data));
+                }
+                NativeStream.EncodeMessage(stream, new StreamMessage.Return(action.Success, action.ReturnData));
+            }
+
             NativeStream.EncodeMessage(stream, new StreamMessage.Finish());
         }
 
         return stream.ToArray();
     }
 
-    private static DaAction DecodeAction(ref DaReader reader)
+    /// <remarks>A <c>Call</c> never encodes its source: the bracket's <c>Initiate</c> names it for every sibling.</remarks>
+    private static void EnsureOneSource(IReadOnlyList<DaAction> bracket)
+    {
+        if (bracket.Count == 0) throw InvalidBracket();
+
+        for (int i = 1; i < bracket.Count; i++)
+        {
+            if (bracket[i].SourceRollupId != bracket[0].SourceRollupId) throw InvalidBracket();
+        }
+
+        static EezSettlementException InvalidBracket() => Invalid("an action bracket must hold at least one call, all from its initiating rollup");
+    }
+
+    private static DaAction[] DecodeBracket(ref DaReader reader)
     {
         reader.Expect(NativeStream.Initiate);
         ulong sourceRollupId = reader.UInt64("initiate chain id");
@@ -71,11 +100,24 @@ public static class DaPayloadCodec
             throw Invalid("the initiating tx data is not empty");
         }
 
-        reader.Expect(NativeStream.Call);
+        byte kind = reader.Byte("message type");
+        List<DaAction> bracket = [];
+        while (kind is NativeStream.Call or NativeStream.StaticCall)
+        {
+            bracket.Add(DecodeCall(ref reader, sourceRollupId, kind == NativeStream.StaticCall));
+            kind = reader.Byte("message type");
+        }
+        if (bracket.Count == 0) throw Invalid($"expected message type {NativeStream.Call} or {NativeStream.StaticCall} to open the action bracket");
+        if (kind != NativeStream.Finish) throw Invalid($"expected message type {NativeStream.Finish}");
+        return bracket.ToArray();
+    }
+
+    private static DaAction DecodeCall(ref DaReader reader, ulong sourceRollupId, bool isStatic)
+    {
         ulong targetRollupId = reader.UInt64("to chain");
         Address sourceAddress = new(reader.Take("from address", Address.Size).ToArray());
         Address targetAddress = new(reader.Take("to address", Address.Size).ToArray());
-        UInt256 value = new(reader.Take("value", 32).Span, isBigEndian: false);
+        UInt256 value = isStatic ? UInt256.Zero : new(reader.Take("value", 32).Span, isBigEndian: false);
         ulong gas = reader.UInt64("gas");
         byte[] data = reader.Bytes("data", padded: true).ToArray();
         bool success = reader.Byte("return message") switch
@@ -85,8 +127,7 @@ public static class DaPayloadCodec
             byte other => throw Invalid($"unknown message type {other}"),
         };
         byte[] returnData = reader.Bytes("return data", padded: true).ToArray();
-        reader.Expect(NativeStream.Finish);
-        return new DaAction(sourceRollupId, targetRollupId, sourceAddress, targetAddress, value, gas, data, success, returnData);
+        return new DaAction(sourceRollupId, targetRollupId, sourceAddress, targetAddress, value, gas, data, success, returnData, isStatic);
     }
 
     private static DaSpan DecodeSpan(ReadOnlyMemory<byte> operations)
@@ -234,11 +275,14 @@ public sealed record DaSpan(int[] TransactionCounts, Address[] Beneficiaries, Re
 /// <summary>One block as a composer publishes it: its beneficiary, its extra data and its transactions not derived from L1.</summary>
 public readonly record struct DaBlock(Address Beneficiary, byte[] ExtraData, IReadOnlyList<byte[]> Transactions);
 
-/// <summary>The DA stream of one batch: the rollup it belongs to, its block span and one action per effect entry.</summary>
-public sealed record DaPayload(ulong RollupId, DaSpan Span, DaAction[] Actions);
+/// <summary>
+/// The DA stream of one batch: the rollup it belongs to, its block span and one action bracket per effect entry. An
+/// outbound bracket holds one action per call of its entry, in call order; an inbound bracket holds its one delivery.
+/// </summary>
+public sealed record DaPayload(ulong RollupId, DaSpan Span, DaAction[][] Actions);
 
 /// <summary>
-/// One cross-chain call as the DA stream publishes it: an <c>Initiate</c>, <c>Call</c>, <c>Return</c> and
+/// One cross-chain call as the DA stream publishes it: a <c>Call</c> and its <c>Return</c> inside an <c>Initiate</c> …
 /// <c>Finish</c> bracket.
 /// </summary>
 public sealed record DaAction(
@@ -250,7 +294,8 @@ public sealed record DaAction(
     ulong Gas,
     byte[] Data,
     bool Success,
-    byte[] ReturnData)
+    byte[] ReturnData,
+    bool IsStatic = false)
 {
     /// <summary>The entry the action stands for, rebuilt the way derivation rebuilds it.</summary>
     public ExecutionEntry ToEntry(ulong rollupId)
@@ -262,7 +307,10 @@ public sealed record DaAction(
             throw new EezSettlementException($"DA action from rollup {SourceRollupId} to rollup {TargetRollupId} does not involve rollup {rollupId}.");
         }
 
-        CrossChainCall call = new(0, false, Gas, SourceAddress, SourceRollupId, TargetAddress, Value, Data);
+        if (IsStatic && (!outbound || !Value.IsZero || !Success))
+            throw new EezSettlementException("A static DA action must be a successful, zero-value outbound call.");
+
+        CrossChainCall call = new(0, IsStatic, Gas, SourceAddress, SourceRollupId, TargetAddress, Value, Data);
         if (outbound) return new ExecutionEntry([], default, [call], [], default, rollupId, Success, ReturnData);
 
         ValueHash256 callHash = CrossChainCallHash.Compute(false, SourceAddress, SourceRollupId, TargetAddress, TargetRollupId, Value, 0, Data);
@@ -278,10 +326,13 @@ public sealed record DaAction(
             throw new EezSettlementException("A DA action needs exactly one call on its entry.");
         }
 
-        if (entry.ExpectedCalls.Length != 0 || call.IsStatic || call.RevertNextNCalls != 0)
+        if (entry.ExpectedCalls.Length != 0 || call.RevertNextNCalls != 0)
         {
-            throw new EezSettlementException("A DA action needs a flat, mutable call without expected calls.");
+            throw new EezSettlementException("A DA action needs a flat call without expected calls.");
         }
+
+        if (call.IsStatic && (call.SourceRollupId != rollupId || !call.Value.IsZero || !entry.Success))
+            throw new EezSettlementException("A static DA action must be a successful, zero-value outbound call.");
 
         ulong targetRollupId = call.SourceRollupId == rollupId ? EezConstants.L1RollupId : rollupId;
         if (call.SourceRollupId != rollupId && entry.DestinationRollupId != rollupId)
@@ -290,7 +341,7 @@ public sealed record DaAction(
         }
 
         return new DaAction(call.SourceRollupId, targetRollupId, call.SourceAddress, call.TargetAddress, call.Value, call.Gas, call.Data,
-            entry.Success, entry.ReturnData);
+            entry.Success, entry.ReturnData, call.IsStatic);
     }
 }
 

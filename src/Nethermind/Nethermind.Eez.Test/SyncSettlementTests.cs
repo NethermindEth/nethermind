@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Linq;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
@@ -36,27 +37,32 @@ public class SyncSettlementTests
     public void RestoreDecoder() => _decoders.Dispose();
 
     [Test]
-    public void BuildTransactions_MixedEffects_LoadsEachOutboundBeforeItsUserThenDeliversInbound()
+    public void BuildTransactions_MixedEffects_LoadsEachOutboundBeforeItsUserThenDeliversInbound([Values(1, 2)] int outboundCalls)
     {
-        SyncSettlementFixture fixture = new();
+        SyncSettlementFixture fixture = new(outboundCalls);
         Transaction load = Decode(fixture.SyncTransactions[0]);
         Transaction delivery = Decode(fixture.SyncTransactions[2]);
         ExecutionTable table = EezCalldata.DecodeLoadExecutionTable(load.Data.Span);
-        ValueHash256 proxy = CrossChainCallHash.Compute(false, L2Contract, RollupId, L1Target, 0, 3, 0, fixture.OutboundCall.Data);
-        Assert.That(fixture.SyncTransactions, Has.Length.EqualTo(3));
+        Assert.That(fixture.SyncTransactions, Has.Length.EqualTo(3), "one load stages every call of its user transaction");
         using IDisposable scope = Assert.EnterMultipleScope();
         Assert.That(fixture.SyncTransactions[1], Is.EqualTo(fixture.UserTransaction), "the user transaction consumes the load right before it");
         Assert.That((load.GetEezSourceHash(), delivery.GetEezSourceHash()), Is.EqualTo((new Hash256(Source.Entry(0)), new Hash256(Source.Entry(1)))),
             "source ordinals run in transaction order");
         Assert.That((load.Value, delivery.Value), Is.EqualTo((UInt256.Zero, (UInt256)7)), "only a delivery carries value");
         Assert.That(load.ChainId, Is.EqualTo(ChainId));
-        Assert.That(table.Entries, Has.Length.EqualTo(1), "one load stages one entry");
-        Assert.That((table.Entries[0].ProxyEntryHash, table.Entries[0].RollingHash), Is.EqualTo((proxy, RollingHash.SeedL2(proxy))),
-            "the staged entry is keyed by the outbound call");
-        Assert.That((table.Entries[0].Success, table.Entries[0].ReturnData), Is.EqualTo((true, fixture.OutboundDaEntry.ReturnData)),
-            "the staged entry returns the L1 result to the user transaction");
-        Assert.That((table.Entries[0].IncomingCalls, table.Entries[0].ExpectedOutgoingCalls, table.StaticEntries), Is.EqualTo((Array.Empty<CrossChainCall>(),
-            Array.Empty<ExpectedCall>(), Array.Empty<L2StaticExecutionEntry>())), "the staged entry re-executes nothing on L2");
+        Assert.That(table.Entries, Has.Length.EqualTo(outboundCalls), "the load stages one row per call");
+        Assert.That(table.StaticEntries, Is.Empty);
+        for (int i = 0; i < table.Entries.Length; i++)
+        {
+            ValueHash256 proxy = fixture.EventCallHashes[i];
+            Assert.That((table.Entries[i].ProxyEntryHash, table.Entries[i].RollingHash), Is.EqualTo((proxy, RollingHash.SeedL2(proxy))),
+                $"row {i} is keyed by the call at its position");
+            Assert.That((table.Entries[i].Success, table.Entries[i].ReturnData), Is.EqualTo((true, fixture.OutboundResults[i])),
+                $"row {i} returns its call's L1 result to the user transaction");
+            Assert.That((table.Entries[i].IncomingCalls, table.Entries[i].ExpectedOutgoingCalls), Is.EqualTo((Array.Empty<CrossChainCall>(),
+                Array.Empty<ExpectedCall>())), $"row {i} re-executes nothing on L2");
+        }
+
         Assert.That(EezCalldata.EncodeEntry(fixture.Observation.DerivedDaEntry), Is.EqualTo(EezCalldata.EncodeEntry(fixture.InboundAction.ToEntry(RollupId))),
             "the delivery re-inspects to the entry derivation rebuilds from its action");
     }
@@ -66,7 +72,7 @@ public class SyncSettlementTests
     {
         SyncSettlementFixture fixture = new();
         ExecutionEntry entry = mutate(asOutbound ? fixture.OutboundDaEntry : fixture.InboundAction.ToEntry(RollupId));
-        Assert.Throws<EezSettlementException>(() => SyncBlock.BuildNativeTransactions(asOutbound ? [(entry, fixture.UserTransaction)] : [], asOutbound ? [] : [entry],
+        Assert.Throws<EezSettlementException>(() => SyncBlock.BuildNativeTransactions(asOutbound ? [([entry], fixture.UserTransaction)] : [], asOutbound ? [] : [entry],
             RollupId, 0, Source));
     }
 
@@ -156,15 +162,16 @@ public class SyncSettlementTests
     }
 
     [Test]
-    public void Inspect_SyncBlock_ObservesTheDeliveryAndTheOutboundEvent()
+    public void Inspect_SyncBlock_ObservesTheDeliveryAndTheOutboundEvent([Values(1, 2)] int outboundCalls)
     {
-        SyncSettlementFixture fixture = new();
+        SyncSettlementFixture fixture = new(outboundCalls);
         SettlingBlock observed = SettlingBlock.Inspect(fixture.Settling, fixture.SettlingReceipts(), RollupId);
         using IDisposable scope = Assert.EnterMultipleScope();
         Assert.That(observed.SystemTransactions, Is.EqualTo(new[] { true, false, true }));
         Assert.That(observed.EffectTransactions, Is.EqualTo(new[] { 1, 2 }));
         Assert.That(observed.InboundCandidates, Is.EqualTo(new[] { new InboundCandidate(2, fixture.Observation, null, false) }).Using<InboundCandidate>(SameCandidate));
-        Assert.That(observed.OutboundEvents, Is.EqualTo(new[] { new OutboundEvent(1, 0, true, EventCallHash, 0) }));
+        Assert.That(observed.OutboundEvents, Is.EqualTo(fixture.EventCallHashes.Select(static (h, i) => new OutboundEvent(1, i, true, h, 0))),
+            "the user transaction emits one event per call, in call order");
     }
 
     [Test]
@@ -242,7 +249,7 @@ public class SyncSettlementTests
         receipts[2].GasUsedTotal = 15_100_000;
         const ulong gasLimit = 30_000_000;
         NativeRollup0Decoder decoder = new();
-        byte[][] bytes = SyncBlock.BuildNativeTransactions([(fixture.OutboundDaEntry, fixture.UserTransaction)],
+        byte[][] bytes = SyncBlock.BuildNativeTransactions([([fixture.OutboundDaEntry], fixture.UserTransaction)],
             [fixture.InboundAction.ToEntry(RollupId)], RollupId, 0, source, receipts, gasLimit);
         Transaction[] transactions = Array.ConvertAll(bytes, encoded => decoder.Decode(encoded, RlpBehaviors.SkipTypedWrapping)!);
         using (Assert.EnterMultipleScope())
@@ -290,9 +297,9 @@ public class SyncSettlementTests
         Assert.That(Assert.Throws<EezSettlementException>(act(new SyncSettlementFixture()).Invoke)!.Failure, Is.EqualTo(failure));
 
     [Test]
-    public void AuthorizeAll_BoundSyncBlock_AuthorizesBothEffectsAndDerivesTheirDaEntries()
+    public void AuthorizeAll_BoundSyncBlock_AuthorizesBothEffectsAndDerivesTheirDaEntries([Values(1, 2)] int outboundCalls)
     {
-        SyncSettlementFixture fixture = new();
+        SyncSettlementFixture fixture = new(outboundCalls);
         (BoundEffect[] effects, SettlingBlock observed) = Bound(fixture);
         AuthorizedInbound[] inbound = InboundDelivery.AuthorizeAll(effects, observed.InboundCandidates, RollupId);
         AuthorizedOutbound[] outbound = OutboundCall.AuthorizeAll(effects, observed.OutboundEvents, observed.SystemTransactions, RollupId);
@@ -301,12 +308,39 @@ public class SyncSettlementTests
         Assert.That((inbound[0].TransactionIndex, inbound[0].Observation.CallHash), Is.EqualTo((2, fixture.Observation.CallHash)));
         Assert.That(outbound, Has.Length.EqualTo(1));
         Assert.That((outbound[0].LoadTransactionIndex, outbound[0].TransactionIndex), Is.EqualTo((0, 1)));
-        Assert.That(EezCalldata.EncodeEntry(outbound[0].BaseDaEntry), Is.EqualTo(EezCalldata.EncodeEntry(fixture.OutboundDaEntry with { ReturnData = [] })),
+        Assert.That(EezCalldata.EncodeEntry(outbound[0].BaseDaEntry), Is.EqualTo(EezCalldata.EncodeEntry(fixture.OutboundBaseDaEntry)),
             "the L1 entry publishes no result, so the DA entry starts without one");
-        Assert.That(RollingHash.CallEnd(outbound[0].PendingRollingHash, true, fixture.OutboundDaEntry.ReturnData), Is.EqualTo(outbound[0].ClaimedRollingHash),
-            "DA's result closes the rolling hash the L1 entry claims");
+        Assert.That(outbound[0].CallHashes, Is.EqualTo(fixture.EventCallHashes), "each call is bound to its event, in call order");
+        Assert.That(outbound[0].RollingHashWith(fixture.OutboundResults), Is.EqualTo(outbound[0].ClaimedRollingHash),
+            "DA's results close the rolling hash the L1 entry claims");
         Assert.DoesNotThrow(() => DaVerification.Verify(fixture.Payload(), fixture.Window, outbound, inbound, ChainId, RollupId, Target, fixture.SettlingReceipts()),
             "the authorized effects are exactly what the DA check consumes");
+    }
+
+    [TestCase(1, 0b1, 0)]
+    [TestCase(3, 0b101, 1)]
+    public void StaticOutboundReads_BindDaAndRebuildTheExecutionTable(int calls, int staticMask, int mutableCalls)
+    {
+        SyncSettlementFixture fixture = new(calls, staticMask);
+        (BoundEffect[] effects, SettlingBlock observed) = Bound(fixture);
+        AuthorizedInbound[] inbound = InboundDelivery.AuthorizeAll(effects, observed.InboundCandidates, RollupId);
+        AuthorizedOutbound[] outbound = OutboundCall.AuthorizeAll(effects, observed.OutboundEvents, observed.SystemTransactions, RollupId);
+        byte[] payload = fixture.Payload();
+        ExecutionTable table = EezCalldata.DecodeLoadExecutionTable(fixture.Settling.Transactions[0].Data.Span);
+        DerivedBlock[] derived = BatchDerivation.Derive(DaPayloadCodec.Decode(payload), new ProducingSlice(0, 2), ChainId, RollupId, L1Parent);
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(observed.OutboundEvents, Has.Length.EqualTo(mutableCalls));
+        Assert.That(table.Entries, Has.Length.EqualTo(mutableCalls));
+        Assert.That(table.StaticEntries.Select(static entry => entry.ExpectedEntryIndex),
+            Is.EqualTo(mutableCalls == 0 ? new UInt256[] { 0 } : new UInt256[] { 0, 1 }));
+        Assert.That(derived[1].Transactions[0], Is.EqualTo(fixture.SyncTransactions[0]));
+        Assert.DoesNotThrow(() => DaVerification.Verify(payload, fixture.Window, outbound, inbound, ChainId, RollupId, Target, fixture.SettlingReceipts()));
+
+        DaAction[][] tampered = fixture.Actions;
+        tampered[0][0] = tampered[0][0] with { ReturnData = [0xff] };
+        Assert.That(Assert.Throws<EezSettlementException>(VerifyPayload(fixture, fixture.Payload(actions: tampered)).Invoke)!.Message,
+            Does.Contain("does not record"));
     }
 
     [TestCase(0, TestName = "AuthorizeAll_UnclaimedDelivery_Throws")]
@@ -360,11 +394,20 @@ public class SyncSettlementTests
         Assert.That(e.PoisonedTransactionIndex, Is.EqualTo(poisoned), "only a missing, malformed or gas-carrying event lets the composer evict the call");
     }
 
+    [TestCaseSource(nameof(SiblingRejections))]
+    public void Rejection_OfSiblingCalls_NamesTheBrokenRule(Func<SyncSettlementFixture, Action> act, string rule, int? poisoned)
+    {
+        EezSettlementException e = Assert.Throws<EezSettlementException>(act(new SyncSettlementFixture(outboundCalls: 2)).Invoke)!;
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(e.Message, Does.Contain(rule));
+        Assert.That(e.PoisonedTransactionIndex, Is.EqualTo(poisoned), "only a missing event lets the composer evict the transaction");
+    }
+
     [Test]
     public void Verify_DaResultTheRollingHashDoesNotRecord_Throws()
     {
         SyncSettlementFixture fixture = new();
-        byte[] payload = fixture.Payload(actions: [DaAction.FromEntry(fixture.OutboundDaEntry with { ReturnData = [0xcd] }, RollupId), fixture.InboundAction]);
+        byte[] payload = fixture.Payload(actions: [[DaAction.FromEntry(fixture.OutboundDaEntry with { ReturnData = [0xcd] }, RollupId)], [fixture.InboundAction]]);
         Assert.That(Assert.Throws<EezSettlementException>(VerifyPayload(fixture, payload).Invoke)!.Message,
             Does.Contain("does not record"), "only the result the L1 entry's rolling hash records may be published for the call");
     }
@@ -436,9 +479,9 @@ public class SyncSettlementTests
             (BoundEffect[] effects, _) = Bound(f);
             return () => OutboundCall.AuthorizeAll([effects[0] with { TransactionIndex = 0 }], [new OutboundEvent(0, 0, true, EventCallHash, 0)], [false], RollupId);
         }, "no system load"),
-        Case("MissingAction", static f => VerifyPayload(f, f.Payload(actions: [f.Actions[0]])), "carries 1 actions"),
+        Case("MissingAction", static f => VerifyPayload(f, f.Payload(actions: [f.Actions[0]])), "carries 1 action brackets"),
         Case("ActionsSwapped", static f => VerifyPayload(f, f.Payload(actions: [f.Actions[1], f.Actions[0]])), "does not record"),
-        Case("ActionClaimsOtherResult", static f => VerifyPayload(f, f.Payload(actions: [f.Actions[0], f.InboundAction with { ReturnData = [0xcd] }])), "does not rebuild"),
+        Case("ActionClaimsOtherResult", static f => VerifyPayload(f, f.Payload(actions: [f.Actions[0], [f.InboundAction with { ReturnData = [0xcd] }]])), "does not rebuild"),
         Case("UserTransactionOmitted", static f => VerifyPayload(f, f.Payload(settlingPublished: [])), "publishes 0 transactions"),
         Case("SystemTransactionsPublished", static f => VerifyPayload(f, f.Payload(settlingPublished: f.SyncTransactions)), "publishes 3 transactions"),
         Case("OtherUserTransaction", static f => VerifyPayload(f, f.Payload(settlingPublished: [f.PrecedingTransaction])), "does not publish transaction 1"),
@@ -460,8 +503,8 @@ public class SyncSettlementTests
             AuthorizedOutbound valid = f.Outbound[0];
             ExecutionEntry failed = valid.BaseDaEntry with { Success = false };
             AuthorizedOutbound[] outbound =
-                [valid with { BaseDaEntry = failed, ClaimedRollingHash = RollingHash.CallEnd(valid.PendingRollingHash, false, f.OutboundDaEntry.ReturnData) }];
-            byte[] payload = f.Payload(actions: [DaAction.FromEntry(failed with { ReturnData = f.OutboundDaEntry.ReturnData }, RollupId), f.InboundAction]);
+                [valid with { BaseDaEntry = failed, ClaimedRollingHash = RollingHash.CallEnd(RollingHash.CallBegin(valid.PendingRollingHash, EventCallHash), false, f.OutboundDaEntry.ReturnData) }];
+            byte[] payload = f.Payload(actions: [[DaAction.FromEntry(failed with { ReturnData = f.OutboundDaEntry.ReturnData }, RollupId)], [f.InboundAction]]);
             return () => DaVerification.Verify(payload, f.Window, outbound, f.Inbound, ChainId, RollupId, Target, f.SettlingReceipts());
         }, EezSettlementFailure.InternalInvariant),
         Case("Verify_DaForAnotherRollup_IsInvalidDaPayload", static f => VerifyPayload(f, DaPayloadCodec.Encode(RollupId + 1, [new DaBlock(Beneficiary, [], [])], [])),
@@ -482,6 +525,36 @@ public class SyncSettlementTests
         new((Func<SyncSettlementFixture, (Block, TxReceipt[])>)(static f => (f.PrecedingBlock, [new TxReceipt { Logs = [] }])), false)
             { TestName = "EnsureNoEffects_OrdinaryBlock_Passes" },
     ];
+
+    private static TestCaseData[] SiblingRejections()
+    {
+        return
+        [
+            Sibling("AuthorizeAll_MissingSecondEvent_PoisonsTheTransaction", static f => AuthorizeWithEvents(f, static e => e[..1]), "no event at transaction 1 for call 1", 1),
+            Sibling("AuthorizeAll_ExtraEvent_IsUnclaimed", static f => AuthorizeWithEvents(f, static e => [.. e, e[^1] with { LogIndex = 2 }]), "claimed by no outbound entry"),
+            Sibling("AuthorizeAll_EventsOutOfCallOrder_Throws", static f => AuthorizeWithEvents(f, static e => [e[1] with { LogIndex = 0 }, e[0] with { LogIndex = 1 }]),
+                "different call"),
+            Sibling("Verify_BracketMissingACall_Throws", static f => VerifyPayload(f, f.Payload(actions: [f.Actions[0][..1], f.Actions[1]])),
+                "carries 1 calls, but its entry executes 2"),
+            Sibling("Verify_SiblingResultsSwapped_Throws", static f => VerifyPayload(f, f.Payload(actions:
+                [[f.Actions[0][0] with { ReturnData = f.OutboundResults[1] }, f.Actions[0][1] with { ReturnData = f.OutboundResults[0] }], f.Actions[1]])), "does not record"),
+            Sibling("Verify_SiblingsSplitIntoTwoBrackets_Throws", static f => VerifyPayload(f, f.Payload(actions: [[f.Actions[0][0]], [f.Actions[0][1]], f.Actions[1]])),
+                "carries 3 action brackets"),
+            Sibling("Verify_InboundBracketWithTwoCalls_Throws", static f => VerifyPayload(f, f.Payload(actions: [f.Actions[0], [f.InboundAction, f.InboundAction]])),
+                "a delivery is one call"),
+            Sibling("Derive_InboundBracketWithTwoCalls_Throws", static f => () => BatchDerivation.Derive(
+                DaPayloadCodec.Decode(f.Payload(actions: [f.Actions[0], [f.InboundAction, f.InboundAction]])), new ProducingSlice(0, 2), ChainId, RollupId, L1Parent),
+                "a delivery is one call"),
+        ];
+
+        static TestCaseData Sibling(string name, Func<SyncSettlementFixture, Action> act, string rule, int? poisoned = null) => new(act, rule, poisoned) { TestName = name };
+    }
+
+    private static Action AuthorizeWithEvents(SyncSettlementFixture fixture, Func<OutboundEvent[], OutboundEvent[]> events)
+    {
+        (BoundEffect[] effects, SettlingBlock observed) = Bound(fixture);
+        return () => OutboundCall.AuthorizeAll(effects, events(observed.OutboundEvents), observed.SystemTransactions, RollupId);
+    }
 
     private static (BoundEffect[] Effects, SettlingBlock Observed) Bound(SyncSettlementFixture fixture)
     {

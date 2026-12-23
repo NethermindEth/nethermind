@@ -43,7 +43,7 @@ public class Rollup0SequencerTests
     }
 
     [Test]
-    public async Task Advance_BeforeTheSlotIsComposed_ProducesOneLiveBlockPerTick()
+    public async Task Advance_BeforeTheFirstSyncTrigger_WaitsForTheTrigger()
     {
         Rollup0Sequencer sequencer = Sequencer();
         EezL1Block anchor = Anchor(secondsAfterGenesis: 0);
@@ -51,13 +51,13 @@ public class Rollup0SequencerTests
         _clock.Add(TimeSpan.FromSeconds(2));
         await sequencer.Advance(_heads, anchor, CancellationToken.None);
         using IDisposable scope = Assert.EnterMultipleScope();
-        Assert.That(_heads.Head.Number, Is.EqualTo(2), "a Live block each L2 block time, on the clock");
+        Assert.That(_heads.Head.Number, Is.Zero);
         Assert.That(_composer.Calls, Is.Empty, "nothing is composed before the proof window opens");
     }
 
     /// <summary>
     /// The slot anchored at L1 block 10, the genesis's L1 timestamp, has its Sync block at height 6:
-    /// 1. at 8 s the missing four Live blocks and the Future block are produced;
+    /// 1. at 8 s the five blocks before Sync are produced;
     /// 2. the Sync block is composed pinned to L1 block 11 at its timestamp.
     /// </summary>
     [Test]
@@ -66,7 +66,7 @@ public class Rollup0SequencerTests
         Rollup0Sequencer sequencer = Sequencer();
         EezL1Block anchor = Anchor(secondsAfterGenesis: 0);
         await sequencer.Advance(_heads, anchor, CancellationToken.None);
-        Assert.That(_heads.Head.Number, Is.EqualTo(1), "precondition: the first tick produced one Live block");
+        Assert.That(_heads.Head.Number, Is.Zero, "the first trigger establishes the slot grid");
         _clock.Add(TimeSpan.FromSeconds(8));
         await sequencer.Advance(_heads, anchor, CancellationToken.None);
         Assert.That(_composer.Calls, Has.Count.EqualTo(1), "one Sync block for the slot");
@@ -75,6 +75,36 @@ public class Rollup0SequencerTests
         Assert.That((parent.Number, parent.Timestamp), Is.EqualTo((5UL, _genesisTimestamp + 10)), "the Live blocks still missing and the Future block before it");
         Assert.That(plan, Is.EqualTo(SlotPlan.Steady(new BundleTarget(11, _genesisTimestamp + 12), 10)),
             "pinned to the next L1 block, whose timestamp the Sync block carries, with the anchor as what the follower has read");
+        Assert.That(_blocks.Asks, Is.EqualTo(new BlockAsk[]
+        {
+            new(false, TimeSpan.FromMilliseconds(114)), new(false, TimeSpan.FromMilliseconds(133)),
+            new(false, TimeSpan.FromMilliseconds(160)), new(false, TimeSpan.FromMilliseconds(200)),
+            new(true, TimeSpan.FromMilliseconds(266)),
+        }), "the 800 ms to the compose deadline, shared by the blocks still to come with the Sync block counting twice");
+    }
+
+    [Test]
+    public async Task Advance_AfterTheFirstTrigger_UsesChildTimestampsAndLeavesMissedSyncEmpty()
+    {
+        Rollup0Sequencer sequencer = Sequencer();
+        EezL1Block anchor = Anchor(secondsAfterGenesis: 0);
+        _clock.Add(TimeSpan.FromSeconds(8));
+        await sequencer.Advance(_heads, anchor, CancellationToken.None);
+        Assert.That(_heads.Head.Number, Is.EqualTo(6UL));
+
+        _clock.Add(TimeSpan.FromMilliseconds(5_999));
+        await sequencer.Advance(_heads, anchor, CancellationToken.None);
+        Assert.That(_heads.Head.Number, Is.EqualTo(6UL), "the next Live block is not due at 13.999 s");
+        _clock.Add(TimeSpan.FromMilliseconds(1));
+        await sequencer.Advance(_heads, anchor, CancellationToken.None);
+        Assert.That(_heads.Head.Number, Is.EqualTo(7UL));
+
+        _clock.Add(TimeSpan.FromSeconds(10));
+        for (int i = 0; i < 5; i++)
+            await sequencer.Advance(_heads, anchor, CancellationToken.None);
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(_heads.Head.Number, Is.EqualTo(12UL));
+        Assert.That(_composer.Calls[^1].Plan.Mode, Is.EqualTo(SyncSlotMode.Empty));
     }
 
     [Test]

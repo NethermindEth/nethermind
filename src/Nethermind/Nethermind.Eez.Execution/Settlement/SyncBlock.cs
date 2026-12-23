@@ -13,20 +13,23 @@ using Nethermind.Serialization.Rlp;
 namespace Nethermind.Eez.Execution.Settlement;
 
 /// <summary>
-/// The canonical transactions of a Sync block, rebuilt from its effect entries: for each outbound call a
-/// <c>loadExecutionTable</c> system transaction followed by the user transaction that consumes it, then one
-/// <c>executeIncomingCrossChainCall</c> system transaction per inbound call. Each load replaces the execution
-/// table and resets its cursor, so every user transaction runs before the next load.
+/// The canonical transactions of a Sync block, rebuilt from its effect entries: for each outbound transaction a
+/// <c>loadExecutionTable</c> system transaction with one row per call, followed by the user transaction that consumes
+/// it, then one <c>executeIncomingCrossChainCall</c> system transaction per inbound call. Each load replaces the
+/// execution table and resets its cursor, so every user transaction runs before the next load.
 /// </summary>
 public static class SyncBlock
 {
-    /// <param name="outbound">Each outbound entry, as its DA sidecar carries it, and the user transaction that consumes it.</param>
-    internal static byte[][] BuildNativeTransactions(IReadOnlyList<(ExecutionEntry Entry, byte[] UserTransaction)> outbound, IReadOnlyList<ExecutionEntry> inbound,
+    /// <param name="outbound">
+    /// Each outbound transaction's calls, one entry each in call order as their DA sidecars carry them, and the user
+    /// transaction that consumes them.
+    /// </param>
+    internal static byte[][] BuildNativeTransactions(IReadOnlyList<(ExecutionEntry[] Group, byte[] UserTransaction)> outbound, IReadOnlyList<ExecutionEntry> inbound,
         ulong rollupId, ulong firstOrdinal, NativeLiveSource source, TxReceipt[]? receipts = null, ulong gasLimit = 0)
     {
         foreach (ExecutionEntry entry in inbound)
         {
-            EnsureLowerable(entry, "inbound");
+            EnsureLowerable(entry, outbound: false);
             if (entry.DestinationRollupId != rollupId || entry.Calls.Length != 1)
             {
                 throw new EezSettlementException($"An inbound entry must deliver exactly one call to rollup {rollupId}.");
@@ -35,18 +38,34 @@ public static class SyncBlock
 
         List<byte[]> transactions = [with(2 * outbound.Count + inbound.Count)];
         ulong next = firstOrdinal;
-        foreach ((ExecutionEntry entry, byte[] userTransaction) in outbound)
+        foreach ((ExecutionEntry[] group, byte[] userTransaction) in outbound)
         {
-            EnsureLowerable(entry, "outbound");
-            if (entry.Calls is not [{ } call])
+            if (group.Length == 0) throw new EezSettlementException("An outbound transaction must make at least one call.");
+
+            int staticCount = 0;
+            foreach (ExecutionEntry entry in group)
+                if (entry.Calls is [{ IsStatic: true }]) staticCount++;
+
+            L2ExecutionEntry[] rows = new L2ExecutionEntry[group.Length - staticCount];
+            L2StaticExecutionEntry[] staticRows = staticCount == 0 ? [] : new L2StaticExecutionEntry[staticCount];
+            int nextMutable = 0, nextStatic = 0;
+            foreach (ExecutionEntry entry in group)
             {
-                throw new EezSettlementException("An outbound entry must carry exactly one call.");
+                EnsureLowerable(entry, outbound: true);
+                if (entry.Calls is not [{ } call])
+                {
+                    throw new EezSettlementException("An outbound entry must carry exactly one call.");
+                }
+
+                ValueHash256 proxy = CrossChainCallHash.Compute(call.IsStatic, call.SourceAddress, rollupId, call.TargetAddress, EezConstants.L1RollupId,
+                    call.Value, 0, call.Data);
+                if (call.IsStatic)
+                    staticRows[nextStatic++] = new L2StaticExecutionEntry((UInt256)nextMutable, proxy, [], default, true, entry.ReturnData);
+                else
+                    rows[nextMutable++] = new L2ExecutionEntry(proxy, [], [], RollingHash.SeedL2(proxy), true, entry.ReturnData);
             }
 
-            ValueHash256 proxy = CrossChainCallHash.Compute(false, call.SourceAddress, rollupId, call.TargetAddress, EezConstants.L1RollupId,
-                call.Value, 0, call.Data);
-            L2ExecutionEntry table = new(proxy, [], [], RollingHash.SeedL2(proxy), true, entry.ReturnData);
-            transactions.Add(Encode(UInt256.Zero, EezCalldata.EncodeLoadExecutionTable(new ExecutionTable([table], []))));
+            transactions.Add(Encode(UInt256.Zero, EezCalldata.EncodeLoadExecutionTable(new ExecutionTable(rows, staticRows))));
             transactions.Add(userTransaction);
         }
 
@@ -105,8 +124,9 @@ public static class SyncBlock
         return bytes;
     }
 
-    private static void EnsureLowerable(ExecutionEntry entry, string direction)
+    private static void EnsureLowerable(ExecutionEntry entry, bool outbound)
     {
+        string direction = outbound ? "outbound" : "inbound";
         if (entry.Calls.Length > 1)
         {
             throw new EezSettlementException($"An {direction} entry with {entry.Calls.Length} calls is not supported.");
@@ -117,9 +137,14 @@ public static class SyncBlock
             throw new EezSettlementException($"An {direction} entry must succeed and expect no calls.");
         }
 
-        if (entry.Calls is [{ IsStatic: true } or { RevertNextNCalls: > 0 } or { Gas: > 0 }])
+        if (entry.Calls is [{ RevertNextNCalls: > 0 } or { Gas: > 0 }])
         {
-            throw new EezSettlementException($"An {direction} entry must carry a flat, mutable call without gas.");
+            throw new EezSettlementException($"An {direction} entry must carry a flat call without gas.");
+        }
+
+        if (entry.Calls is [{ IsStatic: true } call] && (!outbound || !call.Value.IsZero))
+        {
+            throw new EezSettlementException("A static entry must be an outbound call without value.");
         }
     }
 }

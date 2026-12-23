@@ -236,7 +236,7 @@ public partial class RollupXGenesisTests
         Directory.CreateDirectory(directory.Path);
         string chainPath = Path.Combine(directory.Path, "l2.json");
         File.Copy(StatelessFixtures.PathOf(ChiadoDeployment, "genesis.json"), chainPath);
-        (ISpecProvider specs, EezChainRules rules, NativeGenesisSnapshot? genesis) = ChainConfigLoader.LoadProfile(chainPath);
+        (ISpecProvider specs, EezChainRules rules, NativeGenesisSnapshot? genesis, _) = ChainConfigLoader.LoadProfile(chainPath);
         if (mutation == "wrong-chain") specs = StatelessFixtures.ReadSpecProvider(StatelessFixtures.Window84, "chain-config.json");
         using JsonDocument expected = ChiadoJson("profile.json");
         ValueHash256 network = new(expected.RootElement.GetProperty("networkProfileHash").GetString()!);

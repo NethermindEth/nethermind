@@ -25,6 +25,7 @@ using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Modules;
 using Nethermind.Crypto;
+using Nethermind.Eez.Compose;
 using Nethermind.Eez.Config;
 using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Settlement;
@@ -92,10 +93,12 @@ public class EezModuleTests
             .AddModule(new TestNethermindModule())
             .AddSingleton<IEezConfig>(config)
             .AddSingleton(Substitute.For<IEngineRpcModule>())
-            .AddModule(EezTestProfiles.CreateModule(config, EezChainRules.Rollup0))
+            .AddModule(EezTestProfiles.CreateModule(config, EezChainRules.Rollup0, genesisGasLimit: 29_000_000))
             .Build();
-        Assert.That(container.Resolve<EezFollower>(), Is.Not.Null, "the follower and everything it drives resolve");
         using IDerivedBlockSession session = container.Resolve<IDerivedBlockExecutor>().BeginSession();
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(container.Resolve<EezFollower>(), Is.Not.Null, "the follower and everything it drives resolve");
+        Assert.That(container.Resolve<EezSettlementContext>().GasLimit, Is.EqualTo(29_000_000UL));
         Assert.That(session, Is.Not.Null, "a derived block session opens its own processing scope with the strict executor");
     }
 
@@ -267,6 +270,52 @@ public class EezModuleTests
         Assert.That(container.Resolve<EezDriver>().Publishes, Is.True, "the driver enables the head publisher once the follower is caught up");
     }
 
+    [Test]
+    public void Resolve_SequencerServingComposers_SignsHeadsForThemAndTakesItsLiveBlocksFromThem()
+    {
+        using IContainer container = SequencerContainer(Result.Success, TempFile(TestItem.PrivateKeyB.ToString()), composeListen: "127.0.0.1:0");
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(container.Resolve<ILiveBlockSource>(), Is.InstanceOf<ComposedLiveBlocks>(), "the pool builds a block only when no composer's is taken");
+        Assert.That(container.Resolve<ISequencerHeadSink>(), Is.SameAs(container.Resolve<ComposeHub>()), "the heads go to the composers, not to an overlay");
+        Assert.That(container.IsRegistered<EezPeerNetwork>(), Is.False);
+        Assert.That(container.Resolve<EezDriver>().Publishes, Is.True);
+        Assert.That(container.IsRegistered<ComposeServer>(), Is.True);
+    }
+
+    [Test]
+    public void Resolve_Rollup0Composer_FollowsTheLinkAndAnswersTickets()
+    {
+        EezConfig config = new()
+        {
+            FollowerEnabled = true,
+            ComposerEnabled = true,
+            L1RpcUrl = "http://127.0.0.1:8545",
+            L1ChainId = 3151908,
+            RegistryAddress = "0x5fbdb2315678afecb367f032d93f642f64180aa3",
+            RegistryDeployBlock = 1,
+            RollupId = 2,
+            SequencerAddress = TestItem.PrivateKeyB.Address.ToString(),
+            ComposeSequencerUrl = "http://127.0.0.1:50051",
+        };
+        using IContainer container = new ContainerBuilder()
+            .AddModule(new TestNethermindModule())
+            .AddSingleton<IEezConfig>(config)
+            .AddSingleton(Substitute.For<IEngineRpcModule>())
+            .AddSingleton(Resolver())
+            .AddModule(EezTestProfiles.CreateModule(config, EezChainRules.Rollup0))
+            .AddSingleton(new ComposeConfig(2, 1, Core.Crypto.Keccak.Zero, TestItem.AddressA, TestItem.AddressB, 12_000, 2_000, Core.Crypto.Keccak.Zero, ComposeConfig.BlockRules, null))
+            .Build();
+        ComposeLink link = container.Resolve<ComposeLink>();
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(container.Resolve<IEezSequencer>(), Is.InstanceOf<ComposeTicketAnswerer>());
+        Assert.That(container.Resolve<EezDriver>().Sequences, Is.True, "the driver answers the tickets after the follower");
+        Assert.That(container.Resolve<EezDriver>().Publishes, Is.False);
+        Assert.That(container.Resolve<IUnsafeHeadSource>(), Is.InstanceOf<SequencerPeerHeadSource>(), "the composer imports the sequencer's heads");
+        Assert.That(container.Resolve<ISequencerAncestry>(), Is.SameAs(link), "and reads their ancestors over the link");
+        Assert.That(container.Resolve<ISequencerHeadFeed>(), Is.SameAs(link));
+        Assert.That(container.IsRegistered<EezPeerNetwork>(), Is.False);
+    }
+
     /// <summary>The Rollup0 attesters, as the module builds them, against the attester endpoint executing captured window 84.</summary>
     [Test]
     [CancelAfter(60_000)]
@@ -293,7 +342,7 @@ public class EezModuleTests
         return path;
     }
 
-    private IContainer SequencerContainer(Result opened, string? headKeyFile = null, string? prover = null)
+    private IContainer SequencerContainer(Result opened, string? headKeyFile = null, string? prover = null, string? composeListen = null)
     {
         EezConfig config = new()
         {
@@ -307,9 +356,10 @@ public class EezModuleTests
             Provers = [prover ?? "http://127.0.0.1:50061=0x70997970c51812dc3a010c7d01b50e0d17dc79c8=0xe7f1725e7734ce288f8367e1bb143e90bb3f0512"],
             PosterAddress = TestItem.PrivateKeyA.Address.ToString(),
             PosterPasswordFile = TempFile("poster"),
-            P2PEnabled = headKeyFile is not null,
+            P2PEnabled = headKeyFile is not null && composeListen is null,
             SequencerHeadKeyFile = headKeyFile,
             SequencerAddress = TestItem.PrivateKeyB.Address.ToString(),
+            ComposeListen = composeListen,
         };
         IKeyStore keyStore = Substitute.For<IKeyStore>();
         keyStore.GetProtectedKey(TestItem.PrivateKeyA.Address, Arg.Any<SecureString>())

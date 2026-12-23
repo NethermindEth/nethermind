@@ -116,24 +116,50 @@ public class SettlementChecksTests
         (ExecutionEntry entry, RollupUpdate update) = mutate(valid, validUpdate);
         CrossChainCall call = valid.Calls[0];
         ValueHash256 eventHash = CrossChainCallHash.Compute(false, call.SourceAddress, RollupId, call.TargetAddress, 0, call.Value, eventCallGas, call.Data);
-        AssertRule(() => OutboundCall.Authorize(entry, update, eventHash, eventCallGas, RollupId), rule);
+        AssertRule(() => OutboundCall.Authorize(entry, update, [new OutboundEvent(1, 0, true, eventHash, eventCallGas)], RollupId), rule);
     }
 
     [Test]
     public void AuthorizeOutbound_ValidCall_LeavesTheResultToDa()
     {
         ExecutionEntry entry = OutboundEntry(L2Contract, out RollupUpdate update, out ValueHash256 callHash);
-        (ExecutionEntry baseDaEntry, ValueHash256 pending) = OutboundCall.Authorize(entry, update, callHash, 0, RollupId);
+        (ExecutionEntry baseDaEntry, ValueHash256 pending, ValueHash256[] callHashes) =
+            OutboundCall.Authorize(entry, update, [new OutboundEvent(1, 0, true, callHash, 0)], RollupId);
         using IDisposable scope = Assert.EnterMultipleScope();
         Assert.That(baseDaEntry, Is.EqualTo(entry with { RollupUpdates = [], RollingHash = default }), "the DA entry drops the updates and the L1 rolling hash");
-        Assert.That(RollingHash.CallEnd(pending, true, PublishedResult), Is.EqualTo(entry.RollingHash), "the call's end, closed with DA's result, is the claimed rolling hash");
+        Assert.That(RollingHash.CallEnd(RollingHash.CallBegin(pending, callHashes[0]), true, PublishedResult), Is.EqualTo(entry.RollingHash),
+            "the call's end, closed with DA's result, is the claimed rolling hash");
     }
 
     [Test]
     public void AuthorizeOutbound_SystemAddressAsSource_Throws()
     {
         ExecutionEntry entry = OutboundEntry(Address.SystemUser, out RollupUpdate update, out ValueHash256 callHash);
-        Assert.That(Assert.Throws<EezSettlementException>(() => OutboundCall.Authorize(entry, update, callHash, 0, RollupId))!.Message, Does.Contain("system address"));
+        Assert.That(Assert.Throws<EezSettlementException>(() => OutboundCall.Authorize(entry, update, [new OutboundEvent(1, 0, true, callHash, 0)], RollupId))!.Message,
+            Does.Contain("system address"));
+    }
+
+    [TestCaseSource(nameof(SiblingCallClaims))]
+    public void Authorize_OutboundClaimWithSiblingCalls_BindsEachCallToItsEvent(
+        Func<ExecutionEntry, RollupUpdate, OutboundEvent[], (ExecutionEntry, RollupUpdate, OutboundEvent[])> mutate, string? rule)
+    {
+        (ExecutionEntry entry, RollupUpdate update, OutboundEvent[] events) = mutate(SiblingEntry(out RollupUpdate valid, out OutboundEvent[] validEvents), valid, validEvents);
+        AssertRule(() => OutboundCall.Authorize(entry, update, events, RollupId), rule);
+    }
+
+    [Test]
+    public void AuthorizeOutbound_SiblingCalls_LeaveEachResultToDaInCallOrder()
+    {
+        ExecutionEntry entry = SiblingEntry(out RollupUpdate update, out OutboundEvent[] events);
+        (ExecutionEntry baseDaEntry, ValueHash256 pending, ValueHash256[] callHashes) = OutboundCall.Authorize(entry, update, events, RollupId);
+        AuthorizedOutbound authorized = new(0, 1, baseDaEntry, pending, callHashes, entry.RollingHash);
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(callHashes, Is.EqualTo(Array.ConvertAll(events, static e => e.CallHash)), "each call is bound to the event at its position");
+        Assert.That(authorized.RollingHashWith(SiblingResults), Is.EqualTo(entry.RollingHash), "each call's begin and DA result fold in call order");
+        Assert.That(authorized.RollingHashWith([SiblingResults[1], SiblingResults[0]]), Is.Not.EqualTo(entry.RollingHash), "the results are bound to their calls");
+        Assert.That(EezCalldata.EncodeEntry(authorized.DaEntry(1, SiblingResults[1])),
+            Is.EqualTo(EezCalldata.EncodeEntry(baseDaEntry with { Calls = [entry.Calls[1]], ReturnData = SiblingResults[1] })),
+            "each call's DA sidecar carries only that call and its result");
     }
 
     [Test]
@@ -220,9 +246,11 @@ public class SettlementChecksTests
             new TestCaseData(anchor with { ProxyEntryHash = Word(7) }) { ExpectedResult = EntryShape.Inbound, TestName = "Inbound" },
             new TestCaseData(anchor with { ProxyEntryHash = Word(7), Calls = [flat] }) { ExpectedResult = EntryShape.Invalid, TestName = "InboundWithCalls" },
             new TestCaseData(anchor with { Calls = [flat] }) { ExpectedResult = EntryShape.Outbound, TestName = "Outbound" },
-            new TestCaseData(anchor with { Calls = [flat, flat] }) { ExpectedResult = EntryShape.Invalid, TestName = "OutboundWithTwoCalls" },
+            new TestCaseData(anchor with { Calls = [flat, flat] }) { ExpectedResult = EntryShape.Outbound, TestName = "OutboundWithSiblingCalls" },
+            new TestCaseData(anchor with { Calls = [flat, flat with { Gas = 1 }] }) { ExpectedResult = EntryShape.Invalid, TestName = "OutboundWithASiblingCallWithGas" },
             new TestCaseData(anchor with { Calls = [flat with { RevertNextNCalls = 1 }] }) { ExpectedResult = EntryShape.Invalid, TestName = "OutboundRevertingNext" },
-            new TestCaseData(anchor with { Calls = [flat with { IsStatic = true }] }) { ExpectedResult = EntryShape.Invalid, TestName = "OutboundStatic" },
+            new TestCaseData(anchor with { Calls = [flat with { IsStatic = true, Value = UInt256.Zero }] }) { ExpectedResult = EntryShape.Outbound, TestName = "OutboundStatic" },
+            new TestCaseData(anchor with { Calls = [flat with { IsStatic = true, Value = UInt256.One }] }) { ExpectedResult = EntryShape.Invalid, TestName = "OutboundStaticWithValue" },
             new TestCaseData(anchor with { Calls = [flat with { Gas = 1 }] }) { ExpectedResult = EntryShape.Invalid, TestName = "OutboundWithGas" },
         ];
     }
@@ -271,12 +299,27 @@ public class SettlementChecksTests
         OutboundClaim(static (e, u) => (e with { DestinationRollupId = 2 }, u), 0, "must target rollup", "OtherRollup"),
         OutboundClaim(static (e, u) => (e with { Calls = [e.Calls[0] with { SourceRollupId = 2 }] }, u), 0, "must come from rollup", "CallFromOtherRollup"),
         OutboundClaim(static (e, u) => (e with { Calls = [e.Calls[0] with { Data = [9] }] }, u), 0, "different call", "OtherCall"),
-        OutboundClaim(static (e, u) => (e with { Calls = [] }, u), 0, "exactly one call", "NoCall"),
-        OutboundClaim(static (e, u) => (e with { ReturnData = [0xcd] }, u), 0, "no return data", "ResultOnL1"),
+        OutboundClaim(static (e, u) => (e with { Calls = [] }, u), 0, "one call per emitted event", "NoCall"),        OutboundClaim(static (e, u) => (e with { ReturnData = [0xcd] }, u), 0, "no return data", "ResultOnL1"),
         OutboundClaim(static (e, u) => (e with { Success = false }, u), 0, "must succeed", "Failed"),
         OutboundClaim(static (e, u) => (e, u with { EtherDelta = new Int256.Int256(3) }), 0, "debited", "CreditedInsteadOfDebited"),
         OutboundClaim(static (e, u) => (e, u with { EtherDelta = Int256.Int256.Zero }), 0, "debited", "NotDebited"),
     ];
+
+    private static TestCaseData[] SiblingCallClaims() =>
+    [
+        SiblingClaim(static (e, u, v) => (e, u, v), null, "Valid"),
+        SiblingClaim(static (e, u, v) => (e, u, [v[1], v[0]]), "different call", "EventsOutOfCallOrder"),
+        SiblingClaim(static (e, u, v) => (e, u, v[..1]), "one call per emitted event", "MissingEvent"),
+        SiblingClaim(static (e, u, v) => (e, u, [.. v, v[1]]), "one call per emitted event", "ExtraEvent"),
+        SiblingClaim(static (e, u, v) => (e, u with { EtherDelta = new Int256.Int256(-3) }, v), "debited", "DebitsOnlyTheFirstCall"),
+        SiblingClaim(static (e, u, v) => (e with { Calls = [e.Calls[0], e.Calls[1] with { SourceAddress = Address.SystemUser }] }, u,
+            [v[0], v[1] with { CallHash = CrossChainCallHash.Compute(false, Address.SystemUser, RollupId, L1Target, 0, 4, 0, [6]) }]), "system address",
+            "SystemAddressMakesASiblingCall"),
+        SiblingClaim(static (e, u, v) => (e, u, [v[0], v[1] with { CallGas = 1 }]), "without gas", "SiblingEventWithGas"),
+    ];
+
+    private static TestCaseData SiblingClaim(Func<ExecutionEntry, RollupUpdate, OutboundEvent[], (ExecutionEntry, RollupUpdate, OutboundEvent[])> mutate, string? rule,
+        string name) => new(mutate, rule) { TestName = name };
 
     private static TestCaseData[] BadBindings() =>
     [
@@ -339,6 +382,26 @@ public class SettlementChecksTests
         callHash = CrossChainCallHash.Compute(false, source, RollupId, L1Sender, 0, 3, 0, call.Data);
         ValueHash256 rolling = RollingHash.CallEnd(RollingHash.CallBegin(RollingHash.SeedL1(update, default), callHash), true, PublishedResult);
         return new ExecutionEntry([update], default, [call], [], rolling, RollupId, true, []);
+    }
+
+    /// <summary>The results DA publishes for <see cref="SiblingEntry"/>'s calls, one per call.</summary>
+    private static readonly byte[][] SiblingResults = [[0xe1], [0xe2]];
+
+    /// <summary>An outbound entry executing the two calls one L2 transaction made, with the event each call emitted.</summary>
+    private static ExecutionEntry SiblingEntry(out RollupUpdate update, out OutboundEvent[] events)
+    {
+        CrossChainCall[] calls = [new(0, false, 0, L2Contract, RollupId, L1Sender, 3, [4, 5]), new(0, false, 0, L2Contract, RollupId, L1Target, 4, [6])];
+        update = Update(1, 2) with { EtherDelta = new Int256.Int256(-7) };
+        events = new OutboundEvent[calls.Length];
+        ValueHash256 rolling = RollingHash.SeedL1(update, default);
+        for (int i = 0; i < calls.Length; i++)
+        {
+            ValueHash256 callHash = CrossChainCallHash.Compute(false, L2Contract, RollupId, calls[i].TargetAddress, 0, calls[i].Value, 0, calls[i].Data);
+            events[i] = new OutboundEvent(1, i, true, callHash, 0);
+            rolling = RollingHash.CallEnd(RollingHash.CallBegin(rolling, callHash), true, SiblingResults[i]);
+        }
+
+        return new ExecutionEntry([update], default, calls, [], rolling, RollupId, true, []);
     }
 
     private static IncomingCrossChainCall WithInner(IncomingCrossChainCall call, CrossChainCall inner) =>
