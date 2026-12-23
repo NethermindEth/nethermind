@@ -93,9 +93,10 @@ jobs:
             elif [ -f "$project.Test/$project.Test.csproj" ]; then
               tests["$project.Test"]=1
             else
-              fail "find a test project for $project"
+              echo "No $project.Test; relying on the originally failing test projects" >> "$GITHUB_STEP_SUMMARY"
             fi
           done < "$RUNNER_TEMP/projects"
+          [ "${#tests[@]}" -gt 0 ] || fail "find a test project"
           for test in "${!tests[@]}"; do
             dotnet test --project "$test/$test.csproj" -c release || fail "test $test"
           done
