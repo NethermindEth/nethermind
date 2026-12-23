@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.IO.Pipelines;
 using System.Linq;
+using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -914,8 +915,19 @@ public partial class DebugRpcModuleTests
             // shows: charged beside the second, the third fails, and the block stops before the fourth is traced.
             using (CancellationTokenSource flushExpiry = new(TimeSpan.FromSeconds(10)))
             {
-                ReadResult flushed = await pipe.Reader.ReadAsync(flushExpiry.Token);
+                ReadResult flushed;
+                try
+                {
+                    flushed = await pipe.Reader.ReadAsync(flushExpiry.Token);
+                }
+                catch (OperationCanceledException) when (flushExpiry.IsCancellationRequested)
+                {
+                    throw new AssertionException("precondition: the response flushes the first two traces");
+                }
+
+                string flushedText = Encoding.UTF8.GetString(flushed.Buffer);
                 pipe.Reader.AdvanceTo(flushed.Buffer.Start);
+                Assert.That(flushedText, Does.Contain(block.Transactions[1].Hash!.ToString()), "precondition: the first flush holds the second trace");
             }
 
             overlap.HeldMayStart.Set();
