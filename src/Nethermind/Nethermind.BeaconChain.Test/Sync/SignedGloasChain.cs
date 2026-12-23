@@ -33,7 +33,7 @@ internal sealed class SignedGloasChain(IBeaconStateHasher? hasher = null)
     public BeaconChainSpec Spec { get; init; } = ForkCrossingChain.Instance.Spec;
 
     /// <summary>A chain whose nodes opt out of EIP-8560, so Gloas attester slashings still take effect.</summary>
-    public static SignedGloasChain WithAttesterSlashings() => new() { Spec = ForkCrossingChain.Instance.Spec with { DisableAttesterSlashings = false } };
+    public static SignedGloasChain WithAttesterSlashings() => new() { Spec = ForkCrossingChain.Instance.Spec with { EnforceEip8560 = false } };
 
     /// <summary>Copy the shared anchor so importer mutation cannot contaminate other cases.</summary>
     public BeaconStateFulu AnchorState { get; } = ForkCrossingChain.Instance.AnchorState.Clone();

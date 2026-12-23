@@ -416,7 +416,7 @@ public class NetworkEntryFuzzTests
         columns.Start(static _ => Substitute.For<ITopic>(), GloasDigest, [.. Enumerable.Range(0, (int)Eip7594DasConstants.DataColumnSidecarSubnetCount).Select(static i => (ulong)i)]);
         columns.SubscribeDigest(FuluDigest);
         // EIP-8560 would ignore every attester slashing before its other checks run.
-        GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia with { DisableAttesterSlashings = false }, clock, store, status);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia with { EnforceEip8560 = false }, clock, store, status);
         return (new GossipMessageValidator(router, columns, Sepolia, clock), router, columns);
     }
 

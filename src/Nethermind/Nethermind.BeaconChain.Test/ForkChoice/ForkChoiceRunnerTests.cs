@@ -1190,7 +1190,7 @@ public class ForkChoiceRunnerTests
         ForkCrossingChain chain = ForkCrossingChain.Instance;
         PubkeyCache pubkeys = new();
         pubkeys.Build(chain.AnchorState.Validators!);
-        ForkChoiceRunner runner = TickToSlot(new ForkChoiceRunner(chain.Spec with { DisableAttesterSlashings = enforced }, chain.AnchorState, chain.AnchorBlock, chain, pubkeys, chain),
+        ForkChoiceRunner runner = TickToSlot(new ForkChoiceRunner(chain.Spec with { EnforceEip8560 = enforced }, chain.AnchorState, chain.AnchorBlock, chain, pubkeys, chain),
             GloasTestFixtures.BoundarySlot + 1);
         SignedBeaconBlockGloas.Decode(SignedBeaconBlockGloas.Encode(chain.First.Block), out SignedBeaconBlockGloas block);
         block.Message!.Body!.AttesterSlashings = [GossipMessageValidatorTests.GloasSlashing([1, 2], [2, 3], secondSource: 2, secondTarget: 3)];

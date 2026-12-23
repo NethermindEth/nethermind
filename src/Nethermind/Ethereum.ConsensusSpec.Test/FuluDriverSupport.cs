@@ -35,12 +35,12 @@ public static class FuluDriverSupport
         ElectraForkEpoch = 0,
         FuluForkEpoch = 0,
         GloasForkVersion = [7, 0, 0, 1],
-        DisableAttesterSlashings = false, // the pinned vectors predate EIP-8560 (consensus-specs v1.7.1)
+        EnforceEip8560 = false, // the pinned vectors predate EIP-8560 (consensus-specs v1.7.1)
     };
 #else
     internal const ConsensusPreset CompiledPreset = ConsensusPreset.Mainnet;
     // The pinned vectors predate EIP-8560 (consensus-specs v1.7.1).
-    internal static BeaconChainSpec DefaultSpec { get; } = BeaconChainSpec.Mainnet with { DisableAttesterSlashings = false };
+    internal static BeaconChainSpec DefaultSpec { get; } = BeaconChainSpec.Mainnet with { EnforceEip8560 = false };
 #endif
 
     internal static BeaconChainSpec FuluSpec { get; } = TransitionSpec(Presets.FarFutureEpoch);
