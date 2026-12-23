@@ -584,6 +584,7 @@ public class VirtualMachineTests : VirtualMachineTestsBase
     [TestCase(23_000_000UL, MainnetSpecProvider.PragueBlockTimestamp)]
     [TestCase(25_000_000UL, MainnetSpecProvider.OsakaBlockTimestamp)]
     [TestCase(25_000_000UL, MainnetSpecProvider.BPO2BlockTimestamp)]
+    [TestCase(25_000_000UL, MainnetSpecProvider.AmsterdamBlockTimestamp)]
     [TestCase(20_000_000UL, 99UL, true)]
     [TestCase(20_000_000UL, 100UL, true)]
     public unsafe void Warm_up_populates_the_processing_specs_opcode_tables(ulong number, ulong timestamp, bool customSchedule = false)

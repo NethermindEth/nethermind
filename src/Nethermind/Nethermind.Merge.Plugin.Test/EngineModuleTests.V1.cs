@@ -3684,7 +3684,15 @@ public partial class EngineModuleTests
 
             nameof(IEngineRpcModule.engine_getPayloadV5),
             nameof(IEngineRpcModule.engine_getBlobsV2),
-            nameof(IEngineRpcModule.engine_getBlobsV3)
+            nameof(IEngineRpcModule.engine_getBlobsV3),
+
+            nameof(IEngineRpcModule.engine_getPayloadV6),
+            nameof(IEngineRpcModule.engine_newPayloadV5),
+            nameof(IEngineRpcModule.engine_forkchoiceUpdatedV4),
+            nameof(IEngineRpcModule.engine_getPayloadBodiesByHashV2),
+            nameof(IEngineRpcModule.engine_getPayloadBodiesByRangeV2),
+            nameof(IEngineRpcModule.engine_newPayloadWithWitnessV5),
+            nameof(IEngineRpcModule.engine_getBlobsV4)
         ];
         Assert.That(result, Is.EquivalentTo(expectedMethods));
     }
