@@ -20,7 +20,7 @@ namespace Nethermind.Xdc.Test.ModuleTests;
 
 internal class XdcTestBlockchainTests
 {
-    private XdcTestBlockchain _blockchain;
+    private XdcTestBlockchain _blockchain = null!;
 
     [SetUp]
     public async Task Setup() =>

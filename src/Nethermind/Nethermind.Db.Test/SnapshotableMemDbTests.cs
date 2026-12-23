@@ -22,7 +22,7 @@ namespace Nethermind.Db.Test
         {
             SnapshotableMemDb memDb = new();
             memDb.Set(TestItem.KeccakA, _sampleValue);
-            byte[] retrievedBytes = memDb.Get(TestItem.KeccakA);
+            byte[] retrievedBytes = memDb.Get(TestItem.KeccakA)!;
             Assert.That(retrievedBytes, Is.EqualTo(_sampleValue));
         }
 
@@ -44,7 +44,7 @@ namespace Nethermind.Db.Test
             IKeyValueStoreSnapshot snapshot = memDb.CreateSnapshot();
             Assert.That(snapshot, Is.Not.Null);
 
-            byte[] value = snapshot.Get(TestItem.KeccakA);
+            byte[] value = snapshot.Get(TestItem.KeccakA)!;
             Assert.That(value, Is.EqualTo(_sampleValue));
 
             snapshot.Dispose();
@@ -63,10 +63,10 @@ namespace Nethermind.Db.Test
             memDb.Set(TestItem.KeccakB, _sampleValue2);
 
             // Snapshot should see old values
-            byte[] valueA = snapshot.Get(TestItem.KeccakA);
+            byte[] valueA = snapshot.Get(TestItem.KeccakA)!;
             Assert.That(valueA, Is.EqualTo(_sampleValue));
 
-            byte[] valueB = snapshot.Get(TestItem.KeccakB);
+            byte[]? valueB = snapshot.Get(TestItem.KeccakB);
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(valueB, Is.Null);
@@ -397,7 +397,7 @@ namespace Nethermind.Db.Test
                 batch.Set(TestItem.KeccakA, _sampleValue);
             }
 
-            byte[] retrieved = memDb.Get(TestItem.KeccakA);
+            byte[] retrieved = memDb.Get(TestItem.KeccakA)!;
             Assert.That(retrieved, Is.EqualTo(_sampleValue));
         }
 

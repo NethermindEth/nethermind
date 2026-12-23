@@ -135,7 +135,7 @@ namespace Nethermind.Consensus.AuRa
             (ulong, Address, byte[])[] rewriteBytecodeTimestamp = [.. specParam.RewriteBytecodeTimestampParsed];
             if (rewriteBytecode?.Count > 0 || rewriteBytecodeTimestamp.Length > 0)
             {
-                builder.AddSingleton(new ContractRewriter(rewriteBytecode, rewriteBytecodeTimestamp));
+                builder.AddSingleton(new ContractRewriter(rewriteBytecode!, rewriteBytecodeTimestamp));
             }
 
             if (Rlp.GetDecoder<ValidatorInfo>() is null) Rlp.RegisterDecoder(typeof(ValidatorInfo), new ValidatorInfoDecoder());
@@ -149,7 +149,7 @@ namespace Nethermind.Consensus.AuRa
             ILogManager logManager = ctx.Resolve<ILogManager>();
 
             // This has to be different object than the _processingReadOnlyTransactionProcessorSource as this is in separate thread
-            TxPriorityContract txPriorityContract = txAuRaFilterBuilders.CreateTxPrioritySources();
+            TxPriorityContract? txPriorityContract = txAuRaFilterBuilders.CreateTxPrioritySources();
             TxPriorityContract.LocalDataSource? localDataSource = ctx.Resolve<AuraStatefulComponents>().TxPriorityContractLocalDataSource;
 
             ReportTxPriorityRules(logManager, txPriorityContract, localDataSource);

@@ -29,8 +29,8 @@ public class KzgPointEvaluationPrecompileTests
     [TestCaseSource(nameof(OutputTests))]
     public bool Test_PointEvaluationPrecompile_Produces_Correct_Outputs(byte[] input)
     {
-        (ReadOnlyMemory<byte> output, bool success) = KzgPointEvaluationPrecompile.Instance.Run(input, Cancun.Instance);
-        Assert.That(output, Is.SequenceEqualTo(success ? _predefinedSuccessAnswer : _predefinedFailureAnswer));
+        (byte[]? output, bool success) = KzgPointEvaluationPrecompile.Instance.Run(input, Cancun.Instance);
+        Assert.That(output ?? [], Is.EqualTo(success ? _predefinedSuccessAnswer : _predefinedFailureAnswer));
         return success;
     }
 

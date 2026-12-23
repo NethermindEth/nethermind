@@ -129,7 +129,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
         [Test]
         public void Cannot_init_if_sync_server_head_is_not_set()
         {
-            _syncManager.Head.Returns((BlockHeader)null);
+            _syncManager.Head.Returns((BlockHeader?)null);
             Assert.Throws<InvalidOperationException>(() => _handler.Init());
         }
 
@@ -546,19 +546,19 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
                     blocks.Add(Build.A.Block.WithTransactions(transactions).WithParent(blocks[^1]).TestObject);
                 }
 
-                ServeBlock(blocks[^1].Hash, blocks[^1]);
+                ServeBlock(blocks[^1].Hash!, blocks[^1]);
             }
 
-            using GetBlockBodiesMessage msg = new(blocks.Select(block => block.Hash).ToArray());
+            using GetBlockBodiesMessage msg = new(blocks.Select(block => block.Hash!).ToArray());
 
-            BlockBodiesMessage response = null;
+            BlockBodiesMessage? response = null;
             _session.When(session => session.DeliverMessage(Arg.Any<BlockBodiesMessage>())).Do((call) => response = (BlockBodiesMessage)call[0]);
 
             HandleIncomingStatusMessage();
             HandleZeroMessage(msg, Eth62MessageCode.GetBlockBodies);
 
             Assert.That(response, Is.Not.Null);
-            Assert.That(response.Bodies.Count, Is.EqualTo(SoftLimitTestHelper.CountBlocksWithinSoftLimit(blocks)));
+            Assert.That(response!.Bodies!.Count, Is.EqualTo(SoftLimitTestHelper.CountBlocksWithinSoftLimit(blocks)));
             response.Dispose();
         }
 
@@ -732,7 +732,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
             IByteBuffer malformedTransactionsPacket = Unpooled.WrappedBuffer([0xc1, 0xc0]);
 
             HandleIncomingStatusMessage();
-            RlpReaderException exception = Assert.Throws<RlpReaderException>(() => HandleZeroMessage(malformedTransactionsPacket, Eth62MessageCode.Transactions));
+            RlpReaderException exception = Assert.Throws<RlpReaderException>(() => HandleZeroMessage(malformedTransactionsPacket, Eth62MessageCode.Transactions))!;
 
             ZeroNettyP2PHandler zeroNettyP2PHandler = new(_session, LimboLogs.Instance);
             zeroNettyP2PHandler.ExceptionCaught(Substitute.For<IChannelHandlerContext>(), exception!);
@@ -1015,7 +1015,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
             HandleZeroMessage(msg4, Eth62MessageCode.BlockBodies);
             await getTask;
 
-            Assert.That(getMsg.BlockHashes.Count, Is.EqualTo(4));
+            Assert.That(getMsg!.BlockHashes.Count, Is.EqualTo(4));
 
             getTask = ((ISyncPeer)_handler).GetBlockBodies(requests, CancellationToken.None).AddResultTo(_disposables);
             HandleZeroMessage(largeMsg, Eth62MessageCode.BlockBodies);

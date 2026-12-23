@@ -156,7 +156,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V65
             MempoolTransaction tx = Build.A.Transaction.WithData(new byte[1024]).SignedAndResolved().MempoolTestObject;
             int sizeOfOneTx = tx.GetLength();
             int numberOfTxsInOneMsg = TransactionsMessage.MaxPacketSize / sizeOfOneTx;
-            _transactionPool.TryGetPendingTransaction(Arg.Any<ValueHash256>(), out Arg.Any<MempoolTransaction>())
+            _transactionPool.TryGetPendingTransaction(Arg.Any<ValueHash256>(), out Arg.Any<MempoolTransaction?>())
                 .Returns(x =>
                 {
                     x[1] = tx;
@@ -173,7 +173,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V65
             MempoolTransaction tx = Build.A.Transaction.WithData(new byte[dataSize]).SignedAndResolved().MempoolTestObject;
             int sizeOfOneTx = tx.GetLength();
             int numberOfTxsInOneMsg = Math.Min(Math.Max(TransactionsMessage.MaxPacketSize / sizeOfOneTx, 1), 256);
-            _transactionPool.TryGetPendingTransaction(Arg.Any<ValueHash256>(), out Arg.Any<MempoolTransaction>())
+            _transactionPool.TryGetPendingTransaction(Arg.Any<ValueHash256>(), out Arg.Any<MempoolTransaction?>())
                 .Returns(x =>
                 {
                     x[1] = tx;
@@ -189,7 +189,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V65
         public async Task should_serve_at_most_256_unique_pooled_transaction_hashes_per_request()
         {
             MempoolTransaction tx = Build.A.Transaction.SignedAndResolved().MempoolTestObject;
-            _transactionPool.TryGetPendingTransaction(Arg.Any<ValueHash256>(), out Arg.Any<MempoolTransaction>())
+            _transactionPool.TryGetPendingTransaction(Arg.Any<ValueHash256>(), out Arg.Any<MempoolTransaction?>())
                 .Returns(x =>
                 {
                     x[1] = tx;
@@ -209,14 +209,14 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V65
             using PooledTransactionsMessage response = await _handler.FulfillPooledTransactionsRequest(request, CancellationToken.None);
 
             Assert.That(response.Transactions.Count, Is.EqualTo(256));
-            _transactionPool.Received(256).TryGetPendingTransaction(Arg.Any<ValueHash256>(), out Arg.Any<MempoolTransaction>());
+            _transactionPool.Received(256).TryGetPendingTransaction(Arg.Any<ValueHash256>(), out Arg.Any<MempoolTransaction?>());
         }
 
         [Test]
         public async Task should_not_retain_response_hashes_between_requests([Values] bool cancelFirst)
         {
             MempoolTransaction tx = Build.A.Transaction.SignedAndResolved().MempoolTestObject;
-            _transactionPool.TryGetPendingTransaction(Arg.Any<ValueHash256>(), out Arg.Any<MempoolTransaction>())
+            _transactionPool.TryGetPendingTransaction(Arg.Any<ValueHash256>(), out Arg.Any<MempoolTransaction?>())
                 .Returns(x => { x[1] = tx; return true; });
             using GetPooledTransactionsMessage request = new(new[] { TestItem.KeccakA, TestItem.KeccakA }.Select(static h => h.ValueHash256).ToArray().ToPooledList());
             using (PooledTransactionsMessage first = await _handler.FulfillPooledTransactionsRequest(
@@ -235,7 +235,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V65
         {
             Hash256[] hashes = GenerateHashes(257);
             MempoolTransaction tx = Build.A.Transaction.SignedAndResolved().MempoolTestObject;
-            _transactionPool.TryGetPendingTransaction(Arg.Any<ValueHash256>(), out Arg.Any<MempoolTransaction>())
+            _transactionPool.TryGetPendingTransaction(Arg.Any<ValueHash256>(), out Arg.Any<MempoolTransaction?>())
                 .Returns(x =>
                 {
                     bool found = x.ArgAt<ValueHash256>(0) == hashes[^1];
@@ -248,7 +248,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V65
 
             Assert.That(response.Transactions, Has.Count.EqualTo(1));
             Assert.That(response.Transactions[0].Transaction, Is.SameAs(tx.Transaction));
-            _transactionPool.Received(257).TryGetPendingTransaction(Arg.Any<ValueHash256>(), out Arg.Any<MempoolTransaction>());
+            _transactionPool.Received(257).TryGetPendingTransaction(Arg.Any<ValueHash256>(), out Arg.Any<MempoolTransaction?>());
         }
 
         [Test]

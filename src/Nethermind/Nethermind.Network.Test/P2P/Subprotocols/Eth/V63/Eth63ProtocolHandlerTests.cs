@@ -64,14 +64,14 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V63
                 .When(session => session.DeliverMessage(Arg.Any<GetReceiptsMessage>()))
                 .Do(info => request = (GetReceiptsMessage)info[0]);
 
-            Task<IOwnedReadOnlyList<TxReceipt[]>> task = _ctx.ProtocolHandler.GetReceipts(
+            Task<IOwnedReadOnlyList<TxReceipt[]?>> task = _ctx.ProtocolHandler.GetReceipts(
                 Enumerable.Repeat(Keccak.Zero, count).ToArray(),
                 CancellationToken.None);
 
             int requested = request!.Hashes.Count;
             _ctx.ProtocolHandler.HandleMessage(ReceiptsPacket(requested, 100));
 
-            using IOwnedReadOnlyList<TxReceipt[]> result = await task;
+            using IOwnedReadOnlyList<TxReceipt[]?> result = await task;
             Assert.That(result, Has.Count.EqualTo(requested));
         }
 
@@ -90,7 +90,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V63
                 .When(session => session.DeliverMessage(Arg.Any<GetReceiptsMessage>()))
                 .Do(info => receiptsMessage = (GetReceiptsMessage)info[0]);
 
-            Task<IOwnedReadOnlyList<TxReceipt[]>> receiptsTask = _ctx.ProtocolHandler
+            Task<IOwnedReadOnlyList<TxReceipt[]?>> receiptsTask = _ctx.ProtocolHandler
                 .GetReceipts(RepeatPooled(Keccak.Zero, count), CancellationToken.None)
                 .AddResultTo(_disposables);
 
@@ -117,7 +117,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V63
             await receiptsTask;
 
             Assert.That(receiptsMessage?.Hashes?.Count, Is.EqualTo(8));
-            receiptsMessage.Dispose();
+            receiptsMessage!.Dispose();
         }
 
         [Test]
@@ -125,7 +125,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V63
             [Values] bool exceedsCount, [Values] bool bounded)
         {
             const int count = 3;
-            Task<IOwnedReadOnlyList<TxReceipt[]>> task = _ctx.ProtocolHandler.GetReceipts([Keccak.Zero], new[] { bounded ? count : -1 }, CancellationToken.None);
+            Task<IOwnedReadOnlyList<TxReceipt[]?>> task = _ctx.ProtocolHandler.GetReceipts([Keccak.Zero], new[] { bounded ? count : -1 }, CancellationToken.None);
 
             if (exceedsCount && bounded)
             {
@@ -136,7 +136,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V63
             int delivered = count + (exceedsCount ? 1 : 0);
             _ctx.ProtocolHandler.HandleMessage(ReceiptsPacket(1, delivered));
 
-            using IOwnedReadOnlyList<TxReceipt[]> result = await task;
+            using IOwnedReadOnlyList<TxReceipt[]?> result = await task;
             Assert.That(result[0], Has.Length.EqualTo(delivered));
         }
 
@@ -145,7 +145,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V63
 
         private Packet ReceiptsPacket(int blocks, int receiptsPerBlock) =>
             new("eth", Eth63MessageCode.Receipts, _ctx._receiptMessageSerializer.SerializeToArray(
-                new(RepeatPooled(Enumerable.Repeat(Build.A.Receipt.WithAllFieldsFilled.TestObject, receiptsPerBlock).ToArray(), blocks))));
+                new(RepeatPooled<TxReceipt[]?>(Enumerable.Repeat(Build.A.Receipt.WithAllFieldsFilled.TestObject, receiptsPerBlock).ToArray(), blocks))));
 
         [Test]
         public void Should_not_exceed_soft_message_size_limit_for_receipts()
@@ -245,7 +245,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V63
             _ctx.ProtocolHandler.HandleMessage(getReceiptsPacket);
 
             Assert.That(response, Is.Not.Null);
-            return response;
+            return response!;
         }
 
         private class Context

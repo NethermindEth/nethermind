@@ -123,10 +123,9 @@ namespace Nethermind.Consensus.AuRa.InitializationSteps
         public TxPriorityContract? CreateTxPrioritySources()
         {
             Address.TryParse(auraConfig.TxPriorityContractAddress, out Address? txPriorityContractAddress);
-            bool usesTxPriorityContract = txPriorityContractAddress is not null;
 
             TxPriorityContract? txPriorityContract = null;
-            if (usesTxPriorityContract)
+            if (txPriorityContractAddress is not null)
             {
                 txPriorityContract = new TxPriorityContract(txPriorityContractAddress, readOnlyTxProcessingEnvFactory.Create());
             }

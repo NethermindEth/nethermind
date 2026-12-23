@@ -9,13 +9,13 @@ namespace Ethereum.Test.Base
 {
     public class GeneralStateTestEnvJson
     {
-        public Address CurrentCoinbase { get; set; }
+        public Address CurrentCoinbase { get; set; } = null!;
         public UInt256 CurrentDifficulty { get; set; }
         public ulong CurrentGasLimit { get; set; }
         public ulong CurrentNumber { get; set; }
         public ulong CurrentTimestamp { get; set; }
         public UInt256? CurrentBaseFee { get; set; }
-        public Hash256 PreviousHash { get; set; }
+        public Hash256 PreviousHash { get; set; } = null!;
         public Hash256? CurrentRandom { get; set; }
         public Hash256? CurrentBeaconRoot { get; set; }
         public Hash256? CurrentWithdrawalsRoot { get; set; }

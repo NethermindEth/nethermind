@@ -23,17 +23,17 @@ namespace Nethermind.AuRa.Test
 {
     public class AuRaSealValidatorTests
     {
-        private AuRaSealValidator _sealValidator;
-        private AuRaChainSpecEngineParameters _auRaParameters;
-        private IAuRaStepCalculator _auRaStepCalculator;
-        private ILogManager _logManager;
-        private IWallet _wallet;
-        private Address _address;
-        private IEthereumEcdsa _ethereumEcdsa;
+        private AuRaSealValidator _sealValidator = null!;
+        private AuRaChainSpecEngineParameters _auRaParameters = null!;
+        private IAuRaStepCalculator _auRaStepCalculator = null!;
+        private ILogManager _logManager = null!;
+        private IWallet _wallet = null!;
+        private Address _address = null!;
+        private IEthereumEcdsa _ethereumEcdsa = null!;
         private static ulong _currentStep;
-        private IReportingValidator _reportingValidator;
-        private IBlockTree _blockTree;
-        private IValidSealerStrategy _validSealerStrategy;
+        private IReportingValidator _reportingValidator = null!;
+        private IBlockTree _blockTree = null!;
+        private IValidSealerStrategy _validSealerStrategy = null!;
 
         private const ulong StepDuration = 5;
         private const ulong NowSeconds = 1_000_000;
@@ -133,7 +133,7 @@ namespace Nethermind.AuRa.Test
                 TestCaseData GetTestCaseData(
                     BlockHeaderBuilder parent,
                     BlockHeaderBuilder block,
-                    Action<AuRaChainSpecEngineParameters> paramAction = null,
+                    Action<AuRaChainSpecEngineParameters>? paramAction = null,
                     Repeat repeat = Repeat.No,
                     bool parentIsHead = true,
                     bool isValidSealer = true) =>
@@ -141,7 +141,7 @@ namespace Nethermind.AuRa.Test
 
 
                 yield return GetTestCaseData(GetParentBlock(), GetBlock().WithTimestamp(NowSeconds + 15 + 4 * StepDuration))
-                    .Returns((true, (object)null)).SetName("Timestamp ahead within the step drift.").SetCategory("ValidParams");
+                    .Returns((true, (object?)null)).SetName("Timestamp ahead within the step drift.").SetCategory("ValidParams");
 
                 yield return GetTestCaseData(GetParentBlock(), GetBlock().WithTimestamp(NowSeconds + 16 + 4 * StepDuration))
                     .Returns((false, IReportingValidator.BenignCause.FutureBlock)).SetName("Future timestamp.").SetCategory("ValidParams");
@@ -150,10 +150,10 @@ namespace Nethermind.AuRa.Test
                     .Returns((false, IReportingValidator.BenignCause.FutureBlock)).SetName("Largest timestamp.").SetCategory("ValidParams");
 
                 yield return GetTestCaseData(GetParentBlock(), GetBlock())
-                    .Returns((true, (object)null)).SetName("General valid.").SetCategory("ValidParams");
+                    .Returns((true, (object?)null)).SetName("General valid.").SetCategory("ValidParams");
 
                 yield return GetTestCaseData(GetParentBlock(), GetBlock().WithAura(step, null))
-                    .Returns((false, (object)null)).SetName("Missing AuRaSignature").SetCategory("ValidParams");
+                    .Returns((false, (object?)null)).SetName("Missing AuRaSignature").SetCategory("ValidParams");
 
                 yield return GetTestCaseData(GetParentBlock(), GetBlock().WithAura(parentStep, []))
                     .Returns((false, IReportingValidator.MaliciousCause.DuplicateStep)).SetName("Duplicate block.").SetCategory("ValidParams");
@@ -168,42 +168,42 @@ namespace Nethermind.AuRa.Test
                     .Returns((false, IReportingValidator.BenignCause.SkippedStep)).SetName("Skipped steps.").SetCategory("ValidParams");
 
                 yield return GetTestCaseData(GetParentBlock(), GetBlock().WithDifficulty(AuraDifficultyCalculator.MaxDifficulty))
-                    .Returns((false, (object)null)).SetName("Difficulty too large.").SetCategory("ValidParams");
+                    .Returns((false, (object?)null)).SetName("Difficulty too large.").SetCategory("ValidParams");
 
                 yield return GetTestCaseData(GetParentBlock(), GetBlock().WithDifficulty(1000))
-                    .Returns((false, (object)null)).SetName("Wrong difficulty.").SetCategory("ValidParams");
+                    .Returns((false, (object?)null)).SetName("Wrong difficulty.").SetCategory("ValidParams");
 
                 yield return GetTestCaseData(GetParentBlock(), GetBlock().WithDifficulty(1000), a => a.ValidateScoreTransition = 100)
-                    .Returns((true, (object)null)).SetName("Skip difficulty validation due to ValidateScoreTransition.").SetCategory("ValidParams");
+                    .Returns((true, (object?)null)).SetName("Skip difficulty validation due to ValidateScoreTransition.").SetCategory("ValidParams");
 
                 yield return GetTestCaseData(GetParentBlock(), GetBlock().WithAura(parentStep - 1, []), a => a.ValidateScoreTransition = a.ValidateStepTransition = 100)
-                    .Returns((true, (object)null)).SetName("Skip step validation due to ValidateStepTransition.").SetCategory("ValidParams");
+                    .Returns((true, (object?)null)).SetName("Skip step validation due to ValidateStepTransition.").SetCategory("ValidParams");
 
                 yield return GetTestCaseData(GetParentBlock(), GetBlock(), repeat: Repeat.Yes)
-                    .Returns((true, (object)null)).SetName("Same block twice.").SetCategory("ValidParams");
+                    .Returns((true, (object?)null)).SetName("Same block twice.").SetCategory("ValidParams");
 
                 yield return GetTestCaseData(GetParentBlock(), GetBlock(), repeat: Repeat.YesChangeHash)
                     .Returns((true, IReportingValidator.MaliciousCause.SiblingBlocksInSameStep)).SetName("Sibling in same step.").SetCategory("ValidParams");
 
                 yield return GetTestCaseData(GetParentBlock(), GetBlock(), parentIsHead: false, isValidSealer: false)
-                    .Returns((true, (object)null)).SetName("Cannot validate sealer").SetCategory("ValidParams");
+                    .Returns((true, (object?)null)).SetName("Cannot validate sealer").SetCategory("ValidParams");
 
                 yield return GetTestCaseData(GetParentBlock(), GetBlock(), parentIsHead: true, isValidSealer: false)
-                    .Returns((false, (object)null)).SetName("Wrong sealer").SetCategory("ValidParams");
+                    .Returns((false, (object?)null)).SetName("Wrong sealer").SetCategory("ValidParams");
             }
         }
 
         [TestCaseSource(nameof(ValidateParamsTests))]
-        public (bool, object) validate_params(BlockHeader parentBlock, BlockHeader block, Action<AuRaChainSpecEngineParameters> modifyParameters, Repeat repeat, bool parentIsHead, bool isValidSealer)
+        public (bool, object?) validate_params(BlockHeader parentBlock, BlockHeader block, Action<AuRaChainSpecEngineParameters> modifyParameters, Repeat repeat, bool parentIsHead, bool isValidSealer)
         {
             _blockTree.Head.Returns(parentIsHead ? new Block(parentBlock) : new Block(Build.A.BlockHeader.WithNumber(parentBlock.Number - 1).TestObject));
             _validSealerStrategy.IsValidSealer(Arg.Any<IList<Address>>(), block.Beneficiary, block.GetAuRaStepOrZero(), out _).Returns(isValidSealer);
 
-            object cause = null;
+            object? cause = null;
 
             _reportingValidator.ReportBenign(Arg.Any<Address>(), Arg.Any<ulong>(), Arg.Do<IReportingValidator.BenignCause>(c => cause ??= c));
             _reportingValidator.ReportMalicious(Arg.Any<Address>(), Arg.Any<ulong>(), Arg.Any<byte[]>(), Arg.Do<IReportingValidator.MaliciousCause>(c => cause ??= c));
-            BlockHeader header = null, parent = null;
+            BlockHeader? header = null, parent = null;
             _reportingValidator.TryReportSkipped(Arg.Do<BlockHeader>(h => header = h), Arg.Do<BlockHeader>(h => parent = h));
 
             modifyParameters?.Invoke(_auRaParameters);
@@ -211,7 +211,7 @@ namespace Nethermind.AuRa.Test
 
             if (header?.GetAuRaStep() > parent?.GetAuRaStep() + 1)
             {
-                _reportingValidator.ReportBenign(header.Beneficiary, header.Number, IReportingValidator.BenignCause.SkippedStep);
+                _reportingValidator.ReportBenign(header.Beneficiary!, header.Number, IReportingValidator.BenignCause.SkippedStep);
             }
 
             if (repeat != Repeat.No)
@@ -233,7 +233,7 @@ namespace Nethermind.AuRa.Test
             _auRaStepCalculator.CurrentStep.Returns(15UL);
             _validSealerStrategy.IsValidSealer(Arg.Any<IList<Address>>(), Arg.Any<Address>(), Arg.Any<ulong>(), out _).Returns(true);
 
-            object cause = null;
+            object? cause = null;
             _reportingValidator.ReportMalicious(Arg.Any<Address>(), Arg.Any<ulong>(), Arg.Any<byte[]>(),
                 Arg.Do<IReportingValidator.MaliciousCause>(c => cause ??= c));
 
@@ -296,9 +296,9 @@ namespace Nethermind.AuRa.Test
                 .TestObject;
 
             ValueHash256 hash = block.CalculateValueHash(RlpBehaviors.ForSealing);
-            bool signed = _wallet.TrySign(in hash, signedAddress, out Signature signature);
+            bool signed = _wallet.TrySign(in hash, signedAddress, out Signature? signature);
             Assert.That(signed, Is.True, "wallet should sign for unlocked test account");
-            block.RequireAuRa().AuRaSignature = signature.BytesWithRecovery;
+            block.RequireAuRa().AuRaSignature = signature!.BytesWithRecovery;
             _ethereumEcdsa.RecoverAddress(Arg.Any<Signature>(), in hash).Returns(recoveredAddress);
 
             return _sealValidator.ValidateSeal(block, false);

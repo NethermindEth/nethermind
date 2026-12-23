@@ -1056,7 +1056,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
             using GetReceiptsMessage66 msg66 = new(1111, msg63);
             HandleZeroMessage(msg66, Eth66MessageCode.GetReceipts);
 
-            using Network.P2P.Subprotocols.Eth.V66.Messages.ReceiptsMessage decoded = new(1111, new ReceiptsMessage(blocks.ToPooledList()));
+            using Network.P2P.Subprotocols.Eth.V66.Messages.ReceiptsMessage decoded = new(1111, new ReceiptsMessage(blocks.ToPooledList<TxReceipt[]?>()));
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(response, Is.EqualTo(serializer.SerializeToArray(decoded)));
@@ -1079,7 +1079,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
         [Test]
         public async Task Can_handle_receipts()
         {
-            using ReceiptsMessage msg63 = new(ArrayPoolList<TxReceipt[]>.Empty());
+            using ReceiptsMessage msg63 = new(ArrayPoolList<TxReceipt[]?>.Empty());
             using Network.P2P.Subprotocols.Eth.V66.Messages.ReceiptsMessage msg66 = new(1111, msg63);
 
             _session.When((session) => session.DeliverMessage(Arg.Any<Eth66Message<GetReceiptsMessage>>())).Do(callInfo =>
@@ -1097,7 +1097,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
         [Test]
         public void Should_throw_when_receiving_unrequested_receipts()
         {
-            using ReceiptsMessage msg63 = new(ArrayPoolList<TxReceipt[]>.Empty());
+            using ReceiptsMessage msg63 = new(ArrayPoolList<TxReceipt[]?>.Empty());
             using Network.P2P.Subprotocols.Eth.V66.Messages.ReceiptsMessage msg66 = new(1111, msg63);
 
             HandleIncomingStatusMessage();
@@ -1148,7 +1148,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
                     responseTask = ((ISyncPeer)_handler).GetReceipts([Keccak.Zero], CancellationToken.None);
                     Assert.That(SpinWait.SpinUntil(() => receiptsRequest is not null, 1000), Is.True);
                     requestId = receiptsRequest!.RequestId;
-                    Expire(GetDictionary<GetReceiptsMessage66, (IOwnedReadOnlyList<TxReceipt[]>, long)>(_handler, "_receiptsRequests66"), requestId);
+                    Expire(GetDictionary<GetReceiptsMessage66, (IOwnedReadOnlyList<TxReceipt[]?>, long)>(_handler, "_receiptsRequests66"), requestId);
                     break;
                 case Eth66MessageCode.NodeData:
                     Eth66Message<GetNodeDataMessage>? nodeDataRequest = null;

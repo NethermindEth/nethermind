@@ -300,7 +300,7 @@ public class TimeoutCertificateManagerTests
             Assert.That(context.CurrentRound, Is.EqualTo(round + 1));
             ValueHash256 msgHash = TimeoutCertificateManager.ComputeTimeoutMsgHash(round, gap);
             EthereumEcdsa ecdsa = new(0);
-            Assert.That(context.HighestTC.Signatures.Select(sig => ecdsa.RecoverAddress(sig, msgHash)), Is.SubsetOf(tcEpochMasternodes));
+            Assert.That(context.HighestTC.Signatures!.Select(sig => ecdsa.RecoverAddress(sig, msgHash)), Is.SubsetOf(tcEpochMasternodes));
         }
     }
 

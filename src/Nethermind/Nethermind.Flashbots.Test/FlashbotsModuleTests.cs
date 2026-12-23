@@ -187,10 +187,10 @@ public partial class FlashbotsModuleTests
 
     private Block CreateBlock(EngineModuleTests.MergeTestBlockchain chain)
     {
-        BlockHeader currentHeader = chain.BlockTree.Head.Header;
+        BlockHeader currentHeader = chain.BlockTree.Head!.Header;
         IWorldState State = chain.MainWorldState;
         using IDisposable _ = State.BeginScope(IWorldState.PreGenesis);
-        State.CreateAccount(TestKeysAndAddress.TestAddr, TestKeysAndAddress.TestBalance);
+        State.CreateAccount(TestKeysAndAddress!.TestAddr, TestKeysAndAddress.TestBalance);
         UInt256 nonce = State.GetNonce(TestKeysAndAddress.TestAddr);
 
         Withdrawal[] withdrawals = [
@@ -217,7 +217,7 @@ public partial class FlashbotsModuleTests
 
         return new BlockToProduce(
             new(
-                currentHeader.Hash,
+                currentHeader.Hash!,
                 Keccak.OfAnEmptySequenceRlp,
                 TestKeysAndAddress.TestAddr,
                 UInt256.Zero,

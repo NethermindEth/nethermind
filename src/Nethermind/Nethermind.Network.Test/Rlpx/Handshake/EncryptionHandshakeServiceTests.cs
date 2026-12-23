@@ -57,29 +57,29 @@ public class EncryptionHandshakeServiceTests
 
     private readonly IEthereumEcdsa _ecdsa = new EthereumEcdsa(BlockchainIds.Sepolia); // TODO: separate general crypto signer from Ethereum transaction signing
 
-    private IMessageSerializationService _messageSerializationService;
+    private IMessageSerializationService _messageSerializationService = null!;
 
-    private TestRandom _testRandom;
+    private TestRandom _testRandom = null!;
 
-    private ICryptoRandom _trueCryptoRandom;
+    private ICryptoRandom _trueCryptoRandom = null!;
 
-    private IEciesCipher _eciesCipher;
+    private IEciesCipher _eciesCipher = null!;
 
-    private IHandshakeService _initiatorService;
+    private IHandshakeService _initiatorService = null!;
 
-    private IHandshakeService _recipientService;
+    private IHandshakeService _recipientService = null!;
 
-    private EncryptionHandshake _initiatorHandshake;
-    private EncryptionHandshake _recipientHandshake;
+    private EncryptionHandshake _initiatorHandshake = null!;
+    private EncryptionHandshake _recipientHandshake = null!;
 
-    private Packet _auth;
-    private Packet _ack;
+    private Packet? _auth;
+    private Packet? _ack;
 
     private void Auth(bool preEip8Format = false) => _auth = _initiatorService.Auth(NetTestVectors.StaticKeyB.PublicKey, _initiatorHandshake, preEip8Format);
 
-    private void Ack() => _ack = _recipientService.Ack(_recipientHandshake, _auth);
+    private void Ack() => _ack = _recipientService.Ack(_recipientHandshake, _auth!);
 
-    private void Agree() => _initiatorService.Agree(_initiatorHandshake, _ack);
+    private void Agree() => _initiatorService.Agree(_initiatorHandshake, _ack!);
 
     private static void Decrypt(IHandshakeService service, bool authMessage, Packet packet)
     {

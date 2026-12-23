@@ -22,14 +22,14 @@ namespace Nethermind.AuRa.Test.Reward
 {
     public class AuRaRewardCalculatorTests
     {
-        private AuRaChainSpecEngineParameters _auraParameters;
-        private ITransactionProcessor _transactionProcessor;
-        private Block _block;
+        private AuRaChainSpecEngineParameters _auraParameters = null!;
+        private ITransactionProcessor _transactionProcessor = null!;
+        private Block _block = null!;
         private static readonly AbiSignature<(Address[], ushort[])> RewardSignature = new AbiSignature("reward").With(AbiType.Array(AbiType.Address), AbiType.Array(AbiType.UInt16));
         private static readonly AbiSignature<(Address[], UInt256[])> RewardReturns = new AbiSignature().With(AbiType.Array(AbiType.Address), AbiType.Array(AbiType.UInt256));
-        private Address _address10;
-        private Address _address50;
-        private Address _address150;
+        private Address _address10 = null!;
+        private Address _address50 = null!;
+        private Address _address150 = null!;
 
         [SetUp]
         public void SetUp()
@@ -52,14 +52,14 @@ namespace Nethermind.AuRa.Test.Reward
         [Test]
         public void constructor_throws_ArgumentNullException_on_null_auraParameters()
         {
-            Action action = () => new AuRaRewardCalculator(null, _transactionProcessor);
+            Action action = () => new AuRaRewardCalculator(null!, _transactionProcessor);
             Assert.That(action, Throws.TypeOf<ArgumentNullException>());
         }
 
         [Test]
         public void constructor_throws_ArgumentNullException_on_null_transactionProcessor()
         {
-            Action action = () => new AuRaRewardCalculator(_auraParameters, null);
+            Action action = () => new AuRaRewardCalculator(_auraParameters, null!);
             Assert.That(action, Throws.TypeOf<ArgumentNullException>());
         }
 
@@ -83,7 +83,7 @@ namespace Nethermind.AuRa.Test.Reward
             _block.Header.Number = blockNumber;
             AuRaRewardCalculator calculator = new(_auraParameters, _transactionProcessor);
             BlockReward[] result = calculator.CalculateRewards(_block);
-            Assert.That(result, Is.EquivalentTo(new[] { new BlockReward(_block.Beneficiary, expectedReward) }).UsingPropertiesComparer());
+            Assert.That(result, Is.EquivalentTo(new[] { new BlockReward(_block.Beneficiary!, expectedReward) }).UsingPropertiesComparer());
         }
 
         [Test]
@@ -100,7 +100,7 @@ namespace Nethermind.AuRa.Test.Reward
         public void calculates_rewards_correctly_after_contract_transition(ulong blockNumber, ulong expectedReward)
         {
             _block.Header.Number = blockNumber;
-            BlockReward expected = new(_block.Beneficiary, expectedReward, BlockRewardType.External);
+            BlockReward expected = new(_block.Beneficiary!, expectedReward, BlockRewardType.External);
             SetupBlockRewards(new Dictionary<Address, BlockReward[]>() { { _address10, new[] { expected } } });
             AuRaRewardCalculator calculator = new(_auraParameters, _transactionProcessor);
             BlockReward[] result = calculator.CalculateRewards(_block);
@@ -126,7 +126,7 @@ namespace Nethermind.AuRa.Test.Reward
                 {150, _address150}
             };
             _block.Header.Number = blockNumber;
-            BlockReward expected = new(_block.Beneficiary, expectedReward, BlockRewardType.External);
+            BlockReward expected = new(_block.Beneficiary!, expectedReward, BlockRewardType.External);
             SetupBlockRewards(new Dictionary<Address, BlockReward[]>() { { address, new[] { expected } } });
             AuRaRewardCalculator calculator = new(_auraParameters, _transactionProcessor);
             BlockReward[] result = calculator.CalculateRewards(_block);
@@ -145,9 +145,9 @@ namespace Nethermind.AuRa.Test.Reward
             }));
 
             BlockReward[] expected = {
-                new(_block.Beneficiary, expectedReward, BlockRewardType.External),
-                new(_block.Body.Uncles[0].Beneficiary, expectedReward, BlockRewardType.External),
-                new(_block.Body.Uncles[1].Beneficiary, expectedReward, BlockRewardType.External),
+                new(_block.Beneficiary!, expectedReward, BlockRewardType.External),
+                new(_block.Body.Uncles[0].Beneficiary!, expectedReward, BlockRewardType.External),
+                new(_block.Body.Uncles[1].Beneficiary!, expectedReward, BlockRewardType.External),
             };
 
             SetupBlockRewards(new Dictionary<Address, BlockReward[]>() { { _address10, expected } });
@@ -187,20 +187,20 @@ namespace Nethermind.AuRa.Test.Reward
                 {
                     Address? recipient = args.Arg<Transaction>().To;
                     args.Arg<ITxTracer>().MarkAsSuccess(
-                        recipient,
+                        recipient!,
                         0,
-                        EncodeRewards(rewards[recipient]),
+                        EncodeRewards(rewards[recipient!]),
                         []);
                 });
 
         private bool CheckTransaction(Transaction t, ICollection<Address> addresses) =>
             t.SenderAddress == Address.SystemUser
-            && (t.To == _auraParameters.BlockRewardContractAddress || addresses.Contains(t.To))
+            && (t.To == _auraParameters.BlockRewardContractAddress || addresses.Contains(t.To!))
             && t.Data.Span.SequenceEqual(AbiCodec.Encode(RewardSignature, ExpectedRewardArgs()));
 
         // reward(benefactors, kind): the author has kind 0 and an uncle 100 + its distance.
         private (Address[], ushort[]) ExpectedRewardArgs() => (
-            [_block.Beneficiary, .. _block.Uncles.Select(static u => u.Beneficiary)],
+            [_block.Beneficiary!, .. _block.Uncles.Select(static u => u.Beneficiary)!],
             [0, .. _block.Uncles.Select(u => (ushort)(100 + _block.Number - u.Number))]);
 
         private static byte[] EncodeRewards(params BlockReward[] rewards) =>

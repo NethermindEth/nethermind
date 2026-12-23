@@ -214,8 +214,8 @@ public class ProtocolsManagerTests
         private readonly int _localPort = 30312;
         private readonly int _remotePort = 30000;
         private readonly string _remoteHost = "35.0.0.1";
-        private ISession _currentSession;
-        private IRlpxConnection _connection;
+        private ISession _currentSession = null!;
+        private IRlpxConnection _connection = null!;
         private readonly IDiscoveryApp _discoveryApp;
         private readonly IRlpxHost _rlpxHost;
         private readonly ProtocolsManager _manager;
@@ -420,7 +420,7 @@ public class ProtocolsManagerTests
             using StatusMessage msg = new();
             msg.TotalDifficulty = 1;
             msg.NetworkId = TestBlockchainIds.NetworkId;
-            msg.GenesisHash = _blockTree.Genesis.Hash;
+            msg.GenesisHash = _blockTree.Genesis!.Hash;
             msg.BestHash = _blockTree.Genesis.Hash;
             msg.ProtocolVersion = 68;
             msg.ForkId = new ForkId(0, 0);
@@ -442,8 +442,8 @@ public class ProtocolsManagerTests
             INodeStats stats = _nodeStatsManager.GetOrAdd(_currentSession.Node);
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(stats.EthNodeDetails.NetworkId, Is.EqualTo(TestBlockchainIds.NetworkId));
-                Assert.That(stats.EthNodeDetails.GenesisHash, Is.EqualTo(_blockTree.Genesis.Hash));
+                Assert.That(stats.EthNodeDetails!.NetworkId, Is.EqualTo(TestBlockchainIds.NetworkId));
+                Assert.That(stats.EthNodeDetails.GenesisHash, Is.EqualTo(_blockTree.Genesis!.Hash));
                 Assert.That(stats.EthNodeDetails.ProtocolVersion, Is.EqualTo(68));
                 Assert.That(stats.EthNodeDetails.TotalDifficulty, Is.EqualTo(BigInteger.One));
                 Assert.That(_currentSession.Node.EthDetails, Is.EqualTo("eth68"));
@@ -530,7 +530,7 @@ public class ProtocolsManagerTests
         }
 
         private bool HasAllSatellites(ISyncPeer peer) =>
-            _satelliteProtocols.All(code => peer.TryGetSatelliteProtocol(code, out object _));
+            _satelliteProtocols.All(code => peer.TryGetSatelliteProtocol(code, out object? _));
 
         public Context ReceiveHelloNoEth()
         {
@@ -835,7 +835,7 @@ public class ProtocolsManagerTests
         public bool IsOutboundBufferFull => false;
         public PublicKey RemoteNodeId => null!;
         public PublicKey ObsoleteRemoteNodeId => null!;
-        public string RemoteHost { get; set; } = string.Empty;
+        public string? RemoteHost { get; set; } = string.Empty;
         public int RemotePort { get; set; }
         public int LocalPort => 0;
         public bool IsNetworkIdMatched { get; set; }
@@ -844,7 +844,7 @@ public class ProtocolsManagerTests
         public Node Node => null!;
         public DateTime LastPingUtc { get; set; }
         public DateTime LastPongUtc { get; set; }
-        public IPingSender PingSender { get; set; } = null!;
+        public IPingSender? PingSender { get; set; } = null!;
 
         public event EventHandler<DisconnectEventArgs> Disconnecting { add { } remove { } }
         public event EventHandler<DisconnectEventArgs> Disconnected

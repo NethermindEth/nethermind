@@ -606,7 +606,7 @@ namespace Nethermind.Network.Test
                 // The IN session adds its peer to the pool before it makes the peer active, so the update loop
                 // can dial the peer in that window. Spend the address's filter entry to keep that OUT session out.
                 ctx.RlpxPeer.UseRecentIpFilter();
-                Assert.That(ctx.RlpxPeer.ShouldContact(IPAddress.Parse(template.RemoteHost)), Is.True);
+                Assert.That(ctx.RlpxPeer.ShouldContact(IPAddress.Parse(template.RemoteHost!)), Is.True);
                 int callsOnThread = RlpxMock.ShouldContactCallsOnThread;
                 ctx.RlpxPeer.CreateIncoming(template);
                 // The spend also refuses the pool-add dial, which runs on this thread, so check that dial is not tried at all.
@@ -1066,7 +1066,7 @@ namespace Nethermind.Network.Test
             && peer.OutSession.IsClosing == expectedOutSessionClosing
             && peer.InSession.IsClosing != expectedOutSessionClosing;
 
-        private void HandshakeOnCreate(object sender, SessionEventArgs e) => e.Session.Handshake(e.Session.RemoteNodeId);
+        private void HandshakeOnCreate(object? sender, SessionEventArgs e) => e.Session.Handshake(e.Session.RemoteNodeId!);
 
         [Test]
         public async Task Will_not_dial_a_node_carrying_this_nodes_own_identity()
@@ -1391,7 +1391,7 @@ namespace Nethermind.Network.Test
             ctx.PeerManager.Start();
             await ctx.RlpxPeer.WaitForConnectCallsAsync(nodesCount, TimeSpan.FromSeconds(30));
 
-            void DisconnectHandler(object o, DisconnectEventArgs e) => disconnections++;
+            void DisconnectHandler(object? o, DisconnectEventArgs e) => disconnections++;
             ctx.Sessions.ForEach(s => s.Disconnected += DisconnectHandler);
 
             ctx.StaticNodesManager.NodeRemoved += Raise.EventWith<NodeEventArgs>(new ExplicitNodeRemovalEventArgs(
@@ -1425,7 +1425,7 @@ namespace Nethermind.Network.Test
             ctx.PeerPool.GetOrAdd(node);
             await ctx.RlpxPeer.WaitForConnectCallsAsync(1, TimeSpan.FromSeconds(30));
 
-            void DisconnectHandler(object o, DisconnectEventArgs e) => disconnections++;
+            void DisconnectHandler(object? o, DisconnectEventArgs e) => disconnections++;
             Assert.That(ctx.PeerManager.ActivePeers.Select(p => p.Node.Id), Is.EqualTo(new[] { node.NodeId }));
 
             ctx.Sessions.ForEach(s => s.Disconnected += DisconnectHandler);
@@ -1506,7 +1506,7 @@ namespace Nethermind.Network.Test
             public INodeStatsManager Stats { get; set; }
             public INetworkStorage Storage { get; }
             public NodesLoader NodesLoader { get; }
-            public PeerManager PeerManager { get; set; }
+            public PeerManager PeerManager { get; set; } = null!;
             public IPeerPool PeerPool { get; }
             public INetworkConfig NetworkConfig { get; }
             public IStaticNodesManager StaticNodesManager { get; }
@@ -1643,7 +1643,7 @@ namespace Nethermind.Network.Test
                 }
             }
 
-            public string GenerateEnode(PrivateKeyGenerator generator = null)
+            public string GenerateEnode(PrivateKeyGenerator? generator = null)
             {
                 generator ??= new PrivateKeyGenerator();
                 string enode = $"enode://{generator.Generate().PublicKey.ToString(false)}@52.141.78.53:30303";
@@ -1667,7 +1667,7 @@ namespace Nethermind.Network.Test
             private int _plainOperationCanceledCount;
             private bool _throwPlainOperationCanceledOnCancellation;
 
-            public ISessionMonitor SessionMonitor { get; }
+            public ISessionMonitor SessionMonitor { get; } = null!;
 
             public event Action? ConnectCalled;
 
@@ -1761,8 +1761,8 @@ namespace Nethermind.Network.Test
             public Task Shutdown() => Task.CompletedTask;
 
             public int LocalPort => 0;
-            public event EventHandler<SessionEventArgs> SessionCreated;
-            public event SessionDisconnectedEventHandler SessionDisconnected;
+            public event EventHandler<SessionEventArgs>? SessionCreated;
+            public event SessionDisconnectedEventHandler? SessionDisconnected;
 
             /// <summary>Raised when an incoming session receives the Hello that proves the remote holds its key.</summary>
             public event Action<ISession>? HelloReceived;

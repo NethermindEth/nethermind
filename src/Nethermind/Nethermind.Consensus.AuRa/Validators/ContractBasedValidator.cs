@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Diagnostics.CodeAnalysis;
 using System;
 using System.Diagnostics;
 using System.Linq;
@@ -20,7 +21,7 @@ namespace Nethermind.Consensus.AuRa.Validators
     {
         private readonly ILogger _logger;
 
-        private PendingValidators _currentPendingValidators;
+        private PendingValidators? _currentPendingValidators;
         private ulong? _lastProcessedBlockNumber = null;
         private Hash256? _lastProcessedBlockHash = null;
         private IAuRaBlockFinalizationManager _blockFinalizationManager;
@@ -36,7 +37,7 @@ namespace Nethermind.Consensus.AuRa.Validators
             IValidatorStore validatorStore,
             IValidSealerStrategy validSealerStrategy,
             IAuRaBlockFinalizationManager finalizationManager,
-            BlockHeader parentHeader,
+            BlockHeader? parentHeader,
             ILogManager logManager,
             ulong startBlockNumber,
             ulong posdaoTransition = ulong.MaxValue,
@@ -51,7 +52,8 @@ namespace Nethermind.Consensus.AuRa.Validators
             SetFinalizationManager(finalizationManager, parentHeader ?? BlockTree.Head?.Header);
         }
 
-        private void SetFinalizationManager(IAuRaBlockFinalizationManager finalizationManager, BlockHeader parentHeader)
+        [MemberNotNull(nameof(_blockFinalizationManager))]
+        private void SetFinalizationManager(IAuRaBlockFinalizationManager finalizationManager, BlockHeader? parentHeader)
         {
             _blockFinalizationManager = finalizationManager ?? throw new ArgumentNullException(nameof(finalizationManager));
 
@@ -86,7 +88,7 @@ namespace Nethermind.Consensus.AuRa.Validators
             // but let's leave it here just in case, it does not harm
             if (Validators is null || (!isConsecutiveBlock && !isInitBlock))
             {
-                BlockHeader parentHeader = BlockTree.FindParentHeader(block.Header, BlockTreeLookupOptions.None);
+                BlockHeader parentHeader = BlockTree.FindParentHeader(block.Header, BlockTreeLookupOptions.None)!;
                 Validators = isInitBlock || !isInProcessedRange ? LoadValidatorsFromContract(parentHeader) : ValidatorStore.GetValidators(block.Number);
 
                 if (isMainChainProcessing)
@@ -110,7 +112,7 @@ namespace Nethermind.Consensus.AuRa.Validators
                     bool loadedValidatorsAreSameInStore = (ValidatorStore.GetValidators()?.SequenceEqual(Validators) == true);
                     if (!loadedValidatorsAreSameInStore)
                     {
-                        ValidatorStore.SetValidators(_blockFinalizationManager.GetLastLevelFinalizedBy(block.ParentHash), Validators);
+                        ValidatorStore.SetValidators(_blockFinalizationManager.GetLastLevelFinalizedBy(block.ParentHash!), Validators);
                     }
                 }
 
@@ -121,7 +123,7 @@ namespace Nethermind.Consensus.AuRa.Validators
                     _currentPendingValidators = ValidatorStore.PendingValidators;
                 }
                 else if (!isConsecutiveBlock) // either reorg or blocks skipped (like fast sync)
-                    _currentPendingValidators = ValidatorStore.PendingValidators = TryGetInitChangeFromPastBlocks(block.ParentHash);
+                    _currentPendingValidators = ValidatorStore.PendingValidators = TryGetInitChangeFromPastBlocks(block.ParentHash!);
             }
 
 
@@ -132,25 +134,25 @@ namespace Nethermind.Consensus.AuRa.Validators
             (_lastProcessedBlockNumber, _lastProcessedBlockHash) = (block.Number, block.Hash);
         }
 
-        private PendingValidators TryGetInitChangeFromPastBlocks(Hash256 blockHash)
+        private PendingValidators? TryGetInitChangeFromPastBlocks(Hash256 blockHash)
         {
-            PendingValidators pendingValidators = null;
+            PendingValidators? pendingValidators = null;
             ulong lastFinalized = _blockFinalizationManager.GetLastLevelFinalizedBy(blockHash);
             ulong toBlock = Math.Max(lastFinalized, InitBlockNumber);
-            Block block = BlockTree.FindBlock(blockHash, BlockTreeLookupOptions.None);
+            Block? block = BlockTree.FindBlock(blockHash, BlockTreeLookupOptions.None);
             while (block?.Number >= toBlock)
             {
                 TxReceipt[] receipts = _receiptFinder.Get(block) ?? [];
-                if (ValidatorContract.CheckInitiateChangeEvent(block.Header, receipts, out Address[] potentialValidators))
+                if (ValidatorContract.CheckInitiateChangeEvent(block.Header, receipts, out Address[]? potentialValidators))
                 {
-                    if (Validators.SequenceEqual(potentialValidators))
+                    if (Validators!.SequenceEqual(potentialValidators))
                     {
                         break; // TODO: why this?
                     }
 
-                    pendingValidators = new PendingValidators(block.Number, block.Hash, potentialValidators);
+                    pendingValidators = new PendingValidators(block.Number, block.Hash!, potentialValidators);
                 }
-                block = BlockTree.FindBlock(block.ParentHash, BlockTreeLookupOptions.None);
+                block = BlockTree.FindBlock(block.ParentHash!, BlockTreeLookupOptions.None);
             }
 
             return pendingValidators;
@@ -165,7 +167,7 @@ namespace Nethermind.Consensus.AuRa.Validators
                 ValidatorStore.SetValidators(block.Number, LoadValidatorsFromContract(block.Header));
             }
 
-            if (ValidatorContract.CheckInitiateChangeEvent(block.Header, receipts, out Address[] potentialValidators))
+            if (ValidatorContract.CheckInitiateChangeEvent(block.Header, receipts, out Address[]? potentialValidators))
             {
                 bool isProducingBlock = options.ContainsFlag(ProcessingOptions.ProducingBlock);
 
@@ -173,7 +175,7 @@ namespace Nethermind.Consensus.AuRa.Validators
                 // This replicates openethereum's behaviour which can be seen as a bug.
                 if (_currentPendingValidators is null && potentialValidators.Length > 0)
                 {
-                    _currentPendingValidators = new PendingValidators(block.Number, block.Hash, potentialValidators);
+                    _currentPendingValidators = new PendingValidators(block.Number, block.Hash!, potentialValidators);
                     if (!isProducingBlock)
                     {
                         ValidatorStore.PendingValidators = _currentPendingValidators;
@@ -228,11 +230,11 @@ namespace Nethermind.Consensus.AuRa.Validators
         }
 
         // NOTE: this is only added to `_blockFinalizationManager.BlocksFinalized` when `!ForSealing`
-        private void OnBlocksFinalized(object sender, AuRaFinalizeEventArgs e)
+        private void OnBlocksFinalized(object? sender, AuRaFinalizeEventArgs e)
         {
             if (e.FinalizedBlocks.Any(header => header.Hash == _currentPendingValidators?.BlockHash))
             {
-                Validators = _currentPendingValidators.Addresses;
+                Validators = _currentPendingValidators!.Addresses;
                 ValidatorStore.SetValidators(e.FinalizingBlock.Number, Validators);
                 if (_logger.IsInfo)
                     _logger.Info($"Finalizing validators for transition signalled within contract at block {_currentPendingValidators.BlockNumber} after block {e.FinalizingBlock.ToString(BlockHeader.Format.Short)}.");

@@ -106,7 +106,7 @@ public class Eth69ProtocolHandlerTests
             .ForEach(c => (c.GetArguments()[0] as P2PMessage)?.Dispose());
 
         _handler.Dispose();
-        _session.Dispose();
+        _session!.Dispose();
         _syncManager.Dispose();
         _nodeStatsManager.Dispose();
     }
@@ -188,7 +188,7 @@ public class Eth69ProtocolHandlerTests
         using GetReceiptsMessage66 request = new(1111, new(hashes.ToPooledList()));
         HandleZeroMessage(request, Eth63MessageCode.GetReceipts);
 
-        using ReceiptsMessage69 decoded = new(1111, new(blocks[..(lastBlockUnknown ? 2 : 3)].ToPooledList()));
+        using ReceiptsMessage69 decoded = new(1111, new(blocks[..(lastBlockUnknown ? 2 : 3)].ToPooledList<TxReceipt[]?>()));
         using (Assert.EnterMultipleScope())
         {
             Assert.That(response, Is.EqualTo(Serialize(serializer, decoded)));
@@ -226,7 +226,7 @@ public class Eth69ProtocolHandlerTests
         using GetReceiptsMessage66 request = new(1111, new(hashes.ToPooledList()));
         HandleZeroMessage(request, Eth63MessageCode.GetReceipts);
 
-        using ReceiptsMessage69 decoded = new(1111, new(blocks[..servedCount].ToPooledList()));
+        using ReceiptsMessage69 decoded = new(1111, new(blocks[..servedCount].ToPooledList<TxReceipt[]?>()));
         byte[] expected = new byte[serializer.GetLength(decoded)];
         serializer.Serialize(expected, decoded);
         using (Assert.EnterMultipleScope())
@@ -311,7 +311,7 @@ public class Eth69ProtocolHandlerTests
         _session.When(s => s.DeliverMessage(Arg.Any<GetReceiptsMessage66>())).Do(call => request = (GetReceiptsMessage66)call[0]);
 
         HandleIncomingStatusMessage();
-        Task<IOwnedReadOnlyList<TxReceipt[]>> getReceiptsTask = _handler.GetReceipts(
+        Task<IOwnedReadOnlyList<TxReceipt[]?>> getReceiptsTask = _handler.GetReceipts(
             Enumerable.Repeat(Keccak.Zero, count).ToArray(), CancellationToken.None
         );
 
@@ -320,10 +320,10 @@ public class Eth69ProtocolHandlerTests
         TxReceipt[][] receipts = Enumerable.Repeat(
             Enumerable.Repeat(Build.A.Receipt.WithAllFieldsFilled.TestObject, 10).ToArray(), requested
         ).ToArray();
-        using ReceiptsMessage69 msg = new(request.RequestId, new(receipts.ToPooledList()));
+        using ReceiptsMessage69 msg = new(request.RequestId, new(receipts.ToPooledList<TxReceipt[]?>()));
         HandleZeroMessage(msg, Eth63MessageCode.Receipts);
 
-        IOwnedReadOnlyList<TxReceipt[]>? response = await getReceiptsTask;
+        IOwnedReadOnlyList<TxReceipt[]?>? response = await getReceiptsTask;
 
         Assert.That(response.Count, Is.EqualTo(requested));
     }
@@ -335,7 +335,7 @@ public class Eth69ProtocolHandlerTests
         Func<long> requestId = CaptureSentReceiptsRequestId();
 
         HandleIncomingStatusMessage();
-        Task<IOwnedReadOnlyList<TxReceipt[]>> getReceiptsTask = _handler.GetReceipts([Keccak.Zero], new[] { count }, CancellationToken.None);
+        Task<IOwnedReadOnlyList<TxReceipt[]?>> getReceiptsTask = _handler.GetReceipts([Keccak.Zero], new[] { count }, CancellationToken.None);
 
         if (exceedsCount)
         {
@@ -344,10 +344,10 @@ public class Eth69ProtocolHandlerTests
         }
 
         TxReceipt[] blockReceipts = Enumerable.Repeat(Build.A.Receipt.WithAllFieldsFilled.TestObject, count).ToArray();
-        using ReceiptsMessage69 msg = new(requestId(), new(new[] { blockReceipts }.ToPooledList()));
+        using ReceiptsMessage69 msg = new(requestId(), new(new[] { blockReceipts }.ToPooledList<TxReceipt[]?>()));
         HandleZeroMessage(msg, Eth69MessageCode.Receipts);
 
-        using IOwnedReadOnlyList<TxReceipt[]> response = await getReceiptsTask;
+        using IOwnedReadOnlyList<TxReceipt[]?> response = await getReceiptsTask;
         Assert.That(response[0], Has.Length.EqualTo(count));
     }
 
@@ -360,7 +360,7 @@ public class Eth69ProtocolHandlerTests
         using CancellationTokenSource cancellation = new();
 
         HandleIncomingStatusMessage();
-        Task<IOwnedReadOnlyList<TxReceipt[]>> getReceiptsTask = _handler.GetReceipts([Keccak.Zero], expectedCounts, cancellation.Token);
+        Task<IOwnedReadOnlyList<TxReceipt[]?>> getReceiptsTask = _handler.GetReceipts([Keccak.Zero], expectedCounts, cancellation.Token);
         cancellation.Cancel();
         Assert.That(async () => await getReceiptsTask, Throws.InstanceOf<OperationCanceledException>());
 
@@ -441,7 +441,7 @@ public class Eth69ProtocolHandlerTests
     [Test]
     public void Should_throw_when_receiving_unrequested_receipts()
     {
-        using ReceiptsMessage msg66 = new(1111, new(ArrayPoolList<TxReceipt[]>.Empty()));
+        using ReceiptsMessage msg66 = new(1111, new(ArrayPoolList<TxReceipt[]?>.Empty()));
 
         HandleIncomingStatusMessage();
         Action action = () => HandleZeroMessage(msg66, Eth66MessageCode.Receipts);

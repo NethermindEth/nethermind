@@ -30,7 +30,7 @@ internal sealed class XdcExtendedEthModule(
     IStateReader stateReader,
     IEthSyncingInfo ethSyncingInfo) : IXdcExtendedEthRpcModule
 {
-    private static readonly IRlpDecoder<TxReceipt> ReceiptEncoder = Rlp.GetDecoder<TxReceipt>();
+    private static readonly IRlpDecoder<TxReceipt> ReceiptEncoder = Rlp.GetDecoder<TxReceipt>()!;
 
     public Task<ResultWrapper<Address>> eth_getOwnerByCoinbase(Address coinbase, BlockParameter? blockParameter = null)
     {
@@ -40,7 +40,7 @@ internal sealed class XdcExtendedEthModule(
             return Task.FromResult(ResultWrapper<Address>.Fail(searchResult));
         }
 
-        Address owner = masternodeVotingContract.GetCandidateOwner(searchResult.Object, coinbase);
+        Address owner = masternodeVotingContract.GetCandidateOwner(searchResult.Object!, coinbase);
         return Task.FromResult(ResultWrapper<Address>.Success(owner));
     }
 

@@ -22,9 +22,9 @@ namespace Nethermind.Consensus.AuRa.Contracts.DataStore
         private readonly IDataContract<T> _dataContract;
         private readonly IReceiptFinder _receiptFinder;
         private readonly IBlockTree _blockTree;
-        private Hash256 _lastHash;
+        private Hash256? _lastHash;
         private Task _latestRefresh = Task.CompletedTask;
-        private Block _pendingHead;
+        private Block? _pendingHead;
         private bool _refreshQueued;
         private readonly Lock _lock = new();
         private readonly Lock _refreshLock = new();
@@ -34,7 +34,7 @@ namespace Nethermind.Consensus.AuRa.Contracts.DataStore
 
         protected internal ContractDataStore(IContractDataStoreCollection<T> collection, IDataContract<T> dataContract, IBlockTree blockTree, IReceiptFinder receiptFinder, ILogManager logManager)
         {
-            Collection = collection is null || collection is ThreadSafeContractDataStoreCollectionDecorator<T> ? collection : new ThreadSafeContractDataStoreCollectionDecorator<T>(collection);
+            Collection = collection is null || collection is ThreadSafeContractDataStoreCollectionDecorator<T> ? collection! : new ThreadSafeContractDataStoreCollectionDecorator<T>(collection);
             _dataContract = dataContract ?? throw new ArgumentNullException(nameof(dataContract));
             _receiptFinder = receiptFinder ?? throw new ArgumentNullException(nameof(receiptFinder));
             _blockTree = blockTree ?? throw new ArgumentNullException(nameof(blockTree));
@@ -48,7 +48,7 @@ namespace Nethermind.Consensus.AuRa.Contracts.DataStore
             return Collection.GetSnapshot();
         }
 
-        private void OnNewHead(object sender, BlockEventArgs e)
+        private void OnNewHead(object? sender, BlockEventArgs e)
         {
             // we don't want this to be on main processing thread, and refreshes must run one at a time in head order
             // so that a refresh of an older head never overwrites the data of a newer one.
@@ -68,7 +68,7 @@ namespace Nethermind.Consensus.AuRa.Contracts.DataStore
             Block block;
             lock (_refreshLock)
             {
-                block = _pendingHead;
+                block = _pendingHead!;
                 _pendingHead = null;
                 _refreshQueued = false;
             }
@@ -101,7 +101,7 @@ namespace Nethermind.Consensus.AuRa.Contracts.DataStore
 
         private bool IsSupersededHead(Block block) => _blockTree.Head is { } head && head.Hash != block.Hash;
 
-        private void GetItemsFromContractAtBlock(BlockHeader blockHeader, bool isConsecutiveBlock, TxReceipt[] receipts = null)
+        private void GetItemsFromContractAtBlock(BlockHeader blockHeader, bool isConsecutiveBlock, TxReceipt[]? receipts = null)
         {
             bool fromReceipts = receipts is not null;
             if (fromReceipts || !isConsecutiveBlock)
@@ -118,7 +118,7 @@ namespace Nethermind.Consensus.AuRa.Contracts.DataStore
                     {
                         if (canGetFullStateFromReceipts)
                         {
-                            dataChanged = _dataContract.TryGetItemsChangedFromBlock(blockHeader, receipts, out items);
+                            dataChanged = _dataContract.TryGetItemsChangedFromBlock(blockHeader, receipts!, out items);
 
                             if (!dataChanged && !isConsecutiveBlock)
                             {

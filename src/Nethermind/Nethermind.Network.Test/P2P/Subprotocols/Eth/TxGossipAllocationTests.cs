@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Net;
 using System.Threading.Tasks;
@@ -363,7 +364,7 @@ public class TxGossipAllocationTests
     {
         public IChainHeadSpecProvider SpecProvider => specProvider;
         public IReadOnlyStateProvider ReadOnlyStateProvider => state;
-        public bool TryGetHeadState(out BlockHeader? head, out IReadOnlyStateProvider? headState)
+        public bool TryGetHeadState([NotNullWhen(true)] out BlockHeader? head, [NotNullWhen(true)] out IReadOnlyStateProvider? headState)
         {
             head = null;
             headState = null;
@@ -467,7 +468,7 @@ public class TxGossipAllocationTests
         public bool IsOutboundBufferFull => false;
         public PublicKey RemoteNodeId => node.Id;
         public PublicKey ObsoleteRemoteNodeId => null!;
-        public string RemoteHost { get; set; } = string.Empty;
+        public string? RemoteHost { get; set; } = string.Empty;
         public int RemotePort { get; set; }
         public int LocalPort => 30303;
         public bool IsNetworkIdMatched { get; set; } = true;
@@ -476,7 +477,7 @@ public class TxGossipAllocationTests
         public Node Node => node;
         public DateTime LastPingUtc { get; set; }
         public DateTime LastPongUtc { get; set; }
-        public IPingSender PingSender { get; set; } = null!;
+        public IPingSender? PingSender { get; set; } = null!;
 
         public void ReceiveMessage(ZeroPacket zeroPacket) { }
         public bool TryRejectMessage(int packetType, int size) => false;

@@ -19,11 +19,11 @@ namespace Nethermind.Network.Test;
 [Parallelizable(ParallelScope.Self)]
 public class NodesLoaderTests
 {
-    private NetworkConfig _networkConfig;
-    private INodeStatsManager _statsManager;
-    private INetworkStorage _peerStorage;
-    private IEnode _enode;
-    private NodesLoader _loader;
+    private NetworkConfig _networkConfig = null!;
+    private INodeStatsManager _statsManager = null!;
+    private INetworkStorage _peerStorage = null!;
+    private IEnode _enode = null!;
+    private NodesLoader _loader = null!;
 
     [SetUp]
     public void SetUp()

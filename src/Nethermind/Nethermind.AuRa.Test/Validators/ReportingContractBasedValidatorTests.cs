@@ -177,7 +177,7 @@ namespace Nethermind.AuRa.Test.Validators
             public IReportingValidatorContract ReportingValidatorContract { get; }
             public ContractBasedValidator ContractBasedValidator { get; }
 
-            public TestContext(bool forSealing, ReportingContractBasedValidator.Cache cache = null, Address[] initialValidators = null)
+            public TestContext(bool forSealing, ReportingContractBasedValidator.Cache? cache = null, Address[]? initialValidators = null)
             {
                 BlockHeader parentHeader = Build.A.BlockHeader.TestObject;
                 IValidatorContract validatorContract = Substitute.For<IValidatorContract>();

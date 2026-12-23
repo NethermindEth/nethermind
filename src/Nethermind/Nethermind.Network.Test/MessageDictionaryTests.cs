@@ -25,7 +25,7 @@ public class MessageDictionaryTests
 {
     private readonly List<Eth66Message<GetBlockHeadersMessage>> _recordedRequests = [];
     private MessageDictionary<Eth66Message<GetBlockHeadersMessage>, IOwnedReadOnlyList<BlockHeader>>
-        _testMessageDictionary;
+        _testMessageDictionary = null!;
 
     [SetUp]
     public void Setup()

@@ -195,7 +195,7 @@ public class DataFeed : IDisposable
     internal class ChannelEntry
     {
         public EntryType Type { get; set; }
-        public byte[] Data { get; set; }
+        public required byte[] Data { get; set; }
     }
     internal static async Task ChannelSubscribe(EntryType type, Func<Task<byte[]>> nextTask, Channel<ChannelEntry> channel, CancellationToken ct)
     {
@@ -408,7 +408,7 @@ public class DataFeed : IDisposable
     private DataCompletion _forkChoice = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private void OnForkChoiceUpdated(DataCompletion forkChoice, IBlockTree.ForkChoiceUpdateEventArgs choice)
     {
-        Block head = choice.Head;
+        Block head = choice.Head!;
         Transaction[] txs = head.Transactions;
         IReleaseSpec spec = _specProvider.GetSpec(head.Header);
         UInt256? feePerBlobGas = null;
@@ -437,8 +437,8 @@ public class DataFeed : IDisposable
                         ExcessBlobGas = head.ExcessBlobGas ?? 0,
                         Tx = [.. head.Transactions.Select(t => new TransactionForWeb
                         {
-                            Hash = t.Hash,
-                            From = t.SenderAddress,
+                            Hash = t.Hash!,
+                            From = t.SenderAddress!,
                             To = t.To,
                             TxType = (int)t.Type,
                             MaxPriorityFeePerGas = t.MaxPriorityFeePerGas,
@@ -463,27 +463,27 @@ public class DataFeed : IDisposable
 
     internal class ForkData
     {
-        public BlockForWeb Head { get; set; }
+        public required BlockForWeb Head { get; set; }
         public ulong Safe { get; set; }
         public ulong Finalized { get; set; }
     }
 
     internal class BlockForWeb
     {
-        public byte[] ExtraData { get; set; }
+        public required byte[] ExtraData { get; set; }
         public ulong GasLimit { get; set; }
         public ulong GasUsed { get; set; }
-        public Hash256 Hash { get; set; }
-        public Address Beneficiary { get; set; }
+        public required Hash256 Hash { get; set; }
+        public required Address Beneficiary { get; set; }
         public ulong Number { get; set; }
         public int Size { get; set; }
         public ulong Timestamp { get; set; }
         public UInt256 BaseFeePerGas { get; set; }
         public ulong BlobGasUsed { get; set; }
         public ulong ExcessBlobGas { get; set; }
-        public TransactionForWeb[] Tx { get; set; }
-        public ReceiptForWeb[] Receipts { get; set; }
-        public ReceiptForWeb[] Withdrawals { get; set; }
+        public required TransactionForWeb[] Tx { get; set; }
+        public required ReceiptForWeb[] Receipts { get; set; }
+        public ReceiptForWeb[]? Withdrawals { get; set; }
     }
     internal class ReceiptForWeb
     {
@@ -503,21 +503,21 @@ public class DataFeed : IDisposable
         public ulong GasUsed { get; set; }
         public UInt256 EffectiveGasPrice { get; set; }
         public Address? ContractAddress { get; set; }
-        public LogEntryForWeb[] Logs { get; set; }
+        public required LogEntryForWeb[] Logs { get; set; }
         public long? Status { get; set; }
         public UInt256 BlobGasPrice { get; set; }
         public ulong BlobGasUsed { get; set; }
     }
     internal class LogEntryForWeb
     {
-        public Address Address { get; set; }
-        public byte[] Data { get; set; }
-        public Hash256[] Topics { get; set; }
+        public required Address Address { get; set; }
+        public required byte[] Data { get; set; }
+        public required Hash256[] Topics { get; set; }
     }
     internal class TransactionForWeb
     {
-        public Hash256 Hash { get; set; }
-        public Address From { get; set; }
+        public required Hash256 Hash { get; set; }
+        public required Address From { get; set; }
         public Address? To { get; set; }
         public int TxType { get; set; }
         public UInt256 MaxPriorityFeePerGas { get; set; }
@@ -528,7 +528,7 @@ public class DataFeed : IDisposable
         public UInt256 Value { get; set; }
         public int DataLength { get; set; }
         public int Blobs { get; set; }
-        public byte[] Method { get; set; }
+        public required byte[] Method { get; set; }
     }
     internal class WithdrawalForWeb
     {

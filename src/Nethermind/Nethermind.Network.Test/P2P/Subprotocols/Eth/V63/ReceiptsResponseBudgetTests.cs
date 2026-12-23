@@ -66,8 +66,8 @@ public class ReceiptsResponseBudgetTests
         Assert.That(() => ReceiptsResponseBudget.ThrowIfExceeded(content.AsSpan(), fieldsBeforeReceipts, 1, [5]), Throws.TypeOf<RlpReaderException>());
     }
 
-    private static ArrayPoolList<TxReceipt[]> BuildBlocks(int[] receiptsPerBlock) =>
-        receiptsPerBlock.Select(static count => Enumerable.Repeat(Build.A.Receipt.WithAllFieldsFilled.TestObject, count).ToArray()).ToPooledList(receiptsPerBlock.Length);
+    private static ArrayPoolList<TxReceipt[]?> BuildBlocks(int[] receiptsPerBlock) =>
+        receiptsPerBlock.Select(static count => Enumerable.Repeat(Build.A.Receipt.WithAllFieldsFilled.TestObject, count).ToArray()).ToPooledList<TxReceipt[]?>(receiptsPerBlock.Length);
 
     private static IEnumerable<Envelope> Envelopes()
     {
@@ -102,7 +102,7 @@ public class ReceiptsResponseBudgetTests
         yield return new Scenario("receipts over a zero count", [1], 1, [0], true);
     }
 
-    public sealed record Envelope(string Name, int? FieldsBeforeReceipts, Func<ArrayPoolList<TxReceipt[]>, IByteBuffer> Encode)
+    public sealed record Envelope(string Name, int? FieldsBeforeReceipts, Func<ArrayPoolList<TxReceipt[]?>, IByteBuffer> Encode)
     {
         public override string ToString() => Name;
     }

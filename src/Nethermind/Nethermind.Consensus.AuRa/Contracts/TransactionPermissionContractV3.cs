@@ -35,8 +35,8 @@ namespace Nethermind.Consensus.AuRa.Contracts
             UInt256 gasPrice = isEip1559Enabled && tx.Supports1559 ? tx.MaxFeePerGas : tx.GasPrice;
 
             Address to = tx.To ?? Address.Zero;
-            (uint permissions, bool shouldCache) = Constant.Call(parentHeader, AllowedTxTypesFunction,
-                (tx.SenderAddress, to, tx.Value, gasPrice, tx.Data.AsArray() ?? []), to, out toIsContract);
+            (uint permissions, bool shouldCache) = Constant.Call(parentHeader!, AllowedTxTypesFunction,
+                (tx.SenderAddress!, to, tx.Value, gasPrice, tx.Data.AsArray() ?? []), to, out toIsContract);
             return ((ITransactionPermissionContract.TxPermissions)permissions, shouldCache);
         }
 

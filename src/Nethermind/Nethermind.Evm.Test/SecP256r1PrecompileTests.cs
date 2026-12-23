@@ -50,12 +50,12 @@ namespace Nethermind.Evm.Test
         public void Produces_Empty_Output_On_Invalid_Input(string input)
         {
             byte[] bytes = Bytes.FromHexString(input);
-            (ReadOnlyMemory<byte> output, bool success) = Instance.Run(bytes, Prague.Instance);
+            (byte[]? output, bool success) = Instance.Run(bytes, Prague.Instance);
 
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(success, Is.True);
-                Assert.That(output, Is.SequenceEqualTo(Array.Empty<byte>()));
+                Assert.That(output, Is.EqualTo(Array.Empty<byte>()));
             }
         }
 
@@ -71,11 +71,11 @@ namespace Nethermind.Evm.Test
         [TestCaseSource(nameof(RandomECDsaInputs))]
         public void Verifies_random_valid_signature(byte[] input)
         {
-            (ReadOnlyMemory<byte> output, bool success) = SecP256r1Precompile.Instance.Run(input, Prague.Instance);
+            (byte[]? output, bool success) = SecP256r1Precompile.Instance.Run(input, Prague.Instance);
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(success, Is.True);
-                Assert.That(output, Is.SequenceEqualTo(ValidResult));
+                Assert.That(output, Is.EqualTo(ValidResult));
             }
         }
 
@@ -91,7 +91,7 @@ namespace Nethermind.Evm.Test
 
                 ECParameters pub = ecdsa.ExportParameters(false);
                 byte[] sig = ecdsa.SignHash(hash, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
-                byte[] input = [.. hash, .. sig, .. pub.Q.X, .. pub.Q.Y];
+                byte[] input = [.. hash, .. sig, .. pub.Q.X!, .. pub.Q.Y!];
 
                 yield return new TestCaseData(input).SetName(Convert.ToHexString(input));
             }

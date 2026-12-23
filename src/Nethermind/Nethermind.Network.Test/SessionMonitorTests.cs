@@ -22,9 +22,9 @@ namespace Nethermind.Network.Test
     [TestFixture]
     public class SessionMonitorTests
     {
-        private IPingSender _pingSender;
+        private IPingSender _pingSender = null!;
 
-        private IPingSender _noPong;
+        private IPingSender _noPong = null!;
 
         [SetUp]
         public void SetUp()

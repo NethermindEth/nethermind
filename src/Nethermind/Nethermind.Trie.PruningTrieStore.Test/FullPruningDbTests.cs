@@ -43,8 +43,8 @@ namespace Nethermind.Trie.PruningTrieStore.Test
         public void can_start_second_pruning_when_first_finished()
         {
             TestContext test = new();
-            test.FullPruningDb.TryStartPruning(out IPruningContext context);
-            context.Commit();
+            test.FullPruningDb.TryStartPruning(out IPruningContext? context);
+            context!.Commit();
             context.Dispose();
             using (Assert.EnterMultipleScope())
             {
@@ -57,8 +57,8 @@ namespace Nethermind.Trie.PruningTrieStore.Test
         public void can_start_second_pruning_when_first_cancelled()
         {
             TestContext test = new();
-            test.FullPruningDb.TryStartPruning(out IPruningContext context);
-            context.Dispose();
+            test.FullPruningDb.TryStartPruning(out IPruningContext? context);
+            context!.Dispose();
             Assert.That(test.FullPruningDb.TryStartPruning(out _), Is.True);
         }
 
@@ -66,7 +66,7 @@ namespace Nethermind.Trie.PruningTrieStore.Test
         public void during_pruning_writes_to_both_dbs()
         {
             TestContext test = new();
-            test.FullPruningDb.TryStartPruning(out IPruningContext _);
+            test.FullPruningDb.TryStartPruning(out IPruningContext? _);
             byte[] key = { 1, 2 };
             byte[] value = { 5, 6 };
             test.FullPruningDb[key] = value;
@@ -83,7 +83,7 @@ namespace Nethermind.Trie.PruningTrieStore.Test
             test.FullPruningDb[key] = value;
             test.FullPruningDb[emptyValueKey] = [];
 
-            test.FullPruningDb.TryStartPruning(out IPruningContext _);
+            test.FullPruningDb.TryStartPruning(out IPruningContext? _);
 
             using (Assert.EnterMultipleScope())
             {
@@ -102,7 +102,7 @@ namespace Nethermind.Trie.PruningTrieStore.Test
             byte[] value = { 5, 6 };
             test.FullPruningDb[key] = value;
 
-            test.FullPruningDb.TryStartPruning(out IPruningContext _);
+            test.FullPruningDb.TryStartPruning(out IPruningContext? _);
 
             using (Assert.EnterMultipleScope())
             {
@@ -115,11 +115,11 @@ namespace Nethermind.Trie.PruningTrieStore.Test
         public void increments_metrics_on_write_to_mirrored_db()
         {
             TestContext test = new();
-            test.FullPruningDb.TryStartPruning(out IPruningContext context);
+            test.FullPruningDb.TryStartPruning(out IPruningContext? context);
             byte[] key = { 1, 2 };
             byte[] value = { 5, 6 };
             test.FullPruningDb[key] = value;
-            context[value] = key;
+            context![value] = key;
             Assert.That(test.Metrics, Is.EqualTo(2));
         }
 
@@ -149,7 +149,7 @@ namespace Nethermind.Trie.PruningTrieStore.Test
 
         private class TestContext
         {
-            public MemDb CurrentMirrorDb { get; private set; }
+            public MemDb CurrentMirrorDb { get; private set; } = null!;
             public int DbIndex { get; private set; } = -1;
             public string Name { get; }
             public long Metrics { get; private set; }

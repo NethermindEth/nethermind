@@ -7,7 +7,7 @@ namespace Ethereum.Test.Base;
 
 public class VectorTestJson
 {
-    public string Code { get; set; }
-    public string ContainerKind { get; set; }
-    public Dictionary<string, TestResultJson> Results { get; set; }
+    public string Code { get; set; } = null!;
+    public string ContainerKind { get; set; } = null!;
+    public Dictionary<string, TestResultJson> Results { get; set; } = null!;
 }

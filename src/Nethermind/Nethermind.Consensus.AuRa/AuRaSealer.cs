@@ -43,7 +43,7 @@ namespace Nethermind.Consensus.AuRa
         private Block? Seal(Block block)
         {
             // Bail out if we're unauthorized to sign a block
-            if (!CanSeal(block.Number, block.ParentHash))
+            if (!CanSeal(block.Number, block.ParentHash!))
             {
                 if (_logger.IsInfo) _logger.Info($"Not authorized to seal the block {block.ToString(Block.Format.Short)}");
                 return null;
@@ -62,7 +62,7 @@ namespace Nethermind.Consensus.AuRa
 
         public bool CanSeal(ulong blockNumber, Hash256 parentHash)
         {
-            bool StepNotYetProduced(ulong step) => _blockTree.Head.Header.GetAuRaStep() is { } headStep
+            bool StepNotYetProduced(ulong step) => _blockTree.Head!.Header.GetAuRaStep() is { } headStep
                 ? headStep < step
                 : throw new InvalidOperationException("Head block doesn't have AuRaStep specified.'");
 

@@ -21,7 +21,7 @@ namespace Nethermind.Consensus.AuRa.Contracts
         }
 
         public struct Destination(
-            Address target,
+            Address? target,
             byte[] fnSignature,
             UInt256 value,
 TxPriorityContract.DestinationSource source = TxPriorityContract.DestinationSource.Contract,
@@ -29,7 +29,7 @@ TxPriorityContract.DestinationSource source = TxPriorityContract.DestinationSour
         {
             public static byte[] FnSignatureEmpty = new byte[4];
 
-            public Address Target { get; set; } = target;
+            public Address? Target { get; set; } = target;
             public byte[] FnSignature { get; set; } = fnSignature;
             public UInt256 Value { get; set; } = value;
             public ulong BlockNumber { get; set; } = blockNumber;
@@ -39,7 +39,7 @@ TxPriorityContract.DestinationSource source = TxPriorityContract.DestinationSour
                 new(tuple.Item1, tuple.Item2, tuple.Item3, DestinationSource.Contract, blockNumber);
 
             public static implicit operator DestinationTuple(Destination destination) =>
-                (destination.Target, destination.FnSignature, destination.Value);
+                (destination.Target!, destination.FnSignature, destination.Value);
 
             public static implicit operator Destination(Transaction tx) => GetTransactionKey(tx);
 
@@ -82,7 +82,7 @@ TxPriorityContract.DestinationSource source = TxPriorityContract.DestinationSour
             public int Compare(Destination x, Destination y)
             {
                 // if same method, we want to treat destinations as same - to be unique
-                int targetComparison = Comparer<Address>.Default.Compare(x.Target, y.Target);
+                int targetComparison = Comparer<Address?>.Default.Compare(x.Target, y.Target);
                 if (targetComparison != 0) return targetComparison;
                 return Bytes.BytesComparer.Compare(x.FnSignature, y.FnSignature);
             }

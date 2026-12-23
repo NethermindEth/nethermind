@@ -184,7 +184,7 @@ public class PruningTrieStoreModuleTests
     {
         // A MemDb ignores DeleteOnStart, so the settings handed to the factory are the only evidence.
         using TempPath tempPath = TempPath.GetTempDirectory();
-        DbSettings stateDbSettings = null;
+        DbSettings? stateDbSettings = null;
         IDbFactory dbFactory = DbFactory(tempPath.Path);
         dbFactory.CreateDb(Arg.Do<DbSettings>(settings =>
         {

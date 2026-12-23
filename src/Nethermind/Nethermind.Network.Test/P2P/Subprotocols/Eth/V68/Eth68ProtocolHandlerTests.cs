@@ -587,8 +587,8 @@ public class Eth68ProtocolHandlerTests
     {
         MempoolTransaction tx = new(BuildHashedFrameTx(), null);
         ValueHash256 fullHash = FrameTxHash.GetFullHash(tx.Transaction).ValueHash256;
-        _transactionPool.TryGetPendingTransaction(fullHash, out Arg.Any<MempoolTransaction>()).Returns(false);
-        _transactionPool.TryGetPendingTransactionByFullHash(fullHash, out Arg.Any<MempoolTransaction>())
+        _transactionPool.TryGetPendingTransaction(fullHash, out Arg.Any<MempoolTransaction?>()).Returns(false);
+        _transactionPool.TryGetPendingTransactionByFullHash(fullHash, out Arg.Any<MempoolTransaction?>())
             .Returns(x =>
             {
                 x[1] = tx;
@@ -629,7 +629,7 @@ public class Eth68ProtocolHandlerTests
     public async Task should_not_serve_sparse_blob_tx_to_eth68_peer()
     {
         MempoolTransaction tx = BuildSparseBlobTransaction();
-        _transactionPool.TryGetPendingTransaction(tx.Hash!, out Arg.Any<MempoolTransaction>())
+        _transactionPool.TryGetPendingTransaction(tx.Hash!, out Arg.Any<MempoolTransaction?>())
             .Returns(x =>
             {
                 x[1] = tx;
@@ -646,7 +646,7 @@ public class Eth68ProtocolHandlerTests
     public async Task should_not_serve_sparse_light_blob_tx_to_eth68_peer()
     {
         Transaction tx = new LightTransaction(BuildSparseBlobTransaction());
-        _transactionPool.TryGetPendingTransaction(tx.Hash!, out Arg.Any<MempoolTransaction>())
+        _transactionPool.TryGetPendingTransaction(tx.Hash!, out Arg.Any<MempoolTransaction?>())
             .Returns(x =>
             {
                 x[1] = (MempoolTransaction)tx;
@@ -670,7 +670,7 @@ public class Eth68ProtocolHandlerTests
         }
 
         BlobCellMask sparseMask = BlobCellMask.FromIndices([0]);
-        _transactionPool.TryGetPendingBlobCellMaskAndNetworkForm(Arg.Any<ValueHash256>(), out Arg.Any<BlobCellMask>(), out Arg.Any<IOwnedReadOnlyList<byte>>())
+        _transactionPool.TryGetPendingBlobCellMaskAndNetworkForm(Arg.Any<ValueHash256>(), out Arg.Any<BlobCellMask>(), out Arg.Any<IOwnedReadOnlyList<byte>?>())
             .Returns(x =>
             {
                 x[1] = sparseMask;
@@ -683,9 +683,9 @@ public class Eth68ProtocolHandlerTests
             await _handler.FulfillPooledTransactionsRequest(request, CancellationToken.None);
 
         Assert.That(response.Transactions, Is.Empty);
-        _transactionPool.Received(hashCount).TryGetPendingBlobCellMaskAndNetworkForm(Arg.Any<ValueHash256>(), out Arg.Any<BlobCellMask>(), out Arg.Any<IOwnedReadOnlyList<byte>>());
+        _transactionPool.Received(hashCount).TryGetPendingBlobCellMaskAndNetworkForm(Arg.Any<ValueHash256>(), out Arg.Any<BlobCellMask>(), out Arg.Any<IOwnedReadOnlyList<byte>?>());
         _transactionPool.DidNotReceive().TryGetPendingBlobCellMask(Arg.Any<ValueHash256>(), out Arg.Any<BlobCellMask>());
-        _transactionPool.DidNotReceive().TryGetPendingTransaction(Arg.Any<ValueHash256>(), out Arg.Any<MempoolTransaction>());
+        _transactionPool.DidNotReceive().TryGetPendingTransaction(Arg.Any<ValueHash256>(), out Arg.Any<MempoolTransaction?>());
     }
 
     [TestCase(NewPooledTransactionHashesMessage68.MaxCount - 1)]
@@ -1014,7 +1014,7 @@ public class Eth68ProtocolHandlerTests
         const int transactionCount = 12;
         MempoolTransaction tx = Build.A.Transaction.WithData(new byte[200_000]).SignedAndResolved().MempoolTestObject;
         int transactionsInResponse = (int)(2.MiB / tx.GetLength());
-        _transactionPool.TryGetPendingTransaction(Arg.Any<ValueHash256>(), out Arg.Any<MempoolTransaction>())
+        _transactionPool.TryGetPendingTransaction(Arg.Any<ValueHash256>(), out Arg.Any<MempoolTransaction?>())
             .Returns(x =>
             {
                 x[1] = tx;
@@ -1037,7 +1037,7 @@ public class Eth68ProtocolHandlerTests
     public async Task Should_serve_a_single_transaction_larger_than_the_soft_limit()
     {
         MempoolTransaction tx = Build.A.Transaction.WithData(new byte[(int)2.MiB]).SignedAndResolved().MempoolTestObject;
-        _transactionPool.TryGetPendingTransaction(Arg.Any<ValueHash256>(), out Arg.Any<MempoolTransaction>())
+        _transactionPool.TryGetPendingTransaction(Arg.Any<ValueHash256>(), out Arg.Any<MempoolTransaction?>())
             .Returns(x =>
             {
                 x[1] = tx;
@@ -1062,7 +1062,7 @@ public class Eth68ProtocolHandlerTests
         }
 
         ReturnStoredEncoding(blobTx);
-        _transactionPool.TryGetPendingTransaction(Arg.Any<ValueHash256>(), out Arg.Any<MempoolTransaction>())
+        _transactionPool.TryGetPendingTransaction(Arg.Any<ValueHash256>(), out Arg.Any<MempoolTransaction?>())
             .Returns(x =>
             {
                 x[1] = txs.First(tx => tx.Hash!.ValueHash256 == x.ArgAt<ValueHash256>(0));
@@ -1086,7 +1086,7 @@ public class Eth68ProtocolHandlerTests
     public async Task Should_look_up_the_blob_pool_once_for_each_requested_hash()
     {
         MempoolTransaction tx = Build.A.Transaction.SignedAndResolved().TestObject;
-        _transactionPool.TryGetPendingTransaction(tx.Hash!, out Arg.Any<MempoolTransaction>())
+        _transactionPool.TryGetPendingTransaction(tx.Hash!, out Arg.Any<MempoolTransaction?>())
             .Returns(x =>
             {
                 x[1] = tx;
@@ -1099,7 +1099,7 @@ public class Eth68ProtocolHandlerTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(response.Transactions, Has.Count.EqualTo(1));
-            _transactionPool.Received(1).TryGetPendingBlobCellMaskAndNetworkForm(tx.Hash!, out Arg.Any<BlobCellMask>(), out Arg.Any<IOwnedReadOnlyList<byte>>());
+            _transactionPool.Received(1).TryGetPendingBlobCellMaskAndNetworkForm(tx.Hash!, out Arg.Any<BlobCellMask>(), out Arg.Any<IOwnedReadOnlyList<byte>?>());
             _transactionPool.DidNotReceive().TryGetPendingBlobCellMask(Arg.Any<ValueHash256>(), out Arg.Any<BlobCellMask>());
         }
     }
@@ -1108,14 +1108,14 @@ public class Eth68ProtocolHandlerTests
     public async Task Should_serve_full_blob_tx_from_memory_when_it_has_no_stored_encoding()
     {
         MempoolTransaction blobTx = BuildFullBlobTransaction();
-        _transactionPool.TryGetPendingBlobCellMaskAndNetworkForm(blobTx.Hash!, out Arg.Any<BlobCellMask>(), out Arg.Any<IOwnedReadOnlyList<byte>>())
+        _transactionPool.TryGetPendingBlobCellMaskAndNetworkForm(blobTx.Hash!, out Arg.Any<BlobCellMask>(), out Arg.Any<IOwnedReadOnlyList<byte>?>())
             .Returns(x =>
             {
                 x[1] = BlobCellMask.Full;
                 x[2] = null;
                 return true;
             });
-        _transactionPool.TryGetPendingTransaction(blobTx.Hash!, out Arg.Any<MempoolTransaction>())
+        _transactionPool.TryGetPendingTransaction(blobTx.Hash!, out Arg.Any<MempoolTransaction?>())
             .Returns(x =>
             {
                 x[1] = blobTx;
@@ -1159,7 +1159,7 @@ public class Eth68ProtocolHandlerTests
             Assert.That(encodings, Has.Count.EqualTo(servedCount + 1));
             Assert.That(encodings.Take(servedCount).Select(static e => e.Count), Has.All.Not.Zero, "served encodings are not disposed");
             Assert.That(encodings[^1].Count, Is.Zero, "encoding over the soft limit is disposed");
-            _transactionPool.DidNotReceive().TryGetPendingTransaction(Arg.Any<ValueHash256>(), out Arg.Any<MempoolTransaction>());
+            _transactionPool.DidNotReceive().TryGetPendingTransaction(Arg.Any<ValueHash256>(), out Arg.Any<MempoolTransaction?>());
         }
 
         Assert.That(encodings.Select(static e => e.Count), Has.All.Zero, "served encodings are disposed with the response");
@@ -1169,7 +1169,7 @@ public class Eth68ProtocolHandlerTests
     {
         byte[] encoding = MempoolTxDecoder.Instance.Encode(blobTx, RlpBehaviors.SkipTypedWrapping);
         List<ArrayPoolList<byte>> encodings = [];
-        _transactionPool.TryGetPendingBlobCellMaskAndNetworkForm(Arg.Any<ValueHash256>(), out Arg.Any<BlobCellMask>(), out Arg.Any<IOwnedReadOnlyList<byte>>())
+        _transactionPool.TryGetPendingBlobCellMaskAndNetworkForm(Arg.Any<ValueHash256>(), out Arg.Any<BlobCellMask>(), out Arg.Any<IOwnedReadOnlyList<byte>?>())
             .Returns(x =>
             {
                 bool found = forAnyHash || x.ArgAt<ValueHash256>(0) == blobTx.Hash!.ValueHash256;

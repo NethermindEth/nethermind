@@ -90,7 +90,7 @@ catch (Exception ex)
 {
     ILogger criticalLogger = GetCriticalLogger();
 
-    ex = ex is AggregateException aex ? aex.InnerException : ex;
+    ex = ex is AggregateException { InnerException: { } innerException } ? innerException : ex;
 
     LogCriticalException(criticalLogger, $"{unhandledError}.", ex);
 
@@ -336,7 +336,7 @@ void AddConfigurationOptions(Command command)
 {
     static Option CreateOption<T>(Type configType, string name, string? alias)
     {
-        string category = ConfigExtensions.GetCategoryName(configType);
+        string? category = ConfigExtensions.GetCategoryName(configType);
         alias = string.IsNullOrWhiteSpace(alias) ? name : alias;
 
         return new Option<T>($"--{category}.{name}", $"--{category}-{alias}".ToLowerInvariant());
@@ -527,7 +527,7 @@ RootCommand CreateRootCommand()
 
     rootCommand.Description = "Nethermind Ethereum execution client";
 
-    VersionOption versionOption = (VersionOption)rootCommand.Children.SingleOrDefault(c => c is VersionOption);
+    VersionOption? versionOption = (VersionOption?)rootCommand.Children.SingleOrDefault(c => c is VersionOption);
 
     if (versionOption is not null)
     {

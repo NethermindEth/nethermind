@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Diagnostics.CodeAnalysis;
 using System;
 using System.Collections.Generic;
 using Nethermind.Blockchain;
@@ -27,13 +28,13 @@ namespace Nethermind.Consensus.AuRa.Contracts.DataStore
 
         public DictionaryContractDataStore(
             IDictionaryContractDataStoreCollection<T> collection,
-            IDataContract<T> dataContract,
+            IDataContract<T>? dataContract,
             IBlockTree blockTree,
             IReceiptFinder receiptFinder,
             ILogManager logManager,
-            ILocalDataSource<IEnumerable<T>> localDataSource)
+            ILocalDataSource<IEnumerable<T>>? localDataSource)
             : this(localDataSource is null
-                ? CreateContractDataStore(collection, dataContract, blockTree, receiptFinder, logManager)
+                ? CreateContractDataStore(collection, dataContract!, blockTree, receiptFinder, logManager)
                 : CreateContractDataStoreWithLocalData(collection, dataContract, blockTree, receiptFinder, logManager, localDataSource))
         {
         }
@@ -48,7 +49,7 @@ namespace Nethermind.Consensus.AuRa.Contracts.DataStore
 
         private static ContractDataStoreWithLocalData<T> CreateContractDataStoreWithLocalData(
             IDictionaryContractDataStoreCollection<T> collection,
-            IDataContract<T> dataContract,
+            IDataContract<T>? dataContract,
             IBlockTree blockTree,
             IReceiptFinder receiptFinder,
             ILogManager logManager,
@@ -63,7 +64,7 @@ namespace Nethermind.Consensus.AuRa.Contracts.DataStore
 
         private DictionaryContractDataStore(ContractDataStore<T> contractDataStore) => ContractDataStore = contractDataStore;
 
-        public bool TryGetValue(BlockHeader header, T key, out T value)
+        public bool TryGetValue(BlockHeader header, T key, [MaybeNullWhen(false)] out T value)
         {
             GetItemsFromContractAtBlock(header);
             IDictionaryContractDataStoreCollection<T> collection = ((IDictionaryContractDataStoreCollection<T>)(ContractDataStore.Collection));

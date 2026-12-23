@@ -180,7 +180,7 @@ namespace Nethermind.Consensus.AuRa
                 if (tx.Signature is not null)
                 {
                     EthereumEcdsa ecdsa = new(_specProvider.ChainId);
-                    Address txSenderAddress = ecdsa.RecoverAddress(tx, !currentSpec.ValidateChainId);
+                    Address? txSenderAddress = ecdsa.RecoverAddress(tx, !currentSpec.ValidateChainId);
                     if (tx.SenderAddress != txSenderAddress)
                     {
                         if (_logger.IsWarn) _logger.Warn($"Transaction {tx.ToShortString()} in block {args.Block.ToString(Block.Format.FullHashAndNumber)} had recovered sender address on validation.");

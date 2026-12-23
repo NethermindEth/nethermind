@@ -83,13 +83,13 @@ namespace Nethermind.Consensus.AuRa
             if (step == auraParent.AuRaStep)
             {
                 if (_logger.IsWarn) _logger.Warn($"Multiple blocks proposed for step {step}. Block {header.Number}, hash {header.Hash} is duplicate.");
-                ReportingValidator.ReportMalicious(header.Beneficiary, header.Number, [], IReportingValidator.MaliciousCause.DuplicateStep);
+                ReportingValidator.ReportMalicious(header.Beneficiary!, header.Number, [], IReportingValidator.MaliciousCause.DuplicateStep);
                 return false;
             }
             else if (step < auraParent.AuRaStep && header.Number >= _parameters.ValidateStepTransition)
             {
                 if (_logger.IsError) _logger.Error($"Block {header.Number}, hash {header.Hash} step {step} is lesser than parents step {auraParent.AuRaStep}.");
-                ReportingValidator.ReportMalicious(header.Beneficiary, header.Number, [], IReportingValidator.MaliciousCause.DuplicateStep);
+                ReportingValidator.ReportMalicious(header.Beneficiary!, header.Number, [], IReportingValidator.MaliciousCause.DuplicateStep);
                 return false;
             }
 
@@ -97,7 +97,7 @@ namespace Nethermind.Consensus.AuRa
             // no worries we do this validation later before processing the block
             if (parent.Hash == _blockTree.Head?.Hash)
             {
-                if (!_validSealerStrategy.IsValidSealer(_validatorStore.GetValidators(), header.Beneficiary, step, out Address expectedAddress))
+                if (!_validSealerStrategy.IsValidSealer(_validatorStore.GetValidators(), header.Beneficiary, step, out Address? expectedAddress))
                 {
                     if (_logger.IsError) _logger.Error($"Proposed block is not valid {header.ToString(BlockHeader.Format.FullHashAndNumber)}. Incorrect proposer at step {step}, expected {expectedAddress}, but found {header.Beneficiary}.");
                     return false;
@@ -109,7 +109,7 @@ namespace Nethermind.Consensus.AuRa
             if (step > currentStep && step - currentStep > MaxStepDrift)
             {
                 if (_logger.IsError) _logger.Error($"Block {header.Number}, hash {header.Hash} step {step} is from the future. Current step is {currentStep}.");
-                ReportingValidator.ReportBenign(header.Beneficiary, header.Number, IReportingValidator.BenignCause.FutureBlock);
+                ReportingValidator.ReportBenign(header.Beneficiary!, header.Number, IReportingValidator.BenignCause.FutureBlock);
                 retryable = true;
                 return false;
             }
@@ -119,7 +119,7 @@ namespace Nethermind.Consensus.AuRa
             if (header.Timestamp > unixTimeSeconds && header.Timestamp - unixTimeSeconds > AllowedFutureBlockTimeSeconds + MaxStepDrift * _stepCalculator.CurrentStepDuration)
             {
                 if (_logger.IsError) _logger.Error($"Block {header.Number}, hash {header.Hash} timestamp {header.Timestamp} is {header.Timestamp - unixTimeSeconds} seconds into the future.");
-                ReportingValidator.ReportBenign(header.Beneficiary, header.Number, IReportingValidator.BenignCause.FutureBlock);
+                ReportingValidator.ReportBenign(header.Beneficiary!, header.Number, IReportingValidator.BenignCause.FutureBlock);
                 retryable = true;
                 return false;
             }
@@ -139,7 +139,7 @@ namespace Nethermind.Consensus.AuRa
             if (_receivedSteps.ContainsSiblingOrInsert(header, _validatorStore.GetValidators().Length))
             {
                 if (_logger.IsDebug) _logger.Debug($"Validator {header.Beneficiary} produced sibling blocks in the same step {step} in block {header.Number}.");
-                ReportingValidator.ReportMalicious(header.Beneficiary, header.Number, [], IReportingValidator.MaliciousCause.SiblingBlocksInSameStep);
+                ReportingValidator.ReportMalicious(header.Beneficiary!, header.Number, [], IReportingValidator.MaliciousCause.SiblingBlocksInSameStep);
             }
 
             if (header.Number >= _parameters.ValidateScoreTransition)
@@ -165,7 +165,7 @@ namespace Nethermind.Consensus.AuRa
         {
             if (header.IsGenesis) return true;
 
-            Address author = GetSealer(header);
+            Address? author = GetSealer(header);
 
             if (author != header.Beneficiary)
             {
@@ -178,7 +178,7 @@ namespace Nethermind.Consensus.AuRa
             return true;
         }
 
-        private Address GetSealer(BlockHeader header)
+        private Address? GetSealer(BlockHeader header)
         {
             AuRaBlockHeader auraHeader = header.RequireAuRa();
             Signature signature = new(auraHeader.AuRaSignature);
@@ -197,7 +197,7 @@ namespace Nethermind.Consensus.AuRa
                 public Hash256 Block { get; } = block;
 
                 public bool Equals(AuthorBlock other) => Equals(Author, other.Author) && Equals(Block, other.Block);
-                public override bool Equals(object obj) => obj is AuthorBlock other && Equals(other);
+                public override bool Equals(object? obj) => obj is AuthorBlock other && Equals(other);
                 public override int GetHashCode() => HashCode.Combine(Author, Block);
                 public static bool operator ==(AuthorBlock obj1, AuthorBlock obj2) => obj1.Equals(obj2);
                 public static bool operator !=(AuthorBlock obj1, AuthorBlock obj2) => !obj1.Equals(obj2);
@@ -207,14 +207,14 @@ namespace Nethermind.Consensus.AuRa
             {
                 public ulong Step { get; } = step;
                 public AuthorBlock? AuthorBlock { get; set; } = authorBlock;
-                public ISet<AuthorBlock> AuthorBlocks { get; set; }
+                public ISet<AuthorBlock>? AuthorBlocks { get; set; }
             }
 
             private class StepElementComparer : IComparer<AuthorBlockForStep>
             {
                 public static readonly StepElementComparer Instance = new();
 
-                public int Compare(AuthorBlockForStep x, AuthorBlockForStep y) => x.Step.CompareTo(y.Step);
+                public int Compare(AuthorBlockForStep? x, AuthorBlockForStep? y) => x!.Step.CompareTo(y!.Step);
             }
 
             private readonly List<AuthorBlockForStep> _list
@@ -227,8 +227,8 @@ namespace Nethermind.Consensus.AuRa
                 using McsLock.Disposable _ = _lock.Acquire();
 
                 ulong step = header.GetAuRaStepOrZero();
-                Address author = header.Beneficiary;
-                Hash256 hash = header.Hash;
+                Address author = header.Beneficiary!;
+                Hash256 hash = header.Hash!;
                 int index = BinarySearch(step);
                 bool contains = index >= 0;
                 AuthorBlock item = new(author, hash);
@@ -243,7 +243,7 @@ namespace Nethermind.Consensus.AuRa
                         {
                             stepElement.AuthorBlocks = new HashSet<AuthorBlock>
                             {
-                                stepElement.AuthorBlock.Value
+                                stepElement.AuthorBlock!.Value
                             };
 
                             stepElement.AuthorBlock = null;

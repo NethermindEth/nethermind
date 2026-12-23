@@ -82,7 +82,7 @@ namespace Nethermind.Consensus.AuRa
             ILogger logger = logManager.GetClassLogger<AuRaBlockFinalizationManager>();
             ulong headNumber = blockTree.Head.Number;
             ulong level = headNumber + 1;
-            ChainLevelInfo chainLevel;
+            ChainLevelInfo? chainLevel;
             do
             {
                 if (level == 0) break;
@@ -109,7 +109,7 @@ namespace Nethermind.Consensus.AuRa
             }
         }
 
-        private void OnBlockProcessed(object sender, BlockProcessedEventArgs e)
+        private void OnBlockProcessed(object? sender, BlockProcessedEventArgs e)
         {
             BlockHeader header = e.Block.Header;
             // A rejected or cancelled sibling must leave the current head's finality intact.
@@ -153,7 +153,7 @@ namespace Nethermind.Consensus.AuRa
 
                 foreach ((ulong threshold, HashSet<Address> sealers) in quorums)
                 {
-                    sealers.Add(ancestor.Beneficiary);
+                    sealers.Add(ancestor.Beneficiary!);
                     if ((ulong)sealers.Count >= threshold) return true;
                 }
 
@@ -161,7 +161,7 @@ namespace Nethermind.Consensus.AuRa
             }
 
             BlockHeader? ancestor = header;
-            while (ancestor.Number > 1 && (ancestor = _blockTree.FindParentHeader(ancestor, BlockTreeLookupOptions.TotalDifficultyNotNeeded)) is not null)
+            while (ancestor.Number > 1 && (ancestor = _blockTree.FindParentHeader(ancestor!, BlockTreeLookupOptions.TotalDifficultyNotNeeded)) is not null)
             {
                 if (FinalizedOnSharedBranch(ancestor)) break;
                 UnFinalizeBlock(ancestor, batch);
@@ -205,7 +205,7 @@ namespace Nethermind.Consensus.AuRa
 
             List<BlockHeader> finalizedBlocks;
             bool isConsecutiveBlock = IsConsecutiveBlock();
-            HashSet<Address> validators = null;
+            HashSet<Address> validators = null!;
             bool iterateThroughBlocks = true;
             // For consecutive blocks we can do a lot of optimizations.
             if (isConsecutiveBlock)
@@ -231,7 +231,7 @@ namespace Nethermind.Consensus.AuRa
             if (iterateThroughBlocks)
             {
                 finalizedBlocks = [];
-                Address originalBlockSealer = originalBlock.Beneficiary;
+                Address originalBlockSealer = originalBlock.Beneficiary!;
                 bool ancestorsNotYetRemoved = true;
 
                 using (BatchWrite batch = _chainLevelInfoRepository.StartBatch())
@@ -247,7 +247,7 @@ namespace Nethermind.Consensus.AuRa
 
                         while (!blockInfo.IsFinalized && (isConsecutiveBlock || OriginalBlockSealerSignedOnlyOnce()))
                         {
-                            validators.Add(block.Beneficiary);
+                            validators.Add(block.Beneficiary!);
                             if ((ulong)validators.Count >= minSealersForFinalization)
                             {
                                 blockInfo.IsFinalized = true;
@@ -267,9 +267,10 @@ namespace Nethermind.Consensus.AuRa
 
                             if (!block.IsGenesis)
                             {
-                                block = _blockTree.FindParentHeader(block, BlockTreeLookupOptions.None);
-                                if (block is null)
+                                BlockHeader? parent = _blockTree.FindParentHeader(block, BlockTreeLookupOptions.None);
+                                if (parent is null)
                                     break;
+                                block = parent;
                                 (ChainLevelInfo parentLevel, BlockInfo parentBlockInfo)? parentInfo = GetBlockInfo(block);
                                 if (parentInfo is null)
                                     break;
@@ -297,7 +298,7 @@ namespace Nethermind.Consensus.AuRa
         {
             ChainLevelInfo? chainLevelInfo = _chainLevelInfoRepository.LoadLevel(blockHeader.Number);
             BlockInfo? blockInfo = chainLevelInfo?.BlockInfos.FirstOrDefault(i => i.BlockHash == blockHeader.Hash);
-            return blockInfo != null ? (chainLevelInfo, blockInfo) : null;
+            return blockInfo != null ? (chainLevelInfo!, blockInfo) : null;
         }
 
         /* Simple, unoptimized method implementation for reference:
@@ -350,15 +351,15 @@ namespace Nethermind.Consensus.AuRa
             BlockHeader block = _blockTree.FindHeader(blockHash, BlockTreeLookupOptions.None)!;
             HashSet<Address> validators = [];
             ulong minSealersForFinalization = GetMinSealersForFinalization(block.Number);
-            while (block!.Number > 0)
+            while (block.Number > 0)
             {
-                validators.Add(block.Beneficiary);
+                validators.Add(block.Beneficiary!);
                 if ((ulong)validators.Count >= minSealersForFinalization)
                 {
                     return block.Number;
                 }
 
-                block = _blockTree.FindParentHeader(block, BlockTreeLookupOptions.None);
+                block = _blockTree.FindParentHeader(block, BlockTreeLookupOptions.None)!;
             }
 
             return 0;
@@ -401,7 +402,7 @@ namespace Nethermind.Consensus.AuRa
                     }
                 }
 
-                (path ??= new()).Push(cursor.Beneficiary);
+                (path ??= new()).Push(cursor.Beneficiary!);
                 if (cursor.Number == level) break;
                 if (cursor.ParentHash is not { } hash) return null;
                 if (replayTree.FindHeader(hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded) is not { } previous)
@@ -458,7 +459,7 @@ namespace Nethermind.Consensus.AuRa
             bool connected = true;
             while (block is not null)
             {
-                validators.Add(block.Beneficiary);
+                validators.Add(block.Beneficiary!);
                 if ((ulong)validators.Count >= GetMinSealersForFinalization(block.Number))
                 {
                     if (connected && block.Hash is { } hash)
@@ -528,7 +529,7 @@ namespace Nethermind.Consensus.AuRa
                         _blocks.AddToBack(blockHeader);
                     }
                     int count = _validatorCount.TryGetValue(blockHeader.Beneficiary!, out count) ? count + 1 : 1;
-                    _validatorCount[blockHeader.Beneficiary] = count;
+                    _validatorCount[blockHeader.Beneficiary!] = count;
                 }
             }
 
@@ -543,11 +544,11 @@ namespace Nethermind.Consensus.AuRa
                         int setCount = _validatorCount[item.Beneficiary!];
                         if (setCount == 1)
                         {
-                            _validatorCount.Remove(item.Beneficiary);
+                            _validatorCount.Remove(item.Beneficiary!);
                         }
                         else
                         {
-                            _validatorCount[item.Beneficiary] = setCount - 1;
+                            _validatorCount[item.Beneficiary!] = setCount - 1;
                         }
                     }
                     else
@@ -568,8 +569,8 @@ namespace Nethermind.Consensus.AuRa
                 validators = [];
                 for (int i = 0; i < _blocks.Count; i++)
                 {
-                    BlockHeader? block = _blocks[i];
-                    validators.Add(block.Beneficiary);
+                    BlockHeader block = _blocks[i];
+                    validators.Add(block.Beneficiary!);
                     if ((ulong)validators.Count >= minSealersForFinalization)
                     {
                         return block;

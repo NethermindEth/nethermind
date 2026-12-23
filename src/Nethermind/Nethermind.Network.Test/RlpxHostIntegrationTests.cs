@@ -437,7 +437,7 @@ public class RlpxHostIntegrationTests
         RlpxHost host = container.Resolve<RlpxHost>();
         NetworkListenerState listenerState = container.Resolve<NetworkListenerState>();
         TaskCompletionSource<string> remoteHost = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        host.SessionCreated += (_, args) => remoteHost.TrySetResult(args.Session.RemoteHost);
+        host.SessionCreated += (_, args) => remoteHost.TrySetResult(args.Session.RemoteHost!);
         bool acceptsIpv6 = Socket.OSSupportsIPv6 && !OperatingSystem.IsMacOS();
         try
         {

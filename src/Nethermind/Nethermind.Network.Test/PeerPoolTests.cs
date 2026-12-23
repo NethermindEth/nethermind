@@ -242,7 +242,7 @@ public class PeerPoolTests
         using CompositeNodeSource nodeSource = new(staticNodes, trustedNodes);
         PeerPool pool = CreatePeerPool(nodeSource, trustedNodes, maxActivePeers: 10, maxCandidatePeerCount: 10);
         ConcurrentQueue<PublicKey> peersAdded = new();
-        pool.PeerAdded += (_, e) => peersAdded.Enqueue(e.Peer.Node.Id);
+        pool.PeerAdded += (_, e) => peersAdded.Enqueue(e.Peer!.Node.Id);
 
         pool.Start();
         try
@@ -593,7 +593,7 @@ public class PeerPoolTests
             Assert.That(pooled.Enr!.EnrSequence, Is.EqualTo(15));
             Assert.That(pooled.HighestObservedEnrSequence, Is.EqualTo(15));
             Assert.That(pooled.IsVerifiedEnr(pooled.Enr), Is.True);
-            Assert.That(aliases, Has.All.Matches<Node>(node => ReferenceEquals(node.Enr, pooled.Enr)));
+            Assert.That(aliases, Has.All.Matches<Node>(node => ReferenceEquals(node!.Enr, pooled.Enr)));
         }
     }
 

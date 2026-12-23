@@ -69,7 +69,7 @@ public class XdcRewardCalculator(IEpochSwitchManager epochSwitchManager,
             return (xdcHeader.ProcessedRewards = XdcProcessedRewards.Empty).BlockRewards;
 
         ulong number = xdcHeader.Number;
-        IXdcReleaseSpec spec = _specProvider.GetXdcSpec(xdcHeader, xdcHeader.ExtraConsensusData.BlockRound);
+        IXdcReleaseSpec spec = _specProvider.GetXdcSpec(xdcHeader, xdcHeader.ExtraConsensusData!.BlockRound);
         if (number == spec.SwitchBlock + 1)
             return (xdcHeader.ProcessedRewards = XdcProcessedRewards.Empty).BlockRewards;
 
@@ -161,8 +161,8 @@ public class XdcRewardCalculator(IEpochSwitchManager epochSwitchManager,
         ulong blockIdx = number - 1;
         while (true)
         {
-            Hash256 parentHash = h.ParentHash;
-            h = (XdcBlockHeader)_blockTree.FindHeader(parentHash!, blockIdx) ?? throw new InvalidOperationException($"Header with hash {parentHash} not found");
+            Hash256 parentHash = h.ParentHash!;
+            h = (XdcBlockHeader?)_blockTree.FindHeader(parentHash, blockIdx) ?? throw new InvalidOperationException($"Header with hash {parentHash} not found");
             if (epochCount == 0 && !h.BaseFeePerGas.IsZero)
             {
                 UInt256 burnedInBlock = h.BaseFeePerGas * (UInt256)h.GasUsed;
@@ -192,15 +192,15 @@ public class XdcRewardCalculator(IEpochSwitchManager epochSwitchManager,
                 }
             }
 
-            blockNumberToHash[blockIdx] = h.Hash;
-            Transaction[] signingTxs = _signingTxCache.GetSigningTransactions(h.Hash, blockIdx, spec);
+            blockNumberToHash[blockIdx] = h.Hash!;
+            Transaction[] signingTxs = _signingTxCache.GetSigningTransactions(h.Hash!, blockIdx, spec);
 
             foreach (Transaction tx in signingTxs)
             {
                 Hash256 blockHash = ExtractBlockHashFromSigningTxData(tx.Data);
                 tx.SenderAddress ??= _ethereumEcdsa.RecoverAddress(tx);
                 ref HashSet<Address>? signingAddresses = ref CollectionsMarshal.GetValueRefOrAddDefault(hashToSigningAddress, blockHash, out _);
-                (signingAddresses ??= []).Add(tx.SenderAddress);
+                (signingAddresses ??= []).Add(tx.SenderAddress!);
             }
 
             if (blockIdx == 0) break;
@@ -214,8 +214,8 @@ public class XdcRewardCalculator(IEpochSwitchManager epochSwitchManager,
         for (ulong i = start; i < endBlockNumber; i += mergeSignRange)
         {
             signSlots++;
-            if (!blockNumberToHash.TryGetValue(i, out Hash256 blockHash)) continue;
-            if (!hashToSigningAddress.TryGetValue(blockHash, out HashSet<Address> addresses)) continue;
+            if (!blockNumberToHash.TryGetValue(i, out Hash256? blockHash)) continue;
+            if (!hashToSigningAddress.TryGetValue(blockHash, out HashSet<Address>? addresses)) continue;
             foreach (Address addr in addresses)
             {
                 if (masternodes.Contains(addr))

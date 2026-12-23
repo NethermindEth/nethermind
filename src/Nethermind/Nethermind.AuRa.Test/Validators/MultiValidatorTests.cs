@@ -19,14 +19,14 @@ namespace Nethermind.AuRa.Test.Validators
 {
     public class MultiValidatorTests
     {
-        private AuRaParameters.Validator _validator;
-        private IAuRaValidatorFactory _factory;
-        private ILogManager _logManager;
-        private IDictionary<ulong, IAuRaValidator> _innerValidators;
-        private Block _block;
-        private IAuRaBlockFinalizationManager _finalizationManager;
-        private IBlockTree _blockTree;
-        private IValidatorStore _validatorStore;
+        private AuRaParameters.Validator _validator = null!;
+        private IAuRaValidatorFactory _factory = null!;
+        private ILogManager _logManager = null!;
+        private IDictionary<ulong, IAuRaValidator> _innerValidators = null!;
+        private Block _block = null!;
+        private IAuRaBlockFinalizationManager _finalizationManager = null!;
+        private IBlockTree _blockTree = null!;
+        private IValidatorStore _validatorStore = null!;
 
         [SetUp]
         public void SetUp()
@@ -40,7 +40,7 @@ namespace Nethermind.AuRa.Test.Validators
             _validatorStore = Substitute.For<IValidatorStore>();
             _finalizationManager.LastFinalizedBlockLevel.Returns(0UL);
 
-            _factory.CreateValidatorProcessor(default, default, default)
+            _factory.CreateValidatorProcessor(default!, default, default)
                 .ReturnsForAnyArgs(x =>
                 {
                     IAuRaValidator innerValidator = Substitute.For<IAuRaValidator>();
@@ -57,21 +57,21 @@ namespace Nethermind.AuRa.Test.Validators
         [Test]
         public void throws_ArgumentNullException_on_empty_validator()
         {
-            Action act = () => new MultiValidator(null, _factory, _blockTree, _validatorStore, _finalizationManager, default, _logManager);
+            Action act = () => new MultiValidator(null!, _factory, _blockTree, _validatorStore, _finalizationManager, default, _logManager);
             Assert.That(act, Throws.TypeOf<ArgumentNullException>());
         }
 
         [Test]
         public void throws_ArgumentNullException_on_empty_validatorFactory()
         {
-            Action act = () => new MultiValidator(_validator, null, _blockTree, _validatorStore, _finalizationManager, default, _logManager);
+            Action act = () => new MultiValidator(_validator, null!, _blockTree, _validatorStore, _finalizationManager, default, _logManager);
             Assert.That(act, Throws.TypeOf<ArgumentNullException>());
         }
 
         [Test]
         public void throws_ArgumentNullException_on_empty_logManager()
         {
-            Action act = () => new MultiValidator(_validator, _factory, _blockTree, _validatorStore, _finalizationManager, default, null);
+            Action act = () => new MultiValidator(_validator, _factory, _blockTree, _validatorStore, _finalizationManager, default, null!);
             Assert.That(act, Throws.TypeOf<ArgumentNullException>());
         }
 
@@ -86,7 +86,7 @@ namespace Nethermind.AuRa.Test.Validators
         [Test]
         public void throws_ArgumentException_on_empty_inner_validators()
         {
-            _validator.Validators.Clear();
+            _validator.Validators!.Clear();
             Action act = () => new MultiValidator(_validator, _factory, _blockTree, _validatorStore, _finalizationManager, default, _logManager);
             Assert.That(act, Throws.TypeOf<ArgumentException>());
         }
@@ -98,7 +98,7 @@ namespace Nethermind.AuRa.Test.Validators
             MultiValidator validator = new(_validator, _factory, _blockTree, _validatorStore, _finalizationManager, default, _logManager);
             validator.SetFinalizationManager(_finalizationManager, null);
 
-            foreach (ulong blockNumber in _validator.Validators.Keys.Skip(1))
+            foreach (ulong blockNumber in _validator.Validators!.Keys.Skip(1))
             {
                 _finalizationManager.BlocksFinalized += Raise.EventWith(new AuRaFinalizeEventArgs(
                     Build.A.BlockHeader.WithNumber(blockNumber + 1).TestObject, Build.A.BlockHeader.WithNumber(blockNumber).TestObject));
@@ -142,7 +142,7 @@ namespace Nethermind.AuRa.Test.Validators
         public void does_not_call_inner_validators_before_start_block()
         {
             // Arrange
-            _validator.Validators.Remove(0);
+            _validator.Validators!.Remove(0);
             MultiValidator validator = new(_validator, _factory, _blockTree, _validatorStore, _finalizationManager, default, _logManager);
 
             // Act
@@ -173,7 +173,7 @@ namespace Nethermind.AuRa.Test.Validators
         {
             _validator = GetValidator(validatorType);
             IAuRaValidator validator = new MultiValidator(_validator, _factory, _blockTree, _validatorStore, _finalizationManager, default, _logManager);
-            _validator.Validators.ToList().TryGetSearchedItem<KeyValuePair<ulong, AuRaParameters.Validator>, ulong>(
+            _validator.Validators!.ToList().TryGetSearchedItem<KeyValuePair<ulong, AuRaParameters.Validator>, ulong>(
                 in blockNumber,
                 static (l, pair) => l.CompareTo(pair.Key),
                 out KeyValuePair<ulong, AuRaParameters.Validator> validatorInfo);
@@ -227,7 +227,7 @@ namespace Nethermind.AuRa.Test.Validators
 
         private Dictionary<AuRaParameters.Validator, ulong> GetInnerValidatorsFirstBlockCalls(
             AuRaParameters.Validator validator) =>
-            validator.Validators.ToDictionary(static x => x.Value, static x => Math.Max(x.Key + 1, 1));
+            validator.Validators!.ToDictionary(static x => x.Value, static x => Math.Max(x.Key + 1, 1));
 
         private static AuRaParameters.Validator GetValidator(AuRaParameters.ValidatorType validatorType) =>
             new()

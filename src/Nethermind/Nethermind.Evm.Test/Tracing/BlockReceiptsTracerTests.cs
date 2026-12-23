@@ -348,7 +348,7 @@ namespace Nethermind.Evm.Test.Tracing
             tracer.StartNewTxTrace(block.Transactions[0]);
             tracer.MarkAsFailed(TestItem.AddressA, 100, [], "error", TestItem.KeccakF);
 
-            (otherTracer as ITxTracer).Received().MarkAsFailed(TestItem.AddressA, 100, [], "error", TestItem.KeccakF);
+            (otherTracer as ITxTracer).Received()!.MarkAsFailed(TestItem.AddressA, 100, [], "error", TestItem.KeccakF);
         }
 
         [Test]
@@ -364,7 +364,7 @@ namespace Nethermind.Evm.Test.Tracing
             LogEntry[] logEntries = [];
             tracer.MarkAsSuccess(TestItem.AddressA, 100, [], logEntries, TestItem.KeccakF);
 
-            (otherTracer as ITxTracer).Received().MarkAsSuccess(TestItem.AddressA, 100, [], logEntries, TestItem.KeccakF);
+            (otherTracer as ITxTracer).Received()!.MarkAsSuccess(TestItem.AddressA, 100, [], logEntries, TestItem.KeccakF);
         }
 
         [Test]
