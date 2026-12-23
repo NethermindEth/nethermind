@@ -487,7 +487,7 @@ public partial class GossipRouterTests
 
     // validate_execution_payload_envelope_gossip (gloas/p2p-interface.md), in the router's order; an envelope that passes, or whose
     // block is not held yet, is raised for the import pipeline, which checks the signature.
-    [TestCase(EnvelopeCase.RequestsOverLimit, MessageValidity.Rejected, GossipDropReason.LimitExceeded, false)]
+    [TestCase(EnvelopeCase.RequestsOverLimit, MessageValidity.Rejected, GossipDropReason.InvalidSsz, false)]
     [TestCase(EnvelopeCase.SeenForBlockAndBuilder, MessageValidity.Ignored, GossipDropReason.Duplicate, false)]
     [TestCase(EnvelopeCase.SeenForBlockFromAnotherBuilder, MessageValidity.Ignored, null, true)]
     [TestCase(EnvelopeCase.PreGloasSlotNotHeld, MessageValidity.Ignored, GossipDropReason.InvalidField, false)]
@@ -508,7 +508,7 @@ public partial class GossipRouterTests
     [TestCase(EnvelopeCase.GasLimitMismatch, MessageValidity.Rejected, GossipDropReason.InvalidField, false)]
     [TestCase(EnvelopeCase.BlockHashMismatch, MessageValidity.Rejected, GossipDropReason.InvalidField, false)]
     [TestCase(EnvelopeCase.ExecutionRequestsRootMismatch, MessageValidity.Rejected, GossipDropReason.InvalidField, false)]
-    [TestCase(EnvelopeCase.TooManyWithdrawals, MessageValidity.Rejected, GossipDropReason.LimitExceeded, false)]
+    [TestCase(EnvelopeCase.TooManyWithdrawals, MessageValidity.Rejected, GossipDropReason.InvalidSsz, false)]
     [TestCase(EnvelopeCase.MaxWithdrawals, MessageValidity.Ignored, null, true)]
     [TestCase(EnvelopeCase.EmptyTransaction, MessageValidity.Rejected, GossipDropReason.InvalidField, false)]
     [TestCase(EnvelopeCase.NonEmptyTransactions, MessageValidity.Ignored, null, true)]

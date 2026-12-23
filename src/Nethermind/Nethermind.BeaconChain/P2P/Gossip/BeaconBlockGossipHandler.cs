@@ -73,19 +73,6 @@ public sealed class BeaconBlockGossipHandler(BeaconChainSpec spec, BeaconChainSt
         }
 
         BeaconBlockBodyGloas? gloasBody = block is ForkedSignedBeaconBlock.OfGloas { Block.Message.Body: { } gloas } ? gloas : null;
-        if (gloasBody is not null)
-        {
-            try
-            {
-                GloasBlockProcessing.VerifyBlockBodyOperationLimits(gloasBody);
-                GloasBlockProcessing.VerifyExecutionRequestsLimits(gloasBody.ParentExecutionRequests ?? new ExecutionRequestsGloas());
-            }
-            catch (BeaconStateException)
-            {
-                return Invalid(GossipDropReason.LimitExceeded);
-            }
-        }
-
         bool parentHeld = store.HasBlock(block.ParentRoot);
         if (!headers.CanRejectBlockFields(block))
         {

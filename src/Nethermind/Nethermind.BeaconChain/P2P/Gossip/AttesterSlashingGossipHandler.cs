@@ -14,7 +14,7 @@ namespace Nethermind.BeaconChain.P2P.Gossip;
 public sealed class AttesterSlashingGossipHandler(BeaconChainSpec spec, SlotClock slotClock, GossipSeen seen, Lazy<IGossipConsumer> consumer)
     : IGossipMessageHandler<AttesterSlashing>, IGossipMessageHandler<AttesterSlashingGloas>
 {
-    // gloas/p2p-interface.md type-specific SSZ bound: the Gloas lists are progressive, so the type itself carries none.
+    // gloas/p2p-interface.md type-specific SSZ bound.
     private const int MaxAttesterSlashingSizeGloas = 2097616;
 
     int IGossipMessageHandler<AttesterSlashing>.MaxSize => Eth2MessageId.MaxGossipSize;
@@ -26,10 +26,10 @@ public sealed class AttesterSlashingGossipHandler(BeaconChainSpec spec, SlotCloc
     AttesterSlashingGloas IGossipMessageHandler<AttesterSlashingGloas>.Decode(ReadOnlySpan<byte> payload, string topic) => GossipRules.Decode<AttesterSlashingGloas>(payload);
 
     GossipCheck? IGossipMessageHandler<AttesterSlashing>.Check(AttesterSlashing slashing, PeerId? source) =>
-        ValidateAttesterSlashing(slashing.Attestation1!.AttestingIndices!, slashing.Attestation1.Data!, slashing.Attestation2!.AttestingIndices!, slashing.Attestation2.Data!, gloas: false);
+        ValidateAttesterSlashing(slashing.Attestation1!.AttestingIndices!, slashing.Attestation1.Data!, slashing.Attestation2!.AttestingIndices!, slashing.Attestation2.Data!);
 
     GossipCheck? IGossipMessageHandler<AttesterSlashingGloas>.Check(AttesterSlashingGloas slashing, PeerId? source) =>
-        ValidateAttesterSlashing(slashing.Attestation1!.AttestingIndices!, slashing.Attestation1.Data!, slashing.Attestation2!.AttestingIndices!, slashing.Attestation2.Data!, gloas: true);
+        ValidateAttesterSlashing(slashing.Attestation1!.AttestingIndices!, slashing.Attestation1.Data!, slashing.Attestation2!.AttestingIndices!, slashing.Attestation2.Data!);
 
     bool IGossipMessageHandler<AttesterSlashing>.Handle(AttesterSlashing slashing, GossipVerdict verdict) => consumer.Value.TryQueueAttesterSlashing(slashing, verdict);
 
@@ -37,7 +37,7 @@ public sealed class AttesterSlashingGossipHandler(BeaconChainSpec spec, SlotCloc
 
     // gloas attester_slashing (EIP-8560): IGNORE from GLOAS_FORK_EPOCH, whatever the topic's fork; then phase0: IGNORE unless an
     // intersecting index is not in the seen set, then REJECT non-slashable data.
-    private GossipCheck? ValidateAttesterSlashing(ulong[] indices1, AttestationData data1, ulong[] indices2, AttestationData data2, bool gloas)
+    private GossipCheck? ValidateAttesterSlashing(ulong[] indices1, AttestationData data1, ulong[] indices2, AttestationData data2)
     {
         // is_future_epoch allows MAXIMUM_GOSSIP_CLOCK_DISPARITY.
         ulong latestSlot = slotClock.MillisecondsToNextSlot <= GossipRouter.MaximumGossipClockDisparityMs ? slotClock.CurrentSlot + 1 : slotClock.CurrentSlot;
@@ -56,16 +56,11 @@ public sealed class AttesterSlashingGossipHandler(BeaconChainSpec spec, SlotCloc
             return GossipCheck.Reject(GossipDropReason.InvalidField);
         }
 
-        return HasValidIndices(indices1, gloas) && HasValidIndices(indices2, gloas) ? null : GossipCheck.Reject(GossipDropReason.InvalidField);
+        return HasValidIndices(indices1) && HasValidIndices(indices2) ? null : GossipCheck.Reject(GossipDropReason.InvalidField);
 
-        // is_valid_indexed_attestation index rules needing no state: sorted and unique, and in Gloas (EIP-7688) within the committee bound.
-        static bool HasValidIndices(ulong[] indices, bool gloas)
+        // is_valid_indexed_attestation index rules needing no state: sorted and unique.
+        static bool HasValidIndices(ulong[] indices)
         {
-            if (gloas && indices.Length > Presets.MaxValidatorsPerCommittee * Presets.MaxCommitteesPerSlot)
-            {
-                return false;
-            }
-
             for (int i = 1; i < indices.Length; i++)
             {
                 if (indices[i] <= indices[i - 1])

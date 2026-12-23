@@ -19,7 +19,7 @@ namespace Nethermind.BeaconChain.StateTransition;
 
 /// <summary>Gloas block and payload processing (EIP-7732).</summary>
 /// <remarks>
-/// Follows ethereum/consensus-specs <c>v1.7.0-beta.4</c>, <c>specs/gloas/beacon-chain.md</c> and
+/// Follows ethereum/consensus-specs <c>v1.7.1</c>, <c>specs/gloas/beacon-chain.md</c> and
 /// <c>specs/gloas/fork-choice.md</c> at the same tag.
 /// <para/>
 /// Withdrawals run after the parent payload and before the current bid, because bid processing
@@ -129,13 +129,10 @@ public static partial class GloasBlockProcessing
         }
     }
 
-    /// <summary>
-    /// Spec <c>verify_block_body_operation_limits</c> (gloas/p2p-interface.md), also asserted by
-    /// <c>process_operations</c>: zero deposits and every operation count within its limit.
-    /// </summary>
-    /// <remarks>[New in Gloas:EIP7688] The lists are progressive (no SSZ-level bound), so the limits are asserted here instead.</remarks>
+    /// <summary>Zero deposits and every operation count within the <c>LIMIT</c> of its Gloas list type.</summary>
+    /// <remarks>Decoding enforces the same limits; a block built in memory was never decoded.</remarks>
     /// <exception cref="BeaconStateException">A count is over its limit, or the body carries a deposit.</exception>
-    internal static void VerifyBlockBodyOperationLimits(BeaconBlockBodyGloas body)
+    private static void VerifyBlockBodyOperationLimits(BeaconBlockBodyGloas body)
     {
         if ((body.Deposits?.Length ?? 0) != 0)
             throw new BeaconStateException("Gloas block body must carry zero deposits (EIP-6110: the Eth1 deposit path is fully retired)");
@@ -548,9 +545,10 @@ public static partial class GloasBlockProcessing
         state.LatestBlockHash = parentBid.BlockHash;
     }
 
-    /// <summary>Spec <c>verify_execution_requests_limits</c> (gloas/p2p-interface.md): every execution request count within its limit.</summary>
+    /// <summary>Every execution request count within the <c>LIMIT</c> of its Gloas list type.</summary>
+    /// <remarks>Decoding enforces the same limits; requests built in memory were never decoded.</remarks>
     /// <exception cref="BeaconStateException">A count is over its limit.</exception>
-    internal static void VerifyExecutionRequestsLimits(ExecutionRequestsGloas requests)
+    private static void VerifyExecutionRequestsLimits(ExecutionRequestsGloas requests)
     {
         if ((requests.Withdrawals?.Length ?? 0) > Presets.MaxWithdrawalRequestsPerPayload)
             throw new BeaconStateException("Execution requests exceed the withdrawal request limit");

@@ -54,21 +54,11 @@ public sealed class ExecutionPayloadEnvelopeGossipHandler(BeaconChainSpec spec, 
     /// <inheritdoc/>
     public bool Handle(SignedExecutionPayloadEnvelope envelope, GossipVerdict verdict) => consumer.Value.TryQueueExecutionPayloadEnvelope(envelope, verdict);
 
-    // validate_execution_payload_envelope_gossip (gloas/p2p-interface.md). verify_execution_requests_limits MAY run at
-    // deserialization, so it rejects first. Known invalid blocks reject; other unheld roots MAY be queued until retrieved.
+    // validate_execution_payload_envelope_gossip (gloas/p2p-interface.md). Known invalid blocks reject; other unheld roots MAY be queued until retrieved.
     private GossipCheck? ValidateEnvelope(SignedExecutionPayloadEnvelope envelope)
     {
         ExecutionPayloadEnvelope message = envelope.Message!;
         ExecutionRequestsGloas requests = message.ExecutionRequests ?? new ExecutionRequestsGloas();
-        try
-        {
-            GloasBlockProcessing.VerifyExecutionRequestsLimits(requests);
-        }
-        catch (BeaconStateException)
-        {
-            return GossipCheck.Reject(GossipDropReason.LimitExceeded);
-        }
-
         Hash256 blockRoot = message.BeaconBlockRoot!;
         if (seen.IsEnvelopeSeen(blockRoot, message.BuilderIndex))
         {
@@ -112,11 +102,6 @@ public sealed class ExecutionPayloadEnvelopeGossipHandler(BeaconChainSpec spec, 
             || SszRoots.HashTreeRoot(requests) != block.ExecutionRequestsRoot)
         {
             return GossipCheck.Reject(GossipDropReason.InvalidField);
-        }
-
-        if ((payload.Withdrawals?.Length ?? 0) > Presets.MaxWithdrawalsPerPayload)
-        {
-            return GossipCheck.Reject(GossipDropReason.LimitExceeded);
         }
 
         foreach (TransactionGloas transaction in payload.Transactions ?? [])
