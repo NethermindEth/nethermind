@@ -996,20 +996,23 @@ public class SszMiddlewareTests
         long successes = Metrics.SszRestRequestsSuccessTotal;
         long clientErrors = Metrics.SszRestRequestsClientErrorTotal;
         long bytes = Metrics.SszRestRequestBytesTotal;
+        long decodeFailures = Metrics.SszRestDecodeFailuresTotal;
 
         await Parallel.ForAsync(0, requestCount, new ParallelOptions { MaxDegreeOfParallelism = 16 }, async (i, _) =>
         {
             DefaultHttpContext ctx = MakePostContext("/engine/v1/payloads", body, fork: "paris");
             if (i % wrongMediaTypeEvery == 0) ctx.Request.ContentType = "text/plain";
+            else if (i % wrongMediaTypeEvery == 1) ctx.Request.ContentLength = body.Length + 64;
             await _middleware.InvokeAsync(ctx);
         });
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(Metrics.SszRestRequestsTotal - requests, Is.EqualTo(requestCount));
-            Assert.That(Metrics.SszRestRequestsSuccessTotal - successes, Is.EqualTo(requestCount - wrongMediaTypeCount));
-            Assert.That(Metrics.SszRestRequestsClientErrorTotal - clientErrors, Is.EqualTo(wrongMediaTypeCount));
-            Assert.That(Metrics.SszRestRequestBytesTotal - bytes, Is.EqualTo((long)body.Length * (requestCount - wrongMediaTypeCount)));
+            Assert.That(Metrics.SszRestRequestsSuccessTotal - successes, Is.EqualTo(requestCount - 2 * wrongMediaTypeCount));
+            Assert.That(Metrics.SszRestRequestsClientErrorTotal - clientErrors, Is.EqualTo(2 * wrongMediaTypeCount));
+            Assert.That(Metrics.SszRestDecodeFailuresTotal - decodeFailures, Is.EqualTo(wrongMediaTypeCount));
+            Assert.That(Metrics.SszRestRequestBytesTotal - bytes, Is.EqualTo((long)body.Length * (requestCount - 2 * wrongMediaTypeCount)));
         }
     }
 
