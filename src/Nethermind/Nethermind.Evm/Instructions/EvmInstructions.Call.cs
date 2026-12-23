@@ -494,7 +494,11 @@ public static partial class EvmInstructions
 
         // EIP-8037: as for CALL, the step's cost is its execution charge alone. No charge can fail past this point, so a
         // halting step reports none.
-        if (TTracingInst.IsActive && TEip8037.IsActive) vm.TraceOperationGasCost(traceGasCost);
+        if (TTracingInst.IsActive && TEip8037.IsActive)
+        {
+            vm.TraceOperationGasCost(traceGasCost);
+            vm.TraceOperationReady(traceGasCost);
+        }
 
         // Traced as a zero-gas CALL that runs no code.
         bool reportsAction = vm.IsTracingActions;

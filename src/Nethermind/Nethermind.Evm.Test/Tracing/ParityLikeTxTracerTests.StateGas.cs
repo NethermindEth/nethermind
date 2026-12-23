@@ -193,6 +193,49 @@ public partial class ParityLikeTxTracerTests
         }
     }
 
+    /// <remarks>
+    /// The NEW_ACCOUNT charge spills into the execution gas when the reservoir is empty, and is refunded only after the
+    /// operation's trace ends.
+    /// </remarks>
+    [Test]
+    public void Amsterdam_rejected_call_leaves_its_refunded_state_gas_out_of_its_cost(
+        [Values(0UL, 50_000UL, AmsterdamReservoir)] ulong reservoir, [Values] bool streaming)
+    {
+        const ulong forwardedGas = 100_000;
+        byte[] code = Prepare.EvmCode.CallWithValue(TestItem.AddressF, (long)forwardedGas, UInt256.MaxValue).Op(Instruction.STOP).Done;
+
+        ulong cost;
+        if (streaming)
+        {
+            using JsonDocument streamed = JsonDocument.Parse(StreamAmsterdamVmTrace(code, reservoir));
+            cost = streamed.RootElement.GetProperty("ops").EnumerateArray().Single(static op => op.GetProperty("op").GetString() == "CALL").GetProperty("cost").GetUInt64();
+        }
+        else
+        {
+            cost = TraceAmsterdam(code, reservoir).VmTrace!.Operations[^2].Cost;
+        }
+
+        Assert.That(cost, Is.EqualTo(forwardedGas + Eip8038Constants.ColdAccountAccess + Eip8038Constants.CallValue));
+    }
+
+    [Test]
+    public void Amsterdam_nested_creation_collision_reports_the_reservoir_it_is_entered_with()
+    {
+        byte[] deployedCode = new byte[3];
+        byte[] initCode = Prepare.EvmCode.ForInitOf(deployedCode).Done;
+        byte[] salt = [1];
+        byte[] code = Prepare.EvmCode.Create2(initCode, salt, 0).Op(Instruction.POP).Create2(initCode, salt, 0).Op(Instruction.STOP).Done;
+
+        ParityTraceAction collision = TraceAmsterdam(code, AmsterdamReservoir).Action!.Subtraces[1];
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(collision.Error, Is.EqualTo("Contract address collision"));
+            Assert.That(collision.StateGasReservoir,
+                Is.EqualTo(AmsterdamReservoir - (ulong)(GasCostOf.CreateState + GasCostOf.CodeDepositState * deployedCode.Length)));
+        }
+    }
+
     [Test]
     public void Amsterdam_top_level_creation_collision_reports_the_budgets_after_intrinsic_gas()
     {

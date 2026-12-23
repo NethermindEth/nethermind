@@ -73,6 +73,7 @@ internal static partial class JsonRpcGenerator
         [typeof(PublicKey)] = "_string_ (node id, no \"0x\" prefix)",
         [typeof(RawReceiptsResult)] = "array of _string_ (hex data)",
         [typeof(Signature)] = "_string_ (hex data)",
+        [typeof(SignedQuantity)] = "_string_ (signed hex integer)",
         [typeof(StorageIndex)] = "_string_ (hex storage slot)",
         [typeof(StorageKeys)] = "array of _string_ (hex storage slot), or a _string_ holding that array as JSON",
         [typeof(StorageValuesRequest)] = "map of address to array of _string_ (hex storage slot), 1 to 1024 slots in total",
@@ -158,8 +159,8 @@ internal static partial class JsonRpcGenerator
             ("address", typeof(Address), null), ("author", typeof(Address), null), ("balance", typeof(UInt256), null),
             ("callType", typeof(string), null), ("creationMethod", typeof(string), null), ("from", typeof(Address), null),
             ("gas", typeof(ulong), null), ("init", typeof(byte[]), null), ("input", typeof(byte[]), null),
-            ("refundAddress", typeof(Address), null), ("rewardType", typeof(string), null), ("to", typeof(Address), null),
-            ("value", typeof(UInt256), null),
+            ("refundAddress", typeof(Address), null), ("rewardType", typeof(string), null), ("stateGasReservoir", typeof(ulong), null),
+            ("to", typeof(Address), null), ("value", typeof(UInt256), null),
         ],
         [typeof(ParityAccountStateChangeJsonConverter)] =
         [
@@ -170,19 +171,19 @@ internal static partial class JsonRpcGenerator
         [typeof(ParityTraceResultConverter)] =
         [
             ("address", typeof(Address), null), ("code", typeof(byte[]), null), ("gasUsed", typeof(ulong), null),
-            ("output", typeof(byte[]), null),
+            ("output", typeof(byte[]), null), ("stateGasUsed", typeof(SignedQuantity), null),
         ],
         // Writes cost, off and used as JSON numbers, which the int type stands for; op is left out when pc is outside the code
         [typeof(ParityVmOperationTraceConverter)] =
         [
             ("cost", typeof(int), null), ("ex", typeof(ParityVmOperationExecution), null), ("op", typeof(string), null),
-            ("pc", typeof(int), null), ("sub", typeof(ParityVmTrace), null),
+            ("pc", typeof(int), null), ("stateGasCost", typeof(int), null), ("sub", typeof(ParityVmTrace), null),
         ],
         // push and store values are written without leading zeros, which the UInt256 type stands for
         [typeof(ParityVmOperationExecution)] =
         [
             ("mem", typeof(ParityMemoryChangeTrace), null), ("push", typeof(UInt256[]), null),
-            ("store", typeof(ParityStorageChangeTrace), null), ("used", typeof(int), null),
+            ("stateUsed", typeof(int), null), ("store", typeof(ParityStorageChangeTrace), null), ("used", typeof(int), null),
         ],
         // Written by ParityVmOperationTraceConverter rather than their own contracts, so keyed by the type
         [typeof(ParityMemoryChangeTrace)] = [("data", typeof(byte[]), null), ("off", typeof(int), null)],
@@ -244,10 +245,13 @@ internal static partial class JsonRpcGenerator
         // A trace has the EIP-8037 totals from Amsterdam
         [typeof(GethLikeTxTraceConverter)] = ["gasRefund", "regularGasUsed", "stateGasUsed"],
         [typeof(ParityTraceActionFromReplayJsonConverter)] = ["error"],
-        [typeof(ParityTraceResultConverter)] = ["address", "code", "output"],
+        // From Amsterdam a call or create has its state gas, and an operation or its ex only the state gas that is not zero
+        [typeof(ParityTraceActionConverter)] = ["stateGasReservoir"],
+        [typeof(ParityTraceResultConverter)] = ["address", "code", "output", "stateGasUsed"],
         // trace_call and trace_callMany build the trace without the hash
         [typeof(ParityTxTraceFromReplayJsonConverter)] = ["transactionHash"],
-        [typeof(ParityVmOperationTraceConverter)] = ["op"],
+        [typeof(ParityVmOperationExecution)] = ["stateUsed"],
+        [typeof(ParityVmOperationTraceConverter)] = ["op", "stateGasCost"],
     };
 
     // Members every concrete type writes, though the abstract base declares them nullable
@@ -400,6 +404,9 @@ internal static partial class JsonRpcGenerator
 
     // The `ex` object ParityVmOperationTraceConverter writes from the operation's own members
     private sealed class ParityVmOperationExecution;
+
+    // A hex quantity with a leading `-` when negative, as ParityTraceResultConverter writes stateGasUsed
+    private sealed class SignedQuantity;
 
     private const string StateChangeLabel =
         "`\"=\"` (unchanged), or _object_ `{\"+\": value}` (added), `{\"-\": value}` (removed) or `{\"*\": {\"from\": value, \"to\": value}}` (changed), with each value ";

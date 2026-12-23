@@ -165,7 +165,7 @@ public class TraceStoreRpcModule(ITraceRpcModule traceModule,
         }
 
         Block block = blockSearch.Object!;
-        if (TryGetBlockTraces(block.Header.Hash!, out List<ParityLikeTxTrace>? traces) && traces is not null)
+        if (TryGetBlockTraces(block.Header.Hash!, traceTypes, out List<ParityLikeTxTrace>? traces) && traces is not null)
         {
             ParityLikeTxTrace? hit = GetTxTrace(txHash, traces);
             if (hit is not null)
@@ -221,7 +221,7 @@ public class TraceStoreRpcModule(ITraceRpcModule traceModule,
         BlockHeader block = blockSearch.Object!;
 
         if (TraceRpcModule.TryGetParityTypes(traceTypes, out ParityTraceTypes parityTypes) && IsStored(parityTypes)
-            && TryGetBlockTraces(block.Hash!, out List<ParityLikeTxTrace>? traces) && traces is not null)
+            && TryGetBlockTraces(block.Hash!, parityTypes, out List<ParityLikeTxTrace>? traces) && traces is not null)
         {
             FilterTraces(traces, parityTypes);
 
@@ -756,7 +756,7 @@ public class TraceStoreRpcModule(ITraceRpcModule traceModule,
     }
 
     private List<ParityLikeTxTrace>? ReadStoredTraces(Hash256 blockHash) =>
-        TryGetBlockTraces(blockHash, out List<ParityLikeTxTrace>? traces) ? traces : null;
+        TryGetBlockTraces(blockHash, BlockTraceTypes, out List<ParityLikeTxTrace>? traces) ? traces : null;
 
     public ResultWrapper<IEnumerable<ParityTxTraceFromStore>> trace_block(BlockParameter blockParameter, string? fork = null)
     {
@@ -776,7 +776,7 @@ public class TraceStoreRpcModule(ITraceRpcModule traceModule,
         }
 
         BlockHeader block = blockSearch.Object!;
-        if (IsStored(BlockTraceTypes) && TryGetBlockTraces(block.Hash!, out List<ParityLikeTxTrace>? traces) && traces is not null)
+        if (IsStored(BlockTraceTypes) && TryGetBlockTraces(block.Hash!, BlockTraceTypes, out List<ParityLikeTxTrace>? traces) && traces is not null)
         {
             return BuildStoreStreamingResult<ParityTxTraceFromStore>(
                 runStreaming: (writer, pipeWriter, ct) =>
@@ -813,7 +813,7 @@ public class TraceStoreRpcModule(ITraceRpcModule traceModule,
         return _traceModule.trace_transaction(txHash, traceNonCanonical);
     }
 
-    private bool TryGetBlockTraces(Hash256 blockHash, out List<ParityLikeTxTrace>? traces)
+    private bool TryGetBlockTraces(Hash256 blockHash, ParityTraceTypes traceTypes, out List<ParityLikeTxTrace>? traces)
     {
         Span<byte> tracesSerialized = _traceStore.GetSpan(blockHash);
         try
@@ -821,7 +821,7 @@ public class TraceStoreRpcModule(ITraceRpcModule traceModule,
             if (!tracesSerialized.IsEmpty)
             {
                 List<ParityLikeTxTrace>? tracesDeserialized = _traceSerializer.Deserialize(tracesSerialized);
-                if (tracesDeserialized is not null && !HasCombinedGas(blockHash, tracesDeserialized))
+                if (tracesDeserialized is not null && !ShouldTraceAgain(blockHash, traceTypes, tracesDeserialized))
                 {
                     if (_logger.IsTrace) _logger.Trace($"Found persisted traces for block {blockHash}");
                     traces = tracesDeserialized;
@@ -838,14 +838,20 @@ public class TraceStoreRpcModule(ITraceRpcModule traceModule,
         }
     }
 
-    /// <summary>Whether the traces of an EIP-8037 block were stored before traces told state gas from execution gas.</summary>
+    /// <summary>
+    /// Whether the requested traces of an EIP-8037 block were stored before traces told state gas from execution gas, and
+    /// can be traced again.
+    /// </summary>
     /// <remarks>
-    /// Such traces count state gas in <c>gasUsed</c>, so they are traced again. They hold no state-gas reservoir at
+    /// Such traces count state gas in <c>gasUsed</c>. Once the state of the block is pruned they are all there is, so they
+    /// are served as stored; the state gas fields they lack tell them apart. They hold no state-gas reservoir at
     /// all; the root of an EIP-8141 frame transaction never does, but its frames do. A store without call traces has
     /// nothing to tell them by.
     /// </remarks>
-    private bool HasCombinedGas(Hash256 blockHash, List<ParityLikeTxTrace> traces)
+    private bool ShouldTraceAgain(Hash256 blockHash, ParityTraceTypes traceTypes, List<ParityLikeTxTrace> traces)
     {
+        if ((traceTypes & (ParityTraceTypes.Trace | ParityTraceTypes.VmTrace)) == ParityTraceTypes.None) return false;
+
         bool hasFrames = false;
         foreach (ParityLikeTxTrace trace in traces)
         {
@@ -859,8 +865,14 @@ public class TraceStoreRpcModule(ITraceRpcModule traceModule,
             hasFrames = true;
         }
 
-        return hasFrames && _blockFinder.FindHeader(blockHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded) is { } header
-            && specProvider.GetSpec(header).IsEip8037Enabled;
+        if (!hasFrames || _blockFinder.FindHeader(blockHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded) is not { } header
+            || !specProvider.GetSpec(header).IsEip8037Enabled)
+        {
+            return false;
+        }
+
+        BlockHeader? previousStateChecked = null;
+        return _stateReader is null || GetLiveTraceStateFailure(header, ref previousStateChecked, CancellationToken.None) is null;
     }
 
     private static ParityLikeTxTrace? GetTxTrace(Hash256 txHash, List<ParityLikeTxTrace> traces)

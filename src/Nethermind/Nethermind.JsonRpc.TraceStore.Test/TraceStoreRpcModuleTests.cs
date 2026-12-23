@@ -397,13 +397,16 @@ public class TraceStoreRpcModuleTests
         Assert.That(JToken.Parse(Serializer.Serialize(test.Module.trace_replayTransaction(test.DbTrace.TransactionHash!, new[] { ParityTraceTypes.Trace.ToString() }))), Is.EqualTo(JToken.Parse(Serializer.Serialize(ResultWrapper<ParityTxTraceFromReplay>.Success(new ParityTxTraceFromReplay(test.DbTrace))))).Using(JToken.EqualityComparer));
     }
 
-    [TestCase(true, null, null, false, TestName = "Amsterdam traces stored before state gas was reported are traced again")]
-    [TestCase(true, 0UL, null, true, TestName = "Amsterdam traces with a reservoir come from the store")]
-    [TestCase(true, null, 0UL, true, TestName = "Amsterdam frame transactions, whose frames alone have a reservoir, come from the store")]
-    [TestCase(false, null, null, true, TestName = "Traces from before Amsterdam come from the store")]
-    public void Stored_traces_with_combined_gas_are_not_served(bool isAmsterdam, ulong? rootReservoir, ulong? childReservoir, bool fromStore)
+    [TestCase(true, null, null, true, false, TestName = "Amsterdam traces stored before state gas was reported are traced again")]
+    [TestCase(true, null, null, false, true, TestName = "Amsterdam traces stored before state gas was reported come from the store once state is pruned")]
+    [TestCase(true, 0UL, null, true, true, TestName = "Amsterdam traces with a reservoir come from the store")]
+    [TestCase(true, null, 0UL, true, true, TestName = "Amsterdam frame transactions, whose frames alone have a reservoir, come from the store")]
+    [TestCase(false, null, null, true, true, TestName = "Traces from before Amsterdam come from the store")]
+    public void Stored_traces_with_combined_gas_are_traced_again(bool isAmsterdam, ulong? rootReservoir, ulong? childReservoir, bool hasState, bool fromStore)
     {
-        using TestContext test = new(specProvider: new TestSpecProvider(isAmsterdam ? Amsterdam.Instance : Osaka.Instance));
+        IStateReader stateReader = Substitute.For<IStateReader>();
+        stateReader.HasStateForBlock(Arg.Any<BlockHeader?>()).Returns(hasState);
+        using TestContext test = new(specProvider: new TestSpecProvider(isAmsterdam ? Amsterdam.Instance : Osaka.Instance), stateReader: stateReader);
         ParityTraceAction child = CreateCall(childReservoir);
         child.TraceAddress = new int[] { 0 };
         test.DbTrace.Action = CreateCall(rootReservoir);
@@ -412,9 +415,14 @@ public class TraceStoreRpcModuleTests
 
         using ResultWrapper<IEnumerable<ParityTxTraceFromStore>?>? transaction = test.Module.trace_transaction(test.DbTrace.TransactionHash!);
         using ResultWrapper<IEnumerable<ParityTxTraceFromStore>>? block = test.Module.trace_block(BlockParameter.Latest);
+        using ResultWrapper<ParityTxTraceFromReplay?>? vmTrace = test.Module.trace_replayTransaction(test.DbTrace.TransactionHash!, ["vmTrace"]);
+        using ResultWrapper<ParityTxTraceFromReplay?>? stateDiff = test.Module.trace_replayTransaction(test.DbTrace.TransactionHash!, ["stateDiff"]);
 
         using (Assert.EnterMultipleScope())
         {
+            // A state diff holds no gas, so it always comes from the store.
+            test.InnerModule.Received(fromStore ? 0 : 1).trace_replayTransaction(test.DbTrace.TransactionHash!, Arg.Is<string[]>(static types => types[0] == "vmTrace"));
+            test.InnerModule.DidNotReceive().trace_replayTransaction(test.DbTrace.TransactionHash!, Arg.Is<string[]>(static types => types[0] == "stateDiff"));
             test.InnerModule.Received(fromStore ? 0 : 1).trace_transaction(test.DbTrace.TransactionHash!);
             test.InnerModule.Received(fromStore ? 0 : 1).trace_block(BlockParameter.Latest);
         }
@@ -1803,7 +1811,8 @@ public class TraceStoreRpcModuleTests
         public ITraceRpcModule Module { get; }
 
         public TestContext(int parallelization = 0, bool streaming = true, ParityTraceTypes storedTraceTypes = ParityTraceTypes.All,
-            ulong chainLength = 3, ITraceSerializer<ParityLikeTxTrace>? serializer = null, ITraceRpcModule? innerModule = null, ISpecProvider? specProvider = null)
+            ulong chainLength = 3, ITraceSerializer<ParityLikeTxTrace>? serializer = null, ITraceRpcModule? innerModule = null, ISpecProvider? specProvider = null,
+            IStateReader? stateReader = null)
         {
             InnerModule = innerModule ?? Substitute.For<ITraceRpcModule>();
             Store = new MemDb();
@@ -1811,15 +1820,16 @@ public class TraceStoreRpcModuleTests
             ParityLikeTraceSerializer storeSerializer = new(LimboLogs.Instance);
             TraceStoreConfig traceConfig = new() { Enabled = true, BlocksToKeep = 0, TraceTypes = storedTraceTypes, DeserializationParallelization = parallelization };
             JsonRpcConfig rpcConfig = new() { EnableTracingStreamMode = streaming };
-            _container = new ContainerBuilder()
+            ContainerBuilder builder = new ContainerBuilder()
                 .AddModule(new TestNethermindModule(traceConfig, rpcConfig))
                 .AddSingleton<ISpecProvider>(specProvider ?? new TestSpecProvider(Osaka.Instance))
                 .AddModule(new TraceStorePlugin(traceConfig, rpcConfig).Module)
                 .AddSingleton<ITraceRpcModule>(InnerModule)
                 .AddKeyedSingleton<IDb>(TraceStorePlugin.DbName, Store)
                 .AddKeyedSingleton<IReceiptFinder>(IReceiptFinder.RegenerableKey, ReceiptFinder)
-                .AddSingleton<ITraceSerializer<ParityLikeTxTrace>>(serializer ?? storeSerializer)
-                .Build();
+                .AddSingleton<ITraceSerializer<ParityLikeTxTrace>>(serializer ?? storeSerializer);
+            if (stateReader is not null) builder.AddSingleton<IStateReader>(stateReader);
+            _container = builder.Build();
             BlockFinder = _container.Resolve<IBlockTree>();
             AddChain(BlockFinder, chainLength);
             Module = _container.Resolve<ITraceRpcModule>();

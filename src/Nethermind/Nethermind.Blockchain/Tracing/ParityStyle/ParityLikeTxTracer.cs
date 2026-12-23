@@ -37,6 +37,7 @@ public partial class ParityLikeTxTracer : TxTracer, ITraceOperationStart
     protected bool _treatGasParityStyle;
     protected bool _gasAlreadySetForCurrentOp;
     private ulong? _executionCost;
+    private bool _isCallRejected;
 
     /// <summary>The default limit of the kept trace data, in bytes.</summary>
     public const long DefaultMaxRetainedBytes = 256 * 1024 * 1024;
@@ -497,7 +498,7 @@ public partial class ParityLikeTxTracer : TxTracer, ITraceOperationStart
         Retain(RetainedOperationBytes);
         ParityVmOperationTrace operationTrace = new();
         _gasAlreadySetForCurrentOp = false;
-        _executionCost = null;
+        ClearOperationExecutionCost();
         operationTrace.Pc = pc;
         operationTrace.Cost = gas;
         _currentOperation = operationTrace;
@@ -560,13 +561,18 @@ public partial class ParityLikeTxTracer : TxTracer, ITraceOperationStart
     /// <summary>The cost of the current operation, which began with <paramref name="gasBefore"/> and left <paramref name="gasAfter"/>.</summary>
     /// <remarks>
     /// State gas the operation spilled into the gas left is not part of its cost, and a step whose state-gas refill
-    /// leaves more gas than it began with costs its execution charge.
+    /// leaves more gas than it began with costs its execution charge. A rejected CALL costs its execution charge too, as
+    /// the state gas it refunds may still be missing from the gas left.
     /// </remarks>
     protected ulong GetOperationCost(ulong gasBefore, ulong gasAfter, long stateGasCost) =>
-        GethLikeTxTracer.GetGasCost(gasBefore, gasAfter + GetSpilledStateGas(stateGasCost), _executionCost <= gasBefore ? _executionCost : null);
+        _isCallRejected && _executionCost is { } executionCost ? executionCost : GethLikeTxTracer.GetGasCost(gasBefore, gasAfter + GetSpilledStateGas(stateGasCost), _executionCost <= gasBefore ? _executionCost : null);
 
     /// <summary>Forgets the execution charge reported for the previous operation.</summary>
-    protected void ClearOperationExecutionCost() => _executionCost = null;
+    protected void ClearOperationExecutionCost()
+    {
+        _executionCost = null;
+        _isCallRejected = false;
+    }
 
     public override void ReportStackPush(in ReadOnlySpan<byte> stackItem)
     {
@@ -707,7 +713,11 @@ public partial class ParityLikeTxTracer : TxTracer, ITraceOperationStart
         }
 
         // A call its depth or balance check rejects refunds the NEW_ACCOUNT state gas it charged, so it charges none.
-        if (!callType.IsAnyCreate()) SetOperationStateGasCost(0);
+        if (!callType.IsAnyCreate())
+        {
+            _isCallRejected = true;
+            SetOperationStateGasCost(0);
+        }
 
         // Like one that entered its frame, a nested zero-value precompile call is left out of the trace.
         if (isPrecompileCall && value.IsZero)

@@ -551,6 +551,27 @@ public class Eip8360Tests : VirtualMachineTestsBase
     }
 
     [Test]
+    public void Parity_vm_trace_keeps_the_state_gas_of_a_tcreate_balance_change_out_of_the_cost_of_pay([Values] bool fromTransientCreate)
+    {
+        InstallTransientCreateTransfer(Instruction.PAY, fromTransientCreate);
+        (Block block, Transaction tx) = BuildFactoryCall();
+        ParityLikeTxTracer tracer = new(block, tx, ParityTraceTypes.Trace | ParityTraceTypes.VmTrace);
+
+        ExecuteFactoryCall(block, tx, tracer, PaySpec);
+
+        ParityVmTrace vmTrace = tracer.BuildResult().VmTrace!;
+        if (fromTransientCreate) vmTrace = vmTrace.Operations.Single(static op => op.Sub is not null).Sub!;
+        ParityVmOperationTrace step = vmTrace.Operations.Single(op => (Instruction)vmTrace.Code![op.Pc] == Instruction.PAY);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(step.StateGasCost, Is.EqualTo(fromTransientCreate ? -GasCostOf.NewAccountState : GasCostOf.NewAccountState));
+            Assert.That(step.Cost, Is.EqualTo(fromTransientCreate
+                ? Eip8038Constants.AccountWrite + Eip8038Constants.ColdAccountAccess
+                : 2 * Eip8038Constants.AccountWrite + Eip8038Constants.WarmAccess));
+        }
+    }
+
+    [Test]
     public void Balance_tables_apply_without_instruction_tracing([Values] bool traced)
     {
         // Untraced value calls to code-less accounts take a frame-less fast path; draining through it must still refill.

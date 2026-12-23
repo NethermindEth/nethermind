@@ -174,8 +174,11 @@ public class JsonRpcGeneratorTests
                 Type = actionType,
                 CallType = actionType,
                 CreationMethod = actionType == "create" ? "create" : null,
-                Error = error
-            }
+                Error = error,
+                StateGasReservoir = 1,
+                Result = error is null ? new ParityTraceResult { Output = [], StateGasUsed = -1 } : null
+            },
+            VmTrace = new ParityVmTrace { Code = [], Operations = [new ParityVmOperationTrace { StateGasCost = -1, StateUsed = 1 }] }
         };
         using JsonDocument wire = JsonDocument.Parse(new EthereumJsonSerializer().Serialize(trace));
         string response = ReadResponse("trace", "trace_replayTransaction");
@@ -187,6 +190,17 @@ public class JsonRpcGeneratorTests
             AssertDocumentedProperties(wire.RootElement.GetProperty("trace")[0], traceResponse, 4);
             string actionResponse = ReadPropertyBlock(traceResponse, "action", 4);
             AssertDocumentedProperties(wire.RootElement.GetProperty("trace")[0].GetProperty("action"), actionResponse, 6);
+            if (error is null)
+            {
+                string resultResponse = ReadPropertyBlock(traceResponse, "result", 4);
+                AssertDocumentedProperties(wire.RootElement.GetProperty("trace")[0].GetProperty("result"), resultResponse, 6);
+                Assert.That(resultResponse, Does.Contain("- `stateGasUsed`: optional _string_ (signed hex integer)"));
+            }
+
+            string operationResponse = ReadPropertyBlock(ReadPropertyBlock(response, "vmTrace", 2), "ops", 4);
+            JsonElement operation = wire.RootElement.GetProperty("vmTrace").GetProperty("ops")[0];
+            AssertDocumentedProperties(operation, operationResponse, 6);
+            AssertDocumentedProperties(operation.GetProperty("ex"), ReadPropertyBlock(operationResponse, "ex", 6), 8);
         }
     }
 
@@ -201,7 +215,7 @@ public class JsonRpcGeneratorTests
             VmTrace = new ParityVmTrace { Code = [], Operations = [new ParityVmOperationTrace()] }
         }));
 
-        using JsonDocument create = Serialize(new ParityTraceResult { Address = Address.Zero, Code = [] });
+        using JsonDocument create = Serialize(new ParityTraceResult { Address = Address.Zero, Code = [], StateGasUsed = -1 });
         using JsonDocument call = Serialize(new ParityTraceResult { Output = [] });
         JsonElement[] roots = [create.RootElement, call.RootElement];
         string response = ReadResponse("trace", "trace_replayTransaction");
