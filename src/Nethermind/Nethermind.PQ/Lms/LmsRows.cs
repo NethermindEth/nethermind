@@ -144,16 +144,13 @@ internal static class LmsRows
 
     /// <summary>The big-endian reading of four bytes; the caller has checked the length.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static uint ReadBe(ref byte source, int offset)
-    {
-        uint value = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref source, offset));
-        return BitConverter.IsLittleEndian ? BinaryPrimitives.ReverseEndianness(value) : value;
-    }
+    internal static uint ReadBe(ref byte source, int offset) =>
+        BinaryPrimitives.ReverseEndianness(Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref source, offset)));
 
     /// <summary>Writes words as big-endian bytes; the caller has checked the length.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static void WriteBe(ref byte target, int offset, uint value) =>
-        Unsafe.WriteUnaligned(ref Unsafe.Add(ref target, offset), BitConverter.IsLittleEndian ? BinaryPrimitives.ReverseEndianness(value) : value);
+        Unsafe.WriteUnaligned(ref Unsafe.Add(ref target, offset), BinaryPrimitives.ReverseEndianness(value));
 
     /// <summary>The number of the lowest set bit.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

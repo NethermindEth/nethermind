@@ -59,7 +59,6 @@ internal sealed class XmssHasher : IDisposable
 
     public void Dispose() => Array.Clear(_keygenRows);
 
-    internal ReadOnlySpan<uint> PrfState => _prfState;
     internal ReadOnlySpan<uint> PrfRows => _prfRows;
     internal ReadOnlySpan<uint> KeygenRows => _keygenRows;
     internal ReadOnlySpan<uint> InitialRows => _initialRows;
@@ -67,7 +66,7 @@ internal sealed class XmssHasher : IDisposable
 
     /// <summary>Converts a word to the byte order in which the byte-wise engine holds it.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static uint Be(uint value) => BitConverter.IsLittleEndian ? BinaryPrimitives.ReverseEndianness(value) : value;
+    internal static uint Be(uint value) => BinaryPrimitives.ReverseEndianness(value);
 
     // ---- single hashes -------------------------------------------------------------------------------------
 

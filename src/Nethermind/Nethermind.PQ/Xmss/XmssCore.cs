@@ -109,9 +109,6 @@ internal sealed class XmssCore : IDisposable
 
     internal int SignatureLength => _shape.SignatureLength;
 
-    /// <summary>Moves the index (tests and benchmarks: signing at the same leaf again; a real key never goes back).</summary>
-    internal void SetNextIndexUnsafe(ulong index) { lock (_sync) _next = index; }
-
     /// <summary>
     /// Signs a message with the next index (taken before anything is computed) and returns the signature length.
     /// </summary>

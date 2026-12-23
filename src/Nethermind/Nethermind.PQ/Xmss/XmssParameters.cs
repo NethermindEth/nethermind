@@ -145,7 +145,6 @@ public sealed class XmssMtParameters
 internal readonly record struct XmssShape(uint Oid, int Height, int Layers)
 {
     internal int TreeHeight => Height / Layers;
-    internal bool IsMultiTree => Layers > 1;
     /// <summary>XMSS has a fixed 4-byte index, XMSS^MT ceil(h / 8) bytes.</summary>
     internal int IndexLength => Layers == 1 ? 4 : (Height + 7) / 8;
     /// <summary>The index field of the private key state: the signature index length, one byte more if h fills it (so that 2^h, the exhausted key, fits).</summary>

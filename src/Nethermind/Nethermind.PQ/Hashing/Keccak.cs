@@ -79,11 +79,7 @@ public static class Keccak
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static ulong ReadLane(ref byte source)
-    {
-        ulong lane = Unsafe.ReadUnaligned<ulong>(ref source);
-        return BitConverter.IsLittleEndian ? lane : BinaryPrimitives.ReverseEndianness(lane);
-    }
+    private static ulong ReadLane(ref byte source) => Unsafe.ReadUnaligned<ulong>(ref source);
 
     /// <summary>Writes the first bytes of consecutive lanes that are <paramref name="stride"/> elements apart.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -91,11 +87,7 @@ public static class Keccak
     {
         ref byte target = ref MemoryMarshal.GetReference(output);
         int whole = output.Length >> 3;
-        for (int i = 0; i < whole; i++)
-        {
-            ulong lane = Unsafe.Add(ref lanes, i * stride);
-            Unsafe.WriteUnaligned(ref Unsafe.Add(ref target, 8 * i), BitConverter.IsLittleEndian ? lane : BinaryPrimitives.ReverseEndianness(lane));
-        }
+        for (int i = 0; i < whole; i++) Unsafe.WriteUnaligned(ref Unsafe.Add(ref target, 8 * i), Unsafe.Add(ref lanes, i * stride));
         if ((output.Length & 7) != 0)
         {
             ulong lane = Unsafe.Add(ref lanes, whole * stride);

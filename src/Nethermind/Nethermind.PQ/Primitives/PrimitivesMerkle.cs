@@ -188,9 +188,6 @@ public sealed class MerkleSignatureKey : IDisposable
         }
     }
 
-    /// <summary>For benchmarks (visible to the benchmark project only): lets a timing loop sign more often than the tree has leaves. Reuses indices, so never use it on a real key.</summary>
-    internal void RewindForBenchmark() => _next = 0;
-
     /// <summary>Wipes the seed.</summary>
     public void Dispose()
     {

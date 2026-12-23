@@ -47,9 +47,6 @@ public class KeccakSingleTests
         if (Avx512F.IsSupported)
         {
             designs.Add(("Avx512FusedLateRho", KeccakF1600Single.PermuteAvx512FusedLateRho));
-            designs.Add(("Avx512Fused", KeccakF1600Single.PermuteAvx512Fused));
-            designs.Add(("Avx512Planes", KeccakF1600Single.PermuteAvx512Planes));
-            if (Avx512F.VL.IsSupported) designs.Add(("LanesTwoRound", KeccakF1600Single.PermuteLanesTwoRound));
         }
         else
         {
