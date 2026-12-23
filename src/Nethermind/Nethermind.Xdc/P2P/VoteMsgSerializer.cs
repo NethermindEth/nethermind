@@ -23,9 +23,9 @@ internal class VoteMsgSerializer : IMessageSerializer<VoteMsg>
     public VoteMsg Deserialize(ReadOnlySpan<byte> data)
     {
         RlpReader ctx = new(data);
-        Types.Vote vote = _voteDecoder.Decode(ref ctx, RlpBehaviors.None);
+        Types.Vote? vote = _voteDecoder.Decode(ref ctx, RlpBehaviors.None);
         ctx.CheckEnd();
-        return new() { Vote = vote };
+        return new() { Vote = vote! };
     }
 
     public int GetLength(VoteMsg message) => _voteDecoder.GetLength(message.Vote, RlpBehaviors.None);

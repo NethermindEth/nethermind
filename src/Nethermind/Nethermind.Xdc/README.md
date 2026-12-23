@@ -140,13 +140,21 @@ the expected leader.
 
 [`VotesManager.VerifyVotingRules`](VotesManager.cs) admits a vote only when all hold:
 
-1. no vote has been cast at a round ≥ `CurrentRound` (no double voting);
+1. no vote has been cast at a round ≥ `CurrentRound` (no double voting), including before a restart;
 2. the block's round equals `CurrentRound`;
 3. `LockQC` is unset, **or** the block's parent QC round is above `LockQC`'s round, **or** the block descends
    from the locked block (ancestry walk).
 
 Votes received from peers are additionally dropped when they are too far from the head block or the current
 round.
+
+`CastVote` stores the round in the `XdcVotes` database before signing. The node keeps syncing but does not vote if the
+stored round cannot be read, or if the database was repaired after corruption, since a repair can drop the record or
+restore an older one. It then logs an error and counts each skipped vote in a metric. To clear the record, stop the
+node and delete the `XdcVotes` database folder. Do this only when:
+
+- the node refuses to vote for one of those reasons, and the network has moved past the rounds it may have voted in; or
+- all masternodes roll the chain back together, since they would otherwise refuse to vote again in the replayed rounds.
 
 ### Quorum certificates
 
@@ -499,14 +507,15 @@ value, and forces blob base fee to zero, since XDC enables the `BLOBBASEFEE` opc
 
 ## Storage
 
-Both are registered by [`XdcModule`](XdcModule.cs):
+All three are registered by [`XdcModule`](XdcModule.cs):
 
 | Database | Contents | Written by |
 | --- | --- | --- |
 | `XdcSnapshots` | RLP-encoded candidate snapshots, keyed by gap block hash | [`SnapshotManager`](SnapshotManager.cs) |
 | `XdcRewards` | JSON epoch-reward breakdowns, keyed by epoch block hash | [`RewardsStore`](RewardsStore.cs) |
+| `XdcVotes` | The highest round this node voted in | [`VotesManager`](VotesManager.cs) |
 
-Neither has dedicated RocksDB tuning options, which is why
+None has dedicated RocksDB tuning options, which is why
 [`XdcRocksDbConfigFactory`](XdcRocksDbConfigFactory.cs) exists.
 
 [`XdcHeaderStore`](XdcHeaderStore.cs), [`XdcBlockStore`](XdcBlockStore.cs) and

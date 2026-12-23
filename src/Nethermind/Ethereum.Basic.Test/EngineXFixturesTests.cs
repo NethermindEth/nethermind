@@ -35,7 +35,7 @@ public class EngineXFixturesTests
         (List<EngineXGroup> groups, List<FailedToLoadTest> failures) = EngineXFixtures.Index([first, second]);
 
         // Each byte range holds exactly one test property, so it parses back to that test alone.
-        string[] names = [.. groups.SelectMany(static group => group.Tests).SelectMany(EngineXFixtures.LoadTests).Select(static test => test.Name)];
+        string[] names = [.. groups.SelectMany(static group => group.Tests).SelectMany(EngineXFixtures.LoadTests).Select(static test => test.Name)!];
         using (Assert.EnterMultipleScope())
         {
             Assert.That(failures, Is.Empty);

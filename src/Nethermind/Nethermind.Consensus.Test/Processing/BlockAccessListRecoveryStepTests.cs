@@ -44,7 +44,7 @@ public class BlockAccessListRecoveryStepTests
     {
         TestMemDb db = new();
         Block block = BlockCommittingTo(StoredHash);
-        byte[] payload = stored switch
+        byte[]? payload = stored switch
         {
             Stored.Matching => StoredRlp,
             Stored.Mismatching => Rlp.Encode(new ReadOnlyBlockAccessList()),
@@ -158,6 +158,6 @@ public class BlockAccessListRecoveryStepTests
     private static Block BlockCommittingTo(Hash256 balHash) =>
         Build.A.Block.WithNumber(BlockNumber).WithBlockAccessListHash(balHash).TestObject;
 
-    private static BlockAccessListRecoveryStep CreateStep(TestMemDb db, IBlocksConfig config = null, IReleaseSpec spec = null) =>
+    private static BlockAccessListRecoveryStep CreateStep(TestMemDb db, IBlocksConfig? config = null, IReleaseSpec? spec = null) =>
         new(new BlockAccessListStore(db), config ?? new BlocksConfig(), new TestSpecProvider(spec ?? Amsterdam.Instance), LimboLogs.Instance);
 }

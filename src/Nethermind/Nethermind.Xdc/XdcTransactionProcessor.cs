@@ -90,9 +90,9 @@ internal class XdcTransactionProcessor(
 
     protected override TransactionResult ValidateSender(Transaction tx, BlockHeader header, IReleaseSpec spec, ITxTracer tracer, ExecutionOptions opts)
     {
-        XdcReleaseSpec xdcSpec = spec as XdcReleaseSpec;
-        Address target = tx.To;
-        Address sender = tx.SenderAddress;
+        XdcReleaseSpec xdcSpec = (spec as XdcReleaseSpec)!;
+        Address? target = tx.To;
+        Address? sender = tx.SenderAddress;
 
         if (xdcSpec.IsBlackListingEnabled)
         {
@@ -106,12 +106,12 @@ internal class XdcTransactionProcessor(
         return base.ValidateSender(tx, header, spec, tracer, opts);
     }
 
-    private bool IsBlackListed(IXdcReleaseSpec spec, Address sender) => spec.BlackListedAddresses.Contains(sender);
+    private bool IsBlackListed(IXdcReleaseSpec spec, Address? sender) => sender is not null && spec.BlackListedAddresses.Contains(sender);
 
     protected override TransactionResult Execute(Transaction tx, ITxTracer tracer, ExecutionOptions opts)
     {
         BlockHeader header = VirtualMachine.BlockExecutionContext.Header;
-        IXdcReleaseSpec spec = GetSpec(header) as IXdcReleaseSpec;
+        IXdcReleaseSpec spec = (GetSpec(header) as IXdcReleaseSpec)!;
 
         if (tx.RequiresSpecialHandling(spec))
             return ExecuteSpecialTransaction(tx, tracer, opts);
@@ -144,7 +144,7 @@ internal class XdcTransactionProcessor(
             {
                 if (!opts.HasFlag(ExecutionOptions.SkipValidation))
                 {
-                    ulong nonce = WorldState.GetNonce(tx.SenderAddress);
+                    ulong nonce = WorldState.GetNonce(tx.SenderAddress!);
                     if (nonce < tx.Nonce)
                     {
                         return TransactionResult.TransactionNonceTooHigh;
@@ -160,7 +160,7 @@ internal class XdcTransactionProcessor(
                 // A replay of a mined one, which may skip validation, still increments it.
                 if (!opts.HasFlag(ExecutionOptions.SkipValidation | ExecutionOptions.SkipRollupFees))
                 {
-                    WorldState.IncrementNonce(tx.SenderAddress);
+                    WorldState.IncrementNonce(tx.SenderAddress!);
                 }
             }
 
@@ -188,7 +188,7 @@ internal class XdcTransactionProcessor(
     private TransactionResult ExecuteSpecialTransaction(Transaction tx, ITxTracer tracer, ExecutionOptions opts)
     {
         BlockHeader header = VirtualMachine.BlockExecutionContext.Header;
-        IXdcReleaseSpec spec = GetSpec(header) as IXdcReleaseSpec;
+        IXdcReleaseSpec spec = (GetSpec(header) as IXdcReleaseSpec)!;
 
         bool restore = opts.HasFlag(ExecutionOptions.Restore);
 
@@ -220,22 +220,22 @@ internal class XdcTransactionProcessor(
 
         // A call frame that spends no gas: the transaction never enters the EVM, but call tracers expect one.
         if (tracer.IsTracingActions)
-            tracer.ReportAction(tx.GasLimit, tx.Value, tx.SenderAddress, tx.To, tx.Data, ExecutionType.TRANSACTION);
+            tracer.ReportAction(tx.GasLimit, tx.Value, tx.SenderAddress!, tx.To!, tx.Data, ExecutionType.TRANSACTION);
         if (tracer.IsTracingLogs)
-            tracer.ReportLog(log = new LogEntry(tx.To, [], []));
+            tracer.ReportLog(log = new LogEntry(tx.To!, [], []));
         if (tracer.IsTracingActions)
             tracer.ReportActionEnd(tx.GasLimit, ReadOnlyMemory<byte>.Empty);
 
         if (tracer.IsTracingReceipt)
         {
-            Hash256 stateRoot = null;
+            Hash256? stateRoot = null;
             if (!spec.IsEip658Enabled)
             {
                 WorldState.RecalculateStateRoot();
                 stateRoot = WorldState.StateRoot;
             }
 
-            tracer.MarkAsSuccess(tx.To, 0, [], [log ?? new LogEntry(tx.To, [], [])], stateRoot);
+            tracer.MarkAsSuccess(tx.To!, 0, [], [log ?? new LogEntry(tx.To!, [], [])], stateRoot);
         }
 
         return TransactionResult.Ok;

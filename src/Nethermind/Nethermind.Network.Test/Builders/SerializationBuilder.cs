@@ -20,7 +20,7 @@ using Nethermind.Specs;
 
 namespace Nethermind.Network.Test.Builders
 {
-    public class SerializationBuilder(ITimestamper timestamper = null) : BuilderBase<IMessageSerializationService>
+    public class SerializationBuilder(ITimestamper? timestamper = null) : BuilderBase<IMessageSerializationService>
     {
         private readonly ITimestamper _timestamper = timestamper ?? Timestamper.Default;
         private List<SerializerInfo> _serializers = [];

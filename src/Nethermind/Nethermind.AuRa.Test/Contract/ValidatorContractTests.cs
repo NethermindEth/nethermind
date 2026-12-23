@@ -23,11 +23,11 @@ namespace Nethermind.AuRa.Test.Contract
     [TestFixture]
     public class ValidatorContractTests
     {
-        private Block _block;
+        private Block _block = null!;
         private readonly Address _contractAddress = Address.FromNumber(long.MaxValue);
-        private ITransactionProcessor _transactionProcessor;
-        private IReadOnlyTxProcessorSource _readOnlyTxProcessorSource;
-        private IWorldState _stateProvider;
+        private ITransactionProcessor _transactionProcessor = null!;
+        private IReadOnlyTxProcessorSource _readOnlyTxProcessorSource = null!;
+        private IWorldState _stateProvider = null!;
 
         [TearDown]
         public void TearDown() => _readOnlyTxProcessorSource?.Dispose();
@@ -51,7 +51,7 @@ namespace Nethermind.AuRa.Test.Contract
             Action action =
                 () => new ValidatorContract(
                     _transactionProcessor,
-                    null,
+                    null!,
                     _stateProvider,
                     _readOnlyTxProcessorSource,
                     new Signer(0, TestItem.PrivateKeyD, LimboLogs.Instance));

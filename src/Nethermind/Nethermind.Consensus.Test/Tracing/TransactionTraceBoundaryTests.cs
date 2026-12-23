@@ -31,7 +31,7 @@ public class TransactionTraceBoundaryTests
     public void IndexOf_finds_the_target_in_every_lookup_window(int target)
     {
         Block block = Build.A.Block.WithTransactions(Decode()).TestObject;
-        Hash256 hash = Rlp.Decode<Transaction>(Encoded[target], RlpBehaviors.SkipTypedWrapping).Hash!;
+        Hash256 hash = Rlp.Decode<Transaction>(Encoded[target], RlpBehaviors.SkipTypedWrapping)!.Hash!;
 
         Assert.That(Boundary(hash).IndexOf(block), Is.EqualTo(target));
     }
@@ -54,7 +54,7 @@ public class TransactionTraceBoundaryTests
     {
         Transaction[] transactions = Decode();
         Block block = Build.A.Block.WithTransactions(transactions).TestObject;
-        Hash256 hash = Rlp.Decode<Transaction>(Encoded[65], RlpBehaviors.SkipTypedWrapping).Hash!;
+        Hash256 hash = Rlp.Decode<Transaction>(Encoded[65], RlpBehaviors.SkipTypedWrapping)!.Hash!;
 
         Assert.That(Boundary(hash).IndexOf(block), Is.EqualTo(65));
         using (Assert.EnterMultipleScope())
@@ -71,7 +71,7 @@ public class TransactionTraceBoundaryTests
     {
         Transaction[] transactions = Decode();
         Block block = Build.A.Block.WithTransactions(transactions).TestObject;
-        Hash256 hash = Rlp.Decode<Transaction>(Encoded[target], RlpBehaviors.SkipTypedWrapping).Hash!;
+        Hash256 hash = Rlp.Decode<Transaction>(Encoded[target], RlpBehaviors.SkipTypedWrapping)!.Hash!;
         TransactionTraceBoundary boundary = (TransactionTraceBoundary)TransactionTraceBoundary.WrapAt(NullBlockTracer.Instance, hash, target);
 
         int found = boundary.IndexOf(block);
@@ -90,7 +90,7 @@ public class TransactionTraceBoundaryTests
     {
         const int target = 150;
         Block block = Build.A.Block.WithTransactions(Decode()).TestObject;
-        Hash256 hash = Rlp.Decode<Transaction>(Encoded[target], RlpBehaviors.SkipTypedWrapping).Hash!;
+        Hash256 hash = Rlp.Decode<Transaction>(Encoded[target], RlpBehaviors.SkipTypedWrapping)!.Hash!;
 
         Assert.That(((TransactionTraceBoundary)TransactionTraceBoundary.WrapAt(NullBlockTracer.Instance, hash, index)).IndexOf(block), Is.EqualTo(target));
     }
@@ -104,7 +104,7 @@ public class TransactionTraceBoundaryTests
         Block block = Build.A.Block.WithTransactions(Decode()).TestObject;
         IReceiptFinder receipts = Substitute.For<IReceiptFinder>();
         receipts.FindTransactionIndex(block, TestItem.KeccakA).Returns(7);
-        IPrefixStateSeedSource seeds = null;
+        IPrefixStateSeedSource? seeds = null;
         if (mayCover is { } covers)
         {
             seeds = Substitute.For<IPrefixStateSeedSource>();
@@ -126,7 +126,7 @@ public class TransactionTraceBoundaryTests
     [TestCase(2, 0)]
     public void Completion_uses_the_known_position_for_duplicate_hashes(int knownIndex, int expectedIndex)
     {
-        Transaction[] transactions = [Rlp.Decode<Transaction>(Encoded[0], RlpBehaviors.SkipTypedWrapping), Rlp.Decode<Transaction>(Encoded[0], RlpBehaviors.SkipTypedWrapping)];
+        Transaction[] transactions = [Rlp.Decode<Transaction>(Encoded[0], RlpBehaviors.SkipTypedWrapping)!, Rlp.Decode<Transaction>(Encoded[0], RlpBehaviors.SkipTypedWrapping)!];
         Block block = Build.A.Block.WithTransactions(transactions).TestObject;
         TransactionTraceBoundary boundary = (TransactionTraceBoundary)TransactionTraceBoundary.WrapAt(NullBlockTracer.Instance, transactions[0].Hash!, knownIndex);
         Assert.That(boundary.IndexOf(block), Is.EqualTo(expectedIndex));
@@ -147,7 +147,7 @@ public class TransactionTraceBoundaryTests
         Transaction[] transactions = new Transaction[Encoded.Length];
         for (int i = 0; i < transactions.Length; i++)
         {
-            transactions[i] = Rlp.Decode<Transaction>(Encoded[i], RlpBehaviors.SkipTypedWrapping);
+            transactions[i] = Rlp.Decode<Transaction>(Encoded[i], RlpBehaviors.SkipTypedWrapping)!;
         }
 
         return transactions;

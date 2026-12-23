@@ -52,7 +52,7 @@ namespace Nethermind.Db.Test
     [Parallelizable(ParallelScope.None)]
     public class DbOnTheRocksTests
     {
-        private RocksDbConfigFactory _rocksdbConfigFactory;
+        private RocksDbConfigFactory _rocksdbConfigFactory = null!;
         private DbConfig _dbConfig = new();
         string DbPath => Path.Combine("testdb", TestContext.CurrentContext.Test.ID);
 

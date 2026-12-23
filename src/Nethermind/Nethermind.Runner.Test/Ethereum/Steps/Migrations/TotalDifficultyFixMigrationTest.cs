@@ -123,13 +123,13 @@ public class TotalDifficultyFixMigrationTest
         levels[4].BlockInfos[0].TotalDifficulty = 999;
         levels[3].BlockInfos[1].TotalDifficulty = 888;
 
-        hashesToHeaders[g.Hash] = g;
-        hashesToHeaders[c1.Hash] = c1;
-        hashesToHeaders[c2.Hash] = c2;
-        hashesToHeaders[c3.Hash] = c3;
-        hashesToHeaders[c4.Hash] = c4;
-        hashesToHeaders[nc2.Hash] = nc2;
-        hashesToHeaders[nc3.Hash] = nc3;
+        hashesToHeaders[g.Hash!] = g;
+        hashesToHeaders[c1.Hash!] = c1;
+        hashesToHeaders[c2.Hash!] = c2;
+        hashesToHeaders[c3.Hash!] = c3;
+        hashesToHeaders[c4.Hash!] = c4;
+        hashesToHeaders[nc2.Hash!] = nc2;
+        hashesToHeaders[nc3.Hash!] = nc3;
 
         // Setup mocks
         IBlockTree blockTree = Substitute.For<IBlockTree>();
