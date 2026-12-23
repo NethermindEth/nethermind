@@ -45,7 +45,7 @@ public class PooledTransactionsRequestingTests
     private ISession _session = null!;
     private ISession _session2 = null!;
     private Eth66ProtocolHandler _handler = null!;
-    private ArrayPoolList<Transaction> _txs = null!;
+    private ArrayPoolList<MempoolTransaction> _txs = null!;
     private IMessageSerializationService _svc = null!;
     private Block _genesisBlock = null!;
     private CompositeDisposable _disposables = null!;
@@ -64,6 +64,8 @@ public class PooledTransactionsRequestingTests
         _session = Substitute.For<ISession>();
         _session.Node.Returns(new Node(TestItem.PublicKeyA, new IPEndPoint(IPAddress.Broadcast, 30303)));
         _session.When(s => s.DeliverMessage(Arg.Any<P2PMessage>())).Do(c => c.Arg<P2PMessage>().AddTo(_disposables));
+        _session.DeliverMessage(Arg.Any<Network.P2P.Subprotocols.Eth.V66.Messages.GetPooledTransactionsMessage>())
+            .Returns(call => PooledRequestSize(call.Arg<Network.P2P.Subprotocols.Eth.V66.Messages.GetPooledTransactionsMessage>()));
 
         _genesisBlock = Build.A.Block.Genesis.TestObject;
 
@@ -101,16 +103,18 @@ public class PooledTransactionsRequestingTests
         syncManager.AddTo(_disposables);
         _handler.Init();
 
-        Transaction tx = Build.A.Transaction.WithShardBlobTxTypeAndFields(1).WithMaxPriorityFeePerGas(1).WithGasLimit(100)
-            .SignedAndResolved(new EthereumEcdsa(1), TestItem.PrivateKeyA).TestObject;
+        MempoolTransaction tx = Build.A.Transaction.WithShardBlobTxTypeAndFields(1).WithMaxPriorityFeePerGas(1).WithGasLimit(100)
+            .SignedAndResolved(new EthereumEcdsa(1), TestItem.PrivateKeyA).MempoolTestObject;
 
-        Hash256 _txHash = tx.CalculateHash();
+        Hash256 _txHash = tx.Transaction.CalculateHash();
         _txs = new(1) { tx };
         _txs.AddTo(_disposables);
 
         _session2 = Substitute.For<ISession>();
         _session2.Node.Returns(new Node(TestItem.PublicKeyB, new IPEndPoint(IPAddress.Loopback, 30304)));
         _session2.When(s => s.DeliverMessage(Arg.Any<P2PMessage>())).Do(c => c.Arg<P2PMessage>().AddTo(_disposables));
+        _session2.DeliverMessage(Arg.Any<Network.P2P.Subprotocols.Eth.V66.Messages.GetPooledTransactionsMessage>())
+            .Returns(call => PooledRequestSize(call.Arg<Network.P2P.Subprotocols.Eth.V66.Messages.GetPooledTransactionsMessage>()));
 
 
         // Create second handler for second peer
@@ -178,6 +182,12 @@ public class PooledTransactionsRequestingTests
     private long LastPooledRequestId() => _session.ReceivedCalls()
         .SelectMany(static call => call.GetArguments().OfType<Network.P2P.Subprotocols.Eth.V66.Messages.GetPooledTransactionsMessage>())
         .Last().RequestId;
+
+    private int PooledRequestSize(Network.P2P.Subprotocols.Eth.V66.Messages.GetPooledTransactionsMessage message)
+    {
+        using DisposableByteBuffer packet = _svc.ZeroSerialize(message).AsDisposable();
+        return packet.ReadableBytes;
+    }
 
     private void HandleIncomingStatusMessage(Eth66ProtocolHandler handler)
     {

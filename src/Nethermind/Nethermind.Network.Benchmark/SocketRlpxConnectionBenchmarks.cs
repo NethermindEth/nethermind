@@ -202,11 +202,9 @@ public class SocketRlpxConnectionBenchmarks
         public DateTime LastPingUtc { get; set; }
         public DateTime LastPongUtc { get; set; }
         public IPingSender PingSender { get; set; } = null!;
+        public bool TryRejectMessage(int packetType, int size) => false;
         public int DeliverMessage<T>(T message) where T : P2PMessage => throw new NotSupportedException();
         public void EnableSnappy() => throw new NotSupportedException();
-        public void AddSupportedCapability(Capability capability) => throw new NotSupportedException();
-        public bool HasAvailableCapability(Capability capability) => throw new NotSupportedException();
-        public bool HasAgreedCapability(Capability capability) => throw new NotSupportedException();
         public void AddProtocolHandler(IProtocolHandler handler) => throw new NotSupportedException();
         public bool TryGetProtocolHandler(string protocolCode, out IProtocolHandler handler) => throw new NotSupportedException();
         public void MarkDisconnected(DisconnectReason disconnectReason, DisconnectType disconnectType, string details) => throw new NotSupportedException();

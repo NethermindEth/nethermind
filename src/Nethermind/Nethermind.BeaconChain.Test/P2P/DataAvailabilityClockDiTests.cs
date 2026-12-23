@@ -8,12 +8,10 @@ using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.Engine;
 using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.Spec;
-using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.StateTransition.Shuffling;
 using Nethermind.Config;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.Core;
-using Nethermind.Db;
 using Nethermind.Logging;
 using NSubstitute;
 
@@ -69,10 +67,10 @@ public class DataAvailabilityClockDiTests
         builder.RegisterType<BlockImporterFactory>();
         builder.RegisterType<CommitteeCacheLru>();
         builder.RegisterInstance(BeaconChainSpec.Mainnet);
-        builder.RegisterInstance(Substitute.For<IBeaconSyncPeerPool>());
+        builder.RegisterInstance(Substitute.For<IBeaconPeerManager>());
         builder.RegisterInstance(LimboLogs.Instance).As<ILogManager>();
-        builder.RegisterInstance(new DataColumnSidecarPool());
-        builder.RegisterInstance(new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()));
+        builder.RegisterInstance(BeaconTestServices.CreateDataColumnSidecarPool());
+        builder.RegisterInstance(BeaconTestServices.CreateBeaconChainStore());
         builder.RegisterInstance(new PubkeyCache());
         builder.RegisterInstance(Substitute.For<IEngineDriver>());
         builder.RegisterInstance(new BeaconChainConfig()).As<IBeaconChainConfig>();

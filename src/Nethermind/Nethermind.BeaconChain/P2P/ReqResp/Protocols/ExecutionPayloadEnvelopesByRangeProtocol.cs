@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System.IO;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Libp2p.Core;
@@ -10,11 +9,11 @@ namespace Nethermind.BeaconChain.P2P.ReqResp.Protocols;
 
 /// <summary>The Gloas <c>execution_payload_envelopes_by_range</c> v1 protocol.</summary>
 /// <remarks>
-/// The listen side serves the envelopes of the current head's chain the local <see cref="ExecutionPayloadEnvelopePool"/>
+/// The listen side serves the envelopes of the current head's chain the local <see cref="IExecutionPayloadEnvelopePool"/>
 /// holds (see <see cref="ExecutionPayloadEnvelopePool.GetCanonical"/>), skipping slots it does not hold. The dial side
 /// validates per-chunk fork-digest context bytes (in the shared base) and strictly increasing slots within the requested range.
 /// </remarks>
-public sealed class ExecutionPayloadEnvelopesByRangeProtocol(BeaconChainSpec spec, ExecutionPayloadEnvelopePool pool) : ExecutionPayloadEnvelopesProtocolBase(spec),
+public sealed class ExecutionPayloadEnvelopesByRangeProtocol(BeaconChainSpec spec, IExecutionPayloadEnvelopePool pool) : ExecutionPayloadEnvelopesProtocolBase(spec),
     ISessionProtocol<ExecutionPayloadEnvelopesByRangeRequest, IReadOnlyList<SignedExecutionPayloadEnvelope>>
 {
     private const int RequestLength = 2 * sizeof(ulong);
@@ -25,11 +24,12 @@ public sealed class ExecutionPayloadEnvelopesByRangeProtocol(BeaconChainSpec spe
     {
         using RequestTiming.Exchange exchange = RequestTiming.Open(request);
         RequestTiming? timing = exchange.Timing;
-        Stream stream = new ChannelStreamAdapter(downChannel);
-        await WriteRequestAndEofAsync(downChannel, stream, ExecutionPayloadEnvelopesByRangeRequest.Encode(request), RespTimeout);
+        using ChannelStreamAdapter stream = new(downChannel);
+        CancellationToken invocation = InvocationCancellation(context);
+        await WriteRequestAndEofAsync(downChannel, stream, ExecutionPayloadEnvelopesByRangeRequest.Encode(request), RespTimeout, invocation);
 
         int maxEnvelopes = (int)Math.Min(request.Count, MaxRequestPayloads);
-        IReadOnlyList<SignedExecutionPayloadEnvelope> envelopes = await ReadEnvelopeChunksAsync(stream, maxEnvelopes, Id, timing: timing);
+        IReadOnlyList<SignedExecutionPayloadEnvelope> envelopes = await ReadEnvelopeChunksAsync(stream, maxEnvelopes, Id, timing: timing, invocation: invocation);
 
         ulong? previousSlot = null;
         foreach (SignedExecutionPayloadEnvelope envelope in envelopes)
@@ -49,16 +49,17 @@ public sealed class ExecutionPayloadEnvelopesByRangeProtocol(BeaconChainSpec spe
 
     public async Task ListenAsync(IChannel downChannel, ISessionContext context)
     {
-        Stream stream = new ChannelStreamAdapter(downChannel);
+        using ChannelStreamAdapter stream = new(downChannel);
+        CancellationToken invocation = InvocationCancellation(context);
         await using InboundRequest? inboundSlot = TryEnterInbound(context, Id);
         if (inboundSlot is null)
         {
-            using CancellationTokenSource refusal = StartTimeout(TtfbTimeout);
+            using CancellationTokenSource refusal = StartTimeout(TtfbTimeout, invocation);
             await ReqRespFraming.WriteErrorChunkAsync(stream, ReqRespFraming.ResponseCode.RateLimited, "Too many concurrent requests", refusal.Token);
             return;
         }
 
-        using BoundedTimeout timeout = StartBoundedTimeout(RespTimeout, MaxEnvelopesResponseDuration);
+        using BoundedTimeout timeout = StartBoundedTimeout(RespTimeout, MaxEnvelopesResponseDuration, invocation);
         CancellationTokenSource cts = timeout.Cts;
         try
         {
@@ -88,7 +89,7 @@ public sealed class ExecutionPayloadEnvelopesByRangeProtocol(BeaconChainSpec spe
         }
         catch (OperationCanceledException)
         {
-            RecordFailure(Id, ReqRespFailureReason.Timeout);
+            if (!invocation.IsCancellationRequested) RecordFailure(Id, ReqRespFailureReason.Timeout);
         }
     }
 }

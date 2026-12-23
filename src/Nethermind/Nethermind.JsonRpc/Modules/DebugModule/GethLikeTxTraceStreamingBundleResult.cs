@@ -11,6 +11,7 @@ using System.Text.Json.Serialization;
 using System.Threading;
 using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Tracing.GethStyle;
+using Nethermind.Consensus.Tracing;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
@@ -33,6 +34,7 @@ namespace Nethermind.JsonRpc.Modules.DebugModule;
 [JsonConverter(typeof(GethLikeTxTraceStreamingBundleResultConverter))]
 public sealed class GethLikeTxTraceStreamingBundleResult : JsonStreamingResultBase, IEnumerable<IEnumerable<GethLikeTxTrace>>
 {
+    internal BlockHeader? Header { private get; init; }
     private readonly IDebugBridge _bridge;
     private readonly TransactionBundle[] _bundles;
     private readonly BlockParameter _blockParameter;
@@ -75,12 +77,14 @@ public sealed class GethLikeTxTraceStreamingBundleResult : JsonStreamingResultBa
 
     protected override void EmitContent(Utf8JsonWriter writer, PipeWriter? pipeWriter, CancellationToken cancellationToken)
     {
+        using IGethTraceCallBatch? batch = Header is not null && TransactionBundle.HasMultipleCalls(_bundles)
+            ? _bridge.OpenCallBatch(Header, _options) : null;
         writer.WriteStartArray();
         try
         {
             foreach (TransactionBundle bundle in _bundles)
             {
-                EmitBundle(writer, pipeWriter, cancellationToken, bundle);
+                EmitBundle(writer, pipeWriter, cancellationToken, bundle, batch);
             }
         }
         finally
@@ -89,14 +93,14 @@ public sealed class GethLikeTxTraceStreamingBundleResult : JsonStreamingResultBa
         }
     }
 
-    private void EmitBundle(Utf8JsonWriter writer, PipeWriter? pipeWriter, CancellationToken cancellationToken, TransactionBundle bundle)
+    private void EmitBundle(Utf8JsonWriter writer, PipeWriter? pipeWriter, CancellationToken cancellationToken, TransactionBundle bundle, IGethTraceCallBatch? batch)
     {
         writer.WriteStartArray();
         try
         {
             foreach (TransactionForRpc txForRpc in bundle.Transactions)
             {
-                EmitTraceForTx(writer, pipeWriter, cancellationToken, txForRpc);
+                EmitTraceForTx(writer, pipeWriter, cancellationToken, txForRpc, batch);
             }
         }
         finally
@@ -107,7 +111,7 @@ public sealed class GethLikeTxTraceStreamingBundleResult : JsonStreamingResultBa
         FlushBetweenBundles(writer, pipeWriter, cancellationToken);
     }
 
-    private void EmitTraceForTx(Utf8JsonWriter writer, PipeWriter? pipeWriter, CancellationToken cancellationToken, TransactionForRpc txForRpc)
+    private void EmitTraceForTx(Utf8JsonWriter writer, PipeWriter? pipeWriter, CancellationToken cancellationToken, TransactionForRpc txForRpc, IGethTraceCallBatch? batch)
     {
         Result<Transaction> txResult = txForRpc.ToCallTransaction(Spec, _gasCap);
         if (!txResult.Success(out Transaction? tx, out string? validationError))
@@ -117,7 +121,7 @@ public sealed class GethLikeTxTraceStreamingBundleResult : JsonStreamingResultBa
         }
 
         StructLogEnvelopeWriter.EmitTraceObject(writer, pipeWriter, cancellationToken,
-            (w, pw, t) => _bridge.GetTransactionTrace(tx, _blockParameter, t, _options, w, pw),
+            (w, pw, t) => batch is null ? _bridge.GetTransactionTrace(tx, _blockParameter, t, _options, w, pw) : batch.Trace(tx, t, w, pw),
             Logger,
             fallbackGas: tx.GasLimit);
     }

@@ -23,7 +23,6 @@ namespace Nethermind.Core.Test.Builders
             Nonce = 0,
             Value = 1,
             Data = Array.Empty<byte>(),
-            Timestamp = 0,
         };
 
         public TransactionBuilder<T> WithNonce(ulong nonce)
@@ -106,18 +105,6 @@ namespace Nethermind.Core.Test.Builders
             return this;
         }
 
-        public TransactionBuilder<T> WithGasBottleneck(UInt256 gasBottleneck)
-        {
-            TestObjectInternal.GasBottleneck = gasBottleneck;
-            return this;
-        }
-
-        public TransactionBuilder<T> WithTimestamp(UInt256 timestamp)
-        {
-            TestObject.Timestamp = timestamp;
-            return this;
-        }
-
         public TransactionBuilder<T> WithValue(UInt256 value)
         {
             TestObjectInternal.Value = value;
@@ -171,6 +158,12 @@ namespace Nethermind.Core.Test.Builders
             return this;
         }
 
+        /// <summary>The blob sidecar <see cref="WithShardBlobTxTypeAndFields"/> generated for the mempool form.</summary>
+        public ShardBlobNetworkWrapper? NetworkWrapper { get; private set; }
+
+        /// <summary>The built transaction in its mempool form, carrying <see cref="NetworkWrapper"/>.</summary>
+        public MempoolTransaction MempoolTestObject => new(TestObject, NetworkWrapper);
+
         public TransactionBuilder<T> WithShardBlobTxTypeAndFieldsIfBlobTx(int blobCount = 1, bool isMempoolTx = true, IReleaseSpec? spec = null)
             => TestObjectInternal.Type == TxType.Blob ? WithShardBlobTxTypeAndFields(blobCount, isMempoolTx, spec) : this;
 
@@ -204,7 +197,7 @@ namespace Nethermind.Core.Test.Builders
                 proofsManager.ComputeProofsAndCommitments(wrapper);
 
                 TestObjectInternal.BlobVersionedHashes = proofsManager.ComputeHashes(wrapper);
-                TestObjectInternal.NetworkWrapper = wrapper;
+                NetworkWrapper = wrapper;
             }
             else
             {
@@ -292,15 +285,15 @@ namespace Nethermind.Core.Test.Builders
             return this;
         }
 
-        public TransactionBuilder<T> WithSourceHash(Hash256? sourceHash)
+        public TransactionBuilder<T> WithExtensionData(object? extensionData)
         {
-            TestObjectInternal.SourceHash = sourceHash;
+            TestObjectInternal.ExtensionData = extensionData;
             return this;
         }
 
-        public TransactionBuilder<T> WithIsOPSystemTransaction(bool isOPSystemTransaction)
+        public TransactionBuilder<T> WithIsSystemTransaction(bool isSystemTransaction)
         {
-            TestObjectInternal.IsOPSystemTransaction = isOPSystemTransaction;
+            TestObjectInternal.IsSystemTransaction = isSystemTransaction;
             return this;
         }
 

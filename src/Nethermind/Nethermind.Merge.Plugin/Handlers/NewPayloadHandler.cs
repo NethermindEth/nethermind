@@ -13,6 +13,7 @@ using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Consensus;
 using Nethermind.Consensus.Processing;
+using Nethermind.Consensus.Producers;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
@@ -20,6 +21,7 @@ using Nethermind.Core.Buffers;
 using Nethermind.Core.Exceptions;
 using Nethermind.Core.Caching;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Threading;
 using Nethermind.Crypto;
@@ -139,6 +141,9 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
         _lastBlockGasLimit = block.Header.GasLimit;
     }
 
+    internal PayloadTransactions? GetCommittedTransactions(Hash256 hash) =>
+        (_payloadPreparationService as PayloadPreparationService)?.GetCommittedTransactions(hash);
+
     /// <summary>A payload's <c>Received</c> line held back until its block is handed to the processing queue, or until the request first has to wait.</summary>
     /// <remarks>Written at most once: by <see cref="Write"/> at the first of those, or on dispose by a request that ends before either.</remarks>
     private sealed class ReceivedLine(NewPayloadHandler handler, string requestStr, Block block) : IDisposable
@@ -179,17 +184,20 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
     /// <returns></returns>
     public async Task<ResultWrapper<PayloadStatusV1>> HandleAsync(ExecutionPayload request)
     {
-        // Every wait this request takes comes out of one budget, taken here.
-        long deadline = _timeProvider.GetTimestamp() + (long)(_timeout.TotalSeconds * _timeProvider.TimestampFrequency);
+        using ExecutionPayloadPreparation preparation = new(request, GetCommittedTransactions(request.BlockHash));
+        return await HandleAsync(request, preparation);
+    }
 
-        using ExecutionPayloadPreparation preparation = new(request);
-        using CancellationTokenSource senderRecoveryCancellation = new();
+    internal async Task<ResultWrapper<PayloadStatusV1>> HandleAsync(ExecutionPayload request, ExecutionPayloadPreparation preparation)
+    {
+        using CancellationTokenSource senderRecoveryCancellation = preparation.TakeSenderRecovery();
+        long deadline = _timeProvider.GetTimestamp() + (long)(_timeout.TotalSeconds * _timeProvider.TimestampFrequency);
         Result<Block> decodingResult;
-        using (preparation.Workers.Enter())
+        using (preparation.Enter())
         {
             // Started before TryGetBlock so recovery overlaps the background transactions-root job it waits for.
-            StartSenderRecovery(request, senderRecoveryCancellation.Token);
-            decodingResult = preparation.TryGetBlock(_poSSwitcher.FinalTotalDifficulty);
+            if (!preparation.StartedTransactionWork) StartSenderRecovery(request, senderRecoveryCancellation.Token);
+            decodingResult = preparation.TryGetBlock();
         }
         if (decodingResult.IsError)
         {
@@ -225,11 +233,18 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
         {
             // A queued ancestor can still fail execution and move latestValidHash backwards.
             // Let an ancestor already answered VALID finish committing within this request's budget.
-            if (lastValidHash is not null && !_processingQueue.WaitUntilRemovedAsync(lastValidHash).IsCompleted)
+            Hash256 ancestor = lastValidHash ?? block.ParentHash!;
+            if (!_processingQueue.WaitUntilRemovedAsync(ancestor).ConsumeIsCompleted())
             {
-                bool hasExecutedCopy = await WriteReceivedIfWaiting(receivedLine, _processingQueue.WaitForExecutedCopyAsync(lastValidHash, RemainingBudget(deadline), _timeProvider));
-                if (!hasExecutedCopy || !_processingQueue.WaitUntilRemovedAsync(lastValidHash).IsCompleted)
+                bool hasExecutedCopy = await WriteReceivedIfWaiting(receivedLine, _processingQueue.WaitForExecutedCopyAsync(ancestor, RemainingBudget(deadline), _timeProvider));
+                if (!hasExecutedCopy || !_processingQueue.WaitUntilRemovedAsync(ancestor).ConsumeIsCompleted())
                     return NewPayloadV1Result.Syncing;
+            }
+
+            if (lastValidHash is null && block.Number > 0 &&
+                _blockTree.GetInfo(block.Number - 1, ancestor).Info is { WasProcessed: true })
+            {
+                _invalidChainTracker.OnInvalidBlock(block.Hash!, ancestor, parentExecuted: true);
             }
 
             // Queue removal publishes invalidation before completing, so refresh the earlier snapshot.
@@ -250,16 +265,24 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
             return NewPayloadV1Result.Syncing;
         }
 
-        block.Header.TotalDifficulty = _poSSwitcher.FinalTotalDifficulty;
-
         BlockHeader? parentHeader = _blockTree.FindHeader(block.ParentHash!, BlockTreeLookupOptions.DoNotCreateLevelIfMissing);
         if (parentHeader is null)
         {
+            if (block.Header.IsGenesis && block.Hash != _blockTree.Genesis?.Hash)
+            {
+                if (_logger.IsWarn) _logger.Warn(InvalidBlockHelper.GetMessage(block, "orphaned block is invalid: block number 0 is reserved for genesis"));
+                RecordBadBlock(block, parentExecuted: false);
+                return NewPayloadV1Result.Invalid(null, "Invalid block without parent: block number 0 is reserved for genesis.");
+            }
+
             // Keep full orphan validation because ValidateOrphanedBlock is also used without this handler's hash gate.
-            if (!_blockValidator.ValidateOrphanedBlock(block!, out string? error))
+            bool valid;
+            string? error;
+            using (workers.Enter()) valid = _blockValidator.ValidateOrphanedBlock(block!, out error);
+            if (!valid)
             {
                 if (_logger.IsWarn) _logger.Warn(InvalidBlockHelper.GetMessage(block, $"orphaned block is invalid: {error}"));
-                RecordBadBlock(block);
+                RecordBadBlock(block, parentExecuted: false);
                 return NewPayloadV1Result.Invalid(null, $"Invalid block without parent: {error}.");
             }
 
@@ -280,15 +303,21 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
 
         if (block.BlockAccessList is null && block.EncodedBlockAccessList is { } encodedBlockAccessList && block.Header.BlockAccessListHash is not null)
         {
-            if (!ExecutionPayloadV4.TryDecodeBlockAccessList(encodedBlockAccessList, PayloadTransactionCountGuard.GetParentBoundedGasLimit(block.Header.GasLimit, parentHeader, _specProvider.GetSpec(block.Header), block.Number), out ReadOnlyBlockAccessList? blockAccessList, out string? blockAccessListError, out bool isOverItemLimit))
+            if (!ExecutionPayloadV4.TryDecodeBlockAccessList(encodedBlockAccessList, Eip7928Constants.MaxItems(PayloadTransactionCountGuard.GetParentBoundedGasLimit(block.Header.GasLimit, parentHeader, _specProvider.GetSpec(block.Header), block.Number), _specProvider.GetSpec(block.Header)), out ReadOnlyBlockAccessList? blockAccessList, out string? blockAccessListError, out bool isOverItemLimit))
             {
                 if (_logger.IsWarn) _logger.Warn(InvalidBlockHelper.GetMessage(block, blockAccessListError));
                 Hash256 parentHeaderHash = parentHeader.GetOrCalculateHash();
-                return NewPayloadV1Result.Invalid(isOverItemLimit && _blockTree.WasProcessed(parentHeader.Number, parentHeaderHash) ? parentHeaderHash : null, blockAccessListError);
+                // Paris reports a PoW latest valid ancestor as zero.
+                Hash256? latestValidHash = !isOverItemLimit || !_blockTree.WasProcessed(parentHeader.Number, parentHeaderHash) ? null
+                    : _poSSwitcher.IsPostMerge(parentHeader) ? parentHeaderHash
+                    : Keccak.Zero;
+                return NewPayloadV1Result.Invalid(latestValidHash, blockAccessListError);
             }
 
             block.BlockAccessList = blockAccessList;
         }
+
+        preparation.StatePrefetch?.Attach(block, parentHeader);
 
         if (_simulateBlockProduction)
         {
@@ -365,10 +394,13 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
                 return NewPayloadV1Result.Syncing;
             }
 
-            if (!_blockValidator.ValidateSuggestedBlock(block, parentHeader, out string? error, validateHashes: false))
+            bool valid;
+            string? error;
+            using (workers.Enter()) valid = _blockValidator.ValidateSuggestedBlock(block, parentHeader, out error, validateHashes: false);
+            if (!valid)
             {
                 if (_logger.IsWarn) _logger.Warn(InvalidBlockHelper.GetMessage(block, $"suggested block is invalid, {error}"));
-                RecordBadBlock(block);
+                RecordBadBlock(block, parentExecuted: parentBlockInfo is { WasProcessed: true });
                 return NewPayloadV1Result.Invalid(null, error);
             }
 
@@ -387,7 +419,10 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
             }
 
             _beaconPivot.EnsurePivot(block.Header, true);
-            _blockTree.Insert(block, BlockTreeInsertBlockOptions.SaveHeader | BlockTreeInsertBlockOptions.SkipCanAcceptNewBlocks, insertHeaderOptions);
+            if (_blockTree.Insert(block, BlockTreeInsertBlockOptions.SkipCanAcceptNewBlocks) == AddBlockResult.Added)
+            {
+                _blockTree.Insert(block.Header, _poSSwitcher.FinalTotalDifficulty, insertHeaderOptions);
+            }
 
             if (_logger.IsInfo) _logger.Info($"Syncing... Inserting block {block}.");
             return NewPayloadV1Result.Syncing;
@@ -408,9 +443,10 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
             return NewPayloadV1Result.Invalid(Keccak.Zero, errorMessage);
         }
 
-        if ((block.TotalDifficulty ?? 0) != 0 && _poSSwitcher.BlockBeforeTerminalTotalDifficulty(parentHeader))
+        UInt256? parentTotalDifficulty = _blockTree.GetTotalDifficulty(parentHeader);
+        if ((_poSSwitcher.FinalTotalDifficulty ?? 0) != 0 && _poSSwitcher.BlockBeforeTerminalTotalDifficulty(parentTotalDifficulty))
         {
-            string errorMessage = $"Invalid terminal block. Nethermind TTD {_poSSwitcher.TerminalTotalDifficulty}, Parent TD: {parentHeader.TotalDifficulty}. Request: {requestStr}.";
+            string errorMessage = $"Invalid terminal block. Nethermind TTD {_poSSwitcher.TerminalTotalDifficulty}, Parent TD: {parentTotalDifficulty}. Request: {requestStr}.";
             if (_logger.IsWarn) _logger.Warn(errorMessage);
 
             // {status: INVALID, latestValidHash: 0x0000000000000000000000000000000000000000000000000000000000000000, validationError: errorMessage | null} if terminal block conditions are not satisfied
@@ -519,7 +555,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
         // max(execution, state) carries them back, so without what execution recorded this would answer on a
         // coarser gas rule than the processing path and could report real censorship as absent.
         block.Header.GasUsedPerDimension = RecordedGasDimensions(hash);
-        bool? satisfied = IsInclusionListSatisfied(block, block.InclusionListTransactions!);
+        bool? satisfied = IsInclusionListSatisfied(block);
         if (satisfied is null) return null;
 
         ValidationResult result = satisfied.Value ? ValidationResult.Valid : ValidationResult.InclusionListUnsatisfied;
@@ -542,19 +578,20 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
 
         // Undecodable entries are dropped rather than failing the answer: a censoring proposer must not be
         // able to escape the check by having one bad entry gossiped into the aggregate.
-        return IsInclusionListSatisfied(block, TxsDecoder.DecodeTxs(inclusionListTransactions, skipErrors: true).Transactions);
+        TransactionDecodingResult decoded = TxsDecoder.DecodeTxsBorrowingBuffers(inclusionListTransactions, skipErrors: true);
+        block.InclusionListTransactions = decoded.Transactions;
+        block.EncodedInclusionListTransactions = decoded.Encodings;
+        return IsInclusionListSatisfied(block);
     }
 
-    private bool? IsInclusionListSatisfied(Block block, Transaction[] inclusionList)
+    private bool? IsInclusionListSatisfied(Block block)
     {
         IReleaseSpec spec = _specProvider.GetSpec(block.Header);
-        _senderRecovery.RecoverData(inclusionList, spec, skipErrors: true);
+        _senderRecovery.RecoverInclusionList(block, spec);
 
         InclusionListCommittedState state = new(new SpecificBlockReadOnlyStateProvider(_stateReader, block.Header),
             (uint)block.Transactions.Length + 1, ReadList, ReadParent);
-        bool? satisfied = spec.IsEip8037Enabled && block.Header.GasUsedPerDimension is null
-            ? EvaluateWithUnknownGasDimensions(block, inclusionList, state, spec)
-            : InclusionListValidator.IsSatisfied(block, inclusionList, state, spec, _txValidator);
+        bool? satisfied = InclusionListValidator.EvaluateFromState(block, state, spec, _txValidator);
         return state.Available ? satisfied : null;
 
         ReadOnlyBlockAccessList? ReadList()
@@ -578,29 +615,6 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
             BlockHeader? parent = _blockTree.FindHeader(block.ParentHash!, BlockTreeLookupOptions.TotalDifficultyNotNeeded);
             return parent is not null && _stateReader.HasStateForBlock(parent)
                 ? new SpecificBlockReadOnlyStateProvider(_stateReader, parent) : null;
-        }
-    }
-
-    /// <summary>Answers only when every possible gas-dimension assignment gives the same verdict.</summary>
-    /// <remarks>Account reads are shared across the gas bounds.</remarks>
-    private bool? EvaluateWithUnknownGasDimensions(Block block, Transaction[] inclusionList, IReadOnlyStateProvider state, IReleaseSpec spec)
-    {
-        // EIP-8037 stores max(execution, state). Appendability decreases as either used dimension increases.
-        try
-        {
-            block.Header.GasUsedPerDimension = (block.GasUsed, block.GasUsed);
-            if (!InclusionListValidator.IsSatisfied(block, inclusionList, state, spec, _txValidator)) return false;
-
-            block.Header.GasUsedPerDimension = (block.GasUsed, 0);
-            if (!InclusionListValidator.IsSatisfied(block, inclusionList, state, spec, _txValidator)) return null;
-
-            block.Header.GasUsedPerDimension = (0, block.GasUsed);
-            return InclusionListValidator.IsSatisfied(block, inclusionList, state, spec, _txValidator) ? true : null;
-        }
-        finally
-        {
-            // Bounds must never escape as recorded execution totals, including through the payload cache.
-            block.Header.GasUsedPerDimension = null;
         }
     }
 
@@ -643,7 +657,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
     /// Pre-process rejection sites (failed orphan validation, failed suggested-block
     /// validation) previously skipped these two.
     /// </remarks>
-    private void RecordBadBlock(Block block)
+    private void RecordBadBlock(Block block, bool parentExecuted)
     {
         if (block.Hash is null) return;
 
@@ -653,7 +667,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
             Nethermind.Blockchain.Metrics.BadBlocksByNethermindNodes++;
         }
 
-        _invalidChainTracker.OnInvalidBlock(block.Hash, block.ParentHash);
+        _invalidChainTracker.OnInvalidBlock(block.Hash, block.ParentHash, parentExecuted);
         _blockTree.ReportBadBlock(block);
     }
 
@@ -697,7 +711,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
 
         if (!parentProcessed && processTerminalBlock) // so if parent wasn't processed
         {
-            if (_logger.IsInfo) _logger.Info($"Forced processing block {block}, block TD: {block.TotalDifficulty}, parent: {parent}, parent TD: {parent.TotalDifficulty}");
+            if (_logger.IsInfo) _logger.Info($"Forced processing block {block}, parent: {parent}");
 
             // if parent wasn't processed and we want to force processing terminal block then we need to allow to process whole branch, not just one block
             // in all other cases when parent is processed ProcessingOptions.IgnoreParentNotOnMainChain allows us to process just this block ignoring that its not on Head
@@ -712,7 +726,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
     /// few-blocks-to-process window in <see cref="ShouldProcessBlock"/>.</summary>
     private const ulong NearHeadRecoveryDistance = 8;
 
-    private void StartSenderRecovery(ExecutionPayload request, CancellationToken cancellationToken)
+    internal void StartSenderRecovery(ExecutionPayload request, CancellationToken cancellationToken)
     {
         // Far-from-tip payloads (beacon/forward sync) take Syncing/insert paths that never use
         // the senders; they recover in the processing queue as before.
@@ -773,7 +787,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
             return result;
         }
 
-        (ValidationResult? result, string? validationMessage) = (null, null);
+        ValidationResult? result = null;
         ValidationResult terminalResult = ValidationResult.Syncing;
         BlockVerdict? answer = null;
 
@@ -790,8 +804,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
             return (cachedResult.Result, cachedResult.Message);
         }
 
-        // Validate
-        if (!ValidateWithBlockValidator(block, parent, out validationMessage))
+        if (!ValidateWhileRecoveringInclusionList(block, parent, workers, out string? validationMessage))
         {
             return (TryCacheResult(ValidationResult.Invalid, validationMessage), validationMessage);
         }
@@ -1020,9 +1033,22 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
         _ => (null, null)
     };
 
+    private bool ValidateWhileRecoveringInclusionList(Block block, BlockHeader parent, ParallelUnbalancedWork.WorkerGroup workers, out string? message)
+    {
+        using ParallelUnbalancedWork.WorkerScope scope = workers.Enter();
+        if (block.InclusionListTransactions is not { Length: > 0 } il || workers.Concurrency == 1
+            || block.MatchingInclusionListPrefix(il) == il.Length)
+            return ValidateWithBlockValidator(block, parent, out message);
+
+        using ParallelUnbalancedWork.BackgroundWork recovery = ParallelUnbalancedWork.BackgroundFor(0, 1,
+            ParallelUnbalancedWork.DefaultOptions, _ => _senderRecovery.RecoverInclusionList(block, _specProvider.GetSpec(block.Header)));
+        if (!ValidateWithBlockValidator(block, parent, out message)) return false;
+        recovery.WaitForCompletion();
+        return true;
+    }
+
     private bool ValidateWithBlockValidator(Block block, BlockHeader parent, out string? error)
     {
-        block.Header.TotalDifficulty ??= parent.TotalDifficulty + block.Difficulty;
         block.Header.IsPostMerge = true; // I think we don't need to set it again here.
         bool isValid = _blockValidator.ValidateSuggestedBlock(block, parent, out error, validateHashes: false);
         if (!isValid && _logger.IsWarn) _logger.Warn($"Block validator rejected the block {block.ToString(Block.Format.FullHashAndNumber)}.");
@@ -1073,7 +1099,10 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
 
             while (stack.TryPop(out Block? child))
             {
-                _blockTree.Insert(child, BlockTreeInsertBlockOptions.SaveHeader, insertHeaderOptions);
+                if (_blockTree.Insert(child) == AddBlockResult.Added)
+                {
+                    _blockTree.Insert(child.Header, _poSSwitcher.FinalTotalDifficulty, insertHeaderOptions);
+                }
                 _blockCacheService.TryRemoveBlock(child.Hash!);
             }
 

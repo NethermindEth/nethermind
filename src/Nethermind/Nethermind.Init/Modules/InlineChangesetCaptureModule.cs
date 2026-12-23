@@ -21,7 +21,8 @@ namespace Nethermind.Init.Modules;
 public sealed class InlineChangesetCaptureModule : Module, IMainProcessingModule
 {
     protected override void Load(ContainerBuilder builder) =>
-        builder.AddDecorator<IBlockProcessor>((ctx, inner) => new InlineCaptureBlockProcessor(inner, ctx.Resolve<InlineChangesetCapture>()));
+        builder.AddDecorator<IBlockProcessor>((ctx, inner) =>
+            new InlineCaptureBlockProcessor(inner, ctx.Resolve<InlineChangesetCapture>(), ctx.Resolve<IInlineCapturePolicy>()));
 }
 
 /// <summary>Captures a block only once it is far enough below the best header that no reorg reaches it, and only on
@@ -37,7 +38,9 @@ public sealed class InlineCapturePolicy(IBlockTree blockTree, ISpecProvider spec
         && best.Number >= block.Number + TipDistance;
 }
 
-public sealed class InlineCaptureBlockProcessor(IBlockProcessor inner, InlineChangesetCapture capture) : IBlockProcessor
+/// <remarks>A block the policy declines keeps the caller's tracer: any other tracer, even one that traces nothing, stops
+/// the pre-warm handoff, which needs a tracer that builds only receipts.</remarks>
+public sealed class InlineCaptureBlockProcessor(IBlockProcessor inner, InlineChangesetCapture capture, IInlineCapturePolicy policy) : IBlockProcessor
 {
     public event Action<Block>? TransactionsExecuted
     {
@@ -47,7 +50,8 @@ public sealed class InlineCaptureBlockProcessor(IBlockProcessor inner, InlineCha
 
     public (Block Block, TxReceipt[] Receipts) ProcessOne(Block suggestedBlock, ProcessingOptions options, IBlockTracer blockTracer, IReleaseSpec spec, CancellationToken token = default)
     {
-        if (options.ContainsFlag(ProcessingOptions.ReadOnlyChain) || options.ContainsFlag(ProcessingOptions.ProducingBlock))
+        if (options.ContainsFlag(ProcessingOptions.ReadOnlyChain) || options.ContainsFlag(ProcessingOptions.ProducingBlock)
+            || !policy.ShouldCapture(suggestedBlock))
             return inner.ProcessOne(suggestedBlock, options, blockTracer, spec, token);
 
         return inner.ProcessOne(suggestedBlock, options, blockTracer == NullBlockTracer.Instance ? capture : Both(blockTracer, capture), spec, token);

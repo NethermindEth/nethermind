@@ -11,31 +11,41 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
 {
     public class DroppedPendingTransactionsSubscription : Subscription
     {
-        private readonly ITxPool _txPool;
+        private readonly BroadcastHub<DroppedPendingTransactionsSubscription, TxEventArgs> _hub;
         private readonly Func<Hash256?, Task> _send;
 
         public DroppedPendingTransactionsSubscription(
             IJsonRpcDuplexClient jsonRpcDuplexClient,
             ITxPool? txPool,
             ILogManager? logManager)
+            : this(jsonRpcDuplexClient, txPool, logManager, null)
+        {
+        }
+
+        internal DroppedPendingTransactionsSubscription(
+            IJsonRpcDuplexClient jsonRpcDuplexClient,
+            ITxPool? txPool,
+            ILogManager? logManager,
+            BroadcastHub<DroppedPendingTransactionsSubscription, TxEventArgs>? hub)
             : base(jsonRpcDuplexClient, MaxQueuedEvents)
         {
-            _txPool = txPool ?? throw new ArgumentNullException(nameof(txPool));
+            ArgumentNullException.ThrowIfNull(txPool);
+            _hub = hub ?? CreateHub(txPool);
             _logger = logManager?.GetClassLogger<DroppedPendingTransactionsSubscription>() ?? throw new ArgumentNullException(nameof(logManager));
 
             _send = Send;
-            _txPool.EvictedPending += OnEvicted;
+            _hub.Add(this);
             if (_logger.IsTrace) _logger.Trace($"DroppedPendingTransactions subscription {Id} will track DroppedPendingTransactions");
         }
 
-        /// <remarks>
-        /// Queues just the hash, so a lagging subscriber does not keep evicted transactions alive.
-        /// </remarks>
-        private void OnEvicted(object? sender, TxEventArgs e)
-        {
-            if (e.Transaction is not { } transaction) return;
-            ScheduleAction(_send, transaction.Hash);
-        }
+        internal static BroadcastHub<DroppedPendingTransactionsSubscription, TxEventArgs> CreateHub(ITxPool? txPool) => new(
+            handler => txPool!.EvictedPending += handler,
+            handler => txPool!.EvictedPending -= handler,
+            static (subscribers, e) =>
+            {
+                if (e.Transaction is not { } transaction) return;
+                foreach (DroppedPendingTransactionsSubscription sub in subscribers) sub.ScheduleAction(sub._send, transaction.Hash);
+            });
 
         private async Task Send(Hash256? hash)
         {
@@ -50,7 +60,7 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
 
         public override void Dispose()
         {
-            _txPool.EvictedPending -= OnEvicted;
+            if (!_hub.Remove(this)) return;
             base.Dispose();
             if (_logger.IsTrace) _logger.Trace($"DroppedPendingTransactions subscription {Id} will no longer track DroppedPendingTransactions");
         }

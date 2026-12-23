@@ -17,6 +17,7 @@ using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Network.Contract.Messages;
+using Nethermind.Serialization.Rlp;
 using Nethermind.Trie;
 using Nethermind.TxPool.Collections;
 using Nethermind.TxPool.Comparison;
@@ -54,12 +55,14 @@ namespace Nethermind.TxPool
         private readonly RetryCache<PooledTransactionRequestMessage, ValueHash256> _retryCache;
 
         private readonly IIncomingTxFilter[] _preHashFilters;
+        private readonly IIncomingTxFilter? _firstPreHashPluginFilter;
         private readonly IIncomingTxFilter[] _hashFilters;
         private readonly IIncomingTxFilter[] _postHashFilters;
         private readonly IIncomingTxFilter[] _samplingHashFilters;
         private readonly IIncomingTxFilter[] _samplingPostHashFilters;
 
         private readonly HashCache _hashCache;
+        private readonly Lazy<ClockCache<ValueHash256, ValueHash256>> _frameHashByFullHash;
         private readonly TxBroadcaster _broadcaster;
 
         private readonly TxDistinctSortedPool _transactions;
@@ -80,7 +83,7 @@ namespace Nethermind.TxPool
         private readonly IProcessedBlobTxStorage? _processedBlobTxStorage;
         private readonly IncludedBlobLocations? _includedBlobLocations;
         // Head loop only: the new head's blob txs, mapped to the copy a reorg re-add read back from the processed rows.
-        private readonly Dictionary<ValueHash256, Transaction?> _reorganisedBlobTxs = [];
+        private readonly Dictionary<ValueHash256, MempoolTransaction?> _reorganisedBlobTxs = [];
         private readonly IStateHeaderProvider? _stateHeaderProvider;
         private bool _specChangeMarkerUnpublished;
         private readonly DelegationCache _pendingDelegations;
@@ -170,6 +173,9 @@ namespace Nethermind.TxPool
         /// production can detect a concurrent state change without waiting for head processing.
         /// </remarks>
         private IReleaseSpec? _validatedSpec;
+        // EIP-7851: whether bucket updates drop the ECDSA-authenticated transactions of senders that disabled ECDSA.
+        // Set under the head write lock before each bucket pass.
+        private bool _evictEcdsaDisabledSenders;
 
         private bool _isDisposed;
         private long _pendingTransactionsAdded = 0;
@@ -183,6 +189,8 @@ namespace Nethermind.TxPool
         // Bumped before the bookkeeping either side of a mutation moves, so a half-applied mutation cannot read as drift.
         private int _poolMutations;
 #endif
+
+        internal Func<ProofVersion, IBlobProofsManager> ProofsManager { get; init; } = IBlobProofsManager.For;
 
         /// <summary>
         /// This class stores all known pending transactions that can be used for block production
@@ -209,7 +217,27 @@ namespace Nethermind.TxPool
             ITxValidator validator,
             [KeyFilter(ITxValidator.SpecChangeTxValidatorKey)] ITxValidator specChangeTxValidator,
             ILogManager? logManager,
-            IComparer<Transaction> comparer,
+            IComparer<MempoolTransaction> comparer,
+            FrameTxWidthLedger frameTxWidthLedger,
+            ITxGossipPolicy? transactionsGossipPolicy = null,
+            IIncomingTxFilter[]? incomingTxFilters = null,
+            bool thereIsPriorityContract = false,
+            IFrameTxPrefixSimulator? frameTxPrefixSimulator = null,
+            IStateHeaderProvider? stateHeaderProvider = null)
+            : this(TimeProvider.System, ecdsa, blobTxStorage, chainHeadInfoProvider, txPoolConfig, validator,
+                specChangeTxValidator, logManager, comparer, frameTxWidthLedger, transactionsGossipPolicy,
+                incomingTxFilters, thereIsPriorityContract, frameTxPrefixSimulator, stateHeaderProvider)
+        {
+        }
+
+        internal TxPool(TimeProvider retryTimeProvider, IEthereumEcdsa ecdsa,
+            IBlobTxStorage blobTxStorage,
+            IChainHeadInfoProvider chainHeadInfoProvider,
+            ITxPoolConfig txPoolConfig,
+            ITxValidator validator,
+            [KeyFilter(ITxValidator.SpecChangeTxValidatorKey)] ITxValidator specChangeTxValidator,
+            ILogManager? logManager,
+            IComparer<MempoolTransaction> comparer,
             FrameTxWidthLedger frameTxWidthLedger,
             ITxGossipPolicy? transactionsGossipPolicy = null,
             IIncomingTxFilter[]? incomingTxFilters = null,
@@ -227,6 +255,7 @@ namespace Nethermind.TxPool
             // A pool larger than the sender cache would evict senders recovered on ingress before their block arrives.
             EthereumEcdsaExtensions.EnsureSenderCacheCapacity(txPoolConfig.Size);
             _hashCache = new(txPoolConfig.HashCacheSize);
+            _frameHashByFullHash = new(() => new(txPoolConfig.HashCacheSize));
             _peerValidationShares = txPoolConfig.FrameTxPeerSimulationFairShare && txPoolConfig.FrameTxSimulationBudgetPerHeadMs > 0
                 ? new PeerValidationShares(txPoolConfig.FrameTxSimulationBudgetPerHeadMs * Stopwatch.Frequency / 1000)
                 : null;
@@ -252,7 +281,7 @@ namespace Nethermind.TxPool
             _cts = new();
             _retryCache = new RetryCache<PooledTransactionRequestMessage, ValueHash256>(
                 logManager,
-                TimeProvider.System,
+                retryTimeProvider,
                 requestingCacheSize: MemoryAllowance.TxHashCacheSize / 10,
                 token: _cts.Token,
                 overflowRequestLimit: RetryCache<PooledTransactionRequestMessage, ValueHash256>.DefaultOverflowRequestLimit);
@@ -284,12 +313,12 @@ namespace Nethermind.TxPool
             // release against a ledger that already covers what it removes.
             if (_blobTransactions.Count > 0)
             {
-                foreach (Transaction restored in _blobTransactions.GetSnapshot())
+                foreach (MempoolTransaction restored in _blobTransactions.GetSnapshot())
                 {
                     // Admission marks a pooled hash as known; a recreated record skipped admission, so peers'
                     // announcements of it would be fetched again and a resubmission rejected as a replacement.
                     _hashCache.SetLongTerm(restored.Hash!);
-                    if (HasExpiryDeadline(restored)) _expiringFrameTxCount++;
+                    if (HasExpiryDeadline(restored.Transaction)) _expiringFrameTxCount++;
                     // EIP-8141: the bound is summed over the pending set, so a record that survived the restart
                     // has to keep counting against its payer. Restored, not re-gated: the reservation was
                     // granted at admission, and refusing it now would leave a record no removal releases.
@@ -300,7 +329,7 @@ namespace Nethermind.TxPool
                     }
 
                     // Re-taken rather than re-gated for the same reason, and through the key the release reads.
-                    if (PendingPaymasterCache.KeyFor(restored) is Address paymaster)
+                    if (PendingPaymasterCache.KeyFor(restored.Transaction) is Address paymaster)
                     {
                         _pendingPaymasters.Reserve(paymaster);
                     }
@@ -319,7 +348,7 @@ namespace Nethermind.TxPool
                         IndexFrameTxDependencies(restored, resolveDelegation: false);
                     }
 
-                    StageFrameEvictionRetries(restored);
+                    StageFrameEvictionRetries(restored.Transaction);
                 }
             }
 
@@ -342,9 +371,22 @@ namespace Nethermind.TxPool
             _headInfo.HeadChanged += OnHeadChange;
             _headInfo.BlockRemovedFromMain += OnBlockRemovedFromMain;
 
+            List<IIncomingTxFilter> preHashPluginFilters = [];
+            List<IIncomingTxFilter> postHashPluginFilters = [];
+            if (incomingTxFilters is not null)
+            {
+                foreach (IIncomingTxFilter filter in incomingTxFilters)
+                {
+                    (filter.RunBeforeHash ? preHashPluginFilters : postHashPluginFilters).Add(filter);
+                }
+            }
+
+            _firstPreHashPluginFilter = preHashPluginFilters.Count > 0 ? preHashPluginFilters[0] : null;
+
             _preHashFilters =
             [
                 new NotSupportedTxFilter(txPoolConfig, _specProvider, _logger),
+                ..preHashPluginFilters,
                 new SizeTxFilter(txPoolConfig, _logger),
                 // before GasLimitTxFilter, the first filter that prices a frame tx: a locally built one skips
                 // the decoder that measures these, and head revalidation would then price a different transaction
@@ -367,7 +409,7 @@ namespace Nethermind.TxPool
                 new FrameTxMisplacedRecentRootFrameFilter(_logger, txPoolConfig.BlobsSupport.IsPersistentStorage()),
                 new ExpiredFrameTxFilter(chainHeadInfoProvider, _logger), // after MalformedTxFilter: reads the deadline from an already well-formed frame
                 new FrameTxVerifyGasFilter(txPoolConfig, _logger), // after MalformedTxFilter: reads gas limits from an already well-formed frame list
-                new FrameTxPayerlessFilter(_logger), // before FrameTxSignatureFilter: structural prefix verdicts need no signature work
+                new FrameTxPayerlessFilter(_logger), // before FrameTxProofFilter: structural prefix verdicts need no proof work
                 new FrameTxVerifyAfterPrefixFilter(_logger), // after MalformedTxFilter: matches the prefix grammar against an already recovered sender
 
                 new TxTypeTxFilter(_transactions,
@@ -381,14 +423,11 @@ namespace Nethermind.TxPool
                 new UnderpricedReplacementFilter(_transactions, _blobTransactions), // before the filters that recover signatures
                 new RecoverAuthorityFilter(ecdsa),
                 new DelegatedAccountFilter(_transactions, _blobTransactions, chainHeadInfoProvider.ReadOnlyStateProvider, _pendingDelegations),
-                new FrameTxSimulationBudgetFilter(frameTxPrefixSimulator, _logger), // before FrameTxSignatureFilter: no recoveries for a transaction the spent budget will defer anyway
-                new FrameTxSignatureFilter(_specProvider, ecdsa, _logger, _headInfo), // last: elliptic-curve work per signature, up to what FrameTxVerifyGasFilter allows, so let the cheap filters reject first
+                new FrameTxSimulationBudgetFilter(frameTxPrefixSimulator, _logger), // before FrameTxProofFilter: no verifications for a transaction the spent budget will defer anyway
+                new FrameTxProofFilter(_specProvider, _logger, _headInfo), // last: verifier work per claim, up to what FrameTxVerifyGasFilter allows, so let the cheap filters reject first
             ];
 
-            if (incomingTxFilters is not null)
-            {
-                postHashFilters.AddRange(incomingTxFilters);
-            }
+            postHashFilters.AddRange(postHashPluginFilters);
 
             postHashFilters.Add(new DeployedCodeFilter(chainHeadInfoProvider.ReadOnlyStateProvider));
             postHashFilters.Add(new BlobProofsTxFilter());
@@ -438,19 +477,19 @@ namespace Nethermind.TxPool
             _headProcessing = ProcessNewHeads();
         }
 
-        public Transaction[] GetPendingTransactions() => _transactions.GetSnapshot();
+        public MempoolTransaction[] GetPendingTransactions() => _transactions.GetSnapshot();
 
         public int GetPendingTransactionsCount() => _transactions.Count;
 
-        public IDictionary<AddressAsKey, Transaction[]> GetPendingTransactionsBySender(bool filterToReadyTx = false, UInt256 baseFee = default) =>
+        public IDictionary<AddressAsKey, MempoolTransaction[]> GetPendingTransactionsBySender(bool filterToReadyTx = false, UInt256 baseFee = default) =>
             DropUnreadySenders(_transactions.GetBucketSnapshot(), filterToReadyTx, baseFee);
 
         /// <inheritdoc/>
-        public IDictionary<AddressAsKey, Transaction[]> GetPendingTransactionsBySenderWithReadyNonFrameTx(UInt256 baseFee)
+        public IDictionary<AddressAsKey, MempoolTransaction[]> GetPendingTransactionsBySenderWithReadyNonFrameTx(UInt256 baseFee)
         {
             // Readiness is checked after the snapshot, outside the pool-wide lock.
-            Dictionary<AddressAsKey, Transaction[]> bySender = _transactions.GetBucketSnapshot();
-            foreach ((AddressAsKey sender, Transaction[] bucket) in bySender)
+            Dictionary<AddressAsKey, MempoolTransaction[]> bySender = _transactions.GetBucketSnapshot();
+            foreach ((AddressAsKey sender, MempoolTransaction[] bucket) in bySender)
             {
                 if (bucket.Length == 0 || !HasReadyNonFrameTransaction(bucket, sender, baseFee)) bySender.Remove(sender);
             }
@@ -464,12 +503,13 @@ namespace Nethermind.TxPool
         /// <para>Skipping on <see cref="Transaction.SupportsFrames"/> also drops account-domain frame transactions
         /// that the full readiness scan can accept. The inclusion-list builder strips them on the same predicate,
         /// so retaining their sender here would only consume a reservoir slot.</para></remarks>
-        private bool HasReadyNonFrameTransaction(ReadOnlySpan<Transaction> bucket, Address sender, in UInt256 baseFee)
+        private bool HasReadyNonFrameTransaction(ReadOnlySpan<MempoolTransaction> bucket, Address sender, in UInt256 baseFee)
         {
             ulong accountNonce = 0;
             bool accountNonceRead = false;
-            foreach (Transaction tx in bucket)
+            foreach (MempoolTransaction mempoolTx in bucket)
             {
+                Transaction tx = mempoolTx.Transaction;
                 if (tx.SupportsFrames) continue;
                 if (!accountNonceRead)
                 {
@@ -490,16 +530,17 @@ namespace Nethermind.TxPool
         /// Safe to judge late because the scan reads only what is fixed for a pooled transaction — nonce, nonce
         /// keys, fee cap — never the gas bottleneck a concurrent bucket update reprices, and because it walks the
         /// taken array rather than the live set, so a moved ordering key cannot make it skip an entry.</remarks>
-        private Dictionary<AddressAsKey, Transaction[]> DropUnreadySenders(
-            Dictionary<AddressAsKey, Transaction[]> bySender, bool filterToReadyTx, in UInt256 baseFee)
+        private Dictionary<AddressAsKey, MempoolTransaction[]> DropUnreadySenders(
+            Dictionary<AddressAsKey, MempoolTransaction[]> bySender, bool filterToReadyTx, in UInt256 baseFee)
         {
             if (!filterToReadyTx) return bySender;
 
+            IReleaseSpec spec = _specProvider.GetCurrentHeadSpec();
             // Dictionary.Remove does not invalidate an in-flight enumerator (.NET Core 3.0+); taking the
             // concrete type rather than the IDictionary the caller returns is what holds us to that guarantee.
-            foreach ((AddressAsKey sender, Transaction[] bucket) in bySender)
+            foreach ((AddressAsKey sender, MempoolTransaction[] bucket) in bySender)
             {
-                if (bucket.Length == 0 || !HasReadyTransaction(bucket, _accounts.GetNonce(sender), baseFee, _headInfo.ReadOnlyStateProvider)) bySender.Remove(sender);
+                if (bucket.Length == 0 || !HasReadyTransaction(bucket, _accounts.GetNonce(sender), baseFee, spec, _headInfo.ReadOnlyStateProvider)) bySender.Remove(sender);
             }
 
             return bySender;
@@ -520,14 +561,15 @@ namespace Nethermind.TxPool
         /// the way down. Judging one reads a NONCE_MANAGER slot per key it selects, so the whole scan is bounded by
         /// the pool's configured size times <see cref="Eip8250Constants.MaxNonceKeys"/>; a per-sender limit spreads
         /// that same total over more buckets rather than lowering it.</remarks>
-        private static bool HasReadyTransaction(ReadOnlySpan<Transaction> bucket, ulong accountNonce, in UInt256 baseFee, IReadOnlyStateProvider state)
+        private static bool HasReadyTransaction(ReadOnlySpan<MempoolTransaction> bucket, ulong accountNonce, in UInt256 baseFee, IReleaseSpec spec, IReadOnlyStateProvider state)
         {
             bool accountNonceBlocked = false;
-            foreach (Transaction tx in bucket)
+            foreach (MempoolTransaction mempoolTx in bucket)
             {
+                Transaction tx = mempoolTx.Transaction;
                 bool keyed = KeyedNonceManager.UsesKeyedNonce(tx);
                 if (!keyed && accountNonceBlocked) continue;
-                if (tx.CanPayBaseFee(baseFee) && IsNonceReady(tx, accountNonce, state)) return true;
+                if (tx.CanPayBaseFee(baseFee, spec) && IsNonceReady(tx, accountNonce, state)) return true;
 
                 // An entry under the account nonce is stale rather than blocking: it awaits a head change the
                 // pool has not processed yet, and the next entry may sit exactly at the nonce.
@@ -544,18 +586,29 @@ namespace Nethermind.TxPool
         /// rule added to one must be added to the other. Only this one trims spent entries, and only for production with
         /// the payload parent's state: the snapshot can predate the parent's block and include an already spent entry
         /// before a ready one, and the producer ends the sender's chain at the first rejected candidate.</remarks>
-        private IDictionary<AddressAsKey, Transaction[]> SelectReadySenders(
-            IDictionary<AddressAsKey, Transaction[]> bySender, in UInt256 baseFee, ParentNonces? parent = null)
+        private IDictionary<AddressAsKey, MempoolTransaction[]> SelectReadySenders(
+            IDictionary<AddressAsKey, MempoolTransaction[]> bySender, in UInt256 baseFee, IReleaseSpec spec, ParentNonces? parent = null)
         {
             IAccountStateProvider accounts = parent ?? _accounts;
             IReadOnlyStateProvider? parentState = parent?.State;
             IReadOnlyStateProvider state = parentState ?? _headInfo.ReadOnlyStateProvider;
-            Dictionary<AddressAsKey, Transaction[]> ready = [with(bySender.Count)];
-            foreach ((AddressAsKey sender, Transaction[] bucket) in bySender)
+            Dictionary<AddressAsKey, MempoolTransaction[]> ready = [with(bySender.Count)];
+            foreach ((AddressAsKey sender, MempoolTransaction[] bucket) in bySender)
             {
+                if (bucket.Length == 1)
+                {
+                    Transaction tx = bucket[0].Transaction;
+                    if (tx.CanPayBaseFee(baseFee, spec) && (KeyedNonceManager.UsesKeyedNonce(tx)
+                            ? IsKeyedNonceCurrent(tx, state)
+                            : tx.Nonce == accounts.GetNonce(sender)))
+                    {
+                        ready.Add(sender, bucket);
+                    }
+                    continue;
+                }
                 if (bucket.Length == 0) continue;
                 ulong accountNonce = accounts.GetNonce(sender);
-                if (HasReadyTransaction(bucket, accountNonce, baseFee, state))
+                if (HasReadyTransaction(bucket, accountNonce, baseFee, spec, state))
                 {
                     ready.Add(sender, parentState is null ? bucket : WithoutSpentNonces(bucket, accountNonce, parentState));
                 }
@@ -564,10 +617,10 @@ namespace Nethermind.TxPool
             return ready;
         }
 
-        private static Transaction[] WithoutSpentNonces(Transaction[] bucket, ulong accountNonce, IReadOnlyStateProvider state)
+        private static MempoolTransaction[] WithoutSpentNonces(MempoolTransaction[] bucket, ulong accountNonce, IReadOnlyStateProvider state)
         {
-            bool IsSpent(Transaction tx) => KeyedNonceManager.UsesKeyedNonce(tx)
-                ? IsKeyedNonceBehind(tx, state)
+            bool IsSpent(MempoolTransaction tx) => KeyedNonceManager.UsesKeyedNonce(tx.Transaction)
+                ? IsKeyedNonceBehind(tx.Transaction, state)
                 : tx.Nonce < accountNonce;
 
             int first = 0;
@@ -578,7 +631,7 @@ namespace Nethermind.TxPool
             {
                 if (!IsSpent(bucket[i])) continue;
 
-                using ArrayPoolListRef<Transaction> kept = new(bucket.Length - first - 1);
+                using ArrayPoolListRef<MempoolTransaction> kept = new(bucket.Length - first - 1);
                 kept.AddRange(bucket.AsSpan(first, i - first));
                 for (int j = i + 1; j < bucket.Length; j++)
                 {
@@ -590,20 +643,46 @@ namespace Nethermind.TxPool
             return first == 0 ? bucket : bucket[first..];
         }
 
-        public Transaction[] GetPendingTransactionsBySender(Address address) =>
+        public MempoolTransaction[] GetPendingTransactionsBySender(Address address) =>
             _transactions.GetBucketSnapshot(address);
 
-        // only for testing reasons
-        internal Transaction[] GetOwnPendingTransactions() => _broadcaster.GetSnapshot();
+        internal SnapshotDictionary<AddressAsKey, MempoolTransaction[]> GetStandardSnapshot() => _transactions.GetSnapshotForInfo();
+        internal SnapshotDictionary<AddressAsKey, MempoolTransaction[]> GetBlobSnapshot() => _blobTransactions.GetSnapshotForInfo();
+        internal MempoolTransaction[] GetSenderSnapshot(Address address) => _transactions.GetReadOnlyBucketSnapshot(address);
+        internal IChainHeadInfoProvider ChainHeadInfo => _headInfo;
+        internal long AccountCacheVersion => _accountCache.Version;
+        internal int PooledFullHashMappingCount => _transactions.FullHashIndexCount + _blobTransactions.FullHashIndexCount;
 
-        private void OnInsertedTx(object? sender, SortedPool<ValueHash256, Transaction, AddressAsKey>.SortedPoolEventArgs args)
+        internal ulong GetCachedNonce(Address address)
+        {
+            if (_accountCache.TryGetCached(address, out AccountStruct account)) return account.Nonce;
+
+            // A cache fill must finish before the next head evicts changed accounts.
+            _newHeadLock.EnterReadLock();
+            try
+            {
+                _accountCache.TryGetAccount(address, out account);
+                return account.Nonce;
+            }
+            finally
+            {
+                _newHeadLock.ExitReadLock();
+            }
+        }
+
+        // only for testing reasons
+        internal MempoolTransaction[] GetOwnPendingTransactions() => _broadcaster.GetSnapshot();
+
+        private void OnInsertedTx(object? sender, SortedPool<ValueHash256, MempoolTransaction, AddressAsKey>.SortedPoolEventArgs args)
         {
             TrackPoolMutation();
-            AddPendingDelegations(args.Value);
-            if (HasExpiryDeadline(args.Value)) Interlocked.Increment(ref _expiringFrameTxCount);
-            _recentRootDependencies.Add(args.Value);
+            AddPendingDelegations(args.Value.Transaction);
+            if (HasExpiryDeadline(args.Value.Transaction)) Interlocked.Increment(ref _expiringFrameTxCount);
+            // A blob record drops the frames the recent roots are read from, so index the full transaction the
+            // in-memory blob pool is inserting; the persistent one has cleared it, as it never admits such a transaction.
+            _recentRootDependencies.Add(args.Value.Transaction is LightTransaction { PendingInsert.Transaction: { } fullTx } ? fullTx : args.Value.Transaction);
             IndexFrameTxDependencies(args.Value);
-            StageFrameEvictionRetries(args.Value);
+            StageFrameEvictionRetries(args.Value.Transaction);
         }
 
         /// <summary>Opens the eviction retry ledger entry <see cref="EvictTransaction"/> spends a pooled frame transaction's budget against (EIP-8141).</summary>
@@ -625,33 +704,34 @@ namespace Nethermind.TxPool
             }
         }
 
-        private void OnRemovedTx(object? sender, SortedPool<ValueHash256, Transaction, AddressAsKey>.SortedPoolRemovedEventArgs args)
+        private void OnRemovedTx(object? sender, SortedPool<ValueHash256, MempoolTransaction, AddressAsKey>.SortedPoolRemovedEventArgs args)
         {
             TrackPoolMutation();
-            RemovePendingDelegations(args.Value);
-            if (HasExpiryDeadline(args.Value))
+            Transaction removedTx = args.Value.Transaction;
+            RemovePendingDelegations(removedTx);
+            if (HasExpiryDeadline(removedTx))
             {
                 int remaining = Interlocked.Decrement(ref _expiringFrameTxCount);
                 AssertExpiringFrameTxCountNotNegative(remaining);
             }
 
-            _recentRootDependencies.Remove(args.Value);
+            _recentRootDependencies.Remove(removedTx);
             ReleaseFrameTxReservations(args.Value);
-            if (args.Value.SupportsFrames)
+            if (removedTx.SupportsFrames)
             {
-                _frameDependencies.Remove(args.Value.Hash!.ValueHash256);
-                _codeDependencies.Release(args.Value.Hash!.ValueHash256);
+                _frameDependencies.Remove(removedTx.Hash!.ValueHash256);
+                _codeDependencies.Release(removedTx.Hash!.ValueHash256);
                 if (_txPoolConfig.FrameTxWidthEnabled)
                 {
-                    _senderBaselines.TryRemove(new KeyValuePair<AddressAsKey, ValueHash256>(args.Value.SenderAddress!, args.Value.Hash!.ValueHash256));
-                    if (PendingPaymasterCache.KeyFor(args.Value) is Address paymaster)
+                    _senderBaselines.TryRemove(new KeyValuePair<AddressAsKey, ValueHash256>(removedTx.SenderAddress!, removedTx.Hash!.ValueHash256));
+                    if (PendingPaymasterCache.KeyFor(removedTx) is Address paymaster)
                     {
-                        _paymasterBaselines.TryRemove(new KeyValuePair<AddressAsKey, ValueHash256>(paymaster, args.Value.Hash!.ValueHash256));
+                        _paymasterBaselines.TryRemove(new KeyValuePair<AddressAsKey, ValueHash256>(paymaster, removedTx.Hash!.ValueHash256));
                     }
                 }
                 // The budget, not IsEmpty: this runs under the owning pool's lock, and IsEmpty takes all of the
                 // dictionary's locks whenever it is empty, which is always at the default budget.
-                if (_frameEvictionRetryBudget > 1 && _frameEvictionAttempts.TryRemove(args.Value.Hash!.ValueHash256, out _))
+                if (_frameEvictionRetryBudget > 1 && _frameEvictionAttempts.TryRemove(removedTx.Hash!.ValueHash256, out _))
                 {
                     Interlocked.Decrement(ref Metrics.FrameTxEvictionRetryLedgerEntries);
                 }
@@ -673,8 +753,9 @@ namespace Nethermind.TxPool
         /// Two kinds of dependency sit outside the set (EIP8141-GAP): helper contracts an opaque prefix reaches
         /// through <c>CALL*</c>, so a code change at one does not trigger revalidation; and block context it
         /// reads (<c>TIMESTAMP</c>, <c>NUMBER</c>), which no change list can describe. The exception is a helper
-        /// whose code can change under EIP-8298 by delegating, or an account EIP-8151 ecRecover returned, which
-        /// admission records and this indexes; a record restored without simulation carries none.
+        /// whose code can change under EIP-8298 by delegating, an account EIP-8151 ecRecover returned, or the EIP-7702
+        /// delegate of a paymaster, which admission records and this indexes; a record restored without simulation
+        /// carries none.
         /// A persistent blob pool holds a frameless light record, which is indexed all the same: the set is
         /// addresses that record carries, and <see cref="RevalidateFrameTransactions"/> reloads the prefix
         /// from blob storage. Skipping it would exempt every blob-carrying frame transaction from revalidation.
@@ -683,13 +764,13 @@ namespace Nethermind.TxPool
         /// <param name="onlyIfTracked">Set by revalidation, which re-indexes a transaction the pool already holds
         /// rather than admitting one, so an eviction that landed meanwhile is not undone.</param>
         /// <param name="resolveDelegation">False only where head state is known to be unavailable.</param>
-        private void IndexFrameTxDependencies(Transaction tx, Address? resolvedPayer = null, bool onlyIfTracked = false, bool resolveDelegation = true)
+        private void IndexFrameTxDependencies(MempoolTransaction tx, Address? resolvedPayer = null, bool onlyIfTracked = false, bool resolveDelegation = true)
         {
             if (!tx.SupportsFrames) return;
 
             Address? payer = tx.PayerAddress ?? resolvedPayer;
             bool hasDistinctPayer = payer is not null && payer != tx.SenderAddress;
-            Address? paymaster = PendingPaymasterCache.KeyFor(tx);
+            Address? paymaster = PendingPaymasterCache.KeyFor(tx.Transaction);
             bool hasDistinctPaymaster = paymaster is not null && paymaster != tx.SenderAddress && paymaster != payer;
             // A delegated sender runs the delegate's code, so that account is a dependency too; the sender's
             // own code hash only pins the designation.
@@ -789,14 +870,14 @@ namespace Nethermind.TxPool
 #if DEBUG
         // A restored record's payer and paymaster are both persisted, so it is inside this check's reach.
         private static void AccumulateFrameTxBookkeeping(
-            Transaction[] snapshot, Dictionary<AddressAsKey, UInt256> exposure, Dictionary<AddressAsKey, int> paymasters, ref int expiring, ref int frameTxs)
+            MempoolTransaction[] snapshot, Dictionary<AddressAsKey, UInt256> exposure, Dictionary<AddressAsKey, int> paymasters, ref int expiring, ref int frameTxs)
         {
-            foreach (Transaction tx in snapshot)
+            foreach (MempoolTransaction tx in snapshot)
             {
                 if (tx.SupportsFrames) frameTxs++;
-                if (HasExpiryDeadline(tx)) expiring++;
+                if (HasExpiryDeadline(tx.Transaction)) expiring++;
 
-                if (PendingPaymasterCache.KeyFor(tx) is Address paymaster)
+                if (PendingPaymasterCache.KeyFor(tx.Transaction) is Address paymaster)
                 {
                     paymasters[paymaster] = paymasters.TryGetValue(paymaster, out int pending) ? pending + 1 : 1;
                 }
@@ -887,6 +968,38 @@ namespace Nethermind.TxPool
             {
                 if (_logger.IsError) _logger.Error($"TxPool update after block queue failed.", ex);
             }
+        }
+
+        /// <summary>How many blocks' worth of blobs, at the head's maximum, to keep loaded for engine_getBlobs.</summary>
+        private const int BlobWarmUpBlocks = 2;
+        private Task _warmingBestBlobsTask = Task.CompletedTask;
+
+        /// <summary>Loads the full forms of the blob transactions the next blocks are likeliest to include, off the head loop.</summary>
+        private void WarmBestBlobsInBackground()
+        {
+            if (_blobTransactions is not PersistentBlobTxDistinctSortedPool persistent
+                || persistent.Count == 0
+                || !_warmingBestBlobsTask.IsCompleted
+                || _cts.IsCancellationRequested) return;
+
+            ulong maxBlobCount = _specProvider.GetCurrentHeadSpec().MaxBlobCount;
+            int maxBlobs = maxBlobCount > (ulong)int.MaxValue / BlobWarmUpBlocks
+                ? int.MaxValue
+                : (int)(maxBlobCount * (uint)BlobWarmUpBlocks);
+            _warmingBestBlobsTask = Task.Run(() =>
+            {
+                try
+                {
+                    persistent.WarmBestBlobs(maxBlobs, _cts.Token);
+                }
+                catch (OperationCanceledException) when (_cts.IsCancellationRequested)
+                {
+                }
+                catch (Exception e)
+                {
+                    if (_logger.IsDebug) _logger.Debug($"Failed to warm the best blob transactions: {e}");
+                }
+            });
         }
 
         private async Task ProcessNewHeadLoop()
@@ -982,6 +1095,7 @@ namespace Nethermind.TxPool
 
                         // Subscribers can re-enter the pool, so invoke them after releasing _newHeadLock.
                         TxPoolHeadChanged?.Invoke(this, args.Block);
+                        WarmBestBlobsInBackground();
                         Metrics.TransactionCount = _transactions.Count;
                         Metrics.BlobTransactionCount = _blobTransactions.Count;
                     }
@@ -1066,6 +1180,7 @@ namespace Nethermind.TxPool
                     // Un-mark the hash first: a blob-carrying tx (type-3 or type-6 frame) is re-added below only
                     // from blob storage, and a dropped one must not stay AlreadyKnown or the sender cannot resend.
                     _hashCache.Delete(tx.Hash!);
+                    if (tx.Type == TxType.FrameTx) _hashCache.DeleteFromCurrentBlock(FrameTxHash.GetFullHash(tx));
                     if (tx.CarriesBlobs)
                     {
                         continue;
@@ -1074,10 +1189,10 @@ namespace Nethermind.TxPool
                 }
 
                 if (_blobReorgsSupportEnabled
-                    && _blobTxStorage.TryGetBlobTransactionsFromBlock(previousBlock.Number, out Transaction[]? blobTxs)
+                    && _blobTxStorage.TryGetBlobTransactionsFromBlock(previousBlock.Number, out MempoolTransaction[]? blobTxs)
                     && blobTxs is not null)
                 {
-                    foreach (Transaction blobTx in blobTxs)
+                    foreach (MempoolTransaction blobTx in blobTxs)
                     {
                         if (_logger.IsTrace) _logger.Trace($"Readded tx {blobTx.Hash} from reorged block {previousBlock.Number} (hash {previousBlock.Hash}) to blob pool");
                         _hashCache.Delete(blobTx.Hash!);
@@ -1087,14 +1202,15 @@ namespace Nethermind.TxPool
                         }
                         if (blobTx.SenderAddress is null)
                         {
-                            if (!_ecdsa.TryRecoverAddress(blobTx, out Address? senderAddress))
+                            if (!_ecdsa.TryRecoverAddress(blobTx.Transaction, out Address? senderAddress))
                             {
-                                RecordUnrecoverableReorgedBlobTx(blobTx, previousBlock);
+                                RecordUnrecoverableReorgedBlobTx(blobTx.Transaction, previousBlock);
                                 continue;
                             }
 
                             blobTx.SenderAddress = senderAddress;
                         }
+                        if (blobTx.Transaction.Type == TxType.FrameTx) _hashCache.DeleteFromCurrentBlock(FrameTxHash.GetFullHash(blobTx.Transaction));
                         SubmitTx(blobTx, TxHandlingOptions.None, ownsTransaction: false, peer: null, out _, reAddedFromReorg: true);
                     }
                     if (_logger.IsTrace) _logger.Trace($"Readded txs from reorged block {previousBlock.Number} (hash {previousBlock.Hash}) to blob pool");
@@ -1269,15 +1385,15 @@ namespace Nethermind.TxPool
 
         private void EvictSameNonceCompetitors(TxDistinctSortedPool pool, Address sender, Transaction blockTx)
         {
-            if (!pool.TryGetBucket(sender, out Transaction[] bucket)) return;
+            if (!pool.TryGetBucket(sender, out MempoolTransaction[] bucket)) return;
 
-            foreach (Transaction pooled in bucket)
+            foreach (MempoolTransaction pooled in bucket)
             {
                 if (pooled.Nonce == blockTx.Nonce
-                    && CompetingTransactionEqualityComparer.OverlapsNonceDomain(blockTx, pooled)
-                    && RemoveTransaction(pooled.Hash, out Transaction? removed))
+                    && CompetingTransactionEqualityComparer.OverlapsNonceDomain(blockTx, pooled.Transaction)
+                    && RemoveTransaction(pooled.Hash, out MempoolTransaction? removed))
                 {
-                    EvictedPending?.Invoke(this, new TxEventArgs(removed));
+                    EvictedPending?.Invoke(this, new TxEventArgs(removed.Transaction));
                     Metrics.PendingTransactionsEvicted++;
                     if (_logger.IsTrace) _logger.Trace($"Evicted transaction {removed.Hash}, its nonce was taken by included transaction {blockTx.Hash}.");
                 }
@@ -1300,11 +1416,11 @@ namespace Nethermind.TxPool
             EvictExpiredFrameTransactions(_blobTransactions.GetSnapshot(), timestamp);
         }
 
-        private void EvictExpiredFrameTransactions(Transaction[] snapshot, ulong timestamp)
+        private void EvictExpiredFrameTransactions(MempoolTransaction[] snapshot, ulong timestamp)
         {
             for (int i = 0; i < snapshot.Length; i++)
             {
-                Transaction tx = snapshot[i];
+                Transaction tx = snapshot[i].Transaction;
                 if (tx.SupportsFrames
                     && FrameTxValidation.TryGetExpiryDeadline(tx, out ulong deadline)
                     && timestamp > deadline)
@@ -1372,13 +1488,13 @@ namespace Nethermind.TxPool
 
             foreach (Hash256 hash in hashes)
             {
-                if (!RemoveTransaction(hash, out Transaction? pooled))
+                if (!RemoveTransaction(hash, out MempoolTransaction? pooled))
                 {
                     _recentRootDependencies.Remove(hash);
                     continue;
                 }
 
-                EvictedPending?.Invoke(this, new TxEventArgs(pooled));
+                EvictedPending?.Invoke(this, new TxEventArgs(pooled.Transaction));
                 _hashCache.DeleteFromLongTerm(hash);
                 Metrics.PendingTransactionsEvicted++;
                 if (_logger.IsTrace) _logger.Trace($"Evicted frame transaction {hash}, its recent roots do not verify at head {head.Number}.");
@@ -1419,7 +1535,7 @@ namespace Nethermind.TxPool
 
             UInt256 baseFee = _headInfo.CurrentBaseFee;
             bool eip1559Enabled = _specProvider.GetCurrentHeadSpec().IsEip1559Enabled;
-            Transaction[] snapshot = pool.GetSnapshot();
+            MempoolTransaction[] snapshot = pool.GetSnapshot();
 
             // One removal clears IsFull, so only the minimum is ever needed: a linear scan, not a sort.
             Transaction? candidate = null;
@@ -1427,7 +1543,7 @@ namespace Nethermind.TxPool
             UInt256 bestFee = default;
             for (int i = 0; i < snapshot.Length; i++)
             {
-                Transaction tx = snapshot[i];
+                Transaction tx = snapshot[i].Transaction;
                 if (!tx.SupportsFrames
                     || !FrameTxValidation.TryGetExpiryDeadline(tx, out ulong deadline)
                     || deadline > horizon)
@@ -1501,13 +1617,17 @@ namespace Nethermind.TxPool
         /// within the carry, and the eviction below counts the one outcome that leaves the pool. What a decline
         /// does cost is the transaction's shared carry, which the simulation site then finds spent.
         /// </remarks>
-        private bool TryReadBlobFrameTransaction(in ValueHash256 hash, [NotNullWhen(true)] out Transaction? tx)
+        private bool TryReadBlobFrameTransaction(in ValueHash256 hash, [NotNullWhen(true)] out MempoolTransaction? tx)
         {
-            if (_blobTransactions.TryGetValueWithoutBlobs(hash, out tx)) return true;
+            if (_blobTransactions.TryGetValueWithoutBlobs(hash, out tx))
+            {
+                return true;
+            }
+
             if (!_blobTransactions.ContainsKey(hash)) return false;
 
             if (TryDeferToNextHead(hash)) return false;
-            if (_blobTransactions.TryGetValue(hash, out tx))
+            if (_blobTransactions.TryGetMempoolTransaction(hash, out tx))
             {
                 // Decodes the whole sidecar under the head write lock, so it is worth seeing when it happens.
                 if (_logger.IsTrace) _logger.Trace($"Reloaded frame transaction {hash} with its sidecar, its sidecar-free read having declined across the carry.");
@@ -1515,9 +1635,9 @@ namespace Nethermind.TxPool
             }
 
             Hash256 unreadable = hash.ToCommitment();
-            if (RemoveTransaction(unreadable, out Transaction? pooled))
+            if (RemoveTransaction(unreadable, out MempoolTransaction? pooled))
             {
-                EvictedPending?.Invoke(this, new TxEventArgs(pooled));
+                EvictedPending?.Invoke(this, new TxEventArgs(pooled.Transaction));
                 // Resubmittable: what is missing is this node's copy of the sidecar, not the transaction's validity.
                 _hashCache.DeleteFromLongTerm(unreadable);
                 Interlocked.Increment(ref Metrics.FrameTxRevalidationEvictions);
@@ -1544,7 +1664,7 @@ namespace Nethermind.TxPool
 
             foreach (ValueHash256 hash in _frameTxsToRevalidate)
             {
-                if (!_transactions.TryGetValue(hash, out Transaction? tx)
+                if (!_transactions.TryGetValue(hash, out MempoolTransaction? tx)
                     && !TryReadBlobFrameTransaction(hash, out tx))
                 {
                     continue;
@@ -1556,9 +1676,9 @@ namespace Nethermind.TxPool
                 if (!TryRevalidateFrameTransaction(tx, state, spec))
                 {
                     // Use the removed record, not a blob transaction's reconstructed copy.
-                    if (RemoveTransaction(tx.Hash, out Transaction? pooled))
+                    if (RemoveTransaction(tx.Hash, out MempoolTransaction? pooled))
                     {
-                        EvictedPending?.Invoke(this, new TxEventArgs(pooled));
+                        EvictedPending?.Invoke(this, new TxEventArgs(pooled.Transaction));
                         // Head-relative invalidity can reverse after a reorg or refund.
                         _hashCache.DeleteFromLongTerm(tx.Hash!);
                         Interlocked.Increment(ref Metrics.FrameTxRevalidationEvictions);
@@ -1575,10 +1695,10 @@ namespace Nethermind.TxPool
         /// <remarks>Solvency and paymaster caps shed surplus in index order. Checking the cap before simulation
         /// saves work but can leave fewer survivors when a later prefix fails.
         /// Dependency updates never recreate entries: block production can evict during simulation.</remarks>
-        private bool TryRevalidateFrameTransaction(Transaction tx, IReadOnlyStateProvider state, IReleaseSpec spec)
+        private bool TryRevalidateFrameTransaction(MempoolTransaction tx, IReadOnlyStateProvider state, IReleaseSpec spec)
         {
             if (!_txPoolConfig.FrameTxWidthEnabled
-                && PendingPaymasterCache.KeyFor(tx) is Address paymaster
+                && PendingPaymasterCache.KeyFor(tx.Transaction) is Address paymaster
                 && _pendingPaymasters.GetPendingCount(paymaster) > Eip8141Constants.MaxPendingTxsUsingNonCanonicalPaymaster
                 && FrameTxPaymasterFilter.IsNonCanonicalPaymaster(paymaster, state))
             {
@@ -1590,9 +1710,10 @@ namespace Nethermind.TxPool
             return stillValid;
         }
 
-        private bool ResolveFrameTxAgainstHead(Transaction tx, IReadOnlyStateProvider state, IReleaseSpec spec, out Address? resolvedPayer)
+        private bool ResolveFrameTxAgainstHead(MempoolTransaction mempoolTx, IReadOnlyStateProvider state, IReleaseSpec spec, out Address? resolvedPayer)
         {
             resolvedPayer = null;
+            Transaction tx = mempoolTx.Transaction;
 
             // Matches TxFilteringState: a never-seen sender must read back as code-free, not zero-hashed.
             if (!_accounts.TryGetAccount(tx.SenderAddress!, out AccountStruct senderAccount)) senderAccount = AccountStruct.TotallyEmpty;
@@ -1632,12 +1753,12 @@ namespace Nethermind.TxPool
                         Interlocked.Increment(ref Metrics.PendingTransactionsFrameTxPaymasterWidthUnmet);
                         return false;
                     }
-                    // Signature validation is state-independent; admission's verdict still holds.
+                    // Protocol-verifier claims are state-independent; admission's verdict still holds.
                     FrameTxSimulationResult simulated;
                     bool senderPaid = false;
                     try
                     {
-                        simulated = _frameTxPrefixSimulator.Simulate(tx, signaturesPreValidated: true, token: _cts.Token);
+                        simulated = _frameTxPrefixSimulator.Simulate(tx, proofsPreVerified: true, token: _cts.Token);
                         senderPaid = !simulated.NodeBound && _senderWidth.TrySpend(tx.SenderAddress!, widthCharge);
                     }
                     finally
@@ -1663,7 +1784,7 @@ namespace Nethermind.TxPool
                     }
                     payer = simulated.Payer;
                     // The prefix may now rely on different accounts whose code can change, re-judged against the cap.
-                    if (!_codeDependencies.TryUpdate(tx.Hash!.ValueHash256, simulated.CodeDependencies, PendingCodeDependencyCache.SlotPaymaster(tx, state), _txPoolConfig.FrameTxMaxPendingPerDelegatingCode, out bool added)) return false;
+                    if (!_codeDependencies.TryUpdate(tx.Hash!.ValueHash256, simulated.CodeDependencies, _txPoolConfig.FrameTxMaxPendingPerDelegatingCode, out bool added)) return false;
                     // An eviction that landed before the entry was added has already released, so release again.
                     if (added && !_transactions.ContainsKey(tx.Hash!.ValueHash256) && !_blobTransactions.ContainsKey(tx.Hash!.ValueHash256))
                     {
@@ -1672,13 +1793,13 @@ namespace Nethermind.TxPool
                     break;
             }
 
-            if (tx.PayerAddress == payer)
+            if (mempoolTx.PayerAddress == payer)
             {
                 return payer is null || _payerExposure.GetReserved(payer) <= BalanceOf(state, payer);
             }
 
             // Evict a moved payer: concurrent removal could otherwise release the wrong reservation.
-            if (tx.PayerAddress is not null) return false;
+            if (mempoolTx.PayerAddress is not null) return false;
 
             // Unresolved admission held no reservation. Re-index without rewriting the payer (EIP8141-GAP).
             resolvedPayer = payer;
@@ -1692,6 +1813,7 @@ namespace Nethermind.TxPool
         {
             if (_broadcaster.AddPeer(peer))
             {
+                _retryCache.OnPeerConnected();
                 if (_logger.IsTrace) _logger.Trace($"Added a peer to TX pool: {peer}");
 
                 // Announce txs to newly connected peer only if we are synced. If chain head of the peer is higher by
@@ -1699,8 +1821,8 @@ namespace Nethermind.TxPool
                 // Also skip announcing if peer's head number is shown as 0 as then we don't know peer's head block yet
                 if (peer.HeadNumber != 0 && peer.HeadNumber < _headInfo.HeadNumber + 16)
                 {
-                    Transaction[] txSnapshot = _transactions.GetSnapshot();
-                    Transaction[] blobTxSnapshot = _blobTransactions.GetSnapshot();
+                    MempoolTransaction[] txSnapshot = _transactions.GetSnapshot();
+                    MempoolTransaction[] blobTxSnapshot = _blobTransactions.GetSnapshot();
                     _broadcaster.AnnounceOnce(peer, txSnapshot);
                     _broadcaster.AnnounceOnce(peer, blobTxSnapshot);
                     if (_logger.IsTrace) _logger.Trace($"Announced {txSnapshot.Length} txs and {blobTxSnapshot.Length} blob txs to peer {peer}");
@@ -1716,14 +1838,18 @@ namespace Nethermind.TxPool
         {
             if (_broadcaster.RemovePeer(nodeId))
             {
+                _retryCache.OnPeerDisconnected();
                 if (_logger.IsTrace) _logger.Trace($"Removed a peer from TX pool: {nodeId}");
             }
         }
 
         public void RemovePeer(ITxPoolPeer peer)
         {
-            if (_broadcaster.RemovePeer(peer) && _logger.IsTrace)
-                _logger.Trace($"Removed a peer from TX pool: {peer.Id}");
+            if (_broadcaster.RemovePeer(peer))
+            {
+                _retryCache.OnPeerDisconnected();
+                if (_logger.IsTrace) _logger.Trace($"Removed a peer from TX pool: {peer.Id}");
+            }
         }
 
         public bool SupportsBlobs { get; }
@@ -1742,15 +1868,15 @@ namespace Nethermind.TxPool
 
                 // Also clear all pending transactions
                 // Get snapshot first to avoid modifying collection while iterating
-                Transaction[] pendingTxs = _transactions.GetSnapshot();
-                foreach (Transaction tx in pendingTxs)
+                MempoolTransaction[] pendingTxs = _transactions.GetSnapshot();
+                foreach (MempoolTransaction tx in pendingTxs)
                 {
                     RemoveTransaction(tx.Hash);
                 }
 
                 // Clear blob transactions too
-                Transaction[] pendingBlobTxs = _blobTransactions.GetSnapshot();
-                foreach (Transaction tx in pendingBlobTxs)
+                MempoolTransaction[] pendingBlobTxs = _blobTransactions.GetSnapshot();
+                foreach (MempoolTransaction tx in pendingBlobTxs)
                 {
                     RemoveTransaction(tx.Hash);
                 }
@@ -1765,10 +1891,12 @@ namespace Nethermind.TxPool
             }
         }
 
-        public AcceptTxResult SubmitTx(Transaction tx, TxHandlingOptions handlingOptions)
+        internal RetryCache<PooledTransactionRequestMessage, ValueHash256> RetryCache => _retryCache;
+
+        public AcceptTxResult SubmitTx(MempoolTransaction tx, TxHandlingOptions handlingOptions)
             => SubmitTx(tx, handlingOptions, ownsTransaction: false, peer: null, out _);
 
-        AcceptTxResult IRecyclableTxPool.SubmitOwnedTx(Transaction tx, object? peer, out bool canRecycle)
+        AcceptTxResult IRecyclableTxPool.SubmitOwnedTx(MempoolTransaction tx, object? peer, out bool canRecycle)
         {
             // A derived pool can reimplement ITxPool and retain transactions on rejection.
             if (GetType() != typeof(TxPool))
@@ -1777,6 +1905,24 @@ namespace Nethermind.TxPool
                 return ((ITxPool)this).SubmitTx(tx, TxHandlingOptions.None);
             }
             return SubmitTx(tx, TxHandlingOptions.None, ownsTransaction: true, peer, out canRecycle);
+        }
+
+        void IRecyclableTxPool.CaptureRequestTokens(ReadOnlySpan<ValueHash256> hashes,
+            IMessageHandler<PooledTransactionRequestMessage> sender, Span<RetryRequestToken<ValueHash256>> tokens)
+            => _retryCache.CaptureRequestTokens(hashes, sender, tokens);
+
+        void IRecyclableTxPool.CompleteRequest(RetryRequestConfirmation? confirmation, bool sent)
+            => _retryCache.CompleteRequest(confirmation, sent);
+
+        AcceptTxResult IRecyclableTxPool.SubmitOwnedRequestedTx(MempoolTransaction tx,
+            IMessageHandler<PooledTransactionRequestMessage> sender, in RetryRequestToken<ValueHash256> token,
+            out bool canRecycle)
+        {
+            object? progress = tx.Hash is not null && FrameTxHash.GetFullHash(tx.Transaction).ValueHash256.Equals(token.ResourceId)
+                ? _retryCache.CaptureUsefulProgress(sender, token) : null;
+            AcceptTxResult result = ((IRecyclableTxPool)this).SubmitOwnedTx(tx, sender, out canRecycle);
+            if (result == AcceptTxResult.Accepted) _retryCache.RecordUsefulProgress(progress, token);
+            return result;
         }
 
         bool IRecyclableTxPool.TrySubmitKnown(in ValueHash256 hash)
@@ -1796,11 +1942,13 @@ namespace Nethermind.TxPool
             return true;
         }
 
-        private AcceptTxResult SubmitTx(Transaction tx, TxHandlingOptions handlingOptions, bool ownsTransaction, object? peer, out bool canRecycle, bool reAddedFromReorg = false)
+        private AcceptTxResult SubmitTx(MempoolTransaction mempoolTx, TxHandlingOptions handlingOptions, bool ownsTransaction, object? peer, out bool canRecycle, bool reAddedFromReorg = false)
         {
+            Transaction tx = mempoolTx.Transaction;
+            ShardBlobNetworkWrapper? wrapper = mempoolTx.NetworkWrapper;
             canRecycle = ownsTransaction && handlingOptions == TxHandlingOptions.None;
             if (!canRecycle)
-                PooledBlobBuffers.Disown(tx);
+                PooledBlobBuffers.Disown(wrapper);
             bool startBroadcast = _txPoolConfig.PersistentBroadcastEnabled
                                   && (handlingOptions & TxHandlingOptions.PersistentBroadcast) ==
                                   TxHandlingOptions.PersistentBroadcast;
@@ -1810,7 +1958,7 @@ namespace Nethermind.TxPool
                 // If local tx allow it to be accepted even when syncing
                 !startBroadcast)
             {
-                PooledBlobBuffers.Return(tx);
+                wrapper?.ReturnPooledBuffers();
                 return AcceptTxResult.Syncing;
             }
 
@@ -1821,7 +1969,7 @@ namespace Nethermind.TxPool
             if (shares is not null && !shares.HasShare(peer!, headGeneration))
             {
                 Metrics.PendingTransactionsFramePeerShareSpent++;
-                PooledBlobBuffers.Return(tx);
+                wrapper?.ReturnPooledBuffers();
                 return AcceptTxResult.FramePeerValidationBudgetSpent;
             }
 
@@ -1829,27 +1977,15 @@ namespace Nethermind.TxPool
 
             // assign a sequence number to transaction so we can order them by arrival times when
             // gas prices are exactly the same
-            tx.PoolIndex = Interlocked.Increment(ref _txIndex);
+            mempoolTx.PoolIndex = Interlocked.Increment(ref _txIndex);
 
             if (_logger.IsTrace)
             {
                 TraceTx(tx, handlingOptions, startBroadcast);
             }
 
-            if (_txPoolConfig.ProofsTranslationEnabled
-                && !BlobProofsTranslator.TryTranslateToCurrentProofVersion(tx, _headInfo.CurrentProofVersion))
-            {
-                Metrics.PendingTransactionsDiscarded++;
-                PooledBlobBuffers.Return(tx);
-                return AcceptTxResult.Invalid;
-            }
-
-            if ((handlingOptions & TxHandlingOptions.PersistentBroadcast) != 0 && tx.CarriesBlobs && tx.Hash is { } localHash)
-            {
-                _hashCache.TryDeleteInvalidBlobProofs(localHash);
-            }
-
             AcceptTxResult accepted = AcceptTxResult.Invalid;
+            bool forgetFrameFullHash = false;
 
             // The head spec is only readable under the lock below, so the state is declared here for the
             // paymaster release in the finally and built once the spec is in hand.
@@ -1863,32 +1999,32 @@ namespace Nethermind.TxPool
                 if (_isDisposed)
                 {
                     Metrics.PendingTransactionsDiscarded++;
-                    PooledBlobBuffers.Return(tx);
+                    wrapper?.ReturnPooledBuffers();
                     return AcceptTxResult.Syncing.WithMessage("Transaction pool is disposed.");
                 }
                 IReleaseSpec headSpec = _specProvider.GetCurrentHeadSpec();
                 // Observation and insertion share the head lock so an A -> B -> A transition cannot cross a validation publish unseen.
                 ObserveHeadSpec(headSpec);
-                state = new(tx, _accounts, headSpec) { ReAddedFromReorg = reAddedFromReorg };
+                state = new(tx, _accounts, headSpec) { ReAddedFromReorg = reAddedFromReorg, NetworkWrapper = wrapper };
                 long validationStarted = shares is not null ? Stopwatch.GetTimestamp() : 0;
-                accepted = FilterTransactions(tx, handlingOptions, ref state, ref canRecycle);
+                accepted = FilterTransactions(mempoolTx, handlingOptions, ref state, ref canRecycle);
                 // The filters are the validation; insertion and eviction after them are not the peer's to pay for.
                 long validationTicks = shares is not null ? Stopwatch.GetTimestamp() - validationStarted : 0;
                 if (accepted)
                 {
                     canRecycle = false;
-                    accepted = AddCore(tx, ref state, startBroadcast);
+                    accepted = AddCore(mempoolTx, ref state, startBroadcast);
                     if (accepted && tx.CarriesBlobs && !KeyedNonceManager.UsesKeyedNonce(tx))
                         _hashCache.DeleteNonceGap(tx.SenderAddress!, tx.Nonce);
                 }
                 else
                 {
-                    if (accepted == AcceptTxResult.IncompleteBlobData && tx.Hash is not null)
+                    if ((accepted == AcceptTxResult.IncompleteBlobData || accepted == AcceptTxResult.BlobVerificationUnavailable) && tx.Hash is not null)
                     {
-                        _hashCache.DeleteFromCurrentBlock(tx.Hash);
+                        _hashCache.DeleteFromCurrentBlock(FrameTxHash.GetFullHash(tx));
                     }
-                    else if (accepted == AcceptTxResult.NonceGap && tx.CarriesBlobs && tx.Hash is { } hash
-                        && tx.SenderAddress is { } sender)
+                    else if (accepted == AcceptTxResult.NonceGap && tx.CarriesBlobs && tx.Hash is not null
+                        && FrameTxHash.GetFullHash(tx) is { } hash && tx.SenderAddress is { } sender)
                     {
                         ulong predecessorNonce = tx.Nonce - 1;
                         _hashCache.SetNonceGap(sender, predecessorNonce, hash);
@@ -1900,11 +2036,19 @@ namespace Nethermind.TxPool
                     }
                     else if ((accepted == AcceptTxResult.InvalidBlobProofs || state.SidecarRejected) && tx.Hash is not null)
                     {
-                        _hashCache.SetInvalidBlobProofs(tx.Hash);
+                        // The hash does not cover the sidecar, so another copy of the transaction may still be valid.
+                        _hashCache.DeleteFromCurrentBlock(FrameTxHash.GetFullHash(tx));
+                    }
+                    else if (tx.Type == TxType.FrameTx && tx.Hash is not null
+                        && (accepted == AcceptTxResult.Invalid && state.FrameProofsRejected
+                            || accepted == AcceptTxResult.FrameSimulationFailed && tx.Frames is [{ IsProof: true }, ..]
+                            || accepted == AcceptTxResult.FrameSimulationDeferred && (!state.FrameValidationYielded || !state.FrameProofsVerified) && tx.Frames is [{ IsProof: true }, ..]))
+                    {
+                        forgetFrameFullHash = true;
                     }
 
                     Metrics.PendingTransactionsDiscarded++;
-                    PooledBlobBuffers.Return(tx);
+                    wrapper?.ReturnPooledBuffers();
                 }
 
                 // Validation that ran and still ended in a rejection is the peer's to pay, whichever step rejected it,
@@ -1940,17 +2084,25 @@ namespace Nethermind.TxPool
                 _newHeadLock.ExitReadLock();
             }
 
-            if (state.FrameValidationYielded && _retryCache.TryDefer(tx.Hash!))
+            ValueHash256 announcedHash = tx.Hash is null ? default : FrameTxHash.GetFullHash(tx).ValueHash256;
+            if (tx.Type == TxType.FrameTx && tx.Hash is not null)
             {
-                _hashCache.DeleteFromCurrentBlock(tx.Hash!);
+                if (!forgetFrameFullHash) _frameHashByFullHash.Value.Set(announcedHash, tx.Hash.ValueHash256);
+                else if (_frameHashByFullHash.IsValueCreated) _frameHashByFullHash.Value.Delete(announcedHash);
+            }
+
+            if (state.FrameValidationYielded && _retryCache.TryDefer(in announcedHash))
+            {
+                _hashCache.DeleteFromCurrentBlock(in announcedHash);
             }
             // A yielded push stays known, so resends buy no validation, and waits for an announcement to refetch it.
-            else if (!(state.FrameValidationYielded && _retryCache.TryAwaitAnnouncement(tx.Hash!))
+            else if (!(state.FrameValidationYielded && _retryCache.TryAwaitAnnouncement(in announcedHash))
                 && accepted != AcceptTxResult.Invalid
                 && accepted != AcceptTxResult.InvalidBlobProofs
-                && !(accepted == AcceptTxResult.AlreadyKnown && _retryCache.IsAwaitingAnnouncement(tx.Hash!)))
+                && accepted != AcceptTxResult.BlobVerificationUnavailable
+                && !(accepted == AcceptTxResult.AlreadyKnown && _retryCache.IsAwaitingAnnouncement(in announcedHash)))
             {
-                _retryCache.Received(tx.Hash!);
+                _retryCache.Received(in announcedHash);
             }
 
             return accepted;
@@ -1963,19 +2115,48 @@ namespace Nethermind.TxPool
             }
         }
 
+        /// <inheritdoc/>
+        public bool TryDeferTransactionRequest(in ValueHash256 hash, IMessageHandler<PooledTransactionRequestMessage> handler) =>
+            _retryCache.TryDeferRequest(in hash, handler);
+
+        public void NotifyUndelivered(
+            in ValueHash256 hash,
+            IMessageHandler<PooledTransactionRequestMessage> requestHandler,
+            long requestGeneration) =>
+            _retryCache.Undelivered(in hash, requestHandler, requestGeneration);
+
+        public void NotifyUndelivered(
+            ReadOnlyMemory<ValueHash256> hashes,
+            ReadOnlyMemory<long> requestGenerations,
+            IMessageHandler<PooledTransactionRequestMessage> requestHandler) =>
+            _retryCache.Undelivered(hashes.Span, requestGenerations.Span, requestHandler);
+
         public AnnounceResult NotifyAboutTx(in ValueHash256 hash, IMessageHandler<PooledTransactionRequestMessage> retryHandler)
+            => NotifyAboutTxCore(in hash, retryHandler, out _);
+
+        public AnnounceResult NotifyAboutTx(
+            in ValueHash256 hash,
+            IMessageHandler<PooledTransactionRequestMessage> retryHandler,
+            out long requestGeneration)
+            => NotifyAboutTxCore(in hash, retryHandler, out requestGeneration);
+
+        private AnnounceResult NotifyAboutTxCore(
+            in ValueHash256 hash,
+            IMessageHandler<PooledTransactionRequestMessage> retryHandler,
+            out long requestGeneration)
         {
+            requestGeneration = 0;
             if (!_acceptTxWhenNotSynced && _headInfo.IsSyncing)
             {
                 return AnnounceResult.Delayed;
             }
 
-            if (!_hashCache.Get(in hash) || _hashCache.HasInvalidBlobProofs(in hash))
+            if (!IsKnownByAnnouncedHash(in hash))
             {
-                return _retryCache.Announced(in hash, retryHandler);
+                return _retryCache.Announced(in hash, retryHandler, out requestGeneration);
             }
 
-            if (!_retryCache.TryClaimUnrequested(in hash, retryHandler))
+            if (!_retryCache.TryClaimUnrequested(in hash, retryHandler, out requestGeneration))
             {
                 return AnnounceResult.Delayed;
             }
@@ -1985,7 +2166,7 @@ namespace Nethermind.TxPool
         }
 
         private AcceptTxResult FilterTransactions(
-            Transaction tx,
+            MempoolTransaction tx,
             TxHandlingOptions handlingOptions,
             ref TxFilteringState state,
             ref bool canRecycle,
@@ -1994,6 +2175,13 @@ namespace Nethermind.TxPool
             IIncomingTxFilter[] filters = _preHashFilters;
             for (int i = 0; i < filters.Length; i++)
             {
+                if (ReferenceEquals(filters[i], _firstPreHashPluginFilter))
+                {
+                    // Plugin filters can retain the transaction.
+                    canRecycle = false;
+                    PooledBlobBuffers.Disown(state.NetworkWrapper);
+                }
+
                 AcceptTxResult accepted = filters[i].Accept(tx, ref state, handlingOptions);
 
                 if (!accepted)
@@ -2009,9 +2197,25 @@ namespace Nethermind.TxPool
                 if (!accepted) return accepted;
             }
 
+            // Translate only after the cheap admission checks and before validators inspect the proof version.
+            // Sampling leaves proof work for the regular submission path.
+            if (!skipSamplingDeferredFilters && _txPoolConfig.ProofsTranslationEnabled)
+            {
+                ShardBlobNetworkWrapper? translated = state.NetworkWrapper;
+                AcceptTxResult translation = BlobProofsTranslator.TranslateToCurrentProofVersion(tx.Transaction, ref translated, state.HeadSpec.BlobProofVersion, ProofsManager);
+                if (!translation)
+                {
+                    // The seen mark is keyed by the full hash for frame transactions.
+                    _hashCache.DeleteFromCurrentBlock(FrameTxHash.GetFullHash(tx.Transaction));
+                    return translation;
+                }
+
+                state.NetworkWrapper = translated;
+            }
+
             // Validators and later filters can be supplied by plugins and retain the transaction.
             canRecycle = false;
-            PooledBlobBuffers.Disown(tx);
+            PooledBlobBuffers.Disown(state.NetworkWrapper);
             filters = skipSamplingDeferredFilters ? _samplingPostHashFilters : _postHashFilters;
             for (int i = 0; i < filters.Length; i++)
             {
@@ -2023,7 +2227,28 @@ namespace Nethermind.TxPool
             return AcceptTxResult.Accepted;
         }
 
-        private AcceptTxResult AddCore(Transaction tx, ref TxFilteringState state, bool isPersistentBroadcast)
+        private LightTransaction CreateLightBlobTransaction(MempoolTransaction fullBlobTx, bool isPersistentBroadcast)
+        {
+            LightTransaction lightTx = new(fullBlobTx) { PendingInsert = fullBlobTx };
+            // The in-memory pool keeps the full body anyway, so its light record shares the recipient and calldata
+            // that producer filters and priority comparers read.
+            if (!_txPoolConfig.BlobsSupport.IsPersistentStorage())
+            {
+                lightTx.To = fullBlobTx.To;
+                lightTx.Data = fullBlobTx.Transaction.Data;
+            }
+
+            if (isPersistentBroadcast && fullBlobTx.Transaction.SupportsFrames)
+            {
+                // Share the pool's live priority while keeping the inputs needed to reprice local frame announcements.
+                lightTx.Frames = fullBlobTx.Transaction.Frames;
+                lightTx.FrameCalldataStats = fullBlobTx.Transaction.FrameCalldataStats;
+            }
+
+            return lightTx;
+        }
+
+        private AcceptTxResult AddCore(MempoolTransaction tx, ref TxFilteringState state, bool isPersistentBroadcast)
         {
             IReleaseSpec headSpec = state.HeadSpec;
 
@@ -2042,14 +2267,19 @@ namespace Nethermind.TxPool
             try
             {
                 bool eip1559Enabled = headSpec.IsEip1559Enabled;
-                UInt256 effectiveGasPrice = tx.CalculateEffectiveGasPrice(eip1559Enabled, _headInfo.CurrentBaseFee);
+                UInt256 effectiveGasPrice = tx.Transaction.CalculateEffectiveGasPrice(eip1559Enabled, _headInfo.CurrentBaseFee);
 
-                relevantPool.TryGetBucketsWorstValue(tx.SenderAddress!, out Transaction? worstTx);
+                relevantPool.TryGetBucketsWorstValue(tx.SenderAddress!, out MempoolTransaction? worstTx);
                 tx.GasBottleneck = (worstTx is null || effectiveGasPrice <= worstTx.GasBottleneck)
                     ? effectiveGasPrice
                     : worstTx.GasBottleneck;
 
-                bool inserted = relevantPool.TryInsert(tx.Hash!, tx, out Transaction? removed);
+                // The blob pool holds the light record; the full transaction rides along for it to store.
+                MempoolTransaction? fullBlobTx = tx.CarriesBlobs ? tx with { NetworkWrapper = state.NetworkWrapper } : null;
+                MempoolTransaction pooledTx = fullBlobTx is null
+                    ? tx
+                    : fullBlobTx with { Transaction = CreateLightBlobTransaction(fullBlobTx, isPersistentBroadcast), NetworkWrapper = null };
+                bool inserted = relevantPool.TryInsert(tx.Hash!, pooledTx, out MempoolTransaction? removed, out MempoolTransaction? previousTail);
                 // The reservation is now the pool's, or was already released by a self-eviction Removed.
                 reservationSettled = true;
 
@@ -2088,7 +2318,7 @@ namespace Nethermind.TxPool
                     _senderBaselines[baseline.Key] = baseline.Value;
                     if (!relevantPool.ContainsKey(baseline.Value)) _senderBaselines.TryRemove(baseline);
                 }
-                if (state.TakesPaymasterBaseline && PendingPaymasterCache.KeyFor(tx) is Address paymaster)
+                if (state.TakesPaymasterBaseline && PendingPaymasterCache.KeyFor(tx.Transaction) is Address paymaster)
                 {
                     KeyValuePair<AddressAsKey, ValueHash256> baseline = new(paymaster, tx.Hash!.ValueHash256);
                     _paymasterBaselines[baseline.Key] = baseline.Value;
@@ -2096,12 +2326,12 @@ namespace Nethermind.TxPool
                 }
                 Interlocked.Increment(ref Metrics.PendingTransactionsAdded);
                 Interlocked.Increment(ref _pendingTransactionsAdded);
-                if (tx.Supports1559) { Metrics.Pending1559TransactionsAdded++; }
+                if (tx.Transaction.Supports1559) { Metrics.Pending1559TransactionsAdded++; }
                 if (tx.CarriesBlobs) { Metrics.PendingBlobTransactionsAdded++; }
 
                 if (removed is not null)
                 {
-                    EvictedPending?.Invoke(this, new TxEventArgs(removed));
+                    EvictedPending?.Invoke(this, new TxEventArgs(removed.Transaction) { ChangesOnlySenderTail = !removed.CarriesBlobs });
                     // transaction which was on last position in sorted TxPool and was deleted to give
                     // a place for a newly added tx (with higher priority) is now removed from hashCache
                     // to give it opportunity to come back to TxPool in the future, when fees drops
@@ -2109,10 +2339,13 @@ namespace Nethermind.TxPool
                     Metrics.PendingTransactionsEvicted++;
                 }
 
-                _broadcaster.Broadcast(tx, isPersistentBroadcast);
+                _broadcaster.Broadcast(pooledTx, isPersistentBroadcast);
 
                 _hashCache.SetLongTerm(tx.Hash!);
-                NewPending?.Invoke(this, new TxEventArgs(tx));
+                NewPending?.Invoke(this, new TxEventArgs(tx.Transaction, state.NetworkWrapper)
+                {
+                    ChangesOnlySenderTail = previousTail is null || (!headSpec.IsEip8250Enabled && previousTail.Nonce < tx.Nonce)
+                });
                 Metrics.TransactionCount = _transactions.Count;
                 Metrics.BlobTransactionCount = _blobTransactions.Count;
                 return AcceptTxResult.Accepted;
@@ -2171,7 +2404,7 @@ namespace Nethermind.TxPool
         /// Covers eviction, replacement, inclusion and reorg removal (all funnel through the pool
         /// <c>Removed</c> event) plus the paths in <see cref="AddCore"/> that never insert.
         /// </remarks>
-        private void ReleaseFrameTxReservations(Transaction tx)
+        private void ReleaseFrameTxReservations(MempoolTransaction tx)
         {
             // Guarded so an ordinary transaction's removal never reaches the ledger's lock.
             if (TryGetPayerReservation(tx, out _, out _))
@@ -2179,7 +2412,7 @@ namespace Nethermind.TxPool
                 _payerExposure.Subtract(tx.Hash!);
             }
 
-            if (PendingPaymasterCache.KeyFor(tx) is Address paymaster)
+            if (PendingPaymasterCache.KeyFor(tx.Transaction) is Address paymaster)
             {
                 _pendingPaymasters.Decrement(paymaster);
             }
@@ -2191,7 +2424,7 @@ namespace Nethermind.TxPool
         /// what admission recorded rather than re-pricing: a pooled blob-carrying frame transaction is a light
         /// record with no frames to price, and the pricing spec moves with the head besides.
         /// </remarks>
-        private static bool TryGetPayerReservation(Transaction tx, [NotNullWhen(true)] out Address? payer, out UInt256 maxCost)
+        private static bool TryGetPayerReservation(MempoolTransaction tx, [NotNullWhen(true)] out Address? payer, out UInt256 maxCost)
         {
             payer = tx.SupportsFrames ? tx.PayerAddress : null;
             if (payer is null || tx.PayerExposure is not { } reserved)
@@ -2204,7 +2437,7 @@ namespace Nethermind.TxPool
             return true;
         }
 
-        private void UpdateBucketWithAddedTransaction(in AccountStruct account, EnhancedSortedSet<Transaction> transactions, ref Transaction? lastElement, UpdateTransactionDelegate updateTx)
+        private void UpdateBucketWithAddedTransaction(in AccountStruct account, EnhancedSortedSet<MempoolTransaction> transactions, ref MempoolTransaction? lastElement, UpdateTransactionDelegate updateTx)
         {
             if (transactions.Count != 0)
             {
@@ -2240,10 +2473,10 @@ namespace Nethermind.TxPool
         /// <param name="drops">Collects the transactions marked for eviction, when given.</param>
         /// <returns>How many transactions were dropped as invalid under <paramref name="revalidation"/>.</returns>
         private int UpdateGasBottleneckAndMarkForEviction(
-            EnhancedSortedSet<Transaction> transactions,
+            EnhancedSortedSet<MempoolTransaction> transactions,
             ulong currentNonce,
             UInt256 balance,
-            Transaction? lastElement,
+            MempoolTransaction? lastElement,
             UpdateTransactionDelegate updateTx,
             ForkRevalidation? revalidation,
             List<Transaction>? drops)
@@ -2257,24 +2490,24 @@ namespace Nethermind.TxPool
             bool evictNextTxs = false;
             int invalidatedByFork = 0;
 
-            foreach (Transaction tx in TxDistinctSortedPool.InOrder(transactions))
+            foreach (MempoolTransaction tx in TxDistinctSortedPool.InOrder(transactions))
             {
-                if (KeyedNonceManager.UsesKeyedNonce(tx))
+                if (KeyedNonceManager.UsesKeyedNonce(tx.Transaction))
                 {
-                    if (!IsKeyedNonceCurrent(tx, _headInfo.ReadOnlyStateProvider))
+                    if (!IsKeyedNonceCurrent(tx.Transaction, _headInfo.ReadOnlyStateProvider))
                     {
-                        MarkForEviction(tx, allowLaterPoolReentrance: !IsKeyedNonceBehind(tx, _headInfo.ReadOnlyStateProvider));
+                        MarkForEviction(tx, allowLaterPoolReentrance: !IsKeyedNonceBehind(tx.Transaction, _headInfo.ReadOnlyStateProvider));
                     }
                     else
                     {
                         if (revalidation is not null)
                         {
-                            ForkValidationResult keyedValidation = revalidation.Validate(tx);
+                            ForkValidationResult keyedValidation = revalidation.Validate(tx.Transaction);
                             if (!keyedValidation.Validation)
                             {
                                 invalidatedByFork++;
                                 // Keyed sequences advance independently, so removing this leaves no nonce gap to cascade over.
-                                MarkForEviction(tx, revalidation.RecordEviction(tx, keyedValidation));
+                                MarkForEviction(tx, revalidation.RecordEviction(tx.Transaction, keyedValidation));
                                 continue;
                             }
                         }
@@ -2290,7 +2523,7 @@ namespace Nethermind.TxPool
                         {
                             // Only what is retained stays a liability for the sender's other transactions.
                             cumulativeCost = keyedCumulativeCost;
-                            UInt256 keyedBottleneck = tx.CalculateEffectiveGasPrice(isEip1559, _headInfo.CurrentBaseFee);
+                            UInt256 keyedBottleneck = tx.Transaction.CalculateEffectiveGasPrice(isEip1559, _headInfo.CurrentBaseFee);
                             if (tx.GasBottleneck != keyedBottleneck)
                             {
                                 updateTx(transactions, tx, keyedBottleneck, lastElement);
@@ -2313,12 +2546,12 @@ namespace Nethermind.TxPool
 
                     if (revalidation is not null)
                     {
-                        ForkValidationResult validation = revalidation.Validate(tx);
+                        ForkValidationResult validation = revalidation.Validate(tx.Transaction);
 
                         if (!validation.Validation)
                         {
                             invalidatedByFork++;
-                            MarkForEviction(tx, revalidation.RecordEviction(tx, validation), evictFollowingTransactions: true);
+                            MarkForEviction(tx, revalidation.RecordEviction(tx.Transaction, validation), evictFollowingTransactions: true);
                             continue;
                         }
                     }
@@ -2327,21 +2560,21 @@ namespace Nethermind.TxPool
                     {
                         // The clamp is skipped for a payer-funded frame tx: seeded from a balance that never pays it,
                         // it would return zero and pin the whole bucket's ordering key through the running minimum.
-                        previousTxBottleneck = tx.CalculateAffordableGasPrice(
+                        previousTxBottleneck = tx.Transaction.CalculateAffordableGasPrice(
                             isEip1559,
                             _headInfo.CurrentBaseFee, tx.FeeChargedToSender() ? balance : UInt256.MaxValue);
                         hasPreviousTxBottleneck = true;
                     }
 
                     // it is not affecting non-blob txs - for them MaxFeePerBlobGas is null, so check is skipped
-                    if (tx.IsBelowBlobBaseFee(_headInfo.CurrentFeePerBlobGas))
+                    if (tx.Transaction.IsBelowBlobBaseFee(_headInfo.CurrentFeePerBlobGas))
                     {
                         gasBottleneck = UInt256.Zero;
                     }
                     else if (tx.Nonce == currentNonce + (ulong)i)
                     {
                         UInt256 effectiveGasPrice =
-                            tx.CalculateEffectiveGasPrice(isEip1559,
+                            tx.Transaction.CalculateEffectiveGasPrice(isEip1559,
                                 _headInfo.CurrentBaseFee);
 
                         // Short-circuits for a frame tx, so its payer-funded cost is left out of the running
@@ -2375,17 +2608,17 @@ namespace Nethermind.TxPool
 
             return invalidatedByFork;
 
-            void MarkForEviction(Transaction tx, bool allowLaterPoolReentrance, bool evictFollowingTransactions = false)
+            void MarkForEviction(MempoolTransaction tx, bool allowLaterPoolReentrance, bool evictFollowingTransactions = false)
             {
                 _broadcaster.StopBroadcast(tx.Hash!);
                 if (allowLaterPoolReentrance) _hashCache.DeleteFromLongTerm(tx.Hash!);
                 // A tx dropped for its balance is marked again in the same iteration when it starts the blob
                 // cascade or the cascade is already on, so a repeat is always the last entry.
-                if (drops is not null && (drops.Count == 0 || !ReferenceEquals(drops[^1], tx))) drops.Add(tx);
+                if (drops is not null && (drops.Count == 0 || !ReferenceEquals(drops[^1], tx.Transaction))) drops.Add(tx.Transaction);
                 updateTx(transactions, tx, null, lastElement);
                 // Evict all following txs to prevent nonce gaps between blob tx, but a keyed tx spends no account
                 // nonce, so removing it leaves no gap for the account-domain txs sorted behind it.
-                evictNextTxs |= (tx.CarriesBlobs && !KeyedNonceManager.UsesKeyedNonce(tx)) || evictFollowingTransactions;
+                evictNextTxs |= (tx.CarriesBlobs && !KeyedNonceManager.UsesKeyedNonce(tx.Transaction)) || evictFollowingTransactions;
             }
         }
 
@@ -2393,6 +2626,7 @@ namespace Nethermind.TxPool
         {
             try
             {
+                _evictEcdsaDisabledSenders = _specProvider.GetCurrentHeadSpec().IsEip7851Enabled;
                 _transactions.UpdatePool(_accounts, _updateBucket);
                 _blobTransactions.UpdatePool(_accounts, _updateBucket);
                 SurfaceBucketUpdateDrops();
@@ -2557,6 +2791,7 @@ namespace Nethermind.TxPool
                     UpdateGroupDelegate updateBucket = revalidation.UpdateBucket;
                     try
                     {
+                        _evictEcdsaDisabledSenders = spec.IsEip7851Enabled;
                         _transactions.UpdatePool(_accounts, updateBucket);
                         _blobTransactions.UpdatePoolForRevalidation(_accounts, updateBucket);
                         SurfaceBucketUpdateDrops();
@@ -2787,7 +3022,7 @@ namespace Nethermind.TxPool
             /// <summary>How many transactions the pass has dropped as invalid under the new specification.</summary>
             public int RemovedCount { get; private set; }
 
-            public void UpdateBucket(in AccountStruct account, EnhancedSortedSet<Transaction> transactions, ref Transaction? lastElement, UpdateTransactionDelegate updateTx) =>
+            public void UpdateBucket(in AccountStruct account, EnhancedSortedSet<MempoolTransaction> transactions, ref MempoolTransaction? lastElement, UpdateTransactionDelegate updateTx) =>
                 RemovedCount += _pool.UpdateBucketCore(account, transactions, ref lastElement, updateTx, this);
 
             public ForkValidationResult Validate(Transaction transaction) =>
@@ -2810,7 +3045,7 @@ namespace Nethermind.TxPool
 
             private bool FindInvalidTransactions(long generation, long headSpecGeneration)
             {
-                Transaction[] transactions = _pool._transactions.GetSnapshot();
+                MempoolTransaction[] transactions = _pool._transactions.GetSnapshot();
                 for (int i = 0; i < transactions.Length; i++)
                 {
                     if (!_pool.CanContinueRevalidation(_spec, generation, headSpecGeneration))
@@ -2818,13 +3053,14 @@ namespace Nethermind.TxPool
                         return false;
                     }
 
-                    RecordValidation(transactions[i], _pool._specChangeTxValidator.IsWellFormed(transactions[i], _spec));
+                    Transaction transaction = transactions[i].Transaction;
+                    RecordValidation(transaction, _pool._specChangeTxValidator.IsWellFormed(transaction, _spec));
                 }
 
-                Transaction[] blobTransactions = _pool._blobTransactions.GetSnapshot();
+                MempoolTransaction[] blobTransactions = _pool._blobTransactions.GetSnapshot();
                 TxLookupKey[] keys = new TxLookupKey[BlobReadBatchSize];
                 Hash256[] hashes = new Hash256[BlobReadBatchSize];
-                Transaction?[] fullTransactions = new Transaction?[BlobReadBatchSize];
+                MempoolTransaction?[] fullTransactions = new MempoolTransaction?[BlobReadBatchSize];
                 int batchCount = 0;
 
                 for (int i = 0; i < blobTransactions.Length; i++)
@@ -2834,13 +3070,8 @@ namespace Nethermind.TxPool
                         return false;
                     }
 
-                    Transaction transaction = blobTransactions[i];
-                    if (transaction is not LightTransaction lightTransaction)
-                    {
-                        RecordValidation(transaction, _pool._specChangeTxValidator.IsWellFormed(transaction, _spec));
-                        continue;
-                    }
-
+                    // Both blob pool modes hold light records.
+                    LightTransaction lightTransaction = (LightTransaction)blobTransactions[i].Transaction;
                     Hash256 hash = lightTransaction.Hash!;
                     if (_pool._specChangeTxValidator is ILightTxValidator lightTxValidator)
                     {
@@ -2852,7 +3083,7 @@ namespace Nethermind.TxPool
                         }
                     }
 
-                    keys[batchCount] = new TxLookupKey(hash, lightTransaction.SenderAddress!, lightTransaction.Timestamp);
+                    keys[batchCount] = new TxLookupKey(hash, lightTransaction.SenderAddress!, blobTransactions[i].Timestamp);
                     hashes[batchCount] = hash;
                     batchCount++;
 
@@ -2876,7 +3107,7 @@ namespace Nethermind.TxPool
                 long headSpecGeneration,
                 TxLookupKey[] keys,
                 Hash256[] hashes,
-                Transaction?[] fullTransactions)
+                MempoolTransaction?[] fullTransactions)
             {
                 Array.Clear(fullTransactions, 0, count);
                 _pool._blobTxStorage.TryGetMany(keys, count, fullTransactions);
@@ -2888,16 +3119,17 @@ namespace Nethermind.TxPool
                         return false;
                     }
 
-                    Transaction? fullTransaction = fullTransactions[i];
+                    MempoolTransaction? fullTransaction = fullTransactions[i];
                     // A failed or deferred storage write can leave the persistent pool owning the only full body.
                     if (fullTransaction is null
-                        && !_pool._blobTransactions.TryGetValue(hashes[i], out fullTransaction))
+                        && !_pool._blobTransactions.TryGetMempoolTransaction(hashes[i], out fullTransaction))
                     {
                         _invalidTransactions[hashes[i]] = ForkValidationResult.MissingBody;
                     }
                     else
                     {
-                        RecordValidation(fullTransaction, _pool._specChangeTxValidator.IsWellFormed(fullTransaction, _spec));
+                        ValidationResult validation = _pool._specChangeTxValidator.IsWellFormed(fullTransaction.Transaction, _spec);
+                        RecordValidation(fullTransaction.Transaction, validation ? MempoolBlobTxValidator.IsProofVersionValid(fullTransaction.NetworkWrapper, _spec) : validation);
                         fullTransactions[i] = null;
                     }
                 }
@@ -2929,14 +3161,14 @@ namespace Nethermind.TxPool
                 AllowAfterSpecChange: false);
         }
 
-        private void UpdateBucket(in AccountStruct account, EnhancedSortedSet<Transaction> transactions, ref Transaction? lastElement, UpdateTransactionDelegate updateTx) =>
+        private void UpdateBucket(in AccountStruct account, EnhancedSortedSet<MempoolTransaction> transactions, ref MempoolTransaction? lastElement, UpdateTransactionDelegate updateTx) =>
             UpdateBucketCore(account, transactions, ref lastElement, updateTx, revalidation: null);
 
         /// <returns>How many transactions were dropped as invalid under <paramref name="revalidation"/>.</returns>
         private int UpdateBucketCore(
             in AccountStruct account,
-            EnhancedSortedSet<Transaction> transactions,
-            ref Transaction? lastElement,
+            EnhancedSortedSet<MempoolTransaction> transactions,
+            ref MempoolTransaction? lastElement,
             UpdateTransactionDelegate updateTx,
             ForkRevalidation? revalidation)
         {
@@ -2945,11 +3177,18 @@ namespace Nethermind.TxPool
                 return 0;
             }
 
+            if (_evictEcdsaDisabledSenders && account.HasCode
+                && DropEcdsaAuthenticatedOfDisabledSender(in account, transactions, lastElement, updateTx, revalidation, out int invalidatedFrameTxs))
+            {
+                return invalidatedFrameTxs;
+            }
+
             UInt256 balance = account.Balance;
             ulong currentNonce = account.Nonce;
             Transaction? tx = null;
-            foreach (Transaction txn in transactions)
+            foreach (MempoolTransaction mempoolTx in transactions)
             {
+                Transaction txn = mempoolTx.Transaction;
                 if (KeyedNonceManager.UsesKeyedNonce(txn) ? IsKeyedNonceCurrent(txn, _headInfo.ReadOnlyStateProvider) : txn.Nonce == currentNonce)
                 {
                     tx = txn;
@@ -2967,8 +3206,9 @@ namespace Nethermind.TxPool
             if (shouldBeDumped)
             {
                 int invalidatedByFork = 0;
-                foreach (Transaction transaction in transactions)
+                foreach (MempoolTransaction mempoolTx in transactions)
                 {
+                    Transaction transaction = mempoolTx.Transaction;
                     bool allowLaterPoolReentrance = true;
                     if (revalidation is not null)
                     {
@@ -2986,13 +3226,70 @@ namespace Nethermind.TxPool
                     }
 
                     _bucketUpdateDrops.Add(transaction);
-                    updateTx(transactions, transaction, changedGasBottleneck: null, lastElement);
+                    updateTx(transactions, mempoolTx, changedGasBottleneck: null, lastElement);
                 }
 
                 return invalidatedByFork;
             }
 
             return UpdateGasBottleneckAndMarkForEviction(transactions, currentNonce, balance, lastElement, updateTx, revalidation, _bucketUpdateDrops);
+        }
+
+        /// <summary>Drops the ECDSA-authenticated transactions of a sender whose code is an EIP-7851 ECDSA-disabled delegation.</summary>
+        /// <remarks>
+        /// EIP-7851 Validation: such transactions are invalid, and pools should evict them when a block disables the sender's
+        /// ECDSA authority. EIP-8141 frame transactions are authenticated by the sender's code and stay unless a fork
+        /// revalidation invalidates them; a bucket that keeps some takes its nonce and balance update with the next head,
+        /// once the dropped transactions have left it.
+        /// </remarks>
+        /// <param name="invalidatedByFork">How many kept frame transactions the fork revalidation dropped.</param>
+        /// <returns>Whether any ECDSA-authenticated transaction was dropped, in which case the bucket takes no other update now.</returns>
+        private bool DropEcdsaAuthenticatedOfDisabledSender(
+            in AccountStruct account,
+            EnhancedSortedSet<MempoolTransaction> transactions,
+            MempoolTransaction? lastElement,
+            UpdateTransactionDelegate updateTx,
+            ForkRevalidation? revalidation,
+            out int invalidatedByFork)
+        {
+            invalidatedByFork = 0;
+            if (!HasEcdsaAuthenticated(transactions)
+                || !Eip7851Constants.IsEcdsaDisabledDelegatedCode(_headInfo.ReadOnlyStateProvider.GetCodeSpan(in account.CodeHash)))
+            {
+                return false;
+            }
+
+            foreach (MempoolTransaction mempoolTx in transactions)
+            {
+                Transaction transaction = mempoolTx.Transaction;
+                bool allowLaterPoolReentrance = true;
+                if (transaction.SupportsFrames)
+                {
+                    if (revalidation is null) continue;
+                    ForkValidationResult validation = revalidation.Validate(transaction);
+                    if (validation.Validation) continue;
+
+                    invalidatedByFork++;
+                    allowLaterPoolReentrance = revalidation.RecordEviction(transaction, validation);
+                }
+
+                _broadcaster.StopBroadcast(transaction.Hash!);
+                if (allowLaterPoolReentrance) _hashCache.DeleteFromLongTerm(transaction.Hash!);
+                _bucketUpdateDrops.Add(transaction);
+                updateTx(transactions, mempoolTx, changedGasBottleneck: null, lastElement);
+            }
+
+            return true;
+
+            static bool HasEcdsaAuthenticated(EnhancedSortedSet<MempoolTransaction> transactions)
+            {
+                foreach (MempoolTransaction mempoolTx in transactions)
+                {
+                    if (!mempoolTx.Transaction.SupportsFrames) return true;
+                }
+
+                return false;
+            }
         }
 
         public bool RemoveTransaction(Hash256? hash) => RemoveTransaction(hash, out _);
@@ -3002,7 +3299,7 @@ namespace Nethermind.TxPool
         /// <param name="hash">Hash of the transaction to remove.</param>
         /// <param name="removed">The record the pool held — the instance the events carry, not a re-decoded copy.</param>
         /// <returns>Whether either pool held the transaction.</returns>
-        private bool RemoveTransaction(Hash256? hash, [NotNullWhen(true)] out Transaction? removed)
+        private bool RemoveTransaction(Hash256? hash, [NotNullWhen(true)] out MempoolTransaction? removed)
         {
             removed = null;
             if (hash is null)
@@ -3010,7 +3307,7 @@ namespace Nethermind.TxPool
                 return false;
             }
 
-            bool hasBeenRemoved = _transactions.TryRemove(hash, out Transaction? transaction)
+            bool hasBeenRemoved = _transactions.TryRemove(hash, out MempoolTransaction? transaction)
                                  || _blobTransactions.TryRemove(hash, out transaction);
 
             if (transaction is null || !hasBeenRemoved)
@@ -3020,7 +3317,7 @@ namespace Nethermind.TxPool
 
             removed = transaction;
 
-            RemovedPending?.Invoke(this, new TxEventArgs(transaction));
+            RemovedPending?.Invoke(this, new TxEventArgs(transaction.Transaction));
 
             _broadcaster.StopBroadcast(hash);
 
@@ -3031,8 +3328,9 @@ namespace Nethermind.TxPool
 
         /// <inheritdoc/>
         /// <remarks>The long-term cache is cleared, unlike in <see cref="RemoveExpiredFrameTransactions"/>: a payment failure turns on chain state that can change.</remarks>
-        public bool EvictTransaction(Transaction tx)
+        public bool EvictTransaction(MempoolTransaction mempoolTx)
         {
+            Transaction tx = mempoolTx.Transaction;
             if (_frameEvictionRetryBudget > 1 && tx.SupportsFrames && TrySpendEvictionRetry(tx.Hash!.ValueHash256)) return false;
 
             if (!RemoveTransaction(tx.Hash)) return false;
@@ -3075,43 +3373,68 @@ namespace Nethermind.TxPool
             + _blobTransactions.GetRemovalGeneration(sender)
             + _broadcaster.GetRemovalGeneration(sender);
 
-        public bool TryGetPendingTransaction(in ValueHash256 hash, [NotNullWhen(true)] out Transaction? transaction) =>
-            _transactions.TryGetValue(hash, out transaction)
-            || _blobTransactions.TryGetValue(hash, out transaction)
+        /// <summary>Whether the pool knows the transaction a p2p announcement hash names, either by that hash or, for a frame
+        /// transaction, by the signature hash its full hash maps to (EIPs#12974).</summary>
+        private bool IsKnownByAnnouncedHash(in ValueHash256 hash)
+        {
+            if (_hashCache.Get(in hash)) return true;
+            if (!TryGetPoolHashByFullHash(in hash, out ValueHash256 mapped) && !(_frameHashByFullHash.IsValueCreated && _frameHashByFullHash.Value.TryGet(hash, out mapped))) return false;
+            return _hashCache.Get(in mapped);
+        }
+
+        private bool TryGetPoolHashByFullHash(in ValueHash256 fullHash, out ValueHash256 poolHash) =>
+            _transactions.TryGetKeyByFullHash(in fullHash, out poolHash) || _blobTransactions.TryGetKeyByFullHash(in fullHash, out poolHash);
+
+        public bool TryGetPendingTransactionByFullHash(in ValueHash256 fullHash, [NotNullWhen(true)] out MempoolTransaction? transaction)
+        {
+            transaction = null;
+            return _transactions.TryGetValueByFullHash(in fullHash, out transaction)
+                || (_blobTransactions.TryGetKeyByFullHash(in fullHash, out ValueHash256 poolHash)
+                    && _blobTransactions.TryGetMempoolTransaction(poolHash, out transaction)
+                    && FrameTxHash.GetFullHash(transaction.Transaction).ValueHash256 == fullHash)
+                || _broadcaster.TryGetPersistentTxByFullHash(in fullHash, out transaction);
+        }
+
+        public bool TryGetPendingTransaction(in ValueHash256 hash, [NotNullWhen(true)] out MempoolTransaction? transaction) =>
+            TryGetPendingTransactionByHash(in hash, out transaction);
+
+        private bool TryGetPendingTransactionByHash(in ValueHash256 hash, [NotNullWhen(true)] out MempoolTransaction? transaction) =>
+            _blobTransactions.TryGetMempoolTransaction(hash, out transaction)
+            || _transactions.TryGetValue(hash, out transaction)
             || _broadcaster.TryGetPersistentTx(hash, out transaction);
 
-        public bool TryGetPendingTransactionWithoutBlobs(in ValueHash256 hash, [NotNullWhen(true)] out Transaction? transaction)
+        public bool TryGetPendingTransactionWithoutBlobs(in ValueHash256 hash, [NotNullWhen(true)] out MempoolTransaction? transaction)
         {
-            if ((_transactions.TryGetValue(hash, out transaction)
-                || _blobTransactions.TryGetValueWithoutBlobs(hash, out transaction)
-                || _broadcaster.TryGetPersistentTx(hash, out transaction))
-                && transaction is not null)
+            if (_blobTransactions.TryGetValueWithoutBlobs(hash, out transaction))
             {
                 transaction = BlobTransactionPayload.Elide(transaction);
                 return true;
             }
 
-            transaction = default;
-            return false;
+            return _transactions.TryGetValue(hash, out transaction) || _broadcaster.TryGetPersistentTx(hash, out transaction);
         }
 
         /// <inheritdoc/>
         public PendingTransactionsView GetPendingForProduction(BlockHeader targetBlock, bool filterToReadyTx, UInt256 baseFee)
         {
             long forkStateVersion = Volatile.Read(ref _forkStateVersion);
-            IDictionary<AddressAsKey, Transaction[]> transactions;
+            IDictionary<AddressAsKey, MempoolTransaction[]> blobTransactions = _blobTransactions.GetProductionSnapshot();
+            IDictionary<AddressAsKey, MempoolTransaction[]> transactions;
             if (filterToReadyTx)
             {
+                IReleaseSpec spec = _specProvider.GetSpec(targetBlock);
+                // Blob selection reserves slots before execution, so a stale candidate can displace an includable one.
+                blobTransactions = SelectReadySenders(blobTransactions, baseFee, spec);
                 transactions = _transactions.GetProductionSnapshotAllowingPreUpdateMembership(out bool preUpdate);
                 // The parent's block can become head before the pool starts its update, so any lock-free read
                 // can return membership that predates the parent.
                 if (_headInfo.GetProductionParentState(targetBlock) is { } state)
                 {
-                    transactions = SelectReadySenders(transactions, baseFee, GetParentNonces(targetBlock.ParentHash!, state));
+                    transactions = SelectReadySenders(transactions, baseFee, spec, GetParentNonces(targetBlock.ParentHash!, state));
                 }
                 else if (!preUpdate)
                 {
-                    transactions = SelectReadySenders(transactions, baseFee);
+                    transactions = SelectReadySenders(transactions, baseFee, spec);
                 }
                 // Without parent state, keep candidates for the producer to judge against its own state.
             }
@@ -3120,17 +3443,12 @@ namespace Nethermind.TxPool
                 transactions = _transactions.GetProductionSnapshot();
             }
 
-            // Blob selection reserves slots before execution, so a stale candidate can displace an includable one.
-            IDictionary<AddressAsKey, Transaction[]> blobTransactions = _blobTransactions.GetProductionSnapshot();
-            if (filterToReadyTx) blobTransactions = SelectReadySenders(blobTransactions, baseFee);
-
             return new(transactions, blobTransactions, IsRevalidatedFor(targetBlock, forkStateVersion));
         }
 
         /// <summary>Gets the payload parent's nonces, shared by every production read for that parent.</summary>
         /// <remarks>The pool's account cache cannot stand in for them, even when the pool's head is the parent: it
-        /// fills from whichever block is head at read time, and a lock-free reader can store a nonce read before a
-        /// head update after that update has evicted it.</remarks>
+        /// fills from whichever block is head at read time.</remarks>
         private ParentNonces GetParentNonces(Hash256 parentHash, IReadOnlyStateProvider parentState)
         {
             ParentNonces? cached = Volatile.Read(ref _productionParentNonces);
@@ -3193,8 +3511,9 @@ namespace Nethermind.TxPool
                 // This is under the assumption that the addressTransactions are sorted by Nonce.
                 // A keyed transaction's Nonce is an EIP-8250 nonce_seq in its own domain: it consumes no account
                 // nonce, so it neither advances the count nor bounds the bucket's highest account nonce.
-                foreach (Transaction transaction in transactions)
+                foreach (MempoolTransaction mempoolTx in transactions)
                 {
+                    Transaction transaction = mempoolTx.Transaction;
                     if (KeyedNonceManager.UsesKeyedNonce(transaction))
                     {
                         continue;
@@ -3209,21 +3528,22 @@ namespace Nethermind.TxPool
                 }
 
                 // we won't do any actual changes
-                return Array.Empty<(Transaction Tx, Action<Transaction>? Change)>();
+                return Array.Empty<(MempoolTransaction Tx, Action<MempoolTransaction>? Change)>();
             });
 
             return maxPendingNonce;
         }
 
-        public Transaction? GetBestTx() => _transactions.GetBest();
+        public MempoolTransaction? GetBestTx() => _transactions.GetBest();
 
-        public IEnumerable<Transaction> GetBestTxOfEachSender() => _transactions.GetFirsts();
+        public IEnumerable<MempoolTransaction> GetBestTxOfEachSender() => _transactions.GetFirsts();
 
         public bool IsKnown(Hash256? hash) => hash is not null && IsKnown(in hash.ValueHash256);
 
-        public bool IsKnown(in ValueHash256 hash) => _hashCache.Get(in hash) && !_hashCache.HasInvalidBlobProofs(in hash);
+        public bool IsKnown(in ValueHash256 hash) => IsKnownByAnnouncedHash(in hash);
 
         public event EventHandler<TxEventArgs>? NewPending;
+        public event EventHandler<TxEventArgs>? BlobDataReady;
         public event EventHandler<TxEventArgs>? RemovedPending;
         public event EventHandler<TxEventArgs>? EvictedPending;
 
@@ -3260,8 +3580,10 @@ namespace Nethermind.TxPool
             await _retryCache.DisposeAsync();
             await _headProcessing;
             await _revalidationProcessing;
+            await _warmingBestBlobsTask;
             _broadcaster.Dispose();
             (_blobTransactions as IDisposable)?.Dispose();
+            _cts.Dispose();
         }
 
         private void TimerOnElapsed(object? sender, EventArgs e)
@@ -3275,7 +3597,15 @@ namespace Nethermind.TxPool
         {
             using ArrayPoolList<AddressAsKey> arrayPoolList = new(1);
             arrayPoolList.Add(address);
-            _accountCache.RemoveAccounts(arrayPoolList);
+            _newHeadLock.EnterWriteLock();
+            try
+            {
+                _accountCache.RemoveAccounts(arrayPoolList);
+            }
+            finally
+            {
+                _newHeadLock.ExitWriteLock();
+            }
         }
 
         /// <summary>A new head (<paramref name="Args"/>) or a block the head moved back past (<paramref name="RemovedHeader"/>).</summary>
@@ -3322,29 +3652,50 @@ namespace Nethermind.TxPool
         {
             private readonly IAccountStateProvider _provider;
             private readonly ClockCache<AddressAsKey, AccountStruct>[] _caches;
+            // Per shard, fills publish under the same gate as explicit invalidations; each targeted removal or clear
+            // advances the counter.
+            private readonly Lock[] _fillGates;
+            private readonly long[] _evictions;
+            private long _version;
+
+            internal long Version => Volatile.Read(ref _version);
+
+            internal bool TryGetCached(Address address, out AccountStruct account) =>
+                _caches[GetCacheIndex(address)].TryGet(address, out account);
 
             public AccountCache(IAccountStateProvider provider)
             {
                 _provider = provider;
                 _caches = new ClockCache<AddressAsKey, AccountStruct>[16];
+                _fillGates = new Lock[_caches.Length];
+                _evictions = new long[_caches.Length];
                 for (int i = 0; i < _caches.Length; i++)
                 {
                     // Cache per nibble to reduce contention as TxPool is very parallel
                     _caches[i] = new ClockCache<AddressAsKey, AccountStruct>(1_024);
+                    _fillGates[i] = new Lock();
                 }
             }
 
             public bool TryGetAccount(Address address, out AccountStruct account)
             {
-                ClockCache<AddressAsKey, AccountStruct> cache = _caches[GetCacheIndex(address)];
+                int index = GetCacheIndex(address);
+                ClockCache<AddressAsKey, AccountStruct> cache = _caches[index];
                 if (!cache.TryGet(new AddressAsKey(address), out account))
                 {
-                    if (!_provider.TryGetAccount(address, out account))
+                    // Sampled before the state read, so an eviction of this shard during the read is seen below.
+                    long evictions = Volatile.Read(ref _evictions[index]);
+                    bool exists = _provider.TryGetAccount(address, out account);
+                    lock (_fillGates[index])
                     {
-                        cache.Set(address, AccountStruct.TotallyEmpty);
-                        return false;
+                        // Compared and stored under the gate, so no eviction can come between the two.
+                        if (_evictions[index] == evictions)
+                        {
+                            cache.Set(address, exists ? account : AccountStruct.TotallyEmpty);
+                        }
                     }
-                    cache.Set(address, account);
+
+                    return exists;
                 }
                 else
                 {
@@ -3354,14 +3705,22 @@ namespace Nethermind.TxPool
                 return true;
             }
 
-            // Runs under the new-head write lock, which every submission waits on. Each delete is a short lock and a
-            // dictionary remove, so a plain loop is cheaper than grouping the addresses and fanning out to the thread pool.
+            // Head updates hold the new-head write lock during this loop. Each listed address takes its shard gate
+            // around the delete and the counter advance; processing the list directly avoids grouping and scheduling
+            // work while that lock is held.
             public void RemoveAccounts(ArrayPoolList<AddressAsKey> addresses)
             {
+                if (addresses.Count == 0) return;
                 foreach (AddressAsKey address in addresses.AsSpan())
                 {
-                    _caches[GetCacheIndex(address.Value)].Delete(address);
+                    int index = GetCacheIndex(address.Value);
+                    lock (_fillGates[index])
+                    {
+                        _caches[index].Delete(address);
+                        AdvanceEvictions(index);
+                    }
                 }
+                Interlocked.Increment(ref _version);
             }
 
             private static int GetCacheIndex(Address address) => address.Bytes[^1] & 0xf;
@@ -3370,9 +3729,17 @@ namespace Nethermind.TxPool
             {
                 for (int i = 0; i < _caches.Length; i++)
                 {
-                    _caches[i].Clear();
+                    lock (_fillGates[i])
+                    {
+                        _caches[i].Clear();
+                        AdvanceEvictions(i);
+                    }
                 }
+                Interlocked.Increment(ref _version);
             }
+
+            // Remove, then advance, under the gate: a fill that samples the new count reads state after the removal.
+            private void AdvanceEvictions(int index) => Volatile.Write(ref _evictions[index], _evictions[index] + 1);
         }
 
         private static void WriteTxPoolReport(in ILogger logger)

@@ -27,6 +27,19 @@ public class GuestFixedGasChargeTests
     }
 
     [Test]
+    public void Charge_fails_a_sign_extended_shortfall([Values(-1, -2, -(int)GasCostOf.VeryLow, int.MinValue + 1)] int shortfall)
+    {
+        // A 32-bit guest's dispatch loads its carried gas as (ulong)(nint)gas, which sign-extends the 32-bit shortfall.
+        EthereumGasPolicy policy = EthereumGasPolicy.FromULong((ulong)(long)shortfall);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(EthereumGasPolicy.UpdateGas<VeryLowGasCost>(ref policy), Is.False);
+            Assert.That(policy.Value, Is.Zero);
+        }
+    }
+
+    [Test]
     public void SetRemainingGas_overwrites_remaining_and_preserves_state_gas([Values(0UL, 1000UL)] ulong value)
     {
         EthereumGasPolicy gas = EthereumGasPolicy.FromFrameLimits(500, 700);

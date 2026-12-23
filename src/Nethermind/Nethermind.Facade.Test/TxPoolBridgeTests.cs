@@ -29,7 +29,7 @@ namespace Nethermind.Facade.Test
             _nonceManager = new NonceManager(Substitute.For<IChainHeadInfoProvider>(), Substitute.For<IStateHeaderProvider>(), Substitute.For<IStateReader>());
             // The sender checks a signature it keeps against the transaction's sender.
             _ecdsa = new EthereumEcdsa(TestBlockchainIds.ChainId);
-            _txSender = new TxPoolSender(_txPool, new TxSealer(_txSigner, Timestamper.Default), _nonceManager, _ecdsa, Substitute.For<IChainHeadSpecProvider>());
+            _txSender = new TxPoolSender(_txPool, new TxSealer(_txSigner), _nonceManager, _ecdsa, Substitute.For<IChainHeadSpecProvider>(), Timestamper.Default);
         }
 
         [Test]
@@ -37,14 +37,14 @@ namespace Nethermind.Facade.Test
         {
             Transaction tx = Build.A.Transaction.WithSenderAddress(TestItem.AddressA).Signed(new EthereumEcdsa(TestBlockchainIds.ChainId), TestItem.PrivateKeyA).TestObject;
             _txSender.SendTransaction(tx, TxHandlingOptions.PersistentBroadcast);
-            _txPool.Received().SubmitTx(Arg.Is<Transaction>(static tx => tx.Timestamp != UInt256.Zero), TxHandlingOptions.PersistentBroadcast);
+            _txPool.Received().SubmitTx(Arg.Is<MempoolTransaction>(static tx => tx.Timestamp != UInt256.Zero), TxHandlingOptions.PersistentBroadcast);
         }
 
         [Test]
         public void get_transaction_returns_null_when_transaction_not_found()
         {
-            _txPool.TryGetPendingTransaction(TestItem.KeccakA, out Transaction tx);
-            Assert.That(tx, Is.EqualTo(null));
+            _txPool.TryGetPendingTransaction(TestItem.KeccakA, out MempoolTransaction tx);
+            Assert.That(tx, Is.Null);
         }
     }
 }

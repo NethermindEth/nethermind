@@ -43,7 +43,7 @@ public static partial class EvmInstructions
         TGasPolicy childGas = TGasPolicy.CreateChildFrameGas(ref gas, gasLimitUl);
         IReleaseSpec spec = vm.Spec;
 
-        if (!TGasPolicy.TryConsumePrecompileGas(ref childGas, precompile, callData, spec))
+        if (!IGasPolicy<TGasPolicy>.TryChargePrecompile(ref childGas, ref precompile, callData, spec))
         {
             TGasPolicy.RestoreChildStateGasOnHalt(ref gas, in childGas);
             vm.ReturnDataBuffer = default;
@@ -92,6 +92,28 @@ public static partial class EvmInstructions
     private const MethodImplOptions FullCallFrameInlining = MethodImplOptions.NoInlining;
 
     private const bool InlinesPrecompileFrames = false;
+
+    private static partial bool TryRunValuePrecompileInCaller<TGasPolicy, TTracingInst>(
+        VirtualMachine<TGasPolicy> vm,
+        ref EvmStack stack,
+        ref TGasPolicy gas,
+        IPrecompile precompile,
+        Address caller,
+        Address target,
+        in UInt256 callValue,
+        ulong gasLimitUl,
+        in UInt256 dataOffset,
+        in UInt256 dataLength,
+        in UInt256 outputOffset,
+        in UInt256 outputLength,
+        bool newAccountCharged,
+        out EvmExceptionType result)
+        where TGasPolicy : struct, IGasPolicy<TGasPolicy>
+        where TTracingInst : struct, IFlag
+    {
+        result = default;
+        return false;
+    }
 
     private static partial EvmExceptionType InlinePrecompileFrame<TGasPolicy, TOpCall, TTracingInst>(
         VirtualMachine<TGasPolicy> vm,

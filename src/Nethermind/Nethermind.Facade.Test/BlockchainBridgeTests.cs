@@ -61,7 +61,7 @@ public class BlockchainBridgeTests
     private IStateReader _stateReader;
     private IContainer _container;
 
-    private const ExecutionOptions CallOptions = ExecutionOptions.SkipValidation | ExecutionOptions.BuildUp | ExecutionOptions.SkipRollupFees;
+    private const ExecutionOptions CallOptions = ExecutionOptions.SkipValidation | ExecutionOptions.BuildUp | ExecutionOptions.SkipRollupFees | ExecutionOptions.SkipTxGasCaps;
 
     [SetUp]
     public Task SetUp()
@@ -210,12 +210,12 @@ public class BlockchainBridgeTests
         Block block = chain.Add(tx, status, cachedBlock);
 
         // The first lookup reads the receipt from the database, the last one from the receipts cache the full lookup fills.
-        (TxReceipt? storedReceipt, ulong storedTimestamp, TxGasInfo? storedGasInfo, int storedLogIndexStart) = chain.Bridge.GetTxReceiptInfo(tx.Hash!);
+        (TxReceipt? storedReceipt, ulong storedTimestamp, TxGasInfo? storedGasInfo, int storedLogIndexStart, _) = chain.Bridge.GetTxReceiptInfo(tx.Hash!);
         Assert.That(storedReceipt, Is.Not.Null);
         chain.BlockTree.DidNotReceive().FindBlock(Arg.Any<Hash256>(), Arg.Any<BlockTreeLookupOptions>(), Arg.Any<ulong?>());
 
         chain.LookUpFullBlocks(true);
-        (TxReceipt? fullReceipt, ulong fullTimestamp, TxGasInfo? fullGasInfo, int fullLogIndexStart) = chain.Bridge.GetTxReceiptInfo(tx.Hash!);
+        (TxReceipt? fullReceipt, ulong fullTimestamp, TxGasInfo? fullGasInfo, int fullLogIndexStart, _) = chain.Bridge.GetTxReceiptInfo(tx.Hash!);
 #pragma warning disable NUnit2045 // Keep output variables in the enclosing scope for subsequent checks and actions.
         Assert.That(fullReceipt, Is.Not.Null);
 #pragma warning restore NUnit2045
@@ -253,15 +253,15 @@ public class BlockchainBridgeTests
     [Test]
     public void Pending_frame_transaction_lookup_reports_the_gas_it_has_once_included_in_the_next_block()
     {
-        Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA, [], FrameTxTestFrames.SelfVerify(100_000), new TxFrame(FrameMode.Default, FrameFlags.None, TestItem.AddressD, 100_000, 1, default));
+        Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA, FrameTxTestFrames.SelfVerify(100_000), new TxFrame(FrameMode.Default, FrameFlags.None, TestItem.AddressD, 100_000, 1, default));
         tx.GasLimit = 200_000;
         tx.Hash = TestItem.KeccakA;
         OverridableReleaseSpec headSpec = new(Eip8141Prototype.Instance) { IsEip2780Enabled = false };
         ISpecProvider specProvider = new TestSpecProvider(headSpec) { NextForkSpec = Eip8141Prototype.Instance, ForkOnBlockNumber = 1 };
         ITxPool txPool = Substitute.For<ITxPool>();
-        txPool.TryGetPendingTransaction(tx.Hash, out Arg.Any<Transaction?>()).Returns(call =>
+        txPool.TryGetPendingTransaction(tx.Hash, out Arg.Any<MempoolTransaction?>()).Returns(call =>
         {
-            call[1] = tx;
+            call[1] = new MempoolTransaction(tx, null);
             return true;
         });
         IBlockTree blockTree = Substitute.For<IBlockTree>();
@@ -411,13 +411,13 @@ public class BlockchainBridgeTests
     }
 
     [Test]
-    public void Call_computes_the_hash_of_other_types()
+    public void Call_computes_the_hash_of_custom_types()
     {
-        // Stands in for a plugin's decoder: core registers none for deposit transactions.
-        TxDecoder.Instance.RegisterDecoder(TxType.DepositTx, new EIP1559TxDecoder());
+        TxType customType = (TxType)0x7D;
+        TxDecoder.Instance.RegisterDecoder(customType, new EIP1559TxDecoder());
         try
         {
-            Transaction tx = Build.A.Transaction.WithType(TxType.DepositTx).TestObject;
+            Transaction tx = Build.A.Transaction.WithType(customType).TestObject;
             tx.Hash = TestItem.KeccakA;
 
             _blockchainBridge.Call(Build.A.BlockHeader.TestObject, tx);
@@ -426,7 +426,7 @@ public class BlockchainBridgeTests
         }
         finally
         {
-            TxDecoder.Instance.RegisterDecoder(TxType.DepositTx, null!);
+            TxDecoder.Instance.RegisterDecoder(customType, null!);
         }
     }
 
@@ -646,13 +646,13 @@ public class BlockchainBridgeTests
         _receiptStorage.FindBlockHash(txHash).Returns(blockHash);
         _receiptStorage.Get(block).Returns([receipt]);
 
-        (TxReceipt? Receipt, ulong BlockTimestamp, TxGasInfo? GasInfo, int LogIndexStart) result = postEip4844
-            ? (receipt, MainnetSpecProvider.CancunBlockTimestamp, new(effectiveGasPrice, 1, 262144), 0)
-            : (receipt, MainnetSpecProvider.CancunBlockTimestamp, new(effectiveGasPrice), 0);
+        (TxReceipt? Receipt, ulong BlockTimestamp, TxGasInfo? GasInfo, int LogIndexStart, ulong? BlockTimestampMs) result = postEip4844
+            ? (receipt, MainnetSpecProvider.CancunBlockTimestamp, new(effectiveGasPrice, 1, 262144), 0, null)
+            : (receipt, MainnetSpecProvider.CancunBlockTimestamp, new(effectiveGasPrice), 0, null);
 
         if (!isCanonical)
         {
-            result = (null, 0, null, 0);
+            result = (null, 0, null, 0, null);
         }
 
         Assert.That(_blockchainBridge.GetTxReceiptInfo(txHash), Is.EqualTo(result));
@@ -1013,6 +1013,45 @@ public class BlockchainBridgeTests
             Assert.That(outputReads, Is.Not.Empty.And.All.False);
             Assert.That(callOutput.Error, Is.Null);
             Assert.That(callOutput.OutputData, Is.Empty);
+        }
+    }
+
+    [Test]
+    public void CreateAccessList_accepts_convergence_on_the_last_run_only_if_the_list_stabilizes([Values(31, 33)] int growingRuns)
+    {
+        BlockHeader header = Build.A.BlockHeader.TestObject;
+        Transaction tx = Build.A.Transaction.WithSenderAddress(TestItem.AddressA).WithTo(TestItem.AddressB).TestObject;
+        List<StorageCell> cells = [];
+        int runs = 0;
+        _transactionProcessor.CallAndRestore(Arg.Any<Transaction>(), Arg.Any<ITxTracer>())
+            .Returns(callInfo =>
+            {
+                ITxTracer tracer = callInfo.ArgAt<ITxTracer>(1);
+                runs++;
+                if (runs <= growingRuns) cells.Add(new StorageCell(TestItem.AddressC, (UInt256)(uint)runs));
+                tracer.ReportAccess([TestItem.AddressC], cells);
+                tracer.MarkAsSuccess(TestItem.AddressB, new GasConsumed(21_000UL + (ulong)runs, 0), [], []);
+                return TransactionResult.Ok;
+            });
+
+        CallOutput output = _blockchainBridge.CreateAccessList(header, tx, null, false);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(runs, Is.EqualTo(32));
+            Assert.That(tx.AccessList, Is.Null);
+            if (growingRuns == 31)
+            {
+                Assert.That(output.InputError, Is.False);
+                Assert.That(output.Error, Is.Null);
+                Assert.That(output.AccessList?.Count, Is.EqualTo((1, 31)));
+                Assert.That(output.GasSpent, Is.EqualTo(21_032UL));
+            }
+            else
+            {
+                Assert.That(output.InputError, Is.True);
+                Assert.That(output.Error, Is.EqualTo("Access list did not converge within the iteration limit."));
+            }
         }
     }
 
@@ -1880,7 +1919,7 @@ public class BlockchainBridgeTests
         Assert.That(omittedGas.GasLimit, Is.EqualTo(expectedGasLimit));
     }
 
-    // Two empty unsigned frames reserve about 612,950 execution and 600,000 state gas: both fit a 1,000,000-gas
+    // Two empty unsigned frames reserve about 609,950 execution and 600,000 state gas: both fit a 1,000,000-gas
     // block although their summed gas limit (1,200,000) does not.
     [TestCase(300_000ul, false, TestName = "Simulate adapter admits a frame transaction whose reservations fit the block")]
     [TestCase(500_000ul, true, TestName = "Simulate adapter rejects a frame transaction whose execution reservation exceeds the block")]
@@ -1910,7 +1949,7 @@ public class BlockchainBridgeTests
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(reason.Error, Is.EqualTo(TransactionResult.ErrorType.BlockGasLimitExceeded));
-                Assert.That(reason.ErrorDescription, Does.EndWith("remaining: 1000000, required: 1012950"));
+                Assert.That(reason.ErrorDescription, Does.EndWith("remaining: 1000000, required: 1009950"));
             }
         }
         else

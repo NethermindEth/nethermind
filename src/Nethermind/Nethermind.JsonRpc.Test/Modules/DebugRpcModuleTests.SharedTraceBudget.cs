@@ -4,10 +4,13 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.IO.Pipelines;
+using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
+using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Receipts;
@@ -24,7 +27,10 @@ using Nethermind.Db;
 using Nethermind.Evm;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
+using Nethermind.Evm.Tracing.State;
 using Nethermind.Evm.TransactionProcessing;
+using Nethermind.Facade.Eth.RpcTransaction;
+using Nethermind.JsonRpc.Modules.Trace;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
@@ -324,12 +330,13 @@ public partial class DebugRpcModuleTests
     }
 
     [Test]
-    public async Task Debug_traceCall_log_indices_include_prefix_transactions([Values] bool revertFirst)
+    public async Task Debug_traceCall_log_indices_include_prefix_transactions([Values] bool revertFirst, [Values] bool limitTraceData)
     {
         string[] responses = await TraceLogsBeforeAndAfterIndexing(revertFirst, (chain, block) =>
             RpcTest.TestSerializedRequest(chain.DebugRpcModule, "debug_traceCall",
                 new { from = TestItem.AddressB.ToString(), input = block.Transactions[2].Data.ToArray().ToHexString(true), gas = "0x186a0" },
-                block.Hash!, new { tracer = "callTracer", tracerConfig = new { withLog = true }, txIndex = "0x2" }));
+                block.Hash!, new { tracer = "callTracer", tracerConfig = new { withLog = true }, txIndex = "0x2" }),
+            limitTraceData ? new JsonRpcConfig { EnableTracingStreamMode = false, MaxBufferedTraceLogSize = 800 } : null);
 
         AssertLastTransactionLogIndex(responses, revertFirst);
     }
@@ -439,12 +446,14 @@ public partial class DebugRpcModuleTests
     }
 
     private static async Task<string[]> TraceLogsBeforeAndAfterIndexing(
-        bool revertFirst, Func<TestRpcBlockchain, Block, Task<string>> trace)
+        bool revertFirst, Func<TestRpcBlockchain, Block, Task<string>> trace, JsonRpcConfig? config = null)
     {
         using SnapshotableMemColumnsDb<FlatHistoryColumns> columns = new();
         TransactionChangesetIndex index = new(columns, new FlatDbConfig { HistoryTransactionIndexEnabled = true });
         ChangesetPrefixStateSeedSource seeds = new(index);
-        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
+        TestRpcBlockchain.Builder<TestRpcBlockchain> builder = TestRpcBlockchain.ForTest(SealEngineType.NethDev);
+        if (config is not null) builder.WithConfig(config);
+        using TestRpcBlockchain chain = await builder
             .Build(builder => builder
                 .AddSingleton<ISpecProvider>(new TestSpecProvider(Prague.Instance) { AllowTestChainOverride = false })
                 .AddSingleton<IPrefixStateSeedSource>(seeds));
@@ -534,6 +543,122 @@ public partial class DebugRpcModuleTests
                 Assert.That(parsed["result"]?["failed"]?.Value<bool>(), Is.False);
                 Assert.That(parsed["result"]?["gas"]?.Value<int>(), Is.EqualTo(21_000));
             }
+        }
+    }
+
+    [Test]
+    public async Task Indexed_call_and_storage_range_use_canonical_prefix([Values] bool useBal, [Values] bool replaceStorage)
+    {
+        using SnapshotableMemColumnsDb<FlatHistoryColumns> columns = new();
+        TransactionChangesetIndex index = new(columns, new FlatDbConfig { HistoryTransactionIndexEnabled = true });
+        ExecutionCount counter = new();
+        using TestRpcBlockchain chain = await BuildSeededStorageRangeChain(useBal, index, builder =>
+        {
+            builder.AddDecorator<ITransactionProcessorAdapter>((_, inner) => new BudgetCountingAdapter(inner, counter));
+            if (useBal) builder.AddDecorator<TransactionProcessorAdapterFactory>((_, inner) => processor => new BudgetCountingAdapter(inner(processor), counter));
+        });
+        (Address contract, Block block) = await AddStorageRangeBlocks(chain, callCount: 6);
+        if (!useBal) IndexThroughTheCapture(chain, index, block, chain.BlockTree.FindParentHeader(block.Header, BlockTreeLookupOptions.None)!);
+
+        counter.Enabled = true;
+        string slot = new string('0', 63) + "6";
+        string value = "0x" + new string('0', 63) + "7";
+        byte[] probe = Prepare.EvmCode.Log(0, 0).PushData(6).Op(Instruction.SLOAD).PushData(0).Op(Instruction.MSTORE).Return(32, 0).Done;
+        Dictionary<string, object> account = new() { ["code"] = probe.ToHexString(true) };
+        account[replaceStorage ? "state" : "stateDiff"] = new Dictionary<string, string> { ["0x" + (replaceStorage ? new string('0', 64) : slot)] = value };
+        string response = await RpcTest.TestSerializedRequest(chain.DebugRpcModule, "debug_traceCall",
+            new { to = contract, gas = "0xf4240" }, block.Hash!, new { txIndex = "0x1", tracer = "callTracer", tracerConfig = new { withLog = true }, stateOverrides = new Dictionary<Address, object> { [contract] = account } });
+        JToken? result = JToken.Parse(response)["result"];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That((string?)result?["output"], Is.EqualTo(replaceStorage ? "0x" + new string('0', 64) : value), response);
+            Assert.That((string?)result?["logs"]?[0]?["index"], Is.EqualTo($"0x{chain.ReceiptStorage.Get(block)[0].Logs!.Length:x}"), response);
+            Assert.That(counter.Calls, Is.EqualTo(1));
+        }
+
+        counter.Calls = 0;
+        const string script = "{fault:function(){},result:function(ctx){return ctx.txIndex;}}";
+        LegacyTransactionForRpc duplicate = new(block.Transactions[0], default);
+        string duplicateResponse = await RpcTest.TestSerializedRequest(chain.DebugRpcModule, "debug_traceCall",
+            duplicate, block.Hash!, new { txIndex = "0x5", tracer = "muxTracer", tracerConfig = new Dictionary<string, object> { [script] = new { }, ["callTracer"] = new { withLog = true } } });
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(JToken.Parse(duplicateResponse)["result"]?[script]?.Value<int>(), Is.EqualTo(5), duplicateResponse);
+            Assert.That(counter.Calls, Is.EqualTo(1));
+        }
+
+        // A lookup under the same hash must retain the length of the complete block.
+        counter.Calls = 0;
+        string later = await RpcTest.TestSerializedRequest(chain.DebugRpcModule, "debug_traceTransaction", block.Transactions[5].Hash!, new { tracer = "callTracer" });
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(JToken.Parse(later)["result"]?["type"]?.Value<string>(), Is.EqualTo("CALL"), later);
+            Assert.That(counter.Calls, Is.EqualTo(1));
+        }
+
+        counter.Calls = 0;
+        List<(string Key, string Value)> expected = ExpectedSlots(StorageRangeInitialSlots, 1);
+        await AssertFullSeededStorageRange(chain, block, contract, expected);
+        JToken page = await StorageRangeAt(chain, block.Hash!, 1, contract, expected[1].Key, 2);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(((JObject)page["storage"]!).Properties().Select(p => (p.Name, (string)p.Value["value"]!)), Is.EqualTo(expected.Skip(1).Take(2)));
+            Assert.That((string?)page["nextKey"], Is.EqualTo(expected[3].Key));
+            Assert.That(counter.Calls, Is.Zero);
+        }
+    }
+
+    [Test]
+    public async Task Debug_storageRangeAt_commits_only_the_contract_created_in_the_prefix([Values] bool useBal)
+    {
+        using SnapshotableMemColumnsDb<FlatHistoryColumns> columns = new();
+        TransactionChangesetIndex index = new(columns, new FlatDbConfig { HistoryTransactionIndexEnabled = true });
+        int commits = 0;
+        using TestRpcBlockchain chain = await BuildSeededStorageRangeChain(useBal, index, builder =>
+            builder.AddDecorator<GethStyleTracer.BlockProcessingComponents>((_, components) => components with
+            {
+                WorldState = new CountingRangeWorldState(components.WorldState, () => commits++)
+            }));
+        ulong nonce = chain.WorldStateManager.GlobalStateReader.GetNonce(chain.BlockTree.Head!.Header, TestItem.AddressB);
+        Address untouched = ContractAddress.From(TestItem.AddressB, nonce);
+        Address created = ContractAddress.From(TestItem.AddressB, nonce + 1);
+        Block parent = await chain.AddBlock(BuildStorageRangeDeployment(nonce));
+        Block block = await chain.AddBlock(BuildStorageRangeDeployment(nonce + 1), Build.A.Transaction.WithTo(TestItem.AddressC)
+            .WithNonce(nonce + 2).WithGasLimit(100_000).SignedAndResolved(TestItem.PrivateKeyB).TestObject);
+        Assert.That(block.Transactions, Has.Length.EqualTo(2));
+        if (!useBal) IndexThroughTheCapture(chain, index, block, parent.Header);
+
+        List<(string Key, string Value)> expected = ExpectedSlots(StorageRangeInitialSlots, 0);
+        await AssertFullSeededStorageRange(chain, block, untouched, expected);
+        Assert.That(commits, Is.Zero, "the untouched contract can be read from the parent trie");
+        await AssertFullSeededStorageRange(chain, block, created, expected);
+        Assert.That(commits, Is.EqualTo(1), "the new contract's storage must be materialized");
+    }
+
+    private static Task<TestRpcBlockchain> BuildSeededStorageRangeChain(bool useBal, TransactionChangesetIndex index, Action<ContainerBuilder> configure) =>
+        TestRpcBlockchain.ForTest(SealEngineType.NethDev).Build(builder =>
+        {
+            builder.AddSingleton<ISpecProvider>(new TestSpecProvider(useBal ? Amsterdam.Instance : Prague.Instance) { AllowTestChainOverride = false });
+            if (!useBal) builder.AddSingleton<IPrefixStateSeedSource>(new ChangesetPrefixStateSeedSource(index));
+            configure(builder);
+        });
+
+    private static async Task AssertFullSeededStorageRange(TestRpcBlockchain chain, Block block, Address contract, List<(string Key, string Value)> expected)
+    {
+        JToken range = await StorageRangeAt(chain, block.Hash!, 1, contract, "0x", expected.Count + 1);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(((JObject)range["storage"]!).Properties().Select(p => (p.Name, (string)p.Value["value"]!)), Is.EqualTo(expected));
+            Assert.That((string?)range["nextKey"], Is.Null);
+        }
+    }
+
+    private sealed class CountingRangeWorldState(IWorldState state, Action onCommit) : WorldStateDecorator(state)
+    {
+        public override void Commit(IReleaseSpec releaseSpec, IWorldStateTracer tracer, bool isGenesis = false, bool commitRoots = true)
+        {
+            onCommit();
+            base.Commit(releaseSpec, tracer, isGenesis, commitRoots);
         }
     }
 
@@ -690,6 +815,233 @@ public partial class DebugRpcModuleTests
             else
                 Assert.That(first, Is.EqualTo(replayed));
         }
+    }
+
+    // Each call keeps its action and its input, about two thirds of the limit: alone it fits, two at once do not.
+    private const int CallInputBytes = 4096;
+    private const long CallsTraceLimit = 6_000;
+
+    [TestCase("trace_replayBlockTransactions")]
+    [TestCase("trace_block")]
+    public async Task ParityTraces_OnAnIndexedBlock_StreamTransactionsThatFitTheLimitAloneButNotTogether(string method)
+    {
+        using ParallelTraceBudget budget = new(2);
+        OverlappingTraces overlap = new();
+        using BlockOfCalls calls = await BlockOfCalls.Create(budget, overlap, count: 3);
+        Block block = calls.Block;
+        object[] parameters = method == "trace_block" ? [block.Hash!] : [block.Hash!, new[] { "trace" }];
+        string replayed = await RpcTest.TestSerializedRequest(calls.Chain.TraceRpcModule, method, parameters);
+        calls.Index();
+        // The first transaction is traced alone; the second then holds its trace until the third has traced too, or long
+        // enough after the third started that its charge must have been met.
+        overlap.Held = block.Transactions[1].Hash;
+        overlap.Other = block.Transactions[2].Hash;
+        string parallel = await RpcTest.TestSerializedRequest(calls.Chain.TraceRpcModule, method, parameters);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(calls.Seeds.Opened, Is.EqualTo(1), "precondition: the indexed block is traced in parallel");
+            Assert.That(overlap.OtherStarted.IsSet, Is.True, "precondition: the third transaction is traced while the second holds its trace");
+            Assert.That(JToken.Parse(replayed)["error"], Is.Null, replayed);
+            Assert.That(parallel, Is.EqualTo(replayed), "transactions that each fit the limit must be traced in parallel as they are one by one");
+        }
+    }
+
+    /// <summary>A worker takes a transaction only while it holds a processing permit, so the earliest transaction not
+    /// traced yet always runs: a later one never holds the one free permit while it waits for room an earlier one,
+    /// waiting for that permit, would give back.</summary>
+    [Test, CancelAfter(120_000)]
+    public async Task ParityTraces_OnAnIndexedBlock_WithOnePermitFree_StreamTransactionsThatDoNotFitTogether()
+    {
+        using ParallelTraceBudget budget = new(2);
+        using BlockOfCalls calls = await BlockOfCalls.Create(budget, new OverlappingTraces(), count: 3);
+        object[] parameters = [calls.Block.Hash!, new[] { "trace" }];
+        string replayed = await RpcTest.TestSerializedRequest(calls.Chain.TraceRpcModule, "trace_replayBlockTransactions", parameters);
+        calls.Index();
+
+        Task<string> parallel;
+        bool finished;
+        budget.Wait(CancellationToken.None);
+        try
+        {
+            parallel = Task.Run(() => RpcTest.TestSerializedRequest(calls.Chain.TraceRpcModule, "trace_replayBlockTransactions", parameters));
+            finished = await Task.WhenAny(parallel, Task.Delay(TimeSpan.FromSeconds(30))) == parallel;
+        }
+        finally
+        {
+            budget.Release();
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(finished, Is.True, "the block is traced with the one permit left free");
+            Assert.That(calls.Seeds.Opened, Is.EqualTo(1), "precondition: the indexed block is traced in parallel");
+            Assert.That(await parallel, Is.EqualTo(replayed));
+        }
+    }
+
+    /// <summary><c>trace_filter</c> writes its traces in turn, so they are released only as its client reads the
+    /// response. A trace that does not fit beside them fails rather than waits for that client while holding one of the
+    /// node's processing permits, which every parallel trace shares.</summary>
+    [Test, CancelAfter(120_000)]
+    public async Task Trace_filter_OnAnIndexedBlock_WhoseClientStopsReading_HoldsNoProcessingPermit()
+    {
+        using ParallelTraceBudget budget = new(3);
+        OverlappingTraces overlap = new();
+        using BlockOfCalls calls = await BlockOfCalls.Create(budget, overlap, count: 4);
+        calls.Index();
+        Block block = calls.Block;
+        // The first two traces fill the response's flush window, so writing the second waits for a client that never
+        // reads. The third holds its trace until the fourth has traced too, so the fourth does not fit beside it.
+        overlap.Held = block.Transactions[2].Hash;
+        overlap.Other = block.Transactions[3].Hash;
+        using ResultWrapper<IEnumerable<ParityTxTraceFromStore>> result = calls.Chain.TraceRpcModule.trace_filter(new TraceFilterForRpc
+        {
+            FromBlock = new BlockParameter(block.Number),
+            ToBlock = new BlockParameter(block.Number)
+        });
+        Pipe pipe = new(new PipeOptions(pauseWriterThreshold: 1, resumeWriterThreshold: 1));
+        using CancellationTokenSource client = new();
+        Task writing = Task.Run(async () => await ((JsonStreamingResultBase)result.Data).WriteToAsync(pipe.Writer, client.Token));
+
+        bool fourthTraced;
+        bool permitsFree;
+        bool stalled;
+        try
+        {
+            fourthTraced = overlap.OtherStarted.Wait(TimeSpan.FromSeconds(10));
+            permitsFree = TakeEveryPermit(budget, TimeSpan.FromSeconds(5));
+            stalled = !writing.IsCompleted;
+        }
+        finally
+        {
+            client.Cancel();
+        }
+
+        bool ended = Task.WaitAny([writing], TimeSpan.FromSeconds(10)) == 0;
+        await pipe.Reader.CompleteAsync();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(fourthTraced, Is.True, "precondition: the fourth transaction is traced while the third holds its trace");
+            Assert.That(calls.Seeds.Opened, Is.EqualTo(1), "precondition: the indexed block is traced in parallel");
+            Assert.That(stalled, Is.True, "precondition: the response waits for its client while the permits are taken");
+            Assert.That(permitsFree, Is.True, "no worker waits for a client that stopped reading while holding a processing permit");
+            Assert.That(ended, Is.True, "the stalled response ends once its client goes away");
+        }
+    }
+
+    private static bool TakeEveryPermit(ParallelTraceBudget budget, TimeSpan timeout)
+    {
+        using CancellationTokenSource expiry = new(timeout);
+        int taken = 0;
+        try
+        {
+            for (; taken < budget.Degree; taken++) budget.Wait(expiry.Token);
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
+        finally
+        {
+            for (int i = 0; i < taken; i++) budget.Release();
+        }
+    }
+
+    /// <summary>A chain whose head block holds calls with <see cref="CallInputBytes"/> of input each, streaming parity traces
+    /// that keep at most <see cref="CallsTraceLimit"/> bytes per transaction; traced in parallel once indexed.</summary>
+    private sealed class BlockOfCalls : IDisposable
+    {
+        private readonly SnapshotableMemColumnsDb<FlatHistoryColumns> _columns = new();
+        private readonly TransactionChangesetIndex _index;
+        private BlockHeader _parent = null!;
+
+        private BlockOfCalls() => _index = new(_columns, new FlatDbConfig { HistoryTransactionIndexEnabled = true });
+
+        public OpenedBlockCount Seeds { get; private set; } = null!;
+        public TestRpcBlockchain Chain { get; private set; } = null!;
+        public Block Block { get; private set; } = null!;
+
+        public static async Task<BlockOfCalls> Create(ParallelTraceBudget budget, OverlappingTraces overlap, int count)
+        {
+            BlockOfCalls calls = new();
+            try
+            {
+                calls.Seeds = new OpenedBlockCount(new ChangesetPrefixStateSeedSource(calls._index));
+                calls.Chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
+                    .WithConfig(new JsonRpcConfig { EnableTracingStreamMode = true, MaxBufferedTraceLogSize = CallsTraceLimit })
+                    .Build(builder => builder
+                        .AddSingleton<ISpecProvider>(new TestSpecProvider(Prague.Instance) { AllowTestChainOverride = false })
+                        .AddSingleton<IPrefixStateSeedSource>(calls.Seeds)
+                        .AddSingleton(budget)
+                        .AddSingleton<ParallelTraceBudgets, ISpecProvider>(specProvider => new ParallelTraceBudgets(specProvider, budget, changesetSeeds: true))
+                        .AddDecorator<ITransactionProcessorAdapter>((_, inner) => new OverlappingAdapter(inner, overlap)));
+                calls._parent = calls.Chain.BlockTree.Head!.Header;
+                ulong nonce = calls.Chain.WorldStateManager.GlobalStateReader.GetNonce(calls._parent, TestItem.AddressB);
+                Transaction[] transactions = new Transaction[count];
+                for (int i = 0; i < transactions.Length; i++)
+                {
+                    transactions[i] = Build.A.Transaction.WithTo(TestItem.AddressC).WithData(new byte[CallInputBytes]).WithNonce(nonce + (ulong)i)
+                        .WithGasLimit(300_000).SignedAndResolved(TestItem.PrivateKeyB).TestObject;
+                }
+
+                calls.Block = await calls.Chain.AddBlock(transactions);
+                Assert.That(calls.Block.Transactions, Has.Length.EqualTo(count), "precondition: every transaction is in the block");
+                return calls;
+            }
+            catch
+            {
+                calls.Dispose();
+                throw;
+            }
+        }
+
+        /// <summary>Indexes the block, so that it is traced in parallel from then on.</summary>
+        public void Index() => IndexThroughTheCapture(Chain, _index, Block, _parent);
+
+        public void Dispose()
+        {
+            Chain?.Dispose();
+            _columns.Dispose();
+        }
+    }
+
+    private sealed class OverlappingTraces
+    {
+        public Hash256? Held { get; set; }
+        public Hash256? Other { get; set; }
+        public ManualResetEventSlim OtherStarted { get; } = new();
+        public ManualResetEventSlim OtherFinished { get; } = new();
+    }
+
+    /// <summary>Holds <see cref="OverlappingTraces.Held"/>, executed with its trace kept, until <see cref="OverlappingTraces.Other"/> is executed too.</summary>
+    private sealed class OverlappingAdapter(ITransactionProcessorAdapter inner, OverlappingTraces overlap) : ITransactionProcessorAdapter
+    {
+        public TransactionResult Execute(Transaction transaction, ITxTracer tracer)
+        {
+            if (overlap.Held is null) return inner.Execute(transaction, tracer);
+            if (transaction.Hash == overlap.Other)
+            {
+                overlap.OtherStarted.Set();
+                try
+                {
+                    return inner.Execute(transaction, tracer);
+                }
+                finally
+                {
+                    overlap.OtherFinished.Set();
+                }
+            }
+
+            TransactionResult result = inner.Execute(transaction, tracer);
+            if (transaction.Hash == overlap.Held && overlap.OtherStarted.Wait(TimeSpan.FromSeconds(10)))
+                overlap.OtherFinished.Wait(TimeSpan.FromMilliseconds(500));
+            return result;
+        }
+        public void SetBlockExecutionContext(in BlockExecutionContext context) => inner.SetBlockExecutionContext(context);
+        public void PrepareForInclusionCheck(Transaction transaction, ulong stateGasAvailable) => inner.PrepareForInclusionCheck(transaction, stateGasAvailable);
     }
 
     [Test]

@@ -40,6 +40,7 @@ public class PrewarmerTxAdapter(
         if (!prewarmerState.IsPrewarmer)
         {
             preWarmer.OnBeforeTxExecution();
+            if (transaction.SenderAddress is null) preWarmer.HelpRecoverSender(transaction);
             TransactionFootprint? footprint = preWarmer.FindFootprint(transaction, _blockExecutionContext.Header, out bool eligible);
             if (eligible && TryReplay(footprint, transaction, txTracer, out TransactionResult result))
             {

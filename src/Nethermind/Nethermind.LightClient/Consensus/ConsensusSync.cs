@@ -20,19 +20,19 @@ internal static class ConsensusSync
         CancellationToken stoppingToken)
     {
         internal Task ProcessAsync(LightClientUpdate update, CancellationToken token) =>
-            ProcessAsync(slot => store.Process(update, slot), () => store.FinalizedHeader.Beacon!.Slot,
-                stopping => journal.AppendAsync(update, store, stopping), token);
+            ProcessAsync(slot => store.Process(update, slot), stopping => journal.AppendAsync(update, store, stopping),
+                trackOptimisticHead: false, token);
 
         internal Task<bool> ProcessAsync(LightClientFinalityUpdate update, CancellationToken token) =>
-            ProcessAsync(slot => store.Process(update, slot), () => store.FinalizedHeader.Beacon!.Slot,
-                stopping => journal.AppendAsync(update, store, stopping), token);
+            ProcessAsync(slot => store.Process(update, slot), stopping => journal.AppendAsync(update, store, stopping),
+                trackOptimisticHead: false, token);
 
         internal Task<bool> ProcessAsync(LightClientOptimisticUpdate update, CancellationToken token) =>
-            ProcessAsync(slot => store.Process(update, slot), () => store.OptimisticHeader.Beacon!.Slot,
-                stopping => journal.AppendAsync(update, store, stopping), token);
+            ProcessAsync(slot => store.Process(update, slot), stopping => journal.AppendAsync(update, store, stopping),
+                trackOptimisticHead: true, token);
 
-        private Task<bool> ProcessAsync(Action<ulong> process, Func<ulong> progress,
-            Func<CancellationToken, Task> persist, CancellationToken token) =>
+        private Task<bool> ProcessAsync(Func<ulong, int> process, Func<CancellationToken, Task> persist,
+            bool trackOptimisticHead, CancellationToken token) =>
             ProcessWithTimeRetryAsync(spec, clock, async () =>
             {
                 await gate.WaitAsync(token);
@@ -41,24 +41,32 @@ internal static class ConsensusSync
                     token.ThrowIfCancellationRequested();
                     ulong currentSlot = CurrentSlot();
                     if (!store.IsRecent(currentSlot) && !await ForceUpdateAsync(currentSlot)) return false;
-                    ulong before = progress();
+                    (ulong previousFinalized, ulong previousOptimistic) = store.HeadSlots;
+                    (ulong previousPeriod, bool previouslyKnewNext) = store.SyncProgress;
                     if (logger.IsEnabled(LogLevel.Debug))
-                    {
-                        (ulong period, bool knowsNext) = store.SyncProgress;
                         logger.LogDebug("Consensus validation starting at sync period {Period}, next committee known {KnowsNext}, finalized slot {FinalizedSlot}, optimistic slot {OptimisticSlot}",
-                            period, knowsNext, store.FinalizedHeader.Beacon!.Slot, store.OptimisticHeader.Beacon!.Slot);
-                    }
-                    process(currentSlot);
+                            previousPeriod, previouslyKnewNext, previousFinalized, previousOptimistic);
+                    int participants = process(currentSlot);
+                    (ulong finalized, ulong optimistic) = store.HeadSlots;
                     if (logger.IsEnabled(LogLevel.Debug))
                         logger.LogDebug("Validated consensus progress: finalized slot {FinalizedSlot}, optimistic slot {OptimisticSlot}",
-                            store.FinalizedHeader.Beacon!.Slot, store.OptimisticHeader.Beacon!.Slot);
+                            finalized, optimistic);
                     // Peer deadlines cannot interrupt persistence after an authenticated mutation.
                     await PersistAsync(persist(stoppingToken));
                     publish();
                     if (logger.IsEnabled(LogLevel.Debug))
                         logger.LogDebug("Persisted consensus progress: finalized slot {FinalizedSlot}, optimistic slot {OptimisticSlot}",
-                            store.FinalizedHeader.Beacon!.Slot, store.OptimisticHeader.Beacon!.Slot);
-                    return progress() > before;
+                            finalized, optimistic);
+                    bool finalizedAdvanced = finalized > previousFinalized;
+                    bool optimisticAdvanced = optimistic > previousOptimistic;
+                    if (logger.IsEnabled(LogLevel.Information))
+                    {
+                        LogCommitteeChanges(previousPeriod, previouslyKnewNext);
+                        if (finalizedAdvanced || optimisticAdvanced)
+                            logger.LogInformation("Verified beacon head ({Participants}/{CommitteeSize} sync committee participants, optimistic slot {OptimisticSlot}, finalized slot {FinalizedSlot})",
+                                participants, Presets.SyncCommitteeSize, optimistic, finalized);
+                    }
+                    return trackOptimisticHead ? optimisticAdvanced : finalizedAdvanced;
                 }
                 finally { gate.Release(); }
             }, token);
@@ -95,6 +103,7 @@ internal static class ConsensusSync
 
         private async Task<bool> ForceUpdateAsync(ulong currentSlot)
         {
+            (ulong previousPeriod, bool previouslyKnewNext) = store.SyncProgress;
             LightClientUpdate? forced;
             try { forced = store.ForceUpdateRecent(currentSlot); }
             catch (LightClientLocalStateException exception) when (exception is not LightClientClockException)
@@ -106,7 +115,17 @@ internal static class ConsensusSync
             await PersistAsync(journal.AppendForcedAsync(forced, currentSlot, store, stoppingToken));
             publish();
             logger.LogWarning("Advanced sync committee without finality after the update timeout; finalized RPC head remains unchanged");
+            if (logger.IsEnabled(LogLevel.Information)) LogCommitteeChanges(previousPeriod, previouslyKnewNext);
             return true;
+        }
+
+        private void LogCommitteeChanges(ulong previousPeriod, bool previouslyKnewNext)
+        {
+            (ulong period, bool knowsNext) = store.SyncProgress;
+            if (period != previousPeriod)
+                logger.LogInformation("Sync committee rotated from period {PreviousPeriod} to {Period}", previousPeriod, period);
+            if (knowsNext && (!previouslyKnewNext || period != previousPeriod))
+                logger.LogInformation("Verified next sync committee for period {Period}", period + 1);
         }
 
         private ulong CurrentSlot() => spec.GetSlotAtTime((ulong)clock.GetUtcNow().ToUnixTimeSeconds());

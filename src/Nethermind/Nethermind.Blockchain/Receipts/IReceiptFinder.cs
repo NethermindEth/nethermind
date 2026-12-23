@@ -41,9 +41,21 @@ namespace Nethermind.Blockchain.Receipts
         /// <returns><see langword="false"/> when the receipts are not in a form this gives; nothing is then added.</returns>
         bool TryAppendNetworkReceipts(BlockHeader header, bool withBloom, ArrayPoolList<byte> destination) => false;
 
-        /// <summary>Starts reading the stored receipts of blocks, and what <see cref="TryAppendNetworkReceipts"/> needs with them, before the reads that need them.</summary>
+        /// <summary>Starts reading the stored receipts of blocks before the reads that need them.</summary>
         /// <remarks>Returns before the reads complete. A finder that cannot read ahead does nothing.</remarks>
         void Prefetch(ReadOnlySpan<(ulong Number, ValueHash256 Hash)> blocks) { }
+
+        /// <summary>Starts reading the stored receipts of blocks before the reads that need them.</summary>
+        /// <param name="blocks">The block numbers and hashes to read ahead.</param>
+        /// <param name="prefetchBodies">
+        /// <see langword="true"/> to also read block bodies (as <see cref="TryAppendNetworkReceipts"/> requires);
+        /// <see langword="false"/> to read stored receipt entries only and keep block body reads lazy.
+        /// </param>
+        /// <remarks>
+        /// Returns before the reads complete. Defaults to <see cref="Prefetch(ReadOnlySpan{ValueTuple{ulong, ValueHash256}})"/>
+        /// so implementations that override only the single-parameter method still run.
+        /// </remarks>
+        void Prefetch(ReadOnlySpan<(ulong Number, ValueHash256 Hash)> blocks, bool prefetchBodies) => Prefetch(blocks);
 
         /// <summary>Gets the recovered receipt of one transaction without decoding the other receipts or transactions of its block.</summary>
         /// <param name="block">The block containing the transaction. Its memory stays owned by the caller.</param>

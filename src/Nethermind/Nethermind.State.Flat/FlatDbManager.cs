@@ -54,6 +54,7 @@ public class FlatDbManager : IFlatDbManager, IAsyncDisposable
     private int _isDisposed = 0;
     private readonly bool _enableDetailedMetrics;
     private readonly double _inMemorySlotFilterBitsPerKey;
+    private readonly SlotFilterSeed? _slotFilterSeed;
 
     public FlatDbManager(
         IResourcePool resourcePool,
@@ -76,6 +77,7 @@ public class FlatDbManager : IFlatDbManager, IAsyncDisposable
         _logger = logManager.GetClassLogger<FlatDbManager>();
         _enableDetailedMetrics = enableDetailedMetrics;
         _inMemorySlotFilterBitsPerKey = config.InMemorySnapshotBloomBitsPerKey;
+        if (_inMemorySlotFilterBitsPerKey > 0) _slotFilterSeed = new SlotFilterSeed(_inMemorySlotFilterBitsPerKey, snapshotRepository);
 
         // Must run before any background worker or read can access the persisted tier.
         persistedSnapshotLoader.Load();
@@ -372,18 +374,29 @@ public class FlatDbManager : IFlatDbManager, IAsyncDisposable
             // only shared bundles get bits per key. Nothing is built here: the first filtered read builds the filter.
             ReadOnlySnapshotBundle res = new(assembled.InMemory, persistenceReader, _enableDetailedMetrics,
                 new PersistedSnapshotStack(assembled.Persisted, _enableDetailedMetrics), _nodeRecordBuffer.PinAll(),
-                slotFilterBitsPerKey: shareable ? _inMemorySlotFilterBitsPerKey : 0);
+                slotFilterBitsPerKey: shareable ? _inMemorySlotFilterBitsPerKey : 0)
+            { SlotFilterSeed = shareable ? _slotFilterSeed : null };
 
             if (!shareable) return res;
 
-            res.TryLease();
-            if (!_readonlySnapshotBundleCache.TryAdd(baseBlock, res))
-            {
-                res.Dispose();
-            }
-
-            return res;
+            return PublishReadOnlyBundle(_readonlySnapshotBundleCache, baseBlock, res);
         }
+    }
+
+    internal static ReadOnlySnapshotBundle PublishReadOnlyBundle(ConcurrentDictionary<StateId, ReadOnlySnapshotBundle> cache, StateId state, ReadOnlySnapshotBundle candidate)
+    {
+        candidate.AcquireLease();
+        ReadOnlySnapshotBundle published = cache.GetOrAdd(state, candidate);
+        if (ReferenceEquals(published, candidate)) return candidate;
+
+        candidate.Dispose();
+        // Cache eviction may already have released the winner's last lease.
+        if (published.TryLease())
+        {
+            candidate.Dispose();
+            return published;
+        }
+        return candidate;
     }
 
     private static void ReportBundleMetrics(in AssembledSnapshotResult assembled)
@@ -588,6 +601,7 @@ public class FlatDbManager : IFlatDbManager, IAsyncDisposable
         try
         {
             ClearReadOnlyBundleCache();
+            _slotFilterSeed?.Dispose();
 
             _compactorJobs.Writer.TryComplete();
             await _compactorTask;

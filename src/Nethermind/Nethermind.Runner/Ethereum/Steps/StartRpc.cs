@@ -86,7 +86,6 @@ public class StartRpc(INethermindApi api, Lazy<IJsonRpcServiceConfigurer[]> serv
         {
             JsonRpcWebSocketsModule webSocketsModule = new(
                 jsonRpcProcessor,
-                jsonRpcService,
                 jsonRpcLocalStats,
                 api.LogManager,
                 api.EthereumJsonSerializer,
@@ -96,7 +95,9 @@ public class StartRpc(INethermindApi api, Lazy<IJsonRpcServiceConfigurer[]> serv
                 jsonRpcConfig.WebSocketsProcessingConcurrency,
                 jsonRpcConfig.MaxRequestBodySize,
                 jsonRpcConfig.MaxUnsentWebSocketResponseSize,
-                jsonRpcConfig.Timeout);
+                jsonRpcConfig.Timeout,
+                // No logger: Startup already warns about invalid TrustedProxyNetworks entries.
+                Startup.CreateClientAddressResolver(jsonRpcConfig, default));
 
             webSocketsManager!.AddModule(webSocketsModule, true);
         }

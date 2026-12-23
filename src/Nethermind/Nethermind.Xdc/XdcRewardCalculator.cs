@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Nethermind.Blockchain;
+using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Rewards;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Crypto;
+using Nethermind.Evm.State;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
 using Nethermind.Xdc.Contracts;
@@ -22,6 +24,7 @@ namespace Nethermind.Xdc;
 /// - Rewards are paid only at epoch checkpoints.
 /// - Pre-upgrade: proportional split of spec.Reward across masternode signatures.
 /// - TIP-upgrade: fixed per-signer rewards for masternode/protector/observer.
+/// - TIP-proportional: the same tiers, each signer paid in proportion to the sign slots it signed.
 /// - Holder split remains 90% owner, 10% foundation for each signer reward.
 /// </summary>
 public class XdcRewardCalculator(IEpochSwitchManager epochSwitchManager,
@@ -30,7 +33,8 @@ public class XdcRewardCalculator(IEpochSwitchManager epochSwitchManager,
     IMasternodeVotingContract masternodeVotingContract,
     IMintedRecordContract mintedRecordContract,
     ISigningTxCache signingTxCache,
-    ITransactionProcessor transactionProcessor) : IRewardCalculator
+    ITransactionProcessor transactionProcessor,
+    IReadOnlyTxProcessingEnvFactory readOnlyTxProcessingEnvFactory) : IRewardCalculator
 {
     private readonly EthereumEcdsa _ethereumEcdsa = new(specProvider.ChainId);
     private readonly IEpochSwitchManager _epochSwitchManager = epochSwitchManager;
@@ -40,6 +44,7 @@ public class XdcRewardCalculator(IEpochSwitchManager epochSwitchManager,
     private readonly IMintedRecordContract _mintedRecordContract = mintedRecordContract;
     private readonly ISigningTxCache _signingTxCache = signingTxCache;
     private readonly ITransactionProcessor _transactionProcessor = transactionProcessor;
+    private readonly IReadOnlyTxProcessingEnvFactory _readOnlyTxProcessingEnvFactory = readOnlyTxProcessingEnvFactory;
 
     /// <summary>
     /// Calculates block rewards according to XDPoS consensus rules.
@@ -75,37 +80,47 @@ public class XdcRewardCalculator(IEpochSwitchManager epochSwitchManager,
         UInt256 totalMintedInEpoch = UInt256.Zero;
         List<BlockReward> rewards = [];
         XdcEpochRewards rpcRewards = new();
-        (Dictionary<Address, XdcRewardLog> masternodeSigners, Dictionary<Address, XdcRewardLog> protectorSigners, Dictionary<Address, XdcRewardLog> observerSigners, UInt256 burnedInOneEpoch) = GetSigningTxCount(xdcHeader, spec);
+        (Dictionary<Address, XdcRewardLog> masternodeSigners, Dictionary<Address, XdcRewardLog> protectorSigners, Dictionary<Address, XdcRewardLog> observerSigners, ulong signSlots, UInt256 burnedInOneEpoch) = GetSigningTxCount(xdcHeader, spec);
         CopySigners(masternodeSigners, rpcRewards.Signers);
+
+        // Candidate owners are read before the block's transactions run, as the reference client reads them from parentState.
+        using IReadOnlyTxProcessorSource parentStateSource = _readOnlyTxProcessingEnvFactory.Create();
+        using IReadOnlyTxProcessingScope parentStateScope = parentStateSource.BuildAtTarget(xdcHeader);
+        IWorldState parentState = parentStateScope.WorldState;
 
         if (!spec.IsTipUpgradeRewardEnabled)
         {
             UInt256 chainReward = (UInt256)spec.Reward * Unit.Ether;
             Dictionary<Address, UInt256> rewardSigners = CalculateRewardForSigners(chainReward, masternodeSigners);
-            AddDistributedRewards(foundationWalletAddr, rewardSigners, rewards, ref totalFoundationWalletReward, ref totalMintedInEpoch, rpcRewards.Rewards);
+            AddDistributedRewards(parentState, foundationWalletAddr, isTieredReward: false, rewardSigners, rewards, ref totalFoundationWalletReward, ref totalMintedInEpoch, rpcRewards.Rewards);
         }
         else
         {
             CopySigners(protectorSigners, rpcRewards.SignersProtector);
             CopySigners(observerSigners, rpcRewards.SignersObserver);
 
-            Dictionary<Address, UInt256> masternodeRewards = CalculateFixedRewardForSigners(
+            ulong? proportionalSignSlots = spec.IsTipProportionalRewardEnabled ? signSlots : null;
+            Dictionary<Address, UInt256> masternodeRewards = CalculateTieredRewardForSigners(
                 spec.MasternodeReward,
-                masternodeSigners);
-            Dictionary<Address, UInt256> protectorRewards = CalculateFixedRewardForSigners(
+                masternodeSigners,
+                proportionalSignSlots);
+            Dictionary<Address, UInt256> protectorRewards = CalculateTieredRewardForSigners(
                 spec.ProtectorReward,
-                protectorSigners);
-            Dictionary<Address, UInt256> observerRewards = CalculateFixedRewardForSigners(
+                protectorSigners,
+                proportionalSignSlots);
+            Dictionary<Address, UInt256> observerRewards = CalculateTieredRewardForSigners(
                 spec.ObserverReward,
-                observerSigners);
+                observerSigners,
+                proportionalSignSlots);
 
-            AddDistributedRewards(foundationWalletAddr, masternodeRewards, rewards, ref totalFoundationWalletReward, ref totalMintedInEpoch, rpcRewards.Rewards);
-            AddDistributedRewards(foundationWalletAddr, protectorRewards, rewards, ref totalFoundationWalletReward, ref totalMintedInEpoch, rpcRewards.RewardsProtector);
-            AddDistributedRewards(foundationWalletAddr, observerRewards, rewards, ref totalFoundationWalletReward, ref totalMintedInEpoch, rpcRewards.RewardsObserver);
+            AddDistributedRewards(parentState, foundationWalletAddr, isTieredReward: true, masternodeRewards, rewards, ref totalFoundationWalletReward, ref totalMintedInEpoch, rpcRewards.Rewards);
+            AddDistributedRewards(parentState, foundationWalletAddr, isTieredReward: true, protectorRewards, rewards, ref totalFoundationWalletReward, ref totalMintedInEpoch, rpcRewards.RewardsProtector);
+            AddDistributedRewards(parentState, foundationWalletAddr, isTieredReward: true, observerRewards, rewards, ref totalFoundationWalletReward, ref totalMintedInEpoch, rpcRewards.RewardsObserver);
 
             _mintedRecordContract.UpdateAccounting(
                 _transactionProcessor,
                 xdcHeader,
+                _blockTree.FindHeader(xdcHeader.ParentHash!, number - 1) as XdcBlockHeader,
                 spec,
                 totalMintedInEpoch,
                 burnedInOneEpoch);
@@ -123,6 +138,7 @@ public class XdcRewardCalculator(IEpochSwitchManager epochSwitchManager,
         Dictionary<Address, XdcRewardLog> MasternodeSigners,
         Dictionary<Address, XdcRewardLog> ProtectorSigners,
         Dictionary<Address, XdcRewardLog> ObserverSigners,
+        ulong SignSlots,
         UInt256 BurnedInOneEpoch) GetSigningTxCount(XdcBlockHeader epochHeader, IXdcReleaseSpec spec)
     {
         Dictionary<Address, XdcRewardLog> masternodeSigners = [];
@@ -130,12 +146,12 @@ public class XdcRewardCalculator(IEpochSwitchManager epochSwitchManager,
         Dictionary<Address, XdcRewardLog> observerSigners = [];
         UInt256 burnedInOneEpoch = UInt256.Zero;
         ulong number = epochHeader.Number;
-        if (number == 0) return (masternodeSigners, protectorSigners, observerSigners, burnedInOneEpoch);
+        if (number == 0) return (masternodeSigners, protectorSigners, observerSigners, 0, burnedInOneEpoch);
 
         ulong signEpochCount = 1, rewardEpochCount = 2, epochCount = 0, endBlockNumber = 0, startBlockNumber = 0;
 
-        Dictionary<ulong, Hash256> blockNumberToHash = [];
-        Dictionary<Hash256, HashSet<Address>> hashToSigningAddress = [];
+        Dictionary<ulong, ValueHash256> blockNumberToHash = [];
+        Dictionary<ValueHash256, HashSet<Address>> hashToSigningAddress = [];
         HashSet<Address> masternodes = [];
         HashSet<Address> protectors = [];
         HashSet<Address> observers = [];
@@ -168,21 +184,20 @@ public class XdcRewardCalculator(IEpochSwitchManager epochSwitchManager,
                         Address[] standbyNodes = h.Number > spec.SwitchBlock
                             ? _epochSwitchManager.GetEpochSwitchInfo(h)?.StandbyNodes ?? []
                             : [];
-                        int protectorEnd = Math.Min(spec.MaxProtectorNodes, standbyNodes.Length);
-                        int observerEnd = (int)Math.Min((long)protectorEnd + spec.MaxObserverNodes, standbyNodes.Length);
-                        protectors.UnionWith(standbyNodes[..protectorEnd]);
-                        observers.UnionWith(standbyNodes[protectorEnd..observerEnd]);
+                        StandbyRewardTiers tiers = StandbyRewardTiers.Split(standbyNodes, spec);
+                        protectors.UnionWith(tiers.Protectors);
+                        observers.UnionWith(tiers.Observers);
                     }
                     break;
                 }
             }
 
-            blockNumberToHash[blockIdx] = h.Hash;
+            blockNumberToHash[blockIdx] = h.Hash!.ValueHash256;
             Transaction[] signingTxs = _signingTxCache.GetSigningTransactions(h.Hash, blockIdx, spec);
 
             foreach (Transaction tx in signingTxs)
             {
-                Hash256 blockHash = ExtractBlockHashFromSigningTxData(tx.Data);
+                ValueHash256 blockHash = tx.GetSignedBlockHash();
                 tx.SenderAddress ??= _ethereumEcdsa.RecoverAddress(tx);
                 ref HashSet<Address>? signingAddresses = ref CollectionsMarshal.GetValueRefOrAddDefault(hashToSigningAddress, blockHash, out _);
                 (signingAddresses ??= []).Add(tx.SenderAddress);
@@ -195,9 +210,11 @@ public class XdcRewardCalculator(IEpochSwitchManager epochSwitchManager,
         // Only blocks at heights that are multiples of MergeSignRange are considered.
         // Calculate start >= startBlockNumber so that start % MergeSignRange == 0
         ulong start = (startBlockNumber + mergeSignRange - 1) / mergeSignRange * mergeSignRange;
+        ulong signSlots = 0;
         for (ulong i = start; i < endBlockNumber; i += mergeSignRange)
         {
-            if (!blockNumberToHash.TryGetValue(i, out Hash256 blockHash)) continue;
+            signSlots++;
+            if (!blockNumberToHash.TryGetValue(i, out ValueHash256 blockHash)) continue;
             if (!hashToSigningAddress.TryGetValue(blockHash, out HashSet<Address> addresses)) continue;
             foreach (Address addr in addresses)
             {
@@ -209,7 +226,7 @@ public class XdcRewardCalculator(IEpochSwitchManager epochSwitchManager,
                     IncrementSignerCount(observerSigners, addr);
             }
         }
-        return (masternodeSigners, protectorSigners, observerSigners, burnedInOneEpoch);
+        return (masternodeSigners, protectorSigners, observerSigners, signSlots, burnedInOneEpoch);
     }
 
     protected internal virtual HashSet<Address> GetRewardMasternodes(XdcBlockHeader checkpointHeader, IXdcReleaseSpec spec)
@@ -231,17 +248,6 @@ public class XdcRewardCalculator(IEpochSwitchManager epochSwitchManager,
             rewardLog = new XdcRewardLog { Sign = 1 };
     }
 
-    private Hash256 ExtractBlockHashFromSigningTxData(ReadOnlyMemory<byte> data)
-    {
-        ReadOnlySpan<byte> span = data.Span;
-        if (span.Length != XdcConstants.SignTransactionDataLength)
-            throw new ArgumentException($"Signing tx calldata must be exactly {XdcConstants.SignTransactionDataLength} bytes.", nameof(data));
-
-        // 36..67: bytes32 blockHash
-        ReadOnlySpan<byte> hashBytes = span.Slice(36, 32);
-        return new Hash256(hashBytes);
-    }
-
     private Dictionary<Address, UInt256> CalculateRewardForSigners(UInt256 totalReward,
         Dictionary<Address, XdcRewardLog> signers)
     {
@@ -259,15 +265,26 @@ public class XdcRewardCalculator(IEpochSwitchManager epochSwitchManager,
         return rewardSigners;
     }
 
-    private Dictionary<Address, UInt256> CalculateFixedRewardForSigners(
+    /// <param name="proportionalSignSlots">
+    /// The sign slots in the rewarded epoch when each signer is paid <c>rewardPerSigner * min(sign, signSlots) / signSlots</c>,
+    /// or <see langword="null"/> when every signer gets the full <paramref name="rewardPerSigner"/>.
+    /// </param>
+    private static Dictionary<Address, UInt256> CalculateTieredRewardForSigners(
         UInt256 rewardPerSigner,
-        Dictionary<Address, XdcRewardLog> signers)
+        Dictionary<Address, XdcRewardLog> signers,
+        ulong? proportionalSignSlots)
     {
-        Dictionary<Address, UInt256> rewardSigners = [];
+        Dictionary<Address, UInt256> rewardSigners = [with(signers.Count)];
         foreach ((Address signer, XdcRewardLog rewardLog) in signers)
         {
-            rewardLog.Reward = rewardPerSigner.ToString();
-            rewardSigners[signer] = rewardPerSigner;
+            UInt256 reward = proportionalSignSlots switch
+            {
+                null => rewardPerSigner,
+                0 => UInt256.Zero,
+                ulong signSlots => rewardPerSigner * Math.Min(rewardLog.Sign, signSlots) / signSlots,
+            };
+            rewardLog.Reward = reward.ToString();
+            rewardSigners[signer] = reward;
         }
 
         return rewardSigners;
@@ -299,12 +316,9 @@ public class XdcRewardCalculator(IEpochSwitchManager epochSwitchManager,
     }
 
     internal (BlockReward HolderReward, UInt256 FoundationWalletReward) DistributeRewards(
-        Address masternodeAddress, UInt256 reward, Address foundationWalletAddr)
+        IWorldState parentState, Address masternodeAddress, UInt256 reward, Address foundationWalletAddr, bool isTieredReward)
     {
-        if (_transactionProcessor is not XdcTransactionProcessor xdcTransactionProcessor)
-            throw new InvalidOperationException($"{nameof(XdcRewardCalculator)} requires {nameof(XdcTransactionProcessor)}.");
-
-        Address owner = _masternodeVotingContract.GetCandidateOwner(xdcTransactionProcessor.RewardWorldState, masternodeAddress);
+        Address owner = _masternodeVotingContract.GetCandidateOwner(parentState, masternodeAddress);
 
         // 90% of the reward goes to the masternode
         UInt256 masterReward = reward * 90 / 100;
@@ -312,17 +326,20 @@ public class XdcRewardCalculator(IEpochSwitchManager epochSwitchManager,
         // 10% of the reward goes to the foundation wallet
         UInt256 foundationReward = reward / 10;
 
-        // The reference client stores both entries in a map, so the foundation reward replaces the owner reward on collision.
+        // The reference client stores both entries in one map: before the tiered reward fork the foundation reward
+        // replaces the owner reward on collision, and from it the two are added.
         if (owner == foundationWalletAddr)
         {
-            return (new BlockReward(owner, foundationReward), UInt256.Zero);
+            return (new BlockReward(owner, isTieredReward ? masterReward + foundationReward : foundationReward), UInt256.Zero);
         }
 
         return (new BlockReward(owner, masterReward), foundationReward);
     }
 
     private void AddDistributedRewards(
+        IWorldState parentState,
         Address foundationWalletAddr,
+        bool isTieredReward,
         Dictionary<Address, UInt256> rewardSigners,
         List<BlockReward> rewards,
         ref UInt256 totalFoundationWalletReward,
@@ -331,7 +348,7 @@ public class XdcRewardCalculator(IEpochSwitchManager epochSwitchManager,
     {
         foreach ((Address signer, UInt256 reward) in rewardSigners)
         {
-            (BlockReward holderReward, UInt256 foundationWalletReward) = DistributeRewards(signer, reward, foundationWalletAddr);
+            (BlockReward holderReward, UInt256 foundationWalletReward) = DistributeRewards(parentState, signer, reward, foundationWalletAddr, isTieredReward);
             totalFoundationWalletReward += foundationWalletReward;
             totalMintedInEpoch += holderReward.Value + foundationWalletReward;
             rewards.Add(holderReward);

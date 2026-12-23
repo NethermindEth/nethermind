@@ -1,8 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using Nethermind.Core.Collections;
+using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Evm.Tracing;
+using Nethermind.Int256;
 
 namespace Nethermind.Evm;
 
@@ -20,6 +25,32 @@ public partial struct EvmPooledMemory
     private static readonly TraceMemory EmptyTraceMemory = new(0, default);
 
     internal static partial bool IsSwizzled => false;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal ReadOnlyMemory<byte> LoadInitCodeAfterGas(in UInt256 location, in UInt256 length, out byte[]? executionBuffer)
+    {
+        executionBuffer = null;
+        if (length.IsZero) return default;
+
+        Debug.Assert(location.IsUint64);
+        Debug.Assert(length.IsUint64);
+        PrepareAccessAfterGas(location.u0 + length.u0);
+        int offset = TruncateToInt32(location.u0);
+        int count = TruncateToInt32(length.u0);
+        if (_memory is { } pooled) return new ReadOnlyMemory<byte>(pooled, offset, count);
+
+        executionBuffer = CodeInfo.CreatePaddedCode(GetInlineSpan().Slice(offset, count));
+        return new ReadOnlyMemory<byte>(executionBuffer, 0, count);
+    }
+
+    /// <summary>
+    /// Returns the first of the <paramref name="length"/> bytes at <paramref name="offset"/> when all of them lie inside both
+    /// the active and the initialized memory, or a null reference when they do not.
+    /// </summary>
+    /// <param name="offset">The start, which the caller must keep at most <see cref="uint.MaxValue"/>, as for <see cref="GetActiveInitializedByte"/>.</param>
+    /// <param name="length">The length, which the caller must keep at most <see cref="uint.MaxValue"/> as well.</param>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal ref byte GetActiveInitializedRange(ulong offset, ulong length) => ref GetActiveInitialized(offset, length);
 
     private static byte[] RentLarge(int minLength, out ulong initializedSize)
     {

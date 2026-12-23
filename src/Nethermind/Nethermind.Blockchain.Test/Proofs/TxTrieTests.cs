@@ -31,7 +31,7 @@ public class TxTrieTests(bool useEip2718)
 {
     private readonly IReleaseSpec _releaseSpec = useEip2718 ? Berlin.Instance : MuirGlacier.Instance;
 
-    private static readonly int[] MultiBlockLengths = [31, 100, 132, 133, 134, 135, 261, 262, 263, 264, 300, 1000, 2164, 2165, 8192];
+    private static readonly int[] MultiBlockLengths = [1, 20, 31, 32, 100, 124, 125, 132, 133, 134, 135, 261, 262, 263, 264, 300, 1000, 2164, 2165, 8192];
 
     private static readonly int[] RootCounts = [0, 1, 2, 7, 8, 9, 15, 16, 17, 18, 19, 20, 21, 22, 23, 31, 32, 33, 63, 64, 65, 79, 80, 81, 127, 128, 129, 143, 144, 145, 255, 256, 257, 271, 272, 273, 4096];
 
@@ -205,6 +205,7 @@ public class TxTrieTests(bool useEip2718)
     private readonly struct TestValueEncoder(bool multiBlock, int[]? lengthCalls = null, int? reportedLength = null) : IndexedTrieRoot.IValueEncoder<byte[]>
     {
         public IndexedTrieRoot.LeafBatching Batching => multiBlock ? IndexedTrieRoot.LeafBatching.MultiBlock : IndexedTrieRoot.LeafBatching.Encoded;
+        public void PreparePositions(ReadOnlySpan<byte[]> items, int start, int end) { }
         public ReadOnlySpan<byte> GetEncodedValue(byte[] item) => multiBlock ? default : item;
         public int GetLength(byte[] item)
         {
@@ -229,13 +230,26 @@ public class TxTrieTests(bool useEip2718)
             transactions[i] = transaction;
         }
 
+        bool compareProofs = count is > 0 and <= 273;
         using TrackingCappedArrayPool pool = new();
-        Hash256 expected = new TxTrie(transactions, bufferPool: pool, canBeParallel: false).RootHash;
+        TxTrie expectedTrie = new(transactions, canBuildProof: compareProofs, bufferPool: pool, canBeParallel: false);
+        Hash256 expected = expectedTrie.RootHash;
         using (Assert.EnterMultipleScope())
         {
             Assert.That(TxTrie.CalculateRoot(transactions), Is.EqualTo(expected));
             Assert.That(TxTrie.CalculateRoot(transactions, canBeParallel: false), Is.EqualTo(expected));
             Assert.That(TxTrie.CalculateRoot(encoded), Is.EqualTo(expected));
+            if (count == 0)
+            {
+                Assert.That(TxTrie.CalculateProof(transactions, 0), Is.Empty);
+            }
+            else if (compareProofs)
+            {
+                foreach (int index in (ReadOnlySpan<int>)[0, count / 2, count - 1])
+                {
+                    Assert.That(TxTrie.CalculateProof(transactions, index), Is.EqualTo(expectedTrie.BuildProof(index)), $"proof nodes at {index}");
+                }
+            }
         }
         if (count > 0) VerifyProof(TxTrie.CalculateProof(transactions, count / 2), TxTrie.CalculateRoot(transactions));
     }
@@ -450,9 +464,16 @@ public class TxTrieCodecTests
         Transaction[] transactions = new Transaction[count];
         Array.Fill(transactions, Build.A.Transaction.WithType(decoder.Type).TestObject);
         using TrackingCappedArrayPool pool = new();
-        Hash256 expected = new TxTrie(transactions, bufferPool: pool, canBeParallel: false).RootHash;
+        TxTrie expectedTrie = new(transactions, canBuildProof: true, bufferPool: pool, canBeParallel: false);
 
-        Assert.That(TxTrie.CalculateRoot(transactions, canBeParallel), Is.EqualTo(expected));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(TxTrie.CalculateRoot(transactions, canBeParallel), Is.EqualTo(expectedTrie.RootHash));
+            if (canBeParallel)
+            {
+                Assert.That(TxTrie.CalculateProof(transactions, count - 1), Is.EqualTo(expectedTrie.BuildProof(count - 1)));
+            }
+        }
     }
 
     [Test]

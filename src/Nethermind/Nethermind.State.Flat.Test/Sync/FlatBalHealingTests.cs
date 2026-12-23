@@ -17,6 +17,7 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.Db;
 using Nethermind.Int256;
 using Nethermind.Logging;
+using Nethermind.State.Flat.Migration;
 using Nethermind.State.Flat.Persistence;
 using Nethermind.State.Flat.Persistence.TrieNodeLog;
 using Nethermind.State.Flat.Sync;
@@ -570,6 +571,27 @@ public class FlatBalHealingTests
     }
 
     [Test]
+    public async Task Apply_aborts_write_batch_when_chunk_commit_faults()
+    {
+        SeedInitialState(Acc(TestItem.AddressA, 100), Acc(TestItem.AddressB, 200));
+        _codeDb.WriteFunc = static (_, _) => throw new InvalidOperationException("code write failed");
+
+        BlockHeader firstPivot = Pivot(10, TestItem.KeccakA);
+        BlockHeader lastPivot = SetupBlock(firstPivot, TestItem.KeccakB, Bal(
+            Build.An.AccountChanges.WithAddress(TestItem.AddressA).WithBalanceChanges(new BalanceChange(0, 150)).TestObject,
+            Build.An.AccountChanges.WithAddress(TestItem.AddressB).WithNonceChanges(new NonceChange(0, 1)).WithCodeChanges(new CodeChange(0, DeployedCode)).TestObject));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => RunOnce(_healing, firstPivot, lastPivot, [], default));
+
+        using IPersistence.IPersistenceReader reader = _persistence.CreateReader(ReaderFlags.Sync);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reader.GetAccount(TestItem.AddressA)!.Balance, Is.EqualTo((UInt256)100), "earlier account write in the faulted batch was aborted");
+            _syncStore.DidNotReceive().FinalizeSync(Arg.Any<BlockHeader>());
+        }
+    }
+
+    [Test]
     public async Task Apply_propagates_cancellation()
     {
         SeedInitialState(Acc(TestItem.AddressA, 100));
@@ -670,6 +692,267 @@ public class FlatBalHealingTests
         }
 
         Assert.That(_healing.Reassemble(updatedStorages, default), Is.EqualTo(BuildRoot(state)));
+    }
+
+    [Test]
+    public async Task Apply_prefetches_unique_changed_accounts_and_skips_read_only_accounts()
+    {
+        SeedInitialState(Acc(TestItem.AddressA, 100), Acc(TestItem.AddressB, 200), Acc(TestItem.AddressC, 300));
+        Hash256 expected = BuildRoot(Acc(TestItem.AddressA, 175), Acc(TestItem.AddressB, 250), Acc(TestItem.AddressC, 300));
+
+        BlockHeader firstPivot = Pivot(10, TestItem.KeccakA);
+        BlockHeader block1 = SetupBlock(firstPivot, TestItem.KeccakA, Bal(
+            Build.An.AccountChanges.WithAddress(TestItem.AddressA).WithBalanceChanges(new BalanceChange(0, 125)).TestObject,
+            Build.An.AccountChanges.WithAddress(TestItem.AddressC).WithStorageReads(1).TestObject));
+        BlockHeader lastPivot = SetupBlock(block1, expected, Bal(
+            Build.An.AccountChanges.WithAddress(TestItem.AddressA).WithBalanceChanges(new BalanceChange(0, 175)).TestObject,
+            Build.An.AccountChanges.WithAddress(TestItem.AddressB).WithBalanceChanges(new BalanceChange(0, 250)).TestObject));
+
+        PrefetchRecordingPersistence recording = new(_persistence);
+        FlatBalHealing healing = CreateHealing(recording, _codeDb);
+
+        bool result = await RunOnce(healing, firstPivot, lastPivot, [], default);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.True);
+            Assert.That(recording.PrefetchedAccounts, Is.EquivalentTo(new[] { TestItem.AddressA, TestItem.AddressB }));
+            Assert.That(recording.PrefetchedAccounts, Has.Count.EqualTo(2), "duplicate changed addresses across the chunk are prefetched once");
+            Assert.That(recording.PrefetchedSlots, Is.Empty);
+        }
+    }
+
+    [Test]
+    public async Task Heals_large_multi_contract_chunk_in_parallel()
+    {
+        const int accountCount = 160;
+        const int contractCount = 6;
+        const int slotsPerContract = 80;
+
+        AccountSpec[] initialSpecs = new AccountSpec[accountCount];
+        AccountSpec[] finalSpecs = new AccountSpec[accountCount];
+        Hash256[] updatedStorages = new Hash256[contractCount];
+        ReadOnlyAccountChanges[] balChanges = new ReadOnlyAccountChanges[accountCount];
+
+        for (int i = 0; i < accountCount; i++)
+        {
+            Address address = Address.FromNumber((UInt256)(i + 1));
+            if (i < contractCount)
+            {
+                updatedStorages[i] = StorageOf(address);
+                Slot[] initialSlots = new Slot[slotsPerContract];
+                List<Slot> finalSlots = [with(slotsPerContract)];
+                AccountChangesBuilder changesBuilder = Build.An.AccountChanges.WithAddress(address)
+                    .WithNonceChanges(new NonceChange(0, 2));
+
+                for (int s = 0; s < slotsPerContract; s++)
+                {
+                    UInt256 slotKey = (UInt256)(s + 1);
+                    initialSlots[s] = new Slot(slotKey, [(byte)(s + 1)]);
+                    UInt256 newVal = (s % 4 == 0) ? UInt256.Zero : (UInt256)(1000 + i * 100 + s);
+                    changesBuilder.WithStorageChanges(slotKey, new StorageChange(0, newVal));
+                    if (!newVal.IsZero)
+                    {
+                        finalSlots.Add(new Slot(slotKey, newVal.ToBigEndian().SkipWhile(static b => b == 0).ToArray()));
+                    }
+                }
+
+                initialSpecs[i] = Acc(address, (UInt256)(100 + i), nonce: 1, slots: initialSlots);
+                finalSpecs[i] = Acc(address, (UInt256)(100 + i), nonce: 2, slots: finalSlots.ToArray());
+                balChanges[i] = changesBuilder.TestObject;
+            }
+            else
+            {
+                UInt256 newBalance = (UInt256)(500 + i);
+                initialSpecs[i] = Acc(address, (UInt256)(100 + i));
+                finalSpecs[i] = Acc(address, newBalance);
+                balChanges[i] = Build.An.AccountChanges.WithAddress(address)
+                    .WithBalanceChanges(new BalanceChange(0, newBalance)).TestObject;
+            }
+        }
+
+        SeedInitialState(initialSpecs);
+        using SnapshotableMemColumnsDb<FlatDbColumns> expectedDb = new();
+        RocksDbPersistence expectedPersistence = new(expectedDb, LimboLogs.Instance, NullTrieNodeLog.Instance);
+        Hash256 initialRoot = CommitState(expectedPersistence, initialSpecs);
+        Hash256 expectedRoot = ApplySpecsSerially(expectedPersistence, initialRoot, finalSpecs, slotsPerContract);
+
+        BlockHeader firstPivot = Pivot(0, TestItem.KeccakA);
+        BlockHeader lastPivot = SetupBlock(firstPivot, expectedRoot, Bal(balChanges));
+
+        bool result = await RunOnce(_healing, firstPivot, lastPivot, updatedStorages, default);
+
+        Assert.That(result, Is.True);
+        AssertColumnsEqual(expectedDb, Enum.GetValues<FlatDbColumns>());
+    }
+
+    private static long _uncachedSlotSalt;
+
+    [Test]
+    public async Task Heals_bulk_storage_writes_with_uncached_slot_keys([Values(17, 19, 65)] int uncachedSlotCount)
+    {
+        ulong salt = (ulong)Interlocked.Increment(ref _uncachedSlotSalt);
+        SeedInitialState(Acc(TestItem.AddressA, 100, nonce: 1, slots: [new Slot(1, [0x05]), new Slot(2, [0x06])]));
+
+        AccountChangesBuilder changes = Build.An.AccountChanges
+            .WithAddress(TestItem.AddressA)
+            .WithStorageChanges(1, new StorageChange(0, UInt256.Zero))
+            .WithStorageChanges(2, new StorageChange(0, (UInt256)9));
+
+        List<Slot> finalSlots = [with(uncachedSlotCount + 1), new Slot(2, [0x09])];
+        UInt256[] uncachedKeys = new UInt256[uncachedSlotCount];
+        for (int s = 0; s < uncachedSlotCount; s++)
+        {
+            UInt256 key = new(u0: (ulong)(s + 1), u1: salt, u2: 1, u3: 1);
+            uncachedKeys[s] = key;
+            UInt256 val = s == 0 ? UInt256.Zero : (UInt256)(2000 + s);
+            changes.WithStorageChanges(key, new StorageChange(0, val));
+            if (!val.IsZero)
+            {
+                finalSlots.Add(new Slot(key, val.ToBigEndian().SkipWhile(static b => b == 0).ToArray()));
+            }
+        }
+
+        AccountSpec finalAccount = Acc(TestItem.AddressA, 100, nonce: 1, slots: finalSlots.ToArray());
+        Hash256 expectedRoot = BuildRootWithoutKeyCache(finalAccount);
+        BlockHeader firstPivot = Pivot(0, TestItem.KeccakA);
+        BlockHeader lastPivot = SetupBlock(firstPivot, expectedRoot, Bal(changes.TestObject));
+
+        Assert.That(uncachedKeys.Any(static key => StorageTree.TryGetCachedKey(key, out _, out _)), Is.False, "uncached slot keys must miss KeccakCache before healing");
+
+        bool result = await RunOnce(_healing, firstPivot, lastPivot, [StorageOf(TestItem.AddressA)], default);
+
+        Assert.That(result, Is.True);
+        using SnapshotableMemColumnsDb<FlatDbColumns> expectedDb = new();
+        RocksDbPersistence expectedPersistence = new(expectedDb, LimboLogs.Instance, NullTrieNodeLog.Instance);
+        CommitState(expectedPersistence, [finalAccount]);
+        AssertColumnsEqual(expectedDb, Enum.GetValues<FlatDbColumns>());
+    }
+
+    private static Hash256 BuildRootWithoutKeyCache(params AccountSpec[] accounts)
+    {
+        using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
+        RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance);
+        using IPersistence.IPersistenceReader reader = persistence.CreateReader(ReaderFlags.Sync);
+        using IPersistence.IWriteBatch batch = persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL);
+        StateTree stateTree = new(new PersistenceTrieStoreAdapter(reader, batch, enableDoubleWriteCheck: false), LimboLogs.Instance);
+        Span<byte> preimage = stackalloc byte[32];
+        foreach (AccountSpec spec in accounts)
+        {
+            Account account = new(spec.Nonce, spec.Balance, Keccak.EmptyTreeHash, spec.Code is { } code ? Keccak.Compute(code) : Keccak.OfAnEmptyString);
+            if (spec.Slots is { Length: > 0 } slots)
+            {
+                StorageTree storage = new(
+                    new PersistenceStorageTrieStoreAdapter(reader, batch, spec.Address.ToAccountPath.ToCommitment(), enableDoubleWriteCheck: false),
+                    LimboLogs.Instance);
+                foreach (Slot slot in slots)
+                {
+                    slot.Key.ToBigEndian(preimage);
+                    storage.Set(ValueKeccak.Compute(preimage), slot.Value);
+                }
+
+                storage.Commit();
+                account = account.WithChangedStorageRoot(storage.RootHash);
+            }
+
+            stateTree.Set(spec.Address, account);
+        }
+
+        stateTree.Commit();
+        return stateTree.RootHash;
+    }
+
+    private static Hash256 ApplySpecsSerially(RocksDbPersistence persistence, Hash256 baseRoot, AccountSpec[] finalSpecs, int slotsPerContract)
+    {
+        using IPersistence.IPersistenceReader reader = persistence.CreateReader(ReaderFlags.Sync);
+        using IPersistence.IWriteBatch batch = persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL);
+        StateTree stateTree = new(new PersistenceTrieStoreAdapter(reader, batch, enableDoubleWriteCheck: false), LimboLogs.Instance)
+        {
+            RootHash = baseRoot
+        };
+
+        foreach (AccountSpec spec in finalSpecs)
+        {
+            Account prior = reader.GetAccount(spec.Address)!;
+            Account account = new(spec.Nonce, spec.Balance, prior.StorageRoot, prior.CodeHash);
+            if (spec.Slots.Length > 0)
+            {
+                StorageTree storage = new(
+                    new PersistenceStorageTrieStoreAdapter(reader, batch, spec.Address.ToAccountPath.ToCommitment(), enableDoubleWriteCheck: false),
+                    prior.StorageRoot,
+                    LimboLogs.Instance);
+                Dictionary<UInt256, byte[]> finalMap = spec.Slots.ToDictionary(static s => s.Key, static s => s.Value);
+                for (int s = 1; s <= slotsPerContract; s++)
+                {
+                    UInt256 key = (UInt256)s;
+                    if (finalMap.TryGetValue(key, out byte[]? val))
+                    {
+                        storage.Set(key, val);
+                        batch.SetStorage(spec.Address, key, BaseFlatPersistence.DecodeSlotValue(val));
+                    }
+                    else
+                    {
+                        storage.Set(key, []);
+                        batch.SetStorage(spec.Address, key, null);
+                    }
+                }
+                storage.Commit(false, WriteFlags.DisableWAL);
+                account = account.WithChangedStorageRoot(storage.RootHash);
+            }
+
+            stateTree.Set(spec.Address, account);
+            batch.SetAccount(spec.Address, account);
+        }
+
+        stateTree.Commit(false, WriteFlags.DisableWAL);
+        return stateTree.RootHash;
+    }
+
+    private sealed class PrefetchRecordingPersistence(IPersistence inner) : IPersistence
+    {
+        public List<Address> PrefetchedAccounts { get; } = [];
+        public List<StorageCell> PrefetchedSlots { get; } = [];
+
+        public IPersistence.IPersistenceReader CreateReader(ReaderFlags flags = ReaderFlags.None) =>
+            new Reader(inner.CreateReader(flags), this);
+
+        public IPersistence.IWriteBatch CreateWriteBatch(in StateId from, in StateId to, WriteFlags flags = WriteFlags.None) =>
+            inner.CreateWriteBatch(from, to, flags);
+
+        public void Flush() => inner.Flush();
+        public void Clear() => inner.Clear();
+
+        private sealed class Reader(IPersistence.IPersistenceReader inner, PrefetchRecordingPersistence owner)
+            : IPersistence.IPersistenceReader, IPersistence.IPrefetchingReader
+        {
+            public bool SupportsPrefetch => true;
+            public StateId CurrentState => inner.CurrentState;
+            public bool IsPreimageMode => inner.IsPreimageMode;
+            public Account? GetAccount(Address address) => inner.GetAccount(address);
+            public bool TryGetSlot(Address address, in UInt256 slot, ref UInt256 outValue) => inner.TryGetSlot(address, slot, ref outValue);
+            public MigrationCursor? GetMigrationCursor() => inner.GetMigrationCursor();
+            public byte[]? GetAccountRaw(in ValueHash256 addrHash) => inner.GetAccountRaw(addrHash);
+            public bool TryGetStorageRaw(in ValueHash256 addrHash, in ValueHash256 slotHash, ref UInt256 value) => inner.TryGetStorageRaw(addrHash, slotHash, ref value);
+            public IPersistence.IFlatIterator CreateAccountIterator(in ValueHash256 startKey, in ValueHash256 endKey) => inner.CreateAccountIterator(startKey, endKey);
+            public IPersistence.IFlatIterator CreateStorageIterator(in ValueHash256 accountKey, in ValueHash256 startSlotKey, in ValueHash256 endSlotKey) => inner.CreateStorageIterator(accountKey, startSlotKey, endSlotKey);
+            public bool TryLoadStateRlp<TArg>(in TreePath path, ReadFlags flags, System.Buffers.ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct => inner.TryLoadStateRlp(path, flags, action, arg);
+            public bool TryLoadStorageRlp<TArg>(Hash256 address, in TreePath path, ReadFlags flags, System.Buffers.ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct => inner.TryLoadStorageRlp(address, path, flags, action, arg);
+            public bool TryLoadStateRlp<TArg>(in TreePath path, in ValueHash256 hash, ReadFlags flags, System.Buffers.ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct => inner.TryLoadStateRlp(path, hash, flags, action, arg);
+            public bool TryLoadStorageRlp<TArg>(in ValueHash256 address, in TreePath path, in ValueHash256 hash, ReadFlags flags, System.Buffers.ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct => inner.TryLoadStorageRlp(address, path, hash, flags, action, arg);
+            public void Dispose() => inner.Dispose();
+
+            public IPersistence.PrefetchColumns PlanPrefetch(Span<Address> accountSamples, Span<StorageCell> slotSamples) =>
+                (accountSamples.IsEmpty ? IPersistence.PrefetchColumns.None : IPersistence.PrefetchColumns.Accounts)
+                | (slotSamples.IsEmpty ? IPersistence.PrefetchColumns.None : IPersistence.PrefetchColumns.Slots);
+
+            public void Prefetch(IPersistence.PrefetchColumns columns, Span<Address> accounts, Span<StorageCell> slots, CancellationToken cancellationToken)
+            {
+                if ((columns & IPersistence.PrefetchColumns.Accounts) != 0) owner.PrefetchedAccounts.AddRange(accounts);
+                if ((columns & IPersistence.PrefetchColumns.Slots) != 0) owner.PrefetchedSlots.AddRange(slots);
+                accounts.Clear();
+                slots.Clear();
+            }
+        }
     }
 
     private static readonly byte[] DeployedCode = [0x60, 0x00, 0x60, 0x01];

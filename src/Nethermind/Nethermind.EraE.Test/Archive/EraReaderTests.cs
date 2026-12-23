@@ -6,9 +6,11 @@ using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
 using Nethermind.EraE.Archive;
+using Nethermind.Int256;
 using AccumulatorCalculator = Nethermind.Era1.AccumulatorCalculator;
 using EraException = Nethermind.Era1.Exceptions.EraException;
 using EraVerificationException = Nethermind.Era1.Exceptions.EraVerificationException;
+using EraValidator = Nethermind.EraE.Proofs.Validator;
 using Nethermind.Core.Specs;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
@@ -20,6 +22,27 @@ namespace Nethermind.EraE.Test.Archive;
 
 internal class EraReaderTests
 {
+    [Test]
+    public async Task VerifyContent_requires_an_accumulator_for_a_pre_merge_epoch([Values] bool useTrustedAccumulator)
+    {
+        using TestEraFile file = await TestEraFile.Create(0, 1);
+        using EraReader reader = new(file.FilePath);
+        ISpecProvider specProvider = Substitute.For<ISpecProvider>();
+        EraValidator? validator = null;
+        if (useTrustedAccumulator)
+        {
+            validator = new EraValidator(specProvider, [TestItem.KeccakA.ValueHash256], null, null);
+        }
+        else
+        {
+            specProvider.MergeBlockNumber.Returns(new ForkActivation(1));
+        }
+
+        Assert.That(
+            () => reader.VerifyContent(specProvider, Substitute.For<IBlockValidator>(), validator: validator),
+            Throws.TypeOf<EraVerificationException>().With.Message.Contains("Missing AccumulatorRoot"));
+    }
+
     [Test, NonParallelizable]
     public async Task VerifyContent_returns_transactions_when_validation_fails([Values] bool throwFromValidator)
     {
@@ -72,16 +95,6 @@ internal class EraReaderTests
             (Block block, _) = await sut.GetBlockByNumber(i);
             Assert.That(block.Number, Is.EqualTo(i));
         }
-    }
-
-    [Test]
-    public async Task GetBlockByNumber_InPreMergeEpoch_TotalDifficultyIsRestored()
-    {
-        using TestEraFile file = await TestEraFile.Create(preMergeCount: 3, postMergeCount: 0);
-        using EraReader sut = new(file.FilePath);
-
-        (Block block, _) = await sut.GetBlockByNumber(2UL);
-        Assert.That(block.TotalDifficulty, Is.EqualTo(file.Contents[2].Block.TotalDifficulty));
     }
 
     [Test]
@@ -165,14 +178,42 @@ internal class EraReaderTests
     [Test]
     public async Task VerifyContent_InTransitionEpoch_AccumulatorCoversOnlyPreMergeBlocks()
     {
-        using TestEraFile file = await TestEraFile.Create(preMergeCount: 2, postMergeCount: 2);
+        TestSpecProvider specProvider = new(Frontier.Instance) { TerminalTotalDifficulty = 2 * BlockHeaderBuilder.DefaultDifficulty };
+        using TestEraFile file = await TestEraFile.Create(preMergeCount: 2, postMergeCount: 2, specProvider);
 
         ValueHash256 expectedRoot = ComputeAccumulatorRoot(file.Contents.Where(c => !c.Block.Header.IsPostMerge));
 
         using EraReader sut = new(file.FilePath);
-        ValueHash256 verifiedRoot = await sut.VerifyContent(MainnetSpecProvider.Instance, Always.Valid);
+        ValueHash256 verifiedRoot = await sut.VerifyContent(specProvider, Always.Valid);
 
         Assert.That(verifiedRoot, Is.EqualTo(expectedRoot), "transition epoch accumulator must only cover pre-merge blocks");
+    }
+
+    [Test]
+    public async Task VerifyContent_rejects_pre_merge_blocks_after_the_post_merge_tail()
+    {
+        TestSpecProvider specProvider = new(Frontier.Instance) { TerminalTotalDifficulty = 2 * BlockHeaderBuilder.DefaultDifficulty };
+        using TestEraFile file = await TestEraFile.Create(preMergeCount: 2, postMergeCount: 2, specProvider, trailingPreMergeCount: 1);
+        using EraReader sut = new(file.FilePath);
+
+        Assert.That(async () => await sut.VerifyContent(specProvider, Always.Valid),
+            Throws.TypeOf<EraVerificationException>().With.Message.Contains("follows a post-merge block"));
+    }
+
+    [TestCase(false, 3, TestName = "Zero-difficulty blocks after a block below the terminal total difficulty")]
+    [TestCase(false, null, TestName = "Zero-difficulty blocks without a terminal total difficulty")]
+    [TestCase(true, 2, TestName = "Zero-difficulty blocks in front of the pre-merge blocks")]
+    public async Task VerifyContent_rejects_zero_difficulty_blocks_outside_the_post_merge_tail(bool postMergeFirst, int? terminalBlocks)
+    {
+        TestSpecProvider specProvider = new(Frontier.Instance)
+        {
+            TerminalTotalDifficulty = terminalBlocks is { } count ? (ulong)count * BlockHeaderBuilder.DefaultDifficulty : null
+        };
+        using TestEraFile file = await TestEraFile.Create(preMergeCount: 2, postMergeCount: 2, specProvider, postMergeFirst: postMergeFirst);
+        using EraReader sut = new(file.FilePath);
+
+        Assert.That(async () => await sut.VerifyContent(specProvider, Always.Valid),
+            Throws.TypeOf<EraVerificationException>().With.Message.Contains("does not follow the terminal block"));
     }
 
     [Test]
@@ -218,8 +259,12 @@ internal class EraReaderTests
     private static ValueHash256 ComputeAccumulatorRoot(IEnumerable<(Block Block, TxReceipt[] Receipts)> contents)
     {
         using AccumulatorCalculator calculator = new();
+        UInt256 totalDifficulty = UInt256.Zero;
         foreach ((Block block, _) in contents)
-            calculator.Add(block.Hash!, block.TotalDifficulty!.Value);
+        {
+            totalDifficulty += BlockHeaderBuilder.DefaultDifficulty;
+            calculator.Add(block.Hash!, totalDifficulty);
+        }
         return calculator.ComputeRoot();
     }
 }

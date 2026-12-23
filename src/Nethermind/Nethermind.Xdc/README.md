@@ -13,6 +13,25 @@ Everything ships as two Autofac-based consensus plugins, selected by `sealEngine
 `XdcSubnetModule` derives from `XdcModule` and only overrides what differs, so the two share nearly the whole
 stack (see [Subnets](#subnets)).
 
+> [!IMPORTANT]
+> **XDPoS 2.0 (V2/HotStuff) only.** V1 consensus is not supported and pre-V2 state is not available. `switchBlock`
+> (80,370,000 on mainnet, 56,828,700 on Apothem) is the last V1 block; V2 starts at `switchBlock + 1`.
+>
+> - V1 blocks cannot be executed, so the bundled mainnet and Apothem profiles skip V1 execution by fast-syncing from
+>   a pivot above `switchBlock` (`xdc_archive.json` pins `PivotNumber` 80,370,001). A subnet with `switchBlock = 0`
+>   has no V1 blocks to skip. See [Synchronisation](#synchronisation).
+> - Below `switchBlock` a synced node holds headers from genesis, bodies, receipts and logs only from
+>   `AncientBodiesBarrier`/`AncientReceiptsBarrier` (80,368,000 on mainnet, 56,828,700 on Apothem), and state only
+>   from the sync pivot.
+> - V1-era consensus RPCs fail explicitly. `XDPoS_calculateBlockInfoByV1EpochNum` always fails with
+>   `V1 epoch is not supported`, and so do `XDPoS_getBlockInfoByEpochNum`, `eth_getCandidates` and
+>   `eth_getCandidateStatus` for an epoch below `switchEpoch`. `XDPoS_getSnapshot*`, `XDPoS_getSigners*`,
+>   `eth_getBlockSignersBy*` and `eth_getBlockFinalityBy*` fail with `Unsupported block version : V1` below
+>   `switchBlock`, except at genesis, where `eth_getBlockSignersBy*` returns `[]` and `eth_getBlockFinalityBy*`
+>   returns `0`. See [JSON-RPC](#json-rpc).
+>
+> Route V1-era consensus and history queries to an XDPoSChain node.
+
 ## Table of contents
 
 1. [Module layout](#module-layout)
@@ -321,8 +340,8 @@ a node catching up does not flood the pool replaying old ones.
 | `IsSelfMined` | Local flag used as the last fork-choice tie-break |
 
 `ExtraData` for a V2 block is a consensus-version byte followed by RLP-encoded
-[`ExtraFieldsV2`](Types/ExtraFieldsV2.cs) — `{ BlockRound, QuorumCert }`. Headers below `SwitchBlock` keep the
-V1 clique-style layout: 32-byte vanity, packed signer list, 65-byte seal.
+[`ExtraFieldsV2`](Types/ExtraFieldsV2.cs) — `{ BlockRound, QuorumCert }`. Headers up to and including `SwitchBlock`
+keep the V1 clique-style layout: 32-byte vanity, packed signer list, 65-byte seal.
 
 Other header invariants: uncles must be empty ([`MustBeEmptyUnclesValidator`](MustBeEmptyUnclesValidator.cs)),
 difficulty is always 1, `MixHash` is zero, and on epoch-switch blocks the vote nonce must be zero.
@@ -382,8 +401,32 @@ those blocks. XDC therefore rebuilds them as part of state sync:
   reachable epoch switch and the pivot.
 - [`XdcStateSyncPivot`](XdcStateSyncPivot.cs) walks those gap blocks as intermediate sync targets, storing each
   snapshot as its state becomes available, before finalising on the real pivot.
+- On a subnet, [`SubnetStateSyncSnapshotManager`](SubnetStateSyncSnapshotManager.cs) takes each gap snapshot's
+  penalties from the header after the gap block, as recomputing them needs block bodies below the pivot. Its
+  candidates are still read in stake order from the gap state, since their order picks the masternodes and the
+  header's order isn't validated. This is why a subnet's pivot must not be a gap block (see
+  [Setting up a subnet](#setting-up-a-subnet)).
 - [`XdcBeaconSyncStrategy`](XdcBeaconSyncStrategy.cs) neutralises the merge/beacon code paths and reports the
-  configured pivot as the sync target.
+  configured pivot as the sync target. Once the pivot state is synced, it also holds full sync back until old bodies
+  sync has stored the bodies below the pivot that the first epoch rewards read.
+
+### Snap sync and flat storage
+
+On a fresh database (`xdc-testnet` for Apothem):
+
+```sh
+nethermind --config xdc --Sync.SnapSync true --FlatDb.Enabled true
+```
+
+Requires a snap-capable peer with `Sync.SnapServingEnabled`, HalfPath or flat storage, and retained states
+covering all gap blocks and the pivot throughout sync. Increase `Sync.SnapServingMaxDepth` and retention
+(`Pruning.PruningBoundary` for HalfPath, `FlatDb.MinReorgDepth` for flat); the default 128-block snap window is
+too short. Larger windows cannot recover pruned states. Set matching `Sync.PivotNumber`, `Sync.PivotHash` and
+`Sync.PivotTotalDifficulty` for a recent canonical pivot.
+
+Gap states require full trie verification even with `Sync.VerifyTrieOnStateSyncFinished=false`, which can be
+slow for large states. Flat storage cannot serve legacy `GetNodeData` requests from XDPoSChain peers, so bundled
+XDC profiles keep it disabled.
 
 ---
 
@@ -425,12 +468,18 @@ value, and forces blob base fee to zero, since XDC enables the `BLOBBASEFEE` opc
 ### Gas limit and base fee
 
 - [`XdcGasLimitCalculator`](XdcGasLimitCalculator.cs) uses a fixed target (`TargetBlockGasLimit`, default
-  420,000,000) until `DynamicGasLimitBlock`, after which the standard target-adjusted calculator applies.
-- [`XdcBaseFeeCalculator`](XdcBaseFeeCalculator.cs) returns a constant **12.5 gwei** base fee when EIP-1559 is
-  enabled, mirroring the reference client.
+  420,000,000) until `DynamicGasLimitBlock`. After genesis, each step towards the target must satisfy the parent gas limit bound.
+  Before the fork, coordinate the same target across producers. A producer that uses a different fixed ceiling
+  can build an invalid successor after the gas limit moves towards another target.
+  From the fork onwards, an unset target keeps the parent limit. Callers can override the target, but the XDC
+  producer uses the configured value. The genesis exception for applying the raw target ends at the fork.
+- [`XdcBaseFeeCalculator`](XdcBaseFeeCalculator.cs) returns a fixed base fee when EIP-1559 is enabled, mirroring
+  the reference client: **12.5 gwei**, or **625 gwei** from `Gas2500xBlock`.
 
 ### Transaction pool
 
+- [`FreeSpecialTransactionFilter`](TxPool/FreeSpecialTransactionFilter.cs) marks the fee-exempt transactions
+  free before hashing, so a full pool admits them instead of rejecting them as underpriced.
 - [`SignTransactionFilter`](TxPool/SignTransactionFilter.cs) accepts fee-exempt transactions only from current
   epoch candidates, and only when the signed block is recent.
 - [`BlackListedAddressFilter`](TxPool/BlackListedAddressFilter.cs) rejects transactions with a blacklisted
@@ -443,6 +492,8 @@ value, and forces blob base fee to zero, since XDC enables the `BLOBBASEFEE` opc
   through them.
 - [`XdcTransactionComparerProvider`](TxPool/XdcTransactionComparerProvider.cs) orders the pool with XDC's
   fee semantics.
+- [`XdcTxSender`](XdcTxSender.cs) refuses the fee-exempt transactions sent over JSON-RPC, with the reference
+  client's message. The node's own [`SignTransactionManager`](SignTransactionManager.cs) submits straight to the pool.
 
 ---
 
@@ -477,7 +528,7 @@ The methods are named `XDPoS_*`, but the module is registered as `Xdc` — that 
 | `XDPoS_getSnapshotAtHash(hash)` | Candidate snapshot at a block hash |
 | `XDPoS_getSigners(block)` | Authorised signers at a block number |
 | `XDPoS_getSignersAtHash(hash)` | Authorised signers at a block hash |
-| `XDPoS_getMasternodesByNumber(block)` | Masternodes, standby nodes and penalties at a block |
+| `XDPoS_getMasternodesByNumber(block)` | Masternodes, standby nodes and penalties at a block; once the tiered reward fork is active, also the protector and observer tiers, each tier present only when it has nodes |
 | `XDPoS_getLatestPoolStatus()` | Current vote pool and timeout pool, keyed by pool key |
 | `XDPoS_getV2BlockByNumber(block)` | V2 block info: round, QC, committed status |
 | `XDPoS_getV2BlockByHash(hash)` | Same, by hash |
@@ -486,8 +537,8 @@ The methods are named `XDPoS_*`, but the module is registered as `Xdc` — that 
 | `XDPoS_getRewardByAccount(account, begin, end)` | Rewards paid to an account across a block range |
 | `XDPoS_getEpochNumbersBetween(begin, end)` | Epoch numbers spanned by a block range |
 | `XDPoS_getBlockInfoByV2EpochNum(epoch)` | Epoch-switch block for a V2 epoch |
-| `XDPoS_calculateBlockInfoByV1EpochNum(epoch)` | Epoch-switch block for a V1 epoch |
-| `XDPoS_getBlockInfoByEpochNum(epoch)` | Epoch-switch block, V1 or V2 |
+| `XDPoS_calculateBlockInfoByV1EpochNum(epoch)` | Always fails: V1 epochs are not supported |
+| `XDPoS_getBlockInfoByEpochNum(epoch)` | Epoch-switch block (V2 epochs only) |
 
 On XDC chains a block number argument given as a plain string also accepts the `committed` tag, an alias for
 `finalized`: the latest block committed by the three-chain rule. Of the methods above, `XDPoS_getMasternodesByNumber`,
@@ -502,6 +553,11 @@ is not accepted by the log filter bounds of `eth_getLogs` and `eth_newFilter`, b
 | `eth_getOwnerByCoinbase(coinbase, block)` | Masternode owner for a coinbase address |
 | `eth_getRewardByHash(blockHash)` | Epoch reward breakdown for an epoch-switch block |
 | `eth_getTransactionAndReceiptProof(txHash)` | Merkle proofs for a transaction and its receipt |
+
+`eth_getTransactionAndReceiptProof` returns as `receiptRoot` the root of the trie its receipt proof is built from, as
+the reference client does. That trie holds each receipt with its transaction's type, while the header's `receiptsRoot`
+holds a sign transaction's receipt as a legacy receipt. In a block with a typed sign transaction the two roots
+therefore differ, for every transaction in the block, and the proof verifies against `receiptRoot` only.
 
 ---
 
@@ -522,7 +578,7 @@ on the block number *and* the consensus round.
 | --- | --- | --- |
 | `epoch` | blocks | Epoch length; also the modulus for leader rotation. `900` on mainnet and Apothem |
 | `gap` | blocks | Distance before an epoch start at which the candidate snapshot is taken. `450` |
-| `switchBlock` | block | First V2 block; below it, V1 (clique-style) rules apply |
+| `switchBlock` | block | Last V1 block; up to it, V1 (clique-style) rules apply, and V2 starts at `switchBlock + 1` |
 | `switchEpoch` | epoch | Epoch number corresponding to `switchBlock`, used to number V2 epochs |
 | `reward` | XDC | Per-epoch reward pool used before `TIPUpgradeReward` |
 | `foundationWalletAddr` | address | Receives 10% of every signer reward |
@@ -530,6 +586,7 @@ on the block number *and* the consensus round.
 | `blockSignerContract` | address | Target of signing transactions |
 | `randomizeSMCBinary` | address | Randomize contract; fee-exempt |
 | `XDCXAddressBinary`, `XDCXLendingAddressBinary`, `XDCXLendingFinalizedTradeAddressBinary`, `tradingStateAddressBinary` | address | DEX/lending contracts with special transaction handling |
+| `trc21IssuerSMC`, `xdcxListingSMC`, `relayerRegistrationSMC`, `lendingRegistrationSMC` | address | Registration contracts reported by `XDPoS_networkInformation`; the zero address when unset |
 | `MergeSignRange` | blocks | Only blocks at multiples of this height are signed and counted for rewards. `15` |
 | `RangeReturnSigner` | blocks | Comeback scan window before `TIPUpgradePenalty`. `150` |
 | `genesisMasternodes` | address[] | Initial committee; parsed from genesis `extraData` when `switchBlock == 0` |
@@ -546,7 +603,16 @@ on the block number *and* the consensus round.
 | `BlackListHFNumber` | Blacklist enforcement |
 | `TIPUpgradeReward` | Fixed-rate masternode/protector/observer rewards and minted-record accounting |
 | `TIPUpgradePenalty` | New penalty comeback rules (`LimitPenaltyEpoch`, `MinimumSigningTx`) |
-| `DynamicGasLimitBlock` | Target-adjusted gas limit instead of the fixed target |
+| `DynamicGasLimitBlock` | Keep the parent gas limit when the target is unset and allow caller overrides |
+| `Gas50xBlock` | Transaction pool gas price floor raised 50×, from 0.25 to 12.5 gwei |
+| `Gas2500xBlock` | Gas price floor and base fee raised to 2500× the default, 625 gwei |
+| `TIPProportionalReward` | Signers paid in proportion to the sign slots they signed; enables the per-role reward tiers |
+
+Standard Ethereum forks use the usual `eip*Transition` parameters, set to the reference client's gates: the Berlin and
+Shanghai EIPs it ties to EIP-1559 activate at `eip1559Transition`, and Prague (EIP-2028, 2537, 2935, 7623, 7702) at
+its `PragueBlock`, scheduled on Apothem only. Typed transactions follow their own EIP: access-list transactions are
+accepted from `eip2930Transition` and dynamic-fee transactions from `eip1559Transition`; there is no
+`eip2718Transition`.
 
 ### `v2Configs` — round-scoped parameters
 
@@ -594,6 +660,7 @@ Example — mainnet's current entry:
 | Block production | [`XdcSubnetBlockProducer`](XdcSubnetBlockProducer.cs) | Subnet header fields |
 | Epoch switching | [`SubnetEpochSwitchManager`](SubnetEpochSwitchManager.cs) | Epoch numbering without the V1 era |
 | Snapshots | [`SubnetSnapshotManager`](SubnetSnapshotManager.cs) / [`SubnetSnapshot`](Types/SubnetSnapshot.cs) | Snapshots also carry `NextEpochPenalties` |
+| State-sync snapshots | [`SubnetStateSyncSnapshotManager`](SubnetStateSyncSnapshotManager.cs) | Gap snapshot penalties come from the header after the gap block |
 | Masternodes | [`SubnetMasternodesCalculator`](SubnetMasternodesCalculator.cs) | Penalties come from the snapshot, not recomputed |
 | Penalties | [`SubnetPenaltyHandler`](SubnetPenaltyHandler.cs) | Penalties are supplied by the snapshot |
 | Seal validation | [`XdcSubnetSealValidator`](XdcSubnetSealValidator.cs) | Subnet header/seal shape |
@@ -773,6 +840,8 @@ dotnet run --project src/Nethermind/Nethermind.Runner -c release -- --config ./x
   and nothing else, so a Go node pointed at it never finishes state sync. The first switch selects the
   patricia trie store, the second makes its nodes hash-keyed; `StateDbKeyScheme` applies only to a new
   database, so changing either on a node that already has state means resyncing it.
+- With `FastSync`, `Sync.PivotNumber` must not be a gap block (`number % epoch == epoch - gap`): that block's
+  snapshot takes its penalties from the header after it, which is above the pivot, so sync stops with an error.
 - A relative `ChainSpecPath` resolves against the executable's directory, so either drop the chainspec into
   the build output's `chainspec/` folder or give an absolute path. Embedded chainspecs are probed before the
   filesystem — even for an absolute path — so give the file a name that doesn't collide with a shipped one

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Text.Json.Serialization;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
@@ -9,6 +10,7 @@ using Nethermind.Int256;
 
 namespace Nethermind.Evm;
 
+[JsonConverter(typeof(BlockOverrideConverter))]
 public class BlockOverride
 {
     public ulong? Number { get; set; }
@@ -54,8 +56,12 @@ public class BlockOverride
             result.GasLimit = GasLimit.Value;
         }
 
-        if (Number is not null)
+        if (Number is not null && Number.Value != result.Number)
+        {
+            // The base block's ParentHash would make EIP-2935 write it into the wrong slot (number - 1).
+            result.ParentHash = null;
             result.Number = Number.Value;
+        }
         if (FeeRecipient is not null)
         {
             // Set Author as well because GasBeneficiary = Author ?? Beneficiary.

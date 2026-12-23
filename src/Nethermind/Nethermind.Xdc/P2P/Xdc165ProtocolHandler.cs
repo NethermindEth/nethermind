@@ -37,7 +37,8 @@ internal class Xdc165ProtocolHandler(
     IGossipPolicy gossipPolicy,
     IForkInfo forkInfo,
     ILogManager logManager,
-    ITxGossipPolicy? transactionsGossipPolicy = null) : Eth65ProtocolHandler(session, serializer, nodeStatsManager, syncServer, backgroundTaskScheduler, txPool, gossipPolicy, forkInfo, logManager, transactionsGossipPolicy), IStaticProtocolInfo, IXdcConsensusPeer
+    ITxGossipPolicy? transactionsGossipPolicy = null,
+    TimeProvider? timeProvider = null) : Eth65ProtocolHandler(session, serializer, nodeStatsManager, syncServer, backgroundTaskScheduler, txPool, gossipPolicy, forkInfo, logManager, transactionsGossipPolicy, timeProvider), IStaticProtocolInfo, IXdcConsensusPeer
 {
     private readonly XdcConsensusMessageHandler _consensusMessages = consensusMessages.ForSession(session);
 
@@ -80,7 +81,7 @@ internal class Xdc165ProtocolHandler(
     protected override void Handle(NewPooledTransactionHashesMessage msg) =>
         RequestPooledTransactions<XdcGetPooledTransactionsMessage>(msg.Hashes);
 
-    protected override PooledTransactionsMessage CreatePooledTransactionsMessage(IOwnedReadOnlyList<Transaction> transactions) =>
+    protected override PooledTransactionsMessage CreatePooledTransactionsMessage(IOwnedReadOnlyList<MempoolTransaction> transactions) =>
         new XdcPooledTransactionsMessage(transactions);
 
     protected override NewPooledTransactionHashesMessage CreateAnnouncementMessage(IOwnedReadOnlyList<Hash256> hashes) =>

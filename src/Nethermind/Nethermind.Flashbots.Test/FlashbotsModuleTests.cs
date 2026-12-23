@@ -11,6 +11,7 @@ using Nethermind.Core.Container;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Crypto;
 using Nethermind.Evm;
 using Nethermind.Facade;
 using Nethermind.Flashbots.Data;
@@ -110,6 +111,40 @@ public partial class FlashbotsModuleTests
     }
 
     [Test]
+    public async Task ValidateBuilderSubmissionV3_KeepsTheVerdictOnARejectedHeaderToItself()
+    {
+        using BaseEngineModuleTests.MergeTestBlockchain chain = await CreateBlockChain(releaseSpec: Cancun.Instance, flashbotsConfig: new FlashbotsConfig { UseBalanceDiffProfit = true });
+        IFlashbotsRpcModule rpc = chain.Container.Resolve<IRpcModuleFactory<IFlashbotsRpcModule>>().Create();
+
+        BlockHeader parent = chain.BlockTree.Head!.Header;
+        Hash256 parentBeaconBlockRoot = TestItem.KeccakE;
+        PayloadAttributes attributes = new()
+        {
+            Timestamp = parent.Timestamp + 12,
+            PrevRandao = TestItem.KeccakA,
+            SuggestedFeeRecipient = TestKeysAndAddress!.TestBuilderAddr,
+            Withdrawals = [],
+            ParentBeaconBlockRoot = parentBeaconBlockRoot
+        };
+        string payloadId = chain.PayloadPreparationService.StartPreparingPayload(parent, attributes)!;
+        GetPayloadV3Result payload = (await chain.EngineRpcModule.engine_getPayloadV3(Bytes.FromHexString(payloadId))).Data!;
+        Block block = payload.ExecutionPayload.TryGetBlock().Data!;
+        // A timestamp equal to the parent's fails header validation, before any execution.
+        block.Header.Timestamp = parent.Timestamp;
+        block.Header.Hash = block.Header.CalculateHash();
+
+        ResultWrapper<FlashbotsResult> result = await rpc.flashbots_validateBuilderSubmissionV3(
+            BuildRequest(block, payload.BlobsBundle, expectedProfit: UInt256.Zero, parentBeaconBlockRoot));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Data.Status, Is.EqualTo(FlashbotsStatus.Invalid));
+            Assert.That(chain.Container.Resolve<IInvalidChainTracker>().IsOnKnownInvalidChain(block.Hash!, out _), Is.False,
+                "the verdict on a submission stays with the handler");
+        }
+    }
+
+    [Test]
     public async Task ValidateBuilderSubmissionV3_DoesNotRunOnAReadOnlyQueryModule()
     {
         FrameOfferProbe probe = new();
@@ -198,9 +233,9 @@ public partial class FlashbotsModuleTests
             Build.A.Withdrawal.WithIndex(1).WithValidatorIndex(1).WithAmount(100).WithRecipient(TestKeysAndAddress.TestAddr).TestObject
         ];
 
-        Transaction[] transactions = [
-            Build.A.Transaction.WithShardBlobTxTypeAndFields(1, spec: Prague.Instance).WithMaxFeePerGas(1.GWei).WithMaxPriorityFeePerGas(1).SignedAndResolved(TestItem.PrivateKeyA).TestObject,
-            Build.A.Transaction.WithShardBlobTxTypeAndFields(2, spec: Osaka.Instance).WithMaxFeePerGas(1.GWei).WithMaxPriorityFeePerGas(0).SignedAndResolved(TestItem.PrivateKeyB).TestObject,
+        MempoolTransaction[] transactions = [
+            Build.A.Transaction.WithShardBlobTxTypeAndFields(1, spec: Prague.Instance).WithMaxFeePerGas(1.GWei).WithMaxPriorityFeePerGas(1).SignedAndResolved(TestItem.PrivateKeyA).MempoolTestObject,
+            Build.A.Transaction.WithShardBlobTxTypeAndFields(2, spec: Osaka.Instance).WithMaxFeePerGas(1.GWei).WithMaxPriorityFeePerGas(0).SignedAndResolved(TestItem.PrivateKeyB).MempoolTestObject,
             Build.A.Transaction
                 .WithMaxFeePerGas(0)
                 .WithMaxPriorityFeePerGas(0)
@@ -215,7 +250,7 @@ public partial class FlashbotsModuleTests
         Hash256 expectedBlockHash = new("0x5444e83525cda76e1de787ad6a2b81918efdaf0f7ab18b446cf59f57a9479d42");
         string stateRoot = "0xa272b2f949e4a0e411c9b45542bd5d0ef3c311b5f26c4ed6b7a8d4f605a91154";
 
-        return new(
+        return new BlockToProduce(
             new(
                 currentHeader.Hash,
                 Keccak.OfAnEmptySequenceRlp,

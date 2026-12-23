@@ -24,17 +24,30 @@ namespace Nethermind.Core.Collections
         private readonly List<T> _items = [];
         private readonly OptimizedHashSet<T> _set = [with(GenericEqualityComparer.GetOptimized(equalityComparer))];
 
+        /// <summary>Changes when a previously added item can have left the journal.</summary>
+        internal ulong RemovalVersion { get; private set; }
+
+        internal ReadOnlySpan<T> Items => CollectionsMarshal.AsSpan(_items);
+
         // The list holds what the set does; its count is one field where the set's is two.
         public int TakeSnapshot() => _items.Count - 1;
 
         [SkipLocalsInit]
         public void Restore(int snapshot)
         {
+            if (snapshot == -1)
+            {
+                Clear();
+                return;
+            }
+
             if (snapshot >= Count)
             {
                 ThrowInvalidRestore(snapshot);
             }
 
+            if (snapshot == TakeSnapshot()) return;
+            RemovalVersion++;
             // Remove items added after snapshot.
             foreach (T item in CollectionsMarshal.AsSpan(_items)[(snapshot + 1)..])
             {
@@ -60,7 +73,13 @@ namespace Nethermind.Core.Collections
             return false;
         }
 
-        public partial void Clear();
+        public void Clear()
+        {
+            if (_items.Count != 0) RemovalVersion++;
+            ClearItems();
+        }
+
+        private partial void ClearItems();
         private partial void Truncate(int count);
         private partial void AddItem(in T item);
 

@@ -6,11 +6,13 @@ using NUnit.Framework;
 using System;
 using System.Collections.Generic;
 using Nethermind.Core;
+using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Serialization.Json;
 using Nethermind.Specs.ChainSpecStyle;
+using Nethermind.State.OverridableEnv;
 using NSubstitute;
 
 namespace Nethermind.Xdc.Test;
@@ -150,6 +152,34 @@ public class XdcSpecProviderTests
         {
             Assert.That(specProvider.GetXdcSpec(dynamicGasLimitBlock - 1).IsDynamicGasLimitBlock, Is.False);
             Assert.That(specProvider.GetXdcSpec(dynamicGasLimitBlock).IsDynamicGasLimitBlock, Is.True);
+        }
+    }
+
+    [Test]
+    public void GetXdcSpec_ThroughOverridableProvider_LeavesSharedSpecUnchanged()
+    {
+        XdcChainSpecEngineParameters parameters = new()
+        {
+            SwitchBlock = 1,
+            V2Configs = [new V2ConfigParams { SwitchRound = 0, MaxMasternodes = 18 }, new V2ConfigParams { SwitchRound = 100, MaxMasternodes = 108 }],
+        };
+        IChainSpecParametersProvider parametersProvider = Substitute.For<IChainSpecParametersProvider>();
+        parametersProvider.AllChainSpecParameters.Returns([parameters]);
+        ChainSpec chainSpec = new()
+        {
+            Parameters = new ChainParameters { Eip1559Transition = 5 },
+            EngineChainSpecParametersProvider = parametersProvider,
+        };
+        OverridableSpecProvider specProvider = new(new XdcChainSpecBasedSpecProvider(chainSpec, parameters, Substitute.For<ILogManager>()));
+
+        IXdcReleaseSpec later = specProvider.GetXdcSpec(10, 150);
+        IXdcReleaseSpec earlier = specProvider.GetXdcSpec(10, 0);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(later.MaxMasternodes, Is.EqualTo(108));
+            Assert.That(earlier.MaxMasternodes, Is.EqualTo(18));
+            Assert.That(specProvider.GetSpec(10, null), Is.Not.SameAs(later).And.Not.SameAs(earlier));
         }
     }
 

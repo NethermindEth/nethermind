@@ -39,10 +39,10 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
     private readonly ValueHash256 _initialStateRoot;
     private Hash256? _initialStateRootHash;
     // The state root warm-ups walk from; default in a trie-less scope.
-    private readonly (ValueHash256 Hash, ulong Pointer) _initialTrieRoot;
-    // Null in a trie-less scope.
-    private readonly NodeRecordTrie? _stateTrie;
-    private readonly Dictionary<AddressAsKey, FlatStorageTree> _storages = [];
+    private (ValueHash256 Hash, ulong Pointer) _initialTrieRoot;
+    // Null in a trie-less scope, and in a deferred one until its first write batch or commit.
+    private NodeRecordTrie? _stateTrie;
+    private Dictionary<AddressAsKey, FlatStorageTree>? _storages;
     private ConcurrentDictionary<AddressAsKey, FlatStorageTree?>? _hintWarmStorages;
     private bool _isDisposed = false;
 
@@ -60,8 +60,10 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
 
     private CancellationTokenSource? _hintBalCts;
     private Task? _hintBalTask;
+    private volatile bool _readingParentSlots;
 
     private volatile ReadOnlyBlockAccessList? _warmupWriteSet;
+    private volatile ReadOnlyBlockAccessList? _prefetchedBal;
 
     private readonly IdleStorageApplier? _earlyApplier;
     // Closed from the block-end write batch on.
@@ -105,13 +107,10 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
         _warmer.OnEnterScope();
         _isReadOnly = isReadOnly;
         _trieless = snapshotBundle.IsHistorical;
-        if (!_trieless)
-        {
-            INodeRecordBuffer buffer = snapshotBundle.NodeRecordBuffer!;
-            _bufferPin = buffer.PinHead();
-            _initialTrieRoot = buffer.ResolveRoot(null, _initialStateRoot);
-            _stateTrie = new NodeRecordTrie(snapshotBundle, null, _initialTrieRoot);
-        }
+        // A read-only env scope (calls, simulations, traces) that neither warms nor verifies the trie reads flat state
+        // only until it writes, so the head pin and root lookup wait for its first write batch or commit.
+        bool deferStateTrie = snapshotBundle._usage == ResourcePool.Usage.ReadOnlyProcessingEnv && !_warmsTries && !configuration.VerifyWithTrie;
+        if (!_trieless && !deferStateTrie) CreateStateTrie();
 
         if (configuration.ApplyStorageWritesOnIdleThread && !isReadOnly && !_trieless && !configuration.VerifyWithTrie
             && snapshotBundle._usage == ResourcePool.Usage.MainBlockProcessing)
@@ -170,6 +169,7 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
         _hintBalCts?.Dispose();
         _hintBalCts = null;
         _hintBalTask = null;
+        _readingParentSlots = false;
     }
 
     private bool NeedsStateTrieWarmup(Address address)
@@ -223,6 +223,16 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
 
     public Hash256 RootHash => _stateTrie?.RootHash ?? (_initialStateRootHash ??= _initialStateRoot.ToCommitment());
 
+    private NodeRecordTrie StateTrie => _stateTrie ?? CreateStateTrie();
+
+    private NodeRecordTrie CreateStateTrie()
+    {
+        INodeRecordBuffer buffer = _snapshotBundle.NodeRecordBuffer!;
+        _bufferPin = buffer.PinHead();
+        _initialTrieRoot = _snapshotBundle.ResolveRoot(null, _initialStateRoot);
+        return _stateTrie = new NodeRecordTrie(_snapshotBundle, null, _initialTrieRoot);
+    }
+
     /// <summary>A trie-less scope never rehashes storage, so an account it wrote storage to keeps its old root.</summary>
     public bool StorageRootsAreAuthoritative => !_trieless;
 
@@ -240,7 +250,7 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
         // and a historical value verified against the current trie would be wrong anyway.
         if (_configuration.VerifyWithTrie && !_trieless)
         {
-            byte[]? accountRlp = _stateTrie!.TryGet(address.ToAccountPath);
+            byte[]? accountRlp = StateTrie.TryGet(address.ToAccountPath);
             Account? accTrie = accountRlp is null ? null : AccountDecoder.Instance.Decode(accountRlp);
             if (accTrie != account)
             {
@@ -253,19 +263,33 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
 
     public void HintGet(Address address, Account? account) => _snapshotBundle.PromoteAccount(address, account);
 
-    public void ApplyBal(ReadOnlyBlockAccessList bal, CancellationToken cancellationToken = default) => ScopeBalApplier.Apply(this, bal, _logManager, cancellationToken);
+    public void ApplyBal(ReadOnlyBlockAccessList bal, CancellationToken cancellationToken = default) =>
+        ScopeBalApplier.Apply(this, bal, _logManager, prefetch: !ReferenceEquals(_prefetchedBal, bal), cancellationToken);
 
     // Not reentrant: cancels and replaces the previous hint task unguarded; call only from the block-processing thread.
     public Task HintBal(ReadOnlyBlockAccessList bal, IWorldStateScopeProvider.IAsyncBalReaderSink? sink = null)
     {
         CancelHintBal();
 
-        int accountCount = bal.AccountChanges.Count;
-        _warmupWriteSet = accountCount == 0 ? null : bal;
-        if (accountCount == 0) return Task.CompletedTask;
+        int totalAccountCount = bal.AccountChanges.Count;
+        _warmupWriteSet = totalAccountCount == 0 ? null : bal;
+        _prefetchedBal = null;
+        if (totalAccountCount == 0) return Task.CompletedTask;
+
+        bool writesOnly = sink is IBalHintOptions { WritesOnly: true };
+        bool accountsOnly = bal.MaxDecodedAccessIndex.HasValue && bal.ItemCount == totalAccountCount;
+        bool readSlots = sink is not null and not ParallelApplyHint && !writesOnly && !accountsOnly;
+        TaskCompletionSource? accountsReady = (sink as IBalHintOptions)?.AccountsReady;
 
         // Copy the span into a pooled array so the Task.Run body can capture it.
-        ArrayPoolList<ReadOnlyAccountChanges> accountChanges = [with(bal.AccountChanges.AsSpan())];
+        ArrayPoolList<ReadOnlyAccountChanges> accountChanges = IBalHintOptions.CopyAccounts(bal.AccountChanges.AsSpan(), writesOnly);
+        int accountCount = accountChanges.Count;
+        if (accountCount == 0)
+        {
+            _prefetchedBal = bal;
+            accountChanges.Dispose();
+            return Task.CompletedTask;
+        }
 
         _hintBalCts = new CancellationTokenSource();
         CancellationToken token = _hintBalCts.Token;
@@ -275,8 +299,8 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
         {
             ParallelOptions parallelOptions = new() { CancellationToken = token };
 
-            Account?[]? accounts = sink is null ? null : new Account?[accountCount];
-            int[]? selfDestructIdxs = sink is null ? null : new int[accountCount];
+            Account?[]? accounts = readSlots ? new Account?[accountCount] : null;
+            int[]? selfDestructIdxs = readSlots ? new int[accountCount] : null;
 
             try
             {
@@ -285,7 +309,9 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
                 // Skipped like the warmup below once the hint is cancelled, superseded or paused, so a block that
                 // no longer needs it never waits for its key collection and submission in CancelHintBal.
                 if (!token.IsCancellationRequested && _hintSequenceId == snapshot && !_pausePrewarmer && SupportsPrefetch)
-                    PrefetchBalSafely(accountChanges, token);
+                {
+                    PrefetchBalSafely(accountChanges, bal, writesOnly || accountsOnly, token);
+                }
 
                 // Phase 1: trie warmup + GetAccount + sink.OnAccountRead. Sink slot reads are
                 // deferred to phase 2 so one huge account doesn't bottleneck a single worker.
@@ -305,12 +331,27 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
                     ReadOnlySlotChanges[] storageChanges = ac.StorageChanges;
                     int storageChangeCount = storageChanges.Length;
 
-                    Account? account = _snapshotBundle.GetAccount(address);
+                    Account? account;
+                    if (sink is not null)
+                    {
+                        if (sink.StillNeeded(address, out account))
+                        {
+                            account = _snapshotBundle.GetAccount(address, out bool isInCurrentSnapshot);
+                            if (!isInCurrentSnapshot && ac.HasStateChanges) _snapshotBundle.PromoteAccount(address, account);
+                            sink.OnAccountRead(address, account);
+                        }
+                        else if (ac.HasStateChanges)
+                        {
+                            _snapshotBundle.PromoteAccount(address, account);
+                        }
+                    }
+                    else
+                    {
+                        account = _snapshotBundle.GetAccount(address, out bool isInCurrentSnapshot);
+                        if (!isInCurrentSnapshot && ac.HasStateChanges) _snapshotBundle.PromoteAccount(address, account);
+                    }
 
-                    if (sink is not null && sink.StillNeeded(address, out _))
-                        sink.OnAccountRead(address, account);
-
-                    if (account is null) return;
+                    if (account is null || accountsOnly) return;
                     Hash256 storageRoot = account.StorageRoot ?? Keccak.EmptyTreeHash;
                     if (storageRoot == Keccak.EmptyTreeHash) return;
 
@@ -357,7 +398,15 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
                     ParallelUnbalancedWork.For(0, accountCount, parallelOptions, WarmAccount);
                 }
 
-                if (sink is not null) RunSinkSlotReads(accountChanges, accounts!, selfDestructIdxs!, sink, parallelOptions);
+                if (accountsReady is not null && (accountsOnly || (readSlots && !_snapshotBundle.HasBufferedStorage)))
+                {
+                    _readingParentSlots = readSlots;
+                    accountsReady.TrySetResult();
+                }
+                if (readSlots)
+                {
+                    RunSinkSlotReads(accountChanges, accounts!, selfDestructIdxs!, sink!, parallelOptions);
+                }
             }
             catch (OperationCanceledException) { }
             finally
@@ -373,11 +422,11 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
     /// unchanged; on a warm database the prefetch finds the blocks already cached.
     /// </summary>
     // A prefetch only warms caches; a failure must not cost the warmup that follows.
-    private void PrefetchBalSafely(ArrayPoolList<ReadOnlyAccountChanges> accountChanges, CancellationToken cancellationToken)
+    private void PrefetchBalSafely(ArrayPoolList<ReadOnlyAccountChanges> accountChanges, ReadOnlyBlockAccessList bal, bool accountsOnly, CancellationToken cancellationToken)
     {
         try
         {
-            PrefetchBal(accountChanges, cancellationToken);
+            PrefetchBal(accountChanges, bal, accountsOnly, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -386,10 +435,18 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
         }
     }
 
-    private void PrefetchBal(ArrayPoolList<ReadOnlyAccountChanges> accountChanges, CancellationToken cancellationToken)
+    [SkipLocalsInit]
+    private void PrefetchBal(ArrayPoolList<ReadOnlyAccountChanges> accountChanges, ReadOnlyBlockAccessList bal, bool accountsOnly, CancellationToken cancellationToken)
     {
+        if (accountsOnly)
+        {
+            PrefetchBalAccountsOnly(accountChanges, bal, cancellationToken);
+            return;
+        }
+
+        ReadOnlySpan<ReadOnlyAccountChanges> changesSpan = accountChanges.AsSpan();
         int slotCount = 0;
-        foreach (ReadOnlyAccountChanges changes in accountChanges.AsSpan())
+        foreach (ReadOnlyAccountChanges changes in changesSpan)
             slotCount += changes.StorageChanges.Length + changes.StorageReads.Length;
 
         // Planning may read sampled keys from disk, so a hint cancelled by now does not start it.
@@ -400,20 +457,57 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
         SampleBuffers samples = default;
         Span<Address> accountSamples = samples.Accounts;
         Span<StorageCell> slotSamples = samples.Slots;
-        accountSamples = accountSamples[..SampleBalAccounts(accountChanges.AsSpan(), accountSamples)];
-        slotSamples = slotSamples[..SampleBalSlots(accountChanges.AsSpan(), slotCount, slotSamples)];
+        accountSamples = accountSamples[..SampleBalAccounts(changesSpan, accountSamples)];
+        slotSamples = slotSamples[..SampleBalSlots(changesSpan, slotCount, slotSamples)];
         IPersistence.PrefetchColumns columns = _snapshotBundle.PlanPrefetch(accountSamples, slotSamples);
-        if (columns == IPersistence.PrefetchColumns.None) return;
+        if (columns == IPersistence.PrefetchColumns.None)
+        {
+            _prefetchedBal = bal;
+            return;
+        }
 
         // The one copy of the keys: the access list holds them per account, the batched read needs them contiguous.
         // An account's slots stay adjacent, so its hash is computed once below.
         Address[] accounts = ArrayPool<Address>.Shared.Rent((columns & IPersistence.PrefetchColumns.Accounts) != 0 ? accountChanges.Count : 0);
         StorageCell[] slots = ArrayPool<StorageCell>.Shared.Rent((columns & IPersistence.PrefetchColumns.Slots) != 0 ? slotCount : 0);
         if (CollectBalKeys(accountChanges, accounts, slots, cancellationToken, out int accountCount, out int collectedSlots, columns))
+        {
             _snapshotBundle.Prefetch(columns, accounts.AsSpan(0, accountCount), slots.AsSpan(0, collectedSlots), cancellationToken);
+            if (!cancellationToken.IsCancellationRequested) _prefetchedBal = bal;
+        }
 
         ArrayPool<Address>.Shared.Return(accounts, clearArray: true);
         ArrayPool<StorageCell>.Shared.Return(slots, clearArray: true);
+    }
+
+    [SkipLocalsInit]
+    private void PrefetchBalAccountsOnly(ArrayPoolList<ReadOnlyAccountChanges> accountChanges, ReadOnlyBlockAccessList bal, CancellationToken cancellationToken)
+    {
+        if (cancellationToken.IsCancellationRequested) return;
+
+        ReadOnlySpan<ReadOnlyAccountChanges> changesSpan = accountChanges.AsSpan();
+        BasePersistence.AccountSamples samples = default;
+        Span<Address> accountSamples = samples;
+        accountSamples = accountSamples[..SampleBalAccounts(changesSpan, accountSamples)];
+        if ((_snapshotBundle.PlanPrefetch(accountSamples, default) & IPersistence.PrefetchColumns.Accounts) == 0)
+        {
+            _prefetchedBal = bal;
+            return;
+        }
+
+        Address[] accounts = ArrayPool<Address>.Shared.Rent(changesSpan.Length);
+        try
+        {
+            if (CollectBalKeys(accountChanges, accounts, [], cancellationToken, out int accountCount, out _, IPersistence.PrefetchColumns.Accounts))
+            {
+                _snapshotBundle.Prefetch(IPersistence.PrefetchColumns.Accounts, accounts.AsSpan(0, accountCount), default, cancellationToken);
+                if (!cancellationToken.IsCancellationRequested) _prefetchedBal = bal;
+            }
+        }
+        finally
+        {
+            ArrayPool<Address>.Shared.Return(accounts, clearArray: true);
+        }
     }
 
     // How many slots are copied between cancellation checks, so one account with a large slot list still stops soon.
@@ -453,14 +547,8 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
     /// <summary>Up to <see cref="BasePersistence.PrefetchSamples"/> accounts and slots, on the stack.</summary>
     private struct SampleBuffers
     {
-        public AccountSamples Accounts;
+        public BasePersistence.AccountSamples Accounts;
         public SlotSamples Slots;
-
-        [InlineArray(BasePersistence.PrefetchSamples)]
-        public struct AccountSamples
-        {
-            private Address _element;
-        }
 
         [InlineArray(BasePersistence.PrefetchSamples)]
         public struct SlotSamples
@@ -553,7 +641,9 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
     {
         StorageCell cell = new(address, in slot);
         if (!sink.StillNeeded(in cell)) return;
-        _snapshotBundle.GetSlot(address, in slot, selfDestructIdx, out UInt256? value);
+        UInt256? value;
+        if (_readingParentSlots) _snapshotBundle.GetSnapshotSlot(new((address, slot)), selfDestructIdx, out value);
+        else _snapshotBundle.GetSlot(address, in slot, selfDestructIdx, out value);
         sink.OnStorageRead(in cell, value.GetValueOrDefault());
     }
 
@@ -622,12 +712,21 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
     public void HintWarmSlot(Address address, in UInt256 index)
     {
         if (!_warmsTries || IsDisposed || _pausePrewarmer) return;
-        if (!_snapshotBundle.ShouldQueuePrewarm(address, index)) return;
+        if (_snapshotBundle.IsPrewarmQueued(address, index)) return;
 
         FlatStorageTree? tree = GetOrCreateHintWarmStorageTree(address);
-        if (tree is null) return;
-        Interlocked.Increment(ref _outstandingWarmups);
-        if (!_warmer.PushSlotJobMpmc(tree, index, _hintSequenceId, isDelete: false)) CompleteWarmup();
+        if (tree is not null)
+        {
+            Interlocked.Increment(ref _outstandingWarmups);
+            // Not marked when the shared queue is full, so the block's own write of the slot can still queue it.
+            if (!_warmer.PushSlotJobMpmc(tree, index, _hintSequenceId, isDelete: false))
+            {
+                CompleteWarmup();
+                return;
+            }
+        }
+
+        _snapshotBundle.MarkPrewarmQueued(address, index);
     }
 
     private FlatStorageTree? GetOrCreateHintWarmStorageTree(Address address) =>
@@ -663,7 +762,7 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
 
     private FlatStorageTree CreateStorageTreeImpl(Address address)
     {
-        ref FlatStorageTree? storage = ref CollectionsMarshal.GetValueRefOrAddDefault(_storages, address, out bool exists);
+        ref FlatStorageTree? storage = ref CollectionsMarshal.GetValueRefOrAddDefault(_storages ??= [], address, out bool exists);
         if (exists) return storage!;
 
         Hash256 storageRoot = Get(address)?.StorageRoot ?? Keccak.EmptyTreeHash;
@@ -680,8 +779,10 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
 
     public IWorldStateScopeProvider.IWorldStateWriteBatch StartWriteBatch(int estimatedAccountNum)
     {
-        CancelHintBal();
+        if (!_readingParentSlots) CancelHintBal();
         _earlyApplyClosed = true;
+        // Pinned before the batch writes any storage trie node.
+        if (!_trieless) _ = StateTrie;
         return new WriteBatch(this, estimatedAccountNum, _logManager.GetClassLogger<WriteBatch>());
     }
 
@@ -689,18 +790,23 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
     {
         _earlyApplyClosed = true;
         _pausePrewarmer = true;
+        Interlocked.Increment(ref _hintSequenceId);
+        CancelHintBal();
 
         // With DeferStorageTrieCommit the write batches wrote the storage trees' nodes but not their roots, which are published
         // here, after the block was reported valid; otherwise the batches already published them. The roots must be in the
         // bundle before CollectAndApplySnapshot takes the block's changes. No tree means nothing was written.
         if (!_trieless)
         {
+            NodeRecordTrie stateTrie = StateTrie;
             CommitStorageTrees();
-            _stateTrie!.Publish();
+            stateTrie.Publish();
         }
 
         ReleaseStorageTrees();
         _hintWarmStorages?.Clear();
+        _warmupWriteSet = null;
+        _prefetchedBal = null;
 
         StateId newStateId = new(blockNumber, RootHash);
         bool shouldAddSnapshot = !_isReadOnly && _currentStateId != newStateId;
@@ -747,13 +853,17 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
 
     private void ReleaseStorageTrees()
     {
-        foreach (KeyValuePair<AddressAsKey, FlatStorageTree> storage in _storages) storage.Value.ReleaseTrie();
+        if (_storages is null) return;
+        if (_earlyApplier is not null)
+        {
+            foreach (KeyValuePair<AddressAsKey, FlatStorageTree> storage in _storages) storage.Value.ReleaseTrie();
+        }
         _storages.Clear();
     }
 
     private void CommitStorageTrees()
     {
-        if (_storages.Count == 0) return;
+        if (_storages is not { Count: > 0 }) return;
 
         using Dictionary<AddressAsKey, FlatStorageTree>.ValueCollection.Enumerator storages = _storages.Values.GetEnumerator();
         do
@@ -854,6 +964,7 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
             if (_disposed) return;
             _disposed = true;
 
+            bool hadWrites = !_dirtyStorageTree.IsEmpty || _dirtyAccounts.Count > 0;
             try
             {
                 while (_dirtyStorageTree.TryDequeue(out (AddressAsKey, Hash256) entry))
@@ -884,7 +995,7 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
 
                 // The per-account flat writes above already carry intra-block state for subsequent txs; only a
                 // normal scope additionally bulk-applies the dirty accounts into the state trie.
-                if (!_scope._trieless)
+                if (!_scope._trieless && _dirtyAccounts.Count > 0)
                 {
                     using ArrayPoolListRef<PatriciaTree.BulkSetEntry> entries = StateTree.CreateAccountEntries(_dirtyAccounts);
                     _scope._stateTrie!.BulkSet(entries, canParallelize: true);
@@ -897,7 +1008,7 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
                 _spareDirtyAccounts = _dirtyAccounts;
                 if (_dirtyStorageTree.IsEmpty) _spareDirtyStorageTrees = _dirtyStorageTree;
 
-                Interlocked.Increment(ref _scope._hintSequenceId);
+                if (hadWrites) Interlocked.Increment(ref _scope._hintSequenceId);
             }
 
             [MethodImpl(MethodImplOptions.NoInlining)]

@@ -28,6 +28,9 @@ using Nethermind.Evm.State;
 using Nethermind.Init.Modules;
 using Nethermind.Int256;
 using Nethermind.Logging;
+using Nethermind.Serialization.Rlp;
+using Nethermind.Serialization.Rlp.Eip7928;
+using Nethermind.Specs.Forks;
 using Nethermind.State.Flat.Migration;
 using Nethermind.State.Flat.NodeBuffer;
 using Nethermind.State.Flat.Persistence;
@@ -234,6 +237,29 @@ public class FlatWorldStateScopeProviderTests
         overridable.Dispose();
     }
 
+    [Test]
+    [NonParallelizable]
+    public void ActiveSnapshotBundle_ReturnsToItsLevelAfterConcurrentBundlesAreDisposed()
+    {
+        using TestContext context = new();
+        ResourcePool resourcePool = context.ResourcePool;
+        INodeRecordBuffer nodeRecordBuffer = context.NodeRecordBuffer;
+        long before = Metrics.ActiveSnapshotBundle;
+        SnapshotBundle held = CreateSnapshotBundle(resourcePool, nodeRecordBuffer);
+
+        Parallel.For(0, 20_000, new ParallelOptions { MaxDegreeOfParallelism = Math.Max(8, Environment.ProcessorCount) },
+            _ =>
+            {
+                SnapshotBundle bundle = CreateSnapshotBundle(resourcePool, nodeRecordBuffer);
+                bundle.Dispose();
+                bundle.Dispose();
+            });
+
+        Assert.That(Metrics.ActiveSnapshotBundle, Is.EqualTo(before + 1));
+        held.Dispose();
+        Assert.That(Metrics.ActiveSnapshotBundle, Is.EqualTo(before));
+    }
+
     private static Exception CreateStateUnavailableException() => new StateUnavailableException("state removed during acquisition");
 
     private static SnapshotBundle CreateSnapshotBundle(ResourcePool resourcePool, INodeRecordBuffer nodeRecordBuffer, IPersistence.IPersistenceReader? persistenceReader = null)
@@ -264,7 +290,7 @@ public class FlatWorldStateScopeProviderTests
         public IPersistence.IPersistenceReader PersistenceReader => field ??= Container.Resolve<IPersistence.IPersistenceReader>();
         public Snapshot? LastCommittedSnapshot { get; set; }
 
-        public TestContext(IBlockTree? blockTree = null, FlatDbConfig? config = null, ITrieWarmer? trieWarmer = null, bool historical = false, Hash256? stateRoot = null, bool decorateBuffer = false, IPersistence.IPersistenceReader? persistenceReader = null)
+        public TestContext(IBlockTree? blockTree = null, FlatDbConfig? config = null, ITrieWarmer? trieWarmer = null, bool historical = false, Hash256? stateRoot = null, bool decorateBuffer = false, IPersistence.IPersistenceReader? persistenceReader = null, int? warmReadConcurrency = null, ResourcePool.Usage usage = ResourcePool.Usage.MainBlockProcessing)
         {
             config ??= new FlatDbConfig();
             // Resolving Auto needs the hardware info and records the layout on disk.
@@ -328,6 +354,8 @@ public class FlatWorldStateScopeProviderTests
                 _containerBuilder.AddSingleton(trieWarmer);
             }
 
+            if (warmReadConcurrency is { } concurrency) _containerBuilder.AddSingleton(_ => new WarmReadPool(concurrency));
+
             if (persistenceReader is not null)
             {
                 _containerBuilder.AddSingleton(persistenceReader);
@@ -342,14 +370,14 @@ public class FlatWorldStateScopeProviderTests
                 .WithParameter(TypedParameter.From(PersistedSnapshotStack.Empty()))
                 .ExternallyOwned();
 
-            ConfigureSnapshotBundle();
+            ConfigureSnapshotBundle(usage);
             ConfigureFlatWorldStateScope(stateRoot ?? Keccak.EmptyTreeHash);
         }
 
-        private void ConfigureSnapshotBundle() =>
+        private void ConfigureSnapshotBundle(ResourcePool.Usage usage) =>
             _containerBuilder.RegisterType<SnapshotBundle>()
                 .SingleInstance()
-                .WithParameter(TypedParameter.From(ResourcePool.Usage.MainBlockProcessing))
+                .WithParameter(TypedParameter.From(usage))
                 .ExternallyOwned();
 
         private void ConfigureFlatWorldStateScope(Hash256 stateRoot) => _containerBuilder.RegisterType<FlatWorldStateScope>()
@@ -486,6 +514,46 @@ public class FlatWorldStateScopeProviderTests
     }
 
     [Test]
+    public void Storage_of_an_account_removed_on_a_trieless_scope_reads_zero_although_its_root_is_empty()
+    {
+        Address address = TestItem.AddressA;
+        StorageCell cell = new(address, 1);
+        SubstitutablePersistenceReader persistenceReader = Substitute.For<SubstitutablePersistenceReader>();
+        persistenceReader.GetAccount(address).Returns(new Account(0, 0));
+        persistenceReader.TryGetSlot(address, cell.Index, ref Arg.Any<UInt256>())
+            .Returns(x =>
+            {
+                x[2] = (UInt256)7;
+                return true;
+            });
+
+        using TestContext ctx = new();
+        ctx.FlatDbManager.GatherSnapshotBundle(Arg.Any<StateId>(), Arg.Any<ResourcePool.Usage>(), Arg.Any<bool>())
+            .Returns(_ => new SnapshotBundle(
+                new ReadOnlySnapshotBundle(new SnapshotPooledList(0), persistenceReader, false, PersistedSnapshotStack.Empty(), bufferPin: null, isHistorical: true),
+                ctx.NodeRecordBuffer,
+                ctx.ResourcePool,
+                ResourcePool.Usage.ReadOnlyProcessingEnv));
+        WorldState worldState = new(ctx.WorldStateManager.GlobalWorldState, LimboLogs.Instance);
+        BlockHeader parent = Build.A.BlockHeader.WithNumber(1).TestObject;
+
+        using (worldState.BeginScope(parent))
+        {
+            worldState.Get(cell, out UInt256 valueBeforeRemoval);
+            Assert.That(valueBeforeRemoval, Is.EqualTo((UInt256)7));
+        }
+
+        using (worldState.BeginScope(parent))
+        {
+            worldState.AddToBalance(address, UInt256.Zero, London.Instance);
+            worldState.Commit(London.Instance, commitRoots: false);
+            worldState.Get(cell, out UInt256 valueAfterRemoval);
+
+            Assert.That(valueAfterRemoval, Is.EqualTo(UInt256.Zero));
+        }
+    }
+
+    [Test]
     public void TestAccountAndSlotFromPersistence([Values] bool hasStorage)
     {
         using TestContext ctx = new();
@@ -590,9 +658,10 @@ public class FlatWorldStateScopeProviderTests
     }
 
     [Test]
-    public void Get_PromotesAccountFromPersistenceIntoCurrentSnapshot()
+    public void Get_PromotesAccountFromPersistenceIntoCurrentSnapshot(
+        [Values(ResourcePool.Usage.MainBlockProcessing, ResourcePool.Usage.ReadOnlyProcessingEnv)] ResourcePool.Usage usage)
     {
-        using TestContext ctx = new();
+        using TestContext ctx = new(usage: usage);
         Address address = TestItem.AddressA;
         Account account = TestItem.GenerateRandomAccount();
         ctx.PersistenceReader.GetAccount(address).Returns(account);
@@ -697,9 +766,10 @@ public class FlatWorldStateScopeProviderTests
     }
 
     [Test]
-    public void TestAccountAndSlotAfterCommit()
+    public void TestAccountAndSlotAfterCommit(
+        [Values(ResourcePool.Usage.MainBlockProcessing, ResourcePool.Usage.ReadOnlyProcessingEnv)] ResourcePool.Usage usage)
     {
-        using TestContext ctx = new();
+        using TestContext ctx = new(usage: usage);
         FlatWorldStateScope scope = ctx.Scope;
 
         Address testAddress = TestItem.AddressA;
@@ -729,7 +799,11 @@ public class FlatWorldStateScopeProviderTests
         }
 
         ctx.LastCommittedSnapshot!.TryGetStorage((testAddress, slotIndex), out UInt256? committedSlot);
-        Assert.That(committedSlot!.Value.ToMinimalBigEndian(), Is.EqualTo(slotValue));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(committedSlot!.Value.ToMinimalBigEndian(), Is.EqualTo(slotValue));
+            Assert.That(ctx.LastCommittedSnapshot!.StorageNodes, Is.Not.Empty, "the state trie pins the buffer before the batch writes storage nodes");
+        }
     }
 
     [Test]
@@ -1793,6 +1867,254 @@ public class FlatWorldStateScopeProviderTests
         Assert.That(reader.Loads, Is.Zero, "in-memory nodes must resolve through the retained buffer, without source fetches");
     }
 
+    /// <summary>
+    /// A side block reaches the storage root a block of this chain reached, after that block, and the chain's older block is
+    /// persisted meanwhile. The next block of the chain must open the trie at its own chain's root record: the side block's
+    /// record leaves the child it did not change to persistence, which now holds the version the older block wrote.
+    /// </summary>
+    [Test]
+    [NonParallelizable]
+    public void Storage_trie_opens_at_the_root_record_of_its_own_chain([Values] bool applyEarly)
+    {
+        using IDisposable gap = SetMinIdleGap(TimeSpan.Zero);
+        FlatDbConfig config = new() { ApplyStorageWritesOnIdleThread = applyEarly };
+        ResourcePool pool = new(config);
+        using INodeRecordBuffer buffer = FlatTestHelpers.NewTestBuffer();
+        Address contract = TestItem.AddressA;
+
+        static StorageTree StorageOf(params (UInt256 Slot, UInt256 Value)[] slots)
+        {
+            StorageTree tree = new(new RawScopedTrieStore(new TestMemDb()), LimboLogs.Instance);
+            foreach ((UInt256 slot, UInt256 value) in slots) tree.Set(slot, value.ToMinimalBigEndian());
+            tree.Commit();
+            return tree;
+        }
+
+        // Slots 1 and 14 share the first nibble of their hashed keys, so one child of the root holds both; slot 2 is another child.
+        StorageTree persisted = StorageOf((1, 1), (2, 1), (14, 1));
+        SubstitutablePersistenceReader reader = Substitute.For<SubstitutablePersistenceReader>();
+        reader.GetAccount(contract).Returns(_ => new Account(1).WithChangedStorageRoot(persisted.RootHash));
+        reader.TryLoadStorageRlp(Arg.Any<Hash256>(), Arg.Any<TreePath>(), Arg.Any<ReadFlags>())
+            .Returns(c => persisted.GetNodeByPath(c.ArgAt<TreePath>(1).ToNibble()));
+
+        List<Snapshot> committed = [];
+        IFlatCommitTarget commitTarget = Substitute.For<IFlatCommitTarget>();
+        commitTarget.When(it => it.AddSnapshot(Arg.Any<Snapshot>(), Arg.Any<TransientResource>())).Do(c =>
+        {
+            committed.Add((Snapshot)c[0]);
+            ((TransientResource)c[1]).ReleaseLease();
+        });
+
+        FlatWorldStateScope OpenScope(StateId state, params Snapshot[] snapshots)
+        {
+            SnapshotPooledList inMemory = new(snapshots.Length);
+            foreach (Snapshot snapshot in snapshots)
+            {
+                snapshot.AcquireLease();
+                inMemory.Add(snapshot);
+            }
+
+            SnapshotBundle bundle = new(
+                new ReadOnlySnapshotBundle(inMemory, reader, false, PersistedSnapshotStack.Empty(), bufferPin: null),
+                buffer, pool, ResourcePool.Usage.MainBlockProcessing);
+            return new FlatWorldStateScope(state, bundle, new TrieStoreScopeProvider.KeyValueWithBatchingBackedCodeDb(new TestMemDb()),
+                commitTarget, config, new NoopTrieWarmer(), LimboLogs.Instance);
+        }
+
+        Snapshot Execute(FlatWorldStateScope scope, ulong blockNumber, params (UInt256 Slot, UInt256 Value)[] writes)
+        {
+            if (applyEarly)
+            {
+                FlatStorageTree tree = (FlatStorageTree)scope.CreateStorageTree(contract);
+                ApplyEarlyHints(tree, () =>
+                {
+                    foreach ((UInt256 slot, UInt256 value) in writes) tree.HintSet(slot, value);
+                });
+            }
+
+            using (IWorldStateScopeProvider.IWorldStateWriteBatch writeBatch = scope.StartWriteBatch(1))
+            {
+                using IWorldStateScopeProvider.IStorageWriteBatch storageBatch = writeBatch.CreateStorageWriteBatch(contract, writes.Length);
+                foreach ((UInt256 slot, UInt256 value) in writes) storageBatch.Set(slot, value);
+            }
+
+            scope.Commit(blockNumber);
+            return committed[^1];
+        }
+
+        try
+        {
+            StateId genesis = new(0, Keccak.EmptyTreeHash);
+
+            Snapshot block2;
+            Hash256 storageRoot;
+            using (FlatWorldStateScope scope = OpenScope(genesis))
+            {
+                Execute(scope, 1, (1, 9));
+                block2 = Execute(scope, 2, (1, 1), (2, 2));
+                storageRoot = scope.Get(contract)!.StorageRoot;
+            }
+
+            using (FlatWorldStateScope scope = OpenScope(genesis))
+            {
+                Execute(scope, 1, (2, 2));
+                Assert.That(scope.Get(contract)!.StorageRoot, Is.EqualTo(storageRoot), "the side block reaches the storage root of block 2");
+            }
+
+            persisted = StorageOf((1, 9), (2, 1), (14, 1));
+
+            using (FlatWorldStateScope scope = OpenScope(block2.To, block2))
+            {
+                Execute(scope, 3, (14, 7));
+                Assert.That(scope.Get(contract)!.StorageRoot, Is.EqualTo(StorageOf((1, 1), (2, 2), (14, 7)).RootHash));
+            }
+
+            Snapshot block3;
+            using (FlatWorldStateScope scope = OpenScope(block2.To, block2))
+            {
+                scope.Commit(3);
+                block3 = committed[^1];
+            }
+
+            reader.GetMigrationCursor().Returns(MigrationCursor.Start);
+            SnapshotPooledList chain = new(2);
+            foreach (Snapshot snapshot in (Snapshot[])[block2, block3])
+            {
+                snapshot.AcquireLease();
+                chain.Add(snapshot);
+            }
+
+            using ReadOnlySnapshotBundle readOnly = new(chain, reader, false, PersistedSnapshotStack.Empty(), bufferPin: null);
+            Hash256 addressHash = contract.ToAccountPath.ToCommitment();
+
+            LeafValueCollector leaves = new();
+            new NodeRecordBufferVisitor<EmptyContext>(readOnly, null, leaves, new VisitingOptions { MaxDegreeOfParallelism = 1 }, diagnostics: null)
+                .Accept(storageRoot, addressHash);
+            Assert.That(leaves.Values, Is.EquivalentTo(new[] { new byte[] { 1 }, new byte[] { 2 }, new byte[] { 1 } }),
+                "a tree visitor at a later block of the chain walks the storage trie of block 2, not the side block's record");
+
+            reader.ClearReceivedCalls();
+            readOnly.GetSlot(contract, 14, -1, out UInt256? slot14);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(slot14, Is.EqualTo((UInt256)1));
+                reader.DidNotReceive().TryLoadStorageRlp(Arg.Any<Hash256>(), Arg.Is<TreePath>(static path => path.Length == 1), Arg.Any<ReadFlags>());
+            }
+        }
+        finally
+        {
+            foreach (Snapshot snapshot in committed) snapshot.Dispose();
+        }
+    }
+
+    [Test]
+    public void State_trie_opens_at_the_root_record_of_its_own_chain()
+    {
+        FlatDbConfig config = new();
+        ResourcePool pool = new(config);
+        using INodeRecordBuffer buffer = FlatTestHelpers.NewTestBuffer();
+        Address first = TestItem.AddressA;
+        Address second = TestItem.AddressB;
+
+        StateTree StateOf(ulong balance)
+        {
+            StateTree tree = new(new RawScopedTrieStore(new TestMemDb()), LimboLogs.Instance);
+            tree.Set(first, new Account(balance));
+            tree.Set(second, new Account(1));
+            tree.Commit();
+            return tree;
+        }
+
+        StateTree persisted = StateOf(1);
+        SubstitutablePersistenceReader reader = Substitute.For<SubstitutablePersistenceReader>();
+        reader.GetMigrationCursor().Returns(MigrationCursor.Start);
+        reader.GetAccount(first).Returns(_ => persisted.Get(first));
+        reader.GetAccount(second).Returns(_ => persisted.Get(second));
+        reader.TryLoadStateRlp(Arg.Any<TreePath>(), Arg.Any<ReadFlags>())
+            .Returns(c => persisted.GetNodeByPath(c.ArgAt<TreePath>(0).ToNibble()));
+
+        List<Snapshot> committed = [];
+        IFlatCommitTarget commitTarget = Substitute.For<IFlatCommitTarget>();
+        commitTarget.When(it => it.AddSnapshot(Arg.Any<Snapshot>(), Arg.Any<TransientResource>())).Do(c =>
+        {
+            committed.Add((Snapshot)c[0]);
+            ((TransientResource)c[1]).ReleaseLease();
+        });
+
+        FlatWorldStateScope OpenScope(StateId state, params Snapshot[] snapshots)
+        {
+            SnapshotPooledList inMemory = new(snapshots.Length);
+            foreach (Snapshot snapshot in snapshots)
+            {
+                snapshot.AcquireLease();
+                inMemory.Add(snapshot);
+            }
+
+            SnapshotBundle bundle = new(
+                new ReadOnlySnapshotBundle(inMemory, reader, false, PersistedSnapshotStack.Empty(), bufferPin: null),
+                buffer, pool, ResourcePool.Usage.MainBlockProcessing);
+            return new FlatWorldStateScope(state, bundle, new TrieStoreScopeProvider.KeyValueWithBatchingBackedCodeDb(new TestMemDb()),
+                commitTarget, config, new NoopTrieWarmer(), LimboLogs.Instance);
+        }
+
+        Snapshot Execute(FlatWorldStateScope scope, ulong number, params (Address Address, ulong Balance)[] writes)
+        {
+            using (IWorldStateScopeProvider.IWorldStateWriteBatch batch = scope.StartWriteBatch(writes.Length))
+            {
+                foreach ((Address address, ulong balance) in writes) batch.Set(address, new Account(balance));
+            }
+
+            scope.Commit(number);
+            return committed[^1];
+        }
+
+        try
+        {
+            StateId genesis = new(0, persisted.RootHash);
+            Snapshot block2;
+            using (FlatWorldStateScope scope = OpenScope(genesis))
+            {
+                Execute(scope, 1, (first, 9));
+                block2 = Execute(scope, 2, (first, 1), (second, 2));
+            }
+
+            using (FlatWorldStateScope scope = OpenScope(genesis))
+            {
+                Snapshot side = Execute(scope, 1, (second, 2));
+                Assert.That(side.To.StateRoot, Is.EqualTo(block2.To.StateRoot));
+            }
+
+            persisted = StateOf(9);
+            block2.AcquireLease();
+            SnapshotPooledList chain = new(1) { block2 };
+            using ReadOnlySnapshotBundle bundle = new(chain, reader, false, PersistedSnapshotStack.Empty(), bufferPin: null);
+            LeafValueCollector leaves = new();
+            new NodeRecordBufferVisitor<EmptyContext>(bundle, null, leaves, new VisitingOptions { MaxDegreeOfParallelism = 1 }, diagnostics: null)
+                .Accept(new Hash256(block2.To.StateRoot), null);
+            byte[][] expected = [AccountDecoder.Instance.Encode(new Account(1)), AccountDecoder.Instance.Encode(new Account(2))];
+            Assert.That(leaves.Values, Is.EquivalentTo(expected));
+        }
+        finally
+        {
+            foreach (Snapshot snapshot in committed) snapshot.Dispose();
+        }
+    }
+
+    private sealed class LeafValueCollector : INodeRecordVisitor<EmptyContext>
+    {
+        public List<byte[]> Values { get; } = [];
+        public bool IsFullDbScan => true;
+        public bool IsRangeScan => false;
+        public bool ExpectAccounts => false;
+        public bool ShouldVisit(in EmptyContext nodeContext, in ValueHash256 nextNode) => true;
+        public void VisitTree(in EmptyContext nodeContext, in ValueHash256 rootHash) { }
+        public void VisitMissingNode(in EmptyContext nodeContext, in ValueHash256 nodeHash) => throw new TrieException($"Missing node {nodeHash}");
+        public void VisitBranch(in EmptyContext nodeContext, NodeRecordRef node) { }
+        public void VisitExtension(in EmptyContext nodeContext, NodeRecordRef node) { }
+        public void VisitLeaf(in EmptyContext nodeContext, NodeRecordRef node) => Values.Add(TreeVisitorAdapter.ToTrieNode(node).Value.ToArray()!);
+        public void VisitAccount(in EmptyContext nodeContext, NodeRecordRef node, in AccountStruct account) { }
+    }
+
     /// <summary>The hash-referenced nodes of the state trie at <paramref name="root"/> and its storage tries, by address hash, path and RLP.</summary>
     private static NodeCollector CollectNodes(IScopedTrieStore store, Hash256 root)
     {
@@ -2697,10 +3019,34 @@ public class FlatWorldStateScopeProviderTests
         _ => throw new ArgumentOutOfRangeException(nameof(kind)),
     };
 
+    [Test]
+    public void FlatStateReader_prefetches_every_account_when_planning_modifies_the_samples()
+    {
+        Address[] accounts = Enumerable.Range(0, 2 * BasePersistence.PrefetchSamples)
+            .Select(i => new Address(i.ToString("x40"))).ToArray();
+        Address[] expected = [.. accounts];
+        PrefetchRecordingReader persistence = new();
+        IFlatDbManager manager = Substitute.For<IFlatDbManager>();
+        manager.GatherReadOnlySnapshotBundle(Arg.Any<StateId>(), ReaderFlags.None)
+            .Returns(_ => new ReadOnlySnapshotBundle(new SnapshotPooledList(0), persistence, false, PersistedSnapshotStack.Empty(), bufferPin: null));
+        using TestMemDb codeDb = new();
+        FlatStateReader reader = new(codeDb, manager, NullHistoricalTrieVisitor.Instance);
+
+        reader.PrefetchAccounts(null, accounts);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(persistence.AccountSamples, Is.EqualTo(expected.Where((_, i) => i % 2 == 0)));
+            Assert.That(persistence.Accounts, Is.EqualTo(expected));
+        }
+    }
+
     /// <summary>A persistence reader that holds nothing and records the keys it is asked to prefetch.</summary>
     private sealed class PrefetchRecordingReader : IPersistence.IPersistenceReader, IPersistence.IPrefetchingReader
     {
         private readonly IPersistence.IPersistenceReader _empty = Substitute.For<IPersistence.IPersistenceReader>();
+        private readonly Dictionary<Address, int> _accountReadCounts = [];
+        private int _getAccountCalls;
 
         public List<Address> Accounts { get; } = [];
         public List<StorageCell> Slots { get; } = [];
@@ -2708,16 +3054,26 @@ public class FlatWorldStateScopeProviderTests
         public List<StorageCell> SlotSamples { get; } = [];
         public bool SupportsPrefetch { get; init; } = true;
         public IPersistence.PrefetchColumns Plan { get; init; } = IPersistence.PrefetchColumns.All;
+        public Func<Address, Account?>? AccountSource { get; init; }
+        public Action? OnPrefetch { get; init; }
+        public int GetAccountCalls => Volatile.Read(ref _getAccountCalls);
+
+        public int GetAccountCallsFor(Address address)
+        {
+            lock (Accounts) return _accountReadCounts.GetValueOrDefault(address);
+        }
 
         public IPersistence.PrefetchColumns PlanPrefetch(Span<Address> accountSamples, Span<StorageCell> slotSamples)
         {
             AccountSamples.AddRange(accountSamples);
             SlotSamples.AddRange(slotSamples);
+            accountSamples.Clear();
             return Plan;
         }
 
         public void Prefetch(IPersistence.PrefetchColumns columns, Span<Address> accounts, Span<StorageCell> slots, CancellationToken cancellationToken)
         {
+            OnPrefetch?.Invoke();
             lock (Accounts)
             {
                 if ((columns & IPersistence.PrefetchColumns.Accounts) != 0) Accounts.AddRange(accounts);
@@ -2725,7 +3081,12 @@ public class FlatWorldStateScopeProviderTests
             }
         }
 
-        public Account? GetAccount(Address address) => _empty.GetAccount(address);
+        public Account? GetAccount(Address address)
+        {
+            Interlocked.Increment(ref _getAccountCalls);
+            lock (Accounts) _accountReadCounts[address] = _accountReadCounts.GetValueOrDefault(address) + 1;
+            return AccountSource is not null ? AccountSource(address) : _empty.GetAccount(address);
+        }
         public bool TryGetSlot(Address address, in UInt256 slot, ref UInt256 outValue) => _empty.TryGetSlot(address, slot, ref outValue);
         public StateId CurrentState => _empty.CurrentState;
         public MigrationCursor? GetMigrationCursor() => null;
@@ -2776,20 +3137,67 @@ public class FlatWorldStateScopeProviderTests
     }
 
     [Test]
-    public async Task HintBal_WithSink_StillReadsReadOnlyAccounts()
+    public async Task HintBal_WithSink_StillReadsReadOnlyAccounts([Values] bool decoded, [Values] bool buffered, [Values] bool hasSlot)
     {
         using TestContext ctx = CreateContextWithRecordingWarmer(out RecordingTrieWarmer warmer);
         FlatWorldStateScope scope = ctx.Scope;
-        RecordingBalReaderSink sink = new();
+        RecordingBalReaderSink sink = new() { AccountsReady = new(TaskCreationOptions.RunContinuationsAsynchronously) };
+        if (buffered) ctx.SnapshotBundle.SetChangedSlot(TestItem.AddressA, 1, 7);
+        ReadOnlyBlockAccessList bal = CreateBal(hasSlot ? ReadOnlyAccount(TestItem.AddressA) : new ReadOnlyAccountChanges(TestItem.AddressA), WrittenAccount(TestItem.AddressB));
+        if (decoded) bal = BlockAccessListDecoder.Instance.DecodeCompleteNotNull(BlockAccessListDecoder.EncodeToBytes(bal));
 
-        await scope.HintBal(CreateBal(ReadOnlyAccount(TestItem.AddressA), WrittenAccount(TestItem.AddressB)), sink);
+        await scope.HintBal(bal, sink);
 
         using (Assert.EnterMultipleScope())
         {
+            Assert.That(sink.AccountsReady.Task.IsCompletedSuccessfully, Is.EqualTo(!buffered || (decoded && !hasSlot)));
             Assert.That(sink.AccountReads, Is.EquivalentTo(new[] { TestItem.AddressA, TestItem.AddressB }));
             Assert.That(warmer.AddressJobPushes, Is.EquivalentTo(new[] { TestItem.AddressB }));
         }
     }
+
+    [Test]
+    public async Task HintBal_parallel_apply_releases_writes_only_with_immutable_slot_values([Values] bool buffered)
+    {
+        Account contract = new(1, 1, TestItem.KeccakA, Keccak.OfAnEmptyString);
+        using TestContext ctx = new(persistenceReader: new PrefetchRecordingReader { AccountSource = _ => contract }, warmReadConcurrency: 1);
+        using ManualResetEventSlim release = new();
+        TaskCompletionSource reading = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        RecordingBalReaderSink sink = new()
+        {
+            AccountsReady = new(TaskCreationOptions.RunContinuationsAsynchronously),
+            BeforeSlotRead = () =>
+            {
+                reading.TrySetResult();
+                if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException();
+            },
+        };
+        if (buffered) ctx.SnapshotBundle.SetChangedSlot(TestItem.AddressA, 1, 7);
+        Task hint = ctx.Scope.HintBal(CreateBal(WrittenAccount(TestItem.AddressA, BalWriteKind.Storage)), sink);
+        try
+        {
+            await reading.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.That(sink.AccountsReady.Task.IsCompletedSuccessfully, Is.EqualTo(!buffered));
+            if (!buffered)
+            {
+                using IWorldStateScopeProvider.IWorldStateWriteBatch batch = ctx.Scope.StartWriteBatch(0);
+                ctx.SnapshotBundle.SetChangedSlot(TestItem.AddressA, 1, 42);
+            }
+            Assert.That(hint.IsCompleted, Is.False);
+        }
+        finally
+        {
+            release.Set();
+            await hint;
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(sink.SlotReads, Is.EqualTo(1));
+            Assert.That(sink.LastSlotValue, Is.EqualTo(buffered ? (UInt256)7 : UInt256.Zero));
+        }
+    }
+
 
     [Test]
     public async Task HintBal_EmptyBal_ResetsPreviousWriteSet()
@@ -2984,7 +3392,7 @@ public class FlatWorldStateScopeProviderTests
     }
 
     [Test]
-    public async Task HintBal_SecondBal_ReplacesPreviousWriteSet()
+    public async Task HintBal_SecondBal_ReplacesPreviousWriteSet([Values] bool writesOnly)
     {
         using TestContext ctx = CreateContextWithRecordingWarmer(out RecordingTrieWarmer warmer);
         FlatWorldStateScope scope = ctx.Scope;
@@ -2994,7 +3402,7 @@ public class FlatWorldStateScopeProviderTests
         await scope.HintBal(CreateBal(WrittenAccount(TestItem.AddressA)));
         scope._pausePrewarmer = false;
 
-        await scope.HintBal(CreateBal(ReadOnlyAccount(TestItem.AddressB)));
+        await scope.HintBal(CreateBal(ReadOnlyAccount(TestItem.AddressB)), writesOnly ? new RecordingBalReaderSink { WritesOnly = true } : null);
 
         scope.HintWarmAccount(TestItem.AddressA);
 
@@ -3036,10 +3444,170 @@ public class FlatWorldStateScopeProviderTests
         }
     }
 
-    private sealed class RecordingBalReaderSink : IWorldStateScopeProvider.IAsyncBalReaderSink
+    [Test]
+    public void HintWarmSlot_MarksTheSlotOnlyWhenTheSharedQueueAcceptsIt([Values] bool sharedQueueAccepts)
+    {
+        RecordingTrieWarmer warmer = new(acceptSlotJob: false, acceptMpmcSlotJob: sharedQueueAccepts);
+        using TestContext ctx = new(trieWarmer: warmer);
+        // The slot hints warm only an account whose storage trie is not empty.
+        ctx.PersistenceReader.GetAccount(TestItem.AddressA).Returns(new Account(1, 1, TestItem.KeccakA, Keccak.OfAnEmptyString));
+        FlatWorldStateScope scope = ctx.Scope;
+
+        scope.HintWarmSlot(TestItem.AddressA, (UInt256)1);
+        scope.CreateStorageTree(TestItem.AddressA).HintSet((UInt256)1);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(warmer.MpmcSlotJobPushes, Is.EqualTo(sharedQueueAccepts ? 1 : 2), "the write tries the shared queue only when the hint was rejected");
+            Assert.That(warmer.SlotJobPushes, Is.EqualTo(sharedQueueAccepts ? 0 : 1), "the write tries its own queue only when the hint was rejected");
+            Assert.That(scope.OutstandingWarmups, Is.EqualTo(sharedQueueAccepts ? 1 : 0));
+        }
+
+        // The recording warmer runs no job, so complete the accepted one before the scope is disposed.
+        if (sharedQueueAccepts) scope.DecrementOutstandingWarmups();
+    }
+
+    [Test]
+    public async Task HintBal_WritesOnly_PrefetchesOnlyWhenColdAndStillWarmsTriesAndPromotesChangedAccounts(
+        [Values] bool alreadyWarmInMemory,
+        [Values] bool prefetchFaults)
+    {
+        Account contract = new(1, 1, TestItem.KeccakA, Keccak.OfAnEmptyString);
+        PrefetchRecordingReader reader = new()
+        {
+            Plan = alreadyWarmInMemory ? IPersistence.PrefetchColumns.None : IPersistence.PrefetchColumns.All,
+            AccountSource = addr => addr == TestItem.AddressA ? contract : null,
+            OnPrefetch = prefetchFaults ? static () => throw new InvalidOperationException("prefetch failed") : null,
+        };
+        RecordingTrieWarmer warmer = new(acceptSlotJob: false, acceptMpmcSlotJob: false);
+        using TestContext ctx = new(persistenceReader: reader, trieWarmer: warmer);
+        RecordingBalReaderSink sink = new() { WritesOnly = true };
+
+        await ctx.Scope.HintBal(CreateBal(WrittenAccount(TestItem.AddressA, BalWriteKind.Storage), ReadOnlyAccount(TestItem.AddressB)), sink);
+        Account? promoted = ctx.Scope.Get(TestItem.AddressA);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(promoted, Is.EqualTo(contract));
+            Assert.That(reader.GetAccountCalls, Is.EqualTo(1), "changed account was promoted into the snapshot during the hint");
+            Assert.That(reader.AccountSamples, Is.EqualTo(new[] { TestItem.AddressA }));
+            Assert.That(reader.SlotSamples, Is.Empty);
+            Assert.That(reader.Accounts, Is.EqualTo(alreadyWarmInMemory || prefetchFaults ? Array.Empty<Address>() : new[] { TestItem.AddressA }));
+            Assert.That(reader.Slots, Is.Empty);
+            Assert.That(sink.AccountReads, Is.EqualTo(new[] { TestItem.AddressA }));
+            Assert.That(sink.SlotReads, Is.Zero);
+            Assert.That(warmer.AddressJobPushes, Is.EqualTo(new[] { TestItem.AddressA }));
+            Assert.That(warmer.MpmcSlotJobPushes, Is.EqualTo(1));
+        }
+    }
+
+    public enum HintPromotionMode { NoSink, SinkUncached, SinkCached }
+
+    [Test]
+    public async Task HintBal_PromotesOnlyChangedAccountsAcrossSinkModes([Values] HintPromotionMode mode)
+    {
+        Account changedAccount = new(1, 10);
+        Account readOnlyAccount = new(1, 20);
+        PrefetchRecordingReader reader = new()
+        {
+            AccountSource = addr => addr == TestItem.AddressA ? changedAccount : addr == TestItem.AddressB ? readOnlyAccount : null,
+        };
+        using TestContext ctx = new(persistenceReader: reader);
+        IWorldStateScopeProvider.IAsyncBalReaderSink? sink = mode switch
+        {
+            HintPromotionMode.NoSink => null,
+            HintPromotionMode.SinkUncached => new RecordingBalReaderSink(),
+            HintPromotionMode.SinkCached => new RecordingBalReaderSink
+            {
+                CachedAccountSource = addr => (true, addr == TestItem.AddressA ? changedAccount : readOnlyAccount),
+            },
+            _ => throw new ArgumentOutOfRangeException(nameof(mode)),
+        };
+
+        await ctx.Scope.HintBal(CreateBal(WrittenAccount(TestItem.AddressA, BalWriteKind.Balance), ReadOnlyAccount(TestItem.AddressB)), sink);
+
+        Account? readChanged = ctx.Scope.Get(TestItem.AddressA);
+        Account? readUnchanged = ctx.Scope.Get(TestItem.AddressB);
+
+        int expectedChangedReads = mode == HintPromotionMode.SinkCached ? 0 : 1;
+        int expectedReadOnlyReads = mode == HintPromotionMode.SinkCached ? 1 : 2;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(readChanged, Is.EqualTo(changedAccount));
+            Assert.That(readUnchanged, Is.EqualTo(readOnlyAccount));
+            Assert.That(reader.GetAccountCallsFor(TestItem.AddressA), Is.EqualTo(expectedChangedReads), "changed account is promoted");
+            Assert.That(reader.GetAccountCallsFor(TestItem.AddressB), Is.EqualTo(expectedReadOnlyReads), "read-only account is not promoted");
+        }
+    }
+
+    [Test]
+    public async Task ApplyBal_PrefetchesChangedAccountsOnlyWhenNotAlreadyHinted([Values] bool hintedFirst)
+    {
+        PrefetchRecordingReader reader = new();
+        using TestContext ctx = new(persistenceReader: reader);
+        ReadOnlyBlockAccessList bal = CreateBal(WrittenAccount(TestItem.AddressA, BalWriteKind.Balance), ReadOnlyAccount(TestItem.AddressB));
+        if (hintedFirst)
+        {
+            await ctx.Scope.HintBal(bal, new RecordingBalReaderSink { WritesOnly = true });
+        }
+
+        ctx.Scope.ApplyBal(bal);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reader.Accounts, Is.EqualTo(new[] { TestItem.AddressA }));
+            Assert.That(reader.Slots, Is.Empty);
+        }
+    }
+
+    [Test]
+    public void EmptyWriteBatchDispose_DoesNotAdvanceHintSequenceId([Values] bool writeAccount, [Values] bool writeStorage)
+    {
+        using TestContext ctx = new();
+        int before = ctx.Scope.HintSequenceId;
+
+        using (IWorldStateScopeProvider.IWorldStateWriteBatch batch = ctx.Scope.StartWriteBatch(1))
+        {
+            if (writeAccount) batch.Set(TestItem.AddressA, new Account(1, 1));
+            if (writeStorage)
+            {
+                using IWorldStateScopeProvider.IStorageWriteBatch storage = batch.CreateStorageWriteBatch(TestItem.AddressA, 1);
+                storage.Set(1, 7);
+            }
+        }
+
+        Assert.That(ctx.Scope.HintSequenceId, Is.EqualTo(writeAccount || writeStorage ? before + 1 : before));
+    }
+
+    [Test]
+    public void Commit_WithoutWriteBatch_AdvancesHintSequenceIdAndDropsQueuedWarmups()
+    {
+        using TestContext ctx = new();
+        FlatWorldStateScope scope = ctx.Scope;
+        int before = scope.HintSequenceId;
+
+        scope.Commit(1);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(scope.HintSequenceId, Is.EqualTo(before + 1));
+            scope.IncrementOutstandingWarmups();
+            Assert.That(scope.WarmUpStateTrie(TestItem.AddressA, before), Is.False);
+        }
+    }
+
+    private sealed class RecordingBalReaderSink : IWorldStateScopeProvider.IAsyncBalReaderSink, IBalHintOptions
     {
         private readonly Lock _lock = new();
         private readonly List<Address> _accountReads = [];
+        private int _slotReads;
+
+        public bool WritesOnly { get; init; }
+        public Func<Address, (bool Cached, Account? Account)>? CachedAccountSource { get; init; }
+        public TaskCompletionSource? AccountsReady { get; init; }
+        public Action? BeforeSlotRead { get; init; }
+        public UInt256 LastSlotValue { get; private set; }
+        public int SlotReads => Volatile.Read(ref _slotReads);
 
         public Address[] AccountReads
         {
@@ -3054,15 +3622,29 @@ public class FlatWorldStateScopeProviderTests
             lock (_lock) _accountReads.Add(address);
         }
 
-        public void OnStorageRead(in StorageCell storageCell, in UInt256 value) { }
+        public void OnStorageRead(in StorageCell storageCell, in UInt256 value)
+        {
+            if (BeforeSlotRead is not null) LastSlotValue = value;
+            Interlocked.Increment(ref _slotReads);
+        }
 
         public bool StillNeeded(Address address, out Account? account)
         {
+            if (CachedAccountSource is { } source)
+            {
+                (bool cached, account) = source(address);
+                return !cached;
+            }
+
             account = null;
             return true;
         }
 
-        public bool StillNeeded(in StorageCell storageCell) => true;
+        public bool StillNeeded(in StorageCell storageCell)
+        {
+            BeforeSlotRead?.Invoke();
+            return true;
+        }
     }
 
     private sealed class RecordingTrieWarmer(bool acceptSlotJob, bool acceptMpmcSlotJob) : ITrieWarmer

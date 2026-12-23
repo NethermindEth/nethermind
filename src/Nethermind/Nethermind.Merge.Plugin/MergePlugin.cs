@@ -52,7 +52,7 @@ public class MergePlugin(ChainSpec chainSpec, IMergeConfig mergeConfig) : INethe
     public string Author => "Nethermind";
 
     protected virtual bool MergeEnabled => mergeConfig.Enabled &&
-                                           chainSpec.SealEngineType is SealEngineType.BeaconChain or SealEngineType.Clique or SealEngineType.Ethash;
+                                           chainSpec.SealEngineType is SealEngineType.BeaconChain or SealEngineType.Ethash;
 
     public bool Enabled => MergeEnabled;
 
@@ -116,7 +116,7 @@ public class MergePluginModule : Module
 
 /// <summary>
 /// Common post merge code, also uses by some plugins. These are components generally needed for sync and engine api.
-/// Note: Used by <see cref="OptimismModule"/>, <see cref="TaikoModule"/>, <see cref="AuRaMergeModule"/>
+/// Note: Used by Taiko and AuRa merge modules.
 /// </summary>
 public class BaseMergePluginModule : Module
 {

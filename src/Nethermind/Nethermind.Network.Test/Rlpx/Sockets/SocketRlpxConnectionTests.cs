@@ -5,6 +5,7 @@ using System;
 using System.Buffers;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Net.Sockets;
 using System.Threading;
@@ -195,6 +196,110 @@ public class SocketRlpxConnectionTests
     }
 
     [Test]
+    public async Task Grows_the_buffer_of_a_frame_that_arrives_in_pieces([Values] PartialFrameEnd end)
+    {
+        await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync();
+        // One doubling from the initial size, then the cap at a frame size that is not a power of two.
+        byte[] content = Content(3 * Frame.InitialPartialFrameBufferSize + 1000, 1);
+        byte[] frame = EncryptSingleFrame(test.Peer, 0x10, content);
+        if (end == PartialFrameEnd.CorruptedMac)
+        {
+            frame[^1] ^= 0xFF;
+        }
+
+        const int headerLength = Frame.HeaderSize + Frame.MacSize;
+        int frameBufferLength = frame.Length - Frame.MacSize - Frame.MacSize;
+        int rentals = test.Pool.Rented.Length;
+        await test.Peer.SendAsync(frame[..headerLength]);
+        Assert.That(() => test.Pool.Rented[rentals..], Is.EqualTo(new[] { Frame.InitialPartialFrameBufferSize }).After(5000, 10),
+            "an authenticated header alone does not reserve the frame size");
+
+        int split = headerLength + Frame.InitialPartialFrameBufferSize;
+        await test.Peer.SendAsync(frame[headerLength..split]);
+        Assert.That(() => test.Pool.Rented[rentals..], Is.EqualTo(new[] { Frame.InitialPartialFrameBufferSize, 2 * Frame.InitialPartialFrameBufferSize }).After(5000, 10),
+            "the buffer doubles with the payload rather than jumping to the frame size");
+        if (end == PartialFrameEnd.Truncated)
+        {
+            test.Peer.Socket.Close();
+            await test.Connection.Completion.WaitAsync(Timeout);
+            await test.StopAsync();
+            Assert.That(test.Events, Is.Empty, "the end of the stream is not an error");
+        }
+        else
+        {
+            await test.Peer.SendAsync(frame[split..]);
+            await test.WaitForEventsAsync(1);
+            if (end == PartialFrameEnd.Complete)
+            {
+                Assert.That(test.Packets, Is.EqualTo(new (byte, byte[])[] { (0x10, content) }));
+            }
+            else
+            {
+                Assert.That(test.Events, Is.EqualTo(new[] { "disconnect Exception" }));
+                Assert.That(() => test.Pool.Outstanding, Is.Empty.After(5000, 10), "the grown buffer is released while the connection stays open");
+            }
+        }
+
+        int[] frameRentals = test.Pool.Rented[rentals..];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(frameRentals, Is.Ordered.Ascending);
+            Assert.That(frameRentals[^1], Is.LessThanOrEqualTo(frameBufferLength), "the buffer grows no larger than the frame");
+            if (end == PartialFrameEnd.Complete)
+            {
+                Assert.That(frameRentals[^1], Is.EqualTo(frameBufferLength));
+            }
+        }
+
+        await test.StopAndAssertBuffersReturnedAsync();
+    }
+
+    [Test]
+    public async Task Sizes_the_buffer_of_a_frame_from_the_bytes_already_received([Values] bool separateHeader)
+    {
+        TaskCompletionSource handling = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource decoded = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync(afterDecoding: () =>
+        {
+            if (decoded.TrySetResult()) handling.Task.Wait(Timeout);
+        });
+        byte[] first = Content(100, 2);
+        byte[] content = Content(3 * Frame.InitialPartialFrameBufferSize + 1000, 1);
+        // Frames are encoded in the order they are sent, since each one advances the peer's cipher and MAC.
+        byte[] firstFrame = separateHeader ? [] : test.Peer.Encode(0x11, first, EncodingMode.Framed);
+        byte[] frame = EncryptSingleFrame(test.Peer, 0x10, content);
+
+        // Pause after the first packet or the header so the receive loop buffers the rest across multiple segments.
+        int rentals;
+        try
+        {
+            int offset = separateHeader ? Frame.HeaderSize + Frame.MacSize : 0;
+            await test.Peer.SendAsync(separateHeader ? frame[..offset] : firstFrame);
+            await decoded.Task.WaitAsync(Timeout);
+            long received = test.Socket.Received;
+            rentals = test.Pool.Rented.Length;
+            await test.Peer.SendAsync(frame[offset..]);
+            Assert.That(() => test.Socket.ReceivedBeforeLastReceive, Is.EqualTo(received + frame.Length - offset).After(5000, 10), "the frame is in the pipe");
+        }
+        finally
+        {
+            handling.TrySetResult();
+        }
+
+        await test.WaitForEventsAsync(separateHeader ? 1 : 2);
+
+        using (Assert.EnterMultipleScope())
+        {
+            (byte, byte[])[] expected = separateHeader ? [(0x10, content)] : [(0x11, first), (0x10, content)];
+            Assert.That(test.Packets, Is.EqualTo(expected));
+            Assert.That(test.Pool.Rented[rentals..], Is.EqualTo(new[] { frame.Length - Frame.MacSize - Frame.MacSize }),
+                "a frame already received is held in one buffer of its size");
+        }
+
+        await test.StopAndAssertBuffersReturnedAsync();
+    }
+
+    [Test]
     public async Task Reports_a_merger_error_and_keeps_decoding([Values] bool privileged)
     {
         await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync(privileged: privileged);
@@ -258,36 +363,77 @@ public class SocketRlpxConnectionTests
     }
 
     [Test]
+    public async Task Waits_for_data_only_after_a_read_that_left_its_buffer_space()
+    {
+        await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync();
+        // 72 full frames, so the reads fill their 16 KiB buffers except the last, which reads more than half of one.
+        // The next packet then ends a wait only if the connection waits again after that read.
+        byte[] content = Content(72 * 1024 - 1, 1);
+        byte[] next = Content(100, 2);
+        int waits = test.Socket.ZeroByteReceives;
+
+        await test.Peer.SendAsync(test.Peer.Encode(0x10, content, EncodingMode.Framed));
+        await test.WaitForEventsAsync(1);
+        await test.Peer.SendAsync(test.Peer.Encode(0x11, next, EncodingMode.Framed));
+        await test.WaitForEventsAsync(2);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(test.Socket.ZeroByteReceives - waits, Is.EqualTo(2), "only the waits the packets ended");
+            Assert.That(test.Packets, Is.EqualTo(new (byte, byte[])[] { (0x10, content), (0x11, next) }));
+        }
+
+        await test.StopAndAssertBuffersReturnedAsync();
+    }
+
+    [Test]
     public async Task Pauses_reading_frames_while_the_processing_thread_holds_too_many_received_bytes()
     {
         TaskCompletionSource handling = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TimeSpan readTimeout = TimeSpan.FromSeconds(1);
-        await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync(
+        await using ConnectionUnderTest test = ConnectionUnderTest.Create(
             readTimeout: readTimeout,
             maxQueuedReceiveBytes: 4 * 1024,
             onReceive: _ => handling.Task.Wait());
         // The largest packets that fit one frame each, so each holds its frame buffer, which is larger than its content.
         byte[][] contents = [.. Enumerable.Range(1, 20).Select(static seed => Content(1023, seed))];
         byte[] frames = [.. contents.SelectMany(content => test.Peer.Encode(0x10, content, EncodingMode.Framed))];
-        long received = test.Socket.Received;
+        byte[] sent = [.. FakeHandshakeService.Message, .. frames];
 
-        await test.Peer.SendAsync(frames);
-        Assert.That(() => test.Socket.Received, Is.EqualTo(received + frames.Length).After(5000, 10), "the packets are in the pipe");
-        // The pause outlasts the read timeout and ends halfway between two checks of the idle timer.
-        await Task.Delay(readTimeout * 1.5);
-        int[] heldBuffers = test.Pool.Outstanding;
-        long queuedBytes = test.Connection.QueuedReceiveBytes;
-        bool closedWhilePaused = test.Connection.Closed.IsCompleted;
-        handling.SetResult();
+        // The frames follow the handshake at once, so the frame loop pauses as the read timeout starts, not after a
+        // delay of the test that would count as the peer being idle.
+        int[] heldBuffers;
+        long queuedBytes;
+        bool closedWhilePaused;
+        long resumed;
+        try
+        {
+            test.Start();
+            await test.Peer.SendAsync(sent);
+            await test.Peer.ReceiveHandshakeAsync(test.Cancellation);
+            await test.Initialized.Task.WaitAsync(Timeout);
+            Assert.That(() => test.Socket.Received, Is.EqualTo(sent.Length).After(5000, 10), "the packets are in the pipe");
+            await Task.Delay(readTimeout * 1.5);
+            heldBuffers = test.Pool.Outstanding;
+            queuedBytes = test.Connection.QueuedReceiveBytes;
+            closedWhilePaused = test.Connection.Closed.IsCompleted;
+        }
+        finally
+        {
+            resumed = Stopwatch.GetTimestamp();
+            handling.TrySetResult();
+        }
+
         await test.WaitForEventsAsync(contents.Length);
-        await Task.Delay(readTimeout * 0.7);
+        await test.Connection.Closed.WaitAsync(Timeout);
+        TimeSpan openAfterPause = Stopwatch.GetElapsedTime(resumed);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(heldBuffers, Has.Length.EqualTo(4), "the packets up to 4 KiB, one of them being handled");
             Assert.That(queuedBytes, Is.EqualTo(heldBuffers.Sum()), "the bound counts the buffers the packets hold, not their content");
             Assert.That(closedWhilePaused, Is.False, "a pause isn't a read timeout");
-            Assert.That(test.Connection.Closed.IsCompleted, Is.False, "the read timeout restarts when the pause ends");
+            Assert.That(openAfterPause, Is.GreaterThanOrEqualTo(readTimeout * 0.9), "the read timeout restarts when the pause ends");
             Assert.That(test.Packets, Is.EqualTo(contents.Select(static content => ((byte)0x10, content)).ToArray()));
         }
 
@@ -424,13 +570,34 @@ public class SocketRlpxConnectionTests
     {
         await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync();
         test.Connection.EnableSnappy();
-        // The Snappy length prefix declares 17 MiB.
-        byte[] content = [0x80, 0x80, 0x80, 0x11, 0x00];
+        // Snappy rejects a declared length the payload cannot expand to, so the limit is exercised with real data.
+        byte[] content = Snappy.CompressToArray(new byte[SnappyParameters.MaxSnappyLength + 1]);
 
         await test.Peer.SendAsync(test.Peer.Encode(0x10, content, EncodingMode.Framed));
         await test.WaitForEventsAsync(1);
 
         Assert.That(test.Events, Is.EqualTo(new[] { "disconnect BreachOfProtocol" }));
+        await test.StopAndAssertBuffersReturnedAsync();
+    }
+
+    [Test]
+    public async Task Does_not_decompress_a_snappy_packet_the_session_rejects()
+    {
+        const int rejectedLength = 1024 * 1024;
+        await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync();
+        test.Session.TryRejectMessage(0x10, rejectedLength).Returns(true);
+        test.Connection.EnableSnappy();
+        byte[] accepted = Content(100, 1);
+
+        await test.Peer.SendAsync([.. test.Peer.Encode(0x10, new byte[rejectedLength], EncodingMode.Snappy), .. test.Peer.Encode(0x11, accepted, EncodingMode.Snappy)]);
+        await test.WaitForEventsAsync(1);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(test.Packets, Is.EqualTo(new (byte, byte[])[] { (0x11, accepted) }));
+            Assert.That(test.Pool.Rented, Has.None.GreaterThanOrEqualTo(rejectedLength));
+        }
+
         await test.StopAndAssertBuffersReturnedAsync();
     }
 
@@ -795,6 +962,16 @@ public class SocketRlpxConnectionTests
         return peer.EncryptFrame(header, new byte[Frame.BlockSize]);
     }
 
+    /// <summary>Encrypts a packet as one frame of any size, where <see cref="ScriptedRlpxPeer.Encode"/> would split it into chunks.</summary>
+    private static byte[] EncryptSingleFrame(ScriptedRlpxPeer peer, byte packetType, byte[] content)
+    {
+        int length = 1 + content.Length;
+        byte[] payload = new byte[length + Frame.CalculatePadding(length)];
+        payload[0] = packetType;
+        content.CopyTo(payload, 1);
+        return peer.EncryptFrame(ScriptedRlpxPeer.CreateSinglePacketHeader(length), payload);
+    }
+
     private static byte[] Content(int length, int seed)
     {
         byte[] content = new byte[length];
@@ -902,6 +1079,7 @@ public class SocketRlpxConnectionTests
             Session = Substitute.For<ISession>();
             Session.Node.Returns(new Node(TestItem.PublicKeyB, "127.0.0.1", 30303, isStatic: privileged));
             Session.RemoteNodeId.Returns(TestItem.PublicKeyB);
+            Session.InboundReceipts.Returns(new PacketReceiptTracker());
             Session.When(static s => s.ReceiveMessage(Arg.Any<ZeroPacket>())).Do(call =>
             {
                 ZeroPacket packet = call.Arg<ZeroPacket>();
@@ -944,9 +1122,10 @@ public class SocketRlpxConnectionTests
             int maxReceiveLength = int.MaxValue,
             TimeSpan sendLatency = default,
             TimeSpan? readTimeout = null,
+            long? maxQueuedReceiveBytes = null,
             Func<ValueTask>? beforeDecoding = null,
             Action<ZeroPacket>? onReceive = null)
-            => new(role, privileged, maxReceiveLength, sendLatency, readTimeout, maxQueuedReceiveBytes: null, beforeDecoding, afterDecoding: null, onReceive);
+            => new(role, privileged, maxReceiveLength, sendLatency, readTimeout, maxQueuedReceiveBytes, beforeDecoding, afterDecoding: null, onReceive);
 
         /// <summary>Starts the connection and completes the handshake as the peer.</summary>
         public static async Task<ConnectionUnderTest> StartAsync(

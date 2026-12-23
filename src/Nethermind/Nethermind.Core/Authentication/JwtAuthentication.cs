@@ -275,10 +275,11 @@ public sealed partial class JwtAuthentication : IRpcAuthentication
             return true;
         }
 
-        if (!TryExtractClaims(payload, out long iat, out long exp))
+        if (!TryExtractClaims(payload, out long iat, out long exp, out bool hasExp))
             return false; // sig valid but can't parse claims — let library handle it
 
-        if (exp > 0 && nowUnixSeconds >= exp)
+        // A present exp is enforced whatever its value: 0 is 1970-01-01, not "no expiry" (RFC 7519 §4.1.4).
+        if (hasExp && nowUnixSeconds >= exp)
         {
             if (_logger.IsWarn) WarnTokenExpiredExp(exp, nowUnixSeconds);
             return true;
@@ -293,7 +294,7 @@ public sealed partial class JwtAuthentication : IRpcAuthentication
             return true;
         }
 
-        CacheLastToken(token, iat, exp > 0 ? exp : long.MaxValue);
+        CacheLastToken(token, iat, hasExp ? exp : long.MaxValue);
         accepted = true;
         return true;
 
@@ -317,10 +318,11 @@ public sealed partial class JwtAuthentication : IRpcAuthentication
     /// - 90 inlined reader methods bloating to 2979 bytes of native code
     /// </summary>
     [SkipLocalsInit]
-    private static bool TryExtractClaims(ReadOnlySpan<char> payloadBase64Url, out long iat, out long exp)
+    private static bool TryExtractClaims(ReadOnlySpan<char> payloadBase64Url, out long iat, out long exp, out bool hasExp)
     {
         iat = 0;
         exp = 0;
+        hasExp = false;
 
         // Decode payload from Base64Url into a fixed stack buffer.
         // Engine API payloads are tiny (~30 bytes). If decoded output exceeds
@@ -333,7 +335,12 @@ public sealed partial class JwtAuthentication : IRpcAuthentication
         // JWT payloads are compact JSON objects: {"iat":NNNNN,"exp":NNNNN}
         // The scanner finds quoted 3-letter keys and parses the integer after the colon.
         ReadOnlySpan<byte> json = decoded[..bytesWritten];
+
+        // The scanner reads raw bytes, so defer nesting and JSON escapes to the library.
+        if (json.IsEmpty || json[0] != '{' || json[1..].IndexOfAny((byte)'{', (byte)'[', (byte)'\\') >= 0)
+            return false;
         bool foundIat = false;
+        bool expParsed = true;
 
         for (int i = 0; i < json.Length - 4; i++)
         {
@@ -344,19 +351,30 @@ public sealed partial class JwtAuthentication : IRpcAuthentication
 
             if (k1 == 'i' && k2 == 'a' && k3 == 't')
             {
-                foundIat = TryParseClaimValue(json, i + 5, out iat);
+                // Defer a parse failure even if a later duplicate is readable.
+                if (!TryParseClaimValue(json, i + 5, out iat))
+                    return false;
+                foundIat = true;
             }
             else if (k1 == 'e' && k2 == 'x' && k3 == 'p')
             {
-                TryParseClaimValue(json, i + 5, out exp);
+                hasExp = true;
+                expParsed &= TryParseClaimValue(json, i + 5, out exp);
             }
         }
 
-        return foundIat;
+        // An exp the scanner cannot read (negative, string, null, ...) goes to the library, which applies the
+        // NumericDate rules, instead of being taken as absent.
+        return foundIat && expParsed;
     }
+
+    /// <summary>Digits a claim may have: any 18-digit value fits a <see cref="long"/>, so the parse cannot wrap.</summary>
+    private const int MaxClaimDigits = 18;
 
     /// <summary>
     /// Parse an integer claim value starting at <paramref name="pos"/> (expects ":digits").
+    /// Anything but a plain integer of at most <see cref="MaxClaimDigits"/> digits (a sign, a fraction, an exponent,
+    /// a string, null) fails, so that the caller leaves the token to the library.
     /// The <c>(uint)pos &lt; (uint)json.Length</c> pattern collapses a two-condition bounds check
     /// (<c>pos &gt;= 0 &amp;&amp; pos &lt; Length</c>) into a single unsigned comparison, allowing the
     /// JIT to eliminate the redundant range check on the subsequent indexer.
@@ -366,23 +384,30 @@ public sealed partial class JwtAuthentication : IRpcAuthentication
     {
         value = 0;
         // Skip optional whitespace before colon
-        while ((uint)pos < (uint)json.Length && json[pos] == ' ') pos++;
+        while ((uint)pos < (uint)json.Length && IsJsonWhitespace(json[pos])) pos++;
         if ((uint)pos >= (uint)json.Length || json[pos] != ':') return false;
         pos++;
         // Skip optional whitespace after colon
-        while ((uint)pos < (uint)json.Length && json[pos] == ' ') pos++;
+        while ((uint)pos < (uint)json.Length && IsJsonWhitespace(json[pos])) pos++;
         // Parse unsigned integer digits
-        bool hasDigit = false;
+        int digits = 0;
         while ((uint)pos < (uint)json.Length)
         {
             uint digit = (uint)(json[pos] - '0');
             if (digit > 9) break;
+            if (++digits > MaxClaimDigits) return false;
             value = value * 10 + digit;
-            hasDigit = true;
             pos++;
         }
-        return hasDigit;
+        // JSON forbids leading zeros, so let the library handle them.
+        if (digits == 0 || (digits > 1 && json[pos - digits] == '0')) return false;
+
+        while ((uint)pos < (uint)json.Length && IsJsonWhitespace(json[pos])) pos++;
+        return (uint)pos < (uint)json.Length && json[pos] is (byte)',' or (byte)'}';
     }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsJsonWhitespace(byte value) => value is (byte)' ' or (byte)'\t' or (byte)'\n' or (byte)'\r';
 
     /// <summary>
     /// Library-based JWT validation for unrecognized header formats.

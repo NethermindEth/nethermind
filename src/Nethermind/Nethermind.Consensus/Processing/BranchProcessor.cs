@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain.Tracing;
+using Nethermind.Consensus.Producers;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.Exceptions;
@@ -18,7 +19,6 @@ using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
 using Nethermind.Logging;
 using Nethermind.Serialization.Rlp.Eip7928;
-using Nethermind.Serialization.Rlp;
 using Nethermind.State;
 
 namespace Nethermind.Consensus.Processing;
@@ -124,7 +124,7 @@ public class BranchProcessor(
             using (workerGroup.Enter())
             {
                 // Start prewarming as early as possible.
-                prewarming = PreWarmTransactions(suggestedBlock, baseBlock!, spec, backgroundCancellation.Token);
+                prewarming = PreWarmTransactions(suggestedBlock, baseBlock, spec, backgroundCancellation.Token);
                 prefetchBlockhash = spec.IsEip7709Enabled ? null : blockhashProvider.Prefetch(suggestedBlock.Header, backgroundCancellation.Token);
                 blocksProcessingEventArgs = new BlocksProcessingEventArgs(suggestedBlocks);
                 BlocksProcessing?.Invoke(this, blocksProcessingEventArgs);
@@ -188,6 +188,12 @@ public class BranchProcessor(
                 // Block is processed, ensure background tasks are cancelled (may already be via TransactionsExecuted event)
                 CancellationTokenExtensions.CancelDisposeAndClear(ref backgroundCancellation);
 
+                if (blockTracer is PayloadImprovementTracer { Discarded: true })
+                {
+                    DrainAndClear(ref prewarming);
+                    return [];
+                }
+
                 processedBlocks[i] = processedBlock;
 
                 // Only the processed header carries the EIP-8037 dimensions, and its consensus twin is what a
@@ -207,9 +213,11 @@ public class BranchProcessor(
                         InclusionListCommittedState boundaryState = new(stateProvider, (uint)processedBlock.Transactions.Length + 1,
                             () => processedBlock.BlockAccessList ?? (processedBlock.EncodedBlockAccessList is { } encoded
                                 ? BlockAccessListDecoder.Instance.Decode(encoded)
-                                : processedBlock.GeneratedBlockAccessList is { } generated
-                                    ? BlockAccessListDecoder.Instance.Decode(BlockAccessListDecoder.EncodeToBytes(generated), RlpBehaviors.TrustedInput) : null),
-                            () => new ScopeReadOnlyStateProvider(parentScope ??= OpenInclusionListParentScope(preBlockBaseBlock)));
+                                : null),
+                            () => new ScopeReadOnlyStateProvider(parentScope ??= OpenInclusionListParentScope(preBlockBaseBlock)))
+                        {
+                            Generated = processedBlock.BlockAccessList is null ? processedBlock.GeneratedBlockAccessList : null
+                        };
                         inclusionListSatisfied = inclusionListSatisfactionChecker.IsSatisfied(processedBlock, suggestedBlock, boundaryState);
                         if (!boundaryState.Available) throw new InvalidOperationException("Inclusion-list transaction-boundary state is unavailable");
                     }
@@ -241,8 +249,10 @@ public class BranchProcessor(
                 // Hint producers touch the active snapshot bundle, which CommitTree rotates.
                 DrainAndClear(ref prewarming);
 
-                // be cautious here as AuRa depends on processing
-                PreCommitBlock(suggestedBlock.Header);
+                // The last post-merge candidate already has its state root and its read-only scope is discarded.
+                if (notReadOnly || i != blocksCount - 1 || suggestedBlock is not BlockToProduce candidate ||
+                    (candidate.PayloadRound is null && !(candidate.Header.IsPostMerge && options.ContainsFlag(ProcessingOptions.ProducingBlock))))
+                    PreCommitBlock(suggestedBlock.Header);
                 processedBlocksCount = i + 1;
 
                 if (notReadOnly)
@@ -307,7 +317,7 @@ public class BranchProcessor(
         }
     }
 
-    private IDisposable? PreWarmTransactions(Block suggestedBlock, BlockHeader preBlockBaseBlock, IReleaseSpec spec, CancellationToken token) =>
+    private IDisposable? PreWarmTransactions(Block suggestedBlock, BlockHeader? preBlockBaseBlock, IReleaseSpec spec, CancellationToken token) =>
         preWarmer?.PreWarmCaches(suggestedBlock,
             preBlockBaseBlock,
             spec,

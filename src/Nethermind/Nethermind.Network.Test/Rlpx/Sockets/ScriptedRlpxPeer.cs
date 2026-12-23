@@ -70,6 +70,19 @@ internal sealed class ScriptedRlpxPeer
         return frame;
     }
 
+    /// <summary>Creates the plaintext header of a frame that holds a whole packet of <paramref name="packetLength"/> bytes.</summary>
+    public static byte[] CreateSinglePacketHeader(int packetLength)
+    {
+        byte[] header = new byte[Frame.HeaderSize];
+        header[0] = (byte)(packetLength >> 16);
+        header[1] = (byte)(packetLength >> 8);
+        header[2] = (byte)packetLength;
+        // An RLP list of two zeros: the capability and context ids, without a total size, which only a first chunk has.
+        header[3] = 0xc2;
+        header[4] = header[5] = 0x80;
+        return header;
+    }
+
     public Task SendAsync(byte[] data) => Socket.SendAllAsync(data);
 
     /// <summary>Reads a handshake message, with its 2-byte size prefix.</summary>

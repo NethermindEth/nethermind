@@ -3,17 +3,16 @@
 
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Api;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Evm.State;
-using Nethermind.Init;
 using Nethermind.Int256;
 using Nethermind.Specs.Forks;
 using Nethermind.Specs;
-using Nethermind.Trie.Pruning;
 using Autofac;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Find;
@@ -41,6 +40,7 @@ using Nethermind.Synchronization;
 using Nethermind.Synchronization.FastBlocks;
 using Nethermind.Synchronization.Peers;
 using Nethermind.Synchronization.ParallelSync;
+using Nethermind.Trie.PruningTrieStore;
 using Nethermind.TxPool;
 using NSubstitute;
 using NUnit.Framework;
@@ -62,14 +62,15 @@ public class DebugBridgeTests
         receiptFinder.Get(Arg.Any<Block>()).Returns(_ => throw new InvalidOperationException("Receipt bodies must not be read"));
         Transaction pending = Build.A.Transaction.WithNonce(3).SignedAndResolved(TestItem.PrivateKeyA).TestObject;
         ITxPool txPool = Substitute.For<ITxPool>();
-        txPool.TryGetPendingTransaction(pending.Hash!, out Arg.Any<Transaction?>())
+        txPool.TryGetPendingTransaction(pending.Hash!, out Arg.Any<MempoolTransaction?>())
             .Returns(call =>
             {
-                call[1] = pending;
+                call[1] = new MempoolTransaction(pending, null);
                 return true;
             });
+        // The stale locator is written to the index directly, behind the storage, so its cache of locations is left off.
         await using IContainer container = new ContainerBuilder()
-            .AddModule(new TestNethermindModule(new ReceiptConfig { TxLookupLimit = 0, CompactTxIndex = compactIndex, DeferredPersistence = false }))
+            .AddModule(new TestNethermindModule(new ReceiptConfig { TxLookupLimit = 0, CompactTxIndex = compactIndex, DeferredPersistence = false, TxLookupCacheSize = 0 }))
             .AddKeyedSingleton<IReceiptFinder>(IReceiptFinder.RegenerableKey, receiptFinder)
             .AddSingleton<IGethStyleTracer>(Substitute.For<IGethStyleTracer>())
             .AddSingleton<ITxPool>(txPool)
@@ -111,7 +112,7 @@ public class DebugBridgeTests
             Assert.That(storage.FindBlockHash(hash), Is.EqualTo(genesis.Hash), "the stale locator must point to a block without the requested transaction");
         }
 
-        Transaction? actual = container.Resolve<IDebugBridge>().GetTransactionFromHash(hash);
+        MempoolTransaction? actual = container.Resolve<IDebugBridge>().GetTransactionFromHash(hash);
         Assert.That(actual?.Hash, Is.EqualTo(lookup is RawTransactionLookup.Present or RawTransactionLookup.ReceiptsRemoved or RawTransactionLookup.Pending ? hash : null));
         receiptFinder.DidNotReceiveWithAnyArgs().Get(default(Block)!);
     }
@@ -447,7 +448,7 @@ public class DebugBridgeTests
 
     private static IEnumerable<TestCaseData> InitialSyncCases()
     {
-        foreach (SyncMode mode in new[] { SyncMode.BeaconHeaders, SyncMode.StateNodes, SyncMode.FastSync, SyncMode.UpdatingPivot, SyncMode.DbLoad })
+        foreach (SyncMode mode in new[] { SyncMode.BeaconHeaders, SyncMode.StateNodes, SyncMode.Full | SyncMode.StateNodes, SyncMode.UpdatingPivot, SyncMode.DbLoad })
             yield return new TestCaseData(mode, 1L);
         yield return new TestCaseData(SyncMode.StateNodes, 2L);
     }
@@ -1155,6 +1156,42 @@ public class DebugBridgeTests
         }
     }
 
+    /// <summary>A state served from history has the block's values but not its trie, so a witness over it is refused before anything runs.</summary>
+    [Test]
+    public async Task Execution_witness_over_state_without_trie_is_refused_before_execution()
+    {
+        IPersistenceManager persistence = Substitute.For<IPersistenceManager>();
+        await using IContainer container = new ContainerBuilder()
+            .AddModule(new TestNethermindModule(new FlatDbConfig { Enabled = true, HistoryEnabled = true, Layout = FlatLayout.Flat }))
+            .AddSingleton(persistence)
+            .Build();
+        container.Resolve<IBlockProcessingPauseControl>().Pause();
+        IBlockTree blockTree = container.Resolve<IBlockTree>();
+        Block genesis = Build.A.Block.WithNumber(0).TestObject;
+        Block parent = Build.A.Block.WithParent(genesis).WithStateRoot(TestItem.KeccakB).TestObject;
+        Block target = Build.A.Block.WithParent(parent).WithStateRoot(TestItem.KeccakC).TestObject;
+        Block head = Build.A.Block.WithParent(target).WithStateRoot(TestItem.KeccakA).TestObject;
+        foreach (Block block in new[] { genesis, parent, target, head })
+        {
+            AddToMainChain(blockTree, block);
+        }
+        persistence.GetCurrentPersistedStateId().Returns(new StateId(head.Header));
+        HistoryAvailability availability = container.Resolve<HistoryAvailability>();
+        byte format = container.Resolve<HistoryRowFormat>().FormatVersion;
+        using (IColumnsWriteBatch<FlatHistoryColumns> batch = container.Resolve<IColumnsDb<FlatHistoryColumns>>().StartWriteBatch())
+        {
+            HistoryAvailability.MarkBlock(batch.GetColumnBatch(FlatHistoryColumns.AvailableBlocks), parent.Number, parent.StateRoot!, format);
+            availability.PublishWatermark(head.Number, format);
+        }
+        Assert.That(container.Resolve<IWorldStateManager>().GlobalStateReader.HasStateForBlock(parent.Header), Is.True,
+            "precondition: the parent's values are served from history");
+
+        IDebugRpcModule debug = container.Resolve<IRpcModuleFactory<IDebugRpcModule>>().Create();
+
+        Assert.That(() => debug.debug_executionWitness(new BlockParameter(target.Number)),
+            Throws.TypeOf<StateNotRetainedException>().With.Message.Contains($"witness of block {target.Number}").And.Message.Contains($"trie of block {parent.Number}"));
+    }
+
     public enum Target { Unknown, HeaderOnly, CurrentHead, Ancestor, MissingState, AboveHead, SideBranch }
 
     [TestCase(Target.Unknown, false)]
@@ -1203,6 +1240,7 @@ public class DebugBridgeTests
             Substitute.For<IReceiptFinder>(),
             Substitute.For<IReceiptsMigration>(),
             Substitute.For<ISpecProvider>(),
+            ReceiptsRootCalculator.Instance,
             Substitute.For<ISyncModeSelector>(),
             Substitute.For<IBadBlockStore>(),
             Substitute.For<IBlockStore>(),
@@ -1253,6 +1291,49 @@ public class DebugBridgeTests
             yield return new TestCaseData(RawTransactionLookup.Unindexed, 0, compactIndex, TxType.Legacy);
             yield return new TestCaseData(RawTransactionLookup.Mismatched, 0, compactIndex, TxType.Legacy);
             yield return new TestCaseData(RawTransactionLookup.Pending, 0, compactIndex, TxType.Legacy);
+        }
+    }
+
+    // A chain can commit to receipts in a form the default root rule does not reproduce (XDC's typed sign
+    // transactions), so inserted receipts must be checked with the registered calculator.
+    [Test]
+    public void InsertReceipts_checks_the_root_with_the_injected_calculator([Values] bool calculatorAccepts)
+    {
+        Block block = Build.A.Block.WithReceiptsRoot(TestItem.KeccakA).TestObject;
+        IBlockTree blockTree = Substitute.For<IBlockTree>();
+        blockTree.FindBlock(Arg.Any<BlockParameter>()).Returns(block);
+        IReceiptStorage receiptStorage = Substitute.For<IReceiptStorage>();
+        IReceiptsRootCalculator calculator = Substitute.For<IReceiptsRootCalculator>();
+        calculator.GetReceiptsRoot(Arg.Any<TxReceipt[]>(), Arg.Any<IReceiptSpec>(), TestItem.KeccakA)
+            .Returns(calculatorAccepts ? TestItem.KeccakA : TestItem.KeccakB);
+        TxReceipt[] receipts = [Build.A.Receipt.TestObject];
+        DebugBridge bridge = new(
+            Substitute.For<IConfigProvider>(),
+            Substitute.For<IReadOnlyDbProvider>(),
+            Substitute.For<IGethStyleTracer>(),
+            blockTree,
+            receiptStorage,
+            Substitute.For<IReceiptFinder>(),
+            Substitute.For<IReceiptsMigration>(),
+            Substitute.For<ISpecProvider>(),
+            calculator,
+            Substitute.For<ISyncModeSelector>(),
+            Substitute.For<IBadBlockStore>(),
+            Substitute.For<IBlockStore>(),
+            Substitute.For<IWorldStateManager>(),
+            LimboLogs.Instance, new BlockTreeMutationLock(), Substitute.For<IBlockProcessingPauseControl>(),
+            Substitute.For<IBlockProcessingQueue>(), new BlockProcessingTracker(),
+            Substitute.For<ISyncProgressResolver>(), Substitute.For<ISyncPointers>(), Substitute.For<ITxPool>());
+
+        if (calculatorAccepts)
+        {
+            bridge.InsertReceipts(new BlockParameter(block.Number), receipts);
+            receiptStorage.Received(1).Insert(block, receipts);
+        }
+        else
+        {
+            Assert.Throws<InvalidDataException>(() => bridge.InsertReceipts(new BlockParameter(block.Number), receipts));
+            receiptStorage.DidNotReceiveWithAnyArgs().Insert(default!, default!);
         }
     }
 }

@@ -32,7 +32,6 @@ using System.Text.Json.Nodes;
 using System.Reflection;
 using Nethermind.Facade.Eth;
 using Nethermind.State;
-using Nethermind.Synchronization.ParallelSync;
 using Nethermind.TxPool;
 using Nethermind.Int256;
 using Nethermind.JsonRpc.Test;
@@ -225,7 +224,7 @@ public partial class EngineModuleTests
 
         var forkchoiceState = new
         {
-            headBlockHash = chain.BlockTree.HeadHash.ToString(true),
+            headBlockHash = chain.BlockTree.HeadHash!.ToString(true),
             safeBlockHash = chain.BlockTree.HeadHash.ToString(true),
             finalizedBlockHash = chain.BlockTree.HeadHash.ToString(true)
         };
@@ -262,7 +261,7 @@ public partial class EngineModuleTests
         IEngineRpcModule rpc = chain.EngineRpcModule;
         var forkchoiceState = new
         {
-            headBlockHash = chain.BlockTree.HeadHash.ToString(true),
+            headBlockHash = chain.BlockTree.HeadHash!.ToString(true),
             safeBlockHash = chain.BlockTree.HeadHash.ToString(true),
             finalizedBlockHash = chain.BlockTree.HeadHash.ToString(true)
         };
@@ -292,7 +291,7 @@ public partial class EngineModuleTests
         IEngineRpcModule rpc = chain.EngineRpcModule;
         var forkchoiceState = new
         {
-            headBlockHash = chain.BlockTree.HeadHash.ToString(true),
+            headBlockHash = chain.BlockTree.HeadHash!.ToString(true),
             safeBlockHash = chain.BlockTree.HeadHash.ToString(true),
             finalizedBlockHash = chain.BlockTree.HeadHash.ToString(true)
         };
@@ -449,34 +448,74 @@ public partial class EngineModuleTests
         }
     }
 
+    /// <summary>
+    /// The limit is the parent-bounded gas limit (parent + parent / 1024) over <c>ITEM_COST</c>, plus
+    /// <c>BAL_SYSTEM_ITEMS</c> from EIP-8483: a list one item over it is rejected before decoding, and a list at it is
+    /// decoded and fails later on the payload's own gas limit.
+    /// </summary>
     [Test]
-    public async Task NewPayload_checks_a_deferred_access_list_against_the_parent_gas_limit_before_decoding()
+    public async Task NewPayload_checks_a_deferred_access_list_against_the_parent_gas_limit_before_decoding([Values] bool posParent, [Values] bool eip8483, [Values] bool overLimit)
     {
-        using MergeTestBlockchain chain = await CreateBlockchain(Amsterdam.Instance);
+        using MergeTestBlockchain chain = await CreateBlockchain(eip8483 ? Eip8483Prototype.Instance : Amsterdam.Instance);
+        if (posParent) await ImportPayloadOnHead(chain);
         ExecutionPayloadV4 payload = await GetPayloadV6OnHead(chain);
+        ulong parentGasLimit = chain.BlockTree.Head!.GasLimit;
+        ulong maxItems = (parentGasLimit + parentGasLimit / 1024) / Eip7928Constants.ItemCost + (eip8483 ? Eip8483Constants.BalSystemItems : 0);
         payload.GasLimit = 1UL << 50;
-        payload.BlockAccessList = EncodeStorageReadsAccessList((int)(chain.BlockTree.Head!.GasLimit * 2 / Eip7928Constants.ItemCost));
-        payload.BlockHash = payload.TryGetBlock().Data!.CalculateHash();
+        payload.BlockAccessList = EncodeStorageReadsAccessList((int)maxItems + (overLimit ? 1 : 0));
+        payload.BlockHash = payload.CalculateHashWithoutDecoding()!;
 
         PayloadStatusV1 status = await HandleDeferredPayload(chain, payload);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(status.Status, Is.EqualTo(PayloadStatus.Invalid));
-            Assert.That(status.LatestValidHash, Is.EqualTo(payload.ParentHash));
-            Assert.That(status.ValidationError, Does.StartWith("BlockAccessListGasLimitExceeded"));
+            if (overLimit)
+            {
+                Assert.That(status.LatestValidHash, Is.EqualTo(posParent ? payload.ParentHash : Keccak.Zero));
+                Assert.That(status.ValidationError, Does.StartWith("BlockAccessListGasLimitExceeded"));
+            }
+            else
+            {
+                Assert.That(status.ValidationError, Does.Contain("InvalidGasLimit"));
+            }
+        }
+    }
+
+    /// <summary>
+    /// Without a parent the list is checked against the payload's own gas limit over <c>ITEM_COST</c>, plus
+    /// <c>BAL_SYSTEM_ITEMS</c> from EIP-8483, before the block is cached.
+    /// </summary>
+    [Test]
+    public async Task NewPayloadV5_checks_an_access_list_without_parent_against_the_payload_gas_limit([Values] bool eip8483, [Values] bool overLimit)
+    {
+        using MergeTestBlockchain chain = await CreateBlockchain(eip8483 ? Eip8483Prototype.Instance : Amsterdam.Instance);
+        ExecutionPayloadV4 payload = await GetPayloadV6OnHead(chain);
+        payload.ParentHash = TestItem.KeccakF;
+        ulong maxItems = payload.GasLimit / Eip7928Constants.ItemCost + (eip8483 ? Eip8483Constants.BalSystemItems : 0);
+        payload.BlockAccessList = EncodeStorageReadsAccessList((int)maxItems + (overLimit ? 1 : 0));
+        payload.BlockHash = payload.CalculateHashWithoutDecoding()!;
+
+        ResultWrapper<PayloadStatusV1> response = await chain.EngineRpcModule.engine_newPayloadV5(payload, [], TestItem.KeccakE, []);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(response.Data.Status, Is.EqualTo(overLimit ? PayloadStatus.Invalid : PayloadStatus.Syncing));
+            Assert.That(response.Data.LatestValidHash, Is.Null);
+            Assert.That(response.Data.ValidationError, overLimit ? Does.StartWith("BlockAccessListGasLimitExceeded") : Is.Null);
         }
     }
 
     [Test]
-    public async Task NewPayloadV5_checks_the_access_list_against_the_parent_gas_limit_before_decoding()
+    public async Task NewPayloadV5_checks_the_access_list_against_the_parent_gas_limit_before_decoding([Values] bool matchingHash, [Values] bool posParent)
     {
         using MergeTestBlockchain chain = await CreateBlockchain(Amsterdam.Instance);
+        if (posParent) await ImportPayloadOnHead(chain);
         ExecutionPayloadV4 payload = await GetPayloadV6OnHead(chain);
         payload.GasLimit = 1UL << 50;
         byte[] encodedBlockAccessList = EncodeStorageReadsAccessList((int)(chain.BlockTree.Head!.GasLimit * 2 / Eip7928Constants.ItemCost));
         payload.BlockAccessList = encodedBlockAccessList;
-        payload.BlockHash = payload.TryGetBlock().Data!.CalculateHash();
+        payload.BlockHash = matchingHash ? payload.TryGetBlock().Data!.CalculateHash() : TestItem.KeccakF;
         payload.BlockAccessList = [.. encodedBlockAccessList];
 
         ResultWrapper<PayloadStatusV1> response = await chain.EngineRpcModule.engine_newPayloadV5(payload, [], TestItem.KeccakE, []);
@@ -484,8 +523,30 @@ public partial class EngineModuleTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(response.Data.Status, Is.EqualTo(PayloadStatus.Invalid));
-            Assert.That(response.Data.LatestValidHash, Is.EqualTo(Keccak.Zero));
+            Assert.That(response.Data.LatestValidHash, Is.EqualTo(matchingHash ? posParent ? payload.ParentHash : Keccak.Zero : null));
             Assert.That(response.Data.ValidationError, Does.StartWith("BlockAccessListGasLimitExceeded"));
+        }
+    }
+
+    [Test]
+    public async Task NewPayloadV5_rejects_more_transactions_than_the_parent_gas_limit_allows_and_names_an_ancestor_only_for_a_correct_block_hash([Values] bool matchingHash, [Values] bool posParent, [Values] bool malformedAccessList)
+    {
+        using MergeTestBlockchain chain = await CreateBlockchain(Amsterdam.Instance);
+        if (posParent) await ImportPayloadOnHead(chain);
+        ExecutionPayloadV4 payload = await GetPayloadV6OnHead(chain);
+        byte[] transaction = TxDecoder.Instance.Encode(Build.A.Transaction.SignedAndResolved(chain.EthereumEcdsa, TestItem.PrivateKeyA).TestObject, RlpBehaviors.SkipTypedWrapping);
+        payload.Transactions = Enumerable.Repeat(transaction, (int)(chain.BlockTree.Head!.GasLimit / 5_000)).ToArray();
+        payload.GasLimit = ulong.MaxValue;
+        if (malformedAccessList) payload.BlockAccessList = [0xC1, 0x80];
+        payload.BlockHash = matchingHash ? payload.CalculateHashWithoutDecoding()! : TestItem.KeccakF;
+
+        ResultWrapper<PayloadStatusV1> response = await chain.EngineRpcModule.engine_newPayloadV5(payload, [], TestItem.KeccakE, []);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(response.Data.Status, Is.EqualTo(PayloadStatus.Invalid));
+            Assert.That(response.Data.LatestValidHash, Is.EqualTo(matchingHash && !malformedAccessList ? posParent ? payload.ParentHash : Keccak.Zero : null));
+            Assert.That(response.Data.ValidationError, Does.StartWith(malformedAccessList ? "Error decoding block access list" : "Transaction count"));
         }
     }
 
@@ -535,7 +596,7 @@ public partial class EngineModuleTests
         }
     }
 
-    private static async Task<ExecutionPayloadV4> GetPayloadV6OnHead(MergeTestBlockchain chain)
+    internal static async Task<ExecutionPayloadV4> GetPayloadV6OnHead(MergeTestBlockchain chain)
     {
         BlockHeader head = chain.BlockTree.Head!.Header;
         PayloadAttributes payloadAttributes = new()
@@ -556,21 +617,36 @@ public partial class EngineModuleTests
         return payload;
     }
 
+    /// <summary>Imports a block built on the PoW genesis head and makes it the PoS head.</summary>
+    private static async Task ImportPayloadOnHead(MergeTestBlockchain chain)
+    {
+        ExecutionPayloadV4 payload = await GetPayloadV6OnHead(chain);
+        ResultWrapper<PayloadStatusV1> status = await chain.EngineRpcModule.engine_newPayloadV5(payload, [], TestItem.KeccakE, []);
+        Assert.That(status.Data.Status, Is.EqualTo(PayloadStatus.Valid), status.Data.ValidationError);
+        await chain.WaitForCommitted(payload.BlockHash!);
+        ForkchoiceStateV1 forkchoiceState = new(payload.BlockHash!, payload.BlockHash!, payload.BlockHash!);
+        ResultWrapper<ForkchoiceUpdatedV1Result> forkchoice = await chain.EngineRpcModule.engine_forkchoiceUpdatedV4(forkchoiceState, null);
+        Assert.That(forkchoice.Data.PayloadStatus.Status, Is.EqualTo(PayloadStatus.Valid));
+    }
+
     private static async Task<PayloadStatusV1> HandleDeferredPayload(MergeTestBlockchain chain, ExecutionPayloadV4 payload)
     {
-        Assert.That(payload.TryDeferBlockAccessListDecode(out string? error), Is.True, error);
+        Assert.That(payload.TryDeferBlockAccessListDecode(Eip7928Constants.MaxItems(payload.GasLimit, systemItemAllowance: false), out string? error), Is.True, error);
         ResultWrapper<PayloadStatusV1> response = await chain.Container.Resolve<IAsyncHandler<ExecutionPayload, PayloadStatusV1>>().HandleAsync(payload);
         return response.Data;
     }
 
+    /// <summary>A list of exactly <paramref name="itemCount"/> items: accounts that each read up to 127 slots.</summary>
     private static byte[] EncodeStorageReadsAccessList(int itemCount)
     {
         UInt256[] reads = new UInt256[127];
         for (int i = 0; i < reads.Length; i++) reads[i] = (UInt256)i;
-        ReadOnlyAccountChanges[] accounts = new ReadOnlyAccountChanges[itemCount / (reads.Length + 1) + 1];
+        int itemsPerAccount = reads.Length + 1;
+        ReadOnlyAccountChanges[] accounts = new ReadOnlyAccountChanges[(itemCount + itemsPerAccount - 1) / itemsPerAccount];
         for (int i = 0; i < accounts.Length; i++)
         {
-            accounts[i] = Build.An.AccountChanges.WithAddress(Address.FromNumber((UInt256)(i + 1))).WithStorageReads(reads).TestObject;
+            int accountReads = Math.Min(itemsPerAccount, itemCount - i * itemsPerAccount) - 1;
+            accounts[i] = Build.An.AccountChanges.WithAddress(Address.FromNumber((UInt256)(i + 1))).WithStorageReads(reads[..accountReads]).TestObject;
         }
 
         return BlockAccessListDecoder.EncodeToBytes(Build.A.BlockAccessList.WithAccountChanges(accounts).TestObject);
@@ -719,11 +795,12 @@ public partial class EngineModuleTests
         exactMatch
             ? errorKind switch
             {
-                BalErrorKind.IncorrectChange => "InvalidBlockLevelAccessList: Suggested block-level access list contained incorrect changes for 0xdc98b4d0af603b4fb5ccdd840406a0210e5deff8 at index 3.",
+                BalErrorKind.IncorrectChange => "InvalidBlockLevelAccessList: Suggested block-level access list contained surplus changes for 0xdc98b4d0af603b4fb5ccdd840406a0210e5deff8 at index 3.",
                 BalErrorKind.MissingChange => "InvalidBlockLevelAccessList: Suggested block-level access list missing account changes for 0xdc98b4d0af603b4fb5ccdd840406a0210e5deff8 at index 2.",
                 BalErrorKind.SurplusChange => "InvalidBlockLevelAccessList: Suggested block-level access list contained surplus changes for 0x65942aaf2c32a1aca4f14e82e94fce91960893a2 at index 2.",
                 _ => "InvalidBlockLevelAccessList: Suggested block-level access list contained invalid storage reads.",
             }
+            // The engine-built fixture changes an existing balance at row 1; the manual fixture above adds a row 3 change.
             : errorKind switch
             {
                 BalErrorKind.IncorrectChange => "incorrect changes",
@@ -906,12 +983,12 @@ public partial class EngineModuleTests
             configurer: ConfigureBlobPoolAvailable);
         IEngineRpcModule rpcModule = chain.EngineRpcModule;
 
-        Transaction blobTx = Build.A.Transaction
+        MempoolTransaction blobTx = Build.A.Transaction
             .WithShardBlobTxTypeAndFields(numberOfBlobs, spec: Amsterdam.Instance)
             .WithMaxFeePerGas(1.GWei)
             .WithMaxPriorityFeePerGas(1.GWei)
             .WithMaxFeePerBlobGas(1000.Wei)
-            .SignedAndResolved(chain.EthereumEcdsa, TestItem.PrivateKeyA).TestObject;
+            .SignedAndResolved(chain.EthereumEcdsa, TestItem.PrivateKeyA).MempoolTestObject;
 
         AcceptTxResult txResult = chain.TxPool.SubmitTx(blobTx, TxHandlingOptions.None);
         Assert.That(txResult, Is.EqualTo(AcceptTxResult.Accepted));
@@ -943,30 +1020,35 @@ public partial class EngineModuleTests
 
     [Test]
     public async Task GetBlobsV4_should_return_null_only_while_behind_head(
-        [ValueSource(nameof(GetBlobsSyncStates))] (SyncMode SyncMode, bool IsSyncing, bool Serves) state)
+        [ValueSource(nameof(GetBlobsSyncStates))] (SyncingResult Snapshot, bool Serves) state)
     {
         IEthSyncingInfo syncingInfo = Substitute.For<IEthSyncingInfo>();
-        syncingInfo.SyncMode.Returns(state.SyncMode);
-        syncingInfo.IsSyncing().Returns(state.IsSyncing);
+        syncingInfo.SyncMode.Returns(state.Snapshot.SyncMode);
+        syncingInfo.GetFullInfo().Returns(state.Snapshot);
         using MergeTestBlockchain chain = await CreateBlockchain(releaseSpec: Amsterdam.Instance, configurer: builder => builder.AddSingleton(syncingInfo));
         IEngineRpcModule rpcModule = chain.EngineRpcModule;
 
-        Transaction blobTx = Build.A.Transaction
+        MempoolTransaction blobTx = Build.A.Transaction
             .WithShardBlobTxTypeAndFields(1, spec: Amsterdam.Instance)
             .WithMaxFeePerGas(1.GWei)
             .WithMaxPriorityFeePerGas(1.GWei)
             .WithMaxFeePerBlobGas(1000.Wei)
-            .SignedAndResolved(chain.EthereumEcdsa, TestItem.PrivateKeyA).TestObject;
+            .SignedAndResolved(chain.EthereumEcdsa, TestItem.PrivateKeyA).MempoolTestObject;
         Assert.That(chain.TxPool.SubmitTx(blobTx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
 
+        BlobCellMask requestedMask = BlobCellMask.FromIndices([0]);
+        ShardBlobNetworkWrapper wrapper = (ShardBlobNetworkWrapper)blobTx.NetworkWrapper!;
+        Assert.That(BlobCellsHelper.TryGetFlattenedCells(wrapper, requestedMask, out byte[][] expectedCells), Is.True);
+        byte[][] expectedProofs = BlobCellsHelper.SelectProofs(wrapper, 0, requestedMask);
+
         using ResultWrapper<IReadOnlyList<BlobCellsAndProofs?>?> result =
-            await rpcModule.engine_getBlobsV4([blobTx.BlobVersionedHashes![0]!], ToBitArray(BlobCellMask.FromIndices([0])));
+            await rpcModule.engine_getBlobsV4([blobTx.BlobVersionedHashes![0]!], ToBitArray(requestedMask));
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.Result, Is.EqualTo(Result.Success));
-            Assert.That(result.Data, state.Serves ? Is.Not.Null : Is.Null);
-            Assert.That(result.Data?[0], state.Serves ? Is.Not.Null : Is.Null, "the first entry");
+            Assert.That(result.Data?.Select(static entry => (entry?.BlobCells, entry?.Proofs)),
+                state.Serves ? Is.EqualTo(new[] { (expectedCells, expectedProofs) }) : Is.Null, "the requested cell and proof");
         }
     }
 
@@ -982,12 +1064,12 @@ public partial class EngineModuleTests
             configurer: ConfigureBlobPoolAvailable);
         IEngineRpcModule rpcModule = chain.EngineRpcModule;
 
-        Transaction blobTx = Build.A.Transaction
+        MempoolTransaction blobTx = Build.A.Transaction
             .WithShardBlobTxTypeAndFields(1, spec: Amsterdam.Instance)
             .WithMaxFeePerGas(1.GWei)
             .WithMaxPriorityFeePerGas(1.GWei)
             .WithMaxFeePerBlobGas(1000.Wei)
-            .SignedAndResolved(chain.EthereumEcdsa, TestItem.PrivateKeyA).TestObject;
+            .SignedAndResolved(chain.EthereumEcdsa, TestItem.PrivateKeyA).MempoolTestObject;
 
         ShardBlobNetworkWrapper wrapper = (ShardBlobNetworkWrapper)blobTx.NetworkWrapper!;
         BlobCellMask availableMask = BlobCellMask.FromIndices([0]);
@@ -1005,7 +1087,7 @@ public partial class EngineModuleTests
             CellMask = availableMask,
             Cells = availableCells,
         };
-        blobTx.NetworkWrapper = sparseWrapper;
+        blobTx = blobTx with { NetworkWrapper = sparseWrapper };
 
         AcceptTxResult txResult = chain.TxPool.SubmitTx(blobTx, TxHandlingOptions.None);
         Assert.That(txResult, Is.EqualTo(AcceptTxResult.Accepted));
@@ -1043,12 +1125,12 @@ public partial class EngineModuleTests
             configurer: ConfigureBlobPoolAvailable);
         IEngineRpcModule rpcModule = chain.EngineRpcModule;
 
-        Transaction blobTx = Build.A.Transaction
+        MempoolTransaction blobTx = Build.A.Transaction
             .WithShardBlobTxTypeAndFields(2, spec: Amsterdam.Instance)
             .WithMaxFeePerGas(1.GWei)
             .WithMaxPriorityFeePerGas(1.GWei)
             .WithMaxFeePerBlobGas(1000.Wei)
-            .SignedAndResolved(chain.EthereumEcdsa, TestItem.PrivateKeyA).TestObject;
+            .SignedAndResolved(chain.EthereumEcdsa, TestItem.PrivateKeyA).MempoolTestObject;
         Assert.That(chain.TxPool.SubmitTx(blobTx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
         byte[][] blobVersionedHashes = blobTx.BlobVersionedHashes!.Select(static h => h!).ToArray();
 
@@ -1193,12 +1275,12 @@ public partial class EngineModuleTests
         using MergeTestBlockchain chain = await CreateBlockchain(releaseSpec: Amsterdam.Instance, configurer: ConfigureBlobPoolAvailable);
         IEngineRpcModule rpcModule = chain.EngineRpcModule;
 
-        Transaction blobTx = Build.A.Transaction
+        MempoolTransaction blobTx = Build.A.Transaction
             .WithShardBlobTxTypeAndFields(1, spec: Amsterdam.Instance)
             .WithMaxFeePerGas(1.GWei)
             .WithMaxPriorityFeePerGas(1.GWei)
             .WithMaxFeePerBlobGas(1000.Wei)
-            .SignedAndResolved(chain.EthereumEcdsa, TestItem.PrivateKeyA).TestObject;
+            .SignedAndResolved(chain.EthereumEcdsa, TestItem.PrivateKeyA).MempoolTestObject;
 
         AcceptTxResult txResult = chain.TxPool.SubmitTx(blobTx, TxHandlingOptions.None);
         Assert.That(txResult, Is.EqualTo(AcceptTxResult.Accepted));
@@ -1255,7 +1337,7 @@ public partial class EngineModuleTests
     private static void ConfigureBlobPoolAvailable(ContainerBuilder builder)
     {
         IEthSyncingInfo syncingInfo = Substitute.For<IEthSyncingInfo>();
-        syncingInfo.IsSyncing().Returns(false);
+        syncingInfo.GetFullInfo().Returns(SyncingResult.NotSyncing);
         builder.AddSingleton(syncingInfo);
     }
 
@@ -1329,7 +1411,7 @@ public partial class EngineModuleTests
         IBlobCustodyTracker blobCustodyTracker = chain.Container.Resolve<IBlobCustodyTracker>();
 
         BlobCellMask custodyMask = BlobCellMask.FromIndices([1, 4, 9]);
-        ForkchoiceStateV1 forkchoiceState = new(chain.BlockTree.HeadHash, chain.BlockTree.HeadHash, chain.BlockTree.HeadHash);
+        ForkchoiceStateV1 forkchoiceState = new(chain.BlockTree.HeadHash!, chain.BlockTree.HeadHash!, chain.BlockTree.HeadHash!);
         IResultWrapper result = await ForkchoiceUpdatedWithCustodyColumns(rpcModule, version, forkchoiceState, ToBitArray(custodyMask));
 
         using (Assert.EnterMultipleScope())
@@ -1347,7 +1429,7 @@ public partial class EngineModuleTests
         IBlobCustodyTracker blobCustodyTracker = chain.Container.Resolve<IBlobCustodyTracker>();
 
         BlobCellMask custodyMask = BlobCellMask.FromIndices([2, 7]);
-        ForkchoiceStateV1 forkchoiceState = new(chain.BlockTree.HeadHash, TestItem.KeccakF, chain.BlockTree.HeadHash);
+        ForkchoiceStateV1 forkchoiceState = new(chain.BlockTree.HeadHash!, TestItem.KeccakF, chain.BlockTree.HeadHash!);
         IResultWrapper result = await ForkchoiceUpdatedWithCustodyColumns(rpcModule, version, forkchoiceState, ToBitArray(custodyMask));
 
         using (Assert.EnterMultipleScope())
@@ -1365,7 +1447,7 @@ public partial class EngineModuleTests
         IEngineRpcModule rpcModule = chain.EngineRpcModule;
         IBlobCustodyTracker blobCustodyTracker = chain.Container.Resolve<IBlobCustodyTracker>();
 
-        ForkchoiceStateV1 forkchoiceState = new(chain.BlockTree.HeadHash, chain.BlockTree.HeadHash, chain.BlockTree.HeadHash);
+        ForkchoiceStateV1 forkchoiceState = new(chain.BlockTree.HeadHash!, chain.BlockTree.HeadHash!, chain.BlockTree.HeadHash!);
         IResultWrapper result = await ForkchoiceUpdatedWithCustodyColumns(rpcModule, version, forkchoiceState, new BitArray(0));
 
         using (Assert.EnterMultipleScope())
@@ -1385,7 +1467,7 @@ public partial class EngineModuleTests
 
         var forkchoiceState = new
         {
-            headBlockHash = chain.BlockTree.HeadHash.ToString(true),
+            headBlockHash = chain.BlockTree.HeadHash!.ToString(true),
             safeBlockHash = chain.BlockTree.HeadHash.ToString(true),
             finalizedBlockHash = chain.BlockTree.HeadHash.ToString(true)
         };
@@ -1428,7 +1510,7 @@ public partial class EngineModuleTests
         IBlobCustodyTracker blobCustodyTracker = chain.Container.Resolve<IBlobCustodyTracker>();
         var forkchoiceState = new
         {
-            headBlockHash = chain.BlockTree.HeadHash.ToString(true),
+            headBlockHash = chain.BlockTree.HeadHash!.ToString(true),
             safeBlockHash = chain.BlockTree.HeadHash.ToString(true),
             finalizedBlockHash = chain.BlockTree.HeadHash.ToString(true)
         };
@@ -2002,5 +2084,42 @@ public partial class EngineModuleTests
         CodeChange[] codeChanges = [.. ac.CodeChanges];
 
         return new ReadOnlyAccountChanges(ac.Address, storageChanges, storageReads, balanceChanges, nonceChanges, codeChanges);
+    }
+}
+
+// This fixture owns the process-wide execution-time metric while its tests are running.
+[NonParallelizable]
+[TestFixture(true)]
+[TestFixture(false)]
+public class NewPayloadExecutionTimeTests(bool parallel) : BaseEngineModuleTests
+{
+    protected bool Parallel { get; } = parallel;
+
+    protected override MergeTestBlockchain CreateBaseBlockchain(IMergeConfig? mergeConfig = null) =>
+        new(mergeConfig) { ParallelExecutionOverride = Parallel };
+
+    [Test]
+    public async Task NewPayloadV5_preserves_execution_time_on_params_rejection([Values(1, 64 * 1024)] int balLength)
+    {
+        using MergeTestBlockchain chain = await CreateBlockchain(Amsterdam.Instance);
+        ExecutionPayloadV4 payload = await EngineModuleTests.GetPayloadV6OnHead(chain);
+        payload.BlockAccessList = new byte[balLength];
+
+        long previous = Metrics.NewPayloadExecutionTime;
+        try
+        {
+            Metrics.NewPayloadExecutionTime = -1;
+            PayloadStatusV1 status = (await chain.EngineRpcModule.engine_newPayloadV5(payload, [], TestItem.KeccakE, [])).Data;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(status.Status, Is.EqualTo(PayloadStatus.Invalid));
+                Assert.That(status.ValidationError, Does.StartWith("Error decoding block access list"));
+                Assert.That(Metrics.NewPayloadExecutionTime, Is.EqualTo(-1));
+            }
+        }
+        finally
+        {
+            Metrics.NewPayloadExecutionTime = previous;
+        }
     }
 }

@@ -20,9 +20,6 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq;
-using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
-using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Xdc.RLP;
 
@@ -132,32 +129,30 @@ internal class VotesManager : IVotesManager, IDisposable
         return OnReceiveVote(vote);
     }
 
-    public Task HandleVote(Vote vote)
+    public Task HandleVote(Vote vote) => HandleVote(vote, relay: false);
+
+    private Task HandleVote(Vote vote, bool relay)
     {
         if (vote.ProposedBlockInfo.Round < _ctx.CurrentRound)
         {
+            if (relay) BroadcastVote(vote);
             if (_logger.IsDebug) _logger.Debug($"Discarded stale vote for round {vote.ProposedBlockInfo.Round}, current round is {_ctx.CurrentRound}.");
             return Task.CompletedTask;
         }
 
         // Collect votes
-        _votePool.Add(vote);
-        IReadOnlyCollection<Vote> roundVotes = _votePool.GetItemsByKey(vote);
-        IReadOnlyCollection<Vote> roundVotesFromOtherKeys = _votePool.GetItemsFromRoundExcludingKey(vote);
-        // Forensics is expected to run asynchronously and must not block vote processing.
-        // The two calls are complementary: one checks signer conflicts across pool keys in the same round,
-        // the other validates against committed-QC ancestry.
-        _ = _forensicsProcessor.DetectEquivocationInVotePool(vote, roundVotesFromOtherKeys);
+        if (!_votePool.TryAdd(vote)) return Task.CompletedTask;
+        if (relay) BroadcastVote(vote);
         _ = _forensicsProcessor.ProcessVoteEquivocation(vote);
 
         if (_blockTree.FindHeader(vote.ProposedBlockInfo.Hash, vote.ProposedBlockInfo.BlockNumber) is not XdcBlockHeader proposedHeader)
         {
             //This is a vote for a block we have not seen yet, just return for now
-            if (_logger.IsDebug) _logger.Debug($"Buffered vote for round {vote.ProposedBlockInfo.Round}, block {vote.ProposedBlockInfo.Hash} (#{vote.ProposedBlockInfo.BlockNumber}) — block not yet known locally. Pool size={roundVotes.Count}.");
+            if (_logger.IsDebug) _logger.Debug($"Buffered vote for round {vote.ProposedBlockInfo.Round}, block {vote.ProposedBlockInfo.Hash} (#{vote.ProposedBlockInfo.BlockNumber}) — block not yet known locally. Pool size={_votePool.GetCount(vote)}.");
             return Task.CompletedTask;
         }
 
-        return TryBuildQc(proposedHeader, roundVotes);
+        return TryBuildQc(proposedHeader, _votePool.GetItemsByKey(vote));
     }
 
     /// <remarks>
@@ -285,23 +280,39 @@ internal class VotesManager : IVotesManager, IDisposable
         ulong voteBlockNumber = vote.ProposedBlockInfo.BlockNumber;
         ulong currentBlockNumber = _blockTree.Head?.Number ?? throw new InvalidOperationException("Failed to get current block number");
 
-        ulong blockDiff = voteBlockNumber > currentBlockNumber
-            ? voteBlockNumber - currentBlockNumber
-            : currentBlockNumber - voteBlockNumber;
-
-        if (blockDiff > _maxBlockDistance ||
-            Math.Abs((long)vote.ProposedBlockInfo.Round - (long)_ctx.CurrentRound) > _maxRoundDistance)
+        if (Distance(voteBlockNumber, currentBlockNumber) > _maxBlockDistance ||
+            Distance(vote.ProposedBlockInfo.Round, _ctx.CurrentRound) > _maxRoundDistance)
         {
             // Discarded propagated vote, too far away
             if (_logger.IsDebug) _logger.Debug($"Discarded vote for round {vote.ProposedBlockInfo.Round} (current={_ctx.CurrentRound}), block #{voteBlockNumber} (head=#{currentBlockNumber}) — too far away.");
             return Task.CompletedTask;
         }
 
+        if (!IsPlausibleGapNumber(vote.GapNumber, currentBlockNumber))
+        {
+            if (_logger.IsDebug) _logger.Debug($"Discarded vote for round {vote.ProposedBlockInfo.Round}: gap number {vote.GapNumber} cannot back a vote near head #{currentBlockNumber}.");
+            return Task.CompletedTask;
+        }
+
         if (!IsVerified(vote))
             return Task.CompletedTask;
 
-        BroadcastVote(vote);
-        return HandleVote(vote);
+        return HandleVote(vote, relay: true);
+    }
+
+    private static ulong Distance(ulong a, ulong b) => a > b ? a - b : b - a;
+
+    /// <remarks>
+    /// The gap number selects the snapshot a vote is verified against, before its signature is checked, so it is
+    /// bounded first. A vote for a block near the head is backed by a gap block at most two epochs and a gap below
+    /// it, which three epochs cover; 0 is the gap of an epoch that starts within the first gap of the chain.
+    /// Mirrors XinFinOrg/XDPoSChain#2921.
+    /// </remarks>
+    private bool IsPlausibleGapNumber(ulong gapNumber, ulong headNumber)
+    {
+        IXdcReleaseSpec spec = _specProvider.GetXdcSpec(headNumber, _ctx.CurrentRound);
+        return Distance(gapNumber, headNumber) <= 3 * spec.EpochLength
+            && (gapNumber == 0 || ISnapshotManager.IsTimeForSnapshot(gapNumber, spec));
     }
 
     private bool IsVerified(Vote vote)
@@ -340,9 +351,9 @@ internal class VotesManager : IVotesManager, IDisposable
             if (_logger.IsDebug) _logger.Debug($"Rejected vote for round {vote.ProposedBlockInfo.Round}: no snapshot for gap {vote.GapNumber}.");
             return false;
         }
-        if (vote.Signature is null || !vote.Signature.HasLowS())
+        if (vote.Signature is null || !vote.Signature.IsCanonical())
         {
-            if (_logger.IsDebug) _logger.Debug($"Rejected vote for round {vote.ProposedBlockInfo.Round}: missing or malleable signature.");
+            if (_logger.IsDebug) _logger.Debug($"Rejected vote for round {vote.ProposedBlockInfo.Round}: missing or non-canonical signature.");
             return false;
         }
 
@@ -393,7 +404,7 @@ internal class VotesManager : IVotesManager, IDisposable
         List<Signature> signatures = [];
         foreach (Vote vote in votes)
         {
-            if (vote.Signature is null || !vote.Signature.HasLowS())
+            if (vote.Signature is null || !vote.Signature.IsCanonical())
                 continue;
 
             vote.Signer ??= _ethereumEcdsa.RecoverVoteSigner(vote);
@@ -410,56 +421,102 @@ internal class VotesManager : IVotesManager, IDisposable
     /// Verifies each signature against <paramref name="allowedSigners"/>, deduplicates by
     /// recovered address, and returns the number of distinct valid signers.
     /// </summary>
+    /// <remarks>
+    /// A signer that appears more than once counts once and does not invalidate the certificate,
+    /// as in XDPoSChain's <c>RecoverUniqueSigners</c>. A high-S signature still invalidates it.
+    /// </remarks>
     /// <returns>
-    /// Signatures count if all are valid, or <c>null</c>
+    /// Distinct signers count if all signatures are valid, or <c>null</c>
     /// if there's any validation <paramref name="error"/>.
     /// </returns>
     public static int? CountValidSignatures(
         IReadOnlyCollection<Address> allowedSigners,
         IReadOnlyCollection<Signature> signatures,
         ValueHash256 messageHash,
+        out string? error) =>
+        RecoverSigners(allowedSigners, signatures, messageHash, out error) is { } signers
+            ? new HashSet<Address>(signers).Count
+            : null;
+
+    /// <summary>
+    /// Recovers the signer of each signature and requires every signer to be in <paramref name="allowedSigners"/>.
+    /// </summary>
+    /// <returns>
+    /// The recovered signers in signature order, or <c>null</c> if there's any validation <paramref name="error"/>.
+    /// </returns>
+    public static Address[]? RecoverSigners(
+        IReadOnlyCollection<Address> allowedSigners,
+        IReadOnlyCollection<Signature> signatures,
+        ValueHash256 messageHash,
         out string? error)
     {
-        //TODO: try to minimize number of allocations, at least for common cases
-        Dictionary<Address, int> signedBy = [with(allowedSigners.Count)];
-        foreach (Address signer in allowedSigners)
-            signedBy.TryAdd(signer, 0);
-
-        int count = 0;
-        string? localError = null; // concurrent "overwrite" is ok, no need to synchronize
-        Parallel.ForEach(signatures, (s, state) =>
+        if (signatures.Count > allowedSigners.Count)
         {
-            if (!s.HasLowS())
+            error = TooManySignaturesError;
+            return null;
+        }
+
+        HashSet<Address> allowed = [.. allowedSigners];
+        Address[] signers = new Address[signatures.Count];
+        string? localError = null; // concurrent "overwrite" is ok, no need to synchronize
+        Parallel.ForEach(signatures, (s, state, index) =>
+        {
+            if (!s.IsCanonical())
             {
-                localError = "Certificate contains a malleable signature";
+                localError = "Certificate contains a non-canonical signature";
                 state.Stop();
                 return;
             }
 
             // Recovery fails for off-curve r (e.g. r = 0) that still passes the low-s check.
             Address? signer = _ethereumEcdsa.RecoverAddress(s, messageHash);
-            ref int signCount = ref signer is null ? ref Unsafe.NullRef<int>() : ref CollectionsMarshal.GetValueRefOrNullRef(signedBy, signer);
-
-            if (Unsafe.IsNullRef(ref signCount))
+            if (signer is null || !allowed.Contains(signer))
             {
-                localError = "Certificate contains an invalid signature";
+                localError = InvalidSignatureError;
                 state.Stop();
                 return;
             }
 
-            if (Interlocked.Increment(ref signCount) != 1)
-            {
-                localError = $"Certificate contains a duplicate signature from {signer}";
-                state.Stop();
-                return;
-            }
-
-            Interlocked.Increment(ref count);
+            signers[index] = signer;
         });
 
         error = localError;
-        return error is null ? count : null;
+        return error is null ? signers : null;
     }
+
+    /// <summary>
+    /// Checks that every recovered signer is in <paramref name="allowedSigners"/> and counts the distinct ones.
+    /// </summary>
+    /// <returns>
+    /// Distinct signers count, or <c>null</c> if there's any validation <paramref name="error"/>.
+    /// </returns>
+    public static int? CountSigners(IReadOnlyCollection<Address> allowedSigners, Address[] signers, out string? error)
+    {
+        if (signers.Length > allowedSigners.Count)
+        {
+            error = TooManySignaturesError;
+            return null;
+        }
+
+        HashSet<Address> allowed = [.. allowedSigners];
+        HashSet<Address> distinct = [with(signers.Length)];
+        foreach (Address signer in signers)
+        {
+            if (!allowed.Contains(signer))
+            {
+                error = InvalidSignatureError;
+                return null;
+            }
+
+            distinct.Add(signer);
+        }
+
+        error = null;
+        return distinct.Count;
+    }
+
+    private const string TooManySignaturesError = "Certificate contains more signatures than eligible signers";
+    private const string InvalidSignatureError = "Certificate contains an invalid signature";
 
     private bool TrySign(Vote vote)
     {

@@ -7,7 +7,6 @@
     <Project Path="../../src/Nethermind/Nethermind.Blockchain/Nethermind.Blockchain.csproj" />
     <Project Path="../../src/Nethermind/Nethermind.Config/Nethermind.Config.csproj" />
     <Project Path="../../src/Nethermind/Nethermind.Consensus.AuRa/Nethermind.Consensus.AuRa.csproj" />
-    <Project Path="../../src/Nethermind/Nethermind.Consensus.Clique/Nethermind.Consensus.Clique.csproj" />
     <Project Path="../../src/Nethermind/Nethermind.Consensus.Ethash/Nethermind.Consensus.Ethash.csproj" />
     <Project Path="../../src/Nethermind/Nethermind.Consensus/Nethermind.Consensus.csproj" />
     <Project Path="../../src/Nethermind/Nethermind.Core/Nethermind.Core.csproj" />
@@ -52,7 +51,6 @@
     <Project Path="../../src/Nethermind/Nethermind.BlockProfiler/Nethermind.BlockProfiler.csproj" />
     <Project Path="../../src/Nethermind/Nethermind.CensorshipDetector.Plugin/Nethermind.CensorshipDetector.Plugin.csproj" />
     <Project Path="../../src/Nethermind/Nethermind.OpcodeTracing.Plugin/Nethermind.OpcodeTracing.Plugin.csproj" />
-    <Project Path="../../src/Nethermind/Nethermind.Optimism/Nethermind.Optimism.csproj" />
     <Project Path="../../src/Nethermind/Nethermind.PortfolioViewer.Plugin/Nethermind.PortfolioViewer.Plugin.csproj" />
     <Project Path="../../src/Nethermind/Nethermind.Runner/Nethermind.Runner.csproj" />
     <Project Path="../../src/Nethermind/Nethermind.Seq/Nethermind.Seq.csproj" />

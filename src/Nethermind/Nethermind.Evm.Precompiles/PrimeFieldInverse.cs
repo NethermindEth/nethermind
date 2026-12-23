@@ -158,7 +158,53 @@ internal static class PrimeFieldInverse
     }
 
     /// <summary>The transition matrix of 62 divsteps, scaled by 2^62.</summary>
-    private readonly record struct Transition(long U, long V, long Q, long R);
+    internal readonly record struct Transition(long U, long V, long Q, long R);
+
+    /// <summary>Runs 62 divsteps on the low bits of f and g, skipping runs of zero bits of g at once.</summary>
+    /// <remarks>Only the low bits of f and g matter, so the wrapping 64-bit arithmetic is exact where it is used.</remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static int DivSteps(int eta, long f, long g, out Transition t)
+    {
+        long u = 1, v = 0, q = 0, r = 1;
+        int i = LimbBits;
+
+        while (true)
+        {
+            // The sentinel bit at position i caps the count at the steps left
+            int zeros = BitOperations.TrailingZeroCount(g | (-1L << i));
+            g >>>= zeros;
+            u <<= zeros;
+            v <<= zeros;
+            eta -= zeros;
+            i -= zeros;
+            if (i == 0)
+                break;
+
+            if (eta < 0)
+            {
+                eta = -eta;
+                long tmp = f;
+                f = g;
+                g = -tmp;
+                tmp = u;
+                u = q;
+                q = -tmp;
+                tmp = v;
+                v = r;
+                r = -tmp;
+            }
+
+            // Cancel up to six low bits of g at once: w = -g/f mod 2^limit, using f·(f·f - 2) ≡ -1/f (mod 64)
+            int limit = Math.Min(Math.Min(eta + 1, i), 6);
+            long w = f * g * (f * f - 2) & (-1L >>> (64 - limit));
+            g += f * w;
+            q += u * w;
+            r += v * w;
+        }
+
+        t = new Transition(u, v, q, r);
+        return eta;
+    }
 
     private sealed class Prime
     {
@@ -223,52 +269,6 @@ internal static class PrimeFieldInverse
 
             d.WriteBigEndian(result);
             return true;
-        }
-
-        /// <summary>Runs 62 divsteps on the low bits of f and g, skipping runs of zero bits of g at once.</summary>
-        /// <remarks>Only the low bits of f and g matter, so the wrapping 64-bit arithmetic is exact where it is used.</remarks>
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static int DivSteps(int eta, long f, long g, out Transition t)
-        {
-            long u = 1, v = 0, q = 0, r = 1;
-            int i = LimbBits;
-
-            while (true)
-            {
-                // The sentinel bit at position i caps the count at the steps left
-                int zeros = BitOperations.TrailingZeroCount(g | (-1L << i));
-                g >>>= zeros;
-                u <<= zeros;
-                v <<= zeros;
-                eta -= zeros;
-                i -= zeros;
-                if (i == 0)
-                    break;
-
-                if (eta < 0)
-                {
-                    eta = -eta;
-                    long tmp = f;
-                    f = g;
-                    g = -tmp;
-                    tmp = u;
-                    u = q;
-                    q = -tmp;
-                    tmp = v;
-                    v = r;
-                    r = -tmp;
-                }
-
-                // Cancel up to six low bits of g at once: w = -g/f mod 2^limit, using f·(f·f - 2) ≡ -1/f (mod 64)
-                int limit = Math.Min(Math.Min(eta + 1, i), 6);
-                long w = f * g * (f * f - 2) & (-1L >>> (64 - limit));
-                g += f * w;
-                q += u * w;
-                r += v * w;
-            }
-
-            t = new Transition(u, v, q, r);
-            return eta;
         }
 
         /// <summary>Sets (f, g) to t·(f, g) / 2^62, which is exact.</summary>

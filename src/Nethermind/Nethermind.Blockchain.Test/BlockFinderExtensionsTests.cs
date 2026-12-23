@@ -7,7 +7,6 @@ using Nethermind.Blockchain.Find;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
-using Nethermind.Int256;
 using Nethermind.JsonRpc;
 using Nethermind.JsonRpc.Modules;
 using NSubstitute;
@@ -22,9 +21,8 @@ public class BlockFinderExtensionsTests
     public void Can_upgrade_maybe_parent()
     {
         BlockHeader parent = Build.A.BlockHeader.TestObject;
-        BlockHeader parentWithTotalDiff = Build.A.BlockHeader.WithTotalDifficulty(1).TestObject;
+        BlockHeader parentWithTotalDiff = Build.A.BlockHeader.TestObject;
         BlockHeader child = Build.A.BlockHeader.WithParent(parent).TestObject;
-        Assert.That(parent.TotalDifficulty, Is.Null); // just to avoid the testing rig change without this test being updated
 
         IBlockFinder blockFinder = Substitute.For<IBlockFinder>();
         blockFinder.FindHeader(child.ParentHash!, BlockTreeLookupOptions.TotalDifficultyNotNeeded, blockNumber: child.Number - 1).Returns(parent);
@@ -32,8 +30,8 @@ public class BlockFinderExtensionsTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(blockFinder.FindParentHeader(child, BlockTreeLookupOptions.TotalDifficultyNotNeeded), Is.EqualTo(parent));
-            Assert.That(blockFinder.FindParentHeader(child, BlockTreeLookupOptions.None)!.TotalDifficulty, Is.EqualTo((UInt256?)UInt256.One));
+            Assert.That(blockFinder.FindParentHeader(child, BlockTreeLookupOptions.TotalDifficultyNotNeeded), Is.SameAs(parent));
+            Assert.That(blockFinder.FindParentHeader(child, BlockTreeLookupOptions.None), Is.SameAs(parentWithTotalDiff));
         }
     }
 

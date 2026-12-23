@@ -25,8 +25,8 @@ public interface ITraceStoreConfig : IConfig
     [ConfigItem(Description = "The types of traces to store. Requests for unrecorded types fall back to live tracing and require available historical state. `trace_block` and `trace_filter` require both `Trace` and `Rewards` to use the store. Transaction replays requesting `Rewards` always trace live because stored transaction traces omit block rewards.", DefaultValue = "Trace, Rewards")]
     public ParityTraceTypes TraceTypes { get; set; }
 
-    /// <summary>Whether to enable persistent OTS address indexing. Defaults to false.</summary>
-    [ConfigItem(Description = "Whether to build a separate trace-address index for OTS history. Requires BlocksToKeep=0 and TraceTypes including Trace. Uncovered history is scanned.", DefaultValue = "false")]
+    /// <summary>Whether to enable persistent trace-address indexing for OTS and <c>trace_filter</c>. Defaults to false.</summary>
+    [ConfigItem(Description = "Whether to build a separate trace-address index for OTS history and `trace_filter` address queries. Requires BlocksToKeep=0 and TraceTypes including Trace. Uncovered history is scanned.", DefaultValue = "false")]
     bool AddressIndexEnabled { get; set; }
 
     /// <summary>The first indexed block number, inclusive. Defaults to 1.</summary>

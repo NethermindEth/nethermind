@@ -8,7 +8,7 @@
       <layout xsi:type="JsonLayout" suppressSpaces="true">
         <attribute name="@timestamp" layout="${date:universalTime=true:format=yyyy-MM-ddTHH\:mm\:ss.fffffffZ}" />
         <attribute name="@version" layout="1" encode="false" />
-        <attribute name="message" layout="${replace:searchFor=\x1B\[[0-9;]*m:replaceWith=:regex=true:inner=${message}}" />
+        <attribute name="message" layout="${regex-replace:searchFor=\x1B\[[0-9;]*m:replaceWith=:inner=${message}}" />
         <attribute name="level" layout="${level:upperCase=true}" />
         <attribute name="logger_name" layout="${logger}" />
         <!-- thread_name is a string per Logstash convention; keep default encode=true. -->

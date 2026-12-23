@@ -15,6 +15,7 @@ using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Consensus;
 using Nethermind.Consensus.ExecutionRequests;
+using Nethermind.Consensus.Decoders;
 using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Producers;
 using Nethermind.Consensus.Stateless;
@@ -42,6 +43,7 @@ using Nethermind.Merge.Plugin.Data;
 using Nethermind.Merge.Plugin.Handlers;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
+using Nethermind.Serialization.Rlp.Eip7928;
 using Nethermind.Specs.Forks;
 using Nethermind.Specs.Test;
 using Nethermind.State;
@@ -74,24 +76,71 @@ public partial class EngineModuleTests
     }
 
     [Test]
-    public void Inclusion_list_committed_state_uses_latest_bal_values([Values(0U, 1U)] uint priorIndex)
+    public void Inclusion_list_preserves_wire_alignment_after_skipping_entries([Values(2, 40)] int count, [Values] bool dropEntry)
+    {
+        Transaction[] entries = Enumerable.Range(0, count)
+            .Select(i => Build.A.Transaction.WithNonce((ulong)i).WithGasLimit(50_000)
+                .SignedAndResolved(i % 2 == 0 ? TestItem.PrivateKeyA : TestItem.PrivateKeyB).TestObject).ToArray();
+        byte[][] valid = InclusionListDecoder.Encode(entries);
+        byte[][] wire = dropEntry ? [valid[0], [0xff], .. valid[1..]] : valid;
+        ExecutionPayloadV3 payload = ExecutionPayloadV3.Create(Build.A.Block.WithGasLimit(30_000_000).TestObject);
+        payload.InclusionListTransactions = wire;
+        Block block = payload.TryGetBlock().Data!;
+        RecoverSignatures recovery = new(new EthereumEcdsa(TestBlockchainIds.ChainId), Substitute.For<ISpecProvider>(), LimboLogs.Instance);
+        recovery.RecoverInclusionList(block, Bogota.Instance);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(block.EncodedInclusionListTransactions, Is.EqualTo(valid));
+            if (!dropEntry) Assert.That(block.EncodedInclusionListTransactions, Is.SameAs(wire));
+            Assert.That(block.InclusionListTransactions!.Select(tx => tx.SenderAddress), Is.EqualTo(entries.Select(tx => tx.SenderAddress)));
+        }
+    }
+
+    [Test]
+    public void Inclusion_list_committed_state_uses_latest_bal_values([Values(0U, 1U)] uint priorIndex, [Values] bool generated)
     {
         byte[] delegation = [.. Eip7702Constants.DelegationHeader, .. TestItem.AddressA.Bytes];
-        AccountStruct finalAccount = new(8, 2.Ether, Keccak.EmptyTreeHash, ValueKeccak.Compute([0x00]));
+        AccountStruct finalAccount = new(9, 3.Ether, Keccak.EmptyTreeHash, ValueKeccak.Compute([0x00]));
         IReadOnlyStateProvider committed = Substitute.For<IReadOnlyStateProvider>();
         committed.TryGetAccount(TestItem.AddressB, out Arg.Any<AccountStruct>()).Returns(call => { call[1] = finalAccount; return true; });
         ValueHash256 oldCodeHash = ValueKeccak.Compute(delegation);
-        ReadOnlyAccountChanges changes = new(TestItem.AddressB, [], [],
-            [new(priorIndex, 1.Ether), new(2, 2.Ether)], [new(priorIndex, 7), new(2, 8)],
-            [new(priorIndex, delegation), new(2, [0x00])]);
-        InclusionListCommittedState state = new(committed, 2, () => new([changes], 1),
-            () => throw new AssertionException("A complete BAL prefix must not require parent state."));
+        byte[] initialCode = [0x01];
+        GeneratedBlockAccessList list = new();
+        if (priorIndex == 1)
+        {
+            BlockAccessListAtIndex first = new() { Index = 0 };
+            first.AddBalanceChange(TestItem.AddressB, 0, 1.Ether);
+            first.AddNonceChange(TestItem.AddressB, 0, 7);
+            first.AddCodeChange(TestItem.AddressB, default, initialCode);
+            first.AddStorageChange(TestItem.AddressB, UInt256.One, 0, 4);
+            list.Merge(first);
+        }
+        BlockAccessListAtIndex prior = new() { Index = priorIndex };
+        prior.AddBalanceChange(TestItem.AddressB, 1.Ether, 2.Ether);
+        prior.AddNonceChange(TestItem.AddressB, 7, 8);
+        prior.AddCodeChange(TestItem.AddressB, initialCode, delegation);
+        prior.AddStorageChange(TestItem.AddressB, UInt256.One, 4, 6);
+        BlockAccessListAtIndex final = new() { Index = 2 };
+        final.AddBalanceChange(TestItem.AddressB, 2.Ether, 3.Ether);
+        final.AddNonceChange(TestItem.AddressB, 8, 9);
+        final.AddCodeChange(TestItem.AddressB, delegation, new byte[] { 0 });
+        final.AddStorageChange(TestItem.AddressB, UInt256.One, 6, 5);
+        list.Merge(prior);
+        list.Merge(final);
+        InclusionListCommittedState state = new(committed, 2,
+            () => generated ? throw new AssertionException("Generated BAL must be read directly")
+                : BlockAccessListDecoder.Instance.Decode(BlockAccessListDecoder.EncodeToBytes(list)),
+            () => throw new AssertionException("A complete BAL prefix must not require parent state."))
+        { Generated = generated ? list : null };
 
         state.TryGetAccount(TestItem.AddressB, out AccountStruct account);
+        state.Get(new StorageCell(TestItem.AddressB, UInt256.One), out UInt256 storage);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(account.Balance, Is.EqualTo(1.Ether));
-            Assert.That(account.Nonce, Is.EqualTo(7));
+            Assert.That(storage, Is.EqualTo((UInt256)6));
+            Assert.That(account.Balance, Is.EqualTo(2.Ether));
+            Assert.That(account.Nonce, Is.EqualTo(8));
             Assert.That(account.CodeHash, Is.EqualTo(oldCodeHash));
             Assert.That(((IReadOnlyStateProvider)state).IsDelegatedCode(TestItem.AddressB), Is.True);
             Assert.That(state.Available, Is.True);
@@ -243,7 +292,7 @@ public partial class EngineModuleTests
         using MergeTestBlockchain chain = await CreateBlockchain(Bogota.Instance, new MergeConfig { TerminalTotalDifficulty = "0" },
             configurer: builder => builder.UpdateSingleton<NewPayloadHandler>(inner => inner.AddSingleton(unavailable)));
         IEngineRpcModule rpc = chain.EngineRpcModule;
-        ExecutionPayloadV4 payload = await BuildAndInsertEmptyBlock(chain, chain.BlockTree.HeadHash, 2);
+        ExecutionPayloadV4 payload = await BuildAndInsertEmptyBlock(chain, chain.BlockTree.HeadHash!, 2);
         chain.BlockTree.FindBlock(payload.BlockHash, BlockTreeLookupOptions.None)!.BlockAccessList = reason == UnavailableBal.CarriedMismatch
             ? new ReadOnlyBlockAccessList([], 0, Keccak.Zero) : null;
         byte[][] list = omittedEntry ? [Rlp.Encode(BuildInclusionListTransfer())] : [];
@@ -260,7 +309,7 @@ public partial class EngineModuleTests
     {
         using MergeTestBlockchain chain = await CreateBlockchain(Bogota.Instance, new MergeConfig { TerminalTotalDifficulty = "0" });
         IEngineRpcModule rpc = chain.EngineRpcModule;
-        Hash256 parent = chain.BlockTree.HeadHash;
+        Hash256 parent = chain.BlockTree.HeadHash!;
         ResultWrapper<ForkchoiceUpdatedV2Result> build = await rpc.engine_forkchoiceUpdatedV5(
             new ForkchoiceStateV1(parent, Keccak.Zero, parent), BuildBogotaPayloadAttributes(inclusionList: []));
         ResultWrapper<GetPayloadV6Result?> built = await rpc.engine_getPayloadV6(Bytes.FromHexString(build.Data.PayloadId!));
@@ -289,7 +338,7 @@ public partial class EngineModuleTests
     public async Task Inclusion_list_recheck_requires_executed_block([Values] bool executed)
     {
         using MergeTestBlockchain chain = await CreateBlockchain(Bogota.Instance, new MergeConfig { TerminalTotalDifficulty = "0" });
-        ExecutionPayloadV4 payload = await BuildAndInsertEmptyBlock(chain, chain.BlockTree.HeadHash, 2);
+        ExecutionPayloadV4 payload = await BuildAndInsertEmptyBlock(chain, chain.BlockTree.HeadHash!, 2);
         chain.BlockTree.GetInfo(payload.BlockNumber, payload.BlockHash).Info!.WasProcessed = executed;
 
         bool? answer = chain.Container.Resolve<IInclusionListComplianceEvaluator>().TryEvaluate(payload.BlockHash,
@@ -335,7 +384,7 @@ public partial class EngineModuleTests
                     }
                 })));
         IEngineRpcModule rpc = chain.EngineRpcModule;
-        Hash256 parent = chain.BlockTree.HeadHash;
+        Hash256 parent = chain.BlockTree.HeadHash!;
         PayloadAttributes attributes = BuildBogotaPayloadAttributes([]);
         if (change == FinalizationChange.Withdrawal)
             attributes.Withdrawals = [Build.A.Withdrawal.WithRecipient(sender).WithAmount(1_000_000_000).TestObject];
@@ -379,7 +428,7 @@ public partial class EngineModuleTests
     {
         using MergeTestBlockchain chain = await CreateBlockchain(Bogota.Instance, new MergeConfig { TerminalTotalDifficulty = "0" });
         IEngineRpcModule rpc = chain.EngineRpcModule;
-        Hash256 startingHead = chain.BlockTree.HeadHash;
+        Hash256 startingHead = chain.BlockTree.HeadHash!;
 
         PayloadAttributes payloadAttrs = BuildBogotaPayloadAttributes(inclusionList: []);
         ForkchoiceStateV1 fcuState = new(startingHead, Keccak.Zero, startingHead);
@@ -433,7 +482,7 @@ public partial class EngineModuleTests
         IReleaseSpec spec = eip7668 ? new OverridableReleaseSpec(Bogota.Instance) { IsEip7668Enabled = true } : Bogota.Instance;
         using MergeTestBlockchain chain = await CreateBlockchain(spec, new MergeConfig { TerminalTotalDifficulty = "0" });
         IEngineRpcModule rpc = chain.EngineRpcModule;
-        Hash256 startingHead = chain.BlockTree.HeadHash;
+        Hash256 startingHead = chain.BlockTree.HeadHash!;
         ResultWrapper<ForkchoiceUpdatedV2Result> fcuResult = await rpc.engine_forkchoiceUpdatedV5(
             new ForkchoiceStateV1(startingHead, Keccak.Zero, startingHead), BuildBogotaPayloadAttributes(inclusionList: []));
         ResultWrapper<GetPayloadV6Result?> payloadResult = await rpc.engine_getPayloadV6(Bytes.FromHexString(fcuResult.Data.PayloadId!));
@@ -454,7 +503,7 @@ public partial class EngineModuleTests
     {
         using MergeTestBlockchain chain = await CreateBlockchain(Bogota.Instance, new MergeConfig { TerminalTotalDifficulty = "0" });
         IEngineRpcModule rpc = chain.EngineRpcModule;
-        Hash256 startingHead = chain.BlockTree.HeadHash;
+        Hash256 startingHead = chain.BlockTree.HeadHash!;
 
         ResultWrapper<ForkchoiceUpdatedV2Result> build = await rpc.engine_forkchoiceUpdatedV5(
             new ForkchoiceStateV1(startingHead, Keccak.Zero, startingHead),
@@ -486,7 +535,7 @@ public partial class EngineModuleTests
     {
         using MergeTestBlockchain chain = await CreateBlockchain(Bogota.Instance, new MergeConfig { TerminalTotalDifficulty = "0" });
         IEngineRpcModule rpc = chain.EngineRpcModule;
-        Hash256 startingHead = chain.BlockTree.HeadHash;
+        Hash256 startingHead = chain.BlockTree.HeadHash!;
 
         // Let the engine compute the hashes so the test stays stable across unrelated changes.
         ResultWrapper<ForkchoiceUpdatedV2Result> baselineFcu = await rpc.engine_forkchoiceUpdatedV5(
@@ -529,7 +578,7 @@ public partial class EngineModuleTests
     {
         using MergeTestBlockchain chain = await CreateBlockchain(Bogota.Instance, new MergeConfig { TerminalTotalDifficulty = "0" });
         IEngineRpcModule rpc = chain.EngineRpcModule;
-        Hash256 startingHead = chain.BlockTree.HeadHash;
+        Hash256 startingHead = chain.BlockTree.HeadHash!;
 
         ResultWrapper<ForkchoiceUpdatedV2Result> fcu = await rpc.engine_forkchoiceUpdatedV5(
             new ForkchoiceStateV1(startingHead, Keccak.Zero, startingHead),
@@ -573,7 +622,7 @@ public partial class EngineModuleTests
     {
         using MergeTestBlockchain chain = await CreateBlockchain(Bogota.Instance, new MergeConfig { TerminalTotalDifficulty = "0" });
         IEngineRpcModule rpc = chain.EngineRpcModule;
-        Hash256 startingHead = chain.BlockTree.HeadHash;
+        Hash256 startingHead = chain.BlockTree.HeadHash!;
 
         ResultWrapper<ForkchoiceUpdatedV2Result> fcu = await rpc.engine_forkchoiceUpdatedV5(
             new ForkchoiceStateV1(startingHead, Keccak.Zero, startingHead),
@@ -597,7 +646,7 @@ public partial class EngineModuleTests
     {
         using MergeTestBlockchain chain = await CreateBlockchain(Bogota.Instance, new MergeConfig { TerminalTotalDifficulty = "0" });
         IEngineRpcModule rpc = chain.EngineRpcModule;
-        Hash256 startingHead = chain.BlockTree.HeadHash;
+        Hash256 startingHead = chain.BlockTree.HeadHash!;
 
         ResultWrapper<ForkchoiceUpdatedV2Result> fcu = await rpc.engine_forkchoiceUpdatedV5(
             new ForkchoiceStateV1(startingHead, Keccak.Zero, startingHead),
@@ -618,7 +667,7 @@ public partial class EngineModuleTests
     {
         using MergeTestBlockchain chain = await CreateBlockchain(Bogota.Instance, new MergeConfig { TerminalTotalDifficulty = "0" });
         IEngineRpcModule rpc = chain.EngineRpcModule;
-        Hash256 startingHead = chain.BlockTree.HeadHash;
+        Hash256 startingHead = chain.BlockTree.HeadHash!;
 
         ResultWrapper<ForkchoiceUpdatedV2Result> fcu = await rpc.engine_forkchoiceUpdatedV5(
             new ForkchoiceStateV1(startingHead, Keccak.Zero, startingHead),
@@ -659,7 +708,7 @@ public partial class EngineModuleTests
     {
         using MergeTestBlockchain chain = await CreateBlockchain(Bogota.Instance, new MergeConfig { TerminalTotalDifficulty = "0" });
         IEngineRpcModule rpc = chain.EngineRpcModule;
-        Hash256 startingHead = chain.BlockTree.HeadHash;
+        Hash256 startingHead = chain.BlockTree.HeadHash!;
 
         ResultWrapper<ForkchoiceUpdatedV2Result> fcu = await rpc.engine_forkchoiceUpdatedV5(
             new ForkchoiceStateV1(startingHead, Keccak.Zero, startingHead),
@@ -683,7 +732,7 @@ public partial class EngineModuleTests
     {
         using MergeTestBlockchain chain = await CreateBlockchain(Bogota.Instance, new MergeConfig { TerminalTotalDifficulty = "0" });
         IEngineRpcModule rpc = chain.EngineRpcModule;
-        Hash256 startingHead = chain.BlockTree.HeadHash;
+        Hash256 startingHead = chain.BlockTree.HeadHash!;
 
         ResultWrapper<ForkchoiceUpdatedV2Result> fcu = await rpc.engine_forkchoiceUpdatedV5(
             new ForkchoiceStateV1(startingHead, Keccak.Zero, startingHead),
@@ -736,7 +785,7 @@ public partial class EngineModuleTests
     {
         using MergeTestBlockchain chain = await CreateBlockchain(Bogota.Instance, new MergeConfig { TerminalTotalDifficulty = "0" });
         IEngineRpcModule rpc = chain.EngineRpcModule;
-        Hash256 startingHead = chain.BlockTree.HeadHash;
+        Hash256 startingHead = chain.BlockTree.HeadHash!;
 
         ResultWrapper<ForkchoiceUpdatedV2Result> missing = await rpc.engine_forkchoiceUpdatedV5(
             new ForkchoiceStateV1(startingHead, Keccak.Zero, startingHead),
@@ -759,7 +808,7 @@ public partial class EngineModuleTests
     {
         using MergeTestBlockchain chain = await CreateBlockchain(Bogota.Instance, new MergeConfig { TerminalTotalDifficulty = "0" });
         IEngineRpcModule rpc = chain.EngineRpcModule;
-        Hash256 startingHead = chain.BlockTree.HeadHash;
+        Hash256 startingHead = chain.BlockTree.HeadHash!;
 
         Transaction tx = Build.A.Transaction
             .WithNonce(0)
@@ -811,7 +860,7 @@ public partial class EngineModuleTests
         ConcurrentDictionary<Hash256, byte> pruned = new();
         using MergeTestBlockchain chain = await CreateBlockchainWithPrunableState(pruned, releaseSpec: Bogota.Instance);
         IEngineRpcModule rpc = chain.EngineRpcModule;
-        Hash256 startingHead = chain.BlockTree.HeadHash;
+        Hash256 startingHead = chain.BlockTree.HeadHash!;
 
         Transaction tx = Build.A.Transaction
             .WithNonce(0).WithMaxFeePerGas(10.GWei).WithMaxPriorityFeePerGas(2.GWei)
@@ -852,7 +901,7 @@ public partial class EngineModuleTests
     {
         using MergeTestBlockchain chain = await CreateBlockchain(Bogota.Instance, new MergeConfig { TerminalTotalDifficulty = "0" });
         IEngineRpcModule rpc = chain.EngineRpcModule;
-        Hash256 startingHead = chain.BlockTree.HeadHash;
+        Hash256 startingHead = chain.BlockTree.HeadHash!;
 
         Transaction tx0 = Build.A.Transaction
             .WithNonce(0).WithMaxFeePerGas(10.GWei).WithMaxPriorityFeePerGas(2.GWei)
@@ -884,7 +933,7 @@ public partial class EngineModuleTests
     {
         using MergeTestBlockchain chain = await CreateBlockchain(Bogota.Instance, new MergeConfig { TerminalTotalDifficulty = "0" });
         IEngineRpcModule rpc = chain.EngineRpcModule;
-        Hash256 startingHead = chain.BlockTree.HeadHash;
+        Hash256 startingHead = chain.BlockTree.HeadHash!;
 
         (Transaction spend, Transaction fund) = BuildSpendFundedByLaterTransaction();
         byte[] spendBytes = Rlp.Encode(spend);
@@ -909,11 +958,37 @@ public partial class EngineModuleTests
     }
 
     [Test]
+    public async Task Affordable_blob_follows_an_underpriced_nonce_only_when_the_inclusion_list_consumes_it([Values] bool withInclusionList)
+    {
+        using MergeTestBlockchain chain = await CreateBlockchain(Bogota.Instance, new MergeConfig { TerminalTotalDifficulty = "0" },
+            configurer: builder => builder.AddSingleton<ITxPoolConfig>(new TxPoolConfig { CurrentBlobBaseFeeRequired = false }));
+        MempoolTransaction Blob(ulong nonce, ulong maxBlobFee) => Build.A.Transaction
+            .WithShardBlobTxTypeAndFields(1, spec: Bogota.Instance)
+            .WithNonce(nonce).WithMaxFeePerGas(10.GWei).WithMaxPriorityFeePerGas(2.GWei).WithMaxFeePerBlobGas(maxBlobFee)
+            .SignedAndResolved(chain.EthereumEcdsa, TestItem.PrivateKeyB).MempoolTestObject;
+
+        MempoolTransaction underpriced = Blob(0, 0);
+        MempoolTransaction affordable = Blob(1, 1000);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(chain.TxPool.SubmitTx(underpriced, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+            Assert.That(chain.TxPool.SubmitTx(affordable, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+        }
+        Transaction listed = BuildInclusionListTransfer();
+        PayloadAttributes attributes = BuildBogotaPayloadAttributes(inclusionList: withInclusionList ? [Rlp.Encode(listed)] : []);
+        chain.InclusionListTxSource!.Set(attributes.InclusionListTransactions!, Bogota.Instance);
+
+        Block? block = await chain.BlockProducer!.BuildBlock(chain.BlockTree.Head!.Header, payloadAttributes: attributes);
+
+        Assert.That(block!.Transactions.Select(static tx => tx.Hash), Is.EqualTo(withInclusionList ? new[] { listed.Hash, affordable.Hash } : Array.Empty<Hash256>()));
+    }
+
+    [Test]
     public async Task Should_build_block_including_inclusion_list_transaction_after_pool_fills_nonce_gap()
     {
         using MergeTestBlockchain chain = await CreateBlockchain(Bogota.Instance, new MergeConfig { TerminalTotalDifficulty = "0" });
         IEngineRpcModule rpc = chain.EngineRpcModule;
-        Hash256 startingHead = chain.BlockTree.HeadHash;
+        Hash256 startingHead = chain.BlockTree.HeadHash!;
 
         Transaction tx0 = Build.A.Transaction
             .WithNonce(0).WithMaxFeePerGas(10.GWei).WithMaxPriorityFeePerGas(2.GWei)
@@ -1204,7 +1279,7 @@ public partial class EngineModuleTests
     {
         using MergeTestBlockchain chain = await CreateBlockchain(Bogota.Instance, new MergeConfig { TerminalTotalDifficulty = "0" });
         IEngineRpcModule rpc = chain.EngineRpcModule;
-        Hash256 startingHead = chain.BlockTree.HeadHash;
+        Hash256 startingHead = chain.BlockTree.HeadHash!;
 
         Transaction inclusionListTx = Build.A.Transaction
             .WithNonce(0).WithMaxFeePerGas(10.GWei).WithMaxPriorityFeePerGas(2.GWei)
@@ -1233,7 +1308,7 @@ public partial class EngineModuleTests
         using MergeTestBlockchain chain = await CreateBlockchain(Bogota.Instance, new MergeConfig { TerminalTotalDifficulty = "0" },
             configurer: builder => builder.AddDecorator<IInclusionListTxSource>((_, source) => new GatedInclusionListTxSource(source, inclusionListRelease)));
         IEngineRpcModule rpc = chain.EngineRpcModule;
-        Hash256 startingHead = chain.BlockTree.HeadHash;
+        Hash256 startingHead = chain.BlockTree.HeadHash!;
         Transaction inclusionListTx = BuildInclusionListTransfer();
         PayloadAttributes payloadAttributes = BuildBogotaPayloadAttributes(inclusionList: [Rlp.Encode(inclusionListTx)]);
 
@@ -1261,7 +1336,7 @@ public partial class EngineModuleTests
 
     private sealed class GatedInclusionListTxSource(IInclusionListTxSource inner, ManualResetEventSlim release) : IInclusionListTxSource
     {
-        public IEnumerable<Transaction> GetTransactions(BlockHeader parent, BlockHeader targetBlock, ulong gasLimit, PayloadAttributes? payloadAttributes = null, bool filterSource = false)
+        public IEnumerable<MempoolTransaction> GetTransactions(BlockHeader parent, BlockHeader targetBlock, ulong gasLimit, PayloadAttributes? payloadAttributes = null, bool filterSource = false)
         {
             release.Wait();
             return inner.GetTransactions(parent, targetBlock, gasLimit, payloadAttributes, filterSource);
@@ -1284,7 +1359,7 @@ public partial class EngineModuleTests
         using MergeTestBlockchain chain = await CreateBlockchainWithPrunableState(pruned, releaseSpec: Bogota.Instance);
         IEngineRpcModule rpc = chain.EngineRpcModule;
 
-        ExecutionPayloadV4 first = await BuildAndInsertEmptyBlock(chain, chain.BlockTree.HeadHash, slot: 2);
+        ExecutionPayloadV4 first = await BuildAndInsertEmptyBlock(chain, chain.BlockTree.HeadHash!, slot: 2);
         ExecutionPayloadV4 second = await BuildAndInsertEmptyBlock(chain, first.BlockHash, slot: 3);
         ulong bestKnown = chain.BlockTree.BestKnownNumber;
         // What the pre-pivot header backfill leaves behind: on the main chain, never run by this node.
@@ -1461,7 +1536,7 @@ public partial class EngineModuleTests
         IEngineRpcModule rpc = chain.EngineRpcModule;
 
         // An empty list is trivially satisfied, so this leaves inclusionListSatisfied=true cached for the head.
-        ExecutionPayloadV4 payload = await BuildAndInsertEmptyBlock(chain, chain.BlockTree.HeadHash, slot: 2);
+        ExecutionPayloadV4 payload = await BuildAndInsertEmptyBlock(chain, chain.BlockTree.HeadHash!, slot: 2);
 
         await RetainInclusionListByPrunedResend(rpc, headState, payload, [Rlp.Encode(BuildInclusionListTransfer())]);
         if (!stateHealed) headState.PrunedBlock = payload.BlockHash;
@@ -1490,7 +1565,7 @@ public partial class EngineModuleTests
         HeadStateInterceptor headState = new();
         using MergeTestBlockchain chain = await CreateBlockchainWithHeadState(headState);
         IEngineRpcModule rpc = chain.EngineRpcModule;
-        Hash256 parentHash = chain.BlockTree.HeadHash;
+        Hash256 parentHash = chain.BlockTree.HeadHash!;
 
         ExecutionPayloadV4 first = await BuildAndInsertEmptyBlock(chain, parentHash, slot: 2, finalize: false);
         await RetainInclusionListByPrunedResend(rpc, headState, first, [Rlp.Encode(BuildInclusionListTransfer())]);
@@ -1522,7 +1597,7 @@ public partial class EngineModuleTests
                 return newPayloadHandler;
             }));
         IEngineRpcModule rpc = chain.EngineRpcModule;
-        Hash256 genesis = chain.BlockTree.HeadHash;
+        Hash256 genesis = chain.BlockTree.HeadHash!;
 
         ExecutionPayloadV4 parent = await BuildAndInsertEmptyBlock(chain, genesis, slot: 2, finalize: false, finalizedHash: genesis);
         ExecutionPayloadV4 child = await BuildAndInsertEmptyBlock(chain, parent.BlockHash, slot: 3, finalize: false, finalizedHash: genesis);
@@ -1572,7 +1647,7 @@ public partial class EngineModuleTests
         HeadStateInterceptor headState = new();
         using MergeTestBlockchain chain = await CreateBlockchainWithHeadState(headState);
         EngineRpcModule rpc = (EngineRpcModule)chain.EngineRpcModule;
-        Hash256 genesis = chain.BlockTree.HeadHash;
+        Hash256 genesis = chain.BlockTree.HeadHash!;
 
         ExecutionPayloadV4 first = await BuildAndInsertEmptyBlock(chain, genesis, slot: 2, finalize: false, finalizedHash: genesis);
         ExecutionPayloadV4 second = await BuildAndInsertEmptyBlock(chain, first.BlockHash, slot: 3, finalize: false, finalizedHash: genesis);
@@ -1693,7 +1768,7 @@ public partial class EngineModuleTests
         using MergeTestBlockchain chain = await CreateBlockchainWithInterleavingEvaluator(headState, evaluator);
         IEngineRpcModule rpc = chain.EngineRpcModule;
 
-        ExecutionPayloadV4 payload = await BuildAndInsertEmptyBlock(chain, chain.BlockTree.HeadHash, slot: 2);
+        ExecutionPayloadV4 payload = await BuildAndInsertEmptyBlock(chain, chain.BlockTree.HeadHash!, slot: 2);
         await RetainInclusionListByPrunedResend(rpc, headState, payload, [Rlp.Encode(BuildInclusionListTransfer())]);
 
         // A nonce the sender is past cannot be appended, so this list is satisfied where the censoring one is not.
@@ -1729,7 +1804,7 @@ public partial class EngineModuleTests
         using MergeTestBlockchain chain = await CreateBlockchainWithInterleavingEvaluator(headState, evaluator);
         IEngineRpcModule rpc = chain.EngineRpcModule;
 
-        ExecutionPayloadV4 payload = await BuildAndInsertEmptyBlock(chain, chain.BlockTree.HeadHash, slot: 2);
+        ExecutionPayloadV4 payload = await BuildAndInsertEmptyBlock(chain, chain.BlockTree.HeadHash!, slot: 2);
         await RetainInclusionListByPrunedResend(rpc, headState, payload, [Rlp.Encode(BuildInclusionListTransfer())]);
 
         int evaluations = 0;
@@ -1773,7 +1848,7 @@ public partial class EngineModuleTests
 
         payload.ParentBeaconBlockRoot = Keccak.Zero;
         payload.ExecutionRequests = requests;
-        Block queuedCopy = payload.TryGetBlock(parent.TotalDifficulty).Data!;
+        Block queuedCopy = payload.TryGetBlock().Data!;
         queuedCopy.Header.IsPostMerge = true;
         Assert.That(queuedCopy.CalculateHash(), Is.EqualTo(payload.BlockHash));
 
@@ -1819,10 +1894,7 @@ public partial class EngineModuleTests
     /// A resend without that copy's list must not take its verdict; one with the same list takes it on that copy's
     /// verdict, before the copy commits.
     /// </summary>
-    [TestCase(false, true, TestName = "NewPayloadV6_does_not_answer_an_empty_list_resend_from_a_queued_copy_with_a_list")]
-    [TestCase(true, false, TestName = "NewPayloadV6_answers_a_same_list_resend_from_the_queued_copy")]
-    [NonParallelizable]
-    public async Task NewPayloadV6_answers_a_resend_after_a_timeout_against_its_own_list(bool resendSameList, bool satisfied)
+    internal async Task AssertPayloadResendAfterTimeout(bool resendSameList, bool satisfied)
     {
         const int budgetMs = 3_000;
         CommitWaitProbe probe = new();
@@ -1949,7 +2021,6 @@ public partial class EngineModuleTests
         branchProcessor.ProcessingRelease = processingRelease;
         Block occupyBlock = Build.A.Block.WithNumber(parent.Number + 1).WithParent(parent)
             .WithNonce(0).WithDifficulty(0).WithStateRoot(parent.StateRoot!).TestObject;
-        occupyBlock.Header.TotalDifficulty = parent.TotalDifficulty;
         try
         {
             _ = Task.Run(async () => await chain.BlockProcessingQueue.Enqueue(
@@ -2077,7 +2148,7 @@ public partial class EngineModuleTests
         byte[][] firstList = [Rlp.Encode(included)];
 
         ResultWrapper<ForkchoiceUpdatedV2Result> fcu = await rpc.engine_forkchoiceUpdatedV5(
-            new ForkchoiceStateV1(chain.BlockTree.HeadHash, Keccak.Zero, chain.BlockTree.HeadHash),
+            new ForkchoiceStateV1(chain.BlockTree.HeadHash!, Keccak.Zero, chain.BlockTree.HeadHash!),
             BuildBogotaPayloadAttributes(firstList, targetGasLimit: gasLimit, timestamp: Timestamper.UnixTime.Seconds + 2, slotNumber: 2));
         ResultWrapper<GetPayloadV6Result?> payloadResult = await rpc.engine_getPayloadV6(Bytes.FromHexString(fcu.Data.PayloadId!));
         ExecutionPayloadV4 first = payloadResult.Data!.ExecutionPayload;
@@ -2466,7 +2537,7 @@ public partial class EngineModuleTests
             Assert.That(producer.TxPool.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
         }
 
-        Hash256 head = producer.BlockTree.HeadHash;
+        Hash256 head = producer.BlockTree.HeadHash!;
         Task improved = producer.WaitForImprovedBlock(head, minTransactions: txs.Length);
         ResultWrapper<ForkchoiceUpdatedV2Result> fcu = await producer.EngineRpcModule.engine_forkchoiceUpdatedV5(
             new ForkchoiceStateV1(head, Keccak.Zero, head), BuildBogotaPayloadAttributes(inclusionList: []));

@@ -47,13 +47,18 @@ public class XdcBlockHeader(
     public byte[]? Penalties { get; set; }
 
     private ImmutableArray<Address>? _penaltiesAddress;
+    /// <remarks>
+    /// A trailing partial address is ignored, matching XDPoSChain's <c>ExtractAddressFromBytes</c>: its header
+    /// verification never checks the length of <see cref="Penalties"/>, so such a header is valid there.
+    /// </remarks>
     public ImmutableArray<Address>? PenaltiesAddress
     {
         get
         {
             if (_penaltiesAddress is not null)
                 return _penaltiesAddress;
-            _penaltiesAddress = XdcExtensions.ExtractAddresses(Penalties)?.ToImmutableArray();
+            Span<byte> penalties = Penalties;
+            _penaltiesAddress = penalties[..(penalties.Length - penalties.Length % Address.Size)].ExtractAddresses()?.ToImmutableArray();
             return _penaltiesAddress;
         }
         set { _penaltiesAddress = value; }
@@ -79,7 +84,10 @@ public class XdcBlockHeader(
             if (ExtraData.Length < 3 || ExtraData[0] != XdcConstants.ConsensusVersion)
                 return null;
             RlpReader reader = new(ExtraData.AsSpan(1));
-            _extraFieldsV2 = _extraConsensusDataDecoder.Decode(ref reader);
+            ExtraFieldsV2? extraFields = _extraConsensusDataDecoder.Decode(ref reader);
+            if (reader.HasNext)
+                throw new RlpReaderException($"{reader.Remaining} trailing bytes after the consensus data in extra data.");
+            _extraFieldsV2 = extraFields;
             return _extraFieldsV2;
         }
         internal set
@@ -117,7 +125,8 @@ public class XdcBlockHeader(
         };
     }
 
-    internal virtual XdcBlockHeader CreateHeaderForProcessing()
+    /// <inheritdoc/>
+    public override BlockHeader CloneForProcessing()
     {
         XdcBlockHeader header = new(
             ParentHash,
@@ -143,7 +152,6 @@ public class XdcBlockHeader(
         header.MixHash = MixHash;
         header.Nonce = Nonce;
         header.TxRoot = TxRoot;
-        header.TotalDifficulty = TotalDifficulty;
         header.ReceiptsRoot = ReceiptsRoot;
         header.BaseFeePerGas = BaseFeePerGas;
         header.WithdrawalsRoot = WithdrawalsRoot;
@@ -176,7 +184,6 @@ public class XdcBlockHeader(
             MixHash = src.MixHash,
             Nonce = src.Nonce,
             TxRoot = src.TxRoot,
-            TotalDifficulty = src.TotalDifficulty,
             ReceiptsRoot = src.ReceiptsRoot,
             BaseFeePerGas = src.BaseFeePerGas,
             WithdrawalsRoot = src.WithdrawalsRoot,

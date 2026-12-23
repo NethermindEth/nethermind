@@ -34,6 +34,7 @@ namespace Nethermind.Api
         public string RpcDbUrl { get; set; } = string.Empty;
         [Obsolete]
         public ulong? MemoryHint { get; set; }
+        public int? KeccakCacheBits { get; set; }
         public long? BadBlocksStored { get; set; } = 100;
         public bool DisableGcOnNewPayload { get; set; } = true;
         public bool DisableMallocOpts { get; set; } = false;
@@ -41,9 +42,10 @@ namespace Nethermind.Api
         public ulong? ExitOnBlockNumber { get; set; } = null;
         public bool ExitOnInvalidBlock { get; set; } = false;
         public int BackgroundTaskConcurrency { get; set; } = 2;
-        public int BackgroundTaskMaxNumber { get; set; } = 2048;
+        public int BackgroundTaskMaxNumber { get; set; } = 8192;
         public bool InRunnerTest { get; set; } = false;
         public bool EvmWarmupEnabled { get; set; } = true;
+        public bool EvmWarmupTracedHandlers { get; set; } = false;
         public bool PipelineWarmupEnabled { get; set; } = true;
         public string? DataDir { get; set; }
         public bool HealCanonicalChain { get; set; } = false;

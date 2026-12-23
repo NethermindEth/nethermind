@@ -53,6 +53,7 @@ namespace Nethermind.Mcp.Plugin.Test;
 public class McpTransactionToolsTests
 {
     private const int BatchIds = 20;
+    private const TxType OpStackDepositTransactionType = (TxType)0x7e;
     private static readonly string UnknownHash = Keccak.Compute("unknown transaction").ToString();
 
     private McpTestNode _node = null!;
@@ -658,7 +659,7 @@ public class McpTransactionToolsTests
         {
             eth.eth_getHeaderByNumber(Arg.Any<BlockParameter>()).Returns(ResultWrapper<BlockHeaderForRpc?>.Success(
                 new BlockHeaderForRpc(block.Header, node.Chain.SpecProvider)));
-            SimulateBlockResult<SimulateCallResult> simulated = new(block, false, node.Chain.SpecProvider)
+            SimulateBlockResult<SimulateCallResult> simulated = new(block, null, false, node.Chain.SpecProvider)
             {
                 Calls = [new SimulateCallResult
                 {
@@ -667,7 +668,8 @@ public class McpTransactionToolsTests
                     GasUsed = 50_000,
                     Logs = movements.Select(MovementLog).Select(static log => new Log
                     {
-                        Address = log.Address!, Data = log.Data!, Topics = log.Topics!
+                        Address = log.Address!, Data = log.Data!, Topics = log.Topics!,
+                        TransactionHash = Keccak.Zero, BlockHash = Keccak.Zero
                     }).ToArray()
                 }]
             };
@@ -1048,12 +1050,12 @@ public class McpTransactionToolsTests
     private static async Task<McpTestNode> DiagnosisPoolNode(Transaction[] transactions, ulong latest = 5, Transaction? lookup = null, Action<IEthRpcModule>? configureEth = null)
     {
         ITxPool pool = Substitute.For<ITxPool>();
-        Transaction[] standard = transactions.Where(static tx => tx.Type != TxType.Blob).ToArray();
-        Transaction[] blobs = transactions.Where(static tx => tx.Type == TxType.Blob).ToArray();
+        MempoolTransaction[] standard = [.. transactions.Where(static tx => tx.Type != TxType.Blob)];
+        MempoolTransaction[] blobs = [.. transactions.Where(static tx => tx.Type == TxType.Blob)];
         pool.GetPendingTransactionsBySender(Arg.Any<Address>()).Returns(standard);
         pool.GetPendingLightBlobTransactionsBySender(Arg.Any<Address>()).Returns(blobs);
-        pool.GetPendingTransactionsBySender().Returns(new Dictionary<AddressAsKey, Transaction[]> { [TestItem.AddressB] = standard });
-        pool.GetPendingLightBlobTransactionsBySender().Returns(new Dictionary<AddressAsKey, Transaction[]> { [TestItem.AddressB] = blobs });
+        pool.GetPendingTransactionsBySender().Returns(new Dictionary<AddressAsKey, MempoolTransaction[]> { [TestItem.AddressB] = standard });
+        pool.GetPendingLightBlobTransactionsBySender().Returns(new Dictionary<AddressAsKey, MempoolTransaction[]> { [TestItem.AddressB] = blobs });
         pool.GetPendingTransactions().Returns(standard);
         McpTestNode node = await McpTestNode.Create(configureContainer: builder => builder.AddSingleton(pool)
             .AddDecorator<IRpcModuleProvider>(static (_, inner) => new FaultInjectingRpcModuleProvider(inner)));
@@ -1463,10 +1465,10 @@ public class McpTransactionToolsTests
 
     private sealed class DepositRpc : TransactionForRpc
     {
-        public override TxType? Type => TxType.DepositTx;
+        public override TxType? Type => OpStackDepositTransactionType;
         public override bool ShouldSetBaseFee() => false;
         public override Result<Transaction> ToTransaction(bool validateUserInput = false, ulong? gasCap = null, IReleaseSpec? spec = null) =>
-            new Transaction { Type = TxType.DepositTx, SenderAddress = TestItem.AddressB, To = TestItem.AddressD, GasLimit = 21_000 };
+            new Transaction { Type = OpStackDepositTransactionType, SenderAddress = TestItem.AddressB, To = TestItem.AddressD, GasLimit = 21_000 };
     }
 
     [Test]
@@ -1803,8 +1805,8 @@ public class McpTransactionToolsTests
             .AddDecorator<IRpcModuleProvider>(static (_, inner) => new FaultInjectingRpcModuleProvider(inner)));
         Block block = (await node.Seed()).Block;
         IEthRpcModule eth = Substitute.For<IEthRpcModule>();
-        BlockForRpc resultBlock = new(block, true, node.Chain.SpecProvider) { Transactions = (TransactionForRpc[])[new DepositRpc()] };
-        eth.eth_getBlockByNumber(Arg.Any<BlockParameter>(), true).Returns(ResultWrapper<BlockForRpc>.Success(resultBlock));
+        BlockForRpc resultBlock = new(block, null, true, node.Chain.SpecProvider) { Transactions = (TransactionForRpc[])[new DepositRpc()] };
+        eth.eth_getBlockByNumber(Arg.Any<BlockParameter>(), true).Returns(ResultWrapper<BlockForRpc?>.Success(resultBlock));
         eth.eth_getBlockReceipts(Arg.Any<BlockParameter>()).Returns(ResultWrapper<IEnumerable<ReceiptForRpc>?>.Success([]));
         ((FaultInjectingRpcModuleProvider)node.Chain.Container.Resolve<IRpcModuleProvider>()).Override(nameof(IEthRpcModule.eth_getBlockByNumber), eth);
         await using McpClient client = await node.CreateClient();

@@ -110,7 +110,7 @@ public class EraReader(E2StoreReader e2) : IAsyncEnumerable<(Block, TxReceipt[])
                     }
 
                     // Note: Header.Hash is calculated by HeaderDecoder.
-                    blockHashes[(int)(err.Block.Header.Number - startBlock)] = (err.Block.Header.Hash!, err.Block.TotalDifficulty!.Value);
+                    blockHashes[(int)(err.Block.Header.Number - startBlock)] = (err.Block.Header.Hash!, err.TotalDifficulty);
                 }
                 finally
                 {
@@ -158,7 +158,7 @@ public class EraReader(E2StoreReader e2) : IAsyncEnumerable<(Block, TxReceipt[])
         foreach (ulong blockNumber in EnumerateBlockNumber())
         {
             EntryReadResult result = await ReadBlockAndReceipts(blockNumber, true, BodyForm.Decoded, cancellation);
-            calculator.Add(result.Block.Header.Hash!, result.Block.TotalDifficulty!.Value);
+            calculator.Add(result.Block.Header.Hash!, result.TotalDifficulty);
         }
 
         return calculator.ComputeRoot();
@@ -174,12 +174,12 @@ public class EraReader(E2StoreReader e2) : IAsyncEnumerable<(Block, TxReceipt[])
         return (result.Block, result.Receipts);
     }
 
-    /// <summary>Reads a block, its body as stored in the archive, and the receipts.</summary>
+    /// <summary>Reads a block, its body as stored in the archive, the receipts, and the recorded total difficulty.</summary>
     /// <remarks>Dispose the body when done.</remarks>
-    public async Task<(Block Block, ArrayPoolList<byte> Body, TxReceipt[] Receipts)> GetEncodedBlockByNumber(ulong number, CancellationToken cancellation = default)
+    public async Task<(Block Block, ArrayPoolList<byte> Body, TxReceipt[] Receipts, UInt256 TotalDifficulty)> GetEncodedBlockByNumber(ulong number, CancellationToken cancellation = default)
     {
         EntryReadResult result = await ReadBlockAndReceipts(number, false, BodyForm.DecodedAndEncoded, cancellation);
-        return (result.Block, result.EncodedBody!, result.Receipts);
+        return (result.Block, result.EncodedBody!, result.Receipts, result.TotalDifficulty);
     }
 
     private async Task<EntryReadResult> ReadBlockAndReceipts(ulong blockNumber, bool computeHeaderHash, BodyForm bodyForm, CancellationToken cancellationToken)
@@ -219,10 +219,9 @@ public class EraReader(E2StoreReader e2) : IAsyncEnumerable<(Block, TxReceipt[])
                 static (buffer) => new UInt256(buffer.Span, isBigEndian: false),
                 EntryTypes.TotalDifficulty,
                 out UInt256 currentTotalDifficulty);
-            header.TotalDifficulty = currentTotalDifficulty;
 
             Block block = new(header, body);
-            return new EntryReadResult(block, receipts, encodedBody);
+            return new EntryReadResult(block, currentTotalDifficulty, receipts, encodedBody);
         }
         catch
         {
@@ -248,9 +247,10 @@ public class EraReader(E2StoreReader e2) : IAsyncEnumerable<(Block, TxReceipt[])
 
     public void Dispose() => _fileReader.Dispose();
 
-    private struct EntryReadResult(Block block, TxReceipt[] receipts, ArrayPoolList<byte>? encodedBody)
+    private struct EntryReadResult(Block block, UInt256 totalDifficulty, TxReceipt[] receipts, ArrayPoolList<byte>? encodedBody)
     {
         public Block Block { get; } = block;
+        public UInt256 TotalDifficulty { get; } = totalDifficulty;
         public TxReceipt[] Receipts { get; } = receipts;
         public ArrayPoolList<byte>? EncodedBody { get; } = encodedBody;
     }

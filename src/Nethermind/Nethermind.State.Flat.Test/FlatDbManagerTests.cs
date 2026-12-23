@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Concurrent;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Config;
@@ -268,6 +269,60 @@ public class FlatDbManagerTests
 
         _snapshotRepository.Received(1).TryAdd(snapshot, SnapshotTier.InMemoryBase);
         _snapshotRepository.Received(1).SetLastCommittedStateId(snapshotTo);
+    }
+
+    [Test]
+    public async Task Concurrent_gathers_lease_the_published_bundle_and_release_the_losing_reader()
+    {
+        StateId head = CreateStateId(10);
+        IPersistence.IPersistenceReader firstReader = Substitute.For<IPersistence.IPersistenceReader>();
+        IPersistence.IPersistenceReader secondReader = Substitute.For<IPersistence.IPersistenceReader>();
+        StateId persisted = CreateStateId(8);
+        firstReader.CurrentState.Returns(persisted);
+        secondReader.CurrentState.Returns(persisted);
+        _persistenceManager.LeaseReader().Returns(firstReader, secondReader);
+        ResourcePool pool = new(_config);
+        await using FlatDbManager manager = CreateManager();
+        bool publishDuringAssembly = true;
+        _snapshotRepository.AssembleSnapshots(head, persisted, Arg.Any<int>()).Returns(_ =>
+        {
+            if (publishDuringAssembly)
+            {
+                publishDuringAssembly = false;
+                using ReadOnlySnapshotBundle winner = manager.GatherReadOnlySnapshotBundle(head);
+            }
+            SnapshotPooledList layers =
+            [
+                with(2),
+                pool.CreateSnapshot(persisted, CreateStateId(9), ResourcePool.Usage.MainBlockProcessing),
+                pool.CreateSnapshot(CreateStateId(9), head, ResourcePool.Usage.MainBlockProcessing)
+            ];
+            return new AssembledSnapshotResult(layers, PersistedSnapshotList.Empty());
+        });
+
+        using ReadOnlySnapshotBundle first = manager.GatherReadOnlySnapshotBundle(head);
+        using ReadOnlySnapshotBundle cached = manager.GatherReadOnlySnapshotBundle(head);
+        Assert.That(first, Is.SameAs(cached));
+        firstReader.Received(1).Dispose();
+        secondReader.DidNotReceive().Dispose();
+    }
+
+    [Test]
+    public void Publish_keeps_the_candidate_when_the_published_bundle_was_released()
+    {
+        StateId head = CreateStateId(10);
+        ReadOnlySnapshotBundle published = new(new SnapshotPooledList(0), Substitute.For<IPersistence.IPersistenceReader>(), false, PersistedSnapshotStack.Empty(), bufferPin: null);
+        published.Dispose();
+        ConcurrentDictionary<StateId, ReadOnlySnapshotBundle> cache = new() { [head] = published };
+        IPersistence.IPersistenceReader candidateReader = Substitute.For<IPersistence.IPersistenceReader>();
+        ReadOnlySnapshotBundle candidate = new(new SnapshotPooledList(0), candidateReader, false, PersistedSnapshotStack.Empty(), bufferPin: null);
+
+        ReadOnlySnapshotBundle result = FlatDbManager.PublishReadOnlyBundle(cache, head, candidate);
+
+        Assert.That(result, Is.SameAs(candidate));
+        candidateReader.DidNotReceive().Dispose();
+        result.Dispose();
+        candidateReader.Received(1).Dispose();
     }
 
     [Test]

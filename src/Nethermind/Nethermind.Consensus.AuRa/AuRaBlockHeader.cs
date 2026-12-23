@@ -74,7 +74,6 @@ public sealed class AuRaBlockHeader(
             MixHash = src.MixHash,
             Nonce = src.Nonce,
             Hash = src.Hash,
-            TotalDifficulty = src.TotalDifficulty,
             BaseFeePerGas = src.BaseFeePerGas,
             WithdrawalsRoot = src.WithdrawalsRoot,
             ParentBeaconBlockRoot = src.ParentBeaconBlockRoot,

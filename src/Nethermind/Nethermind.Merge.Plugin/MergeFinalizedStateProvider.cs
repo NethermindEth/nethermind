@@ -50,4 +50,9 @@ public class MergeFinalizedStateProvider(IPoSSwitcher poSSwitcher, IBlockCacheSe
     }
 
     public BlockHeader? FindParentHeader(BlockHeader target) => baseFinalizedStateProvider.FindParentHeader(target);
+
+    // The canonical head follows forkchoiceUpdated, not newPayload: a competing branch's payloads advance
+    // the committed state but leave blockTree.Head on the forkchoice-selected branch. State retention anchors
+    // here so a forced persist folds along the selected chain, not a competing one.
+    public BlockHeader? ForkchoiceHead => poSSwitcher.TransitionFinished ? blockTree.Head?.Header : baseFinalizedStateProvider.ForkchoiceHead;
 }

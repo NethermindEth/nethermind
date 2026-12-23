@@ -21,7 +21,7 @@ namespace Nethermind.Consensus.Tracing
 
         /// <summary>Replays a block and returns the receipts from its chain's block processor.</summary>
         /// <remarks>
-        /// The chain's own receipts tracer keeps Optimism deposit fields and EIP-8116 per-transaction gas
+        /// The chain's own receipts tracer keeps chain-specific receipt fields and EIP-8116 per-transaction gas
         /// in the receipts used to build a proof.
         /// </remarks>
         TxReceipt[] TraceReceipts(Block block);

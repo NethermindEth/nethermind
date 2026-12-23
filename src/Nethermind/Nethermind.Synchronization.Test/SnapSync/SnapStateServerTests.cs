@@ -60,7 +60,7 @@ public class SnapStateServerTests
     {
         private readonly TestRawTrieStore _store;
         private readonly StateTree _tree;
-        private readonly MemDb _clientStateDb;
+        private readonly SnapshotableMemDb _clientStateDb;
 
         public ISnapStateServer Server { get; }
         public SnapProvider SnapProvider { get; }
@@ -74,7 +74,7 @@ public class SnapStateServerTests
             _tree = new StateTree(_store, LimboLogs.Instance);
             Server = new SnapStateServer(_store.AsReadOnly(), LimboLogs.Instance, lastNStateRootTracker);
 
-            _clientStateDb = new MemDb();
+            _clientStateDb = new SnapshotableMemDb();
             INodeStorage nodeStorage = new NodeStorage(_clientStateDb);
             PatriciaSnapTrieFactory snapTrieFactory = new(nodeStorage, _clientStateDb, LimboLogs.Instance);
             using ProgressTracker progressTracker = new(snapTrieFactory, new TestSyncConfig(), new StateSyncPivot(null!, new TestSyncConfig(), LimboLogs.Instance), LimboLogs.Instance);
@@ -241,9 +241,10 @@ public class SnapStateServerTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result, Is.EqualTo(expectedResult));
-            // On success the stale empty storage root must be replaced by the verified one.
-            Assert.That(stale.Account.StorageRoot, Is.EqualTo(useCorrectRoot ? storageRoot : Keccak.EmptyTreeHash));
+            Assert.That(stale.Account.StorageRoot, Is.EqualTo(Keccak.EmptyTreeHash));
+            Assert.That(response.PathAndAccounts[0].Account!.StorageRoot, Is.EqualTo(storageRoot));
         }
+        if (useCorrectRoot) AssertRefreshedStorage(context, stale);
     }
 
     // The range proof can omit the leaf node. Verification must still succeed by setting the account from the
@@ -287,8 +288,24 @@ public class SnapStateServerTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result, Is.EqualTo(AddRangeResult.OK));
-            Assert.That(stale.Account.StorageRoot, Is.EqualTo(storageRoot));
+            Assert.That(stale.Account.StorageRoot, Is.EqualTo(Keccak.EmptyTreeHash));
+            Assert.That(response.PathAndAccounts[0].Account!.StorageRoot, Is.EqualTo(storageRoot));
         }
+        AssertRefreshedStorage(context, stale);
+    }
+
+    private static void AssertRefreshedStorage(ISnapServerContext context, PathWithAccount account)
+    {
+        (IOwnedReadOnlyList<IOwnedReadOnlyList<PathWithStorageSlot>> slots, IByteArrayList? proofs) =
+            context.Server.GetStorageRanges(context.RootHash, [account], ValueKeccak.Zero, ValueKeccak.MaxValue, 4000, CancellationToken.None);
+        using SlotsAndProofs response = new() { PathsAndSlots = slots, Proofs = proofs };
+        using StorageRange request = new()
+        {
+            RootHash = context.RootHash,
+            StartingHash = ValueKeccak.Zero,
+            Accounts = new ArrayPoolList<PathWithAccount>(1) { account }
+        };
+        Assert.That(context.SnapProvider.AddStorageRange(request, response), Is.EqualTo(AddRangeResult.OK));
     }
 
     // A non-existent account is a terminal no-op only when its absence is *proven* by the verified range -
@@ -491,6 +508,355 @@ public class SnapStateServerTests
         using IByteArrayList result = context.Server.GetTrieNodes(pathSet, context.RootHash, 1, default)!;
 
         Assert.That(result.Count, Is.EqualTo(1));
+    }
+
+    private static IEnumerable<TestCaseData> PathsNoNodeCanSitAt()
+    {
+        byte[] tooLongByOne = new byte[33];
+        tooLongByOne[0] = 0x1a;
+        yield return new TestCaseData(tooLongByOne).SetName("{m}: 65 nibbles");
+        yield return new TestCaseData(new byte[34]).SetName("{m}: 66 nibbles");
+        yield return new TestCaseData(GethLongPath).SetName("{m}: 108 nibbles");
+        yield return new TestCaseData(new byte[] { 0x20 }).SetName("{m}: Leaf flag");
+        yield return new TestCaseData(new byte[] { 0x3a }).SetName("{m}: Odd leaf flag");
+        yield return new TestCaseData(new byte[] { 0x40, 0x00 }).SetName("{m}: Unknown flag");
+        yield return new TestCaseData(new byte[1 << 20]).SetName("{m}: 1 MB");
+    }
+
+    /// <summary>The path of geth's devp2p snap-test "nonsensically long path" GetTrieNodes case.</summary>
+    private static readonly byte[] GethLongPath =
+    [
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 0, 1, 2, 3, 4, 5, 6, 7, 8, 0, 1, 2, 3, 4, 5, 6, 7, 8,
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 0, 1, 2, 3, 4, 5, 6, 7, 8, 0, 1, 2, 3, 4, 5, 6, 7, 8
+    ];
+
+    [TestCaseSource(nameof(PathsNoNodeCanSitAt))]
+    public void TestGetTrieNodes_PathNoNodeCanSitAt_IsAnsweredWithEmptySlot(byte[] path)
+    {
+        using ISnapServerContext context = CreateContext();
+        Hash256 storageRoot = FillAccountWithDefaultStorage(context);
+        byte[] accountPath = TestItem.Tree.AccountAddress0.BytesToArray();
+
+        using RlpPathGroupList pathSet = PathGroup.EncodeToRlpPathGroupList([
+            new PathGroup { Group = [[]] },
+            new PathGroup { Group = [path] },
+            new PathGroup { Group = [accountPath, [], path, []] },
+            new PathGroup { Group = [[]] }
+        ]);
+        using IByteArrayList result = context.Server.GetTrieNodes(pathSet, context.RootHash, default)!;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Count, Is.EqualTo(6), "every path keeps its slot");
+            Assert.That(ValueKeccak.Compute(result[0]), Is.EqualTo(context.RootHash.ValueHash256));
+            Assert.That(result[1].Length, Is.Zero);
+            Assert.That(ValueKeccak.Compute(result[2]), Is.EqualTo(storageRoot.ValueHash256));
+            Assert.That(result[3].Length, Is.Zero);
+            Assert.That(ValueKeccak.Compute(result[4]), Is.EqualTo(storageRoot.ValueHash256));
+            Assert.That(ValueKeccak.Compute(result[5]), Is.EqualTo(context.RootHash.ValueHash256));
+        }
+    }
+
+    /// <summary>
+    /// A path with a leaf or unknown compact flag names no node, even where the walk meets a branch, whose children it
+    /// must not index with the flag's terminator nibble: it is answered with an empty slot, as account and storage path.
+    /// </summary>
+    [TestCase("0x20")]
+    [TestCase("0x3a")]
+    [TestCase("0x4000")]
+    public void TestGetTrieNodes_FlaggedPathAtBranch_IsAnsweredWithEmptySlot(string pathHex)
+    {
+        byte[] path = Bytes.FromHexString(pathHex);
+        using ISnapServerContext context = CreateContext();
+        FillMultipleAccounts(context, 256);
+        Hash256 storageRoot = FillAccountWithStorage(context, 256);
+        byte[] accountPath = TestItem.Tree.AccountAddress0.BytesToArray();
+
+        using RlpPathGroupList pathSet = PathGroup.EncodeToRlpPathGroupList([
+            new PathGroup { Group = [path] },
+            new PathGroup { Group = [accountPath, path, []] },
+            new PathGroup { Group = [[]] }
+        ]);
+        using IByteArrayList result = context.Server.GetTrieNodes(pathSet, context.RootHash, default)!;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Count, Is.EqualTo(4), "every path keeps its slot");
+            Assert.That(result[0].Length, Is.Zero);
+            Assert.That(result[1].Length, Is.Zero);
+            Assert.That(ValueKeccak.Compute(result[2]), Is.EqualTo(storageRoot.ValueHash256));
+            Assert.That(ValueKeccak.Compute(result[3]), Is.EqualTo(context.RootHash.ValueHash256));
+        }
+    }
+
+    [Test]
+    public void TestGetTrieNodes_GethLongPath_IsAnsweredWithEmptySlot()
+    {
+        using ISnapServerContext context = CreateContext();
+        FillWithTestAccounts(context);
+
+        using RlpPathGroupList pathSet = PathGroup.EncodeToRlpPathGroupList([new PathGroup { Group = [GethLongPath] }]);
+        using IByteArrayList result = context.Server.GetTrieNodes(pathSet, context.RootHash, default)!;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Count, Is.EqualTo(1));
+            Assert.That(result[0].Length, Is.Zero);
+        }
+    }
+
+    [TestCase(1)]
+    [TestCase(2)]
+    [TestCase(1 << 20)]
+    public void TestGetTrieNodes_AccountKeyLongerThanHash_IsAnsweredLikeMissingAccount(int extraBytes)
+    {
+        using ISnapServerContext context = CreateContext();
+        FillAccountWithDefaultStorage(context);
+
+        using RlpPathGroupList pathSet = PathGroup.EncodeToRlpPathGroupList([
+            new PathGroup { Group = [[.. new byte[extraBytes], .. TestItem.Tree.AccountAddress0.Bytes], [], [0x00, 0x01]] },
+            new PathGroup { Group = [[]] }
+        ]);
+        using IByteArrayList result = context.Server.GetTrieNodes(pathSet, context.RootHash, default)!;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Count, Is.EqualTo(1));
+            Assert.That(ValueKeccak.Compute(result[0]), Is.EqualTo(context.RootHash.ValueHash256));
+        }
+    }
+
+    /// <summary>
+    /// A path too long for any trie is answered like a missing node, or a missing account as an account key, without the
+    /// request decoding, copying or hex-expanding it.
+    /// </summary>
+    [Test]
+    public void TestGetTrieNodes_MegabytePaths_AreAnsweredWithoutCopies()
+    {
+        using ISnapServerContext context = CreateContext();
+        Hash256 storageRoot = FillAccountWithDefaultStorage(context);
+        byte[] accountPath = TestItem.Tree.AccountAddress0.BytesToArray();
+        byte[] huge = new byte[1 << 20];
+
+        using RlpPathGroupList pathSet = PathGroup.EncodeToRlpPathGroupList([
+            new PathGroup { Group = [huge] },
+            new PathGroup { Group = [accountPath, huge, []] },
+            new PathGroup { Group = [huge, [], huge] },
+            new PathGroup { Group = [[]] }
+        ]);
+        // Served once first, so the measured request allocates nothing the first one does.
+        context.Server.GetTrieNodes(pathSet, context.RootHash, default)!.Dispose();
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        using IByteArrayList result = context.Server.GetTrieNodes(pathSet, context.RootHash, default)!;
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Count, Is.EqualTo(4), "every path keeps its slot, and the missing account's group has none");
+            Assert.That(result[0].Length, Is.Zero);
+            Assert.That(result[1].Length, Is.Zero);
+            Assert.That(ValueKeccak.Compute(result[2]), Is.EqualTo(storageRoot.ValueHash256));
+            Assert.That(ValueKeccak.Compute(result[3]), Is.EqualTo(context.RootHash.ValueHash256));
+            Assert.That(allocated, Is.LessThan(huge.Length / 4), "no path of a megabyte is copied");
+        }
+    }
+
+    /// <summary>
+    /// The shape of geth's devp2p snap-test "known accounts" GetTrieNodes case: every prefix of an account key, 1 to 65
+    /// nibbles long, with its last nibble zeroed. Here the key's leaf sits two levels down, so the first two paths name
+    /// nodes and the rest, the 65-nibble one included, are empty.
+    /// </summary>
+    [Test]
+    public void TestGetTrieNodes_GethAccountPathPrefixes()
+    {
+        using ISnapServerContext context = CreateContext();
+        Hash256 key = TestItem.Tree.AccountAddress0;
+        using (IWriteBatch batch = context.BeginWriteBatch())
+        {
+            batch.SetAccount(key, Build.An.Account.WithBalance(1).TestObject);
+            batch.SetAccount(new Hash256("0x0100000000000000000000000000000000000000000000000000000000000000"), Build.An.Account.WithBalance(2).TestObject);
+            batch.SetAccount(new Hash256("0x1000000000000000000000000000000000000000000000000000000000000000"), Build.An.Account.WithBalance(3).TestObject);
+        }
+
+        PathGroup[] groups = new PathGroup[65];
+        for (int length = 1; length <= groups.Length; length++)
+            groups[length - 1] = new PathGroup { Group = [MakeGethSnapPath(key, length)] };
+        using RlpPathGroupList pathSet = PathGroup.EncodeToRlpPathGroupList(groups);
+        using IByteArrayList result = context.Server.GetTrieNodes(pathSet, context.RootHash, 5000, default)!;
+        using RlpPathGroupList rootPath = PathGroup.EncodeToRlpPathGroupList([new PathGroup { Group = [[]] }]);
+        using IByteArrayList root = context.Server.GetTrieNodes(rootPath, context.RootHash, default)!;
+        ValueHash256 firstHash = ValueKeccak.Compute(result[0]);
+        ValueHash256 secondHash = ValueKeccak.Compute(result[1]);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Count, Is.EqualTo(65));
+            Assert.That(root[0].IndexOf(firstHash.Bytes), Is.Not.Negative, "the first path names a child of the root");
+            Assert.That(result[0].IndexOf(secondHash.Bytes), Is.Not.Negative, "the second path names a child of the first");
+            for (int i = 2; i < result.Count; i++)
+                Assert.That(result[i].Length, Is.Zero, $"path of {i + 1} nibbles");
+        }
+    }
+
+    /// <summary>geth's devp2p snap-test makeSnapPath: the first <paramref name="length"/> nibbles of the key and its terminator, the last one zeroed, compact-encoded.</summary>
+    private static byte[] MakeGethSnapPath(Hash256 key, int length)
+    {
+        byte[] nibbles = [.. Nibbles.BytesToNibbleBytes(key.Bytes), 16];
+        nibbles = nibbles[..length];
+        nibbles[^1] = 0;
+        return Nibbles.ToCompactHexEncoding(nibbles);
+    }
+
+    private sealed class CountingNodeStorage(INodeStorage inner) : INodeStorage
+    {
+        public int StateReads { get; private set; }
+        public int StorageReads { get; private set; }
+
+        public void ResetCounts()
+        {
+            StateReads = 0;
+            StorageReads = 0;
+        }
+
+        public INodeStorage.KeyScheme Scheme { get => inner.Scheme; set => inner.Scheme = value; }
+        public bool RequirePath => inner.RequirePath;
+
+        public byte[]? Get(Hash256? address, in TreePath path, in ValueHash256 keccak, ReadFlags readFlags = ReadFlags.None)
+        {
+            if (address is null) StateReads++;
+            else StorageReads++;
+            return inner.Get(address, in path, in keccak, readFlags);
+        }
+
+        public void Set(Hash256? address, in TreePath path, in ValueHash256 hash, ReadOnlySpan<byte> data, WriteFlags writeFlags = WriteFlags.None) =>
+            inner.Set(address, in path, in hash, data, writeFlags);
+
+        public INodeStorage.IWriteBatch StartWriteBatch() => inner.StartWriteBatch();
+        public bool KeyExists(in ValueHash256? address, in TreePath path, in ValueHash256 hash) => inner.KeyExists(in address, in path, in hash);
+        public void Flush(bool onlyWal) => inner.Flush(onlyWal);
+        public void Compact() => inner.Compact();
+    }
+
+    [Test]
+    public void TestGetTrieNodes_MalformedCompactPaths_ReturnEmptyWithoutThrowing()
+    {
+        // Two accounts and two storage slots with distinct leading nibbles (0 and 1) so both
+        // the state root and the storage root are branch nodes, exercising branch-nibble bounds
+        // and distinguishing skipped overlong lookups from ordinary trie misses.
+        Hash256 account0 = new("0000000000000000000000000000000000000000000000000000000000000001");
+        Hash256 account1 = new("1000000000000000000000000000000000000000000000000000000000000001");
+        Hash256 slot0 = new("0000000000000000000000000000000000000000000000000000000000000001");
+        Hash256 slot1 = new("1000000000000000000000000000000000000000000000000000000000000001");
+
+        using MemDb db = new();
+        CountingNodeStorage nodeStorage = new(new NodeStorage(db));
+        TestRawTrieStore store = new(nodeStorage);
+
+        StorageTree storageTree = new(store.GetTrieStore(account0), LimboLogs.Instance);
+        storageTree.Set(slot0, Rlp.Encode((UInt256)1), rlpEncode: false);
+        storageTree.Set(slot1, Rlp.Encode((UInt256)2), rlpEncode: false);
+        storageTree.Commit();
+
+        StateTree stateTree = new(store, LimboLogs.Instance);
+        stateTree.Set(account0, Build.An.Account.WithBalance(1).WithStorageRoot(storageTree.RootHash).TestObject);
+        stateTree.Set(account1, Build.An.Account.WithBalance(2).TestObject);
+        stateTree.Commit();
+
+        ISnapStateServer server = new SnapStateServer(store.AsReadOnly(), LimboLogs.Instance);
+        Hash256 rootHash = stateTree.RootHash;
+        byte[] account0Bytes = account0.BytesToArray();
+        byte[] overlongBoundaryPath = new byte[Hash256.Size + 2];
+        byte[] overlongPath = new byte[128];
+        byte[] validMaxLengthMissPath = new byte[Hash256.Size + 1];
+        validMaxLengthMissPath[1] = 0xFF; // Leading nibble 0xF is absent on both branch roots.
+        byte[] leafTerminatorPath = [0x20];
+
+        // 1. Account loop: overlong paths skip trie traversal altogether (0 state reads).
+        nodeStorage.ResetCounts();
+        using (RlpPathGroupList pathSet = PathGroup.EncodeToRlpPathGroupList([
+            new PathGroup { Group = [overlongBoundaryPath] },
+            new PathGroup { Group = [overlongPath] }
+        ]))
+        using (IByteArrayList result = server.GetTrieNodes(pathSet, rootHash, default)!)
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Count, Is.EqualTo(2));
+            Assert.That(result[0].Length, Is.Zero);
+            Assert.That(result[1].Length, Is.Zero);
+            Assert.That(nodeStorage.StateReads, Is.Zero, "overlong account paths must skip state trie lookups");
+            Assert.That(nodeStorage.StorageReads, Is.Zero);
+        }
+
+        // 2. Account loop: max-length (33-byte) absent path performs a real lookup and misses.
+        nodeStorage.ResetCounts();
+        using (RlpPathGroupList pathSet = PathGroup.EncodeToRlpPathGroupList([
+            new PathGroup { Group = [validMaxLengthMissPath] }
+        ]))
+        using (IByteArrayList result = server.GetTrieNodes(pathSet, rootHash, default)!)
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Count, Is.EqualTo(1));
+            Assert.That(result[0].Length, Is.Zero);
+            Assert.That(nodeStorage.StateReads, Is.GreaterThan(0), "valid-length absent account path must traverse the state trie");
+        }
+
+        // 3. Account loop: leaf-terminator nibble (16) on a branch root returns empty without throwing or aborting.
+        nodeStorage.ResetCounts();
+        using (RlpPathGroupList pathSet = PathGroup.EncodeToRlpPathGroupList([
+            new PathGroup { Group = [leafTerminatorPath] },
+            new PathGroup { Group = [[]] }
+        ]))
+        using (IByteArrayList result = server.GetTrieNodes(pathSet, rootHash, default)!)
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Count, Is.EqualTo(2));
+            Assert.That(result[0].Length, Is.Zero);
+            Assert.That(result[1].Length, Is.GreaterThan(0), "subsequent valid account path must still be served");
+            Assert.That(nodeStorage.StateReads, Is.GreaterThan(0));
+        }
+
+        // 4. Storage loop: overlong storage paths resolve the account but skip storage trie lookups.
+        nodeStorage.ResetCounts();
+        using (RlpPathGroupList pathSet = PathGroup.EncodeToRlpPathGroupList([
+            new PathGroup { Group = [account0Bytes, overlongBoundaryPath, overlongPath] }
+        ]))
+        using (IByteArrayList result = server.GetTrieNodes(pathSet, rootHash, default)!)
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Count, Is.EqualTo(2));
+            Assert.That(result[0].Length, Is.Zero);
+            Assert.That(result[1].Length, Is.Zero);
+            Assert.That(nodeStorage.StateReads, Is.GreaterThan(0), "account storage root must be resolved before entering the storage loop");
+            Assert.That(nodeStorage.StorageReads, Is.Zero, "overlong storage paths must skip storage trie lookups");
+        }
+
+        // 5. Storage loop: max-length (33-byte) absent storage path performs a real storage lookup and misses.
+        nodeStorage.ResetCounts();
+        using (RlpPathGroupList pathSet = PathGroup.EncodeToRlpPathGroupList([
+            new PathGroup { Group = [account0Bytes, validMaxLengthMissPath] }
+        ]))
+        using (IByteArrayList result = server.GetTrieNodes(pathSet, rootHash, default)!)
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Count, Is.EqualTo(1));
+            Assert.That(result[0].Length, Is.Zero);
+            Assert.That(nodeStorage.StorageReads, Is.GreaterThan(0), "valid-length absent storage path must traverse the storage trie");
+        }
+
+        // 6. Storage loop: leaf-terminator nibble (16) on a storage branch root returns empty without throwing or aborting.
+        nodeStorage.ResetCounts();
+        using (RlpPathGroupList pathSet = PathGroup.EncodeToRlpPathGroupList([
+            new PathGroup { Group = [account0Bytes, leafTerminatorPath, []] }
+        ]))
+        using (IByteArrayList result = server.GetTrieNodes(pathSet, rootHash, default)!)
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Count, Is.EqualTo(2));
+            Assert.That(result[0].Length, Is.Zero);
+            Assert.That(result[1].Length, Is.GreaterThan(0), "subsequent valid storage path must still be served");
+            Assert.That(nodeStorage.StorageReads, Is.GreaterThan(0));
+        }
     }
 
     [Test]

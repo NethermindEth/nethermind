@@ -173,7 +173,8 @@ public class WebSocketExtensionsTests
             null,
             null,
             0L,
-            0);
+            0,
+            null);
 
         using CancellationTokenSource cts = new(TimeSpan.FromSeconds(5));
         await webSocketsClient.ReceiveLoopAsync(cts.Token);
@@ -207,7 +208,6 @@ public class WebSocketExtensionsTests
         JsonRpcConfig config = new() { Enabled = true };
         JsonRpcWebSocketsModule module = new(
             new JsonRpcProcessor(service, config, Substitute.For<IFileSystem>(), new OneLoggerLogManager(new ILogger(logger))),
-            service,
             Substitute.For<IJsonRpcLocalStats>(),
             LimboLogs.Instance,
             new EthereumJsonSerializer(),

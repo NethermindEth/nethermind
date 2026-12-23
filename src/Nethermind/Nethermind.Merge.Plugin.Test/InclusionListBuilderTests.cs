@@ -59,9 +59,9 @@ public class InclusionListBuilderTests
     /// <param name="emptyBucketSenders">Senders the snapshot holds an empty bucket for.</param>
     private static ITxPool PoolOf(Address[]? emptyBucketSenders, params Transaction[] readyTxs)
     {
-        Dictionary<AddressAsKey, Transaction[]> bySender = readyTxs
+        Dictionary<AddressAsKey, MempoolTransaction[]> bySender = readyTxs
             .GroupBy(tx => new AddressAsKey(tx.SenderAddress!))
-            .ToDictionary(g => g.Key, g => g.OrderBy(tx => tx.Nonce).ToArray());
+            .ToDictionary(g => g.Key, g => g.OrderBy(tx => tx.Nonce).Select(static tx => (MempoolTransaction)tx).ToArray());
         foreach (Address sender in emptyBucketSenders ?? []) bySender[new AddressAsKey(sender)] = [];
         ITxPool pool = Substitute.For<ITxPool>();
         pool.GetPendingTransactionsBySenderWithReadyNonFrameTx(Arg.Any<UInt256>()).Returns(bySender);
@@ -347,7 +347,6 @@ public class InclusionListBuilderTests
         Nonce = nonce,
         NonceKeys = nonceKeys,
         Frames = [new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: 100_000, UInt256.Zero, default)],
-        FrameSignatures = [],
         GasLimit = 100_000,
         GasPrice = 1,
         DecodedMaxFeePerGas = 10,

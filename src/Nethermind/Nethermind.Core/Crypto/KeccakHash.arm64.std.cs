@@ -47,6 +47,60 @@ public sealed partial class KeccakHash
             ref Unsafe.NullRef<ulong>(), (nuint)paddedLength);
     }
 
+    [SkipLocalsInit]
+    private static void ComputeShortPairArmSha3(ref ulong lanes, ref ulong outputPrefixes)
+    {
+        Debug.Assert(Sha3.IsSupported);
+        ref ulong constants = ref MemoryMarshal.GetReference(RoundConstantsSpan);
+
+        Vector128<ulong> a0 = Vector128.LoadUnsafe(ref lanes, 0 * ShortBatchLaneStride);
+        Vector128<ulong> a1 = Vector128.LoadUnsafe(ref lanes, 1 * ShortBatchLaneStride);
+        Vector128<ulong> a2 = Vector128.LoadUnsafe(ref lanes, 2 * ShortBatchLaneStride);
+        Vector128<ulong> a3 = Vector128.LoadUnsafe(ref lanes, 3 * ShortBatchLaneStride);
+        Vector128<ulong> a4 = Vector128.LoadUnsafe(ref lanes, 4 * ShortBatchLaneStride);
+        Vector128<ulong> a5 = Vector128<ulong>.Zero;
+        Vector128<ulong> a6 = Vector128<ulong>.Zero;
+        Vector128<ulong> a7 = Vector128<ulong>.Zero;
+        Vector128<ulong> a8 = Vector128<ulong>.Zero;
+        Vector128<ulong> a9 = Vector128<ulong>.Zero;
+        Vector128<ulong> a10 = Vector128<ulong>.Zero;
+        Vector128<ulong> a11 = Vector128<ulong>.Zero;
+        Vector128<ulong> a12 = Vector128<ulong>.Zero;
+        Vector128<ulong> a13 = Vector128<ulong>.Zero;
+        Vector128<ulong> a14 = Vector128<ulong>.Zero;
+        Vector128<ulong> a15 = Vector128<ulong>.Zero;
+        Vector128<ulong> a16 = Vector128.Create(0x8000000000000000UL);
+        Vector128<ulong> a17 = Vector128<ulong>.Zero;
+        Vector128<ulong> a18 = Vector128<ulong>.Zero;
+        Vector128<ulong> a19 = Vector128<ulong>.Zero;
+        Vector128<ulong> a20 = Vector128<ulong>.Zero;
+        Vector128<ulong> a21 = Vector128<ulong>.Zero;
+        Vector128<ulong> a22 = Vector128<ulong>.Zero;
+        Vector128<ulong> a23 = Vector128<ulong>.Zero;
+        Vector128<ulong> a24 = Vector128<ulong>.Zero;
+
+        for (nuint round = 0; round < ROUNDS - 1u; round++)
+        {
+            RoundArmSha3(
+                ref a0, ref a1, ref a2, ref a3, ref a4,
+                ref a5, ref a6, ref a7, ref a8, ref a9,
+                ref a10, ref a11, ref a12, ref a13, ref a14,
+                ref a15, ref a16, ref a17, ref a18, ref a19,
+                ref a20, ref a21, ref a22, ref a23, ref a24,
+                LoadRoundConstant<OnFlag>(ref constants, round));
+        }
+
+        Vector128<ulong> c0 = Sha3.Xor(Sha3.Xor(a0, a5, a10), a15, a20);
+        Vector128<ulong> c1 = Sha3.Xor(Sha3.Xor(a1, a6, a11), a16, a21);
+        Vector128<ulong> c2 = Sha3.Xor(Sha3.Xor(a2, a7, a12), a17, a22);
+        Vector128<ulong> c3 = Sha3.Xor(Sha3.Xor(a3, a8, a13), a18, a23);
+        Vector128<ulong> c4 = Sha3.Xor(Sha3.Xor(a4, a9, a14), a19, a24);
+        Vector128<ulong> b0 = a0 ^ Sha3.BitwiseRotateLeftBy1AndXor(c4, c1);
+        Vector128<ulong> b1 = Sha3.XorRotateRight(a6, Sha3.BitwiseRotateLeftBy1AndXor(c0, c2), 20);
+        Vector128<ulong> b2 = Sha3.XorRotateRight(a12, Sha3.BitwiseRotateLeftBy1AndXor(c1, c3), 21);
+        (Sha3.BitwiseClearXor(b0, b2, b1) ^ Vector128.Create(FinalRoundConstant)).StoreUnsafe(ref outputPrefixes);
+    }
+
     // In sponge mode the first 17 lanes come from the message, the capacity starts at zero,
     // and only four digest lanes are written. A standalone permutation reads and writes all 25.
     [SkipLocalsInit]
@@ -57,7 +111,7 @@ public sealed partial class KeccakHash
         Debug.Assert(Sha3.IsSupported);
         // Resolve the static table before loading the lanes. A class-init helper with the lanes
         // live makes the ARM64 JIT spill them throughout the round loop.
-        ref ulong constants = ref MemoryMarshal.GetArrayDataReference(RoundConstants);
+        ref ulong constants = ref MemoryMarshal.GetReference(RoundConstantsSpan);
 
         ref ulong secondState = ref Unsafe.AddByteOffset(ref state, pairStrideBytes);
 

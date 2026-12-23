@@ -70,7 +70,9 @@ public sealed class SimulateTxTracer : TxTracer, IFrameTxReceiptTracer
         // Logs and synthetic transfers emitted by a reverted call frame do not survive in the transaction result.
         (_callLogStarts ??= new Stack<int>()).Push(_logs.Count);
         if (!_isTracingTransfers) return;
-        if (callType == ExecutionType.DELEGATECALL) return;
+        // DELEGATECALL reports the caller's value without moving it, and CALLCODE
+        // credits its value back to the caller, so neither moves ether.
+        if (callType is ExecutionType.DELEGATECALL or ExecutionType.CALLCODE) return;
         if (!value.IsZero)
         {
             _logs.Add(TransferLog.CreateSimulateTransfer(from, to, value));

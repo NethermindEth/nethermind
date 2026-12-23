@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Find;
 using Nethermind.Consensus.Processing;
@@ -22,9 +23,9 @@ namespace Nethermind.Consensus.AuRa.Validators
         private IAuRaBlockFinalizationManager _blockFinalizationManager;
         private readonly IDictionary<ulong, AuRaParameters.Validator> _validators;
         private readonly ILogger _logger;
-        private IAuRaValidator _currentValidator;
-        private AuRaParameters.Validator _currentValidatorPrototype;
-        private ulong _lastProcessedBlock = 0;
+        private IAuRaValidator? _currentValidator;
+        private AuRaParameters.Validator? _currentValidatorPrototype;
+        private ulong? _lastProcessedBlock = 0;
 
         public bool SupportsBlobs => false;
 
@@ -34,7 +35,7 @@ namespace Nethermind.Consensus.AuRa.Validators
             IBlockTree blockTree,
             IValidatorStore validatorStore,
             IAuRaBlockFinalizationManager finalizationManager,
-            BlockHeader parentHeader,
+            BlockHeader? parentHeader,
             ILogManager logManager,
             bool forSealing = false)
         {
@@ -53,9 +54,9 @@ namespace Nethermind.Consensus.AuRa.Validators
             SetFinalizationManager(finalizationManager, parentHeader);
         }
 
-        public Address[] Validators => _currentValidator?.Validators;
+        public Address[]? Validators => _currentValidator?.Validators;
 
-        private void InitCurrentValidator(ulong blockNumber, BlockHeader parentHeader)
+        private void InitCurrentValidator(ulong blockNumber, BlockHeader? parentHeader)
         {
             if (TryGetLastValidator(blockNumber, out KeyValuePair<ulong, AuRaParameters.Validator> validatorInfo))
             {
@@ -84,12 +85,12 @@ namespace Nethermind.Consensus.AuRa.Validators
             return found;
         }
 
-        private void OnBlocksFinalized(object sender, AuRaFinalizeEventArgs e)
+        private void OnBlocksFinalized(object? sender, AuRaFinalizeEventArgs e)
         {
             for (int i = 0; i < e.FinalizedBlocks.Count; i++)
             {
                 BlockHeader finalizedBlockHeader = e.FinalizedBlocks[i];
-                if (TryGetValidator(finalizedBlockHeader.Number, out AuRaParameters.Validator validator) && !validator.ValidatorType.CanChangeImmediately())
+                if (TryGetValidator(finalizedBlockHeader.Number, out AuRaParameters.Validator? validator) && !validator.ValidatorType.CanChangeImmediately())
                 {
                     SetCurrentValidator(e.FinalizingBlock.Number, validator, e.FinalizingBlock);
                     if (!_forSealing)
@@ -109,12 +110,15 @@ namespace Nethermind.Consensus.AuRa.Validators
                 bool isProducingBlock = options.ContainsFlag(ProcessingOptions.ProducingBlock);
                 ulong previousBlockNumber = block.Number - 1;
                 bool isNotConsecutive = previousBlockNumber != _lastProcessedBlock;
+                // The validator selected below stays current if this block is refused, so the next block must
+                // not count as consecutive until OnBlockProcessingEnd confirms this one.
+                _lastProcessedBlock = null;
 
                 if (isProducingBlock || isNotConsecutive)
                 {
                     if (TryGetLastValidator(previousBlockNumber, out KeyValuePair<ulong, AuRaParameters.Validator> validatorInfo))
                     {
-                        BlockHeader parentHeader = _blockTree.FindParentHeader(block.Header, BlockTreeLookupOptions.None);
+                        BlockHeader? parentHeader = _blockTree.FindParentHeader(block.Header, BlockTreeLookupOptions.None);
                         if (validatorInfo.Value.ValidatorType.CanChangeImmediately() || ValidatorWasAlreadyFinalized(validatorInfo))
                         {
                             SetCurrentValidator(validatorInfo, parentHeader);
@@ -142,7 +146,7 @@ namespace Nethermind.Consensus.AuRa.Validators
             _currentValidator?.OnBlockProcessingStart(block, options);
         }
 
-        private bool TryGetValidator(ulong blockNumber, out AuRaParameters.Validator validator) => _validators.TryGetValue(blockNumber, out validator);
+        private bool TryGetValidator(ulong blockNumber, [MaybeNullWhen(false)] out AuRaParameters.Validator validator) => _validators.TryGetValue(blockNumber, out validator);
 
         public void OnBlockProcessingEnd(Block block, TxReceipt[] receipts, ProcessingOptions options = ProcessingOptions.None)
         {
@@ -152,7 +156,7 @@ namespace Nethermind.Consensus.AuRa.Validators
             {
                 bool notProducing = !options.ContainsFlag(ProcessingOptions.ProducingBlock);
 
-                if (TryGetValidator(block.Number, out AuRaParameters.Validator validator))
+                if (TryGetValidator(block.Number, out AuRaParameters.Validator? validator))
                 {
                     if (validator.ValidatorType.CanChangeImmediately())
                     {
@@ -166,7 +170,8 @@ namespace Nethermind.Consensus.AuRa.Validators
             }
         }
 
-        public void SetFinalizationManager(IAuRaBlockFinalizationManager finalizationManager, BlockHeader parentHeader)
+        [MemberNotNull(nameof(_blockFinalizationManager))]
+        public void SetFinalizationManager(IAuRaBlockFinalizationManager finalizationManager, BlockHeader? parentHeader)
         {
             _blockFinalizationManager = finalizationManager ?? throw new ArgumentNullException(nameof(finalizationManager));
             _blockFinalizationManager.BlocksFinalized += OnBlocksFinalized;
@@ -175,9 +180,9 @@ namespace Nethermind.Consensus.AuRa.Validators
 
         public void Dispose() => _blockFinalizationManager.BlocksFinalized -= OnBlocksFinalized;
 
-        private void SetCurrentValidator(KeyValuePair<ulong, AuRaParameters.Validator> validatorInfo, BlockHeader parentHeader) => SetCurrentValidator(validatorInfo.Key, validatorInfo.Value, parentHeader);
+        private void SetCurrentValidator(KeyValuePair<ulong, AuRaParameters.Validator> validatorInfo, BlockHeader? parentHeader) => SetCurrentValidator(validatorInfo.Key, validatorInfo.Value, parentHeader);
 
-        private void SetCurrentValidator(ulong finalizedAtBlockNumber, AuRaParameters.Validator validatorPrototype, BlockHeader parentHeader)
+        private void SetCurrentValidator(ulong finalizedAtBlockNumber, AuRaParameters.Validator validatorPrototype, BlockHeader? parentHeader)
         {
             if (validatorPrototype != _currentValidatorPrototype)
             {
@@ -199,7 +204,7 @@ namespace Nethermind.Consensus.AuRa.Validators
             }
         }
 
-        private IAuRaValidator CreateValidator(ulong finalizedAtBlockNumber, AuRaParameters.Validator validatorPrototype, BlockHeader parentHeader) =>
+        private IAuRaValidator CreateValidator(ulong finalizedAtBlockNumber, AuRaParameters.Validator validatorPrototype, BlockHeader? parentHeader) =>
             _validatorFactory.CreateValidatorProcessor(validatorPrototype, parentHeader, finalizedAtBlockNumber + 1);
 
         public void ReportMalicious(Address validator, ulong blockNumber, byte[] proof, IReportingValidator.MaliciousCause cause) => _currentValidator.GetReportingValidator().ReportMalicious(validator, blockNumber, proof, cause);
@@ -208,7 +213,7 @@ namespace Nethermind.Consensus.AuRa.Validators
 
         public void TryReportSkipped(BlockHeader header, BlockHeader parent) => _currentValidator.GetReportingValidator().TryReportSkipped(header, parent);
 
-        public IEnumerable<Transaction> GetTransactions(BlockHeader parent, BlockHeader targetBlock, ulong gasLimit, PayloadAttributes? payloadAttributes, bool filterSource) =>
+        public IEnumerable<MempoolTransaction> GetTransactions(BlockHeader parent, BlockHeader targetBlock, ulong gasLimit, PayloadAttributes? payloadAttributes, bool filterSource) =>
             _currentValidator is ITxSource txSource
                 ? txSource.GetTransactions(parent, targetBlock, gasLimit, payloadAttributes, filterSource)
                 : [];

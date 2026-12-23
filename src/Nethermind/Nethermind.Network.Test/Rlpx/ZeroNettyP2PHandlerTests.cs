@@ -9,9 +9,13 @@ using System.Net.Sockets;
 using System.Threading.Tasks;
 using DotNetty.Buffers;
 using DotNetty.Codecs;
+using DotNetty.Common.Concurrency;
 using DotNetty.Handlers.Timeout;
 using DotNetty.Transport.Bootstrapping;
 using DotNetty.Transport.Channels;
+using DotNetty.Transport.Channels.Embedded;
+using Nethermind.Config;
+using Nethermind.Consensus.Scheduler;
 using DotNetty.Transport.Channels.Sockets;
 using Nethermind.Consensus;
 using Nethermind.Core;
@@ -24,10 +28,12 @@ using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Encoding;
 using Nethermind.Logging;
+using Nethermind.Network.Config;
 using Nethermind.Network.Contract.P2P;
 using Nethermind.Network.P2P;
 using Nethermind.Network.P2P.Analyzers;
 using Nethermind.Network.P2P.EventArg;
+using Nethermind.Network.P2P.Messages;
 using Nethermind.Network.P2P.ProtocolHandlers;
 using Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages;
 using Nethermind.Network.P2P.Subprotocols.Eth.V68;
@@ -64,8 +70,8 @@ public class ZeroNettyP2PHandlerTests
             SerializerInfo.Create(new StatusMessageSerializer()), SerializerInfo.Create(new StatusMessageSerializer69()));
         using Eth68ProtocolHandler protocol = CreateEthHandler(session, version, serializer, logManager);
         session.AddProtocolHandler(protocol);
-        bool initialized = false;
-        protocol.ProtocolInitialized += (_, _) => initialized = true;
+        IProtocolRegistrar registrar = Substitute.For<IProtocolRegistrar>();
+        protocol.Init(registrar);
         List<DisconnectEventArgs> disconnected = [];
         session.Disconnecting += (_, eventArgs) => disconnected.Add(eventArgs);
         ZeroNettyP2PHandler handler = new(session, logManager);
@@ -81,7 +87,7 @@ public class ZeroNettyP2PHandlerTests
                 forkId, RlpTestHelper.OfEmptyByteArray, Rlp.Encode(1UL), Rlp.Encode(TestItem.KeccakA));
         bool limit = version == 68 && !scalarIsList;
         bool disconnect = limit || privilege == PeerPrivilege.None;
-        DisconnectReason expectedReason = limit ? DisconnectReason.MessageLimitsBreached : DisconnectReason.Exception;
+        DisconnectReason expectedReason = limit ? DisconnectReason.MessageLimitsBreached : DisconnectReason.BreachOfProtocol;
         NettyBufferPacket packet = snappy
             ? CreateCompressedPacket(detector.Allocator, payload, 0x10)
             : new NettyBufferPacket(detector.Allocator.Buffer().WriteBytes(payload)) { PacketType = 0x10 };
@@ -91,7 +97,6 @@ public class ZeroNettyP2PHandlerTests
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(initialized, Is.False);
                 Assert.That(protocol.HeadHash, Is.Null);
                 Assert.That(disconnected, Has.Count.EqualTo(disconnect ? 1 : 0));
                 Assert.That(disconnected.Select(static args => args.DisconnectReason), Is.EqualTo(disconnect ? [expectedReason] : Array.Empty<DisconnectReason>()));
@@ -99,8 +104,9 @@ public class ZeroNettyP2PHandlerTests
                 Assert.That(logger.LogList, Has.Some.Contains("Failed to deserialize message StatusMessage"));
                 Assert.That(packet.ReferenceCount, Is.Zero);
             }
-            if (disconnect) context.DidNotReceive().FireExceptionCaught(Arg.Any<Exception>());
-            else context.Received(1).FireExceptionCaught(Arg.Any<RlpReaderException>());
+            registrar.DidNotReceiveWithAnyArgs().OnProtocolInitialized(default!, default!, default!);
+            // A privileged peer's first malformed message is tolerated without passing the error on.
+            context.DidNotReceive().FireExceptionCaught(Arg.Any<Exception>());
         }
         finally
         {
@@ -117,6 +123,7 @@ public class ZeroNettyP2PHandlerTests
         IChannelHandlerContext context = Substitute.For<IChannelHandlerContext>();
         context.Allocator.Returns(detector.Allocator);
         ISession session = Substitute.For<ISession>();
+        session.InboundReceipts.Returns(PacketReceiptTracker.Closed);
         session.Node.Returns(new Node(TestItem.PublicKeyA, "127.0.0.1", 30303)
         {
             IsStatic = privilege == PeerPrivilege.Static,
@@ -139,8 +146,9 @@ public class ZeroNettyP2PHandlerTests
             }
             else
             {
+                // A privileged peer's first malformed message is tolerated without passing the error on.
                 session.DidNotReceive().InitiateDisconnect(Arg.Any<DisconnectReason>(), Arg.Any<string>());
-                context.Received(1).FireExceptionCaught(exception);
+                context.DidNotReceive().FireExceptionCaught(Arg.Any<Exception>());
             }
             Assert.That(packet.ReferenceCount, Is.Zero);
         }
@@ -195,6 +203,7 @@ public class ZeroNettyP2PHandlerTests
         IChannelHandlerContext context = Substitute.For<IChannelHandlerContext>();
         context.Allocator.Returns(detector.Allocator);
         ISession session = Substitute.For<ISession>();
+        session.InboundReceipts.Returns(PacketReceiptTracker.Closed);
         Exception exception = rlp ? new TestInternalRlpReaderException() : new TestInternalNethermindException();
         session.When(s => s.ReceiveMessage(Arg.Any<ZeroPacket>())).Do(_ => throw exception);
         ZeroNettyP2PHandler handler = new(session, LimboLogs.Instance);
@@ -215,10 +224,103 @@ public class ZeroNettyP2PHandlerTests
     }
 
     [Test]
+    public void Queued_disconnect_keeps_the_remote_reason_after_channel_closure()
+    {
+        EmbeddedChannel channel = new();
+        Session session = new(30303, new Node(TestItem.PublicKeyB, "127.0.0.1", 30303),
+            new NettyRlpxConnection(channel, LimboLogs.Instance), NullDisconnectsAnalyzer.Instance, LimboLogs.Instance);
+        session.Handshake(TestItem.PublicKeyB);
+        session.Init(5, Substitute.For<IPacketSender>());
+        MessageSerializationService serializer = new(SerializerInfo.Create(new DisconnectMessageSerializer()));
+        P2PProtocolHandler p2p = new(session, new Enode(TestItem.PublicKeyA, IPAddress.Loopback, 30303),
+            Substitute.For<INodeStatsManager>(), serializer, RunImmediatelyScheduler.Instance, LimboLogs.Instance, new NetworkConfig());
+        session.AddProtocolHandler(p2p);
+        DisconnectEventArgs? disconnected = null;
+        session.Disconnected += (_, args) => disconnected = args;
+        IEventExecutor executor = Substitute.For<IEventExecutor>();
+        Queue<Action> queued = new();
+        bool defer = false;
+        executor.GetNext().Returns(executor);
+        executor.InEventLoop.Returns(_ => !defer);
+        executor.When(x => x.Execute(Arg.Any<Action<object, object>>(), Arg.Any<object>(), Arg.Any<object>())).Do(call =>
+        {
+            Action action = () => call.ArgAt<Action<object, object>>(0)(call.ArgAt<object>(1), call.ArgAt<object>(2));
+            if (defer) queued.Enqueue(action);
+            else action();
+        });
+        channel.Pipeline.AddLast(executor, new ZeroNettyP2PHandler(session, LimboLogs.Instance));
+        using DisconnectMessage message = new(EthDisconnectReason.TooManyPeers);
+        IByteBuffer payload = serializer.ZeroSerialize(message);
+        payload.ReadByte();
+        NettyBufferPacket packet = new(payload) { PacketType = (byte)message.PacketType };
+        session.InboundReceipts.Activate();
+        session.InboundReceipts.Stamp(packet);
+        try
+        {
+            defer = true;
+            channel.WriteInbound(packet);
+            channel.Pipeline.FireChannelInactive();
+            session.MarkChannelClosed();
+            Assert.That(disconnected, Is.Null);
+            defer = false;
+            while (queued.TryDequeue(out Action? action)) action();
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(disconnected?.DisconnectReason, Is.EqualTo(DisconnectReason.TooManyPeers));
+                Assert.That(disconnected?.DisconnectType, Is.EqualTo(DisconnectType.Remote));
+                Assert.That(packet.ReferenceCount, Is.Zero);
+            }
+        }
+        finally
+        {
+            defer = false;
+            while (queued.TryDequeue(out Action? action)) action();
+            channel.FinishAndReleaseAll();
+            session.MarkDisconnected(DisconnectReason.ClientQuitting, DisconnectType.Remote, "test completed");
+            session.Dispose();
+        }
+    }
+
+    [Test]
+    public void Receipt_completes_when_decoding_or_session_processing_throws([Values] bool malformedCompressed)
+    {
+        Session session = new(30303, new Node(TestItem.PublicKeyA, "127.0.0.1", 30303),
+            Substitute.For<IRlpxConnection>(), NullDisconnectsAnalyzer.Instance, LimboLogs.Instance);
+        IChannelHandlerContext context = Substitute.For<IChannelHandlerContext>();
+        context.Allocator.Returns(UnpooledByteBufferAllocator.Default);
+        ZeroNettyP2PHandler handler = new(session, LimboLogs.Instance);
+        if (malformedCompressed) handler.EnableSnappy();
+        NettyBufferPacket packet = new(Unpooled.WrappedBuffer(new byte[] { 0x80 }));
+        session.InboundReceipts.Activate();
+        session.InboundReceipts.Stamp(packet);
+        long watermark = session.InboundReceipts.CaptureWatermark();
+        try
+        {
+            if (malformedCompressed)
+                Assert.That(() => handler.ChannelRead(context, packet), Throws.InstanceOf<CorruptedFrameException>());
+            else
+                Assert.That(() => handler.ChannelRead(context, packet), Throws.InstanceOf<InvalidOperationException>());
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(packet.ReferenceCount, Is.Zero);
+                Assert.That(session.InboundReceipts.HasCompleted(watermark), Is.True);
+                Assert.That(session.InboundReceipts.IsClosed, Is.False);
+            }
+        }
+        finally
+        {
+            handler.HandlerRemoved(context);
+            session.MarkDisconnected(DisconnectReason.ClientQuitting, DisconnectType.Local, "test completed");
+            session.Dispose();
+        }
+    }
+
+    [Test]
     [TestCaseSource(nameof(ExceptionDisconnectCases))]
     public void When_exception_is_thrown_send_disconnect_message(Exception exception, DisconnectReason expectedReason)
     {
         ISession session = Substitute.For<ISession>();
+        session.InboundReceipts.Returns(PacketReceiptTracker.Closed);
         IChannelHandlerContext channelHandlerContext = Substitute.For<IChannelHandlerContext>();
         ZeroNettyP2PHandler handler = new(session, LimboLogs.Instance);
 
@@ -231,6 +333,7 @@ public class ZeroNettyP2PHandlerTests
     {
         yield return new TestCaseData(new Exception(), DisconnectReason.Exception).SetName("Generic_exception_uses_generic_reason");
         yield return new TestCaseData(new CorruptedFrameException("malformed frame"), DisconnectReason.Exception).SetName("Corrupted_frame_uses_generic_reason");
+        yield return new TestCaseData(new RlpReaderException("malformed message"), DisconnectReason.BreachOfProtocol).SetName("Malformed_RLP_is_a_protocol_breach");
         yield return new TestCaseData(new RlpLimitException("message exceeds decode limits"), DisconnectReason.MessageLimitsBreached).SetName("RLP_limit_uses_message_limits_reason");
         yield return new TestCaseData(new SocketException((int)SocketError.ConnectionReset), DisconnectReason.ConnectionReset).SetName("Connection_reset_uses_connection_reset_reason");
     }
@@ -240,6 +343,7 @@ public class ZeroNettyP2PHandlerTests
     {
         TestLogger logger = new() { IsDebug = false };
         ISession session = Substitute.For<ISession>();
+        session.InboundReceipts.Returns(PacketReceiptTracker.Closed);
         ZeroNettyP2PHandler handler = new(session, new OneLoggerLogManager(new ILogger(logger)));
 
         handler.ExceptionCaught(Substitute.For<IChannelHandlerContext>(), exception);
@@ -257,6 +361,7 @@ public class ZeroNettyP2PHandlerTests
     public void When_corrupted_frame_is_received_from_privileged_peer_then_keep_session([Values] bool isStatic)
     {
         ISession session = CreatePrivilegedSession(isStatic);
+        session.InboundReceipts.Returns(PacketReceiptTracker.Closed);
         IChannelHandlerContext channelHandlerContext = Substitute.For<IChannelHandlerContext>();
         ZeroNettyP2PHandler handler = new(session, LimboLogs.Instance);
         CorruptedFrameException exception = new("malformed frame");
@@ -332,6 +437,7 @@ public class ZeroNettyP2PHandlerTests
     public async Task When_internal_nethermind_exception_is_thrown__then_do_not_disconnect_session()
     {
         ISession session = Substitute.For<ISession>();
+        session.InboundReceipts.Returns(PacketReceiptTracker.Closed);
         IChannelHandlerContext channelHandlerContext = Substitute.For<IChannelHandlerContext>();
         ZeroNettyP2PHandler handler = new(session, LimboLogs.Instance);
 
@@ -349,6 +455,7 @@ public class ZeroNettyP2PHandlerTests
         channelHandlerContext.Allocator.Returns(allocator);
 
         ISession session = Substitute.For<ISession>();
+        session.InboundReceipts.Returns(PacketReceiptTracker.Closed);
         ZeroNettyP2PHandler handler = new(session, LimboLogs.Instance);
         handler.EnableSnappy();
 
@@ -371,6 +478,7 @@ public class ZeroNettyP2PHandlerTests
         yield return new TestCaseData(new byte[] { 0x01, 0x00, 0x41, 0x01 }).SetName("Incomplete_tag_after_declared_length");
         yield return new TestCaseData(new byte[] { 0x00, 0x00 }).SetName("Suffix_after_zero_length_block");
         yield return new TestCaseData(new byte[] { 0x80, 0x80, 0x80, 0x08 }).SetName("Declared_length_cannot_be_represented_by_payload");
+        yield return new TestCaseData(new byte[] { 0xff, 0xff, 0xff, 0xff, 0x0f }).SetName("Declared_length_overflows_int");
         // A frame sized exactly to its packet type prefix leaves no content bytes at all.
         yield return new TestCaseData(Array.Empty<byte>()).SetName("Empty_payload");
         foreach ((string hex, string name) in new (string, string)[]
@@ -406,6 +514,7 @@ public class ZeroNettyP2PHandlerTests
     {
         IByteBufferAllocator allocator = Substitute.For<IByteBufferAllocator>();
         ISession session = Substitute.For<ISession>();
+        session.InboundReceipts.Returns(PacketReceiptTracker.Closed);
         IChannelHandlerContext channelHandlerContext = Substitute.For<IChannelHandlerContext>();
         channelHandlerContext.Allocator.Returns(allocator);
 
@@ -427,6 +536,7 @@ public class ZeroNettyP2PHandlerTests
     public void When_received_packet_exceeds_max_size_then_disconnect_whether_snappy_is_enabled_or_not([Values] bool snappy)
     {
         ISession session = Substitute.For<ISession>();
+        session.InboundReceipts.Returns(PacketReceiptTracker.Closed);
         IChannelHandlerContext channelHandlerContext = Substitute.For<IChannelHandlerContext>();
         ZeroNettyP2PHandler handler = new(session, LimboLogs.Instance);
         if (snappy) handler.EnableSnappy();
@@ -440,12 +550,32 @@ public class ZeroNettyP2PHandlerTests
         Assert.That(packet.ReferenceCount, Is.Zero, "the inbound packet must be released after disconnecting");
     }
 
+    [Test]
+    public void Does_not_decompress_a_message_the_session_rejects()
+    {
+        const int uncompressedLength = 1024 * 1024;
+        IByteBufferAllocator allocator = Substitute.For<IByteBufferAllocator>();
+        IChannelHandlerContext context = Substitute.For<IChannelHandlerContext>();
+        context.Allocator.Returns(allocator);
+        ISession session = Substitute.For<ISession>();
+        session.InboundReceipts.Returns(PacketReceiptTracker.Closed);
+        session.TryRejectMessage(0x10, uncompressedLength).Returns(true);
+        ZeroNettyP2PHandler handler = new(session, LimboLogs.Instance);
+        handler.EnableSnappy();
+        NettyBufferPacket packet = new(Unpooled.WrappedBuffer(Snappy.CompressToArray(new byte[uncompressedLength]))) { PacketType = 0x10 };
+
+        handler.ChannelRead(context, packet);
+
+        session.Received(1).TryRejectMessage(0x10, uncompressedLength);
+        session.DidNotReceive().ReceiveMessage(Arg.Any<ZeroPacket>());
+        allocator.DidNotReceiveWithAnyArgs().Buffer(default);
+        Assert.That(packet.ReferenceCount, Is.Zero);
+    }
+
     private static IEnumerable<TestCaseData> SnappyPayloadsExceedingMaxLength()
     {
         yield return new TestCaseData(Snappy.CompressToArray(Enumerable.Repeat<byte>(0, SnappyParameters.MaxSnappyLength + 1).ToArray()))
             .SetName("Declared_length_exceeds_limit");
-        yield return new TestCaseData(new byte[] { 0xff, 0xff, 0xff, 0xff, 0x0f })
-            .SetName("Declared_length_overflows_int");
     }
 
     [Test]
@@ -455,6 +585,7 @@ public class ZeroNettyP2PHandlerTests
         IChannelHandlerContext context = Substitute.For<IChannelHandlerContext>();
         context.Allocator.Returns(detector.Allocator);
         ISession session = Substitute.For<ISession>();
+        session.InboundReceipts.Returns(PacketReceiptTracker.Closed);
         ZeroNettyP2PHandler handler = new(session, LimboLogs.Instance);
         handler.EnableSnappy();
         byte[] payload = [1, 2, 3, 4, 5];
@@ -504,6 +635,7 @@ public class ZeroNettyP2PHandlerTests
         IChannelHandlerContext context = Substitute.For<IChannelHandlerContext>();
         context.Allocator.Returns(allocator);
         ISession session = Substitute.For<ISession>();
+        session.InboundReceipts.Returns(PacketReceiptTracker.Closed);
         ZeroNettyP2PHandler handler = new(session, LimboLogs.Instance);
         handler.EnableSnappy();
         byte[] payload = new byte[length];
@@ -540,6 +672,7 @@ public class ZeroNettyP2PHandlerTests
         IChannelHandlerContext context = Substitute.For<IChannelHandlerContext>();
         context.Allocator.Returns(allocator);
         ISession session = Substitute.For<ISession>();
+        session.InboundReceipts.Returns(PacketReceiptTracker.Closed);
         ZeroNettyP2PHandler handler = new(session, LimboLogs.Instance);
         handler.EnableSnappy();
         byte[] payload = [1, 2, 3, 4, 5];
@@ -568,6 +701,7 @@ public class ZeroNettyP2PHandlerTests
         IChannelHandlerContext context = Substitute.For<IChannelHandlerContext>();
         context.Allocator.Returns(detector.Allocator);
         ISession session = Substitute.For<ISession>();
+        session.InboundReceipts.Returns(PacketReceiptTracker.Closed);
         ZeroNettyP2PHandler handler = new(session, LimboLogs.Instance);
         handler.EnableSnappy();
         NettyBufferPacket retained = null;
@@ -623,6 +757,7 @@ public class ZeroNettyP2PHandlerTests
         IChannelHandlerContext context = Substitute.For<IChannelHandlerContext>();
         context.Allocator.Returns(detector.Allocator);
         ISession session = Substitute.For<ISession>();
+        session.InboundReceipts.Returns(PacketReceiptTracker.Closed);
         ZeroNettyP2PHandler handler = new(session, LimboLogs.Instance);
         handler.EnableSnappy();
         Transaction source = new()
@@ -633,7 +768,7 @@ public class ZeroNettyP2PHandlerTests
         };
         Hash256 expectedHash = Keccak.Compute(TxDecoder.Instance.Encode(source));
         TransactionsMessageSerializer serializer = new();
-        using TransactionsMessage message = new(new ArrayPoolList<Transaction>(1) { source });
+        using TransactionsMessage message = new(new ArrayPoolList<MempoolTransaction>(1) { source });
         using DisposableByteBuffer encoded = detector.Allocator.Buffer(256).AsDisposable();
         serializer.Serialize(encoded, message);
         byte[] payload = encoded.ReadAllBytesAsArray();
@@ -646,7 +781,7 @@ public class ZeroNettyP2PHandlerTests
             {
                 firstBuffer = packet.Buffer;
                 using TransactionsMessage received = serializer.Deserialize(packet.Buffer);
-                decoded = received.Transactions[0];
+                decoded = received.Transactions[0].Transaction;
             }
             else
             {
@@ -674,18 +809,21 @@ public class ZeroNettyP2PHandlerTests
     }
 
     [Test]
-    public void Snappy_reuses_bounded_output_and_resets_readable_range([Values(1, 65536, 65537)] int length)
+    public void Snappy_reuses_bounded_output_and_resets_readable_range(
+        [Values(1, 65536, 65537)] int length, [Values] bool secondTracked)
     {
         using PooledBufferLeakDetector detector = new();
         IChannelHandlerContext context = Substitute.For<IChannelHandlerContext>();
         context.Allocator.Returns(detector.Allocator);
         ISession session = Substitute.For<ISession>();
+        session.InboundReceipts.Returns(PacketReceiptTracker.Closed);
         ZeroNettyP2PHandler handler = new(session, LimboLogs.Instance);
         handler.EnableSnappy();
         IByteBuffer first = null;
         NettyBufferPacket firstPacket = null;
         byte[] payload = new byte[length];
         new Random(42).NextBytes(payload);
+        DateTimeOffset firstReceipt = DateTimeOffset.UnixEpoch.AddSeconds(10);
         session.When(s => s.ReceiveMessage(Arg.Any<NettyBufferPacket>())).Do(call =>
         {
             NettyBufferPacket packet = call.Arg<NettyBufferPacket>();
@@ -693,6 +831,11 @@ public class ZeroNettyP2PHandlerTests
             {
                 first = packet.Buffer;
                 firstPacket = packet;
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(packet.ReceiptSequence, Is.EqualTo(42));
+                    Assert.That(packet.ReceivedAt, Is.EqualTo(firstReceipt));
+                }
                 AssertPacket(packet, payload, 7);
                 packet.Protocol = "eth";
                 packet.Buffer.SkipBytes(length);
@@ -703,6 +846,8 @@ public class ZeroNettyP2PHandlerTests
                 AssertPacket(packet, [9, 8, 7], 8);
                 using (Assert.EnterMultipleScope())
                 {
+                    Assert.That(packet.ReceiptSequence, Is.EqualTo(secondTracked ? 83 : 0));
+                    Assert.That(packet.ReceivedAt, Is.EqualTo(secondTracked ? firstReceipt.AddSeconds(1) : (DateTimeOffset?)null));
                     Assert.That(packet.Protocol, Is.Null, "protocol resolution from the previous message must not survive reuse");
                     Assert.That(ReferenceEquals(firstPacket, packet), Is.EqualTo(length == 65536));
                     Assert.That(ReferenceEquals(first, packet.Buffer), Is.EqualTo(length == 65536));
@@ -715,12 +860,18 @@ public class ZeroNettyP2PHandlerTests
         });
         try
         {
-            handler.ChannelRead(context, CreateCompressedPacket(detector.Allocator, payload, 7));
+            ZeroPacket firstInput = CreateCompressedPacket(detector.Allocator, payload, 7);
+            firstInput.ReceiptSequence = 42;
+            firstInput.ReceivedAt = firstReceipt;
+            handler.ChannelRead(context, firstInput);
             if (length > 65536) Assert.That(first.ReferenceCount, Is.Zero);
             NettyBufferPacket malformed = new(Unpooled.WrappedBuffer(new byte[] { 1 }));
             Assert.That(() => handler.ChannelRead(context, malformed), Throws.InstanceOf<CorruptedFrameException>());
             Assert.That(malformed.ReferenceCount, Is.Zero);
-            handler.ChannelRead(context, CreateCompressedPacket(detector.Allocator, [9, 8, 7], 8));
+            ZeroPacket secondInput = CreateCompressedPacket(detector.Allocator, [9, 8, 7], 8);
+            secondInput.ReceiptSequence = secondTracked ? 83 : 0;
+            secondInput.ReceivedAt = secondTracked ? firstReceipt.AddSeconds(1) : null;
+            handler.ChannelRead(context, secondInput);
         }
         finally
         {
@@ -735,6 +886,7 @@ public class ZeroNettyP2PHandlerTests
         IChannelHandlerContext context = Substitute.For<IChannelHandlerContext>();
         context.Allocator.Returns(detector.Allocator);
         ISession session = Substitute.For<ISession>();
+        session.InboundReceipts.Returns(PacketReceiptTracker.Closed);
         ZeroNettyP2PHandler handler = new(session, LimboLogs.Instance);
         handler.EnableSnappy();
         session.When(s => s.ReceiveMessage(Arg.Any<NettyBufferPacket>())).Do(call =>
@@ -765,6 +917,7 @@ public class ZeroNettyP2PHandlerTests
         IChannelHandlerContext context = Substitute.For<IChannelHandlerContext>();
         context.Allocator.Returns(detector.Allocator);
         ISession session = Substitute.For<ISession>();
+        session.InboundReceipts.Returns(PacketReceiptTracker.Closed);
         ZeroNettyP2PHandler handler = new(session, LimboLogs.Instance);
         handler.EnableSnappy();
         IByteBuffer output = null;
@@ -800,6 +953,7 @@ public class ZeroNettyP2PHandlerTests
         IChannelHandlerContext context = Substitute.For<IChannelHandlerContext>();
         context.Allocator.Returns(detector.Allocator);
         ISession session = Substitute.For<ISession>();
+        session.InboundReceipts.Returns(PacketReceiptTracker.Closed);
         ZeroNettyP2PHandler handler = new(session, LimboLogs.Instance);
         handler.EnableSnappy();
         byte[] payload = new byte[length];
@@ -844,6 +998,7 @@ public class ZeroNettyP2PHandlerTests
         IChannelHandlerContext context = Substitute.For<IChannelHandlerContext>();
         context.Allocator.Returns(detector.Allocator);
         ISession session = Substitute.For<ISession>();
+        session.InboundReceipts.Returns(PacketReceiptTracker.Closed);
         ZeroNettyP2PHandler handler = new(session, LimboLogs.Instance);
         handler.EnableSnappy();
         byte[] payload = new byte[SnappyParameters.MaxSnappyLength + delta];
@@ -893,12 +1048,13 @@ public class ZeroNettyP2PHandlerTests
         IChannelHandlerContext context = Substitute.For<IChannelHandlerContext>();
         context.Allocator.Returns(allocator);
         ISession session = Substitute.For<ISession>();
+        session.InboundReceipts.Returns(PacketReceiptTracker.Closed);
         ZeroNettyP2PHandler handler = new(session, LimboLogs.Instance);
         handler.EnableSnappy();
         int delivered = 0;
         session.When(s => s.ReceiveMessage(Arg.Any<NettyBufferPacket>())).Do(call =>
         {
-            ReadOnlySpan<byte> content = call.Arg<NettyBufferPacket>().Content.Span;
+            ReadOnlySpan<byte> content = call.Arg<NettyBufferPacket>().Content;
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(content.Length, Is.EqualTo(length));
@@ -962,6 +1118,9 @@ public class ZeroNettyP2PHandlerTests
     {
         INodeStatsManager stats = Substitute.For<INodeStatsManager>();
         ISyncServer sync = Substitute.For<ISyncServer>();
+        BlockHeader head = Build.A.BlockHeader.TestObject;
+        sync.Head.Returns(head);
+        sync.Genesis.Returns(head);
         ITxPool txPool = Substitute.For<ITxPool>();
         IGossipPolicy gossip = Substitute.For<IGossipPolicy>();
         IForkInfo forks = Substitute.For<IForkInfo>();
@@ -991,6 +1150,7 @@ public class ZeroNettyP2PHandlerTests
             IsTrusted = !isStatic
         };
         ISession session = Substitute.For<ISession>();
+        session.InboundReceipts.Returns(PacketReceiptTracker.Closed);
         session.Node.Returns(node);
         return session;
     }
@@ -1003,6 +1163,108 @@ public class ZeroNettyP2PHandlerTests
     private class TestInternalNethermindException : Exception, IInternalNethermindException
     {
 
+    }
+
+    [Test]
+    public void Peer_decoding_errors_disconnect_ordinary_peers_and_repeat_offenders([Values(0, 1, 2)] int privilege)
+    {
+        using Context context = new(privilege);
+        context.ReportInvalidPeerMessage();
+        Assert.That(context.Session.IsClosing, Is.EqualTo(privilege == 0));
+        if (privilege != 0)
+        {
+            using Context restarted = new(privilege);
+            restarted.ReportInvalidPeerMessage();
+            Assert.That(restarted.Session.IsClosing, Is.False, "the count belongs to one session");
+            context.ReportInvalidPeerMessage();
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(context.Session.IsClosing, Is.True);
+                Assert.That(restarted.Session.IsClosing, Is.False);
+            }
+        }
+        Assert.That(context.Reason, Is.EqualTo(DisconnectReason.BreachOfProtocol));
+    }
+
+    [Test]
+    public void A_single_privileged_violation_allows_a_later_honest_ping([Values(1, 2)] int privilege)
+    {
+        using Context context = new(privilege);
+        context.ReportInvalidPeerMessage();
+        Assert.That(context.Session.IsClosing, Is.False);
+        NettyBufferPacket ping = new(Unpooled.WrappedBuffer(new byte[] { 0xc0 })) { PacketType = P2PMessageCode.Ping };
+        context.Handler.ChannelRead(context.ChannelContext, ping);
+        context.Sender.Received(1).Enqueue(Arg.Any<PongMessage>());
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(context.Session.IsClosing, Is.False);
+            Assert.That(ping.ReferenceCount, Is.Zero);
+        }
+    }
+
+    [Test]
+    public void Internal_rlp_faults_do_not_count_as_remote_violations([Values(0, 1, 2)] int privilege)
+    {
+        using Context context = new(privilege);
+        context.Handler.ExceptionCaught(context.ChannelContext, new InternalRlpReaderException());
+        context.Handler.ExceptionCaught(context.ChannelContext, new InternalRlpReaderException());
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(context.Session.IsClosing, Is.False);
+            Assert.That(context.Reason, Is.Null);
+        }
+        if (privilege != 0)
+        {
+            context.ReportInvalidPeerMessage();
+            Assert.That(context.Session.IsClosing, Is.False);
+        }
+    }
+
+    [Test]
+    public void Unmarked_internal_decoder_failure_keeps_the_generic_reason()
+    {
+        using Context context = new(0);
+        context.Handler.ExceptionCaught(context.ChannelContext, new InvalidOperationException("decoder fault"));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(context.Session.IsClosing, Is.True);
+            Assert.That(context.Reason, Is.EqualTo(DisconnectReason.Exception));
+        }
+    }
+
+    private sealed class InternalRlpReaderException() : RlpReaderException("local decoder fault"), IInternalNethermindException;
+
+    private sealed class Context : IDisposable
+    {
+        public Session Session { get; }
+        public ZeroNettyP2PHandler Handler { get; }
+        public IChannelHandlerContext ChannelContext { get; } = Substitute.For<IChannelHandlerContext>();
+        public IPacketSender Sender { get; } = Substitute.For<IPacketSender>();
+        public DisconnectReason? Reason { get; private set; }
+
+        public Context(int privilege)
+        {
+            IChannel channel = Substitute.For<IChannel>();
+            ChannelContext.Channel.Returns(channel);
+            channel.Pipeline.Returns(Substitute.For<IChannelPipeline>());
+            Node node = new(TestItem.PublicKeyB, "127.0.0.1", 30303) { IsStatic = privilege == 1, IsTrusted = privilege == 2 };
+            Session = new Session(30303, node, new NettyRlpxConnection(channel, LimboLogs.Instance), NullDisconnectsAnalyzer.Instance, LimboLogs.Instance);
+            Session.Disconnected += (_, args) => Reason = args.DisconnectReason;
+            Session.Handshake(node.Id);
+            Session.Init(5, Sender);
+            MessageSerializationService serializer = new(SerializerInfo.Create(new DisconnectMessageSerializer()));
+            Session.AddProtocolHandler(new P2PProtocolHandler(Session, new Enode(TestItem.PublicKeyA, IPAddress.Loopback, 30303),
+                Substitute.For<INodeStatsManager>(), serializer, Substitute.For<IBackgroundTaskScheduler>(), LimboLogs.Instance, new NetworkConfig()));
+            Handler = new ZeroNettyP2PHandler(Session, LimboLogs.Instance);
+        }
+
+        public void ReportInvalidPeerMessage() => Handler.ExceptionCaught(ChannelContext, new RlpReaderException("Invalid peer message."));
+
+        public void Dispose()
+        {
+            Session.MarkDisconnected(DisconnectReason.ClientQuitting, DisconnectType.Local, "test cleanup");
+            Session.Dispose();
+        }
     }
 
     private class TestInternalRlpReaderException() : RlpReaderException("internal decoder failure"), IInternalNethermindException;

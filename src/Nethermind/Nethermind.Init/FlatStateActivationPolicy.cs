@@ -50,6 +50,7 @@ public sealed class FlatStateActivationPolicy(
     private static void AdviseLayoutForMemory(IFlatDbConfig flatDbConfig, IHardwareInfo hardwareInfo, ILogger logger)
     {
         if (flatDbConfig.Layout == FlatLayout.FlatInTrie) return;
+        if (flatDbConfig.HistoryEnabled) return;
         if (hardwareInfo.AvailableMemoryBytes >= LowMemoryLayoutThreshold) return;
         if (!logger.IsWarn) return;
 
@@ -163,13 +164,17 @@ public sealed class FlatStateActivationPolicy(
             activateFlat = true;
         }
 
+        if (activateFlat && syncConfig.SynchronizationEnabled && syncConfig.SnapSync
+            && initConfig.DiagnosticMode is DiagnosticMode.ReadOnlyDb or DiagnosticMode.RpcDb)
+            throw new InvalidConfigurationException($"Flat SNAP requires atomic storage writes, which Init.DiagnosticMode={initConfig.DiagnosticMode} does not support.", ExitCodes.ForbiddenOptionValue);
+
         // A wipe deletes the cursor, ending the migration.
         bool migrating = startMigration || (activateFlat && !wipe && BasePersistence.ReadMigrationCursor(metadata) is not null);
         if (activateFlat
             && syncConfig.FastSync
             && !syncConfig.SnapSync
             && !migrating
-            && !(flatDbConfig.ImportFromPruningTrieState && (patriciaHasData ??= HasAnyKey(patriciaStateDb.Value))))
+            && !(flatDbConfig.ImportFromPruningTrieState && (patriciaHasData ?? HasAnyKey(patriciaStateDb.Value))))
         {
             // TreeSync holes only form during state sync. An already-synced flat node can keep serving.
             if (existingFlat)
@@ -278,7 +283,9 @@ public sealed class FlatStateActivationPolicy(
 
     private static bool HasAnyKey(IDb db)
     {
-        foreach (byte[] _ in db.GetAllKeys()) return true;
+        // Ordered, so not tailing: a wipe leaves a range tombstone in each data column, which a tailing iterator fails on
+        // once compaction moves it below L0.
+        foreach (byte[] _ in db.GetAllKeys(ordered: true)) return true;
         return false;
     }
 }

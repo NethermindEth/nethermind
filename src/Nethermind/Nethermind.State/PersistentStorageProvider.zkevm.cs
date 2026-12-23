@@ -33,6 +33,7 @@ internal sealed partial class PersistentStorageProvider
         if (!exists)
         {
             slot = value;
+            TrackOriginal(in cell, in value);
         }
         _lastCapturedCell = cell;
         _lastCapturedOriginal = slot;
@@ -83,7 +84,7 @@ internal sealed partial class PersistentStorageProvider
             // Deletes are likely rare, so start with zero capacity; the pooled array is rented only on first Add.
             using ArrayPoolListRef<UInt256> deferredDeletes = new(0);
 
-            OptimizedDictionary<SlotKey, StorageChangeTrace>.Enumerator entries = BlockChange.GetEnumerator();
+            OptimizedDictionary<StorageSlotKey, StorageChangeTrace>.Enumerator entries = BlockChange.GetEnumerator();
             while (entries.MoveNext())
             {
                 ref readonly UInt256 key = ref entries.CurrentKey.Index;

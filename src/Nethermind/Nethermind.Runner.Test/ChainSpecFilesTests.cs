@@ -36,17 +36,12 @@ namespace Nethermind.Runner.Test
             Assert.That(tryLoad, Throws.TypeOf<FileNotFoundException>());
         }
 
-        [TestCase("chainspec/op-mainnet.json.zst", 10UL)]
-        public void Zstandard_Compressed_ChainSpec(string chainSpecPath, ulong chainId) =>
-            Assert.That(_loader.LoadEmbeddedOrFromFile(chainSpecPath).ChainId, Is.EqualTo(chainId));
-
         // SpecProviderBase.LoadTransitions refuses a transition list in which a block-number transition could
         // never activate (#13202), so every shipped chainspec has to be proven to construct a provider - not just
         // the handful Nethermind.Specs.Test names one by one. It lives here because TypeDiscovery resolves plugin
         // types through the reference closure - loaded assemblies plus what they reference - and referencing
         // Nethermind.Runner is what pulls every plugin assembly into it. Without that reference the plugin chains'
-        // engine parameters do not resolve at all and Taiko, Linea, JOC and Surge fail with "No seal engine in
-        // chain spec".
+        // engine parameters do not resolve at all and Taiko and Surge fail with "No seal engine in chain spec".
         [TestCaseSource(nameof(ShippedChainSpecs))]
         public void Every_shipped_chainspec_builds_a_spec_provider(string chainSpecPath)
         {

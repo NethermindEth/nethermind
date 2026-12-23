@@ -10,12 +10,33 @@ using Nethermind.Blockchain.Find;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Blockchain.Tracing.GethStyle;
+using Nethermind.Blockchain.Tracing.ParityStyle;
 using Nethermind.State;
 
 namespace Nethermind.Consensus.Tracing;
 
+/// <summary>Traces independent calls against the same block and trace options.</summary>
+public interface IGethTraceCallBatch : IDisposable
+{
+    GethLikeTxTrace? Trace(Transaction tx, CancellationToken token, Utf8JsonWriter? writer = null, PipeWriter? pipeWriter = null);
+}
+
+/// <summary>A call batch that can also charge a buffered call's trace data to budgets of its own.</summary>
+/// <remarks>Callers trace each call on its own, with its own budgets, through a batch that does not implement this.</remarks>
+internal interface IBudgetedGethTraceCallBatch : IGethTraceCallBatch
+{
+    /// <summary>Traces a buffered call that charges its trace data to its own budgets.</summary>
+    /// <param name="nativeTraceDataBudget">Replaces the native tracer data budget of the batch options when not null.</param>
+    /// <param name="javaScriptResultBudget">Replaces the JavaScript result budget of the batch options when not null.</param>
+    /// <remarks>Per-call budgets, usually children of the shared ones, let the caller give back what the call charged.</remarks>
+    GethLikeTxTrace? Trace(Transaction tx, TraceDataBudget? nativeTraceDataBudget, TraceDataBudget? javaScriptResultBudget, CancellationToken token);
+}
+
 public interface IGethStyleTracer
 {
+    /// <summary>Opens a reusable call scope, or returns null to trace each call independently.</summary>
+    IGethTraceCallBatch? OpenCallBatch(BlockHeader header, GethTraceOptions options) => null;
+
     /// <summary>
     /// Trace a single transaction. When <paramref name="writer"/> is non-null and the selected
     /// tracer supports streaming, struct-log entries are serialised into the writer as they are

@@ -28,8 +28,8 @@ internal class DelegatedAccountFilterTest
 
     private static (TxDistinctSortedPool standardPool, TxDistinctSortedPool blobPool) CreatePools()
     {
-        TxDistinctSortedPool standardPool = new(new TxPoolConfig().Size, Substitute.For<IComparer<Transaction>>(), NullLogManager.Instance);
-        TxDistinctSortedPool blobPool = new BlobTxDistinctSortedPool(10, Substitute.For<IComparer<Transaction>>(), NullLogManager.Instance);
+        TxDistinctSortedPool standardPool = new(new TxPoolConfig().Size, Substitute.For<IComparer<MempoolTransaction>>(), NullLogManager.Instance);
+        TxDistinctSortedPool blobPool = new BlobTxDistinctSortedPool(10, Substitute.For<IComparer<MempoolTransaction>>(), NullLogManager.Instance);
         return (standardPool, blobPool);
     }
 
@@ -195,6 +195,47 @@ internal class DelegatedAccountFilterTest
         new object[] { 1UL, AcceptTxResult.Accepted },
         new object[] { 2UL, AcceptTxResult.NotCurrentNonceForDelegation },
     };
+
+    [Test]
+    public void Pending_inline_nonce_remains_after_removing_one_tuple()
+    {
+        DelegationCache pending = new(TestBlockchainIds.ChainId);
+        Core.Crypto.Signature signature = new(new byte[64], 0);
+        AuthorizationTuple tuple = new(0, TestItem.AddressC, 5, signature, TestItem.AddressA);
+        pending.Add(tuple);
+        pending.Add(tuple);
+
+        pending.Remove(tuple);
+        Assert.That(pending.HasPending(TestItem.AddressA, 5), Is.True);
+
+        pending.Remove(tuple);
+        Assert.That(pending.HasPending(TestItem.AddressA, 5), Is.False);
+    }
+
+    [Test]
+    public void Pending_nonce_remains_until_its_last_tuple_is_removed()
+    {
+        DelegationCache pending = new(TestBlockchainIds.ChainId);
+        Core.Crypto.Signature signature = new(new byte[64], 0);
+        AuthorizationTuple lower = new(0, TestItem.AddressC, 1, signature, TestItem.AddressA);
+        AuthorizationTuple higher = new(0, TestItem.AddressC, 5, signature, TestItem.AddressA);
+        pending.Add(higher);
+        pending.Add(lower);
+        pending.Add(higher);
+
+        pending.Remove(higher);
+        Assert.That(pending.HasPending(TestItem.AddressA, 5), Is.True);
+
+        pending.Remove(higher);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(pending.HasPending(TestItem.AddressA, 5), Is.False);
+            Assert.That(pending.HasPending(TestItem.AddressA, 1), Is.True);
+        }
+
+        pending.Remove(lower);
+        Assert.That(pending.HasPending(TestItem.AddressA, 0), Is.False);
+    }
 
     [TestCaseSource(nameof(PendingDelegationNonceCases))]
     public void Accept_SenderHasPendingDelegation_OnlyAcceptsIfNonceIsExactMatch(ulong nonce, AcceptTxResult expected)

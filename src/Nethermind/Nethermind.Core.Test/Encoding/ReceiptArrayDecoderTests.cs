@@ -195,9 +195,15 @@ namespace Nethermind.Core.Test.Encoding
             byte[] withoutHashes = decoder.Encode(WithoutTxHashes(receipts), RlpBehaviors.Storage);
             byte[] txHashes = receipts.SelectMany(static r => r.TxHash!.BytesToArray()).ToArray();
 
-            byte[] migrated = ReceiptArrayStorageDecoder.AddTxHashes(withoutHashes, txHashes);
+            byte[] migrated = new byte[ReceiptArrayStorageDecoder.GetLengthWithTxHashes(withoutHashes.Length, txHashes.Length)];
+            txHashes.CopyTo(ReceiptArrayStorageDecoder.AddTxHashes(withoutHashes, txHashes.Length, migrated));
 
-            Assert.That(migrated, Is.EqualTo(decoder.Encode(receipts, RlpBehaviors.Storage)));
+            byte[] direct = decoder.Encode(receipts, RlpBehaviors.Storage);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(migrated, Is.EqualTo(direct));
+                Assert.That(ReceiptArrayStorageDecoder.AddTxHashes(withoutHashes, txHashes), Is.EqualTo(direct));
+            }
         }
 
         private static TxReceipt[] BuildReceipts(int count) =>

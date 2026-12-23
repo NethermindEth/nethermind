@@ -130,6 +130,7 @@ internal sealed class SocketRlpxConnection(
     private int _chunkedPacketTotal;
     private bool _handshakeCompleted;
     private bool _discarding;
+    private int _privilegedRlpViolations;
 
     // Received packets queued and not yet handled, shared with the processing thread
     private long _queuedReceiveBytes;
@@ -159,8 +160,15 @@ internal sealed class SocketRlpxConnection(
 
     public bool IsWritable => _outboundBytes.IsWritable;
 
+    public long WritableTransitions => _outboundBytes.WritableTransitions;
+
     /// <summary>Gets or sets the time without receiving anything after which the connection closes.</summary>
     internal TimeSpan ReadTimeout { get; init; } = DefaultReadTimeout;
+
+    /// <summary>
+    /// Tells, once a recipient has read the initiator's AUTH, whether to answer it; the connection closes without an ACK otherwise.
+    /// </summary>
+    internal Func<bool>? InboundAdmission { get; set; }
 
     /// <summary>Runs before each batch of received bytes is decoded; a test holds it to hold the frame loop.</summary>
     internal Func<ValueTask>? BeforeDecoding { get; init; }
@@ -241,6 +249,7 @@ internal sealed class SocketRlpxConnection(
         _receiveCancellation.Cancel();
         _sendCancellation.Cancel();
         _socket.Close();
+        _session?.InboundReceipts.Close();
         Interlocked.Exchange(ref _queueCapacity, null)?.TrySetResult();
         _closed.TrySetResult();
     }
@@ -252,16 +261,25 @@ internal sealed class SocketRlpxConnection(
         try
         {
             CancellationToken cancellation = _receiveCancellation.Token;
+            bool filled = false;
             while (true)
             {
-                // Waits for data without holding a buffer, so idle peers hold none.
-                await _socket.ReceiveAsync(Memory<byte>.Empty, cancellation);
-                int received = await _socket.ReceiveAsync(writer.GetMemory(MinReceiveBufferSize), cancellation);
+                // Waits for data without holding a buffer, so idle peers hold none. A read that filled its buffer likely
+                // left more data waiting, so the next one goes ahead without waiting, holding its buffer until the peer
+                // sends again if the data ended exactly at the end of the last one.
+                if (!filled)
+                {
+                    await _socket.ReceiveAsync(Memory<byte>.Empty, cancellation);
+                }
+
+                Memory<byte> buffer = writer.GetMemory(MinReceiveBufferSize);
+                int received = await _socket.ReceiveAsync(buffer, cancellation);
                 if (received == 0)
                 {
                     break;
                 }
 
+                filled = received == buffer.Length;
                 Volatile.Write(ref _lastReceive, Environment.TickCount64);
                 writer.Advance(received);
                 FlushResult flush = await writer.FlushAsync(CancellationToken.None);
@@ -381,7 +399,7 @@ internal sealed class SocketRlpxConnection(
         {
             if (_role == HandshakeRole.Initiator)
             {
-                Packet auth = _handshakeService.Auth(_session.RemoteNodeId, handshake);
+                Packet auth = _handshakeService.Auth(_session.RemoteNodeId!, handshake);
                 if (_logger.IsTrace) _logger.Trace($"Sending AUTH to {_session.RemoteNodeId:hide} @ {_session.RemoteHost:hide}");
                 QueueRaw(auth.Data);
                 Interlocked.Add(ref Metrics.P2PBytesSent, auth.Data.Length);
@@ -403,6 +421,12 @@ internal sealed class SocketRlpxConnection(
             {
                 if (_logger.IsTrace) _logger.Trace($"AUTH received from {_session.RemoteHost:hide}");
                 Packet ack = _handshakeService.Ack(handshake, new Packet(message));
+                if (InboundAdmission?.Invoke() == false)
+                {
+                    Close();
+                    return false;
+                }
+
                 if (_logger.IsTrace) _logger.Trace($"Sending ACK to {handshake.RemoteNodeId:hide} @ {_session.RemoteHost:hide}");
                 QueueRaw(ack.Data);
                 Interlocked.Add(ref Metrics.P2PBytesSent, ack.Data.Length);
@@ -601,12 +625,15 @@ internal sealed class SocketRlpxConnection(
                         }
 
                         _frameSize = frameSize;
-                        _frame = _pool.Rent(Frame.HeaderSize + frameSize);
+                        ReadOnlySpan<byte> whole = input.UnreadSpan;
+                        bool isWhole = whole.Length >= frameSize + Frame.MacSize;
+                        // Bytes already received can be held at once; the rest of the frame grows the buffer as it arrives.
+                        int received = (int)Math.Min(input.Remaining, frameSize);
+                        _frame = _pool.Rent(Math.Min(Frame.HeaderSize + frameSize, Math.Max(Frame.InitialPartialFrameBufferSize, Frame.HeaderSize + received)));
                         plaintext.CopyTo(_frame);
                         _frameFilled = Frame.HeaderSize;
 
-                        ReadOnlySpan<byte> whole = input.UnreadSpan;
-                        if (whole.Length >= frameSize + Frame.MacSize)
+                        if (isWhole)
                         {
                             // The frame is whole in one segment: authenticate before decrypting.
                             ReadOnlySpan<byte> payload = whole[..frameSize];
@@ -644,6 +671,7 @@ internal sealed class SocketRlpxConnection(
                             ciphertext = block[..length];
                         }
 
+                        if (_frameFilled + length > _frame!.Length) GrowFrameBuffer(input.Remaining);
                         _decoder!.AbsorbPayload(ciphertext);
                         _decoder.DecryptPayload(ciphertext, _frame.AsSpan(_frameFilled, length));
                         input.Advance(length);
@@ -673,6 +701,19 @@ internal sealed class SocketRlpxConnection(
         }
 
         return input.Position;
+    }
+
+    /// <summary>Replaces the frame buffer with a larger one that keeps the bytes filled so far, when it is too small.</summary>
+    /// <remarks>Doubling keeps the bytes copied to less than twice the frame size in total.</remarks>
+    private void GrowFrameBuffer(long bufferedBytes)
+    {
+        byte[] frame = _frame!;
+        int frameLength = Frame.HeaderSize + _frameSize;
+        int bufferedEnd = _frameFilled + (int)Math.Min(bufferedBytes, frameLength - _frameFilled);
+        byte[] grown = _pool.Rent(Math.Min(frameLength, Math.Max(bufferedEnd, frame.Length * 2)));
+        frame.AsSpan(0, _frameFilled).CopyTo(grown);
+        _frame = grown;
+        _pool.Return(frame);
     }
 
     private bool TryReadHeader(ReadOnlySpan<byte> header, ReadOnlySpan<byte> mac, Span<byte> plaintext, out int frameSize)
@@ -782,8 +823,10 @@ internal sealed class SocketRlpxConnection(
     {
         int charge = GetQueuedCharge(packet);
         Interlocked.Add(ref _queuedReceiveBytes, charge);
+        _session.InboundReceipts.Stamp(packet);
         if (!_processingThread.TryEnqueue(new ProcessingItem(this, packet, null)))
         {
+            _session.InboundReceipts.Close();
             packet.Release();
             ReleaseQueuedBytes(charge);
         }
@@ -825,12 +868,14 @@ internal sealed class SocketRlpxConnection(
         if (item.Packet is { } packet)
         {
             int charge = GetQueuedCharge(packet);
+            long receiptSequence = packet.ReceiptSequence;
             try
             {
                 ProcessPacket(packet);
             }
             finally
             {
+                _session.InboundReceipts.Complete(receiptSequence);
                 ReleaseQueuedBytes(charge);
             }
         }
@@ -855,14 +900,14 @@ internal sealed class SocketRlpxConnection(
     {
         try
         {
-            ReadOnlyMemory<byte> content = input.Content;
+            ReadOnlyMemory<byte> content = input.ContentMemory;
             if (!SnappyDecoder.IsWithinSizeLimit(content.Length))
             {
                 _session.InitiateDisconnect(DisconnectReason.BreachOfProtocol, "Max message size exceeded");
                 return;
             }
 
-            if (!_inboundSnappy)
+            if (!_inboundSnappy || SnappyDecoder.IsUncompressedDisconnect(input.PacketType, content.Span))
             {
                 ReceiveMessage(input);
                 return;
@@ -871,6 +916,11 @@ internal sealed class SocketRlpxConnection(
             if (!SnappyDecoder.TryGetUncompressedLength(content, out int uncompressedLength, _logger))
             {
                 _session.InitiateDisconnect(DisconnectReason.BreachOfProtocol, "Max message size exceeded");
+                return;
+            }
+
+            if (_session.TryRejectMessage(input.PacketType, uncompressedLength))
+            {
                 return;
             }
 
@@ -897,6 +947,8 @@ internal sealed class SocketRlpxConnection(
             {
                 output.Protocol = null;
                 output.PacketType = input.PacketType;
+                output.ReceiptSequence = input.ReceiptSequence;
+                output.ReceivedAt = input.ReceivedAt;
                 ReceiveMessage(output);
             }
             finally
@@ -934,7 +986,7 @@ internal sealed class SocketRlpxConnection(
         }
     }
 
-    private void HandleError(Exception exception) => RlpxErrorHandler.TryHandle(_session, exception, _logger);
+    private void HandleError(Exception exception) => RlpxErrorHandler.TryHandle(_session, exception, _logger, ref _privilegedRlpViolations);
 
     private PooledPacket TakeSnappyOutput(int length)
     {
@@ -956,6 +1008,7 @@ internal sealed class SocketRlpxConnection(
 
     private void StopProcessing()
     {
+        _session.InboundReceipts.Close();
         _processingStopped = true;
         PooledPacket? packet = _snappyOutput;
         _snappyOutput = null;

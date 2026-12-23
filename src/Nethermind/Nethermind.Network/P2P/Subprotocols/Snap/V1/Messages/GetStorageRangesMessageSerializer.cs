@@ -30,14 +30,12 @@ namespace Nethermind.Network.P2P.Subprotocols.Snap.V1.Messages
             writer.Encode(message.ResponseBytes);
         }
 
-        protected override GetStorageRangeMessage Deserialize(ref RlpReader reader)
+        protected override void Deserialize(ref RlpReader reader, GetStorageRangeMessage message)
         {
-            GetStorageRangeMessage message = new();
             RlpReader ctx = reader.EnterSequence(out int itemLength);
 
             message.RequestId = ctx.DecodeLong();
 
-            message.StorageRange = new();
             message.StorageRange.RootHash = ctx.DecodeKeccak();
             message.StorageRange.Accounts = ctx.DecodeNonNullArrayPoolList(static (ref RlpReader c) => new PathWithAccount() { Path = c.DecodeValueKeccakNonNull() }, limit: SnapMessageLimits.GetStorageRangeAccountsRlpLimit);
             message.StorageRange.StartingHash = ctx.DecodeValueKeccak();
@@ -45,7 +43,6 @@ namespace Nethermind.Network.P2P.Subprotocols.Snap.V1.Messages
             message.ResponseBytes = ctx.DecodeLong();
 
             reader.ExitSequenceIgnoringRest(ctx, itemLength);
-            return message;
         }
 
         protected override int GetContentLength(GetStorageRangeMessage message)

@@ -3,15 +3,16 @@
 
 using System;
 using System.IO;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Threading;
+using Nethermind.Consensus.Validators;
 using Nethermind.Core;
+using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Threading;
 using Nethermind.Crypto;
-using Nethermind.Evm.Precompiles;
-using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Logging;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
@@ -47,9 +48,9 @@ namespace Nethermind.Consensus.Processing
         /// <inheritdoc/>
         public void RecoverDataForTransactionTrace(Block block)
         {
-            if (block.InclusionListTransactions is not null)
+            if (block.InclusionListTransactions is { } il)
             {
-                RecoverData(block.InclusionListTransactions, _specProvider.GetSpec(block.Header), skipErrors: true);
+                RecoverData(il, block.EncodedInclusionListTransactions, _specProvider.GetSpec(block.Header), skipErrors: true, 0, il.Length);
             }
         }
 
@@ -74,24 +75,41 @@ namespace Nethermind.Consensus.Processing
                 RecoverData(txs, AlignedEncodings(txs, block.EncodedTransactions), releaseSpec, skipErrors: false, 0, txs.Length);
             }
 
-            if (block.InclusionListTransactions is not null)
+            RecoverInclusionList(block, releaseSpec);
+        }
+
+        /// <summary>Recovers senders of omitted inclusion list transactions eligible for the state check.</summary>
+        public void RecoverInclusionList(Block block, IReleaseSpec spec)
+        {
+            Transaction[]? il = block.InclusionListTransactions;
+            if (!InclusionListValidator.HasRoom(block, il, spec)) return;
+            using ArrayPoolList<int> candidates = InclusionListValidator.SelectCandidates(block, il, spec, missingSendersOnly: true);
+            if (candidates.Count == 0) return;
+            byte[][]? wire = block.EncodedInclusionListTransactions;
+            if (candidates.Count <= 3)
             {
-                RecoverData(block.InclusionListTransactions, releaseSpec, skipErrors: true);
+                foreach (int i in candidates.AsSpan()) RecoverCandidate(i);
+            }
+            else
+            {
+                using ParallelUnbalancedWork.WorkerScope workers = ParallelUnbalancedWork.BeginWorkerScope(Environment.ProcessorCount);
+                ParallelUnbalancedWork.For(0, candidates.Count, i => RecoverCandidate(candidates[i]));
+            }
+
+            void RecoverCandidate(int i)
+            {
+                Transaction tx = il[i];
+                if (tx.SenderAddress is null)
+                    TryRecover(tx, EncodingAt(wire, i), spec);
             }
         }
 
-        private static bool AllSendersRecovered(ReadOnlySpan<Transaction> txs, IReleaseSpec releaseSpec, out bool? p256Active)
+        private static bool AllSendersRecovered(ReadOnlySpan<Transaction> txs, bool checkAuthorities)
         {
-            bool checkAuthorities = releaseSpec.IsAuthorizationListEnabled;
-            p256Active = null;
             foreach (Transaction tx in txs)
             {
-                if (tx.SupportsFrames)
-                {
-                    p256Active ??= releaseSpec.IsPrecompile(FrameTxSignatureValidator.P256VerifyPrecompileAddress);
-                    if (!FrameTxSignatureValidator.SignersRecovered(tx, p256Active.Value))
-                        return false;
-                }
+                if (!ZkEvmFlag.IsActive && tx.SupportsFrames && !FrameTxSecp256k1Proofs.AllRecovered(tx))
+                    return false;
 
                 if (!tx.IsSigned)
                     continue;
@@ -111,11 +129,6 @@ namespace Nethermind.Consensus.Processing
 
             return true;
         }
-
-        private static IPrecompile? ResolveP256Precompile(IReleaseSpec releaseSpec, bool? p256Active) =>
-            (p256Active ?? releaseSpec.IsPrecompile(FrameTxSignatureValidator.P256VerifyPrecompileAddress))
-                ? SecP256r1Precompile.Instance
-                : null;
 
         /// <summary>
         /// Queues recovery of senders and EIP-7702 authorities on the thread pool and returns without waiting, so
@@ -145,7 +158,7 @@ namespace Nethermind.Consensus.Processing
         {
             ParallelUnbalancedWork.WorkerGroup? group = ParallelUnbalancedWork.GetCurrentGroup();
             if (group?.Concurrency == 1) return;
-            if (txs.Length == 0 || AllSendersRecovered(txs, releaseSpec, out bool? p256Active))
+            if (txs.Length == 0 || AllSendersRecovered(txs, checkAuthorities: releaseSpec.IsAuthorizationListEnabled))
                 return;
 
             // A resent newPayload decodes its own transaction objects, so nothing else deduplicates this.
@@ -153,8 +166,12 @@ namespace Nethermind.Consensus.Processing
             if (current is not null && !current.IsCompleted && current.BlockHash == blockHash)
                 return;
 
-            IPrecompile? p256Precompile = ResolveP256Precompile(releaseSpec, p256Active);
-            Recovery recovery = new(this, blockHash, txs, AlignedEncodings(txs, encodedTransactions), releaseSpec, p256Precompile, group?.Concurrency ?? Math.Max(1, Environment.ProcessorCount / 2), cancellationToken);
+            // The caller and a competing helper each need a slot. The recovery coordinator counts
+            // toward the remaining budget because it runs on a group helper itself.
+            // With three slots the coordinator recovers alone so the other helper stays available.
+            int concurrency = group is null ? Math.Max(1, Environment.ProcessorCount / 2)
+                : group.Concurrency > 2 ? group.Concurrency - 2 : group.Concurrency;
+            Recovery recovery = new(this, blockHash, txs, AlignedEncodings(txs, encodedTransactions), releaseSpec, concurrency, cancellationToken);
             Volatile.Write(ref _current, recovery);
             try
             {
@@ -176,23 +193,26 @@ namespace Nethermind.Consensus.Processing
         /// <inheritdoc/>
         /// <remarks>
         /// A <see cref="Block"/> may hold a copy of the transaction array, so only the shared transaction objects
-        /// can identify the recovery. The test is a heuristic, not an identity: a payload-improvement build reuses
-        /// pooled transaction objects, so a different array of the same length starting with the same transaction
-        /// matches. A false positive costs <see cref="RecoverDataForQueuedProcessing"/> no more than the inline
-        /// fallbacks it already relies on — <c>TransactionProcessor</c> for the senders, <c>ProcessDelegations</c>
-        /// for the authorities. The prewarmer's waits then key off a foreign recovery: its completion ends them for
-        /// the block, and a sender of this block that lands afterwards is not warmed. What is lost is speculative
-        /// warming for the rest of that block, nothing else.
+        /// can identify the recovery, and every one of them must match: the processing thread helps the recovery it
+        /// finds (see <see cref="ISenderRecoveryProgress.HelpUntilRecovered"/>), so a recovery of another block would
+        /// cost it that block's work. An array holding the same objects in the same order, as a payload-improvement
+        /// build that reuses pooled transactions produces, is the same work and matches.
         /// </remarks>
         public ISenderRecoveryProgress? GetInFlight(Transaction[] txs)
         {
             Recovery? current = Volatile.Read(ref _current);
-            return current is not null
-                && !current.IsCompleted
-                && current.Transactions.Length == txs.Length
-                && ReferenceEquals(current.Transactions[0], txs[0])
-                ? current
-                : null;
+            if (current is null || current.IsCompleted || current.Transactions.Length != txs.Length)
+                return null;
+
+            Transaction[] recovering = current.Transactions;
+            if (ReferenceEquals(recovering, txs)) return current;
+            for (int i = 0; i < txs.Length; i++)
+            {
+                if (!ReferenceEquals(recovering[i], txs[i]))
+                    return null;
+            }
+
+            return current;
         }
 
         /// <summary>Recovers senders and EIP-7702 authorities for transactions not yet attached to a <see cref="Block"/>.</summary>
@@ -211,45 +231,44 @@ namespace Nethermind.Consensus.Processing
             if (start >= end)
                 return;
 
-            if (AllSendersRecovered(txs.AsSpan(start, end - start), releaseSpec, out bool? p256Active))
+            if (AllSendersRecovered(txs.AsSpan(start, end - start), checkAuthorities: releaseSpec.IsAuthorizationListEnabled))
                 return;
 
-            IPrecompile? p256Precompile = ResolveP256Precompile(releaseSpec, p256Active);
             using ParallelUnbalancedWork.WorkerScope workers = ParallelUnbalancedWork.BeginWorkerScope(Environment.ProcessorCount);
             if (end - start > 3)
             {
                 ParallelUnbalancedWork.For(
                     start,
                     end,
-                    (recover: this, txs, encodedTransactions, releaseSpec, p256Precompile, skipErrors),
+                    (recover: this, txs, encodedTransactions, releaseSpec, skipErrors),
                     RecoverSingle);
             }
             else
             {
                 for (int i = start; i < end; i++)
                 {
-                    if (skipErrors) TryRecover(txs[i], EncodingAt(encodedTransactions, i), releaseSpec, p256Precompile);
-                    else Recover(txs[i], EncodingAt(encodedTransactions, i), releaseSpec, p256Precompile);
+                    if (skipErrors) TryRecover(txs[i], EncodingAt(encodedTransactions, i), releaseSpec);
+                    else Recover(txs[i], EncodingAt(encodedTransactions, i), releaseSpec);
                 }
             }
         }
 
-        private static (RecoverSignatures recover, Transaction[] txs, byte[][]? encodedTransactions, IReleaseSpec releaseSpec, IPrecompile? p256Precompile, bool skipErrors) RecoverSingle(
+        private static (RecoverSignatures recover, Transaction[] txs, byte[][]? encodedTransactions, IReleaseSpec releaseSpec, bool skipErrors) RecoverSingle(
             int i,
-            (RecoverSignatures recover, Transaction[] txs, byte[][]? encodedTransactions, IReleaseSpec releaseSpec, IPrecompile? p256Precompile, bool skipErrors) state)
+            (RecoverSignatures recover, Transaction[] txs, byte[][]? encodedTransactions, IReleaseSpec releaseSpec, bool skipErrors) state)
         {
-            if (state.skipErrors) state.recover.TryRecover(state.txs[i], EncodingAt(state.encodedTransactions, i), state.releaseSpec, state.p256Precompile);
-            else state.recover.Recover(state.txs[i], EncodingAt(state.encodedTransactions, i), state.releaseSpec, state.p256Precompile);
+            if (state.skipErrors) state.recover.TryRecover(state.txs[i], EncodingAt(state.encodedTransactions, i), state.releaseSpec);
+            else state.recover.Recover(state.txs[i], EncodingAt(state.encodedTransactions, i), state.releaseSpec);
             return state;
         }
 
         // An inclusion-list tx with valid RLP but an invalid signature is left with a null SenderAddress,
         // which makes it not-appendable, rather than failing the whole block.
-        private void TryRecover(Transaction tx, ReadOnlySpan<byte> encoded, IReleaseSpec releaseSpec, IPrecompile? p256Precompile)
+        private void TryRecover(Transaction tx, ReadOnlySpan<byte> encoded, IReleaseSpec releaseSpec)
         {
             try
             {
-                Recover(tx, encoded, releaseSpec, p256Precompile);
+                Recover(tx, encoded, releaseSpec);
             }
             catch (Exception e) when (e is InvalidDataException or ArgumentException or CryptographicException or RlpReaderException)
             {
@@ -263,12 +282,13 @@ namespace Nethermind.Consensus.Processing
         /// non-null <see cref="Transaction.SenderAddress"/> sees the recovered bytes with it. The only race left
         /// is reading a stale null, which each consumer handles by recovering inline or warming on a later pass.
         /// </remarks>
-        private void Recover(Transaction tx, ReadOnlySpan<byte> encoded, IReleaseSpec releaseSpec, IPrecompile? p256Precompile)
+        private void Recover(Transaction tx, ReadOnlySpan<byte> encoded, IReleaseSpec releaseSpec)
         {
             _ = tx.Hash;
             tx.SenderAddress ??= _ecdsa.RecoverAddress(tx, encoded, !releaseSpec.ValidateChainId);
             RecoverAuthorities(tx, releaseSpec);
-            if (tx.SupportsFrames) FrameTxSignatureValidator.RecoverSigners(tx, _ecdsa, p256Precompile, releaseSpec);
+            // The guest runs single-threaded, so recovering ahead of execution saves it nothing.
+            if (!ZkEvmFlag.IsActive && tx.SupportsFrames) FrameTxSecp256k1Proofs.Recover(tx, _ecdsa);
             if (_logger.IsTrace) _logger.Trace($"Recovered {tx.SenderAddress} sender for {tx.Hash}");
         }
 
@@ -308,11 +328,24 @@ namespace Nethermind.Consensus.Processing
         /// touched a few times per worker rather than once per transaction; completion is pulsed under the gate the
         /// waiters wait on.
         /// </summary>
-        private sealed class Recovery(RecoverSignatures owner, Hash256 blockHash, Transaction[] txs, byte[][]? encodedTransactions, IReleaseSpec releaseSpec, IPrecompile? p256Precompile, int concurrency, CancellationToken cancellationToken) : IThreadPoolWorkItem, ISenderRecoveryProgress
+        /// <remarks>
+        /// Workers claim transactions from one ascending cursor, so the processing thread can claim from it too (see
+        /// <see cref="ISenderRecoveryProgress.HelpUntilRecovered"/>) instead of recovering a transaction a worker holds.
+        /// The recovery completes once its workers have finished and no helper is active.
+        /// </remarks>
+        private sealed class Recovery(RecoverSignatures owner, Hash256 blockHash, Transaction[] txs, byte[][]? encodedTransactions, IReleaseSpec releaseSpec, int concurrency, CancellationToken cancellationToken) : IThreadPoolWorkItem, ISenderRecoveryProgress
         {
             private readonly object _gate = new();
             private readonly int _progressBatch = Math.Max(1, txs.Length / (concurrency * ProgressPublicationsPerWorker));
+            private const int MinHashBatch = 4;
+            private const int HashBatch = 16;
+            private readonly bool _hashAhead = encodedTransactions is not null && KeccakHash.MaxBatchWidth != 0;
             private int _recovered;
+            private int _nextIndex;
+            private int _hashFrontier;
+            private int _helpers;
+            private int _completing;
+            private int _workersDone;
             private volatile bool _completed;
 
             public Hash256 BlockHash => blockHash;
@@ -328,26 +361,49 @@ namespace Nethermind.Consensus.Processing
                 }
             }
 
+            void ISenderRecoveryProgress.HelpUntilRecovered(Transaction tx)
+            {
+                // Counted, so the recovery cannot complete while a sender this thread claimed is still missing.
+                Interlocked.Increment(ref _helpers);
+                try
+                {
+                    // Paired with the workers publishing that they are done before they read the helper count: either
+                    // they see this helper, or this helper sees them done. Done with work left means a worker failed,
+                    // and the recovery may already have completed, so nothing is claimed after that.
+                    if (Volatile.Read(ref _workersDone) == 0) Work(until: tx);
+                }
+                catch (Exception e)
+                {
+                    // Helping is best effort: the caller still recovers its own sender, so a failure on another
+                    // transaction must not reach the block the caller is processing.
+                    if (owner._logger.IsError) owner._logger.Error("Sender recovery on the processing thread failed.", e);
+                }
+                finally
+                {
+                    Interlocked.Decrement(ref _helpers);
+                    CompleteIfLast();
+                }
+            }
+
             void IThreadPoolWorkItem.Execute()
             {
                 try
                 {
-                    using ParallelUnbalancedWork.WorkerScope workers = ParallelUnbalancedWork.BeginWorkerScope(concurrency);
+                    using ParallelUnbalancedWork.WorkerScope workers = ParallelUnbalancedWork.BeginLimitedWorkerScope(concurrency);
                     // Skip errors: one malformed signature must not abort the parallel loop and leave every
                     // later sender to the processing thread. A null sender still rejects the block.
                     if (txs.Length > 3)
                     {
-                        ParallelUnbalancedWork.For(0, txs.Length, ParallelUnbalancedWork.DefaultOptions, StartWorker, RecoverOne, FinishWorker);
+                        // One claim loop per worker, never more than there are transactions to claim.
+                        ParallelUnbalancedWork.For(0, Math.Min(concurrency, txs.Length), this, static (_, recovery) =>
+                        {
+                            recovery.Work(until: null);
+                            return recovery;
+                        });
                     }
                     else
                     {
-                        int recovered = 0;
-                        for (; recovered < txs.Length && !cancellationToken.IsCancellationRequested; recovered++)
-                        {
-                            Recover(recovered);
-                        }
-
-                        Interlocked.Add(ref _recovered, recovered);
+                        Work(until: null);
                     }
                 }
                 catch (Exception e)
@@ -359,46 +415,106 @@ namespace Nethermind.Consensus.Processing
                 }
                 finally
                 {
-                    lock (_gate)
-                    {
-                        _completed = true;
-                        Monitor.PulseAll(_gate);
-                    }
-
-                    Interlocked.CompareExchange(ref owner._current, null, this);
+                    Interlocked.Exchange(ref _workersDone, 1);
+                    CompleteIfLast();
                 }
             }
-
-            private Worker StartWorker() => new(this);
 
             private bool IsCancellationRequested => cancellationToken.IsCancellationRequested;
 
-            private void Recover(int i) => owner.TryRecover(txs[i], EncodingAt(encodedTransactions, i), releaseSpec, p256Precompile);
+            private void Recover(int i) => owner.TryRecover(txs[i], EncodingAt(encodedTransactions, i), releaseSpec);
 
-            private static Worker RecoverOne(int i, Worker worker)
+            /// <summary>Claims and recovers transactions until none is left or <paramref name="until"/> has its sender.</summary>
+            /// <remarks>
+            /// A helper stops claiming once its own sender lands; with none left to claim, a worker holds it and the
+            /// helper's caller recovers it inline, as it did before helpers existed.
+            /// </remarks>
+            private void Work(Transaction? until)
             {
-                Recovery recovery = worker.Recovery;
-                // Cancellation skips the remaining indices instead of passing the token to For, which throws.
-                if (recovery.IsCancellationRequested) return worker;
-                recovery.Recover(i);
-                if (++worker.Pending == recovery._progressBatch)
+                int pending = 0;
+                try
                 {
-                    Interlocked.Add(ref recovery._recovered, worker.Pending);
-                    worker.Pending = 0;
+                    while (until?.SenderAddress is null && TryRecoverNext(hashAhead: until is null))
+                    {
+                        if (++pending == _progressBatch)
+                        {
+                            Interlocked.Add(ref _recovered, pending);
+                            pending = 0;
+                        }
+                    }
+                }
+                finally
+                {
+                    if (pending > 0) Interlocked.Add(ref _recovered, pending);
+                }
+            }
+
+            /// <summary>Recovers the next unclaimed transaction; <c>false</c> once none is left or the recovery is cancelled.</summary>
+            private bool TryRecoverNext(bool hashAhead)
+            {
+                // Cancellation stops claiming instead of passing the token to For, which throws.
+                if (IsCancellationRequested || Volatile.Read(ref _nextIndex) >= txs.Length) return false;
+
+                int i = Interlocked.Increment(ref _nextIndex) - 1;
+                if (i >= txs.Length) return false;
+
+                if (hashAhead && _hashAhead) HashAhead(i);
+                Recover(i);
+                return true;
+            }
+
+            /// <remarks>
+            /// Claims stay one transaction wide so senders still land in ascending order; only hashing runs in batches,
+            /// a little ahead of the recovery cursor so that most claims find their hash already memoized. Helpers skip
+            /// it, as their caller waits on one sender.
+            /// </remarks>
+            private void HashAhead(int index)
+            {
+                int frontier = Volatile.Read(ref _hashFrontier);
+                if (frontier > index + concurrency || frontier >= txs.Length) return;
+
+                int start = Math.Max(frontier, index);
+                int end = Math.Min(start + HashBatch, txs.Length);
+                if (Interlocked.CompareExchange(ref _hashFrontier, end, frontier) == frontier) HashRange(start, end);
+            }
+
+            private void HashRange(int start, int end)
+            {
+                // A large transaction hashed during decoding need not disqualify its neighbours.
+                for (int i = start; i < end; i++)
+                {
+                    if (!txs[i].IsHashCalculated) continue;
+                    if (i - start >= MinHashBatch) HashBorrowed(start, i);
+                    start = i + 1;
+                }
+                if (end - start >= MinHashBatch) HashBorrowed(start, end);
+            }
+
+            [SkipLocalsInit]
+            private void HashBorrowed(int start, int end)
+            {
+                ReadOnlySpan<byte[]> wire = encodedTransactions.AsSpan(start, end - start);
+                Span<ValueHash256> hashes = stackalloc ValueHash256[HashBatch];
+                KeccakBatch.Hash(wire, hashes);
+                for (int i = 0; i < wire.Length; i++)
+                    txs[start + i].TrySetBorrowedHash(wire[i], in hashes[i]);
+            }
+
+            /// <remarks>
+            /// Once the workers are done and no helper is active, every claimed sender has landed and the count is exact.
+            /// </remarks>
+            private void CompleteIfLast()
+            {
+                // Both sides publish with a full fence before reading the other: the workers finishing and the last helper leaving.
+                if (Volatile.Read(ref _workersDone) == 0 || Volatile.Read(ref _helpers) != 0 || Interlocked.Exchange(ref _completing, 1) != 0) return;
+
+                lock (_gate)
+                {
+                    _completed = true;
+                    Monitor.PulseAll(_gate);
                 }
 
-                return worker;
-            }
-
-            private static void FinishWorker(Worker worker)
-            {
-                if (worker.Pending > 0) Interlocked.Add(ref worker.Recovery._recovered, worker.Pending);
-            }
-
-            private struct Worker(Recovery recovery)
-            {
-                public readonly Recovery Recovery = recovery;
-                public int Pending;
+                Interlocked.CompareExchange(ref owner._current, null, this);
             }
         }
     }

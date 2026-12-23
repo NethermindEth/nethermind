@@ -7,7 +7,6 @@ using System.Linq;
 using Autofac;
 using BenchmarkDotNet.Attributes;
 using Nethermind.Core;
-using Nethermind.Core.Container;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Modules;
 using Nethermind.Evm.CodeAnalysis;
@@ -50,6 +49,8 @@ public class OpcodeChainBenchmarks
     [GlobalSetup]
     public void Setup()
     {
+        // Measure dispatch as the Runner runs it; the switch must be set before the first table is built.
+        AppContext.SetSwitch("Nethermind.Evm.ResolvePrecodeStubs", true);
         _container = new ContainerBuilder()
             .AddModule(new TestNethermindModule(Osaka.Instance))
             .Build();
@@ -127,6 +128,7 @@ public class OpcodeChainBenchmarks
         using VmState<EthereumGasPolicy> state = VmState<EthereumGasPolicy>.RentTopLevel(
             EthereumGasPolicy.FromULong(10_000_000), ExecutionType.TRANSACTION, environment,
             accessTracker, _state.TakeSnapshot());
+        state.MarkTopLevelStackEphemeral(_vm);
         TransactionSubstate result = _vm.ExecuteTransaction<OffFlag>(state, _state, _tracer);
         if (result.IsError || result.ShouldRevert)
             throw new InvalidOperationException($"Chain execution failed: {result.EvmExceptionType}");

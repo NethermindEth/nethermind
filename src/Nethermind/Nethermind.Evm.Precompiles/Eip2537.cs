@@ -252,38 +252,6 @@ internal static partial class Eip2537
         return p.OnCurve() ? Result.Success : Errors.NotOnCurve;
     }
 
-    internal static byte[] EncodeRaw(this G1 p)
-    {
-        if (p.IsInf())
-            return G1Infinity;
-
-        // copy serialized point to buffer with padding bytes
-        byte[] raw = new byte[LenG1];
-        ReadOnlySpan<byte> trimmed = p.Serialize();
-
-        trimmed[..LenFpTrimmed].CopyTo(raw.AsSpan()[LenFpPad..LenFp]);
-        trimmed[LenFpTrimmed..].CopyTo(raw.AsSpan()[(LenFp + LenFpPad)..]);
-
-        return raw;
-    }
-
-    internal static byte[] EncodeRaw(this G2 p)
-    {
-        if (p.IsInf())
-            return G2Infinity;
-
-        // copy serialized point to buffer with padding bytes
-        byte[] raw = new byte[LenG2];
-        ReadOnlySpan<byte> trimmed = p.Serialize();
-
-        trimmed[..LenFpTrimmed].CopyTo(raw.AsSpan()[(LenFp + LenFpPad)..]);
-        trimmed[LenFpTrimmed..(2 * LenFpTrimmed)].CopyTo(raw.AsSpan()[LenFpPad..LenFp]);
-        trimmed[(2 * LenFpTrimmed)..(3 * LenFpTrimmed)].CopyTo(raw.AsSpan()[(3 * LenFp + LenFpPad)..]);
-        trimmed[(3 * LenFpTrimmed)..].CopyTo(raw.AsSpan()[(2 * LenFp + LenFpPad)..]);
-
-        return raw;
-    }
-
     internal static Result ValidRawFp(ReadOnlySpan<byte> fp)
     {
         if (fp.Length != LenFp)

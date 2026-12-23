@@ -31,18 +31,21 @@ public class BlobTxDistinctSortedPool : TxDistinctSortedPool
     internal static ParallelOptions PeerKzgParallelOptions =>
         field ??= new() { MaxDegreeOfParallelism = Math.Max(1, Core.Cpu.RuntimeInformation.ProcessorCount / 2) };
 
-    public BlobTxDistinctSortedPool(int capacity, IComparer<Transaction> comparer, ILogManager logManager)
+    public BlobTxDistinctSortedPool(int capacity, IComparer<MempoolTransaction> comparer, ILogManager logManager)
         : this(capacity, comparer, logManager, Math.Clamp(capacity, 1, MaxExtendedCellsCacheCapacity))
     {
     }
 
-    protected BlobTxDistinctSortedPool(int capacity, IComparer<Transaction> comparer, ILogManager logManager, int extendedCellsCacheCapacity)
+    protected BlobTxDistinctSortedPool(int capacity, IComparer<MempoolTransaction> comparer, ILogManager logManager, int extendedCellsCacheCapacity)
         : base(capacity, comparer, logManager) =>
         ExtendedCellsCache = new(Math.Clamp(extendedCellsCacheCapacity, 1, MaxExtendedCellsCacheCapacity), 0, "extended blob cells cache");
 
     protected override string ShortPoolName => "BlobPool";
 
     internal readonly Dictionary<byte[], List<Hash256>> BlobIndex = [with(Bytes.EqualityComparer)];
+
+    // The sorted pool holds light records; the full transactions they stand for are kept here.
+    private readonly Dictionary<ValueHash256, MempoolTransaction> _mempoolTransactions = [];
 
     /// <summary>Lazily caches extended cells (<c>64..127</c>) keyed by blob versioned hash.</summary>
     /// <remarks>
@@ -60,7 +63,7 @@ public class BlobTxDistinctSortedPool : TxDistinctSortedPool
     /// <returns><see langword="false"/> when a retained delete cannot yet be flushed and the marker must remain unpublished.</returns>
     internal virtual bool TryFlushPendingRevalidationDeletes() => true;
 
-    protected override IComparer<Transaction> GetReplacementComparer(IComparer<Transaction> comparer)
+    protected override IComparer<MempoolTransaction> GetReplacementComparer(IComparer<MempoolTransaction> comparer)
         => comparer.GetBlobReplacementComparer();
 
     public bool TryGetBlobAndProofV0(
@@ -74,7 +77,7 @@ public class BlobTxDistinctSortedPool : TxDistinctSortedPool
         {
             foreach (Hash256 hash in CollectionsMarshal.AsSpan(txHashes))
             {
-                if (TryGetValueNonLocked(hash, out Transaction? blobTx) && blobTx.BlobVersionedHashes?.Length > 0)
+                if (TryGetMempoolTransactionNonLocked(hash, out MempoolTransaction? blobTx) && blobTx.BlobVersionedHashes?.Length > 0)
                 {
                     for (int indexOfBlob = 0; indexOfBlob < blobTx.BlobVersionedHashes.Length; indexOfBlob++)
                     {
@@ -99,6 +102,14 @@ public class BlobTxDistinctSortedPool : TxDistinctSortedPool
         return false;
     }
 
+    /// <summary>Loads the full form of the best pending blob transactions, the likeliest to be requested next.</summary>
+    /// <param name="maxBlobs">How many blobs to warm, counted in pool order.</param>
+    /// <returns>The number of transactions loaded from storage.</returns>
+    /// <remarks>Full forms are kept in memory here, so there is nothing to load.</remarks>
+    public virtual int WarmBestBlobs(int maxBlobs) => 0;
+
+    internal virtual int WarmBestBlobs(int maxBlobs, CancellationToken cancellationToken) => WarmBestBlobs(maxBlobs);
+
     public virtual int TryGetBlobsAndProofsV1(
         byte[][] requestedBlobVersionedHashes,
         Span<byte[]?> blobs,
@@ -115,14 +126,14 @@ public class BlobTxDistinctSortedPool : TxDistinctSortedPool
 
             foreach (Hash256 hash in CollectionsMarshal.AsSpan(txHashes))
             {
-                if (!TryGetValueNonLocked(hash, out Transaction? blobTx)
-                    || blobTx.BlobVersionedHashes is not { Length: > 0 })
+                if (!TryGetMempoolTransactionNonLocked(hash, out MempoolTransaction? blobTx)
+                    || blobTx.Transaction.BlobVersionedHashes is not { Length: > 0 } blobVersionedHashes)
                     continue;
 
                 bool matched = false;
-                for (int indexOfBlob = 0; indexOfBlob < blobTx.BlobVersionedHashes.Length; indexOfBlob++)
+                for (int indexOfBlob = 0; indexOfBlob < blobVersionedHashes.Length; indexOfBlob++)
                 {
-                    if (Bytes.AreEqual(blobTx.BlobVersionedHashes[indexOfBlob], requestedBlobVersionedHash)
+                    if (Bytes.AreEqual(blobVersionedHashes[indexOfBlob], requestedBlobVersionedHash)
                         && blobTx.NetworkWrapper is ShardBlobNetworkWrapper { Version: ProofVersion.V1 } wrapper)
                     {
                         if (!wrapper.HasFullBlobs())
@@ -143,16 +154,36 @@ public class BlobTxDistinctSortedPool : TxDistinctSortedPool
         return found;
     }
 
-    protected override bool InsertCore(ValueHash256 key, Transaction value, AddressAsKey groupKey)
+    protected override bool InsertCore(ValueHash256 key, MempoolTransaction value, AddressAsKey groupKey)
     {
         if (base.InsertCore(key, value, groupKey))
         {
-            AddToBlobIndex(value);
+            AddToBlobIndex(value.Transaction);
+            if (value.Transaction is LightTransaction { PendingInsert: { } blobTx } lightTx)
+            {
+                lightTx.PendingInsert = null;
+                _mempoolTransactions[key] = blobTx;
+            }
+
             return true;
         }
 
         return false;
     }
+
+    /// <summary>
+    /// Gets the full pooled blob transaction, sidecar included.
+    /// </summary>
+    /// <returns><c>true</c> when the transaction is present in the blob pool and its body is available.</returns>
+    public virtual bool TryGetMempoolTransaction(ValueHash256 hash, [NotNullWhen(true)] out MempoolTransaction? blobTx)
+    {
+        using McsLock.Disposable lockRelease = Lock.Acquire();
+        return TryGetMempoolTransactionNonLocked(hash, out blobTx);
+    }
+
+    /// <remarks>Must be called under the pool lock.</remarks>
+    protected virtual bool TryGetMempoolTransactionNonLocked(ValueHash256 hash, [NotNullWhen(true)] out MempoolTransaction? blobTx)
+        => _mempoolTransactions.TryGetValue(hash, out blobTx);
 
     private void AddToBlobIndex(Transaction blobTx)
     {
@@ -170,14 +201,15 @@ public class BlobTxDistinctSortedPool : TxDistinctSortedPool
         }
     }
 
-    protected override bool Remove(ValueHash256 hash, out Transaction? tx)
+    protected override bool Remove(ValueHash256 hash, out MempoolTransaction? tx)
     {
         if (base.Remove(hash, out tx))
         {
             if (tx is not null)
             {
-                RemoveFromBlobIndex(tx);
+                RemoveFromBlobIndex(tx.Transaction);
             }
+            _mempoolTransactions.Remove(hash);
             return true;
         }
 
@@ -189,10 +221,10 @@ public class BlobTxDistinctSortedPool : TxDistinctSortedPool
     /// elided while preserving commitments and proofs.
     /// </summary>
     /// <returns><c>true</c> when the transaction is present in the blob pool.</returns>
-    internal virtual bool TryGetValueWithoutBlobs(ValueHash256 hash, [NotNullWhen(true)] out Transaction? blobTx)
+    internal virtual bool TryGetValueWithoutBlobs(ValueHash256 hash, [NotNullWhen(true)] out MempoolTransaction? blobTx)
     {
         using McsLock.Disposable lockRelease = Lock.Acquire();
-        if (TryGetValueNonLocked(hash, out blobTx))
+        if (TryGetMempoolTransactionNonLocked(hash, out blobTx))
         {
             blobTx = BlobTransactionPayload.Elide(blobTx);
             return true;
@@ -231,7 +263,7 @@ public class BlobTxDistinctSortedPool : TxDistinctSortedPool
         out int materializationWork)
     {
         using McsLock.Disposable lockRelease = Lock.Acquire();
-        if (!base.TryGetValueNonLocked(hash, out Transaction? blobTx))
+        if (!base.TryGetValueNonLocked(hash, out MempoolTransaction? blobTx))
         {
             availableMask = default;
             blobCount = 0;
@@ -241,22 +273,12 @@ public class BlobTxDistinctSortedPool : TxDistinctSortedPool
 
         availableMask = GetAvailableCellMask(blobTx);
         blobCount = blobTx.BlobVersionedHashes?.Length ?? 0;
-        int materializedCellsPerBlob = blobTx switch
-        {
-            LightTransaction => availableMask.Count,
-            { NetworkWrapper: ShardBlobNetworkWrapper wrapper } when wrapper.HasFullBlobs() => BlobCellMask.CellCount,
-            _ => 0
-        };
-        materializationWork = checked(blobCount * materializedCellsPerBlob);
+        materializationWork = checked(blobCount * availableMask.Count);
         return true;
     }
 
-    private protected static BlobCellMask GetAvailableCellMask(Transaction blobTx) => blobTx switch
-    {
-        LightTransaction lightTx => lightTx.BlobCellMask,
-        { NetworkWrapper: ShardBlobNetworkWrapper wrapper } => wrapper.GetAvailableCellMask(),
-        _ => default
-    };
+    private protected static BlobCellMask GetAvailableCellMask(MempoolTransaction blobTx) =>
+        (blobTx.Transaction as LightTransaction)?.BlobCellMask ?? default;
 
     public virtual bool TryGetCells(ValueHash256 hash, BlobCellMask requestedMask, out BlobCellMask availableMask, out byte[][]? cells)
     {
@@ -264,7 +286,7 @@ public class BlobTxDistinctSortedPool : TxDistinctSortedPool
         byte[]?[]? blobVersionedHashes = null;
         using (McsLock.Disposable lockRelease = Lock.Acquire())
         {
-            if (TryGetValueNonLocked(hash, out Transaction? blobTx)
+            if (TryGetMempoolTransactionNonLocked(hash, out MempoolTransaction? blobTx)
                 && blobTx.NetworkWrapper is ShardBlobNetworkWrapper currentWrapper)
             {
                 wrapper = currentWrapper;
@@ -421,9 +443,9 @@ public class BlobTxDistinctSortedPool : TxDistinctSortedPool
         BlobCellMask capturedMask = BlobCellMask.Empty;
         foreach (Hash256 hash in CollectionsMarshal.AsSpan(txHashes))
         {
-            if (!TryGetValueNonLocked(hash, out Transaction? blobTx)
+            if (!TryGetMempoolTransactionNonLocked(hash, out MempoolTransaction? blobTx)
                 || blobTx.NetworkWrapper is not ShardBlobNetworkWrapper { Version: ProofVersion.V1 } currentWrapper
-                || !TryFindBlobIndex(blobTx, requestedBlobVersionedHash, out int blobIndex))
+                || !TryFindBlobIndex(blobTx.Transaction, requestedBlobVersionedHash, out int blobIndex))
             {
                 continue;
             }
@@ -445,9 +467,18 @@ public class BlobTxDistinctSortedPool : TxDistinctSortedPool
         return candidates;
     }
 
-    public BlobCellMergeResult MergeCells(ValueHash256 hash, BlobCellMask cellMask, byte[][] cells)
+    public BlobCellMergeResult MergeCells(ValueHash256 hash, BlobCellMask cellMask, byte[][] cells) =>
+        MergeCells(hash, cellMask, cells, out _, out _);
+
+    /// <param name="addedMask">The cells this call added to the pooled transaction.</param>
+    /// <param name="recovered">The transaction whose blobs this call recovered, if any.</param>
+    /// <param name="independentProofs">Cell proofs served with <paramref name="cells"/>, checked when the stored proofs do not match them.</param>
+    internal BlobCellMergeResult MergeCells(ValueHash256 hash, BlobCellMask cellMask, byte[][] cells, out BlobCellMask addedMask,
+        out Transaction? recovered, byte[]? independentProofs = null)
     {
-        if (!TryGetValueForCellMerge(hash, out Transaction? blobTx)
+        addedMask = BlobCellMask.Empty;
+        recovered = null;
+        if (!TryGetValueForCellMerge(hash, out MempoolTransaction? blobTx)
             || blobTx.NetworkWrapper is not ShardBlobNetworkWrapper wrapper
             || wrapper.Version is not ProofVersion.V1)
         {
@@ -475,10 +506,10 @@ public class BlobTxDistinctSortedPool : TxDistinctSortedPool
             ? cells
             : BlobCellsHelper.SelectFlattenedCells(cells, cellMask, verifiedMask, blobCount);
         ShardBlobNetworkWrapper verificationWrapper = wrapper with { CellMask = verifiedMask, Cells = verifiedCells };
-        if (!BlobCellsHelper.ValidateCells(verificationWrapper))
-        {
-            return BlobCellMergeResult.InvalidCells;
-        }
+        bool cellsMatchStoredProofs = BlobCellsHelper.ValidateCells(verificationWrapper);
+        bool cellsMatchIndependentProofs = !cellsMatchStoredProofs
+            && independentProofs is not null
+            && BlobCellsHelper.ValidateCells(verificationWrapper with { Proofs = independentProofs });
 
         ShardBlobNetworkWrapper? recoveredWrapper = null;
         while (true)
@@ -491,8 +522,13 @@ public class BlobTxDistinctSortedPool : TxDistinctSortedPool
 
             byte[][] cellsToAdd = maskToAdd == verifiedMask
                 ? verifiedCells
-                : BlobCellsHelper.SelectFlattenedCells(cells, cellMask, maskToAdd, blobCount);
+                : BlobCellsHelper.SelectFlattenedCells(verifiedCells, verifiedMask, maskToAdd, blobCount);
             BlobCellMask mergedMask = wrapper.CellMask | maskToAdd;
+            if (!cellsMatchStoredProofs && !cellsMatchIndependentProofs && mergedMask.Count < BlobCellsHelper.RequiredCellsForRecovery)
+            {
+                return BlobCellMergeResult.UnverifiedProofs;
+            }
+
             byte[][] mergedCells = BlobCellsHelper.MergeFlattenedCells(
                 wrapper.Cells,
                 wrapper.CellMask,
@@ -503,13 +539,38 @@ public class BlobTxDistinctSortedPool : TxDistinctSortedPool
 
             if (mergedMask.Count >= BlobCellsHelper.RequiredCellsForRecovery)
             {
-                if (recoveredWrapper is null
-                    && !BlobCellsHelper.TryRecoverBlobsFromVerifiedCells(mergedWrapper, out recoveredWrapper))
+                if (recoveredWrapper is null)
                 {
-                    return BlobCellMergeResult.InvalidCells;
+                    // Stored proofs are reused only when they verified the new cells; otherwise every proof is recomputed.
+                    bool recoveredBlobs = cellsMatchStoredProofs
+                        ? BlobCellsHelper.TryRecoverBlobsFromVerifiedCells(mergedWrapper, out ShardBlobNetworkWrapper recoveredCells)
+                        : BlobCellsHelper.TryRecoverBlobsFromUnverifiedCells(mergedWrapper, out recoveredCells);
+                    if (!recoveredBlobs)
+                    {
+                        // Verified cells that still fail recovery are not the sender's fault; unverified ones may be.
+                        return cellsMatchStoredProofs || cellsMatchIndependentProofs
+                            ? BlobCellMergeResult.RecoveryFailed
+                            : BlobCellMergeResult.InvalidCells;
+                    }
+
+                    recoveredWrapper = recoveredCells;
                 }
 
                 mergedWrapper = recoveredWrapper;
+            }
+            else if (cellsMatchIndependentProofs)
+            {
+                byte[] proofs = wrapper.Proofs.AsSpan().ToArray();
+                for (int blobIndex = 0; blobIndex < blobCount; blobIndex++)
+                {
+                    foreach (int cellIndex in maskToAdd.EnumerateSetBits())
+                    {
+                        int offset = (blobIndex * Ckzg.CellsPerExtBlob + cellIndex) * Ckzg.BytesPerProof;
+                        independentProofs!.AsSpan(offset, Ckzg.BytesPerProof).CopyTo(proofs.AsSpan(offset, Ckzg.BytesPerProof));
+                    }
+                }
+
+                mergedWrapper = mergedWrapper with { Proofs = proofs };
             }
 
             UInt256 timestamp;
@@ -538,13 +599,14 @@ public class BlobTxDistinctSortedPool : TxDistinctSortedPool
                     continue;
                 }
 
-                blobTx.NetworkWrapper = mergedWrapper;
-                blobTx.ClearLengthCache();
+                blobTx = blobTx with { NetworkWrapper = mergedWrapper };
+                addedMask = maskToAdd;
                 OnBlobTransactionUpdatedNonLocked(blobTx);
                 timestamp = blobTx.Timestamp;
             }
 
             OnBlobTransactionUpdated(hash, timestamp);
+            if (recoveredWrapper is not null) recovered = blobTx.Transaction;
             return BlobCellMergeResult.Accepted;
         }
     }
@@ -569,16 +631,32 @@ public class BlobTxDistinctSortedPool : TxDistinctSortedPool
         return true;
     }
 
-    protected virtual bool TryGetValueForCellMerge(ValueHash256 hash, [NotNullWhen(true)] out Transaction? blobTx)
+    protected virtual bool TryGetValueForCellMerge(ValueHash256 hash, [NotNullWhen(true)] out MempoolTransaction? blobTx)
     {
         using McsLock.Disposable lockRelease = Lock.Acquire();
         return TryGetValueForCellMergeNonLocked(hash, out blobTx);
     }
 
-    protected virtual bool TryGetValueForCellMergeNonLocked(ValueHash256 hash, [NotNullWhen(true)] out Transaction? blobTx)
-        => TryGetValueNonLocked(hash, out blobTx);
+    protected virtual bool TryGetValueForCellMergeNonLocked(ValueHash256 hash, [NotNullWhen(true)] out MempoolTransaction? blobTx)
+        => TryGetMempoolTransactionNonLocked(hash, out blobTx);
 
-    protected virtual void OnBlobTransactionUpdatedNonLocked(Transaction blobTx) { }
+    /// <summary>Stores <paramref name="blobTx"/> in place of the pooled transaction it updates.</summary>
+    /// <remarks>Must be called under the pool lock.</remarks>
+    protected virtual void OnBlobTransactionUpdatedNonLocked(MempoolTransaction blobTx)
+    {
+        ValueHash256 hash = blobTx.Hash!.ValueHash256;
+        _mempoolTransactions[hash] = blobTx;
+        UpdateLightMetadataNonLocked(hash, blobTx);
+    }
+
+    /// <summary>Keeps the light record's metadata in sync, so announcements reflect merged cells.</summary>
+    protected void UpdateLightMetadataNonLocked(ValueHash256 hash, MempoolTransaction blobTx)
+    {
+        if (base.TryGetValueNonLocked(hash, out MempoolTransaction? lightTx) && lightTx.Transaction is LightTransaction light)
+        {
+            light.UpdateBlobPoolMetadata(blobTx);
+        }
+    }
 
     protected virtual void OnBlobTransactionUpdated(ValueHash256 hash, in UInt256 timestamp) { }
 
@@ -607,7 +685,7 @@ public class BlobTxDistinctSortedPool : TxDistinctSortedPool
     /// Gets the in-memory (light) pool entry without touching the blob cache or persistent storage.
     /// </summary>
     /// <remarks>Must be called under the pool lock.</remarks>
-    internal void TryGetBlobTxSortingEquivalent(Hash256 hash, out Transaction? lightBlobTx)
+    internal void TryGetBlobTxSortingEquivalent(Hash256 hash, out MempoolTransaction? lightBlobTx)
         => base.TryGetValueNonLocked(hash, out lightBlobTx);
 
     protected static bool TryFindBlobIndex(Transaction blobTx, byte[] requestedBlobVersionedHash, out int blobIndex)

@@ -19,8 +19,10 @@ using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Api;
 using Nethermind.Api.Extensions;
+using Nethermind.Blockchain.Tracing.GethStyle.Custom.JavaScript;
 using Nethermind.Config;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Exceptions;
 using Nethermind.Db.Rocks;
 using Nethermind.Init.Snapshot;
@@ -45,6 +47,9 @@ using Testably.Abstractions;
 using DotNettyLeakDetector = DotNetty.Common.ResourceLeakDetector;
 #endif
 
+if (args is [JavaScriptTracerWorker.Command, string parent] && int.TryParse(parent, out int parentProcessId) && parentProcessId > 0)
+    return JavaScriptTracerWorker.Run(Console.OpenStandardInput(), Console.OpenStandardOutput(), parentProcessId);
+
 if (!BitConverter.IsLittleEndian)
     throw new PlatformNotSupportedException("Nethermind requires a little-endian platform.");
 
@@ -53,6 +58,9 @@ Console.Title = ProductInfo.Name;
 // Increase regex cache size as more added in log coloring matches
 Regex.CacheSize = 128;
 BlocksConfig.SetDefaultExtraDataWithVersion();
+// EventSource stays enabled for EVM stub resolution; without this prometheus-net attaches a permanent Informational
+// EventCounter listener to System.Runtime, Kestrel and System.Net on the first scrape.
+Prometheus.Metrics.SuppressDefaultMetrics(new Prometheus.SuppressDefaultMetricOptions { SuppressEventCounters = true });
 
 int cancellationExitCode = ExitCodes.SigInt;
 ILogger logger = new(SimpleConsoleLogger.Instance);
@@ -204,6 +212,17 @@ async Task<int> RunAsync(ParseResult parseResult, PluginLoader pluginLoader, Can
 {
     (IConfigProvider configProvider, string? configFile) = CreateConfigProvider(parseResult);
     IInitConfig initConfig = configProvider.GetConfig<IInitConfig>();
+    if (initConfig.KeccakCacheBits is int keccakCacheBits)
+    {
+        if (keccakCacheBits is < KeccakCache.Configuration.MinBucketBits or > KeccakCache.Configuration.MaxBucketBits)
+        {
+            logger.Warn($"{nameof(IInitConfig.KeccakCacheBits)} must be between {KeccakCache.Configuration.MinBucketBits} and {KeccakCache.Configuration.MaxBucketBits}. Using the default Keccak cache size.");
+        }
+        else if (!KeccakCache.Configuration.TrySetBucketBits(keccakCacheBits))
+        {
+            logger.Warn($"{nameof(IInitConfig.KeccakCacheBits)} was ignored because the Keccak cache was already initialized or configured.");
+        }
+    }
     SensitiveLogMasking.Enabled = initConfig.MaskSensitiveData;
     Volatile.Write(ref maskingConfigLoaded, 1);
     pluginLoader.LogDiagnostics();
@@ -408,6 +427,7 @@ void ConfigureLogger(ParseResult parseResult)
 
     logger = logManager.GetClassLogger<Program>();
 
+    NLogConfigurator.ConfigureWordHighlighting(nLogConfig, logger);
     NLogConfigurator.ConfigureCommandLineOverrides(
         parseResult.GetValue(BasicOptions.LogLevel),
         parseResult.GetValue(BasicOptions.LoggingFormat)!,

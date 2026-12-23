@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
@@ -14,32 +15,41 @@ using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test;
-using Nethermind.Core.Test.Threading;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Core.Test.Threading;
 using Nethermind.Logging;
 using Nethermind.Network.P2P;
 using Nethermind.Network.P2P.Messages;
+using Nethermind.Network.P2P.EventArg;
+using Nethermind.Network.P2P.ProtocolHandlers;
 using Nethermind.Network.P2P.Subprotocols;
 using Nethermind.Network.P2P.Subprotocols.Snap;
 using Nethermind.Network.P2P.Subprotocols.Snap.V1;
 using Nethermind.Network.P2P.Subprotocols.Snap.V1.Messages;
+using Nethermind.Network.P2P.Utils;
 using Nethermind.Network.Rlpx;
+using Nethermind.Network.Rlpx.Sockets;
+using Nethermind.Network.Test.Rlpx.Sockets;
 using Nethermind.State.Snap;
 using Nethermind.State.SnapServer;
 using Nethermind.Stats;
 using Nethermind.Stats.Model;
 using NSubstitute;
 using NUnit.Framework;
+using static Nethermind.Network.Test.PeerManagerTests;
 
 namespace Nethermind.Network.Test.P2P.Subprotocols.Snap.V1;
 
 public class Snap1ProtocolHandlerTests
 {
+
     private class Context
     {
         private readonly ManualTimeProvider _timeProvider = new();
 
         public ISession Session { get; set; } = Substitute.For<ISession>();
+
+        public Context() => Session.Node.Returns(new Node(TestItem.PublicKeyA, "127.0.0.1", 30303));
 
         private IMessageSerializationService? _messageSerializationService;
         public IMessageSerializationService MessageSerializationService
@@ -64,6 +74,7 @@ public class Snap1ProtocolHandlerTests
                 {
                     _nodeStatsManager = Substitute.For<INodeStatsManager>();
                     _nodeStatsManager.GetOrAdd(Arg.Any<Node>()).Returns((c) => new NodeStatsLight((Node)c[0], timeProvider: _timeProvider));
+                    _nodeStatsManager.GetStatsOrNull(Arg.Any<Node>()).Returns(c => _nodeStatsManager.GetOrAdd(c.Arg<Node>()));
                 }
                 return _nodeStatsManager;
             }
@@ -137,6 +148,44 @@ public class Snap1ProtocolHandlerTests
     }
 
     [Test]
+    public async Task Unvalidated_trie_nodes_do_not_improve_transfer_speed()
+    {
+        Context ctx = new()
+        {
+            MessageSerializationService = new MessageSerializationService(SerializerInfo.Create(new TrieNodesMessageSerializer()))
+        };
+        ctx.Session.When(session => session.DeliverMessage(Arg.Any<GetTrieNodesMessage>())).Do(call =>
+        {
+            using TrieNodesMessage reply = new(new ByteArrayListAdapter(new ArrayPoolList<byte[]>([new byte[256]])))
+            {
+                RequestId = call.Arg<GetTrieNodesMessage>().RequestId
+            };
+            IByteBuffer buffer = ctx.MessageSerializationService.ZeroSerialize(reply);
+            buffer.ReadByte();
+            NettyBufferPacket packet = new(buffer) { PacketType = Snap1MessageCode.TrieNodes };
+            try { ctx.Snap1ProtocolHandler.HandleMessage(packet); }
+            finally { ReferenceCountUtil.Release(packet); }
+        });
+        using GetTrieNodesRequest request = new() { RootHash = Keccak.Zero, AccountAndStoragePaths = PathGroup.EncodeToRlpPathGroupList([]) };
+
+        using IByteArrayList response = await ctx.Snap1ProtocolHandler.GetTrieNodes(request, CancellationToken.None);
+
+        ctx.NodeStatsManager.DidNotReceive().ReportTransferSpeedEvent(
+            Arg.Any<Node>(), TransferSpeedType.SnapRanges, Arg.Is<long>(speed => speed > 0));
+    }
+
+    [Test]
+    public async Task Unvalidated_account_range_does_not_improve_transfer_speed()
+    {
+        Context ctx = new Context().WithResponseBytesRecorder;
+        using AccountsAndProofs response = await ctx.Snap1ProtocolHandler.GetAccountRange(
+            new AccountRange(Keccak.Zero, Keccak.Zero), CancellationToken.None);
+
+        ctx.NodeStatsManager.DidNotReceive().ReportTransferSpeedEvent(
+            Arg.Any<Node>(), TransferSpeedType.SnapRanges, Arg.Is<long>(speed => speed > 0));
+    }
+
+    [Test]
     public async Task Test_response_bytes_adjust_with_latency()
     {
         Context ctx = new Context()
@@ -184,8 +233,9 @@ public class Snap1ProtocolHandlerTests
     {
         using CancellationTokenSource cancellation = new();
         if (outcome == "canceled") cancellation.Cancel();
-        StorageRequestScheduler scheduler = new(outcome == "rejected", cancellation.Token);
+        QueuingScheduler scheduler = new() { Accept = outcome != "rejected" };
         ISession session = Substitute.For<ISession>();
+        session.Node.Returns(new Node(TestItem.PublicKeyA, "127.0.0.1", 30303));
         session.IsClosing.Returns(outcome == "canceled");
         session.When(peer => peer.DeliverMessage(Arg.Any<StorageRangeMessage>()))
             .Do(call => call.Arg<StorageRangeMessage>().Dispose());
@@ -221,7 +271,7 @@ public class Snap1ProtocolHandlerTests
         };
 
         Deliver(handler, serializer, request);
-        await scheduler.Completion;
+        while (scheduler.Count > 0) await scheduler.RunNext(cancellation.Token);
 
         Assert.That(decodedAccounts, Is.Not.Null);
         Assert.That(() => decodedAccounts!.AsSpan().Length, Throws.InstanceOf<ObjectDisposedException>());
@@ -279,16 +329,133 @@ public class Snap1ProtocolHandlerTests
         }
     }
 
-    private sealed class StorageRequestScheduler(bool rejected, CancellationToken token) : IBackgroundTaskScheduler
+    [Test]
+    public async Task Trie_node_requests_are_limited_by_the_bytes_their_packets_hold(
+        [Values] bool socketTransport,
+        [Values("served", "rejected", "skipped", "canceled")] string firstOutcome)
     {
-        public Task Completion { get; private set; } = Task.CompletedTask;
+        const int budget = BackgroundTaskSchedulerWrapper.MaxRetainedSyncServeBytes;
+        using CancellationTokenSource cancellation = new();
+        QueuingScheduler scheduler = new() { Accept = firstOutcome != "rejected" };
+        ISession session = Substitute.For<ISession>();
+        session.Node.Returns(new Node(TestItem.PublicKeyA, "127.0.0.1", 30303));
+        session.IsOutboundBufferFull.Returns(firstOutcome == "skipped");
+        session.When(peer => peer.DeliverMessage(Arg.Any<TrieNodesMessage>()))
+            .Do(call => call.Arg<TrieNodesMessage>().Dispose());
+        ISnapServer snapServer = Substitute.For<ISnapServer>();
+        snapServer.CanServe.Returns(true);
+        snapServer.GetTrieNodes(Arg.Any<IReadOnlyList<PathGroup>>(), Arg.Any<Hash256>(), Arg.Any<long>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                call.Arg<CancellationToken>().ThrowIfCancellationRequested();
+                return EmptyByteArrayList.Instance;
+            });
+        using Snap1ProtocolHandler handler = new(session, Substitute.For<INodeStatsManager>(),
+            new MessageSerializationService(SerializerInfo.Create(new GetTrieNodesMessageSerializer())),
+            scheduler, LimboLogs.Instance, new SyncConfig(), snapServer);
+
+        // A lone request may exceed the byte budget.
+        LeasedPacket first = LeasedPacket.DeliverTrieNodesRequest(handler, socketTransport, budget + 1);
+        Assert.That(scheduler.Count, Is.EqualTo(firstOutcome == "rejected" ? 0 : 1));
+        if (scheduler.Count > 0)
+        {
+            Assert.That(first.IsHeld, Is.True, "a queued request holds its packet's buffer");
+            // A closing session gets no new work, so it closes once the request is queued.
+            if (firstOutcome == "canceled")
+            {
+                session.IsClosing.Returns(true);
+                cancellation.Cancel();
+            }
+            await scheduler.RunNext(cancellation.Token);
+        }
+
+        Assert.That(first.IsHeld, Is.False, $"a {firstOutcome} request releases its packet's buffer");
+
+        scheduler.Accept = true;
+        session.IsClosing.Returns(false);
+        session.IsOutboundBufferFull.Returns(false);
+        // The budget is reached well before the request count limit, and the first request gave back all of its bytes.
+        // A DotNetty buffer counts as its capacity rounded up to a power of two, as a pooled arena allocates it.
+        int halfBudget = socketTransport ? budget / 2 : budget * 5 / 16;
+        LeasedPacket[] queued = [.. Enumerable.Range(0, 3).Select(_ => LeasedPacket.DeliverTrieNodesRequest(handler, socketTransport, halfBudget))];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(scheduler.Count, Is.EqualTo(2));
+            Assert.That(queued.Select(static packet => packet.IsHeld), Is.EqualTo(new[] { true, true, false }), "the request over the budget is dropped");
+        }
+
+        await scheduler.RunNext(CancellationToken.None);
+        LeasedPacket last = LeasedPacket.DeliverTrieNodesRequest(handler, socketTransport, halfBudget);
+        Assert.That(scheduler.Count, Is.EqualTo(2), "a finished request gives back its bytes");
+        while (scheduler.Count > 0) await scheduler.RunNext(CancellationToken.None);
+
+        Assert.That(queued.Append(last).Select(static packet => packet.IsHeld), Has.None.True);
+        session.Received(firstOutcome == "served" ? 4 : 3).DeliverMessage(Arg.Any<TrieNodesMessage>());
+        session.DidNotReceive().InitiateDisconnect(Arg.Any<DisconnectReason>(), Arg.Any<string>());
+    }
+
+    /// <summary>Keeps each scheduled task until the test runs it, with the token the test gives.</summary>
+    private sealed class QueuingScheduler : IBackgroundTaskScheduler
+    {
+        private readonly Queue<Func<CancellationToken, Task>> _tasks = new();
+
+        public int Count => _tasks.Count;
+
+        public bool Accept { get; set; } = true;
 
         public bool TryScheduleTask<TReq>(TReq request, Func<TReq, CancellationToken, Task> fulfillFunc, TimeSpan? timeout = null)
             where TReq : notnull, IBackgroundTaskRequest<TReq>
         {
-            if (rejected) return false;
-            Completion = fulfillFunc(request, token);
+            if (!Accept) return false;
+            _tasks.Enqueue(token => fulfillFunc(request, token));
             return true;
+        }
+
+        public Task RunNext(CancellationToken token) => _tasks.Dequeue()(token);
+    }
+
+    /// <summary>A received packet of a given transport, whose backing buffer is larger than its content.</summary>
+    private sealed class LeasedPacket
+    {
+        private readonly Func<bool> _isHeld;
+
+        private LeasedPacket(Func<bool> isHeld) => _isHeld = isHeld;
+
+        /// <summary>Gets whether anything still references the packet's buffer once the transport has released it.</summary>
+        public bool IsHeld => _isHeld();
+
+        /// <summary>Delivers a small trie node request in a packet whose backing buffer has <paramref name="bufferLength"/> bytes.</summary>
+        public static LeasedPacket DeliverTrieNodesRequest(Snap1ProtocolHandler handler, bool socketTransport, int bufferLength)
+        {
+            GetTrieNodesMessageSerializer serializer = new();
+            using GetTrieNodesMessage request = new()
+            {
+                RequestId = 1,
+                RootHash = Keccak.Zero,
+                Paths = PathGroup.EncodeToRlpPathGroupList([]),
+                Bytes = 1234
+            };
+            byte[] content = new byte[serializer.GetLength(request)];
+            serializer.Serialize(content, request);
+
+            if (socketTransport)
+            {
+                TrackingArrayPool pool = new();
+                byte[] buffer = pool.Rent(bufferLength);
+                content.CopyTo(buffer, 0);
+                PooledPacket packet = new(pool, buffer, 0, content.Length) { PacketType = Snap1MessageCode.GetTrieNodes };
+                handler.HandleMessage(packet);
+                packet.Release();
+                return new LeasedPacket(() => pool.Outstanding.Length > 0);
+            }
+
+            // A slice of a larger buffer, as a frame decoded in place is, keeps the whole parent alive.
+            IByteBuffer parent = Unpooled.Buffer(bufferLength).WriteBytes(content);
+            NettyBufferPacket nettyPacket = new(parent.RetainedSlice(0, content.Length)) { PacketType = Snap1MessageCode.GetTrieNodes };
+            parent.Release();
+            handler.HandleMessage(nettyPacket);
+            nettyPacket.Release();
+            return new LeasedPacket(() => parent.ReferenceCount > 0);
         }
     }
 
@@ -374,6 +541,52 @@ public class Snap1ProtocolHandlerTests
     }
 
     [Test]
+    public async Task State_sync_trie_node_request_leaves_node_data_speed_to_state_sync([Values] bool answered)
+    {
+        Node node = new(TestItem.PublicKeyA, "127.0.0.1", 30303);
+        ISession session = Substitute.For<ISession>();
+        session.Node.Returns(node);
+        INodeStatsManager stats = Substitute.For<INodeStatsManager>();
+        stats.GetStatsOrNull(Arg.Any<Node>()).Returns(static c => new NodeStatsLight((Node)c[0]));
+        IMessageSerializationService serializer = new MessageSerializationService(SerializerInfo.Create(new TrieNodesMessageSerializer()));
+        Snap1ProtocolHandler handler = new(session, stats, serializer, RunImmediatelyScheduler.Instance, LimboLogs.Instance, new SyncConfig(), NoopSnapServer.Instance);
+
+        session
+            .When(s => s.DeliverMessage(Arg.Any<GetTrieNodesMessage>()))
+            .Do(c =>
+            {
+                if (!answered) return;
+
+                using TrieNodesMessage response = new(new ByteArrayListAdapter(new ArrayPoolList<byte[]>(1) { new byte[32] }))
+                {
+                    RequestId = c.Arg<GetTrieNodesMessage>().RequestId
+                };
+                IByteBuffer buffer = serializer.ZeroSerialize(response);
+                buffer.ReadByte(); // Need to skip adaptive type
+                NettyBufferPacket packet = new(buffer) { PacketType = Snap1MessageCode.TrieNodes };
+                handler.HandleMessage(packet);
+                ReferenceCountUtil.Release(packet);
+            });
+
+        // A cancelled wait takes the same no-response path as Timeouts.Eth running out, without waiting for it.
+        using CancellationTokenSource cancellation = new();
+        if (!answered) await cancellation.CancelAsync();
+
+        using GetTrieNodesRequest request = new() { RootHash = Keccak.Zero };
+        if (answered)
+        {
+            (await handler.GetTrieNodes(request, cancellation.Token)).Dispose();
+        }
+        else
+        {
+            Assert.That(async () => await handler.GetTrieNodes(request, cancellation.Token), Throws.InstanceOf<OperationCanceledException>());
+        }
+
+        // State sync reports NodeData speed from the bytes it validated, so the transport records neither speed.
+        stats.DidNotReceive().ReportTransferSpeedEvent(node, Arg.Any<TransferSpeedType>(), Arg.Any<long>());
+    }
+
+    [Test]
     public void Should_reject_unrequested_response_before_decoding(
         [Values(Snap1MessageCode.AccountRange, Snap1MessageCode.StorageRanges, Snap1MessageCode.ByteCodes, Snap1MessageCode.TrieNodes)] int messageCode)
     {
@@ -448,6 +661,139 @@ public class Snap1ProtocolHandlerTests
         ctx.RealTimeStall = TimeSpan.Zero; // The read value is the request down, but it is adjusted on above request
         (await protocolHandler.GetAccountRange(new AccountRange(Keccak.Zero, Keccak.Zero), CancellationToken.None)).Dispose();
         ctx.RecordedMessageSizesShouldDecrease();
+    }
+
+    [Test]
+    public async Task Saturation_does_not_prevent_real_snap_protocol_initialization()
+    {
+        await using PeerManagerTests.Context context = new(maxStats: 1);
+        context.PeerPool.GetOrAdd(new Node(TestItem.PublicKeyA, "8.8.8.8", 30303, true));
+        using OwnedSession owned = new();
+        Session session = owned.Session;
+        using Snap1ProtocolHandler handler = new(session, context.Stats, Substitute.For<IMessageSerializationService>(),
+            Substitute.For<IBackgroundTaskScheduler>(), LimboLogs.Instance, new SyncConfig(), Substitute.For<ISnapServer>());
+        int initialized = 0;
+        IProtocolRegistrar registrar = Substitute.For<IProtocolRegistrar>();
+        registrar.When(r => r.OnProtocolInitialized(session, handler, Arg.Any<ProtocolInitializedEventArgs>())).Do(_ => initialized++);
+
+        handler.Init(registrar);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(initialized, Is.EqualTo(1));
+            Assert.That(session.IsClosing, Is.False);
+            Assert.That(context.PeerPool.Peers.ContainsKey(TestItem.PublicKeyB), Is.False);
+        }
+    }
+
+    [Test]
+    public Task Identity_replacement_publishes_peer_and_preserves_displaced_original_ban_deadline()
+        => CheckIdentityReplacement(fullyPinned: false);
+
+    [Test]
+    public Task Identity_replacement_remains_session_only_when_another_identity_owns_all_stats()
+        => CheckIdentityReplacement(fullyPinned: true);
+
+    private static async Task CheckIdentityReplacement(bool fullyPinned)
+    {
+        ManualTimeProvider clock = new();
+        await using PeerManagerTests.Context context = new(maxStats: 1, timeProvider: clock);
+        Peer? held = fullyPinned ? context.PeerPool.GetOrAdd(new Node(TestItem.PublicKeyC, "9.9.9.9", 30303, true)) : null;
+        Node oldNode = new(TestItem.PublicKeyA, "8.8.8.8", 30303, true);
+        Peer previous = context.PeerPool.GetOrAdd(oldNode);
+        using OwnedSession owned = new();
+        Session session = owned.Session;
+        session.ObsoleteRemoteNodeId = oldNode.Id;
+        previous.InSession = session;
+        context.Stats.ReportDisconnect(oldNode, DisconnectType.Local, DisconnectReason.BreachOfProtocol);
+        clock.Advance(TimeSpan.FromMinutes(2));
+
+        Peer replacement = context.PeerPool.Replace(session);
+        Peer expected = fullyPinned ? held! : replacement;
+        context.PeerPool.Peers.TryGetValue(expected.Node.Id, out Peer? published);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(replacement.InSession, Is.SameAs(session));
+            Assert.That(replacement.Node.Id, Is.EqualTo(TestItem.PublicKeyB));
+            Assert.That(context.PeerPool.Peers.ContainsKey(oldNode.Id), Is.False);
+            Assert.That(context.PeerPool.Peers.ContainsKey(replacement.Node.Id), Is.EqualTo(!fullyPinned));
+            Assert.That(context.PeerPool.Peers.Count, Is.EqualTo(1));
+            Assert.That(published, Is.SameAs(expected));
+            Assert.That(context.Stats.IsInboundBanned(oldNode, clock.GetUtcNow().UtcDateTime), Is.True);
+            Assert.That(replacement.Stats!.IsInboundBanned(clock.GetUtcNow().UtcDateTime), Is.False);
+        }
+        clock.Advance(TimeSpan.FromMinutes(13) - TimeSpan.FromTicks(1));
+        Assert.That(context.Stats.IsInboundBanned(oldNode, clock.GetUtcNow().UtcDateTime), Is.True);
+        clock.Advance(TimeSpan.FromTicks(1));
+        context.PeerPool.Peers.TryGetValue(expected.Node.Id, out published);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(context.Stats.IsInboundBanned(oldNode, clock.GetUtcNow().UtcDateTime), Is.False);
+            Assert.That(published, Is.SameAs(expected));
+        }
+    }
+
+    [Test]
+    public async Task Saturated_stats_preserve_rejections_and_pool_hello_when_protection_can_be_reclaimed([Values] Rejection rejection, [Values] bool compatibilityRecords)
+    {
+        ManualTimeProvider clock = new();
+        await using PeerManagerTests.Context context = new(maxStats: 4, timeProvider: clock);
+        NodeStatsManager stats = (NodeStatsManager)context.Stats;
+        List<IDisposable> leases = [];
+        Node remote = new(TestItem.PublicKeyB, "8.8.8.8", 30303);
+        bool banned = rejection != Rejection.None;
+        try
+        {
+            if (banned)
+            {
+                Assert.That(stats.TryAcquire(remote, true, out _, out IDisposable? lease), Is.True);
+                leases.Add(lease!);
+                if (rejection == Rejection.WrongChain) stats.ReportFailedValidation(remote, CompatibilityValidationType.NetworkId);
+                else stats.ReportDisconnect(remote, DisconnectType.Local, DisconnectReason.BreachOfProtocol);
+            }
+            foreach (PublicKey key in TestItem.PublicKeys.Skip(10).Take(banned ? 3 : 4))
+            {
+                Node node = new(key, "9.9.9.9", 30303);
+                if (compatibilityRecords) stats.ReportFailedValidation(node, CompatibilityValidationType.NetworkId);
+                else
+                {
+                    Assert.That(stats.TryAcquire(node, true, out _, out IDisposable? lease), Is.True);
+                    leases.Add(lease!);
+                }
+            }
+
+            context.RlpxPeer.CreateIncoming(CreateIncomingSessionTemplate(remote.Id));
+            Session incoming = context.Sessions.Single();
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(incoming.IsClosing, Is.EqualTo(banned));
+                Assert.That(context.PeerManager.ActivePeers.Count, Is.EqualTo(banned ? 0 : 1));
+                Assert.That(context.PeerPool.Peers.ContainsKey(remote.Id), Is.EqualTo(!banned && compatibilityRecords));
+
+                if (rejection == Rejection.WrongChain)
+                    Assert.That(stats.FindCompatibilityValidationResult(remote), Is.EqualTo(CompatibilityValidationType.NetworkId));
+                else if (banned) Assert.That(stats.GetOrAdd(remote).IsInboundBanned(clock.GetUtcNow().UtcDateTime), Is.True);
+                else if (context.PeerManager.ActivePeers.Count == 1)
+                    Assert.That(context.PeerManager.ActivePeers.Single().InSession, Is.SameAs(incoming));
+            }
+        }
+        finally
+        {
+            foreach (IDisposable lease in leases) lease.Dispose();
+        }
+    }
+
+    public enum Rejection { None, Misconduct, WrongChain }
+
+    private sealed class OwnedSession : IDisposable
+    {
+        public Session Session { get; } = CreateIncomingSessionTemplate(TestItem.PublicKeyB);
+        public void Dispose()
+        {
+            Session.MarkDisconnected(DisconnectReason.ClientQuitting, DisconnectType.Local, "test cleanup");
+            Session.Dispose();
+        }
     }
 
     private static MessageDictionary<GetAccountRangeMessage, AccountRangeMessage> GetAccountRangeDictionary(Snap1ProtocolHandler handler)

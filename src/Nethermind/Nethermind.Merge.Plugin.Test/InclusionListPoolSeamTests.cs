@@ -129,12 +129,12 @@ public class InclusionListPoolSeamTests
             .WithMaxPriorityFeePerGas(maxFee)
             .SignedAndResolved(ecdsa, SenderKey).TestObject;
 
-    /// <remarks>A frame transaction authenticates by its frame signatures, so it carries a sender rather than an
+    /// <remarks>A frame transaction authenticates by its frames, so it carries a sender rather than an
     /// outer signature.</remarks>
     private static Transaction FrameTxWithNonceKeys(UInt256[] nonceKeys)
     {
         Transaction tx = FrameTxTestFrames.FrameTx(
-            SenderKey.Address, [], FrameTxTestFrames.SelfVerify(FrameTxTestFrames.PrefixFrameGas));
+            SenderKey.Address, FrameTxTestFrames.SelfVerify(FrameTxTestFrames.PrefixFrameGas));
         tx.ChainId = PoolSpecProvider.ChainId;
         tx.Nonce = 0;
         tx.NonceKeys = nonceKeys;
@@ -154,7 +154,7 @@ public class InclusionListPoolSeamTests
     }
 
     /// <summary>A pool that vouches for every bucket, to show what the builder would have drawn from one.</summary>
-    private static ITxPool VouchingFor(IDictionary<AddressAsKey, Transaction[]> buckets)
+    private static ITxPool VouchingFor(IDictionary<AddressAsKey, MempoolTransaction[]> buckets)
     {
         ITxPool pool = Substitute.For<ITxPool>();
         pool.GetPendingTransactionsBySenderWithReadyNonFrameTx(Arg.Any<UInt256>()).Returns(buckets);

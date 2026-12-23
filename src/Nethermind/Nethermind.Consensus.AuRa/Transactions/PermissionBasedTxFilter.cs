@@ -39,7 +39,7 @@ PermissionBasedTxFilter.Cache cache,
 
         private (ITransactionPermissionContract.TxPermissions Permissions, bool ContractExists) GetPermissions(Transaction tx, BlockHeader parentHeader)
         {
-            (Hash256 Hash, Address SenderAddress) key = (parentHeader.Hash, tx.SenderAddress);
+            (Hash256 Hash, Address SenderAddress, Address? Recipient) key = (parentHeader.Hash!, tx.SenderAddress!, tx.To);
             return _cache.Permissions.TryGet(key, out (ITransactionPermissionContract.TxPermissions Permissions, bool ContractExists) txCachedPermissions)
                 ? txCachedPermissions
                 : GetPermissionsFromContract(tx, parentHeader, key);
@@ -48,13 +48,13 @@ PermissionBasedTxFilter.Cache cache,
         private (ITransactionPermissionContract.TxPermissions Permissions, bool ContractExists) GetPermissionsFromContract(
             Transaction tx,
             BlockHeader parentHeader,
-            in (Hash256 Hash, Address SenderAddress) key)
+            in (Hash256 Hash, Address SenderAddress, Address? Recipient) key)
         {
             ITransactionPermissionContract.TxPermissions txPermissions = ITransactionPermissionContract.TxPermissions.None;
             bool shouldCache = true;
             bool contractExists = false;
 
-            ITransactionPermissionContract versionedContract = GetVersionedContract(parentHeader);
+            ITransactionPermissionContract? versionedContract = GetVersionedContract(parentHeader);
             if (versionedContract is null)
             {
                 if (_logger.IsError) _logger.Error("Unknown version of tx permissions contract is used.");
@@ -97,8 +97,8 @@ PermissionBasedTxFilter.Cache cache,
         {
             public const int MaxCacheSize = 4096;
 
-            internal LruCache<(Hash256 ParentHash, Address Sender), (ITransactionPermissionContract.TxPermissions Permissions, bool ContractExists)> Permissions { get; } =
-                new LruCache<(Hash256 ParentHash, Address Sender), (ITransactionPermissionContract.TxPermissions Permissions, bool ContractExists)>(MaxCacheSize, "TxPermissions");
+            internal LruCache<(Hash256 ParentHash, Address Sender, Address? Recipient), (ITransactionPermissionContract.TxPermissions Permissions, bool ContractExists)> Permissions { get; } =
+                new LruCache<(Hash256 ParentHash, Address Sender, Address? Recipient), (ITransactionPermissionContract.TxPermissions Permissions, bool ContractExists)>(MaxCacheSize, "TxPermissions");
         }
     }
 }

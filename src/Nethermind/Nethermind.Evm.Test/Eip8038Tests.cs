@@ -59,6 +59,7 @@ public class Eip8038Tests(bool eip8038Enabled, bool tracing = true, bool cancela
 
     private sealed class SpecializationTracer(bool tracing, bool cancelable) : TestAllTracerWithOutput, ITxTracer
     {
+        public override bool IsTracingActions => tracing;
         public override bool IsTracingInstructions => tracing;
         bool ITxTracer.IsCancelable => cancelable;
     }

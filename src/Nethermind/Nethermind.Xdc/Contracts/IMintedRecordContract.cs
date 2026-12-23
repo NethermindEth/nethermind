@@ -16,9 +16,13 @@ public readonly record struct MintedRecordAccounting(UInt256 Minted, UInt256 Bur
 
 public interface IMintedRecordContract
 {
+    /// <summary>Records the running minted and burned totals at the epoch of <paramref name="header"/>.</summary>
+    /// <param name="parent">The parent of <paramref name="header"/>, whose epoch bounds the search for the previous totals;
+    /// <see langword="null"/> leaves the search unbounded.</param>
     void UpdateAccounting(
         ITransactionProcessor transactionProcessor,
         XdcBlockHeader header,
+        XdcBlockHeader? parent,
         IXdcReleaseSpec spec,
         UInt256 mintedInEpoch,
         UInt256 burnedInEpoch);

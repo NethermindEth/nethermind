@@ -54,7 +54,7 @@ public readonly struct BalAccountDelta
 
     /// <summary>Whether the list changed the balance, nonce or code, rather than only writing slots.</summary>
     public bool ChangesAccount =>
-        Changes.BalanceChanges.Length > 0 || Changes.NonceChanges.Length > 0 || Changes.CodeChanges.Length > 0;
+        (Changes.BalanceChanges.Length | Changes.NonceChanges.Length | Changes.CodeChanges.Length) != 0;
 
     /// <summary>Gets the value <paramref name="slot"/> holds after the list, if the list leaves it written.</summary>
     /// <returns>

@@ -28,9 +28,6 @@ public static class SignedBeaconBlockCodec
     /// <summary>Offset of <c>state_root</c>: it follows <c>parent_root</c> in the message of every fork.</summary>
     internal const int StateRootOffset = ParentRootOffset + Hash256.Size;
 
-    /// <summary>Whether a block at <paramref name="slot"/> has the Gloas shape.</summary>
-    internal static bool IsGloasSlot(ulong slot, BeaconChainSpec spec) => spec.GetEpoch(slot) >= spec.GloasForkEpoch;
-
     /// <summary>Reads the slot of a serialized signed beacon block without decoding its body.</summary>
     /// <returns><c>false</c> when <paramref name="ssz"/> is too short to carry a slot or its <c>message</c> offset is not the fixed-part length.</returns>
     internal static bool TryReadSlot(ReadOnlySpan<byte> ssz, out ulong slot)
@@ -58,7 +55,7 @@ public static class SignedBeaconBlockCodec
     /// <exception cref="System.IO.InvalidDataException">The body is malformed for the shape its slot selects.</exception>
     public static ForkedSignedBeaconBlock Decode(ReadOnlySpan<byte> ssz, BeaconChainSpec spec)
     {
-        if (IsGloasSlot(ReadSlot(ssz), spec))
+        if (spec.IsGloasSlot(ReadSlot(ssz)))
         {
             SignedBeaconBlockGloas.Decode(ssz, out SignedBeaconBlockGloas gloas);
             return new ForkedSignedBeaconBlock.OfGloas(gloas);
@@ -73,8 +70,8 @@ public static class SignedBeaconBlockCodec
     /// <exception cref="NotSupportedException">The block is of a shape this codec does not know.</exception>
     public static byte[] Encode(ForkedSignedBeaconBlock block, BeaconChainSpec spec) => block switch
     {
-        ForkedSignedBeaconBlock.OfFulu fulu when !IsGloasSlot(block.Slot, spec) => SignedBeaconBlock.Encode(fulu.Block),
-        ForkedSignedBeaconBlock.OfGloas gloas when IsGloasSlot(block.Slot, spec) => SignedBeaconBlockGloas.Encode(gloas.Block),
+        ForkedSignedBeaconBlock.OfFulu fulu when !spec.IsGloasSlot(block.Slot) => SignedBeaconBlock.Encode(fulu.Block),
+        ForkedSignedBeaconBlock.OfGloas gloas when spec.IsGloasSlot(block.Slot) => SignedBeaconBlockGloas.Encode(gloas.Block),
         ForkedSignedBeaconBlock.OfFulu or ForkedSignedBeaconBlock.OfGloas => throw new BeaconStateException(
             $"Block at slot {block.Slot} was constructed as {block.GetType().Name}, which is not the shape of the fork that slot belongs to"),
         _ => throw new NotSupportedException($"Unhandled signed beacon block shape {block.GetType().Name}"),

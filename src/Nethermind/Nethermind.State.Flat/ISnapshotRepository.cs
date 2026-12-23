@@ -133,9 +133,9 @@ public interface ISnapshotRepository
     /// </summary>
     /// <remarks>
     /// Always overwrites the previous value with no monotonic guard: a reorg legitimately moves the head
-    /// to a same- or lower-numbered state with a different root. Unlike <see cref="GetLastSnapshotId"/>
-    /// (the longest in-memory chain) this follows the canonical head, so a forced persist does not start
-    /// its ancestor walk from a longer non-canonical fork.
+    /// to a same- or lower-numbered state with a different root. This is the last payload the main scope
+    /// committed, which a competing branch's newPayload can advance ahead of the forkchoice-selected head;
+    /// the forced persist therefore prefers the forkchoice head and uses this only as a fallback.
     /// </remarks>
     void SetLastCommittedStateId(in StateId stateId);
 

@@ -30,6 +30,9 @@ public static partial class EvmInstructions
     /// <summary>Computes the signed <c>a / b</c>, for a non-zero <paramref name="b"/> and not -2^255 / -1.</summary>
     private static partial void SignedDivide256(in UInt256 a, in UInt256 b, out UInt256 result);
 
+    /// <summary>Computes <c>a ^ exponent mod 2^256</c>, for an <paramref name="a"/> above one and a non-zero <paramref name="exponent"/>.</summary>
+    private static partial void Exp256(in UInt256 a, in UInt256 exponent, out UInt256 result);
+
     /// <summary>Computes the signed <c>a mod b</c>, for a <paramref name="b"/> above one.</summary>
     private static partial void SignedMod256(in UInt256 a, in UInt256 b, out UInt256 result);
 }
