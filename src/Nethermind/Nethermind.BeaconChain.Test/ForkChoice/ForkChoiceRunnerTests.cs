@@ -178,7 +178,7 @@ public class ForkChoiceRunnerTests
         runner.OnFastConfirmation(runner.TimeMilliseconds);
         bool missed = timing == ConfirmationTiming.MissedSlot;
         TickToSlot(runner, missed ? 3UL : 2UL);
-        ulong deadline = chain.Spec.SecondsPerSlot * 1000 * GloasTiming.AttestationDueBps / Presets.BasisPoints;
+        ulong deadline = chain.Spec.GetSlotComponentMilliseconds(GloasTiming.AttestationDueBps);
         ulong delay = timing == ConfirmationTiming.NextSlot ? chain.Spec.SecondsPerSlot * 1000 : missed ? 0 : deadline;
         runner.OnFastConfirmation(runner.TimeMilliseconds + delay);
         runner.OnFastConfirmation(runner.TimeMilliseconds);

@@ -203,6 +203,10 @@ public partial record BeaconChainSpec
     public required string[] Bootnodes { get; init; }
     public ulong GetEpoch(ulong slot) => slot / SlotsPerEpoch;
 
+    /// <summary><c>get_slot_component_duration_ms</c>: <paramref name="basisPoints"/> of a slot, rounded to the nearest millisecond.</summary>
+    public ulong GetSlotComponentMilliseconds(ulong basisPoints) =>
+        (basisPoints * SecondsPerSlot * 1000 + Presets.BasisPoints / 2) / Presets.BasisPoints;
+
     /// <summary>Whether a block at <paramref name="slot"/> has the Gloas shape.</summary>
     public bool IsGloasSlot(ulong slot) => GetEpoch(slot) >= GloasForkEpoch;
 

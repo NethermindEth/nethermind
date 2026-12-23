@@ -337,6 +337,14 @@ public class BeaconChainSpecTests
         return load(configFile, chainSpec);
     }
 
+    // get_slot_component_duration_ms (phase0/fork-choice.md) rounds to the nearest millisecond: 3333 bps of 12 s is 3999.6 ms and 1667 bps is 2000.4 ms.
+    [TestCase(12ul, 3333ul, 4000ul)]
+    [TestCase(12ul, 1667ul, 2000ul)]
+    [TestCase(12ul, 2500ul, 3000ul)]
+    [TestCase(5ul, 3333ul, 1667ul)]
+    public void Slot_component_duration_rounds_to_the_nearest_millisecond(ulong secondsPerSlot, ulong basisPoints, ulong expected) =>
+        Assert.That((BeaconChainSpec.Mainnet with { SecondsPerSlot = secondsPerSlot }).GetSlotComponentMilliseconds(basisPoints), Is.EqualTo(expected));
+
     // Sepolia activated Gloas on 2026-10-06 under consensus-specs v1.7.0-beta.3, before v1.7.0-beta.5 changed upgrade_to_gloas
     // (ethereum/consensus-specs#5736, #5808); every other network activates Gloas under beta.5.
     [TestCaseSource(nameof(ShippedNetworks))]
