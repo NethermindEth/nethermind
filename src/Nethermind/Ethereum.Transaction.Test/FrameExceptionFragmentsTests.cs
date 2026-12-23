@@ -104,6 +104,21 @@ public class FrameExceptionFragmentsTests
     public void FeeOverflow_CoversBothWordingsOfTheLengthGuard(string message) =>
         Assert.That(Covers(FrameExceptionFragments.FeeOverflow, message), Is.True);
 
+    [TestCase("TransactionException.GASPRICE_OVERFLOW")]
+    [TestCase("TransactionException.PRIORITY_OVERFLOW")]
+    public void EngineMapping_LabelsTheFeeCapRejection(string label) =>
+        Assert.That(BlockchainTestBase.MapValidationErrorsToEestExceptions(FrameTxValidation.FeeTooHigh), Does.Contain(label));
+
+    [Test]
+    public void FormatAndExecution_LeaveTheFeeCapRejectionToTheFeeLabels()
+    {
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Covers(FrameExceptionFragments.Format, FrameTxValidation.FeeTooHigh), Is.False);
+            Assert.That(Covers(FrameExceptionFragments.Execution, FrameTxValidation.FeeTooHigh), Is.False);
+        }
+    }
+
     // A proof frame's claim is verified as the transaction executes, so the fixtures file one that does
     // not hold under the execution label (EIP-8141).
     [TestCase(FrameTxValidation.ProofClaimDoesNotHold)]

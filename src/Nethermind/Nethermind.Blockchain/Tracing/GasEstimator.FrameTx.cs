@@ -247,7 +247,8 @@ public partial class GasEstimator
         }
 
         /// <summary>The <c>max_fee</c> a search probe reserving <paramref name="maxGas"/> runs at: the call's budget over
-        /// that <c>max_gas</c>, raised where needed to fund the search tip on top of the base fees.</summary>
+        /// that <c>max_gas</c>, raised where needed to fund the search tip on top of the base fees. Once the price times
+        /// <c>max_gas</c> passes 2^128 the cap lowers the probe's price as <c>max_gas</c> grows.</summary>
         private readonly UInt256 SearchMaxFee(ulong maxGas)
         {
             UInt256 budget = _maxFeeAt!(maxGas);
@@ -255,8 +256,8 @@ public partial class GasEstimator
                 || UInt256.MultiplyOverflow(feePerGas, (UInt256)maxGas, out UInt256 fee)
                 || !TryBlobFee(out UInt256 blobFee)
                 || UInt256.AddOverflow(fee, blobFee, out fee)
-                    ? UInt256.MaxValue
-                    : UInt256.Max(budget, fee);
+                    ? FrameTxValidation.MaxAllowedFee
+                    : UInt256.Min(UInt256.Max(budget, fee), FrameTxValidation.MaxAllowedFee);
         }
 
         private readonly bool TryBlobFee(out UInt256 blobFee) =>
@@ -576,7 +577,7 @@ public partial class GasEstimator
             if (_maxFeeAt is not null)
             {
                 probe.MaxFee = !FrameTxValidation.TryCalculateGasBudget(probe, _spec, out _, out _, out ulong maxGas)
-                    ? UInt256.MaxValue
+                    ? FrameTxValidation.MaxAllowedFee
                     : verifying ? _maxFeeAt(maxGas) : SearchMaxFee(maxGas);
                 if (!verifying) probe.GasPrice = _searchTip;
             }
