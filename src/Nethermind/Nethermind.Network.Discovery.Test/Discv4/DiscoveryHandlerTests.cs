@@ -229,6 +229,7 @@ namespace Nethermind.Network.Discovery.Test.Discv4
             int? inboundMessageWorkerCount = null,
             IMessageSerializationService? messageSerializationService = null,
             ILogManager? logManager = null,
+            TimeProvider? inboundMessageTimeProvider = null,
             FixedWindowLimiter? globalLimiter = null)
         {
             IKademliaAdapter adapter = Substitute.For<IKademliaAdapter>();
@@ -242,7 +243,8 @@ namespace Nethermind.Network.Discovery.Test.Discv4
                 nodeFilter,
                 globalInboundMessageBurst,
                 inboundMessageQueueCapacity,
-                inboundMessageWorkerCount)
+                inboundMessageWorkerCount,
+                inboundMessageTimeProvider)
             { GlobalInboundLimiter = globalLimiter };
             List<byte[]> forwarded = [];
             handler.InitializeChannel(Substitute.For<IDatagramSocket>(), datagram =>
@@ -488,7 +490,7 @@ namespace Nethermind.Network.Discovery.Test.Discv4
         [Test]
         public async Task DefaultInboundRateLimiter_Drops_Message_AboveBurstLimit()
         {
-            (IKademliaAdapter adapter, DiscoveryHandler handler, List<byte[]> forwarded, IMessageSerializationService service) = CreateHandler();
+            (IKademliaAdapter adapter, DiscoveryHandler handler, List<byte[]> forwarded, IMessageSerializationService service) = CreateHandler(inboundMessageTimeProvider: new ManualTimeProvider());
 
             byte[] data = SerializePing(service);
 
@@ -497,6 +499,11 @@ namespace Nethermind.Network.Discovery.Test.Discv4
                 handler.Receive(PooledUdpReceiveResult.Copy((byte[])data.Clone(), _address2));
             }
 
+            await SleepWhileWaiting();
+
+            await adapter.Received(8).OnIncomingMsg(Arg.Any<DiscoveryMsg>());
+
+            handler.Receive(PooledUdpReceiveResult.Copy((byte[])data.Clone(), _address2));
             await SleepWhileWaiting();
 
             await adapter.Received(8).OnIncomingMsg(Arg.Any<DiscoveryMsg>());
@@ -554,7 +561,7 @@ namespace Nethermind.Network.Discovery.Test.Discv4
         public async Task GlobalInboundRateLimiter_IsNotSpentByAHostThePerIpLimiterRejects()
         {
             // The per-IP burst is 8; a single host sending far more must not use up the global budget for everyone else.
-            (IKademliaAdapter adapter, DiscoveryHandler handler, List<byte[]> forwarded, IMessageSerializationService service) = CreateHandler(globalInboundMessageBurst: 10);
+            (IKademliaAdapter adapter, DiscoveryHandler handler, List<byte[]> forwarded, IMessageSerializationService service) = CreateHandler(globalInboundMessageBurst: 10, inboundMessageTimeProvider: new ManualTimeProvider());
             using SemaphoreSlim called = new(0);
             adapter.When(x => x.OnIncomingMsg(Arg.Any<DiscoveryMsg>())).Do(_ => called.Release());
 
