@@ -3,6 +3,9 @@
 
 using System.Buffers;
 using System.Buffers.Binary;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using Nethermind.PQ.Hashing;
 
 namespace Nethermind.PQ.Ethereum.LeanVm;
@@ -14,7 +17,8 @@ namespace Nethermind.PQ.Ethereum.LeanVm;
 /// <remarks>
 /// The multilinear is fixed while the points vary, so its values on the hypercube are grouped once: cut into blocks of
 /// <c>2^14</c> consecutive ones, and within a block, every distinct nonzero value with the positions where it occurs.
-/// An evaluation then sums the low coordinates' eq weights over a value's positions and multiplies once per value.
+/// An evaluation then sums the low coordinates' eq weights over a value's positions, multiplies once per value and
+/// reduces once per block.
 /// </remarks>
 internal sealed class LeanVmBytecode
 {
@@ -114,24 +118,54 @@ internal sealed class LeanVmBytecode
     {
         LeanVmRejection.Require(point.Length < 64 && (ulong)Length == 1UL << point.Length, LeanVmVerifierError.MultilinearSize);
         int lowCount = Math.Min(point.Length, BlockLog);
-        // 2^14 weights, 384 KiB: rented, as every proof evaluates the program at least once.
-        E[] lowWeights = ArrayPool<E>.Shared.Rent(1 << lowCount);
+        // 2^14 weights, 384 KiB: rented, as every proof evaluates the program at least once. Sum reads one word past the last.
+        ulong[] words = ArrayPool<ulong>.Shared.Rent((3 << lowCount) + 1);
+        Span<E> lowWeights = MemoryMarshal.Cast<ulong, E>(words);
         Multilinear.EqKernel(point[..lowCount], lowWeights);
         E[] highWeights = Multilinear.EqKernel(point[lowCount..]);
+        ref E weights = ref MemoryMarshal.GetReference(lowWeights);
+        ref ushort positions = ref MemoryMarshal.GetArrayDataReference(_positions);
         E result = E.Zero;
         for (int block = 0; block < highWeights.Length; block++)
         {
-            E blockValue = E.Zero;
+            UInt128 c0 = 0, c1 = 0, c2 = 0;
             for (int group = _blockGroups[block]; group < _blockGroups[block + 1]; group++)
             {
-                E sum = E.Zero;
-                for (int i = _groupStarts[group]; i < _groupStarts[group + 1]; i++) sum += lowWeights[_positions[i]];
-                blockValue += sum * new K(_values[group]);
+                E sum = Sum(ref weights, ref Unsafe.Add(ref positions, _groupStarts[group]), ref Unsafe.Add(ref positions, _groupStarts[group + 1]));
+                ulong value = _values[group];
+                c0 ^= Gf2.Clmul(sum.C0, value);
+                c1 ^= Gf2.Clmul(sum.C1, value);
+                c2 ^= Gf2.Clmul(sum.C2, value);
             }
-            result += highWeights[block] * blockValue;
+            result += highWeights[block] * new E(Gf2.Reduce(c0), Gf2.Reduce(c1), Gf2.Reduce(c2));
         }
-        ArrayPool<E>.Shared.Return(lowWeights);
+        ArrayPool<ulong>.Shared.Return(words);
         return result;
+    }
+
+    /// <summary>The sum of the weights at the positions from <paramref name="position"/> up to <paramref name="end"/>.</summary>
+    /// <remarks>Nothing is checked: <see cref="Create"/> made the positions, all below the number of weights.</remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static E Sum(ref E weights, ref ushort position, ref ushort end)
+    {
+        if (Vector256.IsHardwareAccelerated)
+        {
+            // The fourth word of a load belongs to the next weight and is dropped at the end.
+            Vector256<ulong> sum = Vector256<ulong>.Zero;
+            for (; Unsafe.IsAddressLessThan(ref position, ref end); position = ref Unsafe.Add(ref position, 1))
+                sum ^= Vector256.LoadUnsafe(ref Unsafe.As<E, ulong>(ref Unsafe.Add(ref weights, position)));
+            return new E(sum[0], sum[1], sum[2]);
+        }
+
+        ulong c0 = 0, c1 = 0, c2 = 0;
+        for (; Unsafe.IsAddressLessThan(ref position, ref end); position = ref Unsafe.Add(ref position, 1))
+        {
+            ref E weight = ref Unsafe.Add(ref weights, position);
+            c0 ^= weight.C0;
+            c1 ^= weight.C1;
+            c2 ^= weight.C2;
+        }
+        return new E(c0, c1, c2);
     }
 
     /// <summary>Whether the values encode a program: every instruction's sixteen slots, slot s of instruction pc at
