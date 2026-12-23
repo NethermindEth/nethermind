@@ -573,9 +573,9 @@ public static class FrameTxValidation
     /// field is priced before they are measured, and a memo keyed on the spec alone would then answer a later
     /// caller from the unmeasured reading. The EIP-8250 nonce keys are covered by the same statistics: their measured
     /// calldata is never empty, so a transaction that gains keys never matches a memo taken without them.
-    /// EIP-8141 bounds the sum of the frame gas limits by <c>2^64 - 1</c>, and the intrinsic gas added to it can
-    /// carry the budget past that. Such a budget saturates rather than failing; validation bounds the execution gas by
-    /// the EIP-7825 cap and <c>max_gas</c>, state gas included, by <c>TX_MAX_TOTAL_GAS_LIMIT</c>.
+    /// A sum of the frame gas limits past <c>2^64 - 1</c> is over <c>TX_MAX_TOTAL_GAS_LIMIT</c> and is not priced. The
+    /// intrinsic gas can still carry a smaller sum past it; such a budget saturates rather than failing. Validation bounds the
+    /// execution gas by the EIP-7825 cap and <c>max_gas</c>, state gas included, by <c>TX_MAX_TOTAL_GAS_LIMIT</c>.
     /// From a saturated budget, <c>required_max_fee</c>, the tip bound of <c>max_cost</c> and <c>GASPRICE</c> are taken
     /// over <c>max_gas = 2^64 - 1</c>, so <c>required_max_fee</c> can fall below the unbounded value. No valid block
     /// holds such a transaction; only a simulation skipping both checks sees it, e.g. <c>eth_call</c> with no RPC gas cap.

@@ -333,7 +333,6 @@ public sealed class FrameTxHeadFieldsTxValidator : ITxValidator
             return ValidationResult.Success;
         }
 
-        // Not saturated at 2^64 - 1, so the error reports the real intrinsic plus execution gas.
         if (!FrameTxValidation.TryCalculateExecutionReservation(transaction, releaseSpec, out UInt128 executionReservation, out ulong maxGas))
         {
             return FrameTxValidation.FrameGasOverflow;
