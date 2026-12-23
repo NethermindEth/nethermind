@@ -66,7 +66,7 @@ public static class Keccak
         for (int j = tail - 1; j >= 0; j--) last = (last << 8) | Unsafe.Add(ref source, 8 * whole + j);
         Unsafe.Add(ref s, whole) ^= last;
         Unsafe.Add(ref s, lanes - 1) ^= 0x8000_0000_0000_0000UL;
-        if (output.Length <= 32) KeccakF1600.PermuteFirst4(ref s);
+        if (output.Length <= Math.Min(32, rate)) KeccakF1600.PermuteFirst4(ref s);
         else KeccakF1600.Permute(ref s);
         while (true)
         {
@@ -137,7 +137,7 @@ public static class Keccak
             Unsafe.Add(ref s, 8 * whole + k) ^= last;
             Unsafe.Add(ref s, 8 * (lanes - 1) + k) ^= 0x8000_0000_0000_0000UL;
         }
-        if (outputLength <= 32) KeccakF1600.PermuteX8First4(ref s);
+        if (outputLength <= Math.Min(32, rate)) KeccakF1600.PermuteX8First4(ref s);
         else KeccakF1600.PermuteX8(ref s);
         for (int written = 0; ;)
         {

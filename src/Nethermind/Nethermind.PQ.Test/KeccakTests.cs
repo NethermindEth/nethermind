@@ -99,6 +99,34 @@ public class KeccakTests
         }
     }
 
+    /// <summary>
+    /// Every rate that the sponge accepts. With a rate below 32 bytes even a short output takes several blocks, so the
+    /// first permutation after the message must leave a complete state.
+    /// </summary>
+    [Test]
+    public void Rates([Range(8, 192, 8)] int rate)
+    {
+        const int length = 45;
+        byte[] data = TestData.Bytes("keccak rates", 8 * length);
+        foreach (int size in new[] { 0, 1, 8, 9, 16, 17, 24, 25, 31, 32, 33, 200 })
+        {
+            byte[] expected = new byte[8 * size], one = new byte[8 * size], eight = new byte[8 * size];
+            for (int k = 0; k < 8; k++)
+            {
+                KeccakSponge sponge = new(rate, Keccak.ShakeSuffix);
+                sponge.Absorb(data.AsSpan(k * length, length));
+                sponge.Squeeze(expected.AsSpan(k * size, size));
+                Keccak.Hash(rate, Keccak.ShakeSuffix, data.AsSpan(k * length, length), one.AsSpan(k * size, size));
+            }
+            Keccak.HashX8(rate, Keccak.ShakeSuffix, data, length, eight, size);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(one, Is.EqualTo(expected), $"one message, {size} bytes of output");
+                Assert.That(eight, Is.EqualTo(expected), $"eight messages, {size} bytes of output");
+            }
+        }
+    }
+
     /// <summary>Every path of the permutation gives the same eight states.</summary>
     [Test]
     public void PermutationPaths()
