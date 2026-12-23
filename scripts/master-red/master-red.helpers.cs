@@ -19,7 +19,7 @@ sealed partial class MasterRed(string repo, string temp, Func<string[], string> 
     private static partial Regex Setup();
     [GeneratedRegex(@"(?i)^(?:" + Project + @": )?failed (?!to |with )(.+)$")]
     private static partial Regex Test();
-    [GeneratedRegex(@"(?i)\berror [A-Z]+\d+:|\.cs\(\d+,\d+\): error ")]
+    [GeneratedRegex(@"(?i)\berror (?!NU\d)[A-Z]+\d+:|\.cs\(\d+,\d+\): error ")]
     private static partial Regex Error();
     [GeneratedRegex(@"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]")]
     private static partial Regex Escape();

@@ -52,6 +52,8 @@ Test("signature_uses_diagnostic_sets", Decide(parallel, reordered) == "proceed" 
 Test("signature_unions_shards", Signature(parallel) == Signature(new() { [Core + " (1of2)"] = [Parses], [Core + " (2of2)"] = ["failed B"] }));
 Test("signature_includes_every_job", Signature(jobs) != Signature(new(jobs) { [Core] = ["failed B"] }));
 
+const string Audit = "/home/runner/work/nethermind/nethermind/src/Nethermind/Nethermind.Runner/Nethermind.Runner.csproj : error NU1903: Warning As Error: Package 'X' 1.0.0 has a known high severity vulnerability";
+Test("nuget_audit_error_skips", Decide(new() { ["Build"] = Diagnostics(Audit, "Build") }, null) != "proceed");
 Test("log_with_escape_sequences", Diagnostics(BuildLog, "Build") is [ErrorLine]);
 using (var client = new HttpClient(new LogHandler(BuildLog)))
 {
