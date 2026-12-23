@@ -1439,7 +1439,7 @@ public partial class FrameTxProcessorTests
         // check passes for free and a wrapped fee is collected out of nothing.
         DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
         Transaction tx = FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Default, target: Recipient));
-        tx.MaxFee = UInt256.MaxValue;
+        tx.MaxFee = (UInt256.One << 128) - 1;
 
         TransactionResult result = Process(tx, baseFeePerGas: UInt256.One << 255);
 
