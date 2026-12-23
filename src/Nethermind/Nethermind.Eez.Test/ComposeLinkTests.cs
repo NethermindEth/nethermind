@@ -22,6 +22,7 @@ using Nethermind.Eez.Compose;
 using Nethermind.Eez.Config;
 using Nethermind.Eez.Execution;
 using Nethermind.Eez.Network;
+using Nethermind.Eez.Sequencer;
 using Nethermind.Logging;
 using Nethermind.Serialization.Rlp;
 using Nethermind.TxPool;
@@ -102,6 +103,43 @@ public class ComposeLinkTests
         {
             release.TrySetResult();
         }
+    }
+
+    [TestCase(-1L, 0L)]
+    [TestCase(40L, 20L)]
+    [TestCase(100L, 50L)]
+    [TestCase(500L, 450L)]
+    public void Build_budget_leaves_time_to_submit(long remainingMs, long expectedBuildMs) =>
+        Assert.That(ComposeTicketAnswerer.BuildBudget(remainingMs).TotalMilliseconds, Is.EqualTo(expectedBuildMs));
+
+    [Test]
+    public async Task A_block_finished_after_build_cancellation_is_encoded_for_submit()
+    {
+        await using Sequencer sequencer = await Sequencer.Start(Config, null);
+        await using Link link = Link.Open(sequencer, Config, null, null);
+        BlockHeader parent = sequencer.Fixture.Parent;
+        IBlockTree tree = sequencer.Fixture.Tree;
+        tree.WasProcessed(parent.Number, parent.Hash!).Returns(true);
+        Block child = sequencer.Fixture.Child(1);
+        ILiveBlockSource blocks = Substitute.For<ILiveBlockSource>();
+        blocks.Produce(parent, BlockAsk.Live, Arg.Any<CancellationToken>()).Returns(async call =>
+        {
+            CancellationToken build = call.Arg<CancellationToken>();
+            TaskCompletionSource cancelled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            using CancellationTokenRegistration registration = build.Register(() => cancelled.TrySetResult());
+            await cancelled.Task.WaitAsync(Patience);
+            return (Block?)child;
+        });
+        ComposeTicketAnswerer answerer = new(link.Composer, blocks, tree, Timestamper.Default, LimboLogs.Instance,
+            new ComposeRefusedTransactions(tree), Substitute.For<ITxPool>());
+        ComposeTicket ticket = new(sequencer.Fixture.Hub.Instance, 1, ComposeTicketKind.Live, parent.Number, parent.Hash!, child.Timestamp);
+
+        (Answer? answer, Block? block) = await answerer.Build(ticket, Environment.TickCount64 + 200, CancellationToken.None);
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(answer?.KindCase, Is.EqualTo(Answer.KindOneofCase.Block));
+        Assert.That(answer?.Block, Is.EqualTo(ByteString.CopyFrom(Rlp.Encode(child))));
+        Assert.That(block, Is.SameAs(child));
     }
 
     [Test]

@@ -68,7 +68,7 @@ internal sealed class ComposeTicketAnswerer(ComposeLink link, ILiveBlockSource b
     }
 
     /// <returns>The answer, or <see langword="null"/> to wait for the follower to adopt the ticket's parent.</returns>
-    private async Task<(Answer?, Block?)> Build(ComposeTicket ticket, long deadlineMs, CancellationToken token)
+    internal async Task<(Answer?, Block?)> Build(ComposeTicket ticket, long deadlineMs, CancellationToken token)
     {
         BlockHeader? parent = blockTree.FindHeader(ticket.ParentHash, BlockTreeLookupOptions.None);
         if (parent is null || !blockTree.WasProcessed(ticket.ParentNumber, ticket.ParentHash))
@@ -78,8 +78,7 @@ internal sealed class ComposeTicketAnswerer(ComposeLink link, ILiveBlockSource b
         }
 
         using CancellationTokenSource build = CancellationTokenSource.CreateLinkedTokenSource(token);
-        long remaining = Math.Max(0, deadlineMs - Environment.TickCount64);
-        build.CancelAfter(TimeSpan.FromMilliseconds(remaining - Math.Min(SubmitMarginMs, remaining / 2)));
+        build.CancelAfter(BuildBudget(deadlineMs - Environment.TickCount64));
         Block? block;
         try
         {
@@ -95,6 +94,12 @@ internal sealed class ComposeTicketAnswerer(ComposeLink link, ILiveBlockSource b
             _ when block.Timestamp != ticket.Timestamp => (new Answer { Failed = $"the block has timestamp {block.Timestamp}, not the ticket's {ticket.Timestamp}" }, null),
             _ => (new Answer { Block = UnsafeByteOperations.UnsafeWrap(Rlp.Encode(block)) }, block),
         };
+    }
+
+    internal static TimeSpan BuildBudget(long remaining)
+    {
+        remaining = Math.Max(remaining, 0);
+        return TimeSpan.FromMilliseconds(remaining - Math.Min(SubmitMarginMs, remaining / 2));
     }
 
     private async Task Submit(ComposeTicket ticket, Answer answer, Block? block, long deadlineMs, CancellationToken token)
