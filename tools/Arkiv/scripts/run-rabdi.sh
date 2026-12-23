@@ -7,7 +7,7 @@
 #
 # With STATE_PEER and CHECKPOINT_URL it is a node of the `rabdi` preset that joins by state sync instead. STATE_PEER is
 # the enode of a Nethermind node that serves its state, CHECKPOINT_URL the beacon API Lighthouse takes its first block
-# from. Set both at every start: without them the script starts another node, from genesis.
+# from. Set both at every start.
 #
 # Environment: NETWORK_DIR (a db-chain-networks networks/testnet/rabdi checkout), NETHERMIND (the Runner's output
 # directory), LIGHTHOUSE (the lighthouse binary). Ports: EL_RPC (8545), EL_ENGINE (8551), EL_P2P (30303),
@@ -26,6 +26,8 @@ el_args=(-c rabdi_archive); cl_args=(--allow-insecure-genesis-sync)
 if [ -n "${STATE_PEER:-}${CHECKPOINT_URL:-}" ]; then
   el_args=(-c rabdi --Arkiv.StateSync true); cl_args=(--checkpoint-sync-url "${CHECKPOINT_URL:?}")
   el_peers="${STATE_PEER:?},$el_peers"
+elif [ -d "$data/el/nethermind_db/rabdi" ]; then
+  echo "$data holds a node that joined by state sync: set STATE_PEER and CHECKPOINT_URL" >&2; exit 1
 fi
 
 setsid dotnet "$NETHERMIND/nethermind.dll" \

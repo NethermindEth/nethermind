@@ -91,10 +91,11 @@ The disk sync, one a block, stays because restoring a checkpoint relies on these
 
 ## Checkpoints and restores
 
-A checkpoint is a copy of the store, made in two passes. The first copies the files while blocks are imported. The second
-holds the execution lock, reads the store again and rewrites the 64 KiB pieces that changed. The copy gets its name, the
-block it holds, only when it is complete. Two are kept: the new one and the newest below it on the same branch or, with
-none there, the newest below it. A copy that a restore overtakes is dropped.
+A checkpoint is a copy of the store, made in two passes. The first copies the files while blocks are imported, and writes
+them to the disk as it goes: the disk syncs of those blocks would otherwise wait for the whole copy. The second holds the
+execution lock, reads the store again and rewrites the 64 KiB pieces that changed. The copy gets its name, the block it
+holds, only when it is complete. Two are kept: the new one and the newest below it on the same branch or, with none
+there, the newest below it. A copy that a restore overtakes is dropped.
 
 A restore copies a checkpoint next to the live store, checks its block and state root against the block tree, and swaps
 the directories:

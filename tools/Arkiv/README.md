@@ -69,6 +69,8 @@ tools/Arkiv/scripts/run-rabdi.sh /data/rabdi
 - `CHECKPOINT_URL` is the API of a beacon node in step with the network: the new consensus client starts at the block it
   gets there, so it has to be a node you trust. A node started by this script answers on `127.0.0.1` only: forward its
   port.
+- Set both at every start. Without them the script would start an archive node from genesis, so it refuses a directory in
+  which a node has joined.
 
 What to expect:
 
@@ -77,11 +79,11 @@ What to expect:
   root in the block's header.
 - It needs free space of seven times the state file, which had about 650 MiB on Rabdi in December 2026.
 - Once the state is in place the node follows the head, and downloads the older blocks and receipts beside it. Until it
-  has them, about ten minutes on Rabdi, `eth_syncing` is not `false` and reads of those blocks answer
-  `Pruned history unavailable`.
-- A node stopped before the state is in place starts over; the setting can stay on afterwards. The peer it was connected
-  to can refuse it when it is back within five minutes, because Nethermind limits how often one address connects. The node
-  then waits and joins by itself.
+  has them, about ten minutes on Rabdi, `eth_syncing` is not `false`, reads of those blocks answer
+  `Pruned history unavailable`, and an old transaction or receipt asked for by its hash is `null`.
+- A node stopped before the state is in place starts over; afterwards `Arkiv.StateSync` does nothing. The peer it was
+  connected to can refuse it when it is back within five minutes, because Nethermind limits how often one address
+  connects. The node then waits and joins by itself.
 - Only a node at genesis can join this way. On one that executed blocks the setting has no effect, and the log says so: to
   take a peer's state, stop the node, remove its databases and start it again.
 
@@ -101,9 +103,10 @@ node then executes every block.
 ./nethermind --config rabdi --Arkiv.ServeState=true
 ```
 
-This is off by default. Once on, any peer may ask. The node makes a state file when a peer needs a newer one than it
-has, at most one every ten minutes, and keeps the two newest in `store.served` beside the store until the next start.
-Making one needs free space of twice the store's `mdbx.dat`.
+This is off by default; a node started by the script takes it as `EL_EXTRA_ARGS=--Arkiv.ServeState=true`. Once on, any
+peer may ask. The node makes a state file when a peer needs a newer one than it has, at most one every ten minutes, and
+keeps the two newest in `store.served` beside the store until the next start. Making one needs free space of twice the
+store's `mdbx.dat`, and the import of one block can wait a few seconds while the file is synced to the disk.
 
 ## Settings
 
