@@ -85,7 +85,7 @@ What to expect:
   connected to can refuse it when it is back within five minutes, because Nethermind limits how often one address
   connects. The node then waits and joins by itself.
 - Only a node at genesis can join this way. On one that executed blocks the setting has no effect, and the log says so: to
-  take a peer's state, stop the node, remove its databases and start it again.
+  take a peer's state, stop the node and start it once with `--force-resync`, which deletes its databases and its store.
 
 To run only the execution client, name the peer in `static-nodes.json`, a JSON array of enodes in the data directory
 (`--data-dir`, by default the directory of the executable):
@@ -176,7 +176,8 @@ the first block imported with `EntityHistory` off. For the full history, sync fr
 ### The store and the databases belong together
 
 Back up and restore the store's directory together with Nethermind's databases. Past genesis, the node refuses to start
-when one is there without the other.
+when one is there without the other. `--force-resync` deletes both, but not a store that `StoreDirectory` puts elsewhere:
+remove that one by hand.
 
 ### Upgrades of the network
 
