@@ -3,11 +3,13 @@
 
 using System;
 using System.Buffers;
+using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using Nethermind.Specs.Forks;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
@@ -20,6 +22,7 @@ using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.FourByte;
 using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.Noop;
 using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.Preimage;
 using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.StateGas;
+using Nethermind.Blockchain.Tracing.ParityStyle;
 using NSubstitute;
 using NUnit.Framework;
 
@@ -182,7 +185,7 @@ public class GethLikeNativeTracerFactoryTests
 
         if (cancelled)
         {
-            OperationCanceledException exception = Assert.Throws<OperationCanceledException>(() => tracer.BuildResult());
+            OperationCanceledException exception = Assert.Throws<OperationCanceledException>(() => tracer.BuildResult())!;
             Assert.That(exception.CancellationToken, Is.EqualTo(useDeadline ? deadline.Token : cancellation.Token));
         }
         else
@@ -401,6 +404,32 @@ public class GethLikeNativeTracerFactoryTests
         {
             Assert.That(((IInstructionTracingFilter)tracer).InstructionMask, Is.EqualTo(UInt256.One << (int)Instruction.KECCAK256));
             Assert.That(tracer.BuildResult().TxHash, Is.EqualTo(_tx.Hash));
+        }
+    }
+
+    [Test]
+    public void Repeated_preimage_fits_the_exact_retained_budget()
+    {
+        const int retainedBytes = NativeKeccakPreimageTracer.PreimageEntryRetainedBytes + 32;
+        TraceDataBudget budget = new(retainedBytes);
+        using NativeKeccakPreimageTracer tracer = new(_tx, new GethTraceOptions { NativeTraceDataBudget = budget });
+        byte[] preimage = new byte[32];
+        byte[] words = new byte[64];
+        words[31] = 32;
+        TraceStack stack = new(words);
+        ExecutionEnvironment environment = null!;
+        for (int pc = 0; pc < 2; pc++)
+        {
+            tracer.StartOperation(pc, Instruction.KECCAK256, 100, in environment);
+            tracer.SetOperationMemory(new TraceMemory(32, preimage));
+            tracer.SetOperationStack(stack);
+        }
+
+        using GethLikeTxTrace result = tracer.BuildResult();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(budget.Used, Is.EqualTo(retainedBytes));
+            Assert.That((Dictionary<ValueHash256, byte[]>)result.CustomTracerResult!.Value!, Has.Count.EqualTo(1));
         }
     }
 

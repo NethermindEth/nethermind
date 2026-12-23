@@ -81,6 +81,6 @@ public partial class EthRpcModule
             gasCap, _rpcConfig.EstimateErrorMargin, maxFeeAt, stateOverride, blockOverride, token, out bool executionReverted);
         if (executionReverted) errorCode = ErrorCodes.ExecutionReverted;
         if (!result.Success(out TxFrame[]? frames, out error)) return Result<FrameForRpc[]>.Fail(error!);
-        return FrameForRpc.FromFrames(frames);
+        return FrameForRpc.FromFrames(frames)!;
     }
 }

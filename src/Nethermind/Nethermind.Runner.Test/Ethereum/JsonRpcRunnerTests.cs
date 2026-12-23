@@ -243,7 +243,8 @@ public class JsonRpcRunnerTests
             InlineSchedulingScenario.DefaultAuthenticated,
             InlineSchedulingScenario.SharedHttp,
             InlineSchedulingScenario.SharedWebSocket,
-            InlineSchedulingScenario.UnspecifiedEngineHost)] InlineSchedulingScenario scenario)
+            InlineSchedulingScenario.UnspecifiedEngineHost)] InlineSchedulingScenario scenario,
+        [Values] bool preferInlineScheduling)
     {
         using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(30));
         int publicPort = FreePort();
@@ -258,6 +259,7 @@ public class JsonRpcRunnerTests
             Enabled = true,
             Host = IPAddress.Loopback.ToString(),
             Port = publicPort,
+            PreferInlineScheduling = preferInlineScheduling,
         };
         bool expectedInlineScheduling;
         bool webSocketsEnabled = false;
@@ -283,12 +285,12 @@ public class JsonRpcRunnerTests
                 rpcConfig.EnginePort = enginePort;
                 rpcConfig.WebSocketsPort = enginePort;
                 webSocketsEnabled = true;
-                expectedInlineScheduling = false;
+                expectedInlineScheduling = preferInlineScheduling;
                 break;
             case InlineSchedulingScenario.UnspecifiedEngineHost:
                 rpcConfig.EngineHost = null!;
                 rpcConfig.EnginePort = enginePort;
-                expectedInlineScheduling = false;
+                expectedInlineScheduling = preferInlineScheduling;
                 break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(scenario), scenario, null);
@@ -300,6 +302,27 @@ public class JsonRpcRunnerTests
         await runner.Start(deadline.Token);
 
         Assert.That(await configurer.InlineScheduling.Task.WaitAsync(deadline.Token), Is.EqualTo(expectedInlineScheduling));
+    }
+
+    [Test]
+    [NonParallelizable]
+    public async Task Public_host_inline_scheduling_follows_config([Values] bool preferInlineScheduling)
+    {
+        using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(30));
+        JsonRpcConfig rpcConfig = new()
+        {
+            Enabled = true,
+            Host = IPAddress.Loopback.ToString(),
+            Port = FreePort(),
+            PreferInlineScheduling = preferInlineScheduling,
+        };
+
+        TransportOptionsConfigurer configurer = new();
+        await using JsonRpcRunner runner = CreateRunner(rpcConfig, [configurer]);
+
+        await runner.Start(deadline.Token);
+
+        Assert.That(await configurer.InlineScheduling.Task.WaitAsync(deadline.Token), Is.EqualTo(preferInlineScheduling));
     }
 
     [Test]
@@ -386,8 +409,8 @@ public class JsonRpcRunnerTests
             $"http://{host}:{publicPort}/hold",
             HttpCompletionOption.ResponseHeadersRead,
             deadline.Token);
-        Task disposeTask = null;
-        HttpResponseMessage publicResponse = null;
+        Task? disposeTask = null;
+        HttpResponseMessage? publicResponse = null;
         try
         {
             await requestStarted.Task.WaitAsync(deadline.Token);
@@ -432,10 +455,10 @@ public class JsonRpcRunnerTests
             [configurer],
             disposalTimeProvider: timeProvider,
             logManager: new OneLoggerLogManager(new(warningLogger)));
-        Task firstDispose = null;
-        Task secondDispose = null;
-        GatedHostedService hostedService = null;
-        ScopeProbe scope = null;
+        Task? firstDispose = null;
+        Task? secondDispose = null;
+        GatedHostedService? hostedService = null;
+        ScopeProbe? scope = null;
         try
         {
             await runner.Start(deadline.Token);
@@ -567,10 +590,10 @@ public class JsonRpcRunnerTests
     private static JsonRpcRunner CreateRunner(
         JsonRpcConfig rpcConfig,
         IJsonRpcServiceConfigurer[] configurers,
-        HealthChecksConfig healthChecksConfig = null,
+        HealthChecksConfig? healthChecksConfig = null,
         bool webSocketsEnabled = false,
-        TimeProvider disposalTimeProvider = null,
-        ILogManager logManager = null)
+        TimeProvider? disposalTimeProvider = null,
+        ILogManager? logManager = null)
     {
         logManager ??= LimboLogs.Instance;
         Bootstrap.Instance.JsonRpcService = Substitute.For<IJsonRpcService>();
@@ -625,7 +648,7 @@ public class JsonRpcRunnerTests
         {
             ConfigureCount++;
             ServiceDescriptor urlCollection = services.Single(static descriptor => descriptor.ServiceType == typeof(IJsonRpcUrlCollection));
-            Configured.TrySetResult((IJsonRpcUrlCollection)urlCollection.ImplementationInstance);
+            Configured.TrySetResult((IJsonRpcUrlCollection)urlCollection.ImplementationInstance!);
         }
     }
 
@@ -643,7 +666,7 @@ public class JsonRpcRunnerTests
 
         public void Debug(string text) { }
         public void Trace(string text) { }
-        public void Error(string text, Exception ex = null) { }
+        public void Error(string text, Exception? ex = null) { }
         public bool IsInfo => true;
         public bool IsWarn => true;
         public bool IsDebug => true;

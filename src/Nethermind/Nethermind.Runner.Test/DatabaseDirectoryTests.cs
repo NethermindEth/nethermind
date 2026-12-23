@@ -13,8 +13,8 @@ public class DatabaseDirectoryTests
 {
     private static readonly string Configured = Path.Combine("nethermind_db", "mainnet");
 
-    private TempPath _root;
-    private TestLogger _logger;
+    private TempPath _root = null!;
+    private TestLogger _logger = null!;
 
     private string DataDir => Path.Combine(_root.Path, "data");
     private string FastDir => Path.Combine(_root.Path, "fast");
@@ -54,11 +54,11 @@ public class DatabaseDirectoryTests
     }
 
     [Test]
-    public void Resolved_path_is_kept_without_db_dir([Values(null, "", " ")] string dbDir, [Values] bool dataDirSet)
+    public void Resolved_path_is_kept_without_db_dir([Values(null, "", " ")] string? dbDir, [Values] bool dataDirSet)
     {
         string resolved = dataDirSet ? DataDirDbPath : Configured;
 
-        Assert.That(Resolve(dbDir, Configured, resolved), Is.EqualTo(resolved));
+        Assert.That(Resolve(dbDir!, Configured, resolved), Is.EqualTo(resolved));
     }
 
     [Test]

@@ -18,7 +18,7 @@ namespace Nethermind.Blockchain.Contracts
     /// </summary>
     /// <param name="transactionProcessor">Transaction processor on which all calls should be run on.</param>
     /// <param name="contractAddress">Address where contract is deployed.</param>
-    public abstract class CallableContract(ITransactionProcessor transactionProcessor, Address contractAddress) : Contract(contractAddress)
+    public abstract class CallableContract(ITransactionProcessor transactionProcessor, Address? contractAddress) : Contract(contractAddress)
     {
         private readonly ITransactionProcessor _transactionProcessor = transactionProcessor ?? throw new ArgumentNullException(nameof(transactionProcessor));
         public const ulong UnlimitedGas = ulong.MaxValue;

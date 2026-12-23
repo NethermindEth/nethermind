@@ -25,6 +25,8 @@ Supports vectors, lists, bitvectors, bitlists, compatible unions, progressive co
 
 Collection properties must be arrays, spans, memory types, `List<T>`, or custom collection types that expose public `AsSpan()` and a public constructor from `ReadOnlySpan<T>`. Collection properties must also be marked with `SszVector`, `SszList`, `SszProgressiveList`, or `SszProgressiveBitlist`. For `BitArray`, `SszVector` means bitvector and `SszList` means bitlist.
 
+`SszProgressiveList` and `SszProgressiveBitlist` take an optional limit. A value over it fails to decode; the limit does not change the root and is not checked on encode.
+
 ## Examples
 
 ### Container with marked collections

@@ -38,12 +38,12 @@ namespace Nethermind.Wallet.Test
             test.KeyStore.GetProtectedKey(TestItem.AddressA, Arg.Any<SecureString>()).Returns(
                 static c => ((SecureString)c[1]).Unsecure() == "p1"
                     ? (new ProtectedPrivateKey(TestItem.PrivateKeyA, Path.Combine("testKeyStoreDir", Path.GetRandomFileName())), Result.Success)
-                    : ((ProtectedPrivateKey)null, Result.Fail("nope")));
+                    : ((ProtectedPrivateKey?)null, Result.Fail("nope")));
             Assert.That(test.NodeKeyManager.LoadNodeKey().Unprotect(), Is.EqualTo(TestItem.PrivateKeyA));
         }
 
         [Test]
-        public void LoadNodeKey_creates_file([Values(null, "testFile")] string filePath)
+        public void LoadNodeKey_creates_file([Values(null, "testFile")] string? filePath)
         {
             NodeKeyManagerTest test = CreateTest();
             test.KeyStoreConfig.EnodeKeyFile = filePath;
@@ -52,14 +52,14 @@ namespace Nethermind.Wallet.Test
             filePath = filePath.GetApplicationResourcePath(test.KeyStoreConfig.KeyStoreDirectory);
             test.FileSystem.File.ReadAllBytes(filePath).Returns(TestItem.PrivateKeyA.KeyBytes);
             MemoryStream written = new();
-            FileStreamOptions options = null;
+            FileStreamOptions? options = null;
             test.FileSystem.FileStream.New(filePath, Arg.Do<FileStreamOptions>(o => options = o)).Returns(new TestFileSystemStream(written, filePath));
             PrivateKey nodeKey = test.NodeKeyManager.LoadNodeKey().Unprotect();
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(nodeKey, Is.EqualTo(TestItem.PrivateKeyA));
                 Assert.That(written.ToArray(), Is.EqualTo(nodeKey.KeyBytes));
-                Assert.That(options.Mode, Is.EqualTo(FileMode.Create));
+                Assert.That(options!.Mode, Is.EqualTo(FileMode.Create));
             }
             if (!OperatingSystem.IsWindows())
             {
@@ -68,7 +68,7 @@ namespace Nethermind.Wallet.Test
         }
 
         [Test]
-        public void LoadNodeKey_loads_file([Values(null, "testFile")] string filePath)
+        public void LoadNodeKey_loads_file([Values(null, "testFile")] string? filePath)
         {
             NodeKeyManagerTest test = CreateTest();
             test.KeyStoreConfig.EnodeKeyFile = filePath;
@@ -98,7 +98,7 @@ namespace Nethermind.Wallet.Test
             test.KeyStore.GetProtectedKey(TestItem.AddressA, Arg.Any<SecureString>()).Returns(
                 static c => ((SecureString)c[1]).Unsecure() == "p1"
                     ? (new ProtectedPrivateKey(TestItem.PrivateKeyA, Path.Combine("testKeyStoreDir", Path.GetRandomFileName())), Result.Success)
-                    : ((ProtectedPrivateKey)null, Result.Fail("nope")));
+                    : ((ProtectedPrivateKey?)null, Result.Fail("nope")));
             Assert.That(test.NodeKeyManager.LoadSignerKey().Unprotect(), Is.EqualTo(TestItem.PrivateKeyA));
         }
 
@@ -111,7 +111,7 @@ namespace Nethermind.Wallet.Test
             test.PasswordProvider.GetPassword(TestItem.AddressA).Returns(hasPassword ? "p1".Secure() : null);
             test.KeyStore.GetProtectedKey(TestItem.AddressA, Arg.Any<SecureString>()).Returns(_ => keyStoreThrows
                 ? throw new InvalidOperationException("key store unavailable")
-                : ((ProtectedPrivateKey)null, Result.Fail("not found")));
+                : ((ProtectedPrivateKey?)null, Result.Fail("not found")));
             Assert.That(() => test.NodeKeyManager.LoadSignerKey(), Throws.TypeOf<InvalidConfigurationException>()
                 .With.Property(nameof(InvalidConfigurationException.ExitCode)).EqualTo(ExitCodes.ForbiddenOptionValue));
         }
@@ -137,12 +137,12 @@ namespace Nethermind.Wallet.Test
 
         private class NodeKeyManagerTest
         {
-            public NodeKeyManager NodeKeyManager { get; set; }
-            public IKeyStore KeyStore { get; set; }
-            public ICryptoRandom CryptoRandom { get; set; }
-            public KeyStoreConfig KeyStoreConfig { get; set; }
-            public IPasswordProvider PasswordProvider { get; set; }
-            public IFileSystem FileSystem { get; set; }
+            public NodeKeyManager NodeKeyManager { get; set; } = null!;
+            public IKeyStore KeyStore { get; set; } = null!;
+            public ICryptoRandom CryptoRandom { get; set; } = null!;
+            public KeyStoreConfig KeyStoreConfig { get; set; } = null!;
+            public IPasswordProvider PasswordProvider { get; set; } = null!;
+            public IFileSystem FileSystem { get; set; } = null!;
         }
 
         private sealed class TestFileSystemStream(Stream stream, string path) : FileSystemStream(stream, path, false);

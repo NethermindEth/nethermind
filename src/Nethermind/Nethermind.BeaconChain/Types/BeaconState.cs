@@ -261,7 +261,7 @@ public partial class BeaconStateGloas
     public ExecutionPayloadBid? LatestExecutionPayloadBid { get; set; }
     /// <remarks>[New in Gloas:EIP7732]. <c>Withdrawals</c>: <c>ProgressiveList[Withdrawal]</c> (EIP-7688).</remarks>
     [SszField(44)]
-    [SszProgressiveList]
+    [SszProgressiveList(Presets.DefaultMaxWithdrawalsPerPayload, AlternateLimit = Presets.GnosisMaxWithdrawalsPerPayload)]
     public SszWithdrawal[]? PayloadExpectedWithdrawals { get; set; }
     /// <remarks>
     /// [New in Gloas:EIP7732]. <c>Vector[PayloadTimelinessCommittee, (MIN_SEED_LOOKAHEAD + 2) * SLOTS_PER_EPOCH]</c>

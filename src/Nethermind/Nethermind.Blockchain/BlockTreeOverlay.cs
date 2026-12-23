@@ -310,6 +310,9 @@ public class BlockTreeOverlay(IReadOnlyBlockTree baseTree, IBlockTree overlayTre
         set => _baseTree.SyncPivot = value;
     }
 
+    /// <inheritdoc/>
+    public void ReplaceSyncPivot((ulong BlockNumber, Hash256 BlockHash) pivot) => _baseTree.ReplaceSyncPivot(pivot);
+
     public Block? FindBlock(Hash256 blockHash, BlockTreeLookupOptions options, ulong? blockNumber = null) =>
         _overlayTree.FindBlock(blockHash, options, blockNumber) ?? _baseTree.FindBlock(blockHash, options, blockNumber);
 

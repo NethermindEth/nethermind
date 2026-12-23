@@ -381,7 +381,7 @@ public class GethLikeTxFileTracerTests : GethLikeTracerTestsBase
     /// reuses the same instance for all entries.
     /// </summary>
     private static GethTxFileTraceEntry CloneTraceEntry(GethTxFileTraceEntry entry) =>
-        JsonSerializer.Deserialize<GethTxFileTraceEntry>(JsonSerializer.Serialize(entry));
+        JsonSerializer.Deserialize<GethTxFileTraceEntry>(JsonSerializer.Serialize(entry))!;
 
     private GethLikeTxTrace ExecuteAndTraceToFile(Block block, Transaction transaction, List<GethTxFileTraceEntry> entries)
     {

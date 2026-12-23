@@ -41,6 +41,38 @@ namespace Nethermind.Xdc.Test.ModuleTests;
 [NonParallelizable]
 public class RewardTests
 {
+    [TestCase(false)]
+    [TestCase(true)]
+    public void Accounting_reads_previous_totals_from_the_parent_epoch(bool zeroTotals)
+    {
+        XdcReleaseSpec spec = new() { SwitchEpoch = 1, EpochLength = 10 };
+        IWorldState state = Substitute.For<IWorldState>();
+        state.GetNonce(Arg.Any<Address>()).Returns(1UL);
+        UInt256 previousMintedSlot = UInt256.Parse("0x0100000000000000000000000000000000000000000000000000000000000003");
+        UInt256 previousRewardBlockSlot = UInt256.Parse("0x0300000000000000000000000000000000000000000000000000000000000003");
+        state.When(s => s.Get(Arg.Any<StorageCell>(), out Arg.Any<UInt256>()))
+            .Do(call =>
+            {
+                UInt256 slot = call.ArgAt<StorageCell>(0).Index;
+                call[1] = slot == previousMintedSlot && !zeroTotals ? (UInt256)12
+                    : slot == previousRewardBlockSlot ? (UInt256)12
+                    : slot == UInt256.One ? UInt256.One
+                    : UInt256.Zero;
+            });
+        XdcTransactionProcessor processor = CreateXdcTransactionProcessor(
+            Substitute.For<ISpecProvider>(), Substitute.For<IMasternodeVotingContract>(), state);
+        QuorumCertificate parent = Build.A.QuorumCertificate()
+            .WithBlockInfo(new BlockRoundInfo(TestItem.KeccakA, 20, 12)).TestObject;
+        XdcBlockHeader header = Build.A.XdcBlockHeader()
+            .WithNumber(13)
+            .WithExtraConsensusData(new ExtraFieldsV2(40, parent)).TestObject;
+
+        new MintedRecordContract().UpdateAccounting(processor, header, null, spec, 4, 0);
+
+        state.Received(1).Get(Arg.Is<StorageCell>(cell => cell.Index == previousMintedSlot), out Arg.Any<UInt256>());
+        state.Received(zeroTotals ? 4 : 3).Get(Arg.Any<StorageCell>(), out Arg.Any<UInt256>());
+    }
+
     [TestCase(false, 3)]
     [TestCase(true, 0)]
     public void GetRewardMasternodes_GenesisHeader_UsesExpectedValidatorSource(bool isSubnet, int expectedCount)
@@ -126,7 +158,7 @@ public class RewardTests
         // Note: SubmitTransactionSign signs with DI `ISigner`, not necessarily `chain.Signer`
         await chain.AddBlock(BuildSigningTx(
             spec,
-            signedHeaderEPlusMerge.Number,
+            signedHeaderEPlusMerge!.Number,
             signedHeaderEPlusMerge.Hash ?? signedHeaderEPlusMerge.CalculateHash().ToHash256(),
             chain.Signer.Key!,
             chain.ReadOnlyState.GetNonce(chain.Signer.Address)));
@@ -182,7 +214,7 @@ public class RewardTests
         // when walking backwards from 4E. The signed header (3E - mergeSignRange) is in the
         // range [2E+1, 3E), so its epoch switch info provides the relevant masternodes.
         // Use a masternode from that epoch to ensure the signature is counted.
-        EpochSwitchInfo? epochSwitchInfoFor2E = chain.EpochSwitchManager.GetEpochSwitchInfo(signedHeader3EMinusMerge);
+        EpochSwitchInfo? epochSwitchInfoFor2E = chain.EpochSwitchManager.GetEpochSwitchInfo(signedHeader3EMinusMerge!);
         Assert.That(epochSwitchInfoFor2E, Is.Not.Null);
         PrivateKey signerForPart2 = chain.MasterNodeCandidates.First(k => k.Address == epochSwitchInfoFor2E!.Masternodes[0]);
 
@@ -192,7 +224,7 @@ public class RewardTests
 
         await chain.AddBlock(BuildSigningTx(
             spec,
-            signedHeader3EMinusMerge.Number,
+            signedHeader3EMinusMerge!.Number,
             signedHeader3EMinusMerge.Hash ?? signedHeader3EMinusMerge.CalculateHash().ToHash256(),
             signerForPart2,
             chain.ReadOnlyState.GetNonce(signerForPart2.Address)));
@@ -271,7 +303,7 @@ public class RewardTests
 
         EpochSwitchInfo? epochInfoAtEPlusMerge = chain.EpochSwitchManager.GetEpochSwitchInfo(headerEPlusMerge);
         Assert.That(epochInfoAtEPlusMerge, Is.Not.Null);
-        _ = chain.TakeRandomMasterNodes(spec, epochInfoAtEPlusMerge);
+        _ = chain.TakeRandomMasterNodes(spec, epochInfoAtEPlusMerge!);
 
         PrivateKey signerA = chain.Signer.Key!;
         Address ownerA = signerA.Address;
@@ -577,8 +609,8 @@ public class RewardTests
             observer1.Address,
             observer2.Address,
         ];
-        votingContract.GetCandidates(Arg.Any<ITransactionProcessor>(), Arg.Any<BlockHeader>()).Returns(currentCandidates);
-        votingContract.GetCandidateStake(Arg.Any<ITransactionProcessor>(), Arg.Any<BlockHeader>(), Arg.Any<Address>()).Returns(UInt256.One);
+        votingContract.GetCandidates(Arg.Any<IWorldState>()).Returns(currentCandidates);
+        votingContract.GetCandidateStake(Arg.Any<IWorldState>(), Arg.Any<Address>()).Returns(UInt256.One);
 
         IWorldState worldState = TestWorldStateFactory.CreateForTest(TestMemDbProvider.Init(), LimboLogs.Instance);
         using IDisposable _ = worldState.BeginScope(IWorldState.PreGenesis);

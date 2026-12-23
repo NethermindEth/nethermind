@@ -7,9 +7,9 @@ namespace Ethereum.Test.Base
 {
     public class PostStateJson
     {
-        public IndexesJson Indexes { get; set; }
-        public Hash256 Hash { get; set; }
-        public Hash256 Logs { get; set; }
+        public IndexesJson Indexes { get; set; } = null!;
+        public Hash256 Hash { get; set; } = null!;
+        public Hash256 Logs { get; set; } = null!;
         public byte[]? Txbytes { get; set; }
         public string? ExpectException { get; set; }
     }

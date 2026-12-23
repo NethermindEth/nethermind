@@ -74,6 +74,7 @@ public partial class GossipValidationTests
                 ("aggregate data index is non-zero", RouterVerdict.Rejected(GossipDropReason.InvalidField)),
                 ("aggregate epoch is not current or previous epoch", RouterVerdict.Ignored(GossipDropReason.StaleSlot)),
                 ("aggregate has no participants", RouterVerdict.Rejected(GossipDropReason.InvalidField)),
+                ("aggregate slot is from a future slot", RouterVerdict.Ignored(GossipDropReason.FutureSlot)),
                 ("aggregate slot is from a future slot", RouterVerdict.Ignored(GossipDropReason.StaleSlot)),
                 ("already seen aggregate for this data", RouterVerdict.Ignored(GossipDropReason.Duplicate)),
                 ("already seen aggregate for this epoch and aggregator", RouterVerdict.Ignored(GossipDropReason.Duplicate)),
@@ -84,6 +85,7 @@ public partial class GossipValidationTests
             [("fulu", GossipTopics.BeaconBlock)] =
             [
                 ("block is from a future slot", RouterVerdict.Deferred),
+                ("block is from a future slot", RouterVerdict.Ignored(GossipDropReason.FutureSlot)),
                 ("block is not from a higher slot than its parent", RouterVerdict.Rejected(GossipDropReason.NotAboveParentSlot)),
                 ("block is not from a slot greater than the latest finalized slot", RouterVerdict.Ignored(GossipDropReason.BeforeFinalized)),
                 ("block is not the first valid block for this slot and proposer", RouterVerdict.Ignored(GossipDropReason.Duplicate)),
@@ -92,11 +94,7 @@ public partial class GossipValidationTests
             ],
             [("gloas", GossipTopics.AttesterSlashing)] =
             [
-                ("all attester slashing indices already seen", RouterVerdict.Ignored(GossipDropReason.Duplicate)),
-                ("all attester slashing indices already seen", RouterVerdict.Ignored(GossipDropReason.InvalidField)),
-                ("attestation data is not slashable", RouterVerdict.Rejected(GossipDropReason.InvalidField)),
-                ("invalid indexed attestation 1", RouterVerdict.Rejected(GossipDropReason.InvalidField)),
-                ("invalid indexed attestation 2", RouterVerdict.Rejected(GossipDropReason.InvalidField)),
+                ("attester slashings are disabled", RouterVerdict.Ignored(GossipDropReason.AttesterSlashingsDisabled)),
             ],
             [("gloas", GossipTopics.BeaconAggregateAndProof)] =
             [
@@ -104,6 +102,7 @@ public partial class GossipValidationTests
                 ("aggregate data index must be 0 or 1", RouterVerdict.Rejected(GossipDropReason.InvalidField)),
                 ("aggregate epoch is not current or previous epoch", RouterVerdict.Ignored(GossipDropReason.StaleSlot)),
                 ("aggregate has no participants", RouterVerdict.Rejected(GossipDropReason.InvalidField)),
+                ("aggregate slot is from a future slot", RouterVerdict.Ignored(GossipDropReason.FutureSlot)),
                 ("aggregate slot is from a future slot", RouterVerdict.Ignored(GossipDropReason.StaleSlot)),
                 ("already seen aggregate for this data", RouterVerdict.Ignored(GossipDropReason.Duplicate)),
                 ("already seen aggregate for this epoch and aggregator", RouterVerdict.Ignored(GossipDropReason.Duplicate)),
@@ -115,23 +114,14 @@ public partial class GossipValidationTests
             [("gloas", GossipTopics.BeaconBlock)] =
             [
                 ("bid's parent does not equal block's parent", RouterVerdict.Rejected(GossipDropReason.InvalidField)),
+                ("block contains attester slashings", RouterVerdict.Rejected(GossipDropReason.AttesterSlashingsDisabled)),
                 ("block is from a future slot", RouterVerdict.Deferred),
+                ("block is from a future slot", RouterVerdict.Ignored(GossipDropReason.FutureSlot)),
                 ("block is not from a higher slot than its parent", RouterVerdict.Rejected(GossipDropReason.NotAboveParentSlot)),
                 ("block is not from a slot greater than the latest finalized slot", RouterVerdict.Ignored(GossipDropReason.BeforeFinalized)),
                 ("block is not the first valid block for this slot and proposer", RouterVerdict.Ignored(GossipDropReason.Duplicate)),
-                ("block must not contain deposits", RouterVerdict.Rejected(GossipDropReason.LimitExceeded)),
                 ("block's parent has not been seen", RouterVerdict.Ignored(GossipDropReason.InvalidField)),
-                ("too many attestations", RouterVerdict.Rejected(GossipDropReason.LimitExceeded)),
-                ("too many attester slashings", RouterVerdict.Rejected(GossipDropReason.LimitExceeded)),
                 ("too many blob kzg commitments", RouterVerdict.Rejected(GossipDropReason.LimitExceeded)),
-                ("too many bls to execution changes", RouterVerdict.Rejected(GossipDropReason.LimitExceeded)),
-                ("too many builder deposit requests", RouterVerdict.Rejected(GossipDropReason.LimitExceeded)),
-                ("too many builder exit requests", RouterVerdict.Rejected(GossipDropReason.LimitExceeded)),
-                ("too many consolidation requests", RouterVerdict.Rejected(GossipDropReason.LimitExceeded)),
-                ("too many payload attestations", RouterVerdict.Rejected(GossipDropReason.LimitExceeded)),
-                ("too many proposer slashings", RouterVerdict.Rejected(GossipDropReason.LimitExceeded)),
-                ("too many voluntary exits", RouterVerdict.Rejected(GossipDropReason.LimitExceeded)),
-                ("too many withdrawal requests", RouterVerdict.Rejected(GossipDropReason.LimitExceeded)),
             ],
             [("gloas", GossipTopics.ExecutionPayload)] =
             [
@@ -141,12 +131,12 @@ public partial class GossipValidationTests
                 ("envelope's block failed validation", RouterVerdict.Rejected(GossipDropReason.InvalidField)),
                 ("envelope's builder index does not match the bid's builder index", RouterVerdict.Rejected(GossipDropReason.InvalidField)),
                 ("envelope's execution requests root does not match the bid's", RouterVerdict.Rejected(GossipDropReason.InvalidField)),
+                ("envelope's parent beacon block root does not match the block's", RouterVerdict.Rejected(GossipDropReason.InvalidField)),
+                ("payload contains an empty transaction", RouterVerdict.Rejected(GossipDropReason.InvalidField)),
                 ("payload's block hash does not match the bid's block hash", RouterVerdict.Rejected(GossipDropReason.InvalidField)),
-                ("too many builder deposit requests", RouterVerdict.Rejected(GossipDropReason.LimitExceeded)),
-                ("too many builder exit requests", RouterVerdict.Rejected(GossipDropReason.LimitExceeded)),
-                ("too many consolidation requests", RouterVerdict.Rejected(GossipDropReason.LimitExceeded)),
-                ("too many withdrawal requests", RouterVerdict.Rejected(GossipDropReason.LimitExceeded)),
-                ("too many withdrawals", RouterVerdict.Rejected(GossipDropReason.LimitExceeded)),
+                ("payload's gas limit does not match the bid's gas limit", RouterVerdict.Rejected(GossipDropReason.InvalidField)),
+                ("payload's previous randao does not match the bid's previous randao", RouterVerdict.Rejected(GossipDropReason.InvalidField)),
+                ("too many transactions", RouterVerdict.Rejected(GossipDropReason.LimitExceeded)),
             ],
             [("gloas", GossipTopics.PayloadAttestationMessage)] =
             [
@@ -240,7 +230,7 @@ public partial class GossipValidationTests
         ManualTimestamper timestamper = new(DateTime.UnixEpoch);
         SlotClock clock = new(FuluDriverSupport.DefaultSpec, timestamper);
         GossipRouter probe = CreateRouter(FuluDriverSupport.DefaultSpec, clock, new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>(), FuluDriverSupport.DefaultSpec),
-            new BeaconChainStatusHolder(FuluDriverSupport.DefaultSpec, timestamper), new FailedBlockRoots(), new ColumnGossipRouter(FuluDriverSupport.DefaultSpec, clock, LimboLogs.Instance));
+            new BeaconChainStatusHolder(FuluDriverSupport.DefaultSpec, timestamper), new FailedBlockRoots(), new ColumnGossipRouter(FuluDriverSupport.DefaultSpec, clock, LimboLogs.Instance), new GossipSeen(clock), new CountingConsumer());
         using System.IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(unrouted.Select(KeyOf).Distinct(), Is.EquivalentTo(expected));
         // The router's own dispatch is the probe: a subnet topic name carries a numeric suffix, so both forms are tried.
@@ -248,10 +238,21 @@ public partial class GossipValidationTests
         Assert.That(Suites.SelectMany(static s => s.Handlers).Select(TopicOf).Distinct().Where(name => !Routes(probe, name)), Is.Empty, "driven handlers must reach a router arm");
     }
 
-    private static GossipRouter CreateRouter(BeaconChainSpec spec, SlotClock clock, BeaconChainStore store, BeaconChainStatusHolder status, FailedBlockRoots failedBlocks, ColumnGossipRouter headers) =>
-        new(spec, clock, LimboLogs.Instance, store, status, failedBlocks, headers,
-            new SingleAttestationValidator(spec, clock, new HeadSnapshotHolder(), new PubkeyCache(), new CommitteeCacheLru(), failedBlocks, new AttestationPool(clock)),
+    private static GossipRouter CreateRouter(BeaconChainSpec spec, SlotClock clock, BeaconChainStore store, BeaconChainStatusHolder status, FailedBlockRoots failedBlocks, ColumnGossipRouter headers,
+        GossipSeen seen, IGossipConsumer consumer)
+    {
+        GossipRules rules = new(clock, LimboLogs.Instance, store, status, failedBlocks);
+        Lazy<IGossipConsumer> lazyConsumer = new(consumer);
+        BeaconBlockGossipHandler blocks = new(spec, store, headers, seen, rules, lazyConsumer);
+        AggregateGossipHandler aggregates = new(spec, clock, headers, seen, rules, lazyConsumer);
+        AttesterSlashingGossipHandler slashings = new(spec, clock, seen, lazyConsumer);
+        return new GossipRouter(spec, LimboLogs.Instance, blocks, blocks, aggregates, aggregates, slashings, slashings,
+            new ExecutionPayloadEnvelopeGossipHandler(spec, clock, LimboLogs.Instance, store, failedBlocks, seen, rules, lazyConsumer),
+            new PayloadAttestationGossipHandler(spec, clock, seen, rules, lazyConsumer),
+            new AttestationGossipHandler(new SingleAttestationValidator(spec, clock, new HeadSnapshotHolder(), new PubkeyCache(), new CommitteeCacheLru(), failedBlocks, new AttestationPool(clock)), lazyConsumer),
+            seen,
             new Lazy<IBeaconP2P>(static () => throw new InvalidOperationException("The vectors subscribe no topic.")));
+    }
 
     // gossip_validation.md: offset_ms counts from the vector's current_time_ms; a message's own current_time_ms, which the vectors also use, is absolute.
     [TestCase("current_time_ms: 12000\nmessages:\n- {offset_ms: 500, message: m, expected: valid}", 12500)]
@@ -365,24 +366,9 @@ public partial class GossipValidationTests
         SlotClock clock = new(spec, timestamper);
         ColumnGossipRouter headers = new(spec, clock, LimboLogs.Instance, store: seeded.Store, status: status,
             forkChoice: SeedForkChoice(testCase.CasePath, seeded, status.CurrentStatus.FinalizedEpoch));
-        GossipRouter router = CreateRouter(spec, clock, seeded.Store, status, seeded.FailedBlocks, headers);
-        int raised = 0;
-        Action? markVerified = null;
-        router.BeaconBlockReceived += (_, _) => raised++;
-        router.AggregateAndProofReceived += (a, _) =>
-        {
-            raised++;
-            markVerified = () => router.MarkAggregateSeen(a.Message!.Aggregate!.Data!, a.Message.Aggregate.CommitteeBits!, a.Message.Aggregate.AggregationBits!, a.Message.AggregatorIndex);
-        };
-        router.GloasAggregateAndProofReceived += (a, _) =>
-        {
-            raised++;
-            markVerified = () => router.MarkAggregateSeen(a.Message!.Aggregate!.Data!, a.Message.Aggregate.CommitteeBits!, a.Message.Aggregate.AggregationBits!, a.Message.AggregatorIndex);
-        };
-        router.AttesterSlashingReceived += (_, _) => raised++;
-        router.GloasAttesterSlashingReceived += (_, _) => raised++;
-        router.ExecutionPayloadEnvelopeReceived += (_, _) => raised++;
-        router.PayloadAttestationMessageReceived += (_, _) => raised++;
+        CountingConsumer consumer = new();
+        GossipSeen seen = new(clock);
+        GossipRouter router = CreateRouter(spec, clock, seeded.Store, status, seeded.FailedBlocks, headers, seen, consumer);
 
         List<string> failures = [];
         List<string> uncheckedRejects = [];
@@ -391,33 +377,38 @@ public partial class GossipValidationTests
             VectorMessage message = meta.Messages[i];
             string label = $"message {i} ({message.Name}) expected {message.Expected}{(message.Reason is null ? "" : $" ({message.Reason})")}";
             long[] dropsBefore = [.. DropReasons.Select(router.GetDropCount)];
-            int raisedBefore = raised;
-            markVerified = null;
+            int raisedBefore = consumer.Raised;
+            consumer.MarkVerified = null;
 
             timestamper.UtcNow = DateTimeOffset.FromUnixTimeMilliseconds(message.TimeMs).UtcDateTime;
+            ulong nextSlot = clock.CurrentSlot + 1;
             MessageValidity validity = router.Handle(meta.Topic, gloas, File.ReadAllBytes(Path.Combine(testCase.CasePath, message.Name + ".ssz_snappy")));
             GossipDropReason[] drops = [.. DropReasons.Where((reason, index) => router.GetDropCount(reason) != dropsBefore[index])];
 
-            RouterVerdict? verdict = (drops, raised - raisedBefore, validity) switch
+            RouterVerdict? verdict = (drops, consumer.Raised - raisedBefore, validity) switch
             {
                 ([GossipDropReason.Oversized or GossipDropReason.InvalidSnappy or GossipDropReason.InvalidSsz], _, _) => null,
                 ([GossipDropReason drop], 0, MessageValidity.Rejected) => RouterVerdict.Rejected(drop),
                 ([GossipDropReason drop], 0, MessageValidity.Ignored) => RouterVerdict.Ignored(drop),
-                ([], 1, MessageValidity.Ignored) => RouterVerdict.Raised,
-                ([], 0, MessageValidity.Ignored) => ReleasedAtNextSlot() ? RouterVerdict.Deferred : null,
+                ([], 1, MessageValidity.Ignored) => consumer.HeldUntil switch
+                {
+                    0 => RouterVerdict.Raised,
+                    ulong slot when slot == nextSlot => RouterVerdict.Deferred,
+                    _ => null,
+                },
                 _ => null,
             };
 
             if (verdict is not { } actual)
             {
-                failures.Add($"{label} but the router returned {validity} with drops [{string.Join(", ", drops)}] and {raised - raisedBefore} events: undecoded, or held past the next slot");
+                failures.Add($"{label} but the router returned {validity} with drops [{string.Join(", ", drops)}] and {consumer.Raised - raisedBefore} events: undecoded, never raised, or held until slot {consumer.HeldUntil} instead of {nextSlot}");
                 continue;
             }
 
             observations?.Add(new Observation(meta.Topic, message.Expected, message.Reason, actual));
             // The import pipeline marks the aggregate seen sets once a raised aggregate verifies, as one the vector expects valid would.
             if (actual == RouterVerdict.Raised && message.Expected == "valid")
-                markVerified?.Invoke();
+                consumer.MarkVerified?.Invoke(seen);
 
             if (actual != RouterVerdict.Raised && (message.Reason is null || !IsSynchronousVerdict(testCase.Fork, meta.Topic, message.Reason, actual)))
                 failures.Add($"{label} but the router's verdict {actual} has no row in {nameof(SynchronousVerdicts)}");
@@ -447,14 +438,47 @@ public partial class GossipValidationTests
 
         if (uncheckedRejects.Count > 0)
             throw new NotImplementedInDriverException($"GossipRouter does not reject: {string.Join("; ", uncheckedRejects)}") { KnownUnsupported = true };
+    }
 
-        // A held message must be raised once the next slot starts, which tells a deferral from a drop that counted nothing.
-        bool ReleasedAtNextSlot()
+    /// <summary>Counts the messages the router hands it, taking each, and keeps how the import pipeline would mark the last aggregate seen once it verifies.</summary>
+    /// <remarks>A held message's verdict is given at once, as the import pipeline would once its slot starts, so it frees the router's early-message budget.</remarks>
+    private sealed class CountingConsumer : IGossipConsumer
+    {
+        public int Raised { get; private set; }
+        /// <summary>The slot the router held the last message until, or 0 when it held none.</summary>
+        public ulong HeldUntil { get; private set; }
+        public Action<GossipSeen>? MarkVerified { get; set; }
+
+        public bool TryQueueBeaconBlock(ForkedSignedBeaconBlock block, GossipVerdict verdict) => Count(verdict);
+
+        public bool TryQueueAggregateAndProof(SignedAggregateAndProof aggregate, GossipVerdict verdict)
         {
-            int before = raised;
-            timestamper.UtcNow = DateTimeOffset.FromUnixTimeMilliseconds(clock.SlotStartMilliseconds(clock.CurrentSlot + 1)).UtcDateTime;
-            router.ReleaseDueMessages();
-            return raised == before + 1;
+            MarkVerified = seen => seen.MarkAggregateSeen(aggregate.Message!.Aggregate!.Data!, aggregate.Message.Aggregate.CommitteeBits!, aggregate.Message.Aggregate.AggregationBits!, aggregate.Message.AggregatorIndex);
+            return Count(verdict);
+        }
+
+        public bool TryQueueGloasAggregateAndProof(SignedAggregateAndProofGloas aggregate, GossipVerdict verdict)
+        {
+            MarkVerified = seen => seen.MarkAggregateSeen(aggregate.Message!.Aggregate!.Data!, aggregate.Message.Aggregate.CommitteeBits!, aggregate.Message.Aggregate.AggregationBits!, aggregate.Message.AggregatorIndex);
+            return Count(verdict);
+        }
+
+        public bool TryQueueAttesterSlashing(AttesterSlashing slashing, GossipVerdict verdict) => Count(verdict);
+        public bool TryQueueGloasAttesterSlashing(AttesterSlashingGloas slashing, GossipVerdict verdict) => Count(verdict);
+        public bool TryQueueExecutionPayloadEnvelope(SignedExecutionPayloadEnvelope envelope, GossipVerdict verdict) => Count(verdict);
+        public bool TryQueuePayloadAttestationMessage(PayloadAttestationMessage vote, GossipVerdict verdict) => Count(verdict);
+        public void OnAcceptedAttestation(Attestation attestation) { }
+
+        private bool Count(GossipVerdict verdict)
+        {
+            Raised++;
+            HeldUntil = verdict.NotBeforeSlot;
+            if (verdict.NotBeforeSlot != 0)
+            {
+                verdict.Complete(MessageValidity.Ignored);
+            }
+
+            return true;
         }
     }
 

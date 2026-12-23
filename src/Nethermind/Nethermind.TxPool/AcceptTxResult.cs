@@ -121,6 +121,8 @@ namespace Nethermind.TxPool
         /// </summary>
         public static readonly AcceptTxResult InvalidBlobProofs = new(TxErrorMessages.InvalidBlobProofs);
 
+        public static readonly AcceptTxResult BlobVerificationUnavailable = new("BlobVerificationUnavailable");
+
         /// <summary>
         /// The blob transaction sidecar does not contain full blobs or any sparse cells.
         /// </summary>

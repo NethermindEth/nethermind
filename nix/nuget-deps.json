@@ -76,8 +76,8 @@
   },
   {
     "pname": "Ethereum.LeanPq",
-    "version": "0.23.0-beta.3",
-    "hash": "sha256-bSCdMEvfq5UHeumxxCbfmyX+qGux83FZ9kkeORuM2UM="
+    "version": "0.25.0",
+    "hash": "sha256-4CkqGnLTuhW9WHPC2bDBngOdXFBzXCn2vMgni3bW4k8="
   },
   {
     "pname": "FastEnum",
@@ -866,8 +866,8 @@
   },
   {
     "pname": "YamlDotNet",
-    "version": "18.1.1",
-    "hash": "sha256-3FK+akojVJd2BmFX3X7ZJqmFp5MlcUtt/QVHRSZcROo="
+    "version": "18.1.2",
+    "hash": "sha256-lurr95Z1uKE+bErdheH6HjJ62ulQrO7cwAj9RtcNM88="
   },
   {
     "pname": "ZstdSharp.Port",

@@ -171,6 +171,13 @@ public class BlockTreeTestDouble : IBlockTree
         }
     }
 
+    public virtual void ReplaceSyncPivot((ulong BlockNumber, Hash256 BlockHash) pivot)
+    {
+        if (Inner is not null) Inner.ReplaceSyncPivot(pivot);
+        _syncPivot = pivot;
+        _lowestInsertedHeader = null;
+    }
+
     public virtual AddBlockResult Insert(BlockHeader header, UInt256? totalDifficulty, BlockTreeInsertHeaderOptions headerOptions = BlockTreeInsertHeaderOptions.None) =>
         Inner?.Insert(header, totalDifficulty, headerOptions) ?? AddBlockResult.Added;
 

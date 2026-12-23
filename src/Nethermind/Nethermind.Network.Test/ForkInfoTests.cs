@@ -62,8 +62,10 @@ public class ForkInfoTests
     [TestCase(15_051_000ul, 1_765_290_070ul, "0x5167e2a6", 1_765_290_071ul, "Future Osaka timestamp")]
     [TestCase(15_051_000ul, 1_765_290_071ul, "0xcba2a1c0", 1_767_747_671ul, "First BPO1 timestamp")]
     [TestCase(15_051_000ul, 1_767_747_670ul, "0xcba2a1c0", 1_767_747_671ul, "Future BPO1 timestamp")]
-    [TestCase(15_051_000ul, 1_767_747_671ul, "0x07c9462e", 0ul, "First BPO2 timestamp")]
-    [TestCase(15_051_000ul, 1_867_747_671ul, "0x07c9462e", 0ul, "Future BPO2 timestamp")]
+    [TestCase(15_051_000ul, 1_767_747_671ul, "0x07c9462e", 1_800_974_423ul, "First BPO2 timestamp")]
+    [TestCase(15_051_000ul, 1_800_974_422ul, "0x07c9462e", 1_800_974_423ul, "Future BPO2 timestamp")]
+    [TestCase(15_051_000ul, 1_800_974_423ul, "0xb58019c7", 0ul, "First Amsterdam timestamp")]
+    [TestCase(15_051_000ul, 1_900_974_423ul, "0xb58019c7", 0ul, "Future Amsterdam timestamp")]
     public void Fork_id_and_hash_as_expected(ulong head, ulong headTimestamp, string forkHashHex, ulong next, string description) => Test(head, headTimestamp, KnownHashes.MainnetGenesis, forkHashHex, next, description, MainnetSpecProvider.Instance, "foundation.json");
 
     [TestCase(0ul, 0ul, "0xfc64ec04", 1_150_000ul, "Unsynced")]
@@ -233,6 +235,7 @@ public class ForkInfoTests
     // Local is mainnet Petersburg. remote announces Byzantium but is not aware of further forks.
     // Remote needs software update.
     [TestCase(7987396ul, 0ul, "0xa00bc324", 0ul, ValidationResult.RemoteStale)]
+    [TestCase(7987396ul, 0ul, "0xa00bc324", 9000000ul, ValidationResult.RemoteStale)]
 
     // Local is mainnet Petersburg, and isn't aware of more forks. Remote announces Petersburg +
     // 0xffffffff. Local needs software update, reject.
@@ -287,6 +290,8 @@ public class ForkInfoTests
     // Local is mainnet Shanghai. remote announces Gray Glacier but is not aware of further forks.
     // Remote needs software update.
     [TestCase(20000000ul, 1_668_000_000ul, "0xf0afd0e3", 0ul, ValidationResult.RemoteStale, true)]
+    [TestCase(20000000ul, 1_668_000_000ul, "0xf0afd0e3", 1_700_000_000ul, ValidationResult.RemoteStale, true)]
+    [TestCase(20000000ul, 1_668_000_000ul, "0xf0afd0e3", 21_000_000ul, ValidationResult.RemoteStale, true)]
 
     // Local is mainnet Gray Glacier, and isn't aware of more forks. Remote announces Gray Glacier +
     // 0xffffffff. Local needs software update, reject.
