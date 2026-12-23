@@ -72,6 +72,13 @@ jobs:
           name: failure-evidence
           path: ${{ runner.temp }}/evidence
 
+      - if: steps.check.outputs.proceed == 'true' && inputs.dry_run != true
+        uses: ./.github/actions/upload-artifact
+        with:
+          name: master-red-${{ steps.check.outputs.signature }}
+          path: ${{ runner.temp }}/evidence/failures.json
+          retention-days: 1
+
   limit:
     needs: classify
     if: needs.classify.outputs.sha != ''
@@ -86,7 +93,14 @@ jobs:
         id: count
         env:
           GH_TOKEN: ${{ github.token }}
+          SIGNATURE: ${{ needs.classify.outputs.signature }}
         run: |
+          same=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=master-red-$SIGNATURE&per_page=100" \
+            --jq "[.artifacts[] | select(.workflow_run.id != $GITHUB_RUN_ID and .expired == false)] | length")
+          if [ "$same" -ne 0 ]; then
+            echo "Another run already works on this failure"
+            exit 0
+          fi
           runs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?name=failure-evidence&per_page=100" \
             --jq "[.artifacts[] | select(.workflow_run.id != $GITHUB_RUN_ID and (.created_at | startswith(\"$(date -u +%F)\")))] | length" | awk '{ n += $1 } END { print n + 0 }')
           [ "$runs" -lt 3 ] && echo "ok=true" >> "$GITHUB_OUTPUT" || echo "Daily limit reached"
