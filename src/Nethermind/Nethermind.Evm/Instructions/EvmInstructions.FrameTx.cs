@@ -38,6 +38,8 @@ public static unsafe partial class EvmInstructions
         // scope it never exercises, so the ban belongs here rather than in envelope validation.
         if (frame.Mode == FrameMode.Assert) return EvmExceptionType.BadInstruction;
 
+        if (vm.VmState.IsStatic && frame.Mode != FrameMode.Verify) return EvmExceptionType.StaticCallViolation;
+
         Address resolvedTarget = ctx.ResolvedTarget(ctx.CurrentFrameIndex);
 
         // Only the resolved target (or a DELEGATECALL from it, which preserves ADDRESS) may approve.
