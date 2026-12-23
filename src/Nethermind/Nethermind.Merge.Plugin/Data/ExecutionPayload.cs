@@ -10,6 +10,7 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Crypto;
 using Nethermind.Int256;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Json;
 using Nethermind.Serialization.Rlp;
 using Nethermind.State.Proofs;
@@ -244,14 +245,23 @@ public class ExecutionPayload : IExecutionPayloadParams, IExecutionPayloadFactor
         return block;
     }
 
-    /// <summary>Calculates the block hash from the payload fields without decoding the transactions or the block access list.</summary>
-    /// <returns>The block hash, or <c>null</c> when the withdrawals cannot form a block.</returns>
-    /// <remarks>Hashes the encoded transactions and the encoded block access list, so a rejection path does no decoding.</remarks>
-    internal Hash256? CalculateHashWithoutDecoding()
+    /// <summary>Calculates the block hash from the encoded transactions and block access list.</summary>
+    /// <returns>The block hash, or <c>null</c> for invalid withdrawals or undecodable frame transactions.</returns>
+    /// <remarks>Only frame transactions require decoding to compute the transaction root.</remarks>
+    internal Hash256? CalculateHashFromEncodedPayload()
     {
         if (PayloadAttributes.GetWithdrawalsCountError(Withdrawals) is not null) return null;
 
-        BlockHeader header = BuildHeader(totalDifficulty: null);
+        BlockHeader header;
+        try
+        {
+            header = BuildHeader(totalDifficulty: null);
+        }
+        catch (Exception e) when (e is RlpReaderException or ArgumentException)
+        {
+            return null;
+        }
+
         if (BlockAccessList is { } encodedBlockAccessList) header.BlockAccessListHash = Keccak.Compute(encodedBlockAccessList);
         // EIP-1559: every engine payload has a base fee, so the hash includes it even when it is zero.
         return header.CalculateHash(RlpBehaviors.Eip1559Header);

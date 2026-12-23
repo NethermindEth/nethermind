@@ -13,6 +13,7 @@ using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Core.Test.Encoding;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Serialization.Rlp.TxDecoders;
@@ -255,6 +256,50 @@ public class TxTrieTests(bool useEip2718)
     }
 
     [Test]
+    public void Frame_transaction_leaf_is_the_typed_ssz_root([Values(2, 128)] int count, [Values] bool encodedOnly)
+    {
+        Transaction regular = Build.A.Transaction.WithType(useEip2718 ? TxType.EIP1559 : TxType.Legacy).Signed().TestObject;
+        byte[] regularRlp = Rlp.Encode(regular, RlpBehaviors.SkipTypedWrapping);
+        byte[] frameRlp = Bytes.FromHexString(FrameTxSszTests.NoProofsTransaction);
+        Transaction frame = encodedOnly
+            ? new Transaction { Type = TxType.FrameTx }
+            : TxDecoder.Instance.DecodeCompleteNotNull(frameRlp, RlpBehaviors.SkipTypedWrapping);
+        if (encodedOnly) frame.SetPreHashMemoryNoLock(frameRlp);
+
+        Transaction[] transactions = Enumerable.Repeat(regular, count).ToArray();
+        byte[][] encoded = Enumerable.Repeat(regularRlp, count).ToArray();
+        transactions[1] = frame;
+        encoded[1] = frameRlp;
+
+        byte[] frameLeaf = [0x06, .. Bytes.FromHexString(FrameTxSszTests.NoProofsRoot)];
+        PatriciaTree expected = new();
+        for (int i = 0; i < count; i++) expected.Set(Rlp.Encode(i), i == 1 ? frameLeaf : regularRlp);
+        expected.UpdateRootHash();
+
+        using TrackingCappedArrayPool pool = new();
+        TxTrie trie = new(transactions, canBuildProof: true, bufferPool: pool);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(trie.RootHash, Is.EqualTo(expected.RootHash));
+            Assert.That(TxTrie.CalculateRoot(transactions), Is.EqualTo(expected.RootHash));
+            Assert.That(TxTrie.CalculateRoot(encoded), Is.EqualTo(expected.RootHash));
+            Assert.That(TxTrie.CalculateProof(transactions, 1), Is.EqualTo(trie.BuildProof(1)));
+        }
+
+        encoded[0] = [];
+        expected.Set(Rlp.Encode(0), encoded[0]);
+        expected.UpdateRootHash();
+        Assert.That(TxTrie.CalculateRoot(encoded), Is.EqualTo(expected.RootHash));
+    }
+
+    [Test]
+    public void Malformed_frame_payload_cannot_be_used_as_a_trie_leaf()
+    {
+        byte[][] encoded = [[(byte)TxType.FrameTx, Rlp.EmptyListByte]];
+        Assert.Throws<RlpReaderException>(() => TxTrie.CalculateRoot(encoded));
+    }
+
+    [Test]
     public void Encoded_root_matches_mutable_trie([ValueSource(nameof(RootCounts))] int count, [Values] bool sparse,
         [Values(-1, 0, 124, 125, 136, 300, 2164, 2165, 8192)] int valueLength)
     {
@@ -268,6 +313,8 @@ public class TxTrieTests(bool useEip2718)
             int length = valueLength == -1 ? MultiBlockLengths[i % MultiBlockLengths.Length] : valueLength == 0 ? i % 65 + 1 : valueLength;
             byte[] value = new byte[sparse && i % 3 == 0 ? 0 : length];
             random.NextBytes(value);
+            // A 0x06 envelope must contain a decodable frame transaction.
+            if (value is [(byte)TxType.FrameTx, ..]) value[0] = (byte)TxType.EIP1559;
             encoded[i] = sparse && i % 6 == 0 ? null! : value;
             trie.Set(Rlp.Encode(i), value);
         }

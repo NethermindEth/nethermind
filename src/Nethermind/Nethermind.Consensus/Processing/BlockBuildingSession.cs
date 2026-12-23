@@ -9,6 +9,7 @@ using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Int256;
+using Nethermind.Serialization.Rlp;
 using Nethermind.State;
 
 namespace Nethermind.Consensus.Processing;
@@ -30,11 +31,14 @@ internal sealed class BlockBuildingSession
 
     internal ReadOnlySpan<Entry> Entries => CollectionsMarshal.AsSpan(_entries);
 
-    internal sealed record Entry(Hash256 Hash, Address Sender, bool IsServiceTransaction, WorldState.TransactionChanges Changes,
+    internal sealed record Entry(Hash256 FullHash, Address Sender, bool IsServiceTransaction, WorldState.TransactionChanges Changes,
         BlockAccessListAtIndex? Bal, int BalItems, TxReceipt Receipt, ulong ExecutionGas, ulong StateGas,
         UInt256 Fees, UInt256 BurntFees, int TotalChanges)
     {
         internal byte[]? Encoded { get; set; }
+
+        // EIP-8141 proof variants can share a transaction hash but require separate validation and encodings.
+        internal bool MatchesPayload(Transaction tx) => FullHash == FrameTxHash.GetFullHash(tx);
     }
 
     private readonly record struct ExecutionInputs(Hash256? Parent, ulong Number, ulong Timestamp, Address? Coinbase,
@@ -57,7 +61,7 @@ internal sealed class BlockBuildingSession
     {
         if (index >= _entries.Count) return null;
         Entry entry = _entries[index];
-        if (entry.Hash == tx.Hash && entry.Sender == tx.SenderAddress && entry.IsServiceTransaction == tx.IsServiceTransaction) return entry;
+        if (entry.MatchesPayload(tx) && entry.Sender == tx.SenderAddress && entry.IsServiceTransaction == tx.IsServiceTransaction) return entry;
         Truncate(index);
         return null;
     }
@@ -75,7 +79,7 @@ internal sealed class BlockBuildingSession
         int balItems, int retainedItems, TxReceipt receipt, ulong executionGas, ulong stateGas, UInt256 fees, UInt256 burntFees)
     {
         int previousChanges = _entries.Count == 0 ? 0 : _entries[^1].TotalChanges;
-        _entries.Add(new(tx.Hash!, tx.SenderAddress!, tx.IsServiceTransaction, changes, bal, balItems, receipt, executionGas, stateGas,
+        _entries.Add(new(FrameTxHash.GetFullHash(tx), tx.SenderAddress!, tx.IsServiceTransaction, changes, bal, balItems, receipt, executionGas, stateGas,
             fees, burntFees, previousChanges + changes.Accounts.Length + changes.Slots.Length + retainedItems));
     }
 }

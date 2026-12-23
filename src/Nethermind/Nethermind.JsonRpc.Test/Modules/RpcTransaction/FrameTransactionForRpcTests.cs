@@ -255,6 +255,20 @@ public class FrameTransactionForRpcTests
     }
 
     [Test]
+    public void ToCallTransaction_RejectsMalformedBlobHash([Values(null, 31, 33, 41)] int? length)
+    {
+        byte[][] hashes = new byte[1][];
+        if (length is int size) hashes[0] = new byte[size];
+        FrameTransactionForRpc rpc = new()
+        {
+            Frames = [new FrameForRpc(SelfVerify(50_000))],
+            BlobVersionedHashes = hashes,
+        };
+
+        Assert.That(rpc.ToCallTransaction(FramesSpec).Error, Is.EqualTo(RpcTransactionErrors.InvalidBlobVersionedHashSize));
+    }
+
+    [Test]
     public void FrameTransactionForRpc_ToTransaction_RoundTripsTheFeeFields([Values] bool blobs)
     {
         Transaction original = BuildMinimalFrameTx();
@@ -315,8 +329,7 @@ public class FrameTransactionForRpcTests
 
         Transaction tx = rpc.ToTransaction(spec: Eip8250Prototype.Instance).Data ?? throw new AssertionException("Conversion failed");
 
-        // Empty key list followed by the RLP-encoded nonce (c0 81 80).
-        Assert.That(tx.FrameCalldataStats, Is.EqualTo((0, 3)));
+        Assert.That(tx.FrameCalldataStats, Is.EqualTo((7, 1)));
     }
 
     [Test]

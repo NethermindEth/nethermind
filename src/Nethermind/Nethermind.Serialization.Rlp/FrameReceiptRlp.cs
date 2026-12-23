@@ -83,16 +83,16 @@ public static class FrameReceiptRlp
     /// <exception cref="RlpReaderException">The receipt is one no read path would take back.</exception>
     internal static int GetStoredExtensionLength(TxReceipt receipt, IRlpDecoder<LogEntry?> logDecoder)
     {
-        TxFrameReceipt[] frameReceipts = GuardEncodable(receipt);
-        return Rlp.LengthOf(receipt.Payer) + Rlp.LengthOfSequence(GetFramesLength(frameReceipts, logDecoder));
+        TxFrameReceipt[] frameReceipts = GuardEncodable(receipt, out Address payer);
+        return Rlp.LengthOf(payer) + Rlp.LengthOfSequence(GetFramesLength(frameReceipts, logDecoder));
     }
 
     /// <summary>Writes a stored receipt's trailing <c>[payer, frames]</c> extension.</summary>
     /// <exception cref="RlpReaderException">The receipt is one no read path would take back.</exception>
     internal static void EncodeStoredExtension(ref RlpWriter writer, TxReceipt receipt, IRlpDecoder<LogEntry?> logDecoder)
     {
-        TxFrameReceipt[] frameReceipts = GuardEncodable(receipt);
-        writer.Encode(receipt.Payer);
+        TxFrameReceipt[] frameReceipts = GuardEncodable(receipt, out Address payer);
+        writer.Encode(payer);
         EncodeFrames(ref writer, frameReceipts, logDecoder);
     }
 
@@ -102,12 +102,9 @@ public static class FrameReceiptRlp
     /// bytes to migrate it. Refusing on the way in keeps a row already on disk readable.</remarks>
     /// <returns>The receipt's frame receipts, once they are known to be encodable.</returns>
     /// <exception cref="RlpReaderException">The receipt is one no read path would take back.</exception>
-    private static TxFrameReceipt[] GuardEncodable(TxReceipt receipt)
+    internal static TxFrameReceipt[] GuardEncodable(TxReceipt receipt, out Address payer)
     {
-        if (receipt.Payer is null)
-        {
-            ThrowMissingPayer();
-        }
+        payer = receipt.Payer ?? throw new RlpReaderException("Frame transaction receipt carries no payer");
 
         TxFrameReceipt[] frameReceipts = receipt.FrameReceipts ?? [];
         if (frameReceipts.Length == 0)
@@ -151,9 +148,9 @@ public static class FrameReceiptRlp
     /// <exception cref="RlpReaderException">The receipt is one no read path would take back.</exception>
     public static int GetPayloadLength(TxReceipt receipt, out int framesLength)
     {
-        framesLength = GetFramesLength(GuardEncodable(receipt), LogEntryDecoder.Instance);
+        framesLength = GetFramesLength(GuardEncodable(receipt, out Address payer), LogEntryDecoder.Instance);
         return Rlp.LengthOf(receipt.GasUsedTotal)
-               + Rlp.LengthOf(receipt.Payer)
+               + Rlp.LengthOf(payer)
                + Rlp.LengthOfSequence(framesLength);
     }
 
@@ -161,9 +158,9 @@ public static class FrameReceiptRlp
     /// <exception cref="RlpReaderException">The receipt is one no read path would take back.</exception>
     public static void EncodePayload(ref RlpWriter writer, TxReceipt receipt, int framesLength)
     {
-        TxFrameReceipt[] frameReceipts = GuardEncodable(receipt);
+        TxFrameReceipt[] frameReceipts = GuardEncodable(receipt, out Address payer);
         writer.Encode(receipt.GasUsedTotal);
-        writer.Encode(receipt.Payer);
+        writer.Encode(payer);
         EncodeFrames(ref writer, frameReceipts, LogEntryDecoder.Instance, framesLength);
     }
 
@@ -249,10 +246,6 @@ public static class FrameReceiptRlp
     [DoesNotReturn, StackTraceHidden]
     private static void ThrowUnknownFrameStatus(byte status)
         => throw new RlpReaderException($"Frame receipt status {status} is not one of failure, success or skipped");
-
-    [DoesNotReturn, StackTraceHidden]
-    private static void ThrowMissingPayer()
-        => throw new RlpReaderException("Frame transaction receipt carries no payer");
 
     [DoesNotReturn, StackTraceHidden]
     private static void ThrowEmptyFrameReceipts()

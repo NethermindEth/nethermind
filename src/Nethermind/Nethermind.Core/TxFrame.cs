@@ -4,7 +4,6 @@
 using System;
 using System.Diagnostics.CodeAnalysis;
 using Nethermind.Core.Crypto;
-using Nethermind.Core.Extensions;
 using Nethermind.Int256;
 
 namespace Nethermind.Core;
@@ -65,10 +64,6 @@ public enum FrameFlags : byte
 
     /// <summary>Ties the frame to the batch it opens or continues: any member failing unrolls them all.</summary>
     AtomicBatch = 0x4,
-
-    /// <summary>EIP-8141 <c>ELIDED_FLAG</c>: marks a proof frame whose proof is elided in the signature hash preimage.
-    /// Valid with no mode, so a transaction that sets it is invalid.</summary>
-    ElidedProof = 0x40,
 }
 
 /// <summary>
@@ -117,7 +112,7 @@ public class TxFrame(FrameMode mode, FrameFlags flags, Address? target, ulong ex
     /// and <see cref="IsAtomicBatch"/> rather than directly.</summary>
     public FrameFlags Flags { get; } = flags;
 
-    /// <summary>Null resolves to the transaction sender during execution.</summary>
+    /// <summary>A null target in memory resolves to the transaction sender for hashing, encoding and execution.</summary>
     public Address? Target { get; } = target;
 
     /// <summary>EIP-8141 <c>limits.execution</c>: the frame's execution-gas budget.</summary>
@@ -146,27 +141,6 @@ public class TxFrame(FrameMode mode, FrameFlags flags, Address? target, ulong ex
 
     /// <summary>Whether the frame runs in a read-only context.</summary>
     public bool IsStatic => Mode is FrameMode.Verify or FrameMode.Assert or FrameMode.Proof;
-
-    /// <summary><c>len(rlp(frame))</c>: the length of the frame as encoded in the transaction payload.</summary>
-    public int EncodedLength => RlpSequenceLength(
-        RlpIntegerLength((ulong)Mode)
-        + RlpIntegerLength((ulong)Flags)
-        + (Target is null ? 1 : 1 + Address.Size)
-        + RlpSequenceLength(RlpIntegerLength(ExecutionGasLimit) + RlpIntegerLength(StateGasLimit))
-        + RlpIntegerLength(Value)
-        + RlpByteStringLength(Data.Span));
-
-    private static int RlpIntegerLength(ulong value) => value < 0x80 ? 1 : 1 + sizeof(ulong) - Bytes.LeadingZeroBytes(value);
-
-    private static int RlpIntegerLength(in UInt256 value) => value.IsUint64 ? RlpIntegerLength(value.u0) : 1 + (value.BitLen + 7) / 8;
-
-    private static int RlpByteStringLength(ReadOnlySpan<byte> data) =>
-        data.Length == 1 && data[0] < 0x80 ? 1 : RlpPrefixLength(data.Length) + data.Length;
-
-    private static int RlpSequenceLength(int contentLength) => RlpPrefixLength(contentLength) + contentLength;
-
-    private static int RlpPrefixLength(int contentLength) =>
-        contentLength < 56 ? 1 : 1 + sizeof(ulong) - Bytes.LeadingZeroBytes((ulong)contentLength);
 
     /// <summary>EIP-8141 <c>claim_length</c>: the length of the claim at the head of <paramref name="data"/>, if its <c>k</c>
     /// and <c>m</c> lie in 32 to 64 and <paramref name="data"/> holds both fields.</summary>
@@ -210,7 +184,7 @@ public class TxFrame(FrameMode mode, FrameFlags flags, Address? target, ulong ex
 
     private Hash256? _proofDigest;
 
-    /// <summary>The Keccak-256 hash of <see cref="Proof"/>, which the transaction hash commits to and verdict caches key on.</summary>
+    /// <summary>The Keccak-256 hash of <see cref="Proof"/> used by the verifier's verdict cache.</summary>
     /// <remarks>Computed on first read and kept, which is sound as <see cref="Data"/> is immutable. Held by reference, so a
     /// racing first read only stores the same value again and no reader sees a torn one.</remarks>
     public Hash256 ProofDigest => _proofDigest ??= Keccak.Compute(Proof.Span);

@@ -55,33 +55,34 @@ public class FrameGasEstimatorTests
         AssertFills(static _ => (16_763_741UL, 0UL), errorMargin: 150, frameCount: 1);
 
     [Test]
-    public void EstimateFrameGas_CapFittingTheNeedButNotTheNextEncodingLength_Fills([Values(127UL, 255UL)] ulong need, [Values] bool capInHeader)
+    public void EstimateFrameGas_LongerRlpExecutionLimitFitsTheSameFloor([Values(128UL, 256UL)] ulong need, [Values] bool capInHeader)
     {
-        Result<TxFrame[]> result = EstimateSingleExecutionFrame(need, capFittingExecution: need, errorMargin: 150, capInHeader, out _);
+        Result<TxFrame[]> result = EstimateSingleExecutionFrame(need, capFittingExecution: need - 1, errorMargin: 150, capInHeader, out _);
 
         Assert.That(result.IsError, Is.False, result.Error);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(result.Data![0].ExecutionGasLimit, Is.EqualTo(need));
+            Assert.That(result.Data[0].ExecutionGasLimit, Is.InRange(need, need + need * 150 / 10_000));
             Assert.That(result.Data[0].StateGasLimit, Is.Zero);
         }
     }
 
     [Test]
-    public void EstimateFrameGas_NeedAboveTheEncodingBoundaryTheCapFits_FailsWithoutProbingBelowTheNeed([Values] bool capInHeader)
+    public void EstimateFrameGas_CapLimitsTheMarginWithoutProbingBelowTheNeed([Values] bool capInHeader)
     {
-        Result<TxFrame[]> result = EstimateSingleExecutionFrame(need: 130, capFittingExecution: 127, errorMargin: 500, capInHeader,
+        Result<TxFrame[]> result = EstimateSingleExecutionFrame(need: 65_000, capFittingExecution: 65_535, errorMargin: 500, capInHeader,
             out FixedNeedProcessor processor);
 
+        Assert.That(result.IsError, Is.False, result.Error);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(result.Error, Is.EqualTo(GasEstimator.CannotEstimateGasExceeded));
-            Assert.That(processor.LowestExecutionLimit, Is.GreaterThanOrEqualTo(130));
+            Assert.That(result.Data[0].ExecutionGasLimit, Is.InRange(65_000UL, 65_535UL));
+            Assert.That(processor.LowestExecutionLimit, Is.GreaterThanOrEqualTo(65_000UL));
         }
     }
 
     [Test]
-    public void EstimateFrameGas_LoweringOnlyTheLaterFrameFitsTheCap_KeepsTheEarlierFrameAtItsFilledLimit()
+    public void EstimateFrameGas_StateRoomBoundByFloor_KeepsTheEarlierFrameAtItsFilledLimit()
     {
         FixedNeedProcessor processor = new(static i => i == 0 ? (127UL, 0UL) : (0UL, 65_535UL), usedBelowNeed: (0, 1_000));
         GasEstimator estimator = new(processor, Substitute.For<IReadOnlyStateProvider>());
@@ -102,25 +103,29 @@ public class FrameGasEstimatorTests
     }
 
     [Test]
-    public void EstimateFrameGas_StateNeedAboveTheEncodingBoundaryTheCapFits_FailsWithoutProbingBelowTheNeed()
+    public void EstimateFrameGas_StateNeedExceedsRoomAboveFloor_FailsAtTheLimit()
     {
         Result<TxFrame[]> result = EstimateSingleFrame(executionNeed: 0, stateNeed: 256, capFittingExecution: 0, capFittingState: 255,
             fillExecution: false, errorMargin: 150, out FixedNeedProcessor processor);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(result.Error, Is.EqualTo(GasEstimator.CannotEstimateGasExceeded));
-            Assert.That(processor.LowestStateLimit, Is.GreaterThanOrEqualTo(256));
+            Assert.That(result.Error, Is.EqualTo("frame 0 failed: OutOfGas"));
+            Assert.That(processor.LowestStateLimit, Is.EqualTo(255UL));
         }
     }
 
     [Test]
-    public void EstimateFrameGas_LoweringBelowTheNeedTheMeasuredUseUnderstates_FailsWithTheCapError()
+    public void EstimateFrameGas_MeasuredUseUnderstatesNeed_FitsLongerExecutionLimitUnderFloor()
     {
         Result<TxFrame[]> result = EstimateSingleFrame(executionNeed: 65_600, stateNeed: 0, capFittingExecution: 65_535, capFittingState: 0,
             fillExecution: true, errorMargin: 150, out _, dataLength: 2_000, executionUsedBelowNeed: 1_000);
 
-        Assert.That(result.Error, Is.EqualTo(GasEstimator.CannotEstimateGasExceeded));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.IsError, Is.False, result.Error);
+            Assert.That(result.Data?[0].ExecutionGasLimit, Is.GreaterThanOrEqualTo(65_600UL));
+        }
     }
 
     [Test]
@@ -141,7 +146,7 @@ public class FrameGasEstimatorTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.IsError, Is.False, result.Error);
-            Assert.That(result.Data!.Select(static frame => frame.ExecutionGasLimit), Is.EqualTo(new[] { 130UL, 127UL }));
+            Assert.That(result.Data?.Select(static frame => frame.ExecutionGasLimit), Is.EqualTo(new[] { 130UL, 130UL }));
         }
     }
 

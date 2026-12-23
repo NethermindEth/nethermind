@@ -47,7 +47,7 @@ public sealed class MempoolTxDecoder(TxDecoder txDecoder) : RlpDecoder<MempoolTr
 
         Transaction? decoded = null;
         txDecoder.DecodeTransaction(txType, payload, ref wrapperItems, ref decoded, rlpBehaviors | RlpBehaviors.ExcludeHashes, default);
-        Transaction decodedTransaction = decoded!;
+        Transaction decodedTransaction = decoded ?? throw new RlpReaderException("Expected a transaction in the sidecar wrapper.");
         // A frame tx travels in the wrapper only when it carries blobs; refuse any other before it gets a hash.
         if (txType is TxType.FrameTx && !decodedTransaction.CarriesBlobs) ThrowUnexpectedSidecar(txType);
 
@@ -62,7 +62,7 @@ public sealed class MempoolTxDecoder(TxDecoder txDecoder) : RlpDecoder<MempoolTr
         if ((rlpBehaviors & RlpBehaviors.ExcludeHashes) == 0)
         {
             // The type byte and the payload are not contiguous here, so the hash cannot be deferred over one span.
-            if (txType == TxType.FrameTx) FrameTxHash.SetHashes(decodedTransaction, NetworkPayloadFormHash.Calculate(txType, payload));
+            if (txType == TxType.FrameTx) FrameTxHash.SetHashes(decodedTransaction);
             else decodedTransaction.Hash = NetworkPayloadFormHash.Calculate(txType, payload);
         }
 
@@ -136,7 +136,7 @@ public sealed class MempoolTxDecoder(TxDecoder txDecoder) : RlpDecoder<MempoolTr
         }
         else
         {
-            FrameTxDecoder.EncodePayload(transaction, ref writer, elideProofs: false);
+            FrameTxDecoder.EncodePayload(transaction, ref writer);
         }
 
         writer.EndSequence(payloadSequence);
@@ -165,7 +165,7 @@ public sealed class MempoolTxDecoder(TxDecoder txDecoder) : RlpDecoder<MempoolTr
     private static int GetPayloadContentLength(Transaction transaction) => transaction.Type switch
     {
         TxType.Blob => BlobTxDecoder.GetContentLength(transaction, forSigning: false),
-        TxType.FrameTx when transaction.CarriesBlobs => FrameTxDecoder.GetContentLength(transaction, forSigning: false),
+        TxType.FrameTx when transaction.CarriesBlobs => FrameTxDecoder.GetContentLength(transaction),
         _ => ThrowUnexpectedSidecar(transaction.Type)
     };
 

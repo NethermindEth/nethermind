@@ -121,12 +121,14 @@ public class FrameTxBlockProductionPickerTests
         Assert.That(args.Action, Is.EqualTo(expectedAction));
     }
 
-    /// <remarks>21,000 is the smallest an ordinary transaction can be, not the smallest a block can still fit:
-    /// an EIP-8141 frame transaction reserves from its own 12,000 intrinsic cost.</remarks>
     [TestCase(20_000UL, BlockProcessor.TxAction.Add, null,
         TestName = "A frame transaction reserving below the legacy floor is still selected")]
+    [TestCase(16_480UL, BlockProcessor.TxAction.Add, null,
+        TestName = "A frame transaction fits at the one-frame floor")]
+    [TestCase(16_479UL, BlockProcessor.TxAction.Skip, "Not enough execution gas in block, gas limit 16480 > 16479",
+        TestName = "Below the one-frame floor the picker skips the transaction and keeps looking")]
     [TestCase((ulong)Eip8141Constants.IntrinsicGasCost - 1, BlockProcessor.TxAction.Stop, "Block full",
-        TestName = "Below the smallest frame transaction the enumeration stops")]
+        TestName = "Below the frame intrinsic cost the enumeration stops")]
     public void Selection_does_not_stop_at_the_legacy_intrinsic_floor(
         ulong gasRemaining,
         BlockProcessor.TxAction expectedAction,

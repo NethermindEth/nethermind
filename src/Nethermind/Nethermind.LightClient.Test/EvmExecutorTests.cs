@@ -71,15 +71,7 @@ public class EvmExecutorTests
         transaction.Nonce = scenario == "nonce" ? 41UL : 42UL;
         if (scenario == "proof")
         {
-            // A secp256k1 claim by the sender over the signature hash, with a zeroed signature that does not prove it.
-            byte[] proof = new byte[TxFrame.MinClaimLength + Eip8141Constants.Secp256k1ProofLength];
-            proof[0] = TxFrame.MinClaimFieldLength;
-            proof[1] = TxFrame.MinClaimFieldLength;
-            Contract.Bytes.CopyTo(proof.AsSpan(TxFrame.ClaimHeaderLength + Hash256.Size - Address.Size));
-            transaction.Frames = [new TxFrame(FrameMode.Proof, FrameFlags.None, Eip8141Constants.Secp256k1VerifierAddress,
-                Eip8038Constants.WarmAccess + Eip8141Constants.Secp256k1VerifierGasCost, 0, UInt256.Zero, proof), .. transaction.Frames!];
-            transaction.GasLimit = FrameTxValidation.TotalGasLimit(transaction.Frames);
-            transaction.FrameCalldataStats = FrameTxNonceCalldata.Measure(transaction);
+            AddSenderProof(transaction, 0);
         }
         if (scenario is "blob-valid" or "blob-fee")
         {
@@ -195,10 +187,18 @@ public class EvmExecutorTests
     }
 
     [Test]
-    public void Relay_serves_a_frame_transaction_by_its_full_hash()
+    public void Relay_serves_a_frame_transaction_by_its_full_hash([Values] bool replaceProof)
     {
         using BoundedTransactionRelay relay = new();
         Transaction transaction = CreateFrameSubmission();
+        if (replaceProof)
+        {
+            Transaction previous = CreateFrameSubmission();
+            AddSenderProof(previous, 1);
+            previous.Hash = previous.CalculateHash();
+            relay.AddVerified(new MempoolTransaction(previous, null) { PayerAddress = Contract });
+            AddSenderProof(transaction, 2);
+        }
         transaction.Hash = transaction.CalculateHash();
         ValueHash256 fullHash = FrameTxHash.GetFullHash(transaction).ValueHash256;
         relay.AddVerified(new MempoolTransaction(transaction, null) { PayerAddress = Contract });
@@ -337,6 +337,20 @@ public class EvmExecutorTests
                 Assert.That(source.StorageFetches, Is.GreaterThan(0));
             }
         }
+    }
+
+    private static void AddSenderProof(Transaction transaction, byte lastByte)
+    {
+        byte[] proof = new byte[TxFrame.MinClaimLength + Eip8141Constants.Secp256k1ProofLength];
+        proof[0] = TxFrame.MinClaimFieldLength;
+        proof[1] = TxFrame.MinClaimFieldLength;
+        Contract.Bytes.CopyTo(proof.AsSpan(TxFrame.ClaimHeaderLength + Hash256.Size - Address.Size));
+        proof[^1] = lastByte;
+        transaction.Frames = [new TxFrame(FrameMode.Proof, FrameFlags.None, Eip8141Constants.Secp256k1VerifierAddress,
+            Eip8038Constants.WarmAccess + Eip8141Constants.Secp256k1VerifierGasCost, 0, UInt256.Zero, proof),
+            .. transaction.Frames ?? throw new AssertionException("Missing sender frames")];
+        transaction.GasLimit = FrameTxValidation.TotalGasLimit(transaction.Frames);
+        transaction.FrameCalldataStats = FrameTxNonceCalldata.Measure(transaction);
     }
 
     private static Transaction CreateFrameSubmission(ulong executionGas = 200_000, ulong stateGas = 200_000, ReadOnlyMemory<byte> data = default)

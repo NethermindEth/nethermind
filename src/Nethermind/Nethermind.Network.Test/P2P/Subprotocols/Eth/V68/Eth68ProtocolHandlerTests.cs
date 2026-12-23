@@ -583,11 +583,17 @@ public class Eth68ProtocolHandlerTests
     }
 
     [Test]
-    public async Task should_serve_a_frame_tx_requested_by_its_full_hash()
+    public async Task should_serve_a_frame_tx_only_by_its_full_hash([Values] bool requestFullHash)
     {
         MempoolTransaction tx = new(BuildHashedFrameTx(), null);
         ValueHash256 fullHash = FrameTxHash.GetFullHash(tx.Transaction).ValueHash256;
-        _transactionPool.TryGetPendingTransaction(fullHash, out Arg.Any<MempoolTransaction>()).Returns(false);
+        ValueHash256 rpcHash = tx.Hash?.ValueHash256 ?? throw new AssertionException("Missing frame transaction hash");
+        _transactionPool.TryGetPendingTransaction(rpcHash, out Arg.Any<MempoolTransaction>())
+            .Returns(x =>
+            {
+                x[1] = tx;
+                return true;
+            });
         _transactionPool.TryGetPendingTransactionByFullHash(fullHash, out Arg.Any<MempoolTransaction>())
             .Returns(x =>
             {
@@ -595,10 +601,10 @@ public class Eth68ProtocolHandlerTests
                 return true;
             });
 
-        using GetPooledTransactionsMessage65 request = new(new ArrayPoolList<ValueHash256>(1) { fullHash });
+        using GetPooledTransactionsMessage65 request = new(new ArrayPoolList<ValueHash256>(1) { requestFullHash ? fullHash : rpcHash });
         using Eth65PooledTransactionsMessage response = await _handler.FulfillPooledTransactionsRequest(request, CancellationToken.None);
 
-        Assert.That(response.Transactions.Select(static served => served.Hash), Is.EqualTo(new[] { tx.Hash }));
+        Assert.That(response.Transactions, Is.EqualTo(requestFullHash ? new[] { tx } : Array.Empty<MempoolTransaction>()));
     }
 
     [Test]

@@ -95,8 +95,11 @@ public static class Eip8141Constants
 
     /// <summary>Whether a proof frame's proof is floor-priced at <see cref="ProofFloorGasPerByte"/>: its target is a
     /// protocol verifier EIP-8141 itself defines. An EIP that adds a verifier specifies its own rate.</summary>
-    public static bool IsProofFloorPriced(TxFrame frame) =>
-        frame.IsProof && (frame.Target == Secp256k1VerifierAddress || frame.Target == LeanSphincsVerifierAddress);
+    public static bool IsProofFloorPriced(TxFrame frame, Address? sender)
+    {
+        Address? target = frame.Target ?? sender;
+        return frame.IsProof && (target == Secp256k1VerifierAddress || target == LeanSphincsVerifierAddress);
+    }
 
     public static readonly Address ExpiryVerifierAddress = new("0x81413f0cF12e9b6a49B1D0439E081c577D57FfFf");
 

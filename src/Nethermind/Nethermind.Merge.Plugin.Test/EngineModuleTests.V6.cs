@@ -500,7 +500,7 @@ public partial class EngineModuleTests
         payload.Transactions = Enumerable.Repeat(transaction, (int)(chain.BlockTree.Head!.GasLimit / 5_000)).ToArray();
         payload.GasLimit = ulong.MaxValue;
         if (malformedAccessList) payload.BlockAccessList = [0xC1, 0x80];
-        payload.BlockHash = matchingHash ? payload.CalculateHashWithoutDecoding()! : TestItem.KeccakF;
+        payload.BlockHash = matchingHash ? payload.CalculateHashFromEncodedPayload()! : TestItem.KeccakF;
 
         ResultWrapper<PayloadStatusV1> response = await chain.EngineRpcModule.engine_newPayloadV5(payload, [], TestItem.KeccakE, []);
 

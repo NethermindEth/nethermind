@@ -5,8 +5,8 @@ using System;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Nethermind.Core;
-using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Int256;
 using Nethermind.Serialization.FluentRlp;
@@ -30,12 +30,12 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
     {
         try
         {
-            // The hash is not that of the encoding (EIP-8141 § Transaction Hash, EIPs#12974), so it is computed here instead.
+            // EIP-8141 derives both hashes from SSZ roots over the decoded fields.
             DecodeTransaction<Payload>(ref transaction, transactionSequence, ref reader, source, rlpBehaviors | RlpBehaviors.ExcludeHashes);
-            if ((rlpBehaviors & RlpBehaviors.ExcludeHashes) == 0) FrameTxHash.SetHashes(transaction!, TypedEncodingHash(transactionSequence));
+            if ((rlpBehaviors & RlpBehaviors.ExcludeHashes) == 0) FrameTxHash.SetHashes(transaction);
             else
             {
-                transaction!.FrameSigHash = null;
+                transaction.FrameSigHash = null;
                 transaction.FullHash = null;
             }
         }
@@ -43,14 +43,6 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
         {
             throw new RlpReaderException("RLP data is truncated: frame transaction payload is incomplete.", e);
         }
-    }
-
-    /// <summary>The full hash over the typed encoding just decoded, or <see langword="null"/> when the bytes are not that encoding alone.</summary>
-    private static Hash256? TypedEncodingHash(ReadOnlySpan<byte> transactionSequence)
-    {
-        if (transactionSequence.Length < 2 || transactionSequence[0] != (byte)TxType.FrameTx) return null;
-        RlpReader payload = new(transactionSequence[1..]);
-        return Keccak.Compute(transactionSequence[..(1 + payload.ReadEncodedItem<OffFlag>().Length)]);
     }
 
     [DoesNotReturn, StackTraceHidden]
@@ -107,30 +99,31 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
 
     public override void Encode(Transaction transaction, ref RlpWriter writer, RlpBehaviors rlpBehaviors = RlpBehaviors.None,
         bool forSigning = false, bool isEip155Enabled = false, ulong chainId = 0) =>
-        EncodeTransaction(transaction, ref writer, rlpBehaviors, forSigning);
+        EncodeTransaction(transaction, ref writer, rlpBehaviors);
 
     public override int GetLength(Transaction transaction, RlpBehaviors rlpBehaviors, bool forSigning = false, bool isEip155Enabled = false, ulong chainId = 0) =>
-        GetTransactionLength(transaction, rlpBehaviors, forSigning);
+        GetTransactionLength(transaction, rlpBehaviors);
 
-    internal static void EncodeTransaction(Transaction transaction, ref RlpWriter writer, RlpBehaviors rlpBehaviors, bool forSigning)
+    internal static void EncodeTransaction(Transaction transaction, ref RlpWriter writer, RlpBehaviors rlpBehaviors)
     {
-        int payloadContentLength = GetContentLength(transaction, forSigning);
+        int payloadContentLength = GetContentLength(transaction);
         StartTypedTransaction(ref writer, TxType.FrameTx, Rlp.LengthOfSequence(payloadContentLength), rlpBehaviors);
         RlpSequence sequence = writer.StartSequence(payloadContentLength);
-        EncodePayload(transaction, ref writer, elideProofs: forSigning);
+        EncodePayload(transaction, ref writer);
         writer.EndSequence(sequence);
     }
 
-    internal static int GetTransactionLength(Transaction transaction, RlpBehaviors rlpBehaviors, bool forSigning) =>
-        GetTypedTransactionLength(Rlp.LengthOfSequence(GetContentLength(transaction, forSigning)), rlpBehaviors);
+    internal static int GetTransactionLength(Transaction transaction, RlpBehaviors rlpBehaviors) =>
+        GetTypedTransactionLength(Rlp.LengthOfSequence(GetContentLength(transaction)), rlpBehaviors);
 
     /// <summary>Writes the payload fields, without their sequence prefix.</summary>
-    internal static void EncodePayload(Transaction transaction, ref RlpWriter writer, bool elideProofs)
+    internal static void EncodePayload(Transaction transaction, ref RlpWriter writer)
     {
         writer.Encode(transaction.ChainId ?? 0);
         FrameTxNonceCalldata.Encode(transaction, ref writer);
-        writer.Encode(transaction.SenderAddress);
-        TxFrameDecoder.Instance.EncodeArray(ref writer, transaction.Frames, elideProofs);
+        Address sender = transaction.SenderAddress ?? throw new RlpReaderException("A frame transaction requires a sender.");
+        writer.Encode(sender);
+        TxFrameDecoder.Instance.EncodeArray(ref writer, transaction.Frames, sender);
         RlpSequence fees = writer.StartSequence(GetFeesContentLength(transaction));
         writer.Encode(transaction.MaxFee);
         writer.Encode(transaction.GasPrice);
@@ -174,11 +167,11 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
     private static int GetFeesContentLength(Transaction transaction) =>
         Rlp.LengthOf(transaction.MaxFee) + Rlp.LengthOf(transaction.GasPrice);
 
-    internal static int GetContentLength(Transaction transaction, bool forSigning) =>
+    internal static int GetContentLength(Transaction transaction) =>
         Rlp.LengthOf(transaction.ChainId ?? 0)
         + FrameTxNonceCalldata.Length(transaction)
-        + Rlp.LengthOf(transaction.SenderAddress)
-        + TxFrameDecoder.Instance.GetArrayLength(transaction.Frames, elideProof: forSigning)
+        + Rlp.LengthOfAddressRlp
+        + TxFrameDecoder.Instance.GetLength(transaction.Frames)
         + Rlp.LengthOfSequence(GetFeesContentLength(transaction))
         + GetVersionedHashesLength(transaction.BlobVersionedHashes);
 
@@ -197,11 +190,8 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
 }
 
 /// <summary>
-/// <see href="https://eips.ethereum.org/EIPS/eip-8250">EIP-8250</see>'s <c>nonce_calldata</c> —
-/// <c>rlp(nonce_keys) || rlp(nonce_seq)</c>, the key sequence being empty on a plain-nonce transaction.
+/// Encodes EIP-8250 nonce fields on the wire and measures the fixed-width <c>nonce_calldata</c> used for gas pricing.
 /// </summary>
-/// <remarks>Shared by the payload encoder and the intrinsic-gas path, so the charge is priced off exactly the bytes
-/// the wire form carries.</remarks>
 public static class FrameTxNonceCalldata
 {
     private static readonly RlpLimit KeysCountLimit = RlpLimit.For<Transaction>(Eip8250Constants.MaxNonceKeys, nameof(Transaction.NonceKeys));
@@ -273,34 +263,21 @@ public static class FrameTxNonceCalldata
         return contentLength;
     }
 
-    /// <summary>Zero and non-zero byte counts of the priced part of what <see cref="Encode"/> writes,
-    /// measured off the encoded bytes so the EIP-8141 calldata charge cannot drift from the wire form.</summary>
-    /// <remarks>A non-empty key set with <see cref="Eip8250Constants.MaxNonceSeq"/> prices only the keys: the
-    /// single-use sequence is encoded and signed but exempt from data pricing.</remarks>
+    /// <summary>Counts zero and non-zero bytes in each 32-byte key and the 8-byte sequence, except for a single-use sequence.</summary>
     public static (int ZeroBytes, int NonZeroBytes) Measure(Transaction transaction)
     {
-        bool isSequencePriced = transaction.NonceKeys is not { Length: > 0 } || transaction.Nonce != Eip8250Constants.MaxNonceSeq;
-        int length = isSequencePriced ? Length(transaction) : KeysLength(transaction.NonceKeys!);
-        // A dynamic stackalloc turns an out-of-range length into an uncatchable stack overflow, and this is
-        // public: the keys can reach it from an RPC-built transaction the decoder never bounded.
-        ArgumentOutOfRangeException.ThrowIfNegative(length);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(length, MaxCalldataLength);
-        Span<byte> calldata = stackalloc byte[length];
-        RlpWriter writer = RlpWriter.ContentWriter(calldata);
-        if (isSequencePriced)
+        ReadOnlySpan<UInt256> keys = transaction.NonceKeys;
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(keys.Length, Eip8250Constants.MaxNonceKeys);
+        ReadOnlySpan<byte> keyBytes = MemoryMarshal.AsBytes(keys);
+        int length = keyBytes.Length;
+        int zeros = keyBytes.CountZeros();
+        ulong nonce = transaction.Nonce;
+        if (keys.IsEmpty || nonce != Eip8250Constants.MaxNonceSeq)
         {
-            Encode(transaction, ref writer);
-        }
-        else
-        {
-            EncodeKeys(transaction.NonceKeys!, ref writer);
+            length += sizeof(ulong);
+            zeros += MemoryMarshal.AsBytes(new ReadOnlySpan<ulong>(in nonce)).CountZeros();
         }
 
-        int zeros = calldata.CountZeros();
         return (zeros, length - zeros);
     }
-
-    /// <summary>Upper bound on <c>nonce_calldata</c>: a full set of 32-byte keys (33 bytes each) behind a three-byte
-    /// long-form sequence header, plus a nine-byte sequence number.</summary>
-    private const int MaxCalldataLength = 3 + Eip8250Constants.MaxNonceKeys * 33 + 9;
 }
