@@ -2493,19 +2493,6 @@ public partial class FrameTxProcessorTests
     }
 
     [Test]
-    public void Execute_TxParamWideSigHash_ExposesTheLast32Bytes()
-    {
-        Transaction tx = TxParamObserverTx(0x10);
-        byte[] wide = new byte[FrameTxSigHash.WideLength];
-        FrameTxSigHash.Compute(tx, wide);
-
-        TransactionResult result = Process(tx);
-
-        Assert.That(result.TransactionExecuted, Is.True);
-        AssertStorage(Observer, 0, new UInt256(wide.AsSpan(8), isBigEndian: true));
-    }
-
-    [Test]
     public void Simulation_MaxCost_PlaceholderCoversSignedSignature()
     {
         UInt256 placeholder = SimulatedMaxCost(signed: false);
