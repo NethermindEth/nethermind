@@ -696,16 +696,12 @@ public class ReceiptsSyncFeedTests
     public async Task Prepares_the_same_receipt_batch_after_a_transient_body_read_failure()
     {
         LoadScenario(_1024BodiesWithOneTxEach);
-        Hash256? firstRequestedHash = null;
+        int reads = 0;
         _blockStore.GetOwnedRlp(Arg.Any<ulong>(), Arg.Any<Hash256>())
             .Returns(call =>
             {
                 Hash256 hash = call.Arg<Hash256>();
-                if (firstRequestedHash is null)
-                {
-                    firstRequestedHash = hash;
-                    throw new InvalidOperationException("Body read failed");
-                }
+                if (Interlocked.Increment(ref reads) == 1) throw new InvalidOperationException("Body read failed");
 
                 return _1024BodiesWithOneTxEach.BlocksByHash.TryGetValue(hash, out Block? block)
                     ? new ArrayMemoryManager(BlockDecoder.Encode(block))
@@ -721,10 +717,46 @@ public class ReceiptsSyncFeedTests
         Assert.That(retry, Is.Not.Null);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(retry!.Infos[0]?.BlockHash, Is.EqualTo(firstRequestedHash));
+            Assert.That(retry!.Infos[0]?.BlockHash, Is.EqualTo(_1024BodiesWithOneTxEach.Blocks[^1]!.Hash));
             Assert.That(retry.ExpectedReceiptCounts.ToArray(), Is.All.EqualTo(1));
         }
         _blockTree.DidNotReceiveWithAnyArgs().FindBlock(default!, default, default);
+    }
+
+    [Test]
+    public async Task Expects_the_receipt_count_of_each_block()
+    {
+        LoadScenario(_64BodiesWithOneTxEach);
+        _blockStore.GetOwnedRlp(Arg.Any<ulong>(), Arg.Any<Hash256>())
+            .Returns(static call => new ArrayMemoryManager(BlockDecoder.Encode(
+                Build.A.Block.WithTransactions(TxCount(call.Arg<ulong>()), _specProvider).TestObject)));
+
+        using ReceiptsSyncBatch? batch = await _feed.PrepareRequest();
+
+        int[] expected = [.. batch!.Infos.Where(static info => info is not null).Select(static info => TxCount(info!.BlockNumber))];
+        Assert.That(batch.ExpectedReceiptCounts.ToArray(), Is.EqualTo(expected));
+
+        static int TxCount(ulong blockNumber) => (int)(blockNumber % 5);
+    }
+
+    [Test]
+    public async Task Reads_the_bodies_of_a_receipt_batch_concurrently()
+    {
+        const int concurrent = 4;
+        LoadScenario(_1024BodiesWithOneTxEach);
+        using CountdownEvent allReading = new(concurrent);
+        int reads = 0, overlapped = 0;
+        _blockStore.GetOwnedRlp(Arg.Any<ulong>(), Arg.Any<Hash256>())
+            .Returns(call =>
+            {
+                if (Interlocked.Increment(ref reads) <= concurrent) allReading.Signal();
+                if (allReading.Wait(TimeSpan.FromSeconds(10))) Interlocked.Increment(ref overlapped);
+                return new ArrayMemoryManager(BlockDecoder.Encode(_1024BodiesWithOneTxEach.BlocksByHash[call.Arg<Hash256>()]));
+            });
+
+        using ReceiptsSyncBatch? batch = await _feed.PrepareRequest();
+
+        Assert.That(overlapped, Is.EqualTo(batch!.Infos.Length));
     }
 
     [Test]
@@ -732,25 +764,24 @@ public class ReceiptsSyncFeedTests
     {
         LoadScenario(_1024BodiesWithOneTxEach);
         using CancellationTokenSource cancellation = new();
-        Hash256? firstRequestedHash = null;
         int reads = 0;
         _blockStore.GetOwnedRlp(Arg.Any<ulong>(), Arg.Any<Hash256>())
             .Returns(call =>
             {
                 Hash256 hash = call.Arg<Hash256>();
-                firstRequestedHash ??= hash;
-                if (reads++ == 0) cancellation.Cancel();
+                Interlocked.Increment(ref reads);
+                cancellation.Cancel();
                 return _1024BodiesWithOneTxEach.BlocksByHash.TryGetValue(hash, out Block? block)
                     ? new ArrayMemoryManager(BlockDecoder.Encode(block))
                     : null;
             });
 
         Assert.That(async () => await _feed.PrepareRequest(cancellation.Token), Throws.InstanceOf<OperationCanceledException>());
-        Assert.That(reads, Is.EqualTo(1));
+        Assert.That(reads, Is.LessThanOrEqualTo(ReceiptsSyncFeed.BodyReadConcurrency));
 
         using ReceiptsSyncBatch? retry = await _feed.PrepareRequest();
         Assert.That(retry, Is.Not.Null);
-        Assert.That(retry!.Infos[0]?.BlockHash, Is.EqualTo(firstRequestedHash));
+        Assert.That(retry!.Infos[0]?.BlockHash, Is.EqualTo(_1024BodiesWithOneTxEach.Blocks[^1]!.Hash));
     }
 
     [Test]
