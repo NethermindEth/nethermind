@@ -25,7 +25,7 @@ public class GeneralCryptoTests
     private static string Root(bool kzg) => TestFixtureDownloader.EnsureDownloaded("ConsensusGeneral", SszConsensusTestLoader.ArchiveUrlTemplate,
         kzg ? "v1.6.1" : ConsensusSpecArchive.Version, "general.tar.gz",
         path => path.StartsWith(kzg ? "tests/general/fulu/kzg/" : "tests/general/altair/bls/", StringComparison.Ordinal),
-        kzg ? "fulu-kzg" : "altair-bls", kzg ? "87898ba7a3fa16bc66b08c88b4ccab008833a517a7602cf421c6ce79734e07e9" : "c4f395f71f606c28093500e32067990e430cc73a2277be6f3bf5090adcce3f67");
+        kzg ? "fulu-kzg" : "altair-bls", kzg ? "87898ba7a3fa16bc66b08c88b4ccab008833a517a7602cf421c6ce79734e07e9" : "3bb36a4b261a117ef69367dce45b5f143125e5491b98317d8ce45ca364026f02");
 
     private static IEnumerable<TestCaseData> Cases(bool kzg)
     {
@@ -43,7 +43,7 @@ public class GeneralCryptoTests
     public void Every_crypto_handler_has_its_pinned_vectors()
     {
         using System.IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That(BlsCases().Count(), Is.EqualTo(20));
+        Assert.That(BlsCases().Count(), Is.EqualTo(21));
         Assert.That(KzgCases().GroupBy(test => test.Arguments[0]).ToDictionary(group => (string)group.Key!, group => group.Count()),
             Is.EquivalentTo(new Dictionary<string, int> { ["compute_cells"] = 11, ["compute_cells_and_kzg_proofs"] = 11, ["recover_cells_and_kzg_proofs"] = 18, ["verify_cell_kzg_proof_batch"] = 32 }));
     }

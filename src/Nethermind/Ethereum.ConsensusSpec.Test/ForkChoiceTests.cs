@@ -198,7 +198,6 @@ public class ForkChoiceTests
     private static void Run(ForkChoiceCase testCase)
     {
         FuluDriverSupport.RequireCompiledPreset(testCase.Preset);
-        ForkChoiceStepDriver.RequireSupportedFastConfirmationCase(testCase.CasePath);
 
         ForkChoiceStepDriver.Run(testCase.CasePath);
     }
