@@ -25,11 +25,11 @@ namespace Nethermind.Xdc.Test;
 
 internal class XdcTransactionProcessorTests
 {
-    private IXdcReleaseSpec _spec;
-    private ISpecProvider _specProvider;
+    private IXdcReleaseSpec _spec = null!;
+    private ISpecProvider _specProvider = null!;
     private IWorldState? _stateProvider;
-    private IDisposable _worldStateCloser;
-    private IMasternodeVotingContract _masternodeVotingContract;
+    private IDisposable _worldStateCloser = null!;
+    private IMasternodeVotingContract _masternodeVotingContract = null!;
     private TestXdcTransactionProcessor? _transactionProcessor;
 
     private static readonly UInt256 AccountBalance = 1.Ether;

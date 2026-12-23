@@ -52,7 +52,7 @@ namespace Nethermind.Db.Test
     [Parallelizable(ParallelScope.None)]
     public class DbOnTheRocksTests
     {
-        private RocksDbConfigFactory _rocksdbConfigFactory;
+        private RocksDbConfigFactory _rocksdbConfigFactory = null!;
         private DbConfig _dbConfig = new();
         string DbPath => Path.Combine("testdb", TestContext.CurrentContext.Test.ID);
 
@@ -1484,6 +1484,69 @@ namespace Nethermind.Db.Test
 
             using IDb afterAcknowledge = factory.CreateDb(settings);
             Assert.That(afterAcknowledge.WasRepairedOnOpen, Is.False);
+        }
+
+        // The second round checks that a repair reports only the files it moved itself, not those of an earlier one.
+        [Test]
+        public void Repair_logs_the_table_files_it_moved_to_lost()
+        {
+            string fullPath = DbOnTheRocks.GetFullDbPath(DbPath, DbPath);
+            string lost = Path.Join(fullPath, "lost");
+            DbSettings settings = GetRocksDbSettings(DbPath, "test");
+            string? earlierTable = null;
+            foreach (Hash256 key in new[] { TestItem.KeccakA, TestItem.KeccakB })
+            {
+                using (IDb db = new TestRocksDbFactory(_rocksdbConfigFactory, new DbConfig(), LimboLogs.Instance, DbPath, new RealFileSystem()).CreateDb(settings))
+                {
+                    db.Set(key, [1, 2, 3]);
+                    db.Flush();
+                }
+
+                string tablePath = Directory.GetFiles(fullPath, "*.sst").Single();
+                string table = Path.GetFileName(tablePath);
+                // Garble the whole table so repair cannot read it, like the flipped metaindex byte in #17142.
+                File.WriteAllBytes(tablePath, Enumerable.Repeat((byte)0xFF, (int)new FileInfo(tablePath).Length).ToArray());
+                File.WriteAllText(Path.Join(fullPath, "corrupt.marker"), "marker");
+
+                TestLogger logger = new();
+                using (IDb repaired = new TestRocksDbFactory(_rocksdbConfigFactory, new DbConfig(), new OneLoggerLogManager(new ILogger(logger)), DbPath, new RealFileSystem()).CreateDb(settings))
+                {
+                    string[] logs = logger.GetSnapshot();
+                    string allLogs = $"{Environment.NewLine}{string.Join(Environment.NewLine, logs)}";
+                    using (Assert.EnterMultipleScope())
+                    {
+                        Assert.That(File.Exists(Path.Join(lost, table)), Is.True, "RocksDB repair should move the unreadable table to lost/");
+                        Assert.That(repaired.Get(key), Is.Null, "the key in the dropped table should be gone");
+                        Assert.That(logs.Any(log => log.Contains(lost) && log.Contains(table) && log.Contains("Keys in the 1 table file(s) (.sst) may be missing")), Is.True,
+                            $"no log names {table} under {lost} with the lost table count:{allLogs}");
+                        if (earlierTable is not null)
+                            Assert.That(logs.Any(log => log.Contains(earlierTable)), Is.False, $"the second repair reported {earlierTable} of the first one again:{allLogs}");
+                    }
+                }
+
+                earlierTable = table;
+            }
+        }
+
+        [Test]
+        public void Refused_repaired_db_logs_the_way_forward_at_error()
+        {
+            string fullPath = DbOnTheRocks.GetFullDbPath(DbPath, DbPath);
+            DbSettings settings = GetRocksDbSettings(DbPath, "test");
+            settings.RefuseToOpenAfterRepair = true;
+            using (IDb db = new TestRocksDbFactory(_rocksdbConfigFactory, new DbConfig(), LimboLogs.Instance, DbPath, new RealFileSystem()).CreateDb(settings))
+            {
+                db.Set(TestItem.KeccakA, [1, 2, 3]);
+            }
+
+            File.WriteAllText(RocksDbInstance.RepairedMarkerPath(fullPath), "marker");
+            InterfaceLogger logger = Substitute.For<InterfaceLogger>();
+            logger.IsError.Returns(true);
+
+            Assert.That(() => new TestRocksDbFactory(_rocksdbConfigFactory, new DbConfig(), new OneLoggerLogManager(new ILogger(logger)), DbPath, new RealFileSystem()).CreateDb(settings),
+                Throws.TypeOf<InvalidConfigurationException>().With.Message.Contain("--force-resync"));
+            logger.Received(1).Error(Arg.Is<string>(message =>
+                message.Contains("--force-resync") && message.Contains(RocksDbInstance.RepairedMarkerPath(fullPath))), Arg.Any<Exception?>());
         }
 
         [Test]

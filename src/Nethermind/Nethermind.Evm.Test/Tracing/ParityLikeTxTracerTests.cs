@@ -46,7 +46,7 @@ public class ParityLikeTxTracerTests : VirtualMachineTestsBase
             else tracer.ReportStorageChange(new StorageCell(address, UInt256.Zero), before, after);
 
             ParityAccountStateChange account = tracer.BuildResult().StateChanges![address];
-            ParityStateChange<byte[]> change = code ? account.Code! : account.Storage![UInt256.Zero];
+            ParityStateChange<byte[]> change = (code ? account.Code! : account.Storage![UInt256.Zero])!;
             tracer.ReleaseRetainedData();
 
             using (Assert.EnterMultipleScope())
@@ -313,7 +313,7 @@ public class ParityLikeTxTracerTests : VirtualMachineTestsBase
         TraceDataBudget budget = new(limit);
         ParityLikeTxTracer tracer = new(block, tx, ParityTraceTypes.VmTrace) { DataBudget = budget };
         tracer.ReportAction(100000, UInt256.Zero, TestItem.AddressA, TestItem.AddressB, default, ExecutionType.TRANSACTION);
-        tracer.StartOperation(0, Instruction.MCOPY, 1000, default);
+        tracer.StartOperation(0, Instruction.MCOPY, 1000, default!);
         tracer.ReportMemoryChange(0, new byte[64]);
         tracer.ReportMemoryChange(64, new byte[32]);
         tracer.ReportActionEnd(1000, ReadOnlyMemory<byte>.Empty);
@@ -321,7 +321,7 @@ public class ParityLikeTxTracerTests : VirtualMachineTestsBase
         using (Assert.EnterMultipleScope())
         {
             Assert.That(budget.Used, Is.EqualTo(limit - 32));
-            Assert.That(tracer.BuildResult().VmTrace!.Operations.Single().Memory!.Offset, Is.EqualTo(64));
+            Assert.That(tracer.BuildResult().VmTrace!.Operations!.Single()!.Memory!.Offset, Is.EqualTo(64));
         }
     }
 
@@ -822,7 +822,7 @@ public class ParityLikeTxTracerTests : VirtualMachineTestsBase
 
         public override void CancelPendingFlush() { }
 
-        public override void Complete(Exception exception = null) { }
+        public override void Complete(Exception? exception = null) { }
 
         public override ValueTask<FlushResult> FlushAsync(CancellationToken cancellationToken = default)
         {
@@ -985,7 +985,7 @@ public class ParityLikeTxTracerTests : VirtualMachineTestsBase
             .Done;
 
         (ParityLikeTxTrace trace, _, _) = ExecuteAndTraceParityCall(code);
-        Assert.That(trace.Action.Result, Is.Null);
+        Assert.That(trace.Action!.Result, Is.Null);
     }
 
     // PUSH4 PUSH1 MSTORE (with one word of memory) PUSH1 PUSH1 REVERT: 3 + 3 + 6 + 3 + 3 = 18 gas.
@@ -1114,7 +1114,7 @@ public class ParityLikeTxTracerTests : VirtualMachineTestsBase
         (ParityLikeTxTrace trace, Block block, Transaction tx) = ExecuteAndTraceParityCall(code);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(trace.Action.From, Is.EqualTo(tx.SenderAddress), "from");
+            Assert.That(trace.Action!.From, Is.EqualTo(tx.SenderAddress), "from");
             Assert.That(trace.Action.To, Is.EqualTo(tx.To), "to");
             Assert.That(trace.BlockHash, Is.EqualTo(block.Hash), "hash");
             Assert.That(trace.BlockNumber, Is.EqualTo(block.Number), "number");
@@ -1155,7 +1155,7 @@ public class ParityLikeTxTracerTests : VirtualMachineTestsBase
             .PushData(SampleHexData1)
             .Done;
         (ParityLikeTxTrace trace, _, _) = ExecuteAndTraceParityCall(code);
-        Assert.That(trace.Action.TraceAddress, Is.SequenceEqualTo(Array.Empty<int>()));
+        Assert.That(trace.Action!.TraceAddress, Is.SequenceEqualTo(Array.Empty<int>()));
     }
 
     [Test]
@@ -1175,7 +1175,7 @@ public class ParityLikeTxTracerTests : VirtualMachineTestsBase
             .PushData(SampleHexData1)
             .Done;
         (ParityLikeTxTrace trace, _, _) = ExecuteAndTraceParityCall(code);
-        Assert.That(trace.Action.CallType, Is.EqualTo("call"));
+        Assert.That(trace.Action!.CallType, Is.EqualTo("call"));
     }
 
     [Test]
@@ -1187,7 +1187,7 @@ public class ParityLikeTxTracerTests : VirtualMachineTestsBase
             .ForInitOf(deployedCode)
             .Done;
         (ParityLikeTxTrace trace, _, _) = ExecuteInitAndTraceParityCall(initCode);
-        Assert.That(trace.Action.CallType, Is.EqualTo("create"));
+        Assert.That(trace.Action!.CallType, Is.EqualTo("create"));
     }
 
     [Test]
@@ -1197,7 +1197,7 @@ public class ParityLikeTxTracerTests : VirtualMachineTestsBase
             .PushData(SampleHexData1)
             .Done;
         (ParityLikeTxTrace trace, _, _) = ExecuteAndTraceParityCall(code);
-        Assert.That(trace.Action.Gas, Is.EqualTo(79000));
+        Assert.That(trace.Action!.Gas, Is.EqualTo(79000));
     }
 
     [Test]
@@ -1207,7 +1207,7 @@ public class ParityLikeTxTracerTests : VirtualMachineTestsBase
             .PushData(SampleHexData1)
             .Done;
         (ParityLikeTxTrace trace, _, _) = ExecuteAndTraceParityCall(code);
-        Assert.That(trace.Action.CallType, Is.EqualTo("call"));
+        Assert.That(trace.Action!.CallType, Is.EqualTo("call"));
     }
 
     [Test]
@@ -1217,7 +1217,7 @@ public class ParityLikeTxTracerTests : VirtualMachineTestsBase
             .PushData(SampleHexData1)
             .Done;
         (ParityLikeTxTrace trace, _, _) = ExecuteAndTraceParityCall(code);
-        Assert.That(trace.Action.From, Is.EqualTo(Sender));
+        Assert.That(trace.Action!.From, Is.EqualTo(Sender));
     }
 
     [Test]
@@ -1227,7 +1227,7 @@ public class ParityLikeTxTracerTests : VirtualMachineTestsBase
             .PushData(SampleHexData1)
             .Done;
         (ParityLikeTxTrace trace, _, _) = ExecuteAndTraceParityCall(code);
-        Assert.That(trace.Action.To, Is.EqualTo(Recipient));
+        Assert.That(trace.Action!.To, Is.EqualTo(Recipient));
     }
 
     [Test]
@@ -1240,7 +1240,7 @@ public class ParityLikeTxTracerTests : VirtualMachineTestsBase
         byte[] input = Bytes.FromHexString(SampleHexData2);
         UInt256 value = 1.Ether;
         (ParityLikeTxTrace trace, _, _) = ExecuteAndTraceParityCall(input, value, code);
-        Assert.That(trace.Action.Input, Is.SequenceEqualTo(input));
+        Assert.That(trace.Action!.Input, Is.SequenceEqualTo(input));
     }
 
     [Test]
@@ -1253,7 +1253,7 @@ public class ParityLikeTxTracerTests : VirtualMachineTestsBase
         byte[] input = Bytes.FromHexString(SampleHexData2);
         UInt256 value = 1.Ether;
         (ParityLikeTxTrace trace, _, _) = ExecuteAndTraceParityCall(input, value, code);
-        Assert.That(trace.Action.Value, Is.EqualTo(value));
+        Assert.That(trace.Action!.Value, Is.EqualTo(value));
     }
 
     [Test]
@@ -1263,7 +1263,7 @@ public class ParityLikeTxTracerTests : VirtualMachineTestsBase
             .PushData(SampleHexData1)
             .Done;
         (ParityLikeTxTrace trace, _, _) = ExecuteAndTraceParityCall(code);
-        Assert.That(trace.Action.Result.GasUsed, Is.EqualTo(3));
+        Assert.That(trace.Action!.Result!.GasUsed, Is.EqualTo(3));
     }
 
     [Test]
@@ -1276,7 +1276,7 @@ public class ParityLikeTxTracerTests : VirtualMachineTestsBase
             .Op(Instruction.RETURN)
             .Done;
         (ParityLikeTxTrace trace, _, _) = ExecuteAndTraceParityCall(code);
-        Assert.That(trace.Action.Result.Output, Is.EqualTo(Bytes.FromHexString(SampleHexData1.PadLeft(64, '0'))));
+        Assert.That(trace.Action!.Result!.Output, Is.EqualTo(Bytes.FromHexString(SampleHexData1.PadLeft(64, '0'))));
     }
 
     [Test]
@@ -1312,7 +1312,7 @@ public class ParityLikeTxTracerTests : VirtualMachineTestsBase
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(trace.Action.Subtraces.Count, Is.EqualTo(1), "root subtraces");
+            Assert.That(trace.Action!.Subtraces.Count, Is.EqualTo(1), "root subtraces");
             Assert.That(trace.Action.Subtraces[0].Subtraces.Count, Is.EqualTo(1), "[0] subtraces");
             Assert.That(trace.Action.Subtraces[0].TraceAddress, Is.SequenceEqualTo(new[] { 0 }), "[0] address");
             Assert.That(trace.Action.Subtraces[0].Subtraces[0].Subtraces.Count, Is.EqualTo(0), "[0, 0] subtraces");
@@ -1351,7 +1351,7 @@ public class ParityLikeTxTracerTests : VirtualMachineTestsBase
             1, // STOP
         };
 
-        Assert.That(trace.Action.Subtraces[0].CallType, Is.EqualTo("delegatecall"), "[0] type");
+        Assert.That(trace.Action!.Subtraces[0].CallType, Is.EqualTo("delegatecall"), "[0] type");
     }
 
 
@@ -1386,7 +1386,7 @@ public class ParityLikeTxTracerTests : VirtualMachineTestsBase
             1, // STOP
         };
 
-        Assert.That(trace.Action.Subtraces[0].CallType, Is.EqualTo("callcode"), "[0] type");
+        Assert.That(trace.Action!.Subtraces[0].CallType, Is.EqualTo("callcode"), "[0] type");
     }
 
     [Test]
@@ -1441,10 +1441,10 @@ public class ParityLikeTxTracerTests : VirtualMachineTestsBase
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(trace.Action.Subtraces.Count, Is.EqualTo(1), "subtraces count");
+            Assert.That(trace.Action!.Subtraces.Count, Is.EqualTo(1), "subtraces count");
             Assert.That(trace.Action.Subtraces[0].Error, Is.EqualTo("Insufficient balance for transfer"));
-            Assert.That(trace.VmTrace.Operations.Last().Cost, Is.EqualTo(59700));
-            Assert.That(trace.VmTrace.Operations.Last().Used, Is.EqualTo(71579));
+            Assert.That(trace.VmTrace!.Operations!.Last()!.Cost, Is.EqualTo(59700));
+            Assert.That(trace.VmTrace.Operations!.Last()!.Used, Is.EqualTo(71579));
         }
     }
 
@@ -1456,8 +1456,8 @@ public class ParityLikeTxTracerTests : VirtualMachineTestsBase
 
         ParityTraceAction rejected = trace.Action!.Subtraces[0];
         ParityTraceAction next = trace.Action.Subtraces[1];
-        ParityVmOperationTrace[] frameOperations = trace.VmTrace!.Operations
-            .Where(static operation => operation.Cost > GasCostOf.CallStipend).ToArray();
+        ParityVmOperationTrace?[] frameOperations = trace.VmTrace!.Operations!
+            .Where(static operation => operation!.Cost > GasCostOf.CallStipend).ToArray();
         using (Assert.EnterMultipleScope())
         {
             Assert.That(trace.Action.Subtraces, Has.Count.EqualTo(2), "root subtraces");
@@ -1470,12 +1470,12 @@ public class ParityLikeTxTracerTests : VirtualMachineTestsBase
             Assert.That(rejected.From, Is.EqualTo(TestItem.AddressB), "[0] from");
             // A creation would have received all but 1/64 of the gas left after its own cost, which returns at once.
             Assert.That(rejected.Gas, Is.EqualTo(isCreate
-                ? frameOperations[0].Used - frameOperations[0].Used / 64
+                ? frameOperations[0]!.Used - frameOperations[0]!.Used / 64
                 : 50000UL + GasCostOf.CallStipend), "[0] gas");
             Assert.That(next.Error, Is.Null, "[1] error");
             Assert.That(next.Result, Is.Not.Null, "[1] result");
             Assert.That(next.TraceAddress, Is.SequenceEqualTo(new[] { 1 }), "[1] address");
-            Assert.That(frameOperations.Select(static operation => operation.Sub is not null), Is.EqualTo(new[] { false, true }), "vmTrace subs");
+            Assert.That(frameOperations.Select(static operation => operation!.Sub is not null), Is.EqualTo(new[] { false, true }), "vmTrace subs");
         }
     }
 
@@ -1547,19 +1547,19 @@ public class ParityLikeTxTracerTests : VirtualMachineTestsBase
         }
 
         ParityVmTrace deepestVmTrace = trace.VmTrace!;
-        while (deepestVmTrace.Operations.FirstOrDefault(static operation => operation.Sub is not null) is { } entered)
+        while (deepestVmTrace.Operations!.FirstOrDefault(static operation => operation!.Sub is not null) is { } entered)
         {
             deepestVmTrace = entered.Sub!;
         }
 
-        ParityVmOperationTrace create = deepestVmTrace.Operations.Single(static operation => operation.Pc == 58);
+        ParityVmOperationTrace create = deepestVmTrace.Operations!.Single(static operation => operation!.Pc == 58)!;
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(deepest.TraceAddress.Length, Is.EqualTo(VirtualMachineStatics.MaxCallDepth), "deepest frame depth");
             // Like one that entered its frame, the zero-value precompile call is left out and takes no trace address.
             Assert.That(deepest.Subtraces.Select(static action => action.Type), Is.EqualTo(new[] { "call", "call", "create" }), "attempts");
-            Assert.That(deepest.Subtraces.Select(static action => action.TraceAddress.ToArray()[^1]), Is.EqualTo(new[] { 0, 1, 2 }), "indices");
+            Assert.That(deepest.Subtraces.Select(static action => action.TraceAddress.ToArray()![^1]), Is.EqualTo(new[] { 0, 1, 2 }), "indices");
             Assert.That(deepest.Subtraces.Select(static action => action.Error), Is.All.EqualTo("Max call depth exceeded"), "errors");
             Assert.That(deepest.Subtraces.Select(static action => action.Result), Is.All.Null, "results");
             Assert.That(deepest.Subtraces.Select(static action => action.Subtraces.Count), Is.All.Zero, "subtraces");
@@ -1568,7 +1568,7 @@ public class ParityLikeTxTracerTests : VirtualMachineTestsBase
             // Before EIP-150 a creation would have received all the gas left after its own cost.
             Assert.That(deepest.Subtraces[2].Gas, Is.EqualTo(create.Used), "create gas");
             // A failed precheck pushes 0 and execution continues, so none of the attempts halts.
-            Assert.That(deepestVmTrace.Operations.Select(static operation => operation.Halted), Is.All.False, "halted operations");
+            Assert.That(deepestVmTrace.Operations!.Select(static operation => operation!.Halted), Is.All.False, "halted operations");
         }
     }
 
@@ -1691,9 +1691,9 @@ public class ParityLikeTxTracerTests : VirtualMachineTestsBase
         {
             ParityLikeTxTracer tracer = new(block, transaction, ParityTraceTypes.Trace | ParityTraceTypes.VmTrace);
             _processor.Execute(transaction, context, tracer);
-            foreach (ParityVmOperationTrace operation in tracer.BuildResult().VmTrace!.Operations)
+            foreach (ParityVmOperationTrace operation in tracer.BuildResult().VmTrace!.Operations!)
             {
-                operations.Add((operation.Pc, operation.Cost, operation.Used, operation.Sub is not null, operation.Push?.Length ?? 0));
+                operations.Add((operation!.Pc, operation.Cost, operation.Used, operation.Sub is not null, operation.Push?.Length ?? 0));
             }
 
             return operations;
@@ -1732,9 +1732,9 @@ public class ParityLikeTxTracerTests : VirtualMachineTestsBase
     {
         (ParityLikeTxTrace trace, _, _) = ExecuteAndTraceParityCall(code);
         List<(ulong, bool, int)> operations = [];
-        foreach (ParityVmOperationTrace operation in trace.VmTrace.Operations)
+        foreach (ParityVmOperationTrace operation in trace.VmTrace!.Operations!)
         {
-            operations.Add((operation.Cost, operation.Sub is not null, operation.Push?.Length ?? 0));
+            operations.Add((operation!.Cost, operation.Sub is not null, operation.Push?.Length ?? 0));
         }
 
         return operations;
@@ -1971,7 +1971,7 @@ public class ParityLikeTxTracerTests : VirtualMachineTestsBase
         using CompositeTxTracer composite = new(tracer, new RefundTracer());
         _processor.Execute(transaction, new BlockExecutionContext(block.Header, Spec), composite);
 
-        ParityVmOperationTrace call = tracer.BuildResult().VmTrace.Operations.Single(op => op.Pc == code.Length - 2);
+        ParityVmOperationTrace call = tracer.BuildResult().VmTrace!.Operations!.Single(op => op!.Pc == code.Length - 2)!;
         Assert.That(call.Memory, Is.Null);
     }
 
@@ -2061,7 +2061,7 @@ public class ParityLikeTxTracerTests : VirtualMachineTestsBase
             .Done;
 
         (ParityLikeTxTrace trace, _, _) = ExecuteAndTraceParityCall(code);
-        ParityMemoryChangeTrace memory = trace.VmTrace.Operations[2].Memory;
+        ParityMemoryChangeTrace memory = trace.VmTrace!.Operations![2]!.Memory!;
         using (Assert.EnterMultipleScope())
         {
             Assert.That(memory.Data.WithoutLeadingZeros().ToArray().ToHexString(true), Is.EqualTo(dataHex));
@@ -2092,8 +2092,8 @@ public class ParityLikeTxTracerTests : VirtualMachineTestsBase
             .Done;
 
         (ParityLikeTxTrace trace, _, _) = ExecuteAndTraceParityCall(code);
-        byte[][] push1 = trace.VmTrace.Operations[0].Push;
-        byte[][] push2 = trace.VmTrace.Operations[1].Push;
+        byte[][] push1 = trace.VmTrace!.Operations![0]!.Push!;
+        byte[][] push2 = trace.VmTrace.Operations[1]!.Push!;
         using (Assert.EnterMultipleScope())
         {
             Assert.That(push1[0].WithoutLeadingZeros().ToArray().ToHexString(true), Is.EqualTo(push1Hex));
@@ -2188,17 +2188,17 @@ public class ParityLikeTxTracerTests : VirtualMachineTestsBase
 
         (ParityLikeTxTrace trace, _, _) = ExecuteAndTraceParityCall(MainnetSpecProvider.OsakaActivation, gasLimit, code);
         int reportedPushes = 0;
-        foreach (ParityVmOperationTrace operation in trace.VmTrace.Operations)
-            reportedPushes += operation.Push?.Length ?? 0;
+        foreach (ParityVmOperationTrace operation in trace.VmTrace!.Operations!)
+            reportedPushes += operation!.Push?.Length ?? 0;
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(trace.Action.Result, Is.Null, opcode.ToString());
+            Assert.That(trace.Action!.Result, Is.Null, opcode.ToString());
             Assert.That(trace.Action.Error, Is.EqualTo(expectedError), opcode.ToString());
             // An underflow rejects the operation before it executes; running out of gas halts it, and it is kept.
             bool halted = expectedError == "Out of gas";
             Assert.That(trace.VmTrace.Operations, Has.Count.EqualTo(halted ? suppliedOperands + 1 : suppliedOperands), opcode.ToString());
-            Assert.That(trace.VmTrace.Operations.Count(operation => operation.Halted), Is.EqualTo(halted ? 1 : 0), opcode.ToString());
+            Assert.That(trace.VmTrace.Operations.Count(operation => operation!.Halted), Is.EqualTo(halted ? 1 : 0), opcode.ToString());
             Assert.That(reportedPushes, Is.EqualTo(suppliedOperands), opcode.ToString());
         }
     }
@@ -2225,7 +2225,7 @@ public class ParityLikeTxTracerTests : VirtualMachineTestsBase
 
         (ParityLikeTxTrace trace, _, _) = ExecuteAndTraceParityCall(
             (MainnetSpecProvider.ConstantinopleFixBlockNumber, Timestamp), code);
-        byte[] pushed = trace.VmTrace.Operations[2].Push.Single();
+        byte[] pushed = trace.VmTrace!.Operations![2]!.Push!.Single();
 
         Assert.That(pushed, Is.EqualTo(Enumerable.Repeat(expectedByte, EvmStack.WordSize)));
     }
@@ -2241,7 +2241,7 @@ public class ParityLikeTxTracerTests : VirtualMachineTestsBase
             .Done;
 
         (ParityLikeTxTrace trace, _, _) = ExecuteAndTraceParityCall(code);
-        string[] pushed = trace.VmTrace.Operations[2].Push
+        string[] pushed = trace.VmTrace!.Operations![2]!.Push!
             .Select(static item => item.WithoutLeadingZeros().ToArray().ToHexString(true))
             .ToArray();
         Assert.That(pushed, Is.EqualTo(expected));
@@ -2260,7 +2260,7 @@ public class ParityLikeTxTracerTests : VirtualMachineTestsBase
             .Done;
 
         (ParityLikeTxTrace trace, _, _) = ExecuteAndTraceParityCall(code);
-        byte[][] swap = trace.VmTrace.Operations[2].Push;
+        byte[][] swap = trace.VmTrace!.Operations![2]!.Push!;
         using (Assert.EnterMultipleScope())
         {
             Assert.That(swap[0].WithoutLeadingZeros().ToArray().ToHexString(true), Is.EqualTo(push2Hex));
@@ -2281,7 +2281,7 @@ public class ParityLikeTxTracerTests : VirtualMachineTestsBase
             .Done;
 
         (ParityLikeTxTrace trace, _, _) = ExecuteAndTraceParityCall(code);
-        ParityStorageChangeTrace sstore = trace.VmTrace.Operations[2].Store;
+        ParityStorageChangeTrace sstore = trace.VmTrace!.Operations![2]!.Store!;
         using (Assert.EnterMultipleScope())
         {
             Assert.That(sstore.Key.WithoutLeadingZeros().ToArray().ToHexString(true), Is.EqualTo(push2Hex));
@@ -2306,7 +2306,7 @@ public class ParityLikeTxTracerTests : VirtualMachineTestsBase
             .Done;
 
         (ParityLikeTxTrace trace, _, _) = ExecuteAndTraceParityCall(code);
-        Assert.That(trace.StateChanges[TestItem.AddressB].Storage.Count, Is.EqualTo(1));
+        Assert.That(trace.StateChanges![TestItem.AddressB].Storage!.Count, Is.EqualTo(1));
     }
 
     [Test]
@@ -2318,7 +2318,7 @@ public class ParityLikeTxTracerTests : VirtualMachineTestsBase
             .Done;
 
         (ParityLikeTxTrace trace, _, _) = ExecuteAndTraceParityCall(code);
-        Assert.That(trace.Action.Subtraces[0].Type, Is.EqualTo("suicide"));
+        Assert.That(trace.Action!.Subtraces[0].Type, Is.EqualTo("suicide"));
     }
 
     [Test]
@@ -2337,7 +2337,7 @@ public class ParityLikeTxTracerTests : VirtualMachineTestsBase
         using (Assert.EnterMultipleScope())
         {
             Assert.That(trace.VmTrace, Is.Null);
-            Assert.That(trace.Action.Value, Is.EqualTo(value));
+            Assert.That(trace.Action!.Value, Is.EqualTo(value));
         }
     }
 
@@ -2372,7 +2372,7 @@ public class ParityLikeTxTracerTests : VirtualMachineTestsBase
             1, // STOP
         };
 
-        Assert.That(trace.Action.Subtraces[0].CallType, Is.EqualTo("staticcall"), "[0] type");
+        Assert.That(trace.Action!.Subtraces[0].CallType, Is.EqualTo("staticcall"), "[0] type");
     }
 
     [Test]
@@ -2391,7 +2391,7 @@ public class ParityLikeTxTracerTests : VirtualMachineTestsBase
             1, // STOP
         };
 
-        Assert.That(trace.Action.Subtraces.Count, Is.EqualTo(0), "Should ignore precompile");
+        Assert.That(trace.Action!.Subtraces.Count, Is.EqualTo(0), "Should ignore precompile");
     }
 
     [Test]
@@ -2416,7 +2416,7 @@ public class ParityLikeTxTracerTests : VirtualMachineTestsBase
         using (Assert.EnterMultipleScope())
         {
             // call to AddressC and should ignore precompile
-            Assert.That(trace.Action.Subtraces.Count, Is.EqualTo(1), "[] subtraces");
+            Assert.That(trace.Action!.Subtraces.Count, Is.EqualTo(1), "[] subtraces");
             Assert.That(trace.Action.CallType, Is.EqualTo("call"), "[] type");
 
             // AddressC call - only one call
@@ -2466,7 +2466,7 @@ public class ParityLikeTxTracerTests : VirtualMachineTestsBase
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(trace.Action.Subtraces.Count, Is.EqualTo(2), "[] subtraces");
+            Assert.That(trace.Action!.Subtraces.Count, Is.EqualTo(2), "[] subtraces");
             Assert.That(trace.Action.CallType, Is.EqualTo("call"), "[] type");
 
             Assert.That(trace.Action.Subtraces[0].Subtraces.Count, Is.EqualTo(1), "[0] subtraces");
@@ -2516,15 +2516,15 @@ public class ParityLikeTxTracerTests : VirtualMachineTestsBase
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(trace.StateChanges.Count, Is.EqualTo(5), "state changes count");
+            Assert.That(trace.StateChanges!.Count, Is.EqualTo(5), "state changes count");
             Assert.That(trace.StateChanges.ContainsKey(Sender), Is.True, "sender");
             Assert.That(trace.StateChanges.ContainsKey(Recipient), Is.True, "recipient");
             Assert.That(trace.StateChanges.ContainsKey(TestItem.AddressC), Is.True, "address c");
-            Assert.That(trace.StateChanges[Recipient].Storage.Count, Is.EqualTo(2), "recipient storage count");
-            Assert.That(trace.StateChanges[Recipient].Storage[2].Before, Is.EqualTo(new byte[] { 0 }), "recipient storage[2]");
-            Assert.That(trace.StateChanges[Recipient].Storage[2].After, Is.EqualTo(Bytes.FromHexString(SampleHexData1)), "recipient storage[2] after");
-            Assert.That(trace.StateChanges[Recipient].Storage[3].Before, Is.EqualTo(new byte[] { 0 }), "recipient storage[3]");
-            Assert.That(trace.StateChanges[Recipient].Storage[3].After, Is.EqualTo(Bytes.FromHexString(SampleHexData2)), "recipient storage[3] after");
+            Assert.That(trace.StateChanges[Recipient].Storage!.Count, Is.EqualTo(2), "recipient storage count");
+            Assert.That(trace.StateChanges[Recipient].Storage![2]!.Before, Is.EqualTo(new byte[] { 0 }), "recipient storage[2]");
+            Assert.That(trace.StateChanges[Recipient].Storage![2]!.After, Is.EqualTo(Bytes.FromHexString(SampleHexData1)), "recipient storage[2] after");
+            Assert.That(trace.StateChanges[Recipient].Storage![3]!.Before, Is.EqualTo(new byte[] { 0 }), "recipient storage[3]");
+            Assert.That(trace.StateChanges[Recipient].Storage![3]!.After, Is.EqualTo(Bytes.FromHexString(SampleHexData2)), "recipient storage[3] after");
         }
     }
 
@@ -2557,13 +2557,13 @@ public class ParityLikeTxTracerTests : VirtualMachineTestsBase
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(trace.StateChanges.Count, Is.EqualTo(5), "state changes count");
+            Assert.That(trace.StateChanges!.Count, Is.EqualTo(5), "state changes count");
             Assert.That(trace.StateChanges.ContainsKey(TestItem.AddressC), Is.True, "call target");
             Assert.That(trace.StateChanges.ContainsKey(Sender), Is.True, "sender");
             Assert.That(trace.StateChanges.ContainsKey(Recipient), Is.True, "recipient");
             Assert.That(trace.StateChanges.ContainsKey(Miner), Is.True, "miner");
-            Assert.That(trace.StateChanges[Contract].Code.Before, Is.EqualTo(null), "code before");
-            Assert.That(trace.StateChanges[Contract].Code.After, Is.EqualTo(deployedCode), "code after");
+            Assert.That(trace.StateChanges[Contract].Code!.Before, Is.EqualTo(null), "code before");
+            Assert.That(trace.StateChanges[Contract].Code!.After, Is.EqualTo(deployedCode), "code after");
         }
     }
 
@@ -2577,16 +2577,16 @@ public class ParityLikeTxTracerTests : VirtualMachineTestsBase
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(trace.StateChanges.Count, Is.EqualTo(3), "state changes count");
+            Assert.That(trace.StateChanges!.Count, Is.EqualTo(3), "state changes count");
             Assert.That(trace.StateChanges.ContainsKey(Recipient), Is.True, "recipient");
             Assert.That(trace.StateChanges.ContainsKey(Sender), Is.True, "sender");
             Assert.That(trace.StateChanges.ContainsKey(Miner), Is.True, "miner");
-            Assert.That(trace.StateChanges[Sender].Balance.Before, Is.EqualTo(100.Ether), "sender before");
-            Assert.That(trace.StateChanges[Sender].Balance.After, Is.EqualTo(100.Ether - 21001), "sender after");
-            Assert.That(trace.StateChanges[Recipient].Balance.Before, Is.EqualTo(100.Ether), "recipient before");
-            Assert.That(trace.StateChanges[Recipient].Balance.After, Is.EqualTo(100.Ether + 1), "recipient after");
-            Assert.That(trace.StateChanges[Miner].Balance.Before, Is.EqualTo(null), "miner before");
-            Assert.That(trace.StateChanges[Miner].Balance.After, Is.EqualTo((UInt256)21000), "miner after");
+            Assert.That(trace.StateChanges[Sender].Balance!.Before, Is.EqualTo(100.Ether), "sender before");
+            Assert.That(trace.StateChanges[Sender].Balance!.After, Is.EqualTo(100.Ether - 21001), "sender after");
+            Assert.That(trace.StateChanges[Recipient].Balance!.Before, Is.EqualTo(100.Ether), "recipient before");
+            Assert.That(trace.StateChanges[Recipient].Balance!.After, Is.EqualTo(100.Ether + 1), "recipient after");
+            Assert.That(trace.StateChanges[Miner].Balance!.Before, Is.EqualTo(null), "miner before");
+            Assert.That(trace.StateChanges[Miner].Balance!.After, Is.EqualTo((UInt256)21000), "miner after");
         }
     }
 
@@ -2601,12 +2601,12 @@ public class ParityLikeTxTracerTests : VirtualMachineTestsBase
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(trace.StateChanges.Count, Is.EqualTo(3), "state changes count");
+            Assert.That(trace.StateChanges!.Count, Is.EqualTo(3), "state changes count");
             Assert.That(trace.StateChanges.ContainsKey(Sender), Is.True, "sender");
             Assert.That(trace.StateChanges.ContainsKey(Recipient), Is.True, "recipient");
             Assert.That(trace.StateChanges.ContainsKey(Miner), Is.True, "miner");
-            Assert.That(trace.StateChanges[Sender].Nonce.Before, Is.EqualTo(UInt256.Zero), "sender before");
-            Assert.That(trace.StateChanges[Sender].Nonce.After, Is.EqualTo(UInt256.One), "sender after");
+            Assert.That(trace.StateChanges[Sender].Nonce!.Before, Is.EqualTo(UInt256.Zero), "sender before");
+            Assert.That(trace.StateChanges[Sender].Nonce!.After, Is.EqualTo(UInt256.One), "sender after");
         }
     }
 
@@ -2666,7 +2666,7 @@ public class ParityLikeTxTracerTests : VirtualMachineTestsBase
 
         _processor.Execute(transaction, new BlockExecutionContext(block.Header, SpecProvider.GetSpec(block.Header)), tracer);
 
-        ParityVmOperationTrace restore = tracer.BuildResult().VmTrace!.Operations.Single(static o => o.Pc == 9);
+        ParityVmOperationTrace restore = tracer.BuildResult().VmTrace!.Operations!.Single(static o => o!.Pc == 9)!;
         Assert.That(restore.Cost, Is.EqualTo(Eip8038Constants.WarmAccess));
     }
 

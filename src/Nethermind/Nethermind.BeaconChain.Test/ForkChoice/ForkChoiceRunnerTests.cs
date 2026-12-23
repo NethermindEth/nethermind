@@ -12,6 +12,7 @@ using Nethermind.BeaconChain.StateTransition.Shuffling;
 using Nethermind.BeaconChain.Test.Crypto;
 using Nethermind.BeaconChain.Test.Engine;
 using Nethermind.BeaconChain.Test.P2P;
+using Nethermind.BeaconChain.Test.P2P.Gossip;
 using Nethermind.BeaconChain.Test.StateTransition;
 using Nethermind.BeaconChain.Test.Sync;
 using Nethermind.BeaconChain.Types;
@@ -1180,6 +1181,23 @@ public class ForkChoiceRunnerTests
         else
             Assert.That(slash, Throws.Nothing);
         Assert.That(Weight(runner, chain.First.Root), Is.EqualTo(forged ? weightBefore : weightBefore - SharedSigners * EffectiveBalance));
+    }
+
+    // specs/gloas/fork-choice.md on_block (EIP-8560): assert len(block.body.attester_slashings) == 0.
+    [Test]
+    public void Gloas_block_with_an_attester_slashing_is_refused_only_when_EIP_8560_is_enforced([Values] bool enforced)
+    {
+        ForkCrossingChain chain = ForkCrossingChain.Instance;
+        PubkeyCache pubkeys = new();
+        pubkeys.Build(chain.AnchorState.Validators!);
+        ForkChoiceRunner runner = TickToSlot(new ForkChoiceRunner(chain.Spec with { EnforceEip8560 = enforced }, chain.AnchorState, chain.AnchorBlock, chain, pubkeys, chain),
+            GloasTestFixtures.BoundarySlot + 1);
+        SignedBeaconBlockGloas.Decode(SignedBeaconBlockGloas.Encode(chain.First.Block), out SignedBeaconBlockGloas block);
+        block.Message!.Body!.AttesterSlashings = [GossipMessageValidatorTests.GloasSlashing([1, 2], [2, 3], secondSource: 2, secondTarget: 3)];
+
+        Assert.That(() => runner.OnBlock(block, chain.First.PostState), enforced
+            ? Throws.TypeOf<ForkChoiceException>().With.Message.Contains("EIP-8560")
+            : Throws.Nothing);
     }
 
     [Test]

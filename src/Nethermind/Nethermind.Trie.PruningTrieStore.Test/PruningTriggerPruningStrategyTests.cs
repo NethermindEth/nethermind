@@ -16,9 +16,9 @@ namespace Nethermind.Trie.PruningTrieStore.Test
     {
         private const ulong PruningBoundary = 128; // Pruning.PruningBoundary with snap serving (SnapServingMaxDepth); minimum enforced is 64
 
-        private IFullPruningDb _fullPruningDb;
-        private IPruningStrategy _basePruningStrategy;
-        private PruningTriggerPruningStrategy _strategy;
+        private IFullPruningDb _fullPruningDb = null!;
+        private IPruningStrategy _basePruningStrategy = null!;
+        private PruningTriggerPruningStrategy _strategy = null!;
 
         [SetUp]
         public void Setup()

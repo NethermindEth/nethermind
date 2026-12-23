@@ -15,12 +15,12 @@ internal abstract class BaseSnapshotDecoder<T> : RlpDecoder<T> where T : Snapsho
 
     protected virtual void DecodeContent(ref RlpReader fields, T snapshot) { }
 
-    protected override T DecodeInternal(ref RlpReader decoderContext, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
+    protected override T? DecodeInternal(ref RlpReader decoderContext, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
         => (rlpBehaviors & RlpBehaviors.TrustedInput) != 0
             ? Decode<OffFlag>(ref decoderContext, rlpBehaviors)
             : Decode<OnFlag>(ref decoderContext, rlpBehaviors);
 
-    private T Decode<TCanonicalChecks>(ref RlpReader decoderContext, RlpBehaviors rlpBehaviors) where TCanonicalChecks : struct, IFlag
+    private T? Decode<TCanonicalChecks>(ref RlpReader decoderContext, RlpBehaviors rlpBehaviors) where TCanonicalChecks : struct, IFlag
     {
         if (decoderContext.TryReadEmptySequence())
         {

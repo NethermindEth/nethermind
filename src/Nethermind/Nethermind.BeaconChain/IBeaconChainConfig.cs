@@ -70,6 +70,9 @@ public interface IBeaconChainConfig : IConfig
     [ConfigItem(Description = "The Gloas fork version, as 4 bytes of hex (for example 0x90000076), for a network whose chainspec schedules Amsterdam before this release knows its published Gloas version. The Gloas epoch always follows the Amsterdam timestamp of the chainspec (see Init.ChainSpecPath). Must differ from every earlier fork version of the network. When unset, the published version is used.", DefaultValue = "null")]
     string? GloasForkVersion { get; set; }
 
+    [ConfigItem(Description = "Whether to enforce EIP-8560 from the Gloas fork: blocks that contain attester slashings are invalid, and attester slashings received outside blocks are ignored. Set to false only to follow a chain whose majority does not enforce it.", DefaultValue = "true")]
+    bool EnforceEip8560 { get; set; }
+
     [ConfigItem(Description = "A successful external engine progression call disables the embedded driver until process restart, including a transient caller. Whether to permanently disable the embedded driver when an external consensus client calls the engine API.", DefaultValue = "true")]
     bool DisableOnExternalCl { get; set; }
 

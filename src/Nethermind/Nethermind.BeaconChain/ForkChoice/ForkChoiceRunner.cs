@@ -660,6 +660,9 @@ public sealed class ForkChoiceRunner
             return;
         Hash256 parentRoot = block.ParentRoot!;
         ValidateOnBlock(block.Slot, parentRoot);
+        // specs/gloas/fork-choice.md on_block (EIP-8560): assert len(block.body.attester_slashings) == 0.
+        if (block.Body!.AttesterSlashings is { Length: > 0 } && _spec.AttesterSlashingsDisabledAt(block.Slot))
+            throw new ForkChoiceException($"Block at slot {block.Slot} contains attester slashings, which EIP-8560 disables");
         // specs/gloas/fork-choice.md on_block: if is_parent_node_full, assert is_payload_verified(parent_root).
         if (IsParentNodeFull(block) && !IsPayloadVerified(parentRoot))
             throw new ForkChoiceException($"Block at slot {block.Slot} builds on the full payload of {parentRoot}, which is not verified");

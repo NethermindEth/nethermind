@@ -60,7 +60,7 @@ namespace Nethermind.AuRa.Test
                 .AddSingleton<IAuRaBlockFinalizationManager>(Substitute.For<IAuRaBlockFinalizationManager>())
                 .Build();
 
-            IBlockProducer blockProducer = container.Resolve<IBlockProducerFactory>().InitBlockProducer();
+            IBlockProducer blockProducer = container.Resolve<IBlockProducerFactory>().InitBlockProducer()!;
             IBlockProducerRunner runner = container.Resolve<IBlockProducerRunnerFactory>().InitBlockProducerRunner(blockProducer);
 
             using (Assert.EnterMultipleScope())

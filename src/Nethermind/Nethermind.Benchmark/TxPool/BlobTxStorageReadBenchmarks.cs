@@ -115,7 +115,7 @@ public class BlobTxStorageReadBenchmarks
         int found = 0;
         foreach (MempoolTransaction tx in _transactions)
         {
-            if (((IBlobTxElidedReadStorage)_storage).TryGetFullRecordWithoutBlobs(tx.Hash!.ValueHash256, tx.SenderAddress!, tx.Timestamp, out MempoolTransaction read))
+            if (((IBlobTxElidedReadStorage)_storage).TryGetFullRecordWithoutBlobs(tx.Hash!.ValueHash256, tx.SenderAddress!, tx.Timestamp, out MempoolTransaction? read))
             {
                 _ = BlobTransactionPayload.Elide(read);
                 found++;

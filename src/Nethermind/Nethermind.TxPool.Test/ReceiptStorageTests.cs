@@ -24,13 +24,13 @@ namespace Nethermind.TxPool.Test
     public class ReceiptStorageTests(bool useEip2718)
     {
         private readonly bool _useEip2718 = useEip2718;
-        private ISpecProvider _specProvider;
-        private IEthereumEcdsa _ethereumEcdsa;
-        private IReceiptStorage _persistentStorage;
-        private IReceiptFinder _receiptFinder;
-        private IReceiptStorage _inMemoryStorage;
-        private IBlockTree _blockTree;
-        private IBlockStore _blockStore;
+        private ISpecProvider _specProvider = null!;
+        private IEthereumEcdsa _ethereumEcdsa = null!;
+        private IReceiptStorage _persistentStorage = null!;
+        private IReceiptFinder _receiptFinder = null!;
+        private IReceiptStorage _inMemoryStorage = null!;
+        private IBlockTree _blockTree = null!;
+        private IBlockStore _blockStore = null!;
 
         [SetUp]
         public void Setup()
@@ -72,8 +72,8 @@ namespace Nethermind.TxPool.Test
             Transaction transaction = GetSignedTransaction();
             Block block = GetBlock(transaction);
             TxReceipt receipt = GetReceipt(transaction, block);
-            Hash256 blockHash = block.Hash;
-            Hash256 transactionHash = transaction.Hash;
+            Hash256 blockHash = block.Hash!;
+            Hash256 transactionHash = transaction.Hash!;
             block.Header.Hash = null;
             transaction.Hash = null;
 
@@ -93,11 +93,11 @@ namespace Nethermind.TxPool.Test
         public void should_not_throw_if_receiptFinder_asked_for_not_existing_receipts(bool byBlock)
         {
             Block block = Build.A.Block.WithNumber(0).WithTransactions(5, _specProvider).TestObject;
-            TxReceipt[] receipts = byBlock ? _receiptFinder.Get(block) : _receiptFinder.Get(block.Hash);
+            TxReceipt[] receipts = byBlock ? _receiptFinder.Get(block) : _receiptFinder.Get(block.Hash!);
             Assert.That(receipts, Is.Empty);
         }
 
-        private void TestAddAndGetReceipt(IReceiptStorage storage, IReceiptFinder receiptFinder = null, bool clearSender = false)
+        private void TestAddAndGetReceipt(IReceiptStorage storage, IReceiptFinder? receiptFinder = null, bool clearSender = false)
         {
             receiptFinder ??= storage;
 
@@ -111,9 +111,9 @@ namespace Nethermind.TxPool.Test
             TxReceipt receipt = GetReceipt(transaction, block);
             storage.Insert(block, receipt);
             receipt = storage.Get(block)[0];
-            Hash256 blockHash = storage.FindBlockHash(transaction.Hash);
+            Hash256 blockHash = storage.FindBlockHash(transaction.Hash!)!;
             Assert.That(blockHash, Is.EqualTo(block.Hash));
-            TxReceipt fetchedReceipt = receiptFinder.Get(block).ForTransaction(transaction.Hash);
+            TxReceipt fetchedReceipt = receiptFinder.Get(block).ForTransaction(transaction.Hash!)!;
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(receipt.StatusCode, Is.EqualTo(fetchedReceipt.StatusCode));
@@ -126,7 +126,7 @@ namespace Nethermind.TxPool.Test
             }
         }
 
-        private Transaction GetSignedTransaction(Address to = null)
+        private Transaction GetSignedTransaction(Address? to = null)
             => Build.A.Transaction.SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA).TestObject;
 
         private static TxReceipt GetReceipt(Transaction transaction, Block block)
@@ -136,7 +136,7 @@ namespace Nethermind.TxPool.Test
 
         private Block GetBlock(Transaction transaction) =>
             Build.A.Block.WithNumber(1)
-                .WithParent(_blockTree.Genesis)
+                .WithParent(_blockTree.Genesis!)
                 .WithTransactions(transaction)
                 .WithReceiptsRoot(TestItem.KeccakA).TestObject;
     }

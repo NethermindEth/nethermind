@@ -185,7 +185,7 @@ public class GethLikeNativeTracerFactoryTests
 
         if (cancelled)
         {
-            OperationCanceledException exception = Assert.Throws<OperationCanceledException>(() => tracer.BuildResult());
+            OperationCanceledException exception = Assert.Throws<OperationCanceledException>(() => tracer.BuildResult())!;
             Assert.That(exception.CancellationToken, Is.EqualTo(useDeadline ? deadline.Token : cancellation.Token));
         }
         else

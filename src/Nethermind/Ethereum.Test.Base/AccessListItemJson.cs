@@ -7,8 +7,8 @@ namespace Ethereum.Test.Base
 {
     public class AccessListItemJson
     {
-        public Address Address { get; set; }
+        public Address Address { get; set; } = null!;
 
-        public byte[][] StorageKeys { get; set; }
+        public byte[][] StorageKeys { get; set; } = null!;
     }
 }

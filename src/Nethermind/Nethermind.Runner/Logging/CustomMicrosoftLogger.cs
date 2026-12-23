@@ -10,7 +10,7 @@ namespace Nethermind.Runner.Logging
     {
         private readonly Nethermind.Logging.ILogger _logger = logger;
 
-        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception exception, Func<TState, Exception, string> formatter)
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
         {
             if (!IsLevelEnabled(logLevel))
             {
@@ -43,7 +43,7 @@ namespace Nethermind.Runner.Logging
 
         public bool IsEnabled(LogLevel logLevel) => IsLevelEnabled(logLevel);
 
-        public IDisposable BeginScope<TState>(TState state) => NullScope.Instance;
+        public IDisposable BeginScope<TState>(TState state) where TState : notnull => NullScope.Instance;
 
         private bool IsLevelEnabled(LogLevel logLevel) => logLevel switch
         {

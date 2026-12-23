@@ -5,10 +5,10 @@ namespace Ethereum.Test.Base
 {
     public class TestBlock
     {
-        public TestBlockHeader BlockHeader { get; set; }
-        public TestBlockHeader[] UncleHeaders { get; set; }
-        public string Rlp { get; set; }
-        public IncomingTransaction[] Transactions { get; set; }
-        public string ExpectedException { get; set; }
+        public TestBlockHeader BlockHeader { get; set; } = null!;
+        public TestBlockHeader[] UncleHeaders { get; set; } = null!;
+        public string Rlp { get; set; } = null!;
+        public IncomingTransaction[] Transactions { get; set; } = null!;
+        public string? ExpectedException { get; set; }
     }
 }
