@@ -575,13 +575,11 @@ void PurgeDatabaseDirectory(string basePath, bool preserveNetwork = false) =>
 
 void ResolveDataDirectory(string? path, string? dbDir, IInitConfig initConfig, IKeyStoreConfig keyStoreConfig, ISnapshotConfig snapshotConfig, IJsonRpcConfig jsonRpcConfig)
 {
-    if (string.IsNullOrWhiteSpace(path)) path = initConfig.DataDir;
-
     if (string.IsNullOrWhiteSpace(path))
     {
-        StartRpc.KeepWorkingDirectorySecret(keyStoreConfig, jsonRpcConfig);
+        if (string.IsNullOrWhiteSpace(initConfig.DataDir)) StartRpc.KeepWorkingDirectorySecret(keyStoreConfig, jsonRpcConfig);
         // With --db-dir, the database does not depend on the data directory
-        path = DataDirectory.GetDefault(string.IsNullOrWhiteSpace(dbDir) ? initConfig.BaseDbPath : null, keyStoreConfig.KeyStoreDirectory, PathUtils.ExecutingDirectory,
+        path = DataDirectory.Resolve(initConfig.DataDir, string.IsNullOrWhiteSpace(dbDir) ? initConfig.BaseDbPath : null, keyStoreConfig.KeyStoreDirectory, PathUtils.ExecutingDirectory,
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.DoNotVerify), logger);
     }
 

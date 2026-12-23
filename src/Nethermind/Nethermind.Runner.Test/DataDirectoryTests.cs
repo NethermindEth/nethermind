@@ -20,6 +20,7 @@ public class DataDirectoryTests
     private string ExecutingDirectory => Path.Combine(_root.Path, "package");
     private string UserDataDirectory => Path.Combine(_root.Path, "user");
     private string DefaultDataDirectory => Path.Combine(UserDataDirectory, "nethermind");
+    private string ConfiguredDataDirectory => Path.Combine(_root.Path, "configured");
 
     [SetUp]
     public void SetUp()
@@ -38,23 +39,40 @@ public class DataDirectoryTests
     {
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(GetDefault(DbPath, KeyStoreDirectory), Is.EqualTo(DefaultDataDirectory));
+            Assert.That(Resolve(DbPath, KeyStoreDirectory), Is.EqualTo(DefaultDataDirectory));
             Assert.That(Directory.Exists(DefaultDataDirectory), Is.True);
             Assert.That(_logger.LogList, Has.One.Contains("Using the default data directory"));
         }
     }
 
     [Test]
-    public void Keeps_the_executing_directory_when_it_holds_data([Values] bool database)
+    public void Keeps_the_executing_directory_when_it_holds_data([Values] bool database, [Values] bool dataDirConfigured)
     {
-        // Earlier versions kept the data next to the executable
+        // Earlier versions kept the data next to the executable, even with Init.DataDir set
         CreateEntry(Path.Combine(ExecutingDirectory, database ? DbPath : KeyStoreDirectory));
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(GetDefault(DbPath, KeyStoreDirectory), Is.EqualTo(ExecutingDirectory));
+            Assert.That(Resolve(DbPath, KeyStoreDirectory, dataDirConfigured ? ConfiguredDataDirectory : null), Is.EqualTo(ExecutingDirectory));
             Assert.That(Directory.Exists(DefaultDataDirectory), Is.False);
             Assert.That(_logger.LogList, Has.One.Contains("Using the data directory next to the executable"));
+        }
+    }
+
+    [Test]
+    public void Uses_Init_DataDir_unless_only_the_executing_directory_holds_data([Values] bool holdsData)
+    {
+        if (holdsData)
+        {
+            CreateEntry(Path.Combine(ExecutingDirectory, DbPath));
+            CreateEntry(Path.Combine(ConfiguredDataDirectory, KeyStoreDirectory));
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Resolve(DbPath, KeyStoreDirectory, ConfiguredDataDirectory), Is.EqualTo(ConfiguredDataDirectory));
+            Assert.That(Directory.Exists(DefaultDataDirectory), Is.False);
+            Assert.That(_logger.LogList, Is.Empty);
         }
     }
 
@@ -70,7 +88,7 @@ public class DataDirectoryTests
         };
         CreateEntry(Path.Combine(ExecutingDirectory, DbPath));
 
-        Assert.That(GetDefault(dbPath, KeyStoreDirectory), Is.EqualTo(DefaultDataDirectory));
+        Assert.That(Resolve(dbPath, KeyStoreDirectory), Is.EqualTo(DefaultDataDirectory));
     }
 
     [Test]
@@ -80,14 +98,14 @@ public class DataDirectoryTests
         // A file where the directory would be created
         if (!unknown) File.WriteAllText(UserDataDirectory, string.Empty);
 
-        Assert.That(() => DataDirectory.GetDefault(DbPath, KeyStoreDirectory, ExecutingDirectory, userDataDirectory, new ILogger(_logger)),
+        Assert.That(() => DataDirectory.Resolve(null, DbPath, KeyStoreDirectory, ExecutingDirectory, userDataDirectory, new ILogger(_logger)),
             Throws.InstanceOf<IOException>().With.Message.Contains("Pass --data-dir"));
     }
 
     public enum IndependentDbPath { Rooted, ExplicitlyRelative, DbDir }
 
-    private string GetDefault(string? dbPath, string keyStoreDirectory) =>
-        DataDirectory.GetDefault(dbPath, keyStoreDirectory, ExecutingDirectory, UserDataDirectory, new ILogger(_logger));
+    private string Resolve(string? dbPath, string keyStoreDirectory, string? dataDir = null) =>
+        DataDirectory.Resolve(dataDir, dbPath, keyStoreDirectory, ExecutingDirectory, UserDataDirectory, new ILogger(_logger));
 
     private static void CreateEntry(string path) => Directory.CreateDirectory(Path.Combine(path, "entry"));
 }
