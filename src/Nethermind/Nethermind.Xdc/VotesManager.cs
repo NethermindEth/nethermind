@@ -173,9 +173,12 @@ internal class VotesManager : IVotesManager, IDisposable
         return OnReceiveVote(vote);
     }
 
-    /// <exception cref="InvalidDataException">The stored value is not a round.</exception>
+    /// <exception cref="InvalidDataException">The stored value is not a round, or a database repair may have changed it.</exception>
     private ulong? LoadHighestVotedRound()
     {
+        if (_votesDb.WasRepairedOnOpen)
+            throw new InvalidDataException("The database was repaired, which can drop the record or restore an older one.");
+
         byte[]? stored = _votesDb.Get(HighestVotedRoundKey);
         if (stored is null)
             return null;

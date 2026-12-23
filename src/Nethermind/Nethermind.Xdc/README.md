@@ -148,11 +148,12 @@ the expected leader.
 Votes received from peers are additionally dropped when they are too far from the head block or the current
 round.
 
-`CastVote` stores the round in the `XdcVotes` database before signing. If the stored round cannot be read, the node
-keeps syncing but does not vote, logs an error and counts each skipped vote in a metric. To clear the record, stop the
+`CastVote` stores the round in the `XdcVotes` database before signing. The node keeps syncing but does not vote if the
+stored round cannot be read, or if the database was repaired after corruption, since a repair can drop the record or
+restore an older one. It then logs an error and counts each skipped vote in a metric. To clear the record, stop the
 node and delete the `XdcVotes` database folder. Do this only when:
 
-- the record cannot be read, and the network has moved past the rounds this node may have voted in; or
+- the node refuses to vote for one of those reasons, and the network has moved past the rounds it may have voted in; or
 - all masternodes roll the chain back together, since they would otherwise refuse to vote again in the replayed rounds.
 
 ### Quorum certificates

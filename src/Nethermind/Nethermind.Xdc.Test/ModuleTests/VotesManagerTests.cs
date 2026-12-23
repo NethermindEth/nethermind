@@ -1,9 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Autofac;
+using Autofac.Builder;
 using Nethermind.Blockchain;
 using Nethermind.Consensus;
 using Nethermind.Core;
+using Nethermind.Core.Container;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
@@ -303,10 +306,21 @@ public class VotesManagerTests
         }
     }
 
-    [Test]
-    public async Task CastVote_StoredRoundIsUnreadable_DoesNotVote([Values] bool readThrows)
+    private static IEnumerable<TestCaseData> UnreadableVotesDbs()
     {
-        TestMemDb votesDb = new() { ReadFunc = _ => readThrows ? throw new IOException() : new byte[3] };
+        yield return new TestCaseData(new TestMemDb { ReadFunc = static _ => throw new IOException() }).SetArgDisplayNames("read fails");
+        yield return new TestCaseData(new TestMemDb { ReadFunc = static _ => new byte[3] }).SetArgDisplayNames("not a round");
+        yield return new TestCaseData(new RepairedDb()).SetArgDisplayNames("repaired");
+    }
+
+    private sealed class RepairedDb : MemDb, IDbMeta
+    {
+        bool IDbMeta.WasRepairedOnOpen => true;
+    }
+
+    [TestCaseSource(nameof(UnreadableVotesDbs))]
+    public async Task CastVote_StoredRoundIsUnreadable_DoesNotVote(MemDb votesDb)
+    {
         ISigner signer = Substitute.For<ISigner>();
         VotesManager votesManager = BuildAtRoundOne(votesDb, signer);
 
@@ -317,6 +331,22 @@ public class VotesManagerTests
             signer.DidNotReceive().TrySign(in Arg.Any<ValueHash256>(), out Arg.Any<Signature>());
             Assert.That(votesDb.Count, Is.Zero, "the unreadable record is left untouched");
         }
+    }
+
+    [Test]
+    public void XdcModule_VotesDatabase_RemembersARepair()
+    {
+        IDbFactory dbFactory = Substitute.For<IDbFactory>();
+        dbFactory.CreateDb(Arg.Any<DbSettings>()).Returns(static _ => new MemDb());
+        using IContainer container = new ContainerBuilder()
+            .AddModule(new XdcModule())
+            .AddSingleton(dbFactory)
+            .Build(ContainerBuildOptions.IgnoreStartableComponents);
+
+        container.ResolveKeyed<IDb>(XdcRocksDbConfigFactory.XdcVotesDbName);
+
+        dbFactory.Received(1).CreateDb(Arg.Is<DbSettings>(static settings =>
+            settings.DbName == XdcRocksDbConfigFactory.XdcVotesDbName && settings.PersistRepairMarkerUntilAcknowledged));
     }
 
     [Test]
