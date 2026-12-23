@@ -26,6 +26,7 @@ using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Blockchain;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Container;
+using Nethermind.Core.Test.Threading;
 using Nethermind.Crypto;
 using Nethermind.Evm;
 using Nethermind.Evm.State;
@@ -39,6 +40,7 @@ using Nethermind.Specs;
 using Nethermind.Specs.Forks;
 using Nethermind.Specs.Test;
 using Nethermind.State.OverridableEnv;
+using NSubstitute;
 using NUnit.Framework;
 using NUnit.Framework.Constraints;
 
@@ -368,6 +370,83 @@ public partial class BlockProcessorTests
             Assert.That(stream.WritesAfterFailure, Is.Zero, "nothing is written once a write failed");
             Assert.That(StreamInParallel(chain, parallel, parent, block, "callTracer", inTurn: false).Json, Is.Not.Empty,
                 "the failed run gave back every permit and environment: the next block is traced in parallel");
+        }
+    }
+
+    [Test]
+    public async Task AccessListSeed_ParallelStream_WorkerDeadlineCancelsBlockedFlushAndPreservesTimeout()
+    {
+        using BasicTestBlockchain chain = await CreateAccessListSeedChain();
+        BlockHeader parent = chain.BlockTree.Head!.Header;
+        Block block = Historical(await AddSharedStateBlock(chain));
+        IPrefixStateSeedSource seeds = chain.Container.Resolve<IPrefixStateSeedSource>();
+        using ParallelTraceBudget budget = new(2);
+        using ParallelBlockTracer parallel = new(() => BuildParallelEnvironment(chain), seeds, Budgets(chain, budget), LimboLogs.Instance) { StreamedPerWorker = 1 };
+        using CancellationTokenSource request = new();
+        using CancellationTokenSource readTimeout = new(TimeSpan.FromSeconds(10));
+        using ManualResetEventSlim flushStarted = new(false);
+        ManualTimeProvider clock = new();
+        Pipe pipe = new(new PipeOptions(pauseWriterThreshold: 1, resumeWriterThreshold: 1));
+        using Utf8JsonWriter writer = new(pipe.Writer, ResponseWriterOptions);
+        writer.WriteStartArray();
+        Task<bool> run = Task.Run(() =>
+        {
+            GethLikeTraceStream stream = GethLikeTraceStream.Rent(writer, pipe.Writer, request.Token);
+            try
+            {
+                return parallel.TryStream(block, parent, (_, txHash) =>
+                {
+                    IBlockTracer<GethLikeTxTrace> inner = Substitute.For<IBlockTracer<GethLikeTxTrace>>();
+                    inner.StartNewTxTrace(Arg.Any<Transaction>()).Returns(NullTxTracer.Instance);
+                    if (txHash == block.Transactions[2].Hash)
+                    {
+                        inner.BuildResult().Returns(Array.Empty<GethLikeTxTrace>());
+                        inner.When(t => t.EndTxTrace()).Do(_ =>
+                        {
+                            if (!flushStarted.Wait(TimeSpan.FromSeconds(10), request.Token)) throw new TimeoutException("No output flush started.");
+                            clock.AdvanceAndFireTimer(TimeSpan.FromSeconds(1));
+                        });
+                        return new GethLikeBlockDeadlineTracer(inner, new GethTraceOptions { DeadlineClock = clock, Timeout = TimeSpan.FromSeconds(1) }, request.Token);
+                    }
+                    inner.BuildResult().Returns(new[] { new GethLikeTxTrace { TxHash = txHash, ReturnValue = txHash == block.Transactions[1].Hash ? new byte[32 * 1024] : [] } });
+                    return inner;
+                }, afterTransactions: null, stream, request.Token);
+            }
+            finally { stream.Return(); }
+        });
+
+        try
+        {
+            ReadResult read = await pipe.Reader.ReadAsync(readTimeout.Token);
+            try
+            {
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(read.Buffer.Length, Is.GreaterThan(16 * 1024), "only the second result can fill the pipe");
+                    Assert.That(run.IsCompleted, Is.False);
+                }
+                flushStarted.Set();
+                GethTraceDeadlineException? failure = await Assert.ThrowsAsync<GethTraceDeadlineException>(async () => await run.WaitAsync(TimeSpan.FromSeconds(10)));
+                Assert.That(failure!.Message, Is.EqualTo("execution timeout"), "worker expiry must wake the writer without draining the pipe");
+            }
+            finally { pipe.Reader.AdvanceTo(read.Buffer.Start); }
+        }
+        finally
+        {
+            request.Cancel();
+            flushStarted.Set();
+            pipe.Writer.CancelPendingFlush();
+            try
+            {
+                // Observe a failed run after the assertions, or join it before disposing the writer.
+                await ((Task)run).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            }
+            finally
+            {
+                writer.Dispose();
+                await pipe.Writer.CompleteAsync();
+                await pipe.Reader.CompleteAsync();
+            }
         }
     }
 

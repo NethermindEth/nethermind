@@ -32,12 +32,14 @@ internal sealed class GethLikeBlockDeadlineTracer(
     public bool IsTracingRewards => inner.IsTracingRewards;
 
     internal static IBlockTracer<GethLikeTxTrace> Wrap(
-        Func<GethTraceOptions, IBlockTracer<GethLikeTxTrace>> createTracer, GethTraceOptions options, CancellationToken external, int? transactionIndex = null)
+        Func<GethTraceOptions, IBlockTracer<GethLikeTxTrace>> createTracer, GethTraceOptions options, CancellationToken external, int? transactionIndex = null, bool enforceNativeExecutionDeadline = false, bool completeBeforeEmission = false)
     {
         if (!options.EnforceExecutionDeadline || options.ParsedTimeout.Error is not null
-            || !SupportsExecutionDeadline(options.Tracer, options.TracerConfig)) return createTracer(options);
+            || !enforceNativeExecutionDeadline && !SupportsExecutionDeadline(options.Tracer, options.TracerConfig)) return createTracer(options);
         GethTraceDeadlineScope scope = new() { External = external };
-        return new GethLikeBlockDeadlineTracer(createTracer(options with { DeadlineScope = scope }), options, external, scope, transactionIndex);
+        GethLikeBlockDeadlineTracer tracer = new(createTracer(options with { DeadlineScope = scope }), options, external, scope, transactionIndex);
+        if (completeBeforeEmission) scope.BeforeEmission = tracer.CompleteExecution;
+        return tracer;
     }
 
     private static bool SupportsExecutionDeadline(string? tracer, JsonElement? config)
@@ -129,6 +131,7 @@ internal sealed class GethLikeBlockDeadlineTracer(
         {
             ReleaseDeadline();
         }
+        CheckDeadline();
     }
 
     private void CheckDeadline()
@@ -153,6 +156,13 @@ internal sealed class GethLikeBlockDeadlineTracer(
         return result;
     }
 
+    private void CompleteExecution()
+    {
+        CheckDeadline();
+        ReleaseDeadline();
+        CheckDeadline();
+    }
+
     private void ReleaseDeadline(bool trackExpiry = true)
     {
         _scope.Current = null;
@@ -167,6 +177,8 @@ internal sealed class GethLikeBlockDeadlineTracer(
     internal void HandleFailure(Exception exception)
     {
         Exception failure = exception is OperationCanceledException && Expired ? new GethTraceDeadlineException() : exception;
+        if (failure is GethTraceDeadlineException && inner is GethLikeBlockEnvelopeStreamingTracer envelope)
+            envelope.AbandonEnvelope();
         try { Dispose(); }
         catch (Exception cleanupException)
         {
@@ -199,6 +211,7 @@ internal sealed class GethTraceDeadlineScope
 {
     internal GethTraceDeadline? Current { get; set; }
     internal bool HasRecoverableSetupFailure { get; set; }
+    internal Action? BeforeEmission { get; set; }
     internal CancellationToken External { get; set; }
 }
 

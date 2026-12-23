@@ -34,7 +34,7 @@ internal struct TraceStreamOutput(Utf8JsonWriter writer, PipeWriter? output, Can
 
     public readonly PipeWriter? Output => output;
 
-    public readonly CancellationToken CancellationToken => cancellationToken;
+    public CancellationToken CancellationToken { readonly get; set; } = cancellationToken;
 
     /// <summary>Bytes of long elements copied into the pipe directly, past the writer.</summary>
     public readonly long BypassedBytes => _bypassed;
@@ -46,7 +46,7 @@ internal struct TraceStreamOutput(Utf8JsonWriter writer, PipeWriter? output, Can
     /// elements go through the writer whole.</remarks>
     public void WriteSerialized(in ReadOnlySequence<byte> elements)
     {
-        cancellationToken.ThrowIfCancellationRequested();
+        CancellationToken.ThrowIfCancellationRequested();
         if (output is null)
         {
             writer.WriteRawValue(elements, skipInputValidation: true);
@@ -62,6 +62,7 @@ internal struct TraceStreamOutput(Utf8JsonWriter writer, PipeWriter? output, Can
             ReadOnlySequence<byte> rest = elements.Slice(head);
             foreach (ReadOnlyMemory<byte> segment in rest)
             {
+                CancellationToken.ThrowIfCancellationRequested();
                 output.Write(segment.Span);
                 _bypassed += segment.Length;
                 FlushIfDue(Math.Max(flushThresholdBytes, InElementFlushBytes));
@@ -78,8 +79,9 @@ internal struct TraceStreamOutput(Utf8JsonWriter writer, PipeWriter? output, Can
     {
         if (output is null || writer.BytesCommitted + writer.BytesPending + _bypassed - _flushed < threshold) return;
 
+        CancellationToken.ThrowIfCancellationRequested();
         writer.Flush();
-        output.FlushAsync(cancellationToken).SafeWait();
+        output.FlushAsync(CancellationToken).SafeWait();
         _flushed = writer.BytesCommitted + _bypassed;
     }
 }

@@ -222,6 +222,8 @@ public sealed partial class ParallelBlockTracer
                 return _results = _collected;
             }
 
+            if (stream is GethLikeTraceStream gethStream) gethStream.SetRunCancellation(_stop.Token);
+
             if (stream.SerializeAheadOptions is { } options)
             {
                 stream.OnBlockStart(_stop.Token, serializedAhead: true);

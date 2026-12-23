@@ -66,7 +66,11 @@ public partial class DebugRpcModuleTests
         [Values] bool filtered, [Values("reset", "before", "after")] string expiry) =>
         AssertBufferedDeadlineRoute(indexed: false, filtered, expiry, byHash: false, raw: true);
 
-    private static async Task AssertBufferedDeadlineRoute(bool indexed, bool filtered, string expiry, bool byHash, bool raw = false)
+    [Test]
+    public Task Indexed_streaming_worker_enforces_noop_deadline([Values] bool byHash) =>
+        AssertBufferedDeadlineRoute(indexed: true, filtered: false, expiry: "before", byHash, streamed: true);
+
+    private static async Task AssertBufferedDeadlineRoute(bool indexed, bool filtered, string expiry, bool byHash, bool raw = false, bool streamed = false)
     {
         using SnapshotableMemColumnsDb<FlatHistoryColumns> columns = new();
         TransactionChangesetIndex index = new(columns, new FlatDbConfig { HistoryTransactionIndexEnabled = true });
@@ -88,7 +92,7 @@ public partial class DebugRpcModuleTests
         Block block = await chain.AddBlock(CreateDeadlineTransactions(nonce));
         if (indexed) IndexThroughTheCapture(chain, index, block, parent);
         clock.Enabled = true;
-        clock.Target = nonce + (filtered ? 2UL : 1UL);
+        clock.Target = nonce + (streamed ? 0UL : filtered ? 2UL : 1UL);
         clock.Prefix = filtered;
         clock.Expiry = expiry;
         clock.Cancel = () => probe.Cancel!();
@@ -108,6 +112,25 @@ public partial class DebugRpcModuleTests
         ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>> result;
         try
         {
+            if (streamed)
+            {
+                string method = byHash ? "debug_traceBlockByHash" : "debug_traceBlockByNumber";
+                object selector = byHash ? block.Hash! : block.Number;
+                string responseJson = await RpcTest.TestSerializedRequest(WithDeadlineClock(chain.DebugRpcModule, clock), method, selector,
+                    new { tracer = "noopTracer", timeout = "1s", streamMode = true });
+                JToken json = JToken.Parse(responseJson);
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(probe.StreamAttempts, Is.EqualTo(1));
+                    Assert.That(probe.StreamWorkerCalls, Is.GreaterThan(0), "sequential fallback cannot witness a worker deadline");
+                    Assert.That((int?)json["error"]?["code"], Is.EqualTo(ErrorCodes.InvalidInput), responseJson);
+                    Assert.That((string?)json["error"]?["message"], Is.EqualTo("execution timeout"), responseJson);
+                    Assert.That(json["result"], Is.Null, responseJson);
+                    Assert.That(clock.Timers, Is.Not.Empty);
+                    Assert.That(clock.Timers.TrueForAll(timer => timer.Disposed), Is.True);
+                }
+                return;
+            }
             if (expiry == "external")
             {
                 Assert.Catch<OperationCanceledException>(() => Trace());
@@ -235,6 +258,7 @@ public partial class DebugRpcModuleTests
         internal int Completed;
         internal int StreamAttempts;
         internal int StreamCompleted;
+        internal int StreamWorkerCalls;
         internal Action? Cancel;
     }
 
@@ -254,7 +278,11 @@ public partial class DebugRpcModuleTests
             Func<IWorldState, IBlockTracer<TTrace>>? afterTransactions, IParallelTraceStream<TTrace> stream, CancellationToken token)
         {
             probe.StreamAttempts++;
-            bool completed = inner.TryStream(block, parent, forTransaction, afterTransactions, stream, token);
+            bool completed = inner.TryStream(block, parent, (state, hash) =>
+            {
+                Interlocked.Increment(ref probe.StreamWorkerCalls);
+                return forTransaction(state, hash);
+            }, afterTransactions, stream, token);
             if (completed) probe.StreamCompleted++;
             return completed;
         }
