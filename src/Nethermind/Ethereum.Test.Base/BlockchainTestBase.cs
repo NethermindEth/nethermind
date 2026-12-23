@@ -50,6 +50,7 @@ using Nethermind.Core.Collections;
 
 [assembly: InternalsVisibleTo("Ethereum.Basic.Test")]
 [assembly: InternalsVisibleTo("Ethereum.Ssz.Test")]
+[assembly: InternalsVisibleTo("Ethereum.Transaction.Test")]
 
 namespace Ethereum.Test.Base;
 
@@ -1082,6 +1083,8 @@ public abstract partial class BlockchainTestBase
             yield return ("TransactionException.GASPRICE_OVERFLOW", fragment);
             yield return ("TransactionException.PRIORITY_OVERFLOW", fragment);
         }
+        yield return ("TransactionException.GASPRICE_OVERFLOW", FrameTxValidation.FeeTooHigh);
+        yield return ("TransactionException.PRIORITY_OVERFLOW", FrameTxValidation.FeeTooHigh);
     }
 
     private const RegexOptions ValidationErrorRegexOptions = RegexOptions.CultureInvariant | RegexOptions.Compiled;
@@ -1108,7 +1111,7 @@ public abstract partial class BlockchainTestBase
         ("BlockException.INVALID_BAL_MISSING_ACCOUNT", ValidationErrorRegex(@"InvalidBlockLevelAccessList: Suggested block-level access list missing account changes")),
     ];
 
-    private static string[] MapValidationErrorsToEestExceptions(string validationError) =>
+    internal static string[] MapValidationErrorsToEestExceptions(string validationError) =>
     [
         .. ValidationErrorSubstringMappings
             .Where(m => validationError.Contains(m.Substring, StringComparison.Ordinal))
