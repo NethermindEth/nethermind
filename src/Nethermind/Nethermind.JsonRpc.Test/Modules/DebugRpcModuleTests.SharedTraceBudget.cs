@@ -1035,6 +1035,7 @@ public partial class DebugRpcModuleTests
         public Hash256? Held { get; set; }
         public Hash256? Other { get; set; }
         public ManualResetEventSlim HeldMayStart { get; } = new(initialState: true);
+        public ManualResetEventSlim HeldExecuted { get; } = new();
         public ManualResetEventSlim OtherStarted { get; } = new();
         public ManualResetEventSlim OtherFinished { get; } = new();
     }
@@ -1047,6 +1048,7 @@ public partial class DebugRpcModuleTests
             if (overlap.Held is null) return inner.Execute(transaction, tracer);
             if (transaction.Hash == overlap.Other)
             {
+                if (!overlap.HeldExecuted.Wait(TimeSpan.FromSeconds(10))) throw new AssertionException("precondition: the held transaction is traced before the other one starts");
                 overlap.OtherStarted.Set();
                 try
                 {
@@ -1060,6 +1062,7 @@ public partial class DebugRpcModuleTests
 
             if (transaction.Hash == overlap.Held) overlap.HeldMayStart.Wait(TimeSpan.FromSeconds(10));
             TransactionResult result = inner.Execute(transaction, tracer);
+            if (transaction.Hash == overlap.Held) overlap.HeldExecuted.Set();
             if (transaction.Hash == overlap.Held && overlap.OtherStarted.Wait(TimeSpan.FromSeconds(10)))
                 overlap.OtherFinished.Wait(TimeSpan.FromMilliseconds(500));
             return result;
