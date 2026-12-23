@@ -136,6 +136,8 @@ public class SyncCommitteeDutyRunnerTests
         Assert.That(SkippedMessages(reason) - skippedBefore, Is.EqualTo(1));
         Assert.That(Metrics.BeaconChainValidatorSignerFailures - signerFailuresBefore, Is.EqualTo(reason.StartsWith("Signer", StringComparison.Ordinal) ? 1UL : 0UL));
         Assert.That(Metrics.BeaconChainValidatorSyncCommitteeMessagesSubmitted - submittedBefore, Is.EqualTo(1UL));
+        Assert.That(harness.Signer.ReceivedCalls().Count(static call => call.GetMethodInfo().Name == nameof(IValidatorSigner.SignSyncCommitteeSelectionProof) && (ulong)call.GetArguments()[1]! == FailingSlot),
+            Is.EqualTo(reason is "Syncing" or "Optimistic" or "NotReady" ? 0 : 1), "a node refused the slot's messages signs no selection proof (bellatrix/optimistic-sync.md)");
     }
 
     private static IEnumerable<TestCaseData> FailedContributions()
@@ -144,9 +146,6 @@ public class SyncCommitteeDutyRunnerTests
             .Throws(new BeaconNodeApiException(BeaconNodeApiError.NotFound, "no message held")));
         yield return Failure("Failed", static harness => harness.Node.Configure().ProduceSyncCommitteeContribution(FailingSlot, Arg.Any<ulong>(), Arg.Any<Hash256>(), Arg.Any<CancellationToken>())
             .Throws(new InvalidOperationException("a bug")));
-        yield return Failure("NoBlockRoot", static harness => harness.Node.Configure().GetHeadBlockRoot(default).ReturnsForAnyArgs(_ => harness.Clock.CurrentSlot == FailingSlot
-            ? throw new BeaconNodeApiException(BeaconNodeApiError.NotReady, "no head yet")
-            : new ValueTask<Hash256>(HeadRoot)));
         yield return Failure("SignerUnreachable", static harness => harness.Signer.Configure().SignContributionAndProof(Key(1), Arg.Is<ContributionAndProof>(proof => proof.Contribution!.Slot == FailingSlot), Arg.Any<CancellationToken>())
             .Throws(new ValidatorSignerException("timed out", refused: false, innerException: null)));
         yield return Failure("RefusedOnSubmit", static harness => harness.Node.Configure().SubmitContributionAndProofs(

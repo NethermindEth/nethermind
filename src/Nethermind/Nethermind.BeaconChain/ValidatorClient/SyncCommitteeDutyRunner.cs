@@ -96,11 +96,12 @@ public sealed class SyncCommitteeDutyRunner(
                 IReadOnlyList<SyncDuty> duties = DutiesAt(slot);
                 if (duties.Count == 0) continue;
 
-                Task<Hash256?> signingMessages = SignMessagesAsync(slot, duties, cancellationToken);
+                if (await HeadRootToSignAsync(slot, duties.Count, cancellationToken) is not { } headRoot) continue;
+                Task signingMessages = SignMessagesAsync(slot, headRoot, duties, cancellationToken);
                 Task<List<(SyncDuty Duty, ulong SubcommitteeIndex, BlsSignature SelectionProof)>> selecting = SelectAggregationsAsync(slot, duties, cancellationToken);
                 await Task.WhenAll(signingMessages, selecting);
                 await WaitUntil(slotClock.SlotStartMilliseconds(slot) + _contributionDueMilliseconds, cancellationToken);
-                await ContributeAsync(slot, await signingMessages, await selecting, cancellationToken);
+                await ContributeAsync(slot, headRoot, await selecting, cancellationToken);
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -173,21 +174,32 @@ public sealed class SyncCommitteeDutyRunner(
             ? duties
             : [];
 
-    /// <summary>Has every validator on duty sign the head block root and submits the messages in one call (altair/validator.md "Sync committee messages").</summary>
-    /// <returns>The block root signed, or <c>null</c> when it was not read.</returns>
-    private async Task<Hash256?> SignMessagesAsync(ulong slot, IReadOnlyList<SyncDuty> duties, CancellationToken cancellationToken)
+    /// <summary>Reads the head block root the validators on duty sign at <paramref name="slot"/>, unless the node refuses the slot's duties.</summary>
+    /// <returns>The head block root, or <c>null</c> when the slot's messages are skipped.</returns>
+    /// <remarks>
+    /// Read before any signing: an optimistic node must sign neither a sync committee message nor a selection proof
+    /// (bellatrix/optimistic-sync.md "Participating in sync committees").
+    /// </remarks>
+    private async Task<Hash256?> HeadRootToSignAsync(ulong slot, int dutyCount, CancellationToken cancellationToken)
     {
-        Hash256? blockRoot = null;
         try
         {
-            if (await ValidatorDuty.RefusalToPerform(node, slotClock, slot, cancellationToken) is { } refusal)
-            {
-                SkipMessages(refusal.Reason, duties.Count, refusal.Detail);
-                return null;
-            }
+            if (await ValidatorDuty.RefusalToPerform(node, slotClock, slot, cancellationToken) is not { } refusal) return await node.GetHeadBlockRoot(cancellationToken);
+            SkipMessages(refusal.Reason, dutyCount, refusal.Detail);
+        }
+        catch (Exception e) when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            SkipMessages(e is BeaconNodeApiException nodeRefusal ? nodeRefusal.Error.ToString() : "Failed", dutyCount, e.Message);
+        }
 
-            Hash256 headRoot = await node.GetHeadBlockRoot(cancellationToken);
-            blockRoot = headRoot;
+        return null;
+    }
+
+    /// <summary>Has every validator on duty sign <paramref name="headRoot"/> and submits the messages in one call (altair/validator.md "Sync committee messages").</summary>
+    private async Task SignMessagesAsync(ulong slot, Hash256 headRoot, IReadOnlyList<SyncDuty> duties, CancellationToken cancellationToken)
+    {
+        try
+        {
             Task<BlsSignature?>[] signing = new Task<BlsSignature?>[duties.Count];
             for (int i = 0; i < signing.Length; i++)
             {
@@ -203,20 +215,18 @@ public sealed class SyncCommitteeDutyRunner(
                     messages.Add(new SyncCommitteeMessage { Slot = slot, BeaconBlockRoot = headRoot, ValidatorIndex = duties[i].ValidatorIndex, Signature = signature });
             }
 
-            if (messages.Count == 0) return headRoot;
+            if (messages.Count == 0) return;
             IReadOnlyList<SubmissionFailure> failures = await syncCommitteeApi.SubmitSyncCommitteeMessages(messages, cancellationToken);
             foreach (SubmissionFailure failure in failures)
                 SkipMessages("RefusedOnSubmit", 1, $"the node refused the sync committee message of validator {messages[failure.Index].ValidatorIndex}: {failure.Message}");
 
             Interlocked.Add(ref Metrics.ValidatorSyncCommitteeMessagesSubmittedCount, (ulong)(messages.Count - failures.Count));
             if (_logger.IsInfo) _logger.Info($"Submitted {messages.Count - failures.Count} sync committee messages for slot {slot}");
-            return headRoot;
         }
         catch (Exception e) when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             SkipMessages(e is BeaconNodeApiException nodeRefusal ? nodeRefusal.Error.ToString() : "Failed", duties.Count, e.Message);
             if (e is not BeaconNodeApiException && _logger.IsError) _logger.Error($"Sync committee messages of slot {slot} failed unexpectedly.", e);
-            return blockRoot;
         }
     }
 
@@ -259,15 +269,10 @@ public sealed class SyncCommitteeDutyRunner(
     /// Has the validator of each of <paramref name="aggregations"/> sign the node's contribution of the subcommittee for
     /// <paramref name="blockRoot"/>, and submits them in one call (altair/validator.md "Sync committee contributions").
     /// </summary>
-    /// <param name="blockRoot">The block root the messages of the slot signed, or <c>null</c> when it was not read, which leaves nothing to aggregate.</param>
-    private async Task ContributeAsync(ulong slot, Hash256? blockRoot, List<(SyncDuty Duty, ulong SubcommitteeIndex, BlsSignature SelectionProof)> aggregations, CancellationToken cancellationToken)
+    /// <param name="blockRoot">The block root the messages of the slot signed.</param>
+    private async Task ContributeAsync(ulong slot, Hash256 blockRoot, List<(SyncDuty Duty, ulong SubcommitteeIndex, BlsSignature SelectionProof)> aggregations, CancellationToken cancellationToken)
     {
         if (aggregations.Count == 0) return;
-        if (blockRoot is null)
-        {
-            SkipContributions("NoBlockRoot", aggregations.Count, $"slot {slot} has no block root to aggregate the messages of");
-            return;
-        }
 
         try
         {
