@@ -32,8 +32,15 @@ namespace Nethermind.BeaconChain.Test;
 /// <summary>Builds beacon services with only the dependencies a test cares about; the rest get fresh, inert instances.</summary>
 internal static class BeaconTestServices
 {
+    /// <summary>Mainnet without its Gloas fork, for tests of the Fulu-era chain that must never cross into Gloas.</summary>
+    public static BeaconChainSpec MainnetWithoutGloas { get; } = BeaconChainSpec.Mainnet with
+    {
+        Forks = [.. BeaconChainSpec.Mainnet.Forks.Where(static fork => fork.Epoch < BeaconChainSpec.Mainnet.GloasForkEpoch)],
+        GloasForkEpoch = Presets.FarFutureEpoch,
+    };
+
     /// <summary>A schedule in which every slot is Fulu, the shape tests store blocks and columns in unless they pass a spec.</summary>
-    public static BeaconChainSpec FuluSpec { get; } = BeaconChainSpec.Mainnet with { FuluForkEpoch = 0, GloasForkEpoch = Presets.FarFutureEpoch };
+    public static BeaconChainSpec FuluSpec { get; } = MainnetWithoutGloas with { FuluForkEpoch = 0 };
 
     /// <summary>A clock stopped at genesis: every stored block is within the block serve window.</summary>
     public static SlotClock GenesisClock(BeaconChainSpec spec) =>
@@ -102,7 +109,7 @@ internal static class BeaconTestServices
         Lazy<IGossipConsumer> lazyConsumer = new(consumer);
         BeaconBlockGossipHandler blocks = new(spec, store, headers, seen, rules, lazyConsumer);
         AggregateGossipHandler aggregates = new(spec, clock, headers, seen, rules, lazyConsumer);
-        AttesterSlashingGossipHandler slashings = new(seen, lazyConsumer);
+        AttesterSlashingGossipHandler slashings = new(spec, clock, seen, lazyConsumer);
         GossipRouter router = new(spec, logManager, blocks, blocks, aggregates, aggregates, slashings, slashings,
             new ExecutionPayloadEnvelopeGossipHandler(spec, clock, logManager, store, failedBlocks, seen, rules, lazyConsumer),
             new PayloadAttestationGossipHandler(spec, clock, seen, rules, lazyConsumer),

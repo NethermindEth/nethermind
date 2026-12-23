@@ -160,7 +160,7 @@ public class Web3SignerClientTests
     public void A_sync_committee_selection_proof_is_abandoned_at_the_contribution_deadline_of_its_slot()
     {
         ManualTimestamper time = new(DateTimeOffset.FromUnixTimeSeconds((long)Spec.GenesisTime).UtcDateTime);
-        time.Add(TimeSpan.FromMilliseconds(Spec.SecondsPerSlot * 1000 * GloasTiming.ContributionDueBps / Presets.BasisPoints));
+        time.Add(TimeSpan.FromMilliseconds(Spec.GetSlotComponentMilliseconds(GloasTiming.ContributionDueBps)));
         using Web3SignerClient signer = new(new ValidatorClientConfig { RemoteSignerUrl = "http://signer.test:9000/" }, Spec, new SlotClock(Spec, time))
         {
             Http = new HttpClient(new ScriptedHandler(static async (_, cancellationToken) =>

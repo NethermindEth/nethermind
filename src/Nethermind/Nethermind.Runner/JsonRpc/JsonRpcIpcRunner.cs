@@ -37,8 +37,8 @@ namespace Nethermind.Runner.JsonRpc
 
         private readonly Lock _lifecycle = new();
         private bool _disposed;
-        private string _path;
-        private Socket _server;
+        private string? _path;
+        private Socket? _server;
 
         public void Start(CancellationToken cancellationToken)
         {
@@ -202,7 +202,7 @@ namespace Nethermind.Runner.JsonRpc
             // The message stream does not own the socket, so the connection closes only here.
             using Socket connection = socket;
             JsonRpcUrl? url = _jsonRpcConfig.IpcEnabledModules is { Length: > 0 } enabledModules
-                ? new("ipc", _jsonRpcConfig.IpcUnixDomainSocketPath, 0, RpcEndpoint.IPC, isAuthenticated: true, enabledModules)
+                ? new("ipc", _jsonRpcConfig.IpcUnixDomainSocketPath!, 0, RpcEndpoint.IPC, isAuthenticated: true, enabledModules)
                 : null;
 
             using JsonRpcSocketsClient<IpcSocketMessageStream>? socketsClient = new(
@@ -246,7 +246,7 @@ namespace Nethermind.Runner.JsonRpc
             }
         }
 
-        private void DeleteSocketFileIfExists(string path)
+        private void DeleteSocketFileIfExists(string? path)
         {
             try
             {

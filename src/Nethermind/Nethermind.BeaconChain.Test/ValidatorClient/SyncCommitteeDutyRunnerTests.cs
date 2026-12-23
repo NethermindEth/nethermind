@@ -31,8 +31,8 @@ public class SyncCommitteeDutyRunnerTests
     /// <summary>The last slot of <see cref="Period"/>.</summary>
     private static readonly ulong LastSlot = NextPeriodStartEpoch * Spec.SlotsPerEpoch - 1;
     private static readonly ulong FailingSlot = (Spec.FuluForkEpoch + 10) * Spec.SlotsPerEpoch + 5;
-    private static readonly long SyncMessageDueMs = (long)(Spec.SecondsPerSlot * 1000 * GloasTiming.SyncMessageDueBps / Presets.BasisPoints);
-    private static readonly long ContributionDueMs = (long)(Spec.SecondsPerSlot * 1000 * GloasTiming.ContributionDueBps / Presets.BasisPoints);
+    private static readonly long SyncMessageDueMs = (long)Spec.GetSlotComponentMilliseconds(GloasTiming.SyncMessageDueBps);
+    private static readonly long ContributionDueMs = (long)Spec.GetSlotComponentMilliseconds(GloasTiming.ContributionDueBps);
     private static readonly Hash256 HeadRoot = FilledHash(0x10);
     private static readonly TimeSpan RunBound = TimeSpan.FromSeconds(30);
 

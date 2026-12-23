@@ -269,6 +269,14 @@ public class BeaconChainPluginTests
     }
 
     [Test]
+    public void Attester_slashing_enforcement_follows_the_config([Values] bool enforced)
+    {
+        using IContainer container = BeaconChainTestContainer.Builder(config: new BeaconChainConfig { Enabled = true, EnforceEip8560 = enforced }).Build();
+
+        Assert.That(container.Resolve<BeaconChainSpec>().EnforceEip8560, Is.EqualTo(enforced));
+    }
+
+    [Test]
     public void Plugin_wiring_fails_loudly_for_an_unsupported_chain_id()
     {
         // A synthetic id, not a real network: naming one here makes the test fail the day we model it.

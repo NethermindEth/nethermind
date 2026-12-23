@@ -12,7 +12,7 @@ namespace Nethermind.Benchmarks.Core
     {
         //private static HashLib.Crypto.SHA3.Keccak256 _hash = HashFactory.Crypto.SHA3.CreateKeccak256();
 
-        private byte[] _a;
+        private byte[] _a = null!;
 
         [Params(20, 32, 64, 135, 136, 532, 1024, 4096)]
         public int Length { get; set; }

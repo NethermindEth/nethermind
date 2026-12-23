@@ -81,7 +81,7 @@ public class IpMaskerTests
 
     private static string Log(bool enabled, Action<NLogLogger> log)
     {
-        LoggingConfiguration previous = LogManager.Configuration;
+        LoggingConfiguration previous = LogManager.Configuration!;
         bool wasEnabled = IpMasker.Enabled;
         MemoryTarget target = new() { Layout = "${message}|${exception:format=message}|${exception:format=toString}" };
         LoggingConfiguration configuration = new();

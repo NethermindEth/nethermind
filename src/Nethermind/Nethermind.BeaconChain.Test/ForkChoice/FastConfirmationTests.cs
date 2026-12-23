@@ -114,8 +114,8 @@ public class FastConfirmationTests
     }
 
     /// <remarks>
-    /// 10 votes of 32 ETH and one of 1,317 ETH score 1,637 ETH. The safety threshold is about 1,636.35 ETH when the proposer score leaves
-    /// the 8 slashed validators out (<c>calculate_committee_fraction</c>), and about 1,637.95 ETH when it counts them.
+    /// 10 votes of 32 ETH and one of 1,565 ETH score 1,885 ETH. The 30 committees of 2,493 ETH set the safety threshold to about 1,884.13 ETH
+    /// when the proposer score leaves the 8 slashed validators out (<c>calculate_committee_fraction</c>), and about 1,885.73 ETH when it counts them.
     /// </remarks>
     [Test]
     public void Proposer_score_leaves_slashed_validators_out_of_the_safety_threshold()
@@ -131,7 +131,7 @@ public class FastConfirmationTests
         Validator[] validators = source.State.Validators!;
         for (ulong i = 0; i < 8; i++) validators[i].Slashed = true;
         for (ulong i = 8; i < 18; i++) tree.ProcessAttestation(i, GetRoot(2), 1);
-        validators[31].EffectiveBalance = 1_317 * Presets.EffectiveBalanceIncrement;
+        validators[31].EffectiveBalance = 1_565 * Presets.EffectiveBalanceIncrement;
         tree.ProcessAttestation(31, GetRoot(2), 1);
         FastConfirmation rule = new(spec, store, tree, new HashSet<ulong>(), _ => source, _ => source, (_, _) => source);
 
@@ -248,12 +248,37 @@ public class FastConfirmationTests
         using IDisposable scope = Assert.EnterMultipleScope();
         foreach (ulong start in new ulong[] { 0, fixture.Spec.SlotsPerEpoch / 2, fixture.Spec.SlotsPerEpoch - 1 })
             Assert.That(fixture.Weight(fixture.Context(fixture.HeadA), source, start, end), Is.EqualTo(fixture.Reference(fixture.StateA, start, end)));
+        object partial = fixture.Context(fixture.HeadA);
+        for (ulong start = 1; start < fixture.Spec.SlotsPerEpoch; start++)
+        {
+            for (ulong partialEnd = fixture.Spec.SlotsPerEpoch; partialEnd < end; partialEnd++)
+                Assert.That(fixture.Weight(partial, source, start, partialEnd), Is.EqualTo(fixture.Reference(fixture.StateA, start, partialEnd)), $"slots {start} to {partialEnd}");
+        }
         object first = fixture.Context(fixture.HeadA);
         Assert.That(fixture.Weight(first, source, 0, fixture.Spec.SlotsPerEpoch - 1), Is.EqualTo(fixture.Reference(fixture.StateA, 0, fixture.Spec.SlotsPerEpoch - 1)));
         fixture.Equivocators.Clear();
         fixture.Equivocators.Add(7);
         Assert.That(fixture.Weight(fixture.Context(fixture.HeadA), source, 0, fixture.Spec.SlotsPerEpoch - 1), Is.EqualTo(fixture.Reference(fixture.StateA, 0, fixture.Spec.SlotsPerEpoch - 1)));
         Assert.That(fixture.Weight(first, source, 1, 0), Is.Zero);
+    }
+
+    [TestCase(ForkChoicePayloadStatus.Full, 2)]
+    [TestCase(ForkChoicePayloadStatus.Empty, 3)]
+    [TestCase(ForkChoicePayloadStatus.Pending, 1)]
+    public void Empty_slot_support_counts_votes_for_the_pending_parent_and_for_the_parent_node_the_block_builds_on(ForkChoicePayloadStatus parentStatus, int expectedVotes)
+    {
+        EquivocationFixture fixture = new();
+        fixture.Equivocators.Clear();
+        ulong voteSlot = fixture.Spec.SlotsPerEpoch * 3 + 2;
+        fixture.Tree.ProcessAttestation(1, fixture.HeadA, 3);
+        fixture.Tree.ProcessAttestation(2, fixture.HeadA, voteSlot, 3, payloadPresent: true);
+        fixture.Tree.ProcessAttestation(3, fixture.HeadA, voteSlot, 3, payloadPresent: false);
+        fixture.Tree.ProcessAttestation(4, fixture.HeadA, voteSlot, 3, payloadPresent: false);
+
+        ulong support = fixture.Support(fixture.Context(fixture.HeadA), fixture.Source(fixture.StateA), fixture.HeadA,
+            parentStatus, 0, fixture.Spec.SlotsPerEpoch - 1);
+
+        Assert.That(support, Is.EqualTo((ulong)expectedVotes * 32 * Presets.EffectiveBalanceIncrement));
     }
 
     [Test]
@@ -281,10 +306,12 @@ public class FastConfirmationTests
         internal readonly Hash256 HeadB = GetRoot(5);
         internal readonly BeaconStateFulu StateA;
         internal readonly FastConfirmation Rule;
+        internal readonly ProtoArrayForkChoice Tree;
         private readonly Dictionary<ulong, CommitteeCache> _referenceCommittees = [];
         private static readonly Type SourceType = typeof(FastConfirmation).GetNestedType("BalanceSource", BindingFlags.NonPublic)!;
         private static readonly Type ContextType = typeof(FastConfirmation).GetNestedType("Context", BindingFlags.NonPublic)!;
         private static readonly MethodInfo WeightMethod = ContextType.GetMethod("AdversarialWeight", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        private static readonly MethodInfo SupportMethod = ContextType.GetMethod("SupportBetween", BindingFlags.NonPublic | BindingFlags.Instance)!;
         private static readonly MethodInfo DutiesMethod = ContextType.GetMethod("Duties", BindingFlags.NonPublic | BindingFlags.Instance)!;
 
         internal EquivocationFixture(bool failCommitteeState = false, ulong stateEpoch = 0)
@@ -299,6 +326,7 @@ public class FastConfirmationTests
             Add(3, 2, Spec.SlotsPerEpoch * 3 + 1);
             Add(4, 1, Spec.SlotsPerEpoch * 2 - 1);
             Add(5, 4, Spec.SlotsPerEpoch * 3 + 1);
+            Tree = tree;
             Rule = new FastConfirmation(Spec, store, tree, Equivocators, _ => new ForkedBeaconState.OfFulu(StateA),
                 root => failCommitteeState ? throw new ForkChoiceException("Committee state unavailable")
                     : new ForkedBeaconState.OfFulu(root == HeadB ? stateB : StateA), (_, _) => new ForkedBeaconState.OfFulu(StateA));
@@ -311,31 +339,31 @@ public class FastConfirmationTests
             binder: null, args: [new ForkedBeaconState.OfFulu(state), Spec], culture: null)!;
         internal object Context(Hash256 head) => Activator.CreateInstance(ContextType, [Rule, head])!;
         internal ulong Weight(object context, object source, ulong start, ulong end) => (ulong)WeightMethod.Invoke(context, [source, start, end])!;
+        internal ulong Support(object context, object source, Hash256 root, ForkChoicePayloadStatus status, ulong start, ulong end) =>
+            (ulong)SupportMethod.Invoke(context, [source, root, status, start, end])!;
         internal int[] Duties(object context, ulong epoch) => (int[])DutiesMethod.Invoke(context, [epoch])!;
 
         internal ulong Reference(BeaconStateFulu source, ulong start, ulong end)
         {
-            ulong total = 0;
-            foreach (Validator validator in source.Validators!)
-                if (validator.IsActiveValidator(source.Slot / Spec.SlotsPerEpoch)) total += validator.EffectiveBalance;
-            ulong equivocation = 0;
-            foreach (ulong index in Equivocators)
+            HashSet<int> participants = [];
+            for (ulong slot = start; slot <= end; slot++)
             {
-                if (index >= (ulong)source.Validators.Length || !source.Validators[index].IsActiveValidator(source.Slot / Spec.SlotsPerEpoch)) continue;
-                for (ulong slot = start; slot <= end; slot++)
-                {
-                    ulong epoch = slot / Spec.SlotsPerEpoch;
-                    if (!_referenceCommittees.TryGetValue(epoch, out CommitteeCache? committees))
-                        _referenceCommittees[epoch] = committees = CommitteeCache.Build(StateA, epoch);
-                    bool found = false;
-                    for (int committee = 0; committee < committees.CommitteesPerSlot; committee++)
-                        found |= committees.GetBeaconCommittee(slot, committee).Contains((int)index);
-                    if (!found) continue;
-                    equivocation += source.Validators[index].EffectiveBalance;
-                    break;
-                }
+                ulong epoch = slot / Spec.SlotsPerEpoch;
+                if (!_referenceCommittees.TryGetValue(epoch, out CommitteeCache? committees))
+                    _referenceCommittees[epoch] = committees = CommitteeCache.Build(StateA, epoch);
+                for (int committee = 0; committee < committees.CommitteesPerSlot; committee++)
+                    foreach (int index in committees.GetBeaconCommittee(slot, committee)) participants.Add(index);
             }
-            ulong maximum = FastConfirmation.EstimateCommitteeWeight(total, start, end, Spec.SlotsPerEpoch) / 100 * 25;
+            ulong weight = 0;
+            ulong equivocation = 0;
+            foreach (int index in participants)
+            {
+                Validator validator = source.Validators![index];
+                if (!validator.IsActiveValidator(source.Slot / Spec.SlotsPerEpoch)) continue;
+                weight += validator.EffectiveBalance;
+                if (Equivocators.Contains((ulong)index)) equivocation += validator.EffectiveBalance;
+            }
+            ulong maximum = Math.Max(weight, Presets.EffectiveBalanceIncrement) / 100 * 25;
             return maximum > equivocation ? maximum - equivocation : 0;
         }
     }

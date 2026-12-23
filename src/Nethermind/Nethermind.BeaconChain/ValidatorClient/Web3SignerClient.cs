@@ -37,9 +37,9 @@ public sealed class Web3SignerClient(IValidatorClientConfig config, BeaconChainS
     /// </summary>
     private const ulong SigningDueBps = 5_000;
 
-    private readonly long _signingDueMilliseconds = (long)(spec.SecondsPerSlot * 1000 * SigningDueBps / Presets.BasisPoints);
-    private readonly long _aggregateDueMilliseconds = (long)(spec.SecondsPerSlot * 1000 * GloasTiming.AggregateDueBps / Presets.BasisPoints);
-    private readonly long _contributionDueMilliseconds = (long)(spec.SecondsPerSlot * 1000 * GloasTiming.ContributionDueBps / Presets.BasisPoints);
+    private readonly long _signingDueMilliseconds = (long)spec.GetSlotComponentMilliseconds(SigningDueBps);
+    private readonly long _aggregateDueMilliseconds = (long)spec.GetSlotComponentMilliseconds(GloasTiming.AggregateDueBps);
+    private readonly long _contributionDueMilliseconds = (long)spec.GetSlotComponentMilliseconds(GloasTiming.ContributionDueBps);
     private readonly string _signUrl = SignUrl(config.RemoteSignerUrl);
     private readonly string _genesisValidatorsRoot = spec.GenesisValidatorsRoot.ToString();
 

@@ -105,6 +105,7 @@ public class CodeInfoRepository : ICodeInfoRepository
         if (!vmSpec.IsPrecompile(target) && !ProtocolVerifiers.IsActive(target, vmSpec))
             return InternalGetCodeInfo(target);
 
+        _worldState.AddAccountRead(target);
         _worldState.RecordAccountAccess(target);
         return _emptyCodeInfo;
     }

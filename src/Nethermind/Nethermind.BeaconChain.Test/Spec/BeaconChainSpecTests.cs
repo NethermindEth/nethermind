@@ -62,7 +62,7 @@ public class BeaconChainSpecTests
     // Independent sources: each network's published consensus config.yaml (eth-clients/{hoodi,sepolia}, gnosischain/configs,
     // consensus-specs mainnet); do not derive expectations from the execution chainspecs the specs are now resolved from.
     [TestCase("foundation", BlockchainIds.Mainnet, 1606824023ul,
-        "0x00000000@0 0x01000000@74240 0x02000000@144896 0x03000000@194048 0x04000000@269568 0x05000000@364032 0x06000000@411392",
+        "0x00000000@0 0x01000000@74240 0x02000000@144896 0x03000000@194048 0x04000000@269568 0x05000000@364032 0x06000000@411392 0x07000000@505600",
         "412672:15 419072:21", 9ul, "0x07000000")]
     [TestCase("hoodi", BlockchainIds.Hoodi, 1742213400ul,
         "0x10000910@0 0x20000910@0 0x30000910@0 0x40000910@0 0x50000910@0 0x60000910@2048 0x70000910@50688 0x80000910@143616",
@@ -232,6 +232,16 @@ public class BeaconChainSpecTests
         Assert.That(ex.Message, Does.Contain("Gloas fork version 0x70000038 repeats").And.Not.Contain("BeaconChain.GloasForkVersion"));
     }
 
+    [Test]
+    public void Amsterdam_on_a_network_without_a_published_gloas_version_needs_the_version_from_config()
+    {
+        InvalidConfigurationException ex = Assert.Throws<InvalidConfigurationException>(() => ForDevnet(
+            DevnetConfig.Replace("GLOAS_FORK_VERSION: 0x80000038", "").Replace("GLOAS_FORK_EPOCH: 18446744073709551615", "GLOAS_FORK_EPOCH: 0"),
+            writeGenesisState: true, chainspecGenesisTime: null, scheduleAmsterdam: true))!;
+
+        Assert.That(ex.Message, Does.Contain("set BeaconChain.GloasForkVersion"));
+    }
+
     private const ulong DevnetChainId = 3151908;
     private const ulong DevnetGenesisTime = 1795524678;
     private const string DevnetGenesisValidatorsRoot = "0xba5d167db90ff012d3677f64ff126795260e25aed9487220539c0527dba7de6b";
@@ -336,6 +346,14 @@ public class BeaconChainSpecTests
         ChainSpec chainSpec = new AutoDetectingChainSpecLoader(new EthereumJsonSerializer(), LimboLogs.Instance).Load(genesisJson);
         return load(configFile, chainSpec);
     }
+
+    // get_slot_component_duration_ms (phase0/fork-choice.md) rounds to the nearest millisecond: 3333 bps of 12 s is 3999.6 ms and 1667 bps is 2000.4 ms.
+    [TestCase(12ul, 3333ul, 4000ul)]
+    [TestCase(12ul, 1667ul, 2000ul)]
+    [TestCase(12ul, 2500ul, 3000ul)]
+    [TestCase(5ul, 3333ul, 1667ul)]
+    public void Slot_component_duration_rounds_to_the_nearest_millisecond(ulong secondsPerSlot, ulong basisPoints, ulong expected) =>
+        Assert.That((BeaconChainSpec.Mainnet with { SecondsPerSlot = secondsPerSlot }).GetSlotComponentMilliseconds(basisPoints), Is.EqualTo(expected));
 
     // Sepolia activated Gloas on 2026-10-06 under consensus-specs v1.7.0-beta.3, before v1.7.0-beta.5 changed upgrade_to_gloas
     // (ethereum/consensus-specs#5736, #5808); every other network activates Gloas under beta.5.

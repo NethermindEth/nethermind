@@ -48,8 +48,8 @@ public sealed class SyncCommitteeDutyRunner(
 
     private readonly ILogger _logger = logManager.GetClassLogger<SyncCommitteeDutyRunner>();
     private readonly ValidatorIndexLookup _validators = new(config, node, logManager.GetClassLogger<SyncCommitteeDutyRunner>());
-    private readonly long _syncMessageDueMilliseconds = (long)(spec.SecondsPerSlot * 1000 * GloasTiming.SyncMessageDueBps / Presets.BasisPoints);
-    private readonly long _contributionDueMilliseconds = (long)(spec.SecondsPerSlot * 1000 * GloasTiming.ContributionDueBps / Presets.BasisPoints);
+    private readonly long _syncMessageDueMilliseconds = (long)spec.GetSlotComponentMilliseconds(GloasTiming.SyncMessageDueBps);
+    private readonly long _contributionDueMilliseconds = (long)spec.GetSlotComponentMilliseconds(GloasTiming.ContributionDueBps);
     private readonly CancellationTokenSource _stopping = new();
     private readonly Dictionary<ulong, IReadOnlyList<SyncDuty>> _dutiesByPeriod = [];
     private ulong? _preparedEpoch;

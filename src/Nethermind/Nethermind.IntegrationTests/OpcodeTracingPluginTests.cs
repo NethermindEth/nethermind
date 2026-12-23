@@ -41,9 +41,9 @@ public class OpcodeTracingPluginTests
     private static readonly Regex s_opcodeKeyPattern = new("^([A-Z][A-Z0-9]*|0x[0-9a-fA-F]{2})$", RegexOptions.Compiled);
     private static readonly string[] s_completionStatuses = ["complete", "partial", "error"];
 
-    private IContainer _container;
-    private static string s_testChainspecHostPath;
-    private static string s_amsterdamChainspecHostPath;
+    private IContainer? _container;
+    private static string s_testChainspecHostPath = null!;
+    private static string s_amsterdamChainspecHostPath = null!;
 
     [OneTimeSetUp]
     public static void OneTimeSetUp()
@@ -72,7 +72,7 @@ public class OpcodeTracingPluginTests
         {
             await _container.WriteDiagnosticLogsAsync("Nethermind");
             await _container.DisposeAsync();
-            _container = null;
+            _container = null!;
         }
     }
 
@@ -86,7 +86,7 @@ public class OpcodeTracingPluginTests
             "--OpcodeTracing.EndBlock", "1",
             "--OpcodeTracing.OutputDirectory", OutputDir));
 
-        Assert.That(_container.State, Is.EqualTo(TestcontainersStates.Running));
+        Assert.That(_container!.State, Is.EqualTo(TestcontainersStates.Running));
 
         string stdout = await _container.GetCleanStdoutAsync();
         Assert.That(stdout, Does.Contain("Initialization Completed"));
@@ -102,10 +102,10 @@ public class OpcodeTracingPluginTests
 
         await ProduceBlocksAsync(version: 1, count: 1);
 
-        string stdout = await _container.GetCleanStdoutAsync();
+        string stdout = await _container!.GetCleanStdoutAsync();
         Assert.That(stdout, Does.Not.Contain("Opcode tracing plugin initialized"));
 
-        ExecResult ls = await _container.ExecAsync(new[] { "ls", "-1", OutputDir });
+        ExecResult ls = await _container!.ExecAsync(new[] { "ls", "-1", OutputDir });
         // Either the directory was never created (non-zero exit) or it is empty.
         if (ls.ExitCode == 0)
         {
@@ -127,15 +127,15 @@ public class OpcodeTracingPluginTests
 
         // Retrospective tracer waits for blocks 1-5 to exist, then emits a single trace file.
         string json = await WaitForFileAsync($"{OutputDir}/opcode-trace-1-5.json", TimeSpan.FromSeconds(60));
-        JsonNode root = JsonNode.Parse(json);
-        JsonNode metadata = root["metadata"];
+        JsonNode root = JsonNode.Parse(json)!;
+        JsonNode metadata = root["metadata"]!;
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(metadata["startBlock"].GetValue<long>(), Is.EqualTo(1));
-            Assert.That(metadata["endBlock"].GetValue<long>(), Is.EqualTo(5));
-            Assert.That(metadata["mode"].GetValue<string>(), Is.EqualTo("Retrospective"));
-            Assert.That(metadata["completionStatus"].GetValue<string>(), Is.EqualTo("complete"));
+            Assert.That(metadata["startBlock"]!.GetValue<long>(), Is.EqualTo(1));
+            Assert.That(metadata["endBlock"]!.GetValue<long>(), Is.EqualTo(5));
+            Assert.That(metadata["mode"]!.GetValue<string>(), Is.EqualTo("Retrospective"));
+            Assert.That(metadata["completionStatus"]!.GetValue<string>(), Is.EqualTo("complete"));
             Assert.That(root["opcodeCounts"], Is.Not.Null, "opcodeCounts must be present even if empty");
         }
     }
@@ -159,11 +159,11 @@ public class OpcodeTracingPluginTests
 
         string cumulativeName = await WaitForCumulativeFileAsync(TimeSpan.FromSeconds(60));
         string cumulativeJson = await ReadFileAsync($"{OutputDir}/{cumulativeName}");
-        JsonNode cumRoot = JsonNode.Parse(cumulativeJson);
+        JsonNode cumRoot = JsonNode.Parse(cumulativeJson)!;
 
         string perBlock1 = await ReadFileAsync($"{OutputDir}/opcode-trace-block-1.json");
-        JsonNode block1Root = JsonNode.Parse(perBlock1);
-        Assert.That(block1Root["metadata"]["blockNumber"].GetValue<long>(), Is.EqualTo(1));
+        JsonNode block1Root = JsonNode.Parse(perBlock1)!;
+        Assert.That(block1Root["metadata"]!["blockNumber"]!.GetValue<long>(), Is.EqualTo(1));
     }
 
     [Test]
@@ -181,10 +181,10 @@ public class OpcodeTracingPluginTests
         // Do not wait for the success-only initialization marker when inspecting a validation failure.
         await Task.Delay(TimeSpan.FromSeconds(5));
 
-        string stdout = await _container.GetCleanStdoutAsync();
+        string stdout = await _container!.GetCleanStdoutAsync();
         Assert.That(stdout, Does.Contain("Invalid range: StartBlock (10) > EndBlock (5)"));
 
-        ExecResult ls = await _container.ExecAsync(new[] { "ls", "-1", OutputDir });
+        ExecResult ls = await _container!.ExecAsync(new[] { "ls", "-1", OutputDir });
         if (ls.ExitCode == 0)
         {
             Assert.That(ls.Stdout.Trim(), Is.Empty, $"no trace files should be produced for invalid config, got: {ls.Stdout}");
@@ -206,9 +206,9 @@ public class OpcodeTracingPluginTests
 
         string json = await WaitForFileAsync($"{OutputDir}/opcode-trace-1-5.json", TimeSpan.FromSeconds(60));
         TestContext.Progress.WriteLine($"=== opcode-trace-1-5.json (Retrospective) ===\n{json}");
-        JsonNode root = JsonNode.Parse(json);
-        AssertCommonMetadata(root["metadata"], expectedStart: 1, expectedEnd: 5, expectedMode: "Retrospective", requireCompletion: true);
-        AssertOpcodeCountsShape(root["opcodeCounts"], requireNonEmpty: false);
+        JsonNode root = JsonNode.Parse(json)!;
+        AssertCommonMetadata(root["metadata"]!, expectedStart: 1, expectedEnd: 5, expectedMode: "Retrospective", requireCompletion: true);
+        AssertOpcodeCountsShape(root["opcodeCounts"]!, requireNonEmpty: false);
     }
 
     [TestCase(true, 2, TestName = "RealTime_CapturesOpcodes_WithParallelExecution_True_2")]
@@ -242,16 +242,16 @@ public class OpcodeTracingPluginTests
         {
             string perBlockJson = await WaitForFileAsync($"{OutputDir}/opcode-trace-block-{blockNumber}.json", TimeSpan.FromSeconds(30));
             TestContext.Progress.WriteLine($"=== opcode-trace-block-{blockNumber}.json ===\n{perBlockJson}");
-            JsonNode perBlockRoot = JsonNode.Parse(perBlockJson);
-            AssertPerBlockMetadata(perBlockRoot["metadata"], expectedBlockNumber: blockNumber);
-            JsonObject counts = AssertOpcodeCountsShape(perBlockRoot["opcodeCounts"], requireNonEmpty: false);
+            JsonNode perBlockRoot = JsonNode.Parse(perBlockJson)!;
+            AssertPerBlockMetadata(perBlockRoot["metadata"]!, expectedBlockNumber: blockNumber);
+            JsonObject counts = AssertOpcodeCountsShape(perBlockRoot["opcodeCounts"]!, requireNonEmpty: false);
             if (counts.ContainsKey("PUSH1") && counts.ContainsKey("RETURN"))
             {
                 sawInitCodeOpcodes = true;
             }
-            foreach (KeyValuePair<string, JsonNode> entry in counts)
+            foreach (KeyValuePair<string, JsonNode?> entry in counts)
             {
-                perBlockTotals[entry.Key] = perBlockTotals.GetValueOrDefault(entry.Key) + entry.Value.GetValue<long>();
+                perBlockTotals[entry.Key] = perBlockTotals.GetValueOrDefault(entry.Key) + entry.Value!.GetValue<long>();
             }
         }
         Assert.That(sawInitCodeOpcodes, Is.True, "at least one per-block file should record init-code opcodes (PUSH1, RETURN) from the contract-creation tx");
@@ -259,9 +259,9 @@ public class OpcodeTracingPluginTests
         string cumulativeName = await WaitForCumulativeFileAsync(TimeSpan.FromSeconds(60));
         string cumulativeJson = await ReadFileAsync($"{OutputDir}/{cumulativeName}");
         TestContext.Progress.WriteLine($"=== {cumulativeName} ===\n{cumulativeJson}");
-        JsonNode cumRoot = JsonNode.Parse(cumulativeJson);
-        Assert.That(string.IsNullOrWhiteSpace(cumRoot["metadata"]["sessionId"].GetValue<string>()), Is.False);
-        JsonObject cumulativeCounts = AssertOpcodeCountsShape(cumRoot["opcodeCounts"], requireNonEmpty: true);
+        JsonNode cumRoot = JsonNode.Parse(cumulativeJson)!;
+        Assert.That(string.IsNullOrWhiteSpace(cumRoot["metadata"]!["sessionId"]!.GetValue<string>()), Is.False);
+        JsonObject cumulativeCounts = AssertOpcodeCountsShape(cumRoot["opcodeCounts"]!, requireNonEmpty: true);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(cumulativeCounts.ContainsKey("PUSH1"), Is.True, $"cumulative opcodeCounts should contain PUSH1 from the init-code; got {cumulativeCounts.ToJsonString()}");
@@ -273,7 +273,7 @@ public class OpcodeTracingPluginTests
 #pragma warning disable NUnit2045 // The key must exist before indexing the result.
             Assert.That(cumulativeCounts.ContainsKey(entry.Key), Is.True, $"cumulative file should contain opcode '{entry.Key}' summed across per-block files");
 #pragma warning restore NUnit2045
-            Assert.That(cumulativeCounts[entry.Key].GetValue<long>(), Is.GreaterThanOrEqualTo(entry.Value),
+            Assert.That(cumulativeCounts[entry.Key]!.GetValue<long>(), Is.GreaterThanOrEqualTo(entry.Value),
                 $"cumulative count for '{entry.Key}' must be >= sum of per-block counts");
         }
     }
@@ -294,9 +294,9 @@ public class OpcodeTracingPluginTests
 
         string json = await WaitForFileAsync($"{OutputDir}/opcode-trace-1-3.json", TimeSpan.FromSeconds(120));
         TestContext.Progress.WriteLine($"=== opcode-trace-1-3.json (RetrospectiveExecution) ===\n{json}");
-        JsonNode root = JsonNode.Parse(json);
-        AssertCommonMetadata(root["metadata"], expectedStart: 1, expectedEnd: 3, expectedMode: "RetrospectiveExecution", requireCompletion: true);
-        AssertOpcodeCountsShape(root["opcodeCounts"], requireNonEmpty: false);
+        JsonNode root = JsonNode.Parse(json)!;
+        AssertCommonMetadata(root["metadata"]!, expectedStart: 1, expectedEnd: 3, expectedMode: "RetrospectiveExecution", requireCompletion: true);
+        AssertOpcodeCountsShape(root["opcodeCounts"]!, requireNonEmpty: false);
     }
 
     [TestCase(true, 2, TestName = "RetrospectiveExecution_CapturesOpcodes_WithParallelExecution_True_2")]
@@ -331,7 +331,7 @@ public class OpcodeTracingPluginTests
             blocksProduced = await ProduceBlocksAsync(version: 3, count: targetBlocks, timestamp: SepoliaCancunTimestamp, contractCreationsToSubmit: 3);
             TestContext.Progress.WriteLine($"Phase A done: produced {blocksProduced} blocks");
 
-            await _container.DisposeAsync();
+            await _container!.DisposeAsync();
             _container = null;
 
             // Phase B — replay with RetrospectiveExecution
@@ -350,16 +350,16 @@ public class OpcodeTracingPluginTests
 
             string json = await WaitForFileAsync($"{OutputDir}/opcode-trace-1-{blocksProduced}.json", TimeSpan.FromSeconds(120));
             TestContext.Progress.WriteLine($"=== opcode-trace-1-{blocksProduced}.json (RetrospectiveExecution) ===\n{json}");
-            JsonNode root = JsonNode.Parse(json);
-            AssertCommonMetadata(root["metadata"], expectedStart: 1, expectedEnd: blocksProduced, expectedMode: "RetrospectiveExecution", requireCompletion: true);
+            JsonNode root = JsonNode.Parse(json)!;
+            AssertCommonMetadata(root["metadata"]!, expectedStart: 1, expectedEnd: blocksProduced, expectedMode: "RetrospectiveExecution", requireCompletion: true);
 
-            JsonNode skipped = root["metadata"]["skippedBlocks"];
+            JsonNode? skipped = root["metadata"]!["skippedBlocks"];
             if (skipped is not null)
             {
                 Assert.That(skipped.AsArray().Count, Is.EqualTo(0), $"all blocks should be replayable; got skipped={skipped.ToJsonString()}");
             }
 
-            JsonObject counts = AssertOpcodeCountsShape(root["opcodeCounts"], requireNonEmpty: true);
+            JsonObject counts = AssertOpcodeCountsShape(root["opcodeCounts"]!, requireNonEmpty: true);
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(counts.ContainsKey("PUSH1"), Is.True, $"opcodeCounts should contain PUSH1 from the init code; got {counts.ToJsonString()}");
@@ -406,7 +406,7 @@ public class OpcodeTracingPluginTests
             blocksProduced = await ProduceBlocksAsync(version: 5, count: targetBlocks, timestamp: AmsterdamTimestamp, contractCreationsToSubmit: 3);
             TestContext.Progress.WriteLine($"Phase A done: produced {blocksProduced} Amsterdam blocks");
 
-            await _container.DisposeAsync();
+            await _container!.DisposeAsync();
             _container = null;
 
             // Phase B — replay with RetrospectiveExecution under the requested ParallelExecution.
@@ -426,24 +426,24 @@ public class OpcodeTracingPluginTests
             string json = await WaitForFileAsync($"{OutputDir}/opcode-trace-1-{blocksProduced}.json", TimeSpan.FromSeconds(180));
             TestContext.Progress.WriteLine($"=== opcode-trace-1-{blocksProduced}.json (RetrospectiveExecution, Blocks.ParallelExecution={blocksParallelExecution}) ===\n{json}");
 
-            JsonNode root = JsonNode.Parse(json);
-            AssertCommonMetadata(root["metadata"], expectedStart: 1, expectedEnd: blocksProduced, expectedMode: "RetrospectiveExecution", requireCompletion: true);
+            JsonNode root = JsonNode.Parse(json)!;
+            AssertCommonMetadata(root["metadata"]!, expectedStart: 1, expectedEnd: blocksProduced, expectedMode: "RetrospectiveExecution", requireCompletion: true);
 
-            JsonNode skipped = root["metadata"]["skippedBlocks"];
+            JsonNode? skipped = root["metadata"]!["skippedBlocks"];
             if (skipped is not null)
             {
                 Assert.That(skipped.AsArray().Count, Is.EqualTo(0),
                     $"all Amsterdam blocks should replay cleanly under Blocks.ParallelExecution={blocksParallelExecution}; got skipped={skipped.ToJsonString()}");
             }
 
-            JsonObject counts = AssertOpcodeCountsShape(root["opcodeCounts"], requireNonEmpty: true);
+            JsonObject counts = AssertOpcodeCountsShape(root["opcodeCounts"]!, requireNonEmpty: true);
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(counts.ContainsKey("PUSH1"), Is.True, $"opcodeCounts should contain PUSH1 under Blocks.ParallelExecution={blocksParallelExecution}; got {counts.ToJsonString()}");
                 Assert.That(counts.ContainsKey("RETURN"), Is.True, $"opcodeCounts should contain RETURN under Blocks.ParallelExecution={blocksParallelExecution}; got {counts.ToJsonString()}");
             }
 
-            string stdout = await _container.GetCleanStdoutAsync();
+            string stdout = await _container!.GetCleanStdoutAsync();
             Assert.That(stdout, Does.Not.Contain("Unhandled"), "no unhandled errors should occur during replay");
             Assert.That(stdout, Does.Not.Contain("Fatal"), "no fatal errors should occur during replay");
         }
@@ -461,28 +461,28 @@ public class OpcodeTracingPluginTests
         Assert.That(metadata, Is.Not.Null, "metadata must be present");
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(metadata["startBlock"].GetValue<long>(), Is.EqualTo(expectedStart));
-            Assert.That(metadata["endBlock"].GetValue<long>(), Is.EqualTo(expectedEnd));
+            Assert.That(metadata["startBlock"]!.GetValue<long>(), Is.EqualTo(expectedStart));
+            Assert.That(metadata["endBlock"]!.GetValue<long>(), Is.EqualTo(expectedEnd));
         }
 
-        JsonNode mode = metadata["mode"];
+        JsonNode? mode = metadata["mode"];
         if (mode is not null)
         {
             Assert.That(mode.GetValue<string>(), Is.EqualTo(expectedMode));
         }
 
-        JsonNode completion = metadata["completionStatus"];
+        JsonNode? completion = metadata["completionStatus"];
         if (requireCompletion)
         {
             Assert.That(completion, Is.Not.Null, "completionStatus must be present");
-            Assert.That(completion.GetValue<string>(), Is.EqualTo("complete"));
+            Assert.That(completion!.GetValue<string>(), Is.EqualTo("complete"));
         }
         else if (completion is not null)
         {
             Assert.That(s_completionStatuses, Does.Contain(completion.GetValue<string>()));
         }
 
-        JsonNode timestamp = metadata["timestamp"];
+        JsonNode? timestamp = metadata["timestamp"];
         if (timestamp is not null)
         {
             Assert.That(
@@ -491,19 +491,19 @@ public class OpcodeTracingPluginTests
                 $"timestamp '{timestamp.GetValue<string>()}' must parse as ISO-8601");
         }
 
-        JsonNode duration = metadata["duration"];
+        JsonNode? duration = metadata["duration"];
         if (duration is not null)
         {
             Assert.That(duration.GetValue<long>(), Is.GreaterThanOrEqualTo(0));
         }
 
-        JsonNode warnings = metadata["warnings"];
+        JsonNode? warnings = metadata["warnings"];
         if (warnings is not null)
         {
             JsonArray warningArray = warnings.AsArray();
-            foreach (JsonNode warning in warningArray)
+            foreach (JsonNode? warning in warningArray)
             {
-                Assert.That(warning.GetValue<string>(), Is.Not.Null);
+                Assert.That(warning!.GetValue<string>(), Is.Not.Null);
             }
         }
     }
@@ -513,26 +513,26 @@ public class OpcodeTracingPluginTests
         Assert.That(metadata, Is.Not.Null, "cumulative metadata must be present");
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(metadata["firstBlock"].GetValue<long>(), Is.EqualTo(expectedFirst));
-            Assert.That(metadata["lastBlock"].GetValue<long>(), Is.EqualTo(expectedLast));
-            Assert.That(metadata["totalBlocksProcessed"].GetValue<long>(), Is.GreaterThanOrEqualTo(expectedLast - expectedFirst + 1));
-            Assert.That(string.IsNullOrWhiteSpace(metadata["sessionId"].GetValue<string>()), Is.False);
+            Assert.That(metadata["firstBlock"]!.GetValue<long>(), Is.EqualTo(expectedFirst));
+            Assert.That(metadata["lastBlock"]!.GetValue<long>(), Is.EqualTo(expectedLast));
+            Assert.That(metadata["totalBlocksProcessed"]!.GetValue<long>(), Is.GreaterThanOrEqualTo(expectedLast - expectedFirst + 1));
+            Assert.That(string.IsNullOrWhiteSpace(metadata["sessionId"]!.GetValue<string>()), Is.False);
         }
 
-        JsonNode mode = metadata["mode"];
+        JsonNode? mode = metadata["mode"];
         if (mode is not null)
         {
             Assert.That(mode.GetValue<string>(), Is.EqualTo("RealTime"));
         }
 
-        JsonNode completion = metadata["completionStatus"];
+        JsonNode? completion = metadata["completionStatus"];
         if (requireCompletion)
         {
             Assert.That(completion, Is.Not.Null, "completionStatus must be present");
-            Assert.That(completion.GetValue<string>(), Is.EqualTo("complete"));
+            Assert.That(completion!.GetValue<string>(), Is.EqualTo("complete"));
         }
 
-        JsonNode duration = metadata["duration"];
+        JsonNode? duration = metadata["duration"];
         if (duration is not null)
         {
             Assert.That(duration.GetValue<long>(), Is.GreaterThanOrEqualTo(0));
@@ -542,9 +542,9 @@ public class OpcodeTracingPluginTests
     private static void AssertPerBlockMetadata(JsonNode metadata, long expectedBlockNumber)
     {
         Assert.That(metadata, Is.Not.Null, "per-block metadata must be present");
-        Assert.That(metadata["blockNumber"].GetValue<long>(), Is.EqualTo(expectedBlockNumber));
+        Assert.That(metadata["blockNumber"]!.GetValue<long>(), Is.EqualTo(expectedBlockNumber));
 
-        JsonNode parentHash = metadata["parentHash"];
+        JsonNode? parentHash = metadata["parentHash"];
         if (parentHash is not null)
         {
             Assert.That(
@@ -553,25 +553,25 @@ public class OpcodeTracingPluginTests
                 $"parentHash '{parentHash.GetValue<string>()}' must be a 32-byte hex string");
         }
 
-        JsonNode timestamp = metadata["timestamp"];
+        JsonNode? timestamp = metadata["timestamp"];
         if (timestamp is not null)
         {
             Assert.That(timestamp.GetValue<long>(), Is.GreaterThanOrEqualTo(0));
         }
 
-        JsonNode txCount = metadata["transactionCount"];
+        JsonNode? txCount = metadata["transactionCount"];
         if (txCount is not null)
         {
             Assert.That(txCount.GetValue<int>(), Is.GreaterThanOrEqualTo(0));
         }
 
-        JsonNode gasUsed = metadata["gasUsed"];
+        JsonNode? gasUsed = metadata["gasUsed"];
         if (gasUsed is not null)
         {
             Assert.That(gasUsed.GetValue<long>(), Is.GreaterThanOrEqualTo(0));
         }
 
-        JsonNode tracedAt = metadata["tracedAt"];
+        JsonNode? tracedAt = metadata["tracedAt"];
         if (tracedAt is not null)
         {
             Assert.That(
@@ -594,7 +594,7 @@ public class OpcodeTracingPluginTests
                 $"opcodeCounts must contain at least one entry; got: {opcodeCounts.ToJsonString()}");
         }
 
-        foreach (KeyValuePair<string, JsonNode> entry in counts)
+        foreach (KeyValuePair<string, JsonNode?> entry in counts)
         {
             using (Assert.EnterMultipleScope())
             {
@@ -602,14 +602,14 @@ public class OpcodeTracingPluginTests
                     s_opcodeKeyPattern.IsMatch(entry.Key),
                     Is.True,
                     $"opcode key '{entry.Key}' must be either an uppercase mnemonic (e.g. ADD) or hex form (e.g. 0xfe)");
-                Assert.That(entry.Value.GetValue<long>(), Is.GreaterThan(0), $"count for opcode '{entry.Key}' must be > 0");
+                Assert.That(entry.Value!.GetValue<long>(), Is.GreaterThan(0), $"count for opcode '{entry.Key}' must be > 0");
             }
         }
 
         return counts;
     }
 
-    private async Task StartNodeAsync(string[] command, bool useTestChainspec = false, bool useAmsterdamChainspec = false, string persistentDataDirHostPath = null, string persistentKeystoreHostPath = null, bool waitForInit = true)
+    private async Task StartNodeAsync(string[] command, bool useTestChainspec = false, bool useAmsterdamChainspec = false, string? persistentDataDirHostPath = null, string? persistentKeystoreHostPath = null, bool waitForInit = true)
     {
         List<(string HostPath, string ContainerPath)> mounts = [];
         if (useTestChainspec || useAmsterdamChainspec)
@@ -660,7 +660,7 @@ public class OpcodeTracingPluginTests
 
     private async Task<int> ProduceBlocksAsync(int version, int count, long? timestamp = null, int contractCreationsToSubmit = 0)
     {
-        ExecResult jwt = await _container.ExecAsync(new[] { "cat", "jwt.hex" });
+        ExecResult jwt = await _container!.ExecAsync(new[] { "cat", "jwt.hex" });
         Assert.That(jwt.ExitCode, Is.EqualTo(0));
 
         Uri engineUrl = new($"http://{_container.Hostname}:{_container.GetMappedPublicPort(8551)}");
@@ -743,7 +743,7 @@ public class OpcodeTracingPluginTests
 
     private async Task<string> ReadFileAsync(string path)
     {
-        ExecResult result = await _container.ExecAsync(new[] { "cat", path });
+        ExecResult result = await _container!.ExecAsync(new[] { "cat", path });
         Assert.That(result.ExitCode, Is.EqualTo(0), $"cat {path} failed: {result.Stderr}");
         return result.Stdout;
     }
@@ -753,7 +753,7 @@ public class OpcodeTracingPluginTests
         DateTime deadline = DateTime.UtcNow + timeout;
         while (DateTime.UtcNow < deadline)
         {
-            ExecResult result = await _container.ExecAsync(new[] { "cat", path });
+            ExecResult result = await _container!.ExecAsync(new[] { "cat", path });
             if (result.ExitCode == 0 && !string.IsNullOrWhiteSpace(result.Stdout))
             {
                 return result.Stdout;
@@ -768,8 +768,8 @@ public class OpcodeTracingPluginTests
         DateTime deadline = DateTime.UtcNow + timeout;
         while (DateTime.UtcNow < deadline)
         {
-            ExecResult ls = await _container.ExecAsync(new[] { "sh", "-c", $"ls -1 {OutputDir} 2>/dev/null | grep -E '^opcode-trace-all-' || true" });
-            string match = ls.Stdout?.Trim().Split('\n', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+            ExecResult ls = await _container!.ExecAsync(new[] { "sh", "-c", $"ls -1 {OutputDir} 2>/dev/null | grep -E '^opcode-trace-all-' || true" });
+            string? match = ls.Stdout?.Trim().Split('\n', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
             if (!string.IsNullOrEmpty(match))
             {
                 return match;

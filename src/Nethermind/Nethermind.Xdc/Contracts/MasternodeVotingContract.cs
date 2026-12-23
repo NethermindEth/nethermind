@@ -7,7 +7,6 @@ using Nethermind.Blockchain.Contracts;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
-using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Evm.State;
@@ -44,8 +43,9 @@ internal class MasternodeVotingContract(
     public UInt256 GetCandidateStake(BlockHeader blockHeader, Address candidate) =>
         Call(blockHeader, GetCandidateCapFunction, candidate);
 
-    public UInt256 GetCandidateStake(ITransactionProcessor transactionProcessor, BlockHeader blockHeader, Address candidate) =>
-        Call(transactionProcessor, blockHeader, GetCandidateCapFunction, candidate);
+    public UInt256 GetCandidateStake(IWorldState worldState, Address candidate) =>
+        // validatorsState[candidate].cap: owner and isCandidate share the struct's first slot.
+        ReadSlot(worldState, ValidatorsStateSlot(candidate) + 1);
 
     public Address GetCandidateOwner(BlockHeader blockHeader, Address candidate) =>
         Call(blockHeader, GetCandidateOwnerFunction, candidate);
@@ -121,20 +121,27 @@ internal class MasternodeVotingContract(
     public Address[] GetCandidates(BlockHeader blockHeader) =>
         Call(blockHeader, GetCandidatesFunction, default);
 
-    public Address[] GetCandidates(ITransactionProcessor transactionProcessor, BlockHeader blockHeader) =>
-        Call(transactionProcessor, blockHeader, GetCandidatesFunction, default);
+    public Address[] GetCandidates(IWorldState worldState)
+    {
+        UInt256 arraySlot = candidatesSlot;
+        ulong length = (ulong)ReadSlot(worldState, arraySlot);
+        UInt256 entrySlot = ArrayEntriesSlot(arraySlot);
+
+        using ArrayPoolList<Address> candidates = new((int)Math.Min(length, 256UL));
+        for (ulong i = 0; i < length; i++, entrySlot += UInt256.One)
+        {
+            Address candidate = ReadAddress(worldState, entrySlot);
+            if (candidate != Address.Zero)
+                candidates.Add(candidate);
+        }
+
+        return [.. candidates];
+    }
 
     private TResult Call<TArgs, TResult>(BlockHeader blockHeader, ContractFunction<TArgs, TResult> function, TArgs arguments)
     {
         using IReadOnlyTxProcessorSource source = readOnlyTxProcessingEnvFactory.Create();
         return GetConstant(source).Call(blockHeader, function, Address.SystemUser, arguments);
-    }
-
-    private TResult Call<TArgs, TResult>(ITransactionProcessor transactionProcessor, BlockHeader blockHeader, ContractFunction<TArgs, TResult> function, TArgs arguments)
-    {
-        Transaction transaction = GenerateTransaction<Transaction>(EncodeCallData(function, arguments), Address.SystemUser);
-        byte[] result = CallCore(transactionProcessor, blockHeader, function.Signature.Name, transaction, callAndRestore: true);
-        return DecodeReturnData(function, result);
     }
 
     /// <summary>Returns the candidates in the state after <paramref name="blockHeader"/>, sorted by stake.</summary>
@@ -149,22 +156,14 @@ internal class MasternodeVotingContract(
         using IReadOnlyTxProcessingScope scope = source.Build(blockHeader);
         IWorldState worldState = scope.WorldState;
 
-        UInt256 arraySlot = candidatesSlot;
-        ulong length = (ulong)ReadSlot(worldState, arraySlot);
-        UInt256 entrySlot = ArrayEntriesSlot(arraySlot);
-
-        using ArrayPoolList<CandidateStake> candidatesAndStake = new((int)Math.Min(length, 256UL));
-        for (ulong i = 0; i < length; i++, entrySlot += UInt256.One)
+        Address[] candidates = GetCandidates(worldState);
+        using ArrayPoolList<CandidateStake> candidatesAndStake = new(candidates.Length);
+        foreach (Address candidate in candidates)
         {
-            Address candidate = ReadAddress(worldState, entrySlot);
-            if (candidate == Address.Zero)
-                continue;
-
             candidatesAndStake.Add(new CandidateStake()
             {
                 Address = candidate,
-                // validatorsState[candidate].cap: owner and isCandidate share the struct's first slot.
-                Stake = ReadSlot(worldState, ValidatorsStateSlot(candidate) + 1)
+                Stake = GetCandidateStake(worldState, candidate)
             });
         }
         XdcSort.Slice(candidatesAndStake, (x, y) => x.Stake.CompareTo(y.Stake) >= 0);

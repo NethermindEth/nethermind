@@ -22,11 +22,11 @@ namespace Nethermind.Evm.Test;
 
 public class TransactionProcessorEip7623Tests
 {
-    private ISpecProvider _specProvider;
-    private IEthereumEcdsa _ethereumEcdsa;
-    private ITransactionProcessor _transactionProcessor;
-    private IWorldState _stateProvider;
-    private IDisposable _worldStateCloser;
+    private ISpecProvider _specProvider = null!;
+    private IEthereumEcdsa _ethereumEcdsa = null!;
+    private ITransactionProcessor _transactionProcessor = null!;
+    private IWorldState _stateProvider = null!;
+    private IDisposable _worldStateCloser = null!;
 
     [SetUp]
     public void Setup()

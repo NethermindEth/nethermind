@@ -43,7 +43,7 @@ internal class XdcBlockTree(
     {
         if (!CanAcceptNewBlocks) return AddBlockResult.CannotAccept;
 
-        BlockRoundInfo finalizedBlockInfo = _xdcConsensus.HighestCommitBlock;
+        BlockRoundInfo? finalizedBlockInfo = _xdcConsensus.HighestCommitBlock;
         if (finalizedBlockInfo is null)
             return base.Suggest(block, header, options);
 
@@ -52,12 +52,12 @@ internal class XdcBlockTree(
             // During sync, already-finalized blocks may be re-suggested (e.g. gap filling).
             // Accept them as AlreadyKnown instead of treating them as invalid reorg attempts. The base returns
             // AlreadyKnown from this same predicate, and persists a body arriving for an already-known header.
-            return IsKnownBlockAtOrBelowBestSuggestedHeader(header, IsKnownBlock(header.Number, header.Hash))
+            return IsKnownBlockAtOrBelowBestSuggestedHeader(header, IsKnownBlock(header.Number, header.Hash!))
                 ? base.Suggest(block, header, options)
                 : AddBlockResult.InvalidBlock;
         }
 
-        BlockHeader current = header;
+        BlockHeader? current = header;
         while (true)
         {
             if (finalizedBlockInfo.BlockNumber >= current.Number)
@@ -66,7 +66,7 @@ internal class XdcBlockTree(
             if (finalizedBlockInfo.Hash == current.ParentHash)
                 return base.Suggest(block, header, options);
 
-            current = FindHeader(current.ParentHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded | BlockTreeLookupOptions.DoNotCreateLevelIfMissing);
+            current = FindHeader(current.ParentHash!, BlockTreeLookupOptions.TotalDifficultyNotNeeded | BlockTreeLookupOptions.DoNotCreateLevelIfMissing);
             if (current is null)
                 return AddBlockResult.UnknownParent;
         }

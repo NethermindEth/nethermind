@@ -14,7 +14,7 @@ namespace Nethermind.Benchmarks.Rlp
     {
         private const int Batch = 256;
 
-        private byte[] _tx;
+        private byte[] _tx = null!;
 
         private readonly byte[][] _scenarios;
 
@@ -47,13 +47,13 @@ namespace Nethermind.Benchmarks.Rlp
         [Benchmark(OperationsPerInvoke = Batch)]
         public Transaction Current()
         {
-            Transaction transaction = null;
+            Transaction? transaction = null;
             for (int i = 0; i < Batch; i++)
             {
-                transaction = Serialization.Rlp.Rlp.Decode<Transaction>(_tx, RlpBehaviors.SkipTypedWrapping);
+                transaction = Serialization.Rlp.Rlp.Decode<Transaction>(_tx, RlpBehaviors.SkipTypedWrapping)!;
             }
 
-            return transaction;
+            return transaction!;
         }
     }
 }
