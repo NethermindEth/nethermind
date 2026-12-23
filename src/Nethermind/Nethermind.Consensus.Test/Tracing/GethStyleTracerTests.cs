@@ -424,6 +424,16 @@ public class GethStyleTracerTests
     }
 
     [Test]
+    public void Buffered_deadline_expires_for_the_minimum_duration()
+    {
+        DeadlineClock clock = new();
+        using GethTraceDeadline deadline = new(clock: clock);
+        deadline.Start(TimeSpan.MinValue);
+        Assert.That(() => clock.Advance(TimeSpan.FromTicks(1)), Throws.Nothing);
+        Assert.That(deadline.Expired, Is.True);
+    }
+
+    [Test]
     public void Buffered_nonpositive_deadline_depends_on_watcher_delivery(
         [Values(0, -1)] int seconds, [Values] bool deliver)
     {
