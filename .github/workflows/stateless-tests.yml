@@ -173,8 +173,10 @@ jobs:
           # proven value untested, so the OpenVM leg checks both.
           - vm: zisk
             project: Nethermind.Stateless.ZiskGuest
-            # The first block also runs the malformed-witness cases, on two guests.
-            minutes: 15
+            # The first block also runs the malformed-witness cases, on two guests: about 40 runs.
+            # ziskemu 1.5 spends about 20 s of each run optimizing the guest's ROM before it executes
+            # it, so the cases alone take about 15 minutes.
+            minutes: 30
           - vm: sp1
             project: Nethermind.Stateless.Sp1Guest
             # SP1 is the slowest of the three guests, a GitHub runner is slower
