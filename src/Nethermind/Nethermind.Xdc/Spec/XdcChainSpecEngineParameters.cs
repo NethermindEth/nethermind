@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text.Json.Serialization;
@@ -89,7 +90,10 @@ public class XdcChainSpecEngineParameters : IChainSpecEngineParameters
     public ulong? TipProportionalReward { get; set; }
 
     /// <summary>Block from which the base fee is burned and the masternode owner receives only the tip.</summary>
-    /// <remarks><c>TIPBaseFeeBurnBlock</c> of XDPoSChain. The default leaves the rule inactive.</remarks>
+    /// <remarks>
+    /// <c>TIPBaseFeeBurnBlock</c> of XDPoSChain. The default leaves the rule inactive. When set, EIP-1559,
+    /// <see cref="TipTrc21Fee"/> and <see cref="Gas50xBlock"/> must be scheduled at or before it.
+    /// </remarks>
     public ulong? TipBaseFeeBurn { get; set; }
     [JsonConverter(typeof(XdcToWeiConverter))]
     public UInt256 MasternodeReward { get; set; }
@@ -147,6 +151,23 @@ public class XdcChainSpecEngineParameters : IChainSpecEngineParameters
         {
             if (list[i].SwitchRound == list[i - 1].SwitchRound)
                 throw new InvalidOperationException($"Duplicate config for round {list[i].SwitchRound}.");
+        }
+    }
+
+    public void ApplyToChainSpec(ChainSpec chainSpec)
+    {
+        if (TipBaseFeeBurn is not { } burnBlock) return;
+
+        Require("EIP-1559", chainSpec.Parameters.Eip1559Transition);
+        Require(nameof(TipTrc21Fee), TipTrc21Fee);
+        Require(nameof(Gas50xBlock), Gas50xBlock);
+
+        void Require(string prerequisite, ulong? block)
+        {
+            if (block is null)
+                throw new InvalidDataException($"Unsupported fork ordering: {prerequisite} not enabled, but {nameof(TipBaseFeeBurn)} enabled at block {burnBlock}");
+            if (block > burnBlock)
+                throw new InvalidDataException($"Unsupported fork ordering: {prerequisite} enabled at block {block}, but {nameof(TipBaseFeeBurn)} enabled at block {burnBlock}");
         }
     }
 
