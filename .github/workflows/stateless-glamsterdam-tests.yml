@@ -119,13 +119,14 @@ jobs:
           # batches do not all fit in its jobs, it takes every stride-th batch, rotated
           # by the run number so consecutive runs cover different batches. SP1 is the
           # slowest: each execution spends about a minute setting up before the guest
-          # starts. block_timeout bounds a single guest execution.
+          # starts. ZisK's ziskemu 1.5 spends about 20 s of each execution optimizing
+          # the guest's ROM. block_timeout bounds a single guest execution.
           #
           # Jobs start in matrix order, so the guests with the longest jobs come first.
           GUESTS = [
               {"vm": "sp1", "project": "Nethermind.Stateless.Sp1Guest", "max_jobs": 8, "minutes_per_block": 1.8, "block_timeout": "15m"},
               {"vm": "openvm", "project": "Nethermind.Stateless.OpenVMGuest", "max_jobs": 8, "minutes_per_block": 0.1, "block_timeout": "5m"},
-              {"vm": "zisk", "project": "Nethermind.Stateless.ZiskGuest", "max_jobs": 16, "minutes_per_block": 0.17, "block_timeout": "5m"},
+              {"vm": "zisk", "project": "Nethermind.Stateless.ZiskGuest", "max_jobs": 16, "minutes_per_block": 0.5, "block_timeout": "5m"},
           ]
           JOB_MINUTES = 300
           MAX_TIMEOUT_MINUTES = 360
