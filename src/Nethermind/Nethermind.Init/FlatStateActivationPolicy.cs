@@ -184,6 +184,10 @@ public sealed class FlatStateActivationPolicy(
                 if (logger.IsWarn)
                     logger.Warn("FlatDb with FastSync and SnapSync=false is unsupported for new state sync. This node already has flat state and will keep it. Set Sync.SnapSync=true.");
             }
+            else if (flatTreeSyncSupport.ConfigConflict is { } conflict)
+            {
+                throw new InvalidConfigurationException(conflict, ExitCodes.ForbiddenOptionValue);
+            }
             else
             {
                 // Only a fresh datadir can fall back to patricia: the SST probe above refuses Enabled=false on any other.

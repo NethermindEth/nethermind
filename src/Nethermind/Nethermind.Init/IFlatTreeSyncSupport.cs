@@ -12,6 +12,9 @@ namespace Nethermind.Init;
 public interface IFlatTreeSyncSupport
 {
     bool AllowsTreeSync { get; }
+
+    /// <summary>The setting that keeps an otherwise supported tree sync from running and how to change it, or null when there is none.</summary>
+    string? ConfigConflict { get; }
 }
 
 /// <summary>Refuses a trie node state sync on the flat backend.</summary>
@@ -20,4 +23,6 @@ public sealed class NoFlatTreeSyncSupport : IFlatTreeSyncSupport
     public static NoFlatTreeSyncSupport Instance { get; } = new();
 
     public bool AllowsTreeSync => false;
+
+    public string? ConfigConflict => null;
 }

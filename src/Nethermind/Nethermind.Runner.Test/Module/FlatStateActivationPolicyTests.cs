@@ -22,6 +22,7 @@ using Nethermind.State.Flat;
 using Nethermind.State.Flat.Migration;
 using Nethermind.State.Flat.Persistence;
 using Nethermind.State.Flat.Persistence.TrieNodeLog;
+using Nethermind.Xdc;
 using NSubstitute;
 using NUnit.Framework;
 
@@ -228,6 +229,21 @@ public class FlatStateActivationPolicyTests
     }
 
     [Test]
+    public void Xdc_tree_sync_refuses_preimage_layouts_before_the_wipe(
+        [Values(FlatLayout.PreimageFlat, FlatLayout.PreimageFlatV1)] FlatLayout layout,
+        [Values(Flags.None, Flags.WipedForSync, Flags.Repaired | Flags.FlatHasData)] Flags flags)
+    {
+        SpyFlatColumnsDb flatDb = new() { WasRepairedOnOpen = flags.HasFlag(Flags.Repaired) };
+
+        using (Assert.EnterMultipleScope())
+        {
+            InvalidConfigurationException ex = Assert.Throws<InvalidConfigurationException>(() => CreateSetup(flags | Flags.Enabled | Flags.FastSync | Flags.TreeSyncAllowed, layout, 32.GiB, LimboLogs.Instance, flatDb: flatDb))!;
+            Assert.That(ex.Message, Does.Contain($"FlatDb.Layout={layout}").And.Not.Contain("SnapSync"));
+            Assert.That(flatDb.Events, Is.Empty);
+        }
+    }
+
+    [Test]
     public void Ignored_repair_that_dropped_the_state_pointer_is_not_offered_disabling_flat()
     {
         // OnRepair=Ignore keeps the repaired SST files, so the probe would refuse Enabled=false on the next start.
@@ -406,15 +422,8 @@ public class FlatStateActivationPolicyTests
             initConfig,
             fileSystem,
             logManager,
-            flags.HasFlag(Flags.TreeSyncAllowed) ? new AllowedFlatTreeSync() : NoFlatTreeSyncSupport.Instance);
+            flags.HasFlag(Flags.TreeSyncAllowed) ? new XdcFlatTreeSyncSupport(flatDbConfig) : NoFlatTreeSyncSupport.Instance);
 
         return new PolicySetup(policy, flatDb);
     }
-
-    private sealed class AllowedFlatTreeSync : IFlatTreeSyncSupport
-    {
-        public bool AllowsTreeSync => true;
-    }
-
-
 }
