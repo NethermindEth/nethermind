@@ -124,15 +124,12 @@ namespace Nethermind.TxPool
         {
             // broadcast local tx only if MaxFeePerGas is not lower than configurable percent of current base fee
             // (70% by default). Otherwise only add to persistent txs and broadcast when tx will be ready for inclusion
-            // A tx the gossip policy withholds is not added: it would take a rebroadcast slot without being sent, and the
-            // pool would count one it evicted on arrival as accepted.
 
             if (tx is not null
                 && (tx.Transaction.MaxFeePerGas >= _baseFeeThreshold || tx.Transaction.IsFree()))
             {
                 MempoolTransaction broadcastTx = PrecomputeBlobAnnouncement(tx);
-                if (_txGossipPolicy.ShouldGossipTransaction(broadcastTx.Transaction)
-                    && _persistentTxs.TryInsert(tx.Transaction.Hash, broadcastTx, out MempoolTransaction? removed)
+                if (_persistentTxs.TryInsert(tx.Transaction.Hash, broadcastTx, out MempoolTransaction? removed)
                     && removed?.Hash != tx.Hash)
                 {
                     NotifyPeersAboutLocalTx(broadcastTx.Transaction);
@@ -318,8 +315,11 @@ namespace Nethermind.TxPool
                 Transaction tx = mempoolTx.Transaction;
                 if (numberOfPersistentTxsToBroadcast > 0)
                 {
+                    // A withheld tx stays in the set, as a policy reading the head (blob proof version) can let it go
+                    // out later, but it must not take a slot from the txs that can go out now.
                     if (!tx.CanPayBaseFee(_headInfo.CurrentBaseFee)
-                        || !FrameTxValidation.CoversRequiredMaxFee(tx, spec, _headInfo.CurrentBaseFee, _headInfo.CurrentFeePerBlobGas))
+                        || !FrameTxValidation.CoversRequiredMaxFee(tx, spec, _headInfo.CurrentBaseFee, _headInfo.CurrentFeePerBlobGas)
+                        || !_txGossipPolicy.ShouldGossipTransaction(tx))
                     {
                         continue;
                     }
@@ -478,7 +478,7 @@ namespace Nethermind.TxPool
 
         private void NotifyPeersAboutLocalTx(Transaction tx)
         {
-            if (!CanGossipTransactions) return;
+            if (!CanGossipTransactions || !_txGossipPolicy.ShouldGossipTransaction(tx)) return;
 
             if (_logger.IsTrace) _logger.Trace($"Broadcasting new local transaction {tx.Hash} to all peers");
 

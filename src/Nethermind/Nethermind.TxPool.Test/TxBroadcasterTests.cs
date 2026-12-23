@@ -997,10 +997,10 @@ public class TxBroadcasterTests
         }
     }
 
-    // A withheld tx is never sent, so keeping it for rebroadcast would spend the per-head quota (one tx here) on it and
+    // A withheld tx is never sent, so a rebroadcast slot it took would be lost to the per-head quota (one tx here) and
     // starve the node's other local txs.
     [Test]
-    public void Does_not_keep_a_withheld_tx_for_rebroadcast()
+    public void Withheld_tx_takes_no_rebroadcast_slot()
     {
         _broadcaster = new TxBroadcaster(_comparer, TimerFactory.Default, _txPoolConfig, _headInfo, _logManager, new FrameTxSponsoredGossipPolicy());
         _headInfo.CurrentBaseFee = 0.GWei;
@@ -1022,14 +1022,43 @@ public class TxBroadcasterTests
         };
         sponsored.Hash = sponsored.CalculateHash();
 
-        bool keptOrdinary = _broadcaster.Broadcast(ordinary, true);
-        bool keptSponsored = _broadcaster.Broadcast(sponsored, true);
+        _broadcaster.Broadcast(ordinary, true);
+        _broadcaster.Broadcast(sponsored, true);
+
+        Assert.That(_broadcaster.GetPersistentTxsToSend().TransactionsToSend, Is.EqualTo(new[] { ordinary }));
+    }
+
+    // A V1 blob tx taken while the canonical head is still pre-Osaka is withheld only until the head moves on, so it
+    // stays for rebroadcast, and until then it is skipped without spending the per-head quota (one tx here).
+    [Test]
+    public void Keeps_a_tx_the_head_withholds_and_rebroadcasts_it_once_the_head_moves()
+    {
+        ManualTimestamper timestamper = new(DateTime.UtcNow);
+        _headInfo.CurrentProofVersion = ProofVersion.V0;
+        _broadcaster = new TxBroadcaster(_comparer, TimerFactory.Default, _txPoolConfig, _headInfo, _logManager, new SpecDrivenTxGossipPolicy(_headInfo), timestamper);
+        Transaction ordinary = Build.A.Transaction.WithGasPrice(1.GWei).SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyB).TestObject;
+        MempoolTransaction blobTx = Build.A.Transaction
+            .WithShardBlobTxTypeAndFields(spec: Osaka.Instance)
+            .WithMaxFeePerGas(10.GWei)
+            .WithMaxPriorityFeePerGas(10.GWei)
+            .SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA)
+            .MempoolTestObject;
+
+        bool keptBlobTx = _broadcaster.Broadcast(blobTx, true);
+        _broadcaster.Broadcast(ordinary, true);
+        RecordingTxPoolPeer peer = new(TestItem.PublicKeyC);
+        _broadcaster.AddPeer(peer);
+        _broadcaster.BroadcastPersistentTxs();
+        Hash256[] sentBeforeOsaka = [.. peer.Sent.Select(static tx => tx.Hash!)];
+        _headInfo.CurrentProofVersion = ProofVersion.V1;
+        timestamper.Add(TimeSpan.FromSeconds(2));
+        _broadcaster.BroadcastPersistentTxs();
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(keptOrdinary, Is.True);
-            Assert.That(keptSponsored, Is.False);
-            Assert.That(_broadcaster.GetPersistentTxsToSend().TransactionsToSend, Is.EqualTo(new[] { ordinary }));
+            Assert.That(keptBlobTx, Is.True);
+            Assert.That(sentBeforeOsaka, Is.EqualTo(new[] { ordinary.Hash }));
+            Assert.That(peer.Sent.Skip(sentBeforeOsaka.Length).Select(static tx => tx.Hash), Is.EqualTo(new[] { blobTx.Transaction.Hash }));
         }
     }
 

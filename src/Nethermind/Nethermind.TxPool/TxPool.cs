@@ -2315,7 +2315,10 @@ namespace Nethermind.TxPool
                     // it means it was added and immediately evicted - pool was full of better txs
                     // Its Removed already released the reservation, so a tx kept only by the broadcaster
                     // under-counts its payer and its paymaster; accepted, as the broadcaster has no hook to release on.
-                    if (!isPersistentBroadcast || tx.CarriesBlobs || !_broadcaster.Broadcast(tx, true))
+                    // A sponsored frame tx is never sent (EIP-8141), so the broadcaster alone does not make it accepted.
+                    if (!isPersistentBroadcast || tx.CarriesBlobs
+                        || !FrameTxSponsoredGossipPolicy.Instance.ShouldGossipTransaction(tx.Transaction)
+                        || !_broadcaster.Broadcast(tx, true))
                     {
                         // we are adding only to persistent broadcast - not good enough for standard pool,
                         // but can be good enough for TxBroadcaster pool - for local txs only

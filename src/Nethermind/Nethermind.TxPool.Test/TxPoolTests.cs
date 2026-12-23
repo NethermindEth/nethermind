@@ -6013,6 +6013,28 @@ namespace Nethermind.TxPool.Test
             }
         }
 
+        // The self-paying tx a sponsored one replaced must stop being served and rebroadcast: a peer including it would
+        // spend the replacement's nonce.
+        [Test]
+        public void SubmitTx_SponsoredReplacement_StopsBroadcastingTheReplacedTx()
+        {
+            IFrameTxPrefixSimulator simulator = CreatePoolWithSimulator(FrameTxSimulationResult.Accept(TestItem.PrivateKeyA.Address),
+                gossipPolicy: new FrameTxSponsoredGossipPolicy());
+            Transaction selfPaying = SelfPayingFrameTx(nonce: 0, feePerGas: 1_000_000_000);
+            Transaction sponsored = SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD, feePerGas: 2.GWei);
+            EnsureSenderBalance(TestItem.PrivateKeyA.Address, MaxCostOf(selfPaying));
+            EnsureSenderBalance(TestItem.AddressD, MaxCostOf(sponsored));
+            Assert.That(_txPool.SubmitTx(selfPaying, TxHandlingOptions.PersistentBroadcast), Is.EqualTo(AcceptTxResult.Accepted));
+            SimulatesAs(simulator, FrameTxSimulationResult.Accept(TestItem.AddressD));
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(_txPool.SubmitTx(sponsored, TxHandlingOptions.PersistentBroadcast), Is.EqualTo(AcceptTxResult.Accepted));
+                Assert.That(_txPool.TryGetPendingTransaction(selfPaying.Hash!, out _), Is.False);
+                Assert.That(_txPool.GetOwnPendingTransactions().Select(static own => own.Hash), Does.Not.Contain(selfPaying.Hash));
+            }
+        }
+
         // A prefix that approves and then fails a later filter cost the full validation, so the sending peer pays for it;
         // a duplicate is turned away before any validation work and costs it nothing.
         [TestCase(true, TestName = "SubmitOwnedTx_ChargesThePeer_ForARejectionAfterProofsAndSimulation")]
