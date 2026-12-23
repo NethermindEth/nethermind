@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using Nethermind.Blockchain.Tracing.ParityStyle;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
 
@@ -13,7 +14,10 @@ public class GethLikeBlockMemoryTracer(GethTraceOptions options, long destroyRef
     private readonly ISpecProvider? _specProvider = specProvider;
     private long _destroyRefund = destroyRefund;
     private bool _isEip8037Enabled = isEip8037Enabled;
+    private TraceDataBudget? _dataBudget;
     private bool _isPostMerge;
+
+    public long? MaxRetainedBytes { get; init; }
 
     /// <summary>
     /// Creates a tracer that selects the self-destruct refund from the active specification for each block.
@@ -29,6 +33,7 @@ public class GethLikeBlockMemoryTracer(GethTraceOptions options, long destroyRef
     public override void StartNewBlockTrace(Block block)
     {
         base.StartNewBlockTrace(block);
+        _dataBudget = MaxRetainedBytes is long limit ? new TraceDataBudget(limit) : null;
         _isPostMerge = block.Header.IsPostMerge;
 
         if (_specProvider is not null)
@@ -39,7 +44,8 @@ public class GethLikeBlockMemoryTracer(GethTraceOptions options, long destroyRef
         }
     }
 
-    protected override GethLikeTxMemoryTracer OnStart(Transaction? tx) => new(tx, options, _destroyRefund, _isEip8037Enabled) { IsPostMerge = _isPostMerge };
+    protected override GethLikeTxMemoryTracer OnStart(Transaction? tx) =>
+        new(tx, options, _destroyRefund, _isEip8037Enabled, _dataBudget) { IsPostMerge = _isPostMerge };
 
     protected override GethLikeTxTrace OnEnd(GethLikeTxMemoryTracer txTracer) => txTracer.BuildResult();
 }

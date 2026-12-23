@@ -374,6 +374,9 @@ public class GethLikeTxMemoryTracerTests : GethLikeTracerTestsBase
                 Eip8038Constants.CreateAccess + GasCostOf.InitCodeWord + GasCostOf.Sha3Word + GasCostOf.Memory, null, GasCostOf.CreateState).SetArgDisplayNames("CREATE2 new account"),
             new TestCaseData(Prepare.EvmCode.CallWithValue(newAccount, 0, 1).Op(Instruction.STOP).Done, "CALL",
                 Eip8038Constants.ColdAccountAccess + Eip8038Constants.CallValue, null, GasCostOf.NewAccountState).SetArgDisplayNames("CALL value to new account"),
+            // The balance check rejects the call and refills the charge, which the step still reports.
+            new TestCaseData(Prepare.EvmCode.CallWithValue(newAccount, 0, UInt256.MaxValue).Op(Instruction.STOP).Done, "CALL",
+                Eip8038Constants.ColdAccountAccess + Eip8038Constants.CallValue, null, GasCostOf.NewAccountState).SetArgDisplayNames("CALL above balance to new account"),
             new TestCaseData(Prepare.EvmCode.PushData(newAccount).Op(Instruction.SELFDESTRUCT).Done, "SELFDESTRUCT",
                 GasCostOf.SelfDestructEip150 + Eip8038Constants.ColdAccountAccess + Eip8038Constants.AccountWrite, null, GasCostOf.NewAccountState).SetArgDisplayNames("SELFDESTRUCT to new account"),
         ];

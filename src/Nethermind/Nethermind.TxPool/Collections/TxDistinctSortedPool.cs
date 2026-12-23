@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
 using System.Threading;
 using Nethermind.Core;
@@ -13,6 +15,7 @@ using Nethermind.Core.Threading;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
 using Nethermind.Logging;
+using Nethermind.Serialization.Rlp;
 using Nethermind.TxPool.Comparison;
 
 namespace Nethermind.TxPool.Collections
@@ -28,6 +31,7 @@ namespace Nethermind.TxPool.Collections
         private readonly List<MempoolTransaction> _transactionsToRemove = [];
         private readonly Dictionary<AddressAsKey, int> _keyedNonceCounts = [];
         private readonly long[] _removalGenerations = new long[RemovalGenerationStripes];
+        private readonly ConcurrentDictionary<ValueHash256, ValueHash256> _keyByFullHash = new();
         protected int _poolCapacity;
 
         public TxDistinctSortedPool(int capacity, IComparer<MempoolTransaction> comparer, ILogManager logManager)
@@ -56,6 +60,8 @@ namespace Nethermind.TxPool.Collections
                 _keyedNonceCounts[groupKey] = _keyedNonceCounts.GetValueOrDefault(groupKey) + 1;
             }
 
+            if (value.Transaction.Type == TxType.FrameTx) _keyByFullHash[FrameTxHash.GetFullHash(value.Transaction).ValueHash256] = key;
+
             return true;
         }
 
@@ -69,9 +75,26 @@ namespace Nethermind.TxPool.Collections
             if (value is not null)
             {
                 CountRemoval(value.Transaction);
+                if (value.Transaction.Type == TxType.FrameTx) _keyByFullHash.TryRemove(FrameTxHash.GetFullHash(value.Transaction).ValueHash256, out _);
             }
 
             return true;
+        }
+
+        internal int FullHashIndexCount => _keyByFullHash.Count;
+
+        /// <summary>Gets the key of the pooled frame transaction whose full hash, the one announced on the wire, is <paramref name="fullHash"/> (EIP-8141).</summary>
+        /// <remarks>Lock-free, so it may report a key whose record has since been replaced by a variant with another
+        /// full hash. Callers recheck the full hash of the record they read.</remarks>
+        public bool TryGetKeyByFullHash(in ValueHash256 fullHash, out ValueHash256 key) => _keyByFullHash.TryGetValue(fullHash, out key);
+
+        /// <summary>Gets the pooled frame transaction whose full hash is <paramref name="fullHash"/> (EIP-8141).</summary>
+        public bool TryGetValueByFullHash(in ValueHash256 fullHash, [NotNullWhen(true)] out MempoolTransaction? value)
+        {
+            value = null;
+            return _keyByFullHash.TryGetValue(fullHash, out ValueHash256 key)
+                && TryGetValue(key, out value)
+                && FrameTxHash.GetFullHash(value.Transaction).ValueHash256 == fullHash;
         }
 
         /// <inheritdoc/>

@@ -8,6 +8,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Nethermind.Blockchain.Tracing.GethStyle;
+using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.Call;
 using Nethermind.Blockchain.Tracing.ParityStyle;
 using Nethermind.Consensus.AuRa;
 using Nethermind.Core;
@@ -295,6 +296,9 @@ public class JsonRpcGeneratorTests
         GethLikeTxTrace trace = CreateTraceWithStructLog();
         using JsonDocument wire = JsonDocument.Parse(new EthereumJsonSerializer().Serialize(
             isBlockTrace ? CreateBlockTraceWithFailure(trace) : (object)trace));
+        GethLikeTxTrace preFork = CreateTraceWithStructLog();
+        preFork.Eip8037Gas = null;
+        using JsonDocument preForkWire = JsonDocument.Parse(new EthereumJsonSerializer().Serialize(preFork));
         string response = ReadResponse("debug", method);
         JsonElement traceElement = isBlockTrace ? wire.RootElement[0].GetProperty("result") : wire.RootElement;
         int indentation = isBlockTrace ? 4 : 2;
@@ -316,6 +320,10 @@ public class JsonRpcGeneratorTests
             }
 
             AssertDocumentedPropertiesMatch(traceElement, traceResponse, indentation);
+            // Before Amsterdam a trace leaves the EIP-8037 totals out, so the response marks them, and only them, optional
+            Assert.That(traceElement.EnumerateObject().Select(static p => p.Name).Where(n => !preForkWire.RootElement.TryGetProperty(n, out _)),
+                Is.EquivalentTo(new[] { "gasRefund", "regularGasUsed", "stateGasUsed" }));
+            AssertOptionalExactlyWhenOmitted([traceElement, preForkWire.RootElement], traceResponse, indentation);
             AssertDocumentedPropertiesMatch(traceElement.GetProperty("structLogs")[0],
                 ReadPropertyBlock(traceResponse, "structLogs", indentation), indentation + 2);
             Assert.That(traceResponse.Split('\n'), Has.Some.EqualTo($"{new string(' ', indentation)}- `gas`: _integer_"));
@@ -336,6 +344,7 @@ public class JsonRpcGeneratorTests
     private static GethLikeTxTrace CreateTraceWithStructLog() => new()
     {
         TxHash = Keccak.Zero,
+        Eip8037Gas = new TwoDimensionalGas(1, 2, 3),
         Entries =
         [
             new GethTxTraceEntry
@@ -345,8 +354,6 @@ public class JsonRpcGeneratorTests
                 StateGasCost = 1,
                 StateGasReservoir = 2,
                 Refund = 1,
-                StateGasCost = 1,
-                StateGasReservoir = 1,
                 Stack = new ReadOnlyMemory<byte>(new byte[32]),
                 Memory = new ReadOnlyMemory<byte>(new byte[32]),
                 Storage = new Dictionary<UInt256, UInt256> { [UInt256.One] = UInt256.One },

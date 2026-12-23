@@ -70,6 +70,75 @@ internal class XdcTransactionProcessorTests
     public void ContainsBlacklistedAddressError_does_not_alias_a_core_error() =>
         Assert.That(Enum.IsDefined(XdcTransactionResult.ContainsBlacklistedAddressError), Is.False);
 
+    [Test]
+    public void Restored_call_skips_the_owner_lookup_when_fees_are_unobserved()
+    {
+        XdcReleaseSpec spec = new()
+        {
+            IsTipTrc21FeeEnabled = true,
+            BlockSignerContract = TestItem.AddressB,
+            RandomizeSMCBinary = TestItem.AddressC,
+            BlackListedAddresses = [],
+            V2Configs = [new()]
+        };
+        _specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(spec);
+        XdcBlockHeader header = Build.A.XdcBlockHeader().WithNumber(1).WithBaseFee(0).TestObject;
+        header.Beneficiary = TestItem.AddressB;
+        _transactionProcessor!.SetBlockExecutionContext(header);
+        Transaction tx = Build.A.Transaction.WithSenderAddress(TestItem.AddressA).WithTo(TestItem.AddressA)
+            .WithNonce(0).WithGasPrice(10).WithGasLimit(100000).WithValue(0).TestObject;
+
+        TransactionResult result = _transactionProcessor.CallAndRestore(tx, NullTxTracer.Instance);
+
+        Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+        _masternodeVotingContract.DidNotReceive().GetCandidateOwner(Arg.Any<IWorldState>(), Arg.Any<Address>());
+    }
+
+    [Test]
+    public void Execute_CoinbaseOwnerDestroyedByTheTransaction_IsPaidOnlyWhenTheTransactionFails([Values] bool reverted)
+    {
+        Address beneficiary = TestItem.AddressB;
+        Address owner = TestItem.AddressD;
+        Address caller = TestItem.AddressE;
+        XdcReleaseSpec spec = UseRealSpec(new XdcReleaseSpec { IsTipTrc21FeeEnabled = true, IsEip140Enabled = true });
+
+        // The owner destroys itself; the caller calls it and then reverts, which fails the transaction and undoes
+        // the self-destruct.
+        byte[] ownerCode = Prepare.EvmCode.PushData(TestItem.AddressF).Op(Instruction.SELFDESTRUCT).Done;
+        byte[] callerCode = Prepare.EvmCode.Call(owner, 50_000).Revert(0, 0).Done;
+        _stateProvider!.CreateAccount(owner, UInt256.Zero);
+        _stateProvider.InsertCode(owner, Keccak.Compute(ownerCode), ownerCode, spec);
+        _stateProvider.CreateAccount(caller, UInt256.Zero);
+        _stateProvider.InsertCode(caller, Keccak.Compute(callerCode), callerCode, spec);
+        _stateProvider.Commit(spec);
+        _masternodeVotingContract.GetCandidateOwner(Arg.Any<IWorldState>(), beneficiary).Returns(owner);
+
+        Transaction tx = Build.A.Transaction
+            .WithTo(reverted ? caller : owner)
+            .WithGasPrice(1)
+            .WithGasLimit(100_000)
+            .WithSenderAddress(TestItem.AddressA)
+            .TestObject;
+        XdcBlockHeader header = (XdcBlockHeader)Build.A.XdcBlockHeader().WithNumber(1).WithGasLimit(30_000_000).TestObject;
+        header.Beneficiary = beneficiary;
+        _transactionProcessor!.SetBlockExecutionContext(header);
+        UInt256 senderBalance = _stateProvider.GetBalance(TestItem.AddressA);
+        // Action tracing reports the self-destruct, which shows the owner ran and destroyed itself in both cases.
+        ITxTracer tracer = Substitute.For<ITxTracer>();
+        tracer.IsTracingActions.Returns(true);
+
+        TransactionResult result = _transactionProcessor.Execute(tx, tracer);
+
+        UInt256 fee = senderBalance - _stateProvider.GetBalance(TestItem.AddressA);
+        tracer.Received(1).ReportSelfDestruct(owner, Arg.Any<UInt256>(), TestItem.AddressF);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+            Assert.That(fee, Is.GreaterThan(UInt256.Zero));
+            Assert.That(_stateProvider.GetBalance(owner), Is.EqualTo(reverted ? fee : UInt256.Zero));
+        }
+    }
+
     [TestCase(false, false)]
     [TestCase(true, false)]
     [TestCase(true, true)]

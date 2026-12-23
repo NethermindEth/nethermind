@@ -1397,6 +1397,28 @@ public partial class DebugRpcModuleTests
         }
     }
 
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task Debug_traceCall_applies_the_native_preimage_data_limit(bool useMux)
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(Osaka.Instance));
+        ctx.Blockchain.Container.Resolve<IJsonRpcConfig>().MaxBufferedTraceLogSize = 1;
+        Dictionary<string, object> stateOverrides = new()
+        {
+            [TestItem.AddressC.ToString()] = new { code = "0x600260002000" }
+        };
+
+        object options = useMux
+            ? new { tracer = "muxTracer", tracerConfig = new { keccak256PreimageTracer = new { } }, stateOverrides }
+            : new { tracer = "keccak256PreimageTracer", stateOverrides };
+
+        string response = await RpcTest.TestSerializedRequest(ctx.DebugRpcModule, "debug_traceCall",
+            new { to = TestItem.AddressC.ToString(), gas = "0x186a0" }, "latest",
+            options);
+
+        Assert.That((int?)JToken.Parse(response)["error"]?["code"], Is.EqualTo(ErrorCodes.ClientLimitExceededError), response);
+    }
+
     public static IEnumerable<TestCaseData> OpcodeLoggerLimitCases()
     {
         // Streamed counts pin Geth boundaries; buffered counts pin the conservative estimate.

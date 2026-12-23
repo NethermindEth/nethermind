@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Text.Json.Serialization;
 using Nethermind.Blockchain.Tracing.GethStyle.Custom;
 using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.Call;
+using Nethermind.Blockchain.Tracing.ParityStyle;
 using Nethermind.Core.Crypto;
 
 namespace Nethermind.Blockchain.Tracing.GethStyle;
@@ -35,6 +36,20 @@ public class GethLikeTxTrace : IDisposable
     public GethLikeCustomTrace? CustomTracerResult { get; set; }
 
     internal IDisposable? Disposable { get; set; }
+
+    /// <summary>The budget charged only for the data this trace keeps, for one transaction or call.</summary>
+    internal TraceDataBudget? RetainedData { get; set; }
+
+    /// <summary>
+    /// Gives back what <see cref="RetainedData"/> charged, once the trace is written and its data is no longer kept for
+    /// the response. A buffered response keeps the charges of every trace it returns, so disposal does not release them.
+    /// </summary>
+    internal void ReleaseRetainedData()
+    {
+        if (RetainedData is not { } budget) return;
+        RetainedData = null;
+        budget.Release(budget.Used);
+    }
 
     public void Dispose() => Disposable?.Dispose();
 }

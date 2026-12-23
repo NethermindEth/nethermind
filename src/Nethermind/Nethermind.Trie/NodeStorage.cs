@@ -4,6 +4,7 @@
 using System;
 using System.Buffers;
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -190,6 +191,14 @@ public class NodeStorage(
         return new WriteBatch(batch, this);
     }
 
+    /// <inheritdoc/>
+    public INodeStorage.IAtomicNodeStorageBatch StartAtomicWriteBatch()
+    {
+        if (_keyValueStore is not IKeyValueStoreWithBatching withBatching)
+            return ThrowAtomicWritesNotSupported();
+        return new AtomicWriteBatch(withBatching.StartAtomicWriteBatch(), this);
+    }
+
     [SkipLocalsInit]
     public void Set(Hash256? address, in TreePath path, in ValueHash256 keccak, ReadOnlySpan<byte> data, WriteFlags writeFlags = WriteFlags.None)
     {
@@ -224,6 +233,12 @@ public class NodeStorage(
         }
     }
 
+    private sealed class AtomicWriteBatch(IAtomicWriteBatch writeBatch, NodeStorage nodeStorage)
+        : WriteBatch(writeBatch, nodeStorage), INodeStorage.IAtomicNodeStorageBatch
+    {
+        public void Commit() => writeBatch.Commit();
+    }
+
     private class WriteBatch(IWriteBatch writeBatch, NodeStorage nodeStorage) : INodeStorage.IWriteBatch
     {
         public void Dispose() => writeBatch.Dispose();
@@ -243,4 +258,8 @@ public class NodeStorage(
             }
         }
     }
+
+    [DoesNotReturn, StackTraceHidden]
+    private static INodeStorage.IAtomicNodeStorageBatch ThrowAtomicWritesNotSupported() =>
+        throw new NotSupportedException("The backing store does not support atomic node writes.");
 }
