@@ -16,6 +16,7 @@ internal sealed class ComposeRefusedTransactions(IBlockTree blockTree) : IIncomi
 {
     internal const ulong RefusedBlocks = 64;
 
+    private static readonly AcceptTxResult TemporarilyRefused = new("The Rollup0 sequencer temporarily refused this transaction.");
     private readonly LruCache<ValueHash256, ulong> _refused = new(65_536, nameof(ComposeRefusedTransactions));
     private ulong Head => blockTree.Head?.Number ?? 0;
 
@@ -23,7 +24,7 @@ internal sealed class ComposeRefusedTransactions(IBlockTree blockTree) : IIncomi
         transaction.Hash is not { } hash || !_refused.TryGet(hash.ValueHash256, out ulong until) || Head >= until;
 
     public AcceptTxResult Accept(MempoolTransaction transaction, ref TxFilteringState state, TxHandlingOptions txHandlingOptions) =>
-        CanInclude(transaction) ? AcceptTxResult.Accepted : AcceptTxResult.Invalid.WithMessage("The Rollup0 sequencer temporarily refused this transaction.");
+        CanInclude(transaction) ? AcceptTxResult.Accepted : TemporarilyRefused;
 
     public void Apply(SubmitReply reply, Block block, ITxPool pool)
     {

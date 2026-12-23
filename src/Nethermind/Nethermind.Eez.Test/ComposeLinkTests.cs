@@ -14,9 +14,11 @@ using Grpc.Core;
 using Grpc.Net.Client;
 using Nethermind.Blockchain;
 using Nethermind.Config;
+using Nethermind.Consensus;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Eez.Compose;
 using Nethermind.Eez.Config;
@@ -24,7 +26,13 @@ using Nethermind.Eez.Execution;
 using Nethermind.Eez.Network;
 using Nethermind.Eez.Sequencer;
 using Nethermind.Logging;
+using Nethermind.Network;
+using Nethermind.Network.P2P;
+using Nethermind.Network.P2P.Subprotocols.Eth.V62;
 using Nethermind.Serialization.Rlp;
+using Nethermind.Stats;
+using Nethermind.Stats.Model;
+using Nethermind.Synchronization;
 using Nethermind.TxPool;
 using NSubstitute;
 using NUnit.Framework;
@@ -175,6 +183,36 @@ public class ComposeLinkTests
     }
 
     [Test]
+    public void Relaying_a_temporarily_refused_transaction_leaves_the_peer_connected()
+    {
+        IBlockTree tree = Substitute.For<IBlockTree>();
+        ITxPool pool = Substitute.For<ITxPool>();
+        Transaction transaction = Build.A.Transaction.SignedAndResolved(TestItem.PrivateKeyA).TestObject;
+        MempoolTransaction relayed = new(transaction, null);
+        ComposeRefusedTransactions refusals = new(tree);
+        SubmitReply reply = new() { Refused = SubmitRefusal.RefusedTxs };
+        reply.RefusedTxs.Add(ByteString.CopyFrom(transaction.Hash!.Bytes));
+        refusals.Apply(reply, Build.A.Block.WithTransactions(transaction).TestObject, pool);
+
+        AcceptTxResult result = AcceptTxResult.Accepted;
+        pool.SubmitTx(relayed, TxHandlingOptions.None).Returns(_ =>
+        {
+            TxFilteringState state = default;
+            result = refusals.Accept(relayed, ref state, TxHandlingOptions.None);
+            return result;
+        });
+        ISession session = Substitute.For<ISession>();
+        session.Node.Returns(new Node(TestItem.PublicKeyA, new IPEndPoint(IPAddress.Loopback, 30303)));
+        using TransactionRelay relay = new(session, pool);
+
+        relay.Receive(relayed);
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That((bool)result, Is.False, "the composer still rejects the transaction from its pool");
+        session.DidNotReceive().InitiateDisconnect(Arg.Any<DisconnectReason>(), Arg.Any<string>());
+    }
+
+    [Test]
     public async Task A_composer_on_another_config_stops_the_process()
     {
         await using Sequencer sequencer = await Sequencer.Start(Config, null);
@@ -214,6 +252,13 @@ public class ComposeLinkTests
     {
         using CancellationTokenSource timeout = new(Patience);
         while (!condition()) await Task.Delay(20, timeout.Token);
+    }
+
+    private sealed class TransactionRelay(ISession session, ITxPool pool) : Eth62ProtocolHandler(session,
+        new MessageSerializationService(), Substitute.For<INodeStatsManager>(), Substitute.For<ISyncServer>(),
+        RunImmediatelyScheduler.Instance, pool, ShouldNotGossip.Instance, LimboLogs.Instance)
+    {
+        public void Receive(MempoolTransaction transaction) => PrepareAndSubmitTransaction(transaction, isTrace: false);
     }
 
     private sealed class Sequencer(ComposeHubTests.Fixture fixture, IContainer container, ComposeServer server) : IAsyncDisposable
