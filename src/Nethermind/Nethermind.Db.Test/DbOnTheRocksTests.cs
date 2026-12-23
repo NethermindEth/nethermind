@@ -1569,8 +1569,12 @@ namespace Nethermind.Db.Test
             string corruptMarker = Path.Join(DbOnTheRocks.GetFullDbPath(DbPath, DbPath), "corrupt.marker");
             File.WriteAllText(corruptMarker, "Corruption: block checksum mismatch");
 
+            // A synced node opens the blocks DB with blob writes off (they are on only during bodies sync), so the
+            // refusal has to follow the files on disk rather than the options of this start.
+            DbConfig restartConfig = new();
+            RocksDbConfigFactory restartConfigFactory = new(restartConfig, new PruningConfig(), new TestHardwareInfo(1.GiB), LimboLogs.Instance, validateConfig: false);
             bool didShutDown = false;
-            TestRocksDbFactory factory = new(configFactory, config, LimboLogs.Instance, DbPath, new RealFileSystem())
+            TestRocksDbFactory factory = new(restartConfigFactory, restartConfig, LimboLogs.Instance, DbPath, new RealFileSystem())
             {
                 OnFatalShutdown = () => didShutDown = true
             };
@@ -1586,8 +1590,116 @@ namespace Nethermind.Db.Test
             }
 
             File.Delete(corruptMarker);
-            using DbOnTheRocks reopened = TestRocksDbFactory.OpenDb(DbPath, settings, config, configFactory, LimboLogs.Instance);
+            using DbOnTheRocks reopened = TestRocksDbFactory.OpenDb(DbPath, settings, restartConfig, restartConfigFactory, LimboLogs.Instance);
             Assert.That(GetValue(reopened, key), Is.EqualTo(value));
+        }
+
+        [Test]
+        public void Corrupt_marker_on_a_db_without_blob_files_repairs_and_keeps_the_values()
+        {
+            DbConfig config = new();
+            RocksDbConfigFactory configFactory = new(config, new PruningConfig(), new TestHardwareInfo(1.GiB), LimboLogs.Instance, validateConfig: false);
+            DbSettings settings = GetRocksDbSettings(DbPath, "Blocks");
+            byte[] key = [1, 2, 3];
+            byte[] value = new byte[4096];
+            value.AsSpan().Fill(0xA5);
+            using (DbOnTheRocks db = TestRocksDbFactory.OpenDb(DbPath, settings, config, configFactory, LimboLogs.Instance))
+            {
+                db.PutSpan(key, value, WriteFlags.None);
+                db.Flush();
+            }
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(Directory.GetFiles(DbPath, "*.sst", SearchOption.AllDirectories), Is.Not.Empty, "the value has to live in a table file");
+                Assert.That(Directory.GetFiles(DbPath, "*.blob", SearchOption.AllDirectories), Is.Empty);
+            }
+
+            string corruptMarker = Path.Join(DbOnTheRocks.GetFullDbPath(DbPath, DbPath), "corrupt.marker");
+            File.WriteAllText(corruptMarker, "Corruption: block checksum mismatch");
+
+            bool didShutDown = false;
+            using DbOnTheRocks repaired = (DbOnTheRocks)new TestRocksDbFactory(configFactory, config, LimboLogs.Instance, DbPath, new RealFileSystem())
+            {
+                OnFatalShutdown = () => didShutDown = true
+            }.CreateDb(settings);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(didShutDown, Is.False);
+                Assert.That(repaired.WasRepairedOnOpen, Is.True);
+                Assert.That(File.Exists(corruptMarker), Is.False);
+                Assert.That(GetValue(repaired, key), Is.EqualTo(value));
+            }
+        }
+
+        [TestCase(typeof(FileNotFoundException))]
+        [TestCase(typeof(UnauthorizedAccessException))]
+        public void Corrupt_marker_on_a_db_with_blob_files_refuses_repair_when_the_marker_cannot_be_read(Type readError)
+        {
+            IFile file = Substitute.For<IFile>();
+            IDirectory directory = Substitute.For<IDirectory>();
+            IFileSystem fileSystem = Substitute.For<IFileSystem>();
+            fileSystem.File.Returns(file);
+            fileSystem.Directory.Returns(directory);
+
+            string fullPath = DbOnTheRocks.GetFullDbPath(DbPath, DbPath);
+            string corruptMarker = Path.Join(fullPath, "corrupt.marker");
+            file.Exists(corruptMarker).Returns(true);
+            file.ReadAllText(corruptMarker).Returns(_ => throw (Exception)Activator.CreateInstance(readError)!);
+            directory.EnumerateFiles(fullPath, "*.blob").Returns([Path.Join(fullPath, "000011.blob")]);
+
+            InterfaceLogger logger = Substitute.For<InterfaceLogger>();
+            logger.IsError.Returns(true);
+
+            bool didRepair = false;
+            bool didShutDown = false;
+            TestRocksDbFactory factory = new(_rocksdbConfigFactory, new DbConfig(), new OneLoggerLogManager(new ILogger(logger)), DbPath, fileSystem)
+            {
+                OnRepair = () => didRepair = true,
+                OnFatalShutdown = () => didShutDown = true
+            };
+
+            Assert.That(() => factory.CreateDb(GetRocksDbSettings(DbPath, "Blocks")), Throws.TypeOf<IOException>());
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(didRepair, Is.False);
+                Assert.That(didShutDown, Is.True);
+                logger.Received(1).Error(Arg.Is<string>(message => message.Contains("--force-resync") && message.Contains(corruptMarker)), Arg.Any<Exception?>());
+                file.DidNotReceive().Delete(corruptMarker);
+            }
+        }
+
+        [Test]
+        public void Corrupted_exception_on_a_db_with_blob_files_advises_restore_or_resync_instead_of_restart()
+        {
+            IFile file = Substitute.For<IFile>();
+            IDirectory directory = Substitute.For<IDirectory>();
+            IFileSystem fileSystem = Substitute.For<IFileSystem>();
+            fileSystem.File.Returns(file);
+            fileSystem.Directory.Returns(directory);
+            directory.EnumerateFiles(Arg.Any<string>(), "*.blob").Returns(["000011.blob"]);
+
+            InterfaceLogger logger = Substitute.For<InterfaceLogger>();
+            logger.IsWarn.Returns(true);
+            logger.IsError.Returns(true);
+
+            bool didShutDown = false;
+            TestRocksDbFactory factory = new(_rocksdbConfigFactory, new DbConfig(), new OneLoggerLogManager(new ILogger(logger)), "test", fileSystem)
+            {
+                OpenExceptionMessage = "Corruption: test corruption",
+                OnFatalShutdown = () => didShutDown = true
+            };
+
+            Assert.That(() => factory.CreateDb(GetRocksDbSettings("test", "test")), Throws.TypeOf<RocksDbException>());
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(didShutDown, Is.True);
+                file.Received().WriteAllText(Arg.Any<string>(), "Corruption: test corruption");
+                logger.Received(1).Warn(Arg.Is<string>(message => message.Contains("--force-resync")));
+                logger.DidNotReceive().Warn(Arg.Is<string>(message => message.Contains("attempt repair")));
+                logger.DidNotReceive().Error(Arg.Is<string>(message => message.Contains("Please restart")), Arg.Any<Exception?>());
+            }
         }
 
         [Test]

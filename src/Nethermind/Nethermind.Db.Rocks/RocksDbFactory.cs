@@ -245,10 +245,9 @@ public class RocksDbFactory : IDbFactory
         {
             // RocksDB repair rebuilds the MANIFEST without blob files, so the next open deletes them as obsolete and
             // every value they held is gone (https://github.com/facebook/rocksdb/issues/13884).
-            if (_fileSystem.Directory.EnumerateFiles(fullPath, "*.blob").Any())
+            if (HasBlobFiles(_fileSystem, fullPath))
             {
-                string cause = _fileSystem.File.ReadAllText(corruptMarker);
-                _logger.Error($"Corrupted DB marker detected for db {fullPath}: {cause}. Not repairing, as RocksDB repair would delete the blob files holding its values. Restore the database from a backup or resync.");
+                _logger.Error($"Corrupted DB marker detected for db {fullPath}: {ReadCorruptionCause(corruptMarker)}. {BlobRepairRefusal} If the cause was transient, delete {corruptMarker} to open the DB as it is.");
                 _logger.Error($"Fast shutdown due to {settings.DbName} DB corruption that repair cannot recover.");
                 FatalShutdown();
                 throw new IOException($"The {settings.DbName} database at {fullPath} is corrupted and keeps values in blob files that RocksDB repair would delete.");
@@ -281,6 +280,24 @@ public class RocksDbFactory : IDbFactory
     // repaired.marker, and the node then starts with that whole DB empty.
     private const string RefusalAdvice =
         "Restart once with --force-resync to resync from an empty database (deleting only this DB is not enough).";
+
+    internal const string BlobRepairRefusal =
+        "Not repairing, as RocksDB repair would delete the blob files holding its values. Restore the database from a backup, or resync. " + RefusalAdvice;
+
+    internal static bool HasBlobFiles(IFileSystem fileSystem, string fullPath) => fileSystem.Directory.EnumerateFiles(fullPath, "*.blob").Any();
+
+    // The cause only feeds the refusal message, so a marker that is gone or unreadable must not stop the shutdown.
+    private string ReadCorruptionCause(string corruptMarker)
+    {
+        try
+        {
+            return _fileSystem.File.ReadAllText(corruptMarker);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return $"unknown cause ({corruptMarker} cannot be read: {e.Message})";
+        }
+    }
 
     /// <summary>Where RocksDB repair archives the files it replaces or cannot read.</summary>
     private static string LostPath(string fullPath) => Path.Join(fullPath, "lost");

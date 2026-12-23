@@ -73,18 +73,37 @@ public sealed class RocksDbInstance(
         // application layer even when the DB files themselves are intact.
         if (corruption)
         {
-            if (logger.IsWarn) logger.Warn($"Corrupted DB detected on path {fullPath}: {rocksDbException.Message}. Please restart Nethermind to attempt repair.");
             fileSystem.File.WriteAllText(CorruptMarkerPath(fullPath), rocksDbException.Message);
+            // The next start refuses to repair a DB with blob files, so telling the operator to restart would only delay the advice.
+            bool repairable = !HasBlobFilesBestEffort(fileSystem, fullPath);
+            if (logger.IsWarn)
+                logger.Warn(repairable
+                    ? $"Corrupted DB detected on path {fullPath}: {rocksDbException.Message}. Please restart Nethermind to attempt repair."
+                    : $"Corrupted DB detected on path {fullPath}: {rocksDbException.Message}. {RocksDbFactory.BlobRepairRefusal}");
+            logger.Error(repairable
+                ? $"Fast shutdown due to {name} DB corruption. Please restart."
+                : $"Fast shutdown due to {name} DB corruption that repair cannot recover.");
         }
-        else if (logger.IsWarn)
+        else
         {
-            logger.Warn($"IO error on DB path {fullPath}: {rocksDbException.Message}. Shutting down without repair; fix the cause (for example, free disk space) and restart Nethermind.");
+            if (logger.IsWarn) logger.Warn($"IO error on DB path {fullPath}: {rocksDbException.Message}. Shutting down without repair; fix the cause (for example, free disk space) and restart Nethermind.");
+            logger.Error($"Fast shutdown due to {name} DB IO error: {rocksDbException.Message}. Fix the cause (for example, free disk space) and restart Nethermind.");
         }
 
-        logger.Error(corruption
-            ? $"Fast shutdown due to {name} DB corruption. Please restart."
-            : $"Fast shutdown due to {name} DB IO error: {rocksDbException.Message}. Fix the cause (for example, free disk space) and restart Nethermind.");
         fatalShutdown();
+    }
+
+    // Only picks the advice in the log, so a directory that cannot be listed must not stop the shutdown.
+    private static bool HasBlobFilesBestEffort(IFileSystem fileSystem, string fullPath)
+    {
+        try
+        {
+            return RocksDbFactory.HasBlobFiles(fileSystem, fullPath);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     internal void Delete() => Delete(fullPath, settings, fileSystem, logger);
