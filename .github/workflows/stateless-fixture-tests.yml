@@ -8,9 +8,10 @@ name: Stateless fixture tests
 # Nightly runs the first invalid block of each test function, as the rest are mostly parameter sweeps of the
 # same failure. A full run, which the release and a dispatch make, feeds every guest every unique guest input
 # of the release instead: about 29,000 across blockchain_tests and blockchain_tests_engine. A fixture block
-# executes in milliseconds, so a run costs little more than the zkVM's start-up: 1-4 s per block on a hosted
-# runner, and about 25 s on ZisK, as ziskemu 1.5 optimizes the guest's ROM on every start. Each shard
-# therefore runs all its blocks in one container, one per core, and the shard count sets the wall-clock time.
+# executes in milliseconds, so a run costs little more than the zkVM's start-up, 1-4 s per block on a hosted
+# runner. ZisK runs with ZISK_ROM_OPT=none: ziskemu 1.5 would otherwise spend about 20 s of each start
+# optimizing the guest's ROM. Each shard therefore runs all its blocks in one container, one per core, and
+# the shard count sets the wall-clock time.
 
 on:
   schedule:
@@ -28,7 +29,7 @@ on:
         type: boolean
         default: true
       shards:
-        description: Shards per guest in a full run, 32-85
+        description: Shards per guest in a full run, 16-85
         default: '64'
         type: string
 
@@ -65,9 +66,9 @@ jobs:
           release=$(sed -n 's/.*ArchiveVersion = "\(.*\)";.*/\1/p' "$ZKEVM_CONSTANTS")
           [[ "$release" =~ ^tests-zkevm@v[0-9A-Za-z.-]+$ ]] || { echo "::error::Invalid release: $release"; exit 1; }
           if [[ "$FULL" == true ]]; then
-            # ZisK's blocks take about 50 runner-hours, which 32 shards run in about 95 minutes of the 120-minute
-            # job timeout, and three guests share GitHub's 256-job matrix cap.
-            [[ "$SHARDS" =~ ^[0-9]+$ && "$SHARDS" -ge 32 && "$SHARDS" -le 85 ]] || { echo "::error::Shards must be 32-85"; exit 1; }
+            # A guest's blocks take up to 9 runner-hours, so fewer shards risk the job timeout, and three guests
+            # share GitHub's 256-job matrix cap.
+            [[ "$SHARDS" =~ ^[0-9]+$ && "$SHARDS" -ge 16 && "$SHARDS" -le 85 ]] || { echo "::error::Shards must be 16-85"; exit 1; }
             echo "$release: every block on every guest in $SHARDS shards each" | tee -a "$GITHUB_STEP_SUMMARY"
           else
             # About 220 blocks, which one shard per guest runs in minutes.
@@ -166,6 +167,7 @@ jobs:
             zisk)
               image=$(sed -n 's/^ZISK_IMAGE ?= //p' src/Nethermind/Nethermind.Stateless.ZiskGuest/Makefile)
               guest_command='ziskemu -e /n/nethermind -i'
+              docker_options=(-e ZISK_ROM_OPT=none)
               public_output=1 ;;
             openvm)
               image=$(sed -n 's/^OPENVM_IMAGE ?= //p' src/Nethermind/Nethermind.Stateless.OpenVMGuest/Makefile)

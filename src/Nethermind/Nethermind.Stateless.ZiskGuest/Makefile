@@ -48,7 +48,7 @@ OPT_FLAGS += \
 # On the pinned blocks: 1.1% fewer steps, 0.4% less cost.
 OPT_FLAGS += --codegenopt JitZkHandlerConv=1
 
-ZISK_IMAGE ?= nethermindeth/zisk:1.5.0-alpha@sha256:2fe2234744dee4eafdc51f77491d2026ef5532fc35a057e6e7c685fa4445ce6b
+ZISK_IMAGE ?= nethermindeth/zisk:1.5.0-alpha@sha256:95361ed21d67e0c340c4a97fd4ca023a15b7e9bab5aaed85f96563c9c4ea0c26
 
 # The guest decoding every input as where libziskos's tries have no memory for the witness state nodes, and
 # reporting the trie provider it ran on. CI compares it with the guest on malformed witnesses.
@@ -57,9 +57,14 @@ build-no-memory-guest: dotnet-build
 	$(MAKE) -o dotnet-build build GUEST_NAME=nethermind-no-memory \
 		GUEST_SUBSTITUTIONS='$(GUEST_SUBSTITUTIONS) --substitution $(SRC_DIR)/no-memory.xml'
 
+# The ROM optimizer passes of ziskemu (bflat-libziskos's image): unset, ZisK's defaults, which give the ROM a
+# proof runs. ZisK 1.5 optimizes the ROM at every start, about 20 s on this guest, so the CI runs that check
+# outputs on many inputs set ZISK_ROM_OPT=none. stats keeps the defaults, as only they give the proven cost.
+ZISK_ROM_OPT ?=
+
 run:
 	@$(REQUIRE_INPUT)
-	docker run --rm -e RUST_BACKTRACE=full \
+	docker run --rm -e RUST_BACKTRACE=full $(if $(ZISK_ROM_OPT),-e ZISK_ROM_OPT=$(ZISK_ROM_OPT)) \
 		--mount type=bind,source="$(GUEST_DIR)/bin",target=/n \
 		$(ZISK_IMAGE) \
 		ziskemu -e /n/$(GUEST_NAME) -i /n/$(INPUT)

@@ -173,10 +173,8 @@ jobs:
           # proven value untested, so the OpenVM leg checks both.
           - vm: zisk
             project: Nethermind.Stateless.ZiskGuest
-            # The first block also runs the malformed-witness cases, on two guests: about 40 runs.
-            # ziskemu 1.5 spends about 20 s of each run optimizing the guest's ROM before it executes
-            # it, so the cases alone take about 15 minutes.
-            minutes: 30
+            # The first block also runs the malformed-witness cases, on two guests.
+            minutes: 15
           - vm: sp1
             project: Nethermind.Stateless.Sp1Guest
             # SP1 is the slowest of the three guests, a GitHub runner is slower
@@ -282,7 +280,7 @@ jobs:
           chmod +x bin/nethermind-no-memory
           dotnet run --file "$GITHUB_WORKSPACE/scripts/ci/zisk-witness-cases.cs" -- "bin/${{ matrix.block.input }}" > "$RUNNER_TEMP/cases.txt"
           zeros=$(printf '0%.0s' {1..86}) failed=0
-          result() { make --no-print-directory run GUEST_NAME="$1" INPUT="$2" > "$RUNNER_TEMP/case.log" 2>&1 || true; grep -E '^[0-9a-f]{86}$' "$RUNNER_TEMP/case.log" | tail -1 || true; }
+          result() { make --no-print-directory run GUEST_NAME="$1" INPUT="$2" ZISK_ROM_OPT=none > "$RUNNER_TEMP/case.log" 2>&1 || true; grep -E '^[0-9a-f]{86}$' "$RUNNER_TEMP/case.log" | tail -1 || true; }
           while read -r input expected; do
             native=$(result nethermind "$input") managed=$(result nethermind-no-memory "$input")
             case $expected in
