@@ -65,6 +65,8 @@ public sealed class SszMiddleware
     private readonly FrozenDictionary<string, List<ISszEndpointHandler>>.AlternateLookup<ReadOnlySpan<char>> _getLookup;
 
     // Name each endpoint is reported under in the JSON RPC report and per-method metrics, e.g. "POST /engine/v1/payloads v4".
+    // SSZ-REST times include writing the response to the socket, unlike JSON-RPC streamable results, which are timed
+    // once buffered; compare large responses (getPayload, getBlobs) across the two transports with that in mind.
     private readonly FrozenDictionary<ISszEndpointHandler, string> _reportNames;
 
     // Verb-agnostic set of resources whose registered name spans several path segments ("payloads/witness",

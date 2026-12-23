@@ -287,33 +287,40 @@ public class SszMiddlewareTests
         await _engineModule.Received(version == 2 ? 1 : 0).engine_newPayloadV2(Arg.Any<ExecutionPayload>());
     }
 
-    [TestCase(true, TestName = "NewPayload_success_is_reported_to_json_rpc_stats")]
-    [TestCase(false, TestName = "NewPayload_server_error_is_reported_to_json_rpc_stats")]
-    public async Task NewPayload_is_reported_to_json_rpc_stats_with_handling_time(bool succeeds)
+    [TestCase(StatusCodes.Status200OK, TestName = "NewPayload_success_is_reported_to_json_rpc_stats")]
+    [TestCase(StatusCodes.Status422UnprocessableEntity, TestName = "NewPayload_client_error_is_reported_to_json_rpc_stats")]
+    [TestCase(StatusCodes.Status500InternalServerError, TestName = "NewPayload_server_error_is_reported_to_json_rpc_stats")]
+    public async Task NewPayload_is_reported_to_json_rpc_stats_with_handling_time(int expectedStatus)
     {
         PayloadStatusV1 status = new() { Status = PayloadStatus.Valid, LatestValidHash = TestItem.KeccakA };
         _engineModule.engine_newPayloadV1(Arg.Any<ExecutionPayload>())
             .Returns(async _ =>
             {
                 await Task.Delay(50);
-                return succeeds
-                    ? ResultWrapper<PayloadStatusV1>.Success(status)
-                    : throw new InvalidOperationException("simulated server error");
+                return expectedStatus switch
+                {
+                    StatusCodes.Status200OK => ResultWrapper<PayloadStatusV1>.Success(status),
+                    StatusCodes.Status422UnprocessableEntity => ResultWrapper<PayloadStatusV1>.Fail("invalid", ErrorCodes.InvalidParams),
+                    _ => throw new InvalidOperationException("simulated server error")
+                };
             });
 
         DefaultHttpContext ctx = MakePostContext("/engine/v1/payloads", BuildMinimalV1NewPayloadRequest(), fork: "paris");
 
         await _middleware.InvokeAsync(ctx);
 
-        RpcReport report = (RpcReport)_localStats.ReceivedCalls()
+        object?[] args = _localStats.ReceivedCalls()
             .Single(static c => c.GetMethodInfo().Name == nameof(IJsonRpcLocalStats.ReportCall))
-            .GetArguments()[0]!;
+            .GetArguments();
+        RpcReport report = (RpcReport)args[0]!;
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(ctx.Response.StatusCode, Is.EqualTo(succeeds ? StatusCodes.Status200OK : StatusCodes.Status500InternalServerError));
+            Assert.That(ctx.Response.StatusCode, Is.EqualTo(expectedStatus));
             Assert.That(report.Method, Is.EqualTo("POST /engine/v1/payloads v1"));
-            Assert.That(report.Success, Is.EqualTo(succeeds));
+            Assert.That(report.Success, Is.EqualTo(expectedStatus == StatusCodes.Status200OK));
             Assert.That(report.HandlingTimeMicroseconds, Is.GreaterThanOrEqualTo(40_000));
+            Assert.That(args[1], Is.EqualTo(report.HandlingTimeMicroseconds));
+            Assert.That(args[2], Is.EqualTo(ResponseBytes(ctx).LongLength).And.GreaterThan(0));
         }
     }
 
