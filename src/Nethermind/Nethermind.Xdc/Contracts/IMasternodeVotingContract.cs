@@ -10,7 +10,6 @@ namespace Nethermind.Xdc.Contracts;
 public interface IMasternodeVotingContract
 {
     Address[] GetCandidatesByStake(BlockHeader blockHeader);
-    Address[] GetCandidates(BlockHeader blockHeader);
 
     /// <summary>Returns the current candidates in contract order, without the empty slots of resigned ones.</summary>
     /// <remarks>
@@ -18,7 +17,6 @@ public interface IMasternodeVotingContract
     /// gas-capped <c>getCandidates()</c> call out of gas.
     /// </remarks>
     Address[] GetCandidates(IWorldState worldState);
-    UInt256 GetCandidateStake(BlockHeader blockHeader, Address candidate);
     UInt256 GetCandidateStake(IWorldState worldState, Address candidate);
     Address GetCandidateOwner(BlockHeader blockHeader, Address candidate);
     Address GetCandidateOwner(IWorldState worldState, Address candidate);

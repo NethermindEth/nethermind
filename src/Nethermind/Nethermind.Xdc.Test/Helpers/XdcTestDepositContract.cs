@@ -16,14 +16,8 @@ internal class XdcTestDepositContract(CandidateContainer candidateContainer) : I
         //We fake ordering by returning addresses instead of stake in descending order
         candidateContainer.MasternodeCandidates.Select(m => m.Address).OrderByDescending(a => a).ToArray();
 
-    public Address[] GetCandidates(BlockHeader blockHeader) =>
-        candidateContainer.MasternodeCandidates.Select(m => m.Address).ToArray();
-
     public Address[] GetCandidates(IWorldState worldState) =>
         candidateContainer.MasternodeCandidates.Select(m => m.Address).ToArray();
-
-    public UInt256 GetCandidateStake(BlockHeader blockHeader, Address candidate) =>
-        10_000_000.Ether;
 
     public UInt256 GetCandidateStake(IWorldState worldState, Address candidate) =>
         10_000_000.Ether;
