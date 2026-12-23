@@ -8,7 +8,6 @@ using Nethermind.Blockchain;
 using Nethermind.Blockchain.Tracing.GethStyle;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
-using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
 using Nethermind.Evm.CodeAnalysis;
@@ -102,7 +101,7 @@ public partial class FrameTxProcessorTests
     [TestCase(TxFrame.ClaimHeaderLength, true, 1, TestName = "LeanSphincsVerifier_SigHashClaimVerifiedOnItsParts_MissedByAnotherKey")]
     [TestCase(TxFrame.ClaimHeaderLength + Eip8141Constants.LeanSphincsPublicKeySize, true, 1,
         TestName = "LeanSphincsVerifier_SigHashClaimVerifiedOnItsParts_MissedByAnotherMsg")]
-    [TestCase(TxFrame.ClaimHeaderLength + Eip8141Constants.LeanSphincsPublicKeySize + Hash256.Size, true, 1,
+    [TestCase(TxFrame.ClaimHeaderLength + Eip8141Constants.LeanSphincsPublicKeySize + Eip8141Constants.LeanSphincsMessageSize, true, 1,
         TestName = "LeanSphincsVerifier_SigHashClaimVerifiedOnItsParts_MissedByAnotherProofByte")]
     public void LeanSphincsVerifier_SigHashClaimVerifiedOnItsParts_IsHitOnlyByTheSameClaim(int changedByte, bool holds, int verifications)
     {
@@ -110,15 +109,16 @@ public partial class FrameTxProcessorTests
         LeanSphincsProtocolVerifier lean = new(backend);
         Transaction tx = FrameTx(nonce: 0, FrameTxTestFrames.LeanSphincsProof(default), SelfVerifyFrame());
         TxFrame frame = tx.Frames![0];
-        ValueHash256 sigHash = FrameTxSigHash.ComputeValue(tx);
+        byte[] sigHash = new byte[FrameTxSigHash.WideLength];
+        FrameTxSigHash.Compute(tx, sigHash);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(frame.ProvesSigHash, Is.True);
-            Assert.That(lean.Verify(frame.GetProofKey(), sigHash.Bytes, frame.Proof.Span, in frame.ProofDigest.ValueHash256, Spec), Is.True);
+            Assert.That(lean.Verify(frame.GetProofKey(), sigHash, frame.Proof.Span, in frame.ProofDigest.ValueHash256, Spec), Is.True);
         }
 
         byte[] input = frame.Data.ToArray();
-        sigHash.Bytes.CopyTo(input.AsSpan(TxFrame.ClaimHeaderLength + Eip8141Constants.LeanSphincsPublicKeySize));
+        sigHash.CopyTo(input.AsSpan(TxFrame.ClaimHeaderLength + Eip8141Constants.LeanSphincsPublicKeySize));
         if (changedByte >= 0) input[changedByte] ^= 1;
         int calls = backend.Calls;
 
