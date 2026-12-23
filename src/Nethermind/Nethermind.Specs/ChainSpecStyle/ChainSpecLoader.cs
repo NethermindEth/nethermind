@@ -300,6 +300,16 @@ public class ChainSpecLoader(IJsonSerializer serializer, ILogManager logManager)
         {
             throw new ArgumentException($"Unsupported fork ordering: eip7805Prototype enabled at timestamp {eip7805Timestamp}, but amsterdam enabled at timestamp {amsterdamTimestamp}");
         }
+
+        if (parameters.Eip7843TransitionTimestamp is not { } eip7843Timestamp)
+        {
+            throw new ArgumentException("Unsupported fork ordering: eip7805Prototype enabled, but EIP-7843 is not enabled");
+        }
+
+        if (eip7805Timestamp < eip7843Timestamp)
+        {
+            throw new ArgumentException($"Unsupported fork ordering: eip7805Prototype enabled at timestamp {eip7805Timestamp}, but EIP-7843 enabled at timestamp {eip7843Timestamp}");
+        }
     }
 
     /// <summary>Keeps the last listed settings for each timestamp, so forks that activate together apply the latest fork's limits.</summary>
