@@ -122,7 +122,7 @@ public class XdcVoteReceiveBenchmarks
 
     private sealed class NoForensics : IForensicsProcessor
     {
-        public event EventHandler<ForensicsEvent> ForensicsEventEmitted { add { } remove { } }
+        public event EventHandler<ForensicsEvent>? ForensicsEventEmitted { add { } remove { } }
         public Task ForensicsMonitoring(IEnumerable<XdcBlockHeader> headerQcToBeCommitted, QuorumCertificate incomingQC) => Task.CompletedTask;
         public Task ProcessVoteEquivocation(Vote incomingVote) => Task.CompletedTask;
     }

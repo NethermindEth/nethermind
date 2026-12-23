@@ -183,7 +183,7 @@ internal class VotesManager : IVotesManager, IDisposable
 
     private Task TryBuildQc(XdcBlockHeader proposedHeader, IReadOnlyCollection<Vote> roundVotes)
     {
-        EpochSwitchInfo epochInfo = _epochSwitchManager.GetEpochSwitchInfo(proposedHeader);
+        EpochSwitchInfo? epochInfo = _epochSwitchManager.GetEpochSwitchInfo(proposedHeader);
         if (epochInfo is null)
             return Task.CompletedTask;
 
@@ -229,13 +229,13 @@ internal class VotesManager : IVotesManager, IDisposable
             if (kvp.Key <= lastRoundToRemove) _qcBuildStartedByRound.TryRemove(kvp.Key, out _);
     }
 
-    public bool VerifyVotingRules(BlockRoundInfo roundInfo, QuorumCertificate qc, out string? error) =>
+    public bool VerifyVotingRules(BlockRoundInfo roundInfo, QuorumCertificate qc, [NotNullWhen(false)] out string? error) =>
         VerifyVotingRules(roundInfo.Hash, roundInfo.BlockNumber, roundInfo.Round, qc, out error);
 
     public bool VerifyVotingRules(XdcBlockHeader header, [NotNullWhen(false)] out string? error) =>
-        VerifyVotingRules(header.Hash, header.Number, header.ExtraConsensusData.BlockRound, header.ExtraConsensusData.QuorumCert, out error);
+        VerifyVotingRules(header.Hash!, header.Number, header.ExtraConsensusData!.BlockRound, header.ExtraConsensusData.QuorumCert!, out error);
 
-    public bool VerifyVotingRules(Hash256 blockHash, ulong blockNumber, ulong roundNumber, QuorumCertificate qc, out string? error)
+    public bool VerifyVotingRules(Hash256 blockHash, ulong blockNumber, ulong roundNumber, QuorumCertificate qc, [NotNullWhen(false)] out string? error)
     {
         // _highestVotedRound is null until a vote is cast; once set, any round <= it is rejected.
         if (_highestVotedRound.HasValue && _ctx.CurrentRound <= _highestVotedRound.Value)
@@ -345,7 +345,7 @@ internal class VotesManager : IVotesManager, IDisposable
 
     private bool VerifyVote(Vote vote)
     {
-        Snapshot snapshot = _snapshotManager.GetSnapshotByGapNumber(vote.GapNumber);
+        Snapshot? snapshot = _snapshotManager.GetSnapshotByGapNumber(vote.GapNumber);
         if (snapshot is null)
         {
             if (_logger.IsDebug) _logger.Debug($"Rejected vote for round {vote.ProposedBlockInfo.Round}: no snapshot for gap {vote.GapNumber}.");
@@ -392,7 +392,7 @@ internal class VotesManager : IVotesManager, IDisposable
             if (_blockTree.FindHeader(nextBlockHash) is not XdcBlockHeader parentHeader)
                 return false;
 
-            nextBlockHash = parentHeader.ParentHash;
+            nextBlockHash = parentHeader.ParentHash!;
         }
 
         return nextBlockHash == ancestorBlockInfo.Hash;
@@ -409,7 +409,7 @@ internal class VotesManager : IVotesManager, IDisposable
 
             vote.Signer ??= _ethereumEcdsa.RecoverVoteSigner(vote);
 
-            if (masternodeSet.Contains(vote.Signer))
+            if (masternodeSet.Contains(vote.Signer!))
             {
                 signatures.Add(vote.Signature);
             }

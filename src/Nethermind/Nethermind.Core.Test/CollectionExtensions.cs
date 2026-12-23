@@ -16,7 +16,7 @@ public static class CollectionExtensions
     }
 
     public static async Task<TValue> AddResultTo<TValue, TCollection>(this Task<TValue> task, ICollection<TCollection> collection)
-        where TValue : TCollection
+        where TValue : TCollection?
     {
         TValue value = await task;
         if (value != null) collection.Add(value);

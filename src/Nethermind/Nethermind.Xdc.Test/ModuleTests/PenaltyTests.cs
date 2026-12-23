@@ -43,7 +43,7 @@ internal class PenaltyTests
         XdcBlockHeader firstEpochHeader = (XdcBlockHeader)chain.BlockTree.FindHeader(spec.SwitchBlock + epoch + 1UL)!;
         EpochSwitchInfo? epochInfo = chain.EpochSwitchManager.GetEpochSwitchInfo(firstEpochHeader);
         Assert.That(epochInfo, Is.Not.Null);
-        Address[] masternodes = epochInfo.Masternodes;
+        Address[] masternodes = epochInfo!.Masternodes;
 
         XdcBlockHeader targetHeader = (XdcBlockHeader)chain.BlockTree.FindHeader(targetHeight)!;
         Address[] penalties = penaltyHandler.HandlePenalties(targetHeader.Number, targetHeader.ParentHash!, masternodes);

@@ -43,12 +43,12 @@ namespace Nethermind.AuRa.Test
             public ITimestamper Timestamper { get; }
             public IAuRaStepCalculator AuRaStepCalculator { get; }
             public Address NodeAddress { get; }
-            public AuRaBlockProducer AuRaBlockProducer { get; private set; }
-            public IBlockProducerRunner BlockProducerRunner { get; set; }
+            public AuRaBlockProducer AuRaBlockProducer { get; private set; } = null!;
+            public IBlockProducerRunner BlockProducerRunner { get; set; } = null!;
             public TimeSpan StepDelay { get; }
-            private BuildBlocksOnlyWhenNotProcessing _trigger;
+            private BuildBlocksOnlyWhenNotProcessing _trigger = null!;
 
-            public Context(IAuraConfig auraConfig = null, IGasLimitCalculator gasLimitCalculator = null)
+            public Context(IAuraConfig? auraConfig = null, IGasLimitCalculator? gasLimitCalculator = null)
             {
                 StepDelay = TimeSpan.FromMilliseconds(20);
                 TransactionSource = Substitute.For<ITxSource>();
@@ -62,7 +62,7 @@ namespace Nethermind.AuRa.Test
                 NodeAddress = TestItem.AddressA;
                 TransactionSource.GetTransactions(Arg.Any<BlockHeader>(), Arg.Any<BlockHeader>(), Arg.Any<ulong>()).Returns(Array.Empty<MempoolTransaction>());
                 Sealer.CanSeal(Arg.Any<ulong>(), Arg.Any<Hash256>()).Returns(true);
-                Sealer.SealBlock(Arg.Any<Block>(), Arg.Any<CancellationToken>()).Returns(c => Task.FromResult(c.Arg<Block>()));
+                Sealer.SealBlock(Arg.Any<Block>(), Arg.Any<CancellationToken>()).Returns(c => Task.FromResult<Block?>(c.Arg<Block>()));
                 Sealer.Address.Returns(TestItem.AddressA);
                 BlockProcessingQueue.IsEmpty.Returns(true);
                 AuRaStepCalculator.TimeToNextStep.Returns(StepDelay);
@@ -156,7 +156,7 @@ namespace Nethermind.AuRa.Test
         {
             Context context = new(new AuRaConfig { ForceSealing = false });
             context.TransactionSource.GetTransactions(Arg.Any<BlockHeader>(), Arg.Any<BlockHeader>(), Arg.Any<ulong>()).Returns(new MempoolTransaction[] { Build.A.Transaction.TestObject });
-            context.Sealer.SealBlock(Arg.Any<Block>(), Arg.Any<CancellationToken>()).Returns(async c =>
+            context.Sealer.SealBlock(Arg.Any<Block>(), Arg.Any<CancellationToken>()).Returns(async Task<Block?> (c) =>
             {
                 Block block = c.Arg<Block>();
                 await Task.Delay(sealDelayMs);
@@ -185,7 +185,7 @@ namespace Nethermind.AuRa.Test
         public async Task Does_not_produce_block_when_head_is_null()
         {
             Context context = new();
-            context.BlockTree.Head.Returns((Block)null);
+            context.BlockTree.Head.Returns((Block?)null);
             await StartStop(context, expectBlock: false);
         }
 
@@ -193,7 +193,7 @@ namespace Nethermind.AuRa.Test
         public async Task Does_not_produce_block_when_processing_fails()
         {
             Context context = new();
-            context.BlockchainProcessor.Process(Arg.Any<Block>(), ProcessingOptions.ProducingBlock, Arg.Any<IBlockTracer>(), Arg.Any<CancellationToken>()).Returns((Block)null);
+            context.BlockchainProcessor.Process(Arg.Any<Block>(), ProcessingOptions.ProducingBlock, Arg.Any<IBlockTracer>(), Arg.Any<CancellationToken>()).Returns((Block?)null);
             await StartStop(context, expectBlock: false);
         }
 
@@ -215,7 +215,7 @@ namespace Nethermind.AuRa.Test
 
             try
             {
-                Block block = await context.AuRaBlockProducer.BuildBlock(Build.A.BlockHeader.TestObject);
+                Block? block = await context.AuRaBlockProducer.BuildBlock(Build.A.BlockHeader.TestObject);
 
                 Assert.That(block, Is.Null);
                 context.BlockchainProcessor.DidNotReceive().Process(Arg.Any<Block>(), Arg.Any<ProcessingOptions>(), Arg.Any<IBlockTracer>(), Arg.Any<CancellationToken>());

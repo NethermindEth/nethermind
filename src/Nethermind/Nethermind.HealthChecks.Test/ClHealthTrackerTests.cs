@@ -13,7 +13,7 @@ public class ClHealthTrackerTests
 {
     private const int MaxIntervalSeconds = 300;
 
-    private static ClHealthRequestsTracker CreateHealthTracker(ManualTimestamper timestamper, ILogManager logManager = null) => new(
+    private static ClHealthRequestsTracker CreateHealthTracker(ManualTimestamper timestamper, ILogManager? logManager = null) => new(
             timestamper,
             new HealthChecksConfig()
             {

@@ -36,9 +36,9 @@ namespace Ethereum.HexPrefix.Test
 
         private class HexPrefixTestJson
         {
-            public int[] Seq { get; set; }
+            public int[] Seq { get; set; } = null!;
             public bool Term { get; set; }
-            public string Out { get; set; }
+            public string Out { get; set; } = null!;
         }
 
         public class HexPrefixTest(string name, byte[] sequence, bool isTerm, string output)

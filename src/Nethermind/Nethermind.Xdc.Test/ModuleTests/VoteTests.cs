@@ -82,7 +82,7 @@ public class VoteTests
         }
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(ctx.LockQC.ProposedBlockInfo.Round, Is.EqualTo(initialRound - 1));
+            Assert.That(ctx.LockQC!.ProposedBlockInfo.Round, Is.EqualTo(initialRound - 1));
             // The highestQC proposedBlockInfo shall be the same as the one from its votes
             Assert.That(ctx.HighestQC.ProposedBlockInfo, Is.EqualTo(blockInfo).UsingXdcComparer());
         }

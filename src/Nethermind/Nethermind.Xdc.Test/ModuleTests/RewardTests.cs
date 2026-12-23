@@ -158,7 +158,7 @@ public class RewardTests
         // Note: SubmitTransactionSign signs with DI `ISigner`, not necessarily `chain.Signer`
         await chain.AddBlock(BuildSigningTx(
             spec,
-            signedHeaderEPlusMerge.Number,
+            signedHeaderEPlusMerge!.Number,
             signedHeaderEPlusMerge.Hash ?? signedHeaderEPlusMerge.CalculateHash().ToHash256(),
             chain.Signer.Key!,
             chain.ReadOnlyState.GetNonce(chain.Signer.Address)));
@@ -214,7 +214,7 @@ public class RewardTests
         // when walking backwards from 4E. The signed header (3E - mergeSignRange) is in the
         // range [2E+1, 3E), so its epoch switch info provides the relevant masternodes.
         // Use a masternode from that epoch to ensure the signature is counted.
-        EpochSwitchInfo? epochSwitchInfoFor2E = chain.EpochSwitchManager.GetEpochSwitchInfo(signedHeader3EMinusMerge);
+        EpochSwitchInfo? epochSwitchInfoFor2E = chain.EpochSwitchManager.GetEpochSwitchInfo(signedHeader3EMinusMerge!);
         Assert.That(epochSwitchInfoFor2E, Is.Not.Null);
         PrivateKey signerForPart2 = chain.MasterNodeCandidates.First(k => k.Address == epochSwitchInfoFor2E!.Masternodes[0]);
 
@@ -224,7 +224,7 @@ public class RewardTests
 
         await chain.AddBlock(BuildSigningTx(
             spec,
-            signedHeader3EMinusMerge.Number,
+            signedHeader3EMinusMerge!.Number,
             signedHeader3EMinusMerge.Hash ?? signedHeader3EMinusMerge.CalculateHash().ToHash256(),
             signerForPart2,
             chain.ReadOnlyState.GetNonce(signerForPart2.Address)));
@@ -303,7 +303,7 @@ public class RewardTests
 
         EpochSwitchInfo? epochInfoAtEPlusMerge = chain.EpochSwitchManager.GetEpochSwitchInfo(headerEPlusMerge);
         Assert.That(epochInfoAtEPlusMerge, Is.Not.Null);
-        _ = chain.TakeRandomMasterNodes(spec, epochInfoAtEPlusMerge);
+        _ = chain.TakeRandomMasterNodes(spec, epochInfoAtEPlusMerge!);
 
         PrivateKey signerA = chain.Signer.Key!;
         Address ownerA = signerA.Address;

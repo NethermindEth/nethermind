@@ -112,7 +112,7 @@ public class VotesManagerTests
 
         quorumCertificateManager.Received(expectedCalls).CommitCertificate(Arg.Any<QuorumCertificate>());
         quorumCertificateManager.Received(expectedCalls).CommitCertificate(Arg.Is<QuorumCertificate>(qc =>
-            qc.ProposedBlockInfo.Hash == info.Hash && qc.Signatures.Length == (int)Math.Ceiling(masternodes.Length * 0.667)));
+            qc.ProposedBlockInfo.Hash == info.Hash && qc.Signatures!.Length == (int)Math.Ceiling(masternodes.Length * 0.667)));
         if (expectedCalls > 0)
             Assert.That(voteManager.GetReceivedVotes(), Is.Not.Empty);
     }

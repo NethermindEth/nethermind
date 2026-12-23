@@ -130,7 +130,7 @@ public abstract partial class BlockchainTestBase
         // EIP-7928 introduces BlockAccessListHash in the block header, which must be computed
         // during genesis processing. Without target fork rules at genesis, the hash field is missing
         // and the genesis block header doesn't match the pyspec fixture expectation.
-        bool genesisUsesTargetFork = test.Network.IsEip7928Enabled;
+        bool genesisUsesTargetFork = test.Network!.IsEip7928Enabled;
 
         List<(ForkActivation Activation, IReleaseSpec Spec)> transitions = genesisUsesTargetFork
             ? [((ForkActivation)0, test.Network)]
@@ -214,7 +214,7 @@ public abstract partial class BlockchainTestBase
 
         bool isEngineTest = test.Blocks is null && test.EngineNewPayloads is not null;
 
-        if (test.Network.IsEip4844Enabled || test.NetworkAfterTransition?.IsEip4844Enabled is true)
+        if (test.Network!.IsEip4844Enabled || test.NetworkAfterTransition?.IsEip4844Enabled is true)
         {
             await KzgPolynomialCommitments.InitializeAsync();
         }
@@ -311,7 +311,7 @@ public abstract partial class BlockchainTestBase
             // This must be done BEFORE Assert to ensure the marker is written even on failure
             if (tracer is not null)
             {
-                tracer.TestFinished(test.Name, testPassed, test.Network, stopwatch?.Elapsed, headBlock?.StateRoot);
+                tracer.TestFinished(test.Name!, testPassed, test.Network, stopwatch?.Elapsed, headBlock?.StateRoot);
             }
 
             Assert.That(differences, Is.Empty, "differences");
@@ -407,7 +407,7 @@ public abstract partial class BlockchainTestBase
         IJsonRpcService rpcService, JsonRpcContext rpcContext, IBlockProcessingQueue processingQueue, IBlockTree blockTree, IWorldState stateProvider,
         IBlockCachePreWarmer? preWarmer, Dictionary<Hash256, string> firstRejections)
     {
-        string name = test.FixtureId ?? test.Name;
+        string name = (test.FixtureId ?? test.Name)!;
         if (test.LoadFailure is not null)
             return new EthereumTestResult(name, test.LoadFailure) { Rejections = [] };
 
@@ -478,7 +478,7 @@ public abstract partial class BlockchainTestBase
         // [Parallelizable(ParallelScope.All)] so anything shared-mutable across tests would race.
         IDifficultyCalculator difficultyCalculator = new EthashDifficultyCalculator(specProvider);
         IRewardCalculator rewardCalculator = new RewardCalculator(specProvider);
-        bool isPostMerge = IsPostMergeSpec(test.Network);
+        bool isPostMerge = IsPostMergeSpec(test.Network!);
         if (isPostMerge)
         {
             rewardCalculator = NoBlockRewards.Instance;
@@ -579,8 +579,8 @@ public abstract partial class BlockchainTestBase
             test.GenesisRlp ??= Rlp.Encode(new Block(JsonToEthereumTest.Convert(test.GenesisBlockHeader)));
 
             RlpReader genesisReader = new(test.GenesisRlp);
-            Block genesisBlock = blockDecoder.DecodeComplete(ref genesisReader);
-            Assert.That(genesisBlock.Header.Hash, Is.EqualTo(new Hash256(test.GenesisBlockHeader.Hash)));
+            Block genesisBlock = blockDecoder.DecodeComplete(ref genesisReader)!;
+            Assert.That(genesisBlock.Header.Hash, Is.EqualTo(new Hash256(test.GenesisBlockHeader!.Hash)));
 
             using ManualResetEvent genesisProcessed = new(false);
             EventHandler<BlockEventArgs> onNewHeadBlock = (_, args) =>
@@ -631,14 +631,14 @@ public abstract partial class BlockchainTestBase
     private static Result<BlockHeader> SuggestBlocks(BlockchainTest test, bool failOnInvalidRlp, IBlockValidator blockValidator, IBlockTree blockTree, BlockHeader parentHeader, BlockDecoder blockDecoder, bool withholdAccessLists, IDictionary<Hash256, string> undeliveredAccessLists, RejectionRecorder rejectionRecorder)
     {
         string? lastBlockError = null;
-        List<(Block Block, string ExpectedException)> correctRlp = DecodeRlps(test, failOnInvalidRlp, blockDecoder, withholdAccessLists, undeliveredAccessLists, rejectionRecorder);
+        List<(Block Block, string? ExpectedException)> correctRlp = DecodeRlps(test, failOnInvalidRlp, blockDecoder, withholdAccessLists, undeliveredAccessLists, rejectionRecorder);
         for (int i = 0; i < correctRlp.Count; i++)
         {
             // Setting IsPostMerge here would bypass PoSSwitcher and hide divergences
             // between CI and hive's production pipeline (the bug this test path exists to catch).
 
             // For tests with reorgs, find the actual parent header from block tree
-            parentHeader = blockTree.FindHeader(correctRlp[i].Block.ParentHash) ?? parentHeader;
+            parentHeader = blockTree.FindHeader(correctRlp[i].Block.ParentHash!) ?? parentHeader;
 
             Assert.That(correctRlp[i].Block.Hash, Is.Not.Null, $"null hash in {test.Name} block {i}");
 
@@ -1174,9 +1174,9 @@ public abstract partial class BlockchainTestBase
         Assert.That(((IResultWrapper)response).Result.ResultType, Is.EqualTo(ResultType.Success));
     }
 
-    private static List<(Block Block, string ExpectedException)> DecodeRlps(BlockchainTest test, bool failOnInvalidRlp, BlockDecoder blockDecoder, bool withholdAccessLists, IDictionary<Hash256, string> undeliveredAccessLists, RejectionRecorder rejectionRecorder)
+    private static List<(Block Block, string? ExpectedException)> DecodeRlps(BlockchainTest test, bool failOnInvalidRlp, BlockDecoder blockDecoder, bool withholdAccessLists, IDictionary<Hash256, string> undeliveredAccessLists, RejectionRecorder rejectionRecorder)
     {
-        List<(Block Block, string ExpectedException)> correctRlp = [];
+        List<(Block Block, string? ExpectedException)> correctRlp = [];
         for (int i = 0; i < test.Blocks!.Length; i++)
         {
             TestBlockJson testBlockJson = test.Blocks[i];
@@ -1186,7 +1186,7 @@ public abstract partial class BlockchainTestBase
                 byte[] rlpBytes = Bytes.FromHexString(testBlockJson.Rlp!);
                 RlpReader blockReader = new(rlpBytes);
                 suggestedBlock = blockDecoder.DecodeComplete(ref blockReader);
-                rejectionRecorder.Register(suggestedBlock.Hash!, i);
+                rejectionRecorder.Register(suggestedBlock!.Hash!, i);
                 // The list travels beside the block, as it does over the network, so a list that does not match
                 // the header is dropped as the client's sync drops a peer's. One the header commits to but the
                 // decoder rejects throws here, and the block is invalid.
@@ -1245,7 +1245,7 @@ public abstract partial class BlockchainTestBase
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(test.GenesisBlockHeader, Is.Not.Null);
-                Assert.That(test.LastBlockHash, Is.EqualTo(new Hash256(test.GenesisBlockHeader.Hash)));
+                Assert.That(test.LastBlockHash, Is.EqualTo(new Hash256(test.GenesisBlockHeader!.Hash)));
             }
         }
 
@@ -1262,7 +1262,7 @@ public abstract partial class BlockchainTestBase
     private static void InitializeTestState(BlockchainTest test, IWorldState stateProvider, ISpecProvider specProvider)
     {
         foreach (KeyValuePair<Address, AccountState> accountState in
-            (IEnumerable<KeyValuePair<Address, AccountState>>)test.Pre ?? Array.Empty<KeyValuePair<Address, AccountState>>())
+            (IEnumerable<KeyValuePair<Address, AccountState>>?)test.Pre ?? Array.Empty<KeyValuePair<Address, AccountState>>())
         {
             foreach (KeyValuePair<UInt256, byte[]> storageItem in accountState.Value.Storage)
             {
@@ -1337,7 +1337,7 @@ public abstract partial class BlockchainTestBase
             differencesBefore = differences.Count;
 
             KeyValuePair<UInt256, byte[]>[] clearedStorages = [];
-            if (test.Pre.ContainsKey(accountAddress))
+            if (test.Pre!.ContainsKey(accountAddress))
             {
                 clearedStorages = [.. test.Pre[accountAddress].Storage.Where(s => !accountState.Storage.ContainsKey(s.Key))];
             }
@@ -1370,7 +1370,7 @@ public abstract partial class BlockchainTestBase
 
         TestBlockHeaderJson? testHeaderJson = test.Blocks?
                                                  .Where(b => b.BlockHeader is not null)
-                                                 .SingleOrDefault(b => new Hash256(b.BlockHeader.Hash) == headBlock.Hash)?.BlockHeader;
+                                                 .SingleOrDefault(b => new Hash256(b.BlockHeader!.Hash) == headBlock.Hash)?.BlockHeader;
 
         if (testHeaderJson is not null)
         {
@@ -1382,12 +1382,12 @@ public abstract partial class BlockchainTestBase
                 differences.Add($"GAS USED exp: {testHeader?.GasUsed ?? 0}, actual: {gasUsed}");
             }
 
-            if (headBlock.Transactions.Length != 0 && testHeader.Bloom.ToString() != headBlock.Header.Bloom.ToString())
+            if (headBlock.Transactions.Length != 0 && testHeader!.Bloom!.ToString() != headBlock.Header.Bloom!.ToString())
             {
                 differences.Add($"BLOOM exp: {testHeader.Bloom}, actual: {headBlock.Header.Bloom}");
             }
 
-            if (testHeader.StateRoot != stateProvider.StateRoot)
+            if (testHeader!.StateRoot != stateProvider.StateRoot)
             {
                 differences.Add($"STATE ROOT exp: {testHeader.StateRoot}, actual: {stateProvider.StateRoot}");
             }

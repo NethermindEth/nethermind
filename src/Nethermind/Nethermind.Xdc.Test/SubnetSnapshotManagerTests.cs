@@ -22,10 +22,10 @@ namespace Nethermind.Xdc.Test;
 [FixtureLifeCycle(LifeCycle.InstancePerTestCase)]
 internal class SubnetSnapshotManagerTests
 {
-    private ISnapshotManager _snapshotManager;
-    private IBlockTree _blockTree;
-    private IXdcReleaseSpec _xdcReleaseSpec;
-    private IDb _snapshotDb;
+    private ISnapshotManager _snapshotManager = null!;
+    private IBlockTree _blockTree = null!;
+    private IXdcReleaseSpec _xdcReleaseSpec = null!;
+    private IDb _snapshotDb = null!;
 
     [SetUp]
     public void Setup()

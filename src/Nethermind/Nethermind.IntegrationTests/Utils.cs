@@ -58,8 +58,8 @@ public static class Utils
     private static readonly ConcurrentDictionary<string, byte> s_testsWithResponseEnded = new();
     private static long s_stepSummaryBytes;
     private static bool s_stepSummaryBudgetExhausted;
-    private static IFutureDockerImage s_builtImage;
-    private static IFutureDockerImage s_builtProxyImage;
+    private static IFutureDockerImage? s_builtImage;
+    private static IFutureDockerImage? s_builtProxyImage;
 
     /// <summary>
     /// Resolves the Nethermind container image to use for integration tests.
@@ -69,7 +69,7 @@ public static class Utils
     /// </summary>
     public static async Task<string> GetNethermindImageAsync()
     {
-        string overrideImage = Environment.GetEnvironmentVariable("NETHERMIND_IMAGE");
+        string overrideImage = Environment.GetEnvironmentVariable("NETHERMIND_IMAGE")!;
         if (!string.IsNullOrWhiteSpace(overrideImage))
         {
             return overrideImage;
@@ -109,7 +109,7 @@ public static class Utils
     /// </summary>
     public static async Task<string> GetEngineApiProxyImageAsync()
     {
-        string overrideImage = Environment.GetEnvironmentVariable("ENGINE_API_PROXY_IMAGE");
+        string overrideImage = Environment.GetEnvironmentVariable("ENGINE_API_PROXY_IMAGE")!;
         if (!string.IsNullOrWhiteSpace(overrideImage))
         {
             return overrideImage;
@@ -157,7 +157,7 @@ public static class Utils
     /// uses the resolved image, binds the JSON-RPC (8545) and Engine (8551) ports,
     /// and (optionally) waits until <c>Initialization Completed</c> appears in logs.
     /// </summary>
-    public static async Task<ContainerBuilder> BuildNethermindContainerAsync(string[] command, bool waitForInit = true, (string HostPath, string ContainerPath)? bindMount = null, IReadOnlyList<(string HostPath, string ContainerPath)> bindMounts = null)
+    public static async Task<ContainerBuilder> BuildNethermindContainerAsync(string[] command, bool waitForInit = true, (string HostPath, string ContainerPath)? bindMount = null, IReadOnlyList<(string HostPath, string ContainerPath)>? bindMounts = null)
     {
         string image = await GetNethermindImageAsync();
 
@@ -304,14 +304,14 @@ public static class Utils
         HttpResponseMessage response = await PostJsonRpcAsync(httpClient, method, jsonString);
         response.EnsureSuccessStatusCode();
         string responseBody = await response.Content.ReadAsStringAsync();
-        JsonNode json = JsonNode.Parse(responseBody);
+        JsonNode json = JsonNode.Parse(responseBody)!;
 
         if (json["error"] != null)
         {
             throw new Exception($"{errorContext} error on {method}: {json["error"]}\nRequest: {jsonString}");
         }
 
-        return json["result"];
+        return json["result"]!;
     }
 
     /// <summary>
@@ -366,7 +366,7 @@ public static class Utils
 
     private static void AppendToStepSummary(string markdown, bool isExcerpt = false)
     {
-        string stepSummary = Environment.GetEnvironmentVariable("GITHUB_STEP_SUMMARY");
+        string stepSummary = Environment.GetEnvironmentVariable("GITHUB_STEP_SUMMARY")!;
         if (string.IsNullOrEmpty(stepSummary))
         {
             return;
@@ -495,8 +495,8 @@ public static class Utils
         {
             JsonNode latestBlock = await SendEngineRequestAsync(httpClient, "eth_getBlockByNumber", "latest", false)
                 ?? throw new Exception("Latest block is null.");
-            string parentHash = latestBlock["hash"].GetValue<string>();
-            string parentTimestampStr = latestBlock["timestamp"].GetValue<string>();
+            string parentHash = latestBlock["hash"]!.GetValue<string>();
+            string parentTimestampStr = latestBlock["timestamp"]!.GetValue<string>();
             long parentTimestamp = Convert.ToInt64(parentTimestampStr.Substring(2), 16);
 
             long newTimestamp = Math.Max(minimumTimestamp + (i * 12), parentTimestamp + 12);
@@ -557,8 +557,8 @@ public static class Utils
                 // The slot number must be strictly greater than the parent block's slot number, so we
                 // anchor on the parent block number we just read (parent + 1) and add the per-call offset
                 // — this keeps slot numbers monotonic across multiple CreateBlocksAsync invocations.
-                long parentNumber = Convert.ToInt64(latestBlock["number"].GetValue<string>().Substring(2), 16);
-                string parentGasLimit = latestBlock["gasLimit"].GetValue<string>();
+                long parentNumber = Convert.ToInt64(latestBlock["number"]!.GetValue<string>().Substring(2), 16);
+                string parentGasLimit = latestBlock["gasLimit"]!.GetValue<string>();
                 payloadAttributes = new
                 {
                     timestamp = timestampHex,
@@ -576,13 +576,13 @@ public static class Utils
             }
 
             JsonNode fcuResult1 = await SendEngineRequestAsync(httpClient, $"engine_forkchoiceUpdatedV{fcuVersion}", forkchoiceState, payloadAttributes);
-            string payloadStatus = fcuResult1["payloadStatus"]["status"].GetValue<string>();
+            string payloadStatus = fcuResult1["payloadStatus"]!["status"]!.GetValue<string>();
             if (payloadStatus != "VALID")
             {
                 throw new Exception($"FCU1 Failed. Status: {payloadStatus}. Result: {fcuResult1.ToJsonString()}");
             }
 
-            string payloadId = fcuResult1["payloadId"]?.GetValue<string>();
+            string? payloadId = fcuResult1["payloadId"]?.GetValue<string>();
             Assert.That(payloadId, Is.Not.Null.And.Not.Empty);
 
             if (payloadBuildDelay is { } delay && delay > TimeSpan.Zero)
@@ -590,8 +590,8 @@ public static class Utils
                 await Task.Delay(delay);
             }
 
-            JsonNode getPayloadResult = await SendEngineRequestAsync(httpClient, $"engine_getPayloadV{getPayloadVersion}", payloadId);
-            JsonNode executionPayload = version == 1 ? getPayloadResult : getPayloadResult["executionPayload"];
+            JsonNode getPayloadResult = await SendEngineRequestAsync(httpClient, $"engine_getPayloadV{getPayloadVersion}", payloadId!);
+            JsonNode executionPayload = (version == 1 ? getPayloadResult : getPayloadResult["executionPayload"])!;
 
             object[] newPayloadParams;
             if (version == 1)
@@ -621,12 +621,12 @@ public static class Utils
                 // Substituting an empty array here would make the validator compute
                 // RequestsHash = Keccak("") and reject the very block it just produced
                 // ("Invalid block hash ... does not match calculated hash ...").
-                JsonNode executionRequests = getPayloadResult["executionRequests"];
+                JsonNode executionRequests = getPayloadResult["executionRequests"]!;
                 newPayloadParams = new object[] { executionPayload, Array.Empty<object>(), "0x0000000000000000000000000000000000000000000000000000000000000000", executionRequests! };
             }
 
             JsonNode newPayloadResult = await SendEngineRequestAsync(httpClient, $"engine_newPayloadV{newPayloadVersion}", newPayloadParams);
-            string newPayloadStatus = newPayloadResult["status"].GetValue<string>();
+            string newPayloadStatus = newPayloadResult["status"]!.GetValue<string>();
             if (newPayloadStatus != "VALID" && newPayloadStatus != "SYNCING" && newPayloadStatus != "ACCEPTED")
             {
                 // Surface validationError verbatim — under EIP-7928 we've seen producer/validator
@@ -635,7 +635,7 @@ public static class Utils
                 throw new Exception($"engine_newPayloadV{newPayloadVersion} rejected the payload: {newPayloadResult.ToJsonString()}");
             }
 
-            string newBlockHash = executionPayload["blockHash"].GetValue<string>();
+            string newBlockHash = executionPayload["blockHash"]!.GetValue<string>();
             var finalForkchoiceState = new
             {
                 headBlockHash = newBlockHash,
@@ -643,13 +643,13 @@ public static class Utils
                 finalizedBlockHash = newBlockHash
             };
             JsonNode fcuResult2 = await SendEngineRequestAsync(httpClient, $"engine_forkchoiceUpdatedV{fcuVersion}", finalForkchoiceState);
-            Assert.That(fcuResult2["payloadStatus"]["status"].GetValue<string>(), Is.AnyOf("VALID", "SYNCING", "ACCEPTED"));
+            Assert.That(fcuResult2["payloadStatus"]!["status"]!.GetValue<string>(), Is.AnyOf("VALID", "SYNCING", "ACCEPTED"));
         }
     }
 
     private static string ResolveImage(string overrideEnvVar, string defaultImage)
     {
-        string overrideImage = Environment.GetEnvironmentVariable(overrideEnvVar);
+        string overrideImage = Environment.GetEnvironmentVariable(overrideEnvVar)!;
         return string.IsNullOrWhiteSpace(overrideImage) ? defaultImage : overrideImage;
     }
 
@@ -685,7 +685,7 @@ public static class Utils
         int validatorCount = 4,
         int genesisDelaySeconds = 12,
         int secondsPerSlot = 12,
-        IReadOnlyList<(string Address, string Balance)> premine = null)
+        IReadOnlyList<(string Address, string Balance)>? premine = null)
     {
         string root = Path.Combine(Path.GetTempPath(), $"nethermind-lh-{Guid.NewGuid():N}");
         string dataDir = Path.Combine(root, "data");
@@ -763,7 +763,7 @@ public static class Utils
         if (root["params"] is JsonObject paramsObj && paramsObj["blobSchedule"] is JsonObject schedule)
         {
             JsonArray converted = [];
-            foreach (KeyValuePair<string, JsonNode> entry in schedule)
+            foreach (KeyValuePair<string, JsonNode?> entry in schedule)
             {
                 if (entry.Value is not JsonObject settings)
                 {
@@ -931,7 +931,7 @@ public static class Utils
     /// mined into a block) or <paramref name="timeout"/> elapses. Returns the receipt node, or
     /// <c>null</c> on timeout.
     /// </summary>
-    public static async Task<JsonNode> WaitForReceiptAsync(HttpClient httpClient, string txHash, TimeSpan timeout)
+    public static async Task<JsonNode?> WaitForReceiptAsync(HttpClient httpClient, string txHash, TimeSpan timeout)
     {
         DateTime deadline = DateTime.UtcNow + timeout;
         while (DateTime.UtcNow < deadline)

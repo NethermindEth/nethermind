@@ -58,7 +58,7 @@ public class GethLikeTxTraceConverterTests
     [Test]
     public void Read_null()
     {
-        GethLikeTxTrace result = _serializer.Deserialize<GethLikeTxTrace>("null");
+        GethLikeTxTrace? result = _serializer.Deserialize<GethLikeTxTrace>("null");
 
         Assert.That(result, Is.Null);
     }
@@ -66,7 +66,7 @@ public class GethLikeTxTraceConverterTests
     [TestCaseSource(nameof(TraceAndJsonSource))]
     public void Read_traces(GethLikeTxTrace expectedTrace, string json)
     {
-        GethLikeTxTrace result = _serializer.Deserialize<GethLikeTxTrace>(json);
+        GethLikeTxTrace result = _serializer.Deserialize<GethLikeTxTrace>(json)!;
 
         AssertTraceEquivalent(result, expectedTrace);
     }

@@ -28,10 +28,10 @@ public sealed class ReplayAuRaValidatorTests
     private static readonly byte[] _finalizeChangeData = AbiCodec.Encode(new AbiSignature("finalizeChange").With(), default);
     private static readonly Address[] _validators = [TestItem.AddressA];
 
-    private IValidatorStore _validatorStore;
-    private IAuRaBlockFinalizationManager _finalizationManager;
-    private IWorldState _worldState;
-    private ITransactionProcessor _transactionProcessor;
+    private IValidatorStore _validatorStore = null!;
+    private IAuRaBlockFinalizationManager _finalizationManager = null!;
+    private IWorldState _worldState = null!;
+    private ITransactionProcessor _transactionProcessor = null!;
 
     [SetUp]
     public void SetUp()

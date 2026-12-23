@@ -40,7 +40,7 @@ public partial class TxPoolTests
 #pragma warning disable NUnit2045 // The pending transaction must exist before its fields are read.
         Assert.That(_txPool.TryGetPendingBlobTransaction(firstTx.Hash!, out _), Is.False);
 #pragma warning restore NUnit2045
-        Assert.That(_txPool.TryGetPendingBlobTransaction(secondTx.Hash!, out MempoolTransaction remainingTx), Is.True);
+        Assert.That(_txPool.TryGetPendingBlobTransaction(secondTx.Hash!, out MempoolTransaction? remainingTx), Is.True);
         Assert.That(remainingTx!.GasBottleneck, Is.Not.EqualTo(UInt256.Zero));
     }
 }
