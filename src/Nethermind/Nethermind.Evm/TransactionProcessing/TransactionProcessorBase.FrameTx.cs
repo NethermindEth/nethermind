@@ -906,7 +906,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
 
             if (targetUsesKeystore && IsDefaultCodeCall(frame.Data.Span))
             {
-                return ExecuteDefaultCall(frame, resolvedTarget, caller, in value, frameContext, spec, frameGas, in accessTracker, isTracingInstructions, out gasUsed, out stateGasUsed);
+                return ExecuteDefaultCall(frame, resolvedTarget, caller, in value, frameContext, spec, frameGas, in accessTracker, tracer, isTracingInstructions, out gasUsed, out stateGasUsed);
             }
         }
 
@@ -1324,7 +1324,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
             : ProvesAccountKey(sender, usesKeystore, data[Eip8141Constants.VouchDataLength..], frameContext, ref frameGas, in frameTracker, spec);
         if (outcome == EvmExceptionType.None)
         {
-            if (TGasPolicy.TryConsume(ref frameGas, Eip8141Constants.VouchGas)) Eip8141DefaultCode.WriteVouch(WorldState, sender, data);
+            if (TGasPolicy.TryConsume(ref frameGas, Eip8141Constants.VouchGas)) Eip8141DefaultCode.WriteVouch(in frameTracker, sender, data);
             else outcome = EvmExceptionType.OutOfGas;
         }
 
@@ -1337,7 +1337,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
     /// operation proven by the call message.
     /// </summary>
     /// <remarks>The frame's value moves first and, as every write of the frame, is undone if it reverts or halts.</remarks>
-    private TransactionSubstate ExecuteDefaultCall(TxFrame frame, Address account, Address caller, scoped in UInt256 value, FrameTxContext frameContext, IReleaseSpec spec, TGasPolicy frameGas, scoped in StackAccessTracker accessTracker, bool isTracingInstructions, out ulong gasUsed, out long stateGasUsed)
+    private TransactionSubstate ExecuteDefaultCall(TxFrame frame, Address account, Address caller, scoped in UInt256 value, FrameTxContext frameContext, IReleaseSpec spec, TGasPolicy frameGas, scoped in StackAccessTracker accessTracker, ITxTracer tracer, bool isTracingInstructions, out ulong gasUsed, out long stateGasUsed)
     {
         ReadOnlySpan<byte> data = frame.Data.Span;
         StackAccessTracker frameTracker = accessTracker;
@@ -1348,6 +1348,12 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         {
             WorldState.SubtractFromBalance(caller, in value, spec);
             WorldState.AddToBalance(account, in value, spec);
+            if (spec.IsEip7708Enabled)
+            {
+                LogEntry transferLog = TransferLog.CreateTransfer(caller, account, in value);
+                frameTracker.Logs.Add(transferLog);
+                if (_tracerFlags.IsTracingLogs) tracer.ReportLog(transferLog);
+            }
         }
 
         BalDataMeter? balDataMeter = VirtualMachine.TxExecutionContext.BalDataMeter;
@@ -1362,7 +1368,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
                     data[..Eip8141Constants.VouchDataLength], ref frameGas, in frameTracker, spec);
             if (outcome == EvmExceptionType.None)
             {
-                if (TGasPolicy.TryConsume(ref frameGas, Eip8141Constants.VouchGas)) Eip8141DefaultCode.WriteVouch(WorldState, account, data);
+                if (TGasPolicy.TryConsume(ref frameGas, Eip8141Constants.VouchGas)) Eip8141DefaultCode.WriteVouch(in frameTracker, account, data);
                 else outcome = EvmExceptionType.OutOfGas;
             }
         }

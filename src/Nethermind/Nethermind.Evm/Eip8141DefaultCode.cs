@@ -154,12 +154,12 @@ public static class Eip8141DefaultCode
 
     /// <summary>Writes <c>value</c> to the EIP-8565 vouch storage of <paramref name="account"/> at <c>key</c>, the two words that
     /// follow <see cref="Eip8141Constants.VouchSelector"/> in <paramref name="data"/>.</summary>
-    public static void WriteVouch(IWorldState worldState, Address account, ReadOnlySpan<byte> data)
+    internal static void WriteVouch(in StackAccessTracker accessTracker, Address account, ReadOnlySpan<byte> data)
     {
         const int keyOffset = 1;
         const int valueOffset = keyOffset + ValueHash256.MemorySize;
-        UInt256 value = new(data[valueOffset..Eip8141Constants.VouchDataLength], isBigEndian: true);
-        worldState.SetTransientState(new StorageCell(account, new UInt256(data[keyOffset..valueOffset], isBigEndian: true)), in value);
+        UInt256 key = new(data[keyOffset..valueOffset], isBigEndian: true);
+        accessTracker.Vouch(account, in key, data[valueOffset..Eip8141Constants.VouchDataLength].ContainsAnyExcept((byte)0));
     }
 
     /// <summary>The 32-byte output of an <c>isValidSignature</c> call: the selector if proven, <c>0xffffffff</c> otherwise, right-padded.</summary>

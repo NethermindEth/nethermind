@@ -94,7 +94,7 @@ public static partial class EvmInstructions
                     data[..Eip8141Constants.VouchDataLength], ref childGas, in accessTracker, spec);
             if (outcome == EvmExceptionType.None)
             {
-                if (TGasPolicy.TryConsume(ref childGas, Eip8141Constants.VouchGas)) Eip8141DefaultCode.WriteVouch(state, account, data);
+                if (TGasPolicy.TryConsume(ref childGas, Eip8141Constants.VouchGas)) Eip8141DefaultCode.WriteVouch(in accessTracker, account, data);
                 else outcome = EvmExceptionType.OutOfGas;
             }
         }

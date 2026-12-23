@@ -1598,6 +1598,37 @@ public partial class FrameTxProcessorTests
         }
     }
 
+    [TestCase(12345, true, false, false)]
+    [TestCase(0, true, false, false)]
+    [TestCase(12345, false, false, false)]
+    [TestCase(12345, true, true, false)]
+    [TestCase(12345, true, false, true)]
+    public void Execute_DefaultCallFrame_LogsValueTransferOnlyUnderEip7708(int amount, bool eip7708, bool reverts, bool self)
+    {
+        UseBogotaWithFrames(eip7851: true);
+        _spec.IsEip7708Enabled = eip7708;
+        byte[] key = AccountKey(40);
+        SetUpKeyedSender(key);
+        Address target = self ? Sender : Recipient;
+        if (!self) DeployContract(target, DefaultAccountDelegation(ecdsaDisabled: true));
+        UInt256 value = (UInt256)amount;
+        byte[] data = reverts ? VouchData(TestItem.KeccakA.BytesToArray(), UInt256.One, key) : IsValidSignatureData(TestItem.KeccakA.BytesToArray(), key);
+        Transaction tx = FrameTx(nonce: 0, KeyProof(key), KeyedVerifyFrame(key), Frame(FrameMode.Sender, target: target, value: value, data: data));
+
+        TxReceipt receipt = ProcessThroughReceiptsTracer(tx, static _ => NullBlockTracer.Instance);
+
+        Assert.That(receipt.FrameReceipts, Is.Not.Null);
+        TxFrameReceipt frame = receipt.FrameReceipts[^1];
+        LogEntry[] expected = eip7708 && !value.IsZero && !self && !reverts ? [TransferLog.CreateTransfer(Sender, target, in value)] : [];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(frame.Status, Is.EqualTo(reverts ? TxFrameReceipt.StatusFailure : TxFrameReceipt.StatusSuccess));
+            if (!self) Assert.That(_stateProvider.GetBalance(target), Is.EqualTo(reverts ? UInt256.Zero : value));
+            Assert.That(frame.Logs, Is.EqualTo(expected).UsingPropertiesComparer());
+            Assert.That(receipt.Logs, Is.EqualTo(frame.Logs));
+        }
+    }
+
     public enum Erc1271Case
     {
         Proven,
@@ -1754,6 +1785,93 @@ public partial class FrameTxProcessorTests
         {
             Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
             Assert.That(tracer.FrameReceipts![^1].Status, Is.EqualTo(proven ? TxFrameReceipt.StatusSuccess : TxFrameReceipt.StatusFailure));
+        }
+    }
+
+    private void UseDefaultVouch()
+    {
+        UseBogotaWithFrames(eip7851: true);
+        _spec.IsEip8151Enabled = true;
+    }
+
+    public enum DefaultVouchCase
+    {
+        Missing,
+        Sender,
+        DefaultFrame,
+        MessageCall,
+        RevertedCall,
+        Cleared,
+        UnrolledBatch,
+    }
+
+    [Test]
+    public void Execute_DefaultCodeVouch_ServesEcRecoverInALaterFrame([Values] DefaultVouchCase vouchCase)
+    {
+        UseDefaultVouch();
+        byte[] key = AccountKey(40);
+        SetUpKeyedSender(key);
+        byte[] input = Eip8151Tests.CreateInput(TestItem.PrivateKeyA);
+        byte[] vouchKey = Keccak.Compute(input).BytesToArray();
+        byte[] data = VouchData(vouchKey, UInt256.One, key);
+        DeployContract(Observer, CallAndStoreCode(ECRecoverPrecompile.Address, input, isStatic: true));
+        TxFrame[] proofs = vouchCase is DefaultVouchCase.DefaultFrame or DefaultVouchCase.MessageCall or DefaultVouchCase.RevertedCall
+            ? [KeyProof(key), CallProof(key, Sender, data[..Eip8141Constants.VouchDataLength])]
+            : [KeyProof(key)];
+        if (vouchCase is DefaultVouchCase.MessageCall or DefaultVouchCase.RevertedCall)
+        {
+            Prepare call = Prepare.EvmCode.CallWithInput(Sender, 100_000, data).Op(Instruction.POP);
+            if (vouchCase == DefaultVouchCase.RevertedCall) call.Revert(0, 0);
+            DeployContract(SignatureChecker, call.Done);
+            DeployContract(Recipient, Prepare.EvmCode.Call(SignatureChecker, 150_000).Done);
+        }
+        if (vouchCase == DefaultVouchCase.UnrolledBatch) DeployContract(Recipient, RevertWithWord(0));
+        TxFrame[] vouches = vouchCase switch
+        {
+            DefaultVouchCase.Missing => [],
+            DefaultVouchCase.DefaultFrame => [Frame(FrameMode.Default, data: data)],
+            DefaultVouchCase.MessageCall or DefaultVouchCase.RevertedCall => [Frame(FrameMode.Sender, target: Recipient)],
+            DefaultVouchCase.Cleared => [Frame(FrameMode.Sender, data: data), Frame(FrameMode.Sender, data: VouchData(vouchKey, UInt256.Zero, key))],
+            DefaultVouchCase.UnrolledBatch => [Frame(FrameMode.Sender, FrameFlags.AtomicBatch, data: data), Frame(FrameMode.Sender, target: Recipient)],
+            _ => [Frame(FrameMode.Sender, data: data)],
+        };
+        Transaction tx = FrameTx(nonce: 0, [.. proofs, KeyedVerifyFrame(key), .. vouches, Frame(FrameMode.Sender, target: Observer)]);
+
+        bool vouched = vouchCase is DefaultVouchCase.Sender or DefaultVouchCase.DefaultFrame or DefaultVouchCase.MessageCall;
+        AssertEcRecoverResult(tx, vouched ? Sender : Address.Zero);
+        if (vouched)
+        {
+            Transaction next = FrameTx(nonce: 1, KeyProof(key), KeyedVerifyFrame(key), Frame(FrameMode.Sender, target: Observer));
+            AssertEcRecoverResult(next, Address.Zero);
+        }
+    }
+
+    [Test]
+    public void Execute_DefaultCallVouch_UsesThePaddedEcRecoverInput([Values(97, 160)] int length, [Values] bool sameInput)
+    {
+        UseDefaultVouch();
+        byte[] key = AccountKey(40);
+        SetUpKeyedSender(key);
+        (byte[] input, byte[] padded, Address recovered) = Eip8151Tests.CreateInputOfLength(length);
+        DeployContract(recovered, DefaultAccountDelegation(ecdsaDisabled: true));
+        WriteKeystoreRow(recovered, key, KeystoreRow(KeyVerifier));
+        if (!sameInput) padded[^1] ^= 1;
+        byte[] data = VouchData(Keccak.Compute(padded).BytesToArray(), UInt256.One << 255, key);
+        DeployContract(Observer, CallAndStoreCode(ECRecoverPrecompile.Address, input, isStatic: true));
+        Transaction tx = FrameTx(nonce: 0, KeyProof(key), CallProof(key, recovered, data[..Eip8141Constants.VouchDataLength]), KeyedVerifyFrame(key),
+            Frame(FrameMode.Sender, target: recovered, data: data), Frame(FrameMode.Sender, target: Observer));
+
+        AssertEcRecoverResult(tx, sameInput ? recovered : Address.Zero);
+    }
+
+    private void AssertEcRecoverResult(Transaction tx, Address expected)
+    {
+        TransactionResult result = Process(tx);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+            AssertStorage(Observer, 1, UInt256.One, "ecRecover succeeded");
+            AssertStorage(Observer, 0, AddressAsWord(expected));
         }
     }
 
