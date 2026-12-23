@@ -172,6 +172,21 @@ public class SyncCommitteeDutyRunnerTests
     }
 
     [Test]
+    public async Task A_contribution_is_submitted_once_signed_without_waiting_for_another_aggregators_stalled_signature()
+    {
+        Harness harness = new(Spec, new() { [Period] = [(1, [0]), (2, [5])] });
+        harness.Signer.Configure().SignSyncCommitteeSelectionProof(default, default, default, default).ReturnsForAnyArgs(new ValueTask<BlsSignature>(SelectionProof(aggregates: true)));
+        TaskCompletionSource<BlsSignature> stalled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.Signer.Configure().SignContributionAndProof(Key(2), Arg.Any<ContributionAndProof>(), Arg.Any<CancellationToken>()).Returns(_ => new ValueTask<BlsSignature>(stalled.Task));
+
+        Task run = harness.RunFrom(FailingSlot, until: FailingSlot + 1);
+
+        Assert.That(() => harness.SubmittedContributions.ToArray(), Is.EqualTo(new[] { new[] { Contribution(FailingSlot, 1, 0) } }).After((int)RunBound.TotalMilliseconds, 10));
+        stalled.SetException(new ValidatorSignerException("timed out", refused: false, innerException: null));
+        await run;
+    }
+
+    [Test]
     public async Task Stops_promptly_when_the_driver_stands_down_or_the_node_shuts_down([Values] bool driverStandsDown)
     {
         Harness harness = new(Spec, new() { [Period] = [(1, [0])] });
