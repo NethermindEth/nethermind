@@ -915,7 +915,7 @@ public partial class DebugRpcModuleTests
             using (CancellationTokenSource flushExpiry = new(TimeSpan.FromSeconds(10)))
             {
                 ReadResult flushed = await pipe.Reader.ReadAsync(flushExpiry.Token);
-                pipe.Reader.AdvanceTo(flushed.Buffer.Start, flushed.Buffer.End);
+                pipe.Reader.AdvanceTo(flushed.Buffer.Start);
             }
 
             overlap.HeldMayStart.Set();
