@@ -229,19 +229,24 @@ public class FlatStateActivationPolicyTests
     }
 
     [Test]
-    public void Xdc_tree_sync_refuses_preimage_layouts_before_the_wipe(
-        [Values(FlatLayout.PreimageFlat, FlatLayout.PreimageFlatV1)] FlatLayout layout,
+    public void Xdc_tree_sync_refuses_unsupported_layouts_before_the_wipe(
+        [Values(FlatLayout.PreimageFlat, FlatLayout.PreimageFlatV1, FlatLayout.FlatInTrie)] FlatLayout layout,
         [Values(Flags.None, Flags.WipedForSync, Flags.Repaired | Flags.FlatHasData)] Flags flags)
     {
         SpyFlatColumnsDb flatDb = new() { WasRepairedOnOpen = flags.HasFlag(Flags.Repaired) };
 
         using (Assert.EnterMultipleScope())
         {
-            InvalidConfigurationException ex = Assert.Throws<InvalidConfigurationException>(() => CreateSetup(flags | Flags.Enabled | Flags.FastSync | Flags.TreeSyncAllowed, layout, 32.GiB, LimboLogs.Instance, flatDb: flatDb))!;
-            Assert.That(ex.Message, Does.Contain($"FlatDb.Layout={layout}").And.Not.Contain("SnapSync"));
+            InvalidConfigurationException ex = Assert.Throws<InvalidConfigurationException>(() => CreateSetup(flags | Flags.Enabled | Flags.FastSync | Flags.TreeSyncAllowed, layout, 32.GiB, LimboLogs.Instance, historyEnabled: layout == FlatLayout.FlatInTrie, flatDb: flatDb))!;
+            Assert.That(ex.Message, Does.Contain($"FlatDb.Layout={layout}. Use Flat instead").And.Not.Contain("SnapSync"));
             Assert.That(flatDb.Events, Is.Empty);
         }
     }
+
+    [TestCase(FlatLayout.Flat, true)]
+    [TestCase(FlatLayout.FlatInTrie, false)]
+    public void Xdc_tree_sync_runs_on_supported_layouts(FlatLayout layout, bool historyEnabled) =>
+        Assert.That(CreateSetup(Flags.Enabled | Flags.FastSync | Flags.TreeSyncAllowed, layout, 32.GiB, LimboLogs.Instance, historyEnabled: historyEnabled).Policy.ShouldTurnOnFlatDb(), Is.True);
 
     [Test]
     public void Ignored_repair_that_dropped_the_state_pointer_is_not_offered_disabling_flat()
