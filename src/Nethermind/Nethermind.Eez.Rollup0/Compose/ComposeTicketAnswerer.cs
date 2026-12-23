@@ -12,6 +12,7 @@ using Nethermind.Eez.Follower;
 using Nethermind.Eez.Sequencer;
 using Nethermind.Logging;
 using Nethermind.Serialization.Rlp;
+using Nethermind.TxPool;
 
 namespace Nethermind.Eez.Compose;
 
@@ -24,10 +25,12 @@ namespace Nethermind.Eez.Compose;
 /// composer settles no cross-chain transactions: it answers a rich Sync ticket with "nothing to compose", and a plain Sync ticket
 /// as failed, so its sequencer builds the Sync block itself.
 /// </remarks>
-internal sealed class ComposeTicketAnswerer(ComposeLink link, ILiveBlockSource blocks, IBlockTree blockTree, ITimestamper clock, ILogManager logManager)
+internal sealed class ComposeTicketAnswerer(ComposeLink link, ILiveBlockSource blocks, IBlockTree blockTree, ITimestamper clock,
+    ILogManager logManager, ComposeRefusedTransactions refusals, ITxPool pool)
     : IEezSequencer
 {
     private const long NotReadyMarginMs = 50;
+    private const long SubmitMarginMs = 50;
     private static readonly TimeSpan ParentPoll = TimeSpan.FromMilliseconds(20);
     private static readonly TimeSpan Idle = TimeSpan.FromSeconds(1);
 
@@ -51,31 +54,32 @@ internal sealed class ComposeTicketAnswerer(ComposeLink link, ILiveBlockSource b
             return clock.UtcNowOffset + Idle;
         }
 
-        Answer? answer = ticket.Kind switch
+        (Answer? answer, Block? block) = ticket.Kind switch
         {
-            ComposeTicketKind.Sync => new Answer { Nothing = new Unit() },
-            ComposeTicketKind.SyncPlain => new Answer { Failed = "this composer builds Live and Future blocks only" },
+            ComposeTicketKind.Sync => (new Answer { Nothing = new Unit() }, null),
+            ComposeTicketKind.SyncPlain => (new Answer { Failed = "this composer builds Live and Future blocks only" }, null),
             _ => await Build(ticket, deadlineMs, token),
         };
         if (answer is null) return clock.UtcNowOffset + ParentPoll;
 
         _pending = null;
-        await Submit(ticket, answer, deadlineMs, token);
+        await Submit(ticket, answer, block, deadlineMs, token);
         return clock.UtcNowOffset + Idle;
     }
 
     /// <returns>The answer, or <see langword="null"/> to wait for the follower to adopt the ticket's parent.</returns>
-    private async Task<Answer?> Build(ComposeTicket ticket, long deadlineMs, CancellationToken token)
+    private async Task<(Answer?, Block?)> Build(ComposeTicket ticket, long deadlineMs, CancellationToken token)
     {
         BlockHeader? parent = blockTree.FindHeader(ticket.ParentHash, BlockTreeLookupOptions.None);
         if (parent is null || !blockTree.WasProcessed(ticket.ParentNumber, ticket.ParentHash))
         {
-            return Environment.TickCount64 < deadlineMs - NotReadyMarginMs ? null
-                : new Answer { NotReady = $"the parent {ticket.ParentNumber} ({ticket.ParentHash}) is not adopted yet" };
+            return (Environment.TickCount64 < deadlineMs - NotReadyMarginMs ? null
+                : new Answer { NotReady = $"the parent {ticket.ParentNumber} ({ticket.ParentHash}) is not adopted yet" }, null);
         }
 
         using CancellationTokenSource build = CancellationTokenSource.CreateLinkedTokenSource(token);
-        build.CancelAfter(TimeSpan.FromMilliseconds(Math.Max(0, deadlineMs - Environment.TickCount64)));
+        long remaining = Math.Max(0, deadlineMs - Environment.TickCount64);
+        build.CancelAfter(TimeSpan.FromMilliseconds(remaining - Math.Min(SubmitMarginMs, remaining / 2)));
         Block? block;
         try
         {
@@ -83,17 +87,17 @@ internal sealed class ComposeTicketAnswerer(ComposeLink link, ILiveBlockSource b
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested && build.IsCancellationRequested)
         {
-            return new Answer { Failed = "the ticket expired while building its block" };
+            return (new Answer { Failed = "the ticket's build budget expired" }, null);
         }
         return block switch
         {
-            null => new Answer { Failed = "the node produced no block" },
-            _ when block.Timestamp != ticket.Timestamp => new Answer { Failed = $"the block has timestamp {block.Timestamp}, not the ticket's {ticket.Timestamp}" },
-            _ => new Answer { Block = UnsafeByteOperations.UnsafeWrap(Rlp.Encode(block)) },
+            null => (new Answer { Failed = "the node produced no block" }, null),
+            _ when block.Timestamp != ticket.Timestamp => (new Answer { Failed = $"the block has timestamp {block.Timestamp}, not the ticket's {ticket.Timestamp}" }, null),
+            _ => (new Answer { Block = UnsafeByteOperations.UnsafeWrap(Rlp.Encode(block)) }, block),
         };
     }
 
-    private async Task Submit(ComposeTicket ticket, Answer answer, long deadlineMs, CancellationToken token)
+    private async Task Submit(ComposeTicket ticket, Answer answer, Block? block, long deadlineMs, CancellationToken token)
     {
         answer.TicketId = ticket.Id;
         answer.SequencerInstance = ticket.SequencerInstance;
@@ -102,12 +106,14 @@ internal sealed class ComposeTicketAnswerer(ComposeLink link, ILiveBlockSource b
             SubmitReply reply = await link.Submit(answer, deadlineMs, token);
             if (reply.OutcomeCase == SubmitReply.OutcomeOneofCase.Refused)
             {
+                if (block is not null) refusals.Apply(reply, block, pool);
                 if (_logger.IsWarn) _logger.Warn($"The sequencer refused the {answer.KindCase} answer to {ticket.KindName} ticket {ticket.Id}: {reply.Refused}: {reply.Detail}");
             }
             else if (_logger.IsDebug) _logger.Debug($"Answered {ticket.KindName} ticket {ticket.Id} with {answer.KindCase}.");
         }
-        catch (RpcException e) when (!token.IsCancellationRequested)
+        catch (RpcException e)
         {
+            token.ThrowIfCancellationRequested();
             if (_logger.IsWarn) _logger.Warn($"The answer to {ticket.KindName} ticket {ticket.Id} did not reach the sequencer: {e.StatusCode}: {e.Status.Detail}");
         }
     }

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Linq;
+using System.Collections.Generic;
 using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
@@ -13,6 +13,7 @@ using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.AspNetCore.Server.Kestrel.Https;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Nethermind.Api.Steps;
 using Nethermind.Core.ServiceStopper;
@@ -40,8 +41,12 @@ internal sealed class ComposeServer(IPEndPoint endpoint, ComposeTls? tls, Compos
 
     public async Task Start(CancellationToken token)
     {
-        WebApplicationBuilder builder = WebApplication.CreateSlimBuilder();
+        WebApplicationBuilder builder = WebApplication.CreateEmptyBuilder(new WebApplicationOptions { ApplicationName = "Nethermind.Eez.Rollup0" });
+        builder.WebHost.UseKestrelCore();
+        if (tls is not null) builder.WebHost.UseKestrelHttpsConfiguration();
         builder.Logging.ClearProviders();
+        builder.Services.AddRoutingCore();
+        builder.Services.AddSingleton<IHostLifetime, ComposeHostLifetime>();
         builder.WebHost.ConfigureKestrel(kestrel =>
         {
             kestrel.Limits.Http2.KeepAlivePingDelay = KeepAliveInterval;
@@ -68,10 +73,20 @@ internal sealed class ComposeServer(IPEndPoint endpoint, ComposeTls? tls, Compos
         builder.Services.AddSingleton(service);
 
         WebApplication app = builder.Build();
-        app.MapGrpcService<ComposeService>();
-        await app.StartAsync(token);
-        _app = app;
-        Address = new Uri(app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
+        try
+        {
+            app.MapGrpcService<ComposeService>();
+            await app.StartAsync(token);
+            using IEnumerator<string> addresses = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.GetEnumerator();
+            if (!addresses.MoveNext()) throw new InvalidOperationException("The compose.v1 listener did not bind an address.");
+            Address = new Uri(addresses.Current);
+            _app = app;
+        }
+        catch
+        {
+            await app.DisposeAsync();
+            throw;
+        }
 
         if (_logger.IsInfo) _logger.Info($"Serving compose.v1 on {Address}{(tls is null ? " in plaintext" : " with mutual TLS")}.");
         if (tls is null && !IPAddress.IsLoopback(endpoint.Address) && _logger.IsWarn)
@@ -87,6 +102,12 @@ internal sealed class ComposeServer(IPEndPoint endpoint, ComposeTls? tls, Compos
     {
         if (_app is { } app) await app.DisposeAsync();
         tls?.Dispose();
+    }
+
+    private sealed class ComposeHostLifetime : IHostLifetime
+    {
+        public Task WaitForStartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
     }
 }
 

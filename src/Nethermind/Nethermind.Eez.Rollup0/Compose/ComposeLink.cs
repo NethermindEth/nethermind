@@ -153,7 +153,14 @@ internal sealed class ComposeLink : ISequencerHeadFeed, ISequencerAncestry, ISto
     {
         answer.Secret = Secret;
         DateTime deadline = DateTime.UtcNow.AddMilliseconds(Math.Max(0, deadlineMs - Environment.TickCount64));
-        return await _client.SubmitAsync(answer, deadline: deadline, cancellationToken: token);
+        try
+        {
+            return await _client.SubmitAsync(answer, deadline: deadline, cancellationToken: token);
+        }
+        catch (RpcException exception) when (token.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(exception.Message, exception, token);
+        }
     }
 
     public async Task<BlockHeader?> Header(Hash256 hash, CancellationToken token)
@@ -202,8 +209,9 @@ internal sealed class ComposeLink : ISequencerHeadFeed, ISequencerAncestry, ISto
 
             return first;
         }
-        catch (RpcException e) when (!token.IsCancellationRequested)
+        catch (RpcException e)
         {
+            token.ThrowIfCancellationRequested();
             if (_logger.IsDebug) _logger.Debug($"The sequencer did not serve block {hash}: {e.Status}");
             return null;
         }

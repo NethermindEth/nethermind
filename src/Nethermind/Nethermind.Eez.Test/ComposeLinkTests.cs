@@ -24,6 +24,7 @@ using Nethermind.Eez.Execution;
 using Nethermind.Eez.Network;
 using Nethermind.Logging;
 using Nethermind.Serialization.Rlp;
+using Nethermind.TxPool;
 using NSubstitute;
 using NUnit.Framework;
 
@@ -71,6 +72,68 @@ public class ComposeLinkTests
         Assert.That(reply.OutcomeCase, Is.EqualTo(SubmitReply.OutcomeOneofCase.Accepted));
         Assert.That(taken?.Hash, Is.EqualTo(child.Hash));
         link.Exit.DidNotReceiveWithAnyArgs().Exit(default);
+    }
+
+    [Test]
+    public async Task Header_WhenCancelledDuringTheRpc_ReportsCallerCancellation()
+    {
+        await using Sequencer sequencer = await Sequencer.Start(Config, null);
+        await using Link link = Link.Open(sequencer, Config, null, null);
+        using CancellationTokenSource cancellation = new(Patience);
+        TaskCompletionSource entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Block child = sequencer.Fixture.Child(1);
+        sequencer.Fixture.Tree.FindBlock(child.Hash!, BlockTreeLookupOptions.RequireCanonical).Returns(_ =>
+        {
+            entered.TrySetResult();
+            release.Task.Wait(Patience);
+            return child;
+        });
+
+        Task<BlockHeader?> pending = link.Composer.Header(child.Hash!, cancellation.Token);
+        try
+        {
+            await entered.Task.WaitAsync(Patience);
+            await cancellation.CancelAsync();
+            OperationCanceledException? cancelled = await Assert.CatchAsync<OperationCanceledException>(async () => await pending.WaitAsync(Patience));
+            Assert.That(cancelled?.CancellationToken, Is.EqualTo(cancellation.Token), "the driver handles cancellation of its own budget");
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+    }
+
+    [Test]
+    public void RefusedTransactions_WhenTheReplyNamesTransactions_OnlyRefusesCarriedHashesUntilExpiry()
+    {
+        IBlockTree tree = Substitute.For<IBlockTree>();
+        tree.Head.Returns(Build.A.Block.WithNumber(10).TestObject);
+        ITxPool pool = Substitute.For<ITxPool>();
+        Transaction carried = Build.A.Transaction.SignedAndResolved(TestItem.PrivateKeyA).TestObject;
+        Transaction foreign = Build.A.Transaction.WithNonce(1).SignedAndResolved(TestItem.PrivateKeyA).TestObject;
+        MempoolTransaction pending = new(carried, null);
+        pool.TryGetPendingTransaction(carried.Hash!.ValueHash256, out Arg.Any<MempoolTransaction?>()).Returns(call =>
+        {
+            call[1] = pending;
+            return true;
+        });
+        Block block = Build.A.Block.WithTransactions(carried).TestObject;
+        ComposeRefusedTransactions refusals = new(tree);
+        SubmitReply reply = new() { Refused = SubmitRefusal.RefusedTxs };
+        reply.RefusedTxs.Add(ByteString.CopyFrom(foreign.Hash!.Bytes));
+        reply.RefusedTxs.Add(ByteString.CopyFrom(new byte[31]));
+        reply.RefusedTxs.Add(ByteString.CopyFrom(carried.Hash.Bytes));
+
+        refusals.Apply(reply, block, pool);
+        bool carriedDuringRefusal = refusals.CanInclude(pending);
+        bool foreignDuringRefusal = refusals.CanInclude(new MempoolTransaction(foreign, null));
+        tree.Head.Returns(Build.A.Block.WithNumber(10 + ComposeRefusedTransactions.RefusedBlocks).TestObject);
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(carriedDuringRefusal, Is.False, "a refused transaction cannot build another block during the window");
+        Assert.That(foreignDuringRefusal, Is.True, "a reply cannot refuse a transaction the block does not carry");
+        Assert.That(refusals.CanInclude(pending), Is.True, "the same transaction is eligible again when the refusal expires");
+        pool.Received(1).EvictTransaction(pending);
     }
 
     [Test]

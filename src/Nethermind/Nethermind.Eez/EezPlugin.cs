@@ -160,7 +160,7 @@ public abstract class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInit
     {
         if (!config.P2PEnabled)
         {
-            if (!string.IsNullOrEmpty(config.SequencerHeadKeyFile) && string.IsNullOrEmpty(config.ComposeListen))
+            if (!string.IsNullOrEmpty(config.SequencerHeadKeyFile) && (!config.SequencerEnabled || string.IsNullOrEmpty(config.ComposeListen)))
                 throw new InvalidConfigurationException(
                     $"{nameof(IEezConfig)}.{nameof(IEezConfig.SequencerHeadKeyFile)} requires Eez.P2PEnabled or {nameof(IEezConfig)}.{nameof(IEezConfig.ComposeListen)}.",
                     ExitCodes.ConflictingConfigurations);
@@ -195,7 +195,14 @@ public abstract class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInit
 
     internal static void EnsureSequencerConfig(IEezConfig config, IKeyStoreConfig keyStoreConfig)
     {
-        if (!config.SequencerEnabled) return;
+        if (!config.SequencerEnabled)
+        {
+            if (config is { ComposeListen.Length: > 0 } or { ComposeTlsCertFile.Length: > 0 }
+                or { ComposeTlsKeyFile.Length: > 0 } or { ComposeTlsClientCaFile.Length: > 0 })
+                throw new InvalidConfigurationException($"The compose.v1 listener and server TLS options require {nameof(IEezConfig)}.{nameof(IEezConfig.SequencerEnabled)}.",
+                    ExitCodes.ConflictingConfigurations);
+            return;
+        }
 
         RollupTiming timing = RollupTiming.From(config);
         string? violation = config switch

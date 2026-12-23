@@ -3,7 +3,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using Autofac;
 using Nethermind.Api.Steps;
 using Nethermind.Blockchain;
@@ -122,7 +121,7 @@ public class EezModule(IEezConfig config, EezChainRules rules, EezRollupModule p
         if (SignsHeads(config))
         {
             builder.AddSingleton<SequencerHeadPublisher, SequencerHeadCodec, IEnumerable<ISequencerHeadSink>, IBlockTree, ITimestamper, ILogManager>(
-                (codec, sinks, blockTree, clock, logManager) => new SequencerHeadPublisher(codec, PublishToAll(sinks.ToArray()), blockTree,
+                (codec, sinks, blockTree, clock, logManager) => new SequencerHeadPublisher(codec, PublishToAll([.. sinks]), blockTree,
                     SequencerHeadPublisher.ReadKey(config.SequencerHeadKeyFile!, new Address(config.SequencerAddress!)), config.RollupId, clock, logManager));
         }
 

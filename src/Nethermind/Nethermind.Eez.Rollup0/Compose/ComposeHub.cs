@@ -3,8 +3,8 @@
 
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Google.Protobuf;
@@ -69,7 +69,9 @@ internal sealed class ComposeHub(ComposedBlockCheck check, IEezL2Engine engine, 
         {
             _head = head;
             _headVersion++;
-            subscriptions = [.. _sessions.Connected().Select(static s => s.Subscription!)];
+            subscriptions = new ComposeSubscription[_sessions.ConnectedCount];
+            int index = 0;
+            foreach (ComposeSession session in _sessions.Connected()) subscriptions[index++] = session.Subscription!;
         }
 
         foreach (ComposeSubscription subscription in subscriptions) subscription.Wake.Set();
@@ -202,7 +204,12 @@ internal sealed class ComposeHub(ComposedBlockCheck check, IEezL2Engine engine, 
             }
 
             if (targets.Count == 0) return (null, "no composer is connected");
-            if (targets.All(static t => t.Unqueued is not null)) return (null, Describe([.. targets.Select(static t => (t.Name, t.Unqueued!))]));
+            if (!targets.Exists(static target => target.Unqueued is null))
+            {
+                List<(string, string)> reasons = [with(targets.Count)];
+                foreach (Target target in targets) reasons.Add((target.Name, target.Unqueued!));
+                return (null, Describe(reasons));
+            }
 
             _lastTicket = issued.Id;
             abandoned = _open;
@@ -308,7 +315,13 @@ internal sealed class ComposeHub(ComposedBlockCheck check, IEezL2Engine engine, 
             if (_open is not { } open || open.Ticket.Id != id)
             {
                 if (id == 0 || id > _lastTicket) return (null, Refused(SubmitRefusal.UnknownTicket, "no such ticket was issued"));
-                ClosedTicket? closed = _closed.FirstOrDefault(c => c.Ticket.Id == id);
+                ClosedTicket? closed = null;
+                foreach (ClosedTicket candidate in _closed)
+                {
+                    if (candidate.Ticket.Id != id) continue;
+                    closed = candidate;
+                    break;
+                }
                 if (closed is null) return (null, Refused(SubmitRefusal.Late, "the ticket closed"));
                 if (!closed.Targets.Contains(composer)) return (null, Refused(SubmitRefusal.UnknownTicket, notATarget));
                 if (closed.Answered.Contains(composer)) return (null, Refused(SubmitRefusal.Duplicate, duplicate));
@@ -433,12 +446,15 @@ internal sealed class ComposeHub(ComposedBlockCheck check, IEezL2Engine engine, 
             foreach (Received block in blocks)
                 standings.Add(block.Composer, _sessions.Standing(block.Composer, ticket.Id));
         }
-        return new Sorted(Rank(blocks, c => standings[c]), reasons, collected.RanToDeadline);
+        blocks.Sort((left, right) =>
+        {
+            int order = ((int)standings[left.Composer]).CompareTo((int)standings[right.Composer]);
+            if (order != 0) return order;
+            order = right.GasUsed.CompareTo(left.GasUsed);
+            return order != 0 ? order : left.Arrival.CompareTo(right.Arrival);
+        });
+        return new Sorted(blocks, reasons, collected.RanToDeadline);
     }
-
-    /// <summary>Orders blocks best first: by their composers' standing, then the most gas used, then the earlier answer.</summary>
-    internal static List<Received> Rank(IEnumerable<Received> blocks, Func<UInt128, ComposerStanding> standing) =>
-        [.. blocks.OrderBy(b => standing(b.Composer)).ThenByDescending(static b => b.GasUsed).ThenBy(static b => b.Arrival)];
 
     /// <summary>
     /// Imports the ranked blocks until the node accepts one: the first always, each other only before <paramref name="deadlineMs"/>.
@@ -454,7 +470,8 @@ internal sealed class ComposeHub(ComposedBlockCheck check, IEezL2Engine engine, 
             if (i > 0 && Now >= deadlineMs)
             {
                 if (_logger.IsInfo) _logger.Info($"The {ticket.KindName} ticket {ticket.Id} is past its deadline; none of the {sorted.Blocks.Count - i} blocks left is imported.");
-                reasons.AddRange(sorted.Blocks.Skip(i).Select(static b => (b.Name, "the ticket's deadline passed before it was imported")));
+                for (int j = i; j < sorted.Blocks.Count; j++)
+                    reasons.Add((sorted.Blocks[j].Name, "the ticket's deadline passed before it was imported"));
                 break;
             }
 
@@ -514,8 +531,17 @@ internal sealed class ComposeHub(ComposedBlockCheck check, IEezL2Engine engine, 
     }
 
     /// <summary>One line of the composers' reasons.</summary>
-    internal static string Describe(IReadOnlyList<(string Name, string Reason)> reasons) =>
-        reasons.Count == 1 ? reasons[0].Reason : string.Join("; ", reasons.Select(static r => $"{r.Name}: {r.Reason}"));
+    internal static string Describe(IReadOnlyList<(string Name, string Reason)> reasons)
+    {
+        if (reasons.Count == 1) return reasons[0].Reason;
+        StringBuilder text = new();
+        foreach ((string name, string reason) in reasons)
+        {
+            if (text.Length != 0) text.Append("; ");
+            text.Append(name).Append(": ").Append(reason);
+        }
+        return text.ToString();
+    }
 
     internal static SubmitReply Accepted() => new() { Accepted = new Unit() };
 
@@ -584,13 +610,26 @@ internal sealed class ComposeHub(ComposedBlockCheck check, IEezL2Engine engine, 
         /// </summary>
         public bool Awaits()
         {
-            if (Targets.Any(static t => t.Answering == Answering.Checking)) return true;
-            if (!Targets.Any(static t => t.MayAnswer)) return false;
-            return Targets.Any(static t => t.Waited && t.MayAnswer) || !Answers.Any(static a => a.Answer.Kind == AnswerKind.Block);
+            bool mayAnswer = false;
+            foreach (Target target in Targets)
+            {
+                if (target.Answering == Answering.Checking || (target.Waited && target.MayAnswer)) return true;
+                mayAnswer |= target.MayAnswer;
+            }
+            return mayAnswer && !Answers.Exists(static answer => answer.Answer.Kind == AnswerKind.Block);
         }
 
-        public ClosedTicket Closed(long deadlineMs) => new(Ticket, deadlineMs, [.. Targets.Select(static t => t.Composer)],
-            [.. Targets.Where(static t => t.Answering != Answering.Awaited).Select(static t => t.Composer)]);
+        public ClosedTicket Closed(long deadlineMs)
+        {
+            HashSet<UInt128> targeted = [with(Targets.Count)];
+            HashSet<UInt128> answered = [with(Targets.Count)];
+            foreach (Target target in Targets)
+            {
+                targeted.Add(target.Composer);
+                if (target.Answering != Answering.Awaited) answered.Add(target.Composer);
+            }
+            return new ClosedTicket(Ticket, deadlineMs, targeted, answered);
+        }
     }
 
     /// <summary>A closed ticket, the composers it went to and those that answered it.</summary>

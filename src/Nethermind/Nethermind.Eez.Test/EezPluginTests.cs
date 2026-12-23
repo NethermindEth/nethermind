@@ -318,6 +318,8 @@ public class EezPluginTests
     [TestCase("partial", "together", TestName = "EnsureSequencerConfig_PartialComposeTls_RefusesToStart")]
     [TestCase("unlistened", nameof(IEezConfig.ComposeListen), TestName = "EnsureSequencerConfig_ComposeTlsWithoutListener_RefusesToStart")]
     [TestCase("compose", "timing", TestName = "EnsureSequencerConfig_ComposeTimeFillsTheSlot_RefusesToStart")]
+    [TestCase("follower-listen", nameof(IEezConfig.SequencerEnabled), TestName = "EnsureSequencerConfig_FollowerWithComposeListen_RefusesToStart")]
+    [TestCase("follower-tls", nameof(IEezConfig.SequencerEnabled), TestName = "EnsureSequencerConfig_FollowerWithServerTls_RefusesToStart")]
     public void EnsureSequencerConfig_ComposeListen_RefusesToStart(string spoil, string message)
     {
         EezConfig config = ComposeListenConfig();
@@ -331,6 +333,8 @@ public class EezPluginTests
             case "partial": config.ComposeTlsCertFile = "cert.pem"; break;
             case "unlistened": (config.ComposeListen, config.ComposeTlsCertFile, config.ComposeTlsKeyFile, config.ComposeTlsClientCaFile) = (null, "c", "k", "a"); break;
             case "compose": config.ComposeTimeMs = 10_000; break;
+            case "follower-listen": config.SequencerEnabled = false; break;
+            case "follower-tls": (config.SequencerEnabled, config.ComposeListen, config.ComposeTlsCertFile) = (false, null, "cert.pem"); break;
         }
         Assert.That(() => EezPlugin.EnsureSequencerConfig(config, new KeyStoreConfig()),
             Throws.TypeOf<InvalidConfigurationException>().With.Message.Contains(message));

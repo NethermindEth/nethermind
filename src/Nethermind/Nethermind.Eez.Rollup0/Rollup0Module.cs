@@ -26,6 +26,7 @@ using Nethermind.Eez.Sequencer;
 using Nethermind.Init.Modules;
 using Nethermind.Logging;
 using Nethermind.State;
+using Nethermind.TxPool.Filters;
 
 namespace Nethermind.Eez;
 
@@ -115,8 +116,10 @@ internal sealed class Rollup0Module(IEezConfig config, EezChainRules rules) : Ee
             PostBatchGas.DaBytesPerBlock(config.MaxPostBatchGas, config.RollupId, beneficiary, AttestationQuorum.MaxAttesters, timing.K));
         LoadComposeConfig(builder);
         builder
-            .AddSingleton<LiveBlockProducer, IBlockProducerEnvFactory, IDerivedHeaderRules>((envFactory, headerRules) =>
-                new LiveBlockProducer(envFactory, headerRules, beneficiary, daBytesPerBlock))
+            .AddSingleton<ComposeRefusedTransactions>()
+            .Bind<IIncomingTxFilter, ComposeRefusedTransactions>()
+            .AddSingleton<LiveBlockProducer, IBlockProducerEnvFactory, IDerivedHeaderRules, ComposeRefusedTransactions>((envFactory, headerRules, refusals) =>
+                new LiveBlockProducer(envFactory, headerRules, beneficiary, daBytesPerBlock, refusals.CanInclude))
             .Bind<ILiveBlockSource, LiveBlockProducer>()
             .AddSingleton<ComposeLink>(ctx =>
             {
@@ -127,8 +130,7 @@ internal sealed class Rollup0Module(IEezConfig config, EezChainRules rules) : Ee
             })
             .Bind<ISequencerHeadFeed, ComposeLink>()
             .Bind<ISequencerAncestry, ComposeLink>()
-            .AddSingleton<IEezSequencer, ComposeLink, ILiveBlockSource, IBlockTree, ITimestamper, ILogManager>((link, blocks, blockTree, clock, logManager) =>
-                new ComposeTicketAnswerer(link, blocks, blockTree, clock, logManager))
+            .AddSingleton<IEezSequencer, ComposeTicketAnswerer>()
             .AddStep(typeof(StartComposeLink));
     }
 
