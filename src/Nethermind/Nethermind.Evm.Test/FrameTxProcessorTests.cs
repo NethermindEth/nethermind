@@ -3034,6 +3034,19 @@ public partial class FrameTxProcessorTests
         }
     }
 
+    [Test]
+    public void Execute_AssertFrameCallsApprove_ReportsAStaticCallViolation()
+    {
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        DeployContract(Recipient, ApproveCode(FrameFlags.ApprovePayment));
+
+        TestAllTracerWithOutput tracer = new();
+        Process(FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Assert, FrameFlags.ApprovePayment, target: Recipient)),
+            tracer: tracer);
+
+        Assert.That(tracer.ReportedActionErrors, Does.Contain(EvmExceptionType.StaticCallViolation));
+    }
+
     // The unwind stops at the validation prefix: that state is what the transaction is charged for.
     [Test]
     public void Execute_AssertFrameReverts_KeepsTheValidationPrefix()

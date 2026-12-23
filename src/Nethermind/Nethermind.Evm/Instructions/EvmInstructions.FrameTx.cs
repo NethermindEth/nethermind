@@ -34,10 +34,6 @@ public static unsafe partial class EvmInstructions
 
         TxFrame frame = ctx.CurrentFrame;
 
-        // EIP-7906 forbids the call, not the permission bits: an ASSERT frame may carry an approval
-        // scope it never exercises, so the ban belongs here rather than in envelope validation.
-        if (frame.Mode == FrameMode.Assert) return EvmExceptionType.BadInstruction;
-
         if (vm.VmState.IsStatic && frame.Mode != FrameMode.Verify) return EvmExceptionType.StaticCallViolation;
 
         Address resolvedTarget = ctx.ResolvedTarget(ctx.CurrentFrameIndex);
