@@ -15,11 +15,14 @@ namespace Nethermind.PQ.SlhDsa;
 /// A signature builds the k FORS trees and the d XMSS trees on its path in full; that work can be spread over
 /// several threads with <c>maxDegreeOfParallelism</c> (default one; zero or less means one per processor). The
 /// result does not depend on it. Each call rents one scratch buffer from the shared array pool and clears it before
-/// returning it. A key may be used from several threads at once.
+/// returning it. A key may be used from several threads at once; <see cref="Dispose"/> waits for them.
 /// </remarks>
 public sealed class SlhDsaPrivateKey : IDisposable
 {
     internal SlhDsaContext Context;
+
+    /// <summary>Held for reading while the secrets are in use, and for writing while they are cleared.</summary>
+    private readonly ReaderWriterLockSlim _secrets = new();
     private bool _disposed;
 
     private SlhDsaPrivateKey(SlhDsaParameters parameters, ReadOnlySpan<byte> privateKey) => Context.Init(parameters, privateKey, 0);
@@ -90,9 +93,17 @@ public sealed class SlhDsaPrivateKey : IDisposable
     /// <summary>Writes the FIPS 205 encoding SK.seed ‖ SK.prf ‖ PK.seed ‖ PK.root (4n bytes).</summary>
     public void Export(Span<byte> destination)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
         if (destination.Length < Parameters.PrivateKeySize) throw new ArgumentException("The destination is too short.", nameof(destination));
-        Context.PrivateKey.CopyTo(destination);
+        _secrets.EnterReadLock();
+        try
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            Context.PrivateKey.CopyTo(destination);
+        }
+        finally
+        {
+            _secrets.ExitReadLock();
+        }
     }
 
     /// <summary>
@@ -104,6 +115,7 @@ public sealed class SlhDsaPrivateKey : IDisposable
     /// <param name="signature">Room for <see cref="SlhDsaParameters.SignatureSize"/> bytes.</param>
     /// <param name="deterministic">Whether to sign deterministically.</param>
     /// <param name="maxDegreeOfParallelism">Threads to use; one by default, zero or less for one per processor.</param>
+    /// <exception cref="ArgumentException">The context string is too long, the signature buffer is too short, or it overlaps the message or the context string.</exception>
     public void Sign(ReadOnlySpan<byte> message, ReadOnlySpan<byte> context, Span<byte> signature, bool deterministic = false, int maxDegreeOfParallelism = 1)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -164,11 +176,13 @@ public sealed class SlhDsaPrivateKey : IDisposable
         SignCore(new SlhDsaMessage(message, default, default), additionalRandomness.IsEmpty ? Context.PkSeed : additionalRandomness, signature, maxDegreeOfParallelism);
     }
 
-    /// <summary>Clears the secrets.</summary>
+    /// <summary>Clears the secrets once no other thread uses them.</summary>
     public void Dispose()
     {
-        Context.Clear();
+        _secrets.EnterWriteLock();
         _disposed = true;
+        Context.Clear();
+        _secrets.ExitWriteLock();
     }
 
     private static int Threads(int maxDegreeOfParallelism) => maxDegreeOfParallelism <= 0 ? Environment.ProcessorCount : maxDegreeOfParallelism;
@@ -193,14 +207,28 @@ public sealed class SlhDsaPrivateKey : IDisposable
 
     private void SignCore(scoped in SlhDsaMessage message, ReadOnlySpan<byte> optRand, Span<byte> signature, int maxDegreeOfParallelism)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
         SlhDsaParameters p = Parameters;
         int n = p.N;
         if (optRand.Length != n) throw new ArgumentException($"The additional randomness must be {n} bytes.", nameof(optRand));
         if (signature.Length < p.SignatureSize) throw new ArgumentException($"An {p.Name} signature is {p.SignatureSize} bytes.", nameof(signature));
         signature = signature[..p.SignatureSize];
-        int threads = Threads(maxDegreeOfParallelism);
+        if (message.Overlaps(signature)) throw new ArgumentException("The signature buffer must be separate from the message and the context string.", nameof(signature));
 
+        _secrets.EnterReadLock();
+        try
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            SignCore(p, message, optRand, signature, Threads(maxDegreeOfParallelism));
+        }
+        finally
+        {
+            _secrets.ExitReadLock();
+        }
+    }
+
+    private void SignCore(SlhDsaParameters p, scoped in SlhDsaMessage message, ReadOnlySpan<byte> optRand, Span<byte> signature, int threads)
+    {
+        int n = p.N;
         SlhDsaHash.PrfMsg(in Context, optRand, message, signature[..n]);
         Span<byte> digest = stackalloc byte[64];
         SlhDsaHash.HMsg(p, signature[..n], Context.PkSeed, Context.PkRoot, message, digest);

@@ -168,30 +168,34 @@ public sealed class MerkleSignatureKey : IDisposable
     /// <summary>
     /// Signs a message with the next unused one-time key and advances the index. Throws <see cref="InvalidOperationException"/> when every key has been used.
     /// </summary>
+    /// <exception cref="ArgumentException">The signature buffer has the wrong length or overlaps the message.</exception>
     public void Sign(ReadOnlySpan<byte> message, Span<byte> signature)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
         if (signature.Length != SignatureLength) throw new ArgumentException("The signature buffer has the wrong length.", nameof(signature));
+        if (message.Overlaps(signature)) throw new ArgumentException("The signature buffer must be separate from the message.", nameof(signature));
         int n = _context.NLanes, nBytes = _context.N, oneTime = _scheme.SignatureLength(_context);
-        uint index;
         lock (_lock)
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
             if (_next >= LeafCount) throw new InvalidOperationException("Every one-time key of this tree has been used.");
-            index = _next++;
-        }
-        BinaryPrimitives.WriteUInt32LittleEndian(signature, index);
-        _scheme.Kind.Sign(_context, _seed, message, new KeyAddress(_treeNumber, index), signature.Slice(4, oneTime), out _);
-        for (int level = 1; level <= Height; level++)
-        {
-            long sibling = (index >> (level - 1)) ^ 1;
-            Lanes.Store(_tree.AsSpan((int)(LevelOffset(Height, level - 1) + sibling) * n, n), signature.Slice(4 + oneTime + (level - 1) * nBytes, nBytes));
+            uint index = _next++;
+            BinaryPrimitives.WriteUInt32LittleEndian(signature, index);
+            _scheme.Kind.Sign(_context, _seed, message, new KeyAddress(_treeNumber, index), signature.Slice(4, oneTime), out _);
+            for (int level = 1; level <= Height; level++)
+            {
+                long sibling = (index >> (level - 1)) ^ 1;
+                Lanes.Store(_tree.AsSpan((int)(LevelOffset(Height, level - 1) + sibling) * n, n), signature.Slice(4 + oneTime + (level - 1) * nBytes, nBytes));
+            }
         }
     }
 
     /// <summary>Wipes the seed.</summary>
     public void Dispose()
     {
-        _disposed = true;
-        Array.Clear(_seed);
+        lock (_lock)
+        {
+            _disposed = true;
+            Array.Clear(_seed);
+        }
     }
 }

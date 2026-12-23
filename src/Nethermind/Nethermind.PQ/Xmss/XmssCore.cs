@@ -116,6 +116,7 @@ internal sealed class XmssCore : IDisposable
     {
         int length = _shape.SignatureLength;
         if (signature.Length < length) throw new ArgumentException($"The signature buffer needs {length} bytes.", nameof(signature));
+        if (message.Overlaps(signature[..length])) throw new ArgumentException("The signature buffer must be separate from the message.", nameof(signature));
         lock (_sync)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);

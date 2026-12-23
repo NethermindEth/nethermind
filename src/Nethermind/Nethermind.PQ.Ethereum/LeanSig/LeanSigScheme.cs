@@ -293,7 +293,6 @@ internal static class LeanSigScheme
     [SkipLocalsInit]
     public static LeanSigSignature Sign(LeanSigSecretKey sk, ulong epoch, ReadOnlySpan<byte> message)
     {
-        sk.ThrowIfDisposed();
         LeanSigParameters c = sk.Parameters;
         if (message.Length != 32) throw new ArgumentException("The message must be 32 bytes.", nameof(message));
         (ulong activeStart, ulong activeEnd) = sk.ActivationInterval;

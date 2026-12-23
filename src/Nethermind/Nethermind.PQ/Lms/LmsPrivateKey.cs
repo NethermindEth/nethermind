@@ -14,7 +14,7 @@ namespace Nethermind.PQ.Lms;
 /// <remarks>
 /// <see cref="Sign"/> takes the index before it computes the signature, so a failure never leads to a second use of an
 /// index. Persist <see cref="ExportState"/> after every signature and before the signature is released. The object is
-/// safe to share between threads: signing reserves its index under a lock.
+/// safe to share between threads: signing is serialised by a lock.
 /// </remarks>
 public sealed class LmsPrivateKey : IDisposable
 {
@@ -108,19 +108,15 @@ public sealed class LmsPrivateKey : IDisposable
     /// Signs a message with the next one-time key and returns the signature length. The index is taken before the
     /// signature is computed.
     /// </summary>
+    /// <exception cref="ArgumentException">The signature buffer is too short or overlaps the message.</exception>
     /// <exception cref="InvalidOperationException">All one-time keys are used.</exception>
     public int Sign(ReadOnlySpan<byte> message, Span<byte> signature)
     {
         int length = SignatureLength;
         if (signature.Length < length) throw new ArgumentException($"The signature buffer needs {length} bytes.", nameof(signature));
-        uint q;
-        lock (_sync)
-        {
-            ObjectDisposedException.ThrowIf(_disposed, this);
-            if (_next >= 1u << Parameters.Height) throw new InvalidOperationException("All one-time keys of this LMS key are used.");
-            q = _next++;
-        }
-        SignWithIndex(q, message, signature);
+        if (message.Overlaps(signature[..length])) throw new ArgumentException("The signature buffer must be separate from the message.", nameof(signature));
+        // The lock covers the whole signature, so that Dispose cannot clear the seed under it.
+        lock (_sync) SignWithIndex(Reserve(), message, signature);
         return length;
     }
 

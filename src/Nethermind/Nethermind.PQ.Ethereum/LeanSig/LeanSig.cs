@@ -61,7 +61,15 @@ public static class LeanSig
     public static LeanSigSignature Sign(LeanSigSecretKey secretKey, ulong epoch, ReadOnlySpan<byte> message)
     {
         ArgumentNullException.ThrowIfNull(secretKey);
-        return LeanSigScheme.Sign(secretKey, epoch, message);
+        secretKey.BeginUse();
+        try
+        {
+            return LeanSigScheme.Sign(secretKey, epoch, message);
+        }
+        finally
+        {
+            secretKey.EndUse();
+        }
     }
 
     /// <summary>Verifies a signature; false for any invalid input.</summary>

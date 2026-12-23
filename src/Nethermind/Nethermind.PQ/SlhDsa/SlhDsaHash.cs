@@ -101,6 +101,8 @@ internal readonly ref struct SlhDsaMessage
         B = b;
         C = c;
     }
+
+    internal bool Overlaps(ReadOnlySpan<byte> other) => A.Overlaps(other) || B.Overlaps(other) || C.Overlaps(other);
 }
 
 /// <summary>SHA-256 over pieces of a message, on the compression function of <see cref="Sha256"/>.</summary>

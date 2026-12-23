@@ -179,11 +179,13 @@ public sealed class HssPrivateKey : IDisposable
     /// Signs a message and returns the signature length. The one-time key is taken before the signature is computed;
     /// when the lowest tree is used up, the next tree is built first.
     /// </summary>
+    /// <exception cref="ArgumentException">The signature buffer is too short or overlaps the message.</exception>
     /// <exception cref="InvalidOperationException">All one-time keys are used.</exception>
     public int Sign(ReadOnlySpan<byte> message, Span<byte> signature)
     {
         int length = SignatureLength;
         if (signature.Length < length) throw new ArgumentException($"The signature buffer needs {length} bytes.", nameof(signature));
+        if (message.Overlaps(signature[..length])) throw new ArgumentException("The signature buffer must be separate from the message.", nameof(signature));
         lock (_sync)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);

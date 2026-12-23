@@ -127,6 +127,9 @@ public sealed class LeanSigSecretKey : IDisposable
     internal readonly LeanSigSubTree TopTree;
     private readonly Lock _advancing = new();
     private volatile PreparedTrees _prepared;
+
+    /// <summary>Held for reading while the PRF key is in use, and for writing while it is cleared.</summary>
+    private readonly ReaderWriterLockSlim _secrets = new();
     private bool _disposed;
 
     /// <summary>The first epoch the key can sign for.</summary>
@@ -162,7 +165,16 @@ public sealed class LeanSigSecretKey : IDisposable
     /// <summary>The public key that belongs to this secret key.</summary>
     public LeanSigPublicKey PublicKey => new(Parameters, TopTree.Root, Parameter);
 
-    internal void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(_disposed, this);
+    /// <summary>Keeps <see cref="Dispose"/> from clearing the PRF key until <see cref="EndUse"/>.</summary>
+    /// <exception cref="ObjectDisposedException">The key is disposed; there is no use to end.</exception>
+    internal void BeginUse()
+    {
+        _secrets.EnterReadLock();
+        if (_disposed) _secrets.ExitReadLock();
+        ObjectDisposedException.ThrowIf(_disposed, this);
+    }
+
+    internal void EndUse() => _secrets.ExitReadLock();
 
     /// <summary>
     /// Slides the prepared interval one bottom tree forward (advance_preparation): builds the next bottom tree from
@@ -174,11 +186,18 @@ public sealed class LeanSigSecretKey : IDisposable
     {
         lock (_advancing)
         {
-            ThrowIfDisposed();
-            PreparedTrees current = _prepared;
-            if ((current.LeftIndex + 3) * (ulong)Parameters.LeavesPerBottomTree > ActivationEpoch + ActiveEpochs) return;
-            LeanSigSubTree next = LeanSigScheme.BuildBottomTree(new LeanSigHasher(Parameters, Parameter), PrfKey, current.LeftIndex + 2, LeanSigScheme.Threads(maxDegreeOfParallelism));
-            _prepared = new PreparedTrees(current.LeftIndex + 1, current.Right, next);
+            BeginUse();
+            try
+            {
+                PreparedTrees current = _prepared;
+                if ((current.LeftIndex + 3) * (ulong)Parameters.LeavesPerBottomTree > ActivationEpoch + ActiveEpochs) return;
+                LeanSigSubTree next = LeanSigScheme.BuildBottomTree(new LeanSigHasher(Parameters, Parameter), PrfKey, current.LeftIndex + 2, LeanSigScheme.Threads(maxDegreeOfParallelism));
+                _prepared = new PreparedTrees(current.LeftIndex + 1, current.Right, next);
+            }
+            finally
+            {
+                EndUse();
+            }
         }
     }
 
@@ -188,13 +207,14 @@ public sealed class LeanSigSecretKey : IDisposable
     /// </summary>
     public byte[] ToBytes()
     {
-        ThrowIfDisposed();
         const int fixedPart = 32 + 20 + 8 + 8 + 4 + 8 + 4 + 4;
         PreparedTrees prepared = _prepared;
         int top = TopTree.SerializedLength, left = prepared.Left.SerializedLength, right = prepared.Right.SerializedLength;
         byte[] bytes = new byte[fixedPart + top + left + right];
         Span<byte> s = bytes;
+        BeginUse();
         PrfKey.CopyTo(s);
+        EndUse();
         LeanSigCodec.WriteElements(Parameter, s[32..]);
         BinaryPrimitives.WriteUInt64LittleEndian(s[52..], ActivationEpoch);
         BinaryPrimitives.WriteUInt64LittleEndian(s[60..], ActiveEpochs);
@@ -264,11 +284,12 @@ public sealed class LeanSigSecretKey : IDisposable
         }
     }
 
-    /// <summary>Clears the PRF key.</summary>
+    /// <summary>Clears the PRF key once no other thread uses it.</summary>
     public void Dispose()
     {
-        if (_disposed) return;
-        Array.Clear(PrfKey);
+        _secrets.EnterWriteLock();
         _disposed = true;
+        Array.Clear(PrfKey);
+        _secrets.ExitWriteLock();
     }
 }

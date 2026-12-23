@@ -69,6 +69,7 @@ public sealed class XmssPrivateKey : IDisposable
     }
 
     /// <summary>Signs a message with the next index and returns the signature length.</summary>
+    /// <exception cref="ArgumentException">The signature buffer is too short or overlaps the message.</exception>
     /// <exception cref="InvalidOperationException">All one-time keys are used.</exception>
     public int Sign(ReadOnlySpan<byte> message, Span<byte> signature) => _core.Sign(message, signature);
 
@@ -162,6 +163,7 @@ public sealed class XmssMtPrivateKey : IDisposable
     }
 
     /// <summary>Signs a message with the next index and returns the signature length.</summary>
+    /// <exception cref="ArgumentException">The signature buffer is too short or overlaps the message.</exception>
     /// <exception cref="InvalidOperationException">All one-time keys are used.</exception>
     public int Sign(ReadOnlySpan<byte> message, Span<byte> signature) => _core.Sign(message, signature);
 
