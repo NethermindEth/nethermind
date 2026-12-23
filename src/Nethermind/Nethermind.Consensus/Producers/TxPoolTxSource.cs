@@ -67,7 +67,7 @@ namespace Nethermind.Consensus.Producers
             comparer = comparer is ProducerComparer producer ? producer with { IncludeHash = true } : comparer.ThenBy(ByHashTxComparer.Instance.ForMempool());
 
             TxFilterContext filterContext = new(parent, spec, baseFee);
-            // EIP-8141: the pool ranks a max_fee by a per-gas view that leaves out intrinsic gas, so the budget the
+            // EIP-8141: the pool's rank only orders transactions, so the budget the
             // processor checks is checked here too, rather than failing at execution in every block built.
             Func<Transaction, bool> filter = tx => _txFilterPipeline.Execute(tx, in filterContext)
                 && FrameTxValidation.CoversRequiredMaxFee(tx, spec, baseFee, UInt256.Zero);

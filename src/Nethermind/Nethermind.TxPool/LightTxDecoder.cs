@@ -51,7 +51,7 @@ public class LightTxDecoder : TxDecoder<Transaction>
 
     /// <summary>Content length of the trailing group, or zero for a record that is not a frame transaction's.</summary>
     /// <remarks>The paymaster is passed in rather than re-derived, so the length pass and the write pass cannot
-    /// disagree and over- or under-fill the buffer. Every slot is written, so the group always ends in the key-set flag.
+    /// disagree and over- or under-fill the buffer. Every slot is written, so the group always ends in <c>max_gas</c>.
     /// </remarks>
     private static int TrailingContentLength(MempoolTransaction tx, Address? paymaster) =>
         !tx.SupportsFrames

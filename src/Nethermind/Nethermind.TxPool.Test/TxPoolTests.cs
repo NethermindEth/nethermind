@@ -4883,6 +4883,50 @@ namespace Nethermind.TxPool.Test
             }
         }
 
+        // The fee filter and the insert both price a frame tx by max_fee over max_gas. A local transaction skips the filter,
+        // so only the insert keeps it from evicting an includable one.
+        [TestCase(false, false)]
+        [TestCase(true, false)]
+        [TestCase(true, true)]
+        public void Frame_tx_short_of_max_gas_is_refused_without_evicting_an_includable_tx(bool poolFull, bool local)
+        {
+            const ulong baseFee = 7;
+            _blockTree.Head = Build.A.Block.WithNumber(_blockTree.Head!.Number).WithBaseFeePerGas(baseFee).TestObject;
+            ISpecProvider specProvider = KeyedNonceSpecProvider();
+            _txPool = CreatePool(new TxPoolConfig { Size = 1 }, specProvider);
+            EnsureSenderBalance(TestItem.PrivateKeyA.Address, UInt256.MaxValue);
+            EnsureSenderBalance(TestItem.PrivateKeyB.Address, UInt256.MaxValue);
+
+            Transaction honest = Build.A.Transaction.WithType(TxType.EIP1559)
+                .WithMaxFeePerGas(baseFee + 1).WithMaxPriorityFeePerGas(1)
+                .SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyB).TestObject;
+            if (poolFull)
+            {
+                Assert.That(_txPool.SubmitTx(honest, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+            }
+
+            // With room in the pool only a zero price is refused, so there max_fee is one wei short of max_gas.
+            Transaction budgetShort = BuildFrameTx(nonce: 0, TestItem.PrivateKeyA.Address, deadline: null, maxPriorityFeePerGas: 100, maxFeePerGas: 100);
+            budgetShort.FrameCalldataStats = FrameTxNonceCalldata.Measure(budgetShort);
+            FrameTxValidation.TryCalculateGasBudget(budgetShort, specProvider.GenesisSpec, out _, out _, out ulong maxGas);
+            budgetShort.MaxFee = (UInt256)maxGas * (poolFull ? baseFee : 1) - 1;
+            budgetShort.Hash = budgetShort.CalculateHash();
+
+            AcceptTxResult result = _txPool.SubmitTx(budgetShort, local ? TxHandlingOptions.PersistentBroadcast : TxHandlingOptions.None);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(budgetShort.CanPayBaseFee(baseFee), Is.True, "the per-gas view must clear the base fee, or this pins nothing");
+                if (!local)
+                {
+                    Assert.That(result, Is.EqualTo(AcceptTxResult.FeeTooLow));
+                    Assert.That(_txPool.TryGetPendingTransaction(budgetShort.Hash!, out _), Is.False);
+                }
+
+                Assert.That(_txPool.TryGetPendingTransaction(honest.Hash!, out _), Is.EqualTo(poolFull), "the includable transaction stays");
+            }
+        }
+
         [Test]
         public async Task Shedding_reads_the_pressure_left_after_the_head_s_own_bucket_cleanup()
         {

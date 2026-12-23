@@ -4260,7 +4260,7 @@ namespace Nethermind.TxPool.Test
         }
 
         [Test]
-        public async Task Blob_frame_tx_keeps_its_max_gas_rank_after_a_new_head([Values] bool restart)
+        public async Task Blob_frame_tx_keeps_its_max_gas_rank_after_a_new_head([Values] bool restart, [Values] bool shortOfBlobFee)
         {
             const ulong baseFee = 7;
             _blockTree.Head = Build.A.Block.WithNumber(_blockTree.Head!.Number).WithBaseFeePerGas(baseFee).WithExcessBlobGas(0).TestObject;
@@ -4270,10 +4270,13 @@ namespace Nethermind.TxPool.Test
             EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
 
             // The pooled record has no frames, so the head update can only rank it by what admission left on it.
+            // Short of the blob fee, max_fee covers max_gas * base_fee and the blob fee each, but not their sum.
             MempoolTransaction budgetShort = BuildBlobFrameTx(nonce: 0, blobCount: 1, withSidecar: true);
+            budgetShort.Transaction.GasLimit = FrameTxValidation.TotalGasLimit(budgetShort.Transaction.Frames);
             budgetShort.Transaction.FrameCalldataStats = FrameTxNonceCalldata.Measure(budgetShort.Transaction);
             FrameTxValidation.TryCalculateGasBudget(budgetShort.Transaction, Eip8141Prototype.Instance, out _, out _, out ulong maxGas);
-            budgetShort.Transaction.MaxFee = (UInt256)maxGas * baseFee - 1;
+            UInt256 blobFee = (UInt256)budgetShort.Transaction.GetBlobGas() * _headInfo.CurrentFeePerBlobGas;
+            budgetShort.Transaction.MaxFee = (UInt256)maxGas * baseFee + (shortOfBlobFee ? blobFee : UInt256.Zero) - 1;
             budgetShort.Transaction.Hash = budgetShort.Transaction.CalculateHash();
 
             Assert.That(_txPool.SubmitTx(budgetShort, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
@@ -4289,12 +4292,43 @@ namespace Nethermind.TxPool.Test
             Assert.That(() => _txPool.IsRevalidatedFor(head.Header), Is.True.After(Timeout, 10));
 
             _txPool.TryGetBlobTxSortingEquivalent(budgetShort.Transaction.Hash!, out MempoolTransaction pooled);
+            PendingTransactionsView ready = _txPool.GetPendingForProduction(head.Header, filterToReadyTx: true, baseFee);
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(_headInfo.CurrentBaseFee, Is.EqualTo((UInt256)baseFee), "the budget is priced at this base fee, or this pins nothing");
+                Assert.That(blobFee, Is.Not.Zero, "the blob fee must count, or this pins nothing");
+                Assert.That((UInt256)budgetShort.GasLimit * baseFee, Is.LessThanOrEqualTo(budgetShort.MaxFee), "the frame gas sum must be covered, or this pins nothing");
+                Assert.That(ready.BlobTransactions.ContainsKey(TestItem.AddressA), Is.EqualTo(shortOfBlobFee),
+                    "readiness checks max_gas * base_fee and leaves the blob fee to block building");
                 Assert.That(pooled.Transaction.Frames, Is.Null, "the record must lack the frames, or this pins nothing");
                 Assert.That(pooled.GasBottleneck, Is.LessThan((UInt256)baseFee), "a max_fee short of required_max_fee ranks below the base fee");
             }
+        }
+
+        // A keyed record is ranked by its own price, with no running minimum over the sender's other transactions to
+        // hide a cap that is above it.
+        [Test]
+        public async Task Keyed_blob_frame_tx_with_an_ample_max_fee_ranks_by_its_effective_gas_price_after_a_new_head()
+        {
+            const ulong baseFee = 7;
+            _blockTree.Head = Build.A.Block.WithNumber(_blockTree.Head!.Number).WithBaseFeePerGas(baseFee).WithExcessBlobGas(0).TestObject;
+            ISpecProvider specProvider = KeyedNonceSpecProvider();
+            _txPool = CreatePool(new TxPoolConfig { BlobsSupport = BlobsSupportMode.InMemory }, specProvider);
+            EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
+
+            MempoolTransaction ample = BuildBlobFrameTx(nonce: 0, blobCount: 1, withSidecar: true, nonceKeys: [0xbeef]);
+            ample.Transaction.FrameCalldataStats = FrameTxNonceCalldata.Measure(ample.Transaction);
+            FrameTxValidation.TryCalculateGasBudget(ample.Transaction, specProvider.GenesisSpec, out _, out _, out ulong maxGas);
+            ample.Transaction.MaxFee = (UInt256)maxGas * 1000 + (UInt256)ample.Transaction.GetBlobGas() * _headInfo.CurrentFeePerBlobGas;
+            ample.Transaction.Hash = ample.Transaction.CalculateHash();
+            Assert.That(_txPool.SubmitTx(ample, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+
+            Block head = Build.A.Block.WithNumber(_blockTree.Head!.Number + 1).WithBaseFeePerGas(baseFee).WithExcessBlobGas(0).TestObject;
+            await RaiseBlockAddedToMainAndWaitForNewHead(head);
+            Assert.That(() => _txPool.IsRevalidatedFor(head.Header), Is.True.After(Timeout, 10));
+
+            _txPool.TryGetBlobTxSortingEquivalent(ample.Transaction.Hash!, out MempoolTransaction pooled);
+            Assert.That(pooled.GasBottleneck, Is.EqualTo((UInt256)baseFee + ample.Transaction.MaxPriorityFeePerGas));
         }
 
         // The rank cap of a blob frame tx is not its max_fee_per_gas: the replacement rule compares the decoded fee, in the
