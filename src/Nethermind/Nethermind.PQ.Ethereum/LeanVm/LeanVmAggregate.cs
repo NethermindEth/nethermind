@@ -30,6 +30,10 @@ namespace Nethermind.PQ.Ethereum.LeanVm;
 public static class LeanVmAggregate
 {
     /// <summary>The leanVM protocol version whose proofs this verifies (<c>PROTOCOL_VERSION</c>).</summary>
+    /// <remarks>
+    /// A proof does not state its version, so a proof of another version is rejected like an invalid one. The caller has
+    /// to make sure that the prover uses this version.
+    /// </remarks>
     public const uint ProtocolVersion = 13;
 
     /// <summary>The size of one claim: a 40-byte public key, then the 40-byte message it signed.</summary>
