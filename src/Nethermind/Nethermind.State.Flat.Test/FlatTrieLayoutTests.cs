@@ -20,6 +20,7 @@ using Nethermind.State.Flat.Migration;
 using Nethermind.State.Flat.Persistence;
 using Nethermind.State.Flat.Persistence.TrieNodeLog;
 using Nethermind.State.Flat.Sync.Snap;
+using Nethermind.State.Flat.Test.Persistence;
 using Nethermind.Trie;
 using NSubstitute;
 using NUnit.Framework;
@@ -30,6 +31,8 @@ namespace Nethermind.State.Flat.Test;
 public class FlatTrieLayoutTests
 {
     private static readonly FlatTrieLayout AllElided = new(ElideStorageLeaves: true, ElideStateLeaves: true);
+    private static readonly FlatTrieLayout StateLeavesElided = new(ElideStorageLeaves: false, ElideStateLeaves: true);
+    private static readonly FlatTrieLayout FullWithFullAddressKeys = FlatTrieLayout.Full with { FullAddressStorageKeys = true };
     private const int StateAccounts = 200;
 
     [Test]
@@ -44,10 +47,10 @@ public class FlatTrieLayoutTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(created, Is.EqualTo(new FlatTrieLayout(elide, elide)));
+            Assert.That(created.FullAddressStorageKeys, Is.EqualTo(elide));
             Assert.That(Resolve(db, Config(false)), Is.EqualTo(created));
-            FlatTrieLayout converted = FlatTrieLayout.FromConfig(other);
-            Assert.That(Resolve(db, other), Is.EqualTo(FlatTrieLayoutConverter.CanConvert(created, converted) ? converted : created),
-                "only a conversion to a layout eliding more changes it");
+            Assert.That(Resolve(db, other), Is.EqualTo(elide ? created : StateLeavesElided),
+                "only a conversion to a layout eliding more changes it, and it keeps the split storage keys");
         }
     }
 
@@ -67,7 +70,7 @@ public class FlatTrieLayoutTests
         {
             Assert.That(Enum.IsDefined((FlatLayout)record[0]), Is.False);
             Assert.That(BasePersistence.ReadLayout(metadata), Is.EqualTo(FlatLayout.Flat));
-            Assert.That(Resolve(db, config), Is.EqualTo(AllElided));
+            Assert.That(Resolve(db, config), Is.EqualTo(convert ? StateLeavesElided : AllElided));
         }
     }
 
@@ -86,9 +89,9 @@ public class FlatTrieLayoutTests
         FlatTrieLayout storageOnly = new(ElideStorageLeaves: true, ElideStateLeaves: false);
         FlatTrieLayoutConverter converter = new(columns, LimboLogs.Instance);
 
-        Assert.That(() => converter.Convert(FlatTrieLayout.Full, storageOnly, cancellation.Token), Throws.TypeOf<OperationCanceledException>());
+        Assert.That(() => converter.Convert(FullWithFullAddressKeys, storageOnly, cancellation.Token), Throws.TypeOf<OperationCanceledException>());
         columns.Received(1).GetColumnDb(FlatDbColumns.StorageNodes);
-        Assert.That(BasePersistence.ReadTrieLayoutConversion(db.GetColumnDb(FlatDbColumns.Metadata)), Is.EqualTo(FlatTrieLayout.Full), "the conversion is still pending");
+        Assert.That(BasePersistence.ReadTrieLayoutConversion(db.GetColumnDb(FlatDbColumns.Metadata)), Is.EqualTo(FullWithFullAddressKeys), "the conversion is still pending");
     }
 
     [Test]
@@ -107,19 +110,19 @@ public class FlatTrieLayoutTests
         });
         FlatTrieLayoutConverter converter = new(columns, LimboLogs.Instance);
 
-        Assert.That(() => converter.Convert(FlatTrieLayout.Full, new FlatTrieLayout(ElideStorageLeaves: true, ElideStateLeaves: false)),
+        Assert.That(() => converter.Convert(FullWithFullAddressKeys, new FlatTrieLayout(ElideStorageLeaves: true, ElideStateLeaves: false)),
             Throws.TypeOf<System.IO.IOException>());
-        Assert.That(BasePersistence.ReadTrieLayoutConversion(db.GetColumnDb(FlatDbColumns.Metadata)), Is.EqualTo(FlatTrieLayout.Full), "the conversion is still pending");
+        Assert.That(BasePersistence.ReadTrieLayoutConversion(db.GetColumnDb(FlatDbColumns.Metadata)), Is.EqualTo(FullWithFullAddressKeys), "the conversion is still pending");
     }
 
     [Test]
     public void Conversion_stopped_part_way_completes_at_the_next_startup([Values] bool convert)
     {
         using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
-        (List<(TreePath Path, byte[] Rlp)> state, List<(TreePath Path, byte[] Rlp)> storage) = WriteState(db, FlatTrieLayout.Full);
+        (List<(TreePath Path, byte[] Rlp)> state, List<(TreePath Path, byte[] Rlp)> storage) = WriteState(db, FullWithFullAddressKeys);
         IDb metadata = db.GetColumnDb(FlatDbColumns.Metadata);
         BasePersistence.WriteTrieLayout(metadata, AllElided);
-        BasePersistence.WriteTrieLayoutConversion(metadata, FlatTrieLayout.Full);
+        BasePersistence.WriteTrieLayoutConversion(metadata, FullWithFullAddressKeys);
 
         FlatDbConfig config = Config(true);
         config.ConvertTrieLayout = convert;
@@ -129,7 +132,7 @@ public class FlatTrieLayoutTests
         {
             Assert.That(layout, Is.EqualTo(AllElided));
             Assert.That(CountStoredLeaves(db), convert ? Is.Zero : Is.Positive);
-            Assert.That(BasePersistence.ReadTrieLayoutConversion(metadata), convert ? Is.Null : Is.EqualTo(FlatTrieLayout.Full));
+            Assert.That(BasePersistence.ReadTrieLayoutConversion(metadata), convert ? Is.Null : Is.EqualTo(FullWithFullAddressKeys));
             Assert.That(logger.GetSnapshot().Any(line => line.Contains("did not finish")), Is.EqualTo(!convert));
         }
 
@@ -158,7 +161,7 @@ public class FlatTrieLayoutTests
     public void Interrupted_conversion_reads_both_stored_and_rebuilt_leaves()
     {
         using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
-        (List<(TreePath Path, byte[] Rlp)> state, List<(TreePath Path, byte[] Rlp)> storage) = WriteState(db, FlatTrieLayout.Full);
+        (List<(TreePath Path, byte[] Rlp)> state, List<(TreePath Path, byte[] Rlp)> storage) = WriteState(db, FullWithFullAddressKeys);
         BasePersistence.WriteTrieLayout(db.GetColumnDb(FlatDbColumns.Metadata), AllElided);
         RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled, trieLayout: AllElided);
         using (IPersistence.IWriteBatch batch = persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.None))
@@ -178,11 +181,28 @@ public class FlatTrieLayoutTests
         AssertNodesLoad(new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled, trieLayout: reopened), state, storage);
     }
 
+    /// <summary>Flat history reads the flat storage column by split keys, so with history on, storage leaves are stored.</summary>
     [Test]
-    public void New_db_elides_leaves_by_default()
+    public void New_db_elides_leaves_by_default([Values] bool history)
     {
         using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
-        Assert.That(Resolve(db, new FlatDbConfig { Layout = FlatLayout.Flat }), Is.EqualTo(AllElided));
+        FlatTrieLayout layout = Resolve(db, new FlatDbConfig { Layout = FlatLayout.Flat, HistoryEnabled = history });
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(layout, Is.EqualTo(history ? StateLeavesElided : AllElided));
+            Assert.That(layout.FullAddressStorageKeys, Is.EqualTo(!history));
+            Assert.That(BasePersistence.ReadTrieLayout(db.GetColumnDb(FlatDbColumns.Metadata)), Is.EqualTo(layout), "the layout is recorded");
+        }
+    }
+
+    [Test]
+    public void Flat_history_refuses_a_db_with_full_address_storage_keys()
+    {
+        using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
+        Resolve(db, Config(true));
+
+        Assert.That(() => Resolve(db, new FlatDbConfig { Layout = FlatLayout.Flat, HistoryEnabled = true }),
+            Throws.InstanceOf<Core.Exceptions.InvalidConfigurationException>());
     }
 
     [Test]
@@ -196,11 +216,13 @@ public class FlatTrieLayoutTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(layout, Is.EqualTo(convert ? AllElided : FlatTrieLayout.Full));
+            Assert.That(layout, Is.EqualTo(convert ? StateLeavesElided : FlatTrieLayout.Full));
             Assert.That(Resolve(db, Config(false)), Is.EqualTo(layout), "the layout is recorded");
-            Assert.That(CountStoredLeaves(db), convert ? Is.Zero : Is.Positive);
+            Assert.That(CountStoredLeaves(db, FlatDbColumns.StateTopNodes, FlatDbColumns.StateNodes), convert ? Is.Zero : Is.Positive);
+            Assert.That(CountStoredLeaves(db, FlatDbColumns.StorageNodes), Is.Positive, "split storage keys keep the storage leaves");
             Assert.That(logger.GetSnapshot().Count(line => line.Contains(nameof(IFlatDbConfig.ConvertTrieLayout))), Is.EqualTo(convert ? 0 : 1),
                 "an unconverted DB tells how to convert it");
+            Assert.That(logger.GetSnapshot().Count(line => line.Contains("keeps its storage trie leaves")), Is.EqualTo(1));
         }
 
         AssertNodesLoad(new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled, trieLayout: layout), stateNodes, storageNodes);
@@ -233,9 +255,14 @@ public class FlatTrieLayoutTests
         }
     }
 
-    /// <summary>A record this version does not write, such as one of a later layout, is refused, not read as another layout.</summary>
+    /// <summary>
+    /// A record this version does not write, such as one of a later layout or one that elides storage leaves with split
+    /// storage keys, is refused, not read as another layout.
+    /// </summary>
     [TestCase(new byte[] { 1, 0, 16 })]
-    [TestCase(new byte[] { 1, 4, 0 })]
+    [TestCase(new byte[] { 1, 8, 0 })]
+    [TestCase(new byte[] { 1, 1, 0 })]
+    [TestCase(new byte[] { 1, 3, 0 })]
     [TestCase(new byte[] { 2, 3, 0 })]
     [TestCase(new byte[] { 1, 3 })]
     [TestCase(new byte[0])]
@@ -252,7 +279,7 @@ public class FlatTrieLayoutTests
     public void Padded_storage_words_keep_their_original_leaf([Values] bool convert)
     {
         using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
-        FlatTrieLayout layout = convert ? FlatTrieLayout.Full : AllElided;
+        FlatTrieLayout layout = convert ? FullWithFullAddressKeys : AllElided;
         RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled, trieLayout: layout);
         ValueHash256 key = ValueKeccak.Zero;
         StorageTree.ComputeKeyWithLookup(UInt256.Zero, ref key);
@@ -269,10 +296,52 @@ public class FlatTrieLayoutTests
     }
 
     [Test]
-    public void Record_round_trips([Values] bool storageLeaves, [Values] bool stateLeaves)
+    public void Record_round_trips([Values] bool storageLeaves, [Values] bool stateLeaves, [Values] bool fullAddressStorageKeys)
     {
-        FlatTrieLayout layout = new(storageLeaves, stateLeaves);
-        Assert.That(FlatTrieLayout.Decode(layout.Encode()), Is.EqualTo(layout));
+        FlatTrieLayout layout = new(storageLeaves, stateLeaves) { FullAddressStorageKeys = fullAddressStorageKeys };
+        if (storageLeaves && !fullAddressStorageKeys)
+            Assert.That(() => FlatTrieLayout.Decode(layout.Encode()), Throws.InstanceOf<Core.Exceptions.InvalidConfigurationException>());
+        else
+            Assert.That(FlatTrieLayout.Decode(layout.Encode()), Is.EqualTo(layout));
+    }
+
+    /// <summary>
+    /// A storage leaf is rebuilt from the flat slots of its own account only, also when an account with many slots shares
+    /// the first 4 bytes of its address hash.
+    /// </summary>
+    [Test]
+    public void Storage_leaf_rebuild_reads_only_the_slots_of_its_account([Values] bool fullAddressStorageKeys)
+    {
+        const int neighbourSlots = 10_000;
+        ValueHash256 neighbour = new("0x01020304" + new string('a', 56));
+        ValueHash256 account = new("0x01020304" + new string('b', 56));
+        ValueHash256 slotKey = Keccak.Compute("slot").ValueHash256;
+        byte[] value = Rlp.Encode(new byte[] { 5 });
+        byte[] leaf = new byte[128];
+        leaf = leaf[..LeafRlp.Write(slotKey, 0, value, leaf)];
+        FlatTrieLayout layout = AllElided with { FullAddressStorageKeys = fullAddressStorageKeys };
+        using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
+        using (IPersistence.IWriteBatch batch = new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled, trieLayout: layout)
+                   .CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.None))
+        {
+            for (int i = 0; i < neighbourSlots; i++) batch.SetStorageRawEncoded(neighbour, Keccak.Compute(i.ToString()).ValueHash256, value);
+            batch.SetStorageRawEncoded(account, slotKey, value);
+            batch.SetStorageTrieNode(account, TreePath.Empty, leaf);
+        }
+
+        StorageCountingView? view = null;
+        ITrieNodeLog log = Substitute.For<ITrieNodeLog>();
+        log.OpenView(Arg.Any<IColumnsDb<FlatDbColumns>>(), Arg.Any<ReaderFlags>()).Returns(_ => view = new StorageCountingView(db.CreateSnapshot()));
+        using IPersistence.IPersistenceReader reader = new RocksDbPersistence(db, LimboLogs.Instance, log, SnapSstIngestion.Disabled, trieLayout: layout).CreateReader();
+        byte[]? read = null;
+        reader.TryLoadStorageRlp(account, TreePath.Empty, ValueKeccak.Compute(leaf), ReadFlags.None,
+            static (rlp, result) => result[0] = rlp.ToArray(), new Span<byte[]?>(ref read));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(read, Is.EqualTo(leaf));
+            Assert.That(view!.Storage.KeysWalked, fullAddressStorageKeys ? Is.EqualTo(1) : Is.GreaterThan(neighbourSlots));
+        }
     }
 
     /// <summary>
@@ -482,9 +551,18 @@ public class FlatTrieLayoutTests
         }
     }
 
-    private static int CountStoredLeaves(SnapshotableMemColumnsDb<FlatDbColumns> db) =>
-        new[] { FlatDbColumns.StateTopNodes, FlatDbColumns.StateNodes, FlatDbColumns.StorageNodes, FlatDbColumns.FallbackNodes }
+    private static int CountStoredLeaves(SnapshotableMemColumnsDb<FlatDbColumns> db, params FlatDbColumns[] columns) =>
+        (columns.Length != 0 ? columns : [FlatDbColumns.StateTopNodes, FlatDbColumns.StateNodes, FlatDbColumns.StorageNodes, FlatDbColumns.FallbackNodes])
             .Sum(column => db.GetColumnDb(column).GetAll().Count(kv => kv.Value is not null && LeafRlp.IsLeaf(kv.Value)));
+
+    /// <summary>A reader view that counts the keys a range read of the flat storage column walks.</summary>
+    private sealed class StorageCountingView(IColumnDbSnapshot<FlatDbColumns> snapshot) : ITrieNodeLog.IView, IColumnDbSnapshot<FlatDbColumns>
+    {
+        public PreimageStorageKeyTests.CountingSortedStore Storage { get; } = new((ISortedKeyValueStore)snapshot.GetColumn(FlatDbColumns.Storage));
+        public IColumnDbSnapshot<FlatDbColumns> Snapshot => this;
+        public IReadOnlyKeyValueStore GetColumn(FlatDbColumns column) => column == FlatDbColumns.Storage ? Storage : snapshot.GetColumn(column);
+        public void Dispose() => snapshot.Dispose();
+    }
 
     private sealed class NodeCollector : ITreeVisitor<TreePathContextWithStorage>
     {

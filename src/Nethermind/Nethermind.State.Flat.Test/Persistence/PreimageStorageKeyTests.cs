@@ -120,7 +120,7 @@ public class PreimageStorageKeyTests
     }
 
     /// <summary>Counts how many keys a range scan actually walks, including the ones it filters back out.</summary>
-    private sealed class CountingSortedStore(ISortedKeyValueStore inner) : ISortedKeyValueStore
+    internal sealed class CountingSortedStore(ISortedKeyValueStore inner) : ISortedKeyValueStore
     {
         public int KeysWalked { get; private set; }
 
