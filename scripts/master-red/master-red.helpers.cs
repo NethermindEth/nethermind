@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -350,6 +351,9 @@ sealed partial class MasterRed(string repo, string temp, Func<string[], string> 
                 if (wait && WaitForFlakyBot() is { } skip) return skip;
                 if (PassedElsewhere(workflow, run, jobs)) return "flaky: passed on the same commit";
             }
+            var since = DateTime.UtcNow.AddDays(-14).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            var closed = $"search/issues?q=repo:{repo}+is:pr+is:closed+is:unmerged+in:body+{Signature(jobs)}+closed:%3E%3D{since}";
+            if (JsonElement.Parse(gh(["api", closed])).Number("total_count") > 0) return "a fix PR for this failure was closed without merging";
             return CompetingFix(jobs, Pages("pulls?state=open&per_page=100"), titles);
         }
 

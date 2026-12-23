@@ -96,7 +96,7 @@ object Job(string name, params string[] labels) => new { name, id = 17, conclusi
 (string Decision, string Projects, string Output, string Summary, int Sleeps, int Reruns, int Logs, string Evidence, string Builds) Inspect(
     string log = ErrorLine, object[]? failed = null, bool dry = false, bool recheck = false, bool existing = false,
     object[]? runs = null, object[]? greens = null, object[]? bots = null, object[]? polls = null,
-    bool open = false, bool flaky = false, int maxSleeps = 5, object[]? initial = null, bool merged = false)
+    bool open = false, bool flaky = false, int maxSleeps = 5, object[]? initial = null, bool merged = false, bool closed = false)
 {
     var temp = Directory.CreateTempSubdirectory();
     var data = temp.FullName + "/evidence";
@@ -111,6 +111,8 @@ object Job(string name, params string[] labels) => new { name, id = 17, conclusi
     string Gh(string[] command)
     {
         if (command is ["run", "rerun", "42", "--failed", "-R", "repo"]) { reruns++; return ""; }
+        if (command is ["api", var search] && search.StartsWith("search/issues?q=repo:repo+is:pr+is:closed+is:unmerged+in:body+"))
+            return JsonSerializer.Serialize(new { total_count = closed ? 1 : 0 });
         if (command is not ["api", var path, ..]) throw new InvalidOperationException(string.Join(' ', command));
         var response = path["repos/repo/".Length..] switch
         {
@@ -205,6 +207,7 @@ Test("new_attempt_stops_publication", Inspect(recheck: true, runs: [rerun with {
 Test("attempt_three_during_rerun_skips", Inspect(Parses, runs: [red, rerun with { run_attempt = 3 }]) is { Decision: "another attempt has run", Reruns: 1 });
 Test("failed_poll_during_rerun_retries", Inspect(Parses, runs: [red, Broken, rerun]) is { Decision: "proceed", Sleeps: 2, Reruns: 1 });
 Test("failed_poll_during_flaky_wait_retries", Inspect(Parses, runs: [red, red, rerun], bots: [queued], polls: [Broken, busy, done]) is { Decision: "proceed", Sleeps: 4, Reruns: 1 });
+Test("closed_fix_pr_skips", Inspect(Parses, existing: true, closed: true).Decision == "a fix PR for this failure was closed without merging");
 Test("merged_flaky_branch_does_not_block", Inspect(Parses, existing: true, merged: true) is { Decision: "proceed" });
 const string Grouped = "##[group]Nethermind.Core.Test\nfailed Parses\n##[endgroup]\n##[group]Nethermind.Network.Test\nfailed Parses\n##[endgroup]\nfailed Parses";
 var grouped = Diagnostics(Grouped, "Test");
