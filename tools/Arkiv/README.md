@@ -53,26 +53,47 @@ the execution client:
 
 ### By state sync
 
-A new node can take the state of a recent block from a peer instead of executing every block:
+A new node can take the state of a recent block from a peer instead of executing every block. The same script starts one
+when it is given two addresses:
 
 ```sh
-./nethermind --config rabdi --Arkiv.StateSync=true
+STATE_PEER=enode://...@10.0.0.5:30303 CHECKPOINT_URL=http://10.0.0.5:5052 \
+NETWORK_DIR=../db-chain-networks/networks/testnet/rabdi \
+NETHERMIND=src/Nethermind/artifacts/bin/Nethermind.Runner/release \
+LIGHTHOUSE=$(which lighthouse) \
+tools/Arkiv/scripts/run-rabdi.sh /data/rabdi
 ```
 
-- The peer has to be a Nethermind node that [serves its state](#serving-state): arkiv-reth does not speak the protocol,
-  `arkiv/1`. Name the peer in `static-nodes.json`, a JSON array of enodes in the data directory (`--data-dir`, by default
-  the directory of the executable). Without such a peer the node waits, and logs what for: also why it did not take a
-  state it was offered.
-- The consensus client has to start near the head, by its own checkpoint sync. One that syncs from genesis, as in the
-  script above, hands the node block 1 first, and the node then executes every block.
+- `STATE_PEER` is a Nethermind node that [serves its state](#serving-state); its log names its enode at the start, as
+  `This node`. arkiv-reth does not speak the protocol, `arkiv/1`.
+- `CHECKPOINT_URL` is the API of a beacon node in step with the network: the new consensus client starts at the block it
+  gets there, so it has to be a node you trust. A node started by this script answers on `127.0.0.1` only: forward its
+  port.
+
+What to expect:
+
+- Without a peer that serves its state the node waits, and logs what for: also why it did not take a state it was offered.
 - No peer is trusted. The node computes the state root from what it downloaded and uses the state only if that is the
   root in the block's header.
 - It needs free space of seven times the state file, which had about 650 MiB on Rabdi in December 2026.
+- Once the state is in place the node follows the head, and downloads the older blocks and receipts beside it. Until it
+  has them, about ten minutes on Rabdi, `eth_syncing` is not `false` and reads of those blocks answer
+  `Pruned history unavailable`.
 - A node stopped before the state is in place starts over; the setting can stay on afterwards. The peer it was connected
   to can refuse it when it is back within five minutes, because Nethermind limits how often one address connects. The node
   then waits and joins by itself.
 - Only a node at genesis can join this way. On one that executed blocks the setting has no effect, and the log says so: to
   take a peer's state, stop the node, remove its databases and start it again.
+
+To run only the execution client, name the peer in `static-nodes.json`, a JSON array of enodes in the data directory
+(`--data-dir`, by default the directory of the executable):
+
+```sh
+./nethermind --config rabdi --Arkiv.StateSync=true --JsonRpc.JwtSecretFile=/data/jwt.hex
+```
+
+Its consensus client has to start near the head too. One that syncs from genesis hands the node block 1 first, and the
+node then executes every block.
 
 ### Serving state
 

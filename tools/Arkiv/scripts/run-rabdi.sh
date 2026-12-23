@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
-# run-rabdi.sh DATA_DIR — a Rabdi node: Nethermind (with the Arkiv plugin, archive) and a Lighthouse beacon node.
+# run-rabdi.sh DATA_DIR — a Rabdi node: Nethermind (with the Arkiv plugin) and a Lighthouse beacon node.
 #
 # The native counterpart of db-chain-networks' networks/testnet/rabdi/run-node.sh, with Nethermind as the
 # execution client: same peers (p2p.yaml), same consensus flags, and the watchers registered as trusted beacon
-# peers at every start. It syncs from genesis — there is no snapshot step: every block is executed.
+# peers at every start. It is an archive node that syncs from genesis: every block is executed.
+#
+# With STATE_PEER and CHECKPOINT_URL it is a node of the `rabdi` preset that joins by state sync instead. STATE_PEER is
+# the enode of a Nethermind node that serves its state, CHECKPOINT_URL the beacon API Lighthouse takes its first block
+# from. Set both at every start: without them the script starts another node, from genesis.
 #
 # Environment: NETWORK_DIR (a db-chain-networks networks/testnet/rabdi checkout), NETHERMIND (the Runner's output
 # directory), LIGHTHOUSE (the lighthouse binary). Ports: EL_RPC (8545), EL_ENGINE (8551), EL_P2P (30303),
@@ -18,8 +22,14 @@ EL_RPC=${EL_RPC:-8545}; EL_ENGINE=${EL_ENGINE:-8551}; EL_P2P=${EL_P2P:-30303}; C
 el_peers=$(grep -oE 'enode://[^ ]+' "$NETWORK_DIR/p2p.yaml" | paste -sd, -)
 cl_enrs=$(grep -oE 'enr:[A-Za-z0-9_-]+' "$NETWORK_DIR/p2p.yaml" | paste -sd, -)
 
+el_args=(-c rabdi_archive); cl_args=(--allow-insecure-genesis-sync)
+if [ -n "${STATE_PEER:-}${CHECKPOINT_URL:-}" ]; then
+  el_args=(-c rabdi --Arkiv.StateSync true); cl_args=(--checkpoint-sync-url "${CHECKPOINT_URL:?}")
+  el_peers="${STATE_PEER:?},$el_peers"
+fi
+
 setsid dotnet "$NETHERMIND/nethermind.dll" \
-  -c rabdi_archive -dd "$data/el" \
+  "${el_args[@]}" -dd "$data/el" \
   --Network.StaticPeers "$el_peers" \
   --JsonRpc.JwtSecretFile "$data/jwt.hex" --JsonRpc.Port "$EL_RPC" --JsonRpc.EnginePort "$EL_ENGINE" \
   --Network.P2PPort "$EL_P2P" --Network.DiscoveryPort "$EL_P2P" ${EL_EXTRA_ARGS:-} \
@@ -51,7 +61,7 @@ setsid "$LIGHTHOUSE" beacon_node --testnet-dir "$NETWORK_DIR" --datadir "$data/c
   --execution-endpoint "http://127.0.0.1:$EL_ENGINE" --execution-jwt "$data/jwt.hex" \
   --http --http-address 127.0.0.1 --http-port "$CL_HTTP" --port "$CL_P2P" --quic-port $((CL_P2P + 1)) \
   --boot-nodes "$cl_enrs" --disable-discovery \
-  --allow-insecure-genesis-sync --ignore-ws-check --disable-optimistic-finalized-sync \
+  "${cl_args[@]}" --ignore-ws-check --disable-optimistic-finalized-sync \
   >> "$data/cl.log" 2>&1 &
 echo $! > "$data/cl.pid"
 echo "EL pid $(cat "$data/el.pid"), CL pid $(cat "$data/cl.pid"); logs in $data/{el,cl}.log"
