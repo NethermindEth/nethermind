@@ -30,8 +30,8 @@ namespace Nethermind.Xdc;
 /// consensus code can read it as it reads an intermediate root synced into flat.
 /// </para>
 /// <para>
-/// The first node saved marks an empty flat DB as wiped for a state sync, and finalization blocks until the import
-/// completes. A crash in between leaves the mark, so the next start stays on flat rather than taking the staged nodes for
+/// The first node saved wipes the flat DB, which marks it as wiped for a state sync, and finalization blocks until the
+/// import completes. A crash in between leaves the mark, so the next start stays on flat rather than taking the staged nodes for
 /// a patricia state, finds the synced nodes in place, and repeats the import.
 /// </para>
 /// </remarks>
@@ -124,7 +124,7 @@ public sealed class XdcFlatTreeSyncStore(
         _importer.Copy(new StateId(pivotHeader), importCancellation.Token).GetAwaiter().GetResult();
 
         persistenceManager.ResetPersistedStateId();
-        if (_logger.IsInfo) _logger.Info($"Flat now holds the state of {pivotHeader.ToString(BlockHeader.Format.Short)}. Set FlatDb.DropPruningTrieState=true to delete the patricia trie state it was imported from.");
+        if (_logger.IsInfo) _logger.Info($"Flat now holds the state of {pivotHeader.ToString(BlockHeader.Format.Short)}. With FlatDb.DropPruningTrieState=true, the next start deletes the patricia trie state it was imported from.");
     }
 
     private void MarkStaging()
@@ -135,12 +135,13 @@ public sealed class XdcFlatTreeSyncStore(
         {
             if (_staging) return;
 
-            bool flatHoldsState;
-            using (IPersistence.IPersistenceReader reader = persistence.CreateReader())
-                flatHoldsState = reader.CurrentState != StateId.PreGenesis;
-
-            // A flat DB with a state keeps the node on flat anyway, and keeps serving it until the import replaces it.
-            if (!flatHoldsState) persistence.Clear();
+            // Also with a state in flat, as a new node has its genesis: a restart would take that state for the node's own,
+            // and FlatDb.DropPruningTrieState would then delete the staged trie.
+            persistence.Clear();
+            // Nothing else writes flat while the trie is staged, so a hard kill would leave the wipe to be redone.
+            persistence.Flush();
+            // Without this, the node keeps answering that it has the wiped state.
+            persistenceManager.ResetPersistedStateId();
             Volatile.Write(ref _staging, true);
         }
     }

@@ -25,21 +25,35 @@ namespace Nethermind.Xdc.Test;
 
 public class XdcFlatTreeSyncStoreTests
 {
-    // Without the mark, a restart finds patricia data and no flat state, and takes the staged nodes for a patricia state.
+    // A new node persists the genesis state to flat before it syncs. Without the mark, a restart takes that state for the
+    // node's own and drops the staged trie, or, on an empty flat DB, takes the staged nodes for a patricia state.
     [Test]
-    public void The_first_saved_node_marks_an_empty_flat_db_as_wiped_for_the_sync([Values] bool flatHoldsState)
+    public void The_first_saved_node_wipes_flat_and_marks_it_for_the_sync([Values(null, 0ul, 5ul)] ulong? flatStateBlock)
     {
-        IPersistence.IPersistenceReader reader = Substitute.For<IPersistence.IPersistenceReader>();
-        reader.CurrentState.Returns(flatHoldsState ? new StateId(1, TestItem.KeccakA) : StateId.PreGenesis);
-        IPersistence persistence = Substitute.For<IPersistence>();
-        persistence.CreateReader(Arg.Any<ReaderFlags>()).Returns(reader);
+        using SnapshotableMemColumnsDb<FlatDbColumns> columnsDb = new();
+        IPersistence persistence = new RocksDbPersistence(columnsDb, LimboLogs.Instance, NullTrieNodeLog.Instance);
+        if (flatStateBlock is { } block)
+        {
+            using IPersistence.IWriteBatch batch = persistence.CreateWriteBatch(StateId.PreGenesis, new StateId(block, TestItem.KeccakA));
+            batch.SetAccount(TestItem.AddressA, new Account(1, 5));
+        }
+
+        IPersistenceManager persistenceManager = Substitute.For<IPersistenceManager>();
         using FlatSyncState syncState = new();
-        XdcFlatTreeSyncStore store = CreateStore(new NodeStorage(new MemDb()), persistence, syncState);
+        XdcFlatTreeSyncStore store = CreateStore(new NodeStorage(new MemDb()), persistence, syncState, persistenceManager);
 
         store.SaveNode(TestItem.KeccakB, TreePath.Empty, TestItem.KeccakC, [1]);
         store.SaveNode(TestItem.KeccakB, TreePath.Empty, TestItem.KeccakD, [2]);
 
-        persistence.Received(flatHoldsState ? 0 : 1).Clear();
+        IDb metadata = columnsDb.GetColumnDb(FlatDbColumns.Metadata);
+        using IPersistence.IPersistenceReader reader = persistence.CreateReader();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(BasePersistence.ReadWipedForSync(metadata), Is.True, "wipe mark");
+            Assert.That(BasePersistence.ReadCurrentState(metadata), Is.EqualTo(StateId.PreGenesis), "state pointer");
+            Assert.That(reader.GetAccount(TestItem.AddressA), Is.Null, "account of the wiped state");
+            persistenceManager.Received(1).ResetPersistedStateId();
+        }
     }
 
     // A restart must find the DB still marked: stopped by the sync or crashed after a flush, the import is redone.
@@ -72,11 +86,11 @@ public class XdcFlatTreeSyncStoreTests
         }
     }
 
-    private static XdcFlatTreeSyncStore CreateStore(INodeStorage nodeStorage, IPersistence persistence, FlatSyncState syncState) => new(
+    private static XdcFlatTreeSyncStore CreateStore(INodeStorage nodeStorage, IPersistence persistence, FlatSyncState syncState, IPersistenceManager? persistenceManager = null) => new(
         new PatriciaTreeSyncStore(nodeStorage, Substitute.For<IStateBoundaryWriter>(), LimboLogs.Instance),
         nodeStorage,
         persistence,
-        Substitute.For<IPersistenceManager>(),
+        persistenceManager ?? Substitute.For<IPersistenceManager>(),
         syncState,
         Substitute.For<IProcessExitSource>(),
         LimboLogs.Instance);
