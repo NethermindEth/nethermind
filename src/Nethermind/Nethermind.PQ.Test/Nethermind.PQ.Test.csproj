@@ -20,6 +20,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="../Nethermind.Core.Test/VectorIsaExpectations.cs" Link="VectorIsaExpectations.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Content Include="Data/**" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
