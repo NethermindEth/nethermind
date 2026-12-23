@@ -28,10 +28,10 @@ public class BeaconStatesValidatorsAndCommitteesTests : BeaconApiFixture
     private const ulong StateSlot = StateEpoch * 32;
 
     [Test]
-    public async Task Committee_cache_shares_transition_and_concurrent_api_requests_and_isolates_roots_and_epochs([Values] bool gloas)
+    public async Task Committee_cache_shares_concurrent_api_requests_and_isolates_transition_roots_and_epochs([Values] bool gloas)
     {
         CommitteeCacheLru shared = new();
-        StateCommitteeCache cache = new(shared);
+        StateCommitteeCache cache = new();
         BeaconStateFulu state = RichState(Spec, StateSlot);
         CommitteeCache transition = new EpochCache(shared).GetCommitteeCache(state, StateEpoch);
         ApiState apiState = gloas
@@ -47,7 +47,8 @@ public class BeaconStatesValidatorsAndCommitteesTests : BeaconApiFixture
 
         using IDisposable scope = Assert.EnterMultipleScope();
         foreach (CommitteeCache result in results) Assert.That(result, Is.SameAs(results[0]));
-        Assert.That(cache.Get(sameState, StateEpoch), Is.SameAs(transition));
+        Assert.That(cache.Get(sameState, StateEpoch), Is.SameAs(results[0]));
+        Assert.That(results[0], Is.Not.SameAs(transition));
         Assert.That(results[0].ShuffledIndices.ToArray(), Is.EqualTo(CommitteeCache.Build(state, StateEpoch).ShuffledIndices.ToArray()));
         Assert.That(replaced.ActiveValidatorCount, Is.EqualTo(1));
         Assert.That(results[0].ActiveValidatorCount, Is.EqualTo(3));
@@ -57,9 +58,27 @@ public class BeaconStatesValidatorsAndCommitteesTests : BeaconApiFixture
     }
 
     [Test]
+    public void Historical_committee_queries_do_not_evict_transition_assignments()
+    {
+        CommitteeCacheLru shared = new();
+        StateCommitteeCache cache = new();
+        BeaconStateFulu head = RichState(Spec, StateSlot);
+        CommitteeCache transition = new EpochCache(shared).GetCommitteeCache(head, StateEpoch);
+
+        for (int i = 0; i <= CommitteeCacheLru.DefaultCapacity; i++)
+        {
+            BeaconStateFulu historical = RichState(Spec, StateSlot - (ulong)(i + 1) * Presets.SlotsPerEpoch);
+            Array.Fill(historical.BlockRoots!, TestRoot((byte)(0xA0 + i)));
+            cache.Get(ApiState.Of(BeaconFork.Fulu, historical), StateEpoch - (ulong)(i + 1));
+        }
+
+        Assert.That(shared.GetOrBuild(head, StateEpoch), Is.SameAs(transition));
+    }
+
+    [Test]
     public void Committee_cache_does_not_retain_expired_states()
     {
-        StateCommitteeCache cache = new(new CommitteeCacheLru());
+        StateCommitteeCache cache = new();
         WeakReference state = CacheTemporaryState(cache);
         GC.Collect();
         GC.WaitForPendingFinalizers();

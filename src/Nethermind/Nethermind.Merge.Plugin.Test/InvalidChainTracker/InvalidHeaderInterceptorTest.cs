@@ -4,6 +4,7 @@
 using System;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
+using Nethermind.Core.Messages;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
@@ -35,6 +36,23 @@ public class InvalidHeaderInterceptorTest
 
     [TearDown]
     public void TearDown() => (_invalidHeaderInterceptor as IDisposable)?.Dispose();
+
+    [Test]
+    public void Future_header_is_not_marked_invalid([Values] bool explicitHashCheck)
+    {
+        BlockHeader parent = Build.A.BlockHeader.TestObject;
+        BlockHeader header = Build.A.BlockHeader.WithParent(parent).TestObject;
+        _baseValidator.Validate(header, parent, false, out Arg.Any<string?>())
+            .Returns(call => { call[3] = BlockErrorMessages.FutureSealParameters; return false; });
+        _baseValidator.Validate(header, parent, false, out Arg.Any<string?>(), true)
+            .Returns(call => { call[3] = BlockErrorMessages.FutureSealParameters; return false; });
+
+        bool valid = explicitHashCheck
+            ? _invalidHeaderInterceptor.Validate(header, parent, false, out _, true)
+            : _invalidHeaderInterceptor.Validate(header, parent, false, out _);
+        Assert.That(valid, Is.False);
+        _tracker.DidNotReceive().OnInvalidBlock(header.GetOrCalculateHash(), header.ParentHash);
+    }
 
     [TestCase(true, false)]
     [TestCase(false, true)]

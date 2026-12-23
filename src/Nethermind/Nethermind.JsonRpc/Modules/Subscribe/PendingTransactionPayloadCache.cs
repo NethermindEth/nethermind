@@ -39,7 +39,7 @@ internal sealed class PendingTransactionPayloadCache(ISpecProvider specProvider,
         if (Interlocked.Decrement(ref _subscribers) == 0) Volatile.Write(ref _payloads, new(Size));
     }
 
-    public SerializedJson Get(Transaction transaction)
+    public SerializedJson Get(MempoolTransaction transaction)
     {
         TransactionForRpcContext context = TransactionForRpcContext.ForPending(specProvider, blockFinder.Head?.Header, secondsPerSlot);
         Hash256? hash = transaction.Hash;
@@ -55,8 +55,12 @@ internal sealed class PendingTransactionPayloadCache(ISpecProvider specProvider,
         return json;
     }
 
-    private static SerializedJson Serialize(Transaction transaction, TransactionForRpcContext context) =>
-        new(JsonRpcResponseWriter.SerializePayload(TransactionForRpc.FromTransaction(transaction, context), EthereumJsonSerializer.JsonOptions));
+    private static SerializedJson Serialize(MempoolTransaction transaction, TransactionForRpcContext context)
+    {
+        TransactionForRpc model = TransactionForRpc.FromTransaction(transaction.Transaction, context);
+        if (model is BlobTransactionForRpc blobModel) blobModel.PopulateSidecar(transaction.NetworkWrapper);
+        return new(JsonRpcResponseWriter.SerializePayload(model, EthereumJsonSerializer.JsonOptions));
+    }
 
     internal sealed record Entry(IReleaseSpec? Spec, byte[] Utf8Json);
 }

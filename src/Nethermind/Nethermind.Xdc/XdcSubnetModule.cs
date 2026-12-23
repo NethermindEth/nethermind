@@ -7,7 +7,9 @@ using Nethermind.Consensus;
 using Nethermind.Consensus.Rewards;
 using Nethermind.Core;
 using Nethermind.Specs.ChainSpecStyle;
+using Nethermind.Xdc.Contracts;
 using Nethermind.Xdc.RLP;
+using Nethermind.Xdc.RPC;
 using Nethermind.Xdc.Spec;
 
 namespace Nethermind.Xdc;
@@ -29,7 +31,9 @@ public class XdcSubnetModule : XdcModule
             .Bind<IMasternodesCalculator, ISubnetMasternodesCalculator>()
             .AddSingleton<ISealValidator, XdcSubnetSealValidator>()
             .Bind<ISnapshotManager, ISubnetSnapshotManager>()
-            .AddSingleton<IPenaltyHandler, SubnetPenaltyHandler>();
+            .AddDecorator<IXdcStateSyncSnapshotManager, SubnetStateSyncSnapshotManager>()
+            .AddSingleton<IPenaltyHandler, SubnetPenaltyHandler>()
+            .AddSingleton<IMasternodeRpcEpochs, SubnetMasternodeRpcEpochs>();
 
         builder.RegisterType<SubnetSnapshotManager>().As<ISubnetSnapshotManager>().WithAttributeFiltering().SingleInstance();
     }
@@ -38,4 +42,6 @@ public class XdcSubnetModule : XdcModule
 
     protected override void RegisterRewardCalculator(ContainerBuilder builder) =>
         builder.AddScoped<IRewardCalculator, XdcSubnetRewardCalculator>();
+
+    protected override ulong VotingContractCandidatesSlot => MasternodeVotingContract.SubnetCandidatesSlot;
 }

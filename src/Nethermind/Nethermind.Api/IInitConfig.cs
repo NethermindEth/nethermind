@@ -77,6 +77,15 @@ public interface IInitConfig : IConfig
     [ConfigItem(Description = "Deprecated. Has no effect. Use `Db.SharedBlockCacheSize` to set the database cache size.", DefaultValue = "null", HiddenFromDocs = true)]
     ulong? MemoryHint { get; set; }
 
+    [ConfigItem(
+        Description = "The Keccak cache bucket index width. Each bucket is 128 bytes, so 16 to 26 bits allocate 8 MiB to 8 GiB. The default is 19 bits (64 MiB). The compact host switch uses 15 bits (4 MiB) and takes precedence.",
+        DefaultValue = "null")]
+    int? KeccakCacheBits
+    {
+        get => null;
+        set { }
+    }
+
     [ConfigItem(Description = "The maximum number of bad blocks observed on the network that will be stored on disk.", DefaultValue = "100")]
     long? BadBlocksStored { get; set; }
 
@@ -101,7 +110,7 @@ public interface IInitConfig : IConfig
     [ConfigItem(Description = "[TECHNICAL] Specify concurrency limit for background task.", DefaultValue = "2", HiddenFromDocs = true)]
     int BackgroundTaskConcurrency { get; set; }
 
-    [ConfigItem(Description = "[TECHNICAL] Specify max number of background task.", DefaultValue = "2048", HiddenFromDocs = true)]
+    [ConfigItem(Description = "[TECHNICAL] Maximum queued background tasks. Must be at least 7680 when networking is enabled.", DefaultValue = "8192", HiddenFromDocs = true)]
     int BackgroundTaskMaxNumber { get; set; }
 
     [ConfigItem(Description = "[TECHNICAL] True when in runner test. Disable some wait.", DefaultValue = "false", HiddenFromDocs = true)]
@@ -112,6 +121,12 @@ public interface IInitConfig : IConfig
         DefaultValue = "true",
         HiddenFromDocs = true)]
     bool EvmWarmupEnabled { get; set; }
+
+    [ConfigItem(
+        Description = "[TECHNICAL] Whether EVM startup warmup also warms the detailed instruction-tracing opcode tables.",
+        DefaultValue = "false",
+        HiddenFromDocs = true)]
+    bool EvmWarmupTracedHandlers { get; set; }
 
     [ConfigItem(Description = "Whether to warm the block processing pipeline before RPC and Engine API startup. Cancellation is requested after 30 seconds, then startup waits for cleanup. Skipped when JSON-RPC is disabled, without the standard Merge plugin, or with custom spec providers, custom processing pipelines, or database diagnostic modes.", DefaultValue = "true")]
     bool PipelineWarmupEnabled { get; set; }

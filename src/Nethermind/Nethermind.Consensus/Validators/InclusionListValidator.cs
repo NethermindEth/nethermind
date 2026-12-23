@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Buffers;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
 using Nethermind.Core;
+using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Evm.GasPolicy;
@@ -17,107 +18,139 @@ namespace Nethermind.Consensus.Validators;
 
 public static class InclusionListValidator
 {
-    private const int StackAllocEntries = 256;
-
     public static bool IsSatisfied(Block block, IReadOnlyStateProvider state, IReleaseSpec spec, ITxValidator txValidator)
         => IsSatisfied(block, block.InclusionListTransactions, state, spec, txValidator);
 
     /// <summary>Checks appendability against state after transactions, before withdrawals and request system calls.</summary>
     public static bool IsSatisfied(Block block, Transaction[]? il, IReadOnlyStateProvider state, IReleaseSpec spec, ITxValidator txValidator)
+        => Evaluate(block, il, state, spec, txValidator, unknownDimensions: false)!.Value;
+
+    /// <summary>Returns null if the EIP-8037 gas dimensions lost after execution could change the verdict.</summary>
+    public static bool? EvaluateFromState(Block block, IReadOnlyStateProvider state, IReleaseSpec spec, ITxValidator txValidator) =>
+        Evaluate(block, block.InclusionListTransactions, state, spec, txValidator, spec.IsEip8037Enabled && block.Header.GasUsedPerDimension is null);
+
+    private static bool? Evaluate(Block block, Transaction[]? il, IReadOnlyStateProvider state, IReleaseSpec spec, ITxValidator txValidator, bool unknownDimensions)
     {
-        if (!spec.InclusionListsEnabled) return true;
-        // No IL attached = non-engine-API path (genesis, RLP import); IL doesn't apply.
-        if (il is null) return true;
-
-        // No room for even the cheapest possible tx → nothing is appendable.
-        ulong minIntrinsicGas = spec.IsEip2780Enabled ? GasCostOf.TransactionEip2780 : GasCostOf.Transaction;
-        if (block.GasUsed + minIntrinsicGas > block.GasLimit) return true;
-
-        // A conforming aggregate runs to tens of thousands of entries, far past what the stack can hold.
-        bool[]? rented = il.Length > StackAllocEntries
-            ? ArrayPool<bool>.Shared.Rent(il.Length)
-            : null;
-        try
+        if (!HasRoom(block, il, spec)) return true;
+        using ArrayPoolList<int> indices = SelectCandidates(block, il, spec);
+        if (indices.Count == 0) return true;
+        using ArrayPoolListRef<Candidate> definite = new(0);
+        using ArrayPoolListRef<Candidate> possible = new(0);
+        Dictionary<AddressAsKey, AccountStruct>? accounts = null;
+        foreach (int i in indices.AsSpan())
         {
-            Span<bool> included = rented is null ? stackalloc bool[il.Length] : rented.AsSpan(0, il.Length);
-            included.Clear();
-            return IsSatisfied(block, il, included, state, spec, txValidator);
+            Transaction tx = il[i];
+            if (tx.SenderAddress is not { } sender) continue;
+            bool? fits = FitsRemainingBlockGas(tx, block, spec, unknownDimensions);
+            if (fits == false || !txValidator.IsWellFormed(tx, spec, block.GasLimit)) continue;
+            if (UInt256.MultiplyOverflow((UInt256)tx.GasLimit, tx.MaxFeePerGas, out UInt256 cost)
+                || UInt256.AddOverflow(cost, tx.Value, out cost)) continue;
+
+            Candidate candidate = new(sender, tx.Nonce, cost);
+            if (fits is null)
+                possible.Add(candidate);
+            else
+            {
+                definite.Add(candidate);
+                if (definite.Count == BatchSize || accounts is null)
+                {
+                    if (AnyAppendable(definite.AsSpan(), state, ref accounts)) return false;
+                    definite.Clear();
+                }
+            }
         }
-        finally
-        {
-            if (rented is not null) ArrayPool<bool>.Shared.Return(rented);
-        }
+
+        if (AnyAppendable(definite.AsSpan(), state, ref accounts)) return false;
+        // Read uncertain candidates last: unavailable state for one must not obscure a definite verdict.
+        return AnyAppendable(possible.AsSpan(), state, ref accounts) ? null : true;
     }
 
-    private static bool IsSatisfied(Block block, Transaction[] il, Span<bool> included, IReadOnlyStateProvider state, IReleaseSpec spec, ITxValidator txValidator)
+    internal static bool HasRoom(Block block, [NotNullWhen(true)] Transaction[]? il, IReleaseSpec spec)
     {
-        // Duplicate IL entries stay unmarked but fail the appendability check (nonce advanced).
-        Dictionary<Hash256, int> ilByHash = [with(il.Length)];
-        for (int i = 0; i < il.Length; i++)
-        {
-            Hash256? h = il[i].Hash;
-            if (h is not null) ilByHash.TryAdd(h, i);
-        }
-
-        foreach (Transaction blockTx in block.Transactions)
-        {
-            if (blockTx.Hash is not null && ilByHash.TryGetValue(blockTx.Hash, out int idx))
-                included[idx] = true;
-        }
-
-        Dictionary<AddressAsKey, AccountStruct>? senderCache = null;
-        for (int i = 0; i < il.Length; i++)
-        {
-            if (included[i]) continue;
-            // EIP-7805 excludes blob transactions from the appendability check.
-            if (il[i].SupportsBlobs) continue;
-            // The rules below judge appendability on the account nonce, which a frame transaction does not
-            // use (EIP-8369 Profile 2), so reading one through them reports an honest payload as censoring.
-            if (il[i].SupportsFrames) continue;
-            if (CouldIncludeTx(il[i], block, state, spec, txValidator, ref senderCache)) return false;
-        }
-        return true;
+        if (il is not { Length: > 0 } || !spec.InclusionListsEnabled || block.GasUsed > block.GasLimit) return false;
+        ulong minimum = spec.IsEip2780Enabled ? GasCostOf.TransactionEip2780 : GasCostOf.Transaction;
+        return minimum <= block.GasLimit - block.GasUsed;
     }
 
-    private static bool CouldIncludeTx(Transaction tx, Block block, IReadOnlyStateProvider state, IReleaseSpec spec, ITxValidator txValidator, ref Dictionary<AddressAsKey, AccountStruct>? senderCache)
+    internal static ArrayPoolList<int> SelectCandidates(Block block, Transaction[] il, IReleaseSpec spec, bool missingSendersOnly = false)
     {
-        if (tx.SenderAddress is null) return false;
-        if (!FitsRemainingBlockGas(tx, block, spec)) return false;
-        // Appendability must match normal execution, so reuse the full well-formedness check, not a subset.
-        if (!txValidator.IsWellFormed(tx, spec, block.GasLimit)) return false;
-        if (tx.MaxFeePerGas < block.BaseFeePerGas) return false;
+        // The producer tries inclusion-list entries first. Consume a matching prefix without building a hash set.
+        int start = block.MatchingInclusionListPrefix(il);
+        ArrayPoolList<int> candidates = new(0);
+        HashSet<Hash256>? omitted = null;
+        for (int i = start; i < il.Length; i++)
+        {
+            Transaction tx = il[i];
+            if ((missingSendersOnly && tx.SenderAddress is not null) || !IsCandidate(tx, block, spec)) continue;
+            if (block.Transactions.Length != 0 && tx.Hash is { } hash)
+            {
+                omitted ??= GetOmittedHashes(il.AsSpan(i), block.Transactions);
+                if (!omitted.Contains(hash)) continue;
+            }
+            candidates.Add(i);
+        }
+        return candidates;
+    }
 
-        senderCache ??= [];
-        ref AccountStruct account = ref CollectionsMarshal.GetValueRefOrAddDefault(senderCache, tx.SenderAddress, out bool cached);
-        // Cache the negative result too (default struct = balance 0, nonce 0, empty codehash).
-        if (!cached) state.TryGetAccount(tx.SenderAddress, out account);
+    private static HashSet<Hash256> GetOmittedHashes(ReadOnlySpan<Transaction> entries, Transaction[] transactions)
+    {
+        HashSet<Hash256> omitted = [with(entries.Length)];
+        foreach (Transaction tx in entries)
+            if (tx.Hash is { } hash) omitted.Add(hash);
+        foreach (Transaction tx in transactions)
+        {
+            if (omitted.Count == 0) break;
+            if (tx.Hash is { } hash) omitted.Remove(hash);
+        }
+        return omitted;
+    }
 
-        // EIP-3607: a sender with non-delegated code cannot send a tx.
-        if (account.HasCode && !state.IsDelegatedCode(account.CodeHash)) return false;
+    internal static bool IsCandidate(Transaction tx, Block block, IReleaseSpec spec) =>
+        !tx.SupportsBlobs && !tx.SupportsFrames && tx.MaxFeePerGas >= block.BaseFeePerGas
+        && tx.GasLimit <= (spec.IsEip8037Enabled ? block.GasLimit : block.GasLimit - block.GasUsed);
 
-        // Overflow-checked like TransactionProcessor.BuyGas: an adversarial MaxFeePerGas must not wrap the cost.
-        if (UInt256.MultiplyOverflow((UInt256)tx.GasLimit, tx.MaxFeePerGas, out UInt256 txCost)
-            || UInt256.AddOverflow(txCost, tx.Value, out txCost))
+    private const int BatchSize = 64;
+    private readonly record struct Candidate(Address Sender, ulong Nonce, UInt256 Cost);
+
+    private static bool AnyAppendable(ReadOnlySpan<Candidate> candidates, IReadOnlyStateProvider state, ref Dictionary<AddressAsKey, AccountStruct>? accounts)
+    {
+        while (!candidates.IsEmpty)
+        {
+            int count = Math.Min(candidates.Length, BatchSize);
+            ReadOnlySpan<Candidate> batch = candidates[..count];
+            candidates = candidates[count..];
+            if (count >= 4)
+            {
+                using ArrayPoolListRef<Address> senders = new(count);
+                foreach (ref readonly Candidate candidate in batch)
+                    if (accounts?.ContainsKey(candidate.Sender) != true) senders.Add(candidate.Sender);
+                Span<Address> unique = senders.AsSpan().SortUnique(default(AddressComparer));
+                if (unique.Length >= 4) state.PrefetchAccounts(unique);
+            }
+
+            accounts ??= [];
+            foreach (ref readonly Candidate candidate in batch)
+            {
+                ref AccountStruct account = ref CollectionsMarshal.GetValueRefOrAddDefault(accounts, candidate.Sender, out bool cached);
+                if (!cached) state.TryGetAccount(candidate.Sender, out account);
+                if (account.Nonce == candidate.Nonce && account.Balance >= candidate.Cost
+                    && (!account.HasCode || state.IsDelegatedCode(account.CodeHash))) return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool? FitsRemainingBlockGas(Transaction tx, Block block, IReleaseSpec spec, bool unknownDimensions)
+    {
+        if (!spec.IsEip8037Enabled) return true;
+        if (!Eip8037BlockGasInclusionCheck.TryGetBlockGasReservations(tx, spec, out ulong executionReservation, out ulong stateReservation))
             return false;
-
-        return account.Balance >= txCost && account.Nonce == tx.Nonce;
-    }
-
-    /// <summary>Whether an appended transaction's worst-case block gas still fits.</summary>
-    /// <remarks>EIP-8037 admits a transaction only if both its execution and its state reservation fit the
-    /// matching dimension, so measuring it against the header's max(execution, state) rejects transactions the
-    /// spec judges includable. Callers whose block carries no dimensions must not put an EIP-8037 block to this
-    /// check — the max alone under-reports censorship — which is why the engine API declines to answer instead.</remarks>
-    private static bool FitsRemainingBlockGas(Transaction tx, Block block, IReleaseSpec spec)
-    {
-        // Subtract on the block side: GasUsed <= GasLimit is invariant, so this cannot underflow the
-        // way GasLimit - tx.GasLimit would for an oversized tx.
-        if (!spec.IsEip8037Enabled) return tx.GasLimit <= block.GasLimit - block.GasUsed;
-
         (ulong execution, ulong state) = block.Header.GasUsedPerDimension ?? (block.GasUsed, block.GasUsed);
-        return Eip8037BlockGasInclusionCheck.TryGetBlockGasReservations(tx, spec, out ulong executionReservation, out ulong stateReservation)
-            && Eip8037BlockGasInclusionCheck.Validate(block.GasLimit, execution, state, executionReservation, stateReservation)
-                == Eip8037BlockGasInclusionCheck.Outcome.Ok;
-    }
+        if (Fits(execution, state)) return true;
+        // EIP-8037 records max(execution, state). The most permissive bounds each put one dimension at zero.
+        return unknownDimensions && (Fits(block.GasUsed, 0) || Fits(0, block.GasUsed)) ? null : false;
 
+        bool Fits(ulong usedExecution, ulong usedState) => Eip8037BlockGasInclusionCheck.Validate(
+            block.GasLimit, usedExecution, usedState, executionReservation, stateReservation) == Eip8037BlockGasInclusionCheck.Outcome.Ok;
+    }
 }

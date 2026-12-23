@@ -202,26 +202,17 @@ public partial class DebugRpcModuleTests
     /// Deploys a contract with <see cref="StorageRangeInitialSlots"/> slots, then adds a block whose transaction
     /// <c>i</c> adds slot <c>StorageRangeInitialSlots + 1 + i</c>.
     /// </summary>
-    private static async Task<(Address Contract, Block Block)> AddStorageRangeBlocks(TestRpcBlockchain chain)
+    private static async Task<(Address Contract, Block Block)> AddStorageRangeBlocks(TestRpcBlockchain chain, int callCount = 2)
     {
-        // Each call stores 1 at the slot given by the call value.
-        byte[] runtime = Prepare.EvmCode.PushData(1).Op(Instruction.CALLVALUE).Op(Instruction.SSTORE).STOP().Done;
-        Prepare init = Prepare.EvmCode;
-        for (int slot = 1; slot <= StorageRangeInitialSlots; slot++)
-        {
-            init.PushData(slot + 0x10).PushData(slot).Op(Instruction.SSTORE);
-        }
+        ulong nonce = chain.WorldStateManager.GlobalStateReader.GetNonce(chain.BlockTree.Head!.Header, TestItem.AddressB);
+        Address contract = ContractAddress.From(TestItem.AddressB, nonce);
+        await chain.AddBlock(BuildStorageRangeDeployment(nonce));
 
-        ulong nonce = chain.ReadOnlyState.GetNonce(TestItem.AddressA);
-        Address contract = ContractAddress.From(TestItem.AddressA, nonce);
-        await chain.AddBlock(Build.A.Transaction.WithCode(init.ForInitOf(runtime).Done).WithNonce(nonce)
-            .WithGasLimit(1_000_000).SignedAndResolved(TestItem.PrivateKeyA).TestObject);
-
-        Transaction[] calls = new Transaction[2];
+        Transaction[] calls = new Transaction[callCount];
         for (int i = 0; i < calls.Length; i++)
         {
             calls[i] = Build.A.Transaction.WithTo(contract).WithValue((UInt256)(StorageRangeInitialSlots + 1 + i)).WithNonce(nonce + 1 + (ulong)i)
-                .WithGasLimit(100_000).SignedAndResolved(TestItem.PrivateKeyA).TestObject;
+                .WithGasLimit(1_000_000).WithGasPrice(1_000_000_000).SignedAndResolved(TestItem.PrivateKeyB).TestObject;
         }
 
         Block block = await chain.AddBlock(calls);
@@ -232,6 +223,19 @@ public partial class DebugRpcModuleTests
                 Has.Count.EqualTo(StorageRangeInitialSlots + calls.Length), "precondition: every call stored a slot");
         }
         return (contract, block);
+    }
+
+    private static Transaction BuildStorageRangeDeployment(ulong nonce)
+    {
+        // Each call stores 1 at the slot given by the call value.
+        byte[] runtime = Prepare.EvmCode.PushData(1).Op(Instruction.CALLVALUE).Op(Instruction.SSTORE).Log(0, 0).STOP().Done;
+        Prepare init = Prepare.EvmCode;
+        for (int slot = 1; slot <= StorageRangeInitialSlots; slot++)
+        {
+            init.PushData(slot + 0x10).PushData(slot).Op(Instruction.SSTORE);
+        }
+        return Build.A.Transaction.WithCode(init.ForInitOf(runtime).Done).WithNonce(nonce)
+            .WithGasLimit(1_000_000).WithGasPrice(1_000_000_000).SignedAndResolved(TestItem.PrivateKeyB).TestObject;
     }
 
     private static List<(string Key, string Value)> ExpectedSlots(int initialSlots, int extraSlots)

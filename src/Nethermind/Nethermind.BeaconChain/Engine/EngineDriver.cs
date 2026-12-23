@@ -148,6 +148,7 @@ public sealed class EngineDriver(ExternalClDetector detector, ILogManager logMan
             ResultWrapper<PayloadStatusV1> result = await detector.InnerEngine.engine_newPayloadV4(payload, versionedHashes, message.ParentRoot, requests);
             TimeSpan elapsed = Stopwatch.GetElapsedTime(started);
             Interlocked.Add(ref Metrics.NewPayloadMillisecondsCount, (ulong)elapsed.TotalMilliseconds);
+            Metrics.BeaconChainNewPayloadMicros.Observe(elapsed.TotalMicroseconds);
             return (Unwrap(result.Result, result.Data, "newPayloadV4"), elapsed);
         }, body.Graffiti, payload.BlockNumber);
     }
@@ -197,13 +198,16 @@ public sealed class EngineDriver(ExternalClDetector detector, ILogManager logMan
             Task<(PayloadStatusV1 Status, TimeSpan Elapsed)> pending = Task.Run(async () =>
             {
                 using (call)
-                    return await SendForkchoiceUpdatedAsync(state);
+                {
+                    (PayloadStatusV1 Status, TimeSpan Elapsed) result = await SendForkchoiceUpdatedAsync(state);
+                    Metrics.BeaconChainForkchoiceUpdatedMicros.Observe(result.Elapsed.TotalMicroseconds);
+                    return result;
+                }
             });
             _pendingForkchoice = pending;
             _ = pending.ContinueWith(static task => _ = task.Exception, CancellationToken.None,
                 TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-            (PayloadStatusV1 status, TimeSpan elapsed) = await pending.WaitAsync(ForkchoiceTimeout);
-            return (status, elapsed);
+            return await pending.WaitAsync(ForkchoiceTimeout);
         }, blockNumber: headNumber);
     }
 
@@ -291,6 +295,7 @@ public sealed class EngineDriver(ExternalClDetector detector, ILogManager logMan
             ResultWrapper<PayloadStatusV1> result = await detector.InnerEngine.engine_newPayloadV5(converted, versionedHashes, parentBeaconBlockRoot, requests);
             TimeSpan elapsed = Stopwatch.GetElapsedTime(started);
             Interlocked.Add(ref Metrics.NewPayloadMillisecondsCount, (ulong)elapsed.TotalMilliseconds);
+            Metrics.BeaconChainNewPayloadMicros.Observe(elapsed.TotalMicroseconds);
             return (Unwrap(result.Result, result.Data, "newPayloadV5"), elapsed);
         }, blockNumber: converted.BlockNumber);
     }

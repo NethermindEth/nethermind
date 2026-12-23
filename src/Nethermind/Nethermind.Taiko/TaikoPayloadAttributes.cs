@@ -139,6 +139,11 @@ public class TaikoPayloadAttributes : PayloadAttributes
             error = "BlockMetadata.ExtraData is required";
             return PayloadAttributesValidationResult.InvalidPayloadAttributes;
         }
+        if (GetWithdrawalsCountError(Withdrawals) is { } withdrawalsCountError)
+        {
+            error = withdrawalsCountError;
+            return PayloadAttributesValidationResult.InvalidPayloadAttributes;
+        }
 
         // Taiko always uses V2 engine API payloads regardless of the active EVM fork
         // (Cancun/Prague/Osaka). Skip the base fork-version check which would reject

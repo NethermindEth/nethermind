@@ -16,21 +16,29 @@ namespace Nethermind.State.OverridableEnv;
 public class OverridableEnvFactory(IWorldStateManager worldStateManager, ILifetimeScope parentLifetimeScope, ISpecProvider specProvider, IPrefixStateSeedSource? prefixSeeds = null)
     : IOverridableEnvFactory, ITraceEnvFactory
 {
-    public IOverridableEnv Create() => Create(readOverlay: null);
+    public IOverridableEnv Create() => Create(readOverlay: null, merkleizeOverrides: true);
 
-    public IOverridableEnv CreateForTracing() => Create(prefixSeeds is { Enabled: true } ? new StateReadOverlaySlot() : null);
+    public IOverridableEnv CreateForTracing() => Create(prefixSeeds is { Enabled: true } ? new StateReadOverlaySlot() : null, merkleizeOverrides: false);
 
-    private IOverridableEnv Create(StateReadOverlaySlot? readOverlay)
+    private IOverridableEnv Create(StateReadOverlaySlot? readOverlay, bool merkleizeOverrides)
     {
-        IOverridableWorldScope overridableScope = worldStateManager.CreateOverridableWorldScope();
-        IWorldStateScopeProvider scopeProvider = readOverlay is null
-            ? overridableScope.WorldState
-            : new OverlaidScopeProvider(overridableScope.WorldState, readOverlay);
+        bool hasScopedWorld = parentLifetimeScope.IsRegistered<IOverridableWorldScope>();
 
-        ILifetimeScope childLifetimeScope = parentLifetimeScope.BeginLifetimeScope((builder) =>
+        ILifetimeScope childLifetimeScope = parentLifetimeScope.BeginLifetimeScope(builder =>
         {
+            if (!hasScopedWorld)
+                builder.AddScoped<IOverridableWorldScope>(_ => worldStateManager.CreateOverridableWorldScope());
+
+            builder.Register(context =>
+                {
+                    IWorldStateScopeProvider worldState = context.Resolve<IOverridableWorldScope>().WorldState;
+                    return readOverlay is null ? worldState : new OverlaidScopeProvider(worldState, readOverlay);
+                })
+                .As<IWorldStateScopeProvider>()
+                .InstancePerLifetimeScope()
+                .ExternallyOwned();
+
             builder
-                .AddSingleton<IWorldStateScopeProvider>(scopeProvider)
                 .AddScoped<CodeOverrideStore>()
                 .AddDecorator<ICodeInfoRepository, OverridableCodeInfoRepository>()
                 .AddScoped<IOverridableCodeInfoRepository, ICodeInfoRepository>((codeInfoRepo) =>
@@ -38,8 +46,16 @@ public class OverridableEnvFactory(IWorldStateManager worldStateManager, ILifeti
                     ?? throw new InvalidOperationException($"{nameof(ICodeInfoRepository)} must be decorated by {nameof(OverridableCodeInfoRepository)}."));
         });
 
-        OverridableSpecProvider overridableSpecProvider = new(specProvider);
-        return new OverridableEnv(overridableScope, childLifetimeScope, specProvider, overridableSpecProvider, readOverlay);
+        try
+        {
+            IOverridableWorldScope overridableScope = childLifetimeScope.Resolve<IOverridableWorldScope>();
+            return new OverridableEnv(overridableScope, childLifetimeScope, specProvider, new OverridableSpecProvider(specProvider), readOverlay, merkleizeOverrides);
+        }
+        catch
+        {
+            childLifetimeScope.Dispose();
+            throw;
+        }
     }
 
     private class OverridableEnv(
@@ -47,10 +63,13 @@ public class OverridableEnvFactory(IWorldStateManager worldStateManager, ILifeti
         ILifetimeScope childLifetimeScope,
         ISpecProvider specProvider,
         OverridableSpecProvider overridableSpecProvider,
-        StateReadOverlaySlot? readOverlay
+        StateReadOverlaySlot? readOverlay,
+        bool merkleizeOverrides
     ) : Module, IOverridableEnv, IDisposable
     {
         private IDisposable? _worldScopeCloser;
+        // Set by a completed Reset, so TryOpen skips resetting an env its last scope already reset.
+        private bool _isClean = true;
         private readonly IOverridableCodeInfoRepository _codeInfoRepository = childLifetimeScope.Resolve<IOverridableCodeInfoRepository>();
         private readonly CodeOverrideStore _codeOverrides = childLifetimeScope.Resolve<CodeOverrideStore>();
         private readonly IWorldState _worldState = childLifetimeScope.Resolve<IWorldState>();
@@ -71,13 +90,11 @@ public class OverridableEnvFactory(IWorldStateManager worldStateManager, ILifeti
                 {
                     blockOverride?.ApplyOverrides(header);
 
-                    // Commit the override on top of the base state, tagged at the (possibly overridden) block number,
-                    // so downstream reads and the EVM block context resolve it there. A block override with no state
-                    // override still commits the unchanged state at the overridden number.
-                    if (stateOverride is not null || blockOverride is not null)
+                    // Root-based readers also need the unchanged state at an overridden block number.
+                    if (stateOverride is not null || (merkleizeOverrides && blockOverride is not null))
                     {
-                        _worldState.ApplyStateOverrides(_codeInfoRepository, stateOverride, specProvider.GetSpec(header), header.Number);
-                        header.StateRoot = _worldState.StateRoot;
+                        _worldState.ApplyStateOverrides(_codeInfoRepository, stateOverride, specProvider.GetSpec(header), header.Number, merkleizeOverrides);
+                        if (merkleizeOverrides) header.StateRoot = _worldState.StateRoot;
                     }
                 }
 
@@ -104,7 +121,7 @@ public class OverridableEnvFactory(IWorldStateManager worldStateManager, ILifeti
                 // Committed on top of the parent state at the target's height, where the target's own commit lands too.
                 if (stateOverride is not null)
                 {
-                    _worldState.ApplyStateOverrides(_codeInfoRepository, stateOverride, specProvider.GetSpec(targetBlock), targetBlock.Number);
+                    _worldState.ApplyStateOverrides(_codeInfoRepository, stateOverride, specProvider.GetSpec(targetBlock), targetBlock.Number, merkleizeOverrides);
                 }
 
                 scope = new Scope(this);
@@ -121,7 +138,8 @@ public class OverridableEnvFactory(IWorldStateManager worldStateManager, ILifeti
         {
             if (_worldScopeCloser is not null) throw new InvalidOperationException("Previous overridable world scope was not closed");
 
-            Reset();
+            if (!_isClean) Reset();
+            _isClean = false;
 
             if (specOverride is not null)
                 overridableSpecProvider.SetOverride(specOverride);
@@ -146,6 +164,7 @@ public class OverridableEnvFactory(IWorldStateManager worldStateManager, ILifeti
             _worldScopeCloser?.Dispose();
             _worldScopeCloser = null;
             overridableScope.ResetOverrides();
+            _isClean = true;
         }
 
         protected override void Load(ContainerBuilder builder)

@@ -11,10 +11,12 @@ using Nethermind.Logging;
 using Nethermind.Network.Contract.Messages;
 using Nethermind.Network.Contract.P2P;
 using Nethermind.Network.P2P.Messages;
+using Nethermind.Network.P2P.Utils;
 using Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages;
 using Nethermind.Network.P2P.Subprotocols.Eth.V64;
 using Nethermind.Network.P2P.Subprotocols.Eth.V65.Messages;
 using Nethermind.Network.Rlpx;
+using Nethermind.Serialization.Rlp;
 using Nethermind.Stats;
 using Nethermind.Synchronization;
 using Nethermind.TxPool;
@@ -41,15 +43,34 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V65
         IGossipPolicy gossipPolicy,
         IForkInfo forkInfo,
         ILogManager logManager,
-        ITxGossipPolicy? transactionsGossipPolicy = null)
-        : Eth64ProtocolHandler(session, serializer, nodeStatsManager, syncServer, backgroundTaskScheduler, txPool, gossipPolicy, forkInfo, logManager, transactionsGossipPolicy),
-          IBatchMessageHandler<PooledTransactionRequestMessage, ValueHash256>
+        ITxGossipPolicy? transactionsGossipPolicy = null,
+        TimeProvider? timeProvider = null)
+        : Eth64ProtocolHandler(session, serializer, nodeStatsManager, syncServer, backgroundTaskScheduler, txPool, gossipPolicy, forkInfo, logManager, transactionsGossipPolicy, timeProvider),
+          IGenerationAwareBatchMessageHandler<PooledTransactionRequestMessage, ValueHash256>
     {
+        /// <summary>Signature kept for handlers built against the earlier contract; uses the system clock.</summary>
+        public Eth65ProtocolHandler(
+            ISession session,
+            IMessageSerializationService serializer,
+            INodeStatsManager nodeStatsManager,
+            ISyncServer syncServer,
+            IBackgroundTaskScheduler backgroundTaskScheduler,
+            ITxPool txPool,
+            IGossipPolicy gossipPolicy,
+            IForkInfo forkInfo,
+            ILogManager logManager,
+            ITxGossipPolicy? transactionsGossipPolicy)
+            : this(session, serializer, nodeStatsManager, syncServer, backgroundTaskScheduler, txPool, gossipPolicy, forkInfo, logManager,
+                transactionsGossipPolicy, TimeProvider.System)
+        {
+        }
+
         public override string Name => "eth65";
 
         public override byte ProtocolVersion => EthVersions.Eth65;
 
         private const int MaxNumberOfTxsInOneMsg = 256;
+        private LegacyResponseCredits? _legacyResponseCredits;
         private static readonly ObjectPool<HashSet<ValueHash256>> ResponseHashesPool =
             new DefaultObjectPool<HashSet<ValueHash256>>(new ResponseHashesPolicy(), maximumRetained: 16);
 
@@ -93,15 +114,22 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V65
 
                     return true;
                 case Eth65MessageCode.GetPooledTransactions:
-                    HandleInBackground<GetPooledTransactionsMessage>(message, Handle);
+                    HandleServingInBackground<GetPooledTransactionsMessage>(message, Handle);
                     return true;
                 case Eth65MessageCode.PooledTransactions:
                     if (CanReceiveTransactions)
                     {
-                        if (!TryDeserializeTransactions(message, out PooledTransactionsMessage pooledTxMsg, static txMessage => txMessage, pooledResponse: true))
+                        if (!TryDeserializeTransactions(message, out PooledTransactionsMessage? pooledTxMsg, static txMessage => txMessage, pooledResponse: true))
+                        {
+                            _legacyResponseCredits?.Consume();
                             return true;
+                        }
+                        PeerWorkQuota.Reservation? replyReservation = null;
+                        PooledTransactionRequests.ResponseContext? context = null;
+                        bool solicited = _legacyResponseCredits?.TryClaim(pooledTxMsg.Transactions.AsSpan(), out replyReservation, out context) == true;
+                        using PeerWorkQuota.Reservation? reservation = replyReservation;
                         ReportIn(pooledTxMsg, size);
-                        HandlePooledTransactions(pooledTxMsg);
+                        HandlePooledTransactions(pooledTxMsg, solicited, reservation, context);
                     }
                     else
                     {
@@ -139,7 +167,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V65
         internal ValueTask<PooledTransactionsMessage> FulfillPooledTransactionsRequest(GetPooledTransactionsMessage msg, CancellationToken cancellationToken)
         {
             int maxResponseCount = Math.Min(msg.Hashes.Count, MaxNumberOfTxsInOneMsg);
-            ArrayPoolList<Transaction> txsToSend = [with(maxResponseCount)];
+            ArrayPoolList<MempoolTransaction> txsToSend = [with(maxResponseCount)];
             ArrayPoolList<PooledTransactionsMessage.EncodedTransaction>? encodedTxsToSend = null;
 
             // Once a response is non-empty, enforce the eth spec's 256-hash soft limit. If the
@@ -167,14 +195,13 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V65
                     }
 
                     int txSize;
-                    Transaction? responseTx = null;
+                    MempoolTransaction? responseTx = null;
                     if (TryGetEncodedPooledTransactionToServe(hash, out IOwnedReadOnlyList<byte>? encodedTx, out bool unservable))
                     {
                         txSize = encodedTx.Count;
                     }
-                    else if (!unservable && TryGetPooledTransactionToServe(hash, out Transaction tx) && CanServePooledTransaction(tx))
+                    else if (!unservable && TryGetPooledTransactionToServe(hash, out responseTx) && CanServePooledTransaction(responseTx))
                     {
-                        responseTx = PreparePooledTransactionForResponse(tx);
                         txSize = responseTx.GetLength();
                     }
                     else
@@ -223,20 +250,20 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V65
         /// Not called for a transaction that <see cref="TryGetEncodedPooledTransactionToServe"/> serves. An override that
         /// rejects such a transaction must also override that method.
         /// </remarks>
-        protected virtual bool CanServePooledTransaction(Transaction tx) => true;
+        protected virtual bool CanServePooledTransaction(MempoolTransaction tx) => true;
 
         /// <summary>
         /// Gets the representation of a pooled transaction that this protocol version can serve.
         /// </summary>
-        protected virtual bool TryGetPooledTransactionToServe(in ValueHash256 hash, [NotNullWhen(true)] out Transaction? tx)
-            => _txPool.TryGetPendingTransaction(hash, out tx);
+        protected virtual bool TryGetPooledTransactionToServe(in ValueHash256 hash, [NotNullWhen(true)] out MempoolTransaction? tx)
+            => _txPool.TryGetPendingTransactionByFullHash(hash, out tx) || _txPool.TryGetPendingTransaction(hash, out tx);
 
         /// <summary>Gets the network encoding of a pooled transaction that is served without decoding it.</summary>
         /// <remarks>
         /// Tried before <see cref="TryGetPooledTransactionToServe"/>, which serves the transaction when this misses and
         /// <paramref name="unservable"/> is <see langword="false"/>. The encoding is served as it is:
-        /// <see cref="CanServePooledTransaction"/> and <see cref="PreparePooledTransactionForResponse"/> do not see it, so
-        /// a version that overrides either of them must also override this method. This version serves no encodings.
+        /// <see cref="CanServePooledTransaction"/> does not see it, so a version that overrides it must also override this
+        /// method. This version serves no encodings.
         /// </remarks>
         /// <param name="encodedTx">The encoding without the typed envelope. The caller disposes it.</param>
         /// <param name="unservable">Whether the transaction is not served at all, so it is not looked up again.</param>
@@ -247,16 +274,9 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V65
             return false;
         }
 
-        /// <summary>Gets the transaction that the response carries for a pooled transaction.</summary>
-        /// <remarks>
-        /// Not called for a transaction that <see cref="TryGetEncodedPooledTransactionToServe"/> serves. An override that
-        /// changes such a transaction must also override that method.
-        /// </remarks>
-        protected virtual Transaction PreparePooledTransactionForResponse(Transaction tx) => tx;
-
         /// <summary>Builds the response to a <see cref="GetPooledTransactionsMessage"/>.</summary>
         /// <remarks>Overridden by protocol versions that carry the response on a different message code.</remarks>
-        protected virtual PooledTransactionsMessage CreatePooledTransactionsMessage(IOwnedReadOnlyList<Transaction> transactions) => new(transactions);
+        protected virtual PooledTransactionsMessage CreatePooledTransactionsMessage(IOwnedReadOnlyList<MempoolTransaction> transactions) => new(transactions);
 
         /// <summary>Builds a transaction hash announcement.</summary>
         /// <inheritdoc cref="CreatePooledTransactionsMessage" path="/remarks"/>
@@ -284,7 +304,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V65
 
                 if (tx.Hash is not null)
                 {
-                    hashes.Add(tx.Hash);
+                    hashes.Add(FrameTxHash.GetFullHash(tx));
                     TxPool.Metrics.PendingTransactionsHashesSent++;
                 }
             }
@@ -299,16 +319,146 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V65
             }
         }
 
-        private protected void SendPooledTransactionRequest<TMessage>(IOwnedReadOnlyList<ValueHash256> hashes)
+        private protected bool SendPooledTransactionRequest<TMessage>(
+            IOwnedReadOnlyList<ValueHash256> hashes,
+            bool reportUndelivered = true,
+            ReadOnlySpan<long> requestGenerations = default)
             where TMessage : P2PMessage, INew<IOwnedReadOnlyList<ValueHash256>, TMessage>
         {
-            ReportPooledTransactionRequest(hashes.AsSpan());
+            if (!requestGenerations.IsEmpty && requestGenerations.Length != hashes.Count)
+            {
+                hashes.Dispose();
+                throw new ArgumentException("Hash and request-generation counts must match.", nameof(requestGenerations));
+            }
+
             TMessage message = TMessage.New(hashes);
-            TrackPooledTransactionRequest(message);
-            Send(message);
+            if (!BackgroundTaskScheduler.TryReservePooledReply(out PeerWorkQuota.Reservation? replyReservation))
+            {
+                ExpirePooledTransactionRequests();
+                if (!BackgroundTaskScheduler.TryReservePooledReply(out replyReservation))
+                {
+                    DeferUnsentPooledRequests(hashes.AsSpan());
+                    message.Dispose();
+                    return false;
+                }
+            }
+            using PeerWorkQuota.Reservation replyLease = replyReservation;
+            using ArrayPoolListRef<ValueHash256> retryHashes = new(hashes.AsSpan());
+            if (message is not GetPooledTransactionsMessage)
+            {
+                if (!TryTrackPooledTransactionRequest(message, replyLease, reportUndelivered, requestGenerations, out RetryRequestConfirmation? confirmation))
+                {
+                    CompleteRequest(confirmation, false);
+                    DeferUnsentPooledRequests(hashes.AsSpan());
+                    message.Dispose();
+                    return false;
+                }
+                bool modernSent = false;
+                try
+                {
+                    ReportPooledTransactionRequest(hashes.AsSpan());
+                    modernSent = SendAndGetSize(message) > 0 && !Session.IsClosing;
+                    if (modernSent) ConfirmPooledTransactionRequestSent(message);
+                }
+                finally
+                {
+                    CompleteRequest(confirmation, modernSent);
+                    if (!modernSent)
+                    {
+                        CancelPooledTransactionRequest(message);
+                        DeferUnsentPooledRequests(retryHashes.AsSpan());
+                        IgnorePooledTransactionResponse();
+                    }
+                }
+                return modernSent;
+            }
+
+            LegacyResponseCredits credits = LegacyCredits;
+            using ArrayPoolList<RetryRequestToken<ValueHash256>> tokens = CaptureRequestTokens(hashes.AsSpan());
+            RetryRequestConfirmation? legacyConfirmation = GetRequestConfirmation(tokens);
+            LinkedListNode<long>? reservation = Session.IsClosing ? null : credits.Reserve(replyLease, hashes.AsSpan(), tokens.AsSpan());
+            if (reservation is null)
+            {
+                CompleteRequest(legacyConfirmation, false);
+                DeferUnsentPooledRequests(hashes.AsSpan());
+                message.Dispose();
+                return false;
+            }
+            bool sent = false;
+            try
+            {
+                ReportPooledTransactionRequest(hashes.AsSpan());
+                sent = SendAndGetSize(message) > 0 && !Session.IsClosing;
+            }
+            finally
+            {
+                CompleteRequest(legacyConfirmation, sent);
+                if (!sent)
+                {
+                    credits.Cancel(reservation);
+                    DeferUnsentPooledRequests(retryHashes.AsSpan());
+                    IgnorePooledTransactionResponse();
+                }
+            }
+            return sent;
         }
 
-        private protected virtual void TrackPooledTransactionRequest(P2PMessage message) { }
+        private void DeferUnsentPooledRequests(ReadOnlySpan<ValueHash256> hashes)
+        {
+            if (Session.IsClosing) return;
+            foreach (ref readonly ValueHash256 hash in hashes) _txPool.TryDeferTransactionRequest(in hash, this);
+        }
+
+        private protected static bool MatchesPooledTransactionRequest(ReadOnlySpan<MempoolTransaction> transactions, ReadOnlySpan<ValueHash256> requestedHashes)
+        {
+            int requestedIndex = 0;
+            for (int i = 0; i < transactions.Length; i++)
+            {
+                if (transactions[i].Hash is null)
+                {
+                    return false;
+                }
+
+                ValueHash256 fullHash = FrameTxHash.GetFullHash(transactions[i].Transaction).ValueHash256;
+                while (requestedIndex < requestedHashes.Length && requestedHashes[requestedIndex] != fullHash)
+                {
+                    requestedIndex++;
+                }
+
+                if (requestedIndex == requestedHashes.Length)
+                {
+                    return false;
+                }
+
+                requestedIndex++;
+            }
+
+            return true;
+        }
+
+        private protected virtual void ExpirePooledTransactionRequests() => Volatile.Read(ref _legacyResponseCredits)?.ExpirePending();
+
+        /// <param name="reportUndelivered">Whether a response that leaves out requested transactions reports them to the pool.</param>
+        /// <param name="requestGenerations">The retry-attempt generation of each requested hash, or empty when untracked.</param>
+        private protected virtual bool TryTrackPooledTransactionRequest(P2PMessage message, PeerWorkQuota.Reservation reservation,
+            bool reportUndelivered, ReadOnlySpan<long> requestGenerations, out RetryRequestConfirmation? confirmation)
+        {
+            confirmation = null;
+            return false;
+        }
+
+        private protected virtual void ConfirmPooledTransactionRequestSent(P2PMessage message) { }
+
+        private protected virtual void CancelPooledTransactionRequest(P2PMessage message) { }
+
+        private LegacyResponseCredits LegacyCredits => LazyInitializer.EnsureInitialized(ref _legacyResponseCredits,
+            () => new(BackgroundTaskScheduler.TimeProvider));
+
+        protected override void OnDisposed()
+        {
+            LegacyCredits.Dispose();
+            base.OnDisposed();
+        }
 
         protected void RequestPooledTransactions<TMessage>(IOwnedReadOnlyList<Hash256> hashes, bool registerForRetry = true)
             where TMessage : P2PMessage, INew<IOwnedReadOnlyList<ValueHash256>, TMessage>
@@ -326,35 +476,54 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V65
             long startTime = Stopwatch.GetTimestamp();
             TxPool.Metrics.PendingTransactionsHashesReceived += hashesSpan.Length;
 
-            for (int start = 0; start < hashesSpan.Length; start += MaxNumberOfTxsInOneMsg)
+            ArrayPoolListRef<long> requestGenerations = new(0);
+            try
             {
-                int count = Math.Min(MaxNumberOfTxsInOneMsg, hashesSpan.Length - start);
-                ArrayPoolList<ValueHash256> newTxHashes = AddMarkUnknownHashes(hashesSpan.Slice(start, count), registerForRetry);
-                if (newTxHashes.Count is 0)
+                for (int start = 0; start < hashesSpan.Length; start += MaxNumberOfTxsInOneMsg)
                 {
-                    newTxHashes.Dispose();
+                    int count = Math.Min(MaxNumberOfTxsInOneMsg, hashesSpan.Length - start);
+                    requestGenerations.Clear();
+                    ArrayPoolList<ValueHash256> newTxHashes = AddMarkUnknownHashes(hashesSpan.Slice(start, count), registerForRetry, ref requestGenerations);
+                    if (newTxHashes.Count is 0)
+                    {
+                        newTxHashes.Dispose();
+                    }
+                    else
+                    {
+                        SendPooledTransactionRequest<TMessage>(newTxHashes, requestGenerations: requestGenerations.AsSpan());
+                    }
                 }
-                else
-                {
-                    SendPooledTransactionRequest<TMessage>(newTxHashes);
-                }
+            }
+            finally
+            {
+                requestGenerations.Dispose();
             }
 
             if (Logger.IsTrace) Logger.Trace($"OUT {Counter:D5} {nameof(NewPooledTransactionHashesMessage)} to {Node?.ToString("c"):hide} " +
                                              $"in {Stopwatch.GetElapsedTime(startTime).TotalMilliseconds:N0}ms");
         }
 
-        private ArrayPoolList<ValueHash256> AddMarkUnknownHashes(ReadOnlySpan<ValueHash256> hashes, bool registerForRetry)
+        private ArrayPoolList<ValueHash256> AddMarkUnknownHashes(
+            ReadOnlySpan<ValueHash256> hashes,
+            bool registerForRetry,
+            ref ArrayPoolListRef<long> requestGenerations)
         {
             ArrayPoolList<ValueHash256> discoveredTxHashesAndSizes = [with(hashes.Length)];
 
             for (int i = 0; i < hashes.Length; i++)
             {
                 ref readonly ValueHash256 hash = ref hashes[i];
+                long requestGeneration = 0;
                 if (!_txPool.IsKnown(in hash)
-                    && (!registerForRetry || _txPool.NotifyAboutTx(in hash, this) is AnnounceResult.RequestRequired))
+                    && (!registerForRetry || _txPool.NotifyAboutTx(in hash, this, out requestGeneration) is AnnounceResult.RequestRequired))
                 {
                     discoveredTxHashesAndSizes.Add(hash);
+                    if (registerForRetry)
+                    {
+                        // Rent on the first unknown hash, at full chunk size, so all-known chunks rent nothing and no chunk regrows.
+                        if (requestGenerations.Capacity == 0) requestGenerations = new(hashes.Length);
+                        requestGenerations.Add(requestGeneration);
+                    }
                 }
             }
 
@@ -366,6 +535,51 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V65
 
         public virtual void HandleMessages(ReadOnlySpan<ValueHash256> txHashes) =>
             HandleMessages<GetPooledTransactionsMessage>(txHashes);
+
+        public void HandleMessages(ReadOnlySpan<ValueHash256> txHashes, ReadOnlySpan<long> requestGenerations)
+        {
+            if (txHashes.Length != requestGenerations.Length)
+            {
+                throw new ArgumentException("Hash and request-generation counts must match.", nameof(requestGenerations));
+            }
+
+            HandleMessagesWithGenerations(txHashes, requestGenerations);
+        }
+
+        protected virtual void HandleMessagesWithGenerations(ReadOnlySpan<ValueHash256> txHashes, ReadOnlySpan<long> requestGenerations)
+            => HandleMessagesWithGenerations<GetPooledTransactionsMessage>(txHashes, requestGenerations);
+
+        protected void HandleMessagesWithGenerations<TMessage>(ReadOnlySpan<ValueHash256> txHashes, ReadOnlySpan<long> requestGenerations)
+            where TMessage : P2PMessage, INew<IOwnedReadOnlyList<ValueHash256>, TMessage>
+        {
+            AddNotifiedTransactions(txHashes);
+            TxPool.Metrics.PendingTransactionsHashesReceived += txHashes.Length;
+
+            for (int start = 0; start < txHashes.Length; start += MaxNumberOfTxsInOneMsg)
+            {
+                int count = Math.Min(MaxNumberOfTxsInOneMsg, txHashes.Length - start);
+                ArrayPoolList<ValueHash256> request = [with(count)];
+                using ArrayPoolList<long> generations = [with(count)];
+                for (int i = 0; i < count; i++)
+                {
+                    ref readonly ValueHash256 hash = ref txHashes[start + i];
+                    if (!_txPool.IsKnown(in hash))
+                    {
+                        request.Add(hash);
+                        generations.Add(requestGenerations[start + i]);
+                    }
+                }
+
+                if (request.Count > 0)
+                {
+                    SendPooledTransactionRequest<TMessage>(request, requestGenerations: generations.AsSpan());
+                }
+                else
+                {
+                    request.Dispose();
+                }
+            }
+        }
 
         protected void HandleMessages<TMessage>(ReadOnlySpan<ValueHash256> txHashes)
             where TMessage : P2PMessage, INew<IOwnedReadOnlyList<ValueHash256>, TMessage>

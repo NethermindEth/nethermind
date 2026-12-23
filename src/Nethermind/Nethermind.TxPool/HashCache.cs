@@ -24,7 +24,6 @@ namespace Nethermind.TxPool
     internal class HashCache(int longTermCapacity)
     {
         private const int SafeCapacity = 1024 * 16;
-        private const int InvalidBlobProofsCapacity = 1024;
         private const int NonceGapsCapacity = 1024;
         private const int HashesPerNonceGap = 4;
 
@@ -34,12 +33,6 @@ namespace Nethermind.TxPool
         private readonly AssociativeKeyCache<ValueHash256> _currentBlockCache = new(
             SafeCapacity);
 
-        // Current-block hashes rejected for their sidecar (InvalidBlobProofs, or Invalid with
-        // TxFilteringState.SidecarRejected): the hash does not cover the sidecar, so only these may be
-        // forgotten for another copy to be judged.
-        private readonly AssociativeKeyCache<ValueHash256> _invalidBlobProofsCache = new(
-            InvalidBlobProofsCapacity);
-
         private readonly Lock _nonceGapsLock = new();
         private readonly ClockCache<(AddressAsKey Sender, ulong Nonce), List<Hash256>> _nonceGaps = new(NonceGapsCapacity);
 
@@ -47,6 +40,8 @@ namespace Nethermind.TxPool
 
         public bool Get(in ValueHash256 hash) =>
             _currentBlockCache.GetNoRefresh(in hash) || _longTermCache.Get(in hash);
+
+        public bool GetLongTerm(in ValueHash256 hash) => _longTermCache.Get(in hash);
 
         public void SetLongTerm(Hash256 hash)
         {
@@ -68,15 +63,7 @@ namespace Nethermind.TxPool
 
         public void DeleteFromCurrentBlock(Hash256 hash) => DeleteFromCurrentBlock(in hash.ValueHash256);
 
-        public void DeleteFromCurrentBlock(in ValueHash256 hash)
-        {
-            _invalidBlobProofsCache.Delete(in hash);
-            _currentBlockCache.Delete(in hash);
-        }
-
-        public void SetInvalidBlobProofs(Hash256 hash) => _invalidBlobProofsCache.Set(in hash.ValueHash256);
-
-        public bool HasInvalidBlobProofs(in ValueHash256 hash) => _invalidBlobProofsCache.GetNoRefresh(in hash);
+        public void DeleteFromCurrentBlock(in ValueHash256 hash) => _currentBlockCache.Delete(in hash);
 
         public void SetNonceGap(Address sender, ulong predecessorNonce, Hash256 hash)
         {
@@ -110,17 +97,6 @@ namespace Nethermind.TxPool
             lock (_nonceGapsLock) _nonceGaps.Clear();
         }
 
-        /// <summary>
-        /// Deletes <paramref name="hash"/> from the current block cache only when it was rejected for its sidecar.
-        /// </summary>
-        public bool TryDeleteInvalidBlobProofs(Hash256 hash)
-        {
-            ref readonly ValueHash256 valueHash = ref hash.ValueHash256;
-            if (!_invalidBlobProofsCache.Delete(in valueHash)) return false;
-            _currentBlockCache.Delete(in valueHash);
-            return true;
-        }
-
         public void Delete(Hash256 hash)
         {
             ref readonly ValueHash256 valueHash = ref hash.ValueHash256;
@@ -131,7 +107,6 @@ namespace Nethermind.TxPool
         public void ClearCurrentBlockCache()
         {
             ClearNonceGaps();
-            _invalidBlobProofsCache.Clear();
             _currentBlockCache.Clear();
         }
 
@@ -142,7 +117,6 @@ namespace Nethermind.TxPool
         {
             _longTermCache.Clear();
             ClearNonceGaps();
-            _invalidBlobProofsCache.Clear();
             _currentBlockCache.Clear();
         }
     }

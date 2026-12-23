@@ -24,15 +24,11 @@ namespace Nethermind.Synchronization.ParallelSync
         /// </summary>
         FastBlocks = 4,
         /// <summary>
-        /// A standard fast sync mode before the peers head - 32 (threshold). It happens after the fast blocks finishes to download from pivot downwards. By default the pivot for fast blocks is 0 so the fast blocks finish immediately.
-        /// </summary>
-        FastSync = 8,
-        /// <summary>
-        /// This is the stage of the fast sync when all the trie nodes are downloaded. The node can keep switching between StateNodes and FastSync while it has to catch up with the Head - 32 due to peers not returning old trie nodes.
+        /// The state at or after the pivot is not available yet and has to be downloaded. The download itself waits until <see cref="Full"/> brings the headers close enough to the head, as peers do not return old trie nodes.
         /// </summary>
         StateNodes = 16,
         /// <summary>
-        /// This is either a standard full archive sync from genesis or full sync after StateNodes finish.
+        /// Downloads blocks forward towards the head. Together with <see cref="StateNodes"/> the blocks are only inserted, up to the peers head - 32 (threshold), otherwise they are processed.
         /// </summary>
         Full = 32,
         /// <summary>
@@ -64,7 +60,7 @@ namespace Nethermind.Synchronization.ParallelSync
         /// </summary>
         UpdatingPivot = 8192,
 
-        All = WaitingForBlock | Disconnected | FastBlocks | FastSync | StateNodes | Full | DbLoad |
+        All = WaitingForBlock | Disconnected | FastBlocks | StateNodes | Full | DbLoad |
               FastHeaders | FastBodies | FastReceipts | FastBlockAccessLists | BeaconHeaders | UpdatingPivot
     }
 
@@ -84,7 +80,6 @@ namespace Nethermind.Synchronization.ParallelSync
         public static bool HaveNotSyncedBodiesYet(this SyncMode syncMode) =>
             syncMode.HasFlag(SyncMode.FastHeaders) ||
             syncMode.HasFlag(SyncMode.FastBodies) ||
-            syncMode.HasFlag(SyncMode.FastSync) ||
             syncMode.HasFlag(SyncMode.StateNodes) ||
             syncMode.HasFlag(SyncMode.BeaconHeaders) ||
             syncMode.HasFlag(SyncMode.UpdatingPivot);
@@ -93,7 +88,6 @@ namespace Nethermind.Synchronization.ParallelSync
             syncMode.HasFlag(SyncMode.FastHeaders) ||
             syncMode.HasFlag(SyncMode.FastBodies) ||
             syncMode.HasFlag(SyncMode.FastReceipts) ||
-            syncMode.HasFlag(SyncMode.FastSync) ||
             syncMode.HasFlag(SyncMode.StateNodes) ||
             syncMode.HasFlag(SyncMode.BeaconHeaders) ||
             syncMode.HasFlag(SyncMode.UpdatingPivot);
@@ -101,7 +95,6 @@ namespace Nethermind.Synchronization.ParallelSync
         public static bool HaveNotSyncedBlockAccessListsYet(this SyncMode syncMode) =>
             syncMode.HasFlag(SyncMode.FastHeaders) ||
             syncMode.HasFlag(SyncMode.FastBlockAccessLists) ||
-            syncMode.HasFlag(SyncMode.FastSync) ||
             syncMode.HasFlag(SyncMode.StateNodes) ||
             syncMode.HasFlag(SyncMode.BeaconHeaders) ||
             syncMode.HasFlag(SyncMode.UpdatingPivot);
@@ -112,7 +105,6 @@ namespace Nethermind.Synchronization.ParallelSync
             syncMode.HasFlag(SyncMode.UpdatingPivot);
 
         public static bool HaveNotSyncedStateYet(this SyncMode syncMode) =>
-            syncMode.HasFlag(SyncMode.FastSync) ||
             syncMode.HasFlag(SyncMode.StateNodes) ||
             syncMode.HasFlag(SyncMode.UpdatingPivot);
 

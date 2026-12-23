@@ -585,7 +585,7 @@ internal sealed class McpTransactionTools(
                     entries.Add(new JsonObject
                     {
                         ["chainId"] = tuple.ChainId.ToString(),
-                        ["delegateTo"] = McpEthHelpers.Checksum(tuple.Address),
+                        ["delegateTo"] = McpEthHelpers.Checksum(tuple.Address!),
                         ["revokes"] = tuple.Address == Address.Zero,
                         ["nonce"] = tuple.Nonce
                     });
@@ -694,8 +694,9 @@ internal sealed class McpTransactionTools(
 
         // The native tracer runs on its own task, which the answer stops waiting for after the trace budget and then cancels;
         // an abandoned trace keeps its debug module and the call's concurrency slot until it stops and stays tracked for shutdown.
+
         using CancellationTokenSource wait = CancellationTokenSource.CreateLinkedTokenSource(token);
-        Task<(bool Available, TraceFacts? Facts, IResultWrapper? Failure)> trace = Task.Run(() => RunTraceAsync(context.Hash, wait.Token), CancellationToken.None);
+        Task<(bool Available, TraceFacts? Facts, IResultWrapper? Failure)> trace = Task.Run(() => RunTraceAsync(context.Hash, context.Request, wait.Token), CancellationToken.None);
         try
         {
             Task finished = await Task.WhenAny(trace, Task.Delay(traceTimeout, wait.Token));
@@ -730,7 +731,7 @@ internal sealed class McpTransactionTools(
         }
     }
 
-    private async Task<(bool Available, TraceFacts? Facts, IResultWrapper? Failure)> RunTraceAsync(Hash256 hash, CancellationToken cancellationToken)
+    private async Task<(bool Available, TraceFacts? Facts, IResultWrapper? Failure)> RunTraceAsync(Hash256 hash, long request, CancellationToken cancellationToken)
     {
         using ModuleLease<IDebugRpcModule> debug = await executor.RentAsync<IDebugRpcModule>(nameof(IDebugRpcModule.debug_traceTransaction), CancellationToken.None);
         if (debug.Module is null)
@@ -738,6 +739,7 @@ internal sealed class McpTransactionTools(
             return (false, null, null);
         }
 
+        using ExternalRequest.Scope scope = ExternalRequest.Enter(request);
         (TraceFacts? facts, IResultWrapper? failure) = McpTxCallTree.Run(debug.Module, hash, _timeout, static root =>
         {
             if (root is null)
@@ -1701,7 +1703,7 @@ internal sealed class McpTransactionTools(
     private CallToolResult SummarizeBlock(IEthRpcModule eth, BlockParameter blockParameter, CancellationToken token)
     {
         Stopwatch clock = Stopwatch.StartNew();
-        using ResultWrapper<BlockForRpc> blockResult = blockParameter.Type == BlockParameterType.BlockHash
+        using ResultWrapper<BlockForRpc?> blockResult = blockParameter.Type == BlockParameterType.BlockHash
             ? eth.eth_getBlockByHash(blockParameter.BlockHash!, true)
             : eth.eth_getBlockByNumber(blockParameter, true);
         if (blockResult.Result.ResultType != ResultType.Success)
@@ -2061,7 +2063,6 @@ internal sealed class McpTransactionTools(
         TxType.EIP1559 => "EIP-1559",
         TxType.Blob => "blob (EIP-4844)",
         TxType.SetCode => "set-code (EIP-7702)",
-        TxType.DepositTx => "deposit (OP Stack)",
         _ => $"type 0x{(int)type:x}"
     };
 
@@ -2110,6 +2111,9 @@ internal sealed class McpTransactionTools(
         public UInt256? FeePaid { get; set; }
 
         public Stopwatch Clock { get; } = Stopwatch.StartNew();
+
+        // Captured before the tool body first yields, so the call trace it runs on another task can enter it.
+        public long Request { get; } = ExternalRequest.Current;
     }
 
     private sealed record TraceFacts(List<McpValueTransfer> Transfers, int TransfersTotal, McpFailingFrame? FailingFrame, string? RootError, bool Complete);

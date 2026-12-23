@@ -81,7 +81,7 @@ public class ReceiptsRegenerationTests
             _chain.Container.Resolve<ILifetimeScope>(),
             [.. _chain.Container.Resolve<IEnumerable<IBlockValidationModule>>()]);
         _envSource = factory.Create(maxConcurrent: 2);
-        _regenerator = new ReceiptsRegenerator(_envSource, _chain.SpecProvider, _chain.EthereumEcdsa, _chain.PoSSwitcher, LimboLogs.Instance);
+        _regenerator = new ReceiptsRegenerator(_envSource, _chain.SpecProvider, ReceiptsRootCalculator.Instance, _chain.EthereumEcdsa, _chain.PoSSwitcher, LimboLogs.Instance);
     }
 
     [OneTimeTearDown]
@@ -136,7 +136,7 @@ public class ReceiptsRegenerationTests
     }
 
     private ReceiptsRegenerator Regenerator(IPoSSwitcher poSSwitcher) => new(
-        _envSource, _chain.SpecProvider, _chain.EthereumEcdsa, poSSwitcher, LimboLogs.Instance);
+        _envSource, _chain.SpecProvider, ReceiptsRootCalculator.Instance, _chain.EthereumEcdsa, poSSwitcher, LimboLogs.Instance);
 
     private static PoSSwitcher RealSwitcher(IBlockTree blockTree) => new(
         new MergeConfig(),
@@ -176,7 +176,6 @@ public class ReceiptsRegenerationTests
 
         Block reloaded = new(postMerge.Header.Clone(), postMerge.Body);
         reloaded.Header.IsPostMerge = false;
-        reloaded.Header.TotalDifficulty = null;
 
 #pragma warning disable NUnit2045 // Each state transition must succeed before the following operation or state check.
         Assert.That(regenerator.TryRegenerate(reloaded, out TxReceipt[] regenerated), Is.True,
@@ -234,6 +233,26 @@ public class ReceiptsRegenerationTests
         Assert.That(finder.Get(genesis), Is.Empty);
     }
 
+    // A chain can commit to receipts in a form the default root rule does not reproduce (XDC's typed sign
+    // transactions), so the regenerated receipts must be checked with the registered calculator.
+    [Test]
+    public async Task TryRegenerate_checks_the_root_with_the_injected_calculator()
+    {
+        Block stored = await AddBlock(BuildTransactions(Scenario.LegacyTransfer));
+        BlockHeader header = stored.Header.Clone();
+        header.ReceiptsRoot = TestItem.KeccakA;
+        Block block = stored.WithReplacedHeader(header);
+        IReceiptsRootCalculator calculator = Substitute.For<IReceiptsRootCalculator>();
+        calculator.GetReceiptsRoot(Arg.Any<TxReceipt[]>(), Arg.Any<IReceiptSpec>(), TestItem.KeccakA).Returns(TestItem.KeccakA);
+        ReceiptsRegenerator regenerator = new(_envSource, _chain.SpecProvider, calculator, _chain.EthereumEcdsa, _chain.PoSSwitcher, LimboLogs.Instance);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_regenerator.TryRegenerate(block, out _), Is.False);
+            Assert.That(regenerator.TryRegenerate(block, out _), Is.True);
+        }
+    }
+
     [Test]
     public void TryRegenerate_refuses_blocks_before_eip658()
     {
@@ -242,6 +261,7 @@ public class ReceiptsRegenerationTests
         ReceiptsRegenerator regenerator = new(
             Substitute.For<IShareableOverridableEnvSource<ReceiptsRegenerationEnv>>(),
             new TestSpecProvider(Frontier.Instance),
+            ReceiptsRootCalculator.Instance,
             Substitute.For<IEthereumEcdsa>(),
             NoPoS.Instance,
             LimboLogs.Instance);
@@ -260,6 +280,7 @@ public class ReceiptsRegenerationTests
         ReceiptsRegenerator refusing = new(
             Substitute.For<IShareableOverridableEnvSource<ReceiptsRegenerationEnv>>(),
             new TestSpecProvider(Frontier.Instance),
+            ReceiptsRootCalculator.Instance,
             Substitute.For<IEthereumEcdsa>(),
             NoPoS.Instance,
             LimboLogs.Instance);
@@ -271,6 +292,64 @@ public class ReceiptsRegenerationTests
 
         Assert.Throws<ResourceNotFoundException>(() => finder.Get(block));
         Assert.Throws<ResourceNotFoundException>(() => finder.TryGetReceiptsIterator(block.Number, block.Hash!, out _));
+    }
+
+    [Test]
+    public void Prefetch_forwards_to_inner_receipt_finder([Values(null, true, false)] bool? prefetchBodies)
+    {
+        PrefetchRecordingReceiptFinder inner = new();
+        ReceiptsRegenerator regenerator = new(
+            Substitute.For<IShareableOverridableEnvSource<ReceiptsRegenerationEnv>>(),
+            new TestSpecProvider(Frontier.Instance),
+            ReceiptsRootCalculator.Instance,
+            Substitute.For<IEthereumEcdsa>(),
+            NoPoS.Instance,
+            LimboLogs.Instance);
+        RegeneratingReceiptFinder finder = new(inner, Substitute.For<IReceiptStorage>(), _chain.BlockFinder, regenerator);
+        (ulong Number, ValueHash256 Hash)[] blocks = [(3UL, TestItem.KeccakA.ValueHash256), (5UL, TestItem.KeccakB.ValueHash256)];
+
+        if (prefetchBodies is { } flag)
+        {
+            finder.Prefetch(blocks, flag);
+        }
+        else
+        {
+            finder.Prefetch(blocks);
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(inner.LastBlocks, Is.EqualTo(blocks));
+            Assert.That(inner.LastPrefetchBodies, Is.EqualTo(prefetchBodies));
+        }
+    }
+
+    private sealed class PrefetchRecordingReceiptFinder : IReceiptFinder
+    {
+        public (ulong Number, ValueHash256 Hash)[] LastBlocks { get; private set; }
+        public bool? LastPrefetchBodies { get; private set; }
+
+        public Hash256 FindBlockHash(Hash256 txHash) => null;
+        public TxReceipt[] Get(Block block, bool recover = true, bool recoverSender = true) => [];
+        public TxReceipt[] Get(Hash256 blockHash, bool recover = true) => [];
+        public bool CanGetReceiptsByHash(ulong blockNumber) => true;
+        public bool TryGetReceiptsIterator(ulong blockNumber, Hash256 blockHash, out ReceiptsIterator iterator)
+        {
+            iterator = default;
+            return false;
+        }
+
+        public void Prefetch(ReadOnlySpan<(ulong Number, ValueHash256 Hash)> blocks)
+        {
+            LastBlocks = blocks.ToArray();
+            LastPrefetchBodies = null;
+        }
+
+        public void Prefetch(ReadOnlySpan<(ulong Number, ValueHash256 Hash)> blocks, bool prefetchBodies)
+        {
+            LastBlocks = blocks.ToArray();
+            LastPrefetchBodies = prefetchBodies;
+        }
     }
 
     [Test]

@@ -685,11 +685,6 @@ public sealed class HistoryWriter : IFlatPersistenceCaptureHook, IStateHistoryCa
 
             ValueHash256 addrHash = destructed.Key.Key.ToAccountPath;
             _storageClears.RecordClear(block, addrHash.Bytes, columns.StorageClears);
-
-            // Tracked before the enumeration, so an account that trips the cap still gets splices for its
-            // in-walk slots. The reader answers from those rows; the poison only refuses reads that would
-            // otherwise fall through to the live column.
-            if (_isV3) pending!.TrackDestruct(addrHash, block);
         }
 
         foreach (KeyValuePair<HashedKey<Address>, Account?> change in snapshot.Accounts)
@@ -730,11 +725,11 @@ public sealed class HistoryWriter : IFlatPersistenceCaptureHook, IStateHistoryCa
     [SkipLocalsInit]
     private void CaptureBlock(ulong block, in ValueHash256 stateRoot, PersistedSnapshot snapshot, PendingV3Writes? pending, in HistoryColumnBatches columns)
     {
-        using WholeReadSession session = snapshot.BeginWholeReadSession();
+        using WholeReadSession session = snapshot.BeginWholeReadSession(adviseDontNeedOnDispose: _commitments?.IsCapturing != true);
         WholeReadScanner scanner = PersistedSnapshotScanner.ForWholeRead(session, snapshot);
 
         HistoryAvailability.MarkBlock(columns.AvailableBlocks, block, stateRoot, _formatVersion, stampFormat: !_formatStamped);
-        _commitments?.Capture(block, scanner);
+        _commitments?.Capture(block, snapshot);
 
         Span<byte> storageKey = stackalloc byte[BaseFlatPersistence.StorageKeyLength];
         Span<byte> storageValue = stackalloc byte[BaseFlatPersistence.RlpSlotValueBufferSize];
@@ -745,8 +740,6 @@ public sealed class HistoryWriter : IFlatPersistenceCaptureHook, IStateHistoryCa
             if (entry.SelfDestructFlag is false)
             {
                 _storageClears.RecordClear(block, addrHash.Bytes, columns.StorageClears);
-
-                if (_isV3) pending!.TrackDestruct(addrHash, block);
             }
 
             if (entry.HasAccount)
@@ -827,6 +820,10 @@ public sealed class HistoryWriter : IFlatPersistenceCaptureHook, IStateHistoryCa
     /// path fails closed for it.</summary>
     private void HandleSelfDestructV3(ulong block, in ValueHash256 addrHash, scoped ReadOnlySpan<byte> accountKey, PendingV3Writes pending, IWriteBatch storageBatch, IWriteBatch clearsBatch)
     {
+        // Tracked before the enumeration, so an account that trips the cap still gets splices for its
+        // in-walk slots. The reader answers from those rows; the poison only refuses reads that would
+        // otherwise fall through to the live column.
+        pending.TrackDestruct(addrHash, block);
         using IPersistence.IFlatIterator slots = _persistedFlatReader.CreateStorageIterator(addrHash, ValueKeccak.Zero, ValueKeccak.MaxValue);
         Span<byte> storageKeyBuffer = stackalloc byte[BaseFlatPersistence.StorageKeyLength];
         int slotCount = 0;

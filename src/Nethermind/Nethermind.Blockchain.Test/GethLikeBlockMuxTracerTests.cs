@@ -5,8 +5,10 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using System.Text;
 using System.Text.Json;
 using Nethermind.Blockchain.Tracing.GethStyle;
+using Nethermind.Blockchain.Tracing.GethStyle.Custom.JavaScript;
 using Nethermind.Consensus.Tracing;
 using Nethermind.Core;
 using Nethermind.Core.Test.Builders;
@@ -19,6 +21,97 @@ namespace Nethermind.Blockchain.Test;
 
 public class GethLikeBlockMuxTracerTests
 {
+    [Test]
+    public void Accepts_as_many_JavaScript_children_as_workers() =>
+        Assert.That(() => GethStyleTracer.ThrowIfJavaScriptChildrenExceed(MuxConfig(4), maxJavaScriptChildren: 4), Throws.Nothing);
+
+    [Test]
+    public void Rejects_more_JavaScript_children_than_workers() =>
+        Assert.That(() => GethStyleTracer.ThrowIfJavaScriptChildrenExceed(MuxConfig(5), maxJavaScriptChildren: 4),
+            Throws.TypeOf<InvalidDataException>().With.Message.EqualTo("muxTracer supports at most 4 JavaScript tracers."));
+
+    [Test]
+    public void Counts_JavaScript_children_inside_a_nested_mux()
+    {
+        JsonElement config = JsonSerializer.Deserialize<JsonElement>(
+            """{"bigramTracer":{},"unigramTracer":{},"trigramTracer":{},"opcountTracer":{},"muxTracer":{"evmdisTracer":{}}}""");
+
+        Assert.That(() => GethStyleTracer.ThrowIfJavaScriptChildrenExceed(config, maxJavaScriptChildren: 4),
+            Throws.TypeOf<InvalidDataException>().With.Message.EqualTo("muxTracer supports at most 4 JavaScript tracers."));
+    }
+
+    private static JsonElement MuxConfig(int javaScriptChildren)
+    {
+        string[] names = ["bigramTracer", "unigramTracer", "trigramTracer", "opcountTracer", "evmdisTracer"];
+        StringBuilder json = new("{\"callTracer\":{}");
+        for (int i = 0; i < javaScriptChildren; i++) json.Append(",\"").Append(names[i]).Append("\":{}");
+        return JsonSerializer.Deserialize<JsonElement>(json.Append('}').ToString());
+    }
+
+    [Test]
+    public void Mux_counts_nested_nodes_toward_the_total_limit()
+    {
+        JsonElement config = JsonSerializer.Deserialize<JsonElement>("{}");
+        for (int i = 0; i < 33; i++)
+            config = JsonSerializer.SerializeToElement(new { muxTracer = config });
+
+        GethTraceOptions options = GethTraceOptions.Default with { TracerConfig = config };
+        InvalidDataException? error = Assert.Throws<InvalidDataException>(() =>
+        {
+            using GethLikeBlockMuxTracer mux = new(options, _ => throw new InvalidOperationException());
+        });
+        Assert.That(error!.Message, Does.Contain("32 children"));
+    }
+
+    [Test]
+    public void Mux_counts_nested_scripts_before_creating_children()
+    {
+        GethTraceOptions options = GethTraceOptions.Default with
+        {
+            TracerConfig = JsonSerializer.Deserialize<JsonElement>("""{"a":{},"b":{},"muxTracer":{"c":{},"d":{},"e":{}}}""")
+        };
+
+        Assert.Throws<InvalidDataException>(() =>
+        {
+            using GethLikeBlockMuxTracer mux = new(options, _ => throw new InvalidOperationException());
+        });
+    }
+
+    [Test]
+    public void Mux_divides_the_heap_between_scripts_only()
+    {
+        GethTraceOptions options = GethTraceOptions.Default with
+        {
+            TracerConfig = JsonSerializer.Deserialize<JsonElement>("""{"a":{},"callTracer":{},"muxTracer":{"b":{}}}""")
+        };
+        List<int> counts = [];
+        using GethLikeBlockMuxTracer mux = new(options, child =>
+        {
+            counts.Add(child.JavaScriptRuntimeCount);
+            return new Child(0, new CountingResource());
+        });
+
+        Assert.That(counts, Is.EqualTo(new[] { 2, 2, 2 }));
+    }
+
+    [Test]
+    public void Mux_children_use_independent_JavaScript_runtimes_in_a_call_batch()
+    {
+        using TracerRuntime.Batch batch = new();
+        List<GethTraceOptions> children = [];
+        using GethLikeBlockMuxTracer mux = new(GethTraceOptions.Default with
+        {
+            JavaScriptBatch = batch,
+            TracerConfig = JsonSerializer.Deserialize<JsonElement>("{\"first\":{},\"second\":{}}")
+        }, options =>
+        {
+            children.Add(options);
+            return new Child(0, new CountingResource());
+        });
+
+        Assert.That(children.ConvertAll(child => child.JavaScriptBatch), Is.EqualTo(new TracerRuntime.Batch?[] { null, null }));
+    }
+
     [Test]
     public void Rejects_child_trace_count_mismatch([Values(0, 2)] int count)
     {

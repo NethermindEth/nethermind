@@ -67,6 +67,8 @@ public class CodeInfoRepository : ICodeInfoRepository
         return byIndex;
     }
 
+    internal FrozenDictionary<AddressAsKey, CodeInfo> Precompiles => _localPrecompiles;
+
     public bool IsCodeOverridable => false;
 
     public CodeInfo GetCachedCodeInfo(Address codeSource, bool followDelegation, IReleaseSpec vmSpec, out Address? delegationAddress)
@@ -81,12 +83,12 @@ public class CodeInfoRepository : ICodeInfoRepository
 
         CodeInfo codeInfo = InternalGetCodeInfo(codeSource);
 
-        delegationAddress = codeInfo.DelegatedAddress is { } delegated && vmSpec.IsEip7702Enabled ? delegated : null;
+        delegationAddress = codeInfo.GetDelegatedAddress(vmSpec);
         if (delegationAddress is not null)
         {
             if (followDelegation)
             {
-                codeInfo = InternalGetCodeInfo(delegationAddress);
+                codeInfo = GetDelegatedCodeInfo(delegationAddress, vmSpec);
             }
         }
 
@@ -94,11 +96,13 @@ public class CodeInfoRepository : ICodeInfoRepository
     }
 
     public IPrecompile? GetPrecompile(Address codeSource, IReleaseSpec vmSpec) =>
-        vmSpec.IsPrecompile(codeSource) ? PrecompileCodeInfo(codeSource).Precompile : null;
+        vmSpec.IsPrecompile(codeSource) ? PrecompileCodeInfo(codeSource).Precompile
+        : ProtocolVerifiers.IsActive(codeSource, vmSpec) ? _localPrecompiles.GetValueOrDefault(codeSource)?.Precompile
+        : null;
 
     public CodeInfo GetDelegatedCodeInfo(Address target, IReleaseSpec vmSpec)
     {
-        if (!vmSpec.IsPrecompile(target))
+        if (!vmSpec.IsPrecompile(target) && !ProtocolVerifiers.IsActive(target, vmSpec))
             return InternalGetCodeInfo(target);
 
         _worldState.RecordAccountAccess(target);
@@ -219,7 +223,10 @@ public class CodeInfoRepository : ICodeInfoRepository
             return false;
         }
 
-        delegatedAddress = InternalGetCodeInfo(address).DelegatedAddress;
+        // An EIP-7851 ECDSA-disabled delegation is no EIP-7702 delegation here: its authority signs neither
+        // transactions nor authorizations, which is what callers of this method decide.
+        CodeInfo codeInfo = InternalGetCodeInfo(address);
+        delegatedAddress = codeInfo.IsEcdsaDisabledDelegation ? null : codeInfo.DelegatedAddress;
         return delegatedAddress is not null;
     }
 }

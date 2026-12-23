@@ -4,6 +4,7 @@
 using System;
 using System.Buffers;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Net;
 using System.Runtime.CompilerServices;
@@ -19,6 +20,7 @@ using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Timers;
+using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Network.P2P;
 using Nethermind.Network.P2P.Messages;
@@ -30,6 +32,7 @@ using Nethermind.Network.P2P.Subprotocols.Eth.V70.Messages;
 using Nethermind.Network.Rlpx;
 using Nethermind.Network.Test.Builders;
 using Nethermind.Serialization.Rlp;
+using Nethermind.Specs.Forks;
 using Nethermind.Stats;
 using Nethermind.Stats.Model;
 using Nethermind.Stats.SyncLimits;
@@ -116,7 +119,6 @@ public class Eth70ProtocolHandlerTests
             Assert.That(_handler.Name, Is.EqualTo("eth70"));
             Assert.That(_handler.ProtocolVersion, Is.EqualTo(70));
             Assert.That(_handler.MessageIdSpaceSize, Is.EqualTo(18));
-            Assert.That(_handler.IncludeInTxPool, Is.True);
             Assert.That(_handler.ClientId, Is.EqualTo(_session.Node?.ClientId));
             Assert.That(_handler.HeadHash, Is.Null);
             Assert.That(_handler.HeadNumber, Is.EqualTo(0));
@@ -244,7 +246,7 @@ public class Eth70ProtocolHandlerTests
         HandleIncomingStatusMessage();
         HandleZeroMessage(request, Eth70MessageCode.GetReceipts);
 
-        _session.Received().InitiateDisconnect(DisconnectReason.BackgroundTaskFailure,
+        _session.Received(1).InitiateDisconnect(DisconnectReason.BreachOfProtocol,
             Arg.Is<string>(s => s.Contains("Invalid firstBlockReceiptIndex")));
     }
 
@@ -263,8 +265,33 @@ public class Eth70ProtocolHandlerTests
         HandleIncomingStatusMessage();
         HandleZeroMessage(request, Eth70MessageCode.GetReceipts);
 
-        _session.Received().InitiateDisconnect(DisconnectReason.BackgroundTaskFailure,
+        _session.Received(1).InitiateDisconnect(DisconnectReason.BreachOfProtocol,
             Arg.Is<string>(s => s.Contains("Invalid firstBlockReceiptIndex")));
+    }
+
+    [Test]
+    public void Local_receipts_callback_failure_does_not_penalize_the_requester([Values] bool invalidData)
+    {
+        bool fail = true;
+        TxReceipt[] receipts = BuildSequentialReceipts(2);
+        _syncManager.GetReceipts(Arg.Any<Hash256>()).Returns(_ => fail
+            ? throw (invalidData
+                ? (Exception)new InvalidDataException("local receipt storage is invalid")
+                : new SubprotocolException("local receipt service is unavailable"))
+            : receipts);
+
+        HandleIncomingStatusMessage();
+        using GetReceiptsMessage70 failed = new(1111, 0, new[] { Keccak.Zero }.ToPooledList());
+        HandleZeroMessage(failed, Eth70MessageCode.GetReceipts);
+        _session.DidNotReceive().InitiateDisconnect(Arg.Any<DisconnectReason>(), Arg.Any<string>());
+        _session.DidNotReceive().DeliverMessage(Arg.Any<ReceiptsMessage70>());
+
+        fail = false;
+        using GetReceiptsMessage70 honest = new(2222, 0, new[] { Keccak.Zero }.ToPooledList());
+        HandleZeroMessage(honest, Eth70MessageCode.GetReceipts);
+        _session.Received(1).DeliverMessage(Arg.Is<ReceiptsMessage70>(message =>
+            message.RequestId == 2222 && message.TxReceipts.Count == 1 && message.TxReceipts[0].Length == 2));
+        _session.DidNotReceive().InitiateDisconnect(Arg.Any<DisconnectReason>(), Arg.Any<string>());
     }
 
     [Test]
@@ -728,7 +755,7 @@ public class Eth70ProtocolHandlerTests
     {
         TxReceipt[] receipts =
         [
-            new() { GasUsedTotal = GasCostOf.Transaction / 2 - 1, Logs = [] }
+            new() { GasUsedTotal = (ulong)Eip8141Constants.IntrinsicGasCost - 1, Logs = [] }
         ];
 
         _session.When(s => s.DeliverMessage(Arg.Any<GetReceiptsMessage70>())).Do(call =>
@@ -893,6 +920,45 @@ public class Eth70ProtocolHandlerTests
         Assert.That(exception?.Message, Is.EqualTo("Receipt size exceeds transaction gas limit allowance"));
     }
 
+    /// <summary>The receipt of a frame transaction is bounded by its full gas budget, not by the sum of its frame gas limits.</summary>
+    [Test]
+    public async Task Should_accept_frame_transaction_receipt_larger_than_its_frame_gas_limits_allow()
+    {
+        Hash256 blockHash = TestItem.KeccakA;
+        const ulong frameGasLimit = 263;
+        Transaction frameTx = FrameTxTestFrames.FrameTx(
+            new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, null, frameGasLimit, UInt256.Zero, ReadOnlyMemory<byte>.Empty));
+        TxReceipt[] receipts =
+        [
+            new()
+            {
+                TxType = TxType.FrameTx,
+                StatusCode = 1,
+                GasUsedTotal = 9_738,
+                Payer = TestItem.AddressA,
+                Logs = [],
+                FrameReceipts = [new TxFrameReceipt(TxFrameReceipt.StatusSuccess, frameGasLimit, 0, [])],
+            }
+        ];
+        Assert.That(new ReceiptMessageDecoder69().GetLength(receipts[0], RlpBehaviors.Eip658Receipts), Is.GreaterThan(frameGasLimit / 8),
+            "the receipt has to exceed the allowance of the frame gas limits");
+        _specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(Eip8141Prototype.Instance);
+        SetupBlockMetadata(blockHash, 1_000_000, receipts[0].GasUsedTotal, [frameTx]);
+
+        _session.When(s => s.DeliverMessage(Arg.Any<GetReceiptsMessage70>())).Do(call =>
+        {
+            GetReceiptsMessage70 sent = (GetReceiptsMessage70)call[0];
+            using ReceiptsMessage70 response = new(sent.RequestId, new[] { receipts }.ToPooledList(), false);
+            HandleZeroMessage(response, Eth70MessageCode.Receipts);
+        });
+
+        HandleIncomingStatusMessage();
+        using IOwnedReadOnlyList<TxReceipt[]> result = await _handler.GetReceipts(new[] { blockHash }, CancellationToken.None);
+
+        Assert.That(result, Has.Count.EqualTo(1));
+        AssertReceiptsEqual(result[0], receipts);
+    }
+
     [Test]
     public async Task Should_reject_paginated_receipts_when_total_size_exceeds_block_gas_limit_allowance()
     {
@@ -934,7 +1000,7 @@ public class Eth70ProtocolHandlerTests
     [TestCase(false, false, 2, 1, "Block gas used mismatch between receipts and header", true)]
     [TestCase(false, false, 2, 2, null, true)]
     // Deposit receipts are not kept encoded, so the block takes the decoded checks.
-    [TestCase(false, false, 1, 2, "Block gas used exceeds header value", false, TxType.DepositTx)]
+    [TestCase(false, false, 1, 2, "Block gas used exceeds header value", false, (TxType)0x7E)]
     public async Task Should_validate_receipt_cumulative_against_header_gas_used_by_spec(
         bool isEip7778Enabled,
         bool isEip8037Enabled,
@@ -1150,7 +1216,7 @@ public class Eth70ProtocolHandlerTests
         HandleIncomingStatusMessage();
         HandleZeroMessage(request, Eth70MessageCode.GetReceipts);
 
-        _session.Received().InitiateDisconnect(DisconnectReason.BackgroundTaskFailure,
+        _session.Received().InitiateDisconnect(DisconnectReason.BreachOfProtocol,
             Arg.Is<string>(s => s.Contains("Invalid firstBlockReceiptIndex")));
     }
 
@@ -1446,6 +1512,11 @@ public class Eth70ProtocolHandlerTests
             transactions[i] = Build.A.Transaction.WithGasLimit(txGasLimits[i]).TestObject;
         }
 
+        SetupBlockMetadata(blockHash, gasLimit, gasUsed, transactions);
+    }
+
+    private void SetupBlockMetadata(Hash256 blockHash, ulong gasLimit, ulong gasUsed, Transaction[] transactions)
+    {
         BlockHeader header = Build.A.BlockHeader
             .WithHash(blockHash)
             .WithNumber(1)
@@ -1555,7 +1626,8 @@ public class Eth70ProtocolHandlerTests
     {
         FirstComplete,
         FirstIncomplete,
-        PartialContinuationComplete
+        PartialContinuationComplete,
+        PartialContinuationAfterCompleteBlock
     }
 
     private static IEnumerable<TestCaseData> EmptyReceiptsPayloadCases()
@@ -1564,8 +1636,10 @@ public class Eth70ProtocolHandlerTests
             .SetName("Should_accept_empty_receipts_payload_when_requesting_from_peer");
         yield return new TestCaseData(EmptyReceiptsPayloadScenario.FirstIncomplete, "Peer returned no progress for partial receipts", 1, 0)
             .SetName("Should_reject_empty_incomplete_receipts_payload_when_requesting_from_peer");
-        yield return new TestCaseData(EmptyReceiptsPayloadScenario.PartialContinuationComplete, "Peer returned no progress for partial receipts", 2, 0)
-            .SetName("Should_reject_empty_receipts_payload_for_partial_continuation");
+        yield return new TestCaseData(EmptyReceiptsPayloadScenario.PartialContinuationComplete, null, 2, 0)
+            .SetName("Should_accept_empty_receipts_payload_for_partial_continuation");
+        yield return new TestCaseData(EmptyReceiptsPayloadScenario.PartialContinuationAfterCompleteBlock, null, 2, 1)
+            .SetName("Should_keep_complete_blocks_on_empty_receipts_payload_for_partial_continuation");
     }
 
     private static ReceiptsMessage70 BuildEmptyReceiptsPayloadResponse(
@@ -1576,6 +1650,11 @@ public class Eth70ProtocolHandlerTests
         if (scenario == EmptyReceiptsPayloadScenario.PartialContinuationComplete && sent.FirstBlockReceiptIndex == 0)
         {
             return new ReceiptsMessage70(sent.RequestId, new[] { firstPage }.ToPooledList(), lastBlockIncomplete: true);
+        }
+
+        if (scenario == EmptyReceiptsPayloadScenario.PartialContinuationAfterCompleteBlock && sent.FirstBlockReceiptIndex == 0)
+        {
+            return new ReceiptsMessage70(sent.RequestId, new[] { firstPage, firstPage }.ToPooledList(), lastBlockIncomplete: true);
         }
 
         bool lastBlockIncomplete = scenario == EmptyReceiptsPayloadScenario.FirstIncomplete;

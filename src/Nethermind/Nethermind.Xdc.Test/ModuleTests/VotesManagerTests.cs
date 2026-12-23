@@ -5,7 +5,9 @@ using Nethermind.Blockchain;
 using Nethermind.Consensus;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
+using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
 using Nethermind.Db;
@@ -17,6 +19,7 @@ using NSubstitute;
 using NUnit.Framework;
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using Nethermind.Xdc.Test.Helpers;
@@ -64,6 +67,21 @@ public class VotesManagerTests
         Vote malleableVote = new(info, 450) { Signature = malleableSig, Signer = legitimateVotes[0].Signer };
         yield return new TestCaseData(masternodes, header, currentRound, (Vote[])[.. legitimateVotes, malleableVote], info, 0)
             .SetName("MalleableDuplicateSigner");
+
+        // Votes for a competing block in the same round neither count towards nor block the quorum
+        BlockRoundInfo competingInfo = new(Keccak.Compute("competing"), currentRound, header.Number);
+        Vote[] quorumVotes = [.. keysForMasternodes.Take(quorumCount).Select(k => XdcTestHelper.BuildSignedVote(info, 450, k))];
+        Vote[] competingVotes = [.. keysForMasternodes.Skip(quorumCount).Select(k => XdcTestHelper.BuildSignedVote(competingInfo, 450, k))];
+        yield return new TestCaseData(masternodes, header, currentRound, (Vote[])[.. competingVotes, .. quorumVotes], info, 1)
+            .SetName("QuorumWithCompetingBlockVotesInSameRound");
+
+        Vote[] belowQuorumVotes = [.. keysForMasternodes.Take(quorumCount - 1).Select(k => XdcTestHelper.BuildSignedVote(info, 450, k))];
+        Vote[] remainingCompetingVotes = [.. keysForMasternodes.Skip(quorumCount - 1).Select(k => XdcTestHelper.BuildSignedVote(competingInfo, 450, k))];
+        yield return new TestCaseData(masternodes, header, currentRound, (Vote[])[.. remainingCompetingVotes, .. belowQuorumVotes], info, 0)
+            .SetName("CompetingBlockVotesInSameRoundDoNotCount");
+
+        yield return new TestCaseData(masternodes, header, currentRound, (Vote[])[.. belowQuorumVotes, .. remainingCompetingVotes], info, 0)
+            .SetName("CompetingBlockVotesInSameRoundDoNotCountMatchingFirst");
     }
 
     [TestCaseSource(nameof(HandleVoteCases))]
@@ -97,6 +115,8 @@ public class VotesManagerTests
             await voteManager.HandleVote(v);
 
         quorumCertificateManager.Received(expectedCalls).CommitCertificate(Arg.Any<QuorumCertificate>());
+        quorumCertificateManager.Received(expectedCalls).CommitCertificate(Arg.Is<QuorumCertificate>(qc =>
+            qc.ProposedBlockInfo.Hash == info.Hash && qc.Signatures.Length == (int)Math.Ceiling(masternodes.Length * 0.667)));
         if (expectedCalls > 0)
             Assert.That(voteManager.GetReceivedVotes(), Is.Not.Empty);
     }
@@ -184,6 +204,10 @@ public class VotesManagerTests
         yield return new TestCaseData(14UL, masternodes, malleableVote, false)
             .SetName("MalleableHighS");
 
+        Vote foldedRecoveryIdVote = new(blockInfo, 450) { Signature = XdcTestHelper.CreateFoldedRecoveryIdSignature(validVote.Signature!) };
+        yield return new TestCaseData(14UL, masternodes, foldedRecoveryIdVote, false)
+            .SetName("RecoveryIdAboveOne");
+
         // If snapshot missing should return false
         yield return new TestCaseData(14UL, masternodes, XdcTestHelper.BuildSignedVote(blockInfo, 1350, keys.First()), false)
             .SetName("SnapshotMissing");
@@ -207,6 +231,8 @@ public class VotesManagerTests
         IQuorumCertificateManager quorumCertificateManager = Substitute.For<IQuorumCertificateManager>();
         ISpecProvider specProvider = Substitute.For<ISpecProvider>();
         IXdcReleaseSpec xdcReleaseSpec = Substitute.For<IXdcReleaseSpec>();
+        xdcReleaseSpec.EpochLength.Returns(900UL);
+        xdcReleaseSpec.Gap.Returns(450UL);
         specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(xdcReleaseSpec);
         ISigner signer = Substitute.For<ISigner>();
         IForensicsProcessor forensicsProcessor = Substitute.For<IForensicsProcessor>();
@@ -253,30 +279,64 @@ public class VotesManagerTests
     }
 
     [Test]
-    public async Task CastVote_StoresVotedRoundBeforeSigning()
+    public async Task CastVote_StoresVotedRoundBeforeSigning([Values] bool canSign)
     {
-        MemDb metadataDb = new();
-        int storedEntriesWhenSigning = -1;
+        MemDb votesDb = new();
+        byte[]? storedWhenSigning = null;
         ISigner signer = Substitute.For<ISigner>();
         signer.TrySign(in Arg.Any<ValueHash256>(), out Arg.Any<Signature>())
             .Returns(call =>
             {
-                storedEntriesWhenSigning = metadataDb.Keys.Count;
+                storedWhenSigning = votesDb.Values.Single();
                 call[1] = new Signature(new byte[65]);
-                return true;
+                return canSign;
             });
-        VotesManager votesManager = new VoteManagerBuilder
+        VotesManager votesManager = BuildAtRoundOne(votesDb, signer);
+        BlockRoundInfo blockInfo = new(Hash256.Zero, 1, 100);
+
+        await votesManager.CastVote(blockInfo);
+
+        using (Assert.EnterMultipleScope())
         {
-            Context = new XdcConsensusContext { CurrentRound = 1 },
-            BlockTree = BlockTreeWithAnyHeader(),
-            Signer = signer,
-            MetadataDb = metadataDb
-        }.Build();
+            Assert.That(storedWhenSigning, Is.EqualTo(1UL.ToBigEndianByteArray()));
+            Assert.That(votesManager.VerifyVotingRules(blockInfo, new QuorumCertificate(blockInfo, null, 0), out _), Is.False);
+        }
+    }
+
+    [Test]
+    public async Task CastVote_StoredRoundIsUnreadable_DoesNotVote([Values] bool readThrows)
+    {
+        TestMemDb votesDb = new() { ReadFunc = _ => readThrows ? throw new IOException() : new byte[3] };
+        ISigner signer = Substitute.For<ISigner>();
+        VotesManager votesManager = BuildAtRoundOne(votesDb, signer);
 
         await votesManager.CastVote(new BlockRoundInfo(Hash256.Zero, 1, 100));
 
-        Assert.That(storedEntriesWhenSigning, Is.EqualTo(1));
+        using (Assert.EnterMultipleScope())
+        {
+            signer.DidNotReceive().TrySign(in Arg.Any<ValueHash256>(), out Arg.Any<Signature>());
+            Assert.That(votesDb.Count, Is.Zero, "the unreadable record is left untouched");
+        }
     }
+
+    [Test]
+    public void CastVote_RoundCannotBeStored_DoesNotSign()
+    {
+        TestMemDb votesDb = new() { WriteFunc = static (_, _) => throw new IOException() };
+        ISigner signer = Substitute.For<ISigner>();
+        VotesManager votesManager = BuildAtRoundOne(votesDb, signer);
+
+        Assert.That(() => votesManager.CastVote(new BlockRoundInfo(Hash256.Zero, 1, 100)), Throws.InstanceOf<IOException>());
+        signer.DidNotReceive().TrySign(in Arg.Any<ValueHash256>(), out Arg.Any<Signature>());
+    }
+
+    private static VotesManager BuildAtRoundOne(IDb votesDb, ISigner signer) => new VoteManagerBuilder
+    {
+        Context = new XdcConsensusContext { CurrentRound = 1 },
+        BlockTree = BlockTreeWithAnyHeader(),
+        Signer = signer,
+        VotesDb = votesDb
+    }.Build();
 
     private static IBlockTree BlockTreeWithAnyHeader()
     {
@@ -466,13 +526,18 @@ public class VotesManagerTests
         quorumCertificateManager.DidNotReceive().CommitCertificate(Arg.Any<QuorumCertificate>());
     }
 
-    // headNumber=100, currentRound=14, _maxBlockDistance=7, _maxRoundDistance=7
+    // headNumber=100, currentRound=14, _maxBlockDistance=7, _maxRoundDistance=7, epoch=900, gap=450
     // Round must be >= currentRound for accepted cases so HandleVote adds to pool
-    [TestCase(107UL, 14UL, 1L, TestName = "BlockDistanceSeven_Accepted")]
-    [TestCase(108UL, 14UL, 0L, TestName = "BlockDistanceEight_Rejected")]
-    [TestCase(100UL, 21UL, 1L, TestName = "RoundDistanceSeven_Accepted")]
-    [TestCase(100UL, 22UL, 0L, TestName = "RoundDistanceEight_Rejected")]
-    public async Task OnReceiveVote_DistanceGuards_AcceptsOrRejectsVote(ulong voteBlockNumber, ulong voteRound, long expectedCount)
+    [TestCase(107UL, 14UL, 450UL, 1L, TestName = "BlockDistanceSeven_Accepted")]
+    [TestCase(108UL, 14UL, 450UL, 0L, TestName = "BlockDistanceEight_Rejected")]
+    [TestCase(100UL, 21UL, 450UL, 1L, TestName = "RoundDistanceSeven_Accepted")]
+    [TestCase(100UL, 22UL, 450UL, 0L, TestName = "RoundDistanceEight_Rejected")]
+    [TestCase(100UL, 14UL + (1UL << 63), 450UL, 0L, TestName = "RoundBeyondLongRange_Rejected")]
+    [TestCase(100UL, 14UL, 0UL, 1L, TestName = "ChainStartGapNumber_Accepted")]
+    [TestCase(100UL, 14UL, 451UL, 0L, TestName = "GapNumberNotAGapBlock_Rejected")]
+    [TestCase(100UL, 14UL, 2250UL, 1L, TestName = "GapNumberWithinThreeEpochs_Accepted")]
+    [TestCase(100UL, 14UL, 3150UL, 0L, TestName = "GapNumberBeyondThreeEpochs_Rejected")]
+    public async Task OnReceiveVote_DistanceGuards_AcceptsOrRejectsVote(ulong voteBlockNumber, ulong voteRound, ulong gapNumber, long expectedCount)
     {
         const ulong currentRound = 14;
         const long headNumber = 100;
@@ -480,7 +545,7 @@ public class VotesManagerTests
         PrivateKey[] keys = MakeKeys(1);
         Address[] masternodes = keys.Select(k => k.Address).ToArray();
         BlockRoundInfo blockInfo = new(Hash256.Zero, voteRound, voteBlockNumber);
-        Vote vote = XdcTestHelper.BuildSignedVote(blockInfo, 450, keys[0]);
+        Vote vote = XdcTestHelper.BuildSignedVote(blockInfo, gapNumber, keys[0]);
 
         XdcConsensusContext context = new();
         context.SetNewRound(currentRound);
@@ -488,7 +553,7 @@ public class VotesManagerTests
         blockTree.Head.Returns(new Block(Build.A.XdcBlockHeader().WithNumber(headNumber).TestObject));
 
         ISnapshotManager snapshotManager = Substitute.For<ISnapshotManager>();
-        snapshotManager.GetSnapshotByGapNumber(450).Returns(new Snapshot(0, Hash256.Zero, masternodes));
+        snapshotManager.GetSnapshotByGapNumber(Arg.Any<ulong>()).Returns(new Snapshot(0, Hash256.Zero, masternodes));
 
         VotesManager voteManager = new VoteManagerBuilder
         {
@@ -499,7 +564,12 @@ public class VotesManagerTests
 
         await voteManager.OnReceiveVote(vote);
 
-        Assert.That(voteManager.GetVotesCount(vote), Is.EqualTo(expectedCount));
+        // A discarded vote never reaches the snapshot lookup.
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(voteManager.GetVotesCount(vote), Is.EqualTo(expectedCount));
+            snapshotManager.Received((int)expectedCount).GetSnapshotByGapNumber(Arg.Any<ulong>());
+        }
     }
 
     [Test]
@@ -698,10 +768,10 @@ public class VotesManagerTests
         public ISigner Signer { get; set; } = DefaultSigner();
         public IForensicsProcessor ForensicsProcessor { get; set; } = Substitute.For<IForensicsProcessor>();
         public ISyncPeerPool SyncPeerPool { get; set; } = Substitute.For<ISyncPeerPool>();
-        public IDb MetadataDb { get; set; } = new MemDb();
+        public IDb VotesDb { get; set; } = new MemDb();
 
         public VotesManager Build() => new(Context, SyncPeerPool, BlockTree, EpochSwitchManager,
-            SnapshotManager, QuorumCertificateManager, SpecProvider, Signer, ForensicsProcessor, MetadataDb, NullLogManager.Instance);
+            SnapshotManager, QuorumCertificateManager, SpecProvider, Signer, ForensicsProcessor, VotesDb, NullLogManager.Instance);
 
         private static IEpochSwitchManager DefaultEpochSwitchManager()
         {
@@ -714,7 +784,7 @@ public class VotesManagerTests
         private static ISpecProvider DefaultSpecProvider()
         {
             ISpecProvider specProvider = Substitute.For<ISpecProvider>();
-            specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(new XdcReleaseSpec { V2Configs = [new V2ConfigParams()] });
+            specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(new XdcReleaseSpec { EpochLength = 900, Gap = 450, V2Configs = [new V2ConfigParams()] });
             return specProvider;
         }
 
@@ -754,12 +824,29 @@ public class VotesManagerTests
         // r = 0 is never a point on the curve, yet it has a low s, so it reaches address recovery.
         Signature unrecoverable = new(new byte[32], valid.SAsSpan, valid.V);
 
-        int? count = VotesManager.CountValidSignatures([TestItem.AddressA], [valid, unrecoverable], message, out string? error);
+        int? count = VotesManager.CountValidSignatures([TestItem.AddressA, TestItem.AddressB], [valid, unrecoverable], message, out string? error);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(count, Is.Null);
             Assert.That(error, Is.EqualTo("Certificate contains an invalid signature"));
+        }
+    }
+
+    [Test]
+    public void CountValidSignatures_RejectsMoreSignaturesThanEligibleSigners()
+    {
+        ValueHash256 message = TestItem.KeccakA.ValueHash256;
+        EthereumEcdsa ecdsa = new(0);
+        Signature first = ecdsa.Sign(TestItem.PrivateKeyA, message);
+        Signature second = ecdsa.Sign(TestItem.PrivateKeyB, message);
+
+        int? count = VotesManager.CountValidSignatures([TestItem.AddressA], [first, second], message, out string? error);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(count, Is.Null);
+            Assert.That(error, Is.EqualTo("Certificate contains more signatures than eligible signers"));
         }
     }
 }

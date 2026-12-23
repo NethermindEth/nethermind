@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using Nethermind.Api;
+using Nethermind.Consensus;
 using Nethermind.Core.Exceptions;
 using Nethermind.Core.Extensions;
 using Nethermind.Db;
@@ -55,17 +56,32 @@ namespace Nethermind.Config.Test
             Assert.That(ConfigSourceHelper.ParseValue(type, valueString, "Category", "Name"), Is.EqualTo(expected).AsCollection);
 
         [TestCase(typeof(int), "0x10", 16)]
+        [TestCase(typeof(int), "0X10", 16)]
+        [TestCase(typeof(int), "0xFFFFFFFF", -1)]
+        [TestCase(typeof(int), "0x80000000", int.MinValue)]
         [TestCase(typeof(uint), "0xFFFFFFFF", uint.MaxValue)]
+        [TestCase(typeof(short), "0xFFFF", (short)-1)]
+        [TestCase(typeof(ushort), "0xFFFF", ushort.MaxValue)]
+        [TestCase(typeof(sbyte), "0xFF", (sbyte)-1)]
+        [TestCase(typeof(byte), "0xFF", byte.MaxValue)]
         [TestCase(typeof(ulong), "0xFFFFFFFFFFFFFFFF", ulong.MaxValue)]
         [TestCase(typeof(long), "0xFFFFFFFFFFFFFFFF", -1L)]
+        [TestCase(typeof(long), "0X10", 16L)]
         [TestCase(typeof(bool), "0x1", true)]
         [TestCase(typeof(string), "0x10", "0x10")]
-        public void ParseValue_parses_hex_through_64_bit_integers(Type type, string valueString, object expected) =>
+        [TestCase(typeof(string), "0X10", "0X10")]
+        public void ParseValue_parses_hex(Type type, string valueString, object expected) =>
             Assert.That(ConfigSourceHelper.ParseValue(type, valueString, "Category", "Name"), Is.EqualTo(expected).And.TypeOf(type));
 
-        [TestCase(typeof(int), "0xFFFFFFFF")]
-        [TestCase(typeof(int), "0X10")]
-        public void ParseValue_rejects_out_of_range_and_upper_case_prefixed_hex(Type type, string valueString) =>
+        [TestCase(typeof(int), "0x100000000")]
+        [TestCase(typeof(uint), "0x100000000")]
+        [TestCase(typeof(int), "0xFFFFFFFFFFFFFFFF")]
+        [TestCase(typeof(short), "0x10000")]
+        [TestCase(typeof(short), "0xFFFFFFFFFFFF8000")]
+        [TestCase(typeof(ushort), "0x10000")]
+        [TestCase(typeof(sbyte), "0x100")]
+        [TestCase(typeof(byte), "0x100")]
+        public void ParseValue_rejects_out_of_range_hex(Type type, string valueString) =>
             Assert.That(() => ConfigSourceHelper.ParseValue(type, valueString, "Category", "Name"),
                 Throws.TypeOf<System.Configuration.ConfigurationErrorsException>());
     }
@@ -154,6 +170,13 @@ namespace Nethermind.Config.Test
 
                 Assert.That(config.Enabled, Is.EqualTo(expectedResult), bitArray.ToBitString());
             }
+        }
+
+        [Test]
+        public void Incremental_payload_building_is_optional_for_plugin_configs()
+        {
+            PropertyInfo option = typeof(IBlocksConfig).GetProperty(nameof(IBlocksConfig.BuildPayloadsIncrementally))!;
+            Assert.That(option.GetAccessors(), Has.All.Property(nameof(MethodInfo.IsAbstract)).False);
         }
 
         [Test]
@@ -266,6 +289,20 @@ namespace Nethermind.Config.Test
                 Assert.That(path.ValueForLog(false), Is.EqualTo("private-db"));
                 Assert.That(path.ValueForLog(true), Is.EqualTo("[redacted]"));
                 Assert.That(nonDefaults, Has.None.Matches<NonDefaultConfigValue>(static x => x.Category == "KeyStore" && x.Name == nameof(IKeyStoreConfig.PasswordFiles)));
+            }
+        }
+
+        [Test]
+        public void Mining_signer_is_available_only_through_typed_config()
+        {
+            const string url = "https://user:password@localhost:8550";
+            IConfigProvider provider = Provider(("Mining.Signer", url));
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(provider.GetConfig<IMiningConfig>().Signer, Is.EqualTo(url));
+                Assert.That(provider.GetRawValue("Mining", nameof(IMiningConfig.Signer)), Is.Null);
+                Assert.That(NonDefaultKeys(provider), Does.Not.Contain("Mining.Signer"));
             }
         }
 

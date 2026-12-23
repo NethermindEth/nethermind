@@ -15,7 +15,7 @@ namespace Nethermind.Consensus.Tracing;
 /// transaction of a block as for the second. Slot reads allocate nothing; an account a transaction changed is built
 /// once per trace, when the world state first reads it.</summary>
 /// <remarks>Its own lease: the list it reads is immutable and shared, so a disarmed slot has nothing to return.</remarks>
-internal sealed class BlockAccessListReadOverlay(BlockAccessListPrefix prefix) : IStateReadOverlay, IDisposable
+internal sealed class BlockAccessListReadOverlay(BlockAccessListPrefix prefix) : IStorageRangeOverlay, IDisposable
 {
     /// <summary>The transaction whose prestate is read; reset between traces by the worker that owns the overlay.</summary>
     public uint TransactionIndex { get; set; }
@@ -29,6 +29,8 @@ internal sealed class BlockAccessListReadOverlay(BlockAccessListPrefix prefix) :
     public bool HasStorage(Address address) => prefix.HasStorageWrites(address, TransactionIndex);
 
     public bool TryGetCode(in ValueHash256 codeHash, [NotNullWhen(true)] out byte[]? code) => prefix.TryGetCode(in codeHash, out code);
+
+    public void ApplyStorage(IWorldState state, Address address) => prefix.ApplyStorage(state, address, TransactionIndex);
 
     public void Dispose()
     {

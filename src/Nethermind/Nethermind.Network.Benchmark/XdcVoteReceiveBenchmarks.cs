@@ -113,6 +113,7 @@ public class XdcVoteReceiveBenchmarks
 
     private sealed class FixedSnapshotManager(Snapshot snapshot) : ISnapshotManager
     {
+        public bool HasSnapshot(Hash256 headerHash) => snapshot.HeaderHash == headerHash;
         public Snapshot GetSnapshotByGapNumber(ulong gapNumber) => snapshot;
         public Snapshot GetSnapshotByBlockNumber(ulong blockNumber, IXdcReleaseSpec spec) => snapshot;
         public Snapshot CreateInitialSnapshot(ulong number, Hash256 hash, Address[] genesisMasterNodes) => snapshot;
@@ -125,6 +126,5 @@ public class XdcVoteReceiveBenchmarks
         public event EventHandler<ForensicsEvent> ForensicsEventEmitted { add { } remove { } }
         public Task ForensicsMonitoring(IEnumerable<XdcBlockHeader> headerQcToBeCommitted, QuorumCertificate incomingQC) => Task.CompletedTask;
         public Task ProcessVoteEquivocation(Vote incomingVote) => Task.CompletedTask;
-        public Task DetectEquivocationInVotePool(Vote vote, IEnumerable<Vote> votePool) => Task.CompletedTask;
     }
 }

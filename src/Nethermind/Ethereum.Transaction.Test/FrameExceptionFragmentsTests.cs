@@ -104,6 +104,9 @@ public class FrameExceptionFragmentsTests
     public void FeeOverflow_CoversBothWordingsOfTheLengthGuard(string message) =>
         Assert.That(Covers(FrameExceptionFragments.FeeOverflow, message), Is.True);
 
+    // A proof frame's claim is verified as the transaction executes, so the fixtures file one that does
+    // not hold under the execution label (EIP-8141).
+    [TestCase(FrameTxValidation.ProofClaimDoesNotHold)]
     // The validation-prefix wordings reach only the mempool admission simulator, so no fixture
     // produces them; they are pinned so a reword of that path does not slip past the set.
     [TestCase("VERIFY frame reverted")]
@@ -222,7 +225,6 @@ public class FrameExceptionFragmentsTests
         (string Name, string[] Set)[] sets =
         [
             ("Format", FrameExceptionFragments.Format),
-            ("Signature", FrameExceptionFragments.Signature),
             ("Execution", FrameExceptionFragments.Execution),
         ];
 
@@ -239,10 +241,10 @@ public class FrameExceptionFragmentsTests
     }
 
     [TestCaseSource(nameof(DisjointnessCases))]
-    public void Sets_StayPairwiseDisjoint(string[] owner, string[] other)
+    public void Sets_StayDisjoint(string[] owner, string[] other)
     {
-        // A fixture naming one label has to fail when the client rejects for one of the other two,
-        // so no set may hold a fragment broad enough to catch another's messages.
+        // A fixture naming one label has to fail when the client rejects for the other, so neither
+        // set may hold a fragment broad enough to catch the other's messages.
         using (Assert.EnterMultipleScope())
         {
             foreach (string message in owner)

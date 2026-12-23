@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Diagnostics.CodeAnalysis;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Core;
 using Nethermind.Int256;
@@ -17,7 +18,7 @@ namespace Nethermind.Blockchain.Contracts
     /// </summary>
     /// <param name="transactionProcessor">Transaction processor on which all calls should be run on.</param>
     /// <param name="contractAddress">Address where contract is deployed.</param>
-    public abstract class CallableContract(ITransactionProcessor transactionProcessor, Address contractAddress) : Contract(contractAddress)
+    public abstract class CallableContract(ITransactionProcessor transactionProcessor, Address? contractAddress) : Contract(contractAddress)
     {
         private readonly ITransactionProcessor _transactionProcessor = transactionProcessor ?? throw new ArgumentNullException(nameof(transactionProcessor));
         public const ulong UnlimitedGas = ulong.MaxValue;
@@ -54,7 +55,7 @@ namespace Nethermind.Blockchain.Contracts
             return DecodeReturnData(function, result);
         }
 
-        private bool TryCall(BlockHeader header, Transaction transaction, out byte[] result)
+        private bool TryCall(BlockHeader header, Transaction transaction, [NotNullWhen(true)] out byte[]? result)
         {
             CallOutputTracer tracer = new();
 
@@ -62,7 +63,7 @@ namespace Nethermind.Blockchain.Contracts
             {
                 _transactionProcessor.Execute(transaction, header, tracer);
                 result = tracer.ReturnValue;
-                return tracer.StatusCode == StatusCode.Success;
+                return tracer.StatusCode == StatusCode.Success && result is not null;
             }
             catch (Exception)
             {
@@ -81,10 +82,10 @@ namespace Nethermind.Blockchain.Contracts
         /// <param name="arguments">Arguments to the function.</param>
         /// <param name="result">Decoded return values of <paramref name="function"/>.</param>
         /// <returns>true if function was <see cref="StatusCode.Success"/> otherwise false.</returns>
-        protected bool TryCall<TArgs, TResult>(BlockHeader header, ContractFunction<TArgs, TResult> function, Address sender, ulong gasLimit, TArgs arguments, out TResult result)
+        protected bool TryCall<TArgs, TResult>(BlockHeader header, ContractFunction<TArgs, TResult> function, Address sender, ulong gasLimit, TArgs arguments, [MaybeNullWhen(false)] out TResult result)
         {
             Transaction transaction = GenerateTransaction<SystemTransaction>(EncodeCallData(function, arguments), sender, gasLimit, header);
-            if (TryCall(header, transaction, out byte[] bytes))
+            if (TryCall(header, transaction, out byte[]? bytes))
             {
                 result = DecodeReturnData(function, bytes);
                 return true;

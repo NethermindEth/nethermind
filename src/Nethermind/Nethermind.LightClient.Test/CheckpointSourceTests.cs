@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.IO.Pipelines;
 using System.Net;
 using System.Text.Json;
 using Nethermind.BeaconChain.Spec;
@@ -299,6 +300,16 @@ public class CheckpointSourceTests
         Assert.That(async () => await Resolve(client), Throws.TypeOf<HttpRequestException>());
     }
 
+    [Test]
+    [CancelAfter(10_000)]
+    public void Client_timeout_bounds_a_stalled_response_body(CancellationToken token)
+    {
+        using ResponseHandler handler = new(Finality()) { StallBody = true };
+        using HttpClient client = new(handler) { Timeout = TimeSpan.FromMilliseconds(200) };
+
+        Assert.That(async () => await Resolve(client, token: token), Throws.TypeOf<TimeoutException>());
+    }
+
     private Task<CheckpointSelection> Resolve(HttpClient client, ulong currentSlot = 320, string endpoint = Endpoint,
         string? crossCheck = null, CancellationToken token = default) =>
         CheckpointSource.ResolveAsync(client, endpoint, "hoodi", _directory, BeaconChainSpec.Hoodi, currentSlot, crossCheck, token);
@@ -317,10 +328,12 @@ public class CheckpointSourceTests
         internal string CrossCheckBody { get; init; } = "{}";
         internal BeaconChainSpec Network { get; init; } = BeaconChainSpec.Hoodi;
         internal HttpStatusCode Status { get; init; } = HttpStatusCode.OK;
+        internal bool StallBody { get; init; }
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Requests.Add(request.RequestUri!.ToString());
+            if (StallBody) return Task.FromResult(new HttpResponseMessage(Status) { Content = new StreamContent(new Pipe().Reader.AsStream()) });
             string response = request.RequestUri.AbsolutePath.EndsWith("/genesis", StringComparison.Ordinal)
                 ? JsonSerializer.Serialize(new { data = new { genesis_validators_root = Network.GenesisValidatorsRoot.ToString(), genesis_time = Network.GenesisTime.ToString() } })
                 : request.RequestUri.AbsolutePath.Contains("/headers/", StringComparison.Ordinal) ? CrossCheckBody : Body;

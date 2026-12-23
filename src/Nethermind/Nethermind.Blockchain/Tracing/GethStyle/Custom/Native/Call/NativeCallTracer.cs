@@ -3,6 +3,7 @@
 
 using System;
 using System.Diagnostics;
+using Nethermind.Blockchain.Tracing.ParityStyle;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
@@ -32,6 +33,12 @@ namespace Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.Call;
 public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTracer
 {
     public const string CallTracer = "callTracer";
+    internal const int CallFrameRetainedBytes = 256;
+    internal const int LogEntryRetainedBytes = 128;
+
+    /// <summary>The bytes a kept log is charged in one go: its entry, its data and its topics.</summary>
+    internal static long RetainedLogBytes(int dataLength, int topicCount) =>
+        LogEntryRetainedBytes + (long)dataLength + (long)topicCount * Keccak.Size;
 
     /// <summary>Error reported for a frame an unrolled atomic batch or a failed assertion never ran.</summary>
     private const string SkippedFrameError = "frame skipped";
@@ -46,6 +53,7 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
     private readonly Transaction? _creationTx;
     private readonly IReleaseSpec? _frameTxSpec;
     private readonly NativeCallTracerConfig _config;
+    private readonly TraceDataBudget? _dataBudget;
     private readonly BlockLogIndex? _blockLogIndex;
     private readonly ArrayPoolList<NativeCallTracerCallFrame> _callStack;
     private readonly ArrayPoolList<ulong>? _logIndexAtEntry;
@@ -82,6 +90,8 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
         _frameTxSpec = _isFrameTx ? spec : null;
 
         _config = NativeCallTracerConfig.FromJson(options.TracerConfig, EthereumJsonSerializer.JsonOptions);
+        // Charged per transaction, so a streamed response can give the charges back once it has written the trace.
+        _dataBudget = options.NativeTraceDataBudget?.CreateChild();
         _callStack = [with(1024)];
 
         if (_config.WithLog)
@@ -99,6 +109,7 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
     public override GethLikeTxTrace BuildResult()
     {
         GethLikeTxTrace result = base.BuildResult();
+        result.RetainedData = _dataBudget;
 
         CollapseFrameRoots();
 
@@ -141,6 +152,7 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
         if (_config.OnlyTopCall && Depth > 0)
             return;
 
+        _dataBudget?.Add(CallFrameRetainedBytes + (long)input.Length);
         Instruction callOpcode = callType.ToInstruction();
         NativeCallTracerCallFrame callFrame = new()
         {
@@ -171,6 +183,7 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
         if (_callStack.Count == 0)
             return;
 
+        _dataBudget?.Add(RetainedLogBytes(log.Data.Length, log.Topics.Length));
         NativeCallTracerCallFrame callFrame = _callStack[^1];
 
         NativeCallTracerLogEntry callLog = new(
@@ -255,6 +268,7 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
 
     public override void MarkAsSuccess(Address recipient, in GasConsumed gasSpent, byte[] output, LogEntry[] logs, Hash256? stateRoot = null)
     {
+        _dataBudget?.Add(output.Length);
         base.MarkAsSuccess(recipient, gasSpent, output, logs, stateRoot);
         _blockLogIndex?.Next = (int)_logIndexStart + logs.Length;
 
@@ -273,12 +287,14 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
 
     public override void MarkAsFailed(Address recipient, in GasConsumed gasSpent, byte[] output, string? error, Hash256? stateRoot = null)
     {
-        base.MarkAsFailed(recipient, gasSpent, output, error, stateRoot);
+        _dataBudget?.Add(output?.Length ?? 0);
+        base.MarkAsFailed(recipient, gasSpent, output!, error, stateRoot);
         _blockLogIndex?.Next = (int)_logIndexStart + KeptFrameLogCount();
 
         CollapseFrameRoots();
         if (_callStack.Count == 0 && _creationTx is not null && error == nameof(EvmExceptionType.TransactionCollision))
         {
+            _dataBudget?.Add(CallFrameRetainedBytes + (long)_creationTx.Data.Length);
             // A creation colliding with an existing account fails before its frame starts; Geth still reports the frame.
             _error = EvmExceptionType.TransactionCollision;
             _callStack.Add(new NativeCallTracerCallFrame
@@ -308,9 +324,14 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
         {
             EvmExceptionType errorType = _error.Value;
             MarkFrameFailed(firstCallFrame, errorType);
-            if (errorType == EvmExceptionType.Revert && error is not TransactionSubstate.Revert)
+            if (errorType == EvmExceptionType.Revert)
             {
-                firstCallFrame.RevertReason = ValidateRevertReason(error);
+                // The error text already holds the decoded reason, except "revert", which reads the same for
+                // undecodable data and for a decoded Error("revert"); only then, or with no text, decode the output.
+                if (error is null or TransactionSubstate.Revert)
+                    ProcessRevertReason(firstCallFrame, output);
+                else
+                    SetRevertReason(firstCallFrame, error);
             }
         }
 
@@ -404,6 +425,19 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
         if (!_isFrameTx || _framesCollapsed) return;
         _framesCollapsed = true;
 
+        _dataBudget?.Add(CallFrameRetainedBytes);
+        int frameCount = _frameReceipts is not null && _frames is not null && _frameRoots is not null
+            ? Math.Min(_frameReceipts.Length, _frames.Length)
+            : 0;
+        if (_dataBudget is not null)
+        {
+            for (int i = 0; i < frameCount; i++)
+            {
+                if (_frameRoots![i] is not null) continue;
+                _dataBudget.Add(CallFrameRetainedBytes + (long)_frames![i].Data.Length);
+            }
+        }
+
         NativeCallTracerCallFrame txCallFrame = new()
         {
             Type = Instruction.CALL,
@@ -419,7 +453,6 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
         if (_frameReceipts is not null && _frames is not null && _frameRoots is not null)
         {
             rootsTaken = _rootsClaimed;
-            int frameCount = Math.Min(_frameReceipts.Length, _frames.Length);
             for (int i = 0; i < frameCount; i++)
             {
                 TxFrameReceipt frameReceipt = _frameReceipts[i];
@@ -455,7 +488,7 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
     private NativeCallTracerCallFrame BuildUndispatchedFrame(int frameIndex, TxFrameReceipt frameReceipt)
     {
         TxFrame frame = _frames![frameIndex];
-        bool isStatic = frame.Mode is FrameMode.Verify or FrameMode.Assert;
+        bool isStatic = frame.IsStatic;
         return new NativeCallTracerCallFrame
         {
             Type = isStatic ? Instruction.STATICCALL : Instruction.CALL,
@@ -498,7 +531,11 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
     {
         if (_pendingSelfDestruct is not null)
         {
-            if (error is null) _callStack[^1].Calls.Add(_pendingSelfDestruct);
+            if (error is null)
+            {
+                _dataBudget?.Add(CallFrameRetainedBytes);
+                _callStack[^1].Calls.Add(_pendingSelfDestruct);
+            }
             else _pendingSelfDestruct.Dispose();
             _pendingSelfDestruct = null;
         }
@@ -535,11 +572,11 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
             int size = _callStack.Count;
             if (size > 1)
             {
-                _callStack.RemoveAt(size - 1);
                 callFrame.GasUsed = callFrame.Gas - gas;
 
                 ProcessOutput(callFrame, output, error);
 
+                _callStack.RemoveAt(size - 1);
                 _callStack[^1].Calls.Add(callFrame);
             }
         }
@@ -571,41 +608,64 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
 
             if (error == EvmExceptionType.Revert && output is { IsEmpty: false } revertOutput)
             {
+                _dataBudget?.Add(revertOutput.Length);
                 callFrame.Output = _buffer.Copy(revertOutput.Span);
 
                 if (revertOutput.Length >= 4)
                 {
-                    ProcessRevertReason(callFrame, revertOutput);
+                    ProcessRevertReason(callFrame, revertOutput.Span);
                 }
             }
         }
         else
         {
-            callFrame.Output = _buffer.Copy(output.GetValueOrDefault().Span);
+            ReadOnlyMemory<byte> data = output.GetValueOrDefault();
+            _dataBudget?.Add(data.Length);
+            callFrame.Output = _buffer.Copy(data.Span);
         }
     }
 
-    private static void ProcessRevertReason(NativeCallTracerCallFrame callFrame, ReadOnlyMemory<byte> output)
+    /// <summary>Sets the reason decoded from <c>Error(string)</c> or <c>Panic(uint256)</c> revert data, and none
+    /// for any other data.</summary>
+    private void ProcessRevertReason(NativeCallTracerCallFrame callFrame, ReadOnlySpan<byte> output)
     {
-        ReadOnlySpan<byte> span = output.Span;
-        string errorMessage;
+        string? reason;
         try
         {
-            errorMessage = TransactionSubstate.GetErrorMessage(span);
+            reason = TransactionSubstate.GetErrorMessage(output);
         }
         catch
         {
-            errorMessage = TransactionSubstate.EncodeErrorMessage(span);
+            reason = null;
         }
-        callFrame.RevertReason = ValidateRevertReason(errorMessage);
+        SetRevertReason(callFrame, reason);
     }
 
-    private static void ClearFailedLogs(NativeCallTracerCallFrame callFrame, bool parentFailed)
+    private void SetRevertReason(NativeCallTracerCallFrame callFrame, string? reason)
+    {
+        if (_dataBudget is { } budget)
+        {
+            int retained = (reason?.Length ?? 0) * sizeof(char);
+            int previous = (callFrame.RevertReason?.Length ?? 0) * sizeof(char);
+            if (retained > previous) budget.Add(retained - previous);
+            else if (previous > retained) budget.Release(previous - retained);
+        }
+        callFrame.RevertReason = reason;
+    }
+
+    private void ClearFailedLogs(NativeCallTracerCallFrame callFrame, bool parentFailed)
     {
         bool failed = callFrame.Error is not null || parentFailed;
-        if (failed)
+        if (failed && callFrame.Logs is { } logs)
         {
-            callFrame.Logs?.Dispose();
+            if (_dataBudget is { } budget)
+            {
+                foreach (NativeCallTracerLogEntry log in logs.AsSpan())
+                {
+                    budget.Release(RetainedLogBytes(log.Data.Length, log.Topics.Length));
+                }
+            }
+            logs.Dispose();
             callFrame.Logs = null;
         }
 
@@ -614,7 +674,4 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
             ClearFailedLogs(childCallFrame, failed);
         }
     }
-
-    private static string? ValidateRevertReason(string? errorMessage) =>
-        errorMessage?.StartsWith("0x") == false ? errorMessage : null;
 }

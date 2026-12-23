@@ -14,6 +14,7 @@ using Nethermind.Blockchain;
 using Nethermind.Blockchain.Data;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Services;
+using Nethermind.Config;
 using Nethermind.Consensus.AuRa.Config;
 using Nethermind.Consensus.AuRa.Contracts;
 using Nethermind.Consensus.AuRa.Contracts.DataStore;
@@ -37,6 +38,7 @@ using Nethermind.Serialization.Rlp;
 using Nethermind.Specs.ChainSpecStyle;
 using Nethermind.State.Repositories;
 using Nethermind.Synchronization;
+using Nethermind.Synchronization.FastSync;
 using Nethermind.TxPool;
 using Nethermind.TxPool.Comparison;
 
@@ -101,7 +103,7 @@ namespace Nethermind.Consensus.AuRa
                 // Block processing components
                 .AddSingleton<IBlockValidationModule, AuraValidationModule>()
                 .AddSingleton<IMainProcessingModule, AuraMainProcessingModule>()
-                .AddScoped<IAuRaValidator, NullAuRaValidator>() // Note: for main block processor this is not the case
+                .AddScoped<IAuRaValidator, ReplayAuRaValidator>() // Note: for main block processor this is not the case
                 .AddScoped<IBlockProcessor, AuRaBlockProcessor>()
                 .AddSingleton<IAuRaBlockFinalizationManager, IBlockTree, IChainLevelInfoRepository, IValidatorStore, ILogManager, AuRaChainSpecEngineParameters>(
                     (blockTree, chainLevelInfoRepository, validatorStore, logManager, param) =>
@@ -116,6 +118,7 @@ namespace Nethermind.Consensus.AuRa
                     => new AuRaStepCalculator(param.StepDuration, timestamper, logManager))
                 .AddSingleton<AuRaSealValidator>()
                 .Bind<ISealValidator, AuRaSealValidator>()
+                .Bind<IBlockAdmissionDelay, AuRaSealValidator>()
                 .AddSingleton<ISealer, AuRaSealer>()
                 .AddSingleton<AuRaGasLimitOverrideFactory>()
                 .AddScoped<IGenesisPostProcessor, AuraGenesisPostProcessor>()
@@ -125,14 +128,20 @@ namespace Nethermind.Consensus.AuRa
 
                 ;
 
+            if (AuRaStateSyncPivot.IsNeededFor(specParam.ValidatorsJson))
+            {
+                builder.AddDecorator<IStateSyncPivot>((ctx, inner) => new AuRaStateSyncPivot(
+                    inner, ctx.Resolve<IBlockTree>(), ctx.Resolve<ISpecProvider>(), ctx.Resolve<ILogManager>(), ctx.Resolve<IProcessExitSource>()));
+            }
+
             if (specParam.BlockGasLimitContractTransitions?.Any() == true)
             {
                 builder.AddSingleton<IHeaderValidator, AuRaHeaderValidator>();
             }
 
-            IDictionary<ulong, IDictionary<Address, byte[]>> rewriteBytecode = specParam.RewriteBytecode;
+            IDictionary<ulong, IDictionary<Address, byte[]>> rewriteBytecode = specParam.RewriteBytecode ?? new Dictionary<ulong, IDictionary<Address, byte[]>>();
             (ulong, Address, byte[])[] rewriteBytecodeTimestamp = [.. specParam.RewriteBytecodeTimestampParsed];
-            if (rewriteBytecode?.Count > 0 || rewriteBytecodeTimestamp.Length > 0)
+            if (rewriteBytecode.Count > 0 || rewriteBytecodeTimestamp.Length > 0)
             {
                 builder.AddSingleton(new ContractRewriter(rewriteBytecode, rewriteBytecodeTimestamp));
             }
@@ -148,7 +157,7 @@ namespace Nethermind.Consensus.AuRa
             ILogManager logManager = ctx.Resolve<ILogManager>();
 
             // This has to be different object than the _processingReadOnlyTransactionProcessorSource as this is in separate thread
-            TxPriorityContract txPriorityContract = txAuRaFilterBuilders.CreateTxPrioritySources();
+            TxPriorityContract? txPriorityContract = txAuRaFilterBuilders.CreateTxPrioritySources();
             TxPriorityContract.LocalDataSource? localDataSource = ctx.Resolve<AuraStatefulComponents>().TxPriorityContractLocalDataSource;
 
             ReportTxPriorityRules(logManager, txPriorityContract, localDataSource);
@@ -175,7 +184,7 @@ namespace Nethermind.Consensus.AuRa
                 stateHeaderProvider: ctx.Resolve<IStateHeaderProvider>());
         }
 
-        private static IComparer<Transaction> CreateTxPoolTxComparer(IComponentContext ctx, TxPriorityContract? txPriorityContract, TxPriorityContract.LocalDataSource? localDataSource)
+        private static IComparer<MempoolTransaction> CreateTxPoolTxComparer(IComponentContext ctx, TxPriorityContract? txPriorityContract, TxPriorityContract.LocalDataSource? localDataSource)
         {
             if (txPriorityContract is not null || localDataSource is not null)
             {
@@ -204,12 +213,12 @@ namespace Nethermind.Consensus.AuRa
                 disposeStack.Push(whitelistContractDataStore);
                 disposeStack.Push(prioritiesContractDataStore);
                 IComparer<Transaction> txByPriorityComparer = new CompareTxByPriorityOnHead(whitelistContractDataStore, prioritiesContractDataStore, blockTree);
-                IComparer<Transaction> sameSenderNonceComparer = new CompareTxSameSenderNonce(new GasPriceTxComparer(blockTree, ctx.Resolve<ISpecProvider>()), txByPriorityComparer);
+                IComparer<MempoolTransaction> sameSenderNonceComparer = new CompareTxSameSenderNonce(new GasPriceTxComparer(blockTree, ctx.Resolve<ISpecProvider>()), txByPriorityComparer.ForMempool());
 
                 return sameSenderNonceComparer
                     .ThenBy(CompareTxByTimestamp.Instance)
                     .ThenBy(CompareTxByPoolIndex.Instance)
-                    .ThenBy(CompareTxByGasLimit.Instance);
+                    .ThenBy(CompareTxByGasLimit.Instance.ForMempool());
             }
 
             return ctx.Resolve<ITransactionComparerProvider>().GetDefaultComparer();

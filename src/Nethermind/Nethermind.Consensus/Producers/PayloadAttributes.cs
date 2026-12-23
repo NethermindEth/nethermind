@@ -10,6 +10,7 @@ using Nethermind.Core.Buffers;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
+using Nethermind.Serialization.Rlp;
 using Nethermind.State.Proofs;
 
 namespace Nethermind.Consensus.Producers;
@@ -71,6 +72,42 @@ public class PayloadAttributes
 
 
     private string? _payloadId;
+    internal WithdrawalCommitment? PreparedWithdrawalsRoot { get; private set; }
+
+    // A producer can replace withdrawals or change a withdrawal in place after computing the payload id.
+    internal sealed class WithdrawalCommitment
+    {
+        private readonly Withdrawal[] _snapshot;
+        internal ValueHash256 Root { get; }
+
+        internal WithdrawalCommitment(Withdrawal[] withdrawals)
+        {
+            _snapshot = Array.ConvertAll(withdrawals, static w => w is null ? null! : new Withdrawal
+            {
+                Index = w.Index,
+                ValidatorIndex = w.ValidatorIndex,
+                Address = w.Address,
+                AmountInGwei = w.AmountInGwei
+            });
+            Root = WithdrawalTrie.CalculateRoot(_snapshot);
+        }
+
+        internal bool Matches(Withdrawal[] current)
+        {
+            if (current.Length != _snapshot.Length) return false;
+            for (int i = 0; i < current.Length; i++)
+            {
+                Withdrawal? saved = _snapshot[i], returned = current[i];
+                if (saved is null || returned is null)
+                {
+                    if (saved != returned) return false;
+                }
+                else if (saved.Index != returned.Index || saved.ValidatorIndex != returned.ValidatorIndex
+                    || saved.AmountInGwei != returned.AmountInGwei || saved.Address != returned.Address) return false;
+            }
+            return true;
+        }
+    }
 
     /// <remarks>
     /// Should not be called with different <paramref name="parentHeader"/> parameter
@@ -121,8 +158,8 @@ public class PayloadAttributes
 
         if (Withdrawals is not null)
         {
-            Hash256 withdrawalsRootHash = WithdrawalTrie.CalculateRoot(Withdrawals);
-            withdrawalsRootHash.Bytes.CopyTo(inputSpan.Slice(position, Keccak.Size));
+            PreparedWithdrawalsRoot = new(Withdrawals);
+            PreparedWithdrawalsRoot.Root.Bytes.CopyTo(inputSpan.Slice(position, Keccak.Size));
             position += Keccak.Size;
         }
 
@@ -299,6 +336,7 @@ public class PayloadAttributes
         {
             >= PayloadAttributesVersions.V2 when Withdrawals is null => $"{nameof(Withdrawals)} must be provided",
             >= PayloadAttributesVersions.V2 when Array.Exists(Withdrawals, static w => w is null) => $"{nameof(Withdrawals)} must not contain null entries",
+            >= PayloadAttributesVersions.V2 when GetWithdrawalsCountError(Withdrawals) is { } withdrawalsCountError => withdrawalsCountError,
             >= PayloadAttributesVersions.V3 when ParentBeaconBlockRoot is null => $"{nameof(ParentBeaconBlockRoot)} must be provided",
             >= PayloadAttributesVersions.V4 when SlotNumber is null => $"{nameof(SlotNumber)} must be provided",
             >= PayloadAttributesVersions.V4 when TargetGasLimit is null => $"{nameof(TargetGasLimit)} must be provided",
@@ -308,6 +346,12 @@ public class PayloadAttributes
             _ => null
         };
     }
+
+    /// <summary>Returns an error when <paramref name="withdrawals"/> exceed <see cref="BlockBodyDecoder.WithdrawalsCountLimit"/>, otherwise <see langword="null"/>.</summary>
+    public static string? GetWithdrawalsCountError(Withdrawal[]? withdrawals) =>
+        withdrawals?.Length > BlockBodyDecoder.WithdrawalsCountLimit.Limit
+            ? $"Withdrawals count {withdrawals.Length} is over limit {BlockBodyDecoder.WithdrawalsCountLimit.Limit}"
+            : null;
 }
 
 public enum PayloadAttributesValidationResult : byte { Success, InvalidPayloadAttributes, UnsupportedFork };

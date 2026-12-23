@@ -4,7 +4,6 @@
 using System;
 using System.Linq;
 using Nethermind.Core.Crypto;
-using Nethermind.Trie.NodeBuffer;
 using NUnit.Framework;
 
 namespace Nethermind.Store.Test.NodeBuffer;

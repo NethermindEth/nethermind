@@ -430,6 +430,10 @@ namespace Nethermind.Trie
             {
                 return DecodeRlp(rlp.AsSpan(), bufferPool, out _);
             }
+            catch (TrieException)
+            {
+                return false;
+            }
             catch (IndexOutOfRangeException)
             {
                 return false;
@@ -515,6 +519,8 @@ namespace Nethermind.Trie
             NodeRlpReader reader = new(data);
             reader.DecodeByteArraySpan(ref position, out ReadOnlySpan<byte> keySpan);
             int keyEnd = position;
+            // A malformed node, such as one in a peer's proof, must fail as a trie error rather than an index error.
+            if (keySpan.IsEmpty) throw new TrieException("A compact trie path must contain a prefix byte.");
             if ((keySpan[0] & 0x20) != 0)
             {
                 reader.DecodeByteArraySpan(ref position, out ReadOnlySpan<byte> valueSpan);
@@ -537,6 +543,17 @@ namespace Nethermind.Trie
             }
 
             Keccak = GenerateKey(tree, ref path, bufferPool, canBeParallel);
+        }
+
+        public void ResolveExpectedKey(ITrieNodeResolver resolver, ref TreePath path, Hash256 expected)
+        {
+            Hash256? actual = Keccak ?? GenerateKey(resolver, ref path);
+            if (actual != expected)
+            {
+                throw new InvalidOperationException($"Persisted node at {path} has hash {actual}, expected {expected}.");
+            }
+
+            Keccak = expected;
         }
 
         public Hash256? GenerateKey(ITrieNodeResolver tree, ref TreePath path,
@@ -570,7 +587,6 @@ namespace Nethermind.Trie
             CappedArray<byte> rlp = ReadRlp();
             if (rlp.IsNull || IsDirty)
             {
-                CappedArray<byte> oldRlp = rlp.IsNotNull ? rlp : CappedArray<byte>.Empty;
                 CappedArray<byte> fullRlp;
                 if (IsBranch)
                 {
@@ -585,12 +601,12 @@ namespace Nethermind.Trie
                 }
                 else
                 {
-                    fullRlp = RlpEncode(tree, ref path, bufferPool, canBeParallel);
+                    fullRlp = IsLeaf ? TrieNodeDecoder.EncodeLeaf(this, bufferPool) : RlpEncode(tree, ref path, bufferPool, canBeParallel);
                 }
 
-                if (oldRlp.IsNotNullOrEmpty)
+                if (bufferPool is not null && rlp.IsNotNullOrEmpty)
                 {
-                    bufferPool.SafeReturn(oldRlp);
+                    bufferPool.Return(in rlp);
                 }
 
                 WriteRlp(rlp = fullRlp);
@@ -663,8 +679,11 @@ namespace Nethermind.Trie
         /// </remarks>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static bool IsChildHashNext(NodeRlpReader nodeRlp, int position)
-            => nodeRlp.Data[position] == NodeRlpReader.KeccakRlpPrefix
+        {
+            if ((uint)position >= (uint)nodeRlp.Data.Length) throw new TrieException("Missing child prefix.");
+            return nodeRlp.Data[position] == NodeRlpReader.KeccakRlpPrefix
                 || nodeRlp.PeekPrefixAndContentLength(position).ContentLength == Hash256.Size;
+        }
 
         public byte[]? GetInlineNodeRlp(int i)
         {
@@ -921,6 +940,24 @@ namespace Nethermind.Trie
         {
             TrieNode trieNode = Clone();
             trieNode.Key = key;
+            return trieNode;
+        }
+
+        public TrieNode CloneForReadOnly(ITrieNodeResolver resolver, in TreePath path, Hash256 keccak)
+        {
+            CappedArray<byte> fullRlp = FullRlp;
+            if (fullRlp.IsNull)
+            {
+                // // this happens in SyncProgressResolver
+                // throw new InvalidAsynchronousStateException("Read only trie store is trying to read a transient node.");
+                return new TrieNode(NodeType.Unknown, keccak);
+            }
+
+            // AsSpan forces an owned copy via the ReadOnlySpan ctor overload: FullRlp may be
+            // pool-backed and returned to the pool while this read-only clone is still in use.
+            TrieNode trieNode = new(NodeType.Unknown, keccak, fullRlp.AsSpan());
+            trieNode.ResolveNode(resolver, path);
+            trieNode.Keccak = keccak;
             return trieNode;
         }
 
@@ -1311,6 +1348,7 @@ namespace Nethermind.Trie
                 NodeRlpReader nodeRlp = new(rlp);
                 int position = SeekChildPosition(nodeRlp, i);
 
+                if ((uint)position >= (uint)nodeRlp.Data.Length) throw new TrieException("Missing child prefix.");
                 switch (nodeRlp.Data[position])
                 {
                     case 0:
@@ -1380,6 +1418,7 @@ namespace Nethermind.Trie
             path.AppendMut(0);
             for (int i = 0; i < 16; i++)
             {
+                if ((uint)position >= (uint)nodeRlp.Data.Length) throw new TrieException("Missing child prefix.");
                 switch (nodeRlp.Data[position])
                 {
                     case 0:
@@ -1496,6 +1535,7 @@ namespace Nethermind.Trie
                             _currentStreamIndex = i;
                         }
 
+                        if ((uint)position >= (uint)nodeRlp.Data.Length) throw new TrieException("Missing child prefix.");
                         switch (nodeRlp.Data[position])
                         {
                             case 0:

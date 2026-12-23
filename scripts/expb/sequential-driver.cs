@@ -184,15 +184,23 @@ internal sealed partial class SequentialDriver(Func<string, string?> environment
         var extraEnvironment = (scenario["extra_env"] ??= new JsonObject()).AsObject();
         foreach (var (key, value) in ParsePairs(Get("CLIENT_ENV"))) extraEnvironment[key] = value;
         if (Get("TRACE_BLOCKS").Length > 0) extraEnvironment["NETHERMIND_PROFILE_BLOCKS"] = Get("TRACE_BLOCKS");
+        // Without a snapshot checkpoint, wait for the client head instead: JSON-RPC opens while the startup fixer
+        // still replays blocks, and a payload sent then is answered SYNCING.
+        if (client == "nethermind" && !HasSnapshotCheckpoint(scenario)) scenario["startup_wait_for_head"] = true;
         return (config, name);
+    }
+
+    bool HasSnapshotCheckpoint(JsonObject scenario)
+    {
+        var source = Get("FLAT_SNAPSHOT_BLOCK_DIR");
+        return Get("CLIENT", "nethermind") == "nethermind" && Get("STATE_LAYOUT") == "flat" && source.Length > 0
+            && Text(scenario["snapshot_source"]) == source;
     }
 
     internal string[] StartupFlags(JsonObject scenario)
     {
+        if (!HasSnapshotCheckpoint(scenario)) return [];
         var source = Get("FLAT_SNAPSHOT_BLOCK_DIR");
-        if (Get("CLIENT", "nethermind") != "nethermind" || Get("STATE_LAYOUT") != "flat" || source.Length == 0
-            || Text(scenario["snapshot_source"]) != source)
-            return [];
         var block = SnapshotBlockRegex().Match(source[(source.LastIndexOf('/') + 1)..]);
         if (!block.Success) throw new ArgumentException($"snapshot fixture '{source}' has no canonical numeric block suffix");
         return ["--startup-block", block.Groups[1].Value];

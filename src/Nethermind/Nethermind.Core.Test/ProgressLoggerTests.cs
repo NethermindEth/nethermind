@@ -150,6 +150,27 @@ public class ProgressLoggerTests
     }
 
     [Test]
+    public void First_skipped_block_is_counted()
+    {
+        (ProgressLogger measuredProgress, ManualTimestamper manualTimestamper) = CreateProgressWithManualTimestamper();
+        measuredProgress.Update(0L);
+        measuredProgress.SetMeasuringPoint();
+        measuredProgress.IncrementSkipped();
+        manualTimestamper.Add(TimeSpan.FromMilliseconds(100));
+
+        Assert.That(measuredProgress.SkippedPerSecond, Is.EqualTo(10M));
+    }
+
+    [Test]
+    public void Zero_skipped_blocks_do_not_enable_tracking()
+    {
+        ProgressLogger progressLogger = CreateProgress();
+        progressLogger.IncrementSkipped(0);
+
+        Assert.That(progressLogger.SkippedPerSecond, Is.EqualTo(-1M));
+    }
+
+    [Test]
     public void Print_Progress()
     {
         ManualTimestamper manualTimestamper = new();
@@ -170,7 +191,7 @@ public class ProgressLoggerTests
 
         measuredProgress.LogProgress();
 
-        iLogger.Received(1).Info("Progress              1 /        100 (  1.00 %) [⡆                                    ] queue       99 | skipped      90 Blk/s | current      10 Blk/s");
+        iLogger.Received(1).Info("Progress              1 /        100 (  1.00 %) [⡆                                    ] queue       99 | skipped     100 Blk/s | current      10 Blk/s");
     }
 
     private ProgressLogger CreateProgress() => new("", LimboLogs.Instance);

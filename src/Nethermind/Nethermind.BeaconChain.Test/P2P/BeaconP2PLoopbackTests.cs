@@ -22,7 +22,6 @@ using Nethermind.BeaconChain.Test.P2P.ReqResp;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
-using Nethermind.Db;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Core.Exceptions;
 using Nethermind.Logging;
@@ -69,14 +68,15 @@ public class BeaconP2PLoopbackTests
         await using ServiceProvider? services = sharedHost ? new ServiceCollection().AddLibp2p().BuildServiceProvider() : null;
         await using BeaconP2P? beacon = sharedHost ? null : PeerSessionNodes.Create().P2P;
         if (beacon is not null) await beacon.StartAsync(token);
-        LocalPeer peer = beacon?.LocalPeerForTest! ?? (LocalPeer)services!.GetRequiredService<IPeerFactory>().Create();
+        LocalPeer peer = (LocalPeer)(beacon?.LocalPeerForTest ?? services?.GetRequiredService<IPeerFactory>().Create()
+            ?? throw new AssertionException("The test host must create a peer"));
         IProtocolStackSettings settings = (IProtocolStackSettings)typeof(LocalPeer)
             .GetField("_protocolStackSettings", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(peer)!;
         ProtocolRef protocol = settings.TopProtocols![0];
         LocalPeer.Session opening = new(peer);
         opening.State.RemoteAddress = Multiaddress.Decode($"/ip4/127.0.0.1/tcp/1/p2p/{new Identity().PeerId}");
         peer.CreateConnection(protocol, opening, isListener: false, activity: null);
-        Assert.That(peer.Sessions, Is.Empty, "fixture: the connection has not reached session admission");
+        Assert.That(((ILocalPeer)peer).Sessions, Is.Empty, "fixture: the connection has not reached session admission");
         TaskCompletionSource cancelling = new(TaskCreationOptions.RunContinuationsAsynchronously);
         using ManualResetEventSlim release = new();
         using CancellationTokenRegistration hold = opening.Closed.Register(() =>
@@ -97,7 +97,7 @@ public class BeaconP2PLoopbackTests
                 Assert.That(() => peer.UpgradeToSession(opening, protocol, isListener: false, activity: null), Throws.TypeOf<ChannelClosedException>());
                 Assert.That(() => peer.CreateConnection(protocol, late, isListener: false, activity: null), Throws.TypeOf<ChannelClosedException>());
                 Assert.That(late.Closed.IsCancellationRequested, Is.True);
-                Assert.That(peer.Sessions, Is.Empty, "no late session or identify callback is admitted");
+                Assert.That(((ILocalPeer)peer).Sessions, Is.Empty, "no late session or identify callback is admitted");
             }
         }
         finally
@@ -115,7 +115,7 @@ public class BeaconP2PLoopbackTests
         UnansweredIdentifyProtocol? identify = null;
         await using PlainPeer server = await PlainPeer.StartAsync(settings => identify = new UnansweredIdentifyProtocol(false, settings), token);
         BeaconP2P client = PeerSessionNodes.Create().P2P;
-        LocalPeer? clientPeer = null;
+        ILocalPeer? clientPeer = null;
         Task<ISession>? dial = null, remaining = null;
         using CancellationTokenSource caller = CancellationTokenSource.CreateLinkedTokenSource(token);
         try
@@ -159,10 +159,7 @@ public class BeaconP2PLoopbackTests
             Assert.That(client.IdentifyTimeoutsForTest, Is.Zero, "disposal closes the in-flight dial before the identify timeout");
         }
 
-        static int SessionCount(LocalPeer peer)
-        {
-            lock (peer.Sessions) return peer.Sessions.Count;
-        }
+        static int SessionCount(ILocalPeer peer) => peer.Sessions.Count;
     }
 
     [Test]
@@ -254,57 +251,48 @@ public class BeaconP2PLoopbackTests
 
     [Test]
     [CancelAfter(30_000)]
-    public async Task Established_session_lookup_waits_for_concurrent_removal(CancellationToken token)
+    public async Task Established_session_lookup_uses_the_current_snapshot_after_disconnect(CancellationToken token)
     {
-        using CancellationTokenSource lifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
-        await using BeaconP2P host = PeerSessionNodes.Create().P2P;
-        try
+        BeaconP2P host = PeerSessionNodes.Create().P2P;
+        BeaconP2P remote = PeerSessionNodes.Create().P2P;
+        await using PeerHostScope hosts = new(host, remote);
+        await hosts.StartAsync(token, host, remote);
+        ISession session = await PeerSessionNodes.DialAsync(host, remote, token);
+        ILocalPeer peer = host.LocalPeerForTest ?? throw new AssertionException("The host must be started");
+        IReadOnlyList<ISession> before = peer.Sessions;
+        using (Assert.EnterMultipleScope())
         {
-            await host.StartAsync(lifetime.Token);
-            LocalPeer peer = host.LocalPeerForTest!;
-            PeerId peerId = peer.Identity.PeerId;
-            LocalPeer.Session candidate = new(peer);
-            candidate.State.RemotePublicKey = peer.Identity.PublicKey;
-            candidate.State.RemoteAddress = Multiaddress.Decode($"/ip4/127.0.0.1/tcp/1/p2p/{peerId}");
-            TaskCompletionSource<ISession?> lookup = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            Thread reader = new(() =>
-            {
-                try
-                {
-                    host.TryGetEstablishedSession(peerId, out ISession? session);
-                    lookup.SetResult(session);
-                }
-                catch (Exception error)
-                {
-                    lookup.SetException(error);
-                }
-            })
-            { IsBackground = true };
-            try
-            {
-                lock (peer.Sessions)
-                {
-                    peer.Sessions.Add(candidate);
-                    reader.Start();
-                    using (Assert.EnterMultipleScope())
-                    {
-                        Assert.That(SpinWait.SpinUntil(() => lookup.Task.IsCompleted || (reader.ThreadState & System.Threading.ThreadState.WaitSleepJoin) != 0,
-                                            TimeSpan.FromSeconds(5)), Is.True, "the lookup thread did not run");
-                        Assert.That(lookup.Task.IsCompleted, Is.False, "lookup must wait for the library's session lock");
-                    }
-                    peer.Sessions.Remove(candidate);
-                }
-
-                Assert.That(await lookup.Task.WaitAsync(token), Is.Null, "the removed session must not appear in the snapshot");
-            }
-            finally
-            {
-                await lookup.Task.WaitAsync(token);
-            }
+            Assert.That(host.TryGetEstablishedSession(session.RemotePeerId, out ISession? found), Is.True);
+            Assert.That(found, Is.SameAs(session));
         }
-        finally
+
+        await session.DisconnectAsync().WaitAsync(token);
+
+        using (Assert.EnterMultipleScope())
         {
-            await lifetime.CancelAsync();
+            Assert.That(host.TryGetEstablishedSession(session.RemotePeerId, out _), Is.False);
+            Assert.That(peer.Sessions, Is.Empty);
+            Assert.That(before, Is.EqualTo(new[] { session }));
+        }
+    }
+
+    [Test]
+    public async Task Listening_address_snapshot_stays_stable_when_listeners_change()
+    {
+        BeaconP2P host = PeerSessionNodes.Create().P2P;
+        await using PeerHostScope hosts = new(host);
+        await hosts.StartAsync(TestContext.CurrentContext.CancellationToken, host);
+        ILocalPeer peer = host.LocalPeerForTest ?? throw new AssertionException("The host must be started");
+        IReadOnlyList<Multiaddress> before = host.ListenAddresses;
+        Multiaddress[] original = [.. before];
+        Multiaddress extra = Multiaddress.Decode($"/ip4/127.0.0.1/tcp/9000/p2p/{host.LocalPeerId}");
+
+        peer.ListenAddresses.Add(extra);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(before, Is.EqualTo(original));
+            Assert.That(host.ListenAddresses, Has.Member(extra));
         }
     }
 
@@ -411,10 +399,10 @@ public class BeaconP2PLoopbackTests
             TestChain.BuildLinkedChain(AnchorSlot, AnchorSlot + 1, AnchorSlot + 2, AnchorSlot + 4);
         Hash256[] chainRoots = [.. chain.Select(b => SszRoots.HashTreeRoot(b.Message!))];
 
-        byte[] forkDigest = ForkDigest.Compute(Spec, Spec.GetEpoch(Spec.GetSlotAtTime((ulong)Timestamper.Default.UnixTime.Seconds)));
+        ForkDigest forkDigest = ForkDigest.Compute(Spec, Spec.GetEpoch(Spec.GetSlotAtTime((ulong)Timestamper.Default.UnixTime.Seconds)));
         StatusMessageV2 serverStatus = new()
         {
-            ForkDigest = forkDigest,
+            ForkDigest = forkDigest.ToArray(),
             FinalizedRoot = anchorRoot,
             FinalizedEpoch = Spec.GetEpoch(AnchorSlot),
             HeadRoot = chainRoots[^1],
@@ -431,7 +419,7 @@ public class BeaconP2PLoopbackTests
         Node client = CreateNode();
         client.StatusHolder.CurrentStatus = new StatusMessageV2
         {
-            ForkDigest = forkDigest,
+            ForkDigest = forkDigest.ToArray(),
             FinalizedRoot = anchorRoot,
             FinalizedEpoch = Spec.GetEpoch(AnchorSlot),
             HeadRoot = anchorRoot,
@@ -470,7 +458,7 @@ public class BeaconP2PLoopbackTests
         }
 
         client.Config.StaticPeers = PeerSessionNodes.LoopbackAddress(server.P2P).ToString();
-        PeerManager peerManager = new(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance);
+        BeaconPeerManager peerManager = new(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance);
         await peerManager.RunMaintenanceRoundAsync(token);
         IBeaconSyncPeer syncPeer = peerManager.GetBestPeers(AnchorSlot + 4).Single();
         Assert.That(syncPeer.HeadSlot, Is.EqualTo(AnchorSlot + 4), "peer manager records the peer head");
@@ -488,7 +476,7 @@ public class BeaconP2PLoopbackTests
         Hash256 pendingRoot = Keccak.Compute("pending Gloas block");
         StatusMessageV2 status = new()
         {
-            ForkDigest = ForkDigest.Compute(spec, spec.GetEpoch(gloasSlot)),
+            ForkDigest = ForkDigest.Compute(spec, spec.GetEpoch(gloasSlot)).ToArray(),
             FinalizedRoot = Hash256.Zero,
             HeadRoot = heldRoot,
             HeadSlot = gloasSlot,
@@ -511,10 +499,10 @@ public class BeaconP2PLoopbackTests
         await hosts.StartAsync(token, server.P2P, client.P2P);
 
         client.Config.StaticPeers = PeerSessionNodes.LoopbackAddress(server.P2P).ToString();
-        PeerManager peerManager = new(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance);
+        BeaconPeerManager peerManager = new(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance);
         await peerManager.RunMaintenanceRoundAsync(token);
         IBeaconSyncPeer peer = peerManager.GetBestPeers(gloasSlot).Single();
-        long messagesSent = PeerManager.MessagesSentForTest(peer);
+        long messagesSent = BeaconPeerManager.MessagesSentForTest(peer);
 
         IReadOnlyList<DataColumnSidecarGloas> byRoot = await peer.RequestGloasDataColumnSidecarsByRootAsync(
             [new DataColumnsByRootIdentifier { BlockRoot = heldRoot, Columns = [7, 5, 3] }, new DataColumnsByRootIdentifier { BlockRoot = pendingRoot, Columns = [3] }], token);
@@ -522,7 +510,7 @@ public class BeaconP2PLoopbackTests
         {
             Assert.That(byRoot.Select(static s => (s.BeaconBlockRoot, s.Index, s.Slot)), Is.EqualTo(new[] { (heldRoot, 7UL, gloasSlot), (heldRoot, 3UL, gloasSlot) }),
                     "served verified Gloas columns in request order under the Gloas digest, never the pending candidate");
-            Assert.That(PeerManager.MessagesSentForTest(peer), Is.EqualTo(messagesSent + 1), "the by-root ask counts as a message sent");
+            Assert.That(BeaconPeerManager.MessagesSentForTest(peer), Is.EqualTo(messagesSent + 1), "the by-root ask counts as a message sent");
         }
 
         IReadOnlyList<DataColumnSidecarGloas> byRange = await peer.RequestGloasDataColumnSidecarsByRangeAsync(gloasSlot, 1, [3], token);
@@ -530,7 +518,7 @@ public class BeaconP2PLoopbackTests
         {
             Assert.That(byRange.Select(static s => (s.BeaconBlockRoot, s.Index, s.Slot)), Is.EqualTo(new[] { (heldRoot, 3UL, gloasSlot) }),
                     "served the canonical block's verified Gloas column by range, read in the Gloas shape");
-            Assert.That(PeerManager.MessagesSentForTest(peer), Is.EqualTo(messagesSent + 2), "the by-range ask counts as a message sent");
+            Assert.That(BeaconPeerManager.MessagesSentForTest(peer), Is.EqualTo(messagesSent + 2), "the by-range ask counts as a message sent");
         }
 
         ISession toServer = await PeerSessionNodes.DialAsync(client.P2P, server.P2P, token);
@@ -650,11 +638,11 @@ public class BeaconP2PLoopbackTests
     {
         spec ??= Spec;
         BeaconChainConfig config = new() { P2PPort = 0 };
-        BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>());
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore();
         BeaconChainStatusHolder statusHolder = new(spec, Timestamper.Default);
         LocalMetadataSource metadataSource = new();
-        DataColumnSidecarPool pool = new();
-        BeaconP2P p2p = new(config, spec, store, statusHolder, metadataSource, pool, new ExecutionPayloadEnvelopePool(), LimboLogs.Instance,
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool();
+        BeaconP2P p2p = new(config, spec, store, statusHolder, metadataSource, pool, BeaconTestServices.CreateMemoryExecutionPayloadEnvelopePool(), LimboLogs.Instance,
             lightClientRequests: lightClient);
         return new Node(p2p, store, statusHolder, metadataSource, config, pool);
     }

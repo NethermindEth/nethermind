@@ -7,6 +7,7 @@ using Nethermind.Core.Specs;
 using Nethermind.Crypto;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
+using Nethermind.State.OverridableEnv;
 using Nethermind.Xdc.Spec;
 using Nethermind.Xdc.Types;
 using System;
@@ -27,6 +28,16 @@ internal static partial class XdcExtensions
         return ecdsa.Sign(privateKey, in hash);
     }
 
+    /// <summary>
+    /// Whether the signature has a recovery id of 0 or 1 and a low <c>s</c>, the only form that recovers a signer in XDPoSChain.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="Signature.RecoveryId"/> folds any other recovery byte into 0 or 1, which would recover the real signer
+    /// from a signature that XDPoSChain's <c>Ecrecover</c> rejects or recovers to an unrelated key.
+    /// </remarks>
+    public static bool IsCanonical(this Signature signature) =>
+        signature.V is Signature.VOffset or Signature.VOffset + 1 && signature.HasLowS();
+
     public static Address RecoverVoteSigner(this IEthereumEcdsa ecdsa, Vote vote)
     {
         ValueHash256 hash = _voteDecoder.ComputeValueHash(vote, RlpBehaviors.ForSealing);
@@ -46,6 +57,20 @@ internal static partial class XdcExtensions
     {
         if (specProvider is XdcChainSpecBasedSpecProvider xdcProvider)
             return xdcProvider.GetXdcSpec(blockNumber, round);
+        if (specProvider is OverridableSpecProvider { SpecProvider: { } inner } overridable)
+        {
+            // RPC scopes wrap the provider: without an override its spec is the shared block-transition instance,
+            // so the round lookup goes to the wrapped provider rather than rewriting that instance for every caller.
+            IReleaseSpec active = overridable.GetSpec(blockNumber, null);
+            if (ReferenceEquals(active, inner.GetSpec(blockNumber, null)))
+                return inner.GetXdcSpec(blockNumber, round);
+            // An override belongs to one request, so the round is applied to its own copy.
+            if (active is not XdcReleaseSpec overrideSpec)
+                throw new InvalidOperationException($"Expected {nameof(XdcReleaseSpec)}.");
+            XdcReleaseSpec copy = (XdcReleaseSpec)overrideSpec.Clone();
+            copy.ApplyV2Config(round);
+            return copy;
+        }
         // Fallback for testing; note that this mutates the spec instance
         if (specProvider.GetSpec(blockNumber, null) is not IXdcReleaseSpec spec)
             throw new InvalidOperationException($"Expected {nameof(IXdcReleaseSpec)}.");
@@ -80,7 +105,7 @@ internal static partial class XdcExtensions
     public static bool ValidateBlockInfo(this BlockRoundInfo blockInfo, XdcBlockHeader blockHeader) =>
         (blockInfo.BlockNumber == blockHeader.Number)
         && (blockInfo.Hash == blockHeader.Hash)
-        && (blockInfo.Round == blockHeader.ExtraConsensusData.BlockRound);
+        && (blockInfo.Round == blockHeader.ExtraConsensusData?.BlockRound);
 
     public static Signature DecodeSignature(this ref RlpReader decoderContext)
     {

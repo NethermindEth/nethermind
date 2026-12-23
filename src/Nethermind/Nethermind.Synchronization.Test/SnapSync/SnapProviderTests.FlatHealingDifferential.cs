@@ -188,7 +188,7 @@ public partial class SnapProviderTests
     private static string? Verify(IPersistence persistence, GeneratedRoots roots)
     {
         GeneratedState?[] last = roots.States[^1];
-        FlatTrieVerifier.VerificationStats expected = new(last.Count(static state => state is not null), last.Sum(static state => state?.Slots.Count ?? 0), 0, 0, 0, 0);
+        FlatTrieVerifier.VerificationStats expected = new(last.Count(static state => state is not null), last.Sum(static state => state?.Slots.Count ?? 0), 0, 0, 0, 0, 0, 0);
         using IPersistence.IPersistenceReader reader = persistence.CreateReader();
         TestErrorLogManager errors = new();
         FlatTrieVerifier verifier = new(errors);

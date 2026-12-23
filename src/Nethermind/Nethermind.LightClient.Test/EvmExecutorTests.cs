@@ -9,6 +9,7 @@ using Nethermind.Blockchain.Tracing.GethStyle;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
+using Nethermind.Core.Messages;
 using Nethermind.Core.Specs;
 using Nethermind.Crypto;
 using Nethermind.Evm;
@@ -29,11 +30,11 @@ namespace Nethermind.LightClient.Test;
 [TestFixture]
 public class EvmExecutorTests
 {
-    private static readonly Address Contract = new("0x1234567890123456789012345678901234567890");
+    internal static readonly Address Contract = new("0x1234567890123456789012345678901234567890");
 
     [Test]
     public async Task Frame_submission_verifies_payer_prefix_and_keyed_nonce_before_relay(
-        [Values("valid", "dimension-fits", "blob-valid", "nonce", "prefix", "signature", "execution-fee", "blob-fee",
+        [Values("valid", "dimension-fits", "blob-valid", "nonce", "prefix", "proof", "execution-fee", "blob-fee",
             "execution-reservation", "state-reservation", "verify-gas-below", "verify-gas-limit", "verify-gas-over",
             "verify-state-below", "verify-state-limit", "verify-state-over", "prefix-work", "prefix-opcode", "prefix-opcode-abort")] string scenario)
     {
@@ -50,7 +51,7 @@ public class EvmExecutorTests
         FakeSource source = new(code, contractBalance: 1_000_000_000) { BaseFee = (UInt256)(scenario == "execution-fee" ? 10 : 1) };
         SingleReleaseSpecProvider spec = new(new KeyedFrameSpec(), 1, 1);
         using EvmExecutor calls = new(source, spec, NullLogManager.Instance);
-        using RpcBackend rpc = new(source, () => source.Head, 1, calls, spec, () => source.Head);
+        using RpcBackend rpc = new(source, () => source.Head, 1, calls, spec, () => source.Head, blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
         ulong executionGas = scenario switch
         {
             "verify-gas-below" => 299_999,
@@ -66,24 +67,34 @@ public class EvmExecutorTests
             "verify-state-over" => 500_001,
             _ => 200_000,
         };
-        Transaction transaction = CreateFrameSubmission(executionGas, stateGas);
+        MempoolTransaction mempoolTransaction = CreateFrameSubmission(executionGas, stateGas);
+        Transaction transaction = mempoolTransaction.Transaction;
         transaction.Nonce = scenario == "nonce" ? 41UL : 42UL;
-        if (scenario == "signature")
-            transaction.FrameSignatures = [new TxFrameSignature(TxFrameSignature.SchemeSecp256k1, Contract, default,
-                new byte[TxFrameSignature.Secp256k1SignatureLength])];
+        if (scenario == "proof")
+        {
+            // A secp256k1 claim by the sender over the signature hash, with a zeroed signature that does not prove it.
+            byte[] proof = new byte[TxFrame.MinClaimLength + Eip8141Constants.Secp256k1ProofLength];
+            proof[0] = TxFrame.MinClaimFieldLength;
+            proof[1] = TxFrame.MinClaimFieldLength;
+            Contract.Bytes.CopyTo(proof.AsSpan(TxFrame.ClaimHeaderLength + Hash256.Size - Address.Size));
+            transaction.Frames = [new TxFrame(FrameMode.Proof, FrameFlags.None, Eip8141Constants.Secp256k1VerifierAddress,
+                Eip8038Constants.WarmAccess + Eip8141Constants.Secp256k1VerifierGasCost, 0, UInt256.Zero, proof), .. transaction.Frames!];
+            transaction.GasLimit = FrameTxValidation.TotalGasLimit(transaction.Frames);
+            transaction.FrameCalldataStats = FrameTxNonceCalldata.Measure(transaction);
+        }
         if (scenario is "blob-valid" or "blob-fee")
         {
-            await AddFrameBlobAsync(transaction);
+            mempoolTransaction = await AddFrameBlobAsync(transaction);
             if (scenario == "blob-fee")
             {
                 Assert.That(FrameTxValidation.TryCalculateGasBudget(transaction, spec.GenesisSpec, out _, out _, out ulong maxGas), Is.True);
                 transaction.MaxFee = maxGas;
             }
         }
-        byte[] encoded = TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping | RlpBehaviors.InMempoolForm);
+        byte[] encoded = MempoolTxDecoder.Instance.Encode(mempoolTransaction, RlpBehaviors.SkipTypedWrapping);
         RlpReader reader = new(encoded);
-        Transaction submitted = TxDecoder.Instance.DecodeCompleteNotNull(ref reader,
-            RlpBehaviors.AllowUnsigned | RlpBehaviors.SkipTypedWrapping | RlpBehaviors.InMempoolForm);
+        Transaction submitted = MempoolTxDecoder.Instance.DecodeCompleteNotNull(ref reader,
+            RlpBehaviors.AllowUnsigned | RlpBehaviors.SkipTypedWrapping).Transaction;
         Assert.That(FrameTxValidation.TryCalculateBlockGasReservations(submitted, spec.GenesisSpec,
             out ulong executionReservation, out ulong stateReservation), Is.True);
         source.BlockGasLimit = scenario switch
@@ -166,14 +177,14 @@ public class EvmExecutorTests
         }
         SingleReleaseSpecProvider spec = new(Eip8141Prototype.Instance, 1, 1);
         using EvmExecutor calls = new(source, spec, NullLogManager.Instance);
-        using RpcBackend rpc = new(source, () => source.Head, 1, calls, spec, () => source.Head);
-        byte[] encoded = TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping | RlpBehaviors.InMempoolForm);
+        using RpcBackend rpc = new(source, () => source.Head, 1, calls, spec, () => source.Head, blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
+        byte[] encoded = TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping);
         JsonElement submission = JsonSerializer.SerializeToElement(new[] { "0x" + Convert.ToHexString(encoded) });
         object result = await rpc.InvokeAsync("eth_sendRawTransaction", submission, CancellationToken.None);
         object pending = await rpc.InvokeAsync("eth_getTransactionCount", JsonSerializer.SerializeToElement(new[] { Contract.ToString(), "pending" }), CancellationToken.None);
 
         Hash256 hash = transaction.CalculateHash();
-        bool retained = relay.TryGetPendingTransaction(hash, out Transaction? admitted);
+        bool retained = relay.TryGetPendingTransaction(hash, out MempoolTransaction? admitted);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result, Is.EqualTo(hash.ToString()));
@@ -181,6 +192,27 @@ public class EvmExecutorTests
             Assert.That(admitted?.PayerAddress, Is.EqualTo(payer));
             Assert.That(pending, Is.EqualTo("0x2"));
             Assert.That(relay.GetPendingAccount(Contract, new Account(transaction.Nonce, 0)).Nonce, Is.EqualTo(sponsored ? 2UL : 1UL));
+        }
+    }
+
+    [Test]
+    public void Relay_serves_a_frame_transaction_by_its_full_hash()
+    {
+        using BoundedTransactionRelay relay = new();
+        Transaction transaction = CreateFrameSubmission();
+        transaction.Hash = transaction.CalculateHash();
+        ValueHash256 fullHash = FrameTxHash.GetFullHash(transaction).ValueHash256;
+        relay.AddVerified(new MempoolTransaction(transaction, null) { PayerAddress = Contract });
+
+        bool servedByFullHash = relay.TryGetPendingTransactionByFullHash(fullHash, out MempoolTransaction? served);
+        bool servedBySigHash = relay.TryGetPendingTransactionByFullHash(transaction.Hash.ValueHash256, out _);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(fullHash, Is.Not.EqualTo(transaction.Hash.ValueHash256));
+            Assert.That(servedByFullHash, Is.True);
+            Assert.That(served!.Hash, Is.EqualTo(transaction.Hash));
+            Assert.That(servedBySigHash, Is.False);
         }
     }
 
@@ -193,14 +225,14 @@ public class EvmExecutorTests
         transaction.Nonce = 1;
         transaction.NonceKeys = null;
         transaction.Hash = transaction.CalculateHash();
-        transaction.PayerAddress = sponsoredFirst ? sponsor : Contract;
+        MempoolTransaction mempoolTransaction = new(transaction, null) { PayerAddress = sponsoredFirst ? sponsor : Contract };
         Account sender = new(transaction.Nonce, 0);
-        relay.AddVerified(transaction);
+        relay.AddVerified(mempoolTransaction);
         relay.TryMarkAnnounced(transaction.Hash);
         ulong before = relay.GetPendingAccount(Contract, sender).Nonce;
 
-        transaction.PayerAddress = sponsoredFirst ? Contract : sponsor;
-        bool added = relay.AddVerified(transaction);
+        mempoolTransaction.PayerAddress = sponsoredFirst ? Contract : sponsor;
+        bool added = relay.AddVerified(mempoolTransaction);
         ulong after = relay.GetPendingAccount(Contract, sender).Nonce;
         bool announcedAgain = relay.TryMarkAnnounced(transaction.Hash);
 
@@ -225,10 +257,10 @@ public class EvmExecutorTests
         {
             using EvmExecutor calls = new(source, spec, NullLogManager.Instance);
             using RpcBackend rpc = new(source, () => source.Head, 1, calls, spec, () => source.Head,
-                sendPolicy: new SendPolicyRelay(rulesPath, 1, NullLogManager.Instance));
+                sendPolicy: new SendPolicyRelay(rulesPath, 1, NullLogManager.Instance), blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
             Transaction transaction = CreateFrameSubmission();
             source.BlockGasLimit = 30_000_000;
-            byte[] encoded = TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping | RlpBehaviors.InMempoolForm);
+            byte[] encoded = TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping);
             JsonElement parameters = JsonSerializer.SerializeToElement(new object[] { "0x" + Convert.ToHexString(encoded).ToLowerInvariant() });
             if (guarded)
             {
@@ -259,7 +291,7 @@ public class EvmExecutorTests
         FakeSource source = new([0x60, 0x03, 0x60, 0x00, 0x60, 0x00, 0xaa, 0x00], contractBalance: 1_000_000_000);
         SingleReleaseSpecProvider specs = new(new KeyedFrameSpec(), 1, 1);
         Transaction transaction = CreateFrameSubmission(data: component == "intrinsic" ? new byte[4096] : default);
-        if (component == "blob") await AddFrameBlobAsync(transaction);
+        MempoolTransaction mempoolTransaction = component == "blob" ? await AddFrameBlobAsync(transaction) : transaction;
         BlockHeader header = await source.GetHeaderAsync(source.Head, CancellationToken.None);
         IReleaseSpec spec = specs.GetSpec(header);
         UInt256 nextBaseFee = BaseFeeCalculator.Calculate(header, specs.GetSpecFor1559(header.Number + 1));
@@ -278,10 +310,10 @@ public class EvmExecutorTests
             nextBaseFee, blobFee, out UInt256 required, out _);
         Assert.That(pricedBudget, Is.True);
         transaction.MaxFee = extra < 0 ? required - UInt256.One : required + (UInt256)extra;
-        byte[] encoded = TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping | RlpBehaviors.InMempoolForm);
+        byte[] encoded = MempoolTxDecoder.Instance.Encode(mempoolTransaction, RlpBehaviors.SkipTypedWrapping);
         JsonElement parameters = JsonSerializer.SerializeToElement(new object[] { "0x" + Convert.ToHexString(encoded).ToLowerInvariant() });
         using EvmExecutor calls = new(source, specs, NullLogManager.Instance);
-        using RpcBackend rpc = new(source, () => source.Head, 1, calls, specs, () => source.Head);
+        using RpcBackend rpc = new(source, () => source.Head, 1, calls, specs, () => source.Head, blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
 
         if (extra < 0)
         {
@@ -320,7 +352,6 @@ public class EvmExecutorTests
             GasPrice = 1,
             MaxFee = 1_000_000,
             BlobVersionedHashes = [],
-            FrameSignatures = [],
             Frames = [new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, null,
                 executionGas, stateGas, UInt256.Zero, data)],
         };
@@ -329,14 +360,30 @@ public class EvmExecutorTests
         return transaction;
     }
 
-    private static async Task AddFrameBlobAsync(Transaction transaction)
+    internal static Transaction CreateProvedFrameSubmission(byte signature)
+    {
+        Transaction transaction = CreateFrameSubmission();
+        byte[] proof = new byte[TxFrame.MinClaimLength + Eip8141Constants.Secp256k1ProofLength];
+        proof[0] = TxFrame.MinClaimFieldLength;
+        proof[1] = TxFrame.MinClaimFieldLength;
+        Contract.Bytes.CopyTo(proof.AsSpan(TxFrame.ClaimHeaderLength + Hash256.Size - Address.Size));
+        proof[^1] = signature;
+        transaction.Frames = [new TxFrame(FrameMode.Proof, FrameFlags.None, Eip8141Constants.Secp256k1VerifierAddress,
+            Eip8038Constants.WarmAccess + Eip8141Constants.Secp256k1VerifierGasCost, 0, UInt256.Zero, proof), .. transaction.Frames!];
+        transaction.GasLimit = FrameTxValidation.TotalGasLimit(transaction.Frames);
+        transaction.FrameCalldataStats = FrameTxNonceCalldata.Measure(transaction);
+        transaction.Hash = transaction.CalculateHash();
+        return transaction;
+    }
+
+    private static async Task<MempoolTransaction> AddFrameBlobAsync(Transaction transaction)
     {
         await KzgPolynomialCommitments.InitializeAsync(NullLogManager.Instance.GetClassLogger<EvmExecutorTests>());
         IBlobProofsManager proofs = IBlobProofsManager.For(ProofVersion.V1);
         ShardBlobNetworkWrapper wrapper = proofs.AllocateWrapper(new byte[131_072]);
         proofs.ComputeProofsAndCommitments(wrapper);
         transaction.BlobVersionedHashes = proofs.ComputeHashes(wrapper);
-        transaction.NetworkWrapper = wrapper;
+        return new(transaction, wrapper);
     }
 
     private sealed class KeyedFrameSpec() : ReleaseSpecDecorator(Eip8141Prototype.Instance)
@@ -371,6 +418,32 @@ public class EvmExecutorTests
         Assert.That(source.CodeFetches, Is.EqualTo(1));
     }
 
+    private static JsonElement FrameCallParameters(string[]? nonceKeys, bool omitVerifyGas = false, object? proof = null)
+    {
+        object verify = new
+        {
+            mode = "0x1",
+            flags = "0x3",
+            executionGas = omitVerifyGas ? null : "0x30d40",
+            stateGas = omitVerifyGas ? null : "0x30d40",
+            value = "0x0",
+            data = "0x"
+        };
+        Dictionary<string, object> transaction = new()
+        {
+            ["type"] = "0x6",
+            ["from"] = Contract.ToString(),
+            ["nonce"] = "0x2a",
+            ["maxFeePerGas"] = "0x1",
+            ["maxPriorityFeePerGas"] = "0x1",
+            ["maxFeePerBlobGas"] = "0x0",
+            ["blobVersionedHashes"] = Array.Empty<string>(),
+            ["frames"] = proof is null ? new[] { verify } : new[] { proof, verify },
+        };
+        if (nonceKeys is not null) transaction["nonceKeys"] = nonceKeys;
+        return JsonSerializer.SerializeToElement(new object[] { transaction, "finalized" });
+    }
+
     [TestCase("eth_call", false)]
     [TestCase("eth_estimateGas", false)]
     [TestCase("eth_estimateGas", true)]
@@ -380,18 +453,81 @@ public class EvmExecutorTests
         SingleReleaseSpecProvider spec = new(new KeyedFrameSpec(), 1, 1);
         using EvmExecutor call = new(source, spec, NullLogManager.Instance);
         using RpcBackend rpc = new(source, () => source.Head, 1, call);
-        JsonElement parameters = JsonSerializer.SerializeToElement(new object[] { new
-        {
-            type = "0x6", from = Contract.ToString(), nonce = "0x2a", nonceKeys = new[] { "0x7" },
-            maxFeePerGas = "0x1", maxPriorityFeePerGas = "0x1", maxFeePerBlobGas = "0x0", blobVersionedHashes = Array.Empty<string>(),
-            frames = new[] { new { mode = "0x1", flags = "0x3", executionGas = omitLimits ? null : "0x30d40",
-                stateGas = omitLimits ? null : "0x30d40", value = "0x0", data = "0x" } },
-            signatures = Array.Empty<object>(),
-        }, "finalized" });
+        JsonElement parameters = FrameCallParameters(["0x7"], omitLimits);
         object result = await rpc.InvokeAsync(method, parameters, CancellationToken.None);
         if (method == "eth_call") Assert.That(result, Is.EqualTo("0x"));
         else Assert.That(Convert.ToUInt64(((string)result)[2..], 16), Is.InRange(1, 1_000_000));
         Assert.That(source.CodeFetches, Is.EqualTo(method == "eth_call" || omitLimits ? 1 : 0));
+    }
+
+    [TestCase(null, "0x0")]
+    [TestCase("0xc1c", null)]
+    [TestCase(null, null)]
+    public async Task Frame_requests_fill_the_exact_protocol_verifier_cost(string? executionGas, string? stateGas)
+    {
+        FakeSource source = new([0x60, 0x03, 0x60, 0x00, 0x60, 0x00, 0xaa, 0x00], contractBalance: 1_000_000_000);
+        using EvmExecutor call = new(source, new SingleReleaseSpecProvider(new KeyedFrameSpec(), 1, 1), NullLogManager.Instance);
+        using RpcBackend rpc = new(source, () => source.Head, 1, call);
+
+        static JsonElement Parameters(string? executionGas, string? stateGas) => FrameCallParameters(["0x7"], proof: new
+        {
+            mode = "0x3",
+            flags = "0x0",
+            target = Eip8141Constants.Secp256k1VerifierAddress.ToString(),
+            executionGas,
+            stateGas,
+            value = "0x0",
+            data = "0x2020" + new string('0', 24) + new string('1', 40) + new string('0', 194)
+        });
+
+        // Warm access plus secp256k1 verification costs 3,100 execution gas.
+        object expected = await rpc.InvokeAsync("eth_estimateGas", Parameters("0xc1c", "0x0"), CancellationToken.None);
+        object actual = await rpc.InvokeAsync("eth_estimateGas", Parameters(executionGas, stateGas), CancellationToken.None);
+        object result = await rpc.InvokeAsync("eth_call", Parameters(executionGas, stateGas), CancellationToken.None);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(actual, Is.EqualTo(expected));
+            Assert.That(result, Is.EqualTo("0x"));
+        }
+    }
+
+    [Test]
+    public async Task Frame_estimate_uses_authenticated_verifier_cost_on_the_first_request()
+    {
+        Address verifier = new("0x9876543210987654321098765432109876543210");
+        FakeSource source = new([0x60, 0x03, 0x60, 0x00, 0x60, 0x00, 0xaa, 0x00], contractBalance: 1_000_000_000);
+        source.ExtraContracts[verifier] = [.. Enumerable.Repeat(new byte[] { 0x5f, 0x50 }, 100).SelectMany(static pair => pair), 0x00];
+        using EvmExecutor call = new(source, new SingleReleaseSpecProvider(new KeyedFrameSpec(), 1, 1), NullLogManager.Instance);
+        using RpcBackend rpc = new(source, () => source.Head, 1, call);
+        await rpc.InvokeAsync("eth_call", FrameCallParameters(["0x7"]), CancellationToken.None);
+        JsonElement parameters = FrameCallParameters(["0x7"], proof: new
+        {
+            mode = "0x3",
+            flags = "0x0",
+            target = verifier.ToString(),
+            value = "0x0",
+            data = "0x2020" + new string('1', 128)
+        });
+
+        object first = await rpc.InvokeAsync("eth_estimateGas", parameters, CancellationToken.None);
+        object cached = await rpc.InvokeAsync("eth_estimateGas", parameters, CancellationToken.None);
+
+        Assert.That(first, Is.EqualTo(cached));
+    }
+
+    [Test]
+    public async Task Frame_call_uses_the_account_nonce_for_an_empty_or_absent_key_set([Values] bool includeEmptyKeys)
+    {
+        // Only approve if TXPARAM(NONCE) reads the account nonce (1) instead of the supplied nonce (42).
+        byte[] code = Prepare.EvmCode.PushData(1).Op(Instruction.TXPARAM).PushData(1).Op(Instruction.EQ)
+            .PushData((byte)FrameFlags.ApproveExecutionAndPayment).Op(Instruction.MUL)
+            .PushData(0).PushData(0).Op(Instruction.APPROVE).Done;
+        FakeSource source = new(code, contractBalance: 1_000_000_000);
+        using EvmExecutor call = new(source, new SingleReleaseSpecProvider(Eip8141Prototype.Instance, 1, 1), NullLogManager.Instance);
+        using RpcBackend rpc = new(source, () => source.Head, 1, call);
+        JsonElement parameters = FrameCallParameters(includeEmptyKeys ? [] : null);
+        object result = await rpc.InvokeAsync("eth_call", parameters, CancellationToken.None);
+        Assert.That(result, Is.EqualTo("0x"));
     }
 
     [Test]
@@ -511,8 +647,8 @@ public class EvmExecutorTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(source.ContractAccountFetches, Is.EqualTo(3),
-                "The new root must fail both the speculative proof and the demand retry.");
+            Assert.That(source.ContractAccountFetches, Is.EqualTo(2),
+                "The new root must authenticate the account again, and its failed proof fails the call.");
             Assert.That(source.StorageFetches, Is.EqualTo(1));
             Assert.That(source.CodeFetches, Is.EqualTo(1));
         }
@@ -599,7 +735,7 @@ public class EvmExecutorTests
         FakeSource source = new([]);
         using BoundedMemoryCache cache = new();
         Type callStateType = typeof(EvmExecutor).GetNestedType("CallState", BindingFlags.NonPublic)!;
-        IWorldStateScopeProvider state = (IWorldStateScopeProvider)Activator.CreateInstance(callStateType, source.Head, cache)!;
+        IWorldStateScopeProvider state = (IWorldStateScopeProvider)Activator.CreateInstance(callStateType, source.Head, cache, null)!;
         BlockHeader header = await source.GetHeaderAsync(source.Head, CancellationToken.None);
         Assert.That(state.TryBeginScope(header, new LocalMetrics(), out IWorldStateScopeProvider.IScope? opened), Is.True);
         using IWorldStateScopeProvider.IScope scope = opened!;
@@ -834,12 +970,15 @@ public class EvmExecutorTests
         source.ExtraContracts.Add(second, [0x60, 0x2a, 0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0xf3]);
         using EvmExecutor call = new(source, MainnetSpecProvider.Instance, NullLogManager.Instance);
 
-        string result = await call.ExecuteAsync(source.Head,
-            JsonSerializer.SerializeToElement(new { to = Contract.ToString() }), false, CancellationToken.None);
+        JsonElement transaction = JsonSerializer.SerializeToElement(new { to = Contract.ToString() });
+        string result = await call.ExecuteAsync(source.Head, transaction, false, CancellationToken.None);
+        // A speculative pass reads the second contract's code as placeholder code; the shared code cache must not keep it.
+        string cached = await call.ExecuteAsync(source.Head, transaction, false, CancellationToken.None);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result, Is.EqualTo("0x" + new string('0', 62) + "2a"));
+            Assert.That(cached, Is.EqualTo(result));
             Assert.That(source.CodeFetches, Is.EqualTo(2));
         }
     }
@@ -948,6 +1087,26 @@ public class EvmExecutorTests
     }
 
     [Test]
+    public async Task Unavailable_proof_fails_the_call_only_when_the_verified_path_reads_it([Values] bool slotZeroIsZero)
+    {
+        // Returns slot 0 when it is nonzero and slot 1 otherwise. A speculative pass reads slot 0 as zero, so it reads slot 1 too.
+        FakeSource source = new([0x60, 0x00, 0x54, 0x80, 0x60, 0x0b, 0x57, 0x50, 0x60, 0x01, 0x54, 0x5b, 0x60, 0x00, 0x52,
+            0x60, 0x20, 0x60, 0x00, 0xf3]);
+        source.StorageResponse = (_, _) => source.LastStorageKey == UInt256.One
+            ? Task.FromException<UInt256>(new ExecutionDataUnavailableException("The slot 1 proof is unavailable."))
+            : Task.FromResult(slotZeroIsZero ? UInt256.Zero : (UInt256)42);
+        using EvmExecutor call = new(source, MainnetSpecProvider.Instance, NullLogManager.Instance);
+        JsonElement transaction = JsonSerializer.SerializeToElement(new { to = Contract.ToString() });
+
+        if (slotZeroIsZero)
+            Assert.That(async () => await call.ExecuteAsync(source.Head, transaction, false, CancellationToken.None),
+                Throws.TypeOf<ExecutionDataUnavailableException>());
+        else
+            Assert.That(await call.ExecuteAsync(source.Head, transaction, false, CancellationToken.None),
+                Is.EqualTo("0x" + new string('0', 62) + "2a"));
+    }
+
+    [Test]
     public async Task First_account_miss_uses_its_single_proof_attempt()
     {
         FakeSource source = new([0x00]);
@@ -982,27 +1141,195 @@ public class EvmExecutorTests
     }
 
     [Test]
-    public async Task Execution_bounds_distinct_state_fill_rounds([Values(123, 130)] int accounts)
+    public async Task Independent_state_reads_are_filled_together([Values(130, 1000)] int accounts)
     {
-        byte[] code = new byte[accounts * 5 + 1];
-        for (int i = 0; i < accounts; i++)
+        FakeSource source = new(ReadEach(0x31, accounts));
+        ConcurrentQueue<string> entries = new();
+        using EvmExecutor call = new(source, MainnetSpecProvider.Instance, DiagnosticLogs(true, entries));
+
+        string result = await call.ExecuteAsync(source.Head,
+            JsonSerializer.SerializeToElement(new { to = Contract.ToString() }), false, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo("0x"));
+            Assert.That(entries.Count(entry => entry.Contains("phase=execution attempt=")), Is.LessThanOrEqualTo(3));
+        }
+    }
+
+    [Test]
+    public async Task Code_size_guarded_calls_to_unauthenticated_contracts_are_discovered_together()
+    {
+        const int contracts = 20;
+        Address[] targets = [.. Enumerable.Range(1, contracts).Select(static i => new Address($"0x{i + 0x1000:x40}"))];
+        FakeSource source = new(SumGuardedCalls(targets));
+        for (int i = 0; i < contracts; i++)
+            source.ExtraContracts.Add(targets[i], [0x60, (byte)(i + 1), 0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0xf3]);
+        ConcurrentQueue<string> entries = new();
+        using EvmExecutor call = new(source, MainnetSpecProvider.Instance, DiagnosticLogs(true, entries));
+
+        string result = await call.ExecuteAsync(source.Head,
+            JsonSerializer.SerializeToElement(new { to = Contract.ToString() }), false, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(UInt256.Parse(result), Is.EqualTo((UInt256)(contracts * (contracts + 1) / 2)));
+            Assert.That(entries.Count(entry => entry.Contains("phase=execution attempt=")), Is.LessThanOrEqualTo(4));
+        }
+    }
+
+    [Test]
+    public async Task Call_at_a_new_head_follows_the_last_authenticated_state()
+    {
+        Address[] targets = [.. Enumerable.Range(1, 20).Select(static i => new Address($"0x{i + 0x1000:x40}"))];
+        FakeSource source = new(SumGuardedCalls(targets, requireNonZero: true));
+        for (int i = 0; i < targets.Length; i++)
+            source.ExtraContracts.Add(targets[i], [0x60, (byte)(i + 1), 0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0xf3]);
+        ConcurrentQueue<string> entries = new();
+        using EvmExecutor call = new(source, MainnetSpecProvider.Instance, DiagnosticLogs(true, entries));
+        JsonElement transaction = JsonSerializer.SerializeToElement(new { to = Contract.ToString() });
+        string cold = await call.ExecuteAsync(source.Head, transaction, false, CancellationToken.None);
+
+        source.Head = new(source.Head.Slot + 1, source.Head.Number + 1, Keccak.Compute("new block"), Keccak.Compute("new state"));
+        entries.Clear();
+        string warm = await call.ExecuteAsync(source.Head, transaction, false, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(UInt256.Parse(warm), Is.EqualTo((UInt256)210));
+            Assert.That(warm, Is.EqualTo(cold));
+            Assert.That(entries.Count(entry => entry.Contains("phase=execution attempt=")), Is.LessThanOrEqualTo(3));
+            Assert.That(source.ContractAccountFetches, Is.EqualTo(2), "The new head must authenticate the state again.");
+        }
+    }
+
+    [Test]
+    public async Task Slot_first_read_under_a_last_seen_account_is_filled_once_the_account_is_authenticated()
+    {
+        FakeSource source = new([0x60, 0x00, 0x35, 0x54, 0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0xf3]);
+        using EvmExecutor call = new(source, MainnetSpecProvider.Instance, NullLogManager.Instance);
+        await call.ExecuteAsync(source.Head, SlotRequest(0), false, CancellationToken.None);
+        source.Head = new(source.Head.Slot + 1, source.Head.Number + 1, Keccak.Compute("new block"), Keccak.Compute("new state"));
+        TaskCompletionSource proof = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        source.ContractAccountGate = proof.Task;
+        int storageFetches = source.StorageFetches;
+
+        Task<string> request = call.ExecuteAsync(source.Head, SlotRequest(1), false, CancellationToken.None);
+        Assert.That(source.StorageFetches, Is.EqualTo(storageFetches), "No slot may be filled before its account is authenticated.");
+        proof.SetResult();
+
+        Assert.That(await request, Is.EqualTo("0x" + new string('0', 62) + "2a"));
+
+        static JsonElement SlotRequest(int slot) =>
+            JsonSerializer.SerializeToElement(new { to = Contract.ToString(), data = $"0x{slot:x64}" });
+    }
+
+    /// <summary>
+    /// Code that sums the word each target returns, reverting first if a target has no code, as a Solidity external call does,
+    /// and, with <paramref name="requireNonZero"/>, if a target returns zero.
+    /// </summary>
+    private static byte[] SumGuardedCalls(Address[] targets, bool requireNonZero = false)
+    {
+        int perTarget = requireNonZero ? 69 : 63;
+        int revert = 2 + targets.Length * perTarget + 8;
+        List<byte> code = [0x60, 0x00];
+        foreach (Address target in targets)
+        {
+            code.AddRange([0x73, .. target.Bytes, 0x3b, 0x15, 0x61, (byte)(revert >> 8), (byte)revert, 0x57]);
+            code.AddRange([0x60, 0x20, 0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x73, .. target.Bytes, 0x5a, 0xfa, 0x50]);
+            code.AddRange([0x60, 0x00, 0x51]);
+            if (requireNonZero) code.AddRange([0x80, 0x15, 0x61, (byte)(revert >> 8), (byte)revert, 0x57]);
+            code.Add(0x01);
+        }
+        code.AddRange([0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0xf3]);
+        code.AddRange([0x5b, 0x60, 0x00, 0x80, 0xfd]);
+        return [.. code];
+    }
+
+    [Test]
+    public async Task Execution_bounds_distinct_state_items_before_fetching_them()
+    {
+        FakeSource source = new(ReadEach(0x54, 4100));
+        using EvmExecutor call = new(source, MainnetSpecProvider.Instance, NullLogManager.Instance);
+
+        RpcException? error = await Assert.ThrowsAsync<RpcException>(async () => await call.ExecuteAsync(source.Head,
+            JsonSerializer.SerializeToElement(new { to = Contract.ToString() }), false, CancellationToken.None));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(error!.Message, Does.Contain("too many distinct state items"));
+            Assert.That(source.StorageFetches, Is.Zero);
+        }
+    }
+
+    [Test]
+    public async Task Gas_estimation_does_not_search_on_unauthenticated_placeholder_state()
+    {
+        // Slot 0 holds 42; only its zero placeholder leads to reading a slot keyed by the remaining gas, which differs per probe.
+        FakeSource source = new([0x60, 0x00, 0x54, 0x60, 0x09, 0x57, 0x5a, 0x54, 0x50, 0x5b, 0x00]);
+        using EvmExecutor call = new(source, MainnetSpecProvider.Instance, NullLogManager.Instance);
+
+        string estimate = await call.ExecuteAsync(source.Head,
+            JsonSerializer.SerializeToElement(new { to = Contract.ToString() }), true, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Convert.ToUInt64(estimate[2..], 16), Is.InRange(21_000, 30_000));
+            Assert.That(source.StorageFetches, Is.EqualTo(2), "Only the single discovery run reads placeholder state.");
+        }
+    }
+
+    [Test]
+    public async Task Slots_held_back_for_their_account_count_once_towards_the_state_bound()
+    {
+        // Reads slots n..1, where n is the first calldata word.
+        FakeSource source = new([0x60, 0x00, 0x35, 0x5b, 0x80, 0x15, 0x60, 0x13, 0x57, 0x80, 0x54, 0x50, 0x60, 0x01, 0x90, 0x03,
+            0x60, 0x03, 0x56, 0x5b, 0x00]);
+        using EvmExecutor call = new(source, MainnetSpecProvider.Instance, NullLogManager.Instance);
+        await call.ExecuteAsync(source.Head, ReadSlots(1), false, CancellationToken.None);
+        source.Head = new(source.Head.Slot + 1, source.Head.Number + 1, Keccak.Compute("new block"), Keccak.Compute("new state"));
+
+        string result = await call.ExecuteAsync(source.Head, ReadSlots(4000), false, CancellationToken.None);
+
+        Assert.That(result, Is.EqualTo("0x"));
+
+        static JsonElement ReadSlots(int count) =>
+            JsonSerializer.SerializeToElement(new { to = Contract.ToString(), data = $"0x{count:x64}" });
+    }
+
+    [Test]
+    public async Task Failure_caused_by_unauthenticated_placeholder_state_is_not_returned()
+    {
+        // Reverts when slot 0 is zero, which the placeholder reads; the authenticated slot holds 42.
+        FakeSource source = new([0x60, 0x00, 0x54, 0x80, 0x60, 0x0c, 0x57, 0x60, 0x00, 0x80, 0xfd, 0x00,
+            0x5b, 0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0xf3]);
+        ConcurrentQueue<string> entries = new();
+        using EvmExecutor call = new(source, MainnetSpecProvider.Instance, DiagnosticLogs(true, entries));
+
+        string result = await call.ExecuteAsync(source.Head,
+            JsonSerializer.SerializeToElement(new { to = Contract.ToString() }), false, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo("0x" + new string('0', 62) + "2a"));
+            Assert.That(entries.Any(entry => entry.Contains("outcome=missing") && entry.Contains($"discarded={nameof(RpcException)}")), Is.True,
+                "The discarded failure of a speculative pass must still be logged.");
+        }
+    }
+
+    /// <summary>Code that applies <paramref name="opcode"/> to each of the keys 1..<paramref name="count"/> and discards the result.</summary>
+    private static byte[] ReadEach(byte opcode, int count)
+    {
+        byte[] code = new byte[count * 5 + 1];
+        for (int i = 0; i < count; i++)
         {
             code[i * 5] = 0x61;
+            code[i * 5 + 1] = (byte)((i + 1) >> 8);
             code[i * 5 + 2] = (byte)(i + 1);
-            code[i * 5 + 3] = 0x31;
+            code[i * 5 + 3] = opcode;
             code[i * 5 + 4] = 0x50;
         }
-        FakeSource source = new(code);
-        using EvmExecutor call = new(source, MainnetSpecProvider.Instance, NullLogManager.Instance);
-        JsonElement transaction = JsonSerializer.SerializeToElement(new { to = Contract.ToString() });
-        if (accounts == 123)
-            Assert.That(await call.ExecuteAsync(source.Head, transaction, false, CancellationToken.None), Is.EqualTo("0x"));
-        else
-        {
-            RpcException? error = await Assert.ThrowsAsync<RpcException>(async () =>
-                await call.ExecuteAsync(source.Head, transaction, false, CancellationToken.None));
-            Assert.That(error!.Message, Does.Contain("too many distinct state items"));
-        }
+        return code;
     }
 
     [Test]
@@ -1453,7 +1780,7 @@ public class EvmExecutorTests
             ? new(101, baseHead.Number + 1, Keccak.Compute("advanced optimistic head"), Keccak.Compute("optimistic state"))
             : baseHead;
         using EvmExecutor call = new(source, spec, NullLogManager.Instance);
-        using RpcBackend rpc = new(source, () => finalized, 1, call, spec, () => latest);
+        using RpcBackend rpc = new(source, () => finalized, 1, call, spec, () => latest, blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
         object payload = new
         {
             blockStateCalls = new object[]
@@ -1506,10 +1833,58 @@ public class EvmExecutorTests
         }
     }
 
+    [Test]
+    [Ignore("EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE")]
+    public async Task Simulate_runs_code_adopted_at_overridden_precompile_address()
+    {
+        byte[] return42 = Bytes.FromHexString("0x602a60005260206000f3");
+        // SETCODEFROM(Contract), where the source serves return42, then return 7 times its result: a 7 shows a successful
+        // adoption by the running frame.
+        byte[] adopting = Prepare.EvmCode.SETCODEFROM(Contract).PushData(7).Op(Instruction.MUL).MSTORE(0).Return(32, 0).Done;
+        Address identity = new("0x0000000000000000000000000000000000000004");
+        Address sender = new("0x00000000000000000000000000000000000000c1");
+        FakeSource source = new(return42);
+        source.ExtraAccounts[sender] = new Account(0, 1_000_000_000_000_000_000UL);
+        source.ExtraContracts[Eip7002Constants.WithdrawalRequestPredeployAddress] = [0x00];
+        source.ExtraContracts[Eip7251Constants.ConsolidationRequestPredeployAddress] = [0x00];
+        source.ExtraContracts[Eip8282Constants.BuilderDepositRequestPredeployAddress] = [0x00];
+        source.ExtraContracts[Eip8282Constants.BuilderExitRequestPredeployAddress] = [0x00];
+        SingleReleaseSpecProvider spec = new(new Amsterdam { IsEip8298Enabled = true }, 1, 1);
+        IReleaseSpec effective = spec.GetSpec(source.Head.Number + 1, null);
+        Assert.That(effective.IsEip7928Enabled && effective.IsEip8298Enabled, Is.True, "EIP-7928 and EIP-8298");
+        using EvmExecutor call = new(source, spec, NullLogManager.Instance);
+        using RpcBackend rpc = new(source, () => source.Head, 1, call, spec, () => source.Head, blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
+        var transaction = new { from = sender.ToString(), to = identity.ToString(), gas = "0x30d40", gasPrice = "0x0" };
+        object payload = new
+        {
+            blockStateCalls = new object[]
+            {
+                new
+                {
+                    stateOverrides = new Dictionary<string, object> { [identity.ToString()] = new { code = adopting.ToHexString(true) } },
+                    calls = new object[] { transaction, transaction },
+                },
+            },
+        };
+
+        JsonElement blocks = (JsonElement)await rpc.InvokeAsync("eth_simulateV1", JsonSerializer.SerializeToElement(new[] { payload }), CancellationToken.None);
+
+        Assert.That(blocks.GetArrayLength(), Is.EqualTo(1), blocks.ToString());
+        JsonElement calls = blocks[0].GetProperty("calls");
+        Assert.That(calls.GetArrayLength(), Is.EqualTo(2), calls.ToString());
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(calls.EnumerateArray().Select(static c => c.GetProperty("status").GetString()), Is.All.EqualTo("0x1"), calls.ToString());
+            Assert.That(calls.EnumerateArray().Select(static c => c.GetProperty("returnData").GetString()),
+                Is.EqualTo(new[] { "0x" + 7.ToString("x64"), "0x" + 42.ToString("x64") }), calls.ToString());
+        }
+    }
+
     [TestCase("empty", ErrorCodes.InvalidParams)]
     [TestCase("too-many-blocks", ErrorCodes.ClientLimitExceededError)]
     [TestCase("blocks-out-of-order", ErrorCodes.InvalidInputBlocksOutOfOrder)]
     [TestCase("malformed", ErrorCodes.InvalidParams)]
+    [TestCase("fee-cap-below-priority-fee", ErrorCodes.InvalidParams)]
     public async Task Simulate_rejects_invalid_requests_with_the_simulate_error_codes(string scenario, int expectedCode)
     {
         FakeSource source = new([0x00]);
@@ -1518,6 +1893,10 @@ public class EvmExecutorTests
         object payload = scenario switch
         {
             "empty" => new { blockStateCalls = Array.Empty<object>() },
+            "fee-cap-below-priority-fee" => new
+            {
+                blockStateCalls = new[] { new { calls = new[] { new { from = Contract.ToString(), to = Contract.ToString(), maxFeePerGas = "0x1", maxPriorityFeePerGas = "0x2" } } } },
+            },
             "too-many-blocks" => new { blockStateCalls = Enumerable.Repeat(new { calls = Array.Empty<object>() }, 17).ToArray() },
             "blocks-out-of-order" => new
             {
@@ -1645,12 +2024,86 @@ public class EvmExecutorTests
     }
 
     [Test]
+    public async Task CreateAccessList_gas_includes_the_intrinsic_cost_of_the_returned_list()
+    {
+        FakeSource source = new(Bytes.FromHexString("0x6001545000"));
+        using ShanghaiBackend backend = new(source);
+        JsonElement parameters = JsonSerializer.SerializeToElement(new object?[] { new { to = Contract.ToString() }, "latest", null, true });
+
+        JsonElement result = (JsonElement)await backend.Rpc.InvokeAsync("eth_createAccessList", parameters, CancellationToken.None);
+
+        // 21,000 base + 2,400 for the listed contract + 1,900 for its slot, then PUSH1 (3), warm SLOAD (100) and POP (2).
+        Assert.That(result.GetProperty("gasUsed").GetString(), Is.EqualTo($"0x{21_000 + 2_400 + 1_900 + 105:x}"));
+    }
+
+    [Test]
+    public async Task EstimateGas_without_gas_is_bounded_by_the_overridden_block_gas_limit([Values(null, "0x0")] string? gas)
+    {
+        FakeSource source = new(Bytes.FromHexString("0x6001545000"));
+        using ShanghaiBackend backend = new(source);
+        Dictionary<string, object> transaction = new() { ["to"] = Contract.ToString() };
+        if (gas is not null) transaction["gas"] = gas;
+        JsonElement parameters = JsonSerializer.SerializeToElement(new object?[] { transaction, "latest", null, new { gasLimit = "0x5208" } });
+
+        RpcException? error = await Assert.ThrowsAsync<RpcException>(async () =>
+            await backend.Rpc.InvokeAsync("eth_estimateGas", parameters, CancellationToken.None));
+
+        Assert.That(error!.Message, Is.EqualTo("gas required exceeds allowance (21000)"));
+    }
+
+    [Test]
+    public async Task Call_and_estimate_reject_blob_hashes_before_Cancun([Values("eth_call", "eth_estimateGas")] string method,
+        [Values(null, "0x0")] string? blobFee)
+    {
+        FakeSource source = new([0x00], contractBalance: 1_000_000_000);
+        using ShanghaiBackend backend = new(source);
+        Dictionary<string, object> transaction = new()
+        {
+            ["from"] = Contract.ToString(),
+            ["to"] = Contract.ToString(),
+            ["maxFeePerGas"] = "0x2",
+            ["maxPriorityFeePerGas"] = "0x1",
+            ["blobVersionedHashes"] = new[] { "0x01" + new string('0', 62) },
+        };
+        if (blobFee is not null) transaction["maxFeePerBlobGas"] = blobFee;
+        JsonElement parameters = JsonSerializer.SerializeToElement(new object[] { transaction, "latest" });
+
+        RpcException? error = await Assert.ThrowsAsync<RpcException>(async () =>
+            await backend.Rpc.InvokeAsync(method, parameters, CancellationToken.None));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(error!.Code, Is.EqualTo(-32602));
+            Assert.That(error.Message, Is.EqualTo(TxErrorMessages.InvalidTxType(Shanghai.Instance.Name)));
+        }
+    }
+
+    [Test]
+    public async Task CreateAccessList_reports_the_gas_of_the_optimized_list([Values] bool listsRecipient)
+    {
+        FakeSource source = new([0x00]);
+        using ShanghaiBackend backend = new(source);
+        object transaction = listsRecipient
+            ? new { to = Contract.ToString(), accessList = new[] { new { address = Contract.ToString(), storageKeys = Array.Empty<string>() } } }
+            : new { to = Contract.ToString(), accessList = Array.Empty<object>() };
+        JsonElement parameters = JsonSerializer.SerializeToElement(new object?[] { transaction, "latest", null, true });
+
+        JsonElement result = (JsonElement)await backend.Rpc.InvokeAsync("eth_createAccessList", parameters, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.GetProperty("accessList").GetArrayLength(), Is.Zero);
+            Assert.That(result.GetProperty("gasUsed").GetString(), Is.EqualTo("0x5208"));
+        }
+    }
+
+    [Test]
     public async Task CreateAccessList_rejects_pre_Berlin_calls()
     {
         FakeSource source = new([0x00]);
         SingleReleaseSpecProvider spec = new(Istanbul.Instance, 1, 1);
         using EvmExecutor calls = new(source, spec, NullLogManager.Instance);
-        using RpcBackend rpc = new(source, () => source.Head, 1, calls, spec, () => source.Head);
+        using RpcBackend rpc = new(source, () => source.Head, 1, calls, spec, () => source.Head, blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
 
         RpcException? error = await Assert.ThrowsAsync<RpcException>(async () => await rpc.InvokeAsync("eth_createAccessList",
             JsonSerializer.SerializeToElement(new[] { new { to = Contract.ToString() } }), CancellationToken.None));
@@ -1711,6 +2164,32 @@ public class EvmExecutorTests
 
         string? output = method == "eth_call" ? (string)result : ((JsonElement)result).GetProperty("output").GetString();
         Assert.That(output, Is.EqualTo(Hash256.Zero.ToString()));
+    }
+
+    /// <summary>
+    /// Number overrides clear <c>ParentHash</c> for EIP-2935 on the full-node path. The light client restores it
+    /// so <c>BLOCKHASH(base - 1)</c> still resolves (#16673 / #16791).
+    /// </summary>
+    [Test]
+    public async Task Call_blockhash_of_base_parent_survives_a_number_override([Values(1UL, 2UL, 10UL)] ulong offset)
+    {
+        // BLOCKHASH(NUMBER - (offset + 1)) under number = head + offset reads BLOCKHASH(head - 1).
+        byte depth = checked((byte)(offset + 1));
+        byte[] code = [0x43, 0x60, depth, 0x90, 0x03, 0x40, 0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0xf3];
+        FakeSource source = new(code);
+        using ShanghaiBackend backend = new(source);
+        Hash256 expectedParent = FakeSource.HashAt(source.Head, source.Head.Number - 1);
+        object[] parameters =
+        [
+            new { to = Contract.ToString() },
+            "latest",
+            new { },
+            new { number = $"0x{source.Head.Number + offset:x}" }
+        ];
+
+        object result = await backend.Rpc.InvokeAsync("eth_call", JsonSerializer.SerializeToElement(parameters), CancellationToken.None);
+
+        Assert.That(result, Is.EqualTo(expectedParent.ToString()));
     }
 
     [Test]
@@ -1818,7 +2297,7 @@ public class EvmExecutorTests
         {
             SingleReleaseSpecProvider spec = new(Shanghai.Instance, 1, 1);
             _calls = new(source, spec, NullLogManager.Instance);
-            Rpc = new(source, () => source.Head, 1, _calls, spec, () => source.Head);
+            Rpc = new(source, () => source.Head, 1, _calls, spec, () => source.Head, blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
         }
 
         internal RpcBackend Rpc { get; }
@@ -1857,12 +2336,14 @@ public class EvmExecutorTests
         public VerifiedHead? CanonicalHistoricalHead { get; set; }
         public Func<VerifiedHead, CancellationToken, Task<UInt256>>? StorageResponse { get; set; }
         public Func<VerifiedHead, Account>? ContractAccountResponse { get; set; }
+        /// <summary>Holds the contract account proof until the task completes, as a slow peer does.</summary>
+        public Task? ContractAccountGate { get; set; }
         public Func<CancellationToken, Task<Account>>? SenderAccountResponse { get; set; }
         public int Broadcasts { get; private set; }
         public BoundedTransactionRelay? TransactionRelay { get; init; }
         public Account GetPendingAccount(Address address, Account account, ulong nonceLimit = ulong.MaxValue) =>
             TransactionRelay?.GetPendingAccount(address, account, nonceLimit) ?? account;
-        public Task BroadcastTransactionAsync(Transaction transaction, CancellationToken cancellationToken)
+        public Task BroadcastTransactionAsync(MempoolTransaction transaction, CancellationToken cancellationToken)
         {
             Broadcasts++;
             if (TransactionRelay is { } relay)
@@ -1906,7 +2387,14 @@ public class EvmExecutorTests
                 return Task.FromResult(new Account(1, 0, Keccak.Compute("history root"), Keccak.OfAnEmptyString));
             if (address != Contract) return Task.FromResult(Account.TotallyEmpty);
             ContractAccountFetches++;
-            return Task.FromResult(ContractAccountResponse?.Invoke(head) ?? ContractAccount);
+            Account contract = ContractAccountResponse?.Invoke(head) ?? ContractAccount;
+            return ContractAccountGate is { } gate ? GatedAsync(gate, contract, cancellationToken) : Task.FromResult(contract);
+
+            static async Task<Account> GatedAsync(Task gate, Account account, CancellationToken token)
+            {
+                await gate.WaitAsync(token);
+                return account;
+            }
         }
 
         public Task<UInt256> GetStorageAsync(VerifiedHead head, Address address, Account account, UInt256 key, CancellationToken cancellationToken)

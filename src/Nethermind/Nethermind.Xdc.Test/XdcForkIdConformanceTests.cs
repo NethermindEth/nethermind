@@ -27,8 +27,8 @@ namespace Nethermind.Xdc.Test;
 [TestFixture, Parallelizable(ParallelScope.All)]
 public class XdcForkIdConformanceTests
 {
-    private static readonly Hash256 MainnetGenesisHash = new("0x4a9d748bd78a8d0385b67788c2435dcdb914f98a96250b68863a1f8b7642d6b1");
-    private static readonly Hash256 TestnetGenesisHash = new("0xbdea512b4f12ff1135ec92c00dc047ffb93890c2ea1aa0eefe9b013d80640075");
+    internal static readonly Hash256 MainnetGenesisHash = new("0x4a9d748bd78a8d0385b67788c2435dcdb914f98a96250b68863a1f8b7642d6b1");
+    internal static readonly Hash256 TestnetGenesisHash = new("0xbdea512b4f12ff1135ec92c00dc047ffb93890c2ea1aa0eefe9b013d80640075");
 
     // head, expected checksum, expected next fork
     [TestCase(0ul, 0x6627b1abu, 1ul, TestName = "genesis")]
@@ -38,7 +38,9 @@ public class XdcForkIdConformanceTests
     [TestCase(23779191ul, 0x6c07b5cfu, 56828700ul, TestName = "denylist")]
     [TestCase(56828700ul, 0x07a2b1b8u, 61290000ul, TestName = "XDPoS 2.0 switch")]
     [TestCase(66825000ul, 0x6e0b9072u, 71550000ul, TestName = "tipXDCXReceiverDisable")]
-    [TestCase(83600000ul, 0x7fcfc8b0u, 0ul, TestName = "prague")]
+    [TestCase(83600000ul, 0x7fcfc8b0u, 84333000ul, TestName = "tipUpgradeReward")]
+    [TestCase(84333000ul, 0xe9d53101u, 84733000ul, TestName = "prague")]
+    [TestCase(84733000ul, 0x74a32537u, 0ul, TestName = "tipProportionalReward")]
     public void Apothem_fork_ids_match_the_reference_client(ulong head, uint expectedChecksum, ulong expectedNext) =>
         AssertForkId("xdc-testnet.json", TestnetGenesisHash, head, expectedChecksum, expectedNext);
 

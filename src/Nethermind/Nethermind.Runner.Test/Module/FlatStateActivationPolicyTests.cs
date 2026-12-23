@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.IO.Abstractions;
 using System.Linq;
@@ -13,6 +12,8 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Exceptions;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Test;
+using Nethermind.Core.Test.Db;
+using static Nethermind.Core.Test.Db.SpyFlatColumnsDb;
 using Nethermind.Db;
 using Nethermind.Db.Rocks;
 using Nethermind.Init;
@@ -86,12 +87,13 @@ public class FlatStateActivationPolicyTests
         Assert.That(policy.ShouldTurnOnFlatDb(), Is.EqualTo(expected));
     }
 
-    // Advisory fires only when flat is actually activated, the layout is not FlatInTrie, and available memory < 16 GB.
-    [TestCase(true, FlatLayout.Flat, 8, true, Description = "Flat active, Flat layout, low RAM → warn")]
-    [TestCase(true, FlatLayout.FlatInTrie, 8, false, Description = "Already FlatInTrie → no warn")]
-    [TestCase(true, FlatLayout.Flat, 32, false, Description = "Ample RAM → no warn")]
-    [TestCase(false, FlatLayout.Flat, 8, false, Description = "Flat disabled (patricia) → no warn")]
-    public void AdvisesFlatInTrieLayout_OnlyWhenLowMemoryAndFlatActive(bool enabled, FlatLayout layout, int availableMemoryGiB, bool expectWarn)
+    // Advisory fires only when flat is actually activated, the layout is not FlatInTrie, history is off, and available memory < 16 GB.
+    [TestCase(true, FlatLayout.Flat, 8, false, true, Description = "Flat active, Flat layout, low RAM → warn")]
+    [TestCase(true, FlatLayout.FlatInTrie, 8, false, false, Description = "Already FlatInTrie → no warn")]
+    [TestCase(true, FlatLayout.Flat, 32, false, false, Description = "Ample RAM → no warn")]
+    [TestCase(false, FlatLayout.Flat, 8, false, false, Description = "Flat disabled (patricia) → no warn")]
+    [TestCase(true, FlatLayout.Flat, 8, true, false, Description = "Flat history on → no warn (resolver requires Flat)")]
+    public void AdvisesFlatInTrieLayout_OnlyWhenLowMemoryAndFlatActive(bool enabled, FlatLayout layout, int availableMemoryGiB, bool historyEnabled, bool expectWarn)
     {
         TestLogger testLogger = new();
         FlatStateActivationPolicy policy = CreatePolicy(
@@ -101,7 +103,8 @@ public class FlatStateActivationPolicyTests
             patriciaHasData: false,
             layout: layout,
             availableMemoryBytes: availableMemoryGiB.GiB,
-            logManager: new OneLoggerLogManager(new ILogger(testLogger)));
+            logManager: new OneLoggerLogManager(new ILogger(testLogger)),
+            historyEnabled: historyEnabled);
 
         bool warned = testLogger.LogList.Any(l => l.Contains("--FlatDb.Layout") && l.Contains(nameof(FlatLayout.FlatInTrie)));
         Assert.That(warned, Is.EqualTo(expectWarn));
@@ -307,7 +310,7 @@ public class FlatStateActivationPolicyTests
     private static FlatStateActivationPolicy CreatePolicy(
         bool enabled, bool importFromPruning, bool flatHasData, bool patriciaHasData,
         FlatLayout layout, long availableMemoryBytes, ILogManager logManager, bool wipedForSync = false,
-        bool fastSync = false, bool snapSync = false, string[] sstFiles = null, string baseDbPath = "/data")
+        bool fastSync = false, bool snapSync = false, string[] sstFiles = null, string baseDbPath = "/data", bool historyEnabled = false)
     {
         Flags flags = (enabled ? Flags.Enabled : Flags.None)
             | (importFromPruning ? Flags.ImportFromPruningTrieState : Flags.None)
@@ -316,14 +319,28 @@ public class FlatStateActivationPolicyTests
             | (wipedForSync ? Flags.WipedForSync : Flags.None)
             | (fastSync ? Flags.FastSync : Flags.None)
             | (snapSync ? Flags.SnapSync : Flags.None);
-        return CreateSetup(flags, layout, availableMemoryBytes, logManager, sstFiles: sstFiles, baseDbPath: baseDbPath).Policy;
+        return CreateSetup(flags, layout, availableMemoryBytes, logManager, historyEnabled: historyEnabled, sstFiles: sstFiles, baseDbPath: baseDbPath).Policy;
+    }
+
+    [TestCase(DiagnosticMode.ReadOnlyDb)]
+    [TestCase(DiagnosticMode.RpcDb)]
+    public void Diagnostic_overlay_requires_atomic_writes_only_for_active_flat_snap(DiagnosticMode diagnosticMode)
+    {
+        const Flags flat = Flags.Enabled | Flags.FastSync | Flags.SnapSync;
+        Assert.Throws<InvalidConfigurationException>(() => CreateSetup(flat, FlatLayout.Flat, 32.GiB, LimboLogs.Instance, diagnosticMode: diagnosticMode));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(CreateSetup(flat, FlatLayout.Flat, 32.GiB, LimboLogs.Instance, diagnosticMode: diagnosticMode, syncEnabled: false).Policy.ShouldTurnOnFlatDb(), Is.True);
+            Assert.That(CreateSetup(flat | Flags.PatriciaHasData, FlatLayout.Flat, 32.GiB, LimboLogs.Instance, diagnosticMode: diagnosticMode).Policy.ShouldTurnOnFlatDb(), Is.False);
+        }
     }
 
     private readonly record struct PolicySetup(FlatStateActivationPolicy Policy, SpyFlatColumnsDb FlatDb);
 
     private static PolicySetup CreateSetup(Flags flags, FlatLayout layout, long availableMemoryBytes, ILogManager logManager,
         FlatDbOnRepair onRepair = FlatDbOnRepair.Resync, bool historyEnabled = false, HistoryRetentionMode historyRetention = HistoryRetentionMode.None,
-        string[] sstFiles = null, string baseDbPath = "/data", SpyFlatColumnsDb flatDb = null, bool trieNodeLogEnabled = false)
+        string[] sstFiles = null, string baseDbPath = "/data", SpyFlatColumnsDb flatDb = null, bool trieNodeLogEnabled = false,
+        DiagnosticMode diagnosticMode = default, bool syncEnabled = true)
     {
         IFlatDbConfig flatDbConfig = Substitute.For<IFlatDbConfig>();
         flatDbConfig.MigrateFromPruningTrieState.Returns(flags.HasFlag(Flags.MigrateFromPruningTrieState));
@@ -353,9 +370,11 @@ public class FlatStateActivationPolicyTests
         ISyncConfig syncConfig = Substitute.For<ISyncConfig>();
         syncConfig.FastSync.Returns(flags.HasFlag(Flags.FastSync));
         syncConfig.SnapSync.Returns(flags.HasFlag(Flags.SnapSync));
+        syncConfig.SynchronizationEnabled.Returns(syncEnabled);
 
         IInitConfig initConfig = Substitute.For<IInitConfig>();
         initConfig.BaseDbPath.Returns(baseDbPath);
+        initConfig.DiagnosticMode.Returns(diagnosticMode);
         IDirectory directory = Substitute.For<IDirectory>();
         string flatPath = DbOnTheRocks.GetFullDbPath(DbNames.Flat, baseDbPath);
         directory.EnumerateFiles(Arg.Any<string>(), "*.sst").Returns(call =>
@@ -378,39 +397,5 @@ public class FlatStateActivationPolicyTests
         return new PolicySetup(policy, flatDb);
     }
 
-    /// <summary>Copies the wipe marker from a wiped scratch DB, so it lands without the wipe dropping the state pointer.</summary>
-    internal static void MarkWipedForSync(IColumnsDb<FlatDbColumns> flatDb)
-    {
-        MemColumnsDb<FlatDbColumns> scratch = new();
-        BasePersistence.ClearAllColumns(scratch);
-        IDb metadata = flatDb.GetColumnDb(FlatDbColumns.Metadata);
-        foreach (KeyValuePair<byte[], byte[]> entry in scratch.GetColumnDb(FlatDbColumns.Metadata).GetAll())
-            metadata.Set(entry.Key, entry.Value);
-    }
 
-    /// <summary>A flat columns DB that reports a configurable repair flag and records the write batch, flush and acknowledge calls in order.</summary>
-    public sealed class SpyFlatColumnsDb : SnapshotableMemColumnsDb<FlatDbColumns>, IColumnsDb<FlatDbColumns>, IDbMeta
-    {
-        public const string WriteEvent = "write";
-        public const string FlushEvent = "flush";
-        public const string AcknowledgeEvent = "acknowledge";
-
-        public List<string> Events { get; } = [];
-
-        public bool WasRepairedOnOpen { get; init; }
-
-        IColumnsWriteBatch<FlatDbColumns> IColumnsDb<FlatDbColumns>.StartWriteBatch()
-        {
-            Events.Add(WriteEvent);
-            return StartWriteBatch();
-        }
-
-        void IDbMeta.Flush(bool onlyWal)
-        {
-            Events.Add(FlushEvent);
-            Flush(onlyWal);
-        }
-
-        void IDbMeta.AcknowledgeRepair() => Events.Add(AcknowledgeEvent);
-    }
 }

@@ -24,10 +24,10 @@ permissions:
 jobs:
   check-trigger:
     name: Check if EVM benchmark needed
-    # Fork-author guard: block fork PRs from dispatching downstream jobs to the
-    # self-hosted `benchmark` runner pool. Matches the guard used by sibling
+    # Fork-author guard: block fork PRs from creating the self-hosted benchmark
+    # runner and dispatching jobs to it. Matches the guard used by sibling
     # benchmark workflows (run-block-processing-benchmark.yml, run-expb-reproducible-benchmarks.yml).
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft
     runs-on: ubuntu-latest
     outputs:
       should_run: ${{ steps.check.outputs.should_run }}
@@ -70,9 +70,11 @@ jobs:
     name: Compare EVM opcode benchmarks (base vs PR)
     needs: check-trigger
     if: needs.check-trigger.outputs.should_run == 'true'
-    runs-on: benchmark
+    runs-on: [gcp-broker, "id=evm-opcode-benchmark-${{ github.run_id }}", machine=c2-standard-4, lssd=1, model=SPOT_OR_STANDARD, duration=13h, zones=listed]
     timeout-minutes: 720
     env:
+      # The runner service enables invariant globalization, under which the culture-bound [GeneratedRegex] in Nethermind.Core fails to compile.
+      DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: "false"
       DOTNET_CLI_TELEMETRY_OPTOUT: "1"
       DOTNET_NOLOGO: "1"
       # EvmOpcodesBenchmarkConfig sets OutlierMode.RemoveAll; the Median / Error / StdDev

@@ -3,6 +3,8 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using DotNetty.Buffers;
@@ -10,9 +12,10 @@ using Nethermind.Consensus.Scheduler;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test;
+using Nethermind.Core.Test.Builders;
 using Nethermind.Logging;
+using Nethermind.Network.Config;
 using Nethermind.Network.P2P;
-using Nethermind.Network.P2P.EventArg;
 using Nethermind.Network.P2P.Messages;
 using Nethermind.Network.P2P.ProtocolHandlers;
 using Nethermind.Network.P2P.Subprotocols.Eth.V66.Messages;
@@ -37,6 +40,37 @@ public class ProtocolHandlerBaseTests
     private static readonly Func<TestRequestMessage, CancellationToken, ValueTask<TestResponseMessage>> SyncServeValueTaskHandler =
         static (r, _) => ValueTask.FromResult(r.Serve());
 
+    // Handlers and plugins compiled against the earlier contract bind at runtime to the constructor
+    // without the clock (and, for the base protocol, without the network settings).
+    [TestCase(typeof(ProtocolHandlerBase))]
+    [TestCase(typeof(ZeroProtocolHandlerBase))]
+    [TestCase(typeof(SyncPeerProtocolHandlerBase))]
+    [TestCase(typeof(P2PProtocolHandler))]
+    [TestCase(typeof(Nethermind.Network.P2P.Subprotocols.Eth.V62.Eth62ProtocolHandler))]
+    [TestCase(typeof(Nethermind.Network.P2P.Subprotocols.Eth.V63.Eth63ProtocolHandler))]
+    [TestCase(typeof(Nethermind.Network.P2P.Subprotocols.Eth.V64.Eth64ProtocolHandler))]
+    [TestCase(typeof(Nethermind.Network.P2P.Subprotocols.Eth.V65.Eth65ProtocolHandler))]
+    [TestCase(typeof(Nethermind.Network.P2P.Subprotocols.Eth.V66.Eth66ProtocolHandler))]
+    [TestCase(typeof(Nethermind.Network.P2P.Subprotocols.Eth.V67.Eth67ProtocolHandler))]
+    [TestCase(typeof(Nethermind.Network.P2P.Subprotocols.Eth.V68.Eth68ProtocolHandler))]
+    [TestCase(typeof(Nethermind.Network.P2P.Subprotocols.Eth.V69.Eth69ProtocolHandler))]
+    [TestCase(typeof(Nethermind.Network.P2P.Subprotocols.Eth.V70.Eth70ProtocolHandler))]
+    [TestCase(typeof(Nethermind.Network.P2P.Subprotocols.Eth.V71.Eth71ProtocolHandler))]
+    [TestCase(typeof(Nethermind.Network.P2P.Subprotocols.Eth.V72.Eth72ProtocolHandler))]
+    [TestCase(typeof(Nethermind.Network.P2P.Subprotocols.Snap.V1.Snap1ProtocolHandler))]
+    [TestCase(typeof(Nethermind.Network.P2P.Subprotocols.Snap.V2.Snap2ProtocolHandler))]
+    public void Handlers_keep_constructors_without_a_time_provider(Type handler)
+    {
+        const BindingFlags constructors = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+        ConstructorInfo current = handler.GetConstructors(constructors)
+            .Single(static c => c.GetParameters().Any(static p => p.ParameterType == typeof(TimeProvider)));
+        Type[] earlier = current.GetParameters()
+            .Select(static p => p.ParameterType)
+            .Where(static type => type != typeof(TimeProvider) && type != typeof(INetworkConfig))
+            .ToArray();
+        Assert.That(handler.GetConstructor(constructors, earlier), Is.Not.Null);
+    }
+
     private class TestProtocolHandler(
         ISession session,
         TimeSpan initTimeout,
@@ -50,10 +84,8 @@ public class ProtocolHandlerBaseTests
         public override byte ProtocolVersion => 1;
         public override string ProtocolCode => "test";
         public override int MessageIdSpaceSize => 0;
-        public override event EventHandler<ProtocolInitializedEventArgs> ProtocolInitialized = delegate { };
-        public override event EventHandler<ProtocolEventArgs> SubprotocolRequested = delegate { };
         public Task StartTimeoutCheck() => CheckProtocolInitTimeout();
-        public void SimulateLateInitMessage() => ReceivedProtocolInitMsg(new AckMessage());
+        public void SimulateLateInitMessage() => ReceivedProtocolInitMsg(new AckMessage { EphemeralPublicKey = TestItem.PublicKeyA, Nonce = [] });
         public void ScheduleBackgroundTask(Func<int, CancellationToken, ValueTask> backgroundTask) =>
             BackgroundTaskScheduler.TryScheduleBackgroundTask(1, backgroundTask);
         public void ScheduleBackgroundTaskFor(TestRequestMessage request) =>
@@ -66,7 +98,7 @@ public class ProtocolHandlerBaseTests
             BackgroundTaskScheduler.TryScheduleSyncServe<TestProtocolHandler, TestRequestMessage, TestResponseMessage, TestSyncServeRequestHandler>(this, request);
         public void ScheduleTransactionServe(GetPooledTransactionsMessage request) =>
             BackgroundTaskScheduler.TryScheduleSyncServe(request, static (_, _) => ValueTask.FromResult(new TestResponseMessage()));
-        public TestRequestMessage Deserialize(byte[] data) => Deserialize<TestRequestMessage>(data);
+        public TestRequestMessage Deserialize(byte[] data) => Deserialize<TestRequestMessage>(new Packet(data));
         public void HandleProjectionFailure(MessageDictionary<ProjectionRequestMessage, int> requests, IByteBuffer content) =>
             HandleCorrelatedResponse<ProjectionRequestMessage, ProjectionResponseMessage, int>(
                 requests,
@@ -76,7 +108,7 @@ public class ProtocolHandlerBaseTests
         public override void Init() { }
         public override void Dispose() { }
         public override void DisconnectProtocol(DisconnectReason disconnectReason, string details) { }
-        public override void HandleMessage(Packet msg) { }
+        public override void HandleMessage(ZeroPacket msg) { }
     }
 
     private class ImmediateBackgroundTaskScheduler(CancellationToken cancellationToken) : IBackgroundTaskScheduler
@@ -188,7 +220,7 @@ public class ProtocolHandlerBaseTests
     public void Scheduling_reports_the_wrapped_message_type([Values] SchedulingPath path)
     {
         NameCapturingBackgroundTaskScheduler scheduler = new();
-        TestProtocolHandler handler = new(Substitute.For<ISession>(), TimeSpan.FromSeconds(1), scheduler);
+        TestProtocolHandler handler = new(CreateSession(), TimeSpan.FromSeconds(1), scheduler);
 
         Schedule(handler, path, new TestRequestMessage());
 
@@ -257,7 +289,7 @@ public class ProtocolHandlerBaseTests
     {
         const int limit = BackgroundTaskSchedulerWrapper.MaxSyncServeRequestsInFlight;
         QueuingBackgroundTaskScheduler scheduler = new();
-        TestProtocolHandler handler = new(Substitute.For<ISession>(), TimeSpan.FromSeconds(1), scheduler);
+        TestProtocolHandler handler = new(CreateSession(), TimeSpan.FromSeconds(1), scheduler);
         long droppedBefore = Metrics.SyncServeRequestsDroppedOverPeerLimit;
 
         for (int i = 0; i < limit; i++) Schedule(handler, path, new TestRequestMessage(requestFails));
@@ -285,7 +317,7 @@ public class ProtocolHandlerBaseTests
     {
         const int limit = BackgroundTaskSchedulerWrapper.MaxSyncServeRequestsInFlight;
         QueuingBackgroundTaskScheduler scheduler = new() { Accept = false };
-        TestProtocolHandler handler = new(Substitute.For<ISession>(), TimeSpan.FromSeconds(1), scheduler);
+        TestProtocolHandler handler = new(CreateSession(), TimeSpan.FromSeconds(1), scheduler);
 
         for (int i = 0; i < limit; i++) Schedule(handler, path, new TestRequestMessage());
 
@@ -299,7 +331,7 @@ public class ProtocolHandlerBaseTests
     {
         const int limit = BackgroundTaskSchedulerWrapper.MaxSyncServeRequestsInFlight;
         QueuingBackgroundTaskScheduler scheduler = new();
-        TestProtocolHandler handler = new(Substitute.For<ISession>(), TimeSpan.FromSeconds(1), scheduler);
+        TestProtocolHandler handler = new(CreateSession(), TimeSpan.FromSeconds(1), scheduler);
 
         for (int i = 0; i <= limit; i++) handler.ScheduleTransactionServe(new GetPooledTransactionsMessage(new ArrayPoolList<ValueHash256>(0)));
         Assert.That(scheduler.Count, Is.EqualTo(limit));
@@ -317,7 +349,7 @@ public class ProtocolHandlerBaseTests
         [Values(SchedulingPath.SyncServeTask, SchedulingPath.SyncServeValueTask, SchedulingPath.HandlerSyncServe)] SchedulingPath path,
         [Values] bool bufferFull)
     {
-        ISession session = Substitute.For<ISession>();
+        ISession session = CreateSession();
         session.IsOutboundBufferFull.Returns(bufferFull);
         ImmediateBackgroundTaskScheduler scheduler = new(CancellationToken.None);
         TestProtocolHandler handler = new(session, TimeSpan.FromSeconds(1), scheduler);
@@ -338,7 +370,7 @@ public class ProtocolHandlerBaseTests
     public async Task Skipped_sync_serve_requests_give_back_their_slot(
         [Values(SchedulingPath.SyncServeTask, SchedulingPath.SyncServeValueTask, SchedulingPath.HandlerSyncServe)] SchedulingPath path)
     {
-        ISession session = Substitute.For<ISession>();
+        ISession session = CreateSession();
         session.IsOutboundBufferFull.Returns(true);
         ImmediateBackgroundTaskScheduler scheduler = new(CancellationToken.None);
         TestProtocolHandler handler = new(session, TimeSpan.FromSeconds(1), scheduler);
@@ -360,7 +392,7 @@ public class ProtocolHandlerBaseTests
     [Test]
     public async Task Late_init_message_after_timeout_does_not_throw()
     {
-        ISession session = Substitute.For<ISession>();
+        ISession session = CreateSession();
         TestProtocolHandler handler = new(session, TimeSpan.FromMilliseconds(50));
 
         await handler.StartTimeoutCheck();
@@ -370,28 +402,30 @@ public class ProtocolHandlerBaseTests
     }
 
     [Test]
-    public async Task Operation_canceled_behavior_depends_on_session_closing([Values] bool sessionIsClosing)
+    public async Task Operation_cancellation_is_neutral_regardless_of_session_closing(
+        [Values] bool sessionIsClosing, [Values] bool cancellationRequested)
     {
-        ISession session = Substitute.For<ISession>();
+        ISession session = CreateSession();
         session.IsClosing.Returns(sessionIsClosing);
+        InterfaceLogger logger = Substitute.For<InterfaceLogger>();
+        logger.IsDebug.Returns(true);
 
         using CancellationTokenSource cancellationTokenSource = new();
-        cancellationTokenSource.Cancel();
+        if (cancellationRequested) cancellationTokenSource.Cancel();
 
         ImmediateBackgroundTaskScheduler backgroundTaskScheduler = new(cancellationTokenSource.Token);
-        TestProtocolHandler handler = new(session, TimeSpan.FromMilliseconds(50), backgroundTaskScheduler);
+        TestProtocolHandler handler = new(session, TimeSpan.FromMilliseconds(50), backgroundTaskScheduler,
+            logManager: new OneLoggerLogManager(new ILogger(logger)));
 
         handler.ScheduleBackgroundTask(static (_, cancellationToken) => ValueTask.FromException(new OperationCanceledException(cancellationToken)));
 
         await backgroundTaskScheduler.ScheduledTask;
 
-        if (sessionIsClosing)
+        using (Assert.EnterMultipleScope())
         {
             session.DidNotReceive().InitiateDisconnect(Arg.Any<DisconnectReason>(), Arg.Any<string>());
-        }
-        else
-        {
-            session.Received().InitiateDisconnect(DisconnectReason.BackgroundTaskFailure, Arg.Any<string>());
+            logger.Received(sessionIsClosing || cancellationRequested ? 0 : 1)
+                .Debug(Arg.Is<string>(message => message.StartsWith("Failure running background task on session ")));
         }
     }
 
@@ -399,7 +433,7 @@ public class ProtocolHandlerBaseTests
     public void Scheduling_does_not_allocate_wrapper_delegate([Values] SchedulingPath path)
     {
         RunnerCapturingBackgroundTaskScheduler scheduler = new();
-        TestProtocolHandler handler = new(Substitute.For<ISession>(), TimeSpan.FromMilliseconds(50), scheduler);
+        TestProtocolHandler handler = new(CreateSession(), TimeSpan.FromMilliseconds(50), scheduler);
         TestRequestMessage request = new();
 
         Schedule(handler, path, request);
@@ -421,7 +455,7 @@ public class ProtocolHandlerBaseTests
         ProjectionResponseMessage response = new(111);
         serializationService.Deserialize<ProjectionResponseMessage>(Arg.Any<ZeroPacket>()).Returns(response);
         TestProtocolHandler handler = new(
-            Substitute.For<ISession>(),
+            CreateSession(),
             TimeSpan.FromMilliseconds(50),
             serializationService: serializationService);
         MessageDictionary<ProjectionRequestMessage, int> requests = new(handler);
@@ -444,15 +478,22 @@ public class ProtocolHandlerBaseTests
     {
         Exception exception = limitExceeded ? new RlpLimitException("limit") : new RlpReaderException("invalid");
         IMessageSerializationService serializationService = Substitute.For<IMessageSerializationService>();
-        serializationService.Deserialize<TestRequestMessage>(Arg.Any<ArraySegment<byte>>()).Returns(_ => throw exception);
+        serializationService.Deserialize<TestRequestMessage>(Arg.Any<ZeroPacket>()).Returns(_ => throw exception);
         TestLogger logger = new() { IsTrace = false };
         TestProtocolHandler handler = new(
-            Substitute.For<ISession>(),
+            CreateSession(),
             TimeSpan.FromMilliseconds(50),
             serializationService: serializationService,
             logManager: new OneLoggerLogManager(new ILogger(logger)));
 
         Assert.That(() => handler.Deserialize([]), Throws.TypeOf(exception.GetType()));
         Assert.That(logger.LogList, Is.Empty);
+    }
+
+    private static ISession CreateSession()
+    {
+        ISession session = Substitute.For<ISession>();
+        session.Node.Returns(new Node(TestItem.PublicKeyA, "1.2.3.4", 30303));
+        return session;
     }
 }

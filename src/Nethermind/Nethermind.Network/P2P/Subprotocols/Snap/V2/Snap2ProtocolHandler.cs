@@ -33,6 +33,7 @@ public class Snap2ProtocolHandler : Snap1ProtocolHandler, ISnapSyncPeer, IStatic
     private static readonly Func<BlockAccessListsMessage, int, BlockAccessListsMessage> SelectBlockAccessLists =
         static (message, _) => message;
 
+    /// <summary>Signature kept for handlers built against the earlier contract; uses the system clock.</summary>
     public Snap2ProtocolHandler(ISession session,
         INodeStatsManager nodeStats,
         IMessageSerializationService serializer,
@@ -40,7 +41,19 @@ public class Snap2ProtocolHandler : Snap1ProtocolHandler, ISnapSyncPeer, IStatic
         ILogManager logManager,
         ISyncConfig syncConfig,
         ISnapServer snapServer)
-        : base(session, nodeStats, serializer, backgroundTaskScheduler, logManager, syncConfig, snapServer) => _getBlockAccessListsRequests = new(this);
+        : this(session, nodeStats, serializer, backgroundTaskScheduler, logManager, syncConfig, snapServer, TimeProvider.System)
+    {
+    }
+
+    public Snap2ProtocolHandler(ISession session,
+        INodeStatsManager nodeStats,
+        IMessageSerializationService serializer,
+        IBackgroundTaskScheduler backgroundTaskScheduler,
+        ILogManager logManager,
+        ISyncConfig syncConfig,
+        ISnapServer snapServer,
+        TimeProvider? timeProvider = null)
+        : base(session, nodeStats, serializer, backgroundTaskScheduler, logManager, syncConfig, snapServer, timeProvider) => _getBlockAccessListsRequests = new(this);
 
     protected override bool HandleMessageCore(ZeroPacket message)
     {
@@ -80,11 +93,15 @@ public class Snap2ProtocolHandler : Snap1ProtocolHandler, ISnapSyncPeer, IStatic
     public async Task<IByteArrayList> GetBlockAccessLists(IReadOnlyList<ValueHash256> blockHashes, CancellationToken token)
     {
         BlockAccessListsMessage response = await _nodeStats.RunLatencyRequestSizer(RequestType.SnapRanges, bytesLimit =>
-            SendRequest(new GetBlockAccessListsMessage
+        {
+            Request<GetBlockAccessListsMessage, BlockAccessListsMessage> request = new(new GetBlockAccessListsMessage
             {
                 BlockHashes = blockHashes.ToPooledList(),
                 Bytes = bytesLimit,
-            }, _getBlockAccessListsRequests, token));
+            });
+            _getBlockAccessListsRequests.Send(request);
+            return HandleResponse(request, TransferSpeedType.BlockAccessLists, static req => req.ToString() ?? nameof(GetBlockAccessListsMessage), token, recordResponseSpeed: false);
+        });
 
         return response.BlockAccessLists;
     }

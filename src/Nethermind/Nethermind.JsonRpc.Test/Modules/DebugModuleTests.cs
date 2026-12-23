@@ -26,6 +26,7 @@ using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.IO;
+using Nethermind.Crypto;
 using Nethermind.Db;
 using Nethermind.Blockchain.Tracing.GethStyle;
 using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.Call;
@@ -77,7 +78,7 @@ public class DebugModuleTests
         _blockchainBridge,
         new BlocksConfig(),
         _blockFinder,
-        new BlockForRpcFactory(),
+        new BlockForRpcFactory(_blockFinder, NullBlockTimestampMsProvider.Instance),
         _codeInfoRepository,
         new ReceiptConfig(),
         Substitute.For<ISyncPointers>(),
@@ -102,6 +103,23 @@ public class DebugModuleTests
         isBadBlock
             ? rpcModule.debug_standardTraceBadBlockToFile(blockHash)
             : rpcModule.debug_standardTraceBlockToFile(blockHash);
+
+    [Test]
+    public async Task Debug_traceCallMany_rejects_a_null_transaction([Values] bool nullFirst, [Range(0, 1)] int bundleIndex)
+    {
+        string transactions = nullFirst ? "[null]" : $$"""[{"to":"{{TestItem.AddressA}}"},null]""";
+        string prefix = bundleIndex == 0 ? "" : $$"""{"transactions":[{"to":"{{TestItem.AddressA}}"}]},""";
+        using JsonDocument bundles = JsonDocument.Parse($$"""[{{prefix}}{"transactions":{{transactions}}}]""");
+
+        string response = await SerializedRequest("debug_traceCallMany", bundles.RootElement, "latest");
+
+        JToken? error = JToken.Parse(response)["error"];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(error?["code"]?.Value<int>(), Is.EqualTo(ErrorCodes.InvalidParams), response);
+            Assert.That(error?["message"]?.Value<string>(), Is.EqualTo($"Bundle at index {bundleIndex} has a null transaction"), response);
+        }
+    }
 
     [Test]
     public void DebugTraceBlockByHash_missing_header_preserves_temporary_status([Values] bool temporary)
@@ -250,7 +268,6 @@ public class DebugModuleTests
         RpcTest.AssertSuccess<byte[]>(response);
     }
 
-    [TestCase("debug_traceBlockFromFile", "file")]
     [TestCase("debug_dumpBlock", "latest")]
     [TestCase("debug_gcStats")]
     [TestCase("debug_memStats", "latest")]
@@ -297,10 +314,9 @@ public class DebugModuleTests
         Assert.That(RpcTest.AssertSuccess<ArrayPoolList<byte>>(response).AsSpan(), Is.SequenceEqualTo(new BlockDecoder().Encode(block)));
     }
 
-    [Test]
-    public async Task DebugGetRawTransaction_WhenTransactionExists_ReturnsTransactionRlp()
+    [TestCaseSource(nameof(MinedTransactionCases))]
+    public async Task DebugGetRawTransaction_WhenTransactionExists_ReturnsTransactionRlp(Transaction transaction)
     {
-        Transaction transaction = Build.A.Transaction.SignedAndResolved().TestObject;
         string expected = TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping).ToHexString(true);
         _debugBridge.GetTransactionFromHash(transaction.Hash!).Returns(transaction);
 
@@ -308,10 +324,23 @@ public class DebugModuleTests
         Assert.That(serialized, Is.EqualTo($"{{\"jsonrpc\":\"2.0\",\"result\":\"{expected}\",\"id\":67}}"));
     }
 
+    /// <summary>Mined transactions, which hold no sidecar, so they are served in their canonical form.</summary>
+    internal static IEnumerable<TestCaseData> MinedTransactionCases()
+    {
+        yield return new TestCaseData(Build.A.Transaction.SignedAndResolved().TestObject).SetName("{m}(Legacy)");
+        yield return new TestCaseData(Build.A.Transaction.WithShardBlobTxTypeAndFields().SignedAndResolved().TestObject).SetName("{m}(Blob)");
+
+        Transaction frameTx = Build.A.Transaction.WithShardBlobTxTypeAndFields().SignedAndResolved().TestObject;
+        frameTx.Type = TxType.FrameTx;
+        frameTx.Frames = [];
+        frameTx.Hash = frameTx.CalculateHash();
+        yield return new TestCaseData(frameTx).SetName("{m}(Blob-carrying frame)");
+    }
+
     [Test]
     public async Task DebugGetRawTransaction_WhenTransactionNotFound_ReturnsEmptyBytes()
     {
-        _debugBridge.GetTransactionFromHash(Keccak.Zero).ReturnsNull();
+        _debugBridge.GetTransactionFromHash(Keccak.Zero).Returns(default(MempoolTransaction));
 
         string serialized = await SerializedRequest("debug_getRawTransaction", Keccak.Zero);
         Assert.That(serialized, Is.EqualTo("{\"jsonrpc\":\"2.0\",\"result\":\"0x\",\"id\":67}"));
@@ -1523,12 +1552,12 @@ public class DebugModuleTests
         AddBlockResult result = blockTree.SuggestBlock(block1);
         Assert.That(result, Is.EqualTo(AddBlockResult.InvalidBlock));
 
-        ResultWrapper<IEnumerable<BadBlock>> blocks = CreateModule().debug_getBadBlocks();
-        Assert.That(blocks.Data.Count(), Is.EqualTo(1));
+        ResultWrapper<IEnumerable<BadBlock>?> blocks = CreateModule().debug_getBadBlocks();
+        Assert.That(blocks.Data!.Count(), Is.EqualTo(1));
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(blocks.Data.ElementAt(0).Hash, Is.EqualTo(block1.Hash));
-            Assert.That(blocks.Data.ElementAt(0).Block.Difficulty, Is.EqualTo(new UInt256(2)));
+            Assert.That(blocks.Data!.ElementAt(0).Hash, Is.EqualTo(block1.Hash));
+            Assert.That(blocks.Data!.ElementAt(0).Block.Difficulty, Is.EqualTo(new UInt256(2)));
         }
     }
 

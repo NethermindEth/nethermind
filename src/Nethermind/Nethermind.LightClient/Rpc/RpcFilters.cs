@@ -29,6 +29,7 @@ internal sealed class RpcFilters(TimeProvider? timeProvider = null)
 
     internal UInt256 Install(RpcBackend.LogQuery? query = null, bool pending = false)
     {
+        if (query is not null && query.First > query.Last) throw RpcBackend.InvalidParameters();
         if (query is { FromFinalized: true } or { ToFinalized: true })
             throw new RpcException(ErrorCodes.InvalidParams, "Polling log filters accept latest or numbered block bounds.");
         lock (_lock)

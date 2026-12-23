@@ -15,10 +15,14 @@ namespace Nethermind.State
         /// </remarks>
         internal partial void WriteAccounts(Dictionary<AddressAsKey, Account?> accounts)
         {
+            bool hasDeletes = false;
             foreach (KeyValuePair<AddressAsKey, Account?> kv in accounts)
             {
                 if (kv.Value is not null) Set(kv.Key.Value, kv.Value);
+                else hasDeletes = true;
             }
+
+            if (!hasDeletes) return;
 
             foreach (KeyValuePair<AddressAsKey, Account?> kv in accounts)
             {

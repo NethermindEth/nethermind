@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Linq;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Serialization.Rlp;
@@ -17,7 +16,8 @@ namespace Nethermind.Xdc;
 internal sealed class XdcSubnetSealValidator(
     ISubnetMasternodesCalculator masternodesCalculator,
     IEpochSwitchManager epochSwitchManager,
-    ISpecProvider specProvider) : XdcSealValidator(masternodesCalculator, epochSwitchManager, specProvider)
+    ISpecProvider specProvider,
+    XdcChainSpecEngineParameters? parameters = null) : XdcSealValidator(masternodesCalculator, epochSwitchManager, specProvider, parameters)
 {
     protected override RlpDecoder<BlockHeader> HeaderDecoder { get; } = new XdcSubnetHeaderDecoder();
 
@@ -78,7 +78,7 @@ internal sealed class XdcSubnetSealValidator(
             error = "Invalid signer list on checkpoint block.";
             return false;
         }
-        if (!xdcHeader.ValidatorsAddress.SequenceEqual(masternodes))
+        if (!xdcHeader.ValidatorsAddress.ListsAreEqual(masternodes))
         {
             error = "Validators does not match what's stored in snapshot minus its penalty.";
             return false;

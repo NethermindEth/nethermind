@@ -28,7 +28,7 @@ public class MessageSenderTests
 
         await sender.SendAsync(client, message, eventType);
 
-        client.Received(1).Send(Arg.Is<string>(payload => ContainsExpectedPayload(payload, eventType, includeServerTime)));
+        _ = client.Received(1).SendInstant(Arg.Is<string>(payload => ContainsExpectedPayload(payload, eventType, includeServerTime)));
     }
 
     private static IEnumerable<IMessage> Messages()
@@ -51,11 +51,55 @@ public class MessageSenderTests
         // EthStats servers parse these payloads; source-generated metadata must keep the shape reflection produced.
         IWebsocketClient client = Substitute.For<IWebsocketClient>();
         string payload = null;
-        client.Send(Arg.Do<string>(sent => payload = sent));
+        _ = client.SendInstant(Arg.Do<string>(sent => payload = sent));
 
         await new MessageSender("test-node", LimboLogs.Instance).SendAsync(client, message, "type");
 
         Assert.That(payload, Is.EqualTo(JsonSerializer.Serialize(new { emit = new object[] { "type", message } }, JsonSerializerOptions.Web)));
+    }
+
+    [Test]
+    public async Task SendAsync_WhileUnsentPayloadIsAboveLimit_DropsMessagesUntilItIsSent()
+    {
+        IWebsocketClient client = Substitute.For<IWebsocketClient>();
+        TaskCompletionSource socketAccepted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.SendInstant(Arg.Any<string>()).Returns(socketAccepted.Task, Task.CompletedTask);
+        MessageSender sender = new("test-node", LimboLogs.Instance);
+        HistoryMessage large = new([new Block(1, "0x01", "0x02", 3, new string('a', (int)(MessageSender.MaxUnsentChars / 2) + 1), 4, 5, "6", "7", [], "0x05", "0x06", [])]);
+
+        Task first = sender.SendAsync(client, large);
+        Task second = sender.SendAsync(client, large);
+        Task third = sender.SendAsync(client, large);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(first.IsCompleted, Is.False, "the first payload waits for the socket");
+            Assert.That(second.IsCompleted && third.IsCompleted, Is.True, "payloads above the limit are dropped at once");
+        }
+        _ = client.Received(1).SendInstant(Arg.Any<string>());
+
+        socketAccepted.SetResult();
+        await first;
+        await sender.SendAsync(client, large);
+
+        _ = client.Received(2).SendInstant(Arg.Any<string>());
+    }
+
+    [Test]
+    public async Task SendAsync_WhileUnsentPayloadIsAboveLimit_StillSendsHello()
+    {
+        IWebsocketClient client = Substitute.For<IWebsocketClient>();
+        TaskCompletionSource socketAccepted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.SendInstant(Arg.Any<string>()).Returns(socketAccepted.Task);
+        MessageSender sender = new("test-node", LimboLogs.Instance);
+        HistoryMessage large = new([new Block(1, "0x01", "0x02", 3, new string('a', (int)MessageSender.MaxUnsentChars), 4, 5, "6", "7", [], "0x05", "0x06", [])]);
+        _ = sender.SendAsync(client, large);
+        Assert.That(sender.IsBackedUp, Is.True, "precondition: the first payload fills the limit");
+
+        _ = sender.SendAsync(client, new HelloMessage("secret", new Info("name", "node", 30303, "1", "eth/68", "no", "linux", "6.1", "Nethermind", "contact", true)));
+
+        _ = client.Received(1).SendInstant(Arg.Is<string>(payload => payload.Contains("\"hello\"")));
+        socketAccepted.SetResult();
     }
 
     private static bool ContainsExpectedPayload(string payload, string eventType, bool includeServerTime)

@@ -14,10 +14,15 @@ using Nethermind.BeaconChain.StateTransition.Shuffling;
 using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Types;
+using Nethermind.BeaconChain.ValidatorApi.AggregatorDuties;
+using Nethermind.BeaconChain.ValidatorApi.AttesterDuties;
+using Nethermind.BeaconChain.ValidatorApi.ProposerDuties;
+using Nethermind.BeaconChain.ValidatorApi.SyncCommitteeDuties;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Db;
 using Nethermind.Logging;
+using NSubstitute;
 
 using static Nethermind.BeaconChain.Test.Api.BeaconApiTestHost;
 
@@ -46,8 +51,8 @@ public class BeaconApiEnvelopeTests : BeaconApiFixture
         HeadSnapshotHolder? heads = publishedHead ? new() { Current = new(first, first.HeadRoot, Hash256.Zero, false) } : null;
         ServiceCollection services = new();
         CommitteeCacheLru committees = new();
-        BeaconApiEndpoints.AddServices(services, Spec, status, _host.Clock, _host.Store,
-            new LocalMetadataSource(), new NoOpEngineDriver(), LimboLogs.Instance, committees, headSnapshots: heads);
+        BeaconApiEndpoints.AddServices(services, Spec, ConfigSpecOverrides.ForBuiltIn(Spec), status, _host.Clock, _host.Store,
+            new LocalMetadataSource(), new NoOpEngineDriver(), LimboLogs.Instance, Substitute.For<IAttesterApi>(), Substitute.For<IAggregatorApi>(), Substitute.For<IProposerApi>(), Substitute.For<ISyncCommitteeApi>(), committees, headSnapshots: heads);
         using ServiceProvider provider = services.BuildServiceProvider(validateScopes: true);
         using IServiceScope firstScope = provider.CreateScope();
         BeaconApiHead firstView = firstScope.ServiceProvider.GetRequiredService<BeaconApiHead>();

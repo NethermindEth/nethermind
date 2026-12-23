@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Concurrent;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Config;
@@ -268,6 +269,60 @@ public class FlatDbManagerTests
 
         _snapshotRepository.Received(1).TryAdd(snapshot, SnapshotTier.InMemoryBase);
         _snapshotRepository.Received(1).SetLastCommittedStateId(snapshotTo);
+    }
+
+    [Test]
+    public async Task Concurrent_gathers_lease_the_published_bundle_and_release_the_losing_reader()
+    {
+        StateId head = CreateStateId(10);
+        IPersistence.IPersistenceReader firstReader = Substitute.For<IPersistence.IPersistenceReader>();
+        IPersistence.IPersistenceReader secondReader = Substitute.For<IPersistence.IPersistenceReader>();
+        StateId persisted = CreateStateId(8);
+        firstReader.CurrentState.Returns(persisted);
+        secondReader.CurrentState.Returns(persisted);
+        _persistenceManager.LeaseReader().Returns(firstReader, secondReader);
+        ResourcePool pool = new(_config);
+        await using FlatDbManager manager = CreateManager();
+        bool publishDuringAssembly = true;
+        _snapshotRepository.AssembleSnapshots(head, persisted, Arg.Any<int>()).Returns(_ =>
+        {
+            if (publishDuringAssembly)
+            {
+                publishDuringAssembly = false;
+                using ReadOnlySnapshotBundle winner = manager.GatherReadOnlySnapshotBundle(head);
+            }
+            SnapshotPooledList layers =
+            [
+                with(2),
+                pool.CreateSnapshot(persisted, CreateStateId(9), ResourcePool.Usage.MainBlockProcessing),
+                pool.CreateSnapshot(CreateStateId(9), head, ResourcePool.Usage.MainBlockProcessing)
+            ];
+            return new AssembledSnapshotResult(layers, PersistedSnapshotList.Empty());
+        });
+
+        using ReadOnlySnapshotBundle first = manager.GatherReadOnlySnapshotBundle(head);
+        using ReadOnlySnapshotBundle cached = manager.GatherReadOnlySnapshotBundle(head);
+        Assert.That(first, Is.SameAs(cached));
+        firstReader.Received(1).Dispose();
+        secondReader.DidNotReceive().Dispose();
+    }
+
+    [Test]
+    public void Publish_keeps_the_candidate_when_the_published_bundle_was_released()
+    {
+        StateId head = CreateStateId(10);
+        ReadOnlySnapshotBundle published = new(new SnapshotPooledList(0), Substitute.For<IPersistence.IPersistenceReader>(), false, PersistedSnapshotStack.Empty(), bufferPin: null);
+        published.Dispose();
+        ConcurrentDictionary<StateId, ReadOnlySnapshotBundle> cache = new() { [head] = published };
+        IPersistence.IPersistenceReader candidateReader = Substitute.For<IPersistence.IPersistenceReader>();
+        ReadOnlySnapshotBundle candidate = new(new SnapshotPooledList(0), candidateReader, false, PersistedSnapshotStack.Empty(), bufferPin: null);
+
+        ReadOnlySnapshotBundle result = FlatDbManager.PublishReadOnlyBundle(cache, head, candidate);
+
+        Assert.That(result, Is.SameAs(candidate));
+        candidateReader.DidNotReceive().Dispose();
+        result.Dispose();
+        candidateReader.Received(1).Dispose();
     }
 
     [Test]
@@ -652,6 +707,31 @@ public class FlatDbManagerTests
         {
             Assert.That(() => manager.GatherReadOnlySnapshotBundle(genesis),
                 Throws.TypeOf<StateNotRetainedException>().With.Message.StartsWith("No state available for block 0"));
+            _persistenceManager.Received(2).LeaseReader();
+        }
+    }
+
+    // A flat DB wiped for a state sync keeps the reader and the pointer at PreGenesis, while snapshots that sat on the wiped
+    // state still report the head as present. No persist can have removed the path, so retrying until the 5 s timeout
+    // only turns a missing state into an internal error.
+    [Test]
+    public async Task GatherReadOnlySnapshotBundle_snapshots_above_an_empty_database_fail_fast_with_state_not_retained()
+    {
+        StateId head = CreateStateId(10, rootByte: 10);
+        IPersistence.IPersistenceReader reader = Substitute.For<IPersistence.IPersistenceReader>();
+        reader.CurrentState.Returns(StateId.PreGenesis);
+        _persistenceManager.LeaseReader().Returns(reader);
+        _persistenceManager.GetCurrentPersistedStateId().Returns(StateId.PreGenesis);
+        _snapshotRepository.AssembleSnapshots(head, StateId.PreGenesis, Arg.Any<int>())
+            .Returns(_ => new AssembledSnapshotResult(new SnapshotPooledList(0), PersistedSnapshotList.Empty()));
+        _snapshotRepository.HasState(head).Returns(true);
+
+        await using FlatDbManager manager = CreateManager();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(() => manager.GatherReadOnlySnapshotBundle(head),
+                Throws.TypeOf<StateNotRetainedException>().With.Message.StartsWith("No state available for block 10"));
             _persistenceManager.Received(2).LeaseReader();
         }
     }

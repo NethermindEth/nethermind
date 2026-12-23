@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
@@ -33,6 +34,7 @@ internal class XdcTransactionProcessor(
         logManager)
 {
     private readonly IMasternodeVotingContract _masternodeVotingContract = masternodeVotingContract;
+    private Address? _coinbaseOwner;
     internal IWorldState RewardWorldState => WorldState;
 
     protected override void PayFees(
@@ -61,14 +63,15 @@ internal class XdcTransactionProcessor(
             return;
         }
 
-        Address owner = _masternodeVotingContract.GetCandidateOwner(WorldState, header.GasBeneficiary!);
+        Address? owner = _coinbaseOwner;
 
         if (owner is null || owner == Address.Zero)
             return;
 
         UInt256 fee = effectiveGasPrice * spentGas;
 
-        WorldState.AddToBalanceAndCreateIfNotExists(owner, fee, spec);
+        if (statusCode == StatusCode.Failure || !substate.DestroyListContains(owner) || spec.IsEip8037Enabled || spec.IsEip8246Enabled)
+            WorldState.AddToBalanceAndCreateIfNotExists(owner, fee, spec);
 
         if (tracer.IsTracingFees)
             tracer.ReportFees(fee, UInt256.Zero);
@@ -113,8 +116,24 @@ internal class XdcTransactionProcessor(
         if (tx.RequiresSpecialHandling(spec))
             return ExecuteSpecialTransaction(tx, tracer, opts);
 
+        // PayFees reads the owner, so skip the lookup when the base skips PayFees: a restore run no tracer observes.
+        if (!opts.HasFlag(ExecutionOptions.Restore) || tracer.IsObservingFeePayment)
+            ReadCoinbaseOwner(tx, header, spec);
+        else
+            _coinbaseOwner = null;
         return base.Execute(tx, tracer, opts);
     }
+
+    /// <summary>Reads the owner of the block's coinbase, who receives the transaction's fees once TIPTRC21Fee is enabled.</summary>
+    /// <remarks>
+    /// The reference client reads the owner before the transaction runs (<c>ApplyTransactionWithEVM</c>), so a
+    /// transaction that changes it, such as a <c>propose</c> of a resigned candidate by another account, still pays
+    /// the previous owner. A randomize transaction's fees are not paid out, so its owner is not read.
+    /// </remarks>
+    private void ReadCoinbaseOwner(Transaction tx, BlockHeader header, IXdcReleaseSpec spec) =>
+        _coinbaseOwner = spec.IsTipTrc21FeeEnabled && !tx.IsSpecialTransaction(spec)
+            ? _masternodeVotingContract.GetCandidateOwner(WorldState, header.GasBeneficiary!)
+            : null;
 
     protected override TransactionResult IncrementNonce(Transaction tx, BlockHeader header, IReleaseSpec spec, ITxTracer tracer, ExecutionOptions opts)
     {
@@ -123,18 +142,26 @@ internal class XdcTransactionProcessor(
         {
             if (tx.IsSignTransaction(xdcSpec))
             {
-                ulong nonce = WorldState.GetNonce(tx.SenderAddress);
-
-                if (nonce < tx.Nonce)
+                if (!opts.HasFlag(ExecutionOptions.SkipValidation))
                 {
-                    return XdcTransactionResult.NonceTooHigh;
-                }
-                else if (nonce > tx.Nonce)
-                {
-                    return XdcTransactionResult.NonceTooLow;
+                    ulong nonce = WorldState.GetNonce(tx.SenderAddress);
+                    if (nonce < tx.Nonce)
+                    {
+                        return TransactionResult.TransactionNonceTooHigh;
+                    }
+                    else if (nonce > tx.Nonce)
+                    {
+                        return TransactionResult.TransactionNonceTooLow;
+                    }
                 }
 
-                WorldState.IncrementNonce(tx.SenderAddress);
+                // Unlike other transactions, a sign transaction simulated from call arguments leaves the nonce as it is:
+                // XDPoSChain's ApplySignTransaction skips the increment along with the check under SkipNonceChecks.
+                // A replay of a mined one, which may skip validation, still increments it.
+                if (!opts.HasFlag(ExecutionOptions.SkipValidation | ExecutionOptions.SkipRollupFees))
+                {
+                    WorldState.IncrementNonce(tx.SenderAddress);
+                }
             }
 
             return TransactionResult.Ok;
@@ -189,6 +216,16 @@ internal class XdcTransactionProcessor(
     {
         WorldState.Commit(spec, tracer.IsTracingState ? tracer : NullStateTracer.Instance, commitRoots: !spec.IsEip658Enabled);
 
+        LogEntry? log = null;
+
+        // A call frame that spends no gas: the transaction never enters the EVM, but call tracers expect one.
+        if (tracer.IsTracingActions)
+            tracer.ReportAction(tx.GasLimit, tx.Value, tx.SenderAddress, tx.To, tx.Data, ExecutionType.TRANSACTION);
+        if (tracer.IsTracingLogs)
+            tracer.ReportLog(log = new LogEntry(tx.To, [], []));
+        if (tracer.IsTracingActions)
+            tracer.ReportActionEnd(tx.GasLimit, ReadOnlyMemory<byte>.Empty);
+
         if (tracer.IsTracingReceipt)
         {
             Hash256 stateRoot = null;
@@ -198,8 +235,7 @@ internal class XdcTransactionProcessor(
                 stateRoot = WorldState.StateRoot;
             }
 
-            LogEntry log = new(tx.To, [], []);
-            tracer.MarkAsSuccess(tx.To, 0, [], [log], stateRoot);
+            tracer.MarkAsSuccess(tx.To, 0, [], [log ?? new LogEntry(tx.To, [], [])], stateRoot);
         }
 
         return TransactionResult.Ok;

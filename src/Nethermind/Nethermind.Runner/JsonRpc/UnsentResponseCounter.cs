@@ -2,23 +2,19 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.Diagnostics.CodeAnalysis;
 using System.Net;
-using System.Net.Sockets;
 using System.Threading;
 using Microsoft.AspNetCore.Http;
-using Microsoft.Extensions.Primitives;
 using Nethermind.Core.Extensions;
+using Nethermind.JsonRpc;
 
 namespace Nethermind.Runner.JsonRpc;
 
-internal sealed class UnsentResponseCounter(Startup.TrustedCidr[] trustedProxies)
+internal sealed class UnsentResponseCounter(ClientAddressResolver clientAddressResolver)
 {
     internal const int CallerShareDivisor = 16;
-    internal const int MaxForwardedForLength = 512;
     private const string ForwardedForHeader = "X-Forwarded-For";
     internal static readonly long CountedResponseBytes = 1.MiB;
     internal static readonly TimeSpan WarningInterval = TimeSpan.FromSeconds(10);
@@ -37,136 +33,15 @@ internal sealed class UnsentResponseCounter(Startup.TrustedCidr[] trustedProxies
     public CallerKey ResolveCaller(HttpContext context, out IPAddress? clientAddress, out bool forwarded)
     {
         ConnectionInfo connection = context.Connection;
-        IPAddress? peer = connection.RemoteIpAddress;
-        clientAddress = peer;
-        forwarded = false;
-        if (peer is null)
+        if (connection.RemoteIpAddress is not { } peer)
         {
+            clientAddress = null;
+            forwarded = false;
             return new CallerKey(default, connection.Id ?? string.Empty);
         }
 
-        bool loopback = IsLoopback(peer);
-        if (!loopback && !IsInTrustedNetworks(peer))
-        {
-            return new CallerKey(GetAddressKey(peer), null);
-        }
-
-        IPAddress? client = GetForwardedClient(context.Request.Headers[ForwardedForHeader], loopback);
-        if (client is null || IsLoopback(client))
-        {
-            return new CallerKey(GetAddressKey(peer), null);
-        }
-
-        clientAddress = client;
-        forwarded = true;
-        return new CallerKey(GetAddressKey(client), null);
-    }
-
-    private IPAddress? GetForwardedClient(StringValues forwardedFor, bool skipLoopback)
-    {
-        int remaining = MaxForwardedForLength;
-        for (int i = forwardedFor.Count - 1; i >= 0 && remaining > 0; i--)
-        {
-            if (i < forwardedFor.Count - 1 && --remaining == 0)
-            {
-                break;
-            }
-
-            ReadOnlySpan<char> value = forwardedFor[i];
-            if (value.Length > remaining)
-            {
-                value = value[^remaining..];
-                int firstSeparator = value.IndexOf(',');
-                value = firstSeparator < 0 ? [] : value[(firstSeparator + 1)..];
-                remaining = 0;
-            }
-            else
-            {
-                remaining -= value.Length;
-            }
-
-            while (!value.IsEmpty)
-            {
-                int separator = value.LastIndexOf(',');
-                ReadOnlySpan<char> entry = value[(separator + 1)..].Trim();
-                value = separator < 0 ? [] : value[..separator];
-                if (!TryParseForwardedAddress(entry, out IPAddress? address))
-                {
-                    return null;
-                }
-
-                if (IsInTrustedNetworks(address))
-                {
-                    skipLoopback = skipLoopback && IsLoopback(address);
-                    continue;
-                }
-
-                if (!skipLoopback || !IsLoopback(address))
-                {
-                    return address;
-                }
-            }
-        }
-
-        return null;
-    }
-
-    private static bool TryParseForwardedAddress(ReadOnlySpan<char> entry, [NotNullWhen(true)] out IPAddress? address)
-    {
-        address = null;
-        if (!entry.StartsWith('[') && IPAddress.TryParse(entry, out address))
-        {
-            return true;
-        }
-
-        if (IPEndPoint.TryParse(entry, out IPEndPoint? endPoint))
-        {
-            address = endPoint.Address;
-            return true;
-        }
-
-        return false;
-    }
-
-    private bool IsInTrustedNetworks(IPAddress address)
-    {
-        Startup.TrustedCidr[] networks = trustedProxies;
-        for (int i = 0; i < networks.Length; i++)
-        {
-            if (networks[i].Contains(address)) return true;
-        }
-
-        return false;
-    }
-
-    private static bool IsLoopback(IPAddress address)
-    {
-        if (!address.IsIPv4MappedToIPv6) return IPAddress.IsLoopback(address);
-
-        Span<byte> bytes = stackalloc byte[16];
-        return address.TryWriteBytes(bytes, out _) && bytes[12] == 127;
-    }
-
-    private static UInt128 GetAddressKey(IPAddress address)
-    {
-        Span<byte> bytes = stackalloc byte[16];
-        if (address.AddressFamily == AddressFamily.InterNetwork)
-        {
-            bytes[..10].Clear();
-            bytes[10] = 0xFF;
-            bytes[11] = 0xFF;
-            address.TryWriteBytes(bytes[12..], out _);
-        }
-        else
-        {
-            address.TryWriteBytes(bytes, out _);
-            if (!address.IsIPv4MappedToIPv6)
-            {
-                bytes[8..].Clear();
-            }
-        }
-
-        return BinaryPrimitives.ReadUInt128BigEndian(bytes);
+        clientAddress = clientAddressResolver.Resolve(peer, context.Request.Headers[ForwardedForHeader], out forwarded);
+        return new CallerKey(ClientAddressResolver.GetAddressKey(clientAddress), null);
     }
 
     public UnsentResponseLimit TryReserve(CallerKey caller, long responseBytes, long bytes, bool responseCounted, long limit, int maxResponsesPerCaller, long callerAllowance = 0)

@@ -2,15 +2,18 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Nethermind.Blockchain;
+using Nethermind.Blockchain.Tracing.ParityStyle;
 using Nethermind.Config;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Messages;
 using Nethermind.Core.Specs;
 using Nethermind.Crypto;
 using Nethermind.Evm;
 using Nethermind.Evm.Tracing;
 using Nethermind.Facade.Proxy.Models.Simulate;
+using Nethermind.Int256;
 using Nethermind.Serialization.Rlp;
 using Nethermind.State;
 using Nethermind.State.Proofs;
@@ -86,6 +89,11 @@ public class SimulateBridgeHelper(IBlocksConfig blocksConfig, ISpecProvider spec
             if (blockTree is not null) parent = GetParent(parent, blockTree);
             Simulate(parent, payload, tracer, env, list, gasCapLimit, cancellationToken, blockTree, blockFinalized);
         }
+        catch (TraceDataLimitExceededException exception)
+        {
+            DisposeAbandonedTraces(tracer, list, exception);
+            throw;
+        }
         catch (Exception exception) when (propagateException?.Invoke(exception) != true)
         {
             result.Error = exception.Message;
@@ -107,6 +115,33 @@ public class SimulateBridgeHelper(IBlocksConfig blocksConfig, ISpecProvider spec
         return result;
     }
 
+    private static void DisposeAbandonedTraces<TTrace>(IBlockTracer<TTrace> tracer, List<SimulateBlockResult<TTrace>> blocks, Exception failure)
+    {
+        // Until the next block starts, its predecessor is also still present in the tracer's result list.
+        HashSet<IDisposable> disposed = [with(ReferenceEqualityComparer.Instance)];
+        try
+        {
+            DisposeTraces(tracer.BuildResult());
+        }
+        catch (Exception cleanupFailure)
+        {
+            failure.Data[nameof(DisposeAbandonedTraces)] ??= cleanupFailure;
+        }
+
+        foreach (SimulateBlockResult<TTrace> block in blocks)
+        {
+            DisposeTraces(block.Traces ?? block.Calls);
+        }
+
+        void DisposeTraces(IReadOnlyCollection<TTrace> results)
+        {
+            foreach (TTrace trace in results)
+            {
+                if (trace is IDisposable resource && disposed.Add(resource)) resource.Dispose();
+            }
+        }
+    }
+
     private void Simulate<TTrace>(BlockHeader parent,
         SimulatePayload<TransactionWithSourceDetails> payload,
         IBlockTracer<TTrace> tracer,
@@ -125,7 +160,7 @@ public class SimulateBridgeHelper(IBlocksConfig blocksConfig, ISpecProvider spec
             : SimulateProcessingOptions | ProcessingOptions.NoValidation;
         foreach (BlockStateCall<TransactionWithSourceDetails> blockCall in payload.BlockStateCalls ?? [])
         {
-            (BlockHeader callHeader, IReleaseSpec spec) = GetCallHeader(env.SpecProvider, blockCall, parent, payload.Validation);
+            (BlockHeader callHeader, IReleaseSpec spec) = GetCallHeader(env.SpecProvider, blockCall, parent, blockTree?.GetTotalDifficulty(parent), payload.Validation);
             request.BlockGasLeft = callHeader.GasLimit;
             request.BlockStateGasLeft = callHeader.GasLimit;
             callHeader.Hash = callHeader.CalculateHash();
@@ -147,7 +182,11 @@ public class SimulateBridgeHelper(IBlocksConfig blocksConfig, ISpecProvider spec
             }
             blockFinalized?.Invoke(processedBlock);
 
-            output.Add(new SimulateBlockResult<TTrace>(processedBlock, payload.ReturnFullTransactionObjects, specProvider)
+            // Same rule as BlockForRpcFactory: only chains with no merge configured report totalDifficulty.
+            UInt256? totalDifficulty = specProvider.MergeBlockNumber is null && specProvider.TerminalTotalDifficulty is null
+                ? blockTree?.GetTotalDifficulty(processedBlock.Header)
+                : null;
+            output.Add(new SimulateBlockResult<TTrace>(processedBlock, totalDifficulty, payload.ReturnFullTransactionObjects, specProvider)
             {
                 Calls = [.. tracer.BuildResult()],
             });
@@ -223,11 +262,12 @@ public class SimulateBridgeHelper(IBlocksConfig blocksConfig, ISpecProvider spec
         ISpecProvider specProvider,
         BlockStateCall<TransactionWithSourceDetails> block,
         BlockHeader parent,
+        UInt256? parentTotalDifficulty,
         bool validate)
     {
         BlockHeader result = parent.CreateSimulatedChild(parent.Timestamp + blocksConfig.SecondsPerSlot);
 
-        if (IsChildPostMerge(specProvider, parent, result.Number))
+        if (IsChildPostMerge(specProvider, parent, parentTotalDifficulty, result.Number))
         {
             result.IsPostMerge = true;
         }
@@ -248,7 +288,10 @@ public class SimulateBridgeHelper(IBlocksConfig blocksConfig, ISpecProvider spec
         // Base fee could have been overridden.
         if (validate)
         {
-            result.BaseFeePerGas = spec.BaseFeeCalculator.Calculate(parent, spec);
+            if (block.BlockOverrides?.BaseFeePerGas is null)
+                result.BaseFeePerGas = BaseFeeCalculator.TryCalculate(parent, spec, out UInt256 baseFee)
+                    ? baseFee
+                    : throw new ArgumentException(BlockErrorMessages.BaseFeePerGasOverflow);
         }
         else
         {
@@ -275,10 +318,10 @@ public class SimulateBridgeHelper(IBlocksConfig blocksConfig, ISpecProvider spec
     /// keep the two aligned. An unknown (null) total difficulty falls back to the earlier rules, and a stored zero
     /// cannot reach a nonzero terminal total difficulty, so neither case needs a guard here.
     /// </remarks>
-    private static bool IsChildPostMerge(ISpecProvider specProvider, BlockHeader parent, ulong childNumber) =>
+    private static bool IsChildPostMerge(ISpecProvider specProvider, BlockHeader parent, UInt256? parentTotalDifficulty, ulong childNumber) =>
         parent.Difficulty.IsZero
         || (ForkActivation)childNumber >= specProvider.MergeBlockNumber
-        || (specProvider.TerminalTotalDifficulty is { } terminalTotalDifficulty && parent.TotalDifficulty >= terminalTotalDifficulty);
+        || (specProvider.TerminalTotalDifficulty is { } terminalTotalDifficulty && parentTotalDifficulty >= terminalTotalDifficulty);
 
     /// <summary>
     /// Returns the EIP-7843 slot number of a simulated block, or <c>null</c> when its spec predates EIP-7843.

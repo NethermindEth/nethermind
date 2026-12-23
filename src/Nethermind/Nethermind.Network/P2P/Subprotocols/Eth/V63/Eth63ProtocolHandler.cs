@@ -27,7 +27,22 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V63
     {
         private readonly MessageQueue<GetNodeDataMessage, IByteArrayList> _nodeDataRequests;
 
-        private readonly MessageQueue<GetReceiptsMessage, (IOwnedReadOnlyList<TxReceipt[]>, long)> _receiptsRequests;
+        private readonly MessageQueue<GetReceiptsMessage, (IOwnedReadOnlyList<TxReceipt[]?>, long)> _receiptsRequests;
+
+        /// <summary>Signature kept for handlers built against the earlier contract; uses the system clock.</summary>
+        public Eth63ProtocolHandler(ISession session,
+            IMessageSerializationService serializer,
+            INodeStatsManager nodeStatsManager,
+            ISyncServer syncServer,
+            IBackgroundTaskScheduler backgroundTaskScheduler,
+            ITxPool txPool,
+            IGossipPolicy gossipPolicy,
+            ILogManager logManager,
+            ITxGossipPolicy? transactionsGossipPolicy)
+            : this(session, serializer, nodeStatsManager, syncServer, backgroundTaskScheduler, txPool, gossipPolicy, logManager,
+                transactionsGossipPolicy, TimeProvider.System)
+        {
+        }
 
         public Eth63ProtocolHandler(ISession session,
             IMessageSerializationService serializer,
@@ -37,11 +52,12 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V63
             ITxPool txPool,
             IGossipPolicy gossipPolicy,
             ILogManager logManager,
-            ITxGossipPolicy? transactionsGossipPolicy = null)
-            : base(session, serializer, nodeStatsManager, syncServer, backgroundTaskScheduler, txPool, gossipPolicy, logManager, transactionsGossipPolicy)
+            ITxGossipPolicy? transactionsGossipPolicy = null,
+            TimeProvider? timeProvider = null)
+            : base(session, serializer, nodeStatsManager, syncServer, backgroundTaskScheduler, txPool, gossipPolicy, logManager, transactionsGossipPolicy, timeProvider)
         {
             _nodeDataRequests = new MessageQueue<GetNodeDataMessage, IByteArrayList>(this);
-            _receiptsRequests = new MessageQueue<GetReceiptsMessage, (IOwnedReadOnlyList<TxReceipt[]>, long)>(this);
+            _receiptsRequests = new MessageQueue<GetReceiptsMessage, (IOwnedReadOnlyList<TxReceipt[]?>, long)>(this);
         }
 
         public override byte ProtocolVersion => EthVersions.Eth63;
@@ -58,7 +74,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V63
                     HandleInBackground<GetReceiptsMessage, ReceiptsMessage>(message, Handle);
                     return true;
                 case Eth63MessageCode.Receipts:
-                    ThrowIfReceiptsExceedRequest(message.Content.Span, null, _receiptsRequests.GetPendingRequest());
+                    ThrowIfReceiptsExceedRequest(message.Content, null, _receiptsRequests.GetPendingRequest());
                     ReceiptsMessage receiptsMessage = Deserialize<ReceiptsMessage>(message);
                     ReportIn(receiptsMessage, size);
                     Handle(receiptsMessage, size);
@@ -67,6 +83,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V63
                     HandleInBackground<GetNodeDataMessage, NodeDataMessage>(message, Handle);
                     return true;
                 case Eth63MessageCode.NodeData:
+                    _nodeDataRequests.GetPendingRequest();
                     NodeDataMessage nodeDataMessage = Deserialize<NodeDataMessage>(message);
                     ReportIn(nodeDataMessage, size);
                     Handle(nodeDataMessage, size);
@@ -78,7 +95,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V63
 
         public override string Name => "eth63";
 
-        protected virtual void Handle(ReceiptsMessage msg, long size) => _receiptsRequests.Handle((msg.TxReceipts, size), size);
+        private void Handle(ReceiptsMessage msg, long size) => _receiptsRequests.Handle((msg.TxReceipts, size), size);
 
         private async Task<NodeDataMessage> Handle(GetNodeDataMessage msg, CancellationToken cancellationToken)
         {
@@ -97,7 +114,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V63
             return Task.FromResult(new NodeDataMessage(nodeData));
         }
 
-        protected virtual void Handle(NodeDataMessage msg, int size) => _nodeDataRequests.Handle(msg.Data, size);
+        private void Handle(NodeDataMessage msg, int size) => _nodeDataRequests.Handle(msg.Data, size);
 
         public override bool CanGetNodeData => true;
 
@@ -114,17 +131,17 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V63
             // maybe remeasure allocations on another network since goerli has been phased out.
             return SendRequest(msg, token);
         }
-        public override Task<IOwnedReadOnlyList<TxReceipt[]>> GetReceipts(IReadOnlyList<Hash256> blockHashes, CancellationToken token) =>
+        public override Task<IOwnedReadOnlyList<TxReceipt[]?>> GetReceipts(IReadOnlyList<Hash256> blockHashes, CancellationToken token) =>
             GetReceipts(blockHashes, ReadOnlyMemory<int>.Empty, token);
 
-        public override async Task<IOwnedReadOnlyList<TxReceipt[]>> GetReceipts(IReadOnlyList<Hash256> blockHashes, ReadOnlyMemory<int> expectedReceiptCounts, CancellationToken token)
+        public override async Task<IOwnedReadOnlyList<TxReceipt[]?>> GetReceipts(IReadOnlyList<Hash256> blockHashes, ReadOnlyMemory<int> expectedReceiptCounts, CancellationToken token)
         {
             if (blockHashes.Count == 0)
             {
-                return ArrayPoolList<TxReceipt[]>.Empty();
+                return ArrayPoolList<TxReceipt[]?>.Empty();
             }
 
-            IOwnedReadOnlyList<TxReceipt[]> txReceipts = await _nodeStats.RunSizeAndLatencyRequestSizer<IOwnedReadOnlyList<TxReceipt[]>, Hash256, TxReceipt[]>(RequestType.Receipts, blockHashes, async clampedBlockHashes =>
+            IOwnedReadOnlyList<TxReceipt[]?> txReceipts = await _nodeStats.RunSizeAndLatencyRequestSizer<IOwnedReadOnlyList<TxReceipt[]?>, Hash256, TxReceipt[]?>(RequestType.Receipts, blockHashes, async clampedBlockHashes =>
                 await SendRequest(new GetReceiptsMessage(clampedBlockHashes.ToPooledList())
                 {
                     MaxReceiptsPerBlock = expectedReceiptCounts.ToArray()
@@ -140,7 +157,8 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V63
         /// <param name="fieldsBeforeReceipts">See <see cref="ReceiptsResponseBudget.ThrowIfExceeded"/>.</param>
         /// <param name="request">The request the response answers.</param>
         protected static void ThrowIfReceiptsExceedRequest(ReadOnlySpan<byte> content, int? fieldsBeforeReceipts, GetReceiptsMessage request) =>
-            ReceiptsResponseBudget.ThrowIfExceeded(content, fieldsBeforeReceipts, request.RequestedBlocks, request.MaxReceiptsPerBlock.Span);
+            ReceiptsResponseBudget.ThrowIfExceeded(content, fieldsBeforeReceipts, request.RequestedBlocks,
+                request.MaxReceiptsPerBlock.Span, allowOmissions: true);
 
         protected virtual Task<IByteArrayList> SendRequest(GetNodeDataMessage message, CancellationToken token)
         {
@@ -158,7 +176,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V63
                 token);
         }
 
-        protected virtual Task<(IOwnedReadOnlyList<TxReceipt[]>, long)> SendRequest(GetReceiptsMessage message, CancellationToken token)
+        protected virtual Task<(IOwnedReadOnlyList<TxReceipt[]?>, long)> SendRequest(GetReceiptsMessage message, CancellationToken token)
         {
             if (Logger.IsTrace)
             {

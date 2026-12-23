@@ -111,4 +111,20 @@ public class OpcodeBodySetTests
             Assert.That(Of(Constantinople.Instance).Bodies[(int)Instruction.SHL].IsDefined, Is.True);
         }
     }
+
+    [TestCaseSource(nameof(Forks))]
+    public void Records_untraced_fast_path_bodies(IReleaseSpec spec)
+    {
+        OpcodeBodySet set = Of(spec);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(set.Bodies[(int)Instruction.CALLDATALOAD].HasUntracedFastPath, Is.True);
+            Assert.That(set.Bodies[(int)Instruction.CALLDATALOAD].UsesVm, Is.False);
+            Assert.That(set.Bodies[(int)Instruction.MLOAD].HasUntracedFastPath, Is.True);
+            Assert.That(set.Bodies[(int)Instruction.MSTORE].HasUntracedFastPath, Is.True);
+            Assert.That(set.Bodies[(int)Instruction.MSTORE8].HasUntracedFastPath, Is.True);
+            Assert.That(set.Bodies[(int)Instruction.MCOPY].HasUntracedFastPath, Is.EqualTo(spec.MCopyIncluded));
+        }
+    }
 }

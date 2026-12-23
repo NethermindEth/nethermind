@@ -15,6 +15,9 @@ public interface ISnapshotCatalog
     /// <summary>Remove the entry at <c>(to, tier)</c>. Returns <c>true</c> when one was present.</summary>
     bool Remove(in StateId to, SnapshotTier tier);
 
+    /// <summary>Remove every row by its raw key, without decoding it. Returns the number of rows removed.</summary>
+    int Clear();
+
     /// <summary>Stream all catalog entries (unordered); eagerly version-checks and seeds metadata.</summary>
     IEnumerable<CatalogEntry> Load();
 }

@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Logging;
+using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.TxPool.Filters
 {
@@ -19,16 +21,18 @@ namespace Nethermind.TxPool.Filters
         private readonly HashCache _hashCache = hashCache;
         private readonly ILogger _logger = logger;
 
-        public AcceptTxResult Accept(Transaction tx, ref TxFilteringState state, TxHandlingOptions handlingOptions)
+        public AcceptTxResult Accept(MempoolTransaction tx, ref TxFilteringState state, TxHandlingOptions handlingOptions)
         {
-            if (_hashCache.Get(tx.Hash!))
+            bool isFrameTx = tx.Transaction.Type == TxType.FrameTx;
+            Hash256 seenHash = isFrameTx ? FrameTxHash.GetFullHash(tx.Transaction) : tx.Hash!;
+            if (_hashCache.Get(seenHash) || isFrameTx && _hashCache.GetLongTerm(in tx.Hash!.ValueHash256))
             {
-                if (_logger.IsTrace) _logger.Trace($"Found tx in _hashCache. TxHash: {tx?.Hash}, Tx: {tx}");
+                if (_logger.IsTrace) _logger.Trace($"Found tx in _hashCache. TxHash: {tx.Transaction.Hash}, Tx: {tx.Transaction}");
                 Metrics.PendingTransactionsKnown++;
                 return AcceptTxResult.AlreadyKnown;
             }
 
-            _hashCache.SetForCurrentBlock(tx.Hash!);
+            _hashCache.SetForCurrentBlock(seenHash);
 
             return AcceptTxResult.Accepted;
         }

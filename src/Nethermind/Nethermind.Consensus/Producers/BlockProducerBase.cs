@@ -14,6 +14,7 @@ using Nethermind.Consensus.Transactions;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
+using Nethermind.Crypto;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
 using Nethermind.Int256;
@@ -49,6 +50,7 @@ namespace Nethermind.Consensus.Producers
         private CancellationToken _abandonToken;
         protected ILogger Logger { get; }
         protected readonly IBlocksConfig _blocksConfig;
+        internal virtual bool SupportsIncrementalPayloads => false;
 
         protected BlockProducerBase(
             ITxSource? txSource,
@@ -122,7 +124,7 @@ namespace Nethermind.Consensus.Producers
             else
             {
                 bool dontSeal = (flags & IBlockProducer.Flags.DontSeal) != 0;
-                if (dontSeal || Sealer.CanSeal(parentHeader.Number + 1, parentHeader.Hash))
+                if (dontSeal || Sealer.CanSeal(parentHeader.Number + 1, parentHeader.GetOrCalculateHash()))
                 {
                     Interlocked.Exchange(ref Metrics.CanProduceBlocks, 1);
                     return ProduceNewBlock(parentHeader, token, blockTracer, payloadAttributes, flags);
@@ -141,6 +143,20 @@ namespace Nethermind.Consensus.Producers
         {
             BlockToProduce block = PrepareBlock(parent, payloadAttributes, flags);
             block.AbandonToken = _abandonToken;
+            if (SupportsIncrementalPayloads && _blocksConfig.BuildPayloadsIncrementally && !_blocksConfig.BuildBlocksOnMainState &&
+                payloadAttributes?.GetType() == typeof(PayloadAttributes) && blockTracer is PayloadImprovementTracer improvement)
+            {
+                improvement.Discarded = false;
+                improvement.DiscardedWatermark = null;
+                block.PayloadRound = improvement.Round;
+                TxPoolTxSource? pool = TxSource as TxPoolTxSource ?? (TxSource as CompositeTxSource)?.StandardPoolWithoutInclusionList;
+                if ((flags & IBlockProducer.Flags.EmptyBlock) == 0 && payloadAttributes.InclusionListTransactions is not { Length: > 0 } &&
+                    pool is { UsesStandardFeeOrder: true })
+                {
+                    block.ArrivalWatermark = new(block.Header, _specProvider.GetSpec(block.Header), _blocksConfig);
+                    block.Transactions = pool.GetTransactions(parent, block.Header, block.GasLimit, filterSource: true, block.ArrivalWatermark);
+                }
+            }
             if (StateProvider.HasStateForTargetBlock(block.Header))
             {
                 if (PreparedBlockCanBeMined(block))
@@ -148,12 +164,13 @@ namespace Nethermind.Consensus.Producers
                     Block? processedBlock = ProcessPreparedBlock(block, blockTracer, token);
                     if (processedBlock is null)
                     {
+                        if (blockTracer is PayloadImprovementTracer { Discarded: true }) return Task.FromResult<Block?>(null);
                         if (Logger.IsError) Logger.Error("Block prepared by block producer was rejected by processor.");
                         Metrics.FailedBlockSeals++;
                     }
                     else
                     {
-                        if ((flags & IBlockProducer.Flags.DontSeal) != 0) return Task.FromResult(processedBlock);
+                        if ((flags & IBlockProducer.Flags.DontSeal) != 0) return Task.FromResult<Block?>(processedBlock);
 
                         return SealBlock(processedBlock, parent, token).ContinueWith((Func<Task<Block?>, Block?>)(t =>
                         {
@@ -194,7 +211,7 @@ namespace Nethermind.Consensus.Producers
             return Task.FromResult((Block?)null);
         }
 
-        protected virtual Task<Block> SealBlock(Block block, BlockHeader parent, CancellationToken token) =>
+        protected virtual Task<Block?> SealBlock(Block block, BlockHeader parent, CancellationToken token) =>
             Sealer.SealBlock(block, token);
 
         protected virtual Block? ProcessPreparedBlock(Block block, IBlockTracer? blockTracer,
@@ -234,9 +251,6 @@ namespace Nethermind.Consensus.Producers
 
             UInt256 difficulty = _difficultyCalculator.Calculate(header, parent);
             header.Difficulty = difficulty;
-            header.TotalDifficulty = parent.TotalDifficulty + difficulty;
-
-            if (Logger.IsDebug) Logger.Debug($"Setting total difficulty to {parent.TotalDifficulty} + {difficulty}.");
 
             header.BaseFeePerGas = BaseFeeCalculator.Calculate(parent, _specProvider.GetSpec(header));
 
@@ -247,11 +261,14 @@ namespace Nethermind.Consensus.Producers
         {
             BlockHeader header = PrepareBlockHeader(parent, payloadAttributes);
 
-            IEnumerable<Transaction> transactions = (flags & IBlockProducer.Flags.EmptyBlock) != 0 ?
-                Array.Empty<Transaction>() :
+            IEnumerable<MempoolTransaction> transactions = (flags & IBlockProducer.Flags.EmptyBlock) != 0 ?
+                Array.Empty<MempoolTransaction>() :
                 TxSource.GetTransactions(parent, header, header.GasLimit, payloadAttributes, filterSource: true);
 
-            return new BlockToProduce(header, transactions, Array.Empty<BlockHeader>(), payloadAttributes?.Withdrawals);
+            return new BlockToProduce(header, transactions, Array.Empty<BlockHeader>(), payloadAttributes?.Withdrawals)
+            {
+                PreparedWithdrawalsRoot = payloadAttributes?.PreparedWithdrawalsRoot
+            };
         }
 
         private ProcessingOptions GetProcessingOptions()

@@ -9,6 +9,7 @@ using System.Threading;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
+using Nethermind.Core.Specs;
 using Nethermind.Evm.Precompiles;
 using Nethermind.Int256;
 
@@ -41,6 +42,17 @@ public sealed partial class CodeInfo : IEquatable<CodeInfo>
         _analyzer = null;
     }
 
+    /// <summary>Creates a precompile descriptor that also exposes its stored bytecode to code inspection operations.</summary>
+    /// <param name="precompile">The implementation used when the descriptor is dispatched as a precompile.</param>
+    /// <param name="code">The stored bytecode exposed by code inspection operations.</param>
+    /// <remarks>The bytecode is not analyzed for regular EVM execution because precompile dispatch handles it.</remarks>
+    public CodeInfo(IPrecompile precompile, ReadOnlyMemory<byte> code)
+    {
+        Precompile = precompile;
+        InitializeCode(code);
+        _analyzer = null;
+    }
+
     public partial ReadOnlyMemory<byte> Code { get; }
     public partial ReadOnlySpan<byte> CodeSpan { get; }
 
@@ -50,9 +62,10 @@ public sealed partial class CodeInfo : IEquatable<CodeInfo>
     partial void InitializeCode(ReadOnlyMemory<byte> code);
 
     /// <summary>Creates the code info that a creation frame at <paramref name="callDepth"/> runs <paramref name="initCode"/> with.</summary>
-    /// <param name="initCode">The init code, from <see cref="TryLoadInitCode"/> or owned by the caller.</param>
+    /// <param name="initCode">The init code, from <see cref="LoadInitCode"/> or owned by the caller.</param>
     /// <param name="callDepth">The call depth of the creation frame.</param>
-    internal static partial CodeInfo ForInitCode(ReadOnlyMemory<byte> initCode, int callDepth);
+    /// <param name="executionBuffer">The owned padded array returned for these bytes by <see cref="LoadInitCode"/>, if available.</param>
+    internal static partial CodeInfo ForInitCode(ReadOnlyMemory<byte> initCode, int callDepth, byte[]? executionBuffer = null);
 
     /// <summary>
     /// Loads the <paramref name="length"/> bytes of <paramref name="memory"/> at <paramref name="location"/> as the init code
@@ -62,9 +75,9 @@ public sealed partial class CodeInfo : IEquatable<CodeInfo>
     /// <param name="location">The start of the init code in <paramref name="memory"/>.</param>
     /// <param name="length">The length of the init code.</param>
     /// <param name="callDepth">The call depth of the creation frame.</param>
-    /// <param name="initCode">The init code, in natural byte order.</param>
-    /// <returns>Whether the range lies within the addressable memory.</returns>
-    internal static partial bool TryLoadInitCode(ref EvmPooledMemory memory, in UInt256 location, in UInt256 length, int callDepth, out ReadOnlyMemory<byte> initCode);
+    /// <param name="executionBuffer">Receives the owned padded array when the load prepares one for the child.</param>
+    /// <returns>The init code in natural byte order.</returns>
+    internal static partial ReadOnlyMemory<byte> LoadInitCode(ref EvmPooledMemory memory, in UInt256 location, in UInt256 length, int callDepth, out byte[]? executionBuffer);
 
     /// <summary>The number of zero bytes that follow <see cref="ExecutionCodeSpan"/> in its backing array.</summary>
     /// <remarks>
@@ -80,7 +93,7 @@ public sealed partial class CodeInfo : IEquatable<CodeInfo>
     /// </remarks>
     internal partial ReadOnlySpan<byte> ExecutionCodeSpan { get; }
 
-    private static byte[] CreatePaddedCode(ReadOnlySpan<byte> code)
+    internal static byte[] CreatePaddedCode(ReadOnlySpan<byte> code)
     {
         byte[] padded = CreateExecutionBuffer(code.Length);
         code.CopyTo(padded);
@@ -95,6 +108,10 @@ public sealed partial class CodeInfo : IEquatable<CodeInfo>
         return buffer;
     }
     private Address? _delegatedAddress;
+
+    /// <summary>The address a delegation indicator of either form, EIP-7702 <c>0xef0100</c> or EIP-7851 <c>0xef0101</c>, names.</summary>
+    /// <remarks>Fork-independent, as the instance is cached by code hash: callers gate the <c>0xef0101</c> form with
+    /// <see cref="IsEcdsaDisabledDelegation"/>.</remarks>
     internal Address? DelegatedAddress
     {
         get
@@ -110,14 +127,25 @@ public sealed partial class CodeInfo : IEquatable<CodeInfo>
                 return delegatedAddress;
             }
 
-            if (!ICodeInfoRepository.TryGetDelegatedAddress(CodeSpan, out Address? parsedAddress))
+            ReadOnlySpan<byte> code = CodeSpan;
+            if (!Eip7851Constants.IsAnyDelegatedCode(code))
             {
                 return null;
             }
 
+            Address parsedAddress = new(code[Eip7702Constants.DelegationHeaderLength..]);
             return Interlocked.CompareExchange(ref _delegatedAddress, parsedAddress, null) ?? parsedAddress;
         }
     }
+
+    /// <summary>Whether the code is an EIP-7851 ECDSA-disabled delegation indicator, <c>0xef0101 || delegate_address</c>.</summary>
+    internal bool IsEcdsaDisabledDelegation => Eip7851Constants.IsEcdsaDisabledDelegatedCode(CodeSpan);
+
+    /// <summary>The delegate this code executes under <paramref name="spec"/>, or <see langword="null"/> when it is not a delegation there.</summary>
+    /// <remarks>A parsed indicator is 23 bytes starting <c>0xef01</c>, so its third byte alone tells the two forms apart.</remarks>
+    internal Address? GetDelegatedAddress(IReleaseSpec spec) =>
+        DelegatedAddress is { } delegated && spec.IsEip7702Enabled
+        && (CodeSpan[Eip7702Constants.DelegationHeaderLength - 1] == 0x00 || spec.IsEip7851Enabled) ? delegated : null;
 
     public IPrecompile? Precompile { get; }
 

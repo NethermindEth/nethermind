@@ -33,10 +33,9 @@ using Nethermind.CensorshipDetector.Plugin;
 using Nethermind.Config;
 using Nethermind.Consensus;
 using Nethermind.Consensus.AuRa;
+using Nethermind.Consensus.Ethash;
 using Nethermind.Consensus.AuRa.Rewards;
 using Nethermind.Consensus.AuRa.Validators;
-using Nethermind.Consensus.Clique;
-using Nethermind.Consensus.Ethash;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Producers;
@@ -81,7 +80,6 @@ using Nethermind.Merge.Plugin.Synchronization;
 using Nethermind.Monitoring;
 using Nethermind.Network;
 using Nethermind.Network.Config;
-using Nethermind.Optimism;
 using Nethermind.Runner.Ethereum;
 using Nethermind.Runner.Ethereum.Api;
 using Nethermind.Runner.Ethereum.Modules;
@@ -92,6 +90,7 @@ using Nethermind.Specs.ChainSpecStyle;
 using Nethermind.State;
 using Nethermind.State.OverridableEnv;
 using Nethermind.Synchronization;
+using Nethermind.Synchronization.FastSync;
 using Nethermind.Taiko.TaikoSpec;
 using Nethermind.TxPool;
 using Nethermind.Xdc;
@@ -202,6 +201,7 @@ public class EthereumRunnerTests
     [TestCase("amsterdam", false, false)]
     [TestCase("amsterdam", true, false)]
     [TestCase("bogota", false, false)]
+    [TestCase("eip8483", false, false)]
     [TestCase("foundation", false, false, WarmupSecretChange.None, 10_000_000_000UL)]
     [TestCase("foundation", false, true, WarmupSecretChange.None, 0UL, true)]
     [TestCase("amsterdam", false, true, WarmupSecretChange.None, 0UL, true)]
@@ -797,7 +797,7 @@ public class EthereumRunnerTests
 
     private static ChainSpec LoadWarmupChainSpec(string chain = "foundation", ulong? genesisTimestamp = null)
     {
-        if (chain is "amsterdam" or "bogota")
+        if (chain is "amsterdam" or "bogota" or "eip8483")
         {
             using Stream source = typeof(ChainSpecFileLoader).Assembly.GetManifestResourceStream("Nethermind.Specs.chainspec.hoodi.json")!;
             JsonNode genesis = JsonNode.Parse(source)!;
@@ -807,6 +807,7 @@ public class EthereumRunnerTests
                 config[fork] = 0;
             config["amsterdamTime"] = 0;
             if (chain == "bogota") config["bogotaTime"] = 0;
+            if (chain == "eip8483") config["eip8483PrototypeTime"] = 0;
             if (genesisTimestamp is not null) genesis["timestamp"] = $"0x{genesisTimestamp:x}";
             using MemoryStream modified = new(System.Text.Encoding.UTF8.GetBytes(genesis.ToJsonString()));
             return new AutoDetectingChainSpecLoader(new EthereumJsonSerializer(), NullLogManager.Instance).Load(modified);
@@ -893,7 +894,7 @@ public class EthereumRunnerTests
     private static ICollection<(string file, ConfigProvider configProvider)> InitOnce()
     {
         // we need this to discover ChainSpecEngineParameters
-        _ = new[] { typeof(CliqueChainSpecEngineParameters), typeof(OptimismChainSpecEngineParameters), typeof(TaikoChainSpecEngineParameters), typeof(XdcChainSpecEngineParameters) };
+        _ = new[] { typeof(TaikoChainSpecEngineParameters), typeof(XdcChainSpecEngineParameters) };
 
         // by pre-caching configs providers we make the tests do lot less work
         ConcurrentQueue<(string, ConfigProvider)> resultQueue = new();
@@ -942,7 +943,7 @@ public class EthereumRunnerTests
     [OneTimeTearDown]
     public void OneTimeTearDown()
     {
-        // Optimism override decoder globally, which mess up other test
+        // Restore the network decoder registrations changed by the runner tests.
         Assembly? assembly = Assembly.GetAssembly(typeof(NetworkNodeDecoder));
         if (assembly is not null)
         {
@@ -1029,6 +1030,48 @@ public class EthereumRunnerTests
         }
     }
 
+    [TestCase("energyweb", typeof(AuRaStateSyncPivot))]
+    [TestCase("volta", typeof(AuRaStateSyncPivot))]
+    [TestCase("gnosis", typeof(AuRaStateSyncPivot))]
+    [TestCase("mainnet", typeof(StateSyncPivot))]
+    public async Task State_sync_pivot_checks_finality_for_aura_validators_that_can_change(string network, Type expected)
+    {
+        EthereumRunner runner = await CreateRunner(network);
+        try
+        {
+            Assert.That(runner.Api.Context.Resolve<IStateSyncPivot>(), Is.TypeOf(expected));
+        }
+        finally
+        {
+            await runner.StopAsync();
+        }
+    }
+
+    [Test]
+    public async Task State_sync_pivot_is_not_decorated_for_a_fixed_aura_validator_list()
+    {
+        JsonNode chainSpec;
+        using (Stream stream = typeof(ChainSpecFileLoader).Assembly.GetManifestResourceStream("Nethermind.Specs.chainspec.chiado.json")!)
+        {
+            chainSpec = JsonNode.Parse(stream)!;
+        }
+
+        chainSpec["engine"]!["authorityRound"]!["params"]!["validators"] = new JsonObject { ["list"] = new JsonArray(TestItem.AddressA.ToString()) };
+        using TempPath directory = TempPath.GetTempDirectory();
+        Directory.CreateDirectory(directory.Path);
+        string chainSpecPath = Path.Combine(directory.Path, "aura-list.json");
+        await File.WriteAllTextAsync(chainSpecPath, chainSpec.ToJsonString());
+        EthereumRunner runner = await CreateRunner("chiado", configProvider => configProvider.GetConfig<IInitConfig>().ChainSpecPath = chainSpecPath);
+        try
+        {
+            Assert.That(runner.Api.Context.Resolve<IStateSyncPivot>(), Is.TypeOf<StateSyncPivot>());
+        }
+        finally
+        {
+            await runner.StopAsync();
+        }
+    }
+
     [TestCase("gnosis")]
     [TestCase("xdc")]
     [TestCase("mainnet")]
@@ -1081,7 +1124,7 @@ public class EthereumRunnerTests
     /// </summary>
     [Test]
     public async Task Rpc_does_not_wait_for_block_tree_review(
-        [Values("mainnet", "gnosis", "op-mainnet", "taiko-alethia", "xdc")] string network,
+        [Values("mainnet", "gnosis", "taiko-alethia", "xdc")] string network,
         [Values] EraJob eraJob)
     {
         EthereumRunner runner = await CreateRunner(network, configProvider =>

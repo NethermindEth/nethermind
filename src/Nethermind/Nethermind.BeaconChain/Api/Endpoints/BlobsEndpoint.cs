@@ -25,7 +25,7 @@ namespace Nethermind.BeaconChain.Api.Endpoints;
 /// </remarks>
 internal sealed class BlobsEndpoint(BeaconChainSpec spec, BeaconChainStore store, BeaconApiHead view, ConcurrencyLimiter blobRebuilds, DataColumnSidecarPool? columnPool = null)
 {
-    /// <summary>The most blob rebuilds that run at once; each reads up to half of a block's columns and may run cell recovery per blob.</summary>
+    /// <summary>The most blob rebuilds that run at once; each reads up to half of a block's columns and may fan out cell recovery across half the logical cores.</summary>
     internal const int MaxConcurrentRebuilds = 2;
 
     /// <summary>Serves the block's blobs, all of them or those named by <c>versioned_hashes</c>, in the block's commitment order, as JSON or SSZ.</summary>

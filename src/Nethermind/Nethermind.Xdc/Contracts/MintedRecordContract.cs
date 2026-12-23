@@ -21,6 +21,7 @@ public class MintedRecordContract : IMintedRecordContract
     public void UpdateAccounting(
         ITransactionProcessor transactionProcessor,
         XdcBlockHeader header,
+        XdcBlockHeader? parent,
         IXdcReleaseSpec spec,
         UInt256 mintedInEpoch,
         UInt256 burnedInEpoch)
@@ -43,13 +44,21 @@ public class MintedRecordContract : IMintedRecordContract
         }
         else
         {
-            UInt256 epochNumberIter = epochNumber;
-            while (!epochNumberIter.IsZero)
+            // Rounds increase along a chain, so no epoch above the parent's holds totals yet, and no epoch below the
+            // onset epoch was ever booked. Bounding the walk on both sides gives the reference's result without
+            // walking the empty epochs of a crafted round, which a trace replay of a block it does not validate can reach.
+            ulong? parentRound = parent?.ExtraConsensusData?.BlockRound ?? header.ExtraConsensusData?.QuorumCert?.ProposedBlockInfo.Round;
+            UInt256 epochNumberIter = parentRound is { } round
+                ? UInt256.Min(epochNumber, (UInt256)spec.SwitchEpoch + round / spec.EpochLength + UInt256.One)
+                : epochNumber;
+            UInt256 onsetEpoch = ReadStorage(worldState, MintedRecordOnsetEpochSlot);
+            while (epochNumberIter > onsetEpoch)
             {
                 epochNumberIter -= UInt256.One;
                 totalMinted = ReadStorage(worldState, MintedRecordPostMintedBase + epochNumberIter);
                 totalBurned = ReadStorage(worldState, MintedRecordPostBurnedBase + epochNumberIter);
-                if (!totalMinted.IsZero || !totalBurned.IsZero)
+                if (!totalMinted.IsZero || !totalBurned.IsZero ||
+                    !ReadStorage(worldState, MintedRecordPostRewardBlockBase + epochNumberIter).IsZero)
                 {
                     break;
                 }

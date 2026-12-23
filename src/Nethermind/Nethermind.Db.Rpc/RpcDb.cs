@@ -47,9 +47,9 @@ namespace Nethermind.Db.Rpc
         public bool KeyExists(ReadOnlySpan<byte> key) => GetThroughRpc(key) is not null;
         public void Flush(bool onlyWal = false) { }
         public void Clear() { }
-        public IEnumerable<KeyValuePair<byte[], byte[]>> GetAll(bool ordered = false) => _recordDb.GetAll();
-        public IEnumerable<byte[]> GetAllKeys(bool ordered = false) => _recordDb.GetAllKeys();
-        public IEnumerable<byte[]> GetAllValues(bool ordered = false) => _recordDb.GetAllValues();
+        public IEnumerable<KeyValuePair<byte[], byte[]>> GetAll(bool ordered = false) => _recordDb.GetAll(ordered);
+        public IEnumerable<byte[]> GetAllKeys(bool ordered = false) => _recordDb.GetAllKeys(ordered);
+        public IEnumerable<byte[]> GetAllValues(bool ordered = false) => _recordDb.GetAllValues(ordered);
         public IWriteBatch StartWriteBatch() => throw new InvalidOperationException("RPC DB does not support writes");
 
         private byte[]? GetThroughRpc(ReadOnlySpan<byte> key)

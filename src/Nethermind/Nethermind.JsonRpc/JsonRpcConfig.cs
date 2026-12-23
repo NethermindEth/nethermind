@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Linq;
+using Nethermind.Blockchain.Tracing.GethStyle.Custom.JavaScript;
 using Nethermind.Core.Extensions;
 using Nethermind.JsonRpc.Modules;
 using Nethermind.Serialization.Json;
@@ -47,7 +48,7 @@ public class JsonRpcConfig : IJsonRpcConfig
     }
 
     public string[] AdditionalRpcUrls { get; set; } = [];
-    public ulong? GasCap { get; set; } = 100000000;
+    public ulong? GasCap { get; set; } = 200000000;
     public int ReportIntervalSeconds { get; set; } = 300;
     public bool BufferResponses { get; set; }
     public string CallsFilterFilePath { get; set; } = "Data/jsonrpc.filter";
@@ -60,12 +61,15 @@ public class JsonRpcConfig : IJsonRpcConfig
     public bool EnableLogsStreamMode { get; set; } = false;
     public long? MaxLogsResponseBodySize { get; set; } = null;
     public long MaxBufferedTraceLogSize { get; set; } = 256.MiB;
+    public bool EnableInlineJsTracers { get; set; }
+    public int JsTracerMaxCollectionLength { get; set; } = Engine.DefaultMaxCollectionLength;
+    public int JsTracerMaxJsonParseLength { get; set; } = Engine.DefaultMaxJsonParseLength;
     public int? DebugModuleConcurrentInstances { get; set; } = null;
     public int? TraceModuleConcurrentInstances { get; set; } = null;
     public int TraceBlockParallelism { get; set; } = 4;
     public int? EthModuleConcurrentInstances { get; set; } = null;
     public int? EthCallMaxConcurrentRequests { get; set; } = null;
-    public string JwtSecretFile { get; set; } = null;
+    public string? JwtSecretFile { get; set; } = null;
     public bool UnsecureDevNoRpcAuthentication { get; set; }
     public int? MaxLoggedRequestParametersCharacters { get; set; } = null;
     public string[]? MethodsLoggingFiltering { get; set; } =
@@ -102,6 +106,8 @@ public class JsonRpcConfig : IJsonRpcConfig
     public int BatchProcessingConcurrency { get; set; } = 4;
     public bool EnablePerMethodMetrics { get; set; } = true;
     public int FiltersTimeout { get; set; } = 900000;
+    public int MaxFilters { get; set; } = 10_000;
+    public int MaxFiltersPerClient { get; set; } = 1000;
     public bool PreloadRpcModules { get; set; }
     public bool StrictHexFormat { get; set; } = true;
     public int RpcTxSyncDefaultTimeoutMs { get; set; } = 20_000;
@@ -111,4 +117,7 @@ public class JsonRpcConfig : IJsonRpcConfig
     public int? FeeHistoryMaxConcurrentRequests { get; set; } = null;
     public string[] AdditionalTrustedNetworks { get; set; } = [];
     public string[] TrustedProxyNetworks { get; set; } = [];
+    public bool RequestDecompressionEnabled { get; set; }
+    public bool CompressTrustedResponses { get; set; }
+    public bool PreferInlineScheduling { get; set; }
 };

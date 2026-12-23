@@ -12,7 +12,6 @@ using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
-using Nethermind.Db;
 using Nethermind.Libp2p.Core;
 using Snappier;
 
@@ -69,7 +68,7 @@ public class DataColumnSidecarsReqRespTests
     [TestCase(Eip7594DasConstants.NumberOfColumns + 1)]
     public async Task DialAsync_rejects_an_invalid_columns_count_before_writing_to_the_wire(int columnCount)
     {
-        DataColumnSidecarsByRangeProtocol protocol = new(Spec, new DataColumnSidecarPool(), null!);
+        DataColumnSidecarsByRangeProtocol protocol = new(Spec, BeaconTestServices.CreateDataColumnSidecarPool(), null!);
         DataColumnSidecarsByRangeRequest request = new() { StartSlot = 0, Count = 1, Columns = new ulong[columnCount] };
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => protocol.DialAsync(null!, null!, new(request, Gloas: false)));
     }
@@ -112,8 +111,8 @@ public class DataColumnSidecarsReqRespTests
     public async Task Range_serving_preserves_canonical_order_limits_and_availability(int index)
     {
         RangeServingCase test = RangeServingScenarios[index];
-        DataColumnSidecarPool pool = new();
-        BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>());
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool();
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore();
         DataColumnSidecar? repeated = test.RepeatSidecar ? DataColumnSidecarTestFixture.BuildValidSidecar(5, RangeSlot, blobCount: 1) : null;
         byte[]? largestSsz = null;
         for (ulong i = 0; i < test.HeldCount; i++)
@@ -173,7 +172,7 @@ public class DataColumnSidecarsReqRespTests
             .Select(i => new DataColumnsByRootIdentifier { BlockRoot = Keccak.Compute($"unknown block {i}"), Columns = allColumns })];
         Assert.That((ulong)request.Length * (ulong)allColumns.Length, Is.EqualTo(DataColumnSidecarsProtocolBase.MaxRequestDataColumnSidecars));
 
-        DataColumnSidecarsByRootProtocol protocol = new(Spec, new DataColumnSidecarPool());
+        DataColumnSidecarsByRootProtocol protocol = new(Spec, BeaconTestServices.CreateDataColumnSidecarPool());
         ISessionContext context = ReqRespTestChannel.Context();
         Channel channel = new();
         Task listen = ReqRespTestChannel.ListenThenCloseAsync(protocol, channel.Reverse, context);
@@ -191,7 +190,7 @@ public class DataColumnSidecarsReqRespTests
     {
         DataColumnsByRootIdentifier[] request = [.. Enumerable.Range(0, identifierCount)
             .Select(i => new DataColumnsByRootIdentifier { BlockRoot = Hash256.Zero, Columns = (i == 0 ? firstColumns : laterColumns!).ToArray() })];
-        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => new DataColumnSidecarsByRootProtocol(Spec, new DataColumnSidecarPool()).DialAsync(null!, null!, new(request, Gloas: false)));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => new DataColumnSidecarsByRootProtocol(Spec, BeaconTestServices.CreateDataColumnSidecarPool()).DialAsync(null!, null!, new(request, Gloas: false)));
     }
 
     [Test]
@@ -233,7 +232,7 @@ public class DataColumnSidecarsReqRespTests
         DataColumnSidecarsByRangeRequest request = new() { StartSlot = 100, Count = 1, Columns = [3, 4, 5] };
         Assert.That(DataColumnSidecarsByRangeProtocol.ResponseBudget(1, 3), Is.EqualTo(TimeSpan.FromSeconds(16)));
         List<DataColumnSidecar> seen = [];
-        DataColumnSidecarsByRangeProtocol protocol = new(Spec, new DataColumnSidecarPool(), new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()))
+        DataColumnSidecarsByRangeProtocol protocol = new(Spec, BeaconTestServices.CreateDataColumnSidecarPool(), BeaconTestServices.CreateBeaconChainStore())
         {
             TtfbTimeout = TimeSpan.FromMilliseconds(500),
             RespTimeout = TimeSpan.FromSeconds(2),
@@ -248,7 +247,7 @@ public class DataColumnSidecarsReqRespTests
 
     private static async Task DialRangeAsync(DataColumnSidecar[] whole, byte[] trailingBytes, Action<DataColumnSidecar> onSidecar, DataColumnSidecarsByRangeRequest? request = null, TimeSpan chunkGap = default, CancellationToken token = default, DataColumnSidecarsByRangeProtocol? protocol = null)
     {
-        protocol ??= new(Spec, new DataColumnSidecarPool(), new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()));
+        protocol ??= new(Spec, BeaconTestServices.CreateDataColumnSidecarPool(), BeaconTestServices.CreateBeaconChainStore());
         ISessionContext context = ReqRespTestChannel.Context();
         Channel channel = new();
         using CancellationTokenSource serverStop = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -321,7 +320,7 @@ public class DataColumnSidecarsReqRespTests
 
     private static Task WriteSidecarChunkAsync(Stream stream, DataColumnSidecar sidecar, CancellationToken token = default)
     {
-        byte[] contextBytes = ForkDigest.Compute(Spec, Spec.GetEpoch(sidecar.SignedBlockHeader!.Message!.Slot));
+        byte[] contextBytes = ForkDigest.Compute(Spec, Spec.GetEpoch(sidecar.SignedBlockHeader!.Message!.Slot)).ToArray();
         return ReqRespFraming.WriteResponseChunkAsync(stream, ReqRespFraming.ResponseCode.Success, contextBytes, DataColumnSidecar.Encode(sidecar), token);
     }
 

@@ -30,19 +30,20 @@ namespace Nethermind.TxPool.Test
         }
 
         private const long DisplacedCost = 7_000;
+        private const long LaterCost = 11_000;
         private const long KeyedCost = 5_000;
 
-        /// <remarks>Ascending nonce order lets the walk stop at the entry the incoming transaction displaces, but
-        /// an EIP-8250 domain past that cut is an independent liability, so the exit only holds before activation.</remarks>
-        [TestCase(false, 0L, TestName = "before activation the walk stops at the transaction it displaces")]
+        /// <remarks>Ascending nonce order lets the walk for a new nonce stop at the first later entry, but an
+        /// EIP-8250 domain past that cut is an independent liability, so the exit only holds before activation.</remarks>
+        [TestCase(false, 0L, TestName = "before activation the walk for a new nonce stops at a later nonce")]
         [TestCase(true, KeyedCost, TestName = "after activation the keyed liability past it is still summed")]
-        public void IsOverflowWhenSummingSenderBucket_walks_past_the_displaced_transaction_only_after_activation(bool keyedNoncesEnabled, long expected)
+        public void IsOverflowWhenSummingSenderBucket_walks_past_a_later_nonce_only_after_activation(bool keyedNoncesEnabled, long expected)
         {
-            Transaction displaced = OrdinaryTx(nonce: 1, DisplacedCost, TestItem.KeccakA);
+            Transaction later = OrdinaryTx(nonce: 2, LaterCost, TestItem.KeccakA);
             Transaction incoming = OrdinaryTx(nonce: 1, DisplacedCost, TestItem.KeccakC);
 
             bool overflow = incoming.IsOverflowWhenSummingSenderBucket(
-                FrameTxFilterTestPools.Pool(blobs: false, displaced, KeyedTx(nonce: 2, KeyedCost, TestItem.KeccakB)),
+                FrameTxFilterTestPools.Pool(blobs: false, later, KeyedTx(nonce: 3, KeyedCost, TestItem.KeccakB)),
                 accountNonce: 1, unreservedOnly: false, keyedNoncesEnabled, out UInt256 cumulativeCost);
 
             using (Assert.EnterMultipleScope())
@@ -53,25 +54,65 @@ namespace Nethermind.TxPool.Test
         }
 
         /// <remarks>The control: with no keyed domain in the bucket the two readings must agree, so the guard
-        /// above changes only what it is meant to.</remarks>
+        /// above changes only what it is meant to. A new nonce owes what is ahead of it; a replacement also owes
+        /// what stays pending behind the transaction it displaces, but never that transaction.</remarks>
         [Test]
-        public void IsOverflowWhenSummingSenderBucket_is_unchanged_by_activation_over_an_account_domain_bucket([Values] bool keyedNoncesEnabled)
+        public void IsOverflowWhenSummingSenderBucket_is_unchanged_by_activation_over_an_account_domain_bucket([Values] bool keyedNoncesEnabled, [Values] bool replacement)
         {
             const long aheadCost = 3_000;
             Transaction ahead = OrdinaryTx(nonce: 0, aheadCost, TestItem.KeccakA);
             Transaction displaced = OrdinaryTx(nonce: 1, DisplacedCost, TestItem.KeccakB);
-            Transaction later = OrdinaryTx(nonce: 2, DisplacedCost, TestItem.KeccakD);
+            Transaction later = OrdinaryTx(nonce: 2, LaterCost, TestItem.KeccakD);
             Transaction incoming = OrdinaryTx(nonce: 1, DisplacedCost, TestItem.KeccakC);
 
             bool overflow = incoming.IsOverflowWhenSummingSenderBucket(
-                FrameTxFilterTestPools.Pool(blobs: false, ahead, displaced, later),
+                replacement
+                    ? FrameTxFilterTestPools.Pool(blobs: false, ahead, displaced, later)
+                    : FrameTxFilterTestPools.Pool(blobs: false, ahead, later),
                 accountNonce: 0, unreservedOnly: false, keyedNoncesEnabled, out UInt256 cumulativeCost);
 
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(overflow, Is.False);
-                Assert.That(cumulativeCost, Is.EqualTo((UInt256)aheadCost));
+                Assert.That(cumulativeCost, Is.EqualTo((UInt256)(replacement ? aheadCost + LaterCost : aheadCost)));
             }
+        }
+
+        /// <remarks>A keyed replacement owes what stays pending behind it in its own domain. An entry with the
+        /// same sequence in another domain is not displaced, so it is owed and does not make a replacement.</remarks>
+        [TestCase(1UL, DisplacedCost + LaterCost, TestName = "a keyed replacement owes the later sequences of its domain")]
+        [TestCase(2UL, DisplacedCost + DisplacedCost, TestName = "the same sequence in another domain is not displaced")]
+        public void IsOverflowWhenSummingSenderBucket_sums_what_stays_behind_a_keyed_replacement(ulong pendingNonceKey, long expected)
+        {
+            Transaction incoming = KeyedTx(nonce: 1, DisplacedCost, TestItem.KeccakC).Transaction;
+
+            bool overflow = incoming.IsOverflowWhenSummingSenderBucket(
+                FrameTxFilterTestPools.Pool(blobs: false,
+                    OrdinaryTx(nonce: 0, DisplacedCost, TestItem.KeccakA),
+                    KeyedTx(nonce: 1, DisplacedCost, TestItem.KeccakB, pendingNonceKey),
+                    KeyedTx(nonce: 2, LaterCost, TestItem.KeccakD)),
+                accountNonce: 0, unreservedOnly: false, keyedNoncesEnabled: true, out UInt256 cumulativeCost);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(overflow, Is.False);
+                Assert.That(cumulativeCost, Is.EqualTo((UInt256)expected));
+            }
+        }
+
+        [Test]
+        public void Sender_bucket_reports_overflow_before_the_last_pending_transaction()
+        {
+            Transaction first = OrdinaryTx(0, 1, TestItem.KeccakA);
+            first.Value = UInt256.MaxValue;
+            Transaction later = OrdinaryTx(1, 1, TestItem.KeccakB);
+            Transaction incoming = OrdinaryTx(2, 1, TestItem.KeccakC);
+
+            bool overflow = incoming.IsOverflowWhenSummingSenderBucket(
+                FrameTxFilterTestPools.Pool(blobs: false, first, later),
+                accountNonce: 0, unreservedOnly: false, keyedNoncesEnabled: false, out _);
+
+            Assert.That(overflow, Is.True);
         }
 
         private static Transaction OrdinaryTx(ulong nonce, long cost, Hash256 hash) =>
@@ -85,13 +126,13 @@ namespace Nethermind.TxPool.Test
                 .TestObject;
 
         /// <summary>A frame transaction in its own EIP-8250 domain, priced at what admission recorded.</summary>
-        private static Transaction KeyedTx(ulong nonce, long cost, Hash256 hash)
+        private static MempoolTransaction KeyedTx(ulong nonce, long cost, Hash256 hash, ulong nonceKey = 1)
         {
-            Transaction tx = Build.A.Transaction
+            MempoolTransaction tx = Build.A.Transaction
                 .WithType(TxType.FrameTx)
                 .WithSenderAddress(TestItem.AddressA)
                 .WithNonce(nonce)
-                .WithNonceKeys([(UInt256)1])
+                .WithNonceKeys([(UInt256)nonceKey])
                 .WithHash(hash)
                 .TestObject;
             tx.PayerExposure = (UInt256)cost;

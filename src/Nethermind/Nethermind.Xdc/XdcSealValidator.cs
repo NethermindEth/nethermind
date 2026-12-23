@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2025 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Nethermind.Blockchain;
 using Nethermind.Consensus;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -18,7 +19,8 @@ namespace Nethermind.Xdc;
 internal class XdcSealValidator(
     IMasternodesCalculator masternodesCalculator,
     IEpochSwitchManager epochSwitchManager,
-    ISpecProvider specProvider) : ISealValidator
+    ISpecProvider specProvider,
+    XdcChainSpecEngineParameters? parameters = null) : ISealValidator
 {
     private readonly EthereumEcdsa _ethereumEcdsa = new(0); //Ignore chainId since we don't sign transactions here
 
@@ -29,10 +31,21 @@ internal class XdcSealValidator(
 
     public bool ValidateParams(BlockHeader parent, BlockHeader header, bool isUncle = false) => ValidateParams(parent, header, out _);
 
+    /// <exception cref="BlockTreeNotReadyException">
+    /// The snapshot or epoch switch info the header needs is not available yet. Snapshots are stored only once their gap
+    /// block is processed, so this happens while forward sync validates headers ahead of processing; it is retried rather
+    /// than treated as an invalid header.
+    /// </exception>
     public virtual bool ValidateParams(BlockHeader parent, BlockHeader header, [NotNullWhen(false)] out string? error)
     {
         if (header is not XdcBlockHeader xdcHeader)
             throw new ArgumentException($"Only type of {nameof(XdcBlockHeader)} is allowed, but got type {header.GetType().Name}.", nameof(header));
+        if (!HasValidSealEncoding(xdcHeader))
+        {
+            error = "Invalid block seal encoding.";
+            return false;
+        }
+
         if (xdcHeader.ExtraConsensusData is null)
         {
             error = "ExtraData doesn't contain required consensus data.";
@@ -58,7 +71,8 @@ internal class XdcSealValidator(
                 error = "Vote nonce in checkpoint block non-zero.";
                 return false;
             }
-            (masternodes, Address[] penalties) = MasternodesCalculator.CalculateNextEpochMasternodes(xdcHeader.Number, xdcHeader.ParentHash, xdcSpec);
+            (masternodes, Address[] penalties) = MasternodesCalculator.CalculateNextEpochMasternodes(xdcHeader.Number, xdcHeader.ParentHash, xdcSpec)
+                ?? throw new BlockTreeNotReadyException($"No snapshot yet to calculate the masternodes of epoch switch block #{xdcHeader.Number}.");
 
             if (!ValidateEpochFields(xdcHeader, masternodes, penalties, out error))
                 return false;
@@ -67,10 +81,9 @@ internal class XdcSealValidator(
         {
             if (!ValidateNonEpochFields(xdcHeader, out error))
                 return false;
-            EpochSwitchInfo epochSwitchInfo = epochSwitchManager.GetEpochSwitchInfo(xdcHeader);
-            masternodes = epochSwitchInfo.Masternodes;
+            masternodes = epochSwitchManager.GetEpochSwitchInfo(xdcHeader)?.Masternodes;
             if (masternodes is null || masternodes.Length == 0)
-                throw new InvalidOperationException($"Snap shot returned no master nodes for header \n{xdcHeader}");
+                throw new BlockTreeNotReadyException($"No epoch switch info with masternodes yet for block #{xdcHeader.Number}.");
         }
 
         ulong currentLeaderIndex = xdcHeader.ExtraConsensusData.BlockRound % xdcSpec.EpochLength % (ulong)masternodes.Length;
@@ -134,17 +147,14 @@ internal class XdcSealValidator(
             throw new ArgumentException($"Only type of {nameof(XdcBlockHeader)} is allowed, but got type {header.GetType().Name}.", nameof(header));
         if (xdcHeader.Number == 0)
             return true;
+        if (!HasValidSealEncoding(xdcHeader)) return false;
         if (header.Author is null)
         {
-            if (xdcHeader.Validator is null
-                || xdcHeader.Validator.Length != 65
-                 //Passing an illegal y parity to syscall will cause a fatal error and program can crash
-                 || xdcHeader.Validator[64] >= 4)
+            // XDPoSChain recovers the seal with plain Ecrecover: no low-S rule, and no signer from a recovery byte above 1.
+            if (xdcHeader.Validator is null || xdcHeader.Validator.Length != 65 || xdcHeader.Validator[64] > 1)
                 return false;
 
             Signature signature = new(xdcHeader.Validator.AsSpan(0, 64), xdcHeader.Validator[64]);
-            if (!signature.HasLowS())
-                return false;
 
             ValueHash256 hash = HeaderDecoder.ComputeValueHash(xdcHeader, RlpBehaviors.ForSealing);
             Address signer = _ethereumEcdsa.RecoverAddress(signature, in hash);
@@ -153,4 +163,9 @@ internal class XdcSealValidator(
         }
         return xdcHeader.Beneficiary == xdcHeader.Author;
     }
+
+    private bool HasValidSealEncoding(XdcBlockHeader header)
+        => parameters?.CanonicalSealTransition is not { } transition
+            || header.Number < transition
+            || header.Validator is { Length: Signature.Size } validator && validator[^1] <= 1;
 }

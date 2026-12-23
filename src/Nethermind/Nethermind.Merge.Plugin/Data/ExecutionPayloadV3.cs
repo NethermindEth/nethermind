@@ -6,7 +6,6 @@ using Nethermind.Consensus.Decoders;
 using Nethermind.Core;
 using Nethermind.Core.ExecutionRequest;
 using Nethermind.Core.Specs;
-using Nethermind.Int256;
 using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Merge.Plugin.Data;
@@ -37,21 +36,32 @@ public class ExecutionPayloadV3 : ExecutionPayload, IExecutionPayloadFactory<Exe
 
     public new static ExecutionPayloadV3 Create(Block block) => Create<ExecutionPayloadV3>(block);
 
-    public override Result<Block> TryGetBlock(UInt256? totalDifficulty = null)
+    public override Result<Block> TryGetBlock()
     {
-        Result<Block> baseResult = base.TryGetBlock(totalDifficulty);
+        Result<Block> baseResult = base.TryGetBlock();
         if (baseResult.IsError)
         {
             return baseResult;
         }
 
         Block block = baseResult.Data;
-        block.Header.ParentBeaconBlockRoot = ParentBeaconBlockRoot;
-        block.Header.BlobGasUsed = BlobGasUsed;
-        block.Header.ExcessBlobGas = ExcessBlobGas;
-        block.Header.RequestsHash = ExecutionRequests is not null ? ExecutionRequestExtensions.CalculateHashFromFlatEncodedRequests(ExecutionRequests) : null;
-        block.InclusionListTransactions = InclusionListTransactions is not null ? TxsDecoder.DecodeTxsBorrowingBuffers(InclusionListTransactions, skipErrors: true).Transactions : null;
+        if (InclusionListTransactions is { } wire)
+        {
+            TransactionDecodingResult decoded = TxsDecoder.DecodeTxsBorrowingBuffers(wire, skipErrors: true);
+            block.InclusionListTransactions = decoded.Transactions;
+            block.EncodedInclusionListTransactions = decoded.Encodings;
+        }
         return baseResult;
+    }
+
+    private protected override BlockHeader BuildHeader()
+    {
+        BlockHeader header = base.BuildHeader();
+        header.ParentBeaconBlockRoot = ParentBeaconBlockRoot;
+        header.BlobGasUsed = BlobGasUsed;
+        header.ExcessBlobGas = ExcessBlobGas;
+        header.RequestsHash = ExecutionRequests is not null ? ExecutionRequestExtensions.CalculateHashFromFlatEncodedRequests(ExecutionRequests) : null;
+        return header;
     }
 
     public override bool ValidateForkOnNewPayload(ISpecProvider specProvider, int newPayloadVersion)

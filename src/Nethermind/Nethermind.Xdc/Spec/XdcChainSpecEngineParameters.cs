@@ -35,6 +35,11 @@ public class XdcChainSpecEngineParameters : IChainSpecEngineParameters
 
     public Address MasternodeVotingContract { get; set; }
 
+    public Address? TRC21IssuerSMC { get; set; }
+    public Address? XDCXListingSMC { get; set; }
+    public Address? RelayerRegistrationSMC { get; set; }
+    public Address? LendingRegistrationSMC { get; set; }
+
     private List<V2ConfigParams> _v2Configs = [];
     public List<V2ConfigParams> V2Configs
     {
@@ -75,6 +80,13 @@ public class XdcChainSpecEngineParameters : IChainSpecEngineParameters
 
     public ulong? TipUpgradePenalty { get; set; }
     public ulong? TipUpgradeReward { get; set; }
+
+    /// <summary>Block from which the reference client pays signers in proportion to the sign slots they signed.</summary>
+    /// <remarks>
+    /// <c>TIPProportionalRewardBlock</c> of XDPoSChain. It also enables the per-role reward tiers on its own, as
+    /// <see cref="TipUpgradeReward"/> does.
+    /// </remarks>
+    public ulong? TipProportionalReward { get; set; }
     [JsonConverter(typeof(XdcToWeiConverter))]
     public UInt256 MasternodeReward { get; set; }
     [JsonConverter(typeof(XdcToWeiConverter))]
@@ -88,6 +100,9 @@ public class XdcChainSpecEngineParameters : IChainSpecEngineParameters
     public ulong? TIPXDCXMinerDisable { get; set; }
     public ulong? TIPXDCXReceiverDisable { get; set; }
     public ulong? DynamicGasLimitBlock { get; set; }
+
+    /// <summary>First block that requires a canonical seal recovery byte. The default leaves the rule inactive.</summary>
+    public ulong? CanonicalSealTransition { get; set; }
 
     /// <summary>The transaction pool's gas price floor, in wei, at <paramref name="blockNumber"/>.</summary>
     /// <remarks>Mirrors <c>params.GetMinGasPrice</c> of XDPoSChain: the configured floor below
@@ -141,6 +156,8 @@ public class XdcChainSpecEngineParameters : IChainSpecEngineParameters
             blockNumbers.Add(TipUpgradePenalty.Value);
         if (TipUpgradeReward is not null)
             blockNumbers.Add(TipUpgradeReward.Value);
+        if (TipProportionalReward is not null)
+            blockNumbers.Add(TipProportionalReward.Value);
         // Without its own release spec boundary the flag would only flip on whichever transition encloses it.
         if (DynamicGasLimitBlock is not null)
             blockNumbers.Add(DynamicGasLimitBlock.Value);

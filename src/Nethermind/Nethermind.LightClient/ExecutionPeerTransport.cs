@@ -132,7 +132,6 @@ internal sealed class ExecutionPeerTransport : IExecutionStateSource, IAsyncDisp
         }
     }
     internal int CandidateCount => _peerPool?.PeerCount ?? 0;
-    internal string DiscoveryStatus => _feederTask?.Status.ToString() ?? "not started";
     internal string DiscoveryDomain => _services.Resolve<INetworkConfig>().DiscoveryDns ?? "<unset>";
     internal HistoryProgress LogHistoryProgress => _logHistory.IsValueCreated ? _logHistory.Value.Progress
         : new(null, null, null, null, false, null);
@@ -230,7 +229,6 @@ internal sealed class ExecutionPeerTransport : IExecutionStateSource, IAsyncDisp
                 Block genesis = scope.Resolve<IGenesisBuilder>().Build();
                 if (genesis.Hash != genesisHash)
                     throw new InvalidDataException("Built execution genesis does not match the selected network.");
-                genesis.Header.TotalDifficulty = genesis.Difficulty;
             }
         }
         catch
@@ -668,7 +666,8 @@ internal sealed class ExecutionPeerTransport : IExecutionStateSource, IAsyncDisp
     {
         ValueHash256 slotPath = ValueKeccak.Compute(key.ToBigEndian());
         ValidateStorageRange(response);
-        using MemDb db = new();
+        // Storage ranges commit through an atomic batch, which MemDb does not provide.
+        using SnapshotableMemDb db = new();
         NodeStorage nodes = new(db, INodeStorage.KeyScheme.Hash);
         bool hasSlots = response.PathsAndSlots.Count != 0 && response.PathsAndSlots[0].Count != 0;
         if (!hasSlots && response.Proofs.Count == 0 && account.StorageRoot != Keccak.EmptyTreeHash)
@@ -687,7 +686,7 @@ internal sealed class ExecutionPeerTransport : IExecutionStateSource, IAsyncDisp
         return new ExecutionStorageProof(key, value, witness);
     }
 
-    private static byte[][] CollectProof(MemDb db, NodeStorage nodes, Hash256 root, ValueHash256 path, IByteArrayList rangeProof)
+    private static byte[][] CollectProof(IDb db, NodeStorage nodes, Hash256 root, ValueHash256 path, IByteArrayList rangeProof)
     {
         for (int i = 0; i < rangeProof.Count; i++) db[Keccak.Compute(rangeProof[i]).Bytes] = rangeProof[i].ToArray();
         if (root == Keccak.EmptyTreeHash) return [];
@@ -704,14 +703,16 @@ internal sealed class ExecutionPeerTransport : IExecutionStateSource, IAsyncDisp
         }
     }
 
-    internal event Action<Transaction>? TransactionAnnounced;
+    internal event Action<MempoolTransaction>? TransactionAnnounced;
 
     public Account GetPendingAccount(Address address, Account account, ulong nonceLimit = ulong.MaxValue) =>
         _transactionRelay.GetPendingAccount(address, account, nonceLimit);
 
-    public async Task BroadcastTransactionAsync(Transaction transaction, CancellationToken cancellationToken)
+    public async Task BroadcastTransactionAsync(MempoolTransaction transaction, CancellationToken cancellationToken)
     {
-        _transactionRelay.AddVerified(transaction);
+        _transactionRelay.AddVerified(transaction, out MempoolTransaction retained);
+        // Announcements carry the size and cell mask of the sidecar, which only the light form remembers.
+        Transaction announced = retained.CarriesBlobs ? new LightTransaction(retained) : retained.Transaction;
         using CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stop.Token);
         deadline.CancelAfter(TimeSpan.FromSeconds(10));
         ISyncPeerPool pool = _services.Resolve<ISyncPeerPool>();
@@ -720,7 +721,7 @@ internal sealed class ExecutionPeerTransport : IExecutionStateSource, IAsyncDisp
             int sent = 0;
             foreach (PeerInfo peer in pool.InitializedPeers)
             {
-                try { peer.SyncPeer.SendNewTransaction(transaction); sent++; }
+                try { peer.SyncPeer.SendNewTransaction(announced); sent++; }
                 catch (Exception exception)
                 {
                     if (_logger.IsDebug) _logger.Debug($"Transaction relay to {peer.SyncPeer.Node:c} failed: {exception.Message}");
@@ -728,7 +729,7 @@ internal sealed class ExecutionPeerTransport : IExecutionStateSource, IAsyncDisp
             }
             if (sent != 0)
             {
-                if (_transactionRelay.TryMarkAnnounced(transaction.Hash!)) TransactionAnnounced?.Invoke(transaction);
+                if (_transactionRelay.TryMarkAnnounced(retained.Hash!)) TransactionAnnounced?.Invoke(retained);
                 return;
             }
             await Task.Delay(TimeSpan.FromMilliseconds(250), deadline.Token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
@@ -789,24 +790,24 @@ internal sealed class ExecutionPeerTransport : IExecutionStateSource, IAsyncDisp
                 if (response.Count == 0 || response.Count == 1 && response[0].IsEmpty)
                     throw new ExecutionDataUnavailableException("Execution peer does not have the requested BAL.");
                 if (response.Count != 1) throw new InvalidDataException("Execution peer returned an invalid BAL response size.");
-                return VerifyBlockAccessList(snapshot, response[0]);
+                return VerifyBlockAccessList(snapshot, response[0], spec.IsEip8483Enabled);
             }
             using IOwnedReadOnlyList<byte[]?> responseEth = await peer.GetBlockAccessLists([hash], token);
             if (responseEth.Count == 0 || responseEth.Count == 1 && responseEth[0] is null)
                 throw new ExecutionDataUnavailableException("Execution peer does not have the requested BAL.");
             if (responseEth.Count != 1) throw new InvalidDataException("Execution peer returned an invalid BAL response size.");
-            return VerifyBlockAccessList(snapshot, responseEth[0]!);
+            return VerifyBlockAccessList(snapshot, responseEth[0]!, spec.IsEip8483Enabled);
         }, stopping, static peer => peer.SupportsBlockAccessLists()
             || peer.TryGetSatelliteProtocol<ISnapSyncPeer>(Protocol.Snap, out ISnapSyncPeer? snap) && snap.SnapProtocolVersion >= SnapVersions.Snap2), cancellationToken);
     }
 
-    internal static ReadOnlyBlockAccessList VerifyBlockAccessList(BlockHeader header, ReadOnlySpan<byte> encoded)
+    internal static ReadOnlyBlockAccessList VerifyBlockAccessList(BlockHeader header, ReadOnlySpan<byte> encoded, bool systemItemAllowance)
     {
         if (encoded.Length is 0 or > 16 * 1024 * 1024 || header.BlockAccessListHash is null
             || Keccak.Compute(encoded) != header.BlockAccessListHash)
             throw new InvalidDataException("Execution peer returned a BAL inconsistent with the authenticated header.");
         ReadOnlyBlockAccessList list = BlockAccessListDecoder.Instance.DecodeCompleteNotNull(encoded);
-        if ((ulong)list.ItemCount > header.GasLimit / Eip7928Constants.ItemCost)
+        if (Eip7928Constants.ExceedsMaxItems(list.ItemCount, Eip7928Constants.MaxItems(header.GasLimit, systemItemAllowance)))
             throw new InvalidDataException("Execution peer returned a BAL exceeding the block gas limit.");
         return list;
     }
@@ -1485,6 +1486,7 @@ internal sealed class ExecutionPeerTransport : IExecutionStateSource, IAsyncDisp
             bool IsCurrent(PeerInfo peer) => peer.IsInitialized && ReferenceEquals(pool.GetPeer(peer.SyncPeer.Node), peer);
             bool CanPrefer(PeerInfo peer) => IsCurrent(peer) && (canServe is null || canServe(peer.SyncPeer))
                 && selectPeer(peer.SyncPeer) is not null && !IsCooling(peer, context);
+            ExecutionDataUnavailableException? missingPayload = null;
             while (!deadline.IsCancellationRequested)
             {
                 bool hasCapablePeer = false;
@@ -1592,14 +1594,20 @@ internal sealed class ExecutionPeerTransport : IExecutionStateSource, IAsyncDisp
                     }
                     cancellationToken.ThrowIfCancellationRequested();
                     stopToken.ThrowIfCancellationRequested();
-                    if (timeout.IsCancellationRequested) throw new RpcException(-32000, failureMessage);
+                    if (timeout.IsCancellationRequested) throw (Exception?)missingPayload ?? new RpcException(-32000, failureMessage);
                 }
-                if (unavailable is not null) throw unavailable;
+                if (missingPayload is not null) throw unavailable ?? missingPayload;
+                if (unavailable is not null)
+                {
+                    if (context is not (AllocationContexts.Bodies or AllocationContexts.Receipts)) throw unavailable;
+                    // A temporarily unavailable payload should get one more selection from the live peer pool.
+                    missingPayload = unavailable;
+                }
                 await Task.Delay(TimeSpan.FromSeconds(1), _clock, deadline.Token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             }
             cancellationToken.ThrowIfCancellationRequested();
             stopToken.ThrowIfCancellationRequested();
-            throw new RpcException(-32000, failureMessage);
+            throw (Exception?)missingPayload ?? new RpcException(-32000, failureMessage);
 
             async Task<(T Result, Exception? Error)> RequestPeerAsync(PeerInfo info, TPeer peer, CancellationToken roundToken)
             {
@@ -1991,7 +1999,6 @@ internal sealed class ExecutionPeerTransport : IExecutionStateSource, IAsyncDisp
         {
             Hash = CopyHash(head.BlockHash),
             StateRoot = CopyHash(head.StateRoot),
-            TotalDifficulty = _chainSpec.Parameters.TerminalTotalDifficulty ?? UInt256.Zero,
         };
 
         public ulong NetworkId => _chainSpec.NetworkId;
@@ -1999,7 +2006,8 @@ internal sealed class ExecutionPeerTransport : IExecutionStateSource, IAsyncDisp
         public BlockHeader Head => Volatile.Read(ref _heads).Current.Header;
         public ulong LowestBlock => Head.Number;
         public void HintBlock(Hash256 hash, ulong number, ISyncPeer receivedFrom) { }
-        public void AddNewBlock(Block block, ISyncPeer node) { }
+        public void AddNewBlock(Block block, UInt256 totalDifficulty, ISyncPeer node) { }
+        public UInt256? GetTotalDifficulty(BlockHeader header) => header.IsGenesis ? header.Difficulty : _chainSpec.Parameters.TerminalTotalDifficulty ?? UInt256.Zero;
         public TxReceipt[]? GetReceipts(Hash256 blockHashes) => null;
         public bool TryAppendReceipts(Hash256 blockHash, IRlpDecoder<TxReceipt> decoder, bool withBloom, ArrayPoolList<byte> destination) => false;
         public System.Buffers.MemoryManager<byte>? GetBlockAccessListRlp(Hash256 blockHash) => null;

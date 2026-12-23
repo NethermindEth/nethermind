@@ -3,6 +3,7 @@
 
 using System;
 using System.Buffers;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Threading;
@@ -16,6 +17,7 @@ using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
+using Nethermind.Core.Threading;
 using Nethermind.Db;
 using Nethermind.Logging;
 using Nethermind.Serialization.FluentRlp;
@@ -47,9 +49,10 @@ namespace Nethermind.Synchronization.FastBlocks
         }
 
         protected override Func<bool> HasPivot =>
-            () => _receiptStorage.HasBlock(_blockTree.SyncPivot.BlockNumber, _blockTree.SyncPivot.BlockHash);
+            () => _blockTree.SyncPivot is (ulong pivotNumber, { } pivotHash) && _receiptStorage.HasBlock(pivotNumber, pivotHash);
 
-        private readonly FastBlocksAllocationStrategy _approximateAllocationStrategy = new(TransferSpeedType.Receipts, 0, true);
+        // Only sizes the next request, which is not built yet; its own allocation checks the exact range.
+        private readonly FastBlocksRequestSizeStrategy _approximateAllocationStrategy;
 
         private readonly IBlockTree _blockTree;
         private readonly IBlockStore _blockStore;
@@ -103,6 +106,8 @@ namespace Nethermind.Synchronization.FastBlocks
             }
 
             _pivotNumber = 0; // First reset in `InitializeFeed`.
+            ResetSyncStatusList();
+            _approximateAllocationStrategy = new(TransferSpeedType.Receipts, () => _syncStatusList.LowestInsertWithoutGaps);
         }
 
         public override void InitializeFeed()
@@ -121,6 +126,7 @@ namespace Nethermind.Synchronization.FastBlocks
             _syncReport.FastBlocksReceipts.Reset(0, _pivotNumber - _barrier);
         }
 
+        [MemberNotNull(nameof(_syncStatusList))]
         private void ResetSyncStatusList() => _syncStatusList = new SyncStatusList(
                 _blockTree,
                 _pivotNumber,
@@ -172,10 +178,32 @@ namespace Nethermind.Synchronization.FastBlocks
 
                 if (infos[0] is not null)
                 {
-                    batch = new ReceiptsSyncBatch(infos)
+                    try
                     {
-                        Prioritized = true
-                    };
+                        int[] counts = new int[infos.Length];
+                        int count = 0;
+                        foreach (BlockInfo? info in infos)
+                        {
+                            if (info is null) continue;
+                            token.ThrowIfCancellationRequested();
+                            counts[count++] = GetExpectedReceiptCount(info);
+                        }
+                        batch = new ReceiptsSyncBatch(infos)
+                        {
+                            ExpectedReceiptCounts = counts.AsMemory(0, count),
+                            Prioritized = true
+                        };
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        RestorePending(infos);
+                        throw;
+                    }
+                    catch (Exception exception)
+                    {
+                        RestorePending(infos);
+                        if (_logger.IsDebug) _logger.Debug($"Could not read the bodies of a receipts batch, retrying later: {exception.Message}");
+                    }
                 }
             }
 
@@ -184,7 +212,7 @@ namespace Nethermind.Synchronization.FastBlocks
             return batch;
         }
 
-        public override SyncResponseHandlingResult HandleResponse(ReceiptsSyncBatch? batch, PeerInfo peer = null)
+        public override SyncResponseHandlingResult HandleResponse(ReceiptsSyncBatch? batch, PeerInfo? peer = null)
         {
             batch?.MarkHandlingStart();
             try
@@ -196,22 +224,50 @@ namespace Nethermind.Synchronization.FastBlocks
                 }
 
                 int added = InsertReceipts(batch);
-                return added == 0 ? SyncResponseHandlingResult.NoProgress : SyncResponseHandlingResult.OK;
-            }
-            catch (Exception)
-            {
-                foreach (BlockInfo? batchInfo in batch.Infos)
+                if (batch.RequestTimedOut) return SyncResponseHandlingResult.Emptish;
+                if (added != 0) return SyncResponseHandlingResult.OK;
+                if (batch.Response?.Count == 0)
                 {
-                    if (batchInfo is null) break;
-                    _syncStatusList.MarkPending(batchInfo);
+                    if (FastBlocksBatch.IsBelowAvailableHistory(batch.Infos, batch.EarliestBlockNumberAtRequest))
+                        return SyncResponseHandlingResult.Emptish;
+                    PeerInfo? source = batch.ResponseSourcePeer ?? peer;
+                    if (source?.RecordHistoryEmpty(AllocationContexts.Receipts, batch.Infos) == true)
+                        return SyncResponseHandlingResult.Emptish;
                 }
-
+                return SyncResponseHandlingResult.NoProgress;
+            }
+            catch (Exception) when (batch is not null)
+            {
+                RestorePending(batch.Infos);
                 throw;
             }
             finally
             {
                 batch?.Dispose();
                 batch?.MarkHandlingEnd();
+            }
+        }
+
+        private int GetExpectedReceiptCount(BlockInfo info)
+        {
+            using MemoryManager<byte>? blockRlp = _blockStore.GetOwnedRlp(info.BlockNumber, info.BlockHash);
+            if (blockRlp is not null)
+            {
+                RlpReader block = new RlpReader(blockRlp.Memory.Span).EnterSequence(out _);
+                block.SkipItem(); // Header
+                return block.EnterSequence(out _).CountItems();
+            }
+
+            Block? cached = _blockTree.FindBlock(info.BlockHash,
+                BlockTreeLookupOptions.TotalDifficultyNotNeeded | BlockTreeLookupOptions.ExcludeTxHashes, blockNumber: info.BlockNumber);
+            return cached?.Transactions.Length ?? -1;
+        }
+
+        private void RestorePending(BlockInfo?[] infos)
+        {
+            foreach (BlockInfo? info in infos)
+            {
+                if (info is not null) _syncStatusList.MarkPending(info);
             }
         }
 
@@ -223,7 +279,31 @@ namespace Nethermind.Synchronization.FastBlocks
             Decoded
         }
 
-        private readonly record struct PreparedReceipts(ReceiptPreparationOutcome Outcome, BlockHeader? Header = null, TxReceipt[]? Receipts = null);
+        private readonly record struct PreparedReceipts(
+            ReceiptPreparationOutcome Outcome,
+            BlockHeader? Header = null,
+            IReleaseSpec? Spec = null,
+            TxReceipt[]? Receipts = null);
+
+        private enum BatchItemOutcome : byte
+        {
+            Invalid,
+            MissingHeader,
+            MissingBlock,
+            InvalidData,
+            PreparedStorage,
+            ReadyEncoded,
+            ReadyDecoded
+        }
+
+        private struct BatchItemResult
+        {
+            public BatchItemOutcome Outcome;
+            public BlockHeader? Header;
+            public IReleaseSpec? Spec;
+            public TxReceipt[]? Receipts;
+            public PreparedReceiptsInsert? StorageWrite;
+        }
 
         private PreparedReceipts PrepareReceipts(BlockInfo blockInfo, IOwnedReadOnlyList<TxReceipt[]?> response, int index)
         {
@@ -235,10 +315,10 @@ namespace Nethermind.Synchronization.FastBlocks
             }
 
             // The header carries the timestamp that timestamp-activated receipt rules (EIP-7668) need.
-            IReceiptSpec releaseSpec = _specProvider.GetSpec(header);
+            IReleaseSpec releaseSpec = _specProvider.GetSpec(header);
             if (response is NetworkBlockReceipts network && IsReceiptsRoot(network, index, releaseSpec, header.ReceiptsRoot))
             {
-                return new(ReceiptPreparationOutcome.Encoded, header);
+                return new(ReceiptPreparationOutcome.Encoded, header, releaseSpec);
             }
 
             TxReceipt[] receipts;
@@ -256,14 +336,14 @@ namespace Nethermind.Synchronization.FastBlocks
             if (header.ReceiptsRoot == Keccak.EmptyTreeHash)
             {
                 return receipts.Length == 0
-                    ? new(ReceiptPreparationOutcome.Decoded, header, receipts)
+                    ? new(ReceiptPreparationOutcome.Decoded, header, releaseSpec, receipts)
                     : new(ReceiptPreparationOutcome.Invalid);
             }
 
             // EIP-7668 roots ignore receipt blooms, so there is nothing to normalize.
             if (!releaseSpec.IsEip7668Enabled) NormalizeZeroBlooms(receipts);
             return _receiptsRootCalculator.GetReceiptsRoot(receipts, releaseSpec, header.ReceiptsRoot) == header.ReceiptsRoot
-                ? new(ReceiptPreparationOutcome.Decoded, header, receipts)
+                ? new(ReceiptPreparationOutcome.Decoded, header, releaseSpec, receipts)
                 : new(ReceiptPreparationOutcome.Invalid);
         }
 
@@ -283,11 +363,11 @@ namespace Nethermind.Synchronization.FastBlocks
             }
         }
 
-        private TxReceipt[] DecodeKeptEncoded(BlockHeader header, NetworkBlockReceipts receipts, int index)
+        private static TxReceipt[] DecodeKeptEncoded(IReceiptSpec spec, NetworkBlockReceipts receipts, int index)
         {
             TxReceipt[] decoded = receipts[index];
             // The encoded root check takes the bloom of the logs for an all-zero one, so the decoded receipts need it too.
-            if (!_specProvider.GetSpec(header).IsEip7668Enabled) NormalizeZeroBlooms(decoded);
+            if (!spec.IsEip7668Enabled) NormalizeZeroBlooms(decoded);
             return decoded;
         }
 
@@ -295,9 +375,13 @@ namespace Nethermind.Synchronization.FastBlocks
         private bool IsReceiptsRoot(NetworkBlockReceipts receipts, int index, IReceiptSpec spec, Hash256? receiptsRoot)
         {
             ReadOnlyMemory<byte> encoded = receipts.GetEncoded(index);
-            return receiptsRoot == Keccak.EmptyTreeHash
-                ? encoded.Length == 1
-                : _receiptsRootCalculator.GetReceiptsRoot(encoded, receipts.WithBloom, spec) is { } root && root == receiptsRoot;
+            if (receiptsRoot == Keccak.EmptyTreeHash)
+            {
+                return encoded.Length == 1;
+            }
+
+            Hash256? root = _receiptsRootCalculator.GetReceiptsRoot(encoded, receipts.WithBloom, spec);
+            return root is not null && root == receiptsRoot;
         }
 
         /// <summary>
@@ -372,77 +456,150 @@ namespace Nethermind.Synchronization.FastBlocks
             MissedBlocks missingBlocks = new();
 
             BlockInfo?[] blockInfos = batch.Infos;
-            for (int i = 0; i < blockInfos.Length; i++)
+            IOwnedReadOnlyList<TxReceipt[]?>? response = batch.Response;
+            int responseCount = response?.Count ?? 0;
+            int workLimit = Math.Min(blockInfos.Length, responseCount);
+            int workCount = 0;
+            while (workCount < workLimit && blockInfos[workCount] is not null)
             {
-                BlockInfo? blockInfo = blockInfos[i];
-                if ((batch.Response?.Count ?? 0) > i)
+                workCount++;
+            }
+
+            bool stoppedAtNullInfo = workCount < workLimit;
+            if (workCount > 0)
+            {
+                IPreparedReceiptsInsertBatch? preparedBatch = insertBatch as IPreparedReceiptsInsertBatch;
+                BatchItemResult[] items = ArrayPool<BatchItemResult>.Shared.Rent(workCount);
+                items.AsSpan(0, workCount).Clear();
+                try
                 {
-                    // last batch
-                    if (blockInfo is null)
+                    int firstInvalidIndex = int.MaxValue;
+                    if (workCount == 1)
                     {
-                        break;
-                    }
-
-                    PreparedReceipts prepared = hasBreachedProtocol ? default : PrepareReceipts(blockInfo, batch.Response!, i);
-                    if (prepared.Outcome is ReceiptPreparationOutcome.Encoded or ReceiptPreparationOutcome.Decoded)
-                    {
-                        bool keptEncoded = prepared.Outcome == ReceiptPreparationOutcome.Encoded;
-                        // Receipts kept encoded need the block's transaction hashes only; the decoded ones go through
-                        // receipt recovery, which reads the transactions' recipients.
-                        using MemoryManager<byte>? blockRlp = keptEncoded && _receiptStorageTakesEncoded ? _blockStore.GetOwnedRlp(blockInfo.BlockNumber, blockInfo.BlockHash) : null;
-                        Block? block = blockRlp is null ? FindBlock(blockInfo) : null;
-                        if (blockRlp is null && block is null)
-                        {
-                            if (blockInfo.BlockNumber >= _barrier)
-                            {
-                                missingBlocks.Add(blockInfo.BlockNumber);
-                                if (_logger.IsDebug) _logger.Debug($"Could not find block {blockInfo.BlockNumber} ({blockInfo.BlockHash})");
-                            }
-
-                            _syncStatusList.MarkPending(blockInfo);
-                        }
-                        else
-                        {
-                            try
-                            {
-                                if (blockRlp is null || !TryInsertKeptEncoded(insertBatch, prepared.Header!, blockRlp, (NetworkBlockReceipts)batch.Response!, i))
-                                {
-                                    block ??= FindBlock(blockInfo) ?? throw new InvalidDataException($"Block {blockInfo.BlockNumber} ({blockInfo.BlockHash}) is not stored.");
-                                    TxReceipt[] receipts = keptEncoded
-                                        ? DecodeKeptEncoded(prepared.Header!, (NetworkBlockReceipts)batch.Response!, i)
-                                        : prepared.Receipts!;
-                                    insertBatch.Insert(block, receipts);
-                                }
-
-                                insertedBlocks.Add(blockInfo.BlockNumber);
-                                validResponsesCount++;
-                            }
-                            catch (InvalidDataException)
-                            {
-                                _syncStatusList.MarkPending(blockInfo);
-                            }
-                        }
-                    }
-                    else if (prepared.Outcome == ReceiptPreparationOutcome.MissingHeader)
-                    {
-                        missingHeaders.Add(blockInfo.BlockNumber);
-                        _syncStatusList.MarkPending(blockInfo);
+                        PrepareBatchItem(blockInfos[0]!, response!, 0, preparedBatch, ref firstInvalidIndex, ref items[0]);
                     }
                     else
                     {
-                        hasBreachedProtocol = true;
-                        if (_logger.IsDebug) _logger.Debug($"{batch} - reporting INVALID - tx or uncles");
+                        int processorCount = Environment.ProcessorCount;
+                        using ParallelUnbalancedWork.WorkerScope? workerScope = processorCount > 1
+                            ? ParallelUnbalancedWork.BeginWorkerScope(processorCount)
+                            : null;
+                        ParallelUnbalancedWork.For(0, workCount, i =>
+                            PrepareBatchItem(blockInfos[i]!, response!, i, preparedBatch, ref firstInvalidIndex, ref items[i]));
+                    }
 
-                        if (batch.ResponseSourcePeer is not null)
+                    for (int i = 0; i < workCount; i++)
+                    {
+                        BlockInfo blockInfo = blockInfos[i]!;
+                        ref BatchItemResult item = ref items[i];
+                        if (hasBreachedProtocol)
                         {
-                            _syncPeerPool.ReportBreachOfProtocol(batch.ResponseSourcePeer, DisconnectReason.InvalidReceiptRoot, "invalid tx or uncles root");
+                            item.StorageWrite?.Dispose();
+                            _syncStatusList.MarkPending(blockInfo);
+                            continue;
                         }
 
-                        _syncStatusList.MarkPending(blockInfo);
+                        switch (item.Outcome)
+                        {
+                            case BatchItemOutcome.PreparedStorage:
+                                try
+                                {
+                                    preparedBatch!.InsertPrepared(item.StorageWrite!);
+                                    insertedBlocks.Add(blockInfo.BlockNumber);
+                                    validResponsesCount++;
+                                    batch.ResponseSourcePeer?.RecordHistoryData(AllocationContexts.Receipts, blockInfo.BlockNumber);
+                                }
+                                catch (InvalidDataException)
+                                {
+                                    _syncStatusList.MarkPending(blockInfo);
+                                }
+
+                                break;
+
+                            case BatchItemOutcome.ReadyEncoded:
+                            case BatchItemOutcome.ReadyDecoded:
+                                {
+                                    bool keptEncoded = item.Outcome == BatchItemOutcome.ReadyEncoded;
+                                    // Receipts kept encoded need the block's transaction hashes only; the decoded ones go through
+                                    // receipt recovery, which reads the transactions' recipients.
+                                    using MemoryManager<byte>? blockRlp = keptEncoded && _receiptStorageTakesEncoded
+                                        ? _blockStore.GetOwnedRlp(blockInfo.BlockNumber, blockInfo.BlockHash)
+                                        : null;
+                                    Block? block = blockRlp is null ? FindBlock(blockInfo) : null;
+                                    if (blockRlp is null && block is null)
+                                    {
+                                        RecordMissingBlock(blockInfo, ref missingBlocks);
+                                    }
+                                    else
+                                    {
+                                        try
+                                        {
+                                            if (blockRlp is null || !TryInsertKeptEncoded(insertBatch, item.Header!, blockRlp, (NetworkBlockReceipts)response!, i))
+                                            {
+                                                block ??= FindBlock(blockInfo) ?? throw new InvalidDataException($"Block {blockInfo.BlockNumber} ({blockInfo.BlockHash}) is not stored.");
+                                                TxReceipt[] receipts = keptEncoded
+                                                    ? DecodeKeptEncoded(item.Spec!, (NetworkBlockReceipts)response!, i)
+                                                    : item.Receipts!;
+                                                insertBatch.Insert(block, receipts);
+                                            }
+
+                                            insertedBlocks.Add(blockInfo.BlockNumber);
+                                            validResponsesCount++;
+                                            // Receipts inserted still encoded never load the block.
+                                            batch.ResponseSourcePeer?.RecordHistoryData(AllocationContexts.Receipts, blockInfo.BlockNumber);
+                                        }
+                                        catch (InvalidDataException)
+                                        {
+                                            _syncStatusList.MarkPending(blockInfo);
+                                        }
+                                    }
+
+                                    break;
+                                }
+
+                            case BatchItemOutcome.MissingBlock:
+                                RecordMissingBlock(blockInfo, ref missingBlocks);
+                                break;
+
+                            case BatchItemOutcome.InvalidData:
+                                _syncStatusList.MarkPending(blockInfo);
+                                break;
+
+                            case BatchItemOutcome.MissingHeader:
+                                missingHeaders.Add(blockInfo.BlockNumber);
+                                _syncStatusList.MarkPending(blockInfo);
+                                break;
+
+                            default:
+                                hasBreachedProtocol = true;
+                                if (_logger.IsDebug) _logger.Debug($"{batch} - reporting INVALID - tx or uncles");
+
+                                if (batch.ResponseSourcePeer is not null)
+                                {
+                                    _syncPeerPool.ReportBreachOfProtocol(batch.ResponseSourcePeer, DisconnectReason.InvalidReceiptRoot, "invalid tx or uncles root");
+                                }
+
+                                _syncStatusList.MarkPending(blockInfo);
+                                break;
+                        }
                     }
                 }
-                else
+                finally
                 {
+                    for (int i = 0; i < workCount; i++)
+                    {
+                        items[i].StorageWrite?.Dispose();
+                    }
+
+                    ArrayPool<BatchItemResult>.Shared.Return(items, clearArray: true);
+                }
+            }
+
+            if (!stoppedAtNullInfo)
+            {
+                for (int i = workCount; i < blockInfos.Length; i++)
+                {
+                    BlockInfo? blockInfo = blockInfos[i];
                     if (blockInfo is not null)
                     {
                         _syncStatusList.MarkPending(blockInfo);
@@ -458,6 +615,106 @@ namespace Nethermind.Synchronization.FastBlocks
             }
 
             return validResponsesCount;
+        }
+
+        private void PrepareBatchItem(
+            BlockInfo blockInfo,
+            IOwnedReadOnlyList<TxReceipt[]?> response,
+            int index,
+            IPreparedReceiptsInsertBatch? preparedBatch,
+            ref int firstInvalidIndex,
+            ref BatchItemResult result)
+        {
+            if (index > Volatile.Read(ref firstInvalidIndex))
+            {
+                return;
+            }
+
+            PreparedReceipts prepared = PrepareReceipts(blockInfo, response, index);
+            if (prepared.Outcome == ReceiptPreparationOutcome.Invalid)
+            {
+                InterlockedEx.Min(ref firstInvalidIndex, index);
+                result.Outcome = BatchItemOutcome.Invalid;
+                return;
+            }
+
+            if (prepared.Outcome == ReceiptPreparationOutcome.MissingHeader)
+            {
+                result.Outcome = BatchItemOutcome.MissingHeader;
+                return;
+            }
+
+            if (preparedBatch is null)
+            {
+                result.Outcome = prepared.Outcome == ReceiptPreparationOutcome.Encoded
+                    ? BatchItemOutcome.ReadyEncoded
+                    : BatchItemOutcome.ReadyDecoded;
+                result.Header = prepared.Header;
+                result.Spec = prepared.Spec;
+                result.Receipts = prepared.Receipts;
+                return;
+            }
+
+            if (index > Volatile.Read(ref firstInvalidIndex))
+            {
+                return;
+            }
+
+            try
+            {
+                if (prepared.Outcome == ReceiptPreparationOutcome.Encoded && Volatile.Read(ref _receiptStorageTakesEncoded))
+                {
+                    NetworkBlockReceipts network = (NetworkBlockReceipts)response!;
+                    using MemoryManager<byte>? blockRlp = _blockStore.GetOwnedRlp(blockInfo.BlockNumber, blockInfo.BlockHash);
+                    if (blockRlp is not null)
+                    {
+                        if (preparedBatch.TryPrepareNetworkReceipts(
+                            prepared.Header!, blockRlp.Memory, network.GetEncoded(index), network.WithBloom, prepared.Spec!, out result.StorageWrite))
+                        {
+                            result.Outcome = BatchItemOutcome.PreparedStorage;
+                            return;
+                        }
+
+                        Volatile.Write(ref _receiptStorageTakesEncoded, false);
+                    }
+                }
+
+                Block? block = FindBlock(blockInfo);
+                if (block is null)
+                {
+                    result.Outcome = BatchItemOutcome.MissingBlock;
+                    return;
+                }
+
+                TxReceipt[] receipts = prepared.Outcome == ReceiptPreparationOutcome.Encoded
+                    ? DecodeKeptEncoded(prepared.Spec!, (NetworkBlockReceipts)response!, index)
+                    : prepared.Receipts!;
+                if (preparedBatch.TryPrepare(block, receipts, prepared.Spec!, out result.StorageWrite))
+                {
+                    result.Outcome = BatchItemOutcome.PreparedStorage;
+                    return;
+                }
+
+                result.Outcome = BatchItemOutcome.ReadyDecoded;
+                result.Header = prepared.Header;
+                result.Spec = prepared.Spec;
+                result.Receipts = receipts;
+            }
+            catch (InvalidDataException)
+            {
+                result.Outcome = BatchItemOutcome.InvalidData;
+            }
+        }
+
+        private void RecordMissingBlock(BlockInfo blockInfo, ref MissedBlocks missingBlocks)
+        {
+            if (blockInfo.BlockNumber >= _barrier)
+            {
+                missingBlocks.Add(blockInfo.BlockNumber);
+                if (_logger.IsDebug) _logger.Debug($"Could not find block {blockInfo.BlockNumber} ({blockInfo.BlockHash})");
+            }
+
+            _syncStatusList.MarkPending(blockInfo);
         }
 
         /// <summary>Counts the blocks of a batch that were missing locally and names the range they span.</summary>

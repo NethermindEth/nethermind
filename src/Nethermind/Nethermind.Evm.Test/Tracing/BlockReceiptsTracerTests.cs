@@ -41,6 +41,28 @@ namespace Nethermind.Evm.Test.Tracing
             leaf.Received(1).ReportActionErrorDetails("fault", actionOnly);
         }
 
+        [TestCase(false, 256, TestName = "Failed_receipt_keeps_a_bounded_error_and_forwards_the_whole_one")]
+        [TestCase(true, 255, TestName = "Failed_receipt_keeps_a_bounded_error_without_splitting_a_surrogate_pair")]
+        public void Failed_receipt_keeps_a_bounded_error(bool surrogatePairAtCut, int expectedLength)
+        {
+            Transaction transaction = Build.A.Transaction.TestObject;
+            ITxTracer leaf = Substitute.For<ITxTracer>();
+            leaf.IsTracingReceipt.Returns(true);
+            IBlockTracer blockTracer = Substitute.For<IBlockTracer>();
+            blockTracer.StartNewTxTrace(transaction).Returns(leaf);
+            using BlockReceiptsTracer tracer = new();
+            tracer.SetOtherTracer(blockTracer);
+            tracer.StartNewBlockTrace(Build.A.Block.WithTransactions(transaction).TestObject);
+            string error = new string('a', 255) + (surrogatePairAtCut ? "\U0001F600" : "a") + new string('a', 768);
+
+            tracer.StartNewTxTrace(transaction);
+            tracer.MarkAsFailed(TestItem.AddressB, 200, [], error);
+            tracer.EndTxTrace();
+
+            Assert.That(tracer.TxReceipts[0].Error, Is.EqualTo(error[..expectedLength]));
+            leaf.Received(1).MarkAsFailed(TestItem.AddressB, Arg.Any<GasConsumed>(), Arg.Any<byte[]>(), error, Arg.Any<Hash256?>());
+        }
+
         [Test]
         public void Forwards_code_deposit_error([Values] bool nested)
         {
@@ -181,6 +203,24 @@ namespace Nethermind.Evm.Test.Tracing
 
             Assert.That(tracer.IsTracingOutput, Is.EqualTo(wrapsTracer));
         }
+
+        [Test]
+        public void Fee_tracer_skips_output_unless_a_derived_tracer_may_read_it([Values] bool derived)
+        {
+            Transaction tx = Build.A.Transaction.TestObject;
+            using BlockReceiptsTracer tracer = new();
+            tracer.SetOtherTracer(derived ? new DerivedFeesTracer() : new FeesTracer());
+            tracer.StartNewBlockTrace(Build.A.Block.WithTransactions(tx).TestObject);
+            tracer.StartNewTxTrace(tx);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(tracer.IsTracingOutput, Is.EqualTo(derived));
+                Assert.That(tracer.IsTracingFees, Is.True);
+            }
+        }
+
+        private sealed class DerivedFeesTracer : FeesTracer;
 
         [Test]
         public void Reads_the_transaction_output_for_a_composite_of_block_tracers()

@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Nethermind.Core;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.TxPool;
 
@@ -21,6 +22,7 @@ namespace Nethermind.JsonRpc.Modules.TxPool
 
     internal sealed class TxPoolInspectionConverter : JsonConverter<TxPoolInspection>
     {
+        private const int PrefixedAddressLength = 2 + 2 * Address.Size;
         private static readonly TxPoolTxKeyConverter KeyConverter = new();
 
         public override TxPoolInspection Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
@@ -43,27 +45,43 @@ namespace Nethermind.JsonRpc.Modules.TxPool
             JsonSerializerOptions options)
         {
             writer.WriteStartObject();
+            Span<char> address = stackalloc char[PrefixedAddressLength];
             foreach (KeyValuePair<AddressAsKey, IDictionary<TxPoolTxKey, Transaction>> byAddress in source)
             {
-                writer.WritePropertyName(((Address)byAddress.Key).ToString(withZeroX: true, withEip55Checksum: true));
+                byAddress.Key.Value.Bytes.OutputBytesToCharHexWithEip55Checksum(address, withZeroX: true);
+                writer.WritePropertyName(address);
                 writer.WriteStartObject();
                 foreach (KeyValuePair<TxPoolTxKey, Transaction> kv in byAddress.Value)
                 {
                     KeyConverter.WriteAsPropertyName(writer, kv.Key, options);
-                    writer.WriteStringValue(GetTransactionSummary(kv.Value, pendingSpec));
+                    WriteTransactionSummary(writer, kv.Value, pendingSpec);
                 }
                 writer.WriteEndObject();
             }
             writer.WriteEndObject();
         }
 
-        private static string GetTransactionSummary(Transaction tx, IReleaseSpec? pendingSpec)
+        private static void WriteTransactionSummary(Utf8JsonWriter writer, Transaction tx, IReleaseSpec? pendingSpec)
         {
             ulong gas = pendingSpec is not null && tx.Frames is not null && FrameTxValidation.TryCalculateGasBudget(tx, pendingSpec, out _, out _, out ulong frameGas)
                 ? frameGas
                 : tx.GasLimit;
-            string recipient = tx.To?.ToString(withZeroX: true, withEip55Checksum: true) ?? "contract creation";
-            return $"{recipient}: {tx.Value} wei + {gas} gas × {tx.MaxFeePerGas} wei";
+            Span<char> summary = stackalloc char[256]; // 42 address chars, two 78-digit amounts, 20 gas digits and separators.
+            int prefixLength;
+            if (tx.To is { } recipient)
+            {
+                prefixLength = PrefixedAddressLength;
+                recipient.Bytes.OutputBytesToCharHexWithEip55Checksum(summary[..prefixLength], withZeroX: true);
+            }
+            else
+            {
+                const string creation = "contract creation";
+                creation.CopyTo(summary);
+                prefixLength = creation.Length;
+            }
+            if (!summary[prefixLength..].TryWrite($": {tx.Value} wei + {gas} gas × {tx.MaxFeePerGas} wei", out int written))
+                throw new InvalidOperationException("Transaction summary exceeds its maximum length.");
+            writer.WriteStringValue(summary[..(prefixLength + written)]);
         }
     }
 }

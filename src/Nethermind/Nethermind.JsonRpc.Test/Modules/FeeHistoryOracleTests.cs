@@ -9,6 +9,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Blockchain;
+using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Core;
@@ -259,16 +260,16 @@ namespace Nethermind.JsonRpc.Test.Modules
             }
 
             IFeeHistoryOracle feeHistoryOracle = container.Resolve<IFeeHistoryOracle>();
-            int oldestReadsBefore = blockTree.BodyReads(oldest.Number);
-            int parentReadsBefore = blockTree.BodyReads(parent.Number);
+            int oldestReadsBefore = blockTree.StoreReads(oldest.Number);
+            int parentReadsBefore = blockTree.StoreReads(parent.Number);
 
             using ResultWrapper<FeeHistoryResults> resultWrapper = feeHistoryOracle.GetFeeHistory(1, new BlockParameter(oldest.Number), []);
 
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(resultWrapper.Data.OldestBlock, Is.EqualTo(oldest.Number));
-                Assert.That(blockTree.BodyReads(oldest.Number), Is.GreaterThan(oldestReadsBefore), "the requested block is loaded");
-                Assert.That(blockTree.BodyReads(parent.Number), Is.EqualTo(parentReadsBefore), "the parent of the oldest block is not loaded");
+                Assert.That(blockTree.StoreReads(oldest.Number), Is.GreaterThan(oldestReadsBefore), "the requested block is loaded");
+                Assert.That(blockTree.StoreReads(parent.Number), Is.EqualTo(parentReadsBefore), "the parent of the oldest block is not loaded");
             }
         }
 
@@ -448,34 +449,125 @@ namespace Nethermind.JsonRpc.Test.Modules
         }
 
         [Test]
-        public async Task GetFeeHistory_IfNewestBlockIsCached_DoesNotLoadItsBody()
+        public async Task GetFeeHistory_UsesHeadersUntilRewardsAreRequested()
         {
             await using IContainer container = new ContainerBuilder()
                 .AddModule(new TestNethermindModule())
                 .AddDecorator<IBlockTree, BodyReadHookBlockTree>()
                 .Build();
-            BodyReadHookBlockTree blockTree = (BodyReadHookBlockTree)container.Resolve<IBlockTree>();
+            BodyReadHookBlockTree tree = (BodyReadHookBlockTree)container.Resolve<IBlockTree>();
             Block genesis = Build.A.Block.Genesis.TestObject;
-            Block block = Build.A.Block.WithParent(genesis).WithGasLimit(100).WithGasUsed(50).TestObject;
-            // A head above the requested block, so the requested block is not the one held in memory.
-            Block head = Build.A.Block.WithParent(block).TestObject;
-            AddToMainChain(blockTree, genesis);
-            AddToMainChain(blockTree, block);
-            AddToMainChain(blockTree, head);
-            IFeeHistoryOracle feeHistoryOracle = container.Resolve<IFeeHistoryOracle>();
-            BlockParameter newestBlock = new(block.Number);
-            int bodyLoadsInitially = blockTree.TotalBodyReads;
+            Block empty = Build.A.Block.WithParent(genesis).WithGasLimit(100).WithGasUsed(0).TestObject;
+            Block block = BuildBlockWithSignedTestTransactions(empty);
+            foreach (Block item in (Block[])[genesis, empty, block, Build.A.Block.WithParent(block).TestObject])
+                AddToMainChain(tree, item);
 
-            feeHistoryOracle.GetFeeHistory(1, newestBlock, []).Dispose();
-            int bodyLoadsBefore = blockTree.TotalBodyReads;
-            using ResultWrapper<FeeHistoryResults> resultWrapper = feeHistoryOracle.GetFeeHistory(1, newestBlock, []);
-
+            using FeeHistoryOracle oracle = new(tree, NullReceiptStorage.Instance, new TestSpecProvider(Cancun.Instance), new JsonRpcConfig());
+            BlockParameter newest = new(block.Number);
+            int initialReads = tree.TotalBodyReads;
+            using ResultWrapper<FeeHistoryResults> history = oracle.GetFeeHistory(3, newest, []);
+            Assert.That(tree.TotalBodyReads, Is.EqualTo(initialReads));
+            using ResultWrapper<FeeHistoryResults> upgraded = oracle.GetFeeHistory(3, newest, [25, 50, 75]);
+            Assert.That(tree.TotalBodyReads, Is.EqualTo(initialReads + 1), "only the non-empty block needs a body");
+            using FeeHistoryOracle other = new(tree, NullReceiptStorage.Instance, new TestSpecProvider(Cancun.Instance), new JsonRpcConfig());
+            using ResultWrapper<FeeHistoryResults> expected = other.GetFeeHistory(3, newest, [25, 50, 75]);
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(bodyLoadsBefore, Is.GreaterThan(bodyLoadsInitially), "the first call loads the body");
-                Assert.That(resultWrapper.Data.OldestBlock, Is.EqualTo(block.Number));
-                Assert.That(resultWrapper.Data.GasUsedRatio, Is.EqualTo((double[])[0.5]));
-                Assert.That(blockTree.TotalBodyReads, Is.EqualTo(bodyLoadsBefore), "a cached newest block is not loaded again");
+                Assert.That(history.Data.OldestBlock, Is.Zero);
+                Assert.That(history.Data.Reward, Is.Null);
+                Assert.That(history.Data.BaseFeePerGas, Is.EqualTo(expected.Data.BaseFeePerGas));
+                Assert.That(history.Data.BaseFeePerBlobGas, Is.EqualTo(expected.Data.BaseFeePerBlobGas));
+                Assert.That(history.Data.GasUsedRatio, Is.EqualTo(expected.Data.GasUsedRatio));
+                Assert.That(history.Data.BlobGasUsedRatio, Is.EqualTo(expected.Data.BlobGasUsedRatio));
+                Assert.That(upgraded.Data.Reward, Is.EqualTo(expected.Data.Reward));
+            }
+        }
+
+        [Test]
+        public async Task GetFeeHistory_StoredHeadersRespectMissingBodies([Values] bool newestBodyMissing)
+        {
+            await using IContainer container = new ContainerBuilder().AddModule(new TestNethermindModule()).Build();
+            IBlockTree tree = container.Resolve<IBlockTree>();
+            Block[] chain = new Block[5];
+            for (int i = 0; i < chain.Length; i++)
+            {
+                chain[i] = i == 0 ? Build.A.Block.Genesis.TestObject : Build.A.Block.WithParent(chain[i - 1]).TestObject;
+                AddToMainChain(tree, chain[i]);
+            }
+
+            Block missing = chain[newestBodyMissing ? 3 : 2];
+            container.Resolve<IBlockStore>().Delete(missing.Number, missing.Hash!);
+            using FeeHistoryOracle oracle = GetSubstitutedFeeHistoryOracle(blockTree: tree);
+            using ResultWrapper<FeeHistoryResults> result = oracle.GetFeeHistory(4, new BlockParameter(3UL), []);
+            if (newestBodyMissing)
+            {
+                Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.PrunedHistoryUnavailable));
+            }
+            else
+            {
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(result.Data.OldestBlock, Is.EqualTo(3));
+                    Assert.That(result.Data.GasUsedRatio, Has.Count.EqualTo(1));
+                    Assert.That(result.Data.BaseFeePerGas, Has.Count.EqualTo(2));
+                }
+            }
+        }
+
+        [TestCase(1023UL, 0)]
+        [TestCase(2UL, 1021)]
+        public void GetFeeHistory_OnlyBatchesAncestorsBelowCacheWindow(ulong cacheDistance, int expectedBatchedHeaders)
+        {
+            BodyReadHookBlockTree tree = new(Build.A.BlockTree().OfChainLength(1024).TestObject);
+            using FeeHistoryOracle oracle = new(tree, NullReceiptStorage.Instance, new TestSpecProvider(Cancun.Instance), new JsonRpcConfig(), cacheDistance);
+            oracle.GetFeeHistory(1022, new BlockParameter(1021UL), []).Dispose();
+            int batchedBefore = tree.BatchedHeaderCount;
+            int byHashBefore = tree.HeaderReadsByHash;
+
+            // Block 1022 is missing from the fee cache while its parent is cached.
+            using ResultWrapper<FeeHistoryResults> result = oracle.GetFeeHistory(1024, BlockParameter.Latest, []);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(tree.BatchedHeaderCount - batchedBefore, Is.EqualTo(expectedBatchedHeaders));
+                Assert.That(tree.HeaderReadsByHash - byHashBefore, Is.EqualTo(1), "only block 1022 needs an individual header lookup");
+                Assert.That(result.Data.OldestBlock, Is.Zero);
+                Assert.That(result.Data.GasUsedRatio, Has.Count.EqualTo(1024));
+            }
+        }
+
+        [Test]
+        public async Task GetFeeHistory_ReorgAfterNewestLookup_FollowsOriginalParents()
+        {
+            await using IContainer container = new ContainerBuilder().AddModule(new TestNethermindModule()).Build();
+            BodyReadHookBlockTree tree = new(container.Resolve<IBlockTree>());
+            Block genesis = Build.A.Block.Genesis.TestObject;
+            AddToMainChain(tree, genesis);
+            Block parent = genesis;
+            for (ulong i = 1; i <= 4; i++)
+            {
+                parent = Build.A.Block.WithParent(parent).WithGasLimit(100).WithGasUsed(i).TestObject;
+                AddToMainChain(tree, parent);
+            }
+
+            using FeeHistoryOracle oracle = GetSubstitutedFeeHistoryOracle(blockTree: tree, maxDistFromHead: 0);
+            tree.BeforeStoreRead = number =>
+            {
+                Assert.That(number, Is.EqualTo(3));
+                tree.BeforeStoreRead = null;
+                Block forkParent = genesis;
+                for (int i = 1; i <= 4; i++)
+                {
+                    forkParent = Build.A.Block.WithParent(forkParent).WithGasLimit(100).WithGasUsed(50).TestObject;
+                    AddToMainChain(tree, forkParent);
+                }
+            };
+
+            using ResultWrapper<FeeHistoryResults> result = oracle.GetFeeHistory(3, new BlockParameter(3UL), []);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(tree.BeforeStoreRead, Is.Null);
+                Assert.That(tree.BatchedHeaderCount, Is.EqualTo(2));
+                Assert.That(result.Data.GasUsedRatio, Is.EqualTo((double[])[0.01, 0.02, 0.03]));
             }
         }
 
@@ -516,11 +608,11 @@ namespace Nethermind.JsonRpc.Test.Modules
 
             ulong oldestBlock = newestBlock - blockCount + 1;
             // Building the chain reads blocks too.
-            int readsBefore = chain.LookupHooks.BodyReads(oldestBlock);
+            int readsBefore = chain.LookupHooks.StoreReads(oldestBlock);
             await using PausedRequest uncached = chain.PauseUncachedRequest(feeHistoryOracle, blockCount, newestBlock, cancellationToken);
 
             Assert.That(() => feeHistoryOracle.GetFeeHistory(blockCount, new BlockParameter(newestBlock), []), Throws.TypeOf<LimitExceededException>());
-            Assert.That(chain.LookupHooks.BodyReads(oldestBlock), Is.EqualTo(readsBefore + 1), "the rejected request must not read the block");
+            Assert.That(chain.LookupHooks.StoreReads(oldestBlock), Is.EqualTo(readsBefore + 1), "the rejected request must not read the block");
             using (ResultWrapper<FeeHistoryResults> cached = feeHistoryOracle.GetFeeHistory(1, head, []))
             {
                 Assert.That(cached.Data.OldestBlock, Is.EqualTo(head.BlockNumber));
@@ -532,7 +624,7 @@ namespace Nethermind.JsonRpc.Test.Modules
             {
                 Assert.That(uncachedResult.Data.OldestBlock, Is.EqualTo(oldestBlock));
                 Assert.That(afterSlotReleased.Data.OldestBlock, Is.EqualTo(oldestBlock));
-                Assert.That(chain.LookupHooks.BodyReads(oldestBlock), Is.EqualTo(readsBefore + 2), "the block is not cached, so the last request read it with the released slot");
+                Assert.That(chain.LookupHooks.StoreReads(oldestBlock), Is.EqualTo(readsBefore + 2), "the block is not cached, so the last request read it with the released slot");
             }
         }
 
@@ -574,9 +666,9 @@ namespace Nethermind.JsonRpc.Test.Modules
             BlockParameter head = new(headNumber);
             // Caches the head without its rewards, as processing a new head does.
             feeHistoryOracle.GetFeeHistory(1, head, []).Dispose();
-            int readsBefore = chain.LookupHooks.BodyReads(headNumber);
+            int readsBefore = chain.LookupHooks.StoreReads(headNumber);
 
-            using BodyReadPause pause = chain.LookupHooks.PauseFirstBodyRead(headNumber, cancellationToken);
+            using BodyReadPause pause = chain.LookupHooks.PauseFirstStoreRead(headNumber, cancellationToken);
             Task<ResultWrapper<FeeHistoryResults>> first = Task.Run(() => feeHistoryOracle.GetFeeHistory(1, head, [50]), cancellationToken);
             pause.WaitUntilReading();
 
@@ -597,7 +689,7 @@ namespace Nethermind.JsonRpc.Test.Modules
             // The second request either waits for the first one's read or reads the body itself.
             while (second.IsAlive
                    && (second.ThreadState & ThreadState.WaitSleepJoin) == 0
-                   && chain.LookupHooks.BodyReads(headNumber) == readsBefore + 1)
+                   && chain.LookupHooks.StoreReads(headNumber) == readsBefore + 1)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 Thread.Yield();
@@ -611,7 +703,7 @@ namespace Nethermind.JsonRpc.Test.Modules
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(chain.LookupHooks.BodyReads(headNumber), Is.EqualTo(readsBefore + 1), "the rewards of a cached block are read once");
+                Assert.That(chain.LookupHooks.StoreReads(headNumber), Is.EqualTo(readsBefore + 1), "the rewards of a cached block are read once");
                 Assert.That(secondResultWrapper.Data.Reward![0], Is.EqualTo(firstResult.Data.Reward![0]));
             }
         }
@@ -635,7 +727,7 @@ namespace Nethermind.JsonRpc.Test.Modules
             using FeeHistoryTestBlockchain chain = await FeeHistoryTestBlockchain.Create(blockCount: 5);
             using FeeHistoryOracle feeHistoryOracle = chain.CreateOracle(new JsonRpcConfig { FeeHistoryMaxConcurrentRequests = 1 }, maxDistanceFromHead: 0);
             await using PausedRequest uncached = chain.PauseUncachedRequest(feeHistoryOracle, 1, 2, cancellationToken);
-            int readsBefore = chain.LookupHooks.BodyReads(3);
+            int readsBefore = chain.LookupHooks.StoreReads(3);
             // The header lookup misses, as just before the block is added, while a body lookup would find the block.
             chain.LookupHooks.MissingHeaderOnce = 3;
 
@@ -644,7 +736,7 @@ namespace Nethermind.JsonRpc.Test.Modules
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(resultWrapper.ErrorCode, Is.EqualTo(ErrorCodes.ResourceNotFound));
-                Assert.That(chain.LookupHooks.BodyReads(3), Is.EqualTo(readsBefore), "a block whose header is not found is not read");
+                Assert.That(chain.LookupHooks.StoreReads(3), Is.EqualTo(readsBefore), "a block whose header is not found is not read");
             }
         }
 
@@ -688,7 +780,7 @@ namespace Nethermind.JsonRpc.Test.Modules
         {
             using FeeHistoryTestBlockchain chain = await FeeHistoryTestBlockchain.Create(blockCount: 5);
             using FeeHistoryOracle feeHistoryOracle = chain.CreateOracle(new JsonRpcConfig { FeeHistoryMaxConcurrentRequests = 1 }, maxDistanceFromHead: 0);
-            chain.LookupHooks.BeforeBodyRead = blockNumber =>
+            chain.LookupHooks.BeforeStoreRead = blockNumber =>
             {
                 if (blockNumber == 3) throw new InvalidOperationException("Database read failed");
             };
@@ -1089,9 +1181,9 @@ namespace Nethermind.JsonRpc.Test.Modules
         /// <returns>Whether a request for the block reads it from the tree, which it does once the block is not cached.</returns>
         private static bool IsReadFromTree(FeeHistoryOracle oracle, BodyReadHookBlockTree blockTree, ulong blockNumber)
         {
-            int readsBefore = blockTree.BodyReads(blockNumber);
+            int readsBefore = blockTree.StoreReads(blockNumber);
             oracle.GetFeeHistory(1, new BlockParameter(blockNumber), []).Dispose();
-            return blockTree.BodyReads(blockNumber) > readsBefore;
+            return blockTree.StoreReads(blockNumber) > readsBefore;
         }
 
         private static FeeHistoryOracle GetSubstitutedFeeHistoryOracle(
@@ -1144,29 +1236,47 @@ namespace Nethermind.JsonRpc.Test.Modules
                 new(BlockTree, ReceiptStorage, SpecProvider, jsonRpcConfig, maxDistanceFromHead);
 
             /// <summary>
-            /// Runs a request without reward percentiles in the background and returns once it reads the body of its oldest
+            /// Runs a request without reward percentiles in the background and returns once it checks for the body of its oldest
             /// block, which it then waits on, holding its slot, until released.
             /// </summary>
             public PausedRequest PauseUncachedRequest(FeeHistoryOracle oracle, ulong blockCount, ulong newestBlock, CancellationToken cancellationToken)
             {
-                BodyReadPause pause = LookupHooks.PauseFirstBodyRead(newestBlock - blockCount + 1, cancellationToken);
+                BodyReadPause pause = LookupHooks.PauseFirstStoreRead(newestBlock - blockCount + 1, cancellationToken);
                 Task<ResultWrapper<FeeHistoryResults>> request = Task.Run(() => oracle.GetFeeHistory(blockCount, new BlockParameter(newestBlock), []), cancellationToken);
                 pause.WaitUntilReading();
                 return new PausedRequest(pause, request);
             }
         }
 
-        /// <summary>Counts block body reads per block number and runs <see cref="BeforeBodyRead"/> before each one.</summary>
-        private sealed class BodyReadHookBlockTree(IBlockTree inner) : BlockTreeTestDouble(inner)
+        /// <summary>Counts body lookups and existence checks and can pause a request during either read.</summary>
+        private sealed class BodyReadHookBlockTree(IBlockTree inner) : BlockTreeTestDouble(inner), IBlockFinder
         {
-            private readonly ConcurrentDictionary<ulong, int> _bodyReads = new();
+            private readonly ConcurrentDictionary<ulong, int> _storeReads = new();
             private int _totalBodyReads;
+            private int _batchedHeaderCount;
+            private int _headerReadsByHash;
 
-            public Action<ulong>? BeforeBodyRead { get; set; }
+            public Action<ulong>? BeforeStoreRead { get; set; }
 
-            public int BodyReads(ulong blockNumber) => _bodyReads.GetValueOrDefault(blockNumber);
+            public int StoreReads(ulong blockNumber) => _storeReads.GetValueOrDefault(blockNumber);
 
             public int TotalBodyReads => Volatile.Read(ref _totalBodyReads);
+
+            public int BatchedHeaderCount => Volatile.Read(ref _batchedHeaderCount);
+
+            public int HeaderReadsByHash => Volatile.Read(ref _headerReadsByHash);
+
+            public override BlockHeader? FindHeader(Hash256 blockHash, BlockTreeLookupOptions options, ulong? blockNumber = null)
+            {
+                Interlocked.Increment(ref _headerReadsByHash);
+                return base.FindHeader(blockHash, options, blockNumber);
+            }
+
+            public void FindCanonicalHeadersIfBloomMatches(ulong firstBlockNumber, Func<ReadOnlySpan<byte>, bool> bloomMatches, Memory<BlockHeader?> headers, Memory<bool> found)
+            {
+                Interlocked.Add(ref _batchedHeaderCount, headers.Length);
+                Inner!.FindCanonicalHeadersIfBloomMatches(firstBlockNumber, bloomMatches, headers, found);
+            }
 
             /// <summary>The next header lookup of this block number finds nothing.</summary>
             public ulong? MissingHeaderOnce { get; set; }
@@ -1182,11 +1292,11 @@ namespace Nethermind.JsonRpc.Test.Modules
                 return base.FindHeader(blockNumber, options);
             }
 
-            /// <summary>Holds the next read of <paramref name="blockNumber"/>'s body until the pause is released.</summary>
-            public BodyReadPause PauseFirstBodyRead(ulong blockNumber, CancellationToken cancellationToken)
+            /// <summary>Holds the next store read at <paramref name="blockNumber"/> until the pause is released.</summary>
+            public BodyReadPause PauseFirstStoreRead(ulong blockNumber, CancellationToken cancellationToken)
             {
                 BodyReadPause pause = new(cancellationToken);
-                BeforeBodyRead = number =>
+                BeforeStoreRead = number =>
                 {
                     if (number == blockNumber) pause.HoldFirst();
                 };
@@ -1206,11 +1316,22 @@ namespace Nethermind.JsonRpc.Test.Modules
                 return base.FindBlock(blockNumber, options);
             }
 
+            public override bool HasBlock(ulong blockNumber, Hash256 blockHash)
+            {
+                OnStoreRead(blockNumber);
+                return base.HasBlock(blockNumber, blockHash);
+            }
+
             private void OnBodyRead(ulong blockNumber)
             {
                 Interlocked.Increment(ref _totalBodyReads);
-                _bodyReads.AddOrUpdate(blockNumber, 1, static (_, reads) => reads + 1);
-                BeforeBodyRead?.Invoke(blockNumber);
+                OnStoreRead(blockNumber);
+            }
+
+            private void OnStoreRead(ulong blockNumber)
+            {
+                _storeReads.AddOrUpdate(blockNumber, 1, static (_, reads) => reads + 1);
+                BeforeStoreRead?.Invoke(blockNumber);
             }
         }
 

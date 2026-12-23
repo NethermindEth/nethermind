@@ -2,6 +2,7 @@
 
   <PropertyGroup>
     <IsAotCompatible>true</IsAotCompatible>
+    <Nullable>enable</Nullable>
   </PropertyGroup>
 
   <ItemGroup>

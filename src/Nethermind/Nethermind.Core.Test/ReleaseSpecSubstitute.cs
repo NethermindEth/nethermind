@@ -22,7 +22,7 @@ public static class ReleaseSpecSubstitute
         sub.IsPrecompile(Arg.Any<Address>()).Returns(call =>
         {
             Address address = (Address)call[0];
-            return address.CouldBePrecompile() && sub.Precompiles.Contains(address);
+            return address.CouldBePrecompile() && sub.Precompiles?.Contains(address) == true;
         });
         return sub;
     }

@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Abstractions;
 using System.Linq;
+using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
@@ -129,6 +130,48 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
         }
     }
 
+    public enum InMemoryReceiptRemoval { ByBlock, ByHash, ByRange }
+
+    [Test]
+    public void InMemoryReceiptStorage_RemovingReceipts_DropsOnlyTransactionIndexEntriesOfThatBlock([Values] InMemoryReceiptRemoval removal)
+    {
+        InMemoryReceiptStorage storage = new();
+        Transaction transaction = Build.A.Transaction.SignedAndResolved().TestObject;
+        Block orphan = InsertBlockWithTransaction(1);
+        Block canonical = InsertBlockWithTransaction(2);
+
+        Remove(orphan);
+        Assert.That(storage.FindBlockHash(transaction.Hash!), Is.EqualTo(canonical.Hash), "the canonical block owns the entry");
+
+        // Replaces the receipt objects without indexing them.
+        storage.Insert(canonical, [Build.A.Receipt.WithTransactionHash(transaction.Hash).TestObject], ensureCanonical: false);
+        Remove(canonical);
+        Assert.That(storage.FindBlockHash(transaction.Hash!), Is.Null);
+
+        Block InsertBlockWithTransaction(ulong number)
+        {
+            Block block = Build.A.Block.WithNumber(number).WithTransactions(transaction).TestObject;
+            storage.Insert(block, [Build.A.Receipt.WithTransactionHash(transaction.Hash).TestObject]);
+            return block;
+        }
+
+        void Remove(Block block)
+        {
+            switch (removal)
+            {
+                case InMemoryReceiptRemoval.ByBlock:
+                    storage.RemoveReceipts(block);
+                    break;
+                case InMemoryReceiptRemoval.ByHash:
+                    storage.RemoveReceipts(block.Number, block.Hash!);
+                    break;
+                case InMemoryReceiptRemoval.ByRange:
+                    storage.RemoveReceiptsRange(block.Number, block.Number + 1);
+                    break;
+            }
+        }
+    }
+
     [Test]
     public void RemoveReceiptsRanges_TakesEveryRangeAndKeepsTheHeightsBetween()
     {
@@ -225,6 +268,34 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
                 "CompactTxIndex=false stores the block hash, and this one names a block below the boundary - the only mechanism that reclaims it");
             Assert.That(txIndex.Get(TestItem.KeccakB), Is.Not.Null);
             Assert.That(removed, Is.EqualTo(1));
+        }
+    }
+
+    [Test]
+    public void SweepTransactionIndex_drops_a_warmed_location()
+    {
+        _receiptConfig.TxLookupLimit = 10ul;
+        CreateStorage();
+        (Block block, TxReceipt[] receipts) = InsertBlock();
+        _blockTree.FindBestSuggestedHeader().Returns(block.Header);
+        _blockTree.BlockAddedToMain += Raise.EventWith(new BlockReplacementEventArgs(block));
+        Hash256 txHash = receipts[0].TxHash!;
+
+        Assert.That(_storage.FindBlockHash(txHash), Is.EqualTo(block.Hash));
+
+        byte[]? cursor = _storage.SweepTransactionIndex(
+            retainedFromBlock: 10,
+            resumeFrom: null,
+            maxEntries: 2,
+            isHeightRetained: null,
+            CancellationToken.None,
+            out int removed);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(cursor, Is.Null);
+            Assert.That(removed, Is.EqualTo(1));
+            Assert.That(_storage.FindBlockHash(txHash), Is.Null);
         }
     }
 
@@ -351,7 +422,7 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
     }
 
     [Test]
-    public void Prefetch_reads_the_receipts_and_bodies_of_the_blocks([Values] bool legacyHashKeys)
+    public void Prefetch_reads_the_receipts_and_bodies_of_the_blocks([Values] bool legacyHashKeys, [Values(null, true, false)] bool? prefetchBodies)
     {
         using PrefetchingTestDb receiptsBlocksDb = new();
         if (legacyHashKeys) receiptsBlocksDb.Set(Keccak.Zero, [1]);
@@ -361,14 +432,52 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
         PersistentReceiptStorage storage = new(receiptsDb, _specProvider, _receiptsRecovery, _blockTree, new BlockStore(blocksDb), _receiptConfig, _decoder, logManager: _logManager);
         Block block = Build.A.Block.WithNumber(3).TestObject;
         byte[] key = Bytes.Concat(block.Number.ToBigEndianByteArray(), block.Hash!.BytesToArray());
+        (ulong Number, ValueHash256 Hash)[] blocks = [(block.Number, block.Hash!.ValueHash256)];
 
-        storage.Prefetch(new[] { (block.Number, block.Hash!.ValueHash256) });
+        if (prefetchBodies is { } flag)
+        {
+            storage.Prefetch(blocks, flag);
+        }
+        else
+        {
+            storage.Prefetch(blocks);
+        }
 
+        bool expectsBodies = prefetchBodies ?? true;
         using (Assert.EnterMultipleScope())
         {
             Assert.That(receiptsBlocksDb.Prefetches, legacyHashKeys ? Is.Empty : Is.EqualTo(new[] { new[] { key } }));
-            Assert.That(blocksDb.Prefetches, Is.EqualTo(new[] { new[] { key } }));
+            Assert.That(blocksDb.Prefetches, expectsBodies ? Is.EqualTo(new[] { new[] { key } }) : Is.Empty);
         }
+    }
+
+    [Test]
+    public void Prefetch_overload_dispatches_to_single_argument_override([Values] bool prefetchBodies)
+    {
+        LegacyPrefetchReceiptFinder legacyFinder = new();
+        IReceiptFinder finder = legacyFinder;
+        (ulong Number, ValueHash256 Hash)[] blocks = [(3UL, TestItem.KeccakA.ValueHash256)];
+
+        finder.Prefetch(blocks, prefetchBodies);
+
+        Assert.That(legacyFinder.PrefetchedBlocks, Is.EqualTo(blocks));
+    }
+
+    private sealed class LegacyPrefetchReceiptFinder : IReceiptFinder
+    {
+        public (ulong Number, ValueHash256 Hash)[]? PrefetchedBlocks { get; private set; }
+
+        public Hash256? FindBlockHash(Hash256 txHash) => null;
+        public TxReceipt[] Get(Block block, bool recover = true, bool recoverSender = true) => [];
+        public TxReceipt[] Get(Hash256 blockHash, bool recover = true) => [];
+        public bool CanGetReceiptsByHash(ulong blockNumber) => true;
+        public bool TryGetReceiptsIterator(ulong blockNumber, Hash256 blockHash, out ReceiptsIterator iterator)
+        {
+            iterator = default;
+            return false;
+        }
+
+        public void Prefetch(ReadOnlySpan<(ulong Number, ValueHash256 Hash)> blocks) => PrefetchedBlocks = blocks.ToArray();
     }
 
     [Test]
@@ -572,6 +681,24 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
     }
 
     [Test]
+    public void FindBlockHash_does_not_read_receipts_to_fill_the_location_cache()
+    {
+        (PersistentReceiptStorage storage, IndexReadDb blocks) = CreateStorageWithTrackedBlocks();
+        Block block = Build.A.Block.WithNumber(1).WithReceiptsRoot(TestItem.KeccakA)
+            .WithTransactions(Build.A.Transaction.SignedAndResolved().TestObject).TestObject;
+        Hash256 txHash = block.Transactions[0].Hash!;
+        _blockTree.FindHeader(block.Hash!, Arg.Any<BlockTreeLookupOptions>()).Returns(block.Header);
+        _receiptsDb.GetColumnDb(ReceiptsColumns.Transactions).Set(txHash, block.Hash!.BytesToArray());
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(storage.FindBlockHash(txHash), Is.EqualTo(block.Hash));
+            Assert.That(blocks.SpanReads, Is.Zero);
+            Assert.That(blocks.ArrayReads, Is.Zero);
+        }
+    }
+
+    [Test]
     public void FindBlockHash_missing_index_preserves_the_obsolete_receipt_fallback([Values] bool legacyReceipt)
     {
         IndexReadDb index = new();
@@ -701,7 +828,7 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
     }
 
     [Test]
-    public async Task FindBlockHash_pending_index_precedes_the_db_read([Values] bool compactIndex)
+    public async Task FindBlockHash_pending_index_precedes_the_cached_location_and_db_read([Values] bool compactIndex)
     {
         _receiptConfig.CompactTxIndex = compactIndex;
         IndexReadDb index = new() { SpanFailure = new IOException("must not read the index") };
@@ -710,15 +837,168 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
         PersistentReceiptStorage storage = CreateStorageWithIndex(index, writer, barrier);
         (Block block, TxReceipt[] _) = PrepareBlock();
         _blockTree.BlockAddedToMain += Raise.EventWith(new BlockReplacementEventArgs(block));
+        writer.Drain();
         Hash256 hash = block.Transactions[0].Hash!;
-        Assert.That(storage.FindBlockHash(hash), Is.EqualTo(block.Hash));
-        _blockTree.FindBlockHash(block.Number).Returns(TestItem.KeccakC);
-        Assert.That(storage.FindBlockHash(hash), Is.EqualTo(compactIndex ? TestItem.KeccakC : block.Hash));
+        Hash256 oldCanonicalHash = block.Hash!;
+        Assert.That(storage.FindBlockHash(hash), Is.EqualTo(oldCanonicalHash));
+
+        // Keep the old cached height canonical while a different-height location is still pending.
+        Block pendingBlock = Build.A.Block
+            .WithNumber(block.Number + 1)
+            .WithTransactions(block.Transactions)
+            .WithReceiptsRoot(TestItem.KeccakB)
+            .TestObject;
+        PrepareBlock(pendingBlock);
+        _blockTree.BlockAddedToMain += Raise.EventWith(new BlockReplacementEventArgs(pendingBlock));
+        Assert.That(storage.FindBlockHash(hash), Is.EqualTo(pendingBlock.Hash));
         using (Assert.EnterMultipleScope())
         {
             Assert.That(index.SpanReads, Is.Zero);
             Assert.That(index.Releases, Is.Zero);
             Assert.That(index.ArrayReads, Is.Zero);
+        }
+    }
+
+    [Test]
+    public async Task FindBlockHash_serves_a_processed_block_without_reading_the_index([Values] bool compactIndex)
+    {
+        _receiptConfig.CompactTxIndex = compactIndex;
+        // The index written lands outside the one read, which stays empty, so a hit can only come from the cache.
+        IndexReadDb index = new();
+        StatePersistenceBarrier barrier = new();
+        await using DeferredBlockDataWriter writer = DeferredWriteTestHelpers.ManualWriter(barrier);
+        PersistentReceiptStorage storage = CreateStorageWithIndex(index, writer, barrier);
+        (Block block, TxReceipt[] _) = PrepareBlock();
+        _blockTree.BlockAddedToMain += Raise.EventWith(new BlockReplacementEventArgs(block));
+        writer.Drain();
+        Hash256 hash = block.Transactions[0].Hash!;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(storage.FindBlockHash(hash), Is.EqualTo(block.Hash));
+            Assert.That(index.SpanReads, Is.Zero);
+        }
+
+        _blockTree.FindBlockHash(block.Number).Returns(TestItem.KeccakC);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(storage.FindBlockHash(hash), Is.Null, "a block no longer canonical is left to the index");
+            Assert.That(index.SpanReads, Is.EqualTo(1));
+        }
+    }
+
+    [Test]
+    public void FindBlockHash_does_not_serve_a_synchronously_warmed_location_after_receipt_removal()
+    {
+        (Block block, TxReceipt[] _) = PrepareBlock();
+        _blockTree.FindBestSuggestedHeader().Returns(block.Header);
+        _blockTree.BlockAddedToMain += Raise.EventWith(new BlockReplacementEventArgs(block));
+
+        _storage.RemoveReceipts(block);
+
+        Assert.That(_storage.FindBlockHash(block.Transactions[0].Hash!), Is.Null);
+    }
+
+    [Test]
+    public void Migration_index_deletion_drops_a_warmed_location_but_keeps_receipts()
+    {
+        _receiptConfig.TxLookupLimit = 10ul;
+        CreateStorage();
+        (Block block, TxReceipt[] receipts) = InsertBlock();
+        _blockTree.FindBestSuggestedHeader().Returns(block.Header);
+        _blockTree.BlockAddedToMain += Raise.EventWith(new BlockReplacementEventArgs(block));
+        Hash256 transactionHash = receipts[0].TxHash!;
+
+        Hash256? warmedBlockHash = _storage.FindBlockHash(transactionHash);
+        bool indexDeleted = ((IReceiptMigrationStore)_storage).TryDeleteTransactionIndexForMigration([transactionHash]);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(warmedBlockHash, Is.EqualTo(block.Hash));
+            Assert.That(indexDeleted, Is.True);
+            Assert.That(_storage.FindBlockHash(transactionHash), Is.Null);
+            Assert.That(_storage.HasBlock(block.Number, block.Hash!), Is.True);
+            Assert.That(_storage.Get(block), Is.Not.Empty);
+        }
+    }
+
+    [Test]
+    public void FindBlockHash_does_not_cache_the_location_it_read()
+    {
+        (Block block, TxReceipt[] _) = InsertBlock();
+        Hash256 hash = block.Transactions[0].Hash!;
+        IDb transactions = _receiptsDb.GetColumnDb(ReceiptsColumns.Transactions);
+        byte[] entry = transactions[hash.Bytes]!;
+
+        Assert.That(_storage.FindBlockHash(hash), Is.EqualTo(block.Hash));
+        transactions.Remove(hash.Bytes);
+        Assert.That(_storage.FindBlockHash(hash), Is.Null, "the removed index entry is not served from a stale cache");
+
+        transactions[hash.Bytes] = entry;
+        _storage.RemoveReceipts(block);
+        Assert.That(_storage.FindBlockHash(hash), Is.Null);
+    }
+
+    [Test]
+    public void FindBlockHash_reads_the_index_again_once_the_cached_block_is_not_canonical([Values] bool compactIndex)
+    {
+        _receiptConfig.CompactTxIndex = compactIndex;
+        IndexReadDb index = new();
+        PersistentReceiptStorage storage = CreateStorageWithIndex(index);
+        (Block block, TxReceipt[] _) = PrepareBlock();
+        _blockTree.BlockAddedToMain += Raise.EventWith(new BlockReplacementEventArgs(block));
+        Hash256 hash = block.Transactions[0].Hash!;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(storage.FindBlockHash(hash), Is.EqualTo(block.Hash));
+            Assert.That(index.SpanReads, Is.Zero);
+        }
+
+        _blockTree.FindBlockHash(block.Number).Returns(TestItem.KeccakC);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(storage.FindBlockHash(hash), Is.EqualTo(compactIndex ? TestItem.KeccakC : block.Hash));
+            Assert.That(index.SpanReads, Is.EqualTo(1));
+        }
+    }
+
+    [Test]
+    public void FindBlockHash_does_not_cache_a_block_that_does_not_hold_the_transaction()
+    {
+        (Block block, TxReceipt[] _) = InsertBlock();
+        Hash256 hash = block.Transactions[0].Hash!;
+        IDb transactions = _receiptsDb.GetColumnDb(ReceiptsColumns.Transactions);
+        // A number entry left by a reorganisation names the block now canonical at that height.
+        Block other = Build.A.Block.WithNumber(block.Number).WithReceiptsRoot(TestItem.KeccakA).WithExtraData([1])
+            .WithTransactions(Build.A.Transaction.WithNonce(5).SignedAndResolved().TestObject).TestObject;
+        InsertBlock(other);
+        transactions[hash.Bytes] = Rlp.Encode(block.Number);
+
+        Assert.That(_storage.FindBlockHash(hash), Is.EqualTo(other.Hash));
+        transactions.Remove(hash.Bytes);
+        Assert.That(_storage.FindBlockHash(hash), Is.Null);
+    }
+
+    [Test]
+    public void Receipts_cache_holds_the_configured_number_of_blocks()
+    {
+        _receiptConfig.ReceiptsCacheSize = 2;
+        CreateStorage();
+        Block[] blocks = new Block[3];
+        for (int i = 0; i < blocks.Length; i++)
+        {
+            (blocks[i], _) = InsertBlock(Build.A.Block.WithNumber((ulong)i + 1).WithReceiptsRoot(TestItem.KeccakA)
+                .WithTransactions(Build.A.Transaction.WithNonce((ulong)i).SignedAndResolved().TestObject).TestObject);
+        }
+
+        // Only the cached blocks are still served once the stored receipts are gone.
+        foreach (Block block in blocks) _receiptsDb.GetColumnDb(ReceiptsColumns.Blocks).Remove(StoredReceiptsKey(block));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_storage.Get(blocks[0]), Is.Empty);
+            Assert.That(_storage.Get(blocks[1]), Has.Length.EqualTo(1));
+            Assert.That(_storage.Get(blocks[2]), Has.Length.EqualTo(1));
         }
     }
 
@@ -1215,13 +1495,19 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
         Assert.That(owner.DisposeCount, Is.EqualTo(1));
     }
 
-    private sealed class RecoveryMemory(byte[] bytes) : MemoryManager<byte>
+    private sealed class RecoveryMemory(byte[] bytes, Action? disposed = null) : MemoryManager<byte>
     {
-        public int DisposeCount { get; private set; }
+        private int _disposeCount;
+
+        public int DisposeCount => Volatile.Read(ref _disposeCount);
         public override Span<byte> GetSpan() => bytes;
         public override MemoryHandle Pin(int elementIndex = 0) => throw new NotSupportedException();
         public override void Unpin() { }
-        protected override void Dispose(bool disposing) => DisposeCount++;
+        protected override void Dispose(bool disposing)
+        {
+            Interlocked.Increment(ref _disposeCount);
+            disposed?.Invoke();
+        }
     }
 
     [Test]
@@ -1285,7 +1571,6 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
             Type = TxType.FrameTx,
             SenderAddress = TestItem.AddressA,
             Frames = [new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: 100_000, default, default)],
-            FrameSignatures = [],
         };
         frameTx.Hash = frameTx.CalculateHash();
         Block block = Build.A.Block.WithNumber(1).WithReceiptsRoot(TestItem.KeccakA)
@@ -1904,7 +2189,6 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
     public void When_NewHeadBlock_ClearOldTxIndex_And_KeepsReceipts()
     {
         _receiptConfig.TxLookupLimit = 1000ul;
-        CreateStorage();
         (Block block, TxReceipt[] receipts) = InsertBlock();
 
         Span<byte> txHashBytes = receipts[0].TxHash!.Bytes;
@@ -1917,6 +2201,10 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
             Assert.That(_receiptsDb.GetColumnDb(ReceiptsColumns.Transactions)[txHashBytes], Is.Not.Null);
         }
 
+        _blockTree.FindBestSuggestedHeader().Returns(block.Header);
+        _blockTree.BlockAddedToMain += Raise.EventWith(new BlockReplacementEventArgs(block));
+        Assert.That(_storage.FindBlockHash(receipts[0].TxHash!), Is.EqualTo(block.Hash));
+
         Block newHead = Build.A.Block.WithNumber(_receiptConfig.TxLookupLimit.Value + 1ul).TestObject;
         _blockTree.FindBestSuggestedHeader().Returns(newHead.Header);
         _blockTree.BlockAddedToMain += Raise.EventWith(new BlockReplacementEventArgs(newHead));
@@ -1926,7 +2214,115 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
             () => _receiptsDb.GetColumnDb(ReceiptsColumns.Transactions)[receipts[0].TxHash!.Bytes],
             Is.Null.After(10000, 50)
             );
-        Assert.That(_storage.HasBlock(receipts[0].BlockNumber, receipts[0].BlockHash!));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_storage.FindBlockHash(receipts[0].TxHash!), Is.Null);
+            Assert.That(_storage.HasBlock(receipts[0].BlockNumber, receipts[0].BlockHash!));
+        }
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public async Task PruneOldTxIndex_acquires_and_releases_the_recovery_lease_under_the_write_lock()
+    {
+        _receiptConfig.CompactTxIndex = false;
+        _receiptConfig.TxLookupLimit = 1ul;
+
+        Transaction oldTransaction = Build.A.Transaction.SignedAndResolved().TestObject;
+        Block oldBlock = Build.A.Block.WithNumber(1).WithTransactions(oldTransaction).TestObject;
+        Lock writeLock = (Lock)typeof(PersistentReceiptStorage)
+            .GetField("_writeLock", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(_storage)!;
+        TaskCompletionSource recoveryLeaseDisposed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int leaseAcquiredUnderWriteLock = 0;
+        int leaseDisposedUnderWriteLock = 0;
+        RecoveryMemory owner = new(TxDecoder.Instance.Encode(oldTransaction), () =>
+        {
+            Interlocked.Exchange(ref leaseDisposedUnderWriteLock, writeLock.IsHeldByCurrentThread ? 1 : 0);
+            recoveryLeaseDisposed.TrySetResult();
+        });
+        ReceiptRecoveryBlock recoveryBlock = new(owner, oldBlock.Header, owner.Memory, 1);
+        _blockTree.FindBlockHash(oldBlock.Number).Returns(oldBlock.Hash);
+        _blockStore.GetReceiptRecoveryBlock(oldBlock.Number, oldBlock.Hash!).Returns(_ =>
+        {
+            Interlocked.Exchange(ref leaseAcquiredUnderWriteLock, writeLock.IsHeldByCurrentThread ? 1 : 0);
+            return recoveryBlock;
+        });
+
+        _blockTree.BlockAddedToMain += Raise.EventWith(new BlockReplacementEventArgs(Build.A.Block.WithNumber(2).TestObject));
+        await recoveryLeaseDisposed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(leaseAcquiredUnderWriteLock, Is.EqualTo(1), "the lease must be acquired under the shared write lock");
+            Assert.That(leaseDisposedUnderWriteLock, Is.EqualTo(1), "the lease must be disposed under the shared write lock");
+            Assert.That(owner.DisposeCount, Is.EqualTo(1), "the lease must be disposed once after pruning");
+        }
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public async Task BlockAddedToMain_does_not_wait_for_a_blocked_sweep_commit()
+    {
+        _receiptConfig.CompactTxIndex = false;
+        _receiptConfig.TxLookupLimit = 1ul;
+        const int staleEntries = 4096;
+        using ManualResetEventSlim sweepEntered = new(false);
+        using ManualResetEventSlim releaseSweep = new(false);
+        BlockingSweepDb transactionDb = new(sweepEntered, releaseSweep);
+        _receiptsDb.SetColumnDb(ReceiptsColumns.Transactions, transactionDb);
+        CreateStorage();
+
+        Block original = Build.A.Block
+            .WithNumber(1)
+            .WithTransactions(Build.A.Transaction.SignedAndResolved().TestObject)
+            .WithReceiptsRoot(TestItem.KeccakA)
+            .TestObject;
+        PrepareBlock(original);
+        _blockTree.FindBestSuggestedHeader().Returns(original.Header);
+        _blockTree.BlockAddedToMain += Raise.EventWith(new BlockReplacementEventArgs(original));
+        Hash256 txHash = original.Transactions[0].Hash!;
+        Assert.That(_storage.FindBlockHash(txHash), Is.EqualTo(original.Hash));
+        _blockTree.FindHeader(original.Hash!, Arg.Any<BlockTreeLookupOptions>(), Arg.Any<ulong?>()).Returns(original.Header);
+
+        Block stale = Build.A.Block.WithNumber(5).TestObject;
+        _blockTree.FindHeader(stale.Hash!, Arg.Any<BlockTreeLookupOptions>(), Arg.Any<ulong?>()).Returns(stale.Header);
+        for (int i = 0; i < staleEntries; i++)
+        {
+            transactionDb.Set(Keccak.Compute(i.ToBigEndianByteArray()), stale.Hash!.BytesToArray());
+        }
+
+        transactionDb.PauseNextWrite();
+        _blockTree.Head.Returns(Build.A.Block.WithNumber(20).TestObject);
+        Task sweep = Task.Run(() => _storage.SweepTransactionIndex(20, null, staleEntries + 1, static height => height == 1, CancellationToken.None, out _));
+        Task? foreground = null;
+        try
+        {
+            Assert.That(sweepEntered.Wait(TimeSpan.FromSeconds(10)), Is.True, "the sweep must hold the shared write lock");
+
+            Block replacement = Build.A.Block
+                .WithNumber(original.Number)
+                .WithTransactions(original.Transactions)
+                .WithReceiptsRoot(TestItem.KeccakB)
+                .WithExtraData([1])
+                .TestObject;
+            PrepareBlock(replacement);
+            _blockTree.FindBestSuggestedHeader().Returns(replacement.Header);
+            // Keep the old canonical answer until after the event: without generation invalidation, this would
+            // make the stale warmed location win over the foreground index write.
+            _blockTree.FindBlockHash(original.Number).Returns(original.Hash);
+
+            foreground = Task.Run(() => _blockTree.BlockAddedToMain += Raise.EventWith(new BlockReplacementEventArgs(replacement, original)));
+            Task completed = await Task.WhenAny(foreground, Task.Delay(TimeSpan.FromSeconds(3)));
+            Assert.That(completed, Is.SameAs(foreground), "foreground canonical progress must not wait for the sweep");
+            await foreground;
+
+            Assert.That(_storage.FindBlockHash(txHash), Is.EqualTo(replacement.Hash));
+        }
+        finally
+        {
+            releaseSweep.Set();
+            await sweep;
+            if (foreground is not null) await foreground;
+        }
     }
 
     [TestCase(false, 5ul, TestName = "Insert tracks the lowest inserted block")]
@@ -2014,6 +2410,45 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
         }
 
         Assert.That(_storage.MigratedBlockNumber, Is.EqualTo(3ul));
+    }
+
+    [Test]
+    public void Insert_batch_invalidates_location_after_an_intervening_canonical_write()
+    {
+        _receiptConfig.CompactTxIndex = false;
+        CreateStorage();
+
+        Block staged = Build.A.Block
+            .WithNumber(1)
+            .WithTransactions(Build.A.Transaction.SignedAndResolved().TestObject)
+            .WithReceiptsRoot(TestItem.KeccakA)
+            .TestObject;
+        (staged, TxReceipt[] stagedReceipts) = PrepareBlock(staged);
+
+        using (IReceiptsInsertBatch batch = _storage.StartInsertBatch())
+        {
+            batch.Insert(staged, stagedReceipts);
+
+            Block intervening = Build.A.Block
+                .WithNumber(staged.Number)
+                .WithTransactions(staged.Transactions)
+                .WithReceiptsRoot(TestItem.KeccakB)
+                .WithExtraData([1])
+                .TestObject;
+            PrepareBlock(intervening);
+            _blockTree.FindBestSuggestedHeader().Returns(intervening.Header);
+            _storage.Insert(intervening, [Build.A.Receipt.TestObject]);
+            _blockTree.BlockAddedToMain += Raise.EventWith(new BlockReplacementEventArgs(intervening));
+
+            Assert.That(_storage.FindBlockHash(staged.Transactions[0].Hash!), Is.EqualTo(intervening.Hash));
+        }
+
+        Hash256 txHash = staged.Transactions[0].Hash!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_storage.FindBlockHash(txHash), Is.EqualTo(staged.Hash));
+            Assert.That(_receiptsDb.GetColumnDb(ReceiptsColumns.Transactions).Get(txHash), Is.EqualTo(staged.Hash!.BytesToArray()));
+        }
     }
 
     [Test, MaxTime(Timeout.MaxTestTime)]
@@ -2317,6 +2752,24 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
         return key;
     }
 
+    private sealed class BlockingSweepDb(ManualResetEventSlim entered, ManualResetEventSlim release) : TestMemDb
+    {
+        private int _pauseNextWrite;
+
+        public void PauseNextWrite() => Volatile.Write(ref _pauseNextWrite, 1);
+
+        public override void Set(ReadOnlySpan<byte> key, byte[]? value, WriteFlags flags = WriteFlags.None)
+        {
+            if (Interlocked.Exchange(ref _pauseNextWrite, 0) == 1)
+            {
+                entered.Set();
+                if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("The sweep write was not released.");
+            }
+
+            base.Set(key, value, flags);
+        }
+    }
+
     private sealed class MarkedTxReceipt(TxReceipt receipt) : TxReceipt(receipt);
 
     /// <summary>
@@ -2399,4 +2852,205 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
         return (block, receipts);
     }
 
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public void Concurrent_transaction_hash_calculation_during_network_receipt_insert_preserves_tx_index()
+    {
+        Assume.That(useCompactReceipts, "Only compact receipts encode network receipts.");
+
+        EthereumEcdsa ecdsa = new(_specProvider.ChainId);
+        ReceiptMessageDecoder decoder = new();
+        const int txCount = 24;
+
+        for (int iteration = 0; iteration < 16; iteration++)
+        {
+            Transaction[] sourceTxs = new Transaction[txCount];
+            TxReceipt[] receipts = new TxReceipt[txCount];
+            Hash256[] expectedTxHashes = new Hash256[txCount];
+            byte[][] encodedReceipts = new byte[txCount][];
+
+            for (int i = 0; i < txCount; i++)
+            {
+                Transaction signed = Build.A.Transaction
+                    .WithNonce((ulong)(iteration * txCount + i))
+                    .WithGasLimit(21_000)
+                    .SignedAndResolved(ecdsa, TestItem.PrivateKeyA)
+                    .TestObject;
+                expectedTxHashes[i] = signed.CalculateHash();
+                sourceTxs[i] = signed;
+
+                TxReceipt receipt = Build.A.Receipt
+                    .WithStatusCode(StatusCode.Success)
+                    .WithGasUsedTotal((ulong)(i + 1) * 21_000)
+                    .WithBloom(Bloom.Empty)
+                    .WithLogs([])
+                    .TestObject;
+                receipts[i] = receipt;
+                encodedReceipts[i] = decoder.Encode(receipt, RlpBehaviors.Eip658Receipts);
+            }
+
+            Hash256 receiptsRoot = ReceiptsRootCalculator.Instance.GetReceiptsRoot(receipts, _specProvider.GenesisSpec, null);
+            Block encodedSourceBlock = Build.A.Block
+                .WithNumber(100 + iteration)
+                .WithTransactions(sourceTxs)
+                .WithReceiptsRoot(receiptsRoot)
+                .TestObject;
+            byte[] blockRlp = new BlockDecoder().Encode(encodedSourceBlock);
+            Transaction[] decodedTxs = BlockBodyDecoder.DecodeEncodedTransactionsOfBlock(blockRlp);
+            // Mix pooled-owner PreHash entries with shared-array PreHash entries to exercise both paths under contention.
+            for (int i = 0; i < txCount; i += 3)
+            {
+                byte[] standaloneTxRlp = TxDecoder.Instance.Encode(sourceTxs[i]);
+                decodedTxs[i].SetPreHash(standaloneTxRlp);
+            }
+
+            try
+            {
+                Block targetBlock = new(encodedSourceBlock.Header, new BlockBody(decodedTxs, []));
+                _blockTree.FindBlockHash(targetBlock.Number).Returns(targetBlock.Hash);
+                byte[] networkReceiptsRlp = RlpTestHelper.EncodeSequence(encodedReceipts);
+
+                using ManualResetEventSlim startGate = new(false);
+                Task racer = Task.Run(() =>
+                {
+                    startGate.Wait();
+                    for (int i = 0; i < decodedTxs.Length; i++)
+                    {
+                        _ = decodedTxs[i].Hash;
+                    }
+                });
+
+                using (IReceiptsInsertBatch batch = _storage.StartInsertBatch())
+                {
+                    startGate.Set();
+                    Assert.That(batch.TryInsertNetworkReceipts(targetBlock, networkReceiptsRlp, withBloom: true), Is.True);
+                }
+
+                racer.GetAwaiter().GetResult();
+
+                TxReceipt[] storedReceipts = _storage.Get(encodedSourceBlock);
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(storedReceipts, Has.Length.EqualTo(txCount), $"iter {iteration} receipt count");
+                    for (int i = 0; i < txCount; i++)
+                    {
+                        Assert.That(_storage.FindBlockHash(expectedTxHashes[i]), Is.EqualTo(targetBlock.Hash), $"iter {iteration} tx index {i}");
+                        Assert.That(storedReceipts[i].TxHash, Is.EqualTo(expectedTxHashes[i]), $"iter {iteration} stored receipt tx hash {i}");
+                    }
+                }
+            }
+            finally
+            {
+                foreach (Transaction tx in decodedTxs) TxDecoder.TxObjectPool.Return(tx);
+            }
+        }
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public void Prepared_receipts_insert_releases_buffers_once_and_recovers_fallback_tx_hashes([Values] bool networkEncoded)
+    {
+        Block block = Build.A.Block.WithNumber(1).WithTransactions(
+            Build.A.Transaction.WithNonce(0).SignedAndResolved().TestObject,
+            Build.A.Transaction.WithNonce(1).WithType(TxType.EIP1559).SignedAndResolved().TestObject).TestObject;
+        _blockTree.FindBlockHash(block.Number).Returns(block.Hash);
+        byte[] encodedBlock = new BlockDecoder().Encode(block);
+        TxReceipt[] receipts = CreateReceipts();
+        foreach (TxReceipt receipt in receipts) receipt.Bloom = new Bloom(receipt.Logs);
+        ReceiptMessageDecoder messageDecoder = new();
+        byte[] networkReceipts = RlpTestHelper.EncodeSequence([.. receipts.Select(r => messageDecoder.Encode(r, RlpBehaviors.Eip658Receipts))]);
+        IReleaseSpec spec = _specProvider.GetSpec(block.Header);
+
+        // Simulate body pruning between preparation and commit so fallback recovery from prepared txHashes is exercised.
+        _blockStore.Get(block.Number, block.Hash!, Arg.Any<RlpBehaviors>(), Arg.Any<bool>()).Returns((Block?)null);
+        ReceiptsEventArgs? published = null;
+        _storage.ReceiptsInserted += (_, args) => published = args;
+
+        using IReceiptsInsertBatch batch = _storage.StartInsertBatch();
+        IPreparedReceiptsInsertBatch preparedBatch = (IPreparedReceiptsInsertBatch)batch;
+
+        bool TryPrepareOne(out PreparedReceiptsInsert? item) => networkEncoded
+            ? preparedBatch.TryPrepareNetworkReceipts(block.Header, encodedBlock, networkReceipts, withBloom: true, spec, out item)
+            : preparedBatch.TryPrepare(block, CreateReceipts(), spec, out item);
+
+        bool canPrepare = TryPrepareOne(out PreparedReceiptsInsert? disposedBeforeInsert);
+        if (networkEncoded && !useCompactReceipts)
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(canPrepare, Is.False);
+                Assert.That(disposedBeforeInsert, Is.Null);
+            }
+
+            return;
+        }
+
+        Assert.That(canPrepare, Is.True);
+        PreparedReceiptsInsert disposedCopy = disposedBeforeInsert!;
+        disposedBeforeInsert!.Dispose();
+        disposedCopy.Dispose();
+        Assert.Throws<ObjectDisposedException>(() => preparedBatch.InsertPrepared(disposedCopy));
+
+        Assert.That(TryPrepareOne(out PreparedReceiptsInsert? toInsert), Is.True);
+        PreparedReceiptsInsert insertedCopy = toInsert!;
+        preparedBatch.InsertPrepared(toInsert!);
+        Assert.Throws<ObjectDisposedException>(() => preparedBatch.InsertPrepared(insertedCopy));
+        insertedCopy.Dispose();
+
+        batch.Dispose();
+
+        Assert.That(published, Is.Not.Null);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_storage.HasBlock(block.Number, block.Hash!), Is.True);
+            Assert.That(_storage.FindBlockHash(block.Transactions[0].Hash!), Is.EqualTo(block.Hash));
+            Assert.That(_storage.FindBlockHash(block.Transactions[1].Hash!), Is.EqualTo(block.Hash));
+            Assert.That(published!.TxReceipts, Has.Length.EqualTo(2));
+            Assert.That(published.TxReceipts[0].BlockHash, Is.EqualTo(block.Hash));
+            Assert.That(published.TxReceipts[0].BlockNumber, Is.EqualTo(block.Number));
+            Assert.That(published.TxReceipts[0].TxHash, Is.EqualTo(block.Transactions[0].Hash));
+            Assert.That(published.TxReceipts[0].GasUsed, Is.EqualTo(21_000UL));
+            Assert.That(published.TxReceipts[1].TxHash, Is.EqualTo(block.Transactions[1].Hash));
+            Assert.That(published.TxReceipts[1].Index, Is.EqualTo(1));
+            Assert.That(published.TxReceipts[1].GasUsed, Is.EqualTo(79_000UL));
+        }
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public void Direct_network_receipts_skip_hashing_when_hashes_are_not_stored_or_indexed()
+    {
+        Assume.That(useCompactReceipts, "Only compact receipts encode network receipts.");
+
+        using TestMemColumnsDb<ReceiptsColumns> db = new();
+        ReceiptConfig config = new() { StoreTxHashes = false };
+        PersistentReceiptStorage storage = new(db, _specProvider, _receiptsRecovery, _blockTree, _blockStore, config, ReceiptArrayStorageDecoder.WithoutTxHashes);
+
+        Block block = Build.A.Block.WithNumber(1).WithTransactions(
+            Build.A.Transaction.WithNonce(0).SignedAndResolved().TestObject,
+            Build.A.Transaction.WithNonce(1).WithType(TxType.EIP1559).SignedAndResolved().TestObject).TestObject;
+        byte[] encodedBlock = new BlockDecoder().Encode(block);
+        Transaction[] unhashedTransactions = BlockBodyDecoder.DecodeEncodedTransactionsOfBlock(encodedBlock);
+        try
+        {
+            Block unhashedBlock = new(block.Header, new BlockBody(unhashedTransactions, []));
+            TxReceipt[] receipts = CreateReceipts();
+            foreach (TxReceipt receipt in receipts) receipt.Bloom = new Bloom(receipt.Logs);
+            ReceiptMessageDecoder messageDecoder = new();
+            byte[] validMessage = RlpTestHelper.EncodeSequence([.. receipts.Select(r => messageDecoder.Encode(r, RlpBehaviors.Eip658Receipts))]);
+            byte[] wrongCountMessage = RlpTestHelper.EncodeSequence([messageDecoder.Encode(receipts[0], RlpBehaviors.Eip658Receipts)]);
+
+            Assert.Throws<InvalidDataException>(() =>
+                storage.TryInsertNetworkReceipts(unhashedBlock, wrongCountMessage, withBloom: true, ensureCanonical: false));
+            Assert.That(storage.TryInsertNetworkReceipts(unhashedBlock, validMessage, withBloom: true, ensureCanonical: false), Is.True);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(unhashedTransactions.All(static tx => !tx.IsHashCalculated), Is.True, "transactions should stay unhashed");
+                Assert.That(storage.HasBlock(block.Number, block.Hash!), Is.True);
+                Assert.That(db.GetColumnDb(ReceiptsColumns.Transactions).GetAll(), Is.Empty);
+            }
+        }
+        finally
+        {
+            foreach (Transaction tx in unhashedTransactions) TxDecoder.TxObjectPool.Return(tx);
+        }
+    }
 }

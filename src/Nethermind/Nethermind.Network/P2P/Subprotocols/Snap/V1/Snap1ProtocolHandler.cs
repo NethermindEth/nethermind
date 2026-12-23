@@ -56,6 +56,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Snap.V1
             static (message, _) => message;
         private static readonly byte[] _emptyBytes = [0];
 
+        /// <summary>Signature kept for handlers built against the earlier contract; uses the system clock.</summary>
         public Snap1ProtocolHandler(ISession session,
             INodeStatsManager nodeStats,
             IMessageSerializationService serializer,
@@ -63,7 +64,19 @@ namespace Nethermind.Network.P2P.Subprotocols.Snap.V1
             ILogManager logManager,
             ISyncConfig syncConfig,
             ISnapServer snapServer)
-            : base(session, nodeStats, serializer, backgroundTaskScheduler, logManager)
+            : this(session, nodeStats, serializer, backgroundTaskScheduler, logManager, syncConfig, snapServer, TimeProvider.System)
+        {
+        }
+
+        public Snap1ProtocolHandler(ISession session,
+            INodeStatsManager nodeStats,
+            IMessageSerializationService serializer,
+            IBackgroundTaskScheduler backgroundTaskScheduler,
+            ILogManager logManager,
+            ISyncConfig syncConfig,
+            ISnapServer snapServer,
+            TimeProvider? timeProvider = null)
+            : base(session, nodeStats, serializer, backgroundTaskScheduler, logManager, timeProvider)
         {
             _getAccountRangeRequests = new(this);
             _getStorageRangeRequests = new(this);
@@ -76,7 +89,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Snap.V1
 
         public override void Init() => NotifyProtocolInitialized(new ProtocolInitializedEventArgs(this));
 
-        public override void Dispose() => ClearProtocolEvents();
+        public override void Dispose() { }
 
         protected override bool HandleMessageCore(ZeroPacket message)
         {
@@ -107,7 +120,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Snap.V1
                     return true;
                 case Snap1MessageCode.GetTrieNodes:
                     if (ShouldServeSnap())
-                        HandleInBackground<GetTrieNodesMessage, TrieNodesMessage>(message, Handle);
+                        HandleLeasingRequestInBackground<GetTrieNodesMessage, TrieNodesMessage>(message, Handle);
                     return true;
                 case Snap1MessageCode.TrieNodes:
                     HandleCorrelatedResponse(_getTrieNodesRequests, message, size, SelectTrieNodes);
@@ -185,7 +198,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Snap.V1
                 ?? throw new InvalidOperationException("A storage range request requires a root hash.");
             (IOwnedReadOnlyList<IOwnedReadOnlyList<PathWithStorageSlot>>? ranges, IByteArrayList? proofs) = SyncServer.GetStorageRanges(rootHash, storageRange.Accounts,
                 storageRange.StartingHash, storageRange.LimitHash, getStorageRangeMessage.ResponseBytes, cancellationToken);
-            return new StorageRangeMessage { Proofs = proofs, Slots = ranges };
+            return new StorageRangeMessage { Proofs = proofs ?? EmptyByteArrayList.Instance, Slots = ranges ?? IOwnedReadOnlyList<IOwnedReadOnlyList<PathWithStorageSlot>>.Empty };
         }
 
         private ByteCodesMessage FulfillByteCodesMessage(GetByteCodesMessage getByteCodesMessage, CancellationToken cancellationToken)
@@ -237,13 +250,17 @@ namespace Nethermind.Network.P2P.Subprotocols.Snap.V1
         {
             RlpPathGroupList groups = GetPathGroups(request);
 
-            return await GetTrieNodes(request.RootHash, groups, token);
+            return await GetTrieNodes(request.RootHash, groups, TransferSpeedType.SnapRanges, token);
         }
 
+        /// <remarks>
+        /// Records no speed: state sync reports <see cref="TransferSpeedType.NodeData"/> from the bytes it validated, including
+        /// zero for a request that timed out, so a peer serving junk or nothing drops in that ranking.
+        /// </remarks>
         public async Task<IByteArrayList> GetTrieNodes(GetTrieNodesRequest request, CancellationToken token)
-            => await GetTrieNodes(request.RootHash, request.AccountAndStoragePaths, token);
+            => await GetTrieNodes(request.RootHash, request.AccountAndStoragePaths, TransferSpeedType.NodeData, token);
 
-        private async Task<IByteArrayList> GetTrieNodes(Hash256 rootHash, IOwnedReadOnlyList<PathGroup> groups, CancellationToken token)
+        private async Task<IByteArrayList> GetTrieNodes(Hash256 rootHash, IOwnedReadOnlyList<PathGroup> groups, TransferSpeedType speedType, CancellationToken token)
         {
             TrieNodesMessage response = await _nodeStats.RunLatencyRequestSizer(RequestType.SnapRanges, bytesLimit =>
                 SendRequest(new GetTrieNodesMessage
@@ -251,7 +268,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Snap.V1
                     RootHash = rootHash,
                     Paths = groups,
                     Bytes = bytesLimit
-                }, _getTrieNodesRequests, token));
+                }, _getTrieNodesRequests, speedType, token));
 
             return response.Nodes;
         }
@@ -275,14 +292,20 @@ namespace Nethermind.Network.P2P.Subprotocols.Snap.V1
             return new RlpPathGroupList(builder.ToRlpItemList());
         }
 
-        protected async Task<TOut> SendRequest<TIn, TOut>(TIn msg, MessageDictionary<TIn, TOut> messageDictionary, CancellationToken token)
+        protected Task<TOut> SendRequest<TIn, TOut>(TIn msg, MessageDictionary<TIn, TOut> messageDictionary, CancellationToken token)
+            where TIn : SnapMessageBase
+            where TOut : SnapMessageBase
+            => SendRequest(msg, messageDictionary, TransferSpeedType.SnapRanges, token);
+
+        protected async Task<TOut> SendRequest<TIn, TOut>(TIn msg, MessageDictionary<TIn, TOut> messageDictionary, TransferSpeedType speedType, CancellationToken token)
             where TIn : SnapMessageBase
             where TOut : SnapMessageBase
         {
             Request<TIn, TOut> request = new(msg);
             messageDictionary.Send(request);
 
-            return await HandleResponse(request, TransferSpeedType.SnapRanges, static req => req.ToString(), token);
+            return await HandleResponse(request, speedType, static req => req.ToString() ?? typeof(TIn).Name, token,
+                recordResponseSpeed: msg is not (GetAccountRangeMessage or GetStorageRangeMessage or GetByteCodesMessage or GetTrieNodesMessage));
         }
     }
 }

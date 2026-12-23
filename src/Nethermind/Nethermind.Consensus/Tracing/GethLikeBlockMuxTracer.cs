@@ -9,6 +9,7 @@ using System.Text.Json;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Blockchain.Tracing.GethStyle;
 using Nethermind.Blockchain.Tracing.GethStyle.Custom;
+using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
@@ -21,6 +22,8 @@ namespace Nethermind.Consensus.Tracing;
 internal sealed class GethLikeBlockMuxTracer : IBlockTracer<GethLikeTxTrace>, IDisposable
 {
     internal const string TracerName = "muxTracer";
+    private const int MaxChildren = 32;
+    private const int MaxJavaScriptChildren = 4;
     private const string CleanupExceptionKey = "MuxCleanupException";
     private static readonly JsonSerializerOptions _snapshotOptions = new(EthereumJsonSerializer.JsonOptions) { DictionaryKeyPolicy = null };
 
@@ -39,11 +42,26 @@ internal sealed class GethLikeBlockMuxTracer : IBlockTracer<GethLikeTxTrace>, ID
         _options = options;
         try
         {
-            foreach ((string name, JsonElement config) in ParseConfig(options.TracerConfig))
+            Dictionary<string, JsonElement> children = ParseConfig(options.TracerConfig);
+            int runtimeCount = options.JavaScriptRuntimeCount;
+            if (runtimeCount == 0)
             {
-                if (name.Length == 0)
-                    throw new InvalidDataException("SyntaxError: SyntaxError: (anonymous): Line 1:3 Unexpected token )");
-                IBlockTracer<GethLikeTxTrace> child = createChild(options with { Tracer = name, TracerConfig = config });
+                int count = 0;
+                CountChildren(children, ref count, ref runtimeCount);
+                runtimeCount = Math.Max(1, runtimeCount);
+            }
+
+            foreach ((string name, JsonElement config) in children)
+            {
+                // A malformed timeout must not hide errors constructing later mux children.
+                IBlockTracer<GethLikeTxTrace> child = createChild(options with
+                {
+                    Tracer = name,
+                    TracerConfig = config,
+                    JavaScriptBatch = null,
+                    JavaScriptRuntimeCount = runtimeCount,
+                    DeferTimeoutValidation = options.ParsedTimeout.Error is not null
+                });
                 _children.Add(name, child);
                 _composite.Add(child);
             }
@@ -55,21 +73,28 @@ internal sealed class GethLikeBlockMuxTracer : IBlockTracer<GethLikeTxTrace>, ID
         }
     }
 
+    private static void CountChildren(Dictionary<string, JsonElement> children, ref int count, ref int runtimeCount)
+    {
+        foreach ((string name, JsonElement config) in children)
+        {
+            if (name.Length == 0)
+                throw new InvalidDataException("SyntaxError: SyntaxError: (anonymous): Line 1:3 Unexpected token )");
+            if (++count > MaxChildren)
+                throw new InvalidDataException($"muxTracer supports at most {MaxChildren} children");
+
+            if (name == TracerName)
+                CountChildren(ParseConfig(config), ref count, ref runtimeCount);
+            else if (!GethLikeNativeTracerFactory.IsNativeTracer(name) && ++runtimeCount > MaxJavaScriptChildren)
+                throw new InvalidDataException($"muxTracer supports at most {MaxJavaScriptChildren} JavaScript tracers");
+        }
+    }
+
     internal static Dictionary<string, JsonElement> ParseConfig(JsonElement? config)
     {
         if (config is null || config.Value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
             return [];
         if (config.Value.ValueKind != JsonValueKind.Object)
-        {
-            string type = config.Value.ValueKind switch
-            {
-                JsonValueKind.Array => "array",
-                JsonValueKind.String => "string",
-                JsonValueKind.Number => "number",
-                _ => "bool"
-            };
-            throw new InvalidDataException($"json: cannot unmarshal {type} into Go value of type map[string]jsontext.Value");
-        }
+            throw new InvalidDataException($"json: cannot unmarshal {GethLikeNativeTracerFactory.GoJsonKind(config.Value.ValueKind)} into Go value of type map[string]jsontext.Value");
         return TypeInfoJsonSerializer.Deserialize<Dictionary<string, JsonElement>>(config.Value, EthereumJsonSerializer.JsonOptions)!;
     }
 

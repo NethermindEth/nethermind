@@ -4,11 +4,8 @@
 using System;
 using System.Buffers;
 using System.Diagnostics;
-using System.Net.Sockets;
-using System.Runtime.CompilerServices;
 using DotNetty.Buffers;
 using DotNetty.Common.Utilities;
-using DotNetty.Handlers.Timeout;
 using DotNetty.Transport.Channels;
 using Nethermind.Core.Exceptions;
 using Nethermind.Logging;
@@ -23,6 +20,7 @@ public class ZeroNettyP2PHandler(ISession session, ILogManager logManager) : Sim
     private const int MaxRetainedOutputCapacity = 64 * 1024;
     private NettyBufferPacket? _outputPacket;
     private bool _stopped;
+    private int _privilegedRlpViolations;
     private readonly ISession _session = session ?? throw new ArgumentNullException(nameof(session));
     private readonly ILogger _logger = logManager?.GetClassLogger<ZeroNettyP2PHandler>() ?? throw new ArgumentNullException(nameof(logManager));
     private readonly SnappyOutputWriter _snappyOutputWriter = new();
@@ -37,6 +35,19 @@ public class ZeroNettyP2PHandler(ISession session, ILogManager logManager) : Sim
 
     protected override void ChannelRead0(IChannelHandlerContext ctx, NettyBufferPacket input)
     {
+        PacketReceiptTracker receipts = _session.InboundReceipts;
+        try
+        {
+            ReceivePacket(ctx, input);
+        }
+        finally
+        {
+            receipts.Complete(input.ReceiptSequence);
+        }
+    }
+
+    private void ReceivePacket(IChannelHandlerContext ctx, NettyBufferPacket input)
+    {
         IByteBuffer content = input.Buffer;
         int readableBytes = content.ReadableBytes;
         if (!SnappyDecoder.IsWithinSizeLimit(readableBytes))
@@ -47,6 +58,12 @@ public class ZeroNettyP2PHandler(ISession session, ILogManager logManager) : Sim
         if (SnappyEnabled)
         {
             ReadOnlyMemory<byte> snappyInput = content.Array.AsMemory(content.ArrayOffset + content.ReaderIndex, readableBytes);
+            if (SnappyDecoder.IsUncompressedDisconnect(input.PacketType, snappyInput.Span))
+            {
+                ReceiveMessage(ctx, input);
+                return;
+            }
+
             int uncompressedLength;
             try
             {
@@ -59,6 +76,11 @@ public class ZeroNettyP2PHandler(ISession session, ILogManager logManager) : Sim
             catch (InvalidFrameException exception)
             {
                 throw exception.ToCorruptedFrameException();
+            }
+
+            if (_session.TryRejectMessage(input.PacketType, uncompressedLength))
+            {
+                return;
             }
 
             if (readableBytes > SnappyParameters.MaxSnappyLength / 4)
@@ -99,6 +121,8 @@ public class ZeroNettyP2PHandler(ISession session, ILogManager logManager) : Sim
             {
                 outputPacket.Protocol = null;
                 outputPacket.PacketType = input.PacketType;
+                outputPacket.ReceiptSequence = input.ReceiptSequence;
+                outputPacket.ReceivedAt = input.ReceivedAt;
                 ReceiveMessage(ctx, outputPacket);
             }
             finally
@@ -164,6 +188,7 @@ public class ZeroNettyP2PHandler(ISession session, ILogManager logManager) : Sim
 
     private void ReleaseOutputPacket()
     {
+        _session.InboundReceipts.Close();
         _stopped = true;
         NettyBufferPacket? packet = _outputPacket;
         _outputPacket = null;
@@ -172,41 +197,11 @@ public class ZeroNettyP2PHandler(ISession session, ILogManager logManager) : Sim
 
     public override void ExceptionCaught(IChannelHandlerContext context, Exception exception)
     {
-        if (exception is SocketException or RlpReaderException or ReadTimeoutException)
-        {
-            if (_logger.IsTrace) TraceCommunicationError(exception);
-        }
-        else
-        {
-            if (_logger.IsDebug) _logger.Debug($"Error in communication with {GetClientId(_session):hide}: {exception:hide}");
-        }
-
-        if (exception is IInternalNethermindException)
-        {
-            // Do nothing as we don't want to drop peer for internal issue.
-        }
-        else if (_session?.Node?.IsStatic != true && _session?.Node?.IsTrusted != true)
-        {
-            DisconnectReason reason = exception switch
-            {
-                SocketException { SocketErrorCode: SocketError.ConnectionReset } => DisconnectReason.ConnectionReset,
-                RlpLimitException => DisconnectReason.MessageLimitsBreached,
-                _ => DisconnectReason.Exception,
-            };
-            _session.InitiateDisconnect(reason, $"Error in communication with {GetClientId(_session)} ({exception.GetType().Name}): {exception.Message}");
-        }
-        else
+        if (!RlpxErrorHandler.TryHandle(_session, exception, _logger, ref _privilegedRlpViolations))
         {
             base.ExceptionCaught(context, exception);
         }
-
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        void TraceCommunicationError(Exception communicationException) =>
-            _logger.Trace($"Error in communication with {GetClientId(_session):hide} ({communicationException.GetType().Name}): {communicationException:hide}");
     }
-
-    private static string GetClientId(ISession? session) =>
-        session?.Node?.ToString(Node.Format.Console) ?? $"unknown {session?.RemoteHost}";
 
     public void EnableSnappy() => SnappyEnabled = true;
 

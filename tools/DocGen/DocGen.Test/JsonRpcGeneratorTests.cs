@@ -1,7 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Globalization;
+using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using Nethermind.Blockchain.Tracing.GethStyle;
 using Nethermind.Blockchain.Tracing.ParityStyle;
 using Nethermind.Consensus.AuRa;
@@ -9,6 +14,7 @@ using Nethermind.Core;
 using Nethermind.Core.Buffers;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Eip2930;
+using Nethermind.Core.Specs;
 using Nethermind.Facade.Eth;
 using Nethermind.Facade.Eth.RpcTransaction;
 using Nethermind.Int256;
@@ -17,7 +23,11 @@ using Nethermind.JsonRpc.Modules.DebugModule;
 using Nethermind.JsonRpc.Modules.Eth;
 using Nethermind.JsonRpc.Modules.Parity;
 using Nethermind.JsonRpc.Modules.Trace;
+using Nethermind.Merge.Plugin.Data;
+using Nethermind.Merge.Plugin.Handlers;
 using Nethermind.Serialization.Json;
+using Nethermind.Specs;
+using Nethermind.Specs.Forks;
 using Nethermind.State.Proofs;
 using NUnit.Framework;
 
@@ -61,7 +71,8 @@ public class JsonRpcGeneratorTests
         Assert.That(description, Does.Contain(aliasPolicy)
             .And.Contain("decoded as byte arrays")
             .And.Contain("during Blob transaction conversion, not JSON decoding")
-            .And.Contain("For duplicate fields, the last value is used.")
+            .And.Contain("For duplicate fields, the last value is used, except for transaction type selection")
+            .And.Not.Contain("For duplicate fields, the last value is used.")
             .And.Not.Contain("Geth"));
     }
 
@@ -110,7 +121,7 @@ public class JsonRpcGeneratorTests
     [TestCase("eth", "eth_newFilter", "- `fromBlock`: _string_ (block number or hash or either of `earliest`, `finalized`, `latest`, `pending`, or `safe`) or _integer_ (block number)", "- `topics`: array of array")]
     [TestCase("eth", "eth_newFilter", "- `blockHash`: _string_ (hash, not allowed with `fromBlock` or `toBlock`)", "- `topics`: array of array")]
     [TestCase("eth", "eth_getStorageValues", "1. `requests`: map of address to array of _string_ (hex storage slot), 1 to 1024 slots in total", "- `entries`:")]
-    [TestCase("trace", "trace_filter", "- `fromBlock`: _string_ (block number or either of `earliest`, `finalized`, `latest`, `pending`, or `safe`), _object_ (EIP-1898 `{blockNumber}`)", "requireCanonical")]
+    [TestCase("trace", "trace_filter", "- `fromBlock`: _string_ (block number or either of `earliest`, `finalized`, `latest`, or `safe`; `pending` fails with `-32602`), _object_ (EIP-1898 `{blockNumber}`)", "requireCanonical")]
     [TestCase("eth", "eth_getProof", "2. `storageKeys`: array of _string_ (hex storage slot), or a _string_ holding that array as JSON", "- `count`:")]
     [TestCase("eth", "eth_getStorageAt", "2. `positionIndex`: _string_ (hex storage slot)", "- `value`:")]
     [TestCase("eth", "eth_call", "1. `transactionCall`: _object_", "or `null`")]
@@ -283,7 +294,7 @@ public class JsonRpcGeneratorTests
     {
         GethLikeTxTrace trace = CreateTraceWithStructLog();
         using JsonDocument wire = JsonDocument.Parse(new EthereumJsonSerializer().Serialize(
-            isBlockTrace ? new GethLikeTxTraceStreamingResult([trace]) : (object)trace));
+            isBlockTrace ? CreateBlockTraceWithFailure(trace) : (object)trace));
         string response = ReadResponse("debug", method);
         JsonElement traceElement = isBlockTrace ? wire.RootElement[0].GetProperty("result") : wire.RootElement;
         int indentation = isBlockTrace ? 4 : 2;
@@ -292,13 +303,34 @@ public class JsonRpcGeneratorTests
         using (Assert.EnterMultipleScope())
         {
             if (isBlockTrace)
-                AssertDocumentedPropertiesMatch(wire.RootElement[0], response, 2);
+            {
+                // A failed trace writes `error` beside a null `result`, so the entry documents both forms
+                JsonElement failed = wire.RootElement[1];
+                Assert.That(failed.GetProperty("result").ValueKind, Is.EqualTo(JsonValueKind.Null));
+                AssertDocumentedProperties(failed, response, 2);
+
+                JsonObject entry = JsonNode.Parse(wire.RootElement[0].GetRawText())!.AsObject();
+                entry["error"] = failed.GetProperty("error").GetString();
+                using JsonDocument union = JsonDocument.Parse(entry.ToJsonString());
+                AssertDocumentedPropertiesMatch(union.RootElement, response, 2);
+            }
 
             AssertDocumentedPropertiesMatch(traceElement, traceResponse, indentation);
             AssertDocumentedPropertiesMatch(traceElement.GetProperty("structLogs")[0],
                 ReadPropertyBlock(traceResponse, "structLogs", indentation), indentation + 2);
             Assert.That(traceResponse.Split('\n'), Has.Some.EqualTo($"{new string(' ', indentation)}- `gas`: _integer_"));
         }
+    }
+
+    // A successful trace and a failed one, with the failure written beside a null result
+    private static GethLikeTxTraceStreamingResult CreateBlockTraceWithFailure(GethLikeTxTrace trace)
+    {
+        GethLikeTxTrace failed = new() { TxHash = Keccak.Zero };
+        typeof(GethLikeTxTrace).GetProperty("TraceError", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(failed, "execution reverted");
+        GethLikeTxTraceStreamingResult result = new([trace, failed]);
+        typeof(GethLikeTxTraceStreamingResult).GetProperty("IncludeErrorResult", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(result, true);
+
+        return result;
     }
 
     private static GethLikeTxTrace CreateTraceWithStructLog() => new()
@@ -339,6 +371,173 @@ public class JsonRpcGeneratorTests
         [Values(typeof(BlockForRpc), typeof(ReceiptForRpc), typeof(LogEntryForRpc))] Type type) =>
         Assert.That(EthereumJsonSerializer.JsonOptions.GetTypeInfo(type).Converter.GetType()
             .GetInterface(JsonRpcGenerator.GeneratedJsonWriterInterface), Is.Not.Null);
+
+    private static IEnumerable<TestCaseData> MethodOverrides() =>
+        JsonRpcGenerator.GetMethodOverrides().Distinct().Select(o => new TestCaseData(o.Table, o.Method).SetArgDisplayNames(o.Table, o.Method));
+
+    [TestCaseSource(nameof(MethodOverrides))]
+    public void Validation_fails_when_an_overridden_method_is_gone(string table, string method)
+    {
+        IReadOnlyList<JsonRpcGenerator.RpcMethod> methods = [.. JsonRpcGenerator.GetMethods().Where(m => m.Name != method)];
+
+        Assert.That(() => JsonRpcGenerator.ValidateOverrides(methods),
+            Throws.InvalidOperationException.With.Message.Contains($"{table}: method {method}"));
+    }
+
+    [Test]
+    public void Validation_fails_when_a_required_namespace_is_gone()
+    {
+        IReadOnlyList<JsonRpcGenerator.RpcMethod> methods = [.. JsonRpcGenerator.GetMethods().Where(m => m.Page != "ots")];
+
+        Assert.That(() => JsonRpcGenerator.ValidateOverrides(methods),
+            Throws.InvalidOperationException.With.Message.Contains("_namespaceRequirements: namespace ots"));
+    }
+
+    // A new shared version of a method with version notes, or a new result with nullable items, needs its own entry
+    [TestCase("engine_newPayloadV1", "engine_newPayloadV99", "_engineVersionNotes: engine_newPayloadV99 has no note")]
+    [TestCase("engine_getPayloadV1", "engine_getPayloadV99", "_engineVersionNotes: engine_getPayloadV99 has no note")]
+    [TestCase("engine_getPayloadBodiesByHashV1", "engine_getPayloadBodiesByHashV99", "_nullItemResults: engine_getPayloadBodiesByHashV99 declares nullable result items")]
+    [TestCase("engine_getBlobsV1", "engine_getBlobsV99", "_nullItemResults: engine_getBlobsV99 declares nullable result items")]
+    public void Validation_fails_for_a_new_method_without_its_entry(string existing, string added, string expected)
+    {
+        IReadOnlyList<JsonRpcGenerator.RpcMethod> declared = JsonRpcGenerator.GetMethods();
+        JsonRpcGenerator.RpcMethod template = declared.Single(m => m.Name == existing && !m.IsVariant);
+        IReadOnlyList<JsonRpcGenerator.RpcMethod> methods = [.. declared, template with { Name = added }];
+
+        Assert.That(() => JsonRpcGenerator.ValidateOverrides(methods), Throws.InvalidOperationException.With.Message.Contains(expected));
+    }
+
+    [Test]
+    public void Validation_fails_when_a_null_item_result_is_no_array()
+    {
+        IReadOnlyList<JsonRpcGenerator.RpcMethod> declared = JsonRpcGenerator.GetMethods();
+        System.Reflection.MethodInfo objectResult = declared.Single(m => m.Name == "engine_getPayloadV1").Method;
+        IReadOnlyList<JsonRpcGenerator.RpcMethod> methods = [.. declared.Select(m => m.Name == "engine_getPayloadBodiesByHashV1" ? m with { Method = objectResult } : m)];
+
+        Assert.That(() => JsonRpcGenerator.ValidateOverrides(methods),
+            Throws.InvalidOperationException.With.Message.Contains("_nullItemResults: engine_getPayloadBodiesByHashV1 returns no array"));
+    }
+
+    // The tables are keyed by name, so a chain-specific variant must keep the result or parameters an entry describes
+    [TestCase("_knownResultTypes", "debug_traceBlock", "another result type")]
+    [TestCase("_knownResultLabels", "debug_getConfigValue", "another result type")]
+    [TestCase("_nullResults", "debug_getBadBlocks", "another result type")]
+    [TestCase("_nullItemResults", "engine_getBlobsV1", "another result type")]
+    [TestCase("_nonNullItemResults", "engine_getBlobsV2", "another result type")]
+    [TestCase("_pendingRejectingMethods", "trace_block", "other parameters")]
+    [TestCase("_rawJsonParameters", "eth_subscribe", "other parameters")]
+    public void Validation_fails_for_a_variant_unlike_its_overridden_method(string table, string method, string difference)
+    {
+        IReadOnlyList<JsonRpcGenerator.RpcMethod> declared = JsonRpcGenerator.GetMethods();
+        MethodInfo other = declared.Single(m => m.Name == "eth_blockNumber" && !m.IsVariant).Method;
+        JsonRpcGenerator.RpcMethod variant = declared.Single(m => m.Name == method && !m.IsVariant) with { Method = other, Chain = "Test", IsVariant = true };
+
+        Assert.That(() => JsonRpcGenerator.ValidateOverrides([.. declared, variant]),
+            Throws.InvalidOperationException.With.Message.Contains($"{table}: {method} has a Test variant with {difference}"));
+    }
+
+    // A note names the forks where its method starts and stops taking a block, which must be where the method's own fork
+    // check changes
+    [TestCase("engine_newPayloadV")]
+    [TestCase("engine_getPayloadV")]
+    public void Version_notes_name_the_forks_the_method_checks(string prefix)
+    {
+        JsonRpcGenerator.RpcMethod[] methods = [.. JsonRpcGenerator.GetMethods()
+            .Where(m => m.Name.StartsWith(prefix, StringComparison.Ordinal) && JsonRpcGenerator.GetVersionNote(m) is not null)];
+
+        Assert.That(methods, Is.Not.Empty);
+
+        using (Assert.EnterMultipleScope())
+        {
+            foreach (JsonRpcGenerator.RpcMethod method in methods)
+            {
+                int version = int.Parse(method.Name[prefix.Length..], CultureInfo.InvariantCulture);
+                string note = JsonRpcGenerator.GetVersionNote(method)!;
+                Match bounds = Regex.Match(note, "[Ff]or a block (?:from (?<from>[A-Z][a-z]+))?(?: and )?(?:before (?<before>[A-Z][a-z]+))?");
+                List<string> checkedForks = [];
+
+                Assert.That(bounds.Groups["from"].Success || bounds.Groups["before"].Success, Is.True, $"{method.Name} names no fork");
+
+                // A block of the fork it is from is taken and one of the fork before is not; the fork it is before the other way round
+                foreach ((Group bound, bool isFrom) in new[] { (bounds.Groups["from"], true), (bounds.Groups["before"], false) }.Where(b => b.Item1.Success))
+                {
+                    NamedReleaseSpec fork = GetFork(bound.Value);
+                    Assert.That(Takes(method.Method, version, fork, fork.WithdrawalsEnabled), Is.EqualTo(isFrom), $"{method.Name} at {bound.Value}");
+                    Assert.That(Takes(method.Method, version, fork.Parent!, fork.Parent!.WithdrawalsEnabled), Is.EqualTo(!isFrom), $"{method.Name} before {bound.Value}");
+                    checkedForks.Add(bound.Value);
+                }
+
+                // `withdrawals` must be absent before the fork that brings them and present from it
+                foreach (Match withdrawals in Regex.Matches(note, "(?<with>with|without) `withdrawals` (?<side>before|from) (?<fork>[A-Z][a-z]+)"))
+                {
+                    NamedReleaseSpec fork = GetFork(withdrawals.Groups["fork"].Value);
+                    bool with = withdrawals.Groups["with"].Value == "with";
+                    bool isFrom = withdrawals.Groups["side"].Value == "from";
+                    Assert.That(Takes(method.Method, version, isFrom ? fork : fork.Parent!, with), Is.True, $"{method.Name}: {withdrawals.Value}");
+                    Assert.That(Takes(method.Method, version, isFrom ? fork.Parent! : fork, with), Is.False, $"{method.Name}: {withdrawals.Value}");
+                    checkedForks.Add(withdrawals.Groups["fork"].Value);
+                }
+
+                string[] namedForks = [.. Regex.Matches(note, "[A-Z][a-z]+").Select(m => m.Value).Where(w => GetForkType(w) is not null)];
+                Assert.That(namedForks, Is.SubsetOf(checkedForks), $"{method.Name} names a fork no check covers");
+            }
+        }
+    }
+
+    // Whether the method takes a block of the fork, by the check its handler or its payload runs
+    private static bool Takes(MethodInfo method, int version, IReleaseSpec spec, bool withWithdrawals)
+    {
+        if (method.Name.StartsWith("engine_getPayloadV", StringComparison.Ordinal))
+        {
+            Type handler = typeof(GetPayloadV1Handler).Assembly.GetType($"{typeof(GetPayloadV1Handler).Namespace}.GetPayloadV{version}Handler", throwOnError: true)!;
+            MethodInfo validateFork = handler.GetMethod("ValidateFork", BindingFlags.NonPublic | BindingFlags.Instance)
+                ?? throw new MissingMethodException(handler.Name, "ValidateFork");
+
+            return (bool)validateFork.Invoke(RuntimeHelpers.GetUninitializedObject(handler), [spec])!;
+        }
+
+        ExecutionPayload payload = (ExecutionPayload)Activator.CreateInstance(method.GetParameters()[0].ParameterType)!;
+        payload.Withdrawals = withWithdrawals ? [] : null;
+
+        // The payload of the methods before Cancun also checks its withdrawals against the fork
+        return payload.ValidateForkOnNewPayload(new TestSingleReleaseSpecProvider(spec), version) &&
+            (payload.GetType() != typeof(ExecutionPayload) || payload.ValidateParams(spec, version, out _) == Nethermind.Merge.Plugin.Data.ValidationResult.Success);
+    }
+
+    [Test]
+    public void Payload_attributes_note_gives_each_fork_its_version()
+    {
+        string note = JsonRpcGenerator.GetVersionNote(JsonRpcGenerator.GetMethods().Single(m => m.Name == "engine_forkchoiceUpdatedV1" && !m.IsVariant))!;
+        MatchCollection versions = Regex.Matches(note, "(?<version>[0-9]) (?<from>[A-Z][a-z]+)(?: to (?<to>[A-Z][a-z]+))?");
+
+        Assert.That(versions, Is.Not.Empty);
+
+        using (Assert.EnterMultipleScope())
+        {
+            foreach (Match version in versions)
+            {
+                foreach (Group fork in new[] { version.Groups["from"], version.Groups["to"] }.Where(g => g.Success))
+                    Assert.That(GetFork(fork.Value).EngineApiForkchoiceVersion, Is.EqualTo(int.Parse(version.Groups["version"].Value, CultureInfo.InvariantCulture)), fork.Value);
+            }
+        }
+    }
+
+    private static NamedReleaseSpec GetFork(string name)
+    {
+        Type fork = GetForkType(name) ?? throw new AssertionException($"{name} is no fork of Nethermind.Specs");
+
+        return (NamedReleaseSpec)typeof(NamedReleaseSpec<>).MakeGenericType(fork).GetProperty(nameof(Paris.Instance))!.GetValue(null)!;
+    }
+
+    private static Type? GetForkType(string name) =>
+        typeof(Paris).Assembly.GetType($"{typeof(Paris).Namespace}.{name}") is { } type && type.IsSubclassOf(typeof(NamedReleaseSpec)) ? type : null;
+
+    // A null-item member entry needs a member of that name written as an array, not a renamed one or hex data
+    [TestCase(typeof(BlobCellsAndProofs), "blob_cells", true)]
+    [TestCase(typeof(BlobCellsAndProofs), "blobCells", false)]
+    [TestCase(typeof(BlobAndProofV1), "blob", false)]
+    public void Null_item_members_are_array_members(Type type, string member, bool expected) =>
+        Assert.That(JsonRpcGenerator.IsArrayMember(type, member), Is.EqualTo(expected));
 
     private static ParityTraceAction CallAction(ParityTraceResult? result, string? error = null) => new()
     {

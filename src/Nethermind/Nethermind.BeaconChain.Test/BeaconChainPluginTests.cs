@@ -5,16 +5,24 @@ using System.Net;
 using Autofac;
 using Autofac.Core;
 using Nethermind.BeaconChain.Api;
+using Nethermind.BeaconChain.Attestations;
 using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.DataAvailability;
 using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.Discovery;
 using Nethermind.BeaconChain.P2P.Gossip;
+using Nethermind.BeaconChain.ValidatorApi.AggregatorDuties;
+using Nethermind.BeaconChain.ValidatorApi.AttesterDuties;
 using Nethermind.Config;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
+using Nethermind.BeaconChain.Test.Spec;
+using Nethermind.BeaconChain.ValidatorClient;
 using Nethermind.Core;
+using Nethermind.Core.Exceptions;
+using Nethermind.Core.Specs;
+using Nethermind.Core.Test.Modules;
 using Nethermind.Db;
 using Nethermind.Libp2p.Protocols.Pubsub;
 using Nethermind.Libp2p.Protocols.Pubsub.Dto;
@@ -37,13 +45,15 @@ public class BeaconChainPluginTests
         Assert.That(spec.GenesisValidatorsRoot, Is.EqualTo(BeaconChainSpec.Mainnet.GenesisValidatorsRoot));
         Assert.That(spec.Forks.Select(static fork => fork.Epoch), Is.EqualTo(BeaconChainSpec.Mainnet.Forks.Select(static fork => fork.Epoch)));
         Assert.That(container.Resolve<PubkeyCache>().SignatureVerifier, Is.SameAs(spec.SignatureVerifier));
-        Assert.That(new BeaconChainPlugin(new BeaconChainConfig()).Enabled, Is.False);
-        Assert.That(new BeaconChainPlugin(new BeaconChainConfig { Enabled = true }).Enabled, Is.True);
+        Assert.That(new BeaconChainPlugin(new BeaconChainConfig(), new ValidatorClientConfig()).Enabled, Is.False);
+        Assert.That(new BeaconChainPlugin(new BeaconChainConfig { Enabled = true }, new ValidatorClientConfig { Enabled = true }).Enabled, Is.True);
+        Assert.That(() => new BeaconChainPlugin(new BeaconChainConfig(), new ValidatorClientConfig { Enabled = true }).Enabled,
+            Throws.TypeOf<InvalidConfigurationException>().With.Message.Contains("BeaconChain.Enabled"));
     }
 
     [Test]
     [CancelAfter(60_000)]
-    public async Task Started_libp2p_host_runs_the_gossip_validator_on_every_pubsub_message(CancellationToken token)
+    public async Task Started_libp2p_host_registers_its_gossip_validator(CancellationToken token)
     {
         using IContainer container = BeaconChainTestContainer.Builder(config: new BeaconChainConfig { P2PPort = 0 }).Build();
         await using BeaconP2P p2p = container.Resolve<BeaconP2P>();
@@ -59,12 +69,22 @@ public class BeaconChainPluginTests
             Assert.That(p2p.VerifyMessageForTest?.Invoke(p2p.LocalPeerId!, new Message { Topic = blockTopic }), Is.EqualTo(MessageValidity.Deferred));
             Assert.That(((PubsubRouter)p2p.RoutingStateForTest!).OnDeferredMessage, Is.Not.Null, "a deferred message the router cannot dispatch is dropped");
         }
+    }
 
-        ITopic topic = p2p.GetTopic(unknown.Topic);
-        topic.Unsubscribe();
-        Assert.That(p2p.VerifyMessageForTest?.Invoke(p2p.LocalPeerId!, new Message { Topic = unknown.Topic }), Is.EqualTo(MessageValidity.Throttled));
-        p2p.GetTopic(blockTopic).Unsubscribe();
-        Assert.That(p2p.VerifyMessageForTest?.Invoke(p2p.LocalPeerId!, new Message { Topic = blockTopic }), Is.EqualTo(MessageValidity.Throttled));
+    [Test]
+    [CancelAfter(60_000)]
+    public async Task Plugin_wiring_subscribes_gossip_on_the_libp2p_host_once_it_has_started(CancellationToken token)
+    {
+        await using IContainer container = BeaconChainTestContainer.Builder(config: new BeaconChainConfig { P2PPort = 0 }).Build();
+        IGossipRouter router = container.Resolve<IGossipRouter>();
+        BeaconP2P p2p = container.Resolve<BeaconP2P>();
+        ForkDigest digest = ForkDigest.Compute(BeaconChainSpec.Mainnet, 0);
+
+        Assert.That(() => router.SubscribeDigest(digest), Throws.InvalidOperationException);
+        await p2p.StartAsync(token);
+        router.SubscribeDigest(digest);
+
+        Assert.That(((PubsubRouter)p2p.RoutingStateForTest!).GetTopic(GossipTopics.Topic(digest, GossipTopics.BeaconBlock), subscribe: false).IsSubscribed);
     }
 
     [Test]
@@ -95,8 +115,8 @@ public class BeaconChainPluginTests
         List<string> missing = [];
         foreach (ulong epoch in GossipTopics.DigestRotationEpochs(spec, 0).Prepend(0UL))
         {
-            byte[] digest = ForkDigest.Compute(spec, epoch);
-            string[] names = [.. GossipTopics.SubscribedTopicNames, .. GossipTopics.GloasTopicNames];
+            ForkDigest digest = ForkDigest.Compute(spec, epoch);
+            string[] names = [.. GossipTopics.SubscribedTopicNames, .. GossipTopics.GloasTopicNames, .. GossipTopics.BeaconAttestationTopicNames];
             for (ulong subnet = 0; subnet < Eip7594DasConstants.DataColumnSidecarSubnetCount; subnet++)
             {
                 names = [.. names, GossipTopics.DataColumnSidecarTopicName(subnet)];
@@ -149,6 +169,7 @@ public class BeaconChainPluginTests
         PubsubSettings settings = p2p.PubsubSettingsForTest;
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
+        Assert.That(settings.AutoConnect, Is.False);
         Assert.That(settings.MaxRpcBytes, Is.EqualTo(12_234_442));
         Assert.That(settings.MaxIwantResponseBytes, Is.EqualTo(12_234_442));
         // (64 committees * 16 target aggregators + 512 PTC votes + 128 column subnets + 5 single-message topics) per slot, over 64 slots.
@@ -160,12 +181,46 @@ public class BeaconChainPluginTests
     {
         await using IContainer container = BeaconChainTestContainer.Builder(config: new BeaconChainConfig { Discv5Port = 0 }).Build();
         BeaconDiscovery discovery = container.Resolve<BeaconDiscovery>();
-        PeerManager peerManager = container.Resolve<PeerManager>();
+        BeaconPeerManager peerManager = container.Resolve<BeaconPeerManager>();
 
         discovery.CreateDiscv5Services(IPAddress.Loopback);
 
         Assert.That(peerManager.UncustodiedSampledColumns(), Is.EqualTo(new DiscoveryNodeCustodySource(discovery).Current!.SampledColumns).And.Not.Empty,
             "with no peer connected, every sampled column lacks a custodian");
+    }
+
+    [Test]
+    public async Task Production_node_wiring_completes_the_beacon_discv5_graph()
+    {
+        // The node's own modules rather than the stand-ins of BeaconChainTestContainer, so a discv5 dependency the private graph lacks fails here.
+        await using IContainer container = new ContainerBuilder()
+            .AddModule(new TestNethermindModule(new BeaconChainConfig { Discv5Port = 0 }))
+            .AddModule(new BeaconChainModule())
+            .AddSingleton<ISpecProvider>(ExecutionSchedules.ForChainId(BlockchainIds.Mainnet))
+            .Build();
+        BeaconDiscovery discovery = container.Resolve<BeaconDiscovery>();
+
+        Assert.That(() => discovery.CreateDiscv5Services(IPAddress.Loopback), Throws.Nothing);
+    }
+
+    [Test]
+    public void Plugin_wiring_shares_one_attestation_validator_and_subnet_set_between_gossip_the_orchestrator_and_the_validator_api()
+    {
+        List<(Type Consumer, Type Dependency, object? Instance)> resolved = [];
+        using IContainer container = BeaconChainTestContainer.BuildTrackingDependencies(BeaconChainTestContainer.Builder(), resolved, typeof(SingleAttestationValidator), typeof(AttestationSubnets));
+
+        container.Resolve<IAttesterApi>();
+        container.Resolve<IAggregatorApi>();
+        object validator = container.Resolve<SingleAttestationValidator>();
+        object subnets = container.Resolve<AttestationSubnets>();
+
+        Assert.That(resolved.Select(r => (r.Consumer, r.Dependency, ReferenceEquals(r.Instance, r.Dependency == typeof(AttestationSubnets) ? subnets : validator))), Is.EquivalentTo(new[]
+        {
+            (typeof(AttestationGossipHandler), typeof(SingleAttestationValidator), true),
+            (typeof(BeaconSyncOrchestrator), typeof(AttestationSubnets), true),
+            (typeof(AttesterApi), typeof(SingleAttestationValidator), true),
+            (typeof(AggregatorApi), typeof(AttestationSubnets), true),
+        }));
     }
 
     [Test]
@@ -177,6 +232,31 @@ public class BeaconChainPluginTests
             .Build();
 
         Assert.That(container.Resolve<BeaconApiHost>(), Is.Not.Null);
+    }
+
+    private const string ValidatorKey = "0x989d34725a2bfc3f15105f3f5fc8741f436c25ee1ee4f948e425d6bcb8c56bce6e06c269635b7e985a7ffa639e2409bf";
+
+    [TestCase(true, "http://127.0.0.1:9000", ValidatorKey, null)]
+    [TestCase(true, "ftp://127.0.0.1:9000", ValidatorKey, "RemoteSignerUrl")]
+    [TestCase(true, null, ValidatorKey, "RemoteSignerUrl")]
+    [TestCase(true, "http://127.0.0.1:9000", "0x1234", "PublicKeys")]
+    [TestCase(true, "http://127.0.0.1:9000", null, "PublicKeys")]
+    [TestCase(false, null, null, null)]
+    public async Task Plugin_wiring_starts_the_validator_client_only_when_enabled_and_refuses_a_bad_config(bool enabled, string? remoteSignerUrl, string? publicKey, string? refusedItem)
+    {
+        ValidatorClientConfig config = new() { Enabled = enabled, RemoteSignerUrl = remoteSignerUrl, PublicKeys = publicKey is null ? [] : [publicKey] };
+        await using IContainer container = BeaconChainTestContainer.Builder().AddSingleton<IValidatorClientConfig>(config).Build();
+        StartValidatorClient step = container.Resolve<StartValidatorClient>();
+
+        if (refusedItem is not null)
+        {
+            Assert.That(Assert.Catch(() => step.Execute(CancellationToken.None))?.GetBaseException(),
+                Is.TypeOf<InvalidConfigurationException>().With.Message.Contains($"ValidatorClient.{refusedItem}"));
+            return;
+        }
+
+        await step.Execute(CancellationToken.None);
+        if (enabled) await container.Resolve<AttesterDutyRunner>().StopAsync();
     }
 
     [Test]

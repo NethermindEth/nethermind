@@ -54,6 +54,7 @@ public class FlatDbManager : IFlatDbManager, IAsyncDisposable
     private int _isDisposed = 0;
     private readonly bool _enableDetailedMetrics;
     private readonly double _inMemorySlotFilterBitsPerKey;
+    private readonly SlotFilterSeed? _slotFilterSeed;
 
     public FlatDbManager(
         IResourcePool resourcePool,
@@ -76,6 +77,7 @@ public class FlatDbManager : IFlatDbManager, IAsyncDisposable
         _logger = logManager.GetClassLogger<FlatDbManager>();
         _enableDetailedMetrics = enableDetailedMetrics;
         _inMemorySlotFilterBitsPerKey = config.InMemorySnapshotBloomBitsPerKey;
+        if (_inMemorySlotFilterBitsPerKey > 0) _slotFilterSeed = new SlotFilterSeed(_inMemorySlotFilterBitsPerKey, snapshotRepository);
 
         // Must run before any background worker or read can access the persisted tier.
         persistedSnapshotLoader.Load();
@@ -304,6 +306,7 @@ public class FlatDbManager : IFlatDbManager, IAsyncDisposable
         long sw = 0;
         int attempt = 0;
         bool persistedAtBase = false;
+        bool emptyBase = false;
         while (true)
         {
             // Fastpath: Share a recently created ReadOnlySnapshotBundle
@@ -340,6 +343,7 @@ public class FlatDbManager : IFlatDbManager, IAsyncDisposable
             // retry unless baseBlock itself was pruned (orphaned), which no retry can recover.
             if (assembled.SnapshotCount == 0 && persistenceReader.CurrentState != baseBlock)
             {
+                bool readerAtPreGenesis = persistenceReader.CurrentState == StateId.PreGenesis;
                 assembled.Dispose();
                 persistenceReader.Dispose();
 
@@ -347,8 +351,13 @@ public class FlatDbManager : IFlatDbManager, IAsyncDisposable
                 // baseBlock, a reader leased after it got there reads baseBlock. One that doesn't means the pointer is
                 // stale against the database (e.g. after the snap-sync wipe), which no retry can fix either.
                 bool wasPersistedAtBase = persistedAtBase;
-                persistedAtBase = _persistenceManager.GetCurrentPersistedStateId() == baseBlock;
-                if (!HasStateForBlock(baseBlock) || (wasPersistedAtBase && persistedAtBase))
+                StateId persisted = _persistenceManager.GetCurrentPersistedStateId();
+                persistedAtBase = persisted == baseBlock;
+                // An empty database (e.g. wiped for a state sync) keeps its pointer at PreGenesis until a state is
+                // persisted, so no persist removed the path in between: snapshots that do not reach it never will.
+                bool wasEmptyBase = emptyBase;
+                emptyBase = readerAtPreGenesis && persisted == StateId.PreGenesis;
+                if (!HasStateForBlock(baseBlock) || (wasPersistedAtBase && persistedAtBase) || (wasEmptyBase && emptyBase))
                 {
                     throw new StateNotRetainedException($"No state available for block {baseBlock.BlockNumber} with state root {baseBlock.StateRoot}");
                 }
@@ -365,18 +374,29 @@ public class FlatDbManager : IFlatDbManager, IAsyncDisposable
             // only shared bundles get bits per key. Nothing is built here: the first filtered read builds the filter.
             ReadOnlySnapshotBundle res = new(assembled.InMemory, persistenceReader, _enableDetailedMetrics,
                 new PersistedSnapshotStack(assembled.Persisted, _enableDetailedMetrics), _nodeRecordBuffer.PinAll(),
-                slotFilterBitsPerKey: shareable ? _inMemorySlotFilterBitsPerKey : 0);
+                slotFilterBitsPerKey: shareable ? _inMemorySlotFilterBitsPerKey : 0)
+            { SlotFilterSeed = shareable ? _slotFilterSeed : null };
 
             if (!shareable) return res;
 
-            res.TryLease();
-            if (!_readonlySnapshotBundleCache.TryAdd(baseBlock, res))
-            {
-                res.Dispose();
-            }
-
-            return res;
+            return PublishReadOnlyBundle(_readonlySnapshotBundleCache, baseBlock, res);
         }
+    }
+
+    internal static ReadOnlySnapshotBundle PublishReadOnlyBundle(ConcurrentDictionary<StateId, ReadOnlySnapshotBundle> cache, StateId state, ReadOnlySnapshotBundle candidate)
+    {
+        candidate.AcquireLease();
+        ReadOnlySnapshotBundle published = cache.GetOrAdd(state, candidate);
+        if (ReferenceEquals(published, candidate)) return candidate;
+
+        candidate.Dispose();
+        // Cache eviction may already have released the winner's last lease.
+        if (published.TryLease())
+        {
+            candidate.Dispose();
+            return published;
+        }
+        return candidate;
     }
 
     private static void ReportBundleMetrics(in AssembledSnapshotResult assembled)
@@ -581,6 +601,7 @@ public class FlatDbManager : IFlatDbManager, IAsyncDisposable
         try
         {
             ClearReadOnlyBundleCache();
+            _slotFilterSeed?.Dispose();
 
             _compactorJobs.Writer.TryComplete();
             await _compactorTask;

@@ -12,6 +12,7 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
+using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Evm.GasPolicy;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
@@ -420,6 +421,36 @@ public class EvmPooledMemoryTests : EvmMemoryTestsBase
         finally
         {
             next.Dispose();
+        }
+    }
+
+    [Test]
+    public void Trace_follows_the_same_frames_memory_after_growth()
+    {
+        using EvmFrameMemory frame = new();
+        EvmPooledMemory memory = new(frame);
+
+        try
+        {
+            byte[] first = new byte[EvmPooledMemory.InlineCapacity * 2];
+            first[0] = 0x2a;
+            if (!memory.TrySave(UInt256.Zero, first)) Assert.Fail("Could not initialize frame memory.");
+            TraceMemory trace = memory.GetTrace();
+            byte[] originalBacking = frame.BackingArray!;
+
+            byte[] larger = new byte[originalBacking.Length + EvmPooledMemory.WordSize];
+            larger[0] = 0x12;
+            if (!memory.TrySave(UInt256.Zero, larger)) Assert.Fail("Could not grow frame memory.");
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(frame.BackingArray, Is.Not.SameAs(originalBacking));
+                Assert.That(trace.Slice(0, 1)[0], Is.EqualTo(EvmPooledMemory.IsSwizzled ? 0x2a : 0x12));
+            }
+        }
+        finally
+        {
+            memory.Dispose();
         }
     }
 
@@ -1003,6 +1034,40 @@ public class EvmPooledMemoryTests : EvmMemoryTestsBase
                 Assert.That(owner.GetSpan().Length, Is.EqualTo(EvmPooledMemory.InlineCapacity));
                 Assert.That(data.Span.IndexOfAnyExcept((byte)0), Is.EqualTo(-1));
                 Assert.That(staleBacking.AsSpan().IndexOfAnyExcept((byte)0xa7), Is.EqualTo(-1));
+            }
+        }
+        finally
+        {
+            memory.Dispose();
+        }
+    }
+
+    [Test]
+    public void Create_frame_owns_its_padded_initcode([Values(0, EvmPooledMemory.InlineCapacity - 64, EvmPooledMemory.InlineCapacity)] int offset)
+    {
+        using EvmFrameMemory owner = new();
+        EvmPooledMemory memory = new(owner);
+        byte[] written = CreatePattern(32, 0x31);
+        byte[] expected = new byte[96];
+        written.CopyTo(expected, 0);
+        try
+        {
+            bool saved = memory.TrySave((UInt256)offset, written);
+            memory.CalculateMemoryCost((UInt256)offset, (ulong)expected.Length, out bool outOfGas);
+            ReadOnlyMemory<byte> initCode = CodeInfo.LoadInitCode(ref memory, (UInt256)offset, (UInt256)expected.Length, 1, out byte[]? buffer);
+            CodeInfo code = CodeInfo.ForInitCode(initCode, 1, buffer);
+            bool overwritten = memory.TrySaveByte((UInt256)offset, (byte)~expected[0]);
+            Assert.That(MemoryMarshal.TryGetArray(code.Code, out ArraySegment<byte> ownedCode), Is.True);
+            ReadOnlySpan<byte> execution = code.ExecutionCodeSpan;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(saved && !outOfGas && overwritten, Is.True);
+                Assert.That(buffer is not null, Is.EqualTo(offset + expected.Length <= EvmPooledMemory.InlineCapacity));
+                Assert.That(execution.SequenceEqual(expected), Is.True);
+                Assert.That(Unsafe.AreSame(ref MemoryMarshal.GetReference(execution), ref MemoryMarshal.GetReference(ownedCode.AsSpan())), Is.True);
+                Assert.That(ownedCode.Array!.AsSpan(ownedCode.Offset + ownedCode.Count, CodeInfo.ExecutionPadding).IndexOfAnyExcept((byte)0), Is.EqualTo(-1));
+                if (buffer is not null)
+                    Assert.That(ownedCode.Array, Is.SameAs(buffer));
             }
         }
         finally

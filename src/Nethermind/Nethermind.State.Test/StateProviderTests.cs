@@ -342,6 +342,60 @@ public class StateProviderTests(bool useFlat)
     }
 
     [Test]
+    public void RemoveEmptyAccounts_RemovesAccountsLeftEmptyAfterTheSnapshot_AndRestoreUndoesIt()
+    {
+        Address drained = _address1;
+        Address untouchedEmpty = TestItem.AddressB;
+        Address touchedThenFunded = TestItem.AddressC;
+        Address emptyBeforeSnapshot = TestItem.AddressD;
+        StorageCell drainedSlot = new(drained, 1);
+        using Context ctx = new(useFlat, UnavailableStateHeaderProvider.Instance);
+        IWorldState provider = ctx.WorldState;
+        BlockHeader baseBlock;
+        using (provider.BeginScope(IWorldState.PreGenesis))
+        {
+            provider.CreateAccount(drained, 1);
+            provider.Set(drainedSlot, 7);
+            provider.CreateAccount(untouchedEmpty, 0);
+            provider.CreateAccount(touchedThenFunded, 0);
+            provider.Commit(Frontier.Instance);
+            provider.CommitTree(0);
+            baseBlock = Build.A.BlockHeader.WithStateRoot(provider.StateRoot).TestObject;
+        }
+
+        using IDisposable scope = provider.BeginScope(baseBlock);
+        provider.CreateAccount(emptyBeforeSnapshot, 0);
+        Snapshot snapshot = provider.TakeSnapshot(newTransactionStart: true);
+        provider.SubtractFromBalance(drained, 1, SpuriousDragon.Instance);
+        provider.AddToBalance(touchedThenFunded, 0, SpuriousDragon.Instance);
+        provider.AddToBalance(touchedThenFunded, 1, SpuriousDragon.Instance);
+        provider.GetBalance(untouchedEmpty);
+
+        provider.RemoveEmptyAccounts(in snapshot);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(provider.AccountExists(drained), Is.False);
+            Assert.That(provider.AccountExists(untouchedEmpty), Is.True, "only a change after the snapshot removes an account");
+            Assert.That(provider.AccountExists(touchedThenFunded), Is.True, "only the newest change decides");
+            Assert.That(provider.AccountExists(emptyBeforeSnapshot), Is.True, "a change before the snapshot does not remove an account");
+        }
+
+        provider.CreateAccount(drained, 1);
+        provider.Get(drainedSlot, out UInt256 slotAfterRecreate);
+        Assert.That(slotAfterRecreate, Is.EqualTo(UInt256.Zero), "the storage goes with the removed account");
+
+        provider.Restore(snapshot);
+
+        provider.Get(drainedSlot, out UInt256 slotAfterRestore);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(provider.GetBalance(drained), Is.EqualTo(UInt256.One), "block production rolls a transaction back through its snapshot");
+            Assert.That(slotAfterRestore, Is.EqualTo((UInt256)7));
+        }
+    }
+
+    [Test]
     public void Cold_account_read_tracks_writes_and_rollback([Values] bool exists)
     {
         using Context ctx = new(useFlat, UnavailableStateHeaderProvider.Instance);
@@ -827,6 +881,39 @@ public class StateProviderTests(bool useFlat)
         {
             Assert.That(provider.GetBalance(_address1), Is.EqualTo((UInt256)10));
             Assert.That(provider.GetNonce(_address1), Is.EqualTo(0UL));
+        }
+    }
+
+    [Test]
+    public void Cached_accounts_survive_interleaved_reads_and_follow_updates_and_restore([Values(2, 33)] int otherIndex)
+    {
+        using Context ctx = new(useFlat, UnavailableStateHeaderProvider.Instance);
+        IWorldState state = ctx.WorldState;
+        using IDisposable scope = state.BeginScope(IWorldState.PreGenesis);
+        Address first = Address.FromNumber(1);
+        Address other = Address.FromNumber((ulong)otherIndex);
+        state.CreateAccount(first, 10);
+        state.Commit(Frontier.Instance);
+        Snapshot snapshot = state.TakeSnapshot();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(state.GetBalance(first), Is.EqualTo((UInt256)10));
+            Assert.That(state.AccountExists(other), Is.False);
+        }
+
+        state.CreateAccount(new Address(other.Bytes), 20);
+        state.AddToBalance(new Address(first.Bytes), 5, Frontier.Instance);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(state.GetBalance(other), Is.EqualTo((UInt256)20));
+            Assert.That(state.GetBalance(first), Is.EqualTo((UInt256)15));
+        }
+
+        state.Restore(snapshot);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(state.GetBalance(first), Is.EqualTo((UInt256)10));
+            Assert.That(state.AccountExists(other), Is.False);
         }
     }
 

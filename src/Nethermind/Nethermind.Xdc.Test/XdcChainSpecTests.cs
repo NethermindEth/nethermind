@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Nethermind.Core;
+using Nethermind.Core.Specs;
 using Nethermind.Logging;
 using Nethermind.Serialization.Json;
 using Nethermind.Specs.ChainSpecStyle;
@@ -72,6 +73,107 @@ public class XdcChainSpecTests
         IXdcReleaseSpec spec = specProvider.GetXdcSpec(engineParameters.SwitchBlock + 1, latestRound);
 
         Assert.That(spec.LimitPenaltyEpoch, Is.EqualTo(expectedLimitPenaltyEpoch));
+    }
+
+    // The reference client's TestnetV2Configs: from round 27,400,500 Apothem admits up to 108 masternodes, which its
+    // 102-validator epoch switch needs.
+    [TestCase(27_400_499UL, 25, 3, 2)]
+    [TestCase(27_400_500UL, 108, 432, 99999)]
+    public void Apothem_node_caps_follow_the_v2_config(ulong round, int masternodes, int protectors, int observers)
+    {
+        ChainSpec chainSpec = LoadChainSpec("xdc-testnet.json");
+        XdcChainSpecEngineParameters engineParameters = EngineParameters(chainSpec);
+        XdcChainSpecBasedSpecProvider specProvider = new(chainSpec, engineParameters, LimboLogs.Instance);
+        IXdcReleaseSpec spec = specProvider.GetXdcSpec(engineParameters.SwitchBlock + 1, round);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(spec.MaxMasternodes, Is.EqualTo(masternodes));
+            Assert.That(spec.MaxProtectorNodes, Is.EqualTo(protectors));
+            Assert.That(spec.MaxObserverNodes, Is.EqualTo(observers));
+        }
+    }
+
+    // The reference client's MainnetV2Configs: from round 17,579,700 mainnet waits 60 seconds before timing out a round.
+    [TestCase(17_579_699UL, 10)]
+    [TestCase(17_579_700UL, 60)]
+    [TestCase(30_000_000UL, 60)]
+    public void Mainnet_timeout_period_follows_the_v2_config(ulong round, int timeoutPeriod)
+    {
+        ChainSpec chainSpec = LoadChainSpec("xdc.json");
+        XdcChainSpecEngineParameters engineParameters = EngineParameters(chainSpec);
+        XdcChainSpecBasedSpecProvider specProvider = new(chainSpec, engineParameters, LimboLogs.Instance);
+        IXdcReleaseSpec spec = specProvider.GetXdcSpec(engineParameters.SwitchBlock + 1, round);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(spec.TimeoutPeriod, Is.EqualTo(timeoutPeriod));
+            Assert.That(spec.CertificateThreshold, Is.EqualTo(0.667));
+            Assert.That(spec.TimeoutSyncThreshold, Is.EqualTo(3));
+            Assert.That(spec.MaxMasternodes, Is.EqualTo(108));
+            Assert.That(spec.MinePeriod, Is.EqualTo(2UL));
+        }
+    }
+
+    // The reference client's TestnetChainConfig.PragueBlock. Its PrecompiledContractsPrague adds EIP-2537 at 0x0b-0x11
+    // and the point evaluation stub at 0x0a, which no earlier set has, EIP-4844 or not.
+    [TestCase("xdc-testnet.json", 71_551_800UL, false)]
+    [TestCase("xdc-testnet.json", 84_332_999UL, false)]
+    [TestCase("xdc-testnet.json", 84_333_000UL, true)]
+    [TestCase("xdc.json", 98_802_000UL, false)]
+    public void Prague_activates_at_the_reference_block(string chainSpecFile, ulong block, bool prague)
+    {
+        ChainSpec chainSpec = LoadChainSpec(chainSpecFile);
+        XdcChainSpecBasedSpecProvider specProvider = new(chainSpec, EngineParameters(chainSpec), LimboLogs.Instance);
+        IReleaseSpec spec = specProvider.GetXdcSpec(block);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(spec.IsEip2028Enabled, Is.EqualTo(prague));
+            Assert.That(spec.IsEip2537Enabled, Is.EqualTo(prague));
+            Assert.That(spec.IsEip2935Enabled, Is.EqualTo(prague));
+            Assert.That(spec.IsEip7623Enabled, Is.EqualTo(prague));
+            Assert.That(spec.IsEip7702Enabled, Is.EqualTo(prague));
+            for (byte precompile = 0x0a; precompile <= 0x11; precompile++)
+            {
+                Assert.That(spec.IsPrecompile(new Address($"0x{precompile:x40}")), Is.EqualTo(prague), $"precompile 0x{precompile:x2}");
+            }
+        }
+    }
+
+    // The reference client gates EIP-2565 modexp pricing, the London signer (typed transactions) and coinbase warming
+    // on its EIP1559Block, not on Berlin, London or Shanghai, so these must flip together with EIP-1559.
+    [TestCase("xdc.json", 98_800_200UL)]
+    [TestCase("xdc-testnet.json", 71_550_000UL)]
+    public void Berlin_and_Shanghai_eips_activate_with_eip1559(string chainSpecFile, ulong eip1559Block)
+    {
+        ChainSpec chainSpec = LoadChainSpec(chainSpecFile);
+        XdcChainSpecBasedSpecProvider specProvider = new(chainSpec, EngineParameters(chainSpec), LimboLogs.Instance);
+
+        using (Assert.EnterMultipleScope())
+        {
+            foreach ((ulong block, bool active) in new[] { (eip1559Block - 1, false), (eip1559Block, true) })
+            {
+                IReleaseSpec spec = specProvider.GetXdcSpec(block);
+                Assert.That(spec.IsEip1559Enabled, Is.EqualTo(active), $"EIP-1559 at {block}");
+                Assert.That(spec.IsEip2565Enabled, Is.EqualTo(active), $"EIP-2565 at {block}");
+                Assert.That(spec.IsEip2930Enabled, Is.EqualTo(active), $"EIP-2930 at {block}");
+                Assert.That(spec.IsEip3541Enabled, Is.EqualTo(active), $"EIP-3541 at {block}");
+                Assert.That(spec.IsEip3651Enabled, Is.EqualTo(active), $"EIP-3651 at {block}");
+            }
+        }
+    }
+
+    // The reference client's TestnetChainConfig.TIPProportionalRewardBlock; mainnet has not scheduled it.
+    [TestCase("xdc-testnet.json", 84_732_999UL, false)]
+    [TestCase("xdc-testnet.json", 84_733_000UL, true)]
+    [TestCase("xdc.json", 98_802_000UL, false)]
+    public void Proportional_reward_activates_at_the_reference_block(string chainSpecFile, ulong block, bool proportional)
+    {
+        ChainSpec chainSpec = LoadChainSpec(chainSpecFile);
+        XdcChainSpecBasedSpecProvider specProvider = new(chainSpec, EngineParameters(chainSpec), LimboLogs.Instance);
+
+        Assert.That(specProvider.GetXdcSpec(block).IsTipProportionalRewardEnabled, Is.EqualTo(proportional));
     }
 
     private static ChainSpec LoadChainSpec(string chainSpecFile) =>

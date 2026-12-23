@@ -3,10 +3,12 @@
 
 using System.Collections.Generic;
 using System.Linq;
+using System.Buffers.Binary;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Spec;
 using Nethermind.Consensus;
 using Nethermind.Consensus.Comparers;
+using Nethermind.Consensus.Scheduler;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
@@ -15,6 +17,7 @@ using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Core.Test.Threading;
 using Nethermind.Core.Timers;
 using Nethermind.Crypto;
 using Nethermind.Int256;
@@ -23,14 +26,20 @@ using Nethermind.Network.Contract.Messages;
 using Nethermind.Network.P2P;
 using Nethermind.Network.P2P.Messages;
 using Nethermind.Network.P2P.Subprotocols;
+using Nethermind.Network.P2P.Subprotocols.Eth;
 using Nethermind.Network.P2P.Subprotocols.Eth.V62;
 using Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages;
 using Nethermind.Network.P2P.Subprotocols.Eth.V66;
 using Nethermind.Network.P2P.Subprotocols.Eth.V66.Messages;
 using Nethermind.Network.P2P.Subprotocols.Eth.V68;
 using Nethermind.Network.P2P.Subprotocols.Eth.V68.Messages;
+using Nethermind.Network.P2P.Subprotocols.Eth.V69;
+using Nethermind.Network.P2P.Subprotocols.Eth.V69.Messages;
+using Nethermind.Network.P2P.Subprotocols.Eth.V70;
+using Nethermind.Network.P2P.Subprotocols.Eth.V71;
 using Nethermind.Network.Rlpx;
 using Nethermind.Network.Test.Builders;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
@@ -45,8 +54,11 @@ using NSubstitute;
 using NUnit.Framework;
 using System;
 using System.Net;
+using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
+using static Nethermind.Network.Test.P2P.Subprotocols.Eth.PooledTransactionRetryCache;
+using RecordingBackgroundTaskScheduler = Nethermind.Network.Test.P2P.Subprotocols.Eth.V66.Eth66ProtocolHandlerTests.RecordingBackgroundTaskScheduler;
 using GetPooledTransactionsMessage65 = Nethermind.Network.P2P.Subprotocols.Eth.V65.Messages.GetPooledTransactionsMessage;
 using ShouldGossip = Nethermind.TxPool.ShouldGossip;
 
@@ -54,6 +66,37 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V68;
 
 public class Eth68ProtocolHandlerTests
 {
+    [Test]
+    public void Early_pooled_shape_rejection_releases_the_owned_response_context()
+    {
+        HandleIncomingStatusMessage();
+        Transaction tx = Build.A.Transaction.SignedAndResolved().TestObject;
+        using NewPooledTransactionHashesMessage68 announcement = new(
+            new ArrayPoolList<byte>(1) { (byte)tx.Type },
+            new ArrayPoolList<int>(1) { tx.GetLength() + 1 },
+            new ArrayPoolList<ValueHash256>(1) { tx.Hash! });
+        HandleZeroMessage(announcement, Eth68MessageCode.NewPooledTransactionHashes);
+        int releases = 0;
+        using PooledTransactionRequests.ResponseContext context = new(1, () => releases++);
+        context.Tokens.Add(default);
+        ArrayPoolList<MempoolTransaction> transactions = new(1) { tx };
+        Type requestType = typeof(Eth62ProtocolHandler).GetNestedType("TransactionsRequest", BindingFlags.NonPublic)!;
+        object request = Activator.CreateInstance(requestType, transactions, 0)!;
+        requestType.GetProperty("ResponseContext", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(request, context);
+        MethodInfo process = typeof(Eth68ProtocolHandler).GetMethod("HandleSlow", BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+        TargetInvocationException failure = Assert.Throws<TargetInvocationException>(() =>
+            process.Invoke(_handler, [request, CancellationToken.None]))!;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(failure.InnerException, Is.TypeOf<InvalidPeerRequestException>());
+            Assert.That(releases, Is.EqualTo(1));
+        }
+        context.Dispose();
+        Assert.That(releases, Is.EqualTo(1));
+    }
+
     private ISession _session = null!;
     private IMessageSerializationService _svc = null!;
     private ISyncServer _syncManager = null!;
@@ -79,7 +122,20 @@ public class Eth68ProtocolHandlerTests
         _session.Node.Returns(node);
         _session.When(s => s.DeliverMessage(Arg.Any<P2PMessage>())).Do(c => c.Arg<P2PMessage>().AddTo(_disposables));
         _syncManager = Substitute.For<ISyncServer>();
+        _session.DeliverMessage(Arg.Any<Nethermind.Network.P2P.Subprotocols.Eth.V66.Messages.GetPooledTransactionsMessage>()).Returns(call =>
+        {
+            using DisposableByteBuffer encoded = _svc.ZeroSerialize(call.Arg<Nethermind.Network.P2P.Subprotocols.Eth.V66.Messages.GetPooledTransactionsMessage>()).AsDisposable();
+            return encoded.ReadableBytes;
+        });
         _transactionPool = Substitute.For<ITxPool>();
+        _transactionPool.NotifyAboutTx(
+            Arg.Any<ValueHash256>(),
+            Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>(),
+            out Arg.Any<long>()).Returns(callInfo =>
+            {
+                callInfo[2] = 1L;
+                return AnnounceResult.RequestRequired;
+            });
         _specProvider = Substitute.For<ISpecProvider>();
         _gossipPolicy = Substitute.For<IGossipPolicy>();
         _genesisBlock = Build.A.Block.Genesis.TestObject;
@@ -111,7 +167,6 @@ public class Eth68ProtocolHandlerTests
             Assert.That(_handler.Name, Is.EqualTo("eth68"));
             Assert.That(_handler.ProtocolVersion, Is.EqualTo(68));
             Assert.That(_handler.MessageIdSpaceSize, Is.EqualTo(17));
-            Assert.That(_handler.IncludeInTxPool, Is.True);
             Assert.That(_handler.ClientId, Is.EqualTo(_session.Node?.ClientId));
             Assert.That(_handler.HeadHash, Is.Null);
             Assert.That(_handler.HeadNumber, Is.EqualTo(0));
@@ -136,6 +191,76 @@ public class Eth68ProtocolHandlerTests
             Is.EqualTo(canGossipTransactions ? txCount : 0));
     }
 
+    private void RecreateVariant(Type handlerType, IBackgroundTaskScheduler scheduler)
+    {
+        HandleIncomingStatusMessage();
+        _handler.Dispose();
+        _svc = Build.A.SerializationService().WithEth71(_specProvider).TestObject;
+        _handler = (Eth68ProtocolHandler)Activator.CreateInstance(handlerType,
+            _session, _svc, new NodeStatsManager(_timerFactory, LimboLogs.Instance),
+            _syncManager, scheduler, _transactionPool, _gossipPolicy,
+            new ForkInfo(_specProvider, _syncManager), LimboLogs.Instance,
+            Substitute.For<ITxPoolConfig>(), Substitute.For<IChainHeadSpecProvider>(), _txGossipPolicy, TimeProvider.System)!;
+        _handler.Init();
+        if (_handler.ProtocolVersion == 68)
+        {
+            HandleIncomingStatusMessage();
+        }
+        else
+        {
+            using StatusMessage69 status = new()
+            {
+                ProtocolVersion = _handler.ProtocolVersion,
+                GenesisHash = _genesisBlock.Hash!,
+                LatestBlockHash = _genesisBlock.Hash!
+            };
+            using DisposableByteBuffer packet = _svc.ZeroSerialize(status).AsDisposable();
+            packet.ReadByte();
+            _handler.HandleMessage(new NettyBufferPacket(packet) { PacketType = 0 });
+        }
+
+    }
+
+    [Test]
+    public async Task Pooled_reply_membership_is_enforced_through_eth68_to_eth71(
+        [Values(typeof(Eth68ProtocolHandler), typeof(Eth69ProtocolHandler), typeof(Eth70ProtocolHandler), typeof(Eth71ProtocolHandler))] Type handlerType,
+        [Values(0, 1, 2, 3, 4)] int replyShape)
+    {
+        RecordingBackgroundTaskScheduler scheduler = new() { Defer = true, QueueCapacity = 8192 };
+        RecreateVariant(handlerType, scheduler);
+        _txGossipPolicy.ShouldListenToGossipedTransactions.Returns(true);
+        _transactionPool.NotifyAboutTx(Arg.Any<ValueHash256>(), Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>(), out Arg.Any<long>()).Returns(AnnounceResult.RequestRequired);
+        Transaction first = Build.A.Transaction.WithNonce(1).SignedAndResolved().TestObject;
+        Transaction second = Build.A.Transaction.WithNonce(2).SignedAndResolved().TestObject;
+        Transaction unrequested = Build.A.Transaction.WithNonce(3).SignedAndResolved().TestObject;
+        using NewPooledTransactionHashesMessage68 announcement = new(
+            new byte[] { 0, 0 }.ToPooledList(), new int[] { first.GetLength(), second.GetLength() }.ToPooledList(),
+            new[] { first.Hash!.ValueHash256, second.Hash!.ValueHash256 }.ToPooledList());
+        HandleZeroMessage(announcement, Eth68MessageCode.NewPooledTransactionHashes);
+        long requestId = _session.ReceivedCalls().SelectMany(call => call.GetArguments().OfType<GetPooledTransactionsMessage>()).Last().RequestId;
+        MempoolTransaction[] returned = replyShape switch
+        {
+            0 => [unrequested],
+            1 => [first, first],
+            2 => [],
+            3 => [second],
+            _ => [first, second]
+        };
+        using PooledTransactionsMessage response = new(requestId, new Eth65PooledTransactionsMessage(returned.ToPooledList()));
+        bool rejected = replyShape < 2;
+        try
+        {
+            if (rejected) Assert.Throws<SubprotocolException>(() => HandleZeroMessage(response, Eth66MessageCode.PooledTransactions));
+            else HandleZeroMessage(response, Eth66MessageCode.PooledTransactions);
+            Assert.That(scheduler.ScheduledFulfillFuncs.Count, Is.EqualTo(!rejected ? 1 : 0));
+            await scheduler.Drain(CancellationToken.None);
+            _transactionPool.Received(rejected ? 0 : returned.Length).SubmitTx(Arg.Any<MempoolTransaction>(), Arg.Any<TxHandlingOptions>());
+            for (int index = 0; index < 32; index++) _handler.HandleMessage(PooledTransactionRequestMessage.New(first.Hash!));
+            Assert.That(_session.ReceivedCalls().Count(call => call.GetArguments().OfType<GetPooledTransactionsMessage>().Any()), Is.EqualTo(33));
+        }
+        finally { await scheduler.Drain(new CancellationToken(true)); }
+    }
+
     [Test]
     public void Should_throw_when_sizes_do_not_match([Values] bool removeSize)
     {
@@ -154,14 +279,14 @@ public class Eth68ProtocolHandlerTests
 
         HandleIncomingStatusMessage();
         Action action = () => HandleZeroMessage(msg, Eth68MessageCode.NewPooledTransactionHashes);
-        Assert.That(action, Throws.TypeOf<SubprotocolException>());
+        Assert.That(action, Throws.TypeOf<RlpReaderException>());
     }
 
 
     [Test, NonParallelizable]
     public void Should_disconnect_if_tx_size_is_wrong()
     {
-        GenerateTxLists(4, out ArrayPoolList<byte> types, out ArrayPoolList<int> sizes, out ArrayPoolList<ValueHash256> hashes, out ArrayPoolList<Transaction> txs);
+        GenerateTxLists(4, out ArrayPoolList<byte> types, out ArrayPoolList<int> sizes, out ArrayPoolList<ValueHash256> hashes, out ArrayPoolList<MempoolTransaction> txs);
         sizes[0] += 10;
         using NewPooledTransactionHashesMessage68 hashesMsg = new(types, sizes, hashes);
         using PooledTransactionsMessage txsMsg = new(1111, new(txs));
@@ -178,8 +303,8 @@ public class Eth68ProtocolHandlerTests
             Assert.That(reusable.Signature, Is.Null);
             Assert.That(reusable.GasLimit, Is.Zero);
         }
-        _transactionPool.DidNotReceive().SubmitTx(Arg.Any<Transaction>(), Arg.Any<TxHandlingOptions>());
-        _session.Received().InitiateDisconnect(DisconnectReason.BackgroundTaskFailure, "invalid pooled tx type or size");
+        _transactionPool.DidNotReceive().SubmitTx(Arg.Any<MempoolTransaction>(), Arg.Any<TxHandlingOptions>());
+        _session.Received(1).InitiateDisconnect(DisconnectReason.BreachOfProtocol, "invalid pooled tx type or size");
     }
 
     [Test]
@@ -195,7 +320,7 @@ public class Eth68ProtocolHandlerTests
         HandleZeroMessage(hashesMsg, Eth68MessageCode.NewPooledTransactionHashes);
         if (delivered)
         {
-            using PooledTransactionsMessage txsMsg = new(LastPooledRequestId(), new(new ArrayPoolList<Transaction>(1) { tx }));
+            using PooledTransactionsMessage txsMsg = new(LastPooledRequestId(), new(new ArrayPoolList<MempoolTransaction>(1) { tx }));
             HandleZeroMessage(txsMsg, Eth66MessageCode.PooledTransactions);
         }
         _session.ClearReceivedCalls();
@@ -210,19 +335,19 @@ public class Eth68ProtocolHandlerTests
     {
         RecreateHandlerWithBlobSupport();
         HandleIncomingStatusMessage();
-        Transaction tx = Build.A.Transaction.WithNonce(0UL).WithShardBlobTxTypeAndFields().SignedAndResolved().TestObject;
+        MempoolTransaction tx = Build.A.Transaction.WithNonce(0UL).WithShardBlobTxTypeAndFields().SignedAndResolved().MempoolTestObject;
         using NewPooledTransactionHashesMessage68 hashesMsg = new(
             new ArrayPoolList<byte>(1) { (byte)tx.Type },
             new ArrayPoolList<int>(1) { tx.GetLength() },
             new ArrayPoolList<ValueHash256>(1) { tx.Hash! });
-        using PooledTransactionsMessage txsMsg = new(1111, new(new ArrayPoolList<Transaction>(1) { tx }));
+        using PooledTransactionsMessage txsMsg = new(1111, new(new ArrayPoolList<MempoolTransaction>(1) { tx }));
 
         HandleZeroMessage(hashesMsg, Eth68MessageCode.NewPooledTransactionHashes);
         txsMsg.RequestId = LastPooledRequestId();
         HandleZeroMessage(txsMsg, Eth66MessageCode.PooledTransactions);
 
         _session.DidNotReceive().InitiateDisconnect(Arg.Any<DisconnectReason>(), Arg.Any<string>());
-        _transactionPool.Received().SubmitTx(Arg.Is<Transaction>(received => received.Hash == tx.Hash), Arg.Any<TxHandlingOptions>());
+        _transactionPool.Received().SubmitTx(Arg.Is<MempoolTransaction>(received => received.Hash == tx.Hash), Arg.Any<TxHandlingOptions>());
     }
 
     [Test]
@@ -230,37 +355,37 @@ public class Eth68ProtocolHandlerTests
     {
         RecreateHandlerWithBlobSupport();
         HandleIncomingStatusMessage();
-        Transaction tx = Build.A.Transaction.WithNonce(0UL).WithShardBlobTxTypeAndFields(spec: Osaka.Instance).SignedAndResolved().TestObject;
-        ShardBlobNetworkWrapper wrapper = (ShardBlobNetworkWrapper)tx.NetworkWrapper!;
+        MempoolTransaction tx = Build.A.Transaction.WithNonce(0UL).WithShardBlobTxTypeAndFields(spec: Osaka.Instance).SignedAndResolved().MempoolTestObject;
+        ShardBlobNetworkWrapper wrapper = tx.NetworkWrapper!;
         int sidecarContentLength = Rlp.LengthOf(wrapper.Blobs)
             + Rlp.LengthOf(wrapper.Commitments)
             + Rlp.LengthOf(wrapper.SplitProofs());
-        int gethSizeEstimate = tx.GetLength(shouldCountBlobs: false) + Rlp.LengthOfSequence(sidecarContentLength);
+        int gethSizeEstimate = tx.Transaction.GetLength() + Rlp.LengthOfSequence(sidecarContentLength);
         Assert.That(gethSizeEstimate, Is.Not.EqualTo(tx.GetLength()));
         using NewPooledTransactionHashesMessage68 hashesMsg = new(
             new ArrayPoolList<byte>(1) { (byte)tx.Type },
             new ArrayPoolList<int>(1) { gethSizeEstimate },
             new ArrayPoolList<ValueHash256>(1) { tx.Hash! });
-        using PooledTransactionsMessage txsMsg = new(1111, new(new ArrayPoolList<Transaction>(1) { tx }));
+        using PooledTransactionsMessage txsMsg = new(1111, new(new ArrayPoolList<MempoolTransaction>(1) { tx }));
 
         HandleZeroMessage(hashesMsg, Eth68MessageCode.NewPooledTransactionHashes);
         txsMsg.RequestId = LastPooledRequestId();
         HandleZeroMessage(txsMsg, Eth66MessageCode.PooledTransactions);
 
         _session.DidNotReceive().InitiateDisconnect(Arg.Any<DisconnectReason>(), Arg.Any<string>());
-        _transactionPool.Received().SubmitTx(Arg.Is<Transaction>(received => received.Hash == tx.Hash), Arg.Any<TxHandlingOptions>());
+        _transactionPool.Received().SubmitTx(Arg.Is<MempoolTransaction>(received => received.Hash == tx.Hash), Arg.Any<TxHandlingOptions>());
     }
 
     [Test]
     public void Should_reject_inexact_blob_size_estimate([Values(-8, 8)] int sizeDifference)
     {
         RecreateHandlerWithBlobSupport();
-        Transaction tx = Build.A.Transaction.WithNonce(0UL).WithShardBlobTxTypeAndFields(spec: Osaka.Instance).SignedAndResolved().TestObject;
+        MempoolTransaction tx = Build.A.Transaction.WithNonce(0UL).WithShardBlobTxTypeAndFields(spec: Osaka.Instance).SignedAndResolved().MempoolTestObject;
         using NewPooledTransactionHashesMessage68 hashesMsg = new(
             new ArrayPoolList<byte>(1) { (byte)tx.Type },
             new ArrayPoolList<int>(1) { tx.GetLength() + sizeDifference },
             new ArrayPoolList<ValueHash256>(1) { tx.Hash! });
-        using PooledTransactionsMessage txsMsg = new(1111, new(new ArrayPoolList<Transaction>(1) { tx }));
+        using PooledTransactionsMessage txsMsg = new(1111, new(new ArrayPoolList<MempoolTransaction>(1) { tx }));
 
         HandleIncomingStatusMessage();
         HandleZeroMessage(hashesMsg, Eth68MessageCode.NewPooledTransactionHashes);
@@ -268,7 +393,7 @@ public class Eth68ProtocolHandlerTests
         HandleZeroMessage(txsMsg, Eth66MessageCode.PooledTransactions);
 
         _session.Received(1).InitiateDisconnect(
-            DisconnectReason.BackgroundTaskFailure,
+            DisconnectReason.BreachOfProtocol,
             "invalid pooled tx type or size");
     }
 
@@ -276,7 +401,7 @@ public class Eth68ProtocolHandlerTests
     [Test]
     public void Should_disconnect_if_tx_type_is_wrong()
     {
-        GenerateTxLists(4, out ArrayPoolList<byte> types, out ArrayPoolList<int> sizes, out ArrayPoolList<ValueHash256> hashes, out ArrayPoolList<Transaction> txs);
+        GenerateTxLists(4, out ArrayPoolList<byte> types, out ArrayPoolList<int> sizes, out ArrayPoolList<ValueHash256> hashes, out ArrayPoolList<MempoolTransaction> txs);
         types[0]++;
         using NewPooledTransactionHashesMessage68 hashesMsg = new(types, sizes, hashes);
         using PooledTransactionsMessage txsMsg = new(1111, new(txs));
@@ -286,27 +411,27 @@ public class Eth68ProtocolHandlerTests
         txsMsg.RequestId = LastPooledRequestId();
         HandleZeroMessage(txsMsg, Eth66MessageCode.PooledTransactions);
 
-        _session.Received().InitiateDisconnect(DisconnectReason.BackgroundTaskFailure, "invalid pooled tx type or size");
+        _session.Received(1).InitiateDisconnect(DisconnectReason.BreachOfProtocol, "invalid pooled tx type or size");
     }
 
     [Test]
     public void should_disconnect_if_pooled_transactions_response_contains_sparse_blob_tx()
     {
         RecreateHandlerWithBlobSupport();
-        Transaction sparseTx = BuildSparseBlobTransaction();
+        MempoolTransaction sparseTx = BuildSparseBlobTransaction();
         using NewPooledTransactionHashesMessage68 hashesMsg = new(
             new ArrayPoolList<byte>(1) { (byte)sparseTx.Type },
             new ArrayPoolList<int>(1) { sparseTx.GetLength() },
             new ArrayPoolList<ValueHash256>(1) { sparseTx.Hash! });
-        using PooledTransactionsMessage txsMsg = new(1111, new(new ArrayPoolList<Transaction>(1) { sparseTx }));
+        using PooledTransactionsMessage txsMsg = new(1111, new(new ArrayPoolList<MempoolTransaction>(1) { sparseTx }));
 
         HandleIncomingStatusMessage();
         HandleZeroMessage(hashesMsg, Eth68MessageCode.NewPooledTransactionHashes);
         txsMsg.RequestId = LastPooledRequestId();
         HandleZeroMessage(txsMsg, Eth66MessageCode.PooledTransactions);
 
-        _session.Received().InitiateDisconnect(DisconnectReason.BackgroundTaskFailure, "invalid pooled tx type or size");
-        _transactionPool.DidNotReceive().SubmitTx(Arg.Any<Transaction>(), Arg.Any<TxHandlingOptions>());
+        _session.Received(1).InitiateDisconnect(DisconnectReason.BreachOfProtocol, "invalid pooled tx type or size");
+        _transactionPool.DidNotReceive().SubmitTx(Arg.Any<MempoolTransaction>(), Arg.Any<TxHandlingOptions>());
     }
 
     [Test]
@@ -314,13 +439,13 @@ public class Eth68ProtocolHandlerTests
     {
         RecreateHandlerWithBlobSupport();
         Transaction legacyTx = Build.A.Transaction.SignedAndResolved().TestObject;
-        using TransactionsMessage msg = new(new ArrayPoolList<Transaction>(2) { legacyTx, BuildFullBlobTransaction() });
+        using TransactionsMessage msg = new(new ArrayPoolList<MempoolTransaction>(2) { legacyTx, BuildFullBlobTransaction() });
 
         HandleIncomingStatusMessage();
         HandleZeroMessage(msg, Eth62MessageCode.Transactions);
 
         _session.Received(1).InitiateDisconnect(DisconnectReason.InvalidTxOrUncle, "blob transaction in a Transactions broadcast");
-        _transactionPool.DidNotReceive().SubmitTx(Arg.Any<Transaction>(), Arg.Any<TxHandlingOptions>());
+        _transactionPool.DidNotReceive().SubmitTx(Arg.Any<MempoolTransaction>(), Arg.Any<TxHandlingOptions>());
     }
 
     public enum AnnouncedShape { None, Matching, WrongSize, WrongType }
@@ -340,13 +465,13 @@ public class Eth68ProtocolHandlerTests
             HandleZeroMessage(announcement, Eth68MessageCode.NewPooledTransactionHashes);
         }
 
-        using TransactionsMessage broadcast = new(new ArrayPoolList<Transaction>(1) { tx });
+        using TransactionsMessage broadcast = new(new ArrayPoolList<MempoolTransaction>(1) { tx });
         HandleZeroMessage(broadcast, Eth62MessageCode.Transactions);
 
         bool shapeMatches = announced is AnnouncedShape.None or AnnouncedShape.Matching;
         recyclablePool.Received(shapeMatches ? 1 : 0).TrySubmitKnown(Arg.Any<ValueHash256>());
-        recyclablePool.DidNotReceive().SubmitOwnedTx(Arg.Any<Transaction>(), Arg.Any<object?>(), out _);
-        _session.Received(shapeMatches ? 0 : 1).InitiateDisconnect(DisconnectReason.BackgroundTaskFailure, "invalid pooled tx type or size");
+        recyclablePool.DidNotReceive().SubmitOwnedTx(Arg.Any<MempoolTransaction>(), Arg.Any<object?>(), out _);
+        _session.Received(shapeMatches ? 0 : 1).InitiateDisconnect(DisconnectReason.BreachOfProtocol, "invalid pooled tx type or size");
     }
 
     [Test]
@@ -357,11 +482,11 @@ public class Eth68ProtocolHandlerTests
         _session.IsClosing.Returns(true);
         Transaction tx = Build.A.Transaction.WithType(TxType.EIP1559).SignedAndResolved().TestObject;
 
-        using TransactionsMessage broadcast = new(new ArrayPoolList<Transaction>(1) { tx });
+        using TransactionsMessage broadcast = new(new ArrayPoolList<MempoolTransaction>(1) { tx });
         HandleZeroMessage(broadcast, Eth62MessageCode.Transactions);
 
         recyclablePool.DidNotReceive().TrySubmitKnown(Arg.Any<ValueHash256>());
-        recyclablePool.DidNotReceive().SubmitOwnedTx(Arg.Any<Transaction>(), Arg.Any<object?>(), out _);
+        recyclablePool.DidNotReceive().SubmitOwnedTx(Arg.Any<MempoolTransaction>(), Arg.Any<object?>(), out _);
     }
 
     [Test]
@@ -372,8 +497,8 @@ public class Eth68ProtocolHandlerTests
         ReplaceHandler(txPoolConfig);
         HandleIncomingStatusMessage();
 
-        Transaction tx = Build.A.Transaction.WithShardBlobTxTypeAndFields().SignedAndResolved()
-            .WithData(new byte[200_000]).WithHash(TestItem.KeccakC).TestObject;
+        MempoolTransaction tx = Build.A.Transaction.WithShardBlobTxTypeAndFields().SignedAndResolved()
+            .WithData(new byte[200_000]).WithHash(TestItem.KeccakC).MempoolTestObject;
 
         using NewPooledTransactionHashesMessage68 hashesMsg = new(
             new ArrayPoolList<byte>(1) { (byte)TxType.EIP1559 },
@@ -535,9 +660,9 @@ public class Eth68ProtocolHandlerTests
     [Test]
     public void should_send_blob_tx_announcement_in_NewPooledTransactionHashesMessage68()
     {
-        Transaction tx = Build.A.Transaction.WithNonce(0UL).WithShardBlobTxTypeAndFields().SignedAndResolved().TestObject;
+        MempoolTransaction tx = Build.A.Transaction.WithNonce(0UL).WithShardBlobTxTypeAndFields().SignedAndResolved().MempoolTestObject;
 
-        _handler.SendNewTransaction(tx);
+        _handler.SendNewTransaction(new LightTransaction(tx));
 
         _session.Received(1).DeliverMessage(Arg.Is<NewPooledTransactionHashesMessage68>(m =>
             m.Hashes.Count == 1 &&
@@ -548,14 +673,50 @@ public class Eth68ProtocolHandlerTests
             (TxType)m.Types[0] == tx.Type));
     }
 
-    [Test]
-    public void should_not_announce_sparse_blob_tx_to_eth68_peer()
+    private static Transaction BuildHashedFrameTx()
     {
-        Transaction tx = BuildSparseBlobTransaction();
+        Transaction tx = FrameTxTestFrames.FrameTx(FrameTxTestFrames.SelfVerify(), FrameTxTestFrames.Execution());
+        tx.Hash = tx.CalculateHash();
+        return tx;
+    }
 
-        _handler.SendNewTransaction(tx);
+    [Test]
+    public void should_announce_a_frame_tx_by_its_full_hash()
+    {
+        _handler = BuildHandler(new TxPoolConfig(), frameTxsEnabled: true);
+        HandleIncomingStatusMessage();
+        Transaction tx = BuildHashedFrameTx();
+        Hash256 fullHash = FrameTxHash.GetFullHash(tx);
 
-        _session.DidNotReceive().DeliverMessage(Arg.Any<NewPooledTransactionHashesMessage68>());
+        _handler.SendNewTransactions([tx], sendFullTx: false);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(fullHash, Is.Not.EqualTo(tx.Hash));
+            _session.Received(1).DeliverMessage(Arg.Is<NewPooledTransactionHashesMessage68>(m =>
+                m.Hashes.Count == 1 &&
+                m.Hashes[0] == fullHash &&
+                (TxType)m.Types[0] == TxType.FrameTx));
+        }
+    }
+
+    [Test]
+    public async Task should_serve_a_frame_tx_requested_by_its_full_hash()
+    {
+        MempoolTransaction tx = new(BuildHashedFrameTx(), null);
+        ValueHash256 fullHash = FrameTxHash.GetFullHash(tx.Transaction).ValueHash256;
+        _transactionPool.TryGetPendingTransaction(fullHash, out Arg.Any<MempoolTransaction>()).Returns(false);
+        _transactionPool.TryGetPendingTransactionByFullHash(fullHash, out Arg.Any<MempoolTransaction>())
+            .Returns(x =>
+            {
+                x[1] = tx;
+                return true;
+            });
+
+        using GetPooledTransactionsMessage65 request = new(new ArrayPoolList<ValueHash256>(1) { fullHash });
+        using Eth65PooledTransactionsMessage response = await _handler.FulfillPooledTransactionsRequest(request, CancellationToken.None);
+
+        Assert.That(response.Transactions.Select(static served => served.Hash), Is.EqualTo(new[] { tx.Hash }));
     }
 
     [Test]
@@ -571,13 +732,13 @@ public class Eth68ProtocolHandlerTests
     [Test]
     public void should_announce_completed_blob_tx_after_skipping_sparse_version([Values] bool sendBatch)
     {
-        Transaction fullTx = BuildFullBlobTransaction();
-        Transaction sparseTx = BuildSparseBlobTransaction(fullTx);
+        MempoolTransaction fullTx = BuildFullBlobTransaction();
+        MempoolTransaction sparseTx = BuildSparseBlobTransaction(fullTx);
 
-        SendTransaction(sparseTx, sendBatch);
+        SendTransaction(new LightTransaction(sparseTx), sendBatch);
         _session.DidNotReceive().DeliverMessage(Arg.Any<NewPooledTransactionHashesMessage68>());
 
-        SendTransaction(fullTx, sendBatch);
+        SendTransaction(new LightTransaction(fullTx), sendBatch);
         _session.Received(1).DeliverMessage(Arg.Is<NewPooledTransactionHashesMessage68>(m =>
             m.Hashes.Count == 1 && m.Hashes[0] == fullTx.Hash));
     }
@@ -585,8 +746,8 @@ public class Eth68ProtocolHandlerTests
     [Test]
     public async Task should_not_serve_sparse_blob_tx_to_eth68_peer()
     {
-        Transaction tx = BuildSparseBlobTransaction();
-        _transactionPool.TryGetPendingTransaction(tx.Hash!, out Arg.Any<Transaction>())
+        MempoolTransaction tx = BuildSparseBlobTransaction();
+        _transactionPool.TryGetPendingTransaction(tx.Hash!, out Arg.Any<MempoolTransaction>())
             .Returns(x =>
             {
                 x[1] = tx;
@@ -603,10 +764,10 @@ public class Eth68ProtocolHandlerTests
     public async Task should_not_serve_sparse_light_blob_tx_to_eth68_peer()
     {
         Transaction tx = new LightTransaction(BuildSparseBlobTransaction());
-        _transactionPool.TryGetPendingTransaction(tx.Hash!, out Arg.Any<Transaction>())
+        _transactionPool.TryGetPendingTransaction(tx.Hash!, out Arg.Any<MempoolTransaction>())
             .Returns(x =>
             {
-                x[1] = tx;
+                x[1] = (MempoolTransaction)tx;
                 return true;
             });
 
@@ -642,7 +803,7 @@ public class Eth68ProtocolHandlerTests
         Assert.That(response.Transactions, Is.Empty);
         _transactionPool.Received(hashCount).TryGetPendingBlobCellMaskAndNetworkForm(Arg.Any<ValueHash256>(), out Arg.Any<BlobCellMask>(), out Arg.Any<IOwnedReadOnlyList<byte>>());
         _transactionPool.DidNotReceive().TryGetPendingBlobCellMask(Arg.Any<ValueHash256>(), out Arg.Any<BlobCellMask>());
-        _transactionPool.DidNotReceive().TryGetPendingTransaction(Arg.Any<ValueHash256>(), out Arg.Any<Transaction>());
+        _transactionPool.DidNotReceive().TryGetPendingTransaction(Arg.Any<ValueHash256>(), out Arg.Any<MempoolTransaction>());
     }
 
     [TestCase(NewPooledTransactionHashesMessage68.MaxCount - 1)]
@@ -748,10 +909,26 @@ public class Eth68ProtocolHandlerTests
         return CreateHandler(txPoolConfig, specProvider);
     }
 
+    // One-transaction requests drain 32 per retry tick; the retry cache drops a hash after 48 local refusals, so the
+    // largest count stays well inside that bound.
     [Test]
-    public void should_divide_GetPooledTransactionsMessage_if_max_message_size_is_exceeded([Values(0, 1, 100, 10_000)] int numberOfTransactions, [Values(97, TransactionsMessage.MaxPacketSize)] int sizeOfOneTx)
+    public async Task should_divide_GetPooledTransactionsMessage_if_max_message_size_is_exceeded([Values(0, 1, 100, 1024)] int numberOfTransactions, [Values(97, TransactionsMessage.MaxPacketSize)] int sizeOfOneTx)
     {
-        ReplaceHandler(Substitute.For<ITxPoolConfig>());
+        ManualTimeProvider requestClock = new();
+        ReplaceHandler(Substitute.For<ITxPoolConfig>(), new RecordingBackgroundTaskScheduler { QueueCapacity = 8192 }, timeProvider: requestClock);
+        ManualTimeProvider clock = new();
+        await using RetryCache<PooledTransactionRequestMessage, ValueHash256> retry = CreateRetryCache(clock);
+        _transactionPool.NotifyAboutTx(Arg.Any<ValueHash256>(), Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>(), out Arg.Any<long>())
+            .Returns(call =>
+            {
+                ValueHash256 hash = call.ArgAt<ValueHash256>(0);
+                AnnounceResult retryResult = retry.Announced(in hash, call.ArgAt<IMessageHandler<PooledTransactionRequestMessage>>(1), out long retryGeneration);
+                call[2] = retryGeneration;
+                return retryResult;
+            });
+        _transactionPool.TryDeferTransactionRequest(Arg.Any<ValueHash256>(), Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>())
+            .Returns(call => TryDeferRequest(retry, call.ArgAt<ValueHash256>(0),
+                call.ArgAt<IMessageHandler<PooledTransactionRequestMessage>>(1)));
 
         int maxNumberOfTxsInOneMsg = int.Min(sizeOfOneTx <= TransactionsMessage.MaxPacketSize ? TransactionsMessage.MaxPacketSize / sizeOfOneTx : 256, 256);
         int messagesCount = numberOfTransactions / maxNumberOfTxsInOneMsg + (numberOfTransactions % maxNumberOfTxsInOneMsg == 0 ? 0 : 1);
@@ -771,8 +948,198 @@ public class Eth68ProtocolHandlerTests
         HandleIncomingStatusMessage();
         HandleZeroMessage(hashesMsg, Eth68MessageCode.NewPooledTransactionHashes);
 
-        _session.Received(messagesCount).DeliverMessage(Arg.Is<GetPooledTransactionsMessage>(m => m.EthMessage.Hashes.Count == maxNumberOfTxsInOneMsg || m.EthMessage.Hashes.Count == numberOfTransactions % maxNumberOfTxsInOneMsg));
-        AssertRequestedHashes(hashes);
+        int announcedRequests = SentRequests().Length;
+        Assert.That(announcedRequests, Is.EqualTo(Math.Min(messagesCount, 32)),
+            "unanswered requests remain bounded before any reply releases capacity");
+        long[] answered = [];
+        int hashesPerRetryTick = Math.Min(RetryWorkBatchSize, 32 * maxNumberOfTxsInOneMsg);
+        for (int round = 0; round <= (numberOfTransactions + hashesPerRetryTick - 1) / hashesPerRetryTick; round++)
+        {
+            GetPooledTransactionsMessage[] pending = SentRequests()
+                .Where(request => !answered.Contains(request.RequestId)).ToArray();
+            foreach (GetPooledTransactionsMessage request in pending)
+            {
+                using PooledTransactionsMessage response = new(request.RequestId,
+                    new Eth65PooledTransactionsMessage(IOwnedReadOnlyList<MempoolTransaction>.Empty));
+                HandleZeroMessage(response, Eth66MessageCode.PooledTransactions);
+            }
+            answered = SentRequests().Select(request => request.RequestId).ToArray();
+            if (SentRequests().Sum(static request => request.EthMessage.Hashes.Count) == numberOfTransactions) break;
+            // This checks packet splitting after lease release; the real pool fixtures cover retry cadence and deadlines.
+            ProcessRetryTick(retry);
+            Assert.That(SentRequests().Length, Is.GreaterThan(answered.Length),
+                "original unsent hashes must become requestable after real replies release the leases");
+        }
+
+        // The announced-shape cache is lossy, and which shapes it drops depends on the per-process hash seed. A retry
+        // splits by size only the hashes whose shape it still holds and requests the rest as plain eth/66 hashes.
+        HashSet<ValueHash256> shapeless = hashes.Where(hash => !HasTxShape(_handler, hash)).ToHashSet();
+        GetPooledTransactionsMessage[] requests = SentRequests();
+        using (Assert.EnterMultipleScope())
+        {
+            for (int index = 0; index < requests.Length; index++)
+            {
+                ValueHash256[] requested = requests[index].EthMessage.Hashes.AsSpan().ToArray();
+                if (index >= announcedRequests && shapeless.Contains(requested[0]))
+                    Assert.That(requested, Is.SubsetOf(shapeless), "a shapeless retry is not mixed with sized hashes");
+                else
+                    Assert.That(requested, Has.Length.AtMost(maxNumberOfTxsInOneMsg), "a sized request is split by the announced sizes");
+            }
+            Assert.That(requests.SelectMany(static request => request.EthMessage.Hashes), Is.EquivalentTo(hashes));
+            _session.DidNotReceive().InitiateDisconnect(Arg.Any<DisconnectReason>(), Arg.Any<string>());
+        }
+
+        GetPooledTransactionsMessage[] SentRequests() => _session.ReceivedCalls()
+            .SelectMany(static call => call.GetArguments().OfType<GetPooledTransactionsMessage>()).ToArray();
+    }
+
+    internal static bool HasTxShape(Eth68ProtocolHandler handler, ValueHash256 hash) =>
+        (bool)typeof(Eth68ProtocolHandler)
+            .GetMethod("TryGetTxShape", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(handler, [hash, null])!;
+
+    [Test]
+    public async Task A_large_announcement_flood_cannot_queue_more_than_thirty_two_replies()
+    {
+        const int announcements = 2048;
+        const int hashesPerAnnouncement = 256;
+        RecordingBackgroundTaskScheduler scheduler = new() { Defer = true, QueueCapacity = 8192 };
+        ManualTimeProvider clock = new();
+        ReplaceHandler(Substitute.For<ITxPoolConfig>(), scheduler, clock);
+        HandleIncomingStatusMessage();
+        _transactionPool.NotifyAboutTx(Arg.Any<ValueHash256>(), Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>(), out Arg.Any<long>())
+            .Returns(AnnounceResult.RequestRequired);
+        byte[] hashBytes = new byte[ValueHash256.MemorySize];
+        try
+        {
+            for (int batch = 0; batch < announcements; batch++)
+            {
+                using ArrayPoolList<byte> types = new(hashesPerAnnouncement);
+                using ArrayPoolList<int> sizes = new(hashesPerAnnouncement);
+                using ArrayPoolList<ValueHash256> hashes = new(hashesPerAnnouncement);
+                for (int index = 0; index < hashesPerAnnouncement; index++)
+                {
+                    BinaryPrimitives.WriteInt32BigEndian(hashBytes, batch * hashesPerAnnouncement + index + 1);
+                    types.Add((byte)TxType.Legacy);
+                    sizes.Add(97);
+                    hashes.Add(new ValueHash256(hashBytes));
+                }
+                using NewPooledTransactionHashesMessage68 message = new(types, sizes, hashes);
+                HandleZeroMessage(message, Eth68MessageCode.NewPooledTransactionHashes);
+                Assert.That(SentRequests().Length, Is.EqualTo(Math.Min(batch + 1, 32)));
+                _transactionPool.ClearReceivedCalls();
+            }
+            GetPooledTransactionsMessage[] outstanding = SentRequests();
+            Assert.That(outstanding, Has.Length.EqualTo(32));
+            foreach (GetPooledTransactionsMessage request in outstanding)
+            {
+                Assert.That(request.EthMessage.Hashes, Has.Count.EqualTo(hashesPerAnnouncement));
+                using PooledTransactionsMessage response = new(request.RequestId,
+                    new Eth65PooledTransactionsMessage(IOwnedReadOnlyList<MempoolTransaction>.Empty));
+                HandleZeroMessage(response, Eth66MessageCode.PooledTransactions);
+            }
+            Assert.That(scheduler.ScheduledFulfillFuncs, Has.Count.EqualTo(32));
+            HashSet<long> sentIds = outstanding.Select(static request => request.RequestId).ToHashSet();
+            for (long uncorrelatedId = 0; uncorrelatedId < announcements; uncorrelatedId++)
+            {
+                if (sentIds.Contains(uncorrelatedId)) continue;
+                using PooledTransactionsMessage uncorrelated = new(uncorrelatedId,
+                    new Eth65PooledTransactionsMessage(IOwnedReadOnlyList<MempoolTransaction>.Empty));
+                HandleZeroMessage(uncorrelated, Eth66MessageCode.PooledTransactions);
+            }
+            foreach (GetPooledTransactionsMessage request in outstanding)
+            {
+                using PooledTransactionsMessage duplicate = new(request.RequestId,
+                    new Eth65PooledTransactionsMessage(IOwnedReadOnlyList<MempoolTransaction>.Empty));
+                HandleZeroMessage(duplicate, Eth66MessageCode.PooledTransactions);
+            }
+            _handler.HandleMessage(PooledTransactionRequestMessage.New(TestItem.KeccakA));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(scheduler.ScheduledFulfillFuncs, Has.Count.EqualTo(32));
+                Assert.That(SentRequests(), Has.Length.EqualTo(32), "claimed queued responses still own the protected quota");
+                _transactionPool.DidNotReceive().SubmitTx(Arg.Any<MempoolTransaction>(), Arg.Any<TxHandlingOptions>());
+                _session.DidNotReceive().InitiateDisconnect(Arg.Any<DisconnectReason>(), Arg.Any<string>());
+            }
+            await scheduler.Drain(CancellationToken.None);
+            _handler.HandleMessage(PooledTransactionRequestMessage.New(TestItem.KeccakA));
+            Assert.That(SentRequests(), Has.Length.EqualTo(33), "completed replies release room for the next legitimate request");
+        }
+        finally { await scheduler.Drain(new CancellationToken(true)); }
+
+        GetPooledTransactionsMessage[] SentRequests() => _session.ReceivedCalls()
+            .SelectMany(static call => call.GetArguments().OfType<GetPooledTransactionsMessage>()).ToArray();
+    }
+
+    [Test]
+    public async Task A_closing_refused_announcer_does_not_block_an_alternate_source()
+    {
+        ManualTimeProvider requestClock = new();
+        ReplaceHandler(Substitute.For<ITxPoolConfig>(), new RecordingBackgroundTaskScheduler { QueueCapacity = 8192 }, timeProvider: requestClock);
+        Eth68ProtocolHandlerTests alternate = new();
+        alternate.Setup();
+        ManualTimeProvider clock = new();
+        await using RetryCache<PooledTransactionRequestMessage, ValueHash256> retry = CreateRetryCache(clock);
+        try
+        {
+            alternate._session.Node.Returns(new Node(TestItem.PublicKeyB, "9.9.9.9", 30303));
+            alternate.ReplaceHandler(Substitute.For<ITxPoolConfig>(), timeProvider: requestClock);
+            BindRetry(_transactionPool);
+            BindRetry(alternate._transactionPool);
+            HandleIncomingStatusMessage();
+            alternate.HandleIncomingStatusMessage();
+            for (int i = 0; i < 32; i++) _handler.HandleMessage(PooledTransactionRequestMessage.New(TestItem.KeccakB));
+            Assert.That(Requests(_session), Has.Length.EqualTo(32));
+            using NewPooledTransactionHashesMessage68 original = new(
+                new ArrayPoolList<byte>(1) { (byte)TxType.Legacy },
+                new ArrayPoolList<int>(1) { 100 },
+                new ArrayPoolList<ValueHash256>(1) { TestItem.KeccakA.ValueHash256 });
+            HandleZeroMessage(original, Eth68MessageCode.NewPooledTransactionHashes);
+            using NewPooledTransactionHashesMessage68 other = new(
+                new ArrayPoolList<byte>(1) { (byte)TxType.Legacy },
+                new ArrayPoolList<int>(1) { 100 },
+                new ArrayPoolList<ValueHash256>(1) { TestItem.KeccakA.ValueHash256 });
+            alternate.HandleZeroMessage(other, Eth68MessageCode.NewPooledTransactionHashes);
+            Assert.That(Requests(alternate._session), Is.Empty);
+            _transactionPool.ClearReceivedCalls();
+            _session.IsClosing.Returns(true);
+            _handler.HandleMessage(PooledTransactionRequestMessage.New(TestItem.KeccakA));
+            _transactionPool.DidNotReceive().TryDeferTransactionRequest(Arg.Any<ValueHash256>(),
+                Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>());
+            clock.Advance(TimeSpan.FromMilliseconds(500));
+            requestClock.Advance(TimeSpan.FromMilliseconds(500));
+            ProcessRetryTick(retry);
+            GetPooledTransactionsMessage[] sent = Requests(alternate._session);
+            Assert.That(sent, Has.Length.EqualTo(1));
+            using PooledTransactionsMessage response = new(sent[0].RequestId,
+                new Eth65PooledTransactionsMessage(IOwnedReadOnlyList<MempoolTransaction>.Empty));
+            alternate.HandleZeroMessage(response, Eth66MessageCode.PooledTransactions);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(sent[0].EthMessage.Hashes, Is.EquivalentTo(new[] { TestItem.KeccakA.ValueHash256 }));
+                Assert.That(Requests(_session), Has.Length.EqualTo(32));
+                alternate._session.DidNotReceive().InitiateDisconnect(Arg.Any<DisconnectReason>(), Arg.Any<string>());
+            }
+        }
+        finally { alternate.TearDown(); }
+
+        void BindRetry(ITxPool pool)
+        {
+            pool.NotifyAboutTx(Arg.Any<ValueHash256>(), Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>(), out Arg.Any<long>())
+                .Returns(call =>
+                {
+                    ValueHash256 hash = call.ArgAt<ValueHash256>(0);
+                    AnnounceResult retryResult = retry.Announced(in hash, call.ArgAt<IMessageHandler<PooledTransactionRequestMessage>>(1), out long retryGeneration);
+                    call[2] = retryGeneration;
+                    return retryResult;
+                });
+            pool.TryDeferTransactionRequest(Arg.Any<ValueHash256>(), Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>())
+                .Returns(call => TryDeferRequest(retry, call.ArgAt<ValueHash256>(0),
+                    call.ArgAt<IMessageHandler<PooledTransactionRequestMessage>>(1)));
+        }
+
+        static GetPooledTransactionsMessage[] Requests(ISession session) => session.ReceivedCalls()
+            .SelectMany(static call => call.GetArguments().OfType<GetPooledTransactionsMessage>()).ToArray();
     }
 
     [Test]
@@ -804,7 +1171,8 @@ public class Eth68ProtocolHandlerTests
         _session.Received(numberOfTransactions).DeliverMessage(Arg.Is<GetPooledTransactionsMessage>(m => m.EthMessage.Hashes.Count == 1));
         _transactionPool.DidNotReceive().NotifyAboutTx(
             Arg.Any<ValueHash256>(),
-            Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>());
+            Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>(),
+            out Arg.Any<long>());
     }
 
     [Test]
@@ -825,14 +1193,16 @@ public class Eth68ProtocolHandlerTests
             txHashes[i] = hash;
         }
 
-        _transactionPool.NotifyAboutTx(Arg.Any<ValueHash256>(), Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>())
-            .Returns(
-                AnnounceResult.Delayed,
-                AnnounceResult.Delayed,
-                AnnounceResult.Delayed,
-                AnnounceResult.RequestRequired,
-                AnnounceResult.RequestRequired,
-                AnnounceResult.RequestRequired);
+        int announcementCallCount = 0;
+        _transactionPool.NotifyAboutTx(
+                Arg.Any<ValueHash256>(),
+                Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>(),
+                out Arg.Any<long>())
+            .Returns(callInfo =>
+            {
+                callInfo[2] = 1L;
+                return announcementCallCount++ < 3 ? AnnounceResult.Delayed : AnnounceResult.RequestRequired;
+            });
 
         using NewPooledTransactionHashesMessage68 hashesMsg = new(types, sizes, hashes);
         HandleIncomingStatusMessage();
@@ -845,7 +1215,8 @@ public class Eth68ProtocolHandlerTests
         _session.Received(numberOfTransactions).DeliverMessage(Arg.Is<GetPooledTransactionsMessage>(m => m.EthMessage.Hashes.Count == 1));
         _transactionPool.DidNotReceive().NotifyAboutTx(
             Arg.Any<ValueHash256>(),
-            Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>());
+            Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>(),
+            out Arg.Any<long>());
     }
 
     [Test]
@@ -864,7 +1235,8 @@ public class Eth68ProtocolHandlerTests
         _session.Received(1).DeliverMessage(Arg.Is<GetPooledTransactionsMessage>(m => m.EthMessage.Hashes.Count == numberOfTransactions));
         _transactionPool.DidNotReceive().NotifyAboutTx(
             Arg.Any<ValueHash256>(),
-            Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>());
+            Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>(),
+            out Arg.Any<long>());
     }
 
     [Test]
@@ -964,9 +1336,9 @@ public class Eth68ProtocolHandlerTests
     public async Task Should_serve_multiple_oversized_pooled_transactions_within_soft_limit()
     {
         const int transactionCount = 12;
-        Transaction tx = Build.A.Transaction.WithData(new byte[200_000]).SignedAndResolved().TestObject;
+        MempoolTransaction tx = Build.A.Transaction.WithData(new byte[200_000]).SignedAndResolved().MempoolTestObject;
         int transactionsInResponse = (int)(2.MiB / tx.GetLength());
-        _transactionPool.TryGetPendingTransaction(Arg.Any<ValueHash256>(), out Arg.Any<Transaction>())
+        _transactionPool.TryGetPendingTransaction(Arg.Any<ValueHash256>(), out Arg.Any<MempoolTransaction>())
             .Returns(x =>
             {
                 x[1] = tx;
@@ -988,8 +1360,8 @@ public class Eth68ProtocolHandlerTests
     [Test]
     public async Task Should_serve_a_single_transaction_larger_than_the_soft_limit()
     {
-        Transaction tx = Build.A.Transaction.WithData(new byte[(int)2.MiB]).SignedAndResolved().TestObject;
-        _transactionPool.TryGetPendingTransaction(Arg.Any<ValueHash256>(), out Arg.Any<Transaction>())
+        MempoolTransaction tx = Build.A.Transaction.WithData(new byte[(int)2.MiB]).SignedAndResolved().MempoolTestObject;
+        _transactionPool.TryGetPendingTransaction(Arg.Any<ValueHash256>(), out Arg.Any<MempoolTransaction>())
             .Returns(x =>
             {
                 x[1] = tx;
@@ -1006,15 +1378,15 @@ public class Eth68ProtocolHandlerTests
     [Test]
     public async Task Should_serve_stored_blob_tx_encoding_as_the_decoded_tx_in_request_order([Values(0, 1, 2)] int blobTxIndex)
     {
-        Transaction blobTx = BuildFullBlobTransaction();
-        Transaction[] txs = new Transaction[3];
+        MempoolTransaction blobTx = BuildFullBlobTransaction();
+        MempoolTransaction[] txs = new MempoolTransaction[3];
         for (int i = 0; i < txs.Length; i++)
         {
             txs[i] = i == blobTxIndex ? blobTx : Build.A.Transaction.WithNonce((ulong)i + 1).SignedAndResolved().TestObject;
         }
 
         ReturnStoredEncoding(blobTx);
-        _transactionPool.TryGetPendingTransaction(Arg.Any<ValueHash256>(), out Arg.Any<Transaction>())
+        _transactionPool.TryGetPendingTransaction(Arg.Any<ValueHash256>(), out Arg.Any<MempoolTransaction>())
             .Returns(x =>
             {
                 x[1] = txs.First(tx => tx.Hash!.ValueHash256 == x.ArgAt<ValueHash256>(0));
@@ -1037,8 +1409,8 @@ public class Eth68ProtocolHandlerTests
     [Test]
     public async Task Should_look_up_the_blob_pool_once_for_each_requested_hash()
     {
-        Transaction tx = Build.A.Transaction.SignedAndResolved().TestObject;
-        _transactionPool.TryGetPendingTransaction(tx.Hash!, out Arg.Any<Transaction>())
+        MempoolTransaction tx = Build.A.Transaction.SignedAndResolved().TestObject;
+        _transactionPool.TryGetPendingTransaction(tx.Hash!, out Arg.Any<MempoolTransaction>())
             .Returns(x =>
             {
                 x[1] = tx;
@@ -1059,7 +1431,7 @@ public class Eth68ProtocolHandlerTests
     [Test]
     public async Task Should_serve_full_blob_tx_from_memory_when_it_has_no_stored_encoding()
     {
-        Transaction blobTx = BuildFullBlobTransaction();
+        MempoolTransaction blobTx = BuildFullBlobTransaction();
         _transactionPool.TryGetPendingBlobCellMaskAndNetworkForm(blobTx.Hash!, out Arg.Any<BlobCellMask>(), out Arg.Any<IOwnedReadOnlyList<byte>>())
             .Returns(x =>
             {
@@ -1067,7 +1439,7 @@ public class Eth68ProtocolHandlerTests
                 x[2] = null;
                 return true;
             });
-        _transactionPool.TryGetPendingTransaction(blobTx.Hash!, out Arg.Any<Transaction>())
+        _transactionPool.TryGetPendingTransaction(blobTx.Hash!, out Arg.Any<MempoolTransaction>())
             .Returns(x =>
             {
                 x[1] = blobTx;
@@ -1088,7 +1460,7 @@ public class Eth68ProtocolHandlerTests
     public async Task Should_count_stored_blob_tx_encodings_against_the_soft_limit()
     {
         const int transactionCount = 32;
-        Transaction blobTx = BuildFullBlobTransaction();
+        MempoolTransaction blobTx = BuildFullBlobTransaction();
         List<ArrayPoolList<byte>> encodings = ReturnStoredEncoding(blobTx, forAnyHash: true);
         int servedCount = (int)(2.MiB / blobTx.GetLength());
 
@@ -1111,15 +1483,15 @@ public class Eth68ProtocolHandlerTests
             Assert.That(encodings, Has.Count.EqualTo(servedCount + 1));
             Assert.That(encodings.Take(servedCount).Select(static e => e.Count), Has.All.Not.Zero, "served encodings are not disposed");
             Assert.That(encodings[^1].Count, Is.Zero, "encoding over the soft limit is disposed");
-            _transactionPool.DidNotReceive().TryGetPendingTransaction(Arg.Any<ValueHash256>(), out Arg.Any<Transaction>());
+            _transactionPool.DidNotReceive().TryGetPendingTransaction(Arg.Any<ValueHash256>(), out Arg.Any<MempoolTransaction>());
         }
 
         Assert.That(encodings.Select(static e => e.Count), Has.All.Zero, "served encodings are disposed with the response");
     }
 
-    private List<ArrayPoolList<byte>> ReturnStoredEncoding(Transaction blobTx, bool forAnyHash = false)
+    private List<ArrayPoolList<byte>> ReturnStoredEncoding(MempoolTransaction blobTx, bool forAnyHash = false)
     {
-        byte[] encoding = TxDecoder.Instance.Encode(blobTx, RlpBehaviors.InMempoolForm | RlpBehaviors.SkipTypedWrapping);
+        byte[] encoding = MempoolTxDecoder.Instance.Encode(blobTx, RlpBehaviors.SkipTypedWrapping);
         List<ArrayPoolList<byte>> encodings = [];
         _transactionPool.TryGetPendingBlobCellMaskAndNetworkForm(Arg.Any<ValueHash256>(), out Arg.Any<BlobCellMask>(), out Arg.Any<IOwnedReadOnlyList<byte>>())
             .Returns(x =>
@@ -1153,7 +1525,7 @@ public class Eth68ProtocolHandlerTests
         HandleIncomingStatusMessage();
         HandleZeroMessage(hashesMsg, Eth68MessageCode.NewPooledTransactionHashes);
 
-        _transactionPool.Received(1).NotifyAboutTx(TestItem.KeccakA, Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>());
+        _transactionPool.Received(1).NotifyAboutTx(TestItem.KeccakA, Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>(), out Arg.Any<long>());
     }
 
     [Test]
@@ -1171,11 +1543,11 @@ public class Eth68ProtocolHandlerTests
 
         _session.Received(1).DeliverMessage(Arg.Is<GetPooledTransactionsMessage>(m =>
             m.EthMessage.Hashes.Count == 1 && m.EthMessage.Hashes[0] == TestItem.KeccakB));
-        _transactionPool.DidNotReceive().NotifyAboutTx(TestItem.KeccakA, Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>());
+        _transactionPool.DidNotReceive().NotifyAboutTx(TestItem.KeccakA, Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>(), out Arg.Any<long>());
     }
 
     [TestCase(0, (byte)TxType.Legacy)]
-    [TestCase(100, (byte)TxType.DepositTx)]
+    [TestCase(100, 0x7E)]
     [TestCase(100, byte.MaxValue)]
     public void Should_request_when_announcement_shape_is_invalid(int size, byte type)
     {
@@ -1190,7 +1562,8 @@ public class Eth68ProtocolHandlerTests
         _session.DidNotReceive().DeliverMessage(Arg.Any<GetPooledTransactionsMessage>());
         _transactionPool.DidNotReceive().NotifyAboutTx(
             Arg.Any<ValueHash256>(),
-            Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>());
+            Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>(),
+            out Arg.Any<long>());
 
         _session.ClearReceivedCalls();
         _handler.HandleMessages([TestItem.KeccakA]);
@@ -1216,16 +1589,21 @@ public class Eth68ProtocolHandlerTests
     {
         _transactionPool.NotifyAboutTx(
                 Arg.Any<ValueHash256>(),
-                Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>())
-            .Returns(AnnounceResult.Delayed);
+                Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>(),
+                out Arg.Any<long>())
+            .Returns(callInfo =>
+            {
+                callInfo[2] = 1L;
+                return AnnounceResult.Delayed;
+            });
 
         HandleIncomingStatusMessage();
         Announce(TestItem.KeccakA, largeSize);
         Announce(TestItem.KeccakA, 1);
         Announce(TestItem.KeccakB, largeSize);
         _session.DidNotReceive().DeliverMessage(Arg.Any<GetPooledTransactionsMessage>());
-        _transactionPool.Received(2).NotifyAboutTx(TestItem.KeccakA.ValueHash256, _handler);
-        _transactionPool.Received(1).NotifyAboutTx(TestItem.KeccakB.ValueHash256, _handler);
+        _transactionPool.Received(2).NotifyAboutTx(TestItem.KeccakA.ValueHash256, _handler, out Arg.Any<long>());
+        _transactionPool.Received(1).NotifyAboutTx(TestItem.KeccakB.ValueHash256, _handler, out Arg.Any<long>());
         _session.ClearReceivedCalls();
         _transactionPool.ClearReceivedCalls();
 
@@ -1234,7 +1612,8 @@ public class Eth68ProtocolHandlerTests
         _session.Received(2).DeliverMessage(Arg.Is<GetPooledTransactionsMessage>(m => m.EthMessage.Hashes.Count == 1));
         _transactionPool.DidNotReceive().NotifyAboutTx(
             Arg.Any<ValueHash256>(),
-            Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>());
+            Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>(),
+            out Arg.Any<long>());
 
         void Announce(Hash256 hash, int size)
         {
@@ -1306,18 +1685,18 @@ public class Eth68ProtocolHandlerTests
         _handler = CreateHandler(txPoolConfig, headSpec);
         _handler.Init();
 
-        Transaction valid = Build.A.Transaction
+        MempoolTransaction valid = Build.A.Transaction
             .WithShardBlobTxTypeAndFields(spec: Osaka.Instance)
             .WithChainId(specProvider.ChainId)
             .WithMaxFeePerGas(1.GWei)
             .WithMaxPriorityFeePerGas(1.GWei)
             .SignedAndResolved(ecdsa, TestItem.PrivateKeyA)
-            .TestObject;
-        Transaction invalid = new();
-        valid.CopyTo(invalid);
-        ShardBlobNetworkWrapper wrapper = (ShardBlobNetworkWrapper)valid.NetworkWrapper!;
-        invalid.NetworkWrapper = wrapper with { Proofs = [(byte)(wrapper.Proofs[0] ^ 1), .. wrapper.Proofs[1..]] };
-        invalid.Hash = invalid.CalculateHash();
+            .MempoolTestObject;
+        Transaction invalidTx = new();
+        valid.Transaction.CopyTo(invalidTx);
+        invalidTx.Hash = invalidTx.CalculateHash();
+        ShardBlobNetworkWrapper wrapper = valid.NetworkWrapper!;
+        MempoolTransaction invalid = new(invalidTx, wrapper with { Proofs = [(byte)(wrapper.Proofs[0] ^ 1), .. wrapper.Proofs[1..]] });
 
         AcceptTxResult rejected = txPool.SubmitTx(invalid, TxHandlingOptions.None);
         HandleIncomingStatusMessage();
@@ -1331,37 +1710,32 @@ public class Eth68ProtocolHandlerTests
         _session.Received(1).DeliverMessage(Arg.Is<GetPooledTransactionsMessage>(m => m.EthMessage.Hashes.Count == 1 && m.EthMessage.Hashes[0] == valid.Hash));
     }
 
-    private Eth68ProtocolHandler CreateHandler(ITxPoolConfig txPoolConfig, IChainHeadSpecProvider? specProvider = null) =>
+    private Eth68ProtocolHandler CreateHandler(ITxPoolConfig txPoolConfig, IChainHeadSpecProvider? specProvider = null,
+        IBackgroundTaskScheduler? backgroundTaskScheduler = null, TimeProvider? timeProvider = null) =>
         new(
             _session,
             _svc,
             new NodeStatsManager(_timerFactory, LimboLogs.Instance),
             _syncManager,
-            RunImmediatelyScheduler.Instance,
+            backgroundTaskScheduler ?? RunImmediatelyScheduler.Instance,
             _transactionPool,
             _gossipPolicy,
             new ForkInfo(_specProvider, _syncManager),
             LimboLogs.Instance,
             txPoolConfig,
             specProvider ?? Substitute.For<IChainHeadSpecProvider>(),
-            _txGossipPolicy);
+            _txGossipPolicy, timeProvider);
 
-    private static Transaction BuildFullBlobTransaction() => Build.A.Transaction
+    private static MempoolTransaction BuildFullBlobTransaction() => Build.A.Transaction
         .WithNonce(0UL)
         .WithShardBlobTxTypeAndFields(spec: Osaka.Instance)
         .SignedAndResolved()
-        .TestObject;
+        .MempoolTestObject;
 
-    private static Transaction BuildSparseBlobTransaction() => BuildSparseBlobTransaction(BuildFullBlobTransaction());
+    private static MempoolTransaction BuildSparseBlobTransaction() => BuildSparseBlobTransaction(BuildFullBlobTransaction());
 
-    private static Transaction BuildSparseBlobTransaction(Transaction tx)
-    {
-        Transaction sparseTx = new();
-        tx.CopyTo(sparseTx, copyHash: true);
-        sparseTx.NetworkWrapper = (ShardBlobNetworkWrapper)tx.NetworkWrapper! with { Blobs = [] };
-        sparseTx.ClearLengthCache();
-        return sparseTx;
-    }
+    private static MempoolTransaction BuildSparseBlobTransaction(MempoolTransaction tx) =>
+        tx with { NetworkWrapper = tx.NetworkWrapper! with { Blobs = [] } };
 
     private void SendTransaction(Transaction tx, bool sendBatch)
     {
@@ -1375,49 +1749,68 @@ public class Eth68ProtocolHandlerTests
         }
     }
 
-    private void ReplaceHandler(ITxPoolConfig txPoolConfig)
+    private void ReplaceHandler(ITxPoolConfig txPoolConfig, IBackgroundTaskScheduler? backgroundTaskScheduler = null, TimeProvider? timeProvider = null)
     {
         // Complete the outgoing handler's handshake so its pending protocol-init timeout cannot disconnect the shared session substitute.
         HandleIncomingStatusMessage();
         _handler.Dispose();
-        _handler = CreateHandler(txPoolConfig);
+        _handler = CreateHandler(txPoolConfig, backgroundTaskScheduler: backgroundTaskScheduler, timeProvider: timeProvider);
         _handler.Init();
     }
 
     private IRecyclableTxPool ReplaceWithRecyclableTxPool()
     {
-        _transactionPool = Substitute.For<ITxPool, IRecyclableTxPool>();
+        RecyclableTxPool recyclablePool = Substitute.For<RecyclableTxPool, ITxPool>();
+        _transactionPool = (ITxPool)recyclablePool;
         ReplaceHandler(Substitute.For<ITxPoolConfig>());
         HandleIncomingStatusMessage();
-        return (IRecyclableTxPool)_transactionPool;
+        return recyclablePool;
     }
 
-    private void AssertResponseForUnrequestableAnnouncement(Transaction tx, NewPooledTransactionHashesMessage68 announcement, bool correlated)
+    /// <summary>A pool that settles and submits owned transactions without tracking request retries.</summary>
+    /// <remarks>
+    /// Castle.Core cannot proxy members with span parameters, so the retry members are implemented here
+    /// non-virtually and only the submission members are substituted.
+    /// </remarks>
+    public abstract class RecyclableTxPool : IRecyclableTxPool
+    {
+        public abstract AcceptTxResult SubmitOwnedTx(MempoolTransaction tx, object? peer, out bool canRecycle);
+
+        public abstract bool TrySubmitKnown(in ValueHash256 hash);
+
+        void IRecyclableTxPool.CaptureRequestTokens(ReadOnlySpan<ValueHash256> hashes,
+            IMessageHandler<PooledTransactionRequestMessage> sender, Span<RetryRequestToken<ValueHash256>> tokens)
+        {
+        }
+
+        void IRecyclableTxPool.CompleteRequest(RetryRequestConfirmation? confirmation, bool sent)
+        {
+        }
+
+        AcceptTxResult IRecyclableTxPool.SubmitOwnedRequestedTx(MempoolTransaction tx, IMessageHandler<PooledTransactionRequestMessage> sender,
+            in RetryRequestToken<ValueHash256> token, out bool canRecycle) => SubmitOwnedTx(tx, sender, out canRecycle);
+    }
+
+    private void AssertResponseForUnrequestableAnnouncement(MempoolTransaction tx, NewPooledTransactionHashesMessage68 announcement, bool correlated)
     {
         HandleZeroMessage(announcement, Eth68MessageCode.NewPooledTransactionHashes);
         _session.DidNotReceive().DeliverMessage(Arg.Any<GetPooledTransactionsMessage>());
 
-        ArrayPoolList<Transaction> transactions = [with(2)];
+        ArrayPoolList<MempoolTransaction> transactions = [with(1)];
         using PooledTransactionsMessage response = new(1111, new(transactions));
         if (correlated)
         {
-            Transaction requested = Build.A.Transaction.WithType(TxType.EIP1559).WithNonce(1).SignedAndResolved().TestObject;
-            using NewPooledTransactionHashesMessage68 requestable = new(
-                new ArrayPoolList<byte>(1) { (byte)requested.Type },
-                new ArrayPoolList<int>(1) { requested.GetLength() },
-                new ArrayPoolList<ValueHash256>(1) { requested.Hash! });
-            HandleZeroMessage(requestable, Eth68MessageCode.NewPooledTransactionHashes);
+            _handler.HandleMessage(PooledTransactionRequestMessage.New(tx.Hash!));
             response.RequestId = LastPooledRequestId();
-            transactions.Add(requested);
         }
         transactions.Add(tx);
         HandleZeroMessage(response, Eth66MessageCode.PooledTransactions);
 
         if (correlated)
-            _session.Received().InitiateDisconnect(DisconnectReason.BackgroundTaskFailure, "invalid pooled tx type or size");
+            _session.Received(1).InitiateDisconnect(DisconnectReason.BreachOfProtocol, "invalid pooled tx type or size");
         else
             _session.DidNotReceive().InitiateDisconnect(Arg.Any<DisconnectReason>(), Arg.Any<string>());
-        _transactionPool.DidNotReceive().SubmitTx(Arg.Any<Transaction>(), Arg.Any<TxHandlingOptions>());
+        _transactionPool.DidNotReceive().SubmitTx(Arg.Any<MempoolTransaction>(), Arg.Any<TxHandlingOptions>());
     }
 
     private long LastPooledRequestId() => _session.ReceivedCalls()
@@ -1439,11 +1832,11 @@ public class Eth68ProtocolHandlerTests
 
     private void GenerateLists(int txCount, out ArrayPoolList<byte> types, out ArrayPoolList<int> sizes, out ArrayPoolList<ValueHash256> hashes)
     {
-        GenerateTxLists(txCount, out types, out sizes, out hashes, out ArrayPoolList<Transaction> txs);
+        GenerateTxLists(txCount, out types, out sizes, out hashes, out ArrayPoolList<MempoolTransaction> txs);
         txs.Dispose();
     }
 
-    private void GenerateTxLists(int txCount, out ArrayPoolList<byte> types, out ArrayPoolList<int> sizes, out ArrayPoolList<ValueHash256> hashes, out ArrayPoolList<Transaction> txs)
+    private void GenerateTxLists(int txCount, out ArrayPoolList<byte> types, out ArrayPoolList<int> sizes, out ArrayPoolList<ValueHash256> hashes, out ArrayPoolList<MempoolTransaction> txs)
     {
         TxDecoder txDecoder = TxDecoder.Instance;
         types = [with(txCount)];

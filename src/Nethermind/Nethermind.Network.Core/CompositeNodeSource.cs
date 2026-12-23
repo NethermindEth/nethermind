@@ -3,13 +3,11 @@
 
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
-using Nethermind.Core.Collections;
-using Nethermind.Core.Extensions;
+using Nethermind.Logging;
 using Nethermind.Stats.Model;
 
 namespace Nethermind.Network;
@@ -17,46 +15,89 @@ namespace Nethermind.Network;
 public class CompositeNodeSource : INodeSource, IDisposable
 {
     private readonly INodeSource[] _nodeSources;
+    private readonly ILogger _logger;
 
+    /// <inheritdoc/>
+    /// <remarks>
+    /// A failed source is logged immediately. Other sources keep supplying nodes, and the failure
+    /// is propagated when enumeration finishes or the consumer disposes the enumerator.
+    /// </remarks>
     public async IAsyncEnumerable<Node> DiscoverNodes([EnumeratorCancellation] CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (_nodeSources.Length == 0) yield break;
+
         using CancellationTokenSource disposeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        CancellationToken feedToken = disposeCts.Token;
-        Channel<Node> ch = Channel.CreateBounded<Node>(1);
-
-        using ArrayPoolList<Task> feedTasks = _nodeSources.Select(async innerSource =>
-        {
-            await foreach (Node node in innerSource.DiscoverNodes(feedToken))
-            {
-                await ch.Writer.WriteAsync(node, feedToken);
-            }
-        }).ToPooledList(_nodeSources.Length * 16);
-
+        Channel<Node> channel = Channel.CreateBounded<Node>(1);
+        Task feeds = FeedAllAsync(channel.Writer, disposeCts.Token);
         try
         {
-            await foreach (Node node in ch.Reader.ReadAllAsync(cancellationToken))
+            await foreach (Node node in channel.Reader.ReadAllAsync(cancellationToken))
             {
                 yield return node;
             }
         }
         finally
         {
-            await disposeCts.CancelAsync();
-            ch.Writer.TryComplete();
             try
             {
-                await Task.WhenAll(feedTasks.AsSpan());
+                await disposeCts.CancelAsync();
             }
-            catch (OperationCanceledException) when (feedToken.IsCancellationRequested)
+            finally
             {
+                await feeds;
             }
+        }
+    }
+
+    private async Task FeedAllAsync(ChannelWriter<Node> writer, CancellationToken token)
+    {
+        try
+        {
+            Task[] feeds = new Task[_nodeSources.Length];
+            for (int i = 0; i < feeds.Length; i++)
+            {
+                feeds[i] = FeedAsync(_nodeSources[i], writer, token);
+            }
+
+            await Task.WhenAll(feeds);
+        }
+        finally
+        {
+            writer.Complete();
+        }
+    }
+
+    private async Task FeedAsync(INodeSource source, ChannelWriter<Node> writer, CancellationToken token)
+    {
+        try
+        {
+            await foreach (Node node in source.DiscoverNodes(token))
+            {
+                await writer.WriteAsync(node, token);
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            // The consumer stopped reading.
+        }
+        catch (Exception e)
+        {
+            // After cancellation a nested composite rethrows a failure that it has already logged.
+            if (!token.IsCancellationRequested && _logger.IsError) _logger.Error($"Node discovery source {source.GetType().Name} failed", e);
+            throw;
         }
     }
 
     public event EventHandler<NodeEventArgs>? NodeRemoved;
 
     public CompositeNodeSource(params INodeSource[] nodeSources)
+        : this(nodeSources, NullLogManager.Instance) { }
+
+    /// <summary>Combines the node sources and reports individual discovery failures to the supplied log manager.</summary>
+    public CompositeNodeSource(INodeSource[] nodeSources, ILogManager logManager)
     {
+        _logger = logManager.GetClassLogger<CompositeNodeSource>();
         _nodeSources = nodeSources;
         foreach (INodeSource nodeSource in nodeSources)
         {

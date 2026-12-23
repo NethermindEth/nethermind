@@ -27,7 +27,7 @@ public class BlobTransactionForRpc : EIP1559TransactionForRpc, IFromTransaction<
 
     [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
     [JsonDiscriminator]
-    public byte[][]? BlobVersionedHashes { get; set; }
+    public byte[]?[]? BlobVersionedHashes { get; set; }
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     [JsonDiscriminator]
@@ -50,8 +50,11 @@ public class BlobTransactionForRpc : EIP1559TransactionForRpc, IFromTransaction<
         base.Populate(transaction, extraData);
         MaxFeePerBlobGas = transaction.MaxFeePerBlobGas ?? 0;
         BlobVersionedHashes = transaction.BlobVersionedHashes ?? [];
+    }
 
-        ShardBlobNetworkWrapper? wrapper = transaction.NetworkWrapper as ShardBlobNetworkWrapper;
+    /// <summary>Fills the sidecar fields from the blob sidecar the transaction travels with in the mempool.</summary>
+    public void PopulateSidecar(ShardBlobNetworkWrapper? wrapper)
+    {
         Blobs = wrapper?.Blobs;
         Commitments = wrapper?.Commitments;
         Proofs = wrapper?.SplitProofs();
@@ -88,7 +91,7 @@ public class BlobTransactionForRpc : EIP1559TransactionForRpc, IFromTransaction<
         }
 
         Result<Transaction> baseResult = base.ToTransaction(validateUserInput, gasCap, spec);
-        if (!baseResult) return baseResult;
+        if (baseResult.IsError) return baseResult;
 
         Transaction tx = baseResult.Data;
 
@@ -122,7 +125,7 @@ public class BlobTransactionForRpc : EIP1559TransactionForRpc, IFromTransaction<
 
         // Geth permits a zero blob fee cap for simulated calls, and defaults an omitted one to zero; retain all other RPC validation.
         Result<Transaction> result = WithZeroBlobFeeCapOmitted(this).ToCallTransaction(spec, gasCap);
-        if (result) result.Data.MaxFeePerBlobGas = UInt256.Zero;
+        if (result.IsSuccess) result.Data.MaxFeePerBlobGas = UInt256.Zero;
         return result;
     }
 
@@ -209,12 +212,13 @@ public class BlobTransactionForRpc : EIP1559TransactionForRpc, IFromTransaction<
     }
 
     /// <summary>
-    /// Validates the blob sidecar fields and attaches a <see cref="ShardBlobNetworkWrapper"/>
-    /// to the given <see cref="Transaction"/>. Returns an error string on failure, or
+    /// Validates the blob sidecar fields against the given <see cref="Transaction"/> and builds its
+    /// <see cref="ShardBlobNetworkWrapper"/>. Returns an error string on failure, or
     /// <c>null</c> on success.
     /// </summary>
-    public string? TryAttachSidecar(Transaction tx, ProofVersion version)
+    public string? TryAttachSidecar(Transaction tx, ProofVersion version, out ShardBlobNetworkWrapper? sidecar)
     {
+        sidecar = null;
         string? fieldError = this switch
         {
             { Blobs: null or { Length: 0 } } => "blob transaction requires non-empty blobs",
@@ -232,7 +236,7 @@ public class BlobTransactionForRpc : EIP1559TransactionForRpc, IFromTransaction<
         if (tx.BlobVersionedHashes is not null && !manager.ValidateHashes(wrapper, tx.BlobVersionedHashes))
             return "blob commitments do not match the supplied blobVersionedHashes";
 
-        tx.NetworkWrapper = wrapper;
+        sidecar = wrapper;
         return null;
     }
 }

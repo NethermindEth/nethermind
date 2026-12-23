@@ -146,14 +146,20 @@ internal static class CheckpointSource
             throw new InvalidDataException("Checkpoint provider belongs to a different beacon network.");
     }
 
+    /// <remarks>
+    /// <see cref="HttpClient.Timeout"/> ends at the response headers under <see cref="HttpCompletionOption.ResponseHeadersRead"/>,
+    /// so the same deadline also bounds the body read.
+    /// </remarks>
     private static async Task<JsonDocument> RequestAsync(HttpClient client, Uri uri, CancellationToken cancellationToken)
     {
-        using HttpResponseMessage response = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-        response.EnsureSuccessStatusCode();
-        await response.Content.LoadIntoBufferAsync(MaxResponseBytes, cancellationToken);
+        using CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(client.Timeout);
         try
         {
-            JsonDocument document = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(cancellationToken));
+            using HttpResponseMessage response = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+            response.EnsureSuccessStatusCode();
+            await response.Content.LoadIntoBufferAsync(MaxResponseBytes, deadline.Token);
+            JsonDocument document = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(deadline.Token));
             if (document.RootElement.ValueKind == JsonValueKind.Object) return document;
             document.Dispose();
             throw new InvalidDataException("Checkpoint provider returned an invalid response.");
@@ -161,6 +167,10 @@ internal static class CheckpointSource
         catch (JsonException exception)
         {
             throw new InvalidDataException("Checkpoint provider returned invalid JSON.", exception);
+        }
+        catch (OperationCanceledException exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException($"Checkpoint provider {uri.Host} did not respond within {client.Timeout.TotalSeconds} seconds.", exception);
         }
     }
 

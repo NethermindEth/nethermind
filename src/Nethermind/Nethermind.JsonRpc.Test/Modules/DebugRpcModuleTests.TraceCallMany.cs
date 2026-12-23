@@ -9,26 +9,34 @@ using System.Text.Json.Serialization.Metadata;
 using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
+using Nethermind.Blockchain;
+using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Find;
 using Nethermind.Config;
+using Nethermind.Consensus.Tracing;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.IO;
+using Nethermind.Core.Test.Modules;
 using Nethermind.Blockchain.Tracing.GethStyle;
+using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.Call;
+using Nethermind.Blockchain.Tracing.ParityStyle;
 using Nethermind.Evm;
 using Nethermind.Facade.Eth.RpcTransaction;
 using Nethermind.Int256;
 using Nethermind.JsonRpc.Modules.DebugModule;
 using Nethermind.JsonRpc.Test.Modules.Eth;
+using Nethermind.Logging;
 using Nethermind.Serialization.Json;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
 using Nethermind.Specs.Test;
 using Nethermind.State;
 using Newtonsoft.Json.Linq;
+using NSubstitute;
 using NUnit.Framework;
 
 namespace Nethermind.JsonRpc.Test.Modules;
@@ -116,6 +124,131 @@ public partial class DebugRpcModuleTests
     }
 
     [Test]
+    public async Task Debug_traceCallMany_fails_only_the_call_over_the_javascript_result_limit()
+    {
+        using Context ctx = await CreateContext();
+        IJsonRpcConfig config = ctx.Blockchain.Container.Resolve<IJsonRpcConfig>();
+        config.EnableTracingStreamMode = false;
+        config.MaxBufferedTraceLogSize = 4;
+        TransactionBundle bundle = CreateBundle(CreateTransaction(gas: 53_000), CreateTransaction(gas: 54_000), CreateTransaction(gas: 55_000));
+        GethTraceOptions options = new() { Tracer = "{fault:function(){},result:function(ctx){return Number(ctx.gas)===54000?'too long':'ok';}}" };
+        using ResultWrapper<IEnumerable<IEnumerable<GethLikeTxTrace>>> result = ctx.DebugRpcModule.debug_traceCallMany([bundle], BlockParameter.Latest, options);
+
+        GethLikeTxTrace[] traces = result.Data.Single().ToArray();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(traces.Select(static trace => trace.Failed), Is.EqualTo(new[] { false, true, false }));
+            Assert.That(traces[1].TraceError, Does.Contain("limit"));
+            Assert.That(JsonSerializer.Serialize(traces[2].CustomTracerResult?.Value, EthereumJsonSerializer.JsonOptions), Is.EqualTo("\"ok\""),
+                "the written result of the first call no longer counts");
+        }
+    }
+
+    [Test]
+    public async Task Debug_traceCallMany_gives_back_the_native_budget_of_a_written_call()
+    {
+        using Context ctx = await CreateContext();
+        IJsonRpcConfig config = ctx.Blockchain.Container.Resolve<IJsonRpcConfig>();
+        config.EnableTracingStreamMode = false;
+        // One call frame fits, two do not.
+        config.MaxBufferedTraceLogSize = NativeCallTracer.CallFrameRetainedBytes * 3 / 2;
+        TransactionBundle bundle = CreateBundle(CreateTransaction(), CreateTransaction());
+        GethTraceOptions options = new() { Tracer = NativeCallTracer.CallTracer };
+        using ResultWrapper<IEnumerable<IEnumerable<GethLikeTxTrace>>> result = ctx.DebugRpcModule.debug_traceCallMany([bundle], BlockParameter.Latest, options);
+
+        GethLikeTxTrace[] traces = result.Data.Single().ToArray();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(traces.Select(static trace => trace.Failed), Is.EqualTo(new[] { false, false }));
+            Assert.That(traces.Select(static trace => trace.TraceError), Is.All.Null);
+        }
+    }
+
+    [Test]
+    public async Task GetBundleTraces_traces_each_call_on_its_own_through_a_batch_without_budgets()
+    {
+        TraceDataBudget nativeBudget = new(1_000);
+        GethTraceOptions options = new() { NativeTraceDataBudget = nativeBudget, JavaScriptResultBudget = new TraceDataBudget(1_000) };
+        IGethTraceCallBatch batch = Substitute.For<IGethTraceCallBatch>();
+        IGethStyleTracer tracer = Substitute.For<IGethStyleTracer>();
+        tracer.OpenCallBatch(Arg.Any<BlockHeader>(), Arg.Any<GethTraceOptions>()).Returns(batch);
+        List<GethTraceOptions> traced = [];
+        tracer.Trace(Arg.Any<BlockParameter>(), Arg.Any<Transaction>(), Arg.Do<GethTraceOptions>(traced.Add), Arg.Any<CancellationToken>(),
+                Arg.Any<Utf8JsonWriter?>(), Arg.Any<PipeWriter?>())
+            .Returns(_ => new GethLikeTxTrace());
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
+            .Build(builder => builder.AddSingleton<IGethStyleTracer>(tracer));
+        IDebugBridge bridge = chain.Container.Resolve<IDebugBridge>();
+
+        GethLikeTxTrace[] traces = bridge.GetBundleTraces([CreateBundle(CreateTransaction(), CreateTransaction())], BlockParameter.Latest,
+            null, CancellationToken.None, options).Single().ToArray();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(traces, Has.Length.EqualTo(2));
+            Assert.That(batch.ReceivedCalls().Where(static call => call.GetMethodInfo().Name == nameof(IGethTraceCallBatch.Trace)), Is.Empty);
+            Assert.That(traced, Has.Count.EqualTo(2));
+            Assert.That(traced.Select(static call => call.NativeTraceDataBudget?.Root), Is.All.SameAs(nativeBudget));
+            Assert.That(traced.Select(static call => call.NativeTraceDataBudget), Is.All.Not.SameAs(nativeBudget), "each call charges a budget of its own");
+            Assert.That(traced.Select(static call => call.JavaScriptResultBudget), Is.All.Not.Null);
+        }
+    }
+
+    [Test]
+    public async Task GetBundleTraces_uses_a_batch_without_budgets_when_the_calls_have_none()
+    {
+        IGethTraceCallBatch batch = Substitute.For<IGethTraceCallBatch>();
+        batch.Trace(Arg.Any<Transaction>(), Arg.Any<CancellationToken>(), Arg.Any<Utf8JsonWriter?>(), Arg.Any<PipeWriter?>())
+            .Returns(_ => new GethLikeTxTrace());
+        IGethStyleTracer tracer = Substitute.For<IGethStyleTracer>();
+        tracer.OpenCallBatch(Arg.Any<BlockHeader>(), Arg.Any<GethTraceOptions>()).Returns(batch);
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
+            .Build(builder => builder.AddSingleton<IGethStyleTracer>(tracer));
+        IDebugBridge bridge = chain.Container.Resolve<IDebugBridge>();
+
+        GethLikeTxTrace[] traces = bridge.GetBundleTraces([CreateBundle(CreateTransaction(), CreateTransaction())], BlockParameter.Latest,
+            null, CancellationToken.None, new GethTraceOptions()).Single().ToArray();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(traces, Has.Length.EqualTo(2));
+            batch.Received(2).Trace(Arg.Any<Transaction>(), Arg.Any<CancellationToken>(), Arg.Any<Utf8JsonWriter?>(), Arg.Any<PipeWriter?>());
+            Assert.That(tracer.ReceivedCalls().Where(static call => call.GetMethodInfo().Name == nameof(IGethStyleTracer.Trace)), Is.Empty);
+        }
+    }
+
+    [Test]
+    public async Task Debug_traceCallMany_continues_after_a_native_preimage_limit()
+    {
+        using Context ctx = await CreateContext();
+        IJsonRpcConfig config = ctx.Blockchain.Container.Resolve<IJsonRpcConfig>();
+        config.EnableTracingStreamMode = false;
+        config.MaxBufferedTraceLogSize = 1;
+        LegacyTransactionForRpc hashTwoBytes = new()
+        {
+            From = TestItem.AddressD,
+            Gas = 100_000,
+            Input = Bytes.FromHexString("602a600053600260002000")
+        };
+        TransactionBundle bundle = CreateBundle(hashTwoBytes, CreateTransaction());
+        GethTraceOptions options = new() { Tracer = "keccak256PreimageTracer" };
+        using ResultWrapper<IEnumerable<IEnumerable<GethLikeTxTrace>>> result =
+            ctx.DebugRpcModule.debug_traceCallMany([bundle], BlockParameter.Latest, options);
+
+        GethLikeTxTrace[] traces = result.Data.Single().ToArray();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(traces[0].Failed, Is.True);
+            Assert.That(traces[0].TraceError, Does.Contain("limit"));
+            Assert.That(traces[1].Failed, Is.False);
+            Assert.That(traces[1].CustomTracerResult, Is.Not.Null);
+        }
+    }
+
+    [Test]
     public async Task Debug_traceCallMany_executes_empty_contract_creation([Values] bool streaming, [Values] bool blockOverride)
     {
         using Context ctx = await CreateContext();
@@ -167,6 +300,104 @@ public partial class DebugRpcModuleTests
     }
 
     [Test]
+    public async Task Debug_traceCallMany_restarts_its_result_budget_for_each_enumeration()
+    {
+        using Context ctx = await CreateContext();
+        ctx.Blockchain.Container.Resolve<IJsonRpcConfig>().MaxBufferedTraceLogSize = 4;
+        TransactionBundle[] bundles = [CreateBundle(CreateTransaction())];
+        GethTraceOptions options = new()
+        {
+            Tracer = "{ fault: function() {}, result: function() { return 'ok'; } }",
+            StreamMode = false
+        };
+        IEnumerable<IEnumerable<GethLikeTxTrace>> result = ctx.DebugRpcModule.debug_traceCallMany(bundles, BlockParameter.Latest, options).Data;
+
+        using GethLikeTxTrace first = result.Single().Single();
+        using GethLikeTxTrace second = result.Single().Single();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(first.CustomTracerResult, Is.Not.Null);
+            Assert.That(second.CustomTracerResult, Is.Not.Null);
+        }
+    }
+
+    [Test]
+    public async Task Debug_traceCallMany_releases_mux_budget_when_a_child_fails()
+    {
+        using Context ctx = await CreateContext();
+        ctx.Blockchain.Container.Resolve<IJsonRpcConfig>().MaxBufferedTraceLogSize = 8;
+        const string first = "{fault:function(){},result:function(){return 'ok';}}";
+        const string second = "{fault:function(){},result:function(ctx){if(Number(ctx.gas)===53000)throw new Error('test failure');return 'ok';}}";
+        using JsonDocument config = JsonDocument.Parse($$"""
+            {
+                "{{first}}": {},
+                "{{second}}": {}
+            }
+            """);
+        TransactionBundle[] bundles = [CreateBundle(CreateTransaction(gas: 53_000), CreateTransaction(gas: 54_000))];
+
+        JArray result = await RunTraceCallManyAsJson(ctx, bundles, new GethTraceOptions
+        {
+            Tracer = "muxTracer",
+            TracerConfig = config.RootElement,
+            StreamMode = false
+        });
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That((bool?)result[0]?[0]?["failed"], Is.True, result.ToString());
+            Assert.That((string?)result[0]?[1]?[first], Is.EqualTo("ok"), result.ToString());
+            Assert.That((string?)result[0]?[1]?[second], Is.EqualTo("ok"), result.ToString());
+        }
+    }
+
+    [Test]
+    public async Task Debug_traceCallMany_streams_through_the_bridge_and_tracer_batch_contracts()
+    {
+        BlockHeader header = Build.A.BlockHeader.TestObject;
+        GethTraceOptions options = GethTraceOptions.Default;
+        IGethTraceCallBatch batch = Substitute.For<IGethTraceCallBatch>();
+        IGethStyleTracer tracer = Substitute.For<IGethStyleTracer>();
+        tracer.OpenCallBatch(header, options).Returns(batch);
+        await using IContainer container = new ContainerBuilder()
+            .AddModule(new TestNethermindModule())
+            .AddSingleton<IGethStyleTracer>(tracer)
+            .Build();
+        IDebugBridge inner = container.Resolve<IDebugBridge>();
+        IDebugBridge bridge = Substitute.For<IDebugBridge>();
+        bridge.OpenCallBatch(header, options).Returns(_ => inner.OpenCallBatch(header, options));
+        using GethLikeTxTraceStreamingBundleResult result = new(bridge, [CreateBundle(CreateTransaction(), CreateTransaction())],
+            BlockParameter.Latest, null, options, new CancellationTokenSource(), NullLogger.Instance)
+        { Header = header, Spec = Prague.Instance };
+
+        _ = JsonSerializer.Serialize(result);
+
+        bridge.Received(1).OpenCallBatch(header, options);
+        tracer.Received(1).OpenCallBatch(header, options);
+        batch.Received(2).Trace(Arg.Any<Transaction>(), Arg.Any<CancellationToken>(), Arg.Any<Utf8JsonWriter>(), null);
+        batch.Received(1).Dispose();
+    }
+
+    [Test]
+    public async Task GetBundleTraces_uses_the_state_at_the_requested_transaction_index([Values(0UL, 1UL)] ulong index)
+    {
+        IDebugBridge? bridge = null;
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
+            .Build(builder => builder.AddDecorator<IDebugBridge>((_, inner) => bridge = inner));
+        Address sender = TestItem.GetRandomAddress();
+        await chain.AddFunds((sender, 10.Ether), (TestItem.AddressB, 1.Ether));
+        _ = chain.DebugRpcModule;
+        TransactionBundle bundle = CreateBundle(CreateTransaction(from: sender), CreateTransaction(from: sender));
+        List<bool> failed = [];
+        foreach (GethLikeTxTrace trace in bridge!.GetBundleTraces([bundle], BlockParameter.Latest, null, CancellationToken.None,
+                     new GethTraceOptions { TxIndex = index }).SelectMany(traces => traces))
+        {
+            using (trace) failed.Add(trace.Failed);
+        }
+        Assert.That(failed, Is.EqualTo(new[] { index == 0, index == 0 }));
+    }
+
+    [Test]
     public async Task Debug_traceCallMany_with_multiple_bundles()
     {
         using Context ctx = await CreateContext();
@@ -187,6 +418,157 @@ public partial class DebugRpcModuleTests
         JArray result = await RunTraceCallManyAsJson(ctx, [bundle]);
 
         Assert.That(result.Select(static r => r.Select(static trace => (bool)trace["failed"]!)), Is.EqualTo(new[] { new[] { false, true } }), result.ToString());
+    }
+
+    [Test]
+    public Task Debug_traceCallMany_shares_preparation_and_isolates_calls([Values("buffered", "streaming", "javascript")] string mode, [Values] bool flatDb) =>
+        AssertCallIsolation(Prague.Instance, mode, flatDb);
+
+    [Test]
+    public Task Debug_traceCallMany_isolates_storage_before_Byzantium() =>
+        AssertCallIsolation(Frontier.Instance, "buffered", flatDb: false);
+
+    private static async Task AssertCallIsolation(IReleaseSpec spec, string mode, bool flatDb)
+    {
+        int preparations = 0;
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).WithFlatDb(flatDb)
+            .Build(builder => builder.AddSingleton<ISpecProvider>(new TestSpecProvider(spec))
+                .AddDecorator<IBlockhashStore>((_, inner) => new CountingBlockhashStore(inner, () => preparations++)));
+        const string key = "0x0000000000000000000000000000000000000000000000000000000000000000";
+        const string value = "0x000000000000000000000000000000000000000000000000000000000000002a";
+        object options = new
+        {
+            streamMode = mode == "streaming",
+            tracer = mode == "javascript" ? "{fault:function(){},result:function(ctx,db){globalThis.n=(globalThis.n||0)+1;return [n,toHex(ctx.output),db.getBalance(ctx.to).toString()]}}" : null,
+            blockOverrides = new { number = "0x123", time = "0x789", baseFeePerGas = "0x0" },
+            stateOverrides = new Dictionary<string, object>
+            {
+                [TestItem.AddressD.ToString()] = new { code = "0x6000548060010160005560005260206000f3", state = new Dictionary<string, string> { [key] = value } }
+            }
+        };
+        object call = new { from = TestItem.AddressA, to = TestItem.AddressD, gas = "0x186a0" };
+        object invalid = new { from = TestItem.AddressA, to = TestItem.AddressD, gas = "0x10" };
+        JToken expected = JToken.Parse(await RpcTest.TestSerializedRequest(chain.DebugRpcModule, "debug_traceCall", call, "latest", options))["result"]!;
+        preparations = 0;
+        string response = await RpcTest.TestSerializedRequest(chain.DebugRpcModule, "debug_traceCallMany",
+            new[] { new { transactions = new[] { call, invalid, call } }, new { transactions = new[] { call } } }, "latest", options);
+        JToken result = JToken.Parse(response)["result"]!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(mode == "javascript" ? (string?)expected[1] : (string?)expected["returnValue"], Is.EqualTo(value));
+            if (mode == "javascript") Assert.That((int?)expected[0], Is.EqualTo(1));
+            Assert.That(JToken.DeepEquals(result[0]![0], expected), Is.True, response);
+            Assert.That(JToken.DeepEquals(result[0]![2], expected), Is.True, response);
+            Assert.That(JToken.DeepEquals(result[1]![0], expected), Is.True, response);
+            if (spec.IsEip658Enabled)
+                Assert.That(preparations, Is.InRange(1, 2), "a failed call can reopen the scope");
+        }
+    }
+
+    [Test]
+    public async Task Debug_traceCallMany_reapplies_balance_override_after_DAO_transition()
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(Frontier.Instance)
+        {
+            DaoBlockNumber = 1,
+            ForkOnBlockNumber = 1,
+            NextForkSpec = Byzantium.Instance
+        });
+        Address account = DaoData.DaoAccounts[0];
+        object options = new
+        {
+            streamMode = false,
+            blockOverrides = new { number = "0x1" },
+            stateOverrides = new Dictionary<Address, object>
+            {
+                [account] = new { balance = "0x2a", code = "0x303160005260206000f3" }
+            }
+        };
+        TransactionForRpc call = CreateTransaction(from: TestItem.AddressA, to: account, value: 0, gas: 100_000);
+        string response = await RpcTest.TestSerializedRequest(ctx.DebugRpcModule, "debug_traceCallMany",
+            new[] { CreateBundle(call, call) }, "latest", options);
+
+        const string balance = "0x000000000000000000000000000000000000000000000000000000000000002a";
+        JToken? traces = JToken.Parse(response)["result"]?[0];
+        Assert.That(traces?.Select(trace => (string?)trace["returnValue"]), Is.EqualTo(new[] { balance, balance }), response);
+    }
+
+    [Test]
+    public async Task Debug_traceCallMany_preserves_the_frame_transaction_nonce()
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(Eip8141Prototype.Instance));
+        FrameTransactionForRpc call = new()
+        {
+            From = TestItem.AddressC,
+            To = TestItem.AddressC,
+            MaxFeePerGas = 0,
+            MaxPriorityFeePerGas = 0,
+            Frames = [
+                new FrameForRpc
+                {
+                    Mode = (byte)FrameMode.Proof,
+                    Target = Eip8141Constants.Secp256k1VerifierAddress,
+                    ExecutionGas = FrameTxTestFrames.Secp256k1ProofGas,
+                    StateGas = 0,
+                    Data = FrameTxTestFrames.ProofData(TestItem.AddressC.Bytes, default, new byte[Eip8141Constants.Secp256k1ProofLength]),
+                },
+                new FrameForRpc { Mode = (byte)FrameMode.Verify, Flags = (byte)FrameFlags.ApproveExecutionAndPayment, ExecutionGas = 50_000 },
+                new FrameForRpc { Mode = (byte)FrameMode.Sender, Target = TestItem.AddressB, ExecutionGas = 50_000 }
+            ]
+        };
+        object options = new
+        {
+            streamMode = false,
+            stateOverrides = new Dictionary<string, object>
+            {
+                [TestItem.AddressC.ToString()] = new { nonce = "0x7" },
+                [TestItem.AddressB.ToString()] = new { code = "0x6001b060005260206000f3" }
+            }
+        };
+        // Genesis skips block access list construction, so the frame calls reuse the same prepared state.
+        const string block = "0x0";
+        string single = await RpcTest.TestSerializedRequest(ctx.DebugRpcModule, "debug_traceCall", call, block, options);
+        JToken expected = JToken.Parse(single)["result"]!;
+        JToken? afterTxParam = expected["structLogs"]!.SkipWhile(step => (string?)step["op"] != "TXPARAM").Skip(1).FirstOrDefault();
+        Assert.That((string?)afterTxParam?["stack"]?.Last, Is.EqualTo("0x0"), single);
+        string response = await RpcTest.TestSerializedRequest(ctx.DebugRpcModule, "debug_traceCallMany",
+            new[] { CreateBundle(call, call) }, block, options);
+        JArray traces = (JArray)JToken.Parse(response)["result"]![0]!;
+        Assert.That(traces, Has.Count.EqualTo(2));
+        Assert.That(traces.All(trace => JToken.DeepEquals(trace, expected)), Is.True, response);
+    }
+
+    [Test]
+    public async Task Debug_traceCallMany_keeps_blob_fee_validation_per_call([Values] bool streaming)
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(Cancun.Instance));
+        ctx.Blockchain.BlockTree.Head!.Header.ExcessBlobGas = 0;
+        string[] hashes = ["0x01" + new string('0', 62)];
+        object Call(string cap) => new { from = TestItem.AddressA, to = TestItem.AddressD, gas = "0x186a0", maxFeePerBlobGas = cap, blobVersionedHashes = hashes };
+        object options = new
+        {
+            streamMode = streaming,
+            blockOverrides = new { blobBaseFee = "0x9" },
+            stateOverrides = new Dictionary<string, object> { [TestItem.AddressD.ToString()] = new { code = "0x4a60005260206000f3" } }
+        };
+        string response = await RpcTest.TestSerializedRequest(ctx.DebugRpcModule, "debug_traceCallMany",
+            new[] { new { transactions = new[] { Call("0x10"), Call("0x0"), Call("0x10") } } }, "latest", options);
+        JToken traces = JToken.Parse(response)["result"]![0]!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That((string?)traces[0]?["returnValue"], Is.EqualTo("0x" + new string('0', 63) + "9"), response);
+            Assert.That((bool?)traces[1]?["failed"], Is.True, response);
+            Assert.That(JToken.DeepEquals(traces[2], traces[0]), Is.True, response);
+        }
+    }
+
+    private sealed class CountingBlockhashStore(IBlockhashStore inner, System.Action count) : IBlockhashStore
+    {
+        public void ApplyBlockhashStateChanges(BlockHeader blockHeader, IReleaseSpec spec)
+        {
+            count();
+            inner.ApplyBlockhashStateChanges(blockHeader, spec);
+        }
     }
 
     [Test]
@@ -233,6 +615,26 @@ public partial class DebugRpcModuleTests
         JArray result = await RunTraceCallManyAsJson(ctx, [bundle]);
 
         Assert.That(result, Has.Count.EqualTo(1));
+    }
+
+    [Test]
+    public async Task Debug_traceCallMany_releases_the_budget_of_a_discarded_call()
+    {
+        using Context ctx = await CreateContext();
+        ctx.Blockchain.Container.Resolve<IJsonRpcConfig>().MaxBufferedTraceLogSize = NativeCallTracer.CallFrameRetainedBytes + 1;
+        LegacyTransactionForRpc withInput = CreateTransaction(gas: 24_000);
+        withInput.Input = [0x12, 0x34];
+        TransactionBundle[] bundles = [CreateBundle(withInput, CreateTransaction())];
+        GethTraceOptions options = new() { Tracer = NativeCallTracer.CallTracer, StreamMode = false };
+
+        GethLikeTxTrace[] traces = ctx.DebugRpcModule.debug_traceCallMany(bundles, BlockParameter.Latest, options).Data.Single().ToArray();
+        using GethLikeTxTrace discarded = traces[0];
+        using GethLikeTxTrace kept = traces[1];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(discarded.TraceError, Is.Not.Null);
+            Assert.That(kept.CustomTracerResult, Is.Not.Null);
+        }
     }
 
     [Test]
@@ -327,6 +729,24 @@ public partial class DebugRpcModuleTests
         string response = await RpcTest.TestSerializedRequest(ctx.DebugRpcModule, "debug_traceCallMany", new[] { bundle }, "latest");
 
         Assert.That(response, Does.Contain(RpcTransactionErrors.BlobFeeCapWithoutBlobHashes));
+    }
+
+    // A bundle with overrides runs as a simulation without validation, which must still reject a priority fee above the
+    // fee cap, as invalid input, as eth_call does.
+    [Test]
+    public async Task Debug_traceCallMany_with_overrides_rejects_a_priority_fee_above_the_fee_cap()
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(Cancun.Instance));
+        object call = new { from = TestItem.AddressA.ToString(), to = TestItem.AddressB.ToString(), gas = "0x5208", maxFeePerGas = "0x1", maxPriorityFeePerGas = "0x2" };
+
+        string response = await RpcTest.TestSerializedRequest(ctx.DebugRpcModule, "debug_traceCallMany", new[] { new { transactions = new[] { call }, blockOverride = new { } } }, "latest");
+
+        JToken? error = JToken.Parse(response)["error"];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(error?["code"]?.Value<int>(), Is.EqualTo(ErrorCodes.InvalidInput), response);
+            Assert.That(error?["message"]?.Value<string>(), Is.EqualTo(RpcTransactionErrors.MaxFeePerGasSmallerThanMaxPriorityFeePerGas(1, 2)), response);
+        }
     }
 
     [Test]
@@ -595,7 +1015,7 @@ public partial class DebugRpcModuleTests
     }
 
     [Test]
-    public async Task Debug_traceCallMany_enforces_eip8037_total_cap(
+    public async Task Debug_traceCallMany_skips_eip8037_total_cap(
         [Values] bool stream,
         [Values(0UL, 1_000_000_000_000UL)] ulong gasCap,
         [Values(null, Eip8037Constants.TxMaxTotalGasLimit + 1)] ulong? requestGas)
@@ -614,7 +1034,7 @@ public partial class DebugRpcModuleTests
 
         JArray result = await RunTraceCallManyAsJson(ctx, [bundle]);
 
-        Assert.That((bool)result[0][0]!["failed"]!, Is.EqualTo(requestGas is not null));
+        Assert.That((bool)result[0][0]!["failed"]!, Is.False);
     }
 
     [Test]

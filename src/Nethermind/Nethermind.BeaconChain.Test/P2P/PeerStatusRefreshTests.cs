@@ -23,7 +23,7 @@ public class PeerStatusRefreshTests
         Node server = CreateNode(new ScriptedStatusSource(n => WithHead(status, n == 1 ? head : head + ChainAheadBy)));
         TestLogRecorder log = new(TestLogLevels.Debug);
         await using PeerHostScope hosts = new(client, server);
-        PeerManager peerManager = await PeerHealthCheckRoundTests.StartAndAdmitAsync(client, [server], token, log);
+        BeaconPeerManager peerManager = await PeerHealthCheckRoundTests.StartAndAdmitAsync(client, [server], token, log);
         Assert.That(peerManager.GetBestPeers(head + 1), Is.Empty, "fixture: the admission status is behind the chain");
         // The admission's own request would otherwise hold the first refresh back.
         peerManager.MinStatusRefreshInterval = TimeSpan.Zero;
@@ -47,7 +47,7 @@ public class PeerStatusRefreshTests
         ulong head = status.HeadSlot;
         Node server = CreateNode(new ScriptedStatusSource(n => n == 1 ? status : throw new Eth2ReqRespException("status refused for the test")));
         await using PeerHostScope hosts = new(client, server);
-        PeerManager peerManager = await PeerHealthCheckRoundTests.StartAndAdmitAsync(client, [server], token);
+        BeaconPeerManager peerManager = await PeerHealthCheckRoundTests.StartAndAdmitAsync(client, [server], token);
         Assert.That(peerManager.GetBestPeers(head + 1), Is.Empty, "fixture: the admission status is behind the chain");
         peerManager.MinStatusRefreshInterval = TimeSpan.Zero;
 
@@ -65,7 +65,7 @@ public class PeerStatusRefreshTests
         ScriptedStatusSource source = new(n => n == 1 ? status : throw new Eth2ReqRespException("status refused for the test"));
         Node server = CreateNode(source);
         await using PeerHostScope hosts = new(client, server);
-        PeerManager peerManager = await PeerHealthCheckRoundTests.StartAndAdmitAsync(client, [server], token);
+        BeaconPeerManager peerManager = await PeerHealthCheckRoundTests.StartAndAdmitAsync(client, [server], token);
         peerManager.MinStatusRefreshInterval = TimeSpan.Zero;
         int admissionRequests = source.Requests;
 
@@ -91,7 +91,7 @@ public class PeerStatusRefreshTests
         Node server = CreateNode(new ScriptedStatusSource(n => n == 1 ? status : throw new Eth2ReqRespException("status refused for the test")));
         TestLogRecorder log = new(TestLogLevels.Debug);
         await using PeerHostScope hosts = new(client, server);
-        PeerManager peerManager = await PeerHealthCheckRoundTests.StartAndAdmitAsync(client, [server], token, log);
+        BeaconPeerManager peerManager = await PeerHealthCheckRoundTests.StartAndAdmitAsync(client, [server], token, log);
         peerManager.MinStatusRefreshInterval = TimeSpan.Zero;
         const int failedRefreshes = 8;
         await PeerSessionNodes.WaitUntilAsync(() =>
@@ -101,7 +101,7 @@ public class PeerStatusRefreshTests
         }, "the refreshes did not run one after another", token, TimeSpan.FromSeconds(60));
 
         IBeaconSyncPeer peer = peerManager.GetBestPeers(0).Single();
-        int failuresAfterRefreshes = PeerManager.ConsecutiveFailuresForTest(peer);
+        int failuresAfterRefreshes = BeaconPeerManager.ConsecutiveFailuresForTest(peer);
         await peerManager.RunMaintenanceRoundAsync(token);
 
         using (Assert.EnterMultipleScope())
@@ -124,7 +124,7 @@ public class PeerStatusRefreshTests
         Task? run = null;
         try
         {
-            PeerManager peerManager = await PeerHealthCheckRoundTests.StartAndAdmitAsync(client, [server], token);
+            BeaconPeerManager peerManager = await PeerHealthCheckRoundTests.StartAndAdmitAsync(client, [server], token);
             peerManager.StatusRefreshInterval = TimeSpan.FromSeconds(1);
             peerManager.MinStatusRefreshInterval = TimeSpan.Zero;
             Assert.That(peerManager.NextMaintenanceIntervalForTest, Is.GreaterThanOrEqualTo(TimeSpan.FromSeconds(30)), "fixture: no second maintenance round within the wait");
@@ -151,5 +151,5 @@ public class PeerStatusRefreshTests
         return (client, client.StatusHolder.CurrentStatus);
     }
 
-    private static IBeaconSyncPeerPool Pool(PeerManager peerManager) => peerManager;
+    private static IBeaconPeerManager Pool(BeaconPeerManager peerManager) => peerManager;
 }

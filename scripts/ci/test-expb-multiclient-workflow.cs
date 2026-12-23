@@ -76,6 +76,7 @@ foreach (var eventName in new[] { "push", "pull_request" })
         var result = Resolve(("EVENT_NAME", eventName), ("PUSH_BRANCH", "master"), ("PR_LABEL", "performance is good"), ("PR_HEAD_BRANCH", "perf/example"), ("PR_HEAD_REPO", "NethermindEth/nethermind"), ("CURRENT_REPO", "NethermindEth/nethermind"));
         Require(result.Code == 0, result.Log);
         Require(!result.Values.ContainsKey("payload_sets") && JsonNode.DeepEquals(JsonNode.Parse(result.Values["cells"]), JsonNode.Parse(automated)), "automated cells differ");
+        Require(result.Values["client_env"] == "NETHERMIND_RECEIPTCONFIG_STORETXHASHES=false", "automated Nethermind run did not disable receipt transaction hashes");
         if (eventName == "pull_request") Require(result.Values["should_run"] == "true", "performance label ignored");
     });
 foreach (var (payload, delay, amount, expectedAmount) in new[] { ("fusaka", "1", "25", "25"), ("fusaka", "0.25", "25", "25"), ("superblocks", "0", "", "100") })
@@ -110,6 +111,39 @@ foreach (var (floor, extra, expected) in new[] { ("67108864", "", "FlatDb.Compac
         Require(CompactionOffsetRegex().Matches(flags).Count == (expected.Length == 0 ? 0 : 1), "caller offset duplicated or floor-off altered");
         if (expected.Length > 0) Contains(flags, expected, "FlatDb.PersistenceWriteBufferFloor=67108864");
     });
+foreach (var (clientEnv, extraFlags, expected) in new[]
+{
+    ("", "", "NETHERMIND_RECEIPTCONFIG_STORETXHASHES=false"),
+    ("DOTNET_GCgen0size=0x20000000", "", "DOTNET_GCgen0size=0x20000000, NETHERMIND_RECEIPTCONFIG_STORETXHASHES=false"),
+    ("NETHERMIND_RECEIPTCONFIG_STORETXHASHES=true", "", "NETHERMIND_RECEIPTCONFIG_STORETXHASHES=true"),
+    ("", "--Receipt.StoreTxHashes=true", "NETHERMIND_RECEIPTCONFIG_STORETXHASHES=false")
+})
+    tests.Case("receipt transaction hashes " + (clientEnv.Length > 0 ? "explicit env" : extraFlags.Length > 0 ? "explicit CLI" : "default"), () =>
+    {
+        var result = Resolve(("DISPATCH_CLIENT_ENV", clientEnv), ("DISPATCH_ADDITIONAL_EXTRA_FLAGS", extraFlags));
+        Require(result.Code == 0, result.Log);
+        Require(result.Values["client_env"] == expected, "receipt transaction hash default or override changed");
+    });
+tests.Case("receipt transaction hashes in unrelated CLI value keep default", () =>
+{
+    const string extraFlags = "--Init.LogFileName=\"benchmark --Receipt.StoreTxHashes=true\"";
+    var result = Resolve(("DISPATCH_ADDITIONAL_EXTRA_FLAGS", extraFlags));
+    Require(result.Code == 0, result.Log);
+    Require(result.Values["additional_extra_flags"] == extraFlags, "unrelated CLI value changed");
+    Require(result.Values["client_env"] == "NETHERMIND_RECEIPTCONFIG_STORETXHASHES=false", "receipt transaction hash default was suppressed by unrelated CLI value");
+});
+tests.Case("receipt transaction hashes are Nethermind-only", () =>
+{
+    var result = Resolve(("DISPATCH_CLIENT", "reth"), ("DISPATCH_CLIENT_ENV", ""), ("DISPATCH_DOCKER_IMAGES", "vendor/reth:latest"));
+    Require(result.Code == 0, result.Log);
+    Require(result.Values["client_env"] == "", "reference client received Nethermind receipt environment");
+});
+tests.Case("receipt transaction hashes dispatch single", () =>
+{
+    var result = Resolve(("DISPATCH_DOCKER_IMAGES", ""));
+    Require(result.Code == 0, result.Log);
+    Require(result.Values["mode"] == "single" && result.Values["client_env"] == "NETHERMIND_RECEIPTCONFIG_STORETXHASHES=false", "single-image dispatch did not disable receipt transaction hashes");
+});
 foreach (var images in new[] { " , , ", "a/x:latest,b/x:latest,a/x:latest" })
     tests.Case("image matrix " + images, () =>
     {
@@ -316,6 +350,8 @@ tests.Case("publication and cache require quality gates", () =>
         Contains(text[start..end], "steps.quality.outcome == 'success'");
     }
     Require(!text.Contains("expb-master-metrics-v6-", StringComparison.Ordinal), "invalid baseline cache version retained");
+    Require(!text.Contains("expb-master-metrics-v7-", StringComparison.Ordinal), "migration-enabled baseline cache namespace retained");
+    Contains(text, "expb-master-metrics-v8-${{ matrix.cell.id }}-run-", "expb-master-metrics-v8-fusaka-run-", "expb-master-metrics-v8-fusaka-delay1s-run-");
 });
 foreach (var (client, payload, layout, source, expected) in new (string, string, string, string, string?)[]
 {
@@ -336,15 +372,20 @@ foreach (var (client, payload, layout, source, expected) in new (string, string,
         var start = renderer.IndexOf("snapshot_source=\"$(", StringComparison.Ordinal);
         var end = renderer.IndexOf("echo \"expected_amount=", start, StringComparison.Ordinal);
         var mock = Path.Combine(tests.DirectoryPath, "checkpoint-yq");
-        CiWorkflow.Executable(mock, "printf '%s\\n' \"${MOCK_SOURCE}\"\n");
+        var calls = Path.Combine(tests.DirectoryPath, "checkpoint-yq-" + Guid.NewGuid().ToString("N"));
+        CiWorkflow.Executable(mock, "echo \"$*\" >> \"${MOCK_CALLS}\"\nprintf '%s\\n' \"${MOCK_SOURCE}\"\n");
         var fixture = source.StartsWith("/data/", StringComparison.Ordinal) || source.StartsWith("/mnt/sda/nethermind-flat-", StringComparison.Ordinal) ? source : "/mnt/sda/nethermind-flat-25490000";
         var (code, values, log) = Run("scenario_key=\"test\"\n" + renderer[start..end], new()
         {
-            ["YQ"] = mock, ["RENDERED_CONFIG_FILE"] = "unused.yaml", ["MOCK_SOURCE"] = source, ["CLIENT"] = client,
+            ["YQ"] = mock, ["RENDERED_CONFIG_FILE"] = "unused.yaml", ["MOCK_SOURCE"] = source, ["MOCK_CALLS"] = calls, ["CLIENT"] = client,
             ["PAYLOAD_SET"] = payload, ["STATE_LAYOUT"] = layout, ["FLAT_SNAPSHOT_BLOCK_DIR"] = fixture
         });
         if (expected is null) { Require(code != 0 && !values.ContainsKey("startup_block"), "invalid fixture accepted"); Contains(log, "has no numeric block suffix"); }
-        else Require(code == 0 && values["startup_block"] == expected, log);
+        else
+        {
+            Require(code == 0 && values["startup_block"] == expected, log);
+            Require(File.ReadAllText(calls).Contains("startup_wait_for_head = true", StringComparison.Ordinal) == (client == "nethermind" && expected.Length == 0), log);
+        }
     });
 tests.Case("checkpoint connects render install and launch", () =>
 {

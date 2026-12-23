@@ -26,6 +26,9 @@ public class PatriciaSnapStateTree(StateTree tree, SnapUpperBoundAdapter adapter
     public void BulkSetAndUpdateRootHash(IReadOnlyList<PathWithAccount> entries) =>
         ISnapTree<PathWithAccount>.DoBulkSetAndUpdateRootHash(tree, entries);
 
+    // The nodes are the only data an account range keeps here; one left stale is found by healing.
+    public void SetCleanupBounds(in ValueHash256 cleanupStart, in ValueHash256 cleanupEnd) { }
+
     public bool Commit(ValueHash256 lowerBound, ValueHash256 upperBound)
     {
         PatriciaSnapProof.StitchBoundaries(_proofNodes, this);
