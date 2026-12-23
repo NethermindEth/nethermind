@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Buffers.Binary;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Nethermind.PQ.Xmss;
 using NUnit.Framework;
@@ -350,6 +351,45 @@ public class XmssTests
             Assert.That(() => core.Sign(message, signature), Throws.InstanceOf<InvalidOperationException>(), $"{h}/{d}: after the last index");
         }
     }
+
+    /// <summary>
+    /// When a signature fails while the trees are renewed, its one-time key is lost, but the signatures after it are
+    /// valid: no layer keeps the signature of a root that is gone.
+    /// </summary>
+    /// <param name="failing">The layer that fails to sign the new root below it.</param>
+    /// <param name="next">The first index with new trees in all layers below that one.</param>
+    [TestCase(1, 4UL)]
+    [TestCase(1, 20UL)]
+    [TestCase(2, 16UL)]
+    [TestCase(2, 48UL)]
+    public void FailedRenewal(int failing, ulong next)
+    {
+        byte[] message = TestData.Bytes("xmss failed renewal", 20);
+        XmssShape shape = new(0, 6, 3);
+        byte[] skSeed = Seed("f1"), skPrf = Seed("f2"), pubSeed = Seed("f3");
+        XmssReference reference = new(shape.Height, shape.Layers, skSeed, skPrf, pubSeed);
+        byte[] root = reference.Root();
+        using XmssCore core = XmssCore.Create(shape, skSeed, skPrf, pubSeed, next - 1, 1);
+        byte[] signature = new byte[shape.SignatureLength];
+        core.Sign(message, signature);
+
+        // The authentication path of a tree that is too high does not fit. The tree is a foreign one, so what it did write is wrong.
+        XmssTree?[] trees = Trees(core);
+        XmssTree? intact = trees[failing];
+        using (XmssHasher hasher = new(skSeed, pubSeed)) trees[failing] = XmssTree.Build(hasher, (uint)failing, 77, shape.TreeHeight + 1, 1);
+        Assert.That(() => core.Sign(message, signature), Throws.InstanceOf<ArgumentOutOfRangeException>());
+        trees[failing] = intact;
+
+        Assert.That(core.NextIndex, Is.EqualTo(next + 1), "the one-time key of the failed signature is used up");
+        for (ulong i = next + 1; i < shape.SignatureCount; i++)
+        {
+            core.Sign(message, signature);
+            Assert.That(signature, Is.EqualTo(reference.Sign(i, message, root)), $"signature {i}");
+        }
+    }
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_trees")]
+    private static extern ref XmssTree?[] Trees(XmssCore core);
 
     /// <summary>State exported and imported continues with the right index, also across the boundaries of trees.</summary>
     [Test]

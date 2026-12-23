@@ -26,7 +26,10 @@ internal sealed class XmssCore : IDisposable
     private readonly XmssHasher _hasher;
     private readonly XmssTree?[] _trees;
     private readonly ulong[] _treeAddresses;
-    /// <summary>Per layer above 0: the WOTS+ signature and authentication path of this layer that sign the root of the layer below.</summary>
+    /// <summary>
+    /// Per layer above 0: the WOTS+ signature and authentication path of this layer that sign the root of the layer below;
+    /// null while that root is not signed.
+    /// </summary>
     private readonly byte[]?[] _elements;
     private ulong _next;
     private bool _disposed;
@@ -60,7 +63,7 @@ internal sealed class XmssCore : IDisposable
         try
         {
             core._next = nextIndex;
-            core.Prepare(Math.Min(nextIndex, shape.SignatureCount - 1), allLayers: true);
+            core.Prepare(Math.Min(nextIndex, shape.SignatureCount - 1));
             core._trees[shape.Layers - 1]!.RootBytes(core._root);
             if (!expectedRoot.IsEmpty && !expectedRoot.SequenceEqual(core._root))
                 throw new ArgumentException("The root in the state does not match the seeds.", nameof(expectedRoot));
@@ -80,30 +83,33 @@ internal sealed class XmssCore : IDisposable
     /// Makes the trees and cached signatures fit the signature with index <paramref name="index"/>: builds the trees of
     /// the layers whose tree address differs from the current one (all of them the first time).
     /// </summary>
-    private void Prepare(ulong index, bool allLayers)
+    /// <remarks>
+    /// This can fail between two layers, for example when there is no memory for a tree. The next call then does what is
+    /// missing, because a new tree drops the signature of the root it replaces.
+    /// </remarks>
+    private void Prepare(ulong index)
     {
         int hl = _shape.TreeHeight;
-        bool belowChanged = false;
         Span<byte> rootBelow = stackalloc byte[XmssLayout.N];
         for (int layer = 0; layer < _shape.Layers; layer++)
         {
             ulong address = TreeAddress(layer, index);
-            bool changed = allLayers || _trees[layer] is null || _treeAddresses[layer] != address;
-            if (changed)
+            if (_trees[layer] is null || _treeAddresses[layer] != address)
             {
-                _trees[layer] = XmssTree.Build(_hasher, (uint)layer, address, hl, MaxDegreeOfParallelism);
+                XmssTree tree = XmssTree.Build(_hasher, (uint)layer, address, hl, MaxDegreeOfParallelism);
+                if (layer + 1 < _shape.Layers) _elements[layer + 1] = null;
+                _trees[layer] = tree;
                 _treeAddresses[layer] = address;
             }
-            // The signature of the root of layer - 1 by this layer is renewed when the tree below changed.
-            if (layer > 0 && belowChanged)
+            if (layer > 0 && _elements[layer] is null)
             {
-                byte[] element = _elements[layer] ??= new byte[XmssLayout.WotsSignatureLength + hl * XmssLayout.N];
+                byte[] element = new byte[XmssLayout.WotsSignatureLength + hl * XmssLayout.N];
                 _trees[layer - 1]!.RootBytes(rootBelow);
                 uint leaf = LeafIndex(layer, index);
                 XmssEngine.WotsSign(_hasher, (uint)layer, address, leaf, rootBelow, element);
                 _trees[layer]!.AuthPath(leaf, element.AsSpan(XmssLayout.WotsSignatureLength));
+                _elements[layer] = element;
             }
-            belowChanged = changed;
         }
     }
 
@@ -122,7 +128,7 @@ internal sealed class XmssCore : IDisposable
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (_next >= _shape.SignatureCount) throw new InvalidOperationException("All one-time keys of this XMSS key are used.");
             ulong index = _next++;
-            Prepare(index, allLayers: false);
+            Prepare(index);
             int hl = _shape.TreeHeight, idxLength = _shape.IndexLength;
             Span<byte> indexBytes = signature[..idxLength];
             for (int i = 0; i < idxLength; i++) indexBytes[i] = (byte)(index >> (8 * (idxLength - 1 - i)));
