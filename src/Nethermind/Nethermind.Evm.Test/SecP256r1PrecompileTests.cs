@@ -5,7 +5,6 @@ using System;
 using System.Collections.Generic;
 using System.Security.Cryptography;
 using Nethermind.Core.Extensions;
-using Nethermind.Core.Test;
 using Nethermind.Evm.Precompiles;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;

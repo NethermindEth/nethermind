@@ -6,7 +6,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using Nethermind.Core.Extensions;
-using Nethermind.Core.Test;
 using Nethermind.Crypto;
 using Nethermind.Evm.Precompiles;
 using Nethermind.Specs.Forks;
