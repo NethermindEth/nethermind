@@ -59,7 +59,19 @@ public class FrameTxDecodeRejectionTransactionTestTests : TransactionTestBase
         yield return new TestCaseData(FrameTxPayload.Encode(fees: RlpTestHelper.EncodeSequence(new[] { Rlp.Encode(0L) })).ToHexString(true), // the list [max_fee]
                 "TransactionException.TYPE_6_INVALID_FRAME_FORMAT")
             .SetName("A fee list missing an element is TYPE_6_INVALID_FRAME_FORMAT");
+        yield return new TestCaseData(FrameTxPayload.Encode(frames: FrameGasSumOf2Pow64()).ToHexString(true),
+                "TransactionException.GAS_LIMIT_EXCEEDS_MAXIMUM")
+            .SetName("A frame gas sum past 2^64 - 1 is GAS_LIMIT_EXCEEDS_MAXIMUM");
     }
+
+    private static byte[] FrameGasSumOf2Pow64() =>
+        RlpTestHelper.EncodeSequence(RlpTestHelper.EncodeSequence(
+            Rlp.Encode(0L),                                 // mode
+            Rlp.Encode(0L),                                 // flags
+            Rlp.Encode(TestItem.AddressB.Bytes),            // target
+            RlpTestHelper.EncodeSequence(Rlp.Encode(ulong.MaxValue), Rlp.Encode(1L)),
+            Rlp.Encode(0L),                                 // value
+            Rlp.Encode(Array.Empty<byte>())));              // data
 
     [TestCaseSource(nameof(LabelledRejectionCases))]
     public void RejectionMatchesItsLabel(string txBytes, string expectedException)
@@ -76,6 +88,9 @@ public class FrameTxDecodeRejectionTransactionTestTests : TransactionTestBase
             .SetName("A nonce wider than 64 bits is not NONCE_TOO_BIG");
         yield return new TestCaseData("0x06", "TransactionException.TYPE_6_INVALID_FRAME_EXECUTION")
             .SetName("The type byte alone is not TYPE_6_INVALID_FRAME_EXECUTION");
+        yield return new TestCaseData(FrameTxPayload.Encode(frames: FrameGasSumOf2Pow64()).ToHexString(true),
+                "TransactionException.TYPE_6_INVALID_FRAME_FORMAT")
+            .SetName("A frame gas sum past 2^64 - 1 is not TYPE_6_INVALID_FRAME_FORMAT");
     }
 
     [TestCaseSource(nameof(MislabelledRejectionCases))]

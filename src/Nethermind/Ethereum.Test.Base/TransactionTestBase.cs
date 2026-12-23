@@ -191,6 +191,6 @@ public abstract class TransactionTestBase
         ["TransactionException.PRIORITY_OVERFLOW"] = [.. FrameExceptionFragments.FeeOverflow],
         // EIP-7825's per-transaction gas cap under both wordings: a frame transaction reports it
         // against its own budget, every other type against its envelope gas limit.
-        ["TransactionException.GAS_LIMIT_EXCEEDS_MAXIMUM"] = ["exceeds the transaction gas cap of", "TxGasLimitCapExceeded"],
+        ["TransactionException.GAS_LIMIT_EXCEEDS_MAXIMUM"] = ["exceeds the transaction gas cap of", "TxGasLimitCapExceeded", FrameTxValidation.FrameGasOverflow],
     };
 }
