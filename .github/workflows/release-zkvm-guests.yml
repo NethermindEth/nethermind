@@ -10,7 +10,9 @@ env:
   PACKAGE_DIR: guests
   # Provers use ere-server, so the verification keys come from it. Bump together with
   # ERE_OPENVM_DIGEST and the ere_digests, and check the OpenVM moduli order in the
-  # OpenVM guest's Makefile again
+  # OpenVM guest's Makefile again.
+  # The ZisK guest is built for ZisK 1.5, whose memory map ere-server-zisk 0.20.x (ZisK 1.4)
+  # rejects: its keygen fails until an ere release on ZisK 1.5 is pinned here.
   ERE_VERSION: 0.20.1
   ERE_OPENVM_DIGEST: sha256:39825cf09d567cccaa02177d8d9afc4e843dc00af679906dc02b2187195ab44b
 

@@ -1,10 +1,11 @@
 # Runs the tests-zkevm-benchmark worst-case blocks through the ZisK guest and reports their cost.
 #
 # The release ships one archive per block gas value, each with ~1,200 compute benchmarks. A 30M block
-# emulates in 5-15 s on one core, and emulation time grows roughly with gas, so the blocks are spread
-# over shards whose count scales with the gas value, and each shard runs one block per core. The
-# host-side job runs the same archives through nethtest, which also covers the setup blocks the guest
-# jobs skip.
+# emulates in 5-15 s on one core, after the ~20 s that ziskemu 1.5 spends optimizing the guest's ROM at
+# each start, which make stats keeps for the proven cost. Emulation time grows roughly with gas, so the
+# blocks are spread over shards whose count scales with the gas value, and each shard runs one block per
+# core. The host-side job runs the same archives through nethtest, which also covers the setup blocks
+# the guest jobs skip.
 name: Stateless benchmark fixtures
 
 on:

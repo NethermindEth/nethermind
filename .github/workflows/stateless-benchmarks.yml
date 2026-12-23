@@ -27,7 +27,8 @@ permissions:
 env:
   GUEST_DIR: src/Nethermind/Nethermind.Stateless.ZiskGuest
   # Bumping this invalidates every stored baseline, which is what you want if the parsed shape changes.
-  CACHE_VERSION: v3
+  # v4: rows record ZisK's cost model, and the baselines before it hold costs of a model that 1.5 replaced.
+  CACHE_VERSION: v4
 
 jobs:
   measure:
