@@ -770,6 +770,11 @@ public sealed class TrieStore : ITrieStore, IPruningTrieStore
             ParallelPersistBlockCommitSet(blockCommitSet, persistedNodeRecorder);
         }
 
+        if (shouldTrackPastKey && candidateSets.Count > 0)
+        {
+            _lastPersistedWithPastKeysBlockNumber = LastPersistedBlockNumber;
+        }
+
         AnnounceReorgBoundaries();
 
         if (candidateSets.Count > 0)
@@ -941,6 +946,7 @@ public sealed class TrieStore : ITrieStore, IPruningTrieStore
     {
         if (_logger.IsDebug) _logger.Debug($"Pruning nodes {DirtyMemoryUsedByDirtyCache / 1.MB} MB , last persisted block: {LastPersistedBlockNumber} current: {LatestCommittedBlockNumber}.");
         long start = Stopwatch.GetTimestamp();
+        CaptureLowestQueuedCommitBlockNumber();
 
         INodeStorage? nodeStorage = doNotRemoveNodes ? null : _nodeStorage;
 
@@ -981,6 +987,7 @@ public sealed class TrieStore : ITrieStore, IPruningTrieStore
     {
         try
         {
+            CaptureLowestQueuedCommitBlockNumber();
             long targetPruneMemory = (long)(PersistedMemoryUsedByDirtyCache * _prunePersistedNodePortion);
             targetPruneMemory = Math.Max(targetPruneMemory, _prunePersistedNodeMinimumTarget);
 
@@ -1101,6 +1108,12 @@ public sealed class TrieStore : ITrieStore, IPruningTrieStore
     private int _persistedNodesCount;
 
     private ulong _latestPersistedBlockNumber;
+
+    // Lowest block number of a commit set still waiting in the queue, captured when a prune pass starts.
+    private ulong _lowestQueuedCommitBlockNumber = ulong.MaxValue;
+
+    // Last persisted block of the latest snapshot that tracked past keys, so that old nodes may have been deleted.
+    private ulong _lastPersistedWithPastKeysBlockNumber;
 
     private BlockCommitter? _currentBlockCommitter = null;
 
@@ -1260,6 +1273,9 @@ public sealed class TrieStore : ITrieStore, IPruningTrieStore
         }
     }
 
+    private void CaptureLowestQueuedCommitBlockNumber() =>
+        _lowestQueuedCommitBlockNumber = _commitSetQueue.TryGetBounds(out ulong lowest, out _) ? lowest : ulong.MaxValue;
+
     // ulong.MaxValue is the "no block number assigned yet" sentinel from TrieStoreDirtyNodesCache.NoCommitSentinel.
     public bool IsNoLongerNeeded(ulong lastCommit)
     {
@@ -1268,7 +1284,10 @@ public sealed class TrieStore : ITrieStore, IPruningTrieStore
             return LatestCommittedBlockNumber >= _maxDepth;
         }
 
+        // A commit set still queued is not persisted yet: a reorg below the last persisted block queues one,
+        // and its nodes are needed until it is persisted.
         return lastCommit < LastPersistedBlockNumber &&
+               lastCommit < _lowestQueuedCommitBlockNumber &&
                LatestCommittedBlockNumber >= _maxDepth &&
                lastCommit < LatestCommittedBlockNumber - _maxDepth;
     }
@@ -1293,6 +1312,8 @@ public sealed class TrieStore : ITrieStore, IPruningTrieStore
             // so we need to force the persistence checkpoint
             ulong baseBlock = LatestCommittedBlockNumber.SaturatingSub(1);
             LastPersistedBlockNumber = baseBlock;
+            // States below it may have been pruned before the restart.
+            _lastPersistedWithPastKeysBlockNumber = baseBlock;
             shouldAnnounceReorgBoundary = true;
         }
         else if (!_lastPersistedReachedReorgBoundary)
@@ -1477,7 +1498,8 @@ public sealed class TrieStore : ITrieStore, IPruningTrieStore
         // Reject blocks whose state may have been partially pruned (root exists but child nodes don't)
         if (_deleteOldNodes)
         {
-            ulong lastPersisted = LastPersistedBlockNumber;
+            // Snapshots taken without a finalized block delete nothing, so only the last one that tracked past keys counts.
+            ulong lastPersisted = _lastPersistedWithPastKeysBlockNumber;
             if (lastPersisted > 0 && lastPersisted >= _maxDepth && blockNumber < lastPersisted - _maxDepth)
             {
                 return false;
