@@ -14,6 +14,7 @@ using Nethermind.BeaconChain.StateTransition.Shuffling;
 using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Test.ForkChoice;
+using Nethermind.BeaconChain.Test.P2P.Gossip;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Core;
 using Nethermind.Core.Attributes;
@@ -1474,6 +1475,7 @@ public class GloasBlockImporterTests
         BlobCount,
         BidParentRoot,
         BidExecutionHead,
+        AttesterSlashing,
     }
 
     [Test]
@@ -1547,6 +1549,9 @@ public class GloasBlockImporterTests
                 break;
             case GossipBlockFault.BidExecutionHead:
                 message.Body!.SignedExecutionPayloadBid!.Message!.ParentBlockHash = Hash(0xCC);
+                break;
+            case GossipBlockFault.AttesterSlashing:
+                message.Body!.AttesterSlashings = [GossipMessageValidatorTests.GloasSlashing([1, 2], [2, 3], secondSource: 2, secondTarget: 3)];
                 break;
         }
 

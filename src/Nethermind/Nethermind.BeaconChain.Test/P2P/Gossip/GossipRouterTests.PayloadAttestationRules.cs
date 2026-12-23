@@ -535,7 +535,7 @@ public partial class GossipRouterTests
     [Test]
     public void Payload_attestation_flood_keeps_the_message_ids_of_other_topics()
     {
-        (GossipRouter router, _) = CreatePtcRouter(PtcSlot, millisecondsIntoSlot: 9000, holdBlock: true, spec: Sepolia with { DisableAttesterSlashings = false });
+        (GossipRouter router, _) = CreatePtcRouter(PtcSlot, millisecondsIntoSlot: 9000, holdBlock: true, spec: Sepolia with { EnforceEip8560 = false });
         int slashings = 0;
         int votes = 0;
         router.Consumer().AttesterSlashingReceived += (_, _) => slashings++;

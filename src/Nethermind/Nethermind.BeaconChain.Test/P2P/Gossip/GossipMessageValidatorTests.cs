@@ -113,7 +113,7 @@ public class GossipMessageValidatorTests
 
     [TestCaseSource(nameof(EnabledAttesterSlashingCases))]
     public void Attester_slashing_follows_the_phase0_rules_when_EIP_8560_is_not_enforced(string topic, byte[] data, MessageValidity expected, Type? consumedAs, GossipDropReason? reason) =>
-        AssertVerdict(Create(spec: Sepolia with { DisableAttesterSlashings = false }), topic, data, expected, consumedAs, reason);
+        AssertVerdict(Create(spec: Sepolia with { EnforceEip8560 = false }), topic, data, expected, consumedAs, reason);
 
     // gloas p2p attester_slashing: [IGNORE] once !is_future_epoch(GLOAS_FORK_EPOCH), which allows MAXIMUM_GOSSIP_CLOCK_DISPARITY.
     [TestCase(MaximumGossipClockDisparityMs + 1, true)]
@@ -123,6 +123,26 @@ public class GossipMessageValidatorTests
         AssertVerdict(Create(new ManualTimestamper(SlotStart(FirstGloasSlot).AddMilliseconds(-msBeforeFork))), Topic(FuluDigest, GossipTopics.AttesterSlashing),
             Encode(FuluSlashing([1, 2], [2, 3], secondSource: 2, secondTarget: 3)), MessageValidity.Ignored,
             consumed ? typeof(AttesterSlashing) : null, consumed ? null : GossipDropReason.AttesterSlashingsDisabled);
+
+    // The last Fulu slot starts between the handler's two clock reads: at both instants the latest slot is a Fulu slot, so the slashing passes.
+    [Test]
+    public void Fulu_attester_slashing_is_not_ignored_when_the_last_Fulu_slot_starts_between_clock_reads()
+    {
+        DateTime lastFuluSlotStart = SlotStart(FirstGloasSlot - 1);
+        SlotClock clock = new(Sepolia, new SteppingTimestamper(lastFuluSlotStart.AddMilliseconds(-1), lastFuluSlotStart));
+        IGossipMessageHandler<AttesterSlashing> handler = new AttesterSlashingGossipHandler(Sepolia, clock,
+            new GossipSeen(new SlotClock(Sepolia, new ManualTimestamper(lastFuluSlotStart))), new Lazy<IGossipConsumer>(static () => null!));
+
+        Assert.That(handler.Check(FuluSlashing([1, 2], [2, 3], secondSource: 2, secondTarget: 3), null), Is.Null);
+    }
+
+    /// <summary>Returns each given time for one read, then keeps the last.</summary>
+    private sealed class SteppingTimestamper(params DateTime[] times) : ITimestamper
+    {
+        private int _reads;
+
+        public DateTime UtcNow => times[Math.Min(_reads++, times.Length - 1)];
+    }
 
     /// <summary>
     /// gloas/p2p-interface.md execution_payload: [IGNORE] an envelope whose block has not been seen, which MAY be queued; it still reaches

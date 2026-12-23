@@ -40,8 +40,9 @@ public sealed class AttesterSlashingGossipHandler(BeaconChainSpec spec, SlotCloc
     // intersecting index is not in the seen set, then REJECT non-slashable data.
     private GossipCheck? ValidateAttesterSlashing(ulong[] indices1, AttestationData data1, ulong[] indices2, AttestationData data2)
     {
-        // is_future_epoch allows MAXIMUM_GOSSIP_CLOCK_DISPARITY.
-        ulong latestSlot = slotClock.MillisecondsToNextSlot <= GossipRouter.MaximumGossipClockDisparityMs ? slotClock.CurrentSlot + 1 : slotClock.CurrentSlot;
+        // is_future_epoch allows MAXIMUM_GOSSIP_CLOCK_DISPARITY. The slot is read once, so a slot boundary between two clock reads cannot add a second slot.
+        ulong currentSlot = slotClock.CurrentSlot;
+        ulong latestSlot = slotClock.UnixMilliseconds + GossipRouter.MaximumGossipClockDisparityMs >= slotClock.SlotStartMilliseconds(currentSlot + 1) ? currentSlot + 1 : currentSlot;
         if (spec.AttesterSlashingsDisabledAt(latestSlot))
         {
             return GossipCheck.Ignore(GossipDropReason.AttesterSlashingsDisabled);
