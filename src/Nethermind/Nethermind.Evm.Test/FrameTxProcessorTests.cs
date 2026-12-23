@@ -2746,6 +2746,44 @@ public partial class FrameTxProcessorTests
         return Process(FrameTx(nonce: 0, SelfVerifyFrame())).TransactionExecuted;
     }
 
+    /// <summary>EIP-8141: APPROVE in a static context halts exceptionally unless the frame is a VERIFY frame.</summary>
+    /// <remarks>The paymaster's frame STATICCALLs the paymaster itself with one byte of input (the frame itself carries
+    /// none), and the inner call runs APPROVE(payment). In a VERIFY frame that approves the payer; in a SENDER frame the
+    /// inner call halts, no payer is set, and the transaction is invalid.</remarks>
+    [TestCase(FrameMode.Verify, ExpectedResult = true, TestName = "Execute_ApproveInAStaticCallOfAVerifyFrame_Approves")]
+    [TestCase(FrameMode.Sender, ExpectedResult = false, TestName = "Execute_ApproveInAStaticCallOutsideAVerifyFrame_Halts")]
+    public bool Execute_ApproveInAStaticCall_HaltsOutsideAVerifyFrame(FrameMode mode)
+    {
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecution));
+        Address paymaster = TestItem.AddressD;
+        byte[] staticCallSelf = Prepare.EvmCode
+            .PushData(0).PushData(0).PushData(1).PushData(0).Op(Instruction.ADDRESS).PushData(100_000)
+            .Op(Instruction.STATICCALL).Op(Instruction.POP).Op(Instruction.STOP).Done;
+        DeployContract(paymaster, BranchOnStackTop(Prepare.EvmCode.Op(Instruction.CALLDATASIZE).Done, ApproveCode(FrameFlags.ApprovePayment), staticCallSelf), 1.Ether);
+
+        Transaction tx = FrameTx(nonce: 0,
+            new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecution, target: null, gasLimit: 200_000, UInt256.Zero, default),
+            Frame(mode, FrameFlags.ApprovePayment, paymaster));
+
+        return Process(tx).TransactionExecuted;
+    }
+
+    [Test]
+    public void Execute_ApproveInAStaticCallWithThePayerSet_BurnsTheForwardedGas([Values(FrameMode.Default, FrameMode.Sender)] FrameMode mode)
+    {
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        Address paymaster = TestItem.AddressD;
+        byte[] staticCallSelf = Prepare.EvmCode
+            .PushData(0).PushData(0).PushData(1).PushData(0).Op(Instruction.ADDRESS).PushData(100_000)
+            .Op(Instruction.STATICCALL).Op(Instruction.POP).Op(Instruction.STOP).Done;
+        DeployContract(paymaster, BranchOnStackTop(Prepare.EvmCode.Op(Instruction.CALLDATASIZE).Done, ApproveCode(FrameFlags.ApprovePayment), staticCallSelf), 1.Ether);
+
+        FrameReceiptTracer tracer = new();
+        Process(FrameTx(nonce: 0, SelfVerifyFrame(), Frame(mode, FrameFlags.ApprovePayment, paymaster)), tracer: tracer);
+
+        Assert.That(tracer.FrameReceipts![1].GasUsed, Is.GreaterThan(100_000L));
+    }
+
     /// <remarks>The transitions are independent, and static validation is not on the <c>eth_call</c> or
     /// block-building path, so the mode has to be refused here rather than run with assertion semantics.</remarks>
     [Test]
@@ -2994,6 +3032,19 @@ public partial class FrameTxProcessorTests
             Assert.That(approving.GasSpent - reverting.GasSpent, Is.GreaterThan(100_000L),
                 "an exceptional halt consumes the assertion frame's whole gas limit");
         }
+    }
+
+    [Test]
+    public void Execute_AssertFrameCallsApprove_ReportsAStaticCallViolation()
+    {
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        DeployContract(Recipient, ApproveCode(FrameFlags.ApprovePayment));
+
+        TestAllTracerWithOutput tracer = new();
+        Process(FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Assert, FrameFlags.ApprovePayment, target: Recipient)),
+            tracer: tracer);
+
+        Assert.That(tracer.ReportedActionErrors, Does.Contain(EvmExceptionType.StaticCallViolation));
     }
 
     // The unwind stops at the validation prefix: that state is what the transaction is charged for.
