@@ -87,6 +87,7 @@ public sealed class EezPeerNetwork : IStoppableService, IAsyncDisposable, ISeque
         _validator.HeadAccepted += OnHead;
         _services = new ServiceCollection()
             .AddSingleton(_store)
+            .AddSingleton<IPeerStore>(_store)
             .AddSingleton(Codec)
             .AddSingleton<IProtocolStackSettings, ProtocolStackSettings>()
             .AddSingleton<MultiplexerSettings>()

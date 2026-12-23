@@ -67,7 +67,7 @@ public class ExistingBlockWitnessTests
             StatelessBlockTree blockTree = new(headers);
             HeaderValidator headerValidator = new(blockTree, Always.Valid, specProvider, LimboLogs.Instance);
             BlockValidator blockValidator = new(new TxValidator(specProvider.ChainId), headerValidator,
-                new UnclesValidator(blockTree, headerValidator, LimboLogs.Instance), specProvider, LimboLogs.Instance);
+                new UnclesValidator(blockTree, headerValidator, Always.Valid, LimboLogs.Instance), specProvider, LimboLogs.Instance);
 
             StatelessBlockProcessingResult result = new StatelessBlockProcessingEnv(
                 witness, specProvider, Always.Valid, LimboLogs.Instance, blockTree, blockValidator).Process(block);
