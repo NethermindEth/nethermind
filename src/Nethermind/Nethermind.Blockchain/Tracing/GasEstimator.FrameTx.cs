@@ -247,7 +247,8 @@ public partial class GasEstimator
         }
 
         /// <summary>The <c>max_fee</c> a search probe reserving <paramref name="maxGas"/> runs at: the call's budget over
-        /// that <c>max_gas</c>, raised where needed to fund the search tip on top of the base fees.</summary>
+        /// that <c>max_gas</c>, raised where needed to fund the search tip on top of the base fees. Once the price times
+        /// <c>max_gas</c> passes 2^128 the cap lowers the probe's price as <c>max_gas</c> grows.</summary>
         private readonly UInt256 SearchMaxFee(ulong maxGas)
         {
             UInt256 budget = _maxFeeAt!(maxGas);

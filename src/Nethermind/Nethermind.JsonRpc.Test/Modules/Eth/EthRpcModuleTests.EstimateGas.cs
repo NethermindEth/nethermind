@@ -521,6 +521,19 @@ public partial class EthRpcModuleTests
     }
 
     [Test]
+    public async Task FrameGas_CallMethods_SearchBaseFeeAboveTheFeeCap([Values("eth_call", "eth_estimateGas")] string method)
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(Eip8141Prototype.Instance));
+        FrameTransactionForRpc request = FrameGasRequest();
+        request.MaxFeePerGas = 1;
+        object blockOverride = JsonSerializer.Deserialize<object>($$"""{"baseFeePerGas":"0x1{{new string('0', 62)}}"}""")!;
+
+        string response = await ctx.Test.TestEthRpc(method, request, "latest", null, blockOverride);
+
+        Assert.That(JToken.Parse(response)["error"]?["message"]?.Value<string>(), Does.Contain("required balance exceeds 256 bits"), response);
+    }
+
+    [Test]
     public async Task FrameGas_CallMethods_InvalidFrameModeWithAPricedBudget([Values("eth_call", "eth_estimateGas")] string method)
     {
         using Context ctx = await Context.Create(new TestSpecProvider(Eip8141Prototype.Instance));
