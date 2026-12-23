@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Autofac.Features.AttributeFilters;
 using Nethermind.Blockchain;
 using Nethermind.Consensus;
 using Nethermind.Core;
@@ -8,6 +9,7 @@ using Nethermind.Core.Caching;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Crypto;
+using Nethermind.Db;
 using Nethermind.Logging;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Synchronization.Peers;
@@ -16,9 +18,11 @@ using Nethermind.Core.Specs;
 using Nethermind.Xdc.Spec;
 using Nethermind.Xdc.Types;
 using System;
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using Nethermind.Xdc.RLP;
@@ -36,6 +40,7 @@ internal class VotesManager : IVotesManager, IDisposable
     private readonly IForensicsProcessor _forensicsProcessor;
     private readonly ISpecProvider _specProvider;
     private readonly ISigner _signer;
+    private readonly IDb _votesDb;
     private readonly ILogger _logger;
 
     private readonly XdcPool<Vote> _votePool = new();
@@ -57,8 +62,19 @@ internal class VotesManager : IVotesManager, IDisposable
     private const int _maxBlockDistance = 7; // Maximum allowed distance from the chain head
     private const int _maxRoundDistance = 7; // Maximum allowed distance from the current round
 
+    // Kept across restarts: a validator that forgets the round it voted in can vote again in that round after a
+    // restart, before a QC for it moves the current round past it.
+    private static readonly byte[] HighestVotedRoundKey = "HighestVotedRound"u8.ToArray();
+
     // null means "never voted"; ulong.MaxValue is a valid round so null is the correct sentinel.
     private ulong? _highestVotedRound = null;
+
+    private const string VotedRoundUnknownMessage =
+        $"The highest voted round in the {XdcRocksDbConfigFactory.XdcVotesDbName} database cannot be read. The node keeps syncing but does not vote. " +
+        $"To recover, stop the node, wait until the network has moved past the rounds it may have voted in, delete the {XdcRocksDbConfigFactory.XdcVotesDbName} database folder and start it again.";
+
+    // Set when the stored round cannot be read. Unlike "never voted", this must not allow a vote.
+    private readonly bool _isVotedRoundUnknown;
 
     public VotesManager(
         IXdcConsensusContext context,
@@ -70,6 +86,7 @@ internal class VotesManager : IVotesManager, IDisposable
         ISpecProvider specProvider,
         ISigner signer,
         IForensicsProcessor forensicsProcessor,
+        [KeyFilter(XdcRocksDbConfigFactory.XdcVotesDbName)] IDb votesDb,
         ILogManager logManager)
     {
         _blockTree = tree;
@@ -81,7 +98,17 @@ internal class VotesManager : IVotesManager, IDisposable
         _forensicsProcessor = forensicsProcessor;
         _specProvider = specProvider;
         _signer = signer;
+        _votesDb = votesDb;
         _logger = logManager.GetClassLogger<VotesManager>();
+        try
+        {
+            _highestVotedRound = LoadHighestVotedRound();
+        }
+        catch (Exception e)
+        {
+            _isVotedRoundUnknown = true;
+            if (_logger.IsError) _logger.Error(VotedRoundUnknownMessage, e);
+        }
         _blockTree.NewSuggestedBlock += OnNewBlock;
     }
 
@@ -96,6 +123,13 @@ internal class VotesManager : IVotesManager, IDisposable
 
     public Task CastVote(BlockRoundInfo blockInfo)
     {
+        if (_isVotedRoundUnknown)
+        {
+            Metrics.VotesSkippedVotedRoundUnavailable++;
+            if (_logger.IsError) _logger.Error($"Not voting in round {blockInfo.Round}. {VotedRoundUnknownMessage}");
+            return Task.CompletedTask;
+        }
+
         EpochSwitchInfo epochSwitchInfo = _epochSwitchManager.GetEpochSwitchInfo(blockInfo.Hash) ??
             throw new ArgumentException($"Cannot find epoch info for block {blockInfo.Hash}", nameof(blockInfo));
 
@@ -117,6 +151,18 @@ internal class VotesManager : IVotesManager, IDisposable
         }
 
         Vote vote = new(blockInfo, gapNumber, isMyVote: true);
+        // Stored before signing, so a restart does not forget a vote that left the node. If signing then fails, the
+        // node gives up its vote in this round.
+        try
+        {
+            SaveHighestVotedRound(blockInfo.Round);
+        }
+        catch
+        {
+            Metrics.VotesSkippedVotedRoundUnavailable++;
+            throw;
+        }
+
         // Sets signature and signer for the vote
         if (!TrySign(vote))
         {
@@ -124,9 +170,30 @@ internal class VotesManager : IVotesManager, IDisposable
             return Task.CompletedTask;
         }
 
-        _highestVotedRound = blockInfo.Round;
-
         return OnReceiveVote(vote);
+    }
+
+    /// <exception cref="InvalidDataException">The stored value is not a round, or a database repair may have changed it.</exception>
+    private ulong? LoadHighestVotedRound()
+    {
+        if (_votesDb.WasRepairedOnOpen)
+            throw new InvalidDataException("The database was repaired, which can drop the record or restore an older one.");
+
+        byte[]? stored = _votesDb.Get(HighestVotedRoundKey);
+        if (stored is null)
+            return null;
+
+        return stored.Length == sizeof(ulong)
+            ? BinaryPrimitives.ReadUInt64BigEndian(stored)
+            : throw new InvalidDataException($"Expected {sizeof(ulong)} bytes, found {stored.Length}.");
+    }
+
+    private void SaveHighestVotedRound(ulong round)
+    {
+        Span<byte> value = stackalloc byte[sizeof(ulong)];
+        BinaryPrimitives.WriteUInt64BigEndian(value, round);
+        _votesDb.PutSpan(HighestVotedRoundKey, value);
+        _highestVotedRound = round;
     }
 
     public Task HandleVote(Vote vote) => HandleVote(vote, relay: false);
