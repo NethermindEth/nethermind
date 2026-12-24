@@ -15,7 +15,7 @@ Rate by consequence, not by how rare the trigger is. A race, restart, reorg or u
 
 A defect in old code counts as part of this change when the change adds a new caller, path or condition that reaches it. Rate it by consequence, not as pre-existing.
 
-Style, naming, refactoring and missing-test suggestions are Nit at most.
+Style, naming, refactoring and missing-test suggestions are Nit at most. The exception is a bug fix that lacks the regression test AGENTS.md requires.
 
 ## Spend findings on correctness first
 
