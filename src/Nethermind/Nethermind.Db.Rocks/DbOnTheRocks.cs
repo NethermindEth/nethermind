@@ -39,7 +39,7 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
 
     private readonly ConcurrentHashSet<IWriteBatch> _currentBatches = [];
 
-    private readonly RocksDbInstance _instance;
+    private protected readonly RocksDbInstance _instance;
     internal readonly RocksDb _db;
     internal readonly IColumnFamilyHandle? _columnFamily;
 

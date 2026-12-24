@@ -26,6 +26,7 @@ using Nethermind.Serialization.Rlp;
 using Nethermind.State.Flat.Migration;
 using Nethermind.State.Flat.Persistence;
 using Nethermind.State.Flat.Persistence.TrieNodeLog;
+using Nethermind.State.Flat.Sync.Snap;
 using Nethermind.Trie;
 using NSubstitute;
 using NUnit.Framework;
@@ -59,7 +60,7 @@ public class CarryForwardCachingPersistenceTests
         using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
         FaultingSnapshotColumns columns = new(db);
         IPersistence persistence = layout == FlatLayout.Flat
-            ? new RocksDbPersistence(columns, LimboLogs.Instance, NullTrieNodeLog.Instance)
+            ? new RocksDbPersistence(columns, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled)
             : new FlatInTriePersistence(columns, LimboLogs.Instance, NullTrieNodeLog.Instance);
         Account account = new(1, 100);
         using (IPersistence.IWriteBatch seed = persistence.CreateWriteBatch(StateId.Sync, StateId.Sync))
@@ -125,7 +126,7 @@ public class CarryForwardCachingPersistenceTests
     public async Task Closed_atomic_batch_does_not_rent_written_sets_again()
     {
         using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
-        RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance);
+        RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled);
         await using CarryForwardCachingPersistence cache = new(persistence);
         IPersistence.IAtomicPersistenceBatch batch = cache.CreateAtomicWriteBatch(StateId.Sync, StateId.Sync);
         batch.SetAccount(Address, new Account(1, 100));
@@ -167,7 +168,7 @@ public class CarryForwardCachingPersistenceTests
         logger.IsError.Returns(true);
         ILogManager logs = new OneLoggerLogManager(new ILogger(logger));
         FaultingSnapshotColumns columns = new(db);
-        RocksDbPersistence persistence = new(columns, logs, NullTrieNodeLog.Instance);
+        RocksDbPersistence persistence = new(columns, logs, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled);
         using (IPersistence.IWriteBatch initial = persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.None))
         {
             initial.SetAccount(Address, new Account(1, 100));

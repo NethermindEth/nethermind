@@ -101,7 +101,7 @@ public class SnapServingBenchmark
         _codeDb.Flush();
 
         StateId stateId = new(0, _rootHash.ValueHash256);
-        RocksDbPersistence persistence = new(_columnsDb, NullLogManager.Instance, NullTrieNodeLog.Instance);
+        RocksDbPersistence persistence = new(_columnsDb, NullLogManager.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled);
         new Importer(nodeStorage, persistence, NullLogManager.Instance).Copy(stateId).GetAwaiter().GetResult();
         _columnsDb.Flush();
         _nodeRecordBuffer = new NodeRecordBuffer(0, NodeRecordBuffer.DefaultGenerationBytes);

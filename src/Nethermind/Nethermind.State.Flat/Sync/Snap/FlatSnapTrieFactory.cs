@@ -28,12 +28,15 @@ namespace Nethermind.State.Flat.Sync.Snap;
 /// </summary>
 /// <param name="trieLayout">The persisted trie layout; the storage trie node double-write check is off when it rebuilds storage
 /// leaves, as a leaf rebuilt from a slot an earlier range wrote reads as stored.</param>
+/// <param name="sstIngestion">Ingests snap writes as SST files between initialization and finalization; the
+/// double-write check, which reads leaves not yet ingested, keeps it off.</param>
 public class FlatSnapTrieFactory(
     IPersistence persistence,
     IPersistenceManager persistenceManager,
     IColumnsDb<FlatDbColumns> flatDb,
     [KeyFilter(DbNames.Code)] IDb codeDb,
     ISyncConfig syncConfig,
+    SnapSstIngestion sstIngestion,
     ILogManager logManager,
     FlatTrieLayout? trieLayout = null) : ISnapTrieFactory
 {
@@ -47,6 +50,12 @@ public class FlatSnapTrieFactory(
     private bool HasSavedCheckpoint => Volatile.Read(ref _savedPartitions) is not null;
 
     public void EnsureInitialize()
+    {
+        Initialize();
+        if (!syncConfig.EnableSnapDoubleWriteCheck) sstIngestion.Begin(trieLayout?.FullAddressStorageKeys == true);
+    }
+
+    private void Initialize()
     {
         if (syncConfig.SnapResume && LoadCheckpoint() is { } checkpoint)
         {
@@ -79,7 +88,11 @@ public class FlatSnapTrieFactory(
         return accounts.MoveNext() || reader.GetAccountRaw(to) is not null;
     }
 
-    public void FinalizeSync() => persistence.Flush();
+    public void FinalizeSync()
+    {
+        sstIngestion.End();
+        persistence.Flush();
+    }
 
     public bool SupportsCheckpoints => true;
 
@@ -136,6 +149,7 @@ public class FlatSnapTrieFactory(
     {
         if (checkpoint is not null)
         {
+            sstIngestion.Drain();
             // Snap writes skip the WAL, so only a flush makes the data the checkpoint covers durable. The persistence
             // flush drains the trie node log but only logs a column that fails to flush, so each column is flushed
             // again, throwing, before a checkpoint can claim the data. Codes are written with the WAL.

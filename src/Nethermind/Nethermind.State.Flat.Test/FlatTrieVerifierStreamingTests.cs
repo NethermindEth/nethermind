@@ -58,7 +58,7 @@ public class FlatTrieVerifierStreamingTests(bool elideStorageLeaves, bool elideS
     {
         _db = new SnapshotableMemColumnsDb<FlatDbColumns>();
         BasePersistence.SetSlotEncoding(_db.GetColumnDb(FlatDbColumns.Metadata), BasePersistence.SlotEncodingRaw);
-        _persistence = new RocksDbPersistence(_db, LimboLogs.Instance, NullTrieNodeLog.Instance, trieLayout: _seedLayout);
+        _persistence = new RocksDbPersistence(_db, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled, trieLayout: _seedLayout);
     }
 
     [TearDown]
@@ -469,7 +469,7 @@ public class FlatTrieVerifierStreamingTests(bool elideStorageLeaves, bool elideS
 
         // Seeded with every node stored, then converted, as a DB synced in the full layout is.
         if (_layout != _seedLayout) new FlatTrieLayoutConverter(_db, LimboLogs.Instance).Convert(_seedLayout, _layout);
-        _persistence = new RocksDbPersistence(_db, LimboLogs.Instance, NullTrieNodeLog.Instance, trieLayout: _layout);
+        _persistence = new RocksDbPersistence(_db, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled, trieLayout: _layout);
     }
 
     private Hash256 WriteStorage(IPersistence.IPersistenceReader reader, IPersistence.IWriteBatch batch, int index, bool changeSlot = false)

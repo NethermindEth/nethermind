@@ -19,10 +19,12 @@ public class SnapSyncRunner(
     public async Task Run(CancellationToken token)
     {
         snapTrieFactory.EnsureInitialize();
-        progressTracker.Reset();
-        progressTracker.LoadProgress();
+        bool dispatched = false;
         try
         {
+            progressTracker.Reset();
+            progressTracker.LoadProgress();
+            dispatched = true;
             await runDispatcher(token);
         }
         finally
@@ -30,7 +32,7 @@ public class SnapSyncRunner(
             // Always finalize — FinalizeSync is idempotent and we want partial writes flushed on cancel/throw.
             snapTrieFactory.FinalizeSync();
             // The dispatcher only returns once every request has stopped, so a shutdown leaves nothing unaccounted for.
-            if (token.IsCancellationRequested) progressTracker.SaveCheckpointAtShutdown();
+            if (dispatched && token.IsCancellationRequested) progressTracker.SaveCheckpointAtShutdown();
         }
     }
 }

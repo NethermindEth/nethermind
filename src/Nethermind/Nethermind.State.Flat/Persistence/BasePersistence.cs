@@ -486,7 +486,7 @@ public static class BasePersistence
     /// <summary>
     /// Scan a key range and delete entries matching the address suffix at the given offset.
     /// </summary>
-    /// <param name="batch">Where the deletes go; null only probes, stopping at the first matching key.</param>
+    /// <param name="batch">Where the deletes go; null only probes, stopping at the first matching key; see <see cref="IBufferedRangeProbe"/>.</param>
     /// <param name="flags">The batch's write flags. Without the WAL a batch commits every few hundred writes, deletes included, which bounds a long scan.</param>
     /// <returns>Whether a matching key was found.</returns>
     internal static bool DeleteMatchingKeys(
@@ -498,6 +498,8 @@ public static class BasePersistence
         ReadOnlySpan<byte> expectedSuffix,
         WriteFlags flags)
     {
+        if (batch is null && snap is IBufferedRangeProbe probe && probe.MayBuffer(firstKey, lastKey)) return true;
+
         bool found = false;
         using ISortedView view = snap.GetViewBetween(firstKey, lastKey);
         while (view.MoveNext())

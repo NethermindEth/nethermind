@@ -4,6 +4,7 @@
 using Nethermind.Core;
 using Nethermind.Db;
 using Nethermind.Logging;
+using Nethermind.State.Flat.Sync.Snap;
 
 namespace Nethermind.State.Flat.Persistence;
 
@@ -19,7 +20,8 @@ internal sealed class AtomicPersistenceBatch(
     IDbMeta db,
     WriteFlags flags,
     WriteBufferAdjuster adjuster,
-    ILogger logger) : IDisposable
+    ILogger logger,
+    SnapSstIngestion.Transaction? ingestion = null) : IDisposable
 {
     private bool _disposed;
 
@@ -36,6 +38,8 @@ internal sealed class AtomicPersistenceBatch(
                 BasePersistence.SetLayout(batch.GetColumnBatch(FlatDbColumns.Metadata), layout, elidedLayout, flags);
             batch.Commit();
             if (!flags.HasFlag(WriteFlags.DisableWAL)) db.SyncWal();
+            // After RocksDB committed, so writes of a batch that failed to commit never reach ingestion.
+            ingestion?.Commit();
             if (recordLayout) recordLayoutCommitted();
         }
         finally
@@ -67,7 +71,14 @@ internal sealed class AtomicPersistenceBatch(
             }
             finally
             {
-                adjuster.OnBatchDisposed();
+                try
+                {
+                    adjuster.OnBatchDisposed();
+                }
+                finally
+                {
+                    ingestion?.Dispose();
+                }
             }
         }
     }

@@ -39,6 +39,20 @@ public sealed class RocksDbInstance(
 
     internal bool UsesSharedBlockCache => usesSharedBlockCache;
 
+    internal string FullPath => fullPath;
+
+    /// <summary>The options column family <paramref name="name"/> was opened with, or <see langword="null"/> when it has none of its own.</summary>
+    internal ColumnFamilyOptions? GetColumnFamilyOptions(string name)
+    {
+        if (columnFamilies is null) return null;
+        foreach (ColumnFamilies.Descriptor descriptor in columnFamilies)
+        {
+            if (descriptor.Name == name) return descriptor.Options;
+        }
+
+        return null;
+    }
+
     public bool WasRepairedOnOpen { get; private set; } = wasRepairedOnOpen;
 
     public void AcknowledgeRepair()

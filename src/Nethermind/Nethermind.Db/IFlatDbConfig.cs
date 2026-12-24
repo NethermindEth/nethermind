@@ -127,6 +127,12 @@ public interface IFlatDbConfig : IConfig
     [ConfigItem(Description = "At startup, rewrite the trie columns of an existing `Flat` layout DB to the configured ElideTrieLeaves when the DB stores the leaves. The pass replaces state leaves with stubs, deletes storage leaves only in a DB that keys storage slots by the full address hash (a DB created with storage leaf elision), compacts the changed columns and records the new layout before block processing and JSON-RPC start. It needs the trie node log off and no state migration running.", DefaultValue = "false")]
     bool ConvertTrieLayout { get; set; }
 
+    [ConfigItem(Description = "During the snap sync state ranges, write flat accounts and storage slots to sorted SST files and ingest them into the `Flat` layout DB, bypassing the memtable, the write queue and most compaction.", DefaultValue = "true")]
+    bool SnapIngestLeaves { get; set; }
+
+    [ConfigItem(Description = "During the snap sync state ranges, write the `StateNodes` and `StorageNodes` trie nodes of the `Flat` layout DB to sorted SST files and ingest them, as SnapIngestLeaves does for the flat leaves.", DefaultValue = "true")]
+    bool SnapIngestTrieNodes { get; set; }
+
     [ConfigItem(Description = "Max in flight compact job", DefaultValue = "32")]
     int MaxInFlightCompactJob { get; set; }
 

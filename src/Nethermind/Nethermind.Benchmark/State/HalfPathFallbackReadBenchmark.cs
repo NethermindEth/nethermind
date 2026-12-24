@@ -16,6 +16,7 @@ using Nethermind.State.Flat.Migration;
 using Nethermind.State.Flat.PersistedSnapshots;
 using Nethermind.State.Flat.Persistence;
 using Nethermind.State.Flat.Persistence.TrieNodeLog;
+using Nethermind.State.Flat.Sync.Snap;
 using Nethermind.Trie;
 using Nethermind.Trie.Pruning;
 
@@ -66,7 +67,7 @@ public class HalfPathFallbackReadBenchmark
         stateTree.Commit();
 
         _flatDb = new SnapshotableMemColumnsDb<FlatDbColumns>();
-        IPersistence flat = new RocksDbPersistence(_flatDb, LimboLogs.Instance, NullTrieNodeLog.Instance);
+        IPersistence flat = new RocksDbPersistence(_flatDb, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled);
         flat.CreateWriteBatch(StateId.PreGenesis, new StateId(1, stateTree.RootHash)).Dispose();
         BasePersistence.WriteMigrationCursor(_flatDb.GetColumnDb(FlatDbColumns.Metadata), MigrationCursor.Start);
         HalfPathMigrationCursor cursor = new(_flatDb);

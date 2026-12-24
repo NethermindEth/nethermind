@@ -20,6 +20,7 @@ using Nethermind.State;
 using Nethermind.State.Flat;
 using Nethermind.State.Flat.Persistence;
 using Nethermind.State.Flat.Persistence.TrieNodeLog;
+using Nethermind.State.Flat.Sync.Snap;
 using Nethermind.Synchronization.FastSync;
 using Nethermind.Synchronization.Test.FastSync;
 using Nethermind.Trie;
@@ -112,7 +113,7 @@ public partial class SnapProviderTests
 
     private static IPersistence CreateFlatPersistence(IColumnsDb<FlatDbColumns> db, FlatLayout layout) => layout switch
     {
-        FlatLayout.Flat => new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance),
+        FlatLayout.Flat => new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled),
         FlatLayout.FlatInTrie => new FlatInTriePersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance),
         _ => throw new NotSupportedException($"Layout {layout}"),
     };

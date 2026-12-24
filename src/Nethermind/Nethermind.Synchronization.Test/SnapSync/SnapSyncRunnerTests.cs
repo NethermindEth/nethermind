@@ -57,6 +57,29 @@ public class SnapSyncRunnerTests
         factory.Received(outcome == DispatcherOutcome.Cancels ? 1 : 0).SaveCheckpoint(Arg.Is<SnapCheckpoint?>(static c => c != null));
     }
 
+    // Initialization can start work that only finalization stops, such as SST ingestion of snap writes.
+    [Test]
+    public void Finalizes_without_a_checkpoint_when_loading_the_progress_throws()
+    {
+        ISnapTrieFactory factory = Substitute.For<ISnapTrieFactory>();
+        factory.SupportsCheckpoints.Returns(true);
+        using ProgressTracker tracker = CreateProgressTracker(factory);
+        factory.LoadCheckpoint().Returns(_ => throw new InvalidOperationException("boom"));
+
+        using CancellationTokenSource cts = new();
+        cts.Cancel();
+        SnapSyncRunner runner = new(_ => Task.CompletedTask, factory, tracker);
+
+        Assert.That(async () => await runner.Run(cts.Token), Throws.InvalidOperationException);
+
+        Received.InOrder(() =>
+        {
+            factory.EnsureInitialize();
+            factory.FinalizeSync();
+        });
+        factory.DidNotReceive().SaveCheckpoint(Arg.Any<SnapCheckpoint?>());
+    }
+
     // Healing restarts snap sync in the same process after a reorg, so a run has to start from scratch
     // rather than resume the partitions the previous one consumed.
     [Test]
