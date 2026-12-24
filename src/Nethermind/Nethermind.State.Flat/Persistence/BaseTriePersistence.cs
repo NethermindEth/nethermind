@@ -387,7 +387,7 @@ public static class BaseTriePersistence
     /// after the path); for storage columns an optional <paramref name="addressSuffix"/> must match at
     /// <paramref name="suffixOffset"/>.
     /// </summary>
-    /// <param name="batch">Where the deletes go; null only probes, stopping at the first contained key.</param>
+    /// <param name="batch">Where the deletes go; null only probes, stopping at the first contained key; see <see cref="IBufferedRangeProbe"/>.</param>
     /// <returns>Whether a contained key was found.</returns>
     [SkipLocalsInit]
     private static bool DeleteContainedKeys(
@@ -397,6 +397,8 @@ public static class BaseTriePersistence
         in ValueHash256 from, in ValueHash256 to, WriteFlags flags,
         int suffixOffset = -1, scoped ReadOnlySpan<byte> addressSuffix = default, Action? beforeDelete = null)
     {
+        if (batch is null && snap is IBufferedRangeProbe probe && probe.MayBuffer(firstKey, lastKey)) return true;
+
         bool found = false;
         using ISortedView view = snap.GetViewBetween(firstKey, lastKey);
         Span<byte> value = stackalloc byte[FullPathLength];

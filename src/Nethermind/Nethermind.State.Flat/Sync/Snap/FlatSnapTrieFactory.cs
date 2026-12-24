@@ -52,7 +52,7 @@ public class FlatSnapTrieFactory(
     public void EnsureInitialize()
     {
         Initialize();
-        if (!syncConfig.EnableSnapDoubleWriteCheck) sstIngestion.Begin();
+        if (!syncConfig.EnableSnapDoubleWriteCheck) sstIngestion.Begin(trieLayout?.FullAddressStorageKeys == true);
     }
 
     private void Initialize()

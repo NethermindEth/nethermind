@@ -156,11 +156,9 @@ public class FlatSnapStorageTree(
     void SnapBoundaryCleaner.IRangeDeleter.DeleteRange(in ValueHash256 from, in ValueHash256 to)
     {
         ValueHash256 address = addressHash.ValueHash256;
-        if (BeforeCleanup is not null)
-        {
-            using IPersistence.IFlatIterator slots = reader.CreateStorageIterator(address, from, to);
-            if (slots.MoveNext()) InvalidateCheckpoint();
-        }
+        // The batch's probe, not the snap sync reader: that reader sees no slot in a range that ingestion may buffer
+        // a write in, and the probe takes such a range as not empty.
+        if (BeforeCleanup is not null && !writeBatch.IsStorageRangeEmpty(address, from, to)) InvalidateCheckpoint();
         writeBatch.DeleteStorageRange(address, from, to);
         writeBatch.DeleteStorageTrieNodeRange(address, from, to, BeforeCleanup);
     }

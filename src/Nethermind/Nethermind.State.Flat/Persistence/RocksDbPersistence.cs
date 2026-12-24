@@ -120,13 +120,15 @@ public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logMan
         }
 
         SnapSstIngestion? ingestion = from == StateId.Sync && to == StateId.Sync && snapSstIngestion.IsActive ? snapSstIngestion : null;
+        // An atomic batch holds its ingested writes until it commits; a plain one buffers them as it makes them.
+        SnapSstIngestion.Transaction? transaction = atomic ? ingestion?.StartTransaction() : null;
         try
         {
-            IWriteBatch accountBatch = ingestion?.WriterOf(FlatDbColumns.Account) ?? _adjuster.Wrap(batch, FlatDbColumns.Account, flags);
-            IWriteBatch storageBatch = ingestion?.WriterOf(FlatDbColumns.Storage) ?? _adjuster.Wrap(batch, FlatDbColumns.Storage, flags);
+            IWriteBatch accountBatch = IngestedWriter(FlatDbColumns.Account) ?? _adjuster.Wrap(batch, FlatDbColumns.Account, flags);
+            IWriteBatch storageBatch = IngestedWriter(FlatDbColumns.Storage) ?? _adjuster.Wrap(batch, FlatDbColumns.Storage, flags);
             IWriteBatch stateTopNodesBatch = logBatch.Wrap(FlatDbColumns.StateTopNodes, _adjuster.Wrap(batch, FlatDbColumns.StateTopNodes, flags));
-            IWriteBatch stateNodesBatch = ingestion?.WriterOf(FlatDbColumns.StateNodes) ?? logBatch.Wrap(FlatDbColumns.StateNodes, _adjuster.Wrap(batch, FlatDbColumns.StateNodes, flags));
-            IWriteBatch storageNodesBatch = ingestion?.WriterOf(FlatDbColumns.StorageNodes) ?? logBatch.Wrap(FlatDbColumns.StorageNodes, _adjuster.Wrap(batch, FlatDbColumns.StorageNodes, flags));
+            IWriteBatch stateNodesBatch = IngestedWriter(FlatDbColumns.StateNodes) ?? logBatch.Wrap(FlatDbColumns.StateNodes, _adjuster.Wrap(batch, FlatDbColumns.StateNodes, flags));
+            IWriteBatch storageNodesBatch = IngestedWriter(FlatDbColumns.StorageNodes) ?? logBatch.Wrap(FlatDbColumns.StorageNodes, _adjuster.Wrap(batch, FlatDbColumns.StorageNodes, flags));
             IWriteBatch fallbackNodesBatch = logBatch.Wrap(FlatDbColumns.FallbackNodes, _adjuster.Wrap(batch, FlatDbColumns.FallbackNodes, flags));
 
             BaseTriePersistence.WriteBatch trieWriteBatch = new(
@@ -160,8 +162,8 @@ public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logMan
             IWriteOnlyKeyValueStore metadata = batch.GetColumnBatch(FlatDbColumns.Metadata);
             if (atomic)
             {
-                AtomicPersistenceBatch transaction = new((IAtomicColumnsWriteBatch<FlatDbColumns>)batch, dbSnap, from, to, FlatLayout.Flat, ElidesNodes, _rlpWrapSlots && Volatile.Read(ref _layoutPersisted) == 0, MarkLayoutCommitted, db, flags, _adjuster, logManager.GetClassLogger<RocksDbPersistence>());
-                return new BasePersistence.AtomicWriteBatch<BasePersistence.ToHashedWriteBatch<BaseFlatPersistence.WriteBatch>, BaseTriePersistence.WriteBatch>(flatWriteBatch, trieWriteBatch, metadata, transaction);
+                AtomicPersistenceBatch atomicBatch = new((IAtomicColumnsWriteBatch<FlatDbColumns>)batch, dbSnap, from, to, FlatLayout.Flat, ElidesNodes, _rlpWrapSlots && Volatile.Read(ref _layoutPersisted) == 0, MarkLayoutCommitted, db, flags, _adjuster, logManager.GetClassLogger<RocksDbPersistence>(), transaction);
+                return new BasePersistence.AtomicWriteBatch<BasePersistence.ToHashedWriteBatch<BaseFlatPersistence.WriteBatch>, BaseTriePersistence.WriteBatch>(flatWriteBatch, trieWriteBatch, metadata, atomicBatch);
             }
 
             // Read by the disposer below, which runs only after the assignment.
@@ -222,11 +224,14 @@ public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logMan
             }
             finally
             {
+                transaction?.Dispose();
                 logBatch.Dispose();
                 dbSnap.Dispose();
             }
             throw;
         }
+
+        IWriteBatch? IngestedWriter(FlatDbColumns column) => transaction is not null ? transaction.WriterOf(column) : ingestion?.WriterOf(column);
     }
 
 }
