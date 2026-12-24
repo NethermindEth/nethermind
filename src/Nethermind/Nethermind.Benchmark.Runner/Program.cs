@@ -67,6 +67,7 @@ namespace Nethermind.Benchmark.Runner
                 typeof(Benchmarks.Core.Keccak256Benchmarks).Assembly,
                 typeof(Evm.Benchmark.EvmStackBenchmarks).Assembly,
                 typeof(Network.Benchmarks.DiscoveryBenchmarks).Assembly,
+                typeof(PQ.Benchmark.LeanSphincsBenchmarks).Assembly,
                 typeof(NewPayloadSerializationBenchmarks).Assembly,
                 typeof(Abi.Benchmark.F).Assembly,
                 typeof(Serialization.FluentRlp.Benchmark.NestedCollectionsBenchmark).Assembly,
