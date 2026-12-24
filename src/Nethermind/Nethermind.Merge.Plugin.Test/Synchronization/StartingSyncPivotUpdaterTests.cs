@@ -1051,6 +1051,37 @@ namespace Nethermind.Merge.Plugin.Test.Synchronization
             }
         }
 
+        [TestCase(true, true, 65_536UL, ExpectedResult = true, TestName = "Finalized_pivot_far_behind_the_head_is_used_when_the_head_descends_from_it")]
+        [TestCase(false, true, 65_536UL, ExpectedResult = false, TestName = "Finalized_pivot_far_behind_the_head_is_not_used_when_it_is_on_another_branch")]
+        [TestCase(true, false, 65_536UL, ExpectedResult = false, TestName = "Finalized_pivot_far_behind_the_head_is_not_used_when_the_head_is_unknown")]
+        [TestCase(true, true, 179UL, ExpectedResult = true, TestName = "Finalized_pivot_far_behind_the_head_is_used_at_the_walk_limit")]
+        [TestCase(true, true, 178UL, ExpectedResult = false, TestName = "Finalized_pivot_far_behind_the_head_is_not_used_above_the_walk_limit")]
+        public async Task<bool> Finalized_pivot_far_behind_the_head(bool ancestor, bool headKnown, ulong maxWalk)
+        {
+            Block genesis = Build.A.Block.WithNumber(0).TestObject;
+            _externalPeerBlockTree = Build.A.BlockTree(genesis, new TestSpecProvider(Cancun.Instance) { TerminalTotalDifficulty = 0 })
+                .WithoutSettingHead
+                .OfChainLength(200)
+                .TestObject;
+            ServeReverseHeaders();
+            BlockHeader otherBranch = Build.A.BlockHeader.WithNumber(20).WithParentHash(TestItem.KeccakE).TestObject;
+            _syncPeer!.GetHeadBlockHeader(default, default).ReturnsForAnyArgs(call => call.ArgAt<Hash256>(0) == otherBranch.Hash
+                ? otherBranch
+                : _externalPeerBlockTree.FindHeader(call.ArgAt<Hash256>(0), BlockTreeLookupOptions.None));
+            (ulong, Hash256) pivot = ancestor ? ExternalPivot(20) : (20UL, otherBranch.Hash!);
+            _beaconSyncStrategy!.GetFinalizedHash().Returns(pivot.Item2);
+            _beaconSyncStrategy.GetHeadBlockHash().Returns(headKnown ? _externalPeerBlockTree.HeadHash : null);
+            _beaconSyncStrategy.GetTargetBlockHeight().Returns(199UL);
+
+            using StartingSyncPivotUpdater updater = new(_blockTree!, _syncPeerPool!, _syncConfig!, _syncProgressResolver!, _blockCacheService!, _beaconSyncStrategy, _syncPointers!, LimboLogs.Instance)
+            {
+                MaxStoredPivotAncestorWalk = maxWalk
+            };
+            await updater.EnsureSyncPivot(default);
+
+            return _blockTree!.SyncPivot == pivot;
+        }
+
         [Test]
         public async Task Finalized_updater_keeps_a_stored_pivot()
         {
