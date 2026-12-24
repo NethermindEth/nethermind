@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 
 namespace Nethermind.Core;
@@ -44,20 +45,23 @@ public static class Eip8141Constants
     /// <summary>What the default code returns for an <c>isValidSignature</c> call it does not prove.</summary>
     public const uint Erc1271InvalidValue = 0xffffffff;
 
-    /// <summary><c>CALL_CLAIM_GAS</c>: charged by the default code before it tests a call message against the proof frames.</summary>
-    public const ulong CallClaimGas = 100;
+    /// <summary><c>KEYSTORE_CALL_BASE_GAS</c>: the fixed part of the charge for a call that the default code makes to the Keystore.</summary>
+    public const ulong KeystoreCallBaseGas = 100;
+
+    /// <summary><c>KEYSTORE_CALL_WORD_GAS</c>: the charge per 32-byte word of the input of a call to the Keystore.</summary>
+    public const ulong KeystoreCallWordGas = 3;
+
+    /// <summary><c>ERC721_RECEIVED_SELECTOR</c>: <c>onERC721Received(address,address,uint256,bytes)</c>.</summary>
+    public const uint Erc721ReceivedSelector = 0x150b7a02;
+
+    /// <summary><c>ERC1155_RECEIVED_SELECTOR</c>: <c>onERC1155Received(address,address,uint256,uint256,bytes)</c>.</summary>
+    public const uint Erc1155ReceivedSelector = 0xf23a6e61;
+
+    /// <summary><c>ERC1155_BATCH_RECEIVED_SELECTOR</c>: <c>onERC1155BatchReceived(address,address,uint256[],uint256[],bytes)</c>.</summary>
+    public const uint Erc1155BatchReceivedSelector = 0xbc197c81;
 
     /// <summary><c>VOUCH_GAS</c> of EIP-8565, charged by the vouch operation for its write.</summary>
     public const ulong VouchGas = 100;
-
-    public const int MinAccountKeyLength = 32;
-    public const int MaxAccountKeyLength = 64;
-
-    /// <summary>The length of the <c>config</c> prefix of a Keystore row, before its 20-byte verifier.</summary>
-    public const int KeystoreRowConfigLength = 12;
-
-    /// <summary>The storage slot of <c>keccak256(id ++ uint256(2))</c> that <c>row_slot</c> hashes under the account.</summary>
-    public const byte KeystoreRowsSlot = 2;
 
     // Shared validation-work floor, not the node's configurable headroom or a block-validity limit.
     public const ulong MaxVerifyGas = 300_000;
@@ -106,6 +110,11 @@ public static class Eip8141Constants
     // EIP8141-ISSUE: the spec leaves KEYSTORE unassigned until the Keystore's deterministic deployment address is fixed.
     /// <summary><c>KEYSTORE</c>: the contract whose storage holds the key rows of the accounts delegated to the default code.</summary>
     public static readonly Address KeystoreAddress = new("0x81410000000000000000000000000000000081ce");
+
+    // EIP8141-ISSUE: the canonical runtime code of the Keystore is not fixed by EIP-8571 yet. This hash is the placeholder of the
+    // reference implementation compiled by solc 0.8.39 with the optimizer at 200 runs for the cancun EVM version.
+    /// <summary>The hash of the canonical runtime code of the Keystore that the public pool requires at <see cref="KeystoreAddress"/>.</summary>
+    public static readonly ValueHash256 KeystoreCodeHash = new("0x740a74c6730ccb265a70521e26a613799691b73996c0b8bb48b0c49de998e2a2");
 
     /// <summary><c>DEFAULT_ACCOUNT</c>: the codeless target of ECDSA-disabled delegations to the default code.</summary>
     public static readonly Address DefaultAccountAddress = new("0x0000000000000000000000000000000000008141");

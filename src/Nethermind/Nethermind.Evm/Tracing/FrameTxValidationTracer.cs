@@ -61,6 +61,14 @@ public sealed class FrameTxValidationTracer(
     private bool _inExpiryFrame;
     private bool _inProofFrame;
 
+    /// <summary>Whether the executing frame is the <c>VERIFY</c> frame of a sender that runs the default code.</summary>
+    private bool _inSenderDefaultCodeFrame;
+
+    /// <summary>Whether the default code of the sender has called the Keystore and that call is still the code that runs.</summary>
+    private bool _inKeystoreCall;
+
+    private UInt256? _keystoreRowSlot;
+
     /// <summary>The number of prefix frames other than proof frames started so far.</summary>
     private int _prefixFrameIndex;
 
@@ -138,6 +146,10 @@ public sealed class FrameTxValidationTracer(
         }
 
         _inProofFrame = frame.IsProof;
+        _inKeystoreCall = false;
+        _keystoreRowSlot = null;
+        _inSenderDefaultCodeFrame = frame.Mode == FrameMode.Verify && target == sender && spec.IsEip8141Enabled
+            && Eip8141Constants.IsDelegatedToDefaultAccount(state.GetCodeSpan(sender));
         _inExpiryFrame = !frame.IsProof && _prefixFrameIndex++ == 0 && !isDeployFrame && target == expiryVerifier;
 
         // The processor dispatches this target rather than an opcode, so it never meets the CALL* rule below,
@@ -234,6 +246,9 @@ public sealed class FrameTxValidationTracer(
             case Instruction.SLOTNUM:
                 if (!_inRecentRootCode) Violate($"banned opcode {opcode} in validation prefix");
                 break;
+            case Instruction.CALL or Instruction.CALLCODE or Instruction.DELEGATECALL or Instruction.EXTCODESIZE or Instruction.EXTCODECOPY or Instruction.EXTCODEHASH when _inKeystoreCall:
+                Violate($"{opcode} in the call to the Keystore");
+                break;
             case Instruction.CALL:
             case Instruction.CALLCODE:
                 _targetStackIndex = 1; // [gas, address, value, ...]
@@ -312,7 +327,7 @@ public sealed class FrameTxValidationTracer(
             if (stack.Count <= index) return;
 
             Address target = stack.PeekAddress(index);
-            if (IsForbiddenCallTarget(target))
+            if (_inKeystoreCall ? IsForbiddenKeystoreCallTarget(target) : IsForbiddenCallTarget(target))
             {
                 Violate($"CALL*/EXTCODE* to disallowed target {target} in validation prefix");
                 return;
@@ -338,6 +353,13 @@ public sealed class FrameTxValidationTracer(
 
     public override void LoadOperationStorage(Address address, UInt256 storageIndex, ReadOnlySpan<byte> value)
     {
+        if (_inKeystoreCall && address == Eip8141Constants.KeystoreAddress)
+        {
+            _keystoreRowSlot ??= storageIndex;
+            if (_keystoreRowSlot != storageIndex) Violate("KEYSTORE read more than the one row of tx.sender");
+            return;
+        }
+
         // SLOAD may read only tx.sender storage, including transitively via CALL*/DELEGATECALL.
         if (!Violated && address != sender && !IsRecentRootKeyRead(address, storageIndex)) Violate("SLOAD outside tx.sender storage");
     }
@@ -351,6 +373,12 @@ public sealed class FrameTxValidationTracer(
 
     public override void ReportAction(ulong gas, UInt256 value, Address from, Address to, ReadOnlyMemory<byte> input, ExecutionType callType, bool isPrecompileCall = false)
     {
+        if (_inSenderDefaultCodeFrame && !_inKeystoreCall && to == Eip8141Constants.KeystoreAddress && from == sender && callType == ExecutionType.STATICCALL)
+        {
+            if (state.GetCodeHash(Eip8141Constants.KeystoreAddress) == Eip8141Constants.KeystoreCodeHash) _inKeystoreCall = true;
+            else Violate("KEYSTORE does not hold the canonical code");
+        }
+
         if (!callType.IsAnyCreate()) return;
 
         _createPending = false;
@@ -368,7 +396,11 @@ public sealed class FrameTxValidationTracer(
         SettleCreate();
     }
 
-    public override void ReportActionError(EvmExceptionType evmExceptionType) => SettleCreate();
+    public override void ReportActionError(EvmExceptionType evmExceptionType)
+    {
+        if (_inKeystoreCall) Violate($"a call within the call to the Keystore halted exceptionally with {evmExceptionType}");
+        SettleCreate();
+    }
 
     public override void ReportActionRevert(ulong gas, ReadOnlyMemory<byte> output) => SettleCreate();
 
@@ -431,6 +463,11 @@ public sealed class FrameTxValidationTracer(
         // EIP-7851: an ECDSA-disabled delegation can still change its delegate, so it is as mutable as an EIP-7702 one.
         return state.IsDelegatedCode(target) || (spec.IsEip7851Enabled && Eip7851Constants.IsEcdsaDisabledDelegatedCode(state.GetCodeSpan(target)));
     }
+
+    /// <summary>Within the call to the Keystore a call may reach a precompile or a contract only: no empty account, no delegation
+    /// indicator, and neither <c>KEYSTORE</c> nor tx.sender, whose code is the indicator of the default code.</summary>
+    private bool IsForbiddenKeystoreCallTarget(Address target) =>
+        target == sender || target == Eip8141Constants.KeystoreAddress || IsForbiddenCallTarget(target);
 
     /// <summary>Under EIP-8298, whether a contract other than tx.sender can rewrite its own code by running SETCODEFROM.</summary>
     /// <remarks>

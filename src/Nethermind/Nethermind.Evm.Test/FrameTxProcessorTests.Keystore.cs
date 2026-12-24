@@ -1,0 +1,944 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
+using System;
+using System.Buffers.Binary;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.Json;
+using Nethermind.Blockchain.Tracing;
+using Nethermind.Blockchain.Tracing.GethStyle;
+using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.Call;
+using Nethermind.Consensus.Tracing;
+using Nethermind.Core;
+using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
+using Nethermind.Core.Test.Builders;
+using Nethermind.Core.Test;
+using Nethermind.Crypto;
+using Nethermind.Evm.Precompiles;
+using Nethermind.Evm.State;
+using Nethermind.Evm.Tracing;
+using Nethermind.Evm.TransactionProcessing;
+using Nethermind.Int256;
+using Nethermind.Serialization.Json;
+using NUnit.Framework;
+
+namespace Nethermind.Evm.Test;
+
+public partial class FrameTxProcessorTests
+{
+    private static readonly PrivateKey WalletKey = TestItem.PrivateKeyC;
+    private static readonly PrivateKey SecondWalletKey = TestItem.PrivateKeyD;
+    private static readonly Address OtherAuthenticator = TestItem.AddressE;
+    private static readonly Address KeyedAccount = TestItem.AddressD;
+    private static readonly Address SignatureChecker = new("0x0000000000000000000000000000000000c11271");
+    private const int SignatureLength = 65;
+
+    private void DeployKeystore() => Eip8141KeystoreContracts.Deploy(_stateProvider, Spec);
+
+    private void AddSigner(Address account, PrivateKey key, byte config = 0, Address? authenticator = null) =>
+        Eip8141KeystoreContracts.AddRow(_stateProvider, Spec, account, Eip8141KeystoreContracts.KeyId(key.Address), config, authenticator);
+
+    private void SetUpKeyedAccount(Address account, UInt256 balance = default)
+    {
+        DeployContract(account, DefaultAccountDelegation(ecdsaDisabled: true), balance);
+        AddSigner(account, WalletKey);
+    }
+
+    private void SetUpKeyedSender()
+    {
+        UseBogotaWithFrames(eip7851: true);
+        DeployKeystore();
+        SetUpKeyedAccount(Sender, 1.Ether);
+    }
+
+    private static byte[] WalletAuth => Eip8141KeystoreContracts.TransactionAuth(WalletKey.Address);
+
+    private static TxFrame KeyedVerifyFrame(byte[] auth, ulong gasLimit = 200_000, FrameFlags flags = FrameFlags.ApproveExecutionAndPayment) =>
+        new(FrameMode.Verify, flags, target: null, gasLimit, UInt256.Zero, auth);
+
+    private static Transaction KeyedFrameTx(ulong nonce, byte[] auth, params TxFrame[] frames) =>
+        KeyedFrameTx(nonce, WalletKey, auth, frames);
+
+    private static Transaction KeyedFrameTx(ulong nonce, PrivateKey signer, byte[] auth, params TxFrame[] frames)
+    {
+        Transaction tx = FrameTx(nonce, [FrameTxTestFrames.Secp256k1Proof(signer.Address), KeyedVerifyFrame(auth), .. frames]);
+        FrameTxTestFrames.SignSecp256k1(tx, signer);
+        return tx;
+    }
+
+    private static byte[] MessageSignature(PrivateKey key, Address account, byte[] hash)
+    {
+        ValueHash256 message = Eip8141DefaultCode.ComputeCallMessage(account, hash);
+        Signature signature = new Ecdsa().Sign(key, message);
+        return [.. signature.Bytes, (byte)(signature.RecoveryId + 27)];
+    }
+
+    private static byte[] IsValidSignatureData(byte[] hash, byte[] auth, int offset = 64)
+    {
+        byte[] data = new byte[4 + 32 + 32 + 32 + (auth.Length + 31) / 32 * 32];
+        BinaryPrimitives.WriteUInt32BigEndian(data, Eip8141Constants.Erc1271Selector);
+        hash.CopyTo(data, 4);
+        data[4 + 32 + 31] = (byte)offset;
+        data[4 + 64 + 31] = (byte)auth.Length;
+        auth.CopyTo(data, 4 + 96);
+        return data;
+    }
+
+    private static byte[] SignedIsValidSignatureData(PrivateKey key, Address account, byte[] hash) =>
+        IsValidSignatureData(hash, Eip8141KeystoreContracts.SignatureAuth(MessageSignature(key, account, hash)));
+
+    private static byte[] ValidIsValidSignatureData(Address account) =>
+        SignedIsValidSignatureData(WalletKey, account, Keccak.Compute("permit"u8).BytesToArray());
+
+    private static byte[] VouchData(byte[] vouchKey, UInt256 value) =>
+        [Eip8141Constants.VouchSelector, .. vouchKey, .. value.ToBigEndian()];
+
+    private static byte[] Padded(uint selector, int length = 32)
+    {
+        byte[] word = new byte[length];
+        BinaryPrimitives.WriteUInt32BigEndian(word, selector);
+        return word;
+    }
+
+    private static UInt256 Word(byte[] bytes) => new(bytes, isBigEndian: true);
+
+    /// <summary>Code that makes the call to <paramref name="target"/> with <paramref name="input"/> and gas <paramref name="gas"/>, storing whether
+    /// it succeeded at slot 1, the first word of its output at slot 0 and the size of its output at slot 2.</summary>
+    private static byte[] CallAndStoreCode(Address target, byte[] input, bool isStatic = false, Instruction callType = Instruction.CALL, long gas = 1_000_000)
+    {
+        int outputOffset = (input.Length + 31) / 32 * 32;
+        Prepare code = Prepare.EvmCode.StoreDataInMemory(0, input).PushData(32).PushData(outputOffset).PushData(input.Length).PushData(0);
+        if (isStatic) callType = Instruction.STATICCALL;
+        if (callType is Instruction.CALL or Instruction.CALLCODE) code.PushData(0);
+        return code.PushData(target).PushData(gas).Op(callType)
+            .PushData(1).Op(Instruction.SSTORE)
+            .PushData(outputOffset).Op(Instruction.MLOAD).PushData(0).Op(Instruction.SSTORE)
+            .Op(Instruction.RETURNDATASIZE).PushData(2).Op(Instruction.SSTORE)
+            .Op(Instruction.STOP).Done;
+    }
+
+    private static TxFrame CheckerFrame(Address? target = null) =>
+        new(FrameMode.Sender, FrameFlags.None, target ?? SignatureChecker, 1_000_000, 1_000_000, UInt256.Zero, Array.Empty<byte>());
+
+    private void DeploySignatureChecker(Address target, byte[] input, bool isStatic = false, Instruction callType = Instruction.CALL, long gas = 1_000_000) =>
+        DeployContract(SignatureChecker, CallAndStoreCode(target, input, isStatic, callType, gas));
+
+    private void AssertCallResult(bool succeeded, UInt256 output, int outputSize, string? message = null)
+    {
+        using (Assert.EnterMultipleScope())
+        {
+            AssertStorage(SignatureChecker, 1, succeeded ? UInt256.One : UInt256.Zero, message is null ? "call succeeded" : $"call succeeded: {message}");
+            AssertStorage(SignatureChecker, 0, output, message);
+            AssertStorage(SignatureChecker, 2, (UInt256)outputSize, message is null ? "output size" : $"output size: {message}");
+        }
+    }
+
+    private bool KeystoreAccessed(TracedAccessWorldState state) =>
+        state.GetGeneratingBlockAccessList()!.GetAccountChanges(Eip8141Constants.KeystoreAddress) is not null;
+
+    private sealed class ActionRecorder : TxTracer
+    {
+        public override bool IsTracingActions => true;
+
+        public List<(Address From, Address To, ExecutionType Type, ulong Gas)> Actions { get; } = [];
+
+        public List<(ulong GasLeft, byte[] Output)> Ends { get; } = [];
+
+        public override void ReportAction(ulong gas, UInt256 value, Address from, Address to, ReadOnlyMemory<byte> input, ExecutionType callType, bool isPrecompileCall = false) =>
+            Actions.Add((from, to, callType, gas));
+
+        public override void ReportActionEnd(ulong gas, ReadOnlyMemory<byte> output) => Ends.Add((gas, output.ToArray()));
+
+        public List<EvmExceptionType> Errors { get; } = [];
+
+        public override void ReportActionError(EvmExceptionType evmExceptionType) => Errors.Add(evmExceptionType);
+    }
+
+    [Test]
+    public void Execute_KeyedAccountWithAFullKey_ApprovesOnTheKeystoresAnswer([Values] bool splitScopes, [Values] bool noScope)
+    {
+        SetUpKeyedSender();
+        FrameFlags flags = noScope ? FrameFlags.None : FrameFlags.ApproveExecution;
+        TxFrame[] verifyFrames = splitScopes
+            ? [KeyedVerifyFrame(WalletAuth, flags: flags), KeyedVerifyFrame(WalletAuth, flags: FrameFlags.ApprovePayment)]
+            : [KeyedVerifyFrame(WalletAuth, flags: noScope ? FrameFlags.None : FrameFlags.ApproveExecutionAndPayment)];
+        Transaction tx = FrameTx(0, [FrameTxTestFrames.Secp256k1Proof(WalletKey.Address), .. verifyFrames, Frame(FrameMode.Sender, target: Recipient, value: 5)]);
+        FrameTxTestFrames.SignSecp256k1(tx, WalletKey);
+        FrameReceiptTracer tracer = new();
+
+        TransactionResult result = Process(tx, tracer: tracer);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.EqualTo(!noScope), result.ErrorDescription);
+            Assert.That(_stateProvider.GetBalance(Recipient), Is.EqualTo(noScope ? UInt256.Zero : (UInt256)5));
+            if (!noScope) Assert.That(tracer.FrameReceipts![1].ExecutionGasUsed, Is.GreaterThan(Eip8038Constants.WarmAccess + Eip8038Constants.ColdAccountAccess), "the verify frame paid for the call to the Keystore");
+        }
+    }
+
+    public enum KeyedAccountRefusal
+    {
+        UnknownKey,
+        NonZeroConfig,
+        WrongAuthenticator,
+        KeyDidNotSign,
+        NoAuth,
+        AuthenticatorUnknown,
+        KeystoreWithoutCode,
+        KeystoreReverts,
+        KeystoreAnswersTooShort,
+        KeystoreAnswersTooLong,
+        KeystoreAnswersZeroId,
+        KeystoreAnswersNonZeroConfig,
+        KeystoreAccepts,
+    }
+
+    private static byte[] KeystoreStub(KeyedAccountRefusal refusal) => refusal switch
+    {
+        KeyedAccountRefusal.KeystoreReverts => Prepare.EvmCode.PushData(0).PushData(0).Op(Instruction.REVERT).Done,
+        KeyedAccountRefusal.KeystoreAnswersTooShort => StubAnswering(1, 0, 32),
+        KeyedAccountRefusal.KeystoreAnswersTooLong => StubAnswering(1, 0, 96),
+        KeyedAccountRefusal.KeystoreAnswersZeroId => StubAnswering(0, 0, 64),
+        KeyedAccountRefusal.KeystoreAnswersNonZeroConfig => StubAnswering(1, 1, 64),
+        _ => StubAnswering(1, 0, 64),
+    };
+
+    private static byte[] StubAnswering(int id, int config, int size) =>
+        Prepare.EvmCode.PushData(id).PushData(0).Op(Instruction.MSTORE).PushData(config).PushData(32).Op(Instruction.MSTORE)
+            .PushData(size).PushData(0).Op(Instruction.RETURN).Done;
+
+    [Test]
+    public void Execute_KeyedAccount_IsApprovedOnlyWhenTheKeystoreAnswersWithAFullKey([Values] KeyedAccountRefusal refusal)
+    {
+        UseBogotaWithFrames(eip7851: true);
+        bool realKeystore = refusal <= KeyedAccountRefusal.AuthenticatorUnknown;
+        if (realKeystore) DeployKeystore();
+        else if (refusal != KeyedAccountRefusal.KeystoreWithoutCode) DeployContract(Eip8141Constants.KeystoreAddress, KeystoreStub(refusal));
+        DeployContract(Sender, DefaultAccountDelegation(ecdsaDisabled: true), 1.Ether);
+        if (realKeystore && refusal != KeyedAccountRefusal.UnknownKey)
+        {
+            AddSigner(Sender, WalletKey, config: refusal == KeyedAccountRefusal.NonZeroConfig ? (byte)1 : (byte)0,
+                authenticator: refusal == KeyedAccountRefusal.WrongAuthenticator ? OtherAuthenticator : null);
+        }
+
+        byte[] auth = refusal switch
+        {
+            KeyedAccountRefusal.NoAuth => [],
+            KeyedAccountRefusal.AuthenticatorUnknown => [.. OtherAuthenticator.Bytes, .. Eip8141KeystoreContracts.KeyId(WalletKey.Address)],
+            _ => WalletAuth,
+        };
+        PrivateKey signer = refusal == KeyedAccountRefusal.KeyDidNotSign ? SecondWalletKey : WalletKey;
+
+        TransactionResult result = Process(KeyedFrameTx(0, signer, auth, Frame(FrameMode.Sender, target: Recipient, value: 5)));
+
+        bool accepted = refusal == KeyedAccountRefusal.KeystoreAccepts;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.EqualTo(accepted), result.ErrorDescription);
+            if (!accepted) Assert.That(result.ErrorDescription, Does.Contain("VERIFY frame reverted"));
+            Assert.That(_stateProvider.GetNonce(Sender), accepted ? Is.EqualTo(1UL) : Is.Zero);
+        }
+    }
+
+    [Test]
+    public void Execute_KeyedAccountWithAKeyThatSignedAndWasNeverAdded_IsNotApproved()
+    {
+        SetUpKeyedSender();
+
+        TransactionResult result = Process(KeyedFrameTx(0, SecondWalletKey, Eip8141KeystoreContracts.TransactionAuth(SecondWalletKey.Address)));
+
+        Assert.That(result.TransactionExecuted, Is.False);
+    }
+
+    [Test]
+    public void Execute_KeyedAccountVerifyFrameShortOfTheKeystoreCharge_InvalidatesTheTransaction()
+    {
+        SetUpKeyedSender();
+        ulong charge = Eip8141Constants.KeystoreCallBaseGas
+            + Eip8141Constants.KeystoreCallWordGas * (ulong)((Eip8141DefaultCode.AuthenticateTransactionInputLength(WalletAuth.Length) + 31) / 32)
+            + Eip8038Constants.ColdAccountAccess;
+        Transaction tx = FrameTx(0, [FrameTxTestFrames.Secp256k1Proof(WalletKey.Address), KeyedVerifyFrame(WalletAuth, Eip8038Constants.WarmAccess + charge - 1)]);
+        FrameTxTestFrames.SignSecp256k1(tx, WalletKey);
+
+        TransactionResult result = Process(tx);
+
+        Assert.That(result.TransactionExecuted, Is.False);
+    }
+
+    [Test]
+    public void ComputeCallMessage_IsTheKeccak256OfTheErc191PrefixTheAccountAndTheHash()
+    {
+        byte[] hash = Keccak.Compute("permit"u8).BytesToArray();
+
+        ValueHash256 message = Eip8141DefaultCode.ComputeCallMessage(KeyedAccount, hash);
+
+        Assert.That(message, Is.EqualTo(ValueKeccak.Compute([0x19, 0x00, .. KeyedAccount.Bytes, .. hash])));
+    }
+
+    [Test]
+    public void Execute_CodelessSenderVerifyFrameWithAuth_IsNotApproved()
+    {
+        UseBogotaWithFrames(eip7851: true);
+        DeploySmartSender([]);
+        Transaction tx = FrameTx(0, [FrameTxTestFrames.Secp256k1Proof(Sender), KeyedVerifyFrame([1])]);
+        FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyA);
+
+        TransactionResult result = Process(tx);
+
+        Assert.That(result.TransactionExecuted, Is.False);
+    }
+
+    private ulong IsValidSignatureFrameGas(byte[] data, ulong? frameGasLimit, bool keystoreWarm, out FrameReceiptTracer tracer, out bool keystoreAccessed)
+    {
+        UseBogotaWithFrames(eip7851: true);
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        DeployContract(KeyedAccount, DefaultAccountDelegation(ecdsaDisabled: true));
+        (EthereumTransactionProcessor processor, TracedAccessWorldState state) = TracedProcessor();
+        TxFrame call = new(FrameMode.Sender, FrameFlags.None, KeyedAccount, frameGasLimit ?? 200_000, DefaultFrameStateGasLimit, UInt256.Zero, data);
+        TxFrame[] frames = keystoreWarm
+            ? [SelfVerifyFrame(), Frame(FrameMode.Sender, target: KeyedAccount, data: data), call]
+            : [SelfVerifyFrame(), call];
+        tracer = new();
+
+        Assert.That(Process(processor, FrameTx(0, frames), tracer: tracer).TransactionExecuted, Is.True);
+
+        keystoreAccessed = KeystoreAccessed(state);
+        return tracer.FrameReceipts![^1].ExecutionGasUsed;
+    }
+
+    private static ulong KeystoreCallCharge(int authLength, bool keystoreWarm) =>
+        Eip8141Constants.KeystoreCallBaseGas + Eip8141Constants.KeystoreCallWordGas * (ulong)((132 + (authLength + 31) / 32 * 32 + 31) / 32)
+        + (keystoreWarm ? Eip8038Constants.WarmAccess : Eip8038Constants.ColdAccountAccess);
+
+    [Test]
+    public void Execute_IsValidSignatureFrame_ChargesTheKeystoreCallAsOneChargeAndHaltsOneUnitBelowIt([Values] bool keystoreWarm, [Values] bool oneBelow)
+    {
+        byte[] auth = Eip8141KeystoreContracts.SignatureAuth(new byte[SignatureLength]);
+        byte[] data = IsValidSignatureData(Keccak.Compute("permit"u8).BytesToArray(), auth);
+        ulong entry = keystoreWarm ? Eip8038Constants.WarmAccess : Eip8038Constants.ColdAccountAccess;
+        ulong exact = entry + KeystoreCallCharge(auth.Length, keystoreWarm);
+
+        ulong gasUsed = IsValidSignatureFrameGas(data, oneBelow ? exact - 1 : exact, keystoreWarm, out FrameReceiptTracer tracer, out bool keystoreAccessed);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.FrameReceipts![^1].Status, Is.EqualTo(oneBelow ? TxFrameReceipt.StatusFailure : TxFrameReceipt.StatusSuccess));
+            Assert.That(gasUsed, Is.EqualTo(exact - (oneBelow ? 1UL : 0UL)));
+            Assert.That(keystoreAccessed, Is.EqualTo(keystoreWarm || !oneBelow), "KEYSTORE is not accessed when the charge cannot be paid");
+        }
+    }
+
+    [Test]
+    public void Execute_CallToKeyedAccount_HaltsWhenTheKeystoreChargeCannotBePaid([Values] bool paid)
+    {
+        UseBogotaWithFrames(eip7851: true);
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        DeployContract(KeyedAccount, DefaultAccountDelegation(ecdsaDisabled: true));
+        byte[] data = IsValidSignatureData(Keccak.Compute("permit"u8).BytesToArray(), Eip8141KeystoreContracts.SignatureAuth(new byte[SignatureLength]));
+        ulong charge = KeystoreCallCharge(Eip8141KeystoreContracts.AuthenticatorAddress.Bytes.Length + SignatureLength, keystoreWarm: false);
+        DeploySignatureChecker(KeyedAccount, data, gas: (long)(paid ? charge : charge - 1));
+        (EthereumTransactionProcessor processor, TracedAccessWorldState state) = TracedProcessor();
+
+        Assert.That(Process(processor, FrameTx(0, SelfVerifyFrame(), CheckerFrame()), tracer: null).TransactionExecuted, Is.True);
+
+        using (Assert.EnterMultipleScope())
+        {
+            AssertStorage(SignatureChecker, 1, paid ? UInt256.One : UInt256.Zero, "call succeeded");
+            AssertStorage(SignatureChecker, 0, paid ? Word(Eip8141DefaultCode.Erc1271Output(false)) : UInt256.Zero, "answer");
+            Assert.That(KeystoreAccessed(state), Is.EqualTo(paid));
+        }
+    }
+
+    [Test]
+    public void Execute_ValueCallToKeyedAccountThatHalts_ReturnsTheValue()
+    {
+        UseBogotaWithFrames(eip7851: true);
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        DeployContract(KeyedAccount, DefaultAccountDelegation(ecdsaDisabled: true));
+        DeployContract(SignatureChecker, Prepare.EvmCode.StoreDataInMemory(0, ValidIsValidSignatureData(KeyedAccount)).PushData(0).PushData(0)
+            .PushData(ValidIsValidSignatureData(KeyedAccount).Length).PushData(0).PushData(7).PushData(KeyedAccount).PushData(200).Op(Instruction.CALL)
+            .PushData(1).Op(Instruction.SSTORE).Op(Instruction.STOP).Done, 100);
+
+        Assert.That(Process(FrameTx(0, SelfVerifyFrame(), CheckerFrame())).TransactionExecuted, Is.True);
+
+        using (Assert.EnterMultipleScope())
+        {
+            AssertStorage(SignatureChecker, 1, UInt256.Zero, "call halted");
+            Assert.That(_stateProvider.GetBalance(KeyedAccount), Is.EqualTo(UInt256.Zero));
+            Assert.That(_stateProvider.GetBalance(SignatureChecker), Is.EqualTo((UInt256)100));
+        }
+    }
+
+    [Test]
+    public void Execute_IsValidSignatureWhoseKeystoreCallFails_RollsBackTheAccessesMadeInIt([Values] bool keystoreReverts)
+    {
+        UseBogotaWithFrames(eip7851: true);
+        Address probe = new("0x00000000000000000000000000000000000ac0de");
+        Prepare touchProbe = Prepare.EvmCode.PushData(probe).Op(Instruction.BALANCE).Op(Instruction.POP);
+        DeployContract(Eip8141Constants.KeystoreAddress, keystoreReverts
+            ? touchProbe.PushData(0).PushData(0).Op(Instruction.REVERT).Done
+            : [.. touchProbe.Done, .. StubAnswering(1, 0, 64)]);
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        DeployContract(KeyedAccount, DefaultAccountDelegation(ecdsaDisabled: true));
+        byte[] input = ValidIsValidSignatureData(KeyedAccount);
+        int outputOffset = (input.Length + 31) / 32 * 32;
+        DeployContract(SignatureChecker, Prepare.EvmCode.StoreDataInMemory(0, input)
+            .PushData(32).PushData(outputOffset).PushData(input.Length).PushData(0).PushData(0).PushData(KeyedAccount).PushData(1_000_000).Op(Instruction.CALL)
+            .PushData(1).Op(Instruction.SSTORE)
+            .PushData(outputOffset).Op(Instruction.MLOAD).PushData(0).Op(Instruction.SSTORE)
+            .Op(Instruction.GAS).PushData(probe).Op(Instruction.BALANCE).Op(Instruction.POP).Op(Instruction.GAS).Op(Instruction.SWAP1).Op(Instruction.SUB).PushData(3).Op(Instruction.SSTORE)
+            .Op(Instruction.GAS).PushData(Eip8141Constants.KeystoreAddress).Op(Instruction.BALANCE).Op(Instruction.POP).Op(Instruction.GAS).Op(Instruction.SWAP1).Op(Instruction.SUB).PushData(4).Op(Instruction.SSTORE)
+            .Op(Instruction.STOP).Done);
+        const ulong probeOverhead = GasCostOf.VeryLow + GasCostOf.Base + GasCostOf.Base;
+
+        Assert.That(Process(FrameTx(0, SelfVerifyFrame(), CheckerFrame())).TransactionExecuted, Is.True);
+
+        using (Assert.EnterMultipleScope())
+        {
+            AssertStorage(SignatureChecker, 1, UInt256.One, "call succeeded");
+            AssertStorage(SignatureChecker, 0, Word(Eip8141DefaultCode.Erc1271Output(!keystoreReverts)), "answer");
+            AssertStorage(SignatureChecker, 3, probeOverhead + (keystoreReverts ? Eip8038Constants.ColdAccountAccess : Eip8038Constants.WarmAccess), "access of the address touched in the Keystore call");
+            AssertStorage(SignatureChecker, 4, probeOverhead + Eip8038Constants.WarmAccess, "access of KEYSTORE, charged before the call");
+        }
+    }
+
+    public enum Erc1271Case
+    {
+        Valid,
+        ValidStatic,
+        SignedByAKeyWithoutARow,
+        SignedForAnotherHash,
+        SignedForAnotherAccount,
+        EmptyAuth,
+        OffsetNotSixtyFour,
+        SignatureLengthPastTheData,
+        DataShorterThanAHundredBytes,
+        OnlySelector,
+    }
+
+    [Test]
+    public void Execute_IsValidSignatureOfAKeyedAccount_AnswersWhetherTheKeystoreNamesAFullKey([Values] Erc1271Case erc1271Case)
+    {
+        SetUpKeyedSender();
+        byte[] hash = Keccak.Compute("permit"u8).BytesToArray();
+        byte[] data = erc1271Case switch
+        {
+            Erc1271Case.SignedByAKeyWithoutARow => SignedIsValidSignatureData(SecondWalletKey, Sender, hash),
+            Erc1271Case.SignedForAnotherHash => IsValidSignatureData(hash, Eip8141KeystoreContracts.SignatureAuth(MessageSignature(WalletKey, Sender, Keccak.Compute("other"u8).BytesToArray()))),
+            Erc1271Case.SignedForAnotherAccount => SignedIsValidSignatureData(WalletKey, Recipient, hash),
+            Erc1271Case.EmptyAuth => IsValidSignatureData(hash, []),
+            Erc1271Case.OffsetNotSixtyFour => IsValidSignatureData(hash, Eip8141KeystoreContracts.SignatureAuth(MessageSignature(WalletKey, Sender, hash)), offset: 96),
+            Erc1271Case.SignatureLengthPastTheData => SignedIsValidSignatureData(WalletKey, Sender, hash)[..^40],
+            Erc1271Case.DataShorterThanAHundredBytes => SignedIsValidSignatureData(WalletKey, Sender, hash)[..99],
+            Erc1271Case.OnlySelector => SignedIsValidSignatureData(WalletKey, Sender, hash)[..4],
+            _ => SignedIsValidSignatureData(WalletKey, Sender, hash),
+        };
+        if (erc1271Case == Erc1271Case.SignatureLengthPastTheData) data[4 + 64 + 31] = (byte)(data[4 + 64 + 31] + 41);
+        DeploySignatureChecker(Sender, data, isStatic: erc1271Case == Erc1271Case.ValidStatic);
+        (EthereumTransactionProcessor processor, TracedAccessWorldState state) = TracedProcessor();
+        bool malformed = erc1271Case >= Erc1271Case.OffsetNotSixtyFour;
+
+        Assert.That(Process(processor, KeyedFrameTx(0, WalletAuth, CheckerFrame()), tracer: null).TransactionExecuted, Is.True);
+
+        bool valid = erc1271Case is Erc1271Case.Valid or Erc1271Case.ValidStatic;
+        AssertCallResult(succeeded: true, Word(Eip8141DefaultCode.Erc1271Output(valid)), outputSize: 32, erc1271Case.ToString());
+        Assert.That(KeystoreAccessed(state), Is.True);
+        if (malformed) AssertMalformedCallsReadNoKeystore(data);
+    }
+
+    private void AssertMalformedCallsReadNoKeystore(byte[] data)
+    {
+        ActionRecorder recorder = new();
+        DeployContract(KeyedAccount, DefaultAccountDelegation(ecdsaDisabled: true));
+        DeploySignatureChecker(KeyedAccount, data);
+        PrivateKey caller = TestItem.PrivateKeys[21];
+        DeployContract(caller.Address, [], 1.Ether);
+        Transaction tx = Build.A.Transaction.WithTo(SignatureChecker).WithGasLimit(500_000).WithMaxFeePerGas(1).WithType(TxType.EIP1559)
+            .WithChainId(TestBlockchainIds.ChainId).SignedAndResolved(caller).TestObject;
+
+        Assert.That(Process(tx, tracer: recorder).TransactionExecuted, Is.True);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(recorder.Actions, Has.None.Matches<(Address From, Address To, ExecutionType Type, ulong Gas)>(static action => action.To == Eip8141Constants.KeystoreAddress), "no call to the Keystore");
+            (ulong gasLeft, byte[] output) = recorder.Ends[^2];
+            Assert.That(output, Is.EqualTo(Eip8141DefaultCode.Erc1271Output(false)));
+            Assert.That(gasLeft, Is.EqualTo(recorder.Actions[1].Gas), "no charge");
+        }
+    }
+
+    [Test]
+    public void Execute_IsValidSignatureOfAKeyedAccount_IsBoundToTheAccount()
+    {
+        SetUpKeyedSender();
+        SetUpKeyedAccount(KeyedAccount);
+        byte[] hash = Keccak.Compute("permit"u8).BytesToArray();
+        byte[] signedForSender = SignedIsValidSignatureData(WalletKey, Sender, hash);
+        DeployContract(Observer, CallAndStoreCode(KeyedAccount, signedForSender));
+        DeploySignatureChecker(Sender, signedForSender);
+
+        Assert.That(Process(KeyedFrameTx(0, WalletAuth, CheckerFrame(), CheckerFrame(Observer))).TransactionExecuted, Is.True);
+
+        using (Assert.EnterMultipleScope())
+        {
+            AssertStorage(SignatureChecker, 0, Word(Eip8141DefaultCode.Erc1271Output(true)), "the account the signature was made for");
+            AssertStorage(Observer, 0, Word(Eip8141DefaultCode.Erc1271Output(false)), "another account holding the same key");
+        }
+    }
+
+    [Test]
+    public void Execute_IsValidSignatureOfAKeyedAccountOutsideAFrameTransaction_AnswersFromTheKeystore([Values] bool throughContract)
+    {
+        UseBogotaWithFrames(eip7851: true);
+        DeployKeystore();
+        SetUpKeyedAccount(Sender);
+        byte[] data = ValidIsValidSignatureData(Sender);
+        DeploySignatureChecker(Sender, data);
+        PrivateKey caller = TestItem.PrivateKeys[21];
+        DeployContract(caller.Address, [], 1.Ether);
+        Transaction tx = Build.A.Transaction.WithTo(throughContract ? SignatureChecker : Sender).WithData(throughContract ? [] : data).WithGasLimit(500_000)
+            .WithMaxFeePerGas(1).WithType(TxType.EIP1559).WithChainId(TestBlockchainIds.ChainId).SignedAndResolved(caller).TestObject;
+        ActionRecorder recorder = new();
+
+        TransactionResult result = Process(tx, tracer: recorder);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+            if (throughContract) AssertStorage(SignatureChecker, 0, Word(Eip8141DefaultCode.Erc1271Output(true)));
+            else Assert.That(recorder.Ends[^1].Output, Is.EqualTo(Eip8141DefaultCode.Erc1271Output(true)));
+        }
+    }
+
+    [Test]
+    public void Execute_CallToKeyedAccount_RunsTheDefaultCodeOneLevelAboveTheKeystoreAndTheAuthenticatorAboveThat()
+    {
+        SetUpKeyedSender();
+        DeploySignatureChecker(Sender, ValidIsValidSignatureData(Sender));
+        ActionRecorder recorder = new();
+
+        Assert.That(Process(KeyedFrameTx(0, WalletAuth, CheckerFrame()), tracer: recorder).TransactionExecuted, Is.True);
+
+        List<(Address From, Address To, ExecutionType Type, ulong Gas)> calls = recorder.Actions;
+        int checkerCall = calls.FindIndex(static action => action.To == SignatureChecker);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(calls.GetRange(checkerCall, 4).ConvertAll(static action => (action.From, action.To, action.Type)), Is.EqualTo(new[]
+            {
+                (Sender, SignatureChecker, ExecutionType.TRANSACTION),
+                (SignatureChecker, Sender, ExecutionType.CALL),
+                (Sender, Eip8141Constants.KeystoreAddress, ExecutionType.STATICCALL),
+                (Eip8141Constants.KeystoreAddress, Eip8141KeystoreContracts.AuthenticatorAddress, ExecutionType.STATICCALL),
+            }.AsEnumerable()));
+            Assert.That(calls[checkerCall + 2].Gas, Is.LessThan(calls[checkerCall + 1].Gas), "the Keystore call takes part of the default code's gas");
+        }
+    }
+
+    [TestCase(Eip8141Constants.Erc721ReceivedSelector)]
+    [TestCase(Eip8141Constants.Erc1155ReceivedSelector)]
+    [TestCase(Eip8141Constants.Erc1155BatchReceivedSelector)]
+    public void Execute_ReceiverHookCallToKeyedAccount_AnswersTheSelectorWithoutReadingArgumentsOrCharging(uint selector)
+    {
+        SetUpKeyedSender();
+        DeploySignatureChecker(Sender, [.. Padded(selector, 4), 0xde, 0xad]);
+        ActionRecorder recorder = new();
+
+        Assert.That(Process(KeyedFrameTx(0, WalletAuth, CheckerFrame()), tracer: recorder).TransactionExecuted, Is.True);
+
+        int defaultCodeCall = recorder.Actions.FindIndex(static action => action.From == SignatureChecker);
+        using (Assert.EnterMultipleScope())
+        {
+            AssertCallResult(succeeded: true, Word(Padded(selector)), outputSize: 32);
+            Assert.That(KeystoreCallsMadeByTheKeyedAccountAfterTheCall(recorder), Is.Zero, "no call to the Keystore");
+            Assert.That(recorder.Ends.Exists(end => end.Output.AsSpan().SequenceEqual(Padded(selector)) && end.GasLeft == recorder.Actions[defaultCodeCall].Gas), Is.True, "no charge");
+        }
+    }
+
+    [TestCase(0xdeadbeefu, 36)]
+    [TestCase(0x1626ba7fu, 100)]
+    [TestCase(0xf23a6e62u, 4)]
+    [TestCase(0x02000000u, 65)]
+    [TestCase(0u, 3)]
+    [TestCase(0u, 0)]
+    public void Execute_OtherCallToKeyedAccount_SucceedsWithoutOutputOrCharge(uint selector, int length)
+    {
+        SetUpKeyedSender();
+        byte[] input = Padded(selector, Math.Max(length, 4))[..length];
+        DeploySignatureChecker(Sender, input);
+        ActionRecorder recorder = new();
+
+        Assert.That(Process(KeyedFrameTx(0, WalletAuth, CheckerFrame()), tracer: recorder).TransactionExecuted, Is.True);
+
+        using (Assert.EnterMultipleScope())
+        {
+            AssertCallResult(succeeded: true, UInt256.Zero, outputSize: 0);
+            Assert.That(KeystoreCallsMadeByTheKeyedAccountAfterTheCall(recorder), Is.Zero, "no call to the Keystore");
+        }
+    }
+
+    private static int KeystoreCallsMadeByTheKeyedAccountAfterTheCall(ActionRecorder recorder)
+    {
+        int checkerCall = recorder.Actions.FindIndex(static action => action.To == SignatureChecker);
+        return recorder.Actions.Skip(checkerCall).Count(static action => action.From == Sender && action.To == Eip8141Constants.KeystoreAddress);
+    }
+
+    [Test]
+    public void Execute_CallcodeAndDelegatecallToKeyedAccount_RunEmptyCode([Values(Instruction.CALLCODE, Instruction.DELEGATECALL)] Instruction callType)
+    {
+        SetUpKeyedSender();
+        DeploySignatureChecker(Sender, ValidIsValidSignatureData(Sender), callType: callType);
+        ActionRecorder recorder = new();
+
+        Assert.That(Process(KeyedFrameTx(0, WalletAuth, CheckerFrame()), tracer: recorder).TransactionExecuted, Is.True);
+
+        using (Assert.EnterMultipleScope())
+        {
+            AssertCallResult(succeeded: true, UInt256.Zero, outputSize: 0);
+            Assert.That(KeystoreCallsMadeByTheKeyedAccountAfterTheCall(recorder), Is.Zero, "no call to the Keystore");
+        }
+    }
+
+    [Test]
+    public void Execute_CallToAnEip7702DelegationToTheDefaultAccount_RunsEmptyCode()
+    {
+        SetUpKeyedSender();
+        DeployContract(KeyedAccount, DefaultAccountDelegation(ecdsaDisabled: false));
+        AddSigner(KeyedAccount, WalletKey);
+        DeploySignatureChecker(KeyedAccount, ValidIsValidSignatureData(KeyedAccount));
+        ActionRecorder recorder = new();
+
+        Assert.That(Process(KeyedFrameTx(0, WalletAuth, Frame(FrameMode.Sender, target: KeyedAccount, data: ValidIsValidSignatureData(KeyedAccount)), CheckerFrame()), tracer: recorder).TransactionExecuted, Is.True);
+
+        using (Assert.EnterMultipleScope())
+        {
+            AssertCallResult(succeeded: true, UInt256.Zero, outputSize: 0);
+            Assert.That(recorder.Actions.Exists(static action => action.From == KeyedAccount), Is.False, "no call from the delegated account in the frame or the message call");
+        }
+    }
+
+    [Test]
+    public void Execute_FrameCallToKeyedAccount_AnswersLikeAMessageCall()
+    {
+        SetUpKeyedSender();
+        DeployContract(Observer, Prepare.EvmCode.Op(Instruction.STOP).Done);
+        byte[] data = ValidIsValidSignatureData(KeyedAccount);
+        SetUpKeyedAccount(KeyedAccount);
+        FrameReceiptTracer tracer = new();
+
+        TransactionResult result = Process(KeyedFrameTx(0, WalletAuth, Frame(FrameMode.Sender, target: KeyedAccount, data: data), Frame(FrameMode.Default, target: KeyedAccount, data: data)), tracer: tracer);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+            Assert.That(tracer.FrameReceipts![2].Status, Is.EqualTo(TxFrameReceipt.StatusSuccess));
+            Assert.That(tracer.FrameReceipts[3].Status, Is.EqualTo(TxFrameReceipt.StatusSuccess));
+            Assert.That(tracer.FrameReceipts[3].ExecutionGasUsed, Is.GreaterThan(KeystoreCallCharge(Eip8141KeystoreContracts.AuthenticatorAddress.Bytes.Length + SignatureLength, keystoreWarm: true)));
+        }
+    }
+
+    public enum MigrationCase
+    {
+        OneRow,
+        TwoRows,
+        TwoRowsOneFull,
+        NoRow,
+        KeyDidNotSign,
+        AlreadyKeyed,
+    }
+
+    [Test]
+    public void Execute_SetDelegateToTheDefaultAccount_RequiresTheKeystoreToHoldExactlyOneFullKey([Values] MigrationCase migration)
+    {
+        UseBogotaWithFrames(eip7851: true);
+        DeployKeystore();
+        DeploySmartSender(migration == MigrationCase.AlreadyKeyed ? DefaultAccountDelegation(ecdsaDisabled: true) : []);
+        if (migration != MigrationCase.NoRow) AddSigner(Sender, WalletKey);
+        if (migration == MigrationCase.TwoRows) AddSigner(Sender, SecondWalletKey);
+        if (migration == MigrationCase.TwoRowsOneFull) AddSigner(Sender, SecondWalletKey, config: 1);
+        PrivateKey signer = migration == MigrationCase.KeyDidNotSign ? SecondWalletKey : WalletKey;
+        byte[] codeBefore = _stateProvider.GetCode(Sender).ToArray();
+        TxFrame setDelegate = Frame(FrameMode.Sender, data: SetDelegateData(Eip8141Constants.DefaultAccountAddress, WalletAuth));
+        Transaction tx = migration == MigrationCase.AlreadyKeyed
+            ? KeyedFrameTx(0, WalletAuth, setDelegate)
+            : FrameTx(0, [FrameTxTestFrames.Secp256k1Proof(TestItem.PrivateKeyA.Address), FrameTxTestFrames.Secp256k1Proof(signer.Address), SelfVerifyFrame(), setDelegate]);
+        if (migration != MigrationCase.AlreadyKeyed)
+        {
+            FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyA);
+            FrameTxTestFrames.SignSecp256k1(tx, signer, proofIndex: 1);
+        }
+
+        FrameReceiptTracer tracer = new();
+        TransactionResult result = Process(tx, tracer: tracer);
+        byte[] codeAfter = _stateProvider.GetCode(Sender).ToArray();
+        bool migrates = migration == MigrationCase.OneRow;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+            Assert.That(tracer.FrameReceipts![^1].Status, Is.EqualTo(migrates ? TxFrameReceipt.StatusSuccess : TxFrameReceipt.StatusFailure));
+            Assert.That(codeAfter, Is.EqualTo(migrates ? DefaultAccountDelegation(ecdsaDisabled: true) : codeBefore));
+        }
+    }
+
+    [Test]
+    public void Execute_AccountMigratedToTheDefaultAccount_ActsOnItsKeyAndNotOnItsEcdsaKey()
+    {
+        UseBogotaWithFrames(eip7851: true);
+        DeployKeystore();
+        DeploySmartSender([]);
+        AddSigner(Sender, WalletKey);
+        Transaction migration = FrameTx(0, [FrameTxTestFrames.Secp256k1Proof(TestItem.PrivateKeyA.Address), FrameTxTestFrames.Secp256k1Proof(WalletKey.Address), SelfVerifyFrame(),
+            Frame(FrameMode.Sender, data: SetDelegateData(Eip8141Constants.DefaultAccountAddress, WalletAuth))]);
+        FrameTxTestFrames.SignSecp256k1(tx: migration, TestItem.PrivateKeyA);
+        FrameTxTestFrames.SignSecp256k1(migration, WalletKey, proofIndex: 1);
+
+        TransactionResult migrated = Process(migration);
+        TransactionResult ecdsa = Process(SelfSignedFrameTx(nonce: 1, Frame(FrameMode.Sender, target: Recipient, value: 5)));
+        TransactionResult keyed = Process(KeyedFrameTx(1, WalletAuth, Frame(FrameMode.Sender, target: Recipient, value: 5)));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(migrated.TransactionExecuted, Is.True, migrated.ErrorDescription);
+            Assert.That(ecdsa.TransactionExecuted, Is.False, "the ECDSA key is off");
+            Assert.That(keyed.TransactionExecuted, Is.True, keyed.ErrorDescription);
+            Assert.That(_stateProvider.GetBalance(Recipient), Is.EqualTo((UInt256)5));
+        }
+    }
+
+    [Test]
+    public void Execute_SetDelegateToTheDefaultAccountRevertedWithItsBatch_UndoesTheIndicator()
+    {
+        UseBogotaWithFrames(eip7851: true);
+        DeployKeystore();
+        DeploySmartSender([]);
+        AddSigner(Sender, WalletKey);
+        DeployContract(Observer, Prepare.EvmCode.PushData(0).PushData(0).Op(Instruction.REVERT).Done);
+        TxFrame setDelegate = new(FrameMode.Sender, FrameFlags.AtomicBatch, target: null, executionGasLimit: 400_000, DefaultFrameStateGasLimit, UInt256.Zero,
+            SetDelegateData(Eip8141Constants.DefaultAccountAddress, WalletAuth));
+        Transaction tx = FrameTx(0, [FrameTxTestFrames.Secp256k1Proof(TestItem.PrivateKeyA.Address), FrameTxTestFrames.Secp256k1Proof(WalletKey.Address), SelfVerifyFrame(), setDelegate, CheckerFrame(Observer)]);
+        FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyA);
+        FrameTxTestFrames.SignSecp256k1(tx, WalletKey, proofIndex: 1);
+
+        TransactionResult result = Process(tx);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+            Assert.That(_stateProvider.GetCode(Sender).ToArray(), Is.Empty, "sender code");
+        }
+    }
+
+    [Test]
+    public void Execute_SetDelegateToAWallet_TakesNoAuthAndReplacesTheKeyedIndicator([Values] bool trailingAuth, [Values] bool fromKeyedAccount)
+    {
+        UseBogotaWithFrames(eip7851: true);
+        DeployKeystore();
+        Address wallet = TestItem.AddressF;
+        DeployContract(wallet, [.. ApproveCode(FrameFlags.ApproveExecutionAndPayment), (byte)Instruction.STOP]);
+        if (fromKeyedAccount) SetUpKeyedAccount(Sender, 1.Ether);
+        else DeploySmartSender([]);
+        byte[] codeBefore = _stateProvider.GetCode(Sender).ToArray();
+        TxFrame setDelegate = Frame(FrameMode.Sender, data: SetDelegateData(wallet, trailingAuth ? WalletAuth : null));
+        Transaction tx = fromKeyedAccount ? KeyedFrameTx(0, WalletAuth, setDelegate) : SelfSignedFrameTx(setDelegate);
+        FrameReceiptTracer tracer = new();
+
+        TransactionResult result = Process(tx, tracer: tracer);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+            Assert.That(tracer.FrameReceipts![^1].Status, Is.EqualTo(trailingAuth ? TxFrameReceipt.StatusFailure : TxFrameReceipt.StatusSuccess));
+            Assert.That(_stateProvider.GetCode(Sender).ToArray(), Is.EqualTo(trailingAuth ? codeBefore : Eip7851Constants.CreateEcdsaDisabledDelegation(wallet)));
+            if (!trailingAuth && fromKeyedAccount) Assert.That(tracer.FrameReceipts[^1].ExecutionGasUsed, Is.EqualTo(Eip8038Constants.WarmAccess + Eip7851Constants.SetSelfDelegateWriteGas), "replacing an indicator calls nothing");
+        }
+    }
+
+    [Test]
+    public void Execute_WalletAfterTheDefaultCodeRedelegates_Approves()
+    {
+        SetUpKeyedSender();
+        Address wallet = TestItem.AddressF;
+        DeployContract(wallet, [.. ApproveCode(FrameFlags.ApproveExecutionAndPayment), (byte)Instruction.STOP]);
+
+        TransactionResult toWallet = Process(KeyedFrameTx(0, WalletAuth, Frame(FrameMode.Sender, data: SetDelegateData(wallet))));
+        TransactionResult walletApproves = Process(FrameTx(1, SelfVerifyFrame()));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(toWallet.TransactionExecuted, Is.True, toWallet.ErrorDescription);
+            Assert.That(walletApproves.TransactionExecuted, Is.True, walletApproves.ErrorDescription);
+            Assert.That(_stateProvider.GetNonce(Sender), Is.EqualTo(2UL));
+        }
+    }
+
+    [Test]
+    public void Execute_SenderVouchOperation_NeedsExactlyTheVouchDataLengthAndNoAuth([Values(64, 65, 66)] int length)
+    {
+        SetUpKeyedSender();
+        byte[] data = [.. VouchData(Keccak.Compute("ecrecover input"u8).BytesToArray(), UInt256.One), .. new byte[Math.Max(0, length - Eip8141Constants.VouchDataLength)]];
+        data = data[..length];
+        FrameReceiptTracer tracer = new();
+
+        TransactionResult result = Process(KeyedFrameTx(0, WalletAuth, Frame(FrameMode.Sender, data: data)), tracer: tracer);
+
+        bool exact = length == Eip8141Constants.VouchDataLength;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+            Assert.That(tracer.FrameReceipts![^1].Status, Is.EqualTo(exact ? TxFrameReceipt.StatusSuccess : TxFrameReceipt.StatusFailure));
+            if (exact) Assert.That(tracer.FrameReceipts[^1].ExecutionGasUsed, Is.EqualTo(Eip8038Constants.WarmAccess + Eip8141Constants.VouchGas));
+        }
+    }
+
+    private void UseDefaultVouch()
+    {
+        SetUpKeyedSender();
+        _spec.IsEip8151Enabled = true;
+    }
+
+    public enum DefaultVouchCase
+    {
+        Missing,
+        Sender,
+        DefaultFrame,
+        MessageCall,
+        SenderFrameToAnotherKeyedAccount,
+        Cleared,
+        UnrolledBatch,
+    }
+
+    [Test]
+    public void Execute_DefaultCodeVouch_ServesEcRecoverInALaterFrameOnlyFromTheSendersOwnSenderFrame([Values] DefaultVouchCase vouchCase)
+    {
+        UseDefaultVouch();
+        byte[] input = Eip8151Tests.CreateInput(TestItem.PrivateKeyA);
+        byte[] vouchKey = Keccak.Compute(input).BytesToArray();
+        byte[] data = VouchData(vouchKey, UInt256.One);
+        DeployContract(Observer, CallAndStoreCode(ECRecoverPrecompile.Address, input, isStatic: true));
+        SetUpKeyedAccount(KeyedAccount);
+        if (vouchCase == DefaultVouchCase.MessageCall) DeployContract(Recipient, Prepare.EvmCode.CallWithInput(Sender, 100_000, data).Op(Instruction.POP).Done);
+        if (vouchCase == DefaultVouchCase.UnrolledBatch) DeployContract(Recipient, RevertWithWord(0));
+        TxFrame[] vouches = vouchCase switch
+        {
+            DefaultVouchCase.Missing => [],
+            DefaultVouchCase.DefaultFrame => [Frame(FrameMode.Default, target: Sender, data: data)],
+            DefaultVouchCase.MessageCall => [Frame(FrameMode.Sender, target: Recipient)],
+            DefaultVouchCase.SenderFrameToAnotherKeyedAccount => [Frame(FrameMode.Sender, target: KeyedAccount, data: data)],
+            DefaultVouchCase.Cleared => [Frame(FrameMode.Sender, data: data), Frame(FrameMode.Sender, data: VouchData(vouchKey, UInt256.Zero))],
+            DefaultVouchCase.UnrolledBatch => [Frame(FrameMode.Sender, FrameFlags.AtomicBatch, data: data), Frame(FrameMode.Sender, target: Recipient)],
+            _ => [Frame(FrameMode.Sender, data: data)],
+        };
+        Transaction tx = KeyedFrameTx(0, WalletAuth, [.. vouches, CheckerFrame(Observer)]);
+
+        bool vouched = vouchCase == DefaultVouchCase.Sender;
+        AssertEcRecoverResult(tx, vouched ? Sender : Address.Zero);
+        if (vouched) AssertEcRecoverResult(KeyedFrameTx(1, WalletAuth, CheckerFrame(Observer)), Address.Zero);
+    }
+
+    [TestCase(12345, true, false, false)]
+    [TestCase(0, true, false, false)]
+    [TestCase(12345, false, false, false)]
+    [TestCase(12345, true, true, false)]
+    [TestCase(12345, true, false, true)]
+    public void Execute_DefaultCallFrame_LogsValueTransferOnlyUnderEip7708AndOnlyIfItCompletes(int amount, bool eip7708, bool halts, bool self)
+    {
+        SetUpKeyedSender();
+        _spec.IsEip7708Enabled = eip7708;
+        Address target = self ? Sender : KeyedAccount;
+        if (!self) SetUpKeyedAccount(KeyedAccount);
+        UInt256 value = (UInt256)amount;
+        byte[] data = ValidIsValidSignatureData(target);
+        ulong gasLimit = halts ? Eip8038Constants.ColdAccountAccess + 1 : 200_000;
+        TxFrame frame = new(FrameMode.Sender, FrameFlags.None, target, gasLimit, DefaultFrameStateGasLimit, value, data);
+
+        TxReceipt receipt = ProcessThroughReceiptsTracer(KeyedFrameTx(0, WalletAuth, frame), static _ => NullBlockTracer.Instance);
+
+        TxFrameReceipt frameReceipt = receipt.FrameReceipts![^1];
+        LogEntry[] expected = eip7708 && !value.IsZero && !self && !halts ? [TransferLog.CreateTransfer(Sender, target, in value)] : [];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(frameReceipt.Status, Is.EqualTo(halts ? TxFrameReceipt.StatusFailure : TxFrameReceipt.StatusSuccess));
+            if (!self) Assert.That(_stateProvider.GetBalance(target), Is.EqualTo(halts ? UInt256.Zero : value));
+            Assert.That(frameReceipt.Logs, Is.EqualTo(expected).UsingPropertiesComparer());
+            Assert.That(receipt.Logs, Is.EqualTo(frameReceipt.Logs));
+        }
+    }
+
+    [Test]
+    public void Execute_TracedCallToTheDefaultCode_ReportsTheCallAndItsGas()
+    {
+        SetUpKeyedSender();
+        DeploySignatureChecker(Sender, ValidIsValidSignatureData(Sender));
+        Transaction tx = KeyedFrameTx(0, WalletAuth, CheckerFrame());
+        GethLikeTxMemoryTracer opcodeTracer = new(tx, GethTraceOptions.Default);
+        NativeCallTracer callTracer = new(tx, Spec, GethTraceOptions.Default with { Tracer = NativeCallTracer.CallTracer });
+        using CompositeTxTracer tracer = new(opcodeTracer, callTracer);
+
+        Assert.That(ProcessTraced(tx, tracer).TransactionExecuted, Is.True);
+
+        using GethLikeTxTrace opcodeTrace = opcodeTracer.BuildResult();
+        using GethLikeTxTrace callResult = callTracer.BuildResult();
+        JsonDocument callTrace = JsonDocument.Parse(JsonSerializer.Serialize(callResult.CustomTracerResult?.Value, EthereumJsonSerializer.JsonOptions));
+        List<GethTxTraceEntry> entries = [.. opcodeTrace.Entries];
+        int call = entries.FindIndex(static entry => entry.Opcode == nameof(Instruction.CALL));
+        int resume = entries.FindIndex(call + 1, entry => entry.Depth == entries[call].Depth);
+        JsonElement? defaultCodeCall = CallFromTo(callTrace.RootElement, SignatureChecker, Sender);
+        using (callTrace)
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(call, Is.GreaterThanOrEqualTo(0));
+            Assert.That(resume, Is.GreaterThan(call));
+            Assert.That(defaultCodeCall, Is.Not.Null);
+            Assert.That(CallFromTo(defaultCodeCall!.Value, Sender, Eip8141Constants.KeystoreAddress), Is.Not.Null, "the Keystore call is nested in the default code's");
+            Assert.That(entries[call].GasCost, Is.GreaterThan(HexGas(defaultCodeCall.Value, "gas")));
+            Assert.That(entries[resume].Gas,
+                Is.EqualTo(entries[call].Gas - entries[call].GasCost + HexGas(defaultCodeCall.Value, "gas") - HexGas(defaultCodeCall.Value, "gasUsed")));
+        }
+    }
+
+    private static ulong HexGas(JsonElement call, string property) => Convert.ToUInt64(call.GetProperty(property).GetString(), 16);
+
+    private static JsonElement? CallFromTo(JsonElement node, Address caller, Address callee)
+    {
+        if (!node.TryGetProperty("calls", out JsonElement calls)) return null;
+        bool isCaller = node.TryGetProperty("to", out JsonElement to) && string.Equals(to.GetString(), caller.ToString(), StringComparison.OrdinalIgnoreCase);
+        foreach (JsonElement child in calls.EnumerateArray())
+        {
+            if (isCaller && string.Equals(child.GetProperty("to").GetString(), callee.ToString(), StringComparison.OrdinalIgnoreCase)) return child;
+            if (CallFromTo(child, caller, callee) is JsonElement nested) return nested;
+        }
+
+        return null;
+    }
+
+    [Test]
+    public void Execute_DefaultCodeVouch_UsesThePaddedEcRecoverInput([Values(97, 160)] int length, [Values] bool sameInput)
+    {
+        UseBogotaWithFrames(eip7851: true);
+        _spec.IsEip8151Enabled = true;
+        DeployKeystore();
+        (byte[] input, byte[] padded, Address recovered) = Eip8151Tests.CreateInputOfLength(length);
+        SetUpKeyedAccount(recovered, 1.Ether);
+        if (!sameInput) padded[^1] ^= 1;
+        DeployContract(Observer, CallAndStoreCode(ECRecoverPrecompile.Address, input, isStatic: true));
+        Transaction tx = FrameTx(0, [FrameTxTestFrames.Secp256k1Proof(WalletKey.Address), KeyedVerifyFrame(WalletAuth),
+            Frame(FrameMode.Sender, data: VouchData(Keccak.Compute(padded).BytesToArray(), UInt256.One << 255)), CheckerFrame(Observer)]);
+        tx.SenderAddress = recovered;
+        FrameTxTestFrames.SignSecp256k1(tx, WalletKey);
+
+        AssertEcRecoverResult(tx, sameInput ? recovered : Address.Zero);
+    }
+
+    private void AssertEcRecoverResult(Transaction tx, Address expected)
+    {
+        TransactionResult result = Process(tx);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+            AssertStorage(Observer, 1, UInt256.One, "ecRecover succeeded");
+            AssertStorage(Observer, 0, AddressAsWord(expected));
+        }
+    }
+}

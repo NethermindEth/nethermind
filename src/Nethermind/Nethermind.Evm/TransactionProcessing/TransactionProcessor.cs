@@ -1531,6 +1531,11 @@ namespace Nethermind.Evm.TransactionProcessing
                         accessTracker.WarmUp(delegationAddress);
                     }
                 }
+
+                if (!topFrameOutOfGas && Eip8141DefaultCode.RunsDefaultCode(codeInfoRepository, recipient, delegationAddress, spec))
+                {
+                    codeInfo = CodeInfo.DefaultCode;
+                }
             }
 
             // A guest whose memory is swizzled takes call input laid out the same way (see EvmPooledMemory.LoadInputAfterGas).

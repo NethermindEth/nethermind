@@ -1973,6 +1973,11 @@ public partial class VirtualMachine<TGasPolicy>(
             }
         }
 
+        if (ReferenceEquals(env.CodeInfo, CodeInfo.DefaultCode))
+        {
+            return RunDefaultCode(vmState, in previousCallResult);
+        }
+
         // If no machine code is present, treat the call as empty.
         if (env.CodeInfo.CodeLength == 0)
         {

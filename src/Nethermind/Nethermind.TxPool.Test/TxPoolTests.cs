@@ -7392,6 +7392,28 @@ namespace Nethermind.TxPool.Test
         }
 
         [Test]
+        public async Task Keystore_change_revalidates_a_sender_that_became_keyed_after_admission()
+        {
+            IFrameTxPrefixSimulator simulator = CreatePoolWithSimulator(FrameTxSimulationResult.Accept(TestItem.AddressD));
+            EnsureSenderBalance(TestItem.PrivateKeyA.Address, UInt256.MaxValue);
+            EnsureSenderBalance(TestItem.AddressD, UInt256.MaxValue);
+
+            Assert.That(_txPool.SubmitTx(SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD), TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+
+            _stateProvider.InsertCode(TestItem.PrivateKeyA.Address, Eip7851Constants.CreateEcdsaDisabledDelegation(Eip8141Constants.DefaultAccountAddress), Eip8141Prototype.Instance);
+            Block migrating = Build.A.Block.WithNumber(1).TestObject;
+            migrating.AccountChanges = new ArrayPoolList<AddressAsKey>(1) { TestItem.PrivateKeyA.Address };
+            await RaiseBlockAddedToMainAndWaitForNewHead(migrating);
+
+            SimulatesAs(simulator, FrameTxSimulationResult.Reject("keystore row removed"));
+            Block keyRemoved = Build.A.Block.WithNumber(2).WithParent(migrating).TestObject;
+            keyRemoved.AccountChanges = new ArrayPoolList<AddressAsKey>(1) { Eip8141Constants.KeystoreAddress };
+            await RaiseBlockAddedToMainAndWaitForNewHead(keyRemoved);
+
+            Assert.That(_txPool.GetPendingTransactionsCount(), Is.Zero);
+        }
+
+        [Test]
         public async Task Reorg_revalidates_frame_transactions_its_change_list_does_not_mention()
         {
             // A reorg reports the new branch's changes but not what the abandoned one reverted.

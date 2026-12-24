@@ -787,11 +787,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
             WorldState.GetNonce(sender),
             tx.NonceKeys);
 
-        if (spec.UseHotAndColdStorage)
-        {
-            if (spec.AddCoinbaseToTxAccessList) accessTracker.WarmUp(header.GasBeneficiary!);
-            accessTracker.WarmUp(sender);
-        }
+        if (spec.UseHotAndColdStorage) accessTracker.WarmUp(sender);
 
         return TransactionResult.Ok;
     }
@@ -853,7 +849,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
             && _codeInfoRepository.GetPrecompile(resolvedTarget, spec) is null
             && RunsDefaultCode(resolvedTarget, spec, out bool usesKeystore))
         {
-            TransactionSubstate defaultCode = ExecuteDefaultVerifyCode(frame, resolvedTarget, frameContext, spec, in accessTracker, usesKeystore, isTracingInstructions, entryExecution, out gasUsed, out stateGasUsed);
+            TransactionSubstate defaultCode = ExecuteDefaultVerifyCode(frame, resolvedTarget, frameContext, spec, in accessTracker, usesKeystore, tracer, isTracingInstructions, entryExecution, out gasUsed, out stateGasUsed);
             // The entry charge warms the target on this path too; a failing default-code frame is a failing
             // VERIFY frame, which invalidates the transaction, so there is nothing to unwind.
             if (spec.UseHotAndColdStorage && !defaultCode.IsError && !defaultCode.ShouldRevert)
@@ -883,23 +879,17 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
                 && frame.Data.Span[0] is Eip8141Constants.SetDelegateSelector or Eip8141Constants.VouchSelector)
             {
                 return frame.Data.Span[0] == Eip8141Constants.SetDelegateSelector
-                    ? ExecuteDefaultSetDelegate(frame, resolvedTarget, frameContext, spec, frameGas, in accessTracker, targetUsesKeystore, isTracingInstructions, out gasUsed, out stateGasUsed)
-                    : ExecuteDefaultSenderVouch(frame, resolvedTarget, frameContext, spec, frameGas, in accessTracker, targetUsesKeystore, isTracingInstructions, out gasUsed, out stateGasUsed);
-            }
-
-            if (targetUsesKeystore && IsDefaultCodeCall(frame.Data.Span))
-            {
-                return ExecuteDefaultCall(frame, resolvedTarget, caller, in value, frameContext, spec, frameGas, in accessTracker, tracer, isTracingInstructions, out gasUsed, out stateGasUsed);
+                    ? ExecuteDefaultSetDelegate(frame, resolvedTarget, frameContext, spec, frameGas, in accessTracker, targetUsesKeystore, tracer, isTracingInstructions, out gasUsed, out stateGasUsed)
+                    : ExecuteDefaultSenderVouch(frame, resolvedTarget, spec, frameGas, in accessTracker, isTracingInstructions, out gasUsed, out stateGasUsed);
             }
         }
 
         CodeInfo codeInfo = ProtocolVerifiers.IsActive(resolvedTarget, spec)
             ? ProtocolVerifiers.GetHaltingCode(resolvedTarget, WorldState, out Address? delegation)
             : _codeInfoRepository.GetCachedCodeInfo(resolvedTarget, followDelegation: false, spec, out delegation);
-        if (delegation == Eip8141Constants.DefaultAccountAddress && spec.IsEip7851Enabled && spec.IsEip8141Enabled
-            && Eip7851Constants.IsEcdsaDisabledDelegatedCode(_codeInfoRepository.GetCachedCodeInfoNoDelegation(resolvedTarget, spec).CodeSpan))
+        if (spec.IsEip7851Enabled && Eip8141DefaultCode.RunsDefaultCode(_codeInfoRepository, resolvedTarget, delegation, spec))
         {
-            codeInfo = CodeInfo.Empty;
+            codeInfo = CodeInfo.DefaultCode;
             delegation = null;
         }
         else if (delegation is null && codeInfo.IsEmpty && TTracing.IsActive)
@@ -1155,8 +1145,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         throw new NotSupportedException("EIP-8141 proof frames with a contract verifier are not supported in the zkEVM guest.");
 
     /// <summary>
-    /// EIP-8141 default code of a <c>VERIFY</c> frame: require that the transaction proves the target's key that <c>frame.data</c> names,
-    /// then APPROVE.
+    /// EIP-8141 default code of a <c>VERIFY</c> frame: require that <c>authorizes_transaction(target, frame.data)</c> holds, then APPROVE.
     /// </summary>
     /// <remarks>Every claim holds by the time a non-proof frame runs, so the claim is only looked up, as <c>HASCLAIM</c> does.
     /// The approval runs the same guards as the <c>APPROVE</c> opcode.</remarks>
@@ -1165,7 +1154,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
     /// fit within <see cref="TxFrame.ExecutionGasLimit"/>.
     /// </param>
     /// <param name="usesKeystore">Whether the target is delegated to the default code, whose keys are its Keystore rows.</param>
-    private TransactionSubstate ExecuteDefaultVerifyCode(TxFrame frame, Address resolvedTarget, FrameTxContext frameContext, IReleaseSpec spec, in StackAccessTracker accessTracker, bool usesKeystore, bool isTracingInstructions, ulong entryExecution, out ulong gasUsed, out long stateGasUsed)
+    private TransactionSubstate ExecuteDefaultVerifyCode(TxFrame frame, Address resolvedTarget, FrameTxContext frameContext, IReleaseSpec spec, in StackAccessTracker accessTracker, bool usesKeystore, ITxTracer tracer, bool isTracingInstructions, ulong entryExecution, out ulong gasUsed, out long stateGasUsed)
     {
         gasUsed = entryExecution;
         stateGasUsed = 0;
@@ -1177,7 +1166,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         }
 
         TGasPolicy keyGas = TGasPolicy.FromULong(frame.ExecutionGasLimit - entryExecution);
-        EvmExceptionType keyOutcome = ProvesAccountKey(resolvedTarget, usesKeystore, frame.Data.Span, frameContext, ref keyGas, in accessTracker, spec);
+        EvmExceptionType keyOutcome = AuthorizesTransaction(resolvedTarget, usesKeystore, frame.Data.Span, frameContext, ref keyGas, in accessTracker, spec, tracer, isTracingInstructions);
         if (keyOutcome == EvmExceptionType.OutOfGas)
         {
             gasUsed = frame.ExecutionGasLimit;
@@ -1218,10 +1207,96 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         return DefaultCodeSuccess();
     }
 
-    /// <summary><c>proves_account_key(tx, account, name)</c> over the signature hash.</summary>
-    private EvmExceptionType ProvesAccountKey(Address account, bool usesKeystore, ReadOnlySpan<byte> name, FrameTxContext frameContext, ref TGasPolicy gas, in StackAccessTracker accessTracker, IReleaseSpec spec) =>
-        Eip8141DefaultCode.ProvesAccountKey(WorldState, VirtualMachine.TxExecutionContext.BalDataMeter, frameContext, account, usesKeystore, name,
-            frameContext.SigHashOfLength(FrameTxSigHash.WideLength), ref gas, in accessTracker, spec);
+    /// <summary><c>authorizes_transaction(account, auth)</c>.</summary>
+    /// <returns><see cref="EvmExceptionType.None"/> if authorized, <see cref="EvmExceptionType.OutOfGas"/> if the call to the Keystore cannot be
+    /// paid for, otherwise <see cref="EvmExceptionType.Revert"/>.</returns>
+    private EvmExceptionType AuthorizesTransaction(Address account, bool usesKeystore, ReadOnlySpan<byte> auth, FrameTxContext frameContext, ref TGasPolicy gas, in StackAccessTracker accessTracker, IReleaseSpec spec, ITxTracer tracer, bool isTracingInstructions)
+    {
+        if (usesKeystore) return FullKeySignedTransaction(account, auth, ref gas, in accessTracker, spec, tracer, isTracingInstructions);
+
+        return auth.IsEmpty && frameContext.HasClaim(Eip8141Constants.Secp256k1VerifierAddress, account, default)
+            ? EvmExceptionType.None
+            : EvmExceptionType.Revert;
+    }
+
+    /// <summary><c>full_key_signed_transaction(account, auth)</c>.</summary>
+    private EvmExceptionType FullKeySignedTransaction(Address account, ReadOnlySpan<byte> auth, ref TGasPolicy gas, in StackAccessTracker accessTracker, IReleaseSpec spec, ITxTracer tracer, bool isTracingInstructions)
+    {
+        if (!ChargeKeystoreCall(ref gas, in accessTracker, spec, Eip8141DefaultCode.AuthenticateTransactionInputLength(auth.Length)))
+        {
+            return EvmExceptionType.OutOfGas;
+        }
+
+        bool success = CallKeystore(account, Eip8141DefaultCode.EncodeAuthenticateTransaction(account, auth), ref gas, in accessTracker, spec, tracer, isTracingInstructions, out byte[] output);
+        return Eip8141DefaultCode.KeystoreAccepts(success, output) ? EvmExceptionType.None : EvmExceptionType.Revert;
+    }
+
+    /// <summary>Whether <c>keystore_call(account, abi_encode_call("signerCount(address)", account))</c> succeeds with <c>abi.encode(1, 1)</c>.</summary>
+    private EvmExceptionType HoldsOnlyFullKey(Address account, ref TGasPolicy gas, in StackAccessTracker accessTracker, IReleaseSpec spec, ITxTracer tracer, bool isTracingInstructions)
+    {
+        if (!ChargeKeystoreCall(ref gas, in accessTracker, spec, Eip8141DefaultCode.SignerCountInputLength))
+        {
+            return EvmExceptionType.OutOfGas;
+        }
+
+        bool success = CallKeystore(account, Eip8141DefaultCode.EncodeSignerCount(account), ref gas, in accessTracker, spec, tracer, isTracingInstructions, out byte[] output);
+        return Eip8141DefaultCode.KeystoreHoldsOneFullKey(success, output) ? EvmExceptionType.None : EvmExceptionType.Revert;
+    }
+
+    private bool ChargeKeystoreCall(ref TGasPolicy gas, in StackAccessTracker accessTracker, IReleaseSpec spec, int inputLength) =>
+        Eip8141DefaultCode.TryChargeKeystoreCall(WorldState, VirtualMachine.TxExecutionContext.BalDataMeter, ref gas, in accessTracker, spec, inputLength);
+
+    /// <summary>The <c>STATICCALL</c> that <paramref name="account"/> makes to <c>KEYSTORE</c> once <see cref="ChargeKeystoreCall"/> has been paid,
+    /// run one level deeper than the frame that runs the default code.</summary>
+    /// <remarks>It takes 63/64 of the gas left and gives back what it does not use. A call that reverts or halts leaves no
+    /// output and is no error of the frame: the caller only learns that it failed.</remarks>
+    /// <returns>Whether the call succeeded.</returns>
+    private bool CallKeystore(Address account, byte[] input, ref TGasPolicy gas, in StackAccessTracker accessTracker, IReleaseSpec spec, ITxTracer tracer, bool isTracingInstructions, out byte[] output)
+    {
+        output = [];
+        TGasPolicy.TryReserveChildGas(ref gas, in UInt256.MaxValue, spec, out ulong childGasLimit);
+        TGasPolicy childGas = TGasPolicy.CreateChildFrameGas(ref gas, childGasLimit);
+        Address keystore = Eip8141Constants.KeystoreAddress;
+        using ExecutionEnvironment env = ExecutionEnvironment.Rent(
+            codeInfo: _codeInfoRepository.GetCachedCodeInfoNoDelegation(keystore, spec),
+            executingAccount: keystore,
+            caller: account,
+            codeSource: keystore,
+            callDepth: 1,
+            value: in UInt256.Zero,
+            inputData: input);
+        Snapshot snapshot = WorldState.TakeSnapshot();
+        StackAccessTracker keystoreTracker = accessTracker;
+        keystoreTracker.TakeSnapshot();
+        using VmState<TGasPolicy> state = VmState<TGasPolicy>.RentTopLevel(childGas, ExecutionType.STATICCALL, env, in keystoreTracker, in snapshot, isStatic: true);
+        state.MarkTopLevelStackEphemeral(VirtualMachine);
+        TransactionSubstate substate = !DispatchFlags.Tracing(isTracingInstructions)
+            ? VirtualMachine.ExecuteTransaction(state, WorldState, tracer)
+            : VirtualMachine.ExecuteTransaction<OnFlag>(state, WorldState, tracer);
+
+        if (substate.IsError || substate.ShouldRevert)
+        {
+            WorldState.Restore(snapshot);
+            VirtualMachineStatics.RestoreRipemdTouch(WorldState, spec, substate.ShouldRestoreRipemdTouch);
+            keystoreTracker.Restore();
+            if (substate.IsError)
+            {
+                TGasPolicy.ClearExecutionGas(ref state.Gas);
+                TGasPolicy.RestoreChildStateGasOnHalt(ref gas, in state.Gas);
+            }
+            else
+            {
+                TGasPolicy.UpdateGasUp(ref gas, TGasPolicy.GetRemainingGas(in state.Gas));
+                TGasPolicy.RestoreChildStateGas(ref gas, in state.Gas);
+            }
+
+            return false;
+        }
+
+        TGasPolicy.Refund(ref gas, in state.Gas);
+        output = substate.Output.ToArray();
+        return true;
+    }
 
     /// <summary>Whether a frame targeting <paramref name="account"/> runs the default code: the account has no code, or holds an
     /// ECDSA-disabled delegation to <see cref="Eip8141Constants.DefaultAccountAddress"/>.</summary>
@@ -1239,26 +1314,19 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         return usesKeystore;
     }
 
-    /// <summary>Whether the default code answers <paramref name="data"/>, sent to an account delegated to it, with an ERC-1271
-    /// <c>isValidSignature</c> or the vouch operation rather than as empty code.</summary>
-    private static bool IsDefaultCodeCall(ReadOnlySpan<byte> data) =>
-        (data.Length >= sizeof(uint) && BinaryPrimitives.ReadUInt32BigEndian(data) == Eip8141Constants.Erc1271Selector)
-        || (!data.IsEmpty && data[0] == Eip8141Constants.VouchSelector);
-
     /// <summary>
     /// EIP-8141 set-delegate operation of the default code: writes the EIP-7851 ECDSA-disabled delegation <c>0xef0101 || delegate</c>
     /// for the sender.
     /// </summary>
     /// <remarks>
-    /// <c>frame.data</c> is <c>SET_DELEGATE_SELECTOR || delegate || name</c>. An account delegated to the default code proves its key
-    /// that <c>name</c> names and cannot delegate to the default code again. An account without code proves its ECDSA key, and
-    /// delegating to the default code it also proves the key <c>name</c> under the verifier of its Keystore row; to any other
-    /// delegate <c>name</c> is empty. A failed check reverts; a charge its pool cannot cover halts, including one for reading a row.
+    /// <c>frame.data</c> is <c>SET_DELEGATE_SELECTOR || delegate || auth</c>. Delegating to the default code takes an account that is
+    /// not yet delegated to it, whose <c>auth</c> the Keystore accepts and whose only row it then is; to any other delegate <c>auth</c>
+    /// is empty. A failed check reverts; a charge its pool cannot cover halts, including the charge of a call to the Keystore.
     /// The delegate is not accessed, and the self-transfer of the frame's value changes no balance.
     /// </remarks>
     /// <param name="frameGas">The frame's gas, its entry charges already taken.</param>
     /// <param name="usesKeystore">The sender is delegated to the default code, an indicator the write replaces without new state.</param>
-    private TransactionSubstate ExecuteDefaultSetDelegate(TxFrame frame, Address sender, FrameTxContext frameContext, IReleaseSpec spec, TGasPolicy frameGas, in StackAccessTracker accessTracker, bool usesKeystore, bool isTracingInstructions, out ulong gasUsed, out long stateGasUsed)
+    private TransactionSubstate ExecuteDefaultSetDelegate(TxFrame frame, Address sender, FrameTxContext frameContext, IReleaseSpec spec, TGasPolicy frameGas, in StackAccessTracker accessTracker, bool usesKeystore, ITxTracer tracer, bool isTracingInstructions, out ulong gasUsed, out long stateGasUsed)
     {
         ReadOnlySpan<byte> data = frame.Data.Span;
         const int addressOffset = 1;
@@ -1269,20 +1337,17 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         if (data.Length >= Eip8141Constants.SetDelegateDataLength && data[addressOffset..Eip8141Constants.SetDelegateDataLength].ContainsAnyExcept((byte)0))
         {
             ReadOnlySpan<byte> delegateAddress = data[addressOffset..Eip8141Constants.SetDelegateDataLength];
-            ReadOnlySpan<byte> name = data[Eip8141Constants.SetDelegateDataLength..];
-            bool toDefaultAccount = delegateAddress.SequenceEqual(Eip8141Constants.DefaultAccountAddress.Bytes);
-            if (usesKeystore)
+            ReadOnlySpan<byte> auth = data[Eip8141Constants.SetDelegateDataLength..];
+            if (!delegateAddress.SequenceEqual(Eip8141Constants.DefaultAccountAddress.Bytes))
             {
-                outcome = toDefaultAccount ? EvmExceptionType.Revert : ProvesAccountKey(sender, usesKeystore: true, name, frameContext, ref frameGas, in frameTracker, spec);
+                outcome = auth.IsEmpty ? EvmExceptionType.None : EvmExceptionType.Revert;
             }
-            else
+            else if (!usesKeystore)
             {
-                outcome = ProvesAccountKey(sender, usesKeystore: false, [], frameContext, ref frameGas, in frameTracker, spec);
+                outcome = FullKeySignedTransaction(sender, auth, ref frameGas, in frameTracker, spec, tracer, isTracingInstructions);
                 if (outcome == EvmExceptionType.None)
                 {
-                    outcome = toDefaultAccount
-                        ? ProvesAccountKey(sender, usesKeystore: true, name, frameContext, ref frameGas, in frameTracker, spec)
-                        : name.IsEmpty ? EvmExceptionType.None : EvmExceptionType.Revert;
+                    outcome = HoldsOnlyFullKey(sender, ref frameGas, in frameTracker, spec, tracer, isTracingInstructions);
                 }
             }
 
@@ -1296,83 +1361,20 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
     }
 
     /// <summary>EIP-8141 vouch operation in the <c>SENDER</c> frame of the sender to itself: with <c>frame.data</c>
-    /// <c>VOUCH_SELECTOR || key || value || name</c>, writes <c>value</c> to the EIP-8565 vouch storage of the sender at <c>key</c>
-    /// if the transaction proves the sender's key that <c>name</c> names.</summary>
-    /// <remarks>A failed check reverts; a charge its pool cannot cover halts, including one for reading a row.</remarks>
-    private TransactionSubstate ExecuteDefaultSenderVouch(TxFrame frame, Address sender, FrameTxContext frameContext, IReleaseSpec spec, TGasPolicy frameGas, in StackAccessTracker accessTracker, bool usesKeystore, bool isTracingInstructions, out ulong gasUsed, out long stateGasUsed)
+    /// <c>VOUCH_SELECTOR || key || value</c>, writes <c>value</c> to the EIP-8565 vouch storage of the sender at <c>key</c>.</summary>
+    /// <remarks>Data of any other length reverts; a charge its pool cannot cover halts.</remarks>
+    private TransactionSubstate ExecuteDefaultSenderVouch(TxFrame frame, Address sender, IReleaseSpec spec, TGasPolicy frameGas, in StackAccessTracker accessTracker, bool isTracingInstructions, out ulong gasUsed, out long stateGasUsed)
     {
         ReadOnlySpan<byte> data = frame.Data.Span;
         StackAccessTracker frameTracker = accessTracker;
         frameTracker.TakeSnapshot();
 
-        EvmExceptionType outcome = data.Length < Eip8141Constants.VouchDataLength
-            ? EvmExceptionType.Revert
-            : ProvesAccountKey(sender, usesKeystore, data[Eip8141Constants.VouchDataLength..], frameContext, ref frameGas, in frameTracker, spec);
-        if (outcome == EvmExceptionType.None)
-        {
-            if (TGasPolicy.TryConsume(ref frameGas, Eip8141Constants.VouchGas)) Eip8141DefaultCode.WriteVouch(in frameTracker, sender, data);
-            else outcome = EvmExceptionType.OutOfGas;
-        }
+        EvmExceptionType outcome = data.Length != Eip8141Constants.VouchDataLength ? EvmExceptionType.Revert
+            : !TGasPolicy.TryConsume(ref frameGas, Eip8141Constants.VouchGas) ? EvmExceptionType.OutOfGas
+            : EvmExceptionType.None;
+        if (outcome == EvmExceptionType.None) Eip8141DefaultCode.WriteVouch(in frameTracker, sender, data);
 
         return CompleteDefaultOperation(frame, frameGas, outcome, in frameTracker, isTracingInstructions, out gasUsed, out stateGasUsed);
-    }
-
-    /// <summary>
-    /// EIP-8141 call to the default code in a <c>SENDER</c> or <c>DEFAULT</c> frame to an account delegated to it: an ERC-1271
-    /// <c>isValidSignature</c>, answered with <c>ERC1271_SELECTOR</c> or <c>0xffffffff</c> right-padded to 32 bytes, or the vouch
-    /// operation proven by the call message.
-    /// </summary>
-    /// <remarks>The frame's value moves first and, as every write of the frame, is undone if it reverts or halts.</remarks>
-    private TransactionSubstate ExecuteDefaultCall(TxFrame frame, Address account, Address caller, scoped in UInt256 value, FrameTxContext frameContext, IReleaseSpec spec, TGasPolicy frameGas, scoped in StackAccessTracker accessTracker, ITxTracer tracer, bool isTracingInstructions, out ulong gasUsed, out long stateGasUsed)
-    {
-        ReadOnlySpan<byte> data = frame.Data.Span;
-        StackAccessTracker frameTracker = accessTracker;
-        frameTracker.TakeSnapshot();
-        if (spec.UseHotAndColdStorage) frameTracker.WarmUp(account);
-        Snapshot snapshot = WorldState.TakeSnapshot();
-        if (!value.IsZero && caller != account)
-        {
-            WorldState.SubtractFromBalance(caller, in value, spec);
-            WorldState.AddToBalance(account, in value, spec);
-            if (spec.IsEip7708Enabled)
-            {
-                LogEntry transferLog = TransferLog.CreateTransfer(caller, account, in value);
-                frameTracker.Logs.Add(transferLog);
-                if (_tracerFlags.IsTracingLogs) tracer.ReportLog(transferLog);
-            }
-        }
-
-        BalDataMeter? balDataMeter = VirtualMachine.TxExecutionContext.BalDataMeter;
-        byte[]? output = null;
-        EvmExceptionType outcome;
-        if (data[0] == Eip8141Constants.VouchSelector)
-        {
-            outcome = data.Length < Eip8141Constants.VouchDataLength ? EvmExceptionType.Revert
-                : frame.IsStatic ? EvmExceptionType.StaticCallViolation
-                : !TGasPolicy.TryConsume(ref frameGas, Eip8141Constants.CallClaimGas) ? EvmExceptionType.OutOfGas
-                : Eip8141DefaultCode.ProvesCall(WorldState, balDataMeter, frameContext, account, data[Eip8141Constants.VouchDataLength..],
-                    data[..Eip8141Constants.VouchDataLength], ref frameGas, in frameTracker, spec);
-            if (outcome == EvmExceptionType.None)
-            {
-                if (TGasPolicy.TryConsume(ref frameGas, Eip8141Constants.VouchGas)) Eip8141DefaultCode.WriteVouch(in frameTracker, account, data);
-                else outcome = EvmExceptionType.OutOfGas;
-            }
-        }
-        else
-        {
-            outcome = TGasPolicy.TryConsume(ref frameGas, Eip8141Constants.CallClaimGas)
-                ? Eip8141DefaultCode.IsValidSignature(WorldState, balDataMeter, frameContext, account, data, ref frameGas, in frameTracker, spec)
-                : EvmExceptionType.OutOfGas;
-            if (outcome != EvmExceptionType.OutOfGas)
-            {
-                output = Eip8141DefaultCode.Erc1271Output(outcome == EvmExceptionType.None);
-                outcome = EvmExceptionType.None;
-            }
-        }
-
-        if (outcome != EvmExceptionType.None) WorldState.Restore(snapshot);
-        TransactionSubstate substate = CompleteDefaultOperation(frame, frameGas, outcome, in frameTracker, isTracingInstructions, out gasUsed, out stateGasUsed);
-        return output is null ? substate : new TransactionSubstate(output, refund: 0, destroyList: null, logs: null, shouldRevert: false);
     }
 
     /// <summary>Charges and writes the EIP-7851 ECDSA-disabled delegation <c>0xef0101 || delegate</c> for <paramref name="sender"/>:
