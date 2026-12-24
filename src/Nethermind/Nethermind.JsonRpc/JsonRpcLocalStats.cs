@@ -18,7 +18,7 @@ public class JsonRpcLocalStats : IJsonRpcLocalStats
     private readonly ITimestamper _timestamper;
     private readonly TimeSpan _reportingInterval;
     private readonly bool _enablePerMethodMetrics;
-    private ConcurrentDictionary<string, MethodStats> _currentStats = new();
+    private ConcurrentDictionary<(string Method, RpcTransport Transport), MethodStats> _currentStats = new();
     private DateTime _lastReport;
     private readonly ILogger _logger;
     private readonly Lock _reportRotationLock = new();
@@ -60,7 +60,7 @@ public class JsonRpcLocalStats : IJsonRpcLocalStats
 
         if (_enablePerMethodMetrics)
         {
-            Metrics.JsonRpcCallDurationMicros.Observe(reportHandlingTimeMicroseconds, JsonRpcMetricLabels.Get(report.Method, report.Success));
+            Metrics.JsonRpcCallDurationMicros.Observe(reportHandlingTimeMicroseconds, JsonRpcMetricLabels.Get(report.Method, report.Success, report.Transport));
         }
 
         if (!_logger.IsInfo)
@@ -68,9 +68,9 @@ public class JsonRpcLocalStats : IJsonRpcLocalStats
             return;
         }
 
-        ConcurrentDictionary<string, MethodStats>? statsForReport = RotateStatsForReport();
+        ConcurrentDictionary<(string Method, RpcTransport Transport), MethodStats>? statsForReport = RotateStatsForReport();
 
-        MethodStats methodStats = _currentStats.GetOrAdd(report.Method, static _ => new MethodStats());
+        MethodStats methodStats = _currentStats.GetOrAdd((report.Method, report.Transport), static _ => new MethodStats());
 
         long responseSize = size ?? 0;
         methodStats.Record(reportHandlingTimeMicroseconds, responseSize, report.Success);
@@ -93,7 +93,7 @@ public class JsonRpcLocalStats : IJsonRpcLocalStats
 
     private static readonly string _divider = new('-', ReportHeader.Length);
 
-    private ConcurrentDictionary<string, MethodStats>? RotateStatsForReport()
+    private ConcurrentDictionary<(string Method, RpcTransport Transport), MethodStats>? RotateStatsForReport()
     {
         DateTime thisTime = _timestamper.UtcNow;
         if (thisTime - _lastReport <= _reportingInterval)
@@ -110,21 +110,21 @@ public class JsonRpcLocalStats : IJsonRpcLocalStats
 
             _lastReport = thisTime;
 
-            ConcurrentDictionary<string, MethodStats> statsForReport = _currentStats;
-            _currentStats = new ConcurrentDictionary<string, MethodStats>();
+            ConcurrentDictionary<(string Method, RpcTransport Transport), MethodStats> statsForReport = _currentStats;
+            _currentStats = new ConcurrentDictionary<(string Method, RpcTransport Transport), MethodStats>();
 
             return statsForReport.IsEmpty ? null : statsForReport;
         }
     }
 
-    private void QueueReport(ConcurrentDictionary<string, MethodStats> statsForReport) =>
+    private void QueueReport(ConcurrentDictionary<(string Method, RpcTransport Transport), MethodStats> statsForReport) =>
         ThreadPool.QueueUserWorkItem(static state =>
         {
             ReportWorkItem workItem = (ReportWorkItem)state!;
             workItem.Owner.BuildReport(workItem.Stats);
         }, new ReportWorkItem(this, statsForReport));
 
-    private void BuildReport(ConcurrentDictionary<string, MethodStats> stats)
+    private void BuildReport(ConcurrentDictionary<(string Method, RpcTransport Transport), MethodStats> stats)
     {
         try
         {
@@ -135,7 +135,9 @@ public class JsonRpcLocalStats : IJsonRpcLocalStats
             reportStringBuilder.AppendLine(ReportHeader);
             reportStringBuilder.AppendLine(_divider);
             MethodStats total = new();
-            foreach (KeyValuePair<string, MethodStats> methodStats in stats.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
+            foreach (KeyValuePair<(string Method, RpcTransport Transport), MethodStats> methodStats in stats
+                         .OrderBy(static kv => kv.Key.Method, StringComparer.Ordinal)
+                         .ThenBy(static kv => kv.Key.Transport))
             {
                 MethodStats snapshot = methodStats.Value.Snapshot();
                 total.Successes += snapshot.Successes;
@@ -145,7 +147,7 @@ public class JsonRpcLocalStats : IJsonRpcLocalStats
                 total.MaxTimeOfSuccess = Math.Max(total.MaxTimeOfSuccess, snapshot.MaxTimeOfSuccess);
                 total.MaxTimeOfError = Math.Max(total.MaxTimeOfError, snapshot.MaxTimeOfError);
                 total.TotalSizeBytes += snapshot.TotalSizeBytes;
-                reportStringBuilder.AppendLine(PrepareReportLine(methodStats.Key, snapshot));
+                reportStringBuilder.AppendLine(PrepareReportLine(ReportRowName(methodStats.Key), snapshot));
             }
 
             reportStringBuilder.AppendLine(_divider);
@@ -160,7 +162,13 @@ public class JsonRpcLocalStats : IJsonRpcLocalStats
         }
     }
 
-    private sealed record ReportWorkItem(JsonRpcLocalStats Owner, ConcurrentDictionary<string, MethodStats> Stats);
+    private sealed record ReportWorkItem(JsonRpcLocalStats Owner, ConcurrentDictionary<(string Method, RpcTransport Transport), MethodStats> Stats);
+
+    private static string ReportRowName((string Method, RpcTransport Transport) key) => key.Transport switch
+    {
+        RpcTransport.SszRest => $"{key.Method} (ssz)",
+        _ => key.Method
+    };
 
     private static string PrepareReportLine(in string key, MethodStats methodStats) =>
         $"{key,-40}| " +

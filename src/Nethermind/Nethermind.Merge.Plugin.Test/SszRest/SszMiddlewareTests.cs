@@ -56,6 +56,7 @@ public class SszMiddlewareTests
     private IJsonRpcUrlCollection _urlCollection = null!;
     private IRpcAuthentication _auth = null!;
     private IProcessExitSource _processExitSource = null!;
+    private IJsonRpcLocalStats _localStats = null!;
     private SszMiddleware _middleware = null!;
     private IContainer? _container;
     private ServiceProvider? _services;
@@ -80,6 +81,7 @@ public class SszMiddlewareTests
         _auth = Substitute.For<IRpcAuthentication>();
         _processExitSource = Substitute.For<IProcessExitSource>();
         _processExitSource.Token.Returns(CancellationToken.None);
+        _localStats = Substitute.For<IJsonRpcLocalStats>();
 
         JsonRpcUrl engineUrl = new("http", "localhost", AuthenticatedPort, RpcEndpoint.Http, true, ["engine"]);
         _urlCollection.TryGetValue(AuthenticatedPort, out Arg.Any<JsonRpcUrl?>())
@@ -111,6 +113,7 @@ public class SszMiddlewareTests
             .AddSingleton(_witnessEnvFactory)
             .AddSingleton(_auth)
             .AddSingleton(_processExitSource)
+            .AddSingleton(_localStats)
             .Build();
 
         ServiceCollection services = [];
@@ -283,6 +286,72 @@ public class SszMiddlewareTests
         }
         await _engineModule.Received(version == 1 ? 1 : 0).engine_newPayloadV1(Arg.Any<ExecutionPayload>());
         await _engineModule.Received(version == 2 ? 1 : 0).engine_newPayloadV2(Arg.Any<ExecutionPayload>());
+    }
+
+    [TestCase(StatusCodes.Status200OK, TestName = "NewPayload_success_is_reported_to_json_rpc_stats")]
+    [TestCase(StatusCodes.Status422UnprocessableEntity, TestName = "NewPayload_client_error_is_reported_to_json_rpc_stats")]
+    [TestCase(StatusCodes.Status500InternalServerError, TestName = "NewPayload_server_error_is_reported_to_json_rpc_stats")]
+    public async Task NewPayload_is_reported_to_json_rpc_stats_with_handling_time(int expectedStatus)
+    {
+        PayloadStatusV1 status = new() { Status = PayloadStatus.Valid, LatestValidHash = TestItem.KeccakA };
+        _engineModule.engine_newPayloadV1(Arg.Any<ExecutionPayload>())
+            .Returns(async _ =>
+            {
+                await Task.Delay(50);
+                return expectedStatus switch
+                {
+                    StatusCodes.Status200OK => ResultWrapper<PayloadStatusV1>.Success(status),
+                    StatusCodes.Status422UnprocessableEntity => ResultWrapper<PayloadStatusV1>.Fail("invalid", ErrorCodes.InvalidParams),
+                    _ => throw new InvalidOperationException("simulated server error")
+                };
+            });
+
+        DefaultHttpContext ctx = MakePostContext("/engine/v1/payloads", BuildMinimalV1NewPayloadRequest(), fork: "paris");
+
+        await _middleware.InvokeAsync(ctx);
+
+        object?[] args = _localStats.ReceivedCalls()
+            .Single(static c => c.GetMethodInfo().Name == nameof(IJsonRpcLocalStats.ReportCall))
+            .GetArguments();
+        RpcReport report = (RpcReport)args[0]!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ctx.Response.StatusCode, Is.EqualTo(expectedStatus));
+            Assert.That(report.Method, Is.EqualTo(nameof(IEngineRpcModule.engine_newPayloadV1)));
+            Assert.That(report.Transport, Is.EqualTo(RpcTransport.SszRest));
+            Assert.That(report.Success, Is.EqualTo(expectedStatus == StatusCodes.Status200OK));
+            Assert.That(report.HandlingTimeMicroseconds, Is.GreaterThanOrEqualTo(40_000));
+            Assert.That(args[1], Is.EqualTo(report.HandlingTimeMicroseconds));
+            Assert.That(args[2], Is.EqualTo(ResponseBytes(ctx).LongLength).And.GreaterThan(0));
+        }
+    }
+
+    [Test]
+    public void Handlers_report_engine_methods_of_their_requested_version()
+    {
+        HashSet<string> engineMethods = typeof(IEngineRpcModule).GetMethods().Select(static m => m.Name).ToHashSet();
+        ISszEndpointHandler[] handlers = BuildHandlers();
+
+        using (Assert.EnterMultipleScope())
+        {
+            foreach (ISszEndpointHandler handler in handlers)
+            {
+                string route = $"{handler.HttpMethod} {SszRestPaths.BasePath}{handler.Resource}";
+                if (handler.Resource == SszRestPaths.BuiltPayloadWithWitness)
+                {
+                    // No JSON-RPC equivalent, so it keeps its route name.
+                    Assert.That(handler.ReportName, Is.EqualTo(route));
+                    continue;
+                }
+
+                Assert.That(engineMethods, Does.Contain(handler.ReportName), route);
+                if (handler.Version is int version)
+                    Assert.That(handler.ReportName, Does.EndWith($"V{version}"), $"{route} v{version}");
+            }
+
+            Assert.That(handlers.Select(static h => h.ReportName), Is.Unique);
+            Assert.That(handlers.Select(static h => h.ReportName), Does.Contain(nameof(IEngineRpcModule.engine_getPayloadV1)));
+        }
     }
 
     private static readonly TestCaseData[] GetPayloadRoutingCases =
@@ -991,7 +1060,7 @@ public class SszMiddlewareTests
         // 204 No Content rather than 200 OK with Content-Length: 0.
         ZeroLengthEncodeHandler handler = new();
         SszMiddleware middleware = new(
-            _ => Task.CompletedTask, _urlCollection, _auth, [handler], _processExitSource, LimboLogs.Instance);
+            _ => Task.CompletedTask, _urlCollection, _auth, [handler], _processExitSource, _localStats, LimboLogs.Instance);
 
         DefaultHttpContext ctx = MakePostContext($"/engine/v1/{ZeroLengthEncodeHandler.ResourceName}", [], fork: "paris");
 
@@ -1011,6 +1080,7 @@ public class SszMiddlewareTests
         public override string HttpMethod => "POST";
         public override string Resource => ResourceName;
         public override int? Version => 1;
+        public override string ReportName => nameof(IEngineRpcModule.engine_newPayloadV1);
 
         public override Task HandleAsync(HttpContext ctx, int version, ReadOnlyMemory<char> extra, ReadOnlySequence<byte> body) =>
             WriteSszResultAsync(ctx, ResultWrapper<int>.Success(42), static (_, _) => 0);
