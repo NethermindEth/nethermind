@@ -60,14 +60,14 @@ public class DbModule(
             .AddDatabase(DbNames.State)
             .AddDatabase(DbNames.Code)
             .AddDatabase(DbNames.Metadata)
-            .AddDatabase(DbNames.BlockNumbers)
+            .AddDatabase(DbNames.BlockNumbers, RefuseToOpenAfterRepair)
             .AddDatabase(DbNames.BadBlocks)
-            .AddDatabase(DbNames.Blocks)
-            .AddDatabase(DbNames.Headers)
-            .AddDatabase(DbNames.BlockInfos)
+            .AddDatabase(DbNames.Blocks, RefuseToOpenAfterRepair)
+            .AddDatabase(DbNames.Headers, RefuseToOpenAfterRepair)
+            .AddDatabase(DbNames.BlockInfos, RefuseToOpenAfterRepair)
             .AddDatabase(DbNames.BlockAccessLists)
 
-            .AddColumnDatabase<ReceiptsColumns>(DbNames.Receipts)
+            .AddColumnDatabase<ReceiptsColumns>(DbNames.Receipts, RefuseToOpenAfterRepair)
             .AddColumnDatabase<BlobTxsColumns>(DbNames.BlobTransactions)
 
             .AddSingleton<HyperClockCacheWrapper>((ctx) => new HyperClockCacheWrapper(ctx.Resolve<IDbConfig>().SharedBlockCacheSize))
@@ -95,6 +95,8 @@ public class DbModule(
 
     }
 
+    private static void RefuseToOpenAfterRepair(DbSettings settings) => settings.RefuseToOpenAfterRepair = true;
+
     private IDbFactory CreateRpcDbFactory(
         IComponentContext ctx,
         IDbFactory baseDbFactory)
@@ -119,4 +121,5 @@ public class DbModule(
 
         public IColumnsDb<T> CreateColumnsDb<T>(DbSettings dbSettings) where T : struct, Enum => baseDbFactory.CreateColumnsDb<T>(dbSettings).CreateReadOnly(true);
     }
+
 }

@@ -30,9 +30,9 @@ namespace Nethermind.Benchmarks.Core
         /// <summary>Roughly the coupon-collector count for the host cache's 16,384 pages.</summary>
         private const int KeccakCacheProbes = 300_000;
 
-        private LogEntry[] _logs;
-        private LogEntry[] _coldLogs;
-        private Bloom _blockBloom;
+        private LogEntry[] _logs = null!;
+        private LogEntry[] _coldLogs = null!;
+        private Bloom _blockBloom = null!;
 
         [Params(8, 64)]
         public int Logs { get; set; }

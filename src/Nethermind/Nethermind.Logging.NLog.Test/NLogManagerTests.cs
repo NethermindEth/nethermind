@@ -153,7 +153,7 @@ namespace Nethermind.Logging.NLog.Test
         {
             using NLogManager manager = new("test", null);
             NLogLogger logger = (NLogLogger)manager.GetClassLogger<NLogManagerTests>().UnderlyingLogger;
-            Assert.That(logger.Name, Is.EqualTo(GetType().FullName.Replace("Nethermind.", string.Empty)));
+            Assert.That(logger.Name, Is.EqualTo(GetType().FullName!.Replace("Nethermind.", string.Empty)));
         }
 
         [Test]
@@ -163,7 +163,7 @@ namespace Nethermind.Logging.NLog.Test
             {
                 for (int i = 0; i < rules.Length; i++)
                 {
-                    IEnumerable<LoggingRule> foundRules = LogManager.Configuration.LoggingRules.Where(r => r.LoggerNamePattern == rules[i]);
+                    IEnumerable<LoggingRule> foundRules = LogManager.Configuration!.LoggingRules.Where(r => r.LoggerNamePattern == rules[i]);
                     if (shouldExist)
                     {
                         Assert.That(foundRules, Is.Not.Empty);
@@ -190,7 +190,7 @@ namespace Nethermind.Logging.NLog.Test
 
             // Every shipped rule that does not reach seq matches "*" and is replaced by the synthesised one,
             // so exactly one non-seq rule is left however many rules NLog.config grows.
-            LoggingRule seqRule = LogManager.Configuration.LoggingRules.Single(r => r.Targets.Any(t => t.Name == "seq"));
+            LoggingRule seqRule = LogManager.Configuration!.LoggingRules.Single(r => r.Targets.Any(t => t.Name == "seq"));
             LoggingRule synthesisedRule = LogManager.Configuration.LoggingRules.Single(r => r.Targets.All(t => t.Name != "seq"));
 
             using (Assert.EnterMultipleScope())
@@ -214,7 +214,7 @@ namespace Nethermind.Logging.NLog.Test
         {
             using (new NLogManager("test", null, "Synchronization.*:Trace"))
             {
-                LoggingRule rule = LogManager.Configuration.LoggingRules.Single(r => r.LoggerNamePattern == "Synchronization.*");
+                LoggingRule rule = LogManager.Configuration!.LoggingRules.Single(r => r.LoggerNamePattern == "Synchronization.*");
                 string[] targetNames = rule.Targets.Select(t => t.Name).ToArray();
 
                 using (Assert.EnterMultipleScope())
@@ -247,7 +247,7 @@ namespace Nethermind.Logging.NLog.Test
         [Test]
         public void Init_LogRules_are_ignored_without_a_configuration()
         {
-            TextWriter previousWriter = InternalLogger.LogWriter;
+            TextWriter previousWriter = InternalLogger.LogWriter!;
             Level previousLevel = InternalLogger.LogLevel;
             using StringWriter internalLog = new();
             try
@@ -306,7 +306,7 @@ namespace Nethermind.Logging.NLog.Test
                 using (new NLogManager("b.log", directory))
                 {
                     FileTarget target = LogManager.Configuration!.AllTargets.OfType<FileTarget>().Single(t => t.Name == "file-async_wrapped");
-                    Assert.That(target.ArchiveFileName.Render(LogEventInfo.CreateNullEvent()), Is.EqualTo(Path.GetFullPath(Path.Combine(directory, "b.log"))));
+                    Assert.That(target.ArchiveFileName!.Render(LogEventInfo.CreateNullEvent()), Is.EqualTo(Path.GetFullPath(Path.Combine(directory, "b.log"))));
                 }
             }
             finally
@@ -422,10 +422,10 @@ namespace Nethermind.Logging.NLog.Test
 
             using (new NLogManager("test", null, "Synchronization.*:Trace"))
             {
-                LoggingRule synthesised = LogManager.Configuration.LoggingRules.SingleOrDefault(r => r.LoggerNamePattern == "Synchronization.*");
+                LoggingRule? synthesised = LogManager.Configuration.LoggingRules.SingleOrDefault(r => r.LoggerNamePattern == "Synchronization.*");
 
                 Assert.That(synthesised, Is.Not.Null);
-                Assert.That(synthesised.Targets.Select(t => t.Name), Does.Contain("file"));
+                Assert.That(synthesised!.Targets.Select(t => t.Name), Does.Contain("file"));
             }
         }
 
@@ -472,7 +472,7 @@ namespace Nethermind.Logging.NLog.Test
             MemoryTarget seq = new() { Name = "seq" };
             LogManager.Configuration = ConfigurationWith(new LoggingRule("*", Level.Trace, Level.Fatal, seq));
 
-            TextWriter previousWriter = InternalLogger.LogWriter;
+            TextWriter previousWriter = InternalLogger.LogWriter!;
             Level previousLevel = InternalLogger.LogLevel;
             using StringWriter internalLog = new();
             InternalLogger.LogWriter = internalLog;
@@ -557,7 +557,7 @@ namespace Nethermind.Logging.NLog.Test
         public void Group_target_of_the_shipped_config_contributes_no_target_of_its_own()
         {
             LoggingConfiguration configuration = ShippedConfiguration();
-            Target all = configuration.FindTargetByName("all");
+            Target all = configuration.FindTargetByName("all")!;
             configuration.LoggingRules.Add(new LoggingRule("Network.*", Level.Trace, Level.Fatal, all));
             LogManager.Configuration = configuration;
 

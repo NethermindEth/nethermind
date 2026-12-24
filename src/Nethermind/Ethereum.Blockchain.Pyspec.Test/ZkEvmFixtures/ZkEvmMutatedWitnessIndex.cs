@@ -27,11 +27,11 @@ internal static class ZkEvmMutatedWitnessIndex
         foreach (BlockchainTest test in tests)
         {
             if (test.Blocks is { Length: > 0 } blocks && test.Name is not null
-                && index.TryGetValue(Key(test.Category, test.Name), out MutatedInfo info))
+                && index.TryGetValue(Key(test.Category!, test.Name), out MutatedInfo info))
             {
                 if (blocks.Length != info.PayloadCount)
                     throw new InvalidOperationException(
-                        $"zkEVM mutated-witness index misaligned for '{Key(test.Category, test.Name)}': " +
+                        $"zkEVM mutated-witness index misaligned for '{Key(test.Category!, test.Name)}': " +
                         $"{blocks.Length} RLP blocks vs {info.PayloadCount} engine payloads.");
 
                 for (int i = 0; i < blocks.Length; i++)
@@ -78,7 +78,7 @@ internal static class ZkEvmMutatedWitnessIndex
                     || payloads.ValueKind != JsonValueKind.Array)
                     continue;
 
-                HashSet<int> mutatedIndices = null;
+                HashSet<int>? mutatedIndices = null;
                 int payloadCount = 0;
                 foreach (JsonElement payload in payloads.EnumerateArray())
                 {

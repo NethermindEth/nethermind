@@ -39,7 +39,7 @@ public class AuRaContractGasLimitOverrideTests
     public async Task can_read_block_gas_limit_from_contract()
     {
         using TestGasLimitContractBlockchain chain = await TestContractBlockchain.ForTest<TestGasLimitContractBlockchain, AuRaContractGasLimitOverrideTests>();
-        ulong gasLimit = chain.GasLimitCalculator.GetGasLimit(chain.BlockTree.Head.Header);
+        ulong gasLimit = chain.GasLimitCalculator.GetGasLimit(chain.BlockTree.Head!.Header);
         Assert.That(gasLimit, Is.EqualTo(CorrectHeadGasLimit));
     }
 
@@ -47,7 +47,7 @@ public class AuRaContractGasLimitOverrideTests
     public async Task caches_read_block_gas_limit()
     {
         using TestGasLimitContractBlockchain chain = await TestContractBlockchain.ForTest<TestGasLimitContractBlockchain, AuRaContractGasLimitOverrideTests>();
-        chain.GasLimitCalculator.GetGasLimit(chain.BlockTree.Head.Header);
+        chain.GasLimitCalculator.GetGasLimit(chain.BlockTree.Head!.Header);
         ulong? gasLimit = chain.GasLimitOverrideCache.GasLimitCache.Get(chain.BlockTree.Head.Hash);
         Assert.That(gasLimit, Is.EqualTo(CorrectHeadGasLimit));
     }
@@ -56,7 +56,7 @@ public class AuRaContractGasLimitOverrideTests
     public async Task can_validate_gas_limit_correct()
     {
         using TestGasLimitContractBlockchain chain = await TestContractBlockchain.ForTest<TestGasLimitContractBlockchain, AuRaContractGasLimitOverrideTests>();
-        bool isValid = ((AuRaContractGasLimitOverride)chain.GasLimitCalculator).IsGasLimitValid(chain.BlockTree.Head.Header, CorrectHeadGasLimit, out _);
+        bool isValid = ((AuRaContractGasLimitOverride)chain.GasLimitCalculator).IsGasLimitValid(chain.BlockTree.Head!.Header, CorrectHeadGasLimit, out _);
         Assert.That(isValid, Is.True);
     }
 
@@ -64,7 +64,7 @@ public class AuRaContractGasLimitOverrideTests
     public async Task can_validate_gas_limit_incorrect()
     {
         using TestGasLimitContractBlockchain chain = await TestContractBlockchain.ForTest<TestGasLimitContractBlockchain, AuRaContractGasLimitOverrideTests>();
-        bool isValid = ((AuRaContractGasLimitOverride)chain.GasLimitCalculator).IsGasLimitValid(chain.BlockTree.Head.Header, 100000001, out ulong? expectedGasLimit);
+        bool isValid = ((AuRaContractGasLimitOverride)chain.GasLimitCalculator).IsGasLimitValid(chain.BlockTree.Head!.Header, 100000001, out ulong? expectedGasLimit);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(isValid, Is.False);
@@ -151,7 +151,7 @@ public class AuRaContractGasLimitOverrideTests
     public async Task skip_validate_gas_limit_before_enabled()
     {
         using TestGasLimitContractBlockchainLateBlockGasLimit chain = await TestContractBlockchain.ForTest<TestGasLimitContractBlockchainLateBlockGasLimit, AuRaContractGasLimitOverrideTests>();
-        bool isValid = ((AuRaContractGasLimitOverride)chain.GasLimitCalculator).IsGasLimitValid(chain.BlockTree.Genesis, 100000001, out _);
+        bool isValid = ((AuRaContractGasLimitOverride)chain.GasLimitCalculator).IsGasLimitValid(chain.BlockTree.Genesis!, 100000001, out _);
         Assert.That(isValid, Is.True);
     }
 

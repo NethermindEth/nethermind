@@ -63,6 +63,55 @@ public class EncodingTest
     }
 
     [Test]
+    [NonParallelizable]
+    public void Progressive_limit_bounds_decoding_without_changing_the_root([Values] bool alternate, [Values("Basic", "FixedItems", "Variable", "Bits", "Empty")] string field, [Values] bool over)
+    {
+        TestPreset.Alternate = alternate;
+        try
+        {
+            int count = (field == "Empty" ? 0 : alternate ? 2 : 3) + (over ? 1 : 0);
+            UnlimitedProgressiveContainer value = new()
+            {
+                Basic = field == "Basic" ? new ulong[count] : [],
+                FixedItems = field == "FixedItems" ? [.. Enumerable.Range(0, count).Select(static _ => new FixedC())] : [],
+                Variable = field == "Variable" ? [.. Enumerable.Range(0, count).Select(static _ => new VariableC { Fixed2 = [] })] : [],
+                Bits = new BitArray(field == "Bits" ? count : 0),
+                Empty = field == "Empty" ? new ulong[count] : [],
+            };
+            byte[] encoded = UnlimitedProgressiveContainer.Encode(value);
+            void Decode() => LimitedProgressiveContainer.Decode(encoded, out LimitedProgressiveContainer _);
+            void Read()
+            {
+                LimitedProgressiveContainer.RefReader reader = new(encoded);
+                _ = reader.Basic;
+                _ = reader.FixedItems;
+                _ = reader.Variable;
+                _ = reader.Bits;
+                _ = reader.Empty;
+            }
+
+            using IDisposable scope = Assert.EnterMultipleScope();
+            if (over)
+            {
+                Assert.That(Decode, Throws.InstanceOf<InvalidDataException>());
+                Assert.That(Read, Throws.InstanceOf<InvalidDataException>());
+                return;
+            }
+
+            Assert.That(Read, Throws.Nothing);
+            LimitedProgressiveContainer.Decode(encoded, out LimitedProgressiveContainer decoded);
+            LimitedProgressiveContainer.Merkleize(decoded, out UInt256 root);
+            UnlimitedProgressiveContainer.Merkleize(value, out UInt256 expected);
+            Assert.That(LimitedProgressiveContainer.Encode(decoded), Is.EqualTo(encoded));
+            Assert.That(root, Is.EqualTo(expected));
+        }
+        finally
+        {
+            TestPreset.Alternate = false;
+        }
+    }
+
+    [Test]
     public void Container_merkleization_does_not_allocate_scratch_arrays([Values] bool progressive)
     {
         FixedC standard = new() { Fixed1 = 1, Fixed2 = 2 };

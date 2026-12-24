@@ -15,7 +15,7 @@ namespace Nethermind.AuRa.Test.Validators
 {
     public class ListValidatorTests
     {
-        private ValidSealerStrategy _validSealerStrategy;
+        private ValidSealerStrategy _validSealerStrategy = null!;
 
         private ListBasedValidator GetListValidator(params Address[] address)
         {
@@ -46,11 +46,11 @@ namespace Nethermind.AuRa.Test.Validators
 
         [TestCaseSource(nameof(ValidateTestCases))]
         public bool should_validate_correctly(Address address, ulong index) =>
-            _validSealerStrategy.IsValidSealer(GetListValidator(TestItem.AddressA, TestItem.AddressB).Validators, address, index, out _);
+            _validSealerStrategy.IsValidSealer(GetListValidator(TestItem.AddressA, TestItem.AddressB).Validators!, address, index, out _);
 
         [Test]
         public void should_get_current_sealers_count([Values(1, 2, 4, 10)] int validatorCount) =>
-            Assert.That(GetListValidator(TestItem.Addresses.Take(validatorCount).ToArray()).Validators.Length, Is.EqualTo(validatorCount));
+            Assert.That(GetListValidator(TestItem.Addresses.Take(validatorCount).ToArray()).Validators!.Length, Is.EqualTo(validatorCount));
 
         [TestCase(1, ExpectedResult = 1)]
         [TestCase(2, ExpectedResult = 2)]
@@ -62,13 +62,13 @@ namespace Nethermind.AuRa.Test.Validators
         [TestCase(10, ExpectedResult = 6)]
         [TestCase(100, ExpectedResult = 51)]
         public int should_get_min_sealers_for_finalization(int validatorCount) =>
-            (int)GetListValidator(TestItem.Addresses.Take(validatorCount).ToArray()).Validators.MinSealersForFinalization();
+            (int)GetListValidator(TestItem.Addresses.Take(validatorCount).ToArray()).Validators!.MinSealersForFinalization();
 
         [Test]
         public void throws_ArgumentNullException_on_empty_validator()
         {
             LimboLogs logManager = LimboLogs.Instance;
-            Action act = () => new ListBasedValidator(null, new ValidSealerStrategy(), Substitute.For<IValidatorStore>(), logManager, 1);
+            Action act = () => new ListBasedValidator(null!, new ValidSealerStrategy(), Substitute.For<IValidatorStore>(), logManager, 1);
             Assert.That(act, Throws.TypeOf<ArgumentNullException>());
         }
 

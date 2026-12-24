@@ -19,10 +19,10 @@ internal class SubnetEpochSwitchManagerTests
 {
     private const ulong EpochLength = 10;
 
-    private IEpochSwitchManager _epochSwitchManager;
-    private IBlockTree _tree;
-    private ISpecProvider _config;
-    private ISnapshotManager _snapshotManager;
+    private IEpochSwitchManager _epochSwitchManager = null!;
+    private IBlockTree _tree = null!;
+    private ISpecProvider _config = null!;
+    private ISnapshotManager _snapshotManager = null!;
 
     [SetUp]
     public void Setup()

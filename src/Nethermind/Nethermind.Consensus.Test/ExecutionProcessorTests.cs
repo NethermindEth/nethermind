@@ -34,11 +34,11 @@ namespace Nethermind.Consensus.Test;
 
 public class ExecutionProcessorTests
 {
-    private ISpecProvider _specProvider;
-    private ITransactionProcessor _transactionProcessor;
-    private IWorldState _stateProvider;
-    private IReleaseSpec _spec;
-    private IDisposable _worldStateCloser;
+    private ISpecProvider _specProvider = null!;
+    private ITransactionProcessor _transactionProcessor = null!;
+    private IWorldState _stateProvider = null!;
+    private IReleaseSpec _spec = null!;
+    private IDisposable _worldStateCloser = null!;
     private static readonly UInt256 AccountBalance = 1.Ether;
     private static readonly Address DepositContractAddress = Eip6110Constants.MainnetDepositContractAddress;
     private static readonly Address eip7002Account = Eip7002Constants.WithdrawalRequestPredeployAddress;
@@ -129,7 +129,7 @@ public class ExecutionProcessorTests
                 }
                 return new TransactionResult();
 
-                static int GetRequestsByteSize(IEnumerable<ExecutionRequest> requests) => requests.Sum(r => r.RequestData.Length);
+                static int GetRequestsByteSize(IEnumerable<ExecutionRequest> requests) => requests.Sum(r => r.RequestData!.Length);
             });
     }
 
@@ -152,7 +152,7 @@ public class ExecutionProcessorTests
         ExecutionRequestsProcessor executionRequestsProcessor = new(_transactionProcessor);
         _transactionProcessor.SetBlockExecutionContext(new BlockExecutionContext(block.Header, _spec));
         executionRequestsProcessor.ProcessExecutionRequests(block, _stateProvider, txReceipts, _spec);
-        return block.Header.RequestsHash;
+        return block.Header.RequestsHash!;
     }
 
     private static IEnumerable<TestCaseData> AccessListHintCases()
@@ -191,7 +191,7 @@ public class ExecutionProcessorTests
     {
         Block block = Build.A.Block.WithNumber(blockNumber).TestObject;
 
-        AccessList accessList = ((IHasAccessList)new ExecutionRequestsProcessor(_transactionProcessor)).GetAccessList(block, spec);
+        AccessList? accessList = ((IHasAccessList)new ExecutionRequestsProcessor(_transactionProcessor)).GetAccessList(block, spec);
 
         if (expectedAddresses.Length == 0)
         {
@@ -201,7 +201,7 @@ public class ExecutionProcessorTests
 
         Assert.That(accessList, Is.Not.Null);
         List<Address> hintedAddresses = [];
-        foreach ((Address address, AccessList.StorageKeysEnumerable storageKeys) in accessList)
+        foreach ((Address address, AccessList.StorageKeysEnumerable storageKeys) in accessList!)
         {
             hintedAddresses.Add(address);
             Assert.That(storageKeys, Is.EqualTo(new UInt256[] { 0, 1, 2, 3 }),
@@ -216,7 +216,7 @@ public class ExecutionProcessorTests
     {
         TxReceipt[] txReceipts = [
             Build.A.Receipt.WithLogs(
-                CreateLogEntry(TestItem.ExecutionRequestA.RequestDataParts)
+                CreateLogEntry(TestItem.ExecutionRequestA.RequestDataParts!)
             ).TestObject
         ];
 
@@ -233,7 +233,7 @@ public class ExecutionProcessorTests
                 Build.A.LogEntry.WithAddress(TestItem.AddressA).WithTopics(ExecutionRequestsProcessor.DepositEventAbi.Hash).TestObject,
                 Build.A.LogEntry.WithAddress(DepositContractAddress).TestObject).TestObject,
             Build.A.Receipt.WithLogs(_executionDepositRequests.Take(depositCount)
-                .Select(request => CreateLogEntry(request.RequestDataParts)).ToArray()).TestObject
+                .Select(request => CreateLogEntry(request.RequestDataParts!)).ToArray()).TestObject
         ];
 
         Hash256 requestsHash = ProcessBlockAndGetRequestsHash(1, txReceipts);
@@ -277,7 +277,7 @@ public class ExecutionProcessorTests
 
         Block block = ProcessBlock();
 
-        Assert.That(block.ExecutionRequests[^2..], Is.EqualTo(new byte[][] { [0x05, .. PqValidatorRegistrations], [0x06, .. PqBuilderRegistrations] }));
+        Assert.That(block.ExecutionRequests![^2..], Is.EqualTo(new byte[][] { [0x05, .. PqValidatorRegistrations], [0x06, .. PqBuilderRegistrations] }));
         _transactionProcessor.Received(1).Execute(Arg.Is<Transaction>(t => t.To == customValidators), Arg.Any<CallOutputTracer>());
         _transactionProcessor.Received(1).Execute(Arg.Is<Transaction>(t => t.To == customBuilders), Arg.Any<CallOutputTracer>());
         _transactionProcessor.DidNotReceive().Execute(
@@ -322,7 +322,7 @@ public class ExecutionProcessorTests
         Block block = ProcessBlock();
 
         byte[] expected = validatorReturnsNothing ? [0x06, .. PqBuilderRegistrations] : [0x05, .. PqValidatorRegistrations];
-        Assert.That(block.ExecutionRequests.Where(static r => r[0] >= 0x05), Is.EqualTo(new[] { expected }));
+        Assert.That(block.ExecutionRequests!.Where(static r => r[0] >= 0x05), Is.EqualTo(new[] { expected }));
     }
 
     [Test]
@@ -341,7 +341,7 @@ public class ExecutionProcessorTests
     {
         EnablePqRegistrationRequests(deployValidator: !validatorMissing, deployBuilder: validatorMissing);
 
-        InvalidBlockException exception = Assert.Throws<InvalidBlockException>(() => ProcessBlock());
+        InvalidBlockException exception = Assert.Throws<InvalidBlockException>(() => ProcessBlock())!;
         Assert.That(exception.Message, Does.StartWith(expectedError));
     }
 
@@ -360,7 +360,7 @@ public class ExecutionProcessorTests
                 return new TransactionResult();
             });
 
-        InvalidBlockException exception = Assert.Throws<InvalidBlockException>(() => ProcessBlock());
+        InvalidBlockException exception = Assert.Throws<InvalidBlockException>(() => ProcessBlock())!;
         Assert.That(exception.Message, Does.StartWith(expectedError));
     }
 
@@ -505,7 +505,7 @@ public class ExecutionProcessorTests
     /// proves is accepted, so each case differs from a valid deposit log only by its own mutation.
     /// </summary>
     private static byte[] CanonicalDepositEventData() =>
-        EncodeDepositEventData(TestItem.ExecutionRequestA.RequestDataParts);
+        EncodeDepositEventData(TestItem.ExecutionRequestA.RequestDataParts!);
 
     private void AssertDepositLogRejected(byte[] data)
     {

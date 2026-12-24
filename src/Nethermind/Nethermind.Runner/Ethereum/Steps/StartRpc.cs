@@ -58,7 +58,7 @@ public class StartRpc(INethermindApi api, Lazy<IJsonRpcServiceConfigurer[]> serv
         IRpcAuthentication auth = authentication ??
             (jsonRpcConfig.UnsecureDevNoRpcAuthentication || !jsonRpcUrlCollection.Values.Any(u => u.IsAuthenticated)
                 ? NoAuthentication.Instance
-                : JwtAuthentication.FromFile(jsonRpcConfig.JwtSecretFile, api.Timestamper, logger));
+                : JwtAuthentication.FromFile(jsonRpcConfig.JwtSecretFile!, api.Timestamper, logger));
 
         // Added before the warmup, whose own RPC host would otherwise claim this entry.
         ThisNodeInfo.AddInfo("JSON RPC     :", string.Join(" ; ", jsonRpcUrlCollection.Urls), sensitive: true);
@@ -86,7 +86,6 @@ public class StartRpc(INethermindApi api, Lazy<IJsonRpcServiceConfigurer[]> serv
         {
             JsonRpcWebSocketsModule webSocketsModule = new(
                 jsonRpcProcessor,
-                jsonRpcService,
                 jsonRpcLocalStats,
                 api.LogManager,
                 api.EthereumJsonSerializer,
@@ -117,11 +116,11 @@ public class StartRpc(INethermindApi api, Lazy<IJsonRpcServiceConfigurer[]> serv
             auth,
             api.LogManager,
             serviceConfigurers.Value,
-            api.TxPool,
-            api.SpecProvider,
+            api.TxPool!,
+            api.SpecProvider!,
             api.ReceiptFinder,
             api.BlockTree,
-            api.SyncPeerPool,
+            api.SyncPeerPool!,
             api.MainProcessingContext);
 
         api.DisposeStack.Push(jsonRpcRunner);

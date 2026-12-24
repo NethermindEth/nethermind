@@ -34,13 +34,15 @@ internal static class ReceiptsResponseBudget
     /// <param name="firstBlockReceiptIndex">
     /// How many receipts of the first block an earlier response already returned; they do not count against its limit.
     /// </param>
+    /// <param name="allowOmissions">Whether a short response may skip requested blocks.</param>
     /// <exception cref="SubprotocolException">The response holds more blocks or receipts than allowed.</exception>
     /// <exception cref="RlpReaderException">The response is not well-formed RLP.</exception>
-    public static void ThrowIfExceeded(ReadOnlySpan<byte> content, int? fieldsBeforeReceipts, int requestedBlocks, ReadOnlySpan<int> maxReceiptsPerBlock, long firstBlockReceiptIndex = 0)
+    public static void ThrowIfExceeded(ReadOnlySpan<byte> content, int? fieldsBeforeReceipts, int requestedBlocks,
+        ReadOnlySpan<int> maxReceiptsPerBlock, long firstBlockReceiptIndex = 0, bool allowOmissions = false)
     {
         try
         {
-            CheckCounts(content, fieldsBeforeReceipts, requestedBlocks, maxReceiptsPerBlock, firstBlockReceiptIndex);
+            CheckCounts(content, fieldsBeforeReceipts, requestedBlocks, maxReceiptsPerBlock, firstBlockReceiptIndex, allowOmissions);
         }
         catch (RlpReaderException e) when (e.Message.StartsWith("RLP data is truncated", StringComparison.Ordinal))
         {
@@ -48,7 +50,8 @@ internal static class ReceiptsResponseBudget
         }
     }
 
-    private static void CheckCounts(ReadOnlySpan<byte> content, int? fieldsBeforeReceipts, int requestedBlocks, ReadOnlySpan<int> maxReceiptsPerBlock, long firstBlockReceiptIndex)
+    private static void CheckCounts(ReadOnlySpan<byte> content, int? fieldsBeforeReceipts, int requestedBlocks,
+        ReadOnlySpan<int> maxReceiptsPerBlock, long firstBlockReceiptIndex, bool allowOmissions)
     {
         RlpReader ctx = new(content);
         if (fieldsBeforeReceipts is int fields)
@@ -65,6 +68,12 @@ internal static class ReceiptsResponseBudget
         if (blocks > requestedBlocks)
         {
             ThrowExceeded($"{blocks} blocks for {requestedBlocks} requested");
+        }
+
+        if (allowOmissions && blocks < requestedBlocks)
+        {
+            CheckSparseCounts(blocksReader, blocks, requestedBlocks - blocks, maxReceiptsPerBlock);
+            return;
         }
 
         int limitedBlocks = Math.Min(blocks, maxReceiptsPerBlock.Length);
@@ -91,6 +100,38 @@ internal static class ReceiptsResponseBudget
         }
     }
 
+    private static void CheckSparseCounts(RlpReader blocks, int blockCount, int omissions, ReadOnlySpan<int> limits)
+    {
+        int position = 0;
+        for (int i = 0; i < blockCount && position < limits.Length; i++, position++)
+        {
+            if (blocks.IsNextSequence)
+            {
+                RlpReader receipts = blocks.EnterSequence(out _);
+                int counted = 0;
+                // Use the earliest position that matches, leaving as many candidates as possible for later lists.
+                while (position < limits.Length)
+                {
+                    int limit = limits[position];
+                    if (limit < 0) break;
+
+                    while (counted <= limit && receipts.HasNext)
+                    {
+                        receipts.SkipItem();
+                        counted++;
+                    }
+
+                    if (counted == limit) break;
+                    if (omissions == 0) ThrowMismatch(i, position);
+                    omissions--;
+                    position++;
+                }
+            }
+
+            blocks.SkipItem();
+        }
+    }
+
     /// <summary>Counts the items of <paramref name="reader"/>, and stops at <paramref name="max"/>.</summary>
     private static int CountItems(RlpReader reader, int max)
     {
@@ -102,6 +143,10 @@ internal static class ReceiptsResponseBudget
 
         return count;
     }
+
+    [StackTraceHidden, DoesNotReturn]
+    private static void ThrowMismatch(int list, int position) =>
+        throw new SubprotocolException($"Receipts response does not match the request: receipt list {list} matches no requested block from block {position}");
 
     [StackTraceHidden, DoesNotReturn]
     private static void ThrowExceeded(string detail) => throw new SubprotocolException($"Receipts response exceeds the request: {detail}");

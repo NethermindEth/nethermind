@@ -7,6 +7,7 @@ using Nethermind.Core.Crypto;
 using Nethermind.Logging;
 using Nethermind.Network.P2P;
 using Nethermind.Network.Rlpx;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Synchronization.Peers;
 using Nethermind.TxPool;
 using Nethermind.Xdc.Types;
@@ -70,6 +71,8 @@ internal sealed class XdcConsensusMessageHandler(
             case XdcMessageCode.VoteMsg:
                 {
                     using VoteMsg voteMsg = context.Decode<VoteMsg>(message);
+                    if (voteMsg.Vote?.ProposedBlockInfo is null)
+                        throw new RlpReaderException("Vote is missing or has no block info.");
                     context.Report(voteMsg, size);
                     _ = votesManager.OnReceiveVote(voteMsg.Vote);
                     return true;
@@ -77,6 +80,8 @@ internal sealed class XdcConsensusMessageHandler(
             case XdcMessageCode.TimeoutMsg:
                 {
                     using TimeoutMsg timeoutMsg = context.Decode<TimeoutMsg>(message);
+                    if (timeoutMsg.Timeout is null)
+                        throw new RlpReaderException("Timeout is missing.");
                     context.Report(timeoutMsg, size);
                     _ = timeoutCertificateManager.OnReceiveTimeout(timeoutMsg.Timeout);
                     return true;
@@ -133,10 +138,11 @@ internal sealed class XdcConsensusMessageHandler(
     {
         // The message itself decodes to null from an empty RLP list, just like either certificate does.
         SyncInfo? syncInfo = syncInfoMsg.SyncInfo;
-        string? timeoutError = syncInfoManager.ProcessTimeoutCertificate(syncInfo?.HighestTimeoutCert);
+        // The QC goes first, as in XDPoSChain: the TC's new round may start a proposal, which must build on the newest QC.
         string? quorumError = syncInfoManager.ProcessQuorumCertificate(syncInfo?.HighestQuorumCert);
-        LogSkippedCertificate(timeoutError);
+        string? timeoutError = syncInfoManager.ProcessTimeoutCertificate(syncInfo?.HighestTimeoutCert);
         LogSkippedCertificate(quorumError);
+        LogSkippedCertificate(timeoutError);
 
         // Propagate only what moved us forward, so a message that taught us nothing stops here.
         if (timeoutError is null || quorumError is null)

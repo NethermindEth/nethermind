@@ -11,6 +11,7 @@ using Nethermind.Core.Container;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Crypto;
 using Nethermind.Evm;
 using Nethermind.Facade;
 using Nethermind.Flashbots.Data;
@@ -110,6 +111,40 @@ public partial class FlashbotsModuleTests
     }
 
     [Test]
+    public async Task ValidateBuilderSubmissionV3_KeepsTheVerdictOnARejectedHeaderToItself()
+    {
+        using BaseEngineModuleTests.MergeTestBlockchain chain = await CreateBlockChain(releaseSpec: Cancun.Instance, flashbotsConfig: new FlashbotsConfig { UseBalanceDiffProfit = true });
+        IFlashbotsRpcModule rpc = chain.Container.Resolve<IRpcModuleFactory<IFlashbotsRpcModule>>().Create();
+
+        BlockHeader parent = chain.BlockTree.Head!.Header;
+        Hash256 parentBeaconBlockRoot = TestItem.KeccakE;
+        PayloadAttributes attributes = new()
+        {
+            Timestamp = parent.Timestamp + 12,
+            PrevRandao = TestItem.KeccakA,
+            SuggestedFeeRecipient = TestKeysAndAddress!.TestBuilderAddr,
+            Withdrawals = [],
+            ParentBeaconBlockRoot = parentBeaconBlockRoot
+        };
+        string payloadId = chain.PayloadPreparationService.StartPreparingPayload(parent, attributes)!;
+        GetPayloadV3Result payload = (await chain.EngineRpcModule.engine_getPayloadV3(Bytes.FromHexString(payloadId))).Data!;
+        Block block = payload.ExecutionPayload.TryGetBlock().Data!;
+        // A timestamp equal to the parent's fails header validation, before any execution.
+        block.Header.Timestamp = parent.Timestamp;
+        block.Header.Hash = block.Header.CalculateHash();
+
+        ResultWrapper<FlashbotsResult> result = await rpc.flashbots_validateBuilderSubmissionV3(
+            BuildRequest(block, payload.BlobsBundle, expectedProfit: UInt256.Zero, parentBeaconBlockRoot));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Data.Status, Is.EqualTo(FlashbotsStatus.Invalid));
+            Assert.That(chain.Container.Resolve<IInvalidChainTracker>().IsOnKnownInvalidChain(block.Hash!, out _), Is.False,
+                "the verdict on a submission stays with the handler");
+        }
+    }
+
+    [Test]
     public async Task ValidateBuilderSubmissionV3_DoesNotRunOnAReadOnlyQueryModule()
     {
         FrameOfferProbe probe = new();
@@ -187,10 +222,10 @@ public partial class FlashbotsModuleTests
 
     private Block CreateBlock(EngineModuleTests.MergeTestBlockchain chain)
     {
-        BlockHeader currentHeader = chain.BlockTree.Head.Header;
+        BlockHeader currentHeader = chain.BlockTree.Head!.Header;
         IWorldState State = chain.MainWorldState;
         using IDisposable _ = State.BeginScope(IWorldState.PreGenesis);
-        State.CreateAccount(TestKeysAndAddress.TestAddr, TestKeysAndAddress.TestBalance);
+        State.CreateAccount(TestKeysAndAddress!.TestAddr, TestKeysAndAddress.TestBalance);
         UInt256 nonce = State.GetNonce(TestKeysAndAddress.TestAddr);
 
         Withdrawal[] withdrawals = [
@@ -217,7 +252,7 @@ public partial class FlashbotsModuleTests
 
         return new BlockToProduce(
             new(
-                currentHeader.Hash,
+                currentHeader.Hash!,
                 Keccak.OfAnEmptySequenceRlp,
                 TestKeysAndAddress.TestAddr,
                 UInt256.Zero,

@@ -35,11 +35,11 @@ namespace Nethermind.Evm.Test;
 [TestFixture]
 public class FrameTxValidationPrefixSimulationTests
 {
-    private ISpecProvider _specProvider;
-    private ITransactionProcessor _transactionProcessor;
-    private EthereumVirtualMachine _virtualMachine;
-    private IWorldState _stateProvider;
-    private IDisposable _worldStateCloser;
+    private ISpecProvider _specProvider = null!;
+    private ITransactionProcessor _transactionProcessor = null!;
+    private EthereumVirtualMachine _virtualMachine = null!;
+    private IWorldState _stateProvider = null!;
+    private IDisposable _worldStateCloser = null!;
     private IReleaseSpec Spec => _specProvider.GenesisSpec;
 
     private static readonly Address Sender = TestItem.AddressA;
@@ -743,8 +743,8 @@ public class FrameTxValidationPrefixSimulationTests
     {
         UseBogotaWithFrames(eip8298);
         DeployContract(Sender, ApproveCode(FrameFlags.ApproveExecution), 1.Ether);
-        // Delegate address intentionally carries 0xf6 (SETCODEFROM) so scanning the 23-byte designation would false-positive.
-        Address delegateAddress = new("0x000000000000000000000000000000000000f601");
+        // Delegate address intentionally carries 0xf4 (DELEGATECALL) so scanning the 23-byte designation would misclassify it.
+        Address delegateAddress = new("0x000000000000000000000000000000000000f401");
         byte[] delegateCode = held == Instruction.STOP
             ? ApproveCode(FrameFlags.ApprovePayment)
             : [.. ApproveCode(FrameFlags.ApprovePayment), (byte)Instruction.STOP, (byte)held];

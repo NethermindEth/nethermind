@@ -71,7 +71,7 @@ namespace Nethermind.Core.Extensions
             => AesHash32Seed;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static Vector128<byte> ComputeAesPairSeed()
+        internal static Vector128<byte> ComputeAesPairSeed()
             => AesHashPairSeed;
 
         // Round constants for FastHash64ForAddressAndSlot. Public values, distinct from each other; the secrecy
@@ -343,23 +343,23 @@ namespace Nethermind.Core.Extensions
         [SkipLocalsInit]
         internal static int FastHashAes(ref byte start, int len, Vector128<byte> seedVec)
         {
-            Vector128<byte> acc0 = FastHashAesRound(Unsafe.As<byte, Vector128<byte>>(ref start), seedVec);
+            Vector128<byte> acc0 = Absorb(seedVec, Unsafe.As<byte, Vector128<byte>>(ref start), seedVec);
 
             if (len > 64)
             {
-                Vector128<byte> acc1 = FastHashAesRound(Unsafe.As<byte, Vector128<byte>>(ref Unsafe.Add(ref start, 16)), seedVec);
-                Vector128<byte> acc2 = FastHashAesRound(Unsafe.As<byte, Vector128<byte>>(ref Unsafe.Add(ref start, 32)), seedVec);
-                Vector128<byte> acc3 = FastHashAesRound(Unsafe.As<byte, Vector128<byte>>(ref Unsafe.Add(ref start, 48)), seedVec);
+                Vector128<byte> acc1 = Absorb(seedVec, Unsafe.As<byte, Vector128<byte>>(ref Unsafe.Add(ref start, 16)), seedVec);
+                Vector128<byte> acc2 = Absorb(seedVec, Unsafe.As<byte, Vector128<byte>>(ref Unsafe.Add(ref start, 32)), seedVec);
+                Vector128<byte> acc3 = Absorb(seedVec, Unsafe.As<byte, Vector128<byte>>(ref Unsafe.Add(ref start, 48)), seedVec);
 
                 ref byte p = ref Unsafe.Add(ref start, 64);
                 int remaining = len - 64;
 
                 while (remaining >= 64)
                 {
-                    acc0 = FastHashAesRound(acc0, Unsafe.As<byte, Vector128<byte>>(ref p));
-                    acc1 = FastHashAesRound(acc1, Unsafe.As<byte, Vector128<byte>>(ref Unsafe.Add(ref p, 16)));
-                    acc2 = FastHashAesRound(acc2, Unsafe.As<byte, Vector128<byte>>(ref Unsafe.Add(ref p, 32)));
-                    acc3 = FastHashAesRound(acc3, Unsafe.As<byte, Vector128<byte>>(ref Unsafe.Add(ref p, 48)));
+                    acc0 = Absorb(acc0, Unsafe.As<byte, Vector128<byte>>(ref p), seedVec);
+                    acc1 = Absorb(acc1, Unsafe.As<byte, Vector128<byte>>(ref Unsafe.Add(ref p, 16)), seedVec);
+                    acc2 = Absorb(acc2, Unsafe.As<byte, Vector128<byte>>(ref Unsafe.Add(ref p, 32)), seedVec);
+                    acc3 = Absorb(acc3, Unsafe.As<byte, Vector128<byte>>(ref Unsafe.Add(ref p, 48)), seedVec);
 
                     p = ref Unsafe.Add(ref p, 64);
                     remaining -= 64;
@@ -368,12 +368,12 @@ namespace Nethermind.Core.Extensions
                 // Fold lanes with asymmetric AES mixing.
                 Vector128<byte> m01 = FastHashAesRound(acc0, acc1);
                 Vector128<byte> m23 = FastHashAesRound(acc2, acc3);
-                acc0 = FastHashAesRound(m01, m23);
+                acc0 = FastHashAesRound(FastHashAesRound(m01, m23), seedVec);
 
                 // Drain remaining 0-63 bytes
                 while (remaining >= 16)
                 {
-                    acc0 = FastHashAesRound(acc0, Unsafe.As<byte, Vector128<byte>>(ref p));
+                    acc0 = Absorb(acc0, Unsafe.As<byte, Vector128<byte>>(ref p), seedVec);
                     p = ref Unsafe.Add(ref p, 16);
                     remaining -= 16;
                 }
@@ -381,7 +381,7 @@ namespace Nethermind.Core.Extensions
                 if (remaining > 0)
                 {
                     Vector128<byte> last = Unsafe.As<byte, Vector128<byte>>(ref Unsafe.Add(ref start, len - 16));
-                    acc0 = FastHashAesRound(acc0, last);
+                    acc0 = Absorb(acc0, last, seedVec);
                 }
             }
             else if (len > 32)
@@ -391,24 +391,26 @@ namespace Nethermind.Core.Extensions
 
                 while (remaining > 16)
                 {
-                    acc0 = FastHashAesRound(acc0, Unsafe.As<byte, Vector128<byte>>(ref p));
+                    acc0 = Absorb(acc0, Unsafe.As<byte, Vector128<byte>>(ref p), seedVec);
                     p = ref Unsafe.Add(ref p, 16);
                     remaining -= 16;
                 }
 
                 Vector128<byte> last = Unsafe.As<byte, Vector128<byte>>(ref Unsafe.Add(ref start, len - 16));
-                acc0 = FastHashAesRound(acc0, last);
+                acc0 = Absorb(acc0, last, seedVec);
             }
             else
             {
-                // len == 16 aliases the block that built acc0 as the round key. Safe because
-                // FastHashAesRound XORs the key in after SubBytes, so key and state cannot cancel.
                 Vector128<byte> data = Unsafe.As<byte, Vector128<byte>>(ref Unsafe.Add(ref start, len - 16));
-                acc0 = FastHashAesRound(acc0, data);
+                acc0 = Absorb(acc0, data, seedVec);
             }
 
             return (int)MumFold(FastHashAesRound(acc0, ComputeAesFinalSeed()));
         }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector128<byte> Absorb(Vector128<byte> state, Vector128<byte> input, Vector128<byte> seed)
+            => FastHashAesRound(FastHashAesRound(state ^ input, seed), seed);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static Vector128<byte> FastHashAesRound(Vector128<byte> state, Vector128<byte> roundKey)
@@ -550,8 +552,6 @@ namespace Nethermind.Core.Extensions
                 throw new OverflowException($"Value 0x{bytes.ToHexString()} exceeds maximum allowed value");
         }
 
-        public static ulong ToULong(this byte[] bytes) => ToULong((ReadOnlySpan<byte>)bytes);
-
         // Folds two 64-bit words to one with a multiply (mum/wymix): the product is non-linear in both
         // words and spreads each word's high bits into the low output bits. The XOR constants move each
         // factor's zeroing input off the common all-zero word; a factor still degenerates when a word
@@ -629,17 +629,7 @@ namespace Nethermind.Core.Extensions
         /// <remarks>
         /// One AES chain over both inputs where AES is available, instead of hashing each and folding the two.
         /// The fallback keeps the older form.
-        /// <para>
-        /// Each part of the key is the data of a round of its own, and no part is ever a round key. So no two
-        /// parts share a word, and a difference in one can only be cancelled by evaluating a round, which needs
-        /// the seed. A part used as a round key would share a word with the next round's data, and such a pair is
-        /// found offline at the birthday bound over addresses an attacker grinds. That is the flaw the earlier
-        /// four-lane XOR fold had, and it is a cache-flood lever.
-        /// </para>
-        /// <para>
-        /// Four parts need five rounds, because the last one injected needs a second round to spread its
-        /// difference past one column. Round keys alternate between the seed halves with distinct constants.
-        /// </para>
+        /// Each part passes through two seeded AES rounds before the next part enters the state.
         /// </remarks>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static long FastHash64ForAddressAndSlot(ref byte address, ref byte index)
@@ -653,9 +643,9 @@ namespace Nethermind.Core.Extensions
                 Vector128<byte> indexLow = Unsafe.As<byte, Vector128<byte>>(ref index);
                 Vector128<byte> indexHigh = Unsafe.As<byte, Vector128<byte>>(ref Unsafe.Add(ref index, 16));
 
-                Vector128<byte> mixed = FastHashAesRound(addressHead ^ seed, seed);
-                mixed = FastHashAesRound(mixed ^ Vector128.CreateScalar(addressTail).AsByte(), finalSeed ^ PairRound2);
-                mixed = FastHashAesRound(mixed ^ indexLow, seed ^ PairRound3);
+                Vector128<byte> mixed = Absorb(seed, addressHead, seed);
+                mixed = Absorb(mixed, Vector128.CreateScalar(addressTail).AsByte(), finalSeed ^ PairRound2);
+                mixed = Absorb(mixed, indexLow, seed ^ PairRound3);
                 mixed = FastHashAesRound(mixed ^ indexHigh, finalSeed ^ PairRound4);
                 mixed = FastHashAesRound(mixed, seed ^ PairRound5);
                 return MumFold(mixed);

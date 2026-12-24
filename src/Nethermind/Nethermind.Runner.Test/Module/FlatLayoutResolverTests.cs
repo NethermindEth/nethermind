@@ -30,8 +30,8 @@ public class FlatLayoutResolverTests
     [TestCase(FlatLayout.Flat, true, null, null, 0, false, 8, FlatLayout.Flat, null, TestName = "Explicit Flat")]
     [TestCase(FlatLayout.FlatInTrie, true, null, null, 0, false, 32, FlatLayout.FlatInTrie, null, TestName = "Explicit FlatInTrie")]
     [TestCase(FlatLayout.Auto, false, null, null, 0, false, 8, FlatLayout.Flat, null, TestName = "Flat DB disabled")]
-    public void Resolve(FlatLayout configured, bool enabled, string recorded, string dbFile, int dbFileBytes, bool historyEnabled, long memoryGiB,
-        FlatLayout expected, string expectedRecorded)
+    public void Resolve(FlatLayout configured, bool enabled, string? recorded, string? dbFile, int dbFileBytes, bool historyEnabled, long memoryGiB,
+        FlatLayout expected, string? expectedRecorded)
     {
         using TempPath baseDbPath = TempPath.GetTempDirectory();
         string markerPath = CreateFlatDirectory(baseDbPath, recorded, dbFile, dbFileBytes);
@@ -55,7 +55,7 @@ public class FlatLayoutResolverTests
         Assert.Throws<InvalidConfigurationException>(() => Resolve(new FlatDbConfig(), baseDbPath, 32));
     }
 
-    private static string CreateFlatDirectory(TempPath baseDbPath, string recorded, string dbFile, int dbFileBytes)
+    private static string CreateFlatDirectory(TempPath baseDbPath, string? recorded, string? dbFile, int dbFileBytes)
     {
         string flatPath = Directory.CreateDirectory(DbNames.Flat.GetApplicationResourcePath(baseDbPath.Path)).FullName;
         string markerPath = Path.Combine(flatPath, FlatLayoutResolver.MarkerFileName);
