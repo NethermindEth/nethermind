@@ -1881,7 +1881,7 @@ public partial class SnapProviderTests
     /// and leave the rest to healing.
     /// </summary>
     [Test]
-    public async Task Flat_snap_sync_ingesting_sst_files_leaves_the_columns_of_write_batches([Values] bool ingestLeaves, [Values] bool elideLeaves, [Values] bool snapResume)
+    public async Task Flat_snap_sync_ingesting_sst_files_leaves_the_columns_of_write_batches([Values] bool ingestLeaves, [Values] bool elideLeaves, [Values] bool snapResume, [Values] bool splitFiles)
     {
         const int movePivotAt = 10;
 
@@ -1920,7 +1920,8 @@ public partial class SnapProviderTests
                 dbConfig, new HyperClockCacheWrapper(), new RealFileSystem(), LimboLogs.Instance, directory.Path)
             .CreateColumnsDb<FlatDbColumns>(new DbSettings("Flat", directory.Path));
         // Small enough that buckets fill and are ingested while the ranges run.
-        SnapSstIngestion ingestion = new(ingestedDb, ingestLeaves, ingestTrieNodes: true, bucketBytes: 512, Substitute.For<IProcessExitSource>(), LimboLogs.Instance);
+        SnapSstIngestion ingestion = new(ingestedDb, ingestLeaves, ingestTrieNodes: true, bucketBytes: 512, Substitute.For<IProcessExitSource>(), LimboLogs.Instance,
+            accountRangeBits: splitFiles ? 12 : 0);
         FlatSnapTrieFactory ingestedFactory = new(
             new RocksDbPersistence(ingestedDb, LimboLogs.Instance, NullTrieNodeLog.Instance, trieLayout: trieLayout, snapSstIngestion: ingestion),
             Substitute.For<IPersistenceManager>(), ingestedDb, new MemDb(), syncConfig, ingestion, LimboLogs.Instance, trieLayout);

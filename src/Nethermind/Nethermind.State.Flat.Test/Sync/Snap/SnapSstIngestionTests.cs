@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -40,18 +41,22 @@ public class SnapSstIngestionTests
     private const int AccountCount = 600;
     // Small enough that as many nodes fill a few files per bucket.
     private const long SmallNodeBucketBytes = 1024;
+    // Enough ranges that the few accounts of a small bucket fall in several.
+    private const int SmallAccountRangeBits = 12;
 
     [Test]
-    public void Leaves_are_ingested_and_the_latest_write_wins()
+    public void Leaves_are_ingested_and_the_latest_write_wins([Values] bool splitFiles)
     {
         using TempPath directory = TempPath.GetTempDirectory();
         using IColumnsDb<FlatDbColumns> db = Open(directory.Path);
-        SnapSstIngestion ingestion = new(db, ingestLeaves: true, ingestTrieNodes: false, SmallBucketBytes, Substitute.For<IProcessExitSource>(), LimboLogs.Instance);
+        SnapSstIngestion ingestion = new(db, ingestLeaves: true, ingestTrieNodes: false, SmallBucketBytes, Substitute.For<IProcessExitSource>(), LimboLogs.Instance,
+            splitFiles ? SmallAccountRangeBits : 0);
         RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, snapSstIngestion: ingestion);
 
         ingestion.Begin();
         WriteAccounts(persistence, 0, AccountCount, nonce: 1);
         WriteSlots(persistence, Path(0), 3, value: 7);
+        WriteSlots(persistence, Path(1), 30, value: 7);
         WriteAccounts(persistence, 0, 1, nonce: 2);
         WriteSlots(persistence, Path(0), 1, value: 9);
         ingestion.End();
@@ -64,6 +69,7 @@ public class SnapSstIngestionTests
             Assert.That(Nonce(reader, AccountCount - 1), Is.EqualTo((UInt256)1));
             Assert.That(Slot(reader, Path(0), 0), Is.EqualTo((UInt256)9));
             Assert.That(Slot(reader, Path(0), 2), Is.EqualTo((UInt256)7));
+            Assert.That(Slot(reader, Path(1), 29), Is.EqualTo((UInt256)7));
             Assert.That(Directory.GetFiles(StagingDir(db)), Is.Empty);
             Assert.That(ingestion.IsActive, Is.False);
         }
@@ -213,11 +219,11 @@ public class SnapSstIngestionTests
     }
 
     [Test]
-    public void Trie_nodes_are_ingested_readable_while_buffered_and_the_latest_write_wins()
+    public void Trie_nodes_are_ingested_readable_while_buffered_and_the_latest_write_wins([Values] bool splitFiles)
     {
         using TempPath directory = TempPath.GetTempDirectory();
         using IColumnsDb<FlatDbColumns> db = Open(directory.Path);
-        (SnapSstIngestion ingestion, RocksDbPersistence persistence) = CreateNodeIngestion(db, SmallNodeBucketBytes);
+        (SnapSstIngestion ingestion, RocksDbPersistence persistence) = CreateNodeIngestion(db, SmallNodeBucketBytes, splitFiles);
 
         ingestion.Begin();
         WriteNodes(persistence, 0, AccountCount, version: 1);
@@ -590,9 +596,196 @@ public class SnapSstIngestionTests
         }
     }
 
-    private static (SnapSstIngestion, RocksDbPersistence) CreateNodeIngestion(IColumnsDb<FlatDbColumns> db, long bucketBytes)
+    // Keys start with a 4-byte account number, so 32 bits give a range per account and 31 bits one per two accounts.
+    [TestCase(0, ExpectedResult = 1)]
+    [TestCase(31, ExpectedResult = 4)]
+    [TestCase(32, ExpectedResult = 7)]
+    public int Split_batches_write_a_file_per_key_range_below_level_0(int splitPrefixBits)
     {
-        SnapSstIngestion ingestion = new(db, ingestLeaves: false, ingestTrieNodes: true, bucketBytes, Substitute.For<IProcessExitSource>(), LimboLogs.Instance);
+        int[] slotsPerAccount = [10, 100, 10, 10, 10, 10, 10];
+        int files;
+        using TempPath directory = TempPath.GetTempDirectory();
+        using IColumnsDb<FlatDbColumns> db = Open(directory.Path);
+        IDb column = db.GetColumnDb(FlatDbColumns.Storage);
+
+        using (ISstIngestWriteBatch batch = ((ISstIngestible)column).StartSstIngestBatch(SnapSstIngestion.StagingDirOf((ISstIngestible)column), splitPrefixBits: splitPrefixBits))
+        {
+            // Accounts interleave, as responses for several accounts do.
+            for (int slot = 0; slot < slotsPerAccount.Max(); slot++)
+            {
+                for (int account = slotsPerAccount.Length - 1; account >= 0; account--)
+                {
+                    if (slot < slotsPerAccount[account]) batch.PutSpan(StorageKey(account, slot), Value(account, slot));
+                }
+            }
+
+            SstSealStats seal = batch.Seal();
+            batch.Ingest();
+            files = seal.Files;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(seal.Entries, Is.EqualTo(slotsPerAccount.Sum()));
+                Assert.That(FilesAtLevel(column, 0), Is.Zero, "disjoint files land below level 0");
+            }
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            for (int account = 0; account < slotsPerAccount.Length; account++)
+            {
+                for (int slot = 0; slot < slotsPerAccount[account]; slot++)
+                    Assert.That(column.Get(StorageKey(account, slot)), Is.EqualTo(Value(account, slot)));
+            }
+        }
+
+        return files;
+
+        static byte[] StorageKey(int account, int slot)
+        {
+            byte[] key = new byte[52];
+            BinaryPrimitives.WriteInt32BigEndian(key, account);
+            BinaryPrimitives.WriteInt32BigEndian(key.AsSpan(4), slot);
+            return key;
+        }
+    }
+
+    /// <summary>The files of a split batch are ingested in one call, so a damaged later file leaves the earlier ranges out too.</summary>
+    [Test]
+    public void A_failed_ingest_of_a_split_batch_commits_none_of_its_files()
+    {
+        byte[] first = new byte[52];
+        byte[] second = new byte[52];
+        BinaryPrimitives.WriteInt32BigEndian(second, 1);
+        using TempPath directory = TempPath.GetTempDirectory();
+        using IColumnsDb<FlatDbColumns> db = Open(directory.Path);
+        IDb column = db.GetColumnDb(FlatDbColumns.Storage);
+        string stagingDir = SnapSstIngestion.StagingDirOf((ISstIngestible)column);
+
+        using ISstIngestWriteBatch batch = ((ISstIngestible)column).StartSstIngestBatch(stagingDir, splitPrefixBits: 32);
+        batch.PutSpan(first, [1]);
+        batch.PutSpan(second, [2]);
+        Assert.That(batch.Seal().Files, Is.EqualTo(2));
+        string last = Directory.GetFiles(stagingDir).MaxBy(static file => int.Parse(System.IO.Path.GetFileNameWithoutExtension(file).Split('_')[^1]))!;
+        File.WriteAllBytes(last, new byte[(int)new FileInfo(last).Length]);
+
+        Assert.That(batch.Ingest, Throws.Exception);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(column.Get(first), Is.Null);
+            Assert.That(column.Get(second), Is.Null);
+        }
+    }
+
+    /// <summary>
+    /// A key written behind what the bucket ingested before, as a trie node parent written after its children, overlaps
+    /// the earlier file; cut off into a file of its own, it leaves the rest of the batch free to land in the last level.
+    /// </summary>
+    [Test]
+    public void A_cut_at_the_ingested_keys_keeps_the_rest_of_the_batch_in_the_last_level([Values] bool cut)
+    {
+        using TempPath directory = TempPath.GetTempDirectory();
+        using IColumnsDb<FlatDbColumns> db = Open(directory.Path);
+        ISstIngestible column = (ISstIngestible)db.GetColumnDb(FlatDbColumns.StateNodes);
+
+        using (ISstIngestWriteBatch first = column.StartSstIngestBatch(SnapSstIngestion.StagingDirOf(column)))
+        {
+            for (int i = 100; i < 200; i++) first.PutSpan(NodeKey(i), Value(i, 1));
+            first.Seal();
+            first.Ingest();
+        }
+
+        using ISstIngestWriteBatch second = column.StartSstIngestBatch(SnapSstIngestion.StagingDirOf(column));
+        second.PutSpan(NodeKey(150), Value(150, 2));
+        for (int i = 200; i < 300; i++) second.PutSpan(NodeKey(i), Value(i, 2));
+        SstSealStats seal = second.Seal(cut ? NodeKey(199) : default);
+        second.Ingest();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(seal.Files, Is.EqualTo(cut ? 2 : 1));
+            Assert.That(FilesAtLevel((IDb)column, LastLevel), Is.EqualTo(cut ? 2 : 1), "the first batch and, when cut, the rest of the second");
+            Assert.That(((IDb)column).Get(NodeKey(150)), Is.EqualTo(Value(150, 2)));
+            Assert.That(((IDb)column).Get(NodeKey(199)), Is.EqualTo(Value(199, 1)));
+            Assert.That(((IDb)column).Get(NodeKey(299)), Is.EqualTo(Value(299, 2)));
+        }
+    }
+
+    /// <summary>
+    /// The production wiring of the cut: with the setting on, a batch that writes below and above what its bucket
+    /// ingested before is cut there, and the part above lands in the last level.
+    /// </summary>
+    [Test]
+    public void The_config_cuts_a_batch_at_what_its_bucket_ingested_before([Values] bool splitFiles)
+    {
+        using TempPath directory = TempPath.GetTempDirectory();
+        using IColumnsDb<FlatDbColumns> db = Open(directory.Path);
+        SnapSstIngestion ingestion = new(db, new FlatDbConfig { Layout = FlatLayout.Flat, SnapIngestTrieNodes = true, SnapIngestSplitFiles = splitFiles },
+            Substitute.For<IProcessExitSource>(), LimboLogs.Instance);
+        IWriteBatch writer = ingestion.WriterOf(FlatDbColumns.StateNodes)!;
+
+        ingestion.Begin();
+        for (int i = 100; i < 200; i++) writer.PutSpan(NodeKey(i), Value(i, 1));
+        ingestion.Drain();
+        WriteBehindAndAbove(writer);
+        ingestion.End();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ingestion.IngestedFiles, Is.EqualTo(splitFiles ? 3 : 2));
+            Assert.That(FilesAtLevel(db.GetColumnDb(FlatDbColumns.StateNodes), LastLevel), Is.EqualTo(splitFiles ? 2 : 1));
+        }
+    }
+
+    /// <summary>
+    /// A run starts its marks from what the column holds: a restart cuts its first batch over what the run before
+    /// ingested, and a rerun after a wipe in the same process cuts nothing, as a fresh start.
+    /// </summary>
+    [Test]
+    public void A_run_starts_its_marks_from_what_the_column_holds([Values] bool wipe)
+    {
+        using TempPath directory = TempPath.GetTempDirectory();
+        using IColumnsDb<FlatDbColumns> db = Open(directory.Path);
+        (SnapSstIngestion ingestion, _) = CreateNodeIngestion(db, SnapSstIngestion.BucketBytes, splitFiles: true);
+        ingestion.Begin();
+        IWriteBatch writer = ingestion.WriterOf(FlatDbColumns.StateNodes)!;
+        for (int i = 100; i < 200; i++) writer.PutSpan(NodeKey(i), Value(i, 1));
+        ingestion.End();
+
+        if (wipe) BasePersistence.ClearAllColumns(db);
+        else (ingestion, _) = CreateNodeIngestion(db, SnapSstIngestion.BucketBytes, splitFiles: true);
+        ingestion.Begin();
+        WriteBehindAndAbove(ingestion.WriterOf(FlatDbColumns.StateNodes)!);
+        ingestion.End();
+
+        Assert.That(ingestion.IngestedFiles, Is.EqualTo(wipe ? 1 : 2));
+    }
+
+    /// <summary>Writes, in one batch, two keys at or below 199 and the keys above it up to 299.</summary>
+    private static void WriteBehindAndAbove(IWriteBatch writer)
+    {
+        writer.PutSpan(NodeKey(150), Value(150, 2));
+        writer.PutSpan(NodeKey(199), Value(199, 2));
+        for (int i = 200; i < 300; i++) writer.PutSpan(NodeKey(i), Value(i, 2));
+    }
+
+    private static byte[] NodeKey(int index)
+    {
+        byte[] key = new byte[8];
+        BinaryPrimitives.WriteInt64BigEndian(key, index);
+        return key;
+    }
+
+    // RocksDB keeps 7 levels by default.
+    private const int LastLevel = 6;
+
+    private static int FilesAtLevel(IDb column, int level) => int.Parse(((ColumnDb)column).GatherProperty($"rocksdb.num-files-at-level{level}")!);
+
+    private static byte[] Value(int index, int version) => Keccak.Compute([.. BitConverter.GetBytes(index), (byte)version]).BytesToArray();
+
+    private static (SnapSstIngestion, RocksDbPersistence) CreateNodeIngestion(IColumnsDb<FlatDbColumns> db, long bucketBytes, bool splitFiles = false)
+    {
+        SnapSstIngestion ingestion = new(db, ingestLeaves: false, ingestTrieNodes: true, bucketBytes, Substitute.For<IProcessExitSource>(), LimboLogs.Instance,
+            splitFiles ? SmallAccountRangeBits : 0);
         return (ingestion, new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance, snapSstIngestion: ingestion));
     }
 
@@ -702,7 +895,7 @@ public class SnapSstIngestionTests
         // No file is staged, so the sweep finds nothing here.
         public string IngestStagingDir { get; } = System.IO.Path.Combine(System.IO.Path.GetTempPath(), Guid.NewGuid().ToString());
 
-        public ISstIngestWriteBatch StartSstIngestBatch(string stagingDir, bool indexed = false) => new Batch(this);
+        public ISstIngestWriteBatch StartSstIngestBatch(string stagingDir, bool indexed = false, int splitPrefixBits = 0) => new Batch(this);
 
         private sealed class Batch(GatedIngestColumn column) : ISstIngestWriteBatch
         {
@@ -716,7 +909,7 @@ public class SnapSstIngestionTests
 
             public void Clear() => throw new NotSupportedException();
 
-            public SstSealStats Seal() => new(_writes.Count, 0, 0);
+            public SstSealStats Seal(ReadOnlySpan<byte> splitAfter = default) => new(_writes.Count, 0, 0, 1);
 
             public void Ingest()
             {
@@ -724,7 +917,7 @@ public class SnapSstIngestionTests
                 foreach ((byte[] key, byte[]? value) in _writes) column.Set(key, value);
             }
 
-            public void DeleteStagedFile() { }
+            public void DeleteStagedFiles() { }
 
             public bool TryGetBuffered(ReadOnlySpan<byte> key, out bool isDelete, out ReadOnlySpan<byte> value)
             {

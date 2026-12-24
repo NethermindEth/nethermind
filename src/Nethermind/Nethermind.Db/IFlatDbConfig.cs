@@ -133,6 +133,9 @@ public interface IFlatDbConfig : IConfig
     [ConfigItem(Description = "During the snap sync state ranges, write the `StateNodes` and `StorageNodes` trie nodes of the `Flat` layout DB to sorted SST files and ingest them, as SnapIngestLeaves does for the flat leaves.", DefaultValue = "true")]
     bool SnapIngestTrieNodes { get; set; }
 
+    [ConfigItem(Description = "With SnapIngestLeaves or SnapIngestTrieNodes, cut the SST files of `Storage` and `StorageNodes` at account hash ranges, and every file at the highest key its bucket ingested before, so only the writes at or below that key overlap earlier files and RocksDB places more of them below level 0.", DefaultValue = "true")]
+    bool SnapIngestSplitFiles { get; set; }
+
     [ConfigItem(Description = "Max in flight compact job", DefaultValue = "32")]
     int MaxInFlightCompactJob { get; set; }
 

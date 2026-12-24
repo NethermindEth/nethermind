@@ -10,32 +10,43 @@ namespace Nethermind.Db;
 public interface ISstIngestible
 {
     /// <param name="stagingDir">
-    /// The directory the batch stages its file in, under <see cref="IngestStagingDir"/>. Each consumer uses a directory of
+    /// The directory the batch stages its files in, under <see cref="IngestStagingDir"/>. Each consumer uses a directory of
     /// its own, so deleting the files it left staged never deletes files another consumer staged.
     /// </param>
     /// <param name="indexed">Whether the batch keeps a key index, so <see cref="ISstIngestWriteBatch.TryGetBuffered"/> can find what it holds.</param>
-    ISstIngestWriteBatch StartSstIngestBatch(string stagingDir, bool indexed = false);
+    /// <param name="splitPrefixBits">
+    /// The number, at most 64, of leading key bits that name a key range; the batch writes one file per range it holds.
+    /// 0 writes one file.
+    /// </param>
+    /// <remarks>
+    /// RocksDB places an ingested file in the deepest level it can reach from level 0 without passing a level that
+    /// holds a file its key range overlaps, so narrow files keep later batches from overlapping keys they do not write.
+    /// </remarks>
+    ISstIngestWriteBatch StartSstIngestBatch(string stagingDir, bool indexed = false, int splitPrefixBits = 0);
 
     /// <summary>The root of the staging directories, on the same file system as the store so ingestion can move the staged files.</summary>
     string IngestStagingDir { get; }
 }
 
 /// <summary>
-/// Write batch that buffers in memory and is written to one staged SST file; nothing becomes visible in the store
-/// until <see cref="Ingest"/>. Of writes to the same key, the last one wins.
+/// Write batch that buffers in memory and is written to staged SST files of disjoint key ranges; nothing becomes
+/// visible in the store until <see cref="Ingest"/>. Of writes to the same key, the last one wins.
 /// </summary>
 /// <remarks>Dispose releases buffers only: a staged file that was neither ingested nor deleted stays on disk.</remarks>
 public interface ISstIngestWriteBatch : IWriteBatch
 {
-    /// <summary>Writes the buffered writes to the staged SST file; the batch takes no writes after.</summary>
+    /// <summary>Writes the buffered writes to staged SST files; the batch takes no writes after.</summary>
+    /// <param name="splitAfter">
+    /// A key no file spans: keys up to it and keys above it go to different files. Empty for none.
+    /// </param>
     /// <remarks>The buffered writes stay readable through <see cref="TryGetBuffered"/> until the batch is disposed.</remarks>
-    SstSealStats Seal();
+    SstSealStats Seal(ReadOnlySpan<byte> splitAfter = default);
 
-    /// <summary>Ingests the staged file into the store, moving it into the database.</summary>
+    /// <summary>Ingests the staged files into the store in one atomic call, moving them into the database.</summary>
     void Ingest();
 
-    /// <summary>Deletes the staged file if it was never ingested (failure cleanup).</summary>
-    void DeleteStagedFile();
+    /// <summary>Deletes the staged files that were never ingested (failure cleanup).</summary>
+    void DeleteStagedFiles();
 
     /// <summary>Finds the latest buffered write of <paramref name="key"/>, in a batch started with an index.</summary>
     /// <param name="key">The key to look for.</param>
@@ -44,7 +55,9 @@ public interface ISstIngestWriteBatch : IWriteBatch
     bool TryGetBuffered(ReadOnlySpan<byte> key, out bool isDelete, out ReadOnlySpan<byte> value);
 }
 
-/// <param name="Entries">The keys written to the file, the latest write of each.</param>
+/// <param name="Entries">The keys written to the files, the latest write of each.</param>
 /// <param name="Deletes">The keys of <paramref name="Entries"/> written as deletes.</param>
-/// <param name="FileBytes">The size of the file.</param>
-public readonly record struct SstSealStats(long Entries, long Deletes, long FileBytes);
+/// <param name="FileBytes">The size of the files.</param>
+/// <param name="Files">The number of files.</param>
+/// <param name="HighestKey">The highest key written, null when none was.</param>
+public readonly record struct SstSealStats(long Entries, long Deletes, long FileBytes, int Files, byte[]? HighestKey = null);

@@ -71,11 +71,14 @@ public sealed class SnapSstIngestion
     // The per-entry index the SST batch keeps next to the bytes; an indexed batch also has a hash slot or two per entry.
     private const int EntryOverhead = 32;
     private const int IndexedEntryOverhead = 40;
+    // 256 account ranges: on mainnet a batch writes about two of them, so splitting adds about one file per batch.
+    private const int AccountRangeBits = 8;
 
     private readonly IngestedColumn?[] _byColumn = new IngestedColumn?[Enum.GetValues<FlatDbColumns>().Length];
     private readonly IngestedColumn[] _columns;
     private readonly string[] _stagingDirs;
     private readonly long _bucketBytes;
+    private readonly int _accountRangeBits;
     private readonly ILogger _logger;
     private readonly IProcessExitSource _processExitSource;
     private volatile bool _isActive;
@@ -86,7 +89,8 @@ public sealed class SnapSstIngestion
 
     /// <remarks>Only the <see cref="FlatLayout.Flat"/> layout writes through here, so on any other layout nothing is ingested.</remarks>
     public SnapSstIngestion(IColumnsDb<FlatDbColumns> db, IFlatDbConfig config, IProcessExitSource processExitSource, ILogManager logManager)
-        : this(db, IsFlat(config) && config.SnapIngestLeaves, IsFlat(config) && config.SnapIngestTrieNodes, BucketBytes, processExitSource, logManager)
+        : this(db, IsFlat(config) && config.SnapIngestLeaves, IsFlat(config) && config.SnapIngestTrieNodes, BucketBytes, processExitSource, logManager,
+            config.SnapIngestSplitFiles ? AccountRangeBits : 0)
     {
         if (!IsFlat(config) && (config.SnapIngestLeaves || config.SnapIngestTrieNodes) && _logger.IsInfo)
             _logger.Info($"Snap sync ingests no SST files on the {config.Layout} layout, only on {FlatLayout.Flat}.");
@@ -94,11 +98,23 @@ public sealed class SnapSstIngestion
 
     private static bool IsFlat(IFlatDbConfig config) => config.Layout == FlatLayout.Flat;
 
-    internal SnapSstIngestion(IColumnsDb<FlatDbColumns> db, bool ingestLeaves, bool ingestTrieNodes, long bucketBytes, IProcessExitSource processExitSource, ILogManager logManager)
+    /// <param name="accountRangeBits">
+    /// When above 0, files are split: <see cref="FlatDbColumns.Storage"/> and <see cref="FlatDbColumns.StorageNodes"/>
+    /// batches get one file per range of this many leading account hash bits, and every file is cut at the highest key
+    /// its bucket ingested before.
+    /// </param>
+    /// <remarks>
+    /// The account ranges keep a batch's storage of accounts far apart in separate files, so later batches overlap only
+    /// the ranges they write. The cut at the ingested keys puts keys written behind earlier files, such as trie node
+    /// parents written after their children, in a file of their own, so the rest of the batch overlaps nothing.
+    /// </remarks>
+    internal SnapSstIngestion(IColumnsDb<FlatDbColumns> db, bool ingestLeaves, bool ingestTrieNodes, long bucketBytes, IProcessExitSource processExitSource, ILogManager logManager,
+        int accountRangeBits = 0)
     {
         _logger = logManager.GetClassLogger<SnapSstIngestion>();
         _processExitSource = processExitSource;
         _bucketBytes = bucketBytes;
+        _accountRangeBits = accountRangeBits;
         _stagingDirs = [.. Enum.GetValues<FlatDbColumns>().Select(c => db.GetColumnDb(c)).OfType<ISstIngestible>().Select(StagingDirOf).Distinct()];
         List<IngestedColumn> columns = [];
         if (ingestLeaves) AddColumns(db, columns, indexed: false, FlatDbColumns.Account, FlatDbColumns.Storage);
@@ -163,8 +179,15 @@ public sealed class SnapSstIngestion
         foreach (string dir in _stagingDirs) SweepStagingDir(dir);
         if (_columns.Length == 0) return;
 
-        foreach (IngestedColumn column in _columns) column.SetKeyShape(fullAddressStorageKeys);
-        foreach (IngestedColumn column in _columns) column.Stats = new IngestStats();
+        foreach (IngestedColumn column in _columns)
+        {
+            column.SetKeyShape(fullAddressStorageKeys);
+            column.Stats = new IngestStats();
+            if (!column.SplitsFiles) continue;
+
+            foreach (Bucket bucket in column.Buckets) bucket.ResetHighWaterMark();
+        }
+
         _failure = null;
         _isActive = true;
     }
@@ -240,6 +263,8 @@ public sealed class SnapSstIngestion
         public readonly ISstIngestible Target;
         public readonly ISortedKeyValueStore Live;
         public readonly bool IsIndexed;
+        public readonly int SplitPrefixBits;
+        public readonly bool SplitsFiles;
         public readonly int EntryOverhead;
         public readonly long BucketBytes;
         public readonly Bucket[] Buckets = new Bucket[BucketCount];
@@ -262,10 +287,13 @@ public sealed class SnapSstIngestion
             StagingDir = StagingDirOf(target);
             Live = live;
             IsIndexed = indexed;
+            // Storage and storage trie node keys start with the account prefix.
+            SplitsFiles = owner._accountRangeBits > 0;
+            SplitPrefixBits = column is FlatDbColumns.Storage or FlatDbColumns.StorageNodes ? owner._accountRangeBits : 0;
             EntryOverhead = indexed ? IndexedEntryOverhead : SnapSstIngestion.EntryOverhead;
             // Trie node buckets are half the size, which keeps the buffers of all four columns within about 3 GiB.
             BucketBytes = indexed ? owner._bucketBytes / 2 : owner._bucketBytes;
-            for (int i = 0; i < Buckets.Length; i++) Buckets[i] = new Bucket(this);
+            for (int i = 0; i < Buckets.Length; i++) Buckets[i] = new Bucket(this, i);
             Writer = new ColumnWriter(this);
             Reads = indexed ? new NodeReads(this) : new LeafReads(this);
             WriteBatchReads = new WriteBatchRangeReads(this);
@@ -344,13 +372,14 @@ public sealed class SnapSstIngestion
             BucketOf(key).Put(key, value, isDelete);
         }
 
-        public void Ingest(ISstIngestWriteBatch batch)
+        public SstSealStats Ingest(ISstIngestWriteBatch batch, ReadOnlySpan<byte> splitAfter)
         {
             long start = Stopwatch.GetTimestamp();
-            SstSealStats seal = batch.Seal();
+            SstSealStats seal = batch.Seal(splitAfter);
             long sealedAt = Stopwatch.GetTimestamp();
             batch.Ingest();
             Stats.OnIngested(seal, sealedAt - start, Stopwatch.GetTimestamp() - sealedAt);
+            return seal;
         }
     }
 
@@ -437,7 +466,7 @@ public sealed class SnapSstIngestion
     /// A batch stays in <see cref="_pending"/> until its ingest completes, so a read finds a key written before it in
     /// the bucket's batches or else in the live column, without a gap between the two.
     /// </remarks>
-    private sealed class Bucket(IngestedColumn column)
+    private sealed class Bucket(IngestedColumn column, int index)
     {
         // Guards the batches; held only to append, swap out and look up, never while a file is written.
         private readonly Lock _lock = new();
@@ -448,13 +477,32 @@ public sealed class SnapSstIngestion
         private BufferedBatch? _live;
         private long _swapped;
         private long _ingested;
+        // The highest key of the batches ingested so far, kept under _ingestLock when files are split.
+        private byte[] _highWaterMark = [];
+
+        /// <summary>
+        /// Sets the mark to the highest key of this bucket in the live column, so the first batches of a resumed sync are
+        /// cut over what an earlier run ingested, and a rerun after a wipe starts as a fresh one.
+        /// </summary>
+        public void ResetHighWaterMark()
+        {
+            if (index == BucketCount - 1)
+            {
+                _highWaterMark = column.Live.LastKey is { Length: > 0 } last && last[0] >> 4 == index ? last : [];
+                return;
+            }
+
+            byte[] end = [(byte)((index + 1) << 4)];
+            using ISortedView view = column.Live.GetViewBetween([(byte)(index << 4)], end);
+            _highWaterMark = view is IBackwardSeekableSortedView seekable && seekable.SeekBefore(end) ? view.CurrentKey.ToArray() : [];
+        }
 
         public void Put(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, bool isDelete)
         {
             long swapped;
             lock (_lock)
             {
-                BufferedBatch batch = _live ??= new BufferedBatch(column.Target.StartSstIngestBatch(column.StagingDir, column.IsIndexed));
+                BufferedBatch batch = _live ??= new BufferedBatch(column.Target.StartSstIngestBatch(column.StagingDir, column.IsIndexed, column.SplitPrefixBits));
                 if (isDelete) batch.Writes.Remove(key);
                 else batch.Writes.PutSpan(key, value);
                 batch.Granules.Add(column.GranuleOf(key));
@@ -493,11 +541,16 @@ public sealed class SnapSstIngestion
                     lock (_lock) oldest = _pending[0];
                     try
                     {
-                        column.Ingest(oldest.Writes);
+                        if (column.SplitsFiles)
+                        {
+                            SstSealStats seal = column.Ingest(oldest.Writes, _highWaterMark);
+                            if (seal.HighestKey is { } highest && highest.AsSpan().SequenceCompareTo(_highWaterMark) > 0) _highWaterMark = highest;
+                        }
+                        else column.Ingest(oldest.Writes, default);
                     }
                     catch (Exception e)
                     {
-                        oldest.Writes.DeleteStagedFile();
+                        oldest.Writes.DeleteStagedFiles();
                         column.Owner.Fail(e);
                         throw;
                     }
@@ -774,6 +827,7 @@ public sealed class SnapSstIngestion
     private sealed class IngestStats
     {
         public long Files;
+        private long _batches;
         private long _entries;
         private long _deletes;
         private long _fileBytes;
@@ -784,7 +838,8 @@ public sealed class SnapSstIngestion
         {
             if (seal.Entries == 0) return;
 
-            Interlocked.Increment(ref Files);
+            Interlocked.Increment(ref _batches);
+            Interlocked.Add(ref Files, seal.Files);
             Interlocked.Add(ref _entries, seal.Entries);
             Interlocked.Add(ref _deletes, seal.Deletes);
             Interlocked.Add(ref _fileBytes, seal.FileBytes);
@@ -793,7 +848,7 @@ public sealed class SnapSstIngestion
         }
 
         public override string ToString() =>
-            $"{_entries:N0} entries ({_deletes:N0} deletes) in {Files:N0} SST files, {_fileBytes / (1024.0 * 1024 * 1024):N1} GiB, " +
+            $"{_entries:N0} entries ({_deletes:N0} deletes) in {Files:N0} SST files of {_batches:N0} batches, {_fileBytes / (1024.0 * 1024 * 1024):N1} GiB, " +
             $"seal {Seconds(_sealTicks):N0} s, ingest {Seconds(_ingestTicks):N0} s";
 
         private static double Seconds(long ticks) => (double)ticks / Stopwatch.Frequency;
