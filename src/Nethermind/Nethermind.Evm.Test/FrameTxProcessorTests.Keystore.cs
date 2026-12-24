@@ -559,7 +559,7 @@ public partial class FrameTxProcessorTests
     [TestCase(0xdeadbeefu, 36)]
     [TestCase(0x1626ba7fu, 100)]
     [TestCase(0xf23a6e62u, 4)]
-    [TestCase(0x02000000u, 65)]
+    [TestCase(0x01000000u, 65)]
     [TestCase(0u, 3)]
     [TestCase(0u, 0)]
     public void Execute_OtherCallToKeyedAccount_SucceedsWithoutOutputOrCharge(uint selector, int length)
@@ -793,10 +793,10 @@ public partial class FrameTxProcessorTests
     }
 
     [Test]
-    public void Execute_SenderFrameWithARemovedSetKeySelector_WritesNothing()
+    public void Execute_SenderFrameWithAnUnassignedSelector_WritesNothing()
     {
         SetUpKeyedSender();
-        byte[] data = [0x01, .. WalletAuth];
+        byte[] data = [0x02, .. WalletAuth];
         byte[] codeBefore = _stateProvider.GetCode(Sender).ToArray();
         StorageCell row = new(Eip8141Constants.KeystoreAddress, Eip8141KeystoreContracts.RowSlot(Sender, data[1..33]));
         StorageCell counts = new(Eip8141Constants.KeystoreAddress, Eip8141KeystoreContracts.CountsSlot(Sender));

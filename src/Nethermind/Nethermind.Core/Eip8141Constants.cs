@@ -34,7 +34,7 @@ public static class Eip8141Constants
     public const int SetDelegateDataLength = 1 + 20;
 
     /// <summary><c>VOUCH_SELECTOR</c>: the first byte of the data that the default code answers with the vouch operation.</summary>
-    public const byte VouchSelector = 0x02;
+    public const byte VouchSelector = 0x01;
 
     /// <summary><c>VOUCH_DATA_LENGTH</c>: the selector followed by the 32-byte vouch key and value, before the key name.</summary>
     public const int VouchDataLength = 1 + 32 + 32;
