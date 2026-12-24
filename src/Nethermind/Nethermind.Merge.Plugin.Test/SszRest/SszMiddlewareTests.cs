@@ -904,6 +904,43 @@ public class SszMiddlewareTests
         }
     }
 
+    [TestCaseSource(nameof(FailureAfterBodyReadCases))]
+    public async Task Failure_after_the_body_is_read_is_logged_as_an_error_unless_the_client_disconnected(bool clientDisconnects, Exception? handlerError, bool expectsError)
+    {
+        TestErrorLogManager logManager = new();
+        SszMiddleware middleware = ActivatorUtilities.CreateInstance<SszMiddleware>(_services!, (RequestDelegate)(_ => Task.CompletedTask), logManager);
+        using CancellationTokenSource cts = new();
+        _engineModule.engine_newPayloadV1(Arg.Any<ExecutionPayload>())
+            .Returns<Task<ResultWrapper<PayloadStatusV1>>>(_ =>
+            {
+                if (clientDisconnects) cts.Cancel();
+                return handlerError is null
+                    ? Task.FromResult(ResultWrapper<PayloadStatusV1>.Success(new PayloadStatusV1 { Status = PayloadStatus.Valid }))
+                    : Task.FromException<ResultWrapper<PayloadStatusV1>>(handlerError);
+            });
+        DefaultHttpContext ctx = MakePostContext("/engine/v1/payloads", BuildMinimalV1NewPayloadRequest(), fork: "paris");
+        ctx.RequestAborted = cts.Token;
+        long clientErrors = Metrics.SszRestRequestsClientErrorTotal;
+        long serverErrors = Metrics.SszRestRequestsServerErrorTotal;
+
+        await middleware.InvokeAsync(ctx);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(logManager.Errors, expectsError ? Has.Count.EqualTo(1) : Is.Empty);
+            Assert.That(Metrics.SszRestRequestsClientErrorTotal, Is.EqualTo(clientErrors + (expectsError ? 0 : 1)));
+            Assert.That(Metrics.SszRestRequestsServerErrorTotal, Is.EqualTo(serverErrors + (expectsError ? 1 : 0)));
+        }
+    }
+
+    private static IEnumerable<TestCaseData> FailureAfterBodyReadCases()
+    {
+        yield return new TestCaseData(true, null, false).SetArgDisplayNames("Client disconnects before the response is written");
+        yield return new TestCaseData(true, new OperationCanceledException(), false).SetArgDisplayNames("Client disconnects and the handler is canceled");
+        yield return new TestCaseData(true, new InvalidOperationException("handler"), true).SetArgDisplayNames("Client disconnects and the handler fails");
+        yield return new TestCaseData(false, new OperationCanceledException(), true).SetArgDisplayNames("Handler is canceled with a live client");
+    }
+
     [TestCaseSource(nameof(BodyReadErrorCases))]
     public async Task Body_the_client_does_not_send_is_a_client_error_without_an_error_log(Exception readError, bool abortOnRead, int? expectedStatus, string? expectedMessage)
     {
