@@ -20,7 +20,7 @@ public sealed class GossipRules(SlotClock slotClock, ILogManager logManager, Bea
     private readonly StoredBlockSlots _storedBlockSlots = new(store, slotClock, logManager.GetClassLogger<GossipRules>(), "beacon gossip stored block slots");
 
     /// <summary>Decodes an SSZ message.</summary>
-    public static T Decode<T>(byte[] payload) where T : ISszCodec<T>
+    public static T Decode<T>(ReadOnlySpan<byte> payload) where T : ISszCodec<T>
     {
         T.Decode(payload, out T value);
         return value;
@@ -46,6 +46,23 @@ public sealed class GossipRules(SlotClock slotClock, ILogManager logManager, Bea
         }
 
         return slotClock.MillisecondsToNextSlot <= GossipRouter.MaximumGossipClockDisparityMs ? null : GossipCheck.DeferTo(slot);
+    }
+
+    /// <summary>
+    /// Why <paramref name="slot"/> fails altair p2p <c>is_current_slot</c>, start(slot) - MAXIMUM_GOSSIP_CLOCK_DISPARITY &lt;= now &lt;=
+    /// start(slot + 1) + MAXIMUM_GOSSIP_CLOCK_DISPARITY: <see cref="GossipDropReason.FutureSlot"/> or <see cref="GossipDropReason.StaleSlot"/>;
+    /// <c>null</c> when it is current.
+    /// </summary>
+    public static GossipDropReason? CurrentSlotRefusal(SlotClock slotClock, ulong slot)
+    {
+        long now = slotClock.UnixMilliseconds;
+        // Checked before any slot-start time, which a wire slot near ulong.MaxValue would overflow.
+        if (slot > slotClock.CurrentSlot + 1 || now + GossipRouter.MaximumGossipClockDisparityMs < slotClock.SlotStartMilliseconds(slot))
+        {
+            return GossipDropReason.FutureSlot;
+        }
+
+        return now > slotClock.SlotStartMilliseconds(slot + 1) + GossipRouter.MaximumGossipClockDisparityMs ? GossipDropReason.StaleSlot : null;
     }
 
     /// <summary>Whether the block a vote names is held: <c>null</c> when it is, an IGNORE when it is unknown and a REJECT when it failed validation.</summary>

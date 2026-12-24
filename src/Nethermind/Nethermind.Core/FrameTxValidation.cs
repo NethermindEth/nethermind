@@ -17,6 +17,9 @@ public static class FrameTxValidation
 {
     public const string MissingFrames = "frame transaction must contain between 1 and 64 frames";
     public const string MissingSender = "frame transaction sender must be set";
+    public const string FeeTooHigh = "frame transaction max_fee and max_priority_fee_per_gas must be less than 2^128";
+    /// <summary>The largest <c>max_fee</c> and <c>max_priority_fee_per_gas</c> a frame transaction may name.</summary>
+    public static readonly UInt256 MaxAllowedFee = new(ulong.MaxValue, ulong.MaxValue);
     public const string InvalidMode = "frame mode must be DEFAULT, VERIFY, SENDER, ASSERT, or PROOF";
     public const string AssertFrameNotTrailing = "ASSERT frames must form a trailing suffix of the frame list";
     public const string AssertFrameNotEnabled = "ASSERT frames are not enabled";
@@ -42,7 +45,7 @@ public static class FrameTxValidation
     public const string MultipleExpiryFrames = "at most one expiry verifier frame is allowed";
     public const string ProofFrameNotLeading = "PROOF frames must precede every other frame";
     public const string ProofFrameWithStateGas = "PROOF frames must have a zero state gas limit";
-    public const string ProofFrameWithoutClaim = "PROOF frame data must start with a 64-byte claim";
+    public const string ProofFrameWithoutClaim = "PROOF frame data must start with a claim whose key and msg lengths are 32 to 64";
     public const string ProofFrameZeroKey = "PROOF frame key must not be zero";
 
     /// <summary>The claim of a proof frame does not hold, which invalidates the transaction.</summary>
@@ -85,6 +88,12 @@ public static class FrameTxValidation
         if (transaction.SenderAddress is null)
         {
             error = MissingSender;
+            return false;
+        }
+
+        if (!IsBelow2To128(transaction.MaxFee) || !IsBelow2To128(transaction.MaxPriorityFeePerGas))
+        {
+            error = FeeTooHigh;
             return false;
         }
 
@@ -219,6 +228,8 @@ public static class FrameTxValidation
         // are enforced by FrameTxFieldsTxValidator rather than in this stateless check.
         return true;
 
+        static bool IsBelow2To128(in UInt256 value) => value <= MaxAllowedFee;
+
         static bool BelongsToAtomicBatch(TxFrame[] frames, int i) =>
             (frames[i].Flags & FrameFlags.AtomicBatch) != 0
             || (i > 0 && (frames[i - 1].Flags & FrameFlags.AtomicBatch) != 0);
@@ -231,7 +242,7 @@ public static class FrameTxValidation
         error = index > 0 && !frames[index - 1].IsProof ? ProofFrameNotLeading
             : frame.Flags != 0 ? InvalidFlags
             : frame.StateGasLimit != 0 ? ProofFrameWithStateGas
-            : frame.Data.Length < TxFrame.ClaimLength ? ProofFrameWithoutClaim
+            : !frame.HasClaim ? ProofFrameWithoutClaim
             : frame.GetProofKey().IndexOfAnyExcept((byte)0) < 0 ? ProofFrameZeroKey
             : null;
         return error is null;
@@ -688,7 +699,7 @@ public static class FrameTxValidation
             // A proof is elided from the canonical signature hash, which commits to its length alone, so it is priced
             // as if every byte were non-zero.
             tokens += frame.IsProof
-                ? CountCalldataTokens(frame.Data.Span[..Math.Min(frame.Data.Length, TxFrame.ClaimLength)], spec)
+                ? CountCalldataTokens(frame.GetClaim(), spec)
                   + (ulong)frame.Proof.Length * spec.GasCosts.TxDataNonZeroMultiplier
                 : CountCalldataTokens(frame.Data.Span, spec);
             contentBytes += (ulong)frame.EncodedLength;

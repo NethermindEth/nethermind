@@ -48,7 +48,10 @@ public class MovedPrecompileCodeInfoRepository(ICodeInfoRepository codeInfoRepos
             return codeInfo;
         }
 
-        return codeInfoRepository.GetCachedCodeInfo(codeSource, followDelegation, vmSpec, out delegationAddress);
+        CodeInfo innerCodeInfo = codeInfoRepository.GetCachedCodeInfo(codeSource, followDelegation: false, vmSpec, out delegationAddress);
+        return followDelegation && delegationAddress is not null
+            ? GetDelegatedCodeInfo(delegationAddress, vmSpec)
+            : innerCodeInfo;
     }
 
     public IPrecompile? GetPrecompile(Address codeSource, IReleaseSpec vmSpec) =>

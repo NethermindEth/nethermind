@@ -39,8 +39,8 @@ public class NetworkStorageTests
     [TearDown]
     public void TearDown() => _tempDir.Dispose();
 
-    private TempPath _tempDir;
-    private INetworkStorage _storage;
+    private TempPath _tempDir = null!;
+    private INetworkStorage _storage = null!;
 
     [Test]
     public void Can_store_discovery_nodes()
@@ -72,11 +72,11 @@ public class NetworkStorageTests
         persistedNodes = _storage.GetPersistedNodes();
         foreach (Node manager in nodes)
         {
-            NetworkNode persistedNode = persistedNodes.FirstOrDefault(x => x.NodeId.Equals(manager.Id));
+            NetworkNode? persistedNode = persistedNodes.FirstOrDefault(x => x.NodeId.Equals(manager.Id));
             Assert.That(persistedNode, Is.Not.Null);
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(persistedNode.Port, Is.EqualTo(manager.Port));
+                Assert.That(persistedNode!.Port, Is.EqualTo(manager.Port));
                 Assert.That(persistedNode.Host, Is.EqualTo(manager.Host));
                 Assert.That(persistedNode.Reputation, Is.EqualTo(nodeStatsManager.GetOrAdd(manager).CurrentNodeReputation()));
             }
@@ -89,18 +89,18 @@ public class NetworkStorageTests
         persistedNodes = _storage.GetPersistedNodes();
         foreach (Node manager in nodes.Take(1))
         {
-            NetworkNode persistedNode = persistedNodes.FirstOrDefault(x => x.NodeId.Equals(manager.Id));
+            NetworkNode? persistedNode = persistedNodes.FirstOrDefault(x => x.NodeId.Equals(manager.Id));
             Assert.That(persistedNode, Is.Null);
         }
 
         utcNow = DateTime.UtcNow;
         foreach (Node manager in nodes.Skip(1))
         {
-            NetworkNode persistedNode = persistedNodes.FirstOrDefault(x => x.NodeId.Equals(manager.Id));
+            NetworkNode? persistedNode = persistedNodes.FirstOrDefault(x => x.NodeId.Equals(manager.Id));
             Assert.That(persistedNode, Is.Not.Null);
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(persistedNode.Port, Is.EqualTo(manager.Port));
+                Assert.That(persistedNode!.Port, Is.EqualTo(manager.Port));
                 Assert.That(persistedNode.Host, Is.EqualTo(manager.Host));
                 Assert.That(persistedNode.Reputation, Is.EqualTo(nodeStatsManager.GetOrAdd(manager).CurrentNodeReputation(utcNow)));
             }
@@ -131,11 +131,11 @@ public class NetworkStorageTests
         persistedPeers = _storage.GetPersistedNodes();
         foreach (NetworkNode peer in peers)
         {
-            NetworkNode persistedNode = persistedPeers.FirstOrDefault(x => x.NodeId.Equals(peer.NodeId));
+            NetworkNode? persistedNode = persistedPeers.FirstOrDefault(x => x.NodeId.Equals(peer.NodeId));
             Assert.That(persistedNode, Is.Not.Null);
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(persistedNode.Port, Is.EqualTo(peer.Port));
+                Assert.That(persistedNode!.Port, Is.EqualTo(peer.Port));
                 Assert.That(persistedNode.Host, Is.EqualTo(peer.Host));
                 Assert.That(persistedNode.Reputation, Is.EqualTo(peer.Reputation));
             }
@@ -148,17 +148,17 @@ public class NetworkStorageTests
         persistedPeers = _storage.GetPersistedNodes();
         foreach (NetworkNode peer in peers.Take(1))
         {
-            NetworkNode persistedNode = persistedPeers.FirstOrDefault(x => x.NodeId.Equals(peer.NodeId));
+            NetworkNode? persistedNode = persistedPeers.FirstOrDefault(x => x.NodeId.Equals(peer.NodeId));
             Assert.That(persistedNode, Is.Null);
         }
 
         foreach (NetworkNode peer in peers.Skip(1))
         {
-            NetworkNode persistedNode = persistedPeers.FirstOrDefault(x => x.NodeId.Equals(peer.NodeId));
+            NetworkNode? persistedNode = persistedPeers.FirstOrDefault(x => x.NodeId.Equals(peer.NodeId));
             Assert.That(persistedNode, Is.Not.Null);
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(persistedNode.Port, Is.EqualTo(peer.Port));
+                Assert.That(persistedNode!.Port, Is.EqualTo(peer.Port));
                 Assert.That(persistedNode.Host, Is.EqualTo(peer.Host));
                 Assert.That(persistedNode.Reputation, Is.EqualTo(peer.Reputation));
             }
@@ -246,9 +246,9 @@ public class NetworkStorageTests
         NetworkNode[] nodes = storage.GetPersistedNodes();
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(nodes, Has.Some.Matches<NetworkNode>(node => node.NodeId.Equals(persistedNode.NodeId)));
-            Assert.That(nodes, Has.Some.Matches<NetworkNode>(node => node.NodeId.Equals(pendingNode.NodeId)));
-            Assert.That(nodes, Has.None.Matches<NetworkNode>(node => node.NodeId.Equals(discardedNode.NodeId)));
+            Assert.That(nodes, Has.Some.Matches<NetworkNode>(node => node!.NodeId.Equals(persistedNode.NodeId)));
+            Assert.That(nodes, Has.Some.Matches<NetworkNode>(node => node!.NodeId.Equals(pendingNode.NodeId)));
+            Assert.That(nodes, Has.None.Matches<NetworkNode>(node => node!.NodeId.Equals(discardedNode.NodeId)));
         }
     }
 

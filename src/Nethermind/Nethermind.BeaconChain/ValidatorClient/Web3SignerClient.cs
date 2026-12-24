@@ -26,7 +26,8 @@ namespace Nethermind.BeaconChain.ValidatorClient;
 /// A slashing-protection refusal (412) or an unknown key (404) is a refused <see cref="ValidatorSignerException"/>; any other
 /// failure, including a request still running at its deadline, is not. An attestation, a sync committee message, a block or a randao reveal is due at
 /// <see cref="SigningDueBps"/> of its slot (a randao reveal of the slot it is asked for in), a selection proof at the aggregation deadline of the slot it is asked for in, as the slot loop
-/// waits on it, and an aggregate, a sync committee selection proof or a contribution by the end of its slot.
+/// waits on it, a sync committee selection proof at the contribution deadline of its slot, as the contributions wait on it, and an
+/// aggregate or a contribution by the end of its slot.
 /// </remarks>
 public sealed class Web3SignerClient(IValidatorClientConfig config, BeaconChainSpec spec, SlotClock slotClock) : IValidatorSigner, IDisposable
 {
@@ -36,8 +37,9 @@ public sealed class Web3SignerClient(IValidatorClientConfig config, BeaconChainS
     /// </summary>
     private const ulong SigningDueBps = 5_000;
 
-    private readonly long _signingDueMilliseconds = (long)(spec.SecondsPerSlot * 1000 * SigningDueBps / Presets.BasisPoints);
-    private readonly long _aggregateDueMilliseconds = (long)(spec.SecondsPerSlot * 1000 * GloasTiming.AggregateDueBps / Presets.BasisPoints);
+    private readonly long _signingDueMilliseconds = (long)spec.GetSlotComponentMilliseconds(SigningDueBps);
+    private readonly long _aggregateDueMilliseconds = (long)spec.GetSlotComponentMilliseconds(GloasTiming.AggregateDueBps);
+    private readonly long _contributionDueMilliseconds = (long)spec.GetSlotComponentMilliseconds(GloasTiming.ContributionDueBps);
     private readonly string _signUrl = SignUrl(config.RemoteSignerUrl);
     private readonly string _genesisValidatorsRoot = spec.GenesisValidatorsRoot.ToString();
 
@@ -87,7 +89,7 @@ public sealed class Web3SignerClient(IValidatorClientConfig config, BeaconChainS
                 SszRoots.HashTreeRoot(new SyncAggregatorSelectionData { Slot = slot, SubcommitteeIndex = subcommitteeIndex }))
             with
         { SyncAggregatorSelectionData = new SyncAggregatorSelectionDataDto(slot.ToString(), subcommitteeIndex.ToString()) },
-            $"the sync committee selection proof of {publicKey} for slot {slot} and subcommittee {subcommitteeIndex}", slotClock.SlotStartMilliseconds(slot + 1), cancellationToken);
+            $"the sync committee selection proof of {publicKey} for slot {slot} and subcommittee {subcommitteeIndex}", slotClock.SlotStartMilliseconds(slot) + _contributionDueMilliseconds, cancellationToken);
 
     /// <inheritdoc/>
     public ValueTask<BlsSignature> SignContributionAndProof(BlsPublicKey publicKey, ContributionAndProof contributionAndProof, CancellationToken cancellationToken)

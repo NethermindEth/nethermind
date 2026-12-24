@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Immutable;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -186,7 +187,7 @@ public class ForkAlgorithmGeneratorTests
     [Test]
     public void Invalid_template_reports_syntax_errors() =>
         Assert.That(Run(new Template("BlockProcessing.forks.cs", "class { }")).Diagnostics,
-            Has.Some.Matches<Diagnostic>(static diagnostic => diagnostic.Severity == DiagnosticSeverity.Error));
+            Has.Some.Matches<Diagnostic>(static diagnostic => diagnostic!.Severity == DiagnosticSeverity.Error));
 
     [TestCase(null, "is not set")]
     [TestCase(" ", "is not set")]
@@ -194,7 +195,7 @@ public class ForkAlgorithmGeneratorTests
     [TestCase(" , ", "lists no fork")]
     [TestCase("Fulu,Gloas,Gloas", "lists 'Gloas' more than once")]
     [TestCase("Fulu,Gloas,gloas", "lists 'Gloas' more than once")]
-    public void Unusable_fork_list_is_reported_and_generates_nothing(string forks, string problem)
+    public void Unusable_fork_list_is_reported_and_generates_nothing(string? forks, string problem)
     {
         GeneratorDriverRunResult result = Run(new Template("BlockProcessing.forks.cs", "public static partial class BlockProcessing { }"), forks);
         GeneratorRunResult run = result.Results.Single();
@@ -208,7 +209,7 @@ public class ForkAlgorithmGeneratorTests
 
     private const string DefaultForks = "Fulu,Gloas";
 
-    private static GeneratorDriverRunResult Run(AdditionalText template, string forks = DefaultForks)
+    private static GeneratorDriverRunResult Run(AdditionalText template, string? forks = DefaultForks)
     {
         CSharpCompilation compilation = CSharpCompilation.Create("ForkGeneratorTests");
         GeneratorDriver driver = CSharpGeneratorDriver.Create(
@@ -223,9 +224,9 @@ public class ForkAlgorithmGeneratorTests
         public override AnalyzerConfigOptions GetOptions(SyntaxTree tree) => new Options(null);
         public override AnalyzerConfigOptions GetOptions(AdditionalText textFile) => new Options(null);
 
-        private sealed class Options(string forks) : AnalyzerConfigOptions
+        private sealed class Options(string? forks) : AnalyzerConfigOptions
         {
-            public override bool TryGetValue(string key, out string value)
+            public override bool TryGetValue(string key, [NotNullWhen(true)] out string? value)
             {
                 value = key == "build_property.BeaconForkTemplates" ? forks : null;
                 return value is not null;

@@ -13,7 +13,7 @@ public sealed class SyncCommitteeMessageHandler(SyncCommitteeValidator validator
     // Fixed-size SSZ: slot (8), beacon_block_root (32), validator_index (8) and the BLS signature (96).
     public int MaxSize => 144;
 
-    public SyncCommitteeMessage Decode(byte[] payload, string topic) => GossipRules.Decode<SyncCommitteeMessage>(payload);
+    public SyncCommitteeMessage Decode(ReadOnlySpan<byte> payload, string topic) => GossipRules.Decode<SyncCommitteeMessage>(payload);
 
     public GossipCheck? Check(SyncCommitteeMessage message, PeerId? source) => validator.CheckMessage(message, subnet).ToGossipCheck();
 

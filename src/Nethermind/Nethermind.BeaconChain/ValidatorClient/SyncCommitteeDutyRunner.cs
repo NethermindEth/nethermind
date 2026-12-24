@@ -48,8 +48,8 @@ public sealed class SyncCommitteeDutyRunner(
 
     private readonly ILogger _logger = logManager.GetClassLogger<SyncCommitteeDutyRunner>();
     private readonly ValidatorIndexLookup _validators = new(config, node, logManager.GetClassLogger<SyncCommitteeDutyRunner>());
-    private readonly long _syncMessageDueMilliseconds = (long)(spec.SecondsPerSlot * 1000 * GloasTiming.SyncMessageDueBps / Presets.BasisPoints);
-    private readonly long _contributionDueMilliseconds = (long)(spec.SecondsPerSlot * 1000 * GloasTiming.ContributionDueBps / Presets.BasisPoints);
+    private readonly long _syncMessageDueMilliseconds = (long)spec.GetSlotComponentMilliseconds(GloasTiming.SyncMessageDueBps);
+    private readonly long _contributionDueMilliseconds = (long)spec.GetSlotComponentMilliseconds(GloasTiming.ContributionDueBps);
     private readonly CancellationTokenSource _stopping = new();
     private readonly Dictionary<ulong, IReadOnlyList<SyncDuty>> _dutiesByPeriod = [];
     private ulong? _preparedEpoch;
@@ -96,11 +96,12 @@ public sealed class SyncCommitteeDutyRunner(
                 IReadOnlyList<SyncDuty> duties = DutiesAt(slot);
                 if (duties.Count == 0) continue;
 
-                Task<Hash256?> signingMessages = SignMessagesAsync(slot, duties, cancellationToken);
+                if (await HeadRootToSignAsync(slot, duties.Count, cancellationToken) is not { } headRoot) continue;
+                Task signingMessages = SignMessagesAsync(slot, headRoot, duties, cancellationToken);
                 Task<List<(SyncDuty Duty, ulong SubcommitteeIndex, BlsSignature SelectionProof)>> selecting = SelectAggregationsAsync(slot, duties, cancellationToken);
                 await Task.WhenAll(signingMessages, selecting);
                 await WaitUntil(slotClock.SlotStartMilliseconds(slot) + _contributionDueMilliseconds, cancellationToken);
-                await ContributeAsync(slot, await signingMessages, await selecting, cancellationToken);
+                await ContributeAsync(slot, headRoot, await selecting, cancellationToken);
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -173,21 +174,32 @@ public sealed class SyncCommitteeDutyRunner(
             ? duties
             : [];
 
-    /// <summary>Has every validator on duty sign the head block root and submits the messages in one call (altair/validator.md "Sync committee messages").</summary>
-    /// <returns>The block root signed, or <c>null</c> when it was not read.</returns>
-    private async Task<Hash256?> SignMessagesAsync(ulong slot, IReadOnlyList<SyncDuty> duties, CancellationToken cancellationToken)
+    /// <summary>Reads the head block root the validators on duty sign at <paramref name="slot"/>, unless the node refuses the slot's duties.</summary>
+    /// <returns>The head block root, or <c>null</c> when the slot's messages are skipped.</returns>
+    /// <remarks>
+    /// Read before any signing: an optimistic node must sign neither a sync committee message nor a selection proof
+    /// (bellatrix/optimistic-sync.md "Participating in sync committees").
+    /// </remarks>
+    private async Task<Hash256?> HeadRootToSignAsync(ulong slot, int dutyCount, CancellationToken cancellationToken)
     {
-        Hash256? blockRoot = null;
         try
         {
-            if (await ValidatorDuty.RefusalToPerform(node, slotClock, slot, cancellationToken) is { } refusal)
-            {
-                SkipMessages(refusal.Reason, duties.Count, refusal.Detail);
-                return null;
-            }
+            if (await ValidatorDuty.RefusalToPerform(node, slotClock, slot, cancellationToken) is not { } refusal) return await node.GetHeadBlockRoot(cancellationToken);
+            SkipMessages(refusal.Reason, dutyCount, refusal.Detail);
+        }
+        catch (Exception e) when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            SkipMessages(e is BeaconNodeApiException nodeRefusal ? nodeRefusal.Error.ToString() : "Failed", dutyCount, e.Message);
+        }
 
-            Hash256 headRoot = await node.GetHeadBlockRoot(cancellationToken);
-            blockRoot = headRoot;
+        return null;
+    }
+
+    /// <summary>Has every validator on duty sign <paramref name="headRoot"/> and submits the messages in one call (altair/validator.md "Sync committee messages").</summary>
+    private async Task SignMessagesAsync(ulong slot, Hash256 headRoot, IReadOnlyList<SyncDuty> duties, CancellationToken cancellationToken)
+    {
+        try
+        {
             Task<BlsSignature?>[] signing = new Task<BlsSignature?>[duties.Count];
             for (int i = 0; i < signing.Length; i++)
             {
@@ -203,20 +215,18 @@ public sealed class SyncCommitteeDutyRunner(
                     messages.Add(new SyncCommitteeMessage { Slot = slot, BeaconBlockRoot = headRoot, ValidatorIndex = duties[i].ValidatorIndex, Signature = signature });
             }
 
-            if (messages.Count == 0) return headRoot;
+            if (messages.Count == 0) return;
             IReadOnlyList<SubmissionFailure> failures = await syncCommitteeApi.SubmitSyncCommitteeMessages(messages, cancellationToken);
             foreach (SubmissionFailure failure in failures)
                 SkipMessages("RefusedOnSubmit", 1, $"the node refused the sync committee message of validator {messages[failure.Index].ValidatorIndex}: {failure.Message}");
 
             Interlocked.Add(ref Metrics.ValidatorSyncCommitteeMessagesSubmittedCount, (ulong)(messages.Count - failures.Count));
             if (_logger.IsInfo) _logger.Info($"Submitted {messages.Count - failures.Count} sync committee messages for slot {slot}");
-            return headRoot;
         }
         catch (Exception e) when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             SkipMessages(e is BeaconNodeApiException nodeRefusal ? nodeRefusal.Error.ToString() : "Failed", duties.Count, e.Message);
             if (e is not BeaconNodeApiException && _logger.IsError) _logger.Error($"Sync committee messages of slot {slot} failed unexpectedly.", e);
-            return blockRoot;
         }
     }
 
@@ -257,17 +267,12 @@ public sealed class SyncCommitteeDutyRunner(
 
     /// <summary>
     /// Has the validator of each of <paramref name="aggregations"/> sign the node's contribution of the subcommittee for
-    /// <paramref name="blockRoot"/>, and submits them in one call (altair/validator.md "Sync committee contributions").
+    /// <paramref name="blockRoot"/>, and submits each once signed (altair/validator.md "Sync committee contributions").
     /// </summary>
-    /// <param name="blockRoot">The block root the messages of the slot signed, or <c>null</c> when it was not read, which leaves nothing to aggregate.</param>
-    private async Task ContributeAsync(ulong slot, Hash256? blockRoot, List<(SyncDuty Duty, ulong SubcommitteeIndex, BlsSignature SelectionProof)> aggregations, CancellationToken cancellationToken)
+    /// <param name="blockRoot">The block root the messages of the slot signed.</param>
+    private async Task ContributeAsync(ulong slot, Hash256 blockRoot, List<(SyncDuty Duty, ulong SubcommitteeIndex, BlsSignature SelectionProof)> aggregations, CancellationToken cancellationToken)
     {
         if (aggregations.Count == 0) return;
-        if (blockRoot is null)
-        {
-            SkipContributions("NoBlockRoot", aggregations.Count, $"slot {slot} has no block root to aggregate the messages of");
-            return;
-        }
 
         try
         {
@@ -289,33 +294,43 @@ public sealed class SyncCommitteeDutyRunner(
                     signing.Add((duty, new ContributionAndProof { AggregatorIndex = duty.ValidatorIndex, Contribution = contribution, SelectionProof = selectionProof }));
             }
 
-            Task<BlsSignature?>[] signingTasks = new Task<BlsSignature?>[signing.Count];
-            for (int i = 0; i < signingTasks.Length; i++)
-            {
-                (SyncDuty duty, ContributionAndProof contributionAndProof) = signing[i];
-                signingTasks[i] = ValidatorDuty.SignAsync(() => signer.SignContributionAndProof(duty.PublicKey, contributionAndProof, cancellationToken), SkipContributions, cancellationToken);
-            }
+            Task<bool>[] submitting = new Task<bool>[signing.Count];
+            for (int i = 0; i < submitting.Length; i++)
+                submitting[i] = SignAndSubmitAsync(slot, signing[i].Duty, signing[i].ContributionAndProof, cancellationToken);
 
-            BlsSignature?[] signatures = await Task.WhenAll(signingTasks);
-            List<SignedContributionAndProof> signed = [];
-            for (int i = 0; i < signatures.Length; i++)
-            {
-                if (signatures[i] is { } signature) signed.Add(new SignedContributionAndProof { Message = signing[i].ContributionAndProof, Signature = signature });
-            }
-
-            if (signed.Count == 0) return;
-            IReadOnlyList<SubmissionFailure> failures = await syncCommitteeApi.SubmitContributionAndProofs(signed, cancellationToken);
-            foreach (SubmissionFailure failure in failures)
-                SkipContributions("RefusedOnSubmit", 1, $"the node refused the contribution of validator {signed[failure.Index].Message!.AggregatorIndex}: {failure.Message}");
-
-            Interlocked.Add(ref Metrics.ValidatorSyncCommitteeContributionsSubmittedCount, (ulong)(signed.Count - failures.Count));
-            if (_logger.IsInfo) _logger.Info($"Submitted {signed.Count - failures.Count} sync committee contributions for slot {slot}");
+            int submitted = (await Task.WhenAll(submitting)).Count(static accepted => accepted);
+            if (submitted == 0) return;
+            Interlocked.Add(ref Metrics.ValidatorSyncCommitteeContributionsSubmittedCount, (ulong)submitted);
+            if (_logger.IsInfo) _logger.Info($"Submitted {submitted} sync committee contributions for slot {slot}");
         }
         catch (Exception e) when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             SkipContributions(e is BeaconNodeApiException nodeRefusal ? nodeRefusal.Error.ToString() : "Failed", aggregations.Count, e.Message);
             if (e is not BeaconNodeApiException && _logger.IsError) _logger.Error($"Sync committee contributions of slot {slot} failed unexpectedly.", e);
         }
+    }
+
+    /// <summary>Has the aggregator sign <paramref name="contributionAndProof"/> and submits it as soon as it is signed.</summary>
+    /// <returns>Whether the node took the contribution.</returns>
+    /// <remarks>Each is submitted on its own, so a stalled signing request delays no other aggregator's contribution.</remarks>
+    private async Task<bool> SignAndSubmitAsync(ulong slot, SyncDuty duty, ContributionAndProof contributionAndProof, CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (await ValidatorDuty.SignAsync(() => signer.SignContributionAndProof(duty.PublicKey, contributionAndProof, cancellationToken), SkipContributions, cancellationToken) is not { } signature)
+                return false;
+
+            IReadOnlyList<SubmissionFailure> failures = await syncCommitteeApi.SubmitContributionAndProofs([new SignedContributionAndProof { Message = contributionAndProof, Signature = signature }], cancellationToken);
+            if (failures.Count == 0) return true;
+            SkipContributions("RefusedOnSubmit", 1, $"the node refused the contribution of validator {duty.ValidatorIndex}: {failures[0].Message}");
+        }
+        catch (Exception e) when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            SkipContributions(e is BeaconNodeApiException nodeRefusal ? nodeRefusal.Error.ToString() : "Failed", 1, e.Message);
+            if (e is not BeaconNodeApiException && _logger.IsError) _logger.Error($"The sync committee contribution of validator {duty.ValidatorIndex} at slot {slot} failed unexpectedly.", e);
+        }
+
+        return false;
     }
 
     private async Task<SyncCommitteeContribution?> GetContributionAsync(ulong slot, ulong subcommitteeIndex, Hash256 blockRoot, CancellationToken cancellationToken)

@@ -19,7 +19,7 @@ public interface IGossipMessageHandler<T> where T : class
     /// <summary>Decodes the SSZ <paramref name="payload"/> that arrived on the topic <paramref name="topic"/>.</summary>
     /// <param name="topic">The topic name, without its fork digest, such as <c>beacon_attestation_5</c>.</param>
     /// <exception cref="Exception">The payload is not a valid message; the router rejects it.</exception>
-    T Decode(byte[] payload, string topic);
+    T Decode(ReadOnlySpan<byte> payload, string topic);
 
     /// <summary>Checks <paramref name="message"/>.</summary>
     /// <param name="source">The authenticated delivering peer, or <see langword="null"/> for a local call.</param>

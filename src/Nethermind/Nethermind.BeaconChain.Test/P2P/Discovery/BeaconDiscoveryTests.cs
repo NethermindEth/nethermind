@@ -281,7 +281,11 @@ public class BeaconDiscoveryTests
 
         using CancellationTokenSource stopCandidates = CancellationTokenSource.CreateLinkedTokenSource(token);
         await using IAsyncEnumerator<BeaconPeerCandidate> candidates = discovery.DiscoverPeers(stopCandidates.Token).GetAsyncEnumerator(stopCandidates.Token);
+        // Configured bootnodes are dial candidates without liveness proof; only saved hints must wait for live admission.
+        string bootnodePeerId = BeaconDiscovery.DerivePeerId(bootnode.Enr!.GetObj<CompressedPublicKey>(EnrContentKey.SecP256k1)!);
         Task<bool> nextCandidate = candidates.MoveNextAsync().AsTask();
+        while (nextCandidate is { IsCompletedSuccessfully: true, Result: true } && candidates.Current.PeerId == bootnodePeerId)
+            nextCandidate = candidates.MoveNextAsync().AsTask();
         bool offeredWithoutLiveAdmission = nextCandidate.IsCompleted;
         await stopCandidates.CancelAsync();
         try { await nextCandidate; }
@@ -812,9 +816,9 @@ public class BeaconDiscoveryTests
     [Test]
     public void Local_enr_advertises_the_zero_nfd_default_once_nothing_is_scheduled()
     {
-        EnrForkId forkId = EnrForkId.Compute(BeaconChainSpec.Mainnet, 419072ul);
+        EnrForkId forkId = EnrForkId.Compute(BeaconChainSpec.Mainnet, 505600ul);
         BeaconNodeRecordProvider provider = new(TestItem.PrivateKeyA, PublicIp, tcpPort: 9000, udpPort: 9001, forkId, custodyGroupCount: 4,
-            EnrForkId.NextForkDigest(BeaconChainSpec.Mainnet, 419072ul));
+            EnrForkId.NextForkDigest(BeaconChainSpec.Mainnet, 505600ul));
 
         Assert.That(provider.Current.GetObj<byte[]>("nfd"), Is.EqualTo(NfdEntry.NoneScheduled));
 
@@ -876,7 +880,8 @@ public class BeaconDiscoveryTests
     [TestCase(364032ul, "0x06000000", 411392ul)] // electra: next is fulu; BPO schedule not yet in effect
     [TestCase(411392ul, "0x06000000", 412672ul)] // fulu: next digest change is BPO1, version stays fulu
     [TestCase(412672ul, "0x06000000", 419072ul)] // BPO1: next digest change is BPO2
-    [TestCase(419072ul, "0x06000000", ulong.MaxValue)] // beyond BPO2 nothing is scheduled
+    [TestCase(419072ul, "0x07000000", 505600ul)] // BPO2: next is gloas
+    [TestCase(505600ul, "0x07000000", ulong.MaxValue)] // beyond gloas nothing is scheduled
     [TestCase(272640ul, "0x90000075", 274176ul, true)]
     [TestCase(274176ul, "0x90000075", 275712ul, true)]
     [TestCase(275712ul, "0x90000076", 353024ul, true)]

@@ -35,9 +35,9 @@ public sealed class BeaconBlockGossipHandler(BeaconChainSpec spec, BeaconChainSt
 
     int IGossipMessageHandler<ForkedSignedBeaconBlock.OfGloas>.MaxSize => Eth2MessageId.MaxGossipSize;
 
-    ForkedSignedBeaconBlock.OfFulu IGossipMessageHandler<ForkedSignedBeaconBlock.OfFulu>.Decode(byte[] payload, string topic) => new(GossipRules.Decode<SignedBeaconBlock>(payload));
+    ForkedSignedBeaconBlock.OfFulu IGossipMessageHandler<ForkedSignedBeaconBlock.OfFulu>.Decode(ReadOnlySpan<byte> payload, string topic) => new(GossipRules.Decode<SignedBeaconBlock>(payload));
 
-    ForkedSignedBeaconBlock.OfGloas IGossipMessageHandler<ForkedSignedBeaconBlock.OfGloas>.Decode(byte[] payload, string topic) => new(GossipRules.Decode<SignedBeaconBlockGloas>(payload));
+    ForkedSignedBeaconBlock.OfGloas IGossipMessageHandler<ForkedSignedBeaconBlock.OfGloas>.Decode(ReadOnlySpan<byte> payload, string topic) => new(GossipRules.Decode<SignedBeaconBlockGloas>(payload));
 
     GossipCheck? IGossipMessageHandler<ForkedSignedBeaconBlock.OfFulu>.Check(ForkedSignedBeaconBlock.OfFulu block, PeerId? source) => ValidateBlock(block, gloasTopic: false);
 
@@ -73,19 +73,6 @@ public sealed class BeaconBlockGossipHandler(BeaconChainSpec spec, BeaconChainSt
         }
 
         BeaconBlockBodyGloas? gloasBody = block is ForkedSignedBeaconBlock.OfGloas { Block.Message.Body: { } gloas } ? gloas : null;
-        if (gloasBody is not null)
-        {
-            try
-            {
-                GloasBlockProcessing.VerifyBlockBodyOperationLimits(gloasBody);
-                GloasBlockProcessing.VerifyExecutionRequestsLimits(gloasBody.ParentExecutionRequests ?? new ExecutionRequestsGloas());
-            }
-            catch (BeaconStateException)
-            {
-                return Invalid(GossipDropReason.LimitExceeded);
-            }
-        }
-
         bool parentHeld = store.HasBlock(block.ParentRoot);
         if (!headers.CanRejectBlockFields(block))
         {
@@ -95,6 +82,12 @@ public sealed class BeaconBlockGossipHandler(BeaconChainSpec spec, BeaconChainSt
             return timing is null && block is ForkedSignedBeaconBlock.OfFulu { Block: { Message: { } uncheckedMessage } uncheckedSigned }
                 ? CheckHeader(uncheckedMessage, uncheckedSigned.Signature)
                 : timing;
+        }
+
+        // ethereum/consensus-specs gloas/p2p-interface.md (EIP-8560): "[REJECT] The block does not contain attester slashings".
+        if (gloasBody?.AttesterSlashings is { Length: > 0 } && spec.AttesterSlashingsDisabledAt(slot))
+        {
+            return Invalid(GossipDropReason.AttesterSlashingsDisabled);
         }
 
         if (parentHeld && rules.TryReadBlockSlot(block.ParentRoot, _parentSlotReads, out ulong parentSlot) && slot <= parentSlot)

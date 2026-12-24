@@ -167,7 +167,9 @@ public sealed class ExecutionPayloadEnvelopeImporter(
             return null;
         }
 
+        // [REJECT] the payload's block hash is computed correctly, so an envelope the engine would refuse is neither forwarded nor marked seen.
         return GloasBlockProcessing.PayloadMismatchWithState(state, signedEnvelope.Message.Payload!) is null
+            && PayloadConverter.ComputeExecutionBlockHash(signedEnvelope.Message) == signedEnvelope.Message.Payload!.BlockHash
             && HasSelfBuildProposerKey(signedEnvelope.Message, state) && GloasBlockProcessing.VerifyExecutionPayloadEnvelopeSignature(state, signedEnvelope, pubkeys);
     }
 

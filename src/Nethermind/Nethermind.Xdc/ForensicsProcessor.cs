@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2025 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Diagnostics.CodeAnalysis;
 using System;
 using Nethermind.Blockchain;
 using Nethermind.Core;
@@ -62,7 +63,7 @@ internal class ForensicsProcessor(IBlockTree blockTree, IEpochSwitchManager epoc
             return Task.CompletedTask;
         }
 
-        if (TryFindQCsInSameRound(highestCommittedQCs, incomingQuorumCerts, out QuorumCertificate sameRoundHCQC, out QuorumCertificate sameRoundQC))
+        if (TryFindQCsInSameRound(highestCommittedQCs, incomingQuorumCerts, out QuorumCertificate? sameRoundHCQC, out QuorumCertificate? sameRoundQC))
         {
             return SendForensicProof(sameRoundHCQC, sameRoundQC);
         }
@@ -118,29 +119,6 @@ internal class ForensicsProcessor(IBlockTree blockTree, IEpochSwitchManager epoc
         {
             _highestCommittedQcs = committedQCs;
         }
-        return Task.CompletedTask;
-    }
-
-    public Task DetectEquivocationInVotePool(Vote vote, IEnumerable<Vote> votePool)
-    {
-        if (!TryGetVoteSigner(vote, out Address signer))
-        {
-            return Task.CompletedTask;
-        }
-
-        foreach (Vote pooledVote in votePool)
-        {
-            if (!TryGetVoteSigner(pooledVote, out Address pooledSigner))
-            {
-                continue;
-            }
-
-            if (pooledSigner == signer)
-            {
-                return SendVoteEquivocationProof(vote, pooledVote, signer);
-            }
-        }
-
         return Task.CompletedTask;
     }
 
@@ -286,8 +264,8 @@ internal class ForensicsProcessor(IBlockTree blockTree, IEpochSwitchManager epoc
     internal bool TryFindQCsInSameRound(
         QuorumCertificate[] quorumCerts1,
         QuorumCertificate[] quorumCerts2,
-        out QuorumCertificate? first,
-        out QuorumCertificate? second)
+        [NotNullWhen(true)] out QuorumCertificate? first,
+        [NotNullWhen(true)] out QuorumCertificate? second)
     {
         for (int i = 0; i < quorumCerts1.Length; i++)
         {
@@ -390,7 +368,7 @@ internal class ForensicsProcessor(IBlockTree blockTree, IEpochSwitchManager epoc
         ValueHash256 signHash = VoteHash(signVote);
         for (int i = 0; i < signatures.Length; i++)
         {
-            Address signer = _ethereumEcdsa.RecoverAddress(signatures[i], in signHash);
+            Address signer = _ethereumEcdsa.RecoverAddress(signatures[i], in signHash)!;
             signerList.Add(signer.ToString());
         }
 
@@ -403,7 +381,7 @@ internal class ForensicsProcessor(IBlockTree blockTree, IEpochSwitchManager epoc
     private static string GenerateVoteEquivocationId(Address signer, ulong round1, ulong round2)
         => $"{signer}:{round1}:{round2}";
 
-    private bool TryGetVoteSigner(Vote vote, out Address signer)
+    private bool TryGetVoteSigner(Vote vote, [NotNullWhen(true)] out Address? signer)
     {
         if (vote.Signer is not null)
         {
@@ -418,7 +396,7 @@ internal class ForensicsProcessor(IBlockTree blockTree, IEpochSwitchManager epoc
         }
 
         ValueHash256 signHash = VoteHash(new Vote(vote.ProposedBlockInfo, vote.GapNumber));
-        signer = _ethereumEcdsa.RecoverAddress(vote.Signature, in signHash);
+        signer = _ethereumEcdsa.RecoverAddress(vote.Signature, in signHash)!;
         vote.Signer = signer;
         return true;
     }
@@ -502,14 +480,14 @@ internal class ForensicsProcessor(IBlockTree blockTree, IEpochSwitchManager epoc
             return Task.CompletedTask;
         }
 
-        if (TryGetVoteSigner(incomingVote, out Address signer))
+        if (TryGetVoteSigner(incomingVote, out Address? signer))
         {
             QuorumCertificate qc = highestCommittedQCs[NumberOfForensicsQcs - 1];
             Signature[] signatures = qc.Signatures ?? [];
             for (int i = 0; i < signatures.Length; i++)
             {
                 Vote voteFromQc = new(qc.ProposedBlockInfo, qc.GapNumber, signatures[i]);
-                if (!TryGetVoteSigner(voteFromQc, out Address signerFromQc))
+                if (!TryGetVoteSigner(voteFromQc, out Address? signerFromQc))
                 {
                     continue;
                 }

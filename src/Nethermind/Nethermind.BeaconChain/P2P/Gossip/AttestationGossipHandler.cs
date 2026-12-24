@@ -30,7 +30,7 @@ public sealed class AttestationGossipHandler(SingleAttestationValidator attestat
     public int MaxSize => SingleAttestationSize;
 
     /// <inheritdoc/>
-    public GossipAttestation Decode(byte[] payload, string topic)
+    public GossipAttestation Decode(ReadOnlySpan<byte> payload, string topic)
     {
         if (!GossipTopics.TryParseBeaconAttestationTopicName(topic, out ulong subnet))
             throw new ArgumentException($"Not an attestation subnet topic: {topic}", nameof(topic));

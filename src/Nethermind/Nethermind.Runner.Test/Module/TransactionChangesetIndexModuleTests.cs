@@ -174,7 +174,7 @@ public class TransactionChangesetIndexModuleTests
         BulkFillScopeProvider provider = new(session, container.Resolve<IResourcePool>(), config, LimboLogs.Instance);
         using ILifetimeScope scope = ProcessingTransactionIndexBulkFill.BuildReplayScope(container, provider, container.Resolve<IBlockValidationModule[]>());
         IBlockchainProcessor processor = scope.Resolve<IBlockchainProcessor>();
-        Block originalHead = tree.Head;
+        Block originalHead = tree.Head!;
         IReceiptStorage receipts = scope.Resolve<IReceiptStorage>();
         TransactionChangesetIndex index = new(history, config);
         Withdrawal withdrawal = new() { Address = TestItem.AddressA, AmountInGwei = 1 };
@@ -205,14 +205,14 @@ public class TransactionChangesetIndexModuleTests
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(tree.Insert(block, BlockTreeInsertBlockOptions.SaveHeader), Is.EqualTo(AddBlockResult.Added));
-                Assert.That(block.TotalDifficulty, Is.Not.Null);
+                Assert.That(tree.GetTotalDifficulty(block.Header), Is.Not.Null);
             }
             session.BeginBlock(block.Header);
             using TransactionChangesetIndex.BlockCapture capture = index.StartBlock(block.Number);
             Block isolated = block.WithReplacedHeader(block.Header.Clone());
             try
             {
-                Block processed = processor.Process(isolated, ProcessingTransactionIndexBulkFill.ReplayOptions, capture.Tracer);
+                Block? processed = processor.Process(isolated, ProcessingTransactionIndexBulkFill.ReplayOptions, capture.Tracer);
 #pragma warning disable NUnit2045 // Processing must succeed before committing the captured changes.
                 Assert.That(processed, Is.Not.Null);
 #pragma warning restore NUnit2045
@@ -222,7 +222,7 @@ public class TransactionChangesetIndexModuleTests
                 using (Assert.EnterMultipleScope())
                 {
                     Assert.That(tree.Head, Is.SameAs(originalHead), "bulk replay must not advance the main chain");
-                    Assert.That(receipts.HasBlock(processed.Number, processed.Hash!), Is.False, "bulk replay must not persist receipts");
+                    Assert.That(receipts.HasBlock(processed!.Number, processed.Hash!), Is.False, "bulk replay must not persist receipts");
                 }
             }
             finally
@@ -449,13 +449,13 @@ public class TransactionChangesetIndexModuleTests
             .Build();
         Block block = Build.A.Block.WithNumber(1).TestObject;
 
-        bool parallel = container.Resolve<ParallelTraceBudgets>().TryGetParallel(block.Header, out ParallelTraceBudget budget);
+        bool parallel = container.Resolve<ParallelTraceBudgets>().TryGetParallel(block.Header, out ParallelTraceBudget? budget);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(new JsonRpcConfig().TraceBlockParallelism, Is.EqualTo(4), "the default is four workers");
             Assert.That(parallel, Is.EqualTo(configured >= 2 && Environment.ProcessorCount >= 2), "zero or one traces an access list block sequentially");
-            if (parallel) Assert.That(budget.Degree, Is.EqualTo(Math.Min(configured, Environment.ProcessorCount)), "the degree is the configured setting");
+            if (parallel) Assert.That(budget!.Degree, Is.EqualTo(Math.Min(configured, Environment.ProcessorCount)), "the degree is the configured setting");
             Assert.That(container.Resolve<ParallelTraceBudgets>().AllowsParallelTracing, Is.EqualTo(parallel), "with no changeset seeds, only access list blocks can start a parallel tracer");
         }
     }
@@ -478,12 +478,12 @@ public class TransactionChangesetIndexModuleTests
             .Build();
         Block block = Build.A.Block.WithNumber(1).TestObject;
 
-        bool parallel = container.Resolve<ParallelTraceBudgets>().TryGetParallel(block.Header, out ParallelTraceBudget budget);
+        bool parallel = container.Resolve<ParallelTraceBudgets>().TryGetParallel(block.Header, out ParallelTraceBudget? budget);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(parallel, Is.EqualTo(expected), "a block without an access list is traced in parallel only on changeset seeds, on the budget the trace block setting sizes");
-            if (parallel) Assert.That(budget.Degree, Is.EqualTo(configured), "the degree is the configured setting");
+            if (parallel) Assert.That(budget!.Degree, Is.EqualTo(configured), "the degree is the configured setting");
             Assert.That(container.Resolve<ParallelTraceBudgets>().AllowsParallelTracing, Is.EqualTo(expected), "the parallel tracer is built only when a seed this chain can take allows two workers");
         }
     }
@@ -498,8 +498,8 @@ public class TransactionChangesetIndexModuleTests
         ParallelTraceBudgets budgets = container.Resolve<ParallelTraceBudgets>();
         bool expected = Environment.ProcessorCount >= 2;
 
-        bool changesetBlock = budgets.TryGetParallel(Build.A.BlockHeader.WithNumber(1).TestObject, out ParallelTraceBudget changesets);
-        bool accessListBlock = budgets.TryGetParallel(Build.A.BlockHeader.WithNumber(10).TestObject, out ParallelTraceBudget accessLists);
+        bool changesetBlock = budgets.TryGetParallel(Build.A.BlockHeader.WithNumber(1).TestObject, out ParallelTraceBudget? changesets);
+        bool accessListBlock = budgets.TryGetParallel(Build.A.BlockHeader.WithNumber(10).TestObject, out ParallelTraceBudget? accessLists);
 
         using (Assert.EnterMultipleScope())
         {
@@ -642,7 +642,7 @@ public class TransactionChangesetIndexModuleTests
     /// <summary>Keeps what a sync made durable and, on a crash, reopens the scratch with only that.</summary>
     private sealed class CrashableScratchFactory : IDbFactory
     {
-        private IScratchImage _live;
+        private IScratchImage _live = null!;
 
         public int Syncs => _live.Syncs;
         public void Persist() => _live.Persist();

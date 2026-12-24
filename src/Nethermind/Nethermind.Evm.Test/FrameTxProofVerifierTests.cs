@@ -16,6 +16,7 @@ using Nethermind.Evm.State;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
 using Nethermind.Logging;
+using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
 using NUnit.Framework;
@@ -32,7 +33,7 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
     private static readonly ValueHash256 Message = Keccak.Compute("message").ValueHash256;
     private static readonly byte[] LeanPublicKey = Patterned(Eip8141Constants.LeanSphincsPublicKeySize, 0x80);
     private static readonly byte[] LeanSignature = Patterned(Eip8141Constants.LeanSphincsSignatureSize, 0);
-    private static readonly byte[] LeanMessage = [.. Message.Bytes, 0, 0, 0, 0];
+    private static readonly byte[] LeanMessage = Patterned(Eip8141Constants.LeanSphincsMessageSize, 0x40);
 
     private readonly FakeLeanSphincsVerifier _leanVerifier = new();
 
@@ -187,6 +188,27 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
         AssertDoesNotHold(FrameTxTestFrames.FrameTx(TestItem.AddressA, proof, FrameTxTestFrames.SelfVerify()));
     }
 
+    /// <summary>A protocol verifier gets the signature hash of that length for a <c>msg</c> of 32 or 40 zero bytes, and a zero
+    /// <c>msg</c> of any other length as is.</summary>
+    [Test]
+    public void VerifyProtocolVerifierClaims_ZeroMsg_ResolvesOnlyAt32Or40Bytes([Values(32, 33, 39, 40, 41, 64)] int msgLength)
+    {
+        Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA,
+            FrameTxTestFrames.Proof(Eip8141Constants.LeanSphincsVerifierAddress, TestItem.AddressA.Bytes, new byte[msgLength], [0xde, 0xad], TxGasLimit),
+            FrameTxTestFrames.SelfVerify());
+        byte[] expected = new byte[msgLength];
+        if (msgLength is 32 or 40) FrameTxSigHash.Compute(tx, expected);
+        MsgRecordingVerifier recording = new();
+
+        bool holds = FrameTxProofVerifier.VerifyProtocolVerifierClaims(tx, Spec, preempt: null, out _, out string? error, protocolVerifiers: _ => recording);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(holds, Is.True, error);
+            Assert.That(recording.Msg, Is.EqualTo(expected));
+        }
+    }
+
     /// <summary>A contract verifier's claim depends on state, so only execution can evaluate it.</summary>
     [Test]
     public void VerifyProtocolVerifierClaims_ContractVerifier_IsLeftToExecution()
@@ -308,28 +330,36 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
 
     private static IEnumerable<TestCaseData> InvalidInputs()
     {
+        const int h = TxFrame.ClaimHeaderLength;
         Address secp = Eip8141Constants.Secp256k1VerifierAddress;
         byte[] valid = Secp256k1Input();
         yield return Invalid(secp, "short", valid[..^1]);
         yield return Invalid(secp, "long", [.. valid, 0]);
         yield return Invalid(secp, "high s", Mutate(valid, input =>
         {
-            input[64] ^= 1;
-            (SecP256k1Curve.N - new UInt256(input.AsSpan(97, 32), isBigEndian: true)).ToBigEndian(input.AsSpan(97, 32));
+            input[h + 64] ^= 1;
+            (SecP256k1Curve.N - new UInt256(input.AsSpan(h + 97, 32), isBigEndian: true)).ToBigEndian(input.AsSpan(h + 97, 32));
         }));
-        yield return Invalid(secp, "r zero", Mutate(valid, input => input.AsSpan(65, 32).Clear()));
-        yield return Invalid(secp, "v 2", Mutate(valid, input => input[64] = 2));
-        yield return Invalid(secp, "v 27", Mutate(valid, input => input[64] += 27));
-        yield return Invalid(secp, "wrong key", Mutate(valid, input => TestItem.AddressC.Bytes.CopyTo(input.AsSpan(12, Address.Size))));
-        yield return Invalid(secp, "wrong msg", Mutate(valid, input => input[63] ^= 1));
+        yield return Invalid(secp, "r zero", Mutate(valid, input => input.AsSpan(h + 65, 32).Clear()));
+        yield return Invalid(secp, "v 2", Mutate(valid, input => input[h + 64] = 2));
+        yield return Invalid(secp, "v 27", Mutate(valid, input => input[h + 64] += 27));
+        yield return Invalid(secp, "wrong key", Mutate(valid, input => TestItem.AddressC.Bytes.CopyTo(input.AsSpan(h + 12, Address.Size))));
+        yield return Invalid(secp, "wrong msg", Mutate(valid, input => input[h + 63] ^= 1));
+        yield return Invalid(secp, "key length 33", FrameTxTestFrames.ProofData([0, .. new byte[12], .. TestItem.AddressB.Bytes], Message.Bytes, valid[TxFrame.MinClaimLength..]));
+        yield return Invalid(secp, "msg length 40", FrameTxTestFrames.ProofData(TestItem.AddressB.Bytes, [.. Message.Bytes, .. new byte[8]], valid[TxFrame.MinClaimLength..]));
 
         Address lean = Eip8141Constants.LeanSphincsVerifierAddress;
         byte[] validLean = LeanInput();
+        const int leanMsg = h + Eip8141Constants.LeanSphincsPublicKeySize;
         yield return Invalid(lean, "short", validLean[..^1]);
         yield return Invalid(lean, "long", [.. validLean, 0]);
-        yield return Invalid(lean, "wrong msg", Mutate(validLean, input => input[63] ^= 1));
-        yield return Invalid(lean, "key not keccak(pk)", Mutate(validLean, input => input[31] ^= 1));
-        yield return Invalid(lean, "wrong pk", Mutate(validLean, input => input[64] ^= 1));
+        yield return Invalid(lean, "wrong msg", Mutate(validLean, input => input[leanMsg + 31] ^= 1));
+        yield return Invalid(lean, "wrong msg tail", Mutate(validLean, input => input[leanMsg + Eip8141Constants.LeanSphincsMessageSize - 1] ^= 1));
+        yield return Invalid(lean, "msg length 32", FrameTxTestFrames.ProofData(LeanPublicKey, LeanMessage[..Hash256.Size], LeanSignature));
+        yield return Invalid(lean, "msg length 41", FrameTxTestFrames.ProofData(LeanPublicKey, [.. LeanMessage, 0], LeanSignature));
+        yield return Invalid(lean, "wrong pk", Mutate(validLean, input => input[h] ^= 1));
+        yield return Invalid(lean, "key length 32", FrameTxTestFrames.ProofData(Keccak.Compute(LeanPublicKey).Bytes, LeanMessage, LeanSignature));
+        yield return Invalid(lean, "wrong signature", Mutate(validLean, input => input[leanMsg + Eip8141Constants.LeanSphincsMessageSize] ^= 1));
 
         static TestCaseData Invalid(Address verifier, string name, byte[] input) =>
             new TestCaseData(verifier, input).SetArgDisplayNames(verifier == Eip8141Constants.Secp256k1VerifierAddress ? "SECP256K1_VERIFIER"
@@ -357,7 +387,7 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
             FrameTxTestFrames.Secp256k1SignatureBytes(new Ecdsa().Sign(TestItem.PrivateKeyB, in Message)));
 
     private static byte[] LeanInput() =>
-        FrameTxTestFrames.ProofData(Keccak.Compute(LeanPublicKey).Bytes, Message.Bytes, [.. LeanPublicKey, .. LeanSignature]);
+        FrameTxTestFrames.ProofData(LeanPublicKey, LeanMessage, LeanSignature);
 
     private static byte[] Patterned(int length, byte first)
     {
@@ -392,6 +422,24 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
             Fault is null
                 ? publicKey.SequenceEqual(LeanPublicKey) && message.SequenceEqual(LeanMessage) && signature.SequenceEqual(LeanSignature)
                 : throw Fault;
+    }
+
+    /// <summary>Accepts every claim and keeps the resolved <c>msg</c> it was last given.</summary>
+    private sealed class MsgRecordingVerifier : IProtocolVerifier
+    {
+        public byte[]? Msg { get; private set; }
+
+        public ulong BaseGasCost(IReleaseSpec releaseSpec) => 0;
+
+        public ulong DataGasCost(ReadOnlyMemory<byte> inputData, IReleaseSpec releaseSpec) => 0;
+
+        public Result<byte[]> Run(ReadOnlyMemory<byte> inputData, IReleaseSpec releaseSpec) => Array.Empty<byte>();
+
+        public bool Verify(ReadOnlySpan<byte> key, ReadOnlySpan<byte> msg, ReadOnlySpan<byte> proof, in ValueHash256 proofDigest, IReleaseSpec spec)
+        {
+            Msg = msg.ToArray();
+            return true;
+        }
     }
 
     private sealed class FixedPrecompileProvider(FrozenDictionary<AddressAsKey, CodeInfo> precompiles) : IPrecompileProvider

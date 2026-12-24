@@ -31,8 +31,8 @@ public class SyncCommitteeDutyRunnerTests
     /// <summary>The last slot of <see cref="Period"/>.</summary>
     private static readonly ulong LastSlot = NextPeriodStartEpoch * Spec.SlotsPerEpoch - 1;
     private static readonly ulong FailingSlot = (Spec.FuluForkEpoch + 10) * Spec.SlotsPerEpoch + 5;
-    private static readonly long SyncMessageDueMs = (long)(Spec.SecondsPerSlot * 1000 * GloasTiming.SyncMessageDueBps / Presets.BasisPoints);
-    private static readonly long ContributionDueMs = (long)(Spec.SecondsPerSlot * 1000 * GloasTiming.ContributionDueBps / Presets.BasisPoints);
+    private static readonly long SyncMessageDueMs = (long)Spec.GetSlotComponentMilliseconds(GloasTiming.SyncMessageDueBps);
+    private static readonly long ContributionDueMs = (long)Spec.GetSlotComponentMilliseconds(GloasTiming.ContributionDueBps);
     private static readonly Hash256 HeadRoot = FilledHash(0x10);
     private static readonly TimeSpan RunBound = TimeSpan.FromSeconds(30);
 
@@ -68,6 +68,26 @@ public class SyncCommitteeDutyRunnerTests
         Assert.That(harness.SubmittedContributions, Is.EqualTo(new[] { new[] { Contribution(LastSlot - 1, 1, 1) }, [Contribution(LastSlot, 3, 2)] }));
         Assert.That(Metrics.BeaconChainValidatorSyncCommitteeMessagesSubmitted - messagesBefore, Is.EqualTo(6UL));
         Assert.That(Metrics.BeaconChainValidatorSyncCommitteeContributionsSubmitted - contributionsBefore, Is.EqualTo(2UL));
+    }
+
+    [Test]
+    public async Task A_key_not_yet_scheduled_for_activation_is_looked_up_each_epoch_and_signs_only_once_its_index_is_final()
+    {
+        ulong lastSlotOfEpoch = LastSlot - Spec.SlotsPerEpoch;
+        Harness harness = new(Spec, new() { [Period] = [(1, [0]), (2, [5])] });
+        List<BlsPublicKey[]> lookedUp = [];
+        harness.Node.Configure().GetValidators(default!, default).ReturnsForAnyArgs(call =>
+        {
+            lookedUp.Add([.. call.ArgAt<IReadOnlyList<BlsPublicKey>>(0)]);
+            return new ValueTask<IReadOnlyList<ValidatorSummary>>([.. lookedUp[^1].Select(key =>
+                new ValidatorSummary(key, key.Bytes[0] - 0xa0UL, lookedUp.Count == 1 && key == Key(2) ? Presets.FarFutureEpoch : 0, Presets.FarFutureEpoch, Slashed: false))]);
+        });
+
+        await harness.RunFrom(lastSlotOfEpoch, until: lastSlotOfEpoch + 2);
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(lookedUp, Is.EqualTo(new[] { new[] { Key(1), Key(2), Key(3) }, [Key(2)] }));
+        Assert.That(harness.Submitted, Is.EqualTo(new[] { new[] { Message(lastSlotOfEpoch, 1) }, [Message(lastSlotOfEpoch + 1, 1), Message(lastSlotOfEpoch + 1, 2)] }));
     }
 
     [Test]
@@ -116,6 +136,8 @@ public class SyncCommitteeDutyRunnerTests
         Assert.That(SkippedMessages(reason) - skippedBefore, Is.EqualTo(1));
         Assert.That(Metrics.BeaconChainValidatorSignerFailures - signerFailuresBefore, Is.EqualTo(reason.StartsWith("Signer", StringComparison.Ordinal) ? 1UL : 0UL));
         Assert.That(Metrics.BeaconChainValidatorSyncCommitteeMessagesSubmitted - submittedBefore, Is.EqualTo(1UL));
+        Assert.That(harness.Signer.ReceivedCalls().Count(static call => call.GetMethodInfo().Name == nameof(IValidatorSigner.SignSyncCommitteeSelectionProof) && (ulong)call.GetArguments()[1]! == FailingSlot),
+            Is.EqualTo(reason is "Syncing" or "Optimistic" or "NotReady" ? 0 : 1), "a node refused the slot's messages signs no selection proof (bellatrix/optimistic-sync.md)");
     }
 
     private static IEnumerable<TestCaseData> FailedContributions()
@@ -124,9 +146,6 @@ public class SyncCommitteeDutyRunnerTests
             .Throws(new BeaconNodeApiException(BeaconNodeApiError.NotFound, "no message held")));
         yield return Failure("Failed", static harness => harness.Node.Configure().ProduceSyncCommitteeContribution(FailingSlot, Arg.Any<ulong>(), Arg.Any<Hash256>(), Arg.Any<CancellationToken>())
             .Throws(new InvalidOperationException("a bug")));
-        yield return Failure("NoBlockRoot", static harness => harness.Node.Configure().GetHeadBlockRoot(default).ReturnsForAnyArgs(_ => harness.Clock.CurrentSlot == FailingSlot
-            ? throw new BeaconNodeApiException(BeaconNodeApiError.NotReady, "no head yet")
-            : new ValueTask<Hash256>(HeadRoot)));
         yield return Failure("SignerUnreachable", static harness => harness.Signer.Configure().SignContributionAndProof(Key(1), Arg.Is<ContributionAndProof>(proof => proof.Contribution!.Slot == FailingSlot), Arg.Any<CancellationToken>())
             .Throws(new ValidatorSignerException("timed out", refused: false, innerException: null)));
         yield return Failure("RefusedOnSubmit", static harness => harness.Node.Configure().SubmitContributionAndProofs(
@@ -150,6 +169,21 @@ public class SyncCommitteeDutyRunnerTests
         Assert.That(harness.SubmittedContributions[^1], Is.EqualTo(new[] { Contribution(FailingSlot + 1, 1, 0) }));
         Assert.That(SkippedContributions(reason) - skippedBefore, Is.EqualTo(1));
         Assert.That(Metrics.BeaconChainValidatorSyncCommitteeContributionsSubmitted - submittedBefore, Is.EqualTo(1UL));
+    }
+
+    [Test]
+    public async Task A_contribution_is_submitted_once_signed_without_waiting_for_another_aggregators_stalled_signature()
+    {
+        Harness harness = new(Spec, new() { [Period] = [(1, [0]), (2, [5])] });
+        harness.Signer.Configure().SignSyncCommitteeSelectionProof(default, default, default, default).ReturnsForAnyArgs(new ValueTask<BlsSignature>(SelectionProof(aggregates: true)));
+        TaskCompletionSource<BlsSignature> stalled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.Signer.Configure().SignContributionAndProof(Key(2), Arg.Any<ContributionAndProof>(), Arg.Any<CancellationToken>()).Returns(_ => new ValueTask<BlsSignature>(stalled.Task));
+
+        Task run = harness.RunFrom(FailingSlot, until: FailingSlot + 1);
+
+        Assert.That(() => harness.SubmittedContributions.ToArray(), Is.EqualTo(new[] { new[] { Contribution(FailingSlot, 1, 0) } }).After((int)RunBound.TotalMilliseconds, 10));
+        stalled.SetException(new ValidatorSignerException("timed out", refused: false, innerException: null));
+        await run;
     }
 
     [Test]

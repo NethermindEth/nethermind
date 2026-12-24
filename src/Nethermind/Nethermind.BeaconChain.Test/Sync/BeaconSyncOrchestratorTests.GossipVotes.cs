@@ -497,21 +497,31 @@ public partial class BeaconSyncOrchestratorTests
         Assert.That(harness.Importer.TicksAtGossipOperations, Is.EqualTo(new[] { ticksBefore, ticksBefore + 1 }), "the current vote precedes the tick and the early vote follows it");
     }
 
-    // phase0 p2p-interface.md beacon_aggregate_and_proof: a future-slot aggregate is IGNOREd and MAY be queued, so it waits for its slot.
+    // phase0 p2p-interface.md beacon_aggregate_and_proof: a future-slot aggregate is IGNOREd and MAY be queued, so one the router holds waits for its slot.
+    // One the router did not hold, such as a nonzero-committee aggregate left to fork choice, is validated at once; neither holds back an attestation due earlier.
     [Test]
-    public async Task Early_gossip_aggregate_waits_for_its_slot_tick()
+    public async Task Early_gossip_aggregate_waits_for_its_slot_tick_only_when_the_router_holds_it()
     {
         (ulong slot, _, Harness harness) = CreatePayloadVoteHarness();
         await harness.Orchestrator.EnqueueSlotTickAsync(slot, CancellationToken.None);
         await harness.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
 
-        bool queued = harness.Orchestrator.TryQueueAggregateAndProof(GossipRouterTests.CreateAggregate(slot + 1), GossipVerdict.Local());
-        await harness.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
-        int beforeTick = harness.Importer.GossipOperations.Count;
-        await harness.Orchestrator.EnqueueSlotTickAsync(slot + 1, CancellationToken.None);
-        await harness.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
+        SignedAggregateAndProof notHeld = GossipRouterTests.CreateAggregate(slot + 5);
+        notHeld.Message!.AggregatorIndex = 8;
+        bool queued = harness.Orchestrator.TryQueueAggregateAndProof(notHeld, new GossipVerdict(static _ => true, null))
+            & harness.Orchestrator.TryQueueAggregateAndProof(GossipRouterTests.CreateAggregate(slot + 2), GossipVerdict.HeldUntil(slot + 2))
+            & harness.Orchestrator.QueueGossipAttestation(new Attestation { Data = new AttestationData { Slot = slot + 1 } });
+        List<int> processedAtTicks = [];
+        for (ulong tick = slot; tick <= slot + 2; tick++)
+        {
+            if (tick > slot) await harness.Orchestrator.EnqueueSlotTickAsync(tick, CancellationToken.None);
+            await harness.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
+            processedAtTicks.Add(harness.Importer.GossipOperations.Count);
+        }
 
-        Assert.That((queued, beforeTick, harness.Importer.GossipOperations.Count), Is.EqualTo((true, 0, 1)));
+        using IDisposable assertionScope = Assert.EnterMultipleScope();
+        Assert.That(queued, Is.True);
+        Assert.That(processedAtTicks, Is.EqualTo(new[] { 1, 2, 3 }), "the unheld aggregate at once, the attestation at its tick, the held aggregate at its own");
     }
 
     [Test]
@@ -819,8 +829,10 @@ public partial class BeaconSyncOrchestratorTests
     private static (ulong Slot, GossipRouter Router, Harness Harness) CreatePayloadVoteHarness()
     {
         ulong slot = FirstGloasSlot + 1;
-        GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, new SlotClock(Sepolia, new ManualTimestamper(DateTime.UnixEpoch.AddSeconds(Sepolia.GenesisTime + slot * Sepolia.SecondsPerSlot + 9))),
-            BeaconTestServices.CreateStoreHolding(Sepolia, Hash256.Zero, slot));
+        // Attester slashings are one of the kinds of vote queued.
+        BeaconChainSpec spec = Sepolia with { EnforceEip8560 = false };
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(spec, new SlotClock(spec, new ManualTimestamper(DateTime.UnixEpoch.AddSeconds(spec.GenesisTime + slot * spec.SecondsPerSlot + 9))),
+            BeaconTestServices.CreateStoreHolding(spec, Hash256.Zero, slot));
         return (slot, router, CreateHarness(wallSlot: slot, router: router));
     }
 

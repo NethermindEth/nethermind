@@ -145,6 +145,10 @@ public sealed class BeaconSyncOrchestrator(
     private readonly Channel<QueuedVote> _pendingAttestations = Channel.CreateBounded<QueuedVote>(
         new BoundedChannelOptions(MaxVotesAheadOfTick) { SingleReader = true });
 
+    // Aggregates the gossip router holds for their slot wait apart from early local attestations, so a held next-slot aggregate cannot hold back an attestation due earlier.
+    private readonly Channel<QueuedVote> _heldAggregates = Channel.CreateBounded<QueuedVote>(
+        new BoundedChannelOptions(MaxVotesAheadOfTick) { SingleReader = true });
+
     // Gossip blocks the importer would refuse as TooEarly, until their slot's tick; the gossip router bounds them by their open verdicts. Touched by the worker only.
     private readonly List<GossipBlockItem> _earlyGossipBlocks = [];
 
@@ -384,7 +388,7 @@ public sealed class BeaconSyncOrchestrator(
     /// <summary>The work items queued and not yet taken; for tests.</summary>
     internal int QueuedWorkCount => _work.Reader.Count;
     /// <summary>The votes queued and not yet taken; for tests.</summary>
-    internal int QueuedVoteCount => _votes.Reader.Count + _pendingAttestations.Reader.Count;
+    internal int QueuedVoteCount => _votes.Reader.Count + _pendingAttestations.Reader.Count + _heldAggregates.Reader.Count;
     /// <summary>The by-root column fetches running off the worker; for tests.</summary>
     internal int ColumnFetchesInFlight => _columnFetchesInFlight.Count;
     /// <summary>The by-root ancestor fetches running off the worker, bounded by <see cref="MaxConcurrentAncestorFetches"/>; for tests.</summary>
@@ -712,7 +716,8 @@ public sealed class BeaconSyncOrchestrator(
         // Votes first, so one queued before a slot tick is not checked against the next slot, but none queued after a tick the worker has not reached (gloas/fork-choice.md on_payload_attestation_message).
         for (int i = 0; i < VotesPerPass &&
             (TryReadVoteBefore(_votes.Reader, _reachedSlotTick + 1, out QueuedVote vote) ||
-             TryReadVoteBefore(_pendingAttestations.Reader, _reachedSlotTick + 1, out vote)); i++)
+             TryReadVoteBefore(_pendingAttestations.Reader, _reachedSlotTick + 1, out vote) ||
+             TryReadVoteBefore(_heldAggregates.Reader, _reachedSlotTick + 1, out vote)); i++)
         {
             await ProcessVoteAsync(vote, token);
         }
@@ -732,7 +737,8 @@ public sealed class BeaconSyncOrchestrator(
             await ProcessItemAsync(item, token);
             if (item is SlotTickItem reachedTick)
             {
-                while (TryReadVoteBefore(_pendingAttestations.Reader, reachedTick.Slot + 1, out QueuedVote vote))
+                while (TryReadVoteBefore(_pendingAttestations.Reader, reachedTick.Slot + 1, out QueuedVote vote) ||
+                       TryReadVoteBefore(_heldAggregates.Reader, reachedTick.Slot + 1, out vote))
                 {
                     await ProcessVoteAsync(vote, token);
                 }
@@ -745,7 +751,8 @@ public sealed class BeaconSyncOrchestrator(
         {
             Interlocked.Exchange(ref _voteWakeQueued, 0);
             if ((_votes.Reader.TryPeek(out QueuedVote next) && next.NewestSlotTick <= _reachedSlotTick) ||
-                (_pendingAttestations.Reader.TryPeek(out QueuedVote pending) && pending.NewestSlotTick <= _reachedSlotTick))
+                (_pendingAttestations.Reader.TryPeek(out QueuedVote pending) && pending.NewestSlotTick <= _reachedSlotTick) ||
+                (_heldAggregates.Reader.TryPeek(out QueuedVote held) && held.NewestSlotTick <= _reachedSlotTick))
                 WakeForVotes();
         }
 
@@ -3128,11 +3135,11 @@ public sealed class BeaconSyncOrchestrator(
 
     /// <inheritdoc/>
     public bool TryQueueAggregateAndProof(SignedAggregateAndProof aggregate, GossipVerdict verdict) =>
-        QueueGossipAggregate(new GossipAggregateItem(aggregate, verdict), aggregate.Message!.Aggregate!.Data!.Slot);
+        QueueVote(new GossipAggregateItem(aggregate, verdict), verdict.NotBeforeSlot, _heldAggregates);
 
     /// <inheritdoc/>
     public bool TryQueueGloasAggregateAndProof(SignedAggregateAndProofGloas aggregate, GossipVerdict verdict) =>
-        QueueGossipAggregate(new GossipGloasAggregateItem(aggregate, verdict), aggregate.Message!.Aggregate!.Data!.Slot);
+        QueueVote(new GossipGloasAggregateItem(aggregate, verdict), verdict.NotBeforeSlot, _heldAggregates);
 
     /// <inheritdoc/>
     public bool TryQueueAttesterSlashing(AttesterSlashing slashing, GossipVerdict verdict) => QueueVote(new GossipAttesterSlashingItem(slashing, verdict));
@@ -3155,15 +3162,15 @@ public sealed class BeaconSyncOrchestrator(
 
     /// <summary>Queues an attestation that passed the <c>beacon_attestation_{subnet_id}</c> gossip checks for fork choice on the worker, with the gossip votes.</summary>
     /// <returns><c>false</c> when the vote queue is full and the attestation is dropped.</returns>
-    internal bool QueueGossipAttestation(Attestation attestation) => QueueVote(new GossipAttestationItem(attestation), attestation.Data!.Slot);
+    internal bool QueueGossipAttestation(Attestation attestation) => QueueVote(new GossipAttestationItem(attestation), attestation.Data!.Slot, _pendingAttestations);
 
-    // An aggregate gossip delivers before its slot starts waits for that slot's tick.
-    private bool QueueGossipAggregate(WorkItem aggregate, ulong slot) => QueueVote(aggregate, slot > slotClock.CurrentSlot ? slot : 0);
+    private bool QueueVote(WorkItem vote) => QueueVote(vote, 0, _votes);
 
-    private bool QueueVote(WorkItem vote, ulong notBeforeSlot = 0)
+    /// <param name="early">The queue the vote waits in when <paramref name="notBeforeSlot"/> is after the newest queued tick.</param>
+    private bool QueueVote(WorkItem vote, ulong notBeforeSlot, Channel<QueuedVote> early)
     {
         ulong newestTick = Volatile.Read(ref _newestSlotTick);
-        Channel<QueuedVote> queue = notBeforeSlot > newestTick ? _pendingAttestations : _votes;
+        Channel<QueuedVote> queue = notBeforeSlot > newestTick ? early : _votes;
         newestTick = Math.Max(newestTick, notBeforeSlot);
         // A vote stamped with a tick the worker has not reached cannot be read until then, so a tick stuck behind a full work channel must not let them fill the queue.
         bool ahead = newestTick > Volatile.Read(ref _reachedSlotTick);

@@ -123,7 +123,7 @@ public partial class StatelessBlockProcessingEnv(
         return new BlockValidator(
             new TxValidator(specProvider.ChainId),
             headerValidator,
-            new UnclesValidator(blockTree, headerValidator, logManager),
+            new UnclesValidator(blockTree, headerValidator, sealValidator, logManager),
             specProvider,
             logManager
         );

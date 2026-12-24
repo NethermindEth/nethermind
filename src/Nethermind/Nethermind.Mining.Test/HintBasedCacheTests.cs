@@ -6,7 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Consensus.Ethash;
 using Nethermind.Core.Events;
-using Nethermind.Logging;
+using Nethermind.Core.Test.Threading;
 using NUnit.Framework;
 
 namespace Nethermind.Mining.Test;
@@ -28,7 +28,7 @@ public class HintBasedCacheTests
     [Test]
     public void Without_hint_return_null()
     {
-        HintBasedCache hintBasedCache = new(static e => new NullDataSet(), LimboLogs.Instance);
+        HintBasedCache hintBasedCache = new(static e => new NullDataSet());
         for (uint i = 0; i < 1000; i++)
         {
             Assert.That(hintBasedCache.Get(i), Is.Null);
@@ -42,7 +42,7 @@ public class HintBasedCacheTests
     [Test]
     public async Task With_hint_returns_value()
     {
-        HintBasedCache hintBasedCache = new(e => new NullDataSet(), LimboLogs.Instance);
+        HintBasedCache hintBasedCache = new(e => new NullDataSet());
         hintBasedCache.Hint(_guidA, 0, 200000);
         await Wait.ForCondition(() => hintBasedCache.CachedEpochsCount == 7, TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(10));
 
@@ -60,16 +60,70 @@ public class HintBasedCacheTests
     [Test]
     public void Get_returns_the_cached_instance()
     {
-        HintBasedCache hintBasedCache = new(static e => new NullDataSet(), LimboLogs.Instance);
+        HintBasedCache hintBasedCache = new(static e => new NullDataSet());
         hintBasedCache.Hint(_guidA, 200000, 200000);
-        IEthashDataSet firstGet = hintBasedCache.Get(Ethash.GetEpoch(200000UL));
+        IEthashDataSet firstGet = hintBasedCache.Get(Ethash.GetEpoch(200000UL))!;
         Assert.That(hintBasedCache.Get(Ethash.GetEpoch(200000UL)), Is.Not.Null.And.SameAs(firstGet));
+    }
+
+    [Test]
+    public void Released_epoch_is_reusable_until_the_idle_window_expires()
+    {
+        ManualTimeProvider clock = new();
+        HintBasedCache cache = new(static _ => new NullDataSet(), clock);
+        cache.Hint(_guidA, 0, 0);
+        IEthashDataSet first = cache.Get(0)!;
+
+        cache.Release(_guidA);
+
+        Assert.That(cache.Get(0), Is.Null);
+        cache.Hint(_guidB, 0, 0);
+        Assert.That(cache.Get(0), Is.SameAs(first));
+        cache.Release(_guidB);
+        clock.AdvanceAndFireDueTimers(TimeSpan.FromSeconds(30));
+        cache.Hint(_guidC, 0, 0);
+
+        Assert.That(cache.Get(0), Is.Not.SameAs(first));
+    }
+
+    [Test]
+    public void Epoch_dropped_by_moving_a_hint_expires_after_the_idle_window()
+    {
+        ManualTimeProvider clock = new();
+        HintBasedCache cache = new(static _ => new NullDataSet(), clock);
+        cache.Hint(_guidA, 0, 0);
+        IEthashDataSet first = cache.Get(0)!;
+
+        cache.Hint(_guidA, Ethash.EpochLength, Ethash.EpochLength);
+        clock.AdvanceAndFireDueTimers(TimeSpan.FromMinutes(2));
+        cache.Hint(_guidB, 0, 0);
+
+        Assert.That(cache.Get(0), Is.Not.Null.And.Not.SameAs(first));
+    }
+
+    [Test]
+    public void Epoch_idle_past_the_window_is_rebuilt_before_the_next_expiry_tick()
+    {
+        ManualTimeProvider clock = new();
+        HintBasedCache cache = new(static _ => new NullDataSet(), clock);
+        cache.Hint(_guidA, 0, 0);
+        cache.Hint(_guidB, Ethash.EpochLength, Ethash.EpochLength);
+        IEthashDataSet first = cache.Get(1)!;
+
+        cache.Release(_guidA);
+        clock.AdvanceAndFireDueTimers(TimeSpan.FromSeconds(20));
+        cache.Release(_guidB);
+        // The tick at 30 s keeps epoch 1, idle for 10 s; the next tick is at 60 s.
+        clock.AdvanceAndFireDueTimers(TimeSpan.FromSeconds(35));
+        cache.Hint(_guidC, Ethash.EpochLength, Ethash.EpochLength);
+
+        Assert.That(cache.Get(1), Is.Not.Null.And.Not.SameAs(first));
     }
 
     [Test]
     public void Sync_hint_and_get()
     {
-        HintBasedCache hintBasedCache = new(static e => new NullDataSet(), LimboLogs.Instance);
+        HintBasedCache hintBasedCache = new(static e => new NullDataSet());
         hintBasedCache.Hint(_guidA, 200000, 200000);
         using (Assert.EnterMultipleScope())
         {
@@ -84,7 +138,7 @@ public class HintBasedCacheTests
     public async Task Many_threads()
     {
         ulong range = 10000000UL;
-        HintBasedCache hintBasedCache = new(e => new NullDataSet(), LimboLogs.Instance);
+        HintBasedCache hintBasedCache = new(e => new NullDataSet());
         void KeepHinting(Guid guid, ulong start)
         {
             for (ulong i = start; i <= range; i++)
@@ -125,7 +179,7 @@ public class HintBasedCacheTests
     [Test, MaxTime(60_000)]
     public async Task Pinned_epoch_stays_readable_while_another_user_moves_its_window()
     {
-        HintBasedCache hintBasedCache = new(static _ => new NullDataSet(), LimboLogs.Instance);
+        HintBasedCache hintBasedCache = new(static _ => new NullDataSet());
         hintBasedCache.Hint(_guidA, 0, 0);
         bool hinting = true;
         Task<int>[] readers = new Task<int>[4];
@@ -166,7 +220,7 @@ public class HintBasedCacheTests
     [Test]
     public async Task Different_users_reuse_cached_epochs()
     {
-        HintBasedCache hintBasedCache = new(e => new NullDataSet(), LimboLogs.Instance);
+        HintBasedCache hintBasedCache = new(e => new NullDataSet());
         hintBasedCache.Hint(_guidA, 0, 200000);
         hintBasedCache.Hint(_guidB, 0, 200000);
         await Wait.ForCondition(() => hintBasedCache.CachedEpochsCount == 7, TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(10));
@@ -184,7 +238,7 @@ public class HintBasedCacheTests
     [Test]
     public async Task Different_users_can_use_cache()
     {
-        HintBasedCache hintBasedCache = new(e => new NullDataSet(), LimboLogs.Instance);
+        HintBasedCache hintBasedCache = new(e => new NullDataSet());
         hintBasedCache.Hint(_guidA, 0, 29999);
         hintBasedCache.Hint(_guidB, 30000, 59999);
         await Wait.ForCondition(() => hintBasedCache.CachedEpochsCount == 2, TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(10));
@@ -202,7 +256,7 @@ public class HintBasedCacheTests
     [Test]
     public async Task Different_users_can_use_disconnected_epochs()
     {
-        HintBasedCache hintBasedCache = new(e => new NullDataSet(), LimboLogs.Instance);
+        HintBasedCache hintBasedCache = new(e => new NullDataSet());
         hintBasedCache.Hint(_guidA, 0, 29999);
         hintBasedCache.Hint(_guidB, 120000, 149999);
         await Wait.ForCondition(() => hintBasedCache.CachedEpochsCount == 2, TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(10));
@@ -219,7 +273,7 @@ public class HintBasedCacheTests
     [Test]
     public async Task Moving_range_evicts_cached_epochs()
     {
-        HintBasedCache hintBasedCache = new(e => new NullDataSet(), LimboLogs.Instance);
+        HintBasedCache hintBasedCache = new(e => new NullDataSet());
         hintBasedCache.Hint(_guidA, 0, 209999);
         hintBasedCache.Hint(_guidA, 30000, 239999);
         await Wait.ForCondition(() => hintBasedCache.CachedEpochsCount == 7, TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(10));
@@ -237,7 +291,7 @@ public class HintBasedCacheTests
     [Test]
     public async Task Can_hint_far()
     {
-        HintBasedCache hintBasedCache = new(e => new NullDataSet(), LimboLogs.Instance);
+        HintBasedCache hintBasedCache = new(e => new NullDataSet());
         hintBasedCache.Hint(_guidA, 1000000000, 1000000000);
         await Wait.ForCondition(() => hintBasedCache.CachedEpochsCount == 1, TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(10));
 
@@ -252,14 +306,14 @@ public class HintBasedCacheTests
     [Test]
     public void Throws_on_wide_hint()
     {
-        HintBasedCache hintBasedCache = new(e => new NullDataSet(), LimboLogs.Instance);
+        HintBasedCache hintBasedCache = new(e => new NullDataSet());
         Assert.Throws<InvalidOperationException>(() => hintBasedCache.Hint(_guidA, 0, 1000000000));
     }
 
     [Test]
     public void Throws_on_hint_above_the_maximum_epoch()
     {
-        HintBasedCache hintBasedCache = new(static e => new NullDataSet(), LimboLogs.Instance);
+        HintBasedCache hintBasedCache = new(static e => new NullDataSet());
         ulong blockNumber = (ulong)uint.MaxValue * Ethash.EpochLength;
 
         Assert.Throws<InvalidOperationException>(() => hintBasedCache.Hint(_guidA, blockNumber, blockNumber));
@@ -268,7 +322,7 @@ public class HintBasedCacheTests
     [Test]
     public void Throws_on_hint_whose_epoch_only_fits_uint_when_truncated()
     {
-        HintBasedCache hintBasedCache = new(static e => new NullDataSet(), LimboLogs.Instance);
+        HintBasedCache hintBasedCache = new(static e => new NullDataSet());
         // Truncating this epoch to uint would wrap it to 5 and accept it as an ordinary early epoch.
         ulong epoch = (1UL << 32) + 5;
         ulong blockNumber = epoch * Ethash.EpochLength;
@@ -279,7 +333,7 @@ public class HintBasedCacheTests
     [Test]
     public void Builds_a_single_epoch_at_the_maximum_supported_epoch()
     {
-        HintBasedCache hintBasedCache = new(static e => new NullDataSet(), LimboLogs.Instance);
+        HintBasedCache hintBasedCache = new(static e => new NullDataSet());
         ulong blockNumber = Ethash.MaxEpoch * Ethash.EpochLength;
 
         hintBasedCache.Hint(_guidA, blockNumber, blockNumber);

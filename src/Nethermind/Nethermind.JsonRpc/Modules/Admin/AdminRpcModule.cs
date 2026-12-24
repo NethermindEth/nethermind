@@ -23,6 +23,7 @@ using Nethermind.JsonRpc.Modules.Subscribe;
 using System.Text.Json;
 using Nethermind.State;
 using Nethermind.Network.Contract.P2P;
+using Nethermind.Stats.Model;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.JsonRpc.Exceptions;
 
@@ -66,6 +67,10 @@ public class AdminRpcModule(
     public async Task<ResultWrapper<bool>> admin_addPeer(string enode, bool persistent = false)
     {
         if (TryParseAsNetworkNode(enode, out NetworkNode? networkNode) is { } error) return error;
+        if (!peerPool.TryReserveStats(new Node(networkNode!, isStatic: true), out IDisposable? reservation))
+            return ResultWrapper<bool>.Fail("Peer statistics capacity is exhausted.", ErrorCodes.ResourceUnavailable, isTemporary: true);
+        using IDisposable? admission = reservation;
+
         CancellationTokenSource timeout = BuildTimeoutCancellationTokenSource();
         try
         {
@@ -75,6 +80,8 @@ public class AdminRpcModule(
         {
             JsonRpcConfigExtension.ReturnTimeoutCancellationToken(timeout);
         }
+
+        peerPool.GetOrAdd(new Node(networkNode!, isStatic: true));
         return ResultWrapper<bool>.Success(true);
     }
 
@@ -99,8 +106,12 @@ public class AdminRpcModule(
     {
         if (TryParseAsEnode(enode, out Enode? enodeObj) is { } error) return error;
 
-        CancellationTokenSource timeout = BuildTimeoutCancellationTokenSource();
+        NetworkNode networkNode = new(enodeObj!);
+        if (!peerPool.TryReserveStats(new Node(networkNode), out IDisposable? reservation))
+            return ResultWrapper<bool>.Fail("Peer statistics capacity is exhausted.", ErrorCodes.ResourceUnavailable, isTemporary: true);
+        using IDisposable? admission = reservation;
 
+        CancellationTokenSource timeout = BuildTimeoutCancellationTokenSource();
         try
         {
             await trustedNodesManager.AddAsync(enodeObj!, updateFile: persistent, timeout.Token);
@@ -108,8 +119,9 @@ public class AdminRpcModule(
         finally
         {
             JsonRpcConfigExtension.ReturnTimeoutCancellationToken(timeout);
-            peerPool.GetOrAdd(new NetworkNode(enodeObj!));
         }
+
+        peerPool.GetOrAdd(networkNode);
         return ResultWrapper<bool>.Success(true);
     }
 
@@ -211,9 +223,10 @@ public class AdminRpcModule(
         try
         {
             node = new NetworkNode(enode);
+            _ = new Node(node);
             return null;
         }
-        catch (Exception ex) when (ex is ArgumentException or FormatException or SocketException or RlpReaderException)
+        catch (Exception ex) when (ex is ArgumentException or FormatException or SocketException or RlpReaderException or InvalidOperationException)
         {
             node = null;
             return ResultWrapper<bool>.Fail($"invalid enode: {ex.Message}", ErrorCodes.InvalidParams);
@@ -268,7 +281,7 @@ public class AdminRpcModule(
         // One read of the head, so its hash and total difficulty belong to the same block.
         Block? head = blockTree.Head;
         EthProtocolInfo eth = nodeInfo.Protocols[Protocol.Eth];
-        eth.Difficulty = head?.TotalDifficulty ?? 0;
+        eth.Difficulty = head is null ? 0 : blockTree.GetTotalDifficulty(head.Header) ?? 0;
         eth.NetworkId = blockTree.NetworkId;
         eth.ChainId = blockTree.ChainId;
         eth.HeadHash = head?.Hash;

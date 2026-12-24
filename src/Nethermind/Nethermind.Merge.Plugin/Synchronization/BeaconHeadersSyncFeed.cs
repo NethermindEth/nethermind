@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Collections.Generic;
 using System.Threading;
 using Nethermind.Blockchain;
@@ -92,7 +93,7 @@ public sealed class BeaconHeadersSyncFeed(
         if (lowestInserted is not null && lowestInserted.Number <= _pivotNumber)
         {
             startNumber = lowestInserted.Number - 1;
-            SetExpectedNextHeaderToParent(lowestInserted);
+            SetExpectedNextHeaderToParent(lowestInserted, _blockTree.GetTotalDifficulty(lowestInserted));
         }
 
         // the base class with starts with _lowestRequestedHeaderNumber - 1, so we offset it here.
@@ -133,33 +134,22 @@ public sealed class BeaconHeadersSyncFeed(
         }
     }
 
-    protected override int InsertHeaders(HeadersSyncBatch batch)
+    private void ConnectHeaderChainInInvalidChainTracker(IReadOnlyList<BlockHeader?> batchResponse, bool onlyPersisted = false)
     {
-        if (batch.Response is not null)
-        {
-            ConnectHeaderChainInInvalidChainTracker(batch.Response);
-        }
-
-        return base.InsertHeaders(batch);
-    }
-
-    private void ConnectHeaderChainInInvalidChainTracker(IReadOnlyList<BlockHeader?> batchResponse)
-    {
-        // Sometimes multiple consecutive block failed validation, but engine api need to know the earliest valid hash.
-        // Currently, HeadersSyncFeed insert header in reverse and break early on invalid header meaning header
-        // chain is not connected, so earlier invalid block in chain is not checked and reported even if later request
-        // get to it. So we are trying to connect them first. Note: This does not completely fix the issue.
         for (int i = 0; i < batchResponse.Count; i++)
         {
             BlockHeader? header = batchResponse[i];
             if (header?.Hash is not null)
             {
+                if (onlyPersisted && _blockTree.FindHeader(header.Hash,
+                    BlockTreeLookupOptions.TotalDifficultyNotNeeded | BlockTreeLookupOptions.DoNotCreateLevelIfMissing,
+                    header.Number) is null) continue;
                 _invalidChainTracker.SetChildParent(header.Hash, header.ParentHash!);
             }
         }
     }
 
-    protected override void InsertHeaders(IReadOnlyList<BlockHeader> headersToAdd)
+    protected override void InsertHeaders(IReadOnlyList<BlockHeader> headersToAdd, ReadOnlySpan<UInt256?> totalDifficulties)
     {
         if (_chainMerged)
         {
@@ -198,6 +188,7 @@ public sealed class BeaconHeadersSyncFeed(
         }
 
         headersToAdd = headersToAdd.Slice(lowestIndex);
+        totalDifficulties = totalDifficulties[lowestIndex..];
 
         // Empty when the highest header of the batch is already known: nothing to insert, only the merge to record.
         if (_logger.IsTrace)
@@ -208,7 +199,25 @@ public sealed class BeaconHeadersSyncFeed(
         AddBlockResult insertOutcome = AddBlockResult.Added;
         try
         {
-            _blockTree.BulkInsertHeader(headersToAdd, headerOptions);
+            try
+            {
+                _blockTree.BulkInsertHeader(headersToAdd, totalDifficulties, headerOptions);
+            }
+            catch
+            {
+                try
+                {
+                    ConnectHeaderChainInInvalidChainTracker(headersToAdd, onlyPersisted: true);
+                }
+                catch (Exception exception)
+                {
+                    if (_logger.IsError) _logger.Error("Failed to connect partially inserted beacon headers", exception);
+                }
+                throw;
+            }
+            // Connecting only inserted headers bounds unaccepted peer data, at the cost of latestValidHash
+            // propagation through headers that were validated but never inserted.
+            ConnectHeaderChainInInvalidChainTracker(headersToAdd);
         }
         finally
         {
@@ -216,7 +225,7 @@ public sealed class BeaconHeadersSyncFeed(
             // is already the lowest header which is the case with beacon header because it is set in blocktree.
             if (LowestInsertedBlockHeader is not null)
             {
-                SetExpectedNextHeaderToParent(LowestInsertedBlockHeader);
+                SetExpectedNextHeaderToParent(LowestInsertedBlockHeader, _blockTree.GetTotalDifficulty(LowestInsertedBlockHeader));
             }
         }
 
@@ -227,9 +236,12 @@ public sealed class BeaconHeadersSyncFeed(
         if (mergeWhenInserted) _chainMerged = true;
     }
 
-    protected override UInt256? DetermineParentTotalDifficulty(BlockHeader header) =>
+    protected override UInt256? DetermineParentTotalDifficulty(BlockHeader header, UInt256? totalDifficulty) =>
         // Beacon header don't seem to care about TD.
-        header.TotalDifficulty is not null && header.TotalDifficulty >= header.Difficulty
-            ? header.TotalDifficulty - header.Difficulty
+        totalDifficulty is not null && totalDifficulty >= header.Difficulty
+            ? totalDifficulty - header.Difficulty
             : null;
+
+    // Without a total difficulty, the parent's is left unknown rather than derived.
+    protected override bool CanDetermineParentTotalDifficulty(UInt256? totalDifficulty) => true;
 }

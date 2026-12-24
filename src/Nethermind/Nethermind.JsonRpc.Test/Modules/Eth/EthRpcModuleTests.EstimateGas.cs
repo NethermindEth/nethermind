@@ -506,6 +506,21 @@ public partial class EthRpcModuleTests
     }
 
     [Test]
+    public async Task FrameGas_CallMethods_SearchBudgetAboveTheFeeCap([Values("eth_call", "eth_estimateGas")] string method)
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(Eip8141Prototype.Instance));
+        FrameTransactionForRpc request = FrameGasRequest();
+        request.MaxFeePerGas = UInt256.One << 108;
+        request.MaxPriorityFeePerGas = 1;
+        object overrides = JsonSerializer.Deserialize<object>($$$"""{"{{{request.From}}}":{"balance":"0x80000000000000000000000000000000"}}""")!;
+        object blockOverride = JsonSerializer.Deserialize<object>("""{"baseFeePerGas":"0x0"}""")!;
+
+        string response = await ctx.Test.TestEthRpc(method, request, "latest", overrides, blockOverride);
+
+        Assert.That(JToken.Parse(response)["error"], Is.Null, response);
+    }
+
+    [Test]
     public async Task FrameGas_EstimateGas_FillsAnExpensiveVerifierAtAnAffordableBudget([Values] bool explicitLimits)
     {
         using Context ctx = await Context.Create(new TestSpecProvider(Eip8141Prototype.Instance));
@@ -650,7 +665,7 @@ public partial class EthRpcModuleTests
         transaction.Gas = 200_000;
         transaction.MaxFeePerGas = 1_000_000_000;
         if (invalid == "nonce") transaction.Nonce = 100;
-        if (invalid == "proofWithoutClaim") transaction.Frames![0].Data = new byte[TxFrame.ClaimLength - 1];
+        if (invalid == "proofWithoutClaim") transaction.Frames![0].Data = new byte[TxFrame.MinClaimLength - 1];
         if (invalid == "zeroProofKey") transaction.Frames![0].Data = FrameTxTestFrames.ProofData(Address.Zero.Bytes, default, []);
         if (invalid == "verify") transaction.Frames![0].Data = FrameTxTestFrames.ProofData(TestItem.AddressB.Bytes, default, []);
         object payload = new { blockStateCalls = new[] { new { calls = new[] { transaction } } }, validation };
@@ -830,18 +845,43 @@ public partial class EthRpcModuleTests
     [Test]
     public async Task FrameGas_CallPricesTheOverriddenAccountNonce([Values] bool explicitBudget)
     {
-        using Context ctx = await Context.Create(new TestSpecProvider(Eip8250Prototype.Instance));
-        FrameTransactionForRpc tx = UnsignedFrameRequest();
-        foreach (FrameForRpc frame in tx.Frames ?? []) frame.StateGas = 0;
-        tx.MaxFeePerGas = explicitBudget ? null : 1;
-        if (explicitBudget) tx.MaxFee = 1;
-        Dictionary<string, object> overrides = new() { [TestItem.AddressC.ToString()] = new { nonce = "0x80", balance = OneEther } };
-
-        string response = await ctx.Test.TestEthRpc("eth_call", tx, "latest", overrides, new { baseFeePerGas = "0x1" });
+        string response = await CallFrameWithAccountNonce("0x80", maxFeePerGas: explicitBudget ? null : 1, maxFee: explicitBudget ? 1 : null);
 
         JToken? error = JToken.Parse(response)["error"];
         if (explicitBudget) Assert.That(error?["message"]?.Value<string>(), Does.Contain("max fee less than required max fee"), response);
         else Assert.That(error, Is.Null, response);
+    }
+
+    [Test]
+    public async Task FrameGas_CallRejectsOverCapBudgetRegardlessOfAccountNonce([Values("0x0", "0x1")] string nonce)
+    {
+        string response = await CallFrameWithAccountNonce(nonce, maxFeePerGas: UInt256.One << 120);
+
+        Assert.That(JToken.Parse(response)["error"]?["message"]?.Value<string>(), Does.Contain(FrameTxValidation.FeeTooHigh), response);
+    }
+
+    [Test]
+    public async Task FrameGas_FilledBudgetAboveTheFeeCap([Values("eth_estimateGas", "eth_fillTransaction")] string method)
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(Eip8141Prototype.Instance));
+        FrameTransactionForRpc request = FrameGasRequest();
+        request.MaxFeePerGas = UInt256.One << 112;
+
+        string response = await ctx.Test.TestEthRpc(method, request);
+
+        Assert.That(JToken.Parse(response)["error"]?["message"]?.Value<string>(), Does.Contain(FrameTxValidation.FeeTooHigh), response);
+    }
+
+    private static async Task<string> CallFrameWithAccountNonce(string nonce, UInt256? maxFeePerGas, UInt256? maxFee = null)
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(Eip8250Prototype.Instance));
+        FrameTransactionForRpc tx = UnsignedFrameRequest();
+        foreach (FrameForRpc frame in tx.Frames ?? []) frame.StateGas = 0;
+        tx.MaxFeePerGas = maxFeePerGas;
+        tx.MaxFee = maxFee;
+        Dictionary<string, object> overrides = new() { [TestItem.AddressC.ToString()] = new { nonce, balance = OneEther } };
+
+        return await ctx.Test.TestEthRpc("eth_call", tx, "latest", overrides, new { baseFeePerGas = "0x1" });
     }
 
     [Test]

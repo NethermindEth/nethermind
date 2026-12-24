@@ -6,7 +6,6 @@ using System.Security.Cryptography;
 using System.Text;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
-using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Core.Caching;
 using Nethermind.Core.Collections;
@@ -69,6 +68,9 @@ public enum GossipDropReason
 
     /// <summary>A message on a topic joined on demand that this node has not joined.</summary>
     UnjoinedSubnet,
+
+    /// <summary>An attester slashing, or a block that contains one, while EIP-8560 disables them.</summary>
+    AttesterSlashingsDisabled,
 }
 
 /// <summary>
@@ -382,24 +384,39 @@ public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager,
             return MessageValidity.Throttled;
         }
 
-        if (verdict is { DeferToSlot: not null })
+        if (verdict is { DeferToSlot: ulong deferToSlot })
         {
             // phase0 p2p: [IGNORE] a future slot, which MAY be queued; the message is ignored now, so no verdict waits for its slot.
             // The consumer holds it until its slot starts.
-            GossipVerdict held = GossipVerdict.Local();
+            GossipVerdict held = GossipVerdict.HeldUntil(deferToSlot);
             held.ReleaseOnThrottle(releaseSeen);
             if (charge is not null)
             {
                 held.ReleaseOnEnd(charge.Release);
             }
 
-            if (Raise(handler, value, held))
+            held.HandOff();
+            // No pending verdict covers the held one, so a consumer that refuses or throws must end it here to free its charge and seen id.
+            bool queued = false;
+            try
+            {
+                queued = handler.Handle(value, held);
+            }
+            finally
+            {
+                if (!queued)
+                {
+                    held.Complete(MessageValidity.Throttled);
+                    releaseClaim?.Invoke(value);
+                }
+            }
+
+            if (queued)
             {
                 Interlocked.Increment(ref Metrics.GossipAcceptedCount);
                 return MessageValidity.Ignored;
             }
 
-            releaseClaim?.Invoke(value);
             Interlocked.Increment(ref Metrics.GossipThrottledCount);
             return MessageValidity.Throttled;
         }
@@ -418,9 +435,11 @@ public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager,
                 consumed.ReleaseOnEnd(charge.Release);
             }
 
-            bool queued = Raise(handler, value, consumed);
+            consumed.HandOff();
+            bool queued = handler.Handle(value, consumed);
             if (!queued)
             {
+                consumed.Complete(MessageValidity.Throttled);
                 settled.Release?.Invoke();
             }
 
@@ -428,21 +447,14 @@ public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager,
             return MessageValidity.Ignored;
         }
 
-        Raise(handler, value, pendingVerdict);
-        return MessageValidity.Ignored;
-    }
-
-    // A message the consumer refuses for local load is throttled: no penalty, and a later copy is checked again.
-    private static bool Raise<T>(IGossipMessageHandler<T> handler, T value, GossipVerdict verdict) where T : class
-    {
-        verdict.HandOff();
-        if (handler.Handle(value, verdict))
+        // A message the consumer refuses for local load is throttled: no penalty, and a later copy is checked again.
+        pendingVerdict.HandOff();
+        if (!handler.Handle(value, pendingVerdict))
         {
-            return true;
+            pendingVerdict.Complete(MessageValidity.Throttled);
         }
 
-        verdict.Complete(MessageValidity.Throttled);
-        return false;
+        return MessageValidity.Ignored;
     }
 
     /// <summary>Gloas when <paramref name="digest"/> is one of the digests in effect from the Gloas fork onward, otherwise Fulu.</summary>
@@ -457,23 +469,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager,
         }
 
         return BeaconFork.Fulu;
-    }
-
-    /// <summary>
-    /// Why <paramref name="slot"/> fails altair p2p <c>is_current_slot</c>, start(slot) - MAXIMUM_GOSSIP_CLOCK_DISPARITY &lt;= now &lt;=
-    /// start(slot + 1) + MAXIMUM_GOSSIP_CLOCK_DISPARITY: <see cref="GossipDropReason.FutureSlot"/> or <see cref="GossipDropReason.StaleSlot"/>;
-    /// <c>null</c> when it is current.
-    /// </summary>
-    public static GossipDropReason? CurrentSlotRefusal(SlotClock slotClock, ulong slot)
-    {
-        long now = slotClock.UnixMilliseconds;
-        // Checked before any slot-start time, which a wire slot near ulong.MaxValue would overflow.
-        if (slot > slotClock.CurrentSlot + 1 || now + MaximumGossipClockDisparityMs < slotClock.SlotStartMilliseconds(slot))
-        {
-            return GossipDropReason.FutureSlot;
-        }
-
-        return now > slotClock.SlotStartMilliseconds(slot + 1) + MaximumGossipClockDisparityMs ? GossipDropReason.StaleSlot : null;
     }
 
     private MessageValidity Drop(string name, GossipDropReason reason, MessageValidity validity)

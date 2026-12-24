@@ -22,6 +22,7 @@ using Nethermind.Specs;
 using Nethermind.Specs.Forks;
 using Nethermind.Evm.State;
 using NSubstitute;
+using NSubstitute.Extensions;
 using NUnit.Framework;
 using System;
 using System.Buffers.Binary;
@@ -33,11 +34,11 @@ namespace Nethermind.Consensus.Test;
 
 public class ExecutionProcessorTests
 {
-    private ISpecProvider _specProvider;
-    private ITransactionProcessor _transactionProcessor;
-    private IWorldState _stateProvider;
-    private IReleaseSpec _spec;
-    private IDisposable _worldStateCloser;
+    private ISpecProvider _specProvider = null!;
+    private ITransactionProcessor _transactionProcessor = null!;
+    private IWorldState _stateProvider = null!;
+    private IReleaseSpec _spec = null!;
+    private IDisposable _worldStateCloser = null!;
     private static readonly UInt256 AccountBalance = 1.Ether;
     private static readonly Address DepositContractAddress = Eip6110Constants.MainnetDepositContractAddress;
     private static readonly Address eip7002Account = Eip7002Constants.WithdrawalRequestPredeployAddress;
@@ -51,6 +52,13 @@ public class ExecutionProcessorTests
     private static readonly TestExecutionRequest[] _executionDepositRequests = [TestItem.ExecutionRequestA, TestItem.ExecutionRequestB, TestItem.ExecutionRequestC];
     private static readonly TestExecutionRequest[] _executionWithdrawalRequests = [TestItem.ExecutionRequestD, TestItem.ExecutionRequestE, TestItem.ExecutionRequestF];
     private static readonly TestExecutionRequest[] _executionConsolidationRequests = [TestItem.ExecutionRequestG, TestItem.ExecutionRequestH, TestItem.ExecutionRequestI];
+    // EIP-8483 records: source_address ++ pubkey ++ pq_data, with 80 bytes of pq_data and a 2-byte sweep_threshold after it
+    // for a validator, and 40 bytes of pq_data for a builder.
+    private const int PqValidatorRegistrationSize = Address.Size + ExecutionRequestExtensions.PublicKeySize + 80 + 2;
+    private const int PqBuilderRegistrationSize = Address.Size + ExecutionRequestExtensions.PublicKeySize + 40;
+    private static readonly byte[] PqValidatorRegistrations = [.. Enumerable.Range(0, 2 * PqValidatorRegistrationSize).Select(static i => (byte)i)];
+    private static readonly byte[] PqBuilderRegistrations = [.. Enumerable.Range(0, PqBuilderRegistrationSize).Select(static i => (byte)(0xff - i))];
+    private static readonly byte[] BuilderExits = [.. Enumerable.Range(0, ExecutionRequestExtensions.BuilderExitRequestsBytesSize).Select(static i => (byte)(0x80 + i))];
 
     private static void FlatEncodeWithoutType(ExecutionRequest[] requests, Span<byte> buffer)
     {
@@ -121,7 +129,7 @@ public class ExecutionProcessorTests
                 }
                 return new TransactionResult();
 
-                static int GetRequestsByteSize(IEnumerable<ExecutionRequest> requests) => requests.Sum(r => r.RequestData.Length);
+                static int GetRequestsByteSize(IEnumerable<ExecutionRequest> requests) => requests.Sum(r => r.RequestData!.Length);
             });
     }
 
@@ -144,7 +152,7 @@ public class ExecutionProcessorTests
         ExecutionRequestsProcessor executionRequestsProcessor = new(_transactionProcessor);
         _transactionProcessor.SetBlockExecutionContext(new BlockExecutionContext(block.Header, _spec));
         executionRequestsProcessor.ProcessExecutionRequests(block, _stateProvider, txReceipts, _spec);
-        return block.Header.RequestsHash;
+        return block.Header.RequestsHash!;
     }
 
     private static IEnumerable<TestCaseData> AccessListHintCases()
@@ -165,6 +173,16 @@ public class ExecutionProcessorTests
             Eip8282Constants.BuilderExitRequestPredeployAddress
         })
         { TestName = "GetAccessList_AtAmsterdam_AlsoCoversTheBuilderQueues" };
+        yield return new TestCaseData(Eip8483Prototype.Instance, 1UL, new[]
+        {
+            Eip7002Constants.WithdrawalRequestPredeployAddress,
+            Eip7251Constants.ConsolidationRequestPredeployAddress,
+            Eip8282Constants.BuilderDepositRequestPredeployAddress,
+            Eip8282Constants.BuilderExitRequestPredeployAddress,
+            Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress,
+            Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress
+        })
+        { TestName = "GetAccessList_WithEip8483_AlsoCoversThePqRegistrationQueues" };
     }
 
     [TestCaseSource(nameof(AccessListHintCases))]
@@ -173,7 +191,7 @@ public class ExecutionProcessorTests
     {
         Block block = Build.A.Block.WithNumber(blockNumber).TestObject;
 
-        AccessList accessList = ((IHasAccessList)new ExecutionRequestsProcessor(_transactionProcessor)).GetAccessList(block, spec);
+        AccessList? accessList = ((IHasAccessList)new ExecutionRequestsProcessor(_transactionProcessor)).GetAccessList(block, spec);
 
         if (expectedAddresses.Length == 0)
         {
@@ -183,7 +201,7 @@ public class ExecutionProcessorTests
 
         Assert.That(accessList, Is.Not.Null);
         List<Address> hintedAddresses = [];
-        foreach ((Address address, AccessList.StorageKeysEnumerable storageKeys) in accessList)
+        foreach ((Address address, AccessList.StorageKeysEnumerable storageKeys) in accessList!)
         {
             hintedAddresses.Add(address);
             Assert.That(storageKeys, Is.EqualTo(new UInt256[] { 0, 1, 2, 3 }),
@@ -198,7 +216,7 @@ public class ExecutionProcessorTests
     {
         TxReceipt[] txReceipts = [
             Build.A.Receipt.WithLogs(
-                CreateLogEntry(TestItem.ExecutionRequestA.RequestDataParts)
+                CreateLogEntry(TestItem.ExecutionRequestA.RequestDataParts!)
             ).TestObject
         ];
 
@@ -215,7 +233,7 @@ public class ExecutionProcessorTests
                 Build.A.LogEntry.WithAddress(TestItem.AddressA).WithTopics(ExecutionRequestsProcessor.DepositEventAbi.Hash).TestObject,
                 Build.A.LogEntry.WithAddress(DepositContractAddress).TestObject).TestObject,
             Build.A.Receipt.WithLogs(_executionDepositRequests.Take(depositCount)
-                .Select(request => CreateLogEntry(request.RequestDataParts)).ToArray()).TestObject
+                .Select(request => CreateLogEntry(request.RequestDataParts!)).ToArray()).TestObject
         ];
 
         Hash256 requestsHash = ProcessBlockAndGetRequestsHash(1, txReceipts);
@@ -249,6 +267,156 @@ public class ExecutionProcessorTests
     }
 
     [Test]
+    public void ShouldCallThePqRegistrationContractsConfiguredBySpec()
+    {
+        Address customValidators = TestItem.AddressC;
+        Address customBuilders = TestItem.AddressD;
+        EnablePqRegistrationRequests(customValidators, customBuilders);
+        ReturnFrom(customValidators, PqValidatorRegistrations);
+        ReturnFrom(customBuilders, PqBuilderRegistrations);
+
+        Block block = ProcessBlock();
+
+        Assert.That(block.ExecutionRequests![^2..], Is.EqualTo(new byte[][] { [0x05, .. PqValidatorRegistrations], [0x06, .. PqBuilderRegistrations] }));
+        _transactionProcessor.Received(1).Execute(Arg.Is<Transaction>(t => t.To == customValidators), Arg.Any<CallOutputTracer>());
+        _transactionProcessor.Received(1).Execute(Arg.Is<Transaction>(t => t.To == customBuilders), Arg.Any<CallOutputTracer>());
+        _transactionProcessor.DidNotReceive().Execute(
+            Arg.Is<Transaction>(t => t.To == Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress || t.To == Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress),
+            Arg.Any<CallOutputTracer>());
+    }
+
+    [Test]
+    public void ShouldAppendPqRegistrationRequestsAfterTheOtherRequestTypes()
+    {
+        EnableBuilderRequests();
+        EnablePqRegistrationRequests(deployValidator: true, deployBuilder: true);
+        ReturnFrom(Eip8282Constants.BuilderExitRequestPredeployAddress, BuilderExits);
+        ReturnFrom(Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress, PqValidatorRegistrations);
+        ReturnFrom(Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress, PqBuilderRegistrations);
+
+        Block block = ProcessBlock();
+
+        using ArrayPoolList<byte[]> otherRequests = TestExecutionRequestExtensions.GetFlatEncodedRequests([], _executionWithdrawalRequests, _executionConsolidationRequests);
+        byte[][] expected =
+        [
+            .. otherRequests,
+            [(byte)ExecutionRequestType.BuilderExitRequest, .. BuilderExits],
+            [0x05, .. PqValidatorRegistrations],
+            [0x06, .. PqBuilderRegistrations],
+        ];
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(block.ExecutionRequests, Is.EqualTo(expected));
+            Assert.That(block.Header.RequestsHash, Is.EqualTo(ExecutionRequestExtensions.CalculateHashFromFlatEncodedRequests(expected)));
+        }
+    }
+
+    [Test]
+    public void ShouldLeaveOutThePqRegistrationTypeWhoseContractReturnsNothing([Values] bool validatorReturnsNothing)
+    {
+        EnablePqRegistrationRequests(deployValidator: true, deployBuilder: true);
+        if (validatorReturnsNothing) ReturnFrom(Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress, PqBuilderRegistrations);
+        else ReturnFrom(Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress, PqValidatorRegistrations);
+
+        Block block = ProcessBlock();
+
+        byte[] expected = validatorReturnsNothing ? [0x06, .. PqBuilderRegistrations] : [0x05, .. PqValidatorRegistrations];
+        Assert.That(block.ExecutionRequests!.Where(static r => r[0] >= 0x05), Is.EqualTo(new[] { expected }));
+    }
+
+    [Test]
+    public void ShouldNotCallPqRegistrationContractsBeforeEip8483()
+    {
+        ProcessBlock();
+
+        _transactionProcessor.DidNotReceive().Execute(
+            Arg.Is<Transaction>(t => t.To == Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress || t.To == Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress),
+            Arg.Any<CallOutputTracer>());
+    }
+
+    [TestCase(true, BlockErrorMessages.PqValidatorRegistrationsContractEmpty)]
+    [TestCase(false, BlockErrorMessages.PqBuilderRegistrationsContractEmpty)]
+    public void ShouldRejectBlockWhenPqRegistrationContractHasNoCode(bool validatorMissing, string expectedError)
+    {
+        EnablePqRegistrationRequests(deployValidator: !validatorMissing, deployBuilder: validatorMissing);
+
+        InvalidBlockException exception = Assert.Throws<InvalidBlockException>(() => ProcessBlock())!;
+        Assert.That(exception.Message, Does.StartWith(expectedError));
+    }
+
+    [TestCase(true, BlockErrorMessages.PqValidatorRegistrationsContractFailed)]
+    [TestCase(false, BlockErrorMessages.PqBuilderRegistrationsContractFailed)]
+    public void ShouldRejectBlockWhenPqRegistrationCallFails(bool validatorFails, string expectedError)
+    {
+        EnablePqRegistrationRequests(deployValidator: true, deployBuilder: true);
+        Address failing = validatorFails
+            ? Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress
+            : Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress;
+        _transactionProcessor.Configure().Execute(Arg.Is<Transaction>(t => t.To == failing), Arg.Any<CallOutputTracer>())
+            .Returns(ci =>
+            {
+                ci.Arg<CallOutputTracer>().StatusCode = StatusCode.Failure;
+                return new TransactionResult();
+            });
+
+        InvalidBlockException exception = Assert.Throws<InvalidBlockException>(() => ProcessBlock())!;
+        Assert.That(exception.Message, Does.StartWith(expectedError));
+    }
+
+    private void EnableBuilderRequests()
+    {
+        _spec.BuilderRequestsEnabled.Returns(true);
+        _stateProvider.CreateAccount(Eip8282Constants.BuilderDepositRequestPredeployAddress, 0, Eip8282TestConstants.BuilderDeposit.Nonce);
+        _stateProvider.InsertCode(Eip8282Constants.BuilderDepositRequestPredeployAddress, Eip8282TestConstants.BuilderDeposit.CodeHash, Eip8282TestConstants.BuilderDeposit.Code, Prague.Instance);
+        _stateProvider.CreateAccount(Eip8282Constants.BuilderExitRequestPredeployAddress, 0, Eip8282TestConstants.BuilderExit.Nonce);
+        _stateProvider.InsertCode(Eip8282Constants.BuilderExitRequestPredeployAddress, Eip8282TestConstants.BuilderExit.CodeHash, Eip8282TestConstants.BuilderExit.Code, Prague.Instance);
+    }
+
+    private void EnablePqRegistrationRequests(bool deployValidator, bool deployBuilder) =>
+        EnablePqRegistrationRequests(Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress, Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress,
+            deployValidator, deployBuilder);
+
+    private void EnablePqRegistrationRequests(Address validatorContract, Address builderContract, bool deployValidator = true, bool deployBuilder = true)
+    {
+        _spec.PqRegistrationRequestsEnabled.Returns(true);
+        _spec.Eip8483ValidatorContractAddress.Returns(validatorContract);
+        _spec.Eip8483BuilderContractAddress.Returns(builderContract);
+        if (deployValidator)
+        {
+            _stateProvider.CreateAccount(validatorContract, 0, Eip8483TestConstants.PqValidatorRegistration.Nonce);
+            _stateProvider.InsertCode(validatorContract, Eip8483TestConstants.PqValidatorRegistration.CodeHash, Eip8483TestConstants.PqValidatorRegistration.Code, Prague.Instance);
+        }
+
+        if (deployBuilder)
+        {
+            _stateProvider.CreateAccount(builderContract, 0, Eip8483TestConstants.PqBuilderRegistration.Nonce);
+            _stateProvider.InsertCode(builderContract, Eip8483TestConstants.PqBuilderRegistration.CodeHash, Eip8483TestConstants.PqBuilderRegistration.Code, Prague.Instance);
+        }
+
+        _stateProvider.Commit(_specProvider.GenesisSpec);
+    }
+
+    private void ReturnFrom(Address contract, byte[] returnValue) =>
+        _transactionProcessor.Configure().Execute(Arg.Is<Transaction>(t => t.To == contract), Arg.Any<CallOutputTracer>())
+            .Returns(ci =>
+            {
+                CallOutputTracer tracer = ci.Arg<CallOutputTracer>();
+                tracer.StatusCode = StatusCode.Success;
+                tracer.ReturnValue = returnValue;
+                return new TransactionResult();
+            });
+
+    private Block ProcessBlock()
+    {
+        Block block = Build.A.Block.WithNumber(1).TestObject;
+        ExecutionRequestsProcessor executionRequestsProcessor = new(_transactionProcessor);
+        _transactionProcessor.SetBlockExecutionContext(new BlockExecutionContext(block.Header, _spec));
+        executionRequestsProcessor.ProcessExecutionRequests(block, _stateProvider, [], _spec);
+        return block;
+    }
+
+    [Test]
     public void ListSystemContracts_reports_the_contracts_configured_by_spec()
     {
         _spec.IsEip4788Enabled.Returns(true);
@@ -257,6 +425,9 @@ public class ExecutionProcessorTests
         _spec.Eip2935ContractAddress.Returns(TestItem.AddressD);
         _spec.Eip7002ContractAddress.Returns(TestItem.AddressA);
         _spec.Eip7251ContractAddress.Returns(TestItem.AddressB);
+        _spec.PqRegistrationRequestsEnabled.Returns(true);
+        _spec.Eip8483ValidatorContractAddress.Returns(TestItem.AddressE);
+        _spec.Eip8483BuilderContractAddress.Returns(TestItem.AddressF);
 
         OrderedDictionary<string, Address> systemContracts = _spec.ListSystemContracts();
 
@@ -266,6 +437,8 @@ public class ExecutionProcessorTests
             Assert.That(systemContracts[Eip2935Constants.ContractAddressKey], Is.EqualTo(TestItem.AddressD));
             Assert.That(systemContracts[Eip7002Constants.ContractAddressKey], Is.EqualTo(TestItem.AddressA));
             Assert.That(systemContracts[Eip7251Constants.ContractAddressKey], Is.EqualTo(TestItem.AddressB));
+            Assert.That(systemContracts[Eip8483Constants.PqValidatorRegistrationContractAddressKey], Is.EqualTo(TestItem.AddressE));
+            Assert.That(systemContracts[Eip8483Constants.PqBuilderRegistrationContractAddressKey], Is.EqualTo(TestItem.AddressF));
         }
     }
 
@@ -332,7 +505,7 @@ public class ExecutionProcessorTests
     /// proves is accepted, so each case differs from a valid deposit log only by its own mutation.
     /// </summary>
     private static byte[] CanonicalDepositEventData() =>
-        EncodeDepositEventData(TestItem.ExecutionRequestA.RequestDataParts);
+        EncodeDepositEventData(TestItem.ExecutionRequestA.RequestDataParts!);
 
     private void AssertDepositLogRejected(byte[] data)
     {

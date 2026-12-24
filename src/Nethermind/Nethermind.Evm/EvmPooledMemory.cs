@@ -134,9 +134,6 @@ public partial struct EvmPooledMemory
         newLength = offset + length;
     }
 
-    public bool TrySave(in UInt256 location, byte[] value)
-        => TrySave(in location, value.AsSpan());
-
     /// <summary>
     /// Variant of <see cref="TrySave"/> requiring the caller to have already invoked
     /// <see cref="IGasPolicy{TSelf}.UpdateMemoryCost"/> for (<paramref name="location"/>,
@@ -865,7 +862,14 @@ public partial struct EvmPooledMemory
             return new(size, default);
 
         int visible = (int)Math.Min(size, capacity);
-        return new(size, Natural(GetBackingMemory(0, visible)));
+        if (_inlineMemoryManager is { } frameMemory)
+        {
+            // Resolve the span against the current array even if this instruction grows memory.
+            return new(size, Natural(frameMemory.Memory[..visible]));
+        }
+
+        ReadOnlyMemory<byte> memory = Natural(GetBackingMemory(0, visible));
+        return new(size, IsSwizzled ? memory : memory.ToArray());
     }
 
     public void Dispose()
@@ -1182,9 +1186,9 @@ public partial struct EvmPooledMemory
     {
         byte[] grown = Rent(TruncateToInt32(minimumSize), out ulong rentedInitializedSize);
         Array.Copy(memory, 0, grown, 0, (int)preservedSize);
-        Return(memory);
         _memory = grown;
         _inlineMemoryManager?.SetBackingArray(grown);
+        Return(memory);
         initializedSize = Math.Max(preservedSize, rentedInitializedSize);
         return grown;
     }

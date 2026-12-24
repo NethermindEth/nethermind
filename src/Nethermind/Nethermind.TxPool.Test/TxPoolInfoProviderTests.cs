@@ -17,10 +17,10 @@ namespace Nethermind.TxPool.Test;
 [FixtureLifeCycle(LifeCycle.InstancePerTestCase)]
 public class TxPoolInfoProviderTests
 {
-    private Address _address;
-    private IAccountStateProvider _stateReader;
-    private ITxPoolInfoProvider _infoProvider;
-    private ITxPool _txPool;
+    private Address _address = null!;
+    private IAccountStateProvider _stateReader = null!;
+    private ITxPoolInfoProvider _infoProvider = null!;
+    private ITxPool _txPool = null!;
 
     [SetUp]
     public void Setup()
