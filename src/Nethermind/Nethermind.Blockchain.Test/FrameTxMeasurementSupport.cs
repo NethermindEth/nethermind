@@ -4,6 +4,7 @@
 #nullable enable
 
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -14,6 +15,8 @@ using System.Threading;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Blockchain;
 using Nethermind.Core.Test.Builders;
@@ -350,6 +353,38 @@ internal static class FrameTxPrefixShapes
             .Op(Instruction.POP)
             .Op(Instruction.STOP)
             .Done,
+        "sload-cold" => ColdSloadPrefix.Code(),
         _ => throw new ArgumentOutOfRangeException(nameof(shape), shape, "unknown prefix shape")
     };
+
+    /// <summary>
+    /// Builds a never-approving frame transaction for one shape. <paramref name="slotBase"/> selects the
+    /// storage range a <c>sload-cold</c> prefix reads; <paramref name="uniqueSalt"/> keeps hashes and proof signatures distinct.
+    /// </summary>
+    public static Transaction FrameTx(Address sender, string shape, ulong ceiling, int slotBase, int uniqueSalt)
+    {
+        bool stuffed = shape == "signature-stuffed";
+
+        byte[] data = new byte[64];
+        BinaryPrimitives.WriteInt32BigEndian(data.AsSpan(28), slotBase);
+        BinaryPrimitives.WriteInt32BigEndian(data.AsSpan(60), uniqueSalt);
+
+        TxFrame verify = new(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null,
+            gasLimit: stuffed ? MinimalFrameGas : ceiling, UInt256.Zero, data);
+        Transaction tx = new()
+        {
+            Type = TxType.FrameTx,
+            ChainId = TestBlockchainIds.ChainId,
+            Nonce = 0,
+            SenderAddress = sender,
+            Frames = stuffed
+                ? [.. FrameTxTestFrames.RecoveredSecp256k1Proofs(StuffedSignatureCount(ceiling), uniqueSalt), verify]
+                : [verify],
+            GasLimit = 1_000_000,
+            GasPrice = 1.GWei,
+            DecodedMaxFeePerGas = 1.GWei,
+        };
+        tx.Hash = tx.CalculateHash();
+        return tx;
+    }
 }

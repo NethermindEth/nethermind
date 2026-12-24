@@ -582,42 +582,17 @@ public partial class FrameTxFloodMeasurement
         return tx;
     }
 
-    private static Transaction FrameTx(int salt, ulong ceiling, string shape = "keccak-wide")
-    {
-        byte[] data = new byte[32];
-        BinaryPrimitives.WriteInt32BigEndian(data.AsSpan(28), salt);
-
-        bool stuffed = shape == "signature-stuffed";
-
-        // Block production does not set ExecutionOptions.FrameProofsPreVerified, so every attempt
-        // re-runs the recoveries its signer cache no longer holds. Validation rejects before the frame loop, so the prefix never runs.
-        TxFrame[] proofs = stuffed ? FrameTxTestFrames.RecoveredSecp256k1Proofs(FrameTxPrefixShapes.StuffedSignatureCount(ceiling), salt) : [];
-
-        Transaction tx = new()
-        {
-            Type = TxType.FrameTx,
-            ChainId = TestBlockchainIds.ChainId,
-            Nonce = 0,
-            SenderAddress = Attacker,
-            Frames = [.. proofs, new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: stuffed ? FrameTxPrefixShapes.MinimalFrameGas : ceiling, UInt256.Zero, data)],
-            GasLimit = 1_000_000,
-            GasPrice = 1.GWei,
-            DecodedMaxFeePerGas = 1.GWei,
-        };
-        tx.Hash = tx.CalculateHash();
-        return tx;
-    }
-
     /// <summary>The failing transactions the producer cycles through, each re-executed on one pass per cycle.</summary>
-    /// <remarks>A stuffed victim rotates chains the flood never uses, so every pass recovers its signatures: the worst
+    /// <remarks>Block production does not set <c>ExecutionOptions.FrameProofsPreVerified</c>, so a proof is re-checked
+    /// on every attempt unless the signer cache holds it. A stuffed victim rotates chains the flood never uses, so every pass recovers its signatures: the worst
     /// case, a builder whose signer cache the flood has already evicted.</remarks>
     private static Transaction[] VictimTxs(ulong ceiling, string shape)
     {
-        if (shape != "signature-stuffed") return [FrameTx(0, ceiling, shape)];
+        if (shape != "signature-stuffed") return [FrameTxPrefixShapes.FrameTx(Attacker, shape, ceiling, slotBase: 0, uniqueSalt: 0)];
 
         int chains = FrameTxPrefixShapes.StuffedChainCount(ceiling);
         Transaction[] txs = new Transaction[chains];
-        for (int i = 0; i < chains; i++) txs[i] = FrameTx(chains + i, ceiling, shape);
+        for (int i = 0; i < chains; i++) txs[i] = FrameTxPrefixShapes.FrameTx(Attacker, shape, ceiling, slotBase: 0, uniqueSalt: chains + i);
         return txs;
     }
 
