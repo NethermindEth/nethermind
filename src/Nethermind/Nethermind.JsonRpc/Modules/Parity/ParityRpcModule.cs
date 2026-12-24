@@ -23,7 +23,7 @@ using Autofac.Features.AttributeFilters;
 namespace Nethermind.JsonRpc.Modules.Parity
 {
     public class ParityRpcModule(
-        IEcdsa ecdsa,
+        IEthereumEcdsa ecdsa,
         ITxPool txPool,
         IBlockFinder blockFinder,
         [KeyFilter(IReceiptFinder.RegenerableKey)] IReceiptFinder receiptFinder,
@@ -43,7 +43,7 @@ namespace Nethermind.JsonRpc.Modules.Parity
             Transaction[] transactions = Array.ConvertAll(pending, static mempoolTx => mempoolTx.Transaction);
             IReleaseSpec? pendingSpec = TransactionForRpcContext.ForPending(specProvider, blockFinder.Head?.Header, blocksConfig.SecondsPerSlot).Spec;
             return ResultWrapper<ParityTransaction[]>.Success(Array.ConvertAll(transactions, t => new ParityTransaction(t, Rlp.Encode(t),
-                t.Signature is { } signature ? ecdsa.RecoverPublicKey(signature, t.Hash ?? t.CalculateHash()) : null, pendingSpec: pendingSpec)));
+                t.Signature is not null ? ecdsa.RecoverPublicKey(t, useSignatureChainId: true) : null, pendingSpec: pendingSpec)));
         }
 
         public ResultWrapper<IEnumerable<ReceiptForRpc>?> parity_getBlockReceipts(BlockParameter blockParameter) => receiptFinder.GetBlockReceipts(blockParameter, blockFinder, specProvider);
