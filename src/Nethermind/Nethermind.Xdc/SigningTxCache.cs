@@ -8,6 +8,7 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Xdc.Spec;
 using System;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 
 namespace Nethermind.Xdc;
@@ -25,14 +26,22 @@ public class SigningTxCache : ISigningTxCache
         _blockTree.NewHeadBlock += OnNewHeadBlock;
     }
 
-    public Transaction[] GetSigningTransactions(Hash256 blockHash, ulong blockNumber, IXdcReleaseSpec spec)
-    {
-        if (_signingTxsCache.TryGet(blockHash, out Transaction[] signingTxs))
-            return signingTxs;
+    public Transaction[] GetSigningTransactions(Hash256 blockHash, ulong blockNumber, IXdcReleaseSpec spec) =>
+        TryGetSigningTransactions(blockHash, blockNumber, spec, out Transaction[]? signingTxs)
+            ? signingTxs
+            : throw new InvalidOperationException($"Expected block {blockHash} at number {blockNumber} to exist in block tree.");
 
-        Block block = _blockTree.FindBlock(blockHash, blockNumber)
-            ?? throw new InvalidOperationException($"Expected block {blockHash} at number {blockNumber} to exist in block tree.");
-        return CacheSigningTransactions(blockHash, block, spec);
+    /// <inheritdoc/>
+    public bool TryGetSigningTransactions(Hash256 blockHash, ulong blockNumber, IXdcReleaseSpec spec, [NotNullWhen(true)] out Transaction[]? transactions)
+    {
+        if (_signingTxsCache.TryGet(blockHash, out transactions))
+            return true;
+
+        if (_blockTree.FindBlock(blockHash, blockNumber) is not { } block)
+            return false;
+
+        transactions = CacheSigningTransactions(blockHash, block, spec);
+        return true;
     }
 
     public void SetSigningTransactions(Hash256 blockHash, Transaction[] transactions) => _signingTxsCache.Set(blockHash, transactions);

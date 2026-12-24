@@ -23,7 +23,7 @@ public sealed class EraStore : IEraStore
 
     private readonly ISpecProvider _specProvider;
     private readonly IBlockValidator _blockValidator;
-    private readonly ISet<ValueHash256>? _trustedAccumulators;
+    private readonly IReadOnlyDictionary<long, ValueHash256>? _trustedAccumulators;
     private readonly Proofs.Validator? _validator;
 
     private readonly Dictionary<long, string> _epochs;
@@ -52,7 +52,7 @@ public sealed class EraStore : IEraStore
         IFileSystem fileSystem,
         string networkName,
         ulong maxEraSize,
-        ISet<ValueHash256>? trustedAccumulators,
+        IReadOnlyDictionary<long, ValueHash256>? trustedAccumulators,
         string directory,
         int verifyConcurrency = 0,
         Proofs.Validator? validator = null)
@@ -171,6 +171,7 @@ public sealed class EraStore : IEraStore
     {
         if (_verifiedEpochs.TryGetValue(epoch, out bool verified) && verified) return;
 
+        EnsureEpochListed(_trustedAccumulators, epoch);
         SemaphoreSlim epochLock = _epochLocks.GetOrAddDisposable(epoch, static _ => new SemaphoreSlim(1, 1));
         await epochLock.WaitAsync(cancellation).ConfigureAwait(false);
         try
@@ -191,9 +192,9 @@ public sealed class EraStore : IEraStore
 
             Task accumulatorTask = Task.Run(async () =>
             {
+                EnsureBlocksInEpoch(reader, epoch, _maxEraSize);
                 ValueHash256 accRoot = await reader.VerifyContent(_specProvider, _blockValidator, _verifyConcurrency, _validator, cancellation).ConfigureAwait(false);
-                if (_trustedAccumulators != null && accRoot != default && !_trustedAccumulators.Contains(accRoot))
-                    throw new EraVerificationException($"AccumulatorRoot {accRoot} for epoch {epoch} is not trusted.");
+                EnsureTrustedAccumulator(_trustedAccumulators, epoch, accRoot);
             }, cancellation);
 
             await Task.WhenAll(checksumTask, accumulatorTask).ConfigureAwait(false);
@@ -203,6 +204,25 @@ public sealed class EraStore : IEraStore
         {
             epochLock.Release();
         }
+    }
+
+    internal static void EnsureBlocksInEpoch(EraReader reader, long epoch, ulong maxEraSize)
+    {
+        if ((long)(reader.FirstBlock / maxEraSize) != epoch || (long)(reader.LastBlock / maxEraSize) != epoch)
+            throw new EraVerificationException($"Blocks {reader.FirstBlock} to {reader.LastBlock} are not in epoch {epoch}.");
+    }
+
+    internal static void EnsureEpochListed(IReadOnlyDictionary<long, ValueHash256>? pins, long epoch)
+    {
+        if (pins is not null && !pins.ContainsKey(epoch))
+            throw new EraVerificationException($"Epoch {epoch} is not trusted.");
+    }
+
+    /// <remarks>A pinned epoch must carry exactly its pinned root, so a file without a root cannot pass a non-zero pin.</remarks>
+    internal static void EnsureTrustedAccumulator(IReadOnlyDictionary<long, ValueHash256>? trustedAccumulators, long epoch, in ValueHash256 accumulatorRoot)
+    {
+        if (trustedAccumulators is not null && (!trustedAccumulators.TryGetValue(epoch, out ValueHash256 trusted) || trusted != accumulatorRoot))
+            throw new EraVerificationException($"AccumulatorRoot {accumulatorRoot} for epoch {epoch} is not trusted.");
     }
 
     public bool HasEpoch(ulong blockNumber) => _epochs.ContainsKey(GetEpochNumber(blockNumber));

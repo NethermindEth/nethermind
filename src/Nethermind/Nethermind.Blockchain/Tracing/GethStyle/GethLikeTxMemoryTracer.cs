@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using Nethermind.Blockchain.Tracing.ParityStyle;
 using Nethermind.Core.Crypto;
 using Nethermind.Core;
 using Nethermind.Evm;
@@ -13,7 +14,11 @@ namespace Nethermind.Blockchain.Tracing.GethStyle;
 
 public class GethLikeTxMemoryTracer : GethLikeTxTracer<GethTxMemoryTraceEntry>, ITxTracer
 {
+    private const int TransactionOverhead = 256;
+    private const int EntryOverhead = 256 + (2 * sizeof(long));
+    private const int SnapshotArrayOverhead = 32;
     private readonly Transaction? _transaction;
+    private readonly TraceDataBudget? _dataBudget;
     private readonly long _limit;
     private readonly long _stepLimit;
     private long _resultSize;
@@ -24,8 +29,14 @@ public class GethLikeTxMemoryTracer : GethLikeTxTracer<GethTxMemoryTraceEntry>, 
     private bool LimitReached => (_limit != 0 && _resultSize > _limit)
         || (_stepLimit > 0 && Trace.Entries.Count >= _stepLimit);
 
-    public GethLikeTxMemoryTracer(Transaction? transaction, GethTraceOptions options, long destroyRefund = 0) : base(options, destroyRefund)
+    public GethLikeTxMemoryTracer(Transaction? transaction, GethTraceOptions options, long destroyRefund = 0)
+        : this(transaction, options, destroyRefund, null) { }
+
+    internal GethLikeTxMemoryTracer(Transaction? transaction, GethTraceOptions options, long destroyRefund, TraceDataBudget? dataBudget)
+        : base(options, destroyRefund)
     {
+        _dataBudget = dataBudget;
+        _dataBudget?.Add(TransactionOverhead);
         _transaction = transaction;
         _limit = options.Limit;
         _stepLimit = options.OpcodeStepLimit;
@@ -39,6 +50,7 @@ public class GethLikeTxMemoryTracer : GethLikeTxTracer<GethTxMemoryTraceEntry>, 
     public override void StartOperation(int pc, Instruction opcode, ulong gas, in ExecutionEnvironment env)
     {
         if (LimitReached) return;
+        _dataBudget?.Add(EntryOverhead);
         _opcode = opcode;
         _actionOnlyDetailReported = false;
         base.StartOperation(pc, opcode, gas, in env);
@@ -94,9 +106,39 @@ public class GethLikeTxMemoryTracer : GethLikeTxTracer<GethTxMemoryTraceEntry>, 
 
     public override void MarkAsSuccess(Address recipient, in GasConsumed gasSpent, byte[] output, LogEntry[] logs, Hash256? stateRoot = null)
     {
+        _dataBudget?.Add(output.Length);
         base.MarkAsSuccess(recipient, gasSpent, output, logs, stateRoot);
 
         Trace.Gas = gasSpent.SpentGas;
+    }
+
+    public override void MarkAsFailed(Address recipient, in GasConsumed gasSpent, byte[] output, string? error, Hash256? stateRoot = null)
+    {
+        _dataBudget?.Add(output?.Length ?? 0);
+        base.MarkAsFailed(recipient, gasSpent, output!, error, stateRoot);
+    }
+
+    public override void SetOperationMemory(TraceMemory memoryTrace)
+    {
+        if (IsTracingFullMemory && CurrentTraceEntry is not null)
+            ChargeSnapshot(memoryTrace.RawWordByteLength);
+        base.SetOperationMemory(memoryTrace);
+    }
+
+    public override void SetOperationStack(TraceStack stack)
+    {
+        if (CurrentTraceEntry is not null)
+            ChargeSnapshot(stack.RawByteLength);
+        base.SetOperationStack(stack);
+    }
+
+    protected override void ChargeReturnDataSnapshot(int length) => ChargeSnapshot(length);
+
+    private void ChargeSnapshot(int length)
+    {
+        if (length == 0 || _dataBudget is null) return;
+        _dataBudget.Add(SnapshotArrayOverhead);
+        _dataBudget.Add(length);
     }
 
     public override void LoadOperationStorage(Address address, UInt256 storageIndex, ReadOnlySpan<byte> value)

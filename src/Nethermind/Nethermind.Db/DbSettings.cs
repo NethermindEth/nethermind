@@ -23,6 +23,12 @@ namespace Nethermind.Db
         /// </summary>
         public bool PersistRepairMarkerUntilAcknowledged { get; set; }
 
+        /// <summary>
+        /// When <c>true</c>, a RocksDB repair writes <c>repaired.marker</c> and every open fails until the operator
+        /// deletes it. For stores nothing refills after a repair drops keys, like the block-tree DBs, which sync trusts.
+        /// </summary>
+        public bool RefuseToOpenAfterRepair { get; set; }
+
         public IMergeOperator? MergeOperator { get; set; }
         public Dictionary<string, IMergeOperator>? ColumnsMergeOperators { get; set; }
 

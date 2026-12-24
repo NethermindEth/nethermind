@@ -84,9 +84,9 @@ public class StorageOnlyAccountTests(bool parallel, PreWarmMode? preWarming) : B
             _retries.Clear();
         }
 
-        public void OnExecutionPathChosen(CoreBlock block, string sequentialReason) => _ranInParallel.Enqueue(sequentialReason is null);
+        public void OnExecutionPathChosen(CoreBlock block, string? sequentialReason) => _ranInParallel.Enqueue(sequentialReason is null);
 
-        public void OnSequentialRetry(CoreBlock block, Exception parallelError, Exception sequentialError) => _retries.Enqueue(block);
+        public void OnSequentialRetry(CoreBlock block, Exception parallelError, Exception? sequentialError) => _retries.Enqueue(block);
     }
 
     private static IEnumerable<TestCaseData> Tests() =>

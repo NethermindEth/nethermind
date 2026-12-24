@@ -65,15 +65,26 @@ internal class XdcTransactionProcessor(
 
         Address? owner = _coinbaseOwner;
 
+        bool burnBaseFee = xdcSpec.IsTipBaseFeeBurnEnabled;
+        // An unpriced simulated call skips the base fee check, so the subtraction below must not underflow.
+        UInt256 burnedPerGas = burnBaseFee ? UInt256.Min(header.BaseFeePerGas, effectiveGasPrice) : UInt256.Zero;
+
         if (owner is null || owner == Address.Zero)
+        {
+            if (burnBaseFee && tracer.IsTracingFees)
+                tracer.ReportFees(UInt256.Zero, burnedPerGas * spentGas);
             return;
+        }
 
-        UInt256 fee = effectiveGasPrice * spentGas;
+        UInt256 fee = (effectiveGasPrice - burnedPerGas) * spentGas;
 
-        WorldState.AddToBalanceAndCreateIfNotExists(owner, fee, spec);
+        // With the burn active the reference client skips a zero credit, which would otherwise touch an empty owner.
+        if ((!burnBaseFee || !fee.IsZero)
+            && (statusCode == StatusCode.Failure || !substate.DestroyListContains(owner) || spec.IsEip8037Enabled || spec.IsEip8246Enabled))
+            WorldState.AddToBalanceAndCreateIfNotExists(owner, fee, spec);
 
         if (tracer.IsTracingFees)
-            tracer.ReportFees(fee, UInt256.Zero);
+            tracer.ReportFees(fee, burnedPerGas * spentGas);
     }
 
     /// <inheritdoc/>
@@ -89,9 +100,9 @@ internal class XdcTransactionProcessor(
 
     protected override TransactionResult ValidateSender(Transaction tx, BlockHeader header, IReleaseSpec spec, ITxTracer tracer, ExecutionOptions opts)
     {
-        XdcReleaseSpec xdcSpec = spec as XdcReleaseSpec;
-        Address target = tx.To;
-        Address sender = tx.SenderAddress;
+        XdcReleaseSpec xdcSpec = (spec as XdcReleaseSpec)!;
+        Address? target = tx.To;
+        Address? sender = tx.SenderAddress;
 
         if (xdcSpec.IsBlackListingEnabled)
         {
@@ -105,17 +116,21 @@ internal class XdcTransactionProcessor(
         return base.ValidateSender(tx, header, spec, tracer, opts);
     }
 
-    private bool IsBlackListed(IXdcReleaseSpec spec, Address sender) => spec.BlackListedAddresses.Contains(sender);
+    private bool IsBlackListed(IXdcReleaseSpec spec, Address? sender) => sender is not null && spec.BlackListedAddresses.Contains(sender);
 
     protected override TransactionResult Execute(Transaction tx, ITxTracer tracer, ExecutionOptions opts)
     {
         BlockHeader header = VirtualMachine.BlockExecutionContext.Header;
-        IXdcReleaseSpec spec = GetSpec(header) as IXdcReleaseSpec;
+        IXdcReleaseSpec spec = (GetSpec(header) as IXdcReleaseSpec)!;
 
         if (tx.RequiresSpecialHandling(spec))
             return ExecuteSpecialTransaction(tx, tracer, opts);
 
-        ReadCoinbaseOwner(tx, header, spec);
+        // PayFees reads the owner, so skip the lookup when the base skips PayFees: a restore run no tracer observes.
+        if (!opts.HasFlag(ExecutionOptions.Restore) || tracer.IsObservingFeePayment)
+            ReadCoinbaseOwner(tx, header, spec);
+        else
+            _coinbaseOwner = null;
         return base.Execute(tx, tracer, opts);
     }
 
@@ -139,7 +154,7 @@ internal class XdcTransactionProcessor(
             {
                 if (!opts.HasFlag(ExecutionOptions.SkipValidation))
                 {
-                    ulong nonce = WorldState.GetNonce(tx.SenderAddress);
+                    ulong nonce = WorldState.GetNonce(tx.SenderAddress!);
                     if (nonce < tx.Nonce)
                     {
                         return TransactionResult.TransactionNonceTooHigh;
@@ -155,7 +170,7 @@ internal class XdcTransactionProcessor(
                 // A replay of a mined one, which may skip validation, still increments it.
                 if (!opts.HasFlag(ExecutionOptions.SkipValidation | ExecutionOptions.SkipRollupFees))
                 {
-                    WorldState.IncrementNonce(tx.SenderAddress);
+                    WorldState.IncrementNonce(tx.SenderAddress!);
                 }
             }
 
@@ -183,7 +198,7 @@ internal class XdcTransactionProcessor(
     private TransactionResult ExecuteSpecialTransaction(Transaction tx, ITxTracer tracer, ExecutionOptions opts)
     {
         BlockHeader header = VirtualMachine.BlockExecutionContext.Header;
-        IXdcReleaseSpec spec = GetSpec(header) as IXdcReleaseSpec;
+        IXdcReleaseSpec spec = (GetSpec(header) as IXdcReleaseSpec)!;
 
         bool restore = opts.HasFlag(ExecutionOptions.Restore);
 
@@ -215,22 +230,22 @@ internal class XdcTransactionProcessor(
 
         // A call frame that spends no gas: the transaction never enters the EVM, but call tracers expect one.
         if (tracer.IsTracingActions)
-            tracer.ReportAction(tx.GasLimit, tx.Value, tx.SenderAddress, tx.To, tx.Data, ExecutionType.TRANSACTION);
+            tracer.ReportAction(tx.GasLimit, tx.Value, tx.SenderAddress!, tx.To!, tx.Data, ExecutionType.TRANSACTION);
         if (tracer.IsTracingLogs)
-            tracer.ReportLog(log = new LogEntry(tx.To, [], []));
+            tracer.ReportLog(log = new LogEntry(tx.To!, [], []));
         if (tracer.IsTracingActions)
             tracer.ReportActionEnd(tx.GasLimit, ReadOnlyMemory<byte>.Empty);
 
         if (tracer.IsTracingReceipt)
         {
-            Hash256 stateRoot = null;
+            Hash256? stateRoot = null;
             if (!spec.IsEip658Enabled)
             {
                 WorldState.RecalculateStateRoot();
                 stateRoot = WorldState.StateRoot;
             }
 
-            tracer.MarkAsSuccess(tx.To, 0, [], [log ?? new LogEntry(tx.To, [], [])], stateRoot);
+            tracer.MarkAsSuccess(tx.To!, 0, [], [log ?? new LogEntry(tx.To!, [], [])], stateRoot);
         }
 
         return TransactionResult.Ok;

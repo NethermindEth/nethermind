@@ -22,13 +22,13 @@ public class MemoizingCodeInfoRepositoryTests
     private static readonly IReleaseSpec Spec = Substitute.For<IReleaseSpec>();
     private static readonly IWorldState State = Substitute.For<IWorldState>();
 
-    private static (MemoizingCodeInfoRepository repository, ResolvedCodeMemo memo, ICodeInfoRepository inner) Build(byte[] code, Address delegation = null) =>
+    private static (MemoizingCodeInfoRepository repository, ResolvedCodeMemo memo, ICodeInfoRepository inner) Build(byte[] code, Address? delegation = null) =>
         Build(() => new CodeInfo(code), delegation);
 
-    private static (MemoizingCodeInfoRepository repository, ResolvedCodeMemo memo, ICodeInfoRepository inner) Build(Func<CodeInfo> codeInfo, Address delegation = null)
+    private static (MemoizingCodeInfoRepository repository, ResolvedCodeMemo memo, ICodeInfoRepository inner) Build(Func<CodeInfo> codeInfo, Address? delegation = null)
     {
         ICodeInfoRepository inner = Substitute.For<ICodeInfoRepository>();
-        inner.GetCachedCodeInfo(Arg.Any<Address>(), Arg.Any<bool>(), Arg.Any<IReleaseSpec>(), out Arg.Any<Address>())
+        inner.GetCachedCodeInfo(Arg.Any<Address>(), Arg.Any<bool>(), Arg.Any<IReleaseSpec>(), out Arg.Any<Address?>())
             .Returns(call =>
             {
                 call[3] = delegation;

@@ -43,7 +43,7 @@ internal class PenaltyTests
         XdcBlockHeader firstEpochHeader = (XdcBlockHeader)chain.BlockTree.FindHeader(spec.SwitchBlock + epoch + 1UL)!;
         EpochSwitchInfo? epochInfo = chain.EpochSwitchManager.GetEpochSwitchInfo(firstEpochHeader);
         Assert.That(epochInfo, Is.Not.Null);
-        Address[] masternodes = epochInfo.Masternodes;
+        Address[] masternodes = epochInfo!.Masternodes;
 
         XdcBlockHeader targetHeader = (XdcBlockHeader)chain.BlockTree.FindHeader(targetHeight)!;
         Address[] penalties = penaltyHandler.HandlePenalties(targetHeader.Number, targetHeader.ParentHash!, masternodes);
@@ -136,6 +136,49 @@ internal class PenaltyTests
         CacheSigningTxAt(context, thirdEpoch - MergeSignRange * 2, nonce: 1);
         penaltiesAtThirdEpoch = context.PenaltyHandler.HandlePenalties(thirdEpoch, context.BlockHeaders[(int)(thirdEpoch - 1)].Hash!, context.MasternodesAddress);
         Assert.That(penaltiesAtThirdEpoch, Has.Length.EqualTo(1));
+    }
+
+    [Test]
+    public void TestHookPenaltyParoleeRepeatedSignature()
+    {
+        MockedPenaltyContext context = CreateMockedPenaltyContext(
+            targetEpoch: EpochLength * 3UL,
+            limitPenaltyEpoch: 2,
+            shouldPenalizeAtSwitch: _ => true);
+        ulong thirdEpoch = EpochLength * 3UL;
+        ulong signedBlock = thirdEpoch - MergeSignRange * 2;
+
+        // Two signing txs, but both for the same block, so they count once and the signer fails parole
+        CacheSigningTxAt(context, signedBlock);
+        CacheSigningTxAt(context, signedBlock, nonce: 1, includedAt: thirdEpoch - MergeSignRange);
+
+        Address[] penalties = context.PenaltyHandler.HandlePenalties(thirdEpoch, context.BlockHeaders[(int)(thirdEpoch - 1)].Hash!, context.MasternodesAddress);
+        Assert.That(penalties, Does.Contain(context.PenaltySigner.Address));
+    }
+
+    [Test]
+    public void TestHookPenaltyParoleeCreditsEachSigner()
+    {
+        MockedPenaltyContext context = CreateMockedPenaltyContext(
+            targetEpoch: EpochLength * 3UL,
+            limitPenaltyEpoch: 2,
+            shouldPenalizeAtSwitch: _ => true);
+        ulong thirdEpoch = EpochLength * 3UL;
+
+        // Another signer signs each block first, which must not take the parolee's credit for it
+        for (ulong i = 1; i <= context.Spec.MinimumSigningTx; i++)
+        {
+            XdcBlockHeader signedHeader = context.BlockHeaders[(int)(thirdEpoch - MergeSignRange * i)];
+            context.SigningTxCache.SetSigningTransactions(
+                signedHeader.Hash!,
+                [
+                    BuildSigningTx(context.Spec, signedHeader.Number, signedHeader.Hash!, TestItem.PrivateKeyB, nonce: i),
+                    BuildSigningTx(context.Spec, signedHeader.Number, signedHeader.Hash!, context.PenaltySigner, nonce: i)
+                ]);
+        }
+
+        Address[] penalties = context.PenaltyHandler.HandlePenalties(thirdEpoch, context.BlockHeaders[(int)(thirdEpoch - 1)].Hash!, context.MasternodesAddress);
+        Assert.That(penalties, Does.Not.Contain(context.PenaltySigner.Address));
     }
 
     [Test]
@@ -289,11 +332,11 @@ internal class PenaltyTests
         return spec;
     }
 
-    private static void CacheSigningTxAt(MockedPenaltyContext context, ulong signedBlockNumber, ulong nonce = 0)
+    private static void CacheSigningTxAt(MockedPenaltyContext context, ulong signedBlockNumber, ulong nonce = 0, ulong? includedAt = null)
     {
         XdcBlockHeader signedHeader = context.BlockHeaders[(int)signedBlockNumber];
         context.SigningTxCache.SetSigningTransactions(
-            signedHeader.Hash!,
+            context.BlockHeaders[(int)(includedAt ?? signedBlockNumber)].Hash!,
             [BuildSigningTx(context.Spec, signedHeader.Number, signedHeader.Hash!, context.PenaltySigner, nonce)]);
     }
 

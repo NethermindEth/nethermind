@@ -20,7 +20,6 @@ using Nethermind.Specs.Forks;
 using Nethermind.Specs.Test;
 using Nethermind.State;
 using Nethermind.State.OverridableEnv;
-using NSubstitute;
 using NUnit.Framework;
 
 namespace Nethermind.Evm.Test.OverridableEnv;
@@ -195,11 +194,12 @@ public class DisposableScopeOverridableEnvTests
             .AddScoped<ITransactionProcessor, TestTransactionProcessor>()
             .Add<Components>()
             .Build();
-        ResetCountingScope overridableScope = new(container.Resolve<IWorldStateManager>().CreateOverridableWorldScope());
-        IWorldStateManager worldStateManager = Substitute.For<IWorldStateManager>();
-        worldStateManager.CreateOverridableWorldScope().Returns(overridableScope);
-        IOverridableEnv envModule = new OverridableEnvFactory(worldStateManager, container, container.Resolve<ISpecProvider>()).Create();
-        using ILifetimeScope envLifetime = container.BeginLifetimeScope(builder => builder.AddModule(envModule));
+        IWorldStateManager worldStateManager = container.Resolve<IWorldStateManager>();
+        ResetCountingScope overridableScope = new(worldStateManager.CreateOverridableWorldScope());
+        // The env takes the world scope the state backend registers, so the counting scope replaces that registration.
+        using ILifetimeScope backendLifetime = container.BeginLifetimeScope(builder => builder.AddScoped<IOverridableWorldScope>(_ => overridableScope));
+        IOverridableEnv envModule = new OverridableEnvFactory(worldStateManager, backendLifetime, container.Resolve<ISpecProvider>()).Create();
+        using ILifetimeScope envLifetime = backendLifetime.BeginLifetimeScope(builder => builder.AddModule(envModule));
         IOverridableEnv<Components> env = envLifetime.Resolve<IOverridableEnv<Components>>();
 
         foreach ((Address overridden, Address untouched) in new[] { (TestItem.AddressA, TestItem.AddressB), (TestItem.AddressB, TestItem.AddressA) })

@@ -74,7 +74,7 @@ public class MessageSequenceTests
 
         yield return new TestCaseData((Action)(static () =>
         {
-            using ReceiptsMessage receipts = new(new ArrayPoolList<TxReceipt[]>(1) { new[] { Build.A.Receipt.WithAllFieldsFilled.TestObject } });
+            using ReceiptsMessage receipts = new(new ArrayPoolList<TxReceipt[]?>(1) { new[] { Build.A.Receipt.WithAllFieldsFilled.TestObject } });
             SerializeIntoLongerDestination(new ReceiptsMessageSerializer(MainnetSpecProvider.Instance), receipts);
         })).SetName("Receipts");
 

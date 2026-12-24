@@ -256,7 +256,7 @@ public class ZeroNettyFrameEncodeDecodeTests
     private sealed class CombinedEncoder(IFrameCipher cipher, IFrameMacProcessor mac)
         : ZeroPacketSplitter(cipher, mac)
     {
-        public void Encode(IByteBuffer input, IByteBuffer output) => base.Encode(null, input, output);
+        public void Encode(IByteBuffer input, IByteBuffer output) => base.Encode(null!, input, output);
 
         public IByteBuffer Allocate(IChannelHandlerContext context) => AllocateBuffer(context);
     }
@@ -287,7 +287,7 @@ public class ZeroNettyFrameEncodeDecodeTests
         ZeroFrameDecoder decoder = new(frameCipher2, macProcessor2);
         ZeroFrameMerger frameMerger = new(LimboLogs.Instance);
 
-        IByteBuffer reDecoded = null;
+        IByteBuffer? reDecoded = null;
 
         IChannelHandlerContext recordWrite = Substitute.For<IChannelHandlerContext>();
         recordWrite.When((it) => it.FireChannelRead(Arg.Any<object>()))
@@ -296,7 +296,7 @@ public class ZeroNettyFrameEncodeDecodeTests
                 NettyBufferPacket packet = (NettyBufferPacket)info[0];
                 RlpReader ctx = new(packet.Buffer.AsSpan());
                 byte[] bytes = ctx.DecodeByteArray();
-                reDecoded.WriteBytes(bytes);
+                reDecoded!.WriteBytes(bytes);
             }));
 
         IChannelHandlerContext mergerWrite = PipeReadToChannel(frameMerger, recordWrite);

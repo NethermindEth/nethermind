@@ -194,6 +194,8 @@ public partial record BeaconChainSpec
     /// Only Sepolia: every network that activates Gloas later uses the beta.5 rules.
     /// </remarks>
     public bool PreBeta5GloasUpgrade { get; init; }
+    /// <summary><c>BeaconChain.EnforceEip8560</c>: whether EIP-8560 is enforced. See <see cref="AttesterSlashingsDisabledAt"/>.</summary>
+    public bool EnforceEip8560 { get; init; } = true;
     /// <summary>The consensus-layer bootnode records for this network.</summary>
     /// <remarks>Held here rather than in a second switch keyed on chain id, which drifted:
     /// Sepolia was added to the spec and not to the bootnodes, and discovery threw on a
@@ -201,8 +203,16 @@ public partial record BeaconChainSpec
     public required string[] Bootnodes { get; init; }
     public ulong GetEpoch(ulong slot) => slot / SlotsPerEpoch;
 
+    /// <summary><c>get_slot_component_duration_ms</c>: <paramref name="basisPoints"/> of a slot, rounded to the nearest millisecond.</summary>
+    public ulong GetSlotComponentMilliseconds(ulong basisPoints) =>
+        (basisPoints * SecondsPerSlot * 1000 + Presets.BasisPoints / 2) / Presets.BasisPoints;
+
     /// <summary>Whether a block at <paramref name="slot"/> has the Gloas shape.</summary>
     public bool IsGloasSlot(ulong slot) => GetEpoch(slot) >= GloasForkEpoch;
+
+    /// <summary>Whether EIP-8560 makes a block at <paramref name="slot"/> with attester slashings invalid and disables them outside blocks.</summary>
+    /// <remarks>The rule ends at Izar, a fork this driver does not support (see <see cref="ForkAtEpoch"/>).</remarks>
+    public bool AttesterSlashingsDisabledAt(ulong slot) => EnforceEip8560 && IsGloasSlot(slot);
 
     /// <summary>The fork whose per-fork values apply at <paramref name="epoch"/>; unlike <see cref="ForkAtEpoch"/>, never throws.</summary>
     /// <remarks>An epoch before Electra resolves to Electra and one past Gloas to Gloas, so it is safe on an unset clock or an untrusted slot.</remarks>

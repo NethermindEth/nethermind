@@ -9,14 +9,15 @@ using Nethermind.Serialization.Json;
 namespace Nethermind.Xdc;
 
 /// <summary>
-/// Metadata for the XDC block and header results, which RPC methods return as their facade base types, forensic proofs and the XDC chain
-/// specification parameters.
+/// Metadata for the XDC block and header results, which RPC methods return as their facade base types, the <c>XDPoS_getConfig</c>
+/// result, forensic proofs and the XDC chain specification parameters.
 /// </summary>
 [JsonSourceGenerationOptions(GenerationMode = JsonSourceGenerationMode.Metadata)]
 [JsonSerializable(typeof(RPC.XdcBlockForRpc))]
 [JsonSerializable(typeof(RPC.XdcSubnetBlockForRpc))]
 [JsonSerializable(typeof(RPC.XdcBlockHeaderForRpc))]
 [JsonSerializable(typeof(RPC.XdcSubnetBlockHeaderForRpc))]
+[JsonSerializable(typeof(RPC.XdcConfigResponse))]
 [JsonSerializable(typeof(Types.ForensicsContent))]
 [JsonSerializable(typeof(Types.VoteEquivocationContent))]
 [JsonSerializable(typeof(Spec.XdcChainSpecEngineParameters))]

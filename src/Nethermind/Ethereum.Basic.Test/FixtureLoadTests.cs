@@ -41,7 +41,7 @@ public class FixtureLoadTests : UnchunkedFixture
         new(new LoadLegacyBlockchainTestsStrategy(), TestType.Blockchain, IsLegacy: false),
     ];
 
-    private string _directory;
+    private string _directory = null!;
 
     [SetUp]
     public void SetUp()
@@ -102,7 +102,7 @@ public class FixtureLoadTests : UnchunkedFixture
         FailedToLoadTest failed = new() { Name = "/fixtures/broken.json", LoadFailure = "Failed to load: boom" };
         TestsSourceLoader loader = new(new FixedLoadStrategy([failed]), _directory);
 
-        InvalidDataException exception = Assert.Throws<InvalidDataException>(() => _ = loader.LoadTests<UnrelatedTest>().ToList());
+        InvalidDataException exception = Assert.Throws<InvalidDataException>(() => _ = loader.LoadTests<UnrelatedTest>().ToList())!;
 
         Assert.That(exception.Message, Does.Contain(failed.Name).And.Contain(failed.LoadFailure));
     }
@@ -139,13 +139,13 @@ public class FixtureLoadTests : UnchunkedFixture
     public void Chunks_split_the_cases_and_load_failures_by_their_typed_position()
     {
         EthereumTest[] source = [.. Enumerable.Range(0, 30).Select(MixedSourceItem)];
-        string[] typed = [.. source.Where(static t => t is not UnrelatedTest).Select(static t => t.Name)];
+        string[] typed = [.. source.Where(static t => t is not UnrelatedTest).Select(static t => t.Name)!];
 
         List<string> seen = [];
         for (int chunk = 1; chunk <= ChunkCount; chunk++)
         {
             Environment.SetEnvironmentVariable(ChunkVariable, $"{chunk}of{ChunkCount}");
-            string[] inChunk = [.. new TestsSourceLoader(new FixedLoadStrategy(source), _directory).LoadTests<GeneralStateTest>().Select(static t => t.Name)];
+            string[] inChunk = [.. new TestsSourceLoader(new FixedLoadStrategy(source), _directory).LoadTests<GeneralStateTest>().Select(static t => t.Name)!];
 
             Assert.That(inChunk, Is.EqualTo(typed.Where((_, i) => i % ChunkCount == chunk - 1)), $"chunk {chunk}of{ChunkCount}");
             seen.AddRange(inChunk);
@@ -237,7 +237,7 @@ public class FixtureLoadTests : UnchunkedFixture
 
     private static async Task AssertFailsWithLoadFailure(Func<Task> run, EthereumTest test)
     {
-        ResultStateException exception = await Assert.CatchAsync<ResultStateException>(run);
+        ResultStateException exception = (await Assert.CatchAsync<ResultStateException>(run))!;
 
         using (Assert.EnterMultipleScope())
         {
@@ -249,7 +249,7 @@ public class FixtureLoadTests : UnchunkedFixture
     private static Func<Task> RunInBase(BlockchainTest test) => () => new BlockchainRunner().Run(test, failOnInvalidRlp: true);
 
     private static BlockchainTest LoadSingle(string file) =>
-        new TestsSourceLoader(new LoadLegacyBlockchainTestsStrategy(), Path.GetDirectoryName(file)).LoadTests<BlockchainTest>().Single();
+        new TestsSourceLoader(new LoadLegacyBlockchainTestsStrategy(), Path.GetDirectoryName(file)!).LoadTests<BlockchainTest>().Single();
 
     private static Type[] TypesOf(IEnumerable<EthereumTest> tests) => [.. tests.Select(static t => t.GetType())];
 
@@ -263,7 +263,7 @@ public class FixtureLoadTests : UnchunkedFixture
     private string WriteFixture(string relativePath, string json, bool bom = false)
     {
         string file = Path.Combine(_directory, relativePath);
-        Directory.CreateDirectory(Path.GetDirectoryName(file));
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
         File.WriteAllText(file, json, new UTF8Encoding(encoderShouldEmitUTF8Identifier: bom));
         return file;
     }
@@ -366,12 +366,12 @@ public abstract class UnchunkedFixture
 {
     protected const string ChunkVariable = "TEST_CHUNK";
 
-    private string _testChunk;
+    private string _testChunk = null!;
 
     [SetUp]
     public void UnsetTestChunk()
     {
-        _testChunk = Environment.GetEnvironmentVariable(ChunkVariable);
+        _testChunk = Environment.GetEnvironmentVariable(ChunkVariable)!;
         Environment.SetEnvironmentVariable(ChunkVariable, null);
     }
 
@@ -381,7 +381,7 @@ public abstract class UnchunkedFixture
 
 file sealed class FixedLoadStrategy(IEnumerable<EthereumTest> tests) : ITestLoadStrategy
 {
-    public IEnumerable<EthereumTest> Load(string testDirectoryName, string wildcard = null) => tests;
+    public IEnumerable<EthereumTest> Load(string testDirectoryName, string? wildcard = null) => tests;
 }
 
 file sealed class UnrelatedTest : EthereumTest;
