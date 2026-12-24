@@ -5027,7 +5027,7 @@ namespace Nethermind.TxPool.Test
             {
                 Assert.That(_headInfo.CurrentBaseFee, Is.EqualTo((UInt256)baseFee), "the budget is priced at this base fee, or this pins nothing");
                 Assert.That(budgetShort.CanPayBaseFee(baseFee), Is.True, "the per-gas view must clear the base fee, or this pins nothing");
-                Assert.That(Pooled(budgetShort).GasBottleneck, Is.LessThan((UInt256)baseFee), "a max_fee short of required_max_fee ranks below the base fee");
+                Assert.That(Pooled(budgetShort)!.GasBottleneck, Is.LessThan((UInt256)baseFee), "a max_fee short of required_max_fee ranks below the base fee");
                 Assert.That(_txPool.SubmitTx(honest, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
                 Assert.That(_txPool.TryGetPendingTransaction(budgetShort.Hash!, out _), Is.False, "the never-includable frame transaction is evicted first");
             }

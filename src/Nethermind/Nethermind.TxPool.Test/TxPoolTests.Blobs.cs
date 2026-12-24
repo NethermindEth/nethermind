@@ -4359,7 +4359,7 @@ namespace Nethermind.TxPool.Test
             await RaiseBlockAddedToMainAndWaitForNewHead(head);
             Assert.That(() => _txPool.IsRevalidatedFor(head.Header), Is.True.After(Timeout, 10));
 
-            _txPool.TryGetBlobTxSortingEquivalent(budgetShort.Transaction.Hash!, out MempoolTransaction pooled);
+            _txPool.TryGetBlobTxSortingEquivalent(budgetShort.Transaction.Hash!, out MempoolTransaction? pooled);
             PendingTransactionsView ready = _txPool.GetPendingForProduction(head.Header, filterToReadyTx: true, baseFee);
             using (Assert.EnterMultipleScope())
             {
@@ -4368,7 +4368,7 @@ namespace Nethermind.TxPool.Test
                 Assert.That((UInt256)budgetShort.GasLimit * baseFee, Is.LessThanOrEqualTo(budgetShort.MaxFee), "the frame gas sum must be covered, or this pins nothing");
                 Assert.That(ready.BlobTransactions.ContainsKey(TestItem.AddressA), Is.EqualTo(shortOfBlobFee),
                     "readiness checks max_gas * base_fee and leaves the blob fee to block building");
-                Assert.That(pooled.Transaction.Frames, Is.Null, "the record must lack the frames, or this pins nothing");
+                Assert.That(pooled!.Transaction.Frames, Is.Null, "the record must lack the frames, or this pins nothing");
                 Assert.That(pooled.GasBottleneck, Is.LessThan((UInt256)baseFee), "a max_fee short of required_max_fee ranks below the base fee");
             }
         }
@@ -4395,8 +4395,8 @@ namespace Nethermind.TxPool.Test
             await RaiseBlockAddedToMainAndWaitForNewHead(head);
             Assert.That(() => _txPool.IsRevalidatedFor(head.Header), Is.True.After(Timeout, 10));
 
-            _txPool.TryGetBlobTxSortingEquivalent(ample.Transaction.Hash!, out MempoolTransaction pooled);
-            Assert.That(pooled.GasBottleneck, Is.EqualTo((UInt256)baseFee + ample.Transaction.MaxPriorityFeePerGas));
+            _txPool.TryGetBlobTxSortingEquivalent(ample.Transaction.Hash!, out MempoolTransaction? pooled);
+            Assert.That(pooled!.GasBottleneck, Is.EqualTo((UInt256)baseFee + ample.Transaction.MaxPriorityFeePerGas));
         }
 
         // Below the current blob fee, a blob frame tx is refused only as a type-3 tx is: when the current blob base fee is required.
@@ -8132,7 +8132,7 @@ namespace Nethermind.TxPool.Test
             await _txPool.DisposeAsync();
             _txPool = CreatePool(txPoolConfig, GetBogotaSpecProvider(), txStorage: blobTxStorage, frameTxPrefixSimulator: simulator);
             MempoolTransaction reloaded = _txPool.GetPendingLightBlobTransactionsBySender(TestItem.AddressA)[0];
-            bool foundFull = _txPool.TryGetPendingBlobTransaction(tx.Hash!, out MempoolTransaction reloadedFull);
+            bool foundFull = _txPool.TryGetPendingBlobTransaction(tx.Hash!, out MempoolTransaction? reloadedFull);
 
             using (Assert.EnterMultipleScope())
             {
@@ -8147,7 +8147,7 @@ namespace Nethermind.TxPool.Test
                 Assert.That(pooled.FrameMaxGas, Is.Not.Null);
                 Assert.That(reloaded.FrameMaxGas, Is.EqualTo(pooled.FrameMaxGas));
                 Assert.That(foundFull, Is.True);
-                Assert.That(reloadedFull.FrameMaxGas, Is.EqualTo(pooled.FrameMaxGas));
+                Assert.That(reloadedFull!.FrameMaxGas, Is.EqualTo(pooled.FrameMaxGas));
             }
         }
 
