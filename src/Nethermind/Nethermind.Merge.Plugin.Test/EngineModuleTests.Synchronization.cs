@@ -842,6 +842,46 @@ public partial class EngineModuleTests
     }
 
     [Test]
+    public async Task Returns_to_the_old_head_after_a_shorter_branch_took_the_beacon_main_chain([Values] bool byHeaderSync)
+    {
+        using MergeTestBlockchain chain = await CreateBlockchain();
+        IEngineRpcModule rpc = chain.EngineRpcModule;
+        Hash256 startingHead = chain.BlockTree.HeadHash!;
+        BlockHeader parent = Build.A.BlockHeader.WithNumber(1).WithHash(TestItem.KeccakA).WithNonce(0).WithDifficulty(0).TestObject;
+        Block block = Build.A.Block.WithNumber(2).WithParent(parent).WithNonce(0).WithDifficulty(0).WithAuthor(Address.Zero).WithPostMergeFlag(true).TestObject;
+        ExecutionPayload pivot = ExecutionPayload.Create(block);
+        await rpc.engine_newPayloadV1(pivot);
+        ExecutionPayload[] shortBranch = await CreateBlockRequestBranch(chain, pivot, TestItem.AddressD, 3);
+        if (!byHeaderSync)
+        {
+            // Without a pivot these wait in the cache, and the last payload of the branch inserts them all.
+            foreach (ExecutionPayload payload in shortBranch[..2]) await rpc.engine_newPayloadV1(payload);
+        }
+
+        await rpc.engine_forkchoiceUpdatedV1(new ForkchoiceStateV1(block.Hash!, startingHead, startingHead));
+
+        ExecutionPayload[] longBranch = await CreateBlockRequestBranch(chain, pivot, Address.Zero, 4);
+        foreach (ExecutionPayload payload in longBranch) await rpc.engine_newPayloadV1(payload);
+
+        await rpc.engine_newPayloadV1(shortBranch[2]);
+        if (byHeaderSync)
+        {
+            await rpc.engine_forkchoiceUpdatedV1(new ForkchoiceStateV1(shortBranch[2].BlockHash, startingHead, startingHead));
+            for (int i = 1; i >= 0; i--)
+            {
+                chain.BlockTree.Insert(shortBranch[i].TryGetBlock().Data!.Header, BlockTreeInsertHeaderOptions.BeaconHeaderInsert | BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
+            }
+        }
+
+        Assert.That(FollowedBranch(shortBranch), Is.EqualTo(shortBranch.Select(static p => p.BlockHash)), "short branch");
+        await rpc.engine_forkchoiceUpdatedV1(new ForkchoiceStateV1(longBranch[^1].BlockHash, startingHead, startingHead));
+        Assert.That(FollowedBranch(longBranch), Is.EqualTo(longBranch.Select(static p => p.BlockHash)), "long branch");
+
+        Hash256[] FollowedBranch(ExecutionPayload[] branch) =>
+            [.. branch.Select(p => chain.BlockTree.FindLevel(p.BlockNumber)!.BeaconMainChainBlock!.BlockHash)];
+    }
+
+    [Test]
     public async Task Blocks_from_cache_inserted_when_fast_headers_sync_finish_before_newPayloadV1_request()
     {
         using MergeTestBlockchain chain = await CreateBlockchain();
