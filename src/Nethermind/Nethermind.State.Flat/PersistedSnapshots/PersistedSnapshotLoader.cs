@@ -56,6 +56,22 @@ public sealed class PersistedSnapshotLoader(
     /// </remarks>
     public void Load()
     {
+        try
+        {
+            LoadTier();
+        }
+        catch
+        {
+            // Only loaded snapshots keep their files on shutdown. Without this, a load that fails would delete the others,
+            // and the next start would come up without them.
+            arena.PersistOnShutdown();
+            blobs.PersistOnShutdown();
+            throw;
+        }
+    }
+
+    private void LoadTier()
+    {
         // Blob arena pool first — rehydrates file lengths so the PersistedSnapshot ctor's TryLeaseFile
         // calls (driven by each snapshot's ref_ids metadata) can resolve the ids. Whole-file
         // reservations are created lazily on first lease.
@@ -85,7 +101,7 @@ public sealed class PersistedSnapshotLoader(
     /// state the wipe deleted, so none of them can be read, yet loading them would report their blocks' state as available.
     /// </summary>
     /// <remarks>
-    /// The rows go before the files, which the blob sweep in <see cref="Load"/> deletes and the arena reuses once no row
+    /// The rows go before the files, which the blob sweep in <see cref="LoadTier"/> deletes and the arena reuses once no row
     /// references them. The wipe marker stays until the sync persists a state, so a start interrupted here finishes the job.
     /// </remarks>
     private List<CatalogEntry> DiscardWipedTier()
@@ -163,31 +179,42 @@ public sealed class PersistedSnapshotLoader(
     private bool TryLoadSnapshot(CatalogEntry entry, ConcurrentQueue<(CatalogEntry Entry, ArenaReservation Reservation)> reclaimed)
     {
         ArenaReservation reservation = arena.Open(entry.Location);
+        PersistedSnapshot loaded;
+        try
+        {
+            // The last byte of the snapshot is its sorted-table format version. No format has version 0, and a snapshot is
+            // fsynced before its row is written, so 0 means that the region was reclaimed. Any other mismatch means the
+            // whole directory predates the current on-disk format. Read it off the open reservation (a plain mmap
+            // read — no lease change) before consuming the reservation below.
+            byte onDisk = ReadFormatVersion(reservation);
+            if (onDisk == 0)
+            {
+                reclaimed.Enqueue((entry, reservation));
+                return false;
+            }
+            if (onDisk != SortedTable.FormatVersion)
+            {
+                throw new InvalidOperationException(
+                    $"Persisted snapshot format mismatch: on-disk v{onDisk}, runtime expects v{SortedTable.FormatVersion}. " +
+                    "The persistedSnapshot/ directory has an incompatible layout — wipe and resync.");
+            }
 
-        // The last byte of the snapshot is its sorted-table format version. No format has version 0, and a snapshot is
-        // fsynced before its row is written, so 0 means that the region was reclaimed. Any other mismatch means the
-        // whole directory predates the current on-disk format. Read it off the open reservation (a plain mmap
-        // read — no lease change) before consuming the reservation below.
-        byte onDisk = ReadFormatVersion(reservation);
-        if (onDisk == 0)
-        {
-            reclaimed.Enqueue((entry, reservation));
-            return false;
+            // The ctor walks its own ref_ids metadata and leases each blob arena file (rolling back on
+            // partial failure) and takes its own lease on the reservation, so we drop ours right after.
+            // The bloom is the AlwaysTrue placeholder — ReconstructBloom replaces this snapshot with one
+            // carrying the real bloom once every snapshot is in place.
+            loaded = new(entry.From, entry.To, reservation, blobs, entry.Tier, RefCountedBloomFilter.AlwaysTrue());
         }
-        if (onDisk != SortedTable.FormatVersion)
+        catch
         {
+            // Releasing the last lease frees the space, and the next start would take the zeroes for a reclaimed snapshot.
+            reservation.PersistOnShutdown();
             reservation.Dispose();
-            throw new InvalidOperationException(
-                $"Persisted snapshot format mismatch: on-disk v{onDisk}, runtime expects v{SortedTable.FormatVersion}. " +
-                "The persistedSnapshot/ directory has an incompatible layout — wipe and resync.");
+            throw;
         }
 
-        // The ctor walks its own ref_ids metadata and leases each blob arena file (rolling back on
-        // partial failure) and takes its own lease on the reservation, so we drop ours right after.
-        // The bloom is the AlwaysTrue placeholder — ReconstructBloom replaces this snapshot with one
-        // carrying the real bloom once every snapshot is in place. The `using` drops the construction
-        // lease at the end; the bucket keeps its own.
-        using PersistedSnapshot snapshot = new(entry.From, entry.To, reservation, blobs, entry.Tier, RefCountedBloomFilter.AlwaysTrue());
+        // Drops the construction lease at the end; the bucket keeps its own.
+        using PersistedSnapshot snapshot = loaded;
         reservation.Dispose();
         repository.AddPersistedSnapshot(snapshot, entry.Tier);
         return true;

@@ -17,6 +17,7 @@ using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.State.Flat.NodeBuffer;
 using Nethermind.State.Flat.PersistedSnapshots;
+using Nethermind.State.Flat.PersistedSnapshots.Sorted;
 using Nethermind.State.Flat.Persistence;
 using Nethermind.State.Flat.PersistedSnapshots.Storage;
 using Nethermind.Trie;
@@ -532,17 +533,72 @@ public class LongFinalityIntegrationTests
     }
 
     [Test]
-    public void Load_refuses_snapshots_of_another_format()
+    public void Load_refuses_snapshots_of_another_format([Values] bool everySnapshot)
+    {
+        MemDb catalogDb = PersistFortyBlocks();
+        CatalogEntry[] entries = [.. new SnapshotCatalog(catalogDb).Load()];
+        SnapshotLocation[] versions = [.. (everySnapshot ? entries : entries.Where(e => e.To == BlockState(5)))
+            .Select(e => e.Location with { Offset = e.Location.Offset + e.Location.Size - 1 })];
+
+        foreach (SnapshotLocation version in versions) OverwriteArena(version, [0xEE]);
+        AssertLoadFails(catalogDb, "format mismatch: on-disk v238");
+
+        foreach (SnapshotLocation version in versions) OverwriteArena(version, [SortedTable.FormatVersion]);
+        AssertLoadsEverySnapshot(catalogDb);
+    }
+
+    [Test]
+    public void Load_without_a_blob_file_keeps_the_other_files()
+    {
+        MemDb catalogDb = PersistFortyBlocks();
+        string blobPath = Directory.GetFiles(_testDir, "blob_*.bin", SearchOption.AllDirectories).First();
+        string movedPath = Path.Combine(_testDir, "moved");
+
+        File.Move(blobPath, movedPath);
+        AssertLoadFails(catalogDb, "not registered with the blob manager");
+
+        File.Move(movedPath, blobPath);
+        AssertLoadsEverySnapshot(catalogDb);
+    }
+
+    [Test]
+    public void Load_that_cannot_read_the_catalog_keeps_the_files()
+    {
+        MemDb catalogDb = PersistFortyBlocks();
+        byte[] key = catalogDb.GetAllKeys().First();
+        byte[] row = catalogDb.Get(key)!;
+
+        catalogDb.Set(key, [.. row[..^1], (byte)SnapshotTier.InMemoryBase]);
+        AssertLoadFails(catalogDb, "non-persisted tier byte");
+
+        catalogDb.Set(key, row);
+        AssertLoadsEverySnapshot(catalogDb);
+    }
+
+    private MemDb PersistFortyBlocks()
     {
         MemDb catalogDb = new();
-        using (FlatTestContainer session = new(new FlatDbConfig { CompactSize = 32, CompactionOffset = 0 }, baseDbPath: _testDir, catalogDb: catalogDb))
-            ConvertAndCompact(session, 1, 1, persistedBlock: 0);
+        using FlatTestContainer session = new(new FlatDbConfig { CompactSize = 32, CompactionOffset = 0 }, baseDbPath: _testDir, catalogDb: catalogDb);
+        ConvertAndCompact(session, 1, 40, persistedBlock: 0);
+        return catalogDb;
+    }
 
-        SnapshotLocation location = new SnapshotCatalog(catalogDb).Load().Single().Location;
-        OverwriteArena(location with { Offset = location.Offset + location.Size - 1 }, [0xEE]);
+    // Twice, as a service manager restarts the node: a refused start must not make the next one succeed without the data.
+    private void AssertLoadFails(MemDb catalogDb, string message)
+    {
+        for (int start = 1; start <= 2; start++)
+        {
+            using FlatTestContainer restarted = new(new FlatDbConfig { CompactSize = 32, CompactionOffset = 0 }, baseDbPath: _testDir, catalogDb: catalogDb,
+                loadPersistedTier: false);
+            Assert.That(() => restarted.Loader.Load(), Throws.Exception.With.Message.Contains(message), $"start {start}");
+        }
+    }
 
+    private void AssertLoadsEverySnapshot(MemDb catalogDb)
+    {
         using FlatTestContainer restarted = new(new FlatDbConfig { CompactSize = 32, CompactionOffset = 0 }, baseDbPath: _testDir, catalogDb: catalogDb);
-        Assert.That(() => restarted.Repository, Throws.InvalidOperationException.With.Message.Contains("format mismatch: on-disk v238"));
+        Assert.That(restarted.Repository.PersistedSnapshots.Count(), Is.EqualTo(new SnapshotCatalog(catalogDb).Load().Count()));
+        AssertNonces(restarted, 1, 40);
     }
 
     private void OverwriteArena(SnapshotLocation location, byte[] bytes)
