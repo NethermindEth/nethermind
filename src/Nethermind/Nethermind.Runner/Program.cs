@@ -575,9 +575,12 @@ void PurgeDatabaseDirectory(string basePath, bool preserveNetwork = false) =>
 
 void ResolveDataDirectory(string? path, string? dbDir, IInitConfig initConfig, IKeyStoreConfig keyStoreConfig, ISnapshotConfig snapshotConfig, IJsonRpcConfig jsonRpcConfig)
 {
+    // Earlier versions ignored Init.DataDir for the data, but not for the files that DiscoveryModule resolves against it
+    bool keepInitDataDir = string.IsNullOrWhiteSpace(path) && !string.IsNullOrWhiteSpace(initConfig.DataDir);
+
     if (string.IsNullOrWhiteSpace(path))
     {
-        if (string.IsNullOrWhiteSpace(initConfig.DataDir)) StartRpc.KeepWorkingDirectorySecret(keyStoreConfig, jsonRpcConfig);
+        StartRpc.KeepWorkingDirectorySecret(keyStoreConfig, jsonRpcConfig);
         // With --db-dir, the database does not depend on the data directory
         path = DataDirectory.Resolve(initConfig.DataDir, string.IsNullOrWhiteSpace(dbDir) ? initConfig.BaseDbPath : null, keyStoreConfig.KeyStoreDirectory, PathUtils.ExecutingDirectory,
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.DoNotVerify), logger);
@@ -599,7 +602,7 @@ void ResolveDataDirectory(string? path, string? dbDir, IInitConfig initConfig, I
     }
 
     initConfig.BaseDbPath = newDbPath;
-    initConfig.DataDir = path;
+    if (!keepInitDataDir) initConfig.DataDir = path;
     initConfig.LogDirectory = newLogDirectory;
     keyStoreConfig.KeyStoreDirectory = newKeyStorePath;
     snapshotConfig.SnapshotDirectory = newSnapshotPath;

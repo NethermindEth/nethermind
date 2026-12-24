@@ -129,11 +129,70 @@ public partial class RunnerProcessTests
         }
     }
 
+    [Test]
+    public async Task Init_DataDir_keeps_the_JWT_secret_in_the_working_directory()
+    {
+        // Earlier versions ignored Init.DataDir and used this secret in place, where consensus clients may point at it
+        const string secretText = "0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        using TempPath workingDirectory = TempPath.GetTempDirectory();
+        using TempPath initDataDirectory = TempPath.GetTempDirectory();
+        string keyStoreDirectory = Path.Combine(workingDirectory.Path, "keystore");
+        string secret = Path.Combine(keyStoreDirectory, "jwt-secret");
+        Directory.CreateDirectory(keyStoreDirectory);
+        File.WriteAllText(secret, secretText);
+        // A database in Init.DataDir selects it over any data next to the executable
+        Directory.CreateDirectory(Path.Combine(initDataDirectory.Path, "db", "entry"));
+
+        using (RunnerProcess runner = StartIsolatedNodeWith([], ["--Init.DataDir", initDataDirectory.Path, "--Init.BaseDbPath", "db"], workingDirectory.Path))
+        {
+            await runner.WaitForOutputAsync("Initialization Completed");
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(File.Exists(secret) ? File.ReadAllText(secret) : null, Is.EqualTo(secretText));
+            Assert.That(File.Exists(Path.Combine(initDataDirectory.Path, "keystore", "jwt-secret")), Is.False);
+        }
+    }
+
+    [Test]
+    public async Task Init_DataDir_still_locates_node_files_when_the_data_next_to_the_executable_is_kept()
+    {
+        // Earlier versions ignored Init.DataDir for the data, but not for the static and trusted node files
+        string dbPath = $"db-{Guid.NewGuid():N}";
+        string keyStoreDirectory = $"keystore-{Guid.NewGuid():N}";
+        string staticNodesPath = $"static-nodes-{Guid.NewGuid():N}.json";
+        using TempPath initDataDirectory = TempPath.GetTempDirectory();
+        Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, dbPath, "entry"));
+
+        try
+        {
+            using (RunnerProcess runner = StartIsolatedNodeWith([], ["--Init.DataDir", initDataDirectory.Path, "--Init.BaseDbPath", dbPath,
+                "--KeyStore.KeyStoreDirectory", keyStoreDirectory, "--Init.StaticNodesPath", staticNodesPath]))
+            {
+                await runner.WaitForOutputAsync("Initialization Completed");
+            }
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(File.Exists(Path.Combine(initDataDirectory.Path, staticNodesPath)), Is.True);
+                Assert.That(File.Exists(Path.Combine(AppContext.BaseDirectory, staticNodesPath)), Is.False);
+                Assert.That(Directory.Exists(Path.Combine(initDataDirectory.Path, dbPath)), Is.False);
+            }
+        }
+        finally
+        {
+            Directory.Delete(Path.Combine(AppContext.BaseDirectory, dbPath), true);
+            if (Directory.Exists(Path.Combine(AppContext.BaseDirectory, keyStoreDirectory))) Directory.Delete(Path.Combine(AppContext.BaseDirectory, keyStoreDirectory), true);
+            File.Delete(Path.Combine(AppContext.BaseDirectory, staticNodesPath));
+        }
+    }
+
     private static RunnerProcess StartIsolatedNode(string dataDirectory, params string[] additionalArguments) =>
         StartIsolatedNodeWith([], ["--data-dir", dataDirectory, .. additionalArguments]);
 
     /// <summary>Starts a node with no peers, no discovery and every listener on the loopback interface.</summary>
-    private static RunnerProcess StartIsolatedNodeWith(Dictionary<string, string> environment, string[] arguments)
+    private static RunnerProcess StartIsolatedNodeWith(Dictionary<string, string> environment, string[] arguments, string? workingDirectory = null)
     {
         string[] ports = FreePorts(3);
         string p2pPort = ports[0];
@@ -145,7 +204,7 @@ public partial class RunnerProcessTests
             "--Network.P2PPort", p2pPort, "--Network.DiscoveryPort", p2pPort,
             "--JsonRpc.Enabled", "false", "--JsonRpc.Port", ports[1], "--JsonRpc.EnginePort", ports[2],
             "--HealthChecks.Enabled", "false",
-            .. arguments]);
+            .. arguments], workingDirectory);
     }
 
     private static async Task AssertStoppedWith(RunnerProcess runner, int expectedExitCode)
@@ -195,12 +254,13 @@ public partial class RunnerProcessTests
         {
         }
 
-        public RunnerProcess(Dictionary<string, string> environment, string[] args)
+        public RunnerProcess(Dictionary<string, string> environment, string[] args, string? workingDirectory = null)
         {
             string executable = Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "nethermind.exe" : "nethermind");
             Assert.That(File.Exists(executable), $"The runner was not built next to the tests at {executable}");
 
             ProcessStartInfo startInfo = new(executable, args) { RedirectStandardOutput = true, RedirectStandardError = true };
+            if (workingDirectory is not null) startInfo.WorkingDirectory = workingDirectory;
             foreach ((string name, string value) in environment) startInfo.Environment[name] = value;
 
             _process = new Process { StartInfo = startInfo };
