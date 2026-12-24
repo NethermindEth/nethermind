@@ -167,7 +167,7 @@ public class PayloadAttributesValidateTests
         PayloadAttributesValidationResult result = attrs.Validate(
             specProvider,
             EngineApiVersions.Fcu.V4,
-            out string error);
+            out string? error);
 
         using (Assert.EnterMultipleScope())
         {

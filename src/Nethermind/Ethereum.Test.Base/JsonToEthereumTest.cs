@@ -444,17 +444,13 @@ namespace Ethereum.Test.Base
         private const string NeitherShapeMessage = "Fixture matches neither the standard nor the trimmed blockchain test shape.";
 
         public static IEnumerable<GeneralStateTest> ConvertStateTest(string json) =>
-            ConvertStateTests(_serializer.Deserialize<Dictionary<string, GeneralStateTestJson>>(json), FrozenDictionary<string, string>.Empty);
+            ConvertStateTests(_serializer.Deserialize<Dictionary<string, GeneralStateTestJson>>(json)!, FrozenDictionary<string, string>.Empty);
 
         public static IEnumerable<GeneralStateTest> ConvertStateTest(ReadOnlySpan<byte> json) =>
-            ConvertStateTests(_serializer.Deserialize<Dictionary<string, GeneralStateTestJson>>(json), FrozenDictionary<string, string>.Empty);
+            ConvertStateTests(_serializer.Deserialize<Dictionary<string, GeneralStateTestJson>>(json)!, FrozenDictionary<string, string>.Empty);
 
         public static IEnumerable<GeneralStateTest> ConvertStateTest(ReadOnlySpan<byte> json, FrozenDictionary<string, string> forkAliases) =>
-            ConvertStateTests(_serializer.Deserialize<Dictionary<string, GeneralStateTestJson>>(json), forkAliases);
-            ConvertStateTests(_serializer.Deserialize<Dictionary<string, GeneralStateTestJson>>(json)!);
-
-        public static IEnumerable<GeneralStateTest> ConvertStateTest(ReadOnlySpan<byte> json) =>
-            ConvertStateTests(_serializer.Deserialize<Dictionary<string, GeneralStateTestJson>>(json)!);
+            ConvertStateTests(_serializer.Deserialize<Dictionary<string, GeneralStateTestJson>>(json)!, forkAliases);
 
         private static List<GeneralStateTest> ConvertStateTests(Dictionary<string, GeneralStateTestJson> testsInFile, FrozenDictionary<string, string> forkAliases)
         {
