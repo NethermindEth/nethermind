@@ -453,7 +453,7 @@ public class JsonRpcGeneratorTests
             {
                 int version = int.Parse(method.Name[prefix.Length..], CultureInfo.InvariantCulture);
                 string note = JsonRpcGenerator.GetVersionNote(method)!;
-                Match bounds = Regex.Match(note, "[Ff]or a block (?:from (?<from>[A-Z][a-z]+))?(?: and )?(?:before (?<before>[A-Z][a-z]+))?");
+                Match bounds = Regex.Match(note, "[Ff]or a block (?:from (?<from>[A-Z][A-Za-z0-9]+))?(?: and )?(?:before (?<before>[A-Z][A-Za-z0-9]+))?");
                 List<string> checkedForks = [];
 
                 Assert.That(bounds.Groups["from"].Success || bounds.Groups["before"].Success, Is.True, $"{method.Name} names no fork");
@@ -478,7 +478,7 @@ public class JsonRpcGeneratorTests
                     checkedForks.Add(withdrawals.Groups["fork"].Value);
                 }
 
-                string[] namedForks = [.. Regex.Matches(note, "[A-Z][a-z]+").Select(m => m.Value).Where(w => GetForkType(w) is not null)];
+                string[] namedForks = [.. Regex.Matches(note, "[A-Z][A-Za-z0-9]+").Select(m => m.Value).Where(w => GetForkType(w) is not null)];
                 Assert.That(namedForks, Is.SubsetOf(checkedForks), $"{method.Name} names a fork no check covers");
             }
         }
@@ -508,7 +508,7 @@ public class JsonRpcGeneratorTests
     public void Payload_attributes_note_gives_each_fork_its_version()
     {
         string note = JsonRpcGenerator.GetVersionNote(JsonRpcGenerator.GetMethods().Single(m => m.Name == "engine_forkchoiceUpdatedV1" && !m.IsVariant))!;
-        MatchCollection versions = Regex.Matches(note, "(?<version>[0-9]) (?<from>[A-Z][a-z]+)(?: to (?<to>[A-Z][a-z]+))?");
+        MatchCollection versions = Regex.Matches(note, "(?<version>[0-9]) (?<from>[A-Z][A-Za-z0-9]+)(?: to (?<to>[A-Z][A-Za-z0-9]+))?");
 
         Assert.That(versions, Is.Not.Empty);
 

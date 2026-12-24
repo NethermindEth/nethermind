@@ -43,6 +43,9 @@ public interface IInitConfig : IConfig
     [ConfigItem(Description = "The network id. If not specified, taken from the chain spec file.", DefaultValue = "null", HiddenFromDocs = true)]
     ulong? NetworkId { get; set; }
 
+    [ConfigItem(Description = "The Bogota activation time, as a Unix timestamp in seconds. If specified, overrides the one in the chain spec file.", DefaultValue = "null")]
+    ulong? OverrideBogotaTimestamp { get; set; }
+
     [ConfigItem(Description = "The path to the static nodes file.", DefaultValue = "static-nodes.json", IsSensitiveWhenMasked = true)]
     string StaticNodesPath { get; set; }
 

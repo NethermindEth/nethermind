@@ -385,5 +385,5 @@ public static class PayloadAttributesVersions
     public const int V2 = 2; // Shanghai
     public const int V3 = 3; // Cancun/Prague/Osaka
     public const int V4 = 4; // Amsterdam
-    public const int V5 = 5; // Bogota
+    public const int V5 = 5; // Eip7805Prototype
 }

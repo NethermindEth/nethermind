@@ -89,13 +89,13 @@ public partial class FrameTxProcessorTests
     [TearDown]
     public void TearDown() => _worldStateCloser?.Dispose();
 
-    /// <summary>Rebases the fixture on Bogota with only EIP-8360 and the frame-transaction EIPs this fixture runs on.</summary>
-    private void UseBogotaWithEip8360() => UseBogotaWithFrames(eip8360: true);
+    /// <summary>Rebases the fixture on Eip7805Prototype with only EIP-8360 and the frame-transaction EIPs this fixture runs on.</summary>
+    private void UseEip7805PrototypeWithEip8360() => UseEip7805PrototypeWithFrames(eip8360: true);
 
-    /// <summary>Rebases the fixture on Bogota with the frame-transaction EIPs this fixture runs on and the given opt-in EIPs.</summary>
-    private void UseBogotaWithFrames(bool eip8360 = false, bool eip7851 = false)
+    /// <summary>Rebases the fixture on Eip7805Prototype with the frame-transaction EIPs this fixture runs on and the given opt-in EIPs.</summary>
+    private void UseEip7805PrototypeWithFrames(bool eip8360 = false, bool eip7851 = false)
     {
-        _spec = new OverridableReleaseSpec(Bogota.Instance)
+        _spec = new OverridableReleaseSpec(Eip7805Prototype.Instance)
         {
             IsEip8141Enabled = true,
             IsEip8250Enabled = true,
@@ -1002,7 +1002,7 @@ public partial class FrameTxProcessorTests
     [Test]
     public void Execute_FrameTcreatesContract_KeepsOnlyItsBalanceAfterTheFrameTx()
     {
-        UseBogotaWithEip8360();
+        UseEip7805PrototypeWithEip8360();
         byte[] runtime = [(byte)Instruction.PUSH0];
         byte[] init = Prepare.EvmCode.ForInitOf(runtime).Done;
         byte[] salt = new byte[32];
@@ -1028,7 +1028,7 @@ public partial class FrameTxProcessorTests
     [Test]
     public void Execute_SetSelfDelegateInAFrame_LaterFrameRunsTheNewDelegate([Values] bool firstFrameReverts)
     {
-        UseBogotaWithFrames(eip7851: true);
+        UseEip7805PrototypeWithFrames(eip7851: true);
         Address wallet = TestItem.AddressD;
         Address newDelegate = TestItem.AddressF;
         Address reverter = TestItem.AddressE;
@@ -1060,7 +1060,7 @@ public partial class FrameTxProcessorTests
     [Test]
     public void Execute_SetSelfDelegateInAFrameTracedWithPrestateTracer_RecordsTheNewDelegate([Values] bool framesTargetTheAccount)
     {
-        UseBogotaWithFrames(eip7851: true);
+        UseEip7805PrototypeWithFrames(eip7851: true);
         Address wallet = TestItem.AddressD;
         Address newDelegate = TestItem.AddressF;
         Address caller = TestItem.AddressE;
@@ -1119,7 +1119,7 @@ public partial class FrameTxProcessorTests
     [Test]
     public void Execute_SetDelegateFromCodelessSender_DelegatesTheSenderBeforeTheNextFrame([Values] bool eip7851)
     {
-        UseBogotaWithFrames(eip7851: eip7851);
+        UseEip7805PrototypeWithFrames(eip7851: eip7851);
         SetUpCodelessSenderAndMarkingDelegate();
 
         TransactionResult result = Process(SelfSignedFrameTx(
@@ -1157,7 +1157,7 @@ public partial class FrameTxProcessorTests
     [TestCase(SetDelegateRefusal.BatchPartnerReverts, null)]
     public void Execute_SetDelegateRefused_LeavesTheSenderCodeless(SetDelegateRefusal refusal, ulong? frameGasUsed)
     {
-        UseBogotaWithFrames(eip7851: true);
+        UseEip7805PrototypeWithFrames(eip7851: true);
         SetUpCodelessSenderAndMarkingDelegate();
         Address reverter = TestItem.AddressE;
         DeployContract(reverter, Prepare.EvmCode.REVERT(0, 0).Done);
@@ -1196,7 +1196,7 @@ public partial class FrameTxProcessorTests
     [Test]
     public void Execute_SetDelegateFromCodelessSender_ChargesSetSelfDelegateAndStateGas([Values] bool senderExists)
     {
-        UseBogotaWithFrames(eip7851: true);
+        UseEip7805PrototypeWithFrames(eip7851: true);
         DeployContract(SetDelegateTarget, Prepare.EvmCode.STOP().Done);
         Address sponsor = TestItem.AddressD;
         DeployContract(sponsor, ApproveCode(FrameFlags.ApprovePayment), 1.Ether);
@@ -1229,7 +1229,7 @@ public partial class FrameTxProcessorTests
     [TestCase(FrameMode.Default, true, false)]
     public void Execute_SetDelegateData_DelegatesOnlyInASenderFrameToTheSender(FrameMode mode, bool targetsSender, bool delegates)
     {
-        UseBogotaWithFrames(eip7851: true);
+        UseEip7805PrototypeWithFrames(eip7851: true);
         SetUpCodelessSenderAndMarkingDelegate();
         // The other target signs the transaction too, so only the target rule keeps its frame from delegating it.
         PrivateKey codelessKey = TestItem.PrivateKeyD;
@@ -1250,7 +1250,7 @@ public partial class FrameTxProcessorTests
     public void Execute_LaterFrameFundsATcreateAccount_ChargesTheEip8360StateGas([Values] bool creatingFrameReverts)
     {
         // A reverted TCREATE leaves an ordinary new account, which pays the same state gas once, not twice.
-        UseBogotaWithEip8360();
+        UseEip7805PrototypeWithEip8360();
         byte[] init = Prepare.EvmCode.ForInitOf([(byte)Instruction.PUSH0]).Done;
         byte[] salt = new byte[32];
         Address tcreated = ContractAddress.FromTransientCreate(Observer, salt, init);
@@ -1278,7 +1278,7 @@ public partial class FrameTxProcessorTests
     public void Execute_LaterFrameRunsTheCodeOfATcreateAccount()
     {
         // Transient storage is discarded between frames, but a TCREATE account and its code last the whole transaction.
-        UseBogotaWithEip8360();
+        UseEip7805PrototypeWithEip8360();
         byte[] runtime = Prepare.EvmCode.Revert(0, 0).Done;
         byte[] init = Prepare.EvmCode.ForInitOf(runtime).Done;
         byte[] salt = new byte[32];
@@ -5374,7 +5374,7 @@ public partial class FrameTxProcessorTests
     [TestCase(true, TestName = "CallAndRestore_TxTrace_Tcreate_ListsTheCodeChange")]
     public void Execute_TxTrace_Tcreate_ListsTheCodeChange(bool simulatesCall)
     {
-        UseBogotaWithEip8360();
+        UseEip7805PrototypeWithEip8360();
         byte[] runtimeCode = Prepare.EvmCode.Op(Instruction.STOP).Done;
         byte[] initCode = Prepare.EvmCode.ForInitOf(runtimeCode).Done;
         byte[] salt = new byte[32];
@@ -6637,7 +6637,7 @@ public partial class FrameTxProcessorTests
     [Test]
     public void Execute_FrameTargetingDelegatedAccountTracedWithPrestateTracer_RecordsTheDelegate([Values] bool diffMode, [Values] bool delegatedSender)
     {
-        _spec = new OverridableReleaseSpec(Bogota.Instance) { IsEip8141Enabled = true };
+        _spec = new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip8141Enabled = true };
         _specProvider = new TestSpecProvider(_spec);
         _transactionProcessor = BuildProcessor(_stateProvider, new EthereumCodeInfoRepository(_stateProvider));
 

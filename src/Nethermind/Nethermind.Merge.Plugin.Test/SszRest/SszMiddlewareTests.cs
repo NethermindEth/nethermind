@@ -181,7 +181,7 @@ public class SszMiddlewareTests
         new TestCaseData(BPO5.Instance, "osaka"),
         new TestCaseData(Amsterdam.Instance, "amsterdam"),
         new TestCaseData(Eip8141Prototype.Instance, "amsterdam"),
-        new TestCaseData(Bogota.Instance, "bogota"),
+        new TestCaseData(Eip7805Prototype.Instance, "bogota"),
     ];
 
     [TestCaseSource(nameof(NamedReleaseEngineApiForkCases))]
@@ -2007,7 +2007,7 @@ public class SszMiddlewareTests
         }
     }
 
-    // The three Bogota methods must resolve to a handler once advertised over SSZ.
+    // The three bogota.md methods must resolve to a handler once advertised over SSZ.
     [Test]
     public async Task NewPayloadV6_bogota_routes_to_engine_newPayloadV6()
     {

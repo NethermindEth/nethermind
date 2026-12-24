@@ -8572,11 +8572,11 @@ namespace Nethermind.TxPool.Test
         [Test]
         public async Task Head_that_disables_the_senders_ecdsa_evicts_its_pending_transactions_only_under_eip7851([Values] bool eip7851)
         {
-            ISpecProvider specProvider = new TestSpecProvider(new OverridableReleaseSpec(Bogota.Instance) { IsEip7851Enabled = eip7851 });
+            ISpecProvider specProvider = new TestSpecProvider(new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip7851Enabled = eip7851 });
             _txPool = CreatePool(new TxPoolConfig { Size = 30, PersistentBlobStorageSize = 0 }, specProvider);
             Address sender = TestItem.PrivateKeyA.Address;
             EnsureSenderBalance(sender, UInt256.MaxValue);
-            _stateProvider.InsertCode(sender, (byte[])[.. Eip7702Constants.DelegationHeader, .. TestItem.AddressB.Bytes], Bogota.Instance);
+            _stateProvider.InsertCode(sender, (byte[])[.. Eip7702Constants.DelegationHeader, .. TestItem.AddressB.Bytes], Eip7805Prototype.Instance);
             Transaction tx = Build.A.Transaction
                 .WithNonce(0)
                 .WithMaxFeePerGas(9.GWei)
@@ -8588,7 +8588,7 @@ namespace Nethermind.TxPool.Test
             Block first = Build.A.Block.WithNumber(1).TestObject;
             await RaiseCanonicalHeadAndWait(first);
 
-            _stateProvider.InsertCode(sender, Eip7851Constants.CreateEcdsaDisabledDelegation(TestItem.AddressB), Bogota.Instance);
+            _stateProvider.InsertCode(sender, Eip7851Constants.CreateEcdsaDisabledDelegation(TestItem.AddressB), Eip7805Prototype.Instance);
             Block second = Build.A.Block.WithNumber(2).WithParent(first).TestObject;
             second.AccountChanges = new ArrayPoolList<AddressAsKey>(1) { sender };
             await RaiseCanonicalHeadAndWait(second);

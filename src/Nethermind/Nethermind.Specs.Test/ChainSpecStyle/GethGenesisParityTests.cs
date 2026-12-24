@@ -56,8 +56,11 @@ public class GethGenesisParityTests
         nameof(Eip8272Prototype),
         nameof(Eip7906Prototype),
         nameof(Eip4758Prototype),
+        nameof(Eip7805Prototype),
         nameof(Eip8483Prototype),
         nameof(BogotaDevnet2),
+        // Geth's blobSchedule has no bogota2 entry.
+        nameof(Bogota2),
     ];
 
     /// <summary>Parity <c>*TransitionTimestamp</c> fields a geth genesis cannot set, with the reason.</summary>
@@ -74,7 +77,6 @@ public class GethGenesisParityTests
         [nameof(ChainSpecParamsJson.Eip5920TransitionTimestamp)] = StandaloneEip,
         [nameof(ChainSpecParamsJson.Eip7668TransitionTimestamp)] = StandaloneEip,
         [nameof(ChainSpecParamsJson.Eip7709TransitionTimestamp)] = StandaloneEip,
-        [nameof(ChainSpecParamsJson.Eip7851TransitionTimestamp)] = StandaloneEip,
         [nameof(ChainSpecParamsJson.Eip7979TransitionTimestamp)] = StandaloneEip,
         [nameof(ChainSpecParamsJson.Eip8116TransitionTimestamp)] = StandaloneEip,
         [nameof(ChainSpecParamsJson.Eip8131TransitionTimestamp)] = StandaloneEip,
@@ -464,7 +466,7 @@ public class GethGenesisParityTests
             if (!equal) differences.Add($"{property.Name}: expected {e}, actual {a}");
         }
 
-        // Derived predicates, including the fork markers (IsPragueEnabled ... IsBogotaEnabled) the engine API validates
+        // Derived predicates, including the fork markers (IsPragueEnabled ... IsAmsterdamEnabled) the engine API validates
         // payload versions against.
         foreach (MethodInfo predicate in DerivedPredicates)
         {

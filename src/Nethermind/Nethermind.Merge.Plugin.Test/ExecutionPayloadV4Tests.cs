@@ -317,11 +317,10 @@ public class ExecutionPayloadV4Tests
         Assert.That(block.Header.BlockAccessListHash, Is.EqualTo(block.BlockAccessList!.WireHash));
     }
 
-    // Two devnet fixture lines both call their Amsterdam successor Bogota while meaning different
-    // things by it, so the label a genesis carries has to decide which newPayload version the node
-    // accepts: inclusion lists move it to V6, frame transactions leave it on Amsterdam's V5.
-    [TestCase("bogotaTime", EngineApiVersions.NewPayload.V6)]
+    // Only inclusion lists move newPayload to V6; every other Amsterdam successor, Bogota included, stays on V5.
+    [TestCase("eip7805PrototypeTime", EngineApiVersions.NewPayload.V6)]
     [TestCase("eip8141PrototypeTime", EngineApiVersions.NewPayload.V5)]
+    [TestCase("bogotaTime", EngineApiVersions.NewPayload.V5)]
     public void ValidateForkOnNewPayload_accepts_the_version_the_genesis_fork_label_selects(string label, int accepted)
     {
         string genesis = $$"""
@@ -329,7 +328,7 @@ public class ExecutionPayloadV4Tests
               "config": {
                 "chainId": 1, "homesteadBlock": 0, "eip150Block": 0, "eip155Block": 0, "eip158Block": 0, "byzantiumBlock": 0,
                 "constantinopleBlock": 0, "petersburgBlock": 0, "istanbulBlock": 0, "berlinBlock": 0, "londonBlock": 0,
-                "shanghaiTime": 0, "amsterdamTime": 15, "{{label}}": 15
+                "shanghaiTime": 0, "cancunTime": 0, "amsterdamTime": 15, "{{label}}": 15
               },
               "difficulty": "0x1",
               "gasLimit": "0x8000000",

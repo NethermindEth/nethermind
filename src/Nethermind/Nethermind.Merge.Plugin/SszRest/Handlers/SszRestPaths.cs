@@ -26,7 +26,7 @@ public static class SszRestPaths
     /// <see cref="GetEngineApiForkName"/>.
     /// </remarks>
     private static readonly Dictionary<string, Forks.NamedReleaseSpec> _forkSpecByUrl =
-        BuildForkSpecsByUrl(Forks.Bogota.Instance);
+        BuildForkSpecsByUrl(Forks.Eip7805Prototype.Instance);
 
     private static readonly string _parisForkName = nameof(Forks.Paris).ToLowerInvariant();
     private static readonly string _shanghaiForkName = nameof(Forks.Shanghai).ToLowerInvariant();
@@ -54,7 +54,12 @@ public static class SszRestPaths
     }
 
     /// <summary>Lowercase fork name used as the <c>Eth-Execution-Version</c> header value.</summary>
-    private static string? ForkName(Forks.NamedReleaseSpec spec) => spec.Name?.ToLowerInvariant();
+    /// <remarks>
+    /// The Engine API specifies the inclusion-list methods in <c>bogota.md</c>, so the fork that carries them keeps
+    /// that name on the wire.
+    /// </remarks>
+    private static string? ForkName(Forks.NamedReleaseSpec spec) =>
+        spec is Forks.Eip7805Prototype ? nameof(Forks.Bogota).ToLowerInvariant() : spec.Name?.ToLowerInvariant();
 
     private static bool ResourceEquals(ReadOnlySpan<char> resource, string name) =>
         resource.Equals(name.AsSpan(), StringComparison.OrdinalIgnoreCase);
@@ -194,7 +199,7 @@ public static class SszRestPaths
     /// </remarks>
     public static string GetEngineApiForkName(IReleaseSpec spec) => spec switch
     {
-        { IsBogotaEnabled: true } => _bogotaForkName,
+        { InclusionListsEnabled: true } => _bogotaForkName,
         { IsAmsterdamEnabled: true } => _amsterdamForkName,
         { IsOsakaEnabled: true } => _osakaForkName,
         { IsPragueEnabled: true } => _pragueForkName,

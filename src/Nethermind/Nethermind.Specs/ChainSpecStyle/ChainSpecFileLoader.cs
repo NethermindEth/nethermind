@@ -16,9 +16,10 @@ public class ChainSpecFileLoader
     private readonly Dictionary<string, IChainSpecLoader> _chainSpecLoaders;
     private readonly ILogger _logger;
 
-    public ChainSpecFileLoader(IJsonSerializer serializer, ILogManager logManager)
+    /// <param name="bogotaTimestampOverride">The Bogota activation timestamp to use instead of the one in the file; <c>null</c> keeps the file's.</param>
+    public ChainSpecFileLoader(IJsonSerializer serializer, ILogManager logManager, ulong? bogotaTimestampOverride = null)
     {
-        AutoDetectingChainSpecLoader jsonLoader = new(serializer, logManager);
+        AutoDetectingChainSpecLoader jsonLoader = new(serializer, logManager, bogotaTimestampOverride);
         _chainSpecLoaders = new Dictionary<string, IChainSpecLoader>
         {
             { ".json", jsonLoader },

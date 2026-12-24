@@ -62,9 +62,11 @@ public class GethGenesisConfigJson : IHasNamedForks
     public ulong? Bpo1Time { get => GetTime(); set => SetTime(value); }
     public ulong? Bpo2Time { get => GetTime(); set => SetTime(value); }
     public ulong? AmsterdamTime { get => GetTime(); set => SetTime(value); }
-    // Devnet fork on top of Amsterdam. The genesis generator emits this as bogotaTime; the fork
-    // class is Bogota.
+    /// <summary>Activation time for Bogota (EIP-8483), in Unix timestamp seconds; <c>null</c> leaves it unscheduled.</summary>
+    /// <remarks>Does not schedule EIP-7805 inclusion lists; use <see cref="Eip7805PrototypeTime"/> for those.</remarks>
     public ulong? BogotaTime { get => GetTime(); set => SetTime(value); }
+    /// <summary>Activation time for Bogota2 (EIP-7851 and EIP-8151), in Unix timestamp seconds; <c>null</c> leaves it unscheduled.</summary>
+    public ulong? Bogota2Time { get => GetTime(); set => SetTime(value); }
     public ulong? Bpo3Time { get => GetTime(); set => SetTime(value); }
     public ulong? Bpo4Time { get => GetTime(); set => SetTime(value); }
     public ulong? Bpo5Time { get => GetTime(); set => SetTime(value); }
@@ -78,6 +80,8 @@ public class GethGenesisConfigJson : IHasNamedForks
     public ulong? Eip7906PrototypeTime { get => GetTime(); set => SetTime(value); }
     /// <summary>Activation time for EIP-4758 SENDALL, in Unix timestamp seconds; <c>null</c> leaves it unscheduled.</summary>
     public ulong? Eip4758PrototypeTime { get => GetTime(); set => SetTime(value); }
+    /// <summary>Activation time for EIP-7805 inclusion lists, in Unix timestamp seconds; <c>null</c> leaves them unscheduled.</summary>
+    public ulong? Eip7805PrototypeTime { get => GetTime(); set => SetTime(value); }
     /// <summary>Activation time for EIP-8483 post-quantum registration requests, in Unix timestamp seconds; <c>null</c> leaves them unscheduled.</summary>
     public ulong? Eip8483PrototypeTime { get => GetTime(); set => SetTime(value); }
     /// <summary>Activation time for the bogota-devnet-2 EIP set, in Unix timestamp seconds; <c>null</c> leaves it unscheduled.</summary>

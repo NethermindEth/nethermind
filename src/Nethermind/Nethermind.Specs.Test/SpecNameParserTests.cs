@@ -10,10 +10,10 @@ namespace Nethermind.Specs.Test;
 
 public class SpecNameParserTests
 {
-    // Consensus fixtures name their fork through this parser, and the Bogota vectors are the inclusion-list
-    // ones. Frame transactions are not part of the name: they carry their own transition timestamp.
+    // Bogota is Amsterdam plus EIP-8483 alone, as go-ethereum#36504 scopes it. The inclusion-list and
+    // frame-transaction fixtures that also call their fork Bogota are aliased onto their prototype forks.
     [Test]
-    public void Parse_maps_Bogota_to_the_inclusion_lists_fork()
+    public void Parse_maps_Bogota_to_the_pq_registration_fork()
     {
         IReleaseSpec spec = SpecNameParser.Parse("Bogota");
 
@@ -21,7 +21,8 @@ public class SpecNameParserTests
         {
             Assert.That(spec, Is.SameAs(Bogota.Instance));
             Assert.That(spec.IsEip8037Enabled, Is.True);
-            Assert.That(spec.IsEip7805Enabled, Is.True);
+            Assert.That(spec.IsEip8483Enabled, Is.True);
+            Assert.That(spec.IsEip7805Enabled, Is.False);
             Assert.That(spec.IsEip8141Enabled, Is.False);
         }
     }

@@ -3172,16 +3172,16 @@ public class StackSlabTests : VirtualMachineTestsBase
 
     private static IEnumerable<TestCaseData> ForksFromOsaka()
     {
-        foreach (IReleaseSpec spec in (IReleaseSpec[])[Osaka.Instance, Amsterdam.Instance, Bogota.Instance, BogotaDevnet2.Instance, Eip8141Prototype.Instance])
+        foreach (IReleaseSpec spec in (IReleaseSpec[])[Osaka.Instance, Amsterdam.Instance, Eip7805Prototype.Instance, BogotaDevnet2.Instance, Eip8141Prototype.Instance])
         {
             yield return new TestCaseData(spec).SetArgDisplayNames(spec.GetType().Name);
         }
 
         // EIP-7979 and EIP-5920 are active only where a chain spec opts in.
-        ReleaseSpec optIns = ((ReleaseSpec)Bogota.Instance).Clone();
+        ReleaseSpec optIns = ((ReleaseSpec)Eip7805Prototype.Instance).Clone();
         optIns.IsEip7979Enabled = true;
         optIns.IsEip5920Enabled = true;
-        yield return new TestCaseData(optIns).SetArgDisplayNames("Bogota with EIP-7979 and EIP-5920");
+        yield return new TestCaseData(optIns).SetArgDisplayNames("Eip7805Prototype with EIP-7979 and EIP-5920");
     }
 
     [TestCaseSource(nameof(ForksFromOsaka))]

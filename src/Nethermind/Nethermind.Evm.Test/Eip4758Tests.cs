@@ -34,13 +34,14 @@ namespace Nethermind.Evm.Test;
 /// and never destroys the account, not even one created in the same transaction.
 /// </summary>
 /// <remarks>
-/// Scenarios follow the execution-specs EIP-4758 suite (tests/amsterdam/eip4758_sendall). Each runs on Bogota with
-/// the EIP enabled by override; <see cref="DisabledSpec"/> is Bogota itself, where EIP-6780 and EIP-8246 apply.
+/// Scenarios follow the execution-specs EIP-4758 suite (tests/amsterdam/eip4758_sendall). Each runs on
+/// Eip7805Prototype with the EIP enabled by override; <see cref="DisabledSpec"/> is that fork itself, where
+/// EIP-6780 and EIP-8246 apply.
 /// </remarks>
 public class Eip4758Tests : VirtualMachineTestsBase
 {
-    private static readonly IReleaseSpec EnabledSpec = new OverridableReleaseSpec(Bogota.Instance) { IsEip4758Enabled = true };
-    private static readonly IReleaseSpec DisabledSpec = Bogota.Instance;
+    private static readonly IReleaseSpec EnabledSpec = new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip4758Enabled = true };
+    private static readonly IReleaseSpec DisabledSpec = Eip7805Prototype.Instance;
     private static readonly ISpecProvider EnabledSpecProvider = new TestSpecProvider(EnabledSpec);
 
     private static readonly Address Factory = TestItem.AddressC;
@@ -489,7 +490,7 @@ public class Eip4758Tests : VirtualMachineTestsBase
     [Test]
     public void Tcreate_account_that_sends_all_is_finalized_by_eip_8360([Values] bool enabled)
     {
-        IReleaseSpec spec = new OverridableReleaseSpec(Bogota.Instance) { IsEip8360Enabled = true, IsEip4758Enabled = enabled };
+        IReleaseSpec spec = new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip8360Enabled = true, IsEip4758Enabled = enabled };
         byte[] init = Prepare.EvmCode.SELFDESTRUCT(Existing).Done;
         Address tcreated = ContractAddress.FromTransientCreate(Factory, Salt, init);
         UInt256 later = 3;
@@ -620,7 +621,7 @@ public class Eip4758Tests : VirtualMachineTestsBase
             .STOP()
             .Done, VictimBalance);
         // EIP-8246's surviving-account fallback would hide an erroneous tracer deletion marker.
-        IReleaseSpec spec = new OverridableReleaseSpec(Bogota.Instance) { IsEip4758Enabled = enabled, IsEip8246Enabled = false };
+        IReleaseSpec spec = new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip4758Enabled = enabled, IsEip8246Enabled = false };
         Transaction tx = BuildTx(Factory);
         Block block = BuildBlock(tx);
         GethTraceOptions options = GethTraceOptions.Default with

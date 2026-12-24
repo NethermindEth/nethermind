@@ -473,6 +473,8 @@ public class GethGenesisLoaderTests
     [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, \"byzantiumBlock\": 0, \"constantinopleBlock\": 0, \"petersburgBlock\": 0, \"istanbulBlock\": 0, \"berlinBlock\": 0, \"londonBlock\": 0, \"shanghaiTime\": 20, \"cancunTime\": 20, \"eip8483PrototypeTime\": 10", "Shanghai (EIP-3855) enabled at timestamp 20, but EIP-8483 enabled at timestamp 10")]
     [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"cancunTime\": 10, \"eip8483PrototypeTime\": 10", null)]
     [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"bpo2Time\": 20, \"amsterdamTime\": 10", "bpo2Time enabled at timestamp 20, but amsterdamTime enabled at timestamp 10")]
+    [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"cancunTime\": 0, \"bogotaTime\": 20, \"bogota2Time\": 10", "bogotaTime enabled at timestamp 20, but bogota2Time enabled at timestamp 10")]
+    [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"cancunTime\": 0, \"bogotaTime\": 10, \"bogota2Time\": 20", null)]
     public void Fork_schedule_must_follow_geth_order(string config, string? expectedError)
     {
         string json = $$"""{ "config": { "chainId": 1, {{config}} }, "difficulty": "0x1", "gasLimit": "0x8000000", "alloc": {} }""";
@@ -624,10 +626,10 @@ public class GethGenesisLoaderTests
     }
 
     // Two devnet fixture lines both call their fork Bogota while meaning different things by it, so a
-    // genesis says which it means by the label it carries: bogotaTime is inclusion lists, and frame
-    // transactions have their own. Neither may drag the other's EIP in — they sit on different
+    // genesis says which it means by the label it carries: inclusion lists and frame transactions each
+    // have their own. Neither may drag the other's EIP in — they sit on different
     // engine_newPayload versions, and the frame-transaction predeploy shifts every EIP-7928 access list.
-    [TestCase("bogotaTime", true, false)]
+    [TestCase("eip7805PrototypeTime", true, false)]
     [TestCase("eip8141PrototypeTime", false, true)]
     public void Genesis_fork_label_picks_one_of_the_two_amsterdam_successors(string label, bool eip7805, bool eip8141)
     {
@@ -648,6 +650,96 @@ public class GethGenesisLoaderTests
             Assert.That(before.IsEip8141Enabled, Is.False);
             Assert.That(after.IsEip7805Enabled, Is.EqualTo(eip7805));
             Assert.That(after.IsEip8141Enabled, Is.EqualTo(eip8141));
+        }
+    }
+
+    private const string BogotaOverrideForks = ForksThroughShanghaiAtGenesis + ", \"cancunTime\": 0, \"amsterdamTime\": 10";
+
+    [TestCase(BogotaOverrideForks)]
+    [TestCase(BogotaOverrideForks + ", \"bogotaTime\": 30")]
+    public void Bogota_override_replaces_the_geth_genesis_time(string configExtra)
+    {
+        ChainSpec chainSpec = LoadWithBogotaOverride(BuildStandardGethGenesisJson(configExtra: configExtra), 20);
+
+        AssertBogotaActivatesAt20(chainSpec);
+    }
+
+    [Test]
+    public void Bogota_override_before_an_earlier_fork_is_rejected() =>
+        Assert.That(() => LoadWithBogotaOverride(BuildStandardGethGenesisJson(configExtra: BogotaOverrideForks), 5),
+            Throws.InstanceOf<InvalidDataException>().With.Message.Contains("amsterdamTime enabled at timestamp 10, but bogotaTime enabled at timestamp 5"));
+
+    [TestCase("")]
+    [TestCase(", \"bogota\": \"0x1e\"")]
+    public void Bogota_override_replaces_the_parity_label(string extraParams)
+    {
+        string json = $$"""
+            {
+                "name": "Test",
+                "engine": { "NethDev": {} },
+                "params": { "networkID": "1", "shanghai": "0x0", "cancun": "0x0"{{extraParams}} },
+                "genesis": {
+                    "seal": { "ethereum": { "nonce": "0x0", "mixHash": "0x0000000000000000000000000000000000000000000000000000000000000000" } },
+                    "difficulty": "0x1",
+                    "gasLimit": "0x1000000",
+                    "timestamp": "0x0"
+                }
+            }
+            """;
+
+        AssertBogotaActivatesAt20(LoadWithBogotaOverride(json, 20));
+    }
+
+    private static ChainSpec LoadWithBogotaOverride(string json, ulong timestamp)
+    {
+        using MemoryStream stream = new(Encoding.UTF8.GetBytes(json));
+        return new AutoDetectingChainSpecLoader(new EthereumJsonSerializer(), LimboLogs.Instance, timestamp).Load(stream);
+    }
+
+    private static void AssertBogotaActivatesAt20(ChainSpec chainSpec)
+    {
+        ChainSpecBasedSpecProvider provider = new(chainSpec);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(provider.GetSpec(ForkActivation.TimestampOnly(19)).IsEip8483Enabled, Is.False);
+            Assert.That(provider.GetSpec(ForkActivation.TimestampOnly(20)).IsEip8483Enabled, Is.True);
+        }
+    }
+
+    // go-ethereum#36504: bogotaTime is Amsterdam plus EIP-8483 on Amsterdam's Engine API versions, and
+    // bogota2Time adds EIP-7851 and EIP-8151.
+    [Test]
+    public void BogotaTime_schedules_pq_registration_requests_and_bogota2Time_the_rest()
+    {
+        ChainSpec chainSpec = LoadStandardGethGenesis(configExtra: $"{ForksThroughShanghaiAtGenesis}, \"cancunTime\": 0, \"bogotaTime\": 15, \"bogota2Time\": 20");
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(chainSpec.Parameters.Eip8483TransitionTimestamp, Is.EqualTo(15));
+            Assert.That(chainSpec.Parameters.Eip7851TransitionTimestamp, Is.EqualTo(20));
+            Assert.That(chainSpec.Parameters.Eip8151TransitionTimestamp, Is.EqualTo(20));
+            Assert.That(chainSpec.Parameters.Eip7805TransitionTimestamp, Is.Null);
+            Assert.That(chainSpec.Parameters.Eip8141TransitionTimestamp, Is.Null);
+        }
+
+        ChainSpecBasedSpecProvider provider = new(chainSpec);
+        IReleaseSpec before = provider.GetSpec(ForkActivation.TimestampOnly(14));
+        IReleaseSpec bogota = provider.GetSpec(ForkActivation.TimestampOnly(15));
+        IReleaseSpec bogota2 = provider.GetSpec(ForkActivation.TimestampOnly(20));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(before.IsEip8483Enabled, Is.False);
+            Assert.That(bogota.IsEip8483Enabled, Is.True);
+            Assert.That(bogota.Eip8483ValidatorContractAddress, Is.EqualTo(Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress));
+            Assert.That(bogota.Eip8483BuilderContractAddress, Is.EqualTo(Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress));
+            Assert.That(bogota.IsEip7851Enabled, Is.False);
+            Assert.That(bogota.IsEip8151Enabled, Is.False);
+            Assert.That(bogota.InclusionListsEnabled, Is.False);
+            Assert.That(bogota2.IsEip8483Enabled, Is.True);
+            Assert.That(bogota2.IsEip7851Enabled, Is.True);
+            Assert.That(bogota2.IsEip8151Enabled, Is.True);
+            Assert.That(bogota2.InclusionListsEnabled, Is.False);
         }
     }
 
@@ -1292,7 +1384,7 @@ public class GethGenesisLoaderTests
     [Test]
     public void LoadParameters_maps_all_fork_eips()
     {
-        static bool SharesNoEipWithAnotherLabel(ForkActivationInfo fork) => fork.Fork is not BogotaDevnet2;
+        static bool SharesNoEipWithAnotherLabel(ForkActivationInfo fork) => fork.Fork is not (BogotaDevnet2 or Eip8483Prototype);
         List<ForkActivationInfo> forks = [.. DiscoverGethForks().Where(SharesNoEipWithAnotherLabel)];
         Assert.That(forks, Is.Not.Empty);
 
