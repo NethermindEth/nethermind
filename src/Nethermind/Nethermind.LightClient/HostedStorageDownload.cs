@@ -68,7 +68,7 @@ internal static class HostedStorageDownload
         }
         // Storage ranges commit through an atomic batch, which MemDb does not provide.
         using SnapshotableMemDb db = new();
-        PatriciaSnapTrieFactory factory = new(new NodeStorage(db), NullDb.Instance, logs);
+        PatriciaSnapTrieFactory factory = new(new NodeStorage(db), NullDb.Instance, NullDb.Instance, logs);
         (AddRangeResult result, bool more, _, _) = SnapProviderHelper.AddStorageRange(
             factory, account, slots, start, runStart: start, limitHash: ValueKeccak.MaxValue, proofs: response.Proofs);
         if (result != AddRangeResult.OK)

@@ -391,7 +391,12 @@ namespace Nethermind.Synchronization.FastSync
             return false;
         }
 
-        public void FinalizeSync(BlockHeader pivotHeader) => _store.FinalizeSync(pivotHeader);
+        public void FinalizeSync(BlockHeader pivotHeader)
+        {
+            // The root may have been in the store already, in which case saving it did not flush the code downloaded by snap sync.
+            _codeDb.SyncWal();
+            _store.FinalizeSync(pivotHeader);
+        }
 
         public bool HasStagedRoot(BlockHeader pivotHeader) => _store.HasStagedRoot(pivotHeader);
 
