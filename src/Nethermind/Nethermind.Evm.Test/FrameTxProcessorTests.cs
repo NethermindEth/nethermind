@@ -1211,6 +1211,7 @@ public partial class FrameTxProcessorTests
     [Test]
     public void CallAndRestore_FrameSelfDestructsSameTxContract_DoesNotLeakTheDestroyMarkAcrossTheRestore()
     {
+        _spec.IsEip4758Enabled = false;
         byte[] childInitCode = Prepare.EvmCode.PushData(Recipient).Op(Instruction.SELFDESTRUCT).Done;
         byte[] salt = new byte[32];
         Address child = ContractAddress.From(Observer, salt, childInitCode);
@@ -1231,6 +1232,7 @@ public partial class FrameTxProcessorTests
     [Test]
     public void Execute_PrefixCreatedContractSelfDestructedInBody_AssertFrameReverts_RestoresTheContract()
     {
+        _spec.IsEip4758Enabled = false;
         Address factory = TestItem.AddressF;
         Address reverter = TestItem.AddressD;
 
@@ -1327,6 +1329,7 @@ public partial class FrameTxProcessorTests
     [Test]
     public void Execute_ContractCreatedBeforeABatchSelfDestructsInIt_BatchUnrolls_RestoresTheContract()
     {
+        _spec.IsEip4758Enabled = false;
         Address reverter = TestItem.AddressD;
         byte[] childRuntime = Prepare.EvmCode.PushData(Recipient).Op(Instruction.SELFDESTRUCT).Done;
         byte[] childInit = Prepare.EvmCode.ForInitOf(childRuntime).Done;
