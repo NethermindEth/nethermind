@@ -196,6 +196,9 @@ public class FrameTxMempoolDosMeasurement
 
     private int _proofCount;
 
+    /// <summary>Never reset, so no transaction finds its proof signers in the process-wide signer cache.</summary>
+    private static int s_nextProofChain;
+
     private byte[] _frameCalldataPrefix = [];
 
     [SetUp]
@@ -735,7 +738,7 @@ public class FrameTxMempoolDosMeasurement
             ChainId = _specProvider.ChainId,
             Nonce = 0,
             SenderAddress = Sender,
-            Frames = [.. FrameTxTestFrames.RecoveredSecp256k1Proofs(_proofCount, salt), new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: _frameExecutionGasLimit, UInt256.Zero, data)],
+            Frames = [.. FrameTxTestFrames.RecoveredSecp256k1Proofs(_proofCount, s_nextProofChain++), new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: _frameExecutionGasLimit, UInt256.Zero, data)],
             GasLimit = 1_000_000,
             GasPrice = 1.GWei,
             DecodedMaxFeePerGas = 1.GWei,

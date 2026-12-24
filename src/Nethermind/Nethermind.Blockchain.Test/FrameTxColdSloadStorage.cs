@@ -318,11 +318,11 @@ public sealed record StorageArm(
     bool ExpectsDeviceCold)
 {
     /// <summary>
-    /// The arm every storage figure of this campaign was measured on: the non-default patricia backend with
+    /// The arm whose cold reads always reach the device: the non-default patricia backend with
     /// both caches at their floor.
     /// </summary>
-    /// <remarks>Held byte-for-byte at the values CI run <c>35740377693</c> used, so a sweep that includes it
-    /// reproduces the published numbers and shows the harness did not drift underneath them.</remarks>
+    /// <remarks>Held at fixed values, so a sweep that includes it stays comparable with earlier rows of this
+    /// arm.</remarks>
     public static readonly StorageArm Adversarial = new("adversarial", false, 64, 32, 4 * 1024 * 1024, true);
 
     /// <summary>The same backend with the caches a default node runs.</summary>
@@ -366,7 +366,7 @@ public sealed record StorageArm(
 /// <see cref="StorageArm"/> rather than from constants.
 /// </summary>
 /// <remarks>
-/// Every other shape in this campaign runs on <c>MemDbFactory</c> (<c>TestEnvironmentModule</c>), where a
+/// The other measurement harnesses run on <c>MemDbFactory</c> (<c>TestEnvironmentModule</c>), where a
 /// cold <c>SLOAD</c> is a dictionary lookup. This swaps <see cref="IDbFactory"/> for
 /// <see cref="RocksDbFactory"/> over a temp directory, the same override
 /// <c>FullPruning.FullPruningDiskTest</c> uses, so a slot read ends in RocksDB reads. On the flat arm the
@@ -437,8 +437,8 @@ internal sealed class ColdSloadTestBlockchain : BasicTestBlockchain
     /// <remarks>
     /// What <see cref="CreateConfigs"/> asks for is not what a chain runs on, and neither is what
     /// <see cref="ConfigureContainer"/> asks for: <c>PruningTrieStateFactory.AdviseConfig</c> may raise
-    /// <c>CacheMb</c> again on a host with spare memory. A whole campaign of rows once claimed 64 MB while
-    /// running on 8, so rows report what was resolved rather than what was requested.
+    /// <c>CacheMb</c> again on a host with spare memory. Rows therefore
+    /// report what was resolved rather than what was requested.
     /// </remarks>
     public string TrieCacheFields
     {
@@ -450,11 +450,9 @@ internal sealed class ColdSloadTestBlockchain : BasicTestBlockchain
     }
 
     /// <summary>
-    /// The arm label and every other resolved setting that decides residency, as result-row fields that
-    /// follow the fields older rows already carried.
+    /// The arm label and every other resolved setting that decides residency, as result-row fields.
     /// </summary>
-    /// <remarks>The RocksDB block cache is the setting that decides whether a cold rung can exist at all, and
-    /// no row reported it before the arms were swept.</remarks>
+    /// <remarks>The RocksDB block cache is the setting that decides whether a cold rung can exist at all.</remarks>
     public string ResolvedConfigFields
     {
         get
@@ -529,8 +527,8 @@ internal sealed class ColdSloadTestBlockchain : BasicTestBlockchain
 /// <summary>
 /// Repetition and across-repeat spread, shared by the storage harnesses.
 /// </summary>
-/// <remarks>Every storage figure this campaign has published came from a single run of a single cell, so a
-/// reader had no way to tell a real difference between two rungs from the noise of one machine.</remarks>
+/// <remarks>A single run of a cell cannot tell a real difference between two rungs from the noise of one
+/// machine.</remarks>
 internal static class StorageRepetition
 {
     /// <summary>Environment variable overriding the repeat count, so a local check can be cheap while CI
@@ -583,8 +581,7 @@ internal static class StorageRepetition
 /// still exists.
 /// </summary>
 /// <remarks>
-/// The campaign measured its storage ladder with a 4 MiB RocksDB block cache against a 164 MB database. A
-/// production node's 256 MiB block cache sits above the page cache and inside this process, so
+/// A production node's block cache sits above the page cache and inside this process, so
 /// <c>posix_fadvise</c> cannot evict it and a rung that claims to be cold may read nothing at all. That
 /// outcome is a result, not a failure, so it is reported on the row rather than thrown.
 /// </remarks>
@@ -609,8 +606,8 @@ internal static class ColdRung
     }
 
     /// <summary>
-    /// Fails an arm that claims its cold rung reaches the device when the rung read nothing, which is the
-    /// check that would have caught a whole campaign measured on <c>tmpfs</c>.
+    /// Fails an arm that claims its cold rung reaches the device when the rung read nothing, as it does on
+    /// <c>tmpfs</c>.
     /// </summary>
     public static void AssertReachedDevice(StorageArm arm, string rung, long readBytesPerSample, string fileSystem)
     {

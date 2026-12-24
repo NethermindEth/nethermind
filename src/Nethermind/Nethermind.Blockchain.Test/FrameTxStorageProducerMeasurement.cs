@@ -23,11 +23,8 @@ namespace Nethermind.Blockchain.Test;
 /// spends its whole declared budget on cold <c>SLOAD</c>s, against a real RocksDB-backed state database.
 /// </summary>
 /// <remarks>
-/// The campaign's <c>R_max</c> is bound by the producer at every ceiling, and the binding shape so far is
-/// signature stuffing. The admission-side storage harness
-/// (<see cref="FrameTxStorageIoMeasurement"/>) put a cold-<c>SLOAD</c> prefix above signature stuffing per
-/// unit of declared gas, which would move producer <c>R_max</c> if the same ordering held during block
-/// production. This fixture establishes whether it does.
+/// The admission-side counterpart is <see cref="FrameTxStorageIoMeasurement"/>. This fixture establishes whether a
+/// cold-<c>SLOAD</c> prefix also costs more than the CPU shapes per unit of declared gas during block production.
 ///
 /// The producer re-executes a pending transaction on every build attempt, so the decisive question is
 /// whether its storage reads are re-done each attempt or served from a cache warmed by the first.
@@ -36,8 +33,8 @@ namespace Nethermind.Blockchain.Test;
 /// <see cref="Production_cost_by_shape"/> then prices a build for every ranked shape on one rig, so the
 /// three are comparable without carrying CI absolutes onto other hardware.
 ///
-/// Every ceiling is swept on every <see cref="StorageArm"/>, so one run answers whether the cold cost the
-/// campaign published survives the backend and the cache sizes a default node runs, rather than leaving that
+/// Every ceiling is swept on every <see cref="StorageArm"/>, so one run answers whether the cold cost
+/// survives the backend and the cache sizes a default node runs, rather than leaving that
 /// comparison to two runs on two machines. An arm whose cold rung stops reaching the device says so on its
 /// rows (<c>cold_rung=COLLAPSED</c>); that is the experiment's outcome, not its failure.
 ///
@@ -139,7 +136,7 @@ public class FrameTxStorageProducerMeasurement
     /// rows show whether the producer pays the storage reads once or on every attempt.
     /// </summary>
     /// <remarks>
-    /// This is the crux for the campaign. If attempt two costs what attempt one costs, storage amplifies
+    /// If attempt two costs what attempt one costs, storage amplifies
     /// across production retries exactly as CPU does. If it collapses to the warm cost, the producer pays
     /// the reads once per transaction and the concern only survives across distinct pending transactions.
     ///
@@ -226,8 +223,7 @@ public class FrameTxStorageProducerMeasurement
 
     private int ColdSloadsFor(string shape) => shape == "sload-cold" ? _slotsPerTx : 0;
 
-    /// <summary>The resolved settings and CPU affinity every row of this fixture carries after the fields
-    /// older rows already had.</summary>
+    /// <summary>The resolved settings and CPU affinity every row of this fixture carries.</summary>
     private string RowEnvironment => $"{_chain.ResolvedConfigFields} {CpuFields}";
 
     /// <summary>
@@ -240,7 +236,7 @@ public class FrameTxStorageProducerMeasurement
     /// what a producer retrying a single pending transaction does. <c>distinct</c> gives every attempt its
     /// own never-read range, which is what a producer walking a pool full of attacker transactions does.
     /// <c>distinct-fadvise</c> is the same with the database's clean pages dropped before each attempt, and
-    /// is the rung the campaign's headline ratio rests on. Whether it is colder than <c>distinct</c> at all
+    /// is the rung the cold-over-warm ratio rests on. Whether it is colder than <c>distinct</c> at all
     /// is what the arms decide, so its rows carry that verdict instead of assuming it.
     /// </remarks>
     [TestCaseSource(nameof(ArmCeilingCases))]

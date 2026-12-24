@@ -45,15 +45,16 @@ namespace Nethermind.Blockchain.Test;
 /// Every row also names the environment it ran in rather than the one it asked for: the resolved backend,
 /// cache sizes, pruning mode, file system and database size
 /// (<see cref="ColdSloadTestBlockchain.ResolvedConfigFields"/>), and the CPU set the process was allowed to run
-/// on. Each repeat seeds a fresh database of one pass's size, so repetition never changes what a rung reads. A run whose temp directory is <c>tmpfs</c> has no block device under it, so no rung can reach one
-/// whatever the caches do; a run whose trie cache is smaller than the seeded state has no warm rung.
+/// on. Each repeat seeds a fresh database of one pass's size, so repetition never changes what a rung reads.
+/// A run whose temp directory is <c>tmpfs</c> has no block device under it, so no rung can reach one whatever the
+/// caches do; a run whose trie cache is smaller than the seeded state has no warm rung.
 ///
 /// Results are appended as <c>RESULT key=value</c> lines to <c>FRAME_STORAGE_IO_OUT</c>, or
 /// <c>frame-tx-storage-io.txt</c> in the temp directory. The <c>case=frame_reject</c> rows carry the same
 /// keys as <c>FrameTxMempoolDosMeasurement</c>'s, so existing parsing keeps working; the ladder-specific
 /// fields are additions.
 ///
-/// Run under <c>taskset -c 0</c>, like the rest of the campaign; the harness refuses to run without it.
+/// Run under <c>taskset -c 0</c>, like the other pinned harnesses; this one refuses to run without it.
 /// </remarks>
 [TestFixture]
 [Explicit("measurement harness")]
@@ -161,7 +162,7 @@ public class FrameTxStorageIoMeasurement
         int observedSloads = 0;
 
         // Each repeat seeds its own database of the size a single pass needs, so repetition does not grow the
-        // database a rung reads from and the adversarial arm stays the fixture earlier runs measured.
+        // database a rung reads from.
         for (int repeat = 1; repeat <= repeats; repeat++)
         {
             _nextSalt = 1;
@@ -216,8 +217,7 @@ public class FrameTxStorageIoMeasurement
     /// <summary>What one repeat of one rung cost, and what it read while doing so.</summary>
     private readonly record struct RungSample(double UsPerKgas, long ReadBytesPerSample, string FileSystem);
 
-    /// <summary>The resolved settings and CPU affinity every row of this fixture carries after the fields
-    /// older rows already had.</summary>
+    /// <summary>The resolved settings and CPU affinity every row of this fixture carries.</summary>
     private string RowEnvironment => $"{_chain.ResolvedConfigFields} {CpuFields}";
 
     /// <param name="pageCacheWarmUsPerKgas">The page-cache-hit rung's cost in this repeat, against which a
