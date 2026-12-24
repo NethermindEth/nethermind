@@ -203,8 +203,9 @@ on:
           snapshot. `<variant>` benchmarks on the copy under /mnt/sda/expb-snapshots/<variant> (arm64:
           /data/expb-snapshots/<variant>). `build:<variant>` builds that copy instead of benchmarking: it
           copies the payload set's snapshot, starts the dispatched ref's image on it with the scenario's
-          extra flags plus additional_extra_flags (e.g. a layout conversion) and stops it cleanly. Names
-          match ^[a-z0-9][a-z0-9-]{0,40}$. Not with docker_images or retrospective runs.
+          extra flags plus additional_extra_flags (e.g. a layout conversion) and stops it cleanly.
+          `delete:<variant>` removes that copy. Names match ^[a-z0-9][a-z0-9-]{0,40}$. Not with docker_images
+          or retrospective runs.
         required: false
         default: ""
   pull_request:
@@ -580,12 +581,14 @@ jobs:
 
           # A variant is a copy of the flat snapshot kept beside the original under the same directory names, so
           # the config rewrites and the startup block suffix work unchanged. build:<variant> creates it instead
-          # of benchmarking; master cannot read a converted copy, so only dispatches select one.
+          # of benchmarking and delete:<variant> removes it; master cannot read a converted copy, so only
+          # dispatches select one.
           flat_snapshot_variant="${flat_snapshot#build:}"
+          flat_snapshot_variant="${flat_snapshot_variant#delete:}"
           flat_snapshot_root=""
           if [[ -n "${flat_snapshot}" ]]; then
             if ! [[ "${flat_snapshot_variant}" =~ ^[a-z0-9][a-z0-9-]{0,40}$ ]]; then
-              echo "::error::flat_snapshot must be <variant> or build:<variant>, where <variant> is 1-41 lowercase letters, digits or dashes (got '${flat_snapshot}')."
+              echo "::error::flat_snapshot must be <variant>, build:<variant> or delete:<variant>, where <variant> is 1-41 lowercase letters, digits or dashes (got '${flat_snapshot}')."
               exit 1
             fi
             if [[ "${client}" != "nethermind" || "${state_layout}" != "flat" ]]; then
@@ -599,6 +602,8 @@ jobs:
             flat_snapshot_root="${flat_snapshot_variants_dir}/${flat_snapshot_variant}"
             if [[ "${flat_snapshot}" == build:* ]]; then
               mode="build-snapshot"
+            elif [[ "${flat_snapshot}" == delete:* ]]; then
+              mode="delete-snapshot"
             else
               flat_snapshot_dir="${flat_snapshot_root}/${flat_snapshot_dir##*/}"
               flat_snapshot_block_dir="${flat_snapshot_root}/${flat_snapshot_block_dir##*/}"
@@ -2309,6 +2314,8 @@ jobs:
             --Network.MaxActivePeers=0
             "${flags[@]}"
           )
+          # The disk check above keeps the end state safe; during the conversion the free space can dip lower.
+          node_args=("${command[@]}" --HealthChecks.LowStorageSpaceShutdownThreshold=0)
           echo "Source: ${source_dir}"
           echo "Target: ${final_dir}"
           echo "Image: ${NETHERMIND_IMAGE} (revision ${IMAGE_REVISION})"
@@ -2345,7 +2352,9 @@ jobs:
           # file after it writes it, so the variant shares them with the source: by reflink where the
           # filesystem has it, else by hard link, with every other file (MANIFEST, WAL, LOG, OPTIONS,
           # which RocksDB appends to) copied. Deleting a shared file in the variant leaves the source
-          # intact. The variant then costs the files the node writes, so the check is for those.
+          # intact. The variant then costs the files the node writes: at most about the size of the flat
+          # DB it rewrites. Other benchmarks share the disk, and a node does not start with less than about
+          # 2.5% of it free, so the check keeps 3% free after the build.
           if [[ "$(stat -c %d -- "${source_dir}")" != "$(stat -c %d -- "${FLAT_SNAPSHOT_ROOT}")" ]]; then
             echo "::error::${FLAT_SNAPSHOT_ROOT} is not on the filesystem of ${source_dir}, so the variant cannot share its files."
             exit 1
@@ -2357,12 +2366,14 @@ jobs:
           fi
           as_root rm -f -- "${FLAT_SNAPSHOT_ROOT}/.reflink-probe"
           mutable_bytes="$(as_root find "${source_dir}" -type f ! -name '*.sst' ! -name '*.blob' -printf '%s\n' | awk '{ s += $1 } END { printf "%d", s }')"
-          headroom_bytes=$(( 300 * 1024 * 1024 * 1024 ))
+          flat_bytes="$(as_root find "${source_dir}" -type d -name flat -prune -exec du -sb -- {} + | awk '{ s += $1 } END { printf "%d", s }')"
+          size_bytes="$(df --output=size -B1 "${FLAT_SNAPSHOT_ROOT}" | tail -n 1 | tr -d ' ')"
+          reserve_bytes=$(( size_bytes * 3 / 100 ))
           free_bytes="$(df --output=avail -B1 "${FLAT_SNAPSHOT_ROOT}" | tail -n 1 | tr -d ' ')"
-          needed_bytes=$(( mutable_bytes + headroom_bytes ))
-          echo "Sharing immutable files by ${share}. Copied files: ${mutable_bytes} bytes; free: ${free_bytes} bytes; needed with the conversion headroom: ${needed_bytes} bytes."
+          needed_bytes=$(( mutable_bytes + flat_bytes + reserve_bytes ))
+          echo "Sharing immutable files by ${share}. Copied files: ${mutable_bytes} bytes; flat DB: ${flat_bytes} bytes; reserve: ${reserve_bytes} bytes; free: ${free_bytes} bytes; needed: ${needed_bytes} bytes."
           if (( free_bytes < needed_bytes )); then
-            echo "::error::Not enough disk: ${free_bytes} bytes free under ${FLAT_SNAPSHOT_ROOT}, ${needed_bytes} needed (${mutable_bytes} copied + ${headroom_bytes} for the files the node writes)."
+            echo "::error::Not enough disk: ${free_bytes} bytes free under ${FLAT_SNAPSHOT_ROOT}, ${needed_bytes} needed (${mutable_bytes} copied + ${flat_bytes} for the flat DB the node rewrites + ${reserve_bytes} kept free). Dispatch flat_snapshot=delete:<variant> for a variant that is no longer needed."
             exit 1
           fi
 
@@ -2389,7 +2400,7 @@ jobs:
           docker pull "${NETHERMIND_IMAGE}"
           docker run -d --name "${container}" --entrypoint /nethermind/nethermind \
             -v "${tmp_dir}:/execution-data" -v "${jwt_dir}:/jwt-secret:ro" -p 127.0.0.1::8545 \
-            ${env_args[@]+"${env_args[@]}"} "${NETHERMIND_IMAGE}" "${command[@]}" >/dev/null
+            ${env_args[@]+"${env_args[@]}"} "${NETHERMIND_IMAGE}" "${node_args[@]}" >/dev/null
           docker logs -f "${container}" > "${node_log}" 2>&1 &
           logs_pid=$!
           rpc="$(docker port "${container}" 8545/tcp | head -n 1)"
@@ -2462,6 +2473,32 @@ jobs:
           as_root mv -T -- "${tmp_dir}" "${final_dir}"
           succeeded="true"
           echo "Built flat snapshot variant '${FLAT_SNAPSHOT_VARIANT}' at ${final_dir}."
+          df -h "${FLAT_SNAPSHOT_ROOT}"
+
+  delete-flat-snapshot:
+    needs: [resolve]
+    if: needs.resolve.outputs.should_run == 'true' && needs.resolve.outputs.mode == 'delete-snapshot'
+    runs-on: [self-hosted, "${{ needs.resolve.outputs.runner_label }}"]
+    timeout-minutes: 60
+    env:
+      FLAT_SNAPSHOT_VARIANT: ${{ needs.resolve.outputs.flat_snapshot_variant }}
+      FLAT_SNAPSHOT_ROOT: ${{ needs.resolve.outputs.flat_snapshot_root }}
+    steps:
+      - name: Delete flat snapshot variant
+        shell: bash
+        run: |
+          set -euo pipefail
+          as_root() { if [[ "$(id -u)" -eq 0 ]]; then "$@"; else sudo "$@"; fi; }
+          # The resolver validated the name, so the root is one directory under the variants directory.
+          if [[ ! -d "${FLAT_SNAPSHOT_ROOT}" ]]; then
+            echo "::warning::Flat snapshot variant '${FLAT_SNAPSHOT_VARIANT}' does not exist at ${FLAT_SNAPSHOT_ROOT}."
+            exit 0
+          fi
+          as_root cat -- "${FLAT_SNAPSHOT_ROOT}"/*.variant.json 2>/dev/null || true
+          df -h "${FLAT_SNAPSHOT_ROOT}"
+          as_root rm -rf -- "${FLAT_SNAPSHOT_ROOT}"
+          echo "Deleted flat snapshot variant '${FLAT_SNAPSHOT_VARIANT}'."
+          df -h "$(dirname -- "${FLAT_SNAPSHOT_ROOT}")"
 
   # ---------------------------------------------------------------------------
   # PR comment: aggregates metrics from all payload_set matrix entries
