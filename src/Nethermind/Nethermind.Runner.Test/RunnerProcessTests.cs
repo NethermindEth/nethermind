@@ -107,6 +107,42 @@ public partial class RunnerProcessTests
     }
 
     [Test]
+    [Platform("Linux")]
+    public async Task Starts_without_a_usable_default_data_directory_when_the_data_does_not_depend_on_it()
+    {
+        // Earlier versions started and kept the static nodes file next to the executable
+        string staticNodesPath = $"static-nodes-{Guid.NewGuid():N}.json";
+        using TempPath root = TempPath.GetTempDirectory();
+        Directory.CreateDirectory(root.Path);
+        // A file where the directory would be created, which stops root as well
+        string userDataDirectory = Path.Combine(root.Path, "user");
+        File.WriteAllText(userDataDirectory, string.Empty);
+        string dbPath = Path.Combine(root.Path, "db");
+        string keyStoreDirectory = Path.Combine(root.Path, "keystore");
+
+        try
+        {
+            using (RunnerProcess runner = StartIsolatedNodeWith(new Dictionary<string, string> { ["XDG_DATA_HOME"] = userDataDirectory },
+                ["--Init.BaseDbPath", dbPath, "--KeyStore.KeyStoreDirectory", keyStoreDirectory, "--Init.LogDirectory", Path.Combine(root.Path, "logs"),
+                "--Init.StaticNodesPath", staticNodesPath, "--Init.TrustedNodesPath", Path.Combine(root.Path, "trusted-nodes.json")]))
+            {
+                await runner.WaitForOutputAsync("Initialization Completed");
+            }
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(Directory.Exists(dbPath), Is.True);
+                Assert.That(File.Exists(Path.Combine(keyStoreDirectory, "jwt-secret")), Is.True);
+                Assert.That(File.Exists(Path.Combine(AppContext.BaseDirectory, staticNodesPath)), Is.True);
+            }
+        }
+        finally
+        {
+            File.Delete(Path.Combine(AppContext.BaseDirectory, staticNodesPath));
+        }
+    }
+
+    [Test]
     public async Task Empty_paths_fall_back_to_their_defaults([Values("null", "", "   ")] string value)
     {
         // Otherwise an empty database path resolves to the data directory itself, which --purge-db deletes

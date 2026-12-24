@@ -13,6 +13,7 @@ public class DataDirectoryTests
 {
     private static readonly string DbPath = Path.Combine("nethermind_db", "mainnet");
     private const string KeyStoreDirectory = "keystore";
+    private const string LogDirectory = "logs";
 
     private TempPath _root = null!;
     private TestLogger _logger = null!;
@@ -92,20 +93,38 @@ public class DataDirectoryTests
     }
 
     [Test]
-    public void Fails_without_a_usable_user_data_directory([Values] bool unknown)
-    {
-        string userDataDirectory = unknown ? string.Empty : UserDataDirectory;
-        // A file where the directory would be created
-        if (!unknown) File.WriteAllText(UserDataDirectory, string.Empty);
-
-        Assert.That(() => DataDirectory.Resolve(null, DbPath, KeyStoreDirectory, ExecutingDirectory, userDataDirectory, new ILogger(_logger)),
+    public void Fails_without_a_usable_user_data_directory_when_a_path_depends_on_it([Values] bool unknown, [Values] DependentPath dependent) =>
+        Assert.That(() => ResolveWithoutUserDataDirectory(unknown, dependent),
             Throws.InstanceOf<IOException>().With.Message.Contains("Pass --data-dir"));
+
+    [Test]
+    public void Uses_the_executing_directory_without_a_usable_user_data_directory_when_no_path_depends_on_it([Values] bool unknown)
+    {
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ResolveWithoutUserDataDirectory(unknown, dependent: null), Is.EqualTo(ExecutingDirectory));
+            Assert.That(_logger.LogList, Has.One.Contains("Pass --data-dir"));
+        }
     }
 
     public enum IndependentDbPath { Rooted, ExplicitlyRelative, DbDir }
 
+    public enum DependentPath { Database, KeyStore, Logs }
+
+    private string ResolveWithoutUserDataDirectory(bool unknown, DependentPath? dependent)
+    {
+        // A file where the directory would be created
+        if (!unknown) File.WriteAllText(UserDataDirectory, string.Empty);
+
+        return DataDirectory.Resolve(null,
+            dependent == DependentPath.Database ? DbPath : Path.Combine(_root.Path, DbPath),
+            dependent == DependentPath.KeyStore ? KeyStoreDirectory : Path.Combine(_root.Path, KeyStoreDirectory),
+            dependent == DependentPath.Logs ? LogDirectory : Path.Combine(_root.Path, LogDirectory),
+            ExecutingDirectory, unknown ? string.Empty : UserDataDirectory, new ILogger(_logger));
+    }
+
     private string Resolve(string? dbPath, string keyStoreDirectory, string? dataDir = null) =>
-        DataDirectory.Resolve(dataDir, dbPath, keyStoreDirectory, ExecutingDirectory, UserDataDirectory, new ILogger(_logger));
+        DataDirectory.Resolve(dataDir, dbPath, keyStoreDirectory, LogDirectory, ExecutingDirectory, UserDataDirectory, new ILogger(_logger));
 
     private static void CreateEntry(string path) => Directory.CreateDirectory(Path.Combine(path, "entry"));
 }

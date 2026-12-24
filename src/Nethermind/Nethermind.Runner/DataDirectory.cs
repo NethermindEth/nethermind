@@ -14,23 +14,25 @@ internal static class DataDirectory
     /// <summary>
     /// Returns the data directory used when <c>--data-dir</c> is not passed: <paramref name="configured"/> if set,
     /// otherwise the <c>nethermind</c> directory in <paramref name="userDataDirectory"/>. <paramref name="executingDirectory"/>
-    /// is returned instead if it already holds a database or a keystore and <paramref name="configured"/> does not.
+    /// is returned instead if it already holds a database or a keystore and <paramref name="configured"/> does not,
+    /// or if the default cannot be created and the database, the keystore and the logs do not depend on it.
     /// </summary>
     /// <param name="configured">The configured <c>Init.DataDir</c>, or <see langword="null"/> if not set.</param>
     /// <param name="configuredDbPath">The configured <c>Init.BaseDbPath</c>, or <see langword="null"/> if the database does not depend on the data directory.</param>
     /// <param name="configuredKeyStoreDirectory">The configured <c>KeyStore.KeyStoreDirectory</c>.</param>
+    /// <param name="configuredLogDirectory">The configured <c>Init.LogDirectory</c>.</param>
     /// <param name="executingDirectory">The directory earlier versions resolved the data directory against.</param>
     /// <param name="userDataDirectory">The per-user data directory of the OS, or an empty string if there is none.</param>
     /// <param name="logger">Receives the data directory chosen.</param>
-    /// <exception cref="IOException">The default data directory cannot be created.</exception>
+    /// <exception cref="IOException">The default data directory cannot be created, and the database, the keystore or the logs depend on it.</exception>
     /// <remarks>
     /// Earlier versions kept the data next to the executable, which a package manager may replace or remove on update,
     /// and ignored <c>Init.DataDir</c> there. The database and the keystore are checked rather than the whole directory,
     /// because the release packages ship an empty <c>keystore</c> directory, and they decide the data directory together,
     /// so the node key, the JWT secret and the database never come from different locations.
     /// </remarks>
-    public static string Resolve(string? configured, string? configuredDbPath, string configuredKeyStoreDirectory, string executingDirectory,
-        string userDataDirectory, ILogger logger)
+    public static string Resolve(string? configured, string? configuredDbPath, string configuredKeyStoreDirectory, string configuredLogDirectory,
+        string executingDirectory, string userDataDirectory, ILogger logger)
     {
         bool executingDirectoryHoldsData = HoldsData(configuredDbPath, configuredKeyStoreDirectory, executingDirectory);
 
@@ -57,16 +59,16 @@ internal static class DataDirectory
             return executingDirectory;
         }
 
-        if (path.Length == 0)
-            throw new IOException("The per-user data directory is unknown. Pass --data-dir.");
+        IOException? error = path.Length == 0 ? new IOException("The per-user data directory is unknown. Pass --data-dir.") : TryCreateDefault(path);
 
-        try
+        if (error is not null)
         {
-            Directory.CreateDirectory(path);
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            throw new IOException("Cannot create the default data directory. Pass --data-dir.", e);
+            if (DependsOnDataDirectory(configuredDbPath) || DependsOnDataDirectory(configuredKeyStoreDirectory) || DependsOnDataDirectory(configuredLogDirectory))
+                throw error;
+
+            if (logger.IsWarn) logger.Warn($"The default data directory is unknown or cannot be created. The database, keystore and logs do not depend on it, but other relative paths, such as the static and trusted node files, resolve against the executable directory, {executingDirectory:hide}. Pass --data-dir to choose another one.");
+
+            return executingDirectory;
         }
 
         if (logger.IsInfo) logger.Info($"Using the default data directory {path:hide}. Pass --data-dir to choose another one, such as on a larger disk.");
@@ -77,11 +79,22 @@ internal static class DataDirectory
     private static bool HoldsData(string? dbPath, string keyStoreDirectory, string dataDirectory) =>
         HoldsData(dbPath, dataDirectory) || HoldsData(keyStoreDirectory, dataDirectory);
 
-    private static bool HoldsData(string? path, string dataDirectory)
-    {
-        // Rooted and explicitly relative paths do not depend on the data directory
-        if (string.IsNullOrWhiteSpace(path) || Path.IsPathRooted(path) || PathUtils.IsExplicitlyRelative(path)) return false;
+    private static bool HoldsData(string? path, string dataDirectory) =>
+        DependsOnDataDirectory(path) && DatabaseDirectory.HasEntries(Path.Join(dataDirectory, path));
 
-        return DatabaseDirectory.HasEntries(Path.Join(dataDirectory, path));
+    private static bool DependsOnDataDirectory(string? path) =>
+        !string.IsNullOrWhiteSpace(path) && !Path.IsPathRooted(path) && !PathUtils.IsExplicitlyRelative(path);
+
+    private static IOException? TryCreateDefault(string path)
+    {
+        try
+        {
+            Directory.CreateDirectory(path);
+            return null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return new IOException("Cannot create the default data directory. Pass --data-dir.", e);
+        }
     }
 }
