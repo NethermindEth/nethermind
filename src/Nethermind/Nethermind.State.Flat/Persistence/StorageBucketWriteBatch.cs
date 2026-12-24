@@ -88,6 +88,14 @@ internal sealed class StorageBucketWriteBatch(IPersistence.IWriteBatch inner, Ba
         inner.DeleteStorageTrieNodeRange(addressHash, from, to);
     }
 
+    public void DeleteStorageTrieNodeRange(in ValueHash256 addressHash, in ValueHash256 from, in ValueHash256 to, Action? beforeDelete)
+    {
+        _disabled = true;
+        inner.DeleteStorageTrieNodeRange(addressHash, from, to, beforeDelete);
+    }
+
+    public bool IsStorageRangeEmpty(in ValueHash256 addressHash, in ValueHash256 from, in ValueHash256 to) => inner.IsStorageRangeEmpty(addressHash, from, to);
+
     public void SetMigrationCursor(in MigrationCursor? cursor)
     {
         _disabled = true;
