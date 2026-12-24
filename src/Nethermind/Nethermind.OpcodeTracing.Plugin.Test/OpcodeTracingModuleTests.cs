@@ -3,6 +3,7 @@
 
 using Autofac;
 using Autofac.Core;
+using Nethermind.Api;
 using Nethermind.Api.Steps;
 using Nethermind.Blockchain;
 using Nethermind.Consensus.Processing;
@@ -90,6 +91,7 @@ public class OpcodeTracingModuleTests
     private IContainer BuildContainer(IOpcodeTracingConfig config) =>
         new ContainerBuilder()
             .AddSingleton<ILogManager>(LimboLogs.Instance)
+            .AddSingleton<IInitConfig>(new InitConfig())
             .AddSingleton(Substitute.For<IBlockTree>())
             .AddSingleton(Substitute.For<ISpecProvider>())
             .AddSingleton(Substitute.For<IEthereumEcdsa>())

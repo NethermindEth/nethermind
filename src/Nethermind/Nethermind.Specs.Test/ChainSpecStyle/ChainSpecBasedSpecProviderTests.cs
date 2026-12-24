@@ -606,7 +606,9 @@ public class ChainSpecBasedSpecProviderTests
             yield return new TestCaseData(MainnetSpecProvider.BPO1Activation) { TestName = "BPO1" };
             yield return new TestCaseData(new ForkActivation(MainnetSpecProvider.ParisBlockNumber, MainnetSpecProvider.BPO2BlockTimestamp - 1)) { TestName = "Before BPO2" };
             yield return new TestCaseData(MainnetSpecProvider.BPO2Activation) { TestName = "BPO2" };
-            yield return new TestCaseData(new ForkActivation(MainnetSpecProvider.ParisBlockNumber, MainnetSpecProvider.BPO2BlockTimestamp + 100000000)) { TestName = "Future" };
+            yield return new TestCaseData(new ForkActivation(MainnetSpecProvider.ParisBlockNumber, MainnetSpecProvider.AmsterdamBlockTimestamp - 1)) { TestName = "Before Amsterdam" };
+            yield return new TestCaseData(MainnetSpecProvider.AmsterdamActivation) { TestName = "Amsterdam" };
+            yield return new TestCaseData(new ForkActivation(MainnetSpecProvider.ParisBlockNumber, MainnetSpecProvider.AmsterdamBlockTimestamp + 100000000)) { TestName = "Future" };
         }
     }
 

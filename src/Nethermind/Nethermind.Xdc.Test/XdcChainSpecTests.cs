@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.IO;
+using System.Text;
+using System.Text.Json.Nodes;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Logging;
@@ -141,6 +144,29 @@ public class XdcChainSpecTests
         }
     }
 
+    // The reference client gates EIP-2565 modexp pricing, the London signer (typed transactions) and coinbase warming
+    // on its EIP1559Block, not on Berlin, London or Shanghai, so these must flip together with EIP-1559.
+    [TestCase("xdc.json", 98_800_200UL)]
+    [TestCase("xdc-testnet.json", 71_550_000UL)]
+    public void Berlin_and_Shanghai_eips_activate_with_eip1559(string chainSpecFile, ulong eip1559Block)
+    {
+        ChainSpec chainSpec = LoadChainSpec(chainSpecFile);
+        XdcChainSpecBasedSpecProvider specProvider = new(chainSpec, EngineParameters(chainSpec), LimboLogs.Instance);
+
+        using (Assert.EnterMultipleScope())
+        {
+            foreach ((ulong block, bool active) in new[] { (eip1559Block - 1, false), (eip1559Block, true) })
+            {
+                IReleaseSpec spec = specProvider.GetXdcSpec(block);
+                Assert.That(spec.IsEip1559Enabled, Is.EqualTo(active), $"EIP-1559 at {block}");
+                Assert.That(spec.IsEip2565Enabled, Is.EqualTo(active), $"EIP-2565 at {block}");
+                Assert.That(spec.IsEip2930Enabled, Is.EqualTo(active), $"EIP-2930 at {block}");
+                Assert.That(spec.IsEip3541Enabled, Is.EqualTo(active), $"EIP-3541 at {block}");
+                Assert.That(spec.IsEip3651Enabled, Is.EqualTo(active), $"EIP-3651 at {block}");
+            }
+        }
+    }
+
     // The reference client's TestnetChainConfig.TIPProportionalRewardBlock; mainnet has not scheduled it.
     [TestCase("xdc-testnet.json", 84_732_999UL, false)]
     [TestCase("xdc-testnet.json", 84_733_000UL, true)]
@@ -151,6 +177,39 @@ public class XdcChainSpecTests
         XdcChainSpecBasedSpecProvider specProvider = new(chainSpec, EngineParameters(chainSpec), LimboLogs.Instance);
 
         Assert.That(specProvider.GetXdcSpec(block).IsTipProportionalRewardEnabled, Is.EqualTo(proportional));
+    }
+
+    // The reference client's TestnetChainConfig.TIPBaseFeeBurnBlock; mainnet has not scheduled it.
+    [TestCase("xdc-testnet.json", 87_064_999UL, false)]
+    [TestCase("xdc-testnet.json", 87_065_000UL, true)]
+    [TestCase("xdc.json", 98_802_000UL, false)]
+    public void Base_fee_burn_activates_at_the_reference_block(string chainSpecFile, ulong block, bool burned)
+    {
+        ChainSpec chainSpec = LoadChainSpec(chainSpecFile);
+        XdcChainSpecBasedSpecProvider specProvider = new(chainSpec, EngineParameters(chainSpec), LimboLogs.Instance);
+
+        Assert.That(specProvider.GetXdcSpec(block).IsTipBaseFeeBurnEnabled, Is.EqualTo(burned));
+    }
+
+    [Test]
+    public void Base_fee_burn_requires_its_prerequisite_forks(
+        [Values("eip1559Transition", "TipTrc21Fee", "Gas50xBlock")] string prerequisite,
+        [Values(null, 87_064_999UL, 87_065_000UL, 87_065_001UL)] ulong? block)
+    {
+        JsonNode chainSpec = JsonNode.Parse(File.ReadAllText(Path.Combine(TestContext.CurrentContext.TestDirectory, "chainspec", "xdc-testnet.json")))!;
+        JsonObject forks = (prerequisite == "eip1559Transition"
+            ? chainSpec["params"]!
+            : chainSpec["engine"]![XdcConstants.XDPoS]!["params"]!).AsObject();
+        Assert.That(forks.Remove(prerequisite), Is.True);
+        if (block is not null) forks[prerequisite] = block;
+
+        using MemoryStream stream = new(Encoding.UTF8.GetBytes(chainSpec.ToJsonString()));
+        ChainSpecLoader loader = new(new EthereumJsonSerializer(), LimboLogs.Instance);
+
+        if (block <= 87_065_000UL)
+            Assert.That(() => loader.Load(stream), Throws.Nothing);
+        else
+            Assert.That(() => loader.Load(stream), Throws.TypeOf<InvalidDataException>().With.Message.Contains("Unsupported fork ordering"));
     }
 
     private static ChainSpec LoadChainSpec(string chainSpecFile) =>

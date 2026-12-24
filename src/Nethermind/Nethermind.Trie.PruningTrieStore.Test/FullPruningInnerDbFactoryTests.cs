@@ -107,11 +107,11 @@ namespace Nethermind.Trie.PruningTrieStore.Test
             if (layout == Layout.LegacyDb) test.Directory.EnumerateFiles().Returns(new[] { Substitute.For<IFileInfo>() });
             if (layout == Layout.IndexedDb) test.Directory.EnumerateDirectories().Returns(new[] { indexedDb });
 
-            Assert.That(test.TestedDbFactory.GetFullDbPath(test.DbSettings), Is.EqualTo(Combine(test.Path, next)));
-            Assert.That(test.TestedDbFactory.GetFullDbPath(test.DbSettings), Is.EqualTo(Combine(test.Path, next)));
+            Assert.That(test.TestedDbFactory.GetFullDbPath(test.DbSettings), Is.EqualTo(Combine(test.Path, next!)));
+            Assert.That(test.TestedDbFactory.GetFullDbPath(test.DbSettings), Is.EqualTo(Combine(test.Path, next!)));
             test.TestedDbFactory.CreateDb(test.DbSettings);
             test.RocksDbFactory.Received(1).CreateDb(Arg.Is(MatchSettings(test, next)));
-            Assert.That(test.TestedDbFactory.GetFullDbPath(test.DbSettings), Is.EqualTo(Combine(test.Path, afterNext)));
+            Assert.That(test.TestedDbFactory.GetFullDbPath(test.DbSettings), Is.EqualTo(Combine(test.Path, afterNext!)));
         }
 
         [Test]
@@ -230,15 +230,15 @@ namespace Nethermind.Trie.PruningTrieStore.Test
         private static Expression<Predicate<DbSettings>> MatchSettings(TestContext test, int? index = null)
         {
             string dbName = test.DbSettings.DbName + index;
-            string combine = Combine(test.DbSettings.DbPath, index);
+            string combine = Combine(test.DbSettings.DbPath, index!);
             return r => r.DbName == dbName && r.DbPath == combine;
         }
 
-        private static string Combine(object path1, object path2) => path2 is null ? path1.ToString() : Path.Combine(path1.ToString(), path2.ToString());
+        private static string Combine(object path1, object path2) => path2 is null ? path1.ToString()! : Path.Combine(path1.ToString()!, path2.ToString()!);
 
         private class TestContext
         {
-            private FullPruningInnerDbFactory _testedDbFactory;
+            private FullPruningInnerDbFactory _testedDbFactory = null!;
 
             public DbSettings DbSettings = new("name", "path");
             public string Path => "path";

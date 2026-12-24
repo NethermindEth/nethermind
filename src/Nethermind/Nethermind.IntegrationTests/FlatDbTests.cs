@@ -38,7 +38,7 @@ public class FlatDbTests
 
                 string transactionHash = await SendTransferAsync(firstNode);
                 await ProduceBlocksAsync(firstNode, 2);
-                JsonNode transactionReceipt = await WaitForTransactionReceiptAsync(firstNode, transactionHash, TimeSpan.FromSeconds(30));
+                JsonNode? transactionReceipt = await WaitForTransactionReceiptAsync(firstNode, transactionHash, TimeSpan.FromSeconds(30));
 
                 using (Assert.EnterMultipleScope())
                 {
@@ -207,8 +207,8 @@ public class FlatDbTests
 
     private static async Task<IContainer> StartNodeAsync(
         string databasePath,
-        string[] flatDbOptions = null,
-        string chainspecPath = null,
+        string[]? flatDbOptions = null,
+        string? chainspecPath = null,
         bool waitForInit = true,
         bool suppressStartFailures = false)
     {
@@ -307,7 +307,7 @@ public class FlatDbTests
         return await Utils.SendJsonRpcRequestAsync(client, "eth_getTransactionReceipt", transactionHash);
     }
 
-    private static async Task<JsonNode> WaitForTransactionReceiptAsync(IContainer container, string transactionHash, TimeSpan timeout)
+    private static async Task<JsonNode?> WaitForTransactionReceiptAsync(IContainer container, string transactionHash, TimeSpan timeout)
     {
         DateTime deadline = DateTime.UtcNow + timeout;
         JsonNode receipt;

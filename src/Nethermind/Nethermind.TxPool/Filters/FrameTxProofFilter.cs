@@ -71,6 +71,7 @@ internal sealed class FrameTxProofFilter(
                 return AcceptTxResult.FrameSimulationDeferred.WithMessage(TxPoolErrorMessages.FrameProofVerificationDeferred);
             }
 
+            state.FrameProofsRejected = true;
             Metrics.PendingTransactionsFrameTxProofInvalid++;
             if (logger.IsTrace) logger.Trace($"Skipped adding transaction {tx.ToString("  ")}, {error}.");
             return AcceptTxResult.Invalid.WithMessage(error!);

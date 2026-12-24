@@ -52,7 +52,7 @@ public class ConfigFilesTests : ConfigFileTestsBase
     {
         foreach (string configFile in Resolve(configWildcard))
         {
-            using Stream stream = BuiltInConfigs.Open(configFile);
+            using Stream? stream = BuiltInConfigs.Open(configFile);
             Assert.That(stream, Is.Not.Null, configFile);
         }
     }
@@ -124,9 +124,9 @@ public class ConfigFilesTests : ConfigFileTestsBase
     public void Ethstats_values_are_correct(string configWildcard, string host)
     {
         Test<IEthStatsConfig, bool>(configWildcard, static c => c.Enabled, false);
-        Test<IEthStatsConfig, string>(configWildcard, static c => c.Server, host);
-        Test<IEthStatsConfig, string>(configWildcard, static c => c.Secret, "secret");
-        Test<IEthStatsConfig, string>(configWildcard, static c => c.Contact, "hello@nethermind.io");
+        Test<IEthStatsConfig, string?>(configWildcard, static c => c.Server, host);
+        Test<IEthStatsConfig, string?>(configWildcard, static c => c.Secret, "secret");
+        Test<IEthStatsConfig, string?>(configWildcard, static c => c.Contact, "hello@nethermind.io");
     }
 
     [TestCase("aura ^archive", false)]
@@ -136,7 +136,7 @@ public class ConfigFilesTests : ConfigFileTestsBase
     [TestCase("poacore", "0x39f02c003dde5b073b3f6e1700fc0b84b4877f6839bb23edadd3d2d82a488634")]
     [TestCase("gnosis", "0x4f1dd23188aab3a76b463e4af801b52b1248ef073c648cbdc4c9333d3da79756")]
     [TestCase("volta", "0xebd8b413ca7b7f84a8dd20d17519ce2b01954c74d94a0a739a3e416abe0e43e5")]
-    public void Genesis_hash_is_correct(string configWildcard, string genesisHash) => Test<IInitConfig, string>(configWildcard, static c => c.GenesisHash, genesisHash);
+    public void Genesis_hash_is_correct(string configWildcard, string genesisHash) => Test<IInitConfig, string?>(configWildcard, static c => c.GenesisHash, genesisHash);
 
     [TestCase("spaceneth", true)]
     [TestCase("validators", true)]
@@ -204,9 +204,9 @@ public class ConfigFilesTests : ConfigFileTestsBase
         Test<IMetricsConfig, bool>(configWildcard, static c => c.Enabled, false);
         Test<IMetricsConfig, string>(configWildcard, static c => c.NodeName.ToUpperInvariant(), static (cf, p) => cf.Replace("_", " ").Replace(".json", "").ToUpperInvariant().Replace("POACORE", "POA CORE"));
         Test<IMetricsConfig, int>(configWildcard, static c => c.IntervalSeconds, 5);
-        Test<IMetricsConfig, string>(configWildcard, static c => c.PushGatewayUrl, (string)null);
-        Test<IMetricsConfig, string>(configWildcard, static c => c.PushGatewayUsername, (string)null);
-        Test<IMetricsConfig, string>(configWildcard, static c => c.PushGatewayPassword, (string)null);
+        Test<IMetricsConfig, string?>(configWildcard, static c => c.PushGatewayUrl, (string?)null);
+        Test<IMetricsConfig, string?>(configWildcard, static c => c.PushGatewayUsername, (string?)null);
+        Test<IMetricsConfig, string?>(configWildcard, static c => c.PushGatewayPassword, (string?)null);
     }
 
     [TestCase("^spaceneth ^volta", 50)]
@@ -216,10 +216,10 @@ public class ConfigFilesTests : ConfigFileTestsBase
     {
         Test<INetworkConfig, int>(configWildcard, static c => c.DiscoveryPort, 30303);
         Test<INetworkConfig, int>(configWildcard, static c => c.P2PPort, 30303);
-        Test<INetworkConfig, string>(configWildcard, static c => c.ExternalIp, (string)null);
-        Test<INetworkConfig, string>(configWildcard, static c => c.ExternalIpV4, (string)null);
-        Test<INetworkConfig, string>(configWildcard, static c => c.ExternalIpV6, (string)null);
-        Test<INetworkConfig, string>(configWildcard, static c => c.LocalIp, (string)null);
+        Test<INetworkConfig, string?>(configWildcard, static c => c.ExternalIp, (string?)null);
+        Test<INetworkConfig, string?>(configWildcard, static c => c.ExternalIpV4, (string?)null);
+        Test<INetworkConfig, string?>(configWildcard, static c => c.ExternalIpV6, (string?)null);
+        Test<INetworkConfig, string?>(configWildcard, static c => c.LocalIp, (string?)null);
         Test<INetworkConfig, int>(configWildcard, static c => c.MaxActivePeers, activePeers);
     }
 
@@ -484,7 +484,7 @@ public class ConfigFilesTests : ConfigFileTestsBase
     [TestCaseSource(nameof(AllConfigFiles))]
     public void Config_file_contains_only_known_settings(string configFile)
     {
-        (string errorMsg, IList<(IConfigSource Source, string Category, string Name)> errors) = GetConfigProvider(configFile).FindIncorrectSettings();
+        (string errorMsg, IList<(IConfigSource Source, string? Category, string Name)> errors) = GetConfigProvider(configFile).FindIncorrectSettings();
         Assert.That(errors, Is.Empty, errorMsg);
     }
 

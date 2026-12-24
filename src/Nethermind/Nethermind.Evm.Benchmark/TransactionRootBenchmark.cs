@@ -47,7 +47,7 @@ public class TransactionRootBenchmark
                 .WithData(data).WithSignature(signature).TestObject;
             _transactions[i] = transaction;
             _encoded[i] = Rlp.Encode(transaction, RlpBehaviors.SkipTypedWrapping);
-            Transaction cached = Rlp.Decode<Transaction>(_encoded[i], RlpBehaviors.SkipTypedWrapping | RlpBehaviors.ExcludeHashes);
+            Transaction cached = Rlp.Decode<Transaction>(_encoded[i], RlpBehaviors.SkipTypedWrapping | RlpBehaviors.ExcludeHashes)!;
             cached.SetPreHashMemoryNoLock(_encoded[i]);
             _cachedTransactions[i] = cached;
         }

@@ -668,7 +668,8 @@ public class McpTransactionToolsTests
                     GasUsed = 50_000,
                     Logs = movements.Select(MovementLog).Select(static log => new Log
                     {
-                        Address = log.Address!, Data = log.Data!, Topics = log.Topics!
+                        Address = log.Address!, Data = log.Data!, Topics = log.Topics!,
+                        TransactionHash = Keccak.Zero, BlockHash = Keccak.Zero
                     }).ToArray()
                 }]
             };
@@ -1805,7 +1806,7 @@ public class McpTransactionToolsTests
         Block block = (await node.Seed()).Block;
         IEthRpcModule eth = Substitute.For<IEthRpcModule>();
         BlockForRpc resultBlock = new(block, null, true, node.Chain.SpecProvider) { Transactions = (TransactionForRpc[])[new DepositRpc()] };
-        eth.eth_getBlockByNumber(Arg.Any<BlockParameter>(), true).Returns(ResultWrapper<BlockForRpc>.Success(resultBlock));
+        eth.eth_getBlockByNumber(Arg.Any<BlockParameter>(), true).Returns(ResultWrapper<BlockForRpc?>.Success(resultBlock));
         eth.eth_getBlockReceipts(Arg.Any<BlockParameter>()).Returns(ResultWrapper<IEnumerable<ReceiptForRpc>?>.Success([]));
         ((FaultInjectingRpcModuleProvider)node.Chain.Container.Resolve<IRpcModuleProvider>()).Override(nameof(IEthRpcModule.eth_getBlockByNumber), eth);
         await using McpClient client = await node.CreateClient();

@@ -89,7 +89,7 @@ public interface IInitConfig : IConfig
     [ConfigItem(Description = "The maximum number of bad blocks observed on the network that will be stored on disk.", DefaultValue = "100")]
     long? BadBlocksStored { get; set; }
 
-    [ConfigItem(Description = "The path to the Nethermind data directory. Defaults to Nethermind's current directory.", DefaultValue = "null", HiddenFromDocs = true, IsSensitiveWhenMasked = true)]
+    [ConfigItem(Description = "The path to the Nethermind data directory. The `--data-dir` command line option takes precedence. Defaults to the `nethermind` directory in the per-user data directory of the OS, or to the executable directory if it already holds a database or keystore.", DefaultValue = "null", IsSensitiveWhenMasked = true)]
     string? DataDir { get; set; }
 
     [ConfigItem(Description = "[TECHNICAL] Disable garbage collector on newPayload", DefaultValue = "true", HiddenFromDocs = true)]
@@ -110,7 +110,7 @@ public interface IInitConfig : IConfig
     [ConfigItem(Description = "[TECHNICAL] Specify concurrency limit for background task.", DefaultValue = "2", HiddenFromDocs = true)]
     int BackgroundTaskConcurrency { get; set; }
 
-    [ConfigItem(Description = "[TECHNICAL] Specify max number of background task.", DefaultValue = "2048", HiddenFromDocs = true)]
+    [ConfigItem(Description = "[TECHNICAL] Maximum queued background tasks. Must be at least 7680 when networking is enabled.", DefaultValue = "8192", HiddenFromDocs = true)]
     int BackgroundTaskMaxNumber { get; set; }
 
     [ConfigItem(Description = "[TECHNICAL] True when in runner test. Disable some wait.", DefaultValue = "false", HiddenFromDocs = true)]

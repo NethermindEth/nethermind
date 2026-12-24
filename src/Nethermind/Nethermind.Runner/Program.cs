@@ -19,12 +19,14 @@ using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Api;
 using Nethermind.Api.Extensions;
+using Nethermind.Blockchain.Tracing.GethStyle.Custom.JavaScript;
 using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Exceptions;
 using Nethermind.Db.Rocks;
 using Nethermind.Init.Snapshot;
+using Nethermind.JsonRpc;
 using Nethermind.KeyStore.Config;
 using Nethermind.Logging;
 using Nethermind.Logging.Microsoft;
@@ -32,6 +34,7 @@ using Nethermind.Logging.NLog;
 using Nethermind.Runner;
 using Nethermind.Runner.Ethereum;
 using Nethermind.Runner.Ethereum.Api;
+using Nethermind.Runner.Ethereum.Steps;
 using Nethermind.Runner.Logging;
 using Nethermind.Runner.Monitoring;
 using Nethermind.Seq.Config;
@@ -45,6 +48,9 @@ using Testably.Abstractions;
 #if !DEBUG
 using DotNettyLeakDetector = DotNetty.Common.ResourceLeakDetector;
 #endif
+
+if (args is [JavaScriptTracerWorker.Command, string parent] && int.TryParse(parent, out int parentProcessId) && parentProcessId > 0)
+    return JavaScriptTracerWorker.Run(Console.OpenStandardInput(), Console.OpenStandardOutput(), parentProcessId);
 
 if (!BitConverter.IsLittleEndian)
     throw new PlatformNotSupportedException("Nethermind requires a little-endian platform.");
@@ -90,7 +96,7 @@ catch (Exception ex)
 {
     ILogger criticalLogger = GetCriticalLogger();
 
-    ex = ex is AggregateException aex ? aex.InnerException : ex;
+    ex = ex is AggregateException { InnerException: { } innerException } ? innerException : ex;
 
     LogCriticalException(criticalLogger, $"{unhandledError}.", ex);
 
@@ -225,13 +231,20 @@ async Task<int> RunAsync(ParseResult parseResult, PluginLoader pluginLoader, Can
     if (configFile is not null) logger.Info($"Loading configuration from {configFile:hide}");
     IKeyStoreConfig keyStoreConfig = configProvider.GetConfig<IKeyStoreConfig>();
     ISnapshotConfig snapshotConfig = configProvider.GetConfig<ISnapshotConfig>();
+    IJsonRpcConfig jsonRpcConfig = configProvider.GetConfig<IJsonRpcConfig>();
     IPluginConfig pluginConfig = configProvider.GetConfig<IPluginConfig>();
 
     pluginLoader.OrderPlugins(pluginConfig);
 
-    string? configuredDbPath = initConfig.BaseDbPath;
-    ResolveDataDirectory(parseResult.GetValue(BasicOptions.DataDirectory),
-        initConfig, keyStoreConfig, snapshotConfig);
+    // An empty value from the configuration would otherwise resolve to the data directory itself, which --purge-db deletes
+    if (string.IsNullOrWhiteSpace(initConfig.BaseDbPath)) initConfig.BaseDbPath = "db";
+    if (string.IsNullOrWhiteSpace(initConfig.LogDirectory)) initConfig.LogDirectory = "logs";
+    if (string.IsNullOrWhiteSpace(keyStoreConfig.KeyStoreDirectory)) keyStoreConfig.KeyStoreDirectory = "keystore";
+
+    string configuredDbPath = initConfig.BaseDbPath;
+    string? dataDirectory = parseResult.GetValue(BasicOptions.DataDirectory);
+    string? dbDir = parseResult.GetValue(BasicOptions.DatabasePath);
+    ResolveDataDirectory(dataDirectory, dbDir, initConfig, keyStoreConfig, snapshotConfig, jsonRpcConfig);
 
     IpMasker.Enabled = initConfig.MaskIpsInLogs;
     NLogManager logManager = new(initConfig.LogFileName, initConfig.LogDirectory, initConfig.LogRules);
@@ -243,7 +256,7 @@ async Task<int> RunAsync(ParseResult parseResult, PluginLoader pluginLoader, Can
     logger = logManager.GetClassLogger<Program>();
 
     ConfigureSeqLogger(configProvider);
-    ResolveDatabaseDirectory(parseResult.GetValue(BasicOptions.DatabasePath), configuredDbPath, initConfig);
+    ResolveDatabaseDirectory(dbDir, configuredDbPath, !string.IsNullOrWhiteSpace(dataDirectory), initConfig);
 
     if (parseResult.GetValue(BasicOptions.PurgeDb))
     {
@@ -336,7 +349,7 @@ void AddConfigurationOptions(Command command)
 {
     static Option CreateOption<T>(Type configType, string name, string? alias)
     {
-        string category = ConfigExtensions.GetCategoryName(configType);
+        string? category = ConfigExtensions.GetCategoryName(configType);
         alias = string.IsNullOrWhiteSpace(alias) ? name : alias;
 
         return new Option<T>($"--{category}.{name}", $"--{category}-{alias}".ToLowerInvariant());
@@ -527,7 +540,7 @@ RootCommand CreateRootCommand()
 
     rootCommand.Description = "Nethermind Ethereum execution client";
 
-    VersionOption versionOption = (VersionOption)rootCommand.Children.SingleOrDefault(c => c is VersionOption);
+    VersionOption? versionOption = (VersionOption?)rootCommand.Children.SingleOrDefault(c => c is VersionOption);
 
     if (versionOption is not null)
     {
@@ -550,9 +563,9 @@ RootCommand CreateRootCommand()
 
 ILogger GetCriticalLogger() => NLogConfigurator.GetCriticalLogger(logger);
 
-void ResolveDatabaseDirectory(string? path, string? configuredDbPath, IInitConfig initConfig)
+void ResolveDatabaseDirectory(string? path, string configuredDbPath, bool dataDirPassed, IInitConfig initConfig)
 {
-    initConfig.BaseDbPath = DatabaseDirectory.Resolve(path, configuredDbPath, initConfig.BaseDbPath, logger);
+    initConfig.BaseDbPath = DatabaseDirectory.Resolve(path, configuredDbPath, initConfig.BaseDbPath, dataDirPassed, logger);
 
     if (!string.IsNullOrWhiteSpace(path) && logger.IsInfo) logger.Info($"{nameof(initConfig.BaseDbPath)}: {Path.GetFullPath(initConfig.BaseDbPath):hide}");
 }
@@ -560,37 +573,40 @@ void ResolveDatabaseDirectory(string? path, string? configuredDbPath, IInitConfi
 void PurgeDatabaseDirectory(string basePath, bool preserveNetwork = false) =>
     DatabasePurger.Purge(basePath, preserveNetwork, logger);
 
-void ResolveDataDirectory(string? path, IInitConfig initConfig, IKeyStoreConfig keyStoreConfig, ISnapshotConfig snapshotConfig)
+void ResolveDataDirectory(string? path, string? dbDir, IInitConfig initConfig, IKeyStoreConfig keyStoreConfig, ISnapshotConfig snapshotConfig, IJsonRpcConfig jsonRpcConfig)
 {
+    // Earlier versions ignored Init.DataDir for the data, but not for the files that DiscoveryModule resolves against it
+    bool keepInitDataDir = string.IsNullOrWhiteSpace(path) && !string.IsNullOrWhiteSpace(initConfig.DataDir);
+
     if (string.IsNullOrWhiteSpace(path))
     {
-        initConfig.BaseDbPath ??= "db".GetApplicationResourcePath();
-        initConfig.LogDirectory ??= "logs".GetApplicationResourcePath();
-        keyStoreConfig.KeyStoreDirectory ??= "keystore".GetApplicationResourcePath();
+        StartRpc.KeepWorkingDirectorySecret(keyStoreConfig, jsonRpcConfig);
+        // With --db-dir, the database does not depend on the data directory
+        path = DataDirectory.Resolve(initConfig.DataDir, string.IsNullOrWhiteSpace(dbDir) ? initConfig.BaseDbPath : null, keyStoreConfig.KeyStoreDirectory, PathUtils.ExecutingDirectory,
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.DoNotVerify), logger);
     }
-    else
+
+    string newDbPath = initConfig.BaseDbPath.GetApplicationResourcePath(path);
+    string newLogDirectory = initConfig.LogDirectory.GetApplicationResourcePath(path);
+    string newKeyStorePath = keyStoreConfig.KeyStoreDirectory.GetApplicationResourcePath(path);
+    string newSnapshotPath = snapshotConfig.SnapshotDirectory.GetApplicationResourcePath(path);
+
+    if (logger.IsInfo)
     {
-        string newDbPath = initConfig.BaseDbPath.GetApplicationResourcePath(path);
-        string newLogDirectory = initConfig.LogDirectory.GetApplicationResourcePath(path);
-        string newKeyStorePath = keyStoreConfig.KeyStoreDirectory.GetApplicationResourcePath(path);
-        string newSnapshotPath = snapshotConfig.SnapshotDirectory.GetApplicationResourcePath(path);
+        logger.Info($"{nameof(initConfig.BaseDbPath)}: {Path.GetFullPath(newDbPath):hide}");
+        logger.Info($"{nameof(initConfig.LogDirectory)}: {Path.GetFullPath(newLogDirectory):hide}");
+        logger.Info($"{nameof(keyStoreConfig.KeyStoreDirectory)}: {Path.GetFullPath(newKeyStorePath):hide}");
 
-        if (logger.IsInfo)
-        {
-            logger.Info($"{nameof(initConfig.BaseDbPath)}: {Path.GetFullPath(newDbPath):hide}");
-            logger.Info($"{nameof(initConfig.LogDirectory)}: {Path.GetFullPath(newLogDirectory):hide}");
-            logger.Info($"{nameof(keyStoreConfig.KeyStoreDirectory)}: {Path.GetFullPath(newKeyStorePath):hide}");
-
-            if (snapshotConfig.Enabled)
-                logger.Info($"{nameof(snapshotConfig.SnapshotDirectory)}: {Path.GetFullPath(newSnapshotPath):hide}");
-        }
-
-        initConfig.BaseDbPath = newDbPath;
-        initConfig.DataDir = path;
-        initConfig.LogDirectory = newLogDirectory;
-        keyStoreConfig.KeyStoreDirectory = newKeyStorePath;
-        snapshotConfig.SnapshotDirectory = newSnapshotPath;
+        if (snapshotConfig.Enabled)
+            logger.Info($"{nameof(snapshotConfig.SnapshotDirectory)}: {Path.GetFullPath(newSnapshotPath):hide}");
     }
+
+    initConfig.BaseDbPath = newDbPath;
+    if (!keepInitDataDir) initConfig.DataDir = path;
+    initConfig.LogDirectory = newLogDirectory;
+    keyStoreConfig.KeyStoreDirectory = newKeyStorePath;
+    snapshotConfig.SnapshotDirectory = newSnapshotPath;
+    jsonRpcConfig.RpcRecorderBaseFilePath = jsonRpcConfig.RpcRecorderBaseFilePath.GetApplicationResourcePath(path);
 }
 
 static class BasicOptions
@@ -668,7 +684,7 @@ static class BasicOptions
 
     public static Option<string> DataDirectory { get; } = new("--data-dir", "--datadir", "-dd")
     {
-        Description = "The path to the Nethermind data directory.",
+        Description = "The path to the Nethermind data directory. Defaults to the nethermind directory in the per-user data directory of the OS (%LOCALAPPDATA% on Windows, ~/Library/Application Support on macOS, $XDG_DATA_HOME or ~/.local/share on Linux), or to the executable directory if it already holds a database or keystore.",
         HelpName = "path"
     };
 

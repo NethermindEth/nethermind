@@ -60,9 +60,9 @@ namespace Nethermind.Consensus.AuRa
             return block;
         }
 
-        public bool CanSeal(ulong blockNumber, Hash256 parentHash)
+        public bool CanSeal(ulong blockNumber, Hash256? parentHash)
         {
-            bool StepNotYetProduced(ulong step) => _blockTree.Head.Header.GetAuRaStep() is { } headStep
+            bool StepNotYetProduced(ulong step) => _blockTree.Head?.Header.GetAuRaStep() is { } headStep
                 ? headStep < step
                 : throw new InvalidOperationException("Head block doesn't have AuRaStep specified.'");
 

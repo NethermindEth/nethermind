@@ -39,6 +39,9 @@ public sealed class GetPayloadWithWitnessSszHandler(IEngineRpcModule engine, Blo
     public override string HttpMethod => "GET";
     public override string Resource => SszRestPaths.BuiltPayloadWithWitness;
     public override int? Version => EngineApiVersions.GetPayload.V6;
+
+    // No JSON-RPC equivalent: an engine_getPayload* name would be counted by engine_getPayload.* queries.
+    public override string ReportName => "GET " + SszRestPaths.BasePath + SszRestPaths.BuiltPayloadWithWitness;
     public override bool AcceptsPathExtra => true;
 
     public override async Task HandleAsync(HttpContext ctx, int version, ReadOnlyMemory<char> extra, ReadOnlySequence<byte> body)

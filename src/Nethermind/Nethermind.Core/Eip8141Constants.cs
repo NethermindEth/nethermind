@@ -18,11 +18,11 @@ public static class Eip8141Constants
     public const ulong FloorGasPerByte = 64;
     public const ulong ProofFloorGasPerByte = 48;
     public const ulong Secp256k1VerifierGasCost = 3_000;
-    public const ulong LeanSphincsVerifierGasCost = 21_200;
+    public const ulong LeanSphincsVerifierGasCost = 23_500;
     public const int Secp256k1ProofLength = 65;
-    public const int LeanSphincsPublicKeySize = 36;
-    public const int LeanSphincsMessageSize = 36;
-    public const int LeanSphincsSignatureSize = 5_646;
+    public const int LeanSphincsPublicKeySize = 40;
+    public const int LeanSphincsMessageSize = 40;
+    public const int LeanSphincsSignatureSize = 6_772;
     public const int ExpiryDataLength = 8;
 
     /// <summary><c>SET_DELEGATE_SELECTOR</c>: the selector of <c>setDelegate(address)</c>, which the default code of a

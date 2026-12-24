@@ -146,8 +146,8 @@ public class BlockchainTestConversionTests
             ? $$"""{ "rlp": "0x", "expectException": "BlockException.INVALID_BLOCK_ACCESS_LIST", "rlp_decoded": { "blockAccessList": {{accessList}} } }"""
             : $$"""{ "rlp": "0x", "blockAccessList": {{accessList}} }""";
 
-        TestBlockJson testBlock = new EthereumJsonSerializer().Deserialize<TestBlockJson>(block);
-        ReadOnlyBlockAccessList delivered = Rlp.Decode<ReadOnlyBlockAccessList>(BlockAccessListAccountJson.Encode(testBlock.DeliveredBlockAccessList!));
+        TestBlockJson testBlock = new EthereumJsonSerializer().Deserialize<TestBlockJson>(block)!;
+        ReadOnlyBlockAccessList delivered = Rlp.Decode<ReadOnlyBlockAccessList>(BlockAccessListAccountJson.Encode(testBlock.DeliveredBlockAccessList!))!;
 
         ReadOnlyAccountChanges account = delivered.AccountChanges.Single();
         using (Assert.EnterMultipleScope())
@@ -226,9 +226,9 @@ public class BlockchainTestConversionTests
 
     private sealed class ReasonRecorder(List<string> reasons) : IBlockAccessListExecutionReport
     {
-        public void OnExecutionPathChosen(Block block, string sequentialReason) => reasons.Add(sequentialReason);
+        public void OnExecutionPathChosen(Block block, string? sequentialReason) => reasons.Add(sequentialReason!);
 
-        public void OnSequentialRetry(Block block, Exception parallelError, Exception sequentialError)
+        public void OnSequentialRetry(Block block, Exception parallelError, Exception? sequentialError)
         {
         }
     }

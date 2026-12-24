@@ -24,6 +24,7 @@ public sealed class GetPayloadSszHandler<TVersion, TResult>(IEngineRpcModule eng
     public override string HttpMethod => "GET";
     public override string Resource => SszRestPaths.Payloads;
     public override int? Version => TVersion.VersionNumber;
+    public override string ReportName => TVersion.MethodName;
     public override bool AcceptsPathExtra => true;
 
     public override async Task HandleAsync(HttpContext ctx, int v, ReadOnlyMemory<char> extra, ReadOnlySequence<byte> body)

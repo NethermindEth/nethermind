@@ -56,7 +56,7 @@ public static class SubscriptionFactoryExtensions
         IReceiptMonitor receiptMonitor,
         IBlockTree? blockTree,
         ISpecProvider specProvider,
-        ILogManager? logManager,
+        ILogManager logManager,
         IBlockTimestampMsProvider blockTimestampMsProvider)
     {
         TransactionReceiptsSubscription.Hub hub = new(receiptMonitor, specProvider, blockTimestampMsProvider);
@@ -64,7 +64,7 @@ public static class SubscriptionFactoryExtensions
         subscriptionFactory.RegisterSubscriptionType<TransactionHashesFilter?>(
             SubscriptionType.EthSubscription.TransactionReceipts,
             (jsonRpcDuplexClient, filter) =>
-            new TransactionReceiptsSubscription(jsonRpcDuplexClient, receiptMonitor, blockTree, specProvider, logManager, payloads, filter, hub)
+            new TransactionReceiptsSubscription(jsonRpcDuplexClient, receiptMonitor, specProvider, logManager, payloads, filter, hub)
             );
     }
 
@@ -123,7 +123,7 @@ public static class SubscriptionFactoryExtensions
     public static void RegisterStandardSubscriptions(
         this ISubscriptionFactory subscriptionFactory,
         IBlockTree? blockTree,
-        ILogManager? logManager,
+        ILogManager logManager,
         ISpecProvider specProvider,
         IReceiptMonitor receiptMonitor,
         FilterStore? filterStore,
@@ -148,7 +148,7 @@ public static class SubscriptionFactoryExtensions
     public static void RegisterStandardEthSubscriptions(
         this ISubscriptionFactory subscriptionFactory,
         IBlockTree? blockTree,
-        ILogManager? logManager,
+        ILogManager logManager,
         ISpecProvider specProvider,
         IReceiptMonitor receiptMonitor,
         FilterStore? filterStore,
