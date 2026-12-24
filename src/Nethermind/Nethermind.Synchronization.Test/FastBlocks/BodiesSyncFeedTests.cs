@@ -641,10 +641,7 @@ public class BodiesSyncFeedTests
     [Test]
     public async Task Finishes_when_the_sync_mode_ends_before_the_next_request()
     {
-        for (ulong i = 1; i <= _pivotBlock.Number; i++)
-        {
-            _syncingToBlockTree.Insert(_syncingFromBlockTree.FindBlock(i, BlockTreeLookupOptions.None)!);
-        }
+        InsertAllBodies();
 
         await _feed.AssertFinishesWhenModeEndsBeforeNextRequest(SyncMode.FastBodies);
     }
@@ -652,10 +649,7 @@ public class BodiesSyncFeedTests
     [Test]
     public async Task Finishes_when_the_sync_mode_ends_while_the_last_request_is_prepared()
     {
-        for (ulong i = 1; i <= _pivotBlock.Number; i++)
-        {
-            _syncingToBlockTree.Insert(_syncingFromBlockTree.FindBlock(i, BlockTreeLookupOptions.None)!);
-        }
+        InsertAllBodies();
 
         TaskCompletionSource<int?> requestLimit = new(TaskCreationOptions.RunContinuationsAsynchronously);
         _syncPeerPool
@@ -673,6 +667,14 @@ public class BodiesSyncFeedTests
 
         await _feed.PrepareRequest();
         Assert.That(_feed.CurrentState, Is.EqualTo(SyncFeedState.Finished));
+    }
+
+    private void InsertAllBodies()
+    {
+        for (ulong i = 1; i <= _pivotBlock.Number; i++)
+        {
+            _syncingToBlockTree.Insert(_syncingFromBlockTree.FindBlock(i, BlockTreeLookupOptions.None)!);
+        }
     }
 
     [Test]
