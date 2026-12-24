@@ -619,7 +619,7 @@ public class GethLikeBlockFileTracerTests : VirtualMachineTestsBase
 
             string fileName = tracer.FileNames.Last();
 
-            Assert.That(fileName, Does.Contain($"block_{block.Hash.Bytes[..4].ToHexString(true)}-{i}-{tx.Hash.Bytes[..4].ToHexString(true)}-"));
+            Assert.That(fileName, Does.Contain($"block_{block.Hash!.Bytes[..4].ToHexString(true)}-{i}-{tx.Hash!.Bytes[..4].ToHexString(true)}-"));
             Assert.That(fileName, Does.EndWith(".jsonl"));
         }
 
@@ -655,7 +655,7 @@ public class GethLikeBlockFileTracerTests : VirtualMachineTestsBase
                 continue;
 
             anyMemory = true;
-            string value = memory.GetString();
+            string value = memory.GetString()!;
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(value, Does.StartWith("0x"));

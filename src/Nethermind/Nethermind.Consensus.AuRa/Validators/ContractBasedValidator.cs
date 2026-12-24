@@ -24,6 +24,7 @@ namespace Nethermind.Consensus.AuRa.Validators
         private PendingValidators? _currentPendingValidators;
         private ulong? _lastProcessedBlockNumber = null;
         private Hash256? _lastProcessedBlockHash = null;
+        private bool _requiresValidatorReload;
         private IAuRaBlockFinalizationManager _blockFinalizationManager;
         internal IBlockTree BlockTree { get; }
         private readonly IReceiptFinder _receiptFinder;
@@ -83,38 +84,44 @@ namespace Nethermind.Consensus.AuRa.Validators
             bool isMainChainProcessing = !ForSealing && !isProducingBlock;
             bool isInProcessedRange = _lastProcessedBlockNumber is not null && block.Number - 1 <= _lastProcessedBlockNumber;
             bool isConsecutiveBlock = _lastProcessedBlockHash is not null && block.ParentHash == _lastProcessedBlockHash;
+            // The state below moves to this block's branch before its proposer is checked. Until the block passes,
+            // the next block must not count as consecutive, so a refused block makes it reload the state.
+            _lastProcessedBlockHash = null;
 
-            // this condition is probably redundant because whenever Validators is null, isConsecutiveBlock will be false
-            // but let's leave it here just in case, it does not harm
-            if (Validators is null || (!isConsecutiveBlock && !isInitBlock))
+            Address[]? validators = Validators;
+            bool reload = _requiresValidatorReload || validators is null || (!isConsecutiveBlock && !isInitBlock);
+            _requiresValidatorReload = true;
+            if (reload || validators is null)
             {
                 BlockHeader? parentHeader = BlockTree.FindParentHeader(block.Header, BlockTreeLookupOptions.None);
-                Validators = isInitBlock || !isInProcessedRange
+                Validators = validators = isInitBlock || !isInProcessedRange
                     ? LoadValidatorsFromContract(parentHeader ?? throw new InvalidOperationException($"Parent of block {block.ToString(Block.Format.Short)} not found."))
                     : ValidatorStore.GetValidators(block.Number);
 
                 if (isMainChainProcessing)
                 {
                     if (_logger.IsInfo)
-                        _logger.Info($"{(isInitBlock ? "Initial" : "Current")} contract validators ({Validators.Length}): [{string.Join<Address>(", ", Validators)}].");
+                        _logger.Info($"{(isInitBlock ? "Initial" : "Current")} contract validators ({validators.Length}): [{string.Join<Address>(", ", validators)}].");
                 }
             }
+
+            base.OnBlockProcessingStart(block, options);
 
             if (isInitBlock)
             {
                 if (isMainChainProcessing)
                 {
-                    ValidatorStore.SetValidators(InitBlockNumber, Validators);
+                    ValidatorStore.SetValidators(InitBlockNumber, validators);
                 }
             }
             else
             {
                 if (isMainChainProcessing && !isInProcessedRange)
                 {
-                    bool loadedValidatorsAreSameInStore = (ValidatorStore.GetValidators()?.SequenceEqual(Validators) == true);
+                    bool loadedValidatorsAreSameInStore = (ValidatorStore.GetValidators()?.SequenceEqual(validators) == true);
                     if (!loadedValidatorsAreSameInStore)
                     {
-                        ValidatorStore.SetValidators(_blockFinalizationManager.GetLastLevelFinalizedBy(block.ParentHash!), Validators);
+                        ValidatorStore.SetValidators(_blockFinalizationManager.GetLastLevelFinalizedBy(block.ParentHash!), validators);
                     }
                 }
 
@@ -128,12 +135,10 @@ namespace Nethermind.Consensus.AuRa.Validators
                     _currentPendingValidators = ValidatorStore.PendingValidators = TryGetInitChangeFromPastBlocks(block.ParentHash!);
             }
 
-
-            base.OnBlockProcessingStart(block, options);
-
             FinalizePendingValidatorsIfNeeded(block.Header, isProducingBlock);
 
             (_lastProcessedBlockNumber, _lastProcessedBlockHash) = (block.Number, block.Hash);
+            _requiresValidatorReload = false;
         }
 
         private PendingValidators? TryGetInitChangeFromPastBlocks(Hash256 blockHash)

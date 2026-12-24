@@ -106,6 +106,7 @@ public class JsonRpcConfig : IJsonRpcConfig
     public int BatchProcessingConcurrency { get; set; } = 4;
     public bool EnablePerMethodMetrics { get; set; } = true;
     public int FiltersTimeout { get; set; } = 900000;
+    public int MaxFilters { get; set; } = 10_000;
     public int MaxFiltersPerClient { get; set; } = 1000;
     public bool PreloadRpcModules { get; set; }
     public bool StrictHexFormat { get; set; } = true;

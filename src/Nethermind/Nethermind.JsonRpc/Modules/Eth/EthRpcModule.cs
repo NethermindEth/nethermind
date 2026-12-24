@@ -1130,17 +1130,29 @@ public partial class EthRpcModule(
     {
         BlockParameter fromBlock = filter.FromBlock;
         BlockParameter toBlock = filter.ToBlock;
-        return SaveFilter(filterStore.CreateLogFilter(fromBlock, toBlock, filter.Address, filter.Topics));
+        return InstallFilter(() => filterStore.CreateLogFilter(fromBlock, toBlock, filter.Address, filter.Topics));
     }
 
-    public ResultWrapper<UInt256?> eth_newBlockFilter() => SaveFilter(filterStore.CreateBlockFilter());
+    public ResultWrapper<UInt256?> eth_newBlockFilter() => InstallFilter(() => filterStore.CreateBlockFilter());
 
-    public ResultWrapper<UInt256?> eth_newPendingTransactionFilter() => SaveFilter(filterStore.CreatePendingTransactionFilter());
+    public ResultWrapper<UInt256?> eth_newPendingTransactionFilter() => InstallFilter(() => filterStore.CreatePendingTransactionFilter());
 
-    private ResultWrapper<UInt256?> SaveFilter(FilterBase filter) =>
-        filterStore.TrySaveFilter(filter, JsonRpcContext.Current?.ClientKey)
-            ? ResultWrapper<UInt256?>.Success(filter.Id)
-            : ResultWrapper<UInt256?>.Fail($"Filter limit of {rpcConfig.MaxFiltersPerClient} per client exceeded", ErrorCodes.LimitExceeded);
+    private ResultWrapper<UInt256?> InstallFilter(Func<FilterBase> create)
+    {
+        try
+        {
+            FilterBase filter = create();
+            return filterStore.TrySaveFilter(filter, JsonRpcContext.Current?.ClientKey)
+                ? ResultWrapper<UInt256?>.Success(filter.Id)
+                : ResultWrapper<UInt256?>.Fail($"Filter limit of {rpcConfig.MaxFiltersPerClient} per client exceeded", ErrorCodes.LimitExceeded);
+        }
+        catch (FilterLimitExceededException e)
+        {
+            // Same code as eth_getLogs answers with when MaxLogsPerResponse is hit; the store is shared by
+            // all callers, so the limit is not a rate limit on this caller.
+            return ResultWrapper<UInt256?>.Fail(e.Message, ErrorCodes.LimitExceeded);
+        }
+    }
 
     public ResultWrapper<bool?> eth_uninstallFilter(UInt256 filterId) =>
         ResultWrapper<bool?>.Success(filterStore.RemoveFilter(filterId));

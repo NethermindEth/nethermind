@@ -44,6 +44,9 @@ public class AuRaChainSpecEngineParameters : IChainSpecEngineParameters
 
     public ulong ValidateStepTransition { get; set; }
 
+    /// <summary>First block that requires a canonical seal recovery byte. The default leaves the rule inactive.</summary>
+    public ulong? CanonicalSealTransition { get; set; }
+
     [JsonPropertyName("Validators")]
     public AuRaValidatorJson? ValidatorsJson { get; set; }
 
@@ -88,7 +91,8 @@ public class AuRaChainSpecEngineParameters : IChainSpecEngineParameters
         spec.Eip158IgnoredAccount = Address.SystemUser;
     }
 
-    public void AddTransitions(SortedSet<ulong> blockNumbers, SortedSet<ulong> timestamps) => timestamps.AddRange(RewriteBytecodeTimestamp.Keys);
+    public void AddTransitions(SortedSet<ulong> blockNumbers, SortedSet<ulong> timestamps) =>
+        timestamps.AddRange(RewriteBytecodeTimestamp.Keys);
 
     static AuRaParameters.Validator LoadValidator(AuRaValidatorJson validatorJson, int level = 0)
     {

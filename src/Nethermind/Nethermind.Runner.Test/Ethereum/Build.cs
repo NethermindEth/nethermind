@@ -71,7 +71,7 @@ namespace Nethermind.Runner.Test.Ethereum
                     InstanceSharing.Shared,
                     InstanceOwnership.OwnedByLifetimeScope,
                     new[] { service },
-                    new Dictionary<string, object>());
+                    new Dictionary<string, object?>());
 
                 return [registration];
             }

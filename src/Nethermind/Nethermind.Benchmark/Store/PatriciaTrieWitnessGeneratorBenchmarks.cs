@@ -32,11 +32,11 @@ namespace Nethermind.Benchmarks.Store
         [Params(0.0, 0.5)]
         public double DeleteFraction { get; set; }
 
-        private MemDb _db;
-        private Hash256 _root;
-        private PatriciaTrieWitnessGenerator.PathEntry[] _entries;
-        private Hash256[] _reads;
-        private Hash256[] _deletes;
+        private MemDb _db = null!;
+        private Hash256 _root = null!;
+        private PatriciaTrieWitnessGenerator.PathEntry[] _entries = null!;
+        private Hash256[] _reads = null!;
+        private Hash256[] _deletes = null!;
 
         [GlobalSetup]
         public void Setup()
@@ -88,7 +88,7 @@ namespace Nethermind.Benchmarks.Store
             CapturingScopedTrieStore store = new(new RawScopedTrieStore(_db));
             PatriciaTree tree = new(store, NullLogManager.Instance) { RootHash = _root };
             foreach (Hash256 key in _reads) tree.Get(key.Bytes);
-            foreach (Hash256 key in _deletes) tree.Set(key.Bytes, (byte[])null);
+            foreach (Hash256 key in _deletes) tree.Set(key.Bytes, (byte[])null!);
             tree.UpdateRootHash();
             return store.Captured.Count;
         }
@@ -122,21 +122,21 @@ namespace Nethermind.Benchmarks.Store
 
             public TrieNode FindCachedOrUnknown(in TreePath path, Hash256 hash) => baseStore.FindCachedOrUnknown(in path, hash);
 
-            public byte[] LoadRlp(in TreePath path, Hash256 hash, ReadFlags flags = ReadFlags.None) => Capture(hash, baseStore.LoadRlp(in path, hash, flags));
+            public byte[] LoadRlp(in TreePath path, Hash256 hash, ReadFlags flags = ReadFlags.None) => Capture(hash, baseStore.LoadRlp(in path, hash, flags)!);
 
-            public byte[] TryLoadRlp(in TreePath path, Hash256 hash, ReadFlags flags = ReadFlags.None) => Capture(hash, baseStore.TryLoadRlp(in path, hash, flags));
+            public byte[] TryLoadRlp(in TreePath path, Hash256 hash, ReadFlags flags = ReadFlags.None) => Capture(hash, baseStore.TryLoadRlp(in path, hash, flags)!);
 
             private byte[] Capture(Hash256 hash, byte[] rlp)
             {
                 if (rlp is not null) Captured[hash] = rlp;
-                return rlp;
+                return rlp!;
             }
 
-            public ITrieNodeResolver GetStorageTrieNodeResolver(Hash256 address) => baseStore.GetStorageTrieNodeResolver(address);
+            public ITrieNodeResolver GetStorageTrieNodeResolver(Hash256? address) => baseStore.GetStorageTrieNodeResolver(address);
 
             public INodeStorage.KeyScheme Scheme => baseStore.Scheme;
 
-            public ICommitter BeginCommit(TrieNode root, WriteFlags writeFlags = WriteFlags.None) => baseStore.BeginCommit(root, writeFlags);
+            public ICommitter BeginCommit(TrieNode? root, WriteFlags writeFlags = WriteFlags.None) => baseStore.BeginCommit(root, writeFlags);
         }
     }
 }

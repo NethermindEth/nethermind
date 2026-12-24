@@ -167,6 +167,22 @@ public class EraImporterTests
     }
 
     [Test]
+    public async Task Import_WithEpochPinnedToTwoRoots_Throws()
+    {
+        await using ImportEnvironment env = await CreateImportEnvironment();
+
+        string accumulatorPath = System.IO.Path.Combine(env.ExportPath, EraExporter.AccumulatorFileName);
+        string[] accLines = await System.IO.File.ReadAllLinesAsync(accumulatorPath);
+        string duplicatePath = System.IO.Path.Combine(env.ExportPath, "duplicate_accumulators.txt");
+        await System.IO.File.WriteAllLinesAsync(duplicatePath,
+            [.. accLines, "0x1111111111111111111111111111111111111111111111111111111111111111 " + accLines[0].Split(' ')[^1]]);
+
+        Assert.That(
+            () => env.Sut.Import(env.ExportPath, 0, ulong.MaxValue, duplicatePath),
+            Throws.ArgumentException.With.Message.Contains("more than one root"));
+    }
+
+    [Test]
     public async Task Import_WithPartialRange_ImportsOnlyRequestedBlocks()
     {
         await using ImportEnvironment env = await CreateImportEnvironment();
@@ -773,7 +789,7 @@ public class EraImporterTests
 
     private sealed class RewritingStoreFactory(IEraStoreFactory inner, Func<ulong, Block, Block> rewrite) : IEraStoreFactory
     {
-        public IEraStore Create(string src, ISet<ValueHash256>? trustedAccumulators) => new RewritingStore(inner.Create(src, trustedAccumulators), rewrite);
+        public IEraStore Create(string src, IReadOnlyDictionary<long, ValueHash256>? trustedAccumulators) => new RewritingStore(inner.Create(src, trustedAccumulators), rewrite);
     }
 
     private sealed class RewritingStore(IEraStore inner, Func<ulong, Block, Block> rewrite) : IEraStore

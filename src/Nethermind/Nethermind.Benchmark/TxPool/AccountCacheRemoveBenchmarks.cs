@@ -21,9 +21,9 @@ public class AccountCacheRemoveBenchmarks
 {
     private const int CachedAccounts = 16 * 1024;
 
-    private AccountCache _cache;
-    private ArrayPoolList<AddressAsKey> _changed;
-    private CancellationTokenSource _load;
+    private AccountCache _cache = null!;
+    private ArrayPoolList<AddressAsKey> _changed = null!;
+    private CancellationTokenSource _load = null!;
     private Task[] _loadTasks = [];
 
     [Params(256, 1000, 2000)]

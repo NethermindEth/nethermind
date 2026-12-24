@@ -16,6 +16,7 @@ using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Tracing.GethStyle;
+using Nethermind.Blockchain.Tracing.ParityStyle;
 using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -882,6 +883,8 @@ public class JsonRpcServiceTests
         yield return (new IOException("History read failed"), ErrorCodes.InternalError, false);
         yield return (new ArgumentException("Invalid replay argument"), ErrorCodes.InvalidParams, false);
         yield return (new LimitExceededException("limit"), ErrorCodes.LimitExceeded, false);
+        yield return (new TraceDataLimitExceededException(1), ErrorCodes.ClientLimitExceededError, false);
+        yield return (new TargetInvocationException(new TraceDataLimitExceededException(1)), ErrorCodes.ClientLimitExceededError, false);
         yield return (new OperationCanceledException("Replay timeout"), ErrorCodes.Timeout, false);
         yield return (new OperationCanceledException("Replay timeout"), ErrorCodes.Timeout, true);
     }

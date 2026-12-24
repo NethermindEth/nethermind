@@ -361,7 +361,7 @@ public class ReadOnlySnapshotBundleBenchmark
 
     [Benchmark]
     public Account GetAccount()
-        => _bundle.GetAccount(_hitAccounts[_index++ % _hitAccounts.Length]);
+        => _bundle.GetAccount(_hitAccounts[_index++ % _hitAccounts.Length])!;
 
     [Benchmark]
     public UInt256? GetSlot()
@@ -411,7 +411,7 @@ public class ReadOnlySnapshotBundleBenchmark
 
     [Benchmark]
     public Account GetAccount_Miss()
-        => _bundle.GetAccount(_missAccounts[_index++ % _missAccounts.Length]);
+        => _bundle.GetAccount(_missAccounts[_index++ % _missAccounts.Length])!;
 
     [Benchmark]
     public UInt256? GetSlot_Miss()

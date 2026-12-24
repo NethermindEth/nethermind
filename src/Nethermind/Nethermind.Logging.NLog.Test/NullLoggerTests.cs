@@ -21,11 +21,11 @@ namespace Nethermind.Logging.NLog.Test
                 Assert.That(nullLogger.IsTrace, Is.False);
             }
 
-            nullLogger.Debug(null);
-            nullLogger.Info(null);
-            nullLogger.Warn(null);
-            nullLogger.Error(null);
-            nullLogger.Trace(null);
+            nullLogger.Debug(null!);
+            nullLogger.Info(null!);
+            nullLogger.Warn(null!);
+            nullLogger.Error(null!);
+            nullLogger.Trace(null!);
         }
     }
 }

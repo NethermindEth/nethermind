@@ -27,6 +27,7 @@ namespace Nethermind.Trie.PruningTrieStore
     /// </summary>
     public class FullPruner : IDisposable
     {
+        private readonly Func<bool> _canPrune;
         private readonly IFullPruningDb _fullPruningDb;
         private readonly INodeStorageFactory _nodeStorageFactory;
         private readonly INodeStorage _nodeStorage;
@@ -60,8 +61,10 @@ namespace Nethermind.Trie.PruningTrieStore
             IChainEstimations chainEstimations,
             IDriveInfo? driveInfo,
             IPruningTrieStore trieStore,
-            ILogManager logManager)
+            ILogManager logManager,
+            Func<bool> canPrune)
         {
+            _canPrune = canPrune;
             _fullPruningDb = fullPruningDb;
             _nodeStorageFactory = nodeStorageFactory;
             _nodeStorage = mainNodeStorage;
@@ -103,7 +106,12 @@ namespace Nethermind.Trie.PruningTrieStore
             // Lets assume pruning is in progress
             e.Status = PruningStatus.InProgress;
 
-            if (DateTime.UtcNow - _lastPruning < _minimumPruningDelay)
+            if (!_canPrune())
+            {
+                if (_logger.IsInfo) _logger.Info("Full pruning is delayed while state synchronization is running.");
+                e.Status = PruningStatus.Delayed;
+            }
+            else if (DateTime.UtcNow - _lastPruning < _minimumPruningDelay)
             {
                 e.Status = PruningStatus.Delayed;
             }
@@ -155,7 +163,12 @@ namespace Nethermind.Trie.PruningTrieStore
 
             try
             {
-                await RunFullPruning(pruningContext, cancellationToken);
+                using CancellationTokenSource lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, pruningContext.Superseded);
+                await RunFullPruning(pruningContext, lifetime.Token);
+            }
+            catch (OperationCanceledException) when (pruningContext.Superseded.IsCancellationRequested)
+            {
+                if (_logger.IsInfo) _logger.Info("Full pruning copy canceled by an atomic state write.");
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {

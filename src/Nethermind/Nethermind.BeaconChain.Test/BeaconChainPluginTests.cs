@@ -17,9 +17,12 @@ using Nethermind.Config;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
+using Nethermind.BeaconChain.Test.Spec;
 using Nethermind.BeaconChain.ValidatorClient;
 using Nethermind.Core;
 using Nethermind.Core.Exceptions;
+using Nethermind.Core.Specs;
+using Nethermind.Core.Test.Modules;
 using Nethermind.Db;
 using Nethermind.Libp2p.Protocols.Pubsub;
 using Nethermind.Libp2p.Protocols.Pubsub.Dto;
@@ -187,6 +190,20 @@ public class BeaconChainPluginTests
     }
 
     [Test]
+    public async Task Production_node_wiring_completes_the_beacon_discv5_graph()
+    {
+        // The node's own modules rather than the stand-ins of BeaconChainTestContainer, so a discv5 dependency the private graph lacks fails here.
+        await using IContainer container = new ContainerBuilder()
+            .AddModule(new TestNethermindModule(new BeaconChainConfig { Discv5Port = 0 }))
+            .AddModule(new BeaconChainModule())
+            .AddSingleton<ISpecProvider>(ExecutionSchedules.ForChainId(BlockchainIds.Mainnet))
+            .Build();
+        BeaconDiscovery discovery = container.Resolve<BeaconDiscovery>();
+
+        Assert.That(() => discovery.CreateDiscv5Services(IPAddress.Loopback), Throws.Nothing);
+    }
+
+    [Test]
     public void Plugin_wiring_shares_one_attestation_validator_and_subnet_set_between_gossip_the_orchestrator_and_the_validator_api()
     {
         List<(Type Consumer, Type Dependency, object? Instance)> resolved = [];
@@ -240,6 +257,14 @@ public class BeaconChainPluginTests
 
         await step.Execute(CancellationToken.None);
         if (enabled) await container.Resolve<AttesterDutyRunner>().StopAsync();
+    }
+
+    [Test]
+    public void Attester_slashing_enforcement_follows_the_config([Values] bool enforced)
+    {
+        using IContainer container = BeaconChainTestContainer.Builder(config: new BeaconChainConfig { Enabled = true, EnforceEip8560 = enforced }).Build();
+
+        Assert.That(container.Resolve<BeaconChainSpec>().EnforceEip8560, Is.EqualTo(enforced));
     }
 
     [Test]
