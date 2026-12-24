@@ -155,9 +155,9 @@ public partial class GasEstimator
             _token = token;
             _maxFeeAt = maxFeeAt;
             _searchTip = tx.MaxPriorityFeePerGas;
-            _gasCap = gasCap;
-            _executionCap = Math.Min(gasCap, Math.Min(context.Header.GasLimit, Eip7825Constants.DefaultTxGasLimitCap));
-            _stateCap = Math.Min(gasCap, context.Header.GasLimit);
+            _gasCap = Math.Min(gasCap, Eip8037Constants.TxMaxTotalGasLimit);
+            _executionCap = Math.Min(_gasCap, Math.Min(context.Header.GasLimit, Eip7825Constants.DefaultTxGasLimitCap));
+            _stateCap = Math.Min(_gasCap, context.Header.GasLimit);
             _errorMargin = errorMargin;
             for (int i = 0; i < _frames.Length; i++)
             {
