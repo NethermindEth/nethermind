@@ -114,6 +114,7 @@ public class EraImporter(
 
         using ProgressReporter progress = new("Era import", logManager, to - from + 1);
         ulong blocksProcessed = 0;
+        bool totalDifficultyMismatchReported = false;
 
         ulong resumeBatchSize = eraConfig.ImportBlocksBufferSize > 1024UL
             ? eraConfig.ImportBlocksBufferSize - 1024UL
@@ -218,6 +219,14 @@ public class EraImporter(
             }
 
             KnownHeaders.EnsureMatch(blockTree, block);
+
+            if (totalDifficulty is not null
+                && blockTree.GetTotalDifficulty(block.Header) is { } knownTotalDifficulty
+                && knownTotalDifficulty != totalDifficulty
+                && !Interlocked.Exchange(ref totalDifficultyMismatchReported, true))
+            {
+                if (_logger.IsWarn) _logger.Warn($"The total difficulty {totalDifficulty} of block {block.Number} in archive differs from the known one {knownTotalDifficulty}, which is kept. Further differences are not reported.");
+            }
 
             if (suggestFromBlock <= block.Number)
             {

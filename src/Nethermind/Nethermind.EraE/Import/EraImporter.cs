@@ -244,7 +244,11 @@ public sealed class EraImporter(
     {
         if (blockTree.GetInfo(header.Number, header.Hash!).Info?.TotalDifficulty is not { IsZero: false }
             && blockTree.GetTotalDifficulty(header) is { } totalDifficulty)
-            blockTree.Insert(header, totalDifficulty);
+        {
+            AddBlockResult result = blockTree.Insert(header, totalDifficulty);
+            if (result != AddBlockResult.Added)
+                if (_logger.IsWarn) _logger.Warn($"Unexpected block tree insert result {result} for the total difficulty of block {header.Number}.");
+        }
     }
 
     private async Task SuggestAndProcessBlock(Block block)

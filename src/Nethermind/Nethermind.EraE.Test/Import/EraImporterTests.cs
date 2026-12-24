@@ -360,6 +360,30 @@ public class EraImporterTests
     }
 
     [Test]
+    public async Task Import_RangeWithoutKnownParentAroundKnownHeaders_RecordsTotalDifficultiesFromKnownHeadersOn()
+    {
+        const ulong chainLength = 96;
+        const ulong firstKnown = 40;
+        await using IContainer sourceCtx = await EraETestModule.CreateExportedEraEnv((int)chainLength);
+        IBlockTree sourceTree = sourceCtx.Resolve<IBlockTree>();
+        await using IContainer targetCtx = CreateWrongTotalDifficultyTarget(sourceTree);
+        IBlockTree targetTree = targetCtx.Resolve<IBlockTree>();
+        for (ulong i = firstKnown; i < firstKnown + 4; i++)
+            targetTree.Insert(sourceTree.FindHeader(i, BlockTreeLookupOptions.None)!.Clone(), sourceTree.FindLevel(i)!.MainChainBlock!.TotalDifficulty);
+
+        await targetCtx.Resolve<IEraImporter>().Import(sourceCtx.ResolveTempDirPath(), 16, ulong.MaxValue, null);
+
+        using (Assert.EnterMultipleScope())
+        {
+            for (ulong i = 16; i < chainLength; i++)
+            {
+                UInt256 expected = i < firstKnown ? UInt256.Zero : sourceTree.FindLevel(i)!.MainChainBlock!.TotalDifficulty;
+                Assert.That(targetTree.FindLevel(i)?.MainChainBlock?.TotalDifficulty, Is.EqualTo(expected), $"total difficulty {i}");
+            }
+        }
+    }
+
+    [Test]
     public async Task Import_WhenBlockFailsValidation_ThrowsEraVerificationException()
     {
         await using ImportEnvironment env = await CreateImportEnvironment(
