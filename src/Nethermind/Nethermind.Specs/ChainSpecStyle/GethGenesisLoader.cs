@@ -22,7 +22,7 @@ namespace Nethermind.Specs.ChainSpecStyle;
 /// Loader for Geth-style genesis.json files as defined in EIP-7949.
 /// Converts Geth-style genesis format to Nethermind's ChainSpec format.
 /// </summary>
-public class GethGenesisLoader(IJsonSerializer serializer, ILogManager? logManager = null) : IChainSpecLoader
+public class GethGenesisLoader(IJsonSerializer serializer, ILogManager? logManager = null, ulong? bogotaTimestampOverride = null) : IChainSpecLoader
 {
     private readonly ILogger _logger = (logManager ?? LimboLogs.Instance).GetClassLogger<GethGenesisLoader>();
 
@@ -46,6 +46,7 @@ public class GethGenesisLoader(IJsonSerializer serializer, ILogManager? logManag
         GethGenesisConfigJson config = gethGenesisJson.Config
             ?? throw new ArgumentNullException(nameof(gethGenesisJson.Config));
         ArgumentOutOfRangeException.ThrowIfGreaterThan(config.MinHistoryRetentionEpochs ?? 0, (ulong)uint.MaxValue, nameof(config.MinHistoryRetentionEpochs));
+        config.BogotaTime = bogotaTimestampOverride ?? config.BogotaTime;
         ValidateForkOrder(config);
 
         ChainSpec chainSpec = new()

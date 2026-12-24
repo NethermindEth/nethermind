@@ -76,7 +76,7 @@ public class ApiBuilder
 
         ThisNodeInfo.AddInfo("Chainspec    :", _initConfig.ChainSpecPath, sensitive: true);
 
-        ChainSpecFileLoader loader = new(ethereumJsonSerializer, _logManager);
+        ChainSpecFileLoader loader = new(ethereumJsonSerializer, _logManager, _initConfig.OverrideBogotaTimestamp);
         ChainSpec chainSpec = loader.LoadEmbeddedOrFromFile(_initConfig.ChainSpecPath);
 
         //overwriting NetworkId which is useful for some devnets (like bloatnet)

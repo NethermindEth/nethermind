@@ -653,6 +653,60 @@ public class GethGenesisLoaderTests
         }
     }
 
+    private const string BogotaOverrideForks = ForksThroughShanghaiAtGenesis + ", \"cancunTime\": 0, \"amsterdamTime\": 10";
+
+    [TestCase(BogotaOverrideForks)]
+    [TestCase(BogotaOverrideForks + ", \"bogotaTime\": 30")]
+    public void Bogota_override_replaces_the_geth_genesis_time(string configExtra)
+    {
+        ChainSpec chainSpec = LoadWithBogotaOverride(BuildStandardGethGenesisJson(configExtra: configExtra), 20);
+
+        AssertBogotaActivatesAt20(chainSpec);
+    }
+
+    [Test]
+    public void Bogota_override_before_an_earlier_fork_is_rejected() =>
+        Assert.That(() => LoadWithBogotaOverride(BuildStandardGethGenesisJson(configExtra: BogotaOverrideForks), 5),
+            Throws.InstanceOf<InvalidDataException>().With.Message.Contains("amsterdamTime enabled at timestamp 10, but bogotaTime enabled at timestamp 5"));
+
+    [TestCase("")]
+    [TestCase(", \"bogota\": \"0x1e\"")]
+    public void Bogota_override_replaces_the_parity_label(string extraParams)
+    {
+        string json = $$"""
+            {
+                "name": "Test",
+                "engine": { "NethDev": {} },
+                "params": { "networkID": "1", "shanghai": "0x0", "cancun": "0x0"{{extraParams}} },
+                "genesis": {
+                    "seal": { "ethereum": { "nonce": "0x0", "mixHash": "0x0000000000000000000000000000000000000000000000000000000000000000" } },
+                    "difficulty": "0x1",
+                    "gasLimit": "0x1000000",
+                    "timestamp": "0x0"
+                }
+            }
+            """;
+
+        AssertBogotaActivatesAt20(LoadWithBogotaOverride(json, 20));
+    }
+
+    private static ChainSpec LoadWithBogotaOverride(string json, ulong timestamp)
+    {
+        using MemoryStream stream = new(Encoding.UTF8.GetBytes(json));
+        return new AutoDetectingChainSpecLoader(new EthereumJsonSerializer(), LimboLogs.Instance, timestamp).Load(stream);
+    }
+
+    private static void AssertBogotaActivatesAt20(ChainSpec chainSpec)
+    {
+        ChainSpecBasedSpecProvider provider = new(chainSpec);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(provider.GetSpec(ForkActivation.TimestampOnly(19)).IsEip8483Enabled, Is.False);
+            Assert.That(provider.GetSpec(ForkActivation.TimestampOnly(20)).IsEip8483Enabled, Is.True);
+        }
+    }
+
     // go-ethereum#36504: bogotaTime is Amsterdam plus EIP-8483 on Amsterdam's Engine API versions, and
     // bogota2Time adds EIP-7851 and EIP-8151.
     [Test]

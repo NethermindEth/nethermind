@@ -19,6 +19,7 @@ namespace Nethermind.Api
         public string LogFileName { get; set; } = "log.txt";
         public string? GenesisHash { get; set; }
         public ulong? NetworkId { get; set; }
+        public ulong? OverrideBogotaTimestamp { get; set; }
         public string StaticNodesPath { get; set; } = "static-nodes.json";
         public string TrustedNodesPath { get; set; } = "trusted-nodes.json";
         public string? KzgSetupPath { get; set; } = null;
