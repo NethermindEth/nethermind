@@ -290,7 +290,14 @@ namespace Nethermind.Synchronization.Blocks
             return true;
         }
 
-        public void PruneDownloadBuffer() => _downloadRequests.Clear();
+        public void PruneDownloadBuffer()
+        {
+            foreach (KeyValuePair<Hash256, BlockEntry> kv in _downloadRequests)
+            {
+                // Serving an invalid body drops the peer, which can put the feed to sleep before the verdict is recorded.
+                if (!kv.Value.HasInvalidBody) _downloadRequests.TryRemove(kv);
+            }
+        }
 
         private bool IsValidDownloadedBlock(Block block, BlockHeader parent, out string? errorMessage)
         {
