@@ -447,7 +447,7 @@ public class EraImporterTest
     }
 
     [Test]
-    public async Task Import_EpochForeignToLocalHeaders_KeepsLocalHeaders([Values] bool withTrustedAccumulators, [Values(1UL, 9UL)] ulong lowestLocalHeader, [Values] bool foreignTotalDifficultyOnly)
+    public async Task Import_EpochForeignToLocalHeaders_KeepsLocalHeaders([Values] bool withTrustedAccumulators, [Values(1UL, 9UL)] ulong lowestLocalHeader)
     {
         const int chainLength = 16;
         await using IContainer sourceCtx = await EraTestModule.CreateExportedEraEnv(chainLength);
@@ -464,16 +464,9 @@ public class EraImporterTest
         for (ulong i = lowestLocalHeader; i < chainLength; i++)
         {
             BlockHeader local = sourceTree.FindHeader(i, BlockTreeLookupOptions.TotalDifficultyNotNeeded)!.Clone();
-            if (foreignTotalDifficultyOnly)
-            {
-                targetTree.Insert(local, sourceTree.GetTotalDifficulty(local) + 1);
-            }
-            else
-            {
-                local.ExtraData = [0x4c, 0x4f, 0x43, (byte)i];
-                local.Hash = local.CalculateHash();
-                targetTree.Insert(local, BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
-            }
+            local.ExtraData = [0x4c, 0x4f, 0x43, (byte)i];
+            local.Hash = local.CalculateHash();
+            targetTree.Insert(local, BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
             localHashes[i] = local.Hash!;
         }
 
@@ -486,6 +479,36 @@ public class EraImporterTest
                 Throws.TypeOf<EraVerificationException>());
             for (ulong i = 1; i < chainLength; i++)
                 Assert.That(targetTree.FindLevel(i)?.BlockInfos.Select(static info => info.BlockHash), i < lowestLocalHeader ? Is.Null : Is.EqualTo(new[] { localHashes[i] }), $"headers at {i}");
+        }
+    }
+
+    [Test]
+    public async Task Import_KnownHeadersWithAnotherTotalDifficulty_ImportsBodiesAndKeepsIt()
+    {
+        const int chainLength = 16;
+        await using IContainer sourceCtx = await EraTestModule.CreateExportedEraEnv(chainLength);
+        IBlockTree sourceTree = sourceCtx.Resolve<IBlockTree>();
+        await using IContainer targetCtx = EraTestModule.BuildContainerBuilder()
+            .AddSingleton<ISyncConfig>(new SyncConfig { FastSync = true, SnapSync = true })
+            .Build();
+        IBlockTree targetTree = targetCtx.Resolve<IBlockTree>();
+        targetTree.SuggestBlock(sourceTree.FindBlock(0, BlockTreeLookupOptions.None)!);
+        for (ulong i = 1; i < chainLength; i++)
+        {
+            BlockHeader local = sourceTree.FindHeader(i, BlockTreeLookupOptions.TotalDifficultyNotNeeded)!.Clone();
+            targetTree.Insert(local, sourceTree.GetTotalDifficulty(local) + 1);
+        }
+
+        await targetCtx.Resolve<IEraImporter>().Import(sourceCtx.ResolveTempDirPath(), 0, ulong.MaxValue, null, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            for (ulong i = 1; i < chainLength; i++)
+            {
+                BlockHeader header = sourceTree.FindHeader(i, BlockTreeLookupOptions.TotalDifficultyNotNeeded)!;
+                Assert.That(targetTree.FindBlock(i, BlockTreeLookupOptions.None)?.Hash, Is.EqualTo(header.Hash), $"body {i}");
+                Assert.That(targetTree.FindLevel(i)!.MainChainBlock!.TotalDifficulty, Is.EqualTo(sourceTree.GetTotalDifficulty(header) + 1), $"total difficulty {i}");
+            }
         }
     }
 
@@ -556,7 +579,7 @@ public class EraImporterTest
                 targetTree,
                 0,
                 15,
-                number => Task.FromResult<(Block?, UInt256?)>((sourceTree.FindBlock(number, BlockTreeLookupOptions.None), null)),
+                number => Task.FromResult<Block?>(sourceTree.FindBlock(number, BlockTreeLookupOptions.None)),
                 CancellationToken.None);
 
             if (linked)
@@ -581,7 +604,7 @@ public class EraImporterTest
                     targetTree,
                     5,
                     15,
-                    number => Task.FromResult<(Block?, UInt256?)>((number == 5 ? foreign : sourceTree.FindBlock(number, BlockTreeLookupOptions.None), null)),
+                    number => Task.FromResult<Block?>(number == 5 ? foreign : sourceTree.FindBlock(number, BlockTreeLookupOptions.None)),
                     CancellationToken.None),
                 Throws.TypeOf<EraVerificationException>());
         }
@@ -603,7 +626,7 @@ public class EraImporterTest
                 targetTree,
                 5,
                 8,
-                number => Task.FromResult<(Block?, UInt256?)>((number == 5 ? first : sourceTree.FindBlock(number, BlockTreeLookupOptions.None), null)),
+                number => Task.FromResult<Block?>(number == 5 ? first : sourceTree.FindBlock(number, BlockTreeLookupOptions.None)),
                 CancellationToken.None);
 
             if (linked)
@@ -630,7 +653,7 @@ public class EraImporterTest
                     _ =>
                     {
                         archiveReads++;
-                        return Task.FromResult<(Block?, UInt256?)>((null, null));
+                        return Task.FromResult<Block?>(null);
                     },
                     new CancellationToken(canceled: true)),
                 Throws.InstanceOf<OperationCanceledException>());
@@ -654,7 +677,7 @@ public class EraImporterTest
         blockTree.LowestInsertedHeader = sourceTree.FindHeader(1, BlockTreeLookupOptions.TotalDifficultyNotNeeded);
         blockTree.ResetCalls();
 
-        await KnownHeaders.EnsureHeaderlessHeightsLinkToKnownHeaders(blockTree, 1, chainLength - 1, _ => Task.FromResult<(Block?, UInt256?)>((null, null)), CancellationToken.None);
+        await KnownHeaders.EnsureHeaderlessHeightsLinkToKnownHeaders(blockTree, 1, chainLength - 1, _ => Task.FromResult<Block?>(null), CancellationToken.None);
 
         Assert.That(blockTree.FindLevelCalls, Is.LessThan(10));
     }
@@ -672,7 +695,7 @@ public class EraImporterTest
             blockTree,
             top.Number + 1,
             top.Number + 1,
-            number => Task.FromResult<(Block?, UInt256?)>((number == above.Number ? above : null, null)),
+            number => Task.FromResult<Block?>(number == above.Number ? above : null),
             CancellationToken.None);
 
         if (linked)
@@ -687,31 +710,15 @@ public class EraImporterTest
         await using IContainer ctx = EraTestModule.BuildContainerBuilderWithBlockTreeOfLength(10).Build();
         IBlockTree blockTree = ctx.Resolve<IBlockTree>();
         Block block = blockTree.FindBlock(5, BlockTreeLookupOptions.None)!;
-        KnownHeaders.EnsureMatch(blockTree, block, null);
+        KnownHeaders.EnsureMatch(blockTree, block);
 
         // Under one byte per call: absorbs one-off JIT and tiering allocations on this thread, while any per-call allocation fails.
         const int calls = 100_000;
         long before = GC.GetAllocatedBytesForCurrentThread();
         for (int i = 0; i < calls; i++)
-            KnownHeaders.EnsureMatch(blockTree, block, null);
+            KnownHeaders.EnsureMatch(blockTree, block);
 
         Assert.That(GC.GetAllocatedBytesForCurrentThread() - before, Is.LessThan(calls));
-    }
-
-    [Test]
-    public async Task EnsureMatch_ArchiveTotalDifficulty_MustMatchKnownTotalDifficulty([Values] bool matching)
-    {
-        await using IContainer ctx = EraTestModule.BuildContainerBuilderWithBlockTreeOfLength(10).Build();
-        IBlockTree blockTree = ctx.Resolve<IBlockTree>();
-        Block block = blockTree.FindBlock(5, BlockTreeLookupOptions.None)!;
-        UInt256 knownTotalDifficulty = blockTree.GetTotalDifficulty(block.Header)!.Value;
-
-        void Check() => KnownHeaders.EnsureMatch(blockTree, block, matching ? knownTotalDifficulty : knownTotalDifficulty + 1);
-
-        if (matching)
-            Assert.That(Check, Throws.Nothing);
-        else
-            Assert.That(Check, Throws.TypeOf<EraVerificationException>());
     }
 
     private sealed class FindLevelCountingBlockTree(IBlockTree inner) : BlockTreeTestDouble(inner)
