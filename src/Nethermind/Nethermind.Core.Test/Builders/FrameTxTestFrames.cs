@@ -6,6 +6,7 @@ using System.Buffers.Binary;
 using Ethereum.PostQuantum;
 using Nethermind.Core.Crypto;
 using Nethermind.Crypto;
+using Nethermind.Evm;
 using Nethermind.Int256;
 using Nethermind.Serialization.Rlp;
 
@@ -152,8 +153,15 @@ public static class FrameTxTestFrames
     public static TxFrame Pay(Address? target, ulong gasLimit = 1_000) =>
         new(FrameMode.Verify, FrameFlags.ApprovePayment, target, gasLimit, UInt256.Zero, default);
 
+    /// <summary>The data of <see cref="Deploy"/>: a zero salt and empty initcode.</summary>
+    public static readonly byte[] DeployData = new byte[Eip7997Constants.SaltLength];
+
+    /// <summary>The account the EIP-7997 factory creates for <see cref="DeployData"/>, the sender a <see cref="Deploy"/> frame must have.</summary>
+    public static readonly Address DeployedSender = ContractAddress.From(Eip7997Constants.FactoryAddress, DeployData, []);
+
+    /// <summary>A deploy frame calling the EIP-7997 factory with <see cref="DeployData"/>, which creates <see cref="DeployedSender"/>.</summary>
     public static TxFrame Deploy(ulong gasLimit = 1_000) =>
-        new(FrameMode.Default, FrameFlags.None, TestItem.AddressD, gasLimit, UInt256.Zero, default);
+        new(FrameMode.Default, FrameFlags.None, Eip7997Constants.FactoryAddress, gasLimit, UInt256.Zero, DeployData);
 
     public static TxFrame Execution(ulong gasLimit = 1_000) =>
         new(FrameMode.Sender, FrameFlags.None, TestItem.AddressB, gasLimit, UInt256.Zero, default);

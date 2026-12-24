@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using Nethermind.Core;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Specs.Forks;
 using Nethermind.TxPool.Filters;
@@ -90,7 +91,52 @@ public class FrameTxPayerlessFilterTests
         }
         frames.Add(Execution());
 
-        Assert.That(Accept(FrameTx(frames.ToArray())), Is.EqualTo(AcceptTxResult.Accepted));
+        Assert.That(Accept(FrameTx(deploy ? DeployedSender : TestItem.AddressA, frames.ToArray())),
+            Is.EqualTo(deploy && paymaster ? AcceptTxResult.FrameTxUnrecognizedPrefix : AcceptTxResult.Accepted));
+    }
+
+    [Test]
+    public void Accept_DeployFrameBehindProofAndExpiryFrames_Accepted()
+    {
+        Transaction tx = FrameTx(DeployedSender, Secp256k1Proof(DeployedSender), Expiry(), Deploy(), SelfVerify(PrefixFrameGas), Execution());
+
+        Assert.That(Accept(tx), Is.EqualTo(AcceptTxResult.Accepted));
+    }
+
+    private static IEnumerable<TestCaseData> UnrecognizedDeployPrefixes()
+    {
+        TxFrame wrongTarget = new(FrameMode.Default, FrameFlags.None, TestItem.AddressD, 1_000, UInt256.Zero, DeployData);
+        TxFrame shortData = new(FrameMode.Default, FrameFlags.None, Eip7997Constants.FactoryAddress, 1_000, UInt256.Zero, new byte[Eip7997Constants.SaltLength - 1]);
+        yield return new TestCaseData(DeployedSender, new[] { wrongTarget, SelfVerify() })
+            .SetName("Accept_DeployFrameTargetingAnotherFactory_Rejected");
+        yield return new TestCaseData(DeployedSender, new[] { shortData, SelfVerify() })
+            .SetName("Accept_DeployFrameWithDataShorterThanASalt_Rejected");
+        yield return new TestCaseData(TestItem.AddressA, new[] { Deploy(), SelfVerify() })
+            .SetName("Accept_DeployFrameCreatingAnotherAccountThanTheSender_Rejected");
+        yield return new TestCaseData(TestItem.AddressA, new[] { Secp256k1Proof(TestItem.AddressA), Expiry(), Deploy(), SelfVerify() })
+            .SetName("Accept_DeployFrameBehindProofAndExpiryFramesCreatingAnotherAccountThanTheSender_Rejected");
+        yield return new TestCaseData(DeployedSender, new[] { Deploy(), OnlyVerify(), Pay() })
+            .SetName("Accept_DeployFrameAheadOfAPaymasterPrefix_Rejected");
+        yield return new TestCaseData(DeployedSender, new[] { Deploy(), Deploy(), SelfVerify() })
+            .SetName("Accept_TwoDeployFrames_Rejected");
+    }
+
+    [TestCaseSource(nameof(UnrecognizedDeployPrefixes))]
+    public void Accept_UnrecognizedDeployPrefix_Rejected(Address sender, TxFrame[] frames) =>
+        Assert.That(Accept(FrameTx(sender, [.. frames, Execution()])), Is.EqualTo(AcceptTxResult.FrameTxUnrecognizedPrefix));
+
+    [Test]
+    public void ValidationWork_DeployFrame_CountsTowardBothSums()
+    {
+        TxFrame deploy = new(FrameMode.Default, FrameFlags.None, Eip7997Constants.FactoryAddress, 30_000, 200_000, UInt256.Zero, DeployData);
+        TxFrame selfVerify = SelfVerify(PrefixFrameGas);
+        Transaction tx = FrameTx(DeployedSender, deploy, selfVerify, Execution(3_000_000));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(FrameTxValidation.ValidationWorkGas(tx), Is.EqualTo(deploy.ExecutionGasLimit + selfVerify.ExecutionGasLimit));
+            Assert.That(FrameTxValidation.ValidationWorkStateGas(tx), Is.EqualTo(deploy.StateGasLimit));
+        }
     }
 
     [Test]

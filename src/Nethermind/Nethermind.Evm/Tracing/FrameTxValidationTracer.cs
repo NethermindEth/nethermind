@@ -7,6 +7,7 @@ using System.Threading;
 using Nethermind.Core;
 using Nethermind.Core.Caching;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Precompiles;
 using Nethermind.Core.Specs;
 using Nethermind.Evm.State;
 using Nethermind.Int256;
@@ -38,7 +39,7 @@ public sealed class FrameTxValidationTracer(
     /// <summary>The opcodes that reach <see cref="StartOperation"/>; every other opcode runs untraced.</summary>
     /// <remarks>Must cover every opcode the <c>switch</c> in <see cref="StartOperation"/> handles, otherwise the rule for a missing opcode is silently skipped.
     /// <see cref="Instruction.SLOAD"/> is included only so <c>_inRecentRootCode</c> is current before <c>LoadOperationStorage</c> reads it.</remarks>
-    public UInt256 InstructionMask => new(0x9C02_0000_0000_0000, 0x0000_0000_0430_0DBF, 0x0000_0080_0000_0000, 0xD477_0000_0000_0000);
+    public UInt256 InstructionMask => new(0x9C02_0000_0000_0000, 0x0000_0000_0430_0DBF, 0x0008_0080_0000_0000, 0xD477_0000_0000_0000);
 
     // Only the pool's expiry check needs Keccak. Verifier address lookups also run in guest dispatch.
     private static readonly ValueHash256 ExpiryVerifierCodeHash = ValueKeccak.Compute(Eip8141Constants.ExpiryVerifierCode);
@@ -54,9 +55,18 @@ public sealed class FrameTxValidationTracer(
     // and consumed in SetOperationStack, as the operands aren't available any earlier.
     private int _targetStackIndex = -1;
     private int _valueStackIndex = -1;
+    private int _frameParamStackIndex = -1;
+
+    /// <summary>Whether the current call target must be a precompile permitted in the pure context.</summary>
+    private bool _requiresPureContextTarget;
+
+    /// <summary>The <c>FRAMEPARAM</c> parameter <c>FRAMEPARAM_EXECUTION_GAS_USED</c>.</summary>
+    private const ulong FrameParamExecutionGasUsed = 0x0A;
 
     /// <summary>Whether the executing frame is the prefix-opening deploy frame, the only one whose
     /// carve-outs let it write state.</summary>
+    /// <remarks>Still holds the previous frame's value at the start of <see cref="IFrameTxPrefixTracer.StartPrefixFrame"/>,
+    /// which reads it for <see cref="CheckDeployedDelegate"/> before reassigning it.</remarks>
     private bool _inDeployFrame;
     private bool _inExpiryFrame;
     private bool _inProofFrame;
@@ -122,6 +132,7 @@ public sealed class FrameTxValidationTracer(
     void IFrameTxPrefixTracer.StartPrefixFrame(TxFrame frame, bool isDeployFrame, Address target)
     {
         SettleCreate();
+        if (_inDeployFrame && frame.Mode == FrameMode.Verify && target == sender) CheckDeployedDelegate();
         _inDeployFrame = isDeployFrame;
         _senderCreationOpen = false;
         _recentRootKeys = null;
@@ -140,21 +151,46 @@ public sealed class FrameTxValidationTracer(
         _inProofFrame = frame.IsProof;
         _inExpiryFrame = !frame.IsProof && _prefixFrameIndex++ == 0 && !isDeployFrame && target == expiryVerifier;
 
-        // The processor dispatches this target rather than an opcode, so it never meets the CALL* rule below,
-        // and it is the one arbitrary address the prefix executes. A delegated factory is mutable by its
+        // The processor dispatches a verifier rather than an opcode, so it never meets the CALL* rule below,
+        // and it is the one arbitrary address the prefix executes. A delegated verifier is mutable by its
         // authority, which is the dependency that rule exists to close. A protocol verifier runs no code.
-        bool runsTargetCode = isDeployFrame || (frame.IsProof && !Eip8141Constants.IsProtocolVerifier(target));
-        if (runsTargetCode && IsForbiddenCallTarget(target))
+        bool runsVerifierCode = frame.IsProof && !Eip8141Constants.IsProtocolVerifier(target);
+        if (isDeployFrame && state.GetCodeHash(target) != Eip7997Constants.FactoryCodeHash)
         {
-            Violate($"{(isDeployFrame ? "deploy frame target" : "proof frame verifier")} {target} is neither a precompile nor an undelegated contract");
+            Violate($"deploy frame target {target} does not hold the EIP-7997 factory code");
         }
-        else if (runsTargetCode && HasMutableCode(target))
+        else if (runsVerifierCode && IsForbiddenCallTarget(target))
         {
-            Violate($"{(isDeployFrame ? "deploy frame target" : "proof frame verifier")} {target} has mutable code");
+            Violate($"proof frame verifier {target} is neither a precompile nor an undelegated contract");
+        }
+        else if (runsVerifierCode && HasMutableCode(target))
+        {
+            Violate($"proof frame verifier {target} has mutable code");
         }
         else if (!isDeployFrame && target != sender && !spec.IsPrecompile(target))
         {
             CheckPrefixFrameTarget(target, isPayFrame: frame.Mode == FrameMode.Verify && (frame.Flags & FrameFlags.ApprovePayment) != 0);
+        }
+    }
+
+    /// <summary>EIP-8141 public-mempool rule: a deploy frame may leave tx.sender with an EIP-7851 delegation only to the default
+    /// code or to an existing contract that is neither a precompile nor delegated.</summary>
+    /// <remarks>The delegate exists only in the simulation, so the pool cannot find it at head: like a paymaster's delegate it must
+    /// satisfy the EIP-8298 mutability rule, and is recorded in <see cref="CodeDependencies"/> when it can change its code by delegating.</remarks>
+    private void CheckDeployedDelegate()
+    {
+        ReadOnlySpan<byte> code = state.GetCodeSpan(sender);
+        if (!Eip7851Constants.IsEcdsaDisabledDelegatedCode(code) || Eip8141Constants.IsDelegatedToDefaultAccount(code)) return;
+
+        Address delegateAddress = new(code[Eip7702Constants.DelegationHeaderLength..]);
+
+        if (spec.IsPrecompile(delegateAddress) || !state.IsContract(delegateAddress) || Eip7851Constants.IsAnyDelegatedCode(state.GetCodeSpan(delegateAddress)))
+        {
+            Violate($"deploy frame delegated tx.sender to {delegateAddress}, which is not an undelegated contract");
+        }
+        else if (HasMutableCode(delegateAddress))
+        {
+            Violate($"deploy frame delegated tx.sender to {delegateAddress}, which has mutable code");
         }
     }
 
@@ -203,6 +239,8 @@ public sealed class FrameTxValidationTracer(
     {
         _targetStackIndex = -1;
         _valueStackIndex = -1;
+        _frameParamStackIndex = -1;
+        _requiresPureContextTarget = false;
         SettleCreate();
         if (Violated) return;
 
@@ -218,7 +256,14 @@ public sealed class FrameTxValidationTracer(
                 // mempool dependency. GAS has no immediate, so the next opcode is the byte at pc + 1.
                 ReadOnlySpan<byte> code = env.CodeInfo.CodeSpan;
                 int next = pc + 1;
-                if (next >= code.Length || !IsCall((Instruction)code[next]))
+                if (IsSenderInitCode(env))
+                {
+                    if (next >= code.Length || (Instruction)code[next] != Instruction.STATICCALL)
+                    {
+                        Violate("GAS not immediately followed by a STATICCALL in the initcode of tx.sender");
+                    }
+                }
+                else if (next >= code.Length || !IsCall((Instruction)code[next]))
                 {
                     Violate("GAS not immediately followed by a call");
                 }
@@ -233,6 +278,16 @@ public sealed class FrameTxValidationTracer(
                 break;
             case Instruction.SLOTNUM:
                 if (!_inRecentRootCode) Violate($"banned opcode {opcode} in validation prefix");
+                break;
+            case Instruction.CALL or Instruction.CALLCODE or Instruction.DELEGATECALL or Instruction.EXTCODESIZE or Instruction.EXTCODECOPY or Instruction.EXTCODEHASH or Instruction.CREATE2 when IsSenderInitCode(env):
+                Violate($"{opcode} in the initcode of tx.sender");
+                break;
+            case Instruction.STATICCALL when IsSenderInitCode(env):
+                _targetStackIndex = 1;
+                _requiresPureContextTarget = true;
+                break;
+            case Instruction.FRAMEPARAM when IsSenderInitCode(env):
+                _frameParamStackIndex = 1;
                 break;
             case Instruction.CALL:
             case Instruction.CALLCODE:
@@ -302,9 +357,19 @@ public sealed class FrameTxValidationTracer(
     {
         int index = _targetStackIndex;
         int valueIndex = _valueStackIndex;
+        int frameParamIndex = _frameParamStackIndex;
+        bool requiresPureContextTarget = _requiresPureContextTarget;
         _targetStackIndex = -1;
         _valueStackIndex = -1;
+        _frameParamStackIndex = -1;
+        _requiresPureContextTarget = false;
         if (Violated) return;
+
+        if (frameParamIndex >= 0 && stack.Count > frameParamIndex && stack.PeekUInt256(frameParamIndex) == FrameParamExecutionGasUsed)
+        {
+            Violate("FRAMEPARAM_EXECUTION_GAS_USED in the initcode of tx.sender");
+            return;
+        }
 
         if (index >= 0)
         {
@@ -312,6 +377,12 @@ public sealed class FrameTxValidationTracer(
             if (stack.Count <= index) return;
 
             Address target = stack.PeekAddress(index);
+            if (requiresPureContextTarget)
+            {
+                if (!IsPureContextPrecompile(target)) Violate($"STATICCALL in the initcode of tx.sender to {target}, which is not a precompile permitted in the pure context");
+                return;
+            }
+
             if (IsForbiddenCallTarget(target))
             {
                 Violate($"CALL*/EXTCODE* to disallowed target {target} in validation prefix");
@@ -422,6 +493,14 @@ public sealed class FrameTxValidationTracer(
         Violated = true;
         ViolationReason = reason;
     }
+
+    /// <summary>Whether the current opcode runs in the initcode that the deploy frame runs at tx.sender.</summary>
+    private bool IsSenderInitCode(in ExecutionEnvironment env) => _inDeployFrame && env.ExecutingAccount == sender;
+
+    /// <summary>Whether <paramref name="target"/> is an active precompile that the pure context permits, which excludes
+    /// ecRecover under EIP-8151.</summary>
+    private bool IsPureContextPrecompile(Address target) =>
+        spec.IsPrecompile(target) && !(spec.IsEip8151Enabled && target == PrecompiledAddresses.ECRecover);
 
     /// <summary>Disallowed unless an undelegated existing contract or a precompile; tx.sender is exempt,
     /// its code hash and nonce being tracked dependencies already.</summary>

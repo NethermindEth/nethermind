@@ -800,7 +800,8 @@ public class ReadOnlyQueryModuleTests
     [Test]
     public async Task An_all_kinds_module_is_not_loaded_into_the_frame_transaction_prefix_simulator()
     {
-        Address factory = new("0xfac0000000000000000000000000000000000001");
+        Address factory = Eip7997Constants.FactoryAddress;
+        Address callee = new("0xfac0000000000000000000000000000000000001");
         byte[] salt = new byte[32];
         byte[] deployedCode = Prepare.EvmCode
             .PushData((byte)FrameFlags.ApproveExecutionAndPayment).PushData(0).PushData(0).Op(Instruction.APPROVE).Done;
@@ -815,7 +816,9 @@ public class ReadOnlyQueryModuleTests
             .WithGenesisPostProcessor((_, state, specProvider) =>
             {
                 state.CreateAccount(factory, UInt256.Zero);
-                state.InsertCode(factory, Prepare.EvmCode.Create2(initCode, salt, 0).Done, specProvider.GenesisSpec);
+                state.InsertCode(factory, Eip7997Constants.FactoryCode, specProvider.GenesisSpec);
+                state.CreateAccount(callee, UInt256.Zero);
+                state.InsertCode(callee, Prepare.EvmCode.Op(Instruction.STOP).Done, specProvider.GenesisSpec);
                 state.CreateAccount(deployed, 10.Ether);
             }));
 
@@ -831,7 +834,7 @@ public class ReadOnlyQueryModuleTests
             SenderAddress = deployed,
             Frames =
             [
-                new TxFrame(FrameMode.Default, FrameFlags.None, factory, executionGasLimit: 200_000, stateGasLimit: 200_000, UInt256.Zero, default),
+                new TxFrame(FrameMode.Default, FrameFlags.None, factory, executionGasLimit: 200_000, stateGasLimit: 200_000, UInt256.Zero, Bytes.Concat(salt, initCode)),
                 new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: 200_000, UInt256.Zero, default),
             ],
             GasPrice = 1.GWei,
@@ -839,7 +842,7 @@ public class ReadOnlyQueryModuleTests
         }, local: true);
         int afterSimulation = probe.Offers;
         int loadsAfterSimulation = probe.Loads;
-        string call = await chain.TestEthRpc("eth_call", CallTo(factory), "latest");
+        string call = await chain.TestEthRpc("eth_call", CallTo(callee), "latest");
 
         using (Assert.EnterMultipleScope())
         {

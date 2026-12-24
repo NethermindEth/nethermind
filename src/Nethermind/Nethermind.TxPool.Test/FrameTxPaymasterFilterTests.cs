@@ -51,7 +51,7 @@ public class FrameTxPaymasterFilterTests
         yield return Case("SponsoredByDeployedPaymaster_Rejected",
             () => FrameTx([OnlyVerify(PrefixFrameGas), Pay(Paymaster, PrefixFrameGas)]), paymasterHasCode: true, rejected: true);
 
-        // The recognized prefix skips a leading expiry and deploy frame, so the cap still keys on the pay target.
+        // The paymaster walk skips a leading expiry and deploy frame, so the cap still keys on the pay target.
         yield return Case("DeployPrefixSponsoredByDeployedPaymaster_Rejected",
             () => FrameTx([ExpiryAt(9999), DeployFrame(), OnlyVerify(PrefixFrameGas), Pay(Paymaster, PrefixFrameGas)]), paymasterHasCode: true, rejected: true);
 
@@ -302,6 +302,5 @@ public class FrameTxPaymasterFilterTests
     private static TxFrame SpacerVerifyFrame() =>
         new(FrameMode.Verify, FrameFlags.None, target: TestItem.AddressD, gasLimit: PrefixFrameGas, UInt256.Zero, default);
 
-    private static TxFrame DeployFrame() =>
-        new(FrameMode.Default, FrameFlags.None, target: null, gasLimit: 50_000, UInt256.Zero, default);
+    private static TxFrame DeployFrame() => Deploy(gasLimit: 50_000);
 }

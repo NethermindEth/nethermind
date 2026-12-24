@@ -21,14 +21,16 @@ internal class FrameTxVerifyAfterPrefixFilterTest
     {
         yield return new TestCaseData(new[] { SelfVerify(), Execution() }, AcceptTxResult.Accepted)
             .SetName("a self relay prefix followed by a user op is admissible");
-        yield return new TestCaseData(new[] { Deploy(), OnlyVerify(), Pay(), Execution(), AssertFrame() }, AcceptTxResult.Accepted)
-            .SetName("the longest recognized prefix followed by a body is admissible");
+        yield return new TestCaseData(new[] { Deploy(), SelfVerify(), Execution(), AssertFrame() }, AcceptTxResult.Accepted)
+            .SetName("a deploy prefix followed by a body is admissible");
+        yield return new TestCaseData(new[] { OnlyVerify(), Pay(), Execution(), AssertFrame() }, AcceptTxResult.Accepted)
+            .SetName("a paymaster prefix followed by a body is admissible");
         yield return new TestCaseData(new[] { SelfVerify(), Execution(), AssertFrame() }, AcceptTxResult.Accepted)
             .SetName("an ASSERT frame behind the prefix is admissible");
         yield return new TestCaseData(new[] { Expiry(), SelfVerify(), Execution() }, AcceptTxResult.Accepted)
             .SetName("a leading expiry frame joins the prefix rather than ending it");
-        yield return new TestCaseData(new[] { Expiry(), Deploy(), OnlyVerify(), Pay(), Execution() }, AcceptTxResult.Accepted)
-            .SetName("a leading expiry frame ahead of the longest prefix is admissible");
+        yield return new TestCaseData(new[] { Expiry(), Deploy(), SelfVerify(), Execution() }, AcceptTxResult.Accepted)
+            .SetName("a leading expiry frame ahead of a deploy prefix is admissible");
         yield return new TestCaseData(new[] { SelfVerify(), Execution(), OnlyVerify() }, AcceptTxResult.FrameTxVerifyAfterPrefix)
             .SetName("a VERIFY frame behind a self relay prefix is rejected");
         yield return new TestCaseData(new[] { SelfVerify(), Pay() }, AcceptTxResult.FrameTxVerifyAfterPrefix)

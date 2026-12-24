@@ -31,7 +31,7 @@ public class FrameTxRecentRootAdmissionTests
 {
     private const ulong HeadSlot = 10_000;
     private static readonly Address Sender = TestItem.PrivateKeyA.Address;
-    private static readonly Address Factory = TestItem.AddressB;
+    private static readonly Address Factory = Eip7997Constants.FactoryAddress;
     private static readonly byte[] Salt = new byte[32];
     private static readonly byte[] DeployedCode = Prepare.EvmCode
         .PushData((byte)FrameFlags.ApproveExecutionAndPayment).PushData(0).PushData(0).Op(Instruction.APPROVE).Done;
@@ -61,6 +61,14 @@ public class FrameTxRecentRootAdmissionTests
         prefix.Add(SelfVerifyFrame());
 
         Assert.That(Submit([.. prefix], deploy ? Deployed : Sender), Is.EqualTo(AcceptTxResult.Accepted));
+    }
+
+    [Test]
+    public async Task SubmitTx_FundedCodelessSenderDeployingItself_IsAccepted()
+    {
+        await BuildHarness(Eip8272Constants.RecentRootCode.ToArray(), committedSlot: HeadSlot);
+
+        Assert.That(Submit([DeployFrame(), SelfVerifyFrame()], Deployed), Is.EqualTo(AcceptTxResult.Accepted));
     }
 
     // The grammar skips every proof frame before it looks for the recent_root_verify frame, but proof frames lead the
@@ -122,7 +130,7 @@ public class FrameTxRecentRootAdmissionTests
     private static TxFrame ExpiryFrame() => FrameTxTestFrames.ExpiryAt(ulong.MaxValue, gasLimit: 50_000);
 
     private static TxFrame DeployFrame() =>
-        new(FrameMode.Default, FrameFlags.None, Factory, executionGasLimit: 100_000, stateGasLimit: 200_000, UInt256.Zero, default);
+        new(FrameMode.Default, FrameFlags.None, Factory, executionGasLimit: 100_000, stateGasLimit: 200_000, UInt256.Zero, Bytes.Concat(Salt, DeployInitCode));
 
     /// <remarks>A <see cref="Deployed"/> sender runs the code its deploy frame installs, which approves without a signature.
     /// Any other sender's secp256k1 proof frame over the signature hash leads <paramref name="frames"/> unless they already place one.</remarks>
@@ -167,7 +175,7 @@ public class FrameTxRecentRootAdmissionTests
                 worldState.CreateAccount(Sender, SenderBalance);
                 if (senderCode is not null) worldState.InsertCode(Sender, senderCode, spec);
                 worldState.CreateAccount(Factory, UInt256.Zero);
-                worldState.InsertCode(Factory, Prepare.EvmCode.Create2(DeployInitCode, Salt, 0).Done, spec);
+                worldState.InsertCode(Factory, Eip7997Constants.FactoryCode, spec);
                 worldState.CreateAccount(Deployed, SenderBalance);
                 worldState.CreateAccountIfNotExists(Eip8141Constants.ExpiryVerifierAddress, UInt256.Zero);
                 worldState.InsertCode(Eip8141Constants.ExpiryVerifierAddress, Eip8141Constants.ExpiryVerifierCode, spec);
