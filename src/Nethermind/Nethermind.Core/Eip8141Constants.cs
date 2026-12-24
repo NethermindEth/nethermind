@@ -34,13 +34,16 @@ public static class Eip8141Constants
     public const int SetDelegateDataLength = 1 + 20;
 
     /// <summary><c>VOUCH_SELECTOR</c>: the first byte of the data that the default code answers with the vouch operation.</summary>
-    public const byte VouchSelector = 0x02;
+    public const byte VouchSelector = 0x01;
 
     /// <summary><c>VOUCH_DATA_LENGTH</c>: the selector followed by the 32-byte vouch key and value, before the key name.</summary>
     public const int VouchDataLength = 1 + 32 + 32;
 
     /// <summary><c>ERC1271_SELECTOR</c>: <c>isValidSignature(bytes32,bytes)</c>, which the default code answers for an account delegated to it.</summary>
     public const uint Erc1271Selector = 0x1626ba7e;
+
+    /// <summary><c>vouch(bytes32,bytes32,bytes)</c>, with which anyone submits a vouch that a key of a keyed account signed.</summary>
+    public const uint VouchCallSelector = 0x772f7882;
 
     /// <summary>What the default code returns for an <c>isValidSignature</c> call it does not prove.</summary>
     public const uint Erc1271InvalidValue = 0xffffffff;
