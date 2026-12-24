@@ -61,8 +61,8 @@ public sealed class FlatTrieLayoutConverter(IColumnsDb<FlatDbColumns> db, ILogMa
         // Recorded first: reads in the new layout use a node still stored as it is, so a DB left half converted by a crash is
         // still consistent, only larger.
         IDb metadata = db.GetColumnDb(FlatDbColumns.Metadata);
-        // While a conversion is pending, the DB runs and is written in the new layout, so a storage trie written then leaves its
-        // buckets out too, and a missing child is no longer known to be a leaf.
+        // A conversion that did not finish may have deleted buckets, and the DB may have run in the new layout since, leaving
+        // buckets out too, so a missing child is no longer known to be a leaf.
         bool resume = BasePersistence.ReadTrieLayoutConversion(metadata) is not null;
         using (IWriteBatch batch = metadata.StartWriteBatch())
         {
@@ -179,21 +179,22 @@ public sealed class FlatTrieLayoutConverter(IColumnsDb<FlatDbColumns> db, ILogMa
     /// <remarks>
     /// The deep nodes in <see cref="FlatDbColumns.FallbackNodes"/> go first: the slot counts of the ones whose parent is shorter
     /// complete the counts of their parents in <see cref="FlatDbColumns.StorageNodes"/>. On a resume a child that is not stored
-    /// counts past the limit, as it may be a bucket left out while the conversion was pending, which keeps every node above it.
+    /// may be a bucket as well as an elided leaf, so a node that such a child leaves within the limit is counted by its flat slots.
     /// </remarks>
     private Counts DeleteStorageBuckets(int bucketSlots, bool resume, CancellationToken cancellationToken)
     {
         IDb storageNodes = db.GetColumnDb(FlatDbColumns.StorageNodes);
+        ISortedKeyValueStore? flatOnResume = resume ? (ISortedKeyValueStore)db.GetColumnDb(FlatDbColumns.Storage) : null;
         Dictionary<(ValueHash256, TreePath), int> deepCounts = [];
         Counts total = DeleteBuckets(db.GetColumnDb(FlatDbColumns.FallbackNodes), [BaseTriePersistence.StorageFallbackPrefix],
-            [BaseTriePersistence.StorageFallbackPrefix + 1], BaseTriePersistence.FullStorageNodesKeyLength, DecodeFullStorageKey, bucketSlots, resume, deepCounts,
+            [BaseTriePersistence.StorageFallbackPrefix + 1], BaseTriePersistence.FullStorageNodesKeyLength, DecodeFullStorageKey, bucketSlots, flatOnResume, deepCounts,
             deepCounts, cancellationToken);
         Lock totalLock = new();
         Parallel.For(0, 256, new ParallelOptions { CancellationToken = cancellationToken },
             first =>
             {
                 Counts counts = DeleteBuckets(storageNodes, [(byte)first], UpperBoundOfFirstByte((byte)first),
-                    BaseTriePersistence.ShortenedStorageNodesKeyLength, DecodeShortStorageKey, bucketSlots, resume, deepCounts, null, cancellationToken);
+                    BaseTriePersistence.ShortenedStorageNodesKeyLength, DecodeShortStorageKey, bucketSlots, flatOnResume, deepCounts, null, cancellationToken);
                 lock (totalLock) total.Add(counts);
             });
         return total;
@@ -220,16 +221,18 @@ public sealed class FlatTrieLayoutConverter(IColumnsDb<FlatDbColumns> db, ILogMa
 
     /// <summary>Deletes every storage node of the key range whose subtree holds one to <paramref name="bucketSlots"/> slots, leaves included.</summary>
     /// <remarks>
-    /// The count comes from the trie itself, with no read of flat storage. Within an account the nodes come in pre-order, a
-    /// node's descendants right after it, so each node waits on its account's stack until the scan has passed its subtree; its
-    /// count is then the sum of its children's: a stored child's own count, one slot for a child referenced by hash that is not
-    /// stored, which is an elided leaf, and the leaves of embedded children. A stored leaf counts one, or past the limit when
-    /// flat cannot reproduce it, which keeps it and every node above it. A node that is not a child of the node above it is
-    /// left alone, as nothing reads it.
+    /// The count comes from the trie itself, with no read of flat storage, except on a resume. Within an account the nodes come in
+    /// pre-order, a node's descendants right after it, so each node waits on its account's stack until the scan has passed its
+    /// subtree; its count is then the sum of its children's: a stored child's own count, one slot for a child referenced by hash
+    /// that is not stored, which is an elided leaf, and the leaves of embedded children. A stored leaf counts one, or past the
+    /// limit when flat cannot reproduce it, which keeps it and every node above it. A node that is not a child of the node above
+    /// it is left alone, as nothing reads it.
     /// </remarks>
+    /// <param name="flatOnResume">On a resume, the flat storage that counts a node with a child not stored; null otherwise.</param>
     /// <param name="deepCounts">The counts of the nodes of a deeper column whose parent is in this range; null for none.</param>
     /// <param name="parentlessCounts">Receives the counts of the nodes whose parent is not in this range; null to drop them.</param>
-    private static Counts DeleteBuckets(IDb nodes, byte[] firstKey, byte[] upperKey, int keyLength, DecodeStorageKey decode, int bucketSlots, bool resume,
+    private static Counts DeleteBuckets(IDb nodes, byte[] firstKey, byte[] upperKey, int keyLength, DecodeStorageKey decode, int bucketSlots,
+        ISortedKeyValueStore? flatOnResume,
         Dictionary<(ValueHash256, TreePath), int>? deepCounts, Dictionary<(ValueHash256, TreePath), int>? parentlessCounts, CancellationToken cancellationToken)
     {
         Counts counts = new();
@@ -237,7 +240,7 @@ public sealed class FlatTrieLayoutConverter(IColumnsDb<FlatDbColumns> db, ILogMa
         int groupOffset = keyLength == BaseTriePersistence.FullStorageNodesKeyLength ? 1 : 0;
         uint group = uint.MaxValue;
         using BatchWriter writer = new(nodes);
-        Scan scan = new(writer, counts, bucketSlots, resume ? bucketSlots + 1 : 1, deepCounts, parentlessCounts);
+        Scan scan = new(writer, counts, bucketSlots, flatOnResume, deepCounts, parentlessCounts);
         using ISortedView view = ((ISortedKeyValueStore)nodes).GetViewBetween(firstKey, upperKey);
         while (view.MoveNext())
         {
@@ -286,7 +289,7 @@ public sealed class FlatTrieLayoutConverter(IColumnsDb<FlatDbColumns> db, ILogMa
         public void See(in TreePath path) => Unseen = IsExtension ? (ushort)0 : (ushort)(Unseen & ~(1 << path[Path.Length]));
     }
 
-    private sealed class Scan(BatchWriter writer, Counts counts, int bucketSlots, int missingChildSlots,
+    private sealed class Scan(BatchWriter writer, Counts counts, int bucketSlots, ISortedKeyValueStore? flatOnResume,
         Dictionary<(ValueHash256, TreePath), int>? deepCounts, Dictionary<(ValueHash256, TreePath), int>? parentlessCounts)
     {
         private readonly Stack<Frame> _frames = new();
@@ -405,6 +408,8 @@ public sealed class FlatTrieLayoutConverter(IColumnsDb<FlatDbColumns> db, ILogMa
                 Frame frame = stack[^1];
                 stack.RemoveAt(stack.Count - 1);
                 int count = frame.Count + UnseenSlots(address, frame);
+                // Each child that is not stored counts at least one slot, so only a count within the limit can be too low.
+                if (flatOnResume is not null && frame.Unseen != 0 && count <= bucketSlots) count = FlatSlots(address, frame.Path);
 
                 count = Math.Min(count, bucketSlots + 1);
                 if (count >= 1 && count <= bucketSlots) Delete(frame.Key.AsSpan(0, frame.KeyLength), frame.Length);
@@ -417,13 +422,33 @@ public sealed class FlatTrieLayoutConverter(IColumnsDb<FlatDbColumns> db, ILogMa
         private int UnseenSlots(in ValueHash256 address, Frame frame)
         {
             if (frame.Unseen == 0) return 0;
-            if (deepCounts is null || deepCounts.Count == 0) return (frame.IsExtension ? 1 : BitOperations.PopCount(frame.Unseen)) * missingChildSlots;
-            if (frame.IsExtension) return deepCounts.TryGetValue((address, frame.ExtensionChild), out int deep) ? deep : missingChildSlots;
+            if (deepCounts is null || deepCounts.Count == 0) return frame.IsExtension ? 1 : BitOperations.PopCount(frame.Unseen);
+            if (frame.IsExtension) return deepCounts.TryGetValue((address, frame.ExtensionChild), out int deep) ? deep : 1;
 
             int slots = 0;
             for (int mask = frame.Unseen; mask != 0 && slots <= bucketSlots; mask &= mask - 1)
-                slots += deepCounts.TryGetValue((address, frame.Path.Append(BitOperations.TrailingZeroCount(mask))), out int deep) ? deep : missingChildSlots;
+                slots += deepCounts.TryGetValue((address, frame.Path.Append(BitOperations.TrailingZeroCount(mask))), out int deep) ? deep : 1;
             return slots;
+        }
+
+        /// <summary>The flat slots under <paramref name="path"/> in the storage of <paramref name="address"/>, counted up to past the limit.</summary>
+        /// <remarks>Flat storage holds every slot of the trie, so the count is exact, whatever the trie leaves out under the path.</remarks>
+        /// <returns>The count, or past the limit when flat holds no slot there, which keeps the node.</returns>
+        private int FlatSlots(in ValueHash256 address, in TreePath path)
+        {
+            const int addressLength = BaseFlatPersistence.AccountKeyLength;
+            Span<byte> first = stackalloc byte[BaseFlatPersistence.StorageKeyLength];
+            Span<byte> upper = stackalloc byte[BaseFlatPersistence.StorageKeyLength + 1];
+            address.Bytes[..addressLength].CopyTo(first);
+            path.ToLowerBoundPath().Bytes.CopyTo(first[addressLength..]);
+            first[..BaseFlatPersistence.StorageKeyLength].CopyTo(upper);
+            path.ToUpperBoundPath().Bytes.CopyTo(upper[addressLength..]);
+            upper[^1] = 0;
+
+            using ISortedView view = flatOnResume!.GetViewBetween(first, upper);
+            int slots = 0;
+            while (slots <= bucketSlots && view.MoveNext()) slots++;
+            return slots == 0 ? bucketSlots + 1 : slots;
         }
 
         private void Delete(ReadOnlySpan<byte> key, int length)

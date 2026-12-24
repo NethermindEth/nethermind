@@ -251,6 +251,31 @@ public class StorageTrieBucketsTests
         AssertNodesLoad(persistence, Contract, nodes, slots, storedNonBuckets: true);
     }
 
+    /// <summary>
+    /// A conversion from a DB that elides its storage leaves, resumed before it deleted anything or after it deleted every
+    /// bucket, deletes exactly the nodes a fresh pass deletes: a child that is not stored may be a leaf or a bucket, and the
+    /// flat slots tell the count either way.
+    /// </summary>
+    [Test]
+    public void Resumed_bucket_conversion_deletes_what_a_fresh_pass_deletes([Values(17, 60, 300)] int slots, [Values] bool afterPass)
+    {
+        FlatTrieLayout leavesElided = new(ElideStorageLeaves: true, ElideStateLeaves: false);
+        using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
+        List<(TreePath Path, byte[] Rlp)> nodes = BuildStorageTrie(slots);
+        using (IPersistence.IWriteBatch batch = SyncBatch(new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance, trieLayout: leavesElided)))
+        {
+            WriteSlots(batch, Contract, slots);
+            WriteNodes(batch, Contract, nodes);
+        }
+
+        if (afterPass) new FlatTrieLayoutConverter(db, LimboLogs.Instance).Convert(leavesElided, BucketLayout);
+        BasePersistence.WriteTrieLayoutConversion(db.GetColumnDb(FlatDbColumns.Metadata), leavesElided);
+        new FlatTrieLayoutConverter(db, LimboLogs.Instance).Convert(leavesElided, BucketLayout);
+
+        AssertStoredExactlyNonBuckets(db, nodes, slots);
+        AssertNodesLoad(CreatePersistence(db), Contract, nodes, slots, storedNonBuckets: true);
+    }
+
     [Test]
     public void Snap_range_does_not_write_bucket_nodes([Values(1, 5, 16, 17, 60, 300)] int slots)
     {
