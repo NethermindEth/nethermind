@@ -1178,6 +1178,42 @@ public class SszMiddlewareTests
         }
     }
 
+    [TestCaseSource(nameof(DisconnectAfterBodyReadCases))]
+    public async Task Client_disconnect_after_the_body_is_read_is_a_client_error_unless_the_handler_fails(Exception? handlerError, bool expectsError)
+    {
+        TestErrorLogManager logManager = new();
+        SszMiddleware middleware = ActivatorUtilities.CreateInstance<SszMiddleware>(_services!, (RequestDelegate)(_ => Task.CompletedTask), logManager);
+        using CancellationTokenSource cts = new();
+        _engineModule.engine_newPayloadV1(Arg.Any<ExecutionPayload>())
+            .Returns<Task<ResultWrapper<PayloadStatusV1>>>(_ =>
+            {
+                cts.Cancel();
+                return handlerError is null
+                    ? Task.FromResult(ResultWrapper<PayloadStatusV1>.Success(new PayloadStatusV1 { Status = PayloadStatus.Valid }))
+                    : Task.FromException<ResultWrapper<PayloadStatusV1>>(handlerError);
+            });
+        DefaultHttpContext ctx = MakePostContext("/engine/v1/payloads", BuildMinimalV1NewPayloadRequest(), fork: "paris");
+        ctx.RequestAborted = cts.Token;
+        long clientErrors = Metrics.SszRestRequestsClientErrorTotal;
+        long serverErrors = Metrics.SszRestRequestsServerErrorTotal;
+
+        await middleware.InvokeAsync(ctx);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(logManager.Errors, expectsError ? Has.Count.EqualTo(1) : Is.Empty);
+            Assert.That(Metrics.SszRestRequestsClientErrorTotal, Is.EqualTo(clientErrors + (expectsError ? 0 : 1)));
+            Assert.That(Metrics.SszRestRequestsServerErrorTotal, Is.EqualTo(serverErrors + (expectsError ? 1 : 0)));
+        }
+    }
+
+    private static IEnumerable<TestCaseData> DisconnectAfterBodyReadCases()
+    {
+        yield return new TestCaseData(null, false).SetArgDisplayNames("Response is not written");
+        yield return new TestCaseData(new OperationCanceledException(), false).SetArgDisplayNames("Handler is canceled");
+        yield return new TestCaseData(new InvalidOperationException("handler"), true).SetArgDisplayNames("Handler fails");
+    }
+
     [TestCaseSource(nameof(BodyReadErrorCases))]
     public async Task Body_the_client_does_not_send_is_a_client_error_without_an_error_log(Exception readError, bool abortOnRead, int? expectedStatus, string? expectedMessage)
     {
@@ -1254,6 +1290,39 @@ public class SszMiddlewareTests
             Assert.That(Metrics.SszRestRequestsClientErrorTotal, Is.EqualTo(clientErrors));
             Assert.That(Metrics.SszRestRequestsServerErrorTotal, Is.EqualTo(serverErrors + 1));
             Assert.That(logManager.Errors, Is.Not.Empty);
+        }
+    }
+
+    [Test]
+    public async Task Concurrent_requests_are_each_counted_once()
+    {
+        const int requestCount = 40_000;
+        const int wrongMediaTypeEvery = 4;
+        const int wrongMediaTypeCount = requestCount / wrongMediaTypeEvery;
+        _engineModule.engine_newPayloadV1(Arg.Any<ExecutionPayload>())
+            .Returns(ResultWrapper<PayloadStatusV1>.Success(new PayloadStatusV1 { Status = PayloadStatus.Valid, LatestValidHash = TestItem.KeccakA }));
+        byte[] body = BuildMinimalV1NewPayloadRequest();
+        long requests = Metrics.SszRestRequestsTotal;
+        long successes = Metrics.SszRestRequestsSuccessTotal;
+        long clientErrors = Metrics.SszRestRequestsClientErrorTotal;
+        long bytes = Metrics.SszRestRequestBytesTotal;
+        long decodeFailures = Metrics.SszRestDecodeFailuresTotal;
+
+        await Parallel.ForAsync(0, requestCount, new ParallelOptions { MaxDegreeOfParallelism = 16 }, async (i, _) =>
+        {
+            DefaultHttpContext ctx = MakePostContext("/engine/v1/payloads", body, fork: "paris");
+            if (i % wrongMediaTypeEvery == 0) ctx.Request.ContentType = "text/plain";
+            else if (i % wrongMediaTypeEvery == 1) ctx.Request.ContentLength = body.Length + 64;
+            await _middleware.InvokeAsync(ctx);
+        });
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Metrics.SszRestRequestsTotal - requests, Is.EqualTo(requestCount));
+            Assert.That(Metrics.SszRestRequestsSuccessTotal - successes, Is.EqualTo(requestCount - 2 * wrongMediaTypeCount));
+            Assert.That(Metrics.SszRestRequestsClientErrorTotal - clientErrors, Is.EqualTo(2 * wrongMediaTypeCount));
+            Assert.That(Metrics.SszRestDecodeFailuresTotal - decodeFailures, Is.EqualTo(wrongMediaTypeCount));
+            Assert.That(Metrics.SszRestRequestBytesTotal - bytes, Is.EqualTo((long)body.Length * (requestCount - 2 * wrongMediaTypeCount)));
         }
     }
 
