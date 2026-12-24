@@ -110,6 +110,16 @@ public class FrameTxValidationTests
         yield return Case("NullSender_MissingSender",
             static tx => tx.SenderAddress = null, FrameTxValidation.MissingSender);
 
+        yield return Case("MaxFeeBelow2To128_Valid",
+            static tx => tx.MaxFee = (UInt256.One << 128) - 1, null);
+        yield return Case("MaxFeeAt2To128_FeeTooHigh",
+            static tx => tx.MaxFee = UInt256.One << 128, FrameTxValidation.FeeTooHigh);
+
+        yield return Case("MaxPriorityFeeBelow2To128_Valid",
+            static tx => tx.GasPrice = (UInt256.One << 128) - 1, null);
+        yield return Case("MaxPriorityFeeAt2To128_FeeTooHigh",
+            static tx => tx.GasPrice = UInt256.One << 128, FrameTxValidation.FeeTooHigh);
+
         // assert frame.mode < 4 (EIP-7906 widened it from 3)
 
         // ASSERT frames form a trailing suffix; the approval scope they may carry is enforced at the

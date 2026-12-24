@@ -198,7 +198,7 @@ public class EthMessageBenchmarks
     // As the handlers do with the transactions they do not submit: disposing the message returns only their list.
     private static void ReturnTransactions(P2PMessage message)
     {
-        IOwnedReadOnlyList<MempoolTransaction> transactions = message switch
+        IOwnedReadOnlyList<MempoolTransaction>? transactions = message switch
         {
             Eth62.TransactionsMessage transactionsMessage => transactionsMessage.Transactions,
             Eth66.PooledTransactionsMessage pooledTransactionsMessage => pooledTransactionsMessage.EthMessage.Transactions,
@@ -260,9 +260,9 @@ public class EthMessageBenchmarks
         return blocks;
     }
 
-    private static ArrayPoolList<TxReceipt[]> Receipts()
+    private static ArrayPoolList<TxReceipt[]?> Receipts()
     {
-        ArrayPoolList<TxReceipt[]> receipts = [with(32)];
+        ArrayPoolList<TxReceipt[]?> receipts = [with(32)];
         for (int i = 0; i < 32; i++)
         {
             TxReceipt[] blockReceipts = new TxReceipt[50];

@@ -386,7 +386,7 @@ public class BlockchainTestJsonOutputTests
     [TestCase("blocktest", "--bal-withhold")]
     [TestCase("enginetest", null)]
     [TestCase("enginetest", "--bal-sequential")]
-    public async Task A_corrupted_access_list_is_rejected_by_either_executor(string command, string executorFlag)
+    public async Task A_corrupted_access_list_is_rejected_by_either_executor(string command, string? executorFlag)
     {
         string fixture = Path.Combine(AppContext.BaseDirectory, "Fixtures", $"bal_invalid_surplus_system_address_{command}.json");
         (string stdout, string stderr) = await RunNethtest(fixture, command, executorFlag is null ? ["--bal-report"] : ["--bal-report", executorFlag]);
@@ -480,7 +480,7 @@ public class BlockchainTestJsonOutputTests
         string source = Path.Combine(AppContext.BaseDirectory, "Fixtures", "bal_code_changes_blocktest.json");
         JsonObject fixture = JsonNode.Parse(File.ReadAllText(source))!.AsObject().Single().Value!.AsObject();
         TestBlockJson entry = _serializer.Deserialize<TestBlockJson>(fixture["blocks"]![0]!.ToJsonString())!;
-        Block block = Rlp.Decode<Block>(Bytes.FromHexString(entry.Rlp!));
+        Block block = Rlp.Decode<Block>(Bytes.FromHexString(entry.Rlp!))!;
         Assert.That(BlockAccessListAccountJson.TryDeliver(block, entry.BlockAccessList!), Is.True);
         GetPayloadV6Result built = new(block, 0, new BlobsBundleV2(block), [], shouldOverrideBuilder: false);
         string payload = _serializer.Serialize(built.ExecutionPayload);
@@ -602,7 +602,7 @@ public class BlockchainTestJsonOutputTests
     {
         TestBlockHeaderJson genesis = GenesisHeader(baseFeePerGas: "0x07");
         byte[] blockRlp = Rlp.Encode(new Block(JsonToEthereumTest.Convert(ChildHeader(genesis, "0x01"))));
-        string blockHash = Rlp.Decode<Block>(blockRlp).Header.Hash!.ToString();
+        string blockHash = Rlp.Decode<Block>(blockRlp)!.Header.Hash!.ToString();
 
         string file = Path.Combine(_directory, "one_block.json");
         File.WriteAllText(file, $$"""
@@ -643,7 +643,7 @@ public class BlockchainTestJsonOutputTests
         TestBlockHeaderJson genesis = GenesisHeader(baseFeePerGas: "0x07");
         // Number 2 on genesis skips a block number, which header validation rejects.
         byte[] blockRlp = Rlp.Encode(new Block(JsonToEthereumTest.Convert(ChildHeader(genesis, "0x02"))));
-        string blockHash = Rlp.Decode<Block>(blockRlp).Header.Hash!.ToString();
+        string blockHash = Rlp.Decode<Block>(blockRlp)!.Header.Hash!.ToString();
 
         string file = Path.Combine(_directory, "rejected_blocks.json");
         File.WriteAllText(file, $$"""
@@ -777,7 +777,7 @@ public class BlockchainTestJsonOutputTests
         return postState.Append('}').ToString();
     }
 
-    private static TestBlockHeaderJson GenesisHeader(string baseFeePerGas = null)
+    private static TestBlockHeaderJson GenesisHeader(string? baseFeePerGas = null)
     {
         TestBlockHeaderJson header = new()
         {
@@ -807,5 +807,5 @@ public class BlockchainTestJsonOutputTests
     }
 
     private static string HashOf(TestBlockHeaderJson header) =>
-        Rlp.Decode<Block>(Rlp.Encode(new Block(JsonToEthereumTest.Convert(header)))).Header.Hash!.ToString();
+        Rlp.Decode<Block>(Rlp.Encode(new Block(JsonToEthereumTest.Convert(header))))!.Header.Hash!.ToString();
 }

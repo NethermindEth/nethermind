@@ -33,7 +33,7 @@ public class TransactionTests
     public void Test(TransactionTest test)
     {
         EthereumEcdsa ethereumEcdsa = new(TestBlockchainIds.ChainId);
-        Transaction decodedUnsigned = Rlp.Decode<Transaction>(test.Unsigned);
+        Transaction decodedUnsigned = Rlp.Decode<Transaction>(test.Unsigned)!;
 
         using (Assert.EnterMultipleScope())
         {
@@ -45,10 +45,10 @@ public class TransactionTests
             Assert.That(decodedUnsigned.Nonce, Is.EqualTo(test.Nonce), "nonce");
         }
 
-        Transaction decodedSigned = Rlp.Decode<Transaction>(test.Signed);
+        Transaction decodedSigned = Rlp.Decode<Transaction>(test.Signed)!;
         ethereumEcdsa.Sign(test.PrivateKey, decodedUnsigned, false);
 
-        Assert.That(decodedUnsigned.Signature.R.Span.SequenceEqual(decodedSigned.Signature.R.Span), Is.True, "R");
+        Assert.That(decodedUnsigned.Signature!.R.Span.SequenceEqual(decodedSigned.Signature!.R.Span), Is.True, "R");
 
         BigInteger expectedS = decodedSigned.Signature.S.Span.ToUnsignedBigInteger();
         BigInteger actualS = decodedUnsigned.Signature.S.Span.ToUnsignedBigInteger();
@@ -91,29 +91,29 @@ public class TransactionTests
 
     private class TransactionTestJson
     {
-        public string Key { get; set; }
+        public string Key { get; set; } = null!;
         public ulong Nonce { get; set; }
         public long GasPrice { get; set; }
         public ulong StartGas { get; set; }
-        public string To { get; set; }
+        public string To { get; set; } = null!;
         public long Value { get; set; }
-        public string Data { get; set; }
-        public string Unsigned { get; set; }
-        public string Signed { get; set; }
+        public string Data { get; set; } = null!;
+        public string Unsigned { get; set; } = null!;
+        public string Signed { get; set; } = null!;
     }
 
     [DebuggerDisplay("{PrivateKey}")]
     public class TransactionTest
     {
-        public PrivateKey PrivateKey { get; set; }
+        public PrivateKey PrivateKey { get; set; } = null!;
         public ulong Nonce { get; set; }
         public UInt256 GasPrice { get; set; }
         public ulong StartGas { get; set; }
-        public Address To { get; set; }
+        public Address? To { get; set; }
         public UInt256 Value { get; set; }
-        public byte[] Data { get; set; }
-        public byte[] Unsigned { get; set; }
-        public byte[] Signed { get; set; }
+        public byte[] Data { get; set; } = null!;
+        public byte[] Unsigned { get; set; } = null!;
+        public byte[] Signed { get; set; } = null!;
 
         public override string ToString() => PrivateKey.ToString();
     }

@@ -44,7 +44,7 @@ namespace Nethermind.Trie.Test
         }
 
         private ILogger _logger;
-        private ILogManager _logManager;
+        private ILogManager _logManager = null!;
         private Random _random = new();
 
         [SetUp]
@@ -932,7 +932,7 @@ namespace Nethermind.Trie.Test
 
             int verifiedBlocks = 0;
 
-            while (rootQueue.TryDequeue(out Hash256 currentRoot))
+            while (rootQueue.TryDequeue(out Hash256? currentRoot))
             {
                 try
                 {
@@ -1089,7 +1089,7 @@ namespace Nethermind.Trie.Test
 
             rootStack = stackCopy;
 
-            while (rootStack.TryPop(out Hash256 currentRoot))
+            while (rootStack.TryPop(out Hash256? currentRoot))
             {
                 try
                 {

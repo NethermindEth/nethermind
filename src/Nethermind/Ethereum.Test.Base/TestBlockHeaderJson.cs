@@ -5,22 +5,22 @@ namespace Ethereum.Test.Base
 {
     public class TestBlockHeaderJson
     {
-        public string Bloom { get; set; }
-        public string Coinbase { get; set; }
-        public string Difficulty { get; set; }
-        public string ExtraData { get; set; }
-        public string GasLimit { get; set; }
-        public string GasUsed { get; set; }
-        public string Hash { get; set; }
-        public string MixHash { get; set; }
-        public string Nonce { get; set; }
-        public string Number { get; set; }
-        public string ParentHash { get; set; }
-        public string ReceiptTrie { get; set; }
-        public string StateRoot { get; set; }
-        public string Timestamp { get; set; }
-        public string TransactionsTrie { get; set; }
-        public string UncleHash { get; set; }
+        public string Bloom { get; set; } = null!;
+        public string Coinbase { get; set; } = null!;
+        public string Difficulty { get; set; } = null!;
+        public string ExtraData { get; set; } = null!;
+        public string GasLimit { get; set; } = null!;
+        public string GasUsed { get; set; } = null!;
+        public string Hash { get; set; } = null!;
+        public string MixHash { get; set; } = null!;
+        public string Nonce { get; set; } = null!;
+        public string Number { get; set; } = null!;
+        public string ParentHash { get; set; } = null!;
+        public string ReceiptTrie { get; set; } = null!;
+        public string StateRoot { get; set; } = null!;
+        public string Timestamp { get; set; } = null!;
+        public string TransactionsTrie { get; set; } = null!;
+        public string UncleHash { get; set; } = null!;
         public string? BaseFeePerGas { get; set; }
         public string? WithdrawalsRoot { get; set; }
         public string? ParentBeaconBlockRoot { get; set; }

@@ -127,7 +127,7 @@ public class BeaconApiGloasBlockTests : BeaconApiFixture
     {
         HttpResponseMessage response = await _host.GetAsync($"/eth/v2/beacon/blocks/{Root}", Json);
         string raw = await BeaconApiTestHost.ReadSuccessfulBodyAsync(response);
-        BeaconApiTestHost.AssertJsonDigest(raw, "dd2c64054c77edc6609347506e720bf0be87076c8a041fb4067aaee9f38f5c52");
+        BeaconApiTestHost.AssertJsonDigest(raw, "11ce246264f08aca0ea099feb9846adf164c4ec6cf7484b24bfa1122e7c839df");
     }
 
     /// <summary>getBlockAttestationsV2 has no gloas version in v5.0.0-alpha.2; the Gloas Attestation is served under gloas, never fulu.</summary>
@@ -337,7 +337,6 @@ public class BeaconApiGloasBlockTests : BeaconApiFixture
                 CommitteeBits = fuluAttestation.CommitteeBits,
             },
         ];
-        body.Deposits = fulu.Deposits;
         body.VoluntaryExits = fulu.VoluntaryExits;
         body.SyncAggregate = fulu.SyncAggregate;
         body.BlsToExecutionChanges = fulu.BlsToExecutionChanges;

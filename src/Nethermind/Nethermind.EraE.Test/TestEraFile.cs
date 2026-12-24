@@ -30,43 +30,57 @@ internal sealed class TestEraFile : IDisposable
         uint preMergeCount,
         uint postMergeCount,
         ISpecProvider? specProvider = null,
-        Transaction? transaction = null)
+        Transaction? transaction = null,
+        bool postMergeFirst = false,
+        uint trailingPreMergeCount = 0)
     {
         specProvider ??= MainnetSpecProvider.Instance;
         TempPath tmpFile = TempPath.GetTempFile();
         using EraWriter writer = new(tmpFile.Path, specProvider);
         TestEraFile file = new(tmpFile);
-        HeaderDecoder headerDecoder = new();
 
         ulong number = 0;
-        UInt256 td = BlockHeaderBuilder.DefaultDifficulty;
+        if (postMergeFirst) number = await AddPostMergeBlocks(file, writer, specProvider, transaction, postMergeCount, number);
 
+        UInt256 td = BlockHeaderBuilder.DefaultDifficulty;
         for (uint i = 0; i < preMergeCount; i++, number++, td += BlockHeaderBuilder.DefaultDifficulty)
         {
-            TxReceipt receipt = Build.A.Receipt.WithTxType(TxType.EIP1559).TestObject;
-            Block block = Build.A.Block.WithNumber(number)
-                .WithTransactions(transaction is null ? [] : [transaction]).TestObject;
-            block.Header.ReceiptsRoot = ReceiptsRootCalculator.Instance.GetReceiptsRoot(
-                [receipt], specProvider.GetSpec(block.Header), block.ReceiptsRoot);
-            block.Header.Hash = Keccak.Compute(headerDecoder.Encode(block.Header));
-            file.Contents.Add((block, [receipt]));
-            await writer.Add(block, td, [receipt]);
+            await AddBlock(file, writer, specProvider, Build.A.Block.WithNumber(number)
+                .WithTransactions(transaction is null ? [] : [transaction]).TestObject, td);
         }
 
-        for (uint i = 0; i < postMergeCount; i++, number++)
+        if (!postMergeFirst) number = await AddPostMergeBlocks(file, writer, specProvider, transaction, postMergeCount, number);
+
+        for (uint i = 0; i < trailingPreMergeCount; i++, number++, td += BlockHeaderBuilder.DefaultDifficulty)
         {
-            TxReceipt receipt = Build.A.Receipt.WithTxType(TxType.EIP1559).TestObject;
-            Block block = Build.A.Block.WithNumber(number).WithPostMergeRules()
-                .WithTransactions(transaction is null ? [] : [transaction]).TestObject;
-            block.Header.ReceiptsRoot = ReceiptsRootCalculator.Instance.GetReceiptsRoot(
-                [receipt], specProvider.GetSpec(block.Header), block.ReceiptsRoot);
-            block.Header.Hash = Keccak.Compute(headerDecoder.Encode(block.Header));
-            file.Contents.Add((block, [receipt]));
-            await writer.Add(block, null, [receipt]);
+            await AddBlock(file, writer, specProvider, Build.A.Block.WithNumber(number)
+                .WithTransactions(transaction is null ? [] : [transaction]).TestObject, td);
         }
 
         await writer.Finalize();
         return file;
+    }
+
+    private static async Task<ulong> AddPostMergeBlocks(
+        TestEraFile file, EraWriter writer, ISpecProvider specProvider, Transaction? transaction, uint count, ulong number)
+    {
+        for (uint i = 0; i < count; i++, number++)
+        {
+            await AddBlock(file, writer, specProvider, Build.A.Block.WithNumber(number).WithPostMergeRules()
+                .WithTransactions(transaction is null ? [] : [transaction]).TestObject, null);
+        }
+
+        return number;
+    }
+
+    private static async Task AddBlock(TestEraFile file, EraWriter writer, ISpecProvider specProvider, Block block, UInt256? totalDifficulty)
+    {
+        TxReceipt receipt = Build.A.Receipt.WithTxType(TxType.EIP1559).TestObject;
+        block.Header.ReceiptsRoot = ReceiptsRootCalculator.Instance.GetReceiptsRoot(
+            [receipt], specProvider.GetSpec(block.Header), block.ReceiptsRoot);
+        block.Header.Hash = Keccak.Compute(new HeaderDecoder().Encode(block.Header));
+        file.Contents.Add((block, [receipt]));
+        await writer.Add(block, totalDifficulty, [receipt]);
     }
 
     /// <summary>Rewrites the stored header at <paramref name="slot"/> so it decodes with <paramref name="number"/>, leaving the index and all other entries unchanged.</summary>

@@ -51,7 +51,7 @@ public class KeyStoreTests
             Directory.CreateDirectory(directory.Path);
             File.WriteAllText(keyPath, "key file contents");
         }
-        using FileStream keyLock = lockedFile ? File.Open(keyPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None) : null;
+        using FileStream? keyLock = lockedFile ? File.Open(keyPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None) : null;
         IKeyStoreIOSettingsProvider settings = Substitute.For<IKeyStoreIOSettingsProvider>();
         if (lockedFile) settings.StoreDirectory.Returns(directory.Path);
         else settings.StoreDirectory.Returns(_ => throw new UnauthorizedAccessException($"Access to {directory.Path} is denied."));
@@ -134,7 +134,7 @@ public class KeyStoreTests
     {
         TestContext test = new();
 
-        (KeyStoreItem keyData, Result result) = test.Store.Verify("null");
+        (KeyStoreItem? keyData, Result result) = test.Store.Verify("null");
 
         using (Assert.EnterMultipleScope())
         {
@@ -148,7 +148,7 @@ public class KeyStoreTests
     {
         TestContext test = new();
 
-        (KeyStoreItem keyData, Result result) = test.Store.GetKeyData(Address.Zero);
+        (KeyStoreItem? keyData, Result result) = test.Store.GetKeyData(Address.Zero);
 
         using (Assert.EnterMultipleScope())
         {
@@ -180,7 +180,7 @@ public class KeyStoreTests
     {
         TestContext test = new();
         EthereumJsonSerializer serializer = new();
-        KeyStoreItem item = serializer.Deserialize<KeyStoreItem>(keyJson);
+        KeyStoreItem item = serializer.Deserialize<KeyStoreItem>(keyJson)!;
 
         SecureString securePassword = new();
         string password = "testpuppeth";
@@ -191,19 +191,19 @@ public class KeyStoreTests
 
         securePassword.MakeReadOnly();
 
-        test.Store.StoreKey(new Address(item.Address), item);
+        test.Store.StoreKey(new Address(item.Address!), item);
         try
         {
-            (PrivateKey key, Result result) = test.Store.GetKey(new Address(item.Address), securePassword);
+            (PrivateKey? key, Result result) = test.Store.GetKey(new Address(item.Address!), securePassword);
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(result.ResultType, Is.EqualTo(ResultType.Success), item.Address + " " + result.Error);
-                Assert.That(item.Address, Is.EqualTo(key.Address.ToString(false, false)));
+                Assert.That(item.Address, Is.EqualTo(key!.Address.ToString(false, false)));
             }
         }
         finally
         {
-            test.Store.DeleteKey(new Address(item.Address));
+            test.Store.DeleteKey(new Address(item.Address!));
         }
     }
 
@@ -215,7 +215,7 @@ public class KeyStoreTests
     {
         TestContext test = new();
         EthereumJsonSerializer serializer = new();
-        KeyStoreItem item = serializer.Deserialize<KeyStoreItem>(keyJson);
+        KeyStoreItem item = serializer.Deserialize<KeyStoreItem>(keyJson)!;
 
         SecureString securePassword = new();
         string password = "testpuppeth";
@@ -224,7 +224,7 @@ public class KeyStoreTests
             securePassword.AppendChar(password[i]);
         }
 
-        Address address = new(item.Address);
+        Address address = new(item.Address!);
         test.Store.StoreKey(address, item);
 
         try
@@ -236,7 +236,7 @@ public class KeyStoreTests
         }
         finally
         {
-            test.Store.DeleteKey(new Address(item.Address));
+            test.Store.DeleteKey(new Address(item.Address!));
         }
     }
 
@@ -245,8 +245,8 @@ public class KeyStoreTests
     {
         TestContext test = new();
 
-        PrivateKey key1;
-        PrivateKey key2;
+        PrivateKey? key1;
+        PrivateKey? key2;
 
         string notAKeyPath = Path.Combine(test.KeyStoreConfig.KeyStoreDirectory, "not_a_key");
 
@@ -268,14 +268,14 @@ public class KeyStoreTests
             {
                 Assert.That(getAllResult.ResultType, Is.EqualTo(ResultType.Success), "get key");
                 Assert.That(addresses.Count >= 2, Is.True);
-                Assert.That(addresses.FirstOrDefault(x => x.Equals(key1.Address)), Is.Not.Null, "key 1 not null");
-                Assert.That(addresses.FirstOrDefault(x => x.Equals(key2.Address)), Is.Not.Null, "key 2 not null");
+                Assert.That(addresses.FirstOrDefault(x => x.Equals(key1!.Address)), Is.Not.Null, "key 1 not null");
+                Assert.That(addresses.FirstOrDefault(x => x.Equals(key2!.Address)), Is.Not.Null, "key 2 not null");
             }
 
-            result = test.Store.DeleteKey(key1.Address);
+            result = test.Store.DeleteKey(key1!.Address);
             Assert.That(result.ResultType, Is.EqualTo(ResultType.Success), "delete key 1");
 
-            result = test.Store.DeleteKey(key2.Address);
+            result = test.Store.DeleteKey(key2!.Address);
             Assert.That(result.ResultType, Is.EqualTo(ResultType.Success), "delete key 2");
         }
         finally
@@ -288,20 +288,20 @@ public class KeyStoreTests
     public void GenerateKeyTest()
     {
         TestContext test = new();
-        (PrivateKey, Result) key = test.Store.GenerateKey(test.TestPasswordSecured);
+        (PrivateKey?, Result) key = test.Store.GenerateKey(test.TestPasswordSecured);
         Assert.That(key.Item2.ResultType, Is.EqualTo(ResultType.Success));
 
-        (PrivateKey, Result) persistedKey = test.Store.GetKey(key.Item1.Address, test.TestPasswordSecured);
+        (PrivateKey?, Result) persistedKey = test.Store.GetKey(key.Item1!.Address, test.TestPasswordSecured);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(persistedKey.Item2.ResultType, Is.EqualTo(ResultType.Success));
-            Assert.That(Bytes.AreEqual(key.Item1.KeyBytes, persistedKey.Item1.KeyBytes), Is.True);
+            Assert.That(Bytes.AreEqual(key.Item1.KeyBytes, persistedKey.Item1!.KeyBytes), Is.True);
         }
 
         Result result = test.Store.DeleteKey(key.Item1.Address);
         Assert.That(result.ResultType, Is.EqualTo(ResultType.Success));
 
-        (PrivateKey, Result) deletedKey = test.Store.GetKey(key.Item1.Address, test.TestPasswordSecured);
+        (PrivateKey?, Result) deletedKey = test.Store.GetKey(key.Item1.Address, test.TestPasswordSecured);
         Assert.That(deletedKey.Item2.ResultType, Is.EqualTo(ResultType.Failure));
     }
 
@@ -311,16 +311,16 @@ public class KeyStoreTests
     {
         TestContext test = new();
         //generate key
-        (PrivateKey key, Result storeResult) = test.Store.GenerateKey(test.TestPasswordSecured);
+        (PrivateKey? key, Result storeResult) = test.Store.GenerateKey(test.TestPasswordSecured);
         Assert.That(storeResult.ResultType, Is.EqualTo(ResultType.Success), "generate result");
 
-        (KeyStoreItem keyData, Result result) = test.Store.GetKeyData(key.Address);
+        (KeyStoreItem? keyData, Result result) = test.Store.GetKeyData(key!.Address);
         Assert.That(result.ResultType, Is.EqualTo(ResultType.Success), "load result");
 
         Result deleteResult = test.Store.DeleteKey(key.Address);
         Assert.That(deleteResult.ResultType, Is.EqualTo(ResultType.Success), "delete result");
 
-        keyData.Version = 0;
+        keyData!.Version = 0;
         test.Store.StoreKey(key.Address, keyData);
 
         (_, Result loadResult) = test.Store.GetKey(key.Address, test.TestPasswordSecured);
@@ -337,17 +337,17 @@ public class KeyStoreTests
     public void WrongPasswordTest()
     {
         TestContext test = new();
-        (PrivateKey key, Result generateResult) = test.Store.GenerateKey(test.TestPasswordSecured);
+        (PrivateKey? key, Result generateResult) = test.Store.GenerateKey(test.TestPasswordSecured);
         Assert.That(generateResult.ResultType, Is.EqualTo(ResultType.Success));
 
-        (PrivateKey keyRestored, Result getResult) = test.Store.GetKey(key.Address, test.TestPasswordSecured);
+        (PrivateKey? keyRestored, Result getResult) = test.Store.GetKey(key!.Address, test.TestPasswordSecured);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(getResult.ResultType, Is.EqualTo(ResultType.Success));
-            Assert.That(Bytes.AreEqual(key.KeyBytes, keyRestored.KeyBytes), Is.True);
+            Assert.That(Bytes.AreEqual(key.KeyBytes, keyRestored!.KeyBytes), Is.True);
         }
 
-        (PrivateKey _, Result wrongResult) = test.Store.GetKey(key.Address, test.WrongPasswordSecured);
+        (PrivateKey? _, Result wrongResult) = test.Store.GetKey(key.Address, test.WrongPasswordSecured);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(wrongResult.ResultType, Is.EqualTo(ResultType.Failure));
@@ -364,10 +364,10 @@ public class KeyStoreTests
         TestContext test = new();
         const string bomBytesHex = "efbbbf";
         const string validBytesHex = "7b2276";
-        (PrivateKey key, Result _) = test.Store.GenerateKey(test.TestPasswordSecured);
+        (PrivateKey? key, Result _) = test.Store.GenerateKey(test.TestPasswordSecured);
         string directory = test.KeyStoreConfig.KeyStoreDirectory.GetApplicationResourcePath();
-        string addressHex = key.Address.ToString(false, false);
-        string file = Directory.GetFiles(directory).SingleOrDefault(f => f.Contains(addressHex));
+        string addressHex = key!.Address.ToString(false, false);
+        string file = Directory.GetFiles(directory).SingleOrDefault(f => f.Contains(addressHex))!;
         byte[] bytes = File.ReadAllBytes(file);
         test.Store.DeleteKey(key.Address);
         string bytesHex = bytes.ToHexString();
@@ -412,7 +412,7 @@ public class KeyStoreTests
 
         Assert.That(result.ResultType, Is.EqualTo(ResultType.Success), result.Error);
         string file = Encoding.UTF8.GetString(File.ReadAllBytes(store.FindKeyFiles(key.Address).Single()));
-        string id = store.GetKeyData(key.Address).KeyData.Id;
+        string id = store.GetKeyData(key.Address).KeyData!.Id!;
         using (Assert.EnterMultipleScope())
         {
             Assert.That(random.ReceivedCalls().Select(static call => call.GetArguments()[0]), Is.EqualTo(new[] { 32, 16 }), "salt, then IV");
@@ -434,7 +434,7 @@ public class KeyStoreTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(keyFile.Crypto.KDF, Is.EqualTo("scrypt"));
+            Assert.That(keyFile.Crypto!.KDF, Is.EqualTo("scrypt"));
             Assert.That(keyFile.Crypto.Cipher, Is.EqualTo(cipher.Trim().ToLowerInvariant()));
             Assert.That(keyFile.Crypto.CipherText, Is.EqualTo(cipherText));
             Assert.That(keyFile.Crypto.MAC, Is.EqualTo(mac));
@@ -452,7 +452,7 @@ public class KeyStoreTests
     [TestCase(nameof(IKeyStoreConfig.KdfparamsN), 1)]
     [TestCase(nameof(IKeyStoreConfig.KdfparamsR), 0)]
     [TestCase(nameof(IKeyStoreConfig.KdfparamsP), 0)]
-    public void Unsupported_write_settings_throw_before_anything_is_written(string setting, object value) =>
+    public void Unsupported_write_settings_throw_before_anything_is_written(string setting, object? value) =>
         AssertWriteThrowsBeforeAnythingIsWritten(config => typeof(KeyStoreConfig).GetProperty(setting)!.SetValue(config, value), Does.StartWith($"KeyStore.{setting} '"));
 
     // Above the library's own range checks too, so that a missing check fails at once instead of allocating gigabytes.
@@ -473,7 +473,7 @@ public class KeyStoreTests
         changeSettings(config);
         PrivateKey key = new(VectorKey);
 
-        InvalidConfigurationException exception = Assert.Throws<InvalidConfigurationException>(() => store.StoreKey(key, VectorPassword.Secure()));
+        InvalidConfigurationException exception = Assert.Throws<InvalidConfigurationException>(() => store.StoreKey(key, VectorPassword.Secure()))!;
 
         using (Assert.EnterMultipleScope())
         {
@@ -536,7 +536,7 @@ public class KeyStoreTests
     {
         Assume.That(Environment.ProcessorCount, Is.GreaterThan(1), "With one processor the library starts no worker thread, so this test would show nothing.");
         KeyStoreItem keyFile = PinnedScryptKeyFile(2, 1, 2, TwoPassesDerivedKey);
-        (PrivateKey Key, Result Result) read = default;
+        (PrivateKey? Key, Result Result) read = default;
 
         int otherThreads = OtherThreadsReachedBy(() => read = Read(keyFile));
 
@@ -560,13 +560,13 @@ public class KeyStoreTests
         int otherThreads = OtherThreadsReachedBy(() => result = store.StoreKey(key, VectorPassword.Secure()));
 
         Assert.That(result.ResultType, Is.EqualTo(ResultType.Success), result.Error);
-        Crypto written = store.GetKeyData(key.Address).KeyData.Crypto;
-        Crypto expected = PinnedScryptKeyFile(2, 1, 2, TwoPassesDerivedKey).Crypto;
+        Crypto written = store.GetKeyData(key.Address).KeyData!.Crypto!;
+        Crypto expected = PinnedScryptKeyFile(2, 1, 2, TwoPassesDerivedKey).Crypto!;
         using (Assert.EnterMultipleScope())
         {
             Assert.That(otherThreads, Is.Zero);
-            Assert.That(Bytes.FromHexString(written.CipherText), Is.EqualTo(Bytes.FromHexString(expected.CipherText)));
-            Assert.That(Bytes.FromHexString(written.MAC), Is.EqualTo(Bytes.FromHexString(expected.MAC)));
+            Assert.That(Bytes.FromHexString(written.CipherText!), Is.EqualTo(Bytes.FromHexString(expected.CipherText!)));
+            Assert.That(Bytes.FromHexString(written.MAC!), Is.EqualTo(Bytes.FromHexString(expected.MAC!)));
         }
     }
 
@@ -603,7 +603,7 @@ public class KeyStoreTests
 
         KeyStoreItem keyFile = StoreAndReadBack(store);
 
-        Assert.That(Bytes.FromHexString(keyFile.Crypto.KDFParams.Salt), Has.Length.EqualTo(saltLength));
+        Assert.That(Bytes.FromHexString(keyFile.Crypto!.KDFParams!.Salt!), Has.Length.EqualTo(saltLength));
     }
 
     private static IEnumerable<TestCaseData> ReadableKeyFiles()
@@ -611,7 +611,7 @@ public class KeyStoreTests
         yield return new TestCaseData(Parse(Pbkdf2Vector)).SetArgDisplayNames("definition pbkdf2 vector");
 
         KeyStoreItem otherCase = Parse(Pbkdf2Vector);
-        otherCase.Crypto.KDF = "PBKDF2";
+        otherCase.Crypto!.KDF = "PBKDF2";
         otherCase.Crypto.Cipher = " AES-128-CTR ";
         yield return new TestCaseData(otherCase).SetArgDisplayNames("names in another case");
 
@@ -638,7 +638,7 @@ public class KeyStoreTests
 
         // The pbkdf2 limit applies to pbkdf2 key files only.
         KeyStoreItem scryptWithC = ScryptKeyFile("scrypt", salt, 32);
-        scryptWithC.Crypto.KDFParams.C = (1 << 24) + 1;
+        scryptWithC.Crypto!.KDFParams!.C = (1 << 24) + 1;
         yield return new TestCaseData(scryptWithC).SetArgDisplayNames("scrypt with a c above the pbkdf2 limit");
 
         KeyStoreItem ScryptKeyFile(string kdf, byte[] kdfSalt, int dkLen, bool definitionMac = false) => BuildKeyFile(
@@ -649,7 +649,7 @@ public class KeyStoreTests
     [TestCaseSource(nameof(ReadableKeyFiles))]
     public void Key_files_are_read_with_their_own_parameters(KeyStoreItem keyFile)
     {
-        (PrivateKey key, Result result) = Read(keyFile);
+        (PrivateKey? key, Result result) = Read(keyFile);
 
         using (Assert.EnterMultipleScope())
         {
@@ -660,12 +660,12 @@ public class KeyStoreTests
 
     private static IEnumerable<TestCaseData> UnusableKeyFiles()
     {
-        yield return Case("pbkdf2 without c", static crypto => crypto.KDFParams.C = null, "Incorrect key: pbkdf2 requires a positive c");
-        yield return Case("pbkdf2 with c 0", static crypto => crypto.KDFParams.C = 0, "Incorrect key: pbkdf2 requires a positive c");
-        yield return Case("pbkdf2 with c -1", static crypto => crypto.KDFParams.C = -1, "Incorrect key: pbkdf2 requires a positive c");
+        yield return Case("pbkdf2 without c", static crypto => crypto.KDFParams!.C = null, "Incorrect key: pbkdf2 requires a positive c");
+        yield return Case("pbkdf2 with c 0", static crypto => crypto.KDFParams!.C = 0, "Incorrect key: pbkdf2 requires a positive c");
+        yield return Case("pbkdf2 with c -1", static crypto => crypto.KDFParams!.C = -1, "Incorrect key: pbkdf2 requires a positive c");
         // Just above the limit, so that without the check each read derives for seconds and fails on the MAC instead.
-        yield return Case("pbkdf2 with c above the limit", static crypto => crypto.KDFParams.C = (1 << 24) + 1, $"Unsupported pbkdf2 parameters: c 16777217, dklen 32; {Pbkdf2Limits}");
-        yield return Case("pbkdf2 with dklen 1024 and c above the limit", static crypto => (crypto.KDFParams.C, crypto.KDFParams.DkLen) = ((1 << 19) + 1, 1024), $"Unsupported pbkdf2 parameters: c 524289, dklen 1024; {Pbkdf2Limits}");
+        yield return Case("pbkdf2 with c above the limit", static crypto => crypto.KDFParams!.C = (1 << 24) + 1, $"Unsupported pbkdf2 parameters: c 16777217, dklen 32; {Pbkdf2Limits}");
+        yield return Case("pbkdf2 with dklen 1024 and c above the limit", static crypto => (crypto.KDFParams!.C, crypto.KDFParams.DkLen) = ((1 << 19) + 1, 1024), $"Unsupported pbkdf2 parameters: c 524289, dklen 1024; {Pbkdf2Limits}");
         const string invalidScrypt = "Incorrect key: scrypt requires a power-of-two n above 1 and positive r and p";
         yield return Case("scrypt without n, r and p", static crypto => crypto.KDF = "scrypt", invalidScrypt);
         yield return Case("scrypt with n 3", Scrypt(3, 8, 1), invalidScrypt);
@@ -676,36 +676,36 @@ public class KeyStoreTests
         // Above the library's own range checks too, so that a missing check fails at once instead of allocating gigabytes.
         yield return Case("scrypt with r 2^24", Scrypt(1024, 1 << 24, 1), $"Unsupported scrypt parameters: n 1024, r 16777216, p 1; {ScryptLimits}");
         yield return Case("scrypt with p 2^22", Scrypt(1024, 8, 1 << 22), $"Unsupported scrypt parameters: n 1024, r 8, p 4194304; {ScryptLimits}");
-        yield return Case("dklen 15", static crypto => crypto.KDFParams.DkLen = 15, "Unsupported dklen: 15");
-        yield return Case("pbkdf2 with dklen 1025", static crypto => (crypto.KDFParams.C, crypto.KDFParams.DkLen) = (2, 1025), "Unsupported dklen: 1025");
-        yield return Case("pbkdf2 with dklen int.MaxValue", static crypto => (crypto.KDFParams.C, crypto.KDFParams.DkLen) = (2, int.MaxValue), $"Unsupported dklen: {int.MaxValue}");
-        yield return Case("scrypt with dklen 1025", static crypto => (crypto.KDF, crypto.KDFParams.N, crypto.KDFParams.R, crypto.KDFParams.P, crypto.KDFParams.DkLen) = ("scrypt", 1024, 8, 1, 1025), "Unsupported dklen: 1025");
-        yield return Case("dklen 64 with a MAC of neither layout", static crypto => (crypto.KDFParams.DkLen, crypto.MAC) = (64, new string('0', 64)), "Incorrect MAC");
+        yield return Case("dklen 15", static crypto => crypto.KDFParams!.DkLen = 15, "Unsupported dklen: 15");
+        yield return Case("pbkdf2 with dklen 1025", static crypto => (crypto.KDFParams!.C, crypto.KDFParams.DkLen) = (2, 1025), "Unsupported dklen: 1025");
+        yield return Case("pbkdf2 with dklen int.MaxValue", static crypto => (crypto.KDFParams!.C, crypto.KDFParams.DkLen) = (2, int.MaxValue), $"Unsupported dklen: {int.MaxValue}");
+        yield return Case("scrypt with dklen 1025", static crypto => (crypto.KDF, crypto.KDFParams!.N, crypto.KDFParams.R, crypto.KDFParams.P, crypto.KDFParams.DkLen) = ("scrypt", 1024, 8, 1, 1025), "Unsupported dklen: 1025");
+        yield return Case("dklen 64 with a MAC of neither layout", static crypto => (crypto.KDFParams!.DkLen, crypto.MAC) = (64, new string('0', 64)), "Incorrect MAC");
 
         yield return Case("no MAC", static crypto => crypto.MAC = null, "Incorrect key");
         yield return Case("no cipher text", static crypto => crypto.CipherText = null, "Incorrect key");
         yield return Case("no cipher", static crypto => crypto.Cipher = null, "Incorrect key");
-        yield return Case("no IV", static crypto => crypto.CipherParams.IV = null, "Incorrect key");
-        yield return Case("no salt", static crypto => crypto.KDFParams.Salt = null, "Incorrect key");
+        yield return Case("no IV", static crypto => crypto.CipherParams!.IV = null, "Incorrect key");
+        yield return Case("no salt", static crypto => crypto.KDFParams!.Salt = null, "Incorrect key");
 
         static TestCaseData Case(string name, Action<Crypto> corrupt, string error)
         {
             KeyStoreItem keyFile = Parse(Pbkdf2Vector);
-            corrupt(keyFile.Crypto);
+            corrupt(keyFile.Crypto!);
             return new TestCaseData(keyFile, error).SetArgDisplayNames(name);
         }
 
         static Action<Crypto> Scrypt(int n, int r, int p) => crypto =>
         {
             crypto.KDF = "scrypt";
-            (crypto.KDFParams.N, crypto.KDFParams.R, crypto.KDFParams.P) = (n, r, p);
+            (crypto.KDFParams!.N, crypto.KDFParams.R, crypto.KDFParams.P) = (n, r, p);
         };
     }
 
     [TestCaseSource(nameof(UnusableKeyFiles))]
     public void Unusable_key_files_fail_without_throwing(KeyStoreItem keyFile, string error)
     {
-        (PrivateKey key, Result result) = Read(keyFile);
+        (PrivateKey? key, Result result) = Read(keyFile);
 
         using (Assert.EnterMultipleScope())
         {
@@ -715,7 +715,7 @@ public class KeyStoreTests
         }
     }
 
-    private static FileKeyStore CreateStore(IKeyStoreConfig config, ICryptoRandom random = null) =>
+    private static FileKeyStore CreateStore(IKeyStoreConfig config, ICryptoRandom? random = null) =>
         new(config, new EthereumJsonSerializer(), new AesEncrypter(config, LimboLogs.Instance), random ?? new CryptoRandom(), LimboLogs.Instance, new PrivateKeyStoreIOSettingsProvider(config));
 
     /// <summary>Returns <see cref="VectorSalt"/> and then <see cref="VectorIv"/>, the order in which a key file is written.</summary>
@@ -733,18 +733,18 @@ public class KeyStoreTests
         Result result = store.StoreKey(key, VectorPassword.Secure());
         Assert.That(result.ResultType, Is.EqualTo(ResultType.Success), result.Error);
 
-        (PrivateKey restored, Result readResult) = store.GetKey(key.Address, VectorPassword.Secure());
+        (PrivateKey? restored, Result readResult) = store.GetKey(key.Address, VectorPassword.Secure());
         using (Assert.EnterMultipleScope())
         {
             Assert.That(readResult.ResultType, Is.EqualTo(ResultType.Success), readResult.Error);
             Assert.That(restored?.KeyBytes, Is.EqualTo(key.KeyBytes));
         }
 
-        return store.GetKeyData(key.Address).KeyData;
+        return store.GetKeyData(key.Address).KeyData!;
     }
 
     /// <summary>Reads the vector key from <paramref name="keyFile"/> with write settings that new key files cannot use.</summary>
-    private static (PrivateKey Key, Result Result) Read(KeyStoreItem keyFile)
+    private static (PrivateKey? Key, Result Result) Read(KeyStoreItem keyFile)
     {
         using TempPath directory = TempPath.GetTempDirectory();
         FileKeyStore store = CreateStore(new KeyStoreConfig { KeyStoreDirectory = directory.Path, Kdf = "pbkdf2", Cipher = "aes-256-gcm", KdfparamsDklen = 64, KdfparamsSaltLen = 8 });
@@ -753,7 +753,7 @@ public class KeyStoreTests
         return store.GetKey(address, VectorPassword.Secure());
     }
 
-    private static KeyStoreItem Parse(string json) => new EthereumJsonSerializer().Deserialize<KeyStoreItem>(json);
+    private static KeyStoreItem Parse(string json) => new EthereumJsonSerializer().Deserialize<KeyStoreItem>(json)!;
 
     private static KeyStoreItem PinnedScryptKeyFile(int n, int r, int p, string derivedKey) => BuildKeyFile(
         "scrypt", new KdfParams { N = n, R = r, P = p, DkLen = 32, Salt = VectorSalt }, Bytes.FromHexString(derivedKey));
@@ -764,7 +764,7 @@ public class KeyStoreTests
     /// </summary>
     private static KeyStoreItem BuildKeyFile(string kdf, KdfParams kdfParams, byte[] derivedKey, bool definitionMac = false)
     {
-        byte[] cipherText = new AesEncrypter(new KeyStoreConfig(), LimboLogs.Instance).Encrypt(Bytes.FromHexString(VectorKey), derivedKey[..16], Bytes.FromHexString(VectorIv), "aes-128-ctr");
+        byte[] cipherText = new AesEncrypter(new KeyStoreConfig(), LimboLogs.Instance).Encrypt(Bytes.FromHexString(VectorKey), derivedKey[..16], Bytes.FromHexString(VectorIv), "aes-128-ctr")!;
         byte[] macBody = [.. definitionMac ? derivedKey[16..32] : derivedKey[^16..], .. cipherText];
         return new KeyStoreItem
         {

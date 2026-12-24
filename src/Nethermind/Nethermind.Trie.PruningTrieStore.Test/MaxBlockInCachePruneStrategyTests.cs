@@ -10,8 +10,8 @@ namespace Nethermind.Trie.PruningTrieStore.Test
     [FixtureLifeCycle(LifeCycle.InstancePerTestCase)]
     public class MaxBlockInCachePruneStrategyTests
     {
-        private IPruningStrategy _baseStrategy;
-        private MaxBlockInCachePruneStrategy _strategy;
+        private IPruningStrategy _baseStrategy = null!;
+        private MaxBlockInCachePruneStrategy _strategy = null!;
         private const ulong MaxBlockFromPersisted = 10;
         private const ulong PruneBoundary = 32;
 

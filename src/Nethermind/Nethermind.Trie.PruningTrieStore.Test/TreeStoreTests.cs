@@ -689,7 +689,7 @@ namespace Nethermind.Trie.PruningTrieStore.Test
             storage1.ResolveKey(NullTrieNodeResolver.Instance, ref emptyPath);
 
             TrieNode a = new(NodeType.Leaf);
-            Account account = new(1, 1, storage1.Keccak, Keccak.OfAnEmptyString);
+            Account account = new(1, 1, storage1.Keccak!, Keccak.OfAnEmptyString);
             a.Value = Rlp.Encode(account);
             a.Key = Nibbles.BytesToNibbleBytes(TestItem.KeccakA.BytesToArray());
             a.ResolveKey(NullTrieNodeResolver.Instance, ref emptyPath);
@@ -747,7 +747,7 @@ namespace Nethermind.Trie.PruningTrieStore.Test
             storage1.ResolveKey(NullTrieNodeResolver.Instance, ref emptyPath);
 
             TrieNode a = new(NodeType.Leaf);
-            Account account = new(1, 1, storage1.Keccak, Keccak.OfAnEmptyString);
+            Account account = new(1, 1, storage1.Keccak!, Keccak.OfAnEmptyString);
             a.Value = Rlp.Encode(account);
             a.Key = Bytes.FromHexString("abc");
             a.ResolveKey(NullTrieNodeResolver.Instance, ref emptyPath);
@@ -811,7 +811,7 @@ namespace Nethermind.Trie.PruningTrieStore.Test
             storage1.ResolveKey(NullTrieNodeResolver.Instance, ref emptyPath);
 
             TrieNode a = new(NodeType.Leaf);
-            Account account = new(1, 1, storage1.Keccak, Keccak.OfAnEmptyString);
+            Account account = new(1, 1, storage1.Keccak!, Keccak.OfAnEmptyString);
             a.Value = Rlp.Encode(account);
             a.Key = storage1Nib[1..];
             a.ResolveKey(NullTrieNodeResolver.Instance, ref emptyPath);
@@ -820,7 +820,7 @@ namespace Nethermind.Trie.PruningTrieStore.Test
             storage2.ResolveKey(NullTrieNodeResolver.Instance, ref emptyPath);
 
             TrieNode b = new(NodeType.Leaf);
-            Account accountB = new(2, 1, storage2.Keccak, Keccak.OfAnEmptyString);
+            Account accountB = new(2, 1, storage2.Keccak!, Keccak.OfAnEmptyString);
             b.Value = Rlp.Encode(accountB);
             b.Key = storage2Nib[1..];
             b.ResolveKey(NullTrieNodeResolver.Instance, ref emptyPath);
@@ -920,7 +920,7 @@ namespace Nethermind.Trie.PruningTrieStore.Test
                 {
                     try
                     {
-                        Hash256? childHash = trieStore.FindCachedOrUnknown(TreePath.Empty, trieNode.Keccak).GetChildHash(i % 16);
+                        Hash256? childHash = trieStore.FindCachedOrUnknown(TreePath.Empty, trieNode.Keccak!).GetChildHash(i % 16);
                         if (!TestItem.Keccaks[i % 16].Equals(childHash))
                         {
                             throw new AssertionException(i.ToString());
@@ -971,10 +971,10 @@ namespace Nethermind.Trie.PruningTrieStore.Test
                 committer.CommitNode(ref emptyPath, node);
             }
 
-            TrieNode originalNode = trieStore.FindCachedOrUnknown(TreePath.Empty, node.Keccak);
+            TrieNode originalNode = trieStore.FindCachedOrUnknown(TreePath.Empty, node.Keccak!);
 
             IReadOnlyTrieStore readOnlyTrieStore = fullTrieStore.AsReadOnly();
-            TrieNode readOnlyNode = readOnlyTrieStore.FindCachedOrUnknown(null, TreePath.Empty, node.Keccak);
+            TrieNode readOnlyNode = readOnlyTrieStore.FindCachedOrUnknown(null, TreePath.Empty, node.Keccak!);
 
             Assert.That(readOnlyNode, Is.Not.EqualTo(originalNode));
             using (Assert.EnterMultipleScope())
@@ -1661,7 +1661,7 @@ namespace Nethermind.Trie.PruningTrieStore.Test
                 ptree.Commit();
             }
 
-            Hash256 persistedRootHash = null;
+            Hash256? persistedRootHash = null;
             int persistedBlockNumber = 5;
 
             for (int i = 0; i < 10; i++)
@@ -1753,7 +1753,7 @@ namespace Nethermind.Trie.PruningTrieStore.Test
             fullTrieStore.PrunePersistedNodes();
 
             TrieStatsCollector collector = new(new MemDb(), SimpleConsoleLogManager.Instance, expectAccounts: false);
-            ptree.Accept(new NodeRecordVisitorAdapter<TrieStatsCollector.Context>(collector), rootHash: persistedRootHash);
+            ptree.Accept(new NodeRecordVisitorAdapter<TrieStatsCollector.Context>(collector), rootHash: persistedRootHash!);
             Assert.That(collector.Stats.MissingNodes, Is.EqualTo(0));
         }
 

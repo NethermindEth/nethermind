@@ -87,6 +87,19 @@ public static class PayloadConverter
         };
     }
 
+    /// <summary>
+    /// <c>compute_execution_block_hash</c> (gloas/p2p-interface.md): the hash of the execution block header that the envelope's payload, parent
+    /// beacon block root and execution requests describe, the same header the engine hashes on <c>engine_newPayloadV5</c>.
+    /// </summary>
+    /// <returns>The block hash, or <c>null</c> when the withdrawals cannot form a block.</returns>
+    public static Hash256? ComputeExecutionBlockHash(ExecutionPayloadEnvelope envelope)
+    {
+        ExecutionPayloadV4 payload = ToExecutionPayloadV4(envelope.Payload!);
+        payload.ParentBeaconBlockRoot = envelope.ParentBeaconBlockRoot;
+        payload.ExecutionRequests = ToExecutionRequestsList(envelope.ExecutionRequests);
+        return payload.CalculateHashWithoutDecoding();
+    }
+
     private static Core.Withdrawal[] ToCoreWithdrawals(SszWithdrawal[]? withdrawals)
     {
         withdrawals ??= [];

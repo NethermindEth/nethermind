@@ -98,7 +98,7 @@ public class LightTxDecoderTests
     {
         // [0] is a keyed domain, not the account nonce, so it must survive as itself rather than collapse to an absent field.
         // [] selects the account nonce under EIP-8250, where an absent set is the refused legacy shape.
-        UInt256[][] nonceKeySets = [null, [], [UInt256.Zero], [0xbeef], [1, UInt256.MaxValue], FullWidthKeys()];
+        UInt256[][] nonceKeySets = [null!, [], [UInt256.Zero], [0xbeef], [1, UInt256.MaxValue], FullWidthKeys()];
         foreach (ulong? deadline in (ulong?[])[null, 0ul, 1_000ul])
         {
             foreach (UInt256[] nonceKeys in nonceKeySets)
@@ -134,10 +134,10 @@ public class LightTxDecoderTests
         lightBlobTxs.Set(UnreadableRecordKey, EncodeWithBlobFieldsLast(BlobCarryingTx(type, deadline)));
         lightBlobTxs.Set(ReadableRecordKey, LightTxDecoder.Encode(readable));
 
-        List<MempoolTransaction> loaded = null;
+        List<MempoolTransaction>? loaded = null;
         Assert.That(() => loaded = [.. new BlobTxStorage(database).GetAll()], Throws.Nothing);
         Assert.That(loaded, Has.Count.EqualTo(1));
-        Assert.That(loaded[0].Hash, Is.EqualTo(readable.Hash));
+        Assert.That(loaded![0].Hash, Is.EqualTo(readable.Hash));
     }
 
     // A record layout change leaves every record unreadable at once, so the skips have to collapse into one line
@@ -197,10 +197,10 @@ public class LightTxDecoderTests
 
         lightBlobTxs.Set([(byte)corrupt.Length], LightTxDecoder.Encode(readable));
 
-        List<MempoolTransaction> loaded = null;
+        List<MempoolTransaction>? loaded = null;
         Assert.That(() => loaded = [.. new BlobTxStorage(database).GetAll()], Throws.Nothing);
         Assert.That(loaded, Has.Count.EqualTo(1));
-        Assert.That(loaded[0].Hash, Is.EqualTo(readable.Hash));
+        Assert.That(loaded![0].Hash, Is.EqualTo(readable.Hash));
     }
 
     private static readonly byte[] UnreadableRecordKey = [0];
@@ -257,7 +257,7 @@ public class LightTxDecoderTests
     public void Round_trip_carries_the_nonce_keys_and_the_payer_in_one_group(bool withKeys, bool withPayer)
     {
         // Two keys, each 20 bytes wide: the shape that is byte-identical to an address plus a scalar.
-        UInt256[] keys = withKeys ? [UInt256.One << 152, (UInt256.One << 152) + 1] : null;
+        UInt256[]? keys = withKeys ? [UInt256.One << 152, (UInt256.One << 152) + 1] : null;
         MempoolTransaction tx = BlobCarryingTx(TxType.FrameTx, nonceKeys: keys);
         if (withPayer)
         {
@@ -347,7 +347,7 @@ public class LightTxDecoderTests
     public void Round_trip_carries_the_paymaster(bool withPayer, bool withKeys)
     {
         // Two keys, each 20 bytes wide: the shape byte-identical to an address plus a scalar.
-        UInt256[] keys = withKeys ? [UInt256.One << 152, (UInt256.One << 152) + 1] : null;
+        UInt256[]? keys = withKeys ? [UInt256.One << 152, (UInt256.One << 152) + 1] : null;
         MempoolTransaction tx = BlobCarryingTx(TxType.FrameTx, nonceKeys: keys, paymaster: TestItem.AddressC);
         if (withPayer)
         {
@@ -520,7 +520,7 @@ public class LightTxDecoderTests
     [Test]
     public void A_paymaster_grows_a_frame_record_by_the_address()
     {
-        static LightTransaction Record(Address paymaster) => new(
+        static LightTransaction Record(Address? paymaster) => new(
             TestItem.AddressA, nonce: 7, TestItem.KeccakA, value: 5, gasLimit: 1_000_000,
             gasPrice: 1, maxFeePerGas: 2, maxFeePerBlobGas: 3, [new byte[32]], size: 100,
             ProofVersion.V1, BlobCellMask.Full, sparseBlobNetworkSize: 100, TxType.FrameTx, paymaster: paymaster);
@@ -585,7 +585,7 @@ public class LightTxDecoderTests
         return record;
     }
 
-    private static MempoolTransaction BlobCarryingTx(TxType type, ulong? deadline = null, UInt256[] nonceKeys = null, Address paymaster = null)
+    private static MempoolTransaction BlobCarryingTx(TxType type, ulong? deadline = null, UInt256[]? nonceKeys = null, Address? paymaster = null)
     {
         byte[][] versionedHashes = [new byte[32]];
         Transaction tx = new()

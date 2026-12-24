@@ -18,7 +18,7 @@ public class MetaTests : FixtureCaseMetaTests
     public void All_categories_are_tested() =>
         TestDirectoryHelper.AssertAllCategoriesTested(GetType(),
             Directory.GetFiles(AppDomain.CurrentDomain.BaseDirectory)
-                .Select(Path.GetFileNameWithoutExtension)
+                .Select(static f => Path.GetFileNameWithoutExtension(f)!)
                 .Where(f => f.StartsWith("difficulty") && !f.StartsWith("difficultyRopsten")),
             ExpectedTypeName);
 
