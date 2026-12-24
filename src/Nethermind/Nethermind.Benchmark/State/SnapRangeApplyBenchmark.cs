@@ -111,10 +111,10 @@ public class SnapRangeApplyBenchmark
             ValueHash256[] paths;
             if (storage)
             {
-                (IOwnedReadOnlyList<IOwnedReadOnlyList<PathWithStorageSlot>> slots, IByteArrayList proofs) =
+                (IOwnedReadOnlyList<IOwnedReadOnlyList<PathWithStorageSlot>> slots, IByteArrayList? proofs) =
                     server.GetStorageRanges(stateRoot, [owner], start, ValueKeccak.MaxValue, rangeBytes, CancellationToken.None);
                 PathWithStorageSlot[] entries = slots.Count == 0 ? [] : [.. slots[0]];
-                proof = Copy(proofs);
+                proof = Copy(proofs!);
                 paths = [.. entries.Select(static entry => entry.Path)];
                 slots.DisposeRecursive();
                 proofs?.Dispose();

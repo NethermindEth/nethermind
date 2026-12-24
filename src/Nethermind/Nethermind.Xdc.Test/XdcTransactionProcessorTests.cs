@@ -25,11 +25,11 @@ namespace Nethermind.Xdc.Test;
 
 internal class XdcTransactionProcessorTests
 {
-    private IXdcReleaseSpec _spec;
-    private ISpecProvider _specProvider;
+    private IXdcReleaseSpec _spec = null!;
+    private ISpecProvider _specProvider = null!;
     private IWorldState? _stateProvider;
-    private IDisposable _worldStateCloser;
-    private IMasternodeVotingContract _masternodeVotingContract;
+    private IDisposable _worldStateCloser = null!;
+    private IMasternodeVotingContract _masternodeVotingContract = null!;
     private TestXdcTransactionProcessor? _transactionProcessor;
 
     private static readonly UInt256 AccountBalance = 1.Ether;
@@ -69,6 +69,75 @@ internal class XdcTransactionProcessorTests
     [Test]
     public void ContainsBlacklistedAddressError_does_not_alias_a_core_error() =>
         Assert.That(Enum.IsDefined(XdcTransactionResult.ContainsBlacklistedAddressError), Is.False);
+
+    [Test]
+    public void Restored_call_skips_the_owner_lookup_when_fees_are_unobserved()
+    {
+        XdcReleaseSpec spec = new()
+        {
+            IsTipTrc21FeeEnabled = true,
+            BlockSignerContract = TestItem.AddressB,
+            RandomizeSMCBinary = TestItem.AddressC,
+            BlackListedAddresses = [],
+            V2Configs = [new()]
+        };
+        _specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(spec);
+        XdcBlockHeader header = Build.A.XdcBlockHeader().WithNumber(1).WithBaseFee(0).TestObject;
+        header.Beneficiary = TestItem.AddressB;
+        _transactionProcessor!.SetBlockExecutionContext(header);
+        Transaction tx = Build.A.Transaction.WithSenderAddress(TestItem.AddressA).WithTo(TestItem.AddressA)
+            .WithNonce(0).WithGasPrice(10).WithGasLimit(100000).WithValue(0).TestObject;
+
+        TransactionResult result = _transactionProcessor.CallAndRestore(tx, NullTxTracer.Instance);
+
+        Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+        _masternodeVotingContract.DidNotReceive().GetCandidateOwner(Arg.Any<IWorldState>(), Arg.Any<Address>());
+    }
+
+    [Test]
+    public void Execute_CoinbaseOwnerDestroyedByTheTransaction_IsPaidOnlyWhenTheTransactionFails([Values] bool reverted)
+    {
+        Address beneficiary = TestItem.AddressB;
+        Address owner = TestItem.AddressD;
+        Address caller = TestItem.AddressE;
+        XdcReleaseSpec spec = UseRealSpec(new XdcReleaseSpec { IsTipTrc21FeeEnabled = true, IsEip140Enabled = true });
+
+        // The owner destroys itself; the caller calls it and then reverts, which fails the transaction and undoes
+        // the self-destruct.
+        byte[] ownerCode = Prepare.EvmCode.PushData(TestItem.AddressF).Op(Instruction.SELFDESTRUCT).Done;
+        byte[] callerCode = Prepare.EvmCode.Call(owner, 50_000).Revert(0, 0).Done;
+        _stateProvider!.CreateAccount(owner, UInt256.Zero);
+        _stateProvider.InsertCode(owner, Keccak.Compute(ownerCode), ownerCode, spec);
+        _stateProvider.CreateAccount(caller, UInt256.Zero);
+        _stateProvider.InsertCode(caller, Keccak.Compute(callerCode), callerCode, spec);
+        _stateProvider.Commit(spec);
+        _masternodeVotingContract.GetCandidateOwner(Arg.Any<IWorldState>(), beneficiary).Returns(owner);
+
+        Transaction tx = Build.A.Transaction
+            .WithTo(reverted ? caller : owner)
+            .WithGasPrice(1)
+            .WithGasLimit(100_000)
+            .WithSenderAddress(TestItem.AddressA)
+            .TestObject;
+        XdcBlockHeader header = (XdcBlockHeader)Build.A.XdcBlockHeader().WithNumber(1).WithGasLimit(30_000_000).TestObject;
+        header.Beneficiary = beneficiary;
+        _transactionProcessor!.SetBlockExecutionContext(header);
+        UInt256 senderBalance = _stateProvider.GetBalance(TestItem.AddressA);
+        // Action tracing reports the self-destruct, which shows the owner ran and destroyed itself in both cases.
+        ITxTracer tracer = Substitute.For<ITxTracer>();
+        tracer.IsTracingActions.Returns(true);
+
+        TransactionResult result = _transactionProcessor.Execute(tx, tracer);
+
+        UInt256 fee = senderBalance - _stateProvider.GetBalance(TestItem.AddressA);
+        tracer.Received(1).ReportSelfDestruct(owner, Arg.Any<UInt256>(), TestItem.AddressF);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+            Assert.That(fee, Is.GreaterThan(UInt256.Zero));
+            Assert.That(_stateProvider.GetBalance(owner), Is.EqualTo(reverted ? fee : UInt256.Zero));
+        }
+    }
 
     [TestCase(false, false)]
     [TestCase(true, false)]
@@ -132,6 +201,49 @@ internal class XdcTransactionProcessorTests
                 Assert.That(ownerReceivedFees, Is.EqualTo(UInt256.Zero));
             }
         }
+    }
+
+    [TestCase(false, 14, 14, 0, TestName = "Before the burn the owner receives the whole fee")]
+    [TestCase(true, 14, 9, 5, TestName = "With the burn the owner receives only the tip")]
+    [TestCase(true, 5, 0, 5, TestName = "With the burn a zero tip leaves the owner untouched")]
+    [TestCase(true, 0, 0, 0, TestName = "With the burn an unpriced simulated call pays and burns nothing")]
+    [TestCase(true, 14, 0, 5, false, TestName = "With the burn and no owner the base fee is still reported as burned")]
+    public void Execute_BaseFeeBurn_SplitsTheFeeBetweenOwnerAndBurn(bool burn, int gasPrice, int ownerPerGas, int burnedPerGas, bool hasOwner = true)
+    {
+        const int baseFee = 5;
+        const ulong spentGas = 21_000;
+        Address beneficiary = TestItem.AddressB;
+        Address owner = TestItem.AddressD;
+        // EIP-158 is off, so a zero credit would leave the owner behind as an empty account.
+        UseRealSpec(new XdcReleaseSpec { IsTipTrc21FeeEnabled = true, IsTipBaseFeeBurnEnabled = burn, IsEip1559Enabled = true });
+        _masternodeVotingContract.GetCandidateOwner(Arg.Any<IWorldState>(), beneficiary).Returns(hasOwner ? owner : Address.Zero);
+
+        Transaction tx = Build.A.Transaction
+            .WithTo(TestItem.AddressE)
+            .WithGasPrice((UInt256)gasPrice)
+            .WithGasLimit(spentGas)
+            .WithSenderAddress(TestItem.AddressA)
+            .TestObject;
+        XdcBlockHeader header = (XdcBlockHeader)Build.A.XdcBlockHeader()
+            .WithNumber(1).WithBaseFee(baseFee).WithGasLimit(30_000_000).TestObject;
+        header.Beneficiary = beneficiary;
+        _transactionProcessor!.SetBlockExecutionContext(header);
+        ITxTracer tracer = Substitute.For<ITxTracer>();
+        tracer.IsTracingFees.Returns(true);
+
+        TransactionResult result = _transactionProcessor.Process(tx, tracer,
+            gasPrice == 0 ? ExecutionOptions.SkipValidationAndCommit : ExecutionOptions.Commit);
+
+        UInt256 ownerFee = (UInt256)ownerPerGas * spentGas;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(TransactionResult.Ok));
+            Assert.That(_stateProvider!.GetBalance(owner), Is.EqualTo(ownerFee));
+            Assert.That(_stateProvider.AccountExists(owner), Is.EqualTo(ownerPerGas > 0));
+            Assert.That(_stateProvider.GetBalance(Address.Zero), Is.EqualTo(UInt256.Zero));
+            Assert.That(_stateProvider.GetBalance(beneficiary), Is.EqualTo(UInt256.Zero));
+        }
+        tracer.Received(1).ReportFees(ownerFee, (UInt256)burnedPerGas * spentGas);
     }
 
     // A randomize transaction reaches PayFees and must pay nobody; a sign transaction is routed to

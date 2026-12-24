@@ -254,12 +254,26 @@ public sealed class SnapshotBundle : IDisposable
     /// <summary>The in-memory snapshot of this bundle's state: its newest own snapshot, otherwise its read-only bundle's.</summary>
     internal Snapshot? StateSnapshot => _snapshots.Count > 0 ? _snapshots[^1] : _readOnlySnapshotBundle.StateSnapshot;
 
+    /// <summary>The root of a trie at this bundle's state, for block processing to read and update.</summary>
+    /// <remarks>Opens the trie at the record of this bundle's chain, see <see cref="ReadOnlySnapshotBundle.TryGetTrieRoot"/>. Reads the bundle's snapshots, so only for the owner thread.</remarks>
+    /// <param name="address">The storage trie's address hash, or null for the state trie.</param>
+    internal (ValueHash256 Hash, ulong Pointer) ResolveRoot(Hash256? address, in ValueHash256 rootHash)
+    {
+        GuardDispose();
+        INodeRecordBuffer buffer = _cacheableNodeRecordBuffer!;
+        return rootHash != ValueKeccak.EmptyTreeHash
+               && _readOnlySnapshotBundle.TryGetTrieRoot(address, _snapshots, out ulong pointer)
+               && buffer.TryLocate(pointer, out NodeRecord record) && record.Hash == rootHash
+            ? (rootHash, pointer)
+            : buffer.ResolveRoot(address, rootHash);
+    }
+
     /// <summary>Runs a tree visitor over the trie at <paramref name="rootHash"/> by following trie node buffer record pointers.</summary>
     internal void RunTreeVisitor<TCtx>(INodeRecordVisitor<TCtx> visitor, Hash256 rootHash, VisitingOptions options, VisitingStats? diagnostics)
         where TCtx : struct, INodeContext<TCtx>
     {
         GuardDispose();
-        new NodeRecordBufferVisitor<TCtx>(_readOnlySnapshotBundle, StateSnapshot, visitor, options, diagnostics).Accept(rootHash, null);
+        new NodeRecordBufferVisitor<TCtx>(_readOnlySnapshotBundle, _snapshots, visitor, options, diagnostics).Accept(rootHash, null);
     }
 
     /// <summary>Makes the final state trie readable from this bundle.</summary>

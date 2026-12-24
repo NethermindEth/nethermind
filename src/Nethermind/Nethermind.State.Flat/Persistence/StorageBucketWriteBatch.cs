@@ -54,6 +54,10 @@ internal sealed class StorageBucketWriteBatch(IPersistence.IWriteBatch inner, Ba
         inner.SetStorageTrieNode(address, path, rlp);
     }
 
+    public void DeleteStateTrieNode(in TreePath path) => inner.DeleteStateTrieNode(path);
+
+    public void DeleteStorageTrieNode(in ValueHash256 address, in TreePath path) => inner.DeleteStorageTrieNode(address, path);
+
     public void SetStorageRawEncoded(in ValueHash256 addrHash, in ValueHash256 slotHash, scoped ReadOnlySpan<byte> rlpValue)
     {
         _disabled = true;

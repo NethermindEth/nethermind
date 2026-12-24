@@ -414,8 +414,8 @@ public class StorageTrieBucketsTests
         PathWithStorageSlot[] entries = [.. Enumerable.Range(0, slots)
             .Select(slot => new PathWithStorageSlot(SlotKey(slot), Rlp.Encode(slot == paddedSlot ? PaddedValue(slot) : SlotValue(slot))))
             .OrderBy(static entry => entry.Path)];
-        using FlatSnapStorageTree tree = new(persistence.CreateReader(ReaderFlags.Sync), SyncBatch(persistence), Contract.ToCommitment(),
-            enableDoubleWriteCheck: false, enableNodeDoubleWriteCheck: false, BucketSize);
+        using FlatSnapStorageTree tree = new(persistence.CreateReader(ReaderFlags.Sync), persistence.CreateAtomicWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL),
+            Contract.ToCommitment(), enableDoubleWriteCheck: false, enableNodeDoubleWriteCheck: false, LimboLogs.Instance, BucketSize);
         tree.BulkSetAndUpdateRootHash(entries);
         Assert.That(tree.Commit(ValueKeccak.Zero, ValueKeccak.MaxValue), Is.True);
     }

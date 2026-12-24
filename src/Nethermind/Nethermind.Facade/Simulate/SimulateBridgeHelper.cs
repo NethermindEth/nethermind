@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Nethermind.Blockchain;
+using Nethermind.Blockchain.Tracing.ParityStyle;
 using Nethermind.Config;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core;
@@ -88,6 +89,11 @@ public class SimulateBridgeHelper(IBlocksConfig blocksConfig, ISpecProvider spec
             if (blockTree is not null) parent = GetParent(parent, blockTree);
             Simulate(parent, payload, tracer, env, list, gasCapLimit, cancellationToken, blockTree, blockFinalized);
         }
+        catch (TraceDataLimitExceededException exception)
+        {
+            DisposeAbandonedTraces(tracer, list, exception);
+            throw;
+        }
         catch (Exception exception) when (propagateException?.Invoke(exception) != true)
         {
             result.Error = exception.Message;
@@ -107,6 +113,33 @@ public class SimulateBridgeHelper(IBlocksConfig blocksConfig, ISpecProvider spec
         }
 
         return result;
+    }
+
+    private static void DisposeAbandonedTraces<TTrace>(IBlockTracer<TTrace> tracer, List<SimulateBlockResult<TTrace>> blocks, Exception failure)
+    {
+        // Until the next block starts, its predecessor is also still present in the tracer's result list.
+        HashSet<IDisposable> disposed = [with(ReferenceEqualityComparer.Instance)];
+        try
+        {
+            DisposeTraces(tracer.BuildResult());
+        }
+        catch (Exception cleanupFailure)
+        {
+            failure.Data[nameof(DisposeAbandonedTraces)] ??= cleanupFailure;
+        }
+
+        foreach (SimulateBlockResult<TTrace> block in blocks)
+        {
+            DisposeTraces(block.Traces ?? block.Calls);
+        }
+
+        void DisposeTraces(IReadOnlyCollection<TTrace> results)
+        {
+            foreach (TTrace trace in results)
+            {
+                if (trace is IDisposable resource && disposed.Add(resource)) resource.Dispose();
+            }
+        }
     }
 
     private void Simulate<TTrace>(BlockHeader parent,

@@ -246,7 +246,7 @@ public class ExecutionPayload : IExecutionPayloadParams, IExecutionPayloadFactor
     /// <summary>Calculates the block hash from the payload fields without decoding the transactions or the block access list.</summary>
     /// <returns>The block hash, or <c>null</c> when the withdrawals cannot form a block.</returns>
     /// <remarks>Hashes the encoded transactions and the encoded block access list, so a rejection path does no decoding.</remarks>
-    internal Hash256? CalculateHashWithoutDecoding()
+    public Hash256? CalculateHashWithoutDecoding()
     {
         if (PayloadAttributes.GetWithdrawalsCountError(Withdrawals) is not null) return null;
 

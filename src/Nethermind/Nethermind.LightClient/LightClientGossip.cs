@@ -253,8 +253,7 @@ internal sealed class LightClientGossip(BeaconChainSpec spec, ILogManager logs, 
     internal bool IsDue(ulong signatureSlot)
     {
         ulong slotMs = spec.SecondsPerSlot * 1000;
-        ulong basisPoints = spec.GetFork(signatureSlot).SyncMessageDueBps;
-        ulong delay = slotMs * basisPoints / Presets.BasisPoints;
+        ulong delay = spec.GetSlotComponentMilliseconds(spec.GetFork(signatureSlot).SyncMessageDueBps);
         long now = _time.GetUtcNow().ToUnixTimeMilliseconds();
         if (now < 0) return false;
         ulong toleratedNow = (ulong)now + (ulong)GossipRouter.MaximumGossipClockDisparityMs;

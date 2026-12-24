@@ -16,10 +16,10 @@ namespace Nethermind.Db.Test.Rpc
     [FixtureLifeCycle(LifeCycle.InstancePerTestCase)]
     public class RpcDbTests
     {
-        private IJsonSerializer _jsonSerializer;
-        private IJsonRpcClient _jsonRpcClient;
-        private IDb _recordDb;
-        private RpcDb _rpcDb;
+        private IJsonSerializer _jsonSerializer = null!;
+        private IJsonRpcClient _jsonRpcClient = null!;
+        private IDb _recordDb = null!;
+        private RpcDb _rpcDb = null!;
 
         [SetUp]
         public void SetUp()

@@ -331,7 +331,7 @@ public class SnapProofTests
             Proofs = new ByteArrayListAdapter(new ArrayPoolList<byte[]>(proof)),
         };
 
-        using (MemDb db = new())
+        using (SnapshotableMemDb db = new())
         {
             PatriciaSnapTrieFactory factory = new(new NodeStorage(db), NullDb.Instance, NullLogManager.Instance);
             Assert.That(SnapProviderHelper.ReconstructStorageProofNodes(factory, new(ValueKeccak.Compute(Address.Bytes), account.ToStruct()),

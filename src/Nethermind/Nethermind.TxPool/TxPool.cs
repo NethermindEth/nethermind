@@ -190,6 +190,8 @@ namespace Nethermind.TxPool
         private int _poolMutations;
 #endif
 
+        internal Func<ProofVersion, IBlobProofsManager> ProofsManager { get; init; } = IBlobProofsManager.For;
+
         /// <summary>
         /// This class stores all known pending transactions that can be used for block production
         /// (by miners or validators) or simply informing other nodes about known pending transactions (broadcasting).
@@ -209,6 +211,26 @@ namespace Nethermind.TxPool
         /// <param name="frameTxPrefixSimulator">Optional EIP-8141 opaque-prefix simulator; unwired on chains without frame transactions.</param>
         /// <param name="stateHeaderProvider">Optional source of the finalized block number, used to prune the locations of included blobs; without it they are bounded by reorg depth alone.</param>
         public TxPool(IEthereumEcdsa ecdsa,
+            IBlobTxStorage blobTxStorage,
+            IChainHeadInfoProvider chainHeadInfoProvider,
+            ITxPoolConfig txPoolConfig,
+            ITxValidator validator,
+            [KeyFilter(ITxValidator.SpecChangeTxValidatorKey)] ITxValidator specChangeTxValidator,
+            ILogManager? logManager,
+            IComparer<MempoolTransaction> comparer,
+            FrameTxWidthLedger frameTxWidthLedger,
+            ITxGossipPolicy? transactionsGossipPolicy = null,
+            IIncomingTxFilter[]? incomingTxFilters = null,
+            bool thereIsPriorityContract = false,
+            IFrameTxPrefixSimulator? frameTxPrefixSimulator = null,
+            IStateHeaderProvider? stateHeaderProvider = null)
+            : this(TimeProvider.System, ecdsa, blobTxStorage, chainHeadInfoProvider, txPoolConfig, validator,
+                specChangeTxValidator, logManager, comparer, frameTxWidthLedger, transactionsGossipPolicy,
+                incomingTxFilters, thereIsPriorityContract, frameTxPrefixSimulator, stateHeaderProvider)
+        {
+        }
+
+        internal TxPool(TimeProvider retryTimeProvider, IEthereumEcdsa ecdsa,
             IBlobTxStorage blobTxStorage,
             IChainHeadInfoProvider chainHeadInfoProvider,
             ITxPoolConfig txPoolConfig,
@@ -259,7 +281,7 @@ namespace Nethermind.TxPool
             _cts = new();
             _retryCache = new RetryCache<PooledTransactionRequestMessage, ValueHash256>(
                 logManager,
-                TimeProvider.System,
+                retryTimeProvider,
                 requestingCacheSize: MemoryAllowance.TxHashCacheSize / 10,
                 token: _cts.Token,
                 overflowRequestLimit: RetryCache<PooledTransactionRequestMessage, ValueHash256>.DefaultOverflowRequestLimit);
@@ -1791,6 +1813,7 @@ namespace Nethermind.TxPool
         {
             if (_broadcaster.AddPeer(peer))
             {
+                _retryCache.OnPeerConnected();
                 if (_logger.IsTrace) _logger.Trace($"Added a peer to TX pool: {peer}");
 
                 // Announce txs to newly connected peer only if we are synced. If chain head of the peer is higher by
@@ -1815,14 +1838,18 @@ namespace Nethermind.TxPool
         {
             if (_broadcaster.RemovePeer(nodeId))
             {
+                _retryCache.OnPeerDisconnected();
                 if (_logger.IsTrace) _logger.Trace($"Removed a peer from TX pool: {nodeId}");
             }
         }
 
         public void RemovePeer(ITxPoolPeer peer)
         {
-            if (_broadcaster.RemovePeer(peer) && _logger.IsTrace)
-                _logger.Trace($"Removed a peer from TX pool: {peer.Id}");
+            if (_broadcaster.RemovePeer(peer))
+            {
+                _retryCache.OnPeerDisconnected();
+                if (_logger.IsTrace) _logger.Trace($"Removed a peer from TX pool: {peer.Id}");
+            }
         }
 
         public bool SupportsBlobs { get; }
@@ -1864,6 +1891,8 @@ namespace Nethermind.TxPool
             }
         }
 
+        internal RetryCache<PooledTransactionRequestMessage, ValueHash256> RetryCache => _retryCache;
+
         public AcceptTxResult SubmitTx(MempoolTransaction tx, TxHandlingOptions handlingOptions)
             => SubmitTx(tx, handlingOptions, ownsTransaction: false, peer: null, out _);
 
@@ -1876,6 +1905,24 @@ namespace Nethermind.TxPool
                 return ((ITxPool)this).SubmitTx(tx, TxHandlingOptions.None);
             }
             return SubmitTx(tx, TxHandlingOptions.None, ownsTransaction: true, peer, out canRecycle);
+        }
+
+        void IRecyclableTxPool.CaptureRequestTokens(ReadOnlySpan<ValueHash256> hashes,
+            IMessageHandler<PooledTransactionRequestMessage> sender, Span<RetryRequestToken<ValueHash256>> tokens)
+            => _retryCache.CaptureRequestTokens(hashes, sender, tokens);
+
+        void IRecyclableTxPool.CompleteRequest(RetryRequestConfirmation? confirmation, bool sent)
+            => _retryCache.CompleteRequest(confirmation, sent);
+
+        AcceptTxResult IRecyclableTxPool.SubmitOwnedRequestedTx(MempoolTransaction tx,
+            IMessageHandler<PooledTransactionRequestMessage> sender, in RetryRequestToken<ValueHash256> token,
+            out bool canRecycle)
+        {
+            object? progress = tx.Hash is not null && FrameTxHash.GetFullHash(tx.Transaction).ValueHash256.Equals(token.ResourceId)
+                ? _retryCache.CaptureUsefulProgress(sender, token) : null;
+            AcceptTxResult result = ((IRecyclableTxPool)this).SubmitOwnedTx(tx, sender, out canRecycle);
+            if (result == AcceptTxResult.Accepted) _retryCache.RecordUsefulProgress(progress, token);
+            return result;
         }
 
         bool IRecyclableTxPool.TrySubmitKnown(in ValueHash256 hash)
@@ -1937,23 +1984,6 @@ namespace Nethermind.TxPool
                 TraceTx(tx, handlingOptions, startBroadcast);
             }
 
-            if (_txPoolConfig.ProofsTranslationEnabled)
-            {
-                ShardBlobNetworkWrapper? untranslated = wrapper;
-                if (!BlobProofsTranslator.TryTranslateToCurrentProofVersion(tx, ref wrapper, _headInfo.CurrentProofVersion))
-                {
-                    Metrics.PendingTransactionsDiscarded++;
-                    wrapper?.ReturnPooledBuffers();
-                    return AcceptTxResult.Invalid;
-                }
-
-                // A re-add the filters reject still falls back to this record when saving the new block's blobs.
-                if (reAddedFromReorg && !ReferenceEquals(untranslated, wrapper) && _reorganisedBlobTxs.ContainsKey(tx.Hash!.ValueHash256))
-                {
-                    _reorganisedBlobTxs[tx.Hash.ValueHash256] = mempoolTx with { NetworkWrapper = wrapper };
-                }
-            }
-
             AcceptTxResult accepted = AcceptTxResult.Invalid;
             bool forgetFrameFullHash = false;
 
@@ -1989,7 +2019,7 @@ namespace Nethermind.TxPool
                 }
                 else
                 {
-                    if (accepted == AcceptTxResult.IncompleteBlobData && tx.Hash is not null)
+                    if ((accepted == AcceptTxResult.IncompleteBlobData || accepted == AcceptTxResult.BlobVerificationUnavailable) && tx.Hash is not null)
                     {
                         _hashCache.DeleteFromCurrentBlock(FrameTxHash.GetFullHash(tx));
                     }
@@ -2069,6 +2099,7 @@ namespace Nethermind.TxPool
             else if (!(state.FrameValidationYielded && _retryCache.TryAwaitAnnouncement(in announcedHash))
                 && accepted != AcceptTxResult.Invalid
                 && accepted != AcceptTxResult.InvalidBlobProofs
+                && accepted != AcceptTxResult.BlobVerificationUnavailable
                 && !(accepted == AcceptTxResult.AlreadyKnown && _retryCache.IsAwaitingAnnouncement(in announcedHash)))
             {
                 _retryCache.Received(in announcedHash);
@@ -2083,6 +2114,10 @@ namespace Nethermind.TxPool
                 _logger.Trace($"Adding transaction {tx.ToString("  ")} - managed nonce: {managedNonce} | persistent broadcast {startBroadcast}");
             }
         }
+
+        /// <inheritdoc/>
+        public bool TryDeferTransactionRequest(in ValueHash256 hash, IMessageHandler<PooledTransactionRequestMessage> handler) =>
+            _retryCache.TryDeferRequest(in hash, handler);
 
         public void NotifyUndelivered(
             in ValueHash256 hash,
@@ -2160,6 +2195,22 @@ namespace Nethermind.TxPool
             {
                 AcceptTxResult accepted = filter.Accept(tx, ref state, handlingOptions);
                 if (!accepted) return accepted;
+            }
+
+            // Translate only after the cheap admission checks and before validators inspect the proof version.
+            // Sampling leaves proof work for the regular submission path.
+            if (!skipSamplingDeferredFilters && _txPoolConfig.ProofsTranslationEnabled)
+            {
+                ShardBlobNetworkWrapper? translated = state.NetworkWrapper;
+                AcceptTxResult translation = BlobProofsTranslator.TranslateToCurrentProofVersion(tx.Transaction, ref translated, state.HeadSpec.BlobProofVersion, ProofsManager);
+                if (!translation)
+                {
+                    // The seen mark is keyed by the full hash for frame transactions.
+                    _hashCache.DeleteFromCurrentBlock(FrameTxHash.GetFullHash(tx.Transaction));
+                    return translation;
+                }
+
+                state.NetworkWrapper = translated;
             }
 
             // Validators and later filters can be supplied by plugins and retain the transaction.

@@ -80,7 +80,7 @@ internal abstract class BaseSnapshotManager<TSnapshot> : ISnapshotManager
     {
         if (_blockTree.FindHeader(gapNumber) is not XdcBlockHeader gapBlockHeader)
             return null;
-        TSnapshot? snapshot = GetSnapshot(gapBlockHeader.Hash);
+        TSnapshot? snapshot = GetSnapshot(gapBlockHeader.Hash!);
         snapshot ??= TryRecoverSnapshot(gapBlockHeader);
 
         return snapshot;
@@ -102,7 +102,7 @@ internal abstract class BaseSnapshotManager<TSnapshot> : ISnapshotManager
             return null;
 
         RlpReader context = new(value);
-        TSnapshot decoded = _snapshotDecoder.Decode(ref context, RlpBehaviors.TrustedInput);
+        TSnapshot decoded = _snapshotDecoder.Decode(ref context, RlpBehaviors.TrustedInput)!;
         snapshot = decoded;
         _snapshotCache.Set(headerHash, snapshot);
         return snapshot;
@@ -151,7 +151,7 @@ internal abstract class BaseSnapshotManager<TSnapshot> : ISnapshotManager
 
         if (gapBlockHeader.Hash is null || !_blockTree.WasProcessed(gapBlockHeader.Number, gapBlockHeader.Hash))
         {
-            if (_logger.IsWarn) _logger.Warn($"Cannot recover snapshot for block {gapBlockHeader.Number} ({gapBlockHeader.Hash}): block not processed");
+            if (_logger.IsDebug) _logger.Debug($"Cannot recover snapshot for block {gapBlockHeader.Number} ({gapBlockHeader.Hash}): block not processed");
             return null;
         }
 
