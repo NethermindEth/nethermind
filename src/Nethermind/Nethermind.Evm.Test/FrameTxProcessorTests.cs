@@ -95,7 +95,7 @@ public partial class FrameTxProcessorTests
     /// <summary>Rebases the fixture on Bogota with the frame-transaction EIPs this fixture runs on and the given opt-in EIPs.</summary>
     private void UseBogotaWithFrames(bool eip8360 = false, bool eip7851 = false)
     {
-        _spec = new OverridableReleaseSpec(Bogota.Instance)
+        _spec = new OverridableReleaseSpec(Eip7805Prototype.Instance)
         {
             IsEip8141Enabled = true,
             IsEip8250Enabled = true,
@@ -6637,7 +6637,7 @@ public partial class FrameTxProcessorTests
     [Test]
     public void Execute_FrameTargetingDelegatedAccountTracedWithPrestateTracer_RecordsTheDelegate([Values] bool diffMode, [Values] bool delegatedSender)
     {
-        _spec = new OverridableReleaseSpec(Bogota.Instance) { IsEip8141Enabled = true };
+        _spec = new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip8141Enabled = true };
         _specProvider = new TestSpecProvider(_spec);
         _transactionProcessor = BuildProcessor(_stateProvider, new EthereumCodeInfoRepository(_stateProvider));
 

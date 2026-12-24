@@ -47,9 +47,9 @@ public partial class EthRpcModuleTests
     {
         ISpecProvider specProvider = eip8116Scheduled
             ? new CustomSpecProvider(
-                ((ForkActivation)0, Bogota.Instance),
-                (ForkActivation.TimestampOnly(Eip8116ForkTimestamp), new OverridableReleaseSpec(Bogota.Instance) { IsEip8116Enabled = true }))
-            : new TestSpecProvider(Bogota.Instance);
+                ((ForkActivation)0, Eip7805Prototype.Instance),
+                (ForkActivation.TimestampOnly(Eip8116ForkTimestamp), new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip8116Enabled = true }))
+            : new TestSpecProvider(Eip7805Prototype.Instance);
 
         using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
             .WithConfig(new JsonRpcConfig { Timeout = -1 })

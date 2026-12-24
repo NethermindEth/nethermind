@@ -92,7 +92,7 @@ public class ForkTests
             Assert.That(isEipEnabled(prototype), Is.True);
             Assert.That(prototype.IsEip7805Enabled, Is.False);
             Assert.That(SpecNameParser.Parse(prototype.Name), Is.SameAs(prototype));
-            Assert.That(isEipEnabled(Bogota.Instance), Is.False);
+            Assert.That(isEipEnabled(Amsterdam.Instance), Is.False);
         }
     }
 
@@ -166,14 +166,46 @@ public class ForkTests
     }
 
     [Test]
-    public void Bogota_enables_inclusion_lists_without_frame_transactions()
+    public void Eip7805Prototype_enables_inclusion_lists_without_frame_transactions()
+    {
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Eip7805Prototype.Instance.Parent, Is.SameAs(Amsterdam.Instance));
+            Assert.That(Eip7805Prototype.Instance.IsEip7805Enabled, Is.True);
+            Assert.That(Eip7805Prototype.Instance.IsEip8141Enabled, Is.False);
+            Assert.That(Amsterdam.Instance.IsEip7805Enabled, Is.False);
+            Assert.That(SpecNameParser.Parse("Eip7805Prototype"), Is.SameAs(Eip7805Prototype.Instance));
+        }
+    }
+
+    [Test]
+    public void Bogota_enables_only_pq_registration_requests_on_top_of_Amsterdam()
     {
         using (Assert.EnterMultipleScope())
         {
             Assert.That(Bogota.Instance.Parent, Is.SameAs(Amsterdam.Instance));
-            Assert.That(Bogota.Instance.IsEip7805Enabled, Is.True);
-            Assert.That(Bogota.Instance.IsEip8141Enabled, Is.False);
-            Assert.That(Amsterdam.Instance.IsEip7805Enabled, Is.False);
+            Assert.That(Bogota.Instance.IsEip8483Enabled, Is.True);
+            Assert.That(Bogota.Instance.IsEip7851Enabled, Is.False);
+            Assert.That(Bogota.Instance.IsEip8151Enabled, Is.False);
+            Assert.That(Bogota.Instance.IsEip7805Enabled, Is.False);
+            Assert.That(Bogota.Instance.EngineApiNewPayloadVersion, Is.EqualTo(Amsterdam.Instance.EngineApiNewPayloadVersion));
+            Assert.That(Bogota.Instance.EngineApiForkchoiceVersion, Is.EqualTo(Amsterdam.Instance.EngineApiForkchoiceVersion));
+        }
+    }
+
+    [Test]
+    public void Bogota2_adds_setselfdelegate_and_eip8151_to_Bogota()
+    {
+        IReleaseSpec spec = SpecNameParser.Parse("Bogota2");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(spec, Is.SameAs(Bogota2.Instance));
+            Assert.That(Bogota2.Instance.Parent, Is.SameAs(Bogota.Instance));
+            Assert.That(spec.IsEip8483Enabled, Is.True);
+            Assert.That(spec.IsEip7851Enabled, Is.True);
+            Assert.That(spec.IsEip8151Enabled, Is.True);
+            Assert.That(spec.IsEip7805Enabled, Is.False);
+            Assert.That(spec.IsEip8141Enabled, Is.False);
         }
     }
 }

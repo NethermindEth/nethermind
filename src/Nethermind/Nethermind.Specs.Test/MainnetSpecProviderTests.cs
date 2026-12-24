@@ -107,7 +107,7 @@ namespace Nethermind.Specs.Test
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(_specProvider.GetFinalSpec().BlockLevelAccessListsEnabled, Is.True, "Amsterdam is dated");
-                Assert.That(_specProvider.GetFinalSpec().IsEip7805Enabled, Is.False, "Bogota is not dated");
+                Assert.That(_specProvider.GetFinalSpec().IsEip8483Enabled, Is.False, "Bogota is not dated");
             }
         }
     }

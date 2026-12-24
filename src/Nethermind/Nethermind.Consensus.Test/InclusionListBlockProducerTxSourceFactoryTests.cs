@@ -43,11 +43,11 @@ public class InclusionListBlockProducerTxSourceFactoryTests
 
         InclusionListTxSource il = new(
             new EthereumEcdsa(MainnetSpecProvider.Instance.ChainId),
-            new CustomSpecProvider(((ForkActivation)0, Bogota.Instance)),
+            new CustomSpecProvider(((ForkActivation)0, Eip7805Prototype.Instance)),
             new TxValidator(MainnetSpecProvider.Instance.ChainId),
             LimboLogs.Instance);
         byte[][] ilBytes = [TxDecoder.Instance.Encode(ilTx, RlpBehaviors.SkipTypedWrapping)];
-        il.Set(ilBytes, Bogota.Instance);
+        il.Set(ilBytes, Eip7805Prototype.Instance);
         // IL is keyed by the build's PayloadAttributes array.
         PayloadAttributes payloadAttributes = new() { InclusionListTransactions = ilBytes };
 
@@ -82,7 +82,7 @@ public class InclusionListBlockProducerTxSourceFactoryTests
 
         InclusionListTxSource il = new(
             new EthereumEcdsa(MainnetSpecProvider.Instance.ChainId),
-            new CustomSpecProvider(((ForkActivation)0, Bogota.Instance)),
+            new CustomSpecProvider(((ForkActivation)0, Eip7805Prototype.Instance)),
             new TxValidator(MainnetSpecProvider.Instance.ChainId),
             LimboLogs.Instance);
         // IL is empty

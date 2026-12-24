@@ -264,7 +264,7 @@ public class BlockCachePreWarmerTests
             .TestObject;
 
         block.InclusionListTransactions = [Build.A.Transaction.WithGasLimit(21_000).SignedAndResolved(TestItem.PrivateKeyC).TestObject];
-        await RunPreWarmCaches(preWarmer, block, BuildParentHeader(), inclusionListsEnabled ? Bogota.Instance : Amsterdam.Instance);
+        await RunPreWarmCaches(preWarmer, block, BuildParentHeader(), inclusionListsEnabled ? Eip7805Prototype.Instance : Amsterdam.Instance);
 
         using (Assert.EnterMultipleScope())
         {

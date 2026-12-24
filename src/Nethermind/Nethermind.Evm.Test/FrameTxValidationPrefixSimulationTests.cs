@@ -180,7 +180,7 @@ public class FrameTxValidationPrefixSimulationTests
     [Test]
     public void SimulationAndExecution_DeployFrameInitcodeSetsSelfDelegate_ReachTheSameVerdict()
     {
-        UseSpec(new OverridableReleaseSpec(Bogota.Instance) { IsEip8141Enabled = true, IsEip7851Enabled = true });
+        UseSpec(new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip8141Enabled = true, IsEip7851Enabled = true });
         DeployContract(TestItem.AddressE, ApproveCode(FrameFlags.ApproveExecutionAndPayment));
         Address deployed = InstallFactory(Prepare.EvmCode.SETSELFDELEGATE(TestItem.AddressE).Done);
         FundAccount(deployed, 1.Ether);
@@ -191,7 +191,7 @@ public class FrameTxValidationPrefixSimulationTests
     [Test]
     public void SimulationAndExecution_DeployFrameInitcodeSetsSelfDelegateFromALibrary_ReachTheSameVerdict()
     {
-        UseSpec(new OverridableReleaseSpec(Bogota.Instance) { IsEip8141Enabled = true, IsEip7851Enabled = true });
+        UseSpec(new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip8141Enabled = true, IsEip7851Enabled = true });
         DeployContract(TestItem.AddressE, ApproveCode(FrameFlags.ApproveExecutionAndPayment));
         DeployContract(TestItem.AddressF, Prepare.EvmCode.SETSELFDELEGATE(TestItem.AddressE).Done);
         Address deployed = InstallFactory(Prepare.EvmCode.DelegateCall(TestItem.AddressF, 50_000).STOP().Done);
@@ -203,7 +203,7 @@ public class FrameTxValidationPrefixSimulationTests
     [Test]
     public void Simulation_DeployFrameRedelegatesSenderAfterItsCreation_IsBanned()
     {
-        UseSpec(new OverridableReleaseSpec(Bogota.Instance) { IsEip8141Enabled = true, IsEip7851Enabled = true });
+        UseSpec(new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip8141Enabled = true, IsEip7851Enabled = true });
         DeployContract(TestItem.AddressE, ApproveCode(FrameFlags.ApproveExecutionAndPayment));
         DeployContract(TestItem.AddressF, Prepare.EvmCode.SETSELFDELEGATE(TestItem.AddressE).Done);
         byte[] initCode = Prepare.EvmCode.SETSELFDELEGATE(TestItem.AddressF).Done;
@@ -293,7 +293,7 @@ public class FrameTxValidationPrefixSimulationTests
     public void Simulate_PrefixRunsAnEip7979Subroutine_ResolvesPayerOnlyWhenEnabled([Values] bool eip7979)
     {
         // CALLSUB and RETURNSUB are pure control flow, so the prefix may use them once they are defined.
-        UseSpec(new Bogota { IsEip8141Enabled = true, IsEip7979Enabled = eip7979 });
+        UseSpec(new Eip7805Prototype { IsEip8141Enabled = true, IsEip7979Enabled = eip7979 });
         byte[] approve = ApproveCode(FrameFlags.ApproveExecutionAndPayment);
         byte subroutine = (byte)(3 + approve.Length);
         byte[] code = [(byte)Instruction.PUSH1, subroutine, (byte)Instruction.CALLSUB, .. approve, (byte)Instruction.CALLDEST, (byte)Instruction.RETURNSUB];
@@ -417,7 +417,7 @@ public class FrameTxValidationPrefixSimulationTests
     [TestCase(true, true, true)]
     public void Simulate_PrefixCallsDelegatedTarget_RecordsViolation(bool ecdsaDisabled, bool eip7851, bool violates)
     {
-        UseSpec(new OverridableReleaseSpec(Bogota.Instance) { IsEip8141Enabled = true, IsEip7851Enabled = eip7851 });
+        UseSpec(new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip8141Enabled = true, IsEip7851Enabled = eip7851 });
         DeployContract(TestItem.AddressE, Prepare.EvmCode.Op(Instruction.STOP).Done);
         DeployContract(TestItem.AddressC, ecdsaDisabled
             ? Eip7851Constants.CreateEcdsaDisabledDelegation(TestItem.AddressE)
@@ -510,7 +510,7 @@ public class FrameTxValidationPrefixSimulationTests
     [Test]
     public void InstructionMask_LeavesOutOnlyOpcodesTheTracerIgnores()
     {
-        UseSpec(new OverridableReleaseSpec(Bogota.Instance)
+        UseSpec(new OverridableReleaseSpec(Eip7805Prototype.Instance)
         {
             IsEip8141Enabled = true,
             IsEip5920Enabled = true,
@@ -552,7 +552,7 @@ public class FrameTxValidationPrefixSimulationTests
     [Test]
     public void Simulate_PrefixUsesPay_RecordsViolationOnlyWhenEip5920Enabled([Values] bool enabled)
     {
-        UseSpec(new Bogota { IsEip8141Enabled = true, IsEip5920Enabled = enabled });
+        UseSpec(new Eip7805Prototype { IsEip8141Enabled = true, IsEip5920Enabled = enabled });
         byte[] deployed = Prepare.EvmCode.PushData(0).PushData(0).Op(Instruction.PAY)
             .PushData((byte)FrameFlags.ApproveExecutionAndPayment).PushData(0).PushData(0).Op(Instruction.APPROVE).Done;
         DeployContract(Sender, deployed, 1.Ether);
@@ -601,7 +601,7 @@ public class FrameTxValidationPrefixSimulationTests
     [TestCase(Instruction.SETSELFDELEGATE, false)]
     public void Simulate_PrefixUsesGatedOpcode_BannedOnlyWhenItsEipIsEnabled(Instruction opcode, bool enabled)
     {
-        UseSpec(new OverridableReleaseSpec(Bogota.Instance)
+        UseSpec(new OverridableReleaseSpec(Eip7805Prototype.Instance)
         {
             IsEip8141Enabled = true,
             IsEip8360Enabled = enabled && opcode == Instruction.TCREATE,
@@ -655,7 +655,7 @@ public class FrameTxValidationPrefixSimulationTests
     }
 
     private void UseBogotaWithFrames(bool eip8298) =>
-        UseSpec(new OverridableReleaseSpec(Bogota.Instance) { IsEip8141Enabled = true, IsEip8298Enabled = eip8298 });
+        UseSpec(new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip8141Enabled = true, IsEip8298Enabled = eip8298 });
 
 #if EIP8298_SETCODEFROM // EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE
     // Under EIP-8298 a helper holding SETCODEFROM as an instruction is refused, and one that can only reach it by

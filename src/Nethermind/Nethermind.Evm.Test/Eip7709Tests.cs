@@ -48,7 +48,7 @@ public class Eip7709Tests : VirtualMachineTestsBase
     private const ulong CurrentBlock = MainnetSpecProvider.ParisBlockNumber;
 
     private static readonly Hash256 LeadingZerosHash = new("0x0000001111111111111111111111111111111111111111111111111111111111");
-    private static readonly IReleaseSpec Spec7709 = new OverridableReleaseSpec(Bogota.Instance) { IsEip7709Enabled = true };
+    private static readonly IReleaseSpec Spec7709 = new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip7709Enabled = true };
 
     protected override ulong BlockNumber => CurrentBlock;
     protected override ulong Timestamp => MainnetSpecProvider.BogotaBlockTimestamp;
@@ -217,7 +217,7 @@ public class Eip7709Tests : VirtualMachineTestsBase
     [Test]
     public void Blockhash_extends_the_eip8279_floor_by_one_storage_key()
     {
-        IReleaseSpec spec = new OverridableReleaseSpec(Bogota.Instance) { IsEip7709Enabled = true, IsEip8131Enabled = true, IsEip8279Enabled = true };
+        IReleaseSpec spec = new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip7709Enabled = true, IsEip8131Enabled = true, IsEip8279Enabled = true };
         TestState.CreateAccount(SenderRecipientAndMiner.Default.Recipient, 1.Ether);
 
         (Block block, Transaction tx) = PrepareTx(Activation, 2_000_000, BlockhashCode(BlockNumber - 1, BlockNumber - 1), new byte[FloorBindingCalldataBytes], 1);
@@ -372,7 +372,7 @@ public class Eip7709Tests : VirtualMachineTestsBase
 [TestFixture]
 public class Eip7709DisabledTests : VirtualMachineTestsBase
 {
-    private static readonly IReleaseSpec Spec7709Disabled = new OverridableReleaseSpec(Bogota.Instance) { IsEip7709Enabled = false };
+    private static readonly IReleaseSpec Spec7709Disabled = new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip7709Enabled = false };
 
     protected override ulong BlockNumber => MainnetSpecProvider.ParisBlockNumber;
     protected override ulong Timestamp => MainnetSpecProvider.BogotaBlockTimestamp;

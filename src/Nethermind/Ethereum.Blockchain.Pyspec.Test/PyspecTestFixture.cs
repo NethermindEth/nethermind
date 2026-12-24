@@ -136,14 +136,18 @@ public abstract class PyspecBogotaEngineBlockchainTestFixture() : PyspecLinuxX64
     [TestCaseSource(nameof(LoadTests))]
     public async Task Test(PyspecTestRef testRef) => Assert.That((await RunTest(PyspecLoader.LoadTest<BlockchainTest>(testRef))).Pass, Is.True);
 
-    public static IEnumerable<TestCaseData> LoadTests() =>
-        PyspecLoader.LoadCases<BlockchainTest>(
+    public static IEnumerable<TestCaseData> LoadTests()
+    {
+        // This archive's fixtures declare fork "Bogota" meaning Amsterdam plus EIP-7805; no other fixture loaded here uses the name.
+        ForkAliases.Set(["Bogota=Eip7805Prototype"]);
+        return PyspecLoader.LoadCases<BlockchainTest>(
             new LoadPyspecTestsStrategy
             {
                 ArchiveVersion = Constants.FOCIL_ARCHIVE_VERSION,
                 ArchiveName = Constants.FOCIL_ARCHIVE_NAME,
             },
             "fixtures/blockchain_tests_engine/for_bogota");
+    }
 }
 
 // Loads only `for_amsterdam` because parallel-BAL execution is gated on EIP-7928.

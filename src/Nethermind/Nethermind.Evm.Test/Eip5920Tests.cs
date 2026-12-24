@@ -43,7 +43,7 @@ public class Eip5920Tests : VirtualMachineTestsBase
     private static readonly UInt256 ContractBalance = 100.Ether + 1;
 
     protected override ISpecProvider SpecProvider { get; } = new TestSpecProvider(
-        new OverridableReleaseSpec(Bogota.Instance) { IsEip5920Enabled = true });
+        new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip5920Enabled = true });
 
     protected override ulong BlockNumber => MainnetSpecProvider.ParisBlockNumber;
     protected override ulong Timestamp => MainnetSpecProvider.BogotaBlockTimestamp;
@@ -446,7 +446,7 @@ public class Eip5920ActivationTests(bool enabled) : VirtualMachineTestsBase
     private static readonly Address Target = TestItem.AddressC;
 
     protected override ISpecProvider SpecProvider { get; } = new TestSpecProvider(
-        new OverridableReleaseSpec(Bogota.Instance) { IsEip5920Enabled = enabled });
+        new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip5920Enabled = enabled });
 
     protected override ulong BlockNumber => MainnetSpecProvider.ParisBlockNumber;
     protected override ulong Timestamp => MainnetSpecProvider.BogotaBlockTimestamp;
