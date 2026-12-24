@@ -1264,7 +1264,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
             codeSource: keystore,
             callDepth: 1,
             value: in UInt256.Zero,
-            inputData: input);
+            inputData: EvmPooledMemory.IsSwizzled ? SwizzledMemory.FromNatural(input) : input);
         Snapshot snapshot = WorldState.TakeSnapshot();
         StackAccessTracker keystoreTracker = accessTracker;
         keystoreTracker.TakeSnapshot();

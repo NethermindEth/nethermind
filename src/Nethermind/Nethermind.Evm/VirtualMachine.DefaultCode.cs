@@ -33,7 +33,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 Eip8141DefaultCode.KeystoreAccepts(previousCallResult.Success.GetValueOrDefault(), ReturnDataBuffer.Span)), precompileSuccess: null);
         }
 
-        ReadOnlySpan<byte> data = env.InputData.Span;
+        ReadOnlySpan<byte> data = (EvmPooledMemory.IsSwizzled ? SwizzledMemory.ToNatural(env.InputData) : env.InputData).Span;
         uint selector = data.Length >= sizeof(uint) ? BinaryPrimitives.ReadUInt32BigEndian(data) : 0;
         if (selector != Eip8141Constants.Erc1271Selector)
         {
@@ -69,7 +69,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             codeSource: keystore,
             callDepth: env.CallDepth + 1,
             value: in UInt256.Zero,
-            inputData: input);
+            inputData: EvmPooledMemory.IsSwizzled ? SwizzledMemory.FromNatural(input) : input);
         Snapshot snapshot = _worldState.TakeSnapshot();
         return new CallResult(VmState<TGasPolicy>.RentFrame(
             FrameCache,
