@@ -238,9 +238,9 @@ namespace Nethermind.Config.Test
 
         [TestCase("true", null, DiagnosticMode.MemDb)]
         [TestCase("false", null, DiagnosticMode.None)]
-        [TestCase("false", "MemDb", DiagnosticMode.None)]
+        [TestCase("false", "MemDb", DiagnosticMode.MemDb)]
         [TestCase("false", "RpcDb", DiagnosticMode.RpcDb)]
-        public void UseMemDb_turns_the_in_memory_database_on_or_off(string useMemDb, string? diagnosticMode, DiagnosticMode expected)
+        public void UseMemDb_changes_the_diagnostic_mode_only_when_true(string useMemDb, string? diagnosticMode, DiagnosticMode expected)
         {
             Dictionary<string, string> args = new() { ["Init.UseMemDb"] = useMemDb };
             if (diagnosticMode is not null) args["Init.DiagnosticMode"] = diagnosticMode;

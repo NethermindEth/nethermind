@@ -58,7 +58,6 @@ namespace Nethermind.Api
             set
             {
                 if (value) DiagnosticMode = DiagnosticMode.MemDb;
-                else if (DiagnosticMode == DiagnosticMode.MemDb) DiagnosticMode = DiagnosticMode.None;
             }
         }
     }
