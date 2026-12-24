@@ -144,7 +144,8 @@ public class FrameTxStorageProducerMeasurement
     /// processing scope's own cold start rather than storage. Two controls separate them: a
     /// <c>reused</c> ladder, whose slot range a throwaway rig already read, and a <c>keccak-wide</c> ladder,
     /// which touches no storage at all. Only a fall that appears in <c>fresh</c> and in neither control is
-    /// the storage read.
+    /// the storage read. The database's clean pages are dropped before the first attempt of each <c>fresh</c>
+    /// ladder, so that attempt pays the device wherever the arm's own caches do not hold the slots.
     /// </remarks>
     [TestCaseSource(nameof(ArmCeilingCases))]
     public async Task Storage_reads_repeat_per_production_attempt(StorageArm arm, ulong ceiling)
@@ -153,7 +154,8 @@ public class FrameTxStorageProducerMeasurement
         SkipUnlessSingleCore();
 
         Prepare(arm, ceiling);
-        await BuildChain(Warmup + 3 * LadderRepeats + 2);
+        await BuildChain(Warmup + 3 * LadderRepeats + 2, PaddingSlots);
+        StorageResidency.SyncAll();
 
         // The ladder's first attempt is the one under test, so the JIT must already be warm when it runs.
         using (ProducerRig warmRig = RigOver(DistinctRanges(Warmup))) warmRig.RunFor(TimeSpanOfBuilds(Warmup));
@@ -183,6 +185,7 @@ public class FrameTxStorageProducerMeasurement
             }
 
             using ProducerRig rig = RigOver(txs);
+            if (!reused) StorageResidency.DropPageCache(_dbDirectory.Path);
             for (int attempt = 0; attempt < LadderAttempts; attempt++)
             {
                 long readBefore = StorageResidency.ProcessReadBytes();
@@ -219,6 +222,12 @@ public class FrameTxStorageProducerMeasurement
              + $"later_over_first={secondAttempt / firstAttempt:F3} "
              + $"work_repeats_per_attempt={(secondAttempt >= firstAttempt * ReadsRepeatFloor ? "yes" : "no")} "
              + $"{_chain.DbFileFields} {_chain.TrieCacheFields} {RowEnvironment}");
+
+        if (!reused && shape == "sload-cold")
+        {
+            ColdRung.AssertReachedDevice(_arm, "fresh ladder", readBytesByAttempt[0] / LadderRepeats, _slotsPerTx,
+                StorageResidency.FileSystemOf(_dbDirectory.Path));
+        }
     }
 
     private int ColdSloadsFor(string shape) => shape == "sload-cold" ? _slotsPerTx : 0;
@@ -289,7 +298,7 @@ public class FrameTxStorageProducerMeasurement
              + $"cold_over_signature={coldMedian / signatureMedian:F3} "
              + $"warm_over_signature={warmMedian / signatureMedian:F3} "
              + $"cold_read_bytes_per_sample_min={coldReadBytesMin} "
-             + $"{ColdRung.Fields(coldReadBytesMin, fileSystem, coldMedian / warmMedian)} "
+             + $"{ColdRung.Fields(coldReadBytesMin, _slotsPerTx, fileSystem, coldMedian / warmMedian)} "
              + $"{StorageRepetition.SpreadFields("keccak_us_per_kgas", keccak)} "
              + $"{StorageRepetition.SpreadFields("signature_us_per_kgas", signature)} "
              + $"{StorageRepetition.SpreadFields("warm_us_per_kgas", storageWarm)} "
@@ -354,7 +363,7 @@ public class FrameTxStorageProducerMeasurement
 
         string coldFields = double.IsNaN(warmUsPerKgas)
             ? string.Empty
-            : $" {ColdRung.Fields(readBytesPerSample, fileSystem, usPerKgas / warmUsPerKgas)}";
+            : $" {ColdRung.Fields(readBytesPerSample, ColdSloadsFor(shape), fileSystem, usPerKgas / warmUsPerKgas)}";
 
         Emit($"case=production_cost shape={shape} rotation={rotation} storage_backend={_chain.StorageBackend} "
              + $"ceiling={_ceiling} cold_sloads={ColdSloadsFor(shape)} samples={Samples} "
@@ -368,7 +377,7 @@ public class FrameTxStorageProducerMeasurement
 
         // Emitted first: an arm that claims a device and did not reach one is a failure worth stopping for,
         // but the row that proves it has to survive the stop.
-        if (dropPageCache) ColdRung.AssertReachedDevice(_arm, rotation, readBytesPerSample, fileSystem);
+        if (dropPageCache) ColdRung.AssertReachedDevice(_arm, rotation, readBytesPerSample, ColdSloadsFor(shape), fileSystem);
 
         return new ShapeSample(usPerKgas, readBytesPerSample, fileSystem);
     }

@@ -207,7 +207,7 @@ public class FrameTxStorageIoMeasurement
              + $"all_warm_us_per_kgas={StorageRepetition.Median(byRung["all-warm"]):F3} "
              + $"cold_node_cache_us_per_kgas={nodeCold:F3} cold_page_cache_us_per_kgas={pageCold:F3} "
              + $"cold_read_bytes_per_sample_min={coldestReadBytesMin} "
-             + $"{ColdRung.Fields(coldestReadBytesMin, fileSystem, pageCold / nodeCold)} "
+             + $"{ColdRung.Fields(coldestReadBytesMin, observedSloads, fileSystem, pageCold / nodeCold)} "
              + $"{StorageRepetition.SpreadFields("all_warm_us_per_kgas", byRung["all-warm"])} "
              + $"{StorageRepetition.SpreadFields("cold_node_cache_us_per_kgas", byRung["cold-node-cache"])} "
              + $"{StorageRepetition.SpreadFields("cold_page_cache_us_per_kgas", byRung[Rungs[^1]])} "
@@ -276,7 +276,7 @@ public class FrameTxStorageIoMeasurement
 
         string coldFields = double.IsNaN(pageCacheWarmUsPerKgas)
             ? string.Empty
-            : $" {ColdRung.Fields(readBytesPerSample, fileSystem, usPerKgas / pageCacheWarmUsPerKgas)}";
+            : $" {ColdRung.Fields(readBytesPerSample, sloadsPerTx, fileSystem, usPerKgas / pageCacheWarmUsPerKgas)}";
 
         Emit($"case=frame_reject shape=sload-cold storage_backend={_chain.StorageBackend} rung={rung} "
              + $"verify_gas={_ceiling} frame_gas_available={_ceiling} frame_gas_burned={_ceiling} "
@@ -297,7 +297,7 @@ public class FrameTxStorageIoMeasurement
 
         // Emitted first: an arm that claims a device and did not reach one is a failure worth stopping for,
         // but the row that proves it has to survive the stop.
-        if (dropPageCache) ColdRung.AssertReachedDevice(_arm, rung, readBytesPerSample, fileSystem);
+        if (dropPageCache) ColdRung.AssertReachedDevice(_arm, rung, readBytesPerSample, sloadsPerTx, fileSystem);
 
         return new RungSample(usPerKgas, readBytesPerSample, fileSystem);
     }

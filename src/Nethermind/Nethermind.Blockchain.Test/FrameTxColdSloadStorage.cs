@@ -327,10 +327,10 @@ public sealed record StorageArm(
 
     /// <summary>The same backend with the caches a default node runs.</summary>
     public static readonly StorageArm ProductionCaches =
-        new("production-caches", false, 1792, 1536, 256 * 1024 * 1024, false);
+        new("production-caches", false, 1792, 1536, new DbConfig().SharedBlockCacheSize, false);
 
     /// <summary>The configuration a default node runs: flat backend, production caches.</summary>
-    public static readonly StorageArm Production = new("production", true, 1792, 1536, 256 * 1024 * 1024, false);
+    public static readonly StorageArm Production = new("production", true, 1792, 1536, new DbConfig().SharedBlockCacheSize, false);
 
     private static readonly StorageArm[] Known = [Adversarial, ProductionCaches, Production];
 
@@ -591,31 +591,35 @@ internal static class ColdRung
     /// collapsed into the warm rung and the ladder no longer separates anything.</summary>
     private const double AliveFactor = 1.5;
 
-    /// <summary>Whether the timed window pulled bytes from the storage layer at all.</summary>
-    public static bool ReachedDevice(long readBytesPerSample, string fileSystem) =>
-        readBytesPerSample > 0 && fileSystem != "tmpfs";
+    /// <summary>The least the storage layer returns for one read, a page.</summary>
+    private const long PageBytes = 4096;
+
+    /// <summary>Whether the timed window pulled at least one page from the storage layer for each cold slot.</summary>
+    /// <remarks>The slots are scattered, so fewer pages than slots mean that memory served some of the slots.</remarks>
+    public static bool ReachedDevice(long readBytesPerSample, int coldSloads, string fileSystem) =>
+        readBytesPerSample >= PageBytes * coldSloads && fileSystem != "tmpfs";
 
     /// <summary>The verdict fields a cold-labelled row carries, so a collapse is visible without arithmetic
     /// on the reader's side.</summary>
-    public static string Fields(long readBytesPerSample, string fileSystem, double coldOverWarm)
+    public static string Fields(long readBytesPerSample, int coldSloads, string fileSystem, double coldOverWarm)
     {
-        bool reachedDevice = ReachedDevice(readBytesPerSample, fileSystem);
+        bool reachedDevice = ReachedDevice(readBytesPerSample, coldSloads, fileSystem);
         bool alive = reachedDevice && coldOverWarm >= AliveFactor;
         return $"device_cold={(reachedDevice ? "yes" : "no")} cold_over_warm={coldOverWarm:F3} "
                + $"cold_rung={(alive ? "alive" : "COLLAPSED")}";
     }
 
     /// <summary>
-    /// Fails an arm that claims its cold rung reaches the device when the rung read nothing, as it does on
-    /// <c>tmpfs</c>.
+    /// Fails an arm that claims its cold rung reaches the device when memory served some of its slots, or all
+    /// of them as on <c>tmpfs</c>.
     /// </summary>
-    public static void AssertReachedDevice(StorageArm arm, string rung, long readBytesPerSample, string fileSystem)
+    public static void AssertReachedDevice(StorageArm arm, string rung, long readBytesPerSample, int coldSloads, string fileSystem)
     {
         if (!arm.ExpectsDeviceCold) return;
 
-        Assert.That(ReachedDevice(readBytesPerSample, fileSystem), Is.True,
-            $"the {rung} rung of the {arm.Name} arm pulled {readBytesPerSample} bytes per sample from a "
-            + $"{fileSystem} file system, so it did not reach a device and its cost is a memory-resident "
+        Assert.That(ReachedDevice(readBytesPerSample, coldSloads, fileSystem), Is.True,
+            $"the {rung} rung of the {arm.Name} arm pulled {readBytesPerSample} bytes per sample "
+            + $"for {coldSloads} slots from a {fileSystem} file system, so memory served some of them and its cost is a memory-resident "
             + "lower bound wearing a cold label");
     }
 }
