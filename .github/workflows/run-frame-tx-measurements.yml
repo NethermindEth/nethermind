@@ -9,6 +9,7 @@ on:
           producer / import: block-building / block-import delay at fixed gas/s (~25 / ~25 min).
           import-tails: import with 60 s windows (~100 min, agree a slot first). honest: honest txs lost to the budget (~10 min).
           storage: cold-SLOAD reject and block-building cost on a RocksDB state, for the arms in storage_arms (~50 min for the default arms).
+          storage-big: cold-SLOAD reject cost on a generated 50,000,000-slot flat database; needs docker on the runner (~80 min).
         required: true
         type: choice
         options:
@@ -18,6 +19,7 @@ on:
           - import-tails
           - honest
           - storage
+          - storage-big
         default: cost
       storage_arms:
         description: >-
@@ -55,9 +57,9 @@ jobs:
       ${{ inputs.machine_type == 'reproducible-benchmarks' && fromJSON('["reproducible-benchmarks"]') || fromJSON(format(
       '["gcp-broker","id=frame-tx-measurements-{0}",{1},"lssd=1","model=STANDARD","duration={2}","zones=listed"]',
       github.run_id, toJSON(format('machine={0}', inputs.machine_type)),
-      fromJSON('{"cost":"50m","producer":"70m","import":"70m","import-tails":"160m","honest":"50m","storage":"110m"}')[inputs.suite])) }}
+      fromJSON('{"cost":"50m","producer":"70m","import":"70m","import-tails":"160m","honest":"50m","storage":"110m","storage-big":"170m"}')[inputs.suite])) }}
     # Suite budget plus build and setup; see the campaign SPEC.
-    timeout-minutes: ${{ fromJSON('{"cost":30,"producer":50,"import":50,"import-tails":140,"honest":30,"storage":90}')[inputs.suite] }}
+    timeout-minutes: ${{ fromJSON('{"cost":30,"producer":50,"import":50,"import-tails":140,"honest":30,"storage":90,"storage-big":150}')[inputs.suite] }}
     steps:
       # Must run before checkout, or a checkout/setup failure skips the wipe while the always() steps below still fire.
       - name: Resolve the output directory
@@ -169,7 +171,7 @@ jobs:
           projects=()
           case "${SUITE}" in
             cost)                   projects=(Nethermind.Evm.Test Nethermind.TxPool.Test Nethermind.Blockchain.Test Nethermind.Network.Test) ;;
-            producer|import|import-tails|honest|storage) projects=(Nethermind.Blockchain.Test) ;;
+            producer|import|import-tails|honest|storage|storage-big) projects=(Nethermind.Blockchain.Test) ;;
             *)                      echo "::error::no build mapping for suite '${SUITE}'"; exit 1 ;;
           esac
 
@@ -326,6 +328,183 @@ jobs:
               for arm in "${arms[@]}"; do storage_markers+=("arm=${arm} "); done
               run_harness Nethermind.Blockchain.Test FrameTx-storage "FullyQualifiedName~FrameTxStorage" pin "${storage_markers[@]}" || status=1
               rm -rf "${TMPDIR}"
+              ;;
+            storage-big)
+              # Overridable so a smoke run can use a small spec; the defaults are the 50,000,000-slot measurement.
+              slots="${BIG_STORAGE_SLOTS:-50000000}"
+              expected_root="${BIG_STORAGE_EXPECTED_ROOT:-0x648b0b37ef67ed6251fc438f9d82f4d662b478ed25384313501df5600728aecd}"
+              samples="${BIG_STORAGE_SAMPLES:-200}"
+              repeats="${BIG_STORAGE_REPEATS:-5}"
+              state_actor_image=ghcr.io/ethereum/state-actor-nethermind@sha256:7af9d3c405bc28a3c8c481be9a374f0fd1d73bdea6f94f8c01908d7d9d888515
+              modes=(all-warm cold-slots cold-fadvise)
+              ceilings=(100000 300000)
+
+              # Everything lives on the runner's local SSD: a tmpfs has no device to read.
+              big_root="${RUNNER_TEMP}/frame-tx-storage-big"
+              source_db="${big_root}/db"
+              working_copy="${big_root}/working-copy"
+              big_results="${OUTPUT_DIR}/FrameTx-storage-big-results.txt"
+              big_logs="${OUTPUT_DIR}/storage-big"
+              export TMPDIR="${big_root}/tmp"
+              rm -rf "${big_root}"
+              mkdir -p "${source_db}" "${TMPDIR}" "${big_logs}"
+              ran=1
+
+              # 4 KiB random reads with O_DIRECT at queue depth 1 on the largest table file, so runs on different machines compare.
+              probe_disk() {
+                local when=$1 table
+                table=$(find "${source_db}/flat" -name '*.sst' -printf '%s %p\n' | sort -nr | head -n 1 | cut -d' ' -f2-)
+                python3 - "${when}" "${table}" >> "${big_results}" <<'PROBE'
+          import mmap, os, random, sys, time
+          when, path = sys.argv[1:3]
+          reads = 2000
+          fd = os.open(path, os.O_RDONLY | os.O_DIRECT)
+          size = os.fstat(fd).st_size
+          buffer = mmap.mmap(-1, 4096)
+          rng = random.Random(12345)
+          micros = []
+          for _ in range(reads):
+              offset = rng.randrange(size // 4096) * 4096
+              start = time.perf_counter_ns()
+              os.preadv(fd, [buffer], offset)
+              micros.append((time.perf_counter_ns() - start) / 1000)
+          micros.sort()
+          pick = lambda q: micros[min(reads - 1, int(q * reads))]
+          print(f"RESULT case=disk_latency when={when} file_bytes={size} reads={reads} p50_us={pick(0.5):.1f} p90_us={pick(0.9):.1f} p99_us={pick(0.99):.1f} max_us={micros[-1]:.1f}")
+          PROBE
+              }
+
+              # Hard links for the immutable tables, real copies for everything RocksDB rewrites in place.
+              make_working_copy() {
+                rm -rf "${working_copy}"
+                cp -al "${source_db}" "${working_copy}" || return 1
+                (cd "${source_db}" && find . -type f ! -name '*.sst' -exec cp --remove-destination -p {} "${working_copy}/{}" \;) || return 1
+                echo "copied_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "${working_copy}/.frame-big-working-copy"
+              }
+
+              evict_page_cache() {
+                sync
+                find "${working_copy}" -type f -name '*.sst' -exec dd if={} iflag=nocache count=0 status=none \;
+              }
+
+              # run_big_process NAME TEST VAR=value ...
+              run_big_process() {
+                local name=$1 test=$2 process_rc=0
+                shift 2
+                make_working_copy || { echo "::error::could not make the working copy for ${name}."; return 1; }
+                evict_page_cache || { echo "::error::could not evict the page cache before ${name}."; return 1; }
+                echo "::group::${name}"
+                env FRAME_BIG_DB="${working_copy}" FRAME_BIG_DB_PROTECTED="${source_db}" FRAME_BIG_SLOTS="${slots}" \
+                  FRAME_BIG_EXPECTED_ROOT="${expected_root}" FRAME_BIG_OUT="${big_results}" \
+                  FRAME_BIG_RAW_OUT="${big_logs}/${name}-samples.txt" FRAME_BIG_PROOF_DIR="${big_logs}/proofs" \
+                  "$@" DOTNET_gcConcurrent=0 taskset -c 0 \
+                  dotnet test --project Nethermind.Blockchain.Test/Nethermind.Blockchain.Test.csproj -c release --no-build --no-restore \
+                  --no-ansi --output Detailed -- --filter "FullyQualifiedName~FrameTxBigStorageMeasurement.${test}" \
+                  2>&1 | tee "${big_logs}/${name}.log"
+                process_rc=${PIPESTATUS[0]}
+                echo "::endgroup::"
+                rm -rf "${working_copy}"
+                if [[ "${process_rc}" != "0" ]]; then
+                  echo "::error::${name} exited with ${process_rc}."
+                fi
+                return "${process_rc}"
+              }
+
+              generate_database() {
+                if ! command -v docker >/dev/null || ! docker info >/dev/null 2>&1; then
+                  echo "::error::docker is not available on this runner, so the state-actor database for the storage-big suite cannot be generated."
+                  return 1
+                fi
+                if ! command -v python3 >/dev/null; then
+                  echo "::error::python3 is not available, so the disk latency probe cannot run."
+                  return 1
+                fi
+                local free_gb
+                free_gb=$(df -BG --output=avail "${RUNNER_TEMP}" | tail -n 1 | tr -dc 0-9)
+                if [[ "${free_gb}" -lt 30 ]]; then
+                  echo "::error::only ${free_gb} GB are free under ${RUNNER_TEMP}; generating the database needs about 30."
+                  return 1
+                fi
+                cat > "${big_root}/spec.yaml" <<SPEC
+          entities:
+            - kind: contract
+              template: storage_pattern
+              address: 0x3f8074692982594c1936bd27433a8b6e5d77e0f0
+              nonce: 1
+              parameters:
+                final: ${slots}
+          SPEC
+                local container="frame-tx-big-storage-${GITHUB_RUN_ID}" generation_rc=0 generated_root
+                docker rm -f "${container}" >/dev/null 2>&1 || true
+                # The runner user must own the files: hard-linking files owned by another user is refused.
+                docker run --name "${container}" --memory=4g --cpus=2 --user "$(id -u):$(id -g)" \
+                  -v "${big_root}/spec.yaml:/spec.yaml:ro" -v "${source_db}:/data" \
+                  "${state_actor_image}" --client=nethermind --db=/data --spec=/spec.yaml \
+                  --seed=42 --chain-id=1337 --gas-limit=60000000 --timestamp=0 --benchmark 2>&1 | tee "${big_logs}/generation.log"
+                generation_rc=${PIPESTATUS[0]}
+                docker rm -f "${container}" >/dev/null 2>&1 || true
+                if [[ "${generation_rc}" != "0" ]]; then
+                  echo "::error::state-actor exited with ${generation_rc}."
+                  return 1
+                fi
+                generated_root=$(sed -nE 's/^State Root: +(0x[0-9a-f]+).*/\1/p' "${big_logs}/generation.log" | tail -n 1)
+                if [[ "${generated_root}" != "${expected_root}" ]]; then
+                  echo "::error::the generated state root is '${generated_root}', expected ${expected_root} for ${slots} slots."
+                  return 1
+                fi
+                echo "generated_state_root=${generated_root}"
+                sync
+              }
+
+              {
+                echo "storage_big_state_actor_image=${state_actor_image}"
+                echo "storage_big_slots=${slots} expected_state_root=${expected_root}"
+                echo "storage_big_samples=${samples} processes_per_cell=${repeats}"
+              } >> "${OUTPUT_DIR}/PROVENANCE.txt"
+
+              if generate_database && probe_disk before; then
+                # The 300,000-gas prefix reads 139 slots, so one sample consumes at most 140 ordinals, and each process gets its own range.
+                span=$((140 * (samples + 42)))
+                run_big_process proofs Proofs_on_the_state_actor_db FRAME_BIG_VERIFY_GAS=100000 FRAME_BIG_SLOT_OFFSET=0 || status=1
+                index=0
+                for ((repeat = 0; repeat < repeats; repeat++)); do
+                  for mode in "${modes[@]}"; do
+                    for ((turn = 0; turn < 2; turn++)); do
+                      ceiling=${ceilings[(turn + repeat) % 2]}
+                      index=$((index + 1))
+                      run_big_process "p$(printf '%02d' "${index}")-${mode}-${ceiling}" Reject_cost_on_the_big_db \
+                        FRAME_BIG_MODE="${mode}" FRAME_BIG_VERIFY_GAS="${ceiling}" FRAME_BIG_SAMPLES="${samples}" \
+                        FRAME_BIG_SLOT_OFFSET=$((index * span)) || status=1
+                    done
+                  done
+                done
+                probe_disk after || status=1
+              else
+                status=1
+              fi
+
+              for proof in A-flat-backend-and-root B-slots-before-code C-slots-after-code D-sload-values D2-pool-rejects-probe E-negative-control; do
+                if [[ ! -f "${big_logs}/proofs/${proof}.txt" ]]; then
+                  echo "::error::the storage-big suite wrote no proof file ${proof}.txt."
+                  status=1
+                fi
+              done
+              for mode in "${modes[@]}"; do
+                for ceiling in "${ceilings[@]}"; do
+                  n=$(grep -cE "^RESULT case=big_frame_reject shape=sload-big mode=${mode} .* verify_gas=${ceiling} " "${big_results}" 2>/dev/null || true)
+                  if [[ "${n}" != "${repeats}" ]]; then
+                    echo "::error::the storage-big suite has ${n} of ${repeats} rows for mode=${mode} verify_gas=${ceiling}; inspect its logs."
+                    status=1
+                  fi
+                done
+              done
+              for when in before after; do
+                if ! grep -q "^RESULT case=disk_latency when=${when} " "${big_results}" 2>/dev/null; then
+                  echo "::error::the storage-big suite has no ${when} disk latency row."
+                  status=1
+                fi
+              done
+              rm -rf "${big_root}"
               ;;
           esac
 
