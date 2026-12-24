@@ -355,7 +355,7 @@ namespace Nethermind.Core.Specs
         bool IsEip7906Enabled { get; }
 
         /// <summary>
-        /// EIP-8151: ecRecover returns the recovered address only when its raw code is empty or an EIP-7702 delegation, or when the account vouches for the input under EIP-8565.
+        /// EIP-8151: ecRecover returns the recovered address only when its raw code is empty or an EIP-7702 delegation. ecRecover then also answers an EIP-8565 vouch input with its account while that account vouches for the input's hash.
         /// </summary>
         bool IsEip8151Enabled { get; }
 

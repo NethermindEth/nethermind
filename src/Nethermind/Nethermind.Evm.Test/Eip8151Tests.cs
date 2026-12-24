@@ -39,8 +39,9 @@ namespace Nethermind.Evm.Test;
 
 /// <summary>
 /// EIP-8151: ecRecover returns the recovered address only when its raw code is empty or an EIP-7702 delegation
-/// designator, or the account vouches for the exact input under EIP-8565, and otherwise returns empty output
-/// as for a failed recovery. A recovered address is charged an account access plus a warm code read, whatever its code.
+/// designator, and otherwise returns empty output as for a failed recovery. A recovered address is charged an account
+/// access plus a warm code read, whatever its code. An EIP-8565 vouch input, <c>hash, 27, 0, account</c>, is answered
+/// from the vouch storage for the base cost alone, without reading the account.
 /// </summary>
 /// <remarks>
 /// Runs through a <see cref="PrecompileCachedCodeInfoRepository"/>, as block processing does. Each measurement stores
@@ -171,16 +172,46 @@ public class Eip8151Tests : VirtualMachineTestsBase
         }
     }
 
-    internal static (byte[] Input, byte[] Padded, Address Recovered) CreateInputOfLength(int length)
+    [Test]
+    public void Vouch_input_reads_no_account_and_charges_the_base_cost_only(
+        [ValueSource(nameof(VouchInputAccounts))] byte[]? accountCode,
+        [Values(Instruction.CALL, Instruction.STATICCALL)] Instruction callOpcode,
+        [Values] bool enoughGas,
+        [Values] bool readBalanceAfter)
     {
-        byte[] input = new byte[length];
-        ValidInput.AsSpan(0, Math.Min(length, ValidInput.Length)).CopyTo(input);
-        if (length > ValidInput.Length) input.AsSpan(ValidInput.Length).Fill(0xAA);
-        byte[] padded = new byte[ValidInput.Length];
-        input.AsSpan(0, Math.Min(input.Length, padded.Length)).CopyTo(padded);
-        Address recovered = new Ecdsa().RecoverPublicKey(new Signature(padded.AsSpan(64), padded[63] - 27), new ValueHash256(padded.AsSpan(0, 32)))?.Address
-            ?? throw new InvalidOperationException("Expected a recoverable signature");
-        return (input, padded, recovered);
+        DeploySigner(accountCode);
+        long gasLimit = (long)EcRecoverBaseCost - (enoughGas ? 0 : 1);
+        Prepare code = MeasureEcRecover(Prepare.EvmCode, 0, callOpcode, gasLimit, VouchInput(ValidInput.AsSpan(0, 32), Signer));
+
+        Run((readBalanceAfter ? MeasureBalance(code, 1, Signer) : code).Done);
+
+        Measurement call = Read(0);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(call.Result, Is.EqualTo(enoughGas ? UInt256.One : UInt256.Zero), "success");
+            Assert.That(call.ReturnDataSize, Is.EqualTo(UInt256.Zero), "return data size");
+            Assert.That(call.Output, Is.EqualTo(SentinelWord), "output");
+            Assert.That(PrecompileCost(call, callOpcode), Is.EqualTo((ulong)gasLimit), "gas");
+            if (readBalanceAfter) Assert.That(BalanceCost(Read(1)), Is.EqualTo(ColdAccountAccess), "the account stays cold");
+            else Assert.That(_tracedState.GetGeneratingBlockAccessList()!.GetAccountChanges(Signer), Is.Null, "EIP-7928 entry");
+        }
+    }
+
+    private static IEnumerable<byte[]?> VouchInputAccounts() =>
+    [
+        null,
+        [],
+        ContractCode,
+        Bytes.FromHexString("0xef0101" + new string('4', 40)),
+    ];
+
+    private static byte[] VouchInput(ReadOnlySpan<byte> hash, Address account)
+    {
+        byte[] input = new byte[Eip8151Constants.InputLength];
+        hash.CopyTo(input);
+        input[63] = 27;
+        account.Bytes.CopyTo(input.AsSpan(input.Length - Address.Size));
+        return input;
     }
 
     private static byte[] LegacyVouchSlot(byte[] input) =>

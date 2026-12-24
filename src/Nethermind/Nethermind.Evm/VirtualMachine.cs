@@ -12,7 +12,6 @@ using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Precompiles;
 using Nethermind.Core.Collections;
-using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Crypto;
@@ -1836,17 +1835,20 @@ public partial class VirtualMachine<TGasPolicy>(
         spec.IsEip8151Enabled && precompile.Name == EcRecoverPrecompileName;
 
     /// <summary>Withholds ecRecover's output unless the recovered account's code is empty or an EIP-7702 delegation,
-    /// or the account vouches for this exact input under EIP-8565.</summary>
-    /// <remarks>Runs after <see cref="IPrecompile.Run"/> so the result cache never holds a code-dependent answer. A
-    /// recovered address pays the account access plus a warm code read, whatever its code, and the EIP-8279 address
-    /// bytes, all before the account is read so running out of gas leaves it cold and out of the BAL. A failed recovery
-    /// pays neither. Withheld and failed recoveries both return empty output, so <c>RETURNDATASIZE</c> cannot tell them
-    /// apart. The vouch read costs no gas and records nothing, as the EIP specifies.</remarks>
+    /// and answers an EIP-8565 vouch input with its account while that account vouches for the input's hash.</summary>
+    /// <remarks>Runs after <see cref="IPrecompile.Run"/> so the result cache never holds a code-dependent or
+    /// vouch-dependent answer. A recovered address pays the account access plus a warm code read, whatever its code, and
+    /// the EIP-8279 address bytes, all before the account is read so running out of gas leaves it cold and out of the BAL.
+    /// A failed recovery pays neither. Withheld and failed recoveries both return empty output, so <c>RETURNDATASIZE</c>
+    /// cannot tell them apart. A vouch never rescues a withheld recovery. Recovery rejects a zero <c>r</c>, so every vouch
+    /// input arrives here as a failed recovery, and its answer costs only the base cost and reads and records no account,
+    /// as the EIP specifies.</remarks>
     /// <returns><c>false</c> when the frame cannot pay the access and code read or the floor cannot take the address bytes.</returns>
     private bool TryRestrictEcRecoverOutput(VmState<TGasPolicy> state, IReleaseSpec spec, ReadOnlySpan<byte> input, ref byte[] output)
     {
         if (output.Length == 0)
         {
+            output = AnswerEcRecoverVouchInput(state, input);
             return true;
         }
 
@@ -1861,8 +1863,7 @@ public partial class VirtualMachine<TGasPolicy>(
         _worldState.AddAccountRead(recovered);
         if (IsTracingActions) _txTracer.ReportPrecompileAccountRead(recovered);
         ReadOnlySpan<byte> code = _codeInfoRepository.GetCachedCodeInfo(recovered, followDelegation: false, spec, out _).CodeSpan;
-        if (!code.IsEmpty && !Eip7702Constants.IsDelegatedCode(code)
-            && !IsEcRecoverVouched(state, recovered, input))
+        if (!code.IsEmpty && !Eip7702Constants.IsDelegatedCode(code))
         {
             output = [];
         }
@@ -1870,18 +1871,33 @@ public partial class VirtualMachine<TGasPolicy>(
         return true;
     }
 
-    /// <remarks>The key hashes the four 32-byte words recovery used: a short input is zero-padded and a long one cut to
-    /// 128 bytes, as <c>ECRecoverPrecompile</c> reads it.</remarks>
+    /// <summary>Answers an EIP-8565 vouch input, whose words read <c>hash, 27, 0, s</c> with <c>0 &lt; s &lt; 2**160</c>:
+    /// the account in <c>s</c>, left-padded to 32 bytes, if its vouch storage holds a non-zero value at <c>hash</c>, and
+    /// empty output for an unvouched hash or any other input.</summary>
+    /// <remarks>The words are the input's first 128 bytes, right-padded with zeros, as <c>ECRecoverPrecompile</c> reads them.</remarks>
     [SkipLocalsInit]
-    private static bool IsEcRecoverVouched(VmState<TGasPolicy> state, Address recovered, ReadOnlySpan<byte> input)
+    private static byte[] AnswerEcRecoverVouchInput(VmState<TGasPolicy> state, ReadOnlySpan<byte> input)
     {
-        Span<byte> preimage = stackalloc byte[Eip8151Constants.InputLength];
-        int copied = Math.Min(input.Length, preimage.Length);
-        input[..copied].CopyTo(preimage);
-        preimage[copied..].Clear();
+        const int word = 32;
+        const int vOffset = word;
+        const int rOffset = 2 * word;
+        const int accountOffset = Eip8151Constants.InputLength - Address.Size;
 
-        UInt256 key = new(ValueKeccak.Compute(preimage).Bytes, isBigEndian: true);
-        return state.AccessTracker.IsVouched(recovered, in key);
+        Span<byte> words = stackalloc byte[Eip8151Constants.InputLength];
+        int copied = Math.Min(input.Length, words.Length);
+        input[..copied].CopyTo(words);
+        words[copied..].Clear();
+
+        if (words[vOffset..(rOffset - 1)].ContainsAnyExcept((byte)0) || words[rOffset - 1] != 27
+            || words[rOffset..accountOffset].ContainsAnyExcept((byte)0)
+            || !words[accountOffset..].ContainsAnyExcept((byte)0))
+        {
+            return [];
+        }
+
+        Address account = new(words[accountOffset..]);
+        UInt256 hash = new(words[..word], isBigEndian: true);
+        return state.AccessTracker.IsVouched(account, in hash) ? words[(Eip8151Constants.InputLength - word)..].ToArray() : [];
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

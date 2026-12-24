@@ -95,6 +95,11 @@ public partial class FrameTxProcessorTests
     private static byte[] VouchData(byte[] vouchKey, UInt256 value) =>
         [Eip8141Constants.VouchSelector, .. vouchKey, .. value.ToBigEndian()];
 
+    private static byte[] VouchInput(byte[] hash, Address account) => EcRecoverInput(hash, 27, UInt256.Zero, AddressAsWord(account));
+
+    private static byte[] EcRecoverInput(byte[] hash, in UInt256 v, in UInt256 r, in UInt256 s) =>
+        [.. hash, .. v.ToBigEndian(), .. r.ToBigEndian(), .. s.ToBigEndian()];
+
     private static byte[] Padded(uint selector, int length = 32)
     {
         byte[] word = new byte[length];
@@ -827,6 +832,7 @@ public partial class FrameTxProcessorTests
     {
         Missing,
         Sender,
+        AnotherHash,
         DefaultFrame,
         MessageCall,
         SenderFrameToAnotherKeyedAccount,
@@ -834,24 +840,25 @@ public partial class FrameTxProcessorTests
         UnrolledBatch,
     }
 
+    private static readonly byte[] VouchedHash = Keccak.Compute("vouched hash"u8).BytesToArray();
+
     [Test]
-    public void Execute_DefaultCodeVouch_ServesEcRecoverInALaterFrameOnlyFromTheSendersOwnSenderFrame([Values] DefaultVouchCase vouchCase)
+    public void Execute_DefaultCodeVouch_AnswersTheVouchInputInALaterFrameOnlyFromTheSendersOwnSenderFrame([Values] DefaultVouchCase vouchCase)
     {
         UseDefaultVouch();
-        byte[] input = Eip8151Tests.CreateInput(TestItem.PrivateKeyA);
-        byte[] vouchKey = Keccak.Compute(input).BytesToArray();
-        byte[] data = VouchData(vouchKey, UInt256.One);
-        DeployContract(Observer, CallAndStoreCode(ECRecoverPrecompile.Address, input, isStatic: true));
+        byte[] data = VouchData(VouchedHash, UInt256.One);
+        DeployContract(Observer, CallAndStoreCode(ECRecoverPrecompile.Address, VouchInput(VouchedHash, Sender), isStatic: true));
         SetUpKeyedAccount(KeyedAccount);
         if (vouchCase == DefaultVouchCase.MessageCall) DeployContract(Recipient, Prepare.EvmCode.CallWithInput(Sender, 100_000, data).Op(Instruction.POP).Done);
         if (vouchCase == DefaultVouchCase.UnrolledBatch) DeployContract(Recipient, RevertWithWord(0));
         TxFrame[] vouches = vouchCase switch
         {
             DefaultVouchCase.Missing => [],
+            DefaultVouchCase.AnotherHash => [Frame(FrameMode.Sender, data: VouchData(Keccak.Compute("another hash"u8).BytesToArray(), UInt256.One))],
             DefaultVouchCase.DefaultFrame => [Frame(FrameMode.Default, target: Sender, data: data)],
             DefaultVouchCase.MessageCall => [Frame(FrameMode.Sender, target: Recipient)],
             DefaultVouchCase.SenderFrameToAnotherKeyedAccount => [Frame(FrameMode.Sender, target: KeyedAccount, data: data)],
-            DefaultVouchCase.Cleared => [Frame(FrameMode.Sender, data: data), Frame(FrameMode.Sender, data: VouchData(vouchKey, UInt256.Zero))],
+            DefaultVouchCase.Cleared => [Frame(FrameMode.Sender, data: data), Frame(FrameMode.Sender, data: VouchData(VouchedHash, UInt256.Zero))],
             DefaultVouchCase.UnrolledBatch => [Frame(FrameMode.Sender, FrameFlags.AtomicBatch, data: data), Frame(FrameMode.Sender, target: Recipient)],
             _ => [Frame(FrameMode.Sender, data: data)],
         };
@@ -860,6 +867,112 @@ public partial class FrameTxProcessorTests
         bool vouched = vouchCase == DefaultVouchCase.Sender;
         AssertEcRecoverResult(tx, vouched ? Sender : Address.Zero);
         if (vouched) AssertEcRecoverResult(KeyedFrameTx(1, WalletAuth, CheckerFrame(Observer)), Address.Zero);
+    }
+
+    public enum VouchInputCase
+    {
+        Vouched,
+        VTwentyEight,
+        VWithAHighBit,
+        ROne,
+        SZero,
+        STwoToThe160,
+        STwoToThe160PlusTheAccount,
+        SHighestAccount,
+        ShorterThan128Bytes,
+        LongerThan128Bytes,
+    }
+
+    private static readonly Address VouchingAccount = new("0x00000000000000000000000000000000000c0100");
+    private static readonly Address HighestAccount = new("0xffffffffffffffffffffffffffffffffffffffff");
+
+    private static Transaction KeyedFrameTxFrom(Address account, params TxFrame[] frames)
+    {
+        Transaction tx = FrameTx(0, [FrameTxTestFrames.Secp256k1Proof(WalletKey.Address), KeyedVerifyFrame(WalletAuth), .. frames]);
+        tx.SenderAddress = account;
+        FrameTxTestFrames.SignSecp256k1(tx, WalletKey);
+        return tx;
+    }
+
+    [Test]
+    public void Execute_EcRecoverInput_IsAVouchInputOnlyForAZeroRAVOfTwentySevenAndAnAccountInS([Values] VouchInputCase inputCase)
+    {
+        UInt256 account = AddressAsWord(VouchingAccount);
+        UInt256 twoToThe160 = UInt256.One << 160;
+        (Address vouching, byte[] input) = inputCase switch
+        {
+            VouchInputCase.VTwentyEight => (VouchingAccount, EcRecoverInput(VouchedHash, 28, UInt256.Zero, account)),
+            VouchInputCase.VWithAHighBit => (VouchingAccount, EcRecoverInput(VouchedHash, (UInt256.One << 255) + 27, UInt256.Zero, account)),
+            VouchInputCase.ROne => (VouchingAccount, EcRecoverInput(VouchedHash, 27, UInt256.One, account)),
+            VouchInputCase.SZero => (Address.Zero, EcRecoverInput(VouchedHash, 27, UInt256.Zero, UInt256.Zero)),
+            VouchInputCase.STwoToThe160 => (Address.Zero, EcRecoverInput(VouchedHash, 27, UInt256.Zero, twoToThe160)),
+            VouchInputCase.STwoToThe160PlusTheAccount => (VouchingAccount, EcRecoverInput(VouchedHash, 27, UInt256.Zero, twoToThe160 + account)),
+            VouchInputCase.SHighestAccount => (HighestAccount, EcRecoverInput(VouchedHash, 27, UInt256.Zero, twoToThe160 - 1)),
+            VouchInputCase.ShorterThan128Bytes => (VouchingAccount, VouchInput(VouchedHash, VouchingAccount)[..^1]),
+            VouchInputCase.LongerThan128Bytes => (VouchingAccount, [.. VouchInput(VouchedHash, VouchingAccount), .. Enumerable.Repeat((byte)0xAA, 32)]),
+            _ => (VouchingAccount, VouchInput(VouchedHash, VouchingAccount)),
+        };
+        UseDefaultVouch();
+        SetUpKeyedAccount(vouching, 1.Ether);
+        DeployContract(Observer, CallAndStoreCode(ECRecoverPrecompile.Address, input, isStatic: true, gas: (long)Eip8151Constants.EcRecoverBaseGasCost));
+        bool isVouchInput = inputCase is VouchInputCase.Vouched or VouchInputCase.SHighestAccount or VouchInputCase.ShorterThan128Bytes or VouchInputCase.LongerThan128Bytes;
+
+        TransactionResult result = Process(KeyedFrameTxFrom(vouching, Frame(FrameMode.Sender, data: VouchData(VouchedHash, UInt256.One)), CheckerFrame(Observer)));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+            if (isVouchInput) AssertStorage(Observer, 1, UInt256.One, "ecRecover succeeded on the base cost");
+            AssertStorage(Observer, 0, AddressAsWord(isVouchInput ? vouching : Address.Zero), "output");
+            AssertStorage(Observer, 2, isVouchInput ? (UInt256)32 : UInt256.Zero, "output size");
+        }
+    }
+
+    [Test]
+    public void Execute_SignatureOfAKeyedAccount_StaysWithheldAlthoughTheAccountVouchedForItsHash([Values] bool keyOverTheWholeInput)
+    {
+        PrivateKey ownerKey = TestItem.PrivateKeys[23];
+        byte[] signature = Eip8151Tests.CreateInput(ownerKey);
+        byte[] hash = signature[..32];
+        UseDefaultVouch();
+        SetUpKeyedAccount(ownerKey.Address, 1.Ether);
+        DeployContract(Observer, CallAndStoreCode(ECRecoverPrecompile.Address, signature, isStatic: true));
+        DeployContract(SignatureChecker, CallAndStoreCode(ECRecoverPrecompile.Address, VouchInput(hash, ownerKey.Address), isStatic: true));
+        byte[] vouchKey = keyOverTheWholeInput ? Keccak.Compute(signature).BytesToArray() : hash;
+
+        AssertEcRecoverResult(KeyedFrameTxFrom(ownerKey.Address, Frame(FrameMode.Sender, data: VouchData(vouchKey, UInt256.One)), CheckerFrame(Observer), CheckerFrame(SignatureChecker)),
+            Address.Zero);
+        AssertStorage(SignatureChecker, 0, AddressAsWord(keyOverTheWholeInput ? Address.Zero : ownerKey.Address), "vouch input for the same hash");
+    }
+
+    public enum VouchingAccountCode
+    {
+        None,
+        DelegationToAContract,
+    }
+
+    [Test]
+    public void Execute_VouchInput_ReturnsTheVouchingAccountWhateverItsCode([Values] VouchingAccountCode code)
+    {
+        UseBogotaWithFrames(eip7851: true);
+        _spec.IsEip8151Enabled = true;
+        SetUpCodelessSenderAndMarkingDelegate();
+        DeployContract(Observer, CallAndStoreCode(ECRecoverPrecompile.Address, VouchInput(VouchedHash, Sender), isStatic: true, gas: (long)Eip8151Constants.EcRecoverBaseGasCost));
+        TxFrame vouch = Frame(FrameMode.Sender, data: VouchData(VouchedHash, UInt256.One));
+
+        TransactionResult result = Process(code == VouchingAccountCode.None
+            ? SelfSignedFrameTx(vouch, CheckerFrame(Observer))
+            : SelfSignedFrameTx(vouch, Frame(FrameMode.Sender, data: SetDelegateData(SetDelegateTarget)), CheckerFrame(Observer)));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+            Assert.That(_stateProvider.GetCode(Sender).ToArray(),
+                Is.EqualTo(code == VouchingAccountCode.None ? Array.Empty<byte>() : (byte[])[.. Eip7851Constants.DelegationHeader, .. SetDelegateTarget.Bytes]), "sender code");
+            AssertStorage(Observer, 1, UInt256.One, "ecRecover succeeded on the base cost");
+            AssertStorage(Observer, 0, AddressAsWord(Sender), "output");
+            AssertStorage(Observer, 2, 32, "output size");
+        }
     }
 
     [TestCase(12345, true, false, false)]
@@ -938,24 +1051,6 @@ public partial class FrameTxProcessorTests
         return null;
     }
 
-    [Test]
-    public void Execute_DefaultCodeVouch_UsesThePaddedEcRecoverInput([Values(97, 160)] int length, [Values] bool sameInput)
-    {
-        UseBogotaWithFrames(eip7851: true);
-        _spec.IsEip8151Enabled = true;
-        DeployKeystore();
-        (byte[] input, byte[] padded, Address recovered) = Eip8151Tests.CreateInputOfLength(length);
-        SetUpKeyedAccount(recovered, 1.Ether);
-        if (!sameInput) padded[^1] ^= 1;
-        DeployContract(Observer, CallAndStoreCode(ECRecoverPrecompile.Address, input, isStatic: true));
-        Transaction tx = FrameTx(0, [FrameTxTestFrames.Secp256k1Proof(WalletKey.Address), KeyedVerifyFrame(WalletAuth),
-            Frame(FrameMode.Sender, data: VouchData(Keccak.Compute(padded).BytesToArray(), UInt256.One << 255)), CheckerFrame(Observer)]);
-        tx.SenderAddress = recovered;
-        FrameTxTestFrames.SignSecp256k1(tx, WalletKey);
-
-        AssertEcRecoverResult(tx, sameInput ? recovered : Address.Zero);
-    }
-
     private void AssertEcRecoverResult(Transaction tx, Address expected)
     {
         TransactionResult result = Process(tx);
@@ -970,7 +1065,8 @@ public partial class FrameTxProcessorTests
     private static readonly PrivateKey PermitOwnerKey = TestItem.PrivateKeys[22];
     private static readonly Address PermitOwner = PermitOwnerKey.Address;
     private static readonly byte[] PermitInput = Eip8151Tests.CreateInput(PermitOwnerKey);
-    private static readonly byte[] PermitVouchKey = Keccak.Compute(PermitInput).BytesToArray();
+    private static readonly byte[] PermitHash = PermitInput[..32];
+    private static readonly byte[] PermitVouchInput = VouchInput(PermitHash, PermitOwner);
     private const int VouchCallHeadLength = 4 + 32 + 32 + 32 + 32;
     private static readonly Address Relayer = new("0x0000000000000000000000000000000000c0ffee");
 
@@ -982,7 +1078,7 @@ public partial class FrameTxProcessorTests
         else DeployContract(Eip8141Constants.KeystoreAddress, StubAnswering(1, 0, 64));
         DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
         SetUpKeyedAccount(PermitOwner);
-        DeployContract(Observer, CallAndStoreCode(ECRecoverPrecompile.Address, PermitInput, isStatic: true));
+        DeployContract(Observer, CallAndStoreCode(ECRecoverPrecompile.Address, PermitVouchInput, isStatic: true));
     }
 
     private static byte[] VouchCallData(byte[] vouchKey, UInt256 value, byte[] auth, int offset = 96)
@@ -1000,7 +1096,7 @@ public partial class FrameTxProcessorTests
     private static byte[] VouchCallSignedData(byte[] vouchKey, UInt256 value) => VouchCallData(vouchKey, value, [])[..(4 + 64)];
 
     private static byte[] SignedVouchCallData(PrivateKey key, Address account, UInt256 value) =>
-        VouchCallData(PermitVouchKey, value, Eip8141KeystoreContracts.SignatureAuth(MessageSignature(key, account, VouchCallSignedData(PermitVouchKey, value))));
+        VouchCallData(PermitHash, value, Eip8141KeystoreContracts.SignatureAuth(MessageSignature(key, account, VouchCallSignedData(PermitHash, value))));
 
     private static Transaction RelayedTx(ulong nonce, params TxFrame[] frames) => FrameTx(nonce, [SelfVerifyFrame(), .. frames, CheckerFrame(Observer)]);
 
@@ -1035,6 +1131,48 @@ public partial class FrameTxProcessorTests
         }
     }
 
+    /// <summary>Code that accepts <c>v, r, s</c> as call data when ecRecover returns <paramref name="owner"/> for them over
+    /// <paramref name="hash"/>, storing 1 at slot 0 if it does and 0 otherwise.</summary>
+    private static byte[] EcRecoverOnlyCheckerCode(byte[] hash, Address owner) =>
+        Prepare.EvmCode.StoreDataInMemory(0, hash)
+            .PushData(96).PushData(0).PushData(32).Op(Instruction.CALLDATACOPY)
+            .PushData(32).PushData(128).PushData(128).PushData(0).PushData(ECRecoverPrecompile.Address).Op(Instruction.GAS).Op(Instruction.STATICCALL).Op(Instruction.POP)
+            .PushData(128).Op(Instruction.MLOAD).PushData(owner).Op(Instruction.EQ).PushData(0).Op(Instruction.SSTORE)
+            .Op(Instruction.STOP).Done;
+
+    private static readonly Address EcRecoverOnlyChecker = new("0x00000000000000000000000000000000000ec001");
+
+    public enum EcRecoverOnlyCheckerCase
+    {
+        SignatureOfAnAccountWithoutCode,
+        SignatureOfTheKeyedAccount,
+        VouchInputOfTheKeyedAccount,
+    }
+
+    [Test]
+    public void Execute_RelayedVouch_LetsAnEcRecoverOnlyCheckerAcceptTheKeyedAccount([Values] EcRecoverOnlyCheckerCase checkerCase)
+    {
+        SetUpRelayedVouch();
+        PrivateKey ownerWithoutCode = TestItem.PrivateKeys[24];
+        (Address owner, byte[] input) = checkerCase switch
+        {
+            EcRecoverOnlyCheckerCase.SignatureOfAnAccountWithoutCode => (ownerWithoutCode.Address, Eip8151Tests.CreateInput(ownerWithoutCode)),
+            EcRecoverOnlyCheckerCase.SignatureOfTheKeyedAccount => (PermitOwner, PermitInput),
+            _ => (PermitOwner, PermitVouchInput),
+        };
+        DeployContract(EcRecoverOnlyChecker, EcRecoverOnlyCheckerCode(PermitHash, owner));
+        TxFrame relayedVouch = Frame(FrameMode.Sender, FrameFlags.AtomicBatch, target: PermitOwner, data: SignedVouchCallData(WalletKey, PermitOwner, UInt256.One));
+        TxFrame check = new(FrameMode.Sender, FrameFlags.None, EcRecoverOnlyChecker, 1_000_000, 1_000_000, UInt256.Zero, input[32..]);
+
+        TransactionResult result = Process(RelayedTx(0, relayedVouch, check));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+            AssertStorage(EcRecoverOnlyChecker, 0, checkerCase == EcRecoverOnlyCheckerCase.SignatureOfTheKeyedAccount ? UInt256.Zero : UInt256.One, "accepted");
+        }
+    }
+
     [Test]
     public void ComputeCallMessage_OfIsValidSignatureAndOfVouch_MatchesTheEipTestCases()
     {
@@ -1064,11 +1202,11 @@ public partial class FrameTxProcessorTests
     public void Execute_SignaturesForIsValidSignatureAndForVouch_AreNotInterchangeable([Values] bool vouchSignatureForIsValidSignature)
     {
         SetUpRelayedVouch();
-        byte[] signedVouch = VouchCallSignedData(PermitVouchKey, UInt256.One);
+        byte[] signedVouch = VouchCallSignedData(PermitHash, UInt256.One);
         byte[] hashOfTheVouch = Keccak.Compute(signedVouch).BytesToArray();
         byte[] data = vouchSignatureForIsValidSignature
             ? IsValidSignatureData(hashOfTheVouch, Eip8141KeystoreContracts.SignatureAuth(MessageSignature(WalletKey, PermitOwner, signedVouch)))
-            : VouchCallData(PermitVouchKey, UInt256.One, Eip8141KeystoreContracts.SignatureAuth(MessageSignature(WalletKey, PermitOwner, hashOfTheVouch)));
+            : VouchCallData(PermitHash, UInt256.One, Eip8141KeystoreContracts.SignatureAuth(MessageSignature(WalletKey, PermitOwner, hashOfTheVouch)));
         DeploySignatureChecker(PermitOwner, data);
 
         Assert.That(Process(RelayedTx(0, CheckerFrame())).TransactionExecuted, Is.True);
@@ -1148,7 +1286,7 @@ public partial class FrameTxProcessorTests
     public void Execute_VouchCallFrame_HaltsOneUnitBelowVouchGasOnceTheKeystoreAccepts([Values] bool oneBelow)
     {
         SetUpRelayedVouch(realKeystore: false);
-        byte[] data = VouchCallData(PermitVouchKey, UInt256.One, Eip8141KeystoreContracts.SignatureAuth(new byte[SignatureLength]));
+        byte[] data = VouchCallData(PermitHash, UInt256.One, Eip8141KeystoreContracts.SignatureAuth(new byte[SignatureLength]));
         FrameReceiptTracer measured = new();
         Assert.That(Process(RelayedTx(0, Frame(FrameMode.Sender, target: PermitOwner, data: data)), tracer: measured).TransactionExecuted, Is.True);
         ulong exact = measured.FrameReceipts![1].ExecutionGasUsed;
@@ -1199,7 +1337,7 @@ public partial class FrameTxProcessorTests
     {
         SetUpRelayedVouch();
         byte[] relayThenRecover = [.. Prepare.EvmCode.CallWithInput(PermitOwner, 300_000, SignedVouchCallData(WalletKey, PermitOwner, UInt256.One)).Op(Instruction.POP).Done,
-            .. CallAndStoreCode(ECRecoverPrecompile.Address, PermitInput, isStatic: true)];
+            .. CallAndStoreCode(ECRecoverPrecompile.Address, PermitVouchInput, isStatic: true)];
         DeployContract(Observer, relayThenRecover);
         PrivateKey caller = TestItem.PrivateKeys[21];
         DeployContract(caller.Address, [], 1.Ether);
