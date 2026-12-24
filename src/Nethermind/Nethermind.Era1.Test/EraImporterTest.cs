@@ -7,6 +7,7 @@ using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core.Test.Builders;
+using System.Buffers;
 using System.Buffers.Binary;
 using System.IO.Abstractions;
 using Autofac;
@@ -56,7 +57,9 @@ public class EraImporterTest
             for (ulong i = 1; i < ChainLength; i++)
             {
                 Block block = sourceTree.FindBlock(i, BlockTreeLookupOptions.None)!;
-                Assert.That(targetStore.GetRlp(i, block.Hash!), Is.EqualTo(sourceStore.GetRlp(i, block.Hash!)), $"block {i}");
+                using MemoryManager<byte>? targetRlp = targetStore.GetOwnedRlp(i, block.Hash!);
+                using MemoryManager<byte>? sourceRlp = sourceStore.GetOwnedRlp(i, block.Hash!);
+                Assert.That(targetRlp!.Memory.ToArray(), Is.EqualTo(sourceRlp!.Memory.ToArray()), $"block {i}");
                 TxReceipt[] receipts = insertedReceipts[block.Hash!];
                 for (int t = 0; t < block.Transactions.Length; t++)
                 {

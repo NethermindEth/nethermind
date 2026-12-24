@@ -355,6 +355,7 @@ public class BodiesSyncFeedTests
 
         SyncResponseHandlingResult result = feed.HandleResponse(req);
 
+        using MemoryManager<byte>? thirdBlockRlp = _syncingToBlockStore.GetOwnedRlp(thirdBlock.Number, thirdBlock.Hash!);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result, Is.EqualTo(SyncResponseHandlingResult.OK));
@@ -363,7 +364,7 @@ public class BodiesSyncFeedTests
             Assert.That(_syncingToBlockTree.FindBlock(skippedBlock.Hash!, BlockTreeLookupOptions.None, skippedBlock.Number), Is.Null);
             Assert.That(_syncingToBlockTree.FindBlock(thirdBlock.Hash!, BlockTreeLookupOptions.None, thirdBlock.Number), Is.Not.Null);
             Assert.That(_syncingToBlockTree.FindBlock(fourthBlock.Hash!, BlockTreeLookupOptions.None, fourthBlock.Number), Is.Not.Null);
-            Assert.That(_syncingToBlockStore.GetRlp(thirdBlock.Number, thirdBlock.Hash!), Is.EqualTo(BlockDecoder.Encode(thirdBlock)));
+            Assert.That(thirdBlockRlp?.Memory.ToArray(), Is.EqualTo(BlockDecoder.Encode(thirdBlock)));
         }
         _syncPeerPool.DidNotReceive().ReportBreachOfProtocol(
             Arg.Any<PeerInfo>(),

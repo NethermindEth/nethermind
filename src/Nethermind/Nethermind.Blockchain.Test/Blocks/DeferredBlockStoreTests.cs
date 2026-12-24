@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Threading.Tasks;
 using Nethermind.Blockchain.Blocks;
@@ -49,11 +50,12 @@ public class DeferredBlockStoreTests
         // Served from the pending snapshot (a distinct instance from the live block), so assert hash + shape.
         Block? served = _store.Get(block.Number, block.Hash!);
         Assert.That(served, Is.Not.Null);
+        using MemoryManager<byte>? rlp = _store.GetOwnedRlp(block.Number, block.Hash!);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(served!.Hash, Is.EqualTo(block.Hash));
             Assert.That(served.Transactions.Length, Is.EqualTo(1));
-            Assert.That(_store.GetRlp(block.Number, block.Hash!), Is.Not.Null);
+            Assert.That(rlp, Is.Not.Null);
         }
 
         ReceiptRecoveryBlock? recovery = _store.GetReceiptRecoveryBlock(block.Number, block.Hash!);
@@ -105,14 +107,15 @@ public class DeferredBlockStoreTests
     {
         Block block = BlockNumbered(1);
         _store.InsertDeferred(block);
-        byte[]? pendingRlp = _store.GetRlp(block.Number, block.Hash!);
+        using MemoryManager<byte>? pendingRlp = _store.GetOwnedRlp(block.Number, block.Hash!);
 
         _writer.Pump();
 
+        using MemoryManager<byte>? persistedRlp = Reopen().GetOwnedRlp(block.Number, block.Hash!);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(Reopen().Get(block.Number, block.Hash!), Is.EqualTo(block).UsingBlockComparer());
-            Assert.That(Reopen().GetRlp(block.Number, block.Hash!), Is.EqualTo(pendingRlp));
+            Assert.That(persistedRlp!.Memory.ToArray(), Is.EqualTo(pendingRlp!.Memory.ToArray()));
         }
     }
 
@@ -176,9 +179,10 @@ public class DeferredBlockStoreTests
         Block? pending = _store.Get(block.Number, block.Hash!);
         _writer.Pump();
 
+        using MemoryManager<byte>? persistedRlp = Reopen().GetOwnedRlp(block.Number, block.Hash!);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(Reopen().GetRlp(block.Number, block.Hash!), Is.EqualTo(fromScratch));
+            Assert.That(persistedRlp?.Memory.ToArray(), Is.EqualTo(fromScratch));
             Assert.That(pending!.EncodedTransactions, Is.SameAs(encodedTransactions), "the shared snapshot must remain immutable");
         }
     }

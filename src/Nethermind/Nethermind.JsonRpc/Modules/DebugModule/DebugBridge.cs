@@ -21,7 +21,6 @@ using Nethermind.Core.Specs;
 using Nethermind.Db;
 using Nethermind.Blockchain.Tracing.GethStyle;
 using Nethermind.Blockchain.Tracing.ParityStyle;
-using Nethermind.Crypto;
 using Nethermind.Logging;
 using Nethermind.State;
 using Nethermind.Synchronization;
@@ -52,7 +51,6 @@ public class DebugBridge : IDebugBridge
     private readonly ISyncProgressResolver _syncProgressResolver;
     private readonly ISyncPointers _syncPointers;
     private readonly IBadBlockStore _badBlockStore;
-    private readonly IBlockStore _blockStore;
     private readonly IWorldStateManager _worldStateManager;
     private readonly ITxPool _txPool;
     private readonly Dictionary<string, IDb> _dbMappings;
@@ -69,7 +67,6 @@ public class DebugBridge : IDebugBridge
         IReceiptsRootCalculator receiptsRootCalculator,
         ISyncModeSelector syncModeSelector,
         IBadBlockStore badBlockStore,
-        IBlockStore blockStore,
         IWorldStateManager worldStateManager,
         ILogManager logManager,
         BlockTreeMutationLock mutationLock,
@@ -98,9 +95,6 @@ public class DebugBridge : IDebugBridge
         _receiptsRootCalculator = receiptsRootCalculator;
         _syncModeSelector = syncModeSelector ?? throw new ArgumentNullException(nameof(syncModeSelector));
         _badBlockStore = badBlockStore;
-        // Use the shared singleton store, not a private one over the raw DB, so debug reads observe the
-        // deferred-body overlay (a private store would miss a block whose body write is still queued).
-        _blockStore = blockStore ?? throw new ArgumentNullException(nameof(blockStore));
         _worldStateManager = worldStateManager ?? throw new ArgumentNullException(nameof(worldStateManager));
         dbProvider = dbProvider ?? throw new ArgumentNullException(nameof(dbProvider));
         IDb blockInfosDb = dbProvider.BlockInfosDb ?? throw new ArgumentNullException(nameof(dbProvider.BlockInfosDb));
@@ -388,22 +382,6 @@ public class DebugBridge : IDebugBridge
 
     public StorageRangeVisitor GetStorageRange(Block block, int txIndex, Address address, in ValueHash256 startKey, int limit, CancellationToken cancellationToken) =>
         _tracer.StorageRangeAt(block, txIndex, address, startKey, limit, cancellationToken);
-
-    public byte[]? GetBlockRlp(BlockParameter parameter)
-    {
-        if (parameter.BlockNumber is ulong number)
-        {
-            Hash256? hash = _blockTree.FindHash(number);
-            if (hash is null) return null;
-            return _blockStore.GetRlp(number, hash);
-        }
-        else
-        {
-            BlockHeader? header = _blockTree.FindHeader(parameter);
-            if (header is null) return null;
-            return _blockStore.GetRlp(header.Number, header.GetOrCalculateHash());
-        }
-    }
 
     public Block? GetBlock(BlockParameter param)
         => _blockTree.FindBlock(param);
