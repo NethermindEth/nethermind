@@ -155,7 +155,6 @@ public class FrameTxStorageProducerMeasurement
 
         Prepare(arm, ceiling);
         await BuildChain(Warmup + 3 * LadderRepeats + 2, PaddingSlots);
-        StorageResidency.SyncAll();
 
         // The ladder's first attempt is the one under test, so the JIT must already be warm when it runs.
         using (ProducerRig warmRig = RigOver(DistinctRanges(Warmup))) warmRig.RunFor(TimeSpanOfBuilds(Warmup));
@@ -185,7 +184,12 @@ public class FrameTxStorageProducerMeasurement
             }
 
             using ProducerRig rig = RigOver(txs);
-            if (!reused) StorageResidency.DropPageCache(_dbDirectory.Path);
+            if (!reused)
+            {
+                StorageResidency.SyncAll();
+                StorageResidency.DropPageCache(_dbDirectory.Path);
+            }
+
             for (int attempt = 0; attempt < LadderAttempts; attempt++)
             {
                 long readBefore = StorageResidency.ProcessReadBytes();
