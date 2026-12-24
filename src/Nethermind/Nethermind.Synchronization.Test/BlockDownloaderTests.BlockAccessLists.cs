@@ -22,6 +22,7 @@ using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.ExecutionRequest;
+using Nethermind.Core.Messages;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.History;
@@ -467,6 +468,32 @@ public partial class BlockDownloaderTests
     }
 
     [Test]
+    public async Task Keeps_requesting_a_withheld_access_list_while_the_local_clock_is_behind()
+    {
+        byte[] accessList = BlockAccessListEncodings.Canonical;
+        await using IContainer container = CreateNodeWithStateAhead(out Hash256[] hashes, (ValidBlock, Keccak.Compute(accessList)));
+        Context ctx = container.Resolve<Context>();
+        BlockDownloader downloader = ctx.ForwardSyncFeedComponent.BlockDownloader;
+        PeerInfo peer = CreateBlockAccessListsPeer(1);
+        ValidationCounter validation = container.Resolve<ValidationCounter>();
+        validation.Error = BlockErrorMessages.FutureSealParameters;
+
+        await ServeBodies(downloader, peer, ValidBlock);
+        BlocksRequest? request = await AnswerAccessLists(downloader, peer, [null]);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(request?.BlockAccessListsRequests, Has.Count.EqualTo(1));
+            Assert.That(container.Resolve<IInvalidChainTracker>().IsOnKnownInvalidChain(hashes[0], out _), Is.False);
+        }
+
+        validation.Error = null;
+        request!.BlockAccessLists = BuildBlockAccessLists(accessList);
+        downloader.HandleResponse(request, peer);
+        (await downloader.PrepareRequest(CancellationToken.None))?.Dispose();
+        Assert.That(ctx.BlockTree.BestSuggestedHeader!.Hash, Is.EqualTo(hashes[0]));
+    }
+
+    [Test]
     public async Task Marks_an_invalid_block_behind_a_valid_one_whose_access_list_is_withheld([Values] bool invalidBlockListServed)
     {
         byte[] accessList = BlockAccessListEncodings.Canonical;
@@ -620,7 +647,13 @@ public partial class BlockDownloaderTests
         return container;
     }
 
-    private sealed class ValidationCounter { public int Count; }
+    private sealed class ValidationCounter
+    {
+        public int Count;
+
+        /// <summary>The error that validation fails with, instead of validating the block.</summary>
+        public string? Error;
+    }
 
     private sealed class CountingBlockValidator(
         ITxValidator txValidator,
@@ -634,7 +667,8 @@ public partial class BlockDownloaderTests
         bool IBlockValidator.ValidateSuggestedBlock(Block block, BlockHeader parent, [NotNullWhen(false)] out string? error, bool validateHashes)
         {
             counter.Count++;
-            return ValidateSuggestedBlock(block, parent, out error, validateHashes);
+            error = counter.Error;
+            return error is null && ValidateSuggestedBlock(block, parent, out error, validateHashes);
         }
     }
 
