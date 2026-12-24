@@ -306,7 +306,14 @@ namespace Nethermind.Synchronization.Blocks
             return true;
         }
 
-        public void PruneDownloadBuffer() => _downloadRequests.Clear();
+        public void PruneDownloadBuffer()
+        {
+            foreach (KeyValuePair<Hash256, BlockEntry> kv in _downloadRequests)
+            {
+                // Withholding required data drops the peer, which can put the feed to sleep before the block gets its verdict.
+                if (kv.Value is not { IsRequiredDataUnserved: true, Block: not null }) _downloadRequests.TryRemove(kv);
+            }
+        }
 
         private bool IsValidDownloadedBlock(Block block, BlockHeader parent, out string? errorMessage)
         {
