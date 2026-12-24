@@ -165,6 +165,7 @@ public class MultiplyFusionTests : VirtualMachineTestsBase
     [TestCase(16UL, 5)]
     [TestCase(17UL, 6)]
     [TestCase(20UL, 7)]
+    [TestCase(24UL, 7)]
     [TestCase(25UL, 8)]
     [TestCase(28UL, 9)]
     public void Preserves_faults_in_the_second_product(ulong executionGas, int opcodes)

@@ -65,6 +65,7 @@ public static partial class EvmInstructions
     /// <paramref name="pc"/> and increments <paramref name="opCodeCount"/>. The two-byte lookahead after
     /// a truncated PUSH32 requires the 34 bytes of CodeInfo.ExecutionPadding.
     /// </remarks>
+    [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static void MultiplyAndContinue(ref EvmStack stack, ref ulong gas, ref nint pc, ref nint opCodeCount)
     {
