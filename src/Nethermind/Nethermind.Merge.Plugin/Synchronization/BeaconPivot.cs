@@ -21,6 +21,7 @@ namespace Nethermind.Merge.Plugin.Synchronization
 {
     public class BeaconPivot : IBeaconPivot
     {
+        private const ulong DeepReorgStep = 1024;
         private readonly ISyncConfig _syncConfig;
         private readonly IDb _metadataDb;
         private readonly IBlockTree _blockTree;
@@ -91,8 +92,16 @@ namespace Nethermind.Merge.Plugin.Synchronization
                 // It is possible that the head is lower than the sync pivot (restart with a new pivot) so we need to account for that.
                 if (_blockTree.Head is not null && _blockTree.Head?.Number != 0)
                 {
-                    // However, the head may not be canon, so the destination need to be before that.
-                    return _blockTree.Head!.Number.SaturatingSub(Reorganization.MaxDepth) + 1;
+                    ulong destination = _blockTree.Head!.Number.SaturatingSub(Reorganization.MaxDepth);
+
+                    // The download ends at the first known block. When it got this far without one, the head is on another branch which
+                    // split off deeper, so continue in steps down to the sync pivot. Strict mode ignores known blocks, so it stops here.
+                    if (!_syncConfig.StrictMode && _blockTree.LowestInsertedBeaconHeader?.Number is { } lowest && lowest <= destination + 1)
+                    {
+                        destination = Math.Max(lowest.SaturatingSub(DeepReorgStep + 1), Math.Min(destination, _blockTree.SyncPivot.BlockNumber));
+                    }
+
+                    return destination + 1;
                 }
 
                 return _blockTree.SyncPivot.BlockNumber + 1;
