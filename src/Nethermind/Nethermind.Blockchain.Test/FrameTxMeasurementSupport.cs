@@ -17,6 +17,7 @@ using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Blockchain;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Crypto;
 using Nethermind.Evm;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
@@ -322,8 +323,16 @@ internal static class FrameTxPrefixShapes
     public static readonly ulong[] SweptCeilings =
         [100_000ul, 235_800ul, 250_000ul, 300_000ul, 400_000ul, 500_000ul];
 
+    /// <summary>Signatures a stuffed prefix carries: what the ceiling pays for, or what fits beside the VERIFY frame
+    /// within <see cref="Eip8141Constants.MaxFrames"/>, whichever binds first.</summary>
     public static int StuffedSignatureCount(ulong ceiling) =>
-        (int)((ceiling - MinimalFrameGas) / FrameTxTestFrames.Secp256k1ProofGas);
+        (int)Math.Min((ceiling - MinimalFrameGas) / FrameTxTestFrames.Secp256k1ProofGas, Eip8141Constants.MaxFrames - 1);
+
+    /// <summary>How many stuffed proof chains to rotate so that no signature is still in the process-wide signer
+    /// cache when it comes round again.</summary>
+    /// <remarks>Four times the cache's capacity, because its eviction is only approximately least recently used.</remarks>
+    public static int StuffedChainCount(ulong ceiling) =>
+        4 * EthereumEcdsaExtensions.SenderCacheCapacity / StuffedSignatureCount(ceiling) + 1;
 
     public static byte[] Code(string shape) => shape switch
     {

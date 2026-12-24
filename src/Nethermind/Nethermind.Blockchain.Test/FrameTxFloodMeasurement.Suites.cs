@@ -158,7 +158,7 @@ public partial class FrameTxFloodMeasurement
         SkipUnlessSingleCore();
         await BuildChain(shape, ceiling);
 
-        using ProducerRig rig = ProducerRig.Create(_chain, kRetry: 1, [FrameTx(0, ceiling, shape)], BlockGasLimit);
+        using ProducerRig rig = ProducerRig.Create(_chain, kRetry: 1, VictimTxs(ceiling, shape), BlockGasLimit);
         rig.RunFor(WarmupWindow);
         Func<long>? rejectionCounter = RejectionCounterFor(shape);
         GossipSubmitter submitter = new(_chain, scheduled: false, static () => false);
@@ -186,7 +186,7 @@ public partial class FrameTxFloodMeasurement
         AssertComputeBlockDoesRealWork();
         WarmComputePath();
 
-        using ProducerRig rig = ProducerRig.Create(_chain, kRetry: 1, [FrameTx(0, ceiling, shape)], BlockGasLimit);
+        using ProducerRig rig = ProducerRig.Create(_chain, kRetry: 1, VictimTxs(ceiling, shape), BlockGasLimit);
         rig.RunFor(WarmupWindow);
         Func<long>? rejectionCounter = RejectionCounterFor(shape);
         GossipSubmitter submitter = new(_chain, scheduled: false, static () => false);

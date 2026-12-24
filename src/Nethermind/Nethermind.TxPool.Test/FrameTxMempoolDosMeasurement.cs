@@ -194,7 +194,7 @@ public class FrameTxMempoolDosMeasurement
     private ulong _frameExecutionGasLimit = VerifyGas;
     private ulong _verifyGasCeiling = VerifyGas;
 
-    private TxFrame[] _proofFrames = [];
+    private int _proofCount;
 
     private byte[] _frameCalldataPrefix = [];
 
@@ -207,7 +207,7 @@ public class FrameTxMempoolDosMeasurement
         _simulateMicros = [with(Warmup + Samples + 1)];
         _frameExecutionGasLimit = VerifyGas;
         _frameCalldataPrefix = [];
-        _proofFrames = [];
+        _proofCount = 0;
 
         _txPool = null!;
         _realSimulator = null;
@@ -424,7 +424,7 @@ public class FrameTxMempoolDosMeasurement
 
         await BuildHarness(PrefixCode("banned-opcode"), ceiling);
         _frameExecutionGasLimit = MinimalFrameGas;
-        _proofFrames = FrameTxTestFrames.RecoveredSecp256k1Proofs(count);
+        _proofCount = count;
 
         ulong declaredGas = FrameTxValidation.ValidationWorkGas(FrameTx(0));
         Assert.That(declaredGas, Is.LessThanOrEqualTo(ceiling),
@@ -721,7 +721,7 @@ public class FrameTxMempoolDosMeasurement
 
     /// <summary>
     /// Builds a frame transaction with a fixed nonce and varying calldata salt, keeping rejected samples at
-    /// the next nonce while giving each a distinct hash.
+    /// the next nonce while giving each a distinct hash and distinct proof signatures.
     /// </summary>
     private Transaction FrameTx(int salt)
     {
@@ -735,7 +735,7 @@ public class FrameTxMempoolDosMeasurement
             ChainId = _specProvider.ChainId,
             Nonce = 0,
             SenderAddress = Sender,
-            Frames = [.. _proofFrames, new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: _frameExecutionGasLimit, UInt256.Zero, data)],
+            Frames = [.. FrameTxTestFrames.RecoveredSecp256k1Proofs(_proofCount, salt), new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: _frameExecutionGasLimit, UInt256.Zero, data)],
             GasLimit = 1_000_000,
             GasPrice = 1.GWei,
             DecodedMaxFeePerGas = 1.GWei,
