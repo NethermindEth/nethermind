@@ -126,7 +126,7 @@ public class BeaconPivotTests
         }
     }
 
-    /// <summary>The destination stays close to the head until the headers got there without joining a known block.</summary>
+    /// <summary>The destination stays close to the head until the lowest beacon header is there, then it stays below that header, at most down to the sync pivot.</summary>
     [TestCase(5000UL, 1000UL, false, 5100UL, 4937UL)]
     [TestCase(5000UL, 1000UL, false, 4938UL, 4937UL)]
     [TestCase(5000UL, 1000UL, false, 4937UL, 3913UL)]

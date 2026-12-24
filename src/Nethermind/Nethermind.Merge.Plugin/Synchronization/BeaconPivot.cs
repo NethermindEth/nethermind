@@ -96,6 +96,8 @@ namespace Nethermind.Merge.Plugin.Synchronization
 
                     // The download ends at the first known block. When it got this far without one, the head is on another branch which
                     // split off deeper, so continue in steps down to the sync pivot. Strict mode ignores known blocks, so it stops here.
+                    // The destination also goes below the lowest header after it joined a known block, once the head is far enough above it.
+                    // That starts no download, and ChainLevelHelper needs it to walk down to the split instead of stopping near the head.
                     if (!_syncConfig.StrictMode && _blockTree.LowestInsertedBeaconHeader?.Number is { } lowest && lowest <= destination + 1)
                     {
                         destination = Math.Max(lowest.SaturatingSub(DeepReorgStep + 1), Math.Min(destination, _blockTree.SyncPivot.BlockNumber));

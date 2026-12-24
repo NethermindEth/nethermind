@@ -680,8 +680,10 @@ public class BeaconHeadersSyncTests
     {
         BlockTree local = Build.A.BlockTree().OfChainLength(localHead + 1).TestObject;
         BlockTree remote = Build.A.BlockTree().OfChainLength(pivotNumber + 1, splitVariant: 1, splitFrom: split).TestObject;
-        Context ctx = new() { BlockTree = local };
-        ctx.BeaconPivot = PreparePivot((ulong)pivotNumber, ctx.SyncConfig, local, remote.FindHeader((ulong)pivotNumber, BlockTreeLookupOptions.None));
+        Context ctx = new() { BlockTree = local, SyncConfig = new SyncConfig { FastSync = true } };
+        BlockHeader pivot = remote.FindHeader((ulong)pivotNumber, BlockTreeLookupOptions.None)!;
+        ctx.BeaconPivot = PreparePivot((ulong)pivotNumber, ctx.SyncConfig, local, pivot);
+        ctx.BeaconPivot.ProcessDestination = pivot;
         ctx.Feed.InitializeFeed();
 
         while (await ctx.Feed.TryPrepareRequest() is { } batch)
@@ -691,10 +693,12 @@ public class BeaconHeadersSyncTests
         }
 
         BlockHeader lowest = local.LowestInsertedBeaconHeader!;
+        BlockHeader[]? forward = new ChainLevelHelper(local, ctx.BeaconPivot, ctx.SyncConfig, LimboLogs.Instance).GetNextHeaders(1);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(ctx.BeaconSync.IsBeaconSyncHeadersFinished(), Is.True);
             Assert.That(local.IsMainChain(lowest.ParentHash!, throwOnMissingHash: false), Is.True, $"block {lowest.Number} does not connect to the local branch");
+            Assert.That(forward?.FirstOrDefault()?.Hash, Is.EqualTo(lowest.ParentHash), "the forward download must start at the split");
         }
     }
 
