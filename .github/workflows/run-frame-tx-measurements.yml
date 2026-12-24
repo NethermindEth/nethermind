@@ -22,10 +22,11 @@ on:
       storage_arms:
         description: >-
           Arms for the storage suite, comma-separated. adversarial: trie backend, minimal caches, every read reaches
-          the disk. production-caches: trie, default caches. production: flat backend, default caches.
+          the disk. production-caches: trie, default caches. production: flat backend, default caches, state fully
+          cached. production-layout-cold: flat backend, minimal block caches, every read reaches the disk.
         required: false
         type: string
-        default: adversarial,production
+        default: production,production-layout-cold
       groth16_artifacts_version:
         description: frame-verify-gas release tag for the Groth16 artifacts, e.g. v2.0.0. Needed by cost only.
         required: false

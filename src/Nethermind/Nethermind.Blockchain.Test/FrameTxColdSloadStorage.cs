@@ -330,9 +330,15 @@ public sealed record StorageArm(
         new("production-caches", false, 1792, 1536, new DbConfig().SharedBlockCacheSize, false);
 
     /// <summary>The configuration a default node runs: flat backend, production caches.</summary>
+    /// <remarks>Its rows price a state the caches hold in full. <see cref="ProductionLayoutCold"/> prices the
+    /// same reads when they do not hold it.</remarks>
     public static readonly StorageArm Production = new("production", true, 1792, 1536, new DbConfig().SharedBlockCacheSize, false);
 
-    private static readonly StorageArm[] Known = [Adversarial, ProductionCaches, Production];
+    /// <summary>The flat backend with block caches at the <see cref="Adversarial"/> floor: what a read costs a
+    /// default node when the state is far larger than its caches.</summary>
+    public static readonly StorageArm ProductionLayoutCold = new("production-layout-cold", true, 64, 32, 4 * 1024 * 1024, true);
+
+    private static readonly StorageArm[] Known = [Adversarial, ProductionCaches, Production, ProductionLayoutCold];
 
     /// <summary>Environment variable selecting a comma-separated subset of arms, so one dispatch can carry a
     /// single arm when the whole sweep does not fit the job budget. Unset means every arm.</summary>
@@ -539,6 +545,11 @@ internal sealed class ColdSloadTestBlockchain : BasicTestBlockchain
             {
                 pruningConfig.CacheMb = _arm.TrieCacheMb;
                 pruningConfig.DirtyCacheMb = _arm.DirtyTrieCacheMb;
+            })
+            // The flat state columns have a block cache of their own, which the shared one does not size.
+            .Intercept<IFlatDbConfig>(flatDbConfig =>
+            {
+                if (_arm.ExpectsDeviceCold) flatDbConfig.BlockCacheSizeBudget = _arm.SharedBlockCacheBytes;
             });
 
         // PseudoNethermindModule swaps the flat column database for an in-memory one, which would make every
@@ -703,8 +714,8 @@ internal static class ColdSloadStorageFixture
             await chain.AddBlock();
 
             chain.PersistState();
-            AssertSeededSlotIsVisible(chain, attacker, slotsToSeed);
             await chain.WaitForCompactions();
+            ReadSeededSlots(chain, attacker, slotsToSeed, readAll: !arm.ExpectsDeviceCold);
             return chain;
         }
         catch
@@ -714,14 +725,26 @@ internal static class ColdSloadStorageFixture
         }
     }
 
-    private static void AssertSeededSlotIsVisible(ColdSloadTestBlockchain chain, Address attacker, int slotsSeeded)
+    /// <summary>Asserts that the last seeded slot is readable at the head, after reading every other one when
+    /// <paramref name="readAll"/> is set.</summary>
+    /// <remarks>
+    /// Compaction leaves the files outside the block cache, so the first read of each block misses. Without
+    /// <paramref name="readAll"/>, an arm whose caches hold the whole state is timed while they still fill, and its
+    /// cost depends on how many slots earlier rungs happened to read, which grows with the ceiling.
+    /// </remarks>
+    private static void ReadSeededSlots(ColdSloadTestBlockchain chain, Address attacker, int slotsSeeded, bool readAll)
     {
         BlockHeader head = chain.BlockTree.Head!.Header;
         using IReadOnlyTxProcessorSource source = chain.ReadOnlyTxProcessingEnvFactory.Create();
         using IReadOnlyTxProcessingScope scope = source.Build(head);
 
-        scope.WorldState.Get(new StorageCell(attacker, ColdSloadPrefix.SlotOf(slotsSeeded - 1)), out UInt256 last);
-        Assert.That(last, Is.EqualTo(ColdSloadPrefix.SeededValue),
+        UInt256 value = default;
+        for (int i = readAll ? 0 : slotsSeeded - 1; i < slotsSeeded; i++)
+        {
+            scope.WorldState.Get(new StorageCell(attacker, ColdSloadPrefix.SlotOf(i)), out value);
+        }
+
+        Assert.That(value, Is.EqualTo(ColdSloadPrefix.SeededValue),
             "the last seeded slot is not readable at the head, so the prefix would read empty slots and the "
             + "measurement would describe missing-slot handling rather than a storage read");
     }
