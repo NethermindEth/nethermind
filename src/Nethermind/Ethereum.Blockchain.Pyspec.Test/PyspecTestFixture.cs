@@ -321,7 +321,7 @@ internal static class PyspecLoader
     public static BlockchainTest LoadZkEvmTest(PyspecTestRef testRef) =>
         ZkEvmFixtures.ZkEvmMutatedWitnessIndex.StampMutatedBlocks([LoadTest<BlockchainTest>(testRef)]).First();
 
-    private static IReadOnlyList<RefEntry> GetRefs<T>(LoadPyspecTestsStrategy strategy, string testsDir, FrozenDictionary<string, string> forkAliases = null) where T : EthereumTest
+    private static IReadOnlyList<RefEntry> GetRefs<T>(LoadPyspecTestsStrategy strategy, string testsDir, FrozenDictionary<string, string>? forkAliases = null) where T : EthereumTest
     {
         FrozenDictionary<string, string> aliases = forkAliases ?? ForkAliases.Capture();
         DiscoveryKey key = new(strategy.ArchiveVersion, strategy.ArchiveName, testsDir, typeof(T).FullName, aliases);

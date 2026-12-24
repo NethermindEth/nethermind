@@ -1264,9 +1264,7 @@ public class SszMiddlewareTests
         // an encoder that produces no bytes. WriteSszAsync should treat empty-success as
         // 204 No Content rather than 200 OK with Content-Length: 0.
         ZeroLengthEncodeHandler handler = new();
-        SszMiddleware middleware = new(
-            _ => Task.CompletedTask, _urlCollection, _auth, _specProvider, [handler], _processExitSource, LimboLogs.Instance);
-            _ => Task.CompletedTask, _urlCollection, _auth, [handler], _processExitSource, _localStats, LimboLogs.Instance);
+        SszMiddleware middleware = new(_ => Task.CompletedTask, _urlCollection, _auth, _specProvider, [handler], _processExitSource, _localStats, LimboLogs.Instance);
 
         DefaultHttpContext ctx = MakePostContext($"/engine/v1/{ZeroLengthEncodeHandler.ResourceName}", [], fork: "paris");
 

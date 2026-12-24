@@ -30,7 +30,6 @@ public class PyspecLoaderTests
     public void SetUp()
     {
         ForkAliases.Set([]);
-        _testChunk = Environment.GetEnvironmentVariable("TEST_CHUNK");
         _testChunk = Environment.GetEnvironmentVariable("TEST_CHUNK")!;
         Environment.SetEnvironmentVariable("TEST_CHUNK", null);
         _directory = TempPath.GetTempDirectory(Path.Combine(TestContext.CurrentContext.WorkDirectory, Guid.NewGuid().ToString()));
@@ -64,7 +63,7 @@ public class PyspecLoaderTests
     [Test]
     public void Focil_archive_alias_resolves_Bogota_to_Eip7805Prototype()
     {
-        PyspecTestRef testRef = (PyspecTestRef)PyspecBogotaEngineBlockchainTestFixture.LoadTests().First().Arguments[0];
+        PyspecTestRef testRef = (PyspecTestRef)PyspecBogotaEngineBlockchainTestFixture.LoadTests().First().Arguments[0]!;
         BlockchainTest test = PyspecLoader.LoadTest<BlockchainTest>(testRef);
 
 #pragma warning disable NUnit2045
@@ -74,7 +73,7 @@ public class PyspecLoaderTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(testRef.ForkAliases!.TryGetValue("Bogota", out string alias), Is.True);
+            Assert.That(testRef.ForkAliases!.TryGetValue("Bogota", out string? alias), Is.True);
             Assert.That(alias, Is.EqualTo("Eip7805Prototype"));
             Assert.That(SpecNameParser.Parse(test.Network!.Name), Is.SameAs(Eip7805Prototype.Instance));
             Assert.That(test.Network.IsEip7805Enabled, Is.True);
@@ -121,8 +120,8 @@ public class PyspecLoaderTests
             focilCases = [.. PyspecLoader.LoadCases<BlockchainTest>(_strategy, "blockchain_tests", focilAliases)];
         }
 
-        PyspecTestRef focil = (PyspecTestRef)focilCases.Single().Arguments[0];
-        PyspecTestRef ordinary = (PyspecTestRef)ordinaryCases.Single().Arguments[0];
+        PyspecTestRef focil = (PyspecTestRef)focilCases.Single().Arguments[0]!;
+        PyspecTestRef ordinary = (PyspecTestRef)ordinaryCases.Single().Arguments[0]!;
 
         BlockchainTest focilTest = PyspecLoader.LoadTest<BlockchainTest>(focil);
         BlockchainTest ordinaryTest = PyspecLoader.LoadTest<BlockchainTest>(ordinary);
