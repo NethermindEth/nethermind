@@ -2339,21 +2339,50 @@ jobs:
           as_root rm -rf -- "${tmp_dir}"
 
           df -h "${source_dir}" "${FLAT_SNAPSHOT_ROOT}"
-          source_bytes="$(as_root du -sb -- "${source_dir}" | cut -f1)"
+          as_root du -h --max-depth=2 -- "${source_dir}" | sort -h | tail -n 25
+
+          # A full copy of the snapshot does not fit next to it. RocksDB never changes an SST or blob
+          # file after it writes it, so the variant shares them with the source: by reflink where the
+          # filesystem has it, else by hard link, with every other file (MANIFEST, WAL, LOG, OPTIONS,
+          # which RocksDB appends to) copied. Deleting a shared file in the variant leaves the source
+          # intact. The variant then costs the files the node writes, so the check is for those.
+          if [[ "$(stat -c %d -- "${source_dir}")" != "$(stat -c %d -- "${FLAT_SNAPSHOT_ROOT}")" ]]; then
+            echo "::error::${FLAT_SNAPSHOT_ROOT} is not on the filesystem of ${source_dir}, so the variant cannot share its files."
+            exit 1
+          fi
+          probe="$(as_root find "${source_dir}" -type f -name '*.sst' -print -quit)"
+          share="hardlink"
+          if [[ -n "${probe}" ]] && as_root cp --reflink=always -- "${probe}" "${FLAT_SNAPSHOT_ROOT}/.reflink-probe" 2>/dev/null; then
+            share="reflink"
+          fi
+          as_root rm -f -- "${FLAT_SNAPSHOT_ROOT}/.reflink-probe"
+          mutable_bytes="$(as_root find "${source_dir}" -type f ! -name '*.sst' ! -name '*.blob' -printf '%s\n' | awk '{ s += $1 } END { printf "%d", s }')"
+          headroom_bytes=$(( 300 * 1024 * 1024 * 1024 ))
           free_bytes="$(df --output=avail -B1 "${FLAT_SNAPSHOT_ROOT}" | tail -n 1 | tr -d ' ')"
-          needed_bytes=$(( source_bytes + source_bytes / 10 ))
-          echo "Source size: ${source_bytes} bytes; free on target: ${free_bytes} bytes; needed: ${needed_bytes} bytes."
+          needed_bytes=$(( mutable_bytes + headroom_bytes ))
+          echo "Sharing immutable files by ${share}. Copied files: ${mutable_bytes} bytes; free: ${free_bytes} bytes; needed with the conversion headroom: ${needed_bytes} bytes."
           if (( free_bytes < needed_bytes )); then
-            echo "::error::Not enough disk for the copy: ${free_bytes} bytes free under ${FLAT_SNAPSHOT_ROOT}, ${needed_bytes} needed (source ${source_bytes} + 10%)."
+            echo "::error::Not enough disk: ${free_bytes} bytes free under ${FLAT_SNAPSHOT_ROOT}, ${needed_bytes} needed (${mutable_bytes} copied + ${headroom_bytes} for the files the node writes)."
             exit 1
           fi
 
           # In the background, so a cancellation reaches the trap instead of waiting for the copy to end.
-          echo "Copying ${source_dir} to ${tmp_dir}."
-          as_root cp -a --reflink=auto -- "${source_dir}" "${tmp_dir}" &
+          echo "Creating ${tmp_dir} from ${source_dir}."
+          if [[ "${share}" == "reflink" ]]; then
+            as_root cp -a --reflink=always -- "${source_dir}" "${tmp_dir}" &
+          else
+            as_root bash -c 'cp -al -- "$1" "$2" && find "$2" -type f ! -name "*.sst" ! -name "*.blob" \
+              -exec sh -c "for f; do cp -p -- \"\$f\" \"\$f.copy\" && mv -f -- \"\$f.copy\" \"\$f\"; done" sh {} +' \
+              _ "${source_dir}" "${tmp_dir}" &
+          fi
           copy_pid=$!
           wait "${copy_pid}"
           copy_pid=""
+          shared_left="$(as_root find "${tmp_dir}" -type f ! -name '*.sst' ! -name '*.blob' -links +1 -print -quit)"
+          if [[ -n "${shared_left}" ]]; then
+            echo "::error::${shared_left} is still shared with the source; the node could change the source through it."
+            exit 1
+          fi
 
           mkdir -p "${jwt_dir}"
           head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "${jwt_dir}/jwtsecret.hex"
