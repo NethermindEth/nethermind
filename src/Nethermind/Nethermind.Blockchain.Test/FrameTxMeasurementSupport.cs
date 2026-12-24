@@ -235,7 +235,7 @@ internal sealed class ProducerRig : IDisposable
             balManager.Enabled.Returns(false);
 
             ITxPool gate = Substitute.For<ITxPool>();
-            gate.EvictTransaction(Arg.Any<Transaction>()).Returns(_ => rig.OnEvictionRequested());
+            gate.EvictTransaction(Arg.Any<MempoolTransaction>()).Returns(_ => rig.OnEvictionRequested());
 
             rig._adapter = adapter;
             rig._substitutes = [gate, balManager];
