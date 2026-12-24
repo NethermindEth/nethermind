@@ -678,6 +678,9 @@ namespace Nethermind.Synchronization.Blocks
                     {
                         if (!RecordsInvalidBlockBodies || !(behindUnserved || blockEntry.IsRequiredDataUnserved)) break;
 
+                        // Proof-of-work checks, such as those of uncles, look ancestors up in the block tree, which lacks the ones that wait.
+                        if (behindUnserved && !blockHeader.Difficulty.IsZero) break;
+
                         // A valid block still waits for its data, but an invalid block behind it must not wait with it.
                         behindUnserved = true;
                         if (blockEntry.IsBodyValid) continue;

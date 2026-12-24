@@ -488,6 +488,25 @@ public partial class BlockDownloaderTests
     }
 
     [Test]
+    public async Task Does_not_judge_a_proof_of_work_block_before_its_ancestors_are_suggested()
+    {
+        Block proofOfWork = Build.A.Block.WithWithdrawals([]).WithDifficulty(1).TestObject;
+        await using IContainer container = CreateNodeWithStateAhead(out Hash256[] hashes, (ValidBlock, TestItem.KeccakA), (proofOfWork, TestItem.KeccakA));
+        BlockDownloader downloader = container.Resolve<Context>().ForwardSyncFeedComponent.BlockDownloader;
+        PeerInfo peer = CreateBlockAccessListsPeer(2);
+
+        await ServeBodies(downloader, peer, ValidBlock, proofOfWork);
+        (await AnswerAccessLists(downloader, peer, null, null))?.Dispose();
+        (await downloader.PrepareRequest(CancellationToken.None))?.Dispose();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(container.Resolve<ValidationCounter>().Count, Is.EqualTo(1), "only the first block");
+            Assert.That(container.Resolve<IInvalidChainTracker>().IsOnKnownInvalidChain(hashes[1], out _), Is.False);
+        }
+    }
+
+    [Test]
     public async Task Names_the_parent_as_last_valid_only_once_it_is_processed()
     {
         byte[] accessList = BlockAccessListEncodings.Canonical;
@@ -516,7 +535,7 @@ public partial class BlockDownloaderTests
     public async Task Judges_a_block_without_its_access_list_only_after_its_ancestors()
     {
         // Without transactions the parent does not wait for receipts; gas used above the limit makes its header invalid.
-        Block parent = Build.A.Block.WithWithdrawals([]).WithGasUsed(ulong.MaxValue).TestObject;
+        Block parent = Build.A.Block.WithWithdrawals([]).WithDifficulty(0).WithGasUsed(ulong.MaxValue).TestObject;
         byte[] accessList = BlockAccessListEncodings.Canonical;
         await using IContainer container = CreateNodeWithStateAhead(out Hash256[] hashes, (parent, Keccak.Compute(accessList)), (InvalidBlock, TestItem.KeccakA));
         BlockDownloader downloader = container.Resolve<Context>().ForwardSyncFeedComponent.BlockDownloader;
@@ -533,10 +552,10 @@ public partial class BlockDownloaderTests
         }
     }
 
-    private static Block ValidBlock => Build.A.Block.WithWithdrawals([]).TestObject;
+    private static Block ValidBlock => Build.A.Block.WithWithdrawals([]).WithDifficulty(0).TestObject;
 
     /// <summary>A block whose only fault is a transaction with too little gas for the intrinsic cost, which validation finds before execution.</summary>
-    private static Block InvalidBlock => Build.A.Block.WithWithdrawals([])
+    private static Block InvalidBlock => Build.A.Block.WithWithdrawals([]).WithDifficulty(0)
         .WithTransactions(Build.A.Transaction.WithGasLimit(1).SignedAndResolved().TestObject).TestObject;
 
     private static async Task ServeBodies(BlockDownloader downloader, PeerInfo peer, params Block[] blocks)
@@ -577,7 +596,7 @@ public partial class BlockDownloaderTests
         for (int i = 0; i < blocks.Length; i++)
         {
             chain[i + 1] = Build.A.BlockHeader.WithParent(chain[i])
-                .WithDifficulty(0)
+                .WithDifficulty(blocks[i].Block.Header.Difficulty)
                 .WithNonce(0)
                 .WithTimestamp(chain[i].Timestamp + 12)
                 .WithGasLimit(chain[i].GasLimit)
