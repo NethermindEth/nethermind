@@ -24,7 +24,7 @@ namespace Nethermind.Blockchain.Test.Validators;
 public class InclusionListValidatorTests
 {
     private static readonly ISpecProvider _specProvider = new CustomSpecProvider(((ForkActivation)0, Eip7805Prototype.Instance));
-    // Bogota carries inclusion lists alone; a chain wanting frame transactions too schedules their
+    // Eip7805Prototype carries inclusion lists alone; a chain wanting frame transactions too schedules their
     // transition alongside it. That combination is what makes a frame transaction reachable as an entry.
     private static readonly ISpecProvider _frameSpecProvider = new CustomSpecProvider(
         ((ForkActivation)0, new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip8141Enabled = true }));

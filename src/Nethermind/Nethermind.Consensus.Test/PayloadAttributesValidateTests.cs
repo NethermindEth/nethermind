@@ -78,7 +78,7 @@ public class PayloadAttributesValidateTests
     [TestCase(PayloadAttributesVersions.V5, false, PayloadAttributesValidationResult.InvalidPayloadAttributes)]
     [TestCase(PayloadAttributesVersions.V5, true, PayloadAttributesValidationResult.Success)]
     [TestCase(PayloadAttributesVersions.V4, false, PayloadAttributesValidationResult.UnsupportedFork)]
-    public void Validate_requires_an_inclusion_list_at_Bogota(
+    public void Validate_requires_an_inclusion_list_at_Eip7805Prototype(
         int fcuVersion, bool withInclusionList, PayloadAttributesValidationResult expected)
     {
         ISpecProvider sp = Substitute.For<ISpecProvider>();

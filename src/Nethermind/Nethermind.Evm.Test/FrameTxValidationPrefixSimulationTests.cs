@@ -568,7 +568,7 @@ public class FrameTxValidationPrefixSimulationTests
     [Test]
     public void Simulate_PrefixUsesSetCodeFrom_BannedOnlyUnderEip8298([Values] bool eip8298, [Values] bool inDeployFrame)
     {
-        UseBogotaWithFrames(eip8298);
+        UseEip7805PrototypeWithFrames(eip8298);
         DeployContract(TestItem.AddressC, ApproveCode(FrameFlags.ApproveExecutionAndPayment));
 
         (TransactionResult result, FrameTxValidationTracer tracer) = SimulateAdoptingPrefix((byte)Instruction.SETCODEFROM, inDeployFrame);
@@ -654,7 +654,7 @@ public class FrameTxValidationPrefixSimulationTests
         return SimulateAllowingAbort(DeployTx(deployed));
     }
 
-    private void UseBogotaWithFrames(bool eip8298) =>
+    private void UseEip7805PrototypeWithFrames(bool eip8298) =>
         UseSpec(new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip8141Enabled = true, IsEip8298Enabled = eip8298 });
 
 #if EIP8298_SETCODEFROM // EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE
@@ -683,7 +683,7 @@ public class FrameTxValidationPrefixSimulationTests
         [Values] bool eip8298,
         [Values(Instruction.STATICCALL, Instruction.DELEGATECALL)] Instruction call)
     {
-        UseBogotaWithFrames(eip8298);
+        UseEip7805PrototypeWithFrames(eip8298);
         DeployContract(TestItem.AddressC, target.Code);
 
         FrameTxValidationTracer tracer = AssertPrefixCallTarget(TestItem.AddressC, target.Refused && eip8298, "has mutable code", call);
@@ -699,7 +699,7 @@ public class FrameTxValidationPrefixSimulationTests
     [Test]
     public void Simulate_ProxyAccountDelegatingIntoADelegatingImplementation_Admitted()
     {
-        UseBogotaWithFrames(eip8298: true);
+        UseEip7805PrototypeWithFrames(eip8298: true);
         byte[] implementation = Prepare.EvmCode.PushData(1).Op(Instruction.POP).STOP().Op(Instruction.DELEGATECALL).Done;
         DeployContract(TestItem.AddressC, implementation);
         DeployContract(Sender, [.. Prepare.EvmCode.DelegateCall(TestItem.AddressC, 50_000).Op(Instruction.POP).Done, .. ApproveCode(FrameFlags.ApproveExecutionAndPayment)], 1.Ether);
@@ -721,7 +721,7 @@ public class FrameTxValidationPrefixSimulationTests
         [Values] bool eip8298,
         [Values(Instruction.SETCODEFROM, Instruction.DELEGATECALL)] Instruction held)
     {
-        UseBogotaWithFrames(eip8298);
+        UseEip7805PrototypeWithFrames(eip8298);
         byte[] initCode = Prepare.EvmCode.ForInitOf(ApproveCode(FrameFlags.ApproveExecutionAndPayment)).Done;
         Address deployed = InstallFactory(initCode, epilogue: [(byte)Instruction.STOP, (byte)held]);
         FundAccount(deployed, 1.Ether);
@@ -741,7 +741,7 @@ public class FrameTxValidationPrefixSimulationTests
         [Values] bool eip8298,
         [Values(Instruction.STOP, Instruction.DELEGATECALL, Instruction.CALLCODE)] Instruction held)
     {
-        UseBogotaWithFrames(eip8298);
+        UseEip7805PrototypeWithFrames(eip8298);
         DeployContract(Sender, ApproveCode(FrameFlags.ApproveExecution), 1.Ether);
         // Delegate address intentionally carries 0xf4 (DELEGATECALL) so scanning the 23-byte designation would misclassify it.
         Address delegateAddress = new("0x000000000000000000000000000000000000f401");
@@ -770,7 +770,7 @@ public class FrameTxValidationPrefixSimulationTests
     [Test]
     public void Simulate_DelegatedPaymasterTargetWithSetCodeFromDelegate_IsRefusedUnderEip8298([Values] bool eip8298)
     {
-        UseBogotaWithFrames(eip8298);
+        UseEip7805PrototypeWithFrames(eip8298);
         DeployContract(Sender, ApproveCode(FrameFlags.ApproveExecution), 1.Ether);
         byte[] delegateCode = [.. ApproveCode(FrameFlags.ApprovePayment), (byte)Instruction.STOP, (byte)Instruction.SETCODEFROM];
         DeployContract(TestItem.AddressC, delegateCode);
@@ -872,7 +872,7 @@ public class FrameTxValidationPrefixSimulationTests
         [Values] bool eip8298,
         [Values(Instruction.DELEGATECALL, Instruction.CALLCODE)] Instruction held)
     {
-        UseBogotaWithFrames(eip8298);
+        UseEip7805PrototypeWithFrames(eip8298);
         DeployContract(Sender, ApproveCode(FrameFlags.ApproveExecution), 1.Ether);
         byte[] sponsorCode = [.. ApproveCode(FrameFlags.ApprovePayment), (byte)Instruction.STOP, (byte)held];
         DeployContract(Sponsor, sponsorCode, 1.Ether);
@@ -897,7 +897,7 @@ public class FrameTxValidationPrefixSimulationTests
     [Test]
     public void Simulate_PaymasterTargetWithSetCodeFrom_IsRefusedUnderEip8298([Values] bool eip8298)
     {
-        UseBogotaWithFrames(eip8298);
+        UseEip7805PrototypeWithFrames(eip8298);
         DeployContract(Sender, ApproveCode(FrameFlags.ApproveExecution), 1.Ether);
         DeployContract(Sponsor, [.. ApproveCode(FrameFlags.ApprovePayment), (byte)Instruction.STOP, (byte)Instruction.SETCODEFROM], 1.Ether);
         Transaction tx = FrameTx(nonce: 0,
@@ -919,7 +919,7 @@ public class FrameTxValidationPrefixSimulationTests
     [Test]
     public void Simulate_CodelessEoaSponsor_Allowed()
     {
-        UseBogotaWithFrames(eip8298: true);
+        UseEip7805PrototypeWithFrames(eip8298: true);
         DeployContract(Sender, ApproveCode(FrameFlags.ApproveExecution), 1.Ether);
         FundAccount(Sponsor, 1.Ether);
         Transaction tx = FrameTx(nonce: 0,
@@ -944,7 +944,7 @@ public class FrameTxValidationPrefixSimulationTests
     [Test]
     public void Simulate_MutableCodeVerdict_IsCachedPerCodeHashOnlyUnderEip8298([Values] bool eip8298)
     {
-        UseBogotaWithFrames(eip8298);
+        UseEip7805PrototypeWithFrames(eip8298);
         // Unique per run, so neither another test nor an earlier run has cached this code's verdict.
         byte[] targetCode = Prepare.EvmCode.PushData(Guid.NewGuid().ToByteArray()).Op(Instruction.STOP).Done;
         DeployContract(TestItem.AddressC, targetCode);

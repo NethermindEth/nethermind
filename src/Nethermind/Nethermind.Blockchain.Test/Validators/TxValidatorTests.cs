@@ -1215,7 +1215,7 @@ public class TxValidatorTests
         .WithShardBlobTxTypeAndFields(blobCount)
         .SignedAndResolved().TestObject;
 
-    private static readonly OverridableReleaseSpec BogotaFrames = new(Eip7805Prototype.Instance) { IsEip8141Enabled = true };
+    private static readonly OverridableReleaseSpec Eip7805PrototypeFrames = new(Eip7805Prototype.Instance) { IsEip8141Enabled = true };
 
     private static Transaction MaxFeeFrameTx(UInt256 maxPriorityFeePerGas, bool blobs = false)
     {
@@ -1240,7 +1240,7 @@ public class TxValidatorTests
         Transaction tx = MaxFeeFrameTx(maxPriorityFeePerGas: 100, blobs);
         ITxValidator validator = atHead ? new HeadTxValidator() : new TxValidator(TestBlockchainIds.ChainId);
 
-        ValidationResult result = validator.IsWellFormed(tx, BogotaFrames);
+        ValidationResult result = validator.IsWellFormed(tx, Eip7805PrototypeFrames);
 
         Assert.That(result.AsBool(), Is.True, result.Error);
     }

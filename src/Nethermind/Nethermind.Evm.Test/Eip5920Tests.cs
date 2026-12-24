@@ -32,7 +32,7 @@ using NUnit.Framework;
 namespace Nethermind.Evm.Test;
 
 /// <summary>
-/// EIP-5920 PAY opcode on Bogota, where the value cost is EIP-8038's ACCOUNT_WRITE, the new-account surcharge
+/// EIP-5920 PAY opcode on Eip7805Prototype, where the value cost is EIP-8038's ACCOUNT_WRITE, the new-account surcharge
 /// follows CALL's under EIP-2780/EIP-8037/EIP-8038 and transfers are logged (EIP-7708).
 /// </summary>
 public class Eip5920Tests : VirtualMachineTestsBase

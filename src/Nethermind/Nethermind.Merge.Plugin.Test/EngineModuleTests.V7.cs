@@ -311,7 +311,7 @@ public partial class EngineModuleTests
         IEngineRpcModule rpc = chain.EngineRpcModule;
         Hash256 parent = chain.BlockTree.HeadHash!;
         ResultWrapper<ForkchoiceUpdatedV2Result> build = await rpc.engine_forkchoiceUpdatedV5(
-            new ForkchoiceStateV1(parent, Keccak.Zero, parent), BuildBogotaPayloadAttributes(inclusionList: []));
+            new ForkchoiceStateV1(parent, Keccak.Zero, parent), BuildEip7805PrototypePayloadAttributes(inclusionList: []));
         ResultWrapper<GetPayloadV6Result?> built = await rpc.engine_getPayloadV6(Bytes.FromHexString(build.Data.PayloadId!));
         ExecutionPayloadV4 payload = built.Data!.ExecutionPayload;
         Assert.That(payload.Transactions, Is.Empty);
@@ -385,7 +385,7 @@ public partial class EngineModuleTests
                 })));
         IEngineRpcModule rpc = chain.EngineRpcModule;
         Hash256 parent = chain.BlockTree.HeadHash!;
-        PayloadAttributes attributes = BuildBogotaPayloadAttributes([]);
+        PayloadAttributes attributes = BuildEip7805PrototypePayloadAttributes([]);
         if (change == FinalizationChange.Withdrawal)
             attributes.Withdrawals = [Build.A.Withdrawal.WithRecipient(sender).WithAmount(1_000_000_000).TestObject];
         ResultWrapper<ForkchoiceUpdatedV2Result> build = await rpc.engine_forkchoiceUpdatedV5(new(parent, Keccak.Zero, parent), attributes);
@@ -430,7 +430,7 @@ public partial class EngineModuleTests
         IEngineRpcModule rpc = chain.EngineRpcModule;
         Hash256 startingHead = chain.BlockTree.HeadHash!;
 
-        PayloadAttributes payloadAttrs = BuildBogotaPayloadAttributes(inclusionList: []);
+        PayloadAttributes payloadAttrs = BuildEip7805PrototypePayloadAttributes(inclusionList: []);
         ForkchoiceStateV1 fcuState = new(startingHead, Keccak.Zero, startingHead);
 
         ResultWrapper<ForkchoiceUpdatedV2Result> fcuResult = await rpc.engine_forkchoiceUpdatedV5(fcuState, payloadAttrs);
@@ -484,7 +484,7 @@ public partial class EngineModuleTests
         IEngineRpcModule rpc = chain.EngineRpcModule;
         Hash256 startingHead = chain.BlockTree.HeadHash!;
         ResultWrapper<ForkchoiceUpdatedV2Result> fcuResult = await rpc.engine_forkchoiceUpdatedV5(
-            new ForkchoiceStateV1(startingHead, Keccak.Zero, startingHead), BuildBogotaPayloadAttributes(inclusionList: []));
+            new ForkchoiceStateV1(startingHead, Keccak.Zero, startingHead), BuildEip7805PrototypePayloadAttributes(inclusionList: []));
         ResultWrapper<GetPayloadV6Result?> payloadResult = await rpc.engine_getPayloadV6(Bytes.FromHexString(fcuResult.Data.PayloadId!));
 
         // Before EIP-7668 "0x" reads as the zero bloom, so the hash computed over 256 zero bytes still matches.
@@ -507,7 +507,7 @@ public partial class EngineModuleTests
 
         ResultWrapper<ForkchoiceUpdatedV2Result> build = await rpc.engine_forkchoiceUpdatedV5(
             new ForkchoiceStateV1(startingHead, Keccak.Zero, startingHead),
-            BuildBogotaPayloadAttributes(inclusionList: []));
+            BuildEip7805PrototypePayloadAttributes(inclusionList: []));
         ResultWrapper<GetPayloadV6Result?> payloadResult = await rpc.engine_getPayloadV6(Bytes.FromHexString(build.Data.PayloadId!));
         ExecutionPayloadV4 emptyPayload = payloadResult.Data!.ExecutionPayload;
 
@@ -540,7 +540,7 @@ public partial class EngineModuleTests
         // Let the engine compute the hashes so the test stays stable across unrelated changes.
         ResultWrapper<ForkchoiceUpdatedV2Result> baselineFcu = await rpc.engine_forkchoiceUpdatedV5(
             new ForkchoiceStateV1(startingHead, Keccak.Zero, startingHead),
-            BuildBogotaPayloadAttributes(inclusionList: []));
+            BuildEip7805PrototypePayloadAttributes(inclusionList: []));
         ResultWrapper<GetPayloadV6Result?> baselinePayload = await rpc.engine_getPayloadV6(Bytes.FromHexString(baselineFcu.Data.PayloadId!));
         ExecutionPayloadV4 emptyPayload = baselinePayload.Data!.ExecutionPayload;
 
@@ -582,7 +582,7 @@ public partial class EngineModuleTests
 
         ResultWrapper<ForkchoiceUpdatedV2Result> fcu = await rpc.engine_forkchoiceUpdatedV5(
             new ForkchoiceStateV1(startingHead, Keccak.Zero, startingHead),
-            BuildBogotaPayloadAttributes(inclusionList: []));
+            BuildEip7805PrototypePayloadAttributes(inclusionList: []));
         ResultWrapper<GetPayloadV6Result?> payloadResult = await rpc.engine_getPayloadV6(Bytes.FromHexString(fcu.Data.PayloadId!));
         ExecutionPayloadV4 emptyPayload = payloadResult.Data!.ExecutionPayload;
         byte[][] censoringList = [Rlp.Encode(BuildInclusionListTransfer())];
@@ -626,7 +626,7 @@ public partial class EngineModuleTests
 
         ResultWrapper<ForkchoiceUpdatedV2Result> fcu = await rpc.engine_forkchoiceUpdatedV5(
             new ForkchoiceStateV1(startingHead, Keccak.Zero, startingHead),
-            BuildBogotaPayloadAttributes(inclusionList: []));
+            BuildEip7805PrototypePayloadAttributes(inclusionList: []));
         ResultWrapper<GetPayloadV6Result?> payloadResult = await rpc.engine_getPayloadV6(Bytes.FromHexString(fcu.Data.PayloadId!));
 
         // The flattened aggregate can exceed the per-member cap; newPayloadV6 must not reject it.
@@ -650,7 +650,7 @@ public partial class EngineModuleTests
 
         ResultWrapper<ForkchoiceUpdatedV2Result> fcu = await rpc.engine_forkchoiceUpdatedV5(
             new ForkchoiceStateV1(startingHead, Keccak.Zero, startingHead),
-            BuildBogotaPayloadAttributes(inclusionList: []));
+            BuildEip7805PrototypePayloadAttributes(inclusionList: []));
         ResultWrapper<GetPayloadV6Result?> payloadResult = await rpc.engine_getPayloadV6(Bytes.FromHexString(fcu.Data.PayloadId!));
 
         byte[][] aggregate = new byte[Eip7805Constants.MaxAggregateInclusionListBytes / 2][];
@@ -671,7 +671,7 @@ public partial class EngineModuleTests
 
         ResultWrapper<ForkchoiceUpdatedV2Result> fcu = await rpc.engine_forkchoiceUpdatedV5(
             new ForkchoiceStateV1(startingHead, Keccak.Zero, startingHead),
-            BuildBogotaPayloadAttributes(inclusionList: []));
+            BuildEip7805PrototypePayloadAttributes(inclusionList: []));
         ResultWrapper<GetPayloadV6Result?> payloadResult = await rpc.engine_getPayloadV6(Bytes.FromHexString(fcu.Data.PayloadId!));
         ExecutionPayloadV4 emptyPayload = payloadResult.Data!.ExecutionPayload;
 
@@ -704,7 +704,7 @@ public partial class EngineModuleTests
     }
 
     [Test]
-    public async Task NewPayloadV5_is_unsupported_at_Bogota()
+    public async Task NewPayloadV5_is_unsupported_at_Eip7805Prototype()
     {
         using MergeTestBlockchain chain = await CreateBlockchain(Eip7805Prototype.Instance, new MergeConfig { TerminalTotalDifficulty = "0" });
         IEngineRpcModule rpc = chain.EngineRpcModule;
@@ -712,10 +712,10 @@ public partial class EngineModuleTests
 
         ResultWrapper<ForkchoiceUpdatedV2Result> fcu = await rpc.engine_forkchoiceUpdatedV5(
             new ForkchoiceStateV1(startingHead, Keccak.Zero, startingHead),
-            BuildBogotaPayloadAttributes(inclusionList: []));
+            BuildEip7805PrototypePayloadAttributes(inclusionList: []));
         ResultWrapper<GetPayloadV6Result?> payloadResult = await rpc.engine_getPayloadV6(Bytes.FromHexString(fcu.Data.PayloadId!));
 
-        // execution-apis#609: at/after Bogota, engine_newPayloadV5 must be rejected with -38005.
+        // execution-apis#609: at/after Eip7805Prototype, engine_newPayloadV5 must be rejected with -38005.
         ResultWrapper<PayloadStatusV1> result = await rpc.engine_newPayloadV5(
             payloadResult.Data!.ExecutionPayload, [], Keccak.Zero, payloadResult.Data!.ExecutionRequests);
         using (Assert.EnterMultipleScope())
@@ -728,7 +728,7 @@ public partial class EngineModuleTests
     // The witness wrapper delegates to a newPayload version, so rejecting V5 would leave it without an
     // entry point unless it gains its own V6.
     [Test]
-    public async Task NewPayloadWithWitnessV6_supersedes_V5_at_Bogota()
+    public async Task NewPayloadWithWitnessV6_supersedes_V5_at_Eip7805Prototype()
     {
         using MergeTestBlockchain chain = await CreateBlockchain(Eip7805Prototype.Instance, new MergeConfig { TerminalTotalDifficulty = "0" });
         IEngineRpcModule rpc = chain.EngineRpcModule;
@@ -736,7 +736,7 @@ public partial class EngineModuleTests
 
         ResultWrapper<ForkchoiceUpdatedV2Result> fcu = await rpc.engine_forkchoiceUpdatedV5(
             new ForkchoiceStateV1(startingHead, Keccak.Zero, startingHead),
-            BuildBogotaPayloadAttributes(inclusionList: []));
+            BuildEip7805PrototypePayloadAttributes(inclusionList: []));
         ResultWrapper<GetPayloadV6Result?> payloadResult = await rpc.engine_getPayloadV6(Bytes.FromHexString(fcu.Data.PayloadId!));
         ExecutionPayloadV4 executionPayload = payloadResult.Data!.ExecutionPayload;
         byte[][]? executionRequests = payloadResult.Data!.ExecutionRequests;
@@ -757,7 +757,7 @@ public partial class EngineModuleTests
     }
 
     [Test]
-    public async Task NewPayloadV6_is_unsupported_before_Bogota()
+    public async Task NewPayloadV6_is_unsupported_before_Eip7805Prototype()
     {
         using MergeTestBlockchain chain = await CreateBlockchain(Amsterdam.Instance, new MergeConfig { TerminalTotalDifficulty = "0" });
         IEngineRpcModule rpc = chain.EngineRpcModule;
@@ -768,7 +768,7 @@ public partial class EngineModuleTests
         ResultWrapper<ForkchoiceUpdatedV1Result> fcu = await rpc.engine_forkchoiceUpdatedV4(fcuState, attrs);
         ResultWrapper<GetPayloadV6Result?> payloadResult = await rpc.engine_getPayloadV6(Bytes.FromHexString(fcu.Data.PayloadId!));
 
-        // execution-apis#609: before Bogota, engine_newPayloadV6 must be rejected with -38005.
+        // execution-apis#609: before Eip7805Prototype, engine_newPayloadV6 must be rejected with -38005.
         ResultWrapper<PayloadStatusV2> result = await rpc.engine_newPayloadV6(
             payloadResult.Data!.ExecutionPayload, [], Keccak.Zero, payloadResult.Data!.ExecutionRequests, []);
         using (Assert.EnterMultipleScope())
@@ -789,10 +789,10 @@ public partial class EngineModuleTests
 
         ResultWrapper<ForkchoiceUpdatedV2Result> missing = await rpc.engine_forkchoiceUpdatedV5(
             new ForkchoiceStateV1(startingHead, Keccak.Zero, startingHead),
-            BuildBogotaPayloadAttributes(inclusionList: null!));
+            BuildEip7805PrototypePayloadAttributes(inclusionList: null!));
         ResultWrapper<ForkchoiceUpdatedV2Result> empty = await rpc.engine_forkchoiceUpdatedV5(
             new ForkchoiceStateV1(startingHead, Keccak.Zero, startingHead),
-            BuildBogotaPayloadAttributes(inclusionList: []));
+            BuildEip7805PrototypePayloadAttributes(inclusionList: []));
 
         using (Assert.EnterMultipleScope())
         {
@@ -821,7 +821,7 @@ public partial class EngineModuleTests
 
         ResultWrapper<ForkchoiceUpdatedV2Result> fcu = await rpc.engine_forkchoiceUpdatedV5(
             new ForkchoiceStateV1(startingHead, Keccak.Zero, startingHead),
-            BuildBogotaPayloadAttributes(inclusionList: [txBytes]));
+            BuildEip7805PrototypePayloadAttributes(inclusionList: [txBytes]));
 
         using (Assert.EnterMultipleScope())
         {
@@ -869,7 +869,7 @@ public partial class EngineModuleTests
 
         ResultWrapper<ForkchoiceUpdatedV2Result> fcu = await rpc.engine_forkchoiceUpdatedV5(
             new ForkchoiceStateV1(startingHead, Keccak.Zero, startingHead),
-            BuildBogotaPayloadAttributes(inclusionList: inclusionList));
+            BuildEip7805PrototypePayloadAttributes(inclusionList: inclusionList));
         ResultWrapper<GetPayloadV6Result?> payloadResult = await rpc.engine_getPayloadV6(Bytes.FromHexString(fcu.Data.PayloadId!));
         ExecutionPayloadV4 payload = payloadResult.Data!.ExecutionPayload;
 
@@ -915,7 +915,7 @@ public partial class EngineModuleTests
 
         ResultWrapper<ForkchoiceUpdatedV2Result> fcu = await rpc.engine_forkchoiceUpdatedV5(
             new ForkchoiceStateV1(startingHead, Keccak.Zero, startingHead),
-            BuildBogotaPayloadAttributes(inclusionList: inclusionList));
+            BuildEip7805PrototypePayloadAttributes(inclusionList: inclusionList));
         ResultWrapper<GetPayloadV6Result?> payloadResult = await rpc.engine_getPayloadV6(Bytes.FromHexString(fcu.Data.PayloadId!));
         ExecutionPayloadV4 payload = payloadResult.Data!.ExecutionPayload;
 
@@ -942,7 +942,7 @@ public partial class EngineModuleTests
 
         ResultWrapper<ForkchoiceUpdatedV2Result> fcu = await rpc.engine_forkchoiceUpdatedV5(
             new ForkchoiceStateV1(startingHead, Keccak.Zero, startingHead),
-            BuildBogotaPayloadAttributes(inclusionList: inclusionList));
+            BuildEip7805PrototypePayloadAttributes(inclusionList: inclusionList));
         ResultWrapper<GetPayloadV6Result?> payloadResult = await rpc.engine_getPayloadV6(Bytes.FromHexString(fcu.Data.PayloadId!));
         ExecutionPayloadV4 payload = payloadResult.Data!.ExecutionPayload;
 
@@ -975,7 +975,7 @@ public partial class EngineModuleTests
             Assert.That(chain.TxPool.SubmitTx(affordable, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
         }
         Transaction listed = BuildInclusionListTransfer();
-        PayloadAttributes attributes = BuildBogotaPayloadAttributes(inclusionList: withInclusionList ? [Rlp.Encode(listed)] : []);
+        PayloadAttributes attributes = BuildEip7805PrototypePayloadAttributes(inclusionList: withInclusionList ? [Rlp.Encode(listed)] : []);
         chain.InclusionListTxSource!.Set(attributes.InclusionListTransactions!, Eip7805Prototype.Instance);
 
         Block? block = await chain.BlockProducer!.BuildBlock(chain.BlockTree.Head!.Header, payloadAttributes: attributes);
@@ -1002,7 +1002,7 @@ public partial class EngineModuleTests
             Assert.That(chain.TxPool.SubmitTx(tx1, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
         }
 
-        PayloadAttributes payloadAttributes = BuildBogotaPayloadAttributes(inclusionList: [Rlp.Encode(tx1)]);
+        PayloadAttributes payloadAttributes = BuildEip7805PrototypePayloadAttributes(inclusionList: [Rlp.Encode(tx1)]);
         await rpc.engine_forkchoiceUpdatedV5(new ForkchoiceStateV1(startingHead, Keccak.Zero, startingHead), payloadAttributes);
 
         Block? block = await chain.BlockProducer!.BuildBlock(chain.BlockTree.Head!.Header, payloadAttributes: payloadAttributes);
@@ -1021,7 +1021,7 @@ public partial class EngineModuleTests
             .WithNonce(0).WithMaxFeePerGas(10.GWei).WithMaxPriorityFeePerGas(2.GWei)
             .WithTo(TestItem.AddressA).SignedAndResolved(Build.A.PrivateKey.TestObject).TestObject;
         (Transaction spend, Transaction fund) = BuildSpendFundedByLaterTransaction();
-        PayloadAttributes payloadAttributes = BuildBogotaPayloadAttributes(inclusionList: [Rlp.Encode(unfunded), Rlp.Encode(spend), Rlp.Encode(fund)]);
+        PayloadAttributes payloadAttributes = BuildEip7805PrototypePayloadAttributes(inclusionList: [Rlp.Encode(unfunded), Rlp.Encode(spend), Rlp.Encode(fund)]);
         chain.InclusionListTxSource!.Set(payloadAttributes.InclusionListTransactions!, Eip7805Prototype.Instance);
 
         Block? block = await chain.BlockProducer!.BuildBlock(chain.BlockTree.Head!.Header, payloadAttributes: payloadAttributes);
@@ -1048,7 +1048,7 @@ public partial class EngineModuleTests
         Transaction fund = Build.A.Transaction
             .WithNonce(0).WithMaxFeePerGas(10.GWei).WithMaxPriorityFeePerGas(2.GWei).WithValue(2.Ether).WithGasLimit(1_000_000)
             .WithTo(TestItem.AddressE).SignedAndResolved(TestItem.PrivateKeyB).TestObject;
-        PayloadAttributes payloadAttributes = BuildBogotaPayloadAttributes(inclusionList: [Rlp.Encode(spend), Rlp.Encode(relay), Rlp.Encode(fund)]);
+        PayloadAttributes payloadAttributes = BuildEip7805PrototypePayloadAttributes(inclusionList: [Rlp.Encode(spend), Rlp.Encode(relay), Rlp.Encode(fund)]);
         chain.InclusionListTxSource!.Set(payloadAttributes.InclusionListTransactions!, Eip7805Prototype.Instance);
 
         Block? block = await chain.BlockProducer!.BuildBlock(chain.BlockTree.Head!.Header, payloadAttributes: payloadAttributes);
@@ -1121,7 +1121,7 @@ public partial class EngineModuleTests
         Transaction second = Build.A.Transaction
             .WithNonce(0).WithMaxFeePerGas(10.GWei).WithMaxPriorityFeePerGas(2.GWei)
             .WithTo(TestItem.AddressA).SignedAndResolved(TestItem.PrivateKeyC).TestObject;
-        PayloadAttributes payloadAttributes = BuildBogotaPayloadAttributes(inclusionList: [Rlp.Encode(first), Rlp.Encode(second)]);
+        PayloadAttributes payloadAttributes = BuildEip7805PrototypePayloadAttributes(inclusionList: [Rlp.Encode(first), Rlp.Encode(second)]);
         chain.InclusionListTxSource!.Set(payloadAttributes.InclusionListTransactions!, Eip7805Prototype.Instance);
         return (first, second, payloadAttributes);
     }
@@ -1259,7 +1259,7 @@ public partial class EngineModuleTests
     }
 
     [Test]
-    public async Task GetInclusionListV1_before_Bogota_is_unsupported_fork()
+    public async Task GetInclusionListV1_before_Eip7805Prototype_is_unsupported_fork()
     {
         using MergeTestBlockchain chain = await CreateBlockchain(Amsterdam.Instance);
         IEngineRpcModule rpc = chain.EngineRpcModule;
@@ -1289,7 +1289,7 @@ public partial class EngineModuleTests
             .WithTo(TestItem.AddressA).SignedAndResolved(TestItem.PrivateKeyC).TestObject;
         Assert.That(chain.TxPool.SubmitTx(mempoolTx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
 
-        PayloadAttributes payloadAttributes = BuildBogotaPayloadAttributes(inclusionList: [Rlp.Encode(inclusionListTx)]);
+        PayloadAttributes payloadAttributes = BuildEip7805PrototypePayloadAttributes(inclusionList: [Rlp.Encode(inclusionListTx)]);
         await rpc.engine_forkchoiceUpdatedV5(
             new ForkchoiceStateV1(startingHead, Keccak.Zero, startingHead), payloadAttributes);
 
@@ -1310,7 +1310,7 @@ public partial class EngineModuleTests
         IEngineRpcModule rpc = chain.EngineRpcModule;
         Hash256 startingHead = chain.BlockTree.HeadHash!;
         Transaction inclusionListTx = BuildInclusionListTransfer();
-        PayloadAttributes payloadAttributes = BuildBogotaPayloadAttributes(inclusionList: [Rlp.Encode(inclusionListTx)]);
+        PayloadAttributes payloadAttributes = BuildEip7805PrototypePayloadAttributes(inclusionList: [Rlp.Encode(inclusionListTx)]);
 
         try
         {
@@ -1408,7 +1408,7 @@ public partial class EngineModuleTests
         // Built and made head without finalizing it, so the head can move back below it.
         ResultWrapper<ForkchoiceUpdatedV2Result> fcu = await rpc.engine_forkchoiceUpdatedV5(
             new ForkchoiceStateV1(genesisHash, Keccak.Zero, Keccak.Zero),
-            BuildBogotaPayloadAttributes(inclusionList: [], timestamp: Timestamper.UnixTime.Seconds + 2, slotNumber: 2));
+            BuildEip7805PrototypePayloadAttributes(inclusionList: [], timestamp: Timestamper.UnixTime.Seconds + 2, slotNumber: 2));
         ResultWrapper<GetPayloadV6Result?> built = await rpc.engine_getPayloadV6(Bytes.FromHexString(fcu.Data.PayloadId!));
         ExecutionPayloadV4 block = built.Data!.ExecutionPayload;
         byte[][] requests = built.Data!.ExecutionRequests!;
@@ -1471,7 +1471,7 @@ public partial class EngineModuleTests
         // Build with the list only in the satisfied case; the other build censors it.
         ResultWrapper<ForkchoiceUpdatedV2Result> build = await rpc.engine_forkchoiceUpdatedV5(
             new ForkchoiceStateV1(parent.Hash!, Keccak.Zero, parent.Hash!),
-            BuildBogotaPayloadAttributes(inclusionList: satisfied ? inclusionList : []));
+            BuildEip7805PrototypePayloadAttributes(inclusionList: satisfied ? inclusionList : []));
         ResultWrapper<GetPayloadV6Result?> payloadResult = await rpc.engine_getPayloadV6(Bytes.FromHexString(build.Data.PayloadId!));
         ExecutionPayloadV4 payload = payloadResult.Data!.ExecutionPayload;
         Assert.That(payload.Transactions, Has.Length.EqualTo(satisfied ? 1 : 0));
@@ -1512,7 +1512,7 @@ public partial class EngineModuleTests
         // Attributes are attached so a failed evaluation is seen to cost no block proposal.
         ResultWrapper<ForkchoiceUpdatedV2Result> fcu = await rpc.engine_forkchoiceUpdatedV5(
             new ForkchoiceStateV1(payload.BlockHash, parent.Hash!, parent.Hash!),
-            BuildBogotaPayloadAttributes(inclusionList: [], timestamp: payload.Timestamp + 12, slotNumber: 2));
+            BuildEip7805PrototypePayloadAttributes(inclusionList: [], timestamp: payload.Timestamp + 12, slotNumber: 2));
         using (Assert.EnterMultipleScope())
         {
             Assert.That(fcu.Result.ResultType, Is.EqualTo(ResultType.Success), fcu.Result.Error);
@@ -1840,7 +1840,7 @@ public partial class EngineModuleTests
         Block parent = chain.BlockTree.Head!;
 
         ResultWrapper<ForkchoiceUpdatedV2Result> build = await rpc.engine_forkchoiceUpdatedV5(
-            new ForkchoiceStateV1(parent.Hash!, Keccak.Zero, parent.Hash!), BuildBogotaPayloadAttributes(inclusionList: []));
+            new ForkchoiceStateV1(parent.Hash!, Keccak.Zero, parent.Hash!), BuildEip7805PrototypePayloadAttributes(inclusionList: []));
         ResultWrapper<GetPayloadV6Result?> built = await rpc.engine_getPayloadV6(Bytes.FromHexString(build.Data.PayloadId!));
         ExecutionPayloadV4 payload = built.Data!.ExecutionPayload;
         byte[][] requests = built.Data!.ExecutionRequests!;
@@ -1913,7 +1913,7 @@ public partial class EngineModuleTests
         byte[][] inclusionList = [Rlp.Encode(BuildInclusionListTransfer())];
 
         ResultWrapper<ForkchoiceUpdatedV2Result> build = await rpc.engine_forkchoiceUpdatedV5(
-            new ForkchoiceStateV1(parent.Hash!, Keccak.Zero, parent.Hash!), BuildBogotaPayloadAttributes(inclusionList: []));
+            new ForkchoiceStateV1(parent.Hash!, Keccak.Zero, parent.Hash!), BuildEip7805PrototypePayloadAttributes(inclusionList: []));
         ResultWrapper<GetPayloadV6Result?> built = await rpc.engine_getPayloadV6(Bytes.FromHexString(build.Data.PayloadId!));
         ExecutionPayloadV4 payload = built.Data!.ExecutionPayload;
         byte[][] requests = built.Data!.ExecutionRequests!;
@@ -1974,7 +1974,7 @@ public partial class EngineModuleTests
         }
     }
 
-    /// <summary>Builds a Bogota chain whose <see cref="NewPayloadHandler"/> reads state through <paramref name="headState"/>.</summary>
+    /// <summary>Builds an Eip7805Prototype chain whose <see cref="NewPayloadHandler"/> reads state through <paramref name="headState"/>.</summary>
     private async Task<MergeTestBlockchain> CreateBlockchainWithHeadState(HeadStateInterceptor headState,
         MergeConfig? mergeConfig = null, Action<ContainerBuilder>? configure = null)
     {
@@ -2036,7 +2036,7 @@ public partial class EngineModuleTests
         return occupyBlock;
     }
 
-    /// <summary>A transfer that fits an empty Bogota payload, so a list holding it is unsatisfied unless the block includes it.</summary>
+    /// <summary>A transfer that fits an empty Eip7805Prototype payload, so a list holding it is unsatisfied unless the block includes it.</summary>
     private static Transaction BuildInclusionListTransfer() => Build.A.Transaction
         .WithNonce(0).WithMaxFeePerGas(10.GWei).WithMaxPriorityFeePerGas(2.GWei).WithGasLimit(100_000)
         .WithTo(TestItem.AddressA).SignedAndResolved(TestItem.PrivateKeyB).TestObject;
@@ -2149,7 +2149,7 @@ public partial class EngineModuleTests
 
         ResultWrapper<ForkchoiceUpdatedV2Result> fcu = await rpc.engine_forkchoiceUpdatedV5(
             new ForkchoiceStateV1(chain.BlockTree.HeadHash!, Keccak.Zero, chain.BlockTree.HeadHash!),
-            BuildBogotaPayloadAttributes(firstList, targetGasLimit: gasLimit, timestamp: Timestamper.UnixTime.Seconds + 2, slotNumber: 2));
+            BuildEip7805PrototypePayloadAttributes(firstList, targetGasLimit: gasLimit, timestamp: Timestamper.UnixTime.Seconds + 2, slotNumber: 2));
         ResultWrapper<GetPayloadV6Result?> payloadResult = await rpc.engine_getPayloadV6(Bytes.FromHexString(fcu.Data.PayloadId!));
         ExecutionPayloadV4 first = payloadResult.Data!.ExecutionPayload;
 
@@ -2314,7 +2314,7 @@ public partial class EngineModuleTests
         await chain.WaitForCommitted(parent);
         ResultWrapper<ForkchoiceUpdatedV2Result> fcu = await rpc.engine_forkchoiceUpdatedV5(
             new ForkchoiceStateV1(parent, Keccak.Zero, finalizedHash ?? parent),
-            BuildBogotaPayloadAttributes(inclusionList: [], timestamp: Timestamper.UnixTime.Seconds + slot, slotNumber: slot));
+            BuildEip7805PrototypePayloadAttributes(inclusionList: [], timestamp: Timestamper.UnixTime.Seconds + slot, slotNumber: slot));
         ResultWrapper<GetPayloadV6Result?> payloadResult = await rpc.engine_getPayloadV6(Bytes.FromHexString(fcu.Data.PayloadId!));
         ExecutionPayloadV4 payload = payloadResult.Data!.ExecutionPayload;
 
@@ -2540,7 +2540,7 @@ public partial class EngineModuleTests
         Hash256 head = producer.BlockTree.HeadHash!;
         Task improved = producer.WaitForImprovedBlock(head, minTransactions: txs.Length);
         ResultWrapper<ForkchoiceUpdatedV2Result> fcu = await producer.EngineRpcModule.engine_forkchoiceUpdatedV5(
-            new ForkchoiceStateV1(head, Keccak.Zero, head), BuildBogotaPayloadAttributes(inclusionList: []));
+            new ForkchoiceStateV1(head, Keccak.Zero, head), BuildEip7805PrototypePayloadAttributes(inclusionList: []));
         Assert.That(fcu.Result.ResultType, Is.EqualTo(ResultType.Success), fcu.Result.Error);
         await improved;
         ResultWrapper<GetPayloadV6Result?> payload = await producer.EngineRpcModule.engine_getPayloadV6(Bytes.FromHexString(fcu.Data.PayloadId!));
@@ -2578,7 +2578,7 @@ public partial class EngineModuleTests
         }
     }
 
-    private PayloadAttributes BuildBogotaPayloadAttributes(byte[][] inclusionList, ulong targetGasLimit = 30_000_000UL, ulong? timestamp = null, ulong slotNumber = 1) => new()
+    private PayloadAttributes BuildEip7805PrototypePayloadAttributes(byte[][] inclusionList, ulong targetGasLimit = 30_000_000UL, ulong? timestamp = null, ulong slotNumber = 1) => new()
     {
         Timestamp = timestamp ?? Timestamper.UnixTime.Seconds,
         PrevRandao = Keccak.Zero,

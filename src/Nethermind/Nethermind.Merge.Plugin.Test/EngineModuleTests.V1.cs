@@ -3715,7 +3715,7 @@ public partial class EngineModuleTests
             nameof(IEngineRpcModule.engine_newPayloadWithWitnessV4),
             nameof(IEngineRpcModule.engine_newPayloadWithWitnessV5),
             nameof(IEngineRpcModule.engine_newPayloadWithWitnessV6)
-        ]).SetName(nameof(WitnessJsonRpcCapabilitiesAreForkGated) + "_for_Bogota");
+        ]).SetName(nameof(WitnessJsonRpcCapabilitiesAreForkGated) + "_for_Eip7805Prototype");
     }
 
     [TestCaseSource(nameof(WitnessJsonRpcCapabilitiesCases))]

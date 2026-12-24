@@ -36,8 +36,7 @@ namespace Nethermind.Evm.Test;
 /// <see href="https://eips.ethereum.org/EIPS/eip-7709">EIP-7709</see>.
 /// </summary>
 /// <remarks>
-/// Bogota with EIP-7709 switched on, the way the other flag-gated Bogota EIPs are tested; once Bogota enables it the
-/// override becomes a no-op.
+/// Runs on Eip7805Prototype with EIP-7709 switched on by override.
 /// </remarks>
 [TestFixture]
 public class Eip7709Tests : VirtualMachineTestsBase
@@ -366,8 +365,8 @@ public class Eip7709Tests : VirtualMachineTestsBase
 /// is ignored, and no storage access is charged or recorded.
 /// </summary>
 /// <remarks>
-/// Switches EIP-7709 off explicitly rather than relying on Bogota's default, so the fixture keeps testing the disabled
-/// path once Bogota enables it.
+/// Switches EIP-7709 off explicitly rather than relying on the fork's default, so the fixture keeps testing the disabled
+/// path if the fork enables it.
 /// </remarks>
 [TestFixture]
 public class Eip7709DisabledTests : VirtualMachineTestsBase

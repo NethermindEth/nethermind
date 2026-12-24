@@ -669,26 +669,26 @@ public class TxPoolSourceTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(lightTx.Frames, Is.Null, "remote blob records do not retain frames");
-            Assert.That(FrameTxValidation.CoversRequiredMaxFee(lightTx, BogotaFrames, baseFee, UInt256.Zero), Is.True,
+            Assert.That(FrameTxValidation.CoversRequiredMaxFee(lightTx, Eip7805PrototypeFrames, baseFee, UInt256.Zero), Is.True,
                 "the light record's lower bound passes readiness even when the full budget is short");
             Assert.That(result, Is.EqualTo(new[] { coversBudget ? tx.Transaction : laterTx.Transaction }),
                 "a budget-short remote blob must leave the only blob slot available for the later valid transaction");
         }
     }
 
-    private static readonly OverridableReleaseSpec BogotaFrames = new(Eip7805Prototype.Instance) { IsEip8141Enabled = true };
+    private static readonly OverridableReleaseSpec Eip7805PrototypeFrames = new(Eip7805Prototype.Instance) { IsEip8141Enabled = true };
     private static readonly BlockHeader MaxFeeParent = Build.A.BlockHeader.WithNumber(0).WithExcessBlobGas(0).WithBaseFee(1.GWei).TestObject;
 
     /// <summary>A max_fee frame tx one wei short of <c>required_max_fee</c> at <see cref="MaxFeeParent"/>'s child, or exactly at it.</summary>
     private static MempoolTransaction BuildMaxFeeFrameTx(bool blobs, bool coversBudget, out UInt256 baseFee)
     {
-        baseFee = BaseFeeCalculator.Calculate(MaxFeeParent, BogotaFrames);
-        BlobGasCalculator.TryCalculateFeePerBlobGas(0, BogotaFrames.BlobBaseFeeUpdateFraction, out UInt256 feePerBlobGas);
+        baseFee = BaseFeeCalculator.Calculate(MaxFeeParent, Eip7805PrototypeFrames);
+        BlobGasCalculator.TryCalculateFeePerBlobGas(0, Eip7805PrototypeFrames.BlobBaseFeeUpdateFraction, out UInt256 feePerBlobGas);
 
         MempoolTransaction mempoolTx = BuildFrameBlobTxWithSidecar(senderByte: 1, blobCount: blobs ? 1 : 0);
         Transaction tx = mempoolTx.Transaction;
         tx.GasLimit = FrameTxValidation.TotalGasLimit(tx.Frames);
-        FrameTxValidation.TryCalculateGasBudget(tx, BogotaFrames, out _, out _, out ulong maxGas);
+        FrameTxValidation.TryCalculateGasBudget(tx, Eip7805PrototypeFrames, out _, out _, out ulong maxGas);
         UInt256 requiredMaxFee = (UInt256)maxGas * baseFee + (UInt256)tx.GetBlobGas() * feePerBlobGas;
         UInt256 maxFee = coversBudget ? requiredMaxFee : requiredMaxFee - 1;
         tx.MaxFee = maxFee;
@@ -726,7 +726,7 @@ public class TxPoolSourceTests
 
     private static Transaction[] GetMaxFeeFrameTxSelection(ITxPool txPool, Address? sender = null, ulong nonce = 0, bool accepted = false, int? blobLimit = null)
     {
-        TestSingleReleaseSpecProvider specProvider = new(BogotaFrames);
+        TestSingleReleaseSpecProvider specProvider = new(Eip7805PrototypeFrames);
         txPool.SupportsBlobs.Returns(true);
         ITxFilterPipeline txFilterPipeline = Substitute.For<ITxFilterPipeline>();
         txFilterPipeline.Execute(Arg.Any<Transaction>(), Arg.Any<TxFilterContext>()).Returns(true);

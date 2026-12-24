@@ -2007,7 +2007,7 @@ public class SszMiddlewareTests
         }
     }
 
-    // The three Bogota methods must resolve to a handler once advertised over SSZ.
+    // The three bogota.md methods must resolve to a handler once advertised over SSZ.
     [Test]
     public async Task NewPayloadV6_bogota_routes_to_engine_newPayloadV6()
     {

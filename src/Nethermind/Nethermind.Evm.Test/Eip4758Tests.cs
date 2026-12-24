@@ -34,8 +34,9 @@ namespace Nethermind.Evm.Test;
 /// and never destroys the account, not even one created in the same transaction.
 /// </summary>
 /// <remarks>
-/// Scenarios follow the execution-specs EIP-4758 suite (tests/amsterdam/eip4758_sendall). Each runs on Bogota with
-/// the EIP enabled by override; <see cref="DisabledSpec"/> is Bogota itself, where EIP-6780 and EIP-8246 apply.
+/// Scenarios follow the execution-specs EIP-4758 suite (tests/amsterdam/eip4758_sendall). Each runs on
+/// Eip7805Prototype with the EIP enabled by override; <see cref="DisabledSpec"/> is that fork itself, where
+/// EIP-6780 and EIP-8246 apply.
 /// </remarks>
 public class Eip4758Tests : VirtualMachineTestsBase
 {
