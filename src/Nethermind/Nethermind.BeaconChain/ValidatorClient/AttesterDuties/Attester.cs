@@ -29,7 +29,7 @@ public sealed class Attester(IBeaconNodeValidatorApi node, IAttesterApi attester
     private static readonly TimeSpan SubmitRetryDelay = TimeSpan.FromMilliseconds(50);
 
     private readonly ILogger _logger = logManager.GetClassLogger<Attester>();
-    private readonly long _aggregateDueMilliseconds = (long)(spec.SecondsPerSlot * 1000 * GloasTiming.AggregateDueBps / Presets.BasisPoints);
+    private readonly long _aggregateDueMilliseconds = (long)spec.GetSlotComponentMilliseconds(GloasTiming.AggregateDueBps);
     private readonly Dictionary<ulong, ulong> _lastSignedTargetEpochs = [];
 
     /// <summary>Waits out a delay; tests replace it to advance a manual clock instead of sleeping.</summary>

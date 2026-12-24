@@ -35,9 +35,9 @@ public class PerTableDbConfigTests
 
             object _ = config.RocksDbOptions;
             _ = config.AdditionalRocksDbOptions;
-            _ = config.WriteBufferSize;
-            _ = config.WriteBufferNumber;
-            _ = config.MaxOpenFiles;
+            _ = config.WriteBufferSize!;
+            _ = config.WriteBufferNumber!;
+            _ = config.MaxOpenFiles!;
         }
     }
 

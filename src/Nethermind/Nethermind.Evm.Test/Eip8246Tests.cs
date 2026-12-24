@@ -48,11 +48,11 @@ public class Eip8246Tests(bool eip8246Enabled, bool deferredFinalization) : Virt
     private const ulong GasLimit = 5_000_000;
     private static readonly byte[] Salt = new UInt256(123).ToBigEndian();
 
-    private EthereumEcdsa _ecdsa;
+    private EthereumEcdsa _ecdsa = null!;
     // Runtime code that writes storage slot 0, then self-destructs to its own address
     // (SSTORE slot0=1; ADDRESS; SELFDESTRUCT). The SSTORE lets tests observe storage clearing.
-    private byte[] _sstoreThenSelfDestructToSelf;
-    private byte[] _sstoreThenSelfDestructToSelfInit;
+    private byte[] _sstoreThenSelfDestructToSelf = null!;
+    private byte[] _sstoreThenSelfDestructToSelfInit = null!;
 
     [SetUp]
     public override void Setup()

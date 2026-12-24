@@ -30,7 +30,7 @@ namespace Nethermind.Store.Test;
 public class WorldStateManagerTests
 {
     /// <param name="existingRoot">The only root the trie store holds; every other root is reported missing.</param>
-    private static (IWorldStateScopeProvider worldState, IPruningTrieStore trieStore, IReadOnlyTrieStore readOnlyTrieStore, WorldStateManager manager, StateBoundaryStore boundary) CreateWorldStateManager(IStateHeaderProvider stateHeaderProvider, Hash256 existingRoot = null)
+    private static (IWorldStateScopeProvider worldState, IPruningTrieStore trieStore, IReadOnlyTrieStore readOnlyTrieStore, WorldStateManager manager, StateBoundaryStore boundary) CreateWorldStateManager(IStateHeaderProvider stateHeaderProvider, Hash256? existingRoot = null)
     {
         IWorldStateScopeProvider worldState = Substitute.For<IWorldStateScopeProvider>();
         IPruningTrieStore trieStore = Substitute.For<IPruningTrieStore>();
@@ -65,14 +65,14 @@ public class WorldStateManagerTests
 #pragma warning disable NUnit2045 // Keep prerequisite acquisition outside a grouped scope; its output is used by later assertions or subsequent setup/disposal.
         Assert.That(resettable.HasStateForTargetBlock(target), Is.True);
 #pragma warning restore NUnit2045
-        Assert.That(resettable.TryBeginScopeAtTarget(target, new LocalMetrics(), out IWorldStateScopeProvider.IScope resettableScope), Is.True);
+        Assert.That(resettable.TryBeginScopeAtTarget(target, new LocalMetrics(), out IWorldStateScopeProvider.IScope? resettableScope), Is.True);
         resettableScope!.Dispose();
 
         using IOverridableWorldScope overridable = manager.CreateOverridableWorldScope();
 #pragma warning disable NUnit2045 // Keep prerequisite acquisition outside a grouped scope; its output is used by later assertions or subsequent setup/disposal.
         Assert.That(overridable.WorldState.HasStateForTargetBlock(target), Is.True);
 #pragma warning restore NUnit2045
-        Assert.That(overridable.WorldState.TryBeginScopeAtTarget(target, new LocalMetrics(), out IWorldStateScopeProvider.IScope overridableScope), Is.True);
+        Assert.That(overridable.WorldState.TryBeginScopeAtTarget(target, new LocalMetrics(), out IWorldStateScopeProvider.IScope? overridableScope), Is.True);
         overridableScope!.Dispose();
 
         using (Assert.EnterMultipleScope())
@@ -98,7 +98,7 @@ public class WorldStateManagerTests
 #pragma warning disable NUnit2045 // Keep prerequisite acquisition outside a grouped scope; its output is used by later assertions or subsequent setup/disposal.
         Assert.That(worldState.HasStateForTargetBlock(child), Is.True);
 #pragma warning restore NUnit2045
-        Assert.That(worldState.TryBeginScopeAtTarget(child, new LocalMetrics(), out IWorldStateScopeProvider.IScope childScope), Is.True);
+        Assert.That(worldState.TryBeginScopeAtTarget(child, new LocalMetrics(), out IWorldStateScopeProvider.IScope? childScope), Is.True);
         Assert.That(childScope!.Get(TestItem.AddressA), Is.Not.Null);
         child.StateRoot = CommitAccount(childScope, child.Number, TestItem.AddressB);
         BlockHeader grandchild = Build.A.BlockHeader.WithParent(child).TestObject;
@@ -106,7 +106,7 @@ public class WorldStateManagerTests
 #pragma warning disable NUnit2045 // Keep prerequisite acquisition outside a grouped scope; its output is used by later assertions or subsequent setup/disposal.
         Assert.That(worldState.HasStateForTargetBlock(grandchild), Is.True);
 #pragma warning restore NUnit2045
-        Assert.That(worldState.TryBeginScopeAtTarget(grandchild, new LocalMetrics(), out IWorldStateScopeProvider.IScope grandchildScope), Is.True);
+        Assert.That(worldState.TryBeginScopeAtTarget(grandchild, new LocalMetrics(), out IWorldStateScopeProvider.IScope? grandchildScope), Is.True);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(grandchildScope!.Get(TestItem.AddressA), Is.Not.Null);
@@ -204,7 +204,7 @@ public class WorldStateManagerTests
             blockInfosDb = ctx.ResolveKeyed<IDb>(DbNames.BlockInfos);
             MainProcessingContext mainProcessingContext = (MainProcessingContext)ctx.Resolve<IMainProcessingContext>();
             IWorldState worldState = mainProcessingContext.WorldState;
-            PreBlockCaches preBlockCaches = mainProcessingContext.LifetimeScope.ResolveOptional<PreBlockCaches>();
+            PreBlockCaches? preBlockCaches = mainProcessingContext.LifetimeScope.ResolveOptional<PreBlockCaches>();
 
             Hash256 stateRoot;
 

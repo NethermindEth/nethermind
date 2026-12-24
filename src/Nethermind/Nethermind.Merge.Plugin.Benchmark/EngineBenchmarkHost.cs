@@ -72,6 +72,7 @@ internal static class EngineBenchmarkHost
                     services.AddSingleton<IRpcAuthentication>(new StubRpcAuthentication());
                     services.AddSingleton<ILogManager>(NullLogManager.Instance);
                     services.AddSingleton<IProcessExitSource>(new StubProcessExitSource());
+                    services.AddSingleton<IJsonRpcLocalStats>(new NullJsonRpcLocalStats());
                     configureServices(services);
                 });
                 web.Configure(app =>
@@ -234,7 +235,7 @@ internal static class EngineBenchmarkHost
 
     private sealed class StubRpcAuthentication : IRpcAuthentication
     {
-        public Task<bool> Authenticate(string token) => Task.FromResult(true);
+        public Task<bool> Authenticate(string? token) => Task.FromResult(true);
     }
 
     private sealed class StubProcessExitSource : IProcessExitSource

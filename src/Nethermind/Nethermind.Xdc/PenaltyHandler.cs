@@ -71,22 +71,22 @@ internal class PenaltyHandler(IBlockTree tree, ISpecProvider specProvider, IEpoc
         Hash256 currentHash = parentHash;
         while (parentNumber > 0)
         {
-            XdcBlockHeader parentHeader = (XdcBlockHeader)tree.FindHeader(currentHash, parentNumber);
+            XdcBlockHeader? parentHeader = (XdcBlockHeader?)tree.FindHeader(currentHash, parentNumber);
             if (parentHeader is null) return [];
 
             bool isEpochSwitch = epochSwitchManager.IsEpochSwitchAtBlock(parentHeader);
             if (isEpochSwitch)
                 break;
 
-            Address miner = parentHeader.Beneficiary;
-            minerStatistics[miner!] = minerStatistics.TryGetValue(miner, out ulong count) ? count + 1 : 1;
+            Address miner = parentHeader.Beneficiary!;
+            minerStatistics[miner] = minerStatistics.TryGetValue(miner, out ulong count) ? count + 1 : 1;
 
             parentNumber--;
-            currentHash = parentHeader.ParentHash;
+            currentHash = parentHeader.ParentHash!;
             listBlockHash.Add(currentHash);
         }
 
-        XdcBlockHeader header = (XdcBlockHeader)tree.FindHeader(parentHash, number - 1);
+        XdcBlockHeader? header = (XdcBlockHeader?)tree.FindHeader(parentHash, number - 1);
         // The V2 config follows the parent's round, while the penalty upgrade is active from the new block's number.
         IXdcReleaseSpec currentSpec = specProvider.GetXdcSpec(number, header!.ExtraConsensusData?.BlockRound ?? 0);
         Address[] preMasternodes = epochSwitchManager.GetEpochSwitchInfo(parentHash)!.Masternodes;
@@ -132,7 +132,7 @@ internal class PenaltyHandler(IBlockTree tree, ISpecProvider specProvider, IEpoc
                     {
                         Hash256 signedBlockHash = new(tx.Data.Span[^32..]);
                         tx.SenderAddress ??= _ethereumEcdsa.RecoverAddress(tx);
-                        Address fromSigner = tx.SenderAddress;
+                        Address fromSigner = tx.SenderAddress!;
 
                         if (blockHashes.Contains(signedBlockHash))
                             penComebacks.Remove(fromSigner);
@@ -168,6 +168,8 @@ internal class PenaltyHandler(IBlockTree tree, ISpecProvider specProvider, IEpoc
 
                 HashSet<Hash256> blockHashes = [];
                 Dictionary<Address, ulong> txSignerMap = [];
+                // Repeated signatures of one block must not add up to the parole threshold.
+                HashSet<(Address Signer, Hash256 SignedBlock)> countedSignatures = [];
                 int startRange = (int)Math.Min(currentSpec.EpochLength, (ulong)listBlockHash.Count) - 1;
 
                 for (int i = startRange; i >= 0; i--)
@@ -183,8 +185,8 @@ internal class PenaltyHandler(IBlockTree tree, ISpecProvider specProvider, IEpoc
                     {
                         Hash256 signedBlockHash = new(tx.Data.Span[^32..]);
                         tx.SenderAddress ??= _ethereumEcdsa.RecoverAddress(tx);
-                        Address fromSigner = tx.SenderAddress;
-                        if (blockHashes.Contains(signedBlockHash))
+                        Address fromSigner = tx.SenderAddress!;
+                        if (blockHashes.Contains(signedBlockHash) && countedSignatures.Add((fromSigner, signedBlockHash)))
                         {
                             txSignerMap[fromSigner] = txSignerMap.TryGetValue(fromSigner, out ulong count) ? count + 1 : 1;
                         }

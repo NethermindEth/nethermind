@@ -5,6 +5,7 @@ using System;
 using System.Buffers;
 using System.Collections.Frozen;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.IO;
@@ -32,6 +33,7 @@ public sealed class SszMiddleware
     private readonly RequestDelegate _next;
     private readonly IJsonRpcUrlCollection _urlCollection;
     private readonly IRpcAuthentication _auth;
+    private readonly IJsonRpcLocalStats _localStats;
     private readonly ILogger _logger;
     private readonly CancellationToken _processExitToken;
 
@@ -78,11 +80,13 @@ public sealed class SszMiddleware
         IRpcAuthentication auth,
         IEnumerable<ISszEndpointHandler> handlers,
         IProcessExitSource processExitSource,
+        IJsonRpcLocalStats localStats,
         ILogManager logManager)
     {
         _next = next;
         _urlCollection = urlCollection;
         _auth = auth;
+        _localStats = localStats;
         _logger = logManager.GetClassLogger<SszMiddleware>();
         _processExitToken = processExitSource.Token;
         (_postRoutes, _getRoutes) = BuildRoutes(handlers);
@@ -224,9 +228,11 @@ public sealed class SszMiddleware
     /// <summary>Shared body-read + handler invocation + metrics + error mapping for the fork-routed endpoints.</summary>
     private async Task DispatchAsync(HttpContext ctx, ISszEndpointHandler handler, int version, ReadOnlyMemory<char> extra)
     {
+        long startTimestamp = Stopwatch.GetTimestamp();
         PipeReader reader = ctx.Request.BodyReader;
         ReadOnlySequence<byte> body = default;
         bool bodyRead = false;
+        bool success = false;
         try
         {
             body = await ReadBodyAsync(ctx, reader);
@@ -239,6 +245,7 @@ public sealed class SszMiddleware
             switch (status)
             {
                 case >= 200 and < 300:
+                    success = true;
                     Interlocked.Increment(ref Metrics.SszRestRequestsSuccessTotal);
                     break;
                 case >= 400 and < 500:
@@ -286,6 +293,11 @@ public sealed class SszMiddleware
         finally
         {
             if (bodyRead) reader.AdvanceTo(body.End);
+            // SSZ-REST times include writing the response to the socket, unlike JSON-RPC streamable results, which are timed
+            // once buffered; the transport label keeps the two apart for large responses (getPayload, getBlobs).
+            long handlingTimeMicroseconds = (long)Stopwatch.GetElapsedTime(startTimestamp).TotalMicroseconds;
+            _localStats.ReportCall(new RpcReport(handler.ReportName, handlingTimeMicroseconds, success, RpcTransport.SszRest),
+                handlingTimeMicroseconds, ctx.Response.ContentLength);
         }
     }
 

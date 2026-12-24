@@ -16,7 +16,7 @@ namespace Nethermind.Network.Test
         private readonly Queue<byte[]> _nextRandomBytesQueue = new();
 
         public TestRandom()
-            : this(static i => i / 2, (Func<int, byte[]>)null)
+            : this(static i => i / 2, (Func<int, byte[]>?)null)
         {
         }
 
@@ -26,7 +26,7 @@ namespace Nethermind.Network.Test
         }
 
         public TestRandom(Func<int, int> nextIntFunc, params byte[][] randomBytesInQueue)
-            : this(nextIntFunc, (Func<int, byte[]>)null)
+            : this(nextIntFunc, (Func<int, byte[]>?)null)
         {
             for (int i = 0; i < randomBytesInQueue.Length; i++)
             {
@@ -34,7 +34,7 @@ namespace Nethermind.Network.Test
             }
         }
 
-        public TestRandom(Func<int, int> nextIntFunc, Func<int, byte[]> nextRandomBytesFuncFunc)
+        public TestRandom(Func<int, int> nextIntFunc, Func<int, byte[]>? nextRandomBytesFuncFunc)
         {
             _nextIntFunc = nextIntFunc;
             _nextRandomBytesFunc = nextRandomBytesFuncFunc ?? (i => _nextRandomBytesQueue.Dequeue());

@@ -103,7 +103,7 @@ public class CodeLoadBenchmarks
     private DbOnTheRocks _db = null!;
     private CountingCodeDb _codeDb = null!;
     private ICodeCache _codeCache = null!;
-    private BlockCodeCache _scopedCache;
+    private BlockCodeCache? _scopedCache;
     private ValueHash256[] _pool = null!;
     private double[] _cumulativeWeight = null!;
     private ValueHash256[] _block = null!;
@@ -296,11 +296,11 @@ public class CodeLoadBenchmarks
         if (Load == Workload.Repeat) return ResolveRepeatBlock();
         if (Load == Workload.FillThenRepeat) return ResolveFillBlock() + ResolveRepeatBlock();
 
-        CodePrefetcher prefetcher = Prefetch == PrefetchMode.None ? null : new CodePrefetcher(_codeDb, _codeCache);
+        CodePrefetcher? prefetcher = Prefetch == PrefetchMode.None ? null : new CodePrefetcher(_codeDb, _codeCache);
         Task prefetching = Prefetch switch
         {
-            PrefetchMode.Sync => Task.Run(() => PrefetchBlock(prefetcher)),
-            PrefetchMode.Queued => Task.Run(() => QueueBlock(prefetcher)),
+            PrefetchMode.Sync => Task.Run(() => PrefetchBlock(prefetcher!)),
+            PrefetchMode.Queued => Task.Run(() => QueueBlock(prefetcher!)),
             _ => Task.CompletedTask,
         };
 
@@ -309,7 +309,7 @@ public class CodeLoadBenchmarks
         int executed = 0;
         Parallel.For(0, Threads, new ParallelOptions { MaxDegreeOfParallelism = Threads }, worker =>
         {
-            using TransactionScope _ = new(_scopedCache);
+            using TransactionScope _ = new(_scopedCache!);
             int end = Math.Min((worker + 1) * chunk, loads);
             int local = 0;
             for (int i = worker * chunk; i < end; i++)
@@ -331,7 +331,7 @@ public class CodeLoadBenchmarks
         int executed = 0;
         Parallel.For(0, Threads, new ParallelOptions { MaxDegreeOfParallelism = Threads }, transaction =>
         {
-            using TransactionScope _ = new(_scopedCache);
+            using TransactionScope _ = new(_scopedCache!);
             int bank = transaction * RepeatBanks / Threads * RepeatBankSize;
             int local = 0;
             for (int round = 0; round < RepeatRounds; round++)
@@ -355,7 +355,7 @@ public class CodeLoadBenchmarks
         int executed = 0;
         Parallel.For(0, Threads, new ParallelOptions { MaxDegreeOfParallelism = Threads }, transaction =>
         {
-            using TransactionScope _ = new(_scopedCache);
+            using TransactionScope _ = new(_scopedCache!);
             int end = first + Math.Min((transaction + 1) * chunk, FillLoads);
             int local = 0;
             for (int i = first + transaction * chunk; i < end; i++)
@@ -392,9 +392,9 @@ public class CodeLoadBenchmarks
         });
     }
 
-    private CodeInfo Resolve(in ValueHash256 codeHash, CodePrefetcher prefetcher)
+    private CodeInfo Resolve(in ValueHash256 codeHash, CodePrefetcher? prefetcher)
     {
-        CodeInfo codeInfo = _codeCache.Get(in codeHash);
+        CodeInfo? codeInfo = _codeCache.Get(in codeHash);
         if (codeInfo is not null) return codeInfo;
 
         ReadOnlyMemory<byte> code = prefetcher is null ? default : prefetcher.Take(in codeHash);

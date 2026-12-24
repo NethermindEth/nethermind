@@ -38,7 +38,7 @@ public class InclusionListTxSourceTests
 
     private static IEnumerable<Transaction> GetTransactions(
         InclusionListTxSource source,
-        PayloadAttributes payloadAttributes = null) =>
+        PayloadAttributes? payloadAttributes = null) =>
         source.GetTransactions(
             Build.A.BlockHeader.WithNumber(0).TestObject,
             Build.A.BlockHeader.WithNumber(1).TestObject,
@@ -260,14 +260,14 @@ public class InclusionListTxSourceTests
         public int Recoveries;
         public ulong ChainId => inner.ChainId;
 
-        public Address RecoverAddress(Signature signature, in ValueHash256 message)
+        public Address? RecoverAddress(Signature signature, in ValueHash256 message)
         {
             Recoveries++;
             return inner.RecoverAddress(signature, in message);
         }
 
         public Signature Sign(PrivateKey privateKey, in ValueHash256 message) => inner.Sign(privateKey, in message);
-        public PublicKey RecoverPublicKey(Signature signature, in ValueHash256 message) => inner.RecoverPublicKey(signature, in message);
-        public CompressedPublicKey RecoverCompressedPublicKey(Signature signature, in ValueHash256 message) => inner.RecoverCompressedPublicKey(signature, in message);
+        public PublicKey? RecoverPublicKey(Signature signature, in ValueHash256 message) => inner.RecoverPublicKey(signature, in message);
+        public CompressedPublicKey? RecoverCompressedPublicKey(Signature signature, in ValueHash256 message) => inner.RecoverCompressedPublicKey(signature, in message);
     }
 }

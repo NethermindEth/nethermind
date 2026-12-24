@@ -10,7 +10,7 @@ namespace Nethermind.Xdc.RLP;
 
 internal sealed class XdcBlockInfoDecoder : RlpDecoder<BlockRoundInfo>
 {
-    protected override BlockRoundInfo DecodeInternal(ref RlpReader decoderContext, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
+    protected override BlockRoundInfo? DecodeInternal(ref RlpReader decoderContext, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
     {
         if (decoderContext.TryReadEmptySequence())
         {

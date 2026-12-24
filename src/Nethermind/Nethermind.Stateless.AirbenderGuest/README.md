@@ -20,7 +20,7 @@ make build
 
 bflat fails the build on an F, D, C or A instruction in the image, as
 Airbender decodes RV32IM only, and on an image that does not fit the ROM,
-its unwind tables included.
+its packed unwind tables included.
 
 The build writes `bin/nethermind` (ELF), `bin/nethermind.bin` (the ROM image) and
 `bin/nethermind.text` (the instructions).
@@ -77,6 +77,10 @@ witness nodes, which it decodes from the input on first use.
   executor's own handlers, which publish the failure result. The runtime has no
   GC info in its EH tables (`IlcZkNoGcInfo`), which keeps the image in the
   4 MiB ROM.
+- The unwind tables live in the ROM packed with LZ4 (`patch_elf --pack-eh`, about
+  a sixth of their size), and libairbender unpacks them into RAM on the first
+  throw. A block that throws pays that once, about 2.5M cycles; a block that
+  does not throw pays nothing.
 - The guest carries a frame's gas in 32 bits. A transaction with a gas limit of
   2^31 or more, possible only before EIP-7825 on a chain whose block gas limit
   is that high, stops the guest, which then publishes the failure result for a

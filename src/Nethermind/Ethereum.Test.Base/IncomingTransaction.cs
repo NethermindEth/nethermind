@@ -8,14 +8,14 @@ namespace Ethereum.Test.Base
 {
     public class IncomingTransaction
     {
-        public byte[] Data { get; set; }
+        public byte[] Data { get; set; } = null!;
         public BigInteger GasLimit { get; set; }
         public BigInteger GasPrice { get; set; }
         public BigInteger Nonce { get; set; }
-        public Address To { get; set; }
+        public Address? To { get; set; }
         public BigInteger Value { get; set; }
-        public byte[] R { get; set; }
-        public byte[] S { get; set; }
+        public byte[] R { get; set; } = null!;
+        public byte[] S { get; set; } = null!;
         public byte V { get; set; }
     }
 }

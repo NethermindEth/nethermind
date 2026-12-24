@@ -47,7 +47,7 @@ internal class SubnetPenaltyHandler(
 
             if (parentNumber == minBlockNumber + 1)
             {
-                foreach (Address penalty in parentHeader.PenaltiesAddress)
+                foreach (Address penalty in parentHeader.PenaltiesAddress!)
                 {
                     penalties.Add(penalty);
                 }
@@ -56,8 +56,8 @@ internal class SubnetPenaltyHandler(
             listBlockHash.Add(parentHash);
             listBlockNumber.Add(parentNumber);
 
-            Address miner = parentHeader.Beneficiary;
-            minerStatistics[miner!] = minerStatistics.TryGetValue(miner, out int count) ? count + 1 : 1;
+            Address miner = parentHeader.Beneficiary!;
+            minerStatistics[miner] = minerStatistics.TryGetValue(miner, out int count) ? count + 1 : 1;
 
             // Lazy avoids constructor-time cycle: SnapshotManager -> PenaltyHandler -> EpochSwitchManager -> SnapshotManager
             bool isEpochSwitch = epochSwitchManager.Value.IsEpochSwitchAtBlock(parentHeader);
@@ -77,7 +77,7 @@ internal class SubnetPenaltyHandler(
             }
 
             parentNumber--;
-            parentHash = parentHeader.ParentHash;
+            parentHash = parentHeader.ParentHash!;
         }
 
         HashSet<Hash256> blockHashes = [];
@@ -102,7 +102,7 @@ internal class SubnetPenaltyHandler(
             {
                 Hash256 signedBlockHash = new(tx.Data.Span[^32..]);
                 tx.SenderAddress ??= _ethereumEcdsa.RecoverAddress(tx);
-                Address fromSigner = tx.SenderAddress;
+                Address fromSigner = tx.SenderAddress!;
 
                 if (blockHashes.Contains(signedBlockHash))
                     penalties.Remove(fromSigner);

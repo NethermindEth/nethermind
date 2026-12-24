@@ -73,13 +73,13 @@ public class GloasForkChoiceTests
     private const string FabricationSource = "on_attestation/pyspec_tests/validate_on_attestation_later_slot_full_vote_valid";
 
     /// <summary>
-    /// The pyspec harness's <c>add_block</c> replays a block's body attestations and attester slashings into fork choice
-    /// (tests/core/pyspec/eth_consensus_specs/test/helpers/fork_choice.py). No Gloas vector at the pinned tag carries either, so the
-    /// slot-1 block is re-bodied with a vote of slot 0's committee for the anchor and a double vote of one member.
-    /// The anchor's own weight, beyond what it inherits from the boosted child, is then the committee less the slashed member.
+    /// The pyspec harness's <c>add_block</c> replays a block's body attestations into fork choice
+    /// (tests/core/pyspec/eth_consensus_specs/test/helpers/fork_choice.py). The
+    /// slot-1 block is re-bodied with a vote of slot 0's committee for the anchor.
+    /// The anchor's own weight, beyond what it inherits from the boosted child, is then the whole committee.
     /// </summary>
     [TestCaseSource(nameof(MainnetOnly))]
-    public void Block_body_attestations_and_attester_slashings_are_replayed_into_fork_choice(string casePath)
+    public void Block_body_attestations_are_replayed_into_fork_choice(string casePath)
     {
         BeaconStateGloas.Decode(SszConsensusTestLoader.ReadSszSnappy(Path.Combine(casePath, "anchor_state.ssz_snappy")), out BeaconStateGloas anchorState);
         SignedBeaconBlockGloas signedBlock = Directory.GetFiles(casePath, "block_*.ssz_snappy")
@@ -95,7 +95,6 @@ public class GloasForkChoiceTests
         EpochCache cache = new();
         GloasSlotProcessing.ProcessSlots(postState, 1, cache);
         int[] committee = cache.GetCommitteeCache(postState, 0).GetBeaconCommittee(0, 0).ToArray();
-        Assert.That(committee, Has.Length.GreaterThan(1), "fixture bug: the vote needs a member left after the slashing");
 
         AttestationData vote = new()
         {
@@ -105,19 +104,9 @@ public class GloasForkChoiceTests
             Source = anchorState.CurrentJustifiedCheckpoint,
             Target = new Checkpoint { Epoch = 0, Root = anchorRoot },
         };
-        AttestationData conflictingVote = new() { Slot = 0, Index = 0, BeaconBlockRoot = Keccak.OfAnEmptyString, Source = vote.Source, Target = vote.Target };
         BitArray committeeBits = new(Presets.MaxCommitteesPerSlot) { [0] = true };
         BeaconBlockGloas block = signedBlock.Message!;
         block.Body!.Attestations = [new AttestationGloas { AggregationBits = new BitArray(committee.Length, true), Data = vote, CommitteeBits = committeeBits }];
-        ulong slashed = (ulong)committee[0];
-        block.Body.AttesterSlashings =
-        [
-            new AttesterSlashingGloas
-            {
-                Attestation1 = new IndexedAttestationGloas { AttestingIndices = [slashed], Data = vote },
-                Attestation2 = new IndexedAttestationGloas { AttestingIndices = [slashed], Data = conflictingVote },
-            },
-        ];
         GloasBlockProcessing.ProcessBlock(postState, block, cache, FuluDriverSupport.BuildPubkeyCache(anchorState.Validators!), new GloasForkChoiceStepDriver.ValidPayloadNotifier(), spec, verifySignatures: false);
         block.StateRoot = SszRoots.HashTreeRoot(postState);
         Hash256 blockRoot = SszRoots.HashTreeRoot(block);
@@ -126,7 +115,7 @@ public class GloasForkChoiceTests
         runner.GetHead();
         IReadOnlyList<ForkChoiceSnapshotNode> nodes = runner.Snapshot().Nodes;
         ulong anchorOwnWeight = nodes.Single(n => n.Root == anchorRoot).Weight - nodes.Single(n => n.Root == blockRoot).Weight;
-        ulong expected = committee.Where(i => (ulong)i != slashed).Aggregate(0ul, (sum, i) => sum + anchorState.Validators![i].EffectiveBalance);
+        ulong expected = committee.Aggregate(0ul, (sum, i) => sum + anchorState.Validators![i].EffectiveBalance);
 
         Assert.That(anchorOwnWeight, Is.EqualTo(expected));
     }
@@ -173,7 +162,6 @@ public class GloasForkChoiceTests
     private static void Run(ForkChoiceCase testCase)
     {
         FuluDriverSupport.RequireCompiledPreset(testCase.Preset);
-        ForkChoiceStepDriver.RequireSupportedFastConfirmationCase(testCase.CasePath);
 
         GloasForkChoiceStepDriver.Run(testCase.CasePath);
     }

@@ -406,7 +406,7 @@ public static class NLogConfigurator
         string apiKey = "",
         string minLevel = "Off")
     {
-        LoggingConfiguration loggingConfiguration = LogManager.Configuration;
+        LoggingConfiguration? loggingConfiguration = LogManager.Configuration;
         if (loggingConfiguration is not null)
         {
             if (loggingConfiguration.AllTargets is not null)
@@ -436,7 +436,7 @@ public static class NLogConfigurator
 
     public static void ClearSeqTarget()
     {
-        LoggingConfiguration loggingConfiguration = LogManager.Configuration;
+        LoggingConfiguration? loggingConfiguration = LogManager.Configuration;
         loggingConfiguration?.RemoveTarget("seq");
     }
 
@@ -462,7 +462,7 @@ public static class NLogConfigurator
             "JsonWebAPI*",
             "JsonWebAPI.Microsoft.Extensions.Diagnostics.HealthChecks.DefaultHealthCheckService",
         };
-        foreach (LoggingRule rule in LogManager.Configuration.LoggingRules)
+        foreach (LoggingRule rule in LogManager.Configuration!.LoggingRules)
         {
             if (ignoredRuleNames.Contains(rule.LoggerNamePattern)) { continue; }
 

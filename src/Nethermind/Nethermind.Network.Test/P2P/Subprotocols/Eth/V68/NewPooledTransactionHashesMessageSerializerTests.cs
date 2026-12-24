@@ -19,7 +19,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V68;
 [TestFixture, Parallelizable(ParallelScope.All)]
 public class NewPooledTransactionHashesMessageSerializerTests
 {
-    private static void Test(TxType[] types, int[] sizes, ValueHash256[] hashes, string expected = null)
+    private static void Test(TxType[] types, int[] sizes, ValueHash256[] hashes, string? expected = null)
     {
         using NewPooledTransactionHashesMessage68 message = new(types.Select(static t => (byte)t).ToPooledList(types.Length), sizes.ToPooledList(), hashes.ToPooledList());
         NewPooledTransactionHashesMessageSerializer serializer = new();
@@ -94,6 +94,9 @@ public class NewPooledTransactionHashesMessageSerializerTests
 
     [Test, NonParallelizable]
     public void Reused_message_over_retained_capacity_clears_fields_and_lists() => AssertReusedMessageClearsFieldsAndLists(129);
+
+    [Test, NonParallelizable]
+    public void Large_announcement_roundtrips_after_message_reuse() => AssertReusedMessageClearsFieldsAndLists(4097);
 
     private static void AssertReusedMessageClearsFieldsAndLists(int count)
     {
@@ -254,7 +257,7 @@ public class NewPooledTransactionHashesMessageSerializerTests
         {
             buffer.SetIndex(7, 7 + length);
             // NUnit 5.0.0 Assert.Catch(Action, string) only matches exactly System.Exception, so pass the type explicitly
-            Exception error = Assert.Catch(typeof(Exception), () => serializer.Deserialize(buffer), $"cut {length}");
+            Exception error = Assert.Catch(typeof(Exception), () => serializer.Deserialize(buffer), $"cut {length}")!;
             Assert.That(error, Is.InstanceOf<RlpReaderException>().Or.InstanceOf<IndexOutOfRangeException>()
                 .Or.InstanceOf<ArgumentOutOfRangeException>(), $"cut {length}");
             using NewPooledTransactionHashesMessage68 next = serializer.Deserialize(bytes);

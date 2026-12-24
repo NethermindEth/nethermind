@@ -13,7 +13,7 @@ namespace Nethermind.Benchmarks.Rlp
     {
         private const int Batch = 256;
 
-        private byte[] _account;
+        private byte[] _account = null!;
 
         private readonly byte[][] _scenarios =
         [
@@ -31,13 +31,13 @@ namespace Nethermind.Benchmarks.Rlp
         [Benchmark(OperationsPerInvoke = Batch)]
         public Account Current()
         {
-            Account account = null;
+            Account? account = null;
             for (int i = 0; i < Batch; i++)
             {
-                account = Serialization.Rlp.Rlp.Decode<Account>(_account);
+                account = Serialization.Rlp.Rlp.Decode<Account>(_account)!;
             }
 
-            return account;
+            return account!;
         }
     }
 }

@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Net;
 using System.Runtime.CompilerServices;
@@ -10,6 +9,7 @@ using System.Threading.Channels;
 using FastEnumUtility;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Logging;
 using Nethermind.Network.Discovery.Discv4.Messages;
@@ -25,7 +25,8 @@ public class DiscoveryHandler(
     NodeFilter? inboundMessageFilter = null,
     int? globalInboundMessageBurst = null,
     int? inboundMessageQueueCapacity = null,
-    int? inboundMessageWorkerCount = null) : IMsgSender
+    int? inboundMessageWorkerCount = null,
+    TimeProvider? inboundMessageTimeProvider = null) : IMsgSender
 {
     private const int MaxPacketSize = DiscoveryConnectionsPool.MaxPacketSize;
     private static readonly TimeSpan MaxFutureExpirationOffset = TimeSpan.FromHours(1);
@@ -41,7 +42,7 @@ public class DiscoveryHandler(
     private readonly IMessageSerializationService _msgSerializationService = msgSerializationService ?? throw new ArgumentNullException(nameof(msgSerializationService));
     private readonly ITimestamper _timestamper = timestamper ?? throw new ArgumentNullException(nameof(timestamper));
     private readonly AddressBurstLimiter _inboundMessageLimiter = inboundMessageFilter is null
-        ? new(DefaultInboundMessageBurstPerIp, DefaultInboundMessageFilterSize, DefaultInboundMessageWindow)
+        ? new(DefaultInboundMessageBurstPerIp, DefaultInboundMessageFilterSize, DefaultInboundMessageWindow, inboundMessageTimeProvider)
         : new(inboundMessageFilter);
     private readonly FixedWindowLimiter _globalInboundMessageLimiter = new(Math.Max(1, globalInboundMessageBurst ?? DefaultGlobalInboundMessageBurst), DefaultGlobalInboundMessageWindow);
     private readonly Channel<InboundDiscoveryPacket> _inboundMessages = System.Threading.Channels.Channel.CreateBounded<InboundDiscoveryPacket>(
@@ -51,6 +52,8 @@ public class DiscoveryHandler(
             SingleWriter = false
         });
     private readonly int _inboundMessageWorkerCount = Math.Max(1, inboundMessageWorkerCount ?? DefaultInboundMessageWorkerCount);
+    internal FixedWindowLimiter? GlobalInboundLimiter { private get; init; }
+
     private int _dispatchWorkersStarted;
     private IDatagramSocket? _socket;
     private Action<PooledUdpReceiveResult>? _forward;
@@ -70,6 +73,11 @@ public class DiscoveryHandler(
 
     internal void CloseInbound() => _inboundMessages.Writer.TryComplete();
 
+    /// <summary>Sends a discovery datagram.</summary>
+    /// <remarks>Local serialization or socket failure is neutral unsent work: the caller treats <see langword="false"/> as a
+    /// request that was not sent. A refused inbound response stops the remaining Neighbors batches or the PONG-dependent
+    /// bonding, refresh and publication.</remarks>
+    /// <returns><see langword="false"/> when serialization or the socket send failed.</returns>
     public async Task<bool> SendMsg(DiscoveryMsg discoveryMsg)
     {
         IDatagramSocket socket = Socket;
@@ -100,15 +108,14 @@ public class DiscoveryHandler(
             if (NetworkDiagTracer.IsEnabled) NetworkDiagTracer.ReportOutgoingMessage(discoveryMsg.FarAddress, "disc v4", discoveryMsg.MsgType.ToString(), size);
         }
 
-        bool sent = false;
         try
         {
             await socket.SendToAsync(packet.AsMemory(), discoveryMsg.FarAddress!);
-            sent = true;
         }
         catch (Exception e)
         {
             if (_logger.IsTrace) TraceSendFailure(discoveryMsg, e);
+            return false;
         }
         finally
         {
@@ -118,7 +125,7 @@ public class DiscoveryHandler(
         Interlocked.Add(ref Metrics.DiscoveryBytesSent, size);
         Metrics.DiscoveryMessagesSent.Increment(discoveryMsg.MsgType);
         Metrics.DiscoveryMessagesSentByProtocol.Increment(new DiscoveryMessageKey("discv4", FastEnum.GetName(discoveryMsg.MsgType)!));
-        return sent;
+        return true;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -151,18 +158,20 @@ public class DiscoveryHandler(
             return false;
         }
 
+        ValueHash256 packetHash = ValueKeccak.Compute(content[Hash256.Size..]);
+        if (!content[..Hash256.Size].SequenceEqual(packetHash.BytesAsSpan)) return false;
+
         type = resolvedType;
         shouldForward = false;
         if (_logger.IsTrace) _logger.Trace($"Received message: {type}");
 
-        // Per-IP first, so a single flooding host cannot spend the global budget that everyone shares.
         if (!TryAcceptInbound(address))
         {
             if (_logger.IsTrace) _logger.Trace($"Rate limiting discovery message {type} from {address:hide}");
             return false;
         }
 
-        if (!_globalInboundMessageLimiter.TryAcquire())
+        if (!(GlobalInboundLimiter ?? _globalInboundMessageLimiter).TryAcquire())
         {
             if (_logger.IsTrace) _logger.Trace($"Rate limiting discovery message globally, type: {type}, sender: {address:hide}");
             return false;
@@ -432,34 +441,6 @@ public class DiscoveryHandler(
         for (int i = 0; i < _inboundMessageWorkerCount; i++)
         {
             _ = Task.Run(ProcessInboundMessagesAsync);
-        }
-    }
-
-    private sealed class FixedWindowLimiter(int maxCount, TimeSpan window)
-    {
-        private readonly Lock _lock = new();
-        private long _windowStartTicks = Stopwatch.GetTimestamp();
-        private int _count;
-
-        public bool TryAcquire()
-        {
-            lock (_lock)
-            {
-                long now = Stopwatch.GetTimestamp();
-                if (Stopwatch.GetElapsedTime(_windowStartTicks, now) >= window)
-                {
-                    _windowStartTicks = now;
-                    _count = 0;
-                }
-
-                if (_count >= maxCount)
-                {
-                    return false;
-                }
-
-                _count++;
-                return true;
-            }
         }
     }
 

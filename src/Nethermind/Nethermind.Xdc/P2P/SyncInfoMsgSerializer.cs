@@ -23,7 +23,7 @@ internal class SyncInfoMsgSerializer : IMessageSerializer<SyncInfoMsg>
     public SyncInfoMsg Deserialize(ReadOnlySpan<byte> data)
     {
         RlpReader ctx = new(data);
-        Types.SyncInfo syncInfo = _syncInfoDecoder.Decode(ref ctx, RlpBehaviors.None);
+        Types.SyncInfo? syncInfo = _syncInfoDecoder.Decode(ref ctx, RlpBehaviors.None);
         ctx.CheckEnd();
         return new() { SyncInfo = syncInfo };
     }

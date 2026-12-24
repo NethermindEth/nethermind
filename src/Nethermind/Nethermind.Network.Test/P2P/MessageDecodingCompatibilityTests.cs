@@ -183,7 +183,7 @@ public class MessageDecodingCompatibilityTests
 
     private static ByteArrayListAdapter NodeData() => new(new ArrayPoolList<byte[]>(1) { new byte[] { 0xde, 0xad } });
 
-    private static ArrayPoolList<TxReceipt[]> Receipts() => new(1) { new[] { Build.A.Receipt.WithAllFieldsFilled.TestObject } };
+    private static ArrayPoolList<TxReceipt[]?> Receipts() => new(1) { new[] { Build.A.Receipt.WithAllFieldsFilled.TestObject } };
 
     private static byte[] CellMask() => BlobCellMask.FromIndices([4, 9]).ToBytes();
 }

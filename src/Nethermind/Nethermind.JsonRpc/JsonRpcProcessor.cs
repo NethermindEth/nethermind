@@ -272,7 +272,7 @@ public sealed class JsonRpcProcessor : IJsonRpcProcessor
                                 advance.Consumed(in buffer);
                             }
 
-                            if (!undecodable && processingState.FreshState)
+                            if (!undecodable && processingState.FreshState && jsonDocument is not null)
                             {
                                 if (options.InputMode == JsonRpcInputMode.SingleDocument)
                                 {
@@ -1084,7 +1084,7 @@ public sealed class JsonRpcProcessor : IJsonRpcProcessor
 
         string reportMethod = responseError is { Code: ErrorCodes.MethodNotFound, OperatorActionable: false }
             ? RpcReport.UnknownMethod
-            : request.Method;
+            : request.Method ?? RpcReport.UnknownMethod;
         JsonRpcResult.Entry result = new(
             response,
             new RpcReport(reportMethod, (long)Stopwatch.GetElapsedTime(startTime).TotalMicroseconds, isSuccess));
