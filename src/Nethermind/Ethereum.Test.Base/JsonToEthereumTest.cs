@@ -28,7 +28,7 @@ namespace Ethereum.Test.Base
     public static class JsonToEthereumTest
     {
         private static ulong ParseULong(string? hex) =>
-            Bytes.FromHexString(hex).ToULongFromBigEndianByteArrayWithoutLeadingZeros();
+            Bytes.FromHexString(hex!).ToULongFromBigEndianByteArrayWithoutLeadingZeros();
 
         private static ulong? ParseULongNullable(string? hex) =>
             hex is null ? null : (ulong?)Bytes.FromHexString(hex).ToULongFromBigEndianByteArrayWithoutLeadingZeros();
@@ -183,7 +183,7 @@ namespace Ethereum.Test.Base
             {
                 try
                 {
-                    Transaction decoded = Rlp.Decode<Transaction>(postStateJson.Txbytes, RlpBehaviors.SkipTypedWrapping);
+                    Transaction decoded = Rlp.Decode<Transaction>(postStateJson.Txbytes, RlpBehaviors.SkipTypedWrapping)!;
                     decoded.SenderAddress ??= privateKey?.Address ?? new EthereumEcdsa(chainId).RecoverAddress(decoded);
                     return decoded;
                 }
@@ -204,13 +204,13 @@ namespace Ethereum.Test.Base
             Transaction transaction = new()
             {
                 Type = transactionJson.Type,
-                Value = transactionJson.Value[postStateJson.Indexes.Value],
-                GasLimit = transactionJson.GasLimit[postStateJson.Indexes.Gas],
+                Value = transactionJson.Value![postStateJson.Indexes.Value],
+                GasLimit = transactionJson.GasLimit![postStateJson.Indexes.Gas],
                 GasPrice = transactionJson.GasPrice ?? transactionJson.MaxPriorityFeePerGas ?? 0,
                 DecodedMaxFeePerGas = transactionJson.MaxFeePerGas ?? 0,
                 Nonce = transactionJson.Nonce,
                 To = transactionJson.To,
-                Data = transactionJson.Data[postStateJson.Indexes.Data],
+                Data = transactionJson.Data![postStateJson.Indexes.Data],
                 SenderAddress = senderAddress,
                 Signature = new Signature(1, 1, 27),
                 BlobVersionedHashes = transactionJson.BlobVersionedHashes,
@@ -346,7 +346,7 @@ namespace Ethereum.Test.Base
 
             List<GeneralStateTest> blockchainTests = [];
             ulong chainId = LoadChainId(testJson.Config);
-            foreach (KeyValuePair<string, PostStateJson[]> postStateBySpec in testJson.Post)
+            foreach (KeyValuePair<string, PostStateJson[]> postStateBySpec in testJson.Post!)
             {
                 int iterationNumber = 0;
                 IReleaseSpec fork = LoadSpec(postStateBySpec.Key, testJson.Config?.BlobSchedule);
@@ -360,7 +360,7 @@ namespace Ethereum.Test.Base
                         ForkName = postStateBySpec.Key,
                         Fork = fork,
                         ChainId = chainId,
-                        PreviousHash = testJson.Env.PreviousHash,
+                        PreviousHash = testJson.Env!.PreviousHash,
                         CurrentCoinbase = testJson.Env.CurrentCoinbase,
                         CurrentDifficulty = testJson.Env.CurrentDifficulty,
                         CurrentGasLimit = testJson.Env.CurrentGasLimit,
@@ -374,8 +374,8 @@ namespace Ethereum.Test.Base
                         CurrentSlotNumber = testJson.Env.SlotNumber,
                         PostReceiptsRoot = stateJson.Logs,
                         PostHash = stateJson.Hash,
-                        Pre = testJson.Pre.ToDictionary(p => p.Key, p => p.Value),
-                        Transaction = Convert(stateJson, testJson.Transaction, chainId)
+                        Pre = testJson.Pre!.ToDictionary(p => p.Key, p => p.Value),
+                        Transaction = Convert(stateJson, testJson.Transaction!, chainId)
                     };
 
                     if (testJson.Info?.Labels?.ContainsKey(iterationNumber.ToString()) ?? false)
@@ -411,7 +411,7 @@ namespace Ethereum.Test.Base
                 NetworkAfterTransition = testJson.EthereumNetworkAfterTransition,
                 TransitionForkActivation = testJson.TransitionForkActivation,
                 TransitionTerminalTotalDifficulty = testJson.TransitionTerminalTotalDifficulty,
-                LastBlockHash = new Hash256(testJson.LastBlockHash),
+                LastBlockHash = new Hash256(testJson.LastBlockHash!),
                 GenesisRlp = testJson.GenesisRlp is null ? null : Bytes.FromHexString(testJson.GenesisRlp),
                 GenesisBlockHeader = testJson.GenesisBlockHeader,
                 Blocks = testJson.Blocks,
@@ -421,7 +421,7 @@ namespace Ethereum.Test.Base
                 PostStateDiff = testJson.PostStateDiff
             };
 
-            HalfBlockchainTestJson half = testJson as HalfBlockchainTestJson;
+            HalfBlockchainTestJson? half = testJson as HalfBlockchainTestJson;
             if (half is not null)
             {
                 test.PostStateRoot = half.PostState;
@@ -440,10 +440,10 @@ namespace Ethereum.Test.Base
         private const string NeitherShapeMessage = "Fixture matches neither the standard nor the trimmed blockchain test shape.";
 
         public static IEnumerable<GeneralStateTest> ConvertStateTest(string json) =>
-            ConvertStateTests(_serializer.Deserialize<Dictionary<string, GeneralStateTestJson>>(json));
+            ConvertStateTests(_serializer.Deserialize<Dictionary<string, GeneralStateTestJson>>(json)!);
 
         public static IEnumerable<GeneralStateTest> ConvertStateTest(ReadOnlySpan<byte> json) =>
-            ConvertStateTests(_serializer.Deserialize<Dictionary<string, GeneralStateTestJson>>(json));
+            ConvertStateTests(_serializer.Deserialize<Dictionary<string, GeneralStateTestJson>>(json)!);
 
         private static List<GeneralStateTest> ConvertStateTests(Dictionary<string, GeneralStateTestJson> testsInFile)
         {
@@ -458,10 +458,10 @@ namespace Ethereum.Test.Base
         }
 
         public static IEnumerable<TransactionTest> ConvertTransactionTests(string json) =>
-            ConvertTransactionTests(_serializer.Deserialize<Dictionary<string, TransactionTestJson>>(json));
+            ConvertTransactionTests(_serializer.Deserialize<Dictionary<string, TransactionTestJson>>(json)!);
 
         public static IEnumerable<TransactionTest> ConvertTransactionTests(ReadOnlySpan<byte> json) =>
-            ConvertTransactionTests(_serializer.Deserialize<Dictionary<string, TransactionTestJson>>(json));
+            ConvertTransactionTests(_serializer.Deserialize<Dictionary<string, TransactionTestJson>>(json)!);
 
         private static List<TransactionTest> ConvertTransactionTests(Dictionary<string, TransactionTestJson> testsInFile)
         {
@@ -500,13 +500,13 @@ namespace Ethereum.Test.Base
             Dictionary<string, BlockchainTestJson> tests;
             try
             {
-                tests = _serializer.Deserialize<Dictionary<string, BlockchainTestJson>>(json);
+                tests = _serializer.Deserialize<Dictionary<string, BlockchainTestJson>>(json)!;
             }
             catch (Exception standardShapeException)
             {
                 try
                 {
-                    tests = CoerceFromHalf(_serializer.Deserialize<Dictionary<string, HalfBlockchainTestJson>>(json));
+                    tests = CoerceFromHalf(_serializer.Deserialize<Dictionary<string, HalfBlockchainTestJson>>(json)!);
                 }
                 catch (Exception trimmedShapeException)
                 {
@@ -542,7 +542,7 @@ namespace Ethereum.Test.Base
         public static IEnumerable<BlockchainTest> ConvertToEngineReorgTests(ReadOnlySpan<byte> json)
         {
             List<BlockchainTest> tests = [];
-            foreach ((string testName, EngineReorgTestJson testSpec) in _serializer.Deserialize<Dictionary<string, EngineReorgTestJson>>(json))
+            foreach ((string testName, EngineReorgTestJson testSpec) in _serializer.Deserialize<Dictionary<string, EngineReorgTestJson>>(json)!)
             {
                 ResolveNetworks(testSpec);
                 (string name, string category) = GetNameAndCategory(testName);
@@ -567,7 +567,7 @@ namespace Ethereum.Test.Base
 
         private static void ResolveNetworks(BlockchainTestJson testSpec)
         {
-            string[] transitionInfo = testSpec.Network.Split("At");
+            string[] transitionInfo = testSpec.Network!.Split("At");
             string[] networks = transitionInfo[0].Split("To");
 
             testSpec.EthereumNetwork = WithZeroNonceStorageAccounts(LoadSpec(networks[0], testSpec.Config?.BlobSchedule), testSpec.Config);

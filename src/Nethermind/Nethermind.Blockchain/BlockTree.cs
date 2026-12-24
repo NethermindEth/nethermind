@@ -98,6 +98,9 @@ namespace Nethermind.Blockchain
 
         private BlockHeader? _lowestInsertedHeader;
 
+        /// <inheritdoc/>
+        public bool StoredPivotDisabledUpdater { get; private set; }
+
         public BlockHeader? BestSuggestedBeaconHeader { get; private set; }
 
         public Block? BestSuggestedBeaconBody { get; private set; }
@@ -1630,13 +1633,51 @@ namespace Nethermind.Blockchain
             {
                 if (Logger.IsTrace) Logger.Trace($"Sync pivot updated from {SyncPivot} to {value}");
 
-                Span<byte> pivotData = stackalloc byte[38]; //1 byte (prefix) + 4 bytes (long) + 1 byte (prefix) + 32 bytes (Keccak)
-                RlpWriter writer = RlpWriter.ContentWriter(pivotData);
-                writer.Encode(value.BlockNumber);
-                writer.Encode(value.BlockHash);
-                _metadataDb.PutSpan(((long)MetadataDbKeys.UpdatedPivotData).ToBigEndianSpanWithoutLeadingZeros(out _), pivotData);
+                WriteSyncPivot(_metadataDb, value);
                 _syncPivot = value;
             }
+        }
+
+        /// <inheritdoc/>
+        public void ReplaceSyncPivot((ulong BlockNumber, Hash256 BlockHash) pivot)
+        {
+            if (Logger.IsTrace) Logger.Trace($"Sync pivot replaced from {SyncPivot} to {pivot}");
+
+            using (IWriteBatch batch = _metadataDb.StartWriteBatch())
+            {
+                try
+                {
+                    WriteSyncPivot(batch, pivot);
+                    Span<byte> hashRlp = stackalloc byte[Rlp.LengthOfKeccakRlp];
+                    batch.PutSpan(MetadataDbKeys.LowestInsertedFastHeaderHash, Rlp.Encode((Hash256?)null, hashRlp));
+                    batch.PutSpan(MetadataDbKeys.ReplacedSyncPivotHash, Rlp.Encode(pivot.BlockHash, hashRlp));
+                }
+                catch
+                {
+                    batch.Clear();
+                    throw;
+                }
+            }
+
+            _syncPivot = pivot;
+            _lowestInsertedHeader = null;
+            ResetExecutionHeaderProgress();
+        }
+
+        private void ResetExecutionHeaderProgress()
+        {
+            BestSuggestedBody = Head;
+            BestSuggestedHeader = Head?.Header;
+            BestKnownNumber = Head?.Number ?? 0;
+        }
+
+        private static void WriteSyncPivot(IWriteOnlyKeyValueStore store, (ulong BlockNumber, Hash256? BlockHash) pivot)
+        {
+            Span<byte> pivotData = stackalloc byte[Rlp.LengthOf(pivot.BlockNumber) + Rlp.LengthOf(pivot.BlockHash)];
+            RlpWriter writer = RlpWriter.ContentWriter(pivotData);
+            writer.Encode(pivot.BlockNumber);
+            writer.Encode(pivot.BlockHash);
+            store.PutSpan(((long)MetadataDbKeys.UpdatedPivotData).ToBigEndianSpanWithoutLeadingZeros(out _), pivotData);
         }
 
 

@@ -376,7 +376,7 @@ public class ReceiptTxHashesMigrationTests
 
         public void Store(ulong number, byte[] value) => _receipts.Set(Key(number), value);
 
-        public byte[] Read(ulong number) => _receipts.Get(Key(number));
+        public byte[] Read(ulong number) => _receipts.Get(Key(number))!;
 
         public IBlockTree BlockTree => _container.Resolve<IBlockTree>();
 
@@ -402,7 +402,7 @@ public class ReceiptTxHashesMigrationTests
         /// Runs a new instance over the same databases, as a node restart does. Unless a clock is given, each clock read
         /// is one progress interval later than the previous one, so every block is a point at which progress is due.
         /// </summary>
-        public async Task RunMigration(ReceiptConfig config, ILogManager logManager, ITimestamper timestamper = null, IColumnsDb<ReceiptsColumns> receiptsDb = null)
+        public async Task RunMigration(ReceiptConfig config, ILogManager logManager, ITimestamper? timestamper = null, IColumnsDb<ReceiptsColumns>? receiptsDb = null)
         {
             await using ILifetimeScope scope = _container.BeginLifetimeScope(builder =>
             {
@@ -466,7 +466,7 @@ public class ReceiptTxHashesMigrationTests
 
         void IReadOnlyKeyValueStore.DangerousReleaseMemory(in ReadOnlySpan<byte> span) => inner.DangerousReleaseMemory(span);
 
-        public byte[] Get(scoped ReadOnlySpan<byte> key, ReadFlags flags = ReadFlags.None)
+        public byte[]? Get(scoped ReadOnlySpan<byte> key, ReadFlags flags = ReadFlags.None)
         {
             ArrayReads++;
             return inner.Get(key, flags);
@@ -478,7 +478,7 @@ public class ReceiptTxHashesMigrationTests
             inner.PutSpan(key, value, flags);
         }
 
-        public void Set(scoped ReadOnlySpan<byte> key, byte[] value, WriteFlags flags = WriteFlags.None)
+        public void Set(scoped ReadOnlySpan<byte> key, byte[]? value, WriteFlags flags = WriteFlags.None)
         {
             ArrayWrites++;
             inner.Set(key, value, flags);

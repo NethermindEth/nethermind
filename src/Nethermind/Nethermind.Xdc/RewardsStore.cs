@@ -62,7 +62,7 @@ internal sealed class RewardsStore(
         Block block = e.Block;
         try
         {
-            SaveEpochRewards(xdcHeader.Hash, xdcHeader.ProcessedRewards.EpochRewards);
+            SaveEpochRewards(xdcHeader.Hash!, xdcHeader.ProcessedRewards.EpochRewards);
         }
         catch (Exception ex)
         {

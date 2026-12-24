@@ -217,7 +217,7 @@ public class GloasAnchorImportTests
     [Test]
     public void Justified_gloas_checkpoint_state_outlives_more_epoch_boundaries_than_the_boundary_tier_holds()
     {
-        (SignedGloasChain chain, SignedGloasChain.Block anchor) = CreateAnchor();
+        (SignedGloasChain chain, SignedGloasChain.Block anchor) = CreateAnchor(SignedGloasChain.WithAttesterSlashings());
         const ulong justifiedEpoch = 2;
         const ulong lastSlot = 12 * ForkSlot;
         TestLogger logger = new();
@@ -736,9 +736,9 @@ public class GloasAnchorImportTests
         Assert.Throws<ArgumentException>(() => CreateFactory(chain, gloas.PostState.Validators!, new SignedGloasChain.EnvelopeEngine(), chain.CreateStore(), new SlotClock(chain.Spec, Timestamper.Default)).Create(state, block, gloas.Root));
     }
 
-    private static (SignedGloasChain Chain, SignedGloasChain.Block Anchor) CreateAnchor()
+    private static (SignedGloasChain Chain, SignedGloasChain.Block Anchor) CreateAnchor(SignedGloasChain? chain = null)
     {
-        SignedGloasChain chain = new();
+        chain ??= new();
         return (chain, chain.Next(null, ForkSlot, full: false, 0xA1));
     }
 

@@ -450,7 +450,7 @@ public class LogIndexBuilderTests
 
         using (Assert.EnterMultipleScope())
         {
-            Exception thrown = await Assert.ThrowsAsync<Exception>(() => builder.BackwardSyncCompletion.WaitAsync(TimeSpan.FromSeconds(10)));
+            Exception thrown = (await Assert.ThrowsAsync<Exception>(() => builder.BackwardSyncCompletion.WaitAsync(TimeSpan.FromSeconds(10))))!;
             Assert.That(thrown, Is.EqualTo(exception));
             Assert.That(builder.LastError, Is.EqualTo(exception));
         }

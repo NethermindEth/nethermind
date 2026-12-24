@@ -126,8 +126,11 @@ internal class BlobProofsManagerV1 : IBlobProofsManager
         return true;
     }
 
-    public bool ValidateProofs(ShardBlobNetworkWrapper wrapper)
+    public bool ValidateProofs(ShardBlobNetworkWrapper wrapper) => ValidateProofs(wrapper, out _);
+
+    public bool ValidateProofs(ShardBlobNetworkWrapper wrapper, out bool unavailable)
     {
+        unavailable = false;
         if (wrapper.Version is not ProofVersion.V1 || !ValidateLengths(wrapper))
         {
             return false;
@@ -145,7 +148,7 @@ internal class BlobProofsManagerV1 : IBlobProofsManager
         {
             return wrapper.Cells is not null
                 && !wrapper.CellMask.IsEmpty
-                && BlobCellsHelper.ValidateCells(wrapper);
+                && BlobCellsHelper.ValidateCells(wrapper, out unavailable);
         }
 
         int blobCount = wrapper.Blobs.Length;
@@ -174,6 +177,7 @@ internal class BlobProofsManagerV1 : IBlobProofsManager
             }
             catch (Exception e) when (e is ArgumentException or ApplicationException or InsufficientMemoryException)
             {
+                unavailable = e is ApplicationException or InsufficientMemoryException;
                 return false;
             }
         }
@@ -183,7 +187,8 @@ internal class BlobProofsManagerV1 : IBlobProofsManager
             MinBlobsPerVerificationChunk,
             MaxBlobsPerVerificationChunk,
             KzgPolynomialCommitments.PeerParallelOptions,
-            (int blobStart, int blobsInChunk, ref int failed) => ValidateBlobChunk(wrapper, blobStart, blobsInChunk, setup, ref failed));
+            (int blobStart, int blobsInChunk, ref int failed) => ValidateBlobChunk(wrapper, blobStart, blobsInChunk, setup, ref failed),
+            out unavailable);
     }
 
     private static bool ValidateBlobChunk(ShardBlobNetworkWrapper wrapper, int blobStart, int blobsInChunk, nint setup, ref int failed)
@@ -225,6 +230,7 @@ internal class BlobProofsManagerV1 : IBlobProofsManager
         }
         catch (Exception e) when (e is ArgumentException or ApplicationException or InsufficientMemoryException)
         {
+            if (e is ApplicationException or InsufficientMemoryException) KzgPolynomialCommitments.MarkChunkUnavailable(ref failed);
             return false;
         }
     }

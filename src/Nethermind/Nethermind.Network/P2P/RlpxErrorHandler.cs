@@ -4,6 +4,7 @@
 using System;
 using System.Net.Sockets;
 using System.Runtime.CompilerServices;
+using System.Threading;
 using DotNetty.Handlers.Timeout;
 using Nethermind.Core.Exceptions;
 using Nethermind.Logging;
@@ -18,14 +19,18 @@ namespace Nethermind.Network.P2P;
 /// </summary>
 internal static class RlpxErrorHandler
 {
-    /// <summary>Logs the error and disconnects the peer, unless the error is internal or the peer is static or trusted.</summary>
+    /// <summary>
+    /// Logs the error and disconnects the peer, unless the error is internal or the peer is static or trusted.
+    /// A static or trusted peer is disconnected on its second malformed message.
+    /// </summary>
     /// <param name="session">The peer's session.</param>
     /// <param name="exception">The error.</param>
     /// <param name="logger">The transport's logger.</param>
+    /// <param name="privilegedRlpViolations">The connection's count of malformed messages from a static or trusted peer.</param>
     /// <returns>
     /// <see langword="false"/> for a static or trusted peer, which is not disconnected: the transport passes the error on.
     /// </returns>
-    public static bool TryHandle(ISession session, Exception exception, ILogger logger)
+    public static bool TryHandle(ISession session, Exception exception, ILogger logger, ref int privilegedRlpViolations)
     {
         if (exception is SocketException or RlpReaderException or ReadTimeoutException or RlpxReadTimeoutException)
         {
@@ -42,12 +47,19 @@ internal static class RlpxErrorHandler
             return true;
         }
 
-        if (session.Node?.IsStatic != true && session.Node?.IsTrusted != true)
+        bool privileged = session.Node?.IsStatic == true || session.Node?.IsTrusted == true;
+        if (exception is RlpReaderException && privileged && Interlocked.Increment(ref privilegedRlpViolations) == 1)
+        {
+            return true;
+        }
+
+        if (exception is RlpReaderException || !privileged)
         {
             DisconnectReason reason = exception switch
             {
                 SocketException { SocketErrorCode: SocketError.ConnectionReset } => DisconnectReason.ConnectionReset,
                 RlpLimitException => DisconnectReason.MessageLimitsBreached,
+                RlpReaderException => DisconnectReason.BreachOfProtocol,
                 _ => DisconnectReason.Exception,
             };
             session.InitiateDisconnect(reason, $"Error in communication with {GetClientId(session)} ({exception.GetType().Name}): {exception.Message}");

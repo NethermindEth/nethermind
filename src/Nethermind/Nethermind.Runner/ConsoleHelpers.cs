@@ -12,7 +12,7 @@ namespace Nethermind.Runner;
 
 public static class ConsoleHelpers
 {
-    private static LineInterceptingTextWriter _interceptingWriter;
+    private static LineInterceptingTextWriter _interceptingWriter = null!;
     public static event EventHandler<string>? LineWritten;
     public static string[] GetRecentMessages() => _interceptingWriter.GetRecentMessages();
 

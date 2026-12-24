@@ -29,7 +29,7 @@ namespace Nethermind.TxPool.Test.Collections
     {
         private const int Capacity = 16;
 
-        private SortedPool<ValueHash256, MempoolTransaction, AddressAsKey> _sortedPool;
+        private SortedPool<ValueHash256, MempoolTransaction, AddressAsKey> _sortedPool = null!;
 
         private readonly MempoolTransaction[] _transactions = new MempoolTransaction[Capacity * 8];
 
@@ -302,7 +302,7 @@ namespace Nethermind.TxPool.Test.Collections
                 _sortedPool.TryInsert(tx.Hash, tx);
                 using (Assert.EnterMultipleScope())
                 {
-                    Assert.That(_sortedPool.TryGetValue(tx.Transaction.Hash, out MempoolTransaction txOther) ? txOther : null, Is.EqualTo(i > 15 ? null : tx));
+                    Assert.That(_sortedPool.TryGetValue(tx.Transaction.Hash, out MempoolTransaction? txOther) ? txOther : null, Is.EqualTo(i > 15 ? null : tx));
                     Assert.That(_sortedPool.Count, Is.EqualTo(Math.Min(16, i + 1)));
                 }
             }
@@ -311,12 +311,12 @@ namespace Nethermind.TxPool.Test.Collections
 
             for (int i = 0; i < Capacity; i++)
             {
-                _sortedPool.TryTakeFirst(out MempoolTransaction tx);
+                _sortedPool.TryTakeFirst(out MempoolTransaction? tx);
                 UInt256 gasPrice = (UInt256)(_transactions.Length - i - 1);
                 using (Assert.EnterMultipleScope())
                 {
                     Assert.That(_sortedPool.Count, Is.EqualTo(Capacity - i - 1));
-                    Assert.That(tx.GasPrice, Is.EqualTo(gasPrice));
+                    Assert.That(tx!.GasPrice, Is.EqualTo(gasPrice));
                 }
             }
         }
@@ -334,12 +334,12 @@ namespace Nethermind.TxPool.Test.Collections
 
             for (int i = 0; i < Capacity; i++)
             {
-                _sortedPool.TryTakeFirst(out MempoolTransaction tx);
+                _sortedPool.TryTakeFirst(out MempoolTransaction? tx);
                 UInt256 gasPrice = (UInt256)(_transactions.Length - i - 1);
                 using (Assert.EnterMultipleScope())
                 {
                     Assert.That(_sortedPool.Count, Is.EqualTo(Capacity - i - 1));
-                    Assert.That(tx.GasPrice, Is.EqualTo(gasPrice));
+                    Assert.That(tx!.GasPrice, Is.EqualTo(gasPrice));
                 }
             }
         }
@@ -352,10 +352,10 @@ namespace Nethermind.TxPool.Test.Collections
                 .WithHash(TestItem.KeccakA).TestObject;
 
             _sortedPool.TryInsert(tx.Hash, tx);
-            Assert.That(_sortedPool.TryGetBucket(tx.SenderAddress, out _), Is.True);
+            Assert.That(_sortedPool.TryGetBucket(tx.SenderAddress!, out _), Is.True);
 
             _sortedPool.TryRemove(tx.Hash);
-            Assert.That(_sortedPool.TryGetBucket(tx.SenderAddress, out _), Is.False);
+            Assert.That(_sortedPool.TryGetBucket(tx.SenderAddress!, out _), Is.False);
         }
 
         [Test]

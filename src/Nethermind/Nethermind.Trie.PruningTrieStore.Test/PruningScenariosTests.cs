@@ -27,7 +27,7 @@ namespace Nethermind.Trie.PruningTrieStore.Test
     public class PruningScenariosTests
     {
         private ILogger _logger;
-        private ILogManager _logManager;
+        private ILogManager _logManager = null!;
 
         [SetUp]
         public void SetUp()
@@ -391,7 +391,7 @@ namespace Nethermind.Trie.PruningTrieStore.Test
             {
                 _stateProvider.Commit(MuirGlacier.Instance);
                 _stateProvider.CommitTree((_baseBlock?.Number ?? 0) + 1);
-                _baseBlock = Build.A.BlockHeader.WithParent(_baseBlock).WithStateRoot(_stateProvider.StateRoot).TestObject;
+                _baseBlock = Build.A.BlockHeader.WithParent(_baseBlock!).WithStateRoot(_stateProvider.StateRoot).TestObject;
 
                 // This causes the root node to be reloaded instead of keeping old one
                 // The root hash will now be unresolved, which mean it will need to reload from trie store.
@@ -406,7 +406,7 @@ namespace Nethermind.Trie.PruningTrieStore.Test
 
             public PruningContext ExitScope()
             {
-                _worldStateCloser.Dispose();
+                _worldStateCloser!.Dispose();
                 return this;
             }
 
@@ -535,7 +535,7 @@ namespace Nethermind.Trie.PruningTrieStore.Test
 
             public PruningContext RestoreBranchingPoint(string name)
             {
-                BlockHeader branchPoint = _branchingPoints[name];
+                BlockHeader branchPoint = _branchingPoints[name]!;
                 _baseBlock = branchPoint;
                 _worldStateCloser!.Dispose();
                 _worldStateCloser = _stateProvider.BeginScope(branchPoint);
@@ -580,19 +580,19 @@ namespace Nethermind.Trie.PruningTrieStore.Test
 
             public PruningContext VerifyBranchingPointExist(string branch)
             {
-                Assert.That(_trieStore.HasRoot(_branchingPoints[branch].StateRoot), Is.True);
+                Assert.That(_trieStore.HasRoot(_branchingPoints[branch]!.StateRoot!), Is.True);
                 return this;
             }
 
             public PruningContext VerifyBranchingPointDoesNotExists(string branch)
             {
-                Assert.That(_trieStore.HasRoot(_branchingPoints[branch].StateRoot), Is.False);
+                Assert.That(_trieStore.HasRoot(_branchingPoints[branch]!.StateRoot!), Is.False);
                 return this;
             }
 
             public PruningContext SetFinalizedPoint()
             {
-                _finalizedStateProvider.SetFinalizedPoint(_baseBlock);
+                _finalizedStateProvider.SetFinalizedPoint(_baseBlock!);
                 return this;
             }
 

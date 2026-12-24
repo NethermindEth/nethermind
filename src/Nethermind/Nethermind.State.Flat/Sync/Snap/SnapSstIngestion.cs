@@ -2,12 +2,15 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Buffers;
+using System.Buffers.Binary;
 using System.Diagnostics;
 using Nethermind.Config;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Db;
 using Nethermind.Logging;
+using Nethermind.State.Flat.Persistence;
 
 namespace Nethermind.State.Flat.Sync.Snap;
 
@@ -38,6 +41,18 @@ namespace Nethermind.State.Flat.Sync.Snap;
 /// buffered write sees nothing there. The only such reads are the boundary checks that rebuild an elided trie leaf from
 /// flat, and for them a missing leaf is the safe answer: the boundary node is left unwritten for healing to fetch,
 /// never stored over a leaf value that a newer buffered write replaces.
+/// </para>
+/// <para>
+/// Range deletes: the boundary cleanup of each range commit deletes the keys of a range, which it finds by a range read.
+/// A write batch's range read first ingests the buckets that may buffer a key of the range, so it finds those keys too,
+/// and its deletes go through the same buckets after them. Each batch tracks the keys it buffers by their first eight
+/// bytes, or for storage the address prefix and the first four slot or path bytes, so only a range that may really hold
+/// a buffered key makes its bucket ingest early. A probe that only asks whether a range holds a key does not ingest:
+/// it treats a range that may hold a buffered write as not empty; see <see cref="Persistence.IBufferedRangeProbe"/>.
+/// </para>
+/// <para>
+/// Atomic batches: the writes an atomic batch makes to these columns are held in the batch and reach the buckets only
+/// when it commits, so a batch disposed without a commit leaves nothing; see <see cref="Transaction"/>.
 /// </para>
 /// <para>
 /// Durability matches the write batches it replaces: snap writes skip the WAL and are durable only once a checkpoint
@@ -143,17 +158,21 @@ public sealed class SnapSstIngestion
     /// </summary>
     /// <param name="column">The column to read.</param>
     /// <param name="forWriteBatch">
-    /// Whether the reads back the range deletes of a write batch, which throw on a range that may hold buffered writes,
-    /// as deleting only the ingested keys of the range would be wrong. No range-phase write batch deletes a range.
+    /// Whether the reads back the range deletes and probes of a write batch: a range read then first ingests the buffered
+    /// writes it covers, as deleting only the ingested keys of the range would be wrong.
     /// </param>
     internal ISortedKeyValueStore? ReadsOf(FlatDbColumns column, bool forWriteBatch = false) =>
         _byColumn[(int)column] is { } ingested ? forWriteBatch ? ingested.WriteBatchReads : ingested.Reads : null;
+
+    /// <summary>Starts holding the writes of an atomic batch to the ingested columns until it commits.</summary>
+    internal Transaction StartTransaction() => new(this);
 
     /// <summary>
     /// Deletes the files an earlier run staged but never ingested, and starts routing snap writes here, when enabled and
     /// the store supports ingestion.
     /// </summary>
-    public void Begin()
+    /// <param name="fullAddressStorageKeys">Whether storage keys lead with the whole address; see <see cref="FlatTrieLayout.FullAddressStorageKeys"/>.</param>
+    public void Begin(bool fullAddressStorageKeys = false)
     {
         if (_isActive) return;
 
@@ -162,6 +181,7 @@ public sealed class SnapSstIngestion
 
         foreach (IngestedColumn column in _columns)
         {
+            column.SetKeyShape(fullAddressStorageKeys);
             column.Stats = new IngestStats();
             if (!column.SplitsFiles) continue;
 
@@ -245,8 +265,6 @@ public sealed class SnapSstIngestion
         public readonly bool IsIndexed;
         public readonly int SplitPrefixBits;
         public readonly bool SplitsFiles;
-        // Whether batches keep their key range, which leaf reads check.
-        public readonly bool TracksRange;
         public readonly int EntryOverhead;
         public readonly long BucketBytes;
         public readonly Bucket[] Buckets = new Bucket[BucketCount];
@@ -255,6 +273,11 @@ public sealed class SnapSstIngestion
         public readonly ISortedKeyValueStore WriteBatchReads;
         public readonly string StagingDir;
         public IngestStats Stats = new();
+
+        // A key is tracked by its first four bytes and the four at _positionOffset. Storage keys hold the rest of the
+        // address at _addressOffset, so a range whose bounds differ there spans addresses and is tracked by the prefix only.
+        private int _positionOffset = sizeof(uint);
+        private int _addressOffset = -1;
 
         public IngestedColumn(SnapSstIngestion owner, FlatDbColumns column, ISstIngestible target, ISortedKeyValueStore live, bool indexed)
         {
@@ -267,28 +290,78 @@ public sealed class SnapSstIngestion
             // Storage and storage trie node keys start with the account prefix.
             SplitsFiles = owner._accountRangeBits > 0;
             SplitPrefixBits = column is FlatDbColumns.Storage or FlatDbColumns.StorageNodes ? owner._accountRangeBits : 0;
-            TracksRange = !indexed;
             EntryOverhead = indexed ? IndexedEntryOverhead : SnapSstIngestion.EntryOverhead;
             // Trie node buckets are half the size, which keeps the buffers of all four columns within about 3 GiB.
             BucketBytes = indexed ? owner._bucketBytes / 2 : owner._bucketBytes;
             for (int i = 0; i < Buckets.Length; i++) Buckets[i] = new Bucket(this, i);
             Writer = new ColumnWriter(this);
-            Reads = indexed ? new NodeReads(this) : new LeafReads(this, throwOnBuffered: false);
-            WriteBatchReads = indexed ? Reads : new LeafReads(this, throwOnBuffered: true);
+            Reads = indexed ? new NodeReads(this) : new LeafReads(this);
+            WriteBatchReads = new WriteBatchRangeReads(this);
+        }
+
+        /// <summary>Sets where a key of the column holds what its batches track; see <see cref="Begin"/>.</summary>
+        public void SetKeyShape(bool fullAddressStorageKeys)
+        {
+            const int prefix = BasePersistence.StoragePrefixPortion;
+            (int Position, int Address) offsets = Column switch
+            {
+                // <address 20><slot 32>
+                FlatDbColumns.Storage when fullAddressStorageKeys => (BaseFlatPersistence.AccountKeyLength, prefix),
+                // <address prefix 4><slot 32><rest of the address 16>
+                FlatDbColumns.Storage => (prefix, prefix + ValueHash256.MemorySize),
+                // <address prefix 4><path 8><rest of the address 16>
+                FlatDbColumns.StorageNodes => (prefix, prefix + BaseTriePersistence.ShortenedPathLength),
+                _ => (sizeof(uint), -1),
+            };
+            (_positionOffset, _addressOffset) = offsets;
         }
 
         public Bucket BucketOf(ReadOnlySpan<byte> key) => Buckets[key[0] >> 4];
 
-        /// <summary>Whether a key in [<paramref name="first"/>, <paramref name="last"/>] may be buffered.</summary>
-        public bool MayBuffer(ReadOnlySpan<byte> first, ReadOnlySpan<byte> last, bool isLastInclusive)
+        public ulong GranuleOf(ReadOnlySpan<byte> key) => ((ulong)Word(key, 0, 0x00) << 32) | Word(key, _positionOffset, 0x00);
+
+        /// <summary>The granules of every key in [<paramref name="first"/>, <paramref name="last"/>]; an empty bound is open.</summary>
+        private (ulong First, ulong Last) GranulesOf(ReadOnlySpan<byte> first, ReadOnlySpan<byte> last)
         {
+            uint firstHead = Word(first, 0, 0x00);
+            uint lastHead = Word(last, 0, 0xff);
+            bool oneAddress = _addressOffset < 0 || (firstHead == lastHead && Word(first, _addressOffset, 0x00) == Word(last, _addressOffset, 0xff));
+            return oneAddress
+                ? (((ulong)firstHead << 32) | Word(first, _positionOffset, 0x00), ((ulong)lastHead << 32) | Word(last, _positionOffset, 0xff))
+                : ((ulong)firstHead << 32, ((ulong)lastHead << 32) | uint.MaxValue);
+        }
+
+        /// <summary>The four bytes of <paramref name="key"/> at <paramref name="offset"/>, padded with <paramref name="padding"/> past its end.</summary>
+        private static uint Word(ReadOnlySpan<byte> key, int offset, byte padding)
+        {
+            if (key.Length >= offset + sizeof(uint)) return BinaryPrimitives.ReadUInt32BigEndian(key[offset..]);
+
+            Span<byte> word = stackalloc byte[sizeof(uint)];
+            word.Fill(padding);
+            if (key.Length > offset) key[offset..].CopyTo(word);
+            return BinaryPrimitives.ReadUInt32BigEndian(word);
+        }
+
+        /// <summary>Whether a key in [<paramref name="first"/>, <paramref name="last"/>] may be buffered; an empty bound is open.</summary>
+        public bool MayBuffer(ReadOnlySpan<byte> first, ReadOnlySpan<byte> last) => FirstBufferingBucket(first, last) >= 0;
+
+        /// <summary>Ingests every bucket that may buffer a key in [<paramref name="first"/>, <paramref name="last"/>].</summary>
+        public void DrainOverlapping(ReadOnlySpan<byte> first, ReadOnlySpan<byte> last)
+        {
+            for (int i = FirstBufferingBucket(first, last); i >= 0; i = FirstBufferingBucket(first, last, i + 1))
+                Buckets[i].Drain();
+        }
+
+        private int FirstBufferingBucket(ReadOnlySpan<byte> first, ReadOnlySpan<byte> last, int from = 0)
+        {
+            (ulong firstGranule, ulong lastGranule) = GranulesOf(first, last);
             int lastBucket = last.IsEmpty ? BucketCount - 1 : last[0] >> 4;
-            for (int i = first.IsEmpty ? 0 : first[0] >> 4; i <= lastBucket; i++)
+            for (int i = Math.Max(from, first.IsEmpty ? 0 : first[0] >> 4); i <= lastBucket; i++)
             {
-                if (Buckets[i].MayBuffer(first, last, isLastInclusive)) return true;
+                if (Buckets[i].MayBuffer(firstGranule, lastGranule)) return i;
             }
 
-            return false;
+            return -1;
         }
 
         public void Write(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, bool isDelete)
@@ -310,39 +383,81 @@ public sealed class SnapSstIngestion
         }
     }
 
-    /// <summary>A batch of one bucket, with the range of its keys for a leaf column.</summary>
-    private sealed class BufferedBatch(ISstIngestWriteBatch writes)
+    /// <summary>A batch of one bucket, with the granules of its keys; see <see cref="IngestedColumn.GranuleOf"/>.</summary>
+    private sealed class BufferedBatch(ISstIngestWriteBatch writes) : IDisposable
     {
         public readonly ISstIngestWriteBatch Writes = writes;
+        public readonly GranuleSet Granules = new();
         public long Bytes;
-        private byte[] _min = [];
-        private byte[] _max = [];
-        private int _minLength = -1;
-        private int _maxLength;
 
-        private ReadOnlySpan<byte> Min => _min.AsSpan(0, _minLength);
-
-        /// <summary>The highest key written, empty when none was.</summary>
-        public ReadOnlySpan<byte> Max => _max.AsSpan(0, _maxLength);
-
-        public void AddToRange(ReadOnlySpan<byte> key)
+        public void Dispose()
         {
-            if (_minLength < 0 || key.SequenceCompareTo(Min) < 0) _minLength = CopyTo(ref _min, key);
-            if (key.SequenceCompareTo(Max) > 0) _maxLength = CopyTo(ref _max, key);
+            Writes.Dispose();
+            Granules.Dispose();
+        }
+    }
+
+    /// <summary>A set of granules that answers whether any lies in a range.</summary>
+    /// <remarks>
+    /// New granules go to a small unsorted tail, merged into the sorted array when the tail fills, so an add costs a
+    /// share of one merge and a lookup scans the tail and searches the array.
+    /// </remarks>
+    private sealed class GranuleSet : IDisposable
+    {
+        private const int TailSize = 16 * 1024;
+
+        private ulong[] _sorted = [];
+        private int _sortedCount;
+        private ulong[] _tail = ArrayPool<ulong>.Shared.Rent(TailSize);
+        private int _tailCount;
+
+        public void Add(ulong granule)
+        {
+            // Snap writes come in key order, so most granules repeat the previous one.
+            if (_tailCount > 0 && _tail[_tailCount - 1] == granule) return;
+
+            _tail[_tailCount++] = granule;
+            if (_tailCount == TailSize) Merge();
         }
 
-        public bool Overlaps(ReadOnlySpan<byte> first, ReadOnlySpan<byte> last, bool isLastInclusive)
+        public bool Overlaps(ulong first, ulong last)
         {
-            if (_minLength < 0 || first.SequenceCompareTo(Max) > 0) return false;
-            int lastToMin = last.IsEmpty ? 1 : last.SequenceCompareTo(Min);
-            return isLastInclusive ? lastToMin >= 0 : lastToMin > 0;
+            foreach (ulong granule in _tail.AsSpan(0, _tailCount))
+            {
+                if (granule >= first && granule <= last) return true;
+            }
+
+            ReadOnlySpan<ulong> sorted = _sorted.AsSpan(0, _sortedCount);
+            int index = sorted.BinarySearch(first);
+            if (index < 0) index = ~index;
+            return index < sorted.Length && sorted[index] <= last;
         }
 
-        private static int CopyTo(ref byte[] buffer, ReadOnlySpan<byte> key)
+        private void Merge()
         {
-            if (buffer.Length < key.Length) buffer = new byte[Math.Max(key.Length, 64)];
-            key.CopyTo(buffer);
-            return key.Length;
+            Span<ulong> tail = _tail.AsSpan(0, _tailCount);
+            tail.Sort();
+            ulong[] merged = ArrayPool<ulong>.Shared.Rent(_sortedCount + _tailCount);
+            int count = 0, i = 0, j = 0;
+            while (i < _sortedCount || j < tail.Length)
+            {
+                ulong next = j == tail.Length || (i < _sortedCount && _sorted[i] <= tail[j]) ? _sorted[i++] : tail[j++];
+                if (count == 0 || merged[count - 1] != next) merged[count++] = next;
+            }
+
+            if (_sorted.Length > 0) ArrayPool<ulong>.Shared.Return(_sorted);
+            _sorted = merged;
+            _sortedCount = count;
+            _tailCount = 0;
+        }
+
+        public void Dispose()
+        {
+            if (_sorted.Length > 0) ArrayPool<ulong>.Shared.Return(_sorted);
+            ArrayPool<ulong>.Shared.Return(_tail);
+            _sorted = [];
+            _tail = [];
+            _sortedCount = _tailCount = 0;
         }
     }
 
@@ -390,7 +505,7 @@ public sealed class SnapSstIngestion
                 BufferedBatch batch = _live ??= new BufferedBatch(column.Target.StartSstIngestBatch(column.StagingDir, column.IsIndexed, column.SplitPrefixBits));
                 if (isDelete) batch.Writes.Remove(key);
                 else batch.Writes.PutSpan(key, value);
-                if (column.TracksRange) batch.AddToRange(key);
+                batch.Granules.Add(column.GranuleOf(key));
                 batch.Bytes += key.Length + value.Length + column.EntryOverhead;
                 if (batch.Bytes < column.BucketBytes) return;
 
@@ -443,7 +558,7 @@ public sealed class SnapSstIngestion
                     {
                         lock (_lock) _pending.RemoveAt(0);
                         _ingested++;
-                        oldest.Writes.Dispose();
+                        oldest.Dispose();
                     }
                 }
             }
@@ -475,14 +590,15 @@ public sealed class SnapSstIngestion
             return false;
         }
 
-        public bool MayBuffer(ReadOnlySpan<byte> first, ReadOnlySpan<byte> last, bool isLastInclusive)
+        /// <summary>Whether a batch of the bucket holds a key of a granule in [<paramref name="first"/>, <paramref name="last"/>].</summary>
+        public bool MayBuffer(ulong first, ulong last)
         {
             lock (_lock)
             {
-                if (_live is not null && _live.Overlaps(first, last, isLastInclusive)) return true;
+                if (_live is not null && _live.Granules.Overlaps(first, last)) return true;
                 foreach (BufferedBatch batch in _pending)
                 {
-                    if (batch.Overlaps(first, last, isLastInclusive)) return true;
+                    if (batch.Granules.Overlaps(first, last)) return true;
                 }
 
                 return false;
@@ -533,29 +649,159 @@ public sealed class SnapSstIngestion
     }
 
     /// <summary>Reads of a leaf column that see nothing at a key or in a range that may hold a buffered write.</summary>
-    /// <param name="throwOnBuffered">Whether a range read that may hold a buffered write throws instead.</param>
     /// <remarks>
     /// The live column, not a snapshot, backs the reads, as for <see cref="NodeReads"/>: a read that finds no buffered
     /// batch over its keys finds every earlier write of them ingested.
     /// </remarks>
-    private sealed class LeafReads(IngestedColumn column, bool throwOnBuffered) : ISortedKeyValueStore
+    private sealed class LeafReads(IngestedColumn column) : ISortedKeyValueStore
     {
         public byte[]? Get(scoped ReadOnlySpan<byte> key, ReadFlags flags = ReadFlags.None) =>
-            column.MayBuffer(key, key, isLastInclusive: true) ? null : column.Live.Get(key, flags);
+            column.MayBuffer(key, key) ? null : column.Live.Get(key, flags);
 
         public bool TryGet<TArg>(scoped ReadOnlySpan<byte> key, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct =>
-            !column.MayBuffer(key, key, isLastInclusive: true) && column.Live.TryGet(key, flags, action, arg);
+            !column.MayBuffer(key, key) && column.Live.TryGet(key, flags, action, arg);
 
         public byte[]? FirstKey => throw RangeReadException();
 
         public byte[]? LastKey => throw RangeReadException();
 
+        public ISortedView GetViewBetween(ReadOnlySpan<byte> firstKeyInclusive, ReadOnlySpan<byte> lastKeyExclusive, ReadFlags flags = ReadFlags.None) =>
+            column.MayBuffer(firstKeyInclusive, lastKeyExclusive) ? EmptyView.Instance : column.Live.GetViewBetween(firstKeyInclusive, lastKeyExclusive, flags);
+    }
+
+    /// <summary>The reads that back the range deletes and probes of a snap write batch.</summary>
+    /// <remarks>
+    /// A range read first ingests the buckets that may buffer a key of its range, so it sees every key written before it,
+    /// and the deletes it leads to go through the buckets after those writes. A probe asks <see cref="MayBuffer"/>
+    /// instead, so it ingests nothing. Point reads are those of a snap sync reader.
+    /// </remarks>
+    private sealed class WriteBatchRangeReads(IngestedColumn column) : ISortedKeyValueStore, IBufferedRangeProbe
+    {
+        public byte[]? Get(scoped ReadOnlySpan<byte> key, ReadFlags flags = ReadFlags.None) => column.Reads.Get(key, flags);
+
+        public bool TryGet<TArg>(scoped ReadOnlySpan<byte> key, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct =>
+            column.Reads.TryGet(key, flags, action, arg);
+
+        public byte[]? FirstKey
+        {
+            get
+            {
+                column.DrainOverlapping([], []);
+                return column.Live.FirstKey;
+            }
+        }
+
+        public byte[]? LastKey
+        {
+            get
+            {
+                column.DrainOverlapping([], []);
+                return column.Live.LastKey;
+            }
+        }
+
         public ISortedView GetViewBetween(ReadOnlySpan<byte> firstKeyInclusive, ReadOnlySpan<byte> lastKeyExclusive, ReadFlags flags = ReadFlags.None)
         {
-            if (!column.MayBuffer(firstKeyInclusive, lastKeyExclusive, isLastInclusive: false))
-                return column.Live.GetViewBetween(firstKeyInclusive, lastKeyExclusive, flags);
+            column.DrainOverlapping(firstKeyInclusive, lastKeyExclusive);
+            return column.Live.GetViewBetween(firstKeyInclusive, lastKeyExclusive, flags);
+        }
 
-            return throwOnBuffered ? throw RangeReadException() : EmptyView.Instance;
+        public bool MayBuffer(ReadOnlySpan<byte> firstKey, ReadOnlySpan<byte> lastKey) => column.MayBuffer(firstKey, lastKey);
+    }
+
+    /// <summary>
+    /// Holds the writes an atomic batch makes to the ingested columns, and hands them to the buckets, in the order made,
+    /// only on <see cref="Commit"/>; disposed without a commit, it drops them.
+    /// </summary>
+    internal sealed class Transaction(SnapSstIngestion owner) : IDisposable
+    {
+        private readonly RecordedWrites?[] _byColumn = new RecordedWrites?[owner._byColumn.Length];
+
+        /// <summary>The writer of <paramref name="column"/> for this transaction, or <c>null</c> when the column is not ingested.</summary>
+        public IWriteBatch? WriterOf(FlatDbColumns column) =>
+            owner._byColumn[(int)column] is null ? null : _byColumn[(int)column] ??= new RecordedWrites();
+
+        /// <summary>Hands the held writes to the buckets.</summary>
+        public void Commit()
+        {
+            try
+            {
+                for (int i = 0; i < _byColumn.Length; i++) _byColumn[i]?.ReplayTo(owner._byColumn[i]!.Writer);
+            }
+            finally
+            {
+                Dispose();
+            }
+        }
+
+        public void Dispose()
+        {
+            for (int i = 0; i < _byColumn.Length; i++)
+            {
+                _byColumn[i]?.Dispose();
+                _byColumn[i] = null;
+            }
+        }
+    }
+
+    /// <summary>Writes kept in a pooled buffer as key length, value length (-1 for a delete), key and value.</summary>
+    private sealed class RecordedWrites : IWriteBatch
+    {
+        private const int HeaderSize = 2 * sizeof(int);
+
+        private byte[] _buffer = ArrayPool<byte>.Shared.Rent(4096);
+        private int _length;
+
+        public void Set(ReadOnlySpan<byte> key, byte[]? value, WriteFlags flags = WriteFlags.None) => Record(key, value, value is null);
+
+        // A null span deletes, as in a RocksDB write batch.
+        public void PutSpan(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, WriteFlags flags = WriteFlags.None) => Record(key, value, value.IsNull());
+
+        public void Merge(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, WriteFlags flags = WriteFlags.None) =>
+            throw new NotSupportedException("Snap SST ingestion does not support merge writes");
+
+        public void Clear() => _length = 0;
+
+        private void Record(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, bool isDelete)
+        {
+            int valueLength = isDelete ? 0 : value.Length;
+            int needed = _length + HeaderSize + key.Length + valueLength;
+            if (needed > _buffer.Length)
+            {
+                byte[] grown = ArrayPool<byte>.Shared.Rent(Math.Max(needed, 2 * _buffer.Length));
+                _buffer.AsSpan(0, _length).CopyTo(grown);
+                ArrayPool<byte>.Shared.Return(_buffer);
+                _buffer = grown;
+            }
+
+            Span<byte> record = _buffer.AsSpan(_length, needed - _length);
+            BinaryPrimitives.WriteInt32LittleEndian(record, key.Length);
+            BinaryPrimitives.WriteInt32LittleEndian(record[sizeof(int)..], isDelete ? -1 : valueLength);
+            key.CopyTo(record[HeaderSize..]);
+            if (!isDelete) value.CopyTo(record[(HeaderSize + key.Length)..]);
+            _length = needed;
+        }
+
+        public void ReplayTo(IWriteBatch writer)
+        {
+            for (int position = 0; position < _length;)
+            {
+                ReadOnlySpan<byte> record = _buffer.AsSpan(position, _length - position);
+                int keyLength = BinaryPrimitives.ReadInt32LittleEndian(record);
+                int valueLength = BinaryPrimitives.ReadInt32LittleEndian(record[sizeof(int)..]);
+                ReadOnlySpan<byte> key = record.Slice(HeaderSize, keyLength);
+                if (valueLength < 0) writer.Set(key, null);
+                else writer.PutSpan(key, record.Slice(HeaderSize + keyLength, valueLength));
+                position += HeaderSize + keyLength + Math.Max(valueLength, 0);
+            }
+        }
+
+        public void Dispose()
+        {
+            if (_buffer.Length == 0) return;
+            ArrayPool<byte>.Shared.Return(_buffer);
+            _buffer = [];
+            _length = 0;
         }
     }
 

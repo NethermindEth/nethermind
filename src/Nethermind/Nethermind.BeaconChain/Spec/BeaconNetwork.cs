@@ -37,6 +37,7 @@ internal sealed partial record BeaconNetwork
     /// <summary>Whether this network activated Gloas under the pre-v1.7.0-beta.5 <c>upgrade_to_gloas</c>; see <see cref="BeaconChainSpec.PreBeta5GloasUpgrade"/>.</summary>
     public bool PreBeta5GloasUpgrade { get; init; }
 
+    /// <remarks><c>GLOAS_FORK_VERSION</c> 0x07000000 and <c>GLOAS_FORK_EPOCH</c> 505600 are from eth-clients/mainnet PR #20 and consensus-specs v1.7.0 <c>configs/mainnet.yaml</c>.</remarks>
     public static BeaconNetwork Mainnet { get; } = new()
     {
         ChainId = BlockchainIds.Mainnet,
@@ -49,7 +50,8 @@ internal sealed partial record BeaconNetwork
         ForkVersions = Versions("0x00000000", "0x01000000", "0x02000000", "0x03000000", "0x04000000", "0x05000000", "0x06000000"),
         AltairForkEpoch = 74240,
         BellatrixForkEpoch = 144896,
-        GloasForkVersion = Bytes.FromHexString("0x07000000"), // specs/gloas/fork.md GLOAS_FORK_VERSION; not yet published for mainnet
+        GloasForkVersion = Bytes.FromHexString("0x07000000"),
+        GloasForkVersionConfirmed = true,
     };
 
     /// <remarks><c>GLOAS_FORK_VERSION</c> 0x80000910 and <c>GLOAS_FORK_EPOCH</c> 143616 are from eth-clients/hoodi PR #35.</remarks>

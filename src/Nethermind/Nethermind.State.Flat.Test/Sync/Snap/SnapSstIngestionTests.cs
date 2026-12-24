@@ -307,8 +307,9 @@ public class SnapSstIngestionTests
         }
     }
 
+    /// <summary>A range delete of a write batch also deletes the keys still buffered in its range, whatever the batch kind.</summary>
     [Test]
-    public void Range_deletes_over_buffered_writes_throw([Values] bool leaves)
+    public void Range_deletes_delete_buffered_writes([Values] bool leaves, [Values] bool atomic)
     {
         using TempPath directory = TempPath.GetTempDirectory();
         using IColumnsDb<FlatDbColumns> db = Open(directory.Path);
@@ -316,21 +317,128 @@ public class SnapSstIngestionTests
         RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, snapSstIngestion: ingestion);
 
         ingestion.Begin();
-        if (leaves) WriteAccounts(persistence, 0, 1, nonce: 1);
-        using (IPersistence.IWriteBatch batch = persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL))
+        if (leaves)
         {
-            Assert.Throws<InvalidOperationException>(() =>
+            WriteAccounts(persistence, 0, 2, nonce: 1);
+            WriteSlots(persistence, Path(0), 2, value: 1);
+        }
+        else WriteNodes(persistence, 0, 2, version: 1);
+
+        using (IPersistence.IWriteBatch batch = atomic
+            ? persistence.CreateAtomicWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL)
+            : persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL))
+        {
+            if (leaves)
             {
-                if (leaves) batch.DeleteAccountRange(ValueKeccak.Zero, ValueKeccak.MaxValue);
-                else batch.DeleteStorageTrieNodeRange(Path(0), ValueKeccak.Zero, ValueKeccak.MaxValue);
-            });
+                batch.DeleteAccountRange(Path(0), Path(0));
+                batch.DeleteStorageRange(Path(0), ValueKeccak.Zero, ValueKeccak.MaxValue);
+            }
+            else
+            {
+                // The subtree of the node at StatePath(0), the first eight nibbles of Path(0).
+                ValueHash256 lower = Path(0);
+                lower.BytesAsSpan[4..].Clear();
+                ValueHash256 upper = lower;
+                upper.BytesAsSpan[4..].Fill(0xff);
+                batch.DeleteStateTrieNodeRange(lower, upper);
+                batch.DeleteStorageTrieNodeRange(Path(0), ValueKeccak.Zero, ValueKeccak.MaxValue);
+            }
+
+            if (batch is IPersistence.IAtomicPersistenceBatch transaction) transaction.Commit();
         }
 
         ingestion.End();
+        using IPersistence.IPersistenceReader reader = persistence.CreateReader();
+        using (Assert.EnterMultipleScope())
+        {
+            if (leaves)
+            {
+                Assert.That(reader.GetAccountRaw(Path(0)), Is.Null);
+                UInt256 value = default;
+                Assert.That(reader.TryGetStorageRaw(Path(0), Path(0), ref value), Is.False);
+                Assert.That(Nonce(reader, 1), Is.EqualTo((UInt256)1));
+            }
+            else
+            {
+                Assert.That(StateNode(reader, 0), Is.Null);
+                Assert.That(StorageNode(reader, 0), Is.Null);
+                Assert.That(StateNode(reader, 1), Is.EqualTo(Node(1, 1)));
+                Assert.That(StorageNode(reader, 1), Is.EqualTo(Node(1, 1)));
+            }
+        }
+    }
+
+    /// <summary>
+    /// A probe answers without ingesting: a range that may hold a buffered write is not empty. A range delete ingests
+    /// only the buckets that may buffer a key of its range.
+    /// </summary>
+    [Test]
+    public void Probes_ingest_nothing_and_range_deletes_ingest_only_what_their_range_may_hold([Values] bool fullAddressStorageKeys)
+    {
+        using TempPath directory = TempPath.GetTempDirectory();
+        using IColumnsDb<FlatDbColumns> db = Open(directory.Path);
+        SnapSstIngestion ingestion = new(db, ingestLeaves: true, ingestTrieNodes: true, SnapSstIngestion.BucketBytes, Substitute.For<IProcessExitSource>(), LimboLogs.Instance);
+        FlatTrieLayout? layout = fullAddressStorageKeys ? new FlatTrieLayout(false, false) { FullAddressStorageKeys = true } : null;
+        RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, snapSstIngestion: ingestion, trieLayout: layout);
+        ValueHash256 written = Path(0);
+        // An account in the same bucket, so only the tracked keys tell the two apart.
+        ValueHash256 other = Path(Enumerable.Range(1, 100).First(i => Path(i).Bytes[0] >> 4 == written.Bytes[0] >> 4));
+
+        ingestion.Begin(fullAddressStorageKeys);
+        WriteSlots(persistence, written, 3, value: 1);
+        using (IPersistence.IWriteBatch batch = persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL))
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(batch.IsStorageRangeEmpty(written, ValueKeccak.Zero, ValueKeccak.MaxValue), Is.False);
+                Assert.That(batch.IsStorageRangeEmpty(other, ValueKeccak.Zero, ValueKeccak.MaxValue), Is.True);
+                Assert.That(ingestion.IngestedFiles, Is.Zero, "a probe ingests nothing");
+            }
+
+            batch.DeleteStorageRange(other, ValueKeccak.Zero, ValueKeccak.MaxValue);
+            Assert.That(ingestion.IngestedFiles, Is.Zero, "a delete of a range with no buffered key ingests nothing");
+            batch.DeleteStorageRange(written, ValueKeccak.Zero, ValueKeccak.MaxValue);
+            Assert.That(ingestion.IngestedFiles, Is.EqualTo(1), "a delete of a range with a buffered key ingests its bucket");
+        }
+
+        ingestion.End();
+        using IPersistence.IPersistenceReader reader = persistence.CreateReader();
+        UInt256 value = default;
+        Assert.That(reader.TryGetStorageRaw(written, Path(0), ref value), Is.False);
     }
 
     [Test]
-    public void Open_ended_range_reads_see_buffered_leaves()
+    public void An_atomic_batch_hands_its_writes_to_ingestion_only_when_it_commits()
+    {
+        using TempPath directory = TempPath.GetTempDirectory();
+        using IColumnsDb<FlatDbColumns> db = Open(directory.Path);
+        SnapSstIngestion ingestion = new(db, ingestLeaves: true, ingestTrieNodes: true, SnapSstIngestion.BucketBytes, Substitute.For<IProcessExitSource>(), LimboLogs.Instance);
+        RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, snapSstIngestion: ingestion);
+
+        ingestion.Begin();
+        foreach (bool commit in (bool[])[false, true])
+        {
+            int index = commit ? 1 : 0;
+            using IPersistence.IAtomicPersistenceBatch batch = persistence.CreateAtomicWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL);
+            batch.SetStorageRawEncoded(Path(index), Path(0), Rlp.Encode(new UInt256(7)));
+            batch.SetStorageTrieNode(Path(index), StoragePath(index), Node(index, 1));
+            if (commit) batch.Commit();
+        }
+
+        ingestion.End();
+        using IPersistence.IPersistenceReader reader = persistence.CreateReader();
+        UInt256 value = default;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reader.TryGetStorageRaw(Path(0), Path(0), ref value), Is.False, "disposed without a commit");
+            Assert.That(StorageNode(reader, 0), Is.Null, "disposed without a commit");
+            Assert.That(Slot(reader, Path(1), 0), Is.EqualTo((UInt256)7));
+            Assert.That(StorageNode(reader, 1), Is.EqualTo(Node(1, 1)));
+        }
+    }
+
+    [Test]
+    public void Range_reads_of_a_write_batch_see_buffered_leaves()
     {
         using TempPath directory = TempPath.GetTempDirectory();
         using IColumnsDb<FlatDbColumns> db = Open(directory.Path);
@@ -341,7 +449,12 @@ public class SnapSstIngestionTests
         WriteAccounts(persistence, 0, 1, nonce: 1);
         ISortedKeyValueStore reads = ingestion.ReadsOf(FlatDbColumns.Account, forWriteBatch: true)!;
 
-        Assert.Throws<InvalidOperationException>(() => reads.GetViewBetween([], []));
+        using (ISortedView view = reads.GetViewBetween([0], Enumerable.Repeat((byte)0xff, BaseFlatPersistence.AccountKeyLength + 1).ToArray()))
+        {
+            byte[]? first = view.MoveNext() ? view.CurrentKey.ToArray() : null;
+            Assert.That(first, Is.EqualTo(Path(0).Bytes[..BaseFlatPersistence.AccountKeyLength].ToArray()));
+        }
+
         ingestion.End();
     }
 
@@ -727,7 +840,7 @@ public class SnapSstIngestionTests
 
     private static string StagingDir(IColumnsDb<FlatDbColumns> db) => SnapSstIngestion.StagingDirOf((ISstIngestible)db.GetColumnDb(FlatDbColumns.Account));
 
-    private static IColumnsDb<FlatDbColumns> Open(string path)
+    internal static IColumnsDb<FlatDbColumns> Open(string path)
     {
         DbConfig dbConfig = new();
         return new RocksDbFactory(

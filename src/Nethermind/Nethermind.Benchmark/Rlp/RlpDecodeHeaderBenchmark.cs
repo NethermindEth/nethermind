@@ -13,7 +13,7 @@ namespace Nethermind.Benchmarks.Rlp
     {
         private const int Batch = 256;
 
-        private byte[] _header;
+        private byte[] _header = null!;
 
         private readonly byte[][] _scenarios =
         [
@@ -33,25 +33,25 @@ namespace Nethermind.Benchmarks.Rlp
         [Benchmark(OperationsPerInvoke = Batch)]
         public BlockHeader Current()
         {
-            BlockHeader header = null;
+            BlockHeader? header = null;
             for (int i = 0; i < Batch; i++)
             {
-                header = Serialization.Rlp.Rlp.Decode<BlockHeader>(_header);
+                header = Serialization.Rlp.Rlp.Decode<BlockHeader>(_header)!;
             }
 
-            return header;
+            return header!;
         }
 
         [Benchmark(OperationsPerInvoke = Batch)]
         public BlockHeader ExcludeHashes()
         {
-            BlockHeader header = null;
+            BlockHeader? header = null;
             for (int i = 0; i < Batch; i++)
             {
-                header = Serialization.Rlp.Rlp.Decode<BlockHeader>(_header, RlpBehaviors.ExcludeHashes);
+                header = Serialization.Rlp.Rlp.Decode<BlockHeader>(_header, RlpBehaviors.ExcludeHashes)!;
             }
 
-            return header;
+            return header!;
         }
     }
 }

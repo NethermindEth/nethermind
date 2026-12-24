@@ -76,6 +76,7 @@ public class XdcChainSpecBasedSpecProvider(ChainSpec chainSpec,
         releaseSpec.ObserverReward = chainSpecEngineParameters.ObserverReward;
 
         releaseSpec.IsTipTrc21FeeEnabled = (chainSpecEngineParameters.TipTrc21Fee ?? ulong.MaxValue) <= releaseStartBlock;
+        releaseSpec.IsTipBaseFeeBurnEnabled = (chainSpecEngineParameters.TipBaseFeeBurn ?? ulong.MaxValue) <= releaseStartBlock;
         releaseSpec.IsBlackListingEnabled = (chainSpecEngineParameters.BlackListHFNumber ?? ulong.MaxValue) <= releaseStartBlock;
         releaseSpec.IsTIP2019 = chainSpecEngineParameters.TIP2019Block <= releaseStartBlock;
         releaseSpec.IsTIPXDCXMiner = (chainSpecEngineParameters.TipXDCX ?? ulong.MaxValue) <= releaseStartBlock && releaseStartBlock < (chainSpecEngineParameters.TIPXDCXMinerDisable ?? ulong.MaxValue);

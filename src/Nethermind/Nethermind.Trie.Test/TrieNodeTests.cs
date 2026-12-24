@@ -263,7 +263,7 @@ public class TrieNodeTests
     public void Forward_read_flags_on_resolve()
     {
         ITrieNodeResolver resolver = Substitute.For<ITrieNodeResolver>();
-        resolver.LoadRlp(TreePath.Empty, TestItem.KeccakA, ReadFlags.HintReadAhead).Returns((byte[])null);
+        resolver.LoadRlp(TreePath.Empty, TestItem.KeccakA, ReadFlags.HintReadAhead).Returns((byte[]?)null);
         TrieNode trieNode = new(NodeType.Unknown, TestItem.KeccakA);
         try
         {
@@ -316,6 +316,23 @@ public class TrieNodeTests
         }
 
         resolver.Received(1).TryLoadRlp(TreePath.Empty, hash, ReadFlags.None);
+    }
+
+    [Test]
+    public void Try_resolve_propagates_local_resolver_faults([Values(0, 1, 2)] int faultKind)
+    {
+        Exception fault = faultKind switch
+        {
+            0 => new TrieException("local resolver unavailable"),
+            1 => new IndexOutOfRangeException("local resolver index"),
+            _ => new ArgumentOutOfRangeException("local resolver argument")
+        };
+        TrieNode node = new(NodeType.Unknown, Keccak.Zero);
+        ITrieNodeResolver resolver = Substitute.For<ITrieNodeResolver>();
+        resolver.TryLoadRlp(TreePath.Empty, Keccak.Zero, ReadFlags.None).Returns(_ => throw fault);
+        TreePath path = TreePath.Empty;
+
+        Assert.That(Assert.Catch(() => node.TryResolveNode(resolver, ref path)), Is.SameAs(fault));
     }
 
     // Warmer jobs resolve one shared node concurrently: a decode another job published while this load was in
@@ -518,7 +535,7 @@ public class TrieNodeTests
 
         TrieNode decoded = new(NodeType.Unknown, rlp);
         decoded.ResolveNode(NullTrieNodeResolver.Instance, TreePath.Empty);
-        TrieNode decodedTiniest = decoded.GetChild(NullTrieNodeResolver.Instance, ref emptyPath, 11);
+        TrieNode decodedTiniest = decoded.GetChild(NullTrieNodeResolver.Instance, ref emptyPath, 11)!;
         decodedTiniest.ResolveNode(NullTrieNodeResolver.Instance, TreePath.Empty);
 
         using (Assert.EnterMultipleScope())
@@ -540,7 +557,7 @@ public class TrieNodeTests
 
         TrieNode decoded = new(NodeType.Unknown, rlp);
         decoded.ResolveNode(NullTrieNodeResolver.Instance, TreePath.Empty);
-        TrieNode decodedTiniest = decoded.GetChild(NullTrieNodeResolver.Instance, ref emptyPath, 11);
+        TrieNode decodedTiniest = decoded.GetChild(NullTrieNodeResolver.Instance, ref emptyPath, 11)!;
 
         Assert.That(decodedTiniest.Keccak, Is.EqualTo(decoded.GetChildHash(11)), "value");
     }
@@ -633,7 +650,7 @@ public class TrieNodeTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(decodedTiniest.Value, Is.SequenceEqualTo(ctx.TiniestLeaf.Value), "value");
+            Assert.That(decodedTiniest!.Value, Is.SequenceEqualTo(ctx.TiniestLeaf.Value), "value");
             Assert.That(HexPrefix.ToBytes(decodedTiniest.Key!, true), Is.EqualTo(HexPrefix.ToBytes(ctx.TiniestLeaf.Key!, true)),
                 "key");
         }
@@ -652,7 +669,7 @@ public class TrieNodeTests
 
         TrieNode decoded = new(NodeType.Unknown, rlp);
         decoded.ResolveNode(NullTrieNodeResolver.Instance, TreePath.Empty);
-        TrieNode decodedTiniest = decoded.GetChild(NullTrieNodeResolver.Instance, ref emptyPath, 0);
+        TrieNode decodedTiniest = decoded.GetChild(NullTrieNodeResolver.Instance, ref emptyPath, 0)!;
 
         Assert.That(decodedTiniest.Keccak, Is.EqualTo(decoded.GetChildHash(0)), "keccak");
     }
@@ -667,7 +684,7 @@ public class TrieNodeTests
         TrieNode trieNode = new(NodeType.Branch);
         trieNode[11] = tiniest;
         TreePath emptyPath = TreePath.Empty;
-        TrieNode getResult = trieNode.GetChild(NullTrieNodeResolver.Instance, ref emptyPath, 11);
+        TrieNode getResult = trieNode.GetChild(NullTrieNodeResolver.Instance, ref emptyPath, 11)!;
         Assert.That(getResult, Is.SameAs(tiniest));
     }
 
@@ -681,7 +698,7 @@ public class TrieNodeTests
         CappedArray<byte> rlp = trieNode.RlpEncode(NullTrieNodeResolver.Instance, ref emptyPath);
         TrieNode decoded = new(NodeType.Branch, rlp);
 
-        Hash256 getResult = decoded.GetChildHash(11);
+        Hash256? getResult = decoded.GetChildHash(11);
         Assert.That(getResult, Is.Not.Null);
     }
 
@@ -696,7 +713,7 @@ public class TrieNodeTests
         CappedArray<byte> rlp = trieNode.RlpEncode(NullTrieNodeResolver.Instance, ref emptyPath);
         TrieNode decoded = new(NodeType.Branch, rlp);
 
-        Hash256 getResult = decoded.GetChildHash(11);
+        Hash256? getResult = decoded.GetChildHash(11);
         Assert.That(getResult, Is.Null);
     }
 
@@ -711,7 +728,7 @@ public class TrieNodeTests
         CappedArray<byte> rlp = trieNode.RlpEncode(NullTrieNodeResolver.Instance, ref emptyPath);
         TrieNode decoded = new(NodeType.Extension, rlp);
 
-        Hash256 getResult = decoded.GetChildHash(0);
+        Hash256? getResult = decoded.GetChildHash(0);
         Assert.That(getResult, Is.Not.Null);
     }
 
@@ -743,6 +760,50 @@ public class TrieNodeTests
     }
 
     [Test]
+    public void Get_child_hash_of_an_empty_extension_child_remains_empty([Values] bool valueHash)
+    {
+        TrieNode node = new(NodeType.Extension, new byte[] { 0xc2, 0x80, 0x80 });
+        Assert.That(ReadChildHash(node, valueHash), Is.False);
+    }
+
+    [Test]
+    public void Resolving_a_two_item_node_without_a_compact_path_throws_a_trie_exception()
+    {
+        TrieNode node = new(NodeType.Unknown, new byte[] { 0xc2, 0x80, 0x80 });
+        Assert.That(() => node.ResolveNode(NullTrieNodeResolver.Instance, TreePath.Empty), Throws.InstanceOf<TrieException>());
+    }
+
+    private static bool ReadChildHash(TrieNode node, bool valueHash) => valueHash
+        ? node.GetChildHashAsValueKeccak(0, out _)
+        : node.GetChildHash(0) is not null;
+
+    public enum ChildRead { Single, Range, Iterator }
+
+    [Test]
+    public void Complete_empty_branch_children_remain_readable([Values] ChildRead read) =>
+        Assert.That(ReadBranchChildren(Convert.FromHexString("d18080808080808080808080808080808080"), read), Is.Zero);
+
+    private static int ReadBranchChildren(byte[] bytes, ChildRead read)
+    {
+        TrieNode node = new(NodeType.Branch, bytes);
+        TreePath path = TreePath.Empty;
+        switch (read)
+        {
+            case ChildRead.Single:
+                return node.GetChild(NullTrieNodeResolver.Instance, ref path, 3) is null ? 0 : 1;
+            case ChildRead.Range:
+                TrieNode?[] children = new TrieNode?[16];
+                return node.ResolveAllChildBranch(NullTrieNodeResolver.Instance, ref path, children);
+            case ChildRead.Iterator:
+                TrieNode.ChildIterator iterator = node.CreateChildIterator();
+                path.AppendMut(3);
+                return iterator.GetChildWithChildPath(NullTrieNodeResolver.Instance, ref path, 3) is null ? 0 : 1;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(read));
+        }
+    }
+
+    [Test]
     public void Get_child_hash_works_on_inlined_child_of_an_extension()
     {
         Context ctx = new();
@@ -753,7 +814,7 @@ public class TrieNodeTests
         CappedArray<byte> rlp = trieNode.RlpEncode(NullTrieNodeResolver.Instance, ref emptyPath);
         TrieNode decoded = new(NodeType.Extension, rlp);
 
-        Hash256 getResult = decoded.GetChildHash(0);
+        Hash256? getResult = decoded.GetChildHash(0);
         Assert.That(getResult, Is.Null);
     }
 
@@ -1341,7 +1402,7 @@ public class TrieNodeTests
 
         trieStore.FindCachedOrUnknown(Arg.Any<TreePath>(), Arg.Any<Hash256>()).Returns(new TrieNode(NodeType.Unknown, child.Keccak!));
         trieNode.GetChild(trieStore, ref emptyPath, 0);
-        Assert.Throws<TrieException>(() => trieNode.GetChild(trieStore, ref emptyPath, 0).ResolveNode(trieStore, TreePath.Empty));
+        Assert.Throws<TrieException>(() => trieNode.GetChild(trieStore, ref emptyPath, 0)!.ResolveNode(trieStore, TreePath.Empty));
     }
 
     [Test]
@@ -1413,9 +1474,9 @@ public class TrieNodeTests
         TrieNode restoredBranch = new(NodeType.Branch, rlp);
 
         TrieNode clone = restoredBranch.Clone();
-        TrieNode restoredLeaf1 = clone.GetChild(trieStore, ref emptyPath, 1);
+        TrieNode? restoredLeaf1 = clone.GetChild(trieStore, ref emptyPath, 1);
         Assert.That(restoredLeaf1, Is.Not.Null);
-        restoredLeaf1.ResolveNode(trieStore, TreePath.Empty);
+        restoredLeaf1!.ResolveNode(trieStore, TreePath.Empty);
         Assert.That(restoredLeaf1.Value, Is.SequenceEqualTo(leaf1.Value));
     }
 
@@ -1459,7 +1520,7 @@ public class TrieNodeTests
         parentExtension.IsPersisted = true;
 
         // Mark child as persisted
-        TrieNode child = parentExtension.GetChild(inMemoryScopedTrieStore, ref path, 1);
+        TrieNode child = parentExtension.GetChild(inMemoryScopedTrieStore, ref path, 1)!;
         child.IsPersisted = true;
 
         // Trigger unresolve
@@ -1469,7 +1530,7 @@ public class TrieNodeTests
         child.IsPersisted = false;
 
         // Should stay unpersisted
-        child = parentExtension.GetChild(inMemoryScopedTrieStore, ref path, 1);
+        child = parentExtension.GetChild(inMemoryScopedTrieStore, ref path, 1)!;
         Assert.That(child.IsPersisted, Is.False);
     }
 
@@ -1535,7 +1596,7 @@ public class TrieNodeTests
     {
         public readonly Dictionary<(TreePath path, TrieNode), int> VisitExtensionReceived = [];
         public readonly Dictionary<(TreePath path, TrieNode), int> VisitBranchReceived = [];
-        public readonly Dictionary<(TreePath path, TrieNode, byte[]), int> VisitLeafReceived = [with(new LeafComparer())];
+        public readonly Dictionary<(TreePath path, TrieNode, byte[]?), int> VisitLeafReceived = [with(new LeafComparer())];
 
         public bool IsFullDbScan => false;
 
@@ -1559,13 +1620,13 @@ public class TrieNodeTests
         {
         }
 
-        private class LeafComparer : IEqualityComparer<(TreePath, TrieNode, byte[])>
+        private class LeafComparer : IEqualityComparer<(TreePath, TrieNode, byte[]?)>
         {
-            public bool Equals((TreePath, TrieNode, byte[]) x, (TreePath, TrieNode, byte[]) y) =>
+            public bool Equals((TreePath, TrieNode, byte[]?) x, (TreePath, TrieNode, byte[]?) y) =>
                 Equals(x.Item1, y.Item1) && Equals(x.Item2, y.Item2) && Bytes.EqualityComparer.Equals(x.Item3, y.Item3);
 
-            public int GetHashCode((TreePath, TrieNode, byte[]) obj) =>
-                HashCode.Combine(obj.Item1, obj.Item2, Bytes.EqualityComparer.GetHashCode(obj.Item3));
+            public int GetHashCode((TreePath, TrieNode, byte[]?) obj) =>
+                HashCode.Combine(obj.Item1, obj.Item2, Bytes.EqualityComparer.GetHashCode(obj.Item3!));
         }
     }
 
