@@ -38,6 +38,7 @@ using Nethermind.State;
 using Nethermind.Specs.ChainSpecStyle;
 using Nethermind.Specs.ChainSpecStyle.Json;
 using Nethermind.Specs.Forks;
+using Nethermind.Specs.Test;
 using NSubstitute;
 using NSubstitute.Core;
 using NUnit.Framework;
@@ -73,6 +74,7 @@ public class SszMiddlewareTests
     {
         _engineModule = Substitute.For<IEngineRpcModule>();
         _specProvider = Substitute.For<ISpecProvider>();
+        _specProvider.GetFinalSpec().Returns(Amsterdam.Instance);
         _blockFinder = Substitute.For<Nethermind.Blockchain.Find.IBlockFinder>();
         _stateReader = Substitute.For<IStateReader>();
         _witnessEnvFactory = Substitute.For<IWitnessGeneratingBlockProcessingEnvFactory>();
@@ -181,12 +183,31 @@ public class SszMiddlewareTests
         new TestCaseData(BPO5.Instance, "osaka"),
         new TestCaseData(Amsterdam.Instance, "amsterdam"),
         new TestCaseData(Eip8141Prototype.Instance, "amsterdam"),
-        new TestCaseData(Bogota.Instance, "bogota"),
+        new TestCaseData(Bogota.Instance, "amsterdam"),
+        new TestCaseData(CreateFocilBogotaSpec(), "bogota"),
     ];
 
     [TestCaseSource(nameof(NamedReleaseEngineApiForkCases))]
     public void Named_release_resolves_engine_api_fork(IReleaseSpec spec, string expectedFork) =>
         Assert.That(SszRestPaths.GetEngineApiForkName(spec), Is.EqualTo(expectedFork));
+
+    [Test]
+    public void Standard_fork_registry_excludes_Bogota_but_explicit_FOCIL_adds_it()
+    {
+        IReleaseSpec focilBogota = CreateFocilBogotaSpec();
+        IReadOnlyList<string> firstSupportedForks = SszRestPaths.GetSupportedForks(focilBogota);
+        IReadOnlyList<string> secondSupportedForks = SszRestPaths.GetSupportedForks(focilBogota);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(SszRestPaths.SupportedForksOrdered, Does.Not.Contain("bogota"));
+            Assert.That(SszRestPaths.GetSupportedForks(Bogota.Instance), Does.Not.Contain("bogota"));
+            Assert.That(firstSupportedForks, Does.Contain("bogota"));
+            Assert.That(firstSupportedForks, Is.SameAs(secondSupportedForks));
+        }
+    }
+
+    private static IReleaseSpec CreateFocilBogotaSpec() => TestReleaseSpecs.FocilBogota;
 
     [Test]
     public void Chain_spec_release_covers_every_supported_engine_api_fork()
@@ -196,7 +217,7 @@ public class SszMiddlewareTests
         foreach (ForkActivation activation in provider.TransitionActivations)
             forks.Add(SszRestPaths.GetEngineApiForkName(provider.GetSpec(activation)));
 
-        Assert.That(forks, Is.EquivalentTo(SszRestPaths.SupportedForksOrdered));
+        Assert.That(forks, Is.EquivalentTo(SszRestPaths.GetSupportedForks(provider.GetFinalSpec())));
     }
 
     // A resource mapped to a method version with no registered handler is advertised and recognised but
@@ -219,6 +240,125 @@ public class SszMiddlewareTests
         }
 
         Assert.That(missing, Is.Empty);
+    }
+
+    private static readonly (string Method, string Resource, int ExpectedVersion)[] ExplicitFocilRoutes =
+    [
+        ("POST", SszRestPaths.Payloads, EngineApiVersions.NewPayload.V6),
+        ("GET", SszRestPaths.Payloads, EngineApiVersions.GetPayload.V6),
+        ("POST", SszRestPaths.Forkchoice, EngineApiVersions.Fcu.V5),
+        ("POST", SszRestPaths.PayloadBodiesByHash, EngineApiVersions.PayloadBodiesByHash.V2),
+        ("GET", SszRestPaths.PayloadBodiesByRange, EngineApiVersions.PayloadBodiesByRange.V2),
+        ("POST", SszRestPaths.PayloadWithWitness, EngineApiVersions.NewPayload.V6),
+        ("GET", SszRestPaths.BuiltPayloadWithWitness, EngineApiVersions.GetPayload.V6),
+        ("GET", SszRestPaths.InclusionList, EngineApiVersions.GetInclusionList.V1),
+    ];
+
+    [Test]
+    public void Every_explicit_FOCIL_route_resolves_to_a_registered_handler()
+    {
+        ISszEndpointHandler[] handlers = BuildHandlers();
+        List<string> failures = [];
+
+        foreach ((string method, string resource, int expectedVersion) in ExplicitFocilRoutes)
+        {
+            int? version = SszRestPaths.MapForkToVersion(
+                "bogota",
+                resource,
+                method,
+                TestReleaseSpecs.FocilBogota,
+                out bool recognizedResource);
+
+            if (!recognizedResource || version != expectedVersion)
+            {
+                failures.Add(
+                    $"bogota: {method} {resource} expected v{expectedVersion}, got {(version?.ToString() ?? "null")}");
+                continue;
+            }
+
+            if (!handlers.Any(h =>
+                h.HttpMethod == method &&
+                h.Resource == resource &&
+                h.Version == expectedVersion))
+            {
+                failures.Add($"bogota: {method} {resource} -> v{expectedVersion} has no registered handler");
+            }
+        }
+
+        Assert.That(failures, Is.Empty, string.Join(Environment.NewLine, failures));
+    }
+
+    [Test]
+    public async Task NewPayloadV6_bogota_routes_to_engine_for_explicit_FOCIL()
+    {
+        _specProvider.GetFinalSpec().Returns(TestReleaseSpecs.FocilBogota);
+        _specProvider.GetSpec(Arg.Any<ForkActivation>())
+            .Returns(TestReleaseSpecs.FocilBogota);
+
+        _engineModule.engine_newPayloadV6(
+                Arg.Any<ExecutionPayloadV4>(),
+                Arg.Any<Hash256?[]>(),
+                Arg.Any<Hash256?>(),
+                Arg.Any<byte[][]?>(),
+                Arg.Any<byte[][]?>())
+            .Returns(ResultWrapper<PayloadStatusV2>.Success(new PayloadStatusV2
+            {
+                Status = PayloadStatus.Valid,
+                LatestValidHash = TestItem.KeccakA,
+                InclusionListSatisfied = true
+            }));
+
+        // Reuse the NewPayloadV6RequestWire construction from the existing
+        // NewPayloadV6_bogota_is_not_a_standard_fork_route test.
+        byte[] body = NewPayloadV6RequestWire.Encode(new NewPayloadV6RequestWire
+        {
+            ExecutionPayload = new SszExecutionPayloadV4(
+                SszTestData.MakeV4Payload(blockAccessList: [0xc0], slotNumber: 0)),
+            ParentBeaconBlockRoot = TestItem.KeccakA,
+        });
+
+        DefaultHttpContext ctx = MakePostContext(
+            "/engine/v1/payloads", body, fork: "bogota");
+
+        await _middleware.InvokeAsync(ctx);
+
+        Assert.That(ctx.Response.StatusCode, Is.EqualTo(StatusCodes.Status200OK));
+
+        await _engineModule.Received(1).engine_newPayloadV6(
+            Arg.Any<ExecutionPayloadV4>(),
+            Arg.Any<Hash256?[]>(),
+            Arg.Any<Hash256?>(),
+            Arg.Any<byte[][]?>(),
+            Arg.Any<byte[][]?>());
+    }
+
+    [Test]
+    public async Task GetInclusionList_bogota_routes_to_engine_for_explicit_FOCIL()
+    {
+        _specProvider.GetFinalSpec().Returns(TestReleaseSpecs.FocilBogota);
+
+        InclusionListBytes inclusionList = new(1)
+        {
+            new ArrayPoolList<byte>((ReadOnlySpan<byte>)[0x01, 0x02])
+        };
+
+        _engineModule.engine_getInclusionListV1(Arg.Any<Hash256?>())
+            .Returns(ResultWrapper<InclusionListBytes>.Success(inclusionList));
+
+        DefaultHttpContext ctx = MakeGetContext(
+            "/engine/v1/inclusion_list", fork: "bogota");
+
+        await _middleware.InvokeAsync(ctx);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ctx.Response.StatusCode, Is.EqualTo(StatusCodes.Status200OK));
+            Assert.That(ctx.Response.ContentType, Does.Contain(OctetStream));
+            Assert.That(ResponseBytes(ctx), Is.Not.Empty);
+        }
+
+        await _engineModule.Received(1).engine_getInclusionListV1(
+            Arg.Is<Hash256?>(hash => hash == null));
     }
 
     private static DefaultHttpContext MakeBaseContext(string method, string path, int port)
@@ -444,7 +584,7 @@ public class SszMiddlewareTests
     }
 
     [Test]
-    public async Task Forkchoice_v5_passes_custody_columns()
+    public async Task Forkchoice_v5_passes_custody_columns_for_explicit_FOCIL()
     {
         ForkchoiceUpdatedV2Result fcuResult = new()
         {
@@ -454,6 +594,9 @@ public class SszMiddlewareTests
             .Returns(ResultWrapper<ForkchoiceUpdatedV2Result>.Success(fcuResult));
 
         BitArray custodyColumns = CustodyColumnsFixture();
+        IReleaseSpec focilBogota = CreateFocilBogotaSpec();
+        _specProvider.GetFinalSpec().Returns(focilBogota);
+        _specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(focilBogota);
         DefaultHttpContext ctx = MakePostContext("/engine/v1/forkchoice", BuildForkchoiceV5Request(custodyColumns), fork: "bogota");
 
         await _middleware.InvokeAsync(ctx);
@@ -776,8 +919,70 @@ public class SszMiddlewareTests
     }
 
     [Test]
-    public async Task Capabilities_advertises_every_fork_scoped_endpoint()
+    public async Task Capabilities_advertises_bogota_for_explicit_FOCIL()
     {
+        _specProvider.GetFinalSpec().Returns(TestReleaseSpecs.FocilBogota);
+        DefaultHttpContext ctx = MakeGetContext("/engine/v1/capabilities");
+
+        await _middleware.InvokeAsync(ctx);
+
+        using System.Text.Json.JsonDocument response = System.Text.Json.JsonDocument.Parse(ResponseBytes(ctx));
+        string[] forks = response.RootElement.GetProperty("supported_forks").EnumerateArray()
+            .Select(static fork => fork.GetString()!).ToArray();
+        Assert.That(forks, Is.EqualTo(SszRestPaths.GetSupportedForks(TestReleaseSpecs.FocilBogota)));
+    }
+
+    [Test]
+    public async Task Capabilities_advertises_inclusion_list_only_for_explicit_FOCIL()
+    {
+        foreach (IReleaseSpec spec in new[] { Bogota.Instance, TestReleaseSpecs.FocilBogota })
+        {
+            _specProvider.GetFinalSpec().Returns(spec);
+            DefaultHttpContext ctx = MakeGetContext("/engine/v1/capabilities");
+
+            await _middleware.InvokeAsync(ctx);
+
+            using System.Text.Json.JsonDocument response = System.Text.Json.JsonDocument.Parse(ResponseBytes(ctx));
+            string[] forks = response.RootElement.GetProperty("supported_forks").EnumerateArray()
+                .Select(static fork => fork.GetString()!).ToArray();
+            string[] endpoints = response.RootElement.GetProperty("fork_scoped_endpoints").EnumerateArray()
+                .Select(static endpoint => endpoint.GetString()!).ToArray();
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(forks, Is.EqualTo(SszRestPaths.GetSupportedForks(spec)));
+                Assert.That(endpoints.Contains(SszRestPaths.InclusionList), Is.EqualTo(spec.IsEip7805Enabled));
+            }
+        }
+    }
+
+    [Test]
+    public async Task Capabilities_selects_the_cached_variant_for_alternating_specs()
+    {
+        foreach (IReleaseSpec spec in new[] { Bogota.Instance, TestReleaseSpecs.FocilBogota, Bogota.Instance, TestReleaseSpecs.FocilBogota })
+        {
+            _specProvider.GetFinalSpec().Returns(spec);
+            DefaultHttpContext ctx = MakeGetContext("/engine/v1/capabilities");
+
+            await _middleware.InvokeAsync(ctx);
+
+            using System.Text.Json.JsonDocument response = System.Text.Json.JsonDocument.Parse(ResponseBytes(ctx));
+            string[] forks = response.RootElement.GetProperty("supported_forks").EnumerateArray()
+                .Select(static fork => fork.GetString()!).ToArray();
+            string[] endpoints = response.RootElement.GetProperty("fork_scoped_endpoints").EnumerateArray()
+                .Select(static endpoint => endpoint.GetString()!).ToArray();
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(forks, Is.EqualTo(SszRestPaths.GetSupportedForks(spec)));
+                Assert.That(endpoints.Contains(SszRestPaths.InclusionList), Is.EqualTo(spec.IsEip7805Enabled));
+            }
+        }
+    }
+
+    [Test]
+    public async Task Capabilities_advertises_every_fork_scoped_endpoint_for_explicit_FOCIL()
+    {
+        _specProvider.GetFinalSpec().Returns(TestReleaseSpecs.FocilBogota);
         DefaultHttpContext ctx = MakeGetContext("/engine/v1/capabilities");
         await _middleware.InvokeAsync(ctx);
 
@@ -1128,8 +1333,7 @@ public class SszMiddlewareTests
         // an encoder that produces no bytes. WriteSszAsync should treat empty-success as
         // 204 No Content rather than 200 OK with Content-Length: 0.
         ZeroLengthEncodeHandler handler = new();
-        SszMiddleware middleware = new(
-            _ => Task.CompletedTask, _urlCollection, _auth, [handler], _processExitSource, _localStats, LimboLogs.Instance);
+        SszMiddleware middleware = new(_ => Task.CompletedTask, _urlCollection, _auth, _specProvider, [handler], _processExitSource, _localStats, LimboLogs.Instance);
 
         DefaultHttpContext ctx = MakePostContext($"/engine/v1/{ZeroLengthEncodeHandler.ResourceName}", [], fork: "paris");
 
@@ -1792,6 +1996,44 @@ public class SszMiddlewareTests
     }
 
     [Test]
+    public async Task NewPayloadWithWitness_bogota_routes_to_v6_engine_method()
+    {
+        _specProvider.GetFinalSpec().Returns(TestReleaseSpecs.FocilBogota);
+
+        _engineModule.engine_newPayloadWithWitnessV6(
+                Arg.Any<ExecutionPayloadV4>(),
+                Arg.Any<Hash256?[]>(),
+                Arg.Any<Hash256?>(),
+                Arg.Any<byte[][]?>(),
+                Arg.Any<byte[][]?>())
+            .Returns(ResultWrapper<NewPayloadWithWitnessV1Result>.Success(
+                NewPayloadWithWitnessV1Result.FromPayloadStatus(
+                    new PayloadStatusV1
+                    {
+                        Status = PayloadStatus.Valid,
+                        LatestValidHash = TestItem.KeccakA
+                    })));
+
+        byte[] body = NewPayloadV6RequestWire.Encode(new NewPayloadV6RequestWire
+        {
+            ExecutionPayload = new SszExecutionPayloadV4(
+                SszTestData.MakeV4Payload(blockAccessList: [0xc0], slotNumber: 0)),
+            ParentBeaconBlockRoot = TestItem.KeccakA,
+        });
+        DefaultHttpContext ctx = MakePostContext(WitnessPath, body, fork: "bogota");
+
+        await _middleware.InvokeAsync(ctx);
+
+        Assert.That(ctx.Response.StatusCode, Is.EqualTo(StatusCodes.Status200OK));
+        await _engineModule.Received(1).engine_newPayloadWithWitnessV6(
+            Arg.Any<ExecutionPayloadV4>(),
+            Arg.Any<Hash256?[]>(),
+            Arg.Any<Hash256?>(),
+            Arg.Any<byte[][]?>(),
+            Arg.Any<byte[][]?>());
+    }
+
+    [Test]
     public async Task NewPayloadWithWitness_over_bound_witness_returns_500_without_aborting()
     {
         Witness overBoundWitness = new()
@@ -1955,9 +2197,15 @@ public class SszMiddlewareTests
         return collector;
     }
 
-    [Test]
-    public async Task GetPayloadWithWitness_returns_the_built_payload_and_its_witness([Values(1, 3)] int requests)
+    [TestCase("amsterdam", 1)]
+    [TestCase("amsterdam", 3)]
+    [TestCase("bogota", 1)]
+    [TestCase("bogota", 3)]
+    public async Task GetPayloadWithWitness_returns_the_built_payload_and_its_witness(string fork, int requests)
     {
+        if (fork == "bogota")
+            _specProvider.GetFinalSpec().Returns(TestReleaseSpecs.FocilBogota);
+
         byte[] stateNode = [0xde, 0xad];
         byte[] header = [0xbe, 0xef];
         IExistingBlockWitnessCollector collector = SetUpBuiltPayload(payloadKnown: true, hasParentState: true, new Witness
@@ -1970,7 +2218,7 @@ public class SszMiddlewareTests
 
         for (int i = 0; i < requests; i++)
         {
-            DefaultHttpContext ctx = MakeGetContext(BuiltPayloadWitnessPath, fork: "amsterdam");
+            DefaultHttpContext ctx = MakeGetContext(BuiltPayloadWitnessPath, fork: fork);
             await _middleware.InvokeAsync(ctx);
 
             Assert.That(ctx.Response.StatusCode, Is.EqualTo(StatusCodes.Status200OK));
@@ -2076,9 +2324,8 @@ public class SszMiddlewareTests
         }
     }
 
-    // The three Bogota methods must resolve to a handler once advertised over SSZ.
     [Test]
-    public async Task NewPayloadV6_bogota_routes_to_engine_newPayloadV6()
+    public async Task NewPayloadV6_bogota_is_not_a_standard_fork_route()
     {
         _engineModule.engine_newPayloadV6(
                 Arg.Any<ExecutionPayloadV4>(), Arg.Any<Hash256?[]>(), Arg.Any<Hash256?>(), Arg.Any<byte[][]?>(), Arg.Any<byte[][]?>())
@@ -2098,17 +2345,13 @@ public class SszMiddlewareTests
 
         await _middleware.InvokeAsync(ctx);
 
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(ctx.Response.StatusCode, Is.EqualTo(StatusCodes.Status200OK));
-            Assert.That(ctx.Response.ContentType, Does.Contain(OctetStream));
-        }
-        await _engineModule.Received(1).engine_newPayloadV6(
+        Assert.That(ctx.Response.StatusCode, Is.EqualTo(StatusCodes.Status400BadRequest));
+        await _engineModule.DidNotReceive().engine_newPayloadV6(
             Arg.Any<ExecutionPayloadV4>(), Arg.Any<Hash256?[]>(), Arg.Any<Hash256?>(), Arg.Any<byte[][]?>(), Arg.Any<byte[][]?>());
     }
 
     [Test]
-    public async Task ForkchoiceUpdatedV5_bogota_routes_to_engine_forkchoiceUpdatedV5()
+    public async Task ForkchoiceUpdatedV5_bogota_is_not_a_standard_fork_route()
     {
         ForkchoiceUpdatedV2Result fcuResult = new()
         {
@@ -2121,53 +2364,46 @@ public class SszMiddlewareTests
 
         await _middleware.InvokeAsync(ctx);
 
-        Assert.That(ctx.Response.StatusCode, Is.EqualTo(StatusCodes.Status200OK));
-        await _engineModule.Received(1).engine_forkchoiceUpdatedV5(
+        Assert.That(ctx.Response.StatusCode, Is.EqualTo(StatusCodes.Status400BadRequest));
+        await _engineModule.DidNotReceive().engine_forkchoiceUpdatedV5(
             Arg.Any<ForkchoiceStateV1>(), Arg.Any<PayloadAttributes?>(), Arg.Any<BitArray?>());
     }
 
     [Test]
-    public async Task GetInclusionList_bogota_routes_to_engine_getInclusionListV1()
+    public async Task GetInclusionList_bogota_is_not_a_standard_fork_route()
     {
-        InclusionListBytes inclusionList = new(1) { new ArrayPoolList<byte>((ReadOnlySpan<byte>)[0x01, 0x02]) };
-        _engineModule.engine_getInclusionListV1()
-            .Returns(ResultWrapper<InclusionListBytes>.Success(inclusionList));
-
         DefaultHttpContext ctx = MakeGetContext("/engine/v1/inclusion_list", fork: "bogota");
 
         await _middleware.InvokeAsync(ctx);
 
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(ctx.Response.StatusCode, Is.EqualTo(StatusCodes.Status200OK));
-            Assert.That(ctx.Response.ContentType, Does.Contain(OctetStream));
-        }
-        await _engineModule.Received(1).engine_getInclusionListV1();
+        Assert.That(ctx.Response.StatusCode, Is.EqualTo(StatusCodes.Status400BadRequest));
+        await _engineModule.DidNotReceive().engine_getInclusionListV1();
     }
 
     [Test]
-    public async Task GetInclusionList_bogota_forwards_the_parent_block_hash_from_the_path()
+    public async Task GetInclusionList_bogota_does_not_forward_the_parent_block_hash()
     {
-        InclusionListBytes inclusionList = new(1) { new ArrayPoolList<byte>((ReadOnlySpan<byte>)[0x01, 0x02]) };
-        _engineModule.engine_getInclusionListV1(TestItem.KeccakA)
-            .Returns(ResultWrapper<InclusionListBytes>.Success(inclusionList));
-
         DefaultHttpContext ctx = MakeGetContext($"/engine/v1/inclusion_list/{TestItem.KeccakA}", fork: "bogota");
 
         await _middleware.InvokeAsync(ctx);
 
-        Assert.That(ctx.Response.StatusCode, Is.EqualTo(StatusCodes.Status200OK));
-        await _engineModule.Received(1).engine_getInclusionListV1(TestItem.KeccakA);
+        Assert.That(ctx.Response.StatusCode, Is.EqualTo(StatusCodes.Status400BadRequest));
+        await _engineModule.DidNotReceive().engine_getInclusionListV1(TestItem.KeccakA);
     }
 
     [Test]
     public async Task GetInclusionList_bogota_rejects_a_malformed_parent_block_hash()
     {
+        _specProvider.GetFinalSpec().Returns(TestReleaseSpecs.FocilBogota);
         DefaultHttpContext ctx = MakeGetContext("/engine/v1/inclusion_list/0xdeadbeef", fork: "bogota");
 
         await _middleware.InvokeAsync(ctx);
 
-        Assert.That(ctx.Response.StatusCode, Is.EqualTo(StatusCodes.Status400BadRequest));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ctx.Response.StatusCode, Is.EqualTo(StatusCodes.Status400BadRequest));
+            Assert.That(System.Text.Encoding.UTF8.GetString(ResponseBytes(ctx)), Does.Contain("invalid-request"));
+        }
         await _engineModule.DidNotReceive().engine_getInclusionListV1(Arg.Any<Hash256?>());
     }
 

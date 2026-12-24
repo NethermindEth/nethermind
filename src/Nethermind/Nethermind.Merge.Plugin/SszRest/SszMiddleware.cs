@@ -17,6 +17,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Primitives;
 using Nethermind.Config;
 using Nethermind.Core.Authentication;
+using Nethermind.Core.Specs;
 using Nethermind.JsonRpc;
 using Nethermind.JsonRpc.Modules;
 using Nethermind.Logging;
@@ -36,6 +37,7 @@ public sealed class SszMiddleware
     private readonly IJsonRpcLocalStats _localStats;
     private readonly ILogger _logger;
     private readonly CancellationToken _processExitToken;
+    private readonly ISpecProvider _specProvider;
 
     private const string EnginePrefix = SszRestPaths.BasePath;
 
@@ -78,6 +80,7 @@ public sealed class SszMiddleware
         RequestDelegate next,
         IJsonRpcUrlCollection urlCollection,
         IRpcAuthentication auth,
+        ISpecProvider specProvider,
         IEnumerable<ISszEndpointHandler> handlers,
         IProcessExitSource processExitSource,
         IJsonRpcLocalStats localStats,
@@ -86,6 +89,7 @@ public sealed class SszMiddleware
         _next = next;
         _urlCollection = urlCollection;
         _auth = auth;
+        _specProvider = specProvider;
         _localStats = localStats;
         _logger = logManager.GetClassLogger<SszMiddleware>();
         _processExitToken = processExitSource.Token;
@@ -366,7 +370,7 @@ public sealed class SszMiddleware
     /// header. Returns <c>false</c> and sets <paramref name="error"/> to a ready-to-await 400
     /// response when the header is missing or names a fork this EL does not support.
     /// </summary>
-    private static bool TryResolveFork(HttpContext ctx, out string? fork, out Task? error)
+    private bool TryResolveFork(HttpContext ctx, out string? fork, out Task? error)
     {
         fork = null;
         error = null;
@@ -388,10 +392,15 @@ public sealed class SszMiddleware
             return false;
         }
 
-        if (!SszRestPaths.SupportedForks.Contains(headerValue))
+        if (!SszRestPaths.SupportedForks.Contains(headerValue) &&
+            (!SszRestPaths.IsBogotaFork(headerValue) ||
+            !SszRestPaths.IsForkSupported(headerValue, _specProvider.GetFinalSpec())))
         {
-            error = SszEndpointHandlerBase.WriteErrorAsync(ctx, StatusCodes.Status400BadRequest,
-                $"Fork '{headerValue}' is not supported by this EL", MergeErrorCodes.UnsupportedFork);
+            error = SszEndpointHandlerBase.WriteErrorAsync(
+                ctx,
+                StatusCodes.Status400BadRequest,
+                $"Fork '{headerValue}' is not supported by this EL",
+                MergeErrorCodes.UnsupportedFork);
             return false;
         }
 
@@ -434,7 +443,10 @@ public sealed class SszMiddleware
 
         if (fork is not null)
         {
-            int? mappedVersion = SszRestPaths.MapForkToVersion(fork, resource.Span, method, out bool recognizedResource);
+            IReleaseSpec? activeSpec = SszRestPaths.SupportedForks.Contains(fork)
+                ? null
+                : _specProvider.GetFinalSpec();
+            int? mappedVersion = SszRestPaths.MapForkToVersion(fork, resource.Span, method, activeSpec, out bool recognizedResource);
             if (mappedVersion is null)
             {
                 // Known endpoint the requested fork predates (e.g. paris + bodies) → let the caller
