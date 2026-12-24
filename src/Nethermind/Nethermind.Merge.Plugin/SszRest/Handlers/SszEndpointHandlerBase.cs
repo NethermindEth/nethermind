@@ -30,6 +30,8 @@ public abstract class SszEndpointHandlerBase : ISszEndpointHandler
 
     public virtual int? Version => null;
 
+    public abstract string ReportName { get; }
+
     public virtual bool AcceptsPathExtra => false;
 
     /// <inheritdoc/>

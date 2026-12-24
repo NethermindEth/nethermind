@@ -316,11 +316,40 @@ public class SszMiddlewareTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(ctx.Response.StatusCode, Is.EqualTo(expectedStatus));
-            Assert.That(report.Method, Is.EqualTo("POST /engine/v1/payloads v1"));
+            Assert.That(report.Method, Is.EqualTo(nameof(IEngineRpcModule.engine_newPayloadV1)));
+            Assert.That(report.Transport, Is.EqualTo(RpcTransport.SszRest));
             Assert.That(report.Success, Is.EqualTo(expectedStatus == StatusCodes.Status200OK));
             Assert.That(report.HandlingTimeMicroseconds, Is.GreaterThanOrEqualTo(40_000));
             Assert.That(args[1], Is.EqualTo(report.HandlingTimeMicroseconds));
             Assert.That(args[2], Is.EqualTo(ResponseBytes(ctx).LongLength).And.GreaterThan(0));
+        }
+    }
+
+    [Test]
+    public void Handlers_report_engine_methods_of_their_requested_version()
+    {
+        HashSet<string> engineMethods = typeof(IEngineRpcModule).GetMethods().Select(static m => m.Name).ToHashSet();
+        ISszEndpointHandler[] handlers = BuildHandlers();
+
+        using (Assert.EnterMultipleScope())
+        {
+            foreach (ISszEndpointHandler handler in handlers)
+            {
+                string route = $"{handler.HttpMethod} {SszRestPaths.BasePath}{handler.Resource}";
+                if (handler.Resource == SszRestPaths.BuiltPayloadWithWitness)
+                {
+                    // No JSON-RPC equivalent, so it keeps its route name.
+                    Assert.That(handler.ReportName, Is.EqualTo(route));
+                    continue;
+                }
+
+                Assert.That(engineMethods, Does.Contain(handler.ReportName), route);
+                if (handler.Version is int version)
+                    Assert.That(handler.ReportName, Does.EndWith($"V{version}"), $"{route} v{version}");
+            }
+
+            Assert.That(handlers.Select(static h => h.ReportName), Is.Unique);
+            Assert.That(handlers.Select(static h => h.ReportName), Does.Contain(nameof(IEngineRpcModule.engine_getPayloadV1)));
         }
     }
 
@@ -969,6 +998,7 @@ public class SszMiddlewareTests
         public override string HttpMethod => "POST";
         public override string Resource => ResourceName;
         public override int? Version => 1;
+        public override string ReportName => nameof(IEngineRpcModule.engine_newPayloadV1);
 
         public override Task HandleAsync(HttpContext ctx, int version, ReadOnlyMemory<char> extra, ReadOnlySequence<byte> body) =>
             WriteSszResultAsync(ctx, ResultWrapper<int>.Success(42), static (_, _) => 0);

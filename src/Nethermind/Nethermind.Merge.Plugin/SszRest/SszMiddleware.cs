@@ -64,11 +64,6 @@ public sealed class SszMiddleware
     private readonly FrozenDictionary<string, List<ISszEndpointHandler>>.AlternateLookup<ReadOnlySpan<char>> _postLookup;
     private readonly FrozenDictionary<string, List<ISszEndpointHandler>>.AlternateLookup<ReadOnlySpan<char>> _getLookup;
 
-    // Name each endpoint is reported under in the JSON RPC report and per-method metrics, e.g. "POST /engine/v1/payloads v4".
-    // SSZ-REST times include writing the response to the socket, unlike JSON-RPC streamable results, which are timed
-    // once buffered; compare large responses (getPayload, getBlobs) across the two transports with that in mind.
-    private readonly FrozenDictionary<ISszEndpointHandler, string> _reportNames;
-
     // Verb-agnostic set of resources whose registered name spans several path segments ("payloads/witness",
     // "bodies/hash"). Used to decide whether a request path is a whole resource or a resource + path extra.
     private readonly FrozenSet<string> _multiSegmentResources;
@@ -95,8 +90,6 @@ public sealed class SszMiddleware
         _logger = logManager.GetClassLogger<SszMiddleware>();
         _processExitToken = processExitSource.Token;
         (_postRoutes, _getRoutes) = BuildRoutes(handlers);
-        _reportNames = handlers.ToFrozenDictionary(static h => h, static h =>
-            h.Version is int v ? $"{h.HttpMethod} {EnginePrefix}{h.Resource} v{v}" : $"{h.HttpMethod} {EnginePrefix}{h.Resource}");
         _postLookup = _postRoutes.GetAlternateLookup<ReadOnlySpan<char>>();
         _getLookup = _getRoutes.GetAlternateLookup<ReadOnlySpan<char>>();
 
@@ -289,8 +282,10 @@ public sealed class SszMiddleware
         finally
         {
             if (bodyRead) reader.AdvanceTo(body.End);
+            // SSZ-REST times include writing the response to the socket, unlike JSON-RPC streamable results, which are timed
+            // once buffered; the transport label keeps the two apart for large responses (getPayload, getBlobs).
             long handlingTimeMicroseconds = (long)Stopwatch.GetElapsedTime(startTimestamp).TotalMicroseconds;
-            _localStats.ReportCall(new RpcReport(_reportNames[handler], handlingTimeMicroseconds, success),
+            _localStats.ReportCall(new RpcReport(handler.ReportName, handlingTimeMicroseconds, success, RpcTransport.SszRest),
                 handlingTimeMicroseconds, ctx.Response.ContentLength);
         }
     }
