@@ -94,6 +94,7 @@ internal sealed class FrameTxSimulationFilter(
                 }
 
                 tx.PayerAddress = result.Payer;
+                tx.MadeKeystoreCall = result.MadeKeystoreCall;
                 if (logger.IsTrace) logger.Trace($"Simulated frame transaction {tx.Hash} validation prefix; resolved payer {result.Payer}.");
                 return AcceptTxResult.Accepted;
 

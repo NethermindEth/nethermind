@@ -1042,8 +1042,8 @@ public class FrameTxValidationPrefixSimulationTests
             AuthenticatorBehavior.UsesExtcodesize => "EXTCODESIZE in the call to the Keystore",
             AuthenticatorBehavior.UsesExtcodecopy => "EXTCODECOPY in the call to the Keystore",
             AuthenticatorBehavior.UsesExtcodehash => "EXTCODEHASH in the call to the Keystore",
-            AuthenticatorBehavior.ReadsItsOwnStorage => "SLOAD outside tx.sender storage",
-            AuthenticatorBehavior.GasNotBeforeAStaticcall => "GAS not immediately followed by a call",
+            AuthenticatorBehavior.ReadsItsOwnStorage => $"SLOAD by {Authenticator} in the call to the Keystore",
+            AuthenticatorBehavior.GasNotBeforeAStaticcall => "GAS not immediately followed by a STATICCALL in the call to the Keystore",
             AuthenticatorBehavior.HandlesAnExceptionalHaltOfACallee => "halted exceptionally",
             _ => null,
         };
@@ -1098,6 +1098,456 @@ public class FrameTxValidationPrefixSimulationTests
         tracer.ReportActionError(EvmExceptionType.OutOfGas);
 
         Assert.That(tracer.Violated, Is.True);
+    }
+
+    private static readonly Address WalletCode = new("0x000000000000000000000000000000000000c0de");
+    private static readonly Address Halter = new("0x000000000000000000000000000000000000ba17");
+    private static readonly Address Bn254Add = Address.FromNumber(6);
+
+    private void UseWalletSpec() =>
+        UseSpec(new OverridableReleaseSpec(Bogota.Instance) { IsEip8141Enabled = true, IsEip8298Enabled = true, IsEip7851Enabled = true, IsEip8151Enabled = true });
+
+    private void SetUpWallet(byte[] walletCode, bool delegated = false, byte[]? keystoreCode = null)
+    {
+        Eip8141KeystoreContracts.Deploy(_stateProvider, Spec, keystoreCode);
+        Eip8141KeystoreContracts.AddRow(_stateProvider, Spec, Sender, Eip8141KeystoreContracts.KeyId(WalletKey.Address));
+        if (!delegated)
+        {
+            DeployContract(Sender, walletCode, 1.Ether);
+            return;
+        }
+
+        DeployContract(WalletCode, walletCode);
+        DeployContract(Sender, [.. Eip7702Constants.DelegationHeader, .. WalletCode.Bytes], 1.Ether);
+    }
+
+    private static Prepare WithKeystoreCall(Prepare code, byte[] input, Instruction callType = Instruction.STATICCALL)
+    {
+        code = code.StoreDataInMemory(0, input).PushData(64).PushData(0).PushData(input.Length).PushData(0);
+        if (callType == Instruction.CALL) code = code.PushData(0);
+        return code.PushData(Eip8141Constants.KeystoreAddress).PushData(1_000_000).Op(callType);
+    }
+
+    private static byte[] ThenApprove(Prepare code) =>
+        [.. code.Done, .. ApproveCode(FrameFlags.ApproveExecutionAndPayment)];
+
+    private static byte[] AuthenticateTransactionOf(Address authenticator) =>
+        Eip8141DefaultCode.EncodeAuthenticateTransaction(Sender, authenticator.Bytes);
+
+    private static Prepare HaltingCall(Prepare code, bool precompile) => precompile
+        ? code.StoreDataInMemory(0, [.. new byte[31], 1, .. new byte[31], 1]).PushData(0).PushData(0).PushData(128).PushData(0).PushData(Bn254Add).PushData(10_000).Op(Instruction.STATICCALL)
+        : code.StaticCall(Halter, 10_000);
+
+    private static byte[] ReturningOne(Prepare code) =>
+        [.. code.Done, .. Prepare.EvmCode.PushData(1).PushData(0).Op(Instruction.MSTORE).PushData(32).PushData(0).Op(Instruction.RETURN).Done];
+
+    private static byte[] AuthenticatorCalling(params Address[] callees)
+    {
+        Prepare code = Prepare.EvmCode;
+        foreach (Address callee in callees) code = code.StaticCall(callee, 50_000).Op(Instruction.POP);
+        return ReturningOne(code);
+    }
+
+    private static Address CalleeAt(int index) => Address.FromNumber((UInt256)(0x10_000 + index));
+
+    private (TransactionResult, FrameTxValidationTracer) SimulateWallet() => SimulateAllowingAbort(KeyedSenderTx());
+
+    [Test]
+    public void Simulate_WalletCallingTheKeystore_IsAdmittedOnTheKeyThatSignedTheTransaction([Values] bool delegated)
+    {
+        UseWalletSpec();
+        byte[] input = Eip8141DefaultCode.EncodeAuthenticateTransaction(Sender, Eip8141KeystoreContracts.TransactionAuth(WalletKey.Address));
+        Prepare approvesOnKnownKey = WithKeystoreCall(Prepare.EvmCode, input).PushData(0).Op(Instruction.MLOAD).Op(Instruction.ISZERO).Op(Instruction.ISZERO).Op(Instruction.AND)
+            .PushData((byte)FrameFlags.ApproveExecutionAndPayment).Op(Instruction.MUL).PushData(0).PushData(0).Op(Instruction.APPROVE);
+        SetUpWallet(approvesOnKnownKey.Done, delegated);
+
+        (TransactionResult result, FrameTxValidationTracer tracer) = Simulate(KeyedSenderTx());
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.ViolationReason, Is.Null);
+            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+            Assert.That(tracer.Payer, Is.EqualTo(Sender));
+            Assert.That(tracer.MadeKeystoreCall, Is.True);
+            Assert.That(tracer.CodeDependencies, Is.Empty);
+        }
+    }
+
+    [TestCase(0x1b78af85u, TestName = "authenticate")]
+    [TestCase(0xf3971b05u, TestName = "authenticateTransaction")]
+    [TestCase(0x3e8df244u, TestName = "signer")]
+    [TestCase(0x46f6dce2u, TestName = "signerCount")]
+    public void Simulate_WalletKeystoreCall_IsAdmittedForEachViewOfTheKeystore(uint selector)
+    {
+        UseWalletSpec();
+        byte[] input = new byte[100];
+        BinaryPrimitives.WriteUInt32BigEndian(input, selector);
+        Sender.Bytes.CopyTo(input.AsSpan(16));
+        SetUpWallet(ThenApprove(WithKeystoreCall(Prepare.EvmCode, input).Op(Instruction.POP)));
+
+        (TransactionResult result, FrameTxValidationTracer tracer) = SimulateWallet();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.ViolationReason, Is.Null);
+            Assert.That(tracer.Payer, Is.EqualTo(Sender), result.ErrorDescription);
+            Assert.That(tracer.MadeKeystoreCall, Is.True);
+        }
+    }
+
+    public enum KeystoreCallInput
+    {
+        UnknownSelector,
+        ThirtyFiveBytes,
+        OtherAccount,
+        DirtyUpperBytes,
+    }
+
+    [Test]
+    public void Simulate_WalletKeystoreCallWhoseInputIsNotAViewCallAboutTheSender_IsRejected([Values] KeystoreCallInput kind)
+    {
+        UseWalletSpec();
+        byte[] input = Eip8141DefaultCode.EncodeSignerCount(kind == KeystoreCallInput.OtherAccount ? TestItem.AddressC : Sender);
+        if (kind == KeystoreCallInput.UnknownSelector) input[3] ^= 1;
+        if (kind == KeystoreCallInput.DirtyUpperBytes) input[4] = 1;
+        if (kind == KeystoreCallInput.ThirtyFiveBytes) input = input[..35];
+        SetUpWallet(ThenApprove(WithKeystoreCall(Prepare.EvmCode, input).Op(Instruction.POP)));
+
+        (_, FrameTxValidationTracer tracer) = SimulateWallet();
+
+        Assert.That(tracer.ViolationReason, Is.EqualTo("STATICCALL to KEYSTORE whose input is not a view call about tx.sender"));
+    }
+
+    [Test]
+    public void Simulate_WalletCallingAKeystoreThatIsNotCanonical_IsRejected()
+    {
+        UseWalletSpec();
+        SetUpWallet(ThenApprove(WithKeystoreCall(Prepare.EvmCode, Eip8141DefaultCode.EncodeSignerCount(Sender)).Op(Instruction.POP)),
+            keystoreCode: [.. Eip8141KeystoreContracts.KeystoreCode, (byte)Instruction.STOP]);
+
+        (_, FrameTxValidationTracer tracer) = SimulateWallet();
+
+        Assert.That(tracer.ViolationReason, Is.EqualTo("KEYSTORE does not hold the canonical code"));
+    }
+
+    [TestCase(Instruction.STATICCALL, true, TestName = "a STATICCALL from code that the wallet calls")]
+    [TestCase(Instruction.CALL, false, TestName = "a CALL from the wallet")]
+    public void Simulate_CallToTheKeystoreThatIsNotAKeystoreCall_IsRejected(Instruction callType, bool fromCalledCode)
+    {
+        UseWalletSpec();
+        byte[] input = Eip8141DefaultCode.EncodeSignerCount(Sender);
+        if (fromCalledCode) DeployContract(Callee, WithKeystoreCall(Prepare.EvmCode, input, callType).Done);
+        SetUpWallet(ThenApprove((fromCalledCode ? Prepare.EvmCode.StaticCall(Callee, 100_000) : WithKeystoreCall(Prepare.EvmCode, input, callType)).Op(Instruction.POP)));
+
+        (_, FrameTxValidationTracer tracer) = SimulateWallet();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.ViolationReason, Does.Contain("call to KEYSTORE that is not a STATICCALL by the code at the top level"));
+            Assert.That(tracer.MadeKeystoreCall, Is.False);
+        }
+    }
+
+    [TestCase(new[] { 7 }, false, false, TestName = "eight accounts in one Keystore call")]
+    [TestCase(new[] { 8 }, false, true, TestName = "nine accounts in one Keystore call")]
+    [TestCase(new[] { 3, 3 }, false, false, TestName = "eight accounts over two Keystore calls")]
+    [TestCase(new[] { 3, 4 }, false, true, TestName = "nine accounts over two Keystore calls")]
+    [TestCase(new[] { 7, 7 }, true, false, TestName = "an account called twice counts once")]
+    public void Simulate_KeystoreCallsOfAFrame_CallAtMostEightDistinctAccounts(int[] calleesPerAuthenticator, bool sameAccountsTwice, bool refused)
+    {
+        UseWalletSpec();
+        Prepare wallet = Prepare.EvmCode;
+        int next = 0;
+        for (int i = 0; i < calleesPerAuthenticator.Length; i++)
+        {
+            int first = sameAccountsTwice ? 0 : next;
+            Address[] callees = Enumerable.Range(first, calleesPerAuthenticator[i]).Select(CalleeAt).ToArray();
+            next = first + callees.Length + 1;
+            Address authenticator = CalleeAt(first + callees.Length);
+            if (i == 0 || !sameAccountsTwice)
+            {
+                foreach (Address callee in callees) DeployContract(callee, Prepare.EvmCode.Op(Instruction.STOP).Done);
+                DeployContract(authenticator, AuthenticatorCalling([.. callees, .. callees]));
+            }
+
+            wallet = WithKeystoreCall(wallet, AuthenticateTransactionOf(authenticator)).Op(Instruction.POP);
+        }
+
+        SetUpWallet(ThenApprove(wallet));
+
+        (_, FrameTxValidationTracer tracer) = SimulateWallet();
+
+        if (refused) Assert.That(tracer.ViolationReason, Is.EqualTo("the Keystore calls of the frame call more than 8 accounts"));
+        else Assert.That(tracer.ViolationReason, Is.Null);
+    }
+
+    public enum AuthenticatorTarget
+    {
+        Keystore,
+        Sender,
+        Codeless,
+        Eip7702Delegation,
+        Eip7851Delegation,
+        EcRecover,
+        PermittedPrecompile,
+        RevertingContract,
+    }
+
+    [Test]
+    public void Simulate_AuthenticatorCallingATarget_IsAdmittedOnlyForAPermittedPrecompileOrAContract([Values] AuthenticatorTarget kind)
+    {
+        UseWalletSpec();
+        Address target = kind switch
+        {
+            AuthenticatorTarget.Keystore => Eip8141Constants.KeystoreAddress,
+            AuthenticatorTarget.Sender => Sender,
+            AuthenticatorTarget.EcRecover => PrecompiledAddresses.ECRecover,
+            AuthenticatorTarget.PermittedPrecompile => IdentityPrecompile,
+            _ => Callee,
+        };
+        DeployContract(TestItem.AddressC, Prepare.EvmCode.Op(Instruction.STOP).Done);
+        if (kind == AuthenticatorTarget.Eip7702Delegation) DeployContract(Callee, [.. Eip7702Constants.DelegationHeader, .. TestItem.AddressC.Bytes]);
+        if (kind == AuthenticatorTarget.Eip7851Delegation) DeployContract(Callee, Eip7851Constants.CreateEcdsaDisabledDelegation(TestItem.AddressC.Bytes));
+        if (kind == AuthenticatorTarget.RevertingContract) DeployContract(Callee, Prepare.EvmCode.PushData(0).PushData(0).Op(Instruction.REVERT).Done);
+        DeployContract(Authenticator, AuthenticatorCalling(target));
+        SetUpWallet(ThenApprove(WithKeystoreCall(Prepare.EvmCode, AuthenticateTransactionOf(Authenticator)).Op(Instruction.POP)));
+
+        (_, FrameTxValidationTracer tracer) = SimulateWallet();
+
+        if (kind is AuthenticatorTarget.PermittedPrecompile or AuthenticatorTarget.RevertingContract) Assert.That(tracer.ViolationReason, Is.Null);
+        else Assert.That(tracer.ViolationReason, Does.Contain("STATICCALL in the call to the Keystore to disallowed target"));
+    }
+
+    private static IEnumerable<TestCaseData> AuthenticatorOpcodeCases()
+    {
+        yield return new TestCaseData(Prepare.EvmCode.PushData(0).Op(Instruction.SLOAD).Op(Instruction.POP), $"SLOAD by {Authenticator} in the call to the Keystore").SetName("SLOAD");
+        yield return new TestCaseData(Prepare.EvmCode.PushData(0).Op(Instruction.TLOAD).Op(Instruction.POP), null).SetName("TLOAD");
+        yield return new TestCaseData(Prepare.EvmCode.PushData(0).PushData(0).PushData(0).PushData(0).PushData(Callee).Op(Instruction.GAS).Op(Instruction.STATICCALL).Op(Instruction.POP), null)
+            .SetName("GAS before a STATICCALL");
+        yield return new TestCaseData(Prepare.EvmCode.Op(Instruction.GAS).Op(Instruction.POP), "GAS not immediately followed by a STATICCALL in the call to the Keystore").SetName("GAS before anything else");
+        yield return new TestCaseData(Prepare.EvmCode.PushData(0).PushData(0).PushData(0).PushData(0).PushData(0).PushData(Callee).Op(Instruction.GAS).Op(Instruction.CALL).Op(Instruction.POP),
+            "GAS not immediately followed by a STATICCALL in the call to the Keystore").SetName("GAS before a CALL");
+        yield return new TestCaseData(Prepare.EvmCode.PushData(0x0A).PushData(0).Op(Instruction.FRAMEPARAM).Op(Instruction.POP), "FRAMEPARAM_EXECUTION_GAS_USED in the call to the Keystore")
+            .SetName("FRAMEPARAM_EXECUTION_GAS_USED");
+    }
+
+    [TestCaseSource(nameof(AuthenticatorOpcodeCases))]
+    public void Simulate_OpcodeOfTheAuthenticatorInAWalletKeystoreCall_FollowsTheRulesOfTheCall(Prepare body, string? violation)
+    {
+        UseWalletSpec();
+        DeployContract(Callee, Prepare.EvmCode.Op(Instruction.STOP).Done);
+        DeployContract(Authenticator, ReturningOne(body));
+        SetUpWallet(ThenApprove(WithKeystoreCall(Prepare.EvmCode, AuthenticateTransactionOf(Authenticator)).Op(Instruction.POP)));
+
+        (_, FrameTxValidationTracer tracer) = SimulateWallet();
+
+        Assert.That(tracer.ViolationReason, Is.EqualTo(violation));
+    }
+
+    public enum HaltPosition
+    {
+        BeforeTheKeystoreCall,
+        InTheKeystoreCall,
+        AfterTheKeystoreCall,
+        WithoutAKeystoreCall,
+    }
+
+    [Test]
+    public void Simulate_HaltInTheVerifyFrameOfAWalletThatCallsTheKeystore_IsRejectedEvenIfHandled([Values] HaltPosition position, [Values] bool precompile)
+    {
+        UseWalletSpec();
+        DeployContract(Halter, [(byte)Instruction.ADD]);
+        DeployContract(Authenticator, position == HaltPosition.InTheKeystoreCall ? ReturningOne(HaltingCall(Prepare.EvmCode, precompile).Op(Instruction.POP)) : AuthenticatorCalling());
+        Prepare wallet = Prepare.EvmCode;
+        if (position is HaltPosition.BeforeTheKeystoreCall or HaltPosition.WithoutAKeystoreCall) wallet = HaltingCall(wallet, precompile).Op(Instruction.POP);
+        if (position != HaltPosition.WithoutAKeystoreCall) wallet = WithKeystoreCall(wallet, AuthenticateTransactionOf(Authenticator)).Op(Instruction.POP);
+        if (position == HaltPosition.AfterTheKeystoreCall) wallet = HaltingCall(wallet, precompile).Op(Instruction.POP);
+        SetUpWallet(ThenApprove(wallet));
+
+        (_, FrameTxValidationTracer tracer) = SimulateWallet();
+
+        using (Assert.EnterMultipleScope())
+        {
+            if (position == HaltPosition.WithoutAKeystoreCall)
+            {
+                Assert.That(tracer.ViolationReason, Is.Null);
+                Assert.That(tracer.Payer, Is.EqualTo(Sender));
+            }
+            else
+            {
+                Assert.That(tracer.ViolationReason, Does.Contain("halted exceptionally"));
+            }
+        }
+    }
+
+    [Test]
+    public void Simulate_WalletReadingItsOwnStorageAfterTheKeystoreCall_IsAdmitted()
+    {
+        UseWalletSpec();
+        SetUpWallet(ThenApprove(WithKeystoreCall(Prepare.EvmCode, Eip8141DefaultCode.EncodeSignerCount(Sender)).Op(Instruction.POP).PushData(0).Op(Instruction.SLOAD).Op(Instruction.POP)));
+
+        (_, FrameTxValidationTracer tracer) = SimulateWallet();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.ViolationReason, Is.Null);
+            Assert.That(tracer.Payer, Is.EqualTo(Sender));
+        }
+    }
+
+    [Test]
+    public void Simulate_CalleeInTheKeystoreCallThatCannotPayForTheAccess_HaltsWithoutBeingRead()
+    {
+        UseWalletSpec();
+        DeployContract(Callee, Prepare.EvmCode.StaticCall(TestItem.AddressC, 0).Done);
+        DeployContract(Authenticator, ReturningOne(Prepare.EvmCode.StaticCall(Callee, 2_000).Op(Instruction.POP)));
+        SetUpWallet(ThenApprove(WithKeystoreCall(Prepare.EvmCode, AuthenticateTransactionOf(Authenticator)).Op(Instruction.POP)));
+
+        (_, FrameTxValidationTracer tracer) = SimulateWallet();
+
+        Assert.That(tracer.ViolationReason, Is.EqualTo("a call halted exceptionally with OutOfGas in a VERIFY frame that makes a Keystore call"));
+    }
+
+    [Test]
+    public void Simulate_StaticCallToTheKeystoreThatCannotPayForTheAccess_DoesNotReadTheKeystore()
+    {
+        UseWalletSpec();
+        SetUpWallet(ThenApprove(WithKeystoreCall(Prepare.EvmCode, Eip8141DefaultCode.EncodeSignerCount(Sender)).Op(Instruction.POP)), keystoreCode: []);
+        Transaction tx = FrameTx(nonce: 0, new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: 1_000, UInt256.Zero, default));
+
+        (TransactionResult result, FrameTxValidationTracer tracer) = SimulateAllowingAbort(tx);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.ViolationReason, Is.Null);
+            Assert.That(result.TransactionExecuted, Is.False);
+            Assert.That(tracer.MadeKeystoreCall, Is.False);
+        }
+    }
+
+    [Test]
+    public void Simulate_ViolationReportedWithTheActionOfACallee_StopsBeforeTheCalleeRunsCode()
+    {
+        UseWalletSpec();
+        DeployContract(TestItem.AddressC, Prepare.EvmCode.PushData(0).Op(Instruction.SLOAD).Op(Instruction.STOP).Done);
+        DeployContract(Callee, [.. Eip7702Constants.DelegationHeader, .. TestItem.AddressC.Bytes]);
+        DeployContract(Authenticator, AuthenticatorCalling(Callee));
+        SetUpWallet(ThenApprove(WithKeystoreCall(Prepare.EvmCode, AuthenticateTransactionOf(Authenticator)).Op(Instruction.POP)));
+        Transaction tx = KeyedSenderTx();
+        CodeRunRecorder recorder = new(Tracer(tx));
+
+        Assert.Throws<OperationCanceledException>(() => RunWith(tx, recorder));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(recorder.Inner.ViolationReason, Is.EqualTo($"STATICCALL in the call to the Keystore to disallowed target {Callee}"));
+            Assert.That(recorder.CodeRunBy, Does.Contain(Authenticator));
+            Assert.That(recorder.CodeRunBy, Does.Not.Contain(Callee));
+        }
+    }
+
+    [Test]
+    public void Simulate_WalletKeystoreCall_CostsTheSameGasWhenAnAccountItCallsIsTheBeneficiary([Values] bool authenticatorIsBeneficiary)
+    {
+        UseWalletSpec();
+        DeployContract(Callee, Prepare.EvmCode.Op(Instruction.STOP).Done);
+        DeployContract(Authenticator, AuthenticatorCalling(Callee));
+        SetUpWallet(ThenApprove(WithKeystoreCall(Prepare.EvmCode, AuthenticateTransactionOf(Authenticator)).Op(Instruction.POP)));
+
+        ulong leastGas = LeastAdmittedVerifyGas(Beneficiary);
+        ulong leastGasWithTheBeneficiaryCalled = LeastAdmittedVerifyGas(authenticatorIsBeneficiary ? Authenticator : Callee);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(leastGas, Is.LessThan(200_000));
+            Assert.That(leastGasWithTheBeneficiaryCalled, Is.EqualTo(leastGas));
+        }
+    }
+
+    private ulong LeastAdmittedVerifyGas(Address beneficiary)
+    {
+        ulong low = 0;
+        ulong high = 200_000;
+        while (high - low > 1)
+        {
+            ulong mid = (low + high) / 2;
+            Transaction tx = FrameTx(nonce: 0, FrameTxTestFrames.Secp256k1Proof(WalletKey.Address),
+                new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: mid, UInt256.Zero, default));
+            FrameTxTestFrames.SignSecp256k1(tx, WalletKey);
+            FrameTxValidationTracer tracer = Tracer(tx);
+            try
+            {
+                RunWith(tx, tracer, beneficiary);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+
+            if (!tracer.Violated && tracer.Payer == Sender) high = mid;
+            else low = mid;
+        }
+
+        return high;
+    }
+
+    private TransactionResult RunWith(Transaction tx, ITxTracer tracer, Address? beneficiary = null)
+    {
+        Block block = Build.A.Block.WithNumber(1).WithBaseFeePerGas(0).WithBeneficiary(beneficiary ?? Beneficiary).WithTransactions(tx).WithGasLimit(30_000_000).TestObject;
+        _transactionProcessor.SetBlockExecutionContext(new BlockExecutionContext(block.Header, Spec));
+        return _transactionProcessor.Process(tx, tracer, ExecutionOptions.FrameValidationPrefixOnly);
+    }
+
+    /// <summary>Forwards to a <see cref="FrameTxValidationTracer"/> and records every account whose code reached an opcode.</summary>
+    private sealed class CodeRunRecorder(FrameTxValidationTracer inner) : TxTracer, ITxTracer, IFrameTxPrefixTracer, IFrameTxReceiptTracer, IInstructionTracingFilter
+    {
+        public FrameTxValidationTracer Inner => inner;
+        public HashSet<Address> CodeRunBy { get; } = [];
+        public override bool IsTracingInstructions => true;
+        public override bool IsTracingOpLevelStorage => true;
+        public override bool IsTracingStack => true;
+        public override bool IsTracingReceipt => true;
+        public override bool IsTracingActions => true;
+        bool ITxTracer.IsCancelable => true;
+        bool ITxTracer.IsCancelled => ((ITxTracer)inner).IsCancelled;
+        public UInt256 InstructionMask => UInt256.MaxValue;
+        public ulong MaxVerifyGas => inner.MaxVerifyGas;
+
+        public override void StartOperation(int pc, Instruction opcode, ulong gas, in ExecutionEnvironment env)
+        {
+            CodeRunBy.Add(env.ExecutingAccount);
+            inner.StartOperation(pc, opcode, gas, env);
+        }
+
+        public override void SetOperationStack(TraceStack stack) => inner.SetOperationStack(stack);
+        public override void LoadOperationStorage(Address address, UInt256 storageIndex, ReadOnlySpan<byte> value) => inner.LoadOperationStorage(address, storageIndex, value);
+        public override void SetOperationStorage(Address address, UInt256 storageIndex, ReadOnlySpan<byte> newValue, ReadOnlySpan<byte> currentValue) =>
+            inner.SetOperationStorage(address, storageIndex, newValue, currentValue);
+        public override void ReportAction(ulong gas, UInt256 value, Address from, Address to, ReadOnlyMemory<byte> input, ExecutionType callType, bool isPrecompileCall = false) =>
+            inner.ReportAction(gas, value, from, to, input, callType, isPrecompileCall);
+        public override void ReportActionEnd(ulong gas, ReadOnlyMemory<byte> output) => inner.ReportActionEnd(gas, output);
+        public override void ReportActionEnd(ulong gas, Address deploymentAddress, ReadOnlyMemory<byte> deployedCode) => inner.ReportActionEnd(gas, deploymentAddress, deployedCode);
+        public override void ReportActionError(EvmExceptionType evmExceptionType) => inner.ReportActionError(evmExceptionType);
+        public override void ReportActionRevert(ulong gas, ReadOnlyMemory<byte> output) => inner.ReportActionRevert(gas, output);
+        public override void ReportPrecompileAccountRead(Address address) => inner.ReportPrecompileAccountRead(address);
+        void IFrameTxPrefixTracer.StartPrefixFrame(TxFrame frame, bool isDeployFrame, Address target) => ((IFrameTxPrefixTracer)inner).StartPrefixFrame(frame, isDeployFrame, target);
+        void IFrameTxReceiptTracer.ReportFrameTxReceipt(Address payer, TxFrameReceipt[] frameReceipts) => ((IFrameTxReceiptTracer)inner).ReportFrameTxReceipt(payer, frameReceipts);
+    }
+
+    [Test]
+    public void ReportActionRevert_InAFrameThatMakesAKeystoreCall_IsAHaltOnlyForAPrecompile([Values] bool precompile)
+    {
+        UseKeystoreSpec();
+        SetUpKeyedAccount(Sender);
+        FrameTxValidationTracer tracer = new(Sender, Eip8141Constants.ExpiryVerifierAddress, _stateProvider, Spec);
+        TxFrame verify = new(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: 200_000, UInt256.Zero, default);
+        ((IFrameTxPrefixTracer)tracer).StartPrefixFrame(verify, isDeployFrame: false, Sender);
+        tracer.ReportAction(100_000, UInt256.Zero, Sender, Eip8141Constants.KeystoreAddress, default, ExecutionType.STATICCALL);
+        tracer.ReportActionEnd(100, default);
+
+        tracer.ReportAction(100_000, UInt256.Zero, Sender, precompile ? IdentityPrecompile : Callee, default, ExecutionType.STATICCALL, isPrecompileCall: precompile);
+        tracer.ReportActionRevert(100, default);
+
+        Assert.That(tracer.Violated, Is.EqualTo(precompile), tracer.ViolationReason);
     }
 
     [Test]

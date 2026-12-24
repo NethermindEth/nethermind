@@ -116,6 +116,9 @@ public static class Eip8141Constants
     /// <summary>The hash of the canonical runtime code of the Keystore that the public pool requires at <see cref="KeystoreAddress"/>.</summary>
     public static readonly ValueHash256 KeystoreCodeHash = new("0x740a74c6730ccb265a70521e26a613799691b73996c0b8bb48b0c49de998e2a2");
 
+    /// <summary><c>MAX_KEYSTORE_CALLEES</c>: the most distinct accounts other than precompiles that the Keystore calls of one frame may call.</summary>
+    public const int MaxKeystoreCallees = 8;
+
     /// <summary><c>DEFAULT_ACCOUNT</c>: the codeless target of ECDSA-disabled delegations to the default code.</summary>
     public static readonly Address DefaultAccountAddress = new("0x0000000000000000000000000000000000008141");
 

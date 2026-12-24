@@ -7413,6 +7413,38 @@ namespace Nethermind.TxPool.Test
             Assert.That(_txPool.GetPendingTransactionsCount(), Is.Zero);
         }
 
+        [TestCase(true, true, true)]
+        [TestCase(false, true, true)]
+        [TestCase(true, false, false)]
+        [TestCase(false, false, false)]
+        public async Task Keystore_change_revalidates_a_transaction_whose_last_simulation_made_a_keystore_call(bool atAdmission, bool afterResimulation, bool evicted)
+        {
+            IFrameTxPrefixSimulator simulator = CreatePoolWithSimulator(FrameTxSimulationResult.Accept(TestItem.AddressD, madeKeystoreCall: atAdmission));
+            EnsureSenderBalance(TestItem.PrivateKeyA.Address, UInt256.MaxValue);
+            EnsureSenderBalance(TestItem.AddressD, UInt256.MaxValue);
+            Assert.That(_txPool.SubmitTx(SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD), TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+
+            SimulatesAs(simulator, FrameTxSimulationResult.Accept(TestItem.AddressD, madeKeystoreCall: afterResimulation));
+            Block senderChanged = Build.A.Block.WithNumber(1).TestObject;
+            senderChanged.AccountChanges = new ArrayPoolList<AddressAsKey>(1) { TestItem.PrivateKeyA.Address };
+            await RaiseBlockAddedToMainAndWaitForNewHead(senderChanged);
+
+            SimulatesAs(simulator, FrameTxSimulationResult.Reject("keystore row removed"));
+            Block rowRemoved = Build.A.Block.WithNumber(2).WithParent(senderChanged).TestObject;
+            rowRemoved.AccountChanges = new ArrayPoolList<AddressAsKey>(1) { Eip8141Constants.KeystoreAddress };
+            await RaiseBlockAddedToMainAndWaitForNewHead(rowRemoved);
+
+            Assert.That(_txPool.GetPendingTransactionsCount(), Is.EqualTo(evicted ? 0 : 1));
+            if (!evicted) return;
+
+            simulator.ClearReceivedCalls();
+            Block nextRowRemoved = Build.A.Block.WithNumber(3).WithParent(rowRemoved).TestObject;
+            nextRowRemoved.AccountChanges = new ArrayPoolList<AddressAsKey>(1) { Eip8141Constants.KeystoreAddress };
+            await RaiseBlockAddedToMainAndWaitForNewHead(nextRowRemoved);
+
+            simulator.DidNotReceiveWithAnyArgs().Simulate(default!, default, default, default, default);
+        }
+
         [Test]
         public async Task Reorg_revalidates_frame_transactions_its_change_list_does_not_mention()
         {

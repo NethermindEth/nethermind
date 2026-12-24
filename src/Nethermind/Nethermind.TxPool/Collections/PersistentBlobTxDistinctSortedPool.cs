@@ -992,6 +992,7 @@ public class PersistentBlobTxDistinctSortedPool : BlobTxDistinctSortedPool, IDis
     {
         fullBlobTx.PayerAddress = lightTx.PayerAddress;
         fullBlobTx.PayerExposure = lightTx.PayerExposure;
+        fullBlobTx.MadeKeystoreCall = lightTx.MadeKeystoreCall;
     }
 
     protected override bool Remove(ValueHash256 hash, out MempoolTransaction? tx)

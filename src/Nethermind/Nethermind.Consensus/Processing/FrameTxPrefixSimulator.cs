@@ -163,7 +163,7 @@ public sealed class FrameTxPrefixSimulator(
                 return FrameTxSimulationResult.Reject(result.TransactionExecuted ? "validation prefix set no payer" : result.ErrorDescription);
             }
 
-            return FrameTxSimulationResult.Accept(tracer.Payer, tracer.CodeDependencies);
+            return FrameTxSimulationResult.Accept(tracer.Payer, tracer.CodeDependencies, tracer.MadeKeystoreCall);
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested && tracer is { Violated: true })
         {

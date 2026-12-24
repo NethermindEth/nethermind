@@ -777,10 +777,10 @@ namespace Nethermind.TxPool
             // A delegated sender runs the delegate's code, so that account is a dependency too; the sender's
             // own code hash only pins the designation.
             Address? delegated = resolveDelegation ? DelegationTargetOf(tx.SenderAddress!) : null;
-            bool readsKeystore = resolveDelegation
+            bool readsKeystore = tx.MadeKeystoreCall || (resolveDelegation
                 && (UsesKeystore(tx.SenderAddress!)
                     || (hasDistinctPayer && UsesKeystore(payer!))
-                    || (hasDistinctPaymaster && UsesKeystore(paymaster!)));
+                    || (hasDistinctPaymaster && UsesKeystore(paymaster!))));
             FrameTxCodeDependency[] codeDependencies = _codeDependencies.Get(tx.Hash!.ValueHash256);
             AddressAsKey[] accounts = new AddressAsKey[1 + (hasDistinctPayer ? 1 : 0) + (hasDistinctPaymaster ? 1 : 0) + (delegated is not null ? 1 : 0) + (readsKeystore ? 1 : 0) + codeDependencies.Length];
             int next = 0;
@@ -1796,6 +1796,7 @@ namespace Nethermind.TxPool
                         return simulated.Indeterminate;
                     }
                     payer = simulated.Payer;
+                    mempoolTx.MadeKeystoreCall = simulated.MadeKeystoreCall;
                     // The prefix may now rely on different accounts whose code can change, re-judged against the cap.
                     if (!_codeDependencies.TryUpdate(tx.Hash!.ValueHash256, simulated.CodeDependencies, _txPoolConfig.FrameTxMaxPendingPerDelegatingCode, out bool added)) return false;
                     // An eviction that landed before the entry was added has already released, so release again.

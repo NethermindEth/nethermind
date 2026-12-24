@@ -18,6 +18,7 @@ public static class Eip8141DefaultCode
     private const uint AuthenticateSelector = 0x1b78af85;
     private const uint AuthenticateTransactionSelector = 0xf3971b05;
     private const uint SignerCountSelector = 0x46f6dce2;
+    private const uint SignerSelector = 0x3e8df244;
     private const int Word = ValueHash256.MemorySize;
     private const int SelectorLength = sizeof(uint);
     private const int AuthenticateTransactionHeadLength = SelectorLength + 3 * Word;
@@ -34,6 +35,14 @@ public static class Eip8141DefaultCode
 
     /// <summary>The input length of <c>authenticate(address,bytes32,bytes)</c> for an <c>auth</c> of <paramref name="authLength"/>.</summary>
     public static int AuthenticateInputLength(int authLength) => AuthenticateHeadLength + PaddedLength(authLength);
+
+    /// <summary>Whether <paramref name="input"/> asks the Keystore about <paramref name="account"/> through one of its views: the selector of
+    /// <c>authenticate</c>, <c>authenticateTransaction</c>, <c>signer</c> or <c>signerCount</c>, then <paramref name="account"/> left-padded to 32 bytes.</summary>
+    public static bool IsKeystoreViewCall(ReadOnlySpan<byte> input, Address account) =>
+        input.Length >= SelectorLength + Word
+        && BinaryPrimitives.ReadUInt32BigEndian(input) is AuthenticateSelector or AuthenticateTransactionSelector or SignerSelector or SignerCountSelector
+        && input.Slice(SelectorLength, Word - Address.Size).IndexOfAnyExcept((byte)0) < 0
+        && input.Slice(SelectorLength + Word - Address.Size, Address.Size).SequenceEqual(account.Bytes);
 
     private static int PaddedLength(int length) => (length + Word - 1) / Word * Word;
 

@@ -60,6 +60,7 @@ public enum FrameTxSimulationOutcome
 /// <param name="nodeBound">Whether that bound was one this node imposed on itself.</param>
 /// <param name="yielded">Whether the simulation stood aside for work this node was doing at that moment.</param>
 /// <param name="codeDependencies">Accounts whose code an accepted prefix relied on and could change: EIP-8298 targets and EIP-8151 ecRecover signers.</param>
+/// <param name="madeKeystoreCall">Whether an accepted prefix made a Keystore call, so that it relies on the storage of <c>KEYSTORE</c>.</param>
 public readonly struct FrameTxSimulationResult(
     FrameTxSimulationOutcome outcome,
     Address? payer,
@@ -67,7 +68,8 @@ public readonly struct FrameTxSimulationResult(
     bool indeterminate = false,
     bool nodeBound = false,
     bool yielded = false,
-    IReadOnlyList<FrameTxCodeDependency>? codeDependencies = null)
+    IReadOnlyList<FrameTxCodeDependency>? codeDependencies = null,
+    bool madeKeystoreCall = false)
 {
     /// <summary>How far the simulation got.</summary>
     public FrameTxSimulationOutcome Outcome { get; } = outcome;
@@ -103,9 +105,12 @@ public readonly struct FrameTxSimulationResult(
     /// or CALLCODE, and accounts EIP-8151 ecRecover returned.</summary>
     public IReadOnlyList<FrameTxCodeDependency> CodeDependencies { get; } = codeDependencies ?? [];
 
+    /// <summary>Whether an accepted prefix made a Keystore call, so that the pool revalidates it when the storage of <c>KEYSTORE</c> changes.</summary>
+    public bool MadeKeystoreCall { get; } = madeKeystoreCall;
+
     /// <summary>The prefix ran to <paramref name="payer"/>.</summary>
-    public static FrameTxSimulationResult Accept(Address payer, IReadOnlyList<FrameTxCodeDependency>? codeDependencies = null) =>
-        new(FrameTxSimulationOutcome.Accepted, payer, null, codeDependencies: codeDependencies);
+    public static FrameTxSimulationResult Accept(Address payer, IReadOnlyList<FrameTxCodeDependency>? codeDependencies = null, bool madeKeystoreCall = false) =>
+        new(FrameTxSimulationOutcome.Accepted, payer, null, codeDependencies: codeDependencies, madeKeystoreCall: madeKeystoreCall);
 
     /// <summary>The prefix itself is invalid, so the transaction can be dropped.</summary>
     public static FrameTxSimulationResult Reject(string reason) => new(FrameTxSimulationOutcome.Rejected, null, reason);
