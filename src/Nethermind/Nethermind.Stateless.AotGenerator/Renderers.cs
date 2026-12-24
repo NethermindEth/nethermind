@@ -119,7 +119,17 @@ internal static class Renderers
     /// <summary>The bytes of the known codes, one after another in table order, for known-codes.S to include.</summary>
     public static byte[] KnownCodeBytes(IReadOnlyList<ProfiledCode> codes, out string summary)
     {
-        byte[] bytes = Known(codes).SelectMany(c => c.Code).ToArray();
+        ProfiledCode[] known = Known(codes);
+        int length = 0;
+        foreach (ProfiledCode code in known) length += code.Code.Length;
+        byte[] bytes = new byte[length];
+        int offset = 0;
+        foreach (ProfiledCode code in known)
+        {
+            code.Code.CopyTo(bytes, offset);
+            offset += code.Code.Length;
+        }
+
         summary = $"{bytes.Length} bytes of known codes";
         return bytes;
     }
@@ -145,14 +155,16 @@ internal static class Renderers
             """);
         int offset = 0;
         List<int> offsets = [];
+        List<byte> hashes = [];
         foreach (ProfiledCode code in known)
         {
             offsets.Add(offset);
             offset += code.Code.Length;
+            hashes.AddRange(code.Hash);
         }
 
         offsets.Add(offset);
-        sb.AppendLine($"    internal static ReadOnlySpan<byte> Hashes => [{string.Join(",", known.SelectMany(c => c.Hash))}];");
+        sb.AppendLine($"    internal static ReadOnlySpan<byte> Hashes => [{string.Join(",", hashes)}];");
         sb.AppendLine($"    /// <summary>Where each code starts in <see cref=\"Codes\"/>, with one entry past the last.</summary>");
         sb.AppendLine($"    internal static ReadOnlySpan<int> Offsets => [{string.Join(",", offsets)}];");
         sb.AppendLine($"    internal static ReadOnlySpan<byte> Codes => new(nethermind_known_codes(), {offset});");

@@ -45,4 +45,18 @@ public static class ZiskFrame
 
         return frame;
     }
+
+    /// <summary>The data <paramref name="frame"/> holds.</summary>
+    /// <exception cref="InvalidDataException">The frame is shorter than its header, or than the length it declares.</exception>
+    public static ReadOnlySpan<byte> Unwrap(ReadOnlySpan<byte> frame)
+    {
+        if (frame.Length < HeaderLength)
+            throw new InvalidDataException($"the {frame.Length}-byte frame is shorter than its header");
+
+        ulong length = BinaryPrimitives.ReadUInt64LittleEndian(frame);
+        if (length > (ulong)(frame.Length - HeaderLength))
+            throw new InvalidDataException($"the framed length {length} exceeds the {frame.Length}-byte frame");
+
+        return frame.Slice(HeaderLength, (int)length);
+    }
 }

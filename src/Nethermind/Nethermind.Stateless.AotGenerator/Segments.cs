@@ -29,7 +29,19 @@ internal sealed record Segment(int Start, Op[] Ops, int Next, SegmentEnd End, bo
     public Segment(int start, Op[] ops, int next, SegmentEnd end) : this(start, ops, next, end, new bool[ops.Length]) { }
 
     /// <summary>The conditional jumps inside the path, each of which may leave it.</summary>
-    public int Branches => Ops.Take(Ops.Length - (End is SegmentEnd.JumpI ? 1 : 0)).Count(o => o.Opcode == Opcodes.JumpI);
+    public int Branches
+    {
+        get
+        {
+            int branches = 0;
+            for (int i = 0, end = Ops.Length - (End is SegmentEnd.JumpI ? 1 : 0); i < end; i++)
+            {
+                if (Ops[i].Opcode == Opcodes.JumpI) branches++;
+            }
+
+            return branches;
+        }
+    }
 }
 
 /// <summary>A code parsed for tracing: its instructions, where each starts and its jump destinations.</summary>
@@ -226,7 +238,16 @@ internal static class Segments
         return ops.ToArray();
     }
 
-    public static HashSet<int> JumpDestinations(Op[] ops) => ops.Where(o => o.Opcode == Opcodes.JumpDest).Select(o => o.Pc).ToHashSet();
+    public static HashSet<int> JumpDestinations(Op[] ops)
+    {
+        HashSet<int> destinations = [];
+        foreach (Op op in ops)
+        {
+            if (op.Opcode == Opcodes.JumpDest) destinations.Add(op.Pc);
+        }
+
+        return destinations;
+    }
 
     /// <summary>Where traces may start: where dispatch enters each run of <see cref="Split"/>.</summary>
     /// <remarks>The interpreter's jumps charge the JUMPDEST they land on and dispatch the instruction after it, so a

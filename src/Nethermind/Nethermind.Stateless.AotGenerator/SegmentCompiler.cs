@@ -42,8 +42,17 @@ internal sealed partial class SegmentCompiler
     }
 
     /// <summary>Whether the segment holds an opcode a fork introduced after Frontier: PUSH0 or a shift.</summary>
-    public static (bool Push0, bool Shifts) Forks(Segment segment) =>
-        (segment.Ops.Any(o => o.Opcode == Opcodes.Push0), segment.Ops.Any(o => o.Opcode is Opcodes.Shl or Opcodes.Shr));
+    public static (bool Push0, bool Shifts) Forks(Segment segment)
+    {
+        bool push0 = false, shifts = false;
+        foreach (Op op in segment.Ops)
+        {
+            push0 |= op.Opcode == Opcodes.Push0;
+            shifts |= op.Opcode is Opcodes.Shl or Opcodes.Shr;
+        }
+
+        return (push0, shifts);
+    }
 
     public static string Compile(Segment segment, CodeMap map) => new SegmentCompiler(segment, map).Render();
 
@@ -328,7 +337,11 @@ internal sealed partial class SegmentCompiler
                 return;
             }
 
-            Push(Var(LimbsOf(a).Select(x => $"~{x}").ToArray()));
+            // A new array: a duplicated word shares the limbs of its source.
+            string[] limbs = LimbsOf(a);
+            string[] inverted = new string[limbs.Length];
+            for (int i = 0; i < limbs.Length; i++) inverted[i] = $"~{limbs[i]}";
+            Push(Var(inverted));
         }
         else if (o is Opcodes.Shl or Opcodes.Shr)
         {

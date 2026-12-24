@@ -62,6 +62,46 @@ public partial class GuestDispatchDifferentialTests
         }
     }
 
+    /// <summary>
+    /// A compiled jump to a stack word jumps itself only where the code's bitmap already holds the destination, and
+    /// leaves the rest to the interpreter: <see cref="Compiled_segment_matches_the_interpreter"/> runs each program on
+    /// a fresh code, whose bitmap is empty, so this runs the jump onto a destination analyzed before.
+    /// </summary>
+    [Test]
+    public void Compiled_jump_onto_an_analyzed_destination_matches_the_interpreter()
+    {
+        if (AotSegments.CodeHashes.IsEmpty)
+            Assert.Ignore("Built without a guest profile");
+
+        CompiledSegmentPrograms.Program program = CompiledSegmentPrograms.All.Single(static p => p.Name == "jump to a stack word");
+        const int destination = 4;
+        nint entry = CompiledSegmentAt(program.Code, program.Hash, ReleaseSpec);
+        Assert.That(entry, Is.Not.EqualTo((nint)0), "The profile has no segment for this program");
+
+        int landed = 0;
+        for (int head = 1; head <= 64; head++)
+        {
+            // Only a seeded word of zero on top puts the jump on the JUMPDEST; any other faults.
+            if (IsFault(Run(CompiledSegmentMaxGas, CompiledSegmentInput, head, new CodeInfo(program.Code), Table.Traced).Exception)) continue;
+            landed++;
+            for (ulong gas = 0; gas <= CompiledSegmentMaxGas; gas++)
+            {
+                Outcome compiled = Run(gas, CompiledSegmentInput, head, Analyzed(program.Code, destination), Table.Untraced, entry: entry);
+                Outcome reference = Run(gas, CompiledSegmentInput, head, Analyzed(program.Code, destination), Table.Traced);
+                Assert.That(Matches(compiled, reference), Is.True, $"head {head}, gas {gas}\n{compiled}\n{reference}");
+            }
+        }
+
+        Assert.That(landed, Is.Positive, "No seeded stack puts the jump on its destination");
+
+        static CodeInfo Analyzed(byte[] code, int destination)
+        {
+            CodeInfo info = new(code);
+            Assert.That(info.AnalyzeJump(destination, info.IncrementalJumpBitmap, info.CodeSpan), Is.True);
+            return info;
+        }
+    }
+
     [Test]
     public void Compiled_segments_need_the_forks_of_their_opcodes()
     {

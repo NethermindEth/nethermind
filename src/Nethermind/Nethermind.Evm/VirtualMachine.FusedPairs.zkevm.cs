@@ -940,7 +940,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     }
 
                     if (CachesHandlers && !TVerified.IsActive)
-                        CacheVerified(handlers, ref ip, ref state, Entry(&ExecutePush1Jump<TConditional, OnFlag>));
+                        CacheVerified(handlers, ref ip, ref state, Entry(&ExecutePush1Jump<TConditional, OffFlag>), Entry(&ExecutePush1Jump<TConditional, OnFlag>));
 
                     if (TConditional.IsActive)
                     {

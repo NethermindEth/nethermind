@@ -32,8 +32,19 @@ internal static class Selector
         public int Length;
         public double Saved;
         public long Rows;
-        public double[] Flows = [];
+
+        /// <summary>Per instruction of the first <see cref="Length"/>: the runs still on the trace there.</summary>
+        public double[] Flows { get; } = new double[trace.Ops.Length];
+
+        /// <summary>Per instruction of the first <see cref="Length"/>: the dispatches the trace saves there.</summary>
+        public double[] Gains { get; } = new double[trace.Ops.Length];
     }
+
+    /// <summary>What the chosen traces of one code leave to choose from.</summary>
+    /// <param name="Entries">By trace start: the runs that still enter it by dispatch.</param>
+    /// <param name="Skipped">By position: the runs that no longer dispatch there, as a chosen trace runs through it.</param>
+    /// <param name="Chosen">The starts of the chosen traces.</param>
+    private sealed record Left(Dictionary<int, double> Entries, Dictionary<int, double> Skipped, HashSet<int> Chosen);
 
     public static int Run(string statsPath, string output, int maxTraces, long maxKnownBytes, int minBlocks, long maxRows)
     {
@@ -46,22 +57,24 @@ internal static class Selector
 
         // Traces: from every start where dispatch enters a code, the path the profile ran most, until few runs are left on it.
         List<(ValueHash256 Hash, CodeStats Stats, CodeMap Map)> codes = [];
-        List<Dictionary<int, double>> residual = [];
+        List<Left> left = [];
         List<Candidate> candidates = [];
         long allDispatches = 0;
         foreach ((ValueHash256 hash, CodeStats code) in stats.Codes)
         {
-            if (code.Counts is not { } counts || code.ExecutedBlocks < minBlocks) continue;
-            allDispatches += counts.Sum();
+            if (code.Counts is not { } counts) continue;
+            // Every code counts towards the whole, the ones too rare to trace too.
+            allDispatches += ProfileStats.Total(counts);
+            if (code.ExecutedBlocks < minBlocks) continue;
             CodeMap map = new(code.Code);
             int index = codes.Count;
             codes.Add((hash, code, map));
-            Dictionary<int, double> entries = [];
-            residual.Add(entries);
+            Left open = new([], [], []);
+            left.Add(open);
             foreach (int start in Segments.TraceStarts(code.Code))
             {
-                if (counts[start] < MinEntries || entries.ContainsKey(start)) continue;
-                entries[start] = counts[start];
+                if (counts[start] < MinEntries || open.Entries.ContainsKey(start)) continue;
+                open.Entries[start] = counts[start];
                 Segment trace = Segments.Trace(map, start, Segments.MaxTraceOps, pc => Hotter(map, counts, pc));
                 if (trace.Ops.Length >= 2) candidates.Add(new Candidate(index, start, trace));
             }
@@ -70,7 +83,7 @@ internal static class Selector
         PriorityQueue<Candidate, double> queue = new();
         foreach (Candidate candidate in candidates)
         {
-            Evaluate(candidate, codes[candidate.Code].Stats.Counts!, codes[candidate.Code].Map, residual[candidate.Code]);
+            Evaluate(candidate, codes[candidate.Code].Stats.Counts!, codes[candidate.Code].Map, left[candidate.Code]);
             queue.Enqueue(candidate, -Score(candidate));
         }
 
@@ -82,8 +95,8 @@ internal static class Selector
         {
             long[] counts = codes[best.Code].Stats.Counts!;
             CodeMap map = codes[best.Code].Map;
-            Dictionary<int, double> entries = residual[best.Code];
-            Evaluate(best, counts, map, entries);
+            Left open = left[best.Code];
+            Evaluate(best, counts, map, open);
             if (best.Length < 2 || best.Saved <= 0) continue;
 
             // What earlier choices took from this one makes it worth less: put it back if it no longer leads.
@@ -106,33 +119,47 @@ internal static class Selector
                 Op op = trace.Ops[i];
                 bool last = i == trace.Ops.Length - 1;
                 if (op.Opcode == Opcodes.JumpI && !(last && trace.End == SegmentEnd.JumpI)) branches.Add(trace.Follow[i]);
+                if (i == 0) continue;
 
-                // Runs that stay on this trace no longer enter the starts it passes.
-                if (i > 0 && entries.TryGetValue(op.Pc, out double left)) entries[op.Pc] = Math.Max(0, left - best.Flows[i]);
+                // Runs that stay on this trace no longer enter the starts it passes, nor dispatch where it runs.
+                if (open.Entries.TryGetValue(op.Pc, out double entering)) open.Entries[op.Pc] = Math.Max(0, entering - best.Flows[i]);
+                open.Skipped[op.Pc] = open.Skipped.GetValueOrDefault(op.Pc) + best.Gains[i];
             }
 
+            open.Chosen.Add(best.Start);
             ValueHash256 hash = codes[best.Code].Hash;
             if (!chosen.TryGetValue(hash, out List<TraceSpec>? list)) chosen[hash] = list = [];
             list.Add(new TraceSpec(best.Start, best.Length, branches.ToArray()));
         }
 
         // Known codes: the most permutations saved per byte the guest holds.
+        List<(ValueHash256 Hash, int Length, double Worth)> knowable = [];
+        foreach ((ValueHash256 hash, CodeStats code) in stats.Codes)
+        {
+            if (code.WitnessBlocks < minBlocks || code.Code.Length < MinKnownCodeLength) continue;
+            knowable.Add((hash, code.Code.Length, (double)code.WitnessBlocks * (code.Code.Length / KeccakRate + 1) / code.Code.Length));
+        }
+
+        knowable.Sort(static (a, b) => b.Worth != a.Worth ? b.Worth.CompareTo(a.Worth) : a.Hash.CompareTo(b.Hash));
         HashSet<ValueHash256> known = [];
         long knownBytes = 0;
-        foreach ((ValueHash256 hash, CodeStats code) in stats.Codes
-            .Where(c => c.Value.WitnessBlocks >= minBlocks && c.Value.Code.Length >= MinKnownCodeLength)
-            .OrderByDescending(c => (double)c.Value.WitnessBlocks * (c.Value.Code.Length / KeccakRate + 1) / c.Value.Code.Length))
+        foreach ((ValueHash256 hash, int length, _) in knowable)
         {
-            if (knownBytes + code.Code.Length > maxKnownBytes) continue;
+            if (knownBytes + length > maxKnownBytes) continue;
             known.Add(hash);
-            knownBytes += code.Code.Length;
+            knownBytes += length;
         }
 
         List<ProfiledCode> profile = [];
-        foreach (ValueHash256 hash in chosen.Keys.Union(known))
+        foreach ((ValueHash256 hash, List<TraceSpec> list) in chosen)
         {
-            TraceSpec[] specs = chosen.TryGetValue(hash, out List<TraceSpec>? list) ? list.OrderBy(t => t.Start).ToArray() : [];
-            profile.Add(new ProfiledCode(hash.ToByteArray(), stats.Codes[hash].Code, known.Contains(hash), specs));
+            list.Sort(static (a, b) => a.Start.CompareTo(b.Start));
+            profile.Add(new ProfiledCode(hash.ToByteArray(), stats.Codes[hash].Code, known.Contains(hash), list.ToArray()));
+        }
+
+        foreach (ValueHash256 hash in known)
+        {
+            if (!chosen.ContainsKey(hash)) profile.Add(new ProfiledCode(hash.ToByteArray(), stats.Codes[hash].Code, true, []));
         }
 
         Stateless.AotGenerator.GuestProfile.Write(output, profile);
@@ -156,24 +183,36 @@ internal static class Selector
         return runs - fell >= fell;
     }
 
-    /// <summary>Sets how far the trace is worth taking and what it saves, from the runs still entering its start.</summary>
-    private static void Evaluate(Candidate c, long[] counts, CodeMap map, Dictionary<int, double> entries)
+    /// <summary>Sets how far the trace is worth taking and what it saves, from the runs still entering its start and
+    /// what the traces chosen before it already save.</summary>
+    /// <remarks>
+    /// <para>
+    /// The trace ends before the start of a trace chosen earlier: the runs it carries there enter that trace by dispatch,
+    /// so what that trace saves stays as counted, and its instructions are not compiled again. Running on through it would
+    /// take those runs off it, and the trace would have to save again all that the other one saved for them.
+    /// </para>
+    /// <para>
+    /// A position counts only the runs that still dispatch there, as a trace chosen earlier that runs through it saved
+    /// the rest. The trace also ends after its last instruction that saves anything, as the ones past it would take rows
+    /// for nothing.
+    /// </para>
+    /// </remarks>
+    private static void Evaluate(Candidate c, long[] counts, CodeMap map, Left open)
     {
         Segment trace = c.Trace;
-        double flow = entries.TryGetValue(c.Start, out double e) ? e : 0;
+        double flow = open.Entries.TryGetValue(c.Start, out double e) ? e : 0;
         double entering = flow;
-        double[] flows = new double[trace.Ops.Length];
-        int length = 0;
-        int exits = 0;
+        int length = 0, exits = 0, usedExits = 0;
         double saved = 0;
         for (int i = 0; i < trace.Ops.Length; i++)
         {
             Op op = trace.Ops[i];
+            if (i > 0 && open.Chosen.Contains(op.Pc)) break;
             flow = Math.Min(flow, counts[op.Pc]);
             if (flow < MinFlow * entering || flow <= 0) break;
-            flows[i] = flow;
-            length = i + 1;
-            if (i > 0) saved += flow;
+            c.Flows[i] = flow;
+            double gain = i == 0 ? 0 : Math.Min(flow, Math.Max(0, counts[op.Pc] - open.Skipped.GetValueOrDefault(op.Pc)));
+            c.Gains[i] = gain;
             bool last = i == trace.Ops.Length - 1;
             if (op.Opcode is Opcodes.MLoad or Opcodes.MStore or Opcodes.CallDataLoad) exits++;
             if (op.Opcode == Opcodes.JumpI && !(last && trace.End == SegmentEnd.JumpI))
@@ -186,11 +225,17 @@ internal static class Selector
                 double share = runs == 0 ? 0 : (trace.Follow[i] ? runs - fell : fell) / (double)runs;
                 flow *= share;
             }
+
+            if (i == 0 || gain > 0)
+            {
+                saved += gain;
+                length = i + 1;
+                usedExits = exits;
+            }
         }
 
         c.Length = length;
-        c.Flows = flows;
         c.Saved = saved;
-        c.Rows = Rows(length, exits);
+        c.Rows = Rows(length, usedExits);
     }
 }

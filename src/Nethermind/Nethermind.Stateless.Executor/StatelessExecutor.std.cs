@@ -40,10 +40,11 @@ public static partial class StatelessExecutor
             return false;
 
         ISpecProvider specProvider = payload.SpecProvider;
-        if (!TryRecoverSenders(block.Transactions, payload.EncodedTransactions, specProvider, specProvider.GetSpec(block.Header)))
+        IReleaseSpec spec = specProvider.GetSpec(block.Header);
+        if (!SupportsExecution(specProvider, spec) || !TryRecoverSenders(block.Transactions, payload.EncodedTransactions, specProvider, spec))
             return false;
 
         using Witness witness = payload.Witness.ToWitness();
-        return Execute(block, witness, specProvider, validateHashes: false, blockTracer);
+        return Execute(block, witness, specProvider, spec, validateHashes: false, blockTracer);
     }
 }

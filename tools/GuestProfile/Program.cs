@@ -33,8 +33,8 @@ collect.SetAction(async (parseResult, cancellationToken) => await Collector.Run(
 
 Option<string> outputOption = new("--output", "-o") { Description = "The guest profile to write.", HelpName = "path", Required = true };
 Option<int> segmentsOption = new("--segments") { Description = "The most traces to compile.", DefaultValueFactory = _ => 100000 };
-Option<long> rowsOption = new("--rows") { Description = "The most ROM rows the compiled traces may take, as the selector estimates them.", DefaultValueFactory = _ => 2_720_000 };
-Option<long> knownBytesOption = new("--known-bytes") { Description = "The most code bytes to know.", DefaultValueFactory = _ => 25_000_000 };
+Option<long> rowsOption = new("--rows") { Description = "The most ROM rows the compiled traces may take, as the selector estimates them.", DefaultValueFactory = _ => 2_350_000 };
+Option<long> knownBytesOption = new("--known-bytes") { Description = "The most code bytes to know.", DefaultValueFactory = _ => 21_500_000 };
 Option<int> minBlocksOption = new("--min-blocks") { Description = "Take only codes that at least this many blocks ran or carried.", DefaultValueFactory = _ => 2 };
 
 Command select = new("select", "Choose the segments to compile and the codes to know, and write the guest profile.")

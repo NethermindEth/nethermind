@@ -13,15 +13,28 @@ namespace Nethermind.GuestProfile;
 /// <summary>Counts how many times each instruction of each code runs in a block.</summary>
 internal sealed class PcCensus : TxTracer, IBlockTracer
 {
-    private readonly Dictionary<CodeInfo, long[]> _counts = [];
+    /// <remarks>By instance: the default comparer hashes the code on every lookup, and <see cref="AddTo"/> merges the
+    /// instances of one code anyway.</remarks>
+    private readonly Dictionary<CodeInfo, long[]> _counts = [with(ReferenceEqualityComparer.Instance)];
+
+    private CodeInfo? _lastCode;
+    private long[] _lastCounts = [];
 
     public PcCensus() => IsTracingInstructions = true;
 
     public override void StartOperation(int pc, Instruction opcode, ulong gas, in ExecutionEnvironment env)
     {
         CodeInfo code = env.CodeInfo;
-        if (!_counts.TryGetValue(code, out long[]? counts))
-            _counts[code] = counts = new long[code.CodeSpan.Length];
+        long[] counts = _lastCounts;
+        if (!ReferenceEquals(code, _lastCode))
+        {
+            if (!_counts.TryGetValue(code, out long[]? found))
+                _counts[code] = found = new long[code.CodeSpan.Length];
+            counts = found;
+            _lastCode = code;
+            _lastCounts = counts;
+        }
+
         if ((uint)pc < (uint)counts.Length) counts[pc]++;
     }
 

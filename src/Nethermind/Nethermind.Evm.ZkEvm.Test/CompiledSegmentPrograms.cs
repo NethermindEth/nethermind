@@ -62,13 +62,16 @@ internal static class CompiledSegmentPrograms
             "02e2fa72d8f20e1e6fe519849e4b24aaa28c10b578f04e79b7ab5d356b3999f5"),
 
         // Memory: a store that grows it, loads inside and outside it, a load before any store (left by running the path
-        // again) and after one (left by writing the stack back), and offsets from the stack.
+        // again) and after one (left by writing the stack back), a store over a word the path read before, which running
+        // the path again would read changed, and offsets from the stack.
         new("store growing memory, then loads", "602a6000526000516020516101005100",
             "fc13b9e77ee68eeb3b4602028a5778a588cc0f48769a80a87360bb712dd4b72b"),
         new("store far out, then load", "602a61010052610100516101205100",
             "8bbb80607b7cb7807c7851deccfa6f7919fee87a45687f6c91983a5c9c979bb1"),
         new("load before a store, store, load after", "600051602a60405260205160805100",
             "d051c8a2870dee4042d7f29d94cd459e4da3dc6d075428306fe33cee12bfbe04"),
+        new("store over a word loaded before, then leave", "602a6020526000516001016000526000516101005100",
+            "e37edc502eb35fa233d78aadb926d609b5d500769d0aff2d92b7b4281a6abdce"),
         new("store and load at stack offsets", "808152815100",
             "2078034aad453eb5f3e3d77daad61e54aecafc2e5bb989a28c315e94a30c4edb"),
 
