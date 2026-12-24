@@ -319,10 +319,10 @@ public sealed class BeaconSyncOrchestrator(
     internal sealed record PrepareSlotItem(ulong Slot) : WorkItem;
 
     /// <summary>Asks for the unsigned block of <paramref name="Slot"/> on the head (<see cref="BlockProducer"/>), answered through <paramref name="Produced"/>.</summary>
-    internal sealed record ProduceBlockItem(ulong Slot, BlsSignature RandaoReveal, Hash256 Graffiti, TaskCompletionSource<ProducedBlock> Produced) : WorkItem;
+    private sealed record ProduceBlockItem(ulong Slot, BlsSignature RandaoReveal, Hash256 Graffiti, TaskCompletionSource<ProducedBlock> Produced) : WorkItem;
 
     /// <summary>A block this node published for a validator, with its data column sidecars: all of them in column order, or none for a block without blobs.</summary>
-    internal sealed record LocalBlockItem(SignedBeaconBlock Block, Hash256 Root, DataColumnSidecar[] Columns) : WorkItem;
+    private sealed record LocalBlockItem(SignedBeaconBlock Block, Hash256 Root, DataColumnSidecar[] Columns) : WorkItem;
 
     /// <summary>The sidecar pool holds every sampled column awaited for <paramref name="BlockRoot"/>; queued at most once per watch.</summary>
     internal sealed record ColumnsHeldItem(Hash256 BlockRoot) : WorkItem;
@@ -3129,6 +3129,15 @@ public sealed class BeaconSyncOrchestrator(
             _logger.Info($"Beacon chain: head slot {head.HeadSlot} ({head.HeadRoot}), finalized epoch {head.Finalized.Epoch}, peers {peerManager.PeerCount}/{config.TargetPeerCount}, EL {(!engine.IsAvailable ? "unavailable" : _elInSync ? "in sync" : "syncing")}");
         }
     }
+
+    /// <summary>Queues the building of the unsigned block of <paramref name="slot"/> on the head, answered through <paramref name="produced"/>.</summary>
+    /// <returns><see langword="false"/> when the import worker's queue is full.</returns>
+    public bool TryQueueBlockProduction(ulong slot, BlsSignature randaoReveal, Hash256 graffiti, TaskCompletionSource<ProducedBlock> produced) =>
+        _work.Writer.TryWrite(new ProduceBlockItem(slot, randaoReveal, graffiti, produced));
+
+    /// <summary>Queues the import of a block this node published, with its data column sidecars: all of them in column order, or none for a block without blobs.</summary>
+    public ValueTask QueueLocalBlockAsync(SignedBeaconBlock block, Hash256 root, DataColumnSidecar[] columns, CancellationToken token) =>
+        _work.Writer.WriteAsync(new LocalBlockItem(block, root, columns), token);
 
     /// <inheritdoc/>
     public bool TryQueueBeaconBlock(ForkedSignedBeaconBlock block, GossipVerdict verdict) => _work.Writer.TryWrite(new GossipBlockItem(block, verdict));

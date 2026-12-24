@@ -22,7 +22,7 @@ namespace Nethermind.BeaconChain.Api.Common;
 /// A malformed document throws <see cref="FormatException"/>, or the <see cref="KeyNotFoundException"/> or <see cref="InvalidOperationException"/>
 /// of <see cref="JsonElement"/> for a missing field or one of the wrong JSON kind.
 /// </remarks>
-internal static class BeaconJsonReader
+public static class BeaconJsonReader
 {
     /// <summary>Reads a Fulu <c>SignedBlockContents</c>: the signed Electra block and the blobs and cell proofs of its payload.</summary>
     public static (SignedBeaconBlock Block, byte[][] KzgProofs, byte[][] Blobs) ReadSignedBlockContents(JsonElement json) =>

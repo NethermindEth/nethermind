@@ -52,7 +52,7 @@ public sealed class EngineDriver(ExternalClDetector detector, ILogManager logMan
     /// <summary>How long an import waits for its first local blob recovery attempt before using network columns.</summary>
     internal TimeSpan LocalColumnsTimeout { get; init; } = TimeSpan.FromSeconds(1);
     /// <summary>How long block production waits for <c>engine_getPayloadV5</c>: the 1 s timeout of execution-apis paris.md <c>engine_getPayloadV1</c>.</summary>
-    internal TimeSpan GetPayloadTimeout { get; init; } = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan GetPayloadTimeout = TimeSpan.FromSeconds(1);
     /// <summary>
     /// The block currently being run through the state transition; the orchestrator sets it before
     /// <see cref="StateTransition.StateTransition.Apply"/> so <see cref="NotifyNewPayload"/> can
@@ -224,7 +224,7 @@ public sealed class EngineDriver(ExternalClDetector detector, ILogManager logMan
     /// </remarks>
     /// <returns>The payload id, or <c>null</c> when the execution layer did not answer VALID with one, such as while it is syncing.</returns>
     /// <exception cref="EngineUnavailableException">The call produced no result.</exception>
-    internal async Task<byte[]?> StartPayloadBuild(Hash256 headExecHash, Hash256 safeExecHash, Hash256 finalizedExecHash, PayloadAttributes attributes)
+    public async Task<byte[]?> StartPayloadBuild(Hash256 headExecHash, Hash256 safeExecHash, Hash256 finalizedExecHash, PayloadAttributes attributes)
     {
         ForkchoiceStateV1 state = new(headExecHash, finalizedExecHash, safeExecHash);
         ForkchoiceUpdatedV1Result result = await CallBuildAsync("forkchoiceUpdatedV3", ForkchoiceTimeout, () => detector.InnerEngine.engine_forkchoiceUpdatedV3(state, attributes));
@@ -233,7 +233,7 @@ public sealed class EngineDriver(ExternalClDetector detector, ILogManager logMan
 
     /// <summary>The payload the execution layer built for <paramref name="payloadId"/>, with its blobs bundle and execution requests: <c>engine_getPayloadV5</c>.</summary>
     /// <exception cref="EngineUnavailableException">The call produced no payload, such as for an unknown payload id.</exception>
-    internal async Task<GetPayloadV5Result> GetPayload(byte[] payloadId) =>
+    public async Task<GetPayloadV5Result> GetPayload(byte[] payloadId) =>
         (await CallBuildAsync("getPayloadV5", GetPayloadTimeout, () => detector.InnerEngine.engine_getPayloadV5(payloadId)))!;
 
     /// <summary>Runs one block-production engine call within <paramref name="timeout"/> and records whether it answered.</summary>

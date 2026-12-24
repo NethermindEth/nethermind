@@ -98,7 +98,7 @@ public sealed class AttestationPool(SlotClock slotClock)
     }
 
     /// <summary>The aggregate of every vote held, one for each data root and committee.</summary>
-    internal List<Attestation> GetAggregates()
+    public List<Attestation> GetAggregates()
     {
         List<(ulong Slot, Hash256 DataRoot, ulong CommitteeIndex)> votes;
         lock (_lock)
@@ -117,7 +117,7 @@ public sealed class AttestationPool(SlotClock slotClock)
     }
 
     /// <summary><c>bls.Aggregate</c> of verified signatures, of which there is at least one.</summary>
-    internal static BlsSignature AggregateSignatures(BlsSignature[] signatures)
+    public static BlsSignature AggregateSignatures(BlsSignature[] signatures)
     {
         BlsSigner.Signature aggregated = new();
         aggregated.Decode(signatures[0].Bytes);

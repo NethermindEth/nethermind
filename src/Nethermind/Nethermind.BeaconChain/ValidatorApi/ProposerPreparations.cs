@@ -18,17 +18,17 @@ namespace Nethermind.BeaconChain.ValidatorApi;
 public sealed class ProposerPreparations(SlotClock slotClock)
 {
     /// <summary>The epochs after the one a preparation was made in that it still holds for.</summary>
-    internal const ulong RetainedEpochs = 2;
+    public const ulong RetainedEpochs = 2;
 
     /// <summary>The most validators held at once.</summary>
-    internal const int MaxPreparations = 1 << 16;
+    public const int MaxPreparations = 1 << 16;
 
     private readonly Lock _lock = new();
     private readonly Dictionary<ulong, (Address FeeRecipient, ulong LastEpoch)> _byValidator = [];
     private ulong _prunedAtEpoch;
 
     /// <summary>Whether no validator is prepared, so no payload has to be built early.</summary>
-    internal bool IsEmpty
+    public bool IsEmpty
     {
         get
         {
@@ -42,7 +42,7 @@ public sealed class ProposerPreparations(SlotClock slotClock)
 
     /// <summary>Records the fee recipient of each validator, replacing an earlier one.</summary>
     /// <returns><c>false</c> when the batch would hold more than <see cref="MaxPreparations"/> validators; then nothing is recorded.</returns>
-    internal bool TryPrepare(IReadOnlyList<ProposerPreparation> preparations)
+    public bool TryPrepare(IReadOnlyList<ProposerPreparation> preparations)
     {
         ulong epoch = slotClock.CurrentEpoch;
         lock (_lock)
@@ -62,7 +62,7 @@ public sealed class ProposerPreparations(SlotClock slotClock)
     }
 
     /// <summary>The fee recipient prepared for <paramref name="validatorIndex"/>, or <c>null</c> when none holds.</summary>
-    internal Address? GetFeeRecipient(ulong validatorIndex)
+    public Address? GetFeeRecipient(ulong validatorIndex)
     {
         lock (_lock)
         {

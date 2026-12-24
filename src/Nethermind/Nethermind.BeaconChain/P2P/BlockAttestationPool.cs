@@ -27,14 +27,14 @@ namespace Nethermind.BeaconChain.P2P;
 public sealed class BlockAttestationPool(BeaconChainSpec spec, SlotClock slotClock)
 {
     /// <summary>Every committee of two epochs, each for two votes.</summary>
-    internal static readonly int MaxAggregates = 2 * 2 * (int)Presets.SlotsPerEpoch * Presets.MaxCommitteesPerSlot;
+    private static readonly int MaxAggregates = 2 * 2 * (int)Presets.SlotsPerEpoch * Presets.MaxCommitteesPerSlot;
 
     private readonly Lock _lock = new();
     private readonly Dictionary<(Hash256 DataRoot, ulong CommitteeIndex), Aggregate> _aggregates = [];
     private ulong _prunedAtEpoch;
 
     /// <summary>Adds the verified aggregate of one committee, in its <c>beacon_aggregate_and_proof</c> form.</summary>
-    internal void Add(Attestation aggregate)
+    public void Add(Attestation aggregate)
     {
         if (aggregate is not { Data: { } data, AggregationBits: { } bits, CommitteeBits: { } committeeBits } || SingleCommittee(committeeBits) is not { } committeeIndex) return;
         ulong currentEpoch = slotClock.CurrentEpoch;
@@ -64,7 +64,7 @@ public sealed class BlockAttestationPool(BeaconChainSpec spec, SlotClock slotClo
     /// (electra/validator.md <c>compute_on_chain_aggregate</c>), with the signatures still to aggregate.
     /// </summary>
     /// <returns>The candidates, whose <see cref="Attestation.Signature"/> is unset: aggregating the returned signatures is left to the few a block includes.</returns>
-    internal List<(Attestation Attestation, BlsSignature[] Signatures)> GetOnChainCandidates(ulong slot)
+    public List<(Attestation Attestation, BlsSignature[] Signatures)> GetOnChainCandidates(ulong slot)
     {
         Dictionary<Hash256, SortedList<ulong, Aggregate>> votes = [];
         lock (_lock)
@@ -102,7 +102,7 @@ public sealed class BlockAttestationPool(BeaconChainSpec spec, SlotClock slotClo
         return candidates;
     }
 
-    internal static int Count(BitArray bits)
+    public static int Count(BitArray bits)
     {
         int count = 0;
         for (int i = 0; i < bits.Length; i++)

@@ -135,7 +135,7 @@ public static class PayloadConverter
     }
 
     /// <summary>Maps the beacon withdrawals onto the engine API ones, as <c>PayloadAttributes</c> carries them.</summary>
-    internal static Core.Withdrawal[] ToCoreWithdrawals(SszWithdrawal[]? withdrawals)
+    public static Core.Withdrawal[] ToCoreWithdrawals(SszWithdrawal[]? withdrawals)
     {
         withdrawals ??= [];
         Core.Withdrawal[] coreWithdrawals = new Core.Withdrawal[withdrawals.Length];

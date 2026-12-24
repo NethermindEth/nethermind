@@ -40,7 +40,6 @@ public class Metrics
     internal static ulong ValidatorAggregatesSubmittedCount;
     internal static ulong ValidatorSyncCommitteeMessagesSubmittedCount;
     internal static ulong ValidatorSyncCommitteeContributionsSubmittedCount;
-    internal static ulong ValidatorBlocksProposedCount;
     private static long _headSlotDelay;
     private static int _peerCount;
     private static long _lastBlockImportMs;
@@ -167,7 +166,7 @@ public class Metrics
     public static ConcurrentDictionary<StringLabel, long> BeaconChainValidatorSyncCommitteeContributionsSkipped { get; } = new();
     [CounterMetric]
     [Description("Blocks of the configured validators that the node accepted and published.")]
-    public static ulong BeaconChainValidatorBlocksProposed { get => Volatile.Read(ref ValidatorBlocksProposedCount); set => Volatile.Write(ref ValidatorBlocksProposedCount, value); }
+    public static ulong BeaconChainValidatorBlocksProposed { get; set; }
     [KeyIsLabel("reason")]
     [Description("Block proposal duties of the configured validators that published no block, by closed-cardinality reason.")]
     public static ConcurrentDictionary<StringLabel, long> BeaconChainValidatorProposalsSkipped { get; } = new();

@@ -59,7 +59,7 @@ public sealed class ProposerDutyRunner(
     private Task _run = Task.CompletedTask;
 
     /// <summary>Waits out a delay; tests replace it to advance a manual clock instead of sleeping.</summary>
-    internal Func<TimeSpan, CancellationToken, Task> Delay { get; init; } = static (delay, cancellationToken) => Task.Delay(delay, cancellationToken);
+    public Func<TimeSpan, CancellationToken, Task> Delay { get; init; } = static (delay, cancellationToken) => Task.Delay(delay, cancellationToken);
 
     string IStoppableService.Description => "block proposal duties";
 
@@ -203,7 +203,7 @@ public sealed class ProposerDutyRunner(
             if (await ValidatorDuty.SignAsync(() => signer.SignBlock(duty.PublicKey, header, cancellationToken), Skip, cancellationToken) is not { } signature) return;
 
             await proposerApi.PublishBlock(new SignedBlockContents(new SignedBeaconBlock { Message = block, Signature = signature }, produced.Blobs, produced.KzgProofs), cancellationToken);
-            Interlocked.Increment(ref Metrics.ValidatorBlocksProposedCount);
+            Metrics.BeaconChainValidatorBlocksProposed++;
             if (_logger.IsInfo) _logger.Info($"Proposed block {SszRoots.HashTreeRoot(block)} of slot {slot} for validator {duty.ValidatorIndex} with {produced.Blobs.Count} blobs");
         }
         catch (Exception e) when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested)

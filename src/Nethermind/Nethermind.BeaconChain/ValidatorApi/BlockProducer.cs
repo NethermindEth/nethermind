@@ -63,7 +63,7 @@ public sealed class BlockProducer(
     /// <summary>Starts building the payload of <paramref name="slot"/> on the head when a prepared validator proposes it.</summary>
     /// <param name="headExecHash">The head of the forkchoice state last sent, which the execution layer answered VALID.</param>
     /// <remarks>A build that cannot start is left to <see cref="ProduceAsync"/>; this never throws for the execution layer.</remarks>
-    internal async Task PreparePayloadAsync(BlockImporter importer, Hash256 headRoot, Hash256 headExecHash, Hash256 safeExecHash, Hash256 finalizedExecHash, ulong slot)
+    public async Task PreparePayloadAsync(BlockImporter importer, Hash256 headRoot, Hash256 headExecHash, Hash256 safeExecHash, Hash256 finalizedExecHash, ulong slot)
     {
         _prepared = null;
         if (spec.IsGloasSlot(slot) || proposerLookaheads.Current?.TryGetProposer(slot, out ulong proposer) != true
@@ -90,7 +90,7 @@ public sealed class BlockProducer(
     /// <see cref="BeaconNodeApiError.NotReady"/> when the head state is not held, the execution layer builds no usable payload, or the block
     /// fails its own state transition.
     /// </exception>
-    internal async Task<ProducedBlock> ProduceAsync(BlockImporter importer, Hash256 headRoot, Hash256 headExecHash, Hash256 safeExecHash, Hash256 finalizedExecHash,
+    public async Task<ProducedBlock> ProduceAsync(BlockImporter importer, Hash256 headRoot, Hash256 headExecHash, Hash256 safeExecHash, Hash256 finalizedExecHash,
         ulong slot, BlsSignature randaoReveal, Hash256 graffiti)
     {
         PreparedPayload? prepared = _prepared;

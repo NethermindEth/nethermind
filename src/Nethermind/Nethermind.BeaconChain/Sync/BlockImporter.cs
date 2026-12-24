@@ -90,7 +90,7 @@ public sealed class BlockImporter : IBlockImporter
     /// Copies the slot <see cref="PrepareNextSlot"/> prepared, which stays for the import of the block built on it. The cache shares the
     /// lineage hasher, which stays correct for any state it hashes and only costs the next import a full diff.
     /// </remarks>
-    internal (BeaconStateFulu State, EpochCache Cache)? AdvanceForProposal(Hash256 headRoot, ulong slot)
+    public (BeaconStateFulu State, EpochCache Cache)? AdvanceForProposal(Hash256 headRoot, ulong slot)
     {
         PrepareNextSlot(headRoot, slot);
         if (_preparedSlot is { } prepared && prepared.Parent == headRoot && prepared.State.Slot == slot)

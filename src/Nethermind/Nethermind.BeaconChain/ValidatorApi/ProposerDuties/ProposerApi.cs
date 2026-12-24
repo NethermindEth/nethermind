@@ -94,7 +94,7 @@ public sealed class ProposerApi(
 
         foreach (Attestation aggregate in attestationPool.GetAggregates()) blockAttestationPool.Add(aggregate);
         TaskCompletionSource<ProducedBlock> produced = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        if (!orchestrator.WorkWriter.TryWrite(new BeaconSyncOrchestrator.ProduceBlockItem(slot, randaoReveal, graffiti, produced)))
+        if (!orchestrator.TryQueueBlockProduction(slot, randaoReveal, graffiti, produced))
             throw ValidatorApiHead.NotReady("The import worker is too busy to build a block.");
         try
         {
@@ -144,7 +144,7 @@ public sealed class ProposerApi(
             failure ??= columnFailure;
         }
 
-        await orchestrator.WorkWriter.WriteAsync(new BeaconSyncOrchestrator.LocalBlockItem(signed, SszRoots.HashTreeRoot(block), columns), cancellationToken);
+        await orchestrator.QueueLocalBlockAsync(signed, SszRoots.HashTreeRoot(block), columns, cancellationToken);
         if (failure is not null) throw ValidatorApiHead.NotReady($"The block was published, but not all of its data column sidecars: {failure}");
     }
 

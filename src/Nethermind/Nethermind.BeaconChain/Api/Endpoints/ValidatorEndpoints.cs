@@ -353,7 +353,7 @@ internal sealed class ValidatorEndpoints(IProposerApi proposerApi, ISyncCommitte
     private const string ExecutionPayloadValueHeader = "Eth-Execution-Payload-Value";
     private const string ConsensusBlockValueHeader = "Eth-Consensus-Block-Value";
 
-    internal sealed record ProposerPreparationDto(
+    public sealed record ProposerPreparationDto(
         [property: JsonPropertyName("validator_index")] string ValidatorIndex,
         [property: JsonPropertyName("fee_recipient")] string FeeRecipient);
 

@@ -144,7 +144,7 @@ public static partial class BlockProcessing
     }
 
     /// <summary>Spec <c>get_expected_withdrawals</c> (Electra): the withdrawals the payload of a block on <paramref name="state"/>, processed to the block's slot, must carry.</summary>
-    internal static Withdrawal[] GetExpectedWithdrawals(BeaconStateFulu state)
+    public static Withdrawal[] GetExpectedWithdrawals(BeaconStateFulu state)
     {
         RefList16<Withdrawal> expected = new();
         GetExpectedWithdrawals(state, ref expected);
