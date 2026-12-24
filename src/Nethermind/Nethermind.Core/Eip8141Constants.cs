@@ -42,6 +42,7 @@ public static class Eip8141Constants
     public const int MaxPendingTxsUsingNonCanonicalPaymaster = 1;
 
     public static readonly Address EntryPointAddress = new("0x00000000000000000000000000000000000000aa");
+    public static readonly Address Eip7997FactoryAddress = new("0x4e59b44847b379578588920cA78FbF26c0B4956C");
     // EIP8141-ISSUE: the spec marks the two protocol verifier addresses provisional. These placeholders sit in the
     // EIP-1352 precompile range, outside the active precompiles and the 0x0100-0x01ff range EIP-7587 reserves for RIPs.
     public static readonly Address Secp256k1VerifierAddress = new("0x00000000000000000000000000000000000081a1");

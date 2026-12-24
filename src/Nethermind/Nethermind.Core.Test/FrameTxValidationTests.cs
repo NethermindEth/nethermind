@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Encoding;
@@ -313,7 +314,7 @@ public class FrameTxValidationTests
             [At(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, null, 1), At(FrameMode.Sender, FrameFlags.None, TestItem.AddressB, 2)],
             true, null, 1);
         yield return Walk("CanonicalPaymasterBehindADeploy_AllThreeAgree",
-            [ExpiryFrame(1), At(FrameMode.Default, FrameFlags.None, TestItem.AddressD, 2), At(FrameMode.Verify, FrameFlags.ApproveExecution, null, 4),
+            [ExpiryFrame(1), new(FrameMode.Default, FrameFlags.None, FrameTxTestFrames.Eip7997Factory, 2, UInt256.Zero, FrameTxTestFrames.DeployData), At(FrameMode.Verify, FrameFlags.ApproveExecution, null, 4),
              At(FrameMode.Verify, FrameFlags.ApprovePayment, sponsor, 8), At(FrameMode.Sender, FrameFlags.None, TestItem.AddressB, 16)],
             true, sponsor, 15);
 
@@ -352,9 +353,9 @@ public class FrameTxValidationTests
     [TestCaseSource(nameof(PrefixWalkCases))]
     public void PrefixWalks_AnswerTheirOwnQuestionsIndependently(TxFrame[] frames, bool boundaryFound, Address? paymaster, ulong workGas)
     {
-        Transaction tx = CreateValidFrameTx(t => t.Frames = frames);
+        Transaction tx = CreateValidFrameTx(t => (t.SenderAddress, t.Frames) = (FrameTxTestFrames.DeployedSender, frames));
         // A trailing VERIFY frame is rejected only when the boundary walk found somewhere for it to sit behind.
-        Transaction probed = CreateValidFrameTx(t => t.Frames = [.. frames, Frame(mode: FrameMode.Verify, flags: FrameFlags.ApproveExecution)]);
+        Transaction probed = CreateValidFrameTx(t => (t.SenderAddress, t.Frames) = (FrameTxTestFrames.DeployedSender, [.. frames, Frame(mode: FrameMode.Verify, flags: FrameFlags.ApproveExecution)]));
 
         using (Assert.EnterMultipleScope())
         {
@@ -548,6 +549,30 @@ public class FrameTxValidationTests
             Assert.That(found, Is.EqualTo(expected));
             Assert.That(tuples.Length, Is.EqualTo(expected ? recentRoot.Data.Length : 0));
         }
+    }
+
+    [TestCase(true, true, true)]
+    [TestCase(false, true, false)]
+    [TestCase(true, false, false)]
+    public void HasRecognizedValidationPrefix_DeployFrameMustCreateTheSenderThroughTheFactory(bool targetsFactory, bool derivesSender, bool expected)
+    {
+        Address factory = new("0x4e59b44847b379578588920cA78FbF26c0B4956C");
+        byte[] data = new byte[Hash256.Size + 3];
+        data[^1] = 0x01;
+        Span<byte> preimage = stackalloc byte[1 + Address.Size + Hash256.Size + Hash256.Size];
+        preimage[0] = 0xff;
+        factory.Bytes.CopyTo(preimage[1..]);
+        data.AsSpan(0, Hash256.Size).CopyTo(preimage[(1 + Address.Size)..]);
+        ValueKeccak.Compute(data.AsSpan(Hash256.Size)).BytesAsSpan.CopyTo(preimage[(1 + Address.Size + Hash256.Size)..]);
+        ValueHash256 created = ValueKeccak.Compute(preimage);
+        Address sender = derivesSender ? new Address(in created) : TestItem.AddressA;
+        Transaction tx = CreateValidFrameTx(candidate =>
+        {
+            candidate.SenderAddress = sender;
+            candidate.Frames = [Frame(target: targetsFactory ? factory : TestItem.AddressB, data: data), SelfVerifyFrame()];
+        });
+
+        Assert.That(FrameTxValidation.HasRecognizedValidationPrefix(tx), Is.EqualTo(expected));
     }
 
     [TestCaseSource(nameof(ValidationWorkCases))]

@@ -152,8 +152,14 @@ public static class FrameTxTestFrames
     public static TxFrame Pay(Address? target, ulong gasLimit = 1_000) =>
         new(FrameMode.Verify, FrameFlags.ApprovePayment, target, gasLimit, UInt256.Zero, default);
 
+    public static readonly Address Eip7997Factory = new("0x4e59b44847b379578588920cA78FbF26c0B4956C");
+
+    public static readonly byte[] DeployData = new byte[Hash256.Size + 1];
+
+    public static readonly Address DeployedSender = Nethermind.Evm.ContractAddress.From(Eip7997Factory, DeployData.AsSpan(0, Hash256.Size), DeployData.AsSpan(Hash256.Size));
+
     public static TxFrame Deploy(ulong gasLimit = 1_000) =>
-        new(FrameMode.Default, FrameFlags.None, TestItem.AddressD, gasLimit, UInt256.Zero, default);
+        new(FrameMode.Default, FrameFlags.None, Eip7997Factory, gasLimit, UInt256.Zero, DeployData);
 
     public static TxFrame Execution(ulong gasLimit = 1_000) =>
         new(FrameMode.Sender, FrameFlags.None, TestItem.AddressB, gasLimit, UInt256.Zero, default);

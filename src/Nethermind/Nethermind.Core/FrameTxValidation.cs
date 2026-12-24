@@ -4,6 +4,7 @@
 using System;
 using System.Buffers.Binary;
 using System.Threading;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Int256;
@@ -506,6 +507,11 @@ public static class FrameTxValidation
     private static int? RecognizedPrefixLength(TxFrame[] frames, Address? sender)
     {
         int next = ApprovalSearchStart(frames);
+        int deployIndex = ProtocolVerifierFrameCount(frames);
+        if (next > deployIndex && !CreatesSender(frames[deployIndex], sender))
+        {
+            return null;
+        }
 
         if (next < frames.Length && IsSelfVerifyFrame(frames[next], sender))
         {
@@ -547,6 +553,23 @@ public static class FrameTxValidation
     /// approval scope, so it can never approve a payer.</summary>
     public static bool IsDeployFrame(TxFrame frame) =>
         frame.Mode == FrameMode.Default && frame.Flags == FrameFlags.None;
+
+    private static bool CreatesSender(TxFrame frame, Address? sender)
+    {
+        if (sender is null || frame.Target != Eip8141Constants.Eip7997FactoryAddress || frame.Data.Length < Hash256.Size)
+        {
+            return false;
+        }
+
+        ReadOnlySpan<byte> data = frame.Data.Span;
+        Span<byte> preimage = stackalloc byte[1 + Address.Size + Hash256.Size + Hash256.Size];
+        preimage[0] = 0xff;
+        Eip8141Constants.Eip7997FactoryAddress.Bytes.CopyTo(preimage[1..]);
+        data[..Hash256.Size].CopyTo(preimage[(1 + Address.Size)..]);
+        ValueKeccak.Compute(data[Hash256.Size..]).BytesAsSpan.CopyTo(preimage[(1 + Address.Size + Hash256.Size)..]);
+        ValueHash256 created = ValueKeccak.Compute(preimage);
+        return new Address(in created) == sender;
+    }
 
     /// <summary>True if <paramref name="frame"/> is a self-relay VERIFY frame approving both execution and payment for <paramref name="sender"/>.</summary>
     public static bool IsSelfVerifyFrame(TxFrame frame, Address? sender) =>

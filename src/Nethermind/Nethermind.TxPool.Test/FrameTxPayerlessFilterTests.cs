@@ -90,7 +90,7 @@ public class FrameTxPayerlessFilterTests
         }
         frames.Add(Execution());
 
-        Assert.That(Accept(FrameTx(frames.ToArray())), Is.EqualTo(AcceptTxResult.Accepted));
+        Assert.That(Accept(FrameTx(deploy ? DeployedSender : TestItem.AddressA, frames.ToArray())), Is.EqualTo(AcceptTxResult.Accepted));
     }
 
     [Test]
