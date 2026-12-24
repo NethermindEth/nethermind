@@ -1091,9 +1091,10 @@ namespace Nethermind.Synchronization.Blocks
 
             entry.ResetMissingAccessList();
             entry.EncodedAccessList = encodedAccessList;
-            if (entry.Block is not null)
+            // Read once: a concurrent PrepareRequest can reject the body and clear the property.
+            if (entry.Block is { } block)
             {
-                entry.Block.EncodedBlockAccessList = encodedAccessList;
+                block.EncodedBlockAccessList = encodedAccessList;
             }
 
             entry.PeerInfo = peer;
@@ -1265,9 +1266,10 @@ namespace Nethermind.Synchronization.Blocks
         /// root, does not decode, or because it fails validation while a peer does not serve its access list or receipts.
         /// </summary>
         /// <remarks>
-        /// Called only when <see cref="RecordsInvalidBlockBodies"/> is set, once the ancestors of the block are suggested,
-        /// as for a block that fails validation when suggested, or found valid while they wait for data that is not served.
-        /// Called again on each later pass that reaches the block, so that a record that is no longer kept is made again, and its last valid hash once its parent is executed.
+        /// Called only when <see cref="RecordsInvalidBlockBodies"/> is set, once every ancestor of the block is either
+        /// suggested, or found valid while it waits for data that no peer serves.
+        /// Called again on each later pass that reaches the block, which restores a record that is no longer kept and
+        /// adds the last valid hash once the parent is executed.
         /// </remarks>
         protected virtual void OnInvalidBlockBody(BlockHeader header) { }
 
