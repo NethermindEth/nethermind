@@ -92,19 +92,22 @@ public class SyncPivotStore : ISyncPivotStore
 
     private Pivot Load(ISyncConfig syncConfig)
     {
-        byte[]? pivotFromDb = _metadataDb.Get(MetadataDbKeys.UpdatedPivotData);
-        if (pivotFromDb is null) return FromConfig(syncConfig);
-
-        RlpReader pivotReader = new(pivotFromDb);
-        ulong updatedPivotBlockNumber = pivotReader.DecodeULong();
-        Hash256 updatedPivotBlockHash = pivotReader.DecodeKeccak();
-        if (updatedPivotBlockHash.IsZero) return FromConfig(syncConfig);
+        Pivot? stored = null;
+        _metadataDb.TryGet(((long)MetadataDbKeys.UpdatedPivotData).ToBigEndianSpanWithoutLeadingZeros(out _), ReadFlags.None,
+            static (value, target) => target[0] = Decode(value), new Span<Pivot?>(ref stored));
+        if (stored?.BlockHash is not { IsZero: false }) return FromConfig(syncConfig);
 
         StoredPivotDisabledUpdater = syncConfig.MaxAttemptsToUpdatePivot != 0;
         syncConfig.MaxAttemptsToUpdatePivot = 0; // Disable pivot updater
 
-        if (_logger.IsInfo) _logger.Info($"Pivot block has been set based on data from db. Pivot block number: {updatedPivotBlockNumber}, hash: {updatedPivotBlockHash}");
-        return new Pivot(updatedPivotBlockNumber, updatedPivotBlockHash);
+        if (_logger.IsInfo) _logger.Info($"Pivot block has been set based on data from db. Pivot block number: {stored.BlockNumber}, hash: {stored.BlockHash}");
+        return stored;
+    }
+
+    private static Pivot Decode(ReadOnlySpan<byte> value)
+    {
+        RlpReader reader = new(value);
+        return new Pivot(reader.DecodeULong(), reader.DecodeKeccak());
     }
 
     private static Pivot FromConfig(ISyncConfig syncConfig) =>

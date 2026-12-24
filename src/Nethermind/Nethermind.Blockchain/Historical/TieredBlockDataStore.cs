@@ -257,27 +257,6 @@ public sealed class TieredBlockDataStore(
         return historical.TryWrite(blockNumber, blockHash, value, writeFlags);
     }
 
-    /// <summary>Stores a value given in two parts, without joining them when it can be streamed.</summary>
-    public void Write(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> firstPart, ReadOnlySpan<byte> secondPart, WriteFlags writeFlags)
-    {
-        if (IsHistorical(blockNumber) && historical.TryBeginWrite(blockNumber, blockHash, out IHistoricalBlobWriter? writer))
-        {
-            using (writer)
-            {
-                writer.Write(firstPart);
-                writer.Write(secondPart);
-                writer.Commit(blockHash);
-            }
-
-            return;
-        }
-
-        using ArrayPoolSpan<byte> value = new(firstPart.Length + secondPart.Length);
-        firstPart.CopyTo(value);
-        secondPart.CopyTo(value.Slice(firstPart.Length, secondPart.Length));
-        WriteToDatabase(blockNumber, blockHash, value, writeFlags);
-    }
-
     /// <summary>Stores the value, sending a write to the database through <paramref name="databaseBatch"/>.</summary>
     [SkipLocalsInit]
     public void Write(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> value, WriteFlags writeFlags, IWriteOnlyKeyValueStore databaseBatch)
@@ -289,9 +268,8 @@ public sealed class TieredBlockDataStore(
         databaseBatch.PutSpan(key, value, writeFlags);
     }
 
-    /// <summary>Stores the value in the database, even for a block that belongs in the historical store.</summary>
     [SkipLocalsInit]
-    public void WriteToDatabase(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> value, WriteFlags writeFlags)
+    private void WriteToDatabase(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> value, WriteFlags writeFlags)
     {
         Span<byte> key = stackalloc byte[KeyLength];
         KeyValueStoreExtensions.GetBlockNumPrefixedKey(blockNumber, blockHash, key);
@@ -335,8 +313,12 @@ public sealed class TieredBlockDataStore(
         historical.Flush();
     }
 
-    /// <summary>Syncs the write-ahead log of the database, without flushing the memtables.</summary>
-    public void FlushWal() => db.Flush(onlyWal: true);
+    /// <summary>Flushes the historical store and syncs the write-ahead log of the database, without flushing the memtables.</summary>
+    public void FlushWal()
+    {
+        historical.Flush();
+        db.Flush(onlyWal: true);
+    }
 
     /// <summary>A store over <paramref name="database"/> that reads the historical store of this one and never writes to it.</summary>
     public TieredBlockDataStore WithReadOnlyHistoryOver(IDb database) =>

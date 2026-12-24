@@ -128,7 +128,7 @@ public class HistoricalStoreRoutingTests
     }
 
     [Test]
-    public async Task Writes_deferred_blocks_to_the_database([Values(StoreKind.Blocks, StoreKind.BlockAccessLists)] StoreKind kind)
+    public async Task Routes_deferred_blocks_by_the_pivot([Values(StoreKind.Blocks, StoreKind.BlockAccessLists)] StoreKind kind)
     {
         Block block = BlockAt(3);
         await using DeferredBlockDataWriter writer = DeferredWriteTestHelpers.ManualWriter();
@@ -136,7 +136,7 @@ public class HistoricalStoreRoutingTests
         store.InsertDeferred(block);
         writer.Pump();
 
-        AssertStored(store, block, historical: false, database: true);
+        AssertStored(store, block, historical: true, database: false);
     }
 
     [Test]

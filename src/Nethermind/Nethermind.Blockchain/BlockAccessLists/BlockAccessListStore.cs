@@ -39,7 +39,7 @@ public class BlockAccessListStore : IBlockAccessListStore
 
         if (deferredWriter is { Enabled: true })
         {
-            _pending = new DeferredWriteOverlay<byte[]>(deferredWriter, (number, hash, rlp) => InsertToDb(number, hash, rlp));
+            _pending = new DeferredWriteOverlay<byte[]>(deferredWriter, (number, hash, rlp) => Insert(number, hash, rlp));
             (persistenceBarrier ?? NullStatePersistenceBarrier.Instance).RegisterFlush(_bals.FlushWal);
         }
     }
@@ -54,10 +54,6 @@ public class BlockAccessListStore : IBlockAccessListStore
 
     public void Insert(ulong blockNumber, Hash256 blockHash, scoped ReadOnlySpan<byte> encodedBal) =>
         _bals.TryWrite(blockNumber, blockHash, encodedBal, WriteFlags.None);
-
-    /// <remarks>Also takes the deferred writes, as the persistence barrier syncs only the log of the database.</remarks>
-    private void InsertToDb(ulong blockNumber, Hash256 blockHash, scoped ReadOnlySpan<byte> encodedBal) =>
-        _bals.WriteToDatabase(blockNumber, blockHash, encodedBal, WriteFlags.None);
 
     public void InsertFromBlockDeferred(Block block)
     {

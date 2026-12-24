@@ -64,20 +64,16 @@ public class BlockTreeModule(IReceiptConfig receiptConfig, ILogIndexConfig logIn
             .AddSingleton<BlockAccessListServingWindow>()
             .AddSingleton<BlockTreeMutationLock>()
             .AddSingleton<ISyncPivotStore, SyncPivotStore>()
-            .AddKeyedSingleton<IHistoricalBlobStore>(DbNames.Blocks, ctx => CreateHistoricalStore(ctx, "blocks"))
-            .AddKeyedSingleton<IHistoricalBlobStore>(DbNames.Receipts, ctx => CreateHistoricalStore(ctx, "receipts"))
-            .AddKeyedSingleton<IHistoricalBlobStore>(DbNames.BlockAccessLists, ctx => CreateHistoricalStore(ctx, "blockAccessLists"))
-            .AddKeyedSingleton<IHistoryCutoff>(DbNames.Blocks, ctx => new BlockHistoryCutoff(ctx.Resolve<Lazy<IHistoryPruner>>()))
-            .AddKeyedSingleton<IHistoryCutoff>(DbNames.Receipts, ctx => new BlockHistoryCutoff(ctx.Resolve<Lazy<IHistoryPruner>>()))
-            .AddKeyedSingleton<IHistoryCutoff>(DbNames.BlockAccessLists, ctx => new BlockAccessListHistoryCutoff(ctx.Resolve<Lazy<IHistoryPruner>>()))
-            .AddKeyedSingleton<TieredBlockDataStore>(DbNames.Blocks, ctx => CreateTieredStore(ctx, DbNames.Blocks, ctx.ResolveKeyed<IDb>(DbNames.Blocks)))
-            .AddKeyedSingleton<TieredBlockDataStore>(DbNames.Receipts, ctx => CreateTieredStore(ctx, DbNames.Receipts, ctx.Resolve<IColumnsDb<ReceiptsColumns>>().GetColumnDb(ReceiptsColumns.Blocks)))
-            .AddKeyedSingleton<TieredBlockDataStore>(DbNames.BlockAccessLists, ctx => CreateTieredStore(ctx, DbNames.BlockAccessLists, ctx.ResolveKeyed<IDb>(DbNames.BlockAccessLists)))
             .AddSingleton<IBlockTree, BlockTree>()
             .AddSingleton<IStateHeaderProvider, ReorgDepthStateHeaderProvider>()
             .Bind<IBlockFinder, IBlockTree>()
             .AddSingleton<IBlockTreeHealer, IBlockTree>((bt) => (IBlockTreeHealer)bt)
             .AddSingleton<IReadOnlyBlockTree, IBlockTree>((bt) => bt.AsReadOnly());
+
+        AddTieredStore(builder, DbNames.Blocks, "blocks", static pruner => new BlockHistoryCutoff(pruner), static ctx => ctx.ResolveKeyed<IDb>(DbNames.Blocks));
+        AddTieredStore(builder, DbNames.Receipts, "receipts", static pruner => new BlockHistoryCutoff(pruner),
+            static ctx => ctx.Resolve<IColumnsDb<ReceiptsColumns>>().GetColumnDb(ReceiptsColumns.Blocks));
+        AddTieredStore(builder, DbNames.BlockAccessLists, "blockAccessLists", static pruner => new BlockAccessListHistoryCutoff(pruner), static ctx => ctx.ResolveKeyed<IDb>(DbNames.BlockAccessLists));
 
         // Registered to LOSE: this module loads after FlatWorldStateModule, and Autofac's default is
         // last-registration-wins, so a plain registration here would silently beat the flat-history module's
@@ -133,15 +129,20 @@ public class BlockTreeModule(IReceiptConfig receiptConfig, ILogIndexConfig logIn
 
     private string HistoryDirectory => "history".GetApplicationResourcePath(initConfig.BaseDbPath);
 
-    private IHistoricalBlobStore CreateHistoricalStore(IComponentContext ctx, string directoryName)
+    /// <summary>Registers the tiered store of one kind of data, with its historical store and cutoff, all keyed by <paramref name="name"/>.</summary>
+    private void AddTieredStore(ContainerBuilder builder, string name, string directoryName, Func<Lazy<IHistoryPruner>, IHistoryCutoff> createCutoff, Func<IComponentContext, IDb> resolveDb) =>
+        builder
+            .AddKeyedSingleton<IHistoricalBlobStore>(name, _ => CreateHistoricalStore(directoryName))
+            .AddKeyedSingleton<IHistoryCutoff>(name, ctx => createCutoff(ctx.Resolve<Lazy<IHistoryPruner>>()))
+            .AddKeyedSingleton<TieredBlockDataStore>(name, ctx => new TieredBlockDataStore(resolveDb(ctx), ctx.ResolveKeyed<IHistoricalBlobStore>(name), ctx.Resolve<ISyncPivotStore>(),
+                ctx.Resolve<IChainLevelInfoRepository>(), ctx.ResolveKeyed<IHistoryCutoff>(name), ctx.Resolve<ILogManager>()));
+
+    private IHistoricalBlobStore CreateHistoricalStore(string directoryName)
     {
         if (!historyConfig.FlatFiles) return NullHistoricalBlobStore.Instance;
 
         return new HistoricalBlobStore(Path.Combine(HistoryDirectory, directoryName), historyConfig.FlatFilesCompression);
     }
-
-    private static TieredBlockDataStore CreateTieredStore(IComponentContext ctx, string name, IDb db) =>
-        new(db, ctx.ResolveKeyed<IHistoricalBlobStore>(name), ctx.Resolve<ISyncPivotStore>(), ctx.Resolve<IChainLevelInfoRepository>(), ctx.ResolveKeyed<IHistoryCutoff>(name), ctx.Resolve<ILogManager>());
 
     private void ThrowIfFlatFilesWereDisabled()
     {

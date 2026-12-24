@@ -93,13 +93,14 @@ public class BlockStore : IBlockStore, IClearableCache
         RlpReader reader = new(body);
         RlpReader bodyItems = reader.EnterSequence(out _);
         ReadOnlySpan<byte> bodyContent = bodyItems.ReadRaw(bodyItems.Remaining);
-        int headerLength = _headerDecoder.GetLength(header, RlpBehaviors.None);
-        int contentLength = headerLength + bodyContent.Length;
-        using ArrayPoolSpan<byte> prefixAndHeader = new(Rlp.LengthOfSequence(contentLength) - bodyContent.Length);
-        int headerStart = Rlp.StartSequence(prefixAndHeader, 0, contentLength);
-        RlpWriter headerWriter = RlpWriter.ContentWriter(prefixAndHeader.Slice(headerStart, headerLength));
-        _headerDecoder.Encode(ref headerWriter, header);
-        _blocks.Write(header.Number, header.Hash, prefixAndHeader, bodyContent, writeFlags);
+        int contentLength = _headerDecoder.GetLength(header, RlpBehaviors.None) + bodyContent.Length;
+        using ArrayPoolSpan<byte> rlp = new(Rlp.LengthOfSequence(contentLength));
+        RlpWriter writer = RlpWriter.ContentWriter(rlp);
+        RlpSequence sequence = writer.StartSequence(contentLength);
+        _headerDecoder.Encode(ref writer, header);
+        writer.WriteEncoded(bodyContent);
+        writer.EndSequence(sequence);
+        _blocks.TryWrite(header.Number, header.Hash, rlp, writeFlags);
     }
 
     public void InsertDeferred(Block block)
@@ -125,10 +126,9 @@ public class BlockStore : IBlockStore, IClearableCache
 
     private void WriteBlock(ulong blockNumber, Hash256 blockHash, Block block)
     {
-        // Runs on the deferred-writer consumer: encode here, off the processing path. Always to the database, whose
-        // log the persistence barrier syncs.
+        // Runs on the deferred-writer consumer: encode here, off the processing path.
         using ArrayPoolSpan<byte> rlp = _blockDecoder.EncodeToArrayPoolSpan(block);
-        _blocks.WriteToDatabase(blockNumber, blockHash, rlp, WriteFlags.None);
+        _blocks.TryWrite(blockNumber, blockHash, rlp, WriteFlags.None);
     }
 
     public void Delete(ulong blockNumber, Hash256 blockHash)
