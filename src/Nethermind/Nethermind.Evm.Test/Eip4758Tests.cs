@@ -78,7 +78,7 @@ public class Eip4758Tests : VirtualMachineTestsBase
     }
 
     [Test]
-    public void Bogota_does_not_bundle_it() => Assert.That(Eip7805Prototype.Instance.IsEip4758Enabled, Is.False);
+    public void Bogota_does_not_bundle_it() => Assert.That(Bogota.Instance.IsEip4758Enabled, Is.False);
 
     [Test]
     public void Created_account_persists(

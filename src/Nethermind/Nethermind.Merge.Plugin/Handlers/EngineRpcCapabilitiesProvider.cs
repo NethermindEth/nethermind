@@ -132,7 +132,7 @@ public class EngineRpcCapabilitiesProvider(ISpecProvider specProvider) : IRpcCap
         sszLocal[SszRestPaths.GetPayloadsWitness] = Gate(spec.IsEip7928Enabled);
         Configure(nameof(IEngineRpcModule.engine_getBlobsV4), SszRestPaths.PostBlobsV4, Gate(spec.IsEip7843Enabled));
 
-        // Bogota
+        // Eip7805Prototype
         Configure(nameof(IEngineRpcModule.engine_newPayloadV6), SszRestPaths.PostPayloads, GateWithWarn(spec.IsEip7805Enabled));
         Configure(nameof(IEngineRpcModule.engine_getInclusionListV1), SszRestPaths.GetInclusionList, GateWithWarn(spec.IsEip7805Enabled));
         Configure(nameof(IEngineRpcModule.engine_forkchoiceUpdatedV5), SszRestPaths.PostForkchoice, GateWithWarn(spec.IsEip7805Enabled));
