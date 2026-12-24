@@ -10,11 +10,12 @@ namespace Ethereum.Test.Base;
 /// <summary>Remaps the fork name a fixture declares onto the fork the loaded archive actually means.</summary>
 /// <remarks>
 /// Separate EEST release lines can define one fork name incompatibly, and the fixture carries no EIP list
-/// to tell them apart — only the archive does. The FOCIL line's <c>Bogota</c> is Amsterdam plus EIP-7805;
-/// the frame-transaction line's is Amsterdam plus EIP-8141, which is <c>Eip8141Prototype</c> here. Whoever
-/// selects the archive therefore names the fork it means, rather than the parser guessing from a name that
-/// is genuinely ambiguous. Aliases must be set before any fixture is loaded; they are read from every
-/// parse worker afterwards.
+/// to tell them apart — only the archive does. The FOCIL line's <c>Bogota</c> is Amsterdam plus EIP-7805,
+/// which is <c>Eip7805Prototype</c> here; the frame-transaction line's is Amsterdam plus EIP-8141, which is
+/// <c>Eip8141Prototype</c>. Whoever selects the archive therefore names the fork it means, rather than the
+/// parser guessing from a name that is genuinely ambiguous. Aliases must be set before any fixture is loaded; they are read from every
+/// parse worker afterwards. The table is process-wide, so one process cannot load two archives that mean
+/// different forks by the same name.
 /// </remarks>
 public static class ForkAliases
 {

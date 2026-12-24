@@ -466,7 +466,7 @@ public class GethGenesisParityTests
             if (!equal) differences.Add($"{property.Name}: expected {e}, actual {a}");
         }
 
-        // Derived predicates, including the fork markers (IsPragueEnabled ... IsBogotaEnabled) the engine API validates
+        // Derived predicates, including the fork markers (IsPragueEnabled ... IsAmsterdamEnabled) the engine API validates
         // payload versions against.
         foreach (MethodInfo predicate in DerivedPredicates)
         {

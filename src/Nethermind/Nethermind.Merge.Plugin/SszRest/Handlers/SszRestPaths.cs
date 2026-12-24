@@ -199,7 +199,7 @@ public static class SszRestPaths
     /// </remarks>
     public static string GetEngineApiForkName(IReleaseSpec spec) => spec switch
     {
-        { IsBogotaEnabled: true } => _bogotaForkName,
+        { InclusionListsEnabled: true } => _bogotaForkName,
         { IsAmsterdamEnabled: true } => _amsterdamForkName,
         { IsOsakaEnabled: true } => _osakaForkName,
         { IsPragueEnabled: true } => _pragueForkName,
