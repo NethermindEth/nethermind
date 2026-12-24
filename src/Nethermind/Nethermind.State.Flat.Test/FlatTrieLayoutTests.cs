@@ -530,6 +530,133 @@ public class FlatTrieLayoutTests
         Assert.That(reader.LoadStateRlp(path, ReadFlags.None), accountInFlat ? Is.EqualTo(leaf) : Is.Null);
     }
 
+    /// <summary>
+    /// The storage key rewrite keeps every slot of accounts that share the 4-byte prefix of the split key, whether they
+    /// are sorted in memory or, over a one-slot buffer, streamed with a retry when a later account sorts first,
+    /// and the conversion that follows in the same startup reaches the configured buckets, by default as well.
+    /// </summary>
+    [Test]
+    public void Storage_key_conversion_keeps_every_slot_and_elides_every_leaf([Values(1, FlatStorageKeyConverter.DefaultMaxBufferedEntries)] int maxBufferedEntries, [Values(null, 0)] int? bucketSize)
+    {
+        using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
+        Dictionary<Address, UInt256[]> slots = SharedPrefixStorage();
+        Hash256 stateRoot = WriteStorageState(db, slots);
+
+        if (maxBufferedEntries != FlatStorageKeyConverter.DefaultMaxBufferedEntries)
+            new FlatStorageKeyConverter(db, LimboLogs.Instance, maxBufferedEntries).Convert(FlatTrieLayout.Full);
+        FlatTrieLayout layout = Resolve(db, new FlatDbConfig { Layout = FlatLayout.Flat, ConvertTrieLayout = true, ConvertStorageKeys = true, StorageTrieBucketSize = bucketSize });
+
+        RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, trieLayout: layout);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(layout, Is.EqualTo(AllElided with { StorageTrieBucketSize = bucketSize ?? FlatTrieLayout.DefaultStorageTrieBucketSize }));
+            Assert.That(layout.FullAddressStorageKeys, Is.True);
+            Assert.That(BasePersistence.ReadTrieLayout(db.GetColumnDb(FlatDbColumns.Metadata)), Is.EqualTo(layout), "the layout is recorded");
+            Assert.That(BasePersistence.ReadStorageKeyConversion(db.GetColumnDb(FlatDbColumns.Metadata)), Is.False, "the rewrite is no longer pending");
+            Assert.That(CountStoredLeaves(db, FlatDbColumns.StorageNodes, FlatDbColumns.FallbackNodes), Is.Zero);
+            Assert.That(db.GetColumnDb(FlatDbColumns.Storage).GetAll().Count(), Is.EqualTo(slots.Values.Sum(static s => s.Length)), "no old key is left");
+
+            using (IPersistence.IPersistenceReader reader = persistence.CreateReader())
+            {
+                foreach ((Address address, UInt256[] addressSlots) in slots)
+                {
+                    foreach (UInt256 slot in addressSlots)
+                    {
+                        UInt256 value = default;
+                        Assert.That(reader.TryGetSlot(address, slot, ref value), Is.True, $"slot {slot} of {address}");
+                        Assert.That(value, Is.EqualTo(slot + 1), $"slot {slot} of {address}");
+                    }
+                }
+            }
+
+            FlatTrieVerifier verifier = new(Substitute.For<IFlatDbManager>(), persistence, LimboLogs.Instance, System.IO.Path.GetTempPath());
+            Assert.That(verifier.VerifySyncedState(Build.A.BlockHeader.WithNumber(1).WithStateRoot(stateRoot).TestObject, CancellationToken.None), Is.True);
+        }
+    }
+
+    [Test]
+    public void Pending_storage_key_conversion_is_refused()
+    {
+        using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
+        WriteStorageState(db, new Dictionary<Address, UInt256[]> { [TestItem.AddressA] = [1, 2] });
+        BasePersistence.WriteStorageKeyConversion(db.GetColumnDb(FlatDbColumns.Metadata), true);
+
+        Assert.That(() => Resolve(db, Config(true)), Throws.InstanceOf<Core.Exceptions.InvalidConfigurationException>());
+    }
+
+    /// <summary>
+    /// Two pairs of accounts whose address hashes share the first 4 bytes, an account with many slots and a few small ones.
+    /// In the first pair both accounts hold the same slots, so the lower address leads its group; in the second, the higher
+    /// address alone holds the group's first slot.
+    /// </summary>
+    private static Dictionary<Address, UInt256[]> SharedPrefixStorage()
+    {
+        const int pairSlots = 10;
+        List<(Address Lower, Address Higher)> pairs = [];
+        Dictionary<uint, Address> byPrefix = [];
+        for (int i = 1; pairs.Count < 2; i++)
+        {
+            Address address = Address.FromNumber((UInt256)i);
+            ValueHash256 hash = address.ToAccountPath;
+            uint prefix = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(hash.Bytes);
+            if (!byPrefix.TryGetValue(prefix, out Address? other))
+            {
+                byPrefix[prefix] = address;
+                continue;
+            }
+
+            bool otherIsLower = other.ToAccountPath.Bytes[4..20].SequenceCompareTo(hash.Bytes[4..20]) < 0;
+            pairs.Add(otherIsLower ? (other, address) : (address, other));
+            byPrefix.Remove(prefix);
+        }
+
+        UInt256[] all = [.. Enumerable.Range(0, pairSlots).Select(static s => (UInt256)s)];
+        UInt256 first = all.MinBy(static slot =>
+        {
+            ValueHash256 key = ValueKeccak.Zero;
+            StorageTree.ComputeKeyWithLookup(slot, ref key);
+            return key.ToUInt256(isBigEndian: true);
+        });
+
+        Dictionary<Address, UInt256[]> slots = new()
+        {
+            [pairs[0].Lower] = all,
+            [pairs[0].Higher] = all,
+            [pairs[1].Lower] = [.. all.Where(slot => slot != first)],
+            [pairs[1].Higher] = all,
+            [TestItem.AddressA] = [.. Enumerable.Range(0, 300).Select(static s => (UInt256)s)],
+        };
+        for (int i = 0; i < 8; i++) slots[Address.FromNumber((UInt256)(1_000_000 + i))] = [(UInt256)i, (UInt256)(i + 100)];
+        return slots;
+    }
+
+    /// <summary>Writes accounts with the given slots, and their tries with every node stored, with split storage keys.</summary>
+    /// <returns>The state root.</returns>
+    private static Hash256 WriteStorageState(SnapshotableMemColumnsDb<FlatDbColumns> db, Dictionary<Address, UInt256[]> slots)
+    {
+        RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance);
+        using IPersistence.IPersistenceReader syncReader = persistence.CreateReader(ReaderFlags.Sync);
+        using IPersistence.IWriteBatch batch = persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL);
+        StateTree stateTree = new(new PersistenceTrieStoreAdapter(syncReader, batch, enableDoubleWriteCheck: false), LimboLogs.Instance);
+        foreach ((Address address, UInt256[] addressSlots) in slots)
+        {
+            StorageTree storageTree = new(new PersistenceStorageTrieStoreAdapter(syncReader, batch, address.ToAccountPath.ToHash256(), enableDoubleWriteCheck: false), LimboLogs.Instance);
+            foreach (UInt256 slot in addressSlots)
+            {
+                storageTree.Set(slot, (slot + 1).ToBigEndian().WithoutLeadingZeros());
+                batch.SetStorage(address, slot, slot + 1);
+            }
+
+            storageTree.Commit();
+            Account account = new(1, 1, storageTree.RootHash, Keccak.OfAnEmptyString);
+            stateTree.Set(address, account);
+            batch.SetAccount(address, account);
+        }
+
+        stateTree.Commit();
+        return stateTree.RootHash;
+    }
+
     private static FlatDbConfig Config(bool elide) => new() { Layout = FlatLayout.Flat, ElideTrieLeaves = elide, StorageTrieBucketSize = 0 };
 
     private static FlatTrieLayout Resolve(SnapshotableMemColumnsDb<FlatDbColumns> db, IFlatDbConfig config) =>

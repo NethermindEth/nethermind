@@ -99,6 +99,7 @@ public static class BasePersistence
     private const byte ElidedFlatLayout = 0x80;
     private static readonly byte[] TrieLayoutKey = Keccak.Compute("TrieLayout").BytesToArray();
     private static readonly byte[] TrieLayoutConversionKey = Keccak.Compute("TrieLayoutConversion").BytesToArray();
+    private static readonly byte[] StorageKeyConversionKey = Keccak.Compute("StorageKeyConversion").BytesToArray();
     private static readonly byte[] WipedForSyncKey = Keccak.Compute("WipedForSync").BytesToArray();
     private static readonly byte[] SnapCheckpointKey = Keccak.Compute("SnapCheckpoint").BytesToArray();
     private static readonly byte[] MigrationCursorKey = Keccak.Compute("HalfPathMigrationCursor").BytesToArray();
@@ -225,6 +226,16 @@ public static class BasePersistence
     {
         if (from is null) kv.Remove(TrieLayoutConversionKey);
         else kv.PutSpan(TrieLayoutConversionKey, from.Encode());
+    }
+
+    /// <summary>Whether a rewrite of the flat storage keys to full-address keys started and did not finish.</summary>
+    internal static bool ReadStorageKeyConversion(IReadOnlyKeyValueStore kv) => kv.Get(StorageKeyConversionKey) is { Length: > 0 };
+
+    /// <summary>Records that a rewrite of the flat storage keys is running, or clears the record.</summary>
+    internal static void WriteStorageKeyConversion(IWriteOnlyKeyValueStore kv, bool pending)
+    {
+        if (pending) kv.PutSpan(StorageKeyConversionKey, [1]);
+        else kv.Remove(StorageKeyConversionKey);
     }
 
     internal static byte? ReadSlotEncoding(IReadOnlyKeyValueStore kv)
