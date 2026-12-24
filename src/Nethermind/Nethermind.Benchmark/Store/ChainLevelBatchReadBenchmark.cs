@@ -64,11 +64,11 @@ public class ChainLevelBatchReadBenchmark
         _db.Flush();
 
         using ArrayPoolListRef<ulong> numbers = new(_numbers);
-        using IOwnedReadOnlyList<ChainLevelInfo> levels = _repository.MultiLoadLevel(numbers);
+        using IOwnedReadOnlyList<ChainLevelInfo?> levels = _repository.MultiLoadLevel(numbers);
         if (levels.Count != Count) throw new InvalidOperationException("Wrong batch result count.");
         for (int i = 0; i < Count; i++)
         {
-            ChainLevelInfo level = levels[i];
+            ChainLevelInfo? level = levels[i];
             if (i >= hits)
             {
                 if (level is not null) throw new InvalidOperationException("Missing level returned a value.");
@@ -86,7 +86,7 @@ public class ChainLevelBatchReadBenchmark
     public int ReadLevels()
     {
         using ArrayPoolListRef<ulong> numbers = new(_numbers);
-        using IOwnedReadOnlyList<ChainLevelInfo> levels = _repository.MultiLoadLevel(numbers);
+        using IOwnedReadOnlyList<ChainLevelInfo?> levels = _repository.MultiLoadLevel(numbers);
         return levels.Count;
     }
 

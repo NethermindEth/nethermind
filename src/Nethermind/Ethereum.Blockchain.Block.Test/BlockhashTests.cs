@@ -22,7 +22,7 @@ public class BlockhashTests : GeneralStateTestBase
     [NonParallelizable]
     public void LoadTests_discovers_every_fork_of_the_fixture()
     {
-        string chunk = Environment.GetEnvironmentVariable("TEST_CHUNK");
+        string chunk = Environment.GetEnvironmentVariable("TEST_CHUNK")!;
         Environment.SetEnvironmentVariable("TEST_CHUNK", null);
         try
         {

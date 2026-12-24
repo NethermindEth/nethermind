@@ -58,11 +58,11 @@ namespace Nethermind.Evm.Test;
 [TestFixture]
 public partial class FrameTxProcessorTests
 {
-    private ISpecProvider _specProvider;
-    private OverridableReleaseSpec _spec;
-    private ITransactionProcessor _transactionProcessor;
-    private IWorldState _stateProvider;
-    private IDisposable _worldStateCloser;
+    private ISpecProvider _specProvider = null!;
+    private OverridableReleaseSpec _spec = null!;
+    private ITransactionProcessor _transactionProcessor = null!;
+    private IWorldState _stateProvider = null!;
+    private IDisposable _worldStateCloser = null!;
     private IReleaseSpec Spec => _specProvider.GenesisSpec;
 
     private static readonly Address Sender = TestItem.AddressA;
@@ -136,11 +136,11 @@ public partial class FrameTxProcessorTests
         bool hasRefund = clearStorage && !assertReverts;
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(tracer.TraceResult.MaxUsedGas,
-                hasRefund ? Is.GreaterThan(tracer.TraceResult.GasUsed) : Is.EqualTo(tracer.TraceResult.GasUsed));
+            Assert.That(tracer.TraceResult!.MaxUsedGas,
+                hasRefund ? Is.GreaterThan(tracer.TraceResult.GasUsed!) : Is.EqualTo(tracer.TraceResult.GasUsed));
             Assert.That(gas.GasRefund, hasRefund ? Is.GreaterThan(0) : Is.Zero);
             Assert.That(gas.GasRefund, Is.EqualTo(tracer.TraceResult.MaxUsedGas - tracer.TraceResult.GasUsed));
-            Assert.That(gas.GasRefund, Is.LessThanOrEqualTo(tracer.TraceResult.MaxUsedGas / RefundHelper.MaxRefundQuotientEIP3529));
+            Assert.That(gas.GasRefund, Is.LessThanOrEqualTo(tracer.TraceResult.MaxUsedGas!.Value / RefundHelper.MaxRefundQuotientEIP3529));
         }
     }
 
@@ -1439,7 +1439,7 @@ public partial class FrameTxProcessorTests
         // check passes for free and a wrapped fee is collected out of nothing.
         DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
         Transaction tx = FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Default, target: Recipient));
-        tx.MaxFee = UInt256.MaxValue;
+        tx.MaxFee = (UInt256.One << 128) - 1;
 
         TransactionResult result = Process(tx, baseFeePerGas: UInt256.One << 255);
 
@@ -2650,7 +2650,7 @@ public partial class FrameTxProcessorTests
         Assert.That(beneficiaryChanges, Is.Not.Null, "beneficiary accessed and recorded in the BAL");
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(beneficiaryChanges.BalanceChange, Is.Null, "zero balance change omitted");
+            Assert.That(beneficiaryChanges!.BalanceChange, Is.Null, "zero balance change omitted");
             Assert.That(beneficiaryChanges.NonceChange, Is.Null);
             Assert.That(beneficiaryChanges.CodeChange, Is.Null);
         }
@@ -2744,6 +2744,44 @@ public partial class FrameTxProcessorTests
             .PushData((byte)FrameFlags.ApproveExecutionAndPayment).PushData(0).PushData(0).Op(Instruction.APPROVE).Done);
 
         return Process(FrameTx(nonce: 0, SelfVerifyFrame())).TransactionExecuted;
+    }
+
+    /// <summary>EIP-8141: APPROVE in a static context halts exceptionally unless the frame is a VERIFY frame.</summary>
+    /// <remarks>The paymaster's frame STATICCALLs the paymaster itself with one byte of input (the frame itself carries
+    /// none), and the inner call runs APPROVE(payment). In a VERIFY frame that approves the payer; in a SENDER frame the
+    /// inner call halts, no payer is set, and the transaction is invalid.</remarks>
+    [TestCase(FrameMode.Verify, ExpectedResult = true, TestName = "Execute_ApproveInAStaticCallOfAVerifyFrame_Approves")]
+    [TestCase(FrameMode.Sender, ExpectedResult = false, TestName = "Execute_ApproveInAStaticCallOutsideAVerifyFrame_Halts")]
+    public bool Execute_ApproveInAStaticCall_HaltsOutsideAVerifyFrame(FrameMode mode)
+    {
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecution));
+        Address paymaster = TestItem.AddressD;
+        byte[] staticCallSelf = Prepare.EvmCode
+            .PushData(0).PushData(0).PushData(1).PushData(0).Op(Instruction.ADDRESS).PushData(100_000)
+            .Op(Instruction.STATICCALL).Op(Instruction.POP).Op(Instruction.STOP).Done;
+        DeployContract(paymaster, BranchOnStackTop(Prepare.EvmCode.Op(Instruction.CALLDATASIZE).Done, ApproveCode(FrameFlags.ApprovePayment), staticCallSelf), 1.Ether);
+
+        Transaction tx = FrameTx(nonce: 0,
+            new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecution, target: null, gasLimit: 200_000, UInt256.Zero, default),
+            Frame(mode, FrameFlags.ApprovePayment, paymaster));
+
+        return Process(tx).TransactionExecuted;
+    }
+
+    [Test]
+    public void Execute_ApproveInAStaticCallWithThePayerSet_BurnsTheForwardedGas([Values(FrameMode.Default, FrameMode.Sender)] FrameMode mode)
+    {
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        Address paymaster = TestItem.AddressD;
+        byte[] staticCallSelf = Prepare.EvmCode
+            .PushData(0).PushData(0).PushData(1).PushData(0).Op(Instruction.ADDRESS).PushData(100_000)
+            .Op(Instruction.STATICCALL).Op(Instruction.POP).Op(Instruction.STOP).Done;
+        DeployContract(paymaster, BranchOnStackTop(Prepare.EvmCode.Op(Instruction.CALLDATASIZE).Done, ApproveCode(FrameFlags.ApprovePayment), staticCallSelf), 1.Ether);
+
+        FrameReceiptTracer tracer = new();
+        Process(FrameTx(nonce: 0, SelfVerifyFrame(), Frame(mode, FrameFlags.ApprovePayment, paymaster)), tracer: tracer);
+
+        Assert.That(tracer.FrameReceipts![1].GasUsed, Is.GreaterThan(100_000L));
     }
 
     /// <remarks>The transitions are independent, and static validation is not on the <c>eth_call</c> or
@@ -2994,6 +3032,19 @@ public partial class FrameTxProcessorTests
             Assert.That(approving.GasSpent - reverting.GasSpent, Is.GreaterThan(100_000L),
                 "an exceptional halt consumes the assertion frame's whole gas limit");
         }
+    }
+
+    [Test]
+    public void Execute_AssertFrameCallsApprove_ReportsAStaticCallViolation()
+    {
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        DeployContract(Recipient, ApproveCode(FrameFlags.ApprovePayment));
+
+        TestAllTracerWithOutput tracer = new();
+        Process(FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Assert, FrameFlags.ApprovePayment, target: Recipient)),
+            tracer: tracer);
+
+        Assert.That(tracer.ReportedActionErrors, Does.Contain(EvmExceptionType.StaticCallViolation));
     }
 
     // The unwind stops at the validation prefix: that state is what the transaction is charged for.
@@ -4087,7 +4138,7 @@ public partial class FrameTxProcessorTests
         {
             foreach (UInt256 key in keys)
             {
-                Assert.That(managerChanges.HasStorageChange(KeyedNonceManager.StorageSlot(Sender, key).Index), Is.True,
+                Assert.That(managerChanges!.HasStorageChange(KeyedNonceManager.StorageSlot(Sender, key).Index), Is.True,
                     $"the slot consumed for key {key} must be in the BAL");
             }
 
@@ -4822,7 +4873,7 @@ public partial class FrameTxProcessorTests
         AccountChangesAtIndex? recentRoot = tracedState.GetGeneratingBlockAccessList()!.GetAccountChanges(Eip8272Constants.RecentRootAddress);
         Assert.That(recentRoot, Is.Not.Null, "the recent root contract is accessed and recorded in the BAL");
         UInt256 slotKey = RecentRootStore.StorageKey(sourceId, committedSlot % Eip8272Constants.RecentRootLength).ToUInt256();
-        Assert.That(recentRoot.StorageReads, Does.Contain(slotKey), "the referenced ring-buffer slot is recorded as a read");
+        Assert.That(recentRoot!.StorageReads, Does.Contain(slotKey), "the referenced ring-buffer slot is recorded as a read");
     }
 
     [Test]
@@ -6267,11 +6318,11 @@ public partial class FrameTxProcessorTests
             Assert.That(result.FrameResults, Has.Length.EqualTo(4));
             Assert.That(result.FrameResults!.Select(static frame => frame.Logs.Count),
                 Is.EqualTo(batchFails ? new[] { 0, 0, 0, 1 } : new[] { 0, 2, 0, 1 }));
-            Assert.That(result.FrameResults.SelectMany(static frame => frame.Logs).Select(static log => log.LogIndex),
+            Assert.That(result.FrameResults!.SelectMany(static frame => frame.Logs).Select(static log => log.LogIndex),
                 Is.EqualTo(result.Logs.Select(static log => log.LogIndex)));
             Assert.That(result.Logs.Select(static log => log.LogIndex), Is.EqualTo(Enumerable.Range(0, expected.Length).Select(static i => (ulong)i)),
                 "an unrolled frame's logs give their indices back, as in the receipt");
-            Assert.That(result.FrameResults.SelectMany(static frame => frame.Logs).Select(static log => log.BlockHash),
+            Assert.That(result.FrameResults!.SelectMany(static frame => frame.Logs).Select(static log => log.BlockHash),
                 Has.All.EqualTo(TestItem.KeccakH), "the processed block's hash must reach the per-frame logs");
             Assert.That(result.Logs.Select(static log => $"{log.Address}:{log.Topics[^1]}"),
                 Is.EqualTo(expected.Select(static log => $"{log.Address}:{log.Topics[^1]}")),
@@ -6413,7 +6464,7 @@ public partial class FrameTxProcessorTests
         {
             Assert.That(result.ReturnData, Is.EqualTo(new UInt256(0xaa).ToBigEndian()));
             Assert.That(result.FrameResults!.Select(static frame => frame.Status), Is.EqualTo(new ulong[] { 1, 0, 0 }));
-            Assert.That(result.FrameResults[1].ReturnData, Is.EqualTo(new UInt256(0xaa).ToBigEndian()));
+            Assert.That(result.FrameResults![1].ReturnData, Is.EqualTo(new UInt256(0xaa).ToBigEndian()));
             Assert.That(result.FrameResults[2].ReturnData, Is.EqualTo(new UInt256(0xbb).ToBigEndian()));
             Assert.That(result.Error!.EvmException, Is.EqualTo(EvmExceptionType.Revert));
             Assert.That(result.Error.Data, Is.EqualTo(new UInt256(0xaa).ToBigEndian()));

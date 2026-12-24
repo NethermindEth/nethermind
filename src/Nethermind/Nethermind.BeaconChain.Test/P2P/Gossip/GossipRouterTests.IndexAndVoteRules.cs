@@ -44,7 +44,7 @@ public partial class GossipRouterTests
 
     // gloas is_valid_indexed_attestation (EIP-7688): at most MAX_VALIDATORS_PER_COMMITTEE * MAX_COMMITTEES_PER_SLOT attesting indices.
     [TestCase(0, null, TestName = "Gloas slashing at the attesting-index bound is consumed")]
-    [TestCase(1, GossipDropReason.InvalidField, TestName = "Gloas slashing one index over the attesting-index bound")]
+    [TestCase(1, GossipDropReason.InvalidSsz, TestName = "Gloas slashing one index over the attesting-index bound")]
     public void Gloas_attester_slashing_indices_are_bounded(int overBound, GossipDropReason? reason)
     {
         GossipRouter router = CreateRouter();

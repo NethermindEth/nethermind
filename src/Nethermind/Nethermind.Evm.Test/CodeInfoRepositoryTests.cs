@@ -79,6 +79,7 @@ public class CodeInfoRepositoryTests
 
         Assert.That(repository.GetDelegatedCodeInfo(target, Prague.Instance), Is.SameAs(CodeInfo.Empty));
         worldState.Received(1).RecordAccountAccess(target);
+        worldState.Received(1).AddAccountRead(target);
     }
 
     private static IPrecompileProvider NoPrecompiles()
@@ -266,7 +267,7 @@ public class CodeInfoRepositoryTests
         stateProvider.InsertCode(TestItem.AddressA, code, _releaseSpec);
         EthereumCodeInfoRepository sut = new(stateProvider);
 
-        sut.TryGetDelegation(TestItem.AddressA, _releaseSpec, out Address result);
+        sut.TryGetDelegation(TestItem.AddressA, _releaseSpec, out Address? result);
 
         Assert.That(result, Is.EqualTo(new Address(code.Slice(3, Address.Size))));
     }

@@ -7,9 +7,9 @@ namespace Nethermind.Xdc.RPC;
 
 public sealed class XdcTransactionAndReceiptProof
 {
-    public Hash256 BlockHash { get; init; }
-    public Hash256 TxRoot { get; init; }
-    public Hash256 ReceiptRoot { get; init; }
+    public required Hash256 BlockHash { get; init; }
+    public required Hash256 TxRoot { get; init; }
+    public required Hash256 ReceiptRoot { get; init; }
     public string Key { get; init; } = string.Empty;
     public string[] TxProofKeys { get; init; } = [];
     public string[] TxProofValues { get; init; } = [];

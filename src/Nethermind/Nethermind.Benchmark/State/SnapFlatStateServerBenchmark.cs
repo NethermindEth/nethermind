@@ -195,7 +195,7 @@ public class SnapFlatStateServerBenchmark
     [Benchmark]
     public int StorageRangeFromMiddle()
     {
-        (IOwnedReadOnlyList<IOwnedReadOnlyList<PathWithStorageSlot>> slots, IByteArrayList proofs) =
+        (IOwnedReadOnlyList<IOwnedReadOnlyList<PathWithStorageSlot>> slots, IByteArrayList? proofs) =
             _server.GetStorageRanges(_rootHash, _storageAccount, MidRange, null, ISnapStateServer.HardResponseByteLimit, CancellationToken.None);
         int count = slots[0].Count;
         slots.DisposeRecursive();

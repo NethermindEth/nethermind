@@ -55,13 +55,15 @@ public static class FrameTxTestFrames
     public static TxFrame Proof(Address verifier, ReadOnlySpan<byte> key, ReadOnlySpan<byte> msg, ReadOnlySpan<byte> proof, ulong gasLimit, FrameFlags flags = FrameFlags.None) =>
         new(FrameMode.Proof, flags, verifier, gasLimit, UInt256.Zero, ProofData(key, msg, proof));
 
-    /// <summary>A leanSPHINCS proof frame's data over <paramref name="msg"/>: an all-one public key and an all-zero
-    /// signature, which only a fake verifier accepts.</summary>
+    /// <summary>A leanSPHINCS proof frame's data over <paramref name="msg"/> right-padded to the 40-byte message: an
+    /// all-one public key and an all-zero signature, which only a fake verifier accepts.</summary>
     public static byte[] LeanSphincsProofData(ReadOnlySpan<byte> msg)
     {
         byte[] publicKey = new byte[Eip8141Constants.LeanSphincsPublicKeySize];
         publicKey.AsSpan().Fill(1);
-        return ProofData(publicKey, msg, new byte[Eip8141Constants.LeanSphincsSignatureSize]);
+        byte[] message = new byte[Eip8141Constants.LeanSphincsMessageSize];
+        msg.CopyTo(message);
+        return ProofData(publicKey, message, new byte[Eip8141Constants.LeanSphincsSignatureSize]);
     }
 
     /// <summary>A leanSPHINCS proof frame carrying <see cref="LeanSphincsProofData"/>, with the gas its verification needs.</summary>
@@ -109,10 +111,10 @@ public static class FrameTxTestFrames
     /// <remarks>Needs the native leanSPHINCS backend, which has no win-arm64 build; Evm.Test runs there, so use <see cref="LeanSphincsProof"/> with a fake verifier in it.</remarks>
     public static TxFrame LeanSphincsDigestProof(byte fill, bool valid = true, ulong gasLimit = LeanSphincsProofGas)
     {
-        byte[] digest = new byte[Hash256.Size];
-        digest[31] = fill;
+        byte[] digest = new byte[Eip8141Constants.LeanSphincsMessageSize];
+        digest[^1] = fill;
         using SphincsSecretKey key = SphincsSecretKey.FromSeed(TestItem.KeccakA.BytesToArray());
-        byte[] signature = key.Sign([.. digest, 0, 0, 0, 0]);
+        byte[] signature = key.Sign(digest);
         if (!valid) signature[^1] ^= 1;
         byte[] publicKey = key.GetPublicKey();
         return Proof(Eip8141Constants.LeanSphincsVerifierAddress, publicKey, digest, signature, gasLimit);

@@ -144,7 +144,7 @@ public class NetworkReceiptTests
         }
 
         Assert.That(read, Is.EqualTo(expected));
-        if (expected) Assert.That(Decoder.Decode(item).Logs, Has.Length.EqualTo(1));
+        if (expected) Assert.That(Decoder.Decode(item)!.Logs, Has.Length.EqualTo(1));
     }
 
     [Test]

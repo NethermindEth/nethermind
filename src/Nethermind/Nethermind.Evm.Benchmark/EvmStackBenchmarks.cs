@@ -21,7 +21,7 @@ namespace Nethermind.Evm.Benchmark
             UInt256.MaxValue
         };
 
-        private byte[] _stack;
+        private byte[] _stack = null!;
         private EvmWord _word;
 
         [GlobalSetup]

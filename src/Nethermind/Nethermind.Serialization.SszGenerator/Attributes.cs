@@ -28,7 +28,15 @@ public class SszListAttribute(ulong limit) : Attribute
 }
 
 [AttributeUsage(AttributeTargets.Property)]
-public class SszProgressiveListAttribute : Attribute;
+public class SszProgressiveListAttribute : Attribute
+{
+    public SszProgressiveListAttribute() { }
+
+    public SszProgressiveListAttribute(ulong limit) => Limit = limit;
+
+    public ulong? Limit { get; }
+    public ulong AlternateLimit { get; set; }
+}
 
 [AttributeUsage(AttributeTargets.Property)]
 public class SszVectorAttribute(int length) : Attribute
@@ -46,4 +54,12 @@ public class SszPresetAttribute(Type selectorType, string selectorMember) : Attr
 }
 
 [AttributeUsage(AttributeTargets.Property)]
-public class SszProgressiveBitlistAttribute : Attribute;
+public class SszProgressiveBitlistAttribute : Attribute
+{
+    public SszProgressiveBitlistAttribute() { }
+
+    public SszProgressiveBitlistAttribute(ulong limit) => Limit = limit;
+
+    public ulong? Limit { get; }
+    public ulong AlternateLimit { get; set; }
+}

@@ -126,9 +126,9 @@ public class NodeHealthServiceTests
         public int PeerCount { get; set; }
         public bool IsSyncing { get; set; }
         public bool ExpectedHealthy { get; set; }
-        public string ExpectedMessage { get; set; }
-        public string ExpectedLongMessage { get; set; }
-        public string[] ExpectedErrors { get; set; }
+        public string ExpectedMessage { get; set; } = null!;
+        public string ExpectedLongMessage { get; set; } = null!;
+        public string[] ExpectedErrors { get; set; } = null!;
         public bool ClAlive { get; set; } = true;
         public SyncMode SyncMode { get; set; }
         public double AvailableDiskSpacePercent { get; set; } = 11;
@@ -147,9 +147,9 @@ public class NodeHealthServiceTests
         public bool IsProcessingBlocks { get; set; }
         public double AvailableDiskSpacePercent { get; set; } = 11;
         public bool ExpectedHealthy { get; set; }
-        public string ExpectedMessage { get; set; }
-        public string ExpectedLongMessage { get; set; }
-        public List<string> ExpectedErrors { get; set; }
+        public string ExpectedMessage { get; set; } = null!;
+        public string ExpectedLongMessage { get; set; } = null!;
+        public List<string> ExpectedErrors { get; set; } = null!;
 
         public override string ToString() =>
             $"Lp: {Lp} ExpectedHealthy: {ExpectedHealthy}, ExpectedDescription: {ExpectedMessage}, ExpectedLongDescription: {ExpectedLongMessage}";

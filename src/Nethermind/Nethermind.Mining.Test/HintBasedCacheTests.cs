@@ -62,7 +62,7 @@ public class HintBasedCacheTests
     {
         HintBasedCache hintBasedCache = new(static e => new NullDataSet());
         hintBasedCache.Hint(_guidA, 200000, 200000);
-        IEthashDataSet firstGet = hintBasedCache.Get(Ethash.GetEpoch(200000UL));
+        IEthashDataSet firstGet = hintBasedCache.Get(Ethash.GetEpoch(200000UL))!;
         Assert.That(hintBasedCache.Get(Ethash.GetEpoch(200000UL)), Is.Not.Null.And.SameAs(firstGet));
     }
 
@@ -72,7 +72,7 @@ public class HintBasedCacheTests
         ManualTimeProvider clock = new();
         HintBasedCache cache = new(static _ => new NullDataSet(), clock);
         cache.Hint(_guidA, 0, 0);
-        IEthashDataSet first = cache.Get(0);
+        IEthashDataSet first = cache.Get(0)!;
 
         cache.Release(_guidA);
 
@@ -92,7 +92,7 @@ public class HintBasedCacheTests
         ManualTimeProvider clock = new();
         HintBasedCache cache = new(static _ => new NullDataSet(), clock);
         cache.Hint(_guidA, 0, 0);
-        IEthashDataSet first = cache.Get(0);
+        IEthashDataSet first = cache.Get(0)!;
 
         cache.Hint(_guidA, Ethash.EpochLength, Ethash.EpochLength);
         clock.AdvanceAndFireDueTimers(TimeSpan.FromMinutes(2));
@@ -108,7 +108,7 @@ public class HintBasedCacheTests
         HintBasedCache cache = new(static _ => new NullDataSet(), clock);
         cache.Hint(_guidA, 0, 0);
         cache.Hint(_guidB, Ethash.EpochLength, Ethash.EpochLength);
-        IEthashDataSet first = cache.Get(1);
+        IEthashDataSet first = cache.Get(1)!;
 
         cache.Release(_guidA);
         clock.AdvanceAndFireDueTimers(TimeSpan.FromSeconds(20));

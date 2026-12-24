@@ -100,7 +100,7 @@ namespace Nethermind.Test.Runner
             IEnumerable<GeneralStateTest> tests = _testsSource.LoadTests<GeneralStateTest>();
             foreach (GeneralStateTest test in tests)
             {
-                if (_filter is not null && !Regex.Match(test.Name, $"^({_filter})").Success)
+                if (_filter is not null && !Regex.Match(test.Name!, $"^({_filter})").Success)
                     continue;
                 test.ChainId = _chainId;
 
@@ -137,14 +137,14 @@ namespace Nethermind.Test.Runner
                 ulong standardIntrinsicGas = 0;
                 try
                 {
-                    standardIntrinsicGas = IntrinsicGasCalculator.Calculate(test.Transaction, test.Fork).Standard;
+                    standardIntrinsicGas = IntrinsicGasCalculator.Calculate(test.Transaction!, test.Fork!).Standard;
                 }
                 catch (InvalidDataException e)
                 {
                     _logger.Info($"Skipping intrinsic-gas trace adjustment for {test.Name}: {e.Message}");
                 }
 
-                StateTestTxTracer txTracer = new(standardIntrinsicGas, (long)test.Fork.GasCosts.DestroyRefund);
+                StateTestTxTracer txTracer = new(standardIntrinsicGas, (long)test.Fork!.GasCosts.DestroyRefund);
                 txTracer.IsTracingDetailedMemory = _traceMemory;
                 // EIP-3155 always needs stack; IsTracingStack controls whether
                 // the EVM calls SetOperationStack at all.

@@ -19,6 +19,8 @@ public class SszStaticTests
         void Run(byte[] ssz, UInt256 expectedRoot);
 
         bool Decodes(byte[] ssz, UInt256 expectedRoot);
+
+        void AssertRejected(byte[] ssz);
     }
 
     private sealed class Handler<T>(Func<byte[], byte[]>? wireRoundTrip = null) : IHandler where T : ISszCodec<T>
@@ -49,6 +51,9 @@ public class SszStaticTests
                 return false;
             }
         }
+
+        public void AssertRejected(byte[] ssz) =>
+            Assert.That(() => T.Decode(ssz, out T _), Throws.InstanceOf<InvalidDataException>(), "SSZ over a type limit decoded");
     }
 
     // Fork spans follow container shape changes; missing shapes are reported not-implemented.
@@ -217,17 +222,26 @@ public class SszStaticTests
     private const string BlobSidecars = "blob sidecars are not modeled; Fulu replaces them with data column sidecars";
     private const string PartialColumns = "partial data column messages and matrix entries are not modeled; no router handles them";
     private const string ProposerPreferences = "the node does not subscribe to proposer_preferences, so it never decodes them";
+    private const string BareList = "the list is only modeled as a field; the vectors of the containers that hold it cover the same limit";
+
+    private static readonly string[] BareLists =
+    [
+        "AggregationBits", "Attestations", "AttesterSlashings", "AttestingIndices", "BLSToExecutionChanges", "BlobKZGCommitments",
+        "BuilderDepositRequests", "BuilderExitRequests", "CellsBitList", "ConsolidationRequests", "DataColumn", "Deposits", "KZGProofs",
+        "PayloadAttestations", "ProposerSlashings", "Transactions", "VoluntaryExits", "WithdrawalRequests", "Withdrawals",
+    ];
 
     private static readonly IReadOnlyDictionary<string, int> PinnedNotModeledCounts = new Dictionary<string, int>(StringComparer.Ordinal)
     {
         [BeforeElectra] = 55,
-        [UnrunFork] = 75,
+        [UnrunFork] = 94,
         [LightClient] = 20,
         [SyncCommitteeDuty] = 7,
         [PowChain] = 14,
         [BlobSidecars] = 4,
         [PartialColumns] = 9,
         [ProposerPreferences] = 2,
+        [BareList] = 19,
     };
 
     private static string? NotModeledReason(string fork, string container) => container switch
@@ -239,6 +253,7 @@ public class SszStaticTests
         "BlobSidecar" or "BlobIdentifier" => BlobSidecars,
         "MatrixEntry" or "PartialDataColumnGroupID" or "PartialDataColumnHeader" or "PartialDataColumnPartsMetadata" or "PartialDataColumnSidecar" => PartialColumns,
         "ProposerPreferences" or "SignedProposerPreferences" => ProposerPreferences,
+        _ when BareLists.Contains(container) => BareList,
         _ when AllForks.Take(Array.IndexOf(AllForks, "electra")).Contains(fork) => BeforeElectra,
         _ => null,
     };
@@ -294,7 +309,7 @@ public class SszStaticTests
             if (!Registry.TryGetValue(pair.Key.ContainerName, out IReadOnlyDictionary<string, Entry>? byFork) || !byFork.TryGetValue(pair.Key.Fork, out Entry entry) || !entry.PresetDependent)
                 continue;
 
-            if (pair.All(testCase => Decodes(testCase, entry)))
+            if (pair.Where(static testCase => !testCase.IsLimitCase).All(testCase => Decodes(testCase, entry)))
                 decodable.Add(PairKey(pair.Key.Fork, pair.Key.ContainerName));
         }
 
@@ -322,10 +337,17 @@ public class SszStaticTests
             { KnownUnsupported = NotModeledReason(testCase.Fork, testCase.ContainerName) is not null };
         }
 
-        if (entry.PresetDependent)
+        // The limits come from the preset, even where the container has no preset-sized field otherwise.
+        if (entry.PresetDependent || testCase.IsLimitCase)
             FuluDriverSupport.RequireCompiledPreset(testCase.Preset);
 
         byte[] ssz = SszConsensusTestLoader.ReadSszSnappy(Path.Combine(testCase.CasePath, "serialized.ssz_snappy"));
+
+        if (testCase.IsLimitCase && !bool.Parse(FuluDriverSupport.ParseFlowMap(Path.Combine(testCase.CasePath, "meta.yaml"))["valid"]))
+        {
+            entry.Handler.AssertRejected(ssz);
+            return;
+        }
 
         UInt256 expectedRoot = SszConsensusTestLoader.ParseRoot(Path.Combine(testCase.CasePath, "roots.yaml"));
         entry.Handler.Run(ssz, expectedRoot);
@@ -361,5 +383,8 @@ public class SszStaticTests
 
 public readonly record struct SszStaticCase(string Preset, string Fork, string ContainerName, string CasePath, string VectorName)
 {
+    /// <summary>Whether the vector is at or over a type limit; its meta.yaml says which (tests/formats/ssz_static/core.md).</summary>
+    public bool IsLimitCase => VectorName.Contains("/ssz_limit/", StringComparison.Ordinal);
+
     public override string ToString() => VectorName;
 }

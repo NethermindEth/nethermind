@@ -383,7 +383,7 @@ public partial class BeaconSyncOrchestratorTests
     public async Task Worker_accepts_gossip_queued_during_import_before_next_tick([Values] bool invalidImport, [Values] bool slashing)
     {
         const ulong slot = 33;
-        SignedGloasChain chain = new();
+        SignedGloasChain chain = SignedGloasChain.WithAttesterSlashings();
         BeaconChainStore store = chain.CreateStore();
         SlotClock clock = new(chain.Spec, new ManualTimestamper(DateTime.UnixEpoch.AddSeconds(chain.Spec.GenesisTime + slot * chain.Spec.SecondsPerSlot)));
         IEngineDriver engine = Substitute.For<IEngineDriver>();
