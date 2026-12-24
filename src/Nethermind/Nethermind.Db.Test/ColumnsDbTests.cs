@@ -899,4 +899,34 @@ public class ColumnsDbTests
 
         Assert.That(_db.GetColumnDb(ReceiptsColumns.Blocks).Get(TestItem.KeccakA), Is.EqualTo(value));
     }
+
+    [Test]
+    public void Range_replace_swaps_the_keys_of_the_range_only([Values] bool flushed, [Values] bool empty)
+    {
+        IDb column = _db.GetColumnDb(ReceiptsColumns.Blocks);
+        for (byte i = 0; i < 0x40; i++) column.PutSpan([i, 0], [i]);
+        if (flushed) column.Flush();
+
+        using (ISortedRangeWriter writer = ((IRangeReplaceableKeyValueStore)column).StartRangeReplace([0x10], [0x20]))
+        {
+            if (!empty)
+            {
+                for (byte i = 0x10; i < 0x20; i++) writer.Add([i, 1], [(byte)(i + 1)]);
+            }
+
+            writer.Commit();
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            for (byte i = 0; i < 0x40; i++)
+            {
+                bool inRange = i is >= 0x10 and < 0x20;
+                Assert.That(column.Get([i, 0]), inRange ? Is.Null : Is.EqualTo(new[] { i }), $"old key {i}");
+                Assert.That(column.Get([i, 1]), inRange && !empty ? Is.EqualTo(new[] { (byte)(i + 1) }) : Is.Null, $"new key {i}");
+            }
+
+            Assert.That(Directory.EnumerateDirectories(DbPath, "ingest", SearchOption.AllDirectories).SelectMany(Directory.EnumerateFiles), Is.Empty, "the SST file is moved into the DB or deleted");
+        }
+    }
 }

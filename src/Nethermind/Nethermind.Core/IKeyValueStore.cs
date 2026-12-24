@@ -156,6 +156,26 @@ namespace Nethermind.Core
         void ReclaimRange(ReadOnlySpan<byte> firstKeyInclusive, ReadOnlySpan<byte> lastKeyExclusive);
     }
 
+    /// <summary>Replaces the keys of a range with key-sorted entries built outside the store, without going through its write path.</summary>
+    public interface IRangeReplaceableKeyValueStore
+    {
+        /// <summary>
+        /// Starts a writer whose <see cref="ISortedRangeWriter.Commit"/> removes every key in
+        /// <c>[firstKeyInclusive, lastKeyExclusive)</c> and stores the entries given to it instead.
+        /// </summary>
+        ISortedRangeWriter StartRangeReplace(ReadOnlySpan<byte> firstKeyInclusive, ReadOnlySpan<byte> lastKeyExclusive);
+    }
+
+    /// <summary>Collects the entries that replace a key range; see <see cref="IRangeReplaceableKeyValueStore"/>.</summary>
+    public interface ISortedRangeWriter : IDisposable
+    {
+        /// <summary>Adds an entry; keys must be inside the range and strictly ascending.</summary>
+        void Add(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value);
+
+        /// <summary>Replaces the range with the added entries. Disposing without a commit leaves the range as it is.</summary>
+        void Commit();
+    }
+
     public interface ISortedKeyValueStore : IReadOnlyKeyValueStore
     {
         byte[]? FirstKey { get; }

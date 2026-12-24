@@ -127,6 +127,9 @@ public interface IFlatDbConfig : IConfig
     [ConfigItem(Description = "At startup, rewrite the trie columns of an existing `Flat` layout DB to the configured ElideTrieLeaves when the DB stores the leaves. The pass replaces state leaves with stubs, deletes storage leaves only in a DB that keys storage slots by the full address hash (a DB created with storage leaf elision), compacts the changed columns and records the new layout before block processing and JSON-RPC start. It needs the trie node log off and no state migration running.", DefaultValue = "false")]
     bool ConvertTrieLayout { get; set; }
 
+    [ConfigItem(Description = "Experimental. With ConvertTrieLayout, rewrite the flat storage keys of an existing `Flat` layout DB from the split address hash to the full address hash at startup, so the conversion also deletes the storage leaves. Needs HistoryEnabled off. A node stopped during the rewrite refuses to start; the DB then needs a resync.", DefaultValue = "false", HiddenFromDocs = true)]
+    bool ConvertStorageKeys { get; set; }
+
     [ConfigItem(Description = "Max in flight compact job", DefaultValue = "32")]
     int MaxInFlightCompactJob { get; set; }
 

@@ -51,7 +51,7 @@ public sealed record FlatTrieLayout(bool ElideStorageLeaves, bool ElideStateLeav
     /// completes a conversion that a crash or a cancellation stopped part-way. A wipe for a
     /// resync keeps the record, like the other format markers. Only the <see cref="FlatLayout.Flat"/> key layout
     /// implements elision; any other is <see cref="Full"/>. A conversion keeps the <see cref="FullAddressStorageKeys"/> of the
-    /// DB, so it elides storage leaves only in a DB that already has those keys.
+    /// DB, so it elides storage leaves only in a DB that already has those keys, unless <see cref="IFlatDbConfig.ConvertStorageKeys"/> rewrites the keys first.
     /// </remarks>
     /// <exception cref="InvalidConfigurationException">The record is unknown, or the DB has full-address storage keys and flat history is on.</exception>
     public static FlatTrieLayout Resolve(IColumnsDb<FlatDbColumns> db, IFlatDbConfig config, ILogManager logManager, CancellationToken cancellationToken = default)
@@ -71,6 +71,12 @@ public sealed record FlatTrieLayout(bool ElideStorageLeaves, bool ElideStateLeav
         FlatTrieLayout configured = FromConfig(config);
         IDb metadata = db.GetColumnDb(FlatDbColumns.Metadata);
         FlatTrieLayout? existing = BasePersistence.ReadTrieLayout(metadata) ?? (IsEmpty(db) ? null : Full);
+        if (BasePersistence.ReadStorageKeyConversion(metadata))
+        {
+            throw new InvalidConfigurationException(
+                "The rewrite of the flat DB storage keys did not finish, so the flat DB holds keys of both shapes. Delete the flat DB and resync.", -1);
+        }
+
         if (existing is { FullAddressStorageKeys: true } && config.HistoryEnabled)
         {
             throw new InvalidConfigurationException(
@@ -91,6 +97,9 @@ public sealed record FlatTrieLayout(bool ElideStorageLeaves, bool ElideStateLeav
                     $"its layout does not need. FlatDb.{nameof(IFlatDbConfig.ConvertTrieLayout)}=true finishes it.");
             }
         }
+
+        if (existing is { FullAddressStorageKeys: false } && canConvert && config.ConvertStorageKeys && configured.ElideStorageLeaves)
+            existing = new FlatStorageKeyConverter(db, logManager).Convert(existing, cancellationToken);
 
         FlatTrieLayout target = existing is null ? configured
             : new(configured.ElideStorageLeaves && existing.FullAddressStorageKeys, configured.ElideStateLeaves) { FullAddressStorageKeys = existing.FullAddressStorageKeys };
