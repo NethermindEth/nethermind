@@ -107,14 +107,17 @@ public class ExecutionPayloadV4Tests
     }
 
     [Test]
-    public void TryGetBlock_validates_order_and_hash_across_large_bal_chunks([Values] bool ordered, [Values] bool grouped, [Values(24, 96)] int count)
+    public void TryGetBlock_validates_order_and_hash_across_large_bal_chunks([Values] SwappedAccounts swapped, [Values] bool grouped, [Values(24, 96)] int count)
     {
         ReadOnlyAccountChanges[] accounts = new ReadOnlyAccountChanges[count];
         for (int i = 0; i < accounts.Length; i++)
         {
             accounts[i] = new(new Address(i.ToString("x40")), [], [], [], [], [new CodeChange(1, new byte[1024])]);
         }
-        if (!ordered) (accounts[^2], accounts[^1]) = (accounts[^1], accounts[^2]);
+        // A swap in the middle keeps both halves sorted, so only the check across the chunk boundary can reject the list.
+        int swapAt = swapped switch { SwappedAccounts.Middle => count / 2, SwappedAccounts.Last => count - 1, _ => 0 };
+        if (swapAt > 0) (accounts[swapAt - 1], accounts[swapAt]) = (accounts[swapAt], accounts[swapAt - 1]);
+        bool ordered = swapAt == 0;
         ReadOnlyBlockAccessList original = new(accounts, accounts.Length);
         byte[] encoded = BlockAccessListDecoder.EncodeToBytes(original);
         using ParallelUnbalancedWork.WorkerScope? scope = grouped ? new ParallelUnbalancedWork.WorkerGroup(2).Enter() : null;
@@ -129,6 +132,8 @@ public class ExecutionPayloadV4Tests
             }
         }
     }
+
+    public enum SwappedAccounts { None, Middle, Last }
 
     [Test]
     [NonParallelizable]

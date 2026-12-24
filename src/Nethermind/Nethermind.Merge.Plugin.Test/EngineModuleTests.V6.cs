@@ -9,6 +9,8 @@ using Nethermind.Consensus.Producers;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Extensions;
+using Nethermind.Core.Threading;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.JsonRpc;
 using Nethermind.JsonRpc.Modules;
 using Nethermind.JsonRpc.Modules.DebugModule;
@@ -2120,6 +2122,64 @@ public class NewPayloadExecutionTimeTests(bool parallel) : BaseEngineModuleTests
         finally
         {
             Metrics.NewPayloadExecutionTime = previous;
+        }
+    }
+}
+
+// This fixture replaces the process-wide block access list decoder while its tests are running.
+[NonParallelizable]
+[TestFixture(true)]
+[TestFixture(false)]
+public class NewPayloadAccessListDecodeTests(bool parallel) : BaseEngineModuleTests
+{
+    protected override MergeTestBlockchain CreateBaseBlockchain(IMergeConfig? mergeConfig = null) =>
+        new(mergeConfig) { ParallelExecutionOverride = parallel };
+
+    [Test]
+    public async Task NewPayloadV5_decodes_access_lists_from_the_parallel_cutoff_in_a_worker_group([Values(16 * 1024 - 1, 16 * 1024)] int balLength)
+    {
+        if (Environment.ProcessorCount == 1) Assert.Ignore("Needs a second processor.");
+        using MergeTestBlockchain chain = await CreateBlockchain(Amsterdam.Instance);
+        ExecutionPayloadV4 payload = await EngineModuleTests.GetPayloadV6OnHead(chain);
+        payload.BlockAccessList = EncodeCodeAccessList(balLength);
+        payload.BlockHash = payload.TryGetBlock().Data!.CalculateHash();
+        // A new array, so the engine does not reuse the list that TryGetBlock cached for the old one.
+        payload.BlockAccessList = [.. payload.BlockAccessList];
+        RlpDecoderKey key = new(typeof(ReadOnlyBlockAccessList));
+        IRlpDecoder<ReadOnlyBlockAccessList> original = Rlp.GetDecoder<ReadOnlyBlockAccessList>()!;
+        GroupRecordingBalDecoder recording = new();
+        PayloadStatusV1 status;
+        try
+        {
+            Rlp.RegisterDecoder(key, recording);
+            status = (await chain.EngineRpcModule.engine_newPayloadV5(payload, [], TestItem.KeccakE, [])).Data;
+        }
+        finally
+        {
+            Rlp.RegisterDecoder(key, original);
+        }
+
+        Assert.That(recording.FirstCallGrouped, Is.EqualTo(balLength >= 16 * 1024), status.ValidationError);
+    }
+
+    private static byte[] EncodeCodeAccessList(int length)
+    {
+        static byte[] Encode(int codeLength) => BlockAccessListDecoder.EncodeToBytes(new ReadOnlyBlockAccessList(
+            [new ReadOnlyAccountChanges(TestItem.AddressA, [], [], [], [], [new CodeChange(1, new byte[codeLength])])], 1));
+        int probe = length / 2;
+        byte[] encoded = Encode(probe + length - Encode(probe).Length);
+        Assert.That(encoded, Has.Length.EqualTo(length));
+        return encoded;
+    }
+
+    private sealed class GroupRecordingBalDecoder : BlockAccessListDecoder
+    {
+        public bool? FirstCallGrouped { get; private set; }
+
+        protected override ReadOnlyBlockAccessList DecodeInternal(ref RlpReader reader, RlpBehaviors rlpBehaviors)
+        {
+            FirstCallGrouped ??= ParallelUnbalancedWork.GetCurrentGroup() is not null;
+            return base.DecodeInternal(ref reader, rlpBehaviors);
         }
     }
 }
