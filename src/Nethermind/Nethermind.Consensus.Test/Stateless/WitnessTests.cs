@@ -180,8 +180,8 @@ public class WitnessTests
 
         IKeyValueStoreWithBatching codeDb = witness.CreateCodeDb();
         TrieStoreScopeProvider provider = new(new RawTrieStore(witness.CreateNodeStorage()), codeDb, UnavailableStateHeaderProvider.Instance, LimboLogs.Instance);
-        Assert.That(provider.TryBeginScope(null, new LocalMetrics(), out IWorldStateScopeProvider.IScope scope), Is.True);
-        using IWorldStateScopeProvider.IScope opened = scope;
+        Assert.That(provider.TryBeginScope(null, new LocalMetrics(), out IWorldStateScopeProvider.IScope? scope), Is.True);
+        using IWorldStateScopeProvider.IScope opened = scope!;
 
         byte[] deployed = [0x60, 0x02];
         ValueHash256 deployedHash = ValueKeccak.Compute(deployed);

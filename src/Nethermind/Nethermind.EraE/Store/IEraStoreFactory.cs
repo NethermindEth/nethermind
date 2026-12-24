@@ -7,5 +7,5 @@ namespace Nethermind.EraE.Store;
 
 public interface IEraStoreFactory
 {
-    IEraStore Create(string src, ISet<ValueHash256>? trustedAccumulators);
+    IEraStore Create(string src, IReadOnlyDictionary<long, ValueHash256>? trustedAccumulators);
 }

@@ -10,7 +10,7 @@ namespace Ethereum.Test.Base
     public class TransactionJson
     {
         public TxType Type { get; set; }
-        public Address Sender { get; set; }
+        public Address Sender { get; set; } = null!;
         public byte[][]? Data { get; set; }
         public ulong[]? GasLimit { get; set; }
         [JsonConverter(typeof(SaturatingNullableUInt256Converter))]

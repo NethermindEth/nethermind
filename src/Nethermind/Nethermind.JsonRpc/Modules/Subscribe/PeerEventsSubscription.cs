@@ -77,16 +77,16 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
 
         private void OnMsgReceived(object? sender, PeerEventArgs args)
         {
-            if (args.Node is not { } node) return;
+            if (args.Node is not { } node || args.MessageInfo is not { } messageInfo) return;
             PeerEventResponse response = new()
             {
                 Type = PeerEventType.MsgRecv,
                 Peer = node.Id,
                 Local = node.Host,
                 Remote = node.Address.ToString(),
-                Protocol = args.MessageInfo.Protocol,
-                MsgPacketType = args.MessageInfo.PacketType,
-                MsgSize = args.MessageInfo.Size,
+                Protocol = messageInfo.Protocol,
+                MsgPacketType = messageInfo.PacketType,
+                MsgSize = messageInfo.Size,
             };
 
             ScheduleAction(_sendPeerEvent, response);
@@ -94,16 +94,16 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
 
         private void OnMsgDelivered(object? sender, PeerEventArgs args)
         {
-            if (args.Node is not { } node) return;
+            if (args.Node is not { } node || args.MessageInfo is not { } messageInfo) return;
             PeerEventResponse response = new()
             {
                 Type = PeerEventType.MsgSend,
                 Peer = node.Id,
                 Local = node.Host,
                 Remote = node.Address.ToString(),
-                Protocol = args.MessageInfo.Protocol,
-                MsgPacketType = args.MessageInfo.PacketType,
-                MsgSize = args.MessageInfo.Size,
+                Protocol = messageInfo.Protocol,
+                MsgPacketType = messageInfo.PacketType,
+                MsgSize = messageInfo.Size,
             };
 
             ScheduleAction(_sendPeerEvent, response);

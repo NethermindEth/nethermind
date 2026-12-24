@@ -10,12 +10,15 @@ using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Api;
+using Nethermind.Blockchain.Tracing;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Blockchain;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Init;
+using Nethermind.Logging;
+using Nethermind.Serialization.Json;
 using Nethermind.State.OverridableEnv;
 using NUnit.Framework;
 
@@ -24,6 +27,43 @@ namespace Nethermind.Blockchain.Test;
 public class InvalidBlockDiagnosticsTests
 {
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(10);
+
+    [Test]
+    public void Receipt_dump_matches_array_serialization_with_missing_receipts()
+    {
+        Block block = Build.A.Block.WithStateRoot(TestItem.KeccakB).TestObject;
+        BlockReceiptsTracer tracer = new();
+        tracer.SetReceipt(0, new TxReceipt { Index = 0, GasUsedTotal = 21_000 });
+        tracer.SetReceipt(2, new TxReceipt { Index = 2, GasUsedTotal = 42_000 });
+        byte[] expected = TypeInfoJsonSerializer.SerializeToUtf8Bytes(tracer.TxReceipts.ToArray(), EthereumJsonSerializer.JsonOptionsIndented);
+        string path = DumpFiles(block)[0];
+        try
+        {
+            BlockTraceDumper.LogDiagnosticTrace(tracer, block.Hash!, LimboLogs.Instance.GetClassLogger<InvalidBlockDiagnosticsTests>());
+            Assert.That(File.ReadAllBytes(path), Is.EqualTo(expected));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Test]
+    public void Does_not_publish_a_trace_that_exceeds_the_output_limit()
+    {
+        Block block = Build.A.Block.TestObject;
+        string path = DumpFiles(block)[0];
+        File.Delete(path);
+        try
+        {
+            BlockTraceDumper.LogDiagnosticTrace(new BlockReceiptsTracer(), block.Hash!, LimboLogs.Instance.GetClassLogger<InvalidBlockDiagnosticsTests>(), maxOutputBytes: 1);
+            Assert.That(File.Exists(path), Is.False);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
 
     [Test]
     public async Task Invalid_block_is_rejected_without_waiting_for_its_diagnostics([Values] bool shutDownMidDump)
@@ -80,9 +120,13 @@ public class InvalidBlockDiagnosticsTests
                 diagnostics.Dispose();
             }
 
-            using JsonDocument receipts = JsonDocument.Parse(File.ReadAllText(dumps[0]));
+            string receiptText = File.ReadAllText(dumps[0]);
+            using JsonDocument receipts = JsonDocument.Parse(receiptText);
             using (Assert.EnterMultipleScope())
             {
+                Assert.That(receiptText, Does.Not.Contain("\r"));
+                if (!OperatingSystem.IsWindows())
+                    Assert.That(File.GetUnixFileMode(dumps[0]), Is.EqualTo(UnixFileMode.UserRead | UnixFileMode.UserWrite));
                 Assert.That(receipts.RootElement.GetArrayLength(), Is.EqualTo(1));
                 Assert.That(gatedFactory.Created, Is.EqualTo(1), "a block rejected during a dump should not start another");
                 Assert.That(skippedDumps.Any(File.Exists), Is.False);

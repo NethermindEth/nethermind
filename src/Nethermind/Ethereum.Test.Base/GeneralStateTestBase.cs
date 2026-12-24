@@ -80,7 +80,7 @@ namespace Ethereum.Test.Base
             ISpecProvider specProvider =
                 new CustomSpecProvider(test.ChainId, test.ChainId,
                     ((ForkActivation)0, test.GenesisSpec), // TODO: this thing took a lot of time to find after it was removed!, genesis block is always initialized with Frontier
-                    ((ForkActivation)1, test.Fork));
+                    ((ForkActivation)1, test.Fork!));
 
             if (test.ChainId != GnosisSpecProvider.Instance.ChainId && specProvider.GenesisSpec != Frontier.Instance)
             {
@@ -124,7 +124,7 @@ namespace Ethereum.Test.Base
 
             Snapshot preExecutionSnapshot = stateProvider.TakeSnapshot(newTransactionStart: true);
 
-            if (test.Transaction.ChainId is null)
+            if (test.Transaction!.ChainId is null)
             {
                 test.Transaction.ChainId = test.ChainId;
             }
@@ -134,16 +134,16 @@ namespace Ethereum.Test.Base
             Withdrawal[]? withdrawals = spec.WithdrawalsEnabled ? [] : null;
 
             BlockHeader header = new(
-                test.PreviousHash,
+                test.PreviousHash!,
                 Keccak.OfAnEmptySequenceRlp,
-                test.CurrentCoinbase,
+                test.CurrentCoinbase!,
                 test.CurrentDifficulty,
                 test.CurrentNumber,
                 test.CurrentGasLimit,
                 test.CurrentTimestamp,
                 [])
             {
-                BaseFeePerGas = test.Fork.IsEip1559Enabled ? test.CurrentBaseFee ?? _defaultBaseFeeForStateTest : UInt256.Zero,
+                BaseFeePerGas = test.Fork!.IsEip1559Enabled ? test.CurrentBaseFee ?? _defaultBaseFeeForStateTest : UInt256.Zero,
                 StateRoot = test.PostHash,
                 IsPostMerge = test.CurrentRandom is not null,
                 MixHash = test.CurrentRandom,
@@ -169,7 +169,7 @@ namespace Ethereum.Test.Base
 
             TransactionResult? txResult = null;
 
-            if (blockValidator.ValidateOrphanedBlock(block, out string blockValidationError))
+            if (blockValidator.ValidateOrphanedBlock(block, out string? blockValidationError))
             {
                 try
                 {
@@ -197,7 +197,7 @@ namespace Ethereum.Test.Base
                 // For legacy tests, coinbase was already created before tx execution.
                 if (!test.IsLegacy)
                 {
-                    stateProvider.CreateAccountIfNotExists(test.CurrentCoinbase, UInt256.Zero);
+                    stateProvider.CreateAccountIfNotExists(test.CurrentCoinbase!, UInt256.Zero);
                 }
                 stateProvider.Commit(specProvider.GetSpec((ForkActivation)1));
                 stateProvider.RecalculateStateRoot();

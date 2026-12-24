@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Consensus.Ethash;
 using Nethermind.Core.Events;
+using Nethermind.Core.Test.Threading;
 using NUnit.Framework;
 
 namespace Nethermind.Mining.Test;
@@ -61,8 +62,62 @@ public class HintBasedCacheTests
     {
         HintBasedCache hintBasedCache = new(static e => new NullDataSet());
         hintBasedCache.Hint(_guidA, 200000, 200000);
-        IEthashDataSet firstGet = hintBasedCache.Get(Ethash.GetEpoch(200000UL));
+        IEthashDataSet firstGet = hintBasedCache.Get(Ethash.GetEpoch(200000UL))!;
         Assert.That(hintBasedCache.Get(Ethash.GetEpoch(200000UL)), Is.Not.Null.And.SameAs(firstGet));
+    }
+
+    [Test]
+    public void Released_epoch_is_reusable_until_the_idle_window_expires()
+    {
+        ManualTimeProvider clock = new();
+        HintBasedCache cache = new(static _ => new NullDataSet(), clock);
+        cache.Hint(_guidA, 0, 0);
+        IEthashDataSet first = cache.Get(0)!;
+
+        cache.Release(_guidA);
+
+        Assert.That(cache.Get(0), Is.Null);
+        cache.Hint(_guidB, 0, 0);
+        Assert.That(cache.Get(0), Is.SameAs(first));
+        cache.Release(_guidB);
+        clock.AdvanceAndFireDueTimers(TimeSpan.FromSeconds(30));
+        cache.Hint(_guidC, 0, 0);
+
+        Assert.That(cache.Get(0), Is.Not.SameAs(first));
+    }
+
+    [Test]
+    public void Epoch_dropped_by_moving_a_hint_expires_after_the_idle_window()
+    {
+        ManualTimeProvider clock = new();
+        HintBasedCache cache = new(static _ => new NullDataSet(), clock);
+        cache.Hint(_guidA, 0, 0);
+        IEthashDataSet first = cache.Get(0)!;
+
+        cache.Hint(_guidA, Ethash.EpochLength, Ethash.EpochLength);
+        clock.AdvanceAndFireDueTimers(TimeSpan.FromMinutes(2));
+        cache.Hint(_guidB, 0, 0);
+
+        Assert.That(cache.Get(0), Is.Not.Null.And.Not.SameAs(first));
+    }
+
+    [Test]
+    public void Epoch_idle_past_the_window_is_rebuilt_before_the_next_expiry_tick()
+    {
+        ManualTimeProvider clock = new();
+        HintBasedCache cache = new(static _ => new NullDataSet(), clock);
+        cache.Hint(_guidA, 0, 0);
+        cache.Hint(_guidB, Ethash.EpochLength, Ethash.EpochLength);
+        IEthashDataSet first = cache.Get(1)!;
+
+        cache.Release(_guidA);
+        clock.AdvanceAndFireDueTimers(TimeSpan.FromSeconds(20));
+        cache.Release(_guidB);
+        // The tick at 30 s keeps epoch 1, idle for 10 s; the next tick is at 60 s.
+        clock.AdvanceAndFireDueTimers(TimeSpan.FromSeconds(35));
+        cache.Hint(_guidC, Ethash.EpochLength, Ethash.EpochLength);
+
+        Assert.That(cache.Get(1), Is.Not.Null.And.Not.SameAs(first));
     }
 
     [Test]

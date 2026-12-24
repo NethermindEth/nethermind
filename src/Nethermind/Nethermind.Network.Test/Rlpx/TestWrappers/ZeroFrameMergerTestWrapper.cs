@@ -22,7 +22,7 @@ namespace Nethermind.Network.Test.Rlpx.TestWrappers
         public ZeroFrameMergerTestWrapper(IByteBufferAllocator? allocator = null)
             : base(LimboLogs.Instance) => _context.Allocator.Returns(allocator ?? UnpooledByteBufferAllocator.Default);
 
-        public NettyBufferPacket Decode(IByteBuffer input)
+        public NettyBufferPacket? Decode(IByteBuffer input)
         {
             List<object> result = [];
             while (input.IsReadable())

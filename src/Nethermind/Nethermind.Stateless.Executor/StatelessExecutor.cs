@@ -68,13 +68,14 @@ public static partial class StatelessExecutor
             {
                 ISpecProvider specProvider = payload.SpecProvider;
                 IReleaseSpec spec = specProvider.GetSpec(block.Header);
+                if (!SupportsExecution(specProvider, spec)) return output;
                 if (TrySetHintedSenders(transactions, payload.EncodedTransactions, block.Header.Hash!, senderHints, recoveryHints,
                         specProvider, spec))
                 {
                     using Witness witness = payload.Witness.ToWitness();
 
                     // Reconstruction derives body roots; the hash check above binds them to the declared block hash.
-                    success = Execute(block, witness, specProvider, validateHashes: false);
+                    success = Execute(block, witness, specProvider, spec, validateHashes: false);
                 }
             }
         }
@@ -104,13 +105,23 @@ public static partial class StatelessExecutor
     static partial void InitializeKzg(IReleaseSpec spec);
 
     public static bool Execute(Block suggestedBlock, Witness witness, ISpecProvider specProvider)
-        => Execute(suggestedBlock, witness, specProvider, validateHashes: true);
+    {
+        IReleaseSpec spec = specProvider.GetSpec(suggestedBlock.Header);
+        return SupportsExecution(specProvider, spec) && Execute(suggestedBlock, witness, specProvider, spec, validateHashes: true);
+    }
 
-    private static bool Execute(Block suggestedBlock, Witness witness, ISpecProvider specProvider, bool validateHashes,
-        IBlockTracer? blockTracer = null)
+    internal static bool SupportsExecution(ISpecProvider specProvider, IReleaseSpec spec)
+    {
+        if (specProvider.SealEngine != SealEngineType.AuRa || !spec.WithdrawalsEnabled) return true;
+        Debug.WriteLine("Stateless execution does not support AuRa withdrawal contracts.");
+        return false;
+    }
+
+    private static bool Execute(Block suggestedBlock, Witness witness, ISpecProvider specProvider, IReleaseSpec spec,
+        bool validateHashes, IBlockTracer? blockTracer = null)
     {
         // Every entry point executes through here, so none can run a block without the setup.
-        InitializeKzg(specProvider.GetSpec(suggestedBlock.Header));
+        InitializeKzg(spec);
         using ArrayPoolList<BlockHeader> headers = witness.DecodeHeaders();
         BlockHeader parentHeader;
 
@@ -136,7 +147,7 @@ public static partial class StatelessExecutor
         BlockValidator blockValidator = new(
             new TxValidator(specProvider.ChainId),
             headerValidator,
-            new UnclesValidator(blockTree, headerValidator, NullLogManager.Instance),
+            new UnclesValidator(blockTree, headerValidator, Always.Valid, NullLogManager.Instance),
             specProvider,
             NullLogManager.Instance
         );
@@ -163,7 +174,7 @@ public static partial class StatelessExecutor
             suggestedBlock,
             ProcessingOptions.ReadOnlyChain,
             blockTracer ?? NullBlockTracer.Instance,
-            specProvider.GetSpec(suggestedBlock.Header));
+            spec);
 
         if (!blockValidator.ValidateProcessedBlock(processedBlock, receipts, suggestedBlock, out error))
         {

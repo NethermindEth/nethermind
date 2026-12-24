@@ -24,7 +24,7 @@ public class NethtestLoadFailureTests
     [SetUp]
     public void SetUp()
     {
-        _testChunk = Environment.GetEnvironmentVariable(ChunkVariable);
+        _testChunk = Environment.GetEnvironmentVariable(ChunkVariable)!;
         Environment.SetEnvironmentVariable(ChunkVariable, null);
         _file = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
         File.WriteAllText(_file, "{\"broken\": ");

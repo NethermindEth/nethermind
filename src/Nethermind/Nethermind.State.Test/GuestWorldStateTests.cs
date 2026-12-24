@@ -437,7 +437,7 @@ public class GuestWorldStateTests
     }
 
     /// <summary>Runs <paramref name="steps"/> on a <see cref="WorldState"/> and on a <see cref="GuestWorldState"/> over the same pre-state.</summary>
-    private static (string Expected, string Actual) RunOnBoth(Action<WorldState> addState, Func<IWorldState, string> steps)
+    private static (string Expected, string Actual) RunOnBoth(Action<WorldState>? addState, Func<IWorldState, string> steps)
     {
         return (RunOn(guest: false), RunOn(guest: true));
 
@@ -483,7 +483,7 @@ public class GuestWorldStateTests
         $"{state.GetBalance(address)} {state.GetCodeHash(address)}";
 
     /// <remarks>A, B and C exist, A and B with code and storage; D, E and F do not.</remarks>
-    private static (IWorldState State, BlockHeader Base) CreatePreState(bool guest, Action<WorldState> addState = null, MemDb codeDb = null)
+    private static (IWorldState State, BlockHeader Base) CreatePreState(bool guest, Action<WorldState>? addState = null, MemDb? codeDb = null)
     {
         TrieStoreScopeProvider scopeProvider = new(
             new TestRawTrieStore(new NodeStorage(new MemDb())), codeDb ?? new MemDb(), UnavailableStateHeaderProvider.Instance, LimboLogs.Instance);

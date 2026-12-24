@@ -139,7 +139,7 @@ public abstract class BaseXdcHeaderDecoder<TH> : RlpDecoder<BlockHeader>, IHeade
     {
         if (item is not TH header)
         {
-            EnsurePlainFallbackAllowed(item);
+            EnsurePlainFallbackAllowed(item!);
             return FallbackDecoder.GetLength(item, rlpBehaviors);
         }
 

@@ -18,6 +18,10 @@ public static class Metrics
     public static long DiscoveryBytesReceived;
 
     [CounterMetric]
+    [Description("Number of discv5 datagrams dropped by ingress limits or a full or closed queue.")]
+    public static long DiscoveryV5MessagesDropped;
+
+    [CounterMetric]
     [Description("Number of sent discovery message")]
     [DetailedMetric]
     [KeyIsLabel("message_type")]

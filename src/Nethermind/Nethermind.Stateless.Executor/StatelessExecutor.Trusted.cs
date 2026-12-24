@@ -55,11 +55,12 @@ public static partial class StatelessExecutor
             Block block = payload.GetBlock();
             ISpecProvider specProvider = payload.SpecProvider;
             IReleaseSpec spec = specProvider.GetSpec(block.Header);
+            if (!SupportsExecution(specProvider, spec)) return output;
             if (TrySetHintedSenders(block.Transactions, payload.EncodedTransactions, payload.BlockHash, payload.SenderHints,
                     payload.RecoveryHints, specProvider, spec))
             {
                 // The header's hash is the keccak of the RLP it was decoded from, so it needs no check; its body roots do.
-                success = Execute(block, witness, specProvider, validateHashes: true);
+                success = Execute(block, witness, specProvider, spec, validateHashes: true);
             }
         }
         catch (Exception ex) when (!IsOutOfMemory(ex))
@@ -76,6 +77,14 @@ public static partial class StatelessExecutor
         return output;
     }
 
+    public static bool SupportsTrustedExecution(ReadOnlySpan<byte> trustedInput)
+    {
+        TrustedPayload payload = TrustedInput.Read(trustedInput);
+        using Witness witness = payload.Witness;
+        Block block = payload.GetBlock();
+        return SupportsExecution(payload.SpecProvider, payload.SpecProvider.GetSpec(block.Header));
+    }
+
     /// <summary>Executes the block of <paramref name="input"/> on the host, returning the inputs of its ECRECOVER calls.</summary>
     /// <remarks>An invalid block gives the calls made until it failed, which are as good as any for hints.</remarks>
     internal static IReadOnlyList<byte[]> CollectRecoveryInputs(byte[] input)
@@ -87,8 +96,9 @@ public static partial class StatelessExecutor
             using Witness witness = payload.Witness;
             Block block = payload.GetBlock();
             IReleaseSpec spec = payload.SpecProvider.GetSpec(block.Header);
-            if (TryRecoverSenders(block.Transactions, payload.EncodedTransactions, payload.SpecProvider, spec))
-                Execute(block, witness, payload.SpecProvider, validateHashes: true, collector);
+            if (SupportsExecution(payload.SpecProvider, spec) &&
+                TryRecoverSenders(block.Transactions, payload.EncodedTransactions, payload.SpecProvider, spec))
+                Execute(block, witness, payload.SpecProvider, spec, validateHashes: true, collector);
         }
         catch (Exception ex)
         {

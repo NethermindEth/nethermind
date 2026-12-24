@@ -11,8 +11,8 @@ namespace Nethermind.Trie.PruningTrieStore.Test
     [FixtureLifeCycle(LifeCycle.InstancePerTestCase)]
     public class MinBlockInCachePruneStrategyTests
     {
-        private IPruningStrategy _baseStrategy;
-        private MinBlockInCachePruneStrategy _strategy;
+        private IPruningStrategy _baseStrategy = null!;
+        private MinBlockInCachePruneStrategy _strategy = null!;
         private const ulong MinBlockFromPersisted = 5;
         private const ulong PruneBoundary = 32;
 
