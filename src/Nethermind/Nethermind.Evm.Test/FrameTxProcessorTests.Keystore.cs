@@ -792,6 +792,31 @@ public partial class FrameTxProcessorTests
         }
     }
 
+    [Test]
+    public void Execute_SenderFrameWithARemovedSetKeySelector_WritesNothing()
+    {
+        SetUpKeyedSender();
+        byte[] data = [0x01, .. WalletAuth];
+        byte[] codeBefore = _stateProvider.GetCode(Sender).ToArray();
+        StorageCell row = new(Eip8141Constants.KeystoreAddress, Eip8141KeystoreContracts.RowSlot(Sender, data[1..33]));
+        StorageCell counts = new(Eip8141Constants.KeystoreAddress, Eip8141KeystoreContracts.CountsSlot(Sender));
+        FrameReceiptTracer tracer = new();
+
+        TransactionResult result = Process(KeyedFrameTx(0, WalletAuth, Frame(FrameMode.Sender, data: data)), tracer: tracer);
+
+        _stateProvider.Get(in row, out UInt256 rowAfter);
+        _stateProvider.Get(in counts, out UInt256 countsAfter);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+            Assert.That(tracer.FrameReceipts![^1].Status, Is.EqualTo(TxFrameReceipt.StatusSuccess));
+            Assert.That(tracer.FrameReceipts[^1].ExecutionGasUsed, Is.EqualTo(Eip8038Constants.WarmAccess));
+            Assert.That(_stateProvider.GetCode(Sender).ToArray(), Is.EqualTo(codeBefore), "sender code");
+            Assert.That(rowAfter, Is.EqualTo(UInt256.Zero), "row");
+            Assert.That(countsAfter, Is.EqualTo(Eip8141KeystoreContracts.Counts(1, 1)), "counts");
+        }
+    }
+
     private void UseDefaultVouch()
     {
         SetUpKeyedSender();
