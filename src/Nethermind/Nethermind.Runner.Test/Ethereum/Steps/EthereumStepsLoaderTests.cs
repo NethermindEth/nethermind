@@ -105,7 +105,7 @@ public class EthereumStepsLoaderTests
     private void CheckPlugin(INethermindPlugin plugin)
     {
         using IContainer container = new ContainerBuilder()
-            .AddModule(plugin.Module)
+            .AddModule(plugin.Module!)
             .Build();
 
         StepInfo[] steps = container.Resolve<IList<StepInfo>>().ToArray();

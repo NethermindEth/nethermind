@@ -21,7 +21,7 @@ namespace Nethermind.Runner.Test.Module;
 public class HistoricalFlatFilesModuleTests
 {
     [Test]
-    public void Existing_files_need_the_flag([Values] bool enabled, [Values(null, "blocks", "receipts", "blockAccessLists")] string existing)
+    public void Existing_files_need_the_flag([Values] bool enabled, [Values(null, "blocks", "receipts", "blockAccessLists")] string? existing)
     {
         using TempPath databasePath = TempPath.GetTempDirectory();
         if (existing is not null)

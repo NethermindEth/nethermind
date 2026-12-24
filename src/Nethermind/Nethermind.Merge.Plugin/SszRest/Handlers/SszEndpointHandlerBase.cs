@@ -6,6 +6,7 @@ using System.Buffers;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO.Pipelines;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading.Tasks;
@@ -28,6 +29,8 @@ public abstract class SszEndpointHandlerBase : ISszEndpointHandler
     public abstract string Resource { get; }
 
     public virtual int? Version => null;
+
+    public abstract string ReportName { get; }
 
     public virtual bool AcceptsPathExtra => false;
 
@@ -162,7 +165,10 @@ public abstract class SszEndpointHandlerBase : ISszEndpointHandler
             ? $"{{\"type\":{JsonSerializer.Serialize(type, SszRestJsonContext.Default.String)}}}"
             : $"{{\"type\":{JsonSerializer.Serialize(type, SszRestJsonContext.Default.String)},\"detail\":{JsonSerializer.Serialize(message, SszRestJsonContext.Default.String)}}}";
 
-        await ctx.Response.WriteAsync(body, ctx.RequestAborted);
+        // Set Content-Length so the JSON RPC report and per-method metrics count error bodies too.
+        byte[] bytes = Encoding.UTF8.GetBytes(body);
+        ctx.Response.ContentLength = bytes.Length;
+        await ctx.Response.Body.WriteAsync(bytes, ctx.RequestAborted);
     }
 
     protected static int ErrorCodeToHttpStatus(int errorCode) => errorCode switch

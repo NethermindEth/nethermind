@@ -1140,12 +1140,16 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts, bool histori
 
         public ReadOnlySpan<byte> GetNativeSlice(scoped ReadOnlySpan<byte> key, out nint handle, ReadFlags flags = ReadFlags.None)
         {
-            byte[]? value = Get(key, flags)?.ToArray();
-            if (value is null)
+            byte[]? stored = Get(key, flags);
+            if (stored is null)
             {
                 handle = 0;
                 return null;
             }
+
+            // Pinned, as a native slice does not move while it is lent.
+            byte[] value = GC.AllocateUninitializedArray<byte>(stored.Length, pinned: true);
+            stored.CopyTo(value, 0);
 
             handle = ++Lent;
             _borrowed.Add(handle, value);

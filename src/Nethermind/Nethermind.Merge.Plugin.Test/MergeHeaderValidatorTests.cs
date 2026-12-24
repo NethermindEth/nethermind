@@ -67,6 +67,26 @@ public class MergeHeaderValidatorTests
     private const string ZeroDifficultyProofOfWorkError = "A proof-of-work block cannot have zero difficulty.";
     private const string NonTerminalParentError = "A proof-of-stake block cannot follow a non-terminal proof-of-work parent.";
 
+    [Test]
+    public void Composed_merge_validators_reject_zero_difficulty_uncle()
+    {
+        BlockHeader parent = Build.A.BlockHeader.WithNumber(1).WithDifficulty(1).TestObject;
+        BlockHeader uncle = Build.A.BlockHeader.WithParent(parent).WithDifficulty(0).TestObject;
+        IPoSSwitcher switcher = Substitute.For<IPoSSwitcher>();
+        switcher.GetBlockConsensusInfo(uncle).Returns((false, true));
+        ISealValidator seal = new MergeSealValidator(switcher, Always.Valid);
+        IHeaderValidator validator = new MergeHeaderValidator(switcher, Substitute.For<IHeaderValidator>(),
+            Substitute.For<IBlockTree>(), MainnetSpecProvider.Instance, seal, LimboLogs.Instance);
+
+        bool valid = validator.Validate(uncle, parent, isUncle: true, out string? error);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(valid, Is.False);
+            Assert.That(error, Is.EqualTo(ZeroDifficultyProofOfWorkError));
+        }
+    }
+
     public enum ParentKind
     {
         NonTerminalProofOfWork,
@@ -121,14 +141,15 @@ public class MergeHeaderValidatorTests
 
         bool parentTotalDifficultyKnown = parentTotalDifficultySource == ParentTotalDifficultySource.BlockTree;
         // With neither total difficulty known the parent rule cannot apply, and the header is validated by its difficulty as before.
-        bool expectedValid = parentKind != ParentKind.NonTerminalProofOfWork || (!childHasTotalDifficulty && !parentTotalDifficultyKnown);
+        bool expectedValid = !isUncle && (parentKind != ParentKind.NonTerminalProofOfWork || (!childHasTotalDifficulty && !parentTotalDifficultyKnown));
+        string expectedError = !isUncle && parentTotalDifficultyKnown ? NonTerminalParentError : ZeroDifficultyProofOfWorkError;
 
         bool valid = ctx.Resolve<IHeaderValidator>().Validate(header, parent, isUncle, out string? error);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(valid, Is.EqualTo(expectedValid));
-            Assert.That(error, Is.EqualTo(expectedValid ? null : parentTotalDifficultyKnown ? NonTerminalParentError : ZeroDifficultyProofOfWorkError));
+            Assert.That(error, Is.EqualTo(expectedValid ? null : expectedError));
         }
     }
 

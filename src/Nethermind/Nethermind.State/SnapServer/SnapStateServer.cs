@@ -91,6 +91,7 @@ public class SnapStateServer : ISnapStateServer
                 case 1:
                     try
                     {
+                        // A path no node can sit at is answered like a missing node: with an empty slot.
                         byte[]? rlp = requestedPath[0].Length > Hash256.Size + 1
                             ? null
                             : tree.GetNodeByPath(Nibbles.CompactToHexEncode(requestedPath[0], hexPathBuffer), rootHash);
@@ -107,14 +108,17 @@ public class SnapStateServer : ISnapStateServer
                     try
                     {
                         byte[] accountPathBytes = requestedPath[0];
-                        Hash256 storagePath = new(
-                            accountPathBytes.Length == Hash256.Size
-                                ? accountPathBytes
-                                : accountPathBytes.PadRight(Hash256.Size));
-                        Hash256? storageRoot = GetStorageRootByPath(tree, rootHash, accountPathBytes);
+                        // A key longer than a hash names no account, so its group is answered like a missing account's.
+                        Hash256? storageRoot = accountPathBytes.Length <= Hash256.Size
+                            ? GetStorageRootByPath(tree, rootHash, accountPathBytes)
+                            : null;
                         lookups++;
                         if (storageRoot is not null)
                         {
+                            Hash256 storagePath = new(
+                                accountPathBytes.Length == Hash256.Size
+                                    ? accountPathBytes
+                                    : accountPathBytes.PadRight(Hash256.Size));
                             StorageTree sTree = new(_store.GetTrieStore(storagePath), storageRoot, _logManager);
 
                             for (int reqStorage = 1; reqStorage < requestedPath.Length && responseSize < byteLimit && lookups < ISnapStateServer.MaxTrieNodeLookups && !cancellationToken.IsCancellationRequested; reqStorage++)

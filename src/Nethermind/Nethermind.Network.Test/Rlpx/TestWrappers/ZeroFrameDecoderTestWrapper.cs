@@ -25,7 +25,7 @@ namespace Nethermind.Network.Test.Rlpx.TestWrappers
             _context.Allocator.Returns(PooledByteBufferAllocator.Default);
         }
 
-        public IByteBuffer Decode(IByteBuffer input, bool throwOnCorruptedFrames = true)
+        public IByteBuffer? Decode(IByteBuffer input, bool throwOnCorruptedFrames = true)
         {
             List<object> result = [];
             try

@@ -79,7 +79,7 @@ namespace Nethermind.Evm.Test.Tracing
             using CancellationTokenSource cancellationTokenSource = new();
             CancellationTxTracer tracer = CancellableInstructionTracer(cancellationTokenSource.Token, isTracingInstructions);
 
-            tracer.StartOperation(0, Instruction.STOP, 1, default);
+            tracer.StartOperation(0, Instruction.STOP, 1, default!);
             cancellationTokenSource.Cancel();
 
             if (isTracingInstructions)
@@ -98,7 +98,7 @@ namespace Nethermind.Evm.Test.Tracing
                 Assert.Throws<OperationCanceledException>(() => tracer.ReportRefund(1));
             }
 
-            Assert.Throws<OperationCanceledException>(() => tracer.StartOperation(1, Instruction.STOP, 1, default));
+            Assert.Throws<OperationCanceledException>(() => tracer.StartOperation(1, Instruction.STOP, 1, default!));
         }
 
         [Test]
@@ -107,7 +107,7 @@ namespace Nethermind.Evm.Test.Tracing
             using CancellationTokenSource cancellationTokenSource = new();
             CancellationTxTracer tracer = CancellableInstructionTracer(cancellationTokenSource.Token);
 
-            tracer.StartOperation(0, Instruction.STOP, 1, default);
+            tracer.StartOperation(0, Instruction.STOP, 1, default!);
             cancellationTokenSource.Cancel();
 
             Assert.Throws<OperationCanceledException>(() => tracer.MarkAsFailed(TestItem.AddressA, default, [], "error"));
@@ -122,7 +122,7 @@ namespace Nethermind.Evm.Test.Tracing
 
             cancellationTokenSource.Cancel();
 
-            Assert.Throws<OperationCanceledException>(() => tracer.StartOperation(1, Instruction.STOP, 1, default));
+            Assert.Throws<OperationCanceledException>(() => tracer.StartOperation(1, Instruction.STOP, 1, default!));
             Assert.That(tracer.InnerTracer.ReceivedCalls().Select(static call => call.GetMethodInfo().Name),
                 Does.Not.Contain(nameof(ITxTracer.StartOperation)));
         }

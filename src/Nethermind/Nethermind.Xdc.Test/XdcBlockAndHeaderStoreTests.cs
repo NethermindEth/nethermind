@@ -16,12 +16,12 @@ namespace Nethermind.Xdc.Test;
 
 internal class XdcBlockAndHeaderStoreTests
 {
-    IXdcHeaderStore _headerStore;
-    IBlockStore _blockStore;
+    IXdcHeaderStore _headerStore = null!;
+    IBlockStore _blockStore = null!;
 
-    IDb headerDb;
-    IDb blockNumDb;
-    IDb blockDb;
+    IDb headerDb = null!;
+    IDb blockNumDb = null!;
+    IDb blockDb = null!;
 
 
     [SetUp]

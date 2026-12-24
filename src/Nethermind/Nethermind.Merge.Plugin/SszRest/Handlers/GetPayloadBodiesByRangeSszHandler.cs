@@ -30,6 +30,7 @@ public sealed class GetPayloadBodiesByRangeSszHandler<TVersion, TResult>(
     public override string HttpMethod => "GET";
     public override string Resource => SszRestPaths.PayloadBodiesByRange;
     public override int? Version => TVersion.VersionNumber;
+    public override string ReportName => TVersion.MethodName;
 
     public override async Task HandleAsync(HttpContext ctx, int v, ReadOnlyMemory<char> extra, ReadOnlySequence<byte> body)
     {

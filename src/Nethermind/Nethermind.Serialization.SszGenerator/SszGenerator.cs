@@ -937,6 +937,26 @@ internal static partial class SszCodecHelpers
 
     private static string DecodeAndAssign(SszType decl, SszProperty property, string sliceExpression)
     {
+        string decodeAndAssign = DecodeAndAssignUnlimited(decl, property, sliceExpression);
+        if (property.Limit is not { } limit)
+        {
+            return decodeAndAssign;
+        }
+
+        string names = $"{limit}UL, nameof({decl.TypeReferenceName}), nameof({property.Name})";
+        return property.Kind switch
+        {
+            Kind.ProgressiveList when property.Type.IsVariable =>
+                $"if ({sliceExpression}.Length >= {SszType.PointerLength}) ValidateSszListLimit(DecodeSszOffset({sliceExpression}.Slice(0, {SszType.PointerLength})) / {SszType.PointerLength}, {names}); {decodeAndAssign}",
+            Kind.ProgressiveList => $"ValidateSszListLimit({sliceExpression}.Length / {property.Type.StaticLength}, {names}); {decodeAndAssign}",
+            Kind.ProgressiveBitList => $"{decodeAndAssign} ValidateSszBitlistLimit(container.{property.Name}, {names});",
+            _ => decodeAndAssign,
+        };
+    }
+
+    /// <summary>The decode statement of <paramref name="property"/>, without the limit of a progressive kind.</summary>
+    private static string DecodeAndAssignUnlimited(SszType decl, SszProperty property, string sliceExpression)
+    {
         string variableName = VarName(property.Name);
 
         if (property.Type.EnumType is { HasCustomInlineCodec: true } enumType && property.Kind == Kind.Basic)
@@ -1384,8 +1404,8 @@ internal static partial class SszCodecHelpers
         {
             Kind.BitVector => $"ReadSszBitVector({bytes}, {property.Length}, {names})",
             Kind.BitList => $"ReadSszBitList({bytes}, {property.Limit}UL, {names})",
-            Kind.ProgressiveBitList => $"ReadSszBitList({bytes}, ulong.MaxValue, {names})",
-            Kind.List => $"ReadSszList({items}, {property.Limit}UL, {names})",
+            Kind.ProgressiveBitList => $"ReadSszBitList({bytes}, {property.Limit ?? ulong.MaxValue}UL, {names})",
+            Kind.List or Kind.ProgressiveList when property.Limit is not null => $"ReadSszList({items}, {property.Limit}UL, {names})",
             // The bytes of a vector of fixed-size items always have the exact length.
             Kind.Vector when property.Type.IsVariable => $"ReadSszVector({items}, {property.Length}, {names})",
             Kind.Vector or Kind.ProgressiveList => items,

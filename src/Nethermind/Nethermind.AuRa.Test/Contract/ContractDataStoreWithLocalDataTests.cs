@@ -23,7 +23,7 @@ namespace Nethermind.AuRa.Test.Contract
         public void assumes_empty_data_when_null()
         {
             ILocalDataSource<IEnumerable<Address>> localDataSource = Substitute.For<ILocalDataSource<IEnumerable<Address>>>();
-            localDataSource.Data.Returns((IEnumerable<Address>)null);
+            localDataSource.Data.Returns((IEnumerable<Address>?)null);
             TestCase<Address> testCase = BuildTestCase(localDataSource, false);
             BlockHeader blockHeader = Build.A.BlockHeader.WithNumber(1).TestObject;
             Assert.That(testCase.ContractDataStore.GetItemsFromContractAtBlock(blockHeader), Is.EquivalentTo(Enumerable.Empty<Address>()));
@@ -98,12 +98,13 @@ namespace Nethermind.AuRa.Test.Contract
             );
         }
 
-        protected override TestCase<T> BuildTestCase<T>(IComparer<T> keyComparer = null, IComparer<T> valueComparer = null) =>
+        protected override TestCase<T> BuildTestCase<T>(IComparer<T>? keyComparer = null, IComparer<T>? valueComparer = null) =>
             BuildTestCase(new EmptyLocalDataSource<IEnumerable<T>>(), keyComparer: keyComparer, valueComparer: valueComparer);
 
-        private TestCase<T> BuildTestCase<T>(ILocalDataSource<IEnumerable<T>> localDataSource, bool withContractSource = true, IComparer<T> keyComparer = null, IComparer<T> valueComparer = null)
+        private TestCase<T> BuildTestCase<T>(ILocalDataSource<IEnumerable<T>> localDataSource, bool withContractSource = true, IComparer<T>? keyComparer = null, IComparer<T>? valueComparer = null)
+            where T : notnull
         {
-            IDataContract<T> dataContract = null;
+            IDataContract<T>? dataContract = null;
             if (withContractSource)
             {
                 dataContract = Substitute.For<IDataContract<T>>();
@@ -116,7 +117,7 @@ namespace Nethermind.AuRa.Test.Contract
 
             return new TestCase<T>()
             {
-                DataContract = dataContract,
+                DataContract = dataContract!,
                 BlockTree = blockTree,
                 ReceiptFinder = receiptsFinder,
                 ContractDataStore = keyComparer is null

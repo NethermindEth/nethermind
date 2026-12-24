@@ -15,7 +15,7 @@ internal sealed class HostingApplication(
     HttpContextFactory httpContextFactory) : IHttpApplication<HostingApplication.Context>
 {
     private readonly RequestDelegate _application = application;
-    private readonly HttpContextFactory? _httpContextFactory = httpContextFactory;
+    private readonly HttpContextFactory _httpContextFactory = httpContextFactory;
 
     // Set up the request
     public Context CreateContext(IFeatureCollection contextFeatures)
@@ -36,7 +36,7 @@ internal sealed class HostingApplication(
             hostContext = new Context();
         }
 
-        DefaultHttpContext defaultHttpContext = (DefaultHttpContext?)hostContext.HttpContext;
+        DefaultHttpContext? defaultHttpContext = (DefaultHttpContext?)hostContext.HttpContext;
         if (defaultHttpContext is null)
         {
             hostContext.HttpContext = _httpContextFactory.Create(contextFeatures);

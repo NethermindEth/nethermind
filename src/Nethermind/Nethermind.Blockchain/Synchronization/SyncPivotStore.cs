@@ -25,6 +25,8 @@ public class SyncPivotStore : ISyncPivotStore
 
     public event EventHandler<SyncPivotChangedEventArgs>? SyncPivotChanged;
 
+    public bool StoredPivotDisabledUpdater { get; private set; }
+
     public SyncPivotStore([KeyFilter(DbNames.Metadata)] IDb metadataDb, ISyncConfig syncConfig, ILogManager logManager)
     {
         _metadataDb = metadataDb;
@@ -41,19 +43,51 @@ public class SyncPivotStore : ISyncPivotStore
         }
         set
         {
-            Pivot previous = _syncPivot;
             if (_logger.IsTrace) _logger.Trace($"Sync pivot updated from {SyncPivot} to {value}");
 
-            Span<byte> pivotData = stackalloc byte[38]; //1 byte (prefix) + 4 bytes (long) + 1 byte (prefix) + 32 bytes (Keccak)
-            RlpWriter writer = RlpWriter.ContentWriter(pivotData);
-            writer.Encode(value.BlockNumber);
-            writer.Encode(value.BlockHash);
-            _metadataDb.PutSpan(((long)MetadataDbKeys.UpdatedPivotData).ToBigEndianSpanWithoutLeadingZeros(out _), pivotData);
-
-            Pivot updated = new(value.BlockNumber, value.BlockHash);
-            _syncPivot = updated;
-            if (updated != previous) SyncPivotChanged?.Invoke(this, new SyncPivotChangedEventArgs((previous.BlockNumber, previous.BlockHash), value));
+            WriteSyncPivot(_metadataDb, value);
+            Publish(value);
         }
+    }
+
+    public void ReplaceSyncPivot((ulong BlockNumber, Hash256 BlockHash) pivot)
+    {
+        if (_logger.IsTrace) _logger.Trace($"Sync pivot replaced from {SyncPivot} to {pivot}");
+
+        using (IWriteBatch batch = _metadataDb.StartWriteBatch())
+        {
+            try
+            {
+                WriteSyncPivot(batch, pivot);
+                Span<byte> hashRlp = stackalloc byte[Rlp.LengthOfKeccakRlp];
+                batch.PutSpan(MetadataDbKeys.LowestInsertedFastHeaderHash, Rlp.Encode((Hash256?)null, hashRlp));
+                batch.PutSpan(MetadataDbKeys.ReplacedSyncPivotHash, Rlp.Encode(pivot.BlockHash, hashRlp));
+            }
+            catch
+            {
+                batch.Clear();
+                throw;
+            }
+        }
+
+        Publish(pivot);
+    }
+
+    private void Publish((ulong BlockNumber, Hash256? BlockHash) value)
+    {
+        Pivot previous = _syncPivot;
+        Pivot updated = new(value.BlockNumber, value.BlockHash);
+        _syncPivot = updated;
+        if (updated != previous) SyncPivotChanged?.Invoke(this, new SyncPivotChangedEventArgs((previous.BlockNumber, previous.BlockHash), value));
+    }
+
+    private static void WriteSyncPivot(IWriteOnlyKeyValueStore store, (ulong BlockNumber, Hash256? BlockHash) pivot)
+    {
+        Span<byte> pivotData = stackalloc byte[Rlp.LengthOf(pivot.BlockNumber) + Rlp.LengthOf(pivot.BlockHash)];
+        RlpWriter writer = RlpWriter.ContentWriter(pivotData);
+        writer.Encode(pivot.BlockNumber);
+        writer.Encode(pivot.BlockHash);
+        store.PutSpan(((long)MetadataDbKeys.UpdatedPivotData).ToBigEndianSpanWithoutLeadingZeros(out _), pivotData);
     }
 
     private Pivot Load(ISyncConfig syncConfig)
@@ -66,6 +100,7 @@ public class SyncPivotStore : ISyncPivotStore
         Hash256 updatedPivotBlockHash = pivotReader.DecodeKeccak();
         if (updatedPivotBlockHash.IsZero) return FromConfig(syncConfig);
 
+        StoredPivotDisabledUpdater = syncConfig.MaxAttemptsToUpdatePivot != 0;
         syncConfig.MaxAttemptsToUpdatePivot = 0; // Disable pivot updater
 
         if (_logger.IsInfo) _logger.Info($"Pivot block has been set based on data from db. Pivot block number: {updatedPivotBlockNumber}, hash: {updatedPivotBlockHash}");

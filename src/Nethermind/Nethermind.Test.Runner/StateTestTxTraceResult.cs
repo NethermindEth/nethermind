@@ -5,9 +5,9 @@ namespace Nethermind.Test.Runner
 {
     public class StateTestTxTraceResult
     {
-        public byte[] Output { get; set; }
+        public byte[]? Output { get; set; }
         public ulong GasUsed { get; set; }
         public double Time { get; set; }
-        public string Error { get; set; }
+        public string? Error { get; set; }
     }
 }

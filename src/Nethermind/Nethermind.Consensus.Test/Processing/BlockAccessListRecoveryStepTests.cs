@@ -45,7 +45,7 @@ public class BlockAccessListRecoveryStepTests
     {
         TestMemDb db = new();
         Block block = BlockCommittingTo(StoredHash);
-        byte[] payload = stored switch
+        byte[]? payload = stored switch
         {
             Stored.Matching => StoredRlp,
             Stored.Mismatching => Rlp.Encode(new ReadOnlyBlockAccessList()),
@@ -88,6 +88,24 @@ public class BlockAccessListRecoveryStepTests
         CreateStep(db, config).RecoverDataForQueuedProcessing(block);
 
         Assert.That(block.BlockAccessList?.WireHash, expectAttached ? Is.EqualTo(StoredHash) : Is.Null);
+    }
+
+    [TestCase(1u, true)]
+    [TestCase(2u, false)]
+    public void Stored_list_is_attached_only_within_index_bounds(uint index, bool expectAttached)
+    {
+        ReadOnlyBlockAccessList list = Build.A.BlockAccessList
+            .WithAccountChanges(Build.An.AccountChanges.WithAddress(TestItem.AddressA).WithBalanceChanges(new BalanceChange(index, 5)).TestObject)
+            .TestObject;
+        byte[] rlp = Rlp.Encode(list);
+        Hash256 hash = Keccak.Compute(rlp);
+        Block block = BlockCommittingTo(hash);
+        TestMemDb db = new();
+        new BlockAccessListStore(TestTieredBlockDataStore.DatabaseOnly(db)).Insert(BlockNumber, block.Hash!, rlp);
+
+        CreateStep(db).RecoverDataForQueuedProcessing(block);
+
+        Assert.That(block.BlockAccessList?.WireHash, expectAttached ? Is.EqualTo(hash) : Is.Null);
     }
 
     [Test]
@@ -141,6 +159,6 @@ public class BlockAccessListRecoveryStepTests
     private static Block BlockCommittingTo(Hash256 balHash) =>
         Build.A.Block.WithNumber(BlockNumber).WithBlockAccessListHash(balHash).TestObject;
 
-    private static BlockAccessListRecoveryStep CreateStep(TestMemDb db, IBlocksConfig config = null, IReleaseSpec spec = null) =>
+    private static BlockAccessListRecoveryStep CreateStep(TestMemDb db, IBlocksConfig? config = null, IReleaseSpec? spec = null) =>
         new(new BlockAccessListStore(TestTieredBlockDataStore.DatabaseOnly(db)), config ?? new BlocksConfig(), new TestSpecProvider(spec ?? Amsterdam.Instance), LimboLogs.Instance);
 }

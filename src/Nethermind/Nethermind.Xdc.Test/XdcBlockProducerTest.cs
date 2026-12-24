@@ -79,7 +79,7 @@ internal class XdcBlockProducerTest
         Block? block = await producer.BuildBlock(parent);
 
         Assert.That(block, Is.Not.Null);
-        bool actual = headerValidator.Validate(block.Header, parent, false, out string? error);
+        bool actual = headerValidator.Validate(block!.Header, parent, false, out string? error);
         Assert.That(actual, Is.True);
     }
 }

@@ -9,7 +9,7 @@ using Nethermind.Core.Crypto;
 
 namespace Nethermind.BeaconChain.ForkChoice;
 
-/// <summary>The fast confirmation rule from consensus-specs v1.7.0-beta.4, phase0/fast-confirmation.md.</summary>
+/// <summary>The fast confirmation rule from consensus-specs v1.7.1, phase0/fast-confirmation.md and gloas/fast-confirmation.md.</summary>
 /// <remarks>Owned by the fork-choice import thread. Confirmations assume slot synchrony and at most 25 percent Byzantine stake.</remarks>
 internal sealed class FastConfirmation(
     BeaconChainSpec spec,
@@ -178,7 +178,7 @@ internal sealed class FastConfirmation(
         ProtoNode parent = Parent(root);
         ulong slot = Slot(root);
         ulong end = store.CurrentSlot - 1;
-        ulong maximum = EstimateCommitteeWeight(source.Total, parent.Slot + 1, end, spec.SlotsPerEpoch);
+        ulong maximum = context.CommitteeWeight(source, parent.Slot + 1, end);
         ulong proposerScore = source.UnslashedTotal / spec.SlotsPerEpoch * ProtoArrayForkChoice.DefaultProposerScoreBoostPercent / 100;
         ulong discount = 0;
         if (parent.Slot + 1 < slot)
@@ -188,8 +188,8 @@ internal sealed class FastConfirmation(
             discount = SaturatingSubtract(support, context.AdversarialWeight(source, parent.Slot + 1, slot - 1));
         }
         ulong start = Epoch(root) > parent.Slot / spec.SlotsPerEpoch ? Epoch(root) * spec.SlotsPerEpoch : slot;
-        UInt128 threshold = (UInt128)maximum + proposerScore + 2 * (UInt128)context.AdversarialWeight(source, start, end);
-        threshold = threshold > discount ? (threshold - discount) / 2 : 0;
+        // The discount never exceeds the maximum: its voters are members of the committees that make up the maximum.
+        UInt128 threshold = ((UInt128)maximum + proposerScore + 2 * (UInt128)context.AdversarialWeight(source, start, end) - discount) / 2;
         return context.Score(source, root) > threshold;
     }
 
@@ -268,19 +268,6 @@ internal sealed class FastConfirmation(
         return [];
     }
 
-    internal static ulong AdjustCommitteeWeight(ulong estimate) => checked(((estimate + 999) / 1000) * 1005);
-
-    internal static ulong EstimateCommitteeWeight(ulong total, ulong start, ulong end, ulong slotsPerEpoch)
-    {
-        if (start > end) return 0;
-        if ((start + slotsPerEpoch - 1) / slotsPerEpoch < (end + 1) / slotsPerEpoch) return total;
-        ulong committeeWeight = total / slotsPerEpoch;
-        if (start / slotsPerEpoch == end / slotsPerEpoch) return committeeWeight * (end - start + 1);
-        ulong endSlots = end % slotsPerEpoch + 1;
-        ulong startSlots = slotsPerEpoch - start % slotsPerEpoch;
-        return AdjustCommitteeWeight(committeeWeight * startSlots / slotsPerEpoch * (slotsPerEpoch - endSlots) + committeeWeight * endSlots);
-    }
-
     private static ulong SaturatingSubtract(ulong value, ulong discount) => value > discount ? value - discount : 0;
 
     private sealed class BalanceSource
@@ -325,6 +312,8 @@ internal sealed class FastConfirmation(
         private readonly Dictionary<BalanceSource, ulong[]> _scores = [];
         private readonly Dictionary<(ulong Start, ulong End), HashSet<int>> _participants = [];
         private readonly Dictionary<ulong, int[]> _duties = [];
+        private readonly Dictionary<(BalanceSource Source, ulong Epoch), ulong[]> _epochWeights = [];
+        private readonly Dictionary<(BalanceSource Source, ulong End), ulong[]> _crossEpochWeights = [];
         private readonly Dictionary<(BalanceSource Source, ulong Epoch), ulong[]> _equivocationPrefixes = [];
         private readonly Dictionary<(Hash256 Root, ulong Epoch), CheckpointRef?> _checkpoints = [];
         private BalanceSource? _headBalances;
@@ -358,7 +347,7 @@ internal sealed class FastConfirmation(
                 }
                 ulong start = rule.Store.CurrentEpoch * rule.Spec.SlotsPerEpoch;
                 ulong end = rule.Store.CurrentSlot - 1;
-                ulong remaining = source.Total - EstimateCommitteeWeight(source.Total, start, end, rule.Spec.SlotsPerEpoch);
+                ulong remaining = source.Total - CommitteeWeight(source, start, end);
                 ulong honest = SaturatingSubtract(support, AdversarialWeight(source, start, end)) + remaining / 100 * (100 - ByzantineThreshold);
                 _honestFfgSupport = honest;
                 return honest;
@@ -374,6 +363,64 @@ internal sealed class FastConfirmation(
             return scores[rule.Tree.IndexOf(root)!.Value];
         }
 
+        /// <summary><c>compute_committee_weight_between_slots</c>: the balance of the validators with a duty from <paramref name="start"/> to <paramref name="end"/>.</summary>
+        internal ulong CommitteeWeight(BalanceSource source, ulong start, ulong end)
+        {
+            if (start > end) return 0;
+            ulong slotsPerEpoch = rule.Spec.SlotsPerEpoch;
+            if ((start + slotsPerEpoch - 1) / slotsPerEpoch < (end + 1) / slotsPerEpoch) return source.Total;
+
+            // Without a full epoch in it, the range spans at most two.
+            ulong weight;
+            if (start / slotsPerEpoch == end / slotsPerEpoch)
+            {
+                ulong[] prefix = EpochWeights(source, start / slotsPerEpoch);
+                weight = prefix[end % slotsPerEpoch + 1] - prefix[start % slotsPerEpoch];
+            }
+            else
+            {
+                weight = CrossEpochWeights(source, end)[start % slotsPerEpoch];
+            }
+            return Math.Max(weight, Presets.EffectiveBalanceIncrement);
+        }
+
+        /// <summary>Entry <c>i</c> is the balance of the validators with a duty in the first <c>i</c> slots of <paramref name="epoch"/>.</summary>
+        private ulong[] EpochWeights(BalanceSource source, ulong epoch)
+        {
+            if (_epochWeights.TryGetValue((source, epoch), out ulong[]? prefix)) return prefix;
+            prefix = new ulong[rule.Spec.SlotsPerEpoch + 1];
+            int[] duties = Duties(epoch);
+            int count = Math.Min(duties.Length, source.Balances.Length);
+            for (int i = 0; i < count; i++)
+                if (duties[i] >= 0) prefix[duties[i] + 1] += source.Balances[i];
+            for (int i = 1; i < prefix.Length; i++) prefix[i] += prefix[i - 1];
+            _epochWeights[(source, epoch)] = prefix;
+            return prefix;
+        }
+
+        /// <summary>Entry <c>i</c> is the balance of the validators with a duty from slot <c>i</c> of the previous epoch to <paramref name="end"/>.</summary>
+        /// <remarks>A validator with a duty in both epochs counts once.</remarks>
+        private ulong[] CrossEpochWeights(BalanceSource source, ulong end)
+        {
+            if (_crossEpochWeights.TryGetValue((source, end), out ulong[]? suffix)) return suffix;
+            suffix = new ulong[rule.Spec.SlotsPerEpoch + 1];
+            ulong epoch = end / rule.Spec.SlotsPerEpoch;
+            int endOffset = (int)(end % rule.Spec.SlotsPerEpoch);
+            int[] duties = Duties(epoch);
+            int[] previousDuties = Duties(epoch - 1);
+            for (int i = 0; i < source.Balances.Length; i++)
+            {
+                if (i < duties.Length && duties[i] >= 0 && duties[i] <= endOffset)
+                    suffix[^1] += source.Balances[i];
+                else if (i < previousDuties.Length && previousDuties[i] >= 0)
+                    suffix[previousDuties[i]] += source.Balances[i];
+            }
+            for (int i = suffix.Length - 2; i >= 0; i--) suffix[i] += suffix[i + 1];
+            _crossEpochWeights[(source, end)] = suffix;
+            return suffix;
+        }
+
+        /// <summary>The support for the pending node of <paramref name="root"/> or its <paramref name="status"/> node by validators with a duty from <paramref name="start"/> to <paramref name="end"/>.</summary>
         internal ulong SupportBetween(BalanceSource source, Hash256 root, ForkChoicePayloadStatus status, ulong start, ulong end)
         {
             ulong support = 0;
@@ -381,7 +428,8 @@ internal sealed class FastConfirmation(
             {
                 if (i >= source.Balances.Length) continue;
                 if (!source.Slashed[i] && source.Balances[i] != 0 && !rule.Equivocators.Contains((ulong)i)
-                    && rule.Tree.LatestVote((ulong)i) is VoteTracker vote && vote.NextRoot == root && vote.NextStatus == status)
+                    && rule.Tree.LatestVote((ulong)i) is VoteTracker vote && vote.NextRoot == root
+                    && (vote.NextStatus == ForkChoicePayloadStatus.Pending || vote.NextStatus == status))
                     support += source.Balances[i];
             }
             return support;
@@ -419,7 +467,7 @@ internal sealed class FastConfirmation(
                     }
                 }
             }
-            return SaturatingSubtract(EstimateCommitteeWeight(source.Total, start, end, rule.Spec.SlotsPerEpoch) / 100 * ByzantineThreshold, equivocation);
+            return SaturatingSubtract(CommitteeWeight(source, start, end) / 100 * ByzantineThreshold, equivocation);
         }
 
         private ulong[] EquivocationPrefix(BalanceSource source, ulong epoch)

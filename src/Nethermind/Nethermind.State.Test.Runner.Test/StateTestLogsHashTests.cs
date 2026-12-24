@@ -121,7 +121,7 @@ public class StateTestLogsHashTests
     /// <paramref name="fork"/>: Frontier precedes EIP-658, so its receipts carry a state root, and Byzantium follows it.
     /// </summary>
     /// <param name="logs">The fixture's <c>logs</c>, or <see langword="null"/> to leave the field out.</param>
-    private static string Log1NonEmptyMem(string fork, string logs)
+    private static string Log1NonEmptyMem(string fork, string? logs)
     {
         string hash = fork == "Frontier"
             ? "0xb67c50fb99df15cef50a230f584742d3cfc79da986a70aaf070be16716794682"

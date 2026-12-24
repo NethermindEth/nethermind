@@ -98,6 +98,9 @@ namespace Nethermind.Blockchain
 
         private BlockHeader? _lowestInsertedHeader;
 
+        /// <inheritdoc/>
+        public bool StoredPivotDisabledUpdater => _syncPivotStore.StoredPivotDisabledUpdater;
+
         public BlockHeader? BestSuggestedBeaconHeader { get; private set; }
 
         public Block? BestSuggestedBeaconBody { get; private set; }
@@ -1625,6 +1628,21 @@ namespace Nethermind.Blockchain
         {
             get => _syncPivotStore.SyncPivot;
             set => _syncPivotStore.SyncPivot = value;
+        }
+
+        /// <inheritdoc/>
+        public void ReplaceSyncPivot((ulong BlockNumber, Hash256 BlockHash) pivot)
+        {
+            _syncPivotStore.ReplaceSyncPivot(pivot);
+            _lowestInsertedHeader = null;
+            ResetExecutionHeaderProgress();
+        }
+
+        private void ResetExecutionHeaderProgress()
+        {
+            BestSuggestedBody = Head;
+            BestSuggestedHeader = Head?.Header;
+            BestKnownNumber = Head?.Number ?? 0;
         }
 
         public virtual bool IsBetterThanHead(BlockHeader? header)

@@ -50,7 +50,7 @@ public class GethLikeTxTraceCollectionConverterTests
     public void Read_null()
     {
         string json = "null";
-        GethLikeTxTraceCollection result = _serializer.Deserialize<GethLikeTxTraceCollection>(json);
+        GethLikeTxTraceCollection? result = _serializer.Deserialize<GethLikeTxTraceCollection>(json);
 
         Assert.That(result, Is.Null);
     }
@@ -59,7 +59,7 @@ public class GethLikeTxTraceCollectionConverterTests
     public void Read_empty()
     {
         string json = "[]";
-        GethLikeTxTraceCollection result = _serializer.Deserialize<GethLikeTxTraceCollection>(json);
+        GethLikeTxTraceCollection result = _serializer.Deserialize<GethLikeTxTraceCollection>(json)!;
 
         Assert.That(result.Count, Is.EqualTo(0));
     }
@@ -68,7 +68,7 @@ public class GethLikeTxTraceCollectionConverterTests
     [TestCaseSource(nameof(TraceAndJsonSource))]
     public void Read_with_traces(GethLikeTxTrace expectedTrace, string json)
     {
-        GethLikeTxTraceCollection result = _serializer.Deserialize<GethLikeTxTraceCollection>($"""[{json}]""");
+        GethLikeTxTraceCollection result = _serializer.Deserialize<GethLikeTxTraceCollection>($"""[{json}]""")!;
 
         using (Assert.EnterMultipleScope())
         {

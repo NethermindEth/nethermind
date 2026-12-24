@@ -13,6 +13,7 @@ using Nethermind.Consensus.AuRa.Contracts;
 using Nethermind.Consensus.AuRa.Validators;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Exceptions;
 using Nethermind.Specs.Forks;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
@@ -35,23 +36,23 @@ namespace Nethermind.AuRa.Test.Validators;
 
 public class ContractBasedValidatorTests
 {
-    private IWorldState _stateProvider;
-    private ILogManager _logManager;
-    private AuRaParameters.Validator _validator;
-    private Block _block;
-    private BlockHeader _parentHeader;
-    private ITransactionProcessor _transactionProcessor;
-    private IAuRaBlockFinalizationManager _blockFinalizationManager;
+    private IWorldState _stateProvider = null!;
+    private ILogManager _logManager = null!;
+    private AuRaParameters.Validator _validator = null!;
+    private Block _block = null!;
+    private BlockHeader _parentHeader = null!;
+    private ITransactionProcessor _transactionProcessor = null!;
+    private IAuRaBlockFinalizationManager _blockFinalizationManager = null!;
     private static readonly Address _contractAddress = Address.FromNumber(1000);
     private readonly (Address Sender, byte[] TransactionData) _getValidatorsData = (Address.Zero, AbiCodec.Encode(new AbiSignature("getValidators").With(), default));
     private readonly (Address Sender, byte[] TransactionData) _finalizeChangeData = (Address.SystemUser, AbiCodec.Encode(new AbiSignature("finalizeChange").With(), default));
-    private Address[] _initialValidators;
-    private IBlockTree _blockTree;
-    private IReceiptStorage _receiptsStorage;
-    private IValidatorStore _validatorStore;
-    private IValidSealerStrategy _validSealerStrategy;
-    private IReadOnlyTxProcessorSource _readOnlyTxProcessorSource;
-    private ValidatorContract _validatorContract;
+    private Address[] _initialValidators = null!;
+    private IBlockTree _blockTree = null!;
+    private IReceiptStorage _receiptsStorage = null!;
+    private IValidatorStore _validatorStore = null!;
+    private IValidSealerStrategy _validSealerStrategy = null!;
+    private IReadOnlyTxProcessorSource _readOnlyTxProcessorSource = null!;
+    private ValidatorContract _validatorContract = null!;
 
     [SetUp]
     public void SetUp()
@@ -94,29 +95,47 @@ public class ContractBasedValidatorTests
     [Test]
     public void throws_ArgumentNullException_on_empty_validatorStore()
     {
-        Action act = () => new ContractBasedValidator(_validatorContract, _blockTree, _receiptsStorage, null, _validSealerStrategy, _blockFinalizationManager, default, _logManager, 1);
+        Action act = () => new ContractBasedValidator(_validatorContract, _blockTree, _receiptsStorage, null!, _validSealerStrategy, _blockFinalizationManager, default, _logManager, 1);
         Assert.That(act, Throws.TypeOf<ArgumentNullException>());
     }
 
     [Test]
     public void throws_ArgumentNullException_on_empty_validSealerStrategy()
     {
-        Action act = () => new ContractBasedValidator(_validatorContract, _blockTree, _receiptsStorage, _validatorStore, null, _blockFinalizationManager, default, _logManager, 1);
+        Action act = () => new ContractBasedValidator(_validatorContract, _blockTree, _receiptsStorage, _validatorStore, null!, _blockFinalizationManager, default, _logManager, 1);
         Assert.That(act, Throws.TypeOf<ArgumentNullException>());
     }
 
     [Test]
     public void throws_ArgumentNullException_on_empty_blockTree()
     {
-        Action act = () => new ContractBasedValidator(_validatorContract, null, _receiptsStorage, _validatorStore, _validSealerStrategy, _blockFinalizationManager, default, _logManager, 1);
+        Action act = () => new ContractBasedValidator(_validatorContract, null!, _receiptsStorage, _validatorStore, _validSealerStrategy, _blockFinalizationManager, default, _logManager, 1);
         Assert.That(act, Throws.TypeOf<ArgumentNullException>());
     }
 
     [Test]
     public void throws_ArgumentNullException_on_empty_logManager()
     {
-        Action act = () => new ContractBasedValidator(_validatorContract, _blockTree, _receiptsStorage, _validatorStore, _validSealerStrategy, _blockFinalizationManager, default, null, 1);
+        Action act = () => new ContractBasedValidator(_validatorContract, _blockTree, _receiptsStorage, _validatorStore, _validSealerStrategy, _blockFinalizationManager, default, null!, 1);
         Assert.That(act, Throws.TypeOf<ArgumentNullException>());
+    }
+
+    [Test]
+    public void Retry_at_initialization_loads_validators_from_the_retry_parent()
+    {
+        Block retry = Build.A.Block.WithParent(_block.Header).WithNumber(2).WithBeneficiary(TestItem.AddressC).WithAura(2, []).TestObject;
+        Block refused = Build.A.Block.WithParent(retry.Header).WithNumber(3).WithBeneficiary(TestItem.AddressA).WithAura(3, []).TestObject;
+        SetupInitialValidators(retry.Header, TestItem.AddressB);
+        _blockTree.FindHeader(retry.Header.ParentHash!, BlockTreeLookupOptions.None, Arg.Any<ulong?>()).Returns(_block.Header);
+        _blockTree.FindHeader(refused.Header.ParentHash!, BlockTreeLookupOptions.None, Arg.Any<ulong?>()).Returns(retry.Header);
+        using ContractBasedValidator validator = new(_validatorContract, _blockTree, _receiptsStorage, _validatorStore,
+            _validSealerStrategy, _blockFinalizationManager, _block.Header, _logManager, 2);
+
+        Assert.That(() => validator.OnBlockProcessingStart(refused), Throws.TypeOf<InvalidBlockException>());
+        _initialValidators = [TestItem.AddressC];
+        validator.OnBlockProcessingStart(retry);
+
+        Assert.That(_validatorStore.GetValidators(), Is.EqualTo(_initialValidators));
     }
 
     [Test]
@@ -143,7 +162,7 @@ public class ContractBasedValidatorTests
         Hash256 blockHash = Keccak.Compute("Test");
         PendingValidators pendingValidators = new(blockNumber, blockHash, validators);
         _validatorStore.PendingValidators.Returns(pendingValidators);
-        _blockTree.Head.Returns((Block)null);
+        _blockTree.Head.Returns((Block?)null);
 
         IAuRaValidator validator = new ContractBasedValidator(_validatorContract, _blockTree, _receiptsStorage, _validatorStore, _validSealerStrategy, _blockFinalizationManager, default, _logManager, 1);
 
@@ -478,16 +497,16 @@ public class ContractBasedValidatorTests
         Address[] currentValidators = GenerateValidators(1);
         SetupInitialValidators(currentValidators);
 
-        IAuRaValidator validator = new ContractBasedValidator(_validatorContract, _blockTree, _receiptsStorage, _validatorStore, _validSealerStrategy, _blockFinalizationManager, _blockTree.Head.Header, _logManager, test.StartBlockNumber);
+        IAuRaValidator validator = new ContractBasedValidator(_validatorContract, _blockTree, _receiptsStorage, _validatorStore, _validSealerStrategy, _blockFinalizationManager, _blockTree.Head!.Header, _logManager, test.StartBlockNumber);
 
         test.TryDoReorganisations(test.StartBlockNumber, out _);
         for (uint i = 0; i < test.Current.NumberOfSteps; i++)
         {
             ulong blockNumber = test.Current.BlockNumber + i;
 
-            if (test.TryDoReorganisations(blockNumber, out ConsecutiveInitiateChangeTestParameters.ChainInfo lastChain))
+            if (test.TryDoReorganisations(blockNumber, out ConsecutiveInitiateChangeTestParameters.ChainInfo? lastChain))
             {
-                ValidateFinalizationForChain(lastChain);
+                ValidateFinalizationForChain(lastChain!);
                 i = 0;
                 blockNumber = test.Current.BlockNumber + i;
             }
@@ -510,20 +529,20 @@ public class ContractBasedValidatorTests
             Hash256? blockHashForClosure = _block.Hash;
             _receiptsStorage.Get(Arg.Is<Block>(b => b.Hash == blockHashForClosure)).Returns(txReceipts);
 
-            _block.Header.Bloom = new Bloom(txReceipts.SelectMany(r => r.Logs).ToArray());
+            _block.Header.Bloom = new Bloom(txReceipts.SelectMany(r => r.Logs!).ToArray());
 
             _blockTree.FindBlock(_block.Header.Hash, Arg.Any<BlockTreeLookupOptions>()).Returns(new Block(_block.Header.Clone()));
 
             Action preProcess = () => validator.OnBlockProcessingStart(_block);
             Assert.That(preProcess, Throws.Nothing, test.TestName);
             validator.OnBlockProcessingEnd(_block, txReceipts);
-            ulong finalizedNumber = blockNumber - validator.Validators.MinSealersForFinalization() + 1UL;
+            ulong finalizedNumber = blockNumber - validator.Validators!.MinSealersForFinalization() + 1UL;
             _blockFinalizationManager.GetLastLevelFinalizedBy(_block.Header.Hash).Returns(finalizedNumber);
             _blockFinalizationManager.BlocksFinalized += Raise.EventWith(
                 new AuRaFinalizeEventArgs(_block.Header, Build.A.BlockHeader.WithNumber(finalizedNumber)
                         .WithHash(Keccak.Compute((finalizedNumber + hashSeeds[finalizedNumber]).ToString())).TestObject));
 
-            currentValidators = test.GetCurrentValidators(blockNumber);
+            currentValidators = test.GetCurrentValidators(blockNumber)!;
             Assert.That(validator.Validators, Is.EqualTo(currentValidators), $"Validator address should be recognized in block {blockNumber}");
         }
 
@@ -543,7 +562,7 @@ public class ContractBasedValidatorTests
         static IEnumerable<Block> GetAllBlocks(BlockTree bt)
         {
 
-            Block? block = bt.FindBlock(bt.Head.Hash, BlockTreeLookupOptions.None);
+            Block? block = bt.FindBlock(bt.Head!.Hash, BlockTreeLookupOptions.None);
             while (block is not null)
             {
                 yield return block;
@@ -561,7 +580,7 @@ public class ContractBasedValidatorTests
                     {
                             Build.A.LogEntry.WithAddress(_contractAddress)
                                 .WithData(EncodeAddresses([TestItem.Addresses[block.Number * 10 + i++]]))
-                                .WithTopics(ValidatorContract.InitiateChangeEvent.Hash, block.ParentHash)
+                                .WithTopics(ValidatorContract.InitiateChangeEvent.Hash, block.ParentHash!)
                                 .TestObject
                     };
                 })
@@ -571,20 +590,60 @@ public class ContractBasedValidatorTests
         SetupInitialValidators(blockTree.Head?.Header, blockTree.FindHeader(blockTree.Head?.ParentHash, BlockTreeLookupOptions.None), validators);
         IAuRaValidator validator = new ContractBasedValidator(_validatorContract, blockTree, inMemoryReceiptStorage, _validatorStore, _validSealerStrategy, _blockFinalizationManager, _parentHeader, _logManager, 1);
 
-        _blockFinalizationManager.GetLastLevelFinalizedBy(blockTree.Head.ParentHash).Returns((ulong)lastLevelFinalized);
+        _blockFinalizationManager.GetLastLevelFinalizedBy(blockTree.Head!.ParentHash!).Returns((ulong)lastLevelFinalized);
 
         // The generic BlockTreeBuilder produces plain headers; AuRa always processes AuRaBlockHeaders.
-        Block head = blockTree.FindBlock(blockTree.Head.Hash, BlockTreeLookupOptions.None);
+        Block head = blockTree.FindBlock(blockTree.Head.Hash, BlockTreeLookupOptions.None)!;
         validator.OnBlockProcessingStart(head.WithReplacedHeader(AuRaBlockHeader.UpgradeFrom(head.Header)));
 
-        PendingValidators pendingValidators = null;
+        PendingValidators? pendingValidators = null;
         if (expectedBlockValidators.HasValue)
         {
             Block block = GetAllBlocks(blockTree).First(b => b.Number == (ulong)expectedBlockValidators.Value);
-            pendingValidators = new PendingValidators(block.Number, block.Hash, new[] { TestItem.Addresses[block.Number * 10] });
+            pendingValidators = new PendingValidators(block.Number, block.Hash!, new[] { TestItem.Addresses[block.Number * 10] });
         }
 
         Assert.That(_validatorStore.PendingValidators, Is.EqualTo(pendingValidators).UsingPropertiesComparer());
+    }
+
+    [Test]
+    public void Block_with_incorrect_proposer_does_not_replace_pending_validators_of_the_main_chain()
+    {
+        Address validator = TestItem.Addresses[50];
+        InMemoryReceiptStorage inMemoryReceiptStorage = new();
+        BlockTree blockTree = Build.A.BlockTree(MainnetSpecProvider.Instance)
+            .WithTransactions(inMemoryReceiptStorage, (block, _) =>
+            [
+                Build.A.LogEntry.WithAddress(_contractAddress)
+                    .WithData(EncodeAddresses([TestItem.Addresses[block.Number * 10]]))
+                    .WithTopics(ValidatorContract.InitiateChangeEvent.Hash, block.ParentHash!)
+                    .TestObject
+            ])
+            .OfChainLength(9, blockBeneficiaries: validator)
+            .TestObject;
+
+        Block head = blockTree.FindBlock(blockTree.Head!.Hash, BlockTreeLookupOptions.None)!;
+        Block signalBlock = blockTree.FindBlock(7, BlockTreeLookupOptions.None)!;
+        Block forkParent = blockTree.FindBlock(3, BlockTreeLookupOptions.None)!;
+        SetupInitialValidators(head.Header, blockTree.FindHeader(head.ParentHash, BlockTreeLookupOptions.None), validator);
+        _blockFinalizationManager.GetLastLevelFinalizedBy(head.ParentHash!).Returns(7UL);
+        _blockFinalizationManager.GetLastLevelFinalizedBy(head.Hash!).Returns(7UL);
+        _blockFinalizationManager.GetLastLevelFinalizedBy(forkParent.Hash!).Returns(2UL);
+        PendingValidators mainChainPendingValidators = new(signalBlock.Number, signalBlock.Hash!, [TestItem.Addresses[signalBlock.Number * 10]]);
+
+        IAuRaValidator contractValidator = new ContractBasedValidator(_validatorContract, blockTree, inMemoryReceiptStorage, _validatorStore, _validSealerStrategy, _blockFinalizationManager, _parentHeader, _logManager, 1);
+        contractValidator.OnBlockProcessingStart(head.WithReplacedHeader(AuRaBlockHeader.UpgradeFrom(head.Header)));
+        Assert.That(_validatorStore.PendingValidators, Is.EqualTo(mainChainPendingValidators).UsingPropertiesComparer());
+
+        // A side branch below the signal, sealed by an address that is not a validator.
+        Block refused = Build.A.Block.WithHeader(Build.A.BlockHeader.WithParent(forkParent.Header).WithAura(100, []).WithBeneficiary(TestItem.AddressA).TestObject).TestObject;
+        Assert.That(() => contractValidator.OnBlockProcessingStart(refused), Throws.TypeOf<InvalidBlockException>());
+        Assert.That(_validatorStore.PendingValidators, Is.EqualTo(mainChainPendingValidators).UsingPropertiesComparer(),
+            "a refused block must not write the pending validators of its branch to the store");
+
+        Block next = Build.A.Block.WithHeader(Build.A.BlockHeader.WithParent(head.Header).WithAura(101, []).WithBeneficiary(validator).TestObject).TestObject;
+        contractValidator.OnBlockProcessingStart(next);
+        Assert.That(_validatorStore.PendingValidators, Is.EqualTo(mainChainPendingValidators).UsingPropertiesComparer());
     }
 
     private void ValidateFinalizationForChain(ConsecutiveInitiateChangeTestParameters.ChainInfo chain)
@@ -606,14 +665,14 @@ public class ContractBasedValidatorTests
     private void SetupInitialValidators(BlockHeader header, params Address[] initialValidators) =>
         SetupInitialValidators(header, null, initialValidators);
 
-    private void SetupInitialValidators(BlockHeader header, BlockHeader parentHeader, params Address[] initialValidators)
+    private void SetupInitialValidators(BlockHeader? header, BlockHeader? parentHeader, params Address[] initialValidators)
     {
         _initialValidators = initialValidators;
 
         if (parentHeader is null)
         {
-            parentHeader = _parentHeader = Build.A.BlockHeader.WithNumber(header.Number - 1UL).TestObject;
-            _blockTree.FindHeader(header.ParentHash, BlockTreeLookupOptions.None).Returns(_parentHeader);
+            parentHeader = _parentHeader = Build.A.BlockHeader.WithNumber(header!.Number - 1UL).TestObject;
+            _blockTree.FindHeader(header.ParentHash!, BlockTreeLookupOptions.None, Arg.Any<ulong?>()).Returns(_parentHeader);
         }
 
         _transactionProcessor.When(x => x.CallAndRestore(
@@ -621,7 +680,7 @@ public class ContractBasedValidatorTests
                 Arg.Is<ITxTracer>(t => t is CallOutputTracer)))
             .Do(args =>
                 args.Arg<ITxTracer>().MarkAsSuccess(
-                    args.Arg<Transaction>().To,
+                    args.Arg<Transaction>().To!,
                     0,
                     EncodeAddresses(_initialValidators),
                     []));
@@ -634,21 +693,21 @@ public class ContractBasedValidatorTests
 
     public class ConsecutiveInitiateChangeTestParameters
     {
-        private ChainInfo _last;
+        private ChainInfo _last = null!;
 
         public ulong StartBlockNumber { get; set; }
 
-        public ChainInfo Current { get; set; }
+        public ChainInfo Current { get; set; } = null!;
 
-        public IDictionary<ulong, ChainInfo> Reorganisations { get; set; }
+        public IDictionary<ulong, ChainInfo> Reorganisations { get; set; } = null!;
 
-        public string TestName { get; set; }
+        public string TestName { get; set; } = null!;
 
         public override string ToString() => JsonSerializer.Serialize(this);
 
-        public bool TryDoReorganisations(ulong blockNumber, out ChainInfo last)
+        public bool TryDoReorganisations(ulong blockNumber, out ChainInfo? last)
         {
-            if (Reorganisations.TryGetValue(blockNumber, out ChainInfo chainInfo))
+            if (Reorganisations.TryGetValue(blockNumber, out ChainInfo? chainInfo))
             {
                 _last = last = Current;
                 Current = chainInfo;
@@ -662,7 +721,7 @@ public class ContractBasedValidatorTests
 
         public TxReceipt[] GetReceipts(Block block, Address contractAddress, Func<Address[], byte[]> dataFunc)
         {
-            Address[] validators = Current.Validators?.FirstOrDefault(v => v.InitializeBlock == (int)block.Number)?.Addresses;
+            Address[]? validators = Current.Validators?.FirstOrDefault(v => v.InitializeBlock == (int)block.Number)?.Addresses;
             if (validators is null)
             {
                 return [];
@@ -673,7 +732,7 @@ public class ContractBasedValidatorTests
                 {
                     new LogEntry(contractAddress,
                         dataFunc(validators),
-                        new[] {ValidatorContract.InitiateChangeEvent.Hash, block.ParentHash})
+                        new[] {ValidatorContract.InitiateChangeEvent.Hash, block.ParentHash!})
                 };
 
                 return new TxReceipt[]
@@ -687,20 +746,20 @@ public class ContractBasedValidatorTests
             }
         }
 
-        public Address[] GetCurrentValidators(ulong blockNumber)
+        public Address[]? GetCurrentValidators(ulong blockNumber)
         {
-            ValidatorsInfo LastFinalizedInitChange(ChainInfo chainInfo, uint maxInitializeBlockNumber = int.MaxValue) =>
+            ValidatorsInfo? LastFinalizedInitChange(ChainInfo chainInfo, uint maxInitializeBlockNumber = int.MaxValue) =>
                 chainInfo?.Validators?.LastOrDefault(v => v.FinalizeBlock <= (int)blockNumber && v.InitializeBlock < maxInitializeBlockNumber);
 
-            ValidatorsInfo finalizedInitChange = LastFinalizedInitChange(Current);
-            ValidatorsInfo previousReorgFinalizedInitChange = LastFinalizedInitChange(_last, Current.BlockNumber);
-            ValidatorsInfo lastFinalizedInitChange = finalizedInitChange ?? previousReorgFinalizedInitChange;
+            ValidatorsInfo? finalizedInitChange = LastFinalizedInitChange(Current);
+            ValidatorsInfo previousReorgFinalizedInitChange = LastFinalizedInitChange(_last, Current.BlockNumber)!;
+            ValidatorsInfo? lastFinalizedInitChange = finalizedInitChange ?? previousReorgFinalizedInitChange;
             return lastFinalizedInitChange?.Addresses;
         }
 
         public class ValidatorsInfo
         {
-            public Address[] Addresses { get; set; }
+            public Address[] Addresses { get; set; } = null!;
 
             public int InitializeBlock { get; set; }
 
@@ -712,7 +771,7 @@ public class ContractBasedValidatorTests
             public uint BlockNumber { get; set; }
             public int NumberOfSteps { get; set; }
             public int ExpectedFinalizationCount { get; set; }
-            public IList<ValidatorsInfo> Validators { get; set; }
+            public IList<ValidatorsInfo> Validators { get; set; } = null!;
         }
     }
 }

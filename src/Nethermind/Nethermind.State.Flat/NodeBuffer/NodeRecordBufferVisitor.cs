@@ -16,22 +16,28 @@ namespace Nethermind.State.Flat.NodeBuffer;
 /// <summary>The part of <see cref="NodeRecordBufferVisitor{TNodeContext}"/> that does not depend on the node context, so it is compiled once.</summary>
 internal abstract class NodeRecordBufferVisitor(
     ReadOnlySnapshotBundle bundle,
-    Snapshot? stateSnapshot,
+    SnapshotPooledList? newerSnapshots,
     VisitingStats? diagnostics,
     ReadFlags readFlags)
 {
     private static readonly ReadOnlySpanAction<byte, LoadTarget> Decode = static (rlp, target) => target.Record = DecodeRecord(rlp, target.Hash, target.Buffer);
 
-    private readonly INodeRecordBuffer? _nodeRecordBuffer = stateSnapshot?.BufferPin?.Buffer;
+    private readonly INodeRecordBuffer? _nodeRecordBuffer = (newerSnapshots is { Count: > 0 } ? newerSnapshots[^1] : bundle.StateSnapshot)?.BufferPin?.Buffer;
 
-    /// <summary>Loads a trie's root, starting at the record the state's snapshot finds by hash, as block processing does.</summary>
+    /// <summary>Loads a trie's root, starting at the record of the visited chain, as block processing does.</summary>
     /// <param name="address">The storage trie's address hash, or null for the state trie.</param>
     /// <param name="buffer">As for <see cref="TryLoad"/>.</param>
     /// <returns>False when neither the buffer nor persistence holds it.</returns>
     protected bool TryLoadRoot(Hash256? address, in ValueHash256 rootHash, DecodeBuffer buffer, out NodeRecord root)
     {
         RecordLookup(TreePath.Empty);
-        return TryLoad(address, TreePath.Empty, rootHash, stateSnapshot?.ResolveRoot(address, rootHash) ?? 0, buffer, out root);
+        if (bundle.TryResolveRootRecord(address, rootHash, newerSnapshots, out ulong pointer, out root))
+        {
+            Nethermind.Trie.Pruning.Metrics.IncrementLoadedFromCacheNodesCount();
+            return true;
+        }
+
+        return TryLoad(address, TreePath.Empty, rootHash, pointer, buffer, out root);
     }
 
     /// <summary>Loads the node <paramref name="hash"/> names at <paramref name="path"/>: the buffer record at <paramref name="pointer"/>, otherwise the record of the RLP the persisted snapshots or persistence hold.</summary>
@@ -126,14 +132,14 @@ internal abstract class NodeRecordBufferVisitor(
 /// Each worker decodes the records it loads from RLP into one <see cref="NodeRecordBufferVisitor.DecodeBuffer"/> of its own.
 /// Records are borrowed under the caller's pins, so every parallel worker joins before <see cref="Accept"/> returns.
 /// </remarks>
-/// <param name="stateSnapshot">The in-memory snapshot of the visited state, whose buffer holds its records; null when the state is persisted.</param>
+/// <param name="newerSnapshots">The visited chain's snapshots newer than <paramref name="bundle"/>'s; null for none.</param>
 internal sealed class NodeRecordBufferVisitor<TNodeContext>(
     ReadOnlySnapshotBundle bundle,
-    Snapshot? stateSnapshot,
+    SnapshotPooledList? newerSnapshots,
     INodeRecordVisitor<TNodeContext> visitor,
     VisitingOptions options,
     VisitingStats? diagnostics)
-    : NodeRecordBufferVisitor(bundle, stateSnapshot, diagnostics, visitor.ExtraReadFlag | (visitor.IsRangeScan ? ReadFlags.HintReadAhead : ReadFlags.None))
+    : NodeRecordBufferVisitor(bundle, newerSnapshots, diagnostics, visitor.ExtraReadFlag | (visitor.IsRangeScan ? ReadFlags.HintReadAhead : ReadFlags.None))
     where TNodeContext : struct, INodeContext<TNodeContext>
 {
     private const long SubtreeSizeThreshold = 256 * 1024;

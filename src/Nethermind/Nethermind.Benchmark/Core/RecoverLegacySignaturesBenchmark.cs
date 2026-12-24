@@ -30,9 +30,9 @@ public class RecoverLegacySignaturesBenchmark
 {
     private const int TxCount = 100;
 
-    private EthereumEcdsa _ecdsa;
-    private RecoverSignatures _sut;
-    private Block _block;
+    private EthereumEcdsa _ecdsa = null!;
+    private RecoverSignatures _sut = null!;
+    private Block _block = null!;
 
     [Params(false, true)]
     public bool SeenInPool { get; set; }
