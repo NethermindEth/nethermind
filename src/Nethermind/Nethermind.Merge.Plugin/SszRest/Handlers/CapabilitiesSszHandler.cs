@@ -32,6 +32,7 @@ public sealed class CapabilitiesSszHandler(ISpecProvider specProvider) : SszEndp
     public override string HttpMethod => "GET";
     public override string Resource => SszRestPaths.Capabilities;
     public override int? Version => null;
+    public override string ReportName => nameof(IEngineRpcModule.engine_exchangeCapabilities);
 
     public override Task HandleAsync(HttpContext ctx, int version, ReadOnlyMemory<char> extra, ReadOnlySequence<byte> body)
     {

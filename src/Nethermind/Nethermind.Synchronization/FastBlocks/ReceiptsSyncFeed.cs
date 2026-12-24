@@ -51,6 +51,9 @@ namespace Nethermind.Synchronization.FastBlocks
         protected override Func<bool> HasPivot =>
             () => _blockTree.SyncPivot is (ulong pivotNumber, { } pivotHash) && _receiptStorage.HasBlock(pivotNumber, pivotHash);
 
+        /// <summary>How many bodies of a batch are read at once. The reads mostly wait for the disk, so it does not depend on the cores.</summary>
+        internal const int BodyReadConcurrency = 32;
+
         // Only sizes the next request, which is not built yet; its own allocation checks the exact range.
         private readonly FastBlocksRequestSizeStrategy _approximateAllocationStrategy;
 
@@ -180,17 +183,15 @@ namespace Nethermind.Synchronization.FastBlocks
                 {
                     try
                     {
-                        int[] counts = new int[infos.Length];
-                        int count = 0;
-                        foreach (BlockInfo? info in infos)
-                        {
-                            if (info is null) continue;
-                            token.ThrowIfCancellationRequested();
-                            counts[count++] = GetExpectedReceiptCount(info);
-                        }
+                        // The dispatch loop builds one batch at a time, so on a cold disk these reads limit the whole feed.
+                        int firstEmpty = Array.IndexOf(infos, null);
+                        int[] counts = new int[firstEmpty < 0 ? infos.Length : firstEmpty];
+                        ParallelUnbalancedWork.For(0, counts.Length,
+                            new ParallelOptions { MaxDegreeOfParallelism = BodyReadConcurrency, CancellationToken = token },
+                            i => counts[i] = GetExpectedReceiptCount(infos[i]!));
                         batch = new ReceiptsSyncBatch(infos)
                         {
-                            ExpectedReceiptCounts = counts.AsMemory(0, count),
+                            ExpectedReceiptCounts = counts,
                             Prioritized = true
                         };
                     }

@@ -76,6 +76,7 @@ internal static class EngineBenchmarkHost
                     services.AddSingleton<ILogManager>(NullLogManager.Instance);
                     services.AddSingleton<IProcessExitSource>(new StubProcessExitSource());
                     services.TryAddSingleton<ISpecProvider>(MainnetSpecProvider.Instance);
+                    services.AddSingleton<IJsonRpcLocalStats>(new NullJsonRpcLocalStats());
                     configureServices(services);
                 });
                 web.Configure(app =>
