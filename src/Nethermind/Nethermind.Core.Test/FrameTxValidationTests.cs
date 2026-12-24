@@ -556,16 +556,11 @@ public class FrameTxValidationTests
     [TestCase(true, false, false)]
     public void HasRecognizedValidationPrefix_DeployFrameMustCreateTheSenderThroughTheFactory(bool targetsFactory, bool derivesSender, bool expected)
     {
-        Address factory = new("0x4e59b44847b379578588920cA78FbF26c0B4956C");
+        Address factory = Eip8141Constants.Eip7997FactoryAddress;
         byte[] data = new byte[Hash256.Size + 3];
         data[^1] = 0x01;
-        Span<byte> preimage = stackalloc byte[1 + Address.Size + Hash256.Size + Hash256.Size];
-        preimage[0] = 0xff;
-        factory.Bytes.CopyTo(preimage[1..]);
-        data.AsSpan(0, Hash256.Size).CopyTo(preimage[(1 + Address.Size)..]);
-        ValueKeccak.Compute(data.AsSpan(Hash256.Size)).BytesAsSpan.CopyTo(preimage[(1 + Address.Size + Hash256.Size)..]);
-        ValueHash256 created = ValueKeccak.Compute(preimage);
-        Address sender = derivesSender ? new Address(in created) : TestItem.AddressA;
+        Address created = Nethermind.Evm.ContractAddress.From(factory, data.AsSpan(0, Hash256.Size), data.AsSpan(Hash256.Size));
+        Address sender = derivesSender ? created : TestItem.AddressA;
         Transaction tx = CreateValidFrameTx(candidate =>
         {
             candidate.SenderAddress = sender;
