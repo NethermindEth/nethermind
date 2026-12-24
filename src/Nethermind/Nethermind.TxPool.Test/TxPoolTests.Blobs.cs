@@ -4331,6 +4331,28 @@ namespace Nethermind.TxPool.Test
             Assert.That(pooled.GasBottleneck, Is.EqualTo((UInt256)baseFee + ample.Transaction.MaxPriorityFeePerGas));
         }
 
+        // Below the current blob fee, a blob frame tx is refused only as a type-3 tx is: when the current blob base fee is required.
+        [Test]
+        public void Blob_frame_tx_short_of_the_current_blob_fee_is_refused_only_when_the_blob_base_fee_is_required([Values] bool blobBaseFeeRequired)
+        {
+            _blockTree.Head = Build.A.Block.WithNumber(_blockTree.Head!.Number).WithBaseFeePerGas(1).WithExcessBlobGas(0).TestObject;
+            _txPool = CreatePool(new TxPoolConfig { BlobsSupport = BlobsSupportMode.InMemory, CurrentBlobBaseFeeRequired = blobBaseFeeRequired }, GetBogotaSpecProvider());
+            EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
+
+            MempoolTransaction tx = BuildBlobFrameTx(nonce: 0, blobCount: 1, withSidecar: true);
+            tx.Transaction.FrameCalldataStats = FrameTxNonceCalldata.Measure(tx.Transaction);
+            FrameTxValidation.TryCalculateGasBudget(tx.Transaction, Eip8141Prototype.Instance, out _, out _, out ulong maxGas);
+            UInt256 blobFee = (UInt256)tx.Transaction.GetBlobGas() * _headInfo.CurrentFeePerBlobGas;
+            tx.Transaction.MaxFee = blobFee - 1;
+            tx.Transaction.Hash = tx.Transaction.CalculateHash();
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(blobFee - 1, Is.GreaterThanOrEqualTo((UInt256)maxGas), "max_fee must price max_gas above zero without the blob fee, or this pins nothing");
+                Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(blobBaseFeeRequired ? AcceptTxResult.FeeTooLow : AcceptTxResult.Accepted));
+            }
+        }
+
         // The rank cap of a blob frame tx is not its max_fee_per_gas: the replacement rule compares the decoded fee, in the
         // up-front check and on insert alike, so the two cannot disagree.
         [Test]

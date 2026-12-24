@@ -638,7 +638,7 @@ public class TxPoolSourceTests
 
     // Remote blob records remain frameless after revalidation. Check the full budget before reserving a blob slot.
     [Test]
-    public void GetTransactions_checks_the_required_max_fee_of_a_revalidated_light_blob_record([Values] bool coversBudget)
+    public void GetTransactions_checks_the_required_max_fee_of_a_revalidated_light_blob_record([Values] bool coversBudget, [Values] bool recordsMaxGas)
     {
         MempoolTransaction tx = BuildMaxFeeFrameTx(blobs: true, coversBudget, out UInt256 baseFee);
         MempoolTransaction laterTx = BuildMaxFeeFrameTx(blobs: true, coversBudget: true, out _);
@@ -646,11 +646,18 @@ public class TxPoolSourceTests
         laterTx.Transaction.GasPrice = 0;
         laterTx.Transaction.Hash = laterTx.Transaction.CalculateHash();
         LightTransaction lightTx = new(tx);
+        MempoolTransaction lightRecord = lightTx;
+        if (recordsMaxGas)
+        {
+            FrameTxValidation.TryCalculateGasBudget(tx.Transaction, BogotaFrames, out _, out _, out ulong maxGas);
+            lightRecord.FrameMaxGas = maxGas;
+        }
+
         ITxPool txPool = Substitute.For<ITxPool>();
         SetPendingForProduction(txPool,
             blobTransactions: new Dictionary<AddressAsKey, MempoolTransaction[]>
             {
-                { tx.Transaction.SenderAddress!, [lightTx] },
+                { tx.Transaction.SenderAddress!, [lightRecord] },
                 { laterTx.Transaction.SenderAddress!, [new LightTransaction(laterTx)] }
             },
             isRevalidated: true);
@@ -674,6 +681,9 @@ public class TxPoolSourceTests
             Assert.That(result, Is.EqualTo(new[] { coversBudget ? tx.Transaction : laterTx.Transaction }),
                 "a budget-short remote blob must leave the only blob slot available for the later valid transaction");
         }
+
+        // The recorded max_gas declines a short budget before its body is loaded, so it spends no rejected read.
+        txPool.Received(recordsMaxGas && !coversBudget ? 0 : 1).TryGetPendingBlobTransaction(tx.Hash!, out Arg.Any<MempoolTransaction?>());
     }
 
     private static readonly OverridableReleaseSpec BogotaFrames = new(Bogota.Instance) { IsEip8141Enabled = true };

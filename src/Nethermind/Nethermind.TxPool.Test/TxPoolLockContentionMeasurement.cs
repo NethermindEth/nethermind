@@ -264,7 +264,8 @@ public class TxPoolLockContentionMeasurement
         {
             Address sender = SenderAt(i);
             _state.CreateAccount(sender, UInt256.MaxValue);
-            Assert.That(_txPool.SubmitTx(BuildFrameTx(sender, [UInt256.Zero]), TxHandlingOptions.None),
+            SeedNonceKeys(sender, [UInt256.One], KeyedSeq);
+            Assert.That(_txPool.SubmitTx(BuildFrameTx(sender, [UInt256.One]), TxHandlingOptions.None),
                 Is.EqualTo(AcceptTxResult.Accepted), $"{sender} did not enter the pool");
         }
 
@@ -394,7 +395,8 @@ public class TxPoolLockContentionMeasurement
             NonceKeys = nonceKeys,
             GasLimit = TxGasLimit,
             GasPrice = 1.GWei,
-            DecodedMaxFeePerGas = 1.GWei
+            DecodedMaxFeePerGas = 1.GWei,
+            MaxFee = 2_000_000 * 1.GWei,
         };
         tx.Hash = tx.CalculateHash();
         return tx;

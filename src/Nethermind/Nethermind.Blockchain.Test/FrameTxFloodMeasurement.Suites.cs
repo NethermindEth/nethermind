@@ -759,6 +759,7 @@ public partial class FrameTxFloodMeasurement
             GasLimit = (long)HonestVerifyGas,
             GasPrice = 1.GWei,
             DecodedMaxFeePerGas = 1.GWei,
+            MaxFee = 2_000_000 * 1.GWei,
         };
         tx.Hash = tx.CalculateHash();
         return tx;
