@@ -2441,7 +2441,8 @@ jobs:
             grep -Ein 'Exception|invalid[[:space:]_-]*block' "${node_log}" | head -n 40
             exit 1
           fi
-          if ! grep -q 'Nethermind is shut down' "${node_log}"; then
+          # The log is coloured, and an escape code sits inside the marker.
+          if ! sed -E 's/\x1b\[[0-9;]*m//g' "${node_log}" | grep -q 'Nethermind is shut down'; then
             echo "::error::The node did not shut down cleanly. Last log lines:"
             tail -n 50 "${node_log}"
             exit 1
