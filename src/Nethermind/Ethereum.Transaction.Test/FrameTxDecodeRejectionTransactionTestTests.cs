@@ -8,6 +8,7 @@ using Nethermind.Core;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Encoding;
+using Nethermind.Int256;
 using Nethermind.Serialization.Rlp;
 using NUnit.Framework;
 
@@ -29,6 +30,15 @@ public class FrameTxDecodeRejectionTransactionTestTests : TransactionTestBase
 
     /// <summary>A zero with a leading zero byte: the single byte 0x00 instead of the empty string 0x80.</summary>
     private static readonly byte[] ZeroWithLeadingZero = [0x00];
+
+    private static byte[] OneFrame() =>
+        RlpTestHelper.EncodeSequence(RlpTestHelper.EncodeSequence(
+            Rlp.Encode(1L),
+            Rlp.Encode(0L),
+            Rlp.Encode(TestItem.AddressB.Bytes),
+            RlpTestHelper.EncodeSequence(Rlp.Encode(21_000L), Rlp.Encode(0L)),
+            Rlp.Encode(0L),
+            Rlp.Encode(Array.Empty<byte>())));
 
     private static IEnumerable<TestCaseData> LabelledRejectionCases()
     {
@@ -62,6 +72,13 @@ public class FrameTxDecodeRejectionTransactionTestTests : TransactionTestBase
         yield return new TestCaseData(FrameTxPayload.Encode(frames: FrameGasSumOf2Pow64()).ToHexString(true),
                 "TransactionException.GAS_LIMIT_EXCEEDS_MAXIMUM")
             .SetName("A frame gas sum past 2^64 - 1 is GAS_LIMIT_EXCEEDS_MAXIMUM");
+        byte[] feeOf2Pow128 = Rlp.Encode(UInt256.One << 128);
+        yield return new TestCaseData(FrameTxPayload.Encode(frames: OneFrame(), maxFee: feeOf2Pow128).ToHexString(true),
+                "TransactionException.GASPRICE_OVERFLOW")
+            .SetName("A max_fee of 2^128 is GASPRICE_OVERFLOW");
+        yield return new TestCaseData(FrameTxPayload.Encode(frames: OneFrame(), maxPriorityFeePerGas: feeOf2Pow128).ToHexString(true),
+                "TransactionException.PRIORITY_OVERFLOW")
+            .SetName("A max_priority_fee_per_gas of 2^128 is PRIORITY_OVERFLOW");
     }
 
     private static byte[] FrameGasSumOf2Pow64() =>

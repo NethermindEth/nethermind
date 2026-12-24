@@ -35,11 +35,11 @@ namespace Nethermind.Evm.Test;
 [TestFixture]
 public class FrameTxValidationPrefixSimulationTests
 {
-    private ISpecProvider _specProvider;
-    private ITransactionProcessor _transactionProcessor;
-    private EthereumVirtualMachine _virtualMachine;
-    private IWorldState _stateProvider;
-    private IDisposable _worldStateCloser;
+    private ISpecProvider _specProvider = null!;
+    private ITransactionProcessor _transactionProcessor = null!;
+    private EthereumVirtualMachine _virtualMachine = null!;
+    private IWorldState _stateProvider = null!;
+    private IDisposable _worldStateCloser = null!;
     private IReleaseSpec Spec => _specProvider.GenesisSpec;
 
     private static readonly Address Sender = TestItem.AddressA;

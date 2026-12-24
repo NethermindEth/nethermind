@@ -31,6 +31,7 @@ public class XdcSubnetModule : XdcModule
             .Bind<IMasternodesCalculator, ISubnetMasternodesCalculator>()
             .AddSingleton<ISealValidator, XdcSubnetSealValidator>()
             .Bind<ISnapshotManager, ISubnetSnapshotManager>()
+            .AddDecorator<IXdcStateSyncSnapshotManager, SubnetStateSyncSnapshotManager>()
             .AddSingleton<IPenaltyHandler, SubnetPenaltyHandler>()
             .AddSingleton<IMasternodeRpcEpochs, SubnetMasternodeRpcEpochs>();
 

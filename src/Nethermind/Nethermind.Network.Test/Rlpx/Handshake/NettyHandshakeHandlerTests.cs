@@ -121,14 +121,14 @@ namespace Nethermind.Network.Test.Rlpx.Handshake
 
         private readonly Packet _ackPacket = new(NetTestVectors.AckEip8);
         private readonly Packet _authPacket = new(NetTestVectors.AuthEip8);
-        private IChannel _channel;
-        private IChannelPipeline _pipeline;
-        private IChannelHandlerContext _channelHandlerContext;
-        private IHandshakeService _handshakeService;
-        private ISession _session;
-        private IMessageSerializationService _serializationService;
-        private ILogManager _logger;
-        private IEventExecutorGroup _group;
+        private IChannel _channel = null!;
+        private IChannelPipeline _pipeline = null!;
+        private IChannelHandlerContext _channelHandlerContext = null!;
+        private IHandshakeService _handshakeService = null!;
+        private ISession _session = null!;
+        private IMessageSerializationService _serializationService = null!;
+        private ILogManager _logger = null!;
+        private IEventExecutorGroup _group = null!;
 
         private static void Establish(EncryptionHandshake handshake)
         {
@@ -141,7 +141,7 @@ namespace Nethermind.Network.Test.Rlpx.Handshake
             if (handshakeRole == HandshakeRole.Recipient)
             {
                 _session.Node.Throws(new InvalidOperationException("property throw on incoming connection before handshake"));
-                _session.RemoteNodeId.Returns((PublicKey)null); // Incoming connection have null remote node id until handshake finished
+                _session.RemoteNodeId.Returns((PublicKey?)null); // Incoming connection have null remote node id until handshake finished
             }
             return new NettyHandshakeHandler(_serializationService, _handshakeService, _session, handshakeRole, _logger, _group, TimeSpan.Zero);
         }
@@ -215,7 +215,7 @@ namespace Nethermind.Network.Test.Rlpx.Handshake
             handler.ChannelActive(_channelHandlerContext);
 
             Assert.That(received, Is.True);
-            _handshakeService.Received(1).Auth(_session.RemoteNodeId, Arg.Any<EncryptionHandshake>());
+            _handshakeService.Received(1).Auth(_session.RemoteNodeId!, Arg.Any<EncryptionHandshake>());
 
         }
 

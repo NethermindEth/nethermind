@@ -342,15 +342,15 @@ public class Eip7979Tests(bool traceInstructions, bool traceActions) : VirtualMa
         _processor.Execute(transaction, new BlockExecutionContext(block.Header, Spec), tracer);
 
         ParityLikeTxTrace trace = tracer.BuildResult();
-        IReadOnlyList<ParityVmOperationTrace> operations = trace.VmTrace!.Operations;
+        IReadOnlyList<ParityVmOperationTrace?>? operations = trace.VmTrace!.Operations!;
         using (Assert.EnterMultipleScope())
         {
             Assert.That(trace.Action!.Error, Is.Null);
             Assert.That(trace.Action.Subtraces, Is.Empty, "a subroutine is not a call");
-            Assert.That(operations.Select(static op => op.Pc), Is.EqualTo(SimpleRoutinePcs));
-            Assert.That(operations.Select(static op => op.Cost), Is.EqualTo(SimpleRoutineCosts));
-            Assert.That(operations.Select(static op => op.Push?.Length ?? 0), Is.EqualTo(new[] { 1, 0, 0, 0, 0 }));
-            Assert.That(operations.Select(static op => op.Sub), Is.All.Null);
+            Assert.That(operations.Select(static op => op!.Pc), Is.EqualTo(SimpleRoutinePcs));
+            Assert.That(operations.Select(static op => op!.Cost), Is.EqualTo(SimpleRoutineCosts));
+            Assert.That(operations.Select(static op => op!.Push?.Length ?? 0), Is.EqualTo(new[] { 1, 0, 0, 0, 0 }));
+            Assert.That(operations.Select(static op => op!.Sub), Is.All.Null);
         }
     }
 
@@ -377,7 +377,7 @@ public class Eip7979Tests(bool traceInstructions, bool traceActions) : VirtualMa
         (Block block, Transaction transaction) = PrepareTx(Activation, GasLimit, FromEipVector("B2"));
 
         bool described = ExecutionFailureText.TryDescribe(_processor, transaction, new BlockExecutionContext(block.Header, Spec),
-            failure, failure.GetEvmExceptionDescription(), CancellationToken.None, out string text);
+            failure, failure.GetEvmExceptionDescription()!, CancellationToken.None, out string text);
 
         using (Assert.EnterMultipleScope())
         {

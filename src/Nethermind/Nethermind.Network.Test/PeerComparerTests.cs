@@ -14,7 +14,7 @@ namespace Nethermind.Network.Test
     [TestFixture]
     public class PeerComparerTests
     {
-        private INodeStatsManager _statsManager;
+        private INodeStatsManager _statsManager = null!;
         private PeerComparer _comparer;
 
         [SetUp]
@@ -67,14 +67,14 @@ namespace Nethermind.Network.Test
 
             Node d = new(TestItem.PublicKeyD, "127.0.0.1", 30306);
             Peer peerD = new(d);
-            Peer peerE = null;
+            Peer? peerE = null;
 
             _statsManager.GetCurrentReputation(a).Returns(100);
             _statsManager.GetCurrentReputation(b).Returns(50);
             _statsManager.GetCurrentReputation(c).Returns(200);
             _statsManager.GetCurrentReputation(d).Returns(10);
 
-            List<Peer> peers = [peerA, peerB, peerC, peerD, peerE];
+            List<Peer> peers = [peerA, peerB, peerC, peerD, peerE!];
 
             _statsManager.UpdateCurrentReputation(peers);
             peers.Sort(_comparer);

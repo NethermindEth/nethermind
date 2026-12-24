@@ -186,9 +186,10 @@ public abstract class TransactionTestBase
         ["TransactionException.TYPE_6_INVALID_FRAME_FORMAT"] = [.. FrameExceptionFragments.Format, .. FrameExceptionFragments.Decode],
         ["TransactionException.TYPE_3_TX_BLOB_COUNT_EXCEEDED"] = ["BlobTxGasLimitExceeded"],
         ["TransactionException.PRIORITY_GREATER_THAN_MAX_FEE_PER_GAS"] = [TxErrorMessages.InvalidMaxPriorityFeePerGas],
-        // A fee field wider than its type: the decoder's length guard names neither field nor type.
-        ["TransactionException.GASPRICE_OVERFLOW"] = [.. FrameExceptionFragments.FeeOverflow],
-        ["TransactionException.PRIORITY_OVERFLOW"] = [.. FrameExceptionFragments.FeeOverflow],
+        // A fee field wider than its type: the decoder's length guard names neither field nor type,
+        // and a frame transaction reports it from the validator's 2^128 check.
+        ["TransactionException.GASPRICE_OVERFLOW"] = [FrameTxValidation.FeeTooHigh, .. FrameExceptionFragments.FeeOverflow],
+        ["TransactionException.PRIORITY_OVERFLOW"] = [FrameTxValidation.FeeTooHigh, .. FrameExceptionFragments.FeeOverflow],
         // EIP-7825's per-transaction gas cap under both wordings: a frame transaction reports it
         // against its own budget, every other type against its envelope gas limit.
         ["TransactionException.GAS_LIMIT_EXCEEDS_MAXIMUM"] = ["exceeds the transaction gas cap of", "TxGasLimitCapExceeded", FrameTxValidation.FrameGasOverflow],

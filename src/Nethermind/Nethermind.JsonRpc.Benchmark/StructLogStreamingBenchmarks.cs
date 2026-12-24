@@ -26,7 +26,7 @@ public class StructLogStreamingBenchmarks
     [Params(0, 1024)]
     public int MemorySize { get; set; }
 
-    private ExecutionEnvironment _env;
+    private ExecutionEnvironment _env = null!;
     private TraceStack _stack;
     private TraceMemory _memory;
     private GethTraceOptions _options = null!;

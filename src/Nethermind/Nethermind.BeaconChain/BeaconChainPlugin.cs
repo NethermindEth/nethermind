@@ -81,7 +81,7 @@ public class BeaconChainModule : Module
                 BeaconChainSpec spec = chainConfig.NetworkConfigFile is not null
                     ? BeaconChainSpec.ForNetworkConfig(networkConfig.Value, specProvider, chainConfig.GloasForkVersion, blobScheduleTimestamps)
                     : BeaconChainSpec.ForExecution(specProvider, chainConfig.GloasForkVersion, blobScheduleTimestamps);
-                spec = spec with { SignatureVerifier = signatureVerifier };
+                spec = spec with { SignatureVerifier = signatureVerifier, EnforceEip8560 = chainConfig.EnforceEip8560 };
                 ValidatePreset(spec);
                 return spec;
             })

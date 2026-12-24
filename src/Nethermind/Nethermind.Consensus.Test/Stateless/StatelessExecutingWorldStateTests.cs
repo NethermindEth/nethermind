@@ -217,14 +217,14 @@ public class StatelessExecutingWorldStateTests
             CallOutputTracer tracer = new();
             execution.Resolve<ITransactionProcessor>().Execute(tx, new BlockExecutionContext(header, spec), tracer);
             Assert.That(tracer.StatusCode, Is.EqualTo(StatusCode.Success), tracer.Error);
-            return tracer.ReturnValue;
+            return tracer.ReturnValue!;
         }
     }
 
     /// <summary>Runs a transaction calling a contract that applies EXTCODESIZE to a target and then <paramref name="next"/>.</summary>
     /// <param name="targetCode">The target's code, removed from the code database before execution; <see langword="null"/> for an account without code.</param>
     /// <param name="targetAddress">The target; an ordinary account when <see langword="null"/>.</param>
-    private static void ExecuteExtcodesize(Instruction next, byte[] targetCode, ulong gasLimit, Address targetAddress = null)
+    private static void ExecuteExtcodesize(Instruction next, byte[]? targetCode, ulong gasLimit, Address? targetAddress = null)
     {
         IReleaseSpec spec = Prague.Instance;
         TestSpecProvider specProvider = new(spec);

@@ -92,7 +92,7 @@ namespace Nethermind.Network.Test
             Node remote = new(TestItem.PublicKeyB, "8.8.8.8", 30303);
             Peer retired = context.PeerPool.GetOrAdd(remote);
             Assert.That(context.PeerPool.TryRemove(remote.Id, out _), Is.True);
-            forwarding.TryGet(remote.Id, out Arg.Any<Peer>()).Returns(call =>
+            forwarding.TryGet(remote.Id, out Arg.Any<Peer?>()).Returns(call =>
             {
                 call[1] = retired;
                 return true;
@@ -120,8 +120,8 @@ namespace Nethermind.Network.Test
             IPeerPool forwarding = CreateForwardingPool(context);
             ReplacePeerManager(context, forwarding);
             context.RlpxPeer.CreateIncoming(CreateIncomingSessionTemplate(TestItem.PublicKeyB));
-            Assert.That(context.PeerPool.TryGet(TestItem.PublicKeyB, out Peer peer), Is.True);
-            INodeStats retained = context.Stats.GetOrAdd(peer.Node);
+            Assert.That(context.PeerPool.TryGet(TestItem.PublicKeyB, out Peer? peer), Is.True);
+            INodeStats retained = context.Stats.GetOrAdd(peer!.Node);
             for (int i = 10; i < 20; i++)
                 context.Stats.ReportEvent(new Node(TestItem.PublicKeys[i], "9.9.9.9", 30303), NodeStatsEventType.DiscoveryPongIn);
             using (Assert.EnterMultipleScope())
@@ -837,7 +837,7 @@ namespace Nethermind.Network.Test
                 // The IN session adds its peer to the pool before it makes the peer active, so the update loop
                 // can dial the peer in that window. Spend the address's filter entry to keep that OUT session out.
                 ctx.RlpxPeer.UseRecentIpFilter();
-                Assert.That(ctx.RlpxPeer.ShouldContact(IPAddress.Parse(template.RemoteHost)), Is.True);
+                Assert.That(ctx.RlpxPeer.ShouldContact(IPAddress.Parse(template.RemoteHost!)), Is.True);
                 int callsOnThread = RlpxMock.ShouldContactCallsOnThread;
                 ctx.RlpxPeer.CreateIncoming(template);
                 // The spend also refuses the pool-add dial, which runs on this thread, so check that dial is not tried at all.
@@ -1683,7 +1683,7 @@ namespace Nethermind.Network.Test
             && peer.OutSession.IsClosing == expectedOutSessionClosing
             && (peer.InSession?.IsClosing ?? true) != expectedOutSessionClosing;
 
-        private void HandshakeOnCreate(object sender, SessionEventArgs e) => e.Session.Handshake(e.Session.RemoteNodeId);
+        private void HandshakeOnCreate(object? sender, SessionEventArgs e) => e.Session.Handshake(e.Session.RemoteNodeId!);
 
         [Test]
         public async Task Will_not_dial_a_node_carrying_this_nodes_own_identity()
@@ -2050,7 +2050,7 @@ namespace Nethermind.Network.Test
             ctx.PeerManager.Start();
             await ctx.RlpxPeer.WaitForConnectCallsAsync(nodesCount, TimeSpan.FromSeconds(30));
 
-            void DisconnectHandler(object o, DisconnectEventArgs e) => disconnections++;
+            void DisconnectHandler(object? o, DisconnectEventArgs e) => disconnections++;
             ctx.Sessions.ForEach(s => s.Disconnected += DisconnectHandler);
 
             ctx.StaticNodesManager.NodeRemoved += Raise.EventWith<NodeEventArgs>(new ExplicitNodeRemovalEventArgs(
@@ -2084,7 +2084,7 @@ namespace Nethermind.Network.Test
             ctx.PeerPool.GetOrAdd(node);
             await ctx.RlpxPeer.WaitForConnectCallsAsync(1, TimeSpan.FromSeconds(30));
 
-            void DisconnectHandler(object o, DisconnectEventArgs e) => disconnections++;
+            void DisconnectHandler(object? o, DisconnectEventArgs e) => disconnections++;
             Assert.That(ctx.PeerManager.ActivePeers.Select(p => p.Node.Id), Is.EqualTo(new[] { node.NodeId }));
 
             ctx.Sessions.ForEach(s => s.Disconnected += DisconnectHandler);
@@ -2176,7 +2176,7 @@ namespace Nethermind.Network.Test
             public INodeStatsManager Stats { get; set; }
             public INetworkStorage Storage { get; }
             public NodesLoader NodesLoader { get; }
-            public PeerManager PeerManager { get; set; }
+            public PeerManager PeerManager { get; set; } = null!;
             public IPeerPool PeerPool { get; }
             public INetworkConfig NetworkConfig { get; }
             public IStaticNodesManager StaticNodesManager { get; }
@@ -2242,7 +2242,7 @@ namespace Nethermind.Network.Test
                 ProtocolRegistrarField.SetValue(handler, registrar);
                 using HelloMessage hello = new()
                 {
-                    NodeId = session.RemoteNodeId,
+                    NodeId = session.RemoteNodeId!,
                     P2PVersion = 5,
                     ClientId = "test peer",
                     ListenPort = listenPort ?? session.Node.Port,
@@ -2356,7 +2356,7 @@ namespace Nethermind.Network.Test
                 }
             }
 
-            public string GenerateEnode(PrivateKeyGenerator generator = null)
+            public string GenerateEnode(PrivateKeyGenerator? generator = null)
             {
                 generator ??= new PrivateKeyGenerator();
                 string enode = $"enode://{generator.Generate().PublicKey.ToString(false)}@52.141.78.53:30303";
@@ -2385,7 +2385,7 @@ namespace Nethermind.Network.Test
             private int _plainOperationCanceledCount;
             private bool _throwPlainOperationCanceledOnCancellation;
 
-            public ISessionMonitor SessionMonitor { get; }
+            public ISessionMonitor SessionMonitor { get; } = null!;
 
             public event Action? ConnectCalled;
 
@@ -2487,8 +2487,8 @@ namespace Nethermind.Network.Test
             public Task Shutdown() => Task.CompletedTask;
 
             public int LocalPort => 0;
-            public event EventHandler<SessionEventArgs> SessionCreated;
-            public event SessionDisconnectedEventHandler SessionDisconnected;
+            public event EventHandler<SessionEventArgs>? SessionCreated;
+            public event SessionDisconnectedEventHandler? SessionDisconnected;
 
             public void CreateIncoming(params Session[] sessions) => CreateIncoming(receiveHello: true, sessions);
 
@@ -2504,7 +2504,7 @@ namespace Nethermind.Network.Test
                     sessionIn.RemotePort = session.RemotePort;
                     Track(sessionIn);
                     SessionCreated?.Invoke(this, new SessionEventArgs(sessionIn));
-                    CompleteInboundHandshake(sessionIn, session.RemoteNodeId);
+                    CompleteInboundHandshake(sessionIn, session.RemoteNodeId!);
                     if (receiveHello && AutoAuthenticateIncoming) AuthenticateIncoming(sessionIn, null);
                     incomingSessions.Add(sessionIn);
                 }
@@ -2985,12 +2985,12 @@ namespace Nethermind.Network.Test
                 Assert.That(selectionReads, Is.EqualTo(becomesPublic ? 2 : 1));
                 Assert.That(attempts, Is.EqualTo(becomesPublic ? 1 : 3));
                 for (int index = 0; index < failedDials; index++)
-                    Assert.That(ctx.PeerPool.Peers[started[index].Task.Result.Id].Stats.DidEventHappen(NodeStatsEventType.ConnectionFailed), Is.True);
+                    Assert.That(ctx.PeerPool.Peers[started[index].Task.Result.Id].Stats!.DidEventHappen(NodeStatsEventType.ConnectionFailed), Is.True);
                 if (becomesPublic)
                 {
                     host.Received(1).ShouldContact(Arg.Any<IPAddress>(), Arg.Any<bool>());
                     Assert.That(ctx.PeerPool.Peers.Select(pair => pair.Value).Where(peer => peer.Node.Host == "192.168.2.9" && !peer.Node.Id.Equals(firstCandidate.Id))
-                        .All(peer => peer.Stats.CurrentNodeReputation(DateTime.UtcNow) == 0), Is.True);
+                        .All(peer => peer.Stats!.CurrentNodeReputation(DateTime.UtcNow) == 0), Is.True);
                 }
                 else Assert.That(started.Select(attempt => attempt.Task.Result.Id).Distinct().Count(), Is.EqualTo(3));
             }
@@ -3066,8 +3066,8 @@ namespace Nethermind.Network.Test
                 using (Assert.EnterMultipleScope())
                 {
                     Assert.That(channels.CreatedClientChannels, Is.EqualTo(becomesPublic ? 0 : 1));
-                    Assert.That(ctx.PeerPool.Peers[candidate.Id].Stats.DidEventHappen(NodeStatsEventType.Connecting), Is.EqualTo(!becomesPublic));
-                    Assert.That(ctx.PeerPool.Peers[candidate.Id].Stats.DidEventHappen(NodeStatsEventType.ConnectionFailed), Is.EqualTo(!becomesPublic));
+                    Assert.That(ctx.PeerPool.Peers[candidate.Id].Stats!.DidEventHappen(NodeStatsEventType.Connecting), Is.EqualTo(!becomesPublic));
+                    Assert.That(ctx.PeerPool.Peers[candidate.Id].Stats!.DidEventHappen(NodeStatsEventType.ConnectionFailed), Is.EqualTo(!becomesPublic));
                     if (becomesPublic)
                     {
                         host.DidNotReceive().ShouldContact(Arg.Any<IPAddress>(), Arg.Any<bool>());
@@ -4099,9 +4099,9 @@ namespace Nethermind.Network.Test
                 call[1] = peer;
                 return admitted;
             });
-            pool.TryGet(Arg.Any<PublicKey>(), out Arg.Any<Peer>()).Returns(call =>
+            pool.TryGet(Arg.Any<PublicKey>(), out Arg.Any<Peer?>()).Returns(call =>
             {
-                bool found = ctx.PeerPool.TryGet(call.ArgAt<PublicKey>(0), out Peer peer);
+                bool found = ctx.PeerPool.TryGet(call.ArgAt<PublicKey>(0), out Peer? peer);
                 call[1] = peer;
                 return found;
             });

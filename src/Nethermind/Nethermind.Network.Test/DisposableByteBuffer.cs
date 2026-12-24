@@ -26,8 +26,8 @@ public sealed class DisposableByteBuffer(IByteBuffer inner) : IByteBuffer, IDisp
     public bool Release(int decrement) => inner.Release(decrement);
 
     // IComparable<IByteBuffer>, IEquatable<IByteBuffer>
-    public int CompareTo(IByteBuffer other) => inner.CompareTo(other);
-    public bool Equals(IByteBuffer other) => inner.Equals(other);
+    public int CompareTo(IByteBuffer? other) => inner.CompareTo(other);
+    public bool Equals(IByteBuffer? other) => inner.Equals(other);
 
     // Properties
     public int Capacity => inner.Capacity;

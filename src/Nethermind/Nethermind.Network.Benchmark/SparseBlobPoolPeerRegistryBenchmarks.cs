@@ -115,7 +115,7 @@ public class SparseBlobPoolPeerRegistryBenchmarks
             set => Interval = TimeSpan.FromMilliseconds(value);
         }
 
-        public event EventHandler Elapsed;
+        public event EventHandler? Elapsed;
 
         public void Start() => Enabled = true;
         public void Stop() => Enabled = false;

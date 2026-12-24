@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Diagnostics;
+using Nethermind.Api;
 using Nethermind.Blockchain;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core.Extensions;
@@ -20,6 +21,7 @@ namespace Nethermind.OpcodeTracing.Plugin.Tracing;
 /// </summary>
 public sealed class OpcodeTraceRecorder(
     IOpcodeTracingConfig config,
+    IInitConfig initConfig,
     IReadOnlyTxProcessingEnvFactory txProcessingEnvFactory,
     IBlockTree blockTree,
     ISpecProvider specProvider,
@@ -86,7 +88,7 @@ public sealed class OpcodeTraceRecorder(
             }
 
             // Create trace configuration
-            _traceConfig = TraceConfiguration.FromConfig(_config, currentChainTip);
+            _traceConfig = TraceConfiguration.FromConfig(_config, currentChainTip, initConfig.DataDir);
 
             // Log warnings from configuration
             foreach (string warning in _traceConfig.Warnings)

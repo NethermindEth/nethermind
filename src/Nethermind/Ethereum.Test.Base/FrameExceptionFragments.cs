@@ -48,6 +48,7 @@ public static class FrameExceptionFragments
         FrameTxValidation.AtomicBatchFollowedByVerifyFrame,
         FrameTxValidation.AtomicBatchFollowedByAssertFrame,
         FrameTxValidation.ApprovalScopeInAtomicBatch,
+        FrameTxValidation.FeeTooHigh,
         FrameTxValidation.InvalidExpiryFrame,
         FrameTxValidation.MultipleExpiryFrames,
         FrameTxValidation.ProofFrameNotLeading,

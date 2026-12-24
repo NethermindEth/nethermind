@@ -31,10 +31,10 @@ public partial class GasEstimator
     /// finite <c>max_fee</c> over their own <c>max_gas</c>, while deferring the payer's gas reservation, so balance-dependent frame code observes the pre-escrow balance during the search. A final probe
     /// checks the filled limits with normal approval and settlement.</remarks>
     /// <param name="context">The block the estimate runs in; each probe runs in a copy of its header.</param>
-    /// <param name="maxFeeAt">For a call priced per gas, the <c>max_fee</c> its prices buy over a given <c>max_gas</c>:
-    /// the search runs at the tip it buys over the least <c>max_gas</c>, each search probe at the larger of the budget
-    /// over its own <c>max_gas</c> and the base and blob fees plus that tip, and the final probe at the budget it buys
-    /// over the filled limits; <see langword="null"/> keeps the transaction's fees.</param>
+    /// <param name="maxFeeAt">For a call priced per gas, the <c>max_fee</c> its prices buy over a given <c>max_gas</c>.
+    /// The search uses the tip bought over the least <c>max_gas</c>. Each search probe takes the larger of its own
+    /// budget and the base and blob fees plus that tip, capped at <see cref="FrameTxValidation.MaxAllowedFee"/>.
+    /// The final probe uses the budget over the filled limits; <see langword="null"/> keeps the transaction's fees.</param>
     /// <param name="executionReverted">Whether the failure is a frame of an otherwise valid transaction reverting.</param>
     public Result<TxFrame[]> EstimateFrameGas(Transaction transaction, BlockExecutionContext context,
         bool[] fillExecution, bool[] fillState, ulong gasCap, int errorMargin, Func<ulong, UInt256>? maxFeeAt, CancellationToken token,
@@ -247,7 +247,8 @@ public partial class GasEstimator
         }
 
         /// <summary>The <c>max_fee</c> a search probe reserving <paramref name="maxGas"/> runs at: the call's budget over
-        /// that <c>max_gas</c>, raised where needed to fund the search tip on top of the base fees.</summary>
+        /// that <c>max_gas</c>, raised where needed to fund the search tip on top of the base fees and capped at
+        /// <see cref="FrameTxValidation.MaxAllowedFee"/>.</summary>
         private readonly UInt256 SearchMaxFee(ulong maxGas)
         {
             UInt256 budget = _maxFeeAt!(maxGas);
@@ -255,8 +256,8 @@ public partial class GasEstimator
                 || UInt256.MultiplyOverflow(feePerGas, (UInt256)maxGas, out UInt256 fee)
                 || !TryBlobFee(out UInt256 blobFee)
                 || UInt256.AddOverflow(fee, blobFee, out fee)
-                    ? UInt256.MaxValue
-                    : UInt256.Max(budget, fee);
+                    ? FrameTxValidation.MaxAllowedFee
+                    : UInt256.Min(UInt256.Max(budget, fee), FrameTxValidation.MaxAllowedFee);
         }
 
         private readonly bool TryBlobFee(out UInt256 blobFee) =>
@@ -576,7 +577,7 @@ public partial class GasEstimator
             if (_maxFeeAt is not null)
             {
                 probe.MaxFee = !FrameTxValidation.TryCalculateGasBudget(probe, _spec, out _, out _, out ulong maxGas)
-                    ? UInt256.MaxValue
+                    ? FrameTxValidation.MaxAllowedFee
                     : verifying ? _maxFeeAt(maxGas) : SearchMaxFee(maxGas);
                 if (!verifying) probe.GasPrice = _searchTip;
             }

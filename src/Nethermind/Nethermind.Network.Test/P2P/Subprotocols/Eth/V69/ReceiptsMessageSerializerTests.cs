@@ -192,7 +192,7 @@ public class ReceiptsMessageSerializerTests
     [TestCaseSource(nameof(TestData))]
     public void Roundtrip(long requestId, TxReceipt[] receipts, string expected)
     {
-        using ReceiptsMessage69 message = new(requestId, new(new ArrayPoolList<TxReceipt[]>(1)
+        using ReceiptsMessage69 message = new(requestId, new(new ArrayPoolList<TxReceipt[]?>(1)
         {
             receipts
         }));
@@ -212,7 +212,7 @@ public class ReceiptsMessageSerializerTests
     [Theory]
     public void IgnoresBloom([Values(null, 255)] int? length)
     {
-        using ReceiptsMessage69 message = new(0, new(new ArrayPoolList<TxReceipt[]>(1)
+        using ReceiptsMessage69 message = new(0, new(new ArrayPoolList<TxReceipt[]?>(1)
         {
             new TxReceipt[]
             {

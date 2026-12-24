@@ -43,6 +43,7 @@ public class SpecNameParserTests
     }
 
     [TestCase("NotAFork", "NotAFork")]
+    [TestCase("Heze", "Heze")]
     [TestCase("Merge+9999", "Paris+9999")]
     public void Parse_names_the_offending_fork_when_unmapped(string specName, string resolvedSpecName)
     {

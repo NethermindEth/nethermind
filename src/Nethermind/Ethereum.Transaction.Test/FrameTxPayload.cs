@@ -14,12 +14,12 @@ internal static class FrameTxPayload
     /// <summary>Encodes a frame transaction, type byte first, varying only the fields the caller supplies.</summary>
     /// <remarks>The defaults give no frames; <paramref name="fees"/> replaces the whole fee list.</remarks>
     public static byte[] Encode(
-        byte[] frames = null,
-        byte[] maxFee = null,
-        byte[][] nonceKeys = null,
-        byte[] nonce = null,
-        byte[] fees = null,
-        byte[] maxPriorityFeePerGas = null)
+        byte[]? frames = null,
+        byte[]? maxFee = null,
+        byte[][]? nonceKeys = null,
+        byte[]? nonce = null,
+        byte[]? fees = null,
+        byte[]? maxPriorityFeePerGas = null)
     {
         byte[] payloadSequence = RlpTestHelper.EncodeSequence([
             Rlp.Encode(1L),                                 // chain_id

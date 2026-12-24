@@ -28,8 +28,11 @@ public class BlockHeadersMessageSerializerTests
         Assert.That(expectedBytes.ToHexString(), Is.EqualTo(bytes.ToHexString()), "bytes");
 
         using BlockHeadersMessage deserialized = serializer.Deserialize(bytes);
-        Assert.That(deserialized.BlockHeaders.Count, Is.EqualTo(message.BlockHeaders.Count), "length");
-        Assert.That(deserialized.BlockHeaders[0].Hash, Is.EqualTo(message.BlockHeaders[0].Hash), "hash");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(deserialized.BlockHeaders!.Count, Is.EqualTo(message.BlockHeaders.Count), "length");
+            Assert.That(deserialized.BlockHeaders![0].Hash, Is.EqualTo(message.BlockHeaders[0].Hash), "hash");
+        }
 
         SerializerTester.Test(serializer, message);
     }
