@@ -32,7 +32,9 @@ public partial class Engine : IDisposable
     private static readonly TimeSpan InterruptRedeliveryPeriod = TimeSpan.FromMilliseconds(10);
     private V8ScriptEngine V8Engine { get; }
 
-    private readonly IReleaseSpec _spec;
+    /// <summary>The release spec of the traced block.</summary>
+    internal IReleaseSpec Spec { get; }
+
     private readonly TracerRuntime _runtime;
     private readonly bool _ownsRuntime;
 
@@ -78,7 +80,7 @@ public partial class Engine : IDisposable
 
     private Engine(IReleaseSpec spec, TracerRuntime runtime, bool ownsRuntime, int maxCollectionLength, int maxJsonParseLength)
     {
-        _spec = spec;
+        Spec = spec;
         _runtime = runtime;
         _ownsRuntime = ownsRuntime;
 
@@ -155,7 +157,7 @@ public partial class Engine : IDisposable
     /// <summary>
     /// Checks if contract at given address is a precompile
     /// </summary>
-    private bool IsPrecompiled(object address) => _spec.IsPrecompile(address.ToAddress());
+    private bool IsPrecompiled(object address) => Spec.IsPrecompile(address.ToAddress());
 
     /// <summary>
     /// Returns a slice of input

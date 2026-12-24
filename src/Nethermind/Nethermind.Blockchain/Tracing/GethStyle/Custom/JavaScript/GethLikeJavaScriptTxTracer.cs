@@ -346,7 +346,7 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
         CheckDeadline();
         _log.refund = CurrentRefund;
         _log.pc = pc;
-        _log.op = Log.Opcode.Of(opcode);
+        _log.op = Log.Opcode.Of(opcode, _engine.Spec);
         _log.gas = gas;
         _log.depth = env.GetGethTraceDepth();
         _log.error = null;

@@ -465,6 +465,8 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
     [TestCase("f5", "CREATE2", MainnetSpecProvider.ByzantiumBlockNumber, 0UL)]
     [TestCase("3f", "EXTCODEHASH", MainnetSpecProvider.ByzantiumBlockNumber, 0UL)]
     [TestCase("fd", "REVERT", MainnetSpecProvider.SpuriousDragonBlockNumber, 0UL)]
+    [TestCase("5f", "PUSH0", MainnetSpecProvider.ParisBlockNumber + 1, 0UL)]
+    [TestCase("a5", "opcode 0xa5 not defined")]
     public void Invalid_opcode_callbacks_have_geth_cost_and_error(string code, string opcode,
         ulong blockNumber = MainnetSpecProvider.ParisBlockNumber + 2, ulong timestamp = MainnetSpecProvider.CancunBlockTimestamp)
     {
@@ -1130,9 +1132,11 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
 
     [TestCase(Instruction.PREVRANDAO, "DIFFICULTY")]
     [TestCase((Instruction)0x0f, "opcode 0xf not defined")]
-    public void Log_opcode_to_string_uses_geth_names(Instruction instruction, string expected)
+    [TestCase(Instruction.VOUCH, "opcode 0xa5 not defined")]
+    [TestCase(Instruction.VOUCH, "VOUCH", true)]
+    public void Log_opcode_to_string_uses_geth_names(Instruction instruction, string expected, bool eip8565 = false)
     {
-        Log.Opcode opcode = Log.Opcode.Of(instruction);
+        Log.Opcode opcode = Log.Opcode.Of(instruction, new OverridableReleaseSpec(Cancun.Instance) { IsEip8565Enabled = eip8565 });
 
         Assert.That(opcode.toString(), Is.EqualTo(expected));
     }

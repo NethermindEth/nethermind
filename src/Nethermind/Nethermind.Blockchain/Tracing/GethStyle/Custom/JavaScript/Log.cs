@@ -3,6 +3,7 @@
 
 using System;
 using Nethermind.Core;
+using Nethermind.Core.Specs;
 using Nethermind.Int256;
 using System.Numerics;
 using Microsoft.ClearScript;
@@ -46,26 +47,40 @@ namespace Nethermind.Blockchain.Tracing.GethStyle.Custom.JavaScript
         {
             // Shared per instruction so each step hands the script an existing host object rather than a new box.
             private static readonly Opcode[] All = CreateAll();
+            private static readonly Opcode InactiveVouch = new(Instruction.VOUCH, InstructionNames.GetNameWhenUndefined(Instruction.VOUCH));
 
-            private Opcode(Instruction value) => Value = value;
+            private readonly string _name;
+
+            private Opcode(Instruction value, string name)
+            {
+                Value = value;
+                _name = name;
+            }
 
             [NoScriptAccess]
             public Instruction Value { get; }
 
-            internal static Opcode Of(Instruction value) => All[(byte)value];
+            /// <summary>Gets the opcode as Geth names it on the fork of <paramref name="spec"/>.</summary>
+            /// <remarks>
+            /// Geth names the opcodes it knows on every fork, such as PUSH0 before Shanghai, but has no name for the draft
+            /// EIP-8565 VOUCH, so its byte reads as undefined until a fork enables it.
+            /// </remarks>
+            internal static Opcode Of(Instruction value, IReleaseSpec spec) =>
+                value == Instruction.VOUCH && !spec.IsEip8565Enabled ? InactiveVouch : All[(byte)value];
 
             private static Opcode[] CreateAll()
             {
                 Opcode[] all = new Opcode[byte.MaxValue + 1];
                 for (int i = 0; i < all.Length; i++)
                 {
-                    all[i] = new Opcode((Instruction)i);
+                    Instruction value = (Instruction)i;
+                    all[i] = new Opcode(value, OpcodeJsonNames.GetName(value));
                 }
                 return all;
             }
 
             public int toNumber() => (int)Value;
-            public string toString() => OpcodeJsonNames.GetName(Value);
+            public string toString() => _name;
             public bool isPush() => Value is >= Instruction.PUSH0 and <= Instruction.PUSH32;
         }
 

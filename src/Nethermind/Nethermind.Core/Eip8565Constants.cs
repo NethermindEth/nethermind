@@ -3,7 +3,7 @@
 
 namespace Nethermind.Core;
 
-/// <summary>https://github.com/ethereum/EIPs/pull/12965</summary>
+/// <summary>https://github.com/ethereum/EIPs/blob/master/EIPS/eip-8565.md</summary>
 public static class Eip8565Constants
 {
     public const ulong VouchGasCost = 100;
