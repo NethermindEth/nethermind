@@ -1372,7 +1372,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         EvmExceptionType outcome = data.Length != Eip8141Constants.VouchDataLength ? EvmExceptionType.Revert
             : !TGasPolicy.TryConsume(ref frameGas, Eip8141Constants.VouchGas) ? EvmExceptionType.OutOfGas
             : EvmExceptionType.None;
-        if (outcome == EvmExceptionType.None) Eip8141DefaultCode.WriteVouch(in frameTracker, sender, data);
+        if (outcome == EvmExceptionType.None) Eip8141DefaultCode.WriteVouch(in frameTracker, sender, data[1..]);
 
         return CompleteDefaultOperation(frame, frameGas, outcome, in frameTracker, isTracingInstructions, out gasUsed, out stateGasUsed);
     }

@@ -42,6 +42,9 @@ public static class Eip8141Constants
     /// <summary><c>ERC1271_SELECTOR</c>: <c>isValidSignature(bytes32,bytes)</c>, which the default code answers for an account delegated to it.</summary>
     public const uint Erc1271Selector = 0x1626ba7e;
 
+    /// <summary><c>vouch(bytes32,bytes32,bytes)</c>, with which anyone submits a vouch that a key of a keyed account signed.</summary>
+    public const uint VouchCallSelector = 0x772f7882;
+
     /// <summary>What the default code returns for an <c>isValidSignature</c> call it does not prove.</summary>
     public const uint Erc1271InvalidValue = 0xffffffff;
 

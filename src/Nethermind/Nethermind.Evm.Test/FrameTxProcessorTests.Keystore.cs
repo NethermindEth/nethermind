@@ -966,4 +966,249 @@ public partial class FrameTxProcessorTests
             AssertStorage(Observer, 0, AddressAsWord(expected));
         }
     }
+
+    private static readonly PrivateKey PermitOwnerKey = TestItem.PrivateKeys[22];
+    private static readonly Address PermitOwner = PermitOwnerKey.Address;
+    private static readonly byte[] PermitInput = Eip8151Tests.CreateInput(PermitOwnerKey);
+    private static readonly byte[] PermitVouchKey = Keccak.Compute(PermitInput).BytesToArray();
+    private const int VouchCallHeadLength = 4 + 32 + 32 + 32 + 32;
+    private static readonly Address Relayer = new("0x0000000000000000000000000000000000c0ffee");
+
+    private void SetUpRelayedVouch(bool realKeystore = true)
+    {
+        UseBogotaWithFrames(eip7851: true);
+        _spec.IsEip8151Enabled = true;
+        if (realKeystore) DeployKeystore();
+        else DeployContract(Eip8141Constants.KeystoreAddress, StubAnswering(1, 0, 64));
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        SetUpKeyedAccount(PermitOwner);
+        DeployContract(Observer, CallAndStoreCode(ECRecoverPrecompile.Address, PermitInput, isStatic: true));
+    }
+
+    private static byte[] VouchCallData(byte[] vouchKey, UInt256 value, byte[] auth, int offset = 96)
+    {
+        byte[] data = new byte[VouchCallHeadLength + (auth.Length + 31) / 32 * 32];
+        BinaryPrimitives.WriteUInt32BigEndian(data, Eip8141Constants.VouchCallSelector);
+        vouchKey.CopyTo(data, 4);
+        value.ToBigEndian().CopyTo(data, 4 + 32);
+        data[4 + 64 + 31] = (byte)offset;
+        data[4 + 96 + 31] = (byte)auth.Length;
+        auth.CopyTo(data, VouchCallHeadLength);
+        return data;
+    }
+
+    private static byte[] VouchCallSignedData(byte[] vouchKey, UInt256 value) => VouchCallData(vouchKey, value, [])[..(4 + 64)];
+
+    private static byte[] SignedVouchCallData(PrivateKey key, Address account, UInt256 value) =>
+        VouchCallData(PermitVouchKey, value, Eip8141KeystoreContracts.SignatureAuth(MessageSignature(key, account, VouchCallSignedData(PermitVouchKey, value))));
+
+    private static Transaction RelayedTx(ulong nonce, params TxFrame[] frames) => FrameTx(nonce, [SelfVerifyFrame(), .. frames, CheckerFrame(Observer)]);
+
+    private void AssertPermitRecovered(bool vouched)
+    {
+        using (Assert.EnterMultipleScope())
+        {
+            AssertStorage(Observer, 1, UInt256.One, "ecRecover succeeded");
+            AssertStorage(Observer, 0, AddressAsWord(vouched ? PermitOwner : Address.Zero), "ecRecover output");
+        }
+    }
+
+    private static int KeystoreCallsOfThePermitOwner(ActionRecorder recorder) =>
+        recorder.Actions.Count(static action => action.From == PermitOwner && action.To == Eip8141Constants.KeystoreAddress);
+
+    [Test]
+    public void Execute_RelayedVouchCallInTheRelayersFrame_LetsEcRecoverReturnTheKeyedAccount([Values] bool vouched)
+    {
+        SetUpRelayedVouch();
+        TxFrame[] vouches = vouched
+            ? [Frame(FrameMode.Sender, FrameFlags.AtomicBatch, target: PermitOwner, data: SignedVouchCallData(WalletKey, PermitOwner, UInt256.One))]
+            : [];
+        FrameReceiptTracer tracer = new();
+
+        TransactionResult result = Process(RelayedTx(0, vouches), tracer: tracer);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+            Assert.That(tracer.FrameReceipts!.Select(static receipt => receipt.Status), Has.All.EqualTo(TxFrameReceipt.StatusSuccess));
+            AssertPermitRecovered(vouched);
+        }
+    }
+
+    [Test]
+    public void ComputeCallMessage_OfIsValidSignatureAndOfVouch_MatchesTheEipTestCases()
+    {
+        Address account = new("0x1111111111111111111111111111111111111111");
+        byte[] hash = Enumerable.Repeat((byte)0x22, 32).ToArray();
+        byte[] auth = [.. Enumerable.Repeat((byte)0x33, 20), .. Enumerable.Range(1, 40).Select(static i => (byte)i)];
+
+        bool isValidSignatureRead = Eip8141DefaultCode.TryReadIsValidSignature(IsValidSignatureData(hash, auth), out ReadOnlySpan<byte> signedHash, out ReadOnlySpan<byte> isValidSignatureAuth);
+        bool vouchRead = Eip8141DefaultCode.TryReadVouchCall(VouchCallData(hash, UInt256.One, auth), out ReadOnlySpan<byte> signedVouch, out ReadOnlySpan<byte> vouchAuth);
+        ValueHash256 isValidSignatureMessage = Eip8141DefaultCode.ComputeCallMessage(account, signedHash);
+        ValueHash256 vouchMessage = Eip8141DefaultCode.ComputeCallMessage(account, signedVouch);
+        byte[] isValidSignatureAuthBytes = isValidSignatureAuth.ToArray();
+        byte[] vouchAuthBytes = vouchAuth.ToArray();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(isValidSignatureRead && vouchRead, Is.True);
+            Assert.That(isValidSignatureAuthBytes, Is.EqualTo(auth));
+            Assert.That(vouchAuthBytes, Is.EqualTo(auth));
+            Assert.That(isValidSignatureMessage, Is.EqualTo(new ValueHash256("0x111d85cde0e6bdb77002ef12f7d26b6b47d2ecda7e567b0b4fac35496f5a865a")));
+            Assert.That(vouchMessage, Is.EqualTo(new ValueHash256("0x3409c48b43e0aed72395ec522c78f70ea25fb02a0964a905fd1a4bdff822456e")));
+            Assert.That(Eip8141DefaultCode.EncodeAuthenticate(account, vouchMessage, auth), Has.Length.EqualTo(196));
+        }
+    }
+
+    [Test]
+    public void Execute_SignaturesForIsValidSignatureAndForVouch_AreNotInterchangeable([Values] bool vouchSignatureForIsValidSignature)
+    {
+        SetUpRelayedVouch();
+        byte[] signedVouch = VouchCallSignedData(PermitVouchKey, UInt256.One);
+        byte[] hashOfTheVouch = Keccak.Compute(signedVouch).BytesToArray();
+        byte[] data = vouchSignatureForIsValidSignature
+            ? IsValidSignatureData(hashOfTheVouch, Eip8141KeystoreContracts.SignatureAuth(MessageSignature(WalletKey, PermitOwner, signedVouch)))
+            : VouchCallData(PermitVouchKey, UInt256.One, Eip8141KeystoreContracts.SignatureAuth(MessageSignature(WalletKey, PermitOwner, hashOfTheVouch)));
+        DeploySignatureChecker(PermitOwner, data);
+
+        Assert.That(Process(RelayedTx(0, CheckerFrame())).TransactionExecuted, Is.True);
+
+        using (Assert.EnterMultipleScope())
+        {
+            if (vouchSignatureForIsValidSignature) AssertCallResult(succeeded: true, Word(Eip8141DefaultCode.Erc1271Output(false)), outputSize: 32);
+            else AssertCallResult(succeeded: false, UInt256.Zero, outputSize: 0);
+            AssertPermitRecovered(vouched: false);
+        }
+    }
+
+    public enum VouchCallCase
+    {
+        Valid,
+        MissingAbiPadding,
+        Static,
+        SignedByAKeyWithoutARow,
+        SignedByAScopedKey,
+        SignedForAnotherAccount,
+        ChangedKey,
+        ChangedValue,
+        OffsetNotNinetySix,
+        AuthLengthPastTheData,
+        DataShorterThanTheAuthHead,
+        Callcode,
+        Delegatecall,
+    }
+
+    [Test]
+    public void Execute_VouchCallToAKeyedAccount_VouchesOnlyWhenAFullKeySignedTheCallData([Values] VouchCallCase vouchCase)
+    {
+        SetUpRelayedVouch();
+        if (vouchCase == VouchCallCase.SignedByAScopedKey) AddSigner(PermitOwner, SecondWalletKey, config: 1);
+        byte[] data = vouchCase switch
+        {
+            VouchCallCase.SignedByAKeyWithoutARow or VouchCallCase.SignedByAScopedKey => SignedVouchCallData(SecondWalletKey, PermitOwner, UInt256.One),
+            VouchCallCase.SignedForAnotherAccount => SignedVouchCallData(WalletKey, Recipient, UInt256.One),
+            _ => SignedVouchCallData(WalletKey, PermitOwner, UInt256.One),
+        };
+        int authLength = Eip8141KeystoreContracts.AuthenticatorAddress.Bytes.Length + SignatureLength;
+        switch (vouchCase)
+        {
+            case VouchCallCase.MissingAbiPadding: data = data[..(VouchCallHeadLength + authLength)]; break;
+            case VouchCallCase.ChangedKey: data[4] ^= 1; break;
+            case VouchCallCase.ChangedValue: data[4 + 63] = 2; break;
+            case VouchCallCase.OffsetNotNinetySix: data[4 + 64 + 31] = 64; break;
+            case VouchCallCase.AuthLengthPastTheData: data[4 + 96 + 31] = (byte)(data.Length - VouchCallHeadLength + 1); break;
+            case VouchCallCase.DataShorterThanTheAuthHead: data = data[..(VouchCallHeadLength - 1)]; break;
+        }
+
+        Instruction callType = vouchCase switch
+        {
+            VouchCallCase.Static => Instruction.STATICCALL,
+            VouchCallCase.Callcode => Instruction.CALLCODE,
+            VouchCallCase.Delegatecall => Instruction.DELEGATECALL,
+            _ => Instruction.CALL,
+        };
+        DeploySignatureChecker(PermitOwner, data, callType: callType);
+        ActionRecorder recorder = new();
+
+        Assert.That(Process(RelayedTx(0, CheckerFrame()), tracer: recorder).TransactionExecuted, Is.True);
+
+        bool vouched = vouchCase is VouchCallCase.Valid or VouchCallCase.MissingAbiPadding;
+        bool asksTheKeystore = vouchCase is not (VouchCallCase.Static or VouchCallCase.OffsetNotNinetySix or VouchCallCase.AuthLengthPastTheData
+            or VouchCallCase.DataShorterThanTheAuthHead or VouchCallCase.Callcode or VouchCallCase.Delegatecall);
+        using (Assert.EnterMultipleScope())
+        {
+            AssertCallResult(succeeded: vouched || vouchCase is VouchCallCase.Callcode or VouchCallCase.Delegatecall, UInt256.Zero, outputSize: 0, vouchCase.ToString());
+            Assert.That(KeystoreCallsOfThePermitOwner(recorder), Is.EqualTo(asksTheKeystore ? 1 : 0), "calls to the Keystore");
+            Assert.That(recorder.Errors.Contains(EvmExceptionType.StaticCallViolation), Is.EqualTo(vouchCase == VouchCallCase.Static), "static call halts");
+            AssertPermitRecovered(vouched);
+        }
+    }
+
+    [Test]
+    public void Execute_VouchCallFrame_HaltsOneUnitBelowVouchGasOnceTheKeystoreAccepts([Values] bool oneBelow)
+    {
+        SetUpRelayedVouch(realKeystore: false);
+        byte[] data = VouchCallData(PermitVouchKey, UInt256.One, Eip8141KeystoreContracts.SignatureAuth(new byte[SignatureLength]));
+        FrameReceiptTracer measured = new();
+        Assert.That(Process(RelayedTx(0, Frame(FrameMode.Sender, target: PermitOwner, data: data)), tracer: measured).TransactionExecuted, Is.True);
+        ulong exact = measured.FrameReceipts![1].ExecutionGasUsed;
+        ulong gasLimit = oneBelow ? exact - 1 : exact;
+        TxFrame vouch = new(FrameMode.Sender, FrameFlags.None, PermitOwner, gasLimit, DefaultFrameStateGasLimit, UInt256.Zero, data);
+        FrameReceiptTracer tracer = new();
+        ActionRecorder recorder = new();
+        using CompositeTxTracer composite = new(tracer, recorder);
+
+        Assert.That(Process(RelayedTx(1, vouch), tracer: composite).TransactionExecuted, Is.True);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(measured.FrameReceipts[1].Status, Is.EqualTo(TxFrameReceipt.StatusSuccess));
+            Assert.That(tracer.FrameReceipts![1].Status, Is.EqualTo(oneBelow ? TxFrameReceipt.StatusFailure : TxFrameReceipt.StatusSuccess));
+            Assert.That(tracer.FrameReceipts[1].ExecutionGasUsed, Is.EqualTo(gasLimit), "a halt consumes the frame's gas");
+            Assert.That(KeystoreCallsOfThePermitOwner(recorder), Is.EqualTo(1), "the Keystore was asked before the charge");
+            AssertPermitRecovered(vouched: !oneBelow);
+        }
+    }
+
+    [Test]
+    public void Execute_RelayedVouchCallWithValueZero_ClearsTheVouch()
+    {
+        SetUpRelayedVouch();
+
+        Assert.That(Process(RelayedTx(0,
+            Frame(FrameMode.Sender, target: PermitOwner, data: SignedVouchCallData(WalletKey, PermitOwner, UInt256.One)),
+            Frame(FrameMode.Sender, target: PermitOwner, data: SignedVouchCallData(WalletKey, PermitOwner, UInt256.Zero)))).TransactionExecuted, Is.True);
+
+        AssertPermitRecovered(vouched: false);
+    }
+
+    [Test]
+    public void Execute_VouchCallInACallThatReverts_IsUndone([Values] bool enclosingCallReverts)
+    {
+        SetUpRelayedVouch();
+        Prepare relay = Prepare.EvmCode.CallWithInput(PermitOwner, 1_000_000, SignedVouchCallData(WalletKey, PermitOwner, UInt256.One)).Op(Instruction.POP);
+        DeployContract(Relayer, enclosingCallReverts ? relay.PushData(0).PushData(0).Op(Instruction.REVERT).Done : relay.Op(Instruction.STOP).Done);
+
+        Assert.That(Process(RelayedTx(0, CheckerFrame(Relayer))).TransactionExecuted, Is.True);
+
+        AssertPermitRecovered(vouched: !enclosingCallReverts);
+    }
+
+    [Test]
+    public void Execute_VouchCallOutsideAFrameTransaction_VouchesForTheCalledAccount()
+    {
+        SetUpRelayedVouch();
+        byte[] relayThenRecover = [.. Prepare.EvmCode.CallWithInput(PermitOwner, 300_000, SignedVouchCallData(WalletKey, PermitOwner, UInt256.One)).Op(Instruction.POP).Done,
+            .. CallAndStoreCode(ECRecoverPrecompile.Address, PermitInput, isStatic: true)];
+        DeployContract(Observer, relayThenRecover);
+        PrivateKey caller = TestItem.PrivateKeys[21];
+        DeployContract(caller.Address, [], 1.Ether);
+        Transaction tx = Build.A.Transaction.WithTo(Observer).WithGasLimit(500_000).WithMaxFeePerGas(1).WithType(TxType.EIP1559)
+            .WithChainId(TestBlockchainIds.ChainId).SignedAndResolved(caller).TestObject;
+
+        TransactionResult result = Process(tx);
+
+        Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+        AssertPermitRecovered(vouched: true);
+    }
 }

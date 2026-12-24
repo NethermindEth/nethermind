@@ -110,14 +110,14 @@ public static class Eip8141DefaultCode
         success && output.Length == 2 * Word
         && new UInt256(output[..Word], isBigEndian: true) == UInt256.One && new UInt256(output[Word..], isBigEndian: true) == UInt256.One;
 
-    /// <summary><c>keccak256(0x19 0x00 || account || hash)</c>: the message of <c>full_key_signed_hash</c>.</summary>
-    public static ValueHash256 ComputeCallMessage(Address account, ReadOnlySpan<byte> hash)
+    /// <summary><c>keccak256(0x19 0x00 || account || data)</c>: the message of <c>full_key_signed_data</c>.</summary>
+    public static ValueHash256 ComputeCallMessage(Address account, ReadOnlySpan<byte> data)
     {
-        Span<byte> preimage = stackalloc byte[CallMessagePrefixLength + Address.Size + Word];
+        Span<byte> preimage = stackalloc byte[CallMessagePrefixLength + Address.Size + data.Length];
         preimage[0] = 0x19;
         preimage[1] = 0x00;
         account.Bytes.CopyTo(preimage[CallMessagePrefixLength..]);
-        hash.CopyTo(preimage[(CallMessagePrefixLength + Address.Size)..]);
+        data.CopyTo(preimage[(CallMessagePrefixLength + Address.Size)..]);
         return ValueKeccak.Compute(preimage);
     }
 
@@ -125,23 +125,37 @@ public static class Eip8141DefaultCode
     /// <returns>Whether <paramref name="data"/> is well formed.</returns>
     public static bool TryReadIsValidSignature(ReadOnlySpan<byte> data, out ReadOnlySpan<byte> hash, out ReadOnlySpan<byte> signature)
     {
-        const int hashOffset = SelectorLength;
-        const int offsetOffset = hashOffset + Word;
-        const int lengthOffset = offsetOffset + Word;
-        const int signatureOffset = lengthOffset + Word;
-        hash = default;
-        signature = default;
-        if (data.Length < signatureOffset
-            || new UInt256(data[offsetOffset..lengthOffset], isBigEndian: true) != (UInt256)(ulong)(2 * Word))
+        const int authHead = SelectorLength + Word;
+        hash = TryReadAuth(data, authHead, out signature) ? data[SelectorLength..authHead] : default;
+        return !hash.IsEmpty;
+    }
+
+    /// <summary>Reads the signed <c>selector || key || value</c> and <c>auth</c> from the input of a <c>vouch</c> call, as
+    /// <c>authorizes_vouch</c> does.</summary>
+    /// <returns>Whether <paramref name="data"/> is well formed.</returns>
+    public static bool TryReadVouchCall(ReadOnlySpan<byte> data, out ReadOnlySpan<byte> signedData, out ReadOnlySpan<byte> auth)
+    {
+        const int authHead = SelectorLength + 2 * Word;
+        signedData = TryReadAuth(data, authHead, out auth) ? data[..authHead] : default;
+        return !signedData.IsEmpty;
+    }
+
+    /// <summary><c>decode_auth</c>: the <c>auth</c> whose ABI offset and length words start at <paramref name="head"/>.</summary>
+    private static bool TryReadAuth(ReadOnlySpan<byte> data, int head, out ReadOnlySpan<byte> auth)
+    {
+        int lengthOffset = head + Word;
+        int authOffset = lengthOffset + Word;
+        auth = default;
+        if (data.Length < authOffset
+            || new UInt256(data[head..lengthOffset], isBigEndian: true) != (UInt256)(ulong)(head - SelectorLength + Word))
         {
             return false;
         }
 
-        UInt256 length = new(data[lengthOffset..signatureOffset], isBigEndian: true);
-        if (length > (ulong)(data.Length - signatureOffset)) return false;
+        UInt256 length = new(data[lengthOffset..authOffset], isBigEndian: true);
+        if (length > (ulong)(data.Length - authOffset)) return false;
 
-        hash = data[hashOffset..offsetOffset];
-        signature = data.Slice(signatureOffset, (int)length.u0);
+        auth = data.Slice(authOffset, (int)length.u0);
         return true;
     }
 
@@ -162,14 +176,12 @@ public static class Eip8141DefaultCode
         return output;
     }
 
-    /// <summary>Writes <c>value</c> to the EIP-8565 vouch storage of <paramref name="account"/> at <c>key</c>, the two words that
-    /// follow <see cref="Eip8141Constants.VouchSelector"/> in <paramref name="data"/>.</summary>
-    internal static void WriteVouch(in StackAccessTracker accessTracker, Address account, ReadOnlySpan<byte> data)
+    /// <summary>Writes <c>value</c> to the EIP-8565 vouch storage of <paramref name="account"/> at <c>key</c>, the two words of
+    /// <paramref name="keyAndValue"/>.</summary>
+    internal static void WriteVouch(in StackAccessTracker accessTracker, Address account, ReadOnlySpan<byte> keyAndValue)
     {
-        const int keyOffset = 1;
-        const int valueOffset = keyOffset + Word;
-        UInt256 key = new(data[keyOffset..valueOffset], isBigEndian: true);
-        accessTracker.Vouch(account, in key, data[valueOffset..Eip8141Constants.VouchDataLength].ContainsAnyExcept((byte)0));
+        UInt256 key = new(keyAndValue[..Word], isBigEndian: true);
+        accessTracker.Vouch(account, in key, keyAndValue[Word..(2 * Word)].ContainsAnyExcept((byte)0));
     }
 
     /// <summary>Whether a call to <paramref name="codeSource"/>, whose delegation indicator names <paramref name="delegated"/>, runs the
