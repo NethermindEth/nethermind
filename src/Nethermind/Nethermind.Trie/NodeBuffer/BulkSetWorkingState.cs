@@ -45,6 +45,9 @@ internal struct PendingNode
     public int Parent;
     public byte Slot;
 
+    /// <summary>The slot code of a storage branch or extension, see <see cref="NodeRecordCodec.SlotCodeOf"/>.</summary>
+    public byte SlotCode;
+
     [UnscopedRef]
     public ReadOnlySpan<byte> KeyNibbles => ((ReadOnlySpan<byte>)Key)[..KeyLength];
 }

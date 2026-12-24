@@ -26,19 +26,20 @@ namespace Nethermind.State.Flat.Test;
 
 /// <summary>
 /// Verifies a synced state by rebuilding its tries from flat, on a database of each trie layout: every node stored, no
-/// storage leaf, and state leaf stubs, alone and together.
+/// storage leaf, and state leaf stubs, alone and together, and with storage buckets.
 /// </summary>
 /// <remarks>
 /// A corrupted state must be counted as the trie walk counts it on the same database, as the walk is what counts every
 /// disagreement the rebuild finds.
 /// </remarks>
-[TestFixture(false, false)]
-[TestFixture(true, false)]
-[TestFixture(false, true)]
-[TestFixture(true, true)]
-public class FlatTrieVerifierStreamingTests(bool elideStorageLeaves, bool elideStateLeaves)
+[TestFixture(false, false, 0)]
+[TestFixture(true, false, 0)]
+[TestFixture(false, true, 0)]
+[TestFixture(true, true, 0)]
+[TestFixture(true, true, 16)]
+public class FlatTrieVerifierStreamingTests(bool elideStorageLeaves, bool elideStateLeaves, int storageTrieBucketSize)
 {
-    private readonly FlatTrieLayout _layout = new(elideStorageLeaves, elideStateLeaves);
+    private readonly FlatTrieLayout _layout = new(elideStorageLeaves, elideStateLeaves, storageTrieBucketSize);
     private readonly FlatTrieLayout _seedLayout = FlatTrieLayout.Full with { FullAddressStorageKeys = elideStorageLeaves };
 
     // Enough slots for the root and all its children to be full branches, so the storage is built in parts.
@@ -207,6 +208,138 @@ public class FlatTrieVerifierStreamingTests(bool elideStorageLeaves, bool elideS
         }
 
         AssertStreamingFails();
+    }
+
+    /// <summary>
+    /// After the reader rebuilt the elided buckets of a storage, a stale node stored at the path of another bucket is still
+    /// read and compared, and fails the verification.
+    /// </summary>
+    [Test]
+    public void Verify_Stored_node_at_an_elided_bucket_path_is_still_checked()
+    {
+        Assume.That(_layout.StorageTrieBucketSize, Is.GreaterThan(1));
+        SeedState(1, _ => 300);
+        TreePath stale = default;
+        bool found = false;
+        for (int slot = 0; slot < 300 && !found; slot++)
+        {
+            TreePath key = new(SlotKey((UInt256)slot), 64);
+            for (int depth = 1; depth <= 15; depth++)
+            {
+                TreePath path = key.Truncate(depth);
+                int slots = SlotsUnder(path, 300);
+                if (slots > _layout.StorageTrieBucketSize) continue;
+                // A bucket of more than one slot whose path sorts late, so the reader has rebuilt others first.
+                if (slots >= 2 && path.Path.Bytes[0] >= 0x80)
+                {
+                    stale = path;
+                    found = true;
+                }
+
+                break;
+            }
+        }
+
+        Assume.That(found, "a bucket of two or more slots");
+        WriteStorageNode(_addresses[0], stale, FlatTestHelpers.BranchRlp([FlatTestHelpers.LeafRlp(1), FlatTestHelpers.LeafRlp(2)]));
+        AssertStreamingFails();
+    }
+
+    /// <summary>
+    /// Blocks grow a storage past the bucket size and shrink it back, each persisted on its own; the state verifies after each
+    /// persist, with the bucket nodes a block leaves out rebuilt and the ones it stores read as they are.
+    /// </summary>
+    [Test]
+    public void Verify_after_blocks_grow_and_shrink_a_storage_across_persists()
+    {
+        SeedState(4, index => index == 0 ? 10 : 3);
+        ulong block = 0;
+        foreach (int slots in (int[])[60, 10, 2, 40, 17, 16])
+        {
+            System.Collections.Generic.List<(TreePath Path, byte[] Rlp)> storageNodes = ApplyBlock(++block, 0, slots);
+            int wronglyStored = storageTrieBucketSize > 1 ? storageNodes.Count(n => IsStored(0, n.Path) != SlotsUnder(n.Path, slots) > storageTrieBucketSize) : 0;
+            (bool isOk, FlatTrieVerifier.VerificationStats stats, _) = VerifyStreaming();
+            (bool walkIsOk, _) = VerifyByTrieWalk();
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(isOk, Is.True, $"streaming after the block to {slots} slots");
+                Assert.That(walkIsOk, Is.True, $"walk after the block to {slots} slots");
+                Assert.That(stats.SlotCount, Is.EqualTo(slots + 3 * 3));
+                Assert.That(wronglyStored, Is.Zero, $"nodes stored as buckets or left out as not, after the block to {slots} slots");
+            }
+        }
+    }
+
+    /// <summary>Persists one block that sets the storage of account <paramref name="index"/> to its first <paramref name="slots"/> slots.</summary>
+    /// <remarks>The block writes every node of the new storage and state tries, as a persisted snapshot writes the ones it changed and more.</remarks>
+    /// <returns>The storage nodes of the account, as the block writes them.</returns>
+    private System.Collections.Generic.List<(TreePath Path, byte[] Rlp)> ApplyBlock(ulong block, int index, int slots)
+    {
+        RawTrieStore store = new(new TestMemDb());
+        StateTree stateTree = new(store.GetTrieStore(null), LimboLogs.Instance);
+        Hash256 addressHash = Keccak.Compute(_addresses[index].Bytes);
+        Account[] accounts = new Account[_addresses.Length];
+        for (int account = 0; account < _addresses.Length; account++)
+        {
+            int count = account == index ? slots : _slotCounts[account];
+            StorageTree storageTree = new(store.GetTrieStore(Keccak.Compute(_addresses[account].Bytes)), LimboLogs.Instance);
+            for (int slot = 0; slot < count; slot++) storageTree.Set((UInt256)slot, SlotValue(account, slot).ToBigEndian().WithoutLeadingZeros());
+            storageTree.Commit();
+            accounts[account] = new Account((ulong)account, (UInt256)(account + 1), storageTree.RootHash, Keccak.OfAnEmptyString);
+            stateTree.Set(_addresses[account], accounts[account]);
+        }
+
+        stateTree.Commit();
+        NodeCollector collector = new(addressHash);
+        new PatriciaTree(store.GetTrieStore(null), LimboLogs.Instance).Accept(collector, stateTree.RootHash, new VisitingOptions { MaxDegreeOfParallelism = 1 });
+
+        StateId from;
+        using (IPersistence.IPersistenceReader reader = _persistence.CreateReader()) from = reader.CurrentState;
+        using (IPersistence.IWriteBatch batch = _persistence.CreateWriteBatch(from, new StateId(block, stateTree.RootHash), WriteFlags.None))
+        {
+            for (int slot = Math.Min(slots, _slotCounts[index]); slot < Math.Max(slots, _slotCounts[index]); slot++)
+                batch.SetStorage(_addresses[index], (UInt256)slot, slot < slots ? SlotValue(index, slot) : null);
+            batch.SetAccount(_addresses[index], accounts[index]);
+            foreach ((TreePath path, byte[] rlp) in collector.StateNodes) batch.SetStateTrieNode(path, rlp);
+            // Each with the slot code a commit that counted every node gives it: the slot count plus one.
+            foreach ((TreePath path, byte[] rlp) in collector.StorageNodes) batch.SetStorageTrieNode(addressHash, path, rlp, (byte)(SlotsUnder(path, slots) + 1));
+        }
+
+        _slotCounts[index] = slots;
+        _storageRoots[index] = accounts[index].StorageRoot;
+        _stateRoot = stateTree.RootHash;
+        return collector.StorageNodes;
+    }
+
+    private bool IsStored(int index, in TreePath path)
+    {
+        using IPersistence.IPersistenceReader reader = _persistence.CreateReader();
+        return ((IStoredTrieNodeReader)reader).CopyStoredStorageNode(ValueKeccak.Compute(_addresses[index].Bytes), path, new byte[StoredNodeLength])
+            != IStoredTrieNodeReader.NotStored;
+    }
+
+    private const int StoredNodeLength = 1024;
+
+    private sealed class NodeCollector(Hash256 storageOf) : ITreeVisitor<TreePathContextWithStorage>
+    {
+        public System.Collections.Generic.List<(TreePath Path, byte[] Rlp)> StateNodes { get; } = [];
+        public System.Collections.Generic.List<(TreePath Path, byte[] Rlp)> StorageNodes { get; } = [];
+        public bool IsFullDbScan => true;
+        public bool ShouldVisit(in TreePathContextWithStorage nodeContext, in ValueHash256 nextNode) => true;
+        public void VisitTree(in TreePathContextWithStorage nodeContext, in ValueHash256 rootHash) { }
+        public void VisitMissingNode(in TreePathContextWithStorage nodeContext, in ValueHash256 nodeHash) =>
+            throw new InvalidOperationException($"Missing node {nodeHash} at {nodeContext.Path}");
+        public void VisitBranch(in TreePathContextWithStorage nodeContext, TrieNode node) => Add(nodeContext, node);
+        public void VisitExtension(in TreePathContextWithStorage nodeContext, TrieNode node) => Add(nodeContext, node);
+        public void VisitLeaf(in TreePathContextWithStorage nodeContext, TrieNode node) => Add(nodeContext, node);
+        public void VisitAccount(in TreePathContextWithStorage nodeContext, TrieNode node, in AccountStruct account) { }
+
+        private void Add(in TreePathContextWithStorage nodeContext, TrieNode node)
+        {
+            if (node.FullRlp.Length < Hash256.Size && nodeContext.Path.Length != 0) return;
+            if (nodeContext.Storage is null) StateNodes.Add((nodeContext.Path, node.FullRlp.ToArray()!));
+            else if (nodeContext.Storage == storageOf) StorageNodes.Add((nodeContext.Path, node.FullRlp.ToArray()!));
+        }
     }
 
     /// <summary>A stub stored in place of a state leaf on a layout that stores state leaves is not rebuilt by the reader.</summary>

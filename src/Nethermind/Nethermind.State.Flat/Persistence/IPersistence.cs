@@ -155,6 +155,10 @@ public interface IPersistence
         void SetStateTrieNode(in TreePath path, scoped ReadOnlySpan<byte> rlp);
         void SetStorageTrieNode(in ValueHash256 address, in TreePath path, scoped ReadOnlySpan<byte> rlp);
 
+        /// <summary>Writes a storage node with the slot code its record carries, which a layout with buckets uses to leave a bucket out.</summary>
+        /// <param name="slotCode">See <see cref="Nethermind.Trie.NodeBuffer.NodeRecordCodec.SlotCodeOf"/>.</param>
+        void SetStorageTrieNode(in ValueHash256 address, in TreePath path, scoped ReadOnlySpan<byte> rlp, byte slotCode) => SetStorageTrieNode(address, path, rlp);
+
         /// <summary>Deletes the state trie node stored at <paramref name="path"/>, and only that node.</summary>
         /// <exception cref="NotSupportedException">The write batch cannot delete a single trie node. This is the default.</exception>
         void DeleteStateTrieNode(in TreePath path) => throw new NotSupportedException();

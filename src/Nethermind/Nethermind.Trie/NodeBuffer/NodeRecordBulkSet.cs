@@ -170,6 +170,18 @@ internal static class NodeRecordBulkSet
             return leafValue.SequenceEqual(value);
         }
 
+        /// <summary>The slot code of the node: exact for a leaf, as its record holds it otherwise, and 0 slots for no node.</summary>
+        public byte SlotCode()
+        {
+            if (Kind == SourceKind.None) return NodeRecordCodec.SlotCodeOf(0);
+            if (Kind == SourceKind.Record && NodeKind != NodeRecordKind.Leaf) return Record.SlotCode;
+
+            ReadOnlySpan<byte> value;
+            if (Kind == SourceKind.Record) value = Record.LeafValue.Span;
+            else ReadInlineLeaf(out value);
+            return NodeRecordCodec.IsMinimalSlotValue(value) ? NodeRecordCodec.SlotCodeOf(1) : NodeRecordCodec.ManySlots;
+        }
+
         private ReadOnlySpan<byte> ReadInlineLeaf(out ReadOnlySpan<byte> value)
         {
             RlpReader reader = new RlpReader(Inline.Bytes[..InlineLength]).EnterSequence<OffFlag>(out _);
@@ -180,14 +192,16 @@ internal static class NodeRecordBulkSet
     }
 
     /// <summary>What applying entries to a node did: nothing, or a change to the pending node at <see cref="PendingIndex"/>, -1 when removed.</summary>
-    private readonly struct Updated(bool changed, int pendingIndex)
+    /// <remarks><see cref="SlotDelta"/> is the number of slots the change added under the node, negative when it removed some.</remarks>
+    private readonly struct Updated(bool changed, int pendingIndex, int slotDelta)
     {
         public readonly bool Changed = changed;
         public readonly int PendingIndex = pendingIndex;
+        public readonly int SlotDelta = slotDelta;
 
-        public static Updated Unchanged => new(false, -1);
+        public static Updated Unchanged => new(false, -1, 0);
 
-        public static Updated To(int pendingIndex) => new(true, pendingIndex);
+        public static Updated To(int pendingIndex, int slotDelta) => new(true, pendingIndex, slotDelta);
 
         public ChildRef Reference => PendingIndex < 0 ? default : ChildRef.ForPending(PendingIndex);
     }
@@ -208,6 +222,9 @@ internal static class NodeRecordBulkSet
 
         /// <summary>The references to the children before the join, and the committed references of those in <see cref="ChangedMask"/> after it.</summary>
         public FixedArray16<ChildRef> Children;
+
+        /// <summary>The slot delta of each changed child.</summary>
+        public FixedArray16<int> SlotDeltas;
 
         public int ChangedMask;
     }
@@ -246,6 +263,16 @@ internal static class NodeRecordBulkSet
         private readonly BulkSetEntry[] _entries = entries;
         private readonly BulkSetEntry[] _sortBuffer = sortBuffer;
         private readonly int _parallelThreshold = parallelThreshold;
+
+        // Storage nodes carry the slot count of their subtree, which a flat layout with buckets uses to leave buckets out.
+        private bool CountsSlots => _address is not null;
+
+        /// <summary>Sets the slot code of the pending node at <paramref name="index"/>, when there is one and slots are counted.</summary>
+        private int WithSlots(int index, byte code)
+        {
+            if (index >= 0 && CountsSlots) _workingState.Nodes[index].SlotCode = code;
+            return index;
+        }
 
         /// <summary>Applies <paramref name="entries"/>, whose keys all start with <paramref name="path"/>, to <paramref name="node"/> at it.</summary>
         /// <param name="sortBuffer">Scratch of the same length, which may swap roles with <paramref name="entries"/> below this level.</param>
@@ -292,6 +319,7 @@ internal static class NodeRecordBulkSet
             }
 
             bool remainderKept = remainderNibble >= 0;
+            int slotDelta = 0;
             bool changed = false;
             bool hasRemove = false;
             int nonEmptyCount = 0;
@@ -313,6 +341,7 @@ internal static class NodeRecordBulkSet
                     if ((parallelChildren.ChangedMask & (1 << nibble)) == 0) continue;
 
                     reference = parallelChildren.Children[nibble];
+                    slotDelta += parallelChildren.SlotDeltas[nibble];
                 }
                 else
                 {
@@ -321,6 +350,8 @@ internal static class NodeRecordBulkSet
                         : Load(path, childrenStart >= 0 ? _workingState.Children[childrenStart + nibble] : node.Record.View.Child(nibble));
                     Updated updated = Update(entries[start..end], sortBuffer[start..end], flipped, ref path, child);
                     if (!updated.Changed) continue;
+
+                    slotDelta += updated.SlotDelta;
 
                     reference = updated.Reference;
                 }
@@ -341,12 +372,12 @@ internal static class NodeRecordBulkSet
             if (!changed) return Updated.Unchanged;
 
             // A remainder no entry changed stays below the new branch, with the key the branch shortened.
-            if (remainderKept) _workingState.Children[childrenStart + remainderNibble] = ChildRef.ForPending(IntoNode(remainder));
+            if (remainderKept) _workingState.Children[childrenStart + remainderNibble] = ChildRef.ForPending(WithSlots(IntoNode(remainder), remainder.SlotCode()));
 
             int pendingIndex = (hasRemove || isNew) && nonEmptyCount < 2
                 ? MaybeCombine(childrenStart, ref path)
                 : _workingState.AddPendingBranch(childrenStart);
-            return Updated.To(pendingIndex);
+            return Updated.To(CountsSlots ? WithSlots(pendingIndex, NodeRecordCodec.AddSlots(node.SlotCode(), slotDelta)) : pendingIndex, slotDelta);
         }
 
         private bool IsParallel(int count, int mask) =>
@@ -397,6 +428,7 @@ internal static class NodeRecordBulkSet
                 Updated updated = context.Update(entries, sortBuffer, level.Flipped, ref path, child);
                 if (!updated.Changed) return;
 
+                level.SlotDeltas[nibble] = updated.SlotDelta;
                 level.Children[nibble] = updated.PendingIndex < 0 ? default : context.Commit(updated.PendingIndex, path, isRoot: false);
                 Interlocked.Or(ref level.ChangedMask, 1 << nibble);
             }
@@ -515,7 +547,7 @@ internal static class NodeRecordBulkSet
                 int depth = path.Length;
                 if (current.Kind == SourceKind.None)
                 {
-                    result = isDelete ? Updated.Unchanged : Updated.To(_workingState.AddPendingLeaf(entryKey[depth..], value!));
+                    result = isDelete ? Updated.Unchanged : Updated.To(_workingState.AddPendingLeaf(entryKey[depth..], value!), 1);
                     break;
                 }
 
@@ -525,15 +557,16 @@ internal static class NodeRecordBulkSet
                     int matched = key[..keyLength].CommonPrefixLength(entryKey[depth..]);
                     if (matched == keyLength)
                     {
-                        result = isDelete ? Updated.To(-1)
+                        result = isDelete ? Updated.To(-1, -1)
                             : current.LeafValueEquals(value) ? Updated.Unchanged
-                            : Updated.To(_workingState.AddPendingLeaf(key[..keyLength], value!));
+                            : Updated.To(_workingState.AddPendingLeaf(key[..keyLength], value!), 0);
                     }
                     else
                     {
                         result = isDelete ? Updated.Unchanged
                             : Updated.To(DivergingBranch(_workingState, entryKey, depth, matched, key[matched],
-                                ChildRef.ForPending(_workingState.AddPendingLeaf(key[(matched + 1)..keyLength], current.LeafValue())), value!));
+                                ChildRef.ForPending(_workingState.AddPendingLeaf(key[(matched + 1)..keyLength], current.LeafValue())), value!,
+                                CountsSlots ? NodeRecordCodec.AddSlots(current.SlotCode(), 1) : NodeRecordCodec.UnknownSlots), 1);
                     }
 
                     break;
@@ -554,8 +587,9 @@ internal static class NodeRecordBulkSet
 
                         // When the extension's key ends at the divergence, its child moves under the new branch at the same path, so it is not loaded.
                         ReadOnlySpan<byte> rest = key[(matched + 1)..keyLength];
-                        ChildRef existing = rest.IsEmpty ? view.Child(0) : ChildRef.ForPending(_workingState.AddPendingExtension(rest, view.Child(0)));
-                        result = Updated.To(DivergingBranch(_workingState, entryKey, depth, matched, key[matched], existing, value!));
+                        byte slotCode = CountsSlots ? current.SlotCode() : NodeRecordCodec.UnknownSlots;
+                        ChildRef existing = rest.IsEmpty ? view.Child(0) : ChildRef.ForPending(WithSlots(_workingState.AddPendingExtension(rest, view.Child(0)), slotCode));
+                        result = Updated.To(DivergingBranch(_workingState, entryKey, depth, matched, key[matched], existing, value!, NodeRecordCodec.AddSlots(slotCode, 1)), 1);
                         break;
                     }
 
@@ -583,13 +617,14 @@ internal static class NodeRecordBulkSet
                     path.TruncateMut(path.Length - keyLength);
                     result = !result.Changed ? Updated.Unchanged
                         : result.PendingIndex < 0 ? result
-                        : Updated.To(PrependKeyPrefix(key[..keyLength], result.PendingIndex));
+                        : Updated.To(WithSlots(PrependKeyPrefix(key[..keyLength], result.PendingIndex), CountsSlots ? NodeRecordCodec.AddSlots(source.SlotCode(), result.SlotDelta) : NodeRecordCodec.UnknownSlots), result.SlotDelta);
                 }
                 else
                 {
                     path.TruncateOne();
                     result = !result.Changed ? Updated.Unchanged
-                        : Updated.To(ReplaceChild(CopyChildren(frame.Record), frame.ChildNibble, result.PendingIndex, ref path));
+                        : Updated.To(WithSlots(ReplaceChild(CopyChildren(frame.Record), frame.ChildNibble, result.PendingIndex, ref path),
+                            CountsSlots ? NodeRecordCodec.AddSlots(source.SlotCode(), result.SlotDelta) : NodeRecordCodec.UnknownSlots), result.SlotDelta);
                 }
             }
 
@@ -597,7 +632,8 @@ internal static class NodeRecordBulkSet
 
             // The branch where the entry diverges from an existing leaf or extension after matched nibbles, holding existing under
             // existingNibble, behind an extension of the matched nibbles when there are any.
-            static int DivergingBranch(BulkSetWorkingState workingState, ReadOnlySpan<byte> entryKey, int depth, int matched, int existingNibble, ChildRef existing, byte[] value)
+            static int DivergingBranch(BulkSetWorkingState workingState, ReadOnlySpan<byte> entryKey, int depth, int matched, int existingNibble, ChildRef existing, byte[] value,
+                byte slotCode)
             {
                 int branchDepth = depth + matched;
                 int leaf = workingState.AddPendingLeaf(entryKey[(branchDepth + 1)..], value);
@@ -605,7 +641,12 @@ internal static class NodeRecordBulkSet
                 workingState.Children[childrenStart + existingNibble] = existing;
                 workingState.Children[childrenStart + entryKey[branchDepth]] = ChildRef.ForPending(leaf);
                 int branch = workingState.AddPendingBranch(childrenStart);
-                return matched == 0 ? branch : workingState.AddPendingExtension(entryKey.Slice(depth, matched), ChildRef.ForPending(branch));
+                workingState.Nodes[branch].SlotCode = slotCode;
+                if (matched == 0) return branch;
+
+                int extension = workingState.AddPendingExtension(entryKey.Slice(depth, matched), ChildRef.ForPending(branch));
+                workingState.Nodes[extension].SlotCode = slotCode;
+                return extension;
             }
         }
 
@@ -793,6 +834,12 @@ internal static class NodeRecordBulkSet
             }
 
             record[0] = (byte)kind;
+            if (CountsSlots)
+            {
+                record[NodeRecordCodec.SlotCodeOffset] = node.Kind != PendingKind.Leaf ? node.SlotCode
+                    : NodeRecordCodec.IsMinimalSlotValue(node.Value.Span) ? NodeRecordCodec.SlotCodeOf(1) : NodeRecordCodec.ManySlots;
+            }
+
             BinaryPrimitives.WriteUInt16LittleEndian(record[NodeRecordCodec.HashMaskOffset..], hashMask);
             BinaryPrimitives.WriteUInt32LittleEndian(record[NodeRecordCodec.RlpLengthOffset..], (uint)rlpLength);
             BinaryPrimitives.WriteUInt64LittleEndian(record[NodeRecordCodec.NodeKeyHashOffset..], nodeKeyHash);

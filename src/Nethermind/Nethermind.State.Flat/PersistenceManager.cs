@@ -808,7 +808,7 @@ public class PersistenceManager(
                     ReadOnlySpan<byte> rlp = record.Rlp;
 
                     storageNodesSize += rlp.Length;
-                    batch.SetStorageTrieNode(address, path, rlp);
+                    batch.SetStorageTrieNode(address, path, rlp, record.SlotCode);
                 }
 
                 Metrics.FlatPersistenceSnapshotSize.Observe(stateNodesSize, labels: _stateNodesLabel);

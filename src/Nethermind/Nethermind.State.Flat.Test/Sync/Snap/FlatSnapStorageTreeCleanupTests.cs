@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Linq;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
@@ -104,6 +105,47 @@ public class FlatSnapStorageTreeCleanupTests
             Assert.That(HasSlot(AccountA, rebuiltSlot), Is.True);
             Assert.That(HasNode(AccountA, TreePath.Empty), Is.True);
             Assert.That(HasNode(AccountA, TreePath.FromHexString("5")), Is.True);
+        }
+    }
+
+    // A bucket is rebuilt from the flat slots under its path, so a proof node the commit leaves out as one is cleaned too.
+    [Test]
+    public void Commit_WithAProof_CleansAProofBranchLeftOutAsABucket([Values(0, FlatTrieLayout.DefaultStorageTrieBucketSize)] int bucketSize)
+    {
+        using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
+        RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance,
+            trieLayout: new FlatTrieLayout(ElideStorageLeaves: true, ElideStateLeaves: false, bucketSize));
+        ValueHash256[] rebuiltSlots =
+        [
+            new("0x0100000000000000000000000000000000000000000000000000000000000000"),
+            new("0x3100000000000000000000000000000000000000000000000000000000000000"),
+        ];
+        ValueHash256 staleSlot = new("0x7777777777777777777777777777777777777777777777777777777777777777");
+        using (IPersistence.IWriteBatch batch = persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL))
+            batch.SetStorageRawEncoded(AccountA, staleSlot, Rlp.Encode(new byte[] { 1 }));
+
+        TrieNode branch = TrieNodeFactory.CreateBranch();
+        branch.SetChild(0, new TrieNode(NodeType.Unknown, Keccak.Compute("replaced 0"u8)));
+        branch.SetChild(3, new TrieNode(NodeType.Unknown, Keccak.Compute("replaced 3"u8)));
+        TreePath rootPath = TreePath.Empty;
+        branch.ResolveKey(NullTrieNodeResolver.Instance, ref rootPath);
+        using (FlatSnapStorageTree tree = new(persistence.CreateReader(), persistence.CreateAtomicWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL),
+            AccountA.ToCommitment(), enableDoubleWriteCheck: false, enableNodeDoubleWriteCheck: false, LimboLogs.Instance, bucketSize))
+        {
+            tree.SetRootFromProof(new ByteArrayListAdapter(new ArrayPoolList<byte[]>(1) { branch.FullRlp.ToArray()! }),
+                [new SnapProofNode(ProofIndex: 0, TreePath.Empty, ParentIndex: -1, ChildIndex: 0, ClearedChildren: 0b1001)]);
+            tree.BulkSetAndUpdateRootHash([.. rebuiltSlots.Select(static slot => new PathWithStorageSlot(slot, Rlp.Encode(new byte[] { 1 })))]);
+            tree.SetCleanupBounds(ValueKeccak.Zero, ValueKeccak.MaxValue);
+            tree.Commit(ValueKeccak.Zero, ValueKeccak.MaxValue);
+        }
+
+        using IPersistence.IPersistenceReader reader = persistence.CreateReader();
+        UInt256 value = default;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reader.TryGetStorageRaw(AccountA.ToCommitment(), staleSlot, ref value), Is.False, "stale slot");
+            foreach (ValueHash256 slot in rebuiltSlots)
+                Assert.That(reader.TryGetStorageRaw(AccountA.ToCommitment(), slot, ref value), Is.True, $"slot {slot}");
         }
     }
 

@@ -26,8 +26,8 @@ namespace Nethermind.State.Flat.Sync.Snap;
 /// EnsureInitialize/FinalizeSync are driven by the snap-sync runner at start/end of the run,
 /// so they don't need internal locking — they're never called concurrently with CreateXxxTree.
 /// </summary>
-/// <param name="trieLayout">The persisted trie layout; the storage trie node double-write check is off when it rebuilds storage
-/// leaves, as a leaf rebuilt from a slot an earlier range wrote reads as stored.</param>
+/// <param name="trieLayout">The persisted trie layout. Storage trees leave out the buckets it rebuilds, and the storage trie node
+/// double-write check is off when it rebuilds storage leaves, as a leaf rebuilt from a slot an earlier range wrote reads as stored.</param>
 public class FlatSnapTrieFactory(
     IPersistence persistence,
     IPersistenceManager persistenceManager,
@@ -330,7 +330,7 @@ public class FlatSnapTrieFactory(
         {
             writeBatch = new LazyAtomicWriteBatch(persistence);
             return new FlatSnapStorageTree(reader, writeBatch, accountPath.ToCommitment(), syncConfig.EnableSnapDoubleWriteCheck,
-                syncConfig.EnableSnapDoubleWriteCheck && trieLayout is not { ElideStorageLeaves: true }, logManager)
+                syncConfig.EnableSnapDoubleWriteCheck && trieLayout is not { ElideStorageLeaves: true }, logManager, trieLayout?.StorageTrieBucketSize ?? 0)
             {
                 BeforeCleanup = HasSavedCheckpoint ? _invalidateStorageCheckpoint ??= InvalidateSavedCheckpoint : null,
             };
@@ -380,6 +380,7 @@ public class FlatSnapTrieFactory(
         public void SetStorage(Address addr, in UInt256 slot, in UInt256? value) => Inner.SetStorage(addr, slot, value);
         public void SetStateTrieNode(in TreePath path, scoped ReadOnlySpan<byte> rlp) => Inner.SetStateTrieNode(path, rlp);
         public void SetStorageTrieNode(in ValueHash256 address, in TreePath path, scoped ReadOnlySpan<byte> rlp) => Inner.SetStorageTrieNode(address, path, rlp);
+        public void SetStorageTrieNode(in ValueHash256 address, in TreePath path, scoped ReadOnlySpan<byte> rlp, byte slotCode) => Inner.SetStorageTrieNode(address, path, rlp, slotCode);
         public void DeleteStateTrieNode(in TreePath path) => Inner.DeleteStateTrieNode(path);
         public void DeleteStorageTrieNode(in ValueHash256 address, in TreePath path) => Inner.DeleteStorageTrieNode(address, path);
         public void SetStorageRawEncoded(in ValueHash256 addrHash, in ValueHash256 slotHash, scoped ReadOnlySpan<byte> rlpValue) => Inner.SetStorageRawEncoded(addrHash, slotHash, rlpValue);

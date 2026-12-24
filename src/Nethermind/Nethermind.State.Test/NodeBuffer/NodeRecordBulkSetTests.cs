@@ -222,6 +222,128 @@ internal class NodeRecordBulkSetTests
         }
     }
 
+    /// <summary>Storage records carry the slot count of their subtree from an empty trie on, through inserts, updates and deletes.</summary>
+    [Test]
+    public void Storage_records_carry_the_slot_count_of_their_subtree([Values] bool canParallelize)
+    {
+        List<(Hash256 key, byte[]? value)> initial = MinimalSlotValues(PatriciaTreeBulkSetterTests.GenRandomOfLength(2048, seed: 11));
+        List<(Hash256 key, byte[]? value)> added = MinimalSlotValues(PatriciaTreeBulkSetterTests.GenRandomOfLength(512, seed: 12));
+        List<(Hash256 key, byte[]? value)>[] batches =
+        [
+            initial,
+            [.. initial.Take(512).Select(item => (item.key, (byte[])[0x7f])), .. initial.Skip(512).Take(1024).Select(item => (item.key, (byte[]?)null)), .. added],
+            [.. initial.Skip(1536).Concat(added.Skip(8)).Select(item => (item.key, (byte[]?)null))],
+            [.. added.Skip(8).Take(3)],
+        ];
+        using NodeRecordBuffer buffer = new(0, SmallGenerationBytes);
+        using NodeRecordBufferPin retain = buffer.PinHead();
+        DictionaryNodeSource source = new(new Dictionary<TreePath, byte[]>(), NewWarmedNodeBuffer(1), null);
+        Dictionary<Hash256, byte[]?> values = [];
+        (ValueHash256 Hash, ulong Pointer) root = (ValueKeccak.EmptyTreeHash, 0);
+        foreach (List<(Hash256 key, byte[]? value)> batch in batches)
+        {
+            root = BulkSet(buffer, source, TestItem.KeccakA, root, batch, canParallelize);
+            foreach ((Hash256 key, byte[]? value) in batch)
+            {
+                if (value is null) values.Remove(key);
+                else values[key] = value;
+            }
+
+            using (Assert.EnterMultipleScope())
+            {
+                foreach ((TreePath path, _, NodeRecord record) in buffer.EnumerateNodes(root.Pointer, 0))
+                {
+                    int slots = values.Keys.Count(key => new TreePath(key.ValueHash256, 64).Truncate(path.Length) == path);
+                    Assert.That(record.SlotCode, Is.EqualTo(NodeRecordCodec.SlotCodeOf(slots)), $"node at {path} after {values.Count} slots");
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Random batches over keys sharing prefixes, so sets split leaves and cut extensions and deletes collapse branches, with
+    /// deletes of absent keys and sets of present keys to the same or a new value; after each batch every storage record's
+    /// slot count is the count of its subtree.
+    /// </summary>
+    [Test]
+    public void Storage_record_slot_counts_hold_through_random_batches([Values(1, 2, 3)] int seed, [Values] bool canParallelize)
+    {
+        Random random = new(seed);
+        Hash256[] pool = [.. Enumerable.Range(0, 600).Select(_ => SharedPrefixKey(random))];
+        using NodeRecordBuffer buffer = new(0, SmallGenerationBytes);
+        using NodeRecordBufferPin retain = buffer.PinHead();
+        DictionaryNodeSource source = new(new Dictionary<TreePath, byte[]>(), NewWarmedNodeBuffer(1), null);
+        Dictionary<Hash256, byte[]?> values = [];
+        (ValueHash256 Hash, ulong Pointer) root = (ValueKeccak.EmptyTreeHash, 0);
+        for (int round = 0; round < 40; round++)
+        {
+            List<(Hash256 key, byte[]? value)> batch = [];
+            foreach (Hash256 key in pool.OrderBy(_ => random.Next()).Take(random.Next(1, round % 4 == 0 ? 400 : 40)))
+            {
+                byte[]? value = random.Next(3) switch
+                {
+                    0 => null,
+                    1 when values.TryGetValue(key, out byte[]? present) => present,
+                    _ => [(byte)random.Next(1, 0x80)],
+                };
+                batch.Add((key, value));
+            }
+
+            root = BulkSet(buffer, source, TestItem.KeccakA, root, batch, canParallelize);
+            foreach ((Hash256 key, byte[]? value) in batch)
+            {
+                if (value is null) values.Remove(key);
+                else values[key] = value;
+            }
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(root.Hash, Is.EqualTo(BuildExpectedTrie(values).Root.ValueHash256), $"root after round {round}");
+                foreach ((TreePath path, _, NodeRecord record) in buffer.EnumerateNodes(root.Pointer, 0))
+                {
+                    int slots = values.Keys.Count(key => new TreePath(key.ValueHash256, 64).Truncate(path.Length) == path);
+                    Assert.That(record.SlotCode, Is.EqualTo(NodeRecordCodec.SlotCodeOf(slots)), $"node at {path} after round {round}");
+                }
+            }
+        }
+
+        // Three nibbles from a small set put many keys under shared paths, deep enough for extensions.
+        static Hash256 SharedPrefixKey(Random random)
+        {
+            byte[] key = new byte[Hash256.Size];
+            random.NextBytes(key);
+            key[0] = (byte)(random.Next(2) == 0 ? 0x10 : 0x1f);
+            key[1] = (byte)(random.Next(3) * 0x11);
+            return new Hash256(key);
+        }
+    }
+
+    /// <summary>A storage node the store holds has no slot count, so the nodes a set writes over it have none either; leaves do.</summary>
+    [Test]
+    public void Storage_records_over_nodes_read_from_the_store_have_no_slot_count()
+    {
+        List<(Hash256 key, byte[]? value)> items = MinimalSlotValues(PatriciaTreeBulkSetterTests.GenRandomOfLength(256, seed: 13));
+        (DictionaryNodeSource source, _, _, (ValueHash256 Hash, ulong Pointer) root) = PersistedTrie(items);
+        using NodeRecordBuffer buffer = new(0, SmallGenerationBytes);
+        using NodeRecordBufferPin retain = buffer.PinHead();
+        root = BulkSet(buffer, source, TestItem.KeccakA, root, [(items[0].key, [0x7f]), (items[1].key, null)], canParallelize: false);
+
+        List<(TreePath Path, ulong Pointer, NodeRecord Record)> written = [.. buffer.EnumerateNodes(root.Pointer, 0)];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(written, Is.Not.Empty);
+            foreach ((TreePath path, _, NodeRecord record) in written)
+            {
+                byte expected = record.Kind == NodeRecordKind.Leaf ? NodeRecordCodec.SlotCodeOf(1) : NodeRecordCodec.UnknownSlots;
+                Assert.That(record.SlotCode, Is.EqualTo(expected), $"node at {path}");
+            }
+        }
+    }
+
+    /// <summary>The items with one-byte values, the minimal slot values flat storage reproduces.</summary>
+    private static List<(Hash256 key, byte[]? value)> MinimalSlotValues(List<(Hash256 key, byte[]? value)> items) =>
+        [.. items.Select((item, i) => (item.key, (byte[])[(byte)(i % 0x7f + 1)]))];
+
     [Test]
     public void Branch_levels_missing_a_nibble_update_their_children_in_parallel()
     {

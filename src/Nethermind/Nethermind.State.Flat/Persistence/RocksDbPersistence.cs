@@ -205,7 +205,11 @@ public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logMan
                     }
                 })
             );
-            return writeBatch;
+            // A sync or import batch writes flat ranges and nodes out of order, and the trie node log holds nodes the snapshot
+            // does not show, so neither can tell a bucket; they store the nodes, which reads use as they are.
+            if (activeLayout is not { StorageTrieBucketSize: > 1 } || bypass || trieNodeLog is not NullTrieNodeLog) return writeBatch;
+
+            return new StorageBucketWriteBatch(writeBatch, trieWriteBatch, activeLayout.StorageTrieBucketSize);
         }
         catch
         {

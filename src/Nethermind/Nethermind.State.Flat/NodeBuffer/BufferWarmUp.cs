@@ -9,6 +9,7 @@ using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Serialization.FluentRlp;
+using Nethermind.State.Flat.Persistence;
 using Nethermind.Trie;
 using Nethermind.Trie.NodeBuffer;
 
@@ -160,6 +161,7 @@ internal static class BufferWarmUp
         }
 
         scratch.Clear();
+        StorageTrieBuckets.LastRebuiltSlots = 0;
         if (!TryRebuildLeaf(path, child, key, leafValue, scratch) && !reader.TryLoadPersistedRlp(address, path, child.Data, ReadFlags.None, CopyRlp, scratch)) return false;
 
         NodeRecordCodec.Decode(scratch.AsSpan(), out NodeRecordKind kind, out ushort hashMask);
@@ -167,6 +169,9 @@ internal static class BufferWarmUp
         if (length > RecordsLength - recordsLength) return false;
         records ??= SafeArrayPool<byte>.Shared.Rent(RecordsLength);
         NodeRecordCodec.WriteFromRlp(scratch.AsSpan(), kind, hashMask, child.Data, NodeRecordCodec.NodeKeyHash(address, path), records.AsSpan(recordsLength, RecordsLength - recordsLength));
+        // A node rebuilt from a bucket carries its exact slot count, from which block commits count the nodes they write.
+        if (address is not null && StorageTrieBuckets.LastRebuiltSlots > 0)
+            records[recordsLength + NodeRecordCodec.SlotCodeOffset] = NodeRecordCodec.SlotCodeOf(StorageTrieBuckets.LastRebuiltSlots);
         frame.Record = new NodeRecord(records.AsMemory(0, RecordsLength), recordsLength);
         frame.RecordOffset = recordsLength;
         recordsLength += length;

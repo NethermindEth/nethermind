@@ -36,6 +36,7 @@ public class ClearColumnsTests
         byte[] slotKey = Bytes.FromHexString("0x0102");
         db.GetColumnDb(FlatDbColumns.Storage)[slotKey] = Bytes.FromHexString("0xabcdef");
         BasePersistence.WriteSnapCheckpoint(db, [0x01]);
+        BasePersistence.WriteTrieLayoutConversion(metadata, FlatTrieLayout.Full);
         Assert.That(BasePersistence.ReadWipedForSync(metadata), Is.False);
 
         BasePersistence.ClearAllColumns(db);
@@ -48,6 +49,7 @@ public class ClearColumnsTests
                 Is.EqualTo(new StateId(ulong.MaxValue, ValueKeccak.EmptyTreeHash)));
             Assert.That(BasePersistence.ReadWipedForSync(metadata), Is.True);
             Assert.That(BasePersistence.ReadSnapCheckpoint(metadata), Is.Null, "a wipe leaves nothing for a snap checkpoint to resume");
+            Assert.That(BasePersistence.ReadTrieLayoutConversion(metadata), Is.Null, "a resync writes the recorded layout, leaving nothing to convert");
             Assert.That(db.GetColumnDb(FlatDbColumns.Storage).Get(slotKey), Is.Null);
         }
     }
@@ -165,7 +167,7 @@ public class ClearColumnsTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(db.Events.Count(static e => e == WriteOrderSpyColumnsDb.CommitEvent), Is.GreaterThan(1));
-            Assert.That(db.Events.Count(static e => e == nameof(FlatDbColumns.Metadata)), Is.EqualTo(4), "the wipe marker and the snap checkpoint and migration cursor deletions, then the pointer reset");
+            Assert.That(db.Events.Count(static e => e == nameof(FlatDbColumns.Metadata)), Is.EqualTo(5), "the wipe marker and the snap checkpoint, migration cursor and pending conversion deletions, then the pointer reset");
             Assert.That(db.Events[0], Is.EqualTo(nameof(FlatDbColumns.Metadata)));
             Assert.That(db.Events.IndexOf(WriteOrderSpyColumnsDb.CommitEvent), Is.LessThan(db.Events.LastIndexOf(nameof(FlatDbColumns.Metadata))));
             Assert.That(db.Events.TakeLast(2), Is.EqualTo(new[] { nameof(FlatDbColumns.Metadata), WriteOrderSpyColumnsDb.CommitEvent }));
@@ -200,7 +202,7 @@ public class ClearColumnsTests
 
         string[] expected =
         [
-            nameof(FlatDbColumns.Metadata), nameof(FlatDbColumns.Metadata), nameof(FlatDbColumns.Metadata), WriteOrderSpyColumnsDb.CommitEvent,
+            nameof(FlatDbColumns.Metadata), nameof(FlatDbColumns.Metadata), nameof(FlatDbColumns.Metadata), nameof(FlatDbColumns.Metadata), WriteOrderSpyColumnsDb.CommitEvent,
             .. dataColumns.Select(static c => $"{nameof(IRangeRemovableKeyValueStore.RemoveRange)} {c}"),
             RangeRemovalSpyColumnsDb.SyncWalEvent,
             .. dataColumns.Select(static c => $"{nameof(IRangeRemovableKeyValueStore.ReclaimRange)} {c}"),

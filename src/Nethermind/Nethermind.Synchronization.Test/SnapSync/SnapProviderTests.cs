@@ -1923,11 +1923,11 @@ public partial class SnapProviderTests
     /// removes the deleted slots from flat only when no range persisted such a node: it matches the last root by hash,
     /// so healing would skip it and leave the slot under it.
     /// </summary>
-    /// <remarks>With leaf elision, healing finds a leaf whose slot changed after its range by the hash its rebuild misses.</remarks>
+    /// <remarks>With leaf elision or buckets, healing finds a leaf or bucket whose slots changed after its range by the hash its rebuild misses.</remarks>
     [Test]
-    public async Task Flat_snap_sync_of_a_storage_over_moving_roots_heals_to_the_last_root_without_stale_slots([Values] bool elideLeaves)
+    public async Task Flat_snap_sync_of_a_storage_over_moving_roots_heals_to_the_last_root_without_stale_slots([Values(0, 1, 16)] int elidedStorageSlots)
     {
-        FlatTrieLayout trieLayout = new(elideLeaves, elideLeaves);
+        FlatTrieLayout trieLayout = new(elidedStorageSlots > 0, elidedStorageSlots > 0, elidedStorageSlots > 1 ? elidedStorageSlots : 0);
         const int pairCount = 64;
         const int requestsPerRoot = 3;
         const int lastAlternatingRequest = 60;
@@ -1977,7 +1977,8 @@ public partial class SnapProviderTests
             Assert.That(verifier.Stats, Is.EqualTo(new FlatTrieVerifier.VerificationStats(accounts.Count, 2 * pairCount, 0, 0, 0, 0, 0, 0)), "flat against trie");
             Assert.That(verifierErrors.Errors, Is.Empty, "trie node hashes");
             // Metadata holds the snap checkpoint and wipe state of each run, so it is left out.
-            AssertSameColumns(atLastRootDb, db, "at the last root", withMetadata: false);
+            // With buckets, which nodes healing writes in full depends on the roots the ranges came from.
+            if (elidedStorageSlots <= 1) AssertSameColumns(atLastRootDb, db, "at the last root", withMetadata: false);
         }
 
         BlockHeader CommitSource(ulong blockNumber)

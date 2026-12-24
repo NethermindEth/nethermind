@@ -31,6 +31,7 @@ namespace Nethermind.State.Flat.Test;
 public class FlatTrieLayoutTests
 {
     private static readonly FlatTrieLayout AllElided = new(ElideStorageLeaves: true, ElideStateLeaves: true);
+    private static readonly FlatTrieLayout DefaultLayout = AllElided with { StorageTrieBucketSize = FlatTrieLayout.DefaultStorageTrieBucketSize };
     private static readonly FlatTrieLayout StateLeavesElided = new(ElideStorageLeaves: false, ElideStateLeaves: true);
     private static readonly FlatTrieLayout FullWithFullAddressKeys = FlatTrieLayout.Full with { FullAddressStorageKeys = true };
     private const int StateAccounts = 200;
@@ -183,13 +184,13 @@ public class FlatTrieLayoutTests
 
     /// <summary>Flat history reads the flat storage column by split keys, so with history on, storage leaves are stored.</summary>
     [Test]
-    public void New_db_elides_leaves_by_default([Values] bool history)
+    public void New_db_elides_leaves_and_storage_buckets_by_default([Values] bool history)
     {
         using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
         FlatTrieLayout layout = Resolve(db, new FlatDbConfig { Layout = FlatLayout.Flat, HistoryEnabled = history });
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(layout, Is.EqualTo(history ? StateLeavesElided : AllElided));
+            Assert.That(layout, Is.EqualTo(history ? StateLeavesElided : DefaultLayout));
             Assert.That(layout.FullAddressStorageKeys, Is.EqualTo(!history));
             Assert.That(BasePersistence.ReadTrieLayout(db.GetColumnDb(FlatDbColumns.Metadata)), Is.EqualTo(layout), "the layout is recorded");
         }
@@ -204,6 +205,10 @@ public class FlatTrieLayoutTests
         Assert.That(() => Resolve(db, new FlatDbConfig { Layout = FlatLayout.Flat, HistoryEnabled = true }),
             Throws.InstanceOf<Core.Exceptions.InvalidConfigurationException>());
     }
+
+    [Test]
+    public void Stored_leaves_turn_the_default_storage_buckets_off() =>
+        Assert.That(FlatTrieLayout.FromConfig(new FlatDbConfig { ElideTrieLeaves = false }), Is.EqualTo(FlatTrieLayout.Full));
 
     [Test]
     public void Db_without_a_record_is_full_unless_converted([Values] bool convert)
@@ -238,6 +243,47 @@ public class FlatTrieLayoutTests
         AssertNodesLoad(new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance, trieLayout: AllElided), stateNodes, storageNodes);
     }
 
+    /// <summary>
+    /// A DB with leaves elided converts to buckets on request, and every node then loads, most of the storage ones rebuilt.
+    /// A DB with split storage keys keeps every storage node, as a range read for a bucket would also scan the accounts that share its key prefix.
+    /// </summary>
+    [Test]
+    public void Db_converts_to_storage_buckets_only_with_full_address_storage_keys([Values] bool fullAddressStorageKeys)
+    {
+        using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
+        FlatTrieLayout seed = fullAddressStorageKeys ? AllElided : StateLeavesElided;
+        (List<(TreePath Path, byte[] Rlp)> stateNodes, List<(TreePath Path, byte[] Rlp)> storageNodes) = WriteState(db, seed);
+        BasePersistence.WriteTrieLayout(db.GetColumnDb(FlatDbColumns.Metadata), seed);
+        int storedBefore = db.GetColumnDb(FlatDbColumns.StorageNodes).GetAll().Count();
+
+        FlatDbConfig config = new() { Layout = FlatLayout.Flat, StorageTrieBucketSize = 16, ConvertTrieLayout = true };
+        FlatTrieLayout layout = Resolve(db, config);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(layout, Is.EqualTo(fullAddressStorageKeys ? AllElided with { StorageTrieBucketSize = 16 } : seed));
+            Assert.That(db.GetColumnDb(FlatDbColumns.StorageNodes).GetAll().Count(), fullAddressStorageKeys ? Is.LessThan(storedBefore) : Is.EqualTo(storedBefore));
+        }
+
+        AssertNodesLoad(new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance, trieLayout: layout), stateNodes, storageNodes);
+    }
+
+    [Test]
+    public void Conversion_to_storage_buckets_needs_full_address_storage_keys([Values] bool fullAddressStorageKeys, [Values] bool elideStorageLeaves)
+    {
+        FlatTrieLayout from = StateLeavesElided with { FullAddressStorageKeys = fullAddressStorageKeys };
+        FlatTrieLayout to = new(elideStorageLeaves, ElideStateLeaves: true, StorageTrieBucketSize: 16) { FullAddressStorageKeys = fullAddressStorageKeys };
+
+        Assert.That(FlatTrieLayoutConverter.CanConvert(from, to), Is.EqualTo(fullAddressStorageKeys));
+    }
+
+    [TestCase(-1, null)]
+    [TestCase(FlatTrieLayout.MaxStorageTrieBucketSize + 1, null)]
+    [TestCase(16, false)]
+    public void Invalid_bucket_size_is_refused(int bucketSize, bool? elide) =>
+        Assert.That(() => FlatTrieLayout.FromConfig(new FlatDbConfig { StorageTrieBucketSize = bucketSize, ElideTrieLeaves = elide }),
+            Throws.InstanceOf<Core.Exceptions.InvalidConfigurationException>());
+
     /// <summary>Elision needs the <see cref="FlatLayout.Flat"/> key layout; the default flags must not warn on any other.</summary>
     [TestCase(null, false)]
     [TestCase(true, true)]
@@ -265,6 +311,8 @@ public class FlatTrieLayoutTests
     [TestCase(new byte[] { 1, 3, 0 })]
     [TestCase(new byte[] { 2, 3, 0 })]
     [TestCase(new byte[] { 1, 3 })]
+    [TestCase(new byte[] { 1, 1, FlatTrieLayout.MaxStorageTrieBucketSize + 1 })]
+    [TestCase(new byte[] { 1, 3, 16 })]
     [TestCase(new byte[0])]
     public void Unknown_record_is_refused(byte[] record)
     {
@@ -296,10 +344,11 @@ public class FlatTrieLayoutTests
     }
 
     [Test]
-    public void Record_round_trips([Values] bool storageLeaves, [Values] bool stateLeaves, [Values] bool fullAddressStorageKeys)
+    public void Record_round_trips([Values] bool storageLeaves, [Values] bool stateLeaves, [Values] bool buckets, [Values] bool fullAddressStorageKeys)
     {
-        FlatTrieLayout layout = new(storageLeaves, stateLeaves) { FullAddressStorageKeys = fullAddressStorageKeys };
-        if (storageLeaves && !fullAddressStorageKeys)
+        // Buckets elide storage leaves.
+        FlatTrieLayout layout = new(storageLeaves || buckets, stateLeaves, buckets ? 16 : 0) { FullAddressStorageKeys = fullAddressStorageKeys };
+        if (layout.ElideStorageLeaves && !fullAddressStorageKeys)
             Assert.That(() => FlatTrieLayout.Decode(layout.Encode()), Throws.InstanceOf<Core.Exceptions.InvalidConfigurationException>());
         else
             Assert.That(FlatTrieLayout.Decode(layout.Encode()), Is.EqualTo(layout));
@@ -481,7 +530,7 @@ public class FlatTrieLayoutTests
         Assert.That(reader.LoadStateRlp(path, ReadFlags.None), accountInFlat ? Is.EqualTo(leaf) : Is.Null);
     }
 
-    private static FlatDbConfig Config(bool elide) => new() { Layout = FlatLayout.Flat, ElideTrieLeaves = elide };
+    private static FlatDbConfig Config(bool elide) => new() { Layout = FlatLayout.Flat, ElideTrieLeaves = elide, StorageTrieBucketSize = 0 };
 
     private static FlatTrieLayout Resolve(SnapshotableMemColumnsDb<FlatDbColumns> db, IFlatDbConfig config) =>
         FlatTrieLayout.Resolve(db, config, LimboLogs.Instance);

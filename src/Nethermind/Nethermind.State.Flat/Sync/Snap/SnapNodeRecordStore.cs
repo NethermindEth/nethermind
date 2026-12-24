@@ -27,7 +27,9 @@ namespace Nethermind.State.Flat.Sync.Snap;
 /// The proof's nodes are written to it first, from their RLP as received or re-encoded where the boundary walk trimmed them,
 /// so the bulk set starts from them.
 /// </remarks>
-internal sealed class SnapNodeRecordStore(IPersistence.IPersistenceReader reader, IPersistence.IWriteBatch writeBatch, Hash256? address, bool enableDoubleWriteCheck)
+/// <param name="bucketSlots">The most slots of a storage node the persisted layout rebuilds from flat storage instead of storing; 0 for none.</param>
+internal sealed class SnapNodeRecordStore(IPersistence.IPersistenceReader reader, IPersistence.IWriteBatch writeBatch, Hash256? address, bool enableDoubleWriteCheck,
+    int bucketSlots = 0)
     : INodeRecordStore, IDisposable
 {
     private const int MaxPooledPerCategory = 16;
@@ -285,6 +287,13 @@ internal sealed class SnapNodeRecordStore(IPersistence.IPersistenceReader reader
     /// <returns>Whether the node is persisted.</returns>
     private bool Persist(ulong pointer, in TreePath path, in ValueHash256 lowerBound, in ValueHash256 upperBound, bool skip)
     {
+        if (IsBucket(pointer, path, lowerBound, upperBound))
+        {
+            // The bucket is rebuilt from the flat slots under its path, so a stale slot the cleanup deletes there must go too.
+            CleanProofNodesOfBucket(pointer, path);
+            return true;
+        }
+
         _buffer!.TryLocate(pointer, out NodeRecord record);
         NodeRecordRef view = record.View;
         bool isBranch = view.Kind is NodeRecordKind.HashedBranch or NodeRecordKind.InlineBranch;
@@ -317,6 +326,57 @@ internal sealed class SnapNodeRecordStore(IPersistence.IPersistenceReader reader
 
         Write(path, view.Rlp);
         return true;
+    }
+
+    /// <summary>Whether the storage node at <paramref name="path"/> is one the layout rebuilds from flat storage, so neither it nor its subtree is written.</summary>
+    /// <remarks>
+    /// Its path lies within the range's bounds, so every slot under it is written to flat storage, by this range or by an earlier
+    /// one of the same run at the same root, and its subtree is complete in the buffer, so it holds an exact count of them.
+    /// A subtree reaching a child this range did not build, or a leaf flat cannot reproduce, is not counted; the node is
+    /// persisted on the usual terms.
+    /// </remarks>
+    private bool IsBucket(ulong pointer, in TreePath path, in ValueHash256 lowerBound, in ValueHash256 upperBound) =>
+        address is not null && bucketSlots > 0
+        && path.ToLowerBoundPath() >= lowerBound && path.ToUpperBoundPath() <= upperBound
+        && CountSlots(pointer, path, bucketSlots) <= bucketSlots;
+
+    /// <summary>Counts the slots under the record at <paramref name="pointer"/>, stopping past <paramref name="limit"/>.</summary>
+    /// <returns>The count, or more than <paramref name="limit"/> when the subtree has more slots, a child this range did not
+    /// build, or a leaf flat cannot reproduce.</returns>
+    private int CountSlots(ulong pointer, in TreePath path, int limit)
+    {
+        _buffer!.TryLocate(pointer, out NodeRecord record);
+        RecordChildren children = new(this);
+        return StorageTrieBuckets.CountSlots(record.View, path, limit, ref children);
+    }
+
+    /// <summary>Counts a child by hash from its record in the buffer; one the range did not build is not counted.</summary>
+    private readonly struct RecordChildren(SnapNodeRecordStore store) : StorageTrieBuckets.IHashedChildSlots
+    {
+        public int Count(in TreePath childPath, in ChildRef child, int limit) =>
+            child.Pointer != 0 ? store.CountSlots(child.Pointer, childPath, limit) : limit + 1;
+    }
+
+    /// <summary>Cleans each proof node to clean in the bucket at <paramref name="path"/>, as the commit does not walk a bucket.</summary>
+    private void CleanProofNodesOfBucket(ulong pointer, in TreePath path)
+    {
+        if (_cleanedProofPaths is null) return;
+
+        _buffer!.TryLocate(pointer, out NodeRecord record);
+        NodeRecordRef view = record.View;
+        if (view.Kind == NodeRecordKind.Leaf) return;
+        if (_cleanedProofPaths.Contains(path)) CleanProofNode(view, path, pointer);
+
+        bool isBranch = view.Kind is NodeRecordKind.HashedBranch or NodeRecordKind.InlineBranch;
+        Span<byte> key = stackalloc byte[BulkSetWorkingState.MaxKeyNibbles];
+        view.CopyKey(0, key);
+        TreePath keyEnd = path.Append(key[..view.KeyLength(0)]);
+        for (int mask = view.HashMask; mask != 0; mask &= mask - 1)
+        {
+            int index = BitOperations.TrailingZeroCount(mask);
+            ulong childPointer = view.Child(index).Pointer;
+            if (childPointer != 0) CleanProofNodesOfBucket(childPointer, isBranch ? keyEnd.Append(index) : keyEnd);
+        }
     }
 
     /// <summary>The paths of the proof's <paramref name="nodes"/>, the nodes the boundary cleanup may clean.</summary>

@@ -252,7 +252,7 @@ public static class BaseTriePersistence
         }
 
         [SkipLocalsInit]
-        private void DeleteStorageTrieNodeIfStored(in ValueHash256 address, in TreePath path)
+        internal void DeleteStorageTrieNodeIfStored(in ValueHash256 address, in TreePath path)
         {
             if (path.Length <= ShortenedPathThreshold)
             {

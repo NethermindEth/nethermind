@@ -184,6 +184,7 @@ public class CachedReaderPersistence : IPersistence, IAsyncDisposable
         public void SetStorage(Address addr, in UInt256 slot, in UInt256? value) => inner.SetStorage(addr, slot, value);
         public void SetStateTrieNode(in TreePath path, scoped ReadOnlySpan<byte> rlp) => inner.SetStateTrieNode(path, rlp);
         public void SetStorageTrieNode(in ValueHash256 address, in TreePath path, scoped ReadOnlySpan<byte> rlp) => inner.SetStorageTrieNode(address, path, rlp);
+        public void SetStorageTrieNode(in ValueHash256 address, in TreePath path, scoped ReadOnlySpan<byte> rlp, byte slotCode) => inner.SetStorageTrieNode(address, path, rlp, slotCode);
         /// <inheritdoc/>
         public void DeleteStateTrieNode(in TreePath path) => inner.DeleteStateTrieNode(path);
         /// <inheritdoc/>

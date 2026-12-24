@@ -17,17 +17,19 @@ namespace Nethermind.State.Flat.Sync.Snap;
 /// ISnapTree adapter for flat snap sync (storage).
 /// Owns reader (for IsPersisted) and writeBatch (for commits), disposing them on Dispose.
 /// </summary>
+/// <param name="bucketSlots">The most slots of a node the persisted layout rebuilds from flat storage instead of storing; 0 for none.</param>
 public class FlatSnapStorageTree(
     IPersistence.IPersistenceReader reader,
     IPersistence.IAtomicPersistenceBatch writeBatch,
     Hash256 addressHash,
     bool enableDoubleWriteCheck,
     bool enableNodeDoubleWriteCheck,
-    ILogManager logManager)
+    ILogManager logManager,
+    int bucketSlots = 0)
     : ISnapTree<PathWithStorageSlot>, SnapNodeRecordStore.IBoundaryCleanup, SnapBoundaryCleaner.IRangeDeleter
 {
     private readonly ILogger _logger = logManager.GetClassLogger<FlatSnapStorageTree>();
-    private readonly SnapNodeRecordStore _store = new(reader, writeBatch, addressHash, enableNodeDoubleWriteCheck);
+    private readonly SnapNodeRecordStore _store = new(reader, writeBatch, addressHash, enableNodeDoubleWriteCheck, bucketSlots);
     private bool _disposed;
     private IReadOnlyList<PathWithStorageSlot>? _pendingEntries;
     private (ValueHash256 Start, ValueHash256 End, bool Empty)? _cleanupRangeProbe;

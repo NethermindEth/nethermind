@@ -309,7 +309,7 @@ public sealed class SnapshotBundle : IDisposable
         GuardDispose();
 
         if (!_transientResource.WarmedNodeBuffer.TryGet(address, path, out NodeRecord record, out _))
-            return _readOnlySnapshotBundle.TryLoadPersistedRlp(address, path, hash, ReadFlags.None, action, arg);
+            return StorageTrieBuckets.LoadPersisted(_readOnlySnapshotBundle, address, path, hash, action, arg);
 
         action(record.Span, arg);
         return true;
@@ -425,7 +425,7 @@ public sealed class SnapshotBundle : IDisposable
         public INodeRecordWriteBatch StartWriteBatch(int alignedTotalLength) => _buffer.StartWriteBatch(alignedTotalLength);
 
         public bool TryLoad<TArg>(in TreePath path, in ValueHash256 hash, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct =>
-            _readOnly.TryLoadPersistedRlp(_address, path, hash, ReadFlags.None, action, arg);
+            StorageTrieBuckets.LoadPersisted(_readOnly, _address, path, hash, action, arg);
 
         public void Dispose()
         {

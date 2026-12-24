@@ -34,6 +34,9 @@ public readonly struct NodeRecord
 
     internal NodeRecordKind Kind => (NodeRecordKind)_buffer.Span[_offset];
 
+    /// <summary>The slot code of a storage node, <see cref="NodeRecordCodec.UnknownSlots"/> when not counted.</summary>
+    internal byte SlotCode => _buffer.Span[_offset + NodeRecordCodec.SlotCodeOffset];
+
     /// <summary>Keccak of the node's RLP.</summary>
     public ref readonly ValueHash256 Hash => ref MemoryMarshal.AsRef<ValueHash256>(_buffer.Span.Slice(_offset + NodeRecordCodec.HashOffset, ValueHash256.MemorySize));
 
