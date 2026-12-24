@@ -3,7 +3,6 @@
 
 using System;
 using Nethermind.Core;
-using Nethermind.Core.Specs;
 using Nethermind.Int256;
 using System.Numerics;
 using Microsoft.ClearScript;
@@ -70,15 +69,17 @@ namespace Nethermind.Blockchain.Tracing.GethStyle.Custom.JavaScript
             [NoScriptAccess]
             public Instruction Value { get; }
 
-            internal static Opcode Of(Instruction value) => All[(byte)value];
+            /// <summary>Whether the opcode is named as undefined because the traced fork has not enabled it.</summary>
+            /// <remarks>The JavaScript tracer worker gets this with the byte, so it names the opcode as the host does.</remarks>
+            internal bool IsUndefinedOnFork => ReferenceEquals(this, InactiveVouch);
 
-            /// <summary>Gets the opcode as Geth names it on the fork of <paramref name="spec"/>.</summary>
+            /// <summary>Gets the opcode as Geth names it on a fork that enables EIP-8565 or not.</summary>
             /// <remarks>
             /// Geth names the opcodes it knows on every fork, such as PUSH0 before Shanghai, but has no name for the draft
             /// EIP-8565 VOUCH, so its byte reads as undefined until a fork enables it.
             /// </remarks>
-            internal static Opcode Of(Instruction value, IReleaseSpec spec) =>
-                value == Instruction.VOUCH && !spec.IsEip8565Enabled ? InactiveVouch : All[(byte)value];
+            internal static Opcode Of(Instruction value, bool eip8565Enabled = false) =>
+                value == Instruction.VOUCH && !eip8565Enabled ? InactiveVouch : All[(byte)value];
 
             private static Opcode[] CreateAll()
             {

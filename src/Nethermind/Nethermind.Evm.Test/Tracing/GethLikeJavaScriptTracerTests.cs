@@ -44,6 +44,12 @@ using Nethermind.Blockchain.Tracing.GethStyle.Custom.JavaScript;
 
 public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
 {
+    /// <summary>Mainnet with EIP-8565 on at Bogota, so the draft VOUCH opcode can be traced.</summary>
+    private static readonly OverridableReleaseSpec BogotaWithVouch = new(Bogota.Instance) { IsEip8565Enabled = true };
+
+    protected override ISpecProvider SpecProvider { get; } = new OverridableSpecProvider(MainnetSpecProvider.Instance,
+        static spec => spec == Bogota.Instance ? BogotaWithVouch : spec);
+
     [Test]
     public void Tracer_engine_has_no_script_visible_lifecycle_methods()
     {
@@ -493,6 +499,30 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
             GetTracer(userTracer), Bytes.FromHexString(code), (blockNumber, timestamp));
         using GethLikeTxTrace trace = tracer.BuildResult().First();
         AssertResult(trace, new[] { $"step:{opcode}:0:", $"fault:{opcode}:0:invalid opcode: {opcode}" });
+    }
+
+    [Test]
+    public void Active_vouch_keeps_its_name_in_steps()
+    {
+        const string userTracer = """
+            {
+                events: [],
+                step: function(log) { this.events.push("step:" + log.op.toString()); },
+                fault: function(log) { this.events.push("fault:" + log.op.toString() + ":" + log.getError()); },
+                result: function() { return this.events; }
+            }
+            """;
+        using GethLikeBlockJavaScriptTracer tracer = new(TestState, SpecProvider.GetSpec(MainnetSpecProvider.BogotaActivation),
+            GethTraceOptions.Default with { Tracer = userTracer });
+        ExecuteBlock(tracer, Bytes.FromHexString("60016000a5"), MainnetSpecProvider.BogotaActivation);
+        using GethLikeTxTrace trace = tracer.BuildResult().First();
+
+        string[] events = JsonSerializer.Deserialize<string[]>(ResultJson(trace))!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(events, Does.Contain("step:VOUCH"));
+            Assert.That(events, Has.None.StartsWith("fault:"));
+        }
     }
 
     [Test]
@@ -1147,7 +1177,7 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
     [TestCase(Instruction.VOUCH, "VOUCH", true)]
     public void Log_opcode_to_string_uses_geth_names(Instruction instruction, string expected, bool eip8565 = false)
     {
-        Log.Opcode opcode = Log.Opcode.Of(instruction, new OverridableReleaseSpec(Cancun.Instance) { IsEip8565Enabled = eip8565 });
+        Log.Opcode opcode = Log.Opcode.Of(instruction, eip8565);
 
         Assert.That(opcode.toString(), Is.EqualTo(expected));
     }
