@@ -42,21 +42,8 @@ public class SpecNameParserTests
         }
     }
 
-    [Test]
-    public void Parse_maps_Heze_to_the_pq_registration_fork()
-    {
-        IReleaseSpec spec = SpecNameParser.Parse("Heze");
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(spec, Is.SameAs(Eip8483Prototype.Instance));
-            Assert.That(spec.IsEip8483Enabled, Is.True);
-            Assert.That(spec.IsEip8141Enabled, Is.False);
-            Assert.That(spec.IsEip7805Enabled, Is.False);
-        }
-    }
-
     [TestCase("NotAFork", "NotAFork")]
+    [TestCase("Heze", "Heze")]
     [TestCase("Merge+9999", "Paris+9999")]
     public void Parse_names_the_offending_fork_when_unmapped(string specName, string resolvedSpecName)
     {
