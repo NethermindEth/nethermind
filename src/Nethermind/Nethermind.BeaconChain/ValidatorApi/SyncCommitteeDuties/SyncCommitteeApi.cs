@@ -116,12 +116,14 @@ public sealed class SyncCommitteeApi(
     /// </remarks>
     public ValueTask<IReadOnlyList<SubmissionFailure>> SubmitSyncCommitteeMessages(IReadOnlyList<SyncCommitteeMessage> messages, CancellationToken cancellationToken)
     {
+        if (messages.Count > Presets.SyncCommitteeSize) throw ValidatorApiHead.InvalidRequest($"At most {Presets.SyncCommitteeSize} sync committee messages may be submitted at once.");
         foreach (SyncCommitteeMessage message in messages) apiHead.RefuseGloas(spec.GetEpoch(message.Slot));
         apiHead.RequireHeadState();
 
         List<SubmissionFailure> failures = [];
         for (int i = 0; i < messages.Count; i++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             SyncCommitteeCheck check = syncCommitteeValidator.CheckMessage(messages[i], subnet: null);
             if ((check.Refusal ?? Publish(messages[i], check.Subnets)) is { } refusal) failures.Add(new SubmissionFailure(i, refusal));
         }

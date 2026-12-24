@@ -132,6 +132,8 @@ public class SyncCommitteeApiTests
 
         // Seen on gossip first, which a local submission does not count against it.
         MessageValidity gossiped = await Deliver(node, GossipTopics.SyncCommitteeTopicNames[0], SyncCommitteeMessage.Encode(everySubnet));
+        BeaconNodeApiError? oversized = await Refusal(() => node.SyncCommittee.SubmitSyncCommitteeMessages([.. Enumerable.Repeat(submitted, Presets.SyncCommitteeSize + 1)], CancellationToken.None).AsTask());
+        await Assert.ThrowsAsync<OperationCanceledException>(() => node.SyncCommittee.SubmitSyncCommitteeMessages([submitted], new CancellationToken(canceled: true)).AsTask());
         IReadOnlyList<SubmissionFailure> failures = await node.SyncCommittee.SubmitSyncCommitteeMessages([everySubnet, submitted], CancellationToken.None);
         SyncCommitteeContribution first = await node.SyncCommittee.ProduceSyncCommitteeContribution(HeadSlot, 0, HeadRoot, CancellationToken.None);
         SyncCommitteeContribution second = await node.SyncCommittee.ProduceSyncCommitteeContribution(HeadSlot, 1, HeadRoot, CancellationToken.None);
@@ -150,6 +152,7 @@ public class SyncCommitteeApiTests
         Hash256 signingRoot = SyncCommitteeSigningRoot(state, HeadSlot, HeadRoot);
         using IDisposable scope = Assert.EnterMultipleScope();
         Assert.That(gossiped, Is.EqualTo(MessageValidity.Accepted));
+        Assert.That(oversized, Is.EqualTo(BeaconNodeApiError.InvalidRequest), "a batch larger than the committee is refused unchecked");
         Assert.That(failures.Select(static failure => failure.Index), Is.EqualTo(accepted ? Array.Empty<int>() : [1]));
         if (!accepted) Assert.That(failures[0].Message, Does.Contain(refusal));
         Assert.That(node.Published, Is.EqualTo(published));
