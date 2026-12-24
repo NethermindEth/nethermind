@@ -605,20 +605,14 @@ public sealed class KademliaAdapter(
         {
             if (!packetCodec.TryDecryptHandshake(in packet, challenge, knownRecord, out session, out message, out nodeRecord))
             {
+                // A challenge authorizes one handshake attempt; keeping it would let repeated invalid handshakes drain the handshake budget.
+                TryRemoveSentChallenge(challengeKey, sentChallenge);
                 if (Logger.IsTrace) Logger.Trace($"Unable to decrypt discv5 handshake packet from {endpoint:hide}.");
                 return;
             }
         }
 
-        bool consumed;
-        lock (_sentChallengesLock)
-        {
-            consumed = !IsExpired(sentChallenge)
-                && _sentChallenges.TryGet(challengeKey, out SentChallenge currentChallenge)
-                && ReferenceEquals(currentChallenge.Packet, sentChallenge.Packet)
-                && _sentChallenges.TryRemove(challengeKey, out _);
-        }
-        if (!consumed)
+        if (IsExpired(sentChallenge) || !TryRemoveSentChallenge(challengeKey, sentChallenge))
         {
             session.Dispose();
             message.Dispose();
@@ -1205,6 +1199,16 @@ public sealed class KademliaAdapter(
         lock (_sentChallengesLock)
         {
             _sentChallenges.Set(challengeKey, new SentChallenge(packet, ChallengeTimeProvider.GetTimestamp()));
+        }
+    }
+
+    private bool TryRemoveSentChallenge(ChallengeKey challengeKey, SentChallenge sentChallenge)
+    {
+        lock (_sentChallengesLock)
+        {
+            return _sentChallenges.TryGet(challengeKey, out SentChallenge currentChallenge)
+                && ReferenceEquals(currentChallenge.Packet, sentChallenge.Packet)
+                && _sentChallenges.TryRemove(challengeKey, out _);
         }
     }
 
