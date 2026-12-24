@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2025 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Collections.Concurrent;
 using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
@@ -90,6 +91,7 @@ public sealed class PersistedSnapshotLoader(
     private List<CatalogEntry> DiscardWipedTier()
     {
         int removed = _catalog.Clear();
+        if (removed != 0) _catalog.Sync();
         if (removed != 0 && _logger.IsWarn) _logger.Warn($"Discarding the {removed} persisted snapshots kept from before the flat DB was wiped for a state sync.");
         return [];
     }
@@ -98,9 +100,12 @@ public sealed class PersistedSnapshotLoader(
     {
         if (entries.Count == 0) return;
 
-        // Load the first snapshot sequentially and verify its format (the last byte). All snapshots in a
-        // directory share one format, so a mismatch here is a single clean throw that pre-empts the rest.
-        LoadSnapshot(entries[0], verifyFormat: true);
+        ConcurrentQueue<(CatalogEntry Entry, ArenaReservation Reservation)> reclaimed = [];
+
+        // Load sequentially up to the first snapshot still there. All snapshots in a directory share one
+        // format, so a mismatch here is a single clean throw that pre-empts the rest.
+        int first = 0;
+        while (first < entries.Count && !TryLoadSnapshot(entries[first++], reclaimed)) { }
 
         ProgressLogger? loadLog = null;
         Timer? heartbeat = null;
@@ -115,10 +120,10 @@ public sealed class PersistedSnapshotLoader(
 
         try
         {
-            ulong loaded = 1;
-            Parallel.For(1, entries.Count, i =>
+            ulong loaded = (ulong)first;
+            Parallel.For(first, entries.Count, i =>
             {
-                LoadSnapshot(entries[i]);
+                TryLoadSnapshot(entries[i], reclaimed);
                 if (loadLog is not null) loadLog.Update(Interlocked.Increment(ref loaded));
             });
             loadLog?.LogProgress();
@@ -127,6 +132,26 @@ public sealed class PersistedSnapshotLoader(
         {
             heartbeat?.Dispose();
         }
+
+        if (!reclaimed.IsEmpty) DropReclaimed(entries, reclaimed);
+    }
+
+    /// <summary>
+    /// Drops the rows whose snapshots were already reclaimed. A power loss can bring such a row back when its removal
+    /// was not synced before the space was freed.
+    /// </summary>
+    private void DropReclaimed(List<CatalogEntry> entries, ConcurrentQueue<(CatalogEntry Entry, ArenaReservation Reservation)> reclaimed)
+    {
+        HashSet<CatalogEntry> dropped = [];
+        foreach ((CatalogEntry entry, _) in reclaimed)
+        {
+            _catalog.Remove(entry.To, entry.Tier);
+            dropped.Add(entry);
+        }
+        _catalog.Sync();
+        foreach ((_, ArenaReservation reservation) in reclaimed) reservation.Dispose();
+        entries.RemoveAll(dropped.Contains);
+        if (_logger.IsWarn) _logger.Warn($"Dropped {dropped.Count} persisted-snapshot catalog entries whose data was already reclaimed.");
     }
 
     /// <summary>
@@ -134,14 +159,22 @@ public sealed class PersistedSnapshotLoader(
     /// which indexes it under the bucket's lock — so this is safe to run from the parallel load.
     /// No catalog write: the entry is already in the catalog (we are reading from it).
     /// </summary>
-    private void LoadSnapshot(CatalogEntry entry, bool verifyFormat = false)
+    /// <returns><c>false</c> when the snapshot was reclaimed; its open reservation is then added to <paramref name="reclaimed"/>.</returns>
+    private bool TryLoadSnapshot(CatalogEntry entry, ConcurrentQueue<(CatalogEntry Entry, ArenaReservation Reservation)> reclaimed)
     {
         ArenaReservation reservation = arena.Open(entry.Location);
 
-        // The last byte of the snapshot is its sorted-table format version; a mismatch means the whole
-        // directory predates the current on-disk format. Read it off the open reservation (a plain mmap
+        // The last byte of the snapshot is its sorted-table format version. No format has version 0, and a snapshot is
+        // fsynced before its row is written, so 0 means that the region was reclaimed. Any other mismatch means the
+        // whole directory predates the current on-disk format. Read it off the open reservation (a plain mmap
         // read — no lease change) before consuming the reservation below.
-        if (verifyFormat && !FormatMatches(reservation, out byte onDisk))
+        byte onDisk = ReadFormatVersion(reservation);
+        if (onDisk == 0)
+        {
+            reclaimed.Enqueue((entry, reservation));
+            return false;
+        }
+        if (onDisk != SortedTable.FormatVersion)
         {
             reservation.Dispose();
             throw new InvalidOperationException(
@@ -157,14 +190,14 @@ public sealed class PersistedSnapshotLoader(
         using PersistedSnapshot snapshot = new(entry.From, entry.To, reservation, blobs, entry.Tier, RefCountedBloomFilter.AlwaysTrue());
         reservation.Dispose();
         repository.AddPersistedSnapshot(snapshot, entry.Tier);
+        return true;
     }
 
-    private static bool FormatMatches(ArenaReservation reservation, out byte onDisk)
+    private static byte ReadFormatVersion(ArenaReservation reservation)
     {
         ArenaByteReader reader = reservation.CreateReader();
         Span<byte> versionByte = stackalloc byte[1];
-        onDisk = reader.TryRead(reservation.Size - 1, versionByte) ? versionByte[0] : (byte)0;
-        return onDisk == SortedTable.FormatVersion;
+        return reader.TryRead(reservation.Size - 1, versionByte) ? versionByte[0] : (byte)0;
     }
 
     /// <summary>
@@ -284,6 +317,7 @@ public sealed class PersistedSnapshotLoader(
             catch
             {
                 _catalog.Remove(snapshot.To, SnapshotTier.PersistedBase);
+                _catalog.Sync();
                 throw;
             }
 
