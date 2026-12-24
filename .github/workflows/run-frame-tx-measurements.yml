@@ -8,7 +8,7 @@ on:
           Suite to run, one per dispatch. cost: idle reject cost, unpaid burn, retry law, pool retention, shape guard, peer flood (~10 min).
           producer / import: block-building / block-import delay at fixed gas/s (~25 / ~25 min).
           import-tails: import with 60 s windows (~100 min, agree a slot first). honest: honest txs lost to the budget (~10 min).
-          storage: cold-SLOAD reject and block-building cost on a RocksDB state, for the arms in storage_arms (~20 min).
+          storage: cold-SLOAD reject and block-building cost on a RocksDB state, for the arms in storage_arms (~50 min for the default arms).
         required: true
         type: choice
         options:

@@ -154,7 +154,7 @@ public class FrameTxStorageProducerMeasurement
         SkipUnlessSingleCore();
 
         Prepare(arm, ceiling);
-        await BuildChain(Warmup + 3 * LadderRepeats + 2, PaddingSlots);
+        await BuildChain(Warmup + 3 * LadderRepeats + 2);
 
         // The ladder's first attempt is the one under test, so the JIT must already be warm when it runs.
         using (ProducerRig warmRig = RigOver(DistinctRanges(Warmup))) warmRig.RunFor(TimeSpanOfBuilds(Warmup));
@@ -272,7 +272,7 @@ public class FrameTxStorageProducerMeasurement
         for (int repeat = 1; repeat <= repeats; repeat++)
         {
             Prepare(arm, ceiling);
-            await BuildChain(3 * (Warmup + Samples) + Warmup + 2, PaddingSlots);
+            await BuildChain(3 * (Warmup + Samples) + Warmup + 2);
 
             keccak.Add(MeasureShape("keccak-wide", "fixed", dropPageCache: false, repeat).UsPerKgas);
             signature.Add(MeasureShape("signature-stuffed", "distinct", dropPageCache: false, repeat).UsPerKgas);
@@ -395,25 +395,14 @@ public class FrameTxStorageProducerMeasurement
         _nextRange = 1;
     }
 
-    /// <summary>
-    /// Slots seeded beyond the ones the samples read, so that the database outgrows RocksDB's block cache
-    /// and dropping the page cache can put a read on the device. Without it the whole fixture is a couple
-    /// of megabytes, every rung is served from memory, and <c>read_bytes</c> never moves.
-    /// </summary>
-    private const int PaddingSlots = 1_500_000;
-
-    private async Task BuildChain(int rangesNeeded, int paddingSlots = 0)
+    private async Task BuildChain(int rangesNeeded)
     {
         _dbDirectory = TempPath.GetTempDirectory();
         Directory.CreateDirectory(_dbDirectory.Path);
 
-        int slotsToSeed = Math.Max((rangesNeeded + 1) * _saltStride, paddingSlots);
         _chain = await ColdSloadStorageFixture.BuildChain(
-            _dbDirectory.Path, _ceiling, _arm, SloadAttacker, AttackerBalance, slotsToSeed,
+            _dbDirectory.Path, _ceiling, _arm, SloadAttacker, AttackerBalance, (rangesNeeded + 1) * _saltStride,
             [(KeccakAttacker, "keccak-wide"), (SignatureAttacker, "banned-opcode")]);
-
-        _chain.PersistState();
-        ColdSloadStorageFixture.AssertSeededSlotIsVisible(_chain, SloadAttacker, slotsToSeed);
     }
 
     private ProducerRig RigOver(IReadOnlyList<Transaction> txs) =>

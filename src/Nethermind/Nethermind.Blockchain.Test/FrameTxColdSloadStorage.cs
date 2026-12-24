@@ -272,10 +272,10 @@ internal static class StorageResidency
     }
 
     /// <summary>Bytes the database occupies on disk, which bounds how much of it the page cache can hold.</summary>
-    public static long BytesOnDisk(string directory)
+    public static long BytesOnDisk(string directory, string filePattern = "*")
     {
         long total = 0;
-        foreach (string file in Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories))
+        foreach (string file in Directory.EnumerateFiles(directory, filePattern, SearchOption.AllDirectories))
         {
             try
             {
@@ -503,13 +503,36 @@ internal sealed class ColdSloadTestBlockchain : BasicTestBlockchain
         DbProvider.CodeDb.Flush();
     }
 
+    /// <summary>
+    /// Waits until RocksDB has stopped rewriting the seeded files, which would otherwise share the pinned core
+    /// with the first timed row.
+    /// </summary>
+    /// <remarks>
+    /// Only the flat backend compacts after seeding. RocksDB queues that work when the last snapshot older than
+    /// the files is released, and <c>CachedReaderPersistence</c> holds one until its 5-second timer ticks, so the
+    /// size has to hold still for longer than that. For the same reason <see cref="IDbMeta.Compact"/> is no
+    /// substitute: it can return before the snapshot is released. Only table files count, because RocksDB keeps
+    /// appending statistics to its logs.
+    /// </remarks>
+    public async Task WaitForCompactions()
+    {
+        if (!_arm.UseFlatDb) return;
+
+        long size;
+        do
+        {
+            size = StorageResidency.BytesOnDisk(_dbPath, "*.sst");
+            await Task.Delay(TimeSpan.FromSeconds(6));
+        } while (StorageResidency.BytesOnDisk(_dbPath, "*.sst") != size);
+    }
+
     protected override ContainerBuilder ConfigureContainer(ContainerBuilder builder, IConfigProvider configProvider)
     {
         builder = base.ConfigureContainer(builder, configProvider)
             .AddSingleton<IDbFactory, RocksDbFactory>()
             .Intercept<IInitConfig>(initConfig => initConfig.BaseDbPath = _dbPath)
-            // TestEnvironmentModule holds every test chain's trie cache at 8 MB, far below the seeded state
-            // the all-warm rung is meant to keep resident, and the base call above is what registers it.
+            // TestEnvironmentModule holds every test chain's trie cache at 8 MB, which is no arm's
+            // size, and the base call above is what registers it.
             // Autofac applies decorators in registration order, so re-applying the sizes here is what makes
             // them the resolved ones; rows carry the resolved pair so a run cannot claim one and use another.
             .Intercept<IPruningConfig>(pruningConfig =>
@@ -636,12 +659,20 @@ internal static class ColdSloadStorageFixture
         }
     }
 
-    /// <summary>Builds a chain whose attacker account carries the prefix code and <paramref name="slotsToSeed"/>
-    /// scattered non-zero slots.</summary>
+    /// <summary>
+    /// Slots seeded even when the samples read fewer, so that the database outgrows the adversarial arm's block cache
+    /// and dropping the page cache can put a read on the device. Without it the whole fixture is a few
+    /// megabytes, and the cold rungs mostly read from memory, over a trie shallower than the one they claim to price.
+    /// </summary>
+    private const int PaddingSlots = 1_500_000;
+
+    /// <summary>Builds a chain whose attacker account carries the prefix code and at least
+    /// <paramref name="slotsNeeded"/> scattered non-zero slots, persisted to files RocksDB has finished compacting.</summary>
     public static async Task<ColdSloadTestBlockchain> BuildChain(
         string dbPath, ulong verifyGasCeiling, StorageArm arm, Address attacker, UInt256 attackerBalance,
-        int slotsToSeed, IReadOnlyList<(Address Address, string Shape)>? otherShapes = null)
+        int slotsNeeded, IReadOnlyList<(Address Address, string Shape)>? otherShapes = null)
     {
+        int slotsToSeed = Math.Max(slotsNeeded, PaddingSlots);
         byte[] attackCode = ColdSloadPrefix.Code();
 
         ColdSloadTestBlockchain chain = await ColdSloadTestBlockchain.CreateColdSload(dbPath, verifyGasCeiling, arm, builder =>
@@ -666,12 +697,24 @@ internal static class ColdSloadStorageFixture
                 }));
         });
 
-        // The pool refuses everything while the tree reports a zero best-suggested block.
-        await chain.AddBlock();
-        return chain;
+        try
+        {
+            // The pool refuses everything while the tree reports a zero best-suggested block.
+            await chain.AddBlock();
+
+            chain.PersistState();
+            AssertSeededSlotIsVisible(chain, attacker, slotsToSeed);
+            await chain.WaitForCompactions();
+            return chain;
+        }
+        catch
+        {
+            chain.Dispose();
+            throw;
+        }
     }
 
-    public static void AssertSeededSlotIsVisible(ColdSloadTestBlockchain chain, Address attacker, int slotsSeeded)
+    private static void AssertSeededSlotIsVisible(ColdSloadTestBlockchain chain, Address attacker, int slotsSeeded)
     {
         BlockHeader head = chain.BlockTree.Head!.Header;
         using IReadOnlyTxProcessorSource source = chain.ReadOnlyTxProcessingEnvFactory.Create();

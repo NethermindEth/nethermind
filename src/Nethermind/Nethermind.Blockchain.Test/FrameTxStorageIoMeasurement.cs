@@ -45,9 +45,9 @@ namespace Nethermind.Blockchain.Test;
 /// Every row also names the environment it ran in rather than the one it asked for: the resolved backend,
 /// cache sizes, pruning mode, file system and database size
 /// (<see cref="ColdSloadTestBlockchain.ResolvedConfigFields"/>), and the CPU set the process was allowed to run
-/// on. Each repeat seeds a fresh database of one pass's size, so repetition never changes what a rung reads.
+/// on. Each repeat seeds a fresh database of the same size, so repetition never changes what a rung reads.
 /// A run whose temp directory is <c>tmpfs</c> has no block device under it, so no rung can reach one whatever the
-/// caches do; a run whose trie cache is smaller than the seeded state has no warm rung.
+/// caches do.
 ///
 /// Results are appended as <c>RESULT key=value</c> lines to <c>FRAME_STORAGE_IO_OUT</c>, or
 /// <c>frame-tx-storage-io.txt</c> in the temp directory. The <c>case=frame_reject</c> rows carry the same
@@ -161,8 +161,7 @@ public class FrameTxStorageIoMeasurement
         string fileSystem = string.Empty;
         int observedSloads = 0;
 
-        // Each repeat seeds its own database of the size a single pass needs, so repetition does not grow the
-        // database a rung reads from.
+        // Each repeat seeds its own database, so repetition does not grow the database a rung reads from.
         for (int repeat = 1; repeat <= repeats; repeat++)
         {
             _nextSalt = 1;
@@ -338,16 +337,13 @@ public class FrameTxStorageIoMeasurement
         return tracer.Sloads;
     }
 
-    private async Task BuildChain(int slotsToSeed)
+    private async Task BuildChain(int slotsNeeded)
     {
         _dbDirectory = TempPath.GetTempDirectory();
         Directory.CreateDirectory(_dbDirectory.Path);
 
         _chain = await ColdSloadStorageFixture.BuildChain(
-            _dbDirectory.Path, _ceiling, _arm, Attacker, AttackerBalance, slotsToSeed);
-
-        _chain.PersistState();
-        ColdSloadStorageFixture.AssertSeededSlotIsVisible(_chain, Attacker, slotsToSeed);
+            _dbDirectory.Path, _ceiling, _arm, Attacker, AttackerBalance, slotsNeeded);
     }
 
     /// <summary>
