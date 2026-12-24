@@ -882,7 +882,7 @@ public partial class EngineModuleTests
     }
 
     [Test]
-    public async Task Forward_sync_follows_the_head_when_late_headers_of_another_branch_take_the_beacon_main_chain()
+    public async Task Forward_sync_follows_the_head_when_late_headers_of_another_branch_take_the_beacon_main_chain([Values] bool partlyDownloaded)
     {
         using MergeTestBlockchain chain = await CreateBlockchain();
         IEngineRpcModule rpc = chain.EngineRpcModule;
@@ -894,13 +894,21 @@ public partial class EngineModuleTests
         await SyncHeadersTo(followed, 1);
         foreach (ExecutionPayload payload in followed[2..]) await rpc.engine_newPayloadV1(payload);
 
+        if (partlyDownloaded)
+        {
+            AddBlockResult result = await chain.BlockTree.SuggestBlockAsync(followed[0].TryGetBlock().Data!, BlockTreeSuggestOptions.FillBeaconBlock);
+            Assert.That(result, Is.EqualTo(AddBlockResult.Added));
+        }
+
         await rpc.engine_newPayloadV1(other[^1]);
         await SetHead(other[^1]);
         await SetHead(followed[^1]);
         InsertHeadersBelow(other, 2);
 
+        // Forward sync starts from the last downloaded block of the followed branch.
+        IEnumerable<Hash256> expected = followed.Select(static p => p.BlockHash).Prepend(startingHead);
         BlockHeader[]? headers = new ChainLevelHelper(chain.BlockTree, chain.BeaconPivot!, new SyncConfig(), chain.LogManager).GetNextHeaders(10);
-        Assert.That(headers?.Select(static h => h.Hash), Is.EqualTo(followed.Select(static p => p.BlockHash).Prepend(startingHead)));
+        Assert.That(headers?.Select(static h => h.Hash), Is.EqualTo(partlyDownloaded ? expected.Skip(1) : expected));
 
         async Task SyncHeadersTo(ExecutionPayload[] branch, int index)
         {

@@ -164,8 +164,8 @@ public class ChainLevelHelper(
     }
 
     /// <summary>
-    /// Marks the ancestors of <paramref name="header"/> as the beacon main chain, down to the one in <paramref name="headers"/>,
-    /// and removes the headers of the other branch from <paramref name="headers"/>.
+    /// Marks the ancestors of <paramref name="header"/> as the beacon main chain, down to the one in <paramref name="headers"/>
+    /// or to the last downloaded one, and leaves in <paramref name="headers"/> only headers of that chain.
     /// </summary>
     /// <remarks>
     /// Headers of a branch that is no longer followed can still arrive and mark their levels after a reorg. No later forkchoice
@@ -183,16 +183,24 @@ public class ChainLevelHelper(
             Hash256 parentHash = current.ParentHash!;
             if (headers[parentIndex].Hash == parentHash)
             {
-                branch.Reverse();
-                _blockTree.UpdateBeaconMainChain(branch, branch[^1].BlockNumber);
                 CollectionsMarshal.SetCount(headers, parentIndex + 1);
-                if (_logger.IsDebug) _logger.Debug($"Restored {branch.Count} beacon main chain blocks below {header.ToString(BlockHeader.Format.FullHashAndNumber)}");
+                RestoreBranch();
                 return true;
             }
 
             ulong parentNumber = current.Number - 1;
             BlockInfo? parentInfo = _blockTree.GetInfo(parentNumber, parentHash).Info;
-            if (parentInfo is not { IsBeaconInfo: true }) return false;
+            if (parentInfo is null) return false;
+            if (!parentInfo.IsBeaconInfo)
+            {
+                // A downloaded block is no longer a beacon block, and forward sync continues from it.
+                if (_blockTree.FindHeader(parentHash, BlockTreeLookupOptions.None, parentNumber) is not { } downloaded) return false;
+                headers.Clear();
+                headers.Add(downloaded);
+                RestoreBranch();
+                return true;
+            }
+
             parentInfo.BlockNumber = parentNumber;
             branch.Add(parentInfo);
 
@@ -201,6 +209,14 @@ public class ChainLevelHelper(
         }
 
         return false;
+
+        void RestoreBranch()
+        {
+            if (branch.Count == 0) return;
+            branch.Reverse();
+            _blockTree.UpdateBeaconMainChain(branch, branch[^1].BlockNumber);
+            if (_logger.IsDebug) _logger.Debug($"Restored {branch.Count} beacon main chain blocks below {header.ToString(BlockHeader.Format.FullHashAndNumber)}");
+        }
     }
 
     /// <summary>
