@@ -203,6 +203,7 @@ jobs:
           {
             echo "eip8141_max_verify_gas=${compiled_verify_floor} (stock, unpatched)"
             echo "measurement_headroom=per-case TxPoolConfig.FrameTxMaxVerifyGas"
+            echo "concurrent_gc=$([[ "${SUITE}" == "cost" ]] && echo on || echo off)"
           } >> "${OUTPUT_DIR}/PROVENANCE.txt"
 
           {
@@ -240,7 +241,9 @@ jobs:
               --no-ansi --output Detailed -- --filter "${filter}"
             )
             if [[ "${pin}" == "pin" ]]; then
-              cmd=(taskset -c 0 "${cmd[@]}")
+              # A concurrent gen2 marks the harness's own transactions while sharing the pinned core with the victim, which
+              # can double a window's p99. Blocking, it costs one pass and leaves the p99 alone.
+              cmd=(env DOTNET_gcConcurrent=0 taskset -c 0 "${cmd[@]}")
             fi
 
             "${cmd[@]}" 2>&1 | tee "${OUTPUT_DIR}/${label}.log" || rc=$?
