@@ -29,6 +29,7 @@ jobs:
           - EngineApiProxy/EngineApiProxy.slnx
           - EraManifest/EraManifest.slnx
           - Evm/Evm.slnx
+          - GuestProfile/GuestProfile.slnx
           - HiveCompare/HiveCompare.slnx
           - JitAsm/JitAsm.slnx
           - Kute/Kute.slnx
