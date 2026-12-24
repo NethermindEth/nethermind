@@ -882,6 +882,45 @@ public partial class EngineModuleTests
     }
 
     [Test]
+    public async Task Forward_sync_follows_the_head_when_late_headers_of_another_branch_take_the_beacon_main_chain()
+    {
+        using MergeTestBlockchain chain = await CreateBlockchain();
+        IEngineRpcModule rpc = chain.EngineRpcModule;
+        Hash256 startingHead = chain.BlockTree.HeadHash!;
+        ExecutionPayload start = ExecutionPayload.Create(chain.BlockTree.Head!);
+        ExecutionPayload[] followed = await CreateBlockRequestBranch(chain, start, Address.Zero, 5);
+        ExecutionPayload[] other = await CreateBlockRequestBranch(chain, start, TestItem.AddressD, 3);
+
+        await SyncHeadersTo(followed, 1);
+        foreach (ExecutionPayload payload in followed[2..]) await rpc.engine_newPayloadV1(payload);
+
+        await rpc.engine_newPayloadV1(other[^1]);
+        await SetHead(other[^1]);
+        await SetHead(followed[^1]);
+        InsertHeadersBelow(other, 2);
+
+        BlockHeader[]? headers = new ChainLevelHelper(chain.BlockTree, chain.BeaconPivot!, new SyncConfig(), chain.LogManager).GetNextHeaders(10);
+        Assert.That(headers?.Select(static h => h.Hash), Is.EqualTo(followed.Select(static p => p.BlockHash).Prepend(startingHead)));
+
+        async Task SyncHeadersTo(ExecutionPayload[] branch, int index)
+        {
+            await rpc.engine_newPayloadV1(branch[index]);
+            await SetHead(branch[index]);
+            InsertHeadersBelow(branch, index);
+        }
+
+        Task SetHead(ExecutionPayload head) => rpc.engine_forkchoiceUpdatedV1(new ForkchoiceStateV1(head.BlockHash, startingHead, startingHead));
+
+        void InsertHeadersBelow(ExecutionPayload[] branch, int index)
+        {
+            while (--index >= 0)
+            {
+                chain.BlockTree.Insert(branch[index].TryGetBlock().Data!.Header, BlockTreeInsertHeaderOptions.BeaconHeaderInsert | BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
+            }
+        }
+    }
+
+    [Test]
     public async Task Blocks_from_cache_inserted_when_fast_headers_sync_finish_before_newPayloadV1_request()
     {
         using MergeTestBlockchain chain = await CreateBlockchain();
