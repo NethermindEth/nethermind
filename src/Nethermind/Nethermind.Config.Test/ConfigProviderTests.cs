@@ -236,6 +236,20 @@ namespace Nethermind.Config.Test
                 .And.Property(nameof(Exception.StackTrace)).Contains($"{nameof(BlocksConfig)}.set_{nameof(BlocksConfig.ExtraData)}"));
         }
 
+        [TestCase("true", null, DiagnosticMode.MemDb)]
+        [TestCase("false", null, DiagnosticMode.None)]
+        [TestCase("false", "MemDb", DiagnosticMode.None)]
+        [TestCase("false", "RpcDb", DiagnosticMode.RpcDb)]
+        public void UseMemDb_turns_the_in_memory_database_on_or_off(string useMemDb, string? diagnosticMode, DiagnosticMode expected)
+        {
+            Dictionary<string, string> args = new() { ["Init.UseMemDb"] = useMemDb };
+            if (diagnosticMode is not null) args["Init.DiagnosticMode"] = diagnosticMode;
+            ConfigProvider provider = new();
+            provider.AddSource(new ArgsConfigSource(args));
+
+            Assert.That(provider.GetConfig<IInitConfig>().DiagnosticMode, Is.EqualTo(expected));
+        }
+
         [Test]
         public void Setter_error_without_an_exit_code_is_wrapped_with_the_item_name()
         {
