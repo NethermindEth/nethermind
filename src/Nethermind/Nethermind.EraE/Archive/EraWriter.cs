@@ -141,9 +141,11 @@ public sealed class EraWriter : IDisposable
 
         AddEncodedPayloads(block, encodedBody, receipts, rlpBehaviors, spec.IsEip658Enabled);
 
-        if (isPostMerge && _beaconRootsProvider is not null && _slotTime is not null)
+        ulong timestampMs = block.Header.Timestamp * MillisecondsPerSecond;
+        // The genesis block of a chain that starts after the merge, such as Hoodi, can be older than the beacon chain and then has no slot.
+        if (isPostMerge && _beaconRootsProvider is not null && _slotTime is not null && timestampMs >= _slotTime.GenesisTimestampMs)
         {
-            long slot = (long)_slotTime.GetSlot(block.Header.Timestamp * MillisecondsPerSecond);
+            long slot = (long)_slotTime.GetSlot(timestampMs);
             (ValueHash256 BeaconBlockRoot, ValueHash256 StateRoot)? roots =
                 await _beaconRootsProvider.GetBeaconRoots(slot, cancellation);
             _blocksRootContext!.ProcessBlock(block, preMergeTotalDifficulty, roots?.BeaconBlockRoot, roots?.StateRoot);
