@@ -416,6 +416,23 @@ public partial class BlockDownloaderTests
     }
 
     [Test]
+    public async Task Marks_an_invalid_block_when_the_feed_falls_asleep_after_its_access_list_is_withheld()
+    {
+        await using IContainer container = CreateNodeWithStateAhead(out Hash256[] hashes, (InvalidBlock, TestItem.KeccakA));
+        BlockDownloader downloader = container.Resolve<Context>().ForwardSyncFeedComponent.BlockDownloader;
+        PeerInfo peer = CreateBlockAccessListsPeer(1);
+
+        await ServeBodies(downloader, peer, InvalidBlock);
+        BlocksRequest request = (await downloader.PrepareRequest(CancellationToken.None))!;
+        request.BlockAccessLists = BuildBlockAccessLists((byte[]?)null);
+        downloader.HandleResponse(request, peer);
+        downloader.PruneDownloadBuffer();
+        (await downloader.PrepareRequest(CancellationToken.None))?.Dispose();
+
+        Assert.That(container.Resolve<IInvalidChainTracker>().IsOnKnownInvalidChain(hashes[0], out _), Is.True);
+    }
+
+    [Test]
     public async Task Marks_an_invalid_block_whose_receipts_are_not_served()
     {
         byte[] accessList = BlockAccessListEncodings.Canonical;
