@@ -19,6 +19,8 @@ public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logMan
     private readonly PrefetchSampling _prefetchSampling = new();
     private readonly bool _fullAddressStorageKey = trieLayout?.FullAddressStorageKeys ?? false;
 
+    private bool ElidesNodes => trieLayout is not null && trieLayout != FlatTrieLayout.Full;
+
     public void Flush()
     {
         trieNodeLog.Drain();
@@ -74,29 +76,40 @@ public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logMan
         }
     }
 
-    public IPersistence.IWriteBatch CreateWriteBatch(in StateId from, in StateId to, WriteFlags flags)
+    public IPersistence.IWriteBatch CreateWriteBatch(in StateId from, in StateId to, WriteFlags flags) => CreateWriteBatch(from, to, flags, atomic: false);
+
+    private void MarkLayoutCommitted() => Volatile.Write(ref _layoutPersisted, 1);
+
+    /// <inheritdoc/>
+    public IPersistence.IAtomicPersistenceBatch CreateAtomicWriteBatch(in StateId from, in StateId to, WriteFlags flags = WriteFlags.None) =>
+        (IPersistence.IAtomicPersistenceBatch)CreateWriteBatch(from, to, flags, atomic: true);
+
+    private IPersistence.IWriteBatch CreateWriteBatch(in StateId from, in StateId to, WriteFlags flags, bool atomic)
     {
         // Sync and import batches scan the trie columns for range deletes, so the log is merged into RocksDB before
         // the snapshot they scan is taken, and they bypass it.
-        bool bypass = from == StateId.Sync || to == StateId.Sync || flags.HasFlag(WriteFlags.DisableWAL);
+        bool bypass = atomic || from == StateId.Sync || to == StateId.Sync || flags.HasFlag(WriteFlags.DisableWAL);
         if (bypass) trieNodeLog.Drain();
 
-        IColumnDbSnapshot<FlatDbColumns> dbSnap = db.CreateSnapshot();
-        StateId currentState = BasePersistence.ReadCurrentState(dbSnap.GetColumn(FlatDbColumns.Metadata));
+        IColumnDbSnapshot<FlatDbColumns> dbSnap = BasePersistence.CreateWriteSnapshot(db, from, to);
         // During a migration a moved leaf may not be in flat yet, so it is stored as it is; reads use a stored leaf as it is.
         FlatTrieLayout? activeLayout = trieLayout != FlatTrieLayout.Full && trieLayout is not null &&
             BasePersistence.ReadMigrationCursor(dbSnap.GetColumn(FlatDbColumns.Metadata)) is null ? trieLayout : null;
-        if (from != StateId.Sync && to != StateId.Sync && currentState != from)
+        IColumnsWriteBatch<FlatDbColumns> batch;
+        try
+        {
+            batch = atomic ? db.StartAtomicWriteBatch() : db.StartWriteBatch();
+        }
+        catch
         {
             dbSnap.Dispose();
-            throw new InvalidOperationException($"Attempted to apply snapshot on top of wrong state. Snapshot from: {from}, Db state: {currentState}");
+            throw;
         }
 
-        IColumnsWriteBatch<FlatDbColumns> batch = db.StartWriteBatch();
         ITrieNodeLog.IWriteBatch logBatch;
         try
         {
-            logBatch = trieNodeLog.StartWriteBatch(batch, bypass);
+            logBatch = atomic ? NullTrieNodeLog.Instance : trieNodeLog.StartWriteBatch(batch, bypass);
         }
         catch
         {
@@ -107,34 +120,33 @@ public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logMan
         }
 
         SnapSstIngestion? ingestion = from == StateId.Sync && to == StateId.Sync && snapSstIngestion.IsActive ? snapSstIngestion : null;
-        IWriteBatch accountBatch = ingestion?.WriterOf(FlatDbColumns.Account) ?? _adjuster.Wrap(batch, FlatDbColumns.Account, flags);
-        IWriteBatch storageBatch = ingestion?.WriterOf(FlatDbColumns.Storage) ?? _adjuster.Wrap(batch, FlatDbColumns.Storage, flags);
-        IWriteBatch stateTopNodesBatch = logBatch.Wrap(FlatDbColumns.StateTopNodes, _adjuster.Wrap(batch, FlatDbColumns.StateTopNodes, flags));
-        IWriteBatch stateNodesBatch = ingestion?.WriterOf(FlatDbColumns.StateNodes) ?? logBatch.Wrap(FlatDbColumns.StateNodes, _adjuster.Wrap(batch, FlatDbColumns.StateNodes, flags));
-        IWriteBatch storageNodesBatch = ingestion?.WriterOf(FlatDbColumns.StorageNodes) ?? logBatch.Wrap(FlatDbColumns.StorageNodes, _adjuster.Wrap(batch, FlatDbColumns.StorageNodes, flags));
-        IWriteBatch fallbackNodesBatch = logBatch.Wrap(FlatDbColumns.FallbackNodes, _adjuster.Wrap(batch, FlatDbColumns.FallbackNodes, flags));
+        try
+        {
+            IWriteBatch accountBatch = ingestion?.WriterOf(FlatDbColumns.Account) ?? _adjuster.Wrap(batch, FlatDbColumns.Account, flags);
+            IWriteBatch storageBatch = ingestion?.WriterOf(FlatDbColumns.Storage) ?? _adjuster.Wrap(batch, FlatDbColumns.Storage, flags);
+            IWriteBatch stateTopNodesBatch = logBatch.Wrap(FlatDbColumns.StateTopNodes, _adjuster.Wrap(batch, FlatDbColumns.StateTopNodes, flags));
+            IWriteBatch stateNodesBatch = ingestion?.WriterOf(FlatDbColumns.StateNodes) ?? logBatch.Wrap(FlatDbColumns.StateNodes, _adjuster.Wrap(batch, FlatDbColumns.StateNodes, flags));
+            IWriteBatch storageNodesBatch = ingestion?.WriterOf(FlatDbColumns.StorageNodes) ?? logBatch.Wrap(FlatDbColumns.StorageNodes, _adjuster.Wrap(batch, FlatDbColumns.StorageNodes, flags));
+            IWriteBatch fallbackNodesBatch = logBatch.Wrap(FlatDbColumns.FallbackNodes, _adjuster.Wrap(batch, FlatDbColumns.FallbackNodes, flags));
 
-        BaseTriePersistence.WriteBatch trieWriteBatch = new(
-            (ISortedKeyValueStore)dbSnap.GetColumn(FlatDbColumns.StateTopNodes),
-            ingestion?.ReadsOf(FlatDbColumns.StateNodes, forWriteBatch: true) ?? (ISortedKeyValueStore)dbSnap.GetColumn(FlatDbColumns.StateNodes),
-            ingestion?.ReadsOf(FlatDbColumns.StorageNodes, forWriteBatch: true) ?? (ISortedKeyValueStore)dbSnap.GetColumn(FlatDbColumns.StorageNodes),
-            (ISortedKeyValueStore)dbSnap.GetColumn(FlatDbColumns.FallbackNodes),
-            stateTopNodesBatch,
-            stateNodesBatch,
-            storageNodesBatch,
-            fallbackNodesBatch,
-            flags,
-            activeLayout?.ElideStorageLeaves == true,
-            activeLayout?.ElideStateLeaves == true,
-            nodesOutsideSnapshot: from == StateId.Sync || to == StateId.Sync || trieNodeLog is not NullTrieNodeLog);
+            BaseTriePersistence.WriteBatch trieWriteBatch = new(
+                (ISortedKeyValueStore)dbSnap.GetColumn(FlatDbColumns.StateTopNodes),
+                ingestion?.ReadsOf(FlatDbColumns.StateNodes, forWriteBatch: true) ?? (ISortedKeyValueStore)dbSnap.GetColumn(FlatDbColumns.StateNodes),
+                ingestion?.ReadsOf(FlatDbColumns.StorageNodes, forWriteBatch: true) ?? (ISortedKeyValueStore)dbSnap.GetColumn(FlatDbColumns.StorageNodes),
+                (ISortedKeyValueStore)dbSnap.GetColumn(FlatDbColumns.FallbackNodes),
+                stateTopNodesBatch,
+                stateNodesBatch,
+                storageNodesBatch,
+                fallbackNodesBatch,
+                flags,
+                activeLayout?.ElideStorageLeaves == true,
+                activeLayout?.ElideStateLeaves == true,
+                nodesOutsideSnapshot: from == StateId.Sync || to == StateId.Sync || trieNodeLog is not NullTrieNodeLog);
 
-        StateId fromCopy = from;
-        StateId toCopy = to;
+            StateId fromCopy = from;
+            StateId toCopy = to;
 
-        // Read by the disposer below, which runs only after the assignment.
-        BasePersistence.WriteBatch<BasePersistence.ToHashedWriteBatch<BaseFlatPersistence.WriteBatch>, BaseTriePersistence.WriteBatch> writeBatch = null!;
-        writeBatch = new(
-            new BasePersistence.ToHashedWriteBatch<BaseFlatPersistence.WriteBatch>(
+            BasePersistence.ToHashedWriteBatch<BaseFlatPersistence.WriteBatch> flatWriteBatch = new(
                 new BaseFlatPersistence.WriteBatch(
                     ingestion?.ReadsOf(FlatDbColumns.Account, forWriteBatch: true) ?? (ISortedKeyValueStore)dbSnap.GetColumn(FlatDbColumns.Account),
                     ingestion?.ReadsOf(FlatDbColumns.Storage, forWriteBatch: true) ?? (ISortedKeyValueStore)dbSnap.GetColumn(FlatDbColumns.Storage),
@@ -144,51 +156,77 @@ public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logMan
                     rlpWrapSlots: _rlpWrapSlots,
                     fullAddressStorageKey: _fullAddressStorageKey
                 )
-            ),
-            trieWriteBatch,
-            batch.GetColumnBatch(FlatDbColumns.Metadata),
-            new Reactive.AnonymousDisposable(() =>
+            );
+            IWriteOnlyKeyValueStore metadata = batch.GetColumnBatch(FlatDbColumns.Metadata);
+            if (atomic)
             {
-                // The log is made durable and its version put into this batch's metadata before RocksDB commits, and
-                // confirmed to the log only once RocksDB has committed and flushed its WAL.
-                bool batchWritten = false;
-                try
-                {
-                    // Before anything is committed or recorded: the finally clears the RocksDB batch, and the log batch,
-                    // disposed without a commit, truncates what it appended.
-                    if (writeBatch.IsAborted) return;
+                AtomicPersistenceBatch transaction = new((IAtomicColumnsWriteBatch<FlatDbColumns>)batch, dbSnap, from, to, FlatLayout.Flat, ElidesNodes, _rlpWrapSlots && Volatile.Read(ref _layoutPersisted) == 0, MarkLayoutCommitted, db, flags, _adjuster, logManager.GetClassLogger<RocksDbPersistence>());
+                return new BasePersistence.AtomicWriteBatch<BasePersistence.ToHashedWriteBatch<BaseFlatPersistence.WriteBatch>, BaseTriePersistence.WriteBatch>(flatWriteBatch, trieWriteBatch, metadata, transaction);
+            }
 
-                    logBatch.Commit();
-                    if (fromCopy != StateId.Sync && toCopy != StateId.Sync)
-                        BasePersistence.SetCurrentState(batch.GetColumnBatch(FlatDbColumns.Metadata), toCopy);
-                    if (_rlpWrapSlots)
-                        BasePersistence.RecordLayoutOnFirstBatch(batch.GetColumnBatch(FlatDbColumns.Metadata), ref _layoutPersisted, FlatLayout.Flat, trieLayout is not null && trieLayout != FlatTrieLayout.Full);
-                    batchWritten = true;
-                    batch.Dispose();
-                    if (!flags.HasFlag(WriteFlags.DisableWAL))
-                    {
-                        // A log-backed batch needs the sync to throw, so a version RocksDB did not make durable is never confirmed;
-                        // without the log the WAL flush keeps its previous error handling.
-                        if (bypass || trieNodeLog is NullTrieNodeLog) db.Flush(onlyWal: true);
-                        else db.SyncWal();
-                    }
-                    logBatch.Confirm();
-                }
-                finally
+            // Read by the disposer below, which runs only after the assignment.
+            BasePersistence.WriteBatch<BasePersistence.ToHashedWriteBatch<BaseFlatPersistence.WriteBatch>, BaseTriePersistence.WriteBatch> writeBatch = null!;
+            writeBatch = new(
+                flatWriteBatch,
+                trieWriteBatch,
+                metadata,
+                new Reactive.AnonymousDisposable(() =>
                 {
-                    if (!batchWritten)
+                    // The log is made durable and its version put into this batch's metadata before RocksDB commits, and
+                    // confirmed to the log only once RocksDB has committed and flushed its WAL.
+                    bool batchWritten = false;
+                    try
                     {
-                        // Aborted, or the log side failed, so nothing of this batch may reach RocksDB.
-                        batch.Clear();
+                        // Before anything is committed or recorded: the finally clears the RocksDB batch, and the log batch,
+                        // disposed without a commit, truncates what it appended.
+                        if (writeBatch.IsAborted) return;
+
+                        logBatch.Commit();
+                        if (fromCopy != StateId.Sync && toCopy != StateId.Sync)
+                            BasePersistence.SetCurrentState(batch.GetColumnBatch(FlatDbColumns.Metadata), toCopy);
+                        if (_rlpWrapSlots)
+                            BasePersistence.RecordLayoutOnFirstBatch(batch.GetColumnBatch(FlatDbColumns.Metadata), ref _layoutPersisted, FlatLayout.Flat, ElidesNodes);
+                        batchWritten = true;
                         batch.Dispose();
+                        if (!flags.HasFlag(WriteFlags.DisableWAL))
+                        {
+                            // A log-backed batch needs the sync to throw, so a version RocksDB did not make durable is never confirmed;
+                            // without the log the WAL flush keeps its previous error handling.
+                            if (bypass || trieNodeLog is NullTrieNodeLog) db.Flush(onlyWal: true);
+                            else db.SyncWal();
+                        }
+                        logBatch.Confirm();
                     }
-                    dbSnap.Dispose();
-                    _adjuster.OnBatchDisposed();
-                    logBatch.Dispose();
-                }
-            })
-        );
-        return writeBatch;
+                    finally
+                    {
+                        if (!batchWritten)
+                        {
+                            // Aborted, or the log side failed, so nothing of this batch may reach RocksDB.
+                            batch.Clear();
+                            batch.Dispose();
+                        }
+                        dbSnap.Dispose();
+                        _adjuster.OnBatchDisposed();
+                        logBatch.Dispose();
+                    }
+                })
+            );
+            return writeBatch;
+        }
+        catch
+        {
+            try
+            {
+                batch.Clear();
+                batch.Dispose();
+            }
+            finally
+            {
+                logBatch.Dispose();
+                dbSnap.Dispose();
+            }
+            throw;
+        }
     }
 
 }

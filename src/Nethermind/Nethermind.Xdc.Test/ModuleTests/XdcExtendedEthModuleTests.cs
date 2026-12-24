@@ -37,6 +37,13 @@ public class XdcExtendedEthModuleTests
     }
 
     [Test]
+    public async Task eth_blobBaseFee_returns_zero()
+    {
+        string json = await RpcTest.TestSerializedRequest<IXdcExtendedEthRpcModule>(CreateModule(), "eth_blobBaseFee");
+        Assert.That(json, Is.EqualTo("""{"jsonrpc":"2.0","result":"0x0","id":67}"""));
+    }
+
+    [Test]
     public async Task eth_getRewardByHash_returns_stored_epoch_rewards()
     {
         IRewardsStore rewardsStore = Substitute.For<IRewardsStore>();

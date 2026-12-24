@@ -37,8 +37,8 @@ public class SnapStorageRangesBenchmark
     private const int AccountCount = 512;
     private const int SlotsPerAccount = 4;
 
-    private SnapshotableMemColumnsDb<FlatDbColumns> _columnsDb;
-    private INodeRecordBuffer _nodeRecordBuffer;
+    private SnapshotableMemColumnsDb<FlatDbColumns> _columnsDb = null!;
+    private INodeRecordBuffer _nodeRecordBuffer = null!;
     private ISnapStateServer _server = null!;
     private Hash256 _rootHash = null!;
     private PathWithAccount[] _accounts = null!;
@@ -97,7 +97,7 @@ public class SnapStorageRangesBenchmark
     [Benchmark]
     public int StorageRangesFromStart()
     {
-        (IOwnedReadOnlyList<IOwnedReadOnlyList<PathWithStorageSlot>> slots, IByteArrayList proofs) =
+        (IOwnedReadOnlyList<IOwnedReadOnlyList<PathWithStorageSlot>> slots, IByteArrayList? proofs) =
             _server.GetStorageRanges(_rootHash, _accounts, null, null, ISnapStateServer.HardResponseByteLimit, CancellationToken.None);
         int count = slots.Count;
         slots.Dispose();

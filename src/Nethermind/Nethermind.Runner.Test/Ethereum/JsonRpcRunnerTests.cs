@@ -409,8 +409,8 @@ public class JsonRpcRunnerTests
             $"http://{host}:{publicPort}/hold",
             HttpCompletionOption.ResponseHeadersRead,
             deadline.Token);
-        Task disposeTask = null;
-        HttpResponseMessage publicResponse = null;
+        Task? disposeTask = null;
+        HttpResponseMessage? publicResponse = null;
         try
         {
             await requestStarted.Task.WaitAsync(deadline.Token);
@@ -455,10 +455,10 @@ public class JsonRpcRunnerTests
             [configurer],
             disposalTimeProvider: timeProvider,
             logManager: new OneLoggerLogManager(new(warningLogger)));
-        Task firstDispose = null;
-        Task secondDispose = null;
-        GatedHostedService hostedService = null;
-        ScopeProbe scope = null;
+        Task? firstDispose = null;
+        Task? secondDispose = null;
+        GatedHostedService? hostedService = null;
+        ScopeProbe? scope = null;
         try
         {
             await runner.Start(deadline.Token);
@@ -590,10 +590,10 @@ public class JsonRpcRunnerTests
     private static JsonRpcRunner CreateRunner(
         JsonRpcConfig rpcConfig,
         IJsonRpcServiceConfigurer[] configurers,
-        HealthChecksConfig healthChecksConfig = null,
+        HealthChecksConfig? healthChecksConfig = null,
         bool webSocketsEnabled = false,
-        TimeProvider disposalTimeProvider = null,
-        ILogManager logManager = null)
+        TimeProvider? disposalTimeProvider = null,
+        ILogManager? logManager = null)
     {
         logManager ??= LimboLogs.Instance;
         Bootstrap.Instance.JsonRpcService = Substitute.For<IJsonRpcService>();
@@ -648,7 +648,7 @@ public class JsonRpcRunnerTests
         {
             ConfigureCount++;
             ServiceDescriptor urlCollection = services.Single(static descriptor => descriptor.ServiceType == typeof(IJsonRpcUrlCollection));
-            Configured.TrySetResult((IJsonRpcUrlCollection)urlCollection.ImplementationInstance);
+            Configured.TrySetResult((IJsonRpcUrlCollection)urlCollection.ImplementationInstance!);
         }
     }
 
@@ -666,7 +666,7 @@ public class JsonRpcRunnerTests
 
         public void Debug(string text) { }
         public void Trace(string text) { }
-        public void Error(string text, Exception ex = null) { }
+        public void Error(string text, Exception? ex = null) { }
         public bool IsInfo => true;
         public bool IsWarn => true;
         public bool IsDebug => true;

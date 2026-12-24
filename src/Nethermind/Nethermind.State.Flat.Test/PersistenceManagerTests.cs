@@ -3180,6 +3180,7 @@ public class PersistenceManagerTests
             public void SelfDestructRange(in ValueHash256 fromPath, in ValueHash256 toPath, in ValueHash256? keptAccount) => inner.SelfDestructRange(fromPath, toPath, keptAccount);
             public void DeleteStateTrieNodeRange(in ValueHash256 from, in ValueHash256 to) => inner.DeleteStateTrieNodeRange(from, to);
             public void DeleteStorageTrieNodeRange(in ValueHash256 addressHash, in ValueHash256 from, in ValueHash256 to) => inner.DeleteStorageTrieNodeRange(addressHash, from, to);
+            public void DeleteStorageTrieNodeRange(in ValueHash256 addressHash, in ValueHash256 from, in ValueHash256 to, Action? beforeDelete) => inner.DeleteStorageTrieNodeRange(addressHash, from, to, beforeDelete);
             public void SetMigrationCursor(in MigrationCursor? cursor) => inner.SetMigrationCursor(cursor);
             public void Abort() => inner.Abort();
             public void Dispose() => inner.Dispose();

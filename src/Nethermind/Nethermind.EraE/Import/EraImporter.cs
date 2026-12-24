@@ -50,13 +50,16 @@ public sealed class EraImporter(
         if (accumulatorFile != null && !fileSystem.File.Exists(accumulatorFile))
             throw new ArgumentException($"Accumulator file {accumulatorFile} does not exist.");
 
-        ISet<ValueHash256>? trustedAccumulators = null;
+        Dictionary<long, ValueHash256>? trustedAccumulators = null;
         if (accumulatorFile != null)
         {
-            HashSet<ValueHash256> accumulators = [];
+            trustedAccumulators = [];
             foreach (string line in await fileSystem.File.ReadAllLinesAsync(accumulatorFile, cancellation))
-                accumulators.Add(EraPathUtils.ExtractHashFromChecksumEntry(line));
-            trustedAccumulators = accumulators;
+            {
+                (long epoch, ValueHash256 accumulator) = EraPathUtils.ParseChecksumEntry(line);
+                if (!trustedAccumulators.TryAdd(epoch, accumulator) && trustedAccumulators[epoch] != accumulator)
+                    throw new ArgumentException($"Accumulator file {accumulatorFile} pins epoch {epoch} to more than one root.");
+            }
         }
 
         using IEraStore eraStore = eraStoreFactory.Create(src, trustedAccumulators);

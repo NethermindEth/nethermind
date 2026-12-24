@@ -74,7 +74,7 @@ public class PooledTransactionsMessageSerializerTests
     public void Empty_to_string()
     {
         using PooledTransactionsMessage message = new(ArrayPoolList<MempoolTransaction>.Empty());
-        using PooledTransactionsMessage message2 = new(null);
+        using PooledTransactionsMessage message2 = new(null!);
 
         using (Assert.EnterMultipleScope())
         {

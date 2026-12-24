@@ -12,6 +12,7 @@ using NSubstitute;
 using Nethermind.Api;
 using Nethermind.Blockchain;
 using Nethermind.Config;
+using Nethermind.Consensus;
 using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
@@ -86,7 +87,7 @@ namespace Nethermind.Hive.Test
         public void Configures_flat_db_for_expected_deep_reorgs()
         {
             const string variable = "HIVE_EXPECT_DEEP_REORGS";
-            string previous = Environment.GetEnvironmentVariable(variable);
+            string previous = Environment.GetEnvironmentVariable(variable)!;
             try
             {
                 Environment.SetEnvironmentVariable(variable, "1");
@@ -121,10 +122,43 @@ namespace Nethermind.Hive.Test
         }
 
         [Test]
+        public void Accepts_an_uncle_whose_seal_passes_only_the_sampled_check([Values] bool hive)
+        {
+            IBlockTree blockTree = Build.A.BlockTree().OfChainLength(1).TestObject;
+            Block genesis = blockTree.FindBlock(0, BlockTreeLookupOptions.None)!;
+            Block grandparent = Build.A.Block.WithParent(genesis).TestObject;
+            Block parent = Build.A.Block.WithParent(grandparent).TestObject;
+            Block block = Build.A.Block.WithParent(parent).TestObject;
+            blockTree.SuggestHeader(grandparent.Header);
+            blockTree.SuggestHeader(parent.Header);
+            blockTree.SuggestHeader(block.Header);
+            BlockHeader uncle = Build.A.BlockHeader.WithParent(grandparent.Header).TestObject;
+
+            IHeaderValidator headerValidator = Substitute.For<IHeaderValidator>();
+            headerValidator.Validate(uncle, Arg.Is<BlockHeader>(h => h.Hash == grandparent.Hash), true).Returns(true);
+            // Like a fake proof-of-work seal: only the full check rejects it.
+            ISealValidator sealValidator = Substitute.For<ISealValidator>();
+            sealValidator.ValidateSeal(uncle, force: true).Returns(false);
+            sealValidator.ValidateSeal(uncle, force: false).Returns(true);
+
+            ContainerBuilder builder = new ContainerBuilder()
+                .AddModule(new TestNethermindModule());
+            if (hive) builder.AddModule(new HiveModule());
+            using IContainer container = builder
+                .AddSingleton(blockTree)
+                .AddSingleton(headerValidator)
+                .AddSingleton(sealValidator)
+                .Build();
+
+            Assert.That(container.Resolve<IUnclesValidator>().Validate(block.Header, [uncle]), Is.EqualTo(hive));
+            sealValidator.Received(1).ValidateSeal(uncle, force: !hive);
+        }
+
+        [Test]
         public void Supplies_an_ephemeral_node_key_when_no_identity_is_configured()
         {
-            string nodeKey = ResolveHiveKeyStoreConfig(new KeyStoreConfig()).TestNodeKey;
-            string next = ResolveHiveKeyStoreConfig(new KeyStoreConfig()).TestNodeKey;
+            string nodeKey = ResolveHiveKeyStoreConfig(new KeyStoreConfig()).TestNodeKey!;
+            string next = ResolveHiveKeyStoreConfig(new KeyStoreConfig()).TestNodeKey!;
 
             Assert.That(nodeKey, Is.Not.Empty);
 
@@ -226,7 +260,7 @@ namespace Nethermind.Hive.Test
             fileSystem.File.Exists(Arg.Any<string>()).Returns(false);
 
             blockValidator
-                .ValidateSuggestedBlock(Arg.Any<Block>(), Arg.Any<BlockHeader>(), out Arg.Any<string>())
+                .ValidateSuggestedBlock(Arg.Any<Block>(), Arg.Any<BlockHeader>(), out Arg.Any<string?>())
                 .Returns(callInfo =>
                 {
                     Block block = callInfo.ArgAt<Block>(0);
@@ -254,11 +288,11 @@ namespace Nethermind.Hive.Test
                 blockValidator.ValidateSuggestedBlock(
                     Arg.Is<Block>(b => b.Hash == invalidBlock.Hash),
                     Arg.Is<BlockHeader>(h => h.Hash == genesis.Header.Hash),
-                    out Arg.Any<string>());
+                    out Arg.Any<string?>());
                 blockValidator.ValidateSuggestedBlock(
                     Arg.Is<Block>(b => b.Hash == validSibling.Hash),
                     Arg.Is<BlockHeader>(h => h.Hash == genesis.Header.Hash),
-                    out Arg.Any<string>());
+                    out Arg.Any<string?>());
             });
 
             _ = blockTree.DidNotReceive()
@@ -320,7 +354,7 @@ namespace Nethermind.Hive.Test
             fileSystem.File.Exists(Arg.Any<string>()).Returns(false);
 
             blockValidator
-                .ValidateSuggestedBlock(Arg.Any<Block>(), Arg.Any<BlockHeader>(), out Arg.Any<string>())
+                .ValidateSuggestedBlock(Arg.Any<Block>(), Arg.Any<BlockHeader>(), out Arg.Any<string?>())
                 .Returns(callInfo =>
                 {
                     Block block = callInfo.ArgAt<Block>(0);
@@ -348,23 +382,23 @@ namespace Nethermind.Hive.Test
                 blockValidator.ValidateSuggestedBlock(
                     Arg.Is<Block>(b => b.Hash == mainChainBlock.Hash),
                     Arg.Is<BlockHeader>(h => h.Hash == genesis.Header.Hash),
-                    out Arg.Any<string>());
+                    out Arg.Any<string?>());
                 blockValidator.ValidateSuggestedBlock(
                     Arg.Is<Block>(b => b.Hash == sideChainBlock.Hash),
                     Arg.Is<BlockHeader>(h => h.Hash == genesis.Header.Hash),
-                    out Arg.Any<string>());
+                    out Arg.Any<string?>());
                 blockValidator.ValidateSuggestedBlock(
                     Arg.Is<Block>(b => b.Hash == sideChainParent.Hash),
                     Arg.Is<BlockHeader>(h => h.Hash == sideChainBlock.Header.Hash),
-                    out Arg.Any<string>());
+                    out Arg.Any<string?>());
                 blockValidator.ValidateSuggestedBlock(
                     Arg.Is<Block>(b => b.Hash == invalidSideChainBlock.Hash),
                     Arg.Is<BlockHeader>(h => h.Hash == sideChainParent.Header.Hash),
-                    out Arg.Any<string>());
+                    out Arg.Any<string?>());
                 blockValidator.ValidateSuggestedBlock(
                     Arg.Is<Block>(b => b.Hash == validSideChainBlock.Hash),
                     Arg.Is<BlockHeader>(h => h.Hash == sideChainParent.Header.Hash),
-                    out Arg.Any<string>());
+                    out Arg.Any<string?>());
             });
 
             _ = blockTree.DidNotReceive()

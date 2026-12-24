@@ -28,7 +28,7 @@ internal static class DatabaseDirectory
     {
         if (string.IsNullOrWhiteSpace(dbDir)) return resolved;
 
-        string path = configured.GetApplicationResourcePath(dbDir);
+        string path = configured!.GetApplicationResourcePath(dbDir);
         string previous = resolved.GetApplicationResourcePath(dbDir);
 
         if (path == previous || !HasEntries(previous) || HasEntries(path)) return path;

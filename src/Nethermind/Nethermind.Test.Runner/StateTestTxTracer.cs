@@ -23,7 +23,7 @@ namespace Nethermind.Test.Runner;
 /// <param name="destroyRefund">Refund awarded for the first successful legacy self-destruct of an account.</param>
 public class StateTestTxTracer(ulong standardIntrinsicGas, long destroyRefund) : ITraceImplicitStop, IDisposable
 {
-    private StateTestTxTraceEntry _traceEntry;
+    private StateTestTxTraceEntry? _traceEntry;
     private readonly StateTestTxTrace _trace = new();
     private readonly RefundTracker _refundTracker = new(destroyRefund);
     private TopLevelGasTracker _gasTracker = new(standardIntrinsicGas);
@@ -48,13 +48,13 @@ public class StateTestTxTracer(ulong standardIntrinsicGas, long destroyRefund) :
     public bool IsTracing => IsTracingReceipt || IsTracingActions || IsTracingOpLevelStorage || IsTracingMemory || IsTracingInstructions || IsTracingRefunds || IsTracingCode || IsTracingStack || IsTracingBlockHash || IsTracingAccess || IsTracingFees || IsTracingLogs;
 
 
-    public void MarkAsSuccess(Address recipient, in GasConsumed gasSpent, byte[] output, LogEntry[] logs, Hash256 stateRoot = null)
+    public void MarkAsSuccess(Address recipient, in GasConsumed gasSpent, byte[] output, LogEntry[] logs, Hash256? stateRoot = null)
     {
         _trace.Result.Output = output;
         SetReceiptGasFallback(in gasSpent);
     }
 
-    public void MarkAsFailed(Address recipient, in GasConsumed gasSpent, byte[] output, string error, Hash256 stateRoot = null)
+    public void MarkAsFailed(Address recipient, in GasConsumed gasSpent, byte[] output, string? error, Hash256? stateRoot = null)
     {
         _trace.Result.Error = _traceEntry?.Error ?? error;
         _trace.Result.Output = output ?? Bytes.Empty;
@@ -112,7 +112,7 @@ public class StateTestTxTracer(ulong standardIntrinsicGas, long destroyRefund) :
 
     public void SetOperationStack(TraceStack stack)
     {
-        _traceEntry.Stack = [];
+        _traceEntry!.Stack = [];
         foreach (string s in stack.ToHexWordList())
         {
             ReadOnlySpan<char> inProgress = s.AsSpan();
@@ -137,7 +137,7 @@ public class StateTestTxTracer(ulong standardIntrinsicGas, long destroyRefund) :
                 length += wordList[i].Length;
             }
 
-            _traceEntry.Memory = string.Create(length, wordList, static (span, words) =>
+            _traceEntry!.Memory = string.Create(length, wordList, static (span, words) =>
             {
                 span[1] = 'x';
                 span[0] = '0';
@@ -155,10 +155,10 @@ public class StateTestTxTracer(ulong standardIntrinsicGas, long destroyRefund) :
 
     public void SetOperationMemorySize(ulong newSize)
     {
-        _traceEntry.UpdateMemorySize((int)newSize);
+        _traceEntry!.UpdateMemorySize((int)newSize);
         if (IsTracingDetailedMemory)
         {
-            int diff = _traceEntry.MemSize * 2 - (_traceEntry.Memory.Length - 2);
+            int diff = _traceEntry.MemSize * 2 - (_traceEntry.Memory!.Length - 2);
             if (diff > 0)
                 _traceEntry.Memory += new string('0', diff);
         }

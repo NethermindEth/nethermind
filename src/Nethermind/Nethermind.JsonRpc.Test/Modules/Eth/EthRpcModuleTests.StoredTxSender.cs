@@ -44,9 +44,9 @@ public partial class EthRpcModuleTests
         };
         EvictBlocks(test);
 
-        ResultWrapper<TransactionForRpc> result = test.EthRpcModule.eth_getTransactionByBlockNumberAndIndex(new BlockParameter(blockNumber), 1);
+        ResultWrapper<TransactionForRpc?> result = test.EthRpcModule.eth_getTransactionByBlockNumberAndIndex(new BlockParameter(blockNumber), 1);
 
-        Assert.That(((LegacyTransactionForRpc)result.Data).From,
+        Assert.That(((LegacyTransactionForRpc)result.Data!).From,
             Is.EqualTo(storedReceipts == StoredReceipts.ForeignSender ? TestItem.AddressD : TestItem.AddressB));
     }
 
@@ -64,9 +64,9 @@ public partial class EthRpcModuleTests
         regenerationForbidden = true;
         EvictBlocks(test);
 
-        ResultWrapper<TransactionForRpc> result = test.EthRpcModule.eth_getTransactionByBlockNumberAndIndex(new BlockParameter(blockNumber), 1);
+        ResultWrapper<TransactionForRpc?> result = test.EthRpcModule.eth_getTransactionByBlockNumberAndIndex(new BlockParameter(blockNumber), 1);
 
-        Assert.That(((LegacyTransactionForRpc)result.Data).From, Is.EqualTo(TestItem.AddressB));
+        Assert.That(((LegacyTransactionForRpc)result.Data!).From, Is.EqualTo(TestItem.AddressB));
     }
 
     [Test]
@@ -83,10 +83,10 @@ public partial class EthRpcModuleTests
         if (belowTheServedFloor) test.BlockTree.UpdateLowestServedBlock(blockNumber + 1);
         EvictBlocks(test);
 
-        ResultWrapper<TransactionForRpc> byNumber = test.EthRpcModule.eth_getTransactionByBlockNumberAndIndex(new BlockParameter(blockNumber), 1);
-        ResultWrapper<TransactionForRpc> byHash = test.EthRpcModule.eth_getTransactionByBlockHashAndIndex(block.Hash!, 1);
+        ResultWrapper<TransactionForRpc?> byNumber = test.EthRpcModule.eth_getTransactionByBlockNumberAndIndex(new BlockParameter(blockNumber), 1);
+        ResultWrapper<TransactionForRpc?> byHash = test.EthRpcModule.eth_getTransactionByBlockHashAndIndex(block.Hash!, 1);
         using ResultWrapper<ArrayPoolList<byte>?> raw = test.EthRpcModule.eth_getRawTransactionByBlockNumberAndIndex(new BlockParameter(blockNumber), 1);
-        ResultWrapper<TransactionForRpc> pastEnd = test.EthRpcModule.eth_getTransactionByBlockNumberAndIndex(new BlockParameter(blockNumber), 2);
+        ResultWrapper<TransactionForRpc?> pastEnd = test.EthRpcModule.eth_getTransactionByBlockNumberAndIndex(new BlockParameter(blockNumber), 2);
         using ResultWrapper<ArrayPoolList<byte>?> rawPastEnd = test.EthRpcModule.eth_getRawTransactionByBlockNumberAndIndex(new BlockParameter(blockNumber), 2);
 
         using (Assert.EnterMultipleScope())

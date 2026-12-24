@@ -21,12 +21,12 @@ namespace Nethermind.Network.Benchmarks
         private IByteBuffer _snappyBuffer = PooledByteBufferAllocator.Default.Buffer(MemorySizes.MiB);
         private IByteBuffer _outputBuffer = PooledByteBufferAllocator.Default.Buffer(MemorySizes.MiB);
 
-        private NewBlockMessageSerializer _newBlockMessageSerializer;
-        private Block _block;
-        private TestZeroSplitter _zeroSplitter;
-        private FrameMacProcessor _frameMacProcessor;
-        private NewBlockMessage _newBlockMessage;
-        private MessageSerializationService _serializationService;
+        private NewBlockMessageSerializer _newBlockMessageSerializer = null!;
+        private Block _block = null!;
+        private TestZeroSplitter _zeroSplitter = null!;
+        private FrameMacProcessor? _frameMacProcessor;
+        private NewBlockMessage _newBlockMessage = null!;
+        private MessageSerializationService _serializationService = null!;
 
         [GlobalSetup]
         public void Setup()
@@ -63,7 +63,7 @@ namespace Nethermind.Network.Benchmarks
         private class TestZeroSplitter(IFrameCipher frameCipher, IFrameMacProcessor frameMacProcessor)
             : ZeroPacketSplitter(frameCipher, frameMacProcessor)
         {
-            public void Encode(IByteBuffer input, IByteBuffer output) => base.Encode(null, input, output);
+            public void Encode(IByteBuffer input, IByteBuffer output) => base.Encode(null!, input, output);
         }
 
         private void Check()
