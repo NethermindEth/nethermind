@@ -359,6 +359,27 @@ public class VotesManagerTests
         signer.DidNotReceive().TrySign(in Arg.Any<ValueHash256>(), out Arg.Any<Signature>());
     }
 
+    [Test]
+    public async Task CastVote_HigherRoundWasStored_DoesNotVoteInLowerRound()
+    {
+        MemDb votesDb = new();
+        ISigner signer = Substitute.For<ISigner>();
+        VotesManager votesManager = BuildAtRoundOne(votesDb, signer);
+        BlockRoundInfo higherRound = new(Hash256.Zero, 2, 101);
+
+        await votesManager.CastVote(higherRound);
+        signer.ClearReceivedCalls();
+        await votesManager.CastVote(new BlockRoundInfo(Hash256.Zero, 1, 100));
+
+        VotesManager restarted = new VoteManagerBuilder { Context = new XdcConsensusContext { CurrentRound = 2 }, VotesDb = votesDb }.Build();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(votesDb.Values.Single(), Is.EqualTo(2UL.ToBigEndianByteArray()));
+            Assert.That(signer.ReceivedCalls(), Is.Empty, "the lower round is not signed");
+            Assert.That(restarted.VerifyVotingRules(higherRound, new QuorumCertificate(higherRound, null, 0), out _), Is.False);
+        }
+    }
+
     private static VotesManager BuildAtRoundOne(IDb votesDb, ISigner signer) => new VoteManagerBuilder
     {
         Context = new XdcConsensusContext { CurrentRound = 1 },
