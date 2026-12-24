@@ -4,7 +4,6 @@
 using System;
 using System.Collections.Frozen;
 using System.Collections.Generic;
-using System.Security.Cryptography;
 using Nethermind.Blockchain;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -17,6 +16,7 @@ using Nethermind.Evm.State;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
 using Nethermind.Logging;
+using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
 using NUnit.Framework;
@@ -33,7 +33,7 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
     private static readonly ValueHash256 Message = Keccak.Compute("message").ValueHash256;
     private static readonly byte[] LeanPublicKey = Patterned(Eip8141Constants.LeanSphincsPublicKeySize, 0x80);
     private static readonly byte[] LeanSignature = Patterned(Eip8141Constants.LeanSphincsSignatureSize, 0);
-    private static readonly byte[] LeanMessage = [.. Message.Bytes, 0, 0, 0, 0];
+    private static readonly byte[] LeanMessage = Patterned(Eip8141Constants.LeanSphincsMessageSize, 0x40);
 
     private readonly FakeLeanSphincsVerifier _leanVerifier = new();
 
@@ -65,7 +65,7 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
     /// <summary>EIP-8141 § Protocol Verifiers: claim-only, so no spec lists one as a precompile.</summary>
     [Test]
     public void ProtocolVerifier_ReportsItsCostAsBaseGasAndIsNoPrecompile(
-        [Values(0x81a1, 0x81a2, 0x81a3)] int address)
+        [Values(0x81a1, 0x81a3)] int address)
     {
         Address verifier = Address.FromNumber((UInt256)address);
         IPrecompile protocolVerifier = FrameTxProofVerifier.GetProtocolVerifier(verifier)!;
@@ -79,12 +79,12 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
         }
     }
 
-    /// <summary>The registry holds exactly the spec's three verifiers, and the layers that cannot see it recognise the same
+    /// <summary>The registry holds exactly the spec's two verifiers, and the layers that cannot see it recognise the same
     /// addresses.</summary>
     [Test]
-    public void ProtocolVerifiers_AreExactlyTheThreeSpecVerifiers()
+    public void ProtocolVerifiers_AreExactlyTheTwoSpecVerifiers()
     {
-        Address[] expected = [Address.FromNumber(0x81a1), Address.FromNumber(0x81a2), Address.FromNumber(0x81a3)];
+        Address[] expected = [Address.FromNumber(0x81a1), Address.FromNumber(0x81a3)];
         List<Address> registered = [];
         foreach (KeyValuePair<AddressAsKey, IProtocolVerifier> verifier in FrameTxProofVerifier.ProtocolVerifiers) registered.Add(verifier.Key);
 
@@ -94,6 +94,8 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
             Assert.That(Eip8141Constants.ProtocolVerifierAddresses.ToArray(), Is.EquivalentTo(expected));
             Assert.That(Array.TrueForAll(expected, static verifier => verifier.CouldBePrecompile()), Is.True,
                 "IsProtocolVerifier short-circuits on the precompile shape");
+            Assert.That(Eip8141Constants.IsProtocolVerifier(Address.FromNumber(0x81a2)), Is.False, "the removed P256_VERIFIER address");
+            Assert.That(FrameTxProofVerifier.GetProtocolVerifier(Address.FromNumber(0x81a2)), Is.Null, "the removed P256_VERIFIER address");
         }
     }
 
@@ -136,7 +138,6 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
     {
         Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA,
             FrameTxTestFrames.Secp256k1Proof(TestItem.AddressA),
-            P256Proof(Message),
             FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, fill: 1),
             FrameTxTestFrames.SelfVerify());
         FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyA);
@@ -185,6 +186,27 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
     {
         TxFrame proof = new(FrameMode.Proof, FrameFlags.None, verifier, VerifierGas(verifier) + Eip8038Constants.WarmAccess, UInt256.Zero, input);
         AssertDoesNotHold(FrameTxTestFrames.FrameTx(TestItem.AddressA, proof, FrameTxTestFrames.SelfVerify()));
+    }
+
+    /// <summary>A protocol verifier gets the signature hash of that length for a <c>msg</c> of 32 or 40 zero bytes, and a zero
+    /// <c>msg</c> of any other length as is.</summary>
+    [Test]
+    public void VerifyProtocolVerifierClaims_ZeroMsg_ResolvesOnlyAt32Or40Bytes([Values(32, 33, 39, 40, 41, 64)] int msgLength)
+    {
+        Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA,
+            FrameTxTestFrames.Proof(Eip8141Constants.LeanSphincsVerifierAddress, TestItem.AddressA.Bytes, new byte[msgLength], [0xde, 0xad], TxGasLimit),
+            FrameTxTestFrames.SelfVerify());
+        byte[] expected = new byte[msgLength];
+        if (msgLength is 32 or 40) FrameTxSigHash.Compute(tx, expected);
+        MsgRecordingVerifier recording = new();
+
+        bool holds = FrameTxProofVerifier.VerifyProtocolVerifierClaims(tx, Spec, preempt: null, out _, out string? error, protocolVerifiers: _ => recording);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(holds, Is.True, error);
+            Assert.That(recording.Msg, Is.EqualTo(expected));
+        }
     }
 
     /// <summary>A contract verifier's claim depends on state, so only execution can evaluate it.</summary>
@@ -298,55 +320,50 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
 
     private static ulong VerifierGas(Address verifier) =>
         verifier == Eip8141Constants.Secp256k1VerifierAddress ? Eip8141Constants.Secp256k1VerifierGasCost
-        : verifier == Eip8141Constants.P256VerifierAddress ? Eip8141Constants.P256VerifierGasCost
         : Eip8141Constants.LeanSphincsVerifierGasCost;
 
     private static IEnumerable<TestCaseData> ValidInputs()
     {
         yield return new TestCaseData(Eip8141Constants.Secp256k1VerifierAddress, Secp256k1Input()).SetArgDisplayNames("SECP256K1_VERIFIER");
-        yield return new TestCaseData(Eip8141Constants.P256VerifierAddress, P256Proof(Message).Data.ToArray()).SetArgDisplayNames("P256_VERIFIER");
         yield return new TestCaseData(Eip8141Constants.LeanSphincsVerifierAddress, LeanInput()).SetArgDisplayNames("LEANSPHINCS_VERIFIER");
     }
 
     private static IEnumerable<TestCaseData> InvalidInputs()
     {
+        const int h = TxFrame.ClaimHeaderLength;
         Address secp = Eip8141Constants.Secp256k1VerifierAddress;
         byte[] valid = Secp256k1Input();
         yield return Invalid(secp, "short", valid[..^1]);
         yield return Invalid(secp, "long", [.. valid, 0]);
         yield return Invalid(secp, "high s", Mutate(valid, input =>
         {
-            input[64] ^= 1;
-            (SecP256k1Curve.N - new UInt256(input.AsSpan(97, 32), isBigEndian: true)).ToBigEndian(input.AsSpan(97, 32));
+            input[h + 64] ^= 1;
+            (SecP256k1Curve.N - new UInt256(input.AsSpan(h + 97, 32), isBigEndian: true)).ToBigEndian(input.AsSpan(h + 97, 32));
         }));
-        yield return Invalid(secp, "r zero", Mutate(valid, input => input.AsSpan(65, 32).Clear()));
-        yield return Invalid(secp, "v 2", Mutate(valid, input => input[64] = 2));
-        yield return Invalid(secp, "v 27", Mutate(valid, input => input[64] += 27));
-        yield return Invalid(secp, "wrong key", Mutate(valid, input => TestItem.AddressC.Bytes.CopyTo(input.AsSpan(12, Address.Size))));
-        yield return Invalid(secp, "wrong msg", Mutate(valid, input => input[63] ^= 1));
-
-        Address p256 = Eip8141Constants.P256VerifierAddress;
-        byte[] validP256 = P256Proof(Message).Data.ToArray();
-        yield return Invalid(p256, "short", validP256[..^1]);
-        yield return Invalid(p256, "long", [.. validP256, 0]);
-        yield return Invalid(p256, "high s", Mutate(validP256, input =>
-            (SecP256r1Curve.N - new UInt256(input.AsSpan(96, 32), isBigEndian: true)).ToBigEndian(input.AsSpan(96, 32))));
-        yield return Invalid(p256, "r zero", Mutate(validP256, input => input.AsSpan(64, 32).Clear()));
-        yield return Invalid(p256, "wrong msg", Mutate(validP256, input => input[63] ^= 1));
-        yield return Invalid(p256, "key not keccak(qx || qy)", Mutate(validP256, input => input[31] ^= 1));
-        yield return Invalid(p256, "key with non-zero padding", Mutate(validP256, input => input[0] = 1));
+        yield return Invalid(secp, "r zero", Mutate(valid, input => input.AsSpan(h + 65, 32).Clear()));
+        yield return Invalid(secp, "v 2", Mutate(valid, input => input[h + 64] = 2));
+        yield return Invalid(secp, "v 27", Mutate(valid, input => input[h + 64] += 27));
+        yield return Invalid(secp, "wrong key", Mutate(valid, input => TestItem.AddressC.Bytes.CopyTo(input.AsSpan(h + 12, Address.Size))));
+        yield return Invalid(secp, "wrong msg", Mutate(valid, input => input[h + 63] ^= 1));
+        yield return Invalid(secp, "key length 33", FrameTxTestFrames.ProofData([0, .. new byte[12], .. TestItem.AddressB.Bytes], Message.Bytes, valid[TxFrame.MinClaimLength..]));
+        yield return Invalid(secp, "msg length 40", FrameTxTestFrames.ProofData(TestItem.AddressB.Bytes, [.. Message.Bytes, .. new byte[8]], valid[TxFrame.MinClaimLength..]));
 
         Address lean = Eip8141Constants.LeanSphincsVerifierAddress;
         byte[] validLean = LeanInput();
+        const int leanMsg = h + Eip8141Constants.LeanSphincsPublicKeySize;
         yield return Invalid(lean, "short", validLean[..^1]);
         yield return Invalid(lean, "long", [.. validLean, 0]);
-        yield return Invalid(lean, "wrong msg", Mutate(validLean, input => input[63] ^= 1));
-        yield return Invalid(lean, "key not keccak(pk)", Mutate(validLean, input => input[31] ^= 1));
-        yield return Invalid(lean, "wrong pk", Mutate(validLean, input => input[64] ^= 1));
+        yield return Invalid(lean, "wrong msg", Mutate(validLean, input => input[leanMsg + 31] ^= 1));
+        yield return Invalid(lean, "wrong msg tail", Mutate(validLean, input => input[leanMsg + Eip8141Constants.LeanSphincsMessageSize - 1] ^= 1));
+        yield return Invalid(lean, "msg length 32", FrameTxTestFrames.ProofData(LeanPublicKey, LeanMessage[..Hash256.Size], LeanSignature));
+        yield return Invalid(lean, "msg length 41", FrameTxTestFrames.ProofData(LeanPublicKey, [.. LeanMessage, 0], LeanSignature));
+        yield return Invalid(lean, "wrong pk", Mutate(validLean, input => input[h] ^= 1));
+        yield return Invalid(lean, "key length 32", FrameTxTestFrames.ProofData(Keccak.Compute(LeanPublicKey).Bytes, LeanMessage, LeanSignature));
+        yield return Invalid(lean, "wrong signature", Mutate(validLean, input => input[leanMsg + Eip8141Constants.LeanSphincsMessageSize] ^= 1));
 
         static TestCaseData Invalid(Address verifier, string name, byte[] input) =>
             new TestCaseData(verifier, input).SetArgDisplayNames(verifier == Eip8141Constants.Secp256k1VerifierAddress ? "SECP256K1_VERIFIER"
-                : verifier == Eip8141Constants.P256VerifierAddress ? "P256_VERIFIER" : "LEANSPHINCS_VERIFIER", name);
+                : "LEANSPHINCS_VERIFIER", name);
 
         static byte[] Mutate(byte[] valid, Action<byte[]> mutate)
         {
@@ -370,29 +387,13 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
             FrameTxTestFrames.Secp256k1SignatureBytes(new Ecdsa().Sign(TestItem.PrivateKeyB, in Message)));
 
     private static byte[] LeanInput() =>
-        FrameTxTestFrames.ProofData(Keccak.Compute(LeanPublicKey).Bytes, Message.Bytes, [.. LeanPublicKey, .. LeanSignature]);
+        FrameTxTestFrames.ProofData(LeanPublicKey, LeanMessage, LeanSignature);
 
     private static byte[] Patterned(int length, byte first)
     {
         byte[] bytes = new byte[length];
         for (int i = 0; i < bytes.Length; i++) bytes[i] = (byte)(first + i);
         return bytes;
-    }
-
-    /// <summary>A P-256 proof frame by a fresh key over <paramref name="msg"/>, its <c>s</c> normalized to the low half.</summary>
-    private static TxFrame P256Proof(ValueHash256 msg)
-    {
-        using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        ECParameters publicKey = key.ExportParameters(includePrivateParameters: false);
-        byte[] proof = new byte[Eip8141Constants.P256ProofLength];
-        key.SignHash(msg.Bytes).CopyTo(proof.AsSpan()); // IEEE P1363: r || s
-        UInt256 s = new(proof.AsSpan(32, 32), isBigEndian: true);
-        if (s > SecP256r1Curve.HalfN) (SecP256r1Curve.N - s).ToBigEndian(proof.AsSpan(32, 32));
-        publicKey.Q.X.AsSpan().CopyTo(proof.AsSpan(96 - publicKey.Q.X!.Length));
-        publicKey.Q.Y.AsSpan().CopyTo(proof.AsSpan(128 - publicKey.Q.Y!.Length));
-        Address signer = new(Keccak.Compute(proof.AsSpan(64)).Bytes[12..]);
-        return FrameTxTestFrames.Proof(Eip8141Constants.P256VerifierAddress, signer.Bytes, msg.Bytes, proof,
-            Eip8038Constants.WarmAccess + Eip8141Constants.P256VerifierGasCost);
     }
 
     /// <summary>A canonical secp256k1 proof over the canonical signature hash that recovers to an address other than its key.</summary>
@@ -421,6 +422,24 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
             Fault is null
                 ? publicKey.SequenceEqual(LeanPublicKey) && message.SequenceEqual(LeanMessage) && signature.SequenceEqual(LeanSignature)
                 : throw Fault;
+    }
+
+    /// <summary>Accepts every claim and keeps the resolved <c>msg</c> it was last given.</summary>
+    private sealed class MsgRecordingVerifier : IProtocolVerifier
+    {
+        public byte[]? Msg { get; private set; }
+
+        public ulong BaseGasCost(IReleaseSpec releaseSpec) => 0;
+
+        public ulong DataGasCost(ReadOnlyMemory<byte> inputData, IReleaseSpec releaseSpec) => 0;
+
+        public Result<byte[]> Run(ReadOnlyMemory<byte> inputData, IReleaseSpec releaseSpec) => Array.Empty<byte>();
+
+        public bool Verify(ReadOnlySpan<byte> key, ReadOnlySpan<byte> msg, ReadOnlySpan<byte> proof, in ValueHash256 proofDigest, IReleaseSpec spec)
+        {
+            Msg = msg.ToArray();
+            return true;
+        }
     }
 
     private sealed class FixedPrecompileProvider(FrozenDictionary<AddressAsKey, CodeInfo> precompiles) : IPrecompileProvider

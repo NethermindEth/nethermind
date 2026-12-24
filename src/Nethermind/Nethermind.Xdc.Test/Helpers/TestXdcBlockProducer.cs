@@ -40,7 +40,7 @@ internal class TestXdcBlockProducer(
 {
     private readonly Signer signer = (Signer)signer;
 
-    protected override BlockHeader PrepareBlockHeader(BlockHeader parent, PayloadAttributes payloadAttributes)
+    protected override BlockHeader PrepareBlockHeader(BlockHeader parent, PayloadAttributes? payloadAttributes)
     {
         if (parent is not XdcBlockHeader xdcParent)
             throw new ArgumentException($"Must be a {nameof(XdcBlockHeader)}", nameof(parent));
@@ -58,7 +58,8 @@ internal class TestXdcBlockProducer(
         Address[] masternodes;
         if (epochSwitchManager.IsEpochSwitchAtRound(round, currentHead))
         {
-            (masternodes, _) = masternodesCalculator.CalculateNextEpochMasternodes(currentHead.Number + 1, currentHead.Hash!, spec);
+            (masternodes, _) = masternodesCalculator.CalculateNextEpochMasternodes(currentHead.Number + 1, currentHead.Hash!, spec)
+                ?? throw new InvalidOperationException($"No snapshot found for header #{currentHead.Number + 1}");
         }
         else
         {

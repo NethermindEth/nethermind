@@ -321,7 +321,8 @@ public static partial class Accelerators
     public enum ZiskMptAttachResult
     {
         /// <summary>The list is empty or would not decode as the <c>List[ByteList[1024]]</c> of the stateless input: its
-        /// offsets are out of order or past its end, or a node is longer than 1024 bytes. The tries are unchanged.</summary>
+        /// offsets are out of order or past its end, or a node is longer than 1024 bytes. Also what a second call
+        /// returns: nodes attach once. The tries are unchanged.</summary>
         NotAList = 0,
 
         /// <summary>The tries serve the nodes.</summary>
@@ -334,7 +335,8 @@ public static partial class Accelerators
     /// <summary>Hands libziskos's tries the witness state nodes: the SSZ list of them, the <paramref name="length"/>
     /// bytes at <paramref name="list"/>, whose nodes they copy and key.</summary>
     /// <remarks>The call checks the list as decoding the stateless input does, so a guest whose tries attach it need
-    /// not decode it. The list is not read once the call returns.</remarks>
+    /// not decode it. The list is not read once the call returns. Call it once: a second call attaches nothing and
+    /// returns <see cref="ZiskMptAttachResult.NotAList"/>.</remarks>
     public static unsafe ZiskMptAttachResult ZiskMptAttach(byte* list, uint length) => (ZiskMptAttachResult)zkvm_mpt_attach(list, length);
 
     /// <inheritdoc cref="AirbenderMptHasRoot"/>

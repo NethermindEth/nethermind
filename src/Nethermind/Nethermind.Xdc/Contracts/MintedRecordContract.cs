@@ -44,18 +44,21 @@ public class MintedRecordContract : IMintedRecordContract
         }
         else
         {
-            // Rounds increase along a chain, so no epoch above the parent's holds totals yet. Starting there gives the
-            // reference's result without walking the empty epochs below a crafted round, which a trace replay of a
-            // block it does not validate can reach.
-            UInt256 epochNumberIter = parent?.ExtraConsensusData is { } parentData
-                ? UInt256.Min(epochNumber, spec.SwitchEpoch + parentData.BlockRound / spec.EpochLength + 1)
+            // Rounds increase along a chain, so no epoch above the parent's holds totals yet, and no epoch below the
+            // onset epoch was ever booked. Bounding the walk on both sides gives the reference's result without
+            // walking the empty epochs of a crafted round, which a trace replay of a block it does not validate can reach.
+            ulong? parentRound = parent?.ExtraConsensusData?.BlockRound ?? header.ExtraConsensusData?.QuorumCert?.ProposedBlockInfo.Round;
+            UInt256 epochNumberIter = parentRound is { } round
+                ? UInt256.Min(epochNumber, (UInt256)spec.SwitchEpoch + round / spec.EpochLength + UInt256.One)
                 : epochNumber;
-            while (!epochNumberIter.IsZero)
+            UInt256 onsetEpoch = ReadStorage(worldState, MintedRecordOnsetEpochSlot);
+            while (epochNumberIter > onsetEpoch)
             {
                 epochNumberIter -= UInt256.One;
                 totalMinted = ReadStorage(worldState, MintedRecordPostMintedBase + epochNumberIter);
                 totalBurned = ReadStorage(worldState, MintedRecordPostBurnedBase + epochNumberIter);
-                if (!totalMinted.IsZero || !totalBurned.IsZero)
+                if (!totalMinted.IsZero || !totalBurned.IsZero ||
+                    !ReadStorage(worldState, MintedRecordPostRewardBlockBase + epochNumberIter).IsZero)
                 {
                     break;
                 }

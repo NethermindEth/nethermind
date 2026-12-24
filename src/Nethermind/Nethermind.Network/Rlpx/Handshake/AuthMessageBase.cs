@@ -7,9 +7,9 @@ namespace Nethermind.Network.Rlpx.Handshake
 {
     public class AuthMessageBase : MessageBase
     {
-        public Signature Signature { get; set; }
-        public PublicKey PublicKey { get; set; }
-        public byte[] Nonce { get; set; }
+        public required Signature Signature { get; set; }
+        public required PublicKey PublicKey { get; set; }
+        public required byte[] Nonce { get; set; }
         public int Version { get; set; } = 4;
     }
 }

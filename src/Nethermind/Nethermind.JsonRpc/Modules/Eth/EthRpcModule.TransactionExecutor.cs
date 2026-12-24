@@ -116,7 +116,7 @@ namespace Nethermind.JsonRpc.Modules.Eth
                     return ResultWrapper<TResult>.Fail(blockOverrideError, ErrorCodes.InvalidParams);
                 IReleaseSpec spec = GetCallSpec(specProvider, header, _blockOverride);
                 if (StateOverrideValidation.GetError(stateOverride, spec) is { } overrideError)
-                    return ResultWrapper<TResult>.Fail(overrideError, ErrorCodes.InvalidInput);
+                    return ResultWrapper<TResult>.Fail(overrideError.Message, overrideError.Code);
 
                 Result<Transaction> prepareResult = Prepare(transactionCall, spec);
                 return !prepareResult.Success(out Transaction? data, out string? error)
@@ -153,7 +153,7 @@ namespace Nethermind.JsonRpc.Modules.Eth
                         : ResultWrapper<TResult>.Fail(errorMessage ?? "", ErrorCodes.InvalidInput, bodyData);
                 }
 
-                return ResultWrapper<TResult>.Success(bodyData);
+                return ResultWrapper<TResult>.Success(bodyData!);
             }
         }
 
@@ -210,7 +210,7 @@ namespace Nethermind.JsonRpc.Modules.Eth
                 return base.Execute(transactionCall, blockParameter, stateOverride, searchResult);
             }
 
-            protected override ResultWrapper<UInt256?> ExecuteTx(BlockHeader header, Transaction tx, FrameTransactionForRpc? frameRequest, Dictionary<Address, AccountOverride> stateOverride, CancellationToken token)
+            protected override ResultWrapper<UInt256?> ExecuteTx(BlockHeader header, Transaction tx, FrameTransactionForRpc? frameRequest, Dictionary<Address, AccountOverride>? stateOverride, CancellationToken token)
             {
                 CallOutput result = _blockchainBridge.EstimateGas(header, tx, _errorMargin, stateOverride, BlobBaseFeeOverride, BlockOverrideForExecution, _rpcConfig.GasCap ?? 0, NoBaseFee, token);
 
@@ -306,7 +306,7 @@ namespace Nethermind.JsonRpc.Modules.Eth
                 return Keccak.Compute([(byte)TxType.EIP1559, .. payload]);
             }
 
-            protected override ResultWrapper<AccessListResultForRpc?> ExecuteTx(BlockHeader header, Transaction tx, FrameTransactionForRpc? frameRequest, Dictionary<Address, AccountOverride> stateOverride, CancellationToken token)
+            protected override ResultWrapper<AccessListResultForRpc?> ExecuteTx(BlockHeader header, Transaction tx, FrameTransactionForRpc? frameRequest, Dictionary<Address, AccountOverride>? stateOverride, CancellationToken token)
             {
                 CallOutput result = _blockchainBridge.CreateAccessList(header, tx, stateOverride, optimize, BlobBaseFeeOverride, NoBaseFee, token, frameRequest);
 

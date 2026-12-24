@@ -10,6 +10,7 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.EraE.Archive;
+using Nethermind.Int256;
 using EraException = Nethermind.Era1.Exceptions.EraException;
 using EraVerificationException = Nethermind.Era1.Exceptions.EraVerificationException;
 
@@ -29,7 +30,7 @@ public sealed class RemoteEraStoreDecorator : IEraStore
     private readonly ISpecProvider _specProvider;
     private readonly IBlockValidator _blockValidator;
     private readonly Proofs.Validator? _validator;
-    private readonly ISet<ValueHash256>? _trustedAccumulators;
+    private readonly IReadOnlyDictionary<long, ValueHash256>? _trustedAccumulators;
     private readonly int _verifyConcurrency;
     // Bounded reader pool: capped at ProcessorCount*2 to stay within OS fd limits.
     // Mainnet has ~1600 epochs; Linux default fd limit is 1024 — an unbounded pool would exhaust it.
@@ -63,7 +64,7 @@ public sealed class RemoteEraStoreDecorator : IEraStore
         ulong maxEraSize,
         ISpecProvider specProvider,
         IBlockValidator blockValidator,
-        ISet<ValueHash256>? trustedAccumulators = null,
+        IReadOnlyDictionary<long, ValueHash256>? trustedAccumulators = null,
         int verifyConcurrency = 0,
         Nethermind.EraE.Proofs.Validator? validator = null)
     {
@@ -105,20 +106,20 @@ public sealed class RemoteEraStoreDecorator : IEraStore
     }
 
     /// <inheritdoc/>
-    public async Task<(Block?, ArrayPoolList<byte>?, TxReceipt[]?)> FindEncodedBlockAndReceipts(
+    public async Task<(Block?, ArrayPoolList<byte>?, TxReceipt[]?, UInt256?)> FindEncodedBlockAndReceipts(
         ulong number, bool ensureValidated = true, CancellationToken cancellation = default)
     {
         if (_localStore is not null)
         {
-            (Block? b, ArrayPoolList<byte>? body, TxReceipt[]? r) = await _localStore.FindEncodedBlockAndReceipts(number, ensureValidated, cancellation).ConfigureAwait(false);
-            if (b is not null) return (b, body, r);
+            (Block? b, ArrayPoolList<byte>? body, TxReceipt[]? r, UInt256? td) = await _localStore.FindEncodedBlockAndReceipts(number, ensureValidated, cancellation).ConfigureAwait(false);
+            if (b is not null) return (b, body, r, td);
         }
 
         uint epoch = (uint)(number / _maxEraSize);
         string localPath = await EnsureEpochAvailableAsync(epoch, ensureValidated, cancellation).ConfigureAwait(false);
 
         using EraRenter renter = RentReader(epoch, localPath);
-        if (number > renter.Reader.LastBlock) return (null, null, null);
+        if (number > renter.Reader.LastBlock) return (null, null, null, null);
         return await renter.Reader.GetEncodedBlockByNumber(number, cancellation).ConfigureAwait(false);
     }
 
@@ -214,6 +215,7 @@ public sealed class RemoteEraStoreDecorator : IEraStore
 
     private async Task<string> EnsureEpochAvailableAsync(uint epoch, bool ensureValidated, CancellationToken cancellation = default)
     {
+        if (ensureValidated) EraStore.EnsureEpochListed(_trustedAccumulators, epoch);
         if (_availableEpochs.TryGetValue(epoch, out string? cached)
             && (!ensureValidated || _contentVerifiedEpochs.ContainsKey(epoch)))
             return cached;
@@ -277,10 +279,10 @@ public sealed class RemoteEraStoreDecorator : IEraStore
     private async Task VerifyEpochContentAsync(uint epoch, string localPath, CancellationToken cancellation)
     {
         using EraReader reader = new(localPath);
+        EraStore.EnsureBlocksInEpoch(reader, epoch, _maxEraSize);
         ValueHash256 accumulatorRoot =
             await reader.VerifyContent(_specProvider, _blockValidator, _verifyConcurrency, _validator, cancellation).ConfigureAwait(false);
-        if (_trustedAccumulators is not null && accumulatorRoot != default && !_trustedAccumulators.Contains(accumulatorRoot))
-            throw new EraVerificationException($"AccumulatorRoot {accumulatorRoot} for epoch {epoch} is not trusted.");
+        EraStore.EnsureTrustedAccumulator(_trustedAccumulators, epoch, accumulatorRoot);
     }
 
     private string ResolveDestinationPath(string filename)

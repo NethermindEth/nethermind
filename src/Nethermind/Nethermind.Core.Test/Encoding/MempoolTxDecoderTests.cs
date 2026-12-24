@@ -45,9 +45,17 @@ public partial class MempoolTxDecoderTests
             Assert.That(encoded, Has.Length.EqualTo(_decoder.GetLength(mempoolTx, rlpBehaviors)));
             Assert.That(decoded, Is.EqualTo(mempoolTx with { Transaction = canonicalDecoded }).UsingMempoolTransactionComparer());
             Assert.That(decoded.Hash, Is.EqualTo(mempoolTx.Transaction.CalculateHash()));
+            if (mempoolTx.Transaction.Type == TxType.FrameTx && (rlpBehaviors & RlpBehaviors.ExcludeHashes) == 0)
+            {
+                Assert.That(decoded.Transaction.FrameSigHash, Is.EqualTo(FrameTxSigHash.Compute(decoded.Transaction)));
+            }
             if (mempoolTx.NetworkWrapper is null)
             {
                 Assert.That(encoded, Is.EqualTo(canonical));
+            }
+            if (mempoolTx.Transaction.Type == TxType.FrameTx && mempoolTx.NetworkWrapper is null && (rlpBehaviors & RlpBehaviors.ExcludeHashes) == 0)
+            {
+                Assert.That(decoded.Transaction.FullHash, Is.EqualTo(FrameTxHash.ComputeFullHash(decoded.Transaction)));
             }
         }
     }
@@ -91,6 +99,33 @@ public partial class MempoolTxDecoderTests
             RlpReader reader = new(tampered);
             _decoder.Decode(ref reader, skipTypedWrapping ? RlpBehaviors.SkipTypedWrapping : RlpBehaviors.None);
         }, Throws.InstanceOf<RlpReaderException>());
+    }
+
+    [Test]
+    public void Valid_wrapped_frame_transaction_leaves_its_sibling_readable([Values] ProofVersion version)
+    {
+        // Only the typed-wrapped form is length-prefixed, so only it can be followed by another transaction.
+        const RlpBehaviors behaviors = RlpBehaviors.None;
+        MempoolTransaction first = BuildBlobCarryingFrameTransaction(version == ProofVersion.V0 ? Cancun.Instance : Osaka.Instance);
+        Transaction secondTx = FrameTxDecoderTests.CreateFrameTx();
+        secondTx.Nonce++;
+        MempoolTransaction second = secondTx;
+        byte[] firstBytes = _decoder.Encode(first, behaviors);
+        byte[] secondBytes = _decoder.Encode(second, behaviors);
+
+        RlpReader reader = new([.. firstBytes, .. secondBytes]);
+        MempoolTransaction decodedFirst = _decoder.Decode(ref reader, behaviors)!;
+        Assert.That(reader.Remaining, Is.EqualTo(secondBytes.Length));
+        MempoolTransaction decodedSecond = _decoder.Decode(ref reader, behaviors)!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(decodedFirst.NetworkWrapper?.Version, Is.EqualTo(version));
+            Assert.That(decodedFirst.Hash, Is.EqualTo(first.Transaction.CalculateHash()));
+            Assert.That(decodedSecond.NetworkWrapper, Is.Null);
+            Assert.That(decodedSecond.Transaction.Nonce, Is.EqualTo(secondTx.Nonce));
+            Assert.That(decodedSecond.Hash, Is.EqualTo(secondTx.CalculateHash()));
+            Assert.That(reader.Remaining, Is.Zero);
+        }
     }
 
     [Test]

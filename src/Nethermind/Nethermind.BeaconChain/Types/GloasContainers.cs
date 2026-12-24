@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Collections;
+using Nethermind.BeaconChain.DataAvailability;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -152,7 +153,7 @@ public partial class ExecutionPayloadBid
     public ulong ExecutionPayment { get; set; }
     /// <remarks><c>BlobKZGCommitments</c>: <c>ProgressiveList[KZGCommitment]</c> (EIP-7688).</remarks>
     [SszField(10)]
-    [SszProgressiveList]
+    [SszProgressiveList(Eip7594DasConstants.MaxBlobCommitmentsPerBlock)]
     public SszKzgCommitment[]? BlobKzgCommitments { get; set; }
     [SszField(11)]
     public Hash256? ExecutionRequestsRoot { get; set; }
@@ -214,10 +215,10 @@ public partial class ExecutionPayloadGloas
     [SszField(12)]
     public Hash256? BlockHash { get; set; }
     [SszField(13)]
-    [SszProgressiveList]
+    [SszProgressiveList(Presets.MaxTransactionsPerPayload)]
     public TransactionGloas[]? Transactions { get; set; }
     [SszField(14)]
-    [SszProgressiveList]
+    [SszProgressiveList(Presets.DefaultMaxWithdrawalsPerPayload, AlternateLimit = Presets.GnosisMaxWithdrawalsPerPayload)]
     public SszWithdrawal[]? Withdrawals { get; set; }
     [SszField(15)]
     public ulong BlobGasUsed { get; set; }
@@ -243,16 +244,16 @@ public partial class ExecutionRequestsGloas
     [SszProgressiveList]
     public DepositRequest[]? Deposits { get; set; }
     [SszField(1)]
-    [SszProgressiveList]
+    [SszProgressiveList(Presets.MaxWithdrawalRequestsPerPayload)]
     public WithdrawalRequest[]? Withdrawals { get; set; }
     [SszField(2)]
-    [SszProgressiveList]
+    [SszProgressiveList(Presets.MaxConsolidationRequestsPerPayload)]
     public ConsolidationRequest[]? Consolidations { get; set; }
     [SszField(3)]
-    [SszProgressiveList]
+    [SszProgressiveList(Presets.MaxBuilderDepositRequestsPerPayload)]
     public BuilderDepositRequest[]? BuilderDeposits { get; set; }
     [SszField(4)]
-    [SszProgressiveList]
+    [SszProgressiveList(Presets.MaxBuilderExitRequestsPerPayload)]
     public BuilderExitRequest[]? BuilderExits { get; set; }
 }
 
@@ -293,9 +294,9 @@ public partial class SignedExecutionPayloadEnvelope
 [SszContainer]
 public partial class AttestationGloas
 {
-    /// <remarks><c>AggregationBits</c>: <c>ProgressiveBitList</c> (no static limit).</remarks>
+    /// <remarks><c>AggregationBits</c>: <c>ProgressiveBitList</c>.</remarks>
     [SszField(0)]
-    [SszProgressiveBitlist]
+    [SszProgressiveBitlist(Presets.MaxValidatorsPerSlot)]
     public BitArray? AggregationBits { get; set; }
     [SszField(1)]
     public AttestationData? Data { get; set; }
@@ -311,9 +312,9 @@ public partial class AttestationGloas
 [SszContainer]
 public partial class IndexedAttestationGloas
 {
-    /// <remarks><c>AttestingIndices</c>: <c>ProgressiveList[ValidatorIndex]</c> (no static limit).</remarks>
+    /// <remarks><c>AttestingIndices</c>: <c>ProgressiveList[ValidatorIndex]</c>.</remarks>
     [SszField(0)]
-    [SszProgressiveList]
+    [SszProgressiveList(Presets.MaxValidatorsPerSlot)]
     public ulong[]? AttestingIndices { get; set; }
     [SszField(1)]
     public AttestationData? Data { get; set; }
@@ -361,29 +362,29 @@ public partial class BeaconBlockBodyGloas
     [SszField(2)]
     public Hash256? Graffiti { get; set; }
     [SszField(3)]
-    [SszProgressiveList]
+    [SszProgressiveList(Presets.MaxProposerSlashings)]
     public ProposerSlashing[]? ProposerSlashings { get; set; }
     [SszField(4)]
-    [SszProgressiveList]
+    [SszProgressiveList(Presets.MaxAttesterSlashingsElectra)]
     public AttesterSlashingGloas[]? AttesterSlashings { get; set; }
     [SszField(5)]
-    [SszProgressiveList]
+    [SszProgressiveList(Presets.MaxAttestationsElectra)]
     public AttestationGloas[]? Attestations { get; set; }
     [SszField(6)]
-    [SszProgressiveList]
+    [SszProgressiveList(0)]
     public Deposit[]? Deposits { get; set; }
     [SszField(7)]
-    [SszProgressiveList]
+    [SszProgressiveList(Presets.MaxVoluntaryExits)]
     public SignedVoluntaryExit[]? VoluntaryExits { get; set; }
     [SszField(8)]
     public SyncAggregate? SyncAggregate { get; set; }
     [SszField(9)]
-    [SszProgressiveList]
+    [SszProgressiveList(Presets.MaxBlsToExecutionChanges)]
     public SignedBlsToExecutionChange[]? BlsToExecutionChanges { get; set; }
     [SszField(10)]
     public SignedExecutionPayloadBid? SignedExecutionPayloadBid { get; set; }
     [SszField(11)]
-    [SszProgressiveList]
+    [SszProgressiveList(Presets.MaxPayloadAttestations)]
     public PayloadAttestation[]? PayloadAttestations { get; set; }
     [SszField(12)]
     public ExecutionRequestsGloas? ParentExecutionRequests { get; set; }

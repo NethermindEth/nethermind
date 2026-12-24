@@ -31,10 +31,10 @@ public partial class GasEstimator
     /// finite <c>max_fee</c> over their own <c>max_gas</c>, while deferring the payer's gas reservation, so balance-dependent frame code observes the pre-escrow balance during the search. A final probe
     /// checks the filled limits with normal approval and settlement.</remarks>
     /// <param name="context">The block the estimate runs in; each probe runs in a copy of its header.</param>
-    /// <param name="maxFeeAt">For a call priced per gas, the <c>max_fee</c> its prices buy over a given <c>max_gas</c>:
-    /// the search runs at the tip it buys over the least <c>max_gas</c>, each search probe at the larger of the budget
-    /// over its own <c>max_gas</c> and the base and blob fees plus that tip, and the final probe at the budget it buys
-    /// over the filled limits; <see langword="null"/> keeps the transaction's fees.</param>
+    /// <param name="maxFeeAt">For a call priced per gas, the <c>max_fee</c> its prices buy over a given <c>max_gas</c>.
+    /// The search uses the tip bought over the least <c>max_gas</c>. Each search probe takes the larger of its own
+    /// budget and the base and blob fees plus that tip, capped at <see cref="FrameTxValidation.MaxAllowedFee"/>.
+    /// The final probe uses the budget over the filled limits; <see langword="null"/> keeps the transaction's fees.</param>
     /// <param name="executionReverted">Whether the failure is a frame of an otherwise valid transaction reverting.</param>
     public Result<TxFrame[]> EstimateFrameGas(Transaction transaction, BlockExecutionContext context,
         bool[] fillExecution, bool[] fillState, ulong gasCap, int errorMargin, Func<ulong, UInt256>? maxFeeAt, CancellationToken token,
@@ -70,7 +70,7 @@ public partial class GasEstimator
             executionReverted = search.LastProbeReverted;
             return Result<TxFrame[]>.Fail(error);
         }
-        if (!search.FitsRooms()) return Result<TxFrame[]>.Fail(CannotEstimateGasExceeded);
+        if (!search.FitsRooms() && !search.TryFitEncodingBoundaries()) return Result<TxFrame[]>.Fail(CannotEstimateGasExceeded);
         return search.Verify(out executionReverted);
     }
 
@@ -98,6 +98,8 @@ public partial class GasEstimator
         public ulong Execution;
         public ulong State;
         public bool OutgrewSplit;
+        public ulong ExecutionLowerBound;
+        public ulong StateLowerBound;
     }
 
     /// <summary>The state of one <see cref="EstimateFrameGas"/> call, whose phases run in declaration order.</summary>
@@ -245,7 +247,8 @@ public partial class GasEstimator
         }
 
         /// <summary>The <c>max_fee</c> a search probe reserving <paramref name="maxGas"/> runs at: the call's budget over
-        /// that <c>max_gas</c>, raised where needed to fund the search tip on top of the base fees.</summary>
+        /// that <c>max_gas</c>, raised where needed to fund the search tip on top of the base fees and capped at
+        /// <see cref="FrameTxValidation.MaxAllowedFee"/>.</summary>
         private readonly UInt256 SearchMaxFee(ulong maxGas)
         {
             UInt256 budget = _maxFeeAt!(maxGas);
@@ -253,8 +256,8 @@ public partial class GasEstimator
                 || UInt256.MultiplyOverflow(feePerGas, (UInt256)maxGas, out UInt256 fee)
                 || !TryBlobFee(out UInt256 blobFee)
                 || UInt256.AddOverflow(fee, blobFee, out fee)
-                    ? UInt256.MaxValue
-                    : UInt256.Max(budget, fee);
+                    ? FrameTxValidation.MaxAllowedFee
+                    : UInt256.Min(UInt256.Max(budget, fee), FrameTxValidation.MaxAllowedFee);
         }
 
         private readonly bool TryBlobFee(out UInt256 blobFee) =>
@@ -312,6 +315,44 @@ public partial class GasEstimator
             return FitsBlockRooms()
                 && FrameTxValidation.TryCalculateGasBudget(_tx, _spec, out _, out _, out ulong totalGas)
                 && totalGas <= _gasCap;
+        }
+
+        /// <summary>Lowers filled limits that sit within the error margin above an RLP length boundary onto it, since the
+        /// extra encoded byte raises the floor; a probe checks the lowered limits before they are accepted.</summary>
+        /// <remarks>A limit is never lowered below the bound its search proved, and once the rooms fit, earlier lowerings
+        /// the fit does not need are undone. A lowering that the probe rejects is taken back.</remarks>
+        public bool TryFitEncodingBoundaries()
+        {
+            TxFrame[]? filled = null;
+            for (int i = 0; i < _frames.Length; i++)
+            {
+                TxFrame frame = _frames[i];
+                ulong execution = _fillExecution[i] ? LowerToEncodingBoundary(frame.ExecutionGasLimit, _reservations[i].ExecutionLowerBound) : frame.ExecutionGasLimit;
+                ulong state = _fillState[i] ? LowerToEncodingBoundary(frame.StateGasLimit, _reservations[i].StateLowerBound) : frame.StateGasLimit;
+                if (execution == frame.ExecutionGasLimit && state == frame.StateGasLimit) continue;
+                filled ??= (TxFrame[])_frames.Clone();
+                _frames[i] = WithGas(frame, execution, state);
+                if (!FitsRooms()) continue;
+                for (int j = 0; j < i; j++)
+                {
+                    TxFrame lowered = _frames[j];
+                    if (ReferenceEquals(lowered, filled[j])) continue;
+                    _frames[j] = filled[j];
+                    if (!FitsRooms()) _frames[j] = lowered;
+                }
+                if (_probes >= MaxFrameProbes - 1 || Probe()) return true;
+                _frames[i] = frame;
+            }
+            filled?.CopyTo(_frames, 0);
+            return false;
+        }
+
+        private readonly ulong LowerToEncodingBoundary(ulong limit, ulong lowerBound)
+        {
+            int length = sizeof(ulong) - Bytes.LeadingZeroBytes(limit);
+            if (limit < 0x80) return limit;
+            ulong boundary = length == 1 ? 0x7f : (1UL << 8 * (length - 1)) - 1;
+            return boundary >= lowerBound && limit - boundary <= limit * (ulong)_errorMargin / 10000 ? boundary : limit;
         }
 
         /// <summary>Runs the filled transaction at its real fees, which decides the outcome.</summary>
@@ -488,6 +529,8 @@ public partial class GasEstimator
                 candidate = low + (high - low) / 2;
             }
             _frames[index] = WithGas(frame, execution ? high : frame.ExecutionGasLimit, execution ? frame.StateGasLimit : high);
+            if (execution) _reservations[index].ExecutionLowerBound = low;
+            else _reservations[index].StateLowerBound = low;
         }
 
         // Without a measurement, a frame keeps its reservation plus an even part of the slack among the frames still
@@ -534,7 +577,7 @@ public partial class GasEstimator
             if (_maxFeeAt is not null)
             {
                 probe.MaxFee = !FrameTxValidation.TryCalculateGasBudget(probe, _spec, out _, out _, out ulong maxGas)
-                    ? UInt256.MaxValue
+                    ? FrameTxValidation.MaxAllowedFee
                     : verifying ? _maxFeeAt(maxGas) : SearchMaxFee(maxGas);
                 if (!verifying) probe.GasPrice = _searchTip;
             }

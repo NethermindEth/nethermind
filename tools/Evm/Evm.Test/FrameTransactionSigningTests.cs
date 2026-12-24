@@ -115,7 +115,7 @@ public class FrameTransactionSigningTests
     private static IEnumerable<TestCaseData> UnfillableProofCases()
     {
         yield return new TestCaseData(ProofFrame(TestItem.PrivateKeyA.Address, msg: TestItem.KeccakA.BytesToArray())).SetName("explicit digest secp256k1");
-        yield return new TestCaseData(ProofFrame(TestItem.PrivateKeyA.Address, verifier: Eip8141Constants.P256VerifierAddress)).SetName("P256");
+        yield return new TestCaseData(ProofFrame(TestItem.PrivateKeyA.Address, verifier: Eip8141Constants.LeanSphincsVerifierAddress)).SetName("leanSPHINCS");
     }
 
     /// <remarks>Only a secp256k1 proof over the canonical signature hash is filled from the secret key.</remarks>
@@ -137,7 +137,7 @@ public class FrameTransactionSigningTests
             "proof frame 0 key does not match secretKey").SetName("proof key differs from secretKey");
         FrameForRpc nonCanonical = ProofFrame(TestItem.PrivateKeyA.Address);
         byte[] data = nonCanonical.Data.ToArray();
-        data[0] = 1;
+        data[TxFrame.ClaimHeaderLength] = 1;
         nonCanonical.Data = data;
         yield return new TestCaseData(TestItem.PrivateKeyA, TestItem.PrivateKeyA.Address, nonCanonical,
             "proof frame 0 key does not match secretKey").SetName("proof key has nonzero address padding");

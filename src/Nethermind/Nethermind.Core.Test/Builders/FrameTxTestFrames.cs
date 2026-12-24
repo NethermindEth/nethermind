@@ -3,6 +3,7 @@
 
 using System;
 using System.Buffers.Binary;
+using Ethereum.PostQuantum;
 using Nethermind.Core.Crypto;
 using Nethermind.Crypto;
 using Nethermind.Int256;
@@ -21,6 +22,10 @@ public static class FrameTxTestFrames
     /// protocol verifier plus the verifier's cost.</summary>
     public const ulong Secp256k1ProofGas = Eip8038Constants.WarmAccess + Eip8141Constants.Secp256k1VerifierGasCost;
 
+    /// <summary>The execution gas a proof frame needs to verify a leanSPHINCS signature: the warm access of its
+    /// protocol verifier plus the verifier's cost.</summary>
+    public const ulong LeanSphincsProofGas = Eip8038Constants.WarmAccess + Eip8141Constants.LeanSphincsVerifierGasCost;
+
     public static Transaction FrameTx(params TxFrame[] frames) => FrameTx(TestItem.AddressA, frames);
 
     public static Transaction FrameTx(Address sender, params TxFrame[] frames) => new()
@@ -30,14 +35,19 @@ public static class FrameTxTestFrames
         Frames = frames,
     };
 
-    /// <summary>A proof frame's data: <paramref name="key"/> left-padded to a word, <paramref name="msg"/> (zero for the
-    /// canonical signature hash) and <paramref name="proof"/>.</summary>
+    /// <summary>A proof frame's data <c>k || m || key || msg || proof</c>: <paramref name="key"/> left-padded and
+    /// <paramref name="msg"/> (zero for the canonical signature hash) right-padded to at least a word.</summary>
     public static byte[] ProofData(ReadOnlySpan<byte> key, ReadOnlySpan<byte> msg, ReadOnlySpan<byte> proof)
     {
-        byte[] data = new byte[TxFrame.ClaimLength + proof.Length];
-        key.CopyTo(data.AsSpan(32 - key.Length, key.Length));
-        msg.CopyTo(data.AsSpan(32, msg.Length));
-        proof.CopyTo(data.AsSpan(TxFrame.ClaimLength));
+        int keyLength = Math.Max(TxFrame.MinClaimFieldLength, key.Length);
+        int msgLength = Math.Max(TxFrame.MinClaimFieldLength, msg.Length);
+        int claimLength = TxFrame.ClaimHeaderLength + keyLength + msgLength;
+        byte[] data = new byte[claimLength + proof.Length];
+        data[0] = (byte)keyLength;
+        data[1] = (byte)msgLength;
+        key.CopyTo(data.AsSpan(TxFrame.ClaimHeaderLength + keyLength - key.Length, key.Length));
+        msg.CopyTo(data.AsSpan(TxFrame.ClaimHeaderLength + keyLength, msg.Length));
+        proof.CopyTo(data.AsSpan(claimLength));
         return data;
     }
 
@@ -45,12 +55,15 @@ public static class FrameTxTestFrames
     public static TxFrame Proof(Address verifier, ReadOnlySpan<byte> key, ReadOnlySpan<byte> msg, ReadOnlySpan<byte> proof, ulong gasLimit, FrameFlags flags = FrameFlags.None) =>
         new(FrameMode.Proof, flags, verifier, gasLimit, UInt256.Zero, ProofData(key, msg, proof));
 
-    /// <summary>A leanSPHINCS proof frame's data over <paramref name="msg"/>: the key of an all-zero public key, then that
-    /// key and an all-zero signature, which only a fake verifier accepts.</summary>
+    /// <summary>A leanSPHINCS proof frame's data over <paramref name="msg"/> right-padded to the 40-byte message: an
+    /// all-one public key and an all-zero signature, which only a fake verifier accepts.</summary>
     public static byte[] LeanSphincsProofData(ReadOnlySpan<byte> msg)
     {
-        byte[] proof = new byte[Eip8141Constants.LeanSphincsPublicKeySize + Eip8141Constants.LeanSphincsSignatureSize];
-        return ProofData(ValueKeccak.Compute(proof.AsSpan(0, Eip8141Constants.LeanSphincsPublicKeySize)).Bytes, msg, proof);
+        byte[] publicKey = new byte[Eip8141Constants.LeanSphincsPublicKeySize];
+        publicKey.AsSpan().Fill(1);
+        byte[] message = new byte[Eip8141Constants.LeanSphincsMessageSize];
+        msg.CopyTo(message);
+        return ProofData(publicKey, message, new byte[Eip8141Constants.LeanSphincsSignatureSize]);
     }
 
     /// <summary>A leanSPHINCS proof frame carrying <see cref="LeanSphincsProofData"/>, with the gas its verification needs.</summary>
@@ -91,6 +104,20 @@ public static class FrameTxTestFrames
         digest[31] = fill;
         byte[] raw = Secp256k1SignatureBytes(new Ecdsa().Sign(key, new ValueHash256(digest)));
         return Proof(Eip8141Constants.Secp256k1VerifierAddress, key.Address.Bytes, digest, raw, gasLimit);
+    }
+
+    /// <summary>A leanSPHINCS proof frame by a fixed key over an explicit digest ending in <paramref name="fill"/>.</summary>
+    /// <param name="valid">When <see langword="false"/>, the signature is tampered with so the claim does not hold.</param>
+    /// <remarks>Needs the native leanSPHINCS backend, which has no win-arm64 build; Evm.Test runs there, so use <see cref="LeanSphincsProof"/> with a fake verifier in it.</remarks>
+    public static TxFrame LeanSphincsDigestProof(byte fill, bool valid = true, ulong gasLimit = LeanSphincsProofGas)
+    {
+        byte[] digest = new byte[Eip8141Constants.LeanSphincsMessageSize];
+        digest[^1] = fill;
+        using SphincsSecretKey key = SphincsSecretKey.FromSeed(TestItem.KeccakA.BytesToArray());
+        byte[] signature = key.Sign(digest);
+        if (!valid) signature[^1] ^= 1;
+        byte[] publicKey = key.GetPublicKey();
+        return Proof(Eip8141Constants.LeanSphincsVerifierAddress, publicKey, digest, signature, gasLimit);
     }
 
     /// <summary>A chain of secp256k1 proof frames over explicit digests that all require curve recovery, the last one

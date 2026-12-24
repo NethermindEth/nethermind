@@ -11,7 +11,7 @@ namespace Nethermind.Xdc.RLP;
 
 public sealed class TimeoutDecoder : RlpDecoder<Timeout>
 {
-    protected override Timeout DecodeInternal(ref RlpReader decoderContext, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
+    protected override Timeout? DecodeInternal(ref RlpReader decoderContext, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
     {
         if (decoderContext.TryReadEmptySequence())
         {
@@ -21,7 +21,7 @@ public sealed class TimeoutDecoder : RlpDecoder<Timeout>
 
         ulong round = fields.DecodeULong();
 
-        Signature signature = null;
+        Signature? signature = null;
         if ((rlpBehaviors & RlpBehaviors.ForSealing) != RlpBehaviors.ForSealing)
         {
             signature = fields.DecodeSignature();

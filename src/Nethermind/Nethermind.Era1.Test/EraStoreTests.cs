@@ -30,6 +30,27 @@ public class EraStoreTests
         }
     }
 
+    [Test]
+    public async Task First_block_must_belong_to_the_first_file_epoch([Values] bool mislabeled)
+    {
+        await using IContainer ctx = await EraTestModule.CreateExportedEraEnv(64, 19, 30);
+        string directory = ctx.ResolveTempDirPath();
+        if (mislabeled)
+        {
+            string file = Directory.GetFiles(directory, "*.era1").Single();
+            File.Move(file, Path.Join(directory, Path.GetFileName(file).Replace("-00001-", "-00002-")));
+            string manifest = Path.Join(directory, EraExporter.ChecksumsFileName);
+            string content = await File.ReadAllTextAsync(manifest);
+            await File.WriteAllTextAsync(manifest, content.Replace("-00001-", "-00002-"));
+        }
+
+        using IEraStore store = ctx.Resolve<IEraStoreFactory>().Create(directory, null);
+        if (mislabeled)
+            Assert.That(() => store.FirstBlock, Throws.TypeOf<EraVerificationException>().With.Message.Contains("epoch 2"));
+        else
+            Assert.That(async () => await store.FindBlockAndReceipts(19), Throws.Nothing);
+    }
+
     public enum ChecksumManifest
     {
         Exported,
@@ -179,5 +200,25 @@ public class EraStoreTests
 
         Assert.That(async () => await eraStore.FindBlockAndReceipts(16),
             Throws.TypeOf<EraVerificationException>().With.Message.Contains("epoch 1"));
+    }
+
+    [Test]
+    public async Task FindBlockAndReceipts_FileOfAnotherEpoch_ThrowsEraVerificationException()
+    {
+        await using IContainer ctx = await EraTestModule.CreateExportedEraEnv(64);
+        string directory = ctx.ResolveTempDirPath();
+        string first = Directory.GetFiles(directory, $"{EraTestModule.TestNetwork}-00000-*.era1").Single();
+        string second = Directory.GetFiles(directory, $"{EraTestModule.TestNetwork}-00001-*.era1").Single();
+        string checksumsPath = Path.Combine(directory, EraExporter.ChecksumsFileName);
+        string[] lines = await File.ReadAllLinesAsync(checksumsPath);
+        string firstChecksum = lines.Single(l => l.EndsWith(Path.GetFileName(first))).Split(' ')[0];
+        await File.WriteAllLinesAsync(checksumsPath,
+            lines.Select(l => l.EndsWith(Path.GetFileName(second)) ? $"{firstChecksum} {Path.GetFileName(second)}" : l));
+        File.Copy(first, second, overwrite: true);
+
+        using IEraStore eraStore = ctx.Resolve<IEraStoreFactory>().Create(directory, null);
+
+        Assert.That(async () => await eraStore.FindBlockAndReceipts(16),
+            Throws.TypeOf<EraVerificationException>().With.Message.Contains("Era file of epoch 1 starts at block 0"));
     }
 }

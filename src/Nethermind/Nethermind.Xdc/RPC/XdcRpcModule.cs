@@ -5,6 +5,7 @@ using Nethermind.Blockchain;
 using Nethermind.Blockchain.Find;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Int256;
 using Nethermind.JsonRpc;
@@ -59,13 +60,13 @@ internal class XdcRpcModule(IBlockTree tree, ISnapshotManager snapshotManager, I
 
     public ResultWrapper<ulong[]> XDPoS_getEpochNumbersBetween(ulong begin, ulong end)
     {
-        BlockHeader beginHeader = tree.FindHeader(begin);
+        BlockHeader? beginHeader = tree.FindHeader(begin);
         if (beginHeader is null)
         {
             return ResultWrapper<ulong[]>.Fail($"illegal begin block number {begin}");
         }
 
-        BlockHeader endHeader = tree.FindHeader(end);
+        BlockHeader? endHeader = tree.FindHeader(end);
         if (endHeader is null)
         {
             return ResultWrapper<ulong[]>.Fail($"illegal end block number {end}");
@@ -86,7 +87,7 @@ internal class XdcRpcModule(IBlockTree tree, ISnapshotManager snapshotManager, I
             return ResultWrapper<ulong[]>.Fail("Headers are not XDC block headers");
         }
 
-        EpochSwitchInfo[] epochSwitchInfos = epochSwitchManager.GetEpochSwitchInfoBetween(xdcBeginHeader, xdcEndHeader);
+        EpochSwitchInfo[]? epochSwitchInfos = epochSwitchManager.GetEpochSwitchInfoBetween(xdcBeginHeader, xdcEndHeader);
         if (epochSwitchInfos is null)
         {
             return ResultWrapper<ulong[]>.Fail("Failed to get epoch switch info");
@@ -252,10 +253,36 @@ internal class XdcRpcModule(IBlockTree tree, ISnapshotManager snapshotManager, I
             MasternodesLen = masternodes.Length,
             Masternodes = masternodes,
             PenaltyLen = penalties.Length,
-            Penalty = penalties,
-            StandbynodesLen = standbynodes.Length,
-            Standbynodes = standbynodes
+            Penalty = penalties
         };
+
+        if (!spec.IsTipUpgradeRewardEnabled)
+        {
+            info.Standbynodes = standbynodes;
+            info.StandbynodesLen = standbynodes.Length;
+            return ResultWrapper<MasternodesStatus>.Success(info);
+        }
+
+        // As in XDPoSChain, the fork flag and caps come from the requested block, not from the block that pays its
+        // epoch, so around a fork or a cap change these tiers can differ from the ones paid. Empty tiers are omitted.
+        StandbyRewardTiers tiers = StandbyRewardTiers.Split(standbynodes, spec);
+        if (tiers.Protectors.Count > 0)
+        {
+            info.Protectornodes = tiers.Protectors.ToArray();
+            info.ProtectorLen = tiers.Protectors.Count;
+        }
+
+        if (tiers.Observers.Count > 0)
+        {
+            info.Observernodes = tiers.Observers.ToArray();
+            info.ObserverLen = tiers.Observers.Count;
+        }
+
+        if (tiers.Standby.Count > 0)
+        {
+            info.Standbynodes = tiers.Standby.ToArray();
+            info.StandbynodesLen = tiers.Standby.Count;
+        }
 
         return ResultWrapper<MasternodesStatus>.Success(info);
     }
@@ -317,7 +344,7 @@ internal class XdcRpcModule(IBlockTree tree, ISnapshotManager snapshotManager, I
             return ResultWrapper<AccountRewardResponse>.Fail("Headers are not XDC block headers");
         }
 
-        EpochSwitchInfo[] epochSwitchInfos = epochSwitchManager.GetEpochSwitchInfoBetween(xdcBeginHeader, xdcEndHeader);
+        EpochSwitchInfo[]? epochSwitchInfos = epochSwitchManager.GetEpochSwitchInfoBetween(xdcBeginHeader, xdcEndHeader);
         if (epochSwitchInfos is null)
         {
             return ResultWrapper<AccountRewardResponse>.Fail("Failed to get epoch switch info");
@@ -368,7 +395,7 @@ internal class XdcRpcModule(IBlockTree tree, ISnapshotManager snapshotManager, I
 
     public ResultWrapper<Address[]> XDPoS_getSigners(BlockParameter blockParam)
     {
-        BlockHeader header;
+        BlockHeader? header;
 
         if (blockParam is null || blockParam.Type == BlockParameterType.Latest)
         {
@@ -406,7 +433,7 @@ internal class XdcRpcModule(IBlockTree tree, ISnapshotManager snapshotManager, I
 
     public ResultWrapper<Address[]> XDPoS_getSignersAtHash(BlockParameter blockParam)
     {
-        BlockHeader header;
+        BlockHeader? header;
         if (blockParam is null || blockParam.Type == BlockParameterType.Latest)
         {
             header = tree.Head?.Header;
@@ -441,7 +468,7 @@ internal class XdcRpcModule(IBlockTree tree, ISnapshotManager snapshotManager, I
 
     public ResultWrapper<PublicApiSnapshot> XDPoS_getSnapshot(BlockParameter blockParam)
     {
-        BlockHeader header;
+        BlockHeader? header;
 
         if (blockParam is null || blockParam.Type == BlockParameterType.Latest)
         {
@@ -483,7 +510,7 @@ internal class XdcRpcModule(IBlockTree tree, ISnapshotManager snapshotManager, I
 
     public ResultWrapper<PublicApiSnapshot> XDPoS_getSnapshotAtHash(BlockParameter blockParam)
     {
-        BlockHeader header;
+        BlockHeader? header;
         if (blockParam is null || blockParam.Type == BlockParameterType.Latest)
         {
             header = tree.Head?.Header;
@@ -522,7 +549,7 @@ internal class XdcRpcModule(IBlockTree tree, ISnapshotManager snapshotManager, I
 
     public ResultWrapper<V2BlockInfo> XDPoS_getV2BlockByHash(BlockParameter blockParam)
     {
-        BlockHeader header;
+        BlockHeader? header;
         if (blockParam is null || blockParam.Type == BlockParameterType.Latest)
         {
             header = tree.Head?.Header;
@@ -565,7 +592,7 @@ internal class XdcRpcModule(IBlockTree tree, ISnapshotManager snapshotManager, I
         bool committed = header.Number <= tree.LastFinalizedBlockLevel && tree.IsMainChain(header);
 
         // Get round number from extra consensus data
-        ulong round = 0;
+        ulong round;
         if (xdcHeader.ExtraConsensusData != null)
         {
             round = xdcHeader.ExtraConsensusData.BlockRound;
@@ -594,7 +621,7 @@ internal class XdcRpcModule(IBlockTree tree, ISnapshotManager snapshotManager, I
             Number = (UInt256)header.Number,
             Round = round,
             Committed = committed,
-            Miner = header.Beneficiary,
+            Miner = header.Beneficiary is null ? null : new Hash256(header.Beneficiary.Bytes.PadLeft(Hash256.Size)),
             Timestamp = header.Timestamp,
             EncodedRLP = Convert.ToBase64String(encodedBytes)
         });
@@ -619,8 +646,10 @@ internal class XdcRpcModule(IBlockTree tree, ISnapshotManager snapshotManager, I
         {
             NetworkId = (UInt256)specProvider.NetworkId,
             XDCValidatorAddress = spec.MasternodeVotingContract,
-            LendingAddress = spec.XDCXLendingAddressBinary,
-            XDCXListingAddress = spec.XDCXAddressBinary,
+            RelayerRegistrationAddress = spec.RelayerRegistrationSMC ?? Address.Zero,
+            XDCXListingAddress = spec.XDCXListingSMC ?? Address.Zero,
+            XDCZAddress = spec.TRC21IssuerSMC ?? Address.Zero,
+            LendingAddress = spec.LendingRegistrationSMC ?? Address.Zero,
             ConsensusConfigs = new XDPoSConfig
             {
                 Epoch = spec.EpochLength,

@@ -123,7 +123,7 @@ public sealed class TxValidator : ITxValidator
         IReleaseSpec releaseSpec,
         ulong blockGasLimit,
         TxValidationOptions options) =>
-        _validators.TryGetByTxType(transaction.Type, out ITxValidator validator)
+        _validators.TryGetByTxType(transaction.Type, out ITxValidator? validator)
             ? validator.IsWellFormed(transaction, releaseSpec, blockGasLimit, options)
             : TxErrorMessages.InvalidTxType(releaseSpec.Name);
 }
@@ -182,6 +182,11 @@ public sealed class IntrinsicGasTxValidator : ITxValidator
         if (transaction is LightTransaction)
         {
             return TxErrorMessages.InvalidTransactionForm;
+        }
+
+        if ((options & TxValidationOptions.SkipIntrinsicGas) != 0)
+        {
+            return ValidationResult.Success;
         }
 
         IntrinsicGas<EthereumGasPolicy> intrinsicGas = (options & TxValidationOptions.SkipIntrinsicGasMemo) != 0

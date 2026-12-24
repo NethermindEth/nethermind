@@ -36,21 +36,26 @@ public class XdcReleaseSpec : ReleaseSpec, IXdcReleaseSpec
     public ulong MinimumSigningTx { get; set; }            // Signing txs that a node needs to produce to get out of penalty, after `LimitPenaltyEpoch`
     public List<V2ConfigParams> V2Configs { get; set; } = [];
 
-    public Address[] GenesisMasterNodes { get; set; }
+    public Address[] GenesisMasterNodes { get; set; } = null!;
     public ulong MergeSignRange { get; set; }
-    public HashSet<Address> BlackListedAddresses { get; set; }
-    public Address BlockSignerContract { get; set; }
-    public Address RandomizeSMCBinary { get; set; }
-    public Address XDCXLendingFinalizedTradeAddressBinary { get; set; }
-    public Address XDCXLendingAddressBinary { get; set; }
-    public Address XDCXAddressBinary { get; set; }
-    public Address TradingStateAddressBinary { get; set; }
-    public Address FoundationWallet { get; set; }
-    public Address MasternodeVotingContract { get; set; }
+    public HashSet<Address> BlackListedAddresses { get; set; } = null!;
+    public Address BlockSignerContract { get; set; } = null!;
+    public Address RandomizeSMCBinary { get; set; } = null!;
+    public Address XDCXLendingFinalizedTradeAddressBinary { get; set; } = null!;
+    public Address XDCXLendingAddressBinary { get; set; } = null!;
+    public Address XDCXAddressBinary { get; set; } = null!;
+    public Address TradingStateAddressBinary { get; set; } = null!;
+    public Address? TRC21IssuerSMC { get; set; }
+    public Address? XDCXListingSMC { get; set; }
+    public Address? RelayerRegistrationSMC { get; set; }
+    public Address? LendingRegistrationSMC { get; set; }
+    public Address FoundationWallet { get; set; } = null!;
+    public Address MasternodeVotingContract { get; set; } = null!;
     public bool IsTipUpgradeRewardEnabled { get; set; }
     public bool IsTipProportionalRewardEnabled { get; set; }
     public bool IsTipUpgradePenaltyEnabled { get; set; }
     public bool IsTipTrc21FeeEnabled { get; set; }
+    public bool IsTipBaseFeeBurnEnabled { get; set; }
     public bool IsBlackListingEnabled { get; set; }
     public bool IsTIP2019 { get; set; }
     public bool IsTIPXDCXMiner { get; set; }
@@ -117,7 +122,7 @@ public class XdcReleaseSpec : ReleaseSpec, IXdcReleaseSpec
         {
             if (property.CanRead && property.CanWrite)
             {
-                object value = property.GetValue(spec);
+                object? value = property.GetValue(spec);
                 property.SetValue(xdcSpec, value);
             }
         }
@@ -157,6 +162,10 @@ public interface IXdcReleaseSpec : IReleaseSpec
     public Address XDCXLendingAddressBinary { get; set; }
     public Address XDCXAddressBinary { get; set; }
     public Address TradingStateAddressBinary { get; set; }
+    public Address? TRC21IssuerSMC { get; set; }
+    public Address? XDCXListingSMC { get; set; }
+    public Address? RelayerRegistrationSMC { get; set; }
+    public Address? LendingRegistrationSMC { get; set; }
     public HashSet<Address> BlackListedAddresses { get; set; }
     public Address FoundationWallet { get; set; }
     public Address MasternodeVotingContract { get; set; }
@@ -166,6 +175,10 @@ public interface IXdcReleaseSpec : IReleaseSpec
     /// <remarks>XDPoSChain's <c>CalculateRewardForSignerProportional</c>, from <c>TIPProportionalRewardBlock</c>.</remarks>
     public bool IsTipProportionalRewardEnabled { get; set; }
     public bool IsTipTrc21FeeEnabled { get; set; }
+
+    /// <summary>Whether the base fee is burned, leaving only the tip to the masternode owner.</summary>
+    /// <remarks>Only affects fees paid under <see cref="IsTipTrc21FeeEnabled"/>; before it the beneficiary already receives the tip alone.</remarks>
+    public bool IsTipBaseFeeBurnEnabled { get; set; }
     public bool IsBlackListingEnabled { get; set; }
     public bool IsTIP2019 { get; set; }
     public bool IsTIPXDCXMiner { get; set; }

@@ -10,6 +10,7 @@ using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.BlockAccessLists;
+using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Headers;
 using Nethermind.Blockchain.Receipts;
@@ -290,7 +291,7 @@ public class HistoryPrunerTests
         feed.InitializeFeed();
         using BlockAccessListsSyncBatch batch = new([new BlockInfo(header.Hash!, 0) { BlockNumber = 2 }])
         {
-            Response = new ArrayPoolList<byte[]>([encodedBal])
+            Response = new ArrayPoolList<byte[]?>([encodedBal])
         };
 
         blockTree.Head.Returns(Build.A.Block.WithNumber(35).TestObject);
@@ -372,7 +373,7 @@ public class HistoryPrunerTests
         TaskCompletionSource deleted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         IBlockAccessListStore balStore = Substitute.For<IBlockAccessListStore>();
         balStore.When(static s => s.DeleteRange(Arg.Any<ulong>(), Arg.Any<ulong>())).Do(_ => deleted.TrySetResult());
-        await using BackgroundTaskScheduler scheduler = new(Substitute.For<IBranchProcessor>(), Substitute.For<IChainHeadInfoProvider>(), 1, 16, LimboLogs.Instance);
+        await using BackgroundTaskScheduler scheduler = new(Substitute.For<IBranchProcessor>(), Substitute.For<IChainHeadInfoProvider>(), 1, 8192, LimboLogs.Instance);
         using IContainer container = CreateBalOnlyContainer(Substitute.For<IBlockTree>(), Substitute.For<IReceiptPruner>(), balStore, scheduler: scheduler);
         HistoryPruner pruner = (HistoryPruner)container.Resolve<IHistoryPruner>();
 
@@ -380,6 +381,68 @@ public class HistoryPrunerTests
 
         await deleted.Task.WaitAsync(TimeSpan.FromSeconds(10));
         balStore.Received(1).DeleteRange(1, 42_400);
+    }
+
+    // The cutoff is 42_400; heights below the fork never held access lists, so they are skipped rather than swept with range deletes.
+    [TestCase(450_000UL, false)]
+    [TestCase(42_400UL, false)]
+    [TestCase(42_399UL, true)]
+    public void Bal_pruning_moves_past_heights_before_the_fork_without_deleting(ulong forkBlock, bool deletes)
+    {
+        IBlockTree blockTree = Substitute.For<IBlockTree>();
+        IBlockAccessListStore balStore = Substitute.For<IBlockAccessListStore>();
+        using IContainer container = CreateBalOnlyContainer(blockTree, Substitute.For<IReceiptPruner>(), balStore);
+        HistoryPruner pruner = (HistoryPruner)container.Resolve<IHistoryPruner>();
+        IDb metadataDb = container.Resolve<IDbProvider>().MetadataDb;
+        blockTree.FindHeader(Arg.Any<ulong>(), BlockTreeLookupOptions.RequireCanonical).Returns(call =>
+        {
+            ulong number = call.Arg<ulong>();
+            BlockHeaderBuilder header = Build.A.BlockHeader.WithNumber(number);
+            return (number >= forkBlock ? header.WithBlockAccessListHash(Keccak.OfAnEmptySequenceRlp) : header).TestObject;
+        });
+
+        pruner.TryPruneHistory(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            balStore.Received(deletes ? 1 : 0).DeleteRange(Arg.Any<ulong>(), Arg.Any<ulong>());
+            if (deletes) balStore.Received(1).DeleteRange(1, 42_400);
+            Assert.That(pruner.BalsDeletePointer, Is.EqualTo(42_400UL));
+            Assert.That(RlpCodec.Read(metadataDb.Get(MetadataDbKeys.BlockAccessListPruningDeletePointer)!, static (ref RlpReader r) => r.DecodeULong()), Is.EqualTo(42_400UL));
+        }
+    }
+
+    [Test]
+    public async Task Scheduled_bal_only_pass_waits_for_a_head_with_an_access_list()
+    {
+        const ulong postForkHead = BalOnlyHead + 100_000;
+        const ulong postForkCutoff = 142_400;
+        TaskCompletionSource deleted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource anyDelete = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        IBlockTree blockTree = Substitute.For<IBlockTree>();
+        IBlockAccessListStore balStore = Substitute.For<IBlockAccessListStore>();
+        balStore.When(static s => s.DeleteRange(Arg.Any<ulong>(), Arg.Any<ulong>())).Do(_ => anyDelete.TrySetResult());
+        balStore.When(static s => s.DeleteRange(Arg.Any<ulong>(), postForkCutoff)).Do(_ => deleted.TrySetResult());
+        await using BackgroundTaskScheduler scheduler = new(Substitute.For<IBranchProcessor>(), Substitute.For<IChainHeadInfoProvider>(), 1, 8192, LimboLogs.Instance);
+        using IContainer container = CreateBalOnlyContainer(blockTree, Substitute.For<IReceiptPruner>(), balStore, scheduler: scheduler);
+        HistoryPruner pruner = (HistoryPruner)container.Resolve<IHistoryPruner>();
+        blockTree.SyncPivot.Returns((postForkHead, Keccak.Zero));
+
+        // Before the fork the head has no access list, so nothing is scheduled.
+        blockTree.Head.Returns(Build.A.Block.WithNumber(BalOnlyHead).TestObject);
+        pruner.SchedulePruneHistory();
+        // Gives a wrongly scheduled pass time to land before the head moves; the guarded path never schedules one.
+        Assert.That(await Task.WhenAny(anyDelete.Task, Task.Delay(TimeSpan.FromMilliseconds(500))), Is.Not.SameAs(anyDelete.Task));
+
+        blockTree.Head.Returns(Build.A.Block.WithNumber(postForkHead).WithBlockAccessListHash(Keccak.OfAnEmptySequenceRlp).TestObject);
+        pruner.SchedulePruneHistory();
+
+        await deleted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        using (Assert.EnterMultipleScope())
+        {
+            balStore.Received(1).DeleteRange(1, postForkCutoff);
+            balStore.DidNotReceive().DeleteRange(Arg.Any<ulong>(), 42_400);
+        }
     }
 
     [TestCase(HistoryRetentionConstants.HistoryPruneEpochs, 42_400UL)]
@@ -399,13 +462,13 @@ public class HistoryPrunerTests
         uint? balRetentionEpochs = null,
         PruningMode stateMode = PruningMode.Hybrid,
         bool chainHasAccessLists = true,
-        IBackgroundTaskScheduler scheduler = null,
+        IBackgroundTaskScheduler? scheduler = null,
         ulong minBalRetentionEpochs = HistoryRetentionConstants.HistoryPruneEpochs,
         ulong pruningInterval = 0,
         bool fullSync = false)
     {
         blockTree.SyncPivot.Returns((BalOnlyHead, Keccak.Zero));
-        blockTree.Head.Returns(Build.A.Block.WithNumber(BalOnlyHead).TestObject);
+        blockTree.Head.Returns(Build.A.Block.WithNumber(BalOnlyHead).WithBlockAccessListHash(Keccak.OfAnEmptySequenceRlp).TestObject);
         // Lowered to an explicit retention so short windows pass the floor check.
         minBalRetentionEpochs = ulong.Min(minBalRetentionEpochs, balRetentionEpochs ?? ulong.MaxValue);
         ContainerBuilder builder = new ContainerBuilder()
@@ -480,8 +543,8 @@ public class HistoryPrunerTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(chain.ReceiptStorage.HasBlock(sideBlock.Number, sideBlock.Hash!), Is.False);
-            Assert.That(tree.FindBlock(sideBlock.Hash, BlockTreeLookupOptions.None), Is.Null);
-            Assert.That(tree.FindHeader(sideBlock.Hash, BlockTreeLookupOptions.None), Is.Not.Null);
+            Assert.That(tree.FindBlock(sideBlock.Hash!, BlockTreeLookupOptions.None), Is.Null);
+            Assert.That(tree.FindHeader(sideBlock.Hash!, BlockTreeLookupOptions.None), Is.Not.Null);
             Assert.That(tree.GetInfo(sideBlock.Number, sideBlock.Hash!).Info?.WasProcessed, Is.True);
         }
 
@@ -938,7 +1001,7 @@ public class HistoryPrunerTests
         Assert.That(chain.BlockTree.FindBlock(10UL, BlockTreeLookupOptions.None), disposed ? Is.Not.Null : Is.Null);
     }
 
-    private static HistoryPruner CreatePrunerWithSpyBlocksDb(BasicTestBlockchain testBlockchain, IHistoryConfig historyConfig, out IDb blocksDb, IPrunedReceiptRetention retention = null, IProcessExitSource processExitSource = null, ISyncConfig syncConfig = null)
+    private static HistoryPruner CreatePrunerWithSpyBlocksDb(BasicTestBlockchain testBlockchain, IHistoryConfig historyConfig, out IDb blocksDb, IPrunedReceiptRetention? retention = null, IProcessExitSource? processExitSource = null, ISyncConfig? syncConfig = null)
     {
         // Reuses the blockchain's real stores so a pass actually reclaims, but swaps the pruner's blocks DB for a
         // substitute. The pruner deletes blocks through the block tree, not this handle, so the reclaim is unaffected
@@ -1010,7 +1073,7 @@ public class HistoryPrunerTests
     }
 
     [Test]
-    public async Task First_load_persists_the_discovered_oldest_block_only_when_pruning([Values] bool pruneFirst, [Values] bool restartWithPruning)
+    public async Task First_load_keeps_the_discovered_oldest_block_off_disk([Values] bool pruneFirst, [Values] bool restartWithPruning)
     {
         const int blocks = 100;
         HistoryConfig historyConfig = new() { Pruning = PruningModes.Rolling, RetentionEpochs = 1, PruningInterval = 0 };
@@ -1025,9 +1088,67 @@ public class HistoryPrunerTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(restarted.OldestBlockHeader?.Number, Is.EqualTo(expectedOldest));
-            Assert.That(metadataDb.Get(MetadataDbKeys.HistoryPruningDeletePointer) is { } pointer ? RlpCodec.Read(pointer, static (ref RlpReader r) => r.DecodeULong()) : (ulong?)null,
-                Is.EqualTo(restartWithPruning ? expectedOldest : null));
+            Assert.That(metadataDb.KeyExists(MetadataDbKeys.HistoryPruningDeletePointer), Is.False);
             if (!pruneFirst && !restartWithPruning) Assert.That(metadataDb.KeyExists(MetadataDbKeys.BlockAccessListPruningDeletePointer), Is.False);
+        }
+    }
+
+    [TestCase(false, 100u, 1UL)]
+    [TestCase(true, 100u, 1UL)]
+    [TestCase(true, 1u, 136UL)] // BAL pruning advances independently to head - two epochs.
+    public async Task A_lowered_barrier_backfill_moves_the_oldest_block_down_after_restart(bool firstPassPrunes, uint balRetentionEpochs, ulong expectedBalPointer)
+    {
+        HistoryConfig historyConfig = new() { Pruning = PruningModes.UseAncientBarriers, PruningInterval = 0, BalRetentionEpochs = balRetentionEpochs };
+        IBlockAccessListStore accessLists = Substitute.For<IBlockAccessListStore>();
+        using BasicTestBlockchain chain = await CreateBlockchainWithBlocks(historyConfig, 200, syncPivot: 200,
+            blockAccessListStore: accessLists, enableBlockAccessLists: true);
+        List<Block> backfill = [];
+        for (ulong n = 40; n < 60; n++) backfill.Add(chain.BlockTree.FindBlock(n, BlockTreeLookupOptions.None)!);
+        chain.BlockTree.DeleteOldBlockRange(1, 60);
+        IDb metadataDb = chain.Container.Resolve<IDbProvider>().MetadataDb;
+        metadataDb.Set(MetadataDbKeys.AncientBodiesDownloadComplete, [1]);
+        SyncConfig syncConfig = new() { AncientBodiesBarrier = 60, AncientReceiptsBarrier = 60, PivotNumber = 200, SnapSync = true };
+
+        HistoryPruner first = CreatePrunerWithSpyBlocksDb(chain, historyConfig, out _, new MutableRetention { ExpiredUpperBound = 30 }, syncConfig: syncConfig);
+        if (firstPassPrunes) first.TryPruneHistory(CancellationToken.None);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(first.OldestBlockHeader?.Number, Is.EqualTo(60UL));
+            Assert.That(metadataDb.KeyExists(MetadataDbKeys.HistoryPruningDeletePointer), Is.False);
+            Assert.That(metadataDb.KeyExists(MetadataDbKeys.HistoryPruningReclaimCursor), Is.False);
+        }
+
+        IBlockStore blockStore = chain.Container.Resolve<IBlockStore>();
+        foreach (Block block in backfill) blockStore.Insert(block);
+        syncConfig.AncientBodiesBarrier = 40;
+        HistoryPruner restarted = CreatePrunerWithSpyBlocksDb(chain, historyConfig, out _, syncConfig: syncConfig);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(restarted.OldestBlockHeader?.Number, Is.EqualTo(40UL));
+            Assert.That(restarted.BalsDeletePointer, Is.EqualTo(expectedBalPointer));
+        }
+
+        if (expectedBalPointer == 1)
+        {
+            syncConfig.AncientBodiesBarrier = 80;
+            syncConfig.AncientReceiptsBarrier = 80;
+            HistoryPruner raised = CreatePrunerWithSpyBlocksDb(chain, historyConfig, out _, syncConfig: syncConfig);
+            raised.TryPruneHistory(CancellationToken.None);
+            accessLists.DidNotReceive().DeleteRange(Arg.Any<ulong>(), Arg.Is<ulong>(static to => to > 0));
+
+            HistoryPruner restored = CreatePrunerWithSpyBlocksDb(chain, historyConfig, out _, syncConfig: syncConfig);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(restored.OldestBlockHeader?.Number, Is.EqualTo(80UL));
+                Assert.That(restored.BalsDeletePointer, Is.EqualTo(1UL));
+                Assert.That(restored.BalCutoffBlockNumber, Is.LessThanOrEqualTo(1UL));
+            }
+
+            historyConfig.BalRetentionEpochs = 1;
+            HistoryPruner expired = CreatePrunerWithSpyBlocksDb(chain, historyConfig, out _, syncConfig: syncConfig);
+            expired.TryPruneHistory(CancellationToken.None);
+            accessLists.Received(1).DeleteRange(1, 136);
         }
     }
 
@@ -1797,7 +1918,7 @@ public class HistoryPrunerTests
             Assert.DoesNotThrow(action);
     }
 
-    private static HistoryPruner CreatePruner(IBlockTree blockTree, ISpecProvider specProvider, IHistoryConfig historyConfig, ILogManager logManager = null, ISyncConfig syncConfig = null)
+    private static HistoryPruner CreatePruner(IBlockTree blockTree, ISpecProvider specProvider, IHistoryConfig historyConfig, ILogManager? logManager = null, ISyncConfig? syncConfig = null, IChainLevelInfoRepository? chainLevels = null)
     {
         IDbProvider dbProvider = Substitute.For<IDbProvider>();
         dbProvider.MetadataDb.Returns(new TestMemDb());
@@ -1807,7 +1928,7 @@ public class HistoryPrunerTests
             Substitute.For<IReceiptPruner>(),
             Substitute.For<IBlockAccessListStore>(),
             specProvider,
-            Substitute.For<IChainLevelInfoRepository>(),
+            chainLevels ?? Substitute.For<IChainLevelInfoRepository>(),
             Substitute.For<IHeaderStore>(),
             dbProvider,
             historyConfig,
@@ -1851,18 +1972,26 @@ public class HistoryPrunerTests
     {
         IBlockTree blockTree = Substitute.For<IBlockTree>();
         blockTree.Head.Returns(Build.A.Block.WithNumber(head).TestObject);
-        blockTree.GetLowestBlock().Returns(lowestBlock);
         InterfaceLogger logger = Substitute.For<InterfaceLogger>();
         logger.IsWarn.Returns(true);
         ILogger wrappedLogger = new(logger);
         ILogManager logManager = Substitute.For<ILogManager>();
         logManager.GetClassLogger<HistoryPruner>().Returns(wrappedLogger);
 
-        CreatePruner(
+        blockTree.SyncPivot.Returns((head, Keccak.Zero));
+        blockTree.GetLowestBlock().Returns(0UL);
+        Block oldest = Build.A.Block.WithNumber(ulong.Max(1, lowestBlock)).TestObject;
+        blockTree.FindBlock(Arg.Any<Hash256>(), Arg.Any<ulong?>()).Returns(oldest);
+        IChainLevelInfoRepository levels = Substitute.For<IChainLevelInfoRepository>();
+        levels.LoadLevel(Arg.Is<ulong>(n => n >= lowestBlock)).Returns(new ChainLevelInfo(true, new BlockInfo(oldest.Hash!, 0)));
+        HistoryPruner pruner = CreatePruner(
             blockTree,
             new TestSpecProvider(new ReleaseSpec { MinHistoryRetentionEpochs = 33024 }),
             new HistoryConfig { Pruning = PruningModes.Rolling },
-            logManager);
+            logManager, new SyncConfig { FastSync = true, PivotNumber = head, DownloadBodiesInFastSync = false }, levels);
+
+        logger.DidNotReceive().Warn(Arg.Is<string>(m => m.Contains("History.RetentionEpochs is not set")));
+        _ = pruner.OldestBlockHeader;
 
         logger.Received(warns ? 1 : 0).Warn(Arg.Is<string>(m => m.Contains("History.RetentionEpochs is not set")));
     }
@@ -2085,15 +2214,18 @@ public class HistoryPrunerTests
     }
 
     [Test]
-    public void A_discovered_boundary_is_persisted_by_a_pruning_pass_when_synchronization_is_enabled()
+    public void A_pruning_pass_without_progress_does_not_persist_a_discovered_boundary()
     {
         (HistoryPruner pruner, TestMemDb metadataDb, IPrunedReceiptRetention retention) = CreateFrontierFixture(synchronizationEnabled: true, markerPresent: true);
 
         Assert.That(pruner.OldestBlockHeader?.Number, Is.EqualTo(9_000UL));
         pruner.TryPruneHistory(CancellationToken.None);
 
-        Assert.That(metadataDb.KeyExists(MetadataDbKeys.HistoryPruningDeletePointer), Is.True,
-            "the suppression is scoped to the frozen path, not persistence outright");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(metadataDb.KeyExists(MetadataDbKeys.HistoryPruningDeletePointer), Is.False);
+            Assert.That(metadataDb.KeyExists(MetadataDbKeys.HistoryPruningReclaimCursor), Is.False);
+        }
         retention.Received().OnPruningPassStarting(Arg.Any<ulong>(), Arg.Any<ulong>(), Arg.Any<ulong>());
     }
 
@@ -2118,7 +2250,7 @@ public class HistoryPrunerTests
         return (pruner, metadataDb, retention);
     }
 
-    private static HistoryPruner CreateDetachedPruner(IDbProvider dbProvider, IChainLevelInfoRepository chainLevels, bool synchronizationEnabled = true, Block oldestBlock = null, uint balRetentionEpochs = 3533, IPrunedReceiptRetention retention = null, ulong lowestBlock = 0, ulong pruningInterval = 0)
+    private static HistoryPruner CreateDetachedPruner(IDbProvider dbProvider, IChainLevelInfoRepository chainLevels, bool synchronizationEnabled = true, Block? oldestBlock = null, uint balRetentionEpochs = 3533, IPrunedReceiptRetention? retention = null, ulong lowestBlock = 0, ulong pruningInterval = 0)
     {
         IBlockTree blockTree = Substitute.For<IBlockTree>();
         blockTree.SyncPivot.Returns((10_000UL, Keccak.Zero));
@@ -2330,7 +2462,7 @@ public class HistoryPrunerTests
         ((HistoryPruner)testBlockchain.Container.Resolve<IHistoryPruner>()).TryPruneHistory(CancellationToken.None);
 
         IDb metadataDb = testBlockchain.Container.Resolve<IDbProvider>().MetadataDb;
-        byte[] cursor = metadataDb.Get(MetadataDbKeys.HistoryPruningReclaimCursor);
+        byte[]? cursor = metadataDb.Get(MetadataDbKeys.HistoryPruningReclaimCursor);
 
 #pragma warning disable NUnit2045 // The cursor must exist before it is decoded.
         Assert.That(cursor, Is.Not.Null, "without this write the boundary is durable and the reclaim behind it is not");
@@ -2519,7 +2651,7 @@ public class HistoryPrunerTests
         public ulong ExpiredRetentionUpperBound() => ExpiredUpperBound;
     }
 
-    private static HistoryPruner NewPrunerOver(BasicTestBlockchain testBlockchain, IPrunedReceiptRetention retention = null)
+    private static HistoryPruner NewPrunerOver(BasicTestBlockchain testBlockchain, IPrunedReceiptRetention? retention = null)
     {
         HistoryPruner pruner = new(
             testBlockchain.Container.Resolve<IBlockTree>(),
@@ -2624,15 +2756,15 @@ public class HistoryPrunerTests
         IHistoryConfig historyConfig,
         int blocks,
         ulong? syncPivot = null,
-        List<Hash256> blockHashes = null,
-        IBackgroundTaskScheduler scheduler = null,
+        List<Hash256>? blockHashes = null,
+        IBackgroundTaskScheduler? scheduler = null,
         bool fullSync = false,
-        IStateBoundary stateBoundary = null,
-        ILogManager logManager = null,
-        IBlockAccessListStore blockAccessListStore = null,
+        IStateBoundary? stateBoundary = null,
+        ILogManager? logManager = null,
+        IBlockAccessListStore? blockAccessListStore = null,
         bool enableBlockAccessLists = false)
     {
-        IStateBoundary effectiveStateBoundary = stateBoundary;
+        IStateBoundary? effectiveStateBoundary = stateBoundary;
         if (effectiveStateBoundary is null && fullSync)
             effectiveStateBoundary = new TestStateBoundary();
 
@@ -2763,11 +2895,11 @@ public class HistoryPrunerTests
 
     private static Action<ContainerBuilder> BuildContainer(
         IHistoryConfig historyConfig,
-        IBackgroundTaskScheduler scheduler = null,
+        IBackgroundTaskScheduler? scheduler = null,
         bool fullSync = false,
-        IStateBoundary stateBoundary = null,
-        ILogManager logManager = null,
-        IBlockAccessListStore blockAccessListStore = null,
+        IStateBoundary? stateBoundary = null,
+        ILogManager? logManager = null,
+        IBlockAccessListStore? blockAccessListStore = null,
         bool enableBlockAccessLists = false)
     {
         // n.b. in prod MinHistoryRetentionEpochs should be 33024, however not feasible to test this
