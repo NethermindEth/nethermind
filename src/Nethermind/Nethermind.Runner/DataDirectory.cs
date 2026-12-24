@@ -66,7 +66,8 @@ internal static class DataDirectory
             if (DependsOnDataDirectory(configuredDbPath) || DependsOnDataDirectory(configuredKeyStoreDirectory) || DependsOnDataDirectory(configuredLogDirectory))
                 throw error;
 
-            if (logger.IsWarn) logger.Warn($"The default data directory is unknown or cannot be created. The database, keystore and logs do not depend on it, but other relative paths, such as the static and trusted node files, resolve against the executable directory, {executingDirectory:hide}. Pass --data-dir to choose another one.");
+            string reason = error.InnerException?.Message ?? "The per-user data directory is unknown.";
+            if (logger.IsWarn) logger.Warn($"The default data directory cannot be used: {reason:hide} The database, keystore and logs do not depend on it, but other relative paths, such as the static and trusted node files, resolve against the executable directory, {executingDirectory:hide}. Pass --data-dir to choose another one.");
 
             return executingDirectory;
         }

@@ -103,7 +103,7 @@ public class DataDirectoryTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(ResolveWithoutUserDataDirectory(unknown, dependent: null), Is.EqualTo(ExecutingDirectory));
-            Assert.That(_logger.LogList, Has.One.Contains("Pass --data-dir"));
+            Assert.That(_logger.LogList, Has.One.Contains(unknown ? "is unknown" : UserDataDirectory).And.One.Contains("Pass --data-dir"));
         }
     }
 
