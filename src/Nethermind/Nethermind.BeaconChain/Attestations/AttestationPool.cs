@@ -6,6 +6,7 @@ using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Types;
+using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Crypto;
 
@@ -100,11 +101,11 @@ public sealed class AttestationPool(SlotClock slotClock)
     /// <summary>The aggregate of every vote held, one for each data root and committee.</summary>
     public List<Attestation> GetAggregates()
     {
-        List<(ulong Slot, Hash256 DataRoot, ulong CommitteeIndex)> votes;
+        using ArrayPoolList<(ulong Slot, Hash256 DataRoot, ulong CommitteeIndex)> votes = new(0);
         lock (_lock)
         {
             Prune(slotClock.CurrentSlot);
-            votes = [.. _aggregates.Keys];
+            foreach ((ulong Slot, Hash256 DataRoot, ulong CommitteeIndex) vote in _aggregates.Keys) votes.Add(vote);
         }
 
         List<Attestation> aggregates = [with(votes.Count)];
@@ -117,7 +118,7 @@ public sealed class AttestationPool(SlotClock slotClock)
     }
 
     /// <summary><c>bls.Aggregate</c> of verified signatures, of which there is at least one.</summary>
-    public static BlsSignature AggregateSignatures(BlsSignature[] signatures)
+    public static BlsSignature AggregateSignatures(ReadOnlySpan<BlsSignature> signatures)
     {
         BlsSigner.Signature aggregated = new();
         aggregated.Decode(signatures[0].Bytes);

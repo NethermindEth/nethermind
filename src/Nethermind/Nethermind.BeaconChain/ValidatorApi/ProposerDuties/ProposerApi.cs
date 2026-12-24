@@ -12,6 +12,7 @@ using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Types;
+using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Merge.Plugin.Data;
 using Snappier;
@@ -201,12 +202,12 @@ public sealed class ProposerApi(
         if (contents.Blobs.Count != blobCount || contents.KzgProofs.Count != blobCount * Ckzg.CellsPerExtBlob) return null;
         if (blobCount == 0) return [];
 
-        BlobAndProofV2[] blobs = new BlobAndProofV2[blobCount];
+        using ArrayPoolList<BlobAndProofV2?> blobs = new(blobCount);
         for (int i = 0; i < blobCount; i++)
         {
             byte[][] proofs = new byte[Ckzg.CellsPerExtBlob][];
             for (int cell = 0; cell < proofs.Length; cell++) proofs[cell] = contents.KzgProofs[i * Ckzg.CellsPerExtBlob + cell];
-            blobs[i] = new BlobAndProofV2(contents.Blobs[i], proofs);
+            blobs.Add(new BlobAndProofV2(contents.Blobs[i], proofs));
         }
 
         DataColumnSidecar[] columns = LocalBlobColumns.Create(signed, blobs, AllColumns);

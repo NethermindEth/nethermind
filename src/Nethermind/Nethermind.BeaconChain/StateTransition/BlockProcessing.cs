@@ -143,12 +143,12 @@ public static partial class BlockProcessing
             : (state.NextWithdrawalValidatorIndex + (ulong)Presets.MaxValidatorsPerWithdrawalsSweep) % validatorCount;
     }
 
-    /// <summary>Spec <c>get_expected_withdrawals</c> (Electra): the withdrawals the payload of a block on <paramref name="state"/>, processed to the block's slot, must carry.</summary>
-    public static Withdrawal[] GetExpectedWithdrawals(BeaconStateFulu state)
+    /// <summary>Spec <c>get_expected_withdrawals</c> (Electra): adds to <paramref name="withdrawals"/> the withdrawals the payload of a block on <paramref name="state"/>, processed to the block's slot, must carry.</summary>
+    public static void GetExpectedWithdrawals(BeaconStateFulu state, ArrayPoolList<Withdrawal> withdrawals)
     {
         RefList16<Withdrawal> expected = new();
         GetExpectedWithdrawals(state, ref expected);
-        return expected.AsSpan().ToArray();
+        withdrawals.AddRange(expected.AsSpan());
     }
 
     /// <summary>Spec <c>get_expected_withdrawals</c> (Electra), returning the number of consumed pending partial withdrawals.</summary>

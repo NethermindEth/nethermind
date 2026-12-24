@@ -135,9 +135,8 @@ public static class PayloadConverter
     }
 
     /// <summary>Maps the beacon withdrawals onto the engine API ones, as <c>PayloadAttributes</c> carries them.</summary>
-    public static Core.Withdrawal[] ToCoreWithdrawals(SszWithdrawal[]? withdrawals)
+    public static Core.Withdrawal[] ToCoreWithdrawals(ReadOnlySpan<SszWithdrawal> withdrawals)
     {
-        withdrawals ??= [];
         Core.Withdrawal[] coreWithdrawals = new Core.Withdrawal[withdrawals.Length];
         for (int i = 0; i < withdrawals.Length; i++)
         {
@@ -153,7 +152,7 @@ public static class PayloadConverter
         return coreWithdrawals;
     }
 
-    private static SszWithdrawal[] ToSszWithdrawals(Core.Withdrawal[] withdrawals)
+    private static SszWithdrawal[] ToSszWithdrawals(ReadOnlySpan<Core.Withdrawal> withdrawals)
     {
         SszWithdrawal[] sszWithdrawals = new SszWithdrawal[withdrawals.Length];
         for (int i = 0; i < withdrawals.Length; i++)
@@ -210,7 +209,7 @@ public static class PayloadConverter
     /// An element names an unknown type, has no data, breaks the strictly ascending type order, or holds more requests than its list allows
     /// or data that does not decode.
     /// </exception>
-    public static ExecutionRequests ToExecutionRequests(byte[][] requests)
+    public static ExecutionRequests ToExecutionRequests(ReadOnlySpan<byte[]> requests)
     {
         ExecutionRequests decoded = new() { Deposits = [], Withdrawals = [], Consolidations = [] };
         int previousType = -1;

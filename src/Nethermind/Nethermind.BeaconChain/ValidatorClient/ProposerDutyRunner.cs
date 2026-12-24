@@ -8,6 +8,7 @@ using Nethermind.BeaconChain.Types;
 using Nethermind.BeaconChain.ValidatorApi;
 using Nethermind.BeaconChain.ValidatorApi.ProposerDuties;
 using Nethermind.Config;
+using Nethermind.Core.Collections;
 using Nethermind.Core;
 using Nethermind.Core.Attributes;
 using Nethermind.Core.Crypto;
@@ -146,8 +147,8 @@ public sealed class ProposerDutyRunner(
         }
 
         if (_preparedEpoch == epoch) return;
-        ProposerPreparation[] preparations = new ProposerPreparation[_validators.Indices.Length];
-        for (int i = 0; i < preparations.Length; i++) preparations[i] = new ProposerPreparation(_validators.Indices[i], _feeRecipient);
+        using ArrayPoolList<ProposerPreparation> preparations = new(_validators.Indices.Length);
+        foreach (ulong validatorIndex in _validators.Indices) preparations.Add(new ProposerPreparation(validatorIndex, _feeRecipient));
         try
         {
             await proposerApi.PrepareBeaconProposers(preparations, cancellationToken);

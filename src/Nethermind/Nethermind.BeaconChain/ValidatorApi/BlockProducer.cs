@@ -16,6 +16,7 @@ using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Types;
 using Nethermind.BeaconChain.ValidatorApi.ProposerDuties;
 using Nethermind.Consensus.Producers;
+using Nethermind.Core.Collections;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Int256;
@@ -202,7 +203,7 @@ public sealed class BlockProducer(
     {
         List<(Attestation Attestation, BlsSignature[] Signatures)> candidates = attestations.GetOnChainCandidates(slot);
         candidates.Sort(static (first, second) => BlockAttestationPool.Count(second.Attestation.AggregationBits!).CompareTo(BlockAttestationPool.Count(first.Attestation.AggregationBits!)));
-        List<Attestation> packed = [];
+        using ArrayPoolList<Attestation> packed = new(Presets.MaxAttestationsElectra);
         ulong rewards = 0;
         foreach ((Attestation attestation, BlsSignature[] signatures) in candidates)
         {
@@ -226,14 +227,14 @@ public sealed class BlockProducer(
             rewards += reward;
         }
 
-        return ([.. packed], rewards);
+        return (packed.AsSpan().ToArray(), rewards);
     }
 
     /// <summary>The sync aggregate the block includes, and the proposer's balance gain from it in Gwei, which counts its own participation when it is a member.</summary>
     private (SyncAggregate Aggregate, ulong Rewards) PackSyncAggregate(BeaconStateFulu working, EpochCache cache, ulong previousSlot, Hash256 parentRoot, int proposerIndex)
     {
         BitArray bits = new(Presets.SyncCommitteeSize);
-        List<BlsSignature> signatures = [];
+        using ArrayPoolList<BlsSignature> signatures = new(SyncCommitteeContribution.SubnetCount);
         for (ulong subcommitteeIndex = 0; subcommitteeIndex < SyncCommitteeContribution.SubnetCount; subcommitteeIndex++)
         {
             if (syncCommittees.GetBestContribution(previousSlot, parentRoot, subcommitteeIndex) is not { AggregationBits: { } contributed } contribution) continue;
@@ -247,7 +248,7 @@ public sealed class BlockProducer(
         }
 
         if (signatures.Count == 0) return (EmptySyncAggregate(), 0);
-        SyncAggregate aggregate = new() { SyncCommitteeBits = bits, SyncCommitteeSignature = AttestationPool.AggregateSignatures([.. signatures]) };
+        SyncAggregate aggregate = new() { SyncCommitteeBits = bits, SyncCommitteeSignature = AttestationPool.AggregateSignatures(signatures.AsSpan()) };
         ulong balanceBefore = working.Balances![proposerIndex];
         try
         {
@@ -281,16 +282,21 @@ public sealed class BlockProducer(
     }
 
     /// <summary>bellatrix/validator.md <c>prepare_execution_payload</c>: the payload attributes of a block on <paramref name="state"/>, processed to the block's slot.</summary>
-    private static PayloadAttributes Attributes(BeaconStateFulu state, Address feeRecipient) => new()
+    private static PayloadAttributes Attributes(BeaconStateFulu state, Address feeRecipient)
     {
-        Timestamp = state.GenesisTime + state.Slot * Presets.SecondsPerSlot,
-        PrevRandao = state.GetRandaoMix(state.GetCurrentEpoch()),
-        SuggestedFeeRecipient = feeRecipient,
-        Withdrawals = PayloadConverter.ToCoreWithdrawals(BlockProcessing.GetExpectedWithdrawals(state)),
-        ParentBeaconBlockRoot = SszRoots.HashTreeRoot(state.LatestBlockHeader!),
-    };
+        using ArrayPoolList<SszWithdrawal> withdrawals = new(Presets.DefaultMaxWithdrawalsPerPayload);
+        BlockProcessing.GetExpectedWithdrawals(state, withdrawals);
+        return new PayloadAttributes
+        {
+            Timestamp = state.GenesisTime + state.Slot * Presets.SecondsPerSlot,
+            PrevRandao = state.GetRandaoMix(state.GetCurrentEpoch()),
+            SuggestedFeeRecipient = feeRecipient,
+            Withdrawals = PayloadConverter.ToCoreWithdrawals(withdrawals.AsSpan()),
+            ParentBeaconBlockRoot = SszRoots.HashTreeRoot(state.LatestBlockHeader!),
+        };
+    }
 
-    private static SszKzgCommitment[] ToCommitments(byte[][] commitments)
+    private static SszKzgCommitment[] ToCommitments(ReadOnlySpan<byte[]> commitments)
     {
         SszKzgCommitment[] converted = new SszKzgCommitment[commitments.Length];
         for (int i = 0; i < converted.Length; i++) converted[i] = SszKzgCommitment.FromSpan(commitments[i]);
