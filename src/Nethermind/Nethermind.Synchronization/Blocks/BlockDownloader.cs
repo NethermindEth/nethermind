@@ -264,8 +264,8 @@ namespace Nethermind.Synchronization.Blocks
                 if (unservedEntry is not null && !cancellation.IsCancellationRequested)
                 {
                     // Nobody serves the data of an invalid block, so waiting for it would leave the block without a verdict.
-                    if (!IsBodyValidWithoutMissingData(unservedEntry)) return null;
-                    unservedEntry.IsBodyValid = true;
+                    JudgeBodyWithoutMissingData(unservedEntry);
+                    if (unservedEntry.HasInvalidBody) return null;
                 }
 
                 // Should only happen because of a lot of reorg
@@ -315,18 +315,21 @@ namespace Nethermind.Synchronization.Blocks
         /// The validator would record the parent as the last valid block, but the parent is often only inserted or still
         /// waits itself, so the verdict goes through <see cref="OnInvalidBlockBody"/>, which checks that it is executed.
         /// </remarks>
-        private bool IsBodyValidWithoutMissingData(BlockEntry entry)
+        private void JudgeBodyWithoutMissingData(BlockEntry entry)
         {
             Block block = entry.Block!;
             string? error;
             using (UntrackedValidation.Begin())
             {
-                if (IsValidDownloadedBlock(block, entry.ParentHeader, out error)) return true;
+                entry.IsBodyValid = IsValidDownloadedBlock(block, entry.ParentHeader, out error);
             }
+
+            if (entry.IsBodyValid) return;
 
             if (_logger.IsDebug) _logger.Debug($"Invalid downloaded block whose access list or receipts are not served, {error:hide}");
 
-            // A failure of the local clock, or of a header or body that is not bound to the block hash, does not make the block invalid.
+            // A failure of the local clock, or of a header or body that is not bound to the block hash, does not make the block invalid,
+            // so the block keeps waiting for its data without a verdict.
             if (error != BlockErrorMessages.FutureSealParameters
                 && HeaderValidator.ValidateHash(entry.Header)
                 && _blockValidator.ValidateBodyAgainstHeader(entry.Header, block.Body, out _))
@@ -334,8 +337,6 @@ namespace Nethermind.Synchronization.Blocks
                 entry.RejectBody();
                 OnInvalidBlockBody(entry.Header);
             }
-
-            return false;
         }
 
         /// <summary>
