@@ -1937,6 +1937,56 @@ public class FrameTxValidationPrefixSimulationTests
         }
     }
 
+    [Test]
+    public void Simulate_DeployFrameDelegatingTheSenderToTheDefaultAccount_ResolvesAKeyedSenderThroughTheKeystore()
+    {
+        UseKeystoreSpec();
+        byte[] initCode = Prepare.EvmCode.SETSELFDELEGATE(Eip8141Constants.DefaultAccountAddress).Done;
+        Address deployed = InstallFactory(initCode);
+        Eip8141KeystoreContracts.Deploy(_stateProvider, Spec);
+        Eip8141KeystoreContracts.AddRow(_stateProvider, Spec, deployed, Eip8141KeystoreContracts.KeyId(WalletKey.Address));
+        FundAccount(deployed, 1.Ether);
+        Transaction tx = FrameTx(nonce: 0, [FrameTxTestFrames.Secp256k1Proof(WalletKey.Address), DeployFrame(initCode),
+            new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: 200_000, UInt256.Zero, Eip8141KeystoreContracts.TransactionAuth(WalletKey.Address))]);
+        tx.SenderAddress = deployed;
+        FrameTxTestFrames.SignSecp256k1(tx, WalletKey);
+
+        (TransactionResult result, FrameTxValidationTracer tracer) = Simulate(tx);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.ViolationReason, Is.Null);
+            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+            Assert.That(tracer.Payer, Is.EqualTo(deployed));
+        }
+    }
+
+    [Test]
+    public void Simulate_DeployFrameInitcodeStaticCallsEcRecover_IsBannedOnlyUnderEip8151([Values] bool eip8151)
+    {
+        UseSpec(new OverridableReleaseSpec(Bogota.Instance) { IsEip8141Enabled = true, IsEip8151Enabled = eip8151 });
+        byte[] initCode = [.. Prepare.EvmCode.StaticCall(PrecompiledAddresses.ECRecover, 50_000).Op(Instruction.POP).Done,
+            .. Prepare.EvmCode.ForInitOf(ApproveCode(FrameFlags.ApproveExecutionAndPayment)).Done];
+        Address deployed = InstallFactory(initCode);
+        FundAccount(deployed, 1.Ether);
+
+        (_, FrameTxValidationTracer tracer) = SimulateAllowingAbort(DeployTx(initCode));
+
+        using (Assert.EnterMultipleScope())
+        {
+            if (eip8151)
+            {
+                Assert.That(tracer.ViolationReason, Is.EqualTo($"STATICCALL in the initcode of tx.sender to {PrecompiledAddresses.ECRecover}, which is not a precompile permitted in the pure context"));
+                Assert.That(tracer.Payer, Is.Null);
+            }
+            else
+            {
+                Assert.That(tracer.ViolationReason, Is.Null);
+                Assert.That(tracer.Payer, Is.EqualTo(deployed));
+            }
+        }
+    }
+
     public enum DeployedDelegate { Codeless, Precompile, Delegated }
 
     [TestCase(DeployedDelegate.Codeless)]
