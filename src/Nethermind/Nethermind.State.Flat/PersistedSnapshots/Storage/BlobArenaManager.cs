@@ -226,6 +226,13 @@ public sealed class BlobArenaManager : IDisposable
         _mutableFiles.Add(blobArenaId);
     }
 
+    /// <inheritdoc cref="IArenaManager.PersistOnShutdown"/>
+    public void PersistOnShutdown()
+    {
+        using Lock.Scope scope = _lock.EnterScope();
+        foreach (BlobArenaFile? file in _files) file?.PersistOnShutdown();
+    }
+
     /// <summary>
     /// Delete arena files that no snapshot referenced after a restart — recoverable
     /// orphans from a mid-write crash where Complete never ran (or where the owning

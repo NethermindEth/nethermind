@@ -56,6 +56,7 @@ public class GethGenesisParityTests
         nameof(Eip8272Prototype),
         nameof(Eip7906Prototype),
         nameof(Eip4758Prototype),
+        nameof(Eip7805Prototype),
         nameof(Eip8483Prototype),
         nameof(BogotaDevnet2),
     ];
@@ -390,6 +391,8 @@ public class GethGenesisParityTests
         List<string> blobEntries = [];
         foreach ((NamedReleaseSpec f, ulong time) in Schedule(fork))
         {
+            if (f is Bogota) fields.Add($"\"bogotaTransitionTimestamp\": \"0x{time:x}\"");
+
             foreach (int eip in NewlyEnabledEips(f))
             {
                 string field = $"Eip{eip}TransitionTimestamp";

@@ -59,12 +59,19 @@ public class PersistedSnapshotRepositoryTests
         StateId state = new(1, Keccak.Compute("lease-replacement"));
         using Snapshot source = CreateTestSnapshot(parent, state, TestItem.AddressA);
         PersistedSnapshotBucket bucket = new(tier.Resolve<ISnapshotCatalog>(), SnapshotTier.PersistedBase, LimboLogs.Instance.GetClassLogger<PersistedSnapshotBucket>());
+        bool RemoveFrom(Func<ArrayPoolList<PersistedSnapshot>, bool> remove)
+        {
+            using ArrayPoolList<PersistedSnapshot> removed = new(1);
+            bool any = remove(removed);
+            tier.Repository.ReclaimRemoved(removed);
+            return any;
+        }
         try
         {
             using (PersistedSnapshot original = tier.ConvertToPersistedBase(source))
             {
                 bucket.Add(state, original);
-                Assert.That(tier.Repository.RemovePersistedStateExact(state), Is.True);
+                Assert.That(RemoveFrom(removed => tier.Repository.RemovePersistedStateExact(state, removed)), Is.True);
             }
             Assert.That(bucket.TryGet(state, out PersistedSnapshot? observed), Is.True);
             PersistedSnapshot? retired = observed;
@@ -78,7 +85,7 @@ public class PersistedSnapshotRepositoryTests
                 }
                 else
                 {
-                    Assert.That(bucket.RemoveExact(state), Is.True);
+                    Assert.That(RemoveFrom(removed => bucket.RemoveExact(state, removed)), Is.True);
                 }
                 Assert.That(retired!.TryAcquire(), Is.False, "the observed instance must have drained before acquisition");
             }
@@ -94,7 +101,7 @@ public class PersistedSnapshotRepositoryTests
 #pragma warning disable NUnit2045 // The lease must remain valid before removing its repository entry.
                     Assert.That(observed, Is.Not.SameAs(retired));
 #pragma warning restore NUnit2045
-                    Assert.That(bucket.RemoveExact(state), Is.True);
+                    Assert.That(RemoveFrom(removed => bucket.RemoveExact(state, removed)), Is.True);
                     Assert.That(observed!.TryGetAccount(TestItem.AddressA, out Account? account), Is.True);
                     Assert.That(account!.Balance, Is.EqualTo((UInt256)1000), "the acquired lease must keep the replacement readable after removal");
                 }

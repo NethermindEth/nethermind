@@ -54,6 +54,9 @@ ENV DOTNET_TieredPGO=1
 ENV DOTNET_WritePGOData=1
 ENV DOTNET_PGODataPath=/nethermind/pgo/nethermind.jit
 
+# Makes /nethermind, with the volumes below, the per-user data directory, so --data-dir and Init.DataDir still take precedence
+ENV XDG_DATA_HOME=/
+
 VOLUME /nethermind/keystore
 VOLUME /nethermind/logs
 VOLUME /nethermind/nethermind_db

@@ -19,14 +19,10 @@ namespace Nethermind.Facade.Simulate;
 public class SimulateDictionaryBlockStore(IBlockStore baseBlockStore) : IBlockStore, IClearableCache
 {
     private readonly Dictionary<Hash256AsKey, Block> _blockDict = [];
-    private readonly Dictionary<ulong, Block> _blockNumDict = [];
     private readonly BlockDecoder _blockDecoder = new();
 
-    public void Insert(Block block, WriteFlags writeFlags = WriteFlags.None)
-    {
+    public void Insert(Block block, WriteFlags writeFlags = WriteFlags.None) =>
         _blockDict[block.Hash!] = block;
-        _blockNumDict[block.Number] = block;
-    }
 
     /// <remarks>Simulation builds blocks and never receives encoded bodies.</remarks>
     public void Insert(BlockHeader header, ReadOnlySpan<byte> body, WriteFlags writeFlags = WriteFlags.None) =>
@@ -36,30 +32,21 @@ public class SimulateDictionaryBlockStore(IBlockStore baseBlockStore) : IBlockSt
     {
         // Iterates what is held rather than the span: the interface promises a cost independent of the range, and
         // a caller's chunk can be millions of heights wide.
-        List<ulong> covered = [];
-        foreach (ulong number in _blockNumDict.Keys)
+        List<Hash256AsKey> covered = [];
+        foreach ((Hash256AsKey blockHash, Block block) in _blockDict)
         {
-            if (number >= fromInclusive && number < toExclusive) covered.Add(number);
+            if (block.Number >= fromInclusive && block.Number < toExclusive) covered.Add(blockHash);
         }
 
-        foreach (ulong number in covered)
-        {
-            if (_blockNumDict.Remove(number, out Block? block) && block.Hash is not null)
-            {
-                _blockDict.Remove(block.Hash);
-            }
-        }
+        foreach (Hash256AsKey blockHash in covered) _blockDict.Remove(blockHash);
     }
 
-    public void Delete(ulong blockNumber, Hash256 blockHash)
-    {
+    public void Delete(ulong blockNumber, Hash256 blockHash) =>
         _blockDict.Remove(blockHash);
-        _blockNumDict.Remove(blockNumber);
-    }
 
     public Block? Get(ulong blockNumber, Hash256 blockHash, RlpBehaviors rlpBehaviors = RlpBehaviors.None, bool shouldCache = true)
     {
-        if (_blockNumDict.TryGetValue(blockNumber, out Block? block))
+        if (_blockDict.TryGetValue(blockHash, out Block? block))
         {
             return block;
         }
@@ -74,7 +61,7 @@ public class SimulateDictionaryBlockStore(IBlockStore baseBlockStore) : IBlockSt
 
     public MemoryManager<byte>? GetOwnedRlp(ulong blockNumber, Hash256 blockHash)
     {
-        if (_blockNumDict.TryGetValue(blockNumber, out Block? block))
+        if (_blockDict.TryGetValue(blockHash, out Block? block))
         {
             return ArrayMemoryManager.From(_blockDecoder.Encode(block));
         }
@@ -82,7 +69,7 @@ public class SimulateDictionaryBlockStore(IBlockStore baseBlockStore) : IBlockSt
     }
 
     public ReceiptRecoveryBlock? GetReceiptRecoveryBlock(ulong blockNumber, Hash256 blockHash) =>
-        _blockNumDict.TryGetValue(blockNumber, out Block? block)
+        _blockDict.TryGetValue(blockHash, out Block? block)
             ? new ReceiptRecoveryBlock(block)
             : baseBlockStore.GetReceiptRecoveryBlock(blockNumber, blockHash);
 
@@ -90,11 +77,8 @@ public class SimulateDictionaryBlockStore(IBlockStore baseBlockStore) : IBlockSt
         => Insert(block);
 
     public bool HasBlock(ulong blockNumber, Hash256 blockHash)
-        => _blockNumDict.ContainsKey(blockNumber) || baseBlockStore.HasBlock(blockNumber, blockHash);
+        => _blockDict.ContainsKey(blockHash) || baseBlockStore.HasBlock(blockNumber, blockHash);
 
-    void IClearableCache.ClearCache()
-    {
+    void IClearableCache.ClearCache() =>
         _blockDict.Clear();
-        _blockNumDict.Clear();
-    }
 }

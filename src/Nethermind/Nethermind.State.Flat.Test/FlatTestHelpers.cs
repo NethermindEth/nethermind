@@ -257,6 +257,21 @@ public static class FlatTestHelpers
         catalogDb[key] = scratch.GetAllValues().Single();
     }
 
+    /// <summary>A db whose writes since the last sync are lost when the power is.</summary>
+    public sealed class PowerLossDb : MemDb
+    {
+        /// <summary>What the next start finds on disk.</summary>
+        public MemDb AfterPowerLoss { get; private set; } = new();
+
+        public int Syncs { get; private set; }
+
+        public override void Flush(bool onlyWal = false)
+        {
+            AfterPowerLoss = CopyFrom(this);
+            Syncs++;
+        }
+    }
+
     public static SnapshotPooledList SnapshotList(params Snapshot[] snapshots)
     {
         SnapshotPooledList list = new(snapshots.Length == 0 ? 1 : snapshots.Length);
