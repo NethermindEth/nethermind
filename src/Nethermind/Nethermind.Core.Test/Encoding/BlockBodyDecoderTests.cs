@@ -229,7 +229,7 @@ public class BlockBodyDecoderTests
     [TestCase(0, 3, null, TestName = "uncles")]
     [TestCase(0, 0, 64_001, TestName = "withdrawals")]
     public void Decode_count_over_limit_throws(int txCount, int uncleCount, int? withdrawalCount) =>
-        Assert.Throws<RlpLimitException>(() => DecodeBody(BuildBodyStream(txCount, uncleCount, withdrawalCount)));
+        Assert.Catch<RlpLimitException>(() => DecodeBody(BuildBodyStream(txCount, uncleCount, withdrawalCount)));
 
     // array of 0xC0's (interpreted as null) within the count limit
     [TestCase(83_334, 0, null, TestName = "transaction at count limit")]

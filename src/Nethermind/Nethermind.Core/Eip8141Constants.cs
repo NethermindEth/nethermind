@@ -57,7 +57,7 @@ public static class Eip8141Constants
     public static readonly UInt256 KeySlot = new(Bytes.FromHexString("0x4cf110af0614b7abfdf5bfd60516d2af6541bc1d8bea938b4179b8d8c495c500"), isBigEndian: true);
 
     // Shared validation-work floor, not the node's configurable headroom or a block-validity limit.
-    public const ulong MaxVerifyGas = 300_000;
+    public const ulong MaxVerifyGas = 100_000;
 
     /// <summary>
     /// <c>MAX_PENDING_TXS_USING_NON_CANONICAL_PAYMASTER</c>: the public-mempool cap on the pending frame

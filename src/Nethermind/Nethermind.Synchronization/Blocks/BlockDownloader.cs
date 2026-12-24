@@ -314,6 +314,77 @@ namespace Nethermind.Synchronization.Blocks
             return _blockValidator.ValidateSuggestedBlock(block, parent, out errorMessage, validateHashes: false);
         }
 
+        /// <summary>
+        /// Rejects the body of each requested block that is bound to its header by every body root but does not decode,
+        /// as such a body makes the block invalid, not only the peer that served it.
+        /// </summary>
+        private void RejectUndecodableBodies(BlocksRequest response)
+        {
+            OwnedBlockBodies? ownedBodies = response.OwnedBodies;
+            IOwnedReadOnlyList<BlockHeader>? headers = response.BodiesRequests;
+            if (ownedBodies is null || headers is null) return;
+
+            for (int i = 0; i < ownedBodies.Count; i++)
+            {
+                if (!ownedBodies.IsUndecodableByItsBytes(i) || !TryCalculateBodyRoots(ownedBodies.GetEncoded(i).Span, out BodyRoots roots)) continue;
+
+                foreach (BlockHeader header in headers.AsSpan())
+                {
+                    if (!roots.AreBoundTo(header)) continue;
+                    if (_downloadRequests.TryGetValue(header.Hash, out BlockEntry? entry)) RejectInvalidBody(header, entry);
+                    break;
+                }
+            }
+        }
+
+        private readonly record struct BodyRoots(Hash256 TxRoot, Hash256 UnclesHash, Hash256? WithdrawalsRoot)
+        {
+            public bool AreBoundTo(BlockHeader header) =>
+                TxRoot == header.TxRoot && UnclesHash == header.UnclesHash && WithdrawalsRoot == header.WithdrawalsRoot;
+        }
+
+        private static bool TryCalculateBodyRoots(ReadOnlySpan<byte> encodedBody, out BodyRoots roots)
+        {
+            try
+            {
+                RlpReader body = new RlpReader(encodedBody).EnterSequence(out _);
+                Hash256 txRoot = CalculateIndexedRoot(body.ReadEncodedItem(), BlockBodyDecoder.TransactionsCountLimit);
+                Hash256 unclesHash = Keccak.Compute(body.ReadEncodedItem());
+                Hash256? withdrawalsRoot = body.HasNext ? CalculateIndexedRoot(body.ReadEncodedItem(), BlockBodyDecoder.WithdrawalsCountLimit) : null;
+                roots = new BodyRoots(txRoot, unclesHash, withdrawalsRoot);
+                return !body.HasNext;
+            }
+            catch (Exception)
+            {
+                roots = default;
+                return false;
+            }
+        }
+
+        private static Hash256 CalculateIndexedRoot(ReadOnlySpan<byte> encodedSequence, RlpLimit countLimit)
+        {
+            RlpReader items = new RlpReader(encodedSequence).EnterSequence(out _);
+            byte[][] values = new byte[items.CountItems(countLimit)][];
+            for (int i = 0; i < values.Length; i++)
+            {
+                if (items.IsNextSequence)
+                {
+                    values[i] = items.ReadEncodedItem().ToArray();
+                    continue;
+                }
+
+                ReadOnlySpan<byte> envelope = items.ReadBytes();
+                if (envelope.IsEmpty || envelope[0] >= Rlp.EmptyListByte)
+                {
+                    throw new RlpReaderException("A string item must not hold what a list item encodes");
+                }
+
+                values[i] = envelope.ToArray();
+            }
+
+            return values.Length == 0 ? Keccak.EmptyTreeHash : TxTrie.CalculateRoot(values);
+        }
+
         private void PruneRequestMap(IOwnedReadOnlyList<BlockHeader> currentHeaders)
         {
             ReadOnlySpan<BlockHeader> currentHeadersSpan = currentHeaders.AsSpan();
@@ -609,14 +680,15 @@ namespace Nethermind.Synchronization.Blocks
                     bodies = response.OwnedBodies?.Bodies;
                 }
                 // Any decode failure comes from the bytes the peer sent, so it is the peer's fault, unless the downloader
-                // records invalid blocks and each body that fails holds a legacy v too wide to decode, which makes its block
-                // invalid as it makes engine_newPayload answer invalid.
+                // records invalid blocks and each body that fails holds a legacy v too wide to decode, or a body that fails is
+                // bound to its header by every body root; either makes its block invalid as it makes engine_newPayload answer invalid.
                 catch (Exception e)
                 {
                     bodies = e is RlpReaderException && RecordsInvalidBlockBodies ? response.OwnedBodies!.DecodeEachAlone(out wideVBodies) : null;
                     if (bodies is null)
                     {
                         if (_logger.IsDebug) _logger.Debug($"Invalid block bodies from {peer:hide}: {e.Message}");
+                        if (RecordsInvalidBlockBodies) RejectUndecodableBodies(response);
                         if (peer is not null) _syncPeerPool.ReportBreachOfProtocol(peer, DisconnectReason.ForwardSyncFailed, "invalid block bodies received");
                         result = SyncResponseHandlingResult.LesserQuality;
                     }
@@ -1142,15 +1214,18 @@ namespace Nethermind.Synchronization.Blocks
         protected virtual Block? FindLocalBlock(BlockHeader header) => null;
 
         /// <summary>
-        /// Whether <see cref="OnInvalidBlockBody"/> records the block, so that a body that holds a legacy transaction whose
-        /// <c>v</c> is too wide to decode makes the block invalid rather than the peer at fault.
+        /// Whether <see cref="OnInvalidBlockBody"/> records the block, so that a body bound to its header that does not decode
+        /// makes the block invalid rather than only the peer at fault.
         /// </summary>
-        /// <remarks>Without it, such a body is the peer's fault and no body of the reply is used.</remarks>
+        /// <remarks>
+        /// Without it, such a body is the peer's fault and no body of the reply is used.
+        /// A body that only exceeds a decoder limit is not judged undecodable, as a local limit does not establish that the block is invalid.
+        /// </remarks>
         protected virtual bool RecordsInvalidBlockBodies => false;
 
         /// <summary>
         /// Called for a requested block that is invalid because its body, bound to the header by its hash and every body
-        /// root, holds a legacy transaction whose <c>v</c> is too wide to decode.
+        /// root, does not decode.
         /// </summary>
         /// <remarks>
         /// Called only when <see cref="RecordsInvalidBlockBodies"/> is set, once the ancestors of the block are suggested,
@@ -1160,8 +1235,7 @@ namespace Nethermind.Synchronization.Blocks
         protected virtual void OnInvalidBlockBody(BlockHeader header) { }
 
         /// <summary>
-        /// Rejects the body of <paramref name="header"/>, which fits the header by every body root and holds a canonical
-        /// legacy transaction whose <c>v</c> is too wide to decode.
+        /// Rejects the body of <paramref name="header"/>, which fits the header by every body root and does not decode.
         /// </summary>
         /// <remarks>A rejected body is not downloaded again.</remarks>
         /// <returns>Whether the body is rejected; otherwise the body is not proven to be that of the block and the peer is at fault.</returns>
@@ -1173,7 +1247,7 @@ namespace Nethermind.Synchronization.Blocks
                 return false;
             }
 
-            if (_logger.IsDebug) _logger.Debug($"Invalid block {header.ToString(BlockHeader.Format.Short)}: a legacy transaction has a v too wide to decode");
+            if (_logger.IsDebug) _logger.Debug($"Invalid block {header.ToString(BlockHeader.Format.Short)}: its body does not decode");
             entry.RejectBody();
             return true;
         }

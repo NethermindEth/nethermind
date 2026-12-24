@@ -36,12 +36,16 @@ internal class FrameTxVerifyGasFilterTest
             .SetName("a prefix exactly at the configured ceiling is accepted");
         yield return new TestCaseData(new[] { ApprovingDefault(ConfiguredMaxVerifyGas + 1) }, AcceptTxResult.FrameTxVerifyGasTooHigh, (ulong?)ConfiguredMaxVerifyGas)
             .SetName("a prefix one gas over the configured ceiling is rejected");
-        yield return new TestCaseData(new[] { SelfVerify(235_800) }, AcceptTxResult.Accepted, null)
-            .SetName("the node default admits the soispoke profile budget");
-        yield return new TestCaseData(new[] { SelfVerify(300_000) }, AcceptTxResult.Accepted, null)
+        yield return new TestCaseData(new[] { SelfVerify(235_800) }, AcceptTxResult.Accepted, (ulong?)300_000)
+            .SetName("raised headroom admits the soispoke profile budget");
+        yield return new TestCaseData(new[] { SelfVerify(100_000) }, AcceptTxResult.Accepted, null)
             .SetName("the node default admits work at the shared floor");
-        yield return new TestCaseData(new[] { SelfVerify(300_001) }, AcceptTxResult.FrameTxVerifyGasTooHigh, null)
+        yield return new TestCaseData(new[] { SelfVerify(100_001) }, AcceptTxResult.FrameTxVerifyGasTooHigh, null)
             .SetName("the node default rejects work above the shared floor");
+        yield return new TestCaseData(new[] { Secp256k1Proof(TestItem.AddressA), SelfVerify(100_000 - Secp256k1ProofGas) }, AcceptTxResult.Accepted, null)
+            .SetName("the node default admits a proof frame and prefix exactly at the shared floor");
+        yield return new TestCaseData(new[] { Secp256k1Proof(TestItem.AddressA), SelfVerify(100_001 - Secp256k1ProofGas) }, AcceptTxResult.FrameTxVerifyGasTooHigh, null)
+            .SetName("the node default rejects a proof frame and prefix one gas above the shared floor");
         yield return new TestCaseData(new[] { SelfVerify(500_000) }, AcceptTxResult.Accepted, (ulong?)500_000)
             .SetName("raised headroom accepts its configured limit");
         yield return new TestCaseData(new[] { SelfVerify(500_001) }, AcceptTxResult.FrameTxVerifyGasTooHigh, (ulong?)500_000)
@@ -62,7 +66,7 @@ internal class FrameTxVerifyGasFilterTest
 
     [Test]
     public void Accept_CountsProofFramesInTheConfiguredBudget(
-        [Values(300_000UL, 500_000UL)] ulong budget, [Values(Secp256k1ProofGas, 50_000UL)] ulong proofGas, [Values(0UL, 1UL)] ulong excessGas)
+        [Values(100_000UL, 300_000UL)] ulong budget, [Values(Secp256k1ProofGas, 50_000UL)] ulong proofGas, [Values(0UL, 1UL)] ulong excessGas)
     {
         Transaction tx = FrameTx(Secp256k1Proof(TestItem.AddressA, proofGas), SelfVerify(budget - proofGas + excessGas));
         FrameTxVerifyGasFilter filter = new(new TxPoolConfig { FrameTxMaxVerifyGas = budget }, LimboLogs.Instance.GetClassLogger<FrameTxVerifyGasFilterTest>());
@@ -74,9 +78,9 @@ internal class FrameTxVerifyGasFilterTest
 
     [Test]
     public void Accept_PositiveBudgetCannotFallBelowTheSharedFloor(
-        [Values(1UL, 100_000UL, 299_999UL, 300_000UL)] ulong configured, [Values(0UL, 1UL)] ulong excessGas)
+        [Values(1UL, 99_999UL, 100_000UL)] ulong configured, [Values(0UL, 1UL)] ulong excessGas)
     {
-        Transaction tx = FrameTx(SelfVerify(300_000 + excessGas));
+        Transaction tx = FrameTx(SelfVerify(100_000 + excessGas));
         FrameTxVerifyGasFilter filter = new(new TxPoolConfig { FrameTxMaxVerifyGas = configured }, LimboLogs.Instance.GetClassLogger<FrameTxVerifyGasFilterTest>());
         TxFilteringState state = new(tx, Substitute.For<IAccountStateProvider>(), Eip8141Prototype.Instance);
 
@@ -92,9 +96,9 @@ internal class FrameTxVerifyGasFilterTest
 
     private static IEnumerable<TestCaseData> StatePrefixCases()
     {
-        yield return new TestCaseData(new[] { SelfVerifyWithState(1_000, 600_000) }, AcceptTxResult.Accepted)
+        yield return new TestCaseData(new[] { SelfVerifyWithState(1_000, 500_000) }, AcceptTxResult.Accepted)
             .SetName("prefix state exactly at MAX_VERIFY_STATE_GAS is accepted");
-        yield return new TestCaseData(new[] { SelfVerifyWithState(1_000, 600_001) }, AcceptTxResult.FrameTxVerifyStateGasTooHigh)
+        yield return new TestCaseData(new[] { SelfVerifyWithState(1_000, 500_001) }, AcceptTxResult.FrameTxVerifyStateGasTooHigh)
             .SetName("prefix state one gas over MAX_VERIFY_STATE_GAS is rejected");
         yield return new TestCaseData(new[] { SelfVerify(1_000), ExecutionWithState(1_000, 3_000_000) }, AcceptTxResult.Accepted)
             .SetName("state behind a recognized prefix is outside the ceiling");
@@ -104,7 +108,7 @@ internal class FrameTxVerifyGasFilterTest
     public void Accept_BoundsThePrefixStateGas(TxFrame[] frames, AcceptTxResult expected)
     {
         Transaction tx = FrameTx(frames);
-        FrameTxVerifyGasFilter filter = new(new TxPoolConfig { FrameTxMaxVerifyGas = 0, FrameTxMaxVerifyStateGas = 600_000 }, LimboLogs.Instance.GetClassLogger<FrameTxVerifyGasFilterTest>());
+        FrameTxVerifyGasFilter filter = new(new TxPoolConfig { FrameTxMaxVerifyGas = 0, FrameTxMaxVerifyStateGas = 500_000 }, LimboLogs.Instance.GetClassLogger<FrameTxVerifyGasFilterTest>());
         TxFilteringState state = new(tx, Substitute.For<IAccountStateProvider>(), Eip8141Prototype.Instance);
 
         Assert.That(filter.Accept(tx, ref state, TxHandlingOptions.None), Is.EqualTo(expected));
