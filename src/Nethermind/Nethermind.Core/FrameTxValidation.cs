@@ -498,6 +498,7 @@ public static class FrameTxValidation
     /// <summary>Whether a frame transaction starts with a public-mempool validation prefix recognized by EIP-8141.</summary>
     public static bool HasRecognizedValidationPrefix(Transaction transaction) =>
         transaction.Frames is { Length: > 0 } frames
+        && !(ApprovalSearchStart(frames) > ProtocolVerifierFrameCount(frames) && transaction.Nonce != 0)
         && RecognizedPrefixLength(frames, transaction.SenderAddress) is not null;
 
     /// <summary>

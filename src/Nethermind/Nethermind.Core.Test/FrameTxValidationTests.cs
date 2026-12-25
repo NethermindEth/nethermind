@@ -589,6 +589,21 @@ public class FrameTxValidationTests
         Assert.That(FrameTxValidation.HasRecognizedValidationPrefix(tx), Is.EqualTo(expected));
     }
 
+    [TestCase(true, 0UL, true)]
+    [TestCase(true, 1UL, false)]
+    [TestCase(false, 1UL, true)]
+    public void HasRecognizedValidationPrefix_DeployFrameRequiresAZeroNonce(bool deploy, ulong nonce, bool expected)
+    {
+        Transaction tx = CreateValidFrameTx(candidate =>
+        {
+            candidate.SenderAddress = FrameTxTestFrames.DeployedSender;
+            candidate.Nonce = nonce;
+            candidate.Frames = deploy ? [FrameTxTestFrames.Deploy(), SelfVerifyFrame()] : [SelfVerifyFrame()];
+        });
+
+        Assert.That(FrameTxValidation.HasRecognizedValidationPrefix(tx), Is.EqualTo(expected));
+    }
+
     [TestCase(false, true)]
     [TestCase(true, false)]
     public void HasRecognizedValidationPrefix_VerifyThenPayOnlyWithoutADeployFrame(bool deploy, bool expected)
