@@ -429,6 +429,9 @@ public class Eth70ProtocolHandler : Eth69ProtocolHandler, IStaticProtocolInfo
                         {
                             if (blockReceipts.Length == 0)
                             {
+                                // Earlier blocks are progress; the next request asks for this one again.
+                                if (!isFirst) continue;
+
                                 throw new SubprotocolException("Peer returned no progress for partial receipts");
                             }
 
