@@ -288,7 +288,7 @@ public sealed class SszMiddleware
         catch (OperationCanceledException) when (ctx.RequestAborted.IsCancellationRequested)
         {
             // The client went away before it got the response, e.g. on its own request timeout.
-            Metrics.SszRestRequestsClientErrorTotal++;
+            Interlocked.Increment(ref Metrics.SszRestRequestsClientErrorTotal);
             if (_logger.IsDebug) _logger.Debug($"SSZ-REST client disconnected before the response at {ctx.Request.Path.Value}");
         }
         catch (Exception ex)
