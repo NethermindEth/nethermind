@@ -190,9 +190,14 @@ public class BlockProductionTests
     public void Committee_aggregates_merge_when_disjoint_and_combine_into_one_on_chain_attestation_of_each_vote_until_their_epoch_is_too_old()
     {
         ManualTimestamper time = new(DateTimeOffset.FromUnixTimeSeconds((long)(Spec.GenesisTime + 40 * Spec.SecondsPerSlot)).UtcDateTime);
-        BlockAttestationPool pool = new(Spec, new SlotClock(Spec, time));
-        AttestationData vote = Vote(slot: 40, 0x01), otherVote = Vote(slot: 40, 0x02), laterVote = Vote(slot: 41, 0x03);
-        BlsSignature[] signatures = [.. Enumerable.Range(0, 8).Select(static fill => GloasTestFixtures.Sign(GloasTestFixtures.ValidatorKey(fill), Keccak.Compute("message")))];
+        SlotClock clock = new(Spec, time);
+        ProposerPreparations preparations = new(clock);
+        BlockAttestationPool pool = new(Spec, clock, preparations);
+        AttestationData vote = Vote(slot: 40, 0x01), otherVote = Vote(slot: 40, 0x02), laterVote = Vote(slot: 41, 0x03), unpreparedVote = Vote(slot: 40, 0x04);
+        BlsSignature[] signatures = [.. Enumerable.Range(0, 9).Select(static fill => GloasTestFixtures.Sign(GloasTestFixtures.ValidatorKey(fill), Keccak.Compute("message")))];
+
+        pool.Add(Aggregate(unpreparedVote, committee: 0, [true], signatures[8]));
+        preparations.TryPrepare([new ProposerPreparation(1, FeeRecipient)]);
 
         pool.Add(Aggregate(vote, committee: 3, [true, false, false, true], signatures[0]));
         pool.Add(Aggregate(vote, committee: 3, [false, true, false, false], signatures[1]));
@@ -215,7 +220,7 @@ public class BlockProductionTests
                 (vote.BeaconBlockRoot, new[] { true, true, true, true, false, true }, new[] { 1, 3 }, new[] { signatures[3], BlsSignature.Aggregate([signatures[0], signatures[1]]) }),
                 (otherVote.BeaconBlockRoot, new[] { false, true, true }, new[] { 0 }, new[] { signatures[4] }),
             }),
-            "a disjoint aggregate merges, an overlapping one replaces only a smaller one, committees join in index order, and a later slot or a several-committee aggregate is left out");
+            "no aggregate is kept before a validator is prepared, a disjoint aggregate merges, an overlapping one replaces only a smaller one, committees join in index order, and a later slot or a several-committee aggregate is left out");
         Assert.That(pruned, Is.Empty, "a block includes only attestations of its own epoch or the one before");
 
         static AttestationData Vote(ulong slot, byte fill) => new()

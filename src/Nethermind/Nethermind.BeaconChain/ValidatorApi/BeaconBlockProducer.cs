@@ -4,7 +4,6 @@
 using System.Collections;
 using System.IO;
 using CkzgLib;
-using Nethermind.BeaconChain.Attestations;
 using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.Engine;
 using Nethermind.BeaconChain.ForkChoice;

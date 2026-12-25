@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Collections;
-using Nethermind.BeaconChain.Attestations;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Types;
+using Nethermind.BeaconChain.ValidatorApi;
 using Nethermind.Core.Crypto;
 
 namespace Nethermind.BeaconChain.P2P;
@@ -22,9 +22,13 @@ namespace Nethermind.BeaconChain.P2P;
 /// so aggregates of older epochs are dropped, and at most <see cref="MaxAggregates"/> are held; past it an aggregate of a new vote is
 /// not added.
 /// </para>
+/// <para>
+/// Aggregates are added only while a validator is prepared to propose (<see cref="ProposerPreparations"/>), as a proposer without a
+/// prepared fee recipient is refused: a node without a validator client pays nothing for the pool.
+/// </para>
 /// <para>Thread safety: every member may be called from any thread and concurrently.</para>
 /// </remarks>
-public sealed class BlockAttestationPool(BeaconChainSpec spec, SlotClock slotClock)
+public sealed class BlockAttestationPool(BeaconChainSpec spec, SlotClock slotClock, ProposerPreparations preparations)
 {
     /// <summary>Every committee of two epochs, each for two votes.</summary>
     private static readonly int MaxAggregates = 2 * 2 * (int)Presets.SlotsPerEpoch * Presets.MaxCommitteesPerSlot;
@@ -36,6 +40,7 @@ public sealed class BlockAttestationPool(BeaconChainSpec spec, SlotClock slotClo
     /// <summary>Adds the verified aggregate of one committee, in its <c>beacon_aggregate_and_proof</c> form.</summary>
     public void Add(Attestation aggregate)
     {
+        if (preparations.IsEmpty) return;
         if (aggregate is not { Data: { } data, AggregationBits: { } bits, CommitteeBits: { } committeeBits } || SingleCommittee(committeeBits) is not { } committeeIndex) return;
         ulong currentEpoch = slotClock.CurrentEpoch;
         if (spec.GetEpoch(data.Slot) + 1 < currentEpoch) return;

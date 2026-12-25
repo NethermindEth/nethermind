@@ -149,7 +149,8 @@ internal static class BeaconTestServices
         headSnapshots ??= new HeadSnapshotHolder();
         LocalMetadataSource metadata = new();
         SyncCommitteePool syncCommittees = new(slotClock);
-        BlockAttestationPool blockAttestations = new(spec, slotClock);
+        ProposerPreparations preparations = new(slotClock);
+        BlockAttestationPool blockAttestations = new(spec, slotClock, preparations);
         return new(config, spec, store, importerFactory, engine, peerManager, rangeSync, slotClock, gossipRouter, gossipRouter.Seen(), statusHolder, logManager,
             p2p ?? Substitute.For<IBeaconP2P>(),
             discovery,
@@ -161,7 +162,7 @@ internal static class BeaconTestServices
             new ForkChoiceSnapshotHolder(),
             new AttestationSubnets(spec, gossipRouter, metadata, discovery, headSnapshots, new CommitteeCacheLru(), logManager),
             new SyncCommitteeSubnets(gossipRouter, new SyncCommitteeValidator(spec, slotClock, headSnapshots, syncCommittees), metadata, discovery, logManager),
-            new BeaconBlockProducer(spec, TestEngineDriver.Create(new ExternalClDetector(config, new Lazy<IEngineRpcModule>(Substitute.For<IEngineRpcModule>()), logManager)), new PubkeyCache(), new ProposerPreparations(slotClock), new ProposerLookaheadHolder(), blockAttestations, syncCommittees, logManager),
+            new BeaconBlockProducer(spec, TestEngineDriver.Create(new ExternalClDetector(config, new Lazy<IEngineRpcModule>(Substitute.For<IEngineRpcModule>()), logManager)), new PubkeyCache(), preparations, new ProposerLookaheadHolder(), blockAttestations, syncCommittees, logManager),
             blockAttestations);
     }
 }
