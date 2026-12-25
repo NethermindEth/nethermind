@@ -15,6 +15,7 @@ using Nethermind.Consensus.Ethash;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Exceptions;
 using Nethermind.Core.ExecutionRequest;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
@@ -653,6 +654,21 @@ public class GethGenesisLoaderTests
             Assert.That(before.IsEip8141Enabled, Is.False);
             Assert.That(after.IsEip7805Enabled, Is.EqualTo(eip7805));
             Assert.That(after.IsEip8141Enabled, Is.EqualTo(eip8141));
+        }
+    }
+
+    [Test]
+    public void Eip8141PrototypeTime_schedules_eip4758_with_frame_transactions()
+    {
+        ChainSpec chainSpec = LoadStandardGethGenesis(configExtra: $"{ForksThroughShanghaiAtGenesis}, \"eip8141PrototypeTime\": 15, \"eip4758PrototypeTime\": 15");
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(chainSpec.Parameters.Eip8141TransitionTimestamp, Is.EqualTo(15));
+            Assert.That(chainSpec.Parameters.Eip4758TransitionTimestamp, Is.EqualTo(15));
+            Assert.That(LoadStandardGethGenesis(configExtra: $"{ForksThroughShanghaiAtGenesis}, \"eip8141PrototypeTime\": 15").Parameters.Eip4758TransitionTimestamp, Is.EqualTo(15));
+            Assert.That(() => LoadStandardGethGenesis(configExtra: $"{ForksThroughShanghaiAtGenesis}, \"eip8141PrototypeTime\": 15, \"eip4758PrototypeTime\": 20"),
+                Throws.TypeOf<InvalidDataException>().With.InnerException.TypeOf<InvalidConfigurationException>());
         }
     }
 
@@ -1297,7 +1313,7 @@ public class GethGenesisLoaderTests
     [Test]
     public void LoadParameters_maps_all_fork_eips()
     {
-        static bool SharesNoEipWithAnotherLabel(ForkActivationInfo fork) => fork.Fork is not BogotaDevnet2;
+        static bool SharesNoEipWithAnotherLabel(ForkActivationInfo fork) => fork.Fork is not Eip4758Prototype;
         List<ForkActivationInfo> forks = [.. DiscoverGethForks().Where(SharesNoEipWithAnotherLabel)];
         Assert.That(forks, Is.Not.Empty);
 
@@ -1393,7 +1409,7 @@ public class GethGenesisLoaderTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(chainSpec.Parameters.Eip8253TransitionTimestamp, Is.EqualTo(26));
-            Assert.That(chainSpec.Parameters.Eip4758TransitionTimestamp, Is.EqualTo(26));
+            Assert.That(chainSpec.Parameters.Eip4758TransitionTimestamp, Is.Null);
             Assert.That(chainSpec.Parameters.Eip8298TransitionTimestamp, Is.EqualTo(26));
             Assert.That(chainSpec.Parameters.Eip8151TransitionTimestamp, Is.EqualTo(26));
             Assert.That(chainSpec.Parameters.Eip8141TransitionTimestamp, Is.Null);

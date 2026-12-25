@@ -71,6 +71,8 @@ public class ForkTests
             Assert.That(Eip8141Prototype.Instance.Parent, Is.SameAs(Amsterdam.Instance));
             Assert.That(Eip8141Prototype.Instance.IsEip8141Enabled, Is.True, "prototype fork must enable frame transactions");
             Assert.That(Eip8141Prototype.Instance.IsEip7928Enabled, Is.True, "Amsterdam-era flags must be inherited");
+            Assert.That(Eip8141Prototype.Instance.IsEip4758Enabled, Is.True, "prototype fork must enable SENDALL");
+            Assert.That(Bogota.Instance.IsEip4758Enabled, Is.False);
             Assert.That(Amsterdam.Instance.IsEip8141Enabled, Is.False, "no production fork may enable frame transactions");
             Assert.That(Fork.GetLatest().IsEip8141Enabled, Is.False, "latest mainnet fork must not enable frame transactions");
         }
