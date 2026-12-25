@@ -4,6 +4,7 @@
 using System;
 using System.Buffers;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -15,11 +16,13 @@ using Nethermind.Blockchain.Headers;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Blockchain.Test.Blocks;
 using Nethermind.Blockchain.Visitors;
+using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
 using Nethermind.Consensus.Stateless;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Exceptions;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Modules;
@@ -3073,6 +3076,303 @@ public class BlockTreeTests
             .TestObject;
 
         Assert.That(loadedTree.Head?.Number, Is.EqualTo(expectedHead));
+    }
+
+    private const int SavedStateNumber = 40;
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public void Loads_saved_state_block_when_its_chain_level_was_lost(
+        [Values(1, 30, SavedStateNumber, SavedStateNumber + 1)] int firstLostLevel,
+        [Values(20, SavedStateNumber)] int pivotNumber,
+        [Values] bool oldHeadersComplete,
+        [Values] bool suggestedLevelSurvived)
+    {
+        (BlockTreeBuilder builder, Block[] chain) = BuildChainWithSavedState(pivotNumber, oldHeadersComplete);
+        byte[]?[] levelsBefore = [.. chain.Select(block => builder.BlockInfoDb[LevelKey(block.Number)])];
+        LoseLevels(builder, firstLostLevel);
+        if (suggestedLevelSurvived)
+        {
+            // The level of a block is first written when the block is suggested, and again once it is canonical.
+            Block suggested = chain[firstLostLevel];
+            BlockInfo info = new(suggested.Hash!, builder.BlockTree.GetTotalDifficulty(suggested.Header) ?? UInt256.Zero);
+            new ChainLevelInfoRepository(builder.BlockInfoDb).PersistLevel(suggested.Number, new ChainLevelInfo(false, info));
+        }
+
+        BlockTree reloaded = Reload(builder);
+
+        bool suggestedAboveSavedState = suggestedLevelSurvived && firstLostLevel > SavedStateNumber;
+        ulong best = SavedStateNumber + (suggestedAboveSavedState ? 1ul : 0ul);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reloaded.Head?.Hash, Is.EqualTo(chain[SavedStateNumber].Hash), "head");
+            Assert.That(reloaded.BestKnownNumber, Is.EqualTo(best), "best known");
+            Assert.That(reloaded.BestSuggestedHeader?.Number, Is.EqualTo(best), "best header");
+            Assert.That(reloaded.BestSuggestedBody?.Number, Is.EqualTo(best), "best body");
+            for (int i = 0; i <= SavedStateNumber; i++)
+            {
+                Assert.That(builder.BlockInfoDb[LevelKey((ulong)i)], Is.EqualTo(levelsBefore[i]), $"level {i}");
+            }
+        }
+    }
+
+    public enum SiblingOfSavedState
+    {
+        OtherStateRoot,
+        OtherStateRootWithLevel,
+        SameStateRoot,
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public void Loads_saved_state_block_rather_than_its_sibling_when_the_chain_level_was_lost([Values] SiblingOfSavedState sibling)
+    {
+        (BlockTreeBuilder builder, Block[] chain) = BuildChainWithSavedState(pivotNumber: SavedStateNumber);
+        Block other = AddSiblingOfSavedState(builder, chain, sameStateRoot: sibling == SiblingOfSavedState.SameStateRoot);
+        LoseLevels(builder, firstLostLevel: 30);
+        if (sibling == SiblingOfSavedState.OtherStateRootWithLevel)
+        {
+            BlockInfo info = new(other.Hash!, UInt256.MaxValue);
+            new ChainLevelInfoRepository(builder.BlockInfoDb).PersistLevel(other.Number, new ChainLevelInfo(false, info));
+        }
+
+        BlockTree reloaded = Reload(builder);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reloaded.Head?.Hash, Is.EqualTo(chain[SavedStateNumber].Hash), "head");
+            Assert.That(reloaded.FindLevel(SavedStateNumber)!.MainChainBlock?.BlockHash, Is.EqualTo(chain[SavedStateNumber].Hash), "canonical block");
+        }
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public void Loads_saved_state_block_found_by_number_when_its_canonical_levels_cannot_be_rebuilt([Values] bool beaconLevels)
+    {
+        (BlockTreeBuilder builder, Block[] chain) = BuildChainWithSavedState(pivotNumber: 35);
+        AddSiblingOfSavedState(builder, chain, sameStateRoot: true);
+        LoseLevels(builder, firstLostLevel: 30);
+        ChainLevelInfoRepository repository = new(builder.BlockInfoDb);
+        for (int i = beaconLevels ? 30 : SavedStateNumber; i < chain.Length; i++)
+        {
+            BlockInfo info = new(chain[i].Hash!, builder.BlockTree.GetTotalDifficulty(chain[i].Header) ?? UInt256.Zero);
+            if (beaconLevels) info.Metadata = BlockMetadata.BeaconHeader | BlockMetadata.BeaconBody | BlockMetadata.BeaconMainChain;
+            repository.PersistLevel(chain[i].Number, new ChainLevelInfo(false, info));
+        }
+
+        Assert.That(Reload(builder).Head?.Hash, Is.EqualTo(chain[SavedStateNumber].Hash));
+    }
+
+    public enum UnusableHeaders
+    {
+        SavedStateHeaderLost,
+        AncestorHeaderLost,
+        BodyLost,
+        OtherStateRoot,
+        OffThePivotChain,
+        TwoBlocksWithTheStateRoot,
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public void Refuses_to_start_when_the_lost_level_cannot_be_rebuilt_and_sync_would_not_replace_it(
+        [Values] UnusableHeaders damage, [Values] bool oldHeadersComplete)
+    {
+        // The pivot can only tell the two blocks apart at their own height.
+        int pivotNumber = damage == UnusableHeaders.TwoBlocksWithTheStateRoot ? SavedStateNumber - 1 : SavedStateNumber;
+        (BlockTreeBuilder builder, Block[] chain) = BuildChainWithSavedState(pivotNumber, oldHeadersComplete);
+        Block saved = chain[SavedStateNumber];
+        switch (damage)
+        {
+            case UnusableHeaders.SavedStateHeaderLost:
+                builder.HeaderStore.Delete(saved.Hash!);
+                break;
+            case UnusableHeaders.AncestorHeaderLost:
+                builder.HeaderStore.Delete(chain[SavedStateNumber - 5].Hash!);
+                break;
+            case UnusableHeaders.BodyLost:
+                builder.BlockStore.Delete(saved.Number, saved.Hash!);
+                break;
+            case UnusableHeaders.OtherStateRoot:
+                builder.StateBoundary.BestPersistedStateRoot = TestItem.KeccakA;
+                break;
+            case UnusableHeaders.OffThePivotChain:
+                AddSiblingOfSavedState(builder, chain, sameStateRoot: true);
+                builder.HeaderStore.Delete(saved.Hash!);
+                break;
+            case UnusableHeaders.TwoBlocksWithTheStateRoot:
+                AddSiblingOfSavedState(builder, chain, sameStateRoot: true);
+                break;
+        }
+
+        LoseLevels(builder, firstLostLevel: 30);
+
+        if (oldHeadersComplete)
+        {
+            InvalidConfigurationException exception = Assert.Throws<InvalidConfigurationException>(() => Reload(builder))!;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(exception.ExitCode, Is.EqualTo(ExitCodes.DbCorruption));
+                Assert.That(exception.Message, Does.Contain($"block {SavedStateNumber}").And.Contain($"'{DbNames.Flat}'"));
+            }
+        }
+        else
+        {
+            Assert.That(Reload(builder).Head?.Number, Is.Zero, "left to the sync, which replaces the headers");
+        }
+
+        for (ulong number = 30; number <= SavedStateNumber; number++)
+        {
+            Assert.That(builder.BlockInfoDb[LevelKey(number)], Is.Null, $"level {number}");
+        }
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public void Leaves_unusable_level_of_saved_state_to_sync_when_it_has_a_header_to_continue_from(
+        [Values(20, 29, 30, 31)] int pivotNumber, [Values] bool merged)
+    {
+        const ulong lastHeader = 29;
+        ISpecProvider specProvider = merged ? MainnetSpecProvider.Instance : new TestSpecProvider(London.Instance);
+        (BlockTreeBuilder builder, Block[] chain) = BuildChainWithSavedState(pivotNumber);
+        builder.HeaderStore.Delete(chain[SavedStateNumber].Hash!);
+        LoseLevels(builder, firstLostLevel: 30);
+
+        // Beacon sync needs the pivot itself, other chains also continue from the header below it.
+        if ((ulong)pivotNumber <= (merged ? lastHeader : lastHeader + 1))
+        {
+            Assert.That(Reload(builder, specProvider: specProvider).BestSuggestedHeader?.Number, Is.EqualTo(lastHeader), "header the sync continues from");
+        }
+        else
+        {
+            Assert.Throws<InvalidConfigurationException>(() => Reload(builder, specProvider: specProvider));
+        }
+    }
+
+    [TestCase(false, true, TestName = "Lost chain level of the saved state: full sync is unchanged")]
+    [TestCase(true, false, TestName = "Lost chain level of the saved state: a backend without the state root is unchanged")]
+    public void Leaves_lost_level_of_saved_state_alone(bool fastSync, bool stateRootKnown)
+    {
+        (BlockTreeBuilder builder, _) = BuildChainWithSavedState(pivotNumber: SavedStateNumber);
+        builder.SyncConfig.FastSync = fastSync;
+        if (!stateRootKnown) builder.StateBoundary.BestPersistedStateRoot = null;
+        LoseLevels(builder, firstLostLevel: 30);
+
+        BlockTree reloaded = Reload(builder);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reloaded.Head?.Number, Is.Zero, "head");
+            Assert.That(builder.BlockInfoDb[LevelKey(SavedStateNumber)], Is.Null, "level");
+        }
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public void Loads_genesis_when_the_state_was_saved_at_genesis()
+    {
+        (BlockTreeBuilder builder, Block[] chain) = BuildChainWithSavedState(pivotNumber: SavedStateNumber);
+        builder.StateBoundary.BestPersistedState = 0;
+        builder.StateBoundary.BestPersistedStateRoot = chain[0].StateRoot!.ValueHash256;
+        LoseLevels(builder, firstLostLevel: 1);
+
+        Assert.That(Reload(builder).Head?.Hash, Is.EqualTo(chain[0].Hash));
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public void Rebuild_of_lost_levels_continues_after_an_interruption([Values(0, 1, 6, 10)] int levelsWritten)
+    {
+        const int firstLostLevel = 30;
+        (BlockTreeBuilder builder, Block[] chain) = BuildChainWithSavedState(pivotNumber: SavedStateNumber);
+        byte[]?[] levelsBefore = [.. chain.Select(block => builder.BlockInfoDb[LevelKey(block.Number)])];
+        LoseLevels(builder, firstLostLevel);
+
+        InterruptedChainLevelInfoRepository interrupted = new(new ChainLevelInfoRepository(builder.BlockInfoDb), levelsWritten);
+        Assert.Throws<IOException>(() => Reload(builder, interrupted));
+
+        for (int i = firstLostLevel; i <= SavedStateNumber; i++)
+        {
+            Assert.That(builder.BlockInfoDb[LevelKey((ulong)i)], i < firstLostLevel + levelsWritten ? Is.Not.Null : Is.Null, $"level {i} after the interruption");
+        }
+
+        BlockTree reloaded = Reload(builder);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reloaded.Head?.Hash, Is.EqualTo(chain[SavedStateNumber].Hash), "head");
+            for (int i = 0; i <= SavedStateNumber; i++)
+            {
+                Assert.That(builder.BlockInfoDb[LevelKey((ulong)i)], Is.EqualTo(levelsBefore[i]), $"level {i}");
+            }
+        }
+    }
+
+    private static (BlockTreeBuilder Builder, Block[] Chain) BuildChainWithSavedState(int pivotNumber, bool oldHeadersComplete = true)
+    {
+        Block[] chain = new Block[SavedStateNumber + 3];
+        chain[0] = Build.A.Block.Genesis.TestObject;
+        for (int i = 1; i < chain.Length; i++)
+        {
+            chain[i] = Build.A.Block.WithParent(chain[i - 1]).WithDifficulty((UInt256)(i + 1)).WithStateRoot(Keccak.Compute($"state {i}")).TestObject;
+        }
+
+        BlockTreeBuilder builder = Build.A.BlockTree().WithoutSettingHead.WithSyncConfig(new SyncConfig
+        {
+            FastSync = true,
+            PivotNumber = (ulong)pivotNumber,
+            PivotHash = chain[pivotNumber].Hash!.ToString(),
+        });
+        BlockTree tree = builder.TestObject;
+        foreach (Block block in chain)
+        {
+            tree.SuggestBlock(block);
+            tree.TryUpdateMainChain(block.Header, true, preloadedBlocks: new[] { block });
+        }
+
+        tree.LowestInsertedHeader = oldHeadersComplete ? chain[1].Header : null;
+        builder.StateBoundary.BestPersistedState = SavedStateNumber;
+        builder.StateBoundary.BestPersistedStateRoot = chain[SavedStateNumber].StateRoot!.ValueHash256;
+        return (builder, chain);
+    }
+
+    private static Block AddSiblingOfSavedState(BlockTreeBuilder builder, Block[] chain, bool sameStateRoot)
+    {
+        Block saved = chain[SavedStateNumber];
+        Block sibling = Build.A.Block
+            .WithParent(chain[SavedStateNumber - 1])
+            .WithDifficulty(saved.Difficulty)
+            .WithExtraData([1])
+            .WithStateRoot(sameStateRoot ? saved.StateRoot! : TestItem.KeccakB)
+            .TestObject;
+        builder.HeaderStore.Insert(sibling.Header);
+        builder.BlockStore.Insert(sibling);
+        return sibling;
+    }
+
+    private static void LoseLevels(BlockTreeBuilder builder, int firstLostLevel)
+    {
+        for (int i = firstLostLevel; i < SavedStateNumber + 3; i++)
+        {
+            builder.BlockInfoDb.Remove(LevelKey((ulong)i));
+        }
+    }
+
+    private static byte[] LevelKey(ulong number) => ((long)number).ToBigEndianByteArrayWithoutLeadingZeros();
+
+    private static BlockTree Reload(BlockTreeBuilder builder, IChainLevelInfoRepository? repository = null, ISpecProvider? specProvider = null)
+    {
+        BlockTreeBuilder reloaded = Build.A.BlockTree(specProvider).WithoutSettingHead.WithDatabaseFrom(builder).WithSyncConfig(builder.SyncConfig);
+        if (repository is not null) reloaded.WithChainLevelInfoRepository(repository);
+        return reloaded.TestObject;
+    }
+
+    private sealed class InterruptedChainLevelInfoRepository(IChainLevelInfoRepository inner, int remainingWrites) : IChainLevelInfoRepository
+    {
+        public void Delete(ulong number, BatchWrite? batch = null) => inner.Delete(number, batch);
+
+        public void PersistLevel(ulong number, ChainLevelInfo level, BatchWrite? batch = null)
+        {
+            if (remainingWrites-- == 0) throw new IOException("Interrupted");
+            inner.PersistLevel(number, level, batch);
+        }
+
+        public BatchWrite StartBatch() => inner.StartBatch();
+        public ChainLevelInfo? LoadLevel(ulong number) => inner.LoadLevel(number);
+        public IOwnedReadOnlyList<ChainLevelInfo?> MultiLoadLevel(in ArrayPoolListRef<ulong> blockNumbers) => inner.MultiLoadLevel(blockNumbers);
     }
 
     [MaxTime(Timeout.MaxTestTime)]
