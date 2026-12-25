@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <Import Project="../tests.props" />
+
+  <PropertyGroup>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <NoWarn>$(NoWarn);SYSLIB5006</NoWarn>
+    <Nullable>enable</Nullable>
+    <Optimize>true</Optimize>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="BouncyCastle.Cryptography" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../Nethermind.PQ.Ethereum/Nethermind.PQ.Ethereum.csproj" />
+    <ProjectReference Include="../Nethermind.PQ/Nethermind.PQ.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="../Nethermind.Core.Test/VectorIsaExpectations.cs" Link="VectorIsaExpectations.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="Data/**" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

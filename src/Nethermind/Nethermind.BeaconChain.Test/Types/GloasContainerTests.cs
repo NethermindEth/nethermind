@@ -186,9 +186,9 @@ public class GloasContainerTests
     {
         yield return new TestCaseData((Action)(() => AssertNamedFixture<SignedExecutionPayloadBid>("case_3", "0x0e731d14cea238f3dca8c9b1da6a20a6fcef9b4c37a5a076197e4425d9b8c3e3")))
             .SetName("SignedExecutionPayloadBid_hash_tree_root_matches_the_consensus_spec_fixture");
-        yield return new TestCaseData((Action)(() => AssertNamedFixture<ExecutionPayloadEnvelope>("case_4", "0xf1e3a366656a523322d0e74a170ed13fe971925a59825c7dfadf70116087843e")))
+        yield return new TestCaseData((Action)(() => AssertNamedFixture<ExecutionPayloadEnvelope>("case_5", "0x09caa6a2dec1567e36ae944ae3c9fc3576486408c7e9e10b7f255c48d753b1a5")))
             .SetName("ExecutionPayloadEnvelope_hash_tree_root_matches_the_consensus_spec_fixture");
-        yield return new TestCaseData((Action)(() => AssertNamedFixture<SignedExecutionPayloadEnvelope>("case_3", "0x73440a71df59ff10cd1c3f9f26d89408471cf8813e01ca946406268cf53e9805")))
+        yield return new TestCaseData((Action)(() => AssertNamedFixture<SignedExecutionPayloadEnvelope>("case_14", "0x1a363c68f62d0ab7077f116b74ad68e10bcfafad03e6fccc438a27c08a83ace7")))
             .SetName("SignedExecutionPayloadEnvelope_hash_tree_root_matches_the_consensus_spec_fixture");
         yield return new TestCaseData((Action)(() => AssertNamedFixture<PayloadAttestation>("case_2", "0xe77c4e19bf83c95dabd72815a4e56b150f177fac2349caa7356416c3989e26ce")))
             .SetName("PayloadAttestation_hash_tree_root_matches_the_consensus_spec_fixture");

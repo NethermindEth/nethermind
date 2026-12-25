@@ -330,12 +330,12 @@ public class FrameTxPayerResolverTests
         // Admission pricing and payer resolution must recognise the same prefix, or they drift: both take the
         // deploy frame as part of it, pricing by charging for it and resolution by deferring to simulation.
         TestReadOnlyStateProvider state = new();
-        DefaultCodeAccount(state, Sender);
-        TxFrame proof = SenderProof();
-        TxFrame deploy = DeployFrame();
+        DefaultCodeAccount(state, DeployedSender);
+        TxFrame proof = Secp256k1Proof(DeployedSender);
+        TxFrame deploy = Deploy();
         TxFrame selfVerify = SelfVerify(PrefixFrameGas);
         TxFrame trailing = new(FrameMode.Default, flags: FrameFlags.None, target: null, gasLimit: 5_000_000, UInt256.Zero, default);
-        Transaction tx = FrameTx([proof, deploy, selfVerify, trailing]);
+        Transaction tx = FrameTxTestFrames.FrameTx(DeployedSender, [proof, deploy, selfVerify, trailing]);
 
         FrameTxPayerResolution resolution = Resolve(tx, state);
         ulong verifyGas = FrameTxValidation.ValidationWorkGas(tx);

@@ -3,6 +3,9 @@
 
 using System;
 using System.Threading;
+using Autofac;
+using Nethermind.Core.Test.Modules;
+using Nethermind.Db;
 using NUnit.Framework;
 
 namespace Nethermind.Core.Test;
@@ -14,6 +17,20 @@ namespace Nethermind.Core.Test;
 [Parallelizable(ParallelScope.Self)]
 public class StatePersistenceBarrierTests
 {
+    [Test]
+    public void FlushDeferred_makes_contract_code_durable()
+    {
+        TestMemDb codeDb = new();
+        using IContainer container = new ContainerBuilder()
+            .AddModule(new TestNethermindModule())
+            .AddKeyedSingleton<IDb>(DbNames.Code, codeDb)
+            .Build();
+
+        container.Resolve<IStatePersistenceBarrier>().FlushDeferred();
+
+        Assert.That(codeDb.FlushCount, Is.EqualTo(1));
+    }
+
     [Test]
     public void FlushDeferred_does_not_throw_when_a_flush_target_is_already_disposed()
     {

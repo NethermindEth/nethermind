@@ -14,6 +14,7 @@ namespace Nethermind.Core;
 public static class TypeDiscovery
 {
     private static readonly HashSet<Assembly> _assembliesWithNethermindTypes = [];
+    private static readonly HashSet<Assembly> _ignoredAssemblies = [];
     private static readonly Lock _lock = new();
     private static int _allLoaded;
     private static Type? _pluginType;
@@ -31,6 +32,16 @@ public static class TypeDiscovery
         LoadAllImpl();
     }
 
+    /// <summary>Leaves an assembly whose types cannot be loaded out of the discovery.</summary>
+    /// <remarks>
+    /// An assembly stays in the default load context even if its types cannot be loaded, and discovery throws on it.
+    /// Has no effect once discovery is initialized.
+    /// </remarks>
+    public static void Ignore(Assembly assembly)
+    {
+        lock (_lock) _ignoredAssemblies.Add(assembly);
+    }
+
     private static void LoadAllImpl()
     {
         lock (_lock)
@@ -44,6 +55,8 @@ public static class TypeDiscovery
             {
                 // Skip null names (shouldn't happen)
                 if (assembly.FullName is null) continue;
+
+                if (_ignoredAssemblies.Contains(assembly)) continue;
 
                 // Skip top level upstream assemblies that are already loaded
                 // as they won't reference anything in Nethermind

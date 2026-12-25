@@ -37,6 +37,36 @@ namespace Nethermind.Serialization.SszGenerator.Test
     }
 
     [SszContainer]
+    public partial class LimitedProgressiveContainer
+    {
+        [SszProgressiveList(3, AlternateLimit = 2)]
+        public ulong[] Basic { get; set; } = [];
+        [SszProgressiveList(3, AlternateLimit = 2)]
+        public FixedC[] FixedItems { get; set; } = [];
+        [SszProgressiveList(3, AlternateLimit = 2)]
+        public VariableC[] Variable { get; set; } = [];
+        [SszProgressiveBitlist(3, AlternateLimit = 2)]
+        public BitArray Bits { get; set; } = new(0);
+        [SszProgressiveList(0)]
+        public ulong[] Empty { get; set; } = [];
+    }
+
+    [SszContainer]
+    public partial class UnlimitedProgressiveContainer
+    {
+        [SszProgressiveList]
+        public ulong[] Basic { get; set; } = [];
+        [SszProgressiveList]
+        public FixedC[] FixedItems { get; set; } = [];
+        [SszProgressiveList]
+        public VariableC[] Variable { get; set; } = [];
+        [SszProgressiveBitlist]
+        public BitArray Bits { get; set; } = new(0);
+        [SszProgressiveList]
+        public ulong[] Empty { get; set; } = [];
+    }
+
+    [SszContainer]
     public partial struct ComplexStruct
     {
         public ulong Test1 { get; set; }

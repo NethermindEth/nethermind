@@ -185,11 +185,32 @@ namespace Nethermind.JsonRpc.Test
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(observer.Observations[0].Value, Is.EqualTo(123));
-                Assert.That(observer.Observations[0].Labels, Is.EqualTo(new[] { "eth_call", "success" }));
+                Assert.That(observer.Observations[0].Labels, Is.EqualTo(new[] { "eth_call", "success", "json_rpc" }));
                 Assert.That(observer.Observations[0].Stable, Is.True);
                 Assert.That(observer.Observations[1].Labels, Is.SameAs(observer.Observations[0].Labels), "labels must be reused across calls");
-                Assert.That(observer.Observations[2].Labels, Is.EqualTo(new[] { "eth_call", "fail" }));
+                Assert.That(observer.Observations[2].Labels, Is.EqualTo(new[] { "eth_call", "fail", "json_rpc" }));
             }
+        }
+
+        [Test]
+        public async Task Transports_of_the_same_method_are_kept_apart()
+        {
+            JsonRpcLocalStats localStats = CreateStats(new JsonRpcConfig { EnablePerMethodMetrics = true });
+
+            RecordingMetricObserver observer = RecordMetrics(() =>
+            {
+                localStats.ReportCall(new RpcReport("engine_newPayloadV5", 100, true));
+                localStats.ReportCall(new RpcReport("engine_newPayloadV5", 300, true, RpcTransport.SszRest));
+            });
+            MakeTimePass();
+            localStats.ReportCall("trigger", 1, true);
+
+            Assert.That(observer.Observations.ConvertAll(static o => o.Labels), Is.EqualTo(new[]
+            {
+                new[] { "engine_newPayloadV5", "success", "json_rpc" },
+                new[] { "engine_newPayloadV5", "success", "ssz_rest" }
+            }));
+            await CheckLogLines("engine_newPayloadV5|1|0.100|0.100|", "engine_newPayloadV5(ssz)|1|0.300|0.300|");
         }
 
         [Test]

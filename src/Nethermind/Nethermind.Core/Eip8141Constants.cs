@@ -33,7 +33,7 @@ public static class Eip8141Constants
     public const int SetDelegateDataLength = 4 + 20;
 
     // Shared validation-work floor, not the node's configurable headroom or a block-validity limit.
-    public const ulong MaxVerifyGas = 300_000;
+    public const ulong MaxVerifyGas = 100_000;
 
     /// <summary>
     /// <c>MAX_PENDING_TXS_USING_NON_CANONICAL_PAYMASTER</c>: the cap on the pending frame transactions one
@@ -44,6 +44,11 @@ public static class Eip8141Constants
     public const int MaxPendingTxsUsingNonCanonicalPaymaster = 1;
 
     public static readonly Address EntryPointAddress = new("0x00000000000000000000000000000000000000aa");
+    public static readonly Address Eip7997FactoryAddress = new("0x4e59b44847b379578588920cA78FbF26c0B4956C");
+
+    /// <summary>The EIP-7997 runtime code a deploy frame requires at <see cref="Eip7997FactoryAddress"/>.</summary>
+    public static readonly byte[] Eip7997FactoryCode = Bytes.FromHexString("0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe03601600081602082378035828234f58015156039578182fd5b8082525050506014600cf3");
+
     // EIP8141-ISSUE: the spec marks the two protocol verifier addresses provisional. These placeholders sit in the
     // EIP-1352 precompile range, outside the active precompiles and the 0x0100-0x01ff range EIP-7587 reserves for RIPs.
     public static readonly Address Secp256k1VerifierAddress = new("0x00000000000000000000000000000000000081a1");

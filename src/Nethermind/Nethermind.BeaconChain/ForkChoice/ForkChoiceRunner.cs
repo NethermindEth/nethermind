@@ -342,7 +342,7 @@ public sealed class ForkChoiceRunner
         if (_fastConfirmationSlot == CurrentSlot)
             return;
 
-        ulong deadline = slotMilliseconds * _spec.GetFork(CurrentSlot).AttestationDueBps / 10_000;
+        ulong deadline = _spec.GetSlotComponentMilliseconds(_spec.GetFork(CurrentSlot).AttestationDueBps);
         if ((actualTimeMilliseconds - genesisMilliseconds) % slotMilliseconds >= deadline)
         {
             FastConfirmation.Reset();
@@ -875,8 +875,8 @@ public sealed class ForkChoiceRunner
         // (specs/phase0/fork-choice.md and specs/gloas/fork-choice.md record_block_timeliness).
         ulong slotDurationMs = _spec.SecondsPerSlot * 1000;
         ulong timeIntoSlotMs = (TimeMilliseconds - GenesisTime * 1000) % slotDurationMs;
-        ulong attestationDueMs = _spec.GetFork(slot).AttestationDueBps * slotDurationMs / Presets.BasisPoints;
-        ulong ptcDueMs = GloasTiming.PayloadAttestationDueBps * slotDurationMs / Presets.BasisPoints;
+        ulong attestationDueMs = _spec.GetSlotComponentMilliseconds(_spec.GetFork(slot).AttestationDueBps);
+        ulong ptcDueMs = _spec.GetSlotComponentMilliseconds(GloasTiming.PayloadAttestationDueBps);
         bool isCurrentSlot = slot == _store.CurrentSlot;
         BlockTimeliness timeliness = new(isCurrentSlot && timeIntoSlotMs < attestationDueMs, isCurrentSlot && timeIntoSlotMs < ptcDueMs);
         bool isTimely = timeliness.Attestation;
@@ -1826,7 +1826,7 @@ public sealed class ForkChoiceRunner
     {
         ulong slotDurationMs = _spec.SecondsPerSlot * 1000;
         ulong timeIntoSlotMs = (TimeMilliseconds - GenesisTime * 1000) % slotDurationMs;
-        return timeIntoSlotMs <= GloasTiming.ProposerReorgCutoffBps * slotDurationMs / Presets.BasisPoints;
+        return timeIntoSlotMs <= _spec.GetSlotComponentMilliseconds(GloasTiming.ProposerReorgCutoffBps);
     }
 
     /// <summary>Tests head weakness using boost-free attestation score plus unfiltered justified balances of equivocators. The supplied balances zero slashed validators, so they cannot supply the latter. Valid only immediately after GetHead.</summary>

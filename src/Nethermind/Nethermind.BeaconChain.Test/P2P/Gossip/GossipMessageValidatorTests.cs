@@ -50,17 +50,14 @@ public class GossipMessageValidatorTests
         yield return Case("Gloas block is consumed", Topic(GloasDigest, GossipTopics.BeaconBlock), validBlock, MessageValidity.Ignored, typeof(ForkedSignedBeaconBlock.OfGloas), null);
         yield return Case("Gloas block over a body operation limit", Topic(GloasDigest, GossipTopics.BeaconBlock),
             Encode(GloasBlock(mutate: static b => b.Message!.Body!.VoluntaryExits = [.. Enumerable.Range(0, Presets.MaxVoluntaryExits + 1).Select(static i => Exit((ulong)i))])),
-            MessageValidity.Rejected, null, GossipDropReason.LimitExceeded);
+            MessageValidity.Rejected, null, GossipDropReason.InvalidSsz);
         yield return Case("Gloas block over a parent execution request limit", Topic(GloasDigest, GossipTopics.BeaconBlock),
             Encode(GloasBlock(mutate: static b => b.Message!.Body!.ParentExecutionRequests = RequestsOverLimit())),
-            MessageValidity.Rejected, null, GossipDropReason.LimitExceeded);
+            MessageValidity.Rejected, null, GossipDropReason.InvalidSsz);
         yield return Case("Gloas block two slots ahead", Topic(GloasDigest, GossipTopics.BeaconBlock), Encode(GloasBlock(WallSlot + 2)), MessageValidity.Ignored, null, GossipDropReason.FutureSlot);
-        yield return Case("future block IGNORE precedes its limit REJECT", Topic(GloasDigest, GossipTopics.BeaconBlock),
+        yield return Case("block over a limit fails to decode before the future slot IGNORE", Topic(GloasDigest, GossipTopics.BeaconBlock),
             Encode(GloasBlock(WallSlot + 2, static b => b.Message!.Body!.ParentExecutionRequests = RequestsOverLimit())),
-            MessageValidity.Ignored, null, GossipDropReason.FutureSlot);
-        yield return Case("early next-slot block over a limit only drops", Topic(GloasDigest, GossipTopics.BeaconBlock),
-            Encode(GloasBlock(WallSlot + 1, static b => b.Message!.Body!.ParentExecutionRequests = RequestsOverLimit())),
-            MessageValidity.Ignored, null, GossipDropReason.LimitExceeded);
+            MessageValidity.Rejected, null, GossipDropReason.InvalidSsz);
         yield return Case("block at the finalized start slot", Topic(FuluDigest, GossipTopics.BeaconBlock),
             Compress(SignedBeaconBlock.Encode(CreateMinimalBlock(FinalizedEpoch * Sepolia.SlotsPerEpoch))), MessageValidity.Ignored, null, GossipDropReason.BeforeFinalized);
         yield return Case("Gloas blob count over the limit", Topic(GloasDigest, GossipTopics.BeaconBlock),
@@ -89,10 +86,10 @@ public class GossipMessageValidatorTests
         yield return Case("EIP-8560 IGNORE precedes the non-slashable data REJECT", Topic(GloasDigest, GossipTopics.AttesterSlashing), Encode(GloasSlashing([1, 2], [2, 3], secondSource: 5, secondTarget: 6)), MessageValidity.Ignored, null, GossipDropReason.AttesterSlashingsDisabled);
 
         yield return Case("execution payload envelope is consumed", Topic(GloasDigest, GossipTopics.ExecutionPayload), Encode(Envelope()), MessageValidity.Ignored, typeof(SignedExecutionPayloadEnvelope), null);
-        yield return Case("envelope over an execution request limit", Topic(GloasDigest, GossipTopics.ExecutionPayload), Encode(Envelope(requests: RequestsOverLimit())), MessageValidity.Rejected, null, GossipDropReason.LimitExceeded);
+        yield return Case("envelope over an execution request limit", Topic(GloasDigest, GossipTopics.ExecutionPayload), Encode(Envelope(requests: RequestsOverLimit())), MessageValidity.Rejected, null, GossipDropReason.InvalidSsz);
         yield return Case("envelope for a pre-Gloas slot only drops", Topic(GloasDigest, GossipTopics.ExecutionPayload), Encode(Envelope(slot: FuluSlot)), MessageValidity.Ignored, null, GossipDropReason.InvalidField);
-        yield return Case("envelope withdrawal count follows the block checks, so a block not held consumes it", Topic(GloasDigest, GossipTopics.ExecutionPayload),
-            Encode(Envelope(withdrawals: Presets.MaxWithdrawalsPerPayload + 1)), MessageValidity.Ignored, typeof(SignedExecutionPayloadEnvelope), null);
+        yield return Case("envelope over the withdrawal limit", Topic(GloasDigest, GossipTopics.ExecutionPayload),
+            Encode(Envelope(withdrawals: Presets.MaxWithdrawalsPerPayload + 1)), MessageValidity.Rejected, null, GossipDropReason.InvalidSsz);
 
         yield return Case("payload attestation message is consumed", Topic(GloasDigest, GossipTopics.PayloadAttestationMessage), Encode(PtcVote(WallSlot)), MessageValidity.Ignored, typeof(PayloadAttestationMessage), null);
         yield return Case("payload attestation message on a Fulu digest", Topic(FuluDigest, GossipTopics.PayloadAttestationMessage), Encode(PtcVote(FuluSlot)), MessageValidity.Ignored, null, GossipDropReason.UnknownTopic);

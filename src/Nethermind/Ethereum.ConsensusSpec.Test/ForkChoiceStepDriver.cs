@@ -52,14 +52,6 @@ internal static class ForkChoiceStepDriver
 
     public static ForkChoiceRunner Run(string casePath) => Run(casePath, out _);
 
-    internal static void RequireSupportedFastConfirmationCase(string casePath)
-    {
-        if (!FuluDriverSupport.ShouldVerifySignatures(casePath)
-            && Path.GetFileName(casePath) is "is_one_confirmed_fails_recently_activated_validator_voting_in_empty_slot"
-                or "is_one_confirmed_passes_with_new_validator_activated_in_head_state")
-            throw new NotImplementedInDriverException("This never_bls vector requires mocked deposit proof-of-possession; the driver retains real verification of pending new-validator deposits.") { KnownUnsupported = true };
-    }
-
     /// <param name="blockRejections">Why each block step, in order, was refused; <c>null</c> for an accepted block.</param>
     internal static ForkChoiceRunner Run(string casePath, out List<Exception?> blockRejections)
     {
@@ -72,7 +64,7 @@ internal static class ForkChoiceStepDriver
         Hash256 anchorRoot = SszRoots.HashTreeRoot(anchorBlock);
         stateProvider.States[anchorRoot] = anchorState;
 
-        Nethermind.BeaconChain.Spec.BeaconChainSpec spec = FuluDriverSupport.CaseSpec(casePath);
+        Nethermind.BeaconChain.Spec.BeaconChainSpec spec = FuluDriverSupport.ForkChoiceSpec(casePath);
         ForkChoiceRunner runner = new(spec, anchorState, anchorBlock, stateProvider, pubkeys);
         bool executionValid = FuluDriverSupport.ReadExecutionValid(casePath);
         Dictionary<Hash256, PayloadInfo> payloadInfos = [];
@@ -164,7 +156,7 @@ internal static class ForkChoiceStepDriver
             if (stateProvider.States.TryGetValue(block.ParentRoot!, out BeaconStateFulu? parentState))
             {
                 postState = parentState.Clone();
-                StateTransition.Apply(postState, signedBlock, new EpochCache(), pubkeys, new FixedNewPayloadNotifier(executionStatus), FuluDriverSupport.CaseSpec(casePath), validateResult: true, verifySignatures: FuluDriverSupport.ShouldVerifySignatures(casePath));
+                StateTransition.Apply(postState, signedBlock, new EpochCache(), pubkeys, new FixedNewPayloadNotifier(executionStatus), FuluDriverSupport.ForkChoiceSpec(casePath), validateResult: true, verifySignatures: FuluDriverSupport.ShouldVerifySignatures(casePath));
             }
 
             runner.OnBlock(signedBlock, postState ?? stateProvider.Anchor, payloadInfo is null ? ExecutionStatus.Valid : executionStatus, dataColumns);

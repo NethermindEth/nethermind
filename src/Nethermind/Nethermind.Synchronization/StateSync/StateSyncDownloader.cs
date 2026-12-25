@@ -92,7 +92,7 @@ namespace Nethermind.Synchronization.StateSync
             GetTrieNodesRequest request = new() { RootHash = batch.StateRoot };
 
             Dictionary<Hash256AsKey, List<(TreePath path, StateSyncItem syncItem)>> itemsGroupedByAccount = [];
-            List<(TreePath path, StateSyncItem syncItem)> accountTreePaths = [];
+            using ArrayPoolListRef<(TreePath path, StateSyncItem syncItem)> accountTreePaths = new(0);
 
             foreach (StateSyncItem item in batch.RequestedNodes)
             {
