@@ -45,7 +45,8 @@ public abstract class KademliaDiscoveryApp(
     {
         try
         {
-            await Initialize(_stopCts.Token);
+            _stopToken = _stopCts.Token;
+            await Initialize(_stopToken);
             Volatile.Write(ref _initialized, 1);
             TryStartActivation();
         }
@@ -164,7 +165,6 @@ public abstract class KademliaDiscoveryApp(
 
     protected void UseKademliaServices(IKademliaNodeSource kademliaNodeSource, IKademlia<PublicKey, Node> kademlia)
     {
-        _stopToken = _stopCts.Token;
         _kademliaNodeSource = kademliaNodeSource;
         _kademlia = kademlia;
         _kademlia.OnNodeRemoved += OnKademliaNodeRemoved;
