@@ -16,12 +16,15 @@ using Nethermind.BeaconChain.ValidatorApi.AggregatorDuties;
 using Nethermind.BeaconChain.ValidatorApi.AttesterDuties;
 using Nethermind.BeaconChain.ValidatorApi.ProposerDuties;
 using Nethermind.BeaconChain.ValidatorApi.SyncCommitteeDuties;
+using Nethermind.BeaconChain.Test.P2P.Gossip;
 using Nethermind.Core;
+using Nethermind.Libp2p.Core;
+using Nethermind.Libp2p.Protocols.Pubsub;
 
 namespace Nethermind.BeaconChain.Test.ValidatorApi;
 
 /// <summary>The validator API as the container wires it, on a wall clock at <paramref name="millisecondsIntoSlot"/> into <paramref name="wallSlot"/>, recording what it publishes.</summary>
-public sealed class ValidatorNode : IDisposable, IGossipPublisher
+public sealed class ValidatorNode : IDisposable, IBeaconP2P
 {
     private readonly IContainer _container;
 
@@ -32,7 +35,8 @@ public sealed class ValidatorNode : IDisposable, IGossipPublisher
         _container = BeaconChainTestContainer.Builder()
             .AddSingleton(spec)
             .AddSingleton<ITimestamper>(Clock)
-            .AddSingleton<IGossipPublisher>(this)
+            .AddSingleton<IBeaconP2P>(this)
+            .AddSingleton<IGossipConsumer>(GossipConsumer)
             .Build();
     }
 
@@ -45,10 +49,15 @@ public sealed class ValidatorNode : IDisposable, IGossipPublisher
     public List<(string Topic, byte[] Message)> Published { get; } = [];
     /// <summary>Whether a publication fails as one with no peers on its topic does.</summary>
     public bool PublishFails { get; set; }
+    /// <summary>The gossip topics asked for so far, by topic string.</summary>
+    internal Dictionary<string, GossipDigestWindowTests.RecordingTopic> Topics { get; } = [];
     public BeaconChainSpec Spec => _container.Resolve<BeaconChainSpec>();
     public HeadSnapshotHolder Heads => _container.Resolve<HeadSnapshotHolder>();
     public BeaconSyncOrchestrator Orchestrator => _container.Resolve<BeaconSyncOrchestrator>();
     public GossipRouter Gossip => _container.Resolve<GossipRouter>();
+    public GossipSeen GossipSeen => _container.Resolve<GossipSeen>();
+    /// <summary>Takes what <see cref="Gossip"/> passes; the orchestrator only once a test makes it the target.</summary>
+    public GossipConsumerStub GossipConsumer { get; } = new();
     public AttestationPool Pool => _container.Resolve<AttestationPool>();
     public AttestationSubnets Subnets => _container.Resolve<AttestationSubnets>();
     public LocalMetadataSource Metadata => _container.Resolve<LocalMetadataSource>();
@@ -56,11 +65,18 @@ public sealed class ValidatorNode : IDisposable, IGossipPublisher
     public BeaconChainStore Store => _container.Resolve<BeaconChainStore>();
     public FailedBlockRoots FailedBlocks => _container.Resolve<FailedBlockRoots>();
 
-    void IGossipPublisher.Publish(string topicId, byte[] data)
+    PeerId? IBeaconP2P.LocalPeerId => null;
+
+    Task IBeaconP2P.StartAsync(CancellationToken token) => Task.CompletedTask;
+
+    void IBeaconP2P.Publish(string topicId, byte[] data)
     {
         if (PublishFails) throw new InvalidOperationException("no peers on the topic");
         Published.Add((topicId, data));
     }
+
+    ITopic IBeaconP2P.GetTopic(string topicId) =>
+        Topics.TryGetValue(topicId, out GossipDigestWindowTests.RecordingTopic? topic) ? topic : Topics[topicId] = new GossipDigestWindowTests.RecordingTopic();
 
     public void Dispose() => _container.Dispose();
 }

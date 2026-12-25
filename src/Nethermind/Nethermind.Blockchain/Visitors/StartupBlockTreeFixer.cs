@@ -25,7 +25,7 @@ namespace Nethermind.Blockchain.Visitors
         private readonly ulong _startNumber;
         private readonly ulong _blocksToLoad;
 
-        private ChainLevelInfo _currentLevel;
+        private ChainLevelInfo? _currentLevel;
         private ulong _currentLevelNumber;
         private ulong _expectedVisitedBlocksCount;
         private ulong _blocksCheckedInCurrentLevel;
@@ -66,7 +66,7 @@ namespace Nethermind.Blockchain.Visitors
 
         public ulong EndLevelExclusive => _startNumber + _blocksToLoad;
 
-        Task<LevelVisitOutcome> IBlockTreeVisitor.VisitLevelStart(ChainLevelInfo chainLevelInfo, ulong levelNumber,
+        Task<LevelVisitOutcome> IBlockTreeVisitor.VisitLevelStart(ChainLevelInfo? chainLevelInfo, ulong levelNumber,
             CancellationToken cancellationToken)
         {
             if (_currentLevelNumber >= EndLevelExclusive - 1)
@@ -99,7 +99,7 @@ namespace Nethermind.Blockchain.Visitors
             return Task.FromResult(LevelVisitOutcome.None);
         }
 
-        private void WarnAboutProcessingGaps(ChainLevelInfo chainLevelInfo)
+        private void WarnAboutProcessingGaps(ChainLevelInfo? chainLevelInfo)
         {
             bool thisLevelWasProcessed = chainLevelInfo?.BlockInfos.Any(static b => b.WasProcessed) ?? false;
             if (thisLevelWasProcessed)
@@ -143,6 +143,9 @@ namespace Nethermind.Blockchain.Visitors
             _blocksCheckedInCurrentLevel++;
             _bodiesInCurrentLevel++;
 
+            // A beacon block can be stored before its parent is known, so it is left to sync, which validates it first.
+            if (_currentLevel?.FindBlockInfo(block.Hash!) is { IsBeaconInfo: true }) return BlockVisitOutcome.None;
+
             if (_firstBlockVisited)
             {
                 _suggestBlocks = CanSuggestBlocks(block);
@@ -169,7 +172,7 @@ namespace Nethermind.Blockchain.Visitors
 
         }
 
-        Task<LevelVisitOutcome> IBlockTreeVisitor.VisitLevelEnd(ChainLevelInfo chainLevelInfo, ulong levelNumber,
+        Task<LevelVisitOutcome> IBlockTreeVisitor.VisitLevelEnd(ChainLevelInfo? chainLevelInfo, ulong levelNumber,
             CancellationToken cancellationToken)
         {
             // Accept samples the count after VisitLevelStart. The level can shrink before that read and again during the walk.

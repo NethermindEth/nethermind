@@ -66,7 +66,7 @@ public class ColumnGossipRouterTests
         DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool();
         ColumnGossipRouter router = CreateRouter(pool);
         Dictionary<string, GossipDigestWindowTests.RecordingTopic> topics = [];
-        byte[] digest = ForkDigest.Compute(Spec, 419_072);
+        ForkDigest digest = ForkDigest.Compute(Spec, 419_072);
         router.Start(id => topics[id] = new GossipDigestWindowTests.RecordingTopic(), digest, subscribedSubnets);
 
         System.Collections.Concurrent.ConcurrentBag<DataColumnSidecar> receivedEvents = [];
@@ -107,7 +107,7 @@ public class ColumnGossipRouterTests
 
         ColumnGossipRouter router = CreateRouter(pool, store: store);
         Dictionary<string, GossipDigestWindowTests.RecordingTopic> topics = [];
-        byte[] digest = ForkDigest.Compute(Spec, 419_072);
+        ForkDigest digest = ForkDigest.Compute(Spec, 419_072);
         router.Start(id => topics[id] = new GossipDigestWindowTests.RecordingTopic(), digest, subscribedSubnets,
             crossSeed ? (id, data) => (topics[id] = new GossipDigestWindowTests.RecordingTopic()).Publish(data) : null);
 
@@ -196,7 +196,7 @@ public class ColumnGossipRouterTests
         BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>(), Spec);
         ColumnGossipRouter router = CreateRouter(BeaconTestServices.CreateDataColumnSidecarPool(), store: store);
         Dictionary<string, GossipDigestWindowTests.RecordingTopic> topics = [];
-        byte[] digest = ForkDigest.Compute(Spec, 419_072);
+        ForkDigest digest = ForkDigest.Compute(Spec, 419_072);
         router.Start(id => topics[id] = new GossipDigestWindowTests.RecordingTopic(), digest, [.. Enumerable.Range(0, Eip7594DasConstants.NumberOfColumns).Select(static i => (ulong)i)]);
         DataColumnSidecar first = DataColumnSidecarTestFixture.BuildValidSidecar(required, CurrentSlot);
         DataColumnSidecarTestFixture.StoreAsImported(store, first);
@@ -232,8 +232,8 @@ public class ColumnGossipRouterTests
         BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>(), Spec);
         DataColumnSidecarTestFixture.StoreAsImported(store, DataColumnSidecarTestFixture.BuildValidSidecar(0, CurrentSlot));
         ColumnGossipRouter router = CreateRouter(BeaconTestServices.CreateDataColumnSidecarPool(), store: store);
-        byte[] digest = ForkDigest.Compute(Spec, 419_072);
-        string otherDigest = Convert.ToHexStringLower(ForkDigest.Compute(Spec, 412_672));
+        ForkDigest digest = ForkDigest.Compute(Spec, 419_072);
+        string otherDigest = ForkDigest.Compute(Spec, 412_672).ToString();
         TaskCompletionSource subscribing = new(TaskCreationOptions.RunContinuationsAsynchronously);
         using ManualResetEventSlim release = new();
         System.Collections.Concurrent.ConcurrentDictionary<string, GossipDigestWindowTests.RecordingTopic> topics = [];
@@ -370,7 +370,7 @@ public class ColumnGossipRouterTests
     {
         ColumnGossipRouter router = CreateRouter();
         Dictionary<string, GossipDigestWindowTests.RecordingTopic> topics = [];
-        byte[] digest = ForkDigest.Compute(Spec, 419_072);
+        ForkDigest digest = ForkDigest.Compute(Spec, 419_072);
         router.Start(id => topics[id] = new GossipDigestWindowTests.RecordingTopic(), digest, [SubnetId]);
         int received = 0;
         router.DataColumnSidecarReceived += _ => received++;
@@ -387,7 +387,7 @@ public class ColumnGossipRouterTests
     {
         ColumnGossipRouter router = CreateRouter();
         Dictionary<string, GossipDigestWindowTests.RecordingTopic> topics = [];
-        byte[] digest = ForkDigest.Compute(Spec, 419_072);
+        ForkDigest digest = ForkDigest.Compute(Spec, 419_072);
         router.Start(id => topics[id] = new GossipDigestWindowTests.RecordingTopic(), digest, [SubnetId]);
         int received = 0;
         router.DataColumnSidecarReceived += _ => received++;

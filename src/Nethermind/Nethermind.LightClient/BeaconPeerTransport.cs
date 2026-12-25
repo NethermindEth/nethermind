@@ -26,7 +26,6 @@ using Nethermind.Network;
 using Nethermind.Network.Config;
 using Nethermind.RocksDbBindings;
 using Testably.Abstractions;
-using BeaconPeerManager = Nethermind.BeaconChain.P2P.PeerManager;
 
 namespace Nethermind.LightClient;
 
@@ -100,7 +99,7 @@ internal sealed class BeaconPeerTransport : IAsyncDisposable
         _p2p = new BeaconP2P(config, spec, store, _status, new LocalMetadataSource(config, store, validateStoreSchema: false),
             new DataColumnSidecarPool(new MemoryOnlyDataColumnSidecars(config), config),
             new MemoryExecutionPayloadEnvelopePool(config), logManager,
-            peerPool: new Lazy<IBeaconSyncPeerPool>(() => _peers!), configureGossip: _gossip.Configure, lightClientRequests: true);
+            peerPool: new Lazy<IBeaconPeerManager>(() => _peers!), configureGossip: _gossip.Configure, lightClientRequests: true);
         _discovery = new BeaconDiscovery(config, spec, store, _ipResolver, clock, logManager, peerStorage);
         _peers = new BeaconPeerManager(_p2p, config, _status, logManager, _discovery, clock);
         _gossip.ValidatedUpdate = (source, slot) =>
@@ -350,7 +349,7 @@ internal sealed class BeaconPeerTransport : IAsyncDisposable
             Func<IBeaconSyncPeer, CancellationToken, Task<T>> request, Func<T, CancellationToken, Task<bool>> validate,
             CancellationToken token, Func<(IReadOnlyList<IBeaconSyncPeer> Peers, Task Admission)>? watch = null) where T : class
         {
-            int start = 0, preferred = -1, offset = 0;
+            int start, preferred, offset;
             void OrderPeers()
             {
                 start = 0;

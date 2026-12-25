@@ -31,8 +31,8 @@ public class NetworkEntryFuzzTests
 {
     private static readonly ulong WallSlot = FirstGloasSlot + 1;
     private static readonly ulong FuluSlot = FirstGloasSlot - 1;
-    private static readonly byte[] GloasDigest = ForkDigest.Compute(Sepolia, Sepolia.GloasForkEpoch);
-    private static readonly byte[] FuluDigest = ForkDigest.Compute(Sepolia, Sepolia.GloasForkEpoch - 1);
+    private static readonly ForkDigest GloasDigest = ForkDigest.Compute(Sepolia, Sepolia.GloasForkEpoch);
+    private static readonly ForkDigest FuluDigest = ForkDigest.Compute(Sepolia, Sepolia.GloasForkEpoch - 1);
     private const string MalformedSnappyBlock = "Malformed snappy block";
 
     [Test]
@@ -148,7 +148,7 @@ public class NetworkEntryFuzzTests
         [ValueSource(typeof(SszFuzzer), nameof(SszFuzzer.Seeds))] int seed, [Values(0, ReqRespFraming.ForkContextLength)] int contextLength)
     {
         byte[][] payloads = Payloads(seed);
-        byte[] context = contextLength == 0 ? [] : GloasDigest;
+        byte[] context = contextLength == 0 ? [] : GloasDigest.ToArray();
         using MemoryStream stream = new();
         foreach (byte[] payload in payloads)
         {
@@ -334,8 +334,8 @@ public class NetworkEntryFuzzTests
     }
 
     private static bool IsGloasColumnTopic(string topic) =>
-        GossipTopics.TryParse(topic, out byte[]? digest, out string? name)
-        && digest.AsSpan().SequenceEqual(GloasDigest)
+        GossipTopics.TryParse(topic, out ForkDigest digest, out string? name)
+        && digest == GloasDigest
         && GossipTopics.TryParseDataColumnSidecarTopicName(name, out _);
 
     private static string MutateTopic(Random random, string topic)
@@ -376,7 +376,7 @@ public class NetworkEntryFuzzTests
                 DecodeAs<SignedExecutionPayloadEnvelope>()),
             new(Topic(GloasDigest, GossipTopics.VoluntaryExit), SszFuzzer.ValidEncodings<SignedVoluntaryExit>(seed, 2), null),
             // A digest in effect at no epoch near the wall clock, or a Gloas-only topic under the Fulu digest, is ignored rather than penalised.
-            new(Topic([1, 2, 3, 4], GossipTopics.BeaconBlock), SszFuzzer.ValidEncodings<SignedBeaconBlockGloas>(seed, 2), null, MessageValidity.Ignored),
+            new(Topic(new ForkDigest([1, 2, 3, 4]), GossipTopics.BeaconBlock), SszFuzzer.ValidEncodings<SignedBeaconBlockGloas>(seed, 2), null, MessageValidity.Ignored),
             new(Topic(FuluDigest, GossipTopics.ExecutionPayload), SszFuzzer.ValidEncodings<SignedExecutionPayloadEnvelope>(seed, 2), null, MessageValidity.Ignored),
         ];
 
@@ -410,16 +410,17 @@ public class NetworkEntryFuzzTests
         SlotClock clock = new(Sepolia, timestamper);
         BeaconChainStatusHolder status = new(Sepolia, timestamper)
         {
-            CurrentStatus = new StatusMessageV2 { ForkDigest = GloasDigest, FinalizedRoot = Hash256.Zero, FinalizedEpoch = Sepolia.GloasForkEpoch - 2, HeadRoot = Hash256.Zero },
+            CurrentStatus = new StatusMessageV2 { ForkDigest = GloasDigest.ToArray(), FinalizedRoot = Hash256.Zero, FinalizedEpoch = Sepolia.GloasForkEpoch - 2, HeadRoot = Hash256.Zero },
         };
         ColumnGossipRouter columns = new(Sepolia, clock, LimboLogs.Instance, status: status);
         columns.Start(static _ => Substitute.For<ITopic>(), GloasDigest, [.. Enumerable.Range(0, (int)Eip7594DasConstants.DataColumnSidecarSubnetCount).Select(static i => (ulong)i)]);
         columns.SubscribeDigest(FuluDigest);
-        GossipRouter router = new(Sepolia, clock, LimboLogs.Instance, store, status);
+        // EIP-8560 would ignore every attester slashing before its other checks run.
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia with { EnforceEip8560 = false }, clock, store, status);
         return (new GossipMessageValidator(router, columns, Sepolia, clock), router, columns);
     }
 
-    private static string Topic(byte[] digest, string name) => GossipTopics.Topic(digest, name);
+    private static string Topic(ForkDigest digest, string name) => GossipTopics.Topic(digest, name);
 
     private static byte[] HostileFraming(Random random)
     {

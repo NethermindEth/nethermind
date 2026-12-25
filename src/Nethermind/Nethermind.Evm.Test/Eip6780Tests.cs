@@ -36,9 +36,9 @@ namespace Nethermind.Evm.Test
         protected override ulong BlockNumber => MainnetSpecProvider.ParisBlockNumber;
         protected override ulong Timestamp => MainnetSpecProvider.CancunBlockTimestamp;
 
-        private byte[] _selfDestructCode;
-        private Address _contractAddress;
-        private byte[] _initCode;
+        private byte[] _selfDestructCode = null!;
+        private Address _contractAddress = null!;
+        private byte[] _initCode = null!;
         private readonly ulong _gasLimit = 1000000;
         private readonly EthereumEcdsa _ecdsa = new(1);
 
@@ -179,7 +179,7 @@ namespace Nethermind.Evm.Test
 
         private void AssertNotDestroyed() => AssertCodeHash(_contractAddress, Keccak.Compute(_selfDestructCode.AsSpan()));
 
-        private void AssertDestroyed(Address address = null) => Assert.That(TestState.AccountExists(address ?? _contractAddress), Is.False);
+        private void AssertDestroyed(Address? address = null) => Assert.That(TestState.AccountExists(address ?? _contractAddress), Is.False);
 
         private void AssertSendAll()
         {

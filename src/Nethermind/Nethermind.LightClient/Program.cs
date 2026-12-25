@@ -109,7 +109,7 @@ async Task RunClientAsync(CancellationToken stoppingToken)
         string[] categories =
         [
             "BeaconChain.P2P.BeaconP2P",
-            "BeaconChain.P2P.PeerManager",
+            "BeaconChain.P2P.BeaconPeerManager",
             "Network.PeerManager",
             "Network.ProtocolsManager",
             "Network.ProtocolValidator",

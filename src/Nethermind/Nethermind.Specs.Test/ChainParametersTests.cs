@@ -37,6 +37,8 @@ public class ChainParametersTests
             "Eip4844FeeCollectorTransitionTimestamp",
             "Eip6110TransitionTimestamp",
             "Eip8272TransitionTimestamp",
+            "Eip8483TransitionTimestamp",
+            "BogotaTransitionTimestamp",
         ];
 
         const ulong testValue = 1ul;
@@ -45,6 +47,11 @@ public class ChainParametersTests
         {
             ChainSpecJson test = new() { Params = new ChainSpecParamsJson() };
             jsonParamsProp.SetValue(test.Params, testValue);
+            if (jsonParamsProp.Name == nameof(ChainSpecParamsJson.Eip7805TransitionTimestamp))
+            {
+                test.Params.Eip7928TransitionTimestamp = testValue;
+                test.Params.Eip7843TransitionTimestamp = testValue;
+            }
             (ChainSpecBasedSpecProvider? prov, ChainSpec? spec) = TestSpecHelper.LoadChainSpec(test);
 
             PropertyInfo? paramsProp = typeof(ChainParameters).GetProperty(jsonParamsProp.Name);

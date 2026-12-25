@@ -35,10 +35,10 @@ public class FrameTxVerifyDosMeasurement
 
     private static readonly Address Sender = TestItem.AddressA;
 
-    private ISpecProvider _specProvider;
-    private ITransactionProcessor _transactionProcessor;
-    private IWorldState _stateProvider;
-    private IDisposable _worldStateCloser;
+    private ISpecProvider _specProvider = null!;
+    private ITransactionProcessor _transactionProcessor = null!;
+    private IWorldState _stateProvider = null!;
+    private IDisposable _worldStateCloser = null!;
 
     private IReleaseSpec Spec => _specProvider.GenesisSpec;
 
@@ -234,7 +234,6 @@ public class FrameTxVerifyDosMeasurement
             Nonce = 0,
             SenderAddress = Sender,
             Frames = [new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: (ulong)verifyGas, UInt256.Zero, default)],
-            FrameSignatures = [],
             GasPrice = 1,
             MaxFee = 1.Ether,
         };

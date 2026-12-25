@@ -23,6 +23,8 @@ public sealed class JsonRpcRequestBody : IDisposable
     private byte[]? _buffer;
     private int _initialCapacity = DefaultInitialCapacity;
 
+    internal int Capacity => _buffer?.Length ?? 0;
+
     /// <summary>The number of retained body bytes.</summary>
     public int BytesRead { get; private set; }
 
@@ -48,7 +50,7 @@ public sealed class JsonRpcRequestBody : IDisposable
         RentCapacity(capacity);
     }
 
-    private void EnsureCapacity(int minCapacity)
+    private void EnsureCapacity(int minCapacity, long? contentLength)
     {
         if (minCapacity <= 0 || _buffer?.Length >= minCapacity)
         {
@@ -56,6 +58,18 @@ public sealed class JsonRpcRequestBody : IDisposable
         }
 
         int newCapacity = _buffer is null ? _initialCapacity : _buffer.Length;
+        const int MediumCapacity = 256 * 1024;
+        const int LargeCapacity = 4 * 1024 * 1024;
+
+        // Only step up after filling the first buffer. A header alone must not trigger a large rent.
+        if (_buffer is not null && newCapacity < LargeCapacity &&
+            contentLength is > 0 and <= int.MaxValue && minCapacity <= contentLength.Value)
+        {
+            int nextCapacity = minCapacity <= MediumCapacity ? MediumCapacity : LargeCapacity;
+            // Bound spare capacity even when the sender stops just past a boundary.
+            newCapacity = Math.Min(newCapacity * 4, Math.Min(nextCapacity, (int)contentLength.Value));
+        }
+
         while (newCapacity < minCapacity)
         {
             newCapacity = newCapacity <= Array.MaxLength / 2 ? newCapacity * 2 : minCapacity;
@@ -76,7 +90,7 @@ public sealed class JsonRpcRequestBody : IDisposable
         _buffer = newBuffer;
     }
 
-    private void Append(ReadOnlySequence<byte> sequence)
+    private void Append(ReadOnlySequence<byte> sequence, long? contentLength)
     {
         int sequenceLength = (int)sequence.Length;
         if (sequenceLength == 0)
@@ -85,7 +99,7 @@ public sealed class JsonRpcRequestBody : IDisposable
         }
 
         int newLength = BytesRead + sequenceLength;
-        EnsureCapacity(newLength);
+        EnsureCapacity(newLength, contentLength);
         sequence.CopyTo(_buffer!.AsSpan(BytesRead, sequenceLength));
         BytesRead = newLength;
     }
@@ -103,14 +117,28 @@ public sealed class JsonRpcRequestBody : IDisposable
         BytesRead = 0;
     }
 
+    /// <summary>Grows the buffer as bytes arrive, regardless of the declared length.</summary>
+    public ValueTask ReadAsync(
+        HttpContext context,
+        long? contentLength,
+        long? maxRequestBodySize,
+        CancellationToken cancellationToken, Action<int>? onRead = null) =>
+        ReadAsync(context, contentLength, maxRequestBodySize, reserveDeclaredLength: false, cancellationToken, onRead);
+
     /// <summary>Collects one request body, checking its limit before retaining bytes.</summary>
+    /// <param name="reserveDeclaredLength">
+    /// Whether to rent the declared <paramref name="contentLength"/> before any body byte arrives. Pass <c>true</c>
+    /// only when the caller is authenticated or the declared length is otherwise bounded before this call
+    /// (e.g. via <paramref name="onRead"/>); otherwise the buffer starts small and grows with the bytes actually received.
+    /// </param>
     public async ValueTask ReadAsync(
         HttpContext context,
         long? contentLength,
         long? maxRequestBodySize,
+        bool reserveDeclaredLength,
         CancellationToken cancellationToken, Action<int>? onRead = null)
     {
-        const int MissingContentLengthInitialCapacity = 4096;
+        const int GrowingInitialCapacity = 4096;
 
         if (contentLength is > 0 &&
             maxRequestBodySize is not null &&
@@ -122,11 +150,18 @@ public sealed class JsonRpcRequestBody : IDisposable
         if (contentLength is > 0 and <= int.MaxValue)
         {
             onRead?.Invoke((int)contentLength.Value);
-            EnsureExactCapacity((int)contentLength.Value);
+            if (reserveDeclaredLength)
+            {
+                EnsureExactCapacity((int)contentLength.Value);
+            }
+            else
+            {
+                SetInitialCapacity((int)Math.Min(contentLength.Value, GrowingInitialCapacity));
+            }
         }
         else if (contentLength is null or > int.MaxValue)
         {
-            SetInitialCapacity(MissingContentLengthInitialCapacity);
+            SetInitialCapacity(GrowingInitialCapacity);
         }
 
         PipeReader bodyReader = context.Request.BodyReader;
@@ -171,7 +206,7 @@ public sealed class JsonRpcRequestBody : IDisposable
                 }
 
                 onRead?.Invoke((int)newBytesRead);
-                Append(buffer);
+                Append(buffer, contentLength);
                 bodyReader.AdvanceTo(buffer.End);
 
                 if (readResult.IsCompleted || readResult.IsCanceled)

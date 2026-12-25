@@ -9,6 +9,7 @@ using Nethermind.Core.Extensions;
 using Nethermind.Core.ServiceStopper;
 using Nethermind.Int256;
 using Nethermind.Logging;
+using Nethermind.Synchronization.Blocks;
 using Nethermind.Synchronization.Peers;
 
 namespace Nethermind.Synchronization.ParallelSync
@@ -25,7 +26,7 @@ namespace Nethermind.Synchronization.ParallelSync
     ///     - Beacon modes have higher priority than conflicting modes.
     ///     - Their are enabled based on <see cref="IBeaconSyncStrategy.ShouldBeInBeaconHeaders"/> and <see cref="IBeaconSyncStrategy.ShouldBeInBeaconModeControl"/>.
     /// * When <see cref="ISyncConfig.FastSync"/> is enabled:
-    ///     - Beacon modes are exclusive with <see cref="SyncMode.FastSync"/>, <see cref="SyncMode.Full"/> and <see cref="SyncMode.StateNodes"/>.
+    ///     - Beacon modes are exclusive with <see cref="SyncMode.Full"/> and <see cref="SyncMode.StateNodes"/>.
     ///     - Beacon modes can run parallel with syncing old state (<see cref="SyncMode.FastHeaders"/>, <see cref="SyncMode.FastBlocks"/> (the default and always on) and <see cref="SyncMode.FastReceipts"/>).
     /// * When <see cref="ISyncConfig.FastSync"/> is disabled:
     ///     - Beacon modes are allied directly.
@@ -39,11 +40,6 @@ namespace Nethermind.Synchronization.ParallelSync
         IBetterPeerStrategy betterPeerStrategy,
         ILogManager logManager) : ISyncModeSelector
     {
-        /// <summary>
-        /// How many blocks can fast sync stay behind while state nodes is still syncing
-        /// </summary>
-        internal const ulong StickyStateNodesDelta = 32;
-
         private readonly ISyncProgressResolver _syncProgressResolver = syncProgressResolver;
         private readonly ISyncPeerPool _syncPeerPool = syncPeerPool;
         private readonly ISyncConfig _syncConfig = syncConfig;
@@ -117,9 +113,10 @@ namespace Nethermind.Synchronization.ParallelSync
             else
             {
                 bool inBeaconControl = _beaconSyncStrategy.ShouldBeInBeaconModeControl();
-                (UInt256? peerDifficulty, ulong? peerBlock) = ReloadDataFromPeers();
+                bool useForwardPeerHead = FastSyncEnabled && !inBeaconControl && !_beaconSyncStrategy.MergeTransitionFinished;
+                PeerHeads peers = ReloadDataFromPeers(useForwardPeerHead);
                 // if there are no peers that we could use then we cannot sync
-                if (peerBlock is null or 0)
+                if (peers.Number == 0 && peers.HighestWithoutDifficulty == 0)
                 {
                     newModes = inBeaconControl ? SyncMode.WaitingForBlock : SyncMode.Disconnected;
                     reason = "No Useful Peers";
@@ -128,7 +125,7 @@ namespace Nethermind.Synchronization.ParallelSync
                 else
                 {
                     // Throws when the progress pointers stay misaligned. The loop in StartAsync logs it and keeps the current mode.
-                    Snapshot best = EnsureSnapshot(peerDifficulty, peerBlock.Value, inBeaconControl);
+                    Snapshot best = EnsureSnapshot(peers, inBeaconControl);
                     best.IsInBeaconHeaders = ShouldBeInBeaconHeaders();
 
                     if (!FastSyncEnabled)
@@ -158,9 +155,7 @@ namespace Nethermind.Synchronization.ParallelSync
                     }
                     else
                     {
-                        best.IsInFastSync = ShouldBeInFastSyncMode(best);
                         best.IsInStateSync = ShouldBeInStateSyncMode(best);
-                        best.IsInStateNodes = ShouldBeInStateNodesMode(best);
                         best.IsInFastHeaders = ShouldBeInFastHeadersMode(best);
                         best.IsInFastBodies = ShouldBeInFastBodiesMode(best);
                         best.IsInFastReceipts = ShouldBeInFastReceiptsMode(best);
@@ -176,9 +171,8 @@ namespace Nethermind.Synchronization.ParallelSync
                         CheckAddFlag(best.IsInFastBodies, SyncMode.FastBodies, ref newModes);
                         CheckAddFlag(best.IsInFastReceipts, SyncMode.FastReceipts, ref newModes);
                         CheckAddFlag(best.IsInFastBlockAccessLists, SyncMode.FastBlockAccessLists, ref newModes);
-                        CheckAddFlag(best.IsInFastSync, SyncMode.FastSync, ref newModes);
                         CheckAddFlag(best.IsInFullSync, SyncMode.Full, ref newModes);
-                        CheckAddFlag(best.IsInStateNodes, SyncMode.StateNodes, ref newModes);
+                        CheckAddFlag(best.IsInStateSync, SyncMode.StateNodes, ref newModes);
                         CheckAddFlag(best.IsInDisconnected, SyncMode.Disconnected, ref newModes);
                         CheckAddFlag(best.IsInWaitingForBlock, SyncMode.WaitingForBlock, ref newModes);
                         SyncMode current = Current;
@@ -247,7 +241,6 @@ namespace Nethermind.Synchronization.ParallelSync
             bool noDesiredPeerKnown = !AnyDesiredPeerKnown(best);
             bool postPivotPeerAvailable = best.AnyPostPivotPeerKnown;
             bool hasFastSyncBeenActive = best.Header >= best.PivotNumber;
-            bool notInFastSync = !best.IsInFastSync;
             bool notInStateSync = !best.IsInStateSync;
 
             bool result = inBeaconControl ||
@@ -255,7 +248,6 @@ namespace Nethermind.Synchronization.ParallelSync
                            noDesiredPeerKnown &&
                            postPivotPeerAvailable &&
                            hasFastSyncBeenActive &&
-                           notInFastSync &&
                            notInStateSync);
 
             if (_logger.IsTrace)
@@ -266,7 +258,6 @@ namespace Nethermind.Synchronization.ParallelSync
                     (nameof(noDesiredPeerKnown), noDesiredPeerKnown),
                     (nameof(postPivotPeerAvailable), postPivotPeerAvailable),
                     (nameof(hasFastSyncBeenActive), hasFastSyncBeenActive),
-                    (nameof(notInFastSync), notInFastSync),
                     (nameof(notInStateSync), notInStateSync));
             }
 
@@ -286,58 +277,28 @@ namespace Nethermind.Synchronization.ParallelSync
             return shouldBeInBeaconHeaders;
         }
 
-        private bool ShouldBeInFastSyncMode(Snapshot best)
+        private bool ShouldBeInFullSyncMode(Snapshot best) =>
+            best.IsInStateSync ? ShouldInsertBlocks(best) : ShouldProcessBlocks(best);
+
+        private bool ShouldInsertBlocks(Snapshot best)
         {
-            if (!FastSyncEnabled)
-            {
-                return false;
-            }
-
-            if (best.PivotNumber != 0 && best.Header == 0)
-            {
-                // do not start fast sync until at least one header is downloaded or we would start from zero
-                // we are fine to start from zero if we do not use fast blocks
-                return false;
-            }
-
-            // Shared with fast sync
-            bool notInBeaconModes = !best.IsInAnyBeaconMode;
-            bool postPivotPeerAvailable = best.AnyPostPivotPeerKnown || (_syncConfig.StaticSnapPivot && best.Peer.Block >= best.PivotNumber);
-
             // We stop `FastSyncLag` block before the highest known block in case the highest known block is non-canon
             // and we need to sync away from it.
             // Note: its ok if target block height is not accurate as long as full sync downloader does not stop
             //  earlier than this condition below which would cause a hang.
-            bool notReachedFullSyncTransition = best.Header < best.TargetBlock - TotalSyncLag;
-
-            // Long range catch-up (switching back to fast/state sync when far behind) was removed.
-            // Replaying blocks in full sync is faster and doesn't depend on snap endpoints.
-            // Fast sync now only activates during initial sync when state was never downloaded.
-            bool stateNotDownloadedYet = !best.StateDownloaded;
-            bool notNeedToWaitForHeaders = NotNeedToWaitForHeaders;
-
-            bool result = notInBeaconModes &&
-                          postPivotPeerAvailable &&
-                          notReachedFullSyncTransition &&
-                          stateNotDownloadedYet &&
-                          notNeedToWaitForHeaders;
+            bool notReachedFullSyncTransition = best.TargetBlock > best.Header && best.TargetBlock - best.Header > TotalSyncLag;
 
             if (_logger.IsTrace)
             {
-                LogDetailedSyncModeChecks("FAST",
-                    (nameof(notInBeaconModes), notInBeaconModes),
-                    (nameof(postPivotPeerAvailable), postPivotPeerAvailable),
-                    (nameof(notReachedFullSyncTransition), notReachedFullSyncTransition),
-                    (nameof(stateNotDownloadedYet), stateNotDownloadedYet),
-                    (nameof(notNeedToWaitForHeaders), notNeedToWaitForHeaders));
+                LogDetailedSyncModeChecks("FULL (INSERT)",
+                    (nameof(notReachedFullSyncTransition), notReachedFullSyncTransition));
             }
 
-            return result;
+            return notReachedFullSyncTransition;
         }
 
-        private bool ShouldBeInFullSyncMode(Snapshot best)
+        private bool ShouldProcessBlocks(Snapshot best)
         {
-            // Shared with fast sync
             bool notInBeaconModes = !best.IsInAnyBeaconMode;
             bool postPivotPeerAvailable = best.AnyPostPivotPeerKnown;
 
@@ -346,16 +307,14 @@ namespace Nethermind.Synchronization.ParallelSync
 
             // Full sync specific
             bool hasFastSyncBeenActive = best.Header >= best.PivotNumber;
-            bool notInFastSync = !best.IsInFastSync;
-            bool notInStateSync = !best.IsInStateSync;
+            bool stateDownloaded = best.StateDownloaded;
             bool notNeedToWaitForHeaders = NotNeedToWaitForHeaders;
 
             bool result = notInBeaconModes &&
                           desiredPeerKnown &&
                           postPivotPeerAvailable &&
                           hasFastSyncBeenActive &&
-                          notInFastSync &&
-                          notInStateSync &&
+                          stateDownloaded &&
                           notNeedToWaitForHeaders;
 
             if (_logger.IsTrace)
@@ -365,8 +324,7 @@ namespace Nethermind.Synchronization.ParallelSync
                     (nameof(desiredPeerKnown), desiredPeerKnown),
                     (nameof(postPivotPeerAvailable), postPivotPeerAvailable),
                     (nameof(hasFastSyncBeenActive), hasFastSyncBeenActive),
-                    (nameof(notInFastSync), notInFastSync),
-                    (nameof(notInStateSync), notInStateSync),
+                    (nameof(stateDownloaded), stateDownloaded),
                     (nameof(notNeedToWaitForHeaders), notNeedToWaitForHeaders));
             }
 
@@ -483,7 +441,6 @@ namespace Nethermind.Synchronization.ParallelSync
                 !best.IsInFastHeaders &&
                 !best.IsInFastReceipts &&
                 !best.IsInFastBlockAccessLists &&
-                !best.IsInFastSync &&
                 !best.IsInFullSync &&
                 !best.IsInStateSync &&
                 // maybe some more sophisticated heuristic?
@@ -494,19 +451,23 @@ namespace Nethermind.Synchronization.ParallelSync
         {
             bool fastSyncEnabled = FastSyncEnabled;
             bool notInBeaconModes = !best.IsInAnyBeaconMode;
-            bool hasFastSyncBeenActive = best.Header >= best.PivotNumber;
-            bool hasAnyPostPivotPeer = best.AnyPostPivotPeerKnown || (_syncConfig.StaticSnapPivot && best.Peer.Block >= best.PivotNumber);
-            bool notInFastSync = !best.IsInFastSync;
+            // do not start until at least one header is downloaded or blocks would be downloaded from zero
+            // we are fine to start from zero if we do not use fast blocks
+            bool hasHeaderToStartFrom = best.PivotNumber == 0 || best.Header != 0;
+            ulong pivotNumber = best.PivotNumber;
+            bool hasAnyPostPivotPeer = best.AnyPostPivotPeerKnown || (_syncConfig.StaticSnapPivot &&
+                best.HighestInitializedPeerHead != 0 && best.HighestInitializedPeerHead >= pivotNumber);
             bool notNeedToWaitForHeaders = NotNeedToWaitForHeaders;
-            bool stickyStateNodes = best.TargetBlock - best.Header < _syncConfig.StateMinDistanceFromHead + StickyStateNodesDelta;
 
+            // Long range catch-up (switching back to fast/state sync when far behind) was removed.
+            // Replaying blocks in full sync is faster and doesn't depend on snap endpoints.
+            // State sync now only activates during initial sync when state was never downloaded.
             bool stateNotDownloadedYet = !best.StateDownloaded;
 
             bool result = fastSyncEnabled &&
                           notInBeaconModes &&
-                          hasFastSyncBeenActive &&
+                          hasHeaderToStartFrom &&
                           hasAnyPostPivotPeer &&
-                          (notInFastSync || stickyStateNodes) &&
                           stateNotDownloadedYet &&
                           notNeedToWaitForHeaders;
 
@@ -514,9 +475,9 @@ namespace Nethermind.Synchronization.ParallelSync
             {
                 LogDetailedSyncModeChecks("STATE",
                     (nameof(fastSyncEnabled), fastSyncEnabled),
-                    (nameof(hasFastSyncBeenActive), hasFastSyncBeenActive),
+                    (nameof(notInBeaconModes), notInBeaconModes),
+                    (nameof(hasHeaderToStartFrom), hasHeaderToStartFrom),
                     (nameof(hasAnyPostPivotPeer), hasAnyPostPivotPeer),
-                    ($"{nameof(notInFastSync)} || {nameof(stickyStateNodes)}", notInFastSync || stickyStateNodes),
                     (nameof(stateNotDownloadedYet), stateNotDownloadedYet),
                     (nameof(notNeedToWaitForHeaders), notNeedToWaitForHeaders));
             }
@@ -524,66 +485,84 @@ namespace Nethermind.Synchronization.ParallelSync
             return result;
         }
 
-        private static bool ShouldBeInStateNodesMode(Snapshot best) => best.IsInStateSync;
-
-        private bool AnyDesiredPeerKnown(Snapshot best) =>
-            _betterPeerStrategy.IsDesiredPeer(
-                (best.Peer.TotalDifficulty, best.Peer.Block),
-                (best.ChainDifficulty, best.Header));
-
-        private (UInt256? maxPeerDifficulty, ulong? number) ReloadDataFromPeers()
+        private bool AnyDesiredPeerKnown(Snapshot best)
         {
-            UInt256? maxPeerDifficulty = null;
-            ulong? number = 0;
-
+            if (_betterPeerStrategy.IsDesiredPeer((best.Peer.TotalDifficulty, best.Peer.Block), (best.ChainDifficulty, best.Header)))
+                return true;
+            if (best.IsInAnyBeaconMode || _beaconSyncStrategy.MergeTransitionFinished
+                || !_betterPeerStrategy.IsLowerThanTerminalTotalDifficulty(best.ChainDifficulty)) return false;
             foreach (PeerInfo peer in _syncPeerPool.InitializedPeers)
             {
-                UInt256 currentMax = maxPeerDifficulty ?? UInt256.Zero;
-                ulong currentMaxNumber = number ?? 0;
-                bool isNewPeerBetterThanCurrentMax = _betterPeerStrategy.Compare((currentMax, currentMaxNumber), peer.SyncPeer) < 0;
+                if (peer.TotalDifficulty is not null && peer.KnownHeadNumber is { } known && peer.HeadNumber > known
+                    && !peer.HasNoProgress(AllocationContexts.ForwardHeader)) return true;
+            }
+            return false;
+        }
 
-                if (isNewPeerBetterThanCurrentMax)
+        private readonly record struct PeerHeads(UInt256? Difficulty, ulong Number, ulong HighestWithoutDifficulty,
+            ulong? ForwardHead, ulong HighestInitializedHead);
+
+        private PeerHeads ReloadDataFromPeers(bool useForwardPeerHead)
+        {
+            UInt256? maxPeerDifficulty = null;
+            ulong number = 0;
+            ulong highestWithoutDifficulty = 0;
+            ulong highestForwardHead = 0;
+            ulong highestInitializedHead = 0;
+            UInt256? localHeaderDifficulty = useForwardPeerHead ? _syncProgressResolver.BestHeaderDifficulty : null;
+            IEnumerable<PeerInfo> peers = _syncPeerPool.InitializedPeers;
+            bool hasResponsivePeer = peers.Any(static peer => peer.HeadNumber != 0 && !peer.HasNoProgress(AllocationContexts.ForwardHeader));
+
+            foreach (PeerInfo peer in peers)
+            {
+                ulong peerHead = peer.HeadNumber;
+                highestInitializedHead = Math.Max(highestInitializedHead, peerHead);
+                if (hasResponsivePeer && peer.HasNoProgress(AllocationContexts.ForwardHeader)) continue;
+                if (peerHead == 0) continue;
+                if (useForwardPeerHead && PowForwardHeaderProvider.IsForwardPeerEligible(peer, localHeaderDifficulty, _syncConfig.StateMinDistanceFromHead))
+                    highestForwardHead = Math.Max(highestForwardHead, peerHead);
+                if (peer.TotalDifficulty is not { } peerTD)
                 {
-                    if (peer.TotalDifficulty is { } peerTD)
-                    {
-                        // we don't trust parity TotalDifficulty, so we are checking if we know the hash and get our total difficulty
-                        UInt256 realTotalDifficulty = _syncProgressResolver.GetTotalDifficulty(peer.HeadHash) ?? peerTD;
+                    highestWithoutDifficulty = Math.Max(highestWithoutDifficulty, peerHead);
+                    continue;
+                }
 
-                        // during the beacon header sync our realTotalDifficulty could be 0. We're using peer.TotalDifficulty in this case
-                        realTotalDifficulty = realTotalDifficulty == 0 ? peerTD : realTotalDifficulty;
+                UInt256 currentMax = maxPeerDifficulty ?? UInt256.Zero;
+                if (_betterPeerStrategy.Compare((currentMax, number), (peerTD, peerHead)) >= 0) continue;
 
-                        bool isRealPeerBetterThanCurrentMax = _betterPeerStrategy.Compare((currentMax, currentMaxNumber), (realTotalDifficulty, peer.HeadNumber)) < 0;
+                // we don't trust parity TotalDifficulty, so we are checking if we know the hash and get our total difficulty
+                UInt256? knownTotalDifficulty = peer.HeadHash is { } headHash ? _syncProgressResolver.GetTotalDifficulty(headHash) : null;
+                UInt256 realTotalDifficulty = knownTotalDifficulty ?? peerTD;
 
-                        if (isRealPeerBetterThanCurrentMax)
-                        {
-                            maxPeerDifficulty = realTotalDifficulty;
-                            number = peer.HeadNumber;
-                        }
-                    }
-                    else
-                    {
-                        // Don't do TD check if peer doesn't support it
-                        number = peer.HeadNumber;
-                    }
+                // during the beacon header sync our realTotalDifficulty could be 0. We're using peer.TotalDifficulty in this case
+                realTotalDifficulty = realTotalDifficulty == 0 ? peerTD : realTotalDifficulty;
+
+                bool isRealPeerBetterThanCurrentMax = _betterPeerStrategy.Compare((currentMax, number), (realTotalDifficulty, peerHead)) < 0;
+
+                if (isRealPeerBetterThanCurrentMax)
+                {
+                    maxPeerDifficulty = realTotalDifficulty;
+                    number = peerHead;
                 }
             }
 
-            return (maxPeerDifficulty, number);
+            return new PeerHeads(maxPeerDifficulty, number, highestWithoutDifficulty,
+                useForwardPeerHead ? highestForwardHead : null, highestInitializedHead);
         }
 
         public void Dispose() => CancellationTokenExtensions.CancelDisposeAndClear(ref _cancellation);
 
-        private Snapshot EnsureSnapshot(in UInt256? peerDifficulty, ulong peerBlock, bool inBeaconControl)
+        private Snapshot EnsureSnapshot(in PeerHeads peers, bool inBeaconControl)
         {
             // need to find them in the reversed order otherwise we may fall behind the processing
             // and think that we have an invalid snapshot
-            Snapshot best = TakeSnapshot(peerDifficulty, peerBlock, inBeaconControl);
+            Snapshot best = TakeSnapshot(peers, inBeaconControl);
 
             // A pre-merge reorg to a shorter, heavier branch lowers the best header between the reads.
             // Recalculating then would reset the pointers by number, back onto the lighter branch.
             if (IsSnapshotInvalid(best))
             {
-                best = TakeSnapshot(peerDifficulty, peerBlock, inBeaconControl);
+                best = TakeSnapshot(peers, inBeaconControl);
             }
 
             if (IsSnapshotInvalid(best))
@@ -591,7 +570,7 @@ namespace Nethermind.Synchronization.ParallelSync
                 string stateString = BuildStateStringDebug(best);
                 if (_logger.IsWarn) _logger.Warn($"Invalid snapshot calculation: {stateString}. Recalculating progress pointers...");
                 _syncProgressResolver.RecalculateProgressPointers();
-                best = TakeSnapshot(peerDifficulty, peerBlock, inBeaconControl);
+                best = TakeSnapshot(peers, inBeaconControl);
                 if (IsSnapshotInvalid(best))
                 {
                     string recalculatedSnapshot = BuildStateStringDebug(best);
@@ -604,7 +583,7 @@ namespace Nethermind.Synchronization.ParallelSync
             return best;
         }
 
-        private Snapshot TakeSnapshot(in UInt256? peerDifficulty, ulong peerBlock, bool inBeaconControl)
+        private Snapshot TakeSnapshot(in PeerHeads peers, bool inBeaconControl)
         {
             // need to find them in the reversed order otherwise we may fall behind the processing
             // and think that we have an invalid snapshot
@@ -612,19 +591,41 @@ namespace Nethermind.Synchronization.ParallelSync
             ulong state = _syncProgressResolver.FindBestFullState();
             ulong block = _syncProgressResolver.FindBestFullBlock();
             ulong header = _syncProgressResolver.FindBestHeader();
-            ulong targetBlock = _beaconSyncStrategy.GetTargetBlockHeight() ?? peerBlock;
             UInt256 chainDifficulty = _syncProgressResolver.ChainDifficulty;
             ulong pivotNumber = _syncProgressResolver.SyncPivot.BlockNumber;
-
-            if (state <= header)
+            if (state > header)
             {
-                return new Snapshot(processed, state, block, header, chainDifficulty, peerBlock, peerDifficulty, inBeaconControl,
-                    targetBlock, pivotNumber);
+                if (_logger.IsDebug) _logger.Debug($"Best full state {state} is ahead of best header {header}; clamping for sync mode selection.");
+                state = header;
             }
-            if (_logger.IsDebug) _logger.Debug($"Best full state {state} is ahead of best header {header}; clamping for sync mode selection.");
-            state = header;
 
-            return new Snapshot(processed, state, block, header, chainDifficulty, peerBlock, peerDifficulty, inBeaconControl, targetBlock, pivotNumber);
+            UInt256? peerDifficulty = peers.Difficulty;
+            ulong peerBlock = peers.Number;
+            if (peers.HighestWithoutDifficulty > 0)
+            {
+                (UInt256? TotalDifficulty, ulong Number) unknown = (null, peers.HighestWithoutDifficulty);
+                (UInt256? TotalDifficulty, ulong Number) known = (peerDifficulty, peerBlock);
+                bool preferUnknown = peerBlock == 0;
+                if (!preferUnknown)
+                {
+                    bool knownDesired = _betterPeerStrategy.IsDesiredPeer(known, (chainDifficulty, header));
+                    bool unknownDesired = _betterPeerStrategy.IsDesiredPeer(unknown, (chainDifficulty, header));
+                    preferUnknown = knownDesired == unknownDesired ? _betterPeerStrategy.Compare(known, unknown) < 0 : unknownDesired;
+                }
+
+                if (preferUnknown)
+                {
+                    peerDifficulty = null;
+                    peerBlock = peers.HighestWithoutDifficulty;
+                }
+            }
+
+            // During the initial pre-merge download, use available height for the mode decision.
+            // The downloader still selects and validates competing branches by total difficulty.
+            ulong availablePeerHead = state < pivotNumber ? peers.ForwardHead ?? peerBlock : peerBlock;
+            ulong targetBlock = _beaconSyncStrategy.GetTargetBlockHeight() ?? availablePeerHead;
+            return new Snapshot(processed, state, block, header, chainDifficulty, peerBlock, peerDifficulty, inBeaconControl,
+                targetBlock, pivotNumber, availablePeerHead, peers.HighestInitializedHead);
         }
 
         private static bool IsSnapshotInvalid(Snapshot best) =>
@@ -668,10 +669,12 @@ namespace Nethermind.Synchronization.ParallelSync
                 ulong header,
                 UInt256 chainDifficulty,
                 ulong peerBlock,
-                in UInt256? peerDifficulty,
+                scoped in UInt256? peerDifficulty,
                 bool isInBeaconControl,
                 ulong targetBlock,
-                ulong pivotNumber
+                ulong pivotNumber,
+                ulong availablePeerHead,
+                ulong highestInitializedPeerHead
             )
             {
                 Processed = processed;
@@ -683,18 +686,18 @@ namespace Nethermind.Synchronization.ParallelSync
                 IsInBeaconControl = isInBeaconControl;
                 TargetBlock = targetBlock;
                 PivotNumber = pivotNumber;
+                AvailablePeerHead = availablePeerHead;
+                HighestInitializedPeerHead = highestInitializedPeerHead;
 
                 IsInWaitingForBlock = IsInDisconnected = IsInFastReceipts = IsInFastBlockAccessLists = IsInFastBodies = IsInFastHeaders
-                    = IsInFastSync = IsInFullSync = IsInStateSync = IsInStateNodes = IsInBeaconHeaders = false;
+                    = IsInFullSync = IsInStateSync = IsInBeaconHeaders = false;
             }
 
             public bool IsInFastHeaders { get; set; }
             public bool IsInFastBodies { get; set; }
             public bool IsInFastReceipts { get; set; }
             public bool IsInFastBlockAccessLists { get; set; }
-            public bool IsInFastSync { get; set; }
             public bool IsInStateSync { get; set; }
-            public bool IsInStateNodes { get; set; }
             public bool IsInFullSync { get; set; }
             public bool IsInDisconnected { get; set; }
             public bool IsInWaitingForBlock { get; set; }
@@ -702,7 +705,9 @@ namespace Nethermind.Synchronization.ParallelSync
             public bool IsInBeaconControl { get; }
             public readonly bool IsInAnyBeaconMode => IsInBeaconHeaders || IsInBeaconControl;
             public readonly bool StateDownloaded => State >= PivotNumber;
-            public readonly bool AnyPostPivotPeerKnown => Peer.Block > PivotNumber;
+            public readonly bool AnyPostPivotPeerKnown => AvailablePeerHead > PivotNumber;
+            public ulong AvailablePeerHead { get; }
+            public ulong HighestInitializedPeerHead { get; }
 
             /// <summary>
             /// Best block that has been processed
@@ -725,8 +730,7 @@ namespace Nethermind.Synchronization.ParallelSync
             public ulong Header { get; }
 
             /// <summary>
-            /// The best block that we want to go to. best.Peer.Block for PoW, beaconSync.ProcessDestination for PoS,
-            /// which is the NewPayload/FCU block.
+            /// The available peer height for pre-merge sync, or the consensus layer target for post-merge sync.
             /// </summary>
             public ulong TargetBlock { get; }
 

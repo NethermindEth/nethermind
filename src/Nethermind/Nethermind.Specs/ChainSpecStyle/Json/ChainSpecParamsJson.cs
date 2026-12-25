@@ -222,9 +222,18 @@ public class ChainSpecParamsJson : IHasNamedForks
 
     public ulong? Eip8298TransitionTimestamp { get; set; }
 
+    public ulong? BogotaTransitionTimestamp { get; set; }
+
     /// <summary>Activation time for EIP-4758 SENDALL, in Unix timestamp seconds; <c>null</c> leaves it unscheduled.</summary>
     public ulong? Eip4758TransitionTimestamp { get; set; }
     public ulong? Eip7851TransitionTimestamp { get; set; }
+
+    /// <summary>Activation time for EIP-8483 post-quantum registration requests, in Unix timestamp seconds; <c>null</c> leaves them unscheduled.</summary>
+    public ulong? Eip8483TransitionTimestamp { get; set; }
+    /// <summary>The EIP-8483 validator registration predeploy; <c>null</c> uses <see cref="Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress"/>.</summary>
+    public Address? Eip8483ValidatorContractAddress { get; set; }
+    /// <summary>The EIP-8483 builder registration predeploy; <c>null</c> uses <see cref="Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress"/>.</summary>
+    public Address? Eip8483BuilderContractAddress { get; set; }
 
     /// <summary>
     /// Catch-all for top-level chainspec params keys that don't map to an explicit property —

@@ -426,8 +426,7 @@ public class BlockImporterTests
     [TestCase(0UL, 11500L, 5UL, true)]
     [TestCase(1UL, 1000L, 0UL, true)]
     [TestCase(1UL, 3500L, 0UL, true)]
-    [TestCase(1UL, 3998L, 0UL, true)]
-    [TestCase(1UL, 3999L, 0UL, false)]
+    [TestCase(1UL, 3999L, 0UL, true)]
     [TestCase(1UL, 4000L, 0UL, false)]
     [TestCase(1UL, 5000L, 0UL, false)]
     [TestCase(2UL, 1000L, 0UL, false)]
@@ -614,7 +613,7 @@ public class BlockImporterTests
         importer.Import(chain.Block, chain.BlockRoot, verifySignatures: true);
         importer.ComputeHead();
         ColumnGossipRouter router = new(chain.Spec, chain.ClockAtSlot(childSlot), LimboLogs.Instance, forkChoice: snapshots, pubkeys: chain.Pubkeys, proposerLookahead: lookaheads);
-        router.Start(_ => Substitute.For<ITopic>(), [0, 0, 0, 0], [column]);
+        router.Start(_ => Substitute.For<ITopic>(), default, [column]);
         // The fixture's lookahead is all zeros, so validator 0 is the expected proposer of the child's slot.
         DataColumnSidecar sidecar = DataColumnSidecarTestFixture.BuildValidSidecar(column, childSlot, proposerIndex: expectedProposer ? 0UL : 1UL);
         sidecar.SignedBlockHeader!.Message!.ParentRoot = chain.BlockRoot;
@@ -1647,7 +1646,7 @@ public class BlockImporterTests
         child.Signed.Message!.ParentRoot = brokenRoot;
         child.Bid.ParentBlockRoot = brokenRoot;
         broken.Envelope.Message!.BeaconBlockRoot = brokenRoot;
-        GossipRouter router = new(chain.Spec, clock, LimboLogs.Instance, failedBlocks: failed);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(chain.Spec, clock, failedBlocks: failed);
 
         BlockImportResult result = importer.Import(broken.Forked, brokenRoot, verifySignatures);
         BlockImportResult childResult = importer.Import(child.Forked, child.Forked.ComputeMessageRoot(), verifySignatures);
@@ -1981,7 +1980,7 @@ public class BlockImporterTests
         store.PutBlock(chain.AnchorRoot, chain.Anchor.AnchorBlock);
         SlotClock clock = chain.Anchor.ClockAtSlot(0);
         BlockImporter importer = CreateImporter(chain.Anchor, custody: null, BeaconTestServices.CreateDataColumnSidecarPool(), importClock: clock, store: store);
-        GossipRouter router = new(chain.Spec, clock, LimboLogs.Instance, store);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(chain.Spec, clock, store);
         Attestation vote = new()
         {
             Data = new AttestationData

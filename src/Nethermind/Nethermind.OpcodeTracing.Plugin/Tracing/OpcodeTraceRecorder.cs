@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Diagnostics;
+using Nethermind.Api;
 using Nethermind.Blockchain;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core.Extensions;
@@ -20,11 +21,11 @@ namespace Nethermind.OpcodeTracing.Plugin.Tracing;
 /// </summary>
 public sealed class OpcodeTraceRecorder(
     IOpcodeTracingConfig config,
+    IInitConfig initConfig,
     IReadOnlyTxProcessingEnvFactory txProcessingEnvFactory,
     IBlockTree blockTree,
     ISpecProvider specProvider,
     IEthereumEcdsa ethereumEcdsa,
-    ISyncModeSelector syncModeSelector,
     ILogManager logManager) : IDisposable, IAsyncDisposable
 {
     private readonly IOpcodeTracingConfig _config = config;
@@ -86,7 +87,7 @@ public sealed class OpcodeTraceRecorder(
             }
 
             // Create trace configuration
-            _traceConfig = TraceConfiguration.FromConfig(_config, currentChainTip);
+            _traceConfig = TraceConfiguration.FromConfig(_config, currentChainTip, initConfig.DataDir);
 
             // Log warnings from configuration
             foreach (string warning in _traceConfig.Warnings)
@@ -139,11 +140,6 @@ public sealed class OpcodeTraceRecorder(
 
         try
         {
-            // Check and log sync state - RealTime mode only captures blocks processed through the EVM
-            _syncModeSelector = syncModeSelector;
-            LogSyncStateWarning(syncModeSelector.Current);
-            syncModeSelector.Changed += OnSyncModeChanged;
-
             // For RealTime mode with Blocks parameter, recalculate range based on current chain tip
             // This ensures we trace the NEXT N blocks from when the tracer attaches, not from init time
             ulong effectiveStart = _traceConfig.EffectiveStartBlock;
@@ -197,6 +193,17 @@ public sealed class OpcodeTraceRecorder(
             }
             throw;
         }
+    }
+
+    /// <summary>
+    /// Logs the current sync state and its changes, because RealTime mode only captures blocks processed through the EVM.
+    /// </summary>
+    /// <param name="syncModeSelector">The sync mode selector to follow.</param>
+    public void TrackSyncMode(ISyncModeSelector syncModeSelector)
+    {
+        _syncModeSelector = syncModeSelector;
+        LogSyncStateWarning(syncModeSelector.Current);
+        syncModeSelector.Changed += OnSyncModeChanged;
     }
 
     /// <summary>

@@ -19,7 +19,7 @@ namespace Nethermind.Test.Runner
 
         public ulong GasCost { get; set; }
 
-        public string Memory { get; set; }
+        public string? Memory { get; set; }
 
         public int MemSize { get; set; }
 

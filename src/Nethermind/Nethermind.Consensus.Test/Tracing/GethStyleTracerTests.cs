@@ -12,6 +12,7 @@ using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Tracing.GethStyle;
+using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Tracing;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
@@ -22,6 +23,9 @@ using Nethermind.Evm.Tracing;
 using Nethermind.Evm;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Logging;
+using Nethermind.Specs;
+using Nethermind.Specs.Forks;
+using Nethermind.State;
 using Nethermind.State.OverridableEnv;
 using NSubstitute;
 using NUnit.Framework;
@@ -142,7 +146,7 @@ public class GethStyleTracerTests
         DeadlineClock clock = new();
         using CancellationTokenSource external = new();
         Transaction selected = Build.A.Transaction.WithHash(TestItem.KeccakA).TestObject;
-        Transaction following = next == "null" ? null : Build.A.Transaction.WithHash(TestItem.KeccakB).TestObject;
+        Transaction? following = next == "null" ? null : Build.A.Transaction.WithHash(TestItem.KeccakB).TestObject;
         DisposalCountingTracer firstInner = new();
         DisposalCountingTracer secondInner = new();
         IBlockTracer<GethLikeTxTrace> inner = Substitute.For<IBlockTracer<GethLikeTxTrace>>();
@@ -199,7 +203,7 @@ public class GethStyleTracerTests
         DeadlineClock clock = new();
         using CancellationTokenSource external = new();
         Transaction selected = Build.A.Transaction.WithHash(TestItem.KeccakA).TestObject;
-        Transaction following = next == "null" ? null : Build.A.Transaction
+        Transaction? following = next == "null" ? null : Build.A.Transaction
             .WithHash(next == "selected" ? TestItem.KeccakA : TestItem.KeccakB).TestObject;
         IBlockTracer<GethLikeTxTrace> inner = Substitute.For<IBlockTracer<GethLikeTxTrace>>();
         inner.StartNewTxTrace(Arg.Any<Transaction>()).Returns(_ => new DisposalCountingTracer());
@@ -327,7 +331,7 @@ public class GethStyleTracerTests
             if (failure == "success") ProcessTransaction();
             else
             {
-                Exception exception = Assert.Catch(ProcessTransaction);
+                Exception exception = Assert.Catch(ProcessTransaction)!;
                 Assert.That(exception, failure == "start" ? Is.TypeOf<GethTraceDeadlineException>() : Is.TypeOf<InvalidOperationException>());
                 tracer.HandleFailure(exception!);
             }
@@ -391,7 +395,7 @@ public class GethStyleTracerTests
                 tracer.HandleFailure(exception);
                 throw;
             }
-        });
+        })!;
         using (Assert.EnterMultipleScope())
         {
             Assert.That(failure, expire && !cancelExternal ? Is.TypeOf<GethTraceDeadlineException>() : Is.SameAs(original));
@@ -416,6 +420,16 @@ public class GethStyleTracerTests
         clock.Advance(TimeSpan.FromDays(50));
         Assert.That(deadline.Expired, Is.False);
         clock.Advance(TimeSpan.FromDays(50));
+        Assert.That(deadline.Expired, Is.True);
+    }
+
+    [Test]
+    public void Buffered_deadline_expires_for_the_minimum_duration()
+    {
+        DeadlineClock clock = new();
+        using GethTraceDeadline deadline = new(clock: clock);
+        deadline.Start(TimeSpan.MinValue);
+        Assert.That(() => clock.Advance(TimeSpan.FromTicks(1)), Throws.Nothing);
         Assert.That(deadline.Expired, Is.True);
     }
 
@@ -478,9 +492,9 @@ public class GethStyleTracerTests
         internal List<DeadlineTimer> Timers { get; } = [];
         public override long TimestampFrequency => TimeSpan.TicksPerSecond;
         public override long GetTimestamp() => _timestamp;
-        public override ITimer CreateTimer(TimerCallback callback, object state, TimeSpan dueTime, TimeSpan period)
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {
-            DeadlineTimer timer = new(callback, state, DeliverWhenArmed) { Due = dueTime };
+            DeadlineTimer timer = new(callback, state!, DeliverWhenArmed) { Due = dueTime };
             Timers.Add(timer);
             return timer;
         }
@@ -524,7 +538,7 @@ public class GethStyleTracerTests
 
 #pragma warning disable CS0618
         InvalidOperationException exception = Assert.Throws<InvalidOperationException>(() =>
-            tracer.Trace(block.Number, -1, GethTraceOptions.Default, CancellationToken.None));
+            tracer.Trace(block.Number, -1, GethTraceOptions.Default, CancellationToken.None))!;
 #pragma warning restore CS0618
 
         Assert.That(exception.Message, Does.Contain("the requested tx index was -1"));
@@ -542,7 +556,7 @@ public class GethStyleTracerTests
         GethStyleTracer tracer = CreateTracer(blockTree, adapter, callDecorator);
 
         InvalidOperationException exception = Assert.Throws<InvalidOperationException>(() =>
-            tracer.Trace(BlockParameter.Latest, Build.A.Transaction.TestObject, GethTraceOptions.Default, CancellationToken.None));
+            tracer.Trace(BlockParameter.Latest, Build.A.Transaction.TestObject, GethTraceOptions.Default, CancellationToken.None))!;
 
         using (Assert.EnterMultipleScope())
         {
@@ -551,15 +565,61 @@ public class GethStyleTracerTests
         }
     }
 
+    [Test]
+    public void Receipt_replay_uses_parent_state_even_when_call_tracing_uses_block_state()
+    {
+        IBlockProcessor processor = Substitute.For<IBlockProcessor>();
+        BlockchainProcessorFacade facade = new(processor, new TestSingleReleaseSpecProvider(Osaka.Instance), []);
+        Tracer tracer = new(Substitute.For<IStateReader>(), facade, facade,
+            traceOptions: TraceProcessingOptions.ReadOnlyReplay | ProcessingOptions.UseBlockAsBase);
+        Block block = Build.A.Block.TestObject;
+
+        tracer.TraceReceipts(block);
+
+        processor.Received(1).ProcessOne(Arg.Any<Block>(),
+            TraceProcessingOptions.ReadOnlyReplay | ProcessingOptions.ForceSequentialBlockAccessList,
+            Arg.Any<IBlockTracer>(), Arg.Any<IReleaseSpec>(), Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public void Synthetic_call_uses_the_selected_blocks_post_state([Values] bool useNumber)
+    {
+        const ulong height = 13;
+        IBlockTree tree = Build.A.BlockTree().OfChainLength(14).TestObject;
+        IBlockProcessor processor = Substitute.For<IBlockProcessor>();
+        ISpecProvider specs = new TestSingleReleaseSpecProvider(Osaka.Instance);
+        BlockchainProcessorFacade facade = new(processor, specs, []);
+        GethStyleTracer.BlockProcessingComponents components = new(Substitute.For<IWorldState>(), facade, Substitute.For<IStateReader>());
+        IOverridableEnv<GethStyleTracer.BlockProcessingComponents> env = Substitute.For<IOverridableEnv<GethStyleTracer.BlockProcessingComponents>>();
+        env.TryBuildAndOverride(Arg.Is<BlockHeader>(h => h.Number == height), null, null, null, out Arg.Any<Scope<GethStyleTracer.BlockProcessingComponents>?>())
+            .Returns(call =>
+            {
+                call[4] = new Scope<GethStyleTracer.BlockProcessingComponents>(components, Substitute.For<IDisposable>());
+                return true;
+            });
+        GethStyleTracer tracer = CreateTracer(tree, new ChangeableTransactionProcessorAdapter(Substitute.For<ITransactionProcessor>()),
+            Substitute.For<ICallTransactionProcessorDecorator>(), env, specs);
+        Transaction tx = Build.A.Transaction.SignedAndResolved().TestObject;
+
+        using GethLikeTxTrace result = (useNumber
+            ? tracer.Trace(height, tx, GethTraceOptions.Default, CancellationToken.None)
+            : tracer.Trace(new BlockParameter(height), tx, GethTraceOptions.Default, CancellationToken.None))!;
+
+        processor.Received(1).ProcessOne(Arg.Is<Block>(b => b.Number == height),
+            Arg.Is<ProcessingOptions>(o => o.ContainsFlag(ProcessingOptions.UseBlockAsBase)),
+            Arg.Any<IBlockTracer>(), Arg.Any<IReleaseSpec>(), Arg.Any<CancellationToken>());
+    }
+
     private static GethStyleTracer CreateTracer(IBlockTree blockTree, ChangeableTransactionProcessorAdapter adapter,
-        ICallTransactionProcessorDecorator callDecorator) => new(
+        ICallTransactionProcessorDecorator callDecorator,
+        IOverridableEnv<GethStyleTracer.BlockProcessingComponents>? env = null, ISpecProvider? specs = null) => new(
         Substitute.For<IReceiptStorage>(),
         blockTree,
         Substitute.For<IBadBlockStore>(),
-        Substitute.For<ISpecProvider>(),
+        specs ?? Substitute.For<ISpecProvider>(),
         adapter,
         Substitute.For<IFileSystem>(),
-        Substitute.For<IOverridableEnv<GethStyleTracer.BlockProcessingComponents>>(),
+        env ?? Substitute.For<IOverridableEnv<GethStyleTracer.BlockProcessingComponents>>(),
         NullPrefixStateSeedSource.Instance,
         Substitute.For<IOverridableCodeInfoRepository>(),
         LimboLogs.Instance,

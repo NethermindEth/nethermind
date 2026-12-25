@@ -16,7 +16,7 @@ public class GloasForkScheduleTests
     {
         CheckpointSyncUrl = null,
         ChainId = 0,
-        Forks = [.. BeaconChainSpec.Mainnet.Forks, new ForkScheduleEntry(GloasVersion, GloasEpoch)],
+        Forks = [.. BeaconTestServices.MainnetWithoutGloas.Forks, new ForkScheduleEntry(GloasVersion, GloasEpoch)],
         GloasForkEpoch = GloasEpoch,
         GloasForkVersion = GloasVersion,
         Bootnodes = [],
@@ -45,17 +45,20 @@ public class GloasForkScheduleTests
     public void ForkAtEpoch_fails_loudly_for_an_epoch_this_driver_cannot_represent() =>
         Assert.Throws<BeaconStateException>(() => SyntheticGloasSpec().ForkAtEpoch(0));
 
-    [Test]
-    public void ForkAtEpoch_on_mainnet_never_reaches_gloas_since_it_is_unscheduled() =>
-        Assert.That(BeaconChainSpec.Mainnet.ForkAtEpoch(10_000_000), Is.EqualTo(BeaconFork.Fulu),
-            "GloasForkEpoch is the far-future sentinel until a real date is confirmed");
+    private static BeaconChainSpec Shipped(string network) => network switch
+    {
+        "Mainnet" => BeaconChainSpec.Mainnet,
+        "Hoodi" => BeaconChainSpec.Hoodi,
+        _ => BeaconChainSpec.Sepolia,
+    };
 
-    // Sepolia: ethereum/pm#2205, lodestar#10119. Hoodi: eth-clients/hoodi#35.
+    // Mainnet: eth-clients/mainnet#20, consensus-specs v1.7.0. Sepolia: ethereum/pm#2205, lodestar#10119. Hoodi: eth-clients/hoodi#35.
+    [TestCase("Mainnet", 505600ul)]
     [TestCase("Sepolia", 353024ul)]
     [TestCase("Hoodi", 143616ul)]
     public void ForkAtEpoch_selects_gloas_at_the_confirmed_epoch_and_fulu_immediately_before_it(string network, ulong gloasEpoch)
     {
-        BeaconChainSpec spec = network == "Hoodi" ? BeaconChainSpec.Hoodi : BeaconChainSpec.Sepolia;
+        BeaconChainSpec spec = Shipped(network);
         using IDisposable scope = Assert.EnterMultipleScope();
         Assert.That(spec.ForkAtEpoch(gloasEpoch), Is.EqualTo(BeaconFork.Gloas));
         Assert.That(spec.ForkAtEpoch(gloasEpoch - 1), Is.EqualTo(BeaconFork.Fulu));
@@ -69,33 +72,34 @@ public class GloasForkScheduleTests
     public void Fork_digest_rotates_at_the_gloas_boundary_and_matches_an_independent_computation()
     {
         BeaconChainSpec spec = SyntheticGloasSpec();
-        byte[] fuluDigest = ForkDigest.Compute(spec, GloasEpoch - 1);
-        byte[] gloasDigest = ForkDigest.Compute(spec, GloasEpoch);
+        ForkDigest fuluDigest = ForkDigest.Compute(spec, GloasEpoch - 1);
+        ForkDigest gloasDigest = ForkDigest.Compute(spec, GloasEpoch);
 
         using System.IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(gloasDigest, Is.Not.EqualTo(fuluDigest),
             "a node computing the same digest across the boundary would silently keep talking Fulu's fork id");
-        Assert.That(gloasDigest, Is.EqualTo(Bytes.FromHexString("0xce2153ed")));
+        Assert.That(gloasDigest.ToArray(), Is.EqualTo(Bytes.FromHexString("0xce2153ed")));
     }
 
     // Expected digests reproduced independently in Python: sha256(fork_version ++ 28 zero bytes ++
     // genesis_validators_root)[:4], XOR-masked per EIP-7892 with sha256(le64(blob_epoch) ++
     // le64(max_blobs_per_block))[:4] using the network's own confirmed genesis validators root and its
-    // published BPO2 blob params (Sepolia 275712, Hoodi 54016; 21 blobs each), which are still the params in effect at the Gloas
+    // published BPO2 blob params (Mainnet 419072, Sepolia 275712, Hoodi 54016; 21 blobs each), which are still the params in effect at the Gloas
     // boundary since BPO and hard-fork rotation are orthogonal (see ForkDigest's own remarks).
+    [TestCase("Mainnet", 505600ul, "0x8c9f62fe", "0xce2153ed")]
     [TestCase("Sepolia", 353024ul, "0x74d01459", "0x669e6c11")]
     [TestCase("Hoodi", 143616ul, "0xc6ecb76c", "0x5ad30129")]
     public void Fork_digest_rotates_at_the_gloas_boundary_and_matches_an_independent_computation(string network, ulong gloasEpoch, string expectedFuluDigest, string expectedGloasDigest)
     {
-        BeaconChainSpec spec = network == "Hoodi" ? BeaconChainSpec.Hoodi : BeaconChainSpec.Sepolia;
-        byte[] fuluDigest = ForkDigest.Compute(spec, gloasEpoch - 1);
-        byte[] gloasDigest = ForkDigest.Compute(spec, gloasEpoch);
+        BeaconChainSpec spec = Shipped(network);
+        ForkDigest fuluDigest = ForkDigest.Compute(spec, gloasEpoch - 1);
+        ForkDigest gloasDigest = ForkDigest.Compute(spec, gloasEpoch);
 
         using System.IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That(fuluDigest, Is.EqualTo(Bytes.FromHexString(expectedFuluDigest)));
+        Assert.That(fuluDigest.ToArray(), Is.EqualTo(Bytes.FromHexString(expectedFuluDigest)));
         Assert.That(gloasDigest, Is.Not.EqualTo(fuluDigest),
             "a node computing the same digest across the boundary would silently keep talking Fulu's fork id");
-        Assert.That(gloasDigest, Is.EqualTo(Bytes.FromHexString(expectedGloasDigest)));
+        Assert.That(gloasDigest.ToArray(), Is.EqualTo(Bytes.FromHexString(expectedGloasDigest)));
     }
 
     // ForkAtEpoch reads scalar epochs; VersionForEpoch reads Forks. They must agree or signatures and advertised digests diverge.
@@ -135,8 +139,8 @@ public class GloasForkScheduleTests
         BeaconChainSpec spec = chiado ? BeaconChainSpec.Chiado : BeaconChainSpec.Gnosis;
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(ForkDigest.Compute(spec, spec.ElectraForkEpoch), Is.EqualTo(Bytes.FromHexString(electra)));
-            Assert.That(ForkDigest.Compute(spec, spec.FuluForkEpoch), Is.EqualTo(Bytes.FromHexString(fulu)));
+            Assert.That(ForkDigest.Compute(spec, spec.ElectraForkEpoch).ToArray(), Is.EqualTo(Bytes.FromHexString(electra)));
+            Assert.That(ForkDigest.Compute(spec, spec.FuluForkEpoch).ToArray(), Is.EqualTo(Bytes.FromHexString(fulu)));
         }
     }
 }

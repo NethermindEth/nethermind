@@ -52,7 +52,7 @@ namespace Nethermind.JsonRpc.Test.Modules
     public class TestRpcBlockchain : TestBlockchain
     {
 
-        public IJsonRpcConfig RpcConfig { get; private set; } = new JsonRpcConfig() { Timeout = -1 };
+        public IJsonRpcConfig RpcConfig { get; private set; } = new JsonRpcConfig { Timeout = -1, EnableInlineJsTracers = true };
         public IEthRpcModule EthRpcModule { get; private set; } = null!;
         public IDebugRpcModule DebugRpcModule => Container.Resolve<IRpcModuleFactory<IDebugRpcModule>>().Create();
         public ITraceRpcModule TraceRpcModule => Container.Resolve<IRpcModuleFactory<ITraceRpcModule>>().Create();
@@ -202,7 +202,6 @@ namespace Nethermind.JsonRpc.Test.Modules
             @this.Container.Resolve<FilterStore>(),
             @this.Container.Resolve<FilterManager>(),
             @this.BlockFinder,
-            @this.BlockTree,
             @this.Container.ResolveKeyed<IReceiptFinder>(IReceiptFinder.RegenerableKey),
             @this.StateReader,
             @this.TxPool,
@@ -226,7 +225,7 @@ namespace Nethermind.JsonRpc.Test.Modules
                 Substitute.For<ISyncPointers>(),
                 Substitute.For<IHistoryConfig>(),
                 Substitute.For<IHistoryPruner>()),
-            @this.Container.ResolveOptional<IBlockForRpcFactory>() ?? new BlockForRpcFactory(NullBlockTimestampMsProvider.Instance),
+            @this.Container.ResolveOptional<IBlockForRpcFactory>() ?? new BlockForRpcFactory(@this.BlockTree, NullBlockTimestampMsProvider.Instance),
             @this.Container.Resolve<IBlockTimestampMsProvider>(),
             @this.Container.ResolveOptional<HashesOnlyBlockReader>(),
             @this.ReceiptFinder);

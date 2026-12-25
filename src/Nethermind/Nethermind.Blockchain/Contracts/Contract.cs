@@ -64,7 +64,7 @@ namespace Nethermind.Blockchain.Contracts
         /// <param name="header">Header</param>
         /// <typeparam name="T">Type of <see cref="Transaction"/>.</typeparam>
         /// <returns>Transaction.</returns>
-        protected Transaction GenerateTransaction<T>(byte[] transactionData, Address sender, ulong gasLimit = DefaultContractGasLimit, BlockHeader header = null) where T : Transaction, new()
+        protected Transaction GenerateTransaction<T>(byte[] transactionData, Address sender, ulong gasLimit = DefaultContractGasLimit, BlockHeader? header = null) where T : Transaction, new()
             => GenerateTransaction<T>(GetContractAddress(header), transactionData, sender, gasLimit);
 
         /// <summary>
@@ -78,7 +78,7 @@ namespace Nethermind.Blockchain.Contracts
         /// <returns>Bytes with result.</returns>
         /// <exception cref="ContractException">Thrown when there is an exception during execution.</exception>
         /// <exception cref="ContractCallFailedException">Thrown when <see cref="StatusCode"/> is <see cref="StatusCode.Failure"/>.</exception>
-        protected byte[] CallCore(ITransactionProcessor transactionProcessor, BlockHeader header, string functionName, Transaction transaction, bool callAndRestore = false)
+        protected byte[] CallCore(ITransactionProcessor transactionProcessor, BlockHeader header, string? functionName, Transaction transaction, bool callAndRestore = false)
         {
             bool failure;
 
@@ -102,7 +102,7 @@ namespace Nethermind.Blockchain.Contracts
                 throw new ContractException($"System call to {GetType().Name}.{functionName} returned an exception '{e.Message}' at block {header.Number}.", e);
             }
 
-            if (failure)
+            if (failure || tracer.ReturnValue is null)
             {
                 throw new ContractCallFailedException($"System call to {GetType().Name}.{functionName} returned error '{tracer.Error}' at block {header.Number}.");
             }
@@ -152,6 +152,6 @@ namespace Nethermind.Blockchain.Contracts
         }
 
         protected LogEntry GetSearchLogEntry(Hash256 eventHash, params Hash256[] topics) =>
-            new(ContractAddress, [], [eventHash, .. topics]);
+            new(ContractAddress ?? throw new ContractException($"Contract {GetType().Name} has no address."), [], [eventHash, .. topics]);
     }
 }

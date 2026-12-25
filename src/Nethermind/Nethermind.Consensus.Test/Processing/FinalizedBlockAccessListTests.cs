@@ -33,6 +33,7 @@ using Nethermind.Logging;
 using Nethermind.Merge.Plugin.Synchronization;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Specs.Forks;
+using Nethermind.Specs.Test;
 using Nethermind.State;
 using Nethermind.Synchronization;
 using NSubstitute;
@@ -154,7 +155,7 @@ public class FinalizedBlockAccessListTests(bool useFlatDb)
         if (dimensionsKnown) block.Header.GasUsedPerDimension = (gasUsed, 0);
         env.Beacon.GetFinalizedHash().Returns(block.Hash);
         using IDisposable scope = env.State.BeginScope(env.Genesis.Header);
-        env.Processor.ProcessOne(block, ProcessingOptions.None, NullBlockTracer.Instance, Bogota.Instance);
+        env.Processor.ProcessOne(block, ProcessingOptions.None, NullBlockTracer.Instance, TestReleaseSpecs.FocilBogota);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(env.Recording.Calls, Is.EqualTo(executions));
@@ -173,7 +174,7 @@ public class FinalizedBlockAccessListTests(bool useFlatDb)
             .Returns(call => { call[2] = parentScope; return true; });
         IWorldStateManager parentReader = Substitute.For<IWorldStateManager>();
         parentReader.CreateResettableWorldState().Returns(parentProvider);
-        using TestEnvironment env = new(useFlatDb, releaseSpec: Bogota.Instance, parentReader: parentReader);
+        using TestEnvironment env = new(useFlatDb, releaseSpec: TestReleaseSpecs.FocilBogota, parentReader: parentReader);
         Block block = env.CreateBlock();
         block.InclusionListTransactions = [Build.A.Transaction.WithNonce(0).WithGasPrice(0).WithGasLimit(100_000)
             .WithValue(50).WithTo(TestItem.AddressB).SignedAndResolved(TestItem.PrivateKeyA).TestObject];
@@ -199,7 +200,7 @@ public class FinalizedBlockAccessListTests(bool useFlatDb)
     public void Inclusion_list_uses_generated_bal_without_reading_unchanged_parent()
     {
         IWorldStateManager parentReader = Substitute.For<IWorldStateManager>();
-        using TestEnvironment env = new(useFlatDb, releaseSpec: Bogota.Instance, parentReader: parentReader);
+        using TestEnvironment env = new(useFlatDb, releaseSpec: TestReleaseSpecs.FocilBogota, parentReader: parentReader);
         Block block = env.CreateBlock();
         block.BlockAccessList = null;
         block.EncodedBlockAccessList = null;
@@ -216,7 +217,7 @@ public class FinalizedBlockAccessListTests(bool useFlatDb)
     [Test]
     public void Inclusion_list_uses_each_parent_inside_an_uncommitted_branch()
     {
-        using TestEnvironment env = new(useFlatDb, releaseSpec: Bogota.Instance);
+        using TestEnvironment env = new(useFlatDb, releaseSpec: TestReleaseSpecs.FocilBogota);
         Block first = env.CreateBlock(balance: 25);
         Block second = env.CreateBlock(parent: first, balance: 75);
         Block third = env.CreateBlock(parent: second, balance: 25);

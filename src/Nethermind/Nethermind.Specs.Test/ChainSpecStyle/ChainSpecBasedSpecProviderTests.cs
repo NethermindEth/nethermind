@@ -47,6 +47,33 @@ public class ChainSpecBasedSpecProviderTests
         return new ChainSpecLoader(new EthereumJsonSerializer(), LimboLogs.Instance).Load(stream);
     }
 
+    [Test]
+    public void Named_release_name_is_not_reset_by_later_BPO_or_EIP_transitions()
+    {
+        ChainSpec chainSpec = new()
+        {
+            BogotaTimestamp = 10,
+            AmsterdamTimestamp = 40,
+            Parameters = new ChainParameters
+            {
+                Eip4844TransitionTimestamp = 1,
+                BogotaTransitionTimestamp = 10,
+                Eip7805TransitionTimestamp = 20,
+                Eip7928TransitionTimestamp = 40,
+                BlobSchedule = [new BlobScheduleSettings { Timestamp = 30, Target = 3, Max = 6 }],
+            },
+        };
+        ChainSpecBasedSpecProvider provider = new(chainSpec);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(provider.GetSpec(ForkActivation.TimestampOnly(10)).Name, Is.EqualTo("Bogota"));
+            Assert.That(provider.GetSpec(ForkActivation.TimestampOnly(30)).Name, Is.EqualTo("Bogota"));
+            Assert.That(provider.GetSpec(ForkActivation.TimestampOnly(30)).IsEip7805Enabled, Is.True);
+            Assert.That(provider.GetSpec(ForkActivation.TimestampOnly(40)).Name, Is.EqualTo("Amsterdam"));
+        }
+    }
+
     private static ChainSpec LoadGethGenesisWithBlobSchedule(string forkTimestamps, string blobSchedule)
     {
         string genesisJson = $$"""
@@ -606,7 +633,9 @@ public class ChainSpecBasedSpecProviderTests
             yield return new TestCaseData(MainnetSpecProvider.BPO1Activation) { TestName = "BPO1" };
             yield return new TestCaseData(new ForkActivation(MainnetSpecProvider.ParisBlockNumber, MainnetSpecProvider.BPO2BlockTimestamp - 1)) { TestName = "Before BPO2" };
             yield return new TestCaseData(MainnetSpecProvider.BPO2Activation) { TestName = "BPO2" };
-            yield return new TestCaseData(new ForkActivation(MainnetSpecProvider.ParisBlockNumber, MainnetSpecProvider.BPO2BlockTimestamp + 100000000)) { TestName = "Future" };
+            yield return new TestCaseData(new ForkActivation(MainnetSpecProvider.ParisBlockNumber, MainnetSpecProvider.AmsterdamBlockTimestamp - 1)) { TestName = "Before Amsterdam" };
+            yield return new TestCaseData(MainnetSpecProvider.AmsterdamActivation) { TestName = "Amsterdam" };
+            yield return new TestCaseData(new ForkActivation(MainnetSpecProvider.ParisBlockNumber, MainnetSpecProvider.AmsterdamBlockTimestamp + 100000000)) { TestName = "Future" };
         }
     }
 
@@ -1120,6 +1149,26 @@ public class ChainSpecBasedSpecProviderTests
             Assert.That(provider.GetSpec(ForkActivation.TimestampOnly(eip4758Timestamp - 1)).IsEip4758Enabled, Is.False);
             Assert.That(provider.GetSpec(ForkActivation.TimestampOnly(eip4758Timestamp)).IsEip4758Enabled, Is.True);
             Assert.That(provider.GetSpec(ForkActivation.TimestampOnly(eip4758Timestamp)).GasCosts.DestroyRefund, Is.Zero);
+        }
+    }
+
+    [Test]
+    public void Eip8483_activates_only_at_its_transition_timestamp()
+    {
+        const ulong eip8483Timestamp = 70;
+        ChainSpec chainSpec = new()
+        {
+            Parameters = new ChainParameters { Eip8483TransitionTimestamp = eip8483Timestamp },
+            EngineChainSpecParametersProvider = TestChainSpecParametersProvider.NethDev
+        };
+
+        ChainSpecBasedSpecProvider provider = new(chainSpec);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(provider.GetSpec(ForkActivation.TimestampOnly(eip8483Timestamp - 1)).IsEip8483Enabled, Is.False);
+            Assert.That(provider.GetSpec(ForkActivation.TimestampOnly(eip8483Timestamp)).IsEip8483Enabled, Is.True);
+            Assert.That(provider.GetSpec(ForkActivation.TimestampOnly(eip8483Timestamp)).RequestsEnabled, Is.True);
         }
     }
 

@@ -16,9 +16,9 @@ public class BytecodeBuilderExtensionsTests : VirtualMachineTestsBase
 {
     public class TestCase
     {
-        public byte[] FluentCodes;
-        public byte[] ResultCodes;
-        public string Description;
+        public byte[] FluentCodes = null!;
+        public byte[] ResultCodes = null!;
+        public string Description = null!;
     }
 
     public static MethodInfo GetFluentOpcodeFunction(Instruction opcode)
@@ -72,7 +72,7 @@ public class BytecodeBuilderExtensionsTests : VirtualMachineTestsBase
                     return method.Name == opcodeStr;
                 }
             })
-            .FirstOrDefault();
+            .FirstOrDefault()!;
     }
 
     public static IEnumerable<TestCase> opcodes_with_0_arg()
@@ -118,12 +118,12 @@ public class BytecodeBuilderExtensionsTests : VirtualMachineTestsBase
             MethodInfo method = GetFluentOpcodeFunction(opcode);
 
             //we handle the cases requiring a byte differentiator
-            initBytecode = opcode switch
+            initBytecode = (opcode switch
             {
-                >= Instruction.SWAP1 and <= Instruction.SWAP16 => (Prepare)method.Invoke(null, new object[] { initBytecode, (byte)(opcode - Instruction.SWAP1 + 1) }),
-                >= Instruction.DUP1 and <= Instruction.DUP16 => (Prepare)method.Invoke(null, new object[] { initBytecode, (byte)(opcode - Instruction.DUP1 + 1) }),
-                _ => (Prepare)method.Invoke(null, new object[] { initBytecode })
-            };
+                >= Instruction.SWAP1 and <= Instruction.SWAP16 => (Prepare)method.Invoke(null, new object[] { initBytecode, (byte)(opcode - Instruction.SWAP1 + 1) })!,
+                >= Instruction.DUP1 and <= Instruction.DUP16 => (Prepare)method.Invoke(null, new object[] { initBytecode, (byte)(opcode - Instruction.DUP1 + 1) })!,
+                _ => (Prepare)method.Invoke(null, new object[] { initBytecode })!
+            })!;
 
             yield return new TestCase()
             {
@@ -166,7 +166,7 @@ public class BytecodeBuilderExtensionsTests : VirtualMachineTestsBase
             MethodInfo method = GetFluentOpcodeFunction(opcode);
             initBytecode = (Prepare)method.Invoke(null, new object[] {
                 initBytecode , arguments
-            });
+            })!;
 
 
             yield return new TestCase()
@@ -187,7 +187,7 @@ public class BytecodeBuilderExtensionsTests : VirtualMachineTestsBase
             MethodInfo method = GetFluentOpcodeFunction(opcode);
             initBytecode = (Prepare)method.Invoke(null, new object[] {
                 initBytecode , arguments
-            });
+            })!;
 
             yield return new TestCase()
             {
@@ -246,11 +246,11 @@ public class BytecodeBuilderExtensionsTests : VirtualMachineTestsBase
             (UInt256 firstArg, UInt256 secondArg) = (UInt256.Zero, UInt256.One);
             Prepare initBytecode = Prepare.EvmCode;
             MethodInfo method = GetFluentOpcodeFunction(opcode);
-            initBytecode = opcode switch
+            initBytecode = (opcode switch
             {
-                >= Instruction.LOG1 and <= Instruction.LOG4 => (Prepare)method.Invoke(null, new object[] { initBytecode, (byte)(opcode - Instruction.LOG1 + 1), firstArg, secondArg }),
-                _ => (Prepare)method.Invoke(null, new object[] { initBytecode, firstArg, secondArg })
-            };
+                >= Instruction.LOG1 and <= Instruction.LOG4 => (Prepare)method.Invoke(null, new object[] { initBytecode, (byte)(opcode - Instruction.LOG1 + 1), firstArg, secondArg })!,
+                _ => (Prepare)method.Invoke(null, new object[] { initBytecode, firstArg, secondArg })!
+            })!;
 
             yield return new TestCase()
             {
@@ -269,7 +269,7 @@ public class BytecodeBuilderExtensionsTests : VirtualMachineTestsBase
             (UInt256 firstArg, byte[] secondArg) = (UInt256.Zero, new byte[] { 2 });
             Prepare initBytecode = Prepare.EvmCode;
             MethodInfo method = GetFluentOpcodeFunction(opcode);
-            initBytecode = (Prepare)method.Invoke(null, new object[] { initBytecode, firstArg, secondArg });
+            initBytecode = (Prepare)method.Invoke(null, new object[] { initBytecode, firstArg, secondArg })!;
 
             yield return new TestCase()
             {
@@ -301,11 +301,11 @@ public class BytecodeBuilderExtensionsTests : VirtualMachineTestsBase
             (UInt256 arg1, UInt256 arg2, UInt256 arg3) = (UInt256.Zero, UInt256.One, 23);
             Prepare initBytecode = Prepare.EvmCode;
             MethodInfo method = GetFluentOpcodeFunction(opcode);
-            initBytecode = opcode switch
+            initBytecode = (opcode switch
             {
-                Instruction.CREATE or Instruction.CREATE2 => (Prepare)method.Invoke(null, new object[] { initBytecode, (byte)(opcode == Instruction.CREATE2 ? 2 : 0), arg1, arg2, arg3 }),
-                _ => (Prepare)method.Invoke(null, new object[] { initBytecode, arg1, arg2, arg3 })
-            };
+                Instruction.CREATE or Instruction.CREATE2 => (Prepare)method.Invoke(null, new object[] { initBytecode, (byte)(opcode == Instruction.CREATE2 ? 2 : 0), arg1, arg2, arg3 })!,
+                _ => (Prepare)method.Invoke(null, new object[] { initBytecode, arg1, arg2, arg3 })!
+            })!;
 
             yield return new TestCase()
             {
@@ -341,7 +341,7 @@ public class BytecodeBuilderExtensionsTests : VirtualMachineTestsBase
             MethodInfo method = GetFluentOpcodeFunction(opcode);
             object[] args = new object[] { initBytecode, gasLim, codeSrc, callValue, dataOffset, dataLength, outputOffset, outputLength };
 
-            initBytecode = (Prepare)method.Invoke(null, args);
+            initBytecode = (Prepare)method.Invoke(null, args)!;
 
             yield return new TestCase()
             {
@@ -367,7 +367,7 @@ public class BytecodeBuilderExtensionsTests : VirtualMachineTestsBase
             MethodInfo method = GetFluentOpcodeFunction(opcode);
             object[] args = new object[] { initBytecode, gasLim, codeSrc, dataOffset, dataLength, outputOffset, outputLength };
 
-            initBytecode = (Prepare)method.Invoke(null, args);
+            initBytecode = (Prepare)method.Invoke(null, args)!;
 
             yield return new TestCase()
             {

@@ -14,7 +14,6 @@ using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Libp2p.Protocols.Pubsub;
-using Nethermind.Logging;
 using Nethermind.Merge.Plugin.Data;
 using NSubstitute;
 using Snappier;
@@ -164,7 +163,7 @@ public partial class BeaconSyncOrchestratorTests
     {
         Harness harness = CreateHarness();
         harness.Importer.AcceptsGossipOperations = accepted;
-        harness.Orchestrator.RouteGossipEvents();
+        harness.Router.Seen().RequiresPtc = true;
         (GossipVerdict verdict, List<MessageValidity> given) = RecordingVerdict();
 
         MessageValidity routed = harness.Router.Handle(GossipTopics.AttesterSlashing, gloasTopic: false,
@@ -182,7 +181,7 @@ public partial class BeaconSyncOrchestratorTests
     {
         Harness harness = CreateHarness();
         harness.Importer.AcceptsGossipOperations = false;
-        harness.Orchestrator.RouteGossipEvents();
+        harness.Router.Seen().RequiresPtc = true;
         byte[] payload = gloas
             ? GossipMessageValidatorTests.Encode(GossipMessageValidatorTests.GloasSlashing([1, 2], [2, 3], secondSource: 2, secondTarget: 4))
             : GossipMessageValidatorTests.Encode(GossipMessageValidatorTests.FuluSlashing([1, 2], [2, 3], secondSource: 2, secondTarget: 4));
@@ -190,7 +189,7 @@ public partial class BeaconSyncOrchestratorTests
         {
             harness.Router.Handle(GossipTopics.AttesterSlashing, gloas, payload, verdict);
             Assert.That(verdict.IsHandedOff, Is.True, "the slashing must reach the queue before another slashing marks its index");
-            harness.Router.MarkSlashedIndicesSeen([2]);
+            harness.Router.Seen().MarkSlashedIndicesSeen([2]);
             await harness.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
         }, MessageValidity.Ignored);
     }
@@ -278,7 +277,7 @@ public partial class BeaconSyncOrchestratorTests
         await harness.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That(harness.Router.IsEnvelopeSeen(TestItem.KeccakA, envelope.Message!.BuilderIndex), Is.False);
+        Assert.That(harness.Router.Seen().IsEnvelopeSeen(TestItem.KeccakA, envelope.Message!.BuilderIndex), Is.False);
         Assert.That(harness.Importer.Envelopes, Has.Count.EqualTo(1), "the envelope still imports");
     }
 
@@ -323,7 +322,7 @@ public partial class BeaconSyncOrchestratorTests
             }
 
             (ForkedSignedBeaconBlock Block, GossipVerdict Verdict)? received = null;
-            router.BeaconBlockReceived += (decoded, pending) => received = (decoded, pending);
+            router.Consumer().BeaconBlockReceived += (decoded, pending) => received = (decoded, pending);
             MessageValidity immediate = router.Handle(GossipTopics.BeaconBlock, block is ForkedSignedBeaconBlock.OfGloas, payload, verdict);
             if (received is { } item)
                 await harness.Orchestrator.ProcessGossipBlockAsync(item.Block, CancellationToken.None, item.Verdict);
@@ -342,8 +341,8 @@ public partial class BeaconSyncOrchestratorTests
         if (computeHead) importer.ComputeHead();
         if (router is not null)
         {
-            router.AggregateAndProofReceived += (aggregate, verdict) => harness.Orchestrator.WorkWriter.TryWrite(new BeaconSyncOrchestrator.GossipAggregateItem(aggregate, verdict));
-            router.GloasAggregateAndProofReceived += (aggregate, verdict) => harness.Orchestrator.WorkWriter.TryWrite(new BeaconSyncOrchestrator.GossipGloasAggregateItem(aggregate, verdict));
+            router.Consumer().AggregateAndProofReceived += (aggregate, verdict) => harness.Orchestrator.WorkWriter.TryWrite(new BeaconSyncOrchestrator.GossipAggregateItem(aggregate, verdict));
+            router.Consumer().GloasAggregateAndProofReceived += (aggregate, verdict) => harness.Orchestrator.WorkWriter.TryWrite(new BeaconSyncOrchestrator.GossipGloasAggregateItem(aggregate, verdict));
         }
         await GossipRouterTests.AssertDeferredPeerPenaltyAsync(topic, payload, async verdict =>
         {
@@ -365,7 +364,7 @@ public partial class BeaconSyncOrchestratorTests
         SignedBeaconBlock anchor = TestChain.CreateBlock(0, Hash256.Zero);
         harness.Orchestrator.Initialize(importer, new ForkedSignedBeaconBlock.OfFulu(anchor), SszRoots.HashTreeRoot(anchor.Message!));
         importer.ComputeHead();
-        harness.Orchestrator.RouteGossipEvents();
+        harness.Router.Seen().RequiresPtc = true;
         (GossipVerdict verdict, List<MessageValidity> given) = RecordingVerdict();
 
         await harness.Orchestrator.EnqueueSlotTickAsync(slot, CancellationToken.None);
@@ -384,7 +383,7 @@ public partial class BeaconSyncOrchestratorTests
     public async Task Worker_accepts_gossip_queued_during_import_before_next_tick([Values] bool invalidImport, [Values] bool slashing)
     {
         const ulong slot = 33;
-        SignedGloasChain chain = new();
+        SignedGloasChain chain = SignedGloasChain.WithAttesterSlashings();
         BeaconChainStore store = chain.CreateStore();
         SlotClock clock = new(chain.Spec, new ManualTimestamper(DateTime.UnixEpoch.AddSeconds(chain.Spec.GenesisTime + slot * chain.Spec.SecondsPerSlot)));
         IEngineDriver engine = Substitute.For<IEngineDriver>();
@@ -397,11 +396,11 @@ public partial class BeaconSyncOrchestratorTests
         byte[] payload = Snappy.CompressToArray(slashing
             ? AttesterSlashing.Encode(GloasBlockImporterTests.SignedSlashing(chain, first))
             : SignedAggregateAndProofGloas.Encode(GloasBlockImporterTests.SignedAggregate(first)));
-        GossipRouter router = new(chain.Spec, clock, LimboLogs.Instance, store);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(chain.Spec, clock, store);
         Harness harness = CreateHarness(anchorSlot: 0, wallSlot: slot, router: router);
         GossipDuringImport forwarding = new(importer);
         harness.Orchestrator.Initialize(forwarding, new ForkedSignedBeaconBlock.OfFulu(chain.AnchorBlock), chain.AnchorRoot);
-        harness.Orchestrator.RouteGossipEvents();
+        harness.Router.Seen().RequiresPtc = true;
         await harness.Orchestrator.EnqueueSlotTickAsync(slot, CancellationToken.None);
         await harness.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
         (GossipVerdict verdict, List<MessageValidity> given) = RecordingVerdict();

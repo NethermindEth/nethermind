@@ -25,7 +25,7 @@ public class SyncInfoManagerTests
     {
         QuorumCertificate qc = round is null ? null! : Qc(round.Value);
         IQuorumCertificateManager qcManager = Substitute.For<IQuorumCertificateManager>();
-        qcManager.VerifyCertificate(qc, out Arg.Any<string>()).Returns(isValid);
+        qcManager.VerifyCertificate(qc, out Arg.Any<string?>()).Returns(isValid);
 
         string? error = CreateManager(qcManager, Substitute.For<ITimeoutCertificateManager>()).ProcessQuorumCertificate(qc);
 
@@ -56,7 +56,7 @@ public class SyncInfoManagerTests
     {
         QuorumCertificate qc = Qc(10);
         IQuorumCertificateManager qcManager = Substitute.For<IQuorumCertificateManager>();
-        qcManager.VerifyCertificate(qc, out Arg.Any<string>()).Returns(true);
+        qcManager.VerifyCertificate(qc, out Arg.Any<string?>()).Returns(true);
         qcManager.When(m => m.CommitCertificate(qc)).Throw(new IncomingMessageBlockNotFoundException(Keccak.Zero, 10));
 
         SyncInfoManager manager = CreateManager(qcManager, Substitute.For<ITimeoutCertificateManager>());

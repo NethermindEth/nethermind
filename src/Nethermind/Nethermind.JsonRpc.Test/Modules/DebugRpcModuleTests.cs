@@ -1286,6 +1286,28 @@ public partial class DebugRpcModuleTests
         }
     }
 
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task Debug_traceCall_applies_the_native_preimage_data_limit(bool useMux)
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(Osaka.Instance));
+        ctx.Blockchain.Container.Resolve<IJsonRpcConfig>().MaxBufferedTraceLogSize = 1;
+        Dictionary<string, object> stateOverrides = new()
+        {
+            [TestItem.AddressC.ToString()] = new { code = "0x600260002000" }
+        };
+
+        object options = useMux
+            ? new { tracer = "muxTracer", tracerConfig = new { keccak256PreimageTracer = new { } }, stateOverrides }
+            : new { tracer = "keccak256PreimageTracer", stateOverrides };
+
+        string response = await RpcTest.TestSerializedRequest(ctx.DebugRpcModule, "debug_traceCall",
+            new { to = TestItem.AddressC.ToString(), gas = "0x186a0" }, "latest",
+            options);
+
+        Assert.That((int?)JToken.Parse(response)["error"]?["code"], Is.EqualTo(ErrorCodes.ClientLimitExceededError), response);
+    }
+
     public static IEnumerable<TestCaseData> OpcodeLoggerLimitCases()
     {
         // Streamed counts pin Geth boundaries; buffered counts pin the conservative estimate.
@@ -2105,6 +2127,148 @@ public partial class DebugRpcModuleTests
         }
     }
 
+    [Test]
+    public async Task Debug_trace_runs_javascript_tracer_code_only_when_enabled(
+        [Values("debug_traceCall", "debug_traceCallMany", "debug_simulateV1", "debug_traceTransaction",
+            "debug_traceTransactionByBlockhashAndIndex", "debug_traceTransactionByBlockAndIndex",
+            "debug_traceTransactionInBlockByHash", "debug_traceTransactionInBlockByIndex",
+            "debug_traceBlock", "debug_traceBlockByNumber", "debug_traceBlockByHash")] string method,
+        [Values] bool muxChild,
+        [Values] bool enabled)
+    {
+        using Context context = await Context.Create();
+        context.Blockchain.RpcConfig.EnableInlineJsTracers = enabled;
+        Transaction transaction = await AddBlockWithTransfer(context);
+        Block block = context.Blockchain.BlockTree.Head!;
+        string blockRlp = Nethermind.Serialization.Rlp.Rlp.Encode(block).ToHexString(true);
+        const string code = "{fault:function(){},result:function(){return 'ran';}}";
+        object options = muxChild
+            ? new { tracer = "muxTracer", tracerConfig = new Dictionary<string, object> { [code] = new { } } }
+            : new { tracer = code };
+        object call = new { to = TestItem.AddressC.ToString() };
+        object[] parameters = method switch
+        {
+            "debug_traceCall" => [call, "latest", options],
+            "debug_traceCallMany" => [new[] { new { transactions = new[] { call } } }, "latest", options],
+            "debug_simulateV1" => [new { blockStateCalls = new[] { new { calls = new[] { call } } } }, "latest", options],
+            "debug_traceTransaction" => [transaction.Hash!, options],
+            "debug_traceTransactionByBlockhashAndIndex" => [block.Hash!, "0x0", options],
+            "debug_traceTransactionByBlockAndIndex" => ["latest", "0x0", options],
+            "debug_traceTransactionInBlockByHash" => [blockRlp, transaction.Hash!, options],
+            "debug_traceTransactionInBlockByIndex" => [blockRlp, "0x0", options],
+            "debug_traceBlock" => [blockRlp, options],
+            "debug_traceBlockByNumber" => ["latest", options],
+            _ => [block.Hash!, options]
+        };
+        string response = await RpcTest.TestSerializedRequest(context.DebugRpcModule, method, parameters);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(response.Contains("\"ran\""), Is.EqualTo(enabled), response);
+            Assert.That(response.Contains("JsonRpc.EnableInlineJsTracers"), Is.EqualTo(!enabled), response);
+            if (!enabled) Assert.That(response, Does.Contain("\"code\":-32602"));
+        }
+    }
+
+    [Test]
+    public async Task Inline_tracer_rejection_precedes_target_validation(
+        [Values("debug_traceBadBlock", "debug_traceTransaction", "debug_traceTransactionByBlockhashAndIndex",
+            "debug_traceTransactionByBlockAndIndex", "debug_traceTransactionInBlockByHash",
+            "debug_traceTransactionInBlockByIndex", "debug_traceCall", "debug_simulateV1")] string method)
+    {
+        using Context context = await Context.Create();
+        context.Blockchain.RpcConfig.EnableInlineJsTracers = false;
+        const string source = "{result:function(){return 1;}}";
+        object options = new { tracer = source };
+        object[] parameters = method switch
+        {
+            "debug_traceTransactionByBlockhashAndIndex" => [TestItem.KeccakF, "0x0", options],
+            "debug_traceTransactionByBlockAndIndex" => ["0x100000", "0x0", options],
+            "debug_traceTransactionInBlockByHash" => ["0xc0", TestItem.KeccakF, options],
+            "debug_traceTransactionInBlockByIndex" => ["0xc0", "0x0", options],
+            "debug_traceCall" => [new { to = TestItem.AddressC.ToString(), chainId = "0x123456" }, "latest", options],
+            "debug_simulateV1" => [new { blockStateCalls = new[] { new { calls = new[] { new { to = TestItem.AddressC.ToString() } } } } }, "0x100000", options],
+            _ => [TestItem.KeccakF, options]
+        };
+
+        string response = await RpcTest.TestSerializedRequest(context.DebugRpcModule, method, parameters);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(response, Does.Contain("JsonRpc.EnableInlineJsTracers"));
+            Assert.That(response, Does.Not.Contain(source));
+            Assert.That(JToken.Parse(response)["error"]?["code"]?.Value<int>(), Is.EqualTo(-32602), response);
+        }
+    }
+
+    [Test]
+    public async Task Debug_traceCall_identifies_a_mistyped_native_tracer()
+    {
+        using Context context = await Context.Create();
+        context.Blockchain.RpcConfig.EnableInlineJsTracers = false;
+
+        string response = await RpcTest.TestSerializedRequest(context.DebugRpcModule, "debug_traceCall",
+            new { to = TestItem.AddressC.ToString() }, "latest", new { tracer = "calltracer" });
+
+        Assert.That(response, Does.Contain("calltracer").And.Contain("case-sensitive"));
+    }
+
+    [Test]
+    public async Task Debug_traceCall_checks_inline_siblings_before_validating_the_call()
+    {
+        using Context context = await Context.Create();
+        context.Blockchain.RpcConfig.EnableInlineJsTracers = false;
+        JsonElement config = JsonSerializer.Deserialize<JsonElement>("""{"opcountTracer":{},"{result:function(){return 1;}}":{}}""");
+
+        string response = await RpcTest.TestSerializedRequest(context.DebugRpcModule, "debug_traceCall",
+            new { to = TestItem.AddressC.ToString(), chainId = "0x123456" }, "latest", new { tracer = "muxTracer", tracerConfig = config });
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(response, Does.Contain("JsonRpc.EnableInlineJsTracers"));
+            Assert.That(JToken.Parse(response)["error"]?["code"]?.Value<int>(), Is.EqualTo(-32602), response);
+        }
+    }
+
+    [Test]
+    public async Task Debug_traceCall_uses_the_last_nested_mux_configuration([Values] bool inlineLast)
+    {
+        using Context context = await Context.Create();
+        context.Blockchain.RpcConfig.EnableInlineJsTracers = false;
+        const string inline = """{"{result:function(){return 1;}}":{}}""";
+        const string shipped = """{"opcountTracer":{}}""";
+        JsonElement config = JsonSerializer.Deserialize<JsonElement>(
+            $$"""{"muxTracer":{{(inlineLast ? shipped : inline)}},"muxTracer":{{(inlineLast ? inline : shipped)}}}""");
+
+        string response = await RpcTest.TestSerializedRequest(context.DebugRpcModule, "debug_traceCall",
+            new { to = TestItem.AddressC.ToString(), chainId = inlineLast ? "0x123456" : null }, "latest", new { tracer = "muxTracer", tracerConfig = config });
+
+        if (inlineLast)
+            Assert.That(response, Does.Contain("JsonRpc.EnableInlineJsTracers"));
+        else
+            Assert.That(JToken.Parse(response)["result"]?["muxTracer"]?["opcountTracer"]?.Value<int>(), Is.Zero, response);
+    }
+
+    [Test]
+    public async Task Debug_traceCall_default_config_rejects_inline_code_and_runs_shipped_tracers()
+    {
+        using TestRpcBlockchain blockchain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
+            .WithConfig(new JsonRpcConfig()).Build();
+        object call = new { to = TestItem.AddressC.ToString() };
+
+        string inline = await RpcTest.TestSerializedRequest(blockchain.DebugRpcModule, "debug_traceCall",
+            call, "latest", new { tracer = "{result:function(){return 1;}}" });
+        string shipped = await RpcTest.TestSerializedRequest(blockchain.DebugRpcModule, "debug_traceCall",
+            call, "latest", new { tracer = "opcountTracer" });
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(JToken.Parse(inline)["error"]?["code"]?.Value<int>(), Is.EqualTo(-32602), inline);
+            Assert.That(inline, Does.Contain("JsonRpc.EnableInlineJsTracers"));
+            Assert.That(shipped, Is.EqualTo("""{"jsonrpc":"2.0","result":0,"id":67}"""));
+        }
+    }
+
     [TestCase("[]", "json: cannot unmarshal array into Go value of type map[string]jsontext.Value")]
     [TestCase("1", "json: cannot unmarshal number into Go value of type map[string]jsontext.Value")]
     [TestCase("true", "json: cannot unmarshal bool into Go value of type map[string]jsontext.Value")]
@@ -2327,7 +2491,7 @@ public partial class DebugRpcModuleTests
         JToken error = JToken.Parse(response)["error"]!;
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(error["code"]!.Value<int>(), Is.EqualTo(ErrorCodes.InvalidInput));
+            Assert.That(error["code"]!.Value<int>(), Is.EqualTo(ErrorCodes.InvalidParams));
             Assert.That(error["message"]!.Value<string>(), Is.EqualTo($"account {address} has both 'state' and 'stateDiff'"));
         }
     }
@@ -2449,7 +2613,7 @@ public partial class DebugRpcModuleTests
         JToken json = JToken.Parse(response);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That((int?)json["error"]?["code"], Is.EqualTo(-32000), response);
+            Assert.That((int?)json["error"]?["code"], Is.EqualTo(ErrorCodes.InvalidParams), response);
             Assert.That((string?)json["error"]?["message"], Is.EqualTo("account 0x000000000000000000000000000000000000dEaD has both 'state' and 'stateDiff'"), response);
             Assert.That(json["result"], Is.Null, response);
         }
@@ -2552,17 +2716,36 @@ public partial class DebugRpcModuleTests
         }
     }
 
-    private static void AssertTraceCallInputError(string response, string message)
+    private static void AssertTraceCallInputError(string response, string message, int code = ErrorCodes.InvalidInput)
     {
         JToken json = JToken.Parse(response);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That((int?)json["error"]?["code"], Is.EqualTo(ErrorCodes.InvalidInput), response);
+            Assert.That((int?)json["error"]?["code"], Is.EqualTo(code), response);
             Assert.That((string?)json["error"]?["message"], Is.EqualTo(message), response);
             Assert.That(json["result"], Is.Null, response);
             Assert.That(json["error"]?["data"], Is.Null, response);
             Assert.That((int?)json["id"], Is.EqualTo(67), response);
         }
+    }
+
+    /// <summary>An EIP-8141 protocol verifier is no precompile, so moving one is rejected as invalid input, as the eth
+    /// namespace rejects it.</summary>
+    [Test]
+    public async Task Debug_traceCall_rejects_moving_a_protocol_verifier()
+    {
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
+            .Build(new TestSpecProvider(Eip8141Prototype.Instance));
+        Address verifier = Eip8141Constants.Secp256k1VerifierAddress;
+        Dictionary<string, object> overrides = new()
+        {
+            [verifier.ToString()] = new { movePrecompileToAddress = TestItem.AddressF.ToString() }
+        };
+
+        string response = await RpcTest.TestSerializedRequest(chain.DebugRpcModule, "debug_traceCall",
+            new { to = TestItem.AddressC.ToString(), gas = "0x186a0" }, "latest", new { stateOverrides = overrides });
+
+        AssertTraceCallInputError(response, $"account {verifier.ToString(withEip55Checksum: true)} is not a precompile");
     }
 
     [Test]
@@ -2604,7 +2787,7 @@ public partial class DebugRpcModuleTests
         string response = await RpcTest.TestSerializedRequest(chain.DebugRpcModule, "debug_traceCall",
             new { to = TestItem.AddressC.ToString(), gasPrice = "0x1", maxFeePerGas = "0x2" }, "latest",
             new { stateOverrides = overrides });
-        AssertTraceCallInputError(response, expected);
+        AssertTraceCallInputError(response, expected, scenario == "storage-before-move" ? ErrorCodes.InvalidParams : ErrorCodes.InvalidInput);
     }
 
     private static readonly (string Input, string Expected)[] TraceCallPrecompileSourceCases =

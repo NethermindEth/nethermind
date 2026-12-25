@@ -14,11 +14,13 @@ using Nethermind.Consensus.Producers;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
+using Nethermind.Core.ServiceStopper;
 using Nethermind.Core.Threading;
 using Nethermind.Core.Timers;
 using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Merge.Plugin.Handlers;
+using Nethermind.Serialization.Rlp.Eip7928;
 using Nethermind.TxPool;
 
 namespace Nethermind.Merge.Plugin.BlockProduction;
@@ -29,7 +31,7 @@ namespace Nethermind.Merge.Plugin.BlockProduction;
 /// Each payload is assigned a payloadId which can be used by the consensus client to retrieve payload later by calling a <see cref="GetPayloadV1Handler"/>.
 /// <seealso cref="https://github.com/ethereum/execution-apis/blob/main/src/engine/specification.md#engine_getpayloadv1"/>
 /// </summary>
-public class PayloadPreparationService : IPayloadPreparationService, IDisposable
+public class PayloadPreparationService : IPayloadPreparationService, IStoppableService, IDisposable
 {
     private CancellationTokenSource? _shutdown = new();
     private readonly IBlockProducer _blockProducer;
@@ -52,14 +54,48 @@ public class PayloadPreparationService : IPayloadPreparationService, IDisposable
     // first ExecutionPayloadV1 is empty (without txs), second one is the ideal one
     protected readonly ConcurrentDictionary<string, IBlockImprovementContext> _payloadStorage = new();
     private readonly ConcurrentDictionary<string, EmptyBlockPreparation> _emptyBlockPreparations = new();
+    // Work that can still read the state after its cancellation was requested.
+    private readonly ConcurrentDictionary<Task, byte> _running = new();
     private Hash256? _txPoolHead;
     private volatile RetrievedTransactions? _lastRetrieved;
+    private int _preparingAccessList;
 
     internal PayloadTransactions? GetCommittedTransactions(Hash256 hash) =>
         _lastRetrieved is { } retrieved && retrieved.Hash == hash && retrieved.Transactions.TryGetTarget(out PayloadTransactions? transactions)
             ? transactions : null;
 
     private sealed record RetrievedTransactions(ValueHash256 Hash, WeakReference<PayloadTransactions> Transactions);
+
+    private void PrepareAccessList(PayloadBlockAccessList list)
+    {
+        if (Environment.ProcessorCount == 1 || list.Encoded.Length < BlockAccessListDecoder.MinParallelPayloadBytes ||
+            Interlocked.CompareExchange(ref _preparingAccessList, 1, 0) != 0) return;
+
+        // Claimed only once the job can run, so a list skipped while another decodes is tried again on a later request.
+        if (!list.TryClaimPreparation())
+        {
+            Volatile.Write(ref _preparingAccessList, 0);
+            return;
+        }
+
+        // Only the served candidate can come back through newPayload. Never delay either request for a hint.
+        ThreadPool.UnsafeQueueUserWorkItem(static state =>
+        {
+            (PayloadPreparationService service, PayloadBlockAccessList list) = state;
+            try
+            {
+                list.Publish(BlockAccessListDecoder.DecodeCommitted(list.Encoded, new Hash256(list.Hash)));
+            }
+            catch (Exception ex)
+            {
+                service._logger.DebugError("Failed to prepare the served block access list", ex);
+            }
+            finally
+            {
+                Volatile.Write(ref service._preparingAccessList, 0);
+            }
+        }, (this, list), preferLocal: false);
+    }
 
     public PayloadPreparationService(
         IBlockProducer blockProducer,
@@ -113,6 +149,7 @@ public class PayloadPreparationService : IPayloadPreparationService, IDisposable
             {
                 if (_logger.IsInfo) _logger.Info($" Production Request  {parentHeader.Number + 1} PayloadId: {payloadId}");
                 // The empty block executes the inclusion list (EIP-7805) and waits for the producer, so the payload id must not wait for it.
+                Track(preparation.Prepared.Task);
                 _ = Task.Run(() => PrepareEmptyBlockAndImprove(payloadId, parentHeader, payloadAttributes, preparation));
                 return payloadId;
             }
@@ -299,7 +336,8 @@ public class PayloadPreparationService : IPayloadPreparationService, IDisposable
             },
             TaskContinuationOptions.RunContinuationsAsynchronously);
 
-        _ = ScheduleNextBuild();
+        Track(blockImprovementContext.ImprovementTask);
+        Track(ScheduleNextBuild());
         return blockImprovementContext;
 
         async Task ScheduleNextBuild()
@@ -529,8 +567,15 @@ public class PayloadPreparationService : IPayloadPreparationService, IDisposable
                 // Stopped before reading, so a build finishing later cannot change what this and later calls return.
                 blockContext.DisposeAndCancelOngoingImprovements();
                 BlockProductionSnapshot best = blockContext.Best;
-                _lastRetrieved = best.CurrentBestBlock is BlockToProduce { Hash: { } hash, CommittedTransactions: { } transactions }
-                    ? new(hash, new(transactions)) : null;
+                if (best.CurrentBestBlock is BlockToProduce { Hash: { } hash, CommittedTransactions: { } transactions })
+                {
+                    _lastRetrieved = new(hash, new(transactions));
+                    if (transactions.AccessList is { } list) PrepareAccessList(list);
+                }
+                else
+                {
+                    _lastRetrieved = null;
+                }
                 return best;
             }
             finally
@@ -568,6 +613,31 @@ public class PayloadPreparationService : IPayloadPreparationService, IDisposable
             {
                 stored.DisposeAndCancelOngoingImprovements();
                 return;
+            }
+        }
+    }
+
+    private void Track(Task task)
+    {
+        _running.TryAdd(task, 0);
+        task.ContinueWith(static (completed, running) => ((ConcurrentDictionary<Task, byte>)running!).TryRemove(completed, out _),
+            _running, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
+
+    string IStoppableService.Description => "payload preparation";
+
+    /// <summary>Cancels the payload builds and waits for them, as a cancelled build reads the state until its next cancellation check.</summary>
+    public async Task StopAsync()
+    {
+        Dispose();
+
+        // A task tracked while this waits was started by one that is waited for, so once none is left all are done.
+        while (!_running.IsEmpty)
+        {
+            foreach ((Task task, _) in _running)
+            {
+                await task.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                _running.TryRemove(task, out _);
             }
         }
     }

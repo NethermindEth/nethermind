@@ -79,13 +79,13 @@ public class LightClientGossipTests
             optimisticReceived.Writer.TryWrite(update.AttestedHeader!.Beacon!.Slot);
             return Task.FromResult(store.OptimisticHeader.Beacon!.Slot > before);
         }, token);
-        byte[] digest = ForkDigest.Compute(ConsensusTests.Spec, 0);
+        ForkDigest digest = ForkDigest.Compute(ConsensusTests.Spec, 0);
         string finalityTopic = GossipTopics.Topic(digest, GossipTopics.LightClientFinalityUpdate);
         string optimisticTopic = GossipTopics.Topic(digest, GossipTopics.LightClientOptimisticUpdate);
         ITopic finalityPublisher = sender.GetTopic(finalityTopic);
         ITopic optimisticPublisher = sender.GetTopic(optimisticTopic);
         int senderQuicPort = quic ? ListenPort(sender, quic) : 0;
-        PeerManager manager = new(sender, new BeaconChainConfig { P2PPort = 0, QuicPort = senderQuicPort },
+        BeaconPeerManager manager = new(sender, new BeaconChainConfig { P2PPort = 0, QuicPort = senderQuicPort },
             new BeaconChainStatusHolder(ConsensusTests.Spec, Timestamper.Default), LimboLogs.Instance);
         int port = ListenPort(receiver, quic);
         string transport = quic ? $"udp/{port}/quic-v1" : $"tcp/{port}";
@@ -342,8 +342,8 @@ public class LightClientGossipTests
         }
     }
 
-    [TestCase(31ul, 3498, false)]
-    [TestCase(31ul, 3499, true)]
+    [TestCase(31ul, 3499, false)]
+    [TestCase(31ul, 3500, true)]
     [TestCase(32ul, 2499, false)]
     [TestCase(32ul, 2500, true)]
     [TestCase(33ul, 2499, false)]

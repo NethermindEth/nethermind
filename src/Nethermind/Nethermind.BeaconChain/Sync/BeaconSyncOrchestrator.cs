@@ -41,22 +41,22 @@ public sealed class BeaconSyncOrchestrator(
     BeaconChainStore store,
     IBlockImporterFactory importerFactory,
     IEngineDriver engine,
-    IBeaconSyncPeerPool peerPool,
+    IBeaconPeerManager peerManager,
     RangeSync rangeSync,
     SlotClock slotClock,
-    GossipRouter gossipRouter,
+    IGossipRouter gossipRouter,
+    IGossipSeen gossipSeen,
     BeaconChainStatusHolder statusHolder,
     ILogManager logManager,
-    BeaconP2P? p2p = null,
-    PeerManager? peerManager = null,
-    BeaconDiscovery? discovery = null,
-    ColumnGossipRouter? columnRouter = null,
-    DataColumnSidecarPool? columnPool = null,
-    ExecutionPayloadEnvelopePool? envelopePool = null,
-    HeadSnapshotHolder? headSnapshots = null,
-    ColumnBackfill? columnBackfill = null,
-    ForkChoiceSnapshotHolder? forkChoiceSnapshots = null,
-    AttestationSubnets? attestationSubnets = null)
+    IBeaconP2P p2p,
+    BeaconDiscovery discovery,
+    ColumnGossipRouter columnRouter,
+    DataColumnSidecarPool columnPool,
+    ExecutionPayloadEnvelopePool envelopePool,
+    HeadSnapshotHolder headSnapshots,
+    ColumnBackfill columnBackfill,
+    ForkChoiceSnapshotHolder forkChoiceSnapshots,
+    AttestationSubnets attestationSubnets) : IGossipConsumer
 {
     private const int MaxBackfillDepth = 32;
 
@@ -138,6 +138,13 @@ public sealed class BeaconSyncOrchestrator(
     // Keep early local attestations separate so they wait for their slot without blocking current votes.
     private readonly Channel<QueuedVote> _pendingAttestations = Channel.CreateBounded<QueuedVote>(
         new BoundedChannelOptions(MaxVotesAheadOfTick) { SingleReader = true });
+
+    // Aggregates the gossip router holds for their slot wait apart from early local attestations, so a held next-slot aggregate cannot hold back an attestation due earlier.
+    private readonly Channel<QueuedVote> _heldAggregates = Channel.CreateBounded<QueuedVote>(
+        new BoundedChannelOptions(MaxVotesAheadOfTick) { SingleReader = true });
+
+    // Gossip blocks the importer would refuse as TooEarly, until their slot's tick; the gossip router bounds them by their open verdicts. Touched by the worker only.
+    private readonly List<GossipBlockItem> _earlyGossipBlocks = [];
 
     /// <summary>1 while a <see cref="VoteWakeItem"/> may be queued in the work channel, so a vote flood adds at most one item there.</summary>
     private int _voteWakeQueued;
@@ -272,9 +279,10 @@ public sealed class BeaconSyncOrchestrator(
 
     private long _headStepMs;
     private int _pendingCount;
-    private byte[] _currentDigest = [];
-    private (ulong Epoch, byte[] Digest)? _nextRotation;
-    private (byte[] Digest, bool Gloas)[] _gossipDigests = [];
+    private ForkDigest _currentDigest;
+    private byte[]? _digestBytes;
+    private (ulong Epoch, ForkDigest Digest)? _nextRotation;
+    private (ForkDigest Digest, bool Gloas)[] _gossipDigests = [];
     private ulong _reconciledEpoch;
     private bool _columnGossipStarted;
     private Func<string, ITopic>? _getTopic;
@@ -360,7 +368,7 @@ public sealed class BeaconSyncOrchestrator(
     internal bool GossipStarted { get; set; }
     /// <summary>A work item or vote that holds the worker at least this long is logged at Debug with what it was.</summary>
     internal TimeSpan SlowWorkItemThreshold { get; set; } = TimeSpan.FromSeconds(1);
-    internal byte[] CurrentGossipDigest => _currentDigest;
+    internal ForkDigest CurrentGossipDigest => _currentDigest;
     internal (Hash256 Root, ulong Slot) SyncTip => (_syncTip.Root, _syncTip.Slot);
     internal ChannelWriter<WorkItem> WorkWriter => _work.Writer;
     /// <summary>Completes when a work item is queued, without taking it; for tests that drive the worker by hand.</summary>
@@ -368,7 +376,7 @@ public sealed class BeaconSyncOrchestrator(
     /// <summary>The work items queued and not yet taken; for tests.</summary>
     internal int QueuedWorkCount => _work.Reader.Count;
     /// <summary>The votes queued and not yet taken; for tests.</summary>
-    internal int QueuedVoteCount => _votes.Reader.Count + _pendingAttestations.Reader.Count;
+    internal int QueuedVoteCount => _votes.Reader.Count + _pendingAttestations.Reader.Count + _heldAggregates.Reader.Count;
     /// <summary>The by-root column fetches running off the worker; for tests.</summary>
     internal int ColumnFetchesInFlight => _columnFetchesInFlight.Count;
     /// <summary>The by-root ancestor fetches running off the worker, bounded by <see cref="MaxConcurrentAncestorFetches"/>; for tests.</summary>
@@ -399,8 +407,8 @@ public sealed class BeaconSyncOrchestrator(
         {
             await runCancellation.CancelAsync();
             await StopColumnFetchesAsync();
-            if (columnRouter is not null) await columnRouter.DisposeAsync();
-            if (discovery is not null) await discovery.Stop();
+            await columnRouter.DisposeAsync();
+            await discovery.Stop();
             try
             {
                 await timer;
@@ -414,11 +422,6 @@ public sealed class BeaconSyncOrchestrator(
 
     private async Task RunCoreAsync(ForkedBeaconState anchorState, ForkedSignedBeaconBlock anchorBlock, Hash256 anchorRoot, CancellationToken token, Action? afterEngineKick)
     {
-        if (p2p is null || peerManager is null || discovery is null)
-        {
-            throw new InvalidOperationException($"{nameof(BeaconSyncOrchestrator)} requires the P2P components to run");
-        }
-
         // A run stopped before the kick must neither build the importer nor reach the execution layer.
         token.ThrowIfCancellationRequested();
 
@@ -526,6 +529,7 @@ public sealed class BeaconSyncOrchestrator(
 
         ulong epoch = slotClock.CurrentEpoch;
         _currentDigest = GossipTopics.CurrentDigest(spec, epoch);
+        _digestBytes = null;
         _nextRotation = GossipTopics.NextRotation(spec, epoch);
 
         importer.OnSlotTick(slotClock.CurrentSlot);
@@ -533,21 +537,18 @@ public sealed class BeaconSyncOrchestrator(
         if (engine is EngineDriver driver) driver.IsCatchingUp = () => IsForkchoiceHeadCatchingUp;
         StatusMessageV2 anchorStatus = new()
         {
-            ForkDigest = _currentDigest,
+            ForkDigest = _digestBytes ??= _currentDigest.ToArray(),
             FinalizedRoot = anchorRoot,
             FinalizedEpoch = _anchorCheckpointEpoch,
             HeadRoot = anchorRoot,
             HeadSlot = _anchorSlot,
         };
         statusHolder.CurrentStatus = anchorStatus;
-        if (headSnapshots is not null)
+        headSnapshots.Current = new HeadSnapshot(anchorStatus, null, Hash256.Zero, false)
         {
-            headSnapshots.Current = new HeadSnapshot(anchorStatus, null, Hash256.Zero, false)
-            {
-                ForkChoice = forkChoiceSnapshots?.Current,
-                State = headSnapshots.CaptureState ? ReadApiState(importer, anchorRoot, null) : null,
-            };
-        }
+            ForkChoice = forkChoiceSnapshots.Current,
+            State = headSnapshots.CaptureState ? ReadApiState(importer, anchorRoot, null) : null,
+        };
     }
 
     /// <summary>The epoch a status advertises for <paramref name="finalized"/>.</summary>
@@ -561,9 +562,9 @@ public sealed class BeaconSyncOrchestrator(
     /// <summary>The earliest held block, raised by incomplete columns once all retention blocks are held (fulu/p2p-interface.md Status v2).</summary>
     private ulong EarliestAvailableSlot()
     {
-        ulong blocksFrom = Math.Min(_anchorSlot, columnBackfill?.CompleteFrom ?? _anchorSlot);
+        ulong blocksFrom = Math.Min(_anchorSlot, columnBackfill.CompleteFrom ?? _anchorSlot);
         if (store.TryGetEarliestBlockSlot(out ulong retainedFrom)) blocksFrom = Math.Max(blocksFrom, retainedFrom);
-        if (columnPool is null || slotClock.CurrentEpoch < spec.FuluForkEpoch)
+        if (slotClock.CurrentEpoch < spec.FuluForkEpoch)
         {
             return blocksFrom;
         }
@@ -688,12 +689,12 @@ public sealed class BeaconSyncOrchestrator(
         }
         finally
         {
-            peerPool.PeerAdmitted -= OnPeerAdmitted;
+            peerManager.PeerAdmitted -= OnPeerAdmitted;
         }
     }
 
     /// <summary>Queues each admitted peer for the worker; an admission the full queue refuses is left to the slot tick.</summary>
-    internal void RoutePeerAdmissions() => peerPool.PeerAdmitted += OnPeerAdmitted;
+    internal void RoutePeerAdmissions() => peerManager.PeerAdmitted += OnPeerAdmitted;
     private void OnPeerAdmitted(IBeaconSyncPeer peer) => _work.Writer.TryWrite(new PeerAdmittedItem(peer));
 
     /// <summary>Processes a batch of eligible votes and up to <see cref="WorkItemsPerPass"/> work items, then updates
@@ -703,7 +704,8 @@ public sealed class BeaconSyncOrchestrator(
         // Votes first, so one queued before a slot tick is not checked against the next slot, but none queued after a tick the worker has not reached (gloas/fork-choice.md on_payload_attestation_message).
         for (int i = 0; i < VotesPerPass &&
             (TryReadVoteBefore(_votes.Reader, _reachedSlotTick + 1, out QueuedVote vote) ||
-             TryReadVoteBefore(_pendingAttestations.Reader, _reachedSlotTick + 1, out vote)); i++)
+             TryReadVoteBefore(_pendingAttestations.Reader, _reachedSlotTick + 1, out vote) ||
+             TryReadVoteBefore(_heldAggregates.Reader, _reachedSlotTick + 1, out vote)); i++)
         {
             await ProcessVoteAsync(vote, token);
         }
@@ -723,7 +725,8 @@ public sealed class BeaconSyncOrchestrator(
             await ProcessItemAsync(item, token);
             if (item is SlotTickItem reachedTick)
             {
-                while (TryReadVoteBefore(_pendingAttestations.Reader, reachedTick.Slot + 1, out QueuedVote vote))
+                while (TryReadVoteBefore(_pendingAttestations.Reader, reachedTick.Slot + 1, out QueuedVote vote) ||
+                       TryReadVoteBefore(_heldAggregates.Reader, reachedTick.Slot + 1, out vote))
                 {
                     await ProcessVoteAsync(vote, token);
                 }
@@ -736,7 +739,8 @@ public sealed class BeaconSyncOrchestrator(
         {
             Interlocked.Exchange(ref _voteWakeQueued, 0);
             if ((_votes.Reader.TryPeek(out QueuedVote next) && next.NewestSlotTick <= _reachedSlotTick) ||
-                (_pendingAttestations.Reader.TryPeek(out QueuedVote pending) && pending.NewestSlotTick <= _reachedSlotTick))
+                (_pendingAttestations.Reader.TryPeek(out QueuedVote pending) && pending.NewestSlotTick <= _reachedSlotTick) ||
+                (_heldAggregates.Reader.TryPeek(out QueuedVote held) && held.NewestSlotTick <= _reachedSlotTick))
                 WakeForVotes();
         }
 
@@ -844,30 +848,33 @@ public sealed class BeaconSyncOrchestrator(
                     await ImportRangeBlockAsync(range, token);
                 }
                 break;
+            case GossipBlockItem early when slotClock.UnixMilliseconds + GossipRouter.MaximumGossipClockDisparityMs < slotClock.SlotStartMilliseconds(early.Block.Slot):
+                _earlyGossipBlocks.Add(early);
+                break;
             case GossipBlockItem gossip:
                 await ProcessGossipBlockAsync(gossip.Block, token, gossip.Verdict);
                 break;
             case GossipAggregateItem { Aggregate: { Message: { Aggregate: { } vote } message } aggregate } aggregateItem:
-                bool? aggregateAccepted = gossipRouter.IsAggregateSeen(vote.Data!, vote.CommitteeBits!, vote.AggregationBits!, message.AggregatorIndex) ? null : _importer!.OnGossipAggregate(aggregate);
+                bool? aggregateAccepted = gossipSeen.IsAggregateSeen(vote.Data!, vote.CommitteeBits!, vote.AggregationBits!, message.AggregatorIndex) ? null : _importer!.OnGossipAggregate(aggregate);
                 if (aggregateAccepted == true)
                 {
-                    gossipRouter.MarkAggregateSeen(vote.Data!, vote.CommitteeBits!, vote.AggregationBits!, message.AggregatorIndex);
+                    gossipSeen.MarkAggregateSeen(vote.Data!, vote.CommitteeBits!, vote.AggregationBits!, message.AggregatorIndex);
                 }
 
                 Settle(aggregateItem.Verdict, aggregateAccepted);
                 break;
             case GossipGloasAggregateItem { Aggregate: { Message: { Aggregate: { } vote } message } aggregate } gloasAggregateItem:
-                bool? gloasAggregateAccepted = gossipRouter.IsAggregateSeen(vote.Data!, vote.CommitteeBits!, vote.AggregationBits!, message.AggregatorIndex) ? null : _importer!.OnGossipAggregate(aggregate);
+                bool? gloasAggregateAccepted = gossipSeen.IsAggregateSeen(vote.Data!, vote.CommitteeBits!, vote.AggregationBits!, message.AggregatorIndex) ? null : _importer!.OnGossipAggregate(aggregate);
                 if (gloasAggregateAccepted == true)
                 {
-                    gossipRouter.MarkAggregateSeen(vote.Data!, vote.CommitteeBits!, vote.AggregationBits!, message.AggregatorIndex);
+                    gossipSeen.MarkAggregateSeen(vote.Data!, vote.CommitteeBits!, vote.AggregationBits!, message.AggregatorIndex);
                 }
 
                 Settle(gloasAggregateItem.Verdict, gloasAggregateAccepted);
                 break;
             case GossipAttesterSlashingItem { Slashing: AttesterSlashing slashing } slashingItem:
                 // ethereum/consensus-specs p2p-interface.md: "[IGNORE] At least one index in the intersection has not yet been seen".
-                bool? slashingAccepted = gossipRouter.HasUnseenSlashingIndex(slashing.Attestation1!.AttestingIndices!, slashing.Attestation2!.AttestingIndices!, out _)
+                bool? slashingAccepted = gossipSeen.HasUnseenSlashingIndex(slashing.Attestation1!.AttestingIndices!, slashing.Attestation2!.AttestingIndices!, out _)
                     ? _importer!.OnGossipAttesterSlashing(slashing) : null;
                 if (slashingAccepted == true)
                 {
@@ -879,7 +886,7 @@ public sealed class BeaconSyncOrchestrator(
                 break;
             case GossipGloasAttesterSlashingItem { Slashing: AttesterSlashingGloas slashing } gloasSlashingItem:
                 // ethereum/consensus-specs p2p-interface.md: "[IGNORE] At least one index in the intersection has not yet been seen".
-                bool? gloasSlashingAccepted = gossipRouter.HasUnseenSlashingIndex(slashing.Attestation1!.AttestingIndices!, slashing.Attestation2!.AttestingIndices!, out _)
+                bool? gloasSlashingAccepted = gossipSeen.HasUnseenSlashingIndex(slashing.Attestation1!.AttestingIndices!, slashing.Attestation2!.AttestingIndices!, out _)
                     ? _importer!.OnGossipAttesterSlashing(slashing) : null;
                 if (gloasSlashingAccepted == true)
                 {
@@ -890,7 +897,7 @@ public sealed class BeaconSyncOrchestrator(
                 Settle(gloasSlashingItem.Verdict, gloasSlashingAccepted);
                 break;
             case GossipPayloadAttestationItem payloadAttestation:
-                if (gossipRouter.GetSettledPayloadAttestationValidity(payloadAttestation.Message) is { } settledVote)
+                if (gossipSeen.GetSettledPayloadAttestationValidity(payloadAttestation.Message) is { } settledVote)
                 {
                     payloadAttestation.Verdict?.Complete(settledVote);
                     break;
@@ -899,11 +906,11 @@ public sealed class BeaconSyncOrchestrator(
                 bool? voteAccepted = _importer!.OnGossipPayloadAttestation(payloadAttestation.Message);
                 if (voteAccepted == true)
                 {
-                    gossipRouter.MarkPayloadAttestationVerified(payloadAttestation.Message);
+                    gossipSeen.MarkPayloadAttestationVerified(payloadAttestation.Message);
                 }
                 else if (voteAccepted == false)
                 {
-                    gossipRouter.MarkPayloadAttestationRejected(payloadAttestation.Message);
+                    gossipSeen.MarkPayloadAttestationRejected(payloadAttestation.Message);
                 }
 
                 Settle(payloadAttestation.Verdict, voteAccepted);
@@ -928,7 +935,7 @@ public sealed class BeaconSyncOrchestrator(
                 // The pool dropped the fired watch; one a re-arm set since is dropped too, so none is orphaned.
                 if (_columnWatched.Remove(held.BlockRoot))
                 {
-                    columnPool!.Unwatch(held.BlockRoot);
+                    columnPool.Unwatch(held.BlockRoot);
                 }
 
                 await RetryOnColumnsAsync(held.BlockRoot, token);
@@ -1066,7 +1073,7 @@ public sealed class BeaconSyncOrchestrator(
             }
         }
 
-        gossipRouter.MarkSlashedIndicesSeen(intersecting);
+        gossipSeen.MarkSlashedIndicesSeen(intersecting);
     }
 
     private async Task ImportRangeBlockAsync(RangeBlockItem item, CancellationToken token)
@@ -1165,7 +1172,7 @@ public sealed class BeaconSyncOrchestrator(
 
     private void FetchDeferredColumnsFrom(IBeaconSyncPeer peer, CancellationToken token)
     {
-        if (_pendingRetry.Count == 0 || columnPool is null || _custody.Current is not { } custody)
+        if (_pendingRetry.Count == 0 || _custody.Current is not { } custody)
         {
             return;
         }
@@ -1241,11 +1248,11 @@ public sealed class BeaconSyncOrchestrator(
         // These results come after the importer verified the proposer signature.
         if (result is BlockImportResult.Imported or BlockImportResult.EngineUnavailable or BlockImportResult.ParentPayloadUnverified or BlockImportResult.FutureSlot)
         {
-            gossipRouter.MarkProposalSeen(block.Slot, block.ProposerIndex);
+            gossipSeen.MarkProposalSeen(block.Slot, block.ProposerIndex);
         }
 
         SettleBlockVerdict(block, result, rejectGossip);
-        if (block is ForkedSignedBeaconBlock.OfGloas) columnRouter?.RetryPendingGloas();
+        if (block is ForkedSignedBeaconBlock.OfGloas) columnRouter.RetryPendingGloas();
 
         PendingRetry? promoted = null;
         if (result == BlockImportResult.Imported)
@@ -1297,7 +1304,7 @@ public sealed class BeaconSyncOrchestrator(
             }
             else if (result == BlockImportResult.DataUnavailable && !retryingOnColumns)
             {
-                if (origin == ImportOrigin.Gossip) gossipRouter.MarkProposalSeen(block.Slot, block.ProposerIndex);
+                if (origin == ImportOrigin.Gossip) gossipSeen.MarkProposalSeen(block.Slot, block.ProposerIndex);
                 AwaitColumns(block, root, token);
             }
 
@@ -1428,8 +1435,7 @@ public sealed class BeaconSyncOrchestrator(
 
     private void WatchColumns(Hash256 root, bool gloas)
     {
-        if (columnPool is not null
-            && _custody.Current is { } custody
+        if (_custody.Current is { } custody
             && columnPool.TryWatch(root, custody.SampledColumns, gloas, () => _work.Writer.TryWrite(new ColumnsHeldItem(root))))
         {
             _columnWatched.Add(root);
@@ -1443,7 +1449,7 @@ public sealed class BeaconSyncOrchestrator(
             return;
         }
 
-        columnPool!.Unwatch(root);
+        columnPool.Unwatch(root);
     }
 
     private void ReleaseIdleColumnWatches()
@@ -1983,12 +1989,12 @@ public sealed class BeaconSyncOrchestrator(
         {
             case ExecutionPayloadEnvelopeImportResult.Valid or ExecutionPayloadEnvelopeImportResult.Optimistic:
                 Hash256 blockRoot = message.BeaconBlockRoot!;
-                envelopePool?.Add(blockRoot, envelope, persisted: true);
-                gossipRouter.MarkEnvelopeSeen(blockRoot, message.BuilderIndex);
+                envelopePool.Add(blockRoot, envelope, persisted: true);
+                gossipSeen.MarkEnvelopeSeen(blockRoot, message.BuilderIndex);
                 await OnPayloadRecordedAsync(blockRoot, token);
                 break;
             case ExecutionPayloadEnvelopeImportResult.AlreadyKnown:
-                gossipRouter.MarkEnvelopeSeen(message.BeaconBlockRoot!, message.BuilderIndex);
+                gossipSeen.MarkEnvelopeSeen(message.BeaconBlockRoot!, message.BuilderIndex);
                 break;
             case ExecutionPayloadEnvelopeImportResult.UnknownBlock:
                 _pendingEnvelopesByBlock.Add(message.BeaconBlockRoot!, envelope, source, slotClock.CurrentSlot);
@@ -2081,7 +2087,7 @@ public sealed class BeaconSyncOrchestrator(
         if (Volatile.Read(ref _activeEnvelopeFetches) < MaxConcurrentAncestorFetches)
         {
             _envelopeRequestedAtSlot.Set(parentRoot, currentSlot);
-            IReadOnlyList<IBeaconSyncPeer> peers = rotation.Take(peerPool.GetBestPeers(0), MaxBackfillPeersPerRequest);
+            IReadOnlyList<IBeaconSyncPeer> peers = rotation.Take(peerManager.GetBestPeers(0), MaxBackfillPeersPerRequest);
             Interlocked.Increment(ref _activeEnvelopeFetches);
             _ = FetchParentEnvelopesAsync(parentRoot, peers, token);
         }
@@ -2179,7 +2185,7 @@ public sealed class BeaconSyncOrchestrator(
 
             // [IGNORE] a later envelope for a (block root, builder index) that already has a valid one; claimed before any data or engine wait.
             ExecutionPayloadEnvelope message = item.Envelope.Message!;
-            verdict?.Complete(signed == true && gossipRouter.MarkEnvelopeSeen(message.BeaconBlockRoot!, message.BuilderIndex) ? MessageValidity.Accepted : MessageValidity.Ignored);
+            verdict?.Complete(signed == true && gossipSeen.MarkEnvelopeSeen(message.BeaconBlockRoot!, message.BuilderIndex) ? MessageValidity.Accepted : MessageValidity.Ignored);
         }
 
         return await ImportEnvelopeAsync(item.Envelope, token, item.Source);
@@ -2299,7 +2305,7 @@ public sealed class BeaconSyncOrchestrator(
             return;
         }
 
-        if (gossipRouter.IsProposalSeen(block.Slot, block.ProposerIndex))
+        if (gossipSeen.IsProposalSeen(block.Slot, block.ProposerIndex))
         {
             if (_logger.IsDebug) _logger.Debug($"Ignoring repeat gossip proposal for slot {block.Slot} by proposer {block.ProposerIndex}");
             verdict?.Complete(MessageValidity.Ignored);
@@ -2439,7 +2445,7 @@ public sealed class BeaconSyncOrchestrator(
             return true;
         }
 
-        if (_pendingCount >= MaxPendingGossipBlocks || gossipRouter.IsProposalSeen(block.Slot, block.ProposerIndex))
+        if (_pendingCount >= MaxPendingGossipBlocks || gossipSeen.IsProposalSeen(block.Slot, block.ProposerIndex))
         {
             return false;
         }
@@ -2461,7 +2467,7 @@ public sealed class BeaconSyncOrchestrator(
         }
 
         QueuePendingGossipBlock(block);
-        gossipRouter.MarkProposalSeen(block.Slot, block.ProposerIndex);
+        gossipSeen.MarkProposalSeen(block.Slot, block.ProposerIndex);
         _heldForPayload.Add(root);
         await ResumeAncestorWalksAsync(root, token);
         return true;
@@ -2617,7 +2623,7 @@ public sealed class BeaconSyncOrchestrator(
         }
 
         _ancestorFetches[root] = [(chain, sources)];
-        IReadOnlyList<IBeaconSyncPeer> candidates = peerPool.GetBestPeers(0);
+        IReadOnlyList<IBeaconSyncPeer> candidates = peerManager.GetBestPeers(0);
         _ancestorPeerSelections.TryGet(root, out int cursor);
         IBeaconSyncPeer[] peers = new IBeaconSyncPeer[Math.Min(candidates.Count, MaxBackfillPeersPerRequest)];
         for (int i = 0; i < peers.Length; i++) peers[i] = candidates[(cursor + i) % candidates.Count];
@@ -2708,7 +2714,7 @@ public sealed class BeaconSyncOrchestrator(
         ulong reached = Math.Min(slot, slotClock.CurrentSlot);
         if (reached > (_lastHead?.HeadSlot ?? _syncTip.Slot))
         {
-            peerPool.RefreshStatusesBehind(reached, reason);
+            peerManager.RefreshStatusesBehind(reached, reason);
         }
     }
 
@@ -2863,11 +2869,11 @@ public sealed class BeaconSyncOrchestrator(
         ulong wallSlot = slotClock.CurrentSlot;
         for (ulong slot = wallSlot == 0 ? 0 : wallSlot - 1; slot <= wallSlot + 1; slot++)
         {
-            gossipRouter.SetPtc(slot, PtcReader is { } reader ? reader(head.HeadRoot, slot) : (importer as BlockImporter)?.GetPtc(head.HeadRoot, slot));
+            gossipSeen.SetPtc(slot, PtcReader is { } reader ? reader(head.HeadRoot, slot) : (importer as BlockImporter)?.GetPtc(head.HeadRoot, slot));
         }
 
         // Topics exist only once the libp2p host has started.
-        if (!GossipStarted && p2p?.LocalPeerId is not null && head.HeadSlot + GossipStartDistanceSlots >= slotClock.CurrentSlot)
+        if (!GossipStarted && p2p.LocalPeerId is not null && head.HeadSlot + GossipStartDistanceSlots >= slotClock.CurrentSlot)
         {
             StartGossip();
         }
@@ -2879,7 +2885,7 @@ public sealed class BeaconSyncOrchestrator(
         statusHolder.ExecutionInSync = executionInSync;
         StatusMessageV2 headStatus = new()
         {
-            ForkDigest = _currentDigest,
+            ForkDigest = _digestBytes ??= _currentDigest.ToArray(),
             FinalizedRoot = head.Finalized.Root,
             FinalizedEpoch = finalizedEpoch,
             HeadRoot = head.HeadRoot,
@@ -2887,18 +2893,15 @@ public sealed class BeaconSyncOrchestrator(
         };
         Hash256? fullHeadRoot = head.HeadPayloadFull ? head.HeadRoot : null;
         statusHolder.Publish(headStatus, fullHeadRoot);
-        if (headSnapshots is not null)
+        HeadSnapshot? previousSnapshot = headSnapshots.Current;
+        bool capture = headSnapshots.CaptureState;
+        headSnapshots.Current = new HeadSnapshot(headStatus, fullHeadRoot, head.Justified.Root, executionInSync)
         {
-            HeadSnapshot? previousSnapshot = headSnapshots.Current;
-            bool capture = headSnapshots.CaptureState;
-            headSnapshots.Current = new HeadSnapshot(headStatus, fullHeadRoot, head.Justified.Root, executionInSync)
-            {
-                ForkChoice = forkChoiceSnapshots?.Current,
-                State = capture ? ReadApiState(importer, head.HeadRoot, previousSnapshot) : null,
-                JustifiedState = capture ? ReadApiCheckpointState(importer, head.Justified, previousSnapshot) : null,
-                FinalizedState = capture ? ReadApiCheckpointState(importer, new CheckpointRef(finalizedEpoch, head.Finalized.Root), previousSnapshot) : null,
-            };
-        }
+            ForkChoice = forkChoiceSnapshots.Current,
+            State = capture ? ReadApiState(importer, head.HeadRoot, previousSnapshot) : null,
+            JustifiedState = capture ? ReadApiCheckpointState(importer, head.Justified, previousSnapshot) : null,
+            FinalizedState = capture ? ReadApiCheckpointState(importer, new CheckpointRef(finalizedEpoch, head.Finalized.Root), previousSnapshot) : null,
+        };
     }
 
     /// <summary>The post-state of <paramref name="root"/> for the Beacon API: the one <paramref name="previous"/> captured for it, otherwise the one the importer holds.</summary>
@@ -2993,12 +2996,24 @@ public sealed class BeaconSyncOrchestrator(
         }
     }
 
+    private void ReleaseEarlyGossipBlocks(ulong slot)
+    {
+        foreach (GossipBlockItem due in _earlyGossipBlocks.FindAll(early => early.Block.Slot <= slot))
+        {
+            _earlyGossipBlocks.Remove(due);
+            if (!_work.Writer.TryWrite(due))
+            {
+                due.Verdict?.Complete(MessageValidity.Throttled);
+            }
+        }
+    }
+
     /// <summary>Per-slot work: fork-choice tick, head step, BPO/fork digest rotation, and the once-per-epoch status log.</summary>
     internal async Task ProcessSlotAsync(ulong slot, CancellationToken token)
     {
-        gossipRouter.ReleaseDueMessages();
+        ReleaseEarlyGossipBlocks(slot);
         SweepGossipVerdicts();
-        columnRouter?.RetryPendingGloas();
+        columnRouter.RetryPendingGloas();
         _importer!.OnSlotTick(slot);
         await RunHeadStepAsync(token);
         if (_lastHead is { } stalled && HasHeadStalled(stalled.HeadSlot, slot) && GossipStarted && stalled.HeadSlot + GossipStartDistanceSlots < slot)
@@ -3010,7 +3025,7 @@ public sealed class BeaconSyncOrchestrator(
         if (_lastHead is { } lagging && lagging.HeadSlot + FollowingHeadSlackSlots < slot)
         {
             bool peerAhead = false;
-            foreach (IBeaconSyncPeer peer in peerPool.GetBestPeers(lagging.HeadSlot + 1))
+            foreach (IBeaconSyncPeer peer in peerManager.GetBestPeers(lagging.HeadSlot + 1))
             {
                 if (peer.HeadSlot <= lagging.HeadSlot) continue;
                 peerAhead = true;
@@ -3026,9 +3041,10 @@ public sealed class BeaconSyncOrchestrator(
         if (_nextRotation is { } rotation && epoch >= rotation.Epoch)
         {
             _currentDigest = rotation.Digest;
+            _digestBytes = null;
             _nextRotation = GossipTopics.NextRotation(spec, rotation.Epoch);
-            discovery?.UpdateLocalEnr();
-            if (_logger.IsInfo) _logger.Info($"Rotated beacon gossip fork digest to 0x{Convert.ToHexStringLower(rotation.Digest)} at epoch {epoch}");
+            discovery.UpdateLocalEnr();
+            if (_logger.IsInfo) _logger.Info($"Rotated beacon gossip fork digest to 0x{rotation.Digest} at epoch {epoch}");
         }
 
         // Empty until StartGossip has started the routers.
@@ -3037,7 +3053,7 @@ public sealed class BeaconSyncOrchestrator(
             TryStartColumnGossip();
             ReconcileGossipDigests(epoch);
             // After the digests are joined, so a subnet is advertised only once its topics are.
-            attestationSubnets?.Update(slot);
+            attestationSubnets.Update(slot);
         }
 
         await DrainPendingRetriesAsync(token);
@@ -3048,52 +3064,51 @@ public sealed class BeaconSyncOrchestrator(
         if (epoch > _statusLogEpoch && _lastHead is { } head && _logger.IsInfo)
         {
             _statusLogEpoch = epoch;
-            _logger.Info($"Beacon chain: head slot {head.HeadSlot} ({head.HeadRoot}), finalized epoch {head.Finalized.Epoch}, peers {peerManager?.PeerCount ?? 0}/{config.TargetPeerCount}, EL {(!engine.IsAvailable ? "unavailable" : _elInSync ? "in sync" : "syncing")}");
+            _logger.Info($"Beacon chain: head slot {head.HeadSlot} ({head.HeadRoot}), finalized epoch {head.Finalized.Epoch}, peers {peerManager.PeerCount}/{config.TargetPeerCount}, EL {(!engine.IsAvailable ? "unavailable" : _elInSync ? "in sync" : "syncing")}");
         }
     }
 
-    /// <summary>Routes the gossip router's blocks and envelopes into the work channel and its votes and slashings into the vote channel; gossip overflow is droppable.</summary>
-    internal void RouteGossipEvents()
-    {
-        gossipRouter.RequiresPtc = true;
-        // A queue that is full refuses the work for local load, which the router throttles: no penalty, and a later copy is checked again.
-        gossipRouter.BeaconBlockReceived += (block, verdict) => ThrottleUnless(_work.Writer.TryWrite(new GossipBlockItem(block, verdict)), verdict);
-        gossipRouter.AggregateAndProofReceived += (aggregate, verdict) => ThrottleUnless(QueueVote(new GossipAggregateItem(aggregate, verdict)), verdict);
-        gossipRouter.GloasAggregateAndProofReceived += (aggregate, verdict) => ThrottleUnless(QueueVote(new GossipGloasAggregateItem(aggregate, verdict)), verdict);
-        gossipRouter.AttesterSlashingReceived += (slashing, verdict) => ThrottleUnless(QueueVote(new GossipAttesterSlashingItem(slashing, verdict)), verdict);
-        gossipRouter.GloasAttesterSlashingReceived += (slashing, verdict) => ThrottleUnless(QueueVote(new GossipGloasAttesterSlashingItem(slashing, verdict)), verdict);
-        gossipRouter.ExecutionPayloadEnvelopeReceived += (envelope, verdict) => ThrottleUnless(_work.Writer.TryWrite(new GossipEnvelopeItem(envelope, verdict)), verdict);
-        gossipRouter.PayloadAttestationMessageReceived += (vote, verdict) =>
-        {
-            if (!QueueVote(new GossipPayloadAttestationItem(vote, verdict)))
-            {
-                verdict.Complete(MessageValidity.Throttled);
-            }
-        };
-        // Already accepted and forwarded on its subnet, so a vote fork choice cannot take now is dropped without a verdict to give.
-        // One the full vote queue refuses still counts against the slot's budget: the worker is behind as it is.
-        gossipRouter.AttestationReceived += attestation =>
-        {
-            if (_subnetAttestations.TryTake(slotClock.CurrentSlot)) QueueGossipAttestation(attestation);
-        };
+    /// <inheritdoc/>
+    public bool TryQueueBeaconBlock(ForkedSignedBeaconBlock block, GossipVerdict verdict) => _work.Writer.TryWrite(new GossipBlockItem(block, verdict));
 
-        static void ThrottleUnless(bool queued, GossipVerdict verdict)
-        {
-            if (!queued)
-            {
-                verdict.Complete(MessageValidity.Throttled);
-            }
-        }
+    /// <inheritdoc/>
+    public bool TryQueueAggregateAndProof(SignedAggregateAndProof aggregate, GossipVerdict verdict) =>
+        QueueVote(new GossipAggregateItem(aggregate, verdict), verdict.NotBeforeSlot, _heldAggregates);
+
+    /// <inheritdoc/>
+    public bool TryQueueGloasAggregateAndProof(SignedAggregateAndProofGloas aggregate, GossipVerdict verdict) =>
+        QueueVote(new GossipGloasAggregateItem(aggregate, verdict), verdict.NotBeforeSlot, _heldAggregates);
+
+    /// <inheritdoc/>
+    public bool TryQueueAttesterSlashing(AttesterSlashing slashing, GossipVerdict verdict) => QueueVote(new GossipAttesterSlashingItem(slashing, verdict));
+
+    /// <inheritdoc/>
+    public bool TryQueueGloasAttesterSlashing(AttesterSlashingGloas slashing, GossipVerdict verdict) => QueueVote(new GossipGloasAttesterSlashingItem(slashing, verdict));
+
+    /// <inheritdoc/>
+    public bool TryQueueExecutionPayloadEnvelope(SignedExecutionPayloadEnvelope envelope, GossipVerdict verdict) => _work.Writer.TryWrite(new GossipEnvelopeItem(envelope, verdict));
+
+    /// <inheritdoc/>
+    public bool TryQueuePayloadAttestationMessage(PayloadAttestationMessage vote, GossipVerdict verdict) => QueueVote(new GossipPayloadAttestationItem(vote, verdict));
+
+    /// <inheritdoc/>
+    /// <remarks>One the full vote queue refuses still counts against the slot's budget: the worker is behind as it is.</remarks>
+    public void OnAcceptedAttestation(Attestation attestation)
+    {
+        if (_subnetAttestations.TryTake(slotClock.CurrentSlot)) QueueGossipAttestation(attestation);
     }
 
     /// <summary>Queues an attestation that passed the <c>beacon_attestation_{subnet_id}</c> gossip checks for fork choice on the worker, with the gossip votes.</summary>
     /// <returns><c>false</c> when the vote queue is full and the attestation is dropped.</returns>
-    internal bool QueueGossipAttestation(Attestation attestation) => QueueVote(new GossipAttestationItem(attestation), attestation.Data!.Slot);
+    internal bool QueueGossipAttestation(Attestation attestation) => QueueVote(new GossipAttestationItem(attestation), attestation.Data!.Slot, _pendingAttestations);
 
-    private bool QueueVote(WorkItem vote, ulong notBeforeSlot = 0)
+    private bool QueueVote(WorkItem vote) => QueueVote(vote, 0, _votes);
+
+    /// <param name="early">The queue the vote waits in when <paramref name="notBeforeSlot"/> is after the newest queued tick.</param>
+    private bool QueueVote(WorkItem vote, ulong notBeforeSlot, Channel<QueuedVote> early)
     {
         ulong newestTick = Volatile.Read(ref _newestSlotTick);
-        Channel<QueuedVote> queue = notBeforeSlot > newestTick ? _pendingAttestations : _votes;
+        Channel<QueuedVote> queue = notBeforeSlot > newestTick ? early : _votes;
         newestTick = Math.Max(newestTick, notBeforeSlot);
         // A vote stamped with a tick the worker has not reached cannot be read until then, so a tick stuck behind a full work channel must not let them fill the queue.
         bool ahead = newestTick > Volatile.Read(ref _reachedSlotTick);
@@ -3124,7 +3139,7 @@ public sealed class BeaconSyncOrchestrator(
         }
     }
 
-    private void StartGossip() => StartGossip(p2p!.GetTopic);
+    private void StartGossip() => StartGossip(p2p.GetTopic);
 
     /// <summary>Subscribes wall-epoch digests from <see cref="GossipTopics.DigestsAround"/> and sampled column subnets, routing droppable gossip into work.</summary>
     /// <remarks>Until discovery advertises custody, every tick retries column subscriptions.</remarks>
@@ -3132,9 +3147,8 @@ public sealed class BeaconSyncOrchestrator(
     {
         GossipStarted = true;
         _getTopic = getTopic;
-        RouteGossipEvents();
-        gossipRouter.Start(getTopic, _currentDigest);
-        if (!TryStartColumnGossip() && columnRouter is not null && _logger.IsWarn)
+        gossipSeen.RequiresPtc = true;
+        if (!TryStartColumnGossip() && _logger.IsWarn)
         {
             _logger.Warn("No local column custody yet; data column sidecar subnets are subscribed once discovery has one");
         }
@@ -3150,7 +3164,7 @@ public sealed class BeaconSyncOrchestrator(
             return true;
         }
 
-        if (columnRouter is null || _custody.Current is not { } custody)
+        if (_custody.Current is not { } custody)
         {
             return false;
         }
@@ -3162,7 +3176,7 @@ public sealed class BeaconSyncOrchestrator(
             subnets.Add(CustodyGroups.ComputeSubnetForDataColumnSidecar(column));
         }
 
-        columnRouter.Start(_getTopic!, _currentDigest, [.. subnets], p2p is null ? null : p2p.Publish);
+        columnRouter.Start(_getTopic!, _currentDigest, [.. subnets], p2p.Publish);
         _columnGossipStarted = true;
         return true;
     }
@@ -3177,25 +3191,25 @@ public sealed class BeaconSyncOrchestrator(
         }
 
         _reconciledEpoch = epoch;
-        (byte[] Digest, bool Gloas)[] wanted = GossipTopics.DigestsAround(spec, epoch);
-        foreach ((byte[] digest, bool _) in _gossipDigests)
+        (ForkDigest Digest, bool Gloas)[] wanted = GossipTopics.DigestsAround(spec, epoch);
+        foreach ((ForkDigest digest, bool _) in _gossipDigests)
         {
-            if (!Array.Exists(wanted, w => w.Digest.AsSpan().SequenceEqual(digest)))
+            if (!Array.Exists(wanted, w => w.Digest == digest))
             {
                 gossipRouter.UnsubscribeDigest(digest);
                 if (_columnGossipStarted)
                 {
-                    columnRouter!.UnsubscribeDigest(digest);
+                    columnRouter.UnsubscribeDigest(digest);
                 }
             }
         }
 
-        foreach ((byte[] digest, bool _) in wanted)
+        foreach ((ForkDigest digest, bool _) in wanted)
         {
             gossipRouter.SubscribeDigest(digest);
             if (_columnGossipStarted)
             {
-                columnRouter!.SubscribeDigest(digest);
+                columnRouter.SubscribeDigest(digest);
             }
         }
 
@@ -3408,7 +3422,7 @@ public sealed class BeaconSyncOrchestrator(
         ulong startSlot = run[0].Slot;
         ulong count = run[^1].Slot - startSlot + 1;
         // Status v2 earliest_available_slot (fulu/p2p-interface.md): prefer peers serving from the run start; with none, a peer serving part of the run still beats none.
-        IReadOnlyList<IBeaconSyncPeer> reaching = peerPool.GetBestPeers(startSlot);
+        IReadOnlyList<IBeaconSyncPeer> reaching = peerManager.GetBestPeers(startSlot);
         List<IBeaconSyncPeer> eligible = [with(reaching.Count)];
         foreach (IBeaconSyncPeer peer in reaching)
         {
@@ -3508,7 +3522,7 @@ public sealed class BeaconSyncOrchestrator(
     }
 
     private Task RunDiscoveryDialLoopAsync(CancellationToken token)
-        => peerManager!.DialDiscoveredPeersAsync(discovery!.DiscoverPeers(token), token);
+        => peerManager.DialDiscoveredPeersAsync(discovery.DiscoverPeers(token), token);
 
     /// <summary>Logs sync progress at most once per second, and only when the sync tip's slot has moved, until the node follows head in sync.</summary>
     /// <remarks>Once following head with the execution layer in sync, the per-epoch status line is enough.</remarks>
@@ -3525,7 +3539,7 @@ public sealed class BeaconSyncOrchestrator(
 
         double seconds = (now - _progressLogMs) / 1000.0;
         ulong newPayloadMs = Metrics.BeaconChainNewPayloadMilliseconds;
-        _logger.Info($"Beacon sync: slot {slot} (+{slot - _progressLogSlot} slots, {_blocksSinceProgressLog / seconds:F1} blocks/s, {_importMsSinceProgressLog / _blocksSinceProgressLog} ms/block of which newPayload {(long)(newPayloadMs - _newPayloadMsAtProgressLog) / _blocksSinceProgressLog} ms), {behind} behind wall slot {wallSlot}, finalized epoch {_lastHead?.Finalized.Epoch ?? 0}, peers {peerManager?.PeerCount ?? 0}/{config.TargetPeerCount}, EL {(!engine.IsAvailable ? "unavailable" : _elInSync ? "in sync" : "syncing")}");
+        _logger.Info($"Beacon sync: slot {slot} (+{slot - _progressLogSlot} slots, {_blocksSinceProgressLog / seconds:F1} blocks/s, {_importMsSinceProgressLog / _blocksSinceProgressLog} ms/block of which newPayload {(long)(newPayloadMs - _newPayloadMsAtProgressLog) / _blocksSinceProgressLog} ms), {behind} behind wall slot {wallSlot}, finalized epoch {_lastHead?.Finalized.Epoch ?? 0}, peers {peerManager.PeerCount}/{config.TargetPeerCount}, EL {(!engine.IsAvailable ? "unavailable" : _elInSync ? "in sync" : "syncing")}");
         _progressLogSlot = slot;
         _progressLogMs = now;
         _blocksSinceProgressLog = 0;

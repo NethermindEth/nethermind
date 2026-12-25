@@ -12,13 +12,18 @@ public class MergeSealValidator(
     ISealValidator preMergeSealValidator)
     : ITimeDependentSealValidator
 {
+    public bool RequiresParentForSyncCredit => preMergeSealValidator.RequiresParentForSyncCredit;
+
+    public bool CanCreditChild(BlockHeader parent, BlockHeader child) =>
+        !poSSwitcher.IsPostMerge(child) && preMergeSealValidator.CanCreditChild(parent, child);
+
     public bool ValidateParams(BlockHeader parent, BlockHeader header, bool isUncle) =>
         ValidateParams(parent, header, isUncle, out _);
 
     public bool ValidateParams(BlockHeader parent, BlockHeader header, bool isUncle, out bool retryable)
     {
         retryable = false;
-        return poSSwitcher.IsPostMerge(header) || preMergeSealValidator.ValidateParams(parent, header, isUncle, out retryable);
+        return (!isUncle && poSSwitcher.IsPostMerge(header)) || preMergeSealValidator.ValidateParams(parent, header, isUncle, out retryable);
     }
 
     public bool ValidateSeal(BlockHeader header, bool force)
@@ -31,4 +36,6 @@ public class MergeSealValidator(
     // hint and the pre-merge validator never prepares its cache.
     public void HintValidationRange(Guid guid, ulong start, ulong end) =>
         preMergeSealValidator.HintValidationRange(guid, start, end);
+
+    public void ReleaseValidationRange(Guid guid) => preMergeSealValidator.ReleaseValidationRange(guid);
 }

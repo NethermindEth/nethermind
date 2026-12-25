@@ -101,7 +101,7 @@ public class BlobTxServingBenchmarks
         int contentLength = 0;
         for (int i = 0; i < transactions.Length; i++)
         {
-            if (!_pool.TryGetValue(_hashes[i], out transactions[i])) throw new InvalidOperationException("Transaction not found.");
+            if (!_pool.TryGetValue(_hashes[i], out transactions[i]!)) throw new InvalidOperationException("Transaction not found.");
             _ = transactions[i].GetLength();
             contentLength += MempoolTxDecoder.Instance.GetLength(transactions[i]);
         }
@@ -124,8 +124,8 @@ public class BlobTxServingBenchmarks
         int contentLength = 0;
         for (int i = 0; i < encodings.Length; i++)
         {
-            if (!_pool.TryGetAvailableCellMask(_hashes[i], out _, out encodings[i])) throw new InvalidOperationException("Transaction not found.");
-            contentLength += TxDecoder.GetWrappedTxLength(TxType.Blob, encodings[i]!.Count);
+            if (!_pool.TryGetAvailableCellMask(_hashes[i], out _, out encodings[i]!)) throw new InvalidOperationException("Transaction not found.");
+            contentLength += TxDecoder.GetWrappedTxLength(TxType.Blob, encodings[i].Count);
         }
 
         int length = global::Nethermind.Serialization.Rlp.Rlp.LengthOfSequence(contentLength);

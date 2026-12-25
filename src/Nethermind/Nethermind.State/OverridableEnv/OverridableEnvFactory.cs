@@ -22,15 +22,23 @@ public class OverridableEnvFactory(IWorldStateManager worldStateManager, ILifeti
 
     private IOverridableEnv Create(StateReadOverlaySlot? readOverlay, bool merkleizeOverrides)
     {
-        IOverridableWorldScope overridableScope = worldStateManager.CreateOverridableWorldScope();
-        IWorldStateScopeProvider scopeProvider = readOverlay is null
-            ? overridableScope.WorldState
-            : new OverlaidScopeProvider(overridableScope.WorldState, readOverlay);
+        bool hasScopedWorld = parentLifetimeScope.IsRegistered<IOverridableWorldScope>();
 
-        ILifetimeScope childLifetimeScope = parentLifetimeScope.BeginLifetimeScope((builder) =>
+        ILifetimeScope childLifetimeScope = parentLifetimeScope.BeginLifetimeScope(builder =>
         {
+            if (!hasScopedWorld)
+                builder.AddScoped<IOverridableWorldScope>(_ => worldStateManager.CreateOverridableWorldScope());
+
+            builder.Register(context =>
+                {
+                    IWorldStateScopeProvider worldState = context.Resolve<IOverridableWorldScope>().WorldState;
+                    return readOverlay is null ? worldState : new OverlaidScopeProvider(worldState, readOverlay);
+                })
+                .As<IWorldStateScopeProvider>()
+                .InstancePerLifetimeScope()
+                .ExternallyOwned();
+
             builder
-                .AddSingleton<IWorldStateScopeProvider>(scopeProvider)
                 .AddScoped<CodeOverrideStore>()
                 .AddDecorator<ICodeInfoRepository, OverridableCodeInfoRepository>()
                 .AddScoped<IOverridableCodeInfoRepository, ICodeInfoRepository>((codeInfoRepo) =>
@@ -38,8 +46,16 @@ public class OverridableEnvFactory(IWorldStateManager worldStateManager, ILifeti
                     ?? throw new InvalidOperationException($"{nameof(ICodeInfoRepository)} must be decorated by {nameof(OverridableCodeInfoRepository)}."));
         });
 
-        OverridableSpecProvider overridableSpecProvider = new(specProvider);
-        return new OverridableEnv(overridableScope, childLifetimeScope, specProvider, overridableSpecProvider, readOverlay, merkleizeOverrides);
+        try
+        {
+            IOverridableWorldScope overridableScope = childLifetimeScope.Resolve<IOverridableWorldScope>();
+            return new OverridableEnv(overridableScope, childLifetimeScope, specProvider, new OverridableSpecProvider(specProvider), readOverlay, merkleizeOverrides);
+        }
+        catch
+        {
+            childLifetimeScope.Dispose();
+            throw;
+        }
     }
 
     private class OverridableEnv(
@@ -52,6 +68,8 @@ public class OverridableEnvFactory(IWorldStateManager worldStateManager, ILifeti
     ) : Module, IOverridableEnv, IDisposable
     {
         private IDisposable? _worldScopeCloser;
+        // Set by a completed Reset, so TryOpen skips resetting an env its last scope already reset.
+        private bool _isClean = true;
         private readonly IOverridableCodeInfoRepository _codeInfoRepository = childLifetimeScope.Resolve<IOverridableCodeInfoRepository>();
         private readonly CodeOverrideStore _codeOverrides = childLifetimeScope.Resolve<CodeOverrideStore>();
         private readonly IWorldState _worldState = childLifetimeScope.Resolve<IWorldState>();
@@ -120,7 +138,8 @@ public class OverridableEnvFactory(IWorldStateManager worldStateManager, ILifeti
         {
             if (_worldScopeCloser is not null) throw new InvalidOperationException("Previous overridable world scope was not closed");
 
-            Reset();
+            if (!_isClean) Reset();
+            _isClean = false;
 
             if (specOverride is not null)
                 overridableSpecProvider.SetOverride(specOverride);
@@ -145,6 +164,7 @@ public class OverridableEnvFactory(IWorldStateManager worldStateManager, ILifeti
             _worldScopeCloser?.Dispose();
             _worldScopeCloser = null;
             overridableScope.ResetOverrides();
+            _isClean = true;
         }
 
         protected override void Load(ContainerBuilder builder)

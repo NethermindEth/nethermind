@@ -6,7 +6,6 @@ using Autofac;
 using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.Engine;
 using Nethermind.BeaconChain.P2P;
-using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.Storage;
@@ -37,17 +36,17 @@ public class BeaconChainServiceGloasAnchorTests
         BeaconChainConfig config = new() { CheckpointStateFile = files.StateFile, CheckpointSyncUrl = "http://invalid.localhost:1" };
         BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>(), GloasCheckpointFiles.Spec);
 
-        (_, TestErrorLogManager.Error[] fresh, _) = await StartAsync(config, store);
+        (_, TestErrorLogManager.Error[] freshErrors, _, bool freshReachedP2P) = await StartAsync(config, store);
         bool anchored = store.TryGetAnchor(out Hash256? anchorRoot, out _);
-        (_, TestErrorLogManager.Error[] resumed, _) = await StartAsync(config, store);
+        (_, TestErrorLogManager.Error[] resumedErrors, _, bool resumedReachedP2P) = await StartAsync(config, store);
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(anchored, Is.True, "the fresh start checkpoint-synced the Gloas anchor, so the second start resumes");
         Assert.That(anchorRoot, Is.EqualTo(first.Root));
-        foreach ((TestErrorLogManager.Error[] errors, string start) in new[] { (fresh, "fresh"), (resumed, "resumed") })
+        foreach ((TestErrorLogManager.Error[] errors, bool reachedP2P, string start) in new[] { (freshErrors, freshReachedP2P, "fresh"), (resumedErrors, resumedReachedP2P, "resumed") })
         {
-            Assert.That(errors, Has.Length.EqualTo(1), start);
-            Assert.That(errors[0].Exception, Is.TypeOf<InvalidOperationException>().And.Message.Contains("P2P components"), $"{start}: the orchestrator was reached");
+            Assert.That(errors, Is.Empty, start);
+            Assert.That(reachedP2P, Is.True, $"{start}: the orchestrator was reached");
         }
     }
 
@@ -110,24 +109,35 @@ public class BeaconChainServiceGloasAnchorTests
             : new ForkedSignedBeaconBlock.OfFulu(new SignedBeaconBlock { Message = chain.AnchorBlock, Signature = default }));
         store.SetAnchor(chain.AnchorRoot, blockSlot);
 
-        (Exception? refusal, TestErrorLogManager.Error[] errors, int pubkeys) = await StartAsync(new BeaconChainConfig { CheckpointSyncUrl = "http://invalid.localhost:1" }, store);
+        (Exception? refusal, TestErrorLogManager.Error[] errors, int pubkeys, bool reachedP2P) = await StartAsync(new BeaconChainConfig { CheckpointSyncUrl = "http://invalid.localhost:1" }, store);
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(blockSlot, Is.Not.EqualTo(stateSlot), "fixture: the block slot must be told apart from the state slot");
         Assert.That(refusal, Is.TypeOf<InvalidDataException>().And.Message.Contains($"at slot {blockSlot} is a {(gloasBlock ? BeaconFork.Gloas : BeaconFork.Fulu)} block"));
-        Assert.That(errors, Is.Empty, "the background run never started");
+        Assert.That(errors, Is.Empty);
+        Assert.That(reachedP2P, Is.False, "the background run never started");
         Assert.That(pubkeys, Is.Zero, "refused before the pubkey cache is built");
     }
 
-    private static async Task<(Exception? Refusal, TestErrorLogManager.Error[] Errors, int PubkeyCount)> StartAsync(BeaconChainConfig config, BeaconChainStore store)
+    /// <summary>Starts the service and stops it once the orchestrator starts the P2P host.</summary>
+    private static async Task<(Exception? Refusal, TestErrorLogManager.Error[] Errors, int PubkeyCount, bool ReachedP2P)> StartAsync(BeaconChainConfig config, BeaconChainStore store)
     {
         BeaconChainSpec spec = GloasCheckpointFiles.Spec;
         TestErrorLogManager logManager = new();
         PubkeyCache pubkeyCache = new();
         SlotClock clock = new(spec, Timestamper.Default);
-        IBeaconSyncPeerPool pool = Substitute.For<IBeaconSyncPeerPool>();
+        IBeaconPeerManager pool = Substitute.For<IBeaconPeerManager>();
         IEngineDriver engine = Substitute.For<IEngineDriver>();
-        BeaconSyncOrchestrator orchestrator = new(
+        BeaconChainService? startedService = null;
+        bool reachedP2P = false;
+        IBeaconP2P p2p = Substitute.For<IBeaconP2P>();
+        p2p.StartAsync(Arg.Any<CancellationToken>()).Returns(_ =>
+        {
+            reachedP2P = true;
+            startedService!.Stop();
+            return Task.FromCanceled(new CancellationToken(canceled: true));
+        });
+        BeaconSyncOrchestrator orchestrator = BeaconTestServices.CreateBeaconSyncOrchestrator(
             config,
             spec,
             store,
@@ -136,11 +146,13 @@ public class BeaconChainServiceGloasAnchorTests
             pool,
             new RangeSync(pool, logManager, BeaconTestServices.CreateDataColumnSidecarPool(), spec, RangeSyncTests.ClockAtGenesis(spec)),
             clock,
-            new GossipRouter(spec, clock, logManager),
+            BeaconTestServices.CreateGossipRouter(spec, clock, logManager: logManager),
             new BeaconChainStatusHolder(spec, Timestamper.Default),
-            logManager);
+            logManager,
+            p2p: p2p);
         using CheckpointSync checkpointSync = new(config, spec, store, logManager);
         using BeaconChainService service = new(config, spec, store, pubkeyCache, checkpointSync, orchestrator, new ExternalClDetector(config, new Lazy<IEngineRpcModule>(() => Substitute.For<IEngineRpcModule>()), logManager), logManager);
+        startedService = service;
         Task run;
         try
         {
@@ -148,10 +160,10 @@ public class BeaconChainServiceGloasAnchorTests
         }
         catch (InvalidDataException e)
         {
-            return (e, [.. logManager.Errors], pubkeyCache.Count);
+            return (e, [.. logManager.Errors], pubkeyCache.Count, reachedP2P);
         }
 
         await run;
-        return (null, [.. logManager.Errors], pubkeyCache.Count);
+        return (null, [.. logManager.Errors], pubkeyCache.Count, reachedP2P);
     }
 }

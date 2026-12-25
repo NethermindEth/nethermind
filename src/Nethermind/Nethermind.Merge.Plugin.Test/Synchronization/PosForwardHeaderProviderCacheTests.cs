@@ -11,6 +11,7 @@ using Autofac;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Consensus;
+using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
@@ -65,6 +66,7 @@ public class PosForwardHeaderProviderCacheTests
 
         _blockTree = Substitute.For<IBlockTree>();
         _blockTree.BestKnownNumber.Returns(0UL);
+        _blockTree.IsKnownBlock(Arg.Any<ulong>(), Arg.Any<Hash256>()).Returns(true);
 
         _provider = CreateProvider(_poSSwitcher);
     }
@@ -194,7 +196,7 @@ public class PosForwardHeaderProviderCacheTests
         {
             header.Difficulty = header.Number <= 9 ? 1_000UL : 0UL;
             totalDifficulty += header.Difficulty;
-            header.TotalDifficulty = totalDifficulty;
+            _blockTree.GetTotalDifficulty(Arg.Is<BlockHeader>(h => h.Hash == header.Hash)).Returns((UInt256?)totalDifficulty);
         }
 
         await AssertFreshBatchHint(batch, "0-9");
@@ -317,6 +319,69 @@ public class PosForwardHeaderProviderCacheTests
             Assert.That(second[0]!.Number, Is.EqualTo(20));
         }
         AssertChainLevelCalls(1);
+    }
+
+    /// <summary>The best known number is on another branch, and the cached branch is known only up to <paramref name="lastKnown"/>.</summary>
+    [TestCase(0UL, 40UL)]
+    [TestCase(1UL, 40UL)]
+    [TestCase(17UL, 40UL)]
+    [TestCase(39UL, 40UL)]
+    [TestCase(5UL, 63UL)]
+    public async Task Cached_slice_starts_at_the_last_known_block_of_its_branch(ulong lastKnown, ulong bestKnownNumber)
+    {
+        _blockTree.BestKnownNumber.Returns(bestKnownNumber);
+        _blockTree.IsKnownBlock(Arg.Any<ulong>(), Arg.Any<Hash256>()).Returns(ci => ci.ArgAt<ulong>(0) <= lastKnown);
+
+        using IOwnedReadOnlyList<BlockHeader?>? first = await Get();
+        using IOwnedReadOnlyList<BlockHeader?>? second = await Get();
+
+        Assert.That(second![0]!.Number, Is.EqualTo(lastKnown));
+        AssertChainLevelCalls(1);
+    }
+
+    [Test]
+    public Task Cache_is_not_used_when_none_of_its_blocks_is_known() =>
+        ExpectCalls(expected: 2, between: _ =>
+            _blockTree.IsKnownBlock(Arg.Any<ulong>(), Arg.Any<Hash256>()).Returns(false));
+
+    /// <summary>The local head is on another branch than the beacon headers and stays the best known block until their branch passes it.</summary>
+    [TestCase(98)]
+    [TestCase(97)]
+    [TestCase(60)]
+    public async Task Next_headers_start_at_the_last_added_block_after_a_split(int split)
+    {
+        const int localHead = 99;
+        const ulong pivotNumber = 299;
+        BlockTree local = Build.A.BlockTree().OfChainLength(localHead + 1).TestObject;
+        BlockTree remote = Build.A.BlockTree().OfChainLength((int)pivotNumber + 1, splitVariant: 1, splitFrom: split).TestObject;
+        BlockHeader pivot = remote.FindHeader(pivotNumber, BlockTreeLookupOptions.None)!;
+        BlockHeader next = pivot;
+        while (!local.IsKnownBlock(next.Number, next.Hash!))
+        {
+            local.Insert(next, AlwaysPoS.Instance.FinalTotalDifficulty, BlockTreeInsertHeaderOptions.BeaconHeaderInsert);
+            next = remote.FindHeader(next.ParentHash!, BlockTreeLookupOptions.None)!;
+        }
+
+        ulong splitNumber = next.Number;
+        Assert.That(splitNumber, Is.LessThan((ulong)localHead));
+
+        _beaconPivot.ProcessDestination = pivot;
+        using PosForwardHeaderProvider provider = new(new ChainLevelHelper(local, _beaconPivot, new SyncConfig(), LimboLogs.Instance), AlwaysPoS.Instance,
+            _beaconPivot, Always.Valid, local, Substitute.For<ISyncPeerPool>(), new NullSyncReport(), LimboLogs.Instance);
+        for (ulong added = 0; added <= 100; added += 10)
+        {
+            // The next request can come before the blocks of the last one are added.
+            for (int request = 0; request < 2; request++)
+            {
+                using IOwnedReadOnlyList<BlockHeader?>? headers = await provider.GetBlockHeaders(0, 32, CancellationToken.None);
+                Assert.That(headers?[0]?.Number, Is.EqualTo(splitNumber + added));
+            }
+
+            for (ulong number = splitNumber + added + 1; number <= splitNumber + added + 10; number++)
+            {
+                Assert.That(local.SuggestBlock(remote.FindBlock(number, BlockTreeLookupOptions.None)!), Is.EqualTo(AddBlockResult.Added));
+            }
+        }
     }
 
     private static BlockHeader[] BuildSequentialHeaders(ulong start, int count)

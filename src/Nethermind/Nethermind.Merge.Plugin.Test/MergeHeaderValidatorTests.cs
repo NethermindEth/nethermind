@@ -47,13 +47,11 @@ public class MergeHeaderValidatorTests
     {
         BlockHeader parent = Build.A.BlockHeader
             .WithDifficulty(900)
-            .WithTotalDifficulty(900)
             .TestObject;
 
         BlockHeader header = Build.A.BlockHeader
             .WithParent(parent)
             .WithDifficulty(0)
-            .WithTotalDifficulty(900)
             .TestObject;
 
         Context ctx = new();
@@ -69,6 +67,26 @@ public class MergeHeaderValidatorTests
     private const string ZeroDifficultyProofOfWorkError = "A proof-of-work block cannot have zero difficulty.";
     private const string NonTerminalParentError = "A proof-of-stake block cannot follow a non-terminal proof-of-work parent.";
 
+    [Test]
+    public void Composed_merge_validators_reject_zero_difficulty_uncle()
+    {
+        BlockHeader parent = Build.A.BlockHeader.WithNumber(1).WithDifficulty(1).TestObject;
+        BlockHeader uncle = Build.A.BlockHeader.WithParent(parent).WithDifficulty(0).TestObject;
+        IPoSSwitcher switcher = Substitute.For<IPoSSwitcher>();
+        switcher.GetBlockConsensusInfo(uncle).Returns((false, true));
+        ISealValidator seal = new MergeSealValidator(switcher, Always.Valid);
+        IHeaderValidator validator = new MergeHeaderValidator(switcher, Substitute.For<IHeaderValidator>(),
+            Substitute.For<IBlockTree>(), MainnetSpecProvider.Instance, seal, LimboLogs.Instance);
+
+        bool valid = validator.Validate(uncle, parent, isUncle: true, out string? error);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(valid, Is.False);
+            Assert.That(error, Is.EqualTo(ZeroDifficultyProofOfWorkError));
+        }
+    }
+
     public enum ParentKind
     {
         NonTerminalProofOfWork,
@@ -79,9 +97,7 @@ public class MergeHeaderValidatorTests
     /// <summary>Where the parent's total difficulty can be found when the child is validated.</summary>
     public enum ParentTotalDifficultySource
     {
-        Header,
         BlockTree,
-        BlockTreeWithZeroOnHeader,
         ZeroInBlockTree,
         Unknown
     }
@@ -109,57 +125,32 @@ public class MergeHeaderValidatorTests
             .WithTimestamp(parent.Timestamp + 1)
             .WithBaseFee(BaseFeeCalculator.Calculate(parent, Paris.Instance))
             .TestObject;
-        header.TotalDifficulty = childHasTotalDifficulty ? parentTotalDifficulty : null;
         using IContainer ctx = BuildContainer(specProvider, Substitute.For<IHeaderValidator>());
+        IBlockTree blockTree = ctx.Resolve<IBlockTree>();
 
-        if (parentTotalDifficultySource is not (ParentTotalDifficultySource.Header or ParentTotalDifficultySource.Unknown))
+        if (parentTotalDifficultySource != ParentTotalDifficultySource.Unknown)
         {
             // A header inserted before its total difficulty is known is stored with zero.
-            parent.TotalDifficulty = parentTotalDifficultySource == ParentTotalDifficultySource.ZeroInBlockTree ? null : parentTotalDifficulty;
-            ctx.Resolve<IBlockTree>().Insert(parent, BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
+            blockTree.Insert(parent, parentTotalDifficultySource == ParentTotalDifficultySource.ZeroInBlockTree ? null : parentTotalDifficulty, BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
         }
 
-        parent.TotalDifficulty = parentTotalDifficultySource switch
+        if (childHasTotalDifficulty)
         {
-            ParentTotalDifficultySource.Header => parentTotalDifficulty,
-            ParentTotalDifficultySource.BlockTreeWithZeroOnHeader => UInt256.Zero,
-            _ => null
-        };
+            blockTree.Insert(header, parentTotalDifficulty, BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
+        }
 
-        bool parentTotalDifficultyKnown = parentTotalDifficultySource is ParentTotalDifficultySource.Header
-            or ParentTotalDifficultySource.BlockTree or ParentTotalDifficultySource.BlockTreeWithZeroOnHeader;
+        bool parentTotalDifficultyKnown = parentTotalDifficultySource == ParentTotalDifficultySource.BlockTree;
         // With neither total difficulty known the parent rule cannot apply, and the header is validated by its difficulty as before.
-        bool expectedValid = parentKind != ParentKind.NonTerminalProofOfWork || (!childHasTotalDifficulty && !parentTotalDifficultyKnown);
+        bool expectedValid = !isUncle && (parentKind != ParentKind.NonTerminalProofOfWork || (!childHasTotalDifficulty && !parentTotalDifficultyKnown));
+        string expectedError = !isUncle && parentTotalDifficultyKnown ? NonTerminalParentError : ZeroDifficultyProofOfWorkError;
 
         bool valid = ctx.Resolve<IHeaderValidator>().Validate(header, parent, isUncle, out string? error);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(valid, Is.EqualTo(expectedValid));
-            Assert.That(error, Is.EqualTo(expectedValid ? null : parentTotalDifficultyKnown ? NonTerminalParentError : ZeroDifficultyProofOfWorkError));
+            Assert.That(error, Is.EqualTo(expectedValid ? null : expectedError));
         }
-    }
-
-    [TestCase(0UL, null, false, 0UL, TestName = "{m}(zero TTD)")]
-    [TestCase(10UL, 10UL, false, 0UL, TestName = "{m}(parent TD on the header)")]
-    [TestCase(10UL, null, true, 0UL, TestName = "{m}(parent TD not on the header)")]
-    [TestCase(10UL, null, false, 1UL, TestName = "{m}(PoW header)")]
-    public void Pos_child_reads_the_parent_total_difficulty_from_the_block_tree_only_when_needed(ulong ttd, ulong? parentTotalDifficulty, bool expectLookup, ulong headerDifficulty)
-    {
-        IPoSSwitcher poSSwitcher = Substitute.For<IPoSSwitcher>();
-        poSSwitcher.TerminalTotalDifficulty.Returns((UInt256?)new UInt256(ttd));
-        poSSwitcher.IsPostMerge(Arg.Any<BlockHeader>()).Returns(true);
-        poSSwitcher.GetBlockConsensusInfo(Arg.Any<BlockHeader>()).Returns((false, true));
-        IBlockTree blockTree = Substitute.For<IBlockTree>();
-        MergeHeaderValidator validator = new(poSSwitcher, Substitute.For<IHeaderValidator>(), blockTree, MainnetSpecProvider.Instance, Always.Valid, LimboLogs.Instance);
-        BlockHeader parent = Build.A.BlockHeader.WithDifficulty(0).TestObject;
-        parent.TotalDifficulty = parentTotalDifficulty;
-        poSSwitcher.GetBlockConsensusInfo(parent).Returns((false, false));
-        BlockHeader header = Build.A.BlockHeader.WithParent(parent).WithDifficulty(headerDifficulty).TestObject;
-
-        validator.Validate(header, parent);
-
-        blockTree.ReceivedWithAnyArgs(expectLookup ? 1 : 0).GetInfo(default, default!);
     }
 
     [Test]
@@ -192,9 +183,7 @@ public class MergeHeaderValidatorTests
     }
 
     [Test]
-    public void Pow_child_requires_a_pre_terminal_parent(
-        [Values] ParentConsensus parentConsensus,
-        [Values] bool childHasTotalDifficulty)
+    public void Pow_child_requires_a_pre_terminal_parent([Values] ParentConsensus parentConsensus)
     {
         bool postMergeParent = parentConsensus is ParentConsensus.PostMerge or ParentConsensus.PostMergeGenesis;
         bool powChildAllowed = !postMergeParent && parentConsensus != ParentConsensus.Terminal;
@@ -207,15 +196,17 @@ public class MergeHeaderValidatorTests
             .WithNumber(genesis ? 0UL : 1UL)
             .WithDifficulty(postMergeParent || parentConsensus == ParentConsensus.ZeroDifficultyPreMergeGenesis ? 0UL : 1UL)
             .WithNonce(postMergeParent ? 0UL : 1000UL)
-            .WithTotalDifficulty(parentConsensus is ParentConsensus.PostMergeGenesis or ParentConsensus.ZeroDifficultyPreMergeGenesis ? 0UL :
-                parentConsensus is ParentConsensus.PostMerge or ParentConsensus.Terminal ? 10UL :
-                parentConsensus == ParentConsensus.BeforeTerminal ? 9UL : 1UL)
             .TestObject;
         BlockHeader header = Build.A.BlockHeader.WithParent(parent).WithDifficulty(1).WithTimestamp(parent.Timestamp + 1).TestObject;
-        header.TotalDifficulty = childHasTotalDifficulty ? parent.TotalDifficulty + header.Difficulty : null;
         IHeaderValidator preMergeValidator = Substitute.For<IHeaderValidator>();
         preMergeValidator.Validate(header, parent, false, out Arg.Any<string?>(), true).Returns(true);
         using IContainer ctx = BuildContainer(specProvider, preMergeValidator);
+        if (!genesis)
+        {
+            UInt256 parentTotalDifficulty = parentConsensus is ParentConsensus.PostMerge or ParentConsensus.Terminal ? 10UL :
+                parentConsensus == ParentConsensus.BeforeTerminal ? 9UL : 1UL;
+            ctx.Resolve<IBlockTree>().Insert(parent, parentTotalDifficulty, BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
+        }
 
         Assert.That(ctx.Resolve<IHeaderValidator>().Validate(header, parent), Is.EqualTo(powChildAllowed));
     }
@@ -243,7 +234,6 @@ public class MergeHeaderValidatorTests
             .WithNumber(1)
             .WithDifficulty(0)
             .WithNonce(0)
-            .WithTotalDifficulty(ttd)
             .TestObject;
         BlockHeader header = Build.A.BlockHeader
             .WithParent(parent)
@@ -251,9 +241,9 @@ public class MergeHeaderValidatorTests
             .WithNonce(0)
             .WithTimestamp(parent.Timestamp + 1)
             .WithBaseFee(BaseFeeCalculator.Calculate(parent, Paris.Instance))
-            .WithTotalDifficulty(ttd)
             .TestObject;
         using IContainer ctx = BuildContainer(specProvider, Substitute.For<IHeaderValidator>());
+        ctx.Resolve<IBlockTree>().Insert(parent, ttd, BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
         IHeaderValidator validator = ctx.Resolve<IHeaderValidator>();
         Assert.That(validator.Validate(header, parent, false, out string? error, false), Is.True, error);
 
@@ -278,18 +268,17 @@ public class MergeHeaderValidatorTests
             .WithNumber(1)
             .WithDifficulty(0)
             .WithNonce(0)
-            .WithTotalDifficulty(ttd)
             .TestObject;
         BlockHeaderBuilder headerBuilder = Build.A.BlockHeader
             .WithParent(parent)
             .WithDifficulty(0)
             .WithNonce(wrongNonce ? 1UL : 0UL)
             .WithTimestamp(parent.Timestamp + 1)
-            .WithBaseFee(BaseFeeCalculator.Calculate(parent, Paris.Instance))
-            .WithTotalDifficulty(ttd);
+            .WithBaseFee(BaseFeeCalculator.Calculate(parent, Paris.Instance));
         if (!wrongNonce) headerBuilder = headerBuilder.WithUnclesHash(Keccak.Zero);
         BlockHeader header = headerBuilder.TestObject;
         using IContainer ctx = BuildContainer(specProvider, Substitute.For<IHeaderValidator>());
+        ctx.Resolve<IBlockTree>().Insert(parent, ttd, BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
 
         Assert.That(ctx.Resolve<IHeaderValidator>().Validate(header, parent, false, out _, false), Is.False);
     }

@@ -59,7 +59,7 @@ public static class HeaderWalk
     private static void Fill<TItem, TSource>(IBlockTree blockTree, ref TSource source, Span<TItem> items, in ValueHash256 hash, ulong number, int skip, bool reverse)
         where TSource : struct, IHeaderWalkSource<TItem>
     {
-        if (items.Length == 0 || !source.TryGet(in hash, null, number, out TItem start, out ValueHash256 parentHash)) return;
+        if (items.Length == 0 || !source.TryGet(in hash, null, number, out TItem? start, out ValueHash256 parentHash)) return;
 
         if (skip == 0 && items.Length > 1)
         {
@@ -71,7 +71,7 @@ public static class HeaderWalk
             }
 
             ulong endNumber = number + (ulong)(items.Length - 1);
-            if (blockTree.FindHash(endNumber) is { } endHash && source.TryGet(in endHash.ValueHash256, endHash, endNumber, out TItem end, out ValueHash256 endParentHash))
+            if (blockTree.FindHash(endNumber) is { } endHash && source.TryGet(in endHash.ValueHash256, endHash, endNumber, out TItem? end, out ValueHash256 endParentHash))
             {
                 items[^1] = end;
                 int firstIndex = FillAncestors(ref source, items, items.Length - 1, -1, in endHash.ValueHash256, endNumber, endParentHash, out ValueHash256 firstHash);
@@ -91,7 +91,7 @@ public static class HeaderWalk
             if (reverse && number < offset) break;
 
             ulong nextNumber = reverse ? number - offset : number + offset;
-            if (blockTree.FindHash(nextNumber) is not { } nextHash || !source.TryGet(in nextHash.ValueHash256, nextHash, nextNumber, out TItem next, out ValueHash256 nextParentHash)) break;
+            if (blockTree.FindHash(nextNumber) is not { } nextHash || !source.TryGet(in nextHash.ValueHash256, nextHash, nextNumber, out TItem? next, out ValueHash256 nextParentHash)) break;
 
             if (skip == 0
                     ? !reverse && nextParentHash != previousHash
@@ -118,7 +118,7 @@ public static class HeaderWalk
     {
         lastHash = hash;
         while (number > 0 && (uint)(index + ancestorStep) < (uint)items.Length
-               && source.TryGet(in parentHash, null, --number, out TItem parent, out ValueHash256 grandparentHash))
+               && source.TryGet(in parentHash, null, --number, out TItem? parent, out ValueHash256 grandparentHash))
         {
             index += ancestorStep;
             items[index] = parent;

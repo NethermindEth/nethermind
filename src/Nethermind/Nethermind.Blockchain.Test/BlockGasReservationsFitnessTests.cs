@@ -52,7 +52,6 @@ public class BlockGasReservationsFitnessTests
             [
                 new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, executionGasLimit, stateGasLimit, UInt256.Zero, default),
             ],
-            FrameSignatures = [],
             GasPrice = 1,
             DecodedMaxFeePerGas = 1,
         };
@@ -63,6 +62,18 @@ public class BlockGasReservationsFitnessTests
         yield return new TestCaseData(NonFrameTx(20_000_000)).SetName("Ordinary transaction whose execution reservation hits the EIP-7825 cap");
         yield return new TestCaseData(FrameTx(executionGasLimit: 500_000, stateGasLimit: 300_000)).SetName("Frame transaction with state gas");
         yield return new TestCaseData(FrameTx(executionGasLimit: 500_000, stateGasLimit: 0)).SetName("Frame transaction without state gas");
+    }
+
+    [Test]
+    public void Legacy_inclusion_uses_remaining_block_gas()
+    {
+        const ulong gasLimit = 200_000;
+        Transaction tx = NonFrameTx(gasLimit);
+        Block block = Build.A.Block.WithGasLimit((long)BlockGasLimit).TestObject;
+        ulong cumulative = BlockGasLimit - gasLimit;
+
+        Assert.DoesNotThrow(() => BlockAccessListManager.CheckPerTxInclusion(block, 1, tx, Prague.Instance, cumulative, 0));
+        Assert.Throws<InvalidTransactionException>(() => BlockAccessListManager.CheckPerTxInclusion(block, 1, tx, Prague.Instance, cumulative + 1, 0));
     }
 
     [TestCaseSource(nameof(Transactions))]

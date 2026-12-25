@@ -12,5 +12,6 @@ public interface IBlockProducerFactory
     /// <remarks>
     /// Can be called many times, with different parameters, each time should create a new instance. Example usage in MEV plugin.
     /// </remarks>
-    IBlockProducer InitBlockProducer();
+    /// <returns>The block producer, or <c>null</c> when the consensus engine has none.</returns>
+    IBlockProducer? InitBlockProducer();
 }

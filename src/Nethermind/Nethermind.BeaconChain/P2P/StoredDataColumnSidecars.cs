@@ -220,7 +220,7 @@ public sealed class StoredDataColumnSidecars(BeaconChainStore store, SlotClock c
     {
         if (Interlocked.Exchange(ref _storeReadFaultReported, 1) == 0 && _logger.IsError)
         {
-            _logger.Error($"Reading stored data column sidecars failed; the affected ones are not served until the store recovers: {PeerManager.DescribeFailure(e)}");
+            _logger.Error($"Reading stored data column sidecars failed; the affected ones are not served until the store recovers: {BeaconPeerManager.DescribeFailure(e)}");
         }
     }
 
@@ -363,7 +363,7 @@ public sealed class StoredDataColumnSidecars(BeaconChainStore store, SlotClock c
         }
         catch (Exception e) when (e is not OutOfMemoryException)
         {
-            if (_logger.IsError) _logger.Error($"Could not store data column sidecar {blockRoot} index {column}; slots up to {slot} are no longer served as complete: {PeerManager.DescribeFailure(e)}");
+            if (_logger.IsError) _logger.Error($"Could not store data column sidecar {blockRoot} index {column}; slots up to {slot} are no longer served as complete: {BeaconPeerManager.DescribeFailure(e)}");
             lock (_lock)
             {
                 _writeFailedBelow = Math.Max(_writeFailedBelow, slot == ulong.MaxValue ? slot : slot + 1);
@@ -401,7 +401,7 @@ public sealed class StoredDataColumnSidecars(BeaconChainStore store, SlotClock c
         }
         catch (Exception e) when (e is not OutOfMemoryException)
         {
-            if (_logger.IsError) _logger.Error($"Could not record that slots up to {failedBelow} lost a data column sidecar; retried after the next one: {PeerManager.DescribeFailure(e)}");
+            if (_logger.IsError) _logger.Error($"Could not record that slots up to {failedBelow} lost a data column sidecar; retried after the next one: {BeaconPeerManager.DescribeFailure(e)}");
         }
     }
 
@@ -450,7 +450,7 @@ public sealed class StoredDataColumnSidecars(BeaconChainStore store, SlotClock c
         }
         catch (Exception e) when (e is not OutOfMemoryException)
         {
-            if (_logger.IsError) _logger.Error($"Pruning the stored data column sidecars failed; they are pruned again next epoch: {PeerManager.DescribeFailure(e)}");
+            if (_logger.IsError) _logger.Error($"Pruning the stored data column sidecars failed; they are pruned again next epoch: {BeaconPeerManager.DescribeFailure(e)}");
         }
     }
 }

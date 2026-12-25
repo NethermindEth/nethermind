@@ -55,20 +55,18 @@ public class ExecutionForkScheduleTests
     }
 
     [Test]
-    public void Amsterdam_on_a_network_without_a_published_gloas_version_needs_the_version_from_config()
+    public void Moving_amsterdam_on_mainnet_keeps_the_published_gloas_version()
     {
-        ISpecProvider execution = MainnetWithAmsterdamAt(MainnetGloasEpoch);
-
-        InvalidConfigurationException ex = Assert.Throws<InvalidConfigurationException>(() => BeaconChainSpec.ForExecution(execution))!;
-        BeaconChainSpec spec = BeaconChainSpec.ForExecution(execution, "0x07000000");
+        BeaconChainSpec spec = BeaconChainSpec.ForExecution(MainnetWithAmsterdamAt(MainnetGloasEpoch));
 
         using IDisposable scope = Assert.EnterMultipleScope();
-        Assert.That(ex.Message, Does.Contain("set BeaconChain.GloasForkVersion"));
+        Assert.That(spec.GloasForkVersion, Is.EqualTo(Bytes.FromHexString("0x07000000")));
+        Assert.That(spec.Forks, Has.Length.EqualTo(BeaconChainSpec.Mainnet.Forks.Length), "the Gloas entry moves instead of being added twice");
         Assert.That(spec.ForkAtEpoch(MainnetGloasEpoch - 1), Is.EqualTo(BeaconFork.Fulu));
         Assert.That(spec.ForkAtEpoch(MainnetGloasEpoch), Is.EqualTo(BeaconFork.Gloas));
         Assert.That(ForkDigest.Compute(spec, MainnetGloasEpoch - 1), Is.EqualTo(ForkDigest.Compute(BeaconChainSpec.Mainnet, MainnetGloasEpoch - 1)));
         // Same independently computed digest as the synthetic Gloas spec in GloasForkScheduleTests.
-        Assert.That(ForkDigest.Compute(spec, MainnetGloasEpoch), Is.EqualTo(Bytes.FromHexString("0xce2153ed")));
+        Assert.That(ForkDigest.Compute(spec, MainnetGloasEpoch).ToArray(), Is.EqualTo(Bytes.FromHexString("0xce2153ed")));
     }
 
     [Test]
@@ -90,7 +88,7 @@ public class ExecutionForkScheduleTests
     [TestCase("0x90000075", "repeats an earlier fork version")]
     public void Invalid_gloas_version_fails_with_a_message_naming_the_key(string version, string expected)
     {
-        ISpecProvider execution = expected == "has no effect" ? MainnetSpecProvider.Instance : SepoliaSpecProvider.Instance;
+        ISpecProvider execution = expected == "has no effect" ? Sepolia(config => config.Remove("amsterdamTime")) : SepoliaSpecProvider.Instance;
 
         InvalidConfigurationException ex = AssertConflict(() => BeaconChainSpec.ForExecution(execution, version));
 
@@ -205,11 +203,11 @@ public class ExecutionForkScheduleTests
     [Test]
     public void Invalid_config_stops_start_up_with_the_configuration_error()
     {
-        using IContainer container = BeaconChainTestContainer.Builder(config: new BeaconChainConfig { GloasForkVersion = "0x08000000" }).Build();
+        using IContainer container = BeaconChainTestContainer.Builder(config: new BeaconChainConfig { GloasForkVersion = "0x06000000" }).Build();
 
         DependencyResolutionException wrapped = Assert.Throws<DependencyResolutionException>(() => container.Resolve<BeaconChainSpec>())!;
 
-        Assert.That(wrapped.GetBaseException(), Is.TypeOf<InvalidConfigurationException>().With.Message.Contains("has no effect"));
+        Assert.That(wrapped.GetBaseException(), Is.TypeOf<InvalidConfigurationException>().With.Message.Contains("repeats an earlier fork version"));
     }
 
     private static ISpecProvider WithBpo3(int target, int max, int fraction) => Sepolia(config => AddBpo3(config, target, max, fraction));

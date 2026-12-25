@@ -9,6 +9,6 @@ namespace Nethermind.Network.IP
 {
     public interface IIPSource
     {
-        Task<(bool Success, IPAddress Ip)> TryGetIP(CancellationToken cancellationToken = default);
+        Task<(bool Success, IPAddress? Ip)> TryGetIP(CancellationToken cancellationToken = default);
     }
 }

@@ -320,7 +320,7 @@ public class DataColumnSidecarsReqRespTests
 
     private static Task WriteSidecarChunkAsync(Stream stream, DataColumnSidecar sidecar, CancellationToken token = default)
     {
-        byte[] contextBytes = ForkDigest.Compute(Spec, Spec.GetEpoch(sidecar.SignedBlockHeader!.Message!.Slot));
+        byte[] contextBytes = ForkDigest.Compute(Spec, Spec.GetEpoch(sidecar.SignedBlockHeader!.Message!.Slot)).ToArray();
         return ReqRespFraming.WriteResponseChunkAsync(stream, ReqRespFraming.ResponseCode.Success, contextBytes, DataColumnSidecar.Encode(sidecar), token);
     }
 

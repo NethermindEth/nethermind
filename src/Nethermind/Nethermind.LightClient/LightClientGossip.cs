@@ -70,7 +70,7 @@ internal sealed class LightClientGossip(BeaconChainSpec spec, ILogManager logs, 
         ulong epoch = spec.GetEpoch(CurrentSlot());
         if (_subscriptionEpoch == epoch) return;
         HashSet<string> active = [with(StringComparer.Ordinal)];
-        foreach ((byte[] digest, _) in GossipTopics.DigestsAround(spec, epoch))
+        foreach ((ForkDigest digest, _) in GossipTopics.DigestsAround(spec, epoch))
         {
             active.Add(GossipTopics.Topic(digest, GossipTopics.LightClientFinalityUpdate));
             active.Add(GossipTopics.Topic(digest, GossipTopics.LightClientOptimisticUpdate));
@@ -174,7 +174,7 @@ internal sealed class LightClientGossip(BeaconChainSpec spec, ILogManager logs, 
             if (!Volatile.Read(ref _activeTopics).Contains(topic)) return Finish(MessageValidity.Throttled, "inactive fork topic");
             if (Eth2MessageId.TryDecompress(compressed.Span, MaxUpdateBytes, out byte[]? ssz) != SnappyDecodeResult.Decoded)
                 return Finish(MessageValidity.Rejected, "invalid or oversized Snappy payload");
-            GossipTopics.TryParse(topic, out byte[]? digest, out string? name);
+            GossipTopics.TryParse(topic, out ForkDigest digest, out string? name);
             if (name == GossipTopics.LightClientFinalityUpdate)
             {
                 LightClientFinalityUpdate update = LightClientWireCodec.DecodeFinality(ssz!, spec);
@@ -183,7 +183,7 @@ internal sealed class LightClientGossip(BeaconChainSpec spec, ILogManager logs, 
                 ulong attestedSlot = update.AttestedHeader!.Beacon!.Slot;
                 diagnosticSlot = attestedSlot;
                 diagnosticSignatureSlot = update.SignatureSlot;
-                if (!MatchesDigest(digest!, attestedSlot)) return Finish(MessageValidity.Rejected, "fork digest does not match the attested slot");
+                if (!MatchesDigest(digest, attestedSlot)) return Finish(MessageValidity.Rejected, "fork digest does not match the attested slot");
                 ulong finalizedSlot = update.FinalizedHeader!.Beacon!.Slot;
                 int participants = 0;
                 foreach (bool bit in update.SyncAggregate!.SyncCommitteeBits!) if (bit) participants++;
@@ -215,7 +215,7 @@ internal sealed class LightClientGossip(BeaconChainSpec spec, ILogManager logs, 
             ulong optimisticSlot = optimistic.AttestedHeader!.Beacon!.Slot;
             diagnosticSlot = optimisticSlot;
             diagnosticSignatureSlot = optimistic.SignatureSlot;
-            if (!MatchesDigest(digest!, optimisticSlot)) return Finish(MessageValidity.Rejected, "fork digest does not match the attested slot");
+            if (!MatchesDigest(digest, optimisticSlot)) return Finish(MessageValidity.Rejected, "fork digest does not match the attested slot");
             bool eligible = IsDue(optimistic.SignatureSlot) &&
                 (_forwardedOptimisticSlot is null || optimisticSlot > _forwardedOptimisticSlot);
             forwardingIgnored = !eligible;
@@ -248,13 +248,12 @@ internal sealed class LightClientGossip(BeaconChainSpec spec, ILogManager logs, 
     }
 
     private ulong CurrentSlot() => spec.GetSlotAtTime((ulong)Math.Max(0, _time.GetUtcNow().ToUnixTimeSeconds()));
-    private bool MatchesDigest(byte[] digest, ulong slot) => digest.AsSpan().SequenceEqual(ForkDigest.Compute(spec, spec.GetEpoch(slot)));
+    private bool MatchesDigest(ForkDigest digest, ulong slot) => digest == ForkDigest.Compute(spec, spec.GetEpoch(slot));
 
     internal bool IsDue(ulong signatureSlot)
     {
         ulong slotMs = spec.SecondsPerSlot * 1000;
-        ulong basisPoints = spec.GetFork(signatureSlot).SyncMessageDueBps;
-        ulong delay = slotMs * basisPoints / Presets.BasisPoints;
+        ulong delay = spec.GetSlotComponentMilliseconds(spec.GetFork(signatureSlot).SyncMessageDueBps);
         long now = _time.GetUtcNow().ToUnixTimeMilliseconds();
         if (now < 0) return false;
         ulong toleratedNow = (ulong)now + (ulong)GossipRouter.MaximumGossipClockDisparityMs;

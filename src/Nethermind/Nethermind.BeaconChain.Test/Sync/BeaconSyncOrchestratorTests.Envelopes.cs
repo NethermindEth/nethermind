@@ -141,9 +141,9 @@ public partial class BeaconSyncOrchestratorTests
     public async Task Gossip_envelope_reaches_the_importer_through_the_worker()
     {
         ManualTimestamper timestamper = new(DateTime.UnixEpoch.AddSeconds(Sepolia.GenesisTime + (FirstGloasSlot + 1) * Sepolia.SecondsPerSlot).AddSeconds(6));
-        GossipRouter router = new(Sepolia, new SlotClock(Sepolia, timestamper), LimboLogs.Instance);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, new SlotClock(Sepolia, timestamper));
         Harness harness = CreateHarness(router: router);
-        harness.Orchestrator.RouteGossipEvents();
+        harness.Router.Seen().RequiresPtc = true;
         SignedExecutionPayloadEnvelope envelope = EnvelopeFor(TestItem.KeccakA, FirstGloasSlot + 1);
 
         MessageValidity validity = router.HandleExecutionPayloadEnvelope(Snappy.CompressToArray(SignedExecutionPayloadEnvelope.Encode(envelope)));
@@ -160,9 +160,9 @@ public partial class BeaconSyncOrchestratorTests
     {
         ulong wallSlot = FirstGloasSlot + 1;
         ManualTimestamper timestamper = new(DateTime.UnixEpoch.AddSeconds(Sepolia.GenesisTime + wallSlot * Sepolia.SecondsPerSlot).AddSeconds(6));
-        GossipRouter router = new(Sepolia, new SlotClock(Sepolia, timestamper), LimboLogs.Instance);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, new SlotClock(Sepolia, timestamper));
         Harness harness = CreateHarness(router: router);
-        harness.Orchestrator.RouteGossipEvents();
+        harness.Router.Seen().RequiresPtc = true;
         int sent = 0;
         MessageValidity SendUnseen()
         {
@@ -192,9 +192,9 @@ public partial class BeaconSyncOrchestratorTests
     {
         ulong wallSlot = FirstGloasSlot + 1;
         ManualTimestamper timestamper = new(DateTime.UnixEpoch.AddSeconds(Sepolia.GenesisTime + wallSlot * Sepolia.SecondsPerSlot).AddSeconds(6));
-        GossipRouter router = new(Sepolia, new SlotClock(Sepolia, timestamper), LimboLogs.Instance);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, new SlotClock(Sepolia, timestamper));
         Harness harness = CreateHarness(router: router);
-        harness.Orchestrator.RouteGossipEvents();
+        harness.Router.Seen().RequiresPtc = true;
 
         MessageValidity SendUnseen(int index) =>
             router.HandleExecutionPayloadEnvelope(Snappy.CompressToArray(SignedExecutionPayloadEnvelope.Encode(EnvelopeFor(Keccak.Compute($"unseen block {index}"), wallSlot))));
@@ -236,7 +236,7 @@ public partial class BeaconSyncOrchestratorTests
         Assert.That(early, Is.EqualTo(ExecutionPayloadEnvelopeImportResult.UnknownBlock));
         Assert.That(harness.Importer.ImportOrder, Is.EqualTo(new[] { (true, root), (true, root), (false, root), (true, root) }), "both held, the first imported right after its block, then neither again");
         Assert.That(harness.EnvelopePool.TryGet(root, out _), Is.True);
-        Assert.That(harness.Router.IsEnvelopeSeen(root, envelope.Message!.BuilderIndex), Is.True);
+        Assert.That(harness.Router.Seen().IsEnvelopeSeen(root, envelope.Message!.BuilderIndex), Is.True);
     }
 
     [TestCase(false, TestName = "Parked_full_child_imports_when_background_envelope_request_completes")]
@@ -606,7 +606,7 @@ public partial class BeaconSyncOrchestratorTests
         await harness.Orchestrator.ImportEnvelopeAsync(envelope, CancellationToken.None);
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That(harness.Router.IsEnvelopeSeen(TestItem.KeccakA, envelope.Message!.BuilderIndex),
+        Assert.That(harness.Router.Seen().IsEnvelopeSeen(TestItem.KeccakA, envelope.Message!.BuilderIndex),
             Is.EqualTo(result is ExecutionPayloadEnvelopeImportResult.Valid or ExecutionPayloadEnvelopeImportResult.Optimistic or ExecutionPayloadEnvelopeImportResult.AlreadyKnown));
         Assert.That(harness.EnvelopePool.TryGet(TestItem.KeccakA, out SignedExecutionPayloadEnvelope? served) ? SignedExecutionPayloadEnvelope.Encode(served!) : null,
             Is.EqualTo(result is ExecutionPayloadEnvelopeImportResult.Valid or ExecutionPayloadEnvelopeImportResult.Optimistic ? SignedExecutionPayloadEnvelope.Encode(envelope) : null));
@@ -653,7 +653,7 @@ public partial class BeaconSyncOrchestratorTests
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(harness.Importer.Known, Does.Contain(block.ComputeMessageRoot()), "the next item is still processed");
         Assert.That(harness.Importer.Envelopes, Has.Count.EqualTo(withoutMessage ? 0 : 1), "an envelope without a message never reaches the importer");
-        Assert.That(harness.Router.IsEnvelopeSeen(TestItem.KeccakA, builderIndex), Is.False);
+        Assert.That(harness.Router.Seen().IsEnvelopeSeen(TestItem.KeccakA, builderIndex), Is.False);
         Assert.That(harness.EnvelopePool.TryGet(TestItem.KeccakA, out _), Is.False);
     }
 

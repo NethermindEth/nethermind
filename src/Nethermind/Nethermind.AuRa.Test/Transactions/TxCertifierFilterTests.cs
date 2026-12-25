@@ -27,10 +27,10 @@ namespace Nethermind.AuRa.Test.Transactions;
 
 public class TxCertifierFilterTests
 {
-    private ICertifierContract _certifierContract;
-    private ITxFilter _notCertifiedFilter;
-    private TxCertifierFilter _filter;
-    private ISpecProvider _specProvider;
+    private ICertifierContract _certifierContract = null!;
+    private ITxFilter _notCertifiedFilter = null!;
+    private TxCertifierFilter _filter = null!;
+    private ISpecProvider _specProvider = null!;
 
     [SetUp]
     public void SetUp()
@@ -117,7 +117,7 @@ public class TxCertifierFilterTests
         using TestTxPermissionsBlockchain chain = await TestContractBlockchain.ForTest<TestTxPermissionsBlockchain, TxCertifierFilterTests>();
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(chain.CertifierContract.Certified(chain.BlockTree.Head.Header, TestItem.AddressA), Is.False);
+            Assert.That(chain.CertifierContract.Certified(chain.BlockTree.Head!.Header, TestItem.AddressA), Is.False);
             Assert.That(chain.CertifierContract.Certified(chain.BlockTree.Head.Header, new Address("0xbbcaa8d48289bb1ffcf9808d9aa4b1d215054c78")), Is.True);
         }
     }
@@ -128,7 +128,7 @@ public class TxCertifierFilterTests
         using TestTxPermissionsBlockchain chain = await TestContractBlockchain.ForTest<TestTxPermissionsBlockchain, TxCertifierFilterTests>();
         RegisterContract registerContract = new(Address.FromNumber(1000), chain.ReadOnlyTxProcessingEnvFactory.Create());
         CertifierContract contract = new(registerContract, chain.ReadOnlyTxProcessingEnvFactory.Create());
-        Assert.That(contract.Certified(chain.BlockTree.Head.Header, new Address("0xbbcaa8d48289bb1ffcf9808d9aa4b1d215054c78")), Is.False);
+        Assert.That(contract.Certified(chain.BlockTree.Head!.Header, new Address("0xbbcaa8d48289bb1ffcf9808d9aa4b1d215054c78")), Is.False);
     }
 
     [Test]
@@ -136,7 +136,7 @@ public class TxCertifierFilterTests
     {
         using TestTxPermissionsBlockchain chain = await TestContractBlockchain.ForTest<TestTxPermissionsBlockchain, TxCertifierFilterTests>();
         Address certified = new("0xbbcaa8d48289bb1ffcf9808d9aa4b1d215054c78");
-        BlockHeader resolved = chain.BlockTree.Head.Header;
+        BlockHeader resolved = chain.BlockTree.Head!.Header;
         IRegisterContract registry = Substitute.For<IRegisterContract>();
         registry.TryGetAddress(resolved, CertifierContract.ServiceTransactionContractRegistryName, out Arg.Any<Address>())
             .Returns(call =>
@@ -157,7 +157,7 @@ public class TxCertifierFilterTests
         using TestTxPermissionsBlockchain chain = await TestContractBlockchain.ForTest<TestTxPermissionsBlockchain, TxCertifierFilterTests>();
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(chain.RegisterContract.TryGetAddress(chain.BlockTree.Head.Header, CertifierContract.ServiceTransactionContractRegistryName, out Address address), Is.True);
+            Assert.That(chain.RegisterContract.TryGetAddress(chain.BlockTree.Head!.Header, CertifierContract.ServiceTransactionContractRegistryName, out Address address), Is.True);
             Assert.That(address, Is.EqualTo(new Address("0x5000000000000000000000000000000000000001")));
         }
     }
@@ -166,7 +166,7 @@ public class TxCertifierFilterTests
     public async Task registry_contract_returns_not_found_when_key_does_not_exist()
     {
         using TestTxPermissionsBlockchain chain = await TestContractBlockchain.ForTest<TestTxPermissionsBlockchain, TxCertifierFilterTests>();
-        Assert.That(chain.RegisterContract.TryGetAddress(chain.BlockTree.Head.Header, "not existing key", out Address _), Is.False);
+        Assert.That(chain.RegisterContract.TryGetAddress(chain.BlockTree.Head!.Header, "not existing key", out Address _), Is.False);
     }
 
     [Test]
@@ -174,18 +174,18 @@ public class TxCertifierFilterTests
     {
         using TestTxPermissionsBlockchain chain = await TestContractBlockchain.ForTest<TestTxPermissionsBlockchain, TxCertifierFilterTests>();
         RegisterContract contract = new(Address.FromNumber(1000), chain.ReadOnlyTxProcessingEnvFactory.Create());
-        Assert.That(contract.TryGetAddress(chain.BlockTree.Head.Header, CertifierContract.ServiceTransactionContractRegistryName, out Address _), Is.False);
+        Assert.That(contract.TryGetAddress(chain.BlockTree.Head!.Header, CertifierContract.ServiceTransactionContractRegistryName, out Address _), Is.False);
     }
 
     public class TestTxPermissionsBlockchain : TestContractBlockchain
     {
-        public RegisterContract RegisterContract { get; private set; }
-        public CertifierContract CertifierContract { get; private set; }
+        public RegisterContract RegisterContract { get; private set; } = null!;
+        public CertifierContract CertifierContract { get; private set; } = null!;
 
         protected override async Task<TestBlockchain> Build(Action<ContainerBuilder>? configurer = null)
         {
             TestBlockchain blockchain = await base.Build(configurer);
-            RegisterContract = new RegisterContract(ChainSpec.Parameters.Registrar, ReadOnlyTxProcessingEnvFactory.Create());
+            RegisterContract = new RegisterContract(ChainSpec.Parameters.Registrar!, ReadOnlyTxProcessingEnvFactory.Create());
             CertifierContract = new CertifierContract(
                 RegisterContract,
                 ReadOnlyTxProcessingEnvFactory.Create());

@@ -24,7 +24,7 @@ public abstract class BlocksProtocolBase(BeaconChainSpec spec) : ReqRespProtocol
 
     protected BeaconChainSpec Spec { get; } = spec;
     /// <summary>The context bytes of a block chunk: the fork digest of the block's slot epoch.</summary>
-    protected byte[] ContextBytesFor(ulong slot) => ForkDigest.Compute(Spec, Spec.GetEpoch(slot));
+    protected byte[] ContextBytesFor(ulong slot) => ForkDigest.Compute(Spec, Spec.GetEpoch(slot)).ToArray();
 
     /// <summary>Reads block chunks, each decoded as the SSZ shape of the fork its context bytes name.</summary>
     /// <param name="overallTimeout">Overrides <see cref="MaxBlocksResponseDuration"/>; test-only seam, production call sites omit it.</param>

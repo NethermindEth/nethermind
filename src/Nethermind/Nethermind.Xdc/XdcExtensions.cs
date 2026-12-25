@@ -38,10 +38,10 @@ internal static partial class XdcExtensions
     public static bool IsCanonical(this Signature signature) =>
         signature.V is Signature.VOffset or Signature.VOffset + 1 && signature.HasLowS();
 
-    public static Address RecoverVoteSigner(this IEthereumEcdsa ecdsa, Vote vote)
+    public static Address? RecoverVoteSigner(this IEthereumEcdsa ecdsa, Vote vote)
     {
         ValueHash256 hash = _voteDecoder.ComputeValueHash(vote, RlpBehaviors.ForSealing);
-        return ecdsa.RecoverAddress(vote.Signature, in hash);
+        return ecdsa.RecoverAddress(vote.Signature!, in hash);
     }
 
     public static IXdcReleaseSpec GetXdcSpec(this ISpecProvider specProvider, XdcBlockHeader xdcBlockHeader, ulong round = 0)
@@ -105,7 +105,7 @@ internal static partial class XdcExtensions
     public static bool ValidateBlockInfo(this BlockRoundInfo blockInfo, XdcBlockHeader blockHeader) =>
         (blockInfo.BlockNumber == blockHeader.Number)
         && (blockInfo.Hash == blockHeader.Hash)
-        && (blockInfo.Round == blockHeader.ExtraConsensusData.BlockRound);
+        && (blockInfo.Round == blockHeader.ExtraConsensusData?.BlockRound);
 
     public static Signature DecodeSignature(this ref RlpReader decoderContext)
     {

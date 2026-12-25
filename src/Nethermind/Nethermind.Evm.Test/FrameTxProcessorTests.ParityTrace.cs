@@ -52,6 +52,17 @@ public partial class FrameTxProcessorTests
         TxFrame[] frames;
         switch (scenario)
         {
+            case "proof":
+                DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+                DeployContract(TestItem.AddressD, Prepare.EvmCode.PushData(1).Op(Instruction.POP).Op(Instruction.STOP).Done);
+                frames =
+                [
+                    FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, fill: 7),
+                    FrameTxTestFrames.Proof(TestItem.AddressD, Sender.Bytes, TestItem.KeccakA.Bytes, [1], 50_000),
+                    SelfVerifyFrame(),
+                    Frame(FrameMode.Sender, target: Observer)
+                ];
+                break;
             case "sponsored":
                 DeployContract(Sender, ApproveCode(FrameFlags.ApproveExecution), 1.Ether);
                 DeployContract(ParitySponsor, ApproveCode(FrameFlags.ApprovePayment), 1.Ether);
@@ -146,6 +157,7 @@ public partial class FrameTxProcessorTests
     }
 
     [TestCase("nested", new[] { 0, 1, 2 }, new[] { 1, 0 })]
+    [TestCase("proof", new[] { 1, 2, 3 }, new[] { 3, 0 })]
     [TestCase("skipped", new[] { 0, 1, 3 }, new[] { 3, 0 })]
     [TestCase("undispatched", new[] { 0, 2 }, new[] { 2, 0 })]
     [TestCase("codelessTarget", new[] { 0, 2 }, new[] { 2, 0 })]
@@ -184,7 +196,7 @@ public partial class FrameTxProcessorTests
             for (int i = 0; i < root.Subtraces.Count; i++)
             {
                 ParityTraceAction frame = root.Subtraces[i];
-                bool isStatic = frames[i].Mode is FrameMode.Verify or FrameMode.Assert;
+                bool isStatic = frames[i].Mode is FrameMode.Verify or FrameMode.Assert or FrameMode.Proof;
                 Assert.That(frame.TraceAddress, Is.SequenceEqualTo(new[] { i }), $"frame {i} address");
                 Assert.That(frame.CallType, Is.EqualTo(isStatic ? "staticcall" : "call"), $"frame {i} call type");
                 Assert.That(frame.From, Is.EqualTo(frames[i].Mode == FrameMode.Sender ? Sender : Eip8141Constants.EntryPointAddress), $"frame {i} from");
@@ -218,22 +230,22 @@ public partial class FrameTxProcessorTests
             Assert.That(flat.Count(static t => t.TraceAddress.Length == 1), Is.EqualTo(frames.Length), "every frame is rendered");
             Assert.That(RevertedFrameOutputs(trace), Is.EqualTo(root.Subtraces.Where(static f => f.Error == "Reverted").Select(static _ => RevertOutput)),
                 "a reverted frame's replay entry keeps its result");
-            Assert.That(flat.Count(t => t.TraceAddress.ToArray().SequenceEqual(nestedCall) && t.Action.To == Recipient), Is.EqualTo(1), "nested call");
+            Assert.That(flat.Count(t => t.TraceAddress.ToArray()!.SequenceEqual(nestedCall) && t.Action.To == Recipient), Is.EqualTo(1), "nested call");
             Assert.That(trace.VmTrace!.Code ?? [], Is.Empty, "root code");
-            Assert.That(trace.VmTrace.Operations.Select(static o => o.Pc), Is.EqualTo(framesInVm), "one root operation per frame that entered the VM");
-            Assert.That(trace.VmTrace.Operations.Select(o => o.Cost), Is.EqualTo(framesInVm.Select(i => frames[i].ExecutionGasLimit)), "root operation cost");
-            Assert.That(trace.VmTrace.Operations.Select(static o => o.Used),
+            Assert.That(trace.VmTrace.Operations!.Select(static o => o!.Pc), Is.EqualTo(framesInVm), "one root operation per frame that entered the VM");
+            Assert.That(trace.VmTrace.Operations!.Select(o => o!.Cost), Is.EqualTo(framesInVm.Select(i => frames[i].ExecutionGasLimit)), "root operation cost");
+            Assert.That(trace.VmTrace.Operations!.Select(static o => o!.Used),
                 Is.EqualTo(framesInVm.Select(i => frames[i].ExecutionGasLimit - frameReceipts[i].ExecutionGasUsed)), "root operation ex.used");
-            Assert.That(trace.VmTrace.Operations.All(static o => o.Sub is not null), Is.True, "every root operation carries its frame");
+            Assert.That(trace.VmTrace.Operations!.All(static o => o!.Sub is not null), Is.True, "every root operation carries its frame");
             using JsonDocument vmTrace = JsonDocument.Parse(JsonSerializer.Serialize(trace.VmTrace, EthereumJsonSerializer.JsonOptions));
             JsonElement[] rootOperations = [.. vmTrace.RootElement.GetProperty("ops").EnumerateArray()];
             Assert.That(rootOperations.Select(static o => o.GetProperty("op").GetString()),
-                Is.EqualTo(framesInVm.Select(i => frames[i].Mode is FrameMode.Verify or FrameMode.Assert ? "STATICCALL" : "CALL")), "a root operation names its frame's call");
+                Is.EqualTo(framesInVm.Select(i => frames[i].Mode is FrameMode.Verify or FrameMode.Assert or FrameMode.Proof ? "STATICCALL" : "CALL")), "a root operation names its frame's call");
             Assert.That(rootOperations.Select(static o => o.GetProperty("ex").GetProperty("push").GetRawText()), Is.All.EqualTo("[]"), "a root operation pushes nothing");
             Assert.That(rootOperations.SelectMany(static o => o.GetProperty("sub").GetProperty("ops").EnumerateArray()).Select(static o => o.TryGetProperty("op", out _)),
                 Is.All.True, "a frame operation names its opcode");
             // Every frame's code opens with a PUSH, which a gas carry-over from the previous frame would misprice.
-            Assert.That(trace.VmTrace.Operations.Where(static o => o.Sub.Operations.Count > 0).Select(static o => o.Sub.Operations[0].Cost),
+            Assert.That(trace.VmTrace.Operations!.Where(static o => o!.Sub!.Operations!.Count > 0).Select(static o => o!.Sub!.Operations![0]!.Cost),
                 Is.All.EqualTo(GasCostOf.VeryLow), "first operation of each frame");
         }
     }
@@ -285,7 +297,7 @@ public partial class FrameTxProcessorTests
         ]);
         tracer.MarkAsSuccess(Eip8141Constants.EntryPointAddress, default, [], []);
 
-        Assert.That(tracer.BuildResult().VmTrace!.Operations[1].Sub.Operations[0].Cost, Is.EqualTo(GasCostOf.VeryLow), "the second frame's PUSH1");
+        Assert.That(tracer.BuildResult().VmTrace!.Operations![1]!.Sub!.Operations![0]!.Cost, Is.EqualTo(GasCostOf.VeryLow), "the second frame's PUSH1");
     }
 
     [TestCase("nested")]
@@ -517,7 +529,7 @@ public partial class FrameTxProcessorTests
         TransactionResult result = _transactionProcessor.Execute(tx, new BlockExecutionContext(block.Header, Spec), tracer);
         ParityLikeTxTrace trace = tracer.BuildResult();
         ParityTraceAction frame = trace.Action!.Subtraces.Single();
-        ParityVmOperationTrace operation = trace.VmTrace!.Operations.Single();
+        ParityVmOperationTrace operation = trace.VmTrace!.Operations!.Single()!;
 
         using (Assert.EnterMultipleScope())
         {

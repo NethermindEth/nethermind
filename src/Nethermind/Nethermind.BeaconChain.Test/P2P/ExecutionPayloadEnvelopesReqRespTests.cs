@@ -12,7 +12,6 @@ using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Protocols.Pubsub;
-using Nethermind.Logging;
 using Snappier;
 using static Nethermind.BeaconChain.Test.Types.SignedBeaconBlockBuilders;
 
@@ -37,7 +36,7 @@ public class ExecutionPayloadEnvelopesReqRespTests
 
     private static Task WriteEnvelopeChunkAsync(Stream stream, SignedExecutionPayloadEnvelope envelope)
     {
-        byte[] contextBytes = ForkDigest.Compute(Spec, Spec.GetEpoch(envelope.Message!.Payload!.SlotNumber));
+        byte[] contextBytes = ForkDigest.Compute(Spec, Spec.GetEpoch(envelope.Message!.Payload!.SlotNumber)).ToArray();
         return ReqRespFraming.WriteResponseChunkAsync(stream, ReqRespFraming.ResponseCode.Success, contextBytes, SignedExecutionPayloadEnvelope.Encode(envelope), default);
     }
 
@@ -97,9 +96,9 @@ public class ExecutionPayloadEnvelopesReqRespTests
         ulong slot = FirstGloasSlot + 1;
         (Hash256 root, _) = chain.Put(slot, Hash256.Zero, Hash256.Zero);
         SlotClock clock = new(EnvelopeChain.Spec, new ManualTimestamper(DateTime.UnixEpoch.AddSeconds(EnvelopeChain.Spec.GenesisTime + slot * EnvelopeChain.Spec.SecondsPerSlot + 6)));
-        GossipRouter router = new(EnvelopeChain.Spec, clock, LimboLogs.Instance, chain.Store, chain.Status);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(EnvelopeChain.Spec, clock, chain.Store, chain.Status);
         int raised = 0;
-        router.ExecutionPayloadEnvelopeReceived += (_, _) => raised++;
+        router.Consumer().ExecutionPayloadEnvelopeReceived += (_, _) => raised++;
         ExecutionPayloadEnvelopesByRootProtocol protocol = new(EnvelopeChain.Spec, chain.Pool);
         byte[] request = ExecutionPayloadEnvelopeRoots.Encode(new ExecutionPayloadEnvelopeRoots { Roots = [root] });
 
@@ -111,7 +110,7 @@ public class ExecutionPayloadEnvelopesReqRespTests
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That((validity, raised), Is.EqualTo((MessageValidity.Ignored, 1)), "the gossip envelope passes every check but its signature and is consumed");
         Assert.That(beforeVerified, Is.Empty, "an envelope whose signature is unchecked is not served");
-        Assert.That(afterVerified.Select(static c => c.ContextBytes), Is.EqualTo(new[] { ForkDigest.Compute(EnvelopeChain.Spec, EnvelopeChain.Spec.GetEpoch(slot)) }), "served once verified");
+        Assert.That(afterVerified.Select(static c => c.ContextBytes), Is.EqualTo(new[] { ForkDigest.Compute(EnvelopeChain.Spec, EnvelopeChain.Spec.GetEpoch(slot)).ToArray() }), "served once verified");
     }
 
     [Test]

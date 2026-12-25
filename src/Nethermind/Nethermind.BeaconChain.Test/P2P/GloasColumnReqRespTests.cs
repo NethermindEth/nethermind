@@ -76,7 +76,7 @@ public class GloasColumnReqRespTests
         ulong slot = (Spec.GloasForkEpoch + 1) * Spec.SlotsPerEpoch;
         DataColumnSidecarGloas sidecar = DataColumnSidecarGloasTestFixture.BuildSidecar(9, slot);
         (sidecar.Column, sidecar.KzgProofs) = (sidecar.Column![..cells], sidecar.KzgProofs![..cells]);
-        byte[] context = ForkDigest.Compute(spec, underForkEpochDigest ? spec.GloasForkEpoch : spec.GetEpoch(slot));
+        byte[] context = ForkDigest.Compute(spec, underForkEpochDigest ? spec.GloasForkEpoch : spec.GetEpoch(slot)).ToArray();
         Assert.That(ForkDigest.Compute(spec, spec.GloasForkEpoch), Is.Not.EqualTo(ForkDigest.Compute(spec, spec.GetEpoch(slot))), "the BPO entry must change the digest");
         using MemoryStream stream = await ChunksAsync((context, DataColumnSidecarGloas.Encode(sidecar)));
 
@@ -100,7 +100,7 @@ public class GloasColumnReqRespTests
         (sidecar.Column, sidecar.KzgProofs) = ([.. Enumerable.Repeat(sidecar.Column![0], maxBlobs)], [.. Enumerable.Repeat(sidecar.KzgProofs![0], maxBlobs)]);
         byte[] payload = DataColumnSidecarGloas.Encode(sidecar);
         Assert.That((ulong)payload.Length, Is.EqualTo(DataColumnSidecarGloasSize.ComputeMax(spec)));
-        using MemoryStream stream = await ChunksAsync((ForkDigest.Compute(spec, spec.GetEpoch(slot)), payload));
+        using MemoryStream stream = await ChunksAsync((ForkDigest.Compute(spec, spec.GetEpoch(slot)).ToArray(), payload));
 
         IReadOnlyList<DataColumnSidecarGloas> read = await new TestProtocol(spec).ReadGloasAsync(stream, 1);
 
@@ -208,7 +208,7 @@ public class GloasColumnReqRespTests
         Assert.That((served.BeaconBlockRoot, served.Index), Is.EqualTo((heldRoot, 3UL)));
     }
 
-    private static byte[] ContextOf(ulong slot) => ForkDigest.Compute(Spec, Spec.GetEpoch(slot));
+    private static byte[] ContextOf(ulong slot) => ForkDigest.Compute(Spec, Spec.GetEpoch(slot)).ToArray();
 
     private static byte[] Encode(ulong slot, Action<DataColumnSidecarGloas>? tamper = null)
     {

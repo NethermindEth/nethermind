@@ -130,6 +130,17 @@ namespace Nethermind.Synchronization
         [Description("Sync dispatcher time in handle. High value indicate slow processing.")]
         [DetailedMetric]
         public static IMetricObserver SyncDispatcherHandleTimeMicros = NoopMetricObserver.Instance;
+
+        [ExponentialPowerHistogramMetric(LabelNames = ["sync_type"], Start = 10, Factor = 10, Count = 5)]
+        [Description("Sync dispatcher time a downloaded response waits for a processing slot. High value indicates processing is the bottleneck.")]
+        [DetailedMetric]
+        public static IMetricObserver SyncDispatcherProcessingWaitTimeMicros = NoopMetricObserver.Instance;
+
+        [GaugeMetric]
+        [Description("Sync dispatcher requests being downloaded. Staying at the number of peers indicates the peers are the bottleneck.")]
+        [DetailedMetric]
+        [KeyIsLabel("sync_type")]
+        public static ConcurrentDictionary<string, long> SyncDispatcherDownloadingRequests { get; } = new();
     }
 
     public struct SnapRangeResult(bool isStorage, AddRangeResult result) : IMetricLabels

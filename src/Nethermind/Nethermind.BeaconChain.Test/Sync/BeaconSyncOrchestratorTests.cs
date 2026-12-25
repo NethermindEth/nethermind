@@ -45,7 +45,7 @@ public partial class BeaconSyncOrchestratorTests
         await using BeaconDiscovery discovery = CreateDiscovery();
         await using PeerBandTests.Node node = PeerBandTests.CreateNode();
         BeaconP2P p2p = node.P2P;
-        Harness harness = CreateHarness(discovery: discovery, p2p: p2p, peerManager: new PeerManager(p2p, node.Config, node.StatusHolder, LimboLogs.Instance));
+        Harness harness = CreateHarness(discovery: discovery, p2p: p2p);
         Assert.That(Metrics.BeaconChainHeadSlotDelay, Is.EqualTo((long)(WallSlot - AnchorSlot)));
         using CancellationTokenSource stop = CancellationTokenSource.CreateLinkedTokenSource(token);
         TaskCompletionSource<PayloadStatusV1> reply = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -605,7 +605,7 @@ public partial class BeaconSyncOrchestratorTests
         await using BeaconDiscovery discovery = CreateDiscovery();
         await using PeerBandTests.Node node = PeerBandTests.CreateNode();
         BeaconP2P p2p = node.P2P;
-        Harness harness = CreateHarness(discovery: discovery, p2p: p2p, peerManager: new PeerManager(p2p, node.Config, node.StatusHolder, LimboLogs.Instance));
+        Harness harness = CreateHarness(discovery: discovery, p2p: p2p);
         (SignedBeaconBlock anchorBlock, Hash256 anchorRoot, SignedBeaconBlock[] _) = TestChain.BuildLinkedChain(AnchorSlot);
         using CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(testToken);
         int cacheBuilds = 0;
@@ -626,7 +626,7 @@ public partial class BeaconSyncOrchestratorTests
         Hash256 genesisHash = genesis.Chain.AnchorState.LatestExecutionPayloadHeader!.BlockHash!;
         await using BeaconDiscovery discovery = CreateDiscovery();
         await using PeerBandTests.Node node = PeerBandTests.CreateNode();
-        Harness harness = CreateHarness(discovery: discovery, p2p: node.P2P, peerManager: new PeerManager(node.P2P, node.Config, node.StatusHolder, LimboLogs.Instance));
+        Harness harness = CreateHarness(discovery: discovery, p2p: node.P2P);
         using CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(testToken);
         harness.Engine.OnCall = cts.Cancel;
         await Assert.CatchAsync<OperationCanceledException>(() => harness.Orchestrator.RunAsync(new ForkedBeaconState.OfFulu(genesis.Chain.AnchorState), new ForkedSignedBeaconBlock.OfFulu(genesis.Chain.AnchorBlock), genesis.Chain.AnchorRoot, cts.Token));
@@ -726,20 +726,26 @@ public partial class BeaconSyncOrchestratorTests
     {
         const ulong Bpo2Epoch = 419_072;
         ulong preRotationSlot = (Bpo2Epoch - 1) * Spec.SlotsPerEpoch + 2;
-        Harness harness = CreateHarness(anchorSlot: preRotationSlot - 10, wallSlot: preRotationSlot);
-        byte[] bpo1Digest = ForkDigest.Compute(Spec, Bpo2Epoch - 1);
-        byte[] bpo2Digest = ForkDigest.Compute(Spec, Bpo2Epoch);
-
         Dictionary<string, FakeTopic> topics = [];
-        harness.Orchestrator.StartGossip(id => topics[id] = new FakeTopic(recordMessages: false));
+        Func<string, ITopic> getTopic = id => topics[id] = new FakeTopic(recordMessages: false);
+        HeadSnapshotHolder snapshots = new();
+        Harness harness = CreateHarness(anchorSlot: preRotationSlot - 10, wallSlot: preRotationSlot, getTopic: getTopic, headSnapshots: snapshots);
+        ForkDigest bpo1Digest = ForkDigest.Compute(Spec, Bpo2Epoch - 1);
+        ForkDigest bpo2Digest = ForkDigest.Compute(Spec, Bpo2Epoch);
+
+        harness.Orchestrator.StartGossip(getTopic);
 
         await harness.Orchestrator.ProcessSlotAsync(preRotationSlot, CancellationToken.None);
-        byte[] digestBeforeBoundary = harness.Orchestrator.CurrentGossipDigest;
+        ForkDigest digestBeforeBoundary = harness.Orchestrator.CurrentGossipDigest;
+        StatusMessageV2 statusBeforeBoundary = snapshots.Current!.Status;
         await harness.Orchestrator.ProcessSlotAsync(Bpo2Epoch * Spec.SlotsPerEpoch, CancellationToken.None);
+        await harness.Orchestrator.RunHeadStepAsync(CancellationToken.None);
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(digestBeforeBoundary, Is.EqualTo(bpo1Digest), "no rotation before the boundary");
         Assert.That(harness.Orchestrator.CurrentGossipDigest, Is.EqualTo(bpo2Digest), "digest rotated at the BPO epoch");
+        Assert.That(statusBeforeBoundary.ForkDigest, Is.EqualTo(bpo1Digest.ToArray()), "a status published before the boundary keeps its digest");
+        Assert.That(snapshots.Current!.Status.ForkDigest, Is.EqualTo(bpo2Digest.ToArray()), "the next published status carries the rotated digest");
         Assert.That(topics.Keys, Does.Contain(GossipTopics.Topic(bpo2Digest, GossipTopics.BeaconBlock)), "router re-subscribed on the new digest");
         Assert.That(harness.Importer.Ticks, Does.Contain(preRotationSlot).And.Contain(Bpo2Epoch * Spec.SlotsPerEpoch), "fork-choice ticked per slot");
         Assert.That(harness.Engine.FcuCalls, Has.Count.EqualTo(1), "the head FCU is sent once; the unchanged head is not re-sent on the next tick");
@@ -796,7 +802,7 @@ public partial class BeaconSyncOrchestratorTests
         ulong boundarySlot = Bpo2Epoch * Spec.SlotsPerEpoch;
 
         Assert.That(async () => await harness.Orchestrator.ProcessSlotAsync(boundarySlot, CancellationToken.None), Throws.Nothing);
-        byte[] digestAfterFault = harness.Orchestrator.CurrentGossipDigest;
+        ForkDigest digestAfterFault = harness.Orchestrator.CurrentGossipDigest;
         await harness.Orchestrator.ProcessSlotAsync(boundarySlot + 1, CancellationToken.None);
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
@@ -985,14 +991,14 @@ public partial class BeaconSyncOrchestratorTests
         harness.Importer.Forged.Add(SszRoots.HashTreeRoot(forged.Message));
 
         await harness.Orchestrator.ProcessGossipBlockAsync(new ForkedSignedBeaconBlock.OfFulu(forged), CancellationToken.None);
-        bool seenAfterForged = harness.Router.IsProposalSeen(150, real.Message!.ProposerIndex);
+        bool seenAfterForged = harness.Router.Seen().IsProposalSeen(150, real.Message!.ProposerIndex);
         await harness.Orchestrator.ProcessGossipBlockAsync(new ForkedSignedBeaconBlock.OfFulu(real), CancellationToken.None);
         await harness.Orchestrator.ProcessGossipBlockAsync(new ForkedSignedBeaconBlock.OfFulu(equivocation), CancellationToken.None);
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(seenAfterForged, Is.False, "a block failing its signature does not mark (slot, proposer)");
         Assert.That(harness.Importer.Known, Does.Contain(SszRoots.HashTreeRoot(real.Message)), "the real block is imported after the forged one");
-        Assert.That(harness.Router.IsProposalSeen(150, real.Message.ProposerIndex), "the imported block marks (slot, proposer)");
+        Assert.That(harness.Router.Seen().IsProposalSeen(150, real.Message.ProposerIndex), "the imported block marks (slot, proposer)");
         Assert.That(harness.Importer.Imports.Select(static i => i.Root), Does.Not.Contain(SszRoots.HashTreeRoot(equivocation.Message)), "a later block for the pair is ignored");
     }
 
@@ -1006,7 +1012,7 @@ public partial class BeaconSyncOrchestratorTests
 
         await harness.Orchestrator.ProcessGossipBlockAsync(new ForkedSignedBeaconBlock.OfFulu(chain[0]), CancellationToken.None);
 
-        Assert.That(harness.Router.IsProposalSeen(150, chain[0].Message!.ProposerIndex), "the engine is called only after the proposer signature verified");
+        Assert.That(harness.Router.Seen().IsProposalSeen(150, chain[0].Message!.ProposerIndex), "the engine is called only after the proposer signature verified");
     }
 
     [Test]
@@ -1028,7 +1034,7 @@ public partial class BeaconSyncOrchestratorTests
             await harness.Orchestrator.ProcessGossipBlockAsync(new ForkedSignedBeaconBlock.OfFulu(chain[0]), CancellationToken.None);
         }
 
-        bool seenEarly = harness.Router.IsProposalSeen(WallSlot + 1, chain[0].Message!.ProposerIndex);
+        bool seenEarly = harness.Router.Seen().IsProposalSeen(WallSlot + 1, chain[0].Message!.ProposerIndex);
         ulong? heldSlot = harness.Orchestrator.RangeHeldSlot;
         harness.Timestamper.Set(DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + (WallSlot + 1) * Spec.SecondsPerSlot));
         await harness.Orchestrator.ProcessSlotAsync(WallSlot + 1, CancellationToken.None);
@@ -1039,6 +1045,28 @@ public partial class BeaconSyncOrchestratorTests
         Assert.That(harness.Orchestrator.RangeHeldSlot, Is.Null);
         Assert.That(harness.Importer.Known, Does.Contain(root), "the retry set re-imports the block after its slot's tick");
         Assert.That(harness.Importer.Imports.Select(static i => i.Root), Is.EqualTo(new[] { root, root }));
+    }
+
+    // The importer refuses a block this early without a retry, so it must not be offered before its slot.
+    [Test]
+    public async Task Early_gossip_block_is_offered_to_the_importer_only_at_its_slot_tick()
+    {
+        Harness harness = CreateHarness();
+        (SignedBeaconBlock _, Hash256 anchorRoot, SignedBeaconBlock[] chain) = TestChain.BuildLinkedChain(AnchorSlot, WallSlot + 1);
+        Hash256 root = SszRoots.HashTreeRoot(chain[0].Message!);
+        harness.Importer.Known.Add(anchorRoot);
+
+        MessageValidity validity = harness.Router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, Snappy.CompressToArray(SignedBeaconBlock.Encode(chain[0])));
+        await DrainQueuedWorkAsync(harness.Orchestrator, CancellationToken.None);
+        int importsBeforeTick = harness.Importer.Imports.Count;
+
+        harness.Timestamper.Set(DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + (WallSlot + 1) * Spec.SecondsPerSlot));
+        await harness.Orchestrator.EnqueueSlotTickAsync(WallSlot + 1, CancellationToken.None);
+        await DrainQueuedWorkAsync(harness.Orchestrator, CancellationToken.None);
+
+        using IDisposable assertionScope = Assert.EnterMultipleScope();
+        Assert.That((validity, importsBeforeTick), Is.EqualTo((MessageValidity.Ignored, 0)));
+        Assert.That(harness.Importer.Imports.Select(static i => i.Root), Is.EqualTo(new[] { root }));
     }
 
     [Test]
@@ -1061,7 +1089,7 @@ public partial class BeaconSyncOrchestratorTests
         }
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That(harness.Router.IsProposalSeen(block.Slot, block.ProposerIndex), Is.False);
+        Assert.That(harness.Router.Seen().IsProposalSeen(block.Slot, block.ProposerIndex), Is.False);
         Assert.That(harness.Orchestrator.PendingRetryBlockCount, Is.Zero);
         Assert.That(harness.Orchestrator.RangeHeldSlot, Is.Null);
         Assert.That(harness.Importer.Known, Does.Not.Contain(root));
@@ -1071,7 +1099,7 @@ public partial class BeaconSyncOrchestratorTests
     public async Task Gloas_gossip_aggregate_and_attester_slashing_reach_the_importer()
     {
         Harness harness = CreateHarness();
-        harness.Orchestrator.RouteGossipEvents();
+        harness.Router.Seen().RequiresPtc = true;
 
         MessageValidity[] verdicts =
         [
@@ -1092,7 +1120,7 @@ public partial class BeaconSyncOrchestratorTests
         Nethermind.Core.Test.TestLogger logger = new();
         Harness harness = CreateHarness(logManager: new OneLoggerLogManager(new ILogger(logger)));
         harness.Orchestrator.SlowWorkItemThreshold = pastThreshold ? TimeSpan.Zero : TimeSpan.FromHours(1);
-        harness.Orchestrator.RouteGossipEvents();
+        harness.Router.Seen().RequiresPtc = true;
         SignedAggregateAndProofGloas aggregate = GossipMessageValidatorTests.GloasAggregate(slot: WallSlot);
         Checkpoint target = aggregate.Message!.Aggregate!.Data!.Target!;
 
@@ -1129,7 +1157,7 @@ public partial class BeaconSyncOrchestratorTests
     public async Task A_head_step_that_throws_after_imports_is_skipped_and_runs_again_on_the_next_pass([Values] bool faultsAgainUnderAVote)
     {
         Harness harness = CreateHarness();
-        harness.Orchestrator.RouteGossipEvents();
+        harness.Router.Seen().RequiresPtc = true;
         (SignedBeaconBlock _, Hash256 anchorRoot, SignedBeaconBlock[] chain) = TestChain.BuildLinkedChain(AnchorSlot, 101);
         harness.Importer.Known.Add(anchorRoot);
         harness.Importer.OnComputeHead = static () => throw new InvalidOperationException("scripted fault");
@@ -1159,7 +1187,7 @@ public partial class BeaconSyncOrchestratorTests
         Harness harness = CreateHarness();
         (SignedBeaconBlock _, Hash256 anchorRoot, SignedBeaconBlock[] chain) = TestChain.BuildLinkedChain(AnchorSlot, WallSlot + 1);
         harness.Importer.Known.Add(anchorRoot);
-        harness.Orchestrator.RouteGossipEvents();
+        harness.Router.Seen().RequiresPtc = true;
 
         harness.Router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, Snappy.CompressToArray(SignedBeaconBlock.Encode(chain[0])));
         harness.Timestamper.Set(DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + (WallSlot + 1) * Spec.SecondsPerSlot));
@@ -1362,7 +1390,7 @@ public partial class BeaconSyncOrchestratorTests
         await using BeaconDiscovery discovery = new(new BeaconChainConfig { Discv5Port = discoveryPort }, Spec, BeaconTestServices.CreateBeaconChainStore(), new RangeSyncTests.FixedIPResolver(IPAddress.Loopback), Timestamper.Default, LimboLogs.Instance);
         await using PeerBandTests.Node node = PeerBandTests.CreateNode();
         BeaconP2P p2p = node.P2P;
-        Harness harness = CreateHarness(store: store, discovery: discovery, p2p: p2p, peerManager: new PeerManager(p2p, node.Config, node.StatusHolder, LimboLogs.Instance));
+        Harness harness = CreateHarness(store: store, discovery: discovery, p2p: p2p);
         harness.Importer.Known.Add(anchorRoot);
         using CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(testToken);
         (bool Listening, bool Discovering)? duringReplay = null;
@@ -1570,12 +1598,12 @@ public partial class BeaconSyncOrchestratorTests
         GossipRouter? router = null,
         ILogManager? logManager = null,
         BeaconP2P? p2p = null,
-        PeerManager? peerManager = null,
         bool filterPoolByHead = false,
         HeadSnapshotHolder? headSnapshots = null,
         Func<Hash256, ForkedBeaconState?>? apiStateReader = null,
         Func<CheckpointRef, ForkedBeaconState?>? apiCheckpointStateReader = null,
-        bool? blockSignature = true)
+        bool? blockSignature = true,
+        Func<string, ITopic>? getTopic = null)
     {
         DateTime now = DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + wallSlot * Spec.SecondsPerSlot).AddSeconds(6);
         ManualTimestamper timestamper = new(now);
@@ -1585,11 +1613,11 @@ public partial class BeaconSyncOrchestratorTests
         ScriptedEngine engine = new();
         StubPool pool = new(peers ?? [], filterPoolByHead);
         sidecarPool ??= BeaconTestServices.CreateDataColumnSidecarPool();
-        router ??= new GossipRouter(Spec, slotClock, LimboLogs.Instance);
+        router ??= BeaconTestServices.CreateGossipRouter(Spec, slotClock, BeaconTestServices.CreateStoreHolding(Spec, Hash256.Zero, WallSlot), getTopic: getTopic);
         BeaconChainStatusHolder statusHolder = new(Spec, timestamper);
         ExecutionPayloadEnvelopePool envelopePool = BeaconTestServices.CreateExecutionPayloadEnvelopePool(store);
         RangeSync rangeSync = new(pool, LimboLogs.Instance, sidecarPool, Spec, RangeSyncTests.ClockAtGenesis(Spec), discovery);
-        BeaconSyncOrchestrator orchestrator = new(
+        BeaconSyncOrchestrator orchestrator = BeaconTestServices.CreateBeaconSyncOrchestrator(
             new BeaconChainConfig(),
             Spec,
             store,
@@ -1602,7 +1630,6 @@ public partial class BeaconSyncOrchestratorTests
             statusHolder,
             logManager ?? LimboLogs.Instance,
             p2p: p2p,
-            peerManager: peerManager,
             discovery: discovery,
             columnPool: sidecarPool,
             envelopePool: envelopePool,
@@ -1614,6 +1641,7 @@ public partial class BeaconSyncOrchestratorTests
         orchestrator.ApiCheckpointStateReader = apiCheckpointStateReader;
         orchestrator.Initialize(importer, new ForkedSignedBeaconBlock.OfFulu(anchorBlock), anchorRoot);
         rangeSync.VerifyBlockSignature = _ => Task.FromResult(blockSignature);
+        router.Consumer().Target = orchestrator;
         return new Harness(orchestrator, importer, engine, pool, router, statusHolder, timestamper, envelopePool);
     }
 
@@ -1849,7 +1877,7 @@ public partial class BeaconSyncOrchestratorTests
         public ExecutionStatus NotifyNewPayload(BeaconBlockBody body) => ExecutionStatus.Valid;
     }
 
-    private sealed class StubPool(IBeaconSyncPeer[] peers, bool filterByHead = false) : IBeaconSyncPeerPool
+    private sealed class StubPool(IBeaconSyncPeer[] peers, bool filterByHead = false) : StubPeerManager
     {
         private readonly Lock _lock = new();
         private readonly List<ulong> _statusRefreshSlots = [];
@@ -1869,7 +1897,7 @@ public partial class BeaconSyncOrchestratorTests
             }
         }
 
-        public IReadOnlyList<IBeaconSyncPeer> GetBestPeers(ulong minHeadSlot)
+        public override IReadOnlyList<IBeaconSyncPeer> GetBestPeers(ulong minHeadSlot)
         {
             GetBestPeersCalls++;
             IBeaconSyncPeer[] known = filterByHead ? [.. peers.Where(p => p.HeadSlot >= minHeadSlot)] : peers;
@@ -1879,7 +1907,7 @@ public partial class BeaconSyncOrchestratorTests
             }
         }
 
-        public void RefreshStatusesBehind(ulong slot, string reason)
+        public override void RefreshStatusesBehind(ulong slot, string reason)
         {
             lock (_lock)
             {

@@ -29,7 +29,7 @@ namespace Nethermind.Blockchain.Tracing.GethStyle.Custom.JavaScript;
 /// is not sampled while it runs, so its V8 heap allocations are bounded only by this ceiling and by the memory
 /// available to the process. The trace ends with the memory-limit error only if a later sample still finds the heap
 /// over the soft limit after a collection. Array buffer memory is allocated outside the V8 heap, so neither limit
-/// bounds it. Raising the ceiling does not preallocate that memory.
+/// bounds it; a separate array buffer cap does. Raising the ceiling does not preallocate that memory.
 /// The size is fixed: ClearScript enforces the soft limit with last-resort collections, and V8 can raise its heap
 /// limit through the near-heap-limit callback on those collections, so a heap expansion multiplier would raise the
 /// ceiling each time a collection brings a script back under the soft limit, until it overflows and V8 aborts the
@@ -61,6 +61,7 @@ internal sealed partial class TracerRuntime : IDisposable
     }
 
     private const int MaxOldSpaceMb = 16384;
+    private const ulong MaxArrayBufferBytes = 1024 * 1024 * 1024;
     private readonly UIntPtr _heapSoftLimit;
 
     private const string TracersPath = "Data/JSTracers/";
@@ -69,6 +70,7 @@ internal sealed partial class TracerRuntime : IDisposable
     private const string GethLegacySuffix = "Legacy";
     private const string BigIntegerJavaScript = "_bigInteger.js";
     private const string StringifyResultJavaScript = "_stringifyResult.js";
+    private const string CollectionLimitsJavaScript = "_collectionLimits.js";
     private const string CreateUint8ArrayCode = "(function (U) {return function (length) {return new U(length);};})(Uint8Array)";
     // Element assignment coerces like Uint8Array.from without calling anything a tracer script can replace.
     private const string ToUint8ArrayCode = "(function (U) {return function (values) {var n = values.length, bytes = new U(n); for (var i = 0; i < n; i++) bytes[i] = values[i]; return bytes;};})(Uint8Array)";
@@ -85,7 +87,9 @@ internal sealed partial class TracerRuntime : IDisposable
         _heapSoftLimit = (nuint)(128 * 1024 * 1024 / shares);
         _runtime = new V8Runtime(new V8RuntimeConstraints
         {
-            MaxOldSpaceSize = MaxOldSpaceMb / shares
+            MaxOldSpaceSize = MaxOldSpaceMb / shares,
+            // ArrayBuffer memory is outside the heap limits; without a cap new Uint8Array(4e9).fill(1) commits 4 GB.
+            MaxArrayBufferAllocation = MaxArrayBufferBytes / (ulong)shares
         });
 
         try
@@ -122,6 +126,11 @@ internal sealed partial class TracerRuntime : IDisposable
 
     public V8Script ToUint8Array => GetScript(nameof(ToUint8ArrayCode), ToUint8ArrayCode);
 
+    internal V8Script CollectionLimits => GetScript(CollectionLimitsJavaScript,
+        _builtInSources.Value.TryGetValue(CollectionLimitsJavaScript, out string? code)
+            ? code
+            : throw new FileNotFoundException($"JavaScript tracer helper '{CollectionLimitsJavaScript}' is missing from {TracersPath}"));
+
     /// <summary>
     /// Compiles the tracer given as inline code or as the name of a tracer shipped under <c>Data/JSTracers</c>.
     /// </summary>
@@ -129,6 +138,16 @@ internal sealed partial class TracerRuntime : IDisposable
         TryGetBuiltInName(tracer, out string fileName)
             ? GetScript(fileName, _builtInSources.Value[fileName], pack: true)
             : GetScript(tracer, tracer, pack: true);
+
+    internal static string InlineTracerError(string? tracer)
+    {
+        const string guidance = "Specify a shipped tracer or enable JsonRpc.EnableInlineJsTracers.";
+        return tracer is { Length: > 0 and <= 64 } && tracer != "muxTracer" && BuiltInNameRegex().IsMatch(tracer)
+            ? $"Unknown tracer '{tracer}'. Native and shipped tracer names are case-sensitive. {guidance}"
+            : guidance;
+    }
+
+    internal static bool IsShippedTracer(string? tracer) => tracer is not null && TryGetBuiltInName(tracer, out _);
 
     private static bool TryGetBuiltInName(string tracer, out string fileName)
     {

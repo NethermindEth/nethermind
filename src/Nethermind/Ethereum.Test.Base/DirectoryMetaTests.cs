@@ -27,7 +27,7 @@ public abstract class DirectoryMetaTests<TPrefix> : FixtureCaseMetaTests where T
         TestDirectoryHelper.AssertAllCategoriesTested(GetType(),
             FilterDirectories(
                 Directory.GetDirectories(GetTestsDirectory())
-                    .Select(Path.GetFileName)
+                    .Select(static path => Path.GetFileName(path)!)
                     .Where(d => d.StartsWith(TPrefix.Value))),
             d => TestDirectoryHelper.GetClassNameFromDirectory(d, TPrefix.Value.Length));
 }

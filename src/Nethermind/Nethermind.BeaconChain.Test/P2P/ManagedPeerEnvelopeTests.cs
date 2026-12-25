@@ -33,7 +33,7 @@ public class ManagedPeerEnvelopeTests
         await using PeerHostScope hosts = new(client, server);
         await hosts.StartAsync(token, server, client);
 
-        PeerManager peerManager = new(client, clientConfig, clientStatus, LimboLogs.Instance);
+        BeaconPeerManager peerManager = new(client, clientConfig, clientStatus, LimboLogs.Instance);
         Assert.That(await peerManager.TryAddPeerAsync(PeerSessionNodes.LoopbackAddressText(server), token), Is.True);
         IBeaconSyncPeer peer = peerManager.GetBestPeers(0).Single();
 
@@ -54,7 +54,7 @@ public class ManagedPeerEnvelopeTests
         {
             CurrentStatus = new StatusMessageV2
             {
-                ForkDigest = ForkDigest.Compute(Spec, Spec.GetEpoch(AnchorSlot)),
+                ForkDigest = ForkDigest.Compute(Spec, Spec.GetEpoch(AnchorSlot)).ToArray(),
                 FinalizedRoot = Hash256.Zero,
                 FinalizedEpoch = Spec.GetEpoch(AnchorSlot),
                 HeadRoot = Hash256.Zero,

@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text.Json.Serialization;
@@ -19,21 +20,26 @@ public class XdcChainSpecEngineParameters : IChainSpecEngineParameters
     public virtual string SealEngineType => XdcConstants.XDPoS;
     public ulong Epoch { get; set; }
     public ulong Gap { get; set; }
-    public Address FoundationWalletAddr { get; set; }
+    public Address FoundationWalletAddr { get; set; } = null!;
     public ulong Reward { get; set; }
     public ulong SwitchEpoch { get; set; }
     public ulong SwitchBlock { get; set; }
     public ulong RangeReturnSigner { get; set; }
     public Address[] GenesisMasternodes { get; set; } = Array.Empty<Address>();
 
-    public Address BlockSignerContract { get; set; }
-    public Address RandomizeSMCBinary { get; set; }
-    public Address XDCXLendingFinalizedTradeAddressBinary { get; set; }
-    public Address XDCXLendingAddressBinary { get; set; }
-    public Address XDCXAddressBinary { get; set; }
-    public Address TradingStateAddressBinary { get; set; }
+    public Address BlockSignerContract { get; set; } = null!;
+    public Address RandomizeSMCBinary { get; set; } = null!;
+    public Address XDCXLendingFinalizedTradeAddressBinary { get; set; } = null!;
+    public Address XDCXLendingAddressBinary { get; set; } = null!;
+    public Address XDCXAddressBinary { get; set; } = null!;
+    public Address TradingStateAddressBinary { get; set; } = null!;
 
-    public Address MasternodeVotingContract { get; set; }
+    public Address MasternodeVotingContract { get; set; } = null!;
+
+    public Address? TRC21IssuerSMC { get; set; }
+    public Address? XDCXListingSMC { get; set; }
+    public Address? RelayerRegistrationSMC { get; set; }
+    public Address? LendingRegistrationSMC { get; set; }
 
     private List<V2ConfigParams> _v2Configs = [];
     public List<V2ConfigParams> V2Configs
@@ -82,6 +88,13 @@ public class XdcChainSpecEngineParameters : IChainSpecEngineParameters
     /// <see cref="TipUpgradeReward"/> does.
     /// </remarks>
     public ulong? TipProportionalReward { get; set; }
+
+    /// <summary>Block from which the base fee is burned and the masternode owner receives only the tip.</summary>
+    /// <remarks>
+    /// <c>TIPBaseFeeBurnBlock</c> of XDPoSChain. The default leaves the rule inactive. When set, EIP-1559,
+    /// <see cref="TipTrc21Fee"/> and <see cref="Gas50xBlock"/> must be scheduled at or before it.
+    /// </remarks>
+    public ulong? TipBaseFeeBurn { get; set; }
     [JsonConverter(typeof(XdcToWeiConverter))]
     public UInt256 MasternodeReward { get; set; }
     [JsonConverter(typeof(XdcToWeiConverter))]
@@ -89,12 +102,15 @@ public class XdcChainSpecEngineParameters : IChainSpecEngineParameters
     [JsonConverter(typeof(XdcToWeiConverter))]
     public UInt256 ObserverReward { get; set; }
     public ulong MergeSignRange { get; set; }
-    public Address[] BlackListedAddresses { get; set; }
+    public Address[]? BlackListedAddresses { get; set; }
     public ulong? BlackListHFNumber { get; set; }
     public ulong? TipXDCX { get; set; }
     public ulong? TIPXDCXMinerDisable { get; set; }
     public ulong? TIPXDCXReceiverDisable { get; set; }
     public ulong? DynamicGasLimitBlock { get; set; }
+
+    /// <summary>First block that requires a canonical seal recovery byte. The default leaves the rule inactive.</summary>
+    public ulong? CanonicalSealTransition { get; set; }
 
     /// <summary>The transaction pool's gas price floor, in wei, at <paramref name="blockNumber"/>.</summary>
     /// <remarks>Mirrors <c>params.GetMinGasPrice</c> of XDPoSChain: the configured floor below
@@ -124,7 +140,7 @@ public class XdcChainSpecEngineParameters : IChainSpecEngineParameters
     private readonly struct V2ConfigBySwitchRoundComparer : IComparer<V2ConfigParams>
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public int Compare(V2ConfigParams a, V2ConfigParams b) => a.SwitchRound.CompareTo(b.SwitchRound);
+        public int Compare(V2ConfigParams? a, V2ConfigParams? b) => a!.SwitchRound.CompareTo(b!.SwitchRound);
     }
 
     private static void CheckConfig(ReadOnlySpan<V2ConfigParams> list)
@@ -135,6 +151,23 @@ public class XdcChainSpecEngineParameters : IChainSpecEngineParameters
         {
             if (list[i].SwitchRound == list[i - 1].SwitchRound)
                 throw new InvalidOperationException($"Duplicate config for round {list[i].SwitchRound}.");
+        }
+    }
+
+    public void ApplyToChainSpec(ChainSpec chainSpec)
+    {
+        if (TipBaseFeeBurn is not { } burnBlock) return;
+
+        Require("EIP-1559", chainSpec.Parameters.Eip1559Transition);
+        Require(nameof(TipTrc21Fee), TipTrc21Fee);
+        Require(nameof(Gas50xBlock), Gas50xBlock);
+
+        void Require(string prerequisite, ulong? block)
+        {
+            if (block is null)
+                throw new InvalidDataException($"Unsupported fork ordering: {prerequisite} not enabled, but {nameof(TipBaseFeeBurn)} enabled at block {burnBlock}");
+            if (block > burnBlock)
+                throw new InvalidDataException($"Unsupported fork ordering: {prerequisite} enabled at block {block}, but {nameof(TipBaseFeeBurn)} enabled at block {burnBlock}");
         }
     }
 
@@ -150,6 +183,8 @@ public class XdcChainSpecEngineParameters : IChainSpecEngineParameters
             blockNumbers.Add(TipUpgradeReward.Value);
         if (TipProportionalReward is not null)
             blockNumbers.Add(TipProportionalReward.Value);
+        if (TipBaseFeeBurn is not null)
+            blockNumbers.Add(TipBaseFeeBurn.Value);
         // Without its own release spec boundary the flag would only flip on whichever transition encloses it.
         if (DynamicGasLimitBlock is not null)
             blockNumbers.Add(DynamicGasLimitBlock.Value);

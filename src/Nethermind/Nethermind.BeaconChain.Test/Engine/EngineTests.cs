@@ -504,6 +504,66 @@ public class EngineTests
         Assert.That(requests[1], Is.EqualTo(expectedBuilderExit));
     }
 
+    // gloas/p2p-interface.md compute_execution_block_hash. The expected hash is keccak256 of the RLP of the 23 Amsterdam header fields, encoded
+    // outside Nethermind: empty transactions and withdrawals roots, parent_beacon_block_root 0x66..66, requests_hash
+    // sha256(sha256(0x01 || withdrawal request) || sha256(0x04 || builder exit)) = 0x1544bd61..903534cd, block_access_list_hash keccak256(0xc0)
+    // and slot_number 77. Dropping the parent beacon root or the requests from the header changes it.
+    [Test]
+    public void Execution_block_hash_of_an_envelope_commits_to_its_parent_beacon_root_and_requests()
+    {
+        ExecutionPayloadEnvelope envelope = new()
+        {
+            Payload = new ExecutionPayloadGloas
+            {
+                ParentHash = CreateHash(0x11),
+                FeeRecipient = new Address(Enumerable.Repeat((byte)0x33, Address.Size).ToArray()),
+                StateRoot = CreateHash(0x22),
+                ReceiptsRoot = CreateHash(0x44),
+                LogsBloom = Bloom.Empty,
+                PrevRandao = CreateHash(0x55),
+                BlockNumber = 321,
+                GasLimit = 36_000_000,
+                GasUsed = 42_000,
+                Timestamp = 1_800_000_000,
+                ExtraData = Bytes.FromHexString("0xbeef"),
+                BaseFeePerGas = 9,
+                BlockHash = Keccak.Zero,
+                Transactions = [],
+                Withdrawals = [],
+                BlobGasUsed = 262144,
+                ExcessBlobGas = 393216,
+                BlockAccessList = [0xc0],
+                SlotNumber = 77,
+            },
+            ExecutionRequests = new ExecutionRequestsGloas
+            {
+                Deposits = [],
+                Withdrawals =
+                [
+                    new WithdrawalRequest
+                    {
+                        SourceAddress = new Address(Enumerable.Repeat((byte)0x77, Address.Size).ToArray()),
+                        ValidatorPubkey = new BlsPublicKey(Enumerable.Repeat((byte)0x88, 48).ToArray()),
+                        Amount = 1_000_000_000,
+                    },
+                ],
+                Consolidations = [],
+                BuilderDeposits = [],
+                BuilderExits =
+                [
+                    new BuilderExitRequest
+                    {
+                        SourceAddress = new Address(Enumerable.Repeat((byte)0x99, Address.Size).ToArray()),
+                        Pubkey = new BlsPublicKey(Enumerable.Repeat((byte)0xaa, 48).ToArray()),
+                    },
+                ],
+            },
+            ParentBeaconBlockRoot = CreateHash(0x66),
+        };
+
+        Assert.That(PayloadConverter.ComputeExecutionBlockHash(envelope), Is.EqualTo(new Hash256("0xeb2ed522f3251e26fbb45527abccd947bf6ad851d6016b6fc6c6d8df4182d81a")));
+    }
+
     [TestCase(PayloadStatus.Valid, ExecutionStatus.Valid)]
     [TestCase(PayloadStatus.Syncing, ExecutionStatus.Optimistic)]
     [TestCase(PayloadStatus.Accepted, ExecutionStatus.Optimistic)]

@@ -41,7 +41,7 @@ namespace Nethermind.BeaconChain.Attestations;
 /// </para>
 /// <para>Thread safety: every member may be called from any thread and concurrently.</para>
 /// </remarks>
-public sealed class AttestationSubnets(BeaconChainSpec spec, GossipRouter gossip, LocalMetadataSource metadata, BeaconDiscovery discovery, HeadSnapshotHolder headSnapshots, CommitteeCacheLru committees, ILogManager logManager)
+public sealed class AttestationSubnets(BeaconChainSpec spec, IGossipRouter gossip, LocalMetadataSource metadata, BeaconDiscovery discovery, HeadSnapshotHolder headSnapshots, CommitteeCacheLru committees, ILogManager logManager)
 {
     /// <summary>phase0/p2p-interface.md <c>SUBNETS_PER_NODE</c>.</summary>
     public const int SubnetsPerNode = 2;
@@ -59,7 +59,8 @@ public sealed class AttestationSubnets(BeaconChainSpec spec, GossipRouter gossip
     private readonly Lock _lock = new();
     private readonly HashSet<(ulong Subnet, ulong Slot)> _aggregations = [];
     private Attnets _longLived = Attnets.None;
-    private Attnets _joined = Attnets.None;
+    // Null after a change that threw, when the topics joined are not known.
+    private Attnets? _joined = Attnets.None;
     private Attnets _advertised = Attnets.None;
 
     /// <summary>Records that a local aggregator collects the attestations of <paramref name="subnet"/> in <paramref name="slot"/>.</summary>
@@ -108,8 +109,17 @@ public sealed class AttestationSubnets(BeaconChainSpec spec, GossipRouter gossip
             if (wanted != _joined)
             {
                 if (!wanted.IsEmpty) headSnapshots.CaptureState = true;
-                gossip.SetAttestationSubnets(wanted);
-                // After the update, so the next call tries again when it threw.
+                Attnets? joined = _joined;
+                _joined = null;
+                for (ulong subnet = 0; subnet < GossipTopics.AttestationSubnetCount; subnet++)
+                {
+                    bool join = wanted.Contains(subnet);
+                    if (joined is not null && join == joined.Contains(subnet)) continue;
+                    string name = GossipTopics.BeaconAttestationTopicNames[subnet];
+                    if (join) gossip.JoinTopic(name);
+                    else gossip.LeaveTopic(name);
+                }
+
                 _joined = wanted;
                 if (_logger.IsDebug) _logger.Debug($"Joined attestation subnets {wanted} at slot {currentSlot}");
             }

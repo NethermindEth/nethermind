@@ -86,14 +86,14 @@ public class ParityVmTraceConverter : JsonConverter<ParityVmTrace>
         return value;
     }
 
-    private static List<ParityVmOperationTrace> ReadOperations(ref Utf8JsonReader reader, JsonSerializerOptions options)
+    private static List<ParityVmOperationTrace?> ReadOperations(ref Utf8JsonReader reader, JsonSerializerOptions options)
     {
         if (reader.TokenType != JsonTokenType.StartArray)
         {
             throw new JsonException($"Cannot deserialize {nameof(ParityVmTrace)}.");
         }
 
-        List<ParityVmOperationTrace> operations = [];
+        List<ParityVmOperationTrace?> operations = [];
 
         reader.Read();
         while (reader.TokenType != JsonTokenType.EndArray)

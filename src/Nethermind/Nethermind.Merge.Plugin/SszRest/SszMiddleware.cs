@@ -5,6 +5,7 @@ using System;
 using System.Buffers;
 using System.Collections.Frozen;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.IO;
@@ -16,6 +17,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Primitives;
 using Nethermind.Config;
 using Nethermind.Core.Authentication;
+using Nethermind.Core.Specs;
 using Nethermind.JsonRpc;
 using Nethermind.JsonRpc.Modules;
 using Nethermind.Logging;
@@ -32,8 +34,10 @@ public sealed class SszMiddleware
     private readonly RequestDelegate _next;
     private readonly IJsonRpcUrlCollection _urlCollection;
     private readonly IRpcAuthentication _auth;
+    private readonly IJsonRpcLocalStats _localStats;
     private readonly ILogger _logger;
     private readonly CancellationToken _processExitToken;
+    private readonly ISpecProvider _specProvider;
 
     private const string EnginePrefix = SszRestPaths.BasePath;
 
@@ -76,13 +80,17 @@ public sealed class SszMiddleware
         RequestDelegate next,
         IJsonRpcUrlCollection urlCollection,
         IRpcAuthentication auth,
+        ISpecProvider specProvider,
         IEnumerable<ISszEndpointHandler> handlers,
         IProcessExitSource processExitSource,
+        IJsonRpcLocalStats localStats,
         ILogManager logManager)
     {
         _next = next;
         _urlCollection = urlCollection;
         _auth = auth;
+        _specProvider = specProvider;
+        _localStats = localStats;
         _logger = logManager.GetClassLogger<SszMiddleware>();
         _processExitToken = processExitSource.Token;
         (_postRoutes, _getRoutes) = BuildRoutes(handlers);
@@ -149,9 +157,11 @@ public sealed class SszMiddleware
             return _next(ctx);
         }
 
+        Interlocked.Increment(ref Metrics.SszRestRequestsTotal);
+
         if (kind == SszRequestKind.EngineWrongMediaType)
         {
-            Metrics.SszRestRequestsClientErrorTotal++;
+            Interlocked.Increment(ref Metrics.SszRestRequestsClientErrorTotal);
             return SszEndpointHandlerBase.WriteErrorAsync(
                 ctx,
                 StatusCodes.Status415UnsupportedMediaType,
@@ -160,36 +170,34 @@ public sealed class SszMiddleware
                 SszRestErrorCodes.UnsupportedMediaType);
         }
 
-        Metrics.SszRestRequestsTotal++;
         return ProcessSszRequestAsync(ctx);
     }
 
     private async Task ProcessSszRequestAsync(HttpContext ctx)
     {
         string? fork = null;
-        Task? forkError = null;
         string? authHeader = ctx.Request.Headers.Authorization;
         if (authHeader is null || !await _auth.Authenticate(authHeader))
         {
-            Metrics.SszRestRequestsClientErrorTotal++;
+            Interlocked.Increment(ref Metrics.SszRestRequestsClientErrorTotal);
             await SszEndpointHandlerBase.WriteErrorAsync(ctx, StatusCodes.Status401Unauthorized,
                 "Authentication error");
         }
         else if (!TryRoute(ctx.Request.Path.Value ?? string.Empty, out int version,
                      out ReadOnlyMemory<char> pathSegment, out bool forkScoped))
         {
-            Metrics.SszRestRequestsClientErrorTotal++;
+            Interlocked.Increment(ref Metrics.SszRestRequestsClientErrorTotal);
             await SszEndpointHandlerBase.WriteErrorAsync(ctx, StatusCodes.Status404NotFound,
                 "Unknown SSZ endpoint", SszRestErrorCodes.MethodNotFound);
         }
-        else if (forkScoped && !TryResolveFork(ctx, out fork, out forkError))
+        else if (forkScoped && !TryResolveFork(ctx, out fork, out Task? forkError))
         {
-            Metrics.SszRestRequestsClientErrorTotal++;
+            Interlocked.Increment(ref Metrics.SszRestRequestsClientErrorTotal);
             await forkError!;
         }
         else if (!TryResolveHandler(ctx.Request.Method, pathSegment, version, fork, out ISszEndpointHandler? handler, out ReadOnlyMemory<char> extra, out bool endpointNotAvailableForFork))
         {
-            Metrics.SszRestRequestsClientErrorTotal++;
+            Interlocked.Increment(ref Metrics.SszRestRequestsClientErrorTotal);
             if (endpointNotAvailableForFork)
             {
                 await SszEndpointHandlerBase.WriteErrorAsync(ctx, StatusCodes.Status400BadRequest,
@@ -224,14 +232,16 @@ public sealed class SszMiddleware
     /// <summary>Shared body-read + handler invocation + metrics + error mapping for the fork-routed endpoints.</summary>
     private async Task DispatchAsync(HttpContext ctx, ISszEndpointHandler handler, int version, ReadOnlyMemory<char> extra)
     {
+        long startTimestamp = Stopwatch.GetTimestamp();
         PipeReader reader = ctx.Request.BodyReader;
         ReadOnlySequence<byte> body = default;
         bool bodyRead = false;
+        bool success = false;
         try
         {
             body = await ReadBodyAsync(ctx, reader);
             bodyRead = true;
-            Metrics.SszRestRequestBytesTotal += body.Length;
+            Interlocked.Add(ref Metrics.SszRestRequestBytesTotal, body.Length);
 
             await handler.HandleAsync(ctx, version, extra, body);
 
@@ -239,33 +249,51 @@ public sealed class SszMiddleware
             switch (status)
             {
                 case >= 200 and < 300:
-                    Metrics.SszRestRequestsSuccessTotal++;
+                    success = true;
+                    Interlocked.Increment(ref Metrics.SszRestRequestsSuccessTotal);
                     break;
                 case >= 400 and < 500:
-                    Metrics.SszRestRequestsClientErrorTotal++;
+                    Interlocked.Increment(ref Metrics.SszRestRequestsClientErrorTotal);
                     break;
                 case >= 500:
-                    Metrics.SszRestRequestsServerErrorTotal++;
+                    Interlocked.Increment(ref Metrics.SszRestRequestsServerErrorTotal);
                     break;
             }
         }
         catch (InvalidOperationException ex) when (!bodyRead)
         {
-            Metrics.SszRestRequestsClientErrorTotal++;
+            Interlocked.Increment(ref Metrics.SszRestRequestsClientErrorTotal);
             await SszEndpointHandlerBase.WriteErrorAsync(ctx, StatusCodes.Status413PayloadTooLarge, ex.Message);
+        }
+        catch (Exception ex) when (!bodyRead && (ex is IOException and not EndOfStreamException or OperationCanceledException || ctx.RequestAborted.IsCancellationRequested))
+        {
+            // The client sent a bad body or went away before sending all of it, e.g. on its own request timeout.
+            // On a connection or HTTP/2 stream reset, Kestrel fails the read with a plain IOException before it cancels RequestAborted.
+            Interlocked.Increment(ref Metrics.SszRestRequestsClientErrorTotal);
+            if (_logger.IsDebug) _logger.Debug($"SSZ-REST request body not read at {ctx.Request.Path.Value}: {ex.Message}");
+            if (!ctx.RequestAborted.IsCancellationRequested && ex is BadHttpRequestException or OperationCanceledException)
+                await SszEndpointHandlerBase.WriteErrorAsync(ctx,
+                    ex is BadHttpRequestException bad ? bad.StatusCode : StatusCodes.Status400BadRequest,
+                    ex is BadHttpRequestException { StatusCode: StatusCodes.Status413PayloadTooLarge } ? ex.Message : "Request body could not be read");
         }
         catch (Exception ex) when (ex is InvalidDataException or EndOfStreamException)
         {
             // Malformed SSZ encoding is 400 with type=ssz-decode-error, no detail (execution-apis#793).
-            Metrics.SszRestDecodeFailuresTotal++;
-            Metrics.SszRestRequestsClientErrorTotal++;
+            Interlocked.Increment(ref Metrics.SszRestDecodeFailuresTotal);
+            Interlocked.Increment(ref Metrics.SszRestRequestsClientErrorTotal);
             if (_logger.IsDebug) _logger.Debug($"SSZ-REST malformed body at {ctx.Request.Path.Value}: {ex.Message}");
             await SszEndpointHandlerBase.WriteErrorAsync(ctx, StatusCodes.Status400BadRequest,
                 string.Empty, SszRestErrorCodes.SszDecodeError);
         }
+        catch (OperationCanceledException) when (ctx.RequestAborted.IsCancellationRequested)
+        {
+            // The client went away before it got the response, e.g. on its own request timeout.
+            Metrics.SszRestRequestsClientErrorTotal++;
+            if (_logger.IsDebug) _logger.Debug($"SSZ-REST client disconnected before the response at {ctx.Request.Path.Value}");
+        }
         catch (Exception ex)
         {
-            Metrics.SszRestRequestsServerErrorTotal++;
+            Interlocked.Increment(ref Metrics.SszRestRequestsServerErrorTotal);
             if (_logger.IsError) _logger.Error($"SSZ-REST handler error for {ctx.Request.Path.Value}", ex);
 
             // If the inner code already aborted the request, writing a 500 would throw a duplicate OperationCanceledException.
@@ -275,6 +303,11 @@ public sealed class SszMiddleware
         finally
         {
             if (bodyRead) reader.AdvanceTo(body.End);
+            // SSZ-REST times include writing the response to the socket, unlike JSON-RPC streamable results, which are timed
+            // once buffered; the transport label keeps the two apart for large responses (getPayload, getBlobs).
+            long handlingTimeMicroseconds = (long)Stopwatch.GetElapsedTime(startTimestamp).TotalMicroseconds;
+            _localStats.ReportCall(new RpcReport(handler.ReportName, handlingTimeMicroseconds, success, RpcTransport.SszRest),
+                handlingTimeMicroseconds, ctx.Response.ContentLength);
         }
     }
 
@@ -337,7 +370,7 @@ public sealed class SszMiddleware
     /// header. Returns <c>false</c> and sets <paramref name="error"/> to a ready-to-await 400
     /// response when the header is missing or names a fork this EL does not support.
     /// </summary>
-    private static bool TryResolveFork(HttpContext ctx, out string? fork, out Task? error)
+    private bool TryResolveFork(HttpContext ctx, out string? fork, out Task? error)
     {
         fork = null;
         error = null;
@@ -359,10 +392,15 @@ public sealed class SszMiddleware
             return false;
         }
 
-        if (!SszRestPaths.SupportedForks.Contains(headerValue))
+        if (!SszRestPaths.SupportedForks.Contains(headerValue) &&
+            (!SszRestPaths.IsBogotaFork(headerValue) ||
+            !SszRestPaths.IsForkSupported(headerValue, _specProvider.GetFinalSpec())))
         {
-            error = SszEndpointHandlerBase.WriteErrorAsync(ctx, StatusCodes.Status400BadRequest,
-                $"Fork '{headerValue}' is not supported by this EL", MergeErrorCodes.UnsupportedFork);
+            error = SszEndpointHandlerBase.WriteErrorAsync(
+                ctx,
+                StatusCodes.Status400BadRequest,
+                $"Fork '{headerValue}' is not supported by this EL",
+                MergeErrorCodes.UnsupportedFork);
             return false;
         }
 
@@ -405,7 +443,10 @@ public sealed class SszMiddleware
 
         if (fork is not null)
         {
-            int? mappedVersion = SszRestPaths.MapForkToVersion(fork, resource.Span, method, out bool recognizedResource);
+            IReleaseSpec? activeSpec = SszRestPaths.SupportedForks.Contains(fork)
+                ? null
+                : _specProvider.GetFinalSpec();
+            int? mappedVersion = SszRestPaths.MapForkToVersion(fork, resource.Span, method, activeSpec, out bool recognizedResource);
             if (mappedVersion is null)
             {
                 // Known endpoint the requested fork predates (e.g. paris + bodies) → let the caller

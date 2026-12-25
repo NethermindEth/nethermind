@@ -8,6 +8,7 @@ using Nethermind.Core;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Encoding;
+using Nethermind.Int256;
 using Nethermind.Serialization.Rlp;
 using NUnit.Framework;
 
@@ -30,6 +31,15 @@ public class FrameTxDecodeRejectionTransactionTestTests : TransactionTestBase
     /// <summary>A zero with a leading zero byte: the single byte 0x00 instead of the empty string 0x80.</summary>
     private static readonly byte[] ZeroWithLeadingZero = [0x00];
 
+    private static byte[] OneFrame() =>
+        RlpTestHelper.EncodeSequence(RlpTestHelper.EncodeSequence(
+            Rlp.Encode(1L),
+            Rlp.Encode(0L),
+            Rlp.Encode(TestItem.AddressB.Bytes),
+            RlpTestHelper.EncodeSequence(Rlp.Encode(21_000L), Rlp.Encode(0L)),
+            Rlp.Encode(0L),
+            Rlp.Encode(Array.Empty<byte>())));
+
     private static IEnumerable<TestCaseData> LabelledRejectionCases()
     {
         yield return new TestCaseData("0x06", "TransactionException.RLP_ERROR_EOF")
@@ -38,10 +48,10 @@ public class FrameTxDecodeRejectionTransactionTestTests : TransactionTestBase
             .SetName("An empty payload list is RLP_TOO_FEW_ELEMENTS");
 
         byte[] withoutLastField = RlpTestHelper.EncodeSequence(Rlp.Encode(1L),                                 // chain_id
+            RlpTestHelper.EncodeSequence(),                 // nonce_keys
             Rlp.Encode(0L),                                 // nonce
             Rlp.Encode(TestItem.AddressA.Bytes),            // sender
             RlpTestHelper.EncodeSequence(),                 // frames
-            RlpTestHelper.EncodeSequence(),                 // signatures
             RlpTestHelper.EncodeSequence(Rlp.Encode(0L), Rlp.Encode(0L)));    // fees; no blob_versioned_hashes
         yield return new TestCaseData(Bytes.Concat((byte)TxType.FrameTx, withoutLastField).ToHexString(true),
                 "TransactionException.RLP_TOO_FEW_ELEMENTS")
@@ -59,6 +69,13 @@ public class FrameTxDecodeRejectionTransactionTestTests : TransactionTestBase
         yield return new TestCaseData(FrameTxPayload.Encode(fees: RlpTestHelper.EncodeSequence(new[] { Rlp.Encode(0L) })).ToHexString(true), // the list [max_fee]
                 "TransactionException.TYPE_6_INVALID_FRAME_FORMAT")
             .SetName("A fee list missing an element is TYPE_6_INVALID_FRAME_FORMAT");
+        byte[] feeOf2Pow128 = Rlp.Encode(UInt256.One << 128);
+        yield return new TestCaseData(FrameTxPayload.Encode(frames: OneFrame(), maxFee: feeOf2Pow128).ToHexString(true),
+                "TransactionException.GASPRICE_OVERFLOW")
+            .SetName("A max_fee of 2^128 is GASPRICE_OVERFLOW");
+        yield return new TestCaseData(FrameTxPayload.Encode(frames: OneFrame(), maxPriorityFeePerGas: feeOf2Pow128).ToHexString(true),
+                "TransactionException.PRIORITY_OVERFLOW")
+            .SetName("A max_priority_fee_per_gas of 2^128 is PRIORITY_OVERFLOW");
     }
 
     [TestCaseSource(nameof(LabelledRejectionCases))]
@@ -74,8 +91,8 @@ public class FrameTxDecodeRejectionTransactionTestTests : TransactionTestBase
         yield return new TestCaseData(FrameTxPayload.Encode(nonce: NonceOf2Pow64).ToHexString(true),
                 "TransactionException.NONCE_TOO_BIG")
             .SetName("A nonce wider than 64 bits is not NONCE_TOO_BIG");
-        yield return new TestCaseData("0x06", "TransactionException.TYPE_6_INVALID_SIGNATURE")
-            .SetName("The type byte alone is not TYPE_6_INVALID_SIGNATURE");
+        yield return new TestCaseData("0x06", "TransactionException.TYPE_6_INVALID_FRAME_EXECUTION")
+            .SetName("The type byte alone is not TYPE_6_INVALID_FRAME_EXECUTION");
     }
 
     [TestCaseSource(nameof(MislabelledRejectionCases))]

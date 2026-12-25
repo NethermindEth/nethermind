@@ -131,7 +131,7 @@ internal sealed class FootprintRecorder(IWorldState state) : WorldStateDecorator
         if ((sender.Fields & AccountFields.Nonce) == 0 || sender.Nonce != tx.Nonce || !sender.Exists) return null;
 
         // Before the accounts are copied: merging balance changes can raise an account's minimum balance.
-        StateEffect[] effects = CompactEffects();
+        StateEffect[] effects = CompactEffects(out int storageWrites);
 
         int accountCount = 0;
         for (int i = 0; i < _accountCount; i++)
@@ -169,7 +169,7 @@ internal sealed class FootprintRecorder(IWorldState state) : WorldStateDecorator
         }
 
         FootprintReceipt receipt = new(Outcome.Success, Outcome.Recipient!, Outcome.Gas, Outcome.Logs, Outcome.Error);
-        return new TransactionFootprint(tx, accounts, slots, effects, in receipt, in result, in _counts.Value)
+        return new TransactionFootprint(tx, accounts, slots, effects, storageWrites, in receipt, in result, in _counts.Value)
         {
             Refreshed = refreshed,
             ContextReads = Machine?.BlockContextReads ?? AllContextReads
@@ -186,8 +186,9 @@ internal sealed class FootprintRecorder(IWorldState state) : WorldStateDecorator
     /// account's storage is not reset. A zero-value debit changes nothing, and neither does a zero-value credit to an
     /// account that cannot be empty.
     /// </remarks>
-    private StateEffect[] CompactEffects()
+    private StateEffect[] CompactEffects(out int storageWrites)
     {
+        storageWrites = 0;
         int effectCount = _effectCount;
         if (effectCount == 0) return [];
 
@@ -240,7 +241,12 @@ internal sealed class FootprintRecorder(IWorldState state) : WorldStateDecorator
                 int slot = owners[e];
                 if (lastWrites[slot] != e) continue;
                 ref readonly SlotPrecondition read = ref _slots[slot];
-                if (read.Read && effect.Value == read.Value && !ResetsStorage(effect.Address, merges)) continue;
+                if (read.Read)
+                {
+                    effect.ChangesReadSlot = effect.Value != read.Value;
+                    if (!effect.ChangesReadSlot && !ResetsStorage(effect.Address, merges)) continue;
+                }
+                storageWrites++;
             }
             else if (effect.Kind is EffectKind.AddToBalance or EffectKind.SubtractFromBalance && effect.Value.IsZero)
             {

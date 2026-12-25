@@ -22,12 +22,12 @@ namespace Nethermind.BeaconChain.Test.P2P;
 public class PeerAdmissionMetadataTests
 {
     // The metadata timeout plus margin for a loaded loopback dial, still under the 15 s request timeout a missing bound would cost.
-    private static readonly TimeSpan Within = PeerManager.AdmissionMetadataTimeout + TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan Within = BeaconPeerManager.AdmissionMetadataTimeout + TimeSpan.FromSeconds(5);
 
     [Test]
     public async Task An_admitted_peer_is_announced_once_it_is_in_the_pool(CancellationToken token)
     {
-        PeerManager? peerManager = null;
+        BeaconPeerManager? peerManager = null;
         Node client = CreateNode(peerPool: new(() => peerManager ?? throw new InvalidOperationException()));
         Node other = CreateNode();
         SetMatchingStatus(client, other);
@@ -91,7 +91,7 @@ public class PeerAdmissionMetadataTests
         client.P2P.SetSupportedProtocolsForTest(peerId, [new StatusProtocolV2(client.StatusHolder).Id]);
         ISession session = Substitute.For<ISession>();
         session.RemotePeerId.Returns(peerId);
-        PeerManager manager = new(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance);
+        BeaconPeerManager manager = new(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance);
         IBeaconSyncPeer peer = manager.AddPeerForTest(session, $"/ip4/127.0.0.1/tcp/1/p2p/{peerId}", removeWhenSessionCloses: false);
 
         Assert.That(peer.AdvertisedProtocols, Is.Null);
@@ -113,7 +113,7 @@ public class PeerAdmissionMetadataTests
 
         await using PeerHostScope hosts = new(client, other);
         await hosts.StartAsync(token, client.P2P, other.P2P);
-        PeerManager peerManager = new(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance);
+        BeaconPeerManager peerManager = new(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance);
         string silentAddress = silent.Address.ToString();
         if (!silentAddress.Contains("/p2p/", StringComparison.Ordinal))
         {
@@ -148,7 +148,7 @@ public class PeerAdmissionMetadataTests
 
         await using PeerHostScope hosts = new(client);
         await client.P2P.StartAsync(token);
-        PeerManager peerManager = new(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance, discovery);
+        BeaconPeerManager peerManager = new(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance, discovery);
         string silentAddress = silent.Address.ToString();
         if (!silentAddress.Contains("/p2p/", StringComparison.Ordinal))
         {

@@ -275,13 +275,19 @@ public partial class RangeSyncTests
 
     internal sealed class FixedIPResolver(IPAddress ip) : IIPResolver
     {
+        public event EventHandler<IIPResolver.NethermindIp>? Resolved
+        {
+            add { }
+            remove { }
+        }
+
         public ValueTask<IIPResolver.NethermindIp> Resolve(CancellationToken cancellationToken = default) =>
             new(new IIPResolver.NethermindIp(ip, ip));
     }
 
-    internal sealed class StubPool(params IBeaconSyncPeer[] peers) : IBeaconSyncPeerPool
+    internal sealed class StubPool(params IBeaconSyncPeer[] peers) : StubPeerManager
     {
-        public IReadOnlyList<IBeaconSyncPeer> GetBestPeers(ulong minHeadSlot) =>
+        public override IReadOnlyList<IBeaconSyncPeer> GetBestPeers(ulong minHeadSlot) =>
             [.. peers.Where(p => p.HeadSlot >= minHeadSlot)];
     }
 }

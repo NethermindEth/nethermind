@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Collections.Generic;
 using Autofac;
 using Nethermind.Api;
 using Nethermind.Consensus;
@@ -8,6 +9,7 @@ using Nethermind.Consensus.AuRa;
 using Nethermind.Consensus.AuRa.Config;
 using Nethermind.Consensus.AuRa.Validators;
 using Nethermind.Consensus.Processing;
+using Nethermind.Consensus.Tracing;
 using Nethermind.Core;
 using Nethermind.Core.Container;
 using Nethermind.Core.Test.Builders;
@@ -15,6 +17,7 @@ using Nethermind.Core.Test.Modules;
 using Nethermind.Specs;
 using Nethermind.Specs.ChainSpecStyle;
 using Nethermind.Specs.Test.ChainSpecStyle;
+using Nethermind.State.OverridableEnv;
 using NSubstitute;
 using NUnit.Framework;
 
@@ -22,6 +25,27 @@ namespace Nethermind.AuRa.Test
 {
     public class AuRaPluginTests
     {
+        [Test]
+        public void Trace_scope_uses_replay_validator()
+        {
+            ChainSpec chainSpec = CreateChainSpec(useMultiValidator: true);
+            using IContainer container = new ContainerBuilder()
+                .AddModule(new TestNethermindModule(chainSpec))
+                .AddModule(new AuRaModule(chainSpec))
+                .AddSingleton<NethermindApi.Dependencies>()
+                .AddSingleton<IBlockProcessingQueue>(Substitute.For<IBlockProcessingQueue>())
+                .AddSingleton<IAuRaBlockFinalizationManager>(Substitute.For<IAuRaBlockFinalizationManager>())
+                .Build();
+            IReadOnlyList<IBlockValidationModule> modules = container.Resolve<IReadOnlyList<IBlockValidationModule>>();
+            IOverridableEnv env = container.Resolve<ITraceEnvFactory>().CreateForTracing();
+            using ILifetimeScope trace = container.BeginLifetimeScope(builder => builder
+                .AddModule(modules)
+                .AddModule(new TransactionTraceModule(modules))
+                .AddModule(env));
+
+            Assert.That(trace.Resolve<IAuRaValidator>(), Is.TypeOf<ReplayAuRaValidator>());
+        }
+
         [Test]
         public void Can_wire_block_producer_from_container()
         {
@@ -36,7 +60,7 @@ namespace Nethermind.AuRa.Test
                 .AddSingleton<IAuRaBlockFinalizationManager>(Substitute.For<IAuRaBlockFinalizationManager>())
                 .Build();
 
-            IBlockProducer blockProducer = container.Resolve<IBlockProducerFactory>().InitBlockProducer();
+            IBlockProducer blockProducer = container.Resolve<IBlockProducerFactory>().InitBlockProducer()!;
             IBlockProducerRunner runner = container.Resolve<IBlockProducerRunnerFactory>().InitBlockProducerRunner(blockProducer);
 
             using (Assert.EnterMultipleScope())
@@ -63,6 +87,21 @@ namespace Nethermind.AuRa.Test
             IReportingValidator reportingValidator = container.Resolve<IReportingValidator>();
 
             Assert.That(reportingValidator, Is.InstanceOf<MultiValidator>());
+        }
+
+        [Test]
+        public void Builds_container_when_chainspec_sets_rewrite_bytecode_to_null()
+        {
+            ChainSpec chainSpec = CreateChainSpec();
+            // Mirrors "rewriteBytecode": null in a chainspec JSON, which overwrites the empty default.
+            chainSpec.EngineChainSpecParametersProvider.GetChainSpecParameters<AuRaChainSpecEngineParameters>().RewriteBytecode = null!;
+
+            using IContainer container = new ContainerBuilder()
+                .AddModule(new TestNethermindModule(chainSpec))
+                .AddModule(new AuRaModule(chainSpec))
+                .Build();
+
+            Assert.That(container.IsRegistered<ContractRewriter>(), Is.False);
         }
 
         [Test]

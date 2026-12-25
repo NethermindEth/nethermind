@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using Nethermind.Db;
 using Nethermind.Db.FullPruning;
 using NSubstitute;
 using NUnit.Framework;
@@ -15,9 +16,9 @@ namespace Nethermind.Trie.PruningTrieStore.Test
     {
         private const ulong PruningBoundary = 128; // Pruning.PruningBoundary with snap serving (SnapServingMaxDepth); minimum enforced is 64
 
-        private IFullPruningDb _fullPruningDb;
-        private IPruningStrategy _basePruningStrategy;
-        private PruningTriggerPruningStrategy _strategy;
+        private IFullPruningDb _fullPruningDb = null!;
+        private IPruningStrategy _basePruningStrategy = null!;
+        private PruningTriggerPruningStrategy _strategy = null!;
 
         [SetUp]
         public void Setup()
@@ -42,9 +43,52 @@ namespace Nethermind.Trie.PruningTrieStore.Test
         public void DeleteObsoleteKeys_should_return_base_strategy_value_after_pruning_finished()
         {
             _basePruningStrategy.DeleteObsoleteKeys.Returns(true);
-            _fullPruningDb.PruningStarted += Raise.Event<EventHandler<PruningEventArgs>>(null, new PruningEventArgs(Substitute.For<IPruningContext>(), true));
-            _fullPruningDb.PruningFinished += Raise.Event<EventHandler<PruningEventArgs>>(null, new PruningEventArgs(Substitute.For<IPruningContext>(), true));
+            IPruningContext context = Substitute.For<IPruningContext>();
+            _fullPruningDb.PruningStarted += Raise.Event<EventHandler<PruningEventArgs>>(null, new PruningEventArgs(context, true));
+            _fullPruningDb.PruningFinished += Raise.Event<EventHandler<PruningEventArgs>>(null, new PruningEventArgs(context, true));
             Assert.That(_strategy.DeleteObsoleteKeys, Is.True);
+        }
+
+        [Test]
+        [NonParallelizable]
+        public void Late_old_finish_preserves_new_pruning_strategy_protection()
+        {
+            using FullPruningDb db = new(new DbSettings(DbNames.State, DbNames.State), new MemDbFactory());
+            IPruningContext? oldContext = null;
+            IPruningContext? newContext = null;
+            db.PruningFinished += (_, e) =>
+            {
+                if (ReferenceEquals(e.Context, oldContext))
+                {
+                    Assert.That(db.TryStartPruning(false, out newContext), Is.True);
+                }
+            };
+            _basePruningStrategy.DeleteObsoleteKeys.Returns(true);
+            _basePruningStrategy.ShouldPruneDirtyNode(Arg.Any<TrieStoreState>()).Returns(false);
+            using PruningTriggerPruningStrategy strategy = new(db, _basePruningStrategy, PruningBoundary);
+            TrieStoreState state = new(100, 200, 500, 300);
+            Assert.That(db.TryStartPruning(false, out oldContext), Is.True);
+            try
+            {
+                oldContext!.Dispose();
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(newContext, Is.Not.Null);
+                    Assert.That(strategy.DeleteObsoleteKeys, Is.False);
+                    Assert.That(strategy.ShouldPruneDirtyNode(state), Is.True);
+                }
+                newContext!.Dispose();
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(strategy.DeleteObsoleteKeys, Is.True);
+                    Assert.That(strategy.ShouldPruneDirtyNode(state), Is.False);
+                }
+            }
+            finally
+            {
+                oldContext?.Dispose();
+                newContext?.Dispose();
+            }
         }
 
         // The highest-risk surface of the #13199 fix is the path it must NOT change: a node that never runs full
@@ -65,8 +109,9 @@ namespace Nethermind.Trie.PruningTrieStore.Test
         {
             TrieStoreState state = new(100, 200, 500, 300);
             _basePruningStrategy.ShouldPruneDirtyNode(state).Returns(baseSaysPrune);
-            _fullPruningDb.PruningStarted += Raise.Event<EventHandler<PruningEventArgs>>(null, new PruningEventArgs(Substitute.For<IPruningContext>(), true));
-            _fullPruningDb.PruningFinished += Raise.Event<EventHandler<PruningEventArgs>>(null, new PruningEventArgs(Substitute.For<IPruningContext>(), true));
+            IPruningContext context = Substitute.For<IPruningContext>();
+            _fullPruningDb.PruningStarted += Raise.Event<EventHandler<PruningEventArgs>>(null, new PruningEventArgs(context, true));
+            _fullPruningDb.PruningFinished += Raise.Event<EventHandler<PruningEventArgs>>(null, new PruningEventArgs(context, true));
             Assert.That(_strategy.ShouldPruneDirtyNode(state), Is.EqualTo(baseSaysPrune),
                 "the forced branch must not outlive the prune that justified it");
         }

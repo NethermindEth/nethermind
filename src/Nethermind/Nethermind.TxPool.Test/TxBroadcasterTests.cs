@@ -26,6 +26,7 @@ using Nethermind.Network.P2P.Subprotocols.Eth.V65.Messages;
 using Nethermind.Network.P2P.Subprotocols.Eth.V67;
 using Nethermind.Network.P2P.Subprotocols.Eth.V68;
 using Nethermind.Network.P2P.Subprotocols.Eth.V68.Messages;
+using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
 using Nethermind.Stats;
@@ -43,14 +44,14 @@ namespace Nethermind.TxPool.Test;
 [FixtureLifeCycle(LifeCycle.InstancePerTestCase)]
 public class TxBroadcasterTests
 {
-    private ILogManager _logManager;
-    private ISpecProvider _specProvider;
-    private IBlockTree _blockTree;
-    private IComparer<MempoolTransaction> _comparer;
-    private TxBroadcaster _broadcaster;
-    private EthereumEcdsa _ethereumEcdsa;
-    private TxPoolConfig _txPoolConfig;
-    private TestChainHeadInfoProvider _headInfo;
+    private ILogManager _logManager = null!;
+    private ISpecProvider _specProvider = null!;
+    private IBlockTree _blockTree = null!;
+    private IComparer<MempoolTransaction> _comparer = null!;
+    private TxBroadcaster _broadcaster = null!;
+    private EthereumEcdsa _ethereumEcdsa = null!;
+    private TxPoolConfig _txPoolConfig = null!;
+    private TestChainHeadInfoProvider _headInfo = null!;
 
     [SetUp]
     public void Setup()
@@ -116,7 +117,7 @@ public class TxBroadcasterTests
         Assert.That(peer.Sent, Is.Empty);
     }
 
-    private ITimer CreateBroadcasterWithManualTimer(IChainHeadInfoProvider headInfo, ITxGossipPolicy policy = null)
+    private ITimer CreateBroadcasterWithManualTimer(IChainHeadInfoProvider headInfo, ITxGossipPolicy? policy = null)
     {
         ITimer timer = Substitute.For<ITimer>();
         ITimerFactory timerFactory = Substitute.For<ITimerFactory>();
@@ -199,7 +200,7 @@ public class TxBroadcasterTests
 
         Assert.That(_broadcaster.GetSnapshot().Length, Is.EqualTo(addedTxsCount));
 
-        IList<Transaction> pickedTxs = _broadcaster.GetPersistentTxsToSend().TransactionsToSend;
+        IList<Transaction> pickedTxs = _broadcaster.GetPersistentTxsToSend().TransactionsToSend!;
 
         int expectedCount = Math.Min(addedTxsCount * threshold / 100 + 1, addedTxsCount);
         Assert.That(pickedTxs.Count, Is.EqualTo(expectedCount));
@@ -230,7 +231,7 @@ public class TxBroadcasterTests
         {
             Assert.That(_broadcaster.GetSnapshot().FirstOrDefault()?.Transaction, Is.EqualTo(isBlob ? new LightTransaction(tx) : tx).UsingTransactionComparer());
 
-            Assert.That(_broadcaster.TryGetPersistentTx(tx.Hash, out MempoolTransaction returnedTx), Is.EqualTo(!isBlob));
+            Assert.That(_broadcaster.TryGetPersistentTx(tx.Hash, out MempoolTransaction? returnedTx), Is.EqualTo(!isBlob));
             Assert.That(returnedTx?.Transaction, Is.EqualTo(isBlob ? null : tx).UsingTransactionComparer());
         }
     }
@@ -318,7 +319,6 @@ public class TxBroadcasterTests
             .TestObject;
         tx.Type = TxType.FrameTx;
         tx.Frames = [];
-        tx.FrameSignatures = [];
         tx.Hash = tx.CalculateHash();
 
         // Guards the discrimination this test exists for: the two predicates must disagree on this fixture,
@@ -380,17 +380,17 @@ public class TxBroadcasterTests
         (IList<Transaction> expectedFullTxs, IList<Hash256> expectedHashes) = GetTxsAndHashesExpectedToBroadcast(transactions, expectedCountTotal);
 
         // get hashes and full transactions to broadcast
-        (IList<Transaction> pickedFullTxs, IList<Transaction> pickedHashes) = _broadcaster.GetPersistentTxsToSend();
+        (IList<Transaction>? pickedFullTxs, IList<Transaction>? pickedHashes) = _broadcaster.GetPersistentTxsToSend();
 
         // check if numbers of full transactions and hashes are correct
-        CheckCorrectness(pickedFullTxs, expectedCountOfFullTxs);
-        CheckCorrectness(pickedHashes, expectedCountOfHashes);
+        CheckCorrectness(pickedFullTxs!, expectedCountOfFullTxs);
+        CheckCorrectness(pickedHashes!, expectedCountOfHashes);
 
         // check if full transactions and hashes returned by broadcaster are as expected
         using (Assert.EnterMultipleScope())
         {
             Assert.That(pickedFullTxs, Is.EquivalentTo(expectedFullTxs).UsingTransactionComparer());
-            Assert.That(expectedHashes, Is.EquivalentTo(pickedHashes.Select(static t => t.Hash).ToArray()));
+            Assert.That(expectedHashes, Is.EquivalentTo(pickedHashes!.Select(static t => t.Hash).ToArray()));
         }
     }
 
@@ -423,7 +423,7 @@ public class TxBroadcasterTests
 
         Assert.That(_broadcaster.GetSnapshot().Length, Is.EqualTo(addedTxsCount));
 
-        IList<Transaction> pickedTxs = _broadcaster.GetPersistentTxsToSend().TransactionsToSend;
+        IList<Transaction> pickedTxs = _broadcaster.GetPersistentTxsToSend().TransactionsToSend!;
 
         int expectedCount = Math.Min(addedTxsCount * threshold / 100 + 1, addedTxsCount - currentBaseFeeInGwei);
         Assert.That(pickedTxs.Count, Is.EqualTo(expectedCount));
@@ -498,7 +498,7 @@ public class TxBroadcasterTests
 
         Assert.That(_broadcaster.GetSnapshot().Length, Is.EqualTo(addedTxsCount));
 
-        IList<Transaction> pickedTxs = _broadcaster.GetPersistentTxsToSend().TransactionsToSend;
+        IList<Transaction> pickedTxs = _broadcaster.GetPersistentTxsToSend().TransactionsToSend!;
 
         int expectedCount = Math.Min(addedTxsCount * threshold / 100 + 1, addedTxsCount - currentBaseFeeInGwei);
         Assert.That(pickedTxs.Count, Is.EqualTo(expectedCount));
@@ -553,7 +553,7 @@ public class TxBroadcasterTests
         }
 
         // get actual hashes to broadcast
-        IList<Transaction> pickedHashes = _broadcaster.GetPersistentTxsToSend().HashesToSend;
+        IList<Transaction> pickedHashes = _broadcaster.GetPersistentTxsToSend().HashesToSend!;
 
         // check if number of hashes to broadcast is correct
         using (Assert.EnterMultipleScope())
@@ -587,7 +587,7 @@ public class TxBroadcasterTests
         });
         Assert.That(_broadcaster.GetSnapshot().Length, Is.EqualTo(addedTxsCount));
 
-        IList<Transaction> pickedTxs = _broadcaster.GetPersistentTxsToSend().TransactionsToSend;
+        IList<Transaction> pickedTxs = _broadcaster.GetPersistentTxsToSend().TransactionsToSend!;
         Assert.That(pickedTxs.Count, Is.EqualTo(1));
 
         List<Transaction> expectedTxs = [transactions[0]];
@@ -653,7 +653,7 @@ public class TxBroadcasterTests
 
     /// <summary>A locally submitted transaction of one sender, distinguished from its siblings by hash and by
     /// which nonce domain <paramref name="nonceKeys"/> selects.</summary>
-    private static Transaction PersistentTx(Hash256 hash, ulong nonce, UInt256[] nonceKeys) =>
+    private static Transaction PersistentTx(Hash256 hash, ulong nonce, UInt256[]? nonceKeys) =>
         Build.A.Transaction
             .WithType(nonceKeys is null ? TxType.EIP1559 : TxType.FrameTx)
             .WithNonce(nonce)
@@ -864,7 +864,7 @@ public class TxBroadcasterTests
             _broadcaster.Broadcast(tx, true);
         });
 
-        Transaction[] pickedTxs = _broadcaster.GetPersistentTxsToSend().TransactionsToSend.ToArray();
+        Transaction[] pickedTxs = _broadcaster.GetPersistentTxsToSend().TransactionsToSend!.ToArray();
         Assert.That(pickedTxs.Length, Is.EqualTo(shouldBroadcastAll ? 100 : 1));
 
         for (int i = 0; i < pickedTxs.Length; i++)
@@ -1112,7 +1112,7 @@ public class TxBroadcasterTests
             }
             else
             {
-                expectedHashes.Add(tx.Hash);
+                expectedHashes.Add(tx.Hash!);
             }
         }
 
@@ -1160,6 +1160,95 @@ public class TxBroadcasterTests
         }
     }
 
+    [Test]
+    public void Persistent_pool_eviction_terminates_after_its_worst_tx_gets_a_higher_gas_bottleneck()
+    {
+        // The Hoodi preset's TxPool.Size, which also caps the persistent (local) broadcast pool.
+        const int capacity = 1024;
+        const int senders = 32;
+        const int noncesPerSender = capacity / senders;
+        _txPoolConfig = new TxPoolConfig { Size = capacity };
+        _broadcaster = new TxBroadcaster(_comparer, TimerFactory.Default, _txPoolConfig, _headInfo, _logManager);
+        _headInfo.CurrentBaseFee = 0;
+
+        MempoolTransaction[] cheapestSenderTxs = new MempoolTransaction[noncesPerSender];
+        for (int sender = 0; sender < senders; sender++)
+        {
+            for (int nonce = 0; nonce < noncesPerSender; nonce++)
+            {
+                MempoolTransaction tx = LocalTx(TestItem.PrivateKeys[sender], (ulong)nonce, (sender + 1).GWei);
+                if (sender == 0) cheapestSenderTxs[nonce] = tx;
+                Assert.That(_broadcaster.Broadcast(tx, true), Is.True);
+            }
+        }
+
+        Assert.That(_broadcaster.GetSnapshot(), Has.Length.EqualTo(capacity));
+
+        // Replacing the cheapest sender's nonce-0 tx with a better-paying one makes the pending pool raise the gas
+        // bottleneck of every later tx of that sender. The persistent pool holds those same instances, sorted by
+        // that field, and is not told.
+        foreach (MempoolTransaction tx in cheapestSenderTxs)
+        {
+            tx.GasBottleneck = 100.GWei;
+        }
+
+        // Each further local tx overflows the persistent pool, which then evicts its worst entry.
+        MempoolTransaction[] newcomers =
+        [
+            LocalTx(TestItem.PrivateKeys[senders], 0, 50.GWei),
+            LocalTx(TestItem.PrivateKeys[senders + 1], 0, 50.GWei),
+            LocalTx(TestItem.PrivateKeys[senders + 2], 0, 50.GWei),
+        ];
+
+        bool completed = TestThread.CompletesWithin(() =>
+        {
+            foreach (MempoolTransaction tx in newcomers)
+            {
+                _broadcaster.Broadcast(tx, true);
+            }
+        }, TimeSpan.FromSeconds(10));
+
+        Assert.That(completed, Is.True, "persistent pool eviction livelocked in SortedPool.RemoveLast");
+        MempoolTransaction[] snapshot = _broadcaster.GetSnapshot();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(snapshot, Has.Length.EqualTo(capacity));
+            Assert.That(snapshot.All(tx => _broadcaster.ContainsTx(tx.Hash!)), Is.True);
+        }
+
+        MempoolTransaction LocalTx(PrivateKey key, ulong nonce, UInt256 gasPrice)
+        {
+            MempoolTransaction tx = Build.A.Transaction
+                .WithNonce(nonce)
+                .WithGasPrice(gasPrice)
+                .SignedAndResolved(_ethereumEcdsa, key)
+                .TestObject;
+            // TxPool.AddCore sets the gas bottleneck before handing a local tx to the broadcaster.
+            tx.GasBottleneck = gasPrice;
+            return tx;
+        }
+    }
+
+    [Test]
+    public void should_serve_a_persistent_frame_tx_by_full_hash_only_while_it_is_broadcast()
+    {
+        _broadcaster = new TxBroadcaster(_comparer, TimerFactory.Default, _txPoolConfig, _headInfo, _logManager);
+        Transaction frameTx = FrameTxWithDeadline(ulong.MaxValue);
+        ValueHash256 fullHash = FrameTxHash.GetFullHash(frameTx).ValueHash256;
+
+        _broadcaster.Broadcast(frameTx, true);
+        bool servedWhileBroadcast = _broadcaster.TryGetPersistentTxByFullHash(fullHash, out MempoolTransaction? served);
+        _broadcaster.StopBroadcast(frameTx.Hash!);
+        bool servedAfterStop = _broadcaster.TryGetPersistentTxByFullHash(fullHash, out _);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(servedWhileBroadcast, Is.True);
+            Assert.That(served!.Hash, Is.EqualTo(frameTx.Hash));
+            Assert.That(servedAfterStop, Is.False);
+        }
+    }
+
     // EIP-8141: the per-gas view of a max_fee leaves out intrinsic gas, so it can clear the base fee while the budget
     // falls short of required_max_fee, which block building would skip the transaction for in every block.
     [Test]
@@ -1181,7 +1270,7 @@ public class TxBroadcasterTests
         tx.Hash = tx.CalculateHash();
         _broadcaster.Broadcast(tx, true);
 
-        (IList<Transaction> pickedFullTxs, IList<Transaction> pickedHashes) = _broadcaster.GetPersistentTxsToSend();
+        (IList<Transaction>? pickedFullTxs, IList<Transaction>? pickedHashes) = _broadcaster.GetPersistentTxsToSend();
 
         using (Assert.EnterMultipleScope())
         {
@@ -1221,7 +1310,6 @@ public class TxBroadcasterTests
             SenderAddress = TestItem.AddressA,
             // An expiry verifier frame may appear only as the first frame (EIP-8141 "Expiry Verifier Frame").
             Frames = [FrameTxTestFrames.ExpiryAt(deadline, gasLimit: 50_000), FrameTxTestFrames.SelfVerify(gasLimit: 50_000)],
-            FrameSignatures = [],
             BlobVersionedHashes = carriesBlobs ? [new byte[32]] : null,
             GasLimit = 100_000,
             GasPrice = 1.GWei,

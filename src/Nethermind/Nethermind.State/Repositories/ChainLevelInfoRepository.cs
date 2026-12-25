@@ -35,6 +35,25 @@ namespace Nethermind.State.Repositories
 
         private readonly IDb _blockInfoDb = blockInfoDb ?? throw new ArgumentNullException(nameof(blockInfoDb));
 
+        /// <summary>Stands in the cache for a level the database does not have.</summary>
+        /// <remarks>A new block's total difficulty is looked up before its level is stored, so without this each such
+        /// lookup would read the database.</remarks>
+        private static readonly ChainLevelInfo MissingLevel = new(false);
+
+        private bool TryGetCached(in LevelNumber key, out ChainLevelInfo? level)
+        {
+            bool found = _blockInfoCache.TryGet(in key, out level);
+            if (ReferenceEquals(level, MissingLevel)) level = null;
+            return found;
+        }
+
+        private bool TryGetCachedNoRefresh(in LevelNumber key, out ChainLevelInfo? level)
+        {
+            bool found = _blockInfoCache.TryGetNoRefresh(in key, out level);
+            if (ReferenceEquals(level, MissingLevel)) level = null;
+            return found;
+        }
+
         public void Delete(ulong number, BatchWrite? batch = null)
         {
             LevelNumber key = new(number);
@@ -100,10 +119,21 @@ namespace Nethermind.State.Repositories
 
         public BatchWrite StartBatch() => new(_writeLock, _blockInfoDb.StartWriteBatch, ReconcileCommittedLevel);
 
+        public bool AreBothCanonical(ulong first, Hash256 firstHash, ulong second, Hash256 secondHash)
+        {
+            // A reorg updates levels in ascending order. Do not mix the new prefix with the old head.
+            if (Monitor.IsEntered(_writeLock)) return false;
+            lock (_writeLock)
+            {
+                return ReadMainChainBlock(first, out ValueHash256 a, out _) && a == firstHash.ValueHash256
+                    && ReadMainChainBlock(second, out ValueHash256 b, out _) && b == secondHash.ValueHash256;
+            }
+        }
+
         public ChainLevelInfo? LoadLevel(ulong number)
         {
             LevelNumber key = new(number);
-            if (_blockInfoCache.TryGet(in key, out ChainLevelInfo? level)) return level;
+            if (TryGetCached(in key, out ChainLevelInfo? level)) return level;
 
             long writes = Volatile.Read(ref _writes);
             if (Monitor.IsEntered(_writeLock) || !Monitor.TryEnter(_writeLock))
@@ -111,7 +141,7 @@ namespace Nethermind.State.Repositories
             Monitor.Exit(_writeLock);
 
             level = _blockInfoDb.Get(number, _decoder);
-            if (level is null) return null;
+            ChainLevelInfo cacheEntry = level ?? MissingLevel;
 
             // Validate and publish under the same lock so a committed replacement cannot
             // be evicted between the version check and insertion of the old level.
@@ -119,7 +149,7 @@ namespace Nethermind.State.Repositories
             {
                 try
                 {
-                    if (_writes == writes && _blockInfoCache.TryAdd(in key, level)) return level;
+                    if (_writes == writes && _blockInfoCache.TryAdd(in key, cacheEntry)) return level;
                 }
                 finally
                 {
@@ -127,27 +157,27 @@ namespace Nethermind.State.Repositories
                 }
             }
 
-            if (_blockInfoCache.TryGetNoRefresh(in key, out ChainLevelInfo? cached)) return cached;
+            if (TryGetCachedNoRefresh(in key, out ChainLevelInfo? cached)) return cached;
             return level;
         }
 
         public ChainLevelInfo? LoadLevelWithoutCaching(ulong number)
         {
             LevelNumber key = new(number);
-            if (_blockInfoCache.TryGetNoRefresh(in key, out ChainLevelInfo? level)) return level;
+            if (TryGetCachedNoRefresh(in key, out ChainLevelInfo? level)) return level;
 
             level = _blockInfoDb.Get(number, _decoder);
             // A level persisted while this load ran is newer than the one read.
-            return _blockInfoCache.TryGetNoRefresh(in key, out ChainLevelInfo? cached) ? cached : level;
+            return TryGetCachedNoRefresh(in key, out ChainLevelInfo? cached) ? cached : level;
         }
 
         public bool TryGetMainChainBlockWithoutCaching(ulong number, out ValueHash256 blockHash, out UInt256 totalDifficulty)
         {
             LevelNumber key = new(number);
-            if (_blockInfoCache.TryGetNoRefresh(in key, out ChainLevelInfo? level)) return IChainLevelInfoRepository.TryGetMainChainBlock(level, out blockHash, out totalDifficulty);
+            if (TryGetCachedNoRefresh(in key, out ChainLevelInfo? level)) return IChainLevelInfoRepository.TryGetMainChainBlock(level, out blockHash, out totalDifficulty);
 
             bool found = ReadMainChainBlock(number, out blockHash, out totalDifficulty);
-            return _blockInfoCache.TryGetNoRefresh(in key, out ChainLevelInfo? cached)
+            return TryGetCachedNoRefresh(in key, out ChainLevelInfo? cached)
                 ? IChainLevelInfoRepository.TryGetMainChainBlock(cached, out blockHash, out totalDifficulty)
                 : found;
         }
@@ -217,7 +247,7 @@ namespace Nethermind.State.Repositories
                     return;
                 }
 
-                if (_blockInfoCache.TryGetNoRefresh(new LevelNumber(blockNumbers[i]), out ChainLevelInfo? level))
+                if (TryGetCachedNoRefresh(new LevelNumber(blockNumbers[i]), out ChainLevelInfo? level))
                 {
                     blocks[i] = MainChainBlockOf(level);
                 }
@@ -241,7 +271,7 @@ namespace Nethermind.State.Repositories
             {
                 int i = reads[j];
                 // A level persisted while this read ran is newer than the one read.
-                blocks[i] = _blockInfoCache.TryGetNoRefresh(new LevelNumber(blockNumbers[i]), out ChainLevelInfo? cached)
+                blocks[i] = TryGetCachedNoRefresh(new LevelNumber(blockNumbers[i]), out ChainLevelInfo? cached)
                     ? MainChainBlockOf(cached)
                     : read[j];
             }
@@ -265,7 +295,7 @@ namespace Nethermind.State.Repositories
             using ArrayPoolListRef<int> missed = new(blockNumbers.Length);
             for (int i = 0; i < blockNumbers.Length; i++)
             {
-                if (_blockInfoCache.TryGetNoRefresh(new LevelNumber(blockNumbers[i]), out ChainLevelInfo? level))
+                if (TryGetCachedNoRefresh(new LevelNumber(blockNumbers[i]), out ChainLevelInfo? level))
                 {
                     blockHashes[i] = GetMainChainBlockHash(level);
                 }
@@ -300,7 +330,7 @@ namespace Nethermind.State.Repositories
             foreach (int index in missed.AsSpan())
             {
                 // A level persisted while this load ran is newer than the one read.
-                if (_blockInfoCache.TryGetNoRefresh(new LevelNumber(blockNumbers[index]), out ChainLevelInfo? cached))
+                if (TryGetCachedNoRefresh(new LevelNumber(blockNumbers[index]), out ChainLevelInfo? cached))
                 {
                     blockHashes[index] = GetMainChainBlockHash(cached);
                 }
@@ -322,7 +352,7 @@ namespace Nethermind.State.Repositories
                 using ArrayPoolListRef<int> missingIndexes = new(count);
                 for (int i = 0; i < count; i++)
                 {
-                    if (_blockInfoCache.TryGetNoRefresh(new LevelNumber(blockNumbers[i]), out ChainLevelInfo? cached))
+                    if (TryGetCachedNoRefresh(new LevelNumber(blockNumbers[i]), out ChainLevelInfo? cached))
                     {
                         levels[i] = cached;
                     }
@@ -339,7 +369,7 @@ namespace Nethermind.State.Repositories
                     for (int i = 0; i < missingNumbers.Count; i++)
                     {
                         // A level persisted while this read ran is newer than the one read.
-                        levels[missingIndexes[i]] = _blockInfoCache.TryGetNoRefresh(new LevelNumber(missingNumbers[i]), out ChainLevelInfo? cached)
+                        levels[missingIndexes[i]] = TryGetCachedNoRefresh(new LevelNumber(missingNumbers[i]), out ChainLevelInfo? cached)
                             ? cached
                             : read[i];
                     }

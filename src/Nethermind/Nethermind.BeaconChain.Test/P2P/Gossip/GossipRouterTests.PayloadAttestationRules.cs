@@ -3,6 +3,7 @@
 
 using Nethermind.BeaconChain.ForkChoice;
 using Nethermind.BeaconChain.P2P.Gossip;
+using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
@@ -12,7 +13,6 @@ using Nethermind.Core.Crypto;
 using Nethermind.Db;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Protocols.Pubsub;
-using Nethermind.Logging;
 using Snappier;
 using static Nethermind.BeaconChain.Test.Types.SignedBeaconBlockBuilders;
 
@@ -32,13 +32,13 @@ public partial class GossipRouterTests
         ManualTimestamper time = new(SepoliaSlotStart(PtcSlot).AddSeconds(6));
         BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>(), Sepolia);
         if (held) store.PutForkedBlock(PtcBlockRoot, new ForkedSignedBeaconBlock.OfGloas(CreateMinimalGloasBlock(PtcSlot)));
-        GossipRouter router = new(Sepolia, new SlotClock(Sepolia, time), LimboLogs.Instance, store, failedBlocks: failed);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, new SlotClock(Sepolia, time), store, failedBlocks: failed);
         int received = 0;
-        router.PayloadAttestationMessageReceived += (_, _) => received++;
+        router.Consumer().PayloadAttestationMessageReceived += (_, _) => received++;
         PayloadAttestationMessage vote = PtcVote(PtcBlockRoot, (ulong)((long)PtcSlot + slotOffset));
         if (verified)
         {
-            router.MarkPayloadAttestationVerified(vote);
+            router.Seen().MarkPayloadAttestationVerified(vote);
         }
 
         MessageValidity expected = !verified && slotOffset == 0 ? MessageValidity.Rejected : MessageValidity.Ignored;
@@ -84,7 +84,7 @@ public partial class GossipRouterTests
     {
         (GossipRouter router, BeaconChainStore store) = CreatePtcRouter(PtcSlot, millisecondsIntoSlot: 9000);
         int received = 0;
-        router.PayloadAttestationMessageReceived += (_, _) => received++;
+        router.Consumer().PayloadAttestationMessageReceived += (_, _) => received++;
         ulong blockSlot = testCase == PtcCase.BlockAtAnotherSlot ? PtcSlot - 1 : PtcSlot;
         if (testCase != PtcCase.BlockNotHeld)
             store.PutForkedBlock(PtcBlockRoot, new ForkedSignedBeaconBlock.OfGloas(CreateMinimalGloasBlock(blockSlot)));
@@ -100,7 +100,7 @@ public partial class GossipRouterTests
             // Another signature, so a drop below is the pair rule and not the message id.
             PayloadAttestationMessage seen = PtcVote(PtcBlockRoot, PtcSlot, testCase == PtcCase.AlreadySeen ? PtcValidator : PtcValidator + 1, signatureSeed: 1);
             Handle(router, seen);
-            router.MarkPayloadAttestationVerified(seen);
+            router.Seen().MarkPayloadAttestationVerified(seen);
             received = 0;
         }
 
@@ -122,7 +122,7 @@ public partial class GossipRouterTests
     {
         (GossipRouter router, BeaconChainStore store) = CreatePtcRouter(PtcSlot, millisecondsIntoWallSlot);
         int received = 0;
-        router.PayloadAttestationMessageReceived += (_, _) => received++;
+        router.Consumer().PayloadAttestationMessageReceived += (_, _) => received++;
         ulong dataSlot = (ulong)((long)PtcSlot + slotOffset);
         store.PutForkedBlock(PtcBlockRoot, new ForkedSignedBeaconBlock.OfGloas(CreateMinimalGloasBlock(dataSlot)));
 
@@ -146,8 +146,8 @@ public partial class GossipRouterTests
     {
         (GossipRouter router, BeaconChainStore store) = CreatePtcRouter(PtcSlot, millisecondsIntoSlot: 9000);
         int received = 0;
-        router.PayloadAttestationMessageReceived += (_, _) => received++;
-        MessageValidity[] verdicts = new MessageValidity[GossipRouter.PtcBlockSlotReadsPerSlot + 1];
+        router.Consumer().PayloadAttestationMessageReceived += (_, _) => received++;
+        MessageValidity[] verdicts = new MessageValidity[PayloadAttestationGossipHandler.PtcBlockSlotReadsPerSlot + 1];
         for (int i = 0; i < verdicts.Length; i++)
         {
             Hash256 root = Keccak.Compute($"ptc block at another slot {i}");
@@ -156,7 +156,7 @@ public partial class GossipRouterTests
         }
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That(router.GetDropCount(GossipDropReason.InvalidField), Is.EqualTo(GossipRouter.PtcBlockSlotReadsPerSlot), "within the budget");
+        Assert.That(router.GetDropCount(GossipDropReason.InvalidField), Is.EqualTo(PayloadAttestationGossipHandler.PtcBlockSlotReadsPerSlot), "within the budget");
         Assert.That(received, Is.EqualTo(1), "past the budget the vote is consumed for fork choice, which checks the slot again");
         Assert.That(verdicts, Is.All.EqualTo(MessageValidity.Ignored));
     }
@@ -166,17 +166,17 @@ public partial class GossipRouterTests
     {
         (GossipRouter router, _) = CreatePtcRouter(PtcSlot, millisecondsIntoSlot: 9000, holdBlock: true);
         int received = 0;
-        router.PayloadAttestationMessageReceived += (_, _) => received++;
+        router.Consumer().PayloadAttestationMessageReceived += (_, _) => received++;
         const int repeats = 10;
 
         MessageValidity[] validities = [.. Enumerable.Range(0, repeats + 1).Select(static seed => (byte)seed).Select(seed => router.Handle(GossipTopics.PayloadAttestationMessage, gloasTopic: true,
             Snappy.CompressToArray(PayloadAttestationMessage.Encode(PtcVote(PtcBlockRoot, PtcSlot, signatureSeed: seed)))))];
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That(received, Is.EqualTo(GossipRouter.PayloadAttestationVerifyAttempts));
-        Assert.That(validities.Skip(GossipRouter.PayloadAttestationVerifyAttempts), Is.All.EqualTo(MessageValidity.Throttled),
+        Assert.That(received, Is.EqualTo(GossipSeen.PayloadAttestationVerifyAttempts));
+        Assert.That(validities.Skip(GossipSeen.PayloadAttestationVerifyAttempts), Is.All.EqualTo(MessageValidity.Throttled),
             "the limit depends only on the delivering peer, so a repeat past it leaves no id in pubsub to hide another peer's copy");
-        Assert.That(router.GetDropCount(GossipDropReason.Duplicate), Is.EqualTo(repeats + 1 - GossipRouter.PayloadAttestationVerifyAttempts));
+        Assert.That(router.GetDropCount(GossipDropReason.Duplicate), Is.EqualTo(repeats + 1 - GossipSeen.PayloadAttestationVerifyAttempts));
     }
 
     /// <summary>gloas/p2p-interface.md IGNOREs a repeat only after the first valid message: a forgery that failed its verify must not hide the genuine vote.</summary>
@@ -187,15 +187,15 @@ public partial class GossipRouterTests
         PeerId attacker = new Identity(privateKey: null, Nethermind.Libp2p.Core.Dto.KeyType.Secp256K1).PeerId;
         PeerId sender = anotherPeer ? new Identity(privateKey: null, Nethermind.Libp2p.Core.Dto.KeyType.Secp256K1).PeerId : attacker;
         List<byte> raised = [];
-        router.PayloadAttestationMessageReceived += (vote, _) => raised.Add(vote.Signature.Bytes[0]);
+        router.Consumer().PayloadAttestationMessageReceived += (vote, _) => raised.Add(vote.Signature.Bytes[0]);
         PayloadAttestationMessage genuine = PtcVote(PtcBlockRoot, PtcSlot, signatureSeed: 100);
 
         for (byte forged = 1; forged <= forgeriesFirst; forged++)
             Handle(router, PtcVote(PtcBlockRoot, PtcSlot, signatureSeed: forged), attacker);
         Handle(router, genuine, sender);
-        bool admitted = anotherPeer || forgeriesFirst < GossipRouter.PayloadAttestationVerifyAttempts;
+        bool admitted = anotherPeer || forgeriesFirst < GossipSeen.PayloadAttestationVerifyAttempts;
         if (admitted)
-            router.MarkPayloadAttestationVerified(genuine);
+            router.Seen().MarkPayloadAttestationVerified(genuine);
         Handle(router, PtcVote(PtcBlockRoot, PtcSlot, signatureSeed: 101), attacker);
         Handle(router, PtcVote(PtcBlockRoot, PtcSlot, signatureSeed: 102), sender);
 
@@ -212,10 +212,10 @@ public partial class GossipRouterTests
         int received = 0;
         PeerId? source = knownPeer ? new Identity(privateKey: null, Nethermind.Libp2p.Core.Dto.KeyType.Secp256K1).PeerId : null;
         GossipVerdict pending = new(static _ => true, null);
-        router.PayloadAttestationMessageReceived += (_, _) => received++;
+        router.Consumer().PayloadAttestationMessageReceived += (_, _) => received++;
         PayloadAttestationMessage refused = PtcVote(PtcBlockRoot, PtcSlot, signatureSeed: 1);
         router.Handle(GossipTopics.PayloadAttestationMessage, true, Snappy.CompressToArray(PayloadAttestationMessage.Encode(refused)), pending, source);
-        for (byte seed = 2; seed <= GossipRouter.PayloadAttestationVerifyAttempts; seed++)
+        for (byte seed = 2; seed <= GossipSeen.PayloadAttestationVerifyAttempts; seed++)
             Handle(router, PtcVote(PtcBlockRoot, PtcSlot, signatureSeed: seed), source);
         int beforeRelease = received;
         Handle(router, PtcVote(PtcBlockRoot, PtcSlot, signatureSeed: 200), source);
@@ -225,9 +225,9 @@ public partial class GossipRouterTests
         Handle(router, refused, source);
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That((beforeRelease, droppedBeforeRelease), Is.EqualTo((GossipRouter.PayloadAttestationVerifyAttempts, 1L)), "fixture: the attempts were spent");
+        Assert.That((beforeRelease, droppedBeforeRelease), Is.EqualTo((GossipSeen.PayloadAttestationVerifyAttempts, 1L)), "fixture: the attempts were spent");
         Assert.That(router.GetDropCount(GossipDropReason.Duplicate), Is.EqualTo(droppedBeforeRelease), "the identical copy is not dropped");
-        Assert.That(received, Is.EqualTo(GossipRouter.PayloadAttestationVerifyAttempts + 1), "the identical copy is raised again");
+        Assert.That(received, Is.EqualTo(GossipSeen.PayloadAttestationVerifyAttempts + 1), "the identical copy is raised again");
     }
 
     [Test]
@@ -235,7 +235,7 @@ public partial class GossipRouterTests
     {
         (GossipRouter router, _) = CreatePtcRouter(PtcSlot, millisecondsIntoSlot: 9000, holdBlock: true);
         int received = 0;
-        router.PayloadAttestationMessageReceived += (_, _) => Interlocked.Increment(ref received);
+        router.Consumer().PayloadAttestationMessageReceived += (_, _) => Interlocked.Increment(ref received);
         const int handlers = 16;
         byte[] copy = Snappy.CompressToArray(PayloadAttestationMessage.Encode(PtcVote(PtcBlockRoot, PtcSlot, signatureSeed: 1)));
         using Barrier start = new(handlers);
@@ -247,10 +247,10 @@ public partial class GossipRouterTests
         });
 
         int afterCopies = received;
-        for (byte seed = 2; seed < 2 + GossipRouter.PayloadAttestationVerifyAttempts - 1; seed++)
+        for (byte seed = 2; seed < 2 + GossipSeen.PayloadAttestationVerifyAttempts - 1; seed++)
             Handle(router, PtcVote(PtcBlockRoot, PtcSlot, signatureSeed: seed));
 
-        Assert.That((afterCopies, received), Is.EqualTo((1, GossipRouter.PayloadAttestationVerifyAttempts)), "the losing copies left their attempts for other votes");
+        Assert.That((afterCopies, received), Is.EqualTo((1, GossipSeen.PayloadAttestationVerifyAttempts)), "the losing copies left their attempts for other votes");
     }
 
     [Test]
@@ -258,7 +258,7 @@ public partial class GossipRouterTests
     {
         (GossipRouter router, _) = CreatePtcRouter(PtcSlot, millisecondsIntoSlot: 9000, holdBlock: true);
         int received = 0;
-        router.PayloadAttestationMessageReceived += (_, _) => Interlocked.Increment(ref received);
+        router.Consumer().PayloadAttestationMessageReceived += (_, _) => Interlocked.Increment(ref received);
         const int handlers = 16;
         byte[][] messages = [.. Enumerable.Range(0, handlers).Select(i => Snappy.CompressToArray(PayloadAttestationMessage.Encode(PtcVote(PtcBlockRoot, PtcSlot, signatureSeed: (byte)(i + 1)))))];
         using Barrier start = new(handlers);
@@ -269,7 +269,7 @@ public partial class GossipRouterTests
             router.Handle(GossipTopics.PayloadAttestationMessage, gloasTopic: true, messages[i]);
         });
 
-        Assert.That(received, Is.EqualTo(GossipRouter.PayloadAttestationVerifyAttempts));
+        Assert.That(received, Is.EqualTo(GossipSeen.PayloadAttestationVerifyAttempts));
     }
 
     [Test]
@@ -280,7 +280,7 @@ public partial class GossipRouterTests
         const int handlers = 16;
         const int pairs = 400;
         int[] raised = new int[pairs];
-        router.PayloadAttestationMessageReceived += (vote, _) => Interlocked.Increment(ref raised[vote.ValidatorIndex]);
+        router.Consumer().PayloadAttestationMessageReceived += (vote, _) => Interlocked.Increment(ref raised[vote.ValidatorIndex]);
         byte[][][] messages = [.. Enumerable.Range(0, pairs).Select(v => Enumerable.Range(0, handlers)
             .Select(i => Snappy.CompressToArray(PayloadAttestationMessage.Encode(PtcVote(PtcBlockRoot, PtcSlot, (ulong)v, signatureSeed: (byte)(i + 1))))).ToArray())];
         using Barrier start = new(handlers);
@@ -295,7 +295,7 @@ public partial class GossipRouterTests
         }, TaskCreationOptions.LongRunning))];
         Task.WaitAll(tasks);
 
-        Assert.That(raised, Is.All.EqualTo(GossipRouter.PayloadAttestationVerifyAttempts));
+        Assert.That(raised, Is.All.EqualTo(GossipSeen.PayloadAttestationVerifyAttempts));
     }
 
     [Test]
@@ -305,7 +305,7 @@ public partial class GossipRouterTests
         (GossipRouter router, _) = CreatePtcRouter(PtcSlot, millisecondsIntoSlot: 9000, holdBlock: true);
         const int handlers = 2;
         const int pairs = 1500;
-        router.PayloadAttestationMessageReceived += (_, _) => { };
+        router.Consumer().PayloadAttestationMessageReceived += (_, _) => { };
         byte[][][] messages = [.. Enumerable.Range(0, pairs).Select(v => Enumerable.Range(0, handlers)
             .Select(i => Snappy.CompressToArray(PayloadAttestationMessage.Encode(PtcVote(PtcBlockRoot, PtcSlot, (ulong)v, signatureSeed: (byte)(i + 1))))).ToArray())];
         using Barrier start = new(handlers + 1);
@@ -316,7 +316,7 @@ public partial class GossipRouterTests
             {
                 start.SignalAndWait();
                 if (i == handlers)
-                    router.MarkPayloadAttestationVerified(PtcVote(PtcBlockRoot, PtcSlot, (ulong)pair, signatureSeed: 250));
+                    router.Seen().MarkPayloadAttestationVerified(PtcVote(PtcBlockRoot, PtcSlot, (ulong)pair, signatureSeed: 250));
                 else
                     router.Handle(GossipTopics.PayloadAttestationMessage, gloasTopic: true, messages[pair][i]);
             }
@@ -324,7 +324,7 @@ public partial class GossipRouterTests
         Task.WaitAll(tasks);
 
         int reopened = 0;
-        router.PayloadAttestationMessageReceived += (_, _) => reopened++;
+        router.Consumer().PayloadAttestationMessageReceived += (_, _) => reopened++;
         for (int pair = 0; pair < pairs; pair++)
         {
             Handle(router, PtcVote(PtcBlockRoot, PtcSlot, (ulong)pair, signatureSeed: 251));
@@ -338,13 +338,13 @@ public partial class GossipRouterTests
     {
         (GossipRouter router, _) = CreatePtcRouter(PtcSlot, millisecondsIntoSlot: 9000, holdBlock: true);
         int raised = 0;
-        router.PayloadAttestationMessageReceived += (_, _) => raised++;
+        router.Consumer().PayloadAttestationMessageReceived += (_, _) => raised++;
         PayloadAttestationMessage genuine = PtcVote(PtcBlockRoot, PtcSlot, PtcValidator, signatureSeed: 1);
         Handle(router, genuine);
-        router.MarkPayloadAttestationVerified(genuine);
+        router.Seen().MarkPayloadAttestationVerified(genuine);
         raised = 0;
 
-        const int flood = 3 * GossipRouter.PayloadAttestationPairsPerSlot;
+        const int flood = 3 * GossipSeen.PayloadAttestationPairsPerSlot;
         for (ulong index = 1000; index < 1000 + flood; index++)
         {
             Handle(router, PtcVote(PtcBlockRoot, PtcSlot, index, signatureSeed: 2));
@@ -361,7 +361,7 @@ public partial class GossipRouterTests
         Assert.That(floodRaised, Is.EqualTo(flood), "fixture: every flooded vote was new");
         Assert.That(verifiedRaised, Is.Zero, "the verified pair is still closed");
         Assert.That(raised, Is.EqualTo(1), "a validator's first vote after the flood is still raised");
-        Assert.That(router.IsPayloadAttestationVerified(genuine), Is.True);
+        Assert.That(router.Seen().IsPayloadAttestationVerified(genuine), Is.True);
     }
 
     [TestCase(-1, 0)]
@@ -370,14 +370,14 @@ public partial class GossipRouterTests
     {
         (GossipRouter router, _) = CreatePtcRouter(PtcSlot, millisecondsIntoSlot: 9000, holdBlock: true);
         int raised = 0;
-        router.PayloadAttestationMessageReceived += (vote, _) => raised += vote.ValidatorIndex == PtcValidator ? 1 : 0;
-        for (byte seed = 1; seed <= GossipRouter.PayloadAttestationVerifyAttempts; seed++)
+        router.Consumer().PayloadAttestationMessageReceived += (vote, _) => raised += vote.ValidatorIndex == PtcValidator ? 1 : 0;
+        for (byte seed = 1; seed <= GossipSeen.PayloadAttestationVerifyAttempts; seed++)
         {
             Handle(router, PtcVote(PtcBlockRoot, PtcSlot, PtcValidator, seed));
         }
 
-        Assert.That(raised, Is.EqualTo(GossipRouter.PayloadAttestationVerifyAttempts), "fixture: the pair spent its attempts");
-        for (ulong index = 1000; index < 1000 + (ulong)(GossipRouter.PayloadAttestationPairsPerSlot + newerPairsPastCapacity); index++)
+        Assert.That(raised, Is.EqualTo(GossipSeen.PayloadAttestationVerifyAttempts), "fixture: the pair spent its attempts");
+        for (ulong index = 1000; index < 1000 + (ulong)(GossipSeen.PayloadAttestationPairsPerSlot + newerPairsPastCapacity); index++)
         {
             Handle(router, PtcVote(PtcBlockRoot, PtcSlot, index));
         }
@@ -396,17 +396,17 @@ public partial class GossipRouterTests
     public void Payload_attestation_flood_of_non_members_is_rejected_and_never_reopens_a_spent_member_pair()
     {
         (GossipRouter router, _) = CreatePtcRouter(PtcSlot, millisecondsIntoSlot: 9000, holdBlock: true);
-        router.RequiresPtc = true;
-        router.SetPtc(PtcSlot, [PtcValidator]);
+        router.Seen().RequiresPtc = true;
+        router.Seen().SetPtc(PtcSlot, [PtcValidator]);
         int raised = 0;
-        router.PayloadAttestationMessageReceived += (_, _) => raised++;
-        for (byte seed = 1; seed <= GossipRouter.PayloadAttestationVerifyAttempts; seed++)
+        router.Consumer().PayloadAttestationMessageReceived += (_, _) => raised++;
+        for (byte seed = 1; seed <= GossipSeen.PayloadAttestationVerifyAttempts; seed++)
         {
             Handle(router, PtcVote(PtcBlockRoot, PtcSlot, PtcValidator, seed));
         }
 
-        Assert.That(raised, Is.EqualTo(GossipRouter.PayloadAttestationVerifyAttempts), "fixture: the member spent its attempts");
-        const int flood = 3 * GossipRouter.PayloadAttestationPairsPerSlot;
+        Assert.That(raised, Is.EqualTo(GossipSeen.PayloadAttestationVerifyAttempts), "fixture: the member spent its attempts");
+        const int flood = 3 * GossipSeen.PayloadAttestationPairsPerSlot;
         MessageValidity[] verdicts = new MessageValidity[flood];
         for (int i = 0; i < flood; i++)
         {
@@ -427,22 +427,22 @@ public partial class GossipRouterTests
     public void Payload_attestation_member_repeats_are_ignored_after_the_attempts_and_after_a_verified_vote()
     {
         (GossipRouter router, _) = CreatePtcRouter(PtcSlot, millisecondsIntoSlot: 9000, holdBlock: true);
-        router.RequiresPtc = true;
-        router.SetPtc(PtcSlot, [PtcValidator, PtcValidator + 1]);
+        router.Seen().RequiresPtc = true;
+        router.Seen().SetPtc(PtcSlot, [PtcValidator, PtcValidator + 1]);
         List<ulong> raised = [];
-        router.PayloadAttestationMessageReceived += (vote, _) => raised.Add(vote.ValidatorIndex);
+        router.Consumer().PayloadAttestationMessageReceived += (vote, _) => raised.Add(vote.ValidatorIndex);
 
-        for (byte seed = 1; seed <= GossipRouter.PayloadAttestationVerifyAttempts + 2; seed++)
+        for (byte seed = 1; seed <= GossipSeen.PayloadAttestationVerifyAttempts + 2; seed++)
         {
             Handle(router, PtcVote(PtcBlockRoot, PtcSlot, PtcValidator, seed));
         }
 
         PayloadAttestationMessage verified = PtcVote(PtcBlockRoot, PtcSlot, PtcValidator + 1, signatureSeed: 1);
         Handle(router, verified);
-        router.MarkPayloadAttestationVerified(verified);
+        router.Seen().MarkPayloadAttestationVerified(verified);
         Handle(router, PtcVote(PtcBlockRoot, PtcSlot, PtcValidator + 1, signatureSeed: 2));
 
-        Assert.That(raised, Is.EqualTo(Enumerable.Repeat(PtcValidator, GossipRouter.PayloadAttestationVerifyAttempts).Append(PtcValidator + 1)));
+        Assert.That(raised, Is.EqualTo(Enumerable.Repeat(PtcValidator, GossipSeen.PayloadAttestationVerifyAttempts).Append(PtcValidator + 1)));
     }
 
     /// <summary>gloas/p2p-interface.md needs the head state's committee: while it is unknown the vote is IGNOREd, nothing is tracked, and the vote is raised once the committee is known.</summary>
@@ -450,14 +450,14 @@ public partial class GossipRouterTests
     public void Payload_attestation_with_an_unknown_ptc_is_ignored_without_tracking_the_pair()
     {
         (GossipRouter router, _) = CreatePtcRouter(PtcSlot, millisecondsIntoSlot: 9000, holdBlock: true);
-        router.RequiresPtc = true;
+        router.Seen().RequiresPtc = true;
         int raised = 0;
-        router.PayloadAttestationMessageReceived += (_, _) => raised++;
+        router.Consumer().PayloadAttestationMessageReceived += (_, _) => raised++;
 
-        MessageValidity[] unknown = [.. Enumerable.Range(1, GossipRouter.PayloadAttestationVerifyAttempts + 1).Select(seed => Handle(router, PtcVote(PtcBlockRoot, PtcSlot, signatureSeed: (byte)seed)))];
+        MessageValidity[] unknown = [.. Enumerable.Range(1, GossipSeen.PayloadAttestationVerifyAttempts + 1).Select(seed => Handle(router, PtcVote(PtcBlockRoot, PtcSlot, signatureSeed: (byte)seed)))];
         int whileUnknown = raised;
-        router.SetPtc(PtcSlot, [PtcValidator]);
-        for (byte seed = 10; seed < 10 + GossipRouter.PayloadAttestationVerifyAttempts; seed++)
+        router.Seen().SetPtc(PtcSlot, [PtcValidator]);
+        for (byte seed = 10; seed < 10 + GossipSeen.PayloadAttestationVerifyAttempts; seed++)
         {
             Handle(router, PtcVote(PtcBlockRoot, PtcSlot, signatureSeed: seed));
         }
@@ -465,22 +465,22 @@ public partial class GossipRouterTests
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(unknown, Is.All.EqualTo(MessageValidity.Ignored));
         Assert.That(whileUnknown, Is.Zero);
-        Assert.That(raised, Is.EqualTo(GossipRouter.PayloadAttestationVerifyAttempts), "the pair kept its full attempts");
+        Assert.That(raised, Is.EqualTo(GossipSeen.PayloadAttestationVerifyAttempts), "the pair kept its full attempts");
     }
 
     [Test]
     public void Payload_attestation_after_the_ptc_becomes_unknown_is_ignored_not_rejected()
     {
         (GossipRouter router, _) = CreatePtcRouter(PtcSlot, millisecondsIntoSlot: 9000, holdBlock: true);
-        router.RequiresPtc = true;
+        router.Seen().RequiresPtc = true;
         int raised = 0;
-        router.PayloadAttestationMessageReceived += (_, _) => raised++;
-        router.SetPtc(PtcSlot, [PtcValidator]);
+        router.Consumer().PayloadAttestationMessageReceived += (_, _) => raised++;
+        router.Seen().SetPtc(PtcSlot, [PtcValidator]);
 
-        router.SetPtc(PtcSlot, null);
+        router.Seen().SetPtc(PtcSlot, null);
         MessageValidity whileUnknown = Handle(router, PtcVote(PtcBlockRoot, PtcSlot, PtcValidator, signatureSeed: 1));
         int raisedWhileUnknown = raised;
-        router.SetPtc(PtcSlot, [PtcValidator]);
+        router.Seen().SetPtc(PtcSlot, [PtcValidator]);
         Handle(router, PtcVote(PtcBlockRoot, PtcSlot, PtcValidator, signatureSeed: 2));
 
         Assert.That((whileUnknown, raisedWhileUnknown, raised), Is.EqualTo((MessageValidity.Ignored, 0, 1)));
@@ -490,12 +490,12 @@ public partial class GossipRouterTests
     public void Payload_attestation_membership_follows_the_latest_ptc_of_the_slot()
     {
         (GossipRouter router, _) = CreatePtcRouter(PtcSlot, millisecondsIntoSlot: 9000, holdBlock: true);
-        router.RequiresPtc = true;
+        router.Seen().RequiresPtc = true;
         int raised = 0;
-        router.PayloadAttestationMessageReceived += (_, _) => raised++;
-        router.SetPtc(PtcSlot, [PtcValidator]);
+        router.Consumer().PayloadAttestationMessageReceived += (_, _) => raised++;
+        router.Seen().SetPtc(PtcSlot, [PtcValidator]);
 
-        router.SetPtc(PtcSlot, [PtcValidator + 1]);
+        router.Seen().SetPtc(PtcSlot, [PtcValidator + 1]);
         MessageValidity leaver = Handle(router, PtcVote(PtcBlockRoot, PtcSlot, PtcValidator, signatureSeed: 1));
         MessageValidity joiner = Handle(router, PtcVote(PtcBlockRoot, PtcSlot, PtcValidator + 1, signatureSeed: 1));
 
@@ -506,15 +506,15 @@ public partial class GossipRouterTests
     public void Payload_attestation_pairs_of_slots_that_can_no_longer_be_voted_are_dropped()
     {
         ManualTimestamper timestamper = new(SepoliaSlotStart(PtcSlot).AddMilliseconds(9000));
-        GossipRouter router = new(Sepolia, new SlotClock(Sepolia, timestamper), LimboLogs.Instance);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, new SlotClock(Sepolia, timestamper));
         PayloadAttestationMessage old = PtcVote(PtcBlockRoot, PtcSlot);
-        router.MarkPayloadAttestationVerified(old);
-        Assert.That(router.IsPayloadAttestationVerified(old), Is.True, "fixture: the pair is tracked");
+        router.Seen().MarkPayloadAttestationVerified(old);
+        Assert.That(router.Seen().IsPayloadAttestationVerified(old), Is.True, "fixture: the pair is tracked");
 
         timestamper.Add(TimeSpan.FromSeconds(3 * Sepolia.SecondsPerSlot));
-        router.MarkPayloadAttestationVerified(PtcVote(PtcBlockRoot, PtcSlot + 3));
+        router.Seen().MarkPayloadAttestationVerified(PtcVote(PtcBlockRoot, PtcSlot + 3));
 
-        Assert.That(router.IsPayloadAttestationVerified(old), Is.False, "the slot is past the current-slot window and its pairs are gone");
+        Assert.That(router.Seen().IsPayloadAttestationVerified(old), Is.False, "the slot is past the current-slot window and its pairs are gone");
     }
 
     [Test]
@@ -522,7 +522,7 @@ public partial class GossipRouterTests
     {
         (GossipRouter router, BeaconChainStore store) = CreatePtcRouter(PtcSlot, millisecondsIntoSlot: 9000);
         int received = 0;
-        router.PayloadAttestationMessageReceived += (_, _) => received++;
+        router.Consumer().PayloadAttestationMessageReceived += (_, _) => received++;
 
         router.Handle(GossipTopics.PayloadAttestationMessage, gloasTopic: true, Snappy.CompressToArray(PayloadAttestationMessage.Encode(PtcVote(PtcBlockRoot, PtcSlot, signatureSeed: 1))));
         int beforeBlock = received;
@@ -535,11 +535,11 @@ public partial class GossipRouterTests
     [Test]
     public void Payload_attestation_flood_keeps_the_message_ids_of_other_topics()
     {
-        (GossipRouter router, _) = CreatePtcRouter(PtcSlot, millisecondsIntoSlot: 9000, holdBlock: true);
+        (GossipRouter router, _) = CreatePtcRouter(PtcSlot, millisecondsIntoSlot: 9000, holdBlock: true, spec: Sepolia with { EnforceEip8560 = false });
         int slashings = 0;
         int votes = 0;
-        router.AttesterSlashingReceived += (_, _) => slashings++;
-        router.PayloadAttestationMessageReceived += (_, _) => votes++;
+        router.Consumer().AttesterSlashingReceived += (_, _) => slashings++;
+        router.Consumer().PayloadAttestationMessageReceived += (_, _) => votes++;
         byte[] slashing = GossipMessageValidatorTests.Encode(GossipMessageValidatorTests.FuluSlashing([1, 2], [2, 3], secondSource: 2, secondTarget: 4));
 
         MessageValidity first = router.Handle(GossipTopics.AttesterSlashing, gloasTopic: false, slashing);
@@ -568,11 +568,12 @@ public partial class GossipRouterTests
         Signature = new BlsSignature([.. Enumerable.Repeat(signatureSeed, BlsSignature.Length)]),
     };
 
-    private static (GossipRouter Router, BeaconChainStore Store) CreatePtcRouter(ulong wallSlot, long millisecondsIntoSlot, bool holdBlock = false)
+    private static (GossipRouter Router, BeaconChainStore Store) CreatePtcRouter(ulong wallSlot, long millisecondsIntoSlot, bool holdBlock = false, BeaconChainSpec? spec = null)
     {
-        BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>(), Sepolia);
+        spec ??= Sepolia;
+        BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>(), spec);
         ManualTimestamper timestamper = new(SepoliaSlotStart(wallSlot).AddMilliseconds(millisecondsIntoSlot));
-        GossipRouter router = new(Sepolia, new SlotClock(Sepolia, timestamper), LimboLogs.Instance, store);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(spec, new SlotClock(spec, timestamper), store);
         if (holdBlock)
             store.PutForkedBlock(PtcBlockRoot, new ForkedSignedBeaconBlock.OfGloas(CreateMinimalGloasBlock(PtcSlot)));
         return (router, store);

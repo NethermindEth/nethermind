@@ -40,11 +40,8 @@ public class SimulateTransactionProcessorAdapter(ITransactionProcessor transacti
         // here; on the BAL path this repeats it with the same budget, leaving the accepted limit unchanged.
         PrepareForInclusionCheck(transaction, simulateRequestState.BlockStateGasLeft);
         TransactionWithSourceDetails call = simulateRequestState.Calls[_currentTxIndex];
-        // Like geth's sanitizeCall, an omitted nonce is read when the call runs, after the earlier calls of the block.
-        if (!call.HadNonceInRequest)
-        {
-            transaction.Nonce = worldState.GetNonce(transaction.SenderAddress!);
-        }
+        if (!call.HadNonceInRequest && !transaction.SupportsFrames)
+            transaction.Nonce = worldState.GetNonce(transaction.SenderAddress ?? Address.Zero);
 
         // As in geth, a priority fee above the fee cap fails the call when it runs, after its block gas and nonce checks.
         // The nonce is checked here only because the call fails either way; other calls keep the processor's nonce rules.
@@ -127,19 +124,24 @@ public class SimulateTransactionProcessorAdapter(ITransactionProcessor transacti
     {
         simulateRequestState.BlockStateGasLeft = stateGasAvailable;
 
+        // Earlier calls may have advanced the nonce. EIP-8250 needs its encoded size for the inclusion check.
+        TransactionWithSourceDetails call = simulateRequestState.Calls[_currentTxIndex];
+        if (transaction.SupportsFrames && !call.HadNonceInRequest && _spec is { } spec)
+            FrameTransactionForRpc.ResolveCallNonce(transaction, worldState, spec, call.FrameRequest);
+
         // The per-dimension budgets shrink as the block is processed.
         ulong blockGasAvailable = GetBlockGasAvailable(stateGasAvailable);
-        if (!simulateRequestState.Calls[_currentTxIndex].HadGasLimitInRequest)
+        if (!call.HadGasLimitInRequest)
         {
             transaction.GasLimit = Math.Min(Math.Min(blockGasAvailable, _txGasLimitCap), simulateRequestState.TotalGasLeft);
         }
-        else if (simulateRequestState.Calls[_currentTxIndex].GasLimitToFitBlock > _txGasLimitCap)
+        else if (call.GasLimitToFitBlock > _txGasLimitCap)
         {
             TransactionResult result = TransactionResult.ErrorType.GasLimitExceedsCap.WithDetail(
-                TxErrorMessages.TxGasLimitCapExceeded(simulateRequestState.Calls[_currentTxIndex].GasLimitToFitBlock!.Value, _txGasLimitCap));
+                TxErrorMessages.TxGasLimitCapExceeded(call.GasLimitToFitBlock.Value, _txGasLimitCap));
             throw new InvalidTransactionException(_header!, result.ErrorDescription, result);
         }
-        else if (simulateRequestState.Calls[_currentTxIndex].GasLimitToFitBlock is { } requestedGas
+        else if (call.GasLimitToFitBlock is { } requestedGas
             && !FitsBlock(transaction, requestedGas, blockGasAvailable, stateGasAvailable, out ulong remaining, out ulong required))
         {
             TransactionResult result = TransactionResult.ErrorType.BlockGasLimitExceeded.WithDetail(

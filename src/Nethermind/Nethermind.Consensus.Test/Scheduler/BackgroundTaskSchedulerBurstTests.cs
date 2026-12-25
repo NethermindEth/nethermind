@@ -19,8 +19,8 @@ namespace Nethermind.Consensus.Test.Scheduler;
 /// </summary>
 public class BackgroundTaskSchedulerBurstTests
 {
-    private IBranchProcessor _branchProcessor;
-    private IChainHeadInfoProvider _chainHeadInfo;
+    private IBranchProcessor _branchProcessor = null!;
+    private IChainHeadInfoProvider _chainHeadInfo = null!;
 
     [SetUp]
     public void Setup()

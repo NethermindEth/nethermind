@@ -470,7 +470,7 @@ public partial class EngineModuleTests
             TimeSpan.FromSeconds(60), delay: TimeSpan.FromMilliseconds(10));
 
         IEngineRpcModule rpc = chain.EngineRpcModule;
-        Hash256 startingHead = chain.BlockTree.HeadHash;
+        Hash256 startingHead = chain.BlockTree.HeadHash!;
 
         Task anyWait = chain.WaitForImprovedBlock(startingHead);
         Task minTxWait = chain.WaitForImprovedBlock(startingHead, minTransactions: 1);

@@ -89,7 +89,7 @@ namespace Nethermind.Wallet
             if (_config.TestNodeKey is not null)
                 return new ProtectedPrivateKey(new PrivateKey(_config.TestNodeKey), _config.KeyStoreDirectory, _cryptoRandom);
 
-            ProtectedPrivateKey key = LoadKeyForAccount(_config.EnodeAccount);
+            ProtectedPrivateKey? key = LoadKeyForAccount(_config.EnodeAccount);
             return key ?? LoadKeyFromFile();
         }
 
@@ -104,16 +104,21 @@ namespace Nethermind.Wallet
                     ExitCodes.ForbiddenOptionValue);
         }
 
-        private ProtectedPrivateKey LoadKeyForAccount(string account)
+        private ProtectedPrivateKey? LoadKeyForAccount(string? account)
         {
             if (!string.IsNullOrEmpty(account))
             {
                 Address blockAuthor = new(Bytes.FromHexString(account));
-                SecureString password = _passwordProvider.GetPassword(blockAuthor);
+                SecureString? password = _passwordProvider.GetPassword(blockAuthor);
+                if (password is null)
+                {
+                    if (_logger.IsError) _logger.Error($"Not able to unlock the key for {account}: no password was provided");
+                    return null;
+                }
 
                 try
                 {
-                    (ProtectedPrivateKey privateKey, Result result) = _keyStore.GetProtectedKey(new Address(account), password);
+                    (ProtectedPrivateKey? privateKey, Result result) = _keyStore.GetProtectedKey(new Address(account), password);
                     if (result == Result.Success && privateKey is not null)
                     {
                         return privateKey;

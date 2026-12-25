@@ -37,7 +37,7 @@ public class PeerDialPolicyTests
         await using PeerHostScope hosts = new(remote, local);
         await remote.P2P.StartAsync(token);
         await local.P2P.StartAsync(token);
-        PeerManager manager = new(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance, discovery, clock);
+        BeaconPeerManager manager = new(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance, discovery, clock);
         manager.PeerAdmitted += _ =>
         {
             caller.Cancel();
@@ -60,7 +60,7 @@ public class PeerDialPolicyTests
         }
     }
 
-    /// <summary>consensus-specs v1.7.0-beta.2 networking Status: proven finalized conflicts are disconnected; unknown checkpoints are kept.</summary>
+    /// <summary>consensus-specs v1.7.1 networking Status: proven finalized conflicts are disconnected; unknown checkpoints are kept.</summary>
     [TestCase(LocalEpoch, 2, -1, 0, ExpectedResult = true, TestName = "Our finalized epoch with another root conflicts")]
     [TestCase(LocalEpoch, 1, -1, 0, ExpectedResult = false, TestName = "Our finalized checkpoint does not conflict")]
     [TestCase(LocalEpoch + 1, 2, -1, 0, ExpectedResult = false, TestName = "A finalized epoch past ours is unprovable")]
@@ -83,7 +83,7 @@ public class PeerDialPolicyTests
 
         StatusMessageV2 local = new() { FinalizedEpoch = LocalEpoch, FinalizedRoot = Root(localRoot) };
         StatusMessageV2 remote = new() { FinalizedEpoch = remoteEpoch, FinalizedRoot = Root(remoteRoot) };
-        return PeerManager.ConflictsWithFinalized(remote, local, store, SlotsPerEpoch);
+        return BeaconPeerManager.ConflictsWithFinalized(remote, local, store, SlotsPerEpoch);
     }
 
     [Test]
@@ -99,13 +99,13 @@ public class PeerDialPolicyTests
         await remote.P2P.StartAsync(token);
         await local.P2P.StartAsync(token);
         ManualTimestamper clock = new();
-        PeerManager manager = new(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance, timestamper: clock);
+        BeaconPeerManager manager = new(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance, timestamper: clock);
 
         Assert.That(await manager.TryAddPeerAsync(LoopbackAddress(remote.P2P), token), Is.EqualTo(!conflicting));
         if (conflicting)
         {
             // The recorded disconnect proves the refusal was for the checkpoint, not a failed dial.
-            PeerManager.PeerDiagnostics diagnostics = manager.GetPeerDiagnostics().Single(d => d.PeerId == remote.P2P.LocalPeerId!.ToString());
+            BeaconPeerManager.PeerDiagnostics diagnostics = manager.GetPeerDiagnostics().Single(d => d.PeerId == remote.P2P.LocalPeerId!.ToString());
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(diagnostics.LastDisconnectReason, Is.EqualTo("IrrelevantNetwork"));
@@ -131,7 +131,7 @@ public class PeerDialPolicyTests
             await remote.P2P.StartAsync(token);
             await local.P2P.StartAsync(token);
             ManualTimestamper clock = new();
-            PeerManager manager = new(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance, timestamper: clock);
+            BeaconPeerManager manager = new(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance, timestamper: clock);
             dialing = manager.DialDiscoveredPeersAsync(offered.Reader.ReadAllAsync(stop.Token), stop.Token);
             string address = LoopbackAddress(remote.P2P);
             BeaconPeerCandidate candidate = new(address, remote.P2P.LocalPeerId!.ToString(), [], 1,
@@ -186,7 +186,7 @@ public class PeerDialPolicyTests
         try
         {
             await local.P2P.StartAsync(token);
-            PeerManager manager = new(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance, timestamper: new ManualTimestamper());
+            BeaconPeerManager manager = new(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance, timestamper: new ManualTimestamper());
             // Only the side with the lower peer id redials after a crossing dial, so this node would redial this peer.
             Nethermind.Libp2p.Core.PeerId remote;
             do
@@ -234,12 +234,12 @@ public class PeerDialPolicyTests
         }
 
         local.Config.StaticPeers = address;
-        PeerManager manager = new(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance, discovery, clock);
+        BeaconPeerManager manager = new(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance, discovery, clock);
 
         await manager.RunMaintenanceRoundAsync(token);
         Assert.That(manager.PeerCount, Is.Zero, "a static peer was redialed before its backoff ended");
 
-        clock.Add(PeerManager.StaticPeerMaximumBackoff);
+        clock.Add(BeaconPeerManager.StaticPeerMaximumBackoff);
         Assert.That(discovery.DialHistory.CanDial(address), Is.False, "fixture: a discovered peer would still be backing off");
         await manager.RunMaintenanceRoundAsync(token);
         Assert.That(manager.PeerCount, Is.EqualTo(1), "a static peer waited past its capped backoff");
@@ -251,8 +251,8 @@ public class PeerDialPolicyTests
     [CancelAfter(90_000)]
     public async Task A_static_peer_that_said_goodbye_is_redialed_once_its_growing_cooldown_ends(ulong reason, int firstCooldownMinutes, int secondCooldownMinutes, CancellationToken token)
     {
-        PeerManager? manager = null;
-        Node local = CreateNode(peerPool: new Lazy<IBeaconSyncPeerPool>(() => manager!));
+        BeaconPeerManager? manager = null;
+        Node local = CreateNode(peerPool: new Lazy<IBeaconPeerManager>(() => manager!));
         Node remote = CreateNode();
         SetMatchingStatus(local, remote);
         await using PeerHostScope hosts = new(remote, local);
@@ -304,7 +304,7 @@ public class PeerDialPolicyTests
             new RangeSyncTests.FixedIPResolver(IPAddress.Loopback), clock, LimboLogs.Instance);
         string own = LoopbackAddress(local.P2P);
         local.Config.StaticPeers = own;
-        PeerManager manager = new(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance, discovery, clock);
+        BeaconPeerManager manager = new(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance, discovery, clock);
 
         bool admitted = await manager.TryAddPeerAsync(own, token, allowAboveTarget: true);
         await manager.RunMaintenanceRoundAsync(token);
@@ -330,7 +330,7 @@ public class PeerDialPolicyTests
         await local.P2P.StartAsync(token);
         local.Config.MinPeerCount = 20;
         local.Config.StaticPeers = LoopbackAddress(remote.P2P);
-        PeerManager manager = new(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance, timestamper: new ManualTimestamper());
+        BeaconPeerManager manager = new(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance, timestamper: new ManualTimestamper());
         using CancellationTokenSource stop = CancellationTokenSource.CreateLinkedTokenSource(token);
         Task running = manager.Run(stop.Token);
 
@@ -358,7 +358,7 @@ public class PeerDialPolicyTests
             await hangingRemote.P2P.StartAsync(token);
             await slowRemote.P2P.StartAsync(token);
             await local.P2P.StartAsync(token);
-            PeerManager manager = new(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance, timestamper: new ManualTimestamper());
+            BeaconPeerManager manager = new(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance, timestamper: new ManualTimestamper());
 
             Task<bool> holdsSlot = manager.TryAddPeerAsync(LoopbackAddress(hangingRemote.P2P), token);
             await hanging.Entered.WaitAsync(token);
@@ -397,7 +397,7 @@ public class PeerDialPolicyTests
             string queuedAddress = LoopbackAddress(queuedRemote.P2P);
             // Only a known, dialing or static peer's goodbye starts a cooldown.
             local.Config.StaticPeers = queuedAddress;
-            PeerManager manager = new(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance, timestamper: new ManualTimestamper());
+            BeaconPeerManager manager = new(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance, timestamper: new ManualTimestamper());
 
             Task<bool> holdsSlot = manager.TryAddPeerAsync(LoopbackAddress(hangingRemote.P2P), token);
             await hanging.Entered.WaitAsync(token);
