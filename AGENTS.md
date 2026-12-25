@@ -87,3 +87,4 @@ Before creating a pull request:
 
 - [expb-benchmark](./.agents/skills/expb-benchmark/SKILL.md) — reproducible payload benchmarks (`run-expb-reproducible-benchmarks.yml`), profiling, and run-log checks.
 - [rpc-benchmark](./.agents/skills/rpc-benchmark/SKILL.md) — JSON-RPC benchmarks (`run-rpc-benchmarks.yml`).
+- [`run-eip8288-calibration.yml`](./.github/workflows/run-eip8288-calibration.yml) — Nethermind's EIP-8288 benchmarks from `ref` (`tools/eip8288-bench`, documented in `tools/Eip8288Bench/README.md` there): builder aggregation on `reproducible-benchmarks`, mempool propagation on an ephemeral GCE VM that is always torn down. Dispatch with `gh workflow run run-eip8288-calibration.yml -f suite=builder|mempool|both -f runs=5`; the run summary has the median and 95% bootstrap interval per metric, and the `eip8288-builder-*` and `eip8288-mempool-*` artifacts hold the raw JSON and logs. Compare mempool results only across runs on the same machine type.
