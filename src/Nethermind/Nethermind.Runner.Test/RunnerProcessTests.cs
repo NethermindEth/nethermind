@@ -8,10 +8,13 @@ using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
+using System.Reflection;
+using System.Reflection.Emit;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using Nethermind.Api.Extensions;
 using Nethermind.Config;
 using Nethermind.Core.Test.IO;
 using NUnit.Framework;
@@ -28,6 +31,36 @@ public partial class RunnerProcessTests
         using RunnerProcess runner = new(args);
 
         Assert.That(await runner.WaitForExitAsync(), Is.EqualTo(expectedExitCode), runner.Output);
+    }
+
+    [Test]
+    public async Task Leftover_of_a_removed_plugin_does_not_stop_the_start([Values("Nethermind.Optimism", "Nethermind.Shutter", "Nethermind.StateComposition")] string plugin)
+    {
+        using TempPath dataDirectory = TempPath.GetTempDirectory();
+        using TempPath pluginsDirectory = TempPath.GetTempDirectory();
+        SaveIncompatiblePlugin(pluginsDirectory.Path, plugin);
+        using RunnerProcess runner = StartIsolatedNode(dataDirectory.Path, "--plugins-dir", pluginsDirectory.Path);
+
+        await runner.WaitForOutputAsync("Initialization Completed");
+
+        Assert.That(runner.Output, Does.Contain($"Skipped plugin {plugin}"));
+    }
+
+    [Test]
+    public async Task Incompatible_third_party_plugin_stops_the_start()
+    {
+        using TempPath dataDirectory = TempPath.GetTempDirectory();
+        using TempPath pluginsDirectory = TempPath.GetTempDirectory();
+        SaveIncompatiblePlugin(pluginsDirectory.Path, "Acme.Plugin");
+        using RunnerProcess runner = StartIsolatedNode(dataDirectory.Path, "--plugins-dir", pluginsDirectory.Path);
+
+        int exitCode = await runner.WaitForExitAsync();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(exitCode, Is.EqualTo(ExitCodes.GeneralError), runner.Output);
+            Assert.That(runner.Output, Does.Contain("Failed to load plugin Acme.Plugin"));
+        }
     }
 
     [TestCase("Initialization Completed")]
@@ -222,6 +255,17 @@ public partial class RunnerProcessTests
             if (Directory.Exists(Path.Combine(AppContext.BaseDirectory, keyStoreDirectory))) Directory.Delete(Path.Combine(AppContext.BaseDirectory, keyStoreDirectory), true);
             File.Delete(Path.Combine(AppContext.BaseDirectory, staticNodesPath));
         }
+    }
+
+    /// <summary>Saves a plugin assembly whose plugin type lacks the members of <see cref="INethermindPlugin"/>, as if built against another version.</summary>
+    private static void SaveIncompatiblePlugin(string directory, string name)
+    {
+        PersistedAssemblyBuilder assembly = new(new AssemblyName(name), typeof(object).Assembly);
+        assembly.DefineDynamicModule(name)
+            .DefineType($"{name}.Plugin", TypeAttributes.Public, typeof(object), [typeof(INethermindPlugin)])
+            .CreateType();
+        Directory.CreateDirectory(directory);
+        assembly.Save(Path.Combine(directory, $"{name}.dll"));
     }
 
     private static RunnerProcess StartIsolatedNode(string dataDirectory, params string[] additionalArguments) =>
