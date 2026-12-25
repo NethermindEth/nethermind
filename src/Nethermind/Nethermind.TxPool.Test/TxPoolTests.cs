@@ -7377,7 +7377,7 @@ namespace Nethermind.TxPool.Test
                 _stateProvider.InsertCode(TestItem.PrivateKeyA.Address, Eip7851Constants.CreateEcdsaDisabledDelegation(Eip8141Constants.DefaultAccountAddress), Eip8141Prototype.Instance);
             }
 
-            Assert.That(_txPool.SubmitTx(SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD), TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+            Assert.That(_txPool!.SubmitTx(SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD), TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
 
             Block parent = Build.A.Block.WithNumber(1).TestObject;
             parent.AccountChanges = new ArrayPoolList<AddressAsKey>(1) { TestItem.AddressF };
