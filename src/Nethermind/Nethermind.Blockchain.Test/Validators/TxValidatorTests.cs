@@ -1502,12 +1502,10 @@ public class FrameTxStructuralAdmissionTests
         }
     }
 
-    [TestCase(0ul, true, false)]
-    [TestCase(1ul, false, false)]
-    [TestCase(0ul, true, true)]
-    [TestCase(1ul, false, true)]
-    public void IsWellFormed_BoundsTheTotalGasByTheCalldataFloor(ulong overshoot, bool expected, bool atHead)
+    [Test]
+    public void IsWellFormed_BoundsTheTotalGasByTheCalldataFloor([Values(0ul, 1ul)] ulong overshoot, [Values] bool atHead)
     {
+        bool expected = overshoot == 0;
         const ulong cap = Eip8037Constants.TxMaxTotalGasLimit;
         static TxFrame Frame(ulong stateGas) => new(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, null, 10_000, stateGas, UInt256.Zero, new byte[256]);
         Transaction probe = OnChain(Frame(cap / 2));

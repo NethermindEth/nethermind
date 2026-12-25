@@ -120,6 +120,21 @@ public class FrameGasEstimatorTests
     }
 
     [Test]
+    public void EstimateFrameGas_FixedFrameLimitsAboveTheTotalGasCapWithNoRpcCap_ReportsTheTotalGasCap()
+    {
+        FixedNeedProcessor processor = new(static _ => (0UL, 0UL));
+        GasEstimator estimator = new(processor, Substitute.For<IReadOnlyStateProvider>());
+        TxFrame[] frames = [new(FrameMode.Sender, default, TestItem.AddressB, 1, Eip8037Constants.TxMaxTotalGasLimit, UInt256.Zero, default)];
+        Transaction tx = new() { Type = TxType.FrameTx, SenderAddress = TestItem.AddressA, Frames = frames };
+        BlockHeader header = Build.A.BlockHeader.WithNumber(1).WithGasLimit(2 * Eip8037Constants.TxMaxTotalGasLimit).TestObject;
+        bool[] fill = [false];
+
+        Result<TxFrame[]> result = estimator.EstimateFrameGas(tx, new BlockExecutionContext(header, Eip8141Prototype.Instance), fill, fill, ulong.MaxValue, 0, null, CancellationToken.None, out _);
+
+        Assert.That(result.Error, Does.StartWith("TxGasLimitCapExceeded").And.EndsWith($"exceeded cap of {Eip8037Constants.TxMaxTotalGasLimit}."));
+    }
+
+    [Test]
     public void EstimateFrameGas_LoweringBelowTheNeedTheMeasuredUseUnderstates_FailsWithTheCapError()
     {
         Result<TxFrame[]> result = EstimateSingleFrame(executionNeed: 65_600, stateNeed: 0, capFittingExecution: 65_535, capFittingState: 0,

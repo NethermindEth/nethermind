@@ -6,6 +6,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
+using Nethermind.Core.Messages;
 using Nethermind.Core.Specs;
 using Nethermind.Evm;
 using Nethermind.Evm.Tracing;
@@ -175,7 +176,9 @@ public partial class GasEstimator
             if (!FrameTxValidation.TryCalculateGasBudget(_tx, _spec, out ulong intrinsicGas, out _, out ulong totalGas)) return false;
             if (totalGas > _gasCap)
             {
-                error = $"{GasExceedsAllowanceMsgPrefix} ({_gasCap})";
+                error = _gasCap == Eip8037Constants.TxMaxTotalGasLimit
+                    ? TxErrorMessages.TxGasLimitCapExceeded(totalGas, _gasCap)
+                    : $"{GasExceedsAllowanceMsgPrefix} ({_gasCap})";
                 return false;
             }
             if (_maxFeeAt is not null) _searchTip = TipBoughtAt(totalGas);
