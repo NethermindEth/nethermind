@@ -183,7 +183,7 @@ public class Eip8563Tests : VirtualMachineTestsBase
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success), result.Error);
-            Assert.That(result.ReturnValue[^1], Is.EqualTo(succeeds ? 1 : 0));
+            Assert.That(result.ReturnValue![^1], Is.EqualTo(succeeds ? 1 : 0));
         }
     }
 
@@ -285,7 +285,7 @@ public class Eip8563Tests : VirtualMachineTestsBase
         TestAllTracerWithOutput result = Execute(Activation, 1_000_000, code);
 
         Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success), result.Error);
-        byte[] output = result.ReturnValue;
+        byte[] output = result.ReturnValue ?? [];
         ulong cost = (ulong)new UInt256(output.AsSpan(ResultsOffset, 32), isBigEndian: true) - pushAndGasCost;
         ulong msize = (ulong)new UInt256(output.AsSpan(ResultsOffset + 32, 32), isBigEndian: true);
         return (output[..ResultsOffset], cost, msize);
