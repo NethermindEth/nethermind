@@ -79,8 +79,9 @@ public sealed class TieredBlockDataStore(
         return ReadMemory(blockHash.Bytes);
     }
 
-    /// <summary>The value the database holds, in memory that the caller disposes; a value in the historical store reads as missing.</summary>
-    public MemoryManager<byte>? GetFromDatabase(ulong blockNumber, in ValueHash256 blockHash)
+    /// <summary>The value for a migration to rewrite, in memory that the caller disposes.</summary>
+    /// <remarks>Only the database is read, as the historical store is never rewritten: a value there reads as missing.</remarks>
+    public MemoryManager<byte>? GetForMigration(ulong blockNumber, in ValueHash256 blockHash)
     {
         MemoryManager<byte>? value = GetUnderBlockKey(blockNumber, blockHash);
         if (value is not null || !bareHashFallback) return value;

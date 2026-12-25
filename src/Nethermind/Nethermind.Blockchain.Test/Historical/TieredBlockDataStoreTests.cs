@@ -68,7 +68,7 @@ public class TieredBlockDataStoreTests
         byte[] expected = bareHashFallback ? [9] : [];
 
         using MemoryManager<byte>? value = store.Get(1, Hashes[0]);
-        using MemoryManager<byte>? databaseValue = store.GetFromDatabase(1, Hashes[0]);
+        using MemoryManager<byte>? databaseValue = store.GetForMigration(1, Hashes[0]);
         byte[] pinned = store.GetPinned(1, Hashes[0], out nint handle).ToArray();
         store.ReleasePinned(handle);
         bool contained = store.Contains(1, Hashes[0]);

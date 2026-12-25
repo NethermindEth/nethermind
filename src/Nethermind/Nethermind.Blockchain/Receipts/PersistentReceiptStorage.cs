@@ -823,7 +823,7 @@ namespace Nethermind.Blockchain.Receipts
         /// <remarks>Reads the database only: receipts in the historical store are not migrated.</remarks>
         TxReceipt?[] IReceiptMigrationStore.GetForMigration(ulong blockNumber, Hash256 blockHash)
         {
-            using MemoryManager<byte>? receiptsMemory = _receipts.GetFromDatabase(blockNumber, blockHash);
+            using MemoryManager<byte>? receiptsMemory = _receipts.GetForMigration(blockNumber, blockHash);
             if (receiptsMemory is null) return [];
 
             ReadOnlySpan<byte> receiptsData = receiptsMemory.GetSpan();
