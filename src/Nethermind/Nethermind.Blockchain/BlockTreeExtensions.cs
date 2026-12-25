@@ -16,8 +16,8 @@ namespace Nethermind.Blockchain
             BlockHeader? bestSuggested = blockTree.FindBestSuggestedHeader();
             ulong bestSuggestedNumber = bestSuggested?.Number ?? 0;
             ulong headNumberOrZero = blockTree.Head?.Number ?? 0;
-            bool isSyncing = bestSuggestedNumber == 0 ||
-                (bestSuggestedNumber > headNumberOrZero + (ulong)maxDistanceForSynced && !IsOnAbandonedBranch(blockTree, bestSuggested!));
+            bool isSyncing = bestSuggested is null || bestSuggestedNumber == 0 ||
+                (bestSuggestedNumber > headNumberOrZero + (ulong)maxDistanceForSynced && !IsOnAbandonedBranch(blockTree, bestSuggested));
 
             return (isSyncing, headNumberOrZero, bestSuggestedNumber);
         }
@@ -28,8 +28,9 @@ namespace Nethermind.Blockchain
         /// those again, so they do not count.
         /// </remarks>
         private static bool IsOnAbandonedBranch(IBlockTree blockTree, BlockHeader header) =>
-            blockTree.FindLevel(header.Number) is { } level
-            && level.FindBlockInfo(header.Hash!) is { WasProcessed: true }
-            && level.MainChainBlock?.BlockHash != header.Hash;
+            header.Hash is { } hash
+            && blockTree.FindLevel(header.Number) is { } level
+            && level.FindBlockInfo(hash) is { WasProcessed: true }
+            && level.MainChainBlock?.BlockHash != hash;
     }
 }
