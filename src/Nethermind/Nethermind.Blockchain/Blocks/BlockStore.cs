@@ -239,7 +239,8 @@ public class BlockStore : IBlockStore, IClearableCache
             {
                 if (_pending.TryGet(in blocks[i].Hash, out Block? pendingBlock))
                 {
-                    pending.Add((i, destination.Add(_blockDecoder.Encode(pendingBlock))));
+                    using ArrayPoolSpan<byte> rlp = _blockDecoder.EncodeToArrayPoolSpan(pendingBlock);
+                    pending.Add((i, destination.Add(rlp)));
                 }
             }
         }
@@ -254,7 +255,9 @@ public class BlockStore : IBlockStore, IClearableCache
         foreach ((int index, ReadOnlyMemory<byte> rlp) in pending.AsSpan()) rlps[index] = rlp;
         for (int i = 0; i < rlps.Length; i++)
         {
-            if (rlps[i] is null && _blockDb.Get(blocks[i].Hash.Bytes) is { Length: > 0 } rlp) rlps[i] = destination.Add(rlp);
+            if (rlps[i] is not null) continue;
+            using MemoryManager<byte>? rlp = ReadBlockMemory(_blockDb, blocks[i].Hash.Bytes);
+            if (rlp is not null) rlps[i] = destination.Add(rlp.Memory.Span);
         }
     }
 
