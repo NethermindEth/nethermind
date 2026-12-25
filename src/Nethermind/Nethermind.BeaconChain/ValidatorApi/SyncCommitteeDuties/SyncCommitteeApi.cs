@@ -164,6 +164,7 @@ public sealed class SyncCommitteeApi(
     /// </remarks>
     public ValueTask<IReadOnlyList<SubmissionFailure>> SubmitContributionAndProofs(IReadOnlyList<SignedContributionAndProof> contributions, CancellationToken cancellationToken)
     {
+        if (contributions.Count > Presets.SyncCommitteeSize) throw ValidatorApiHead.InvalidRequest($"At most {Presets.SyncCommitteeSize} contributions may be submitted at once.");
         foreach (SignedContributionAndProof contribution in contributions)
         {
             if (contribution.Message?.Contribution is { } contributed) apiHead.RefuseGloas(spec.GetEpoch(contributed.Slot));
@@ -178,6 +179,7 @@ public sealed class SyncCommitteeApi(
         List<SubmissionFailure> failures = [];
         for (int i = 0; i < contributions.Count; i++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             SignedContributionAndProof contribution = contributions[i];
             SyncCommitteeCheck check = syncCommitteeValidator.CheckContribution(contribution);
             string? refusal = check switch
@@ -198,8 +200,20 @@ public sealed class SyncCommitteeApi(
     {
         SyncCommitteeContribution contribution = signed.Message!.Contribution!;
         (ulong, ulong, ulong) held = (contribution.Slot, signed.Message.AggregatorIndex, contribution.SubcommitteeIndex);
+        byte[]? unpublished = null;
+        if (seen && !_unpublished.TryGetValue(held, out unpublished)) return null;
+
         byte[] compressed = Snappy.CompressToArray(SignedContributionAndProof.Encode(signed));
-        if (seen && !(_unpublished.TryGetValue(held, out byte[]? unpublished) && unpublished.AsSpan().SequenceEqual(compressed))) return null;
+        if (unpublished is not null)
+        {
+            if (!unpublished.AsSpan().SequenceEqual(compressed)) return null;
+            // The gossip checks of a retry stop at the duplicate, before the slot, which peers still check.
+            if (GossipRules.CurrentSlotRefusal(slotClock, contribution.Slot) is not null)
+            {
+                _unpublished.TryRemove(held, out _);
+                return $"Slot {contribution.Slot} has passed.";
+            }
+        }
 
         string? refusal = apiHead.Publish(GossipTopics.Topic(ForkDigest.Compute(spec, spec.GetEpoch(contribution.Slot)), GossipTopics.SyncCommitteeContributionAndProof), compressed, "contribution");
         if (refusal is null) _unpublished.TryRemove(held, out _);
