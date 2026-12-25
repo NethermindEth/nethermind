@@ -87,13 +87,21 @@ public class JsonRpcSocketsClient<TStream> : SocketClient<TStream>, IJsonRpcDupl
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
 
-        base.Dispose();
-        _sendLock.Dispose();
         lock (_sendFailure)
         {
+            _sendFailure.Cancel();
             _sendFailure.Dispose();
         }
-        Closed?.Invoke(this, EventArgs.Empty);
+        try
+        {
+            base.Dispose();
+        }
+        finally
+        {
+            // In-flight and queued sends retain the lock resources until they exit.
+            _sendLock.Dispose();
+            Closed?.Invoke(this, EventArgs.Empty);
+        }
     }
 
     public override async Task ProcessAsync(ArraySegment<byte> data, CancellationToken cancellationToken)
@@ -213,7 +221,14 @@ public class JsonRpcSocketsClient<TStream> : SocketClient<TStream>, IJsonRpcDupl
         bool faulted = false;
         try
         {
-            long responseSize = await SocketJsonRpcResponseWriter.WriteMessageAsync(_stream, _sendLock, response, cancellationToken);
+            CancellationToken connectionToken;
+            lock (_sendFailure)
+            {
+                ObjectDisposedException.ThrowIf(_disposed != 0, this);
+                connectionToken = _sendFailure.Token;
+            }
+            // Subscription cancellation may stop a queued message, but must not truncate one already started.
+            long responseSize = await SocketJsonRpcResponseWriter.WriteMessageAsync(_stream, _sendLock, response, connectionToken);
             return (int)responseSize;
         }
         catch

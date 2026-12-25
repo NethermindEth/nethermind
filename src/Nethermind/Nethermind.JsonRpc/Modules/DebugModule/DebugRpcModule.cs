@@ -55,7 +55,7 @@ using Nethermind.Consensus.Stateless;
 
 namespace Nethermind.JsonRpc.Modules.DebugModule;
 
-public class DebugRpcModule(
+public partial class DebugRpcModule(
     ILogManager logManager,
     IDebugBridge debugBridge,
     IJsonRpcConfig jsonRpcConfig,
@@ -72,7 +72,7 @@ public class DebugRpcModule(
     ISyncConfig syncConfig,
     IHistoryPruner historyPruner,
     IBlockValidationModule[]? validationModules = null)
-    : IDebugRpcModule
+    : IDebugRpcModule, IDebugSubscriptionRpcModule
 {
     /// <summary>Creates the module without block validation modules.</summary>
     public DebugRpcModule(

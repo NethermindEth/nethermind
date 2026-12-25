@@ -22,12 +22,18 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
 
         private int _subscriptionCount;
 
-        public string AddSubscription(IJsonRpcDuplexClient jsonRpcDuplexClient, string subscriptionType, string? args = null)
+        public string AddSubscription(IJsonRpcDuplexClient jsonRpcDuplexClient, string subscriptionType, string? args = null) =>
+            AddSubscription(jsonRpcDuplexClient, subscriptionType, args, null);
+
+        internal string AddSubscription(Subscription subscription) =>
+            AddSubscription(subscription.JsonRpcDuplexClient, subscription.Type, null, subscription);
+
+        private string AddSubscription(IJsonRpcDuplexClient jsonRpcDuplexClient, string subscriptionType, string? args, Subscription? provided)
         {
             Subscription? subscription = null;
             try
             {
-                subscription = Admit(jsonRpcDuplexClient, subscriptionType, args, out ClientSubscriptions clientSubscriptions);
+                subscription = Admit(jsonRpcDuplexClient, subscriptionType, args, out ClientSubscriptions clientSubscriptions, provided);
                 Register(jsonRpcDuplexClient, clientSubscriptions, subscription);
                 return subscription.Id;
             }
@@ -39,7 +45,7 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
             }
         }
 
-        private Subscription Admit(IJsonRpcDuplexClient client, string subscriptionType, string? args, out ClientSubscriptions clientSubscriptions)
+        private Subscription Admit(IJsonRpcDuplexClient client, string subscriptionType, string? args, out ClientSubscriptions clientSubscriptions, Subscription? provided)
         {
             clientSubscriptions = GetOrCreateClientSubscriptions(client);
             clientSubscriptions.ReserveSlot(jsonRpcConfig.MaxSubscriptionsPerConnection);
@@ -55,7 +61,7 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
 
             try
             {
-                return _subscriptionFactory.CreateSubscription(client, subscriptionType, args);
+                return provided ?? _subscriptionFactory.CreateSubscription(client, subscriptionType, args);
             }
             catch
             {

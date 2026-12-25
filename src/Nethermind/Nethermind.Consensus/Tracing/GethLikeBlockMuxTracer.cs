@@ -29,6 +29,8 @@ internal sealed class GethLikeBlockMuxTracer : IBlockTracer<GethLikeTxTrace>, ID
 
     private readonly Hash256? _txHash;
     private readonly GethTraceOptions _options;
+    private int _completedTransactions;
+    private bool _tracingTransaction;
     private readonly CompositeBlockTracer _composite = new();
     private readonly Dictionary<string, IBlockTracer<GethLikeTxTrace>> _children = [];
     private readonly List<Hash256?> _transactions = [];
@@ -108,14 +110,17 @@ internal sealed class GethLikeBlockMuxTracer : IBlockTracer<GethLikeTxTrace>, ID
         _results = null;
         _releasedResults = false;
         _transactions.Clear();
+        _completedTransactions = 0;
+        _tracingTransaction = false;
         _composite.StartNewBlockTrace(block);
     }
 
     /// <inheritdoc/>
     public ITxTracer StartNewTxTrace(Transaction? tx)
     {
-        if (tx is not null && (_txHash is null || _txHash == tx.Hash))
-            _transactions.Add(tx.Hash);
+        _tracingTransaction = tx is not null && (_txHash is null || _txHash == tx.Hash);
+        if (_tracingTransaction)
+            _transactions.Add(tx!.Hash);
         List<ITxTracer> started = [with(_children.Count)];
         try
         {
@@ -135,7 +140,7 @@ internal sealed class GethLikeBlockMuxTracer : IBlockTracer<GethLikeTxTrace>, ID
         catch (Exception exception)
         {
             foreach (ITxTracer tracer in started) DisposeAfterFailure(tracer, exception);
-            DisposeAfterFailure(this, exception);
+            if (!_options.CollectCompletedTransactions) DisposeAfterFailure(this, exception);
             if (exception is ArgumentException or JsonException or FileNotFoundException)
                 throw new InvalidDataException(exception.Message, exception);
             throw;
@@ -143,7 +148,12 @@ internal sealed class GethLikeBlockMuxTracer : IBlockTracer<GethLikeTxTrace>, ID
     }
 
     /// <inheritdoc/>
-    public void EndTxTrace() => _composite.EndTxTrace();
+    public void EndTxTrace()
+    {
+        _composite.EndTxTrace();
+        if (_tracingTransaction) _completedTransactions++;
+        _tracingTransaction = false;
+    }
     /// <inheritdoc/>
     public void EndBlockTrace() => _composite.EndBlockTrace();
     /// <inheritdoc/>
@@ -154,8 +164,9 @@ internal sealed class GethLikeBlockMuxTracer : IBlockTracer<GethLikeTxTrace>, ID
     public IReadOnlyCollection<GethLikeTxTrace> BuildResult()
     {
         if (_results is not null) return _results;
-        Dictionary<string, JsonElement>[] values = new Dictionary<string, JsonElement>[_transactions.Count];
-        GethLikeTxTrace[] results = new GethLikeTxTrace[_transactions.Count];
+        int count = _options.CollectCompletedTransactions ? _completedTransactions : _transactions.Count;
+        Dictionary<string, JsonElement>[] values = new Dictionary<string, JsonElement>[count];
+        GethLikeTxTrace[] results = new GethLikeTxTrace[count];
         for (int i = 0; i < results.Length; i++)
         {
             values[i] = [with(_children.Count)];
@@ -172,13 +183,17 @@ internal sealed class GethLikeBlockMuxTracer : IBlockTracer<GethLikeTxTrace>, ID
                 int index = 0;
                 foreach (GethLikeTxTrace trace in child.BuildResult())
                 {
-                    if (index == results.Length)
+                    if (!_options.CollectCompletedTransactions && index == results.Length)
                         throw new InvalidOperationException("Mux child returned a different number of transaction traces.");
-                    if (trace.TraceError is { } error) throw new GethTraceException(error);
-                    values[index++].Add(name, JsonSerializer.SerializeToElement(trace,
-                        TypeInfoJsonSerializer.GetTypeInfo<GethLikeTxTrace>(EthereumJsonSerializer.JsonOptions)));
+                    if (index < results.Length)
+                    {
+                        if (trace.TraceError is { } error) throw new GethTraceException(error);
+                        values[index].Add(name, JsonSerializer.SerializeToElement(trace,
+                            TypeInfoJsonSerializer.GetTypeInfo<GethLikeTxTrace>(EthereumJsonSerializer.JsonOptions)));
+                    }
+                    index++;
                 }
-                if (index != results.Length)
+                if (index < results.Length || index > _transactions.Count)
                     throw new InvalidOperationException("Mux child returned a different number of transaction traces.");
             }
             for (int i = 0; i < results.Length; i++)

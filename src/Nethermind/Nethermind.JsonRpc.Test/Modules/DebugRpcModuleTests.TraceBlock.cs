@@ -46,6 +46,7 @@ using Nethermind.Specs;
 using Nethermind.Specs.Forks;
 using Nethermind.State;
 using Nethermind.JsonRpc.Modules.DebugModule;
+using Nethermind.JsonRpc.Modules;
 using Nethermind.Logging;
 using Nethermind.Serialization.Json;
 using Nethermind.Serialization.Rlp;
@@ -3496,6 +3497,122 @@ public partial class DebugRpcModuleTests
             Assert.That((string?)actual["error"]?["message"], Is.EqualTo(bodyAvailable ? "genesis is not traceable"
                 : historyPruned ? ErrorMessages.PrunedHistoryUnavailable
                 : method == "debug_traceBlockByHash" ? $"block {genesis.Hash} not found" : "block #0 not found"));
+        }
+    }
+
+    [TestCase(null, false)]
+    [TestCase("callTracer", false)]
+    [TestCase("{fault:function(){},result:function(ctx){return {index:ctx.txIndex,gas:ctx.gasUsed};}}", false)]
+    [TestCase("{fault:function(){},result:function(ctx){if(ctx.txIndex==1)throw new Error('chain failure');return {index:ctx.txIndex};}}", true)]
+    [TestCase("noopTracer", false, "9223372036854775807ns")]
+    [TestCase("noopTracer", true, "0", "execution timeout")]
+    [TestCase("{fault:function(){},result:function(){return {};}}", true, "0", "execution timeout")]
+    [TestCase("callTracer", true, "bad", "time: invalid duration \"bad\"")]
+    [TestCase("noopTracer", true, "bad", "time: invalid duration \"bad\"")]
+    [TestCase("noopTracer", true, "1", "time: missing unit in duration \"1\"")]
+    [TestCase("{fault:function(){}}", true, "bad", "trace object must expose a function result()")]
+    [TestCase("{result:function(){return {};}}", true, "bad", "trace object must expose a function fault()")]
+    [TestCase("muxTracer", false)]
+    [TestCase("muxTracer", true, "bad", "time: invalid duration \"bad\"")]
+    [TestCase("muxTracer", true, "0", "execution timeout")]
+    [TestCase("callTracer", false, null, null, 1)]
+    [TestCase("callTracer", false, null, null, 2)]
+    [TestCase("callTracer", true, "bad", "time: invalid duration \"bad\"", 1)]
+    [TestCase("callTracer", true, "bad", "time: invalid duration \"bad\"", 2)]
+    [TestCase("callTracer", true, "0", "execution timeout", 1)]
+    [TestCase("callTracer", true, "0", "execution timeout", 2)]
+    [TestCase("{fault:function(){},result:function(ctx){if(ctx.txIndex==1)throw new Error('chain failure');return {index:ctx.txIndex};}}", true, null, null, 1)]
+    [TestCase("{fault:function(){},result:function(ctx){if(ctx.txIndex==1)throw new Error('chain failure');return {index:ctx.txIndex};}}", true, null, null, 2)]
+    [TestCase(null, false, null, null, 0, 2, false)]
+    [TestCase(null, false, null, null, 0, 4, true)]
+    public async Task TraceChain_real_block_matches_block_trace(string? tracer, bool tracerError, string? timeout = null, string? firstError = null, int muxDepth = 0, int limit = 0, bool capBufferedTrace = false)
+    {
+        DeadlineExecution clock = new() { DeliverOnlyAtTarget = true };
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
+            .WithConfig(new JsonRpcConfig
+            {
+                EnableTracingStreamMode = false,
+                EnableInlineJsTracers = true,
+                MaxBufferedTraceLogSize = capBufferedTrace ? 1 : 256 * 1024 * 1024
+            })
+            .Build(builder => builder.AddDecorator<ITransactionProcessorAdapter>((_, inner) => new DeadlineAdapter(inner, clock)));
+        ulong first = chain.BlockTree.Head!.Number;
+        ulong nonce = chain.WorldStateManager.GlobalStateReader.GetNonce(chain.BlockTree.Head.Header, TestItem.AddressB);
+        Transaction[] transactions = Enumerable.Range(0, 3).Select(index => Build.A.Transaction
+            .WithCode(Prepare.EvmCode.PushData(index).PushData(0).Op(Instruction.MSTORE).Return(32, 0).Done)
+            .WithNonce(nonce + (ulong)index).WithGasLimit(1_000_000).SignedAndResolved(TestItem.PrivateKeyB).TestObject).ToArray();
+        Block block = await chain.AddBlock(transactions);
+        Assert.That(block.Transactions, Has.Length.EqualTo(3));
+        string? childTracer = tracer;
+        Dictionary<string, object>? tracerConfig = null;
+        for (int depth = 0; depth < muxDepth; depth++)
+        {
+            tracerConfig = new() { ["callTracer"] = new { }, [tracer!] = (object?)tracerConfig ?? new { } };
+            tracer = "muxTracer";
+        }
+        IDebugRpcModule module = chain.DebugRpcModule;
+        JToken? expected = tracerError ? null : JToken.Parse(await RpcTest.TestSerializedRequest(module, "debug_traceBlockByHash", block.Hash!, new { tracer, tracerConfig, limit }))["result"]!;
+        if (!tracerError) Assert.That((JArray)expected!, Has.Count.EqualTo(3));
+        IJsonRpcDuplexClient client = Substitute.For<IJsonRpcDuplexClient>();
+        client.Id.Returns("real-chain-client");
+        string? notification = null;
+        client.SendJsonRpcResult(Arg.Any<JsonRpcResult>(), Arg.Any<CancellationToken>()).Returns(call =>
+        {
+            notification = RpcTest.SerializeResponse(call.Arg<JsonRpcResult>().Response);
+            return Task.FromResult(0);
+        });
+        JsonRpcContext context = new(RpcEndpoint.Ws, client);
+        TraceChainOptions options = JsonSerializer.Deserialize<TraceChainOptions>(JsonSerializer.Serialize(new { tracer, timeout, tracerConfig, limit }), EthereumJsonSerializer.JsonOptions)!;
+        if (timeout == "0")
+        {
+            clock.Target = transactions[0].Nonce;
+            clock.Enabled = true;
+            options.DeadlineClock = clock;
+        }
+        using PendingTraceChainResponse response = RpcTest.WithContext(context, () => (PendingTraceChainResponse)((IDebugSubscriptionRpcModule)module)
+            .debug_subscribe("traceChain", new BlockParameter(first), new BlockParameter(block.Number), options));
+        RpcTest.ConfigureTraceChainRental(response.Subscription, module);
+        try
+        {
+            response.TakeActivation().Activate();
+            await response.Subscription.Completion.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.That(notification, Is.Not.Null);
+            JToken actual = JToken.Parse(notification!)["params"]!["result"]!["traces"]!;
+            if (tracerError)
+            {
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That((JArray)actual, Has.Count.EqualTo(3));
+                    if (firstError is not null)
+                    {
+                        Assert.That((string?)actual[0]?["error"], Is.EqualTo(firstError), notification);
+                        Assert.That(actual[1]!.Type, Is.EqualTo(JTokenType.Null), notification);
+                    }
+                    else
+                    {
+                        JToken? firstResult = actual[0]?["result"];
+                        for (int depth = 0; depth < muxDepth; depth++)
+                            firstResult = firstResult?[depth == muxDepth - 1 ? childTracer! : "muxTracer"];
+                        Assert.That((int?)firstResult?["index"], Is.Zero, notification);
+                        Assert.That((string?)actual[1]?["error"], Does.Contain("chain failure"), notification);
+                    }
+                    Assert.That(actual[2]!.Type, Is.EqualTo(JTokenType.Null), notification);
+                }
+            }
+            else
+            {
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(JToken.DeepEquals(actual, expected), Is.True, notification);
+                    if (tracer is null && limit > 0)
+                        foreach (JToken transaction in actual)
+                            Assert.That((JArray)transaction["result"]!["structLogs"]!, Has.Count.EqualTo(capBufferedTrace ? 1 : limit));
+                }
+            }
+        }
+        finally
+        {
+            response.Subscription.Abort();
         }
     }
 

@@ -2,12 +2,15 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Autofac;
+using System;
 using System.Buffers;
 using System.IO;
 using System.IO.Pipelines;
 using Nethermind.Core;
 using Nethermind.Core.Test.Modules;
 using Nethermind.JsonRpc.Modules;
+using Nethermind.JsonRpc.Modules.DebugModule;
+using NSubstitute;
 using Nethermind.Serialization.Json;
 using System.Reflection;
 using System.Text;
@@ -20,6 +23,29 @@ namespace Nethermind.JsonRpc.Test;
 
 public static class RpcTest
 {
+    internal static T WithContext<T>(JsonRpcContext context, Func<T> invoke)
+    {
+        JsonRpcContext? previous = JsonRpcContext.Current;
+        JsonRpcContext.Current = context;
+        try
+        {
+            Assert.That(JsonRpcContext.Current, Is.SameAs(context));
+            return invoke();
+        }
+        finally
+        {
+            JsonRpcContext.Current = previous;
+        }
+    }
+
+    internal static void ConfigureTraceChainRental(TraceChainSubscription subscription, IDebugRpcModule module)
+    {
+        IRpcModuleFactory<IDebugRpcModule> factory = Substitute.For<IRpcModuleFactory<IDebugRpcModule>>();
+        factory.Create().Returns(Substitute.For<IDebugRpcModule>(), module);
+        BoundedModulePool<IDebugRpcModule> pool = new(factory, 1, 10_000);
+        subscription.ConfigureRental(pool, rented => pool.ReturnModule((IDebugRpcModule)rented));
+    }
+
     public static void AssertSuccess(JsonRpcResponse response)
     {
         Assert.That(response, Is.InstanceOf<IResultWrapper>(), GetFailureMessage(response));

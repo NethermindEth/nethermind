@@ -27,6 +27,7 @@ using Nethermind.Blockchain.Tracing.GethStyle;
 using NUnit.Framework;
 using Nethermind.Specs;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Core.Test.Threading;
 using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
@@ -2886,6 +2887,68 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
         });
 
         Assert.That(() => tracer.BuildResult(), Throws.TypeOf<ScriptInterruptedException>());
+    }
+
+    [Test]
+    public void Shared_deadline_interrupts_an_executing_js_callback([Values] bool cloneOptions)
+    {
+        ManualTimeProvider clock = new();
+        using GethTraceDeadline deadline = new(clock: clock);
+        IWorldState state = Substitute.For<IWorldState>();
+        state.GetNonce(Arg.Any<Address>()).Returns(_ =>
+        {
+            deadline.Start(TimeSpan.Zero);
+            Assert.That(deadline.Expired, Is.False);
+            clock.AdvanceAndFireDueTimers(TimeSpan.Zero);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(deadline.Expired, Is.True);
+                Assert.That(deadline.Token.IsCancellationRequested, Is.True);
+            }
+            return 0UL;
+        });
+        GethTraceDeadlineScope cancellation = new();
+        GethTraceOptions options = new()
+        {
+            DeadlineScope = cancellation,
+            Tracer = "{fault:function(){},result:function(ctx,db){db.getNonce('0x0000000000000000000000000000000000000001');for(var i=0;i<100000;i++){}return {};}}"
+        };
+        if (cloneOptions) options = options with { DisableStack = true };
+        cancellation.Current = deadline;
+        using Engine engine = new(Cancun.Instance);
+        using GethLikeJavaScriptTxTracer tracer = new(engine, new Db(state), new Context(), options);
+        Assert.That(() => tracer.BuildResult(), Throws.TypeOf<GethTraceDeadlineException>().With.Message.EqualTo("execution timeout"));
+        Assert.That(deadline.Expired, Is.True);
+    }
+
+    [Test]
+    public void Already_cancelled_execution_does_not_construct_js_tracer()
+    {
+        using CancellationTokenSource external = new();
+        external.Cancel();
+        using Engine engine = new(Cancun.Instance);
+        OperationCanceledException failure = Assert.Throws<OperationCanceledException>(() => new GethLikeJavaScriptTxTracer(
+            engine, new Db(Substitute.For<IWorldState>()), new Context(), new GethTraceOptions
+            {
+                ExecutionCancellationToken = external.Token,
+                Tracer = "(()=>{throw Error('must not execute');})()"
+            }))!;
+        Assert.That(failure.CancellationToken, Is.EqualTo(external.Token));
+    }
+
+    [TestCase("{fault:function(){}}")]
+    [TestCase("{fault:function(){},result:function(){return {};},setup:function(){throw Error('setup failed');}}")]
+    public void Failed_js_construction_releases_external_cancellation_registration(string script)
+    {
+        using CancellationTokenSource external = new();
+        using Engine engine = new(Cancun.Instance);
+        Assert.That(() => new GethLikeJavaScriptTxTracer(engine, new Db(Substitute.For<IWorldState>()), new Context(), new GethTraceOptions
+        {
+            ExecutionCancellationToken = external.Token,
+            Tracer = script
+        }), script == "{fault:function(){}}" ? Throws.TypeOf<InvalidDataException>().With.Message.EqualTo("trace object must expose a function result()") : Throws.InstanceOf<Exception>());
+        external.Cancel();
+        Assert.That(() => engine.CreateTracer("{fault:function(){},result:function(){return {};}}"), Throws.Nothing);
     }
 
     [Test]

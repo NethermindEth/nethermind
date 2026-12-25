@@ -15,6 +15,7 @@ using Nethermind.Facade;
 using Nethermind.Int256;
 using Nethermind.State.OverridableEnv;
 using Nethermind.Evm.TransactionProcessing;
+using Nethermind.JsonRpc.Modules.Subscribe;
 
 namespace Nethermind.JsonRpc.Modules.DebugModule;
 
@@ -55,6 +56,7 @@ public class DebugModuleFactory(
             .AddModule(validationBlockProcessingModules)
             .AddModule(new TransactionTraceModule(validationBlockProcessingModules))
             .AddScoped<GethStyleTracer.TraceCallRequestState>()
+            .AddScoped<TraceChainBlockExecutor>()
             .AddScoped<IBlobBaseFeeOverrideProvider, TraceCallBlobBaseFeeOverrideProvider>()
             .AddDecorator<ITransactionProcessor.IBlobBaseFeeCalculator, BlobBaseFeeOverrideCalculatorDecorator>()
             .AddDecorator<IBlockhashProvider, BlockNumberOverrideBlockhashProvider>()
@@ -97,6 +99,12 @@ public class DebugModuleFactory(
         debugRpcModuleLifetime.Disposer.AddInstanceForAsyncDisposal(tracerLifecycle);
         rootLifetimeScope.Disposer.AddInstanceForAsyncDisposal(debugRpcModuleLifetime);
 
-        return debugRpcModuleLifetime.Resolve<IDebugRpcModule>();
+        IDebugRpcModule module = debugRpcModuleLifetime.Resolve<IDebugRpcModule>();
+        if (module is DebugRpcModule debugModule)
+        {
+            debugModule.TraceChainSubscriptions = rootLifetimeScope.ResolveOptional<ISubscriptionManager>() as SubscriptionManager;
+            debugModule.TraceChainReplay = tracerLifecycle.Resolve<TraceChainBlockExecutor>().Trace;
+        }
+        return module;
     }
 }

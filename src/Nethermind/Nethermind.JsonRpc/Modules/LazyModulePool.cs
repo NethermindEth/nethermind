@@ -7,9 +7,17 @@ using System.Threading.Tasks;
 
 namespace Nethermind.JsonRpc.Modules;
 
-public class LazyModulePool<T>(Lazy<IRpcModulePool<T>> lazyBasePool) : IRpcModulePool<T> where T : IRpcModule
+public class LazyModulePool<T>(Lazy<IRpcModulePool<T>> lazyBasePool) : IRpcModulePool<T>, IExclusiveRpcModulePool where T : IRpcModule
 {
     private IRpcModulePool<T> BasePool => lazyBasePool.Value;
+
+    internal bool SupportsExclusiveRental { get; init; }
+    bool IExclusiveRpcModulePool.SupportsExclusiveRental => SupportsExclusiveRental;
+
+    ValueTask<IRpcModule> IExclusiveRpcModulePool.RentExclusive(CancellationToken cancellationToken) =>
+        SupportsExclusiveRental && BasePool is IExclusiveRpcModulePool { SupportsExclusiveRental: true } pool
+            ? pool.RentExclusive(cancellationToken)
+            : throw new NotSupportedException("This module pool does not support cancellable exclusive rentals.");
 
     public Task<T> GetModule(bool canBeShared) => BasePool.GetModule(canBeShared);
 

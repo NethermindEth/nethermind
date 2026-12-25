@@ -19,6 +19,9 @@ internal sealed class SocketSendLock(long maxUnsentBytes = 0, int sendTimeout = 
     private const long MaxSendExtensionMilliseconds = 5 * 60 * 1000;
 
     private readonly SemaphoreSlim _semaphore = new(1, 1);
+    private readonly object _lifetimeGate = new();
+    private int _users;
+    private bool _disposed;
     private bool _faulted;
     private Exception? _failure;
     private CountingStreamPipeWriter? _writer;
@@ -30,11 +33,26 @@ internal sealed class SocketSendLock(long maxUnsentBytes = 0, int sendTimeout = 
 
     internal async ValueTask WaitAsync(CancellationToken cancellationToken)
     {
-        await _semaphore.WaitAsync(cancellationToken);
-        if (_faulted)
+        lock (_lifetimeGate)
         {
-            _semaphore.Release();
-            throw new IOException("The connection contains an incomplete JSON-RPC message.", _failure);
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            _users++;
+        }
+
+        bool acquired = false;
+        try
+        {
+            await _semaphore.WaitAsync(cancellationToken);
+            acquired = true;
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed), this);
+            if (_faulted)
+                throw new IOException("The connection contains an incomplete JSON-RPC message.", _failure);
+        }
+        catch
+        {
+            if (acquired) _semaphore.Release();
+            ReleaseUser();
+            throw;
         }
     }
 
@@ -46,7 +64,19 @@ internal sealed class SocketSendLock(long maxUnsentBytes = 0, int sendTimeout = 
         _faulted = true;
     }
 
-    internal void Release() => _semaphore.Release();
+    internal void Release()
+    {
+        _semaphore.Release();
+        ReleaseUser();
+    }
+
+    private void ReleaseUser()
+    {
+        lock (_lifetimeGate)
+        {
+            if (--_users == 0 && _disposed) DisposeResources();
+        }
+    }
 
     /// <summary>Faults the connection when <paramref name="writer"/> holds more unsent bytes than allowed. The caller must hold the send lock.</summary>
     internal void EnsureWithinUnsentLimit(CountingStreamPipeWriter writer)
@@ -131,17 +161,22 @@ internal sealed class SocketSendLock(long maxUnsentBytes = 0, int sendTimeout = 
     }
 
     /// <inheritdoc/>
-    /// <remarks>Completes the response writer without writing its unflushed data, unless a send still holds the lock.</remarks>
+    /// <remarks>Rejects new sends and completes the response writer without flushing after active and queued sends exit.</remarks>
     public void Dispose()
     {
-        if (_semaphore.Wait(0))
+        lock (_lifetimeGate)
         {
-            _writer?.Complete(new ObjectDisposedException(nameof(SocketSendLock)));
-            _writer = null;
-            _bodyWriter = null;
-            _semaphore.Release();
+            if (_disposed) return;
+            _disposed = true;
+            if (_users == 0) DisposeResources();
         }
+    }
 
+    private void DisposeResources()
+    {
+        _writer?.Complete(new ObjectDisposedException(nameof(SocketSendLock)));
+        _writer = null;
+        _bodyWriter = null;
         _semaphore.Dispose();
     }
 }

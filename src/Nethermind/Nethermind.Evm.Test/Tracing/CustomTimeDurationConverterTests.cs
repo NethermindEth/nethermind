@@ -9,6 +9,7 @@ using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using Nethermind.Blockchain.Tracing.GethStyle;
+using Nethermind.Serialization.Json;
 using NUnit.Framework;
 
 namespace Nethermind.Evm.Test.Tracing;
@@ -214,6 +215,22 @@ public class CustomTimeDurationConverterTests
             Assert.That(parsed.Value, Is.Null);
             Assert.That(parsed.Error, Is.EqualTo(expected));
             Assert.That(parsed.RawText, Is.EqualTo(text));
+        }
+    }
+
+    [Test]
+    public void Trace_options_defer_duration_validation_and_preserve_record_clones([Values] bool withoutMetadata)
+    {
+        Utf8JsonReader reader = new("{\"timeout\":\"bad\",\"tracer\":\"callTracer\"}"u8);
+        reader.Read();
+        GethTraceOptions options = new GethTraceOptionsConverter().Read(ref reader, typeof(GethTraceOptions),
+            withoutMetadata ? new JsonSerializerOptions(EthereumJsonSerializer.JsonOptions) { TypeInfoResolver = null } : EthereumJsonSerializer.JsonOptions);
+        GethTraceOptions clone = options with { DisableStack = true };
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(clone.Tracer, Is.EqualTo("callTracer"));
+            Assert.That(() => clone.ResolveTimeout(), Throws.TypeOf<TraceDurationFormatException>().With.Message.EqualTo("time: invalid duration \"bad\""));
+            Assert.That((clone with { Timeout = TimeSpan.FromSeconds(1) }).ResolveTimeout(), Is.EqualTo(TimeSpan.FromSeconds(1)));
         }
     }
 

@@ -31,6 +31,9 @@ public record GethTraceOptions
 
     internal bool CaptureJavaScriptErrors { get; init; }
 
+    /// <summary>Collects only completed transactions; chain replay retains cleanup ownership after failures.</summary>
+    internal bool CollectCompletedTransactions { get; init; }
+
     internal bool EnforceExecutionDeadline { get; init; }
 
     internal bool RefuseInlineTracer { get; init; }
