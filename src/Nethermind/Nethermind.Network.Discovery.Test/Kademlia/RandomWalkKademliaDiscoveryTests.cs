@@ -240,7 +240,8 @@ public class RandomWalkKademliaDiscoveryTests
         CapturingLogger logger = new(releaseCancellation.Set);
         ILoggerFactory loggerFactory = Substitute.For<ILoggerFactory>();
         loggerFactory.CreateLogger(Arg.Any<string>()).Returns(logger);
-        using IContainer container = CreateContainer(new TestKademlia { Lookup = LookupNodes }, new RoutingTableStub(), loggerFactory: loggerFactory);
+        RoutingTableStub routingTable = new();
+        using IContainer container = CreateContainer(new TestKademlia { Lookup = LookupNodes }, routingTable, loggerFactory: loggerFactory);
         IKademliaDiscovery<int, int> discovery = container.Resolve<IKademliaDiscovery<int, int>>();
         using CancellationTokenSource caller = CancellationTokenSource.CreateLinkedTokenSource(token);
         IAsyncEnumerator<int> nodes = discovery.DiscoverNodes(1, 1, caller.Token).GetAsyncEnumerator(caller.Token);
@@ -258,6 +259,7 @@ public class RandomWalkKademliaDiscoveryTests
         Task cancel = Task.Run(() => caller.Cancel(), CancellationToken.None);
         await cancelling.Task.WaitAsync(token);
         Task disposed = Task.Run(() => nodes.DisposeAsync().AsTask(), CancellationToken.None);
+        await routingTable.Unsubscribed.Task.WaitAsync(token);
         releaseCancellation.Set();
         await disposed;
         await cancel;
@@ -445,9 +447,21 @@ public class RandomWalkKademliaDiscoveryTests
             return Occupancy;
         }
 
-        public void RaiseNodeAdded(int node) => OnNodeAdded?.Invoke(this, node);
+        private EventHandler<int>? _nodeAdded;
 
-        public event EventHandler<int>? OnNodeAdded;
+        public TaskCompletionSource Unsubscribed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void RaiseNodeAdded(int node) => _nodeAdded?.Invoke(this, node);
+
+        public event EventHandler<int>? OnNodeAdded
+        {
+            add => _nodeAdded += value;
+            remove
+            {
+                _nodeAdded -= value;
+                Unsubscribed.TrySetResult();
+            }
+        }
 
         public event EventHandler<int>? OnNodeRemoved
         {
