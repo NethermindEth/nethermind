@@ -167,7 +167,7 @@ public class FrameTxRecentRootAdmissionTests
                 worldState.CreateAccount(Sender, SenderBalance);
                 if (senderCode is not null) worldState.InsertCode(Sender, senderCode, spec);
                 worldState.CreateAccount(Factory, UInt256.Zero);
-                worldState.InsertCode(Factory, Bytes.FromHexString("0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe03601600081602082378035828234f58015156039578182fd5b8082525050506014600cf3"), spec);
+                worldState.InsertCode(Factory, Eip8141Constants.Eip7997FactoryCode, spec);
                 worldState.CreateAccount(Deployed, SenderBalance);
                 worldState.CreateAccountIfNotExists(Eip8141Constants.ExpiryVerifierAddress, UInt256.Zero);
                 worldState.InsertCode(Eip8141Constants.ExpiryVerifierAddress, Eip8141Constants.ExpiryVerifierCode, spec);

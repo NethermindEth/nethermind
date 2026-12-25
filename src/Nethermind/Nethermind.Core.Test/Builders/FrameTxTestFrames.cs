@@ -152,7 +152,7 @@ public static class FrameTxTestFrames
     public static TxFrame Pay(Address? target, ulong gasLimit = 1_000) =>
         new(FrameMode.Verify, FrameFlags.ApprovePayment, target, gasLimit, UInt256.Zero, default);
 
-    public static readonly Address Eip7997Factory = new("0x4e59b44847b379578588920cA78FbF26c0B4956C");
+    public static readonly Address Eip7997Factory = Eip8141Constants.Eip7997FactoryAddress;
 
     public static readonly byte[] DeployData = new byte[Hash256.Size + 1];
 
