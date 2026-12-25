@@ -518,7 +518,7 @@ public partial class BlockTree
             throw new InvalidConfigurationException(
                 $"The chain level of block {number}, whose state is the saved one, is missing from the '{DbNames.BlockInfos}' database and cannot be rebuilt from the stored headers, " +
                 "so the node cannot continue from the saved state. This follows a power loss or another unclean shutdown. " +
-                $"To recover, stop the node, delete those of the directories '{DbNames.Flat}', '{DbNames.FlatHistory}', 'flatTrieNodeLog', 'persistedSnapshot' and '{DbNames.State}' that exist in its database directory, and start it again. " +
+                $"To recover, stop the node, delete those of the directories '{DbNames.Flat}', '{DbNames.FlatHistory}', 'flatTrieNodeLog' and 'persistedSnapshot' that exist in its database directory, move the directory '{DbNames.State}' out of it if there is one, and start it again. " +
                 "It keeps its blocks and downloads the state again; any flat state history is lost.",
                 ExitCodes.DbCorruption);
         }
