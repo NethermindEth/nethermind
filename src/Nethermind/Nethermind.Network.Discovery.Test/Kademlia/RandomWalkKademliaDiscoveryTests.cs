@@ -258,7 +258,7 @@ public class RandomWalkKademliaDiscoveryTests
         });
         Task cancel = Task.Run(() => caller.Cancel(), CancellationToken.None);
         await cancelling.Task.WaitAsync(token);
-        ValueTask disposed = nodes.DisposeAsync();
+        Task disposed = Task.Run(() => nodes.DisposeAsync().AsTask(), CancellationToken.None);
         releaseCancellation.Set();
         await disposed;
         await cancel;
