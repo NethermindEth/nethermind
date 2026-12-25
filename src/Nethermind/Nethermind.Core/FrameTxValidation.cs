@@ -508,14 +508,9 @@ public static class FrameTxValidation
     {
         int next = ApprovalSearchStart(frames);
         int deployIndex = ProtocolVerifierFrameCount(frames);
-        if (next > deployIndex && !CreatesSender(frames[deployIndex], sender))
-        {
-            return null;
-        }
-
         if (next < frames.Length && IsSelfVerifyFrame(frames[next], sender))
         {
-            return next + 1;
+            return next == deployIndex || CreatesSender(frames[deployIndex], sender) ? next + 1 : null;
         }
 
         if (next == deployIndex
