@@ -67,7 +67,7 @@ public class BlockStore : IBlockStore, IClearableCache
     {
         if (_pending?.Contains(blockHash) == true) return true;
 
-        return _blocks.Contains(blockNumber, blockHash) || _blockDb.KeyExists(blockHash.Bytes);
+        return _blocks.Contains(blockNumber, blockHash);
     }
 
     public void Insert(Block block, WriteFlags writeFlags = WriteFlags.None)
@@ -147,7 +147,6 @@ public class BlockStore : IBlockStore, IClearableCache
     {
         _blockCache.Delete(in blockHash.ValueHash256);
         _blocks.Delete(blockNumber, blockHash);
-        _blockDb.Remove(blockHash.Bytes);
     }
 
     /// <summary>Drops every stored block in <c>[fromInclusive, toExclusive)</c> in one operation, whatever their
@@ -208,7 +207,7 @@ public class BlockStore : IBlockStore, IClearableCache
     private Block? GetStored(ulong blockNumber, Hash256 blockHash, RlpBehaviors rlpBehaviors)
     {
         using MemoryManager<byte>? rlp = _blocks.Get(blockNumber, blockHash);
-        if (rlp is null) return _blockDb.Get(blockHash, _blockDecoder, cache: (AssociativeCache<ValueHash256, Block>?)null, rlpBehaviors: rlpBehaviors, shouldCache: false);
+        if (rlp is null) return null;
 
         RlpReader reader = new(rlp.GetSpan());
         return _blockDecoder.Decode(ref reader, rlpBehaviors | RlpBehaviors.AllowExtraBytes | RlpBehaviors.TrustedInput);
@@ -223,7 +222,7 @@ public class BlockStore : IBlockStore, IClearableCache
         }
 
         using MemoryManager<byte>? rlp = _blocks.Get(blockNumber, blockHash);
-        return rlp is null ? _blockDb.Get(blockHash) : rlp.GetSpan().ToArray();
+        return rlp?.GetSpan().ToArray();
     }
 
     /// <inheritdoc/>
@@ -246,8 +245,7 @@ public class BlockStore : IBlockStore, IClearableCache
         foreach ((int index, ReadOnlyMemory<byte> rlp) in found.AsSpan()) rlps[index] = rlp;
         for (int i = 0; i < rlps.Length; i++)
         {
-            if (rlps[i] is null && _blockDb.Get(blocks[i].Hash.Bytes) is { Length: > 0 } rlp) rlps[i] = destination.Add(rlp);
-            // The batch may have missed it.
+            // The batch may have missed it, or it is under the bare hash.
             if (rlps[i] is null) rlps[i] = AddStored(blocks[i], destination);
         }
     }
@@ -277,7 +275,7 @@ public class BlockStore : IBlockStore, IClearableCache
     }
 
     private MemoryManager<byte>? ReadStoredBlock(ulong blockNumber, Hash256 blockHash) =>
-        _blocks.Get(blockNumber, blockHash) ?? _blocks.GetUnderBareHash(blockHash);
+        _blocks.Get(blockNumber, blockHash);
 
     /// <inheritdoc/>
     /// <remarks>Skips the prefetch when the last block is already cached.</remarks>

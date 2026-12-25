@@ -8,7 +8,6 @@ using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Threading;
-using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
@@ -57,7 +56,6 @@ namespace Nethermind.Blockchain.Receipts
         private readonly IReceiptConfig _receiptConfig;
         private readonly IStateHistoryCaptureStatus? _historyCaptureStatus;
         private readonly ILogger _logger;
-        private readonly bool _legacyHashKey;
 
         private const int SweepDeleteSliceSize = 4096;
 
@@ -187,11 +185,6 @@ namespace Nethermind.Blockchain.Receipts
             _logger = (logManager ?? LimboLogs.Instance).GetClassLogger<PersistentReceiptStorage>();
 
             _migratedBlockNumber = Get(MigrationBlockNumberKey, ulong.MaxValue);
-
-            // Ordered, so not tailing: history pruning leaves range tombstones in this column, which a tailing iterator
-            // ignores while they are in memory or L0 and fails on once compaction moves them deeper.
-            byte[]? firstKey = _receiptsDb.GetAllKeys(ordered: true).FirstOrDefault();
-            _legacyHashKey = firstKey?.Length == Hash256.Size;
 
             _blockTree.BlockAddedToMain += BlockTreeOnBlockAddedToMain;
 
@@ -620,7 +613,7 @@ namespace Nethermind.Blockchain.Receipts
                 return pending.Receipts;
             }
 
-            ReadOnlySpan<byte> receiptsData = GetReceiptData(block.Number, blockHash, out nint handle);
+            ReadOnlySpan<byte> receiptsData = _receipts.GetPinned(block.Number, blockHash, out nint handle);
 
             try
             {
@@ -681,7 +674,7 @@ namespace Nethermind.Blockchain.Receipts
             // A repeat lookup in one block, e.g. a backfill of all its transactions, is cheaper from the receipts cache Get fills.
             if (_defaultReceiptsRecovery is null || !_singleReceiptBlocks.Set(blockHash)) return false;
 
-            ReadOnlySpan<byte> receiptsData = GetReceiptData(header.Number, blockHash, out nint handle);
+            ReadOnlySpan<byte> receiptsData = _receipts.GetPinned(header.Number, blockHash, out nint handle);
             try
             {
                 RlpReader reader = new(receiptsData);
@@ -779,7 +772,7 @@ namespace Nethermind.Blockchain.Receipts
                 return IndexOf(pending.Receipts, pending.Receipts.Length, txHash);
             }
 
-            ReadOnlySpan<byte> receiptsData = GetReceiptData(blockNumber, blockHash, out nint handle);
+            ReadOnlySpan<byte> receiptsData = _receipts.GetPinned(blockNumber, blockHash, out nint handle);
             try
             {
                 if (receiptsData.IsEmpty) return -1;
@@ -830,37 +823,11 @@ namespace Nethermind.Blockchain.Receipts
         /// <remarks>Reads the database only: receipts in the historical store are not migrated.</remarks>
         TxReceipt?[] IReceiptMigrationStore.GetForMigration(ulong blockNumber, Hash256 blockHash)
         {
-            using MemoryManager<byte>? receiptsMemory = GetDatabaseReceiptData(blockNumber, blockHash);
+            using MemoryManager<byte>? receiptsMemory = _receipts.GetFromDatabase(blockNumber, blockHash);
             if (receiptsMemory is null) return [];
 
             ReadOnlySpan<byte> receiptsData = receiptsMemory.GetSpan();
             return _storageDecoder.DecodeAllowingMissing(in receiptsData, RlpBehaviors.TrustedInput);
-        }
-
-        private MemoryManager<byte>? GetDatabaseReceiptData(ulong blockNumber, Hash256 blockHash)
-        {
-            if (_legacyHashKey) return _receipts.GetUnderBareHash(blockHash) ?? _receipts.GetFromDatabase(blockNumber, blockHash);
-
-            return _receipts.GetFromDatabase(blockNumber, blockHash) ?? _receipts.GetUnderBareHash(blockHash);
-        }
-
-        private ReadOnlySpan<byte> GetReceiptData(ulong blockNumber, Hash256 blockHash, out nint handle)
-        {
-            ReadOnlySpan<byte> receiptsData;
-            if (_legacyHashKey)
-            {
-                receiptsData = ReadPinned(_receiptsDb, blockHash.Bytes, out handle);
-                if (!receiptsData.IsEmpty) return receiptsData;
-
-                ReleasePinned(_receiptsDb, handle);
-                return _receipts.GetPinned(blockNumber, blockHash, out handle);
-            }
-
-            receiptsData = _receipts.GetPinned(blockNumber, blockHash, out handle);
-            if (!receiptsData.IsEmpty) return receiptsData;
-
-            _receipts.ReleasePinned(handle);
-            return ReadPinned(_receiptsDb, blockHash.Bytes, out handle);
         }
 
         private static ReadOnlySpan<byte> ReadPinned(IDb db, scoped ReadOnlySpan<byte> key, out nint handle)
@@ -874,27 +841,6 @@ namespace Nethermind.Blockchain.Receipts
         private static void ReleasePinned(IDb db, nint handle)
         {
             if (handle != 0) ((IReadOnlyNativeKeyValueStore)db).DangerousReleaseHandle(handle);
-        }
-
-        /// <param name="owner">The database to release the data to, or <see langword="null"/> when it needs no release.</param>
-        private Span<byte> GetOwnedReceiptData(ulong blockNumber, Hash256 blockHash, out IDb? owner)
-        {
-            Span<byte> receiptsData;
-            if (_legacyHashKey)
-            {
-                receiptsData = _receiptsDb.GetSpan(blockHash.Bytes);
-                owner = _receiptsDb;
-                if (!receiptsData.IsEmpty) return receiptsData;
-
-                _receiptsDb.DangerousReleaseMemory(receiptsData);
-                return _receipts.GetSpan(blockNumber, blockHash, out owner);
-            }
-
-            receiptsData = _receipts.GetSpan(blockNumber, blockHash, out owner);
-            if (!receiptsData.IsEmpty) return receiptsData;
-
-            owner = _receiptsDb;
-            return _receiptsDb.GetSpan(blockHash.Bytes);
         }
 
         private static void GetBlockNumPrefixedKey(ulong blockNumber, Hash256 blockHash, Span<byte> output)
@@ -921,7 +867,7 @@ namespace Nethermind.Blockchain.Receipts
         /// </remarks>
         public void Prefetch(ReadOnlySpan<(ulong Number, ValueHash256 Hash)> blocks, bool prefetchBodies)
         {
-            if (!_legacyHashKey) KeyValueStoreExtensions.PrefetchBlockNumPrefixed(_receiptsDb, blocks);
+            KeyValueStoreExtensions.PrefetchBlockNumPrefixed(_receiptsDb, blocks);
             if (prefetchBodies) _blockStore.Prefetch(blocks);
         }
 
@@ -932,7 +878,7 @@ namespace Nethermind.Blockchain.Receipts
             if (!_storageDecoder.CanEncodeNetworkReceipts) return false;
 
             Hash256 blockHash = header.Hash!;
-            ReadOnlySpan<byte> receiptsData = GetReceiptData(header.Number, blockHash, out nint handle);
+            ReadOnlySpan<byte> receiptsData = _receipts.GetPinned(header.Number, blockHash, out nint handle);
             try
             {
                 // Pending and non-compact receipts are left to the decoders before the block is read.
@@ -960,7 +906,7 @@ namespace Nethermind.Blockchain.Receipts
 
             if (_receiptsCache.TryGet(blockHash, out TxReceipt[]? cached)) return cached ?? [];
 
-            ReadOnlySpan<byte> receiptsData = GetReceiptData(header.Number, blockHash, out nint handle);
+            ReadOnlySpan<byte> receiptsData = _receipts.GetPinned(header.Number, blockHash, out nint handle);
             try
             {
                 if (receiptsData.IsNullOrEmpty() || ReceiptArrayStorageDecoder.IsCompactEncoding(receiptsData)) return [];
@@ -1009,7 +955,7 @@ namespace Nethermind.Blockchain.Receipts
                 return false;
             }
 
-            Span<byte> receiptsData = GetOwnedReceiptData(blockNumber, blockHash, out IDb? receiptsDataOwner);
+            Span<byte> receiptsData = _receipts.GetSpan(blockNumber, blockHash, out IDb? receiptsDataOwner);
             try
             {
                 IReceiptRefDecoder refDecoder = _storageDecoder.GetRefDecoder(receiptsData);
@@ -1749,9 +1695,7 @@ namespace Nethermind.Blockchain.Receipts
             if (_receiptsCache.Contains(blockHash)) return true;
             if (_pendingReceipts?.Contains(blockHash) == true) return true;
 
-            return _legacyHashKey
-                ? _receiptsDb.KeyExists(blockHash) || _receipts.Contains(blockNumber, blockHash)
-                : _receipts.Contains(blockNumber, blockHash) || _receiptsDb.KeyExists(blockHash);
+            return _receipts.Contains(blockNumber, blockHash);
         }
 
         public void Flush()

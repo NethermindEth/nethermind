@@ -39,8 +39,10 @@ namespace Nethermind.Blockchain.Historical;
 /// not found, stays as it is.
 /// </para>
 /// </remarks>
+/// <param name="bareHashFallback">Whether to also read and delete values that old versions stored under the bare block hash.</param>
 public sealed class TieredBlockDataStore(
     IDb db,
+    bool bareHashFallback,
     IHistoricalBlobStore historical,
     IHistoricalValueConverter converter,
     ISyncPivotStore syncPivotStore,
@@ -68,24 +70,31 @@ public sealed class TieredBlockDataStore(
         MemoryManager<byte>? value = historical.Get(blockNumber, blockHash);
         if (value is not null) return value;
 
-        value = GetFromDatabase(blockNumber, blockHash);
+        value = GetUnderBlockKey(blockNumber, blockHash);
         if (value is not null) return value;
 
-        return historical.Get(blockNumber, blockHash);
+        value = historical.Get(blockNumber, blockHash);
+        if (value is not null || !bareHashFallback) return value;
+
+        return ReadMemory(blockHash.Bytes);
     }
 
     /// <summary>The value the database holds, in memory that the caller disposes; a value in the historical store reads as missing.</summary>
-    [SkipLocalsInit]
     public MemoryManager<byte>? GetFromDatabase(ulong blockNumber, in ValueHash256 blockHash)
+    {
+        MemoryManager<byte>? value = GetUnderBlockKey(blockNumber, blockHash);
+        if (value is not null || !bareHashFallback) return value;
+
+        return ReadMemory(blockHash.Bytes);
+    }
+
+    [SkipLocalsInit]
+    private MemoryManager<byte>? GetUnderBlockKey(ulong blockNumber, in ValueHash256 blockHash)
     {
         Span<byte> key = stackalloc byte[KeyLength];
         KeyValueStoreExtensions.GetBlockNumPrefixedKey(blockNumber, blockHash, key);
         return ReadMemory(key);
     }
-
-    /// <summary>The value an old version stored under the bare block hash, in memory that the caller disposes.</summary>
-    /// <remarks>Pins the value in the database when it can, until the memory is disposed.</remarks>
-    public MemoryManager<byte>? GetUnderBareHash(in ValueHash256 blockHash) => ReadMemory(blockHash.Bytes);
 
     private MemoryManager<byte>? ReadMemory(ReadOnlySpan<byte> key)
     {
@@ -118,14 +127,23 @@ public sealed class TieredBlockDataStore(
 
         Span<byte> key = stackalloc byte[KeyLength];
         KeyValueStoreExtensions.GetBlockNumPrefixedKey(blockNumber, blockHash, key);
-        if (db is not IReadOnlyNativeKeyValueStore native) return db.Get(key) ?? CopyHistorical(blockNumber, blockHash);
-
-        value = native.GetNativeSlice(key, out handle);
+        value = ReadPinned(key, out handle);
         if (!value.IsEmpty) return value;
 
         ReleasePinned(handle);
         handle = 0;
-        return CopyHistorical(blockNumber, blockHash);
+        value = CopyHistorical(blockNumber, blockHash);
+        if (!value.IsEmpty || !bareHashFallback) return value;
+
+        return ReadPinned(blockHash.Bytes, out handle);
+    }
+
+    private ReadOnlySpan<byte> ReadPinned(scoped ReadOnlySpan<byte> key, out nint handle)
+    {
+        if (db is IReadOnlyNativeKeyValueStore native) return native.GetNativeSlice(key, out handle);
+
+        handle = 0;
+        return db.Get(key);
     }
 
     public void ReleasePinned(nint handle)
@@ -152,7 +170,11 @@ public sealed class TieredBlockDataStore(
         }
 
         db.DangerousReleaseMemory(value);
-        return CopyHistorical(blockNumber, blockHash);
+        value = CopyHistorical(blockNumber, blockHash);
+        if (!value.IsEmpty || !bareHashFallback) return value;
+
+        owner = db;
+        return db.GetSpan(blockHash.Bytes);
     }
 
     private byte[]? CopyHistorical(ulong blockNumber, in ValueHash256 blockHash)
@@ -191,7 +213,10 @@ public sealed class TieredBlockDataStore(
         return GetMany<T, TDecoder>(keys, values, decoder);
     }
 
-    /// <remarks>Each run of values between two in the historical store is read from the database in one batch.</remarks>
+    /// <remarks>
+    /// Each run of values between two in the historical store is read from the database in one batch. Values under the
+    /// bare block hash read as missing, so the caller reads those with <see cref="Get"/>.
+    /// </remarks>
     private int GetMany<T, TDecoder>(ReadOnlySpan<byte> keys, Span<T> values, TDecoder decoder)
         where TDecoder : IValueDecoder<T>
     {
@@ -231,7 +256,8 @@ public sealed class TieredBlockDataStore(
     public void Prefetch(ReadOnlySpan<(ulong Number, ValueHash256 Hash)> blocks) => KeyValueStoreExtensions.PrefetchBlockNumPrefixed(db, blocks);
 
     public bool Contains(ulong blockNumber, in ValueHash256 blockHash) =>
-        historical.Contains(blockNumber, blockHash) || ContainsInDatabase(blockNumber, blockHash) || historical.Contains(blockNumber, blockHash);
+        historical.Contains(blockNumber, blockHash) || ContainsInDatabase(blockNumber, blockHash) || historical.Contains(blockNumber, blockHash)
+        || (bareHashFallback && db.KeyExists(blockHash.Bytes));
 
     [SkipLocalsInit]
     private bool ContainsInDatabase(ulong blockNumber, in ValueHash256 blockHash)
@@ -285,6 +311,7 @@ public sealed class TieredBlockDataStore(
         Span<byte> key = stackalloc byte[KeyLength];
         KeyValueStoreExtensions.GetBlockNumPrefixedKey(blockNumber, blockHash, key);
         db.Remove(key);
+        if (bareHashFallback) db.Remove(blockHash.Bytes);
         historical.Delete(blockNumber, blockHash);
     }
 
@@ -323,7 +350,7 @@ public sealed class TieredBlockDataStore(
 
     /// <summary>A store over <paramref name="database"/> that reads the historical store of this one and never writes to it.</summary>
     public TieredBlockDataStore WithReadOnlyHistoryOver(IDb database) =>
-        new(database, new ReadOnlyHistoricalBlobStore(historical), converter, syncPivotStore, chainLevels, historyCutoff, logManager);
+        new(database, bareHashFallback, new ReadOnlyHistoricalBlobStore(historical), converter, syncPivotStore, chainLevels, historyCutoff, logManager);
 
     /// <summary>Starts moving to the historical store, and again on each sync pivot change.</summary>
     public void StartMoving()
@@ -444,7 +471,7 @@ public sealed class TieredBlockDataStore(
 
         using IHistoricalBlobWriter writer = historical.BeginWrite(height);
         // Under the lock, not from the view, which still shows a value that was deleted since.
-        using MemoryManager<byte>? payload = GetFromDatabase(height, blockHash);
+        using MemoryManager<byte>? payload = GetUnderBlockKey(height, blockHash);
         if (payload is null) return false;
 
         length = payload.Memory.Length;

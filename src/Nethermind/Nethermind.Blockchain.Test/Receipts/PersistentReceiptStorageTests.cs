@@ -440,10 +440,9 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts, bool histori
     }
 
     [Test]
-    public void Prefetch_reads_the_receipts_and_bodies_of_the_blocks([Values] bool legacyHashKeys, [Values(null, true, false)] bool? prefetchBodies)
+    public void Prefetch_reads_the_receipts_and_bodies_of_the_blocks([Values(null, true, false)] bool? prefetchBodies)
     {
         using PrefetchingTestDb receiptsBlocksDb = new();
-        if (legacyHashKeys) receiptsBlocksDb.Set(Keccak.Zero, [1]);
         TestMemColumnsDb<ReceiptsColumns> receiptsDb = new();
         receiptsDb.SetColumnDb(ReceiptsColumns.Blocks, receiptsBlocksDb);
         using PrefetchingTestDb blocksDb = new();
@@ -464,7 +463,7 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts, bool histori
         bool expectsBodies = prefetchBodies ?? true;
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(receiptsBlocksDb.Prefetches, legacyHashKeys ? Is.Empty : Is.EqualTo(new[] { new[] { key } }));
+            Assert.That(receiptsBlocksDb.Prefetches, Is.EqualTo(new[] { new[] { key } }));
             Assert.That(blocksDb.Prefetches, expectsBodies ? Is.EqualTo(new[] { new[] { key } }) : Is.Empty);
         }
     }
@@ -1818,7 +1817,7 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts, bool histori
     }
 
     [Test]
-    public void Adds_should_attempt_hash_key_first_if_inserted_with_hashkey()
+    public void Reads_the_hash_key_after_the_block_number_prefixed_key()
     {
         (Block block, TxReceipt[] receipts) = PrepareBlock();
 
@@ -1833,7 +1832,7 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts, bool histori
         block.Hash!.Bytes.CopyTo(blockNumPrefixed[8..]);
 
         TestMemDb blocksDb = (TestMemDb)_receiptsDb.GetColumnDb(ReceiptsColumns.Blocks);
-        blocksDb.KeyWasRead(blockNumPrefixed.ToArray(), times: 0);
+        blocksDb.KeyWasRead(blockNumPrefixed.ToArray(), times: 1);
         blocksDb.KeyWasRead(block.Hash.BytesToArray(), times: 1);
     }
 

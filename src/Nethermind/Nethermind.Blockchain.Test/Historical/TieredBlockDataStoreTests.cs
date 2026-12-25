@@ -48,7 +48,7 @@ public class TieredBlockDataStoreTests
         _syncPivotStore.SyncPivot.Returns((Pivot, TestItem.KeccakA));
         _historyCutoff.CutoffBlockNumber.Returns((ulong?)null);
         _files = new FailingFlushStore(new HistoricalBlobStore(_directory.Path, HistoricalBlobCodec.None));
-        _store = new TieredBlockDataStore(_database, _files, HistoricalValueCopier.Instance, _syncPivotStore, _chainLevels, _historyCutoff, LimboLogs.Instance);
+        _store = new TieredBlockDataStore(_database, bareHashFallback: true, _files, HistoricalValueCopier.Instance, _syncPivotStore, _chainLevels, _historyCutoff, LimboLogs.Instance);
     }
 
     [TearDown]
@@ -59,6 +59,35 @@ public class TieredBlockDataStoreTests
         _directory.Dispose();
     }
 
+    [Test]
+    public void Reads_and_deletes_values_under_the_bare_hash_only_when_falling_back([Values] bool bareHashFallback)
+    {
+        TestMemDb db = new();
+        TieredBlockDataStore store = new(db, bareHashFallback, NullHistoricalBlobStore.Instance, HistoricalValueCopier.Instance, _syncPivotStore, _chainLevels, _historyCutoff, LimboLogs.Instance);
+        db.Set(Hashes[0].Bytes, [9]);
+        byte[] expected = bareHashFallback ? [9] : [];
+
+        using MemoryManager<byte>? value = store.Get(1, Hashes[0]);
+        using MemoryManager<byte>? databaseValue = store.GetFromDatabase(1, Hashes[0]);
+        byte[] pinned = store.GetPinned(1, Hashes[0], out nint handle).ToArray();
+        store.ReleasePinned(handle);
+        Span<byte> span = store.GetSpan(1, Hashes[0], out IDb? owner);
+        byte[] spanCopy = span.ToArray();
+        owner?.DangerousReleaseMemory(span);
+        bool contained = store.Contains(1, Hashes[0]);
+        store.Delete(1, Hashes[0]);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(value?.GetSpan().ToArray() ?? [], Is.EqualTo(expected));
+            Assert.That(databaseValue?.GetSpan().ToArray() ?? [], Is.EqualTo(expected));
+            Assert.That(pinned, Is.EqualTo(expected));
+            Assert.That(spanCopy, Is.EqualTo(expected));
+            Assert.That(contained, Is.EqualTo(bareHashFallback));
+            Assert.That(db.KeyExists(Hashes[0].Bytes), Is.EqualTo(!bareHashFallback));
+        }
+    }
+
     [TestCase(0UL, 2UL)]
     [TestCase(1UL, 4UL)]
     [TestCase(3UL, 3UL)]
@@ -67,7 +96,7 @@ public class TieredBlockDataStoreTests
         TestMemDb db = new();
         TieredBlockDataStore store = TestTieredBlockDataStore.DatabaseOnly(db);
         for (int i = 0; i < Hashes.Length; i++) Assert.That(store.TryWrite((ulong)i, Hashes[i], [(byte)i, 1], WriteFlags.None), Is.True);
-        db.Set(Hashes[0].Bytes, [9]);
+        db.Set(TestItem.KeccakE.Bytes, [9]);
 
         int?[] firstBytes = new int?[Hashes.Length];
         store.GetMany((ReadOnlySpan<(ulong, ValueHash256)>)[(0, Hashes[0]), (1, Hashes[1]), (2, Hashes[3]), (3, Hashes[3])], firstBytes, new FirstByteDecoder());
@@ -92,7 +121,7 @@ public class TieredBlockDataStoreTests
             }
 
             Assert.That(store.Contains(3, Hashes[3]), Is.False);
-            Assert.That(db.Get(Hashes[0].Bytes), Is.EqualTo(new byte[] { 9 }), "keys of another form are kept");
+            Assert.That(db.Get(TestItem.KeccakE.Bytes), Is.EqualTo(new byte[] { 9 }), "keys of another form are kept");
         }
     }
 
