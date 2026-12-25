@@ -61,7 +61,6 @@ public sealed class FrameTxValidationTracer(
     /// <summary>Whether the current call target must be a precompile permitted in the pure context.</summary>
     private bool _requiresPureContextTarget;
 
-    /// <summary>The <c>FRAMEPARAM</c> parameter <c>FRAMEPARAM_EXECUTION_GAS_USED</c>.</summary>
     private const ulong FrameParamExecutionGasUsed = 0x0A;
 
     /// <summary>Whether the executing frame is the prefix-opening deploy frame, the only one whose
