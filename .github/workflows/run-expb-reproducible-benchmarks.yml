@@ -2352,8 +2352,8 @@ jobs:
           # file after it writes it, so the variant shares them with the source: by reflink where the
           # filesystem has it, else by hard link, with every other file (MANIFEST, WAL, LOG, OPTIONS,
           # which RocksDB appends to) copied. Deleting a shared file in the variant leaves the source
-          # intact. The variant then costs the files the node writes: at most about the size of the flat
-          # DB it rewrites. Other benchmarks share the disk, and a node does not start with less than about
+          # intact. The variant then costs the files the node writes: a layout conversion of the fusaka
+          # snapshot wrote about two thirds of the size of its flat DB, so the check counts three quarters. Other benchmarks share the disk, and a node does not start with less than about
           # 2.5% of it free, so the check keeps 3% free after the build.
           if [[ "$(stat -c %d -- "${source_dir}")" != "$(stat -c %d -- "${FLAT_SNAPSHOT_ROOT}")" ]]; then
             echo "::error::${FLAT_SNAPSHOT_ROOT} is not on the filesystem of ${source_dir}, so the variant cannot share its files."
@@ -2370,10 +2370,11 @@ jobs:
           size_bytes="$(df --output=size -B1 "${FLAT_SNAPSHOT_ROOT}" | tail -n 1 | tr -d ' ')"
           reserve_bytes=$(( size_bytes * 3 / 100 ))
           free_bytes="$(df --output=avail -B1 "${FLAT_SNAPSHOT_ROOT}" | tail -n 1 | tr -d ' ')"
-          needed_bytes=$(( mutable_bytes + flat_bytes + reserve_bytes ))
-          echo "Sharing immutable files by ${share}. Copied files: ${mutable_bytes} bytes; flat DB: ${flat_bytes} bytes; reserve: ${reserve_bytes} bytes; free: ${free_bytes} bytes; needed: ${needed_bytes} bytes."
+          rewrite_bytes=$(( flat_bytes * 3 / 4 ))
+          needed_bytes=$(( mutable_bytes + rewrite_bytes + reserve_bytes ))
+          echo "Sharing immutable files by ${share}. Copied files: ${mutable_bytes} bytes; flat DB: ${flat_bytes} bytes, of which the node may write ${rewrite_bytes}; reserve: ${reserve_bytes} bytes; free: ${free_bytes} bytes; needed: ${needed_bytes} bytes."
           if (( free_bytes < needed_bytes )); then
-            echo "::error::Not enough disk: ${free_bytes} bytes free under ${FLAT_SNAPSHOT_ROOT}, ${needed_bytes} needed (${mutable_bytes} copied + ${flat_bytes} for the flat DB the node rewrites + ${reserve_bytes} kept free). Dispatch flat_snapshot=delete:<variant> for a variant that is no longer needed."
+            echo "::error::Not enough disk: ${free_bytes} bytes free under ${FLAT_SNAPSHOT_ROOT}, ${needed_bytes} needed (${mutable_bytes} copied + ${rewrite_bytes} for the flat DB files the node writes + ${reserve_bytes} kept free). Dispatch flat_snapshot=delete:<variant> for a variant that is no longer needed."
             exit 1
           fi
 
