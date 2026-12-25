@@ -161,7 +161,7 @@ internal static class BeaconTestServices
             columnBackfill ?? new ColumnBackfill(store, columnPool, rangeSync, peerManager, slotClock, spec, statusHolder, new DiscoveryNodeCustodySource(discovery), logManager),
             new ForkChoiceSnapshotHolder(),
             new AttestationSubnets(spec, gossipRouter, metadata, discovery, headSnapshots, new CommitteeCacheLru(), logManager),
-            new SyncCommitteeSubnets(gossipRouter, new SyncCommitteeValidator(spec, slotClock, headSnapshots, syncCommittees), metadata, discovery, logManager),
+            new SyncCommitteeSubnets(gossipRouter, new SyncCommitteeValidator(spec, slotClock, headSnapshots, syncCommittees), metadata, discovery, preparations, logManager),
             new BeaconBlockProducer(spec, TestEngineDriver.Create(new ExternalClDetector(config, new Lazy<IEngineRpcModule>(Substitute.For<IEngineRpcModule>()), logManager)), new PubkeyCache(), preparations, new ProposerLookaheadHolder(), blockAttestations, syncCommittees, logManager),
             blockAttestations);
     }

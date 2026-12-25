@@ -13,7 +13,9 @@ using Nethermind.BeaconChain.Test.P2P.Gossip;
 using Nethermind.BeaconChain.Test.StateTransition;
 using Nethermind.BeaconChain.Types;
 using Nethermind.BeaconChain.ValidatorApi;
+using Nethermind.BeaconChain.ValidatorApi.ProposerDuties;
 using Nethermind.BeaconChain.ValidatorApi.SyncCommitteeDuties;
+using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Libp2p.Protocols.Pubsub;
 using Snappier;
@@ -375,6 +377,33 @@ public class SyncCommitteeApiTests
         Assert.That(afterSoon, Is.EqualTo(((new ulong[] { 2 }, new ulong[] { 2 }, new ulong[] { 2 }, sequence + 2), true)));
         Assert.That(afterPeriod, Is.EqualTo(((Array.Empty<ulong>(), Array.Empty<ulong>(), Array.Empty<ulong>(), sequence + 3), false)), "an empty bitfield leaves the ENR entry out");
         Assert.That(node.Heads.CaptureState, Is.True, "checking a joined subnet's messages needs the head state");
+
+        ((ulong[], ulong[], ulong[], ulong), bool) SyncAdvertised() =>
+            (Advertised(node, digest, GossipTopics.SyncCommitteeTopicNames, node.Metadata.Current.Syncnets!, "syncnets"), IsJoined(node, digest, GossipTopics.SyncCommitteeContributionAndProof));
+    }
+
+    [Test]
+    public async Task A_validator_prepared_to_propose_joins_only_the_contribution_topic_until_its_preparation_ends()
+    {
+        using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
+        node.Store.EnsureSchemaVersion();
+        ForkDigest digest = ForkDigest.Compute(node.Spec, HeadEpoch);
+        node.Gossip.SubscribeDigest(digest);
+        node.Discovery.CreateDiscv5Services(IPAddress.Loopback);
+        ulong sequence = node.Metadata.Current.SeqNumber;
+
+        node.SyncSubnets.Update(HeadEpoch);
+        ((ulong[], ulong[], ulong[], ulong), bool) unprepared = SyncAdvertised();
+        await node.Proposer.PrepareBeaconProposers([new ProposerPreparation(0, Address.Zero)], CancellationToken.None);
+        node.SyncSubnets.Update(HeadEpoch);
+        ((ulong[], ulong[], ulong[], ulong), bool) prepared = SyncAdvertised();
+        node.Clock.Add(TimeSpan.FromSeconds((ProposerPreparations.RetainedEpochs + 1) * node.Spec.SlotsPerEpoch * node.Spec.SecondsPerSlot));
+        node.SyncSubnets.Update(HeadEpoch + ProposerPreparations.RetainedEpochs + 1);
+        ((ulong[], ulong[], ulong[], ulong), bool) expired = SyncAdvertised();
+
+        ((ulong[], ulong[], ulong[], ulong), bool) None(bool contribution) => ((Array.Empty<ulong>(), Array.Empty<ulong>(), Array.Empty<ulong>(), sequence), contribution);
+        Assert.That((unprepared, prepared, expired), Is.EqualTo((None(false), None(true), None(false))),
+            "a proposer's sync aggregate is built from the contributions, and no subnet is joined or advertised for it");
 
         ((ulong[], ulong[], ulong[], ulong), bool) SyncAdvertised() =>
             (Advertised(node, digest, GossipTopics.SyncCommitteeTopicNames, node.Metadata.Current.Syncnets!, "syncnets"), IsJoined(node, digest, GossipTopics.SyncCommitteeContributionAndProof));
