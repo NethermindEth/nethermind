@@ -21,7 +21,7 @@ namespace Nethermind.BeaconChain.ValidatorApi.ProposerDuties;
 
 /// <summary>Serves <see cref="IProposerApi"/> from the head the import worker last published (<see cref="ValidatorApiHead"/>).</summary>
 /// <remarks>
-/// A block is built on the import worker by <see cref="BlockProducer"/>, as only the worker holds the head's state and drives the execution
+/// A block is built on the import worker by <see cref="BeaconBlockProducer"/>, as only the worker holds the head's state and drives the execution
 /// layer. A published block is checked as gossip on the calling thread, published with its data column sidecars, and queued to the worker
 /// for import.
 /// </remarks>
@@ -76,7 +76,7 @@ public sealed class ProposerApi(
     /// <inheritdoc/>
     /// <remarks>
     /// The aggregates the <see cref="AttestationPool"/> holds join the <see cref="BlockAttestationPool"/> here, off the import worker, which then
-    /// builds the block with <see cref="BlockProducer"/>; the call waits for it at most a third of a slot.
+    /// builds the block with <see cref="BeaconBlockProducer"/>; the call waits for it at most a third of a slot.
     /// </remarks>
     /// <exception cref="BeaconNodeApiException">
     /// <see cref="BeaconNodeApiError.InvalidRequest"/> for a slot other than the current one or not after the head, a randao reveal that is not the

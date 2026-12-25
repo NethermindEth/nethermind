@@ -132,7 +132,7 @@ public class BeaconChainModule : Module
             .AddSingleton<SyncCommitteeSubnets>()
             .AddSingleton<BlockAttestationPool>()
             .AddSingleton<ProposerPreparations>()
-            .AddSingleton<BlockProducer>()
+            .AddSingleton<BeaconBlockProducer>()
             .AddSingleton<GossipMessageValidator>()
             .AddSingleton<ColumnGossipRouter>()
             .AddSingleton<BeaconPeerManager>()

@@ -61,7 +61,7 @@ public sealed class BeaconSyncOrchestrator(
     ForkChoiceSnapshotHolder forkChoiceSnapshots,
     AttestationSubnets attestationSubnets,
     SyncCommitteeSubnets syncCommitteeSubnets,
-    BlockProducer blockProducer,
+    BeaconBlockProducer beaconBlockProducer,
     BlockAttestationPool blockAttestations) : IGossipConsumer
 {
     private const int MaxBackfillDepth = 32;
@@ -318,7 +318,7 @@ public sealed class BeaconSyncOrchestrator(
     internal sealed record SlotTickItem(ulong Slot) : WorkItem;
     internal sealed record PrepareSlotItem(ulong Slot) : WorkItem;
 
-    /// <summary>Asks for the unsigned block of <paramref name="Slot"/> on the head (<see cref="BlockProducer"/>), answered through <paramref name="Produced"/>.</summary>
+    /// <summary>Asks for the unsigned block of <paramref name="Slot"/> on the head (<see cref="BeaconBlockProducer"/>), answered through <paramref name="Produced"/>.</summary>
     private sealed record ProduceBlockItem(ulong Slot, BlsSignature RandaoReveal, Hash256 Graffiti, TaskCompletionSource<ProducedBlock> Produced) : WorkItem;
 
     /// <summary>A block this node published for a validator, with its data column sidecars: all of them in column order, or none for a block without blobs.</summary>
@@ -945,7 +945,7 @@ public sealed class BeaconSyncOrchestrator(
                 {
                     importer.PrepareNextSlot(currentHead.HeadRoot, prepare.Slot);
                     if (ValidForkchoice(currentHead) is { } sent)
-                        await blockProducer.PreparePayloadAsync(importer, currentHead.HeadRoot, sent.Head, sent.Safe, sent.Finalized, prepare.Slot);
+                        await beaconBlockProducer.PreparePayloadAsync(importer, currentHead.HeadRoot, sent.Head, sent.Safe, sent.Finalized, prepare.Slot);
                 }
                 break;
             case ProduceBlockItem produce:
@@ -3021,7 +3021,7 @@ public sealed class BeaconSyncOrchestrator(
                 throw new BeaconNodeApiException(BeaconNodeApiError.InvalidRequest, $"Slot {item.Slot} is not after the head at slot {head.HeadSlot}.");
             if (ValidForkchoice(head) is not { } sent)
                 throw new BeaconNodeApiException(BeaconNodeApiError.NotReady, $"The execution layer has not confirmed the head {head.HeadRoot} VALID.");
-            item.Produced.TrySetResult(await blockProducer.ProduceAsync(importer, head.HeadRoot, sent.Head, sent.Safe, sent.Finalized, item.Slot, item.RandaoReveal, item.Graffiti));
+            item.Produced.TrySetResult(await beaconBlockProducer.ProduceAsync(importer, head.HeadRoot, sent.Head, sent.Safe, sent.Finalized, item.Slot, item.RandaoReveal, item.Graffiti));
         }
         catch (Exception e)
         {

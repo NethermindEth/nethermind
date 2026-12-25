@@ -46,7 +46,7 @@ namespace Nethermind.BeaconChain.ValidatorApi;
 /// </para>
 /// <para>Thread safety: not thread-safe; only the import worker calls it, as it reads the importer's states and sends forkchoice updates.</para>
 /// </remarks>
-public sealed class BlockProducer(
+public sealed class BeaconBlockProducer(
     BeaconChainSpec spec,
     EngineDriver engine,
     PubkeyCache pubkeys,
@@ -58,7 +58,7 @@ public sealed class BlockProducer(
 {
     private static readonly UInt256 WeiPerGwei = 1_000_000_000;
 
-    private readonly ILogger _logger = logManager.GetClassLogger<BlockProducer>();
+    private readonly ILogger _logger = logManager.GetClassLogger<BeaconBlockProducer>();
     private PreparedPayload? _prepared;
 
     /// <summary>Starts building the payload of <paramref name="slot"/> on the head when a prepared validator proposes it.</summary>
