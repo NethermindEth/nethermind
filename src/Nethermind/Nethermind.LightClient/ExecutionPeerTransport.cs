@@ -650,8 +650,11 @@ internal sealed class ExecutionPeerTransport : IExecutionStateSource, IAsyncDisp
         if (response.PathAndAccounts.Count != 0)
         {
             PatriciaSnapTrieFactory factory = new(nodes, NullDb.Instance, logs);
-            if (SnapProviderHelper.AddAccountRange(factory, 0, stateRoot, path, path.IncrementPath(),
-                    response.PathAndAccounts, response.Proofs).result != AddRangeResult.OK)
+            (AddRangeResult result, _, ArrayPoolList<PathWithAccount>? storageRoots, ArrayPoolList<ValueHash256>? codeHashes, _) =
+                SnapProviderHelper.AddAccountRange(factory, 0, stateRoot, path, path.IncrementPath(), response.PathAndAccounts, response.Proofs);
+            storageRoots?.Dispose();
+            codeHashes?.Dispose();
+            if (result != AddRangeResult.OK)
                 throw new InvalidDataException("Could not reconstruct the verified account path.");
         }
         byte[][] witness = CollectProof(db, nodes, stateRoot, path, response.Proofs);
@@ -666,7 +669,8 @@ internal sealed class ExecutionPeerTransport : IExecutionStateSource, IAsyncDisp
     {
         ValueHash256 slotPath = ValueKeccak.Compute(key.ToBigEndian());
         ValidateStorageRange(response);
-        using MemDb db = new();
+        // Storage ranges commit through an atomic batch, which MemDb does not provide.
+        using SnapshotableMemDb db = new();
         NodeStorage nodes = new(db, INodeStorage.KeyScheme.Hash);
         bool hasSlots = response.PathsAndSlots.Count != 0 && response.PathsAndSlots[0].Count != 0;
         if (!hasSlots && response.Proofs.Count == 0 && account.StorageRoot != Keccak.EmptyTreeHash)
@@ -685,7 +689,7 @@ internal sealed class ExecutionPeerTransport : IExecutionStateSource, IAsyncDisp
         return new ExecutionStorageProof(key, value, witness);
     }
 
-    private static byte[][] CollectProof(MemDb db, NodeStorage nodes, Hash256 root, ValueHash256 path, IByteArrayList rangeProof)
+    private static byte[][] CollectProof(IDb db, NodeStorage nodes, Hash256 root, ValueHash256 path, IByteArrayList rangeProof)
     {
         for (int i = 0; i < rangeProof.Count; i++) db[Keccak.Compute(rangeProof[i]).Bytes] = rangeProof[i].ToArray();
         if (root == Keccak.EmptyTreeHash) return [];
@@ -709,9 +713,9 @@ internal sealed class ExecutionPeerTransport : IExecutionStateSource, IAsyncDisp
 
     public async Task BroadcastTransactionAsync(MempoolTransaction transaction, CancellationToken cancellationToken)
     {
-        _transactionRelay.AddVerified(transaction);
+        _transactionRelay.AddVerified(transaction, out MempoolTransaction retained);
         // Announcements carry the size and cell mask of the sidecar, which only the light form remembers.
-        Transaction announced = transaction.CarriesBlobs ? new LightTransaction(transaction) : transaction.Transaction;
+        Transaction announced = retained.CarriesBlobs ? new LightTransaction(retained) : retained.Transaction;
         using CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stop.Token);
         deadline.CancelAfter(TimeSpan.FromSeconds(10));
         ISyncPeerPool pool = _services.Resolve<ISyncPeerPool>();
@@ -728,7 +732,7 @@ internal sealed class ExecutionPeerTransport : IExecutionStateSource, IAsyncDisp
             }
             if (sent != 0)
             {
-                if (_transactionRelay.TryMarkAnnounced(transaction.Hash!)) TransactionAnnounced?.Invoke(transaction);
+                if (_transactionRelay.TryMarkAnnounced(retained.Hash!)) TransactionAnnounced?.Invoke(retained);
                 return;
             }
             await Task.Delay(TimeSpan.FromMilliseconds(250), deadline.Token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
@@ -789,24 +793,24 @@ internal sealed class ExecutionPeerTransport : IExecutionStateSource, IAsyncDisp
                 if (response.Count == 0 || response.Count == 1 && response[0].IsEmpty)
                     throw new ExecutionDataUnavailableException("Execution peer does not have the requested BAL.");
                 if (response.Count != 1) throw new InvalidDataException("Execution peer returned an invalid BAL response size.");
-                return VerifyBlockAccessList(snapshot, response[0]);
+                return VerifyBlockAccessList(snapshot, response[0], spec.IsEip8483Enabled);
             }
             using IOwnedReadOnlyList<byte[]?> responseEth = await peer.GetBlockAccessLists([hash], token);
             if (responseEth.Count == 0 || responseEth.Count == 1 && responseEth[0] is null)
                 throw new ExecutionDataUnavailableException("Execution peer does not have the requested BAL.");
             if (responseEth.Count != 1) throw new InvalidDataException("Execution peer returned an invalid BAL response size.");
-            return VerifyBlockAccessList(snapshot, responseEth[0]!);
+            return VerifyBlockAccessList(snapshot, responseEth[0]!, spec.IsEip8483Enabled);
         }, stopping, static peer => peer.SupportsBlockAccessLists()
             || peer.TryGetSatelliteProtocol<ISnapSyncPeer>(Protocol.Snap, out ISnapSyncPeer? snap) && snap.SnapProtocolVersion >= SnapVersions.Snap2), cancellationToken);
     }
 
-    internal static ReadOnlyBlockAccessList VerifyBlockAccessList(BlockHeader header, ReadOnlySpan<byte> encoded)
+    internal static ReadOnlyBlockAccessList VerifyBlockAccessList(BlockHeader header, ReadOnlySpan<byte> encoded, bool systemItemAllowance)
     {
         if (encoded.Length is 0 or > 16 * 1024 * 1024 || header.BlockAccessListHash is null
             || Keccak.Compute(encoded) != header.BlockAccessListHash)
             throw new InvalidDataException("Execution peer returned a BAL inconsistent with the authenticated header.");
         ReadOnlyBlockAccessList list = BlockAccessListDecoder.Instance.DecodeCompleteNotNull(encoded);
-        if ((ulong)list.ItemCount > header.GasLimit / Eip7928Constants.ItemCost)
+        if (Eip7928Constants.ExceedsMaxItems(list.ItemCount, Eip7928Constants.MaxItems(header.GasLimit, systemItemAllowance)))
             throw new InvalidDataException("Execution peer returned a BAL exceeding the block gas limit.");
         return list;
     }

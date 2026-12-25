@@ -65,8 +65,8 @@ internal sealed class NoTieredCompilationAttribute : JobMutatorConfigBaseAttribu
 /// <summary>Commit target that only captures the snapshot a <see cref="FlatWorldStateScope"/> commit produces.</summary>
 internal sealed class CapturingCommitTarget : IFlatCommitTarget
 {
-    public FlatSnapshot LastSnapshot { get; private set; }
-    public TransientResource LastResource { get; private set; }
+    public FlatSnapshot LastSnapshot { get; private set; } = null!;
+    public TransientResource LastResource { get; private set; } = null!;
 
     public void AddSnapshot(FlatSnapshot snapshot, TransientResource transientResource)
     {

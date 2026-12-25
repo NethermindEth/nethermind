@@ -7,7 +7,7 @@ namespace Nethermind.Specs.Forks;
 /// Prototype fork for EIP-8483 post-quantum registration requests on top of Amsterdam. Not scheduled on any
 /// network; exists so a devnet can activate them on their own, through <c>eip8483TransitionTimestamp</c>, this
 /// label, or the Geth-genesis <c>eip8483PrototypeTime</c>, and so the execution-specs EIP-8483 fixtures have a
-/// fork to alias to (<c>--forkAlias Bogota=Eip8483Prototype</c>).
+/// fork to alias to (<c>--forkAlias Heze=Eip8483Prototype</c>).
 /// </summary>
 public class Eip8483Prototype() : NamedReleaseSpec<Eip8483Prototype>(Amsterdam.Instance)
 {

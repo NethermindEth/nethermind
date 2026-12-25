@@ -485,8 +485,8 @@ public partial class VirtualMachine<TGasPolicy>(
                 ReturnDataBuffer = default;
             }
 
-            Exception? failure = null;
-            string? substateError = null;
+            Exception? failure;
+            string? substateError;
             try
             {
                 bool frameInitialized = TryExecuteFrameInitialization(_currentState, out CallResult callResult);
@@ -1744,7 +1744,7 @@ public partial class VirtualMachine<TGasPolicy>(
         }
 
         // The policy reads the precompile's own base/data cost (with the overflow guard inside).
-        if (!TGasPolicy.TryConsumePrecompileGas(ref gas, precompile, callData, spec))
+        if (!IGasPolicy<TGasPolicy>.TryChargePrecompile(ref gas, ref precompile, callData, spec))
         {
             return new(default, precompileSuccess: false, shouldRevert: true, EvmExceptionType.OutOfGas);
         }
@@ -1836,7 +1836,7 @@ public partial class VirtualMachine<TGasPolicy>(
         spec.IsEip8151Enabled && precompile.Name == EcRecoverPrecompileName;
 
     /// <summary>Withholds ecRecover's output unless the recovered account's code is empty or an EIP-7702 delegation,
-    /// or the account vouches for this exact input in its transient storage.</summary>
+    /// or, under EIP-8565, the account vouches for this exact input in its vouch storage.</summary>
     /// <remarks>Runs after <see cref="IPrecompile.Run"/> so the result cache never holds a code-dependent answer. A
     /// recovered address pays the account access plus a warm code read, whatever its code, and the EIP-8279 address
     /// bytes, all before the account is read so running out of gas leaves it cold and out of the BAL. A failed recovery
@@ -1862,7 +1862,7 @@ public partial class VirtualMachine<TGasPolicy>(
         if (IsTracingActions) _txTracer.ReportPrecompileAccountRead(recovered);
         ReadOnlySpan<byte> code = _codeInfoRepository.GetCachedCodeInfo(recovered, followDelegation: false, spec, out _).CodeSpan;
         if (!code.IsEmpty && !Eip7702Constants.IsDelegatedCode(code)
-            && !IsEcRecoverVouched(recovered, input))
+            && !(spec.IsEip8565Enabled && IsEcRecoverVouched(state, recovered, input)))
         {
             output = [];
         }
@@ -1870,23 +1870,18 @@ public partial class VirtualMachine<TGasPolicy>(
         return true;
     }
 
-    /// <remarks>The slot hashes the vouch prefix and the four 32-byte words recovery used: a short input is zero-padded and a
-    /// long one cut to 128 bytes, as <c>ECRecoverPrecompile</c> reads it.</remarks>
+    /// <remarks>The EIP-8565 key hashes the four 32-byte words recovery used: a short input is zero-padded and a long one
+    /// cut to 128 bytes, as <c>ECRecoverPrecompile</c> reads it.</remarks>
     [SkipLocalsInit]
-    private bool IsEcRecoverVouched(Address recovered, ReadOnlySpan<byte> input)
+    private static bool IsEcRecoverVouched(VmState<TGasPolicy> state, Address recovered, ReadOnlySpan<byte> input)
     {
-        Span<byte> preimage = stackalloc byte[Eip8151Constants.VouchPrefix.Length + Eip8151Constants.InputLength];
-        Eip8151Constants.VouchPrefix.CopyTo(preimage);
-        int copied = Math.Min(input.Length, Eip8151Constants.InputLength);
-        input[..copied].CopyTo(preimage[Eip8151Constants.VouchPrefix.Length..]);
-        if (copied < Eip8151Constants.InputLength)
-        {
-            preimage[(Eip8151Constants.VouchPrefix.Length + copied)..].Clear();
-        }
+        Span<byte> words = stackalloc byte[Eip8151Constants.InputLength];
+        int copied = Math.Min(input.Length, words.Length);
+        input[..copied].CopyTo(words);
+        words[copied..].Clear();
 
-        UInt256 slot = new(ValueKeccak.Compute(preimage).Bytes, isBigEndian: true);
-        _worldState.GetTransientState(new StorageCell(recovered, in slot), out UInt256 value);
-        return !value.IsZero;
+        UInt256 key = new(ValueKeccak.Compute(words).Bytes, isBigEndian: true);
+        return state.AccessTracker.IsVouched(recovered, in key);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -2329,7 +2324,7 @@ public partial class VirtualMachine<TGasPolicy>(
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     internal void TraceInvalidOpcode(Instruction opcode) =>
-        _txTracer.ReportActionErrorDetails($"invalid opcode: {InstructionNames.GetName(opcode)}", actionOnly: true);
+        _txTracer.ReportActionErrorDetails($"invalid opcode: {InstructionNames.GetNameWhenUndefined(opcode)}", actionOnly: true);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     internal void EndInstructionTrace(ulong gasAvailable, EvmExceptionType? evmExceptionType = null)

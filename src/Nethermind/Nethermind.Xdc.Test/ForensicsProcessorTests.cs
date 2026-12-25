@@ -125,7 +125,7 @@ public class ForensicsProcessorTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(header2.ExtraConsensusData!.QuorumCert.ProposedBlockInfo.Hash, Is.EqualTo(header1.Hash));
+            Assert.That(header2.ExtraConsensusData!.QuorumCert!.ProposedBlockInfo.Hash, Is.EqualTo(header1.Hash));
             Assert.That(incomingQc.ProposedBlockInfo.Hash, Is.EqualTo(header2.Hash));
         }
 

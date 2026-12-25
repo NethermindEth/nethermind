@@ -748,6 +748,23 @@ public partial class EthRpcModuleTests
         Assert.That(JToken.Parse(serialized)["error"]?["message"]?.Value<string>(), Is.EqualTo(expected), serialized);
     }
 
+    /// <remarks>Geth has no name for the draft EIP-8565 VOUCH, so before the fork that enables it, its byte reads as undefined.</remarks>
+    [TestCase(true, "stack underflow (1 <=> 2)", TestName = "VOUCH stack underflow")]
+    [TestCase(false, "invalid opcode: opcode 0xa5 not defined", TestName = "VOUCH before EIP-8565")]
+    public async Task Eth_call_vouch_failure_is_reported_with_the_standard_text(bool eip8565Enabled, string expected)
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(new OverridableReleaseSpec(Osaka.Instance) { IsEip8565Enabled = eip8565Enabled }));
+        // PUSH1 1, VOUCH: one of VOUCH's two operands.
+        object? transaction = JsonSerializer.Deserialize<object>(
+            $$"""{"from":"{{TestItem.AddressA}}","to":"0xc200000000000000000000000000000000000000","data":"0x01"}""");
+        object? stateOverride = JsonSerializer.Deserialize<object>(
+            """{"0xc200000000000000000000000000000000000000":{"code":"0x6001a5"}}""");
+
+        string serialized = await ctx.Test.TestEthRpc("eth_call", transaction, "latest", stateOverride);
+
+        Assert.That(JToken.Parse(serialized)["error"]?["message"]?.Value<string>(), Is.EqualTo(expected), serialized);
+    }
+
     [Test]
     public async Task Eth_call_keccakf1600_stack_underflow_reports_the_stack_counts()
     {

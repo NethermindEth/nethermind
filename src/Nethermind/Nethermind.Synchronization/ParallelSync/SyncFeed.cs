@@ -12,7 +12,7 @@ namespace Nethermind.Synchronization.ParallelSync
     {
         private TaskCompletionSource? _taskCompletionSource = null;
         public abstract Task<T> PrepareRequest(CancellationToken token = default);
-        public abstract SyncResponseHandlingResult HandleResponse(T response, PeerInfo peer = null);
+        public abstract SyncResponseHandlingResult HandleResponse(T response, PeerInfo? peer = null);
         public abstract bool IsMultiFeed { get; }
         public abstract AllocationContexts Contexts { get; }
         public SyncFeedState CurrentState { get; private set; }
@@ -49,7 +49,6 @@ namespace Nethermind.Synchronization.ParallelSync
         public virtual void Finish() => ChangeState(SyncFeedState.Finished);
         public Task FeedTask => _taskCompletionSource?.Task ?? Task.CompletedTask;
         public abstract void SyncModeSelectorOnChanged(SyncMode current);
-        public abstract bool IsFinished { get; }
         public abstract string FeedName { get; }
 
         public virtual void FallAsleep() => ChangeState(SyncFeedState.Dormant);

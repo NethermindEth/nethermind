@@ -777,8 +777,8 @@ internal sealed partial class McpEthTools
                 bool matches = false;
                 foreach (ActivityFilter filter in filters) if (filter.LogFilter.Accepts(log.ToLogEntry())) { matches = true; break; }
                 if (matches && log.LogIndex is { } index)
-                    logs.Add(new FilterLog(index, log.BlockNumber ?? block, log.BlockTimestamp ?? 0, log.BlockHash,
-                        (int)(log.TransactionIndex ?? 0), log.TransactionHash, log.Address, log.Data, log.Topics, log.Removed ?? false));
+                    logs.Add(new FilterLog(index, log.BlockNumber ?? block, log.BlockTimestamp ?? 0, log.BlockHash!,
+                        (int)(log.TransactionIndex ?? 0), log.TransactionHash!, log.Address, log.Data, log.Topics, log.Removed ?? false));
             }
         }
 

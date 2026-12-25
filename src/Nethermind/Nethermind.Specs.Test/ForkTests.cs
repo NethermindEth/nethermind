@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Logging;
 using Nethermind.Serialization.Json;
@@ -70,6 +71,8 @@ public class ForkTests
             Assert.That(Eip8141Prototype.Instance.Parent, Is.SameAs(Amsterdam.Instance));
             Assert.That(Eip8141Prototype.Instance.IsEip8141Enabled, Is.True, "prototype fork must enable frame transactions");
             Assert.That(Eip8141Prototype.Instance.IsEip7928Enabled, Is.True, "Amsterdam-era flags must be inherited");
+            Assert.That(Eip8141Prototype.Instance.IsEip4758Enabled, Is.True, "prototype fork must enable SENDALL");
+            Assert.That(Bogota.Instance.IsEip4758Enabled, Is.False);
             Assert.That(Amsterdam.Instance.IsEip8141Enabled, Is.False, "no production fork may enable frame transactions");
             Assert.That(Fork.GetLatest().IsEip8141Enabled, Is.False, "latest mainnet fork must not enable frame transactions");
         }
@@ -93,6 +96,20 @@ public class ForkTests
             Assert.That(prototype.IsEip7805Enabled, Is.False);
             Assert.That(SpecNameParser.Parse(prototype.Name), Is.SameAs(prototype));
             Assert.That(isEipEnabled(Bogota.Instance), Is.False);
+        }
+    }
+
+    [Test]
+    public void Eip7805Prototype_enables_FOCIL_on_top_of_Amsterdam()
+    {
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Eip7805Prototype.Instance.Parent, Is.SameAs(Amsterdam.Instance));
+            Assert.That(Eip7805Prototype.Instance.IsEip7805Enabled, Is.True);
+            Assert.That(Eip7805Prototype.Instance.EngineApiNewPayloadVersion, Is.EqualTo(EngineApiVersions.NewPayload.V6));
+            Assert.That(Eip7805Prototype.Instance.EngineApiForkchoiceVersion, Is.EqualTo(EngineApiVersions.Fcu.V5));
+            Assert.That(Eip7805Prototype.Instance.EngineApiGetPayloadVersion, Is.EqualTo(EngineApiVersions.GetPayload.V6));
+            Assert.That(Bogota.Instance.IsEip7805Enabled, Is.False);
         }
     }
 
@@ -166,12 +183,15 @@ public class ForkTests
     }
 
     [Test]
-    public void Bogota_enables_inclusion_lists_without_frame_transactions()
+    public void Bogota_preserves_Amsterdam_without_inclusion_lists()
     {
         using (Assert.EnterMultipleScope())
         {
             Assert.That(Bogota.Instance.Parent, Is.SameAs(Amsterdam.Instance));
-            Assert.That(Bogota.Instance.IsEip7805Enabled, Is.True);
+            Assert.That(Bogota.Instance.IsEip7805Enabled, Is.False);
+            Assert.That(Bogota.Instance.EngineApiNewPayloadVersion, Is.EqualTo(Amsterdam.Instance.EngineApiNewPayloadVersion));
+            Assert.That(Bogota.Instance.EngineApiForkchoiceVersion, Is.EqualTo(Amsterdam.Instance.EngineApiForkchoiceVersion));
+            Assert.That(Bogota.Instance.EngineApiGetPayloadVersion, Is.EqualTo(Amsterdam.Instance.EngineApiGetPayloadVersion));
             Assert.That(Bogota.Instance.IsEip8141Enabled, Is.False);
             Assert.That(Amsterdam.Instance.IsEip7805Enabled, Is.False);
         }

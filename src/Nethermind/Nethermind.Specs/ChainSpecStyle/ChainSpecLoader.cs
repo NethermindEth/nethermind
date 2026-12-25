@@ -252,15 +252,18 @@ public class ChainSpecLoader(IJsonSerializer serializer, ILogManager logManager)
             Eip8131TransitionTimestamp = parameters.Eip8131TransitionTimestamp,
             Eip8279TransitionTimestamp = parameters.Eip8279TransitionTimestamp,
             Eip7805TransitionTimestamp = parameters.Eip7805TransitionTimestamp,
+            BogotaTransitionTimestamp = parameters.BogotaTransitionTimestamp,
             Eip8298TransitionTimestamp = parameters.Eip8298TransitionTimestamp,
             Eip4758TransitionTimestamp = parameters.Eip4758TransitionTimestamp,
             Eip8483TransitionTimestamp = parameters.Eip8483TransitionTimestamp,
             Eip8483ValidatorContractAddress = parameters.Eip8483ValidatorContractAddress ?? Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress,
             Eip8483BuilderContractAddress = parameters.Eip8483BuilderContractAddress ?? Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress,
             Eip7851TransitionTimestamp = parameters.Eip7851TransitionTimestamp,
+            Eip8565TransitionTimestamp = parameters.Eip8565TransitionTimestamp,
         };
 
         chainSpec.Parameters.ExpandAll(parameters);
+        ValidateEip7805PrototypeOrder(chainSpec.Parameters);
         // Resolved after ExpandAll so a fork label (e.g. "prague") that enables EIP-6110 still gets the dependent address.
         chainSpec.Parameters.DepositContractAddress = LoadDependentParam(chainSpec.Parameters.Eip6110TransitionTimestamp, parameters.DepositContractAddress,
             () => parameters.ChainId == BlockchainIds.Mainnet ? Eip6110Constants.MainnetDepositContractAddress : null);
@@ -281,6 +284,34 @@ public class ChainSpecLoader(IJsonSerializer serializer, ILogManager logManager)
         chainSpec.Parameters.Eip2565Transition ??= GetTransitionIfInnerPathExists("modexp", "price.modexp2565");
 
         Eip4844Constants.OverrideIfAny(chainSpec.Parameters.Eip4844MinBlobGasPrice);
+    }
+
+    private static void ValidateEip7805PrototypeOrder(ChainParameters parameters)
+    {
+        if (parameters.Eip7805TransitionTimestamp is not { } eip7805Timestamp)
+        {
+            return;
+        }
+
+        if (parameters.Eip7928TransitionTimestamp is not { } amsterdamTimestamp)
+        {
+            throw new ArgumentException("Unsupported fork ordering: eip7805Prototype enabled, but amsterdam is not enabled");
+        }
+
+        if (eip7805Timestamp < amsterdamTimestamp)
+        {
+            throw new ArgumentException($"Unsupported fork ordering: eip7805Prototype enabled at timestamp {eip7805Timestamp}, but amsterdam enabled at timestamp {amsterdamTimestamp}");
+        }
+
+        if (parameters.Eip7843TransitionTimestamp is not { } eip7843Timestamp)
+        {
+            throw new ArgumentException("Unsupported fork ordering: eip7805Prototype enabled, but EIP-7843 is not enabled");
+        }
+
+        if (eip7805Timestamp < eip7843Timestamp)
+        {
+            throw new ArgumentException($"Unsupported fork ordering: eip7805Prototype enabled at timestamp {eip7805Timestamp}, but EIP-7843 enabled at timestamp {eip7843Timestamp}");
+        }
     }
 
     /// <summary>Keeps the last listed settings for each timestamp, so forks that activate together apply the latest fork's limits.</summary>
@@ -398,6 +429,7 @@ public class ChainSpecLoader(IJsonSerializer serializer, ILogManager logManager)
         chainSpec.PragueTimestamp = chainSpec.Parameters.Eip7002TransitionTimestamp;
         chainSpec.OsakaTimestamp = chainSpec.Parameters.Eip7594TransitionTimestamp;
         chainSpec.AmsterdamTimestamp = chainSpec.Parameters.Eip7928TransitionTimestamp;
+        chainSpec.BogotaTimestamp = chainSpec.Parameters.BogotaTransitionTimestamp;
 
         // TheMerge parameters
         chainSpec.MergeForkIdBlockNumber = chainSpec.Parameters.MergeForkIdTransition;

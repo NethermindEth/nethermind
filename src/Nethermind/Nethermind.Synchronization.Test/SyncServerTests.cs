@@ -21,8 +21,8 @@ using Nethermind.Core.Buffers;
 using Nethermind.Core.Caching;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
-using Nethermind.Core.Events;
 using Nethermind.Core.Extensions;
+using Nethermind.Core.Messages;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
@@ -183,7 +183,7 @@ public class SyncServerTests
         ReceiptsMessageSerializer serializer = withBloom
             ? new ReceiptsMessageSerializer(MainnetSpecProvider.Instance)
             : new ReceiptsMessageInnerSerializer69(MainnetSpecProvider.Instance);
-        using ReceiptsMessage message = new(new ArrayPoolList<TxReceipt[]>(1) { receipts });
+        using ReceiptsMessage message = new(new ArrayPoolList<TxReceipt[]?>(1) { receipts });
         byte[] serialized = new byte[serializer.GetLength(message)];
         serializer.Serialize(serialized, message);
         return new RlpReader(serialized).EnterSequence(out _).ReadEncodedItem().ToArray();
@@ -264,6 +264,64 @@ public class SyncServerTests
             Assert.That((receipts ? headerDb : blockDb).Prefetches, OperatingSystem.IsLinux() ? Is.EqualTo(new[] { new[] { knownKey } }) : Is.Empty);
             Assert.That((receipts ? blockDb : headerDb).Prefetches, Is.Empty);
         }
+    }
+
+    [Test]
+    public void Conditional_server_head_writers_preserve_a_concurrent_protocol_announcement(
+        [Values] bool hint, [Values] bool interleave, [Values] bool higherNumber)
+    {
+        Context ctx = new();
+        BlockTree source = Build.A.BlockTree().OfChainLength(10).TestObject;
+        BlockTree local = Build.A.BlockTree().OfChainLength(9).TestObject;
+        ctx.SyncServer = ctx.CreateSyncServer(local);
+        Block candidate = source.FindBlock(9, BlockTreeLookupOptions.None)!;
+        using SyncPeerPoolTests.HeadRacePeer remote = new(local.Head!.Hash!, 8);
+        if (interleave)
+            remote.OnNumberRead = () => remote.Protocol.SetHead(TestItem.KeccakB, higherNumber ? 20UL : 8UL);
+
+        if (hint) ctx.SyncServer.HintBlock(candidate.Hash!, candidate.Number, remote.Peer);
+        else ctx.SyncServer.AddNewBlock(candidate, source.GetTotalDifficulty(candidate.Header)!.Value, remote.Peer);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(remote.Protocol.HeadHash, Is.EqualTo(interleave ? TestItem.KeccakB : candidate.Hash));
+            Assert.That(remote.Protocol.HeadNumber, Is.EqualTo(interleave ? higherNumber ? 20UL : 8UL : candidate.Number));
+        }
+    }
+
+    [Test]
+    public void Unknown_parent_block_can_be_gossiped_again_after_parent_arrives()
+    {
+        Context ctx = new();
+        BlockTree remote = Build.A.BlockTree().OfChainLength(10).TestObject;
+        BlockTree local = Build.A.BlockTree().OfChainLength(8).TestObject;
+        List<string> infoMessages = [];
+        InterfaceLogger logger = Substitute.For<InterfaceLogger>();
+        logger.IsInfo.Returns(true);
+        logger.When(log => log.Info(Arg.Any<string>())).Do(call => infoMessages.Add(call.Arg<string>()));
+        ILogManager logManager = new OneLoggerLogManager(new ILogger(logger));
+        ctx.SyncServer = ctx.CreateSyncServer(local, Always.Valid, Always.Valid, logManager: logManager);
+        Block child = remote.FindBlock(9, BlockTreeLookupOptions.None)!;
+        Block parent = remote.FindBlock(8, BlockTreeLookupOptions.None)!;
+
+        ctx.SyncServer.AddNewBlock(child, remote.GetTotalDifficulty(child.Header)!.Value, ctx.NodeWhoSentTheBlock);
+        ctx.SyncServer.AddNewBlock(child, remote.GetTotalDifficulty(child.Header)!.Value, ctx.NodeWhoSentTheBlock);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(local.FindBlock(child.Hash!, BlockTreeLookupOptions.None), Is.Null);
+            Assert.That(infoMessages, Is.Empty);
+        }
+        ctx.SyncServer.AddNewBlock(parent, remote.GetTotalDifficulty(parent.Header)!.Value, ctx.NodeWhoSentTheBlock);
+        Assert.That(infoMessages, Has.Count.EqualTo(1));
+        Assert.That(infoMessages[0], Does.StartWith($"Discovered new block {parent.ToString(Block.Format.HashNumberAndTx)}"));
+        ctx.SyncServer.AddNewBlock(child, remote.GetTotalDifficulty(child.Header)!.Value, ctx.NodeWhoSentTheBlock);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(local.FindBlock(child.Hash!, BlockTreeLookupOptions.None), Is.Not.Null);
+            Assert.That(infoMessages, Has.Count.EqualTo(2));
+        }
+        Assert.That(infoMessages[1], Does.StartWith($"Discovered new block {child.ToString(Block.Format.HashNumberAndTx)}"));
     }
 
     [TestCase(true, true, true)]
@@ -660,6 +718,34 @@ public class SyncServerTests
     }
 
     [Test]
+    public void Peer_sending_block_ahead_of_clock_is_kept_only_when_the_seal_is_valid([Values] bool validSeal)
+    {
+        Context ctx = new();
+        BlockTree local = Build.A.BlockTree().OfChainLength(9).TestObject;
+        BlockTree remote = Build.A.BlockTree().OfChainLength(10).TestObject;
+        Block block = remote.Head!;
+        UInt256 totalDifficulty = remote.GetTotalDifficulty(block.Header)!.Value;
+        IBlockValidator blockValidator = Substitute.For<IBlockValidator>();
+        blockValidator.ValidateSuggestedBlock(default!, default!, out _, default).ReturnsForAnyArgs(static ci =>
+        {
+            ci[2] = BlockErrorMessages.FutureSealParameters;
+            return false;
+        });
+        using SyncServer server = ctx.CreateSyncServer(local, blockValidator, validSeal ? Always.Valid : Always.Invalid);
+
+        void Announce() => server.AddNewBlock(block, totalDifficulty, ctx.NodeWhoSentTheBlock);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Announce, validSeal ? Throws.Nothing : Throws.TypeOf<EthSyncException>());
+            Assert.That(Announce, validSeal ? Throws.Nothing : Throws.TypeOf<EthSyncException>());
+            Assert.That(local.BestSuggestedHeader!.Hash, Is.EqualTo(block.ParentHash));
+        }
+
+        blockValidator.ReceivedWithAnyArgs(validSeal ? 1 : 2).ValidateSuggestedBlock(default!, default!, out _, default);
+    }
+
+    [Test]
     public void Rejects_new_old_blocks()
     {
         Context ctx = new();
@@ -688,14 +774,25 @@ public class SyncServerTests
         SyncPeerMock syncPeerMock1 = CreateSyncPeerMock(remoteBlockTree, remoteServer1, TestItem.PublicKeyA);
         PeerInfo peer1 = new(syncPeerMock1);
         ISyncServer remoteServer2 = Substitute.For<ISyncServer>();
+        TaskCompletionSource delivered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        remoteServer2.When(server => server.AddNewBlock(
+            Arg.Is<Block>(block => block.Hash == remoteBlockTree.Head!.Hash), Arg.Any<UInt256>(), Arg.Any<ISyncPeer>()))
+            .Do(_ => delivered.TrySetResult());
         SyncPeerMock syncPeerMock2 = CreateSyncPeerMock(remoteBlockTree, remoteServer2, TestItem.PublicKeyB);
         PeerInfo peer2 = new(syncPeerMock2);
         ConfigurePeers(ctx, [peer1, peer2]);
-        ctx.SyncServer.AddNewBlock(remoteBlockTree.Head!, remoteBlockTree.GetTotalDifficulty(remoteBlockTree.Head!.Header)!.Value, peer1.SyncPeer);
-        ctx.SyncServer.AddNewBlock(remoteBlockTree.Head!, remoteBlockTree.GetTotalDifficulty(remoteBlockTree.Head!.Header)!.Value, peer2.SyncPeer);
-        // Notifications fire on a separate task, and one that starts after Close() is dropped, so wait for the delivery.
-        await Wait.ForCondition(() => remoteServer2.ReceivedCalls().Any(static c => c.GetMethodInfo().Name == nameof(ISyncServer.AddNewBlock)), TimeSpan.FromSeconds(10), TimeSpan.FromMilliseconds(10));
-        await Task.WhenAll(syncPeerMock1.Close(), syncPeerMock2.Close());
+        UInt256 headDifficulty = remoteBlockTree.GetTotalDifficulty(remoteBlockTree.Head!.Header)!.Value;
+        ctx.SyncServer.AddNewBlock(remoteBlockTree.Head!, headDifficulty, peer1.SyncPeer);
+        ctx.SyncServer.AddNewBlock(remoteBlockTree.Head!, headDifficulty, peer2.SyncPeer);
+        try
+        {
+            Assert.That(async () => await delivered.Task.WaitAsync(TimeSpan.FromSeconds(5)), Throws.Nothing,
+                "block delivery must complete before closing the send queues");
+        }
+        finally
+        {
+            await Task.WhenAll(syncPeerMock1.Close(), syncPeerMock2.Close()).WaitAsync(TimeSpan.FromSeconds(5));
+        }
         remoteServer1.DidNotReceive().AddNewBlock(remoteBlockTree.Head!, Arg.Any<UInt256>(), Arg.Any<ISyncPeer>());
         remoteServer2.Received().AddNewBlock(Arg.Is<Block>(b => b.Hash == remoteBlockTree.Head!.Hash), Arg.Any<UInt256>(), Arg.Any<ISyncPeer>());
     }
@@ -1514,7 +1611,7 @@ public class SyncServerTests
         public Task<SyncPeerAllocation> Allocate(IPeerAllocationStrategy peerAllocationStrategy, AllocationContexts allocationContexts, int timeoutMilliseconds = 0, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public void Free(SyncPeerAllocation syncPeerAllocation) => throw new NotSupportedException();
         public void ReportNoSyncProgress(PeerInfo peerInfo, AllocationContexts allocationContexts) => throw new NotSupportedException();
-        public void ReportBreachOfProtocol(PeerInfo peerInfo, DisconnectReason disconnectReason, string details) => throw new NotSupportedException();
+        public void ReportBreachOfProtocol(PeerInfo? peerInfo, DisconnectReason disconnectReason, string details) => throw new NotSupportedException();
         public void ReportWeakPeer(PeerInfo peerInfo, AllocationContexts allocationContexts) => throw new NotSupportedException();
         public Task<int?> EstimateRequestLimit(RequestType requestType, IPeerAllocationStrategy peerAllocationStrategy, AllocationContexts contexts, CancellationToken token) => throw new NotSupportedException();
         public void WakeUpAll() => throw new NotSupportedException();
@@ -1586,6 +1683,7 @@ public class SyncServerTests
             ISealValidator? sealValidator = null,
             ISyncModeSelector? syncModeSelector = null,
             ISpecProvider? specProvider = null,
+            ILogManager? logManager = null,
             IReceiptFinder? receiptFinder = null,
             IHeaderStore? headerStore = null,
             IChainLevelInfoRepository? chainLevelInfoRepository = null,
@@ -1610,7 +1708,7 @@ public class SyncServerTests
                 HistoryPruner,
                 specProvider ?? MainnetSpecProvider.Instance,
                 admissionDelay ?? NoBlockAdmissionDelay.Instance,
-                LimboLogs.Instance,
+                logManager ?? LimboLogs.Instance,
                 chainLevelInfoRepository: chainLevelInfoRepository);
 
         public SyncServer CreateSyncServer(IBlockAccessListStore blockAccessListStore) =>

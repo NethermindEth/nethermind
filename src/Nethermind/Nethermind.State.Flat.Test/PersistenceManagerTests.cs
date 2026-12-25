@@ -2249,6 +2249,34 @@ public class PersistenceManagerTests
         Substitute.For<IProcessExitSource>());
 
     [Test]
+    public void Block_data_is_flushed_before_either_tier_is_persisted([Values] bool persistedTier)
+    {
+        IStatePersistenceBarrier barrier = Substitute.For<IStatePersistenceBarrier>();
+        using Snapshot snapshot = _resourcePool.CreateSnapshot(Block0, CreateStateId(1), ResourcePool.Usage.MainBlockProcessing);
+        using PersistedSnapshot persisted = _tier.ConvertToPersistedBase(snapshot);
+        using PersistenceManager persistenceManager = new(
+            _config,
+            _tier.Resolve<ICompactionSchedule>(),
+            _finalizedStateProvider,
+            _persistence,
+            _snapshotRepository,
+            barrier,
+            LimboLogs.Instance,
+            _persistedSnapshotCompactor,
+            _tier.Loader,
+            Substitute.For<IProcessExitSource>());
+
+        if (persistedTier) persistenceManager.PersistPersistedSnapshot(persisted);
+        else persistenceManager.PersistSnapshot(snapshot);
+
+        Received.InOrder(() =>
+        {
+            barrier.FlushDeferred();
+            _persistence.CreateWriteBatch(Block0, CreateStateId(1));
+        });
+    }
+
+    [Test]
     public void PersistSnapshot_WithSelfDestructedAddresses_CallsSelfDestruct()
     {
         // Arrange
@@ -3179,6 +3207,7 @@ public class PersistenceManagerTests
             public void SelfDestructRange(in ValueHash256 fromPath, in ValueHash256 toPath, in ValueHash256? keptAccount) => inner.SelfDestructRange(fromPath, toPath, keptAccount);
             public void DeleteStateTrieNodeRange(in ValueHash256 from, in ValueHash256 to) => inner.DeleteStateTrieNodeRange(from, to);
             public void DeleteStorageTrieNodeRange(in ValueHash256 addressHash, in ValueHash256 from, in ValueHash256 to) => inner.DeleteStorageTrieNodeRange(addressHash, from, to);
+            public void DeleteStorageTrieNodeRange(in ValueHash256 addressHash, in ValueHash256 from, in ValueHash256 to, Action? beforeDelete) => inner.DeleteStorageTrieNodeRange(addressHash, from, to, beforeDelete);
             public void SetMigrationCursor(in MigrationCursor? cursor) => inner.SetMigrationCursor(cursor);
             public void Abort() => inner.Abort();
             public void Dispose() => inner.Dispose();

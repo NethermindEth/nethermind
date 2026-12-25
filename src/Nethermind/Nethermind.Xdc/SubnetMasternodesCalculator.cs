@@ -5,17 +5,17 @@ using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Xdc.Spec;
 using Nethermind.Xdc.Types;
-using System;
 using System.Linq;
 
 namespace Nethermind.Xdc;
 
 internal class SubnetMasternodesCalculator(ISubnetSnapshotManager snapshotManager) : ISubnetMasternodesCalculator
 {
-    public (Address[] Masternodes, Address[] PenalizedNodes) CalculateNextEpochMasternodes(ulong blockNumber, Hash256 parentHash, IXdcReleaseSpec spec)
+    /// <inheritdoc/>
+    public (Address[] Masternodes, Address[] PenalizedNodes)? CalculateNextEpochMasternodes(ulong blockNumber, Hash256 parentHash, IXdcReleaseSpec spec)
     {
         if (snapshotManager.GetSnapshotByBlockNumber(blockNumber, spec) is not SubnetSnapshot previousSnapshot)
-            throw new InvalidOperationException($"No snapshot found for header #{blockNumber}");
+            return null;
 
         return (previousSnapshot.NextEpochCandidates
             .Except(previousSnapshot.NextEpochPenalties)

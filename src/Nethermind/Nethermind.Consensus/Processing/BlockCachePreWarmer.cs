@@ -346,7 +346,8 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         BeforeSeeding?.Invoke();
         try
         {
-            Blockchain.Metrics.PrewarmMempoolRunsStored += recorded.SeedWhereEmpty(block, spec, footprints, this, token);
+            // A run taken over has its writes hinted from here, so its replay finds most of their trie paths already queued.
+            Blockchain.Metrics.PrewarmMempoolRunsStored += recorded.SeedWhereEmpty(block, spec, footprints, this, token, _preBlockCaches.MainScope);
         }
         catch (Exception ex)
         {

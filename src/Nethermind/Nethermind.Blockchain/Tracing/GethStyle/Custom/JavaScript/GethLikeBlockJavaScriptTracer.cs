@@ -3,40 +3,59 @@
 
 
 using System;
+using System.ComponentModel;
 using System.IO;
+using System.Threading;
 using Microsoft.ClearScript;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Exceptions;
 using Nethermind.Core.Specs;
 using Nethermind.Int256;
 using Nethermind.Evm.State;
 
 namespace Nethermind.Blockchain.Tracing.GethStyle.Custom.JavaScript;
 
-public class GethLikeBlockJavaScriptTracer(IWorldState worldState, IReleaseSpec spec, GethTraceOptions options)
-    : BlockTracerBase<GethLikeTxTrace, GethLikeJavaScriptTxTracer>(options.TxHash), IDisposable
+public class GethLikeBlockJavaScriptTracer : BlockTracerBase<GethLikeTxTrace, GethLikeJavaScriptTxTracer>, IDisposable
 {
+    private readonly IReleaseSpec _spec;
+    private readonly GethTraceOptions _options;
+    private readonly Func<CancellationToken, JavaScriptTracerWorker>? _startWorker;
     private readonly Context _ctx = new();
-    private readonly Db _db = new(worldState);
+    private readonly Db _db;
     private int _index;
     private Transaction? _indexedCall;
-    // Validated on construction so an unusable tracer is refused before any transaction; inline code keeps the
-    // runtime it was compiled in, with its script cached.
-    private TracerRuntime? _runtime = CreateRuntime(options);
+    private TracerRuntime? _runtime;
+    private JavaScriptTracerWorker? _worker;
     private GethLikeJavaScriptTxTracer? _currentTxTracer;
     private Hash256? _blockHash;
     private Address? _coinbase;
     private UInt256 _baseFee;
 
+    public GethLikeBlockJavaScriptTracer(IWorldState worldState, IReleaseSpec spec, GethTraceOptions options)
+        : this(worldState, spec, options, JavaScriptTracerWorker.IsRunnerProcess ? JavaScriptTracerWorker.Start : (Func<CancellationToken, JavaScriptTracerWorker>?)null)
+    {
+    }
+
+    /// <param name="startWorker">Starts the worker that runs the script, or null to run it in this process.</param>
+    internal GethLikeBlockJavaScriptTracer(IWorldState worldState, IReleaseSpec spec, GethTraceOptions options,
+        Func<CancellationToken, JavaScriptTracerWorker>? startWorker) : base(options.TxHash)
+    {
+        _spec = spec;
+        _options = options;
+        _startWorker = startWorker;
+        _db = new(worldState);
+        // Validated on construction so an unusable tracer is refused before any transaction; inline code keeps the
+        // runtime it was compiled in, with its script cached.
+        if (startWorker is null) _runtime = CreateRuntime(options);
+        else _worker = CreateWorker(options, startWorker);
+    }
+
     private static TracerRuntime? CreateRuntime(GethTraceOptions options)
     {
         try
         {
-            if (options.RefuseInlineTracer && !TracerRuntime.IsShippedTracer(options.Tracer))
-            {
-                throw new ArgumentException(TracerRuntime.InlineTracerError(options.Tracer));
-            }
-
+            ThrowIfInlineTracerRefused(options);
             return options is { JavaScriptBatch: { } batch, Tracer: { } tracer }
                 ? batch.Get(tracer)
                 : TracerRuntime.CreateValidated(options.Tracer, options.JavaScriptRuntimeCount);
@@ -47,14 +66,53 @@ public class GethLikeBlockJavaScriptTracer(IWorldState worldState, IReleaseSpec 
         }
     }
 
+    private static JavaScriptTracerWorker CreateWorker(GethTraceOptions options, Func<CancellationToken, JavaScriptTracerWorker> startWorker)
+    {
+        CancellationToken external = options.DeadlineScope?.External ?? options.ExecutionCancellationToken;
+        using CancellationTokenSource startup = CancellationTokenSource.CreateLinkedTokenSource(external);
+        startup.CancelAfter(JavaScriptTracerWorker.StartupTimeout);
+        JavaScriptTracerWorker? worker = null;
+        try
+        {
+            ThrowIfInlineTracerRefused(options);
+            worker = startWorker(startup.Token);
+            worker.Compile(options.Tracer ?? throw new ArgumentException("No tracer is selected."), options.JavaScriptMaxCollectionLength, options.JavaScriptMaxJsonParseLength, startup.Token);
+            return worker;
+        }
+        catch (Exception exception)
+        {
+            worker?.Dispose();
+            external.ThrowIfCancellationRequested();
+            if (exception is OperationCanceledException && startup.IsCancellationRequested)
+                throw new JavaScriptTraceFailure(exception, "The JavaScript tracer could not start before its startup deadline.");
+            if (IsStartFailure(exception, options.CaptureJavaScriptErrors))
+                throw new JavaScriptTraceFailure(exception);
+            throw;
+        }
+    }
+
+    private static void ThrowIfInlineTracerRefused(GethTraceOptions options)
+    {
+        if (options.RefuseInlineTracer && !TracerRuntime.IsShippedTracer(options.Tracer))
+        {
+            throw new ArgumentException(TracerRuntime.InlineTracerError(options.Tracer));
+        }
+    }
+
+    internal static bool IsStartFailure(Exception exception, bool captureJavaScriptErrors) =>
+        exception is ArgumentException
+            ? captureJavaScriptErrors
+            : exception is not ConcurrencyLimitReachedException and (IOException or InvalidDataException or InvalidOperationException or NotSupportedException or Win32Exception
+                or TimeoutException or UnauthorizedAccessException);
+
     public override void StartNewBlockTrace(Block block)
     {
         _ctx.block = block.Number;
         _coinbase = block.Header.GasBeneficiary ?? Address.Zero;
         _blockHash = block.Hash;
         _baseFee = block.BaseFeePerGas;
-        _index = options.TxHash is { } txHash ? block.GetTransactionIndex(txHash.ValueHash256) : 0;
-        _indexedCall = options.TxIndex is { } index && index < (ulong)block.Transactions.Length ? block.Transactions[(int)index] : null;
+        _index = _options.TxHash is { } txHash ? block.GetTransactionIndex(txHash.ValueHash256) : 0;
+        _indexedCall = _options.TxIndex is { } index && index < (ulong)block.Transactions.Length ? block.Transactions[(int)index] : null;
         base.StartNewBlockTrace(block);
     }
 
@@ -72,13 +130,28 @@ public class GethLikeBlockJavaScriptTracer(IWorldState worldState, IReleaseSpec 
     {
         ArgumentNullException.ThrowIfNull(tx);
         SetTransactionCtx(tx);
-        _runtime ??= new TracerRuntime(options.JavaScriptRuntimeCount);
-        Engine engine = new(spec, _runtime, options.JavaScriptMaxCollectionLength, options.JavaScriptMaxJsonParseLength);
+        bool isFrameTransaction = tx.SupportsFrames;
+        if (_worker is { } worker)
+        {
+            if (!worker.CanReuse)
+            {
+                worker.Dispose();
+                _worker = CreateWorker(_options, _startWorker!);
+            }
+            return _currentTxTracer = new GethLikeJavaScriptTxTracer(_worker, _db, _ctx, _options, _spec.IsPrecompile)
+            {
+                IsFrameTransaction = isFrameTransaction,
+                IsEip8565Enabled = _spec.IsEip8565Enabled
+            };
+        }
+        _runtime ??= new TracerRuntime(_options.JavaScriptRuntimeCount);
+        Engine engine = new(_spec, _runtime, _options.JavaScriptMaxCollectionLength, _options.JavaScriptMaxJsonParseLength);
         try
         {
-            return _currentTxTracer = new GethLikeJavaScriptTxTracer(engine, _db, _ctx, options)
+            return _currentTxTracer = new GethLikeJavaScriptTxTracer(engine, _db, _ctx, _options)
             {
-                IsFrameTransaction = tx.SupportsFrames
+                IsFrameTransaction = isFrameTransaction,
+                IsEip8565Enabled = _spec.IsEip8565Enabled
             };
         }
         catch
@@ -96,10 +169,10 @@ public class GethLikeBlockJavaScriptTracer(IWorldState worldState, IReleaseSpec 
         _ctx.Output = null;
         _ctx.gasUsed = 0;
         // Geth exposes the effective gas tip, not the effective gas price, as ctx.gasPrice.
-        _ctx.GasPrice = tx.CalculateMaxPriorityFeePerGas(spec.IsEip1559Enabled, _baseFee);
+        _ctx.GasPrice = tx.CalculateMaxPriorityFeePerGas(_spec.IsEip1559Enabled, _baseFee);
         _ctx.TxHash = tx.Hash;
         // A seeded synthetic call can share a hash with an earlier transaction that was skipped.
-        if (options.TxIndex is { } index && ReferenceEquals(tx, _indexedCall)) _index = (int)index;
+        if (_options.TxIndex is { } index && ReferenceEquals(tx, _indexedCall)) _index = (int)index;
         _ctx.txIndex = tx.Hash is not null ? _index++ : null;
         _ctx.gas = tx.GasLimit;
         _ctx.type = "CALL";
@@ -112,13 +185,12 @@ public class GethLikeBlockJavaScriptTracer(IWorldState worldState, IReleaseSpec 
     /// <inheritdoc/>
     /// <remarks>
     /// The base calls this once per transaction start. Skipping an ownerless prefix advances its hashed-transaction
-    /// index and appends an alignment placeholder for recovery and mux children. Filtered replay must discard and
-    /// dispose these prefix entries through <c>KeepTrace</c> before publishing results.
+    /// index and appends an alignment placeholder for recovery and mux children.
     /// </remarks>
     protected override bool ShouldTraceTx(Transaction? tx)
     {
         if (tx is null || !base.ShouldTraceTx(tx)) return false;
-        if (options.DeadlineScope is { Current: null })
+        if (_options.DeadlineScope is { Current: null })
         {
             if (tx.Hash is not null) _index++;
             AddTrace(new GethLikeTxTrace { TxHash = tx.Hash });
@@ -138,7 +210,9 @@ public class GethLikeBlockJavaScriptTracer(IWorldState worldState, IReleaseSpec 
     {
         _currentTxTracer?.Dispose();
         _currentTxTracer = null;
-        if (options.JavaScriptBatch is null) _runtime?.Dispose();
+        if (_options.JavaScriptBatch is null) _runtime?.Dispose();
         _runtime = null;
+        _worker?.Dispose();
+        _worker = null;
     }
 }

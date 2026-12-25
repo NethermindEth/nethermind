@@ -98,7 +98,7 @@ public class LightTxDecoderTests
     {
         // [0] is a keyed domain, not the account nonce, so it must survive as itself rather than collapse to an absent field.
         // [] selects the account nonce under EIP-8250, where an absent set is the refused legacy shape.
-        UInt256[][] nonceKeySets = [null, [], [UInt256.Zero], [0xbeef], [1, UInt256.MaxValue], FullWidthKeys()];
+        UInt256[][] nonceKeySets = [null!, [], [UInt256.Zero], [0xbeef], [1, UInt256.MaxValue], FullWidthKeys()];
         foreach (ulong? deadline in (ulong?[])[null, 0ul, 1_000ul])
         {
             foreach (UInt256[] nonceKeys in nonceKeySets)
@@ -134,10 +134,10 @@ public class LightTxDecoderTests
         lightBlobTxs.Set(UnreadableRecordKey, EncodeWithBlobFieldsLast(BlobCarryingTx(type, deadline)));
         lightBlobTxs.Set(ReadableRecordKey, LightTxDecoder.Encode(readable));
 
-        List<MempoolTransaction> loaded = null;
+        List<MempoolTransaction>? loaded = null;
         Assert.That(() => loaded = [.. new BlobTxStorage(database).GetAll()], Throws.Nothing);
         Assert.That(loaded, Has.Count.EqualTo(1));
-        Assert.That(loaded[0].Hash, Is.EqualTo(readable.Hash));
+        Assert.That(loaded![0].Hash, Is.EqualTo(readable.Hash));
     }
 
     // A record layout change leaves every record unreadable at once, so the skips have to collapse into one line
@@ -197,10 +197,10 @@ public class LightTxDecoderTests
 
         lightBlobTxs.Set([(byte)corrupt.Length], LightTxDecoder.Encode(readable));
 
-        List<MempoolTransaction> loaded = null;
+        List<MempoolTransaction>? loaded = null;
         Assert.That(() => loaded = [.. new BlobTxStorage(database).GetAll()], Throws.Nothing);
         Assert.That(loaded, Has.Count.EqualTo(1));
-        Assert.That(loaded[0].Hash, Is.EqualTo(readable.Hash));
+        Assert.That(loaded![0].Hash, Is.EqualTo(readable.Hash));
     }
 
     private static readonly byte[] UnreadableRecordKey = [0];
@@ -257,7 +257,7 @@ public class LightTxDecoderTests
     public void Round_trip_carries_the_nonce_keys_and_the_payer_in_one_group(bool withKeys, bool withPayer)
     {
         // Two keys, each 20 bytes wide: the shape that is byte-identical to an address plus a scalar.
-        UInt256[] keys = withKeys ? [UInt256.One << 152, (UInt256.One << 152) + 1] : null;
+        UInt256[]? keys = withKeys ? [UInt256.One << 152, (UInt256.One << 152) + 1] : null;
         MempoolTransaction tx = BlobCarryingTx(TxType.FrameTx, nonceKeys: keys);
         if (withPayer)
         {
@@ -303,8 +303,8 @@ public class LightTxDecoderTests
     public void A_record_whose_exposure_slot_holds_the_placeholder_decodes_as_unpriced()
     {
         byte[] bare = FrameRecordWithoutGroup();
-        // [keys: [], payer: absent, exposure: placeholder, paymaster: AddressC, max_fee: 5]
-        byte[] group = [0xD9, 0xC0, 0x80, 0x80, 0x94, .. TestItem.AddressC.Bytes, 0x05];
+        // [keys: [], payer: absent, exposure: placeholder, paymaster: AddressC, max_fee: 5, key set: no, full hash]
+        byte[] group = [0xF8, 0x3B, 0xC0, 0x80, 0x80, 0x94, .. TestItem.AddressC.Bytes, 0x05, 0x80, 0xA0, .. TestItem.KeccakB.Bytes];
 
         MempoolTransaction decodedRecord = LightTxDecoder.Decode([.. bare, .. group]);
         LightTransaction decoded = (LightTransaction)decodedRecord.Transaction;
@@ -347,7 +347,7 @@ public class LightTxDecoderTests
     public void Round_trip_carries_the_paymaster(bool withPayer, bool withKeys)
     {
         // Two keys, each 20 bytes wide: the shape byte-identical to an address plus a scalar.
-        UInt256[] keys = withKeys ? [UInt256.One << 152, (UInt256.One << 152) + 1] : null;
+        UInt256[]? keys = withKeys ? [UInt256.One << 152, (UInt256.One << 152) + 1] : null;
         MempoolTransaction tx = BlobCarryingTx(TxType.FrameTx, nonceKeys: keys, paymaster: TestItem.AddressC);
         if (withPayer)
         {
@@ -418,6 +418,27 @@ public class LightTxDecoderTests
     }
 
     [Test]
+    public void A_frame_record_without_a_full_hash_is_not_restored()
+    {
+        byte[] bare = FrameRecordWithoutGroup();
+        byte[] groupWithoutFullHash = [0xC6, 0xC0, 0x80, 0x80, 0x80, 0x05, 0x80];
+        byte[] legacyRecord = [.. bare, .. groupWithoutFullHash];
+        MempoolTransaction readable = BlobCarryingTx(TxType.FrameTx);
+        using MemColumnsDb<BlobTxsColumns> database = new();
+        IDb lightBlobTxs = database.GetColumnDb(BlobTxsColumns.LightBlobTxs);
+        lightBlobTxs.Set(UnreadableRecordKey, legacyRecord);
+        lightBlobTxs.Set(ReadableRecordKey, LightTxDecoder.Encode(readable));
+
+        List<MempoolTransaction> loaded = [.. new BlobTxStorage(database).GetAll()];
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(() => LightTxDecoder.Decode(legacyRecord), Throws.InstanceOf<RlpReaderException>());
+            Assert.That(loaded.Select(static tx => tx.Hash), Is.EqualTo(new[] { readable.Hash }));
+        }
+    }
+
+    [Test]
     public void Round_trip_of_a_blob_record_has_no_max_fee()
     {
         LightTransaction decoded = (LightTransaction)LightTxDecoder.Decode(LightTxDecoder.Encode(BlobCarryingTx(TxType.Blob))).Transaction;
@@ -435,8 +456,8 @@ public class LightTxDecoderTests
     public void A_group_carrying_a_slot_this_build_does_not_know_still_decodes()
     {
         byte[] bare = FrameRecordWithoutGroup();
-        // [keys: [], payer: absent, exposure: 0, paymaster: AddressC, max_fee: 5, key set: yes, one slot this build has no name for]
-        byte[] group = [0xDB, 0xC0, 0x80, 0x80, 0x94, .. TestItem.AddressC.Bytes, 0x05, 0x01, 0x02];
+        // [keys: [], payer: absent, exposure: 0, paymaster: AddressC, max_fee: 5, key set: yes, full hash, one slot this build has no name for]
+        byte[] group = [0xF8, 0x3C, 0xC0, 0x80, 0x80, 0x94, .. TestItem.AddressC.Bytes, 0x05, 0x01, 0xA0, .. TestItem.KeccakB.Bytes, 0x02];
 
         MempoolTransaction decodedRecord = LightTxDecoder.Decode([.. bare, .. group]);
         LightTransaction decoded = (LightTransaction)decodedRecord.Transaction;
@@ -447,6 +468,24 @@ public class LightTxDecoderTests
             Assert.That(decoded.PersistedPaymaster, Is.EqualTo(TestItem.AddressC));
             Assert.That(decodedRecord.PayerAddress, Is.Null);
             Assert.That(decoded.MaxFee, Is.EqualTo((UInt256)5));
+            Assert.That(FrameTxHash.GetFullHash(decoded), Is.EqualTo(TestItem.KeccakB));
+        }
+    }
+
+    [Test]
+    public void A_frame_record_round_trips_its_full_hash()
+    {
+        LightTransaction record = new(
+            TestItem.AddressA, nonce: 7, TestItem.KeccakA, value: 5, gasLimit: 1_000_000,
+            gasPrice: 1, maxFeePerGas: 2, maxFeePerBlobGas: 3, [new byte[32]], size: 100,
+            ProofVersion.V1, BlobCellMask.Full, sparseBlobNetworkSize: 100, TxType.FrameTx, fullHash: TestItem.KeccakC);
+
+        LightTransaction decoded = (LightTransaction)LightTxDecoder.Decode(LightTxDecoder.Encode(new MempoolTransaction(record, null))).Transaction;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(decoded.Hash, Is.EqualTo(TestItem.KeccakA));
+            Assert.That(FrameTxHash.GetFullHash(decoded), Is.EqualTo(TestItem.KeccakC));
         }
     }
 
@@ -456,8 +495,8 @@ public class LightTxDecoderTests
     public void A_group_whose_paymaster_slot_is_empty_decodes_as_unsponsored()
     {
         byte[] bare = FrameRecordWithoutGroup();
-        // [keys: [], payer: absent, exposure: 0, paymaster: absent, max_fee: 5]
-        byte[] group = [0xC5, 0xC0, 0x80, 0x80, 0x80, 0x05];
+        // [keys: [], payer: absent, exposure: 0, paymaster: absent, max_fee: 5, key set: no, full hash]
+        byte[] group = [0xE7, 0xC0, 0x80, 0x80, 0x80, 0x05, 0x80, 0xA0, .. TestItem.KeccakB.Bytes];
 
         LightTransaction decoded = (LightTransaction)LightTxDecoder.Decode([.. bare, .. group]).Transaction;
 
@@ -470,14 +509,14 @@ public class LightTxDecoderTests
     [Test]
     public void A_paymaster_grows_a_frame_record_by_the_address()
     {
-        static LightTransaction Record(Address paymaster) => new(
+        static LightTransaction Record(Address? paymaster) => new(
             TestItem.AddressA, nonce: 7, TestItem.KeccakA, value: 5, gasLimit: 1_000_000,
             gasPrice: 1, maxFeePerGas: 2, maxFeePerBlobGas: 3, [new byte[32]], size: 100,
             ProofVersion.V1, BlobCellMask.Full, sparseBlobNetworkSize: 100, TxType.FrameTx, paymaster: paymaster);
 
         int grownBy = LightTxDecoder.Encode(Record(TestItem.AddressC)).Length - LightTxDecoder.Encode(Record(null)).Length;
 
-        Assert.That(grownBy, Is.EqualTo(21 - 1));
+        Assert.That(grownBy, Is.EqualTo(21));
     }
 
     // A zero price is what the decoder hands back as absent, as the placeholder is.
@@ -513,7 +552,7 @@ public class LightTxDecoderTests
 
         int grownBy = LightTxDecoder.Encode(withPayer).Length - LightTxDecoder.Encode(bare).Length;
 
-        Assert.That(grownBy, Is.EqualTo(21 - 1));
+        Assert.That(grownBy, Is.EqualTo(21));
     }
 
     // A record of any other type carries no group, so its layout is the one every earlier build wrote.
@@ -535,7 +574,7 @@ public class LightTxDecoderTests
         return record;
     }
 
-    private static MempoolTransaction BlobCarryingTx(TxType type, ulong? deadline = null, UInt256[] nonceKeys = null, Address paymaster = null)
+    private static MempoolTransaction BlobCarryingTx(TxType type, ulong? deadline = null, UInt256[]? nonceKeys = null, Address? paymaster = null)
     {
         byte[][] versionedHashes = [new byte[32]];
         Transaction tx = new()

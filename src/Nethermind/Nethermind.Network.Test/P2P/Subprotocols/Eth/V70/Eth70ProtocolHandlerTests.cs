@@ -4,6 +4,7 @@
 using System;
 using System.Buffers;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Net;
 using System.Runtime.CompilerServices;
@@ -105,7 +106,7 @@ public class Eth70ProtocolHandlerTests
             .ForEach(c => (c.GetArguments()[0] as P2PMessage)?.Dispose());
 
         _handler.Dispose();
-        _session.Dispose();
+        _session!.Dispose();
         _syncManager.Dispose();
     }
 
@@ -149,7 +150,7 @@ public class Eth70ProtocolHandlerTests
         HandleZeroMessage(request, Eth70MessageCode.GetReceipts);
 
         _session.Received().DeliverMessage(Arg.Is<ReceiptsMessage70>(m =>
-            m.LastBlockIncomplete && m.TxReceipts.Count == 1 && m.TxReceipts[0].Length < receiptCount));
+            m.LastBlockIncomplete && m.TxReceipts.Count == 1 && m.TxReceipts[0]!.Length < receiptCount));
     }
 
     [Test]
@@ -162,7 +163,7 @@ public class Eth70ProtocolHandlerTests
         HandleZeroMessage(request, Eth70MessageCode.GetReceipts);
 
         _session.Received().DeliverMessage(Arg.Is<ReceiptsMessage70>(m =>
-            m.TxReceipts.Count == 1 && m.TxReceipts[0].Length == 0 && !m.LastBlockIncomplete));
+            m.TxReceipts.Count == 1 && m.TxReceipts[0]!.Length == 0 && !m.LastBlockIncomplete));
     }
 
     [Test]
@@ -228,9 +229,9 @@ public class Eth70ProtocolHandlerTests
 
         _session.Received().DeliverMessage(Arg.Is<ReceiptsMessage70>(m =>
             m.TxReceipts.Count == 1 &&
-            m.TxReceipts[0].Length == expectedLength &&
-            (expectedLength == 0 || m.TxReceipts[0][0].GasUsedTotal == receipts[expectedFirstReceiptIndex!.Value].GasUsedTotal) &&
-            (expectedLength == 0 || m.TxReceipts[0][expectedLength - 1].GasUsedTotal == receipts[expectedLastReceiptIndex!.Value].GasUsedTotal) &&
+            m.TxReceipts[0]!.Length == expectedLength &&
+            (expectedLength == 0 || m.TxReceipts[0]![0].GasUsedTotal == receipts[expectedFirstReceiptIndex!.Value].GasUsedTotal) &&
+            (expectedLength == 0 || m.TxReceipts[0]![expectedLength - 1].GasUsedTotal == receipts[expectedLastReceiptIndex!.Value].GasUsedTotal) &&
             !m.LastBlockIncomplete));
     }
 
@@ -245,7 +246,7 @@ public class Eth70ProtocolHandlerTests
         HandleIncomingStatusMessage();
         HandleZeroMessage(request, Eth70MessageCode.GetReceipts);
 
-        _session.Received().InitiateDisconnect(DisconnectReason.BackgroundTaskFailure,
+        _session.Received(1).InitiateDisconnect(DisconnectReason.BreachOfProtocol,
             Arg.Is<string>(s => s.Contains("Invalid firstBlockReceiptIndex")));
     }
 
@@ -264,8 +265,33 @@ public class Eth70ProtocolHandlerTests
         HandleIncomingStatusMessage();
         HandleZeroMessage(request, Eth70MessageCode.GetReceipts);
 
-        _session.Received().InitiateDisconnect(DisconnectReason.BackgroundTaskFailure,
+        _session.Received(1).InitiateDisconnect(DisconnectReason.BreachOfProtocol,
             Arg.Is<string>(s => s.Contains("Invalid firstBlockReceiptIndex")));
+    }
+
+    [Test]
+    public void Local_receipts_callback_failure_does_not_penalize_the_requester([Values] bool invalidData)
+    {
+        bool fail = true;
+        TxReceipt[] receipts = BuildSequentialReceipts(2);
+        _syncManager.GetReceipts(Arg.Any<Hash256>()).Returns(_ => fail
+            ? throw (invalidData
+                ? (Exception)new InvalidDataException("local receipt storage is invalid")
+                : new SubprotocolException("local receipt service is unavailable"))
+            : receipts);
+
+        HandleIncomingStatusMessage();
+        using GetReceiptsMessage70 failed = new(1111, 0, new[] { Keccak.Zero }.ToPooledList());
+        HandleZeroMessage(failed, Eth70MessageCode.GetReceipts);
+        _session.DidNotReceive().InitiateDisconnect(Arg.Any<DisconnectReason>(), Arg.Any<string>());
+        _session.DidNotReceive().DeliverMessage(Arg.Any<ReceiptsMessage70>());
+
+        fail = false;
+        using GetReceiptsMessage70 honest = new(2222, 0, new[] { Keccak.Zero }.ToPooledList());
+        HandleZeroMessage(honest, Eth70MessageCode.GetReceipts);
+        _session.Received(1).DeliverMessage(Arg.Is<ReceiptsMessage70>(message =>
+            message.RequestId == 2222 && message.TxReceipts.Count == 1 && message.TxReceipts[0]!.Length == 2));
+        _session.DidNotReceive().InitiateDisconnect(Arg.Any<DisconnectReason>(), Arg.Any<string>());
     }
 
     [Test]
@@ -287,16 +313,16 @@ public class Eth70ProtocolHandlerTests
                 ? receipts.Take(2).ToArray()
                 : receipts.Skip((int)sent.FirstBlockReceiptIndex).ToArray();
 
-            ReceiptsMessage70 response = new(sent.RequestId, new[] { payload }.ToPooledList(), sent.FirstBlockReceiptIndex == 0);
+            ReceiptsMessage70 response = new(sent.RequestId, new[] { payload }.ToPooledList<TxReceipt[]?>(), sent.FirstBlockReceiptIndex == 0);
             HandleZeroMessage(response, Eth70MessageCode.Receipts);
         });
 
         HandleIncomingStatusMessage();
-        Task<IOwnedReadOnlyList<TxReceipt[]>> task = _handler.GetReceipts(new[] { Keccak.Zero }, CancellationToken.None);
+        Task<IOwnedReadOnlyList<TxReceipt[]?>> task = _handler.GetReceipts(new[] { Keccak.Zero }, CancellationToken.None);
 
-        using IOwnedReadOnlyList<TxReceipt[]> result = await task;
+        using IOwnedReadOnlyList<TxReceipt[]?> result = await task;
         Assert.That(result, Has.Count.EqualTo(1));
-        AssertReceiptsEqual(result[0], receipts);
+        AssertReceiptsEqual(result[0]!, receipts);
     }
 
     [Test]
@@ -322,17 +348,17 @@ public class Eth70ProtocolHandlerTests
                 ? [receipts[0], receipts[1]]
                 : [receipts[2]];
 
-            using ReceiptsMessage70 response = new(sent.RequestId, new[] { payload }.ToPooledList(), sent.FirstBlockReceiptIndex == 0);
+            using ReceiptsMessage70 response = new(sent.RequestId, new[] { payload }.ToPooledList<TxReceipt[]?>(), sent.FirstBlockReceiptIndex == 0);
             HandleZeroMessage(response, Eth70MessageCode.Receipts);
         });
 
         HandleIncomingStatusMessage();
-        using IOwnedReadOnlyList<TxReceipt[]> result = await _handler.GetReceipts(blockHashes, CancellationToken.None);
+        using IOwnedReadOnlyList<TxReceipt[]?> result = await _handler.GetReceipts(blockHashes, CancellationToken.None);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.Count, Is.EqualTo(1));
-            AssertReceiptsEqual(result[0], receipts);
+            AssertReceiptsEqual(result[0]!, receipts);
             Assert.That(requestCount, Is.EqualTo(2));
             Assert.That(blockHashes.IndexerReadCount, Is.EqualTo(blockHashes.Count));
         }
@@ -368,17 +394,17 @@ public class Eth70ProtocolHandlerTests
                 : [block1.Skip((int)sent.FirstBlockReceiptIndex).ToArray(), block2];
 
             bool lastBlockIncomplete = sent.FirstBlockReceiptIndex == 0;
-            ReceiptsMessage70 response = new(sent.RequestId, payload.ToPooledList(), lastBlockIncomplete);
+            ReceiptsMessage70 response = new(sent.RequestId, payload.ToPooledList<TxReceipt[]?>(), lastBlockIncomplete);
             HandleZeroMessage(response, Eth70MessageCode.Receipts);
         });
 
         HandleIncomingStatusMessage();
-        Task<IOwnedReadOnlyList<TxReceipt[]>> task = _handler.GetReceipts(new[] { Keccak.Zero, TestItem.KeccakA }, CancellationToken.None);
+        Task<IOwnedReadOnlyList<TxReceipt[]?>> task = _handler.GetReceipts(new[] { Keccak.Zero, TestItem.KeccakA }, CancellationToken.None);
 
-        using IOwnedReadOnlyList<TxReceipt[]> result = await task;
+        using IOwnedReadOnlyList<TxReceipt[]?> result = await task;
         Assert.That(result, Has.Count.EqualTo(2));
-        AssertReceiptsEqual(result[0], block1);
-        AssertReceiptsEqual(result[1], block2);
+        AssertReceiptsEqual(result[0]!, block1);
+        AssertReceiptsEqual(result[1]!, block2);
         Assert.That(seenOffsets.AsSpan(), Is.SequenceEqualTo(new[] { 0L, 2L }));
     }
 
@@ -412,15 +438,15 @@ public class Eth70ProtocolHandlerTests
             GetReceiptsMessage70 sent = (GetReceiptsMessage70)call[0];
             int first = (int)sent.FirstBlockReceiptIndex;
             bool lastBlockIncomplete = first + pageSize < receipts.Length;
-            ReceiptsMessage70 response = new(sent.RequestId, new[] { receipts.Skip(first).Take(pageSize).ToArray() }.ToPooledList(), lastBlockIncomplete);
+            ReceiptsMessage70 response = new(sent.RequestId, new[] { receipts.Skip(first).Take(pageSize).ToArray() }.ToPooledList<TxReceipt[]?>(), lastBlockIncomplete);
             HandleZeroMessage(response, Eth70MessageCode.Receipts);
         });
 
         HandleIncomingStatusMessage();
-        using IOwnedReadOnlyList<TxReceipt[]> result = await _handler.GetReceipts(new[] { blockHash }, CancellationToken.None);
+        using IOwnedReadOnlyList<TxReceipt[]?> result = await _handler.GetReceipts(new[] { blockHash }, CancellationToken.None);
 
         Assert.That(result, Has.Count.EqualTo(1));
-        AssertReceiptsEqual(result[0], receipts);
+        AssertReceiptsEqual(result[0]!, receipts);
     }
 
     /// <summary>Without a local header the fork is unknown, so decreasing per-transaction gas is accepted once EIP-8116 is scheduled.</summary>
@@ -442,14 +468,14 @@ public class Eth70ProtocolHandlerTests
         _session.When(s => s.DeliverMessage(Arg.Any<GetReceiptsMessage70>())).Do(call =>
         {
             GetReceiptsMessage70 sent = (GetReceiptsMessage70)call[0];
-            using ReceiptsMessage70 response = new(sent.RequestId, new[] { receipts }.ToPooledList(), false);
+            using ReceiptsMessage70 response = new(sent.RequestId, new[] { receipts }.ToPooledList<TxReceipt[]?>(), false);
             HandleZeroMessage(response, Eth70MessageCode.Receipts);
         });
 
         HandleIncomingStatusMessage();
         async Task Act()
         {
-            using IOwnedReadOnlyList<TxReceipt[]> result = await _handler.GetReceipts(new[] { blockHash }, CancellationToken.None);
+            using IOwnedReadOnlyList<TxReceipt[]?> result = await _handler.GetReceipts(new[] { blockHash }, CancellationToken.None);
             Assert.That(result, Has.Count.EqualTo(1));
         }
 
@@ -479,7 +505,7 @@ public class Eth70ProtocolHandlerTests
             requestCount++;
             if (sent.FirstBlockReceiptIndex == 0)
             {
-                using ReceiptsMessage70 firstPage = new(sent.RequestId, new[] { block1.Take(2).ToArray() }.ToPooledList(), true);
+                using ReceiptsMessage70 firstPage = new(sent.RequestId, new[] { block1.Take(2).ToArray() }.ToPooledList<TxReceipt[]?>(), true);
                 HandleZeroMessage(firstPage, Eth70MessageCode.Receipts);
                 return;
             }
@@ -493,12 +519,12 @@ public class Eth70ProtocolHandlerTests
                 return;
             }
 
-            using ReceiptsMessage70 continuation = new(sent.RequestId, new[] { block1.Skip((int)sent.FirstBlockReceiptIndex).ToArray(), block2 }.ToPooledList(), false);
+            using ReceiptsMessage70 continuation = new(sent.RequestId, new[] { block1.Skip((int)sent.FirstBlockReceiptIndex).ToArray(), block2 }.ToPooledList<TxReceipt[]?>(), false);
             HandleZeroMessage(continuation, Eth70MessageCode.Receipts);
         });
 
         HandleIncomingStatusMessage();
-        Task<IOwnedReadOnlyList<TxReceipt[]>> task = _handler.GetReceipts([Keccak.Zero, TestItem.KeccakA],
+        Task<IOwnedReadOnlyList<TxReceipt[]?>> task = _handler.GetReceipts([Keccak.Zero, TestItem.KeccakA],
             new[] { block1.Length, block2.Length }, CancellationToken.None);
 
         if (exceedsCount)
@@ -511,9 +537,9 @@ public class Eth70ProtocolHandlerTests
             return;
         }
 
-        using IOwnedReadOnlyList<TxReceipt[]> result = await task;
-        AssertReceiptsEqual(result[0], block1);
-        AssertReceiptsEqual(result[1], block2);
+        using IOwnedReadOnlyList<TxReceipt[]?> result = await task;
+        AssertReceiptsEqual(result[0]!, block1);
+        AssertReceiptsEqual(result[1]!, block2);
     }
 
     [TestCase(-1, 3)]
@@ -554,7 +580,7 @@ public class Eth70ProtocolHandlerTests
 
         HandleIncomingStatusMessage();
         ReadOnlyMemory<int> counts = bounded ? new[] { 2, 2 } : ReadOnlyMemory<int>.Empty;
-        using IOwnedReadOnlyList<TxReceipt[]> result = await _handler.GetReceipts(hashes.Take(knownLeadingBlocks + 1).ToArray(), counts, CancellationToken.None);
+        using IOwnedReadOnlyList<TxReceipt[]?> result = await _handler.GetReceipts(hashes.Take(knownLeadingBlocks + 1).ToArray(), counts, CancellationToken.None);
 
         using (Assert.EnterMultipleScope())
         {
@@ -607,20 +633,20 @@ public class Eth70ProtocolHandlerTests
             GetReceiptsMessage70 sent = (GetReceiptsMessage70)call[0];
             TxReceipt[][] payload = [[], block2Receipts];
 
-            using ReceiptsMessage70 response = new(sent.RequestId, payload.ToPooledList(), lastBlockIncomplete: false);
+            using ReceiptsMessage70 response = new(sent.RequestId, payload.ToPooledList<TxReceipt[]?>(), lastBlockIncomplete: false);
             HandleZeroMessage(response, Eth70MessageCode.Receipts);
         });
 
         HandleIncomingStatusMessage();
-        using IOwnedReadOnlyList<TxReceipt[]> result = await _handler.GetReceipts(new[] { Keccak.Zero, TestItem.KeccakA }, CancellationToken.None);
+        using IOwnedReadOnlyList<TxReceipt[]?> result = await _handler.GetReceipts(new[] { Keccak.Zero, TestItem.KeccakA }, CancellationToken.None);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result, Has.Count.EqualTo(2));
             Assert.That(result[0], Is.Empty);
             Assert.That(result[1], Has.Length.EqualTo(block2Receipts.Length));
-            Assert.That(result[1][0].GasUsedTotal, Is.EqualTo(block2Receipts[0].GasUsedTotal));
-            Assert.That(result[1][0].Logs, Is.Empty);
+            Assert.That(result[1]![0].GasUsedTotal, Is.EqualTo(block2Receipts[0].GasUsedTotal));
+            Assert.That(result[1]![0].Logs, Is.Empty);
         }
     }
 
@@ -649,19 +675,19 @@ public class Eth70ProtocolHandlerTests
         });
 
         HandleIncomingStatusMessage();
-        Func<Task<IOwnedReadOnlyList<TxReceipt[]>>> act = async () =>
+        Func<Task<IOwnedReadOnlyList<TxReceipt[]?>>> act = async () =>
             await _handler.GetReceipts(new[] { Keccak.Zero, TestItem.KeccakA }, CancellationToken.None);
 
         if (expectedExceptionMessage is null)
         {
-            using IOwnedReadOnlyList<TxReceipt[]> result = await act();
+            using IOwnedReadOnlyList<TxReceipt[]?> result = await act();
             Assert.That(result, Has.Count.EqualTo(expectedResultCount));
         }
         else
         {
             SubprotocolException? exception = await Assert.ThrowsAsync<SubprotocolException>(async () =>
             {
-                using IOwnedReadOnlyList<TxReceipt[]> result = await act();
+                using IOwnedReadOnlyList<TxReceipt[]?> result = await act();
             });
             Assert.That(exception?.Message, Is.EqualTo(expectedExceptionMessage));
         }
@@ -688,14 +714,14 @@ public class Eth70ProtocolHandlerTests
                 throw new InvalidOperationException($"Unexpected first block receipt index {sent.FirstBlockReceiptIndex}");
             }
 
-            using ReceiptsMessage70 response = new(sent.RequestId, pageResponse.Receipts.ToPooledList(), pageResponse.LastBlockIncomplete);
+            using ReceiptsMessage70 response = new(sent.RequestId, pageResponse.Receipts.ToPooledList<TxReceipt[]?>(), pageResponse.LastBlockIncomplete);
             HandleZeroMessage(response, Eth70MessageCode.Receipts);
         });
 
         HandleIncomingStatusMessage();
         Func<Task> act = async () =>
         {
-            using IOwnedReadOnlyList<TxReceipt[]> result = await _handler.GetReceipts(testCase.RequestedHashes, CancellationToken.None);
+            using IOwnedReadOnlyList<TxReceipt[]?> result = await _handler.GetReceipts(testCase.RequestedHashes, CancellationToken.None);
         };
 
         SubprotocolException? exception = await Assert.ThrowsAsync<SubprotocolException>(async () => await act());
@@ -713,7 +739,7 @@ public class Eth70ProtocolHandlerTests
         _session.When(s => s.DeliverMessage(Arg.Any<GetReceiptsMessage70>())).Do(call =>
         {
             GetReceiptsMessage70 sent = (GetReceiptsMessage70)call[0];
-            ReceiptsMessage70 response = new(sent.RequestId, new[] { receipts }.ToPooledList(), true);
+            ReceiptsMessage70 response = new(sent.RequestId, new[] { receipts }.ToPooledList<TxReceipt[]?>(), true);
             HandleZeroMessage(response, Eth70MessageCode.Receipts);
         });
 
@@ -735,7 +761,7 @@ public class Eth70ProtocolHandlerTests
         _session.When(s => s.DeliverMessage(Arg.Any<GetReceiptsMessage70>())).Do(call =>
         {
             GetReceiptsMessage70 sent = (GetReceiptsMessage70)call[0];
-            ReceiptsMessage70 response = new(sent.RequestId, new[] { receipts }.ToPooledList(), false);
+            ReceiptsMessage70 response = new(sent.RequestId, new[] { receipts }.ToPooledList<TxReceipt[]?>(), false);
             HandleZeroMessage(response, Eth70MessageCode.Receipts);
         });
 
@@ -761,15 +787,15 @@ public class Eth70ProtocolHandlerTests
         _session.When(s => s.DeliverMessage(Arg.Any<GetReceiptsMessage70>())).Do(call =>
         {
             GetReceiptsMessage70 sent = (GetReceiptsMessage70)call[0];
-            ReceiptsMessage70 response = new(sent.RequestId, new[] { receipts }.ToPooledList(), false);
+            ReceiptsMessage70 response = new(sent.RequestId, new[] { receipts }.ToPooledList<TxReceipt[]?>(), false);
             HandleZeroMessage(response, Eth70MessageCode.Receipts);
         });
 
         HandleIncomingStatusMessage();
-        using IOwnedReadOnlyList<TxReceipt[]> result = await _handler.GetReceipts(new[] { Keccak.Zero }, CancellationToken.None);
+        using IOwnedReadOnlyList<TxReceipt[]?> result = await _handler.GetReceipts(new[] { Keccak.Zero }, CancellationToken.None);
 
         Assert.That(result, Has.Count.EqualTo(1));
-        AssertReceiptsEqual(result[0], receipts);
+        AssertReceiptsEqual(result[0]!, receipts);
     }
 
     [Test]
@@ -782,15 +808,15 @@ public class Eth70ProtocolHandlerTests
         _session.When(s => s.DeliverMessage(Arg.Any<GetReceiptsMessage70>())).Do(call =>
         {
             GetReceiptsMessage70 sent = (GetReceiptsMessage70)call[0];
-            using ReceiptsMessage70 response = new(sent.RequestId, new[] { receipts }.ToPooledList(), false);
+            using ReceiptsMessage70 response = new(sent.RequestId, new[] { receipts }.ToPooledList<TxReceipt[]?>(), false);
             HandleZeroMessage(response, Eth70MessageCode.Receipts);
         });
 
         HandleIncomingStatusMessage();
-        using IOwnedReadOnlyList<TxReceipt[]> result = await _handler.GetReceipts(new[] { blockHash }, CancellationToken.None);
+        using IOwnedReadOnlyList<TxReceipt[]?> result = await _handler.GetReceipts(new[] { blockHash }, CancellationToken.None);
 
         Assert.That(result, Is.InstanceOf<NetworkBlockReceipts>().And.Count.EqualTo(1), "whole blocks of receipts stay encoded");
-        AssertReceiptsEqual(result[0], receipts);
+        AssertReceiptsEqual(result[0]!, receipts);
     }
 
     [Test]
@@ -805,15 +831,15 @@ public class Eth70ProtocolHandlerTests
         _session.When(s => s.DeliverMessage(Arg.Any<GetReceiptsMessage70>())).Do(call =>
         {
             GetReceiptsMessage70 sent = (GetReceiptsMessage70)call[0];
-            using ReceiptsMessage70 response = new(sent.RequestId, blocks.ToPooledList(), false);
+            using ReceiptsMessage70 response = new(sent.RequestId, blocks.ToPooledList<TxReceipt[]?>(), false);
             HandleZeroMessage(response, Eth70MessageCode.Receipts);
         });
 
         HandleIncomingStatusMessage();
-        using IOwnedReadOnlyList<TxReceipt[]> result = await _handler.GetReceipts(hashes, CancellationToken.None);
+        using IOwnedReadOnlyList<TxReceipt[]?> result = await _handler.GetReceipts(hashes, CancellationToken.None);
 
         Assert.That(result, Is.InstanceOf<NetworkBlockReceipts>().And.Count.EqualTo(blocks.Length));
-        for (int i = 0; i < blocks.Length; i++) AssertReceiptsEqual(result[i], blocks[i]);
+        for (int i = 0; i < blocks.Length; i++) AssertReceiptsEqual(result[i]!, blocks[i]);
     }
 
     [Test]
@@ -835,15 +861,15 @@ public class Eth70ProtocolHandlerTests
         _session.When(s => s.DeliverMessage(Arg.Any<GetReceiptsMessage70>())).Do(call =>
         {
             GetReceiptsMessage70 sent = (GetReceiptsMessage70)call[0];
-            using ReceiptsMessage70 response = new(sent.RequestId, new[] { receipts }.ToPooledList(), false);
+            using ReceiptsMessage70 response = new(sent.RequestId, new[] { receipts }.ToPooledList<TxReceipt[]?>(), false);
             HandleZeroMessage(response, Eth70MessageCode.Receipts);
         });
 
         HandleIncomingStatusMessage();
-        using IOwnedReadOnlyList<TxReceipt[]> result = await _handler.GetReceipts(new[] { blockHash }, CancellationToken.None);
+        using IOwnedReadOnlyList<TxReceipt[]?> result = await _handler.GetReceipts(new[] { blockHash }, CancellationToken.None);
 
         Assert.That(result, Has.Count.EqualTo(1));
-        AssertReceiptsEqual(result[0], receipts);
+        AssertReceiptsEqual(result[0]!, receipts);
     }
 
     [Test]
@@ -859,7 +885,7 @@ public class Eth70ProtocolHandlerTests
         _session.When(s => s.DeliverMessage(Arg.Any<GetReceiptsMessage70>())).Do(call =>
         {
             GetReceiptsMessage70 sent = (GetReceiptsMessage70)call[0];
-            using ReceiptsMessage70 response = new(sent.RequestId, new[] { receipts }.ToPooledList(), false);
+            using ReceiptsMessage70 response = new(sent.RequestId, new[] { receipts }.ToPooledList<TxReceipt[]?>(), false);
             HandleZeroMessage(response, Eth70MessageCode.Receipts);
         });
 
@@ -883,7 +909,7 @@ public class Eth70ProtocolHandlerTests
         _session.When(s => s.DeliverMessage(Arg.Any<GetReceiptsMessage70>())).Do(call =>
         {
             GetReceiptsMessage70 sent = (GetReceiptsMessage70)call[0];
-            using ReceiptsMessage70 response = new(sent.RequestId, new[] { receipts }.ToPooledList(), false);
+            using ReceiptsMessage70 response = new(sent.RequestId, new[] { receipts }.ToPooledList<TxReceipt[]?>(), false);
             HandleZeroMessage(response, Eth70MessageCode.Receipts);
         });
 
@@ -922,15 +948,15 @@ public class Eth70ProtocolHandlerTests
         _session.When(s => s.DeliverMessage(Arg.Any<GetReceiptsMessage70>())).Do(call =>
         {
             GetReceiptsMessage70 sent = (GetReceiptsMessage70)call[0];
-            using ReceiptsMessage70 response = new(sent.RequestId, new[] { receipts }.ToPooledList(), false);
+            using ReceiptsMessage70 response = new(sent.RequestId, new[] { receipts }.ToPooledList<TxReceipt[]?>(), false);
             HandleZeroMessage(response, Eth70MessageCode.Receipts);
         });
 
         HandleIncomingStatusMessage();
-        using IOwnedReadOnlyList<TxReceipt[]> result = await _handler.GetReceipts(new[] { blockHash }, CancellationToken.None);
+        using IOwnedReadOnlyList<TxReceipt[]?> result = await _handler.GetReceipts(new[] { blockHash }, CancellationToken.None);
 
         Assert.That(result, Has.Count.EqualTo(1));
-        AssertReceiptsEqual(result[0], receipts);
+        AssertReceiptsEqual(result[0]!, receipts);
     }
 
     [Test]
@@ -953,7 +979,7 @@ public class Eth70ProtocolHandlerTests
                 ? [receipts[0]]
                 : [receipts[1]];
 
-            using ReceiptsMessage70 response = new(sent.RequestId, new[] { payload }.ToPooledList(), sent.FirstBlockReceiptIndex == 0);
+            using ReceiptsMessage70 response = new(sent.RequestId, new[] { payload }.ToPooledList<TxReceipt[]?>(), sent.FirstBlockReceiptIndex == 0);
             HandleZeroMessage(response, Eth70MessageCode.Receipts);
         });
 
@@ -1008,14 +1034,14 @@ public class Eth70ProtocolHandlerTests
         _session.When(s => s.DeliverMessage(Arg.Any<GetReceiptsMessage70>())).Do(call =>
         {
             GetReceiptsMessage70 sent = (GetReceiptsMessage70)call[0];
-            using ReceiptsMessage70 response = new(sent.RequestId, new[] { receipts }.ToPooledList(), false);
+            using ReceiptsMessage70 response = new(sent.RequestId, new[] { receipts }.ToPooledList<TxReceipt[]?>(), false);
             HandleZeroMessage(response, Eth70MessageCode.Receipts);
         });
 
         HandleIncomingStatusMessage();
         async Task Act()
         {
-            using IOwnedReadOnlyList<TxReceipt[]> result = await _handler.GetReceipts(new[] { blockHash }, CancellationToken.None);
+            using IOwnedReadOnlyList<TxReceipt[]?> result = await _handler.GetReceipts(new[] { blockHash }, CancellationToken.None);
             Assert.That(result, Has.Count.EqualTo(1));
         }
 
@@ -1058,12 +1084,12 @@ public class Eth70ProtocolHandlerTests
                 .Select(i => new[] { new TxReceipt { GasUsedTotal = GasCostOf.Transaction * (ulong)(i + 1), Logs = [] } })
                 .ToArray();
 
-            ReceiptsMessage70 response = new(sent.RequestId, payload.ToPooledList(), lastBlockIncomplete: false);
+            ReceiptsMessage70 response = new(sent.RequestId, payload.ToPooledList<TxReceipt[]?>(), lastBlockIncomplete: false);
             HandleZeroMessage(response, Eth70MessageCode.Receipts);
         });
 
         HandleIncomingStatusMessage();
-        using IOwnedReadOnlyList<TxReceipt[]> result = await _handler.GetReceipts(blockHashes, CancellationToken.None);
+        using IOwnedReadOnlyList<TxReceipt[]?> result = await _handler.GetReceipts(blockHashes, CancellationToken.None);
 
         // Handler should make only 1 request - not loop trying to get remaining 3 blocks
         // When peer returns fewer than requested with incomplete=false, it means peer can't/won't provide more
@@ -1099,9 +1125,9 @@ public class Eth70ProtocolHandlerTests
 
         _session.Received().DeliverMessage(Arg.Is<ReceiptsMessage70>(m =>
             m.TxReceipts.Count == 3 &&
-            m.TxReceipts[0].Length == 2 &&
-            m.TxReceipts[1].Length == 0 &&
-            m.TxReceipts[2].Length == 1 &&
+            m.TxReceipts[0]!.Length == 2 &&
+            m.TxReceipts[1]!.Length == 0 &&
+            m.TxReceipts[2]!.Length == 1 &&
             !m.LastBlockIncomplete));
     }
 
@@ -1123,8 +1149,8 @@ public class Eth70ProtocolHandlerTests
 
         _session.Received().DeliverMessage(Arg.Is<ReceiptsMessage70>(m =>
             m.TxReceipts.Count == 2 &&
-            m.TxReceipts[0].Length == 0 &&
-            m.TxReceipts[1].Length == 1 &&
+            m.TxReceipts[0]!.Length == 0 &&
+            m.TxReceipts[1]!.Length == 1 &&
             !m.LastBlockIncomplete));
     }
 
@@ -1149,7 +1175,7 @@ public class Eth70ProtocolHandlerTests
         {
             Assert.That(response.TxReceipts, Has.Count.EqualTo(1));
             Assert.That(response.TxReceipts[0], Has.Length.EqualTo(block1Receipts.Length));
-            Assert.That(response.TxReceipts[0][0].GasUsedTotal, Is.EqualTo(block1Receipts[0].GasUsedTotal));
+            Assert.That(response.TxReceipts[0]![0].GasUsedTotal, Is.EqualTo(block1Receipts[0].GasUsedTotal));
             Assert.That(response.LastBlockIncomplete, Is.False);
         }
     }
@@ -1190,7 +1216,7 @@ public class Eth70ProtocolHandlerTests
         HandleIncomingStatusMessage();
         HandleZeroMessage(request, Eth70MessageCode.GetReceipts);
 
-        _session.Received().InitiateDisconnect(DisconnectReason.BackgroundTaskFailure,
+        _session.Received().InitiateDisconnect(DisconnectReason.BreachOfProtocol,
             Arg.Is<string>(s => s.Contains("Invalid firstBlockReceiptIndex")));
     }
 
@@ -1206,7 +1232,7 @@ public class Eth70ProtocolHandlerTests
                 new() { GasUsedTotal = GasCostOf.Transaction * 3, Logs = [new LogEntry(TestItem.AddressA, new byte[100], [])] }
         ];
 
-        using ReceiptsMessage70 twoReceiptsResponse = new(1111, new[] { block1Receipts.Take(2).ToArray() }.ToPooledList(), lastBlockIncomplete: true);
+        using ReceiptsMessage70 twoReceiptsResponse = new(1111, new[] { block1Receipts.Take(2).ToArray() }.ToPooledList<TxReceipt[]?>(), lastBlockIncomplete: true);
         SyncPeerProtocolHandlerBase.HardOutgoingReceiptsMessageSizeLimit = (ulong)(GetReceiptsMessageLength(twoReceiptsResponse) - 1);
 
         using GetReceiptsMessage70 request = new(1111, 0, new[] { Keccak.Zero }.ToPooledList());
@@ -1218,7 +1244,7 @@ public class Eth70ProtocolHandlerTests
 
         _session.Received().DeliverMessage(Arg.Is<ReceiptsMessage70>(m =>
             m.TxReceipts.Count == 1 &&
-            m.TxReceipts[0].Length == 1 &&
+            m.TxReceipts[0]!.Length == 1 &&
             m.LastBlockIncomplete));
     }
 
@@ -1237,7 +1263,7 @@ public class Eth70ProtocolHandlerTests
             new() { GasUsedTotal = GasCostOf.Transaction * 2, Logs = [] }
         ];
 
-        using ReceiptsMessage70 twoBlocksResponse = new(1111, new[] { block1Receipts, block2Receipts }.ToPooledList(), lastBlockIncomplete: false);
+        using ReceiptsMessage70 twoBlocksResponse = new(1111, new[] { block1Receipts, block2Receipts }.ToPooledList<TxReceipt[]?>(), lastBlockIncomplete: false);
         SyncPeerProtocolHandlerBase.SoftOutgoingMessageSizeLimit = (ulong)(GetReceiptsMessageLength(twoBlocksResponse) - 1);
 
         _syncManager.GetReceipts(Keccak.Zero).Returns(block1Receipts);
@@ -1250,7 +1276,7 @@ public class Eth70ProtocolHandlerTests
 
         _session.Received().DeliverMessage(Arg.Is<ReceiptsMessage70>(m =>
             m.TxReceipts.Count == 1 &&
-            m.TxReceipts[0].Length == 2 &&
+            m.TxReceipts[0]!.Length == 2 &&
             !m.LastBlockIncomplete));
     }
 
@@ -1277,8 +1303,8 @@ public class Eth70ProtocolHandlerTests
 
         _session.Received().DeliverMessage(Arg.Is<ReceiptsMessage70>(m =>
             m.TxReceipts.Count == 2 &&
-            m.TxReceipts[0].Length == 0 &&
-            m.TxReceipts[1].Length == block2Receipts.Length &&
+            m.TxReceipts[0]!.Length == 0 &&
+            m.TxReceipts[1]!.Length == block2Receipts.Length &&
             !m.LastBlockIncomplete));
     }
 
@@ -1302,7 +1328,7 @@ public class Eth70ProtocolHandlerTests
 
         _session.Received().DeliverMessage(Arg.Is<ReceiptsMessage70>(m =>
             m.TxReceipts.Count == 1 &&
-            m.TxReceipts[0].Length == largeBlockReceipts.Length &&
+            m.TxReceipts[0]!.Length == largeBlockReceipts.Length &&
             !m.LastBlockIncomplete));
     }
 
@@ -1317,7 +1343,7 @@ public class Eth70ProtocolHandlerTests
             new() { GasUsedTotal = GasCostOf.Transaction * 2, Logs = [] }
         ];
 
-        using ReceiptsMessage70 fullResponse = new(1111, new[] { receipts }.ToPooledList(), lastBlockIncomplete: false);
+        using ReceiptsMessage70 fullResponse = new(1111, new[] { receipts }.ToPooledList<TxReceipt[]?>(), lastBlockIncomplete: false);
         SyncPeerProtocolHandlerBase.HardOutgoingReceiptsMessageSizeLimit = (ulong)(GetReceiptsMessageLength(fullResponse) - 1);
 
         using GetReceiptsMessage70 request = new(1111, 0, new[] { Keccak.Zero }.ToPooledList());
@@ -1328,7 +1354,7 @@ public class Eth70ProtocolHandlerTests
 
         _session.Received().DeliverMessage(Arg.Is<ReceiptsMessage70>(m =>
             m.TxReceipts.Count == 1 &&
-            m.TxReceipts[0].Length == 1 &&
+            m.TxReceipts[0]!.Length == 1 &&
             m.LastBlockIncomplete));
     }
 
@@ -1351,7 +1377,7 @@ public class Eth70ProtocolHandlerTests
             }
         ];
 
-        using ReceiptsMessage70 fullResponse = new(1111, new[] { receipts }.ToPooledList(), lastBlockIncomplete: false);
+        using ReceiptsMessage70 fullResponse = new(1111, new[] { receipts }.ToPooledList<TxReceipt[]?>(), lastBlockIncomplete: false);
         int fullResponseLength = GetReceiptsMessageLength(fullResponse);
         SyncPeerProtocolHandlerBase.HardOutgoingReceiptsMessageSizeLimit = (ulong)(fullResponseLength - 1);
 
@@ -1390,7 +1416,7 @@ public class Eth70ProtocolHandlerTests
 
         _session.Received().DeliverMessage(Arg.Is<ReceiptsMessage70>(m =>
             m.TxReceipts.Count == 1 &&
-            m.TxReceipts[0].Length < largeBlockReceipts.Length &&
+            m.TxReceipts[0]!.Length < largeBlockReceipts.Length &&
             m.LastBlockIncomplete));
     }
 
@@ -1415,7 +1441,7 @@ public class Eth70ProtocolHandlerTests
         // Small block that doesn't exceed limits - all receipts returned
         _session.Received().DeliverMessage(Arg.Is<ReceiptsMessage70>(m =>
             m.TxReceipts.Count == 1 &&
-            m.TxReceipts[0].Length == smallBlockReceipts.Length &&
+            m.TxReceipts[0]!.Length == smallBlockReceipts.Length &&
             !m.LastBlockIncomplete));
     }
 
@@ -1471,7 +1497,7 @@ public class Eth70ProtocolHandlerTests
             TxReceipt[] page = [new() { GasUsedTotal = GasCostOf.Transaction / 2 * (offset + 1), Logs = [] }];
             TxReceipt[][] payload = offset == 0 && prependCompleteBlock ? [BuildSequentialReceipts(1), page] : [page];
 
-            using ReceiptsMessage70 response = new(sent.RequestId, payload.ToPooledList(), lastBlockIncomplete && requestCount.Value < maxPeerResponses);
+            using ReceiptsMessage70 response = new(sent.RequestId, payload.ToPooledList<TxReceipt[]?>(), lastBlockIncomplete && requestCount.Value < maxPeerResponses);
             HandleZeroMessage(response, Eth70MessageCode.Receipts);
         });
 
@@ -1623,16 +1649,16 @@ public class Eth70ProtocolHandlerTests
     {
         if (scenario == EmptyReceiptsPayloadScenario.PartialContinuationComplete && sent.FirstBlockReceiptIndex == 0)
         {
-            return new ReceiptsMessage70(sent.RequestId, new[] { firstPage }.ToPooledList(), lastBlockIncomplete: true);
+            return new ReceiptsMessage70(sent.RequestId, new[] { firstPage }.ToPooledList<TxReceipt[]?>(), lastBlockIncomplete: true);
         }
 
         if (scenario == EmptyReceiptsPayloadScenario.PartialContinuationAfterCompleteBlock && sent.FirstBlockReceiptIndex == 0)
         {
-            return new ReceiptsMessage70(sent.RequestId, new[] { firstPage, firstPage }.ToPooledList(), lastBlockIncomplete: true);
+            return new ReceiptsMessage70(sent.RequestId, new[] { firstPage, firstPage }.ToPooledList<TxReceipt[]?>(), lastBlockIncomplete: true);
         }
 
         bool lastBlockIncomplete = scenario == EmptyReceiptsPayloadScenario.FirstIncomplete;
-        return new ReceiptsMessage70(sent.RequestId, ArrayPoolList<TxReceipt[]>.Empty(), lastBlockIncomplete);
+        return new ReceiptsMessage70(sent.RequestId, ArrayPoolList<TxReceipt[]?>.Empty(), lastBlockIncomplete);
     }
 
     private void HandleIncomingStatusMessage()
@@ -1724,7 +1750,7 @@ public class Eth70ProtocolHandlerTests
 
         TxReceipt[][] expectedBlocks = blocks[..servedCount];
         expectedBlocks[0] = expectedBlocks[0][(int)firstBlockReceiptIndex..];
-        using ReceiptsMessage70 decoded = new(1111, expectedBlocks.ToPooledList(), lastBlockIncomplete);
+        using ReceiptsMessage70 decoded = new(1111, expectedBlocks.ToPooledList<TxReceipt[]?>(), lastBlockIncomplete);
         byte[] expected = new byte[serializer.GetLength(decoded)];
         serializer.Serialize(expected, decoded);
         using (Assert.EnterMultipleScope())

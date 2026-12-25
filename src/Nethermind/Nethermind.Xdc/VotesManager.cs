@@ -1,13 +1,16 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Autofac.Features.AttributeFilters;
 using Nethermind.Blockchain;
 using Nethermind.Consensus;
 using Nethermind.Core;
 using Nethermind.Core.Caching;
+using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Crypto;
+using Nethermind.Db;
 using Nethermind.Logging;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Synchronization.Peers;
@@ -16,13 +19,12 @@ using Nethermind.Core.Specs;
 using Nethermind.Xdc.Spec;
 using Nethermind.Xdc.Types;
 using System;
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
-using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Xdc.RLP;
 
@@ -39,6 +41,7 @@ internal class VotesManager : IVotesManager, IDisposable
     private readonly IForensicsProcessor _forensicsProcessor;
     private readonly ISpecProvider _specProvider;
     private readonly ISigner _signer;
+    private readonly IDb _votesDb;
     private readonly ILogger _logger;
 
     private readonly XdcPool<Vote> _votePool = new();
@@ -60,8 +63,19 @@ internal class VotesManager : IVotesManager, IDisposable
     private const int _maxBlockDistance = 7; // Maximum allowed distance from the chain head
     private const int _maxRoundDistance = 7; // Maximum allowed distance from the current round
 
+    // Kept across restarts: a validator that forgets the round it voted in can vote again in that round after a
+    // restart, before a QC for it moves the current round past it.
+    private static readonly byte[] HighestVotedRoundKey = "HighestVotedRound"u8.ToArray();
+
     // null means "never voted"; ulong.MaxValue is a valid round so null is the correct sentinel.
     private ulong? _highestVotedRound = null;
+
+    private const string VotedRoundUnknownMessage =
+        $"The highest voted round in the {XdcRocksDbConfigFactory.XdcVotesDbName} database cannot be read. The node keeps syncing but does not vote. " +
+        $"To recover, stop the node, wait until the network has moved past the rounds it may have voted in, delete the {XdcRocksDbConfigFactory.XdcVotesDbName} database folder and start it again.";
+
+    // Set when the stored round cannot be read. Unlike "never voted", this must not allow a vote.
+    private readonly bool _isVotedRoundUnknown;
 
     public VotesManager(
         IXdcConsensusContext context,
@@ -73,6 +87,7 @@ internal class VotesManager : IVotesManager, IDisposable
         ISpecProvider specProvider,
         ISigner signer,
         IForensicsProcessor forensicsProcessor,
+        [KeyFilter(XdcRocksDbConfigFactory.XdcVotesDbName)] IDb votesDb,
         ILogManager logManager)
     {
         _blockTree = tree;
@@ -84,7 +99,17 @@ internal class VotesManager : IVotesManager, IDisposable
         _forensicsProcessor = forensicsProcessor;
         _specProvider = specProvider;
         _signer = signer;
+        _votesDb = votesDb;
         _logger = logManager.GetClassLogger<VotesManager>();
+        try
+        {
+            _highestVotedRound = LoadHighestVotedRound();
+        }
+        catch (Exception e)
+        {
+            _isVotedRoundUnknown = true;
+            if (_logger.IsError) _logger.Error(VotedRoundUnknownMessage, e);
+        }
         _blockTree.NewSuggestedBlock += OnNewBlock;
     }
 
@@ -99,6 +124,13 @@ internal class VotesManager : IVotesManager, IDisposable
 
     public Task CastVote(BlockRoundInfo blockInfo)
     {
+        if (_isVotedRoundUnknown)
+        {
+            Metrics.VotesSkippedVotedRoundUnavailable++;
+            if (_logger.IsError) _logger.Error($"Not voting in round {blockInfo.Round}. {VotedRoundUnknownMessage}");
+            return Task.CompletedTask;
+        }
+
         EpochSwitchInfo epochSwitchInfo = _epochSwitchManager.GetEpochSwitchInfo(blockInfo.Hash) ??
             throw new ArgumentException($"Cannot find epoch info for block {blockInfo.Hash}", nameof(blockInfo));
 
@@ -120,6 +152,18 @@ internal class VotesManager : IVotesManager, IDisposable
         }
 
         Vote vote = new(blockInfo, gapNumber, isMyVote: true);
+        // Stored before signing, so a restart does not forget a vote that left the node. If signing then fails, the
+        // node gives up its vote in this round.
+        try
+        {
+            SaveHighestVotedRound(blockInfo.Round);
+        }
+        catch
+        {
+            Metrics.VotesSkippedVotedRoundUnavailable++;
+            throw;
+        }
+
         // Sets signature and signer for the vote
         if (!TrySign(vote))
         {
@@ -127,27 +171,52 @@ internal class VotesManager : IVotesManager, IDisposable
             return Task.CompletedTask;
         }
 
-        _highestVotedRound = blockInfo.Round;
-
         return OnReceiveVote(vote);
     }
 
-    public Task HandleVote(Vote vote)
+    /// <exception cref="InvalidDataException">The stored value is not a round, or a database repair may have changed it.</exception>
+    private ulong? LoadHighestVotedRound()
+    {
+        if (_votesDb.WasRepairedOnOpen)
+            throw new InvalidDataException("The database was repaired, which can drop the record or restore an older one.");
+
+        byte[]? stored = _votesDb.Get(HighestVotedRoundKey);
+        if (stored is null)
+            return null;
+
+        return stored.Length == sizeof(ulong)
+            ? BinaryPrimitives.ReadUInt64BigEndian(stored)
+            : throw new InvalidDataException($"Expected {sizeof(ulong)} bytes, found {stored.Length}.");
+    }
+
+    private void SaveHighestVotedRound(ulong round)
+    {
+        Span<byte> value = stackalloc byte[sizeof(ulong)];
+        BinaryPrimitives.WriteUInt64BigEndian(value, round);
+        _votesDb.PutSpan(HighestVotedRoundKey, value);
+        _highestVotedRound = round;
+    }
+
+    public Task HandleVote(Vote vote) => HandleVote(vote, relay: false);
+
+    private Task HandleVote(Vote vote, bool relay)
     {
         if (vote.ProposedBlockInfo.Round < _ctx.CurrentRound)
         {
+            if (relay) BroadcastVote(vote);
             if (_logger.IsDebug) _logger.Debug($"Discarded stale vote for round {vote.ProposedBlockInfo.Round}, current round is {_ctx.CurrentRound}.");
             return Task.CompletedTask;
         }
 
         // Collect votes
-        long pooledCount = _votePool.Add(vote);
+        if (!_votePool.TryAdd(vote)) return Task.CompletedTask;
+        if (relay) BroadcastVote(vote);
         _ = _forensicsProcessor.ProcessVoteEquivocation(vote);
 
         if (_blockTree.FindHeader(vote.ProposedBlockInfo.Hash, vote.ProposedBlockInfo.BlockNumber) is not XdcBlockHeader proposedHeader)
         {
             //This is a vote for a block we have not seen yet, just return for now
-            if (_logger.IsDebug) _logger.Debug($"Buffered vote for round {vote.ProposedBlockInfo.Round}, block {vote.ProposedBlockInfo.Hash} (#{vote.ProposedBlockInfo.BlockNumber}) — block not yet known locally. Pool size={pooledCount}.");
+            if (_logger.IsDebug) _logger.Debug($"Buffered vote for round {vote.ProposedBlockInfo.Round}, block {vote.ProposedBlockInfo.Hash} (#{vote.ProposedBlockInfo.BlockNumber}) — block not yet known locally. Pool size={_votePool.GetCount(vote)}.");
             return Task.CompletedTask;
         }
 
@@ -165,7 +234,8 @@ internal class VotesManager : IVotesManager, IDisposable
             ulong round = header.ExtraConsensusData?.BlockRound ?? 0;
             if (round < _ctx.CurrentRound)
                 return;
-            foreach (IReadOnlyCollection<Vote> group in _votePool.GetGroupsByRound(round))
+            using ArrayPoolList<IReadOnlyCollection<Vote>> groups = _votePool.GetGroupsByRound(round);
+            foreach (IReadOnlyCollection<Vote> group in groups)
             {
                 if (group.First().ProposedBlockInfo.Hash == header.Hash)
                 {
@@ -182,7 +252,7 @@ internal class VotesManager : IVotesManager, IDisposable
 
     private Task TryBuildQc(XdcBlockHeader proposedHeader, IReadOnlyCollection<Vote> roundVotes)
     {
-        EpochSwitchInfo epochInfo = _epochSwitchManager.GetEpochSwitchInfo(proposedHeader);
+        EpochSwitchInfo? epochInfo = _epochSwitchManager.GetEpochSwitchInfo(proposedHeader);
         if (epochInfo is null)
             return Task.CompletedTask;
 
@@ -228,13 +298,13 @@ internal class VotesManager : IVotesManager, IDisposable
             if (kvp.Key <= lastRoundToRemove) _qcBuildStartedByRound.TryRemove(kvp.Key, out _);
     }
 
-    public bool VerifyVotingRules(BlockRoundInfo roundInfo, QuorumCertificate qc, out string? error) =>
+    public bool VerifyVotingRules(BlockRoundInfo roundInfo, QuorumCertificate qc, [NotNullWhen(false)] out string? error) =>
         VerifyVotingRules(roundInfo.Hash, roundInfo.BlockNumber, roundInfo.Round, qc, out error);
 
     public bool VerifyVotingRules(XdcBlockHeader header, [NotNullWhen(false)] out string? error) =>
-        VerifyVotingRules(header.Hash, header.Number, header.ExtraConsensusData.BlockRound, header.ExtraConsensusData.QuorumCert, out error);
+        VerifyVotingRules(header.Hash!, header.Number, header.ExtraConsensusData!.BlockRound, header.ExtraConsensusData.QuorumCert!, out error);
 
-    public bool VerifyVotingRules(Hash256 blockHash, ulong blockNumber, ulong roundNumber, QuorumCertificate qc, out string? error)
+    public bool VerifyVotingRules(Hash256 blockHash, ulong blockNumber, ulong roundNumber, QuorumCertificate qc, [NotNullWhen(false)] out string? error)
     {
         // _highestVotedRound is null until a vote is cast; once set, any round <= it is rejected.
         if (_highestVotedRound.HasValue && _ctx.CurrentRound <= _highestVotedRound.Value)
@@ -296,8 +366,7 @@ internal class VotesManager : IVotesManager, IDisposable
         if (!IsVerified(vote))
             return Task.CompletedTask;
 
-        BroadcastVote(vote);
-        return HandleVote(vote);
+        return HandleVote(vote, relay: true);
     }
 
     private static ulong Distance(ulong a, ulong b) => a > b ? a - b : b - a;
@@ -345,7 +414,7 @@ internal class VotesManager : IVotesManager, IDisposable
 
     private bool VerifyVote(Vote vote)
     {
-        Snapshot snapshot = _snapshotManager.GetSnapshotByGapNumber(vote.GapNumber);
+        Snapshot? snapshot = _snapshotManager.GetSnapshotByGapNumber(vote.GapNumber);
         if (snapshot is null)
         {
             if (_logger.IsDebug) _logger.Debug($"Rejected vote for round {vote.ProposedBlockInfo.Round}: no snapshot for gap {vote.GapNumber}.");
@@ -392,7 +461,7 @@ internal class VotesManager : IVotesManager, IDisposable
             if (_blockTree.FindHeader(nextBlockHash) is not XdcBlockHeader parentHeader)
                 return false;
 
-            nextBlockHash = parentHeader.ParentHash;
+            nextBlockHash = parentHeader.ParentHash!;
         }
 
         return nextBlockHash == ancestorBlockInfo.Hash;
@@ -409,7 +478,7 @@ internal class VotesManager : IVotesManager, IDisposable
 
             vote.Signer ??= _ethereumEcdsa.RecoverVoteSigner(vote);
 
-            if (masternodeSet.Contains(vote.Signer))
+            if (masternodeSet.Contains(vote.Signer!))
             {
                 signatures.Add(vote.Signature);
             }
@@ -433,16 +502,33 @@ internal class VotesManager : IVotesManager, IDisposable
         IReadOnlyCollection<Address> allowedSigners,
         IReadOnlyCollection<Signature> signatures,
         ValueHash256 messageHash,
+        out string? error) =>
+        RecoverSigners(allowedSigners, signatures, messageHash, out error) is { } signers
+            ? new HashSet<Address>(signers).Count
+            : null;
+
+    /// <summary>
+    /// Recovers the signer of each signature and requires every signer to be in <paramref name="allowedSigners"/>.
+    /// </summary>
+    /// <returns>
+    /// The recovered signers in signature order, or <c>null</c> if there's any validation <paramref name="error"/>.
+    /// </returns>
+    public static Address[]? RecoverSigners(
+        IReadOnlyCollection<Address> allowedSigners,
+        IReadOnlyCollection<Signature> signatures,
+        ValueHash256 messageHash,
         out string? error)
     {
-        //TODO: try to minimize number of allocations, at least for common cases
-        Dictionary<Address, int> signedBy = [with(allowedSigners.Count)];
-        foreach (Address signer in allowedSigners)
-            signedBy.TryAdd(signer, 0);
+        if (signatures.Count > allowedSigners.Count)
+        {
+            error = TooManySignaturesError;
+            return null;
+        }
 
-        int count = 0;
+        HashSet<Address> allowed = [.. allowedSigners];
+        Address[] signers = new Address[signatures.Count];
         string? localError = null; // concurrent "overwrite" is ok, no need to synchronize
-        Parallel.ForEach(signatures, (s, state) =>
+        Parallel.ForEach(signatures, (s, state, index) =>
         {
             if (!s.IsCanonical())
             {
@@ -453,22 +539,53 @@ internal class VotesManager : IVotesManager, IDisposable
 
             // Recovery fails for off-curve r (e.g. r = 0) that still passes the low-s check.
             Address? signer = _ethereumEcdsa.RecoverAddress(s, messageHash);
-            ref int signCount = ref signer is null ? ref Unsafe.NullRef<int>() : ref CollectionsMarshal.GetValueRefOrNullRef(signedBy, signer);
-
-            if (Unsafe.IsNullRef(ref signCount))
+            if (signer is null || !allowed.Contains(signer))
             {
-                localError = "Certificate contains an invalid signature";
+                localError = InvalidSignatureError;
                 state.Stop();
                 return;
             }
 
-            if (Interlocked.Increment(ref signCount) == 1)
-                Interlocked.Increment(ref count);
+            signers[index] = signer;
         });
 
         error = localError;
-        return error is null ? count : null;
+        return error is null ? signers : null;
     }
+
+    /// <summary>
+    /// Checks that every recovered signer is in <paramref name="allowedSigners"/> and counts the distinct ones.
+    /// </summary>
+    /// <returns>
+    /// Distinct signers count, or <c>null</c> if there's any validation <paramref name="error"/>.
+    /// </returns>
+    public static int? CountSigners(IReadOnlyCollection<Address> allowedSigners, Address[] signers, out string? error)
+    {
+        if (signers.Length > allowedSigners.Count)
+        {
+            error = TooManySignaturesError;
+            return null;
+        }
+
+        HashSet<Address> allowed = [.. allowedSigners];
+        HashSet<Address> distinct = [with(signers.Length)];
+        foreach (Address signer in signers)
+        {
+            if (!allowed.Contains(signer))
+            {
+                error = InvalidSignatureError;
+                return null;
+            }
+
+            distinct.Add(signer);
+        }
+
+        error = null;
+        return distinct.Count;
+    }
+
+    private const string TooManySignaturesError = "Certificate contains more signatures than eligible signers";
+    private const string InvalidSignatureError = "Certificate contains an invalid signature";
 
     private bool TrySign(Vote vote)
     {

@@ -277,6 +277,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             lookup[(int)Instruction.TLOAD] = OpcodeHandler<TLoadOpcode<TBodyTracing>, TTracingInst, TCancelable>();
             lookup[(int)Instruction.TSTORE] = OpcodeHandler<TStoreOpcode<TBodyTracing>, TTracingInst, TCancelable>();
         }
+        if (spec.IsEip8565Enabled)
+            lookup[(int)Instruction.VOUCH] = OpcodeHandler<VouchOpcode<TBodyTracing>, TTracingInst, TCancelable>();
         if (spec.MCopyIncluded)
             lookup[(int)Instruction.MCOPY] = fastPaths
                 ? OpcodeHandler<MCopyOpcode<TBodyTracing, OnFlag>, TTracingInst, TCancelable>()
@@ -2036,6 +2038,16 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
             EvmInstructions.InstructionTLoad<TGasPolicy, TTracingInst>(ref stack, ref gas, vm);
+    }
+
+    [SkipLocalsInit]
+    private readonly struct VouchOpcode<TTracingInst> : IOpcodeBody where TTracingInst : struct, IFlag
+    {
+        public static ulong? TraceGasCost => Eip8565Constants.VouchGasCost;
+        public static int StackInputs => 2;
+
+        public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
+            EvmInstructions.InstructionVouch<TGasPolicy, TTracingInst>(ref stack, ref gas, vm);
     }
 
     [SkipLocalsInit]

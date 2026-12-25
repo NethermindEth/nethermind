@@ -7,9 +7,9 @@ namespace Nethermind.Api.Test
 {
     public class TestPlugin : INethermindPlugin
     {
-        public string Name { get; }
-        public string Description { get; }
-        public string Author { get; }
+        public string Name { get; } = null!;
+        public string Description { get; } = null!;
+        public string Author { get; } = null!;
 
         public bool Enabled => true;
     }

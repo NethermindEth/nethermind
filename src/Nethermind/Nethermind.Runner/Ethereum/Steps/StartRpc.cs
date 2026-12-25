@@ -58,7 +58,7 @@ public class StartRpc(INethermindApi api, Lazy<IJsonRpcServiceConfigurer[]> serv
         IRpcAuthentication auth = authentication ??
             (jsonRpcConfig.UnsecureDevNoRpcAuthentication || !jsonRpcUrlCollection.Values.Any(u => u.IsAuthenticated)
                 ? NoAuthentication.Instance
-                : JwtAuthentication.FromFile(jsonRpcConfig.JwtSecretFile, api.Timestamper, logger));
+                : JwtAuthentication.FromFile(jsonRpcConfig.JwtSecretFile!, api.Timestamper, logger));
 
         // Added before the warmup, whose own RPC host would otherwise claim this entry.
         ThisNodeInfo.AddInfo("JSON RPC     :", string.Join(" ; ", jsonRpcUrlCollection.Urls), sensitive: true);
@@ -86,7 +86,6 @@ public class StartRpc(INethermindApi api, Lazy<IJsonRpcServiceConfigurer[]> serv
         {
             JsonRpcWebSocketsModule webSocketsModule = new(
                 jsonRpcProcessor,
-                jsonRpcService,
                 jsonRpcLocalStats,
                 api.LogManager,
                 api.EthereumJsonSerializer,
@@ -117,11 +116,11 @@ public class StartRpc(INethermindApi api, Lazy<IJsonRpcServiceConfigurer[]> serv
             auth,
             api.LogManager,
             serviceConfigurers.Value,
-            api.TxPool,
-            api.SpecProvider,
+            api.TxPool!,
+            api.SpecProvider!,
             api.ReceiptFinder,
             api.BlockTree,
-            api.SyncPeerPool,
+            api.SyncPeerPool!,
             api.MainProcessingContext);
 
         api.DisposeStack.Push(jsonRpcRunner);
@@ -163,6 +162,22 @@ public class StartRpc(INethermindApi api, Lazy<IJsonRpcServiceConfigurer[]> serv
             || api.MainProcessingContext!.TransactionProcessor is not EthereumTransactionProcessor)
             return "the chain uses a custom processing pipeline.";
         return null;
+    }
+
+    /// <summary>
+    /// Sets <see cref="IJsonRpcConfig.JwtSecretFile"/> to an existing JWT secret in the keystore directory resolved against the working directory.
+    /// </summary>
+    /// <remarks>
+    /// Without a data directory, earlier versions read the JWT secret from there, and consensus clients may be configured with that path.
+    /// Call it before the keystore directory is resolved against the default data directory.
+    /// </remarks>
+    internal static void KeepWorkingDirectorySecret(IKeyStoreConfig keyStoreConfig, IJsonRpcConfig jsonRpcConfig)
+    {
+        if (!string.IsNullOrEmpty(jsonRpcConfig.JwtSecretFile) || IsWritableByOthers(Environment.CurrentDirectory)) return;
+
+        string path = Path.GetFullPath(Path.Join(keyStoreConfig.KeyStoreDirectory, "jwt-secret"));
+
+        if (File.Exists(path)) jsonRpcConfig.JwtSecretFile = path;
     }
 
     internal static void ConfigureJwtSecret(IKeyStoreConfig keyStoreConfig, IJsonRpcConfig jsonRpcConfig, ILogger logger)

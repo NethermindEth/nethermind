@@ -10,7 +10,6 @@ using Nethermind.Consensus;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
-using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Synchronization.Blocks;
 using Nethermind.Synchronization.Peers;
@@ -116,7 +115,6 @@ public class PosForwardHeaderProvider : PowForwardHeaderProvider, IDisposable
     {
         BlockHeader?[] cached;
         int offset;
-        int take;
         lock (_cacheLock)
         {
             if (_cachedHeaders is null || _cachedSkipLastN != skipLastN) return null;
@@ -135,14 +133,32 @@ public class PosForwardHeaderProvider : PowForwardHeaderProvider, IDisposable
             if (desiredStart < cacheStart || desiredStart > cacheEnd) return null;
 
             offset = (int)(desiredStart - cacheStart);
-            int available = cached.Length - offset;
-            if (available <= 1) return null;
-
-            take = Math.Min(available, maxHeader);
         }
 
+        // `BestKnownNumber` can be on another branch than the cached headers, then the anchor is the last known block of their branch.
+        if (!IsKnown(cached[offset]!))
+        {
+            if (!IsKnown(cached[0]!)) return null;
+
+            // Search for a known block whose child is not known.
+            int unknown = offset;
+            offset = 0;
+            while (unknown - offset > 1)
+            {
+                int middle = offset + (unknown - offset) / 2;
+                if (IsKnown(cached[middle]!)) offset = middle;
+                else unknown = middle;
+            }
+        }
+
+        int available = cached.Length - offset;
+        if (available <= 1) return null;
+
+        int take = Math.Min(available, maxHeader);
         return [with(cached.AsSpan(offset, take))];
     }
+
+    private bool IsKnown(BlockHeader header) => _blockTree.IsKnownBlock(header.Number, header.Hash!);
 
     private void UpdateCache(BlockHeader[] headers, int skipLastN)
     {
@@ -195,7 +211,7 @@ public class PosForwardHeaderProvider : PowForwardHeaderProvider, IDisposable
         _poSSwitcher.TryUpdateTerminalBlock(currentHeader);
 
     // Used only in get block header in pre merge forward header provider, this hook stops pre merge forward header provider.
-    protected override bool ImprovementRequirementSatisfied(PeerInfo? bestPeer) => (bestPeer!.TotalDifficulty is null || bestPeer.TotalDifficulty > ((_blockTree.BestSuggestedHeader is { } bestSuggestedHeader ? _blockTree.GetTotalDifficulty(bestSuggestedHeader) : null) ?? UInt256.Zero)) &&
+    protected override bool ImprovementRequirementSatisfied(PeerInfo? bestPeer) => (bestPeer!.TotalDifficulty is null || base.ImprovementRequirementSatisfied(bestPeer)) &&
             !_poSSwitcher.HasEverReachedTerminalBlock();
 
     /// <inheritdoc/>

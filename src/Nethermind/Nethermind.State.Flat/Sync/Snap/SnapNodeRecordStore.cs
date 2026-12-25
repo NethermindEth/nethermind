@@ -14,6 +14,7 @@ using Nethermind.State.Snap;
 using Nethermind.Synchronization.SnapSync;
 using Nethermind.Trie;
 using Nethermind.Trie.NodeBuffer;
+using Nethermind.Trie.Pruning;
 
 namespace Nethermind.State.Flat.Sync.Snap;
 
@@ -37,14 +38,32 @@ internal sealed class SnapNodeRecordStore(IPersistence.IPersistenceReader reader
     private PrivateNodeRecordBuffer? _buffer;
     private SizeCategory _sizeCategory;
     private IByteArrayList? _proofs;
-    private IReadOnlyList<SnapProofNode>? _proofNodes;
+    private ArrayPoolList<SnapProofNode>? _proofNodes;
     private ulong _proofRootPointer;
     private (ValueHash256 Hash, ulong Pointer) _root = (ValueKeccak.EmptyTreeHash, 0);
+    private IBoundaryCleanup? _cleanup;
+    private ValueHash256 _cleanupStart;
+    private ValueHash256 _cleanupEnd;
+
+    // Set while the commit persists a proof's nodes with a cleanup to run: the paths of the proof's nodes.
+    private HashSet<TreePath>? _cleanedProofPaths;
+
+    // The path and pointer of the proof node being cleaned, whose children's records LoadCommittedChild reads.
+    private (TreePath Path, ulong Pointer) _cleanedNode;
 
     public Hash256 RootHash { get; private set; } = Keccak.EmptyTreeHash;
 
     /// <inheritdoc cref="ISnapTree{TEntry}.SetRootFromProof"/>
-    public void SetRootFromProof(IByteArrayList proofs, IReadOnlyList<SnapProofNode> nodes) => (_proofs, _proofNodes) = (proofs, nodes);
+    public void SetRootFromProof(IByteArrayList proofs, IReadOnlyList<SnapProofNode> nodes) => (_proofs, _proofNodes) = (proofs, new(nodes.Count, nodes));
+
+    /// <summary>Has <see cref="Commit"/> clean, through <paramref name="cleanup"/>, the inclusive bounds [<paramref name="cleanupStart"/>, <paramref name="cleanupEnd"/>].</summary>
+    /// <remarks>See <see cref="ISnapTree{TEntry}.SetCleanupBounds"/>.</remarks>
+    public void SetCleanupBounds(IBoundaryCleanup cleanup, in ValueHash256 cleanupStart, in ValueHash256 cleanupEnd)
+    {
+        _cleanup = cleanup;
+        _cleanupStart = cleanupStart;
+        _cleanupEnd = cleanupEnd;
+    }
 
     public bool IsPersisted(in TreePath path, in ValueHash256 keccak)
     {
@@ -76,12 +95,31 @@ internal sealed class SnapNodeRecordStore(IPersistence.IPersistenceReader reader
     /// <remarks>
     /// The nodes are reached from the root by their records' child pointers. A child without a pointer is not written by this range,
     /// so is checked in persistence. A storage node is bounded by its whole path, a state node by the keys under it.
+    /// <para>
+    /// With cleanup bounds set, each branch or extension of the proof that the commit persists, whether or not persistence
+    /// already holds it, is cleaned of the data its empty children and its leaf and extension children's keys leave no room for;
+    /// without a proof, the whole trie the entries rebuild is. The cleanup goes to the same batch as the nodes and entries,
+    /// and never reaches their paths.
+    /// </para>
     /// </remarks>
-    /// <param name="skipRoot">Whether the root is left out.</param>
+    /// <param name="skipRoot">Whether the root is left out. A root that would otherwise be persisted is still cleaned.</param>
     /// <returns>Whether the proof's root is persisted; without a proof, whether the bounds cover the whole key space.</returns>
     public bool Commit(in ValueHash256 lowerBound, in ValueHash256 upperBound, bool skipRoot)
     {
-        bool isRootWritten = _root.Pointer != 0 && Persist(_root.Pointer, TreePath.Empty, lowerBound, upperBound, skipRoot);
+        bool clean = _root.Pointer != 0 && _cleanup is not null && _cleanupStart <= _cleanupEnd && _cleanup.MayDelete(_cleanupStart, _cleanupEnd);
+        if (clean && _proofRootPointer == 0) CleanCompleteTree(_root.Pointer, TreePath.Empty);
+        if (clean && _proofRootPointer != 0) _cleanedProofPaths = ProofPaths(_proofNodes!);
+
+        bool isRootWritten;
+        try
+        {
+            isRootWritten = _root.Pointer != 0 && Persist(_root.Pointer, TreePath.Empty, lowerBound, upperBound, skipRoot);
+        }
+        finally
+        {
+            _cleanedProofPaths = null;
+        }
+
         if (_proofRootPointer == 0) return lowerBound == ValueKeccak.Zero && upperBound == ValueKeccak.MaxValue;
         if (isRootWritten) return true;
 
@@ -90,8 +128,31 @@ internal sealed class SnapNodeRecordStore(IPersistence.IPersistenceReader reader
         return proofRoot.Kind == NodeRecordKind.Leaf && IsPersisted(TreePath.Empty, proofRoot.Hash);
     }
 
+    /// <summary>
+    /// The RLP of the child at <paramref name="path"/> of the proof node being cleaned, from its record when this range
+    /// builds it, as persistence holds it only once the batch is written.
+    /// </summary>
+    /// <returns>The child's RLP, or null when <paramref name="path"/> is not a child with a record of that node.</returns>
+    public byte[]? LoadCommittedChild(in TreePath path)
+    {
+        (TreePath parentPath, ulong parentPointer) = _cleanedNode;
+        if (parentPointer == 0 || path.Length != parentPath.Length + 1 || !path.StartsWith(parentPath)) return null;
+
+        _buffer!.TryLocate(parentPointer, out NodeRecord parent);
+        NodeRecordRef view = parent.View;
+        int index = path[parentPath.Length];
+        if (view.Kind is not (NodeRecordKind.HashedBranch or NodeRecordKind.InlineBranch) || (view.HashMask & (1 << index)) == 0) return null;
+
+        ulong childPointer = view.Child(index).Pointer;
+        if (childPointer == 0) return null;
+
+        _buffer.TryLocate(childPointer, out NodeRecord child);
+        return child.View.Rlp.ToArray();
+    }
+
     public void Dispose()
     {
+        _proofNodes?.Dispose();
         if (_buffer is null) return;
 
         _buffer.Clear();
@@ -246,10 +307,76 @@ internal sealed class SnapNodeRecordStore(IPersistence.IPersistenceReader reader
         bool isProofLeaf = pointer == _proofRootPointer && view.Kind == NodeRecordKind.Leaf;
         TreePath upperBoundPath = address is null ? keyEnd : path;
         bool isInBounds = upperBoundPath.ToUpperBoundPath() <= upperBound && path.ToLowerBoundPath() >= lowerBound;
-        if (skip || isProofLeaf || !childrenPersisted || !isInBounds || !AreOtherChildrenPersisted(view, keyEnd, isBranch)) return false;
+        if (isProofLeaf || !childrenPersisted || !isInBounds) return false;
+
+        bool isCleaned = view.Kind != NodeRecordKind.Leaf && _cleanedProofPaths?.Contains(path) == true;
+        if ((skip && !isCleaned) || !AreOtherChildrenPersisted(view, keyEnd, isBranch)) return false;
+
+        // A node already stored with the same hash says nothing of flat data written under it at another root since.
+        if (isCleaned) CleanProofNode(view, path, pointer);
+        if (skip) return false;
 
         Write(path, view.Rlp);
         return true;
+    }
+
+    /// <summary>The paths of the proof's <paramref name="nodes"/>, the nodes the boundary cleanup may clean.</summary>
+    private static HashSet<TreePath> ProofPaths(IReadOnlyList<SnapProofNode> nodes)
+    {
+        HashSet<TreePath> paths = [with(nodes.Count)];
+        for (int i = 0; i < nodes.Count; i++) paths.Add(nodes[i].Path);
+        return paths;
+    }
+
+    /// <summary>Cleans the data beside the children of the proof node at <paramref name="path"/>, the record at <paramref name="pointer"/>.</summary>
+    /// <remarks>A child that the range builds is read from its record, see <see cref="LoadCommittedChild"/>.</remarks>
+    private void CleanProofNode(NodeRecordRef view, in TreePath path, ulong pointer)
+    {
+        _cleanedNode = (path, pointer);
+        try
+        {
+            _cleanup!.DeleteOutsideChildren(path, ToTrieNode(view.Rlp, path), _cleanupStart, _cleanupEnd);
+        }
+        finally
+        {
+            _cleanedNode = default;
+        }
+    }
+
+    /// <summary>
+    /// Cleans, within the cleanup bounds, the paths the trie below the record at <paramref name="pointer"/> does not cover,
+    /// that trie being the whole of it, as without a proof the entries rebuild every node.
+    /// </summary>
+    /// <remarks>
+    /// The children with a record are walked here, the embedded ones by <see cref="IBoundaryCleanup.DeleteOutsideCompleteTree"/>,
+    /// which stops at a child known by its hash alone.
+    /// </remarks>
+    private void CleanCompleteTree(ulong pointer, in TreePath path)
+    {
+        if (path.ToUpperBoundPath() < _cleanupStart || path.ToLowerBoundPath() > _cleanupEnd) return;
+
+        _buffer!.TryLocate(pointer, out NodeRecord record);
+        NodeRecordRef view = record.View;
+        _cleanup!.DeleteOutsideCompleteTree(path, ToTrieNode(view.Rlp, path), _cleanupStart, _cleanupEnd);
+        if (view.Kind == NodeRecordKind.Leaf) return;
+
+        bool isBranch = view.Kind is NodeRecordKind.HashedBranch or NodeRecordKind.InlineBranch;
+        Span<byte> key = stackalloc byte[BulkSetWorkingState.MaxKeyNibbles];
+        view.CopyKey(0, key);
+        TreePath keyEnd = path.Append(key[..view.KeyLength(0)]);
+        for (int mask = view.HashMask; mask != 0; mask &= mask - 1)
+        {
+            int index = BitOperations.TrailingZeroCount(mask);
+            ulong childPointer = view.Child(index).Pointer;
+            if (childPointer != 0) CleanCompleteTree(childPointer, isBranch ? keyEnd.Append(index) : keyEnd);
+        }
+    }
+
+    private static TrieNode ToTrieNode(ReadOnlySpan<byte> rlp, in TreePath path)
+    {
+        TrieNode node = new(NodeType.Unknown, rlp.ToArray());
+        node.ResolveNode(NullTrieNodeResolver.Instance, path);
+        return node;
     }
 
     /// <summary>Whether every child referenced by hash without a record, which this range does not write, is persisted.</summary>
@@ -279,6 +406,19 @@ internal sealed class SnapNodeRecordStore(IPersistence.IPersistenceReader reader
 
             writeBatch.SetStorageTrieNode(address, path, rlp);
         }
+    }
+
+    /// <summary>Removes the data a commit's trie shows to be stale; see <see cref="ISnapTree{TEntry}.SetCleanupBounds"/>.</summary>
+    internal interface IBoundaryCleanup
+    {
+        /// <summary>Whether cleanup within [<paramref name="cleanupStart"/>, <paramref name="cleanupEnd"/>] could delete anything.</summary>
+        bool MayDelete(in ValueHash256 cleanupStart, in ValueHash256 cleanupEnd);
+
+        /// <inheritdoc cref="SnapBoundaryCleaner.DeleteOutsideChildren"/>
+        void DeleteOutsideChildren(in TreePath path, TrieNode node, in ValueHash256 cleanupStart, in ValueHash256 cleanupEnd);
+
+        /// <inheritdoc cref="SnapBoundaryCleaner.DeleteOutsideCompleteTree"/>
+        void DeleteOutsideCompleteTree(in TreePath path, TrieNode node, in ValueHash256 cleanupStart, in ValueHash256 cleanupEnd);
     }
 
     /// <summary>The size of a range's buffer, by the range's number of entries; each has a pool of its own.</summary>

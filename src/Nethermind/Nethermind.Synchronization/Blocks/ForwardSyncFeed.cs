@@ -15,12 +15,12 @@ namespace Nethermind.Synchronization.Blocks
         // ReSharper disable once RedundantTypeArgumentsOfMethod
         public override Task<BlocksRequest?> PrepareRequest(CancellationToken token = default) => forwardSyncController.PrepareRequest(token);
 
-        public override SyncResponseHandlingResult HandleResponse(BlocksRequest? response, PeerInfo peer = null) => forwardSyncController.HandleResponse(response, peer);
+        public override SyncResponseHandlingResult HandleResponse(BlocksRequest? response, PeerInfo? peer = null) =>
+            response is null ? SyncResponseHandlingResult.InternalError : forwardSyncController.HandleResponse(response, peer);
 
         public override bool IsMultiFeed => true;
 
         public override AllocationContexts Contexts => AllocationContexts.Blocks;
-        public override bool IsFinished => false; // Check MultiSyncModeSelector
         public override string FeedName => nameof(ForwardSyncFeed);
 
         public override void FallAsleep()

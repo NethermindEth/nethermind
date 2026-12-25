@@ -340,7 +340,7 @@ public class PayloadAttributes
             >= PayloadAttributesVersions.V3 when ParentBeaconBlockRoot is null => $"{nameof(ParentBeaconBlockRoot)} must be provided",
             >= PayloadAttributesVersions.V4 when SlotNumber is null => $"{nameof(SlotNumber)} must be provided",
             >= PayloadAttributesVersions.V4 when TargetGasLimit is null => $"{nameof(TargetGasLimit)} must be provided",
-            // bogota.md PayloadAttributesV5 appends this field unconditionally; an empty array is valid,
+            // EIP-7805 PayloadAttributesV5 appends this field unconditionally; an empty array is valid,
             // an absent one is not.
             >= PayloadAttributesVersions.V5 when InclusionListTransactions is null => $"{nameof(InclusionListTransactions)} must be provided",
             _ => null
@@ -385,5 +385,5 @@ public static class PayloadAttributesVersions
     public const int V2 = 2; // Shanghai
     public const int V3 = 3; // Cancun/Prague/Osaka
     public const int V4 = 4; // Amsterdam
-    public const int V5 = 5; // Bogota
+    public const int V5 = 5; // EIP-7805
 }

@@ -13,11 +13,11 @@ namespace Ethereum.Basic.Test;
 [NonParallelizable]
 public class TestChunkFilterTests
 {
-    private string _testChunk;
+    private string _testChunk = null!;
 
     [SetUp]
     public void SetUp() =>
-        _testChunk = Environment.GetEnvironmentVariable("TEST_CHUNK");
+        _testChunk = Environment.GetEnvironmentVariable("TEST_CHUNK")!;
 
     [TearDown]
     public void TearDown() =>
@@ -51,7 +51,7 @@ public class TestChunkFilterTests
     [TestCase("3of3", new[] { 2, 5, 8 })]
     [TestCase(null, new[] { 0, 1, 2, 3, 4, 5, 6, 7, 8 })]
     [TestCase("", new[] { 0, 1, 2, 3, 4, 5, 6, 7, 8 })]
-    public void FilterByChunk_WithExplicitChunk_IgnoresEnvironment(string chunk, int[] expected)
+    public void FilterByChunk_WithExplicitChunk_IgnoresEnvironment(string? chunk, int[] expected)
     {
         Environment.SetEnvironmentVariable("TEST_CHUNK", "1of9");
 

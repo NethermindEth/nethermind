@@ -234,8 +234,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         bool inBatch = false;
         StackAccessTracker batchTracker = default;
         FrameCheckpoint batchStart = new(
-            Snapshot.Empty, Index: 0, Refund: 0, StateGas: 0, Journal: 0,
-            Destroys: accessTracker.DestroyList.TakeSnapshot());
+            Snapshot.Empty, Index: 0, Refund: 0, StateGas: 0, Journal: 0, Destroys: 0);
 
         FrameCheckpoint prefixEnd = new(
             txSnapshot, Index: -1, Refund: 0, StateGas: 0, Journal: 0,
@@ -257,7 +256,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
                 inBatch = true;
                 batchStart = new FrameCheckpoint(
                     WorldState.TakeSnapshot(), Index: i, Refund: refundCounter, StateGas: totalFrameStateGasUsed,
-                    Journal: frameContext.FrameJournalCheckpoint, Destroys: accessTracker.DestroyList.TakeSnapshot());
+                    Journal: frameContext.FrameJournalCheckpoint, Destroys: 0);
                 batchTracker = accessTracker;
                 batchTracker.TakeSnapshot();
             }
@@ -594,7 +593,6 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
             FinalizeTransientCreates(WorldState, in accessTracker, opts.HasFlag(ExecutionOptions.Commit) && !opts.HasFlag(ExecutionOptions.Restore));
         }
 
-        // EIP-6780: finalize committed frames' self-destructs.
         if (accessTracker.DestroyList.Count > 0)
         {
             bool commitDestroys = opts.HasFlag(ExecutionOptions.Commit) && !opts.HasFlag(ExecutionOptions.Restore);
@@ -1109,9 +1107,12 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
             return new TransactionSubstate(EvmExceptionType.OutOfGas, isTracingInstructions);
         }
 
-        ReadOnlySpan<byte> key = frame.GetProofKey();
-        ReadOnlySpan<byte> msg = frame.GetProofMsg();
-        if (frame.ProvesSigHash) msg = frameContext.SigHash40[..msg.Length];
+        ReadOnlySpan<byte> claim = frame.GetClaim();
+        int keyEnd = TxFrame.ClaimHeaderLength + claim[0];
+        Span<byte> resolved = stackalloc byte[TxFrame.MaxClaimLength];
+        frameContext.ResolveClaim(claim, resolved);
+        ReadOnlySpan<byte> key = resolved[TxFrame.ClaimHeaderLength..keyEnd];
+        ReadOnlySpan<byte> msg = resolved[keyEnd..claim.Length];
 
         // A signer recovered ahead of execution, never in the guest, settles the secp256k1 verifier without running it.
         if (!ZkEvmFlag.IsActive && !isTracing && verifier == Eip8141Constants.Secp256k1VerifierAddress && frame.HasSecp256k1Recovery()
@@ -1135,7 +1136,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         if (!frame.ProvesSigHash) return frame.Data;
 
         byte[] input = frame.Data.ToArray();
-        frame.ResolveClaim(frameContext.SigHash40, input);
+        frameContext.ResolveClaim(frame.GetClaim(), input);
         return input;
     }
 
@@ -1262,17 +1263,17 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
 }
 
 /// <summary>A point in the frame loop a later failure can unwind the transaction to.</summary>
-/// <remarks>The six members are only meaningful together: restoring <see cref="Snapshot"/> without
+/// <remarks>The members other than <see cref="Destroys"/> are only meaningful together: restoring <see cref="Snapshot"/> without
 /// <see cref="Journal"/> would leave the frame journal indexing past its truncated end, and unwinding to it
 /// would throw. Holding them as one value is what stops the two checkpoints the loop keeps from drifting.
 /// The batch's <see cref="StackAccessTracker"/> copy stays outside: it carries its own snapshot/restore pair,
-/// and the prefix-end checkpoint has no counterpart to it.</remarks>
+/// which also restores the destroy list, so only the prefix-end checkpoint reads <see cref="Destroys"/>.</remarks>
 /// <param name="Snapshot">World-state snapshot taken at the checkpoint.</param>
 /// <param name="Index">Index of the last frame whose effects the checkpoint includes.</param>
 /// <param name="Refund">The EIP-3529 refund counter at the checkpoint.</param>
 /// <param name="StateGas">Accumulated frame state gas at the checkpoint.</param>
 /// <param name="Journal">The frame journal position at the checkpoint.</param>
-/// <param name="Destroys">The EIP-6780 destroy-list position at the checkpoint.</param>
+/// <param name="Destroys">The EIP-6780 destroy-list position at the checkpoint; unused by the batch checkpoint.</param>
 file readonly record struct FrameCheckpoint(
     Snapshot Snapshot,
     int Index,

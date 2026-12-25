@@ -160,6 +160,9 @@ public enum Instruction : byte
     LOG3 = 0xa3,
     LOG4 = 0xa4,
 
+    // EIP-8565
+    VOUCH = 0xa5,
+
     // EIP-8298
     // EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE
     // SETCODEFROM = 0xa7,

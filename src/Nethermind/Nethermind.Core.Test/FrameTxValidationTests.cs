@@ -85,7 +85,7 @@ public class FrameTxValidationTests
         TxFrame frame = FrameTxTestFrames.Proof(TestItem.AddressC, TestItem.AddressB.Bytes, new byte[40], [0xde, 0xad], 50_000);
         byte[] resolved = new byte[frame.ClaimLength];
 
-        frame.ResolveClaim(sigHash40, resolved);
+        TxFrame.ResolveClaim(frame.GetClaim(), sigHash40, resolved);
 
         Assert.That(resolved, Is.EqualTo([.. frame.GetClaim()[..34].ToArray(), .. sigHash40]));
     }
@@ -109,6 +109,16 @@ public class FrameTxValidationTests
         // assert len(tx.sender) == 20 — a null sender is the decoded-form equivalent.
         yield return Case("NullSender_MissingSender",
             static tx => tx.SenderAddress = null, FrameTxValidation.MissingSender);
+
+        yield return Case("MaxFeeBelow2To128_Valid",
+            static tx => tx.MaxFee = (UInt256.One << 128) - 1, null);
+        yield return Case("MaxFeeAt2To128_FeeTooHigh",
+            static tx => tx.MaxFee = UInt256.One << 128, FrameTxValidation.FeeTooHigh);
+
+        yield return Case("MaxPriorityFeeBelow2To128_Valid",
+            static tx => tx.GasPrice = (UInt256.One << 128) - 1, null);
+        yield return Case("MaxPriorityFeeAt2To128_FeeTooHigh",
+            static tx => tx.GasPrice = UInt256.One << 128, FrameTxValidation.FeeTooHigh);
 
         // assert frame.mode < 4 (EIP-7906 widened it from 3)
 
@@ -870,8 +880,8 @@ public class FrameTxValidationTests
         }
     }
 
-    // EIP-8141 bounds the frame gas sum by 2^64 - 1, not the intrinsic gas added to it, so these budgets pass
-    // ulong.MaxValue. They saturate there; failing would mark a well-formed transaction unpriceable.
+    // The frame gas sum stays within 2^64 - 1 but the intrinsic gas added to it does not, so these budgets pass
+    // ulong.MaxValue. They saturate there rather than fail.
     private static IEnumerable<TestCaseData> SaturatedBudgetCases()
     {
         // The shape of EELS test_frame_gas_sum_bound_transaction[sum_2_pow_64_minus_one].

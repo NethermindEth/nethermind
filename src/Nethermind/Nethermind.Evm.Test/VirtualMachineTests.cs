@@ -230,7 +230,7 @@ public class VirtualMachineTests : VirtualMachineTestsBase
             .MakeGenericType(typeof(EthereumGasPolicy));
         MethodInfo template = dispatchType.GetMethod(opcode == Instruction.JUMPI ? "ExecuteJumpIfOpcode" : "ExecuteOpcode",
             BindingFlags.Static | BindingFlags.NonPublic)!;
-        MethodInfo handler = Array.Find(dispatchType.GetMethods(BindingFlags.Static | BindingFlags.NonPublic), method =>
+        MethodInfo? handler = Array.Find(dispatchType.GetMethods(BindingFlags.Static | BindingFlags.NonPublic), method =>
             method.Name.Equals("Op" + opcode, StringComparison.OrdinalIgnoreCase)
             && method.GetGenericArguments().Length == template.GetGenericArguments().Length
             && method.GetParameters().Length == template.GetParameters().Length);
@@ -238,7 +238,7 @@ public class VirtualMachineTests : VirtualMachineTestsBase
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(handler.GetMethodBody()!.GetILAsByteArray()!.Length, Is.EqualTo(template.GetMethodBody()!.GetILAsByteArray()!.Length),
+            Assert.That(handler!.GetMethodBody()!.GetILAsByteArray()!.Length, Is.EqualTo(template.GetMethodBody()!.GetILAsByteArray()!.Length),
                 "the named entry point must contain the dispatch body rather than a forwarding wrapper");
             Assert.That(handler.GetMethodImplementationFlags(), Is.EqualTo(template.GetMethodImplementationFlags()));
             Assert.That(handler.GetCustomAttributesData().Select(a => a.AttributeType), Is.EquivalentTo(template.GetCustomAttributesData().Select(a => a.AttributeType)));
@@ -584,6 +584,7 @@ public class VirtualMachineTests : VirtualMachineTestsBase
     [TestCase(23_000_000UL, MainnetSpecProvider.PragueBlockTimestamp)]
     [TestCase(25_000_000UL, MainnetSpecProvider.OsakaBlockTimestamp)]
     [TestCase(25_000_000UL, MainnetSpecProvider.BPO2BlockTimestamp)]
+    [TestCase(25_000_000UL, MainnetSpecProvider.AmsterdamBlockTimestamp)]
     [TestCase(20_000_000UL, 99UL, true)]
     [TestCase(20_000_000UL, 100UL, true)]
     public unsafe void Warm_up_populates_the_processing_specs_opcode_tables(ulong number, ulong timestamp, bool customSchedule = false)
@@ -1121,7 +1122,7 @@ public class VirtualMachineTests : VirtualMachineTestsBase
 
         _processor.Execute(transaction, new BlockExecutionContext(block.Header, SpecProvider.GetSpec(block.Header)), tracer);
 
-        string expectedError = !sufficientGas ? nameof(EvmExceptionType.OutOfGas)
+        string? expectedError = !sufficientGas ? nameof(EvmExceptionType.OutOfGas)
             : !sufficientStack ? nameof(EvmExceptionType.StackUnderflow) : null;
         using (Assert.EnterMultipleScope())
         {
@@ -1142,7 +1143,7 @@ public class VirtualMachineTests : VirtualMachineTestsBase
         Dictionary<string, Instruction[]> coveredBodies = CheckedBodyOpcodes;
         HashSet<Instruction> coveredOpcodes = [.. StackGrowingOpcodes()];
         foreach (TestCaseData testCase in FixedCostOpcodeGasCases())
-            coveredOpcodes.Add((Instruction)testCase.Arguments[0]);
+            coveredOpcodes.Add((Instruction)testCase.Arguments[0]!);
 
         using (Assert.EnterMultipleScope())
         {
@@ -1153,10 +1154,10 @@ public class VirtualMachineTests : VirtualMachineTestsBase
 
                 // Include conditional checked bodies even when this host disables their fast path.
                 string name = body.Name.Split('`')[0];
-                bool covered = coveredBodies.TryGetValue(name, out Instruction[] opcodes);
+                bool covered = coveredBodies.TryGetValue(name, out Instruction[]? opcodes);
                 Assert.That(covered, Is.True, $"Add boundary cases for {name}.");
                 if (covered)
-                    foreach (Instruction opcode in opcodes)
+                    foreach (Instruction opcode in opcodes!)
                         Assert.That(coveredOpcodes, Does.Contain(opcode), $"Missing {name}: {opcode}.");
             }
         }
@@ -1399,7 +1400,7 @@ public class VirtualMachineTests : VirtualMachineTestsBase
 
         _processor.Execute(transaction, new BlockExecutionContext(block.Header, SpecProvider.GetSpec(block.Header)), tracer);
 
-        string expectedError = !sufficientGas ? nameof(EvmExceptionType.OutOfGas)
+        string? expectedError = !sufficientGas ? nameof(EvmExceptionType.OutOfGas)
             : depth == 1024 ? nameof(EvmExceptionType.StackOverflow) : null;
         using (Assert.EnterMultipleScope())
         {
@@ -1869,7 +1870,7 @@ public class VirtualMachineTests : VirtualMachineTestsBase
             Assert.That(gethTrace.Entries[^1].Opcode, Is.EqualTo(nameof(Instruction.STOP)));
             Assert.That(gethTrace.Entries[^1].ProgramCounter, Is.EqualTo(code.Length));
             Assert.That(gethTrace.Entries[^1].GetStackWord(0), Is.EqualTo((UInt256)value));
-            Assert.That(parityTrace.VmTrace.Operations, Has.Count.EqualTo(1));
+            Assert.That(parityTrace.VmTrace!.Operations, Has.Count.EqualTo(1));
             Assert.That(countingTracer.StartedOperations, Is.EqualTo(2));
             Assert.That(countingTracer.CompletedOperations, Is.EqualTo(2));
         }

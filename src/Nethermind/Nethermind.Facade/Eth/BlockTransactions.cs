@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -12,6 +11,7 @@ using Nethermind.Core.Specs;
 using Nethermind.Facade.Eth.RpcTransaction;
 using Nethermind.Int256;
 using Nethermind.Serialization.Json;
+using Nethermind.Core.Collections;
 
 namespace Nethermind.Facade.Eth;
 
@@ -42,7 +42,7 @@ public sealed class BlockTransactions
     private readonly ulong _blockTimestamp;
     private readonly ulong? _blockTimestampMs;
     private readonly UInt256 _baseFee;
-    private readonly IReleaseSpec _spec;
+    private readonly IReleaseSpec? _spec;
     private readonly ulong? _excessBlobGas;
 
     private BlockTransactions(Hash256[]? hashes, TransactionForRpc[]? full)
@@ -83,13 +83,18 @@ public sealed class BlockTransactions
         Transaction[] transactions = block.Transactions;
         if (transactions.Length == 0) return EmptyInstance;
 
-        // Fail while the response is built, not part-way through writing it.
+        ThrowIfAnyUnregistered(transactions);
+        return new BlockTransactions(block, chainId, spec, blockTimestampMs);
+    }
+
+    /// <summary>Fails while a response is built, not part-way through writing it, when a transaction's type has no registered RPC type.</summary>
+    /// <exception cref="ArgumentException">A transaction has a type with no registered RPC type.</exception>
+    internal static void ThrowIfAnyUnregistered(Transaction[] transactions)
+    {
         foreach (Transaction transaction in transactions)
         {
             if (TransactionForRpc.TransactionJsonConverter.GetRegisteredType(transaction.Type) is null) throw new ArgumentException("No converter for transaction type");
         }
-
-        return new BlockTransactions(block, chainId, spec, blockTimestampMs);
     }
 
     /// <summary>Wraps transaction hashes without an object per hash; the array is written as is and must not change.</summary>
@@ -112,7 +117,7 @@ public sealed class BlockTransactions
     /// <param name="reuse">An instance of the right type to refill instead of creating one, or <see langword="null"/>.</param>
     internal TransactionForRpc GetViewTransaction(int index, TransactionForRpc? reuse)
     {
-        TransactionForRpcContext context = new(_chainId, _blockHash!, _blockNumber, index, _blockTimestamp, _baseFee, _spec, excessBlobGas: _excessBlobGas, blockTimestampMs: _blockTimestampMs);
+        TransactionForRpcContext context = new(_chainId, _blockHash!, _blockNumber, index, _blockTimestamp, _baseFee, _spec!, excessBlobGas: _excessBlobGas, blockTimestampMs: _blockTimestampMs);
         Transaction transaction = _source![index];
         if (reuse is null) return TransactionForRpc.FromTransaction(transaction, context);
 
@@ -242,7 +247,7 @@ public sealed class BlockTransactionsConverter : JsonConverter<BlockTransactions
     private static T[] ReadAll<T>(ref Utf8JsonReader reader, JsonSerializerOptions options, JsonTokenType elementToken) where T : class
     {
         JsonConverter<T>? converter = TypeInfoJsonSerializer.GetTypeInfo<T>(options).Converter as JsonConverter<T>;
-        List<T> items = [];
+        using ArrayPoolListRef<T> items = new(0);
         do
         {
             if (reader.TokenType != elementToken) ThrowUnexpectedElement(reader.TokenType, elementToken);

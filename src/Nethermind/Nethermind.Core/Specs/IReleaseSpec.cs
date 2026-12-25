@@ -355,7 +355,7 @@ namespace Nethermind.Core.Specs
         bool IsEip7906Enabled { get; }
 
         /// <summary>
-        /// EIP-8151: ecRecover returns the recovered address only when its raw code is empty or an EIP-7702 delegation, or when the account vouched for the input in its own transient storage.
+        /// EIP-8151: ecRecover returns the recovered address only when its raw code is empty or an EIP-7702 delegation.
         /// </summary>
         bool IsEip8151Enabled { get; }
 
@@ -594,6 +594,13 @@ namespace Nethermind.Core.Specs
         /// </summary>
         /// <remarks>Requires EIP-7702, whose delegation indicator it extends.</remarks>
         public bool IsEip7851Enabled { get; }
+
+        /// <summary>
+        /// EIP-8565: the <c>VOUCH</c> instruction, which writes the vouch storage ecRecover then reads when the EIP-8151
+        /// account code check rejects the recovered address.
+        /// </summary>
+        /// <remarks>Requires EIP-8151, whose ecRecover rule it extends.</remarks>
+        public bool IsEip8565Enabled => false;
 
         /// <summary>
         /// Precomputed gas cost and refund constants derived from this spec.

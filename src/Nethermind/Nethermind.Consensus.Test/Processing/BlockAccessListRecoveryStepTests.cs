@@ -10,11 +10,14 @@ using Nethermind.Consensus.Processing;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Modules;
 using Nethermind.Logging;
 using Nethermind.Serialization.Rlp;
+using Nethermind.Specs;
+using Nethermind.Specs.Forks;
 using NUnit.Framework;
 
 namespace Nethermind.Consensus.Test.Processing;
@@ -41,7 +44,7 @@ public class BlockAccessListRecoveryStepTests
     {
         TestMemDb db = new();
         Block block = BlockCommittingTo(StoredHash);
-        byte[] payload = stored switch
+        byte[]? payload = stored switch
         {
             Stored.Matching => StoredRlp,
             Stored.Mismatching => Rlp.Encode(new ReadOnlyBlockAccessList()),
@@ -55,16 +58,17 @@ public class BlockAccessListRecoveryStepTests
         Assert.That(block.BlockAccessList?.WireHash, expectAttached ? Is.EqualTo(StoredHash) : Is.Null);
     }
 
-    [TestCase(0, true, TestName = "List at the item limit is attached")]
-    [TestCase(1, false, TestName = "List over the item limit is left off")]
-    public void Stored_list_is_attached_only_within_the_item_limit(int itemsOverLimit, bool expectAttached)
+    [TestCase(0, false, true, TestName = "List at the item limit is attached")]
+    [TestCase(1, false, false, TestName = "List over the item limit is left off")]
+    [TestCase(1, true, true, TestName = "EIP-8483 system items keep a list over gas limit / ITEM_COST attached")]
+    public void Stored_list_is_attached_only_within_the_item_limit(int itemsOverLimit, bool eip8483, bool expectAttached)
     {
         TestMemDb db = new();
         ulong gasLimit = (ulong)(StoredBal.ItemCount - itemsOverLimit) * Eip7928Constants.ItemCost;
         Block block = Build.A.Block.WithNumber(BlockNumber).WithGasLimit(gasLimit).WithBlockAccessListHash(StoredHash).TestObject;
         new BlockAccessListStore(db).Insert(BlockNumber, block.Hash!, StoredRlp);
 
-        CreateStep(db).RecoverDataForQueuedProcessing(block);
+        CreateStep(db, spec: eip8483 ? Eip8483Prototype.Instance : Amsterdam.Instance).RecoverDataForQueuedProcessing(block);
 
         Assert.That(block.BlockAccessList?.WireHash, expectAttached ? Is.EqualTo(StoredHash) : Is.Null);
     }
@@ -83,6 +87,24 @@ public class BlockAccessListRecoveryStepTests
         CreateStep(db, config).RecoverDataForQueuedProcessing(block);
 
         Assert.That(block.BlockAccessList?.WireHash, expectAttached ? Is.EqualTo(StoredHash) : Is.Null);
+    }
+
+    [TestCase(1u, true)]
+    [TestCase(2u, false)]
+    public void Stored_list_is_attached_only_within_index_bounds(uint index, bool expectAttached)
+    {
+        ReadOnlyBlockAccessList list = Build.A.BlockAccessList
+            .WithAccountChanges(Build.An.AccountChanges.WithAddress(TestItem.AddressA).WithBalanceChanges(new BalanceChange(index, 5)).TestObject)
+            .TestObject;
+        byte[] rlp = Rlp.Encode(list);
+        Hash256 hash = Keccak.Compute(rlp);
+        Block block = BlockCommittingTo(hash);
+        TestMemDb db = new();
+        new BlockAccessListStore(db).Insert(BlockNumber, block.Hash!, rlp);
+
+        CreateStep(db).RecoverDataForQueuedProcessing(block);
+
+        Assert.That(block.BlockAccessList?.WireHash, expectAttached ? Is.EqualTo(hash) : Is.Null);
     }
 
     [Test]
@@ -127,8 +149,8 @@ public class BlockAccessListRecoveryStepTests
         Block block = BlockCommittingTo(StoredHash);
         new BlockAccessListStore(db).Insert(BlockNumber, block.Hash!, StoredRlp);
         BlockAccessListRecoveryStep step = new(new BlockAccessListStore(db),
-            new BlocksConfig { ParallelExecution = false, ParallelExecutionBatchRead = false }, LimboLogs.Instance,
-            new SyncConfig { ReconstructFinalizedStateFromBlockAccessLists = true });
+            new BlocksConfig { ParallelExecution = false, ParallelExecutionBatchRead = false }, new TestSpecProvider(Amsterdam.Instance),
+            LimboLogs.Instance, new SyncConfig { ReconstructFinalizedStateFromBlockAccessLists = true });
         step.RecoverDataForQueuedProcessing(block);
         Assert.That(block.BlockAccessList?.WireHash, Is.EqualTo(StoredHash));
     }
@@ -136,6 +158,6 @@ public class BlockAccessListRecoveryStepTests
     private static Block BlockCommittingTo(Hash256 balHash) =>
         Build.A.Block.WithNumber(BlockNumber).WithBlockAccessListHash(balHash).TestObject;
 
-    private static BlockAccessListRecoveryStep CreateStep(TestMemDb db, IBlocksConfig config = null) =>
-        new(new BlockAccessListStore(db), config ?? new BlocksConfig(), LimboLogs.Instance);
+    private static BlockAccessListRecoveryStep CreateStep(TestMemDb db, IBlocksConfig? config = null, IReleaseSpec? spec = null) =>
+        new(new BlockAccessListStore(db), config ?? new BlocksConfig(), new TestSpecProvider(spec ?? Amsterdam.Instance), LimboLogs.Instance);
 }

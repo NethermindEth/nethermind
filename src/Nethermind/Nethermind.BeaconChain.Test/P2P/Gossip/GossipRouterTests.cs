@@ -261,9 +261,9 @@ public partial class GossipRouterTests
     {
         GossipRouter router = CreateRouter();
         List<byte[]> received = [];
-        router.BeaconBlockReceived += (b, _) => received.Add(SignedBeaconBlockCodec.Encode(b, Spec));
-        router.AggregateAndProofReceived += (a, _) => received.Add(SignedAggregateAndProof.Encode(a));
-        router.AttesterSlashingReceived += (s, _) => received.Add(AttesterSlashing.Encode(s));
+        router.Consumer().BeaconBlockReceived += (b, _) => received.Add(SignedBeaconBlockCodec.Encode(b, Spec));
+        router.Consumer().AggregateAndProofReceived += (a, _) => received.Add(SignedAggregateAndProof.Encode(a));
+        router.Consumer().AttesterSlashingReceived += (s, _) => received.Add(AttesterSlashing.Encode(s));
 
         byte[][] payloads =
         [
@@ -298,7 +298,7 @@ public partial class GossipRouterTests
     {
         GossipRouter router = CreateRouter();
         int received = 0;
-        router.BeaconBlockReceived += (_, _) => received++;
+        router.Consumer().BeaconBlockReceived += (_, _) => received++;
 
         router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, message);
 
@@ -317,7 +317,7 @@ public partial class GossipRouterTests
         };
         GossipRouter router = BeaconTestServices.CreateGossipRouter(Spec, new SlotClock(Spec, time), status: status);
         int received = 0;
-        router.BeaconBlockReceived += (_, _) => received++;
+        router.Consumer().BeaconBlockReceived += (_, _) => received++;
 
         router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, BlockMessage(CurrentSlot - Spec.SlotsPerEpoch - 1));
 
@@ -330,7 +330,7 @@ public partial class GossipRouterTests
         // 11.7 s into the slot leaves 300 ms to the next slot, within MAXIMUM_GOSSIP_CLOCK_DISPARITY.
         GossipRouter router = CreateRouter(secondsIntoSlot: 11.7);
         int received = 0;
-        router.BeaconBlockReceived += (_, _) => received++;
+        router.Consumer().BeaconBlockReceived += (_, _) => received++;
 
         router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, BlockMessage(CurrentSlot + 1));
         router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, BlockMessage(CurrentSlot - Spec.SlotsPerEpoch));
@@ -343,7 +343,7 @@ public partial class GossipRouterTests
     {
         GossipRouter router = CreateRouter();
         int received = 0;
-        router.BeaconBlockReceived += (_, _) => received++;
+        router.Consumer().BeaconBlockReceived += (_, _) => received++;
         byte[] message = BlockMessage(CurrentSlot);
 
         router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, message);
@@ -362,7 +362,7 @@ public partial class GossipRouterTests
         Dictionary<string, FakeTopic> topics = [];
         GossipRouter router = CreateRouter(getTopic: id => topics[id] = new FakeTopic());
         int blocks = 0;
-        router.BeaconBlockReceived += (_, _) => blocks++;
+        router.Consumer().BeaconBlockReceived += (_, _) => blocks++;
 
         router.SubscribeDigest(bpo1Digest);
 
@@ -393,7 +393,7 @@ public partial class GossipRouterTests
         Dictionary<string, FakeTopic> topics = [];
         GossipRouter router = BeaconTestServices.CreateGossipRouter(spec, new SlotClock(spec, new ManualTimestamper(SepoliaSlotStart(FirstGloasSlot + 1).AddSeconds(6))), getTopic: id => topics[id] = new FakeTopic());
         int envelopes = 0;
-        router.ExecutionPayloadEnvelopeReceived += (_, _) => envelopes++;
+        router.Consumer().ExecutionPayloadEnvelopeReceived += (_, _) => envelopes++;
 
         router.SubscribeDigest(fuluDigest);
         using (Assert.EnterMultipleScope())
@@ -487,7 +487,7 @@ public partial class GossipRouterTests
 
     // validate_execution_payload_envelope_gossip (gloas/p2p-interface.md), in the router's order; an envelope that passes, or whose
     // block is not held yet, is raised for the import pipeline, which checks the signature.
-    [TestCase(EnvelopeCase.RequestsOverLimit, MessageValidity.Rejected, GossipDropReason.LimitExceeded, false)]
+    [TestCase(EnvelopeCase.RequestsOverLimit, MessageValidity.Rejected, GossipDropReason.InvalidSsz, false)]
     [TestCase(EnvelopeCase.SeenForBlockAndBuilder, MessageValidity.Ignored, GossipDropReason.Duplicate, false)]
     [TestCase(EnvelopeCase.SeenForBlockFromAnotherBuilder, MessageValidity.Ignored, null, true)]
     [TestCase(EnvelopeCase.PreGloasSlotNotHeld, MessageValidity.Ignored, GossipDropReason.InvalidField, false)]
@@ -508,7 +508,7 @@ public partial class GossipRouterTests
     [TestCase(EnvelopeCase.GasLimitMismatch, MessageValidity.Rejected, GossipDropReason.InvalidField, false)]
     [TestCase(EnvelopeCase.BlockHashMismatch, MessageValidity.Rejected, GossipDropReason.InvalidField, false)]
     [TestCase(EnvelopeCase.ExecutionRequestsRootMismatch, MessageValidity.Rejected, GossipDropReason.InvalidField, false)]
-    [TestCase(EnvelopeCase.TooManyWithdrawals, MessageValidity.Rejected, GossipDropReason.LimitExceeded, false)]
+    [TestCase(EnvelopeCase.TooManyWithdrawals, MessageValidity.Rejected, GossipDropReason.InvalidSsz, false)]
     [TestCase(EnvelopeCase.MaxWithdrawals, MessageValidity.Ignored, null, true)]
     [TestCase(EnvelopeCase.EmptyTransaction, MessageValidity.Rejected, GossipDropReason.InvalidField, false)]
     [TestCase(EnvelopeCase.NonEmptyTransactions, MessageValidity.Ignored, null, true)]
@@ -529,10 +529,10 @@ public partial class GossipRouterTests
                 };
                 break;
             case EnvelopeCase.SeenForBlockAndBuilder:
-                fixture.Router.MarkEnvelopeSeen(fixture.BlockRoot, EnvelopeFixture.BuilderIndex);
+                fixture.Router.Seen().MarkEnvelopeSeen(fixture.BlockRoot, EnvelopeFixture.BuilderIndex);
                 break;
             case EnvelopeCase.SeenForBlockFromAnotherBuilder:
-                fixture.Router.MarkEnvelopeSeen(fixture.BlockRoot, EnvelopeFixture.BuilderIndex + 1);
+                fixture.Router.Seen().MarkEnvelopeSeen(fixture.BlockRoot, EnvelopeFixture.BuilderIndex + 1);
                 break;
             case EnvelopeCase.PreGloasSlotNotHeld:
                 message.BeaconBlockRoot = Keccak.OfAnEmptyString;
@@ -613,6 +613,70 @@ public partial class GossipRouterTests
         }
     }
 
+    // gloas/p2p-interface.md execution_payload, the v1.7.0 reference case: a full 30M-gas parent payload bounds the payload of a 60M-gas bid at
+    // (30_000_000 + 30_000_000 / 1024 - 1) / MIN_TRANSACTION_GAS = 7_331 transactions. An empty parent with no held full ancestor leaves the
+    // bid's gas limit, 60_000_000 / 4096 = 14_648 transactions.
+    [TestCase(true, 7_331, MessageValidity.Ignored)]
+    [TestCase(true, 7_332, MessageValidity.Rejected)]
+    [TestCase(false, 14_648, MessageValidity.Ignored)]
+    [TestCase(false, 14_649, MessageValidity.Rejected)]
+    public void Envelope_transaction_count_is_bounded_by_the_closest_full_parent_payload(bool parentFull, int transactions, MessageValidity expected)
+    {
+        EnvelopeFixture fixture = new();
+        Hash256 parentPayloadHash = Keccak.Compute("parent payload");
+        Hash256 parentRoot = fixture.PutGloasBlock(EnvelopeFixture.WallSlot - 1, Hash256.Zero, gasLimit: 30_000_000, blockHash: parentPayloadHash);
+        Hash256 root = fixture.PutGloasBlock(EnvelopeFixture.WallSlot, parentRoot, parentBlockHash: parentFull ? parentPayloadHash : Keccak.Compute("grandparent payload"));
+        SignedExecutionPayloadEnvelope envelope = fixture.Envelope(root);
+        envelope.Message!.ParentBeaconBlockRoot = parentRoot;
+        envelope.Message.Payload!.Transactions = [.. Enumerable.Range(0, transactions).Select(static _ => new TransactionGloas { Bytes = [0x02] })];
+
+        MessageValidity validity = fixture.Handle(envelope);
+
+        bool passes = expected == MessageValidity.Ignored;
+        Assert.That((validity, fixture.Raised, fixture.Router.GetDropCount(GossipDropReason.LimitExceeded)), Is.EqualTo((expected, passes ? 1 : 0, passes ? 0L : 1L)));
+    }
+
+    // get_max_payload_gas_limit walks past an empty parent: its 45M bid is not the parent payload, the full 30M grandparent payload both build on is,
+    // so the 60M bid's payload is still bounded at 7_331 transactions.
+    [TestCase(7_331, MessageValidity.Ignored)]
+    [TestCase(7_332, MessageValidity.Rejected)]
+    public void Envelope_transaction_count_is_bounded_by_the_full_ancestor_behind_an_empty_parent(int transactions, MessageValidity expected)
+    {
+        EnvelopeFixture fixture = new();
+        Hash256 grandparentPayloadHash = Keccak.Compute("grandparent payload");
+        Hash256 grandparentRoot = fixture.PutGloasBlock(EnvelopeFixture.WallSlot - 2, Hash256.Zero, gasLimit: 30_000_000, blockHash: grandparentPayloadHash);
+        Hash256 parentRoot = fixture.PutGloasBlock(EnvelopeFixture.WallSlot - 1, grandparentRoot, gasLimit: 45_000_000, blockHash: Keccak.Compute("parent payload"),
+            parentBlockHash: grandparentPayloadHash);
+        Hash256 root = fixture.PutGloasBlock(EnvelopeFixture.WallSlot, parentRoot, parentBlockHash: grandparentPayloadHash);
+        SignedExecutionPayloadEnvelope envelope = fixture.Envelope(root);
+        envelope.Message!.ParentBeaconBlockRoot = parentRoot;
+        envelope.Message.Payload!.Transactions = [.. Enumerable.Range(0, transactions).Select(static _ => new TransactionGloas { Bytes = [0x02] })];
+
+        MessageValidity validity = fixture.Handle(envelope);
+
+        bool passes = expected == MessageValidity.Ignored;
+        Assert.That((validity, fixture.Raised, fixture.Router.GetDropCount(GossipDropReason.LimitExceeded)), Is.EqualTo((expected, passes ? 1 : 0, passes ? 0L : 1L)));
+    }
+
+    // An unreadable ancestor ends the full-ancestor search at the bid's gas limit; it must not make the healthy block read as unreadable.
+    [Test]
+    public void Envelope_of_a_block_whose_parent_record_is_unreadable_is_bounded_by_the_bid_gas_limit()
+    {
+        EnvelopeFixture fixture = new();
+        Hash256 parentPayloadHash = Keccak.Compute("parent payload");
+        Hash256 parentRoot = fixture.PutGloasBlock(EnvelopeFixture.WallSlot - 1, Hash256.Zero, gasLimit: 30_000_000, blockHash: parentPayloadHash);
+        Hash256 root = fixture.PutGloasBlock(EnvelopeFixture.WallSlot, parentRoot, parentBlockHash: parentPayloadHash);
+        fixture.CorruptBlock(parentRoot);
+        SignedExecutionPayloadEnvelope envelope = fixture.Envelope(root);
+        envelope.Message!.ParentBeaconBlockRoot = parentRoot;
+        envelope.Message.Payload!.Transactions = [.. Enumerable.Range(0, 14_648).Select(static _ => new TransactionGloas { Bytes = [0x02] })];
+
+        MessageValidity validity = fixture.Handle(envelope);
+
+        Assert.That((validity, fixture.Raised, Enum.GetValues<GossipDropReason>().Sum(fixture.Router.GetDropCount)), Is.EqualTo((MessageValidity.Ignored, 1, 0L)),
+            "the envelope reaches the consumer, its 14_648 transactions within the 60M bid's bound");
+    }
+
     [Test]
     public void Envelope_for_a_block_not_held_is_checked_against_its_bid_once_the_block_is_stored()
     {
@@ -644,10 +708,10 @@ public partial class GossipRouterTests
         int fits = (int)(GossipRouter.UnseenBlockEnvelopeBytes / SignedExecutionPayloadEnvelope.GetLength(Unseen(0)));
         int refusals = 1;
         List<GossipVerdict> queued = [];
-        fixture.Router.ExecutionPayloadEnvelopeReceived += (_, verdict) =>
+        fixture.Router.Consumer().ExecutionPayloadEnvelopeReceived += (_, verdict) =>
         {
-            if (refusals-- > 0) verdict.Complete(MessageValidity.Throttled);
-            else queued.Add(verdict);
+            fixture.Router.Consumer().Refuses = refusals-- > 0;
+            if (!fixture.Router.Consumer().Refuses) queued.Add(verdict);
         };
         MessageValidity refused = fixture.Handle(Unseen(fits + 1));
         MessageValidity[] filling = [.. Enumerable.Range(0, fits).Select(index => fixture.Handle(Unseen(index)))];
@@ -668,29 +732,6 @@ public partial class GossipRouterTests
         Assert.That(raisedWhileFull, Is.EqualTo(fits + 2), "an envelope for a held block is not held to the budget");
         Assert.That(whileQueued, Is.EqualTo(MessageValidity.Throttled), "a charge whose envelope still waits in the import queue never expires");
         Assert.That((afterDrain, fixture.Raised), Is.EqualTo((MessageValidity.Ignored, fits + 3)), "the budget frees once the import pipeline ends the verdicts");
-    }
-
-    [Test]
-    public void Unseen_envelopes_without_a_consumer_do_not_hold_the_budget_or_seen_claims()
-    {
-        EnvelopeFixture fixture = new(subscribe: false);
-        SignedExecutionPayloadEnvelope envelope = fixture.Envelope(Keccak.Compute("unseen block"));
-        MessageValidity Send() => fixture.Router.Handle(GossipTopics.ExecutionPayload, gloasTopic: true,
-            Snappy.CompressToArray(SignedExecutionPayloadEnvelope.Encode(envelope)), new GossipVerdict(static _ => true, null));
-        for (int i = 0; i <= GossipRouter.UnseenBlockEnvelopeCount; i++)
-        {
-            envelope.Message!.BeaconBlockRoot = Keccak.Compute($"unseen block {i}");
-            Assert.That(Send(), Is.EqualTo(MessageValidity.Ignored));
-        }
-
-        int received = 0;
-        fixture.Router.ExecutionPayloadEnvelopeReceived += (_, verdict) =>
-        {
-            received++;
-            verdict.Complete(MessageValidity.Ignored);
-        };
-        Send();
-        Assert.That(received, Is.EqualTo(1), "the same envelope can be consumed once gossip starts");
     }
 
     [Test]
@@ -739,7 +780,7 @@ public partial class GossipRouterTests
         EnvelopeFixture fixture = new();
         ulong now = EnvelopeFixture.WallSlot + slotsSinceWallSlot;
         fixture.Timestamper.Set(SepoliaSlotStart(now));
-        Hash256[] roots = [.. Enumerable.Range(0, GossipRouter.StoreDecodesPerSlot + 1).Select(i => fixture.PutGloasBlock(EnvelopeFixture.WallSlot, parentRoot: Keccak.Compute([(byte)i])))];
+        Hash256[] roots = [.. Enumerable.Range(0, ExecutionPayloadEnvelopeGossipHandler.StoreDecodesPerSlot + 1).Select(i => fixture.PutGloasBlock(EnvelopeFixture.WallSlot, parentRoot: Keccak.Compute([(byte)i])))];
         fixture.Store.SetCanonicalRoot(EnvelopeFixture.WallSlot, fixture.BlockRoot);
 
         MessageValidity canonical = fixture.Handle(fixture.Envelope(builderIndex: EnvelopeFixture.BuilderIndex + 1));
@@ -768,7 +809,7 @@ public partial class GossipRouterTests
 
         private readonly MemColumnsDb<BeaconChainDbColumns> _db = new();
 
-        public EnvelopeFixture(ulong? finalizedEpoch = null, bool subscribe = true)
+        public EnvelopeFixture(ulong? finalizedEpoch = null)
         {
             Store = new BeaconChainStore(_db, Sepolia);
             Timestamper = new ManualTimestamper(SepoliaSlotStart(WallSlot).AddSeconds(6));
@@ -783,7 +824,7 @@ public partial class GossipRouterTests
             FuluRoot = SszRoots.HashTreeRoot(fulu.Message!);
             Store.PutBlock(FuluRoot, fulu);
             Router = BeaconTestServices.CreateGossipRouter(Sepolia, new SlotClock(Sepolia, Timestamper), Store, status, FailedBlocks);
-            if (subscribe) Router.ExecutionPayloadEnvelopeReceived += (_, _) => Raised++;
+            Router.Consumer().ExecutionPayloadEnvelopeReceived += (_, _) => Raised++;
         }
 
         public GossipRouter Router { get; }
@@ -798,13 +839,14 @@ public partial class GossipRouterTests
         public long BlockReads => ((MemDb)_db.GetColumnDb(BeaconChainDbColumns.Blocks)).ReadsCount;
         public void CorruptBlock(Hash256 root) => _db.GetColumnDb(BeaconChainDbColumns.Blocks)[root.Bytes] = [0xFF];
 
-        public Hash256 PutGloasBlock(ulong slot, Hash256 parentRoot, bool store = true)
+        public Hash256 PutGloasBlock(ulong slot, Hash256 parentRoot, bool store = true, ulong gasLimit = GasLimit, Hash256? blockHash = null, Hash256? parentBlockHash = null)
         {
             SignedBeaconBlockGloas block = CreateMinimalGloasBlock(slot, parentRoot);
             ExecutionPayloadBid bid = block.Message!.Body!.SignedExecutionPayloadBid!.Message!;
             bid.BuilderIndex = BuilderIndex;
-            bid.GasLimit = GasLimit;
-            bid.BlockHash = BlockHash;
+            bid.GasLimit = gasLimit;
+            bid.BlockHash = blockHash ?? BlockHash;
+            bid.ParentBlockHash = parentBlockHash ?? bid.ParentBlockHash;
             bid.ExecutionRequestsRoot = SszRoots.HashTreeRoot(new ExecutionRequestsGloas());
             Hash256 root = SszRoots.HashTreeRoot(block.Message);
             if (store)
