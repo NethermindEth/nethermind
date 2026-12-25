@@ -212,7 +212,7 @@ public class BlockProductionTests
                 Enumerable.Range(0, Presets.MaxCommitteesPerSlot).Where(committee => candidate.Attestation.CommitteeBits![committee]).ToArray(), candidate.Signatures)),
             Is.EquivalentTo(new[]
             {
-                (vote.BeaconBlockRoot, new[] { true, true, true, true, false, true }, new[] { 1, 3 }, new[] { signatures[3], AttestationPool.AggregateSignatures([signatures[0], signatures[1]]) }),
+                (vote.BeaconBlockRoot, new[] { true, true, true, true, false, true }, new[] { 1, 3 }, new[] { signatures[3], BlsSignature.Aggregate([signatures[0], signatures[1]]) }),
                 (otherVote.BeaconBlockRoot, new[] { false, true, true }, new[] { 0 }, new[] { signatures[4] }),
             }),
             "a disjoint aggregate merges, an overlapping one replaces only a smaller one, committees join in index order, and a later slot or a several-committee aggregate is left out");

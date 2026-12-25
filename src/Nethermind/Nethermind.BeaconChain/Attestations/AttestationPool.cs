@@ -117,21 +117,6 @@ public sealed class AttestationPool(SlotClock slotClock)
         return aggregates;
     }
 
-    /// <summary><c>bls.Aggregate</c> of verified signatures, of which there is at least one.</summary>
-    public static BlsSignature AggregateSignatures(ReadOnlySpan<BlsSignature> signatures)
-    {
-        BlsSigner.Signature aggregated = new();
-        aggregated.Decode(signatures[0].Bytes);
-        for (int i = 1; i < signatures.Length; i++)
-        {
-            BlsSigner.Signature signature = new();
-            signature.Decode(signatures[i].Bytes);
-            aggregated.Aggregate(signature);
-        }
-
-        return new BlsSignature(aggregated.Bytes);
-    }
-
     // The bits are copied, so a reader cannot change the aggregate kept.
     private static Attestation? ToAttestation(AttestationData data, BuiltAggregate built, ulong committeeIndex) => built.Signature.Bytes.SequenceEqual(SignatureSets.G2PointAtInfinity) ? null : new()
     {

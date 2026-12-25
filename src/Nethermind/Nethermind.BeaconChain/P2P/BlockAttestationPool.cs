@@ -53,7 +53,7 @@ public sealed class BlockAttestationPool(BeaconChainSpec spec, SlotClock slotClo
             if (held.Bits.Length != bits.Length) return;
             BitArray overlap = new BitArray(held.Bits).And(bits);
             if (!overlap.HasAnySet())
-                _aggregates[key] = new Aggregate(data, new BitArray(held.Bits).Or(bits), AttestationPool.AggregateSignatures([held.Signature, aggregate.Signature]));
+                _aggregates[key] = new Aggregate(data, new BitArray(held.Bits).Or(bits), BlsSignature.Aggregate([held.Signature, aggregate.Signature]));
             else if (Count(bits) > Count(held.Bits))
                 _aggregates[key] = new Aggregate(data, new BitArray(bits), aggregate.Signature);
         }

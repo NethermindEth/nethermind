@@ -222,7 +222,7 @@ public sealed class BlockProducer(
             // The proposer is rewarded for each participation flag the attestation sets, so no reward means it adds nothing.
             ulong reward = working.Balances[proposerIndex] - balanceBefore;
             if (reward == 0) continue;
-            attestation.Signature = AttestationPool.AggregateSignatures(signatures);
+            attestation.Signature = BlsSignature.Aggregate(signatures);
             packed.Add(attestation);
             rewards += reward;
         }
@@ -248,7 +248,7 @@ public sealed class BlockProducer(
         }
 
         if (signatures.Count == 0) return (EmptySyncAggregate(), 0);
-        SyncAggregate aggregate = new() { SyncCommitteeBits = bits, SyncCommitteeSignature = AttestationPool.AggregateSignatures(signatures.AsSpan()) };
+        SyncAggregate aggregate = new() { SyncCommitteeBits = bits, SyncCommitteeSignature = BlsSignature.Aggregate(signatures.AsSpan()) };
         ulong balanceBefore = working.Balances![proposerIndex];
         try
         {
