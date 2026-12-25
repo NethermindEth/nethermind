@@ -201,6 +201,29 @@ public class FrameTxValidationPrefixSimulationTests
         AssertPrefixVerdictParity(tx, expectedValid: true);
     }
 
+    [Test]
+    public void SimulationAndExecution_SenderStaticCallsAHelperBudgetedForAWarmCoinbase_RefusedWhateverTheBeneficiary(
+        [Values] bool headBeneficiaryIsHelper, [Values] bool blockBeneficiaryIsHelper)
+    {
+        DeployContract(TestItem.AddressC, Prepare.EvmCode.Op(Instruction.STOP).Done);
+        byte[] code = Prepare.EvmCode
+            .StaticCall(TestItem.AddressC, 0).Op(Instruction.POP)
+            .PushData((byte)FrameFlags.ApproveExecutionAndPayment).PushData(0).PushData(0).Op(Instruction.APPROVE).Done;
+        DeployContract(Sender, code, 1.Ether);
+        Transaction tx = FrameTx(nonce: 0,
+            new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: 2_000, UInt256.Zero, default));
+
+        (_, FrameTxValidationTracer tracer) = SimulateAllowingAbort(tx, beneficiary: headBeneficiaryIsHelper ? TestItem.AddressC : Beneficiary);
+        TransactionResult executed = Execute(tx, blockBeneficiaryIsHelper ? TestItem.AddressC : Beneficiary);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(executed.TransactionExecuted, Is.EqualTo(blockBeneficiaryIsHelper), executed.ErrorDescription);
+            Assert.That(tracer.ViolationReason, Is.EqualTo($"STATICCALL in the VERIFY frame of tx.sender to {TestItem.AddressC}, which is not a precompile permitted in the pure context"));
+            Assert.That(tracer.Payer, Is.Null);
+        }
+    }
+
     // The expiry verifier is a predeploy, not a precompile, so a leading expiry frame owes a cold account access
     // before its code runs. The pool's native shortcut prices the frame at exactly this floor.
     [TestCase(Eip8141Constants.ExpiryFrameExecutionGas - 1, false, TestName = "Parity_ExpiryFrameOneGasBelowItsCost_InvalidatesTheTransaction")]
@@ -341,29 +364,14 @@ public class FrameTxValidationPrefixSimulationTests
     }
 
     [Test]
-    public void Simulate_PrefixCallsCodelessTarget_RecordsViolation()
-    {
-        // Validity would otherwise depend on the target staying codeless — an unindexed dependency.
-        byte[] code = Prepare.EvmCode
-            .StaticCall(TestItem.AddressC, 50_000)
-            .PushData((byte)FrameFlags.ApproveExecutionAndPayment).PushData(0).PushData(0).Op(Instruction.APPROVE).Done;
-        DeployContract(Sender, code, 1.Ether);
-
-        (_, FrameTxValidationTracer tracer) = SimulateAllowingAbort(FrameTx(nonce: 0, SelfVerifyFrame()));
-
-        Assert.That(tracer.Violated, Is.True);
-    }
+    public void Simulate_PrefixCallsCodelessTarget_RecordsViolation() =>
+        AssertPrefixCallTarget(TestItem.AddressC, violates: true);
 
     [Test]
-    public void Simulate_PrefixCallsExistingContract_Allowed()
+    public void Simulate_PaymasterCallsExistingContract_Allowed()
     {
-        // Helper contracts and libraries may be used during validation.
         DeployContract(TestItem.AddressC, Prepare.EvmCode.Op(Instruction.STOP).Done);
-        byte[] code = Prepare.EvmCode
-            .StaticCall(TestItem.AddressC, 50_000)
-            .PushData((byte)FrameFlags.ApproveExecutionAndPayment).PushData(0).PushData(0).Op(Instruction.APPROVE).Done;
-        DeployContract(Sender, code, 1.Ether);
-        Transaction tx = FrameTx(nonce: 0, SelfVerifyFrame());
+        Transaction tx = SponsoredTx(Prepare.EvmCode.StaticCall(TestItem.AddressC, 50_000).Done);
 
         (TransactionResult result, FrameTxValidationTracer tracer) = Simulate(tx);
 
@@ -371,7 +379,7 @@ public class FrameTxValidationPrefixSimulationTests
         {
             Assert.That(tracer.Violated, Is.False);
             Assert.That(result.TransactionExecuted, Is.True);
-            Assert.That(tracer.Payer, Is.EqualTo(Sender));
+            Assert.That(tracer.Payer, Is.EqualTo(Sponsor));
         }
     }
 
@@ -380,17 +388,13 @@ public class FrameTxValidationPrefixSimulationTests
     public void Simulate_PrefixCallCodesAnExistingContract_IsRefusedOnlyWhenItCarriesValue(int value, string? reason)
     {
         DeployContract(TestItem.AddressC, Prepare.EvmCode.Op(Instruction.STOP).Done);
-        byte[] code = Prepare.EvmCode
-            .CallCode(TestItem.AddressC, 50_000, (UInt256)value)
-            .PushData((byte)FrameFlags.ApproveExecutionAndPayment).PushData(0).PushData(0).Op(Instruction.APPROVE).Done;
-        DeployContract(Sender, code, 2.Ether);
 
-        (_, FrameTxValidationTracer tracer) = SimulateAllowingAbort(FrameTx(nonce: 0, SelfVerifyFrame()));
+        (_, FrameTxValidationTracer tracer) = SimulateAllowingAbort(SponsoredTx(Prepare.EvmCode.CallCode(TestItem.AddressC, 50_000, (UInt256)value).Done));
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(tracer.ViolationReason, Is.EqualTo(reason));
-            Assert.That(tracer.Payer, Is.EqualTo(reason is null ? Sender : null));
+            Assert.That(tracer.Payer, Is.EqualTo(reason is null ? Sponsor : null));
         }
     }
 
@@ -448,14 +452,124 @@ public class FrameTxValidationPrefixSimulationTests
             Instruction.DELEGATECALL => Prepare.EvmCode.DelegateCall(target, 50_000),
             _ => throw new ArgumentOutOfRangeException(nameof(call), call, null),
         };
-        byte[] code = prepare
-            .PushData((byte)FrameFlags.ApproveExecutionAndPayment).PushData(0).PushData(0).Op(Instruction.APPROVE).Done;
-        DeployContract(Sender, code, 1.Ether);
-
-        (_, FrameTxValidationTracer tracer) = SimulateAllowingAbort(FrameTx(nonce: 0, SelfVerifyFrame()));
+        (_, FrameTxValidationTracer tracer) = SimulateAllowingAbort(SponsoredTx(prepare.Done));
 
         Assert.That(tracer.ViolationReason, violates ? Does.Contain(reason) : Is.Null);
         return tracer;
+    }
+
+    private static Prepare ZeroWords(int count)
+    {
+        Prepare code = Prepare.EvmCode;
+        for (int i = 0; i < count; i++) code = code.PushData(0);
+        return code;
+    }
+
+    private static IEnumerable<TestCaseData> SenderVerifyFrameCalls()
+    {
+        static TestCaseData Case(string name, Prepare code, string reason) =>
+            new TestCaseData(code.Done, reason).SetName($"Simulate_SenderVerifyFrame_{name}_RecordsViolationThoughValidInABlock");
+
+        static string NotPure(Address target) => $"STATICCALL in the VERIFY frame of tx.sender to {target}, which is not a precompile permitted in the pure context";
+
+        yield return Case("StaticCallsAContract", Prepare.EvmCode.StaticCall(TestItem.AddressC, 50_000), NotPure(TestItem.AddressC));
+        yield return Case("StaticCallsTheSender", ZeroWords(4).Op(Instruction.ADDRESS).PushData(0).Op(Instruction.STATICCALL), NotPure(Sender));
+        yield return Case("CallsAContract", Prepare.EvmCode.Call(TestItem.AddressC, 50_000), "CALL in the VERIFY frame of tx.sender");
+        yield return Case("CallCodesAContract", Prepare.EvmCode.CallCode(TestItem.AddressC, 50_000), "CALLCODE in the VERIFY frame of tx.sender");
+        yield return Case("DelegateCallsAContract", Prepare.EvmCode.DelegateCall(TestItem.AddressC, 50_000), "DELEGATECALL in the VERIFY frame of tx.sender");
+        yield return Case("CallsAPrecompile", Prepare.EvmCode.Call(IdentityPrecompile, 50_000), "CALL in the VERIFY frame of tx.sender");
+        yield return Case("DelegateCallsAPrecompile", Prepare.EvmCode.DelegateCall(IdentityPrecompile, 50_000), "DELEGATECALL in the VERIFY frame of tx.sender");
+    }
+
+    [Test]
+    public void Simulate_SenderVerifyFrameApprovingExecutionOnly_RecordsViolationThoughValidInABlock()
+    {
+        DeployContract(TestItem.AddressC, Prepare.EvmCode.Op(Instruction.STOP).Done);
+        Transaction tx = SponsoredTx(
+            [],
+            Prepare.EvmCode.StaticCall(TestItem.AddressC, 50_000).Op(Instruction.POP).Done);
+
+        (_, FrameTxValidationTracer tracer) = SimulateAllowingAbort(tx);
+        TransactionResult executed = Execute(tx);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.ViolationReason, Is.EqualTo($"STATICCALL in the VERIFY frame of tx.sender to {TestItem.AddressC}, which is not a precompile permitted in the pure context"));
+            Assert.That(tracer.Payer, Is.Null);
+            Assert.That(executed.TransactionExecuted, Is.True, executed.ErrorDescription);
+        }
+    }
+
+    [TestCaseSource(nameof(SenderVerifyFrameCalls))]
+    public void Simulate_SenderVerifyFrameCall_RecordsViolationThoughValidInABlock(byte[] prologue, string reason)
+    {
+        DeployContract(TestItem.AddressC, Prepare.EvmCode.Op(Instruction.STOP).Done);
+        DeployContract(Sender, [.. prologue, .. ApproveCode(FrameFlags.ApproveExecutionAndPayment)], 1.Ether);
+        Transaction tx = FrameTx(nonce: 0, SelfVerifyFrame());
+
+        (_, FrameTxValidationTracer tracer) = SimulateAllowingAbort(tx);
+        TransactionResult executed = Execute(tx);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.ViolationReason, Is.EqualTo(reason));
+            Assert.That(tracer.Payer, Is.Null);
+            Assert.That(executed.TransactionExecuted, Is.True, executed.ErrorDescription);
+        }
+    }
+
+    [Test]
+    public void Simulate_SenderVerifyFrameStaticCallsAPrecompile_ResolvesTheSender([Values] bool withGas)
+    {
+        Prepare call = withGas
+            ? Prepare.EvmCode.PushData(0).PushData(0).PushData(0).PushData(0).PushData(IdentityPrecompile).Op(Instruction.GAS).Op(Instruction.STATICCALL)
+            : Prepare.EvmCode.StaticCall(IdentityPrecompile, 50_000);
+        DeployContract(Sender, [.. call.Op(Instruction.POP).Done, .. ApproveCode(FrameFlags.ApproveExecutionAndPayment)], 1.Ether);
+
+        (TransactionResult result, FrameTxValidationTracer tracer) = Simulate(FrameTx(nonce: 0, SelfVerifyFrame()));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.ViolationReason, Is.Null);
+            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+            Assert.That(tracer.Payer, Is.EqualTo(Sender));
+        }
+    }
+
+    [Test]
+    public void Simulate_SenderVerifyFrameStaticCallsEcRecover_IsBannedOnlyUnderEip8151([Values] bool eip8151)
+    {
+        UseSpec(new OverridableReleaseSpec(Eip8141Prototype.Instance) { IsEip8151Enabled = eip8151 });
+        DeployContract(Sender, [.. EcRecoverCode(Eip8151Tests.CreateInput(OwnerKey)), .. ApproveCode(FrameFlags.ApproveExecutionAndPayment)], 1.Ether);
+
+        (_, FrameTxValidationTracer tracer) = SimulateAllowingAbort(FrameTx(nonce: 0, SelfVerifyFrame()));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.ViolationReason, eip8151
+                ? Is.EqualTo($"STATICCALL in the VERIFY frame of tx.sender to {PrecompiledAddresses.ECRecover}, which is not a precompile permitted in the pure context")
+                : Is.Null);
+            Assert.That(tracer.Payer, eip8151 ? Is.Null : Is.EqualTo(Sender));
+        }
+    }
+
+    [Test]
+    public void Simulate_SenderDelegatedToAWallet_IsRefusedOnlyWhenTheWalletCallsAContract([Values] bool callsAContract)
+    {
+        DeployContract(TestItem.AddressC, Prepare.EvmCode.Op(Instruction.STOP).Done);
+        byte[] prologue = callsAContract ? Prepare.EvmCode.StaticCall(TestItem.AddressC, 50_000).Op(Instruction.POP).Done : [];
+        DeployContract(TestItem.AddressF, [.. prologue, .. ApproveCode(FrameFlags.ApproveExecutionAndPayment)]);
+        DeployContract(Sender, [.. Eip7702Constants.DelegationHeader, .. TestItem.AddressF.Bytes], 1.Ether);
+
+        (_, FrameTxValidationTracer tracer) = SimulateAllowingAbort(FrameTx(nonce: 0, SelfVerifyFrame()));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.ViolationReason, callsAContract
+                ? Is.EqualTo($"STATICCALL in the VERIFY frame of tx.sender to {TestItem.AddressC}, which is not a precompile permitted in the pure context")
+                : Is.Null);
+            Assert.That(tracer.Payer, callsAContract ? Is.Null : Is.EqualTo(Sender));
+        }
     }
 
     // The banned list is the security surface of admission, so it is swept whole: any of these in the
@@ -693,16 +807,20 @@ public class FrameTxValidationPrefixSimulationTests
         UseBogotaWithFrames(eip8298: true);
         byte[] implementation = Prepare.EvmCode.PushData(1).Op(Instruction.POP).STOP().Op(Instruction.DELEGATECALL).Done;
         DeployContract(TestItem.AddressC, implementation);
-        DeployContract(Sender, [.. Prepare.EvmCode.DelegateCall(TestItem.AddressC, 50_000).Op(Instruction.POP).Done, .. ApproveCode(FrameFlags.ApproveExecutionAndPayment)], 1.Ether);
+        Transaction tx = SponsoredTx(Prepare.EvmCode.DelegateCall(TestItem.AddressC, 50_000).Op(Instruction.POP).Done);
 
-        (TransactionResult result, FrameTxValidationTracer tracer) = Simulate(FrameTx(nonce: 0, SelfVerifyFrame()));
+        (TransactionResult result, FrameTxValidationTracer tracer) = Simulate(tx);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(tracer.ViolationReason, Is.Null);
             Assert.That(result.TransactionExecuted, Is.True);
-            Assert.That(tracer.Payer, Is.EqualTo(Sender));
-            Assert.That(tracer.CodeDependencies, Is.EqualTo(new[] { new FrameTxCodeDependency(TestItem.AddressC, ValueKeccak.Compute(implementation)) }));
+            Assert.That(tracer.Payer, Is.EqualTo(Sponsor));
+            Assert.That(tracer.CodeDependencies, Is.EqualTo(new[]
+            {
+                new FrameTxCodeDependency(Sponsor, _stateProvider.GetCodeHash(Sponsor)),
+                new FrameTxCodeDependency(TestItem.AddressC, ValueKeccak.Compute(implementation)),
+            }));
         }
     }
 
@@ -967,14 +1085,17 @@ public class FrameTxValidationPrefixSimulationTests
                 new TxFrame(FrameMode.Verify, FrameFlags.ApprovePayment, Sponsor, gasLimit: 200_000, UInt256.Zero, default))
             : FrameTx(nonce: 0, SelfVerifyFrame());
 
-        (TransactionResult result, FrameTxValidationTracer tracer) = Simulate(tx);
+        (TransactionResult result, FrameTxValidationTracer tracer) = SimulateAllowingAbort(tx);
+        bool refused = eip8151 && !inPayFrame;
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(tracer.ViolationReason, Is.Null);
-            Assert.That(result.TransactionExecuted, Is.EqualTo(signer.Approves || !eip8151), result.ErrorDescription);
-            Assert.That(tracer.Payer, signer.Approves || !eip8151 ? Is.EqualTo(checker) : Is.Null);
-            Assert.That(tracer.CodeDependencies, eip8151 && (eip8298 || eip7851) && signer.Approves
+            Assert.That(tracer.ViolationReason, refused
+                ? Is.EqualTo($"STATICCALL in the VERIFY frame of tx.sender to {PrecompiledAddresses.ECRecover}, which is not a precompile permitted in the pure context")
+                : Is.Null);
+            if (!refused) Assert.That(result.TransactionExecuted, Is.EqualTo(signer.Approves || !eip8151), result.ErrorDescription);
+            Assert.That(tracer.Payer, !refused && (signer.Approves || !eip8151) ? Is.EqualTo(checker) : Is.Null);
+            Assert.That(tracer.CodeDependencies, !refused && eip8151 && (eip8298 || eip7851) && signer.Approves
                 ? Is.EqualTo(new[] { new FrameTxCodeDependency(OwnerKey.Address, ValueKeccak.Compute(signer.Code)) })
                 : Is.Empty);
         }
@@ -995,23 +1116,23 @@ public class FrameTxValidationPrefixSimulationTests
     public void Simulate_EcRecoverOfNoThirdPartySignerInThePrefix_RecordsNoDependency(EcRecoverCall call)
     {
         UseSpec(new OverridableReleaseSpec(Eip8141Prototype.Instance) { IsEip8151Enabled = true, IsEip8298Enabled = true });
-        byte[] approve = ApproveCode(FrameFlags.ApproveExecutionAndPayment);
-        Transaction tx = FrameTx(nonce: 0, SelfVerifyFrame());
+        Transaction tx;
         switch (call)
         {
             case EcRecoverCall.Unrecoverable:
-                DeployContract(Sender, [.. EcRecoverCode(Eip8151Tests.CreateUnrecoverableInput()), .. approve], 1.Ether);
+                tx = SponsoredTx(EcRecoverCode(Eip8151Tests.CreateUnrecoverableInput()));
                 break;
             case EcRecoverCall.RecoversTheSender:
                 Assert.That(TestItem.PrivateKeyA.Address, Is.EqualTo(Sender));
-                DeployContract(Sender, [.. EcRecoverCode(Eip8151Tests.CreateInput(TestItem.PrivateKeyA)), .. approve], 1.Ether);
+                tx = SponsoredTx(EcRecoverCode(Eip8151Tests.CreateInput(TestItem.PrivateKeyA)));
                 break;
             case EcRecoverCall.AfterThePrefix:
                 DeployContract(TestItem.AddressC, [.. EcRecoverCode(Eip8151Tests.CreateInput(OwnerKey)), (byte)Instruction.STOP]);
-                DeployContract(Sender, approve, 1.Ether);
-                tx = FrameTx(nonce: 0, SelfVerifyFrame(),
+                tx = SponsoredTx([],
                     new TxFrame(FrameMode.Sender, FrameFlags.None, TestItem.AddressC, gasLimit: 200_000, UInt256.Zero, default));
                 break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(call), call, null);
         }
 
         (TransactionResult result, FrameTxValidationTracer tracer) = Simulate(tx);
@@ -1020,7 +1141,7 @@ public class FrameTxValidationPrefixSimulationTests
         {
             Assert.That(tracer.ViolationReason, Is.Null);
             Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
-            Assert.That(tracer.Payer, Is.EqualTo(Sender));
+            Assert.That(tracer.Payer, Is.EqualTo(Sponsor));
             Assert.That(tracer.CodeDependencies, Is.Empty);
         }
     }
@@ -1031,15 +1152,15 @@ public class FrameTxValidationPrefixSimulationTests
         UseSpec(new OverridableReleaseSpec(Eip8141Prototype.Instance) { IsEip8151Enabled = true, IsEip8298Enabled = true });
         // The helper holds no DELEGATECALL or CALLCODE, so it is no EIP-8298 dependency of its own.
         DeployContract(TestItem.AddressC, [.. EcRecoverCode(Eip8151Tests.CreateInput(OwnerKey)), (byte)Instruction.STOP]);
-        DeployContract(Sender, [.. Prepare.EvmCode.StaticCall(TestItem.AddressC, 100_000).Op(Instruction.POP).Done, .. ApproveCode(FrameFlags.ApproveExecutionAndPayment)], 1.Ether);
+        Transaction tx = SponsoredTx(Prepare.EvmCode.StaticCall(TestItem.AddressC, 100_000).Op(Instruction.POP).Done);
 
-        (TransactionResult result, FrameTxValidationTracer tracer) = Simulate(FrameTx(nonce: 0, SelfVerifyFrame()));
+        (TransactionResult result, FrameTxValidationTracer tracer) = Simulate(tx);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(tracer.ViolationReason, Is.Null);
             Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
-            Assert.That(tracer.Payer, Is.EqualTo(Sender));
+            Assert.That(tracer.Payer, Is.EqualTo(Sponsor));
             Assert.That(tracer.CodeDependencies, Is.EqualTo(new[] { new FrameTxCodeDependency(OwnerKey.Address, ValueKeccak.OfAnEmptyString) }));
         }
     }
@@ -1051,9 +1172,8 @@ public class FrameTxValidationPrefixSimulationTests
         // 3000 gas pays for the recovery but not for EIP-8151's cold access to the recovered account, so the precompile
         // runs out of gas before it reads the account and the VM reports nothing. The prefix ignores the call result.
         byte[] call = Prepare.EvmCode.DynamicCallWithInput(Instruction.STATICCALL, PrecompiledAddresses.ECRecover, 3_000, Eip8151Tests.CreateInput(OwnerKey)).Op(Instruction.POP).Done;
-        DeployContract(Sender, [.. call, .. ApproveCode(FrameFlags.ApproveExecutionAndPayment)], 1.Ether);
 
-        (TransactionResult result, FrameTxValidationTracer tracer) = Simulate(FrameTx(nonce: 0, SelfVerifyFrame()));
+        (TransactionResult result, FrameTxValidationTracer tracer) = Simulate(SponsoredTx(call));
 
         using (Assert.EnterMultipleScope())
         {
@@ -1068,15 +1188,18 @@ public class FrameTxValidationPrefixSimulationTests
     {
         UseSpec(new OverridableReleaseSpec(Eip8141Prototype.Instance) { IsEip8151Enabled = true, IsEip8298Enabled = true });
         byte[] call = Prepare.EvmCode.DynamicCallWithInput(Instruction.DELEGATECALL, PrecompiledAddresses.ECRecover, 50_000, Eip8151Tests.CreateInput(OwnerKey)).Op(Instruction.POP).Done;
-        DeployContract(Sender, [.. call, .. ApproveCode(FrameFlags.ApproveExecutionAndPayment)], 1.Ether);
 
-        (TransactionResult result, FrameTxValidationTracer tracer) = Simulate(FrameTx(nonce: 0, SelfVerifyFrame()));
+        (TransactionResult result, FrameTxValidationTracer tracer) = Simulate(SponsoredTx(call));
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(tracer.ViolationReason, Is.Null);
             Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
-            Assert.That(tracer.CodeDependencies, Is.EqualTo(new[] { new FrameTxCodeDependency(OwnerKey.Address, ValueKeccak.OfAnEmptyString) }));
+            Assert.That(tracer.CodeDependencies, Is.EqualTo(new[]
+            {
+                new FrameTxCodeDependency(Sponsor, _stateProvider.GetCodeHash(Sponsor)),
+                new FrameTxCodeDependency(OwnerKey.Address, ValueKeccak.OfAnEmptyString),
+            }));
         }
     }
 
@@ -1088,16 +1211,15 @@ public class FrameTxValidationPrefixSimulationTests
         PrivateKey second = TestItem.PrivateKeys[10];
         PrivateKey withheld = TestItem.PrivateKeys[11];
         DeployContract(withheld.Address, [(byte)Instruction.STOP]);
-        DeployContract(Sender,
+        Transaction tx = SponsoredTx(
         [
             .. EcRecoverCode(Eip8151Tests.CreateInput(OwnerKey)),
             .. EcRecoverCode(Eip8151Tests.CreateInput(second)),
             .. EcRecoverCode(Eip8151Tests.CreateInput(OwnerKey)),
             .. EcRecoverCode(Eip8151Tests.CreateInput(withheld)),
-            .. ApproveCode(FrameFlags.ApproveExecutionAndPayment),
-        ], 1.Ether);
+        ]);
 
-        (TransactionResult result, FrameTxValidationTracer tracer) = Simulate(FrameTx(nonce: 0, SelfVerifyFrame()));
+        (TransactionResult result, FrameTxValidationTracer tracer) = Simulate(tx);
 
         using (Assert.EnterMultipleScope())
         {
@@ -1124,11 +1246,11 @@ public class FrameTxValidationPrefixSimulationTests
             code = code.PushData(helper).Op(Instruction.EXTCODESIZE).Op(Instruction.POP);
         }
 
-        DeployContract(Sender, [.. EcRecoverCode(Eip8151Tests.CreateInput(OwnerKey)), .. code.Done, .. ApproveCode(FrameFlags.ApproveExecutionAndPayment)], 1.Ether);
+        Transaction tx = SponsoredTx([.. EcRecoverCode(Eip8151Tests.CreateInput(OwnerKey)), .. code.Done]);
         Address[] dependencies = [OwnerKey.Address, .. helpers];
         bool admitted = limit >= dependencies.Length;
 
-        (_, FrameTxValidationTracer tracer) = SimulateAllowingAbort(FrameTx(nonce: 0, SelfVerifyFrame()), maxCodeDependencies: limit);
+        (_, FrameTxValidationTracer tracer) = SimulateAllowingAbort(tx, maxCodeDependencies: limit);
 
         using (Assert.EnterMultipleScope())
         {
@@ -1167,10 +1289,8 @@ public class FrameTxValidationPrefixSimulationTests
             ? code.PushData(0).PushData(0).PushData(0).PushData(0).PushData(TestItem.AddressC)
                 .Op(Instruction.GAS).Op(Instruction.STATICCALL).Op(Instruction.POP)
             : code.Op(Instruction.GAS).Op(Instruction.POP);
-        DeployContract(Sender, code
-            .PushData((byte)FrameFlags.ApproveExecutionAndPayment).PushData(0).PushData(0).Op(Instruction.APPROVE).Done, 1.Ether);
 
-        (_, FrameTxValidationTracer tracer) = SimulateAllowingAbort(FrameTx(nonce: 0, SelfVerifyFrame()));
+        (_, FrameTxValidationTracer tracer) = SimulateAllowingAbort(SponsoredTx(code.Done));
 
         Assert.That(tracer.Violated, Is.EqualTo(!beforeCall));
     }
@@ -1198,14 +1318,10 @@ public class FrameTxValidationPrefixSimulationTests
         // A helper contract reading its own storage is the canonical code-carrying paymaster shape;
         // it adds a mutable-state dependency the pool cannot index, so it is rejected.
         DeployContract(TestItem.AddressC, Prepare.EvmCode.PushData(0).Op(Instruction.SLOAD).Op(Instruction.POP).Op(Instruction.STOP).Done);
-        byte[] code = Prepare.EvmCode
-            .StaticCall(TestItem.AddressC, 50_000).Op(Instruction.POP)
-            .PushData((byte)FrameFlags.ApproveExecutionAndPayment).PushData(0).PushData(0).Op(Instruction.APPROVE).Done;
-        DeployContract(Sender, code, 1.Ether);
 
-        (_, FrameTxValidationTracer tracer) = SimulateAllowingAbort(FrameTx(nonce: 0, SelfVerifyFrame()));
+        (_, FrameTxValidationTracer tracer) = SimulateAllowingAbort(SponsoredTx(Prepare.EvmCode.StaticCall(TestItem.AddressC, 50_000).Op(Instruction.POP).Done));
 
-        Assert.That(tracer.Violated, Is.True);
+        Assert.That(tracer.ViolationReason, Is.EqualTo("SLOAD outside tx.sender storage"));
     }
 
     [Test]
@@ -1216,11 +1332,9 @@ public class FrameTxValidationPrefixSimulationTests
             .PushData(UInt256.MaxValue).PushData(0).Op(Instruction.MSTORE)
             .PushData(0).PushData(0).PushData(8).PushData(0)
             .PushData(Eip8141Constants.ExpiryVerifierAddress).PushData(30_000)
-            .Op(Instruction.STATICCALL).Op(Instruction.POP)
-            .PushData((byte)FrameFlags.ApproveExecutionAndPayment).PushData(0).PushData(0).Op(Instruction.APPROVE).Done;
-        DeployContract(Sender, code, 1.Ether);
+            .Op(Instruction.STATICCALL).Op(Instruction.POP).Done;
 
-        (_, FrameTxValidationTracer tracer) = SimulateAllowingAbort(FrameTx(nonce: 0, SelfVerifyFrame()));
+        (_, FrameTxValidationTracer tracer) = SimulateAllowingAbort(SponsoredTx(code));
 
         using (Assert.EnterMultipleScope())
         {
@@ -1630,14 +1744,7 @@ public class FrameTxValidationPrefixSimulationTests
 
     private static IEnumerable<TestCaseData> InitCodeViolations()
     {
-        Prepare ZeroWords(int count)
-        {
-            Prepare code = Prepare.EvmCode;
-            for (int i = 0; i < count; i++) code = code.PushData(0);
-            return code;
-        }
-
-        TestCaseData Case(string name, Prepare code, string reason) =>
+        static TestCaseData Case(string name, Prepare code, string reason) =>
             new TestCaseData(code.Done, reason).SetName($"Simulate_DeployFrameInitcode_{name}_RecordsViolation");
 
         yield return Case("CallsAContract", Prepare.EvmCode.Call(TestItem.AddressC, 50_000), "CALL in the code of a tx.sender the prefix deploys");
@@ -1857,11 +1964,7 @@ public class FrameTxValidationPrefixSimulationTests
             .Op(Instruction.JUMPDEST)
             .PushData(0).Op(Instruction.SLOAD).Op(Instruction.POP)
             .PushData(0).Op(Instruction.JUMP).Done);
-        byte[] code = Prepare.EvmCode
-            .StaticCall(TestItem.AddressC, 50_000).Op(Instruction.POP)
-            .PushData((byte)FrameFlags.ApproveExecutionAndPayment).PushData(0).PushData(0).Op(Instruction.APPROVE).Done;
-        DeployContract(Sender, code, 1.Ether);
-        Transaction tx = FrameTx(nonce: 0, SelfVerifyFrame());
+        Transaction tx = SponsoredTx(Prepare.EvmCode.StaticCall(TestItem.AddressC, 50_000).Op(Instruction.POP).Done);
         FrameTxValidationTracer tracer = Tracer(tx);
 
         Assert.Throws<OperationCanceledException>(() => Run(tx, tracer));
@@ -1897,12 +2000,12 @@ public class FrameTxValidationPrefixSimulationTests
     }
 
     /// <summary>Runs a prefix the tracer may abort mid-execution, returning the tracer either way.</summary>
-    private (TransactionResult, FrameTxValidationTracer) SimulateAllowingAbort(Transaction tx, ulong? slotNumber = null, int maxCodeDependencies = int.MaxValue)
+    private (TransactionResult, FrameTxValidationTracer) SimulateAllowingAbort(Transaction tx, ulong? slotNumber = null, int maxCodeDependencies = int.MaxValue, Address? beneficiary = null)
     {
         FrameTxValidationTracer tracer = Tracer(tx, maxCodeDependencies: maxCodeDependencies);
         try
         {
-            return (Run(tx, tracer, slotNumber), tracer);
+            return (Run(tx, tracer, slotNumber, beneficiary: beneficiary), tracer);
         }
         catch (OperationCanceledException)
         {
@@ -2078,11 +2181,11 @@ public class FrameTxValidationPrefixSimulationTests
         return code.PushData((byte)scope).Op(Instruction.MUL).PushData(0).PushData(0).Op(Instruction.APPROVE).Done;
     }
 
-    private TransactionResult Execute(Transaction tx)
+    private TransactionResult Execute(Transaction tx, Address? beneficiary = null)
     {
         Block block = Build.A.Block.WithNumber(1)
             .WithBaseFeePerGas(0)
-            .WithBeneficiary(Beneficiary)
+            .WithBeneficiary(beneficiary ?? Beneficiary)
             .WithTransactions(tx)
             .WithGasLimit(30_000_000).TestObject;
         return _transactionProcessor.Execute(tx, new BlockExecutionContext(block.Header, Spec), NullTxTracer.Instance);
@@ -2097,13 +2200,13 @@ public class FrameTxValidationPrefixSimulationTests
     private FrameTxValidationTracer Tracer(Transaction tx, TimeSpan timeout = default, TimeProvider? time = null, int maxCodeDependencies = int.MaxValue) =>
         new(tx.SenderAddress!, Eip8141Constants.ExpiryVerifierAddress, _stateProvider, Spec, timeout, time, maxCodeDependencies: maxCodeDependencies);
 
-    private TransactionResult Run(Transaction tx, FrameTxValidationTracer tracer, ulong? slotNumber = null, ExecutionOptions extraOptions = ExecutionOptions.None)
+    private TransactionResult Run(Transaction tx, FrameTxValidationTracer tracer, ulong? slotNumber = null, ExecutionOptions extraOptions = ExecutionOptions.None, Address? beneficiary = null)
     {
         // The same beneficiary Execute uses, so the two paths pre-warm the same addresses and execution
         // mode is the only difference a parity case can be measuring.
         Block block = Build.A.Block.WithNumber(1)
             .WithBaseFeePerGas(0)
-            .WithBeneficiary(Beneficiary)
+            .WithBeneficiary(beneficiary ?? Beneficiary)
             .WithTransactions(tx)
             .WithSlotNumber(slotNumber)
             .WithGasLimit(30_000_000).TestObject;
@@ -2158,6 +2261,23 @@ public class FrameTxValidationPrefixSimulationTests
 
     private static TxFrame SelfVerifyFrame() =>
         new(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: 200_000, UInt256.Zero, default);
+
+    /// <summary>Deploys <paramref name="code"/> followed by a payment approval at <see cref="Sponsor"/>, and returns a prefix in which
+    /// tx.sender approves execution and the sponsor's pay frame runs that code, followed by <paramref name="body"/>.</summary>
+    /// <remarks>The paymaster frame, unlike the sender's VERIFY frame, may call existing contracts, so it carries the call target rules.</remarks>
+    private Transaction SponsoredTx(byte[] code, params TxFrame[] body) => SponsoredTx(code, [], body);
+
+    private Transaction SponsoredTx(byte[] code, byte[] senderPrologue, params TxFrame[] body)
+    {
+        DeployContract(Sender, [.. senderPrologue, .. ApproveCode(FrameFlags.ApproveExecution)], 1.Ether);
+        DeployContract(Sponsor, [.. code, .. ApproveCode(FrameFlags.ApprovePayment)], 1.Ether);
+        return FrameTx(nonce: 0,
+        [
+            new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecution, target: null, gasLimit: 200_000, UInt256.Zero, default),
+            new TxFrame(FrameMode.Verify, FrameFlags.ApprovePayment, Sponsor, gasLimit: 200_000, UInt256.Zero, default),
+            .. body,
+        ]);
+    }
 
     /// <summary>A clock that stands still until <see cref="StartTicking"/>, then advances one tick per
     /// reading, so elapsed time is a function of the interpreter's cancellation polling rather than of
