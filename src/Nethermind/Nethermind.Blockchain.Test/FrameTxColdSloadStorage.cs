@@ -524,12 +524,15 @@ internal sealed class ColdSloadTestBlockchain : BasicTestBlockchain
     {
         if (!_arm.UseFlatDb) return;
 
-        long size;
-        do
+        const int maxChecks = 20;
+        for (int check = 0; check < maxChecks; check++)
         {
-            size = StorageResidency.BytesOnDisk(_dbPath, "*.sst");
+            long size = StorageResidency.BytesOnDisk(_dbPath, "*.sst");
             await Task.Delay(TimeSpan.FromSeconds(6));
-        } while (StorageResidency.BytesOnDisk(_dbPath, "*.sst") != size);
+            if (StorageResidency.BytesOnDisk(_dbPath, "*.sst") == size) return;
+        }
+
+        Assert.Fail($"RocksDB was still rewriting the seeded table files after {maxChecks} checks 6 s apart");
     }
 
     protected override ContainerBuilder ConfigureContainer(ContainerBuilder builder, IConfigProvider configProvider)
