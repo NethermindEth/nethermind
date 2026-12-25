@@ -394,6 +394,7 @@ namespace Nethermind.Specs.ChainSpecStyle
             releaseSpec.Eip8483ValidatorContractAddress = chainSpec.Parameters.Eip8483ValidatorContractAddress;
             releaseSpec.Eip8483BuilderContractAddress = chainSpec.Parameters.Eip8483BuilderContractAddress;
             releaseSpec.IsEip7851Enabled = (chainSpec.Parameters.Eip7851TransitionTimestamp ?? ulong.MaxValue) <= releaseStartTimestamp;
+            releaseSpec.IsEip8565Enabled = (chainSpec.Parameters.Eip8565TransitionTimestamp ?? ulong.MaxValue) <= releaseStartTimestamp;
 
             foreach (IChainSpecEngineParameters item in _chainSpec.EngineChainSpecParametersProvider
                          .AllChainSpecParameters)

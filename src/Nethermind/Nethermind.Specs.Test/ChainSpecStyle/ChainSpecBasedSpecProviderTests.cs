@@ -1173,6 +1173,25 @@ public class ChainSpecBasedSpecProviderTests
     }
 
     [Test]
+    public void Eip8565_activates_only_at_its_transition_timestamp()
+    {
+        const ulong eip8565Timestamp = 70;
+        ChainSpec chainSpec = new()
+        {
+            Parameters = new ChainParameters { Eip8565TransitionTimestamp = eip8565Timestamp },
+            EngineChainSpecParametersProvider = TestChainSpecParametersProvider.NethDev
+        };
+
+        ChainSpecBasedSpecProvider provider = new(chainSpec);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(provider.GetSpec(ForkActivation.TimestampOnly(eip8565Timestamp - 1)).IsEip8565Enabled, Is.False);
+            Assert.That(provider.GetSpec(ForkActivation.TimestampOnly(eip8565Timestamp)).IsEip8565Enabled, Is.True);
+        }
+    }
+
+    [Test]
     public void Eip8360_activates_only_at_its_transition_timestamp()
     {
         const ulong eip8360Timestamp = 70;
