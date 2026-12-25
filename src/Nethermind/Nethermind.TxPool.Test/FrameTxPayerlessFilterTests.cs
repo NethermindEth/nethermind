@@ -107,10 +107,16 @@ public class FrameTxPayerlessFilterTests
     {
         TxFrame wrongTarget = new(FrameMode.Default, FrameFlags.None, TestItem.AddressD, 1_000, UInt256.Zero, DeployData);
         TxFrame shortData = new(FrameMode.Default, FrameFlags.None, Eip7997Constants.FactoryAddress, 1_000, UInt256.Zero, new byte[Eip7997Constants.SaltLength - 1]);
+        TxFrame senderMode = new(FrameMode.Sender, FrameFlags.None, Eip7997Constants.FactoryAddress, 1_000, UInt256.Zero, DeployData);
+        TxFrame withFlags = new(FrameMode.Default, FrameFlags.AtomicBatch, Eip7997Constants.FactoryAddress, 1_000, UInt256.Zero, DeployData);
         yield return new TestCaseData(DeployedSender, new[] { wrongTarget, SelfVerify() })
             .SetName("Accept_DeployFrameTargetingAnotherFactory_Rejected");
         yield return new TestCaseData(DeployedSender, new[] { shortData, SelfVerify() })
             .SetName("Accept_DeployFrameWithDataShorterThanASalt_Rejected");
+        yield return new TestCaseData(DeployedSender, new[] { senderMode, SelfVerify() })
+            .SetName("Accept_DeployFrameInSenderMode_Rejected");
+        yield return new TestCaseData(DeployedSender, new[] { withFlags, SelfVerify() })
+            .SetName("Accept_DeployFrameWithNonZeroFlags_Rejected");
         yield return new TestCaseData(TestItem.AddressA, new[] { Deploy(), SelfVerify() })
             .SetName("Accept_DeployFrameCreatingAnotherAccountThanTheSender_Rejected");
         yield return new TestCaseData(DeployedSender, new[] { Deploy(), OnlyVerify(), Pay() })

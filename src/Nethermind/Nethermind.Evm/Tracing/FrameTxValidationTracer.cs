@@ -662,18 +662,17 @@ public sealed class FrameTxValidationTracer(
         _keystoreCallActionDepth = _actionDepth;
         _frameMadeKeystoreCall = true;
         MadeKeystoreCall = true;
-        if (_frameHadHalt) Violate($"a call halted exceptionally in a {FrameKind} frame that makes a Keystore call");
+        if (_frameHadHalt) Violate("a call halted exceptionally in a VERIFY frame that makes a Keystore call");
         return true;
     }
 
-    private string FrameKind => _inDeployFrame ? "deploy" : "VERIFY";
-
-    /// <summary>EIP-8141 public-mempool rule: a frame that makes a Keystore call may not hold an exceptional halt of any call,
-    /// handled or not, before, in or after that call.</summary>
+    /// <summary>EIP-8141 public-mempool rules: a deploy frame may not hold an exceptional halt of any call, handled or not,
+    /// and a <c>VERIFY</c> frame that makes a Keystore call may not hold one before, in or after that call.</summary>
     private void RecordHalt(EvmExceptionType evmExceptionType)
     {
         _frameHadHalt = true;
-        if (_frameMadeKeystoreCall) Violate($"a call halted exceptionally with {evmExceptionType} in a {FrameKind} frame that makes a Keystore call");
+        if (_inDeployFrame) Violate($"a call halted exceptionally with {evmExceptionType} in a deploy frame");
+        else if (_frameMadeKeystoreCall) Violate($"a call halted exceptionally with {evmExceptionType} in a VERIFY frame that makes a Keystore call");
     }
 
     private void EndAction()

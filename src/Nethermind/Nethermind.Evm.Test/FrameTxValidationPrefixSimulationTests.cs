@@ -1470,16 +1470,19 @@ public class FrameTxValidationPrefixSimulationTests
         }
     }
 
-    private ulong LeastAdmittedVerifyGas(Address beneficiary)
-    {
-        ulong low = 0;
-        ulong high = 200_000;
-        while (high - low > 1)
+    private ulong LeastAdmittedVerifyGas(Address beneficiary) =>
+        LeastAdmittedVerifyGas(beneficiary, gas =>
         {
-            ulong mid = (low + high) / 2;
             Transaction tx = FrameTx(nonce: 0, FrameTxTestFrames.Secp256k1Proof(WalletKey.Address),
-                new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: mid, UInt256.Zero, default));
+                new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: gas, UInt256.Zero, default));
             FrameTxTestFrames.SignSecp256k1(tx, WalletKey);
+            return tx;
+        });
+
+    private ulong LeastAdmittedVerifyGas(Address beneficiary, Func<ulong, Transaction> txWithGas) =>
+        LeastSufficientGas(gas =>
+        {
+            Transaction tx = txWithGas(gas);
             FrameTxValidationTracer tracer = Tracer(tx);
             try
             {
@@ -1489,18 +1492,34 @@ public class FrameTxValidationPrefixSimulationTests
             {
             }
 
-            if (!tracer.Violated && tracer.Payer == Sender) high = mid;
+            return !tracer.Violated && tracer.Payer == tx.SenderAddress;
+        });
+
+    private ulong LeastExecutedGas(Address beneficiary, Func<ulong, Transaction> txWithGas) =>
+        LeastSufficientGas(gas => ExecuteWith(txWithGas(gas), beneficiary).TransactionExecuted);
+
+    private static ulong LeastSufficientGas(Func<ulong, bool> suffices)
+    {
+        ulong low = 0;
+        ulong high = 200_000;
+        while (high - low > 1)
+        {
+            ulong mid = (low + high) / 2;
+            if (suffices(mid)) high = mid;
             else low = mid;
         }
 
         return high;
     }
 
-    private TransactionResult RunWith(Transaction tx, ITxTracer tracer, Address? beneficiary = null)
+    private TransactionResult ExecuteWith(Transaction tx, Address beneficiary) =>
+        RunWith(tx, NullTxTracer.Instance, beneficiary, ExecutionOptions.Restore);
+
+    private TransactionResult RunWith(Transaction tx, ITxTracer tracer, Address? beneficiary = null, ExecutionOptions options = ExecutionOptions.FrameValidationPrefixOnly)
     {
         Block block = Build.A.Block.WithNumber(1).WithBaseFeePerGas(0).WithBeneficiary(beneficiary ?? Beneficiary).WithTransactions(tx).WithGasLimit(30_000_000).TestObject;
         _transactionProcessor.SetBlockExecutionContext(new BlockExecutionContext(block.Header, Spec));
-        return _transactionProcessor.Process(tx, tracer, ExecutionOptions.FrameValidationPrefixOnly);
+        return _transactionProcessor.Process(tx, tracer, options);
     }
 
     /// <summary>Forwards to a <see cref="FrameTxValidationTracer"/> and records every account whose code reached an opcode.</summary>
@@ -2648,7 +2667,7 @@ public class FrameTxValidationPrefixSimulationTests
     public enum HaltPlacement { BeforeTheKeystoreCall, DuringTheKeystoreCall, AfterTheKeystoreCall, WithoutAKeystoreCall }
 
     [Test]
-    public void Simulate_DeployFrameInitcodeWithASwallowedHalt_IsRefusedOnlyIfItCallsTheKeystore([Values] HaltPlacement placement)
+    public void Simulate_DeployFrameInitcodeWithASwallowedHalt_IsRefusedWithOrWithoutAKeystoreCall([Values] HaltPlacement placement)
     {
         static Prepare failingPrecompile(Prepare code) => HaltingCall(code, precompile: true).Op(Instruction.POP);
         byte[] prologue = placement switch
@@ -2659,23 +2678,115 @@ public class FrameTxValidationPrefixSimulationTests
             _ => failingPrecompile(Prepare.EvmCode).Done,
         };
 
-        (TransactionResult result, FrameTxValidationTracer tracer, Address deployed) = SimulateInitCodeCallingTheKeystore(prologue);
+        (_, FrameTxValidationTracer tracer, _) = SimulateInitCodeCallingTheKeystore(prologue);
 
         using (Assert.EnterMultipleScope())
         {
-            if (placement == HaltPlacement.WithoutAKeystoreCall)
-            {
-                Assert.That(tracer.ViolationReason, Is.Null);
-                Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
-                Assert.That(tracer.Payer, Is.EqualTo(deployed));
-                Assert.That(tracer.MadeKeystoreCall, Is.False);
-            }
-            else
-            {
-                Assert.That(tracer.ViolationReason, Does.StartWith("a call halted exceptionally").And.EndWith("in a deploy frame that makes a Keystore call"));
-                Assert.That(tracer.Payer, Is.Null);
-            }
+            Assert.That(tracer.ViolationReason, Does.StartWith("a call halted exceptionally").And.EndWith("in a deploy frame"));
+            Assert.That(tracer.Payer, Is.Null);
         }
+    }
+
+    public enum PrecompileFailure { OutOfGas, InvalidInput }
+
+    [Test]
+    public void Simulate_DeployFrameInitcodeHandlingAFailedPrecompileCall_IsRefused([Values] PrecompileFailure failure)
+    {
+        Prepare handledFailure = failure == PrecompileFailure.OutOfGas
+            ? Prepare.EvmCode.PushData(0).PushData(0).PushData(32).PushData(0).PushData(IdentityPrecompile).PushData(1).Op(Instruction.STATICCALL).Op(Instruction.POP)
+            : HaltingCall(Prepare.EvmCode, precompile: true).Op(Instruction.POP);
+        byte[] initCode = [.. handledFailure.Done, .. Prepare.EvmCode.ForInitOf(ApproveCode(FrameFlags.ApproveExecutionAndPayment)).Done];
+        FundAccount(InstallFactory(initCode), 1.Ether);
+
+        (_, FrameTxValidationTracer tracer) = SimulateAllowingAbort(DeployTx(initCode));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.ViolationReason, Is.EqualTo("a call halted exceptionally with OutOfGas in a deploy frame"));
+            Assert.That(tracer.Payer, Is.Null);
+        }
+    }
+
+    [Test]
+    public void Simulate_DeployFrameInstallingAnEip7702DelegationIndicator_IsRefused()
+    {
+        DeployContract(TestItem.AddressE, ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        byte[] initCode = Prepare.EvmCode.ForInitOf([.. Eip7702Constants.DelegationHeader, .. TestItem.AddressE.Bytes]).Done;
+        FundAccount(InstallFactory(initCode), 1.Ether);
+
+        (_, FrameTxValidationTracer tracer) = SimulateAllowingAbort(DeployTx(initCode));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.ViolationReason, Is.EqualTo("a call halted exceptionally with InvalidCode in a deploy frame"));
+            Assert.That(tracer.Payer, Is.Null);
+        }
+    }
+
+    [Test]
+    public void Simulate_DeployFrameWhoseFactoryIsTheBeneficiary_IsJudgedAsUnderAnyOtherBeneficiary()
+    {
+        byte[] initCode = Prepare.EvmCode.ForInitOf(ApproveCode(FrameFlags.ApproveExecutionAndPayment)).Done;
+        FundAccount(InstallFactory(initCode), 1.Ether);
+        Transaction tx = DeployTx(initCode);
+        FrameTxValidationTracer tracer = Tracer(tx);
+        FrameTxValidationTracer tracerWithTheFactoryAsBeneficiary = Tracer(tx);
+
+        TransactionResult simulated = RunWith(tx, tracer);
+        TransactionResult simulatedWithTheFactoryAsBeneficiary = RunWith(tx, tracerWithTheFactoryAsBeneficiary, Factory);
+        ulong leastGas = LeastAdmittedVerifyGas(Beneficiary, gas => DeployTx(initCode, gas));
+        ulong leastGasWithTheFactoryAsBeneficiary = LeastAdmittedVerifyGas(Factory, gas => DeployTx(initCode, gas));
+        ulong leastExecutedGas = LeastExecutedGas(Beneficiary, gas => DeployTx(initCode, gas));
+        ulong leastExecutedGasWithTheFactoryAsBeneficiary = LeastExecutedGas(Factory, gas => DeployTx(initCode, gas));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(simulated.TransactionExecuted, Is.True, simulated.ErrorDescription);
+            Assert.That(simulatedWithTheFactoryAsBeneficiary.TransactionExecuted, Is.True, simulatedWithTheFactoryAsBeneficiary.ErrorDescription);
+            Assert.That(tracerWithTheFactoryAsBeneficiary.Payer, Is.EqualTo(tracer.Payer).And.EqualTo(tx.SenderAddress));
+            Assert.That(leastGas, Is.LessThan(100_000));
+            Assert.That(leastGasWithTheFactoryAsBeneficiary, Is.EqualTo(leastGas));
+            Assert.That(leastExecutedGas, Is.EqualTo(leastGas));
+            Assert.That(leastExecutedGasWithTheFactoryAsBeneficiary, Is.LessThan(leastExecutedGas));
+        }
+    }
+
+    [Test]
+    public void Simulate_DeployFrameThatDeploysOnlyIfACallRunsOutOfGasWithTheFactoryCold_IsRefusedWhoeverTheBeneficiaryIs([Values] bool factoryIsBeneficiary)
+    {
+        const ulong deployFrameGas = 72_000;
+        byte[] initCode = DeploysOnlyIfACallRunsOutOfGas();
+        FundAccount(InstallFactory(initCode), 1.Ether);
+        Transaction tx = DeployTx(initCode, deployFrameGas);
+        FrameTxValidationTracer tracer = Tracer(tx);
+
+        TransactionResult executedWithTheFactoryCold = ExecuteWith(DeployTx(initCode, deployFrameGas), Beneficiary);
+        TransactionResult executedWithTheFactoryWarm = ExecuteWith(DeployTx(initCode, deployFrameGas), Factory);
+        try
+        {
+            RunWith(tx, tracer, factoryIsBeneficiary ? Factory : Beneficiary);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(executedWithTheFactoryCold.TransactionExecuted, Is.True, executedWithTheFactoryCold.ErrorDescription);
+            Assert.That(executedWithTheFactoryWarm.TransactionExecuted, Is.False);
+            Assert.That(tracer.ViolationReason, Is.EqualTo("a call halted exceptionally with OutOfGas in a deploy frame"));
+            Assert.That(tracer.Payer, Is.Null);
+        }
+    }
+
+    private const int IdentityInputLength = 4096 * 32;
+
+    private static byte[] DeploysOnlyIfACallRunsOutOfGas()
+    {
+        byte[] approve = ApproveCode(FrameFlags.ApproveExecutionAndPayment);
+        return Prepare.EvmCode.StoreDataInMemory(0, approve)
+            .PushData(0).PushData(0).PushData(IdentityInputLength).PushData(0).PushData(IdentityPrecompile).PushData(1_000_000).Op(Instruction.STATICCALL)
+            .Op(Instruction.ISZERO).PushData(approve.Length).Op(Instruction.MUL).PushData(0).Op(Instruction.RETURN).Done;
     }
 
     public enum KeystoreSlot { CountsOfTheSender, RowOfTheCallId, RowOfAnotherId, CountsOfAnotherAccount, RowOfAnotherAccount }
@@ -3113,9 +3224,9 @@ public class FrameTxValidationPrefixSimulationTests
     }
 
     /// <summary>A <c>deploy | self_verify</c> prefix whose sender is the account the factory deploys <paramref name="initCode"/> to.</summary>
-    private static Transaction DeployTx(byte[] initCode)
+    private static Transaction DeployTx(byte[] initCode, ulong deployFrameGas = 200_000)
     {
-        Transaction tx = FrameTx(nonce: 0, DeployFrame(initCode), SelfVerifyFrame());
+        Transaction tx = FrameTx(nonce: 0, DeployFrame(initCode, executionGasLimit: deployFrameGas), SelfVerifyFrame());
         tx.SenderAddress = ContractAddress.From(Factory, Salt, initCode);
         return tx;
     }
@@ -3129,8 +3240,8 @@ public class FrameTxValidationPrefixSimulationTests
     }
 
     // A deploy frame is the one prefix frame that writes state, so it needs a limits.state budget.
-    private static TxFrame DeployFrame(byte[] initCode, ulong stateGasLimit = 200_000) =>
-        new(FrameMode.Default, FrameFlags.None, Factory, executionGasLimit: 200_000, stateGasLimit, UInt256.Zero, Salt.Concat(initCode).ToArray());
+    private static TxFrame DeployFrame(byte[] initCode, ulong stateGasLimit = 200_000, ulong executionGasLimit = 200_000) =>
+        new(FrameMode.Default, FrameFlags.None, Factory, executionGasLimit, stateGasLimit, UInt256.Zero, Salt.Concat(initCode).ToArray());
 
     private static byte[] ApproveCode(FrameFlags scope) =>
         Prepare.EvmCode.PushData((byte)scope).PushData(0).PushData(0).Op(Instruction.APPROVE).Done;
