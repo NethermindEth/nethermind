@@ -7445,6 +7445,45 @@ namespace Nethermind.TxPool.Test
             simulator.DidNotReceiveWithAnyArgs().Simulate(default!, default, default, default, default);
         }
 
+        [TestCase(true, true)]
+        [TestCase(false, false)]
+        public async Task Keystore_change_revalidates_a_deploy_frame_transaction_whose_initcode_called_the_keystore(bool madeKeystoreCall, bool evicted)
+        {
+            byte[] initCode = [(byte)Instruction.STOP];
+            Address deployed = ContractAddress.From(Eip7997Constants.FactoryAddress, new byte[32], initCode);
+            IFrameTxPrefixSimulator simulator = CreatePoolWithSimulator(FrameTxSimulationResult.Accept(deployed, madeKeystoreCall: madeKeystoreCall));
+            EnsureSenderBalance(deployed, UInt256.MaxValue);
+            Transaction tx = new()
+            {
+                Type = TxType.FrameTx,
+                ChainId = _specProvider.ChainId,
+                Nonce = 0,
+                SenderAddress = deployed,
+                Frames =
+                [
+                    new TxFrame(FrameMode.Default, FrameFlags.None, Eip7997Constants.FactoryAddress, executionGasLimit: 100_000, stateGasLimit: 100_000, UInt256.Zero, (byte[])[.. new byte[32], .. initCode]),
+                    new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: 100_000, UInt256.Zero, Array.Empty<byte>()),
+                ],
+                GasLimit = 1_000_000,
+                GasPrice = 1.GWei,
+                DecodedMaxFeePerGas = 1.GWei,
+                MaxFee = (UInt256)1_000_000 * 1.GWei,
+            };
+            tx.Hash = tx.CalculateHash();
+            Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+
+            Block unrelatedChange = Build.A.Block.WithNumber(1).TestObject;
+            unrelatedChange.AccountChanges = new ArrayPoolList<AddressAsKey>(1) { TestItem.AddressF };
+            await RaiseBlockAddedToMainAndWaitForNewHead(unrelatedChange);
+
+            SimulatesAs(simulator, FrameTxSimulationResult.Reject("keystore row changed"));
+            Block keystoreChanged = Build.A.Block.WithNumber(2).WithParent(unrelatedChange).TestObject;
+            keystoreChanged.AccountChanges = new ArrayPoolList<AddressAsKey>(1) { Eip8141Constants.KeystoreAddress };
+            await RaiseBlockAddedToMainAndWaitForNewHead(keystoreChanged);
+
+            Assert.That(_txPool.GetPendingTransactionsCount(), Is.EqualTo(evicted ? 0 : 1));
+        }
+
         [Test]
         public async Task Reorg_revalidates_frame_transactions_its_change_list_does_not_mention()
         {

@@ -17,6 +17,7 @@ public static class Eip8141DefaultCode
 {
     private const uint AuthenticateSelector = 0x1b78af85;
     private const uint AuthenticateTransactionSelector = 0xf3971b05;
+    private const uint AddSignerSelector = 0x994a1d77;
     private const uint SignerCountSelector = 0x46f6dce2;
     private const uint SignerSelector = 0x3e8df244;
     private const int Word = ValueHash256.MemorySize;
@@ -41,7 +42,42 @@ public static class Eip8141DefaultCode
     public static bool IsKeystoreViewCall(ReadOnlySpan<byte> input, Address account) =>
         input.Length >= SelectorLength + Word
         && BinaryPrimitives.ReadUInt32BigEndian(input) is AuthenticateSelector or AuthenticateTransactionSelector or SignerSelector or SignerCountSelector
-        && input.Slice(SelectorLength, Word - Address.Size).IndexOfAnyExcept((byte)0) < 0
+        && NamesAccount(input, account);
+
+    /// <summary>Whether <paramref name="input"/> starts with the selector of <c>addSigner(bytes32,bytes12,address)</c>.</summary>
+    public static bool IsAddSignerCall(ReadOnlySpan<byte> input) =>
+        input.Length >= SelectorLength && BinaryPrimitives.ReadUInt32BigEndian(input) == AddSignerSelector;
+
+    /// <summary>Whether <paramref name="input"/> is at least 36 bytes and starts with the selector of <c>authenticateTransaction(address,bytes)</c>,
+    /// then <paramref name="account"/> left-padded to 32 bytes.</summary>
+    public static bool IsAuthenticateTransactionCall(ReadOnlySpan<byte> input, Address account) =>
+        input.Length >= SelectorLength + Word
+        && BinaryPrimitives.ReadUInt32BigEndian(input) == AuthenticateTransactionSelector
+        && NamesAccount(input, account);
+
+    /// <summary>The slot of the counts of <paramref name="account"/> in <c>KEYSTORE</c>: <c>keccak256(abi.encode(account, 0))</c>.</summary>
+    public static UInt256 KeystoreCountsSlot(Address account)
+    {
+        Span<byte> preimage = stackalloc byte[2 * Word];
+        account.Bytes.CopyTo(preimage[(Word - Address.Size)..]);
+        return new UInt256(ValueKeccak.Compute(preimage).Bytes, isBigEndian: true);
+    }
+
+    /// <summary>The slot of the row of <paramref name="account"/> for <paramref name="id"/> in <c>KEYSTORE</c>: <c>keccak256(abi.encode(account, keccak256(abi.encode(id, 2))))</c>.</summary>
+    public static UInt256 KeystoreRowSlot(Address account, ReadOnlySpan<byte> id)
+    {
+        Span<byte> preimage = stackalloc byte[2 * Word];
+        id.CopyTo(preimage);
+        preimage[^1] = 2;
+        ValueHash256 rows = ValueKeccak.Compute(preimage);
+        preimage.Clear();
+        account.Bytes.CopyTo(preimage[(Word - Address.Size)..]);
+        rows.Bytes.CopyTo(preimage[Word..]);
+        return new UInt256(ValueKeccak.Compute(preimage).Bytes, isBigEndian: true);
+    }
+
+    private static bool NamesAccount(ReadOnlySpan<byte> input, Address account) =>
+        input.Slice(SelectorLength, Word - Address.Size).IndexOfAnyExcept((byte)0) < 0
         && input.Slice(SelectorLength + Word - Address.Size, Address.Size).SequenceEqual(account.Bytes);
 
     private static int PaddedLength(int length) => (length + Word - 1) / Word * Word;
