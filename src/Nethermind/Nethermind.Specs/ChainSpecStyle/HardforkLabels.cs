@@ -148,7 +148,24 @@ internal sealed class HardforkLabel<T> : IHardforkLabel
         _readValue = readValue;
         _eips = [.. eips.Select(static e => new EipAccessor(e.GetName(), e.Compile(), e.GetSetter()))];
         EipPropertyNames = [.. _eips.Select(static e => e.Name)];
-        Eips = [.. EipPropertyNames.Select(ParseCanonicalEip).Distinct()];
+        List<int> canonicalEips = [];
+        HashSet<int> seenEips = [];
+        foreach (string propertyName in EipPropertyNames)
+        {
+            Match match = EipPropertyPattern.Match(propertyName);
+            if (!match.Success)
+            {
+                if (propertyName == nameof(ChainParameters.BogotaTransitionTimestamp)) continue;
+
+                throw new InvalidOperationException(
+                    $"Hardfork label '{LabelName}' contains invalid EIP property name '{propertyName}'.");
+            }
+
+            int canonicalEip = match.Groups["split"].Success ? 158 : int.Parse(match.Groups["eip"].Value);
+            if (seenEips.Add(canonicalEip)) canonicalEips.Add(canonicalEip);
+        }
+
+        Eips = canonicalEips;
     }
 
     public void Apply(ChainParameters target, IHasNamedForks source)
@@ -170,16 +187,6 @@ internal sealed class HardforkLabel<T> : IHardforkLabel
                     ExitCodes.ConflictingChainspecEipConfiguration);
             }
         }
-    }
-
-    private static int ParseCanonicalEip(string propertyName)
-    {
-        Match m = EipPropertyPattern.Match(propertyName);
-        if (!m.Success) throw new ArgumentException(
-            $"Property name '{propertyName}' does not follow the Eip<N>[abc|d][Disable]Transition[Timestamp] convention.",
-            nameof(propertyName));
-        // Parity chainspecs split EIP-158 (state-clearing) into Eip161abc + Eip161d; both map to EIP-158.
-        return m.Groups["split"].Success ? 158 : int.Parse(m.Groups["eip"].Value);
     }
 
     private readonly record struct EipAccessor(string Name, Func<ChainParameters, T?> Read, Action<ChainParameters, T?> Write);

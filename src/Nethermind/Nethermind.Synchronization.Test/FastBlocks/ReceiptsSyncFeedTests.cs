@@ -713,7 +713,7 @@ public class ReceiptsSyncFeedTests
     [Test]
     public async Task Reads_the_bodies_of_a_receipt_batch_concurrently()
     {
-        const int concurrent = 4;
+        int concurrent = Math.Min(Environment.ProcessorCount + 1, ReceiptsSyncFeed.BodyReadConcurrency);
         LoadScenario(_1024BodiesWithOneTxEach);
         using CountdownEvent allReading = new(concurrent);
         int reads = 0, overlapped = 0;

@@ -226,6 +226,7 @@ namespace Nethermind.Specs.ChainSpecStyle
             ulong block = releaseStartBlock;
             ulong unsetPreMergeFork = chainSpec.UnsetPreMergeForksNeverActivate ? ulong.MaxValue : 0;
             ReleaseSpec releaseSpec = CreateEmptyReleaseSpec();
+            releaseSpec.Name = GetLatestNamedForkName(chainSpec, releaseStartTimestamp) ?? releaseSpec.Name;
             releaseSpec.MaximumUncleCount = IsPostMergeRelease(chainSpec, releaseStartBlock, releaseStartTimestamp) ? 0 : 2;
             releaseSpec.DifficultyBoundDivisor = 1;
             releaseSpec.IsTimeAdjustmentPostOlympic = true; // TODO: this is Duration, review
@@ -403,6 +404,30 @@ namespace Nethermind.Specs.ChainSpecStyle
             SetBlobScheduleParameters();
 
             return releaseSpec;
+
+            static string? GetLatestNamedForkName(ChainSpec chainSpec, ulong? releaseStartTimestamp)
+            {
+                ulong latestTimestamp = 0;
+                string? latestName = null;
+
+                Consider(chainSpec.ShanghaiTimestamp, "Shanghai");
+                Consider(chainSpec.CancunTimestamp, "Cancun");
+                Consider(chainSpec.PragueTimestamp, "Prague");
+                Consider(chainSpec.OsakaTimestamp, "Osaka");
+                Consider(chainSpec.AmsterdamTimestamp, "Amsterdam");
+                Consider(chainSpec.BogotaTimestamp, "Bogota");
+
+                return latestName;
+
+                void Consider(ulong? timestamp, string name)
+                {
+                    if (timestamp is { } value && value <= releaseStartTimestamp && (latestName is null || value >= latestTimestamp))
+                    {
+                        latestTimestamp = value;
+                        latestName = name;
+                    }
+                }
+            }
 
             void SetBlobScheduleParameters()
             {

@@ -482,6 +482,7 @@ public class PersistedSnapshotCompactor(
                 catch
                 {
                     _catalog.Remove(to, tier);
+                    _catalog.Sync();
                     throw;
                 }
                 if (!_schedule.IsCompactSizeBoundary(snapshotTo.BlockNumber) && !_schedule.IsLargeCompactionBoundary(snapshotTo.BlockNumber))

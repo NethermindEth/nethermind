@@ -47,6 +47,33 @@ public class ChainSpecBasedSpecProviderTests
         return new ChainSpecLoader(new EthereumJsonSerializer(), LimboLogs.Instance).Load(stream);
     }
 
+    [Test]
+    public void Named_release_name_is_not_reset_by_later_BPO_or_EIP_transitions()
+    {
+        ChainSpec chainSpec = new()
+        {
+            BogotaTimestamp = 10,
+            AmsterdamTimestamp = 40,
+            Parameters = new ChainParameters
+            {
+                Eip4844TransitionTimestamp = 1,
+                BogotaTransitionTimestamp = 10,
+                Eip7805TransitionTimestamp = 20,
+                Eip7928TransitionTimestamp = 40,
+                BlobSchedule = [new BlobScheduleSettings { Timestamp = 30, Target = 3, Max = 6 }],
+            },
+        };
+        ChainSpecBasedSpecProvider provider = new(chainSpec);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(provider.GetSpec(ForkActivation.TimestampOnly(10)).Name, Is.EqualTo("Bogota"));
+            Assert.That(provider.GetSpec(ForkActivation.TimestampOnly(30)).Name, Is.EqualTo("Bogota"));
+            Assert.That(provider.GetSpec(ForkActivation.TimestampOnly(30)).IsEip7805Enabled, Is.True);
+            Assert.That(provider.GetSpec(ForkActivation.TimestampOnly(40)).Name, Is.EqualTo("Amsterdam"));
+        }
+    }
+
     private static ChainSpec LoadGethGenesisWithBlobSchedule(string forkTimestamps, string blobSchedule)
     {
         string genesisJson = $$"""

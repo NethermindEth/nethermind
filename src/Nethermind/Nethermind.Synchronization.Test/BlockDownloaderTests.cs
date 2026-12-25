@@ -17,6 +17,7 @@ using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
+using Nethermind.Core.Messages;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Encoding;
@@ -428,6 +429,46 @@ public partial class BlockDownloaderTests
             Assert.That(ctx.BlockTree.BestSuggestedHeader!.Number, Is.EqualTo(4));
             Assert.That(() => ctx.PeerPool.DidNotReceiveWithAnyArgs().ReportBreachOfProtocol(default!, default, default!), Throws.Nothing);
         }
+    }
+
+    [Test]
+    public async Task Full_sync_pauses_header_peer_and_keeps_bodies_when_block_is_ahead_of_clock()
+    {
+        const ulong earlyBlock = 3;
+        bool early = true;
+        IBlockValidator blockValidator = Substitute.For<IBlockValidator>();
+        blockValidator.ValidateSuggestedBlock(default!, default!, out _, default).ReturnsForAnyArgs(ci =>
+        {
+            if (!early || ci.ArgAt<Block>(0).Number != earlyBlock) return true;
+            ci[2] = BlockErrorMessages.FutureSealParameters;
+            return false;
+        });
+        blockValidator.ValidateBodyAgainstHeader(Arg.Any<BlockHeader>(), Arg.Any<BlockBody>(), ref Arg.Any<BlockBodyValidationCache>(), out Arg.Any<string?>())
+            .Returns(true);
+        await using IContainer node = CreateNode(builder => builder.AddSingleton<IBlockValidator>(blockValidator));
+        Context ctx = node.Resolve<Context>();
+        PeerInfo peer = new(new SyncPeerMock(5, false, Response.AllCorrect | Response.WithTransactions));
+        ctx.ConfigureBestPeer(peer);
+        Assert.That(await ctx.HandleOneRequest(peer), Is.EqualTo(SyncResponseHandlingResult.OK));
+
+        using BlocksRequest? refused = await ctx.ForwardSyncFeedComponent.Feed.PrepareRequest();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(refused, Is.Null);
+            Assert.That(ctx.BlockTree.BestSuggestedHeader!.Number, Is.EqualTo(earlyBlock - 1));
+            Assert.That(peer.IsAsleep(AllocationContexts.ForwardHeader), Is.True);
+        }
+
+        early = false;
+        peer.TryToWakeUp(DateTime.UtcNow, TimeSpan.Zero);
+        using BlocksRequest? due = await ctx.ForwardSyncFeedComponent.Feed.PrepareRequest();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(due, Is.Null, "the bodies must not be downloaded again");
+            Assert.That(ctx.BlockTree.BestSuggestedHeader!.Number, Is.EqualTo(4));
+        }
+
+        ctx.PeerPool.DidNotReceiveWithAnyArgs().ReportBreachOfProtocol(default!, default, default!);
     }
 
     [Test]
