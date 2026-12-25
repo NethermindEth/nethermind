@@ -21,7 +21,7 @@ public static class TestTieredBlockDataStore
 
     /// <summary>A store over <paramref name="db"/> and <paramref name="historical"/>, split at the pivot of <paramref name="syncPivotStore"/>, with no history cutoff.</summary>
     public static TieredBlockDataStore Over(IDb db, IHistoricalBlobStore historical, ISyncPivotStore syncPivotStore) =>
-        new(db, historical, syncPivotStore, new ChainLevelInfoRepository(new MemDb()), NoCutoff.Instance, LimboLogs.Instance);
+        new(db, historical, HistoricalValueCopier.Instance, syncPivotStore, new ChainLevelInfoRepository(new MemDb()), NoCutoff.Instance, LimboLogs.Instance);
 
     private sealed class NoCutoff : IHistoryCutoff
     {

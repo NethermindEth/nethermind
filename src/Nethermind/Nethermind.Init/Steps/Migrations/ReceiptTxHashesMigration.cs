@@ -43,7 +43,7 @@ public sealed class ReceiptTxHashesMigration(
     IBlockProcessingQueue blockProcessingQueue,
     IHistoryPruner historyPruner,
     ITimestamper timestamper,
-    ILogManager logManager) : IBackgroundDatabaseMigration, IAsyncDisposable
+    ILogManager logManager) : IDatabaseMigration, IAsyncDisposable
 {
     internal const int SaveInterval = 64;
     internal const ulong PruningMargin = 1024;
@@ -60,8 +60,7 @@ public sealed class ReceiptTxHashesMigration(
     private Task _migration = Task.CompletedTask;
     private int _disposed;
 
-    /// <inheritdoc/>
-    public Task Completion => _migration;
+    internal Task Completion => _migration;
 
     /// <summary>Starts the pass in the background, so that node initialization does not wait for it.</summary>
     public Task Run(CancellationToken cancellationToken)

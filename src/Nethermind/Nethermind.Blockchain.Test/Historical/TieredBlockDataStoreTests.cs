@@ -48,7 +48,7 @@ public class TieredBlockDataStoreTests
         _syncPivotStore.SyncPivot.Returns((Pivot, TestItem.KeccakA));
         _historyCutoff.CutoffBlockNumber.Returns((ulong?)null);
         _files = new FailingFlushStore(new HistoricalBlobStore(_directory.Path, HistoricalBlobCodec.None));
-        _store = new TieredBlockDataStore(_database, _files, _syncPivotStore, _chainLevels, _historyCutoff, LimboLogs.Instance);
+        _store = new TieredBlockDataStore(_database, _files, HistoricalValueCopier.Instance, _syncPivotStore, _chainLevels, _historyCutoff, LimboLogs.Instance);
     }
 
     [TearDown]
@@ -245,16 +245,11 @@ public class TieredBlockDataStoreTests
     }
 
     [Test]
-    public async Task Starts_after_the_migrations_and_again_on_each_pivot_change()
+    public async Task Starts_and_moves_again_on_each_pivot_change()
     {
         StoreCanonicalChain(Pivot + 2);
-        TaskCompletionSource migrations = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        _store.StartMoving(migrations.Task);
-        await Task.Delay(50);
-        Assert.That(_database.Count, Is.EqualTo(Pivot + 2));
-
-        migrations.SetResult();
+        _store.StartMoving();
         Assert.That(() => _database.Count, Is.EqualTo(2).After(10_000, 10));
 
         MovePivot(Pivot + 1);

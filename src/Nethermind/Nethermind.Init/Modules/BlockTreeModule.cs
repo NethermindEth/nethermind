@@ -70,10 +70,13 @@ public class BlockTreeModule(IReceiptConfig receiptConfig, ILogIndexConfig logIn
             .AddSingleton<IBlockTreeHealer, IBlockTree>((bt) => (IBlockTreeHealer)bt)
             .AddSingleton<IReadOnlyBlockTree, IBlockTree>((bt) => bt.AsReadOnly());
 
-        AddTieredStore(builder, DbNames.Blocks, "blocks", static pruner => new BlockHistoryCutoff(pruner), static ctx => ctx.ResolveKeyed<IDb>(DbNames.Blocks));
+        AddTieredStore(builder, DbNames.Blocks, "blocks", static pruner => new BlockHistoryCutoff(pruner), static ctx => ctx.ResolveKeyed<IDb>(DbNames.Blocks),
+            static _ => HistoricalValueCopier.Instance);
         AddTieredStore(builder, DbNames.Receipts, "receipts", static pruner => new BlockHistoryCutoff(pruner),
-            static ctx => ctx.Resolve<IColumnsDb<ReceiptsColumns>>().GetColumnDb(ReceiptsColumns.Blocks));
-        AddTieredStore(builder, DbNames.BlockAccessLists, "blockAccessLists", static pruner => new BlockAccessListHistoryCutoff(pruner), static ctx => ctx.ResolveKeyed<IDb>(DbNames.BlockAccessLists));
+            static ctx => ctx.Resolve<IColumnsDb<ReceiptsColumns>>().GetColumnDb(ReceiptsColumns.Blocks),
+            CreateReceiptConverter);
+        AddTieredStore(builder, DbNames.BlockAccessLists, "blockAccessLists", static pruner => new BlockAccessListHistoryCutoff(pruner), static ctx => ctx.ResolveKeyed<IDb>(DbNames.BlockAccessLists),
+            static _ => HistoricalValueCopier.Instance);
 
         // Registered to LOSE: this module loads after FlatWorldStateModule, and Autofac's default is
         // last-registration-wins, so a plain registration here would silently beat the flat-history module's
@@ -130,12 +133,20 @@ public class BlockTreeModule(IReceiptConfig receiptConfig, ILogIndexConfig logIn
     private string HistoryDirectory => "history".GetApplicationResourcePath(initConfig.BaseDbPath);
 
     /// <summary>Registers the tiered store of one kind of data, with its historical store and cutoff, all keyed by <paramref name="name"/>.</summary>
-    private void AddTieredStore(ContainerBuilder builder, string name, string directoryName, Func<Lazy<IHistoryPruner>, IHistoryCutoff> createCutoff, Func<IComponentContext, IDb> resolveDb) =>
+    private void AddTieredStore(ContainerBuilder builder, string name, string directoryName, Func<Lazy<IHistoryPruner>, IHistoryCutoff> createCutoff, Func<IComponentContext, IDb> resolveDb,
+        Func<IComponentContext, IHistoricalValueConverter> resolveConverter) =>
         builder
             .AddKeyedSingleton<IHistoricalBlobStore>(name, _ => CreateHistoricalStore(directoryName))
             .AddKeyedSingleton<IHistoryCutoff>(name, ctx => createCutoff(ctx.Resolve<Lazy<IHistoryPruner>>()))
-            .AddKeyedSingleton<TieredBlockDataStore>(name, ctx => new TieredBlockDataStore(resolveDb(ctx), ctx.ResolveKeyed<IHistoricalBlobStore>(name), ctx.Resolve<ISyncPivotStore>(),
+            .AddKeyedSingleton<TieredBlockDataStore>(name, ctx => new TieredBlockDataStore(resolveDb(ctx), ctx.ResolveKeyed<IHistoricalBlobStore>(name), resolveConverter(ctx), ctx.Resolve<ISyncPivotStore>(),
                 ctx.Resolve<IChainLevelInfoRepository>(), ctx.ResolveKeyed<IHistoryCutoff>(name), ctx.Resolve<ILogManager>()));
+
+    private IHistoricalValueConverter CreateReceiptConverter(IComponentContext ctx)
+    {
+        if (!receiptConfig.CompactReceiptStore || !receiptConfig.StoreTxHashes) return HistoricalValueCopier.Instance;
+
+        return new ReceiptTxHashesConverter(ctx.Resolve<IBlockStore>());
+    }
 
     private IHistoricalBlobStore CreateHistoricalStore(string directoryName)
     {

@@ -42,6 +42,7 @@ namespace Nethermind.Blockchain.Historical;
 public sealed class TieredBlockDataStore(
     IDb db,
     IHistoricalBlobStore historical,
+    IHistoricalValueConverter converter,
     ISyncPivotStore syncPivotStore,
     IChainLevelInfoRepository chainLevels,
     IHistoryCutoff historyCutoff,
@@ -322,24 +323,23 @@ public sealed class TieredBlockDataStore(
 
     /// <summary>A store over <paramref name="database"/> that reads the historical store of this one and never writes to it.</summary>
     public TieredBlockDataStore WithReadOnlyHistoryOver(IDb database) =>
-        new(database, new ReadOnlyHistoricalBlobStore(historical), syncPivotStore, chainLevels, historyCutoff, logManager);
+        new(database, new ReadOnlyHistoricalBlobStore(historical), converter, syncPivotStore, chainLevels, historyCutoff, logManager);
 
-    /// <summary>Starts moving to the historical store once <paramref name="startAfter"/> completes, and again on each sync pivot change.</summary>
-    public void StartMoving(Task startAfter)
+    /// <summary>Starts moving to the historical store, and again on each sync pivot change.</summary>
+    public void StartMoving()
     {
         syncPivotStore.SyncPivotChanged += OnSyncPivotChanged;
         _wakeUps.Writer.TryWrite(true);
-        _moving = Task.Run(() => Move(startAfter, _stop.Token));
+        _moving = Task.Run(() => Move(_stop.Token));
     }
 
     // Raised inside main chain updates, so it only signals.
     private void OnSyncPivotChanged(object? sender, SyncPivotChangedEventArgs e) => _wakeUps.Writer.TryWrite(true);
 
-    private async Task Move(Task startAfter, CancellationToken cancellationToken)
+    private async Task Move(CancellationToken cancellationToken)
     {
         try
         {
-            await startAfter.WaitAsync(cancellationToken);
             while (await _wakeUps.Reader.ReadAsync(cancellationToken))
             {
                 try
@@ -448,7 +448,7 @@ public sealed class TieredBlockDataStore(
         if (payload is null) return false;
 
         length = payload.Memory.Length;
-        writer.Write(payload.GetSpan());
+        converter.Write(height, blockHash, payload.GetSpan(), writer);
         writer.Commit(blockHash);
         return true;
     }
