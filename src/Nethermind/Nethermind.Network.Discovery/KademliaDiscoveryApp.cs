@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Runtime.CompilerServices;
 using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -25,6 +26,8 @@ public abstract class KademliaDiscoveryApp(
     private readonly IIPResolver _ipResolver = ipResolver;
     private readonly CancellationTokenSource _stopCts = CancellationTokenSource.CreateLinkedTokenSource(processExitSource.Token);
     private IKademliaNodeSource? _kademliaNodeSource;
+    // Kept apart from _stopCts, whose Token cannot be read once a stop has disposed it.
+    private CancellationToken _stopToken;
     private IKademlia<PublicKey, Node>? _kademlia;
     private Task? _runningTask;
     private Task? _stopTask;
@@ -108,8 +111,29 @@ public abstract class KademliaDiscoveryApp(
 
     public virtual void AddNodeToDiscovery(Node node) => Kademlia.AddOrRefresh(node);
 
+    /// <inheritdoc/>
+    /// <remarks>The stream also ends when this app stops, so that its lookups do not outlive the discovery socket.</remarks>
     public IAsyncEnumerable<Node> DiscoverNodes(CancellationToken token)
-        => (_kademliaNodeSource ?? throw new InvalidOperationException("Kademlia services were not initialized.")).DiscoverNodes(token);
+        => DiscoverNodesUntilStopped(_kademliaNodeSource ?? throw new InvalidOperationException("Kademlia services were not initialized."), token);
+
+    private async IAsyncEnumerable<Node> DiscoverNodesUntilStopped(IKademliaNodeSource nodeSource, [EnumeratorCancellation] CancellationToken token)
+    {
+        using CancellationTokenSource lookupCts = CancellationTokenSource.CreateLinkedTokenSource(token, _stopToken);
+        await using IAsyncEnumerator<Node> nodes = nodeSource.DiscoverNodes(lookupCts.Token).GetAsyncEnumerator(lookupCts.Token);
+        while (true)
+        {
+            try
+            {
+                if (!await nodes.MoveNextAsync()) yield break;
+            }
+            catch (OperationCanceledException) when (_stopToken.IsCancellationRequested && !token.IsCancellationRequested)
+            {
+                yield break;
+            }
+
+            yield return nodes.Current;
+        }
+    }
 
     public event EventHandler<NodeEventArgs>? NodeRemoved;
 
@@ -140,6 +164,7 @@ public abstract class KademliaDiscoveryApp(
 
     protected void UseKademliaServices(IKademliaNodeSource kademliaNodeSource, IKademlia<PublicKey, Node> kademlia)
     {
+        _stopToken = _stopCts.Token;
         _kademliaNodeSource = kademliaNodeSource;
         _kademlia = kademlia;
         _kademlia.OnNodeRemoved += OnKademliaNodeRemoved;
