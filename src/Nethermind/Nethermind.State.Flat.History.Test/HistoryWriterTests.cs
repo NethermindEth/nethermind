@@ -1581,7 +1581,8 @@ public class HistoryWriterTests
             new SyncConfig(),
             new InitConfig { BaseDbPath = "/data" },
             Substitute.For<IFileSystem>(),
-            LimboLogs.Instance);
+            LimboLogs.Instance,
+            NoFlatTreeSyncSupport.Instance);
 
     private static IBlockTree BlockTreeWithGenesis()
     {

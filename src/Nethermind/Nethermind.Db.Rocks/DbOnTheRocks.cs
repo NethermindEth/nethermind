@@ -8,6 +8,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -20,6 +21,7 @@ using Nethermind.Core.Threading;
 using Nethermind.Db.Rocks.Config;
 using Nethermind.Logging;
 using Nethermind.RocksDbBindings;
+using Nethermind.RocksDbBindings.Native;
 using IWriteBatch = Nethermind.Core.IWriteBatch;
 
 namespace Nethermind.Db.Rocks;
@@ -149,11 +151,8 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
             _readAheadReadOptions.SetTailing(true);
         }
 
-        // A pooled seek iterator outlives the read that rented it, so it must see writes made after its creation.
-        // Tailing gives that, at the cost of re-seeking every immutable child whenever a seek goes backwards.
-        // They also don't support SeekForPrev and SeekToLast
+        // Not tailing: tailing iterators ignore range deletes, so a seek would land on keys RemoveRange has removed.
         _seekReadOptions = CreateReadOptions();
-        _seekReadOptions.SetTailing(true);
 
         _iteratorManager = CreateLazyReadAheadIteratorManager(columnFamily);
         _seekIteratorManager = CreateLazySeekIteratorManager(columnFamily);
@@ -420,8 +419,6 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
         return found;
     }
 
-    // Uses a pool of tailing seek iterators: each one reads a live sequence,
-    // so write-batch atomicity is not guaranteed - dirty or phantom reads are possible
     internal static bool TryGetCeilingWithIterator(
         scoped ReadOnlySpan<byte> lowerBoundIncl, scoped ReadOnlySpan<byte> upperBoundExcl, IteratorManager iteratorManager,
         Span<byte> keyBuffer, out int keyLength, Span<byte> valueBuffer, out int valueLength)
@@ -432,6 +429,8 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
         using IteratorManager.RentWrapper wrapper = iteratorManager.Rent(ReadFlags.None);
         Iterator iterator = wrapper.Iterator;
 
+        // A pooled iterator outlives the read that rented it, so it must be moved on to the writes made since.
+        Refresh(iterator);
         iterator.Seek(lowerBoundIncl);
         if (!iterator.Valid()) return false;
 
@@ -447,11 +446,23 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
         return true;
     }
 
+    /// <summary>Moves <paramref name="iterator"/> to the latest state of the database, leaving it unpositioned.</summary>
+    private static unsafe void Refresh(Iterator iterator)
+    {
+        sbyte* error = null;
+        RocksDbNative.rocksdb_iter_refresh((rocksdb_iterator_t*)iterator.Handle, &error);
+        if (error is null) return;
+
+        string message = Marshal.PtrToStringUTF8((nint)error) ?? string.Empty;
+        RocksDbNative.rocksdb_free(error);
+        throw new RocksDbException(message);
+    }
+
     /// <summary> Pool for calls with <see cref="ReadFlags.HintReadAhead"/> - tailing iterators with large read steps. </summary>
     internal DisposableLazy<IteratorManager>? CreateLazyReadAheadIteratorManager(IColumnFamilyHandle? cf) =>
         _readAheadReadOptions is null ? null : CreateLazyIteratorManager(cf, _readAheadReadOptions);
 
-    /// <summary> Pool for ceiling seeks - tailing iterators. </summary>
+    /// <summary> Pool for ceiling seeks. </summary>
     internal DisposableLazy<IteratorManager> CreateLazySeekIteratorManager(IColumnFamilyHandle? cf) =>
         CreateLazyIteratorManager(cf, _seekReadOptions);
 

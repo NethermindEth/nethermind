@@ -1816,6 +1816,36 @@ namespace Nethermind.Db.Test
         }
 
         [Test]
+        public void RemoveRange_HidesTheRangeFromCeilingSeeks([Values] bool flushRows, [Values] bool flushRemoval, [Values] bool seekBeforeRemoval)
+        {
+            // Auto-compaction off, as a removal that is never compacted with the rows it covers must hide them too.
+            IDbConfig config = new DbConfig { AdditionalRocksDbOptions = "disable_auto_compactions=true;" };
+            using DbOnTheRocks db = TestRocksDbFactory.OpenDb(DbPath, GetRocksDbSettings(DbPath, "Blocks"), config, _rocksdbConfigFactory, LimboLogs.Instance);
+
+            db.PutSpan([5], [5], WriteFlags.None);
+            if (flushRows) db.Flush();
+            if (seekBeforeRemoval) Assert.That(TryGetCeiling(out byte before) ? before : -1, Is.EqualTo(5));
+            db.RemoveRange([0], [7]);
+            if (flushRemoval) db.Flush();
+            db.PutSpan([8], [8], WriteFlags.None);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(GetValue(db, [5]), Is.Null);
+                Assert.That(TryGetCeiling(out byte after) ? after : -1, Is.EqualTo(8), "the seek must skip the removed key");
+            }
+
+            bool TryGetCeiling(out byte found)
+            {
+                Span<byte> key = stackalloc byte[1];
+                Span<byte> value = stackalloc byte[1];
+                bool any = ((ISortedKeyValueStore)db).TryGetCeiling([4], [9], key, out _, value, out _);
+                found = key[0];
+                return any;
+            }
+        }
+
+        [Test]
         public void RemoveRange_OnBlockNumberPrefixedKeys_TakesEveryHashAtEveryHeightInRange()
         {
             IDbConfig config = new DbConfig();
@@ -2489,7 +2519,7 @@ namespace Nethermind.Db.Test
             patriciaState.Set([1], [1]);
             FlatStateActivationPolicy policy = new(new FlatDbConfig { MigrateFromPruningTrieState = true }, new TestHardwareInfo(32.GiB),
                 new Lazy<IColumnsDb<FlatDbColumns>>(flatDb), new Lazy<IDb>(patriciaState), new SyncConfig(), new InitConfig { BaseDbPath = DbPath },
-                new RealFileSystem(), LimboLogs.Instance);
+                new RealFileSystem(), LimboLogs.Instance, NoFlatTreeSyncSupport.Instance);
 
             using (Assert.EnterMultipleScope())
             {

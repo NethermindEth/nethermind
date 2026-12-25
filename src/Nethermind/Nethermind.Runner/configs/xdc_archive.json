@@ -3,8 +3,7 @@
   "Init": {
     "ChainSpecPath": "chainspec/xdc.json",
     "BaseDbPath": "nethermind_db/xdc_archive",
-    "LogFileName": "xdc_archive.log",
-    "StateDbKeyScheme": "Hash"
+    "LogFileName": "xdc_archive.log"
   },
   "Network": {
     "EnableEnrDiscovery": false,
@@ -35,6 +34,9 @@
     "Enabled": false
   },
   "FlatDb": {
-    "Enabled": false
+    "Enabled": true,
+    "HistoryEnabled": true,
+    "PersistenceWriteBufferFloor": 67108864,
+    "DropPruningTrieState": true
   }
 }

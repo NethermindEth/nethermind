@@ -27,6 +27,7 @@ internal class WorldStateDbDeciderModule : Module
     protected override void Load(ContainerBuilder builder) =>
         builder
             .AddSingleton<FlatStateActivationPolicy>()
+            .AddSingleton<IFlatTreeSyncSupport>(NoFlatTreeSyncSupport.Instance)
             .AddSingleton<PruningTrieStateFactoryOutput>()
 
             .AddSingleton<IWorldStateManager, FlatStateActivationPolicy, ISyncConfig, IPruningConfig, ILogManager, Func<FlatWorldStateManager>, Func<PruningTrieStateFactoryOutput>>(

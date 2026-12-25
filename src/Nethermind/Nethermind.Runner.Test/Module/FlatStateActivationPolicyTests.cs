@@ -22,6 +22,7 @@ using Nethermind.State.Flat;
 using Nethermind.State.Flat.Migration;
 using Nethermind.State.Flat.Persistence;
 using Nethermind.State.Flat.Persistence.TrieNodeLog;
+using Nethermind.Xdc;
 using NSubstitute;
 using NUnit.Framework;
 
@@ -45,7 +46,8 @@ public class FlatStateActivationPolicyTests
         FastSync = 128,
         SnapSync = 256,
         MigrateFromPruningTrieState = 512,
-        Migrating = 1024
+        Migrating = 1024,
+        TreeSyncAllowed = 2048
     }
 
     public enum RepairOutcome
@@ -213,6 +215,53 @@ public class FlatStateActivationPolicyTests
             Assert.That(flatDb.Events, Is.Empty);
         }
     }
+
+    [TestCase(Flags.None, Description = "Fresh node")]
+    [TestCase(Flags.ImportFromPruningTrieState, Description = "Import flag set, but patricia is empty")]
+    [TestCase(Flags.WipedForSync | Flags.PatriciaHasData, Description = "Resync in progress, with nodes staged on the trie store")]
+    [TestCase(Flags.Repaired | Flags.FlatHasData, Description = "Repaired flat")]
+    [TestCase(Flags.FlatHasData | Flags.WipedForSync, Description = "Interrupted wipe")]
+    public void Fast_sync_without_snap_runs_on_flat_when_a_plugin_allows_its_tree_sync(Flags flags)
+    {
+        PolicySetup setup = CreateSetup(flags | Flags.Enabled | Flags.FastSync | Flags.TreeSyncAllowed, FlatLayout.Flat, 32.GiB, LimboLogs.Instance);
+
+        Assert.That(setup.Policy.ShouldTurnOnFlatDb(), Is.True);
+    }
+
+    [Test]
+    public void Xdc_tree_sync_refuses_unsupported_layouts_before_the_wipe(
+        [Values(FlatLayout.PreimageFlat, FlatLayout.PreimageFlatV1, FlatLayout.FlatInTrie)] FlatLayout layout,
+        [Values(Flags.None, Flags.WipedForSync, Flags.Repaired | Flags.FlatHasData)] Flags flags)
+    {
+        SpyFlatColumnsDb flatDb = new() { WasRepairedOnOpen = flags.HasFlag(Flags.Repaired) };
+
+        using (Assert.EnterMultipleScope())
+        {
+            InvalidConfigurationException ex = Assert.Throws<InvalidConfigurationException>(() => CreateSetup(flags | Flags.Enabled | Flags.FastSync | Flags.TreeSyncAllowed, layout, 32.GiB, LimboLogs.Instance, historyEnabled: layout == FlatLayout.FlatInTrie, flatDb: flatDb))!;
+            Assert.That(ex.Message, Does.Contain($"FlatDb.Layout={layout}. Use Flat instead").And.Not.Contain("SnapSync"));
+            Assert.That(flatDb.Events, Is.Empty);
+        }
+    }
+
+    [Test]
+    public void Existing_flat_with_an_xdc_config_conflict_keeps_serving_and_warns_of_the_conflict()
+    {
+        TestLogger testLogger = new();
+        PolicySetup setup = CreateSetup(Flags.Enabled | Flags.FlatHasData | Flags.FastSync | Flags.TreeSyncAllowed, FlatLayout.FlatInTrie, 32.GiB,
+            new OneLoggerLogManager(new ILogger(testLogger)), historyEnabled: true);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(setup.Policy.ShouldTurnOnFlatDb(), Is.True);
+            Assert.That(testLogger.LogList, Has.Some.Contains("Use Flat instead. This node already has flat state"));
+            Assert.That(testLogger.LogList, Has.None.Contains("SnapSync"));
+        }
+    }
+
+    [TestCase(FlatLayout.Flat, true)]
+    [TestCase(FlatLayout.FlatInTrie, false)]
+    public void Xdc_tree_sync_runs_on_supported_layouts(FlatLayout layout, bool historyEnabled) =>
+        Assert.That(CreateSetup(Flags.Enabled | Flags.FastSync | Flags.TreeSyncAllowed, layout, 32.GiB, LimboLogs.Instance, historyEnabled: historyEnabled).Policy.ShouldTurnOnFlatDb(), Is.True);
 
     [Test]
     public void Ignored_repair_that_dropped_the_state_pointer_is_not_offered_disabling_flat()
@@ -392,10 +441,9 @@ public class FlatStateActivationPolicyTests
             syncConfig,
             initConfig,
             fileSystem,
-            logManager);
+            logManager,
+            flags.HasFlag(Flags.TreeSyncAllowed) ? new XdcFlatTreeSyncSupport(flatDbConfig) : NoFlatTreeSyncSupport.Instance);
 
         return new PolicySetup(policy, flatDb);
     }
-
-
 }
