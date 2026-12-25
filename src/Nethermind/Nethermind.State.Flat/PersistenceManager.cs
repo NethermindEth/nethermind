@@ -744,9 +744,9 @@ public class PersistenceManager(
         }
     }
 
-    internal void PersistSnapshot(Snapshot snapshot)
+    /// <summary>Makes the block data up to <paramref name="state"/> durable before that state (see <see cref="IStatePersistenceBarrier"/>).</summary>
+    private void FlushBlockDataBefore(in StateId state)
     {
-        // Make this block's deferred block-data durable before its state (see IStatePersistenceBarrier).
         // A throw must abort the persist (state not yet written, so the invariant holds); log first because
         // the background persistence loop that unwinds this does not otherwise report it.
         try
@@ -755,9 +755,14 @@ public class PersistenceManager(
         }
         catch (Exception e)
         {
-            if (_logger.IsError) _logger.Error($"Block-data flush failed before persisting state {snapshot.To}; aborting this persist.", e);
+            if (_logger.IsError) _logger.Error($"Block-data flush failed before persisting state {state}; aborting this persist.", e);
             throw;
         }
+    }
+
+    internal void PersistSnapshot(Snapshot snapshot)
+    {
+        FlushBlockDataBefore(snapshot.To);
 
         // From == PreGenesis (ulong.MaxValue) wraps so the span is To.BlockNumber + 1 (a genesis-spanning snapshot).
         ulong compactLength = snapshot.To.BlockNumber - snapshot.From.BlockNumber;
@@ -827,6 +832,8 @@ public class PersistenceManager(
 
     internal void PersistPersistedSnapshot(PersistedSnapshot snapshot)
     {
+        FlushBlockDataBefore(snapshot.To);
+
         long sw = Stopwatch.GetTimestamp();
 
         if (OperatingSystem.IsLinux())

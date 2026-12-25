@@ -49,8 +49,9 @@ public class BlockStore : IBlockStore, IClearableCache
         if (deferredWriter is { Enabled: true })
         {
             _pending = new DeferredWriteOverlay<Block>(deferredWriter, WriteBlock);
-            (persistenceBarrier ?? NullStatePersistenceBarrier.Instance).RegisterBlockBodyFlush(() => _blockDb.Flush(onlyWal: true));
         }
+
+        persistenceBarrier?.RegisterBlockBodyFlush(() => _blockDb.Flush(onlyWal: true));
     }
 
     public void SetMetadata(byte[] key, byte[] value) => _blockDb.Set(key, value);
