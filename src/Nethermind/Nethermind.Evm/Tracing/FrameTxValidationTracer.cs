@@ -60,12 +60,6 @@ public sealed class FrameTxValidationTracer(
     /// <summary>Whether the current call target must be a precompile permitted in the pure context.</summary>
     private bool _requiresPureContextTarget;
 
-    /// <summary>Whether the current opcode is a call rather than an <c>EXTCODE*</c>.</summary>
-    private bool _isCall;
-
-    /// <summary>Whether the current opcode is a <c>STATICCALL</c> that the code at the top level of the sender's <c>VERIFY</c> frame executes.</summary>
-    private bool _isTopLevelStaticCall;
-
     /// <summary>Whether the current opcode is a <c>CALL</c> that the initcode of tx.sender executes, which may only target <c>KEYSTORE</c>.</summary>
     private bool _requiresKeystoreTarget;
 
@@ -297,8 +291,6 @@ public sealed class FrameTxValidationTracer(
         _valueStackIndex = -1;
         _frameParamStackIndex = -1;
         _requiresPureContextTarget = false;
-        _isCall = false;
-        _isTopLevelStaticCall = false;
         _requiresKeystoreTarget = false;
         SettleCreate();
         if (Violated) return;
@@ -345,6 +337,9 @@ public sealed class FrameTxValidationTracer(
             case Instruction.CALL or Instruction.CALLCODE or Instruction.DELEGATECALL or Instruction.EXTCODESIZE or Instruction.EXTCODECOPY or Instruction.EXTCODEHASH when _inKeystoreCall:
                 Violate($"{opcode} in the call to the Keystore");
                 break;
+            case Instruction.CALL or Instruction.CALLCODE or Instruction.DELEGATECALL when _inSenderVerifyFrame:
+                Violate($"{opcode} in the VERIFY frame of tx.sender");
+                break;
             case Instruction.CALL when IsSenderInitCode(env):
                 _targetStackIndex = 1;
                 _valueStackIndex = 2;
@@ -353,7 +348,7 @@ public sealed class FrameTxValidationTracer(
             case Instruction.CALLCODE or Instruction.DELEGATECALL or Instruction.EXTCODESIZE or Instruction.EXTCODECOPY or Instruction.EXTCODEHASH or Instruction.CREATE2 when IsSenderInitCode(env):
                 Violate($"{opcode} in the initcode of tx.sender");
                 break;
-            case Instruction.STATICCALL when IsSenderInitCode(env):
+            case Instruction.STATICCALL when IsSenderInitCode(env) || (_inSenderVerifyFrame && !_inKeystoreCall):
                 _targetStackIndex = 1;
                 _requiresPureContextTarget = true;
                 break;
@@ -364,16 +359,12 @@ public sealed class FrameTxValidationTracer(
             case Instruction.CALLCODE:
                 _targetStackIndex = 1; // [gas, address, value, ...]
                 _valueStackIndex = 2;
-                _isCall = true;
                 break;
             case Instruction.DELEGATECALL:
                 _targetStackIndex = 1; // [gas, address, ...]
-                _isCall = true;
                 break;
             case Instruction.STATICCALL:
                 _targetStackIndex = 1;
-                _isCall = true;
-                _isTopLevelStaticCall = _inSenderVerifyFrame && env.CallDepth == 0;
                 break;
             case Instruction.EXTCODESIZE:
             case Instruction.EXTCODEHASH:
@@ -437,15 +428,11 @@ public sealed class FrameTxValidationTracer(
         int frameParamIndex = _frameParamStackIndex;
         bool requiresPureContextTarget = _requiresPureContextTarget;
         bool requiresKeystoreTarget = _requiresKeystoreTarget;
-        bool isCall = _isCall;
-        bool isTopLevelStaticCall = _isTopLevelStaticCall;
         _targetStackIndex = -1;
         _valueStackIndex = -1;
         _frameParamStackIndex = -1;
         _requiresPureContextTarget = false;
         _requiresKeystoreTarget = false;
-        _isCall = false;
-        _isTopLevelStaticCall = false;
         if (Violated) return;
 
         if (frameParamIndex >= 0 && stack.Count > frameParamIndex && stack.PeekUInt256(frameParamIndex) == FrameParamExecutionGasUsed)
@@ -476,7 +463,7 @@ public sealed class FrameTxValidationTracer(
                     return;
                 }
 
-                if (!IsPureContextPrecompile(target)) Violate($"STATICCALL in the initcode of tx.sender to {target}, which is not a precompile permitted in the pure context");
+                if (!IsPureContextPrecompile(target)) Violate($"STATICCALL in the {(_inDeployFrame ? "initcode" : "VERIFY frame")} of tx.sender to {target}, which is not a precompile permitted in the pure context");
                 return;
             }
 
@@ -489,13 +476,6 @@ public sealed class FrameTxValidationTracer(
             if (_inKeystoreCall)
             {
                 CheckKeystoreCallTarget(target);
-                return;
-            }
-
-            if (isCall && _inSenderVerifyFrame && target == Eip8141Constants.KeystoreAddress)
-            {
-                if (isTopLevelStaticCall) _keystoreCallPending = true;
-                else Violate("call to KEYSTORE that is not a STATICCALL by the code at the top level of the VERIFY frame of tx.sender");
                 return;
             }
 
