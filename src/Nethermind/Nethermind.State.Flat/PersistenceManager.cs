@@ -484,7 +484,7 @@ public class PersistenceManager(
                 }
             }
 
-            FlushBlockDataBefore(compacted.To);
+            if (allStateIds.Count > 0) FlushBlockDataBefore(compacted.To);
 
             using (ParallelUnbalancedWork.BeginWorkerScope(Environment.ProcessorCount))
             {
