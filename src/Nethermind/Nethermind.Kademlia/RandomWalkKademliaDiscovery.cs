@@ -132,7 +132,6 @@ public sealed class RandomWalkKademliaDiscovery<TKey, TNode, TKadKey>(
         {
             routingTable.OnNodeAdded -= admissions.OnNodeAdded;
             await disposeCts.CancelAsync();
-            channel.Writer.TryComplete();
             try
             {
                 await discoverTask;
