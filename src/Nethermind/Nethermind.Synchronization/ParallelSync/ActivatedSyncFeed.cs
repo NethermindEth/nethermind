@@ -25,8 +25,9 @@ namespace Nethermind.Synchronization.ParallelSync
             if (_disposed) return;
             if (ShouldBeActive(current))
             {
-                _sleptOnModeChange = false;
                 InitializeFeed();
+                // Cleared only once initialized, so a failed wake is retried, and before activating, so a new sleep is kept.
+                _sleptOnModeChange = false;
                 Activate();
             }
 

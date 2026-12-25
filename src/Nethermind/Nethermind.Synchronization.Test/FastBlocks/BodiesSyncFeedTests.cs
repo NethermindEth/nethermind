@@ -647,7 +647,7 @@ public class BodiesSyncFeedTests
     }
 
     [Test]
-    public async Task Finishes_when_the_sync_mode_ends_while_the_last_request_is_prepared()
+    public async Task Finishes_when_the_sync_mode_ends_while_the_last_request_is_prepared([Values] bool firstWakeFails)
     {
         InsertAllBodies();
 
@@ -661,6 +661,12 @@ public class BodiesSyncFeedTests
         _feed.SyncModeSelectorOnChanged(SyncMode.Disconnected);
         requestLimit.SetResult(null);
         Assert.That(await lastRequest, Is.Null);
+
+        if (firstWakeFails)
+        {
+            _historyPruner.CutoffBlockNumber.Returns(static _ => throw new IOException(), static _ => null);
+            Assert.That(() => _feed.SyncModeSelectorOnChanged(SyncMode.WaitingForBlock), Throws.TypeOf<IOException>());
+        }
 
         _feed.SyncModeSelectorOnChanged(SyncMode.WaitingForBlock);
         Assert.That(_feed.CurrentState, Is.EqualTo(SyncFeedState.Active));
