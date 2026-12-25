@@ -4,6 +4,7 @@
 using System.Collections.Generic;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Synchronization;
+using Nethermind.Core.Collections;
 using Nethermind.Stats;
 using Nethermind.Synchronization.ParallelSync;
 using Nethermind.Synchronization.Peers;
@@ -43,7 +44,7 @@ namespace Nethermind.Synchronization.SnapSync
         {
             public PeerInfo? Allocate(PeerInfo? currentPeer, IEnumerable<PeerInfo> peers, INodeStatsManager nodeStatsManager, IBlockTree blockTree)
             {
-                List<PeerInfo> eligible = [];
+                using ArrayPoolList<PeerInfo> eligible = new(0);
                 foreach (PeerInfo peer in peers)
                     if (recovery.CanDispatch(peer, rooted, unknown, cohort)) eligible.Add(peer);
                 if (currentPeer is not null && !recovery.CanDispatch(currentPeer, rooted, unknown, cohort)) currentPeer = null;
