@@ -565,7 +565,7 @@ public static class FrameTxValidation
         data[..Hash256.Size].CopyTo(preimage[(1 + Address.Size)..]);
         ValueKeccak.Compute(data[Hash256.Size..]).BytesAsSpan.CopyTo(preimage[(1 + Address.Size + Hash256.Size)..]);
         ValueHash256 created = ValueKeccak.Compute(preimage);
-        return new Address(in created) == sender;
+        return created.Bytes[(Hash256.Size - Address.Size)..].SequenceEqual(sender.Bytes);
     }
 
     /// <summary>True if <paramref name="frame"/> is a self-relay VERIFY frame approving both execution and payment for <paramref name="sender"/>.</summary>
