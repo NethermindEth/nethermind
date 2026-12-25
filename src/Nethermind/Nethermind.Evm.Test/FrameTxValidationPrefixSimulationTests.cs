@@ -1677,6 +1677,19 @@ public class FrameTxValidationPrefixSimulationTests
         }
     }
 
+    [TestCaseSource(nameof(InitCodeViolations))]
+    public void Simulate_VerifyFrameOfADeployedSenderBreakingAVerifyRule_RecordsViolation(byte[] prologue, string reason)
+    {
+        DeployContract(TestItem.AddressC, Prepare.EvmCode.Op(Instruction.STOP).Done);
+        byte[] runtimeCode = [.. prologue, .. ApproveCode(FrameFlags.ApproveExecutionAndPayment)];
+        byte[] initCode = Prepare.EvmCode.ForInitOf(runtimeCode).Done;
+        FundAccount(InstallFactory(initCode), 1.Ether);
+
+        (_, FrameTxValidationTracer tracer) = SimulateAllowingAbort(DeployTx(initCode));
+
+        Assert.That(tracer.ViolationReason, Is.EqualTo(reason));
+    }
+
     [Test]
     public void Simulate_DeployFrameInitcodeUsingTCreate_RecordsViolation()
     {

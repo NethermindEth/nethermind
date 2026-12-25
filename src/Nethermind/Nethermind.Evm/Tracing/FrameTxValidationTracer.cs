@@ -68,6 +68,7 @@ public sealed class FrameTxValidationTracer(
     /// <remarks>Still holds the previous frame's value at the start of <see cref="IFrameTxPrefixTracer.StartPrefixFrame"/>,
     /// which reads it for <see cref="CheckDeployedDelegate"/> before reassigning it.</remarks>
     private bool _inDeployFrame;
+    private bool _prefixDeploysSender;
     private bool _inExpiryFrame;
     private bool _inProofFrame;
 
@@ -133,6 +134,7 @@ public sealed class FrameTxValidationTracer(
         SettleCreate();
         if (_inDeployFrame && frame.Mode == FrameMode.Verify && target == sender) CheckDeployedDelegate();
         _inDeployFrame = isDeployFrame;
+        _prefixDeploysSender |= isDeployFrame;
         _recentRootKeys = null;
         if (FrameTxValidation.IsRecentRootVerifyFrame(frame))
         {
@@ -252,7 +254,7 @@ public sealed class FrameTxValidationTracer(
                 // mempool dependency. GAS has no immediate, so the next opcode is the byte at pc + 1.
                 ReadOnlySpan<byte> code = env.CodeInfo.CodeSpan;
                 int next = pc + 1;
-                if (IsSenderInitCode(env))
+                if (IsDeployedSenderCode(env))
                 {
                     if (next >= code.Length || (Instruction)code[next] != Instruction.STATICCALL)
                     {
@@ -275,14 +277,14 @@ public sealed class FrameTxValidationTracer(
             case Instruction.SLOTNUM:
                 if (!_inRecentRootCode) Violate($"banned opcode {opcode} in validation prefix");
                 break;
-            case Instruction.CALL or Instruction.CALLCODE or Instruction.DELEGATECALL or Instruction.EXTCODESIZE or Instruction.EXTCODECOPY or Instruction.EXTCODEHASH or Instruction.CREATE2 when IsSenderInitCode(env):
+            case Instruction.CALL or Instruction.CALLCODE or Instruction.DELEGATECALL or Instruction.EXTCODESIZE or Instruction.EXTCODECOPY or Instruction.EXTCODEHASH or Instruction.CREATE2 when IsDeployedSenderCode(env):
                 Violate($"{opcode} in the initcode of tx.sender");
                 break;
-            case Instruction.STATICCALL when IsSenderInitCode(env):
+            case Instruction.STATICCALL when IsDeployedSenderCode(env):
                 _targetStackIndex = 1;
                 _requiresPureContextTarget = true;
                 break;
-            case Instruction.FRAMEPARAM when IsSenderInitCode(env):
+            case Instruction.FRAMEPARAM when IsDeployedSenderCode(env):
                 _frameParamStackIndex = 1;
                 break;
             case Instruction.CALL:
@@ -483,6 +485,9 @@ public sealed class FrameTxValidationTracer(
 
     /// <summary>Whether the current opcode runs in the initcode that the deploy frame runs at tx.sender.</summary>
     private bool IsSenderInitCode(in ExecutionEnvironment env) => _inDeployFrame && env.ExecutingAccount == sender;
+
+    /// <summary>Whether the current opcode runs as tx.sender in a prefix that deploys it: its initcode or its VERIFY frame.</summary>
+    private bool IsDeployedSenderCode(in ExecutionEnvironment env) => _prefixDeploysSender && env.ExecutingAccount == sender;
 
     /// <summary>Whether <paramref name="target"/> is an active precompile that the pure context permits, which excludes
     /// ecRecover under EIP-8151.</summary>
