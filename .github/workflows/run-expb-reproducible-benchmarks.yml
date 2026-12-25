@@ -197,6 +197,17 @@ on:
           - standard
           - compute-warm
         default: standard
+      flat_snapshot:
+        description: >-
+          Named flat snapshot variant (client=nethermind, state_layout=flat). Empty = the runner's standard
+          snapshot. `<variant>` benchmarks on the copy under /mnt/sda/expb-snapshots/<variant> (arm64:
+          /data/expb-snapshots/<variant>). `build:<variant>` builds that copy instead of benchmarking: it
+          copies the payload set's snapshot, starts the dispatched ref's image on it with the scenario's
+          extra flags plus additional_extra_flags (e.g. a layout conversion) and stops it cleanly.
+          `delete:<variant>` removes that copy. Names match ^[a-z0-9][a-z0-9-]{0,40}$. Not with docker_images
+          or retrospective runs.
+        required: false
+        default: ""
   pull_request:
     types: [labeled]
   push:
@@ -229,6 +240,8 @@ jobs:
       runner_label: ${{ steps.resolve.outputs.runner_label }}
       flat_snapshot_dir: ${{ steps.resolve.outputs.flat_snapshot_dir }}
       flat_snapshot_block_dir: ${{ steps.resolve.outputs.flat_snapshot_block_dir }}
+      flat_snapshot_variant: ${{ steps.resolve.outputs.flat_snapshot_variant }}
+      flat_snapshot_root: ${{ steps.resolve.outputs.flat_snapshot_root }}
       delay_seconds: ${{ steps.resolve.outputs.delay_seconds }}
       amount: ${{ steps.resolve.outputs.amount }}
       additional_extra_flags: ${{ steps.resolve.outputs.additional_extra_flags }}
@@ -290,11 +303,13 @@ jobs:
           DISPATCH_CLIENT_ENV: ${{ inputs.client_env }}
           DISPATCH_DOCKER_CPU_OVERRIDES: ${{ inputs.docker_cpu_overrides }}
           DISPATCH_MEASUREMENT_MODE: ${{ inputs.measurement_mode }}
+          DISPATCH_FLAT_SNAPSHOT: ${{ inputs.flat_snapshot }}
         run: |
           set -euo pipefail
 
           should_run="true"
           mode="single"
+          flat_snapshot=""
           client="nethermind"
           measurement_source="auto"
           client_snapshot_dir=""
@@ -414,6 +429,7 @@ jobs:
               docker_cpu="all"
             fi
             measurement_mode="${DISPATCH_MEASUREMENT_MODE:-standard}"
+            flat_snapshot="$(printf '%s' "${DISPATCH_FLAT_SNAPSHOT:-}" | tr -d '[:space:]')"
             if [[ -n "${docker_images}" || "${enable_retrospective}" == "true" ]]; then
               mode="multi"
             fi
@@ -541,6 +557,7 @@ jobs:
               # This box carries a single flat snapshot and serves both config spellings from it.
               flat_snapshot_dir="/data/nethermind/nethermind-flat-25490000"
               flat_snapshot_block_dir="/data/nethermind/nethermind-flat-25490000"
+              flat_snapshot_variants_dir="/data/expb-snapshots"
               if [[ "${client}" != "nethermind" ]]; then
                 client_snapshot_dir="/data/${client}/${client}-25490000"
               fi
@@ -551,6 +568,7 @@ jobs:
               # Identity rewrites: the configs on this box already carry these paths.
               flat_snapshot_dir="/mnt/sda/nethermind-flat-snapshot"
               flat_snapshot_block_dir="/mnt/sda/nethermind-flat-25490000"
+              flat_snapshot_variants_dir="/mnt/sda/expb-snapshots"
               if [[ "${client}" != "nethermind" ]]; then
                 client_snapshot_dir="/mnt/sda/${client}-25490000"
               fi
@@ -560,6 +578,37 @@ jobs:
               exit 1
               ;;
           esac
+
+          # A variant is a copy of the flat snapshot kept beside the original under the same directory names, so
+          # the config rewrites and the startup block suffix work unchanged. build:<variant> creates it instead
+          # of benchmarking and delete:<variant> removes it; master cannot read a converted copy, so only
+          # dispatches select one.
+          flat_snapshot_variant="${flat_snapshot#build:}"
+          flat_snapshot_variant="${flat_snapshot_variant#delete:}"
+          flat_snapshot_root=""
+          if [[ -n "${flat_snapshot}" ]]; then
+            if ! [[ "${flat_snapshot_variant}" =~ ^[a-z0-9][a-z0-9-]{0,40}$ ]]; then
+              echo "::error::flat_snapshot must be <variant>, build:<variant> or delete:<variant>, where <variant> is 1-41 lowercase letters, digits or dashes (got '${flat_snapshot}')."
+              exit 1
+            fi
+            if [[ "${client}" != "nethermind" || "${state_layout}" != "flat" ]]; then
+              echo "::error::flat_snapshot requires client=nethermind and state_layout=flat (got client=${client}, state_layout=${state_layout})."
+              exit 1
+            fi
+            if [[ "${mode}" == "multi" ]]; then
+              echo "::error::flat_snapshot is not supported with docker_images or enable_retrospective; benchmark one image per dispatch."
+              exit 1
+            fi
+            flat_snapshot_root="${flat_snapshot_variants_dir}/${flat_snapshot_variant}"
+            if [[ "${flat_snapshot}" == build:* ]]; then
+              mode="build-snapshot"
+            elif [[ "${flat_snapshot}" == delete:* ]]; then
+              mode="delete-snapshot"
+            else
+              flat_snapshot_dir="${flat_snapshot_root}/${flat_snapshot_dir##*/}"
+              flat_snapshot_block_dir="${flat_snapshot_root}/${flat_snapshot_block_dir##*/}"
+            fi
+          fi
 
           if [[ "${arch}" == "arm64" && "${client}" == "geth" ]]; then
             echo "::error::The reproducible-benchmarks-arm runner has the Reth snapshot only; client=geth requires arch=amd64."
@@ -686,7 +735,7 @@ jobs:
             config_file="github-action-mainnet.yaml"
           fi
 
-          scenario_name="${client}-${state_layout}-${payload_set}-${clean_branch}-delay${delay_seconds}s"
+          scenario_name="${client}-${state_layout}${flat_snapshot_variant:+-${flat_snapshot_variant}}-${payload_set}-${clean_branch}-delay${delay_seconds}s"
 
           {
             echo "should_run=${should_run}"
@@ -703,6 +752,8 @@ jobs:
             echo "runner_label=${runner_label}"
             echo "flat_snapshot_dir=${flat_snapshot_dir}"
             echo "flat_snapshot_block_dir=${flat_snapshot_block_dir}"
+            echo "flat_snapshot_variant=${flat_snapshot_variant}"
+            echo "flat_snapshot_root=${flat_snapshot_root}"
             echo "delay_seconds=${delay_seconds}"
             echo "amount=${amount}"
             echo "cleanup_grace_seconds=${cleanup_grace_seconds}"
@@ -738,7 +789,7 @@ jobs:
 
   prepare-docker:
     needs: [resolve]
-    if: needs.resolve.outputs.should_run == 'true' && needs.resolve.outputs.mode == 'single'
+    if: needs.resolve.outputs.should_run == 'true' && (needs.resolve.outputs.mode == 'single' || needs.resolve.outputs.mode == 'build-snapshot')
     runs-on: ubuntu-latest
     outputs:
       image: ${{ steps.resolve-image.outputs.image }}
@@ -971,6 +1022,7 @@ jobs:
       EXPB_DATA_DIR: ${{ needs.resolve.outputs.expb_data_dir }}
       FLAT_SNAPSHOT_DIR: ${{ needs.resolve.outputs.flat_snapshot_dir }}
       FLAT_SNAPSHOT_BLOCK_DIR: ${{ needs.resolve.outputs.flat_snapshot_block_dir }}
+      FLAT_SNAPSHOT_VARIANT: ${{ needs.resolve.outputs.flat_snapshot_variant }}
       NETHERMIND_IMAGE: ${{ needs.prepare-docker.outputs.image }}
       IMAGE_REVISION: ${{ needs.prepare-docker.outputs.image_revision }}
       CLEANUP_GRACE_SECONDS: ${{ needs.resolve.outputs.cleanup_grace_seconds }}
@@ -1020,7 +1072,7 @@ jobs:
           else
             config_file="github-action-mainnet.yaml"
           fi
-          scenario_name="${CLIENT}-${STATE_LAYOUT}-${PAYLOAD_SET}-${CLEAN_BRANCH}-delay${DELAY_SECONDS}s"
+          scenario_name="${CLIENT}-${STATE_LAYOUT}${FLAT_SNAPSHOT_VARIANT:+-${FLAT_SNAPSHOT_VARIANT}}-${PAYLOAD_SET}-${CLEAN_BRANCH}-delay${DELAY_SECONDS}s"
           if [[ "${RUN_COUNT}" -gt 1 ]]; then
             scenario_name="${scenario_name}-run${RUN}"
           fi
@@ -1279,6 +1331,17 @@ jobs:
 
           expected_amount="$("${YQ}" -r ".scenarios.\"${scenario_key}\".amount // \"\"" "${RENDERED_CONFIG_FILE}")"
           snapshot_source="$(SK="${scenario_key}" "${YQ}" -r '.scenarios.[strenv(SK)].snapshot_source // ""' "${RENDERED_CONFIG_FILE}")"
+          if [[ -n "${FLAT_SNAPSHOT_VARIANT}" ]]; then
+            if [[ "${snapshot_source}" != "${FLAT_SNAPSHOT_DIR}" && "${snapshot_source}" != "${FLAT_SNAPSHOT_BLOCK_DIR}" ]]; then
+              echo "::error::The config's snapshot_source '${snapshot_source}' is not a flat snapshot path the variant replaces."
+              exit 1
+            fi
+            if [[ ! -d "${snapshot_source}" ]]; then
+              echo "::error::Flat snapshot variant '${FLAT_SNAPSHOT_VARIANT}' has no ${snapshot_source}. Dispatch flat_snapshot=build:${FLAT_SNAPSHOT_VARIANT} with the same arch and payload_set first."
+              exit 1
+            fi
+            echo "Running on flat snapshot variant '${FLAT_SNAPSHOT_VARIANT}': ${snapshot_source}"
+          fi
           startup_block=""
           if [[ "${CLIENT}" == "nethermind" && "${PAYLOAD_SET}" == "fusaka" && "${STATE_LAYOUT}" == "flat" && -n "${FLAT_SNAPSHOT_BLOCK_DIR}" && "${snapshot_source}" == "${FLAT_SNAPSHOT_BLOCK_DIR}" ]]; then
             startup_block="${FLAT_SNAPSHOT_BLOCK_DIR##*/}"
@@ -2159,6 +2222,286 @@ jobs:
           fi
 
   # ---------------------------------------------------------------------------
+  # flat_snapshot=build:<variant>: copy the payload set's flat snapshot next to the original and
+  # let the dispatched image rewrite the copy (e.g. a layout conversion) on one clean start and stop
+  # ---------------------------------------------------------------------------
+
+  build-flat-snapshot:
+    needs: [resolve, prepare-docker]
+    if: needs.resolve.outputs.should_run == 'true' && needs.resolve.outputs.mode == 'build-snapshot'
+    runs-on: [self-hosted, "${{ needs.resolve.outputs.runner_label }}"]
+    timeout-minutes: 420
+    env:
+      EXPB_DATA_DIR: ${{ needs.resolve.outputs.expb_data_dir }}
+      CONFIG_FILE: ${{ needs.resolve.outputs.config_file }}
+      FLAT_SNAPSHOT_DIR: ${{ needs.resolve.outputs.flat_snapshot_dir }}
+      FLAT_SNAPSHOT_BLOCK_DIR: ${{ needs.resolve.outputs.flat_snapshot_block_dir }}
+      FLAT_SNAPSHOT_VARIANT: ${{ needs.resolve.outputs.flat_snapshot_variant }}
+      FLAT_SNAPSHOT_ROOT: ${{ needs.resolve.outputs.flat_snapshot_root }}
+      NETHERMIND_IMAGE: ${{ needs.prepare-docker.outputs.image }}
+      IMAGE_REVISION: ${{ needs.prepare-docker.outputs.image_revision }}
+      ADDITIONAL_EXTRA_FLAGS: ${{ needs.resolve.outputs.additional_extra_flags }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Build flat snapshot variant
+        shell: bash
+        run: |
+          set -euo pipefail
+          as_root() { if [[ "$(id -u)" -eq 0 ]]; then "$@"; else sudo "$@"; fi; }
+
+          YQ="${RUNNER_TEMP}/yq"
+          case "$(uname -m)" in
+            x86_64) yq_arch="amd64" ;;
+            aarch64|arm64) yq_arch="arm64" ;;
+            *) echo "Unsupported runner architecture: $(uname -m)"; exit 1 ;;
+          esac
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 60 --max-time 120 "https://github.com/mikefarah/yq/releases/latest/download/yq_linux_${yq_arch}" -o "${YQ}"
+          chmod +x "${YQ}"
+
+          # Read the scenario as a benchmark would run it, with the same path rewrites as the render step.
+          config="${RUNNER_TEMP}/snapshot-build-config.yaml"
+          sed \
+            -e "s#/mnt/sda/expb-data#${EXPB_DATA_DIR}#g" \
+            -e "s#/mnt/sda/nethermind-flat-snapshot#${FLAT_SNAPSHOT_DIR}#g" \
+            -e "s#/mnt/sda/nethermind-flat-25490000#${FLAT_SNAPSHOT_BLOCK_DIR}#g" \
+            "${EXPB_DATA_DIR}/${CONFIG_FILE}" > "${config}"
+          source_dir="$("${YQ}" -r '.scenarios.nethermind.snapshot_source // ""' "${config}")"
+          if [[ "${source_dir}" != "${FLAT_SNAPSHOT_DIR}" && "${source_dir}" != "${FLAT_SNAPSHOT_BLOCK_DIR}" ]]; then
+            echo "::error::${CONFIG_FILE} has snapshot_source '${source_dir}', which is not a flat snapshot path."
+            exit 1
+          fi
+          [[ -d "${source_dir}" ]] || { echo "::error::Source snapshot ${source_dir} does not exist."; exit 1; }
+          final_dir="${FLAT_SNAPSHOT_ROOT}/${source_dir##*/}"
+          tmp_dir="${final_dir}.tmp"
+          metadata="${final_dir}.variant.json"
+          if [[ -e "${final_dir}" ]]; then
+            echo "::error::${final_dir} already exists. Remove it on the runner first to rebuild variant '${FLAT_SNAPSHOT_VARIANT}'."
+            exit 1
+          fi
+
+          mapfile -t flags < <("${YQ}" -r '(.scenarios.nethermind.extra_flags // [])[]' "${config}")
+          while IFS= read -r flag; do
+            [[ -n "${flag}" ]] && flags+=("${flag}")
+          done < <(printf '%s\n' "${ADDITIONAL_EXTRA_FLAGS}" | tr '\r,' '\n\n' \
+            | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//; s/^(--[^[:space:]=]+)[[:space:]]+/\1=/')
+          env_args=()
+          while IFS= read -r entry; do
+            [[ -n "${entry}" ]] && env_args+=(-e "${entry}")
+          done < <("${YQ}" -r '(.scenarios.nethermind.extra_env // {}) | to_entries | .[] | .key + "=" + (.value | tostring)' "${config}")
+
+          # The command expb starts Nethermind with for mainnet (src/expb/clients/nethermind.py).
+          command=(
+            --datadir=/execution-data
+            --Network.P2PPort=30303
+            --Network.DiscoveryPort=30303
+            --JsonRpc.Enabled=true
+            --JsonRpc.Host=0.0.0.0
+            --JsonRpc.Port=8545
+            --Init.WebSocketsEnabled=true
+            --JsonRpc.WebSocketsPort=8546
+            --JsonRpc.JwtSecretFile=/jwt-secret/jwtsecret.hex
+            --JsonRpc.EngineHost=0.0.0.0
+            --JsonRpc.EnginePort=8551
+            --JsonRpc.EnabledModules=Eth,Subscribe,Trace,TxPool,Web3,Personal,Proof,Net,Parity,Health,Rpc,Debug,Admin
+            --Metrics.Enabled=true
+            --Metrics.ExposePort=6060
+            --Metrics.ExposeHost=0.0.0.0
+            --HealthChecks.Enabled=true
+            --Init.LogRules=Consensus.Processing.ProcessingStats:Debug
+            --Init.DiscoveryEnabled=false
+            --config=mainnet
+            --Init.BaseDbPath=mainnet
+            --Network.MaxActivePeers=0
+            "${flags[@]}"
+          )
+          # The disk check above keeps the end state safe; during the conversion the free space can dip lower.
+          node_args=("${command[@]}" --HealthChecks.LowStorageSpaceShutdownThreshold=0)
+          echo "Source: ${source_dir}"
+          echo "Target: ${final_dir}"
+          echo "Image: ${NETHERMIND_IMAGE} (revision ${IMAGE_REVISION})"
+          printf 'Client arguments:'; printf ' %q' "${command[@]}"; printf '\n'
+
+          container="expb-snapshot-build-${FLAT_SNAPSHOT_VARIANT}"
+          jwt_dir="${RUNNER_TEMP}/snapshot-build-jwt"
+          node_log="${RUNNER_TEMP}/snapshot-build-node.log"
+          succeeded="false"
+          logs_pid=""
+          copy_pid=""
+          cleanup() {
+            [[ -n "${copy_pid}" ]] && as_root kill "${copy_pid}" 2>/dev/null && wait "${copy_pid}" 2>/dev/null
+            docker rm -f "${container}" >/dev/null 2>&1 || true
+            [[ -n "${logs_pid}" ]] && kill "${logs_pid}" 2>/dev/null
+            if [[ "${succeeded}" != "true" ]]; then
+              echo "Removing ${tmp_dir} after a failed build."
+              as_root rm -rf -- "${tmp_dir}" "${metadata}" || true
+            fi
+            rm -rf -- "${jwt_dir}"
+          }
+          trap cleanup EXIT
+          trap 'exit 143' TERM INT
+
+          # Leftovers of a cancelled build: a tmp dir is never a finished variant.
+          docker rm -f "${container}" >/dev/null 2>&1 || true
+          as_root mkdir -p -- "${FLAT_SNAPSHOT_ROOT}"
+          as_root rm -rf -- "${tmp_dir}"
+
+          df -h "${source_dir}" "${FLAT_SNAPSHOT_ROOT}"
+          as_root du -h --max-depth=2 -- "${source_dir}" | sort -h | tail -n 25
+
+          # A full copy of the snapshot does not fit next to it. RocksDB never changes an SST or blob
+          # file after it writes it, so the variant shares them with the source: by reflink where the
+          # filesystem has it, else by hard link, with every other file (MANIFEST, WAL, LOG, OPTIONS,
+          # which RocksDB appends to) copied. Deleting a shared file in the variant leaves the source
+          # intact. The variant then costs the files the node writes: a layout conversion of the fusaka
+          # snapshot wrote about two thirds of the size of its flat DB, so the check counts three quarters. Other benchmarks share the disk, and a node does not start with less than about
+          # 2.5% of it free, so the check keeps 3% free after the build.
+          if [[ "$(stat -c %d -- "${source_dir}")" != "$(stat -c %d -- "${FLAT_SNAPSHOT_ROOT}")" ]]; then
+            echo "::error::${FLAT_SNAPSHOT_ROOT} is not on the filesystem of ${source_dir}, so the variant cannot share its files."
+            exit 1
+          fi
+          probe="$(as_root find "${source_dir}" -type f -name '*.sst' -print -quit)"
+          share="hardlink"
+          if [[ -n "${probe}" ]] && as_root cp --reflink=always -- "${probe}" "${FLAT_SNAPSHOT_ROOT}/.reflink-probe" 2>/dev/null; then
+            share="reflink"
+          fi
+          as_root rm -f -- "${FLAT_SNAPSHOT_ROOT}/.reflink-probe"
+          mutable_bytes="$(as_root find "${source_dir}" -type f ! -name '*.sst' ! -name '*.blob' -printf '%s\n' | awk '{ s += $1 } END { printf "%d", s }')"
+          flat_bytes="$(as_root find "${source_dir}" -type d -name flat -prune -exec du -sb -- {} + | awk '{ s += $1 } END { printf "%d", s }')"
+          size_bytes="$(df --output=size -B1 "${FLAT_SNAPSHOT_ROOT}" | tail -n 1 | tr -d ' ')"
+          reserve_bytes=$(( size_bytes * 3 / 100 ))
+          free_bytes="$(df --output=avail -B1 "${FLAT_SNAPSHOT_ROOT}" | tail -n 1 | tr -d ' ')"
+          rewrite_bytes=$(( flat_bytes * 3 / 4 ))
+          needed_bytes=$(( mutable_bytes + rewrite_bytes + reserve_bytes ))
+          echo "Sharing immutable files by ${share}. Copied files: ${mutable_bytes} bytes; flat DB: ${flat_bytes} bytes, of which the node may write ${rewrite_bytes}; reserve: ${reserve_bytes} bytes; free: ${free_bytes} bytes; needed: ${needed_bytes} bytes."
+          if (( free_bytes < needed_bytes )); then
+            echo "::error::Not enough disk: ${free_bytes} bytes free under ${FLAT_SNAPSHOT_ROOT}, ${needed_bytes} needed (${mutable_bytes} copied + ${rewrite_bytes} for the flat DB files the node writes + ${reserve_bytes} kept free). Dispatch flat_snapshot=delete:<variant> for a variant that is no longer needed."
+            exit 1
+          fi
+
+          # In the background, so a cancellation reaches the trap instead of waiting for the copy to end.
+          echo "Creating ${tmp_dir} from ${source_dir}."
+          if [[ "${share}" == "reflink" ]]; then
+            as_root cp -a --reflink=always -- "${source_dir}" "${tmp_dir}" &
+          else
+            as_root bash -c 'cp -al -- "$1" "$2" && find "$2" -type f ! -name "*.sst" ! -name "*.blob" \
+              -exec sh -c "for f; do cp -p -- \"\$f\" \"\$f.copy\" && mv -f -- \"\$f.copy\" \"\$f\"; done" sh {} +' \
+              _ "${source_dir}" "${tmp_dir}" &
+          fi
+          copy_pid=$!
+          wait "${copy_pid}"
+          copy_pid=""
+          shared_left="$(as_root find "${tmp_dir}" -type f ! -name '*.sst' ! -name '*.blob' -links +1 -print -quit)"
+          if [[ -n "${shared_left}" ]]; then
+            echo "::error::${shared_left} is still shared with the source; the node could change the source through it."
+            exit 1
+          fi
+
+          mkdir -p "${jwt_dir}"
+          head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "${jwt_dir}/jwtsecret.hex"
+          docker pull "${NETHERMIND_IMAGE}"
+          docker run -d --name "${container}" --entrypoint /nethermind/nethermind \
+            -v "${tmp_dir}:/execution-data" -v "${jwt_dir}:/jwt-secret:ro" -p 127.0.0.1::8545 \
+            ${env_args[@]+"${env_args[@]}"} "${NETHERMIND_IMAGE}" "${node_args[@]}" >/dev/null
+          docker logs -f "${container}" > "${node_log}" 2>&1 &
+          logs_pid=$!
+          rpc="$(docker port "${container}" 8545/tcp | head -n 1)"
+          [[ -n "${rpc}" ]] || { echo "::error::Docker published no JSON-RPC port for ${container}."; exit 1; }
+
+          # The node rewrites the copy during startup and answers JSON-RPC once it is done.
+          shown=0
+          started="${SECONDS}"
+          block_hex=""
+          while [[ -z "${block_hex}" ]]; do
+            total="$(wc -l < "${node_log}")"
+            if (( total > shown )); then
+              sed -n "$(( shown + 1 )),${total}p" "${node_log}" | grep -Ei 'Flat DB trie layout|conver|ERROR|Exception' || true
+              shown="${total}"
+            fi
+            if grep -Eiq 'Exception|invalid[[:space:]_-]*block' "${node_log}"; then
+              echo "::error::The node reported an exception or an invalid block:"
+              grep -Ein 'Exception|invalid[[:space:]_-]*block' "${node_log}" | head -n 40
+              exit 1
+            fi
+            if [[ "$(docker inspect -f '{{.State.Running}}' "${container}")" != "true" ]]; then
+              echo "::error::The node exited before JSON-RPC answered. Last log lines:"
+              tail -n 50 "${node_log}"
+              exit 1
+            fi
+            if (( SECONDS - started > 5 * 3600 )); then
+              echo "::error::JSON-RPC did not answer within 5 hours."
+              exit 1
+            fi
+            if (( (SECONDS - started) % 300 < 15 )); then
+              echo "[$(( (SECONDS - started) / 60 )) min] $(tail -n 1 "${node_log}")"
+            fi
+            sleep 15
+            block_hex="$(curl -sf -m 10 -H 'Content-Type: application/json' \
+              -d '{"jsonrpc":"2.0","id":1,"method":"eth_blockNumber","params":[]}' "http://${rpc}" | "${YQ}" -p=json -r '.result // ""' || true)"
+          done
+          if ! [[ "${block_hex}" =~ ^0x[0-9a-fA-F]{1,16}$ ]]; then
+            echo "::error::eth_blockNumber returned '${block_hex}'."
+            exit 1
+          fi
+          block_number="$(( block_hex ))"
+          echo "JSON-RPC answered after $(( (SECONDS - started) / 60 )) min; head block ${block_number}."
+
+          docker stop -t 600 "${container}" >/dev/null
+          wait "${logs_pid}" || true
+          logs_pid=""
+          if grep -Eiq 'Exception|invalid[[:space:]_-]*block' "${node_log}"; then
+            echo "::error::The node reported an exception or an invalid block:"
+            grep -Ein 'Exception|invalid[[:space:]_-]*block' "${node_log}" | head -n 40
+            exit 1
+          fi
+          # The log is coloured, and an escape code sits inside the marker.
+          if ! sed -E 's/\x1b\[[0-9;]*m//g' "${node_log}" | grep -q 'Nethermind is shut down'; then
+            echo "::error::The node did not shut down cleanly. Last log lines:"
+            tail -n 50 "${node_log}"
+            exit 1
+          fi
+          docker rm "${container}" >/dev/null
+
+          V="${FLAT_SNAPSHOT_VARIANT}" S="${source_dir}" I="${NETHERMIND_IMAGE}" D="${NETHERMIND_IMAGE##*@}" \
+            R="${IMAGE_REVISION}" B="${block_number}" T="$(date -u +%Y-%m-%dT%H:%M:%SZ)" U="${RUN_URL}" \
+            "${YQ}" -n -o=json '.variant = strenv(V) | .source = strenv(S) | .image = strenv(I) | .digest = strenv(D)
+              | .revision = strenv(R) | .flags = [] | .block = (strenv(B) | tonumber) | .date = strenv(T) | .run = strenv(U)' \
+            > "${RUNNER_TEMP}/variant.json"
+          for flag in "${flags[@]}"; do
+            F="${flag}" "${YQ}" -i -p=json -o=json '.flags += [strenv(F)]' "${RUNNER_TEMP}/variant.json"
+          done
+          cat "${RUNNER_TEMP}/variant.json"
+          as_root cp -- "${RUNNER_TEMP}/variant.json" "${metadata}"
+          as_root mv -T -- "${tmp_dir}" "${final_dir}"
+          succeeded="true"
+          echo "Built flat snapshot variant '${FLAT_SNAPSHOT_VARIANT}' at ${final_dir}."
+          df -h "${FLAT_SNAPSHOT_ROOT}"
+
+  delete-flat-snapshot:
+    needs: [resolve]
+    if: needs.resolve.outputs.should_run == 'true' && needs.resolve.outputs.mode == 'delete-snapshot'
+    runs-on: [self-hosted, "${{ needs.resolve.outputs.runner_label }}"]
+    timeout-minutes: 60
+    env:
+      FLAT_SNAPSHOT_VARIANT: ${{ needs.resolve.outputs.flat_snapshot_variant }}
+      FLAT_SNAPSHOT_ROOT: ${{ needs.resolve.outputs.flat_snapshot_root }}
+    steps:
+      - name: Delete flat snapshot variant
+        shell: bash
+        run: |
+          set -euo pipefail
+          as_root() { if [[ "$(id -u)" -eq 0 ]]; then "$@"; else sudo "$@"; fi; }
+          # The resolver validated the name, so the root is one directory under the variants directory.
+          if [[ ! -d "${FLAT_SNAPSHOT_ROOT}" ]]; then
+            echo "::warning::Flat snapshot variant '${FLAT_SNAPSHOT_VARIANT}' does not exist at ${FLAT_SNAPSHOT_ROOT}."
+            exit 0
+          fi
+          as_root cat -- "${FLAT_SNAPSHOT_ROOT}"/*.variant.json 2>/dev/null || true
+          df -h "${FLAT_SNAPSHOT_ROOT}"
+          as_root rm -rf -- "${FLAT_SNAPSHOT_ROOT}"
+          echo "Deleted flat snapshot variant '${FLAT_SNAPSHOT_VARIANT}'."
+          df -h "$(dirname -- "${FLAT_SNAPSHOT_ROOT}")"
+
+  # ---------------------------------------------------------------------------
   # PR comment: aggregates metrics from all payload_set matrix entries
   # ---------------------------------------------------------------------------
 
@@ -2484,6 +2827,7 @@ jobs:
           CLEAN_BRANCH: ${{ needs.resolve.outputs.clean_branch }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           CLIENT: ${{ needs.resolve.outputs.client }}
+          FLAT_SNAPSHOT_VARIANT: ${{ needs.resolve.outputs.flat_snapshot_variant }}
           BENCHMARK_RESULT: ${{ needs.benchmark.result }}
         run: |
           set -euo pipefail
@@ -2533,7 +2877,7 @@ jobs:
             cell_payload_set="$(jq -r '.payload_set' <<< "${cell_json}")"
             cell_amount="$(jq -r '.amount' <<< "${cell_json}")"
             cell_delay="$(jq -r '.delay_seconds' <<< "${cell_json}")"
-            scenario_name="${CLIENT}-${STATE_LAYOUT}-${cell_payload_set}-${CLEAN_BRANCH}-delay${cell_delay}s"
+            scenario_name="${CLIENT}-${STATE_LAYOUT}${FLAT_SNAPSHOT_VARIANT:+-${FLAT_SNAPSHOT_VARIANT}}-${cell_payload_set}-${CLEAN_BRANCH}-delay${cell_delay}s"
 
             {
               echo ""
