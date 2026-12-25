@@ -582,7 +582,7 @@ void ResolveDataDirectory(string? path, string? dbDir, IInitConfig initConfig, I
     {
         StartRpc.KeepWorkingDirectorySecret(keyStoreConfig, jsonRpcConfig);
         // With --db-dir, the database does not depend on the data directory
-        path = DataDirectory.Resolve(initConfig.DataDir, string.IsNullOrWhiteSpace(dbDir) ? initConfig.BaseDbPath : null, keyStoreConfig.KeyStoreDirectory, PathUtils.ExecutingDirectory,
+        path = DataDirectory.Resolve(initConfig.DataDir, string.IsNullOrWhiteSpace(dbDir) ? initConfig.BaseDbPath : null, keyStoreConfig.KeyStoreDirectory, initConfig.LogDirectory, PathUtils.ExecutingDirectory,
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.DoNotVerify), logger);
     }
 
