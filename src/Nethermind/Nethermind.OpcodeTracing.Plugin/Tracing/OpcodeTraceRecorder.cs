@@ -26,7 +26,6 @@ public sealed class OpcodeTraceRecorder(
     IBlockTree blockTree,
     ISpecProvider specProvider,
     IEthereumEcdsa ethereumEcdsa,
-    ISyncModeSelector syncModeSelector,
     ILogManager logManager) : IDisposable, IAsyncDisposable
 {
     private readonly IOpcodeTracingConfig _config = config;
@@ -141,11 +140,6 @@ public sealed class OpcodeTraceRecorder(
 
         try
         {
-            // Check and log sync state - RealTime mode only captures blocks processed through the EVM
-            _syncModeSelector = syncModeSelector;
-            LogSyncStateWarning(syncModeSelector.Current);
-            syncModeSelector.Changed += OnSyncModeChanged;
-
             // For RealTime mode with Blocks parameter, recalculate range based on current chain tip
             // This ensures we trace the NEXT N blocks from when the tracer attaches, not from init time
             ulong effectiveStart = _traceConfig.EffectiveStartBlock;
@@ -199,6 +193,17 @@ public sealed class OpcodeTraceRecorder(
             }
             throw;
         }
+    }
+
+    /// <summary>
+    /// Logs the current sync state and its changes, because RealTime mode only captures blocks processed through the EVM.
+    /// </summary>
+    /// <param name="syncModeSelector">The sync mode selector to follow.</param>
+    public void TrackSyncMode(ISyncModeSelector syncModeSelector)
+    {
+        _syncModeSelector = syncModeSelector;
+        LogSyncStateWarning(syncModeSelector.Current);
+        syncModeSelector.Changed += OnSyncModeChanged;
     }
 
     /// <summary>

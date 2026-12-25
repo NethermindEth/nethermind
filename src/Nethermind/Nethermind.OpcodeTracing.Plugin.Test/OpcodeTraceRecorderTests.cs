@@ -8,7 +8,6 @@ using Nethermind.Core.Specs;
 using Nethermind.Crypto;
 using Nethermind.Logging;
 using Nethermind.OpcodeTracing.Plugin.Tracing;
-using Nethermind.Synchronization.ParallelSync;
 using NSubstitute;
 using NUnit.Framework;
 
@@ -102,6 +101,5 @@ public class OpcodeTraceRecorderTests
             Substitute.For<IBlockTree>(),
             Substitute.For<ISpecProvider>(),
             Substitute.For<IEthereumEcdsa>(),
-            Substitute.For<ISyncModeSelector>(),
             LimboLogs.Instance);
 }

@@ -6,10 +6,13 @@ using Autofac.Core;
 using Nethermind.Api;
 using Nethermind.Api.Steps;
 using Nethermind.Blockchain;
+using Nethermind.Blockchain.Synchronization;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core;
 using Nethermind.Core.Container;
 using Nethermind.Core.Specs;
+using Nethermind.Core.Test;
+using Nethermind.Core.Test.Modules;
 using Nethermind.Crypto;
 using Nethermind.Evm.Tracing;
 using Nethermind.Logging;
@@ -17,6 +20,7 @@ using Nethermind.OpcodeTracing.Plugin.Tracing;
 using Nethermind.Synchronization.ParallelSync;
 using NSubstitute;
 using NUnit.Framework;
+using Module = Autofac.Module;
 
 namespace Nethermind.OpcodeTracing.Plugin.Test;
 
@@ -49,6 +53,42 @@ public class OpcodeTracingModuleTests
             Assert.That(container.Resolve<IEnumerable<StepInfo>>(), Is.Empty);
             Assert.That(ResolveMainProcessingTracers(container), Has.One.InstanceOf<OpcodeBlockTracer>());
         }
+    }
+
+    [Test]
+    public void RealTime_mode_builds_the_main_processor_once([Values] bool fastSync)
+    {
+        OpcodeTracingConfig config = new() { Enabled = true, Mode = "RealTime", RecentBlocks = 5, OutputDirectory = _tempDir };
+        using IContainer container = new ContainerBuilder()
+            .AddModule(new TestNethermindModule(new SyncConfig { FastSync = fastSync, SnapSync = fastSync }))
+            .AddModule(new OpcodeTracingModule(config))
+            // Fails on a circular dependency before it overflows the stack
+            .AddSingleton<IMainProcessingModule, SingleUseModule>()
+            .Build();
+
+        Assert.That(container.Resolve<IMainProcessingContext>().LifetimeScope.Resolve<IEnumerable<IBlockTracer>>(),
+            Has.One.InstanceOf<OpcodeBlockTracer>());
+    }
+
+    [Test]
+    public void RealTime_mode_logs_when_the_node_starts_waiting_for_blocks()
+    {
+        TestLogger logger = new();
+        ISyncModeSelector syncModeSelector = Substitute.For<ISyncModeSelector>();
+        using IContainer container = BuildContainer(new OpcodeTracingConfig
+        {
+            Enabled = true,
+            Mode = "RealTime",
+            StartBlock = 7,
+            EndBlock = 9,
+            OutputDirectory = _tempDir
+        }, syncModeSelector, new OneLoggerLogManager(new ILogger(logger)));
+
+        ResolveMainProcessingTracers(container);
+        container.Resolve<ISyncModeSelector>();
+        syncModeSelector.Changed += Raise.EventWith(new SyncModeChangedEventArgs(SyncMode.Full, SyncMode.WaitingForBlock));
+
+        Assert.That(logger.LogList, Has.One.Contains("waiting for new blocks in range 7-9"));
     }
 
     [Test]
@@ -88,14 +128,14 @@ public class OpcodeTracingModuleTests
         }
     }
 
-    private IContainer BuildContainer(IOpcodeTracingConfig config) =>
+    private static IContainer BuildContainer(IOpcodeTracingConfig config, ISyncModeSelector? syncModeSelector = null, ILogManager? logManager = null) =>
         new ContainerBuilder()
-            .AddSingleton<ILogManager>(LimboLogs.Instance)
+            .AddSingleton<ILogManager>(logManager ?? LimboLogs.Instance)
             .AddSingleton<IInitConfig>(new InitConfig())
             .AddSingleton(Substitute.For<IBlockTree>())
             .AddSingleton(Substitute.For<ISpecProvider>())
             .AddSingleton(Substitute.For<IEthereumEcdsa>())
-            .AddSingleton(Substitute.For<ISyncModeSelector>())
+            .AddSingleton(syncModeSelector ?? Substitute.For<ISyncModeSelector>())
             .AddSingleton(Substitute.For<IReadOnlyTxProcessingEnvFactory>())
             .AddModule(new OpcodeTracingModule(config))
             .Build();
@@ -106,5 +146,16 @@ public class OpcodeTracingModuleTests
         IMainProcessingModule[] modules = root.Resolve<IMainProcessingModule[]>();
         ILifetimeScope scope = root.BeginLifetimeScope(builder => builder.AddModule(modules));
         return scope.Resolve<IEnumerable<IBlockTracer>>().ToArray();
+    }
+
+    private class SingleUseModule : Module, IMainProcessingModule
+    {
+        private bool _loaded;
+
+        protected override void Load(ContainerBuilder builder)
+        {
+            if (_loaded) throw new InvalidOperationException("The main processor depends on itself.");
+            _loaded = true;
+        }
     }
 }
