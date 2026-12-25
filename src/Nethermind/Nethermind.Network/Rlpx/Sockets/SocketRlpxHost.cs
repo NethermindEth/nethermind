@@ -54,10 +54,11 @@ public sealed class SocketRlpxHost : IRlpxHost, IStoppableService
     private readonly Lazy<Task> _shutdownTask;
     private readonly TaskCompletionSource _listenerClosed = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    // Guards the shutdown flag, the connections and the pending dials, so that shutdown sees every one of them.
+    // Guards the shutdown flag, the connections, the pending dials and the inbound admissions, so that shutdown sees every one of them.
     private readonly Lock _lock = new();
     private readonly HashSet<SocketRlpxConnection> _connections = [];
     private readonly HashSet<Task> _pendingDials = [];
+    private readonly HashSet<Task> _admissionReleases = [];
     private bool _shuttingDown;
 
     private RlpxProcessingThreads? _processingThreads;
@@ -332,6 +333,7 @@ public sealed class SocketRlpxHost : IRlpxHost, IStoppableService
                 return;
             }
 
+            TrackAdmission(admission.ConnectionClosed);
             connection.InboundAdmission = () => _dialPolicy.AcceptsAuthenticatedInbound(session, remoteIp, _sessions);
             StartSession(socket, connection, session);
         }
@@ -460,6 +462,32 @@ public sealed class SocketRlpxHost : IRlpxHost, IStoppableService
         }
     }
 
+    /// <remarks>
+    /// The connection's close completes its continuations on the thread pool, so shutdown waits for the admission to
+    /// return its slot there rather than returning while the slot is still held.
+    /// </remarks>
+    private void TrackAdmission(Task connectionClosed)
+    {
+        lock (_lock)
+        {
+            _admissionReleases.Add(connectionClosed);
+        }
+
+        _ = connectionClosed.ContinueWith(
+            static (task, state) =>
+            {
+                SocketRlpxHost host = (SocketRlpxHost)state!;
+                lock (host._lock)
+                {
+                    host._admissionReleases.Remove(task);
+                }
+            },
+            this,
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+    }
+
     private void StartSession(Socket socket, SocketRlpxConnection connection, Session session)
     {
         SetSocketOption(socket, SocketOptionLevel.Tcp, SocketOptionName.NoDelay);
@@ -564,6 +592,15 @@ public sealed class SocketRlpxHost : IRlpxHost, IStoppableService
             if (_logger.IsWarn) _logger.Warn($"RLPx connections have not stopped after {warningDelay.TotalSeconds} seconds. Waiting for them to stop.");
             await stopping;
         }
+
+        // Every connection has closed by now, so each admission's slot is returned shortly.
+        Task[] admissions;
+        lock (_lock)
+        {
+            admissions = [.. _admissionReleases];
+        }
+
+        await Task.WhenAll(admissions);
 
         _sessions.DisconnectRemaining();
 

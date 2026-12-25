@@ -292,7 +292,7 @@ public class StartingSyncPivotUpdater(
         catch (OperationCanceledException) when (walkTimeout.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
             Checkpoint();
-            if (_logger.IsInfo) _logger.Info($"Pivot block {storedNumber} from db is not checked yet: the walk to it took longer than {MaxStoredPivotWalkTime}; continuing later from block {number}.");
+            if (_logger.IsInfo) _logger.Info($"Pivot block {storedNumber} is not checked yet: the walk to it took longer than {MaxStoredPivotWalkTime}; continuing later from block {number}.");
             return StoredPivotCheck.Undecided;
         }
 
@@ -489,15 +489,17 @@ public class StartingSyncPivotUpdater(
         {
             UpdateAndPrintPotentialNewPivot(finalizedBlockHash);
 
-            ulong? finalizedBlockNumber = TryGetBlockNumberFromBlockCache(finalizedBlockHash)
-                                         ?? TryGetFinalizedBlockNumberFromBlockTree(finalizedBlockHash)
-                                         ?? await TryGetFromPeers(finalizedBlockHash, cancellationToken);
-
+            ulong? finalizedBlockNumber = await ResolveBlockNumber(finalizedBlockHash, Pivot, cancellationToken);
             return finalizedBlockNumber is null ? null : (finalizedBlockHash, finalizedBlockNumber.Value);
         }
 
         return null;
     }
+
+    private async Task<ulong?> ResolveBlockNumber(Hash256 hash, string type, CancellationToken cancellationToken) =>
+        TryGetBlockNumberFromBlockCache(hash, type)
+        ?? TryGetBlockNumberFromBlockTree(hash, type)
+        ?? await TryGetFromPeers(hash, cancellationToken, type);
 
     protected ulong? TryGetBlockNumberFromBlockCache(Hash256 finalizedBlockHash, string type = Pivot)
     {
@@ -515,18 +517,18 @@ public class StartingSyncPivotUpdater(
         return null;
     }
 
-    private ulong? TryGetFinalizedBlockNumberFromBlockTree(Hash256 finalizedBlockHash)
+    private ulong? TryGetBlockNumberFromBlockTree(Hash256 hash, string type)
     {
-        if (_logger.IsDebug) _logger.Debug("Looking for header of pivot block in blockTree");
-        BlockHeader? finalizedHeader = _blockTree.FindHeader(finalizedBlockHash, BlockTreeLookupOptions.DoNotCreateLevelIfMissing);
-        if (finalizedHeader is not null)
+        if (_logger.IsDebug) _logger.Debug($"Looking for header of {type} block in blockTree");
+        BlockHeader? header = _blockTree.FindHeader(hash, BlockTreeLookupOptions.DoNotCreateLevelIfMissing);
+        if (header is not null)
         {
-            if (HeaderValidator.ValidateHash(finalizedHeader))
+            if (HeaderValidator.ValidateHash(header))
             {
-                if (_logger.IsDebug) _logger.Debug("Found header of pivot block in block tree");
-                return finalizedHeader.Number;
+                if (_logger.IsDebug) _logger.Debug($"Found header of {type} block in block tree");
+                return header.Number;
             }
-            if (_logger.IsDebug) _logger.Debug($"Hash of header found in block tree is {finalizedHeader.Hash} when expecting {finalizedBlockHash}");
+            if (_logger.IsDebug) _logger.Debug($"Hash of header found in block tree is {header.Hash} when expecting {hash}");
         }
 
         return null;
@@ -610,26 +612,48 @@ public class StartingSyncPivotUpdater(
             }
 
             _storedPivotToVerify = null;
-            _walkProgress.Clear();
-            _partialAncestryPeers.Clear();
-            _ancestryBatchLatency.Clear();
-            _pendingAncestryPeers.Clear();
+            ClearAncestryWalk();
             return true;
         }
 
         bool newPivotHigherThanOld = potentialPivotBlockNumber > _blockTree.SyncPivot.BlockNumber;
 
-        if (isCloseToHead && newPivotHigherThanOld)
+        if (newPivotHigherThanOld && (isCloseToHead
+            || (_storedPivotToVerify is null && await IsAncestorOfForkchoiceHead(potentialPivotBlockHash, potentialPivotBlockNumber, cancellationToken))))
         {
             UpdateConfigValues(potentialPivotBlockHash, potentialPivotBlockNumber);
+            ClearAncestryWalk();
 
             if (_logger.IsInfo) _logger.Info($"New pivot block has been set based on ForkChoiceUpdate from CL. Pivot block number: {potentialPivotBlockNumber}, hash: {potentialPivotBlockHash}");
             return true;
         }
 
-        if (!isCloseToHead && _logger.IsInfo) _logger.Info($"Pivot block from Consensus Layer too far from head. PivotBlockNumber: {potentialPivotBlockNumber}, TargetBlockNumber: {targetBlock}, difference: {targetBlock - potentialPivotBlockNumber} blocks. Max difference allowed: {Constants.MaxDistanceFromHead}");
+        if (!isCloseToHead && _logger.IsInfo) _logger.Info($"Pivot block from Consensus Layer too far from head. PivotBlockNumber: {potentialPivotBlockNumber}, TargetBlockNumber: {targetBlock}, difference: {targetBlock - potentialPivotBlockNumber} blocks. Above {Constants.MaxDistanceFromHead} blocks it is used only once it is proven to be an ancestor of the head, at most {MaxStoredPivotAncestorWalk} blocks away.");
         if (!newPivotHigherThanOld && _logger.IsInfo) _logger.Info($"Pivot block from Consensus Layer isn't higher than pivot from initial config. New PivotBlockNumber: {potentialPivotBlockNumber}, old: {_syncConfig.PivotNumber}");
         return false;
+    }
+
+    /// <summary>Checks whether a pivot is an ancestor of the head from the Consensus Layer.</summary>
+    /// <remarks>
+    /// While the chain does not finalize, the finalized block stays far behind the head. The distance itself does not
+    /// prevent a sync: the state is taken near the head, and headers and blocks are downloaded from the pivot up to
+    /// it. That only works when the pivot and the head are on the same chain.
+    /// </remarks>
+    private async Task<bool> IsAncestorOfForkchoiceHead(Hash256 pivotHash, ulong pivotNumber, CancellationToken cancellationToken)
+    {
+        if (_beaconSyncStrategy.GetHeadBlockHash() is not { } headHash || headHash == Keccak.Zero) return false;
+
+        ulong? headNumber = await ResolveBlockNumber(headHash, "head", cancellationToken);
+        return headNumber is not null
+            && await CheckStoredPivot(pivotHash, pivotNumber, headHash, headNumber.Value, cancellationToken) == StoredPivotCheck.OnVerifiedChain;
+    }
+
+    private void ClearAncestryWalk()
+    {
+        _walkProgress.Clear();
+        _partialAncestryPeers.Clear();
+        _ancestryBatchLatency.Clear();
+        _pendingAncestryPeers.Clear();
     }
 
     private void UpdateConfigValues(Hash256 finalizedBlockHash, ulong finalizedBlockNumber)

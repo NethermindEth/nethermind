@@ -1771,7 +1771,7 @@ public class SyncPeerPoolTests
         using IContainer node = CreateNode();
         SyncPeerPool pool = node.Resolve<SyncPeerPool>();
         node.Resolve<IBlockTree>().Insert(pivot, BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
-        using BodiesSyncFeed feed = new(MainnetSpecProvider.Instance, target,
+        BodiesSyncFeed feed = new(MainnetSpecProvider.Instance, target,
             new BlockValidator(Always.Valid, Always.Valid, Always.Valid, MainnetSpecProvider.Instance, LimboLogs.Instance),
             new MemorySyncPointers(), pool, config, new NullSyncReport(), Substitute.For<IHistoryPruner>(), blocksDb, metadataDb, LimboLogs.Instance);
         ISyncPeer remote = Substitute.For<ISyncPeer>();
@@ -1798,7 +1798,7 @@ public class SyncPeerPoolTests
             requestedNumbers ??= numbers;
             Assert.That(numbers, Is.EquivalentTo(requestedNumbers));
             await SyncDispatcherTests.DispatchOnce(request, new BodiesSyncDownloader(LimboLogs.Instance), pool,
-                AllocationContexts.Bodies, token, feed);
+                AllocationContexts.Bodies, token, handleResponse: (batch, source) => feed.HandleResponse(batch, source));
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(peer.HasNoProgress(AllocationContexts.Bodies), Is.EqualTo(attempt == 4));
@@ -1827,7 +1827,7 @@ public class SyncPeerPoolTests
             .Returns(Task.FromResult<OwnedBlockBodies>(new OwnedBlockBodies(retry.Infos.TakeWhile(info => info is not null)
                 .Select(info => source.FindBlock(info!.BlockNumber, BlockTreeLookupOptions.None)!.Body).ToArray())));
         await SyncDispatcherTests.DispatchOnce(retry, new BodiesSyncDownloader(LimboLogs.Instance), pool,
-            AllocationContexts.Bodies, token, feed);
+            AllocationContexts.Bodies, token, handleResponse: (batch, source) => feed.HandleResponse(batch, source));
         Assert.That(peer.HasNoProgress(AllocationContexts.Bodies), Is.False);
         foreach (ulong number in requestedNumbers!)
             Assert.That(target.FindBlock(number, BlockTreeLookupOptions.None)!.IsBodyMissing, Is.False);
@@ -2117,7 +2117,7 @@ public class SyncPeerPoolTests
 
     internal static async Task AssertTimeoutCohort<TReply, TBatch>(PeerInfo peer,
         Action<Func<Task<TReply>>> configure, Func<TBatch> prepare, ISyncDownloader<TBatch> downloader,
-        AllocationContexts context, CancellationToken token, ISyncFeed<TBatch?>? productionFeed = null) where TBatch : FastBlocksBatch
+        AllocationContexts context, CancellationToken token, Func<TBatch, PeerInfo?, SyncResponseHandlingResult>? handleResponse = null) where TBatch : FastBlocksBatch
     {
         ISyncPeerPool pool = CreateIssuedRequestPool(peer);
         TaskCompletionSource<TReply>[] replies = [NewReply(), NewReply(), NewReply()];
@@ -2141,7 +2141,7 @@ public class SyncPeerPoolTests
             for (int index = 0; index < requests.Length; index++)
             {
                 dispatches[index] = SyncDispatcherTests.DispatchOnce(requests[index], downloader, pool,
-                    context, token, productionFeed);
+                    context, token, handleResponse: handleResponse);
                 await Task.WhenAny(dispatches[index], sentSignals[index].Task).WaitAsync(token);
                 if (dispatches[index].IsCompleted) await dispatches[index];
                 Assert.That(sentSignals[index].Task.IsCompleted, Is.True, "each real request must be sent before completing the outstanding cohort");
@@ -2168,7 +2168,7 @@ public class SyncPeerPoolTests
         for (int later = 1; later <= 2; later++)
         {
             using TBatch request = prepare();
-            await SyncDispatcherTests.DispatchOnce(request, downloader, pool, context, token, productionFeed);
+            await SyncDispatcherTests.DispatchOnce(request, downloader, pool, context, token, handleResponse: handleResponse);
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(peer.HasNoProgress(context), Is.EqualTo(later == 2));

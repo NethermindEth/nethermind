@@ -13,6 +13,7 @@ using Nethermind.Blockchain;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core;
 using Nethermind.Core.Caching;
+using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Db;
 using Nethermind.Logging;
@@ -596,7 +597,7 @@ namespace Nethermind.Synchronization.FastSync
 
         private void PossiblySaveDependentNodes(StateSyncItem.NodeKey key)
         {
-            List<DependentItem> nodesToSave = [];
+            using ArrayPoolListRef<DependentItem> nodesToSave = new(0);
             lock (_dependencies)
             {
                 if (_dependencies.TryGetValue(key, out HashSet<DependentItem>? value))

@@ -136,7 +136,11 @@ public class SnapRangeApplyBenchmark
                 ranges.Add(factory =>
                 {
                     using IByteArrayList rangeProofs = new ByteArrayListAdapter(proof.ToPooledList());
-                    return SnapProviderHelper.AddAccountRange(factory, 0, stateRoot, start, ValueKeccak.MaxValue, entries, rangeProofs).result;
+                    (AddRangeResult result, _, ArrayPoolList<PathWithAccount>? storageRoots, ArrayPoolList<ValueHash256>? codeHashes, _) =
+                        SnapProviderHelper.AddAccountRange(factory, 0, stateRoot, start, ValueKeccak.MaxValue, entries, rangeProofs);
+                    storageRoots?.Dispose();
+                    codeHashes?.Dispose();
+                    return result;
                 });
             }
 

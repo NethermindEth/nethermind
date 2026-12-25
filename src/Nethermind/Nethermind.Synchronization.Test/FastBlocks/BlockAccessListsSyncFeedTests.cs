@@ -30,7 +30,6 @@ using Nethermind.Synchronization.ParallelSync;
 using Nethermind.Synchronization.Peers;
 using Nethermind.Synchronization.Peers.AllocationStrategies;
 using Nethermind.Synchronization.Reporting;
-using Nethermind.Synchronization.Test.ParallelSync;
 using NSubstitute;
 using NUnit.Framework;
 
@@ -87,7 +86,6 @@ public class BlockAccessListsSyncFeedTests
     [TearDown]
     public void TearDown()
     {
-        _feed.Dispose();
         _syncPeerPool.DisposeAsync();
         _metadataDb.Dispose();
     }
@@ -153,7 +151,7 @@ public class BlockAccessListsSyncFeedTests
     }
 
     [Test]
-    public async Task Treats_pivot_without_block_access_list_hash_as_temporarily_finished()
+    public void Treats_pivot_without_block_access_list_hash_as_temporarily_finished()
     {
         const ulong previousBarrier = 123;
         _metadataDb.Set(MetadataDbKeys.BlockAccessListsBarrierWhenStarted, previousBarrier.ToBigEndianByteArrayWithoutLeadingZeros());
@@ -169,14 +167,11 @@ public class BlockAccessListsSyncFeedTests
         ulong barrier = _metadataDb.Get(MetadataDbKeys.BlockAccessListsBarrierWhenStarted).ToULongFromBigEndianByteArrayWithoutLeadingZeros();
         Assert.That(barrier, Is.EqualTo(previousBarrier));
         _blockAccessListStore.DidNotReceive().Exists(Arg.Any<ulong>(), TestItem.KeccakB);
-        Assert.That(_feed.IsFinished, Is.True);
-        _feed.Activate();
-        _feed.SyncModeSelectorOnChanged(SyncMode.Full);
-#pragma warning disable NUnit2045 // The assertions sequence an asynchronous state transition or wait prerequisite with dependent state checks; preserve fail-fast ordering.
-        Assert.That(await _feed.PrepareRequest(), Is.Null);
-#pragma warning restore NUnit2045
-        Assert.That(_feed.CurrentState, Is.EqualTo(SyncFeedState.Dormant));
-        Assert.That(_syncPointers.LowestInsertedBlockAccessListBlockNumber, Is.Null);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_feed.IsFinished, Is.True);
+            Assert.That(_syncPointers.LowestInsertedBlockAccessListBlockNumber, Is.Null);
+        }
 
         BlockHeader balPivotHeader = Build.A.BlockHeader
             .WithBlockAccessListHash(TestItem.KeccakA)
@@ -185,25 +180,11 @@ public class BlockAccessListsSyncFeedTests
         _blockTree.FindHeader(TestItem.KeccakC, blockNumber: 3UL).Returns(balPivotHeader);
 
         Assert.That(_feed.IsFinished, Is.False);
-        _feed.SyncModeSelectorOnChanged(SyncMode.FastBlockAccessLists);
-        Assert.That(_feed.CurrentState, Is.EqualTo(SyncFeedState.Active));
-    }
-
-    [Test]
-    public async Task Finishes_when_the_sync_mode_ends_before_the_next_request()
-    {
-        SetUpThreeBlockFeed();
-        using BlockAccessListsSyncBatch batch = (await _feed.PrepareRequest())!;
-        batch.Response = BuildBlockAccessLists(batch.Infos.OfType<BlockInfo>().Select(static _ => EmptyBlockAccessList).ToArray());
-        _feed.HandleResponse(batch);
-
-        await _feed.AssertFinishesWhenModeEndsBeforeNextRequest(SyncMode.FastBlockAccessLists);
     }
 
     [Test]
     public async Task Treats_unscheduled_block_access_lists_as_permanently_finished()
     {
-        _feed.Dispose();
         _feed = CreateFeed(new TestSpecProvider(new ReleaseSpec()));
 
         BlockHeader balPivotHeader = Build.A.BlockHeader
@@ -213,19 +194,17 @@ public class BlockAccessListsSyncFeedTests
         _blockTree.FindHeader(TestItem.KeccakB, blockNumber: 2UL).Returns(balPivotHeader);
 
         _feed.InitializeFeed();
-        _feed.Activate();
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(_feed.IsFinished, Is.True);
             Assert.That(await _feed.PrepareRequest(), Is.Null);
-            Assert.That(_feed.CurrentState, Is.EqualTo(SyncFeedState.Finished));
             Assert.That(_syncPointers.LowestInsertedBlockAccessListBlockNumber, Is.Null);
         }
     }
 
     [Test]
-    public async Task Wakes_and_requests_block_access_lists_when_pivot_changes_to_bal_enabled_before_full_sync_runs()
+    public async Task Requests_block_access_lists_when_pivot_changes_to_bal_enabled_before_full_sync_runs()
     {
         (ulong BlockNumber, Hash256 BlockHash) syncPivot = (2UL, TestItem.KeccakB);
         BlockHeader preBalPivotHeader = Build.A.BlockHeader
@@ -233,7 +212,12 @@ public class BlockAccessListsSyncFeedTests
             .TestObject;
         _blockTree.SyncPivot.Returns(_ => syncPivot);
         _blockTree.FindHeader(TestItem.KeccakB, blockNumber: 2UL).Returns(preBalPivotHeader);
+        _feed = CreateFeed(SpecProviderWithBlockAccessLists());
         _feed.InitializeFeed();
+        using (CancellationTokenSource waiting = new(TimeSpan.FromMilliseconds(100)))
+        {
+            Assert.That(async () => await _feed.PrepareRequest(waiting.Token), Throws.InstanceOf<OperationCanceledException>());
+        }
 
         TestSyncConfig syncConfig = new()
         {
@@ -250,15 +234,10 @@ public class BlockAccessListsSyncFeedTests
             new TotalDifficultyBetterPeerStrategy(LimboLogs.Instance),
             LimboLogs.Instance);
         await selector.StopAsync();
-        selector.Changed += (_, args) => _feed.SyncModeSelectorOnChanged(args.Current);
 
         selector.Update();
 
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(selector.Current, Is.EqualTo(SyncMode.Full));
-            Assert.That(_feed.CurrentState, Is.EqualTo(SyncFeedState.Dormant));
-        }
+        Assert.That(selector.Current, Is.EqualTo(SyncMode.Full));
 
         BlockInfo block3Info = new(TestItem.KeccakC, 3) { BlockNumber = 3 };
         BlockInfo block2Info = new(TestItem.KeccakB, 2) { BlockNumber = 2 };
@@ -284,11 +263,7 @@ public class BlockAccessListsSyncFeedTests
 
         selector.Update();
 
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(selector.Current, Is.EqualTo(SyncMode.Full | SyncMode.FastBlockAccessLists));
-            Assert.That(_feed.CurrentState, Is.EqualTo(SyncFeedState.Active));
-        }
+        Assert.That(selector.Current, Is.EqualTo(SyncMode.Full | SyncMode.FastBlockAccessLists));
 
         using BlockAccessListsSyncBatch batch = (await _feed.PrepareRequest())!;
         Assert.That(batch, Is.Not.Null);
@@ -337,16 +312,14 @@ public class BlockAccessListsSyncFeedTests
         _syncPeerPool
             .EstimateRequestLimit(Arg.Any<RequestType>(), Arg.Any<IPeerAllocationStrategy>(), Arg.Any<AllocationContexts>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult<int?>(3));
-        _feed.Dispose();
         _feed = CreateFeed(specProvider, syncReport: syncReport);
         _feed.InitializeFeed();
-        _feed.Activate();
         lookups.Clear();
 
         List<BlockAccessListsSyncBatch> inFlight = [];
         for (int i = 0; i < 10; i++)
         {
-            if (await _feed.PrepareRequest() is { } batch) inFlight.Add(batch);
+            if (await _feed.PrepareRequestOrNull() is { } batch) inFlight.Add(batch);
         }
 
         ulong[] requested = inFlight.SelectMany(static b => b.Infos).OfType<BlockInfo>().Select(static b => b.BlockNumber).ToArray();
@@ -368,13 +341,18 @@ public class BlockAccessListsSyncFeedTests
         {
             Assert.That(firstFinishedRequest, Is.Null);
             Assert.That(secondFinishedRequest, Is.Null);
-            Assert.That(_feed.CurrentState, Is.EqualTo(SyncFeedState.Finished));
+            Assert.That(_feed.IsFinished, Is.True);
             Assert.That(progress.TargetValue, Is.EqualTo(pivot - activation + 1));
             Assert.That(progress.CurrentValue, Is.EqualTo(progress.TargetValue));
         }
 
-        using BlockAccessListsSyncFeed restarted = CreateFeed(specProvider);
-        Assert.That(restarted.IsFinished, Is.True);
+        BlockAccessListsSyncFeed restarted = CreateFeed(specProvider);
+        restarted.InitializeFeed();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(restarted.IsFinished, Is.True);
+            Assert.That(await restarted.PrepareRequest(), Is.Null);
+        }
     }
 
     [Test]
@@ -388,16 +366,14 @@ public class BlockAccessListsSyncFeedTests
             .EstimateRequestLimit(Arg.Any<RequestType>(), Arg.Any<IPeerAllocationStrategy>(), Arg.Any<AllocationContexts>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult<int?>(3));
         if (cutoffKnownAtStart) SetCutoff();
-        _feed.Dispose();
         _feed = CreateFeed(specProvider);
         _feed.InitializeFeed();
-        _feed.Activate();
         SetCutoff();
 
         List<ulong> requested = [];
         for (int i = 0; i < 10; i++)
         {
-            using BlockAccessListsSyncBatch? batch = await _feed.PrepareRequest();
+            using BlockAccessListsSyncBatch? batch = await _feed.PrepareRequestOrNull();
             if (batch is not null) requested.AddRange(batch.Infos.OfType<BlockInfo>().Select(static b => b.BlockNumber));
         }
 
@@ -571,10 +547,8 @@ public class BlockAccessListsSyncFeedTests
             .Returns(Task.FromResult<int?>(3));
         _blockTree.Head.Returns(Build.A.Block.WithNumber(100).TestObject);
         _historyPruner.GetRetentionBlocks(Arg.Any<ulong>()).Returns(insideServingWindow ? 100UL : 10UL);
-        _feed.Dispose();
         _feed = CreateFeed(specProvider);
         _feed.InitializeFeed();
-        _feed.Activate();
 
         for (int i = 0; i < BlockAccessListsSyncFeed.MaxUnavailableResponses; i++)
         {
@@ -605,10 +579,8 @@ public class BlockAccessListsSyncFeedTests
             .Returns(Task.FromResult<int?>(1));
         _blockTree.Head.Returns(Build.A.Block.WithNumber(100).TestObject);
         _historyPruner.GetRetentionBlocks(Arg.Any<ulong>()).Returns(10UL);
-        _feed.Dispose();
         _feed = CreateFeed(specProvider);
         _feed.InitializeFeed();
-        _feed.Activate();
 
         _historyPruner.BalCutoffBlockNumber.Returns(3UL);
         using (BlockAccessListsSyncBatch first = (await _feed.PrepareRequest())!)
@@ -671,10 +643,8 @@ public class BlockAccessListsSyncFeedTests
             .EstimateRequestLimit(Arg.Any<RequestType>(), Arg.Any<IPeerAllocationStrategy>(), Arg.Any<AllocationContexts>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult<int?>(3));
         _blockTree.Head.Returns(Build.A.Block.WithNumber(100).TestObject);
-        _feed.Dispose();
         _feed = CreateFeed(specProvider);
         _feed.InitializeFeed();
-        _feed.Activate();
 
         await ReportUnavailable();
         int trackedBeforeCutoff = _feed.UnavailableHeightsCount;
@@ -716,7 +686,7 @@ public class BlockAccessListsSyncFeedTests
         ILogManager logManager = Substitute.For<ILogManager>();
         logManager.GetClassLogger<BlockAccessListsSyncFeed>().Returns(classLogger);
 
-        using BlockAccessListsSyncFeed feed = CreateFeed(specProvider, logManager);
+        BlockAccessListsSyncFeed feed = CreateFeed(specProvider, logManager);
         logger.DidNotReceive().Info(Arg.Is<string>(static m => m.Contains("cannot find the EIP-7928 activation")));
         feed.InitializeFeed();
         feed.InitializeFeed();
@@ -737,10 +707,8 @@ public class BlockAccessListsSyncFeedTests
         _syncPeerPool
             .EstimateRequestLimit(Arg.Any<RequestType>(), Arg.Any<IPeerAllocationStrategy>(), Arg.Any<AllocationContexts>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult<int?>(3));
-        _feed.Dispose();
         _feed = CreateFeed(specProvider);
         _feed.InitializeFeed();
-        _feed.Activate();
     }
 
     private ISpecProvider SetUpChainWithActivation(ulong pivot, ulong activation, bool timestampActivation, bool headersAvailable, ConcurrentBag<ulong> lookups, byte[]? blockAccessList = null)

@@ -222,4 +222,5 @@ public class ChainParameters
     /// <summary>The EIP-8483 builder registration predeploy the end-of-block system call targets; the loaders default it to <see cref="Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress"/>.</summary>
     public Address? Eip8483BuilderContractAddress { get; set; }
     public ulong? Eip7851TransitionTimestamp { get; set; }
+    public ulong? Eip8565TransitionTimestamp { get; set; }
 }

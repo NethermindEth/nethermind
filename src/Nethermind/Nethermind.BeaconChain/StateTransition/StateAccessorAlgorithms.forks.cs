@@ -8,6 +8,7 @@ using System.Collections.Generic;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition.Shuffling;
 using Nethermind.BeaconChain.Types;
+using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Serialization.Ssz.Merkleization;
 #if GLOAS
@@ -164,7 +165,7 @@ public static partial class BeaconStateAccessors
         BitArray committeeBits = attestation.CommitteeBits!;
         BitArray aggregationBits = attestation.AggregationBits!;
 
-        List<ulong> attestingIndices = [];
+        using ArrayPoolListRef<ulong> attestingIndices = new(aggregationBits.Length);
         int committeeOffset = 0;
         for (int committeeIndex = 0; committeeIndex < committeeBits.Length; committeeIndex++)
         {
@@ -192,7 +193,7 @@ public static partial class BeaconStateAccessors
         if (committeeOffset != aggregationBits.Length)
             throw new BeaconStateException($"Aggregation bits length {aggregationBits.Length} does not match participant count {committeeOffset}");
 
-        attestingIndices.Sort();
+        attestingIndices.AsSpan().Sort();
         return attestingIndices.ToArray();
     }
 

@@ -6,6 +6,7 @@ using Nethermind.Blockchain;
 using Nethermind.Consensus;
 using Nethermind.Core;
 using Nethermind.Core.Caching;
+using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Crypto;
@@ -233,7 +234,8 @@ internal class VotesManager : IVotesManager, IDisposable
             ulong round = header.ExtraConsensusData?.BlockRound ?? 0;
             if (round < _ctx.CurrentRound)
                 return;
-            foreach (IReadOnlyCollection<Vote> group in _votePool.GetGroupsByRound(round))
+            using ArrayPoolList<IReadOnlyCollection<Vote>> groups = _votePool.GetGroupsByRound(round);
+            foreach (IReadOnlyCollection<Vote> group in groups)
             {
                 if (group.First().ProposedBlockInfo.Hash == header.Hash)
                 {

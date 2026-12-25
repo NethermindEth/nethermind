@@ -258,6 +258,7 @@ public class ChainSpecLoader(IJsonSerializer serializer, ILogManager logManager)
             Eip8483ValidatorContractAddress = parameters.Eip8483ValidatorContractAddress ?? Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress,
             Eip8483BuilderContractAddress = parameters.Eip8483BuilderContractAddress ?? Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress,
             Eip7851TransitionTimestamp = parameters.Eip7851TransitionTimestamp,
+            Eip8565TransitionTimestamp = parameters.Eip8565TransitionTimestamp,
         };
 
         chainSpec.Parameters.ExpandAll(parameters);

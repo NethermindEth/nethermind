@@ -12,15 +12,13 @@ public interface IHeadersSyncRunner
     Task Run(CancellationToken token);
 }
 
-/// <summary>Downloads the headers from the sync pivot down to genesis once the sync enters <see cref="SyncMode.FastHeaders"/>.</summary>
+/// <summary>Downloads the headers from the sync pivot down to genesis.</summary>
 public class HeadersSyncRunner(
     HeadersSyncFeed feed,
-    SimpleDispatcher<HeadersSyncBatch> dispatcher,
-    ISyncModeSelector syncModeSelector) : IHeadersSyncRunner
+    SimpleDispatcher<HeadersSyncBatch> dispatcher) : IHeadersSyncRunner
 {
     public async Task Run(CancellationToken token)
     {
-        await syncModeSelector.WaitUntilMode(static mode => (mode & SyncMode.FastHeaders & ~SyncMode.FastBlocks) != SyncMode.None, token);
         feed.InitializeFeed();
         try
         {
