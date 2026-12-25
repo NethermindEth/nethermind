@@ -12,6 +12,7 @@ using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Consensus.Scheduler;
+using Nethermind.Core.Collections;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Timers;
@@ -3695,7 +3696,7 @@ public sealed class SparseBlobPoolPeerRegistry : ISparseBlobPoolPeerRegistry, ID
 
     private bool TryEvictOldest(PublicKey peerId, long byteLength, bool earlyCells, TrackedSparseBlobTx incoming)
     {
-        List<(PublicKey PeerId, long Bytes, long Sequence)> owners = [];
+        using ArrayPoolListRef<(PublicKey PeerId, long Bytes, long Sequence)> owners = new(0);
         lock (_accountingLock)
         {
             long requiredOwnerBytes = byteLength
@@ -3711,7 +3712,7 @@ public sealed class SparseBlobPoolPeerRegistry : ISparseBlobPoolPeerRegistry, ID
         }
 
         owners.Sort(static (x, y) => x.Bytes != y.Bytes ? y.Bytes.CompareTo(x.Bytes) : y.Sequence.CompareTo(x.Sequence));
-        List<TrackedSparseBlobTx> candidates = [];
+        using ArrayPoolListRef<TrackedSparseBlobTx> candidates = new(0);
         for (int ownerIndex = 0; ownerIndex < owners.Count; ownerIndex++)
         {
             PublicKey ownerId = owners[ownerIndex].PeerId;

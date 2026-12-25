@@ -9,6 +9,7 @@ using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Test.P2P;
 using Nethermind.BeaconChain.Types;
+using Nethermind.Core.Collections;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
@@ -366,7 +367,7 @@ public class BeaconChainStoreBlockSummaryTests
         store.AdvancePrunedThroughSlot(prunedThrough);
         db.Index.ResetRecording();
 
-        List<(Hash256 Root, ulong Slot)> seeded = new BeaconChainStore(db, Sepolia).StoredBlocksForPruning(prunedThrough);
+        using ArrayPoolList<(Hash256 Root, ulong Slot)> seeded = new BeaconChainStore(db, Sepolia).StoredBlocksForPruning(prunedThrough);
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(seeded, Is.EquivalentTo(expected));

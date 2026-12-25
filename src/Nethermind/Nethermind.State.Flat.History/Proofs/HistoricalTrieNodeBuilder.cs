@@ -7,6 +7,7 @@ using Nethermind.Core.Threading;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.State.Flat.History.Walk;
 using Nethermind.Trie;
+using Nethermind.Core.Collections;
 
 namespace Nethermind.State.Flat.History.Proofs;
 
@@ -380,7 +381,10 @@ internal sealed class HistoricalTrieNodeBuilder
 
     private byte[]? RebuildRlp(in TreePath path, bool parallelChildren)
     {
-        List<TrieLeaf> leaves = parallelChildren && path.Length == 0 ? EnumerateLeavesByChild(path) : EnumerateLeaves(path);
+        using ArrayPoolList<TrieLeaf> leaves = new(0);
+        if (parallelChildren && path.Length == 0) EnumerateLeavesByChild(path, leaves);
+        else _scope.EnumerateLeaves(path, _block, _budget, leaves);
+
         TrieNode? node = SparseTrieBuilder.Build(leaves, path);
         if (node is null) return null;
 
@@ -388,23 +392,20 @@ internal sealed class HistoricalTrieNodeBuilder
         return node.FullRlp.ToArray();
     }
 
-    private List<TrieLeaf> EnumerateLeaves(in TreePath path)
+    private void EnumerateLeavesByChild(in TreePath path, ArrayPoolList<TrieLeaf> leaves)
     {
-        List<TrieLeaf> leaves = [];
-        _scope.EnumerateLeaves(path, _block, _budget, leaves);
-        return leaves;
-    }
-
-    private List<TrieLeaf> EnumerateLeavesByChild(in TreePath path)
-    {
-        List<TrieLeaf>[] parts = new List<TrieLeaf>[BranchRlp.ChildCount];
-        TreePath parent = path;
-        RunFanOut(index => parts[index] = EnumerateLeaves(parent.Append(index)));
-        int total = 0;
-        foreach (List<TrieLeaf> part in parts) total += part.Count;
-        List<TrieLeaf> leaves = [with(total)];
-        foreach (List<TrieLeaf> part in parts) leaves.AddRange(part);
-        return leaves;
+        ArrayPoolList<TrieLeaf>[] parts = new ArrayPoolList<TrieLeaf>[BranchRlp.ChildCount];
+        for (int index = 0; index < parts.Length; index++) parts[index] = new(0);
+        try
+        {
+            TreePath parent = path;
+            RunFanOut(index => _scope.EnumerateLeaves(parent.Append(index), _block, _budget, parts[index]));
+            foreach (ArrayPoolList<TrieLeaf> part in parts) leaves.AddRange(part.AsSpan());
+        }
+        finally
+        {
+            foreach (ArrayPoolList<TrieLeaf> part in parts) part.Dispose();
+        }
     }
 
     // The views already hold each child's keccak, so the cache can serve the children a later proof descends into.

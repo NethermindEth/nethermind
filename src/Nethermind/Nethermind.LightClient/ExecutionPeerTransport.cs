@@ -650,8 +650,11 @@ internal sealed class ExecutionPeerTransport : IExecutionStateSource, IAsyncDisp
         if (response.PathAndAccounts.Count != 0)
         {
             PatriciaSnapTrieFactory factory = new(nodes, NullDb.Instance, logs);
-            if (SnapProviderHelper.AddAccountRange(factory, 0, stateRoot, path, path.IncrementPath(),
-                    response.PathAndAccounts, response.Proofs).result != AddRangeResult.OK)
+            (AddRangeResult result, _, ArrayPoolList<PathWithAccount>? storageRoots, ArrayPoolList<ValueHash256>? codeHashes, _) =
+                SnapProviderHelper.AddAccountRange(factory, 0, stateRoot, path, path.IncrementPath(), response.PathAndAccounts, response.Proofs);
+            storageRoots?.Dispose();
+            codeHashes?.Dispose();
+            if (result != AddRangeResult.OK)
                 throw new InvalidDataException("Could not reconstruct the verified account path.");
         }
         byte[][] witness = CollectProof(db, nodes, stateRoot, path, response.Proofs);
