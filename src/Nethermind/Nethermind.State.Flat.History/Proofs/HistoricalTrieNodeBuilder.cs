@@ -381,9 +381,9 @@ internal sealed class HistoricalTrieNodeBuilder
 
     private byte[]? RebuildRlp(in TreePath path, bool parallelChildren)
     {
-        using ArrayPoolList<TrieLeaf> leaves = new(0);
-        if (parallelChildren && path.Length == 0) EnumerateLeavesByChild(path, leaves);
-        else _scope.EnumerateLeaves(path, _block, _budget, leaves);
+        bool enumerateByChild = parallelChildren && path.Length == 0;
+        using ArrayPoolList<TrieLeaf> leaves = enumerateByChild ? EnumerateLeavesByChild(path) : new(0);
+        if (!enumerateByChild) _scope.EnumerateLeaves(path, _block, _budget, leaves);
 
         TrieNode? node = SparseTrieBuilder.Build(leaves, path);
         if (node is null) return null;
@@ -392,7 +392,7 @@ internal sealed class HistoricalTrieNodeBuilder
         return node.FullRlp.ToArray();
     }
 
-    private void EnumerateLeavesByChild(in TreePath path, ArrayPoolList<TrieLeaf> leaves)
+    private ArrayPoolList<TrieLeaf> EnumerateLeavesByChild(in TreePath path)
     {
         ArrayPoolList<TrieLeaf>[] parts = new ArrayPoolList<TrieLeaf>[BranchRlp.ChildCount];
         for (int index = 0; index < parts.Length; index++) parts[index] = new(0);
@@ -400,7 +400,11 @@ internal sealed class HistoricalTrieNodeBuilder
         {
             TreePath parent = path;
             RunFanOut(index => _scope.EnumerateLeaves(parent.Append(index), _block, _budget, parts[index]));
+            int total = 0;
+            foreach (ArrayPoolList<TrieLeaf> part in parts) total += part.Count;
+            ArrayPoolList<TrieLeaf> leaves = [with(total)];
             foreach (ArrayPoolList<TrieLeaf> part in parts) leaves.AddRange(part.AsSpan());
+            return leaves;
         }
         finally
         {
