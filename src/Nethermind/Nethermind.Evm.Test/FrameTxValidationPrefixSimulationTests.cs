@@ -1669,6 +1669,7 @@ public class FrameTxValidationPrefixSimulationTests
         Unrecoverable,
         RecoversTheSender,
         AfterThePrefix,
+        VouchInputOfAThirdParty,
     }
 
     // A failed recovery reads no account, the sender's code is tracked already, and the frames after the payer is set
@@ -1676,6 +1677,7 @@ public class FrameTxValidationPrefixSimulationTests
     [TestCase(EcRecoverCall.Unrecoverable)]
     [TestCase(EcRecoverCall.RecoversTheSender)]
     [TestCase(EcRecoverCall.AfterThePrefix)]
+    [TestCase(EcRecoverCall.VouchInputOfAThirdParty)]
     public void Simulate_EcRecoverOfNoThirdPartySignerInThePrefix_RecordsNoDependency(EcRecoverCall call)
     {
         UseSpec(new OverridableReleaseSpec(Eip8141Prototype.Instance) { IsEip8151Enabled = true, IsEip8298Enabled = true });
@@ -1689,6 +1691,12 @@ public class FrameTxValidationPrefixSimulationTests
             case EcRecoverCall.RecoversTheSender:
                 Assert.That(TestItem.PrivateKeyA.Address, Is.EqualTo(Sender));
                 DeployContract(Sender, [.. EcRecoverCode(Eip8151Tests.CreateInput(TestItem.PrivateKeyA)), .. approve], 1.Ether);
+                break;
+            case EcRecoverCall.VouchInputOfAThirdParty:
+                byte[] vouchInput = new byte[Eip8151Constants.InputLength];
+                vouchInput[63] = 27;
+                TestItem.AddressC.Bytes.CopyTo(vouchInput.AsSpan(vouchInput.Length - Address.Size));
+                DeployContract(Sender, [.. EcRecoverCode(vouchInput), .. approve], 1.Ether);
                 break;
             case EcRecoverCall.AfterThePrefix:
                 DeployContract(TestItem.AddressC, [.. EcRecoverCode(Eip8151Tests.CreateInput(OwnerKey)), (byte)Instruction.STOP]);

@@ -22,6 +22,7 @@ using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Modules;
 using Nethermind.Crypto;
+using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Evm.GasPolicy;
 using Nethermind.Evm.Precompiles;
 using Nethermind.Evm.State;
@@ -194,6 +195,34 @@ public class Eip8151Tests : VirtualMachineTestsBase
             Assert.That(PrecompileCost(call, callOpcode), Is.EqualTo((ulong)gasLimit), "gas");
             if (readBalanceAfter) Assert.That(BalanceCost(Read(1)), Is.EqualTo(ColdAccountAccess), "the account stays cold");
             else Assert.That(_tracedState.GetGeneratingBlockAccessList()!.GetAccountChanges(Signer), Is.Null, "EIP-7928 entry");
+        }
+    }
+
+    [Test]
+    public void Vouch_input_is_answered_for_a_contract_account_without_a_key_only_while_it_vouches([Values] bool vouched)
+    {
+        Address account = new("0xabababababababababababababababababababab");
+        byte[] hash = ValidInput[..32];
+        TestState.CreateAccount(account, UInt256.Zero);
+        TestState.InsertCode(account, ContractCode, _spec);
+        byte[] code = Prepare.EvmCode.StoreDataInMemory(0, VouchInput(hash, account))
+            .CALL(PrecompileGasLimit, ECRecoverPrecompile.Address, 0, 0, Eip8151Constants.InputLength, Eip8151Constants.InputLength, 32)
+            .Op(Instruction.POP).RETURN(Eip8151Constants.InputLength, 32).Done;
+        using ExecutionEnvironment env = ExecutionEnvironment.Rent(new CodeInfo(code), Helper, Signer, Helper, 0, UInt256.Zero, ReadOnlyMemory<byte>.Empty);
+        using StackAccessTracker accessTracker = new();
+        if (vouched) accessTracker.Vouch(account, new UInt256(hash, isBigEndian: true), true);
+        Snapshot snapshot = TestState.TakeSnapshot();
+        using VmState<EthereumGasPolicy> vmState = VmState<EthereumGasPolicy>.RentTopLevel(
+            EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, env, in accessTracker, in snapshot);
+        Machine.SetBlockExecutionContext(new BlockExecutionContext(Build.A.Block.TestObject.Header, _spec));
+        Machine.SetTxExecutionContext(new TxExecutionContext(Signer, CodeInfoRepository, null, UInt256.Zero));
+
+        TransactionSubstate substate = Machine.ExecuteTransaction<OffFlag>(vmState, TestState, NullTxTracer.Instance);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(substate.IsError, Is.False);
+            Assert.That(substate.Output.ToArray(), Is.EqualTo(vouched ? AsWord(account).ToBigEndian() : new byte[32]));
         }
     }
 
