@@ -59,67 +59,30 @@ public static partial class EvmInstructions
         return Math2ParamCore<TOpMath, TTracingInst, OnFlag>(ref stack);
     }
 
-    /// <summary>Executes MUL and consumes eligible ADD, POP, PUSH32 and DUP2 through DUP16 followed by MUL.</summary>
+    /// <summary>Executes MUL and adds the product directly to the accumulator of a following ADD.</summary>
     /// <remarks>
-    /// Dispatch must charge MUL and check for two operands first. Each additional instruction advances
-    /// <paramref name="pc"/> and increments <paramref name="opCodeCount"/>. The two-byte lookahead after
-    /// a truncated PUSH32 requires the 34 bytes of CodeInfo.ExecutionPadding.
+    /// Dispatch must charge MUL, check for two operands and confirm that ADD follows. If ADD has no
+    /// accumulator or not enough gas, the product is stored and ordinary dispatch executes ADD.
     /// </remarks>
     [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static void MultiplyAndContinue(ref EvmStack stack, ref ulong gas, ref nint pc, ref nint opCodeCount)
+    internal static void MultiplyAndAdd(ref EvmStack stack, ref ulong gas, ref nint pc, ref nint opCodeCount)
     {
         ref byte slot = ref stack.Pop1Peek32BytesUnchecked();
         ref UInt256 factor = ref As<byte, UInt256>(ref slot);
         ref UInt256 source = ref Add(ref factor, 1);
-        while (true)
+        UInt256.Multiply(in source, in factor, out UInt256 product);
+        if (stack.Head >= 2 && gas >= GasCost<OpAdd>())
         {
-            byte consumer = Add(ref stack.Code, pc);
-            if (consumer == (byte)Instruction.POP && gas >= BaseGasCost.GasCost)
-            {
-                stack.Head--;
-                gas -= BaseGasCost.GasCost;
-                pc++;
-                opCodeCount++;
-            }
-            else
-            {
-                UInt256.Multiply(in source, in factor, out UInt256 product);
-                if (consumer == (byte)Instruction.ADD && stack.Head >= 2 && gas >= GasCost<OpAdd>())
-                {
-                    ref UInt256 accumulator = ref As<byte, UInt256>(ref stack.Pop1Peek32BytesUnchecked());
-                    UInt256.Add(in accumulator, in product, out accumulator);
-                    gas -= GasCost<OpAdd>();
-                    pc++;
-                    opCodeCount++;
-                }
-                else
-                {
-                    EvmStack.WriteUInt256ToSlot(ref slot, in product);
-                }
-            }
-
-            // MUL freed a slot. A subsequent DUP still needs a second free slot.
-            if (Add(ref stack.Code, pc) != (byte)Instruction.PUSH32 || gas < VeryLowGasCost.GasCost) return;
-
-            _ = Op32.Push<OffFlag, OffFlag, OffFlag>(ref stack, pc + 1);
-            gas -= VeryLowGasCost.GasCost;
-            pc += 1 + Op32.Count;
+            ref UInt256 accumulator = ref As<byte, UInt256>(ref stack.Pop1Peek32BytesUnchecked());
+            UInt256.Add(in accumulator, in product, out accumulator);
+            gas -= GasCost<OpAdd>();
+            pc++;
             opCodeCount++;
-
-            // ExecutionPadding leaves two readable bytes even after a truncated PUSH32.
-            const int dup1Mul = (byte)Instruction.DUP1 | (byte)Instruction.MUL << 8;
-            int offset = ReadUnaligned<ushort>(ref Add(ref stack.Code, pc)) - dup1Mul;
-            ulong dupMulCost = VeryLowGasCost.GasCost + GasCost<OpMul>();
-            if (offset is < 1 or > 15 || stack.Head <= offset || stack.Head >= EvmStack.MaxStackSize - 1 || gas < dupMulCost)
-                return;
-
-            slot = ref stack.PeekBytesByRefUnchecked();
-            factor = ref As<byte, UInt256>(ref slot);
-            source = ref Subtract(ref factor, offset);
-            gas -= dupMulCost;
-            pc += 2;
-            opCodeCount += 2;
+        }
+        else
+        {
+            EvmStack.WriteUInt256ToSlot(ref slot, in product);
         }
 
         static ulong GasCost<TOp>() where TOp : struct, IGasCost => TOp.GasCost;

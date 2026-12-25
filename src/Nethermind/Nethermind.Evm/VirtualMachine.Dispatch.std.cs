@@ -539,10 +539,10 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                         LoadFixedGas(out localGas, gas - TOpcode.FixedGasCost);
 
                     if (typeof(TOpcode) == typeof(Math2Opcode<EvmInstructions.OpMul, OffFlag>) &&
-                        (Instruction)Unsafe.Add(ref stack.Code, pc) is Instruction.ADD or Instruction.POP or Instruction.PUSH32)
+                        (Instruction)Unsafe.Add(ref stack.Code, pc) == Instruction.ADD)
                     {
                         gas = GetExecutionGas(ref localGas);
-                        EvmInstructions.MultiplyAndContinue(ref stack, ref gas, ref pc, ref opCodeCount);
+                        EvmInstructions.MultiplyAndAdd(ref stack, ref gas, ref pc, ref opCodeCount);
                     }
                     else
                     {
