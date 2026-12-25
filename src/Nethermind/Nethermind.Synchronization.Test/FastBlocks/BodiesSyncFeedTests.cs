@@ -639,6 +639,51 @@ public class BodiesSyncFeedTests
     }
 
     [Test]
+    public async Task Finishes_when_the_sync_mode_ends_before_the_next_request()
+    {
+        InsertAllBodies();
+
+        await _feed.AssertFinishesWhenModeEndsBeforeNextRequest(SyncMode.FastBodies);
+    }
+
+    [Test]
+    public async Task Finishes_when_the_sync_mode_ends_while_the_last_request_is_prepared([Values] bool firstWakeFails)
+    {
+        InsertAllBodies();
+
+        TaskCompletionSource<int?> requestLimit = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        _syncPeerPool
+            .EstimateRequestLimit(Arg.Any<RequestType>(), Arg.Any<IPeerAllocationStrategy>(), Arg.Any<AllocationContexts>(), Arg.Any<CancellationToken>())
+            .Returns(requestLimit.Task);
+
+        _feed.SyncModeSelectorOnChanged(SyncMode.FastBodies);
+        Task<BodiesSyncBatch?> lastRequest = _feed.PrepareRequest();
+        _feed.SyncModeSelectorOnChanged(SyncMode.Disconnected);
+        requestLimit.SetResult(null);
+        Assert.That(await lastRequest, Is.Null);
+
+        if (firstWakeFails)
+        {
+            _historyPruner.CutoffBlockNumber.Returns(static _ => throw new IOException(), static _ => null);
+            Assert.That(() => _feed.SyncModeSelectorOnChanged(SyncMode.WaitingForBlock), Throws.TypeOf<IOException>());
+        }
+
+        _feed.SyncModeSelectorOnChanged(SyncMode.WaitingForBlock);
+        Assert.That(_feed.CurrentState, Is.EqualTo(SyncFeedState.Active));
+
+        await _feed.PrepareRequest();
+        Assert.That(_feed.CurrentState, Is.EqualTo(SyncFeedState.Finished));
+    }
+
+    private void InsertAllBodies()
+    {
+        for (ulong i = 1; i <= _pivotBlock.Number; i++)
+        {
+            _syncingToBlockTree.Insert(_syncingFromBlockTree.FindBlock(i, BlockTreeLookupOptions.None)!);
+        }
+    }
+
+    [Test]
     public void Completion_marker_clears_when_the_barrier_drops_after_a_finished_download()
     {
         _historyPruner.CutoffBlockNumber.Returns((ulong?)60);

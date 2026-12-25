@@ -428,6 +428,17 @@ public class ReceiptsSyncFeedTests
     }
 
     [Test]
+    public async Task Finishes_when_the_sync_mode_ends_before_the_next_request()
+    {
+        LoadScenario(_1024BodiesWithOneTxEach);
+        _receiptStorage.HasBlock(Arg.Any<ulong>(), Arg.Any<Hash256>()).Returns(true);
+        _syncPointers = new MemorySyncPointers();
+        _feed = CreateFeed();
+
+        await _feed.AssertFinishesWhenModeEndsBeforeNextRequest(SyncMode.FastReceipts);
+    }
+
+    [Test]
     public async Task Progress_reaches_exactly_the_total_when_finished([Values(1UL, 512UL)] ulong barrier)
     {
         _syncConfig.AncientBodiesBarrier = barrier;

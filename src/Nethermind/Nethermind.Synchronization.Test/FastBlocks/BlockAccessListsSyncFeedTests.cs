@@ -30,6 +30,7 @@ using Nethermind.Synchronization.ParallelSync;
 using Nethermind.Synchronization.Peers;
 using Nethermind.Synchronization.Peers.AllocationStrategies;
 using Nethermind.Synchronization.Reporting;
+using Nethermind.Synchronization.Test.ParallelSync;
 using NSubstitute;
 using NUnit.Framework;
 
@@ -170,6 +171,7 @@ public class BlockAccessListsSyncFeedTests
         _blockAccessListStore.DidNotReceive().Exists(Arg.Any<ulong>(), TestItem.KeccakB);
         Assert.That(_feed.IsFinished, Is.True);
         _feed.Activate();
+        _feed.SyncModeSelectorOnChanged(SyncMode.Full);
 #pragma warning disable NUnit2045 // The assertions sequence an asynchronous state transition or wait prerequisite with dependent state checks; preserve fail-fast ordering.
         Assert.That(await _feed.PrepareRequest(), Is.Null);
 #pragma warning restore NUnit2045
@@ -185,6 +187,17 @@ public class BlockAccessListsSyncFeedTests
         Assert.That(_feed.IsFinished, Is.False);
         _feed.SyncModeSelectorOnChanged(SyncMode.FastBlockAccessLists);
         Assert.That(_feed.CurrentState, Is.EqualTo(SyncFeedState.Active));
+    }
+
+    [Test]
+    public async Task Finishes_when_the_sync_mode_ends_before_the_next_request()
+    {
+        SetUpThreeBlockFeed();
+        using BlockAccessListsSyncBatch batch = (await _feed.PrepareRequest())!;
+        batch.Response = BuildBlockAccessLists(batch.Infos.OfType<BlockInfo>().Select(static _ => EmptyBlockAccessList).ToArray());
+        _feed.HandleResponse(batch);
+
+        await _feed.AssertFinishesWhenModeEndsBeforeNextRequest(SyncMode.FastBlockAccessLists);
     }
 
     [Test]
