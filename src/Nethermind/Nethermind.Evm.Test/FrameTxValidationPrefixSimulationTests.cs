@@ -375,6 +375,25 @@ public class FrameTxValidationPrefixSimulationTests
         }
     }
 
+    [TestCase(1, "value-carrying CALL in validation prefix", TestName = "Simulate_PrefixCallCodesAnExistingContractWithValue_RecordsViolation")]
+    [TestCase(0, null, TestName = "Simulate_PrefixCallCodesAnExistingContractWithoutValue_ResolvesTheSender")]
+    public void Simulate_PrefixCallCodesAnExistingContract_IsRefusedOnlyWhenItCarriesValue(int value, string? reason)
+    {
+        DeployContract(TestItem.AddressC, Prepare.EvmCode.Op(Instruction.STOP).Done);
+        byte[] code = Prepare.EvmCode
+            .CallCode(TestItem.AddressC, 50_000, (UInt256)value)
+            .PushData((byte)FrameFlags.ApproveExecutionAndPayment).PushData(0).PushData(0).Op(Instruction.APPROVE).Done;
+        DeployContract(Sender, code, 2.Ether);
+
+        (_, FrameTxValidationTracer tracer) = SimulateAllowingAbort(FrameTx(nonce: 0, SelfVerifyFrame()));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.ViolationReason, Is.EqualTo(reason));
+            Assert.That(tracer.Payer, Is.EqualTo(reason is null ? Sender : null));
+        }
+    }
+
     [Test]
     // A precompile carries no code, so classifying targets on code alone would refuse the one class whose
     // behaviour no account state can move.
@@ -1696,6 +1715,28 @@ public class FrameTxValidationPrefixSimulationTests
             Assert.That(tracer.ViolationReason, Is.Null);
             Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
             Assert.That(tracer.Payer, Is.EqualTo(deployed));
+        }
+    }
+
+    [TestCase(0x0A, "FRAMEPARAM_EXECUTION_GAS_USED in the initcode of tx.sender", TestName = "Simulate_DeployFrameInitcodeReadsTheExecutionGasUsedOfAnEarlierFrame_RecordsViolation")]
+    [TestCase(0x0B, null, TestName = "Simulate_DeployFrameInitcodeReadsTheStateGasUsedOfAnEarlierFrame_ResolvesTheSender")]
+    public void Simulate_DeployFrameInitcodeReadingAnEarlierFrame_IsRefusedOnlyForTheExecutionGasUsed(byte param, string? reason)
+    {
+        DeployContract(Eip8141Constants.ExpiryVerifierAddress, Eip8141Constants.ExpiryVerifierCode);
+        byte[] initCode = Prepare.EvmCode
+            .PushData(param).PushData(0).Op(Instruction.FRAMEPARAM).Op(Instruction.POP)
+            .ForInitOf(ApproveCode(FrameFlags.ApproveExecutionAndPayment)).Done;
+        Address deployed = InstallFactory(initCode);
+        FundAccount(deployed, 1.Ether);
+        Transaction tx = FrameTx(nonce: 0, ExpiryVerifyFrame(), DeployFrame(initCode), SelfVerifyFrame());
+        tx.SenderAddress = deployed;
+
+        (_, FrameTxValidationTracer tracer) = SimulateAllowingAbort(tx);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.ViolationReason, Is.EqualTo(reason));
+            Assert.That(tracer.Payer, Is.EqualTo(reason is null ? deployed : null));
         }
     }
 
