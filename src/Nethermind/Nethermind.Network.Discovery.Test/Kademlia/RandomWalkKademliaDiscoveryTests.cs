@@ -233,12 +233,8 @@ public class RandomWalkKademliaDiscoveryTests
     [CancelAfter(10000)]
     public async Task DiscoverNodes_should_not_fail_a_blocked_job_when_cancelled_from_another_thread(CancellationToken token)
     {
-#pragma warning disable NETH006 // Released off the test's synchronization context, it runs the job inline up to its blocked write.
-        TaskCompletionSource fillChannel = new();
-#pragma warning restore NETH006
+        ParkingGate gate = new();
         CancellationToken jobToken = default;
-        int fillerThread = 0;
-        int resumedThread = -1;
         using ManualResetEventSlim releaseCancellation = new();
         // A failed job ends the stream, whose disposal then waits for the held cancellation, so its log releases it.
         CapturingLogger logger = new(releaseCancellation.Set);
@@ -249,12 +245,8 @@ public class RandomWalkKademliaDiscoveryTests
         using CancellationTokenSource caller = CancellationTokenSource.CreateLinkedTokenSource(token);
         IAsyncEnumerator<int> nodes = discovery.DiscoverNodes(1, 1, caller.Token).GetAsyncEnumerator(caller.Token);
         Assert.That(await nodes.MoveNextAsync(), Is.True);
-        await Task.Run(() =>
-        {
-            fillerThread = Environment.CurrentManagedThreadId;
-            fillChannel.SetResult();
-        }, token);
-        Assert.That(resumedThread, Is.EqualTo(fillerThread));
+        await gate.Parked.Task.WaitAsync(token);
+        await Task.Run(gate.Release, token);
 
         // Registered after the blocked write, so it runs first and holds back the write's cancellation.
         TaskCompletionSource cancelling = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -276,12 +268,32 @@ public class RandomWalkKademliaDiscoveryTests
         {
             jobToken = lookupToken;
             yield return 1;
-            await fillChannel.Task;
-            resumedThread = Environment.CurrentManagedThreadId;
+            await gate;
             yield return 2;
             yield return 3;
             await Task.Delay(Timeout.Infinite, lookupToken);
         }
+    }
+
+    private sealed class ParkingGate : INotifyCompletion
+    {
+        private Action? _continuation;
+
+        public TaskCompletionSource Parked { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public ParkingGate GetAwaiter() => this;
+
+        public bool IsCompleted => false;
+
+        public void GetResult() { }
+
+        public void OnCompleted(Action continuation)
+        {
+            _continuation = continuation;
+            Parked.SetResult();
+        }
+
+        public void Release() => _continuation!();
     }
 
     private static async Task<TimeSpan[]> RunPacingChecks(
