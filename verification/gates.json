@@ -1,0 +1,39 @@
+{
+  "schema": 1,
+  "proofRoot": ".",
+  "outputRoot": "artifacts/gates",
+  "generatedRoot": "Generated",
+  "defaults": {
+    "assembly": "../src/Nethermind/artifacts/bin/Nethermind.Core/release/Nethermind.Core.dll",
+    "initializedTypes": [
+      "Nethermind.Core.Crypto.KeccakHash"
+    ]
+  },
+  "selection": {
+    "all": [
+      "../global.json",
+      "../src/Nethermind/Directory.Build.props",
+      "lakefile.toml",
+      "lake-manifest.json",
+      "lean-toolchain",
+      "Nethermind",
+      "Specs"
+    ]
+  },
+  "gates": [
+    {
+      "name": "RoundConstantsSpan-scalar",
+      "method": "KeccakHash::get_RoundConstantsSpan()",
+      "profiles": ["scalar"],
+      "proof": "Nethermind/Core/Crypto/Keccak/Gates/RoundConstantsScalar.lean",
+      "theorem": "KeccakProof.RoundConstants.scalar_correctness"
+    },
+    {
+      "name": "KeccakF1600-scalar",
+      "method": "KeccakHash::AbsorbBlocksScalar(ulong&,byte&,int)",
+      "profiles": ["scalar"],
+      "proof": "Nethermind/Core/Crypto/Keccak/Gates/KeccakF1600Scalar.lean",
+      "theorem": "KeccakProof.KeccakF1600.correctness"
+    }
+  ]
+}
