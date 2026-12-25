@@ -1351,4 +1351,170 @@ public partial class FrameTxProcessorTests
         Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
         AssertPermitRecovered(vouched: true);
     }
+
+    public enum TransferRecipient { KeyedAccount, CodelessAccount, DelegationToAContract }
+
+    private static readonly Address TransferTarget = new("0x00000000000000000000000000000000000c2780");
+    private static readonly Address TransferDelegate = new("0x00000000000000000000000000000000000c2781");
+    private static readonly Address ValueCaller = new("0x00000000000000000000000000000000000c2782");
+    private static readonly PrivateKey TransferSender = TestItem.PrivateKeys[21];
+
+    private void SetUpTransferRecipient(TransferRecipient recipient)
+    {
+        UseBogotaWithFrames(eip7851: true);
+        DeployKeystore();
+        DeployContract(TransferSender.Address, [], 1.Ether);
+        switch (recipient)
+        {
+            case TransferRecipient.KeyedAccount:
+                SetUpKeyedAccount(TransferTarget, 1);
+                break;
+            case TransferRecipient.CodelessAccount:
+                DeployContract(TransferTarget, [], 1);
+                break;
+            case TransferRecipient.DelegationToAContract:
+                DeployContract(TransferDelegate, Prepare.EvmCode.Op(Instruction.STOP).Done);
+                DeployContract(TransferTarget, [.. Eip7702Constants.DelegationHeader, .. TransferDelegate.Bytes], 1);
+                break;
+        }
+    }
+
+    private void AssertTheSpecOfEip8141IsActive()
+    {
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Spec.IsEip2780Enabled, Is.True, "EIP-2780");
+            Assert.That(Spec.IsEip2929Enabled, Is.True, "EIP-2929");
+            Assert.That(Spec.IsEip3529Enabled, Is.True, "EIP-3529");
+            Assert.That(Spec.IsEip3607Enabled, Is.True, "EIP-3607");
+            Assert.That(Spec.IsEip3651Enabled, Is.True, "EIP-3651");
+            Assert.That(Spec.IsEip4844Enabled, Is.True, "EIP-4844");
+            Assert.That(Spec.IsEip7594Enabled, Is.True, "EIP-7594");
+            Assert.That(Spec.IsEip7702Enabled, Is.True, "EIP-7702");
+            Assert.That(Spec.IsEip7708Enabled, Is.True, "EIP-7708");
+            Assert.That(Spec.IsEip7825Enabled, Is.True, "EIP-7825");
+            Assert.That(Spec.IsEip7851Enabled, Is.True, "EIP-7851");
+            Assert.That(Spec.IsEip7928Enabled, Is.True, "EIP-7928");
+            Assert.That(Spec.IsEip7976Enabled, Is.True, "EIP-7976");
+            Assert.That(Spec.IsEip8037Enabled, Is.True, "EIP-8037");
+            Assert.That(Spec.IsEip8038Enabled, Is.True, "EIP-8038");
+            Assert.That(Spec.IsEip8141Enabled, Is.True, "EIP-8141");
+        }
+    }
+
+    private (TransactionResult Result, CallOutputTracer Tracer) SendFromTransferSender(ITransactionProcessor processor, Address to, ulong gasLimit, int value)
+    {
+        Transaction tx = Build.A.Transaction.WithTo(to).WithValue(value).WithData([]).WithGasLimit(gasLimit).WithNonce(_stateProvider.GetNonce(TransferSender.Address))
+            .WithMaxFeePerGas(1).WithMaxPriorityFeePerGas(1).WithType(TxType.EIP1559).WithChainId(TestBlockchainIds.ChainId).SignedAndResolved(TransferSender).TestObject;
+        CallOutputTracer tracer = new();
+        return (Process(processor, tx, tracer: tracer), tracer);
+    }
+
+    [TestCase(TransferRecipient.KeyedAccount, 24_000UL)]
+    [TestCase(TransferRecipient.CodelessAccount, 21_000UL)]
+    [TestCase(TransferRecipient.DelegationToAContract, 24_000UL)]
+    public void Execute_PlainTransferOfOneWei_NeedsTheDelegateAccessAbove21000GasWhenTheRecipientIsDelegated(TransferRecipient recipient, ulong leastGas)
+    {
+        SetUpTransferRecipient(recipient);
+        AssertTheSpecOfEip8141IsActive();
+
+        (TransactionResult belowIntrinsic, _) = SendFromTransferSender(_transactionProcessor, TransferTarget, 20_999, 1);
+        (TransactionResult at21000, CallOutputTracer at21000Tracer) = SendFromTransferSender(_transactionProcessor, TransferTarget, 21_000, 1);
+        (TransactionResult oneBelow, CallOutputTracer oneBelowTracer) = SendFromTransferSender(_transactionProcessor, TransferTarget, leastGas - 1, 1);
+        (EthereumTransactionProcessor tracedProcessor, TracedAccessWorldState tracedState) = TracedProcessor();
+        (TransactionResult atLeast, CallOutputTracer atLeastTracer) = SendFromTransferSender(tracedProcessor, TransferTarget, leastGas, 1);
+
+        bool delegated = recipient != TransferRecipient.CodelessAccount;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(belowIntrinsic.TransactionExecuted, Is.False, "20,999 is below the intrinsic gas");
+            Assert.That(at21000.TransactionExecuted, Is.True, at21000.ErrorDescription);
+            Assert.That(at21000Tracer.StatusCode, Is.EqualTo(delegated ? StatusCode.Failure : StatusCode.Success), "status at 21,000");
+            Assert.That(at21000Tracer.GasSpent, Is.EqualTo(21_000UL));
+            Assert.That(oneBelow.TransactionExecuted, Is.EqualTo(delegated), "one unit below the least gas");
+            if (delegated) Assert.That(oneBelowTracer.StatusCode, Is.EqualTo(StatusCode.Failure), "status one unit below the least gas");
+            Assert.That(atLeast.TransactionExecuted, Is.True, atLeast.ErrorDescription);
+            Assert.That(atLeastTracer.StatusCode, Is.EqualTo(StatusCode.Success), "status at the least gas");
+            Assert.That(atLeastTracer.GasSpent, Is.EqualTo(leastGas));
+            Assert.That(leastGas - 21_000UL, Is.EqualTo(delegated ? Eip8038Constants.ColdAccountAccess : 0UL));
+            Assert.That(tracedState.GetGeneratingBlockAccessList()!.HasAccount(Eip8141Constants.DefaultAccountAddress), Is.EqualTo(recipient == TransferRecipient.KeyedAccount), "DEFAULT_ACCOUNT in the block access list");
+            Assert.That(tracedState.GetGeneratingBlockAccessList()!.HasAccount(TransferDelegate), Is.EqualTo(recipient == TransferRecipient.DelegationToAContract), "the contract delegate in the block access list");
+            Assert.That(_stateProvider.GetBalance(TransferTarget), Is.EqualTo((UInt256)(delegated ? 2 : 3)), "balance of the recipient");
+        }
+    }
+
+    private static byte[] StipendValueCallCode(bool readDefaultAccountBalance)
+    {
+        Prepare code = Prepare.EvmCode.Op(Instruction.GAS)
+            .PushData(0).PushData(0).PushData(0).PushData(0).PushData(1).PushData(TransferTarget).PushData(0).Op(Instruction.CALL)
+            .Op(Instruction.GAS).Op(Instruction.SWAP1).PushData(0).Op(Instruction.SSTORE).Op(Instruction.SWAP1).Op(Instruction.SUB).PushData(1).Op(Instruction.SSTORE);
+        if (readDefaultAccountBalance)
+        {
+            code = code.Op(Instruction.GAS).PushData(Eip8141Constants.DefaultAccountAddress).Op(Instruction.BALANCE).Op(Instruction.POP)
+                .Op(Instruction.GAS).Op(Instruction.SWAP1).Op(Instruction.SUB).PushData(2).Op(Instruction.SSTORE);
+        }
+
+        return code.Op(Instruction.STOP).Done;
+    }
+
+    private const ulong GasReadingOverheadAroundTheCall = 7 * GasCostOf.VeryLow + GasCostOf.Base;
+    private const ulong GasReadingOverheadAroundTheBalance = GasCostOf.VeryLow + 2 * GasCostOf.Base;
+
+    [TestCase(TransferRecipient.KeyedAccount, 15_000UL)]
+    [TestCase(TransferRecipient.CodelessAccount, 12_000UL)]
+    [TestCase(TransferRecipient.DelegationToAContract, 15_000UL)]
+    public void Execute_ValueCallWithOnlyTheStipendToAKeyedAccount_SucceedsAndPaysForDefaultAccountAsADelegate(TransferRecipient recipient, ulong callCharge)
+    {
+        SetUpTransferRecipient(recipient);
+        DeployContract(ValueCaller, StipendValueCallCode(readDefaultAccountBalance: false), 10);
+        (EthereumTransactionProcessor tracedProcessor, TracedAccessWorldState tracedState) = TracedProcessor();
+
+        (TransactionResult result, CallOutputTracer tracer) = SendFromTransferSender(tracedProcessor, ValueCaller, 3_000_000, 0);
+
+        Assert.That(result.TransactionExecuted && tracer.StatusCode == StatusCode.Success, Is.True, result.ErrorDescription);
+        _stateProvider.Get(new StorageCell(ValueCaller, 0), out UInt256 callSucceeded);
+        _stateProvider.Get(new StorageCell(ValueCaller, 1), out UInt256 gasAroundTheCall);
+        bool inBlockAccessList = tracedState.GetGeneratingBlockAccessList()!.HasAccount(Eip8141Constants.DefaultAccountAddress);
+        UInt256 balanceAfterTheCall = _stateProvider.GetBalance(TransferTarget);
+
+        Address warmthProbe = new("0x00000000000000000000000000000000000c2783");
+        DeployContract(warmthProbe, StipendValueCallCode(readDefaultAccountBalance: true), 10);
+        (TransactionResult probeResult, CallOutputTracer probeTracer) = SendFromTransferSender(_transactionProcessor, warmthProbe, 3_000_000, 0);
+        _stateProvider.Get(new StorageCell(warmthProbe, 2), out UInt256 gasAroundTheBalance);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(callSucceeded, Is.EqualTo(UInt256.One), "the call with gas 0 and value 1 succeeds on the stipend");
+            Assert.That(balanceAfterTheCall, Is.EqualTo((UInt256)2), "the recipient received the wei");
+            Assert.That(gasAroundTheCall, Is.EqualTo((UInt256)(callCharge + GasReadingOverheadAroundTheCall)), "net charge of the CALL to the caller");
+            Assert.That(callCharge - 12_000UL, Is.EqualTo(recipient == TransferRecipient.CodelessAccount ? 0UL : Eip8038Constants.ColdAccountAccess), "delegate access paid by the caller");
+            Assert.That(inBlockAccessList, Is.EqualTo(recipient == TransferRecipient.KeyedAccount), "DEFAULT_ACCOUNT in the block access list");
+            Assert.That(probeResult.TransactionExecuted && probeTracer.StatusCode == StatusCode.Success, Is.True, probeResult.ErrorDescription);
+            Assert.That(gasAroundTheBalance, Is.EqualTo((UInt256)((recipient == TransferRecipient.KeyedAccount ? Eip8038Constants.WarmAccess : Eip8038Constants.ColdAccountAccess) + GasReadingOverheadAroundTheBalance)),
+                "BALANCE of DEFAULT_ACCOUNT after the call: warm only when the call made it an accessed address");
+        }
+    }
+
+    [TestCase(3_123L, false, false)]
+    [TestCase(3_124L, true, false)]
+    [TestCase(14_641L, true, false)]
+    [TestCase(14_642L, true, true)]
+    public void Execute_IsValidSignatureWithAValidSignatureAndTooLittleGas_AnswersInvalidInsteadOfHalting(long gas, bool callSucceeds, bool answersValid)
+    {
+        UseBogotaWithFrames(eip7851: true);
+        DeployKeystore();
+        SetUpKeyedAccount(KeyedAccount);
+        DeployContract(TransferSender.Address, [], 1.Ether);
+        DeploySignatureChecker(KeyedAccount, ValidIsValidSignatureData(KeyedAccount), gas: gas);
+        ulong keystoreCallCharge = KeystoreCallCharge(Eip8141KeystoreContracts.AuthenticatorAddress.Bytes.Length + SignatureLength, keystoreWarm: false);
+
+        (TransactionResult result, CallOutputTracer tracer) = SendFromTransferSender(_transactionProcessor, SignatureChecker, 3_000_000, 0);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted && tracer.StatusCode == StatusCode.Success, Is.True, result.ErrorDescription);
+            Assert.That(keystoreCallCharge, Is.EqualTo(3_124UL), "the Keystore call charge that the call must cover");
+            AssertCallResult(callSucceeds, callSucceeds ? Word(Eip8141DefaultCode.Erc1271Output(answersValid)) : UInt256.Zero, callSucceeds ? 32 : 0);
+        }
+    }
 }

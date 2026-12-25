@@ -3283,4 +3283,64 @@ public class FrameTxValidationPrefixSimulationTests
             GasPrice = 1,
             MaxFee = 1.Ether,
         };
+
+    private static readonly Address BeneficiaryDelegate = new("0x000000000000000000000000000000000000c0d1");
+    private static readonly Address BeneficiaryCallee = new("0x000000000000000000000000000000000000b0d1");
+
+    private static byte[] ApprovesOnlyIfAStaticCallWithAllGasFails(Address target, int inputLength) => Prepare.EvmCode
+        .PushData(0).PushData(0).PushData(inputLength).PushData(0).PushData(target).Op(Instruction.GAS).Op(Instruction.STATICCALL)
+        .Op(Instruction.ISZERO).PushData((byte)FrameFlags.ApproveExecutionAndPayment).Op(Instruction.MUL).PushData(0).PushData(0).Op(Instruction.APPROVE).Done;
+
+    private static Transaction SelfVerifyTx(ulong verifyGas) =>
+        FrameTx(nonce: 0, new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, verifyGas, UInt256.Zero, default));
+
+    private (FrameTxValidationTracer Tracer, bool ExecutesWithTheAccountAsBeneficiary, bool ExecutesUnderAnotherBeneficiary) SimulateAndExecuteWithBeneficiary(Transaction tx, Address beneficiary)
+    {
+        FrameTxValidationTracer tracer = Tracer(tx);
+        try
+        {
+            RunWith(tx, tracer, beneficiary);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+
+        return (tracer, ExecuteWith(tx, beneficiary).TransactionExecuted, ExecuteWith(tx, Beneficiary).TransactionExecuted);
+    }
+
+    [Test]
+    public void Simulate_VerifyFrameWhoseDelegateIsTheBeneficiaryAndHandlesAnOutOfGasPrecompileCall_IsAdmittedThoughInvalidInThatProposersBlock()
+    {
+        UseWalletSpec();
+        DeployContract(BeneficiaryDelegate, ApprovesOnlyIfAStaticCallWithAllGasFails(IdentityPrecompile, 32 * 1024));
+        DeployContract(Sender, [.. Eip7702Constants.DelegationHeader, .. BeneficiaryDelegate.Bytes], 1.Ether);
+
+        (FrameTxValidationTracer tracer, bool executesInThatBlock, bool executesElsewhere) = SimulateAndExecuteWithBeneficiary(SelfVerifyTx(10_000), BeneficiaryDelegate);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.Violated, Is.False, tracer.ViolationReason);
+            Assert.That(tracer.Payer, Is.EqualTo(Sender), "the simulation, with the delegate cold, approves");
+            Assert.That(executesInThatBlock, Is.False, "with the delegate warm as the beneficiary, the precompile call succeeds and the frame does not approve");
+            Assert.That(executesElsewhere, Is.True, "under another beneficiary the delegate is cold and the frame approves");
+        }
+    }
+
+    [Test]
+    public void Simulate_VerifyFrameCallingAnImmutableContractThatIsTheBeneficiaryAndHandlingItsOutOfGas_IsAdmittedThoughInvalidInThatProposersBlock()
+    {
+        UseWalletSpec();
+        DeployContract(BeneficiaryCallee, Prepare.EvmCode.PushData(0x4000).Op(Instruction.MLOAD).Op(Instruction.POP).Op(Instruction.STOP).Done);
+        DeployContract(Sender, ApprovesOnlyIfAStaticCallWithAllGasFails(BeneficiaryCallee, 0), 1.Ether);
+
+        (FrameTxValidationTracer tracer, bool executesInThatBlock, bool executesElsewhere) = SimulateAndExecuteWithBeneficiary(SelfVerifyTx(4_500), BeneficiaryCallee);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.Violated, Is.False, tracer.ViolationReason);
+            Assert.That(tracer.Payer, Is.EqualTo(Sender), "the simulation, with the callee cold, approves");
+            Assert.That(executesInThatBlock, Is.False, "with the callee warm as the beneficiary, the call succeeds and the frame does not approve");
+            Assert.That(executesElsewhere, Is.True, "under another beneficiary the callee is cold and the frame approves");
+        }
+    }
 }
