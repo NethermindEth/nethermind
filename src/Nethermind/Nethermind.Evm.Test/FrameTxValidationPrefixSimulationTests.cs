@@ -1640,24 +1640,24 @@ public class FrameTxValidationPrefixSimulationTests
         TestCaseData Case(string name, Prepare code, string reason) =>
             new TestCaseData(code.Done, reason).SetName($"Simulate_DeployFrameInitcode_{name}_RecordsViolation");
 
-        yield return Case("CallsAContract", Prepare.EvmCode.Call(TestItem.AddressC, 50_000), "CALL in the initcode of tx.sender");
-        yield return Case("CallsAPrecompile", Prepare.EvmCode.Call(IdentityPrecompile, 50_000), "CALL in the initcode of tx.sender");
-        yield return Case("CallsTheSender", ZeroWords(5).Op(Instruction.ADDRESS).PushData(50_000).Op(Instruction.CALL), "CALL in the initcode of tx.sender");
-        yield return Case("CallCodesAContract", Prepare.EvmCode.CallCode(TestItem.AddressC, 50_000), "CALLCODE in the initcode of tx.sender");
-        yield return Case("DelegateCallsAContract", Prepare.EvmCode.DelegateCall(TestItem.AddressC, 50_000), "DELEGATECALL in the initcode of tx.sender");
-        yield return Case("DelegateCallsAPrecompile", Prepare.EvmCode.DelegateCall(IdentityPrecompile, 50_000), "DELEGATECALL in the initcode of tx.sender");
-        yield return Case("DelegateCallsTheSender", ZeroWords(4).Op(Instruction.ADDRESS).PushData(50_000).Op(Instruction.DELEGATECALL), "DELEGATECALL in the initcode of tx.sender");
+        yield return Case("CallsAContract", Prepare.EvmCode.Call(TestItem.AddressC, 50_000), "CALL in the code of a tx.sender the prefix deploys");
+        yield return Case("CallsAPrecompile", Prepare.EvmCode.Call(IdentityPrecompile, 50_000), "CALL in the code of a tx.sender the prefix deploys");
+        yield return Case("CallsTheSender", ZeroWords(5).Op(Instruction.ADDRESS).PushData(50_000).Op(Instruction.CALL), "CALL in the code of a tx.sender the prefix deploys");
+        yield return Case("CallCodesAContract", Prepare.EvmCode.CallCode(TestItem.AddressC, 50_000), "CALLCODE in the code of a tx.sender the prefix deploys");
+        yield return Case("DelegateCallsAContract", Prepare.EvmCode.DelegateCall(TestItem.AddressC, 50_000), "DELEGATECALL in the code of a tx.sender the prefix deploys");
+        yield return Case("DelegateCallsAPrecompile", Prepare.EvmCode.DelegateCall(IdentityPrecompile, 50_000), "DELEGATECALL in the code of a tx.sender the prefix deploys");
+        yield return Case("DelegateCallsTheSender", ZeroWords(4).Op(Instruction.ADDRESS).PushData(50_000).Op(Instruction.DELEGATECALL), "DELEGATECALL in the code of a tx.sender the prefix deploys");
         yield return Case("StaticCallsAContract", Prepare.EvmCode.StaticCall(TestItem.AddressC, 50_000),
-            $"STATICCALL in the initcode of tx.sender to {TestItem.AddressC}, which is not a precompile permitted in the pure context");
-        yield return Case("ReadsTheSenderCodeSize", Prepare.EvmCode.Op(Instruction.ADDRESS).Op(Instruction.EXTCODESIZE), "EXTCODESIZE in the initcode of tx.sender");
-        yield return Case("ReadsTheSenderCodeHash", Prepare.EvmCode.Op(Instruction.ADDRESS).Op(Instruction.EXTCODEHASH), "EXTCODEHASH in the initcode of tx.sender");
-        yield return Case("CopiesTheSenderCode", ZeroWords(3).Op(Instruction.ADDRESS).Op(Instruction.EXTCODECOPY), "EXTCODECOPY in the initcode of tx.sender");
+            $"STATICCALL in the code of a tx.sender the prefix deploys to {TestItem.AddressC}, which is not a precompile permitted in the pure context");
+        yield return Case("ReadsTheSenderCodeSize", Prepare.EvmCode.Op(Instruction.ADDRESS).Op(Instruction.EXTCODESIZE), "EXTCODESIZE in the code of a tx.sender the prefix deploys");
+        yield return Case("ReadsTheSenderCodeHash", Prepare.EvmCode.Op(Instruction.ADDRESS).Op(Instruction.EXTCODEHASH), "EXTCODEHASH in the code of a tx.sender the prefix deploys");
+        yield return Case("CopiesTheSenderCode", ZeroWords(3).Op(Instruction.ADDRESS).Op(Instruction.EXTCODECOPY), "EXTCODECOPY in the code of a tx.sender the prefix deploys");
         yield return Case("ReadsTheSenderBalance", Prepare.EvmCode.Op(Instruction.ADDRESS).Op(Instruction.BALANCE), "banned opcode BALANCE in validation prefix");
         yield return Case("ReadsItsOwnBalance", Prepare.EvmCode.Op(Instruction.SELFBALANCE), "banned opcode SELFBALANCE in validation prefix");
-        yield return Case("ReadsGasForNoStaticCall", Prepare.EvmCode.Op(Instruction.GAS).Op(Instruction.POP), "GAS not immediately followed by a STATICCALL in the initcode of tx.sender");
-        yield return Case("ReadsTheExecutionGasUsed", Prepare.EvmCode.PushData(0x0A).PushData(0).Op(Instruction.FRAMEPARAM), "FRAMEPARAM_EXECUTION_GAS_USED in the initcode of tx.sender");
+        yield return Case("ReadsGasForNoStaticCall", Prepare.EvmCode.Op(Instruction.GAS).Op(Instruction.POP), "GAS not immediately followed by a STATICCALL in the code of a tx.sender the prefix deploys");
+        yield return Case("ReadsTheExecutionGasUsed", Prepare.EvmCode.PushData(0x0A).PushData(0).Op(Instruction.FRAMEPARAM), "FRAMEPARAM_EXECUTION_GAS_USED in the code of a tx.sender the prefix deploys");
         yield return Case("Creates", Prepare.EvmCode.Create([(byte)Instruction.STOP], 0), "banned opcode CREATE in validation prefix");
-        yield return Case("Creates2", Prepare.EvmCode.Create2([(byte)Instruction.STOP], Salt, 0), "CREATE2 in the initcode of tx.sender");
+        yield return Case("Creates2", Prepare.EvmCode.Create2([(byte)Instruction.STOP], Salt, 0), "CREATE2 in the code of a tx.sender the prefix deploys");
         yield return Case("SelfDestructs", Prepare.EvmCode.Op(Instruction.ADDRESS).Op(Instruction.SELFDESTRUCT), "banned opcode SELFDESTRUCT in validation prefix");
     }
 
@@ -1731,7 +1731,7 @@ public class FrameTxValidationPrefixSimulationTests
         }
     }
 
-    [TestCase(0x0A, "FRAMEPARAM_EXECUTION_GAS_USED in the initcode of tx.sender", TestName = "Simulate_DeployFrameInitcodeReadsTheExecutionGasUsedOfAnEarlierFrame_RecordsViolation")]
+    [TestCase(0x0A, "FRAMEPARAM_EXECUTION_GAS_USED in the code of a tx.sender the prefix deploys", TestName = "Simulate_DeployFrameInitcodeReadsTheExecutionGasUsedOfAnEarlierFrame_RecordsViolation")]
     [TestCase(0x0B, null, TestName = "Simulate_DeployFrameInitcodeReadsTheStateGasUsedOfAnEarlierFrame_ResolvesTheSender")]
     public void Simulate_DeployFrameInitcodeReadingAnEarlierFrame_IsRefusedOnlyForTheExecutionGasUsed(byte param, string? reason)
     {
@@ -1788,7 +1788,7 @@ public class FrameTxValidationPrefixSimulationTests
         {
             if (eip8151)
             {
-                Assert.That(tracer.ViolationReason, Is.EqualTo($"STATICCALL in the initcode of tx.sender to {PrecompiledAddresses.ECRecover}, which is not a precompile permitted in the pure context"));
+                Assert.That(tracer.ViolationReason, Is.EqualTo($"STATICCALL in the code of a tx.sender the prefix deploys to {PrecompiledAddresses.ECRecover}, which is not a precompile permitted in the pure context"));
                 Assert.That(tracer.Payer, Is.Null);
             }
             else

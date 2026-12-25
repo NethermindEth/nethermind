@@ -258,7 +258,7 @@ public sealed class FrameTxValidationTracer(
                 {
                     if (next >= code.Length || (Instruction)code[next] != Instruction.STATICCALL)
                     {
-                        Violate("GAS not immediately followed by a STATICCALL in the initcode of tx.sender");
+                        Violate("GAS not immediately followed by a STATICCALL in the code of a tx.sender the prefix deploys");
                     }
                 }
                 else if (next >= code.Length || !IsCall((Instruction)code[next]))
@@ -278,7 +278,7 @@ public sealed class FrameTxValidationTracer(
                 if (!_inRecentRootCode) Violate($"banned opcode {opcode} in validation prefix");
                 break;
             case Instruction.CALL or Instruction.CALLCODE or Instruction.DELEGATECALL or Instruction.EXTCODESIZE or Instruction.EXTCODECOPY or Instruction.EXTCODEHASH or Instruction.CREATE2 when IsDeployedSenderCode(env):
-                Violate($"{opcode} in the initcode of tx.sender");
+                Violate($"{opcode} in the code of a tx.sender the prefix deploys");
                 break;
             case Instruction.STATICCALL when IsDeployedSenderCode(env):
                 _targetStackIndex = 1;
@@ -364,7 +364,7 @@ public sealed class FrameTxValidationTracer(
 
         if (frameParamIndex >= 0 && stack.Count > frameParamIndex && stack.PeekUInt256(frameParamIndex) == FrameParamExecutionGasUsed)
         {
-            Violate("FRAMEPARAM_EXECUTION_GAS_USED in the initcode of tx.sender");
+            Violate("FRAMEPARAM_EXECUTION_GAS_USED in the code of a tx.sender the prefix deploys");
             return;
         }
 
@@ -376,7 +376,7 @@ public sealed class FrameTxValidationTracer(
             Address target = stack.PeekAddress(index);
             if (requiresPureContextTarget)
             {
-                if (!IsPureContextPrecompile(target)) Violate($"STATICCALL in the initcode of tx.sender to {target}, which is not a precompile permitted in the pure context");
+                if (!IsPureContextPrecompile(target)) Violate($"STATICCALL in the code of a tx.sender the prefix deploys to {target}, which is not a precompile permitted in the pure context");
                 return;
             }
 
