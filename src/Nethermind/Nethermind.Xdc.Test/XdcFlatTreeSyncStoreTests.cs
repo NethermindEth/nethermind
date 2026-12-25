@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using Nethermind.Config;
 using Nethermind.Core;
@@ -66,13 +67,7 @@ public class XdcFlatTreeSyncStoreTests
         using FlatSyncState syncState = new();
         XdcFlatTreeSyncStore store = CreateStore(new NodeStorage(new MemDb()), persistence, syncState);
 
-        byte[] nibbles = Nibbles.BytesToNibbleBytes(Keccak.Compute(TestItem.AddressA.Bytes).Bytes);
-        TrieNode leaf = TrieNodeFactory.CreateLeaf(nibbles, Rlp.Encode(new Account(1, 5)));
-        TreePath rootPath = TreePath.Empty;
-        leaf.ResolveKey(NullTrieNodeResolver.Instance, ref rootPath);
-        byte[] rootRlp = leaf.FullRlp.ToArray()!;
-        Hash256 root = Keccak.Compute(rootRlp);
-        store.SaveNode(null, TreePath.Empty, root, rootRlp);
+        Hash256 root = SaveSingleAccountState(store);
 
         Assert.Throws<OperationCanceledException>(() =>
             store.FinalizeSync(Build.A.BlockHeader.WithNumber(7).WithStateRoot(root).TestObject, stateSyncCancellation.Token));
@@ -86,14 +81,68 @@ public class XdcFlatTreeSyncStoreTests
         }
     }
 
-    private static XdcFlatTreeSyncStore CreateStore(INodeStorage nodeStorage, IPersistence persistence, FlatSyncState syncState, IPersistenceManager? persistenceManager = null) => new(
+    // The seeder records which state its history image is for, so seeding after the pointer moved would be too late.
+    [Test]
+    public void Finalizing_seeds_the_flat_history_at_the_pivot_before_the_state_pointer_moves()
+    {
+        const ulong pivotNumber = 7;
+        using SnapshotableMemColumnsDb<FlatDbColumns> columnsDb = new();
+        IPersistence persistence = new RocksDbPersistence(columnsDb, LimboLogs.Instance, NullTrieNodeLog.Instance);
+        IDb metadata = columnsDb.GetColumnDb(FlatDbColumns.Metadata);
+        RecordingSeeder seeder = new(() => BasePersistence.ReadCurrentState(metadata));
+        using FlatSyncState syncState = new();
+        XdcFlatTreeSyncStore store = CreateStore(new NodeStorage(new MemDb()), persistence, syncState, historyPivotSeeder: seeder);
+        Hash256 root = SaveSingleAccountState(store);
+
+        store.FinalizeSync(Build.A.BlockHeader.WithNumber(pivotNumber).WithStateRoot(root).TestObject);
+
+        StateId pivot = new(pivotNumber, root);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(seeder.Calls, Is.EqualTo(new[] { (pivot, StateId.PreGenesis) }), "seeded pivot and the state pointer at that time");
+            Assert.That(BasePersistence.ReadCurrentState(metadata), Is.EqualTo(pivot), "state pointer after the import");
+        }
+    }
+
+    // Claiming otherwise makes the state sync take its write lock for every received node.
+    [Test]
+    public void Received_nodes_invalidate_nothing_in_the_staged_trie()
+    {
+        using FlatSyncState syncState = new();
+        ITreeSyncStore store = CreateStore(new NodeStorage(new MemDb()), Substitute.For<IPersistence>(), syncState);
+
+        Assert.That(store.InvalidatesNodes, Is.False);
+    }
+
+    private static Hash256 SaveSingleAccountState(XdcFlatTreeSyncStore store)
+    {
+        byte[] nibbles = Nibbles.BytesToNibbleBytes(Keccak.Compute(TestItem.AddressA.Bytes).Bytes);
+        TrieNode leaf = TrieNodeFactory.CreateLeaf(nibbles, Rlp.Encode(new Account(1, 5)));
+        TreePath rootPath = TreePath.Empty;
+        leaf.ResolveKey(NullTrieNodeResolver.Instance, ref rootPath);
+        byte[] rootRlp = leaf.FullRlp.ToArray()!;
+        Hash256 root = Keccak.Compute(rootRlp);
+        store.SaveNode(null, TreePath.Empty, root, rootRlp);
+        return root;
+    }
+
+    private static XdcFlatTreeSyncStore CreateStore(INodeStorage nodeStorage, IPersistence persistence, FlatSyncState syncState, IPersistenceManager? persistenceManager = null, IHistoryPivotSeeder? historyPivotSeeder = null) => new(
         new PatriciaTreeSyncStore(nodeStorage, Substitute.For<IStateBoundaryWriter>(), LimboLogs.Instance),
         nodeStorage,
         persistence,
         persistenceManager ?? Substitute.For<IPersistenceManager>(),
         syncState,
         Substitute.For<IProcessExitSource>(),
-        LimboLogs.Instance);
+        LimboLogs.Instance,
+        historyPivotSeeder);
+
+    private sealed class RecordingSeeder(Func<StateId> currentState) : IHistoryPivotSeeder
+    {
+        public List<(StateId Pivot, StateId Current)> Calls { get; } = [];
+
+        public void SeedPivot(ulong pivotBlock, in ValueHash256 pivotStateRoot) =>
+            Calls.Add((new StateId(pivotBlock, pivotStateRoot), currentState()));
+    }
 
     /// <summary>Stops the state sync once the import has written a data batch, as a shutdown during the import does.</summary>
     private sealed class CancellingPersistence(IPersistence inner, CancellationTokenSource stateSyncCancellation) : IPersistence

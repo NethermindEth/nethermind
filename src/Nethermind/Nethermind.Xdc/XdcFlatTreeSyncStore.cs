@@ -52,6 +52,9 @@ public sealed class XdcFlatTreeSyncStore(
     private bool _staging;
 
     /// <inheritdoc/>
+    public bool InvalidatesNodes => _trie.InvalidatesNodes;
+
+    /// <inheritdoc/>
     public bool NodeExists(Hash256? address, in TreePath path, in ValueHash256 hash) => _trie.NodeExists(address, path, hash);
 
     /// <inheritdoc/>

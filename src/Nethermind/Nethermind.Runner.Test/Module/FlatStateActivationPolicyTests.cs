@@ -243,6 +243,21 @@ public class FlatStateActivationPolicyTests
         }
     }
 
+    [Test]
+    public void Existing_flat_with_an_xdc_config_conflict_keeps_serving_and_warns_of_the_conflict()
+    {
+        TestLogger testLogger = new();
+        PolicySetup setup = CreateSetup(Flags.Enabled | Flags.FlatHasData | Flags.FastSync | Flags.TreeSyncAllowed, FlatLayout.FlatInTrie, 32.GiB,
+            new OneLoggerLogManager(new ILogger(testLogger)), historyEnabled: true);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(setup.Policy.ShouldTurnOnFlatDb(), Is.True);
+            Assert.That(testLogger.LogList, Has.Some.Contains("Use Flat instead. This node already has flat state"));
+            Assert.That(testLogger.LogList, Has.None.Contains("SnapSync"));
+        }
+    }
+
     [TestCase(FlatLayout.Flat, true)]
     [TestCase(FlatLayout.FlatInTrie, false)]
     public void Xdc_tree_sync_runs_on_supported_layouts(FlatLayout layout, bool historyEnabled) =>

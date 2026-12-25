@@ -553,6 +553,7 @@ public class ConfigFilesTests : ConfigFileTestsBase
 
     // XDPoSChain peers state-sync via GetNodeData, which SyncServer can only answer from
     // WorldStateManager.HashServer — non-null solely on the patricia backend with hash-keyed nodes.
+    // xdc_archive.json is left out on purpose: it runs on flat, which keeps history cheaply but cannot serve node data.
     [Test]
     public void Xdc_configs_can_serve_node_data([Values("xdc.json", "xdc-testnet.json")] string configWildcard)
     {

@@ -178,13 +178,17 @@ public sealed class FlatStateActivationPolicy(
             && !migrating
             && !(flatDbConfig.ImportFromPruningTrieState && (patriciaHasData ?? HasAnyKey(patriciaStateDb.Value))))
         {
+            string? conflict = flatTreeSyncSupport.ConfigConflict;
+
             // TreeSync holes only form during state sync. An already-synced flat node can keep serving.
             if (existingFlat)
             {
                 if (logger.IsWarn)
-                    logger.Warn("FlatDb with FastSync and SnapSync=false is unsupported for new state sync. This node already has flat state and will keep it. Set Sync.SnapSync=true.");
+                    logger.Warn(conflict is null
+                        ? "FlatDb with FastSync and SnapSync=false is unsupported for new state sync. This node already has flat state and will keep it. Set Sync.SnapSync=true."
+                        : $"{conflict} This node already has flat state and will keep it.");
             }
-            else if (flatTreeSyncSupport.ConfigConflict is { } conflict)
+            else if (conflict is not null)
             {
                 throw new InvalidConfigurationException(conflict, ExitCodes.ForbiddenOptionValue);
             }
