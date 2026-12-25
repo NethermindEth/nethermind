@@ -880,8 +880,8 @@ public class FrameTxValidationTests
         }
     }
 
-    // EIP-8141 bounds the frame gas sum by 2^64 - 1, not the intrinsic gas added to it, so these budgets pass
-    // ulong.MaxValue. They saturate there; failing would mark a well-formed transaction unpriceable.
+    // The frame gas sum stays within 2^64 - 1 but the intrinsic gas added to it does not, so these budgets pass
+    // ulong.MaxValue. They saturate there rather than fail.
     private static IEnumerable<TestCaseData> SaturatedBudgetCases()
     {
         // The shape of EELS test_frame_gas_sum_bound_transaction[sum_2_pow_64_minus_one].
