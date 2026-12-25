@@ -2,11 +2,15 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using Autofac;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Tracing;
+using Nethermind.Blockchain.Tracing.GethStyle;
+using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.Prestate;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
@@ -106,6 +110,46 @@ public class TransactionProcessorFeeTests
         {
             Assert.That(_stateProvider.GetBalance(TestItem.AddressB), Is.EqualTo((UInt256)189000));
             Assert.That(_stateProvider.GetBalance(TestItem.AddressC), Is.EqualTo(withFeeCollector ? (UInt256)21000 : UInt256.Zero));
+        }
+    }
+
+    [Test]
+    public void Prestate_includes_the_fee_collector([Values] bool diffMode)
+    {
+        _spec.FeeCollector = TestItem.AddressC;
+        _stateProvider.CreateAccount(TestItem.AddressC, 5);
+        _stateProvider.Commit(_spec);
+
+        Transaction tx = Build.A.Transaction
+            .SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA).WithMaxFeePerGas(10).WithMaxPriorityFeePerGas(1)
+            .WithType(TxType.EIP1559).WithGasLimit(21000).TestObject;
+        Block block = Build.A.Block.WithNumber(1)
+            .WithBeneficiary(TestItem.AddressB).WithBaseFeePerGas(2).WithTransactions(tx).WithGasLimit(21000)
+            .TestObject;
+
+        GethTraceOptions options = GethTraceOptions.Default with
+        {
+            Tracer = NativePrestateTracer.PrestateTracer,
+            TracerConfig = JsonSerializer.SerializeToElement(new { diffMode })
+        };
+        using NativePrestateTracer tracer = new(_stateProvider, options, tx.Hash, tx.SenderAddress, tx.To, block.Beneficiary,
+            tx, _spec);
+        _transactionProcessor.Execute(tx, new BlockExecutionContext(block.Header, _spec), tracer);
+        object result = tracer.BuildResult().CustomTracerResult!.Value!;
+
+        using (Assert.EnterMultipleScope())
+        {
+            if (diffMode)
+            {
+                NativePrestateTracerDiffMode diff = (NativePrestateTracerDiffMode)result;
+                Assert.That(diff.pre[TestItem.AddressC].Balance, Is.EqualTo((UInt256?)5));
+                Assert.That(diff.post[TestItem.AddressC].Balance, Is.EqualTo((UInt256?)(5 + 2 * 21000)));
+            }
+            else
+            {
+                Dictionary<AddressAsKey, NativePrestateTracerAccount> prestate = (Dictionary<AddressAsKey, NativePrestateTracerAccount>)result;
+                Assert.That(prestate[TestItem.AddressC].Balance, Is.EqualTo((UInt256?)5));
+            }
         }
     }
 

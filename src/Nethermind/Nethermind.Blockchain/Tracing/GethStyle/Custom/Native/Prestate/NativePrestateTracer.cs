@@ -278,6 +278,13 @@ public class NativePrestateTracer : GethLikeNativeTxTracer, IInstructionTracingF
         LookupAccount(address);
     }
 
+    /// <remarks>No opcode names an account that fee settlement credits, but its balance changes.</remarks>
+    public override void ReportFeeRecipient(Address address)
+    {
+        base.ReportFeeRecipient(address);
+        LookupAccount(address);
+    }
+
     public override void SetOperationMemory(TraceMemory memoryTrace)
     {
         base.SetOperationMemory(memoryTrace);

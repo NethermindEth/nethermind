@@ -87,6 +87,7 @@ public abstract class TxTracer : ITxTracer
     public virtual void ReportCodeDepositError(string error) => ((ITxTracer)this).ReportActionErrorDetails(error, actionOnly: true);
     public virtual void ReportActionRemainingGas(ulong gas) { }
     public virtual void ReportPrecompileAccountRead(Address address) { }
+    public virtual void ReportFeeRecipient(Address address) { }
     public virtual void ReportActionEnd(ulong gas, Address deploymentAddress, ReadOnlyMemory<byte> deployedCode) { }
     public virtual void ReportActionRevert(ulong gas, ReadOnlyMemory<byte> output) { }
     public virtual void ReportBlockHash(Hash256 blockHash) { }
