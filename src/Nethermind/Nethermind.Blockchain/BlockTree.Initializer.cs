@@ -5,7 +5,6 @@
 
 using System;
 using System.IO;
-using Nethermind.Blockchain.Headers;
 using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
