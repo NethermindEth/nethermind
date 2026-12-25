@@ -915,7 +915,7 @@ public class SnapRangeProofBoundaryTests
 
     // Patricia snap commits storage tries through atomic node batches, which a plain MemDb does not support.
     private static PatriciaSnapTrieFactory CreatePatriciaFactory() =>
-        new(new NodeStorage(new SnapshotableMemDb()), new MemDb(), LimboLogs.Instance);
+        new(new NodeStorage(new SnapshotableMemDb()), new MemDb(), NullDb.Instance, LimboLogs.Instance);
 
     private static IByteArrayList Proofs(byte[][] nodes) => new ByteArrayListAdapter(nodes.ToPooledList());
 
