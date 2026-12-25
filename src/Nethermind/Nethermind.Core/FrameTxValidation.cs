@@ -518,7 +518,8 @@ public static class FrameTxValidation
             return next + 1;
         }
 
-        if (next + 1 < frames.Length
+        if (next == deployIndex
+            && next + 1 < frames.Length
             && IsOnlyVerifyFrame(frames[next], sender)
             && IsPayFrame(frames[next + 1]))
         {

@@ -313,10 +313,14 @@ public class FrameTxValidationTests
         yield return Walk("SelfRelay_AllThreeAgree",
             [At(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, null, 1), At(FrameMode.Sender, FrameFlags.None, TestItem.AddressB, 2)],
             true, null, 1);
-        yield return Walk("CanonicalPaymasterBehindADeploy_AllThreeAgree",
-            [ExpiryFrame(1), new(FrameMode.Default, FrameFlags.None, FrameTxTestFrames.Eip7997Factory, 2, UInt256.Zero, FrameTxTestFrames.DeployData), At(FrameMode.Verify, FrameFlags.ApproveExecution, null, 4),
+        yield return Walk("CanonicalPaymasterBehindAnExpiry_AllThreeAgree",
+            [ExpiryFrame(1), At(FrameMode.Verify, FrameFlags.ApproveExecution, null, 2),
+             At(FrameMode.Verify, FrameFlags.ApprovePayment, sponsor, 4), At(FrameMode.Sender, FrameFlags.None, TestItem.AddressB, 8)],
+            true, sponsor, 7);
+        yield return Walk("PaymasterBehindADeploy_GrammarAloneDiverges",
+            [ExpiryFrame(1), FrameTxTestFrames.Deploy(2), At(FrameMode.Verify, FrameFlags.ApproveExecution, null, 4),
              At(FrameMode.Verify, FrameFlags.ApprovePayment, sponsor, 8), At(FrameMode.Sender, FrameFlags.None, TestItem.AddressB, 16)],
-            true, sponsor, 15);
+            true, sponsor, 31);
 
         // No frame may approve payment at all, so there is no boundary for a trailing VERIFY frame to sit behind.
         yield return Walk("NoApprovingFrame_NoBoundaryToSitBehind",
@@ -565,6 +569,35 @@ public class FrameTxValidationTests
         {
             candidate.SenderAddress = sender;
             candidate.Frames = [Frame(target: targetsFactory ? factory : TestItem.AddressB, data: data), SelfVerifyFrame()];
+        });
+
+        Assert.That(FrameTxValidation.HasRecognizedValidationPrefix(tx), Is.EqualTo(expected));
+    }
+
+    [TestCase(Hash256.Size - 1, false)]
+    [TestCase(Hash256.Size, true)]
+    public void HasRecognizedValidationPrefix_DeployFrameDataMustHoldASalt(int dataLength, bool expected)
+    {
+        byte[] data = new byte[dataLength];
+        Address sender = Nethermind.Evm.ContractAddress.From(Eip8141Constants.Eip7997FactoryAddress, new byte[Hash256.Size], []);
+        Transaction tx = CreateValidFrameTx(candidate =>
+        {
+            candidate.SenderAddress = sender;
+            candidate.Frames = [Frame(target: Eip8141Constants.Eip7997FactoryAddress, data: data), SelfVerifyFrame()];
+        });
+
+        Assert.That(FrameTxValidation.HasRecognizedValidationPrefix(tx), Is.EqualTo(expected));
+    }
+
+    [TestCase(false, true)]
+    [TestCase(true, false)]
+    public void HasRecognizedValidationPrefix_VerifyThenPayOnlyWithoutADeployFrame(bool deploy, bool expected)
+    {
+        Transaction tx = CreateValidFrameTx(candidate =>
+        {
+            candidate.SenderAddress = FrameTxTestFrames.DeployedSender;
+            TxFrame[] verifyThenPay = [Frame(FrameMode.Verify, FrameFlags.ApproveExecution), FrameTxTestFrames.Pay(TestItem.AddressB)];
+            candidate.Frames = deploy ? [FrameTxTestFrames.Deploy(), .. verifyThenPay] : verifyThenPay;
         });
 
         Assert.That(FrameTxValidation.HasRecognizedValidationPrefix(tx), Is.EqualTo(expected));
