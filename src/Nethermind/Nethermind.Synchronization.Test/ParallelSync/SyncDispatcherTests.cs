@@ -134,7 +134,6 @@ public class SyncDispatcherTests
         {
         }
 
-        public override bool IsFinished => false;
         public override string FeedName => nameof(TestSyncFeed);
 
         private int _pendingRequests;
@@ -627,11 +626,10 @@ public class SyncDispatcherTests
     }
 
     internal static async Task DispatchOnce<T>(T request, ISyncDownloader<T> downloader, ISyncPeerPool pool,
-        AllocationContexts context, CancellationToken token, ISyncFeed<T?>? productionFeed = null,
-        Func<T, PeerInfo?, SyncResponseHandlingResult>? handleResponse = null)
+        AllocationContexts context, CancellationToken token, Func<T, PeerInfo?, SyncResponseHandlingResult>? handleResponse = null)
     {
         using CancellationTokenSource shutdown = CancellationTokenSource.CreateLinkedTokenSource(token);
-        OneBatchFeed<T> feed = new(request, context, productionFeed: productionFeed, handleResponse: handleResponse);
+        OneBatchFeed<T> feed = new(request, context, handleResponse: handleResponse);
         await using SyncDispatcher<T> dispatcher = new(new TestSyncConfig(), feed, downloader, pool,
             new StaticPeerAllocationStrategyFactory<T>(FirstFree.Instance), LimboLogs.Instance);
         feed.Activate();
@@ -651,14 +649,13 @@ public class SyncDispatcherTests
 
     private sealed class OneBatchFeed<T>(T request, AllocationContexts context,
         SyncResponseHandlingResult result = SyncResponseHandlingResult.Emptish, bool disposeResponse = false,
-        ISyncFeed<T?>? productionFeed = null, Func<T, PeerInfo?, SyncResponseHandlingResult>? handleResponse = null) : SyncFeed<T>
+        Func<T, PeerInfo?, SyncResponseHandlingResult>? handleResponse = null) : SyncFeed<T>
     {
         private bool _issued;
         public TaskCompletionSource Handled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Accounted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public override bool IsMultiFeed => false;
         public override AllocationContexts Contexts => context;
-        public override bool IsFinished => false;
         public override string FeedName => nameof(OneBatchFeed<T>);
         public override void SyncModeSelectorOnChanged(SyncMode current) { }
         public override async Task<T> PrepareRequest(CancellationToken token = default)
@@ -676,7 +673,7 @@ public class SyncDispatcherTests
         {
             if (disposeResponse && response is IDisposable disposable) disposable.Dispose();
             Handled.TrySetResult();
-            return productionFeed?.HandleResponse(response, peer) ?? handleResponse?.Invoke(response, peer) ?? result;
+            return handleResponse?.Invoke(response, peer) ?? result;
         }
     }
 

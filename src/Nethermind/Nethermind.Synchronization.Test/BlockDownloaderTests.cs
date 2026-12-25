@@ -2429,7 +2429,6 @@ public partial class BlockDownloaderTests
         public TaskCompletionSource Accounted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public override bool IsMultiFeed => false;
         public override AllocationContexts Contexts => AllocationContexts.Blocks;
-        public override bool IsFinished => false;
         public override string FeedName => nameof(ValidatedBodyFeed);
         public override void SyncModeSelectorOnChanged(SyncMode current) { }
         public override async Task<BlocksRequest> PrepareRequest(CancellationToken token = default)

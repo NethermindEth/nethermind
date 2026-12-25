@@ -8,7 +8,6 @@ namespace Nethermind.Synchronization.ParallelSync
     public abstract class ActivatedSyncFeed<T> : SyncFeed<T>, IDisposable
     {
         private bool _disposed;
-        private bool _sleptOnModeChange;
 
         protected ActivatedSyncFeed() => StateChanged += OnStateChanged;
 
@@ -26,32 +25,20 @@ namespace Nethermind.Synchronization.ParallelSync
             if (ShouldBeActive(current))
             {
                 InitializeFeed();
-                // Cleared only once initialized, so a failed wake is retried, and before activating, so a new sleep is kept.
-                _sleptOnModeChange = false;
                 Activate();
             }
 
             if (ShouldBeDormant(current))
             {
-                _sleptOnModeChange = true;
                 FallAsleep();
             }
         }
 
-        /// <remarks>
-        /// A request already being prepared when the feed fell asleep can complete the download. The sync mode never
-        /// returns after that, so the feed has to be woken to finish.
-        /// </remarks>
         private bool ShouldBeActive(SyncMode current)
-            => CurrentState == SyncFeedState.Dormant
-                && ((current & ActivationSyncModes) != SyncMode.None || (_sleptOnModeChange && IsFinished));
+            => CurrentState == SyncFeedState.Dormant && (current & ActivationSyncModes) != SyncMode.None;
 
-        /// <remarks>
-        /// Completing the download ends the sync mode, but the feed only finishes in its next request, which a dormant
-        /// feed is never asked for.
-        /// </remarks>
         private bool ShouldBeDormant(SyncMode current)
-            => CurrentState == SyncFeedState.Active && (current & ActivationSyncModes) == SyncMode.None && !IsFinished;
+            => CurrentState == SyncFeedState.Active && (current & ActivationSyncModes) == SyncMode.None;
 
         protected abstract SyncMode ActivationSyncModes { get; }
 
