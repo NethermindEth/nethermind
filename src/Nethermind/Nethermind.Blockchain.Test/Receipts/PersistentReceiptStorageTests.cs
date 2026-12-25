@@ -1213,22 +1213,22 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts, bool histori
     [MaxTime(Timeout.MaxTestTime)]
     public void ReceiptsIterator_releases_a_malformed_stored_value(byte[] stored)
     {
-        (PersistentReceiptStorage storage, IndexReadDb blocks) = CreateStorageWithTrackedBlocks();
+        (PersistentReceiptStorage storage, PinnedReadDb blocks) = CreateStorageOver(new PinnedReadDb());
         (Block block, _) = PrepareBlock();
         blocks.Set(StoredReceiptsKey(block), stored);
 
         Assert.Catch<RlpReaderException>(() => storage.TryGetReceiptsIterator(block.Number, block.Hash!, out _));
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(blocks.SpanReads, Is.EqualTo(1));
-            Assert.That(blocks.Releases, Is.EqualTo(1));
+            Assert.That(blocks.Lent, Is.EqualTo(1));
+            Assert.That(blocks.Outstanding, Is.Zero);
         }
     }
 
     [Test, MaxTime(Timeout.MaxTestTime)]
     public void ReceiptsIterator_keeps_a_well_formed_stored_value_until_disposed()
     {
-        (PersistentReceiptStorage storage, IndexReadDb blocks) = CreateStorageWithTrackedBlocks();
+        (PersistentReceiptStorage storage, PinnedReadDb blocks) = CreateStorageOver(new PinnedReadDb());
         (Block block, TxReceipt[] receipts) = PrepareBlock();
         storage.Insert(block, receipts);
         storage.ClearCache();
@@ -1240,8 +1240,8 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts, bool histori
             {
                 Assert.That(iterator.TryGetNext(out TxReceiptStructRef receipt), Is.True);
                 Assert.That(receipt.GasUsedTotal, Is.EqualTo(receipts[0].GasUsedTotal));
-                Assert.That(blocks.SpanReads, Is.EqualTo(1));
-                Assert.That(blocks.Releases, Is.Zero);
+                Assert.That(blocks.Lent, Is.EqualTo(1));
+                Assert.That(blocks.Outstanding, Is.EqualTo(1));
             }
         }
         finally
@@ -1249,12 +1249,13 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts, bool histori
             iterator.Dispose();
         }
 
-        Assert.That(blocks.Releases, Is.EqualTo(1));
+        Assert.That(blocks.Outstanding, Is.Zero);
     }
 
-    private (PersistentReceiptStorage Storage, IndexReadDb Blocks) CreateStorageWithTrackedBlocks()
+    private (PersistentReceiptStorage Storage, IndexReadDb Blocks) CreateStorageWithTrackedBlocks() => CreateStorageOver(new IndexReadDb());
+
+    private (PersistentReceiptStorage Storage, TDb Blocks) CreateStorageOver<TDb>(TDb blocks) where TDb : IDb
     {
-        IndexReadDb blocks = new();
         IColumnsDb<ReceiptsColumns> columns = Substitute.For<IColumnsDb<ReceiptsColumns>>();
         columns.GetColumnDb(Arg.Any<ReceiptsColumns>()).Returns(call => call.Arg<ReceiptsColumns>() == ReceiptsColumns.Blocks
             ? blocks

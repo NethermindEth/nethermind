@@ -48,7 +48,7 @@ public sealed class TieredBlockDataStore(
     ISyncPivotStore syncPivotStore,
     IChainLevelInfoRepository chainLevels,
     IHistoryCutoff historyCutoff,
-    ILogManager logManager) : IBlockKeyedStore, IAsyncDisposable
+    ILogManager logManager) : IBlockKeyedStore, IPinnedValueOwner, IAsyncDisposable
 {
     public const int KeyLength = sizeof(ulong) + Hash256.Size;
 
@@ -121,8 +121,7 @@ public sealed class TieredBlockDataStore(
     [SkipLocalsInit]
     public ReadOnlySpan<byte> GetPinned(ulong blockNumber, scoped in ValueHash256 blockHash, out nint handle)
     {
-        handle = 0;
-        ReadOnlySpan<byte> value = CopyHistorical(blockNumber, blockHash);
+        ReadOnlySpan<byte> value = LendHistorical(blockNumber, blockHash, out handle);
         if (!value.IsEmpty) return value;
 
         Span<byte> key = stackalloc byte[KeyLength];
@@ -131,11 +130,24 @@ public sealed class TieredBlockDataStore(
         if (!value.IsEmpty) return value;
 
         ReleasePinned(handle);
-        handle = 0;
-        value = CopyHistorical(blockNumber, blockHash);
+        value = LendHistorical(blockNumber, blockHash, out handle);
         if (!value.IsEmpty || !bareHashFallback) return value;
 
         return ReadPinned(blockHash.Bytes, out handle);
+    }
+
+    /// <remarks>
+    /// The handle is the negated GC handle of the pooled memory, so lending allocates nothing. A database handle is a
+    /// pointer or a count, which is never negative.
+    /// </remarks>
+    private ReadOnlySpan<byte> LendHistorical(ulong blockNumber, scoped in ValueHash256 blockHash, out nint handle)
+    {
+        handle = 0;
+        MemoryManager<byte>? value = historical.Get(blockNumber, blockHash);
+        if (value is null) return default;
+
+        handle = -GCHandle.ToIntPtr(GCHandle.Alloc(value));
+        return value.GetSpan();
     }
 
     private ReadOnlySpan<byte> ReadPinned(scoped ReadOnlySpan<byte> key, out nint handle)
@@ -146,41 +158,15 @@ public sealed class TieredBlockDataStore(
         return db.Get(key);
     }
 
+    /// <inheritdoc/>
     public void ReleasePinned(nint handle)
     {
-        if (handle != 0) ((IReadOnlyNativeKeyValueStore)db).DangerousReleaseHandle(handle);
-    }
+        if (handle > 0) ((IReadOnlyNativeKeyValueStore)db).DangerousReleaseHandle(handle);
+        if (handle >= 0) return;
 
-    /// <summary>The value stored for the block.</summary>
-    /// <param name="owner">The database to release the value to, or <see langword="null"/> when it needs no release.</param>
-    [SkipLocalsInit]
-    public Span<byte> GetSpan(ulong blockNumber, scoped in ValueHash256 blockHash, out IDb? owner)
-    {
-        owner = null;
-        Span<byte> value = CopyHistorical(blockNumber, blockHash);
-        if (!value.IsEmpty) return value;
-
-        Span<byte> key = stackalloc byte[KeyLength];
-        KeyValueStoreExtensions.GetBlockNumPrefixedKey(blockNumber, blockHash, key);
-        value = db.GetSpan(key);
-        if (!value.IsEmpty)
-        {
-            owner = db;
-            return value;
-        }
-
-        db.DangerousReleaseMemory(value);
-        value = CopyHistorical(blockNumber, blockHash);
-        if (!value.IsEmpty || !bareHashFallback) return value;
-
-        owner = db;
-        return db.GetSpan(blockHash.Bytes);
-    }
-
-    private byte[]? CopyHistorical(ulong blockNumber, in ValueHash256 blockHash)
-    {
-        using MemoryManager<byte>? value = historical.Get(blockNumber, blockHash);
-        return value?.GetSpan().ToArray();
+        GCHandle lent = GCHandle.FromIntPtr(-handle);
+        if (lent.Target is IDisposable value) value.Dispose();
+        lent.Free();
     }
 
     /// <summary>Decodes the values of a batch of blocks, in their order. A missing value leaves the default.</summary>

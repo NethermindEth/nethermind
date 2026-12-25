@@ -1368,8 +1368,6 @@ public class LogFinderTests
     private sealed class LegacyReceiptFinder(byte[] receiptsData, IReceiptRefDecoder? decoder = null,
         Func<IReceiptsRecovery.IRecoveryContext>? recoveryContextFactory = null) : IReceiptFinder
     {
-        private readonly TestMemDb _blocksDb = new();
-
         public Hash256? FindBlockHash(Hash256 txHash) => null;
         public TxReceipt[] Get(Block block, bool recover = true, bool recoverSender = true) => [];
         public TxReceipt[] Get(Hash256 blockHash, bool recover = true) => [];
@@ -1379,7 +1377,8 @@ public class LogFinderTests
         {
             iterator = new ReceiptsIterator(
                 receiptsData,
-                _blocksDb,
+                null,
+                0,
                 recoveryContextFactory,
                 decoder ?? new ReceiptStorageDecoder());
             return true;

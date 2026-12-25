@@ -71,9 +71,6 @@ public class TieredBlockDataStoreTests
         using MemoryManager<byte>? databaseValue = store.GetFromDatabase(1, Hashes[0]);
         byte[] pinned = store.GetPinned(1, Hashes[0], out nint handle).ToArray();
         store.ReleasePinned(handle);
-        Span<byte> span = store.GetSpan(1, Hashes[0], out IDb? owner);
-        byte[] spanCopy = span.ToArray();
-        owner?.DangerousReleaseMemory(span);
         bool contained = store.Contains(1, Hashes[0]);
         store.Delete(1, Hashes[0]);
 
@@ -82,9 +79,28 @@ public class TieredBlockDataStoreTests
             Assert.That(value?.GetSpan().ToArray() ?? [], Is.EqualTo(expected));
             Assert.That(databaseValue?.GetSpan().ToArray() ?? [], Is.EqualTo(expected));
             Assert.That(pinned, Is.EqualTo(expected));
-            Assert.That(spanCopy, Is.EqualTo(expected));
             Assert.That(contained, Is.EqualTo(bareHashFallback));
             Assert.That(db.KeyExists(Hashes[0].Bytes), Is.EqualTo(!bareHashFallback));
+        }
+    }
+
+    [Test]
+    public void Lends_a_historical_value_without_copying_it_until_it_is_released()
+    {
+        CountingMemoryManager stored = new([1, 2, 3]);
+        IHistoricalBlobStore historical = Substitute.For<IHistoricalBlobStore>();
+        historical.Get(1, Hashes[0]).Returns(stored);
+        TieredBlockDataStore store = new(new TestMemDb(), bareHashFallback: true, historical, HistoricalValueCopier.Instance, _syncPivotStore, _chainLevels, _historyCutoff, LimboLogs.Instance);
+
+        bool sameMemory = store.GetPinned(1, Hashes[0], out nint handle) == stored.GetSpan();
+        int disposedWhileLent = stored.DisposeCount;
+        store.ReleasePinned(handle);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(sameMemory, Is.True);
+            Assert.That(disposedWhileLent, Is.Zero);
+            Assert.That(stored.DisposeCount, Is.EqualTo(1));
         }
     }
 
@@ -334,6 +350,15 @@ public class TieredBlockDataStoreTests
 
         void IRangeRemovableKeyValueStore.ReclaimRange(ReadOnlySpan<byte> firstKeyInclusive, ReadOnlySpan<byte> lastKeyExclusive) =>
             Reclaimed.Add((BinaryPrimitives.ReadUInt64BigEndian(firstKeyInclusive), BinaryPrimitives.ReadUInt64BigEndian(lastKeyExclusive)));
+    }
+
+    private sealed class CountingMemoryManager(byte[] bytes) : MemoryManager<byte>
+    {
+        public int DisposeCount { get; private set; }
+        public override Span<byte> GetSpan() => bytes;
+        public override MemoryHandle Pin(int elementIndex = 0) => throw new NotSupportedException();
+        public override void Unpin() { }
+        protected override void Dispose(bool disposing) => DisposeCount++;
     }
 
     private sealed class FailingFlushStore(HistoricalBlobStore store) : IHistoricalBlobStore, IDisposable

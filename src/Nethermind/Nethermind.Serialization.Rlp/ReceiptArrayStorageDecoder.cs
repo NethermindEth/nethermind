@@ -861,7 +861,7 @@ public sealed class ReceiptArrayStorageDecoder(bool compactEncoding = true, bool
         return true;
     }
 
-    public IReceiptRefDecoder GetRefDecoder(Span<byte> receiptsData) =>
+    public IReceiptRefDecoder GetRefDecoder(ReadOnlySpan<byte> receiptsData) =>
         IsCompactEncoding(receiptsData)
             ? (IReceiptRefDecoder)GetCompactDecoder()
             : Decoder;

@@ -643,7 +643,7 @@ namespace Nethermind.Blockchain.Receipts
             }
             finally
             {
-                ReleasePinned(_receiptsDb, handle);
+                _receipts.ReleasePinned(handle);
             }
         }
 
@@ -745,7 +745,7 @@ namespace Nethermind.Blockchain.Receipts
             }
             finally
             {
-                ReleasePinned(_receiptsDb, handle);
+                _receipts.ReleasePinned(handle);
             }
         }
 
@@ -788,7 +788,7 @@ namespace Nethermind.Blockchain.Receipts
             }
             finally
             {
-                ReleasePinned(_receiptsDb, handle);
+                _receipts.ReleasePinned(handle);
             }
         }
 
@@ -892,7 +892,7 @@ namespace Nethermind.Blockchain.Receipts
             }
             finally
             {
-                ReleasePinned(_receiptsDb, handle);
+                _receipts.ReleasePinned(handle);
             }
         }
 
@@ -914,7 +914,7 @@ namespace Nethermind.Blockchain.Receipts
             }
             finally
             {
-                ReleasePinned(_receiptsDb, handle);
+                _receipts.ReleasePinned(handle);
             }
         }
 
@@ -955,7 +955,7 @@ namespace Nethermind.Blockchain.Receipts
                 return false;
             }
 
-            Span<byte> receiptsData = _receipts.GetSpan(blockNumber, blockHash, out IDb? receiptsDataOwner);
+            ReadOnlySpan<byte> receiptsData = _receipts.GetPinned(blockNumber, blockHash, out nint handle);
             try
             {
                 IReceiptRefDecoder refDecoder = _storageDecoder.GetRefDecoder(receiptsData);
@@ -963,21 +963,21 @@ namespace Nethermind.Blockchain.Receipts
                 {
                     IReceiptsRecovery.IDeferredLogRecoveryContext context = _defaultReceiptsRecovery.CreateDeferredLogRecoveryContext(
                         new RecoveryBlockSource(this, blockNumber, blockHash));
-                    iterator = new ReceiptsIterator(receiptsData, receiptsDataOwner, refDecoder, context, blockHash, blockNumber);
+                    iterator = new ReceiptsIterator(receiptsData, _receipts, handle, refDecoder, context, blockHash, blockNumber);
                     return true;
                 }
-                iterator = CreateRecoveryIterator(receiptsData, receiptsDataOwner, blockNumber, blockHash, refDecoder);
+                iterator = CreateRecoveryIterator(receiptsData, handle, blockNumber, blockHash, refDecoder);
                 return true;
             }
             catch
             {
                 // No iterator took the value, so nothing else will release it; a malformed one throws here.
-                receiptsDataOwner?.DangerousReleaseMemory(receiptsData);
+                _receipts.ReleasePinned(handle);
                 throw;
             }
         }
 
-        private ReceiptsIterator CreateRecoveryIterator(Span<byte> receiptsData, IDb? receiptsDataOwner, ulong blockNumber, Hash256 blockHash, IReceiptRefDecoder refDecoder)
+        private ReceiptsIterator CreateRecoveryIterator(ReadOnlySpan<byte> receiptsData, nint handle, ulong blockNumber, Hash256 blockHash, IReceiptRefDecoder refDecoder)
         {
             Func<IReceiptsRecovery.IRecoveryContext?> recoveryContextFactory = static () => null;
             Func<IReceiptsRecovery.IRecoveryContext?>? logRecoveryContextFactory = null;
@@ -987,7 +987,7 @@ namespace Nethermind.Blockchain.Receipts
                 logRecoveryContextFactory = () => _receiptsRecovery.CreateLogRecoveryContext(GetRecoveryBlock(blockNumber, blockHash));
             }
 
-            return new ReceiptsIterator(receiptsData, receiptsDataOwner, recoveryContextFactory, refDecoder, logRecoveryContextFactory);
+            return new ReceiptsIterator(receiptsData, _receipts, handle, recoveryContextFactory, refDecoder, logRecoveryContextFactory);
         }
 
         private readonly struct RecoveryBlockSource(PersistentReceiptStorage storage, ulong blockNumber, Hash256 blockHash)
