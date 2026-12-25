@@ -4,6 +4,7 @@
 using System;
 using System.Linq;
 using BenchmarkDotNet.Attributes;
+using Nethermind.Blockchain.Historical;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Blocks;
@@ -74,14 +75,15 @@ public class SyncServerReceiptsBenchmarks
         _serializer69 = new ReceiptsMessageInnerSerializer69(specProvider);
         LogEntry[] logs = [.. Enumerable.Range(0, LogsPerReceipt).Select(static i => new LogEntry(
             TestItem.Addresses[i], new UInt256((ulong)i + 1).ToBigEndian(), [TestItem.KeccakA, TestItem.Keccaks[i], TestItem.Keccaks[i + 1]]))];
-        BlockStore blockStore = new(new TestMemDb());
+        BlockStore blockStore = TestTieredBlockDataStore.BlockStoreOver(new TestMemDb());
         BlockTreeBuilder builder = Build.A.BlockTree().WithSpecProvider(specProvider).WithBlockStore(blockStore).OfChainLength(1);
         BlockTree blockTree = builder.TestObject;
 
         TestMemColumnsDb<ReceiptsColumns> receiptsDb = new();
         receiptsDb.GetColumnDb(ReceiptsColumns.Blocks).Set(Keccak.Zero, []);
         PersistentReceiptStorage receiptStorage = new(
-            receiptsDb, specProvider, new ReceiptsRecovery(ecdsa, specProvider), blockTree, blockStore, new ReceiptConfig())
+            receiptsDb,
+            TestTieredBlockDataStore.DatabaseOnly(receiptsDb.GetColumnDb(ReceiptsColumns.Blocks)), specProvider, new ReceiptsRecovery(ecdsa, specProvider), blockTree, blockStore, new ReceiptConfig())
         { MigratedBlockNumber = 0 };
 
         _servedHashes = new Hash256[ServedBlocks];
@@ -155,7 +157,8 @@ public class SyncServerReceiptsBenchmarks
         BlockTree blockTree, BlockStore blockStore, IHeaderStore headerStore, IColumnsDb<ReceiptsColumns> receiptsDb, TestSpecProvider specProvider, EthereumEcdsa ecdsa)
     {
         PersistentReceiptStorage storage = new(
-            receiptsDb, specProvider, new ReceiptsRecovery(ecdsa, specProvider), blockTree, blockStore, new ReceiptConfig())
+            receiptsDb,
+            TestTieredBlockDataStore.DatabaseOnly(receiptsDb.GetColumnDb(ReceiptsColumns.Blocks)), specProvider, new ReceiptsRecovery(ecdsa, specProvider), blockTree, blockStore, new ReceiptConfig())
         { MigratedBlockNumber = 0 };
 
         return new SyncServer(

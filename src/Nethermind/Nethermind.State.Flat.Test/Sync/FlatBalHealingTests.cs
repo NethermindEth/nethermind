@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Nethermind.Blockchain.Historical;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Core;
@@ -52,7 +53,7 @@ public class FlatBalHealingTests
         _reassembler = new TrieReassembler(_persistence, LimboLogs.Instance);
         _codeDb = new TestMemDb();
         _balDb = new MemDb();
-        _balStore = new BlockAccessListStore(_balDb);
+        _balStore = new BlockAccessListStore(TestTieredBlockDataStore.DatabaseOnly(_balDb));
         _blockTree = Substitute.For<IBlockTree>();
         _syncStore = Substitute.For<ITreeSyncStore>();
         _codeRecovery = Substitute.For<ICodeRecovery>();

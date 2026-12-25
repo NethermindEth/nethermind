@@ -67,6 +67,7 @@ namespace Nethermind.Synchronization.FastBlocks
         private readonly ISyncPeerPool _syncPeerPool;
         private readonly IHistoryPruner _historyPruner;
         private readonly ReceiptDownloadStrategy _receiptDownloadStrategy;
+        private readonly ulong _flushDbInterval;
         private bool _receiptStorageTakesEncoded = true;
 
         private SyncStatusList _syncStatusList;
@@ -89,7 +90,8 @@ namespace Nethermind.Synchronization.FastBlocks
             ISyncReport syncReport,
             IHistoryPruner historyPruner,
             [KeyFilter(DbNames.Metadata)] IDb metadataDb,
-            ILogManager logManager)
+            ILogManager logManager,
+            ulong flushDbInterval = DefaultFlushDbInterval)
             : base(metadataDb, specProvider, logManager?.GetClassLogger<ReceiptsSyncFeed>() ?? default)
         {
             _receiptStorage = receiptStorage;
@@ -101,6 +103,7 @@ namespace Nethermind.Synchronization.FastBlocks
             _blockTree = blockTree;
             _blockStore = blockStore;
             _historyPruner = historyPruner;
+            _flushDbInterval = flushDbInterval;
             _receiptDownloadStrategy = new(_blockTree, _receiptStorage, _syncReport, _historyPruner);
 
             if (!_syncConfig.FastSync)
@@ -175,7 +178,7 @@ namespace Nethermind.Synchronization.FastBlocks
                 while (!_syncStatusList.TryGetInfosForBatch(requestSize, _receiptDownloadStrategy, out infos))
                 {
                     token.ThrowIfCancellationRequested();
-                    _syncPointers.LowestInsertedReceiptBlockNumber = _syncStatusList.LowestInsertWithoutGaps;
+                    Flush();
                     UpdateSyncReport();
                 }
 
@@ -208,9 +211,19 @@ namespace Nethermind.Synchronization.FastBlocks
                 }
             }
 
-            _syncPointers.LowestInsertedReceiptBlockNumber = _syncStatusList.LowestInsertWithoutGaps;
+            if (ShouldFlush(_syncStatusList.LowestInsertWithoutGaps, _flushDbInterval))
+            {
+                Flush();
+            }
 
             return batch;
+        }
+
+        private void Flush()
+        {
+            ulong lowestInsertedAtPoint = _syncStatusList.LowestInsertWithoutGaps;
+            _receiptStorage.Flush();
+            _syncPointers.LowestInsertedReceiptBlockNumber = lowestInsertedAtPoint;
         }
 
         public override SyncResponseHandlingResult HandleResponse(ReceiptsSyncBatch? batch, PeerInfo? peer = null)

@@ -8,6 +8,7 @@ using System.Linq;
 using System.Threading;
 using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Headers;
+using Nethermind.Blockchain.Historical;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Collections;
@@ -36,7 +37,7 @@ public class SnapServerTests
         _codeDb = new TestMemDb();
         _balDb = new ReadCountingDb();
         _headerStore = new HeaderStore(new TestMemDb(), new TestMemDb());
-        _balStore = new BlockAccessListStore(_balDb);
+        _balStore = new BlockAccessListStore(TestTieredBlockDataStore.DatabaseOnly(_balDb));
         _server = new SnapServer(NoopSnapServer.Instance, _codeDb, _headerStore, _balStore);
     }
 
@@ -526,6 +527,7 @@ public class SnapServerTests
         public bool Exists(ulong blockNumber, Hash256 blockHash) => inner.Exists(blockNumber, blockHash);
         public void Delete(ulong blockNumber, Hash256 blockHash) => inner.Delete(blockNumber, blockHash);
         public void DeleteRange(ulong fromInclusive, ulong toExclusive) => inner.DeleteRange(fromInclusive, toExclusive);
+        public void Flush() => inner.Flush();
 
         public int AppendRlps(ReadOnlySpan<ulong> blockNumbers, ReadOnlySpan<ValueHash256> blockHashes, ArrayPoolList<byte> destination,
             Span<Range?> ranges, long byteLimit = long.MaxValue)

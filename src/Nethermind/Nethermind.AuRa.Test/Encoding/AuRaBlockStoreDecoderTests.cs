@@ -3,6 +3,7 @@
 
 using System.Linq;
 using Nethermind.Blockchain.Blocks;
+using Nethermind.Blockchain.Historical;
 using Nethermind.Consensus.AuRa;
 using Nethermind.Core;
 using Nethermind.Core.Test;
@@ -24,7 +25,7 @@ public class AuRaBlockStoreDecoderTests
         Block block = AuRaGenesisShapedBlock();
 
         TestMemDb db = new();
-        BlockStore store = new(db, new AuRaHeaderDecoder());
+        BlockStore store = new(db, TestTieredBlockDataStore.DatabaseOnly(db), new AuRaHeaderDecoder());
         store.Insert(block);
 
         Block? retrieved = store.Get(block.Number, block.Hash!);
@@ -43,10 +44,10 @@ public class AuRaBlockStoreDecoderTests
 
         TestMemDb db = new();
         // Persist with the AuRa-aware decoder, as the node does.
-        new BlockStore(db, new AuRaHeaderDecoder()).Insert(block);
+        new BlockStore(db, TestTieredBlockDataStore.DatabaseOnly(db), new AuRaHeaderDecoder()).Insert(block);
 
         // The pre-fix wiring left BlockStore without a decoder, so it fell back to the base HeaderDecoder.
-        BlockStore baseStore = new(db);
+        BlockStore baseStore = new(db, TestTieredBlockDataStore.DatabaseOnly(db));
 
         Assert.That(() => baseStore.Get(block.Number, block.Hash!), Throws.InstanceOf<RlpReaderException>());
     }

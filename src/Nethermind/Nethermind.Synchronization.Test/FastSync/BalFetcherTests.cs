@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
+using Nethermind.Blockchain.Historical;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Synchronization;
@@ -73,7 +74,7 @@ public class BalFetcherTests
         _container = new ContainerBuilder().AddModule(new TestNethermindModule()).Build();
         _blockTree = _container.Resolve<IBlockTree>();
         _balDb = new MemDb();
-        _balStore = new BlockAccessListStore(_balDb);
+        _balStore = new BlockAccessListStore(TestTieredBlockDataStore.DatabaseOnly(_balDb));
         _pool = Substitute.For<ISyncPeerPool>();
         _stats = Substitute.For<INodeStatsManager>();
         _fetcher = new BalFetcher(_pool, _blockTree, _balStore, new TestSyncConfig { SyncDispatcherAllocateTimeoutMs = AllocateTimeoutMs }, LimboLogs.Instance, _stats);
@@ -905,7 +906,7 @@ public class BalFetcherTests
             From = genesis.Header;
             To = Build.A.BlockHeader.WithNumber(1).WithParentHash(From.Hash!).WithBlockAccessListHash(Keccak.Compute(_validBal)).TestObject;
             Tree.Insert(To);
-            Store = new(_balDb);
+            Store = new(TestTieredBlockDataStore.DatabaseOnly(_balDb));
             Pool = _node.Resolve<SyncPeerPool>();
             Fetcher = new(Pool, Tree, Store, new TestSyncConfig { SyncDispatcherAllocateTimeoutMs = 1000 }, LimboLogs.Instance);
             Pool.Start();

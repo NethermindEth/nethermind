@@ -6,6 +6,7 @@ using System.Reflection;
 using BenchmarkDotNet.Attributes;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
+using Nethermind.Blockchain.Historical;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Consensus.Tracing;
 using Nethermind.Core;
@@ -102,7 +103,7 @@ public class TraceTransactionIndexBenchmarks
     }
 
     private static PersistentReceiptStorage CreateStorage(TestMemColumnsDb<ReceiptsColumns> receiptsDb) =>
-        new(receiptsDb,
+        new(receiptsDb, TestTieredBlockDataStore.DatabaseOnly(receiptsDb.GetColumnDb(ReceiptsColumns.Blocks)),
             MainnetSpecProvider.Instance,
             new ReceiptsRecovery(new EthereumEcdsa(BlockchainIds.Mainnet), MainnetSpecProvider.Instance),
             Substitute.For<IBlockTree>(),

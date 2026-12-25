@@ -145,6 +145,8 @@ namespace Nethermind.Blockchain.Receipts
             return null;
         }
 
+        public void Flush() { }
+
         public ulong MigratedBlockNumber { get; set; }
 
         public int Count => _transactions.Count;

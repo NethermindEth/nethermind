@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Nethermind.Blockchain.Historical;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Find;
@@ -14,6 +15,7 @@ using Nethermind.Db;
 using Nethermind.Specs;
 using NSubstitute;
 using NUnit.Framework;
+using Nethermind.Core.Test;
 
 namespace Nethermind.TxPool.Test
 {
@@ -42,8 +44,10 @@ namespace Nethermind.TxPool.Test
                 .TestObject;
             _blockStore = Substitute.For<IBlockStore>();
             ReceiptsRecovery receiptsRecovery = new(_ethereumEcdsa, _specProvider);
+            MemColumnsDb<ReceiptsColumns> receiptsDb = new();
             _persistentStorage = new PersistentReceiptStorage(
-                new MemColumnsDb<ReceiptsColumns>(),
+                receiptsDb,
+                TestTieredBlockDataStore.DatabaseOnly(receiptsDb.GetColumnDb(ReceiptsColumns.Blocks)),
                 _specProvider,
                 receiptsRecovery,
                 _blockTree,

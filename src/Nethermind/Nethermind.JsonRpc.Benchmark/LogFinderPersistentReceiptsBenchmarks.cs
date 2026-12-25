@@ -3,6 +3,7 @@
 
 using Autofac;
 using BenchmarkDotNet.Attributes;
+using Nethermind.Blockchain.Historical;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Find;
@@ -68,7 +69,7 @@ public class LogFinderPersistentReceiptsBenchmarks
         containerBuilder.AddSingleton<ISpecProvider>(MainnetSpecProvider.Instance);
         containerBuilder.AddSingleton<IBlockTree>(blockTree);
         // A fresh block store has no block cache, so recovery reads the stored block body.
-        containerBuilder.AddSingleton<IBlockStore>(new BlockStore(builder.BlocksDb));
+        containerBuilder.AddSingleton<IBlockStore>(new BlockStore(builder.BlocksDb, TestTieredBlockDataStore.DatabaseOnly(builder.BlocksDb)));
         containerBuilder.AddSingleton<IColumnsDb<ReceiptsColumns>>(new TestMemColumnsDb<ReceiptsColumns>());
         _container = containerBuilder.Build();
 

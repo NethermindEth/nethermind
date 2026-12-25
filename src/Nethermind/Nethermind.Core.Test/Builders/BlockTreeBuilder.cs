@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Nethermind.Blockchain.Historical;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Find;
@@ -76,6 +77,7 @@ namespace Nethermind.Core.Test.Builders
                         ChainLevelInfoRepository,
                         _specProvider,
                         SyncConfig,
+                        SyncPivotStore,
                         StateBoundary,
                         _logManager,
                         new BlockTreeMutationLock());
@@ -94,6 +96,9 @@ namespace Nethermind.Core.Test.Builders
 
         public ISyncConfig SyncConfig { get; set; } = new SyncConfig();
 
+        private ISyncPivotStore? _syncPivotStore;
+        public ISyncPivotStore SyncPivotStore => _syncPivotStore ??= new SyncPivotStore(MetadataDb, SyncConfig, _logManager);
+
         public TestStateBoundary StateBoundary { get; set; } = new();
 
         public IDb BlocksDb { get; set; } = new TestMemDb();
@@ -104,7 +109,7 @@ namespace Nethermind.Core.Test.Builders
         {
             get
             {
-                return _blockStore ??= new BlockStore(BlocksDb);
+                return _blockStore ??= new BlockStore(BlocksDb, TestTieredBlockDataStore.DatabaseOnly(BlocksDb));
             }
             set
             {
@@ -134,7 +139,7 @@ namespace Nethermind.Core.Test.Builders
         {
             get
             {
-                return _balStore ??= new BlockAccessListStore(BlockAccessListsDb);
+                return _balStore ??= new BlockAccessListStore(TestTieredBlockDataStore.DatabaseOnly(BlockAccessListsDb));
             }
             set
             {

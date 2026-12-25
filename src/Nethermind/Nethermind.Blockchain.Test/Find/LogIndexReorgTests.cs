@@ -418,5 +418,6 @@ public class LogIndexReorgTests
             inner.Insert(block, txReceipts, spec, ensureCanonical, writeFlags, lastBlockNumber);
         public bool HasBlock(ulong blockNumber, Hash256 hash) => inner.HasBlock(blockNumber, hash);
         public void RemoveReceipts(Block block) => inner.RemoveReceipts(block);
+        public void Flush() => inner.Flush();
     }
 }

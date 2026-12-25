@@ -6,6 +6,7 @@ using Autofac;
 using BenchmarkDotNet.Attributes;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
+using Nethermind.Blockchain.Historical;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Core;
 using Nethermind.Core.Caching;
@@ -106,5 +107,5 @@ public class TransactionLookupBenchmarks
     }
 
     private static PersistentReceiptStorage CreateReceiptStorage(TestMemColumnsDb<ReceiptsColumns> receiptsDb, ISpecProvider specProvider, IBlockTree blockTree, IBlockStore blockStore) =>
-        new(receiptsDb, specProvider, new ReceiptsRecovery(new EthereumEcdsa(specProvider.ChainId), specProvider), blockTree, blockStore, new ReceiptConfig());
+        new(receiptsDb, TestTieredBlockDataStore.DatabaseOnly(receiptsDb.GetColumnDb(ReceiptsColumns.Blocks)), specProvider, new ReceiptsRecovery(new EthereumEcdsa(specProvider.ChainId), specProvider), blockTree, blockStore, new ReceiptConfig());
 }

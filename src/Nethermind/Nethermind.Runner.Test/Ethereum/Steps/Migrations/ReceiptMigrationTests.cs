@@ -619,6 +619,7 @@ namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations
             }
 
             public bool HasBlock(ulong blockNumber, Hash256 hash) => outStorage.HasBlock(blockNumber, hash);
+            public void Flush() => outStorage.Flush();
 
             public void EnsureCanonical(Block block)
             {

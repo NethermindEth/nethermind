@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -31,6 +32,7 @@ using Nethermind.Synchronization.Peers;
 using Nethermind.Synchronization.Peers.AllocationStrategies;
 using Nethermind.Synchronization.Reporting;
 using NSubstitute;
+using NSubstitute.ExceptionExtensions;
 using NUnit.Framework;
 
 namespace Nethermind.Synchronization.Test.FastBlocks;
@@ -116,6 +118,21 @@ public class BlockAccessListsSyncFeedTests
             peerInfo,
             DisconnectReason.InvalidTxOrUncle,
             Arg.Is<string>(static message => message.Contains("invalid block access list")));
+    }
+
+    [Test]
+    public async Task Keeps_block_access_lists_progress_when_flushing_them_fails()
+    {
+        SetUpThreeBlockFeed(BlockAccessListEncodings.Canonical);
+        using BlockAccessListsSyncBatch batch = (await _feed.PrepareRequest())!;
+        batch.Response = BuildBlockAccessLists(batch.Infos.OfType<BlockInfo>().Select(static _ => BlockAccessListEncodings.Canonical).ToArray());
+        batch.ResponseSourcePeer = CreateSession(TestItem.PublicKeyA);
+        ulong? pointerBefore = _syncPointers.LowestInsertedBlockAccessListBlockNumber;
+        _feed.HandleResponse(batch);
+        _blockAccessListStore.When(static store => store.Flush()).Throw(new IOException("Flush failed"));
+
+        Assert.That(() => _feed.PrepareRequest(), Throws.InstanceOf<IOException>());
+        Assert.That(_syncPointers.LowestInsertedBlockAccessListBlockNumber, Is.EqualTo(pointerBefore));
     }
 
     [Test]

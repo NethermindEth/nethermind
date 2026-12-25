@@ -26,6 +26,9 @@ public class SimulateDictionaryBlockStore(IBlockStore baseBlockStore) : IBlockSt
     public void Insert(BlockHeader header, ReadOnlySpan<byte> body, WriteFlags writeFlags = WriteFlags.None) =>
         throw new NotSupportedException();
 
+    /// <remarks>Everything inserted is held in memory for the simulation only.</remarks>
+    public void Flush() { }
+
     public void DeleteRange(ulong fromInclusive, ulong toExclusive)
     {
         // Iterates what is held rather than the span: the interface promises a cost independent of the range, and

@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
 using Nethermind.Blockchain.Blocks;
+using Nethermind.Blockchain.Historical;
 using Nethermind.Core;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
@@ -27,14 +28,14 @@ public class DeferredBlockStoreTests
     public void SetUp()
     {
         _writer = DeferredWriteTestHelpers.ManualWriter(_barrier);
-        _store = new BlockStore(_db, null, _writer, persistenceBarrier: _barrier);
+        _store = new BlockStore(_db, TestTieredBlockDataStore.DatabaseOnly(_db), null, _writer, persistenceBarrier: _barrier);
     }
 
     [TearDown]
     public Task TearDown() => _writer.DisposeAsync().AsTask();
 
     // A fresh store over the same database, proving what is durable independent of the overlay.
-    private BlockStore Reopen() => new(_db);
+    private BlockStore Reopen() => new(_db, TestTieredBlockDataStore.DatabaseOnly(_db));
 
     private static Block BlockNumbered(ulong number) => Build.A.Block.WithNumber(number).TestObject;
 
@@ -187,7 +188,7 @@ public class DeferredBlockStoreTests
     public async Task Disabled_writer_inserts_synchronously()
     {
         await using DeferredBlockDataWriter disabled = DeferredWriteTestHelpers.DisabledWriter();
-        BlockStore store = new(_db, null, disabled);
+        BlockStore store = new(_db, TestTieredBlockDataStore.DatabaseOnly(_db), null, disabled);
 
         Block block = BlockNumbered(1);
         store.InsertDeferred(block);
@@ -200,7 +201,8 @@ public class DeferredBlockStoreTests
     {
         IStatePersistenceBarrier barrier = Substitute.For<IStatePersistenceBarrier>();
         await using DeferredBlockDataWriter writer = DeferredWriteTestHelpers.ManualWriter();
-        _ = new BlockStore(new TestMemDb(), null, writer, persistenceBarrier: barrier);
+        TestMemDb db = new();
+        _ = new BlockStore(db, TestTieredBlockDataStore.DatabaseOnly(db), null, writer, persistenceBarrier: barrier);
 
         barrier.Received(1).RegisterBlockBodyFlush(Arg.Any<Action>());
         barrier.DidNotReceive().RegisterFlush(Arg.Any<Action>());

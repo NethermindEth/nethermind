@@ -3,12 +3,14 @@
 
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Headers;
+using Nethermind.Blockchain.Historical;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Db;
 using Nethermind.Xdc.RLP;
 using NUnit.Framework;
+using Nethermind.Core.Test;
 
 namespace Nethermind.Xdc.Test;
 
@@ -30,7 +32,7 @@ internal class XdcBlockAndHeaderStoreTests
         blockDb = new MemDb();
 
         _headerStore = new XdcHeaderStore(headerDb, blockNumDb, new XdcHeaderDecoder());
-        _blockStore = new XdcBlockStore(blockDb, new XdcHeaderDecoder());
+        _blockStore = new XdcBlockStore(blockDb, TestTieredBlockDataStore.DatabaseOnly(blockDb), new XdcHeaderDecoder());
     }
 
     [Test]

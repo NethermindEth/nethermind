@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2024 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Nethermind.Blockchain.Historical;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Logging;
@@ -2445,7 +2446,7 @@ public partial class SnapProviderTests
         roots[40] = CommitSource(40);
 
         Dictionary<ulong, BlockHeader> headers = [];
-        BlockAccessListStore balStore = new(new MemDb());
+        BlockAccessListStore balStore = new(TestTieredBlockDataStore.DatabaseOnly(new MemDb()));
         for (ulong number = 1; number <= 40; number++)
         {
             headers[number] = Build.A.BlockHeader.WithNumber(number).WithParentHash(headers.GetValueOrDefault(number - 1)?.Hash ?? Keccak.Zero)

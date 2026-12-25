@@ -7,6 +7,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
+using Nethermind.Blockchain.Historical;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Receipts;
@@ -319,7 +320,7 @@ public class BlockchainBridgeTests
 
         public StoredChain()
         {
-            BlockStore = new BlockStore(new MemDb());
+            BlockStore = TestTieredBlockDataStore.BlockStoreOver(new MemDb());
             BlockTree = Substitute.For<IBlockTree>();
             BlockTree.FindHeader(Arg.Any<Hash256>(), Arg.Any<BlockTreeLookupOptions>(), Arg.Any<ulong?>())
                 .Returns(call => !_fullBlocks && _header?.Hash == call.Arg<Hash256>() ? _header : null);
@@ -375,7 +376,7 @@ public class BlockchainBridgeTests
         }
 
         private PersistentReceiptStorage CreateReceiptStorage(TestMemColumnsDb<ReceiptsColumns> receiptsDb) =>
-            new(receiptsDb, _specProvider, new ReceiptsRecovery(new EthereumEcdsa(_specProvider.ChainId), _specProvider), BlockTree, BlockStore, new ReceiptConfig());
+            new(receiptsDb, TestTieredBlockDataStore.DatabaseOnly(receiptsDb.GetColumnDb(ReceiptsColumns.Blocks)), _specProvider, new ReceiptsRecovery(new EthereumEcdsa(_specProvider.ChainId), _specProvider), BlockTree, BlockStore, new ReceiptConfig());
 
         public void Dispose() => _container.Dispose();
     }

@@ -1773,7 +1773,7 @@ public class SyncPeerPoolTests
         node.Resolve<IBlockTree>().Insert(pivot, BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
         using BodiesSyncFeed feed = new(MainnetSpecProvider.Instance, target,
             new BlockValidator(Always.Valid, Always.Valid, Always.Valid, MainnetSpecProvider.Instance, LimboLogs.Instance),
-            new MemorySyncPointers(), pool, config, new NullSyncReport(), Substitute.For<IHistoryPruner>(), blocksDb, metadataDb, LimboLogs.Instance);
+            new MemorySyncPointers(), pool, config, new NullSyncReport(), Substitute.For<IHistoryPruner>(), TestTieredBlockDataStore.BlockStoreOver(blocksDb), metadataDb, LimboLogs.Instance);
         ISyncPeer remote = Substitute.For<ISyncPeer>();
         remote.Node.Returns(new Node(TestItem.PublicKeyA, "127.0.0.1", 30303));
         remote.HeadHash = pivot.Hash!;

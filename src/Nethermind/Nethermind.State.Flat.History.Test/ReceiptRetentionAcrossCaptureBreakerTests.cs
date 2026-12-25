@@ -4,6 +4,7 @@
 using System;
 using System.IO;
 using System.Threading;
+using Nethermind.Blockchain.Historical;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Receipts;
@@ -128,6 +129,7 @@ public class ReceiptRetentionAcrossCaptureBreakerTests
 
     private PersistentReceiptStorage CreateStorage() => new(
         _receiptsDb,
+        TestTieredBlockDataStore.DatabaseOnly(_receiptsDb.GetColumnDb(ReceiptsColumns.Blocks)),
         _specProvider,
         new ReceiptsRecovery(new EthereumEcdsa(_specProvider.ChainId), _specProvider),
         _blockTree,

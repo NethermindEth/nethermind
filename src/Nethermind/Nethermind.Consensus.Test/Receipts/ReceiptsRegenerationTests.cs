@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using Autofac;
+using Nethermind.Blockchain.Historical;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Find;
@@ -40,6 +41,7 @@ using Nethermind.State.Flat.History;
 using Nethermind.State.OverridableEnv;
 using NSubstitute;
 using NUnit.Framework;
+using Nethermind.Core.Test;
 
 namespace Nethermind.Consensus.Test.Receipts;
 
@@ -448,6 +450,7 @@ public class ReceiptsRegenerationTests
         IReceiptsRecovery recovery = chain.Container.Resolve<IReceiptsRecovery>();
         PersistentReceiptStorage storage = new(
             chain.Container.Resolve<IColumnsDb<ReceiptsColumns>>(),
+            TestTieredBlockDataStore.DatabaseOnly(chain.Container.Resolve<IColumnsDb<ReceiptsColumns>>().GetColumnDb(ReceiptsColumns.Blocks)),
             chain.SpecProvider,
             recovery,
             chain.BlockTree,

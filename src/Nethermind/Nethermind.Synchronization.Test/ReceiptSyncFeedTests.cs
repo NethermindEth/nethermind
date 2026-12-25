@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
+using Nethermind.Blockchain.Historical;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Receipts;
@@ -26,6 +27,7 @@ using Nethermind.Synchronization.Peers.AllocationStrategies;
 using Nethermind.Synchronization.Reporting;
 using NSubstitute;
 using NUnit.Framework;
+using Nethermind.Core.Test;
 
 namespace Nethermind.Synchronization.Test;
 
@@ -52,7 +54,7 @@ public class ReceiptSyncFeedTests
             .TestObject;
 
         _receiptStorage = Substitute.For<IReceiptStorage>();
-        _syncingToBlockStore = new BlockStore(new MemDb());
+        _syncingToBlockStore = TestTieredBlockDataStore.BlockStoreOver(new MemDb());
         _syncingToBlockTree = Build.A.BlockTree()
             .WithBlockStore(_syncingToBlockStore)
             .TestObject;

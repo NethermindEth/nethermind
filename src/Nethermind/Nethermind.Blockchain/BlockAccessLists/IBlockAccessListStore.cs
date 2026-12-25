@@ -88,6 +88,10 @@ public interface IBlockAccessListStore
     /// <summary>Drops every access list in <c>[fromInclusive, toExclusive)</c> in one operation.</summary>
     void DeleteRange(ulong fromInclusive, ulong toExclusive);
 
+    /// <summary>Makes the access lists inserted so far durable, throwing on failure.</summary>
+    /// <remarks>Lists queued by <see cref="InsertFromBlockDeferred"/> are not waited for.</remarks>
+    void Flush();
+
     [DoesNotReturn, StackTraceHidden]
     private static Hash256 ThrowMissingBlockHash(string paramName) =>
         throw new ArgumentException("Block hash is required to persist a block access list.", paramName);

@@ -1,0 +1,334 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
+using System;
+using System.Buffers;
+using System.Buffers.Binary;
+using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Nethermind.Blockchain.Blocks;
+using Nethermind.Blockchain.Historical;
+using Nethermind.Blockchain.Synchronization;
+using Nethermind.Core;
+using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
+using Nethermind.Core.Test;
+using Nethermind.Core.Test.Builders;
+using Nethermind.Core.Test.IO;
+using Nethermind.Db;
+using Nethermind.Logging;
+using Nethermind.State.Repositories;
+using NSubstitute;
+using NUnit.Framework;
+
+namespace Nethermind.Blockchain.Test.Historical;
+
+[Parallelizable(ParallelScope.All)]
+[FixtureLifeCycle(LifeCycle.InstancePerTestCase)]
+public class TieredBlockDataStoreTests
+{
+    private const ulong Pivot = 10;
+    private static readonly ValueHash256[] Hashes = [TestItem.KeccakA, TestItem.KeccakB, TestItem.KeccakC, TestItem.KeccakD];
+
+    private readonly TempPath _directory = TempPath.GetTempDirectory();
+    private readonly ISyncPivotStore _syncPivotStore = Substitute.For<ISyncPivotStore>();
+    private readonly IHistoryCutoff _historyCutoff = Substitute.For<IHistoryCutoff>();
+    private readonly ChainLevelInfoRepository _chainLevels = new(new MemDb());
+    private readonly RecordingDb _database = new();
+    private FailingFlushStore _files = null!;
+    private TieredBlockDataStore _store = null!;
+
+    [SetUp]
+    public void SetUp()
+    {
+        _syncPivotStore.SyncPivot.Returns((Pivot, TestItem.KeccakA));
+        _historyCutoff.CutoffBlockNumber.Returns((ulong?)null);
+        _files = new FailingFlushStore(new HistoricalBlobStore(_directory.Path, HistoricalBlobCodec.None));
+        _store = new TieredBlockDataStore(_database, _files, _syncPivotStore, _chainLevels, _historyCutoff, LimboLogs.Instance);
+    }
+
+    [TearDown]
+    public async Task TearDown()
+    {
+        await _store.DisposeAsync();
+        _files.Dispose();
+        _directory.Dispose();
+    }
+
+    [TestCase(0UL, 2UL)]
+    [TestCase(1UL, 4UL)]
+    [TestCase(3UL, 3UL)]
+    public void Stores_by_number_and_hash(ulong deleteFrom, ulong deleteTo)
+    {
+        TestMemDb db = new();
+        TieredBlockDataStore store = TestTieredBlockDataStore.DatabaseOnly(db);
+        for (int i = 0; i < Hashes.Length; i++) Assert.That(store.TryWrite((ulong)i, Hashes[i], [(byte)i, 1], WriteFlags.None), Is.True);
+        db.Set(Hashes[0].Bytes, [9]);
+
+        int?[] firstBytes = new int?[Hashes.Length];
+        store.GetMany((ReadOnlySpan<(ulong, ValueHash256)>)[(0, Hashes[0]), (1, Hashes[1]), (2, Hashes[3]), (3, Hashes[3])], firstBytes, new FirstByteDecoder());
+
+        using (MemoryManager<byte>? value = store.Get(2, Hashes[2]))
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(value?.GetSpan().ToArray(), Is.EqualTo(new byte[] { 2, 1 }));
+            Assert.That(store.Get(2, Hashes[1]), Is.Null, "another hash at the same number");
+            Assert.That(store.Contains(3, Hashes[3]), Is.True);
+            Assert.That(firstBytes, Is.EqualTo(new int?[] { 0, 1, null, 3 }));
+        }
+
+        store.Delete(3, Hashes[3]);
+        store.DeleteRange(deleteFrom, deleteTo);
+        using (Assert.EnterMultipleScope())
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                bool deleted = (ulong)i >= deleteFrom && (ulong)i < deleteTo;
+                Assert.That(store.Contains((ulong)i, Hashes[i]), Is.EqualTo(!deleted), $"block {i}");
+            }
+
+            Assert.That(store.Contains(3, Hashes[3]), Is.False);
+            Assert.That(db.Get(Hashes[0].Bytes), Is.EqualTo(new byte[] { 9 }), "keys of another form are kept");
+        }
+    }
+
+    [Test]
+    public void Moves_canonical_entries_up_to_the_pivot_and_drops_their_orphans()
+    {
+        const ulong withoutCanonicalBlock = 5;
+        const ulong withoutCanonicalEntry = 7;
+        byte[] bareHashKey = HashAt(1, nonce: 1).BytesToArray();
+        _database.Set(bareHashKey, [1]);
+        for (ulong height = 1; height <= Pivot + 1; height++)
+        {
+            if (height != withoutCanonicalBlock) SetCanonical(height);
+            if (height != withoutCanonicalEntry) Store(height);
+            Store(height, nonce: 1);
+        }
+
+        _store.MoveToPivot(CancellationToken.None);
+        _store.MoveToPivot(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_database.KeyExists(bareHashKey), Is.True);
+            for (ulong height = 1; height <= Pivot + 1; height++)
+            {
+                bool moved = height is <= Pivot and not withoutCanonicalBlock and not withoutCanonicalEntry;
+                Assert.That(ReadFile(height), Is.EqualTo(moved ? PayloadAt(height) : null), $"file {height}");
+                Assert.That(InDatabase(height), Is.EqualTo(!moved && height != withoutCanonicalEntry), $"database {height}");
+                Assert.That(InDatabase(height, nonce: 1), Is.EqualTo(!moved), $"orphan {height}");
+            }
+        }
+    }
+
+    [Test]
+    public void Leaves_what_is_to_be_pruned([Values(null, 4UL)] ulong? cutoff)
+    {
+        _historyCutoff.CutoffBlockNumber.Returns(cutoff);
+        StoreCanonicalChain(Pivot);
+
+        _store.MoveToPivot(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            ulong firstMoved = cutoff ?? 0;
+            for (ulong height = 1; height <= Pivot; height++)
+            {
+                Assert.That(_files.Contains(height, HashAt(height)), Is.EqualTo(height >= firstMoved), $"file {height}");
+                Assert.That(InDatabase(height), Is.EqualTo(height < firstMoved), $"database {height}");
+            }
+        }
+    }
+
+    [Test]
+    public void Deletes_from_the_database_only_after_a_flush()
+    {
+        StoreCanonicalChain(Pivot);
+        _files.FailFlush = true;
+
+        Assert.That(() => _store.MoveToPivot(CancellationToken.None), Throws.TypeOf<IOException>());
+        Assert.That(_database.Count, Is.EqualTo(Pivot));
+
+        // The next pass finds the entries in both places.
+        _files.FailFlush = false;
+        _store.MoveToPivot(CancellationToken.None);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_database.Count, Is.Zero);
+            for (ulong height = 1; height <= Pivot; height++) Assert.That(ReadFile(height), Is.EqualTo(PayloadAt(height)));
+        }
+    }
+
+    [Test]
+    public void Does_not_bring_back_an_entry_pruned_meanwhile()
+    {
+        const ulong pruned = 3;
+        StoreCanonicalChain(Pivot);
+        byte[] prunedKey = KeyAt(pruned);
+        // Pruned after the pass found the key, just before it reads the value.
+        _database.ReadFunc = key =>
+        {
+            if (key.AsSpan().SequenceEqual(prunedKey)) _database.Remove(prunedKey);
+            return _database.GetAll().FirstOrDefault(entry => entry.Key.AsSpan().SequenceEqual(key)).Value;
+        };
+
+        _store.MoveToPivot(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ReadFile(pruned), Is.Null);
+            Assert.That(ReadFile(pruned + 1), Is.EqualTo(PayloadAt(pruned + 1)));
+        }
+    }
+
+    [Test]
+    public void Reclaims_only_ranges_that_moved_as_a_whole()
+    {
+        const ulong gap = 9000;
+        const ulong length = 18000;
+        _syncPivotStore.SyncPivot.Returns((length, TestItem.KeccakA));
+        for (ulong height = 1; height <= length; height++)
+        {
+            if (height != gap) SetCanonical(height);
+            Store(height);
+        }
+
+        _store.MoveToPivot(CancellationToken.None);
+
+        List<(ulong From, ulong To)> reclaimed = _database.Reclaimed;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_database.Count, Is.EqualTo(1));
+            Assert.That(InDatabase(gap), Is.True);
+            Assert.That(reclaimed, Has.Count.EqualTo(2));
+            Assert.That(reclaimed, Has.None.Matches<(ulong From, ulong To)>(static range => range.From <= gap && gap < range.To));
+            Assert.That(reclaimed, Has.All.Matches<(ulong From, ulong To)>(static range => range.To - range.From >= 8192));
+        }
+    }
+
+    [Test]
+    public async Task A_reader_never_misses_a_block_that_moves()
+    {
+        const int length = 1000;
+        BlockStore blockStore = new(_database, TestTieredBlockDataStore.DatabaseOnly(_database));
+        BlockStore reader = new(_database, _store);
+        Block[] blocks = [.. Enumerable.Range(1, length).Select(static number => Build.A.Block.WithNumber((ulong)number).TestObject)];
+        foreach (Block block in blocks)
+        {
+            _chainLevels.PersistLevel(block.Number, new ChainLevelInfo(true, new BlockInfo(block.Hash!, 1)));
+            blockStore.Insert(block);
+        }
+
+        _syncPivotStore.SyncPivot.Returns(((ulong)length, TestItem.KeccakA));
+        Task moving = Task.Run(() => _store.MoveToPivot(CancellationToken.None));
+        int missed = 0;
+        do
+        {
+            Parallel.ForEach(blocks, block =>
+            {
+                using MemoryManager<byte>? rlp = reader.GetOwnedRlp(block.Number, block.Hash!);
+                if (rlp is null) Interlocked.Increment(ref missed);
+            });
+        } while (!moving.IsCompleted);
+
+        await moving;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(missed, Is.Zero);
+            Assert.That(_database.Count, Is.Zero);
+        }
+    }
+
+    [Test]
+    public async Task Starts_after_the_migrations_and_again_on_each_pivot_change()
+    {
+        StoreCanonicalChain(Pivot + 2);
+        TaskCompletionSource migrations = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        _store.StartMoving(migrations.Task);
+        await Task.Delay(50);
+        Assert.That(_database.Count, Is.EqualTo(Pivot + 2));
+
+        migrations.SetResult();
+        Assert.That(() => _database.Count, Is.EqualTo(2).After(10_000, 10));
+
+        MovePivot(Pivot + 1);
+        Assert.That(() => _database.Count, Is.EqualTo(1).After(10_000, 10));
+
+        await _store.DisposeAsync();
+        MovePivot(Pivot + 2);
+        await Task.Delay(50);
+        Assert.That(_database.Count, Is.EqualTo(1));
+    }
+
+    private void MovePivot(ulong number)
+    {
+        _syncPivotStore.SyncPivot.Returns((number, TestItem.KeccakA));
+        _syncPivotStore.SyncPivotChanged += Raise.EventWith(new SyncPivotChangedEventArgs((number - 1, TestItem.KeccakA), (number, TestItem.KeccakA)));
+    }
+
+    private void StoreCanonicalChain(ulong length)
+    {
+        for (ulong height = 1; height <= length; height++)
+        {
+            SetCanonical(height);
+            Store(height);
+        }
+    }
+
+    private void SetCanonical(ulong height) => _chainLevels.PersistLevel(height, new ChainLevelInfo(true, new BlockInfo(HashAt(height), 1)));
+
+    private void Store(ulong height, byte nonce = 0) => _database.Set(KeyAt(height, nonce), PayloadAt(height, nonce));
+
+    private bool InDatabase(ulong height, byte nonce = 0) => _database.KeyExists(KeyAt(height, nonce));
+
+    private byte[]? ReadFile(ulong height)
+    {
+        using IMemoryOwner<byte>? payload = _files.Get(height, HashAt(height));
+        return payload?.Memory.ToArray();
+    }
+
+    private static Hash256 HashAt(ulong height, byte nonce = 0) => Keccak.Compute([.. height.ToBigEndianByteArray(), nonce]);
+
+    private static byte[] PayloadAt(ulong height, byte nonce = 0) => [.. height.ToBigEndianByteArray(), nonce, 0xAA];
+
+    private static byte[] KeyAt(ulong height, byte nonce = 0) => [.. height.ToBigEndianByteArray(), .. HashAt(height, nonce).Bytes];
+
+    private readonly struct FirstByteDecoder : IValueDecoder<int?>
+    {
+        public int? Decode(ReadOnlySpan<byte> buffer) => buffer.IsEmpty ? null : buffer[0];
+    }
+
+    private sealed class RecordingDb : TestMemDb, IRangeRemovableKeyValueStore
+    {
+        public List<(ulong From, ulong To)> Reclaimed { get; } = [];
+
+        void IRangeRemovableKeyValueStore.ReclaimRange(ReadOnlySpan<byte> firstKeyInclusive, ReadOnlySpan<byte> lastKeyExclusive) =>
+            Reclaimed.Add((BinaryPrimitives.ReadUInt64BigEndian(firstKeyInclusive), BinaryPrimitives.ReadUInt64BigEndian(lastKeyExclusive)));
+    }
+
+    private sealed class FailingFlushStore(HistoricalBlobStore store) : IHistoricalBlobStore, IDisposable
+    {
+        public bool FailFlush { get; set; }
+
+        public IHistoricalBlobWriter BeginWrite(ulong blockNumber) => store.BeginWrite(blockNumber);
+        public bool TryBeginWrite(ulong blockNumber, in ValueHash256 blockHash, [NotNullWhen(true)] out IHistoricalBlobWriter? writer) => store.TryBeginWrite(blockNumber, blockHash, out writer);
+        public bool TryWrite(ulong blockNumber, in ValueHash256 blockHash, ReadOnlySpan<byte> value, WriteFlags writeFlags) => store.TryWrite(blockNumber, blockHash, value, writeFlags);
+        public MemoryManager<byte>? Get(ulong blockNumber, in ValueHash256 blockHash) => store.Get(blockNumber, blockHash);
+        public bool Contains(ulong blockNumber, in ValueHash256 blockHash) => store.Contains(blockNumber, blockHash);
+        public void Delete(ulong blockNumber, in ValueHash256 blockHash) => store.Delete(blockNumber, blockHash);
+        public void DeleteRange(ulong fromInclusive, ulong toExclusive) => store.DeleteRange(fromInclusive, toExclusive);
+        public void Dispose() => store.Dispose();
+
+        public void Flush()
+        {
+            if (FailFlush) throw new IOException("Test failure");
+            store.Flush();
+        }
+    }
+}

@@ -486,30 +486,4 @@ public partial class BlockTree
 
         Head = headBlock;
     }
-
-    private void LoadSyncPivot()
-    {
-        byte[]? pivotFromDb = _metadataDb.Get(MetadataDbKeys.UpdatedPivotData);
-        if (pivotFromDb is null)
-        {
-            _syncPivot = (_syncConfig.PivotNumber, _syncConfig.PivotHash is null ? null : new Hash256(Bytes.FromHexString(_syncConfig.PivotHash)));
-            return;
-        }
-
-        RlpReader pivotReader = new(pivotFromDb!);
-        ulong updatedPivotBlockNumber = pivotReader.DecodeULong();
-        Hash256 updatedPivotBlockHash = pivotReader.DecodeKeccak();
-
-        if (updatedPivotBlockHash.IsZero)
-        {
-            _syncPivot = (_syncConfig.PivotNumber, _syncConfig.PivotHash is null ? null : new Hash256(Bytes.FromHexString(_syncConfig.PivotHash)));
-            return;
-        }
-
-        SyncPivot = (updatedPivotBlockNumber, updatedPivotBlockHash);
-        StoredPivotDisabledUpdater = _syncConfig.MaxAttemptsToUpdatePivot != 0;
-        _syncConfig.MaxAttemptsToUpdatePivot = 0; // Disable pivot updater
-
-        if (Logger.IsInfo) Logger.Info($"Pivot block has been set based on data from db. Pivot block number: {updatedPivotBlockNumber}, hash: {updatedPivotBlockHash}");
-    }
 }

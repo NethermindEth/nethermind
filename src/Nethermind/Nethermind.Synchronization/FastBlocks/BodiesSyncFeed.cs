@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Autofac.Features.AttributeFilters;
 using Nethermind.Blockchain;
+using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
@@ -43,8 +44,7 @@ namespace Nethermind.Synchronization.FastBlocks
         // Only sizes the next request, which is not built yet; its own allocation checks the exact range.
         private readonly FastBlocksRequestSizeStrategy _approximateAllocationStrategy;
 
-        private const ulong DefaultFlushDbInterval = 100000; // About every 10GB on mainnet
-        private readonly ulong _flushDbInterval; // About every 10GB on mainnet
+        private readonly ulong _flushDbInterval;
 
         private readonly IBlockTree _blockTree;
         private readonly IBlockValidator _blockValidator;
@@ -52,7 +52,7 @@ namespace Nethermind.Synchronization.FastBlocks
         private readonly ISyncReport _syncReport;
         private readonly ISyncPeerPool _syncPeerPool;
         private readonly ISyncPointers _syncPointers;
-        private readonly IDb _blocksDb;
+        private readonly IBlockStore _blockStore;
         private readonly IHistoryPruner _historyPruner;
         private readonly BodiesDownloadStrategy _bodiesDownloadStrategy;
 
@@ -73,7 +73,7 @@ namespace Nethermind.Synchronization.FastBlocks
             ISyncConfig syncConfig,
             ISyncReport syncReport,
             IHistoryPruner historyPruner,
-            [KeyFilter(DbNames.Blocks)] IDb blocksDb,
+            IBlockStore blockStore,
             [KeyFilter(DbNames.Metadata)] IDb metadataDb,
             ILogManager logManager,
             ulong flushDbInterval = DefaultFlushDbInterval)
@@ -85,7 +85,7 @@ namespace Nethermind.Synchronization.FastBlocks
             _syncPeerPool = syncPeerPool;
             _syncConfig = syncConfig;
             _syncReport = syncReport;
-            _blocksDb = blocksDb;
+            _blockStore = blockStore;
             _historyPruner = historyPruner;
             _flushDbInterval = flushDbInterval;
             _bodiesDownloadStrategy = new(_blockTree, _syncReport, _historyPruner);
@@ -179,10 +179,7 @@ namespace Nethermind.Synchronization.FastBlocks
                 }
             }
 
-            if (
-                (_syncPointers.LowestInsertedBodyNumber ?? ulong.MaxValue) - _syncStatusList.LowestInsertWithoutGaps > _flushDbInterval ||
-                _syncStatusList.LowestInsertWithoutGaps <= _barrier // Other state depends on LowestInsertedBodyNumber, so this need to flush or it wont finish
-            )
+            if (ShouldFlush(_syncStatusList.LowestInsertWithoutGaps, _flushDbInterval))
             {
                 Flush();
             }
@@ -193,7 +190,7 @@ namespace Nethermind.Synchronization.FastBlocks
         private void Flush()
         {
             ulong lowestInsertedAtPoint = _syncStatusList.LowestInsertWithoutGaps;
-            _blocksDb.FlushOrThrow();
+            _blockStore.Flush();
             _syncPointers.LowestInsertedBodyNumber = lowestInsertedAtPoint;
             PersistCompletionMarker();
         }

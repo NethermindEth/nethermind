@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Blockchain.BlockAccessLists;
+using Nethermind.Blockchain.Historical;
 using Nethermind.Blockchain.Test.Blocks;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
@@ -30,7 +31,7 @@ public class BlockAccessListStoreTests
     public void Round_trips_byte_array_payload()
     {
         TestMemDb db = new();
-        BlockAccessListStore store = new(db);
+        BlockAccessListStore store = new(TestTieredBlockDataStore.DatabaseOnly(db));
 
         const ulong blockNumber = 42;
         Hash256 blockHash = TestItem.KeccakA;
@@ -48,7 +49,7 @@ public class BlockAccessListStoreTests
     {
         TestMemDb db = new();
         await using DeferredBlockDataWriter writer = DeferredWriteTestHelpers.ManualWriter();
-        BlockAccessListStore store = new(db, null, writer);
+        BlockAccessListStore store = new(TestTieredBlockDataStore.DatabaseOnly(db), null, writer);
         byte[] storedBal = [0xc1, 0x80];
         byte[] pendingBal = [0xc2, 0x80, 0x80];
         store.Insert(7, TestItem.KeccakA, storedBal);
@@ -81,7 +82,7 @@ public class BlockAccessListStoreTests
     {
         BatchReadMemDb db = new();
         await using DeferredBlockDataWriter writer = DeferredWriteTestHelpers.ManualWriter();
-        BlockAccessListStore store = new(db, null, writer);
+        BlockAccessListStore store = new(TestTieredBlockDataStore.DatabaseOnly(db), null, writer);
         ulong[] numbers = [1, 2, 3, 4];
         ValueHash256[] hashes = new ValueHash256[numbers.Length];
         byte[][] bals = new byte[numbers.Length][];
@@ -122,7 +123,7 @@ public class BlockAccessListStoreTests
     public void Round_trips_decoded_block_access_list()
     {
         TestMemDb db = new();
-        BlockAccessListStore store = new(db);
+        BlockAccessListStore store = new(TestTieredBlockDataStore.DatabaseOnly(db));
 
         const ulong blockNumber = 1_000_000;
         Hash256 blockHash = TestItem.KeccakB;
@@ -141,7 +142,7 @@ public class BlockAccessListStoreTests
     public void Delete_removes_entry()
     {
         TestMemDb db = new();
-        BlockAccessListStore store = new(db);
+        BlockAccessListStore store = new(TestTieredBlockDataStore.DatabaseOnly(db));
 
         const ulong blockNumber = 5;
         Hash256 blockHash = TestItem.KeccakC;
@@ -162,7 +163,7 @@ public class BlockAccessListStoreTests
     public void Same_hash_at_different_numbers_does_not_collide()
     {
         TestMemDb db = new();
-        BlockAccessListStore store = new(db);
+        BlockAccessListStore store = new(TestTieredBlockDataStore.DatabaseOnly(db));
 
         Hash256 blockHash = TestItem.KeccakA;
         byte[] balLow = [0xc1, 0x01];
@@ -192,7 +193,7 @@ public class BlockAccessListStoreTests
     public void Stores_under_block_number_prefixed_key()
     {
         TestMemDb db = new();
-        BlockAccessListStore store = new(db);
+        BlockAccessListStore store = new(TestTieredBlockDataStore.DatabaseOnly(db));
 
         const ulong blockNumber = 7;
         Hash256 blockHash = TestItem.KeccakA;
@@ -213,7 +214,7 @@ public class BlockAccessListStoreTests
     {
         TestMemDb db = new();
         await using DeferredBlockDataWriter writer = DeferredWriteTestHelpers.ManualWriter();
-        BlockAccessListStore store = new(db, null, writer);
+        BlockAccessListStore store = new(TestTieredBlockDataStore.DatabaseOnly(db), null, writer);
 
         byte[] bal = [0xc1, 0x80];
         Block block = BlockWithBal(5, bal);
@@ -229,7 +230,7 @@ public class BlockAccessListStoreTests
             Assert.That(pending!.Memory, Is.SequenceEqualTo(bal));
         }
 
-        Assert.That(new BlockAccessListStore(db).Exists(block.Number, block.Hash!), Is.False, "not durable until flush");
+        Assert.That(new BlockAccessListStore(TestTieredBlockDataStore.DatabaseOnly(db)).Exists(block.Number, block.Hash!), Is.False, "not durable until flush");
 
         writer.Pump();
 
@@ -310,7 +311,7 @@ public class BlockAccessListStoreTests
     {
         TestMemDb db = new();
         await using DeferredBlockDataWriter writer = DeferredWriteTestHelpers.ManualWriter();
-        BlockAccessListStore store = new(db, null, writer);
+        BlockAccessListStore store = new(TestTieredBlockDataStore.DatabaseOnly(db), null, writer);
 
         Block block = BlockWithBal(5, [0xc1, 0x01]);
         store.InsertFromBlockDeferred(block);
@@ -332,7 +333,7 @@ public class BlockAccessListStoreTests
         TestMemDb db = new();
         StatePersistenceBarrier barrier = new();
         await using DeferredBlockDataWriter writer = DeferredWriteTestHelpers.ManualWriter(barrier);
-        BlockAccessListStore store = new(db, null, writer, persistenceBarrier: barrier);
+        BlockAccessListStore store = new(TestTieredBlockDataStore.DatabaseOnly(db), null, writer, persistenceBarrier: barrier);
 
         byte[] balA = [0xc1, 0x01];
         byte[] balB = [0xc1, 0x02];
@@ -341,7 +342,7 @@ public class BlockAccessListStoreTests
         store.InsertFromBlockDeferred(a);
         store.InsertFromBlockDeferred(b);
 
-        Assert.That(new BlockAccessListStore(db).Exists(a.Number, a.Hash!), Is.False, "not durable until the barrier flushes");
+        Assert.That(new BlockAccessListStore(TestTieredBlockDataStore.DatabaseOnly(db)).Exists(a.Number, a.Hash!), Is.False, "not durable until the barrier flushes");
 
         barrier.FlushDeferred();
 
@@ -358,7 +359,7 @@ public class BlockAccessListStoreTests
     {
         TestMemDb db = new();
         await using DeferredBlockDataWriter disabled = DeferredWriteTestHelpers.DisabledWriter();
-        BlockAccessListStore store = new(db, null, disabled);
+        BlockAccessListStore store = new(TestTieredBlockDataStore.DatabaseOnly(db), null, disabled);
 
         byte[] bal = [0xc1, 0x80];
         Block block = BlockWithBal(1, bal);
@@ -454,7 +455,7 @@ public class BlockAccessListStoreTests
 
     private static byte[]? ReadDurable(TestMemDb db, Block block)
     {
-        using MemoryManager<byte>? rlp = new BlockAccessListStore(db).GetRlp(block.Number, block.Hash!);
+        using MemoryManager<byte>? rlp = new BlockAccessListStore(TestTieredBlockDataStore.DatabaseOnly(db)).GetRlp(block.Number, block.Hash!);
         return rlp?.Memory.ToArray();
     }
 }

@@ -8,6 +8,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Nethermind.Blockchain.Historical;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Blocks;
@@ -252,7 +253,7 @@ public class SyncServerTests
         Block outside = Build.A.Block.WithNumber(9).TestObject;
         headerStore.InsertBlockNumber(known.Hash!, known.Number);
         headerStore.InsertBlockNumber(outside.Hash!, outside.Number);
-        SyncServer server = ctx.CreateSyncServer(ctx.BlockTree, headerStore: headerStore, blockStore: new BlockStore(blockDb));
+        SyncServer server = ctx.CreateSyncServer(ctx.BlockTree, headerStore: headerStore, blockStore: new BlockStore(blockDb, TestTieredBlockDataStore.DatabaseOnly(blockDb)));
 
         Action<IReadOnlyList<Hash256>, int, int> prefetch = receipts ? server.PrefetchReceipts : server.PrefetchBlocks;
 

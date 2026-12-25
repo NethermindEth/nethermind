@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using BenchmarkDotNet.Attributes;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
+using Nethermind.Blockchain.Historical;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core;
@@ -130,7 +131,7 @@ public class LogIndexBuildBenchmark
     };
 
     private PersistentReceiptStorage CreateReceiptStorage() =>
-        new(_receiptsDb, _specProvider, new ReceiptsRecovery(new EthereumEcdsa(_specProvider.ChainId), _specProvider), _blockTree, _blockStore, new ReceiptConfig());
+        new(_receiptsDb, TestTieredBlockDataStore.DatabaseOnly(_receiptsDb.GetColumnDb(ReceiptsColumns.Blocks)), _specProvider, new ReceiptsRecovery(new EthereumEcdsa(_specProvider.ChainId), _specProvider), _blockTree, _blockStore, new ReceiptConfig());
 
     private static T[] CreatePool<T>(int count, Func<byte[], T> create, Random random)
     {

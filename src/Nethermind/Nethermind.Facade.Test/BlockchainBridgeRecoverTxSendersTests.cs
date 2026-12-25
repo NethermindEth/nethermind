@@ -3,6 +3,7 @@
 
 using System.Linq;
 using Autofac;
+using Nethermind.Blockchain.Historical;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Receipts;
@@ -201,6 +202,7 @@ public class BlockchainBridgeRecoverTxSendersTests(bool compactReceipts)
         ISpecProvider specProvider = _container.Resolve<ISpecProvider>();
         return new PersistentReceiptStorage(
             _receiptsDb,
+            TestTieredBlockDataStore.DatabaseOnly(_receiptsDb.GetColumnDb(ReceiptsColumns.Blocks)),
             specProvider,
             new ReceiptsRecovery(_ecdsa, specProvider),
             Substitute.For<IBlockTree>(),

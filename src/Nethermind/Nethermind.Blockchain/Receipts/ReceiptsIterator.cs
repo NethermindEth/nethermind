@@ -38,7 +38,7 @@ namespace Nethermind.Blockchain.Receipts
         private readonly Hash256? _blockHash;
         private readonly ulong _blockNumber;
 
-        public ReceiptsIterator(scoped in Span<byte> receiptsData, IDb blocksDb, Func<IReceiptsRecovery.IRecoveryContext?>? recoveryContextFactory, IReceiptRefDecoder receiptRefDecoder,
+        public ReceiptsIterator(scoped in Span<byte> receiptsData, IDb? blocksDb, Func<IReceiptsRecovery.IRecoveryContext?>? recoveryContextFactory, IReceiptRefDecoder receiptRefDecoder,
             Func<IReceiptsRecovery.IRecoveryContext?>? logRecoveryContextFactory = null)
         {
             RlpReader reader = new(receiptsData);
@@ -66,7 +66,7 @@ namespace Nethermind.Blockchain.Receipts
             _start = _reader;
         }
 
-        internal ReceiptsIterator(scoped in Span<byte> receiptsData, IDb blocksDb, IReceiptRefDecoder receiptRefDecoder,
+        internal ReceiptsIterator(scoped in Span<byte> receiptsData, IDb? blocksDb, IReceiptRefDecoder receiptRefDecoder,
             IReceiptsRecovery.IDeferredLogRecoveryContext recoveryContext, Hash256? blockHash = null, ulong blockNumber = 0)
             : this(receiptsData, blocksDb, null, receiptRefDecoder)
         {

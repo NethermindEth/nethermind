@@ -4,10 +4,12 @@
 using System;
 using Nethermind.Core.Test.Threading;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
+using Nethermind.Blockchain.Historical;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Receipts;
@@ -40,6 +42,7 @@ using Nethermind.Synchronization.Peers.AllocationStrategies;
 using Nethermind.Synchronization.Reporting;
 using Nethermind.Synchronization.Test.ParallelSync;
 using NSubstitute;
+using NSubstitute.ExceptionExtensions;
 using NUnit.Framework;
 using Nethermind.Stats.SyncLimits;
 using Nethermind.History;
@@ -393,7 +396,8 @@ public class ReceiptsSyncFeedTests
             _syncReport,
             _historyPruner,
             _metadataDb,
-            LimboLogs.Instance);
+            LimboLogs.Instance,
+            flushDbInterval: 0);
         _feed.InitializeFeed();
 
         _blockTree.Genesis.Returns(scenario.Blocks[0]!.Header);
@@ -807,6 +811,20 @@ public class ReceiptsSyncFeedTests
     }
 
     [Test]
+    public async Task Keeps_receipts_progress_when_flushing_receipts_fails()
+    {
+        LoadScenario(_1024BodiesWithOneTxEach);
+        using ReceiptsSyncBatch? batch = await _feed.PrepareRequest();
+        FillBatchResponses(batch!);
+        ulong? pointerBefore = _syncPointers.LowestInsertedReceiptBlockNumber;
+        _feed.HandleResponse(batch!);
+        _receiptStorage.When(static storage => storage.Flush()).Throw(new IOException("Flush failed"));
+
+        Assert.That(() => _feed.PrepareRequest(), Throws.InstanceOf<IOException>());
+        Assert.That(_syncPointers.LowestInsertedReceiptBlockNumber, Is.EqualTo(pointerBefore));
+    }
+
+    [Test]
     public async Task Moves_the_receipts_pointer_only_after_the_insert_batch_is_stored()
     {
         LoadScenario(_1024BodiesWithOneTxEach);
@@ -1136,6 +1154,7 @@ public class ReceiptsSyncFeedTests
         EthereumEcdsa ecdsa = new(_specProvider.ChainId);
         PersistentReceiptStorage persistentStorage = new(
             receiptsDb,
+            TestTieredBlockDataStore.DatabaseOnly(receiptsDb.GetColumnDb(ReceiptsColumns.Blocks)),
             _specProvider,
             new ReceiptsRecovery(ecdsa, _specProvider),
             _blockTree,
@@ -1281,5 +1300,6 @@ public class ReceiptsSyncFeedTests
             inner.TryInsertNetworkReceipts(block, blockReceipts, withBloom, ensureCanonical);
         public bool HasBlock(ulong blockNumber, Hash256 hash) => inner.HasBlock(blockNumber, hash);
         public void RemoveReceipts(Block block) => inner.RemoveReceipts(block);
+        public void Flush() => inner.Flush();
     }
 }
